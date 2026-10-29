@@ -135,6 +135,11 @@ spec:
               value: {{ .Values.controller.timezone | quote }}
             - name: AGENTTEAMS_STORAGE_PROVIDER
               value: {{ .Values.storage.provider | quote }}
+            {{- if and (eq .Values.storage.provider "s3") (eq .Values.storage.engine "rustfs") (not .Values.storage.s3.endpoint) }}
+            {{- /* Managed RustFS: endpoint derived from the in-chart StatefulSet. An explicit storage.s3.endpoint still wins (external backend). */}}
+            - name: AGENTTEAMS_FS_ENDPOINT
+              value: {{ include "agentteams.rustfs.internalURL" . | quote }}
+            {{- else }}
             - name: AGENTTEAMS_FS_ENDPOINT
               value: {{ include "agentteams.storage.endpoint" . | quote }}
             {{- if .Values.storage.publicEndpoint }}
@@ -142,6 +147,7 @@ spec:
             # unset → ?presign=1 answers 501 presign_unsupported.
             - name: AGENTTEAMS_FS_PUBLIC_ENDPOINT
               value: {{ .Values.storage.publicEndpoint | quote }}
+
             {{- end }}
             - name: AGENTTEAMS_FS_BUCKET
               value: {{ include "agentteams.storage.bucket" . | quote }}
@@ -158,6 +164,19 @@ spec:
                   key: {{ include "agentteams.storage.adminSecretKeyKey" . }}
             {{- end }}
             {{- if eq .Values.storage.provider "s3" }}
+              {{- if and (eq .Values.storage.engine "rustfs") (not .Values.storage.s3.endpoint) }}
+            {{- /* Managed RustFS: fixed root credentials from the RustFS secret. */}}
+            - name: AGENTTEAMS_FS_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "agentteams.rustfs.secretName" . }}
+                  key: RUSTFS_ACCESS_KEY
+            - name: AGENTTEAMS_FS_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "agentteams.rustfs.secretName" . }}
+                  key: RUSTFS_SECRET_KEY
+              {{- else }}
             - name: AGENTTEAMS_FS_ACCESS_KEY
               valueFrom:
                 secretKeyRef:
@@ -168,6 +187,7 @@ spec:
                 secretKeyRef:
                   name: {{ include "agentteams.storage.s3.secretName" . }}
                   key: {{ include "agentteams.storage.s3.secretKeyKey" . }}
+              {{- end }}
             {{- end }}
             - name: AGENTTEAMS_GATEWAY_PROVIDER
               value: {{ .Values.gateway.provider | quote }}

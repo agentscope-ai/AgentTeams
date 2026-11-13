@@ -785,15 +785,18 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		Provisioner:           a.provisioner,
 
 		AdminPasswordRotation: a.adminPasswordRotation(),
-		InternalToken:         a.cfg.InternalToken,
-		WorkerEnvBuilder:      a.envBuilder,
-		GatewayURL:            a.cfg.WorkerEnv.AIGatewayURL,
-		DefaultWorkerRuntime:  a.cfg.DefaultWorkerRuntime,
+		InternalToken:        a.cfg.InternalToken,
+		TaskForgeURL:         a.cfg.TaskForgeURL,
+		TaskForgeToken:       a.cfg.TaskForgeToken,
+		TaskForgeEnabled:     a.cfg.TaskForgeEnabled,
+		WorkerEnvBuilder:     a.envBuilder,
+		GatewayURL:           a.cfg.WorkerEnv.AIGatewayURL,
+		DefaultWorkerRuntime: a.cfg.DefaultWorkerRuntime,
 		DefaultManagerRuntime: a.cfg.ManagerRuntime,
-		DefaultModel:          a.cfg.DefaultModel,
-		WorkerAgentDir:        a.cfg.WorkerAgentDir(),
-		PluginDir:             a.cfg.PluginDir(),
-		SkillScanner:          a.skillScanner,
+		DefaultModel:         a.cfg.DefaultModel,
+		WorkerAgentDir:       a.cfg.WorkerAgentDir(),
+		PluginDir:            a.cfg.PluginDir(),
+		SkillScanner:         a.skillScanner,
 	})
 
 	// R1-2e: optional controller → service observation writeback. Opt-in via

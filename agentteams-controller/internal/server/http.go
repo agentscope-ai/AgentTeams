@@ -64,8 +64,14 @@ type ServerDeps struct {
 	DefaultManagerRuntime string // install-time default for Manager prompt requests
 	DefaultModel          string // install-time model for Worker create requests without a model
 	VoiceNavigationModel  string // optional override for voice navigation intent resolution
-	WorkerAgentDir        string // source of builtin agent templates (skill catalog)
-	PluginDir             string // bundled plugin packages (skill catalog plugin source); empty = no plugin entries
+
+	// InternalToken enables the /internal/v1 surface when non-empty.
+	// It is the shared service↔controller bearer; empty = routes not
+	// registered at all (no internal surface on deployments without the
+	// service).
+	InternalToken  string
+	WorkerAgentDir string // source of builtin agent templates (skill catalog)
+	PluginDir      string // bundled plugin packages (skill catalog plugin source); empty = no plugin entries
 }
 
 // HTTPServer serves the unified controller REST API.
@@ -761,6 +767,12 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 		proxyHandler := proxy.NewHandler(deps.SocketPath, validator)
 		mux.Handle("/docker/", mw.RequireAuthz(authpkg.ActionGateway, "gateway", nil)(http.StripPrefix("/docker", proxyHandler)))
 	}
+
+	// --- Internal service API (R1-2e; opt-in via AGENTTEAMS_INTERNAL_TOKEN) ---
+	// Registered after the public surface; never routed by Higress. The
+	// guard is the shared bearer + replay window, not the public claims
+	// chain (58 §5).
+	registerInternalRoutes(mux, deps)
 
 	return s
 }

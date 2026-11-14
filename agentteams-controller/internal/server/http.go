@@ -774,10 +774,10 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 		mux.Handle("/docker/", mw.RequireAuthz(authpkg.ActionGateway, "gateway", nil)(http.StripPrefix("/docker", proxyHandler)))
 	}
 
-	// --- Internal service API (R1-2e; opt-in via AGENTTEAMS_INTERNAL_TOKEN) ---
+	// --- Internal service API (opt-in via AGENTTEAMS_INTERNAL_TOKEN) ---
 	// Registered after the public surface; never routed by Higress. The
 	// guard is the shared bearer + replay window, not the public claims
-	// chain (58 §5).
+	// chain.
 	registerInternalRoutes(mux, deps)
 
 	return s

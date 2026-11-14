@@ -60,7 +60,7 @@ type Config struct {
 	PromptOriginPublicKey      string // Ed25519 public key of the trusted Harness prompt relay
 	PromptOriginPrivateKey     string // generated for the embedded signer, never accepted from a Worker
 
-	// Internal API (R1-2e): shared bearer for service→controller calls.
+	// Internal API: shared bearer for service→controller calls.
 	// Empty disables the /internal/v1 surface entirely.
 	InternalToken string
 	// ServiceURL is the agentteams-service root used for observation

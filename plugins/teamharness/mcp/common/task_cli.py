@@ -70,7 +70,7 @@ TASK_SCHEMA = {
             "note": {"type": "string", "description": "For amend: required explanation of the requirements change. For accept/reject: your independent business validation evidence or rejection reason."},
             "reason": {"type": "string", "description": "For cancel: explicit reason for cancelling this exact main Task. Saved results are retained; cancellation does not confirm a running tool has stopped."},
             "team": {"type": "string", "description": "Only when the task system reports an ambiguous task ID."},
-            "name": {"type": "string", "description": "Declared task-local file name. With artifactId, this is an optional consistency check and must match that artifact."},
+            "name": {"type": "string", "description": "For files_put: task-local artifact name, defaulting to the source filename. With artifactId, this is an optional consistency check and must match that artifact."},
             "artifactId": {"type": "string"}, "version": {"type": "string"},
             "offset": {"type": "integer", "description": "For files_read: nonnegative byte offset."},
             "limit": {"type": "integer", "description": "For files_read: maximum number of bytes, from 4 to 32768."},
@@ -310,6 +310,10 @@ def _validate_mutation(arguments: dict) -> None:
 
 def run(arguments: dict) -> dict:
     call = _run
+    if isinstance(arguments, dict) and arguments.get("action") == "files_put" and "name" not in arguments:
+        source = arguments.get("source")
+        if isinstance(source, str):
+            arguments = {**arguments, "name": Path(source).name}
     if isinstance(arguments, dict) and "_nativeRunId" in arguments:
         arguments = dict(arguments)
         run_id = arguments.pop("_nativeRunId")

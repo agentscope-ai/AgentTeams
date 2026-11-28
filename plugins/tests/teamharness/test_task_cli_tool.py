@@ -185,7 +185,37 @@ def test_file_publication_resolves_only_prepared_outputs(monkeypatch,tmp_path):
     argv,_=tool.command({"action":"files_put","taskId":"a","source":"app.py","name":"app.py"})
     assert argv[argv.index("--source")+1]==str(outputs/"app.py")
     for source in ("../meta.json", "/etc/passwd", "escape/private"):
-        assert tool.run({"action":"files_put","taskId":"a","source":source,"name":"app.py"})["ok"] is False
+        assert tool.run({"action":"files_put","taskId":"a","source":source})["ok"] is False
+
+
+
+@pytest.mark.parametrize("explicit_name", [None, "edited.png"])
+def test_file_publication_uses_the_source_name_when_omitted(monkeypatch, tmp_path, explicit_name):
+    tool = load(monkeypatch)
+    monkeypatch.setenv("TEAMHARNESS_SHARED_DIR", str(tmp_path))
+    monkeypatch.setenv("AGENTTEAMS_CONTROLLER_URL", "http://controller.test")
+    source = tmp_path / "tasks/a/workspace/scratch/screenshot.png"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"image data")
+    arguments = {"action": "files_put", "taskId": "a", "source": "scratch/screenshot.png", "kind": "intermediate"}
+    if explicit_name is not None:
+        arguments["name"] = explicit_name
+    receipt = {"artifactId": "a1", "version": "1"}
+
+    def canonical_run(bound_arguments, call, *, validate):
+        assert bound_arguments["name"] == (explicit_name or "screenshot.png")
+        validate(bound_arguments)
+        return call(bound_arguments)
+
+    def execute(argv, **kwargs):
+        assert argv[argv.index("--name") + 1] == (explicit_name or "screenshot.png")
+        assert argv[argv.index("--source") + 1] == str(source)
+        return SimpleNamespace(returncode=0, stdout=json.dumps(receipt), stderr="")
+
+    monkeypatch.setitem(sys.modules, "task_canonical", SimpleNamespace(run=canonical_run))
+    monkeypatch.setattr(tool.subprocess, "run", execute)
+    assert tool.run(arguments) == receipt
+    assert arguments.get("name") == explicit_name
 
 
 def test_cli_errors_and_invalid_receipts_are_not_success(monkeypatch):

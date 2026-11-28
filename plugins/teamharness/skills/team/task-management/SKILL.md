@@ -270,8 +270,9 @@ returned version and next offset. Use `files_put` only for deliberate intermedia
 normal submission publishes the named output files. Never guess storage keys.
 
 For screenshots embedded in a report, publish each supporting image with
-`files_put kind=intermediate`. Embed a Markdown image using the returned immutable
-artifact ID and version:
+`files_put` with the file path in `source` and `kind=intermediate`. The artifact
+keeps the source filename unless you pass a different `name`. Embed a Markdown image
+with the returned immutable artifact ID and version:
 `![Desktop interface](/api/agentteams/tasks/<producer-task-id>/files?team=<team>&artifactId=<artifact-id>&version=<version>)`.
 Use the actual producer Task and Team; do not embed Worker paths, browser-service
 temporary paths, storage credentials or guessed object keys. The report preview

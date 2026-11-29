@@ -36,7 +36,7 @@ concurrency:
 env:
   REGISTRY: higress-registry.cn-hangzhou.cr.aliyuncs.com
   CODEX_REF: d94643129b4be1b01200bd8a0ec6269d5eb33108
-  CLAUDECODE_REF: e1806efacc697365dda12e1863a7f2221c700619
+  CLAUDECODE_REF: 35c6853204f055c9fc93170aeef48a12275b8996
 
 jobs:
   prepare:

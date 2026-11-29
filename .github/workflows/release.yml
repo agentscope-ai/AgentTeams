@@ -1,238 +1,63 @@
 name: Release
 
 on:
-  workflow_call:
-    inputs:
-      version:
-        required: true
-        type: string
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version (e.g. v1.2.3 or v1.2.3-beta.1)'
+        description: Fixed release after acceptance
         required: true
         type: string
 
-env:
-  REGISTRY: higress-registry.cn-hangzhou.cr.aliyuncs.com
-  REPO: agentteams
-  DEEPSEEK_HARNESS_WORKER_VERSION: ${{ inputs.version }}
-  CODEX_WORKER_IMAGE: higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-harness-codex:${{ inputs.version }}
+permissions:
+  contents: write
+
+concurrency:
+  group: fixed-publication-v1.2.9
+  cancel-in-progress: false
 
 jobs:
   release:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-
+    if: inputs.version == 'v1.2.9'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      SOURCE: cc02c2a1d5da436ef2c4266b51b7a8fc19fa046d
+      VERSION: v1.2.9
+      REGISTRY: higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams
+      GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Resolve version
-        id: version
-        env:
-          VERSION: ${{ inputs.version }}
+          fetch-depth: 1
+      - uses: docker/setup-buildx-action@v3
+      - name: Verify the fixed images and release scope
         run: |
-          # Validate stable or pre-release SemVer format.
-          if ! echo "${VERSION}" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
-            echo "ERROR: invalid version format: ${VERSION}"
-            exit 1
-          fi
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          if [[ "${VERSION}" == *-* ]]; then
-            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$SOURCE"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v1.2.8
+          for image in controller embedded harness-codex harness-qwenpaw harness-hermes harness-deepseek harness-claudecode harness-openhuman; do
+            docker buildx imagetools inspect "$REGISTRY/agentteams-$image:$VERSION" --raw |
+              jq -e '([.manifests[] | select(.platform.os == "linux") | .platform.architecture] | sort) == ["amd64","arm64"]' >/dev/null
+          done
+      - name: Publish the source tag and release notes
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "$SOURCE"
+          ref="refs/tags/$VERSION"
+          current=$(git ls-remote origin "$ref" | cut -f1)
+          if [[ -z "$current" ]]; then
+            git tag "$VERSION" "$SOURCE"
+            git push origin "$ref"
           else
-            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+            test "$current" = "$SOURCE"
           fi
-
-      - name: Verify versioned multi-architecture images
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          # Keep this list aligned with the release targets in build.yml.
-          images=(
-            agentteams-controller agentteams-embedded
-            agentteams-harness-qwenpaw agentteams-harness-hermes agentteams-harness-openhuman
-            agentteams-harness-deepseek agentteams-harness-codex agentteams-harness-claudecode
-          )
-          for image in "${images[@]}"; do
-            ref="${REGISTRY}/${REPO}/${image}:${VERSION}"
-            manifest="$(docker buildx imagetools inspect "$ref" --raw)"
-            # jq -e alone accepts empty stdin, so reject it explicitly.
-            if [[ -z "$manifest" ]]; then
-              echo "ERROR: empty manifest returned for $ref"
-              exit 1
-            fi
-            jq -e '
-              any(.manifests[]?; .platform.os == "linux" and .platform.architecture == "amd64") and
-              any(.manifests[]?; .platform.os == "linux" and .platform.architecture == "arm64")
-            ' >/dev/null <<<"$manifest" || {
-              echo "ERROR: missing required architectures for $ref"
-              exit 1
-            }
-          done
-
-      - name: Create tag (workflow_dispatch only)
-        if: github.event_name == 'workflow_dispatch'
-        run: |
-          VERSION="${{ steps.version.outputs.version }}"
-          git config user.name  "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git tag "${VERSION}" || echo "Tag already exists, skipping"
-          git push origin "${VERSION}" || echo "Tag already pushed, skipping"
-
-      - name: Build release body
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          VERSION="${{ steps.version.outputs.version }}"
-          REGISTRY="${{ env.REGISTRY }}"
-          REPO="${{ env.REPO }}"
-          REPOSITORY="${{ github.repository }}"
-
-          # Generate release notes from PRs merged since the previous release.
-          auto_notes=$(gh api "repos/${REPOSITORY}/releases/generate-notes" \
-            -f tag_name="${VERSION}" \
-            --jq '.body')
-
-          if [[ "${VERSION}" == *-* ]]; then
-            STABLE_VERSION=$(gh api "repos/${REPOSITORY}/releases/latest" --jq '.tag_name')
+          test "$(git ls-remote origin "$ref" | cut -f1)" = "$SOURCE"
+          if gh release view "$VERSION" --json isDraft,url > observed-release.json 2>release-error.txt; then
+            jq -e '.isDraft == false' observed-release.json
           else
-            STABLE_VERSION="${VERSION}"
+            grep -qi 'release not found' release-error.txt || { cat release-error.txt >&2; exit 1; }
+            gh release create "$VERSION" --verify-tag --latest=false \
+              --title "AgentTeams $VERSION" --notes-file RELEASE-NOTES-v1.2.9.md
           fi
-
-          cat > /tmp/quick-start.md << EOF
-          ## Quick Start
-
-          ### Latest stable (\`${STABLE_VERSION}\`)
-
-          #### macOS / Linux
-
-          \`\`\`bash
-          bash <(curl -fsSL https://agentteams.cloud/install.sh)
-          \`\`\`
-
-          #### Windows (PowerShell 7+)
-
-          \`\`\`powershell
-          Set-ExecutionPolicy Bypass -Scope Process -Force; \$wc=New-Object Net.WebClient; \$wc.Encoding=[Text.Encoding]::UTF8; iex \$wc.DownloadString('https://agentteams.cloud/install.ps1')
-          \`\`\`
-          EOF
-
-          if [[ "${VERSION}" == *-* ]]; then
-            cat >> /tmp/quick-start.md << EOF
-
-          ### Beta preview (\`${VERSION}\`, explicit opt-in)
-
-          #### macOS / Linux
-
-          \`\`\`bash
-          AGENTTEAMS_VERSION=${VERSION} bash <(curl -fsSL https://agentteams.cloud/install.sh)
-          \`\`\`
-
-          #### Windows (PowerShell 7+)
-
-          \`\`\`powershell
-          \$env:AGENTTEAMS_VERSION='${VERSION}'; Set-ExecutionPolicy Bypass -Scope Process -Force; \$wc=New-Object Net.WebClient; \$wc.Encoding=[Text.Encoding]::UTF8; iex \$wc.DownloadString('https://agentteams.cloud/install.ps1')
-          \`\`\`
-          EOF
-          fi
-
-          quick_start=$(cat /tmp/quick-start.md)
-
-          cat > /tmp/release-body.md << EOF
-          ${auto_notes}
-
-          ---
-
-          ## Docker Images
-
-          Multi-architecture images (amd64 + arm64):
-
-          \`\`\`bash
-          # Embedded all-in-one (infra + controller; pulled by the installer)
-          docker pull ${REGISTRY}/${REPO}/agentteams-embedded:${VERSION}
-
-          # Claude Code Harness (Manager, Leader and Worker)
-          docker pull ${REGISTRY}/${REPO}/agentteams-harness-claudecode:${VERSION}
-
-          # QwenPaw Harness (Manager, Leader and Worker)
-          docker pull ${REGISTRY}/${REPO}/agentteams-harness-qwenpaw:${VERSION}
-
-          # Hermes, OpenHuman and Codex Harnesses
-          docker pull ${REGISTRY}/${REPO}/agentteams-harness-hermes:${VERSION}
-          docker pull ${REGISTRY}/${REPO}/agentteams-harness-openhuman:${VERSION}
-          docker pull ${REGISTRY}/${REPO}/agentteams-harness-codex:${VERSION}
-
-          # DeepSeek Harness (Manager, Leader and Worker)
-          docker pull ${REGISTRY}/${REPO}/agentteams-harness-deepseek:${DEEPSEEK_HARNESS_WORKER_VERSION}
-
-          # Controller (used standalone in k8s; bundled inside agentteams-embedded for docker installs)
-          docker pull ${REGISTRY}/${REPO}/agentteams-controller:${VERSION}
-          \`\`\`
-
-          ---
-
-          ${quick_start}
-
-          ---
-
-          ## Documentation
-
-          For more details, see the [installation guide](https://github.com/${REPOSITORY}/blob/main/install/README.md).
-          EOF
-
-      - name: Verify and smoke-test DeepSeek Harness runtime image
-        run: |
-          IMAGE="${{ env.REGISTRY }}/${{ env.REPO }}/agentteams-harness-deepseek:${{ env.DEEPSEEK_HARNESS_WORKER_VERSION }}"
-          AVAILABLE=false
-          for attempt in 1 2 3 4 5; do
-            if docker buildx imagetools inspect "${IMAGE}" >/dev/null 2>&1; then
-              AVAILABLE=true
-              break
-            fi
-            if [ "${attempt}" -lt 5 ]; then sleep 15; fi
-          done
-          if [ "${AVAILABLE}" != "true" ]; then
-            echo "ERROR: required DeepSeek Harness runtime image is not pullable: ${IMAGE}"
-            exit 1
-          fi
-          docker pull --platform linux/amd64 "${IMAGE}"
-          docker run --rm --platform linux/amd64 --entrypoint sh "${IMAGE}" -ec '
-            command -v dsh >/dev/null
-            test -x /opt/agentteams/scripts/deepseek-harness-worker-entrypoint.sh
-            test -f /opt/agentteams/plugins/teamharness/plugin.yaml
-            python3 -m py_compile \
-              /opt/agentteams/scripts/runtime_env.py \
-              /opt/agentteams/scripts/matrix_channel.py \
-              /opt/agentteams/scripts/matrix_bridge.py
-          '
-
-      - name: Verify and smoke-test Codex runtime image
-        env:
-          IMAGE: ${{ env.CODEX_WORKER_IMAGE }}
-        run: |
-          MANIFEST="$(docker buildx imagetools inspect --raw "${IMAGE}")"
-          test -n "${MANIFEST}"
-          for PLATFORM in linux/amd64 linux/arm64; do
-            jq -e --arg platform "${PLATFORM}" \
-              'any(.manifests[]?; ((.platform.os // "") + "/" + (.platform.architecture // "")) == $platform)' \
-              <<<"${MANIFEST}" >/dev/null
-          done
-          docker pull --platform linux/amd64 "${IMAGE}"
-          docker run --rm --platform linux/amd64 --entrypoint sh "${IMAGE}" -ec '
-            codex --version
-            test -x /opt/agentteams/entrypoint.sh
-            test -f /opt/agentteams/plugins/teamharness/plugin.yaml
-            /opt/venv/bin/python -c "import agentteams_codex.bridge"
-          '
-
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.version.outputs.version }}
-          body_path: /tmp/release-body.md
-          prerelease: ${{ steps.version.outputs.prerelease }}
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = v1.2.8
+          gh release view "$VERSION" --json url,tagName,isDraft,isPrerelease

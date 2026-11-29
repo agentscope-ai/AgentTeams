@@ -104,6 +104,9 @@ jobs:
           # The caller has already published the Controller dependency.
           # Preserve Makefile dependencies for local builds, but do not rebuild it here.
           args=()
+          if [[ "$GITHUB_REF_TYPE" != tag ]]; then
+            args+=(PUSH_LATEST=)
+          fi
           if [[ "$TARGET" != agentteams-controller ]]; then
             args+=(-o push-agentteams-controller)
           fi

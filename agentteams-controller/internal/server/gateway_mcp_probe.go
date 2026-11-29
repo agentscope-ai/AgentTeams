@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -56,6 +57,12 @@ func (s *mcpEvents) next() (string, []byte, error) {
 	return "", nil, io.EOF
 }
 
+type mcpProbeHTTPError struct{ status int }
+
+func (e *mcpProbeHTTPError) Error() string {
+	return fmt.Sprintf("MCP gateway returned HTTP %d; check permission and upstream", e.status)
+}
+
 type managedMCPClient struct {
 	ctx                             context.Context
 	http                            *http.Client
@@ -83,7 +90,7 @@ func (c *managedMCPClient) send(payload any) (*http.Response, error) {
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		res.Body.Close()
-		return nil, fmt.Errorf("MCP gateway returned HTTP %d; check permission and upstream", res.StatusCode)
+		return nil, &mcpProbeHTTPError{status: res.StatusCode}
 	}
 	if session := res.Header.Get("Mcp-Session-Id"); session != "" {
 		c.session = session
@@ -159,7 +166,7 @@ func verifyMCP(parent context.Context, record *managedMCP, tool string, args map
 			}
 			defer res.Body.Close()
 			if res.StatusCode != 200 {
-				return nil, fmt.Errorf("MCP SSE returned HTTP %d", res.StatusCode)
+				return nil, &mcpProbeHTTPError{status: res.StatusCode}
 			}
 			c.stream = newMCPEvents(res.Body)
 			for {
@@ -261,6 +268,10 @@ func verifyMCP(parent context.Context, record *managedMCP, tool string, args map
 	}
 	if err != nil {
 		message = err.Error()
+		var status *mcpProbeHTTPError
+		if errors.As(err, &status) {
+			result["httpStatus"] = status.status
+		}
 	}
 	result["success"], result["message"], result["checkedAt"], result["latencyMs"] = success, message, time.Now().UTC().Format(time.RFC3339Nano), time.Since(started).Milliseconds()
 	// Upstream descriptions and tool results can echo credentials.

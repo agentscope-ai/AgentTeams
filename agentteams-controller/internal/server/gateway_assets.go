@@ -24,6 +24,7 @@ type gatewayAssets struct {
 	gateway    gateway.Client
 	resources  *ResourceHandler
 	gatewayURL string
+	workerKey  func(context.Context, string) (string, error)
 	mu         sync.Mutex
 }
 

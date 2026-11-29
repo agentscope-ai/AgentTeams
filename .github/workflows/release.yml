@@ -167,7 +167,7 @@ jobs:
           docker pull ${REGISTRY}/${REPO}/agentteams-harness-openhuman:${VERSION}
           docker pull ${REGISTRY}/${REPO}/agentteams-harness-codex:${VERSION}
 
-          # DeepSeek Harness Worker (experimental)
+          # DeepSeek Harness (Manager, Leader and Worker)
           docker pull ${REGISTRY}/${REPO}/agentteams-harness-deepseek:${DEEPSEEK_HARNESS_WORKER_VERSION}
 
           # Controller (used standalone in k8s; bundled inside agentteams-embedded for docker installs)

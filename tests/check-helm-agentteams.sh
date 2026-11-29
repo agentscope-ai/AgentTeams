@@ -9,6 +9,7 @@ COMMON_ARGS=(
     --set credentials.adminPassword=test
     --set credentials.llmApiKey=test
     --set gateway.publicURL=http://localhost:18080
+    --set global.imageTag=v9.9.9
 )
 
 render="$(mktemp)"
@@ -26,7 +27,8 @@ echo "PASS: AgentTeams Helm release renders canonical resource names"
 grep -A1 'name: AGENTTEAMS_DEFAULT_WORKER_RUNTIME' "${render}" | grep -q 'value: "codex"'
 grep -A1 'name: AGENTTEAMS_MANAGER_SPEC' "${render}" | grep -qF '\"runtime\":\"qwenpaw\"'
 echo "PASS: fresh Helm defaults keep QwenPaw Manager and Codex Workers independent"
-grep -qF -- 'value: "higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-harness-codex:v1.2.8"' "${render}"
+grep -qF -- 'value: "higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-harness-codex:v9.9.9"' "${render}"
+grep -qF -- 'value: "higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-harness-deepseek:v9.9.9"' "${render}"
 
 # Old releases using --reuse-values can omit the new Codex map. Null removes
 # the chart default so this render exercises the same missing-map boundary.
@@ -40,18 +42,12 @@ echo "PASS: old values without a Codex map remain renderable"
 
 helm template agentteams "${CHART}" "${COMMON_ARGS[@]}" \
     --set worker.defaultImage.codex.repository=example.test/codex \
-    --set worker.defaultImage.codex.tag=v0.1.0 > "${upg_render}"
+    --set worker.defaultImage.codex.tag=v0.1.0 \
+    --set worker.defaultImage.deepseekHarness.tag=v0.2.0 > "${upg_render}"
 grep -qF -- "- name: AGENTTEAMS_CODEX_WORKER_IMAGE" "${upg_render}"
 grep -qF -- 'value: "example.test/codex:v0.1.0"' "${upg_render}"
-if helm template agentteams "${CHART}" "${COMMON_ARGS[@]}" \
-    --set worker.defaultImage.codex.repository=example.test/codex \
-    --set worker.defaultImage.codex.tag= \
-    --set global.imageTag=v9.9.9 > /dev/null 2> "${drift_err}"; then
-    echo "FAIL: Codex image requires its independent tag"
-    exit 1
-fi
-grep -qF "worker.defaultImage.codex.tag is required" "${drift_err}"
-echo "PASS: Codex has a default image and requires its independent tag"
+grep -qF -- 'value: "higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-harness-deepseek:v0.2.0"' "${upg_render}"
+echo "PASS: Codex and DeepSeek images follow the chart version and accept explicit overrides"
 
 grep -qF -- "- name: AGENTTEAMS_CLAUDECODE_WORKER_IMAGE" "${render}"
 grep -qF -- 'value: "higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-harness-claudecode:' "${render}"

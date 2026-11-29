@@ -677,12 +677,12 @@ jobs:
           COMPARISON=$(compare_metrics_with_baseline "$CURRENT" "$BASELINE")
           REPORT=$(generate_comparison_markdown "$COMPARISON")
 
-          # Append debug log artifact link
+          # Append the test diagnostics artifact link
           ARTIFACT_URL="https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           REPORT="${REPORT}
 
           ---
-          📦 [Download debug logs & test artifacts](${ARTIFACT_URL}#artifacts)"
+          📦 [Download test diagnostics](${ARTIFACT_URL}#artifacts)"
 
           mkdir -p tests/output
           echo "$COMPARISON" > tests/output/metrics-comparison.json
@@ -702,18 +702,6 @@ jobs:
       # Artifacts
       # ============================================================
 
-      - name: Export debug logs
-        if: always()
-        continue-on-error: true
-        run: |
-          python3 scripts/export-debug-log.py --range 2h --no-redact
-          DEBUG_DIR=$(ls -td debug-log/*/ 2>/dev/null | head -1)
-          if [ -n "$DEBUG_DIR" ]; then
-            echo "Debug log exported: $DEBUG_DIR"
-          else
-            echo "No debug logs generated"
-          fi
-
       - name: Post failure comment to PR
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && failure()
         continue-on-error: true
@@ -724,45 +712,13 @@ jobs:
           REPO="${{ github.repository }}"
           ARTIFACT_URL="https://github.com/${REPO}/actions/runs/${{ github.run_id }}"
 
-          # Collect test result summary
-          TEST_SUMMARY=""
-          if ls tests/output/result-*.txt 1>/dev/null 2>&1; then
-            TEST_SUMMARY=$(cat tests/output/result-*.txt 2>/dev/null | head -50)
-          fi
-
-          # Collect debug log tail
-          DEBUG_TAIL=""
-          DEBUG_DIR=$(ls -td debug-log/*/ 2>/dev/null | head -1)
-          if [ -n "$DEBUG_DIR" ]; then
-            # Get the last 80 lines from agent logs
-            DEBUG_TAIL=$(find "$DEBUG_DIR" -name "*.log" -exec tail -20 {} + 2>/dev/null | tail -80)
-          fi
-
           BODY="## ❌ Integration Tests Failed (${{ matrix.shard }} / mgr=${{ matrix.manager_runtime }} / wk=${{ matrix.worker_runtime }})
 
           **Commit:** ${{ github.event.pull_request.head.sha }}
           **Workflow run:** [#${{ github.run_number }}](${ARTIFACT_URL})
+          **Test step:** ${{ steps.tests.outcome }}
 
-          <details>
-          <summary>Test Results</summary>
-
-          \`\`\`
-          ${TEST_SUMMARY:-No test output captured.}
-          \`\`\`
-
-          </details>
-
-          <details>
-          <summary>Debug Log (tail)</summary>
-
-          \`\`\`
-          ${DEBUG_TAIL:-No debug logs available.}
-          \`\`\`
-
-          </details>
-
-          ---
-          📦 [Download full debug logs & test artifacts](${ARTIFACT_URL}#artifacts)"
+          [Download test diagnostics](${ARTIFACT_URL}#artifacts)"
 
           # Update or create comment
           EXISTING=$(gh api "repos/$REPO/issues/$PR_NUM/comments" \
@@ -777,8 +733,13 @@ jobs:
         if: always()
         run: |
           mkdir -p test-artifacts
-          [ -d "tests/output" ] && cp -r tests/output/* test-artifacts/ 2>/dev/null || true
-          [ -d "debug-log" ] && cp -r debug-log test-artifacts/debug-log 2>/dev/null || true
+          # The artifacts are public. Collect metrics and runner status only.
+          for file in tests/output/metrics-*.json; do
+            if [ -f "$file" ]; then
+              cp "$file" test-artifacts/
+            fi
+          done
+          printf '%s\n' "Test step: ${{ steps.tests.outcome }}" > test-artifacts/test-status.txt
 
       - name: Upload test artifacts
         if: always()
@@ -812,19 +773,6 @@ jobs:
           gh release upload "${GITHUB_REF_NAME}" metrics-baseline.json \
             --repo "${{ github.repository }}" --clobber
           echo "✅ Baseline uploaded to release ${GITHUB_REF_NAME}"
-
-      - name: Upload debug log to release
-        if: startsWith(github.ref, 'refs/tags/v') && matrix.shard == 'llm-interaction' && matrix.manager_runtime == 'openclaw' && matrix.worker_runtime == 'openclaw' && always()
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          if [ -d debug-log ]; then
-            cd debug-log && zip -r ../debug-log.zip . && cd ..
-            gh release upload "${GITHUB_REF_NAME}" debug-log.zip \
-              --repo "${{ github.repository }}" --clobber
-            echo "✅ Debug log uploaded to release ${GITHUB_REF_NAME}"
-          fi
 
       - name: Cleanup
         if: always()
@@ -942,19 +890,6 @@ jobs:
           echo "Baseline generated for version ${VERSION}"
           cat metrics-baseline.json | jq '{totals: .totals, by_role: .by_role}'
 
-      - name: Export debug logs
-        if: always()
-        continue-on-error: true
-        run: |
-          python3 scripts/export-debug-log.py --range 2h --no-redact
-          DEBUG_DIR=$(ls -td debug-log/*/ 2>/dev/null | head -1)
-          if [ -n "$DEBUG_DIR" ]; then
-            cd debug-log && zip -r ../debug-log.zip . && cd ..
-            echo "Debug log exported: $(du -sh debug-log.zip | cut -f1)"
-          else
-            echo "No debug logs generated"
-          fi
-
       - name: Upload baseline to release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -963,21 +898,6 @@ jobs:
           gh release upload "${VERSION}" metrics-baseline.json \
             --repo "${{ github.repository }}" --clobber
           echo "✅ Baseline uploaded to release ${VERSION}"
-
-      - name: Upload debug log to release
-        if: always()
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          VERSION=${{ steps.version.outputs.version }}
-          if [ -f debug-log.zip ]; then
-            gh release upload "${VERSION}" debug-log.zip \
-              --repo "${{ github.repository }}" --clobber
-            echo "✅ Debug log uploaded to release ${VERSION}"
-          else
-            echo "No debug log to upload"
-          fi
 
       - name: Cleanup
         if: always()

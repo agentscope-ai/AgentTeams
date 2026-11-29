@@ -29,7 +29,7 @@ func TestMainTaskTraceViewLoadsAggregateAgentPageAndSingleSpan(t *testing.T) {
 			}
 			rows := []map[string]any{}
 			for _, p := range [][2]string{{good, "alpha"}, {foreign, "other"}} {
-				rows = append(rows, map[string]any{"id": p[0], "userId": "worker", "timestamp": "2026-11-29T10:04:00Z", "metadata": map[string]any{"agentteams.main_task.id": "main", "agentteams.task.id": "exec-one", "agentteams.team.id": p[1]}})
+				rows = append(rows, map[string]any{"id": p[0], "userId": "deleted-worker", "timestamp": "2026-11-29T10:04:00Z", "metadata": map[string]any{"agentteams.main_task.id": "main", "agentteams.task.id": "exec-one", "agentteams.team.id": p[1]}})
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": rows, "meta": map[string]int{"totalPages": 1}})
 		case "/api/public/metrics":
@@ -74,7 +74,7 @@ func TestMainTaskTraceViewLoadsAggregateAgentPageAndSingleSpan(t *testing.T) {
 	if summary.Code != 200 || json.Unmarshal(summary.Body.Bytes(), &overview) != nil || overview.Total.Tokens != 9403384 || overview.Total.ErrorSpans != 7040 || len(overview.Agents) != 1 || !overview.MetricsAvailable || metrics.Load() != 1 || pages.Load() != 0 || bodies.Load() != 0 || summary.Body.Len() > 1500 {
 		t.Fatalf("summary contract: %d %s", summary.Code, summary.Body.String())
 	}
-	page := call("alpha", "view=timeline&agent=worker&page=2")
+	page := call("alpha", "view=timeline&agent=deleted-worker&page=2")
 	if page.Code != 200 || pages.Load() != 1 || bodies.Load() != 0 || !strings.Contains(page.Body.String(), `"tokens":12`) {
 		t.Fatalf("timeline: %d %s", page.Code, page.Body.String())
 	}

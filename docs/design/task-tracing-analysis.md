@@ -115,10 +115,24 @@ go test ./internal/server -run '^TestQwenPawLangfuseAcceptance$' -count=1 -v -ti
 
 规模约束：原生运行时可能产生数百条 Trace。详情查询应使用 observations 的 `traceId` 多值筛选，每批最多 100 个已授权 Trace ID，逐页读取并逐条验证归属；禁止逐 Trace 串行发起一次查询，也禁止截断记录后仍宣称完整。Langfuse 返回异常、分页缺失或越界 observation 时，整次查询返回失败。相关协议参考：https://js.reference.langfuse.com/%2F/interfaces/_langfuse_core.legacy.GetObservationsRequest.html 。本地实际 Langfuse v3 已验证该筛选可用；后端不支持时保留明确错误，不取消权限或范围筛选。
 
-### Dashboard overview and drill-down
+### Dashboard trace list and task views
 
-`GET /api/v1/tasks/{taskID}/trace-view` uses the same task scope and authorization as the full bundle. The legacy bundle remains available for CLI and explicit diagnosis.
+The browser has two views. The Trace list filters one newest-first stream by team, optional Worker name, and start time. The task view uses the existing authorized team task index, then shows the overall summary and Worker breakdown, with one Worker timeline open at a time.
+
+| Request | Output |
+| --- | --- |
+| `GET /api/v1/traces?view=summary&team=…&worker=…&hours=24&page=1` | Trace IDs, Worker names, start/end when available, model/tool calls and failures, and reported model tokens. Custom UTC ranges use `since` (inclusive) and `until` (exclusive). |
+| `GET /api/v1/traces/{traceID}?view=timeline&page=1` | One authorized Trace header and a 25-step timeline page; no span bodies in the response. Pass the returned `as_of` on later pages. |
+| `GET /api/v1/traces/{traceID}?view=span&span_id=…` | One step verified to belong to that authorized trace. |
+| `GET /api/v1/tasks?team=…` | Existing authorized task index, with the browser selecting main task records. |
+| `GET /api/v1/tasks/{taskID}/trace-view?team=…` | Task summary, Worker timeline, or one span, depending on `view`. |
+
+For the Trace list, Controller stops scanning headers once it finds the requested authorized page and a look-ahead row. While it has not exhausted the result set, the counts are lower bounds (`meta.totalExact=false`); `meta.hasMore` means at least one more authorized row is known. Metrics queries cover only the returned IDs. Calls are recorded GENERATION/TOOL observations, and failures are those observations marked ERROR. Unknown counts or usage are not rendered as zero; zero-only usage groups conservatively count as unknown for token completeness on v3. An end time is only shown when a matching root-name duration can be inferred. The unqualified list/detail endpoints are unchanged for explicit exports and CLI reads. AgentLoop retains legacy behavior.
+
+
+
+`GET /api/v1/tasks/{taskID}/trace-view` uses the authorized task and its Team as its read boundary, independent of today’s Worker roster. Trace scope must still match both the resolved task (or its verified legacy room) and team; generic Trace access keeps the existing Worker-level authorization. The legacy bundle remains available for CLI and explicit diagnosis.
 
 - `view=summary` discovers authorized traces, then requests Langfuse v1 Metrics grouped by trace ID, type and level. It never loads observation pages or falls back to the full bundle. Metrics unavailable within the bounded summary budget do not prevent opening an Agent timeline.
-- `view=timeline&agent=…&page=1&trace_page=1&as_of=…` authorizes the Agent and loads one page of at most 25 observations from up to 100 trace IDs; no bodies are returned to Dashboard. Set `infrastructure=true` to include HTTP spans. The v3 API transfers the selected page's I/O to Controller because its observations endpoint lacks a field projection. Trace discovery retains trace-level I/O coupling on v3 to preserve task and worker metadata authorization.
+- `view=timeline&agent=…&page=1&trace_page=1&as_of=…` matches the recorded Worker name (not a current Worker resource or UUID) and loads one page of at most 25 observations from up to 100 trace IDs; no bodies are returned to Dashboard. Set `infrastructure=true` to include HTTP spans. The v3 API transfers the selected page's I/O to Controller because its observations endpoint lacks a field projection. Trace discovery retains trace-level I/O coupling on v3 to preserve task and worker metadata authorization.
 - `view=span&trace_id=…&span_id=…&as_of=…` returns detail for exactly one step, only if both IDs match the authorized task scope. Missing usage is not a billing total. All views are authorized independently.

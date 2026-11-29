@@ -95,7 +95,14 @@ func traceWorkerFilter(workers map[string]traceWorkerAccess, params url.Values) 
 			seen[worker.RuntimeName] = true
 		}
 	}
-	filters := []map[string]any{{"type": "stringOptions", "column": "userId", "operator": "any of", "value": names}}
+	return traceDiscoveryFilter(names, params)
+}
+
+func traceDiscoveryFilter(names []string, params url.Values) string {
+	filters := []map[string]any{}
+	if names != nil {
+		filters = append(filters, map[string]any{"type": "stringOptions", "column": "userId", "operator": "any of", "value": names})
+	}
 	add := func(kind, column, operator string, value any) {
 		filters = append(filters, map[string]any{"type": kind, "column": column, "operator": operator, "value": value})
 	}
@@ -196,6 +203,9 @@ func (h *ProjectHandler) ListTraces(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	params := url.Values{"tags": {"agentteams", "worker-turn"}, "orderBy": {"timestamp.desc"}}
+	if query.Get("view") == "summary" {
+		params.Set("fields", "core,io")
+	}
 	if session := query.Get("session"); session != "" {
 		params.Set("sessionId", session)
 	} else if since.IsZero() && until.IsZero() {
@@ -220,6 +230,9 @@ func (h *ProjectHandler) ListTraces(w http.ResponseWriter, r *http.Request) {
 	}
 	params.Set("filter", traceWorkerFilter(workers, params))
 	visible := make([]map[string]any, 0)
+	summary := query.Get("view") == "summary"
+	offset := (page - 1) * limit
+	more := false
 	if len(workers) > 0 {
 		config, err := h.langfuseConfiguration(r.Context())
 		if err != nil {
@@ -228,58 +241,96 @@ func (h *ProjectHandler) ListTraces(w http.ResponseWriter, r *http.Request) {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 		defer cancel()
-		rows, err := config.readPages(ctx, "traces", params)
-		if err != nil {
-			httputil.WriteError(w, 502, err.Error())
-			return
-		}
-		for _, row := range rows {
-			if !traceIsVisible(row, workers) {
-				continue
-			}
-			if !since.IsZero() || !until.IsZero() {
-				at, err := time.Parse(time.RFC3339Nano, str(row["timestamp"]))
-				if err != nil || (!since.IsZero() && at.Before(since)) || (!until.IsZero() && !at.Before(until)) {
+		collect := func(rows []map[string]any) {
+			for _, row := range rows {
+				if !traceIsVisible(row, workers) {
 					continue
 				}
-			}
-			if runtime := query.Get("runtime"); runtime != "" {
-				actual := traceField(row, "agentteams.runtime")
-				if actual == "" {
-					tags, _ := row["tags"].([]any)
-					for _, tag := range tags {
-						if str(tag) == runtime {
-							actual = runtime
-						}
+				if !since.IsZero() || !until.IsZero() {
+					at, err := time.Parse(time.RFC3339Nano, str(row["timestamp"]))
+					if err != nil || (!since.IsZero() && at.Before(since)) || (!until.IsZero() && !at.Before(until)) {
+						continue
 					}
 				}
-				if actual != runtime {
+				if runtime := query.Get("runtime"); runtime != "" {
+					actual := traceField(row, "agentteams.runtime")
+					if actual == "" {
+						tags, _ := row["tags"].([]any)
+						for _, tag := range tags {
+							if str(tag) == runtime {
+								actual = runtime
+							}
+						}
+					}
+					if actual != runtime {
+						continue
+					}
+				}
+				if selected := query.Get("worker"); selected != "" && str(row["userId"]) != workers[selected].RuntimeName {
 					continue
 				}
-			}
-			if selected := query.Get("worker"); selected != "" && str(row["userId"]) != workers[selected].RuntimeName {
-				continue
-			}
-			match := true
-			for _, label := range []string{"task", "main_task", "team", "project", "room"} {
-				if value := query.Get(label); value != "" && traceIdentity(row, label) != value {
+				match := true
+				for _, label := range []string{"task", "main_task", "team", "project", "room"} {
+					if value := query.Get(label); value != "" && traceIdentity(row, label) != value {
+						match = false
+					}
+				}
+				if query.Get("session") != "" && str(row["sessionId"]) != query.Get("session") {
 					match = false
 				}
+				if !match {
+					continue
+				}
+				item := map[string]any{}
+				for _, key := range []string{"id", "name", "timestamp", "userId", "sessionId", "tags", "metadata", "latency", "totalCost"} {
+					if query.Get("view") == "summary" && key == "metadata" {
+						continue
+					}
+					item[key] = row[key]
+				}
+				visible = append(visible, item)
 			}
-			if query.Get("session") != "" && str(row["sessionId"]) != query.Get("session") {
-				match = false
+		}
+		if summary {
+			// Stop once the requested visible page and one look-ahead row have
+			// been authorized. Backend totals can include rows rejected by the
+			// post-check; never expose those counts or rows.
+			params.Set("limit", strconv.Itoa(max(20, limit)))
+			for next := 1; ; next++ {
+				if next > 1000 {
+					httputil.WriteError(w, 502, "trace list exceeds 1000 backend pages")
+					return
+				}
+				params.Set("page", strconv.Itoa(next))
+				var raw struct {
+					Data []map[string]any `json:"data"`
+					Meta struct {
+						TotalPages *int `json:"totalPages"`
+					} `json:"meta"`
+				}
+				if err := config.get(ctx, "traces?"+params.Encode(), &raw); err != nil || raw.Meta.TotalPages == nil || *raw.Meta.TotalPages < 0 {
+					httputil.WriteError(w, 502, "unable to read trace page")
+					return
+				}
+				collect(raw.Data)
+				if next >= *raw.Meta.TotalPages {
+					break
+				}
+				if len(visible) > offset+limit {
+					more = true // Exact authorized total is not yet known.
+					break
+				}
 			}
-			if !match {
-				continue
+		} else {
+			rows, err := config.readPages(ctx, "traces", params)
+			if err != nil {
+				httputil.WriteError(w, 502, err.Error())
+				return
 			}
-			item := map[string]any{}
-			for _, key := range []string{"id", "name", "timestamp", "userId", "sessionId", "tags", "metadata", "latency", "totalCost"} {
-				item[key] = row[key]
-			}
-			visible = append(visible, item)
+			collect(rows)
 		}
 	}
-	start := (page - 1) * limit
+	start := offset
 	if start > len(visible) {
 		start = len(visible)
 	}
@@ -287,10 +338,26 @@ func (h *ProjectHandler) ListTraces(w http.ResponseWriter, r *http.Request) {
 	if end > len(visible) {
 		end = len(visible)
 	}
-	httputil.WriteJSON(w, 200, map[string]any{"data": visible[start:end], "meta": map[string]int{"page": page, "totalItems": len(visible), "totalPages": (len(visible) + limit - 1) / limit}})
+	items := visible[start:end]
+	if query.Get("view") == "summary" && len(items) > 0 {
+		config, err := h.langfuseConfiguration(r.Context())
+		if err == nil {
+			config.addTraceListStats(r.Context(), items)
+		}
+	}
+	meta := map[string]any{"page": page, "totalItems": len(visible), "totalPages": (len(visible) + limit - 1) / limit}
+	if summary {
+		meta["hasMore"] = len(visible) > end
+		meta["totalExact"] = !more
+	}
+	httputil.WriteJSON(w, 200, map[string]any{"data": items, "meta": meta})
 }
 
 func (h *ProjectHandler) GetTrace(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Has("view") {
+		h.getTraceBrowseView(w, r, r.PathValue("traceId"))
+		return
+	}
 	caller := traceReader(w, r)
 	if caller == nil {
 		return

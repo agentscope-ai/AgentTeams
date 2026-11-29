@@ -138,7 +138,7 @@ func (config langfuseQuery) taskOverviewMetrics(ctx context.Context, ids []strin
 		i, batch := start/taskTraceMetricsBatchSize, ids[start:min(start+taskTraceMetricsBatchSize, len(ids))]
 		group.Go(func() error {
 			query := map[string]any{"view": "observations", "dimensions": []map[string]string{{"field": "traceId"}, {"field": "type"}, {"field": "level"}},
-				"metrics": []map[string]string{{"measure": "count", "aggregation": "count"}, {"measure": "totalTokens", "aggregation": "sum"}},
+				"metrics": []map[string]string{{"measure": "count", "aggregation": "count"}, {"measure": "totalTokens", "aggregation": "sum"}, {"measure": "totalTokens", "aggregation": "min"}},
 				"filters": []map[string]any{taskTraceMetricsFilter(batch)}, "fromTimestamp": from, "toTimestamp": to}
 			payload, _ := json.Marshal(query)
 			var result struct {
@@ -246,6 +246,7 @@ func makeTaskTraceOverview(ctx context.Context, config langfuseQuery, bundle tas
 }
 
 type taskTraceTimelineStep struct {
+	Model    string `json:"model,omitempty"`
 	ID       string `json:"id"`
 	TraceID  string `json:"traceId"`
 	ParentID string `json:"parentObservationId,omitempty"`
@@ -301,7 +302,7 @@ func (config langfuseQuery) taskTimeline(ctx context.Context, view taskTraceView
 		if !allowed[traceID] || !taskSpanIDPattern.MatchString(id) {
 			return result, fmt.Errorf("invalid Langfuse timeline scope")
 		}
-		step := taskTraceTimelineStep{ID: id, TraceID: traceID, ParentID: str(row["parentObservationId"]), Name: str(row["name"]), Type: str(row["type"]), Level: str(row["level"]), Start: str(row["startTime"]), End: str(row["endTime"])}
+		step := taskTraceTimelineStep{Model: str(row["model"]), ID: id, TraceID: traceID, ParentID: str(row["parentObservationId"]), Name: str(row["name"]), Type: str(row["type"]), Level: str(row["level"]), Start: str(row["startTime"]), End: str(row["endTime"])}
 		if usage, ok := row["usageDetails"].(map[string]any); ok {
 			if n, ok := nonnegativeMetric(usage, "total"); ok {
 				step.Tokens = &n

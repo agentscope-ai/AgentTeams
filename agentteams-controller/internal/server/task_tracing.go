@@ -372,10 +372,15 @@ func (h *ProjectHandler) writeTaskTraces(w http.ResponseWriter, r *http.Request,
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
-	workers, err := h.traceWorkers(ctx, caller)
-	if err != nil {
-		httputil.WriteError(w, 503, "cannot verify trace resource scope")
-		return
+	var workers map[string]traceWorkerAccess
+	// The new main-task views inherit the authorized task/team resource, not
+	// the current Worker roster. Historical Workers may already be deleted.
+	if view == nil {
+		workers, err = h.traceWorkers(ctx, caller)
+		if err != nil {
+			httputil.WriteError(w, 503, "cannot verify trace resource scope")
+			return
+		}
 	}
 	// Query the authoritative task scope without a lower time cutoff, so late spans, retries,
 	// old rounds and reverse causal references are discoverable.
@@ -390,15 +395,30 @@ func (h *ProjectHandler) writeTaskTraces(w http.ResponseWriter, r *http.Request,
 		queriedAt = view.asOf.Format(time.RFC3339Nano)
 		params.Set("toTimestamp", queriedAt)
 	}
+	if view != nil && view.mode == "timeline" {
+		params.Set("userId", view.agent)
+	}
+	common := func() string {
+		if view == nil {
+			return traceWorkerFilter(workers, params)
+		}
+		var filters []map[string]any
+		_ = json.Unmarshal([]byte(traceDiscoveryFilter(nil, params)), &filters)
+		if view.mode == "span" {
+			filters = append(filters, traceExactIDFilter(view.traceID))
+		}
+		encoded, _ := json.Marshal(filters)
+		return string(encoded)
+	}
 	if scopeLabel == "main_task" && scopeRoom != "" {
 		params["tags"] = []string{"agentteams"}
 		var filters []map[string]any
-		_ = json.Unmarshal([]byte(traceWorkerFilter(workers, params)), &filters)
+		_ = json.Unmarshal([]byte(common()), &filters)
 		filters = append(filters, map[string]any{"type": "arrayOptions", "column": "tags", "operator": "any of", "value": []string{"main_task:" + scopeID, "room:" + scopeRoom}})
 		encoded, _ := json.Marshal(filters)
 		params.Set("filter", string(encoded))
 	} else {
-		params.Set("filter", traceWorkerFilter(workers, params))
+		params.Set("filter", common())
 	}
 	rows, err := config.readPages(ctx, "traces", params)
 	if err != nil {
@@ -432,7 +452,13 @@ func (h *ProjectHandler) writeTaskTraces(w http.ResponseWriter, r *http.Request,
 		if scopeLabel == "main_task" && scopeRoom != "" && traceIdentity(row, "main_task") == "" && traceIdentity(row, "room") == scopeRoom {
 			scopeMatches = true
 		}
-		if !traceIsVisible(row, workers) || !scopeMatches || !allowedTeams[traceIdentity(row, "team")] || !traceIDPattern.MatchString(id) {
+		worker := str(row["userId"])
+		recordedWorker := traceField(row, "agentteams.worker.name")
+		visibleWorker := worker != "" && (recordedWorker == "" || recordedWorker == worker)
+		if view == nil {
+			visibleWorker = traceIsVisible(row, workers)
+		}
+		if !visibleWorker || !scopeMatches || !allowedTeams[traceIdentity(row, "team")] || !traceIDPattern.MatchString(id) {
 			continue
 		}
 		// Replaced nodes leave the active DAG but retain their execution records.

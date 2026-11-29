@@ -305,11 +305,24 @@ func (h *ProjectHandler) GetTaskTraces(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, 404, "task not found")
 		return
 	}
-	h.writeTaskTraces(w, r, projectID, taskID, team, names, tasks, related == "true", "project", projectID, "", "")
+	h.writeTaskTraces(w, r, projectID, taskID, team, names, tasks, related == "true", "project", projectID, "", "", nil)
 }
 
 // GetMainTaskTraces uses the same authorized Task storage scope as Task reads.
 func (h *ProjectHandler) GetMainTaskTraces(w http.ResponseWriter, r *http.Request) {
+	h.getMainTaskTraces(w, r, nil)
+}
+
+func (h *ProjectHandler) GetMainTaskTraceView(w http.ResponseWriter, r *http.Request) {
+	view, err := parseTaskTraceView(r.URL.Query())
+	if err != nil {
+		httputil.WriteError(w, 400, err.Error())
+		return
+	}
+	h.getMainTaskTraces(w, r, &view)
+}
+
+func (h *ProjectHandler) getMainTaskTraces(w http.ResponseWriter, r *http.Request, view *taskTraceViewRequest) {
 	caller := traceReader(w, r)
 	if caller == nil {
 		return
@@ -347,10 +360,10 @@ func (h *ProjectHandler) GetMainTaskTraces(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	tasks := append([]projectTaskMeta{{TaskID: id, Title: record.Title, Status: record.Status}}, record.Tasks...)
-	h.writeTaskTraces(w, r, record.ProjectID, id, team, names, tasks, true, "main_task", id, record.RoomID, strings.TrimSuffix(key, id+"/meta.json"))
+	h.writeTaskTraces(w, r, record.ProjectID, id, team, names, tasks, true, "main_task", id, record.RoomID, strings.TrimSuffix(key, id+"/meta.json"), view)
 }
 
-func (h *ProjectHandler) writeTaskTraces(w http.ResponseWriter, r *http.Request, projectID, taskID, team string, names map[string]string, tasks []projectTaskMeta, related bool, scopeLabel, scopeID, scopeRoom, taskPrefix string) {
+func (h *ProjectHandler) writeTaskTraces(w http.ResponseWriter, r *http.Request, projectID, taskID, team string, names map[string]string, tasks []projectTaskMeta, related bool, scopeLabel, scopeID, scopeRoom, taskPrefix string, view *taskTraceViewRequest) {
 	caller := authpkg.CallerFromContext(r.Context())
 	config, err := h.langfuseConfiguration(r.Context())
 	if err != nil {
@@ -370,6 +383,13 @@ func (h *ProjectHandler) writeTaskTraces(w http.ResponseWriter, r *http.Request,
 	// Observations are read below in authorized batches. Avoid asking trace
 	// discovery to aggregate the same observations and metrics again.
 	params := url.Values{"tags": {"agentteams", scopeLabel + ":" + scopeID}, "fields": {"core,io"}, "toTimestamp": {queriedAt}}
+	// Langfuse v3 exposes trace metadata only in the io field group.
+	// Keep exactly the legacy authorization checks (including tag/metadata
+	// disagreement). Lightweight views still never load all observations.
+	if view != nil && !view.asOf.IsZero() {
+		queriedAt = view.asOf.Format(time.RFC3339Nano)
+		params.Set("toTimestamp", queriedAt)
+	}
 	if scopeLabel == "main_task" && scopeRoom != "" {
 		params["tags"] = []string{"agentteams"}
 		var filters []map[string]any
@@ -461,6 +481,10 @@ func (h *ProjectHandler) writeTaskTraces(w http.ResponseWriter, r *http.Request,
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
+	if view != nil {
+		h.writeTaskTraceView(ctx, w, config, *view, bundle, ids, visible)
+		return
+	}
 	observationsByTrace, err := config.readTraceObservations(ctx, ids)
 	if err != nil {
 		httputil.WriteError(w, 502, err.Error())

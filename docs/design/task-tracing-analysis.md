@@ -114,3 +114,9 @@ go test ./internal/server -run '^TestQwenPawLangfuseAcceptance$' -count=1 -v -ti
 
 
 规模约束：原生运行时可能产生数百条 Trace。详情查询应使用 observations 的 `traceId` 多值筛选，每批最多 100 个已授权 Trace ID，逐页读取并逐条验证归属；禁止逐 Trace 串行发起一次查询，也禁止截断记录后仍宣称完整。Langfuse 返回异常、分页缺失或越界 observation 时，整次查询返回失败。相关协议参考：https://js.reference.langfuse.com/%2F/interfaces/_langfuse_core.legacy.GetObservationsRequest.html 。本地实际 Langfuse v3 已验证该筛选可用；后端不支持时保留明确错误，不取消权限或范围筛选。
+
+### 通用 Trace 列表
+
+通用列表通过 `GET /api/v1/traces?view=summary&team=…&worker=…&hours=24&page=1` 加载。自选时间使用 RFC 3339 的 `since`（含）和 `until`（不含）。Controller 只读到当前可见页及用于判断下一页的记录；统计只聚合当前页 Trace 的模型/工具调用、失败次数和已上报 Token，不调用步骤列表。可判断时返回结束时间，未知指标不显示为零。
+
+点开单条记录才调用 `GET /api/v1/traces/{traceId}?view=timeline&page=1`，每页最多 25 个步骤；后续页复用返回的 `as_of`。Langfuse v3 在服务间仍会发送当页步骤输入输出，Controller 不将正文返回给浏览器。点中步骤时才调用 `view=span&span_id=…` 取这一条。既有任务视图、任务 Trace 接口、完整会话导出不变。

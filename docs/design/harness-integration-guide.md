@@ -128,6 +128,14 @@ MCP 连接会话与任务、聊天及原生 Agent 会话分别管理。HTTP MCP 
 
 ## 四、回执、交付与可观测性
 
+### MCP 大文件临时转存
+
+所有 Harness 在已绑定执行任务的工具调用中，使用 Core 的 `shared/lib/mcp_local_files.py` 处理大型内联文件。适配器从已核验的任务上下文获取 `scratchDirectory`。在结果进入模型、原生会话、执行回执和 Trace 前，把原始字节写到当前 Worker 的该临时目录，只交给下游简短摘要和 `localFile` 引用。引用包含 `path`、`sha256`、`mimeType`、`size`。可选预览须有独立大小限制，文件可按需在同一 Worker 内读取。
+
+临时文件随 Worker 任务工作区生命周期处理。任务附件继续承载正式输入文档和经提交的输出产物。需要交付临时文件中的内容时，执行者按既有任务提交协议生成正式输出。转存不改变原工具的审批、执行或回执绑定。落盘失败时返回可识别的临时转存错误，保留上游已返回事实，由执行者决定如何恢复。
+
+接入验收使用同一份超过内联阈值的文件，核对本地文件哈希，确认模型、会话和 Trace 收到引用，任务附件列表未新增条目。小结果和明确失败沿用原有处理，覆盖同一 Worker 的多任务隔离。
+
 - **工具回执。** 框架把已验证的返回事实放入当前工具上下文，描述实际状态、候选版本与通知状态。排队、发出、接收和验收分别以各自证据为准。stdio 原生桥接的 stdout 输出严格 JSON。诊断日志使用 stderr。
 - **终态回告。** Controller 用最初派单身份将报告和附件投递到原始 Human 会话。Manager 框架通过公共 `delivery_context` 或已确认的 `GET /api/v1/task-deliveries?roomId=…` 读取事实，在原会话自然进入模型的轮次同步。可用 `inputText` 重取用户明确引用的 Task。确认进入实际上下文后再持久化 `ack_delivery_context`。会话压缩后，终态事实仍需到达当前模型调用。
 - **来源追踪。** 模型和工具保留实际 session/turn ID，导出通过真实模型输入核验的 `agentteams.input.event_ids`、协调 `agentteams.coordination.id/kind`、执行 `agentteams.execution.generation`，以及实际事件、房间、角色和任务关联。W3C 追踪载体随单次调用与延迟回执保存。合批共享的生成和工具 span 在组级去重。

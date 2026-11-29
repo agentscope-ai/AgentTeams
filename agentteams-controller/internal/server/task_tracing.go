@@ -305,24 +305,11 @@ func (h *ProjectHandler) GetTaskTraces(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, 404, "task not found")
 		return
 	}
-	h.writeTaskTraces(w, r, projectID, taskID, team, names, tasks, related == "true", "project", projectID, "", "", nil)
+	h.writeTaskTraces(w, r, projectID, taskID, team, names, tasks, related == "true", "project", projectID, "", "")
 }
 
 // GetMainTaskTraces uses the same authorized Task storage scope as Task reads.
 func (h *ProjectHandler) GetMainTaskTraces(w http.ResponseWriter, r *http.Request) {
-	h.getMainTaskTraces(w, r, nil)
-}
-
-func (h *ProjectHandler) GetMainTaskTraceView(w http.ResponseWriter, r *http.Request) {
-	view, err := parseTaskTraceView(r.URL.Query())
-	if err != nil {
-		httputil.WriteError(w, 400, err.Error())
-		return
-	}
-	h.getMainTaskTraces(w, r, &view)
-}
-
-func (h *ProjectHandler) getMainTaskTraces(w http.ResponseWriter, r *http.Request, view *taskTraceViewRequest) {
 	caller := traceReader(w, r)
 	if caller == nil {
 		return
@@ -360,10 +347,10 @@ func (h *ProjectHandler) getMainTaskTraces(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	tasks := append([]projectTaskMeta{{TaskID: id, Title: record.Title, Status: record.Status}}, record.Tasks...)
-	h.writeTaskTraces(w, r, record.ProjectID, id, team, names, tasks, true, "main_task", id, record.RoomID, strings.TrimSuffix(key, id+"/meta.json"), view)
+	h.writeTaskTraces(w, r, record.ProjectID, id, team, names, tasks, true, "main_task", id, record.RoomID, strings.TrimSuffix(key, id+"/meta.json"))
 }
 
-func (h *ProjectHandler) writeTaskTraces(w http.ResponseWriter, r *http.Request, projectID, taskID, team string, names map[string]string, tasks []projectTaskMeta, related bool, scopeLabel, scopeID, scopeRoom, taskPrefix string, view *taskTraceViewRequest) {
+func (h *ProjectHandler) writeTaskTraces(w http.ResponseWriter, r *http.Request, projectID, taskID, team string, names map[string]string, tasks []projectTaskMeta, related bool, scopeLabel, scopeID, scopeRoom, taskPrefix string) {
 	caller := authpkg.CallerFromContext(r.Context())
 	config, err := h.langfuseConfiguration(r.Context())
 	if err != nil {
@@ -372,15 +359,10 @@ func (h *ProjectHandler) writeTaskTraces(w http.ResponseWriter, r *http.Request,
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
-	var workers map[string]traceWorkerAccess
-	// The new main-task views inherit the authorized task/team resource, not
-	// the current Worker roster. Historical Workers may already be deleted.
-	if view == nil {
-		workers, err = h.traceWorkers(ctx, caller)
-		if err != nil {
-			httputil.WriteError(w, 503, "cannot verify trace resource scope")
-			return
-		}
+	workers, err := h.traceWorkers(ctx, caller)
+	if err != nil {
+		httputil.WriteError(w, 503, "cannot verify trace resource scope")
+		return
 	}
 	// Query the authoritative task scope without a lower time cutoff, so late spans, retries,
 	// old rounds and reverse causal references are discoverable.
@@ -388,37 +370,15 @@ func (h *ProjectHandler) writeTaskTraces(w http.ResponseWriter, r *http.Request,
 	// Observations are read below in authorized batches. Avoid asking trace
 	// discovery to aggregate the same observations and metrics again.
 	params := url.Values{"tags": {"agentteams", scopeLabel + ":" + scopeID}, "fields": {"core,io"}, "toTimestamp": {queriedAt}}
-	// Langfuse v3 exposes trace metadata only in the io field group.
-	// Keep exactly the legacy authorization checks (including tag/metadata
-	// disagreement). Lightweight views still never load all observations.
-	if view != nil && !view.asOf.IsZero() {
-		queriedAt = view.asOf.Format(time.RFC3339Nano)
-		params.Set("toTimestamp", queriedAt)
-	}
-	if view != nil && view.mode == "timeline" {
-		params.Set("userId", view.agent)
-	}
-	common := func() string {
-		if view == nil {
-			return traceWorkerFilter(workers, params)
-		}
-		var filters []map[string]any
-		_ = json.Unmarshal([]byte(traceDiscoveryFilter(nil, params)), &filters)
-		if view.mode == "span" {
-			filters = append(filters, traceExactIDFilter(view.traceID))
-		}
-		encoded, _ := json.Marshal(filters)
-		return string(encoded)
-	}
 	if scopeLabel == "main_task" && scopeRoom != "" {
 		params["tags"] = []string{"agentteams"}
 		var filters []map[string]any
-		_ = json.Unmarshal([]byte(common()), &filters)
+		_ = json.Unmarshal([]byte(traceWorkerFilter(workers, params)), &filters)
 		filters = append(filters, map[string]any{"type": "arrayOptions", "column": "tags", "operator": "any of", "value": []string{"main_task:" + scopeID, "room:" + scopeRoom}})
 		encoded, _ := json.Marshal(filters)
 		params.Set("filter", string(encoded))
 	} else {
-		params.Set("filter", common())
+		params.Set("filter", traceWorkerFilter(workers, params))
 	}
 	rows, err := config.readPages(ctx, "traces", params)
 	if err != nil {
@@ -452,13 +412,7 @@ func (h *ProjectHandler) writeTaskTraces(w http.ResponseWriter, r *http.Request,
 		if scopeLabel == "main_task" && scopeRoom != "" && traceIdentity(row, "main_task") == "" && traceIdentity(row, "room") == scopeRoom {
 			scopeMatches = true
 		}
-		worker := str(row["userId"])
-		recordedWorker := traceField(row, "agentteams.worker.name")
-		visibleWorker := worker != "" && (recordedWorker == "" || recordedWorker == worker)
-		if view == nil {
-			visibleWorker = traceIsVisible(row, workers)
-		}
-		if !visibleWorker || !scopeMatches || !allowedTeams[traceIdentity(row, "team")] || !traceIDPattern.MatchString(id) {
+		if !traceIsVisible(row, workers) || !scopeMatches || !allowedTeams[traceIdentity(row, "team")] || !traceIDPattern.MatchString(id) {
 			continue
 		}
 		// Replaced nodes leave the active DAG but retain their execution records.
@@ -507,10 +461,6 @@ func (h *ProjectHandler) writeTaskTraces(w http.ResponseWriter, r *http.Request,
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
-	if view != nil {
-		h.writeTaskTraceView(ctx, w, config, *view, bundle, ids, visible)
-		return
-	}
 	observationsByTrace, err := config.readTraceObservations(ctx, ids)
 	if err != nil {
 		httputil.WriteError(w, 502, err.Error())

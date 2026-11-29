@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -625,7 +627,13 @@ func (h *gatewayAssets) mcps(ctx context.Context, req gatewayAssetRequest) (any,
 			}
 			results = append(results, assetResult(err, name))
 		}
-		return map[string]any{"success": success, "results": results, "authorizedWorkers": record.AuthorizedWorkers, "pendingRemovalWorkers": record.PendingRemovalWorkers, "verified": false}, nil
+		response := map[string]any{"success": success, "results": results, "authorizedWorkers": record.AuthorizedWorkers, "pendingRemovalWorkers": record.PendingRemovalWorkers, "verified": false}
+		if req.Action == "bind" && success && h.workerKey != nil {
+			verification := h.verifyWorkerMCPBinding(ctx, record, req.Worker)
+			response["verified"] = verification["success"]
+			response["verification"] = verification
+		}
+		return response, nil
 	case "delete":
 		if len(record.AuthorizedWorkers)+len(record.PendingRemovalWorkers) > 0 {
 			return nil, assetError(409, "remove all Worker bindings before deleting MCP")
@@ -735,6 +743,36 @@ func (h *gatewayAssets) saveMCP(ctx context.Context, raw json.RawMessage) (any, 
 		return nil, err
 	}
 	return publicMCP(&record), nil
+}
+
+// Check the bound Worker's real identity without sending a business call.
+// A stale authorization projection can be refreshed only for this same grant.
+func (h *gatewayAssets) verifyWorkerMCPBinding(parent context.Context, record *managedMCP, name string) map[string]any {
+	ctx, cancel := context.WithTimeout(parent, 4*time.Second)
+	defer cancel()
+	base, baseErr := url.Parse(h.gatewayURL)
+	target, targetErr := url.Parse(record.URL)
+	if baseErr != nil || targetErr != nil || base.Host == "" || target.Host != base.Host ||
+		target.Scheme != base.Scheme || target.User != nil || target.RawQuery != "" || target.Fragment != "" ||
+		!strings.HasPrefix(target.Path, "/mcp-servers/") || path.Clean(target.Path) != target.Path {
+		return map[string]any{"success": false, "message": "saved MCP endpoint is outside the configured gateway"}
+	}
+	key, err := h.workerKey(ctx, name)
+	if err != nil || key == "" {
+		return map[string]any{"success": false, "message": "Worker gateway credentials are not available yet"}
+	}
+	probe := *record
+	probe.Probe.Key = key
+	result := verifyMCP(ctx, &probe, "", nil)
+	if status := result["httpStatus"]; status == http.StatusUnauthorized || status == http.StatusForbidden {
+		if _, err := h.mcpGateway(ctx, "PUT", "/v1/mcpServer/consumers", map[string]any{
+			"mcpServerName": record.Name, "consumers": []string{record.WorkerConsumers[name]},
+		}); err == nil {
+			result = verifyMCP(ctx, &probe, "", nil)
+		}
+	}
+	delete(result, "tools")
+	return result
 }
 
 func (h *gatewayAssets) bindMCP(ctx context.Context, record *managedMCP, name string, enable bool) error {

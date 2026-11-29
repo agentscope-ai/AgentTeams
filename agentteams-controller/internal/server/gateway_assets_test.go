@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
@@ -245,5 +246,70 @@ func TestManagedMCPRequiresVerificationBeforeGrant(t *testing.T) {
 	w := assetRequest(t, &gatewayAssets{gateway: g, resources: NewResourceHandler(nil, "default", nil, "", nil).WithOSS(store)}, "mcps", `{"action":"bind","name":"docs","worker":"a"}`)
 	if w.Code != 409 || len(g.calls) > 0 {
 		t.Fatalf("%d calls=%v", w.Code, g.calls)
+	}
+}
+
+func TestManagedMCPBindVerifiesSameWorkerAndRefreshesItsGrant(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		ready  bool
+	}{
+		{"healthy", http.StatusOK, true},
+		{"stale grant", http.StatusForbidden, true},
+		{"persistent denial", http.StatusForbidden, false},
+		{"upstream unavailable", http.StatusServiceUnavailable, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var probes atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") != "Bearer actual-worker-key" {
+					t.Error("bind verification did not use the saved Worker identity")
+				}
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				var result any
+				switch body["method"] {
+				case "initialize":
+					if attempt := probes.Add(1); tc.status != http.StatusOK && (attempt == 1 || !tc.ready) {
+						w.WriteHeader(tc.status)
+						return
+					}
+					result = map[string]any{"protocolVersion": "2025-03-26", "serverInfo": map[string]any{"name": "fixture"}}
+				case "notifications/initialized":
+					w.WriteHeader(202)
+					return
+				case "tools/list":
+					result = map[string]any{"tools": []any{}}
+				default:
+					t.Errorf("unexpected business method: %v", body["method"])
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": body["id"], "result": result})
+			}))
+			defer upstream.Close()
+			store := ossfake.NewMemory()
+			mcpPutRegistry(t, store, "docs", `{"name":"docs","managed":true,"url":"`+upstream.URL+`/mcp-servers/docs/mcp","transport":"streaminghttp","gatewayState":"ready","authorizedWorkers":["b"],"connection":{"kind":"proxy"},"verification":{"success":true}}`)
+			k := fake.NewClientBuilder().WithScheme(newServerTestScheme(t)).WithObjects(mcpTestWorker("a", ""), mcpTestWorker("b", "")).Build()
+			g := &assetGateway{}
+			h := &gatewayAssets{gateway: g, gatewayURL: upstream.URL, resources: NewResourceHandler(k, "default", nil, "", nil).WithOSS(store),
+				workerKey: func(_ context.Context, name string) (string, error) {
+					if name != "a" {
+						t.Errorf("wrong Worker: %s", name)
+					}
+					return "actual-worker-key", nil
+				}}
+			w := assetRequest(t, h, "mcps", `{"action":"bind","name":"docs","worker":"a"}`)
+			body := decodeObject(w.Body.Bytes())
+			wantCalls := 1
+			if tc.status == http.StatusForbidden {
+				wantCalls = 2
+			}
+			if w.Code != 200 || body["success"] != true || body["verified"] != tc.ready || len(g.calls) != wantCalls || probes.Load() != int32(wantCalls) {
+				t.Fatalf("response=%s calls=%v probes=%d", w.Body.String(), g.calls, probes.Load())
+			}
+			if strings.Contains(w.Body.String(), "actual-worker-key") {
+				t.Fatal("credential leaked")
+			}
+		})
 	}
 }

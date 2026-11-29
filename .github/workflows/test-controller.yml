@@ -13,6 +13,8 @@ on:
       - 'shared/lib/runtime_supervisor.py'
       - 'shared/lib/harness_health.py'
       - 'shared/tests/test_harness_health.py'
+      - 'shared/lib/mcp_local_files.py'
+      - 'shared/tests/test_mcp_local_files.py'
       - 'tests/test_worker_handoff.py'
       - 'shared/lib/worker_sessions.py'
       - 'tests/test_worker_sessions.py'
@@ -55,6 +57,8 @@ on:
       - 'shared/lib/runtime_supervisor.py'
       - 'shared/lib/harness_health.py'
       - 'shared/tests/test_harness_health.py'
+      - 'shared/lib/mcp_local_files.py'
+      - 'shared/tests/test_mcp_local_files.py'
       - 'tests/test_worker_handoff.py'
       - 'shared/lib/worker_sessions.py'
       - 'tests/test_worker_sessions.py'
@@ -192,7 +196,7 @@ jobs:
         run: |
           ruby plugins/tests/teamharness/test-contracts.rb
           python -m pytest tests/test_task_coordination.py tests/test_teamharness_notification_wait.py tests/test_qwenpaw_team_fixture.py -q
-          python -m pytest tests/test_task_recovery.py shared/tests/test_harness_health.py -q
+          python -m pytest tests/test_task_recovery.py shared/tests/test_harness_health.py shared/tests/test_mcp_local_files.py -q
           python -m pytest tests/test_worker_matrix*.py tests/test_worker_sessions.py tests/test_worker_handoff.py -q
           python -m unittest discover -s tests -p 'test_task_recovery_rpc.py' -v
           python -m unittest discover -s tests -p 'test_runtime_recovery_*.py' -v

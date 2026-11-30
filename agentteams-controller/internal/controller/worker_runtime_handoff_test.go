@@ -4,13 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/backend"
-	"github.com/agentscope-ai/AgentTeams/agentteams-controller/test/testutil/mocks"
+	"fmt"
 	"testing"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/backend"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss/ossfake"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/test/testutil/mocks"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -202,6 +203,44 @@ func TestRuntimeHandoffDeclarativeWorkerUpdatePersistsStopBeforeRecreate(t *test
 	op, _, err := store.Load(ctx, "stable")
 	if err != nil || op.Handoff == nil || op.Handoff.Phase != "stopping" || op.Handoff.Source != start || op.Handoff.TargetRuntime != "codex" || len(b.Calls.Delete) != 0 || len(b.Calls.Create) != 0 || b.stops != 1 {
 		t.Fatalf("source was not protected before common reconciliation %+v %v", op, err)
+	}
+}
+
+func TestRuntimeHandoffWaitsForTeamRuntimeConfigBeforeCreatingTarget(t *testing.T) {
+	ctx := t.Context()
+	storage := ossfake.NewMemory()
+	store := &service.WorkerRuntimeStore{Storage: storage}
+	b := &runtimeHandoffBackend{MockWorkerBackend: mocks.NewMockWorkerBackend()}
+	b.StatusFn = func(context.Context, string) (*backend.WorkerResult, error) {
+		return &backend.WorkerResult{Status: backend.StatusNotFound}, nil
+	}
+	reg := backend.NewRegistry([]backend.WorkerBackend{b})
+	r := &WorkerReconciler{RuntimeStore: store, Backend: reg}
+	w := &v1beta1.Worker{ObjectMeta: metav1.ObjectMeta{Name: "worker"}, Spec: v1beta1.WorkerSpec{WorkerName: "stable", Runtime: "qwenpaw"}}
+	op := &service.WorkerHandoff{ID: "op", Phase: "creating", Source: service.WorkerStart{InstanceID: "mock/source", Runtime: "codex"}, TargetRuntime: "qwenpaw", TargetImage: "qwenpaw:fixture"}
+	member := MemberContext{Name: "worker", RuntimeName: "stable", TeamName: "dev-team", Spec: w.Spec}
+	state := &MemberState{ProvResult: &service.WorkerProvisionResult{MatrixToken: "token"}}
+	deps := MemberDeps{Backend: reg, Provisioner: mocks.NewMockProvisioner(), EnvBuilder: mocks.NewMockEnvBuilder()}
+	writeConfig := func(runtime string) {
+		t.Helper()
+		data := fmt.Appendf(nil, `{"apiVersion":"agentteams.io/v1beta1","kind":"MemberRuntimeConfig","metadata":{"generation":1},"member":{"runtimeName":"stable","runtime":%q},"storage":{"memberPrefix":"agents/stable"}}`, runtime)
+		if err := storage.PutObject(ctx, "agents/stable/runtime/runtime.yaml", data); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeConfig("codex")
+	res, err := r.reconcileHandoffTarget(ctx, w, deps, member, state, op, "")
+	if err != nil || res.RequeueAfter <= 0 || len(b.Calls.Create) != 0 {
+		t.Fatalf("created target with stale team config: result=%v error=%v creates=%d", res, err, len(b.Calls.Create))
+	}
+
+	writeConfig("qwenpaw")
+	if _, err := r.reconcileHandoffTarget(ctx, w, deps, member, state, op, ""); err != nil {
+		t.Fatal(err)
+	}
+	if req, ok := b.LastCreateReq(); !ok || req.Runtime != "qwenpaw" {
+		t.Fatalf("target did not start after team config arrived: %+v", req)
 	}
 }
 

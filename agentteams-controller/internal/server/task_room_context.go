@@ -14,8 +14,15 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 )
 
+type taskRoomBinding struct {
+	TaskID          string `json:"taskId"`
+	TeamID          string `json:"teamId"`
+	ExecutionTaskID string `json:"executionTaskId,omitempty"`
+	pendingTool     *taskOperation
+}
+
 // roomTaskBinding resolves only the caller's own team; chat content cannot select a Task.
-func (h *TaskRecoveryHandler) roomTaskBinding(ctx context.Context, room string) (map[string]string, error) {
+func (h *TaskRecoveryHandler) roomTaskBinding(ctx context.Context, room string) (*taskRoomBinding, error) {
 	caller := authpkg.CallerFromContext(ctx)
 	if caller == nil || caller.Team == "" || (caller.Role != authpkg.RoleWorker && caller.Role != authpkg.RoleTeamLeader) {
 		return nil, nil
@@ -24,8 +31,9 @@ func (h *TaskRecoveryHandler) roomTaskBinding(ctx context.Context, room string) 
 	if err != nil {
 		return nil, err
 	}
-	var binding map[string]string
+	var binding *taskRoomBinding
 	execution := ""
+	var pendingTool *taskOperation
 	for _, prefix := range prefixes {
 		team := candidateTeam(prefix)
 		if !callerMatchesStorageTeam(caller, team, aliases) {
@@ -63,20 +71,25 @@ func (h *TaskRecoveryHandler) roomTaskBinding(ctx context.Context, room string) 
 				return nil, service.ErrWorkerStateInvalid
 			}
 			if kind == "main" {
-				if binding != nil && binding["taskId"] != id {
+				if binding != nil && binding.TaskID != id {
 					return nil, service.ErrWorkerStateConflict
 				}
-				binding = map[string]string{"taskId": id, "teamId": team}
+				binding = &taskRoomBinding{TaskID: id, TeamID: team}
 			} else if (status == "assigned" || status == "in_progress") && taskAssignedTo(task, caller.Username, caller.WorkerName, caller.MatrixUserID) {
 				if execution != "" && execution != id {
 					return nil, service.ErrWorkerStateConflict
 				}
 				execution = id
+				var owned taskExecution
+				if json.Unmarshal(task["execution"], &owned) == nil && unresolvedOperation(owned.Checkpoint) {
+					pendingTool = owned.Checkpoint.Operation
+				}
 			}
 		}
 	}
 	if binding != nil && execution != "" {
-		binding["executionTaskId"] = execution
+		binding.ExecutionTaskID = execution
+		binding.pendingTool = pendingTool
 	}
 	return binding, nil
 }
@@ -102,7 +115,8 @@ func (h *TaskRecoveryHandler) GetRoomContext(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if binding == nil {
-		binding = map[string]string{}
+		httputil.WriteJSON(w, 200, struct{}{})
+		return
 	}
 	httputil.WriteJSON(w, 200, binding)
 }

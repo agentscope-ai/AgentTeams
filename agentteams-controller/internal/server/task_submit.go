@@ -27,12 +27,13 @@ type taskSubmitRequest struct {
 }
 
 type taskSubmission struct {
-	ID         string            `json:"id"`
-	Digest     string            `json:"digest"`
-	Request    taskSubmitRequest `json:"request"`
-	Generation uint64            `json:"generation"`
-	ProcessID  string            `json:"process_id"`
-	InstanceID string            `json:"instance_id"`
+	ID                 string            `json:"id"`
+	Digest             string            `json:"digest"`
+	Request            taskSubmitRequest `json:"request"`
+	Generation         uint64            `json:"generation"`
+	ProcessID          string            `json:"process_id"`
+	InstanceID         string            `json:"instance_id"`
+	PendingOperationID string            `json:"pending_operation_id,omitempty"`
 }
 
 // SubmitTask commits a candidate and its notification intent atomically.
@@ -80,6 +81,7 @@ func (h *ProjectHandler) SubmitTask(w http.ResponseWriter, r *http.Request) {
 	canonical, _ := json.Marshal(input)
 	sum := sha256.Sum256(canonical)
 	digest := hex.EncodeToString(sum[:])
+	successful := input.Status == "SUCCESS" || input.Status == "SUCCESS_WITH_NOTES"
 	key, team, ok := h.resolveTaskMetaCommitKey(w, r, id)
 	if !ok {
 		return
@@ -92,7 +94,7 @@ func (h *ProjectHandler) SubmitTask(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 503, "task snapshot unavailable")
 			return
 		}
-		execution, ok := h.ownedTaskExecutionForReport(w, r, raw, input.Status == "BLOCKED")
+		execution, ok := h.ownedTaskExecution(w, r, raw, successful || input.Status == "BLOCKED")
 		if !ok {
 			return
 		}
@@ -181,7 +183,11 @@ func (h *ProjectHandler) SubmitTask(w http.ResponseWriter, r *http.Request) {
 		identity, _ := json.Marshal([]any{team, id, execution.Generation, execution.ProcessID, execution.InstanceID, digest})
 		submissionHash := sha256.Sum256(identity)
 		submissionID := hex.EncodeToString(submissionHash[:])
-		task["task_submission"] = taskSubmission{submissionID, digest, input, execution.Generation, execution.ProcessID, execution.InstanceID}
+		submission := taskSubmission{ID: submissionID, Digest: digest, Request: input, Generation: execution.Generation, ProcessID: execution.ProcessID, InstanceID: execution.InstanceID}
+		if successful && unresolvedOperation(execution.Checkpoint) {
+			submission.PendingOperationID = execution.Checkpoint.Operation.ID
+		}
+		task["task_submission"] = submission
 		task["status"], task["submission_id"], task["summary"], task["result_status"] = "submitted", submissionID, input.Summary, input.Status
 		task["result_path"] = "shared/tasks/" + id + "/artifacts/" + reportDigest
 		task["deliverables"], task["deliverable_refs"] = deliverables, input.Artifacts
@@ -190,7 +196,7 @@ func (h *ProjectHandler) SubmitTask(w http.ResponseWriter, r *http.Request) {
 		event := coordinationEvent{Kind: "task_submitted", TaskID: id, MainTaskID: coordinationString(task, "main_task_id"), ProjectID: coordinationString(task, "project_id"), SubmissionID: submissionID}
 		task["task_notifications"] = map[string]taskNotificationIntent{"submitted": {Event: event, ActorRole: caller.Role, ActorName: caller.Username, Team: caller.Team, Status: "pending"}}
 		appendTaskOperationHistory(task, "in_progress", "submitted", "submit_task", authzActor(caller))
-		if direct && (input.Status == "SUCCESS" || input.Status == "SUCCESS_WITH_NOTES") {
+		if direct && successful {
 			task["task_handoff"] = taskHandoff{SubmissionID: submissionID, ActorName: caller.Username, ActorRole: caller.Role, Note: input.Handoff}
 			task["status"] = "completed"
 			delete(task, "task_notifications")

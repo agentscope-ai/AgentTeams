@@ -280,7 +280,13 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 			rejectedAmend := saved.State == "unknown" && saved.Action == "amend" &&
 				saved.TaskKey == scope.TaskKey && saved.TaskID == scope.TaskID &&
 				authoritativeTask.Kind == "main"
-			if !retryPlan && !rejectedAmend {
+			retrySubmit := saved.State == "unknown" && saved.Action == "submit" &&
+				saved.TaskKey == scope.TaskKey && saved.Generation == scope.Generation &&
+				authoritativeTask.Kind == "execution" && authoritativeTask.Status == "in_progress" &&
+				authoritativeTask.SubmissionID == "" &&
+				(input.Mode == "admit" && scope.Action == "get" ||
+					input.Mode == "begin" && (scope.Action == "begin" || scope.Action == "submit"))
+			if !retryPlan && !rejectedAmend && !retrySubmit {
 				httputil.WriteJSON(w, 200, map[string]any{"mode": "verify", "operationId": saved.ID, "authority": authority})
 				return
 			}

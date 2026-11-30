@@ -224,8 +224,9 @@ func TestTaskSubmitBlockedPreservesUnconfirmedOperation(t *testing.T) {
 		want                          int
 	}{
 		{"blocked report", "BLOCKED", "process-1", "worker-cr", 200},
-		{"success remains fenced", "SUCCESS", "process-1", "worker-cr", 409},
+		{"success while tool awaits verification", "SUCCESS", "process-1", "worker-cr", 200},
 		{"old process", "BLOCKED", "other-process", "worker-cr", 409},
+		{"old process cannot deliver success", "SUCCESS", "other-process", "worker-cr", 409},
 		{"other worker", "BLOCKED", "process-1", "other-worker", 403},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

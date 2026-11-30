@@ -7,7 +7,120 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 )
+
+func TestTaskHandoffResubmitsReportWithPendingTool(t *testing.T) {
+	h, store, leader, _ := taskPlanFixture(t)
+	plan := planRequest()
+	plan.Nodes = append(plan.Nodes[:1], taskPlanNode{ID: "test", AssignedTo: "second-cr", Spec: "Test the report", DependsOn: []string{"A"}})
+	if w := callPlan(h, leader, plan); w.Code != http.StatusOK {
+		t.Fatal(w.Body.String())
+	}
+	id := taskPlanExecutionID("alpha", "main", "A")
+	key := "teams/alpha/shared/tasks/" + id + "/meta.json"
+	caller := &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "worker-cr", Team: "alpha"}
+	worker, err := h.coordination.worker(t.Context(), caller.Username)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := service.WorkerStart{InstanceID: "instance-1", ProcessID: "canonical-process", Runtime: "qwenpaw"}
+	if _, _, err := (&service.WorkerMatrixStore{Storage: store}).Start(t.Context(), worker.Spec.EffectiveWorkerName(worker.Name), start, ""); err != nil {
+		t.Fatal(err)
+	}
+	task, err := h.coordination.read(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task["execution"] = taskExecution{Generation: 1, InstanceID: "instance-1", ProcessID: "canonical-process", State: "active"}
+	putTask(store, key, task)
+	initial := httptest.NewRequest(http.MethodPost, "/begin", nil)
+	initial.SetPathValue("id", id)
+	initial.Header.Set("X-AgentTeams-Process-ID", "canonical-process")
+	initialResponse := httptest.NewRecorder()
+	h.BeginTask(initialResponse, withCaller(initial, caller))
+	if initialResponse.Code != http.StatusOK {
+		t.Fatal(initialResponse.Body.String())
+	}
+	task, err = h.coordination.read(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task["execution"] = taskExecution{Generation: 1, InstanceID: "instance-1", ProcessID: "canonical-process", State: "needs_verification",
+		Checkpoint: &taskCheckpoint{Version: 4, Operation: &taskOperation{ID: "tools:interrupted", State: "started", Evidence: "original tool record"}}}
+	putTask(store, key, task)
+	submit := map[string]any{"action": "submit", "taskId": id, "summary": "Existing completed report", "files": []string{"report.txt"}}
+	_, first := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": submit})
+	if first["mode"] != "execute" {
+		t.Fatal(first)
+	}
+	_, lost := callNativeOperation(h, caller, map[string]any{"mode": "unknown", "arguments": submit, "operationId": first["operationId"]})
+	if lost["mode"] != "unknown" {
+		t.Fatal(lost)
+	}
+	_, admitted := callNativeOperation(h, caller, map[string]any{"mode": "admit", "arguments": map[string]any{"action": "get", "taskId": id}})
+	if admitted["mode"] != "admitted" {
+		t.Fatal(admitted)
+	}
+	request := func(handler http.HandlerFunc, url, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, url, strings.NewReader(body))
+		r.SetPathValue("id", id)
+		r.Header.Set("X-AgentTeams-Process-ID", "canonical-process")
+		w := httptest.NewRecorder()
+		handler(w, withCaller(r, caller))
+		return w
+	}
+	begin := map[string]any{"action": "begin", "taskId": id}
+	_, preparation := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": begin})
+	w := request(h.BeginTask, "/begin", "")
+	if preparation["mode"] != "execute" || w.Code != http.StatusOK {
+		t.Fatalf("prepare: %v, %d %s", preparation, w.Code, w.Body.String())
+	}
+	var prepared map[string]any
+	_ = json.Unmarshal(w.Body.Bytes(), &prepared)
+	_, began := callNativeOperation(h, caller, map[string]any{"mode": "finish", "arguments": begin, "operationId": preparation["operationId"], "result": prepared})
+	if began["mode"] != "verified" {
+		t.Fatal(began)
+	}
+	_, retry := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": submit})
+	if retry["mode"] != "execute" {
+		t.Fatal(retry)
+	}
+	w = request(h.PublishTaskFile, "/files?name=report.txt&kind=output", "Existing report")
+	var file publishedTaskFile
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &file) != nil {
+		t.Fatalf("upload: %d %s", w.Code, w.Body.String())
+	}
+	body, _ := json.Marshal(taskSubmitRequest{Summary: "Existing completed report", Artifacts: []string{file.ArtifactID}})
+	w = request(h.SubmitTask, "/submit", string(body))
+	var result map[string]any
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil || coordinationMap(result, "task")["status"] != "completed" {
+		t.Fatalf("submit: %d %s", w.Code, w.Body.String())
+	}
+	_, finished := callNativeOperation(h, caller, map[string]any{"mode": "finish", "arguments": submit, "operationId": retry["operationId"], "result": result})
+	if finished["mode"] != "verified" {
+		t.Fatal(finished)
+	}
+	_, cached := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": submit})
+	if cached["mode"] != "recovered" {
+		t.Fatal(cached)
+	}
+	raw, err := store.GetObject(t.Context(), key)
+	var saved map[string]json.RawMessage
+	var execution taskExecution
+	if err != nil || json.Unmarshal(raw, &saved) != nil || recoveryStatus(saved) ||
+		json.Unmarshal(saved["execution"], &execution) != nil || !unresolvedOperation(execution.Checkpoint) ||
+		execution.Checkpoint.Operation.Evidence != "original tool record" {
+		t.Fatalf("tool record lost or scheduled again: %s %v", raw, err)
+	}
+	next := "teams/alpha/shared/tasks/" + taskPlanExecutionID("alpha", "main", "test") + "/meta.json"
+	step, err := h.coordination.read(t.Context(), next)
+	if err != nil || step["status"] != "assigned" {
+		t.Fatalf("testing was not assigned: %v %v", step, err)
+	}
+}
 
 func TestTaskHandoffCompletesAndDispatchesFromWorkerWithoutLeaderReview(t *testing.T) {
 	h, store, leader, _ := taskPlanFixture(t)

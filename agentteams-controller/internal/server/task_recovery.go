@@ -213,6 +213,14 @@ func recoveryStatus(task map[string]json.RawMessage) bool {
 	if json.Unmarshal(task["execution"], &execution) != nil || execution.Generation == 0 {
 		return false
 	}
+	if unresolvedOperation(execution.Checkpoint) {
+		var submitted taskSubmission
+		if json.Unmarshal(task["task_submission"], &submitted) == nil &&
+			submitted.Generation == execution.Generation &&
+			submitted.PendingOperationID == execution.Checkpoint.Operation.ID {
+			return false // The report closed the phase; keep the tool evidence intact.
+		}
+	}
 	// Acceptance may race a crash between saving the answer and sending
 	// its Matrix reply. A completed Task is eligible for delivery only.
 	if status == "submitted" {

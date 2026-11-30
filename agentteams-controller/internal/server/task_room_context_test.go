@@ -37,3 +37,31 @@ func TestTaskRoomContextRejectsForeignNamespace(t *testing.T) {
 		t.Fatalf("foreign namespace: %d %s", w.Code, w.Body.String())
 	}
 }
+
+func TestTaskRoomMessageCannotRepeatPendingTaskTool(t *testing.T) {
+	store := ossfake.NewMemory()
+	p := newProjectTestHandler(t, store, teamWithRoster("alpha-team"))
+	h := NewTaskRecoveryHandler(p, ServerDeps{})
+	putTask(store, "teams/alpha-team/shared/tasks/main/meta.json", taskMeta(map[string]any{"task_id": "main", "task_kind": "main", "room_id": "!task:test"}))
+	putTask(store, "teams/alpha-team/shared/tasks/child/meta.json", taskMeta(map[string]any{
+		"task_id": "child", "task_kind": "execution", "room_id": "!task:test", "status": "in_progress", "assigned_to": "dev",
+		"execution": taskExecution{Checkpoint: &taskCheckpoint{Operation: &taskOperation{
+			State: "started", Evidence: `[{"id":"old","name":"write","arguments_sha256":"write-input"}]`,
+		}}},
+	}))
+	for _, tc := range []struct {
+		room, name, digest string
+		repeats            bool
+	}{
+		{"!task:test", "write", "write-input", true},
+		{"!task:test", "read", "read-input", false},
+		{"!other:test", "write", "write-input", false},
+	} {
+		r := withCaller(httptest.NewRequest(http.MethodGet, "/", nil), &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "dev", Team: "alpha-team"})
+		cp := &taskCheckpoint{Operation: &taskOperation{Evidence: `[{"id":"new","name":"` + tc.name + `","arguments_sha256":"` + tc.digest + `"}]`}}
+		got, err := h.repeatsPendingRoomTool(r.Context(), tc.room, cp)
+		if err != nil || got != tc.repeats {
+			t.Fatalf("%v: repeats=%v, %v", tc, got, err)
+		}
+	}
+}

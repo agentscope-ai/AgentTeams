@@ -33,12 +33,8 @@ type taskResumeContext struct {
 	Operation      *taskOperation `json:"operation,omitempty"`
 }
 
-func (h *ProjectHandler) ownedTaskExecution(w http.ResponseWriter, r *http.Request, task map[string]json.RawMessage) (taskExecution, bool) {
-	return h.ownedTaskExecutionForReport(w, r, task, false)
-}
-
-// An owner may report a blocked execution without settling its unknown effects.
-func (h *ProjectHandler) ownedTaskExecutionForReport(w http.ResponseWriter, r *http.Request, task map[string]json.RawMessage, blocked bool) (taskExecution, bool) {
+// An owner may prepare or submit a report without settling a native tool effect.
+func (h *ProjectHandler) ownedTaskExecution(w http.ResponseWriter, r *http.Request, task map[string]json.RawMessage, reporting bool) (taskExecution, bool) {
 	caller := authpkg.CallerFromContext(r.Context())
 	var execution taskExecution
 	if !recoveryCaller(caller) || h.recovery == nil || !h.recovery.owns(r.Context(), caller, task) {
@@ -49,7 +45,7 @@ func (h *ProjectHandler) ownedTaskExecutionForReport(w http.ResponseWriter, r *h
 		writeError(w, 403, "task execution namespace changed")
 		return execution, false
 	}
-	if json.Unmarshal(task["execution"], &execution) != nil || execution.Generation == 0 || (execution.State != "active" && !(blocked && execution.State == "needs_verification")) || execution.ProcessID == "" || execution.ProcessID != r.Header.Get("X-AgentTeams-Process-ID") {
+	if json.Unmarshal(task["execution"], &execution) != nil || execution.Generation == 0 || (execution.State != "active" && !(reporting && execution.State == "needs_verification")) || execution.ProcessID == "" || execution.ProcessID != r.Header.Get("X-AgentTeams-Process-ID") {
 		writeError(w, 409, "task execution changed")
 		return execution, false
 	}
@@ -185,7 +181,7 @@ func (h *ProjectHandler) BeginTask(w http.ResponseWriter, r *http.Request) {
 		if !h.taskExecutionAdmission(w, r, key, task) {
 			return
 		}
-		execution, ok := h.ownedTaskExecution(w, r, raw)
+		execution, ok := h.ownedTaskExecution(w, r, raw, status == "in_progress")
 		if !ok {
 			return
 		}
@@ -225,9 +221,11 @@ func (h *ProjectHandler) BeginTask(w http.ResponseWriter, r *http.Request) {
 			}
 			current = next
 		}
-		if err := h.advanceMainTaskExecution(r.Context(), key, current); err != nil {
-			writeError(w, 503, "task acknowledged; main phase update needs retry")
-			return
+		if execution.State == "active" {
+			if err := h.advanceMainTaskExecution(r.Context(), key, current); err != nil {
+				writeError(w, 503, "task acknowledged; main phase update needs retry")
+				return
+			}
 		}
 		view := publicTaskResource(id, team, task)
 		view.Spec = spec

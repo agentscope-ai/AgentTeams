@@ -10,6 +10,32 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 )
 
+// A supplemental room message can prepare a report on an assigned Task, but
+// must not reissue the same tool input under a separate message execution.
+func (h *TaskRecoveryHandler) repeatsPendingRoomTool(ctx context.Context, room string, cp *taskCheckpoint) (bool, error) {
+	binding, err := h.roomTaskBinding(ctx, room)
+	if err != nil || binding == nil || binding.pendingTool == nil {
+		return false, err
+	}
+	type callFingerprint struct {
+		Name string `json:"name"`
+		Args string `json:"arguments_sha256"`
+	}
+	var pending, proposed []callFingerprint
+	if json.Unmarshal([]byte(binding.pendingTool.Evidence), &pending) != nil ||
+		json.Unmarshal([]byte(cp.Operation.Evidence), &proposed) != nil {
+		return false, nil
+	}
+	for _, old := range pending {
+		for _, next := range proposed {
+			if old.Name != "" && old.Args != "" && old == next {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
 // Task notifications reconstruct their context from authoritative Task records.
 // Missing ordinary chat history must not delay that independent lifecycle.
 func (h *WorkerMatrixHandler) messageRecoveryMode(ctx context.Context, account string, state *service.WorkerMatrixState, input *service.WorkerMatrixInput, execution taskExecution) (string, error) {

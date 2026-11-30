@@ -233,6 +233,17 @@ func (h *WorkerMatrixHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 			writeError(w, 409, err.Error())
 			return
 		}
+		if next := request.Checkpoint.Operation; next != nil && next.State == "started" && strings.HasPrefix(next.ID, "tools:") {
+			repeats, err := h.recovery.repeatsPendingRoomTool(r.Context(), input.RoomID, request.Checkpoint)
+			if err != nil {
+				writeError(w, 503, "Task context authority unavailable")
+				return
+			}
+			if repeats {
+				writeError(w, 409, "verify the previous Task tool result before repeating the same input")
+				return
+			}
+		}
 		execution.Checkpoint = request.Checkpoint
 		execution.State = "active"
 		if unresolvedOperation(execution.Checkpoint) {

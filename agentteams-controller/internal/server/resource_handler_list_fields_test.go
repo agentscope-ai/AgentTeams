@@ -337,7 +337,7 @@ func TestListWorkersFieldsWithFilters(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
 	}
-	golden := `{"workers":[{"name":"alpha-lead","workerName":"alpha-lead-display","containerManaged":true,"state":"Running","model":"model-a","runtime":"qwenpaw","team":"alpha-team","role":"team_leader"}],"total":1}
+	golden := `{"workers":[{"autonomousChecksAvailable":false,"autonomousChecksEvery":"0m","autonomousChecksEnabled":false,"llmHeartbeatEnabled":false,"name":"alpha-lead","workerName":"alpha-lead-display","containerManaged":true,"state":"Running","model":"model-a","runtime":"qwenpaw","team":"alpha-team","role":"team_leader"}],"total":1}
 `
 	if got := rec.Body.String(); got != golden {
 		t.Fatalf("body mismatch\ngot:  %s\nwant: %s", got, golden)

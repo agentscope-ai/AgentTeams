@@ -499,6 +499,8 @@ spec:
                 lastHeartbeat:
                   type: string
                   format: date-time
+                autonomousChecksReportedAt:
+                  type: string
                 lastActiveAt:
                   type: string
                   format: date-time

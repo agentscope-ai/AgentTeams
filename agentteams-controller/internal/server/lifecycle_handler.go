@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"sync"
+	"time"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
@@ -378,12 +379,13 @@ func (h *LifecycleHandler) ReportSkillWarnings(w http.ResponseWriter, r *http.Re
 // workerRuntimeReport is the optional heartbeat payload sent by workers.
 // Every field is optional so legacy workers (empty body) keep working.
 type workerRuntimeReport struct {
-	LastActiveAt     string    `json:"lastActiveAt"`
-	AgentStatus      string    `json:"agentStatus"`
-	RunningTaskCount *int      `json:"runningTaskCount"`
-	LastRunAt        string    `json:"lastRunAt"`
-	LastFinishAt     string    `json:"lastFinishAt"`
-	SkillWarnings    *[]string `json:"skillWarnings"`
+	AutonomousChecksAvailable bool      `json:"autonomousChecksAvailable"`
+	LastActiveAt              string    `json:"lastActiveAt"`
+	AgentStatus               string    `json:"agentStatus"`
+	RunningTaskCount          *int      `json:"runningTaskCount"`
+	LastRunAt                 string    `json:"lastRunAt"`
+	LastFinishAt              string    `json:"lastFinishAt"`
+	SkillWarnings             *[]string `json:"skillWarnings"`
 }
 
 func readWorkerRuntimeReport(r *http.Request) workerRuntimeReport {
@@ -398,7 +400,7 @@ func readWorkerRuntimeReport(r *http.Request) workerRuntimeReport {
 // updateWorkerRuntimeReport persists the runtime-reported fields onto the
 // Worker status. Failures are non-fatal: the next heartbeat re-sends them.
 func (h *LifecycleHandler) updateWorkerRuntimeReport(name string, report workerRuntimeReport) {
-	if report.LastActiveAt == "" && report.AgentStatus == "" &&
+	if !report.AutonomousChecksAvailable && report.LastActiveAt == "" && report.AgentStatus == "" &&
 		report.RunningTaskCount == nil && report.LastRunAt == "" && report.LastFinishAt == "" && report.SkillWarnings == nil {
 		return
 	}
@@ -408,6 +410,14 @@ func (h *LifecycleHandler) updateWorkerRuntimeReport(name string, report workerR
 			return client.IgnoreNotFound(err)
 		}
 		changed := false
+		if report.AutonomousChecksAvailable {
+			now := time.Now().UTC()
+			last, _ := time.Parse(time.RFC3339, worker.Status.AutonomousChecksReportedAt)
+			if now.Sub(last) >= time.Minute {
+				worker.Status.AutonomousChecksReportedAt = now.Format(time.RFC3339)
+				changed = true
+			}
+		}
 		if report.SkillWarnings != nil && !slices.Equal(worker.Status.SkillWarnings, *report.SkillWarnings) {
 			worker.Status.SkillWarnings = slices.Clone(*report.SkillWarnings)
 			changed = true

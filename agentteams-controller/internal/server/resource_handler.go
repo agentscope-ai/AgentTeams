@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/agentconfig"
@@ -793,6 +794,10 @@ func (h *ResourceHandler) CreateTeam(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
 		return
 	}
+	if utf8.RuneCountInString(req.LeaderResponsibilities) > 4000 {
+		httputil.WriteError(w, http.StatusBadRequest, "leaderResponsibilities must be at most 4000 characters")
+		return
+	}
 	if req.Name == "" {
 		httputil.WriteError(w, http.StatusBadRequest, "name is required")
 		return
@@ -813,6 +818,7 @@ func (h *ResourceHandler) CreateTeam(w http.ResponseWriter, r *http.Request) {
 		},
 		Spec: v1beta1.TeamSpec{
 			Description:                  req.Description,
+			LeaderResponsibilities:       strings.TrimSpace(req.LeaderResponsibilities),
 			TeamName:                     req.TeamName,
 			Admin:                        req.Admin,
 			HumanMembers:                 req.HumanMembers,
@@ -947,6 +953,10 @@ func (h *ResourceHandler) UpdateTeam(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
 		return
 	}
+	if req.LeaderResponsibilities != nil && utf8.RuneCountInString(*req.LeaderResponsibilities) > 4000 {
+		httputil.WriteError(w, http.StatusBadRequest, "leaderResponsibilities must be at most 4000 characters")
+		return
+	}
 	if req.WorkerMembers != nil {
 		if err := h.validateTeamWorkerMembers(r.Context(), name, req.WorkerMembers); err != nil {
 			httputil.WriteError(w, http.StatusBadRequest, err.Error())
@@ -964,6 +974,9 @@ func (h *ResourceHandler) UpdateTeam(w http.ResponseWriter, r *http.Request) {
 
 		if req.Description != "" {
 			team.Spec.Description = req.Description
+		}
+		if req.LeaderResponsibilities != nil {
+			team.Spec.LeaderResponsibilities = strings.TrimSpace(*req.LeaderResponsibilities)
 		}
 		if req.TeamName != "" {
 			team.Spec.TeamName = req.TeamName
@@ -2059,6 +2072,7 @@ func teamToResponse(t *v1beta1.Team) TeamResponse {
 		TeamName:                     t.Spec.EffectiveTeamName(t.Name),
 		Phase:                        t.Status.Phase,
 		Description:                  t.Spec.Description,
+		LeaderResponsibilities:       t.Spec.LeaderResponsibilities,
 		Admin:                        t.Spec.Admin,
 		HumanMembers:                 t.Spec.HumanMembers,
 		WorkerMembers:                t.Spec.WorkerMembers,

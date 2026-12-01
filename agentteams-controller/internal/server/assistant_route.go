@@ -16,6 +16,7 @@ import (
 
 type assistantRoute struct {
 	prefix, rolePrefix, owner, room, user, human, name, kind, label, agent string
+	leaderResponsibilities                                                 string
 }
 
 func (h *AssistantHandler) reader() client.Reader {
@@ -93,6 +94,7 @@ func (h *AssistantHandler) routeForRecipient(ctx context.Context, caller *authpk
 		out.rolePrefix, out.owner = path.Join("teams", team.Name, "roles/leader"), string(worker.UID)+":"+worker.Name
 		out.room, out.name, out.kind, out.agent = team.Status.LeaderDMRoomID, worker.Name, "worker", worker.Status.MatrixUserID
 		out.label, out.human = team.Spec.EffectiveTeamName(team.Name)+"助手", team.Spec.Admin.Name
+		out.leaderResponsibilities = team.Spec.LeaderResponsibilities
 		if h.deps.Backend != nil && caller.Role == authpkg.RoleTeamLeader {
 			instance, _, err := NewTaskRecoveryHandler(nil, h.deps).runningWorkerInstance(ctx, worker)
 			if err != nil {

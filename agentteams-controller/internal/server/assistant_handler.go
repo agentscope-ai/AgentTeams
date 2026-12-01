@@ -150,6 +150,9 @@ func (h *AssistantHandler) Context(w http.ResponseWriter, r *http.Request) {
 		windowStart = last
 	}
 	view := map[string]any{"owner": route.owner, "revision": revision, "roomId": route.room, "recipient": route.user, "assistant": route.label, "context": state, "businessSummary": business.Summary, "windowStart": windowStart, "windowEnd": windowEnd}
+	if route.kind == "worker" {
+		view["leaderResponsibilities"] = route.leaderResponsibilities
+	}
 	if r.Method == http.MethodGet && h.deps.Provisioner != nil && h.deps.MatrixConfig.ServerURL != "" {
 		messages, err := h.history(r.Context(), route, 12)
 		if err != nil {

@@ -516,6 +516,10 @@ type TeamSpec struct {
 	Admin        *TeamAdminSpec   `json:"admin,omitempty"`
 	HumanMembers []TeamMemberSpec `json:"humanMembers,omitempty"`
 
+	// LeaderResponsibilities records the team's additional priorities for scheduled Leader reminders.
+	// +kubebuilder:validation:MaxLength=4000
+	LeaderResponsibilities string `json:"leaderResponsibilities,omitempty"`
+
 	// WorkerMembers references existing Worker CRs as team members.
 	// The TeamReconciler validates membership, provisions rooms, injects
 	// runtime context, and aggregates member status from these references.

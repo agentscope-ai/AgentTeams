@@ -18,6 +18,10 @@ spec:
               properties:
                 description:
                   type: string
+                leaderResponsibilities:
+                  type: string
+                  maxLength: 4000
+                  description: Additional team priorities for scheduled Leader reminders.
                 teamName:
                   type: string
                   description: Runtime/storage team identity. Defaults to metadata.name.

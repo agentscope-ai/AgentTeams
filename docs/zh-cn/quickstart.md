@@ -80,6 +80,8 @@ docker logs --tail 200 agentteams-manager
 
 更多排查方法参见 [FAQ](usage/troubleshooting/faq.md)。
 
+用内置管理员登录后，点击右上角头像，选择「修改管理员密码」。Controller 会同步修改 Matrix 和 Higress 登录密码并保存新凭据。完成后用新密码重新登录。如果页面提示改密尚未完成，请用上次输入的旧密码和新密码继续。保留数据升级会沿用当前管理员密码。升级后的 Manager 可以在改密期间继续运行。
+
 ## 第三步：创建第一个 Worker
 
 在 Dashboard 中打开 Manager 对话，发送：

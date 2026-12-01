@@ -124,7 +124,12 @@ func (h *CoordinationHandler) acceptTaskRoomHumanInvites(ctx context.Context, te
 		}
 		password := human.Status.InitialPassword
 		if localpart == h.deps.MatrixConfig.AdminUser {
-			password = h.deps.MatrixConfig.AdminPassword
+			var err error
+			password, err = h.deps.MatrixConfig.CurrentAdminPassword(ctx)
+			if err != nil {
+				failed = append(failed, id)
+				continue
+			}
 		}
 		userToken, loginErr := h.deps.Provisioner.LoginAsHuman(ctx, localpart, password)
 		if loginErr != nil || userToken == "" {

@@ -1,10 +1,14 @@
 package gateway
 
+import "context"
+
 // Config holds connection parameters for an AI gateway.
 type Config struct {
 	ConsoleURL                string // gateway console API, e.g. http://127.0.0.1:8001
 	AdminUser                 string // console login username
 	AdminPassword             string // console login password
+	AdminPasswordSource       func(context.Context) (string, error)
+	CanRecoverDefaultAdmin    func() bool
 	AllowDefaultAdminFallback bool   // embedded bootstrap only: recover from all-in-one default admin/admin
 	DataPlaneURL              string // gateway data plane URL, e.g. http://aigw-local.agentteams.io:8080
 }

@@ -111,6 +111,15 @@ type WorkerMatrixInput struct {
 	Execution     json.RawMessage           `json:"execution,omitempty"`
 }
 
+const GroupControlEvent = "com.agentteams.group_control"
+
+type WorkerMatrixGroupControl struct {
+	Owner  WorkerStart `json:"owner"`
+	Status string      `json:"status"`
+	Reason string      `json:"reason,omitempty"`
+	Acked  bool        `json:"acked,omitempty"`
+}
+
 // WorkerMatrixStore commits the cursor and pending index only after all input
 // objects are durable. HTTP ownership/policy validation belongs to the caller;
 // this store never accepts a caller-selected object-storage prefix.
@@ -285,6 +294,13 @@ func sameWorkerMatrixInput(a, b WorkerMatrixInput) bool {
 }
 
 func (input *WorkerMatrixInput) needsPending() (bool, error) {
+	if input.Intent == "control" && input.Input.Type == GroupControlEvent && len(input.Execution) != 0 {
+		var control WorkerMatrixGroupControl
+		if err := json.Unmarshal(input.Execution, &control); err != nil {
+			return false, fmt.Errorf("%w: unreadable group control: %v", ErrWorkerStateInvalid, err)
+		}
+		return !control.Acked, nil
+	}
 	if input.Intent == "context" && input.Work == nil {
 		return input.InputState != "native_committed" || input.NativeCommit == nil, nil
 	}
@@ -372,6 +388,10 @@ func (s *WorkerMatrixStore) Ingest(ctx context.Context, name string, start Worke
 	}
 	for i, key := range keys {
 		if key != "" && !slices.Contains(state.Pending, key) {
+			state.Pending = append(state.Pending, key)
+			if inputs[i].Intent == "control" && inputs[i].Input.Type == GroupControlEvent {
+				continue // Control polling has its own cursor and cannot anchor a native-history gap.
+			}
 			// A filtered limited window has no right-hand queue anchor until
 			// the next accepted input arrives in its room.
 			room := state.Rooms[inputs[i].RoomID]
@@ -381,7 +401,6 @@ func (s *WorkerMatrixStore) Ingest(ctx context.Context, name string, start Worke
 					room.Backfill[id] = gap
 				}
 			}
-			state.Pending = append(state.Pending, key)
 		}
 	}
 	for roomID, room := range rooms {

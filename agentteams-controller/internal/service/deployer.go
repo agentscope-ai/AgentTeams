@@ -122,7 +122,8 @@ type MemberRuntimeConfigDeployRequest struct {
 	SkillRegistryURL      string
 	SkillRegistryAuthType string
 
-	TeamName          string
+	TeamName          string // Existing display/storage name; not the Team API key.
+	TeamResourceName  string // Team metadata.name for API lookups.
 	TeamRoomID        string
 	LeaderName        string
 	LeaderRuntimeName string

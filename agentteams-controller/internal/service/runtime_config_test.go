@@ -118,6 +118,41 @@ func TestRuntimeTeamMergeVersionsOnlyChangedConfiguration(t *testing.T) {
 	}
 }
 
+func TestTeamResourceNameKeepsDisplayAndStoragePaths(t *testing.T) {
+	const storageName = "IT运营测试"
+	const resourceName = "it-teasm"
+	store := ossfake.NewMemory()
+	d := NewDeployer(DeployerConfig{OSS: store})
+	req := MemberRuntimeConfigDeployRequest{Name: "lead", Runtime: "deepseek-harness", Role: "team_leader", TeamName: storageName, TeamResourceName: resourceName}
+	ctx := t.Context()
+	if err := d.DeployMemberRuntimeConfig(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	check := func() {
+		t.Helper()
+		payload, err := store.GetObject(ctx, "agents/lead/runtime/runtime.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc memberRuntimeConfigDocument
+		if err := yaml.Unmarshal(payload, &doc); err != nil {
+			t.Fatal(err)
+		}
+		if doc.Team == nil || doc.Team.Name != storageName || doc.Team.StorageID != storageName ||
+			doc.Team.ResourceName != resourceName || doc.Storage.TeamPrefix != "teams/"+storageName ||
+			doc.Storage.SharedPrefix != "teams/"+storageName+"/shared" {
+			t.Fatalf("Team projection changed display/storage or lost resource identity: team=%+v storage=%+v", doc.Team, doc.Storage)
+		}
+	}
+	check()
+	// Worker-only config refreshes must not undo the Team binding.
+	req.TeamName, req.TeamResourceName = "", ""
+	if err := d.DeployMemberRuntimeConfig(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	check()
+}
+
 func TestManagerRuntimeVersionTracksPolicyInsteadOfCRGeneration(t *testing.T) {
 	store := ossfake.NewMemory()
 	l := NewManagerConfigStore(ManagerConfigStoreConfig{OSS: store, ManagerName: "manager", MatrixDomain: "test"})

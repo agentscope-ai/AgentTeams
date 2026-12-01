@@ -60,7 +60,8 @@ def test_model_begin_result_keeps_prepared_paths_without_control_or_file_snapsho
     assert result['inputs'][0]['files'][0]['preview']['text'] == 'Repeated upstream report'
 
 
-def test_json_roster_uses_trusted_native_team_scope_once(bridge):
+def test_json_roster_uses_trusted_native_team_scope_once(bridge, monkeypatch):
+    monkeypatch.delenv("TEAMHARNESS_RUNTIME_CONFIG", raising=False)
     calls = []
     def get(route):
         calls.append(route)
@@ -68,6 +69,42 @@ def test_json_roster_uses_trusted_native_team_scope_once(bridge):
     result = bridge.invoke({'operation': 'roster', 'role': 'leader', 'team': 'alpha'}, get_json=get)
     assert calls == ['teams/alpha']
     assert result['members'][0]['name'] == 'dev'
+
+
+@pytest.mark.parametrize("display_name", ["it-teams", "IT运营测试"])
+def test_json_roster_uses_projected_resource_name_not_display_name(bridge, monkeypatch, tmp_path, display_name):
+    runtime = tmp_path / "runtime.yaml"
+    runtime.write_text(
+        f"team:\n  name: {display_name}\n  storageId: {display_name}\n  resourceName: it-teasm\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("TEAMHARNESS_RUNTIME_CONFIG", str(runtime))
+    calls = []
+
+    def get(route):
+        calls.append(route)
+        return {"name": "it-teasm", "teamName": display_name, "members": []}
+
+    # DeepSeek, Hermes, OpenClaw and Claude Code use the bridge, and QwenPaw
+    # loads its task_roster helper directly from the same packaged assets.
+    assert bridge.invoke({"operation": "roster", "role": "team_leader", "team": display_name}, get_json=get)["team"] == "it-teasm"
+    spec = importlib.util.spec_from_file_location("direct_runtime_roster", COMMON / "task_roster.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.roster("leader", get, display_name)["team"] == "it-teasm"
+    assert calls == ["teams/it-teasm"] * 2
+
+
+def test_roster_does_not_fall_back_from_bad_projected_resource_or_override_manager(bridge, monkeypatch, tmp_path):
+    runtime = tmp_path / "runtime.yaml"
+    runtime.write_text('{"team": {"name": "alpha", "resourceName": "../outside"}}')
+    monkeypatch.setenv("TEAMHARNESS_RUNTIME_CONFIG", str(runtime))
+    calls = []
+    with pytest.raises(ValueError, match="registered Leader Team scope required"):
+        bridge.invoke({"operation": "roster", "role": "leader", "team": "alpha"}, get_json=calls.append)
+    with pytest.raises(ValueError, match="Manager roster does not accept a Team override"):
+        bridge.invoke({"operation": "roster", "role": "manager", "team": "alpha"}, get_json=calls.append)
+    assert not calls
 
 
 def test_only_pre_call_validation_is_proven_to_have_no_effect(bridge):

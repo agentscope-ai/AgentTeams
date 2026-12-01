@@ -726,6 +726,7 @@ func (r *TeamReconciler) deployTeamRuntimeConfigs(
 			MatrixUserID:      member.worker.Status.MatrixUserID,
 			PersonalRoomID:    member.worker.Status.RoomID,
 			TeamName:          teamRuntimeName,
+			TeamResourceName:  t.Name,
 			TeamRoomID:        rooms.TeamRoomID,
 			LeaderName:        leaderNameFact,
 			LeaderRuntimeName: leaderRuntimeName,

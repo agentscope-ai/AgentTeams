@@ -605,6 +605,8 @@ credentialProvider:
 
 ## 12. 升级
 
+使用 Higress 的部署可在 Dashboard 的管理员头像菜单中修改密码。新密码由 Controller 保存至本次部署的 Kubernetes Secret，后续 Helm 升级会沿用已完成的改密结果。迁移部署时，请随 Matrix 和 Higress 数据一起迁移该凭据 Secret。
+
 先查看差异并继续使用同一份 values 文件：
 
 ```bash

@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/credentials"
 )
 
 // HigressClient implements Client for self-hosted Higress gateway.
@@ -44,14 +46,23 @@ func (c *HigressClient) ensureSession(ctx context.Context) error {
 	if len(c.cookies) > 0 {
 		return nil
 	}
+	password := c.config.AdminPassword
+	if c.config.AdminPasswordSource != nil {
+		var err error
+		password, err = c.config.AdminPasswordSource(ctx)
+		if err != nil {
+			return err
+		}
+	}
 
 	// Initialize admin account on first boot (idempotent — succeeds if already initialized).
 	// Higress Console requires /system/init before login works.
-	initBody := fmt.Sprintf(`{"adminUser":{"name":%q,"password":%q,"displayName":%q}}`,
-		c.config.AdminUser, c.config.AdminPassword, c.config.AdminUser)
+	initBody, _ := json.Marshal(map[string]map[string]string{
+		"adminUser": {"name": c.config.AdminUser, "password": password, "displayName": c.config.AdminUser},
+	})
 	initReq, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		c.config.ConsoleURL+"/system/init",
-		strings.NewReader(initBody))
+		bytes.NewReader(initBody))
 	if err != nil {
 		return err
 	}
@@ -67,9 +78,9 @@ func (c *HigressClient) ensureSession(ctx context.Context) error {
 	// admin/admin before AgentTeams reaches /system/init. In that bootstrap-only
 	// case, recover with admin/admin once, converge the password, then re-login
 	// with the configured credentials.
-	if err := c.loginLocked(ctx, c.config.AdminUser, c.config.AdminPassword); err == nil {
+	if err := c.loginLocked(ctx, c.config.AdminUser, password); err == nil {
 		return nil
-	} else if !c.config.AllowDefaultAdminFallback || c.config.AdminUser != "admin" || c.config.AdminPassword == "admin" {
+	} else if !c.config.AllowDefaultAdminFallback || c.config.AdminUser != "admin" || password == "admin" {
 		return err
 	}
 
@@ -77,22 +88,22 @@ func (c *HigressClient) ensureSession(ctx context.Context) error {
 		return fmt.Errorf("higress login with configured credentials failed; fallback admin/admin login also failed: %w", err)
 	}
 
-	if err := c.changePasswordLocked(ctx, "admin", c.config.AdminPassword); err != nil {
+	if err := c.changePasswordLocked(ctx, "admin", password); err != nil {
 		return fmt.Errorf("higress default admin/admin login succeeded but password convergence failed: %w", err)
 	}
 
 	c.cookies = nil
-	if err := c.loginLocked(ctx, c.config.AdminUser, c.config.AdminPassword); err != nil {
+	if err := c.loginLocked(ctx, c.config.AdminUser, password); err != nil {
 		return fmt.Errorf("higress password converged but relogin with configured credentials failed: %w", err)
 	}
 	return nil
 }
 
 func (c *HigressClient) loginLocked(ctx context.Context, username, password string) error {
-	body := fmt.Sprintf(`{"username":%q,"password":%q}`, username, password)
+	body, _ := json.Marshal(map[string]string{"username": username, "password": password})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		c.config.ConsoleURL+"/session/login",
-		strings.NewReader(body))
+		bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -108,15 +119,41 @@ func (c *HigressClient) loginLocked(ctx context.Context, username, password stri
 		c.cookies = resp.Cookies()
 		return nil
 	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return fmt.Errorf("higress login failed for user %q: HTTP %d: %w", username, resp.StatusCode, credentials.ErrInvalidAdminPassword)
+	}
 
 	return fmt.Errorf("higress login failed for user %q: HTTP %d (check higress-console state/secret)", username, resp.StatusCode)
 }
 
+func (c *HigressClient) VerifyAdminPassword(ctx context.Context, password string) error {
+	probe := NewHigressClient(c.config, c.http)
+	return probe.loginForPasswordChange(ctx, password)
+}
+
+func (c *HigressClient) ChangeAdminPassword(ctx context.Context, old, next string) error {
+	probe := NewHigressClient(c.config, c.http)
+	if err := probe.loginForPasswordChange(ctx, old); err != nil {
+		return err
+	}
+	return probe.changePasswordLocked(ctx, old, next)
+}
+
+func (c *HigressClient) loginForPasswordChange(ctx context.Context, password string) error {
+	if err := c.loginLocked(ctx, c.config.AdminUser, password); err != nil {
+		return err
+	}
+	if len(c.cookies) == 0 {
+		return credentials.ErrInvalidAdminPassword
+	}
+	return nil
+}
+
 func (c *HigressClient) changePasswordLocked(ctx context.Context, oldPassword, newPassword string) error {
-	body := fmt.Sprintf(`{"oldPassword":%q,"newPassword":%q}`, oldPassword, newPassword)
+	body, _ := json.Marshal(map[string]string{"oldPassword": oldPassword, "newPassword": newPassword})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		c.config.ConsoleURL+"/user/changePassword",
-		strings.NewReader(body))
+		bytes.NewReader(body))
 	if err != nil {
 		return err
 	}

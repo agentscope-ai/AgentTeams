@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
@@ -11,6 +12,41 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/test/testutil/mocks"
 )
+
+func TestEmbeddedManagerReceivesCommittedAdminPassword(t *testing.T) {
+	b := mocks.NewMockWorkerBackend()
+	b.NameOverride = "docker"
+	status := backend.StatusRunning
+	b.StatusFn = func(context.Context, string) (*backend.WorkerResult, error) {
+		return &backend.WorkerResult{Status: status}, nil
+	}
+	r := &ManagerReconciler{
+		Backend:     backend.NewRegistry([]backend.WorkerBackend{b}),
+		Provisioner: mocks.NewMockManagerProvisioner(),
+		EnvBuilder:  mocks.NewMockManagerEnvBuilder(),
+		EmbeddedConfig: &ManagerEmbeddedConfig{
+			ExtraEnv: map[string]string{"AGENTTEAMS_ADMIN_PASSWORD": "bootstrap"},
+			AdminPassword: func(context.Context) (string, string, error) {
+				return "rotated-fixture", "credential-revision", nil
+			},
+		},
+	}
+	m := &v1beta1.Manager{Spec: v1beta1.ManagerSpec{Runtime: "openclaw"}}
+	m.Status.SpecHash = hashAppliedManagerSpec(m.Spec)
+	s := &managerScope{manager: m, provResult: &service.ManagerProvisionResult{MatrixToken: "fixture"}}
+	if res, err := r.ensureManagerContainerPresent(t.Context(), s); err != nil || res.RequeueAfter == 0 ||
+		len(b.Calls.Delete) != 1 || len(b.Calls.Create) != 0 {
+		t.Fatalf("expected credential revision to replace the running Manager after observing absence: %v, %v", res, err)
+	}
+	status = backend.StatusNotFound
+	if _, err := r.ensureManagerContainerPresent(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.Calls.CreateReqs) != 1 || b.Calls.CreateReqs[0].Env["AGENTTEAMS_ADMIN_PASSWORD"] != "rotated-fixture" ||
+		!strings.HasSuffix(m.Status.SpecHash, "-credential-revision") {
+		t.Fatal("replacement Manager did not get the committed credential and its opaque revision")
+	}
+}
 
 func TestManagerHarnessCutoverWaitsForObservedAbsence(t *testing.T) {
 	for _, name := range []string{"docker", "k8s", "sandbox"} {

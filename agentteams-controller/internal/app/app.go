@@ -80,6 +80,9 @@ type App struct {
 	agentGen *agentconfig.Generator
 	registry *backend.Registry
 
+	adminPasswords *credentials.AdminPasswordStore
+	matrixConfig   matrix.Config
+
 	// Remote-cluster k8s client cache. Non-nil only when the credential
 	// provider sidecar is configured; consumed by the K8s worker backend
 	// to route operations against Workers/Managers deployed to remote
@@ -107,12 +110,12 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		fn   func(context.Context) error
 	}{
 		{"scheme", a.initScheme},
-		{"infra-clients", a.initInfraClients},
 		// controller-manager must be initialized before backends so that
 		// initBackends can construct the remote-client cache with
 		// mgr.GetClient() (only used by the maintenance loop, not yet at
 		// construction time).
 		{"controller-manager", a.initControllerManager},
+		{"infra-clients", a.initInfraClients},
 		{"backends", a.initBackends},
 		{"field-indexers", a.initFieldIndexers},
 		{"auth", a.initAuth},
@@ -175,6 +178,16 @@ func (a *App) Start(ctx context.Context) error {
 		<-a.mgr.Elected()
 		logger.Info("elected as leader, running cluster initialization")
 
+		adminPassword := a.cfg.MatrixAdminPassword
+		adminPasswordPending := false
+		if a.adminPasswords != nil {
+			var err error
+			adminPassword, adminPasswordPending, err = a.adminPasswords.MatrixBootstrapPassword(ctx)
+			if err != nil {
+				logger.Error(err, "cannot read administrator credential for cluster initialization")
+				return
+			}
+		}
 		init := &initializer.Initializer{
 			Client:  a.mgr.GetClient(),
 			OSS:     a.oss,
@@ -188,7 +201,8 @@ func (a *App) Start(ctx context.Context) error {
 				ManagerImage:               a.cfg.ManagerImage,
 				ManagerResources:           a.cfg.ManagerSpecResources,
 				AdminUser:                  a.cfg.MatrixAdminUser,
-				AdminPassword:              a.cfg.MatrixAdminPassword,
+				AdminPassword:              adminPassword,
+				AdminPasswordPending:       adminPasswordPending,
 				Namespace:                  a.namespace,
 				IsEmbedded:                 a.cfg.KubeMode == "embedded",
 				AgentFSDir:                 a.cfg.AgentFSDir(),
@@ -299,7 +313,29 @@ func (a *App) initInfraClients(_ context.Context) error {
 	cfg := a.cfg
 	logger := ctrl.Log.WithName("app")
 
-	a.matrix = matrix.NewTuwunelClient(cfg.MatrixConfig(), nil)
+	matrixConfig := cfg.MatrixConfig()
+	higressConfig := cfg.GatewayConfig()
+	if a.restCfg != nil && !cfg.UsesAIGateway() && cfg.HigressAdminUser != "" &&
+		cfg.HigressAdminUser == cfg.MatrixAdminUser && cfg.MatrixAdminPassword != "" {
+		kube, err := kubernetes.NewForConfig(a.restCfg)
+		if err != nil {
+			return fmt.Errorf("create admin credential store client: %w", err)
+		}
+		a.adminPasswords = &credentials.AdminPasswordStore{
+			Secrets:  kube.CoreV1().Secrets(a.namespace),
+			Name:     credentials.AdminPasswordSecretName(cfg.ControllerName),
+			Initial:  cfg.MatrixAdminPassword,
+			Username: cfg.MatrixAdminUser,
+		}
+		matrixConfig.AdminPasswordSource = func(ctx context.Context) (string, error) {
+			return a.adminPasswords.Password(ctx, "matrix")
+		}
+		higressConfig.AdminPasswordSource = func(ctx context.Context) (string, error) {
+			return a.adminPasswords.Password(ctx, "higress")
+		}
+	}
+	a.matrixConfig = matrixConfig
+	a.matrix = matrix.NewTuwunelClient(a.matrixConfig, nil)
 	a.agentGen = agentconfig.NewGenerator(cfg.AgentConfig())
 	a.shell = executor.NewShell(cfg.SkillsDir)
 	a.packages = executor.NewPackageResolver("/tmp/import")
@@ -334,7 +370,7 @@ func (a *App) initInfraClients(_ context.Context) error {
 		a.gateway = cli
 		logger.Info("gateway provider: ai-gateway (APIG)", "region", cfg.Region, "gatewayId", cfg.GWGatewayID)
 	} else {
-		a.gateway = gateway.NewHigressClient(cfg.GatewayConfig(), nil)
+		a.gateway = gateway.NewHigressClient(higressConfig, nil)
 		logger.Info("gateway provider: higress", "url", cfg.HigressBaseURL)
 	}
 
@@ -532,7 +568,7 @@ func (a *App) initServiceLayer(_ context.Context) error {
 		ManagerEnabled:    cfg.ManagerEnabled,
 		AIGatewayURL:      cfg.WorkerEnv.AIGatewayURL,
 		ManagerModel:      cfg.ManagerModel,
-		MatrixConfig:      cfg.MatrixConfig(),
+		MatrixConfig:      a.matrixConfig,
 		RemoteCache:       a.remoteClientCache,
 	})
 
@@ -665,6 +701,9 @@ func (a *App) initReconcilers(_ context.Context) error {
 				ExtraEnv:           a.cfg.ManagerAgentEnv(),
 				ManagerConsolePort: a.cfg.ManagerConsolePort,
 			}
+			if a.adminPasswords != nil {
+				mgrReconciler.EmbeddedConfig.AdminPassword = a.adminPasswords.Committed
+			}
 		}
 		if err := mgrReconciler.SetupWithManager(a.mgr); err != nil {
 			return fmt.Errorf("setup ManagerReconciler: %w", err)
@@ -684,6 +723,17 @@ func (a *App) initReconcilers(_ context.Context) error {
 	return nil
 }
 
+func (a *App) adminPasswordRotation() *credentials.AdminPasswordRotation {
+	if a.adminPasswords == nil {
+		return nil
+	}
+	return &credentials.AdminPasswordRotation{
+		Store:   a.adminPasswords,
+		Matrix:  a.matrix.(*matrix.TuwunelClient),
+		Higress: a.gateway.(*gateway.HigressClient),
+	}
+}
+
 func (a *App) initHTTPServer(_ context.Context) error {
 	a.httpServer = server.NewHTTPServer(a.cfg.HTTPAddr, server.ServerDeps{
 		HandoffMatrix:   a.provisioner.HandoffMatrix(),
@@ -701,9 +751,11 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		SocketPath:      a.cfg.SocketPath,
 		ContainerPrefix: a.cfg.ContainerPrefix,
 		ResourcePrefix:  a.cfg.ResourcePrefix,
-		MatrixConfig:    a.cfg.MatrixConfig(),
+		MatrixConfig:    a.matrixConfig,
 		MatrixClient:    a.matrix,
 		Provisioner:     a.provisioner,
+
+		AdminPasswordRotation: a.adminPasswordRotation(),
 
 		WorkerEnvBuilder:     a.envBuilder,
 		GatewayURL:           a.cfg.WorkerEnv.AIGatewayURL,

@@ -1,6 +1,9 @@
 package matrix
 
-import "crypto/rand"
+import (
+	"context"
+	"crypto/rand"
+)
 
 // Config holds connection parameters for a Matrix homeserver.
 type Config struct {
@@ -10,6 +13,8 @@ type Config struct {
 	AdminUser         string // global admin username
 	AdminPassword     string // global admin password
 	E2EEEnabled       bool   // whether to enable E2EE on new rooms
+
+	AdminPasswordSource func(context.Context) (string, error)
 
 	// AppService mode configuration. When enabled, the controller acts as a
 	// Matrix Application Service, using as_token to register/login users

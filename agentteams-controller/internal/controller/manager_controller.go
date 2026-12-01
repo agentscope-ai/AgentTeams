@@ -30,6 +30,7 @@ type ManagerEmbeddedConfig struct {
 	HostShareDir       string            // host path for /host-share
 	ExtraEnv           map[string]string // infrastructure env vars forwarded to agent
 	ManagerConsolePort string            // host port for manager console (default: 18888)
+	AdminPassword      func(context.Context) (password, revision string, err error)
 }
 
 // ManagerReconciler reconciles Manager resources.

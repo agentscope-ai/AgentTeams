@@ -202,7 +202,7 @@ ADMIN_TOKEN=""
 if [ -n "${AGENTTEAMS_ADMIN_PASSWORD:-}" ]; then
     ADMIN_TOKEN=$(curl -sf -X POST ${AGENTTEAMS_MATRIX_URL}/_matrix/client/v3/login \
         -H 'Content-Type: application/json' \
-        -d '{"type":"m.login.password","identifier":{"type":"m.id.user","user":"'"${ADMIN_USER}"'"},"password":"'"${AGENTTEAMS_ADMIN_PASSWORD}"'"}' \
+        -d "$(jq -cn --arg user "${ADMIN_USER}" --arg pass "${AGENTTEAMS_ADMIN_PASSWORD}" '{type:"m.login.password",identifier:{type:"m.id.user",user:$user},password:$pass}')" \
         2>/dev/null | jq -r '.access_token // empty')
 fi
 if [ -n "${ADMIN_TOKEN}" ]; then

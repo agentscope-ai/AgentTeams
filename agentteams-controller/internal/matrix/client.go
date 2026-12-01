@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/credentials"
 	agentteamsmetrics "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/metrics"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
@@ -339,7 +340,15 @@ func (c *TuwunelClient) ensureAdminToken(ctx context.Context) (string, error) {
 	if t, ok := c.adminToken.Load().(string); ok && t != "" {
 		return t, nil
 	}
-	token, err := c.Login(ctx, c.config.AdminUser, c.config.AdminPassword)
+	password := c.config.AdminPassword
+	if c.config.AdminPasswordSource != nil {
+		var err error
+		password, err = c.config.AdminPasswordSource(ctx)
+		if err != nil {
+			return "", err
+		}
+	}
+	token, err := c.Login(ctx, c.config.AdminUser, password)
 	if err != nil {
 		return "", fmt.Errorf("admin login: %w", err)
 	}
@@ -464,7 +473,14 @@ func (c *TuwunelClient) Login(ctx context.Context, username, password string) (s
 // may be dead (account deactivated out-of-band) and must not short-
 // circuit the recovery flow.
 func (c *TuwunelClient) loginFresh(ctx context.Context, username, password string) (string, error) {
-	userID := c.UserID(username)
+	token, err := c.requestPasswordLogin(ctx, username, password)
+	if err == nil {
+		c.storeLoginToken(c.UserID(username), token)
+	}
+	return token, err
+}
+
+func (c *TuwunelClient) requestPasswordLogin(ctx context.Context, username, password string) (string, error) {
 	body := map[string]interface{}{
 		"type": "m.login.password",
 		"identifier": map[string]string{
@@ -482,14 +498,46 @@ func (c *TuwunelClient) loginFresh(ctx context.Context, username, password strin
 	if err != nil {
 		return "", fmt.Errorf("login %s: %w", username, err)
 	}
+	if statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden {
+		return "", fmt.Errorf("login %s: HTTP %d: %s: %w", username, statusCode, truncate(respBody, 500), credentials.ErrInvalidAdminPassword)
+	}
 	if statusCode != http.StatusOK {
 		return "", fmt.Errorf("login %s: HTTP %d: %s", username, statusCode, truncate(respBody, 500))
 	}
 	if resp.AccessToken == "" {
 		return "", fmt.Errorf("login %s: empty access token", username)
 	}
-	c.storeLoginToken(userID, resp.AccessToken)
 	return resp.AccessToken, nil
+}
+
+func (c *TuwunelClient) VerifyAdminPassword(ctx context.Context, password string) error {
+	token, err := c.requestPasswordLogin(ctx, c.config.AdminUser, password)
+	if err == nil {
+		c.logoutPasswordProbe(ctx, token)
+	}
+	return err
+}
+
+func (c *TuwunelClient) ChangeAdminPassword(ctx context.Context, old, next string) error {
+	token, err := c.requestPasswordLogin(ctx, c.config.AdminUser, old)
+	if err != nil {
+		return err
+	}
+	defer c.logoutPasswordProbe(ctx, token)
+	userID := c.UserID(c.config.AdminUser)
+	status, _, err := c.doJSON(ctx, http.MethodPost,
+		"/_synapse/admin/v1/reset_password/"+url.PathEscape(userID), token,
+		map[string]any{"new_password": next, "logout_devices": false}, nil)
+	if err != nil || status != http.StatusOK {
+		return fmt.Errorf("Matrix administrator password change failed (HTTP %d)", status)
+	}
+	return nil
+}
+
+func (c *TuwunelClient) logoutPasswordProbe(ctx context.Context, token string) {
+	logoutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	_, _, _ = c.doJSON(logoutCtx, http.MethodPost, "/_matrix/client/v3/logout", token, map[string]any{}, nil)
 }
 
 // EnsureAppServiceUser registers a user via the Matrix Application Service API.

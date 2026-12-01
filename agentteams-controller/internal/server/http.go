@@ -49,6 +49,8 @@ type ServerDeps struct {
 	MatrixClient    matrix.Client        // for project intervention notifications (SendMessageAsAdmin); nil to skip
 	Provisioner     *service.Provisioner // for Matrix token refresh
 
+	AdminPasswordRotation *credentials.AdminPasswordRotation
+
 	GatewayURL           string
 	DefaultWorkerRuntime string // install-time default for Worker create requests
 	DefaultModel         string // install-time model for Worker create requests without a model
@@ -205,6 +207,9 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	rh.passwordResetEnabled = deps.MatrixConfig.AppServiceEnabled
 	mux.Handle("POST /api/v1/humans/{name}/reset-password", mw.Authenticate(http.HandlerFunc(rh.ResetHumanPassword)))
 	mux.Handle("DELETE /api/v1/humans/{name}", mw.RequireAuthz(authpkg.ActionDelete, "human", nameFn)(http.HandlerFunc(rh.DeleteHuman)))
+
+	mux.Handle("GET /api/v1/admin/password", mw.Authenticate(adminPasswordHandler(deps.AdminPasswordRotation, deps.MatrixConfig.AdminUser, http.MethodGet)))
+	mux.Handle("POST /api/v1/admin/password", mw.Authenticate(adminPasswordHandler(deps.AdminPasswordRotation, deps.MatrixConfig.AdminUser, http.MethodPost)))
 
 	// ModelAccessTable (PR-A1a): shared model-grant tables. Humans are
 	// denied by the authorizer default branch (403); admin/manager full.

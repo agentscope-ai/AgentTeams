@@ -44,7 +44,7 @@ gateway_ensure_session() {
     curl -sf -o /dev/null -X POST "${_HIGRESS_CONSOLE_URL}/session/login" \
         -H 'Content-Type: application/json' \
         -c "${HIGRESS_COOKIE_FILE}" \
-        -d '{"username":"'"${admin_user}"'","password":"'"${admin_password}"'"}' 2>/dev/null \
+        -d "$(jq -cn --arg user "${admin_user}" --arg pass "${admin_password}" '{username:$user,password:$pass}')" 2>/dev/null \
         || { echo "[gateway-api] ERROR: Failed to login to Higress Console" >&2; return 1; }
 
     export HIGRESS_COOKIE_FILE

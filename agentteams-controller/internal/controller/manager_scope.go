@@ -13,6 +13,16 @@ type managerScope struct {
 	provResult        *service.ManagerProvisionResult
 	patchBase         client.Patch
 	modelProviderInfo *gateway.ModelProviderInfo
+	adminPassword     string
+	adminRevision     string
+}
+
+func (s *managerScope) containerHash() string {
+	hash := hashAppliedManagerSpec(s.manager.Spec)
+	if s.adminRevision != "" {
+		hash += "-" + s.adminRevision
+	}
+	return hash
 }
 
 // copaw is the historical Manager selector for the QwenPaw implementation.

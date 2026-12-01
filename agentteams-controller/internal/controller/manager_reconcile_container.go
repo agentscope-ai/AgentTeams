@@ -60,7 +60,13 @@ func (r *ManagerReconciler) ensureManagerContainerPresent(ctx context.Context, s
 		return reconcile.Result{}, fmt.Errorf("query container status: empty result")
 	}
 
-	desiredHash := hashAppliedManagerSpec(m.Spec)
+	if wb.Name() == "docker" && r.EmbeddedConfig != nil && r.EmbeddedConfig.AdminPassword != nil {
+		s.adminPassword, s.adminRevision, err = r.EmbeddedConfig.AdminPassword(ctx)
+		if err != nil {
+			return reconcile.Result{}, fmt.Errorf("load manager infrastructure credential: %w", err)
+		}
+	}
+	desiredHash := s.containerHash()
 	specChanged := managerSpecChanged(m, desiredHash)
 
 	switch result.Status {
@@ -234,16 +240,19 @@ func (r *ManagerReconciler) createManagerContainer(ctx context.Context, s *manag
 	}
 
 	r.applyEmbeddedConfig(&createReq, wb)
+	if s.adminRevision != "" {
+		createReq.Env["AGENTTEAMS_ADMIN_PASSWORD"] = s.adminPassword
+	}
 
 	if _, err := wb.Create(ctx, createReq); err != nil {
 		if errors.Is(err, backend.ErrConflict) {
-			m.Status.SpecHash = hashAppliedManagerSpec(m.Spec)
+			m.Status.SpecHash = s.containerHash()
 			return reconcile.Result{}, nil
 		}
 		return reconcile.Result{}, fmt.Errorf("create container: %w", err)
 	}
 
-	m.Status.SpecHash = hashAppliedManagerSpec(m.Spec)
+	m.Status.SpecHash = s.containerHash()
 	return reconcile.Result{}, nil
 }
 

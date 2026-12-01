@@ -416,6 +416,7 @@ func (r WorkerResponse) SpecStatusView() WorkerSpecStatusView {
 // --- Team API types ---
 
 type CreateTeamRequest struct {
+	GitHubRepository             string                     `json:"githubRepository,omitempty"`
 	LeaderResponsibilities       string                     `json:"leaderResponsibilities,omitempty"`
 	Name                         string                     `json:"name"`
 	TeamName                     string                     `json:"teamName,omitempty"`
@@ -439,6 +440,7 @@ type CreateTeamRequest struct {
 }
 
 type UpdateTeamRequest struct {
+	GitHubRepository             *string                    `json:"githubRepository,omitempty"`
 	LeaderResponsibilities       *string                    `json:"leaderResponsibilities,omitempty"`
 	AdminProvided                bool                       `json:"-"`
 	TeamName                     string                     `json:"teamName,omitempty"`
@@ -497,6 +499,7 @@ type TeamResponse struct {
 	WorkerNames        []string                     `json:"workerNames,omitempty"`
 	WorkerExposedPorts map[string][]ExposedPortInfo `json:"workerExposedPorts,omitempty"`
 
+	GitHubRepository       string `json:"githubRepository,omitempty"`
 	LeaderResponsibilities string `json:"leaderResponsibilities,omitempty"`
 
 	// SubagentModel exposes the team-wide default (Team.spec.subagentModel) so

@@ -140,6 +140,7 @@ func TestAssistantDisableInvalidatesQueuedWake(t *testing.T) {
 func TestTeamReminderChecksDeploymentContextWithOrWithoutAdditionalResponsibilities(t *testing.T) {
 	h, caller, route := assistantFixture(t, "codex")
 	ctx := t.Context()
+	const repository = "acme/engineering"
 	state, err := h.assistant.contextState(ctx, route)
 	if err != nil {
 		t.Fatal(err)
@@ -147,12 +148,12 @@ func TestTeamReminderChecksDeploymentContextWithOrWithoutAdditionalResponsibilit
 	input := coordinationEvent{Kind: "assistant_digest", DeliveryID: route.owner, OriginEventID: assistantRequestID(state), SourceRoute: map[string]any{"team": "alpha"}}
 
 	for _, responsibilities := range []string{"", "留意验收和回归进度", ""} {
-		update, _ := json.Marshal(map[string]string{"leaderResponsibilities": responsibilities})
+		update, _ := json.Marshal(map[string]string{"leaderResponsibilities": responsibilities, "githubRepository": repository})
 		req := httptest.NewRequest("PUT", "/api/v1/teams/alpha", strings.NewReader(string(update)))
 		req.SetPathValue("name", "alpha")
 		w := httptest.NewRecorder()
 		NewResourceHandler(h.deps.Client, "default", nil, "", nil).UpdateTeam(w, req)
-		if w.Code != 200 || responsibilities != "" && !strings.Contains(w.Body.String(), responsibilities) {
+		if w.Code != 200 || !strings.Contains(w.Body.String(), repository) || responsibilities != "" && !strings.Contains(w.Body.String(), responsibilities) {
 			t.Fatalf("save team responsibilities: %d %s", w.Code, w.Body)
 		}
 
@@ -160,11 +161,12 @@ func TestTeamReminderChecksDeploymentContextWithOrWithoutAdditionalResponsibilit
 		w = httptest.NewRecorder()
 		h.assistant.Context(w, req)
 		var view struct {
+			GitHubRepository       string           `json:"githubRepository"`
 			LeaderResponsibilities *string          `json:"leaderResponsibilities"`
 			Context                assistantContext `json:"context"`
 		}
 		if err := json.Unmarshal(w.Body.Bytes(), &view); w.Code != 200 || err != nil ||
-			view.LeaderResponsibilities == nil || *view.LeaderResponsibilities != responsibilities ||
+			view.GitHubRepository != repository || view.LeaderResponsibilities == nil || *view.LeaderResponsibilities != responsibilities ||
 			view.Context.EverySeconds != assistantDefaultInterval {
 			t.Fatalf("current responsibilities and reminder schedule: %d %s (%v)", w.Code, w.Body, err)
 		}
@@ -173,7 +175,10 @@ func TestTeamReminderChecksDeploymentContextWithOrWithoutAdditionalResponsibilit
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, instruction := range []string{"AGENTS.md", "leaderResponsibilities", "even when leaderResponsibilities is empty", "new Issues", "ask whether to track", "agt get tasks --team alpha", "recent conversation"} {
+		if strings.Contains(resolved.Text, repository) || strings.Contains(resolved.Text, "AGENTS.md") {
+			t.Fatal("the reminder instructions must stay generic")
+		}
+		for _, instruction := range []string{"githubRepository", "leaderResponsibilities", "even when leaderResponsibilities is empty", "new Issues", "ask whether to track", "agt get tasks --team alpha", "recent conversation"} {
 			if !strings.Contains(resolved.Text, instruction) {
 				t.Errorf("missing team reminder instruction %q", instruction)
 			}

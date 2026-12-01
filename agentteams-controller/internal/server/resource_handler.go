@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -788,10 +789,21 @@ func (h *ResourceHandler) DeleteWorker(w http.ResponseWriter, r *http.Request) {
 
 // --- Teams ---
 
+var teamGitHubRepositoryPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+$`)
+
+func validTeamGitHubRepository(value string) bool {
+	return value == "" || len(value) <= 256 && teamGitHubRepositoryPattern.MatchString(value) &&
+		!strings.HasSuffix(value, "/.") && !strings.HasSuffix(value, "/..")
+}
+
 func (h *ResourceHandler) CreateTeam(w http.ResponseWriter, r *http.Request) {
 	var req CreateTeamRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		httputil.WriteError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return
+	}
+	if !validTeamGitHubRepository(req.GitHubRepository) {
+		httputil.WriteError(w, http.StatusBadRequest, "githubRepository must be a GitHub owner/repository")
 		return
 	}
 	if utf8.RuneCountInString(req.LeaderResponsibilities) > 4000 {
@@ -818,6 +830,7 @@ func (h *ResourceHandler) CreateTeam(w http.ResponseWriter, r *http.Request) {
 		},
 		Spec: v1beta1.TeamSpec{
 			Description:                  req.Description,
+			GitHubRepository:             req.GitHubRepository,
 			LeaderResponsibilities:       strings.TrimSpace(req.LeaderResponsibilities),
 			TeamName:                     req.TeamName,
 			Admin:                        req.Admin,
@@ -953,6 +966,10 @@ func (h *ResourceHandler) UpdateTeam(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
 		return
 	}
+	if req.GitHubRepository != nil && !validTeamGitHubRepository(*req.GitHubRepository) {
+		httputil.WriteError(w, http.StatusBadRequest, "githubRepository must be a GitHub owner/repository")
+		return
+	}
 	if req.LeaderResponsibilities != nil && utf8.RuneCountInString(*req.LeaderResponsibilities) > 4000 {
 		httputil.WriteError(w, http.StatusBadRequest, "leaderResponsibilities must be at most 4000 characters")
 		return
@@ -974,6 +991,9 @@ func (h *ResourceHandler) UpdateTeam(w http.ResponseWriter, r *http.Request) {
 
 		if req.Description != "" {
 			team.Spec.Description = req.Description
+		}
+		if req.GitHubRepository != nil {
+			team.Spec.GitHubRepository = *req.GitHubRepository
 		}
 		if req.LeaderResponsibilities != nil {
 			team.Spec.LeaderResponsibilities = strings.TrimSpace(*req.LeaderResponsibilities)
@@ -2072,6 +2092,7 @@ func teamToResponse(t *v1beta1.Team) TeamResponse {
 		TeamName:                     t.Spec.EffectiveTeamName(t.Name),
 		Phase:                        t.Status.Phase,
 		Description:                  t.Spec.Description,
+		GitHubRepository:             t.Spec.GitHubRepository,
 		LeaderResponsibilities:       t.Spec.LeaderResponsibilities,
 		Admin:                        t.Spec.Admin,
 		HumanMembers:                 t.Spec.HumanMembers,

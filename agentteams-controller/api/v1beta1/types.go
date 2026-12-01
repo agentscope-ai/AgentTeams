@@ -516,6 +516,11 @@ type TeamSpec struct {
 	Admin        *TeamAdminSpec   `json:"admin,omitempty"`
 	HumanMembers []TeamMemberSpec `json:"humanMembers,omitempty"`
 
+	// GitHubRepository is the owner/repository assigned at squad deployment.
+	// +kubebuilder:validation:MaxLength=256
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+$`
+	GitHubRepository string `json:"githubRepository,omitempty"`
+
 	// LeaderResponsibilities records the team's additional priorities for scheduled Leader reminders.
 	// +kubebuilder:validation:MaxLength=4000
 	LeaderResponsibilities string `json:"leaderResponsibilities,omitempty"`

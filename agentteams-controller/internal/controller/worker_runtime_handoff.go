@@ -202,6 +202,14 @@ func (r *WorkerReconciler) reconcileHandoffTarget(ctx context.Context, w *v1beta
 		if state.ProvResult == nil {
 			return wait, errors.New("target Worker provisioning unavailable")
 		}
+		if m.TeamName != "" && backend.UsesMemberRuntimeConfig(op.TargetRuntime) {
+			// TeamReconciler writes runtime.yaml after the Worker spec changes.
+			// A target started before that write can load the source config and exit.
+			if _, err := service.WorkerRuntimeConfigGeneration(ctx, r.RuntimeStore.Storage, w.Spec.EffectiveWorkerName(w.Name), op.TargetRuntime); err != nil {
+				state.Message = "Waiting for the team runtime configuration for " + op.TargetRuntime
+				return wait, nil
+			}
+		}
 		m.Spec.Image = op.TargetImage
 		m.PodLabels = maps.Clone(m.PodLabels)
 		if m.PodLabels == nil {

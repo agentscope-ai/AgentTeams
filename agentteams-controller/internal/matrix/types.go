@@ -41,10 +41,19 @@ type Config struct {
 	AppServicePushURL string
 }
 
+// CurrentAdminPassword reads the Controller-managed credential when configured.
+func (c Config) CurrentAdminPassword(ctx context.Context) (string, error) {
+	if c.AdminPasswordSource != nil {
+		return c.AdminPasswordSource(ctx)
+	}
+	return c.AdminPassword, nil
+}
+
 // EnsureUserRequest describes a user to register or log in.
 type EnsureUserRequest struct {
-	Username string // localpart only, e.g. "alice"
-	Password string // if empty, a secure random password is generated
+	Username             string // localpart only, e.g. "alice"
+	Password             string // if empty, a secure random password is generated
+	PreventPasswordReset bool   // preserve existing accounts when the supplied password is stale
 }
 
 // UserCredentials holds the result of a successful EnsureUser call.

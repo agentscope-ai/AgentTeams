@@ -263,7 +263,7 @@ chmod 600 agentteams-values.yaml
 
 不要把真实密钥提交到 Git。生产环境可以结合 Secret 管理工具生成或注入 values；无论采用哪种方式，最终的 `credentials.llmApiKey` 都必须在 Helm 渲染时可用。
 
-如果 `credentials.adminPassword` 留空，Chart 会生成密码，并在后续升级时复用已有 Secret 中的值。生产环境更建议显式管理一个强密码。
+首次安装时，`credentials.adminPassword` 留空会由 Chart 生成密码。保留数据升级时，Controller 会校验旧 `runtime-env` 中的密码并迁入 `*-admin-credentials` Secret。后续以该 Secret 中的凭据为准。
 
 ## 6. 安装 AgentTeams
 
@@ -423,9 +423,9 @@ kubectl port-forward -n agentteams-system svc/higress-gateway 18080:80
 如果安装时没有设置管理员密码，可以读取自动生成的值：
 
 ```bash
-kubectl get secret agentteams-runtime-env \
+kubectl get secret agentteams-controller-admin-credentials \
   -n agentteams-system \
-  -o go-template='{{index .data "AGENTTEAMS_ADMIN_PASSWORD" | base64decode}}{{"\n"}}'
+  -o go-template='{{index .data "password" | base64decode}}{{"\n"}}'
 ```
 
 Secret 名称取决于 Release 名称。无法找到时，先执行：

@@ -50,6 +50,28 @@ gateway_ensure_session() {
     export HIGRESS_COOKIE_FILE
 }
 
+# Controller-managed Managers use their own identity for MCP administration.
+gateway_ensure_mcp_session() {
+    if [ -n "${AGENTTEAMS_CONTROLLER_URL:-}" ] && { [ -n "${AGENTTEAMS_AUTH_TOKEN:-}" ] || [ -n "${AGENTTEAMS_AUTH_TOKEN_FILE:-}" ]; }; then
+        source /opt/agentteams/scripts/lib/container-api.sh
+    else
+        gateway_ensure_session
+    fi
+}
+
+gateway_mcp_request() {
+    local path="$1"
+    shift
+    if [ -n "${AGENTTEAMS_CONTROLLER_URL:-}" ] && { [ -n "${AGENTTEAMS_AUTH_TOKEN:-}" ] || [ -n "${AGENTTEAMS_AUTH_TOKEN_FILE:-}" ]; }; then
+        _resolve_controller_token
+        [ -n "${_AGENTTEAMS_CONTROLLER_TOKEN}" ] || return 1
+        curl "$@" -H "Authorization: Bearer ${_AGENTTEAMS_CONTROLLER_TOKEN}" \
+            "${CONTAINER_API_BASE}/api/v1/gateway/manager-mcp${path#/v1}"
+    else
+        curl "$@" -b "${HIGRESS_COOKIE_FILE}" "${_HIGRESS_CONSOLE_URL}${path}"
+    fi
+}
+
 # ── Consumer creation ─────────────────────────────────────────────────────────
 
 # gateway_create_consumer <consumer_name> <credential_key>
@@ -225,8 +247,7 @@ _gateway_higress_authorize_mcp() {
     local mcp_servers_csv="${2:-}"
 
     local all_mcp_raw all_mcp
-    all_mcp_raw=$(curl -sf ${_HIGRESS_CONSOLE_URL}/v1/mcpServer \
-        -b "${HIGRESS_COOKIE_FILE}" 2>/dev/null) || true
+    all_mcp_raw=$(gateway_mcp_request /v1/mcpServer -sf 2>/dev/null) || true
     all_mcp=$(echo "${all_mcp_raw}" | jq '.data // .' 2>/dev/null || echo "${all_mcp_raw}")
 
     if [ -n "${mcp_servers_csv}" ]; then
@@ -259,8 +280,7 @@ _gateway_higress_authorize_mcp() {
         # Re-fetch the latest state right before each update to minimize the race window.
         # TODO: Add version-based conflict detection to the Higress mcpServer/consumers API.
         local fresh_mcp_raw fresh_mcp
-        fresh_mcp_raw=$(curl -sf ${_HIGRESS_CONSOLE_URL}/v1/mcpServer \
-            -b "${HIGRESS_COOKIE_FILE}" 2>/dev/null) || true
+        fresh_mcp_raw=$(gateway_mcp_request /v1/mcpServer -sf 2>/dev/null) || true
         fresh_mcp=$(echo "${fresh_mcp_raw}" | jq '.data // .' 2>/dev/null || echo "${fresh_mcp_raw}")
 
         local existing_consumers consumer_list ec
@@ -274,8 +294,7 @@ _gateway_higress_authorize_mcp() {
         done
         consumer_list="${consumer_list},\"${consumer_name}\"]"
 
-        curl -sf -X PUT ${_HIGRESS_CONSOLE_URL}/v1/mcpServer/consumers \
-            -b "${HIGRESS_COOKIE_FILE}" \
+        gateway_mcp_request /v1/mcpServer/consumers -sf -X PUT \
             -H 'Content-Type: application/json' \
             -d '{"mcpServerName":"'"${mcp_name}"'","consumers":'"${consumer_list}"'}' > /dev/null 2>&1 \
             || echo "[gateway-api] WARNING: Failed to authorize MCP server ${mcp_name}" >&2

@@ -35,12 +35,9 @@ func printLocalAdminPassword(ctx context.Context, cfg *config.Config) error {
 		Name:     credentials.AdminPasswordSecretName(cfg.ControllerName),
 		Username: cfg.MatrixAdminUser,
 	}
-	password, revision, err := store.Committed(ctx)
+	password, err := store.PersistedPassword(ctx)
 	if err != nil {
 		return err
-	}
-	if revision == "" {
-		return errors.New("no completed password change")
 	}
 	_, err = fmt.Fprintln(os.Stdout, password)
 	return err

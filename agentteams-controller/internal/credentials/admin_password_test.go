@@ -64,3 +64,34 @@ func TestAdminPasswordRotationResumesAfterPartialFailure(t *testing.T) {
 		t.Fatalf("retry of completed operation: %v", err)
 	}
 }
+
+func TestAdminPasswordInitializeImportsOnlyVerifiedCredentials(t *testing.T) {
+	ctx := t.Context()
+	store := &AdminPasswordStore{Secrets: fake.NewSimpleClientset().CoreV1().Secrets("default"), Name: "admin-credentials", Initial: "legacy-password", Username: "admin"}
+	matrix := &passwordProvider{password: "legacy-password"}
+	higress := &passwordProvider{password: "different-password"}
+	rotation := &AdminPasswordRotation{Store: store, Matrix: matrix, Higress: higress}
+	if err := rotation.Initialize(ctx); !errors.Is(err, ErrInvalidAdminPassword) {
+		t.Fatalf("invalid bootstrap migration: %v", err)
+	}
+	if _, err := store.PersistedPassword(ctx); err == nil || matrix.changes != 0 || higress.changes != 0 {
+		t.Fatal("unverified credential was persisted or a provider password was modified")
+	}
+	higress.password = "legacy-password"
+	if err := rotation.Initialize(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if password, err := store.PersistedPassword(ctx); err != nil || password != "legacy-password" {
+		t.Fatalf("verified legacy credential missing: %v", err)
+	}
+	if err := rotation.Rotate(ctx, "legacy-password", "rotated-password"); err != nil {
+		t.Fatal(err)
+	}
+	store.Initial = "stale-installer-password"
+	if err := rotation.Initialize(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if password, err := store.PersistedPassword(ctx); err != nil || password != "rotated-password" {
+		t.Fatalf("upgrade did not preserve the rotated password: %v", err)
+	}
+}

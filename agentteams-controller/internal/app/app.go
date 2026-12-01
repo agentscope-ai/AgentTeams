@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/accessresolver"
@@ -81,6 +82,7 @@ type App struct {
 	registry *backend.Registry
 
 	adminPasswords *credentials.AdminPasswordStore
+	createdAdmin   atomic.Bool
 	matrixConfig   matrix.Config
 
 	// Remote-cluster k8s client cache. Non-nil only when the credential
@@ -229,6 +231,16 @@ func (a *App) Start(ctx context.Context) error {
 				MatrixDomain:               a.cfg.MatrixDomain,
 			},
 		}
+		if rotation := a.adminPasswordRotation(); rotation != nil {
+			init.Config.OnAdminCreated = func() { a.createdAdmin.Store(true) }
+			init.Config.PersistAdminPassword = func(ctx context.Context) error {
+				err := rotation.Initialize(ctx)
+				if err == nil {
+					a.createdAdmin.Store(false)
+				}
+				return err
+			}
+		}
 		if err := init.Run(ctx); err != nil {
 			logger.Error(err, "cluster initialization failed (non-fatal, continuing)")
 		}
@@ -316,7 +328,7 @@ func (a *App) initInfraClients(_ context.Context) error {
 	matrixConfig := cfg.MatrixConfig()
 	higressConfig := cfg.GatewayConfig()
 	if a.restCfg != nil && !cfg.UsesAIGateway() && cfg.HigressAdminUser != "" &&
-		cfg.HigressAdminUser == cfg.MatrixAdminUser && cfg.MatrixAdminPassword != "" {
+		cfg.HigressAdminUser == cfg.MatrixAdminUser {
 		kube, err := kubernetes.NewForConfig(a.restCfg)
 		if err != nil {
 			return fmt.Errorf("create admin credential store client: %w", err)
@@ -330,6 +342,7 @@ func (a *App) initInfraClients(_ context.Context) error {
 		matrixConfig.AdminPasswordSource = func(ctx context.Context) (string, error) {
 			return a.adminPasswords.Password(ctx, "matrix")
 		}
+		higressConfig.CanRecoverDefaultAdmin = a.createdAdmin.Load
 		higressConfig.AdminPasswordSource = func(ctx context.Context) (string, error) {
 			return a.adminPasswords.Password(ctx, "higress")
 		}
@@ -700,9 +713,6 @@ func (a *App) initReconcilers(_ context.Context) error {
 				HostShareDir:       a.cfg.HostShareDir,
 				ExtraEnv:           a.cfg.ManagerAgentEnv(),
 				ManagerConsolePort: a.cfg.ManagerConsolePort,
-			}
-			if a.adminPasswords != nil {
-				mgrReconciler.EmbeddedConfig.AdminPassword = a.adminPasswords.Committed
 			}
 		}
 		if err := mgrReconciler.SetupWithManager(a.mgr); err != nil {

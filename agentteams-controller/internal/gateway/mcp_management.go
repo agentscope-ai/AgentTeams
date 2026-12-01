@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 )
 
@@ -53,4 +54,16 @@ func (c *HigressClient) ManageMCP(ctx context.Context, method, path string, body
 		}
 	}
 	return result, nil
+}
+
+// ManageManagerMCP preserves the response envelope used by the Manager skills.
+func (c *HigressClient) ManageManagerMCP(ctx context.Context, method, path string, query url.Values, body json.RawMessage) (json.RawMessage, int, error) {
+	if method == http.MethodGet && path == "/mcpServer/consumers" {
+		query = url.Values{"mcpServerName": {query.Get("mcpServerName")}, "consumerName": {query.Get("consumerName")}}
+		path += "?" + query.Encode()
+	}
+	if len(body) == 0 {
+		return c.doJSON(ctx, method, "/v1"+path, nil)
+	}
+	return c.doJSON(ctx, method, "/v1"+path, body)
 }

@@ -340,13 +340,9 @@ func (c *TuwunelClient) ensureAdminToken(ctx context.Context) (string, error) {
 	if t, ok := c.adminToken.Load().(string); ok && t != "" {
 		return t, nil
 	}
-	password := c.config.AdminPassword
-	if c.config.AdminPasswordSource != nil {
-		var err error
-		password, err = c.config.AdminPasswordSource(ctx)
-		if err != nil {
-			return "", err
-		}
+	password, err := c.config.CurrentAdminPassword(ctx)
+	if err != nil {
+		return "", err
 	}
 	token, err := c.Login(ctx, c.config.AdminUser, password)
 	if err != nil {
@@ -413,6 +409,10 @@ func (c *TuwunelClient) EnsureUser(ctx context.Context, req EnsureUserRequest) (
 			Password:    password,
 			Created:     false,
 		}, nil
+	}
+
+	if req.PreventPasswordReset {
+		return nil, fmt.Errorf("verify existing Matrix account %s: %w", req.Username, err)
 	}
 
 	// Orphan recovery: Matrix still has a userid_password entry for

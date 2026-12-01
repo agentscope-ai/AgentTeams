@@ -198,25 +198,34 @@ curl -sf -X POST "${AGENTTEAMS_MATRIX_URL}/_matrix/client/v3/rooms/${ROOM_ID}/in
 log "  Admin ${ADMIN_MATRIX_ID} invited to project room"
 
 # Auto-join admin into project room
-ADMIN_TOKEN=""
-if [ -n "${AGENTTEAMS_ADMIN_PASSWORD:-}" ]; then
-    ADMIN_TOKEN=$(curl -sf -X POST ${AGENTTEAMS_MATRIX_URL}/_matrix/client/v3/login \
-        -H 'Content-Type: application/json' \
-        -d "$(jq -cn --arg user "${ADMIN_USER}" --arg pass "${AGENTTEAMS_ADMIN_PASSWORD}" '{type:"m.login.password",identifier:{type:"m.id.user",user:$user},password:$pass}')" \
-        2>/dev/null | jq -r '.access_token // empty')
-fi
-if [ -n "${ADMIN_TOKEN}" ]; then
-    ROOM_ENC=$(echo "${ROOM_ID}" | sed 's/!/%21/g')
-    if curl -sf -X POST "${AGENTTEAMS_MATRIX_URL}/_matrix/client/v3/rooms/${ROOM_ENC}/join" \
-        -H "Authorization: Bearer ${ADMIN_TOKEN}" \
-        -H 'Content-Type: application/json' \
-        -d '{}' > /dev/null 2>&1; then
+ROOM_ENC=$(printf '%s' "${ROOM_ID}" | jq -sRr @uri)
+if [ -n "${AGENTTEAMS_CONTROLLER_URL:-}" ] && { [ -n "${AGENTTEAMS_AUTH_TOKEN:-}" ] || [ -n "${AGENTTEAMS_AUTH_TOKEN_FILE:-}" ]; }; then
+    source /opt/agentteams/scripts/lib/container-api.sh
+    if [ "$(_orch_api_code POST "/api/v1/projects/rooms/${ROOM_ENC}/join-admin" '{}')" = "204" ]; then
         log "  Admin auto-joined project room"
     else
         log "  WARNING: Admin failed to auto-join project room"
     fi
 else
-    log "  WARNING: Could not obtain admin token — admin will need to accept invite manually"
+    ADMIN_TOKEN=""
+    if [ -n "${AGENTTEAMS_ADMIN_PASSWORD:-}" ]; then
+        ADMIN_TOKEN=$(curl -sf -X POST ${AGENTTEAMS_MATRIX_URL}/_matrix/client/v3/login \
+            -H 'Content-Type: application/json' \
+            -d "$(jq -cn --arg user "${ADMIN_USER}" --arg pass "${AGENTTEAMS_ADMIN_PASSWORD}" '{type:"m.login.password",identifier:{type:"m.id.user",user:$user},password:$pass}')" \
+            2>/dev/null | jq -r '.access_token // empty')
+    fi
+    if [ -n "${ADMIN_TOKEN}" ]; then
+        if curl -sf -X POST "${AGENTTEAMS_MATRIX_URL}/_matrix/client/v3/rooms/${ROOM_ENC}/join" \
+            -H "Authorization: Bearer ${ADMIN_TOKEN}" \
+            -H 'Content-Type: application/json' \
+            -d '{}' > /dev/null 2>&1; then
+            log "  Admin auto-joined project room"
+        else
+            log "  WARNING: Admin failed to auto-join project room"
+        fi
+    else
+        log "  WARNING: Could not obtain admin token — admin will need to accept invite manually"
+    fi
 fi
 
 # Per-worker auto-join outcome ledger (#1390). Rows are

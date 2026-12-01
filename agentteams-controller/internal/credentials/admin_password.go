@@ -57,6 +57,9 @@ type adminPasswordState struct {
 func (s *AdminPasswordStore) read(ctx context.Context) (adminPasswordState, *corev1.Secret, error) {
 	secret, err := s.Secrets.Get(ctx, s.Name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
+		if s.Initial == "" {
+			return adminPasswordState{}, nil, errors.New("administrator bootstrap credential is unavailable")
+		}
 		return adminPasswordState{Current: s.Initial, Username: s.Username}, nil, nil
 	}
 	if err != nil {
@@ -74,18 +77,21 @@ func (s *AdminPasswordStore) save(ctx context.Context, secret *corev1.Secret, st
 	if err != nil {
 		return nil, err
 	}
+	dataFields := map[string][]byte{"rotation.json": data}
+	if state.Pending == "" {
+		dataFields["password"] = []byte(state.Current)
+		dataFields["username"] = []byte(state.Username)
+	}
 	if secret == nil {
 		return s.Secrets.Create(ctx, &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{Name: s.Name},
 			Type:       corev1.SecretTypeOpaque,
-			Data:       map[string][]byte{"rotation.json": data},
+			Data:       dataFields,
 		}, metav1.CreateOptions{})
 	}
 	next := secret.DeepCopy()
-	next.Data["rotation.json"] = data
-	if state.Pending == "" && state.Revision != "" {
-		next.Data["password"] = []byte(state.Current)
-		next.Data["username"] = []byte(state.Username)
+	for key, value := range dataFields {
+		next.Data[key] = value
 	}
 	return s.Secrets.Update(ctx, next, metav1.UpdateOptions{})
 }
@@ -108,9 +114,16 @@ func (s *AdminPasswordStore) Password(ctx context.Context, provider string) (str
 	return state.Current, nil
 }
 
-func (s *AdminPasswordStore) Committed(ctx context.Context) (password, revision string, err error) {
-	state, _, err := s.read(ctx)
-	return state.Current, state.Revision, err
+// PersistedPassword is used by the local installer on an in-place upgrade.
+func (s *AdminPasswordStore) PersistedPassword(ctx context.Context) (string, error) {
+	state, secret, err := s.read(ctx)
+	if err != nil {
+		return "", err
+	}
+	if secret == nil {
+		return "", errors.New("no persisted administrator credential")
+	}
+	return state.Current, nil
 }
 
 func (s *AdminPasswordStore) MatrixBootstrapPassword(ctx context.Context) (password string, pending bool, err error) {
@@ -122,6 +135,25 @@ type AdminPasswordRotation struct {
 	Store   *AdminPasswordStore
 	Matrix  AdminPasswordProvider
 	Higress AdminPasswordProvider
+}
+
+// Initialize imports the bootstrap password only after both existing services
+// accept it. The create is atomic with the first password change.
+func (r *AdminPasswordRotation) Initialize(ctx context.Context) error {
+	state, secret, err := r.Store.read(ctx)
+	if err != nil || secret != nil {
+		return err
+	}
+	for _, provider := range []AdminPasswordProvider{r.Matrix, r.Higress} {
+		if err := provider.VerifyAdminPassword(ctx, state.Current); err != nil {
+			return err
+		}
+	}
+	_, err = r.Store.save(ctx, nil, state)
+	if apierrors.IsAlreadyExists(err) {
+		_, _, err = r.Store.read(ctx)
+	}
+	return err
 }
 
 func (r *AdminPasswordRotation) Pending(ctx context.Context) (bool, error) {

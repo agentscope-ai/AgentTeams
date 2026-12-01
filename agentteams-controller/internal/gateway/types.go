@@ -8,6 +8,7 @@ type Config struct {
 	AdminUser                 string // console login username
 	AdminPassword             string // console login password
 	AdminPasswordSource       func(context.Context) (string, error)
+	CanRecoverDefaultAdmin    func() bool
 	AllowDefaultAdminFallback bool   // embedded bootstrap only: recover from all-in-one default admin/admin
 	DataPlaneURL              string // gateway data plane URL, e.g. http://aigw-local.agentteams.io:8080
 }

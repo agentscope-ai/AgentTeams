@@ -60,13 +60,7 @@ func (r *ManagerReconciler) ensureManagerContainerPresent(ctx context.Context, s
 		return reconcile.Result{}, fmt.Errorf("query container status: empty result")
 	}
 
-	if wb.Name() == "docker" && r.EmbeddedConfig != nil && r.EmbeddedConfig.AdminPassword != nil {
-		s.adminPassword, s.adminRevision, err = r.EmbeddedConfig.AdminPassword(ctx)
-		if err != nil {
-			return reconcile.Result{}, fmt.Errorf("load manager infrastructure credential: %w", err)
-		}
-	}
-	desiredHash := s.containerHash()
+	desiredHash := r.managerContainerHash(m, wb)
 	specChanged := managerSpecChanged(m, desiredHash)
 
 	switch result.Status {
@@ -240,19 +234,16 @@ func (r *ManagerReconciler) createManagerContainer(ctx context.Context, s *manag
 	}
 
 	r.applyEmbeddedConfig(&createReq, wb)
-	if s.adminRevision != "" {
-		createReq.Env["AGENTTEAMS_ADMIN_PASSWORD"] = s.adminPassword
-	}
 
 	if _, err := wb.Create(ctx, createReq); err != nil {
 		if errors.Is(err, backend.ErrConflict) {
-			m.Status.SpecHash = s.containerHash()
+			m.Status.SpecHash = r.managerContainerHash(m, wb)
 			return reconcile.Result{}, nil
 		}
 		return reconcile.Result{}, fmt.Errorf("create container: %w", err)
 	}
 
-	m.Status.SpecHash = s.containerHash()
+	m.Status.SpecHash = r.managerContainerHash(m, wb)
 	return reconcile.Result{}, nil
 }
 
@@ -293,6 +284,16 @@ func (r *ManagerReconciler) applyEmbeddedConfig(req *backend.CreateRequest, wb b
 			req.Env[k] = v
 		}
 	}
+}
+
+// Include the startup configuration scheme so an upgrade replaces a legacy
+// Manager once to remove its bootstrap admin password. Rotations keep this hash.
+func (r *ManagerReconciler) managerContainerHash(m *v1beta1.Manager, wb backend.WorkerBackend) string {
+	hash := hashAppliedManagerSpec(m.Spec)
+	if wb.Name() == "docker" && r.EmbeddedConfig != nil {
+		hash += "-controller-credentials"
+	}
+	return hash
 }
 
 func managerSpecChanged(m *v1beta1.Manager, desiredHash string) bool {

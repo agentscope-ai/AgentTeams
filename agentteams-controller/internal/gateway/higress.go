@@ -80,7 +80,8 @@ func (c *HigressClient) ensureSession(ctx context.Context) error {
 	// with the configured credentials.
 	if err := c.loginLocked(ctx, c.config.AdminUser, password); err == nil {
 		return nil
-	} else if !c.config.AllowDefaultAdminFallback || c.config.AdminUser != "admin" || password == "admin" {
+	} else if !c.config.AllowDefaultAdminFallback || c.config.AdminUser != "admin" || password == "admin" ||
+		(c.config.CanRecoverDefaultAdmin != nil && !c.config.CanRecoverDefaultAdmin()) {
 		return err
 	}
 
@@ -136,7 +137,13 @@ func (c *HigressClient) ChangeAdminPassword(ctx context.Context, old, next strin
 	if err := probe.loginForPasswordChange(ctx, old); err != nil {
 		return err
 	}
-	return probe.changePasswordLocked(ctx, old, next)
+	if err := probe.changePasswordLocked(ctx, old, next); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.cookies = nil
+	c.mu.Unlock()
+	return nil
 }
 
 func (c *HigressClient) loginForPasswordChange(ctx context.Context, password string) error {

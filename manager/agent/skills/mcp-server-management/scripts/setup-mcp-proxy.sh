@@ -93,7 +93,7 @@ if [ "${AGENTTEAMS_RUNTIME:-}" = "aliyun" ]; then
     exit 1
 fi
 
-gateway_ensure_session
+gateway_ensure_mcp_session
 
 AI_GATEWAY_DOMAIN="${AGENTTEAMS_AI_GATEWAY_DOMAIN:-aigw-local.agentteams.io}"
 CONSOLE_URL="${_HIGRESS_CONSOLE_URL}"
@@ -111,8 +111,7 @@ higress_api() {
     local tmpfile
     tmpfile=$(mktemp)
     local http_code
-    http_code=$(curl -s -o "${tmpfile}" -w '%{http_code}' -X "${method}" "${CONSOLE_URL}${path}" \
-        -b "${HIGRESS_COOKIE_FILE}" \
+    http_code=$(gateway_mcp_request "${path}" -s -o "${tmpfile}" -w '%{http_code}' -X "${method}" \
         -H 'Content-Type: application/json' \
         -d "${body}" 2>/dev/null) || true
     local response
@@ -145,8 +144,7 @@ higress_get() {
     local tmpfile
     tmpfile=$(mktemp)
     local http_code
-    http_code=$(curl -s -o "${tmpfile}" -w '%{http_code}' -X GET "${CONSOLE_URL}${path}" \
-        -b "${HIGRESS_COOKIE_FILE}" 2>/dev/null) || true
+    http_code=$(gateway_mcp_request "${path}" -s -o "${tmpfile}" -w '%{http_code}' -X GET 2>/dev/null) || true
     local body
     body=$(cat "${tmpfile}" 2>/dev/null)
     rm -f "${tmpfile}"

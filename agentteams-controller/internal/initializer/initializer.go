@@ -37,6 +37,8 @@ type Config struct {
 	ControllerName   string // AGENTTEAMS_CONTROLLER_NAME; stamped as agentteams.io/controller label on created CRs in incluster mode
 
 	AdminPasswordPending bool
+	PersistAdminPassword func(context.Context) error
+	OnAdminCreated       func()
 
 	// Matrix AppService mode
 	AppServiceEnabled         bool
@@ -137,6 +139,11 @@ func (i *Initializer) Run(ctx context.Context) error {
 			return fmt.Errorf("Gateway not ready: %w", err)
 		}
 		logger.Info("Gateway is ready")
+		if i.Config.PersistAdminPassword != nil {
+			if err := i.Config.PersistAdminPassword(ctx); err != nil {
+				return fmt.Errorf("persist administrator credential: %w", err)
+			}
+		}
 
 		if i.Config.managesGatewayRoutes() {
 			if err := i.initGatewayRoutes(ctx); err != nil {
@@ -223,10 +230,14 @@ func (i *Initializer) registerAdmin(ctx context.Context) error {
 		// Do not let bootstrap reset it to the previously configured password.
 		return nil
 	}
-	_, err := i.Matrix.EnsureUser(ctx, matrix.EnsureUserRequest{
-		Username: i.Config.AdminUser,
-		Password: i.Config.AdminPassword,
+	creds, err := i.Matrix.EnsureUser(ctx, matrix.EnsureUserRequest{
+		Username:             i.Config.AdminUser,
+		Password:             i.Config.AdminPassword,
+		PreventPasswordReset: i.Config.PersistAdminPassword != nil,
 	})
+	if err == nil && creds != nil && creds.Created && i.Config.OnAdminCreated != nil {
+		i.Config.OnAdminCreated()
+	}
 	return err
 }
 

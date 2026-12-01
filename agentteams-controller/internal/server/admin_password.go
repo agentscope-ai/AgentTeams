@@ -36,7 +36,7 @@ func adminPasswordHandler(rotation *credentials.AdminPasswordRotation, username 
 				httputil.WriteError(w, http.StatusServiceUnavailable, "administrator credential is unavailable")
 				return
 			}
-			httputil.WriteJSON(w, http.StatusOK, map[string]any{"available": true, "username": username, "pending": pending})
+			httputil.WriteJSON(w, http.StatusOK, map[string]any{"available": true, "username": username, "pending": pending, "managerRestartRequired": false})
 			return
 		}
 

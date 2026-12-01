@@ -60,7 +60,7 @@ func (h *WorkerMatrixHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("ETag", etag)
-	httputil.WriteJSON(w, 200, map[string]any{"state": state, "etag": etag, "instance_id": instance, "runtime": runtime})
+	httputil.WriteJSON(w, 200, map[string]any{"state": state, "etag": etag, "instance_id": instance, "runtime": runtime, "group_control_version": 1})
 }
 
 func (h *WorkerMatrixHandler) GetInput(w http.ResponseWriter, r *http.Request) {

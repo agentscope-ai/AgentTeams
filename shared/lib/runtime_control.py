@@ -5,6 +5,59 @@ identity, and decoded transport fields. Never populate them from model text.
 """
 import re
 
+GROUP_CONTROL_EVENT = "com.agentteams.group_control"
+GROUP_CONTROL_ACK = "com.agentteams.group_control_ack"
+
+
+def group_control_target(raw, agent_id):
+    """Select one addressed run from a versioned Matrix control event."""
+    content = raw.get("content")
+    unsigned = raw.get("unsigned")
+    if (raw.get("type") != GROUP_CONTROL_EVENT or not isinstance(content, dict)
+            or isinstance(unsigned, dict) and unsigned.get("redacted_because") is not None
+            or not str(raw.get("event_id", "")).startswith("$")
+            or not str(raw.get("sender", "")).startswith("@")
+            or type(content.get("version")) is not int or content["version"] != 1):
+        return None
+    action, targets, body = content.get("action"), content.get("targets"), content.get("body")
+    if action not in ("steer", "stop") or not isinstance(targets, list) or not targets:
+        return None
+    if action == "stop" and len(targets) != 1:
+        return None
+    if action == "steer" and (not isinstance(body, str) or not body.strip()):
+        return None
+    ids = set()
+    selected = None
+    for target in targets:
+        if not isinstance(target, dict):
+            return None
+        recipient, run = target.get("agent_id"), target.get("run_id")
+        if (not isinstance(recipient, str) or not recipient.startswith("@") or ":" not in recipient
+                or not isinstance(run, str) or not run.strip() or recipient in ids):
+            return None
+        ids.add(recipient)
+        if recipient == agent_id:
+            selected = {"action": action, "run_id": run, "body": body if action == "steer" else ""}
+    return selected
+
+
+def group_control_allowed(config, original_sender, sender, joined):
+    """Check the event author against the current room and configured group policy."""
+    team = config.get("team") or {}
+    own = (config.get("member") or {}).get("matrixUserId")
+    agents = {m.get("matrixUserId") for m in team.get("members", []) if m.get("role") != "human"}
+    admin = (team.get("admin") or {}).get("matrixUserId")
+    if not sender or sender == own or sender not in joined or sender in agents or sender not in {original_sender, admin}:
+        return False
+    transport = (config.get("matrix") or {}).get("transport") or {}
+    deny = (((config.get("desired") or {}).get("channelPolicy") or {}).get("groupDenyExtra") or [])
+    localpart = sender.split(":", 1)[0][1:]
+    if "*" in deny or sender in deny or localpart in deny or "@" + localpart in deny:
+        return False
+    policy = transport.get("groupPolicy")
+    allowed = transport.get("groupAllowFrom") or []
+    return policy != "disabled" and (not policy or policy == "open" or "*" in allowed or sender in allowed)
+
 
 def task_supplement(config, task, source):
     """Authorize a directed supplement without granting stop or approval rights."""

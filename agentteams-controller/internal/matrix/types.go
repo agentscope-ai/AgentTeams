@@ -1,6 +1,9 @@
 package matrix
 
-import "crypto/rand"
+import (
+	"context"
+	"crypto/rand"
+)
 
 // Config holds connection parameters for a Matrix homeserver.
 type Config struct {
@@ -10,6 +13,8 @@ type Config struct {
 	AdminUser         string // global admin username
 	AdminPassword     string // global admin password
 	E2EEEnabled       bool   // whether to enable E2EE on new rooms
+
+	AdminPasswordSource func(context.Context) (string, error)
 
 	// AppService mode configuration. When enabled, the controller acts as a
 	// Matrix Application Service, using as_token to register/login users
@@ -36,10 +41,19 @@ type Config struct {
 	AppServicePushURL string
 }
 
+// CurrentAdminPassword reads the Controller-managed credential when configured.
+func (c Config) CurrentAdminPassword(ctx context.Context) (string, error) {
+	if c.AdminPasswordSource != nil {
+		return c.AdminPasswordSource(ctx)
+	}
+	return c.AdminPassword, nil
+}
+
 // EnsureUserRequest describes a user to register or log in.
 type EnsureUserRequest struct {
-	Username string // localpart only, e.g. "alice"
-	Password string // if empty, a secure random password is generated
+	Username             string // localpart only, e.g. "alice"
+	Password             string // if empty, a secure random password is generated
+	PreventPasswordReset bool   // preserve existing accounts when the supplied password is stale
 }
 
 // UserCredentials holds the result of a successful EnsureUser call.

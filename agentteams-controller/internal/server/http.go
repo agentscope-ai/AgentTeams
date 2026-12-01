@@ -49,6 +49,8 @@ type ServerDeps struct {
 	MatrixClient    matrix.Client        // for project intervention notifications (SendMessageAsAdmin); nil to skip
 	Provisioner     *service.Provisioner // for Matrix token refresh
 
+	AdminPasswordRotation *credentials.AdminPasswordRotation
+
 	GatewayURL           string
 	DefaultWorkerRuntime string // install-time default for Worker create requests
 	DefaultModel         string // install-time model for Worker create requests without a model
@@ -101,6 +103,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("POST /api/v1/assistant/messages", mw.Authenticate(http.HandlerFunc(assistant.Send)))
 	mux.Handle("GET /api/v1/assistant/messages/{id}", mw.Authenticate(http.HandlerFunc(assistant.Receipt)))
 	archives := NewTaskRoomArchiveHandler(deps)
+	mux.Handle("POST /api/v1/projects/rooms/{roomId}/join-admin", mw.Authenticate(joinProjectAdmin(deps, archives)))
 	mux.Handle("GET /api/v1/task-rooms/archived", mw.Authenticate(http.HandlerFunc(archives.List)))
 	mux.Handle("GET /api/v1/task-rooms/{roomId}/archive", mw.Authenticate(http.HandlerFunc(archives.Status)))
 	for _, action := range []string{"archive", "unarchive", "delete"} {
@@ -205,6 +208,9 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	rh.passwordResetEnabled = deps.MatrixConfig.AppServiceEnabled
 	mux.Handle("POST /api/v1/humans/{name}/reset-password", mw.Authenticate(http.HandlerFunc(rh.ResetHumanPassword)))
 	mux.Handle("DELETE /api/v1/humans/{name}", mw.RequireAuthz(authpkg.ActionDelete, "human", nameFn)(http.HandlerFunc(rh.DeleteHuman)))
+
+	mux.Handle("GET /api/v1/admin/password", mw.Authenticate(adminPasswordHandler(deps.AdminPasswordRotation, deps.MatrixConfig.AdminUser, http.MethodGet)))
+	mux.Handle("POST /api/v1/admin/password", mw.Authenticate(adminPasswordHandler(deps.AdminPasswordRotation, deps.MatrixConfig.AdminUser, http.MethodPost)))
 
 	// ModelAccessTable (PR-A1a): shared model-grant tables. Humans are
 	// denied by the authorizer default branch (403); admin/manager full.
@@ -583,6 +589,12 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("GET /api/v1/gateway/model-probe-policy", mw.RequireAuthz(authpkg.ActionGet, "gateway", nil)(http.HandlerFunc(rh.GetModelProbePolicy)))
 	mux.Handle("PUT /api/v1/gateway/model-probe-policy", mw.RequireAuthz(authpkg.ActionUpdate, "gateway", nil)(http.HandlerFunc(rh.PutModelProbePolicy)))
 	gh := NewGatewayHandler(deps.Gateway)
+	managerMCPHandler := mw.Authenticate(managerMCP(deps))
+	mux.Handle("POST /api/v1/gateway/manager-mcp/service-sources", managerMCPHandler)
+	mux.Handle("GET /api/v1/gateway/manager-mcp/mcpServer", managerMCPHandler)
+	mux.Handle("PUT /api/v1/gateway/manager-mcp/mcpServer", managerMCPHandler)
+	mux.Handle("GET /api/v1/gateway/manager-mcp/mcpServer/consumers", managerMCPHandler)
+	mux.Handle("PUT /api/v1/gateway/manager-mcp/mcpServer/consumers", managerMCPHandler)
 	assets := &gatewayAssets{gateway: deps.Gateway, resources: rh, gatewayURL: deps.GatewayURL, workerKey: probe.key}
 	mux.Handle("GET /api/v1/gateway/assets/{asset}", mw.RequireAuthz(authpkg.ActionGet, "gateway", nil)(assets))
 	mux.Handle("POST /api/v1/gateway/assets/{asset}", mw.RequireAuthz(authpkg.ActionUpdate, "gateway", nil)(assets))

@@ -391,7 +391,7 @@ fi
 if [ -n "${MCP_SERVERS}" ]; then
     log "Step 5: Reauthorizing MCP servers..."
     source /opt/agentteams/scripts/lib/gateway-api.sh
-    gateway_ensure_session || log "  WARNING: Failed to establish gateway session"
+    gateway_ensure_mcp_session || log "  WARNING: Failed to establish gateway session"
     CONSUMER_NAME="worker-${WORKER_NAME}"
     gateway_authorize_mcp "${CONSUMER_NAME}" "${MCP_SERVERS}" \
         || log "  WARNING: MCP reauthorization failed"

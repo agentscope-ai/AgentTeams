@@ -170,7 +170,11 @@ func (h *CoordinationHandler) ensureTaskPlanRoom(ctx context.Context, main map[s
 		}
 	}
 	if !explicitAdmin && admin != "" && membership[admin] != "join" {
-		adminToken, err := h.deps.Provisioner.LoginAsHuman(ctx, adminName, h.deps.MatrixConfig.AdminPassword)
+		password, err := h.deps.MatrixConfig.CurrentAdminPassword(ctx)
+		if err != nil {
+			return "", fmt.Errorf("task room administrator credential unavailable: %w", err)
+		}
+		adminToken, err := h.deps.Provisioner.LoginAsHuman(ctx, adminName, password)
 		if err != nil || adminToken == "" || h.deps.Provisioner.JoinRoomAs(ctx, room.RoomID, adminToken) != nil {
 			return "", fmt.Errorf("task room administrator membership pending")
 		}

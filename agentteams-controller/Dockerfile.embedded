@@ -53,6 +53,7 @@ COPY --from=element-web /app /opt/element-web
 
 # agentteams-controller + AgentTeams CLI + kube-apiserver
 COPY --from=agentteams-controller /usr/local/bin/agentteams-controller /usr/local/bin/agentteams-controller
+RUN ln -s agentteams-controller /usr/local/bin/agentteams-local-admin-password
 COPY --from=agentteams-controller /usr/local/bin/agt /usr/local/bin/agt
 COPY --from=agentteams-controller /usr/local/bin/kube-apiserver /usr/local/bin/kube-apiserver
 COPY --from=agentteams-controller /opt/agentteams/config/crd/ /opt/agentteams/config/crd/

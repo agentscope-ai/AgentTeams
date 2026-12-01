@@ -147,6 +147,21 @@ class OperationTest(unittest.TestCase):
             self.recovery.finish_tools(self.identity, op, [dict(self.results[0], isError=True)])
         self.assertEqual(self.task['execution']['checkpoint']['operation']['state'], 'verified')
 
+    def test_tool_error_outcomes_reuse_existing_receipt_fields(self):
+        import json
+
+        calls = [dict(self.calls[0], pre_effect_error_codes=['native_refused'])]
+        op, checkpoint = operation.begin(None, self.identity, calls)
+        returned = dict(self.results[0], status='error')
+        rejected = dict(returned, effect='none', error_code='native_refused')
+        for receipt in (self.results[0], returned, rejected):
+            with self.subTest(receipt=receipt):
+                payload = operation.result_bytes(checkpoint, op, [receipt])
+                self.assertEqual(json.loads(payload)['results'], [receipt])
+        for receipt in (dict(returned, effect='unknown'), dict(rejected, error_code='unverified')):
+            with self.subTest(receipt=receipt), self.assertRaises(RecoveryConflict):
+                operation.result_bytes(checkpoint, op, [receipt])
+
     def test_needs_verification_finishes_only_the_exact_owned_pending_operation(self):
         op = self.recovery.begin_tools(self.identity, self.calls)
         self.assertEqual(self.task['execution']['state'], 'needs_verification')

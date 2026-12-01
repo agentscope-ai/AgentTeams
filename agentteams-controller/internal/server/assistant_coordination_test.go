@@ -178,7 +178,7 @@ func TestTeamReminderChecksDeploymentContextWithOrWithoutAdditionalResponsibilit
 		if strings.Contains(resolved.Text, repository) || strings.Contains(resolved.Text, "AGENTS.md") {
 			t.Fatal("the reminder instructions must stay generic")
 		}
-		for _, instruction := range []string{"githubRepository", "leaderResponsibilities", "even when leaderResponsibilities is empty", "new Issues", "ask whether to track", "agt get tasks --team alpha", "recent conversation"} {
+		for _, instruction := range []string{"githubRepository", "leaderResponsibilities", "even when leaderResponsibilities is empty", "new Issues", "read the Issue body", "agt get tasks --team alpha", "recent conversation", "start with a short analysis summary", "question ending in a question mark", "no choice list"} {
 			if !strings.Contains(resolved.Text, instruction) {
 				t.Errorf("missing team reminder instruction %q", instruction)
 			}

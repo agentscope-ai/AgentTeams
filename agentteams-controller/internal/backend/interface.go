@@ -69,6 +69,16 @@ func ValidRuntime(r string) bool {
 	return r == "" || r == RuntimeOpenClaw || r == RuntimeCopaw || r == RuntimeHermes || r == RuntimeOpenHuman || r == RuntimeQwenPaw || r == RuntimeDeepSeekHarness || r == RuntimeCodex || r == RuntimeOpenCode || r == RuntimeQoder || r == RuntimeClaudeCode
 }
 
+// SupportsAutonomousChecks reports whether the runtime implements model-driven patrols.
+func SupportsAutonomousChecks(runtime string) bool {
+	switch runtime {
+	case RuntimeOpenClaw, RuntimeQwenPaw, RuntimeCodex, RuntimeHermes, RuntimeClaudeCode, RuntimeDeepSeekHarness:
+		return true
+	default:
+		return false
+	}
+}
+
 // UsesMemberRuntimeConfig reports whether a runtime consumes the
 // controller-projected agents/<runtimeName>/runtime/runtime.yaml contract.
 func UsesMemberRuntimeConfig(runtime string) bool {

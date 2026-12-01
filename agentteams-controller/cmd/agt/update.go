@@ -23,17 +23,18 @@ func updateCmd() *cobra.Command {
 
 func updateWorkerCmd() *cobra.Command {
 	var (
-		name                string
-		model               string
-		runtime             string
-		image               string
-		identity            string
-		soul                string
-		skills              string
-		packageURI          string
-		expose              string
-		state               string
-		llmHeartbeatEnabled bool
+		name                    string
+		model                   string
+		runtime                 string
+		image                   string
+		identity                string
+		soul                    string
+		skills                  string
+		packageURI              string
+		expose                  string
+		state                   string
+		llmHeartbeatEnabled     bool
+		autonomousChecksEnabled bool
 	)
 
 	cmd := &cobra.Command{
@@ -62,6 +63,9 @@ func updateWorkerCmd() *cobra.Command {
 			req := map[string]interface{}{}
 			if cmd.Flags().Changed("llm-heartbeat-enabled") {
 				req["llmHeartbeatEnabled"] = llmHeartbeatEnabled
+			}
+			if cmd.Flags().Changed("autonomous-checks-enabled") {
+				req["autonomousChecksEnabled"] = autonomousChecksEnabled
 			}
 			setIfNotEmpty(req, "model", model)
 			setIfNotEmpty(req, "runtime", runtime)
@@ -96,7 +100,8 @@ func updateWorkerCmd() *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&name, "name", "", "Worker name (required)")
-	cmd.Flags().BoolVar(&llmHeartbeatEnabled, "llm-heartbeat-enabled", false, "Enable or disable OpenClaw model-driven autonomous checks")
+	cmd.Flags().BoolVar(&autonomousChecksEnabled, "autonomous-checks-enabled", false, "Enable or disable model-driven autonomous checks")
+	cmd.Flags().BoolVar(&llmHeartbeatEnabled, "llm-heartbeat-enabled", false, "Compatibility alias for autonomous checks")
 	cmd.Flags().StringVar(&model, "model", "", "LLM model ID")
 	cmd.Flags().StringVar(&runtime, "runtime", "", "Agent runtime (qwenpaw|codex|claudecode|hermes|deepseek-harness|openhuman|copaw|openclaw); OpenClaw is legacy and not recommended")
 	cmd.Flags().StringVar(&image, "image", "", "Container image override")

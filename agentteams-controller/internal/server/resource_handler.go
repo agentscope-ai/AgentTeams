@@ -153,6 +153,13 @@ func (h *ResourceHandler) CreateWorker(w http.ResponseWriter, r *http.Request) {
 	if !h.validateWorkerEnvRequest(w, r, req.Env) {
 		return
 	}
+	if req.AutonomousChecksEnabled != nil {
+		if req.LlmHeartbeatEnabled != nil && *req.AutonomousChecksEnabled != *req.LlmHeartbeatEnabled {
+			httputil.WriteError(w, http.StatusBadRequest, "autonomousChecksEnabled and llmHeartbeatEnabled disagree")
+			return
+		}
+		req.LlmHeartbeatEnabled = req.AutonomousChecksEnabled
+	}
 	if req.LlmHeartbeatEnabled != nil && !canManageWorkerEnv(r) {
 		httputil.WriteError(w, http.StatusForbidden, "only Manager or platform Admin can change autonomous checks")
 		return
@@ -174,8 +181,8 @@ func (h *ResourceHandler) CreateWorker(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(req.Model) == "" {
 		req.Model = h.defaultWorkerModel
 	}
-	if req.LlmHeartbeatEnabled != nil && runtime != "openclaw" {
-		httputil.WriteError(w, http.StatusBadRequest, "llmHeartbeatEnabled is supported for OpenClaw Workers only")
+	if req.LlmHeartbeatEnabled != nil && !backend.SupportsAutonomousChecks(runtime) {
+		httputil.WriteError(w, http.StatusBadRequest, "this runtime does not support autonomous checks")
 		return
 	}
 
@@ -559,6 +566,13 @@ func (h *ResourceHandler) UpdateWorker(w http.ResponseWriter, r *http.Request) {
 	if !h.validateWorkerEnvRequest(w, r, req.Env) {
 		return
 	}
+	if req.AutonomousChecksEnabled != nil {
+		if req.LlmHeartbeatEnabled != nil && *req.AutonomousChecksEnabled != *req.LlmHeartbeatEnabled {
+			httputil.WriteError(w, http.StatusBadRequest, "autonomousChecksEnabled and llmHeartbeatEnabled disagree")
+			return
+		}
+		req.LlmHeartbeatEnabled = req.AutonomousChecksEnabled
+	}
 	if req.LlmHeartbeatEnabled != nil && !canManageWorkerEnv(r) {
 		httputil.WriteError(w, http.StatusForbidden, "only Manager or platform Admin can change autonomous checks")
 		return
@@ -601,8 +615,8 @@ func (h *ResourceHandler) UpdateWorker(w http.ResponseWriter, r *http.Request) {
 			if req.Runtime != "" {
 				runtime = req.Runtime
 			}
-			if runtime != "openclaw" {
-				httputil.WriteError(w, http.StatusBadRequest, "llmHeartbeatEnabled is supported for OpenClaw Workers only")
+			if !backend.SupportsAutonomousChecks(runtime) {
+				httputil.WriteError(w, http.StatusBadRequest, "this runtime does not support autonomous checks")
 				return
 			}
 			worker.Spec.LlmHeartbeatEnabled = req.LlmHeartbeatEnabled
@@ -1969,9 +1983,14 @@ func workerToResponse(w *v1beta1.Worker) WorkerResponse {
 		LastFinishAt:                 w.Status.LastFinishAt,
 		SkillWarnings:                w.Status.SkillWarnings,
 	}
-	if w.Spec.Runtime == "openclaw" {
-		enabled := w.Spec.LlmHeartbeatEnabled != nil && *w.Spec.LlmHeartbeatEnabled
-		resp.LlmHeartbeatEnabled = &enabled
+	if backend.SupportsAutonomousChecks(w.Spec.Runtime) {
+		setAutonomousChecks(&resp, agentconfig.ResolveLLMHeartbeat(w.Spec.LlmHeartbeatEnabled, nil))
+		available := w.Spec.Runtime == backend.RuntimeOpenClaw
+		if reportedAt, err := time.Parse(time.RFC3339, w.Status.AutonomousChecksReportedAt); err == nil &&
+			w.Status.Phase == "Running" && time.Since(reportedAt) < 2*time.Minute {
+			available = true
+		}
+		resp.AutonomousChecksAvailable = &available
 	}
 	resp.RuntimeDeprecated = strings.EqualFold(w.Spec.Runtime, backend.RuntimeCopaw)
 	if resp.Phase == "" {
@@ -2199,7 +2218,7 @@ func (h *ResourceHandler) checkScopedWorkerUpdate(ctx context.Context, caller *a
 	}
 	var forbidden []string
 	if req.LlmHeartbeatEnabled != nil {
-		forbidden = append(forbidden, "llmHeartbeatEnabled")
+		forbidden = append(forbidden, "autonomousChecksEnabled")
 	}
 	if req.WorkerName != "" {
 		forbidden = append(forbidden, "workerName")
@@ -2389,13 +2408,19 @@ func findTeamMember(ctx context.Context, c client.Client, namespace, name string
 	return nil, "", false, nil
 }
 
+func setAutonomousChecks(resp *WorkerResponse, hb agentconfig.HeartbeatConfig) {
+	resp.AutonomousChecksEnabled = &hb.Enabled
+	resp.AutonomousChecksEvery = hb.Every
+	resp.LlmHeartbeatEnabled = &hb.Enabled
+}
+
 func applyTeamMember(resp *WorkerResponse, t *v1beta1.Team, memberName string, heartbeatOverride *bool) {
 	resp.Team = t.Name
 	resp.Role = teamMemberRole(t, memberName)
-	if resp.LlmHeartbeatEnabled != nil && resp.Role == "team_leader" {
+	if resp.AutonomousChecksEnabled != nil && resp.Role == "team_leader" {
 		hb := agentconfig.ResolveLLMHeartbeat(heartbeatOverride,
 			&agentconfig.HeartbeatConfig{Enabled: t.Spec.HeartbeatEvery != "" && t.Spec.HeartbeatEvery != "0m", Every: t.Spec.HeartbeatEvery})
-		resp.LlmHeartbeatEnabled = &hb.Enabled
+		setAutonomousChecks(resp, hb)
 	}
 	if ms := t.Status.MemberByName(memberName); ms != nil {
 		if resp.RoomID == "" {

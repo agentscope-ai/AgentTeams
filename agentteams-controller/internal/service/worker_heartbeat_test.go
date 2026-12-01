@@ -41,7 +41,7 @@ func TestWorkerHeartbeatSurvivesConfigRegeneration(t *testing.T) {
 	}
 }
 
-func TestStandardWorkerHeartbeatPreservesOverrideAndInheritedCadence(t *testing.T) {
+func TestStandardWorkerAutonomousChecksPreserveOverrideAndInheritedCadence(t *testing.T) {
 	enabled, disabled := true, false
 	for _, tc := range []struct {
 		name      string
@@ -58,7 +58,7 @@ func TestStandardWorkerHeartbeatPreservesOverrideAndInheritedCadence(t *testing.
 			store := ossfake.NewMemory()
 			d := NewDeployer(DeployerConfig{OSS: store})
 			if err := d.DeployMemberRuntimeConfig(context.Background(), MemberRuntimeConfigDeployRequest{
-				Name: "worker", Runtime: "openclaw", Spec: v1beta1.WorkerSpec{LlmHeartbeatEnabled: tc.override}, Heartbeat: tc.inherited,
+				Name: "worker", Runtime: "codex", Spec: v1beta1.WorkerSpec{LlmHeartbeatEnabled: tc.override}, Heartbeat: tc.inherited,
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -70,7 +70,7 @@ func TestStandardWorkerHeartbeatPreservesOverrideAndInheritedCadence(t *testing.
 			if err := yaml.Unmarshal(body, &record); err != nil {
 				t.Fatal(err)
 			}
-			heartbeat, ok := record["desired"].(map[string]any)["heartbeat"].(map[string]any)
+			heartbeat, ok := record["desired"].(map[string]any)["autonomousChecks"].(map[string]any)
 			if !ok || heartbeat["every"] != tc.want || heartbeat["enabled"] != (tc.want != "0m") {
 				t.Fatalf("standard heartbeat=%v, want every=%s", heartbeat, tc.want)
 			}

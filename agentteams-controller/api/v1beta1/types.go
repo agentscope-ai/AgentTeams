@@ -198,7 +198,7 @@ type WorkerSpec struct {
 	ApprovalMode  string `json:"approvalMode,omitempty"`
 	Model         string `json:"model"`
 	ModelProvider string `json:"modelProvider,omitempty"` // APIG Model API name for per-worker LLM provider
-	// LlmHeartbeatEnabled controls OpenClaw's model-driven autonomous checks.
+	// LlmHeartbeatEnabled stores the override for model-driven autonomous checks.
 	// Nil defaults off for ordinary Workers and inherits the Team cadence for Leaders.
 	// Health reporting and independent scheduled jobs are unaffected.
 	LlmHeartbeatEnabled *bool `json:"llmHeartbeatEnabled,omitempty"`
@@ -445,14 +445,15 @@ type DingTalkChannelSpec struct {
 }
 
 type WorkerStatus struct {
-	ObservedGeneration int64  `json:"observedGeneration,omitempty"`
-	SpecHash           string `json:"specHash,omitempty"`
-	Phase              string `json:"phase,omitempty"` // Pending/Running/Sleeping/Failed
-	MatrixUserID       string `json:"matrixUserID,omitempty"`
-	RoomID             string `json:"roomID,omitempty"`
-	ContainerState     string `json:"containerState,omitempty"`
-	LastHeartbeat      string `json:"lastHeartbeat,omitempty"`
-	LastActiveAt       string `json:"lastActiveAt,omitempty"`
+	ObservedGeneration         int64  `json:"observedGeneration,omitempty"`
+	SpecHash                   string `json:"specHash,omitempty"`
+	Phase                      string `json:"phase,omitempty"` // Pending/Running/Sleeping/Failed
+	MatrixUserID               string `json:"matrixUserID,omitempty"`
+	RoomID                     string `json:"roomID,omitempty"`
+	ContainerState             string `json:"containerState,omitempty"`
+	LastHeartbeat              string `json:"lastHeartbeat,omitempty"`
+	LastActiveAt               string `json:"lastActiveAt,omitempty"`
+	AutonomousChecksReportedAt string `json:"autonomousChecksReportedAt,omitempty"`
 	// AgentStatus is the worker runtime's task-level state self-reported by
 	// the worker heartbeat. Values: "idle" (no active tasks), "running"
 	// (one or more active tasks), "disabled". Empty when the runtime does

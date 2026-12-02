@@ -263,7 +263,7 @@ chmod 600 agentteams-values.yaml
 
 不要把真实密钥提交到 Git。生产环境可以结合 Secret 管理工具生成或注入 values；无论采用哪种方式，最终的 `credentials.llmApiKey` 都必须在 Helm 渲染时可用。
 
-如果 `credentials.adminPassword` 留空，Chart 会生成密码，并在后续升级时复用已有 Secret 中的值。生产环境更建议显式管理一个强密码。
+首次安装时，`credentials.adminPassword` 留空会由 Chart 生成密码。保留数据升级时，Controller 会校验旧 `runtime-env` 中的密码并迁入 `*-admin-credentials` Secret。后续以该 Secret 中的凭据为准。
 
 ## 6. 安装 AgentTeams
 
@@ -423,9 +423,9 @@ kubectl port-forward -n agentteams-system svc/higress-gateway 18080:80
 如果安装时没有设置管理员密码，可以读取自动生成的值：
 
 ```bash
-kubectl get secret agentteams-runtime-env \
+kubectl get secret agentteams-controller-admin-credentials \
   -n agentteams-system \
-  -o go-template='{{index .data "AGENTTEAMS_ADMIN_PASSWORD" | base64decode}}{{"\n"}}'
+  -o go-template='{{index .data "password" | base64decode}}{{"\n"}}'
 ```
 
 Secret 名称取决于 Release 名称。无法找到时，先执行：
@@ -604,6 +604,8 @@ credentialProvider:
 `credentialProvider` 镜像没有通用默认值。它必须实现 AgentTeams 所需的临时凭证 API，并按照企业环境配置 RAM 角色、权限边界和身份来源。如果没有这样的服务，请继续使用默认 Higress + MinIO 模式。
 
 ## 12. 升级
+
+使用 Higress 的部署可在 Dashboard 的管理员头像菜单中修改密码。新密码由 Controller 保存至本次部署的 Kubernetes Secret，后续 Helm 升级会沿用已完成的改密结果。迁移部署时，请随 Matrix 和 Higress 数据一起迁移该凭据 Secret。
 
 先查看差异并继续使用同一份 values 文件：
 

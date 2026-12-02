@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
@@ -23,7 +24,7 @@ func TestWorkerHeartbeatRoundTrip(t *testing.T) {
 		want         bool
 	}{
 		{"POST", `{"name":"alice","runtime":"openclaw","llmHeartbeatEnabled":false}`, false},
-		{"PUT", `{"llmHeartbeatEnabled":true}`, true},
+		{"PUT", `{"autonomousChecksEnabled":true}`, true},
 		{"PUT", `{"model":"other"}`, true},
 		{"PUT", `{"llmHeartbeatEnabled":false}`, false},
 	} {
@@ -53,7 +54,8 @@ func TestWorkerHeartbeatRoundTrip(t *testing.T) {
 		if err := json.Unmarshal(result.Body.Bytes(), &got); err != nil {
 			t.Fatal(err)
 		}
-		if got.LlmHeartbeatEnabled == nil || *got.LlmHeartbeatEnabled != tc.want {
+		if got.LlmHeartbeatEnabled == nil || *got.LlmHeartbeatEnabled != tc.want ||
+			got.AutonomousChecksEnabled == nil || *got.AutonomousChecksEnabled != tc.want {
 			t.Fatalf("readback = %s", result.Body.String())
 		}
 	}
@@ -97,7 +99,7 @@ func boolPtr(v bool) *bool { return &v }
 
 func TestWorkerHeartbeatRejectsUnsupportedRuntime(t *testing.T) {
 	h := NewResourceHandler(fake.NewClientBuilder().WithScheme(newServerTestScheme(t)).Build(), "default", nil, "", nil)
-	req := httptest.NewRequest("POST", "/", strings.NewReader(`{"name":"alice","runtime":"qwenpaw","llmHeartbeatEnabled":true}`))
+	req := httptest.NewRequest("POST", "/", strings.NewReader(`{"name":"alice","runtime":"openhuman","autonomousChecksEnabled":true}`))
 	rec := httptest.NewRecorder()
 	h.CreateWorker(rec, req)
 	if rec.Code != http.StatusBadRequest {
@@ -117,5 +119,23 @@ func TestNativeConfigCannotOverrideHeartbeatSwitch(t *testing.T) {
 	}
 	if err := h.CheckNativeWrite(context.Background(), nil, "alice", "openclaw", current, read); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAutonomousChecksAvailabilityAndConfiguration(t *testing.T) {
+	for _, runtime := range []string{"qwenpaw", "codex", "hermes", "claudecode", "deepseek-harness"} {
+		t.Run(runtime, func(t *testing.T) {
+			worker := &v1beta1.Worker{Spec: v1beta1.WorkerSpec{Runtime: runtime}, Status: v1beta1.WorkerStatus{Phase: "Running"}}
+			view := workerToResponse(worker)
+			if view.AutonomousChecksEnabled == nil || *view.AutonomousChecksEnabled || *view.AutonomousChecksAvailable {
+				t.Fatalf("unexpected unreported runtime state: %+v", view)
+			}
+			worker.Status.AutonomousChecksReportedAt = time.Now().UTC().Format(time.RFC3339)
+			worker.Spec.LlmHeartbeatEnabled = boolPtr(true)
+			view = workerToResponse(worker)
+			if !*view.AutonomousChecksAvailable || !*view.AutonomousChecksEnabled || view.AutonomousChecksEvery != "30m" {
+				t.Fatalf("unexpected configured runtime state: %+v", view)
+			}
+		})
 	}
 }

@@ -146,4 +146,11 @@ if __name__ == "__main__":
             except ProcessLookupError:
                 return 0
 
-    Reporter(args.runtime, args.member, Parent()).run()
+    parent = Parent()
+    if os.getenv("AGENTTEAMS_AGENT_ROLE", os.getenv("AGENTTEAMS_WORKER_ROLE")) != "manager":
+        import threading
+        from autonomous_checks import AutonomousChecks, RUNTIMES
+        if args.runtime in RUNTIMES:
+            checks = AutonomousChecks(args.runtime, args.member, parent, COMMAND, readiness)
+            threading.Thread(target=checks.run, daemon=True).start()
+    Reporter(args.runtime, args.member, parent).run()

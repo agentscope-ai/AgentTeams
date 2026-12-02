@@ -137,9 +137,66 @@ func TestAssistantDisableInvalidatesQueuedWake(t *testing.T) {
 	}
 }
 
+func TestTeamReminderChecksDeploymentContextWithOrWithoutAdditionalResponsibilities(t *testing.T) {
+	h, caller, route := assistantFixture(t, "codex")
+	ctx := t.Context()
+	const repository = "acme/engineering"
+	state, err := h.assistant.contextState(ctx, route)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := coordinationEvent{Kind: "assistant_digest", DeliveryID: route.owner, OriginEventID: assistantRequestID(state), SourceRoute: map[string]any{"team": "alpha"}}
+
+	for _, responsibilities := range []string{"", "留意验收和回归进度", ""} {
+		update, _ := json.Marshal(map[string]string{"leaderResponsibilities": responsibilities, "githubRepository": repository})
+		req := httptest.NewRequest("PUT", "/api/v1/teams/alpha", strings.NewReader(string(update)))
+		req.SetPathValue("name", "alpha")
+		w := httptest.NewRecorder()
+		NewResourceHandler(h.deps.Client, "default", nil, "", nil).UpdateTeam(w, req)
+		if w.Code != 200 || !strings.Contains(w.Body.String(), repository) || responsibilities != "" && !strings.Contains(w.Body.String(), responsibilities) {
+			t.Fatalf("save team responsibilities: %d %s", w.Code, w.Body)
+		}
+
+		req = withCaller(httptest.NewRequest("GET", "/api/v1/assistant/context?team=alpha", nil), caller)
+		w = httptest.NewRecorder()
+		h.assistant.Context(w, req)
+		var view struct {
+			GitHubRepository       string           `json:"githubRepository"`
+			LeaderResponsibilities *string          `json:"leaderResponsibilities"`
+			Context                assistantContext `json:"context"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &view); w.Code != 200 || err != nil ||
+			view.GitHubRepository != repository || view.LeaderResponsibilities == nil || *view.LeaderResponsibilities != responsibilities ||
+			view.Context.EverySeconds != assistantDefaultInterval {
+			t.Fatalf("current responsibilities and reminder schedule: %d %s (%v)", w.Code, w.Body, err)
+		}
+
+		resolved, err := h.resolveAssistant(ctx, input, caller)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(resolved.Text, repository) || strings.Contains(resolved.Text, "AGENTS.md") {
+			t.Fatal("the reminder instructions must stay generic")
+		}
+		for _, instruction := range []string{"githubRepository", "leaderResponsibilities", "even when leaderResponsibilities is empty", "new Issues", "read the Issue body", "agt get tasks --team alpha", "recent conversation", "start with a short analysis summary", "question ending in a question mark", "no choice list"} {
+			if !strings.Contains(resolved.Text, instruction) {
+				t.Errorf("missing team reminder instruction %q", instruction)
+			}
+		}
+	}
+}
+
 func TestAssistantControllerSchedulesOnlyDueWorkOnce(t *testing.T) {
 	h, _, route := assistantFixture(t, "qwenpaw")
-	state := assistantContext{Enabled: true, EverySeconds: 30, LastRun: time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}
+	var team v1.Team
+	if err := h.deps.Client.Get(t.Context(), types.NamespacedName{Namespace: "default", Name: "alpha"}, &team); err != nil {
+		t.Fatal(err)
+	}
+	team.Spec.HeartbeatEvery = "5m"
+	if err := h.deps.Client.Update(t.Context(), &team); err != nil {
+		t.Fatal(err)
+	}
+	state := assistantContext{Enabled: true, EverySeconds: 7200, LastRun: time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)}
 	write := func() {
 		b, _ := json.Marshal(state)
 		if err := h.deps.OSS.PutObject(t.Context(), path.Join(route.prefix, "context.json"), b); err != nil {
@@ -158,7 +215,7 @@ func TestAssistantControllerSchedulesOnlyDueWorkOnce(t *testing.T) {
 	if count() != 0 {
 		t.Fatal("scheduled before due time")
 	}
-	state.LastRun = time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	state.LastRun = time.Now().Add(-3 * time.Hour).UTC().Format(time.RFC3339)
 	write()
 	h.scheduleAssistants(t.Context())
 	h.scheduleAssistants(t.Context())

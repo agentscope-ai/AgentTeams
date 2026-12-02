@@ -176,6 +176,7 @@ type memberRuntimeConfigDesired struct {
 	Skills             []string                          `json:"skills,omitempty"`
 	State              string                            `json:"state"`
 	Heartbeat          *memberRuntimeConfigHeartbeat     `json:"heartbeat,omitempty"`
+	AutonomousChecks   *memberRuntimeConfigHeartbeat     `json:"autonomousChecks,omitempty"`
 	Observability      *observability.WorkerSettings     `json:"observability,omitempty"`
 }
 
@@ -463,6 +464,7 @@ func (d *Deployer) memberRuntimeConfigDocument(req MemberRuntimeConfigDeployRequ
 	if role != "manager" {
 		heartbeat := agentconfig.ResolveLLMHeartbeat(req.Spec.LlmHeartbeatEnabled, req.Heartbeat)
 		desired.Heartbeat = &memberRuntimeConfigHeartbeat{Enabled: heartbeat.Enabled, Every: heartbeat.Every}
+		desired.AutonomousChecks = desired.Heartbeat
 	}
 	if req.Spec.Model != "" && !isNativeConfigModel(req.Spec.Model) {
 		gatewayURL := strings.TrimSpace(req.AIGatewayURL)

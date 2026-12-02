@@ -18,6 +18,15 @@ spec:
               properties:
                 description:
                   type: string
+                githubRepository:
+                  type: string
+                  maxLength: 256
+                  pattern: '^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+$'
+                  description: GitHub owner/repository assigned at squad deployment.
+                leaderResponsibilities:
+                  type: string
+                  maxLength: 4000
+                  description: Additional team priorities for scheduled Leader reminders.
                 teamName:
                   type: string
                   description: Runtime/storage team identity. Defaults to metadata.name.

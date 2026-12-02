@@ -158,6 +158,13 @@ class WorkerMatrix:
                 return None
             raise  # Unavailable/forbidden/changed state is not a missing input.
 
+    def group_control(self, key, action, *, status="", reason=""):
+        snapshot = self.start()
+        return self.recovery.request("POST", f"runtime/matrix/events/{key}/group-control", {
+            "action": action, "instance_id": snapshot["instance_id"], "process_id": self.recovery.process,
+            "status": status, "reason": reason,
+        })
+
     def backfill(self, snapshot, page):
         start = snapshot["state"]["active_start"]
         if start["process_id"] != self.recovery.process or start["runtime"] != self.runtime:

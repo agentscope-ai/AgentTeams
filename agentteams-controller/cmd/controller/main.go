@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -29,6 +30,13 @@ func main() {
 	defer cancel()
 
 	cfg := config.LoadConfig()
+	if filepath.Base(os.Args[0]) == "agentteams-local-admin-password" {
+		if err := printLocalAdminPassword(ctx, cfg); err != nil {
+			fmt.Fprintln(os.Stderr, "no completed local administrator password change is available")
+			os.Exit(1)
+		}
+		return
+	}
 	cfg.Version = version
 
 	application, err := app.New(ctx, cfg)

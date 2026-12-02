@@ -147,6 +147,9 @@ func (r *WorkerReconciler) Reconcile(ctx context.Context, req reconcile.Request)
 		} else {
 			worker.Status.Phase = computeWorkerPhase(&worker, state.ContainerState, reterr)
 		}
+		if worker.Status.Phase != "Running" {
+			worker.Status.AutonomousChecksReportedAt = ""
+		}
 		if reterr == nil {
 			worker.Status.ObservedGeneration = worker.Generation
 			worker.Status.Message = state.statusMessage()
@@ -1089,8 +1092,8 @@ func WorkerPodMapFunc(namespace string) handler.MapFunc {
 // which owning reconcilers write to status.specHash after a successful
 // reconcile. Sandbox resources no longer store this hash.
 func hashAppliedWorkerSpec(spec v1beta1.WorkerSpec) string {
-	spec.LlmHeartbeatEnabled = nil // config-only: written to openclaw.json
-	spec.Model = ""                // config-only: written to openclaw.json/runtime.yaml
+	spec.LlmHeartbeatEnabled = nil // config-only: applied by the running Harness
+	spec.Model = ""                // config-only: applied by the running Harness/runtime.yaml
 	spec.McpServers = nil          // config-only: written to mcporter/runtime config
 	spec.AccessEntries = nil       // permission-only: resolved when credentials are issued
 	spec.AgentIdentity = nil       // config-only: written to runtime.yaml
@@ -1145,7 +1148,7 @@ func hashAppliedWorkerSpecForRuntimeAndResources(spec v1beta1.WorkerSpec, runtim
 	if resources == nil {
 		return hashAppliedWorkerSpec(spec)
 	}
-	spec.Model = ""           // config-only: written to openclaw.json/runtime.yaml
+	spec.Model = ""           // config-only: applied by the running Harness/runtime.yaml
 	spec.SubagentModel = ""   // config-only: hot-applied via model-settings (#1292), no restart
 	spec.McpServers = nil     // config-only: written to mcporter/runtime config
 	spec.AccessEntries = nil  // permission-only: resolved when credentials are issued

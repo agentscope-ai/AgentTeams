@@ -77,6 +77,26 @@ def execute(request):
     if action.startswith('matrix.'):
         from worker_matrix_state import WorkerMatrix
         matrix = WorkerMatrix(request['runtime'], recovery=recovery)
+        if action == 'matrix.group.room':
+            from group_matrix import _config
+            return request['room_id'] == (_config().get("team") or {}).get("teamRoomId") and matrix.load().get("group_control_version") == 1
+        if action == 'matrix.group.start':
+            from group_matrix import GroupRun
+            group = GroupRun.start(request['runtime'], request['room_id'], request['sender'], request['message_run'])
+            return group.scope if group else None
+        if action in {'matrix.group.poll', 'matrix.group.finish', 'matrix.group.close'}:
+            from group_matrix import GroupRun
+            group = GroupRun(request['runtime'], request['scope'], ledger=matrix)
+            if action == 'matrix.group.poll':
+                controls = group.poll()
+                return {'scope': group.scope, 'controls': controls}
+            if action == 'matrix.group.finish':
+                group.settle(request['control'], request['status'], request.get('reason', ""))
+                if group.results:
+                    raise RecoveryUnavailable("Group control acknowledgement is pending")
+            else:
+                group.close(request['status'])
+            return True
         if action == 'matrix.load':
             return matrix.load()
         if action == 'matrix.start':

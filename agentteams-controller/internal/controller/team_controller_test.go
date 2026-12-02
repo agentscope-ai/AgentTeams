@@ -749,6 +749,7 @@ func TestReconcileTeamTeamReferences_EdgeMergesRuntimeTeamContext(t *testing.T) 
 	team := &v1beta1.Team{
 		ObjectMeta: metav1.ObjectMeta{Name: "team-a", Namespace: "default"},
 		Spec: v1beta1.TeamSpec{
+			TeamName: "团队展示名",
 			WorkerMembers: []v1beta1.TeamWorkerRef{
 				{Name: "lead", Role: "team_leader"},
 				{Name: "edge-worker-cr", Role: "worker"},
@@ -790,6 +791,13 @@ func TestReconcileTeamTeamReferences_EdgeMergesRuntimeTeamContext(t *testing.T) 
 	}
 	if req.Runtime != runtimeRemoteManagedLocal {
 		t.Fatalf("edge merge runtime=%q, want %q", req.Runtime, runtimeRemoteManagedLocal)
+	}
+	if req.TeamResourceName != "team-a" || req.TeamName != "团队展示名" {
+		t.Fatalf("edge merge did not separate resource and display names: %#v", req)
+	}
+	local, ok := runtimeConfigCallFor(deployer.Calls.DeployMemberRuntimeConfig, "lead")
+	if !ok || local.TeamResourceName != "team-a" || local.TeamName != "团队展示名" {
+		t.Fatalf("local leader did not receive resource and display names: %#v", local)
 	}
 	if req.Role != "worker" {
 		t.Fatalf("edge merge role=%q, want worker", req.Role)

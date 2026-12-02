@@ -1,6 +1,26 @@
 """Read registered public identities once for native Task context binding."""
+import importlib.util
+from pathlib import Path
 import re
 from urllib.parse import quote
+
+
+# QwenPaw loads this file by absolute filename, without a Python package.
+# Load the sibling config module in that case, not an unrelated top-level module.
+if __package__:
+    from .config import _load_runtime_config, _section
+else:
+    _spec = importlib.util.spec_from_file_location("_teamharness_roster_config", Path(__file__).with_name("config.py"))
+    _config = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(_config)
+    _load_runtime_config, _section = _config._load_runtime_config, _config._section
+
+
+def _leader_resource_name(legacy_team):
+    team = _section(_load_runtime_config(), "team")
+    # Older Controllers do not emit resourceName. Keep the old lookup in
+    # that case only; never retry an invalid projected resource as a display name.
+    return team.get("resourceName", legacy_team)
 
 
 def _rows(payload, key):
@@ -39,6 +59,8 @@ def roster(role, get_json, team=None):
              "leader": item.get("leaderName") or None,
              "matrix_id": identities.get(item.get("leaderName")), "phase": item.get("phase")}
             for item in teams]}
+    if role == "leader":
+        team = _leader_resource_name(team)
     if role != "leader" or not isinstance(team, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", team):
         raise ValueError("registered Leader Team scope required")
     record = get_json("teams/" + quote(team, safe=""))

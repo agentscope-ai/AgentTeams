@@ -129,6 +129,7 @@ type memberRuntimeConfigMetadata struct {
 }
 
 type memberRuntimeConfigTeam struct {
+	ResourceName      string                        `json:"resourceName,omitempty"`
 	Name              string                        `json:"name,omitempty"`
 	StorageID         string                        `json:"storageId,omitempty"`
 	TeamRoomID        string                        `json:"teamRoomId,omitempty"`
@@ -712,11 +713,12 @@ func applyRuntimeTeamContext(doc *memberRuntimeConfigDocument, req MemberRuntime
 	if doc == nil {
 		return
 	}
-	if req.TeamName == "" && req.TeamRoomID == "" && req.LeaderRuntimeName == "" && req.LeaderDMRoomID == "" && req.TeamAdminName == "" && req.TeamAdminMatrixID == "" && len(req.TeamMembers) == 0 {
+	if req.TeamName == "" && req.TeamResourceName == "" && req.TeamRoomID == "" && req.LeaderRuntimeName == "" && req.LeaderDMRoomID == "" && req.TeamAdminName == "" && req.TeamAdminMatrixID == "" && len(req.TeamMembers) == 0 {
 		return
 	}
 	doc.Team = &memberRuntimeConfigTeam{
 		Name:              req.TeamName,
+		ResourceName:      req.TeamResourceName,
 		StorageID:         req.TeamName,
 		TeamRoomID:        req.TeamRoomID,
 		LeaderName:        req.LeaderName,

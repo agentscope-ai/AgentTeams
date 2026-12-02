@@ -371,6 +371,18 @@ Controller 核对本队真实 Leader、已登记的执行者和有限无环依�
 
 Harness 通过公共 `retired_task_runs` 获取应投递的结束标记，用自身 Matrix SDK 发送；只有收到真实事件 ID 后才能调用 `retired_run_delivered`。事务 ID 稳定，发送失败、重启和重复扫描仍可重试。未知工具结果继续待核查，不因展示关闭而被视为成功。旧版使用运行时私有 run ID 的历史消息需要保留迁移边界记录，不能假称本批新协议已自动修复全部历史轮次。
 
+### Team identity in the runtime record
+
+For a Team-bound member, the Controller projects the Team API resource name
+(`metadata.name`) as `team.resourceName` in `runtime.yaml`. Use that value
+for registered Team lookups such as Leader roster or Team Admin resolution.
+The existing `team.name`, `team.storageId` and storage prefixes keep their
+existing meanings. Do not use the display name or a message field to select
+an API resource, or use the new resource name to rename existing storage.
+The shared roster helper falls back to the legacy input only for older
+runtime records that do not contain `resourceName`. Test with the display
+name different from the resource name, including a non-ASCII display name.
+
 ### Model protocol and Manager tracing regression
 
 A successful short upstream connection probe does not prove that a native Agent

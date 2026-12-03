@@ -104,8 +104,10 @@ def cache(path, data):
                 os.link(temporary, path)
             except FileExistsError:
                 existing, record = json.loads(path.read_bytes()), json.loads(data)
-                if {k:v for k,v in existing.items() if k != 'identity'} != {
-                        k:v for k,v in record.items() if k != 'identity'}:
+                for value in (existing, record):
+                    value.pop('identity')
+                    value.setdefault('deliver_result', False)
+                if existing != record:
                     raise RecoveryConflict('Native operation already has a different return')
             directory = os.open(path.parent, os.O_RDONLY)
             try:

@@ -526,6 +526,34 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("GET /api/v1/workers/{name}/plugins",
 		mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(
 			http.HandlerFunc(rh.WorkerPlugins(deps.KubeMode, deps.ContainerPrefix))))
+	// --- Worker package management (Pi runtime only; the worker's own
+	// bridge-bypass package executor, design W8). The read side follows
+	// the plugin registry boundary (ActionGet on "worker", W8 team scope
+	// in the handler); the write side is a deployment operation on the
+	// "module" resource kind, same as plugins/install (only admin/manager
+	// pass; unknown kinds are denied for humans, team leaders and
+	// workers by the authorizer). The worker's own management surface
+	// authenticates against the worker gateway key the controller
+	// persisted (zero new credential surface). ---
+	pkgKeyLoader := func(ctx context.Context, workerName string) (string, error) {
+		if deps.Provisioner == nil {
+			return "", errors.New("provisioner unavailable")
+		}
+		return deps.Provisioner.WorkerGatewayKey(ctx, workerName)
+	}
+	mux.Handle("GET /api/v1/workers/{name}/packages",
+		mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(
+			http.HandlerFunc(rh.WorkerPackages(deps.KubeMode, deps.ContainerPrefix, "", pkgKeyLoader))))
+	mux.Handle("POST /api/v1/workers/{name}/packages/install",
+		mw.RequireAuthz(authpkg.ActionUpdate, "module", nameFn)(
+			http.HandlerFunc(rh.WorkerPackages(deps.KubeMode, deps.ContainerPrefix, "install", pkgKeyLoader))))
+	mux.Handle("POST /api/v1/workers/{name}/packages/remove",
+		mw.RequireAuthz(authpkg.ActionUpdate, "module", nameFn)(
+			http.HandlerFunc(rh.WorkerPackages(deps.KubeMode, deps.ContainerPrefix, "remove", pkgKeyLoader))))
+	mux.Handle("POST /api/v1/workers/{name}/packages/update",
+		mw.RequireAuthz(authpkg.ActionUpdate, "module", nameFn)(
+			http.HandlerFunc(rh.WorkerPackages(deps.KubeMode, deps.ContainerPrefix, "update", pkgKeyLoader))))
+
 
 	// --- Worker coding CLIs (qwen-code / opencode / qoder; controller-side
 	// management via container exec — runtime-agnostic, works for any

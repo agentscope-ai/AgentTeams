@@ -514,6 +514,16 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("GET /api/v1/workers/{name}/plugins",
 		mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(
 			http.HandlerFunc(rh.WorkerPlugins(deps.KubeMode, deps.ContainerPrefix))))
+	// --- DSH profile plugins (deepseek-harness workers only; controller-side
+	// management through the dsh plugin CLI via container exec — the headless
+	// profile has no worker-side management surface; see
+	// worker_dsh_plugins.go). Same boundary discipline as coding-cli: fixed
+	// routes only, embedded mode, team scope, team leaders read-only.
+	dshp := NewDshPluginsHandler(deps.Client, deps.Namespace, deps.KubeMode, auditClient, deps.Backend)
+	mux.Handle("GET /api/v1/workers/{name}/dsh-plugins", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(http.HandlerFunc(dshp.List)))
+	mux.Handle("POST /api/v1/workers/{name}/dsh-plugins/operations", mw.RequireAuthz(authpkg.ActionUpdate, "worker", nameFn)(http.HandlerFunc(dshp.StartOperation)))
+	mux.Handle("GET /api/v1/workers/{name}/dsh-plugins/operations/{task_id}", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(http.HandlerFunc(dshp.GetOperation)))
+
 
 	// --- Worker coding CLIs (qwen-code / opencode / qoder; controller-side
 	// management via container exec — runtime-agnostic, works for any

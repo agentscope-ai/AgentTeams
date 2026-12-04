@@ -1,0 +1,664 @@
+// Package server — DSH profile plugin management surface (controller-side).
+//
+// DeepSeek-harness workers run the headless DSH profile, which has no
+// management surface of its own: no Host API listener (the headless bundle
+// never opens a port), no agent-side plugin-manager tool (disabled in the
+// base bundle's cordis.patch.yml), and no hot module replacement — every
+// profile change applies at the next DSH process start. The controller is
+// therefore the only writer, and it performs changes through the worker
+// container with DSH's own CLI, which runs pnpm in the profile directory
+// under DSH's package.json file lock, applies the engines.dsh version
+// gate, and reconciles bundle activation after a successful operation:
+//
+//	dsh plugin --profile headless add <spec>      install / install-over
+//	dsh plugin --profile headless remove <pkg>    uninstall
+//
+// The CLI runs against the RUNNING container: docker exec requires a
+// running container, and a headless profile is startup-only — a running
+// DSH process never mutates its profile files, so the CLI's file lock has
+// no DSH-side competitor. After a successful CLI operation the handler
+// restarts the worker container (the same stop+start pair as the /restart
+// lifecycle verb) so the new profile state takes effect; the restart is
+// part of the operation's definition of success. On CLI failure no restart
+// happens: a failed pnpm operation leaves the manifest unchanged, so the
+// worker keeps running its previous state.
+//
+// Routes (fixed; embedded mode only — the exec capability is
+// docker-backend only, so kube-mode deployments answer a uniform 503 that
+// cannot be used to probe worker existence):
+//
+//	GET  /api/v1/workers/{name}/dsh-plugins                    read inventory
+//	POST /api/v1/workers/{name}/dsh-plugins/operations         {"action","spec"|"package"} -> 202 + task_id
+//	GET  /api/v1/workers/{name}/dsh-plugins/operations/{task}  task state
+//
+// Discipline mirrors the worker coding-CLI surface (worker_coding_cli.go):
+// embedded-mode gate, W8 team scope (the findTeamMember predicate), team
+// leaders read-only, one operation per worker at a time (busy gate),
+// async task with an in-memory task map (pnpm operations can take minutes
+// on a weak box), audit-logged mutations.
+//
+// Runtime gate: only deepseek-harness workers expose this surface (400 for
+// any other runtime, before any container access).
+//
+// The GET view reads the profile's package.json (dependencies = source
+// specs; dsh.profile.bundles = the active bundle list) and
+// cordis.patch.yml (the loader patch/disable layer) via one container exec
+// and reports the inventory verbatim; it never mutates. The "source"
+// field of a plugin entry is the dependency spec from package.json, not a
+// resolved version (resolving it would require a second pass over
+// node_modules metadata).
+package server
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base32"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"gopkg.in/yaml.v3"
+
+	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/audit"
+	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/backend"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
+)
+
+const (
+	// dshPluginsExecTimeout bounds synchronous exec calls (the inventory
+	// read: two cats inside one sh -c).
+	dshPluginsExecTimeout = 30 * time.Second
+	// dshPluginsOpTimeout bounds one CLI operation. DSH's own pnpm
+	// registry-lookup timeout inside the CLI is 120s; a small-package
+	// npm/git install is expected well under the controller bound.
+	dshPluginsOpTimeout = 10 * time.Minute
+	// dshPluginsOutputTail caps the CLI output retained on a task — the
+	// tail carries the actionable lines (pnpm error + diagnostics path).
+	dshPluginsOutputTail = 8192
+	// dshPluginsTaskTTL prunes finished tasks from memory.
+	dshPluginsTaskTTL = 2 * time.Hour
+)
+
+var (
+	// dshPluginSpecPattern validates an install spec (package name,
+	// name@version, git URL, or local tgz path). It is a character
+	// allow-list that excludes whitespace and shell metacharacters; the
+	// spec additionally only ever reaches the container as $1 of an sh
+	// -c, never spliced into the script text.
+	dshPluginSpecPattern = regexp.MustCompile(`^[A-Za-z0-9@:/._~+*?!,\[\]=^-]{1,512}$`)
+	// dshPluginNamePattern validates a bare package name for remove
+	// (scoped @org/name or unscoped name, lowercase per npm convention).
+	dshPluginNamePattern = regexp.MustCompile(`^(@[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)*\/)?[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)*$`)
+)
+
+// dshPluginExecer is the minimal backend capability this handler needs
+// (the Docker backend implements it in embedded mode; the kubernetes
+// backend does not expose container exec, which is why the surface is
+// embedded-gated).
+type dshPluginExecer interface {
+	Exec(ctx context.Context, name string, command []string, timeout time.Duration) (string, string, int, error)
+}
+
+// dshPluginHandler executes DSH profile plugin operations on
+// deepseek-harness workers.
+type dshPluginHandler struct {
+	client    client.Client
+	namespace string
+	kubeMode  string
+	audit     *audit.Client
+
+	// execBackend resolves the worker's exec-capable backend. Injectable
+	// for tests; the default reads from the backend registry.
+	execBackend func(ctx context.Context, name string) (dshPluginExecer, error)
+	// stopAndStart performs the apply-restart after a successful CLI
+	// operation. Injectable for tests; the default uses the detected
+	// backend's Stop/Start (the same pair the /restart lifecycle verb
+	// uses).
+	stopAndStart func(ctx context.Context, name string) error
+
+	// Operation tasks (in-memory; a controller restart drops in-flight
+	// state, the same property as the coding-CLI task map).
+	tasksMu   sync.Mutex
+	tasks     map[string]*dshPluginTask
+	lastPrune time.Time
+}
+
+type dshPluginTask struct {
+	worker     string
+	action     string // install | remove
+	arg        string // spec (install) or package name (remove)
+	state      string // running | restarting | done | failed
+	exitCode   int
+	output     string // tail of stdout+stderr
+	restarted  bool   // the apply-restart was performed
+	finishedAt time.Time
+}
+
+// NewDshPluginsHandler creates the handler with the default backend
+// resolution from the registry (the auto-detected worker backend — docker
+// in embedded mode — matching how lifecycle_handler resolves its backend).
+func NewDshPluginsHandler(c client.Client, namespace, kubeMode string, ac *audit.Client, reg *backend.Registry) *dshPluginHandler {
+	h := &dshPluginHandler{
+		client:    c,
+		namespace: namespace,
+		kubeMode:  kubeMode,
+		audit:     ac,
+		tasks:     map[string]*dshPluginTask{},
+	}
+	h.execBackend = func(ctx context.Context, _ string) (dshPluginExecer, error) {
+		if reg == nil {
+			return nil, fmt.Errorf("no worker backend available")
+		}
+		b := reg.DetectWorkerBackend(ctx)
+		if b == nil {
+			return nil, fmt.Errorf("no worker backend available")
+		}
+		eb, ok := b.(dshPluginExecer)
+		if !ok {
+			return nil, fmt.Errorf("worker backend %q does not support container exec", b.Name())
+		}
+		return eb, nil
+	}
+	h.stopAndStart = func(ctx context.Context, name string) error {
+		if reg == nil {
+			return fmt.Errorf("no worker backend available")
+		}
+		b := reg.DetectWorkerBackend(ctx)
+		if b == nil {
+			return fmt.Errorf("no worker backend available")
+		}
+		// Only a missing container is ignored (nothing to stop); any other
+		// stop failure means the old container may still be running, so a
+		// start would 304 and the change would not take effect — the same
+		// discipline as the /restart lifecycle verb.
+		if err := b.Stop(ctx, name); err != nil && !errors.Is(err, backend.ErrNotFound) {
+			return fmt.Errorf("stop worker: %w", err)
+		}
+		if err := b.Start(ctx, name); err != nil {
+			return fmt.Errorf("start worker: %w", err)
+		}
+		return nil
+	}
+	return h
+}
+
+// dshPluginScope validates the worker name, enforces embedded mode and the
+// deepseek-harness runtime gate plus team scope, and resolves the
+// exec-capable backend. Mirrors the coding-cli and worker-packages
+// pipelines.
+func (h *dshPluginHandler) dshPluginScope(w http.ResponseWriter, r *http.Request, name string) (dshPluginExecer, *v1beta1.Worker, bool) {
+	if name == "" || !workerNamePattern.MatchString(name) {
+		httputil.WriteError(w, http.StatusBadRequest, "worker name is required and must be a valid DNS label")
+		return nil, nil, false
+	}
+	// Uniform 503 in non-embedded mode: the exec capability is
+	// docker-backend only, and a uniform answer keeps worker existence
+	// unprobed — same discipline as the coding-CLI and checkpoint surfaces.
+	if h.kubeMode != "embedded" {
+		httputil.WriteError(w, http.StatusServiceUnavailable, "DSH plugin management requires embedded mode")
+		return nil, nil, false
+	}
+	var worker v1beta1.Worker
+	if err := h.client.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &worker); err != nil {
+		if apierrors.IsNotFound(err) {
+			httputil.WriteError(w, http.StatusNotFound, "worker not found")
+			return nil, nil, false
+		}
+		writeK8sError(w, "get worker dsh-plugins", err)
+		return nil, nil, false
+	}
+	// Runtime gate: the headless profile + dsh plugin CLI exist only on
+	// deepseek-harness workers; anything else is 400 before any container
+	// access (inverted against the plugin registry, which is pi-only).
+	if rt := worker.Spec.Runtime; rt != backend.RuntimeDeepSeekHarness {
+		httputil.WriteError(w, http.StatusBadRequest, "DSH plugin management is only supported for deepseek-harness workers")
+		return nil, nil, false
+	}
+	// Team scope: same boundary as the plugin registry (standalone workers
+	// hide from team-scoped callers as 404; L3 humans may read exactly
+	// their assigned workers).
+	teamObj, _, _, err := findTeamMember(r.Context(), h.client, h.namespace, name)
+	if err != nil {
+		writeK8sError(w, "get worker dsh-plugins", err)
+		return nil, nil, false
+	}
+	teamName := ""
+	if teamObj != nil {
+		teamName = teamObj.Name
+	}
+	if caller := authpkg.CallerFromContext(r.Context()); caller != nil &&
+		(caller.Role == authpkg.RoleTeamLeader || caller.Role == authpkg.RoleHuman) {
+		allowed := caller.TeamMatches(teamName)
+		if !allowed && r.Method == http.MethodGet {
+			allowed = caller.WorkerReadable(teamName, name)
+		}
+		if !allowed {
+			httputil.WriteError(w, http.StatusNotFound, "worker not found")
+			return nil, nil, false
+		}
+	}
+	eb, err := h.execBackend(r.Context(), name)
+	if err != nil {
+		httputil.WriteError(w, http.StatusServiceUnavailable, "worker exec backend unavailable: "+err.Error())
+		return nil, nil, false
+	}
+	return eb, &worker, true
+}
+
+// dshProfileDirShell computes the headless profile directory inside the
+// container, mirroring the worker entrypoint's own resolution (WORKER_HOME
+// from AGENTTEAMS_WORKER_HOME when the controller set it, else the default
+// /root/agentteams-fs/agents/<worker-name>).
+const dshProfileDirShell = `W=${AGENTTEAMS_WORKER_NAME:-}; D="${AGENTTEAMS_WORKER_HOME:-/root/agentteams-fs/agents/$W}/.dsh/profiles/headless"`
+
+// List serves GET /api/v1/workers/{name}/dsh-plugins: the profile
+// inventory read from the container (package.json dependencies + the
+// active bundle list + the patch layer).
+func (h *dshPluginHandler) List(w http.ResponseWriter, r *http.Request) {
+	eb, _, ok := h.dshPluginScope(w, r, r.PathValue("name"))
+	if !ok {
+		return
+	}
+	name := r.PathValue("name")
+	cmd := []string{"sh", "-c", dshProfileDirShell +
+		`; echo ===PKG===; cat "$D/package.json" 2>/dev/null; echo; echo ===PATCH===; cat "$D/cordis.patch.yml" 2>/dev/null; echo; exit 0`}
+	out, _, exit, err := eb.Exec(r.Context(), name, cmd, dshPluginsExecTimeout)
+	if err != nil {
+		httputil.WriteError(w, http.StatusBadGateway, "worker exec failed: "+err.Error())
+		return
+	}
+	if exit != 0 {
+		// The profile directory may not exist yet on a worker that has
+		// never started DSH: report an empty (not error) inventory so the
+		// frontend can show "no plugins installed".
+		writeDshPluginsJSON(w, http.StatusOK, map[string]interface{}{
+			"worker": name, "profile": "headless", "initialized": false,
+			"plugins": []interface{}{}, "bundles": []interface{}{},
+			"patchLayer": []interface{}{}, "patchLayerRaw": "",
+		})
+		return
+	}
+	view, err := parseDshProfileReadout(name, out)
+	if err != nil {
+		httputil.WriteError(w, http.StatusBadGateway, "unparseable profile readout: "+err.Error())
+		return
+	}
+	writeDshPluginsJSON(w, http.StatusOK, view)
+}
+
+// parseDshProfileReadout splits the marker-delimited readout and builds
+// the inventory view.
+func parseDshProfileReadout(workerName, out string) (map[string]interface{}, error) {
+	pkgRaw, patchRaw := "", ""
+	if i := strings.Index(out, "===PKG==="); i >= 0 {
+		rest := out[i+len("===PKG==="):]
+		if j := strings.Index(rest, "===PATCH==="); j >= 0 {
+			pkgRaw = strings.TrimSpace(rest[:j])
+			patchRaw = strings.TrimSpace(rest[j+len("===PATCH==="):])
+		}
+	}
+	view := map[string]interface{}{
+		"worker":        workerName,
+		"profile":       "headless",
+		"initialized":   pkgRaw != "",
+		"plugins":       []interface{}{},
+		"bundles":       []interface{}{},
+		"patchLayer":    []interface{}{},
+		"patchLayerRaw": "",
+	}
+	if pkgRaw == "" {
+		return view, nil
+	}
+	var doc struct {
+		Dependencies map[string]string `json:"dependencies"`
+		Dsh          struct {
+			Profile struct {
+				Bundles []string `json:"bundles"`
+			} `json:"profile"`
+		} `json:"dsh"`
+	}
+	if err := json.Unmarshal([]byte(pkgRaw), &doc); err != nil {
+		return nil, fmt.Errorf("profile package.json: %w", err)
+	}
+	active := map[string]bool{}
+	bundles := []interface{}{}
+	for _, b := range doc.Dsh.Profile.Bundles {
+		active[b] = true
+		bundles = append(bundles, b)
+	}
+	view["bundles"] = bundles
+
+	pluginNames := make([]string, 0, len(doc.Dependencies))
+	for depName := range doc.Dependencies {
+		pluginNames = append(pluginNames, depName)
+	}
+	sort.Strings(pluginNames)
+	plugins := []interface{}{}
+	for _, depName := range pluginNames {
+		plugins = append(plugins, map[string]interface{}{
+			"name":   depName,
+			"source": doc.Dependencies[depName],
+			"active": active[depName],
+		})
+	}
+	view["plugins"] = plugins
+	view["patchLayerRaw"] = patchRaw
+	if patchRaw != "" {
+		var patchEntries []interface{}
+		if err := yaml.Unmarshal([]byte(patchRaw), &patchEntries); err == nil {
+			view["patchLayer"] = patchEntries
+		} else {
+			// A non-array patch layer (single entry or complex document) is
+			// reported as a one-entry list of the raw document so the view
+			// stays uniform; the raw string is always available.
+			var docYAML interface{}
+			if err2 := yaml.Unmarshal([]byte(patchRaw), &docYAML); err2 == nil {
+				view["patchLayer"] = []interface{}{docYAML}
+			}
+		}
+	}
+	return view, nil
+}
+
+// StartOperation serves POST /api/v1/workers/{name}/dsh-plugins/operations.
+func (h *dshPluginHandler) StartOperation(w http.ResponseWriter, r *http.Request) {
+	eb, _, ok := h.dshPluginScope(w, r, r.PathValue("name"))
+	if !ok {
+		return
+	}
+	name := r.PathValue("name")
+	caller := authpkg.CallerFromContext(r.Context())
+	if caller != nil && caller.Role == authpkg.RoleTeamLeader {
+		httputil.WriteError(w, http.StatusForbidden, "team leaders have read-only access to DSH plugin management")
+		return
+	}
+	var req struct {
+		Action  string `json:"action"`
+		Spec    string `json:"spec"`    // install: package spec
+		Package string `json:"package"` // remove: package name
+	}
+	body, ok := readDshPluginsBody(w, r)
+	if !ok {
+		return
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		httputil.WriteError(w, http.StatusBadRequest, "request body must be JSON: "+err.Error())
+		return
+	}
+	var arg string
+	switch req.Action {
+	case "install":
+		if req.Spec == "" {
+			httputil.WriteError(w, http.StatusBadRequest, "install requires a non-empty spec")
+			return
+		}
+		if !dshPluginSpecPattern.MatchString(req.Spec) {
+			httputil.WriteError(w, http.StatusBadRequest, "invalid package spec")
+			return
+		}
+		arg = req.Spec
+	case "remove":
+		if req.Package == "" {
+			httputil.WriteError(w, http.StatusBadRequest, "remove requires a non-empty package name")
+			return
+		}
+		if !dshPluginNamePattern.MatchString(req.Package) {
+			httputil.WriteError(w, http.StatusBadRequest, "invalid package name")
+			return
+		}
+		arg = req.Package
+	default:
+		httputil.WriteError(w, http.StatusBadRequest, `action must be "install" or "remove"`)
+		return
+	}
+
+	// Busy gate: one DSH plugin operation per worker at a time (the DSH
+	// CLI's own package.json file lock is the second layer).
+	h.tasksMu.Lock()
+	for _, t := range h.tasks {
+		if (t.state == "running" || t.state == "restarting") && t.worker == name {
+			h.tasksMu.Unlock()
+			httputil.WriteError(w, http.StatusConflict, "a DSH plugin operation is already running for this worker")
+			return
+		}
+	}
+	h.pruneTasksLocked()
+	taskID := newDshPluginTaskID()
+	h.tasks[taskID] = &dshPluginTask{worker: name, action: req.Action, arg: arg, state: "running"}
+	h.tasksMu.Unlock()
+
+	h.auditDshPluginsWrite(r.Context(), name, req.Action, arg, caller)
+	log.FromContext(r.Context()).Info("worker dsh plugin operation started",
+		"worker", name, "action", req.Action, "arg", arg, "task", taskID, "actor", authzActor(caller))
+
+	go h.runOperation(name, eb, taskID, req.Action, arg)
+	writeDshPluginsJSON(w, http.StatusAccepted, map[string]interface{}{
+		"task_id": taskID, "worker": name, "action": req.Action,
+		"spec": req.Spec, "package": req.Package, "state": "running",
+	})
+}
+
+// runOperation executes the CLI operation and the apply-restart. It runs in
+// its own goroutine with a fresh context (the request context is already
+// cancelled by the time the 202 has been written).
+func (h *dshPluginHandler) runOperation(name string, eb dshPluginExecer, taskID, action, arg string) {
+	ctx := context.Background()
+
+	// 1. Ensure the container is started: docker exec requires a running
+	//    container, and a worker in Stopped/Sleeping state has no running
+	//    container. Start is idempotent for docker (304 when already
+	//    running).
+	if wb := h.detectedWorkerBackend(ctx); wb != nil {
+		if res, err := wb.Status(ctx, name); err == nil && res != nil {
+			switch res.Status {
+			case backend.StatusStopped, backend.StatusSleeping, backend.StatusNotFound:
+				if err := wb.Start(ctx, name); err != nil && !errors.Is(err, backend.ErrNotFound) {
+					h.finishTask(taskID, "failed", -1, "start worker container: "+err.Error(), false)
+					return
+				}
+			}
+		}
+	}
+
+	// 2. The CLI. The user argument only ever reaches $1 of the sh -c;
+	//    the script text is fixed. DSH_HOME is resolved exactly like the
+	//    worker entrypoint resolves it. The HTTP actions map onto pnpm
+	//    verbs passed through the DSH CLI (dsh plugin <args> forwards
+	//    non-exemption arguments to pnpm inside the profile under its
+	//    file lock and engines.dsh gate): install -> add, remove -> remove.
+	cliVerb := "add"
+	if action == "remove" {
+		cliVerb = "remove"
+	}
+	cmd := []string{"sh", "-c",
+		`W=${AGENTTEAMS_WORKER_NAME:?AGENTTEAMS_WORKER_NAME unset}; ` +
+			`export DSH_HOME="${AGENTTEAMS_WORKER_HOME:-/root/agentteams-fs/agents/$W}/.dsh"; ` +
+			`exec dsh plugin --profile headless ` + cliVerb + ` "$1"`, "sh", arg}
+	stdout, stderr, exit, err := eb.Exec(ctx, name, cmd, dshPluginsOpTimeout)
+	combined := stdout
+	if stderr != "" {
+		combined = combined + "\n[stderr]\n" + stderr
+	}
+	tail := combined
+	if len(tail) > dshPluginsOutputTail {
+		tail = "…[truncated]\n" + tail[len(tail)-dshPluginsOutputTail:]
+	}
+	if err != nil {
+		h.finishTask(taskID, "failed", -1, "worker exec failed: "+err.Error()+"\n"+tail, false)
+		log.FromContext(ctx).Error(err, "worker dsh plugin operation failed (exec)", "worker", name, "task", taskID)
+		return
+	}
+	if exit != 0 {
+		// Failed pnpm operation: the profile manifest is unchanged, so the
+		// worker keeps its previous state and is NOT restarted.
+		h.finishTask(taskID, "failed", exit, tail, false)
+		log.FromContext(ctx).Info("worker dsh plugin operation failed (cli)", "worker", name, "task", taskID, "exit", exit)
+		return
+	}
+
+	// 3. Apply-restart (stop + start), the same pair as /restart.
+	h.tasksMu.Lock()
+	if t := h.tasks[taskID]; t != nil {
+		t.state = "restarting"
+	}
+	h.tasksMu.Unlock()
+	if err := h.stopAndStart(ctx, name); err != nil {
+		// The CLI change is on disk but the worker could not be restarted:
+		// report failed with the restart error. The profile state is new,
+		// so the caller can recover via /restart. No rollback — the CLI
+		// gives us no undo operation.
+		h.finishTask(taskID, "failed", exit, tail+"\n[restart] "+err.Error(), false)
+		log.FromContext(ctx).Info("worker dsh plugin apply-restart failed", "worker", name, "task", taskID, "error", err.Error())
+		return
+	}
+	h.markWorkerRunning(ctx, name)
+	h.finishTask(taskID, "done", exit, tail, true)
+	log.FromContext(ctx).Info("worker dsh plugin operation applied", "worker", name, "task", taskID, "action", action)
+}
+
+// markWorkerRunning mirrors the /restart lifecycle verb's declarative
+// update so the reconciler keeps the restarted container alive.
+func (h *dshPluginHandler) markWorkerRunning(ctx context.Context, name string) {
+	var worker v1beta1.Worker
+	if err := h.client.Get(ctx, client.ObjectKey{Name: name, Namespace: h.namespace}, &worker); err != nil {
+		return
+	}
+	running := "Running"
+	worker.Spec.State = &running
+	if err := h.client.Update(ctx, &worker); err != nil {
+		return
+	}
+	_ = h.client.Get(ctx, client.ObjectKey{Name: name, Namespace: h.namespace}, &worker)
+	worker.Status.Phase = "Running"
+	worker.Status.Message = ""
+	_ = h.client.Status().Update(ctx, &worker)
+}
+
+func (h *dshPluginHandler) finishTask(taskID, state string, exitCode int, output string, restarted bool) {
+	h.tasksMu.Lock()
+	defer h.tasksMu.Unlock()
+	t := h.tasks[taskID]
+	if t == nil {
+		return
+	}
+	t.state = state
+	t.exitCode = exitCode
+	if output != "" {
+		t.output = output
+	}
+	t.restarted = restarted
+	t.finishedAt = time.Now()
+}
+
+// GetOperation serves GET /api/v1/workers/{name}/dsh-plugins/operations/{task_id}.
+func (h *dshPluginHandler) GetOperation(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if name == "" || !workerNamePattern.MatchString(name) {
+		httputil.WriteError(w, http.StatusBadRequest, "worker name is required and must be a valid DNS label")
+		return
+	}
+	// The task lookup is per-worker: a task id from another worker is 404
+	// (anti-probing, same discipline as the coding-CLI surface).
+	h.tasksMu.Lock()
+	t := h.tasks[r.PathValue("task_id")]
+	h.tasksMu.Unlock()
+	if t == nil || t.worker != name {
+		httputil.WriteError(w, http.StatusNotFound, "operation task not found")
+		return
+	}
+	// Enforce the same scope as the other routes once the task is known,
+	// so a task id does not leak another worker's state to a scoped
+	// caller.
+	if _, _, ok := h.dshPluginScope(w, r, name); !ok {
+		return
+	}
+	writeDshPluginsJSON(w, http.StatusOK, map[string]interface{}{
+		"task_id":    r.PathValue("task_id"),
+		"worker":     t.worker,
+		"action":     t.action,
+		"arg":        t.arg,
+		"state":      t.state,
+		"exitCode":   t.exitCode,
+		"output":     t.output,
+		"restarted":  t.restarted,
+		"finishedAt": t.finishedAt.UTC().Format(time.RFC3339),
+	})
+}
+
+// detectedWorkerBackend exposes the detected backend (which carries
+// Status) for the ensure-started step. Nil when unavailable.
+func (h *dshPluginHandler) detectedWorkerBackend(ctx context.Context) backend.WorkerBackend {
+	eb, err := h.execBackend(ctx, "")
+	if err != nil || eb == nil {
+		return nil
+	}
+	if wb, ok := eb.(backend.WorkerBackend); ok {
+		return wb
+	}
+	return nil
+}
+
+func (h *dshPluginHandler) pruneTasksLocked() {
+	now := time.Now()
+	if now.Sub(h.lastPrune) < time.Minute {
+		return
+	}
+	h.lastPrune = now
+	for id, t := range h.tasks {
+		if (t.state == "done" || t.state == "failed") && now.Sub(t.finishedAt) > dshPluginsTaskTTL {
+			delete(h.tasks, id)
+		}
+	}
+}
+
+// auditDshPluginsWrite records the mutation in the audit log.
+func (h *dshPluginHandler) auditDshPluginsWrite(ctx context.Context, worker, action, arg string, caller *authpkg.CallerIdentity) {
+	if h.audit == nil || caller == nil {
+		return
+	}
+	h.audit.Record(ctx, audit.Event{
+		Who:    caller.Username,
+		Role:   caller.Role,
+		Target: worker + "/dsh-plugins/" + action + "/" + arg,
+		Action: "dsh_plugin_" + action,
+	})
+}
+
+func newDshPluginTaskID() string {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return fmt.Sprintf("t%d", time.Now().UnixNano())
+	}
+	return base32.HexEncoding.WithPadding(base32.NoPadding).EncodeToString(b)
+}
+
+func readDshPluginsBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, 16<<10+1))
+	if err != nil {
+		httputil.WriteError(w, http.StatusBadRequest, "read request body: "+err.Error())
+		return nil, false
+	}
+	if len(body) > 16<<10 {
+		httputil.WriteError(w, http.StatusBadRequest, "request body too large")
+		return nil, false
+	}
+	return body, true
+}
+
+func writeDshPluginsJSON(w http.ResponseWriter, status int, v interface{}) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss/ossfake"
@@ -486,5 +487,61 @@ func TestNativeLeaderAmendIsAdmitted(t *testing.T) {
 	_, next := callNativeOperation(h, caller, map[string]any{"mode": "admit", "arguments": map[string]any{"action": "get", "taskId": "exec-one"}})
 	if next["mode"] != "verify" {
 		t.Fatal("genuine execution amendment lost its verification fence", next)
+	}
+}
+
+func TestRecoveredWorkerCanReportBlockedAfterUnknownSubmission(t *testing.T) {
+	for _, tc := range []struct {
+		name, status, action, result, want string
+		ended                              bool
+	}{
+		{"blocked report", "in_progress", "submit", "BLOCKED", "execute", true},
+		{"succeeded report", "in_progress", "submit", "SUCCESS", "verify", true},
+		{"new execution", "in_progress", "begin", "", "verify", true},
+		{"prior call still running", "in_progress", "submit", "BLOCKED", "verify", false},
+		{"already submitted", "submitted", "submit", "BLOCKED", "verify", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, store, caller := nativeOperationFixture(t)
+			h.recovery = NewTaskRecoveryHandler(h, ServerDeps{})
+			h.recovery.instance = func(context.Context, *authpkg.CallerIdentity) (string, string, error) {
+				return "native-instance", "openclaw", nil
+			}
+			const key = "teams/alpha/shared/tasks/execution/meta.json"
+			record := map[string]any{
+				"task_id": "execution", "task_kind": "execution", "status": "in_progress",
+				"assigned_to": caller.Username, "notifyTxn": "same-assignment",
+				"execution": map[string]any{"generation": uint64(1)},
+			}
+			putTask(store, key, record)
+			input := map[string]any{"action": "submit", "taskId": "execution", "status": "SUCCESS", "summary": "prior result"}
+			_, begun := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": input})
+			if begun["mode"] != "execute" {
+				t.Fatal(begun)
+			}
+			if tc.ended {
+				_, saved := callNativeOperation(h, caller, map[string]any{
+					"mode": "unknown", "operationId": begun["operationId"], "arguments": input,
+				})
+				if saved["mode"] != "unknown" {
+					t.Fatal(saved)
+				}
+			}
+			record["status"] = tc.status
+			record["execution"] = map[string]any{"generation": uint64(2), "process_id": "canonical-process",
+				"instance_id": "native-instance", "state": "needs_verification"}
+			if tc.status == "submitted" {
+				record["submission_id"] = "another-submission"
+			}
+			putTask(store, key, record)
+			input = map[string]any{"action": tc.action, "taskId": "execution"}
+			if tc.action == "submit" {
+				input["status"], input["summary"] = tc.result, "prior tool needs verification"
+			}
+			w, next := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": input})
+			if w.Code != 200 || next["mode"] != tc.want {
+				t.Fatalf("recovered decision: %d %s", w.Code, w.Body.String())
+			}
+		})
 	}
 }

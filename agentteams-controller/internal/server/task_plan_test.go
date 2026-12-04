@@ -655,6 +655,75 @@ func TestTaskHandoffPublicationAndAcceptedMainTaskClosure(t *testing.T) {
 	}
 }
 
+func TestBlockedTaskCanWakeLeaderWithoutPublishedTurn(t *testing.T) {
+	h, store, leader, _ := taskPlanFixture(t)
+	review := make(chan string, 1)
+	mx := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var content map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&content)
+		packet := coordinationMap(content, "org.agentteams.coordination")
+		control := coordinationMap(coordinationMap(packet, "channel_meta"), "teamharness_coordination")
+		if control["kind"] == "task_submitted" {
+			review <- coordinationString(control, "submission_id")
+		}
+		_, _ = w.Write([]byte(`{"event_id":"$matrix-event"}`))
+	}))
+	defer mx.Close()
+	h.coordination.deps.MatrixConfig.ServerURL = mx.URL
+	plan := planRequest()
+	plan.Overview = "Independent execution with review and follow-up"
+	if w := callPlan(h, leader, plan); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	id := taskPlanExecutionID("alpha", "main", "A")
+	key := "teams/alpha/shared/tasks/" + id + "/meta.json"
+	child, err := h.coordination.read(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child["execution"] = map[string]any{"generation": 1, "instance_id": "instance-1", "process_id": "process-1",
+		"state": "active"}
+	putTask(store, key, child)
+	worker := &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "worker-cr", Team: "alpha"}
+	r := httptest.NewRequest(http.MethodPost, "/begin", nil)
+	r.SetPathValue("id", id)
+	r.Header.Set("X-AgentTeams-Process-ID", "process-1")
+	w := httptest.NewRecorder()
+	h.BeginTask(w, withCaller(r, worker))
+	if w.Code != 200 {
+		t.Fatalf("begin: %d %s", w.Code, w.Body.String())
+	}
+	child, err = h.coordination.read(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	execution := coordinationMap(child, "execution")
+	execution["state"] = "needs_verification"
+	execution["checkpoint"] = map[string]any{"delivery": "pending", "operation": map[string]any{"id": "unknown-tool", "state": "started"}}
+	putTask(store, key, child)
+	r = httptest.NewRequest(http.MethodPost, "/submit", strings.NewReader(`{"summary":"Tool outcome unknown","status":"BLOCKED"}`))
+	r.SetPathValue("id", id)
+	r.Header.Set("X-AgentTeams-Process-ID", "process-1")
+	w = httptest.NewRecorder()
+	h.SubmitTask(w, withCaller(r, worker))
+	var result struct {
+		Task         taskResource
+		Notification taskNotificationStatus
+	}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Notification.EventID == "" {
+		t.Fatalf("submit: %d %s", w.Code, w.Body.String())
+	}
+	h.coordination.step(t.Context(), coordinationPending+result.Notification.EventID+".json")
+	select {
+	case submissionID := <-review:
+		if submissionID != result.Task.SubmissionID {
+			t.Fatalf("review notification used different submission: %s", submissionID)
+		}
+	default:
+		t.Fatal("Leader must receive the blocker without waiting for a runtime chat reply")
+	}
+}
+
 func TestPlanningWakeUsesANonChatProtocolEvent(t *testing.T) {
 	for _, runtime := range []string{"codex", "qwenpaw", "claudecode", "deepseek-harness", "hermes", "openhuman"} {
 		t.Run(runtime, func(t *testing.T) {

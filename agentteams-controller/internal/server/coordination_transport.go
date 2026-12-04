@@ -775,6 +775,16 @@ func (h *CoordinationHandler) taskResultPublicationPending(ctx context.Context, 
 	if e.Kind == "main_task_ready" {
 		return false, nil
 	}
+	if e.Kind == "task_submitted" && e.Protocol == "task/v1" && coordinationString(child, "submission_id") == e.SubmissionID {
+		// Recovery can report a blocker even when the interrupted turn cannot
+		// publish a chat reply. The committed report is available for review.
+		var submission taskSubmission
+		encoded, _ := json.Marshal(child["task_submission"])
+		if json.Unmarshal(encoded, &submission) == nil && submission.ID != "" && submission.ID == e.SubmissionID &&
+			submission.Request.Status == "BLOCKED" && len(submission.Request.Artifacts) == 0 {
+			return false, nil
+		}
+	}
 	ids := taskRoomStageIDs(e, main)
 	for _, id := range ids {
 		if !isSafeTaskID(id) {

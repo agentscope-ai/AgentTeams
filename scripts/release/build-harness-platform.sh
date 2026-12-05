@@ -34,7 +34,13 @@ if [[ "$runtime" != codex && "$runtime" != opencode && "$runtime" != claudecode 
     "DOCKER_BUILD_ARGS=${common[*]}"
 fi
 # These containers have no credentials, mounts, or connection to the demo network.
-docker run --rm --platform "$platform" --entrypoint sh "$image" -ec 'command -v agt; agt tracing --help >/dev/null; test -d /opt/agentteams/agent'
+bwrap=$(docker run --rm --network none --platform "$platform" --entrypoint sh "$image" -ec '
+  command -v agt >/dev/null; agt tracing --help >/dev/null; test -d /opt/agentteams/agent
+  if [ -f /usr/bin/bwrap ] && [ ! -L /usr/bin/bwrap ] && [ -x /usr/bin/bwrap ]; then echo 1; else echo 0; fi')
+[[ "$bwrap" == 0 || "$bwrap" == 1 ]]
+# Stamp the published image without changing its filesystem layers.
+docker build --platform "$platform" --label "io.agentteams.harness.bwrap=$bwrap" -t "$image" - <<< "FROM $image"
+
 case "$runtime" in
   openclaw) docker run --rm --platform "$platform" --entrypoint bash -v "$PWD/worker/tests/image-smoke.sh:/tmp/smoke.sh:ro" "$image" /tmp/smoke.sh ;;
   qwenpaw) docker run --rm --platform "$platform" --entrypoint /opt/venv/qwenpaw/bin/python "$image" -c 'import qwenpaw_worker' ;;

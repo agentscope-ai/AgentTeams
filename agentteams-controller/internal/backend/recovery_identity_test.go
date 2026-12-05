@@ -44,7 +44,7 @@ func TestDockerRecoveryIdentityChangesOnSameContainerRestart(t *testing.T) {
 
 func TestDockerRecoveryRuntimeLabelUsesCreationRuntime(t *testing.T) {
 	b := &DockerBackend{}
-	payload := b.buildCreatePayload(CreateRequest{RuntimeFallback: "hermes"}, "", 0)
+	payload := b.buildCreatePayload(CreateRequest{RuntimeFallback: "hermes"}, "", 0, false)
 	if payload.Labels["agentteams.io/runtime"] != "hermes" {
 		t.Fatal("creation runtime was not recorded")
 	}

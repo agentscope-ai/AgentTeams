@@ -29,7 +29,7 @@ class HarnessPublicationTest(unittest.TestCase):
         self.assertTrue(inputs['publish']['default'])
         self.assertEqual(workflow['jobs']['publish']['if'], 'inputs.publish')
 
-    def exercise(self, runtime, fail_smoke=False, fail_harness_smoke=False):
+    def exercise(self, runtime, fail_smoke=False, fail_harness_smoke=False, bwrap=False):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             log = root / 'calls.jsonl'
@@ -38,6 +38,7 @@ import json, os, sys
 with open(os.environ['CALL_LOG'], 'a') as out:
     out.write(json.dumps([os.path.basename(sys.argv[0]), *sys.argv[1:]]) + '\\n')
 if os.path.basename(sys.argv[0]) == 'git': print('candidate-sha')
+if '/usr/bin/bwrap' in ' '.join(sys.argv) and sys.argv[1:2] == ['run']: print(os.environ.get('BWRAP', '0'))
 if os.environ.get('FAIL_SMOKE') == '1' and sys.argv[1:2] == ['run']: sys.exit(9)
 if os.environ.get('FAIL_HARNESS_SMOKE') == '1' and sys.argv[1:4] == ['-C', 'deepseek-harness', 'smoke']: sys.exit(10)
 '''
@@ -45,7 +46,7 @@ if os.environ.get('FAIL_HARNESS_SMOKE') == '1' and sys.argv[1:4] == ['-C', 'deep
                 (root / name).write_text(tool)
                 (root / name).chmod(0o755)
             env = {**os.environ, 'PATH': str(root) + ':' + os.environ['PATH'],
-                   'CALL_LOG': str(log), 'REGISTRY': 'registry.test',
+                   'BWRAP': str(int(bwrap)), 'CALL_LOG': str(log), 'REGISTRY': 'registry.test',
                    'RELEASE_VERSION': 'v1.2.7', 'FAIL_SMOKE': str(int(fail_smoke)),
                    'FAIL_HARNESS_SMOKE': str(int(fail_harness_smoke))}
             result = subprocess.run(['bash', str(SCRIPT), runtime, 'candidate-arm64',
@@ -80,6 +81,14 @@ if os.environ.get('FAIL_HARNESS_SMOKE') == '1' and sys.argv[1:4] == ['-C', 'deep
         self.assertEqual(code, 0)
         build = next(call for call in calls if call[0] == 'make')
         self.assertIn('OPENCLAW_BASE_VERSION=v1.2.8', build)
+
+    def test_label_follows_helper_in_each_image(self):
+        for runtime in ['codex', 'hermes']:
+            for present in [False, True]:
+                with self.subTest(runtime=runtime, present=present):
+                    code, calls = self.exercise(runtime, bwrap=present)
+                    self.assertEqual(code, 0)
+                    self.assertTrue(any('io.agentteams.harness.bwrap=' + str(int(present)) in c for c in calls))
 
     def test_failed_smoke_never_pushes(self):
         code, calls = self.exercise('qwenpaw', fail_smoke=True)

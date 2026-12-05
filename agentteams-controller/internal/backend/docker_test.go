@@ -871,7 +871,7 @@ func TestBuildCreatePayloadPreservesExplicitPortMappingHostIP(t *testing.T) {
 			{HostIP: "", HostPort: "9090", ContainerPort: "9090"},
 			{HostIP: "192.0.2.10", HostPort: "9191", ContainerPort: "9191"},
 		},
-	}, "", 0)
+	}, "", 0, false)
 
 	allInterfaces := p.HostConfig.PortBindings["9090/tcp"]
 	if len(allInterfaces) != 1 || allInterfaces[0].HostIP != "" || allInterfaces[0].HostPort != "9090" {
@@ -967,7 +967,7 @@ func slicesEqual(a, b []string) bool {
 func TestCodexDockerRetainsNativeSandboxNamespaceSupport(t *testing.T) {
 	d := &DockerBackend{}
 	for _, runtime := range []string{RuntimeCodex, RuntimeOpenClaw, RuntimeHermes, RuntimeQwenPaw, RuntimeDeepSeekHarness, RuntimeOpenHuman} {
-		p := d.buildCreatePayload(CreateRequest{Runtime: runtime}, "", 0)
+		p := d.buildCreatePayload(CreateRequest{Runtime: runtime}, "", 0, false)
 		var options []string
 		if p.HostConfig != nil {
 			options = p.HostConfig.SecurityOpt
@@ -978,29 +978,87 @@ func TestCodexDockerRetainsNativeSandboxNamespaceSupport(t *testing.T) {
 	}
 }
 
-func TestBubblewrapAppArmorSelectionOnPreparedHosts(t *testing.T) {
+func TestDockerSelectsBubblewrapByImage(t *testing.T) {
 	for _, tc := range []struct {
-		runtime, fallback string
-		prepared, want    bool
+		name, runtime, label                      string
+		prepared, trusted, helper, probe, profile bool
 	}{
-		{RuntimeCodex, "", true, true},
-		{"", RuntimeCodex, true, true},
-		{RuntimeCodex, "", false, false},
-		{RuntimeQwenPaw, RuntimeCodex, true, false},
-		{RuntimeClaudeCode, "", true, false},
-		{RuntimeDeepSeekHarness, "", true, false},
-		{RuntimeHermes, "", true, false},
-		{RuntimeOpenClaw, "", true, false},
-		{RuntimeOpenHuman, "", true, false},
+		{"named runtime with capability", RuntimeCodex, "1", true, true, false, false, true},
+		{"another runtime with identical capability", "example-harness", "1", true, true, false, false, true},
+		{"negative marker wins over runtime", RuntimeCodex, "0", true, true, true, false, false},
+		{"legacy image with helper", RuntimeHermes, "", true, true, true, true, true},
+		{"legacy image without helper", RuntimeCodex, "", true, true, false, true, false},
+		{"untrusted image cannot select profile", RuntimeHermes, "1", true, false, true, false, false},
+		{"host without policy", RuntimeCodex, "1", false, true, true, false, false},
 	} {
-		d := &DockerBackend{config: DockerConfig{BubblewrapAppArmorReady: tc.prepared}}
-		p := d.buildCreatePayload(CreateRequest{Runtime: tc.runtime, RuntimeFallback: tc.fallback}, "", 0)
-		var opts []string
-		if p.HostConfig != nil {
-			opts = p.HostConfig.SecurityOpt
-		}
-		if got := containsString(opts, "apparmor=agentteams-bwrap"); got != tc.want {
-			t.Errorf("runtime=%q fallback=%q prepared=%t: options=%v", tc.runtime, tc.fallback, tc.prepared, opts)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			var probed, cleaned, created bool
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /images/", func(w http.ResponseWriter, r *http.Request) {
+				labels := map[string]string{}
+				if tc.label != "" {
+					labels["io.agentteams.harness.bwrap"] = tc.label
+				}
+				json.NewEncoder(w).Encode(map[string]any{"Id": "sha256:123", "Config": map[string]any{"Labels": labels}})
+			})
+			mux.HandleFunc("POST /containers/create", func(w http.ResponseWriter, r *http.Request) {
+				var p dockerCreatePayload
+				if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+					t.Error(err)
+				}
+				w.WriteHeader(http.StatusCreated)
+				if r.URL.Query().Get("name") == "" {
+					if p.Image != "sha256:123" || p.HostConfig == nil || p.HostConfig.NetworkMode != "none" {
+						t.Errorf("unexpected probe: %+v", p)
+					}
+					json.NewEncoder(w).Encode(map[string]string{"Id": "probe"})
+					return
+				}
+				created = true
+				var opts []string
+				if p.HostConfig != nil {
+					opts = p.HostConfig.SecurityOpt
+				}
+				if containsString(opts, "apparmor=agentteams-bwrap") != tc.profile {
+					t.Errorf("options=%v", opts)
+				}
+				if tc.profile && p.Image != "sha256:123" {
+					t.Errorf("expected inspected image, got %s", p.Image)
+				}
+				json.NewEncoder(w).Encode(map[string]string{"Id": "member"})
+			})
+			mux.HandleFunc("HEAD /containers/probe/archive", func(w http.ResponseWriter, r *http.Request) {
+				probed = true
+				if r.URL.Query().Get("path") != "/usr/bin/bwrap" {
+					t.Error(r.URL)
+				}
+				if !tc.helper {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("X-Docker-Container-Path-Stat", "eyJtb2RlIjo0OTN9")
+			})
+			mux.HandleFunc("DELETE /containers/probe", func(w http.ResponseWriter, r *http.Request) {
+				cleaned = true
+				if r.URL.Query().Get("v") != "true" {
+					t.Error("anonymous volumes must be removed")
+				}
+				w.WriteHeader(http.StatusNoContent)
+			})
+			mux.HandleFunc("POST /containers/member/start", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
+			srv := httptest.NewServer(mux)
+			defer srv.Close()
+			image := "registry.test/example:release"
+			cfg := DockerConfig{BubblewrapAppArmorReady: tc.prepared}
+			if tc.trusted {
+				cfg.HermesWorkerImage = image
+			}
+			d := NewDockerBackend(cfg, "test-")
+			d.client = &http.Client{Transport: &testTransport{serverURL: srv.URL}}
+			_, err := d.Create(context.Background(), CreateRequest{Name: "example", Runtime: tc.runtime, Image: image})
+			if err != nil || !created || probed != tc.probe || cleaned != tc.probe {
+				t.Fatalf("create=%t probe=%t cleanup=%t err=%v", created, probed, cleaned, err)
+			}
+		})
 	}
 }

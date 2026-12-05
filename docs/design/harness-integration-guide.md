@@ -13,7 +13,7 @@
 
 **实现归属是接入的固定原则。** 通用权限、任务与运行身份绑定、状态机、审批语义、消息和文件协议、steer 的来源授权与路由规则统一在 Core 维护，不能在各 Harness 为某个角色或某个故障复制业务判断，也不能在 Dashboard 隐藏错误来补偿不合约行为。各 Harness 的 SDK 调用、配置/消息格式转换、原生会话持久化和输入接收回执适配必须放在对应独立 Harness 仓库；Core 不嵌入某个 SDK 的实现。公共逻辑改变时，先更新同一套契约和回归，再验证各原生适配是否正确消费；已有原生能力直接复用，不修改 SDK 内部来实现 AT 业务权限。
 
-Core 中的 `worker/`、`qwenpaw/`、`hermes/`、`deepseek-harness/`、`openhuman/` 是对应独立仓库的 Git 子模块路径。Codex Harness 由发布工作流独立检出。原生适配的改动提交到所属仓库，再在 Core 更新对应引用。能复用同一镜像的多个角色使用同一构建产物，由启动配置选择角色。[子模块定义](../../.gitmodules) · [Harness 发布工作流](../../.github/workflows/publish-harnesses.yml)
+Core 中的 `worker/`、`qwenpaw/`、`hermes/`、`deepseek-harness/`、`openhuman/` 是对应独立仓库的 Git 子模块路径。Codex、Claude Code、OpenCode 与 Pi Harness 由发布工作流独立检出（`codex-harness/`、`claudecode-harness/`、`opencode-harness/`、`pi-harness/`，版本由 workflow 的 `*_REF` 固定）。原生适配的改动提交到所属仓库，再在 Core 更新对应引用。能复用同一镜像的多个角色使用同一构建产物，由启动配置选择角色。[子模块定义](../../.gitmodules) · [Harness 发布工作流](../../.github/workflows/publish-harnesses.yml)
 
 在启动入口读取 Controller 投影的成员配置，加载模型、工具、技能和通道，绑定稳定的成员身份并报告实际可用状态。Native SDK 的配置和会话数据由 Harness 维护，公共配置及持久状态以 Core 的契约为准。
 

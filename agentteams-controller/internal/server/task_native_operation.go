@@ -300,12 +300,35 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 				authoritativeTask.ResultStatus != "" && !taskReviewCanAcceptResult(authoritativeTask.ResultStatus) &&
 				(input.Mode == "admit" && scope.Action == "get" ||
 					input.Mode == "begin" && scope.Action == "reject" && scope.SubmissionID == saved.SubmissionID)
-			retrySubmit := saved.State == "unknown" && saved.Action == "submit" &&
-				saved.TaskKey == scope.TaskKey && saved.Generation == scope.Generation &&
-				authoritativeTask.Kind == "execution" && authoritativeTask.Status == "in_progress" &&
-				authoritativeTask.SubmissionID == "" &&
+			sameGenerationSubmission := saved.Generation == scope.Generation &&
 				(input.Mode == "admit" && scope.Action == "get" ||
 					input.Mode == "begin" && (scope.Action == "begin" || scope.Action == "submit"))
+			// A recovered Worker can report a blocker without resolving or
+			// replaying an earlier tool. A submission cannot notify anyone
+			// before its conditional Task record commit.
+			recoveredBlocker := saved.Generation < scope.Generation && input.Mode == "begin" &&
+				scope.Action == "submit" && coordinationString(input.Arguments, "status") == "BLOCKED" &&
+				authoritativeTask.AssignmentID != ""
+			retrySubmit := saved.State == "unknown" && saved.Action == "submit" &&
+				saved.TaskKey == scope.TaskKey && saved.TaskID == scope.TaskID &&
+				authoritativeTask.Kind == "execution" && authoritativeTask.Status == "in_progress" &&
+				authoritativeTask.SubmissionID == "" && (sameGenerationSubmission || recoveredBlocker)
+			if retrySubmit && recoveredBlocker {
+				raw, err := h.oss.GetObject(r.Context(), scope.TaskKey)
+				var task map[string]json.RawMessage
+				if err != nil || json.Unmarshal(raw, &task) != nil {
+					writeError(w, 503, "Task execution authority unavailable")
+					return
+				}
+				execution, ok := h.ownedTaskExecution(w, r, task, true)
+				if !ok {
+					return
+				}
+				if execution.Generation != scope.Generation {
+					writeError(w, 409, "task execution changed")
+					return
+				}
+			}
 			if !retryPlan && !rejectedAmend && !rejectedAccept && !retrySubmit {
 				httputil.WriteJSON(w, 200, map[string]any{"mode": "verify", "operationId": saved.ID, "authority": authority})
 				return

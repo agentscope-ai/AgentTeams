@@ -25,10 +25,10 @@
 // 502; a 200 body that is not a JSON object is 502; ANY other upstream
 // status is a uniform 502 (worker packages API error).
 //
-// Write side: POST .../packages/{install,remove,update} forwards the
-// request body (install/remove require a non-empty "source") to the
-// worker's POST /v1/packages/{action} and passes through BOTH the worker
-// status and the worker body verbatim — the worker statuses (400
+// Write side: POST .../packages/{install,remove,update,enable,disable}
+// forwards the request body (every action requires a non-empty "source")
+// to the worker's POST /v1/packages/{action} and passes through BOTH the
+// worker status and the worker body verbatim — the worker statuses (400
 // source_required, 403 source_not_allowed, 502 command_failed, 503
 // management_auth_not_configured, 504 op_timeout) are the pinned
 // contract of our own image, so passing them through is lossless and
@@ -56,6 +56,7 @@ import (
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/backend"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -118,7 +119,7 @@ type workerPackagesProxy struct {
 // come from the ServerDeps at route registration time (same closure-bound
 // pattern as WorkerPlugins).
 func (h *ResourceHandler) WorkerPackages(kubeMode, containerPrefix, action string,
-		gatewayKey func(ctx context.Context, workerName string) (string, error)) http.HandlerFunc {
+	gatewayKey func(ctx context.Context, workerName string) (string, error)) http.HandlerFunc {
 	p := &workerPackagesProxy{
 		rh:              h,
 		kubeMode:        kubeMode,
@@ -173,7 +174,7 @@ func (p *workerPackagesProxy) serve(w http.ResponseWriter, r *http.Request) {
 	// Runtime gate (inverted against the plugin registry): the package
 	// declaration model is pi-specific, so anything else is 400 BEFORE
 	// any credential access or upstream dial.
-	if rt := worker.Spec.Runtime; rt != "pi" {
+	if rt := worker.Spec.Runtime; rt != backend.RuntimePI {
 		httputil.WriteError(w, http.StatusBadRequest, "worker package management is only supported for pi workers")
 		return
 	}

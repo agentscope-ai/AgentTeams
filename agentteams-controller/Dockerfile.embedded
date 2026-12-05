@@ -58,6 +58,7 @@ COPY --from=agentteams-controller /usr/local/bin/agt /usr/local/bin/agt
 COPY --from=agentteams-controller /usr/local/bin/kube-apiserver /usr/local/bin/kube-apiserver
 COPY --from=agentteams-controller /opt/agentteams/config/crd/ /opt/agentteams/config/crd/
 COPY --from=agentteams-controller /opt/agentteams/config/apparmor/ /opt/agentteams/config/apparmor/
+LABEL io.agentteams.codex-apparmor="1"
 
 # nginx (for Element Web serving) + jq + curl + zip/unzip
 ARG APT_MIRROR=

@@ -305,6 +305,48 @@ func TestWorkerPackages_InstallMissingSource400(t *testing.T) {
 	}
 }
 
+// TestWorkerPackages_EnableForwardsBody: an enable with a source
+// forwards the body verbatim to POST /v1/packages/enable and passes the
+// worker response through (pinned contract).
+func TestWorkerPackages_EnableForwardsBody(t *testing.T) {
+	const want = `{"ok":true,"action":"enable","source":"npm:@agentteams/probe","restarted":1,"output":""}`
+	u := &packagesTestUpstream{status: http.StatusOK, response: want}
+	p := newTestWorkerPackagesProxy(t, "embedded", "enable", u.server(t), nil, "test-gateway-key", piTeamWithWorkers("team-a", "daily-carol")...)
+	rec := httptest.NewRecorder()
+	p.serve(rec, adminCaller(packagesRequest("daily-carol", "enable", `{"source":"npm:@agentteams/probe"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec.Body.String() != want {
+		t.Fatalf("body:\n got %s\nwant %s", rec.Body.String(), want)
+	}
+	if u.method != http.MethodPost || u.path != "/v1/packages/enable" {
+		t.Fatalf("upstream=%s %s, want POST /v1/packages/enable", u.method, u.path)
+	}
+	if u.body != `{"source":"npm:@agentteams/probe"}` {
+		t.Fatalf("forwarded body=%q, want the original body", u.body)
+	}
+}
+
+// TestWorkerPackages_DisableMissingSource400: a disable without a
+// non-empty source is refused 400 controller-side and the worker is never
+// dialed.
+func TestWorkerPackages_DisableMissingSource400(t *testing.T) {
+	u := &packagesTestUpstream{status: http.StatusOK, response: `{"ok":true}`}
+	p := newTestWorkerPackagesProxy(t, "embedded", "disable", u.server(t), nil, "test-gateway-key", piTeamWithWorkers("team-a", "daily-carol")...)
+	rec := httptest.NewRecorder()
+	p.serve(rec, adminCaller(packagesRequest("daily-carol", "disable", `{"source":""}`)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status=%d, want 400 for missing source", rec.Code)
+	}
+	if !containsAll(rec.Body.String(), "source is required") {
+		t.Fatalf("body=%s, want the source message", rec.Body.String())
+	}
+	if u.dialed {
+		t.Fatal("missing source must not dial the worker")
+	}
+}
+
 // TestWorkerPackages_RemoveUpstream403_PassThrough: the worker's own 403
 // source_not_allowed passes through status AND body verbatim (the pinned
 // worker contract is meaningful and lossless).

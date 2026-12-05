@@ -105,6 +105,13 @@ func (h *ProjectHandler) PublishTaskFile(w http.ResponseWriter, r *http.Request)
 		if !ok {
 			return
 		}
+		if superseded, err := h.taskExecutionSuperseded(r.Context(), key, task); err != nil {
+			writeError(w, 503, "main task plan unavailable")
+			return
+		} else if superseded {
+			writeError(w, 409, "task execution was superseded by rework")
+			return
+		}
 		if data == nil {
 			data, err = io.ReadAll(http.MaxBytesReader(w, r.Body, taskDownloadMaxBytes))
 			if err != nil {

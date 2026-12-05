@@ -197,6 +197,11 @@ func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Req
 				"message": "amend requires an execution node; use the current blocked candidate's rejection with replacement instructions to continue"})
 			return "", scope, false
 		}
+		if input.Mode == "begin" && scope.Action == "rework" && (caller.Role != authpkg.RoleTeamLeader || task.Kind != "execution" || task.Status != "completed" || scope.SubmissionID == "" || scope.SubmissionID != task.SubmissionID) {
+			httputil.WriteJSON(w, http.StatusConflict, map[string]any{"ok": false, "effect": "none", "error": "invalid_task_target",
+				"message": "rework requires the assigned Leader and the exact accepted execution submission"})
+			return "", scope, false
+		}
 		scope.Generation = task.Execution.Generation
 		actor = append(actor, "task", team, id)
 	}
@@ -215,6 +220,19 @@ func (h *ProjectHandler) nativeOperationAuthority(r *http.Request, operation can
 	if err != nil || json.Unmarshal(data, &record) != nil {
 		return nil, errors.New("Task authority unavailable")
 	}
+	if operation.Action == "rework" {
+		mainID := coordinationString(record, "main_task_id")
+		if !isSafeTaskID(mainID) {
+			return nil, errors.New("main task identity unavailable")
+		}
+		mainKey := path.Join(path.Dir(path.Dir(operation.TaskKey)), mainID, "meta.json")
+		main, _, _, err := h.readTaskPlan(r.Context(), mainKey, "")
+		if err != nil {
+			return nil, err
+		}
+		attempt := coordinationMap(coordinationMap(main, "task_attempts"), operation.TaskID)
+		return map[string]any{"task": publicTaskResource(mainID, operation.Team, main), "reworkId": coordinationString(attempt, "rework_id")}, nil
+	}
 	return map[string]any{"task": publicTaskResource(operation.TaskID, operation.Team, record)}, nil
 }
 
@@ -229,7 +247,7 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 	}
 	if input.Mode != "admit" {
 		switch coordinationString(input.Arguments, "action") {
-		case "create", "plan", "begin", "submit", "accept", "reject", "complete", "cancel", "amend", "files_put":
+		case "create", "plan", "begin", "submit", "accept", "reject", "complete", "cancel", "amend", "rework", "files_put":
 		default:
 			writeError(w, 400, "canonical mutation required")
 			return
@@ -394,6 +412,16 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 			}
 			if err != nil || !matched {
 				writeError(w, 409, "artifact receipt not durably present")
+				return
+			}
+		} else if saved.Action == "rework" {
+			mainID := coordinationString(actual, "id")
+			reworkID := reworkIntentID(mainID, saved.TaskID, taskReworkRequest{
+				SubmissionID: saved.SubmissionID, Spec: coordinationString(input.Arguments, "spec"), Note: coordinationString(input.Arguments, "note"),
+			})
+			if mainID == "" || task["id"] != mainID || input.Result["reworkedTaskId"] != saved.TaskID ||
+				input.Result["reworkId"] != reworkID || authority["reworkId"] != reworkID {
+				writeError(w, 409, "rework receipt not durably present")
 				return
 			}
 		} else {

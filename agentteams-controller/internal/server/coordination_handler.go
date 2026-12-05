@@ -420,6 +420,10 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 			if e.Protocol == "task/v1" {
 				e.Handoff = intent.Event.Handoff
 			}
+			round := coordinationString(project, "task_rework_id")
+			if e.Kind == "main_task_ready" && e.Protocol == "task/v1" && e.DeliveryID != round {
+				return reject()
+			}
 			if !coordinationReady(project) || (e.Kind == "main_task_ready") != (e.MainTaskID != "") {
 				return reject()
 			}
@@ -465,6 +469,9 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 			details, _ := json.Marshal(map[string]any{"main_task_id": e.MainTaskID, "project_id": e.ProjectID, "title": project["title"], "accepted_results": context})
 			e.Text = string(details)
 			fence = coordinationScopeID(e)
+			if e.Kind == "main_task_ready" && e.Protocol == "task/v1" && round != "" {
+				fence += "\x00" + round
+			}
 		case "project_completed", "main_task_completed":
 			e.OriginEventID = coordinationString(coordinationMap(project, "task_origin"), "event_id")
 			if caller.Role != authpkg.RoleTeamLeader || coordinationString(project, "status") != "completed" || (e.Kind == "main_task_completed") != (e.MainTaskID != "") {

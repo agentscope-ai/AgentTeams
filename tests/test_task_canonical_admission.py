@@ -9,6 +9,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'shared/lib'))
 from task_recovery import Recovery, RecoveryConflict
 import task_recovery_rpc as rpc
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'plugins/teamharness/mcp/common'))
+import task_native
+
 
 def test_active_execution_does_not_bypass_durable_canonical_unknown():
     identity = {'task_id': 'T', 'team_id': 'own', 'generation': 2, 'instance_id': 'instance', 'process_id': 'process'}
@@ -47,3 +50,22 @@ def test_execution_admission_returns_same_common_receipt_projection():
         result = rpc.execute({'action': 'admit_tools', 'identity': identity})
     assert result['receipts'] == expected
     assert 'canonical_receipts' in project.call_args.kwargs['input']
+
+
+def test_leader_rework_uses_the_current_accepted_submission_and_ends_acceptance():
+    arguments = {'action': 'rework', 'taskId': 'exec-node', 'submissionId': 'submission',
+                 'spec': 'Correct rounding', 'note': 'Final QA found a defect'}
+    context = {'role': 'leader', 'completion': 'main', 'context': {
+        'acceptedResults': [{'id': 'exec-node', 'mainTaskId': 'main', 'submissionId': 'submission', 'status': 'completed'}]}}
+    call = Mock(return_value={'task': {'id': 'main'}, 'reworkId': 'round-id', 'reworkedTaskId': 'exec-node'})
+    payload = {'operation': 'task', 'arguments': arguments, 'context': context}
+    wrong = {**payload, 'arguments': {**arguments, 'submissionId': 'stale'}}
+    with pytest.raises(ValueError, match='accepted result'):
+        task_native.invoke(wrong, call=call)
+    call.assert_not_called()
+    with patch.object(task_native, 'os') as env:
+        env.getenv.return_value = None
+        result = task_native.invoke(payload, call=call)
+    call.assert_called_once_with(arguments)
+    assert result['phaseComplete'] is True
+    assert result['receiptId'] == 'round-id'

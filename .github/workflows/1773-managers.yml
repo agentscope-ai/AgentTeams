@@ -1,0 +1,51 @@
+name: Test Linux Manager runtimes
+on:
+  push:
+    branches: [codex/1773-manager-acceptance]
+permissions:
+  contents: read
+jobs:
+  manager:
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime: [deepseek-harness, claudecode, hermes, codex, qwenpaw, openclaw, openhuman]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install candidate and check the Manager
+        env:
+          AGENTTEAMS_MANAGER_RUNTIME: ${{ matrix.runtime }}
+          AGENTTEAMS_VERSION: v1.2.9
+          AGENTTEAMS_NON_INTERACTIVE: '1'
+          AGENTTEAMS_LOCAL_ONLY: '1'
+          AGENTTEAMS_DASHBOARD: '0'
+          AGENTTEAMS_INSTALL_EMBEDDED_IMAGE: higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-embedded:v1.2.9-1773-e382e2562-amd64
+        run: |
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/agentteams-group/agentteams-group.github.io/6a8cd047d6aeac1c79122909a51195cd5f5f09c0/public/install-preview.sh -o "$RUNNER_TEMP/install.sh"
+          echo "e9ea44199ae68aed4fc1e2d4c74265d2b667438392974fef32b247e976619c75  $RUNNER_TEMP/install.sh" | sha256sum -c -
+          if ! bash "$RUNNER_TEMP/install.sh" >"$RUNNER_TEMP/install.log" 2>&1; then
+            grep -Ei 'fatal|denied|failed|error|no space|manifest|could not' "$RUNNER_TEMP/install.log" | tail -8
+            exit 1
+          fi
+          for i in $(seq 1 60); do
+            if docker exec agentteams-manager agt get workers -o json >"$RUNNER_TEMP/workers" 2>/dev/null && jq -e . "$RUNNER_TEMP/workers" >/dev/null; then break; fi
+            sleep 2
+          done
+          jq -e . "$RUNNER_TEMP/workers" >/dev/null
+          runtime=$(docker inspect -f '{{index .Config.Labels "agentteams.io/runtime"}}' agentteams-manager)
+          test "$runtime" = "$AGENTTEAMS_MANAGER_RUNTIME"
+          profile=$(docker inspect -f '{{.AppArmorProfile}}' agentteams-manager)
+          echo "runtime=$runtime profile=$profile"
+          if [ "$runtime" = codex ]; then
+            test "$profile" = agentteams-codex
+            docker exec agentteams-manager codex sandbox -c 'sandbox_workspace_write.network_access=true' -c 'sandbox_mode="workspace-write"' -- agt get workers -o json | jq -e . >/dev/null
+          else
+            test "$profile" = docker-default
+          fi
+          case "$runtime" in
+            hermes) docker exec -i agentteams-manager /opt/venv/hermes/bin/python - < .github/fixtures/1773/hermes.py ;;
+            qwenpaw) docker exec -i agentteams-manager /opt/venv/qwenpaw/bin/python - < .github/fixtures/1773/qwenpaw.py ;;
+            deepseek-harness) docker exec -i -w /opt/agentteams/dsh agentteams-manager node --input-type=module < .github/fixtures/1773/deepseek.mjs ;;
+          esac

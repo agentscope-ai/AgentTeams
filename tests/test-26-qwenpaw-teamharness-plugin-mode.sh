@@ -23,7 +23,8 @@ TEST_MODEL="${AGENTTEAMS_E2E_MODEL:-${AGENTTEAMS_DEFAULT_MODEL:-qwen3.7-max}}"
 STORAGE_PREFIX="${STORAGE_PREFIX:-${TEST_STORAGE_PREFIX:-agentteams/agentteams-storage}}"
 TASK_ID=""
 TEST_RUN_ID="$$_$(date +%s)"
-MARKER="TEST26_TEAMHARNESS_PLUGIN_MODE_${TEST_RUN_ID}"
+# Keep a unique marker short enough for a real model to copy verbatim across handoffs.
+MARKER="ready-$(printf '%s' "${TEST_RUN_ID}" | sha256sum | cut -c1-12)"
 BOOTSTRAP_LEADER_MARKER="TEST26_QWENPAW_BOOTSTRAP_LEADER_${TEST_RUN_ID}"
 BOOTSTRAP_WORKER_MARKER="TEST26_QWENPAW_BOOTSTRAP_WORKER_${TEST_RUN_ID}"
 LEADER_PACKAGE_V1_MARKER="TEST26_LEADER_PACKAGE_V1_${TEST_RUN_ID}"
@@ -1377,7 +1378,7 @@ _delivered_result() {
 SOURCE_ROOM=$(matrix_find_dm_room "${ADMIN_TOKEN}" "@manager:${TEST_MATRIX_DOMAIN}" 2>/dev/null || true)
 assert_not_empty "${SOURCE_ROOM}" "Original human/Manager conversation found"
 DELIVERABLE_NAME="readiness-${TEST_RUN_ID}.txt"
-TASK_PROMPT="CI input fixture: the test driver will register this request through the public Task CLI; wait for that handoff instead of registering it again. Requirement: ask the registered Team Leader ${TEST_LEADER} to delegate one readiness note to ${TEST_WORKER}. The worker must write ${DELIVERABLE_NAME} containing exactly ${MARKER}. The Leader must independently verify the frozen Worker handoff, then complete the main Task with this file and a final report containing ${MARKER}. Use the public Task tool and the directories from begin. No Project is required."
+TASK_PROMPT="CI input fixture: the test driver will register this request through the public Task CLI; wait for that handoff instead of registering it again. Requirement: ask the registered Team Leader ${TEST_LEADER} to delegate one readiness note to ${TEST_WORKER}. Pass the following literal readiness marker to the Worker unchanged: ${MARKER}. The Worker must write only that marker to ${DELIVERABLE_NAME}, using printf to copy it verbatim. The Leader must independently verify the frozen file against that marker, then complete the main Task with the file and include the same marker in the final report. Use the public Task tool and the directories from begin. No Project is required."
 SOURCE_EVENT=$(matrix_send_message "${ADMIN_TOKEN}" "${SOURCE_ROOM}" "${TASK_PROMPT}" | jq -r '.event_id // empty')
 assert_not_empty "${SOURCE_EVENT}" "Real human request persisted in the original conversation"
 

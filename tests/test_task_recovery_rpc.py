@@ -23,6 +23,30 @@ class RecoveryRPCTest(unittest.TestCase):
         patch.object(rpc, 'Recovery', return_value=self.recovery,
                      digest=rpc.Recovery.digest, resume_text=rpc.Recovery.resume_text).start()
 
+    def test_native_group_bridge_passes_current_task_scope_and_reports_only_in_that_room(self):
+        identity = {**self.identity, 'process_id': 'boot'}
+        scope = {'room': '!task:d', 'task': identity}
+        task = {**self.task, 'room_id': '!task:d'}
+        self.recovery.tools_current.return_value = task
+        patch('worker_matrix_state.WorkerMatrix').start()
+        with patch('group_matrix.GroupRun.start', return_value=Mock(scope=scope)) as start:
+            self.assertEqual(rpc.execute({'action': 'matrix.group.start', 'runtime': 'openhuman',
+                'room_id': scope['room'], 'sender': '@leader:d', 'message_run': 'run', 'task': identity}), scope)
+        start.assert_called_once_with('openhuman', '!task:d', '@leader:d', 'run', task=identity)
+        common = ROOT / 'plugins/teamharness/mcp/common'
+        with patch.dict('os.environ', {'AGENTTEAMS_PLUGIN_DIR': str(common.parent.parent)}):
+            sys.path.insert(0, str(common))
+            self.addCleanup(sys.path.remove, str(common))
+            with patch('task_cli.run', return_value={
+                'task': {'id': 'T', 'status': 'submitted', 'resultStatus': 'BLOCKED', 'submissionId': 'candidate'},
+                'notification': {'status': 'pending'}}) as submit:
+                self.assertIs(rpc.execute({'action': 'matrix.group.task_stop', 'runtime': 'openhuman', 'scope': scope}), True)
+                with self.assertRaises(rpc.RecoveryConflict):
+                    rpc.execute({'action': 'matrix.group.task_stop', 'runtime': 'openhuman',
+                                 'scope': {**scope, 'room': '!wrong:d'}})
+                submit.assert_called_once()
+                self.assertEqual(submit.call_args.args[0]['status'], 'BLOCKED')
+
     def test_claim_preserves_authoritative_context_and_checkpoint_digest(self):
         self.recovery.claim.return_value = {'task': self.task, 'spec': 'Continue two and three',
                                             'execution': self.task['execution']}

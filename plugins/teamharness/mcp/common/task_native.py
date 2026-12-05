@@ -258,6 +258,11 @@ def _invoke(payload, *, call=None, get_json=None, notify=None):
             raise ValueError("plan requires overview: summarize the goal, acceptance criteria, responsibilities and final files before dispatch")
     if action == "complete" and (not context.get("completion") or identity != context["completion"]):
         raise ValueError("task completion does not match the accepted main task")
+    if action == "rework" and (not context.get("completion") or not any(
+            child.get("id") == identity and child.get("mainTaskId") == context["completion"]
+            and child.get("submissionId") == arguments.get("submissionId") and child.get("status") == "completed"
+            for child in (context.get("context") or {}).get("acceptedResults", []))):
+        raise ValueError("rework must point to an accepted result in the current main Task")
     if action == "complete" and arguments.get("artifacts") is None:
         names = set()
         for accepted in (context.get("context") or {}).get("acceptedResults", []):

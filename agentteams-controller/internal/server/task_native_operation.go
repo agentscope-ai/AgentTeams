@@ -25,6 +25,7 @@ type canonicalNativeOperation struct {
 	Action        string         `json:"action"`
 	SourceEventID string         `json:"source_event_id,omitempty"`
 	SubmissionID  string         `json:"submission_id,omitempty"`
+	ReworkID      string         `json:"rework_id,omitempty"`
 	ID            string         `json:"id"`
 	Intent        string         `json:"intent"`
 	State         string         `json:"state"`
@@ -173,6 +174,7 @@ func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Req
 		raw, err := h.oss.GetObject(r.Context(), key)
 		var task struct {
 			Kind         string `json:"task_kind"`
+			MainTaskID   string `json:"main_task_id"`
 			Status       string `json:"status"`
 			SubmissionID string `json:"submission_id"`
 			ResultStatus string `json:"result_status"`
@@ -197,6 +199,16 @@ func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Req
 				"message": "amend requires an execution node; use the current blocked candidate's rejection with replacement instructions to continue"})
 			return "", scope, false
 		}
+		if input.Mode == "begin" && scope.Action == "rework" && (caller.Role != authpkg.RoleTeamLeader || task.Kind != "execution" || task.Status != "completed" || !isSafeTaskID(task.MainTaskID) || scope.SubmissionID == "" || scope.SubmissionID != task.SubmissionID) {
+			httputil.WriteJSON(w, http.StatusConflict, map[string]any{"ok": false, "effect": "none", "error": "invalid_task_target",
+				"message": "rework requires the assigned Leader and the exact accepted execution submission"})
+			return "", scope, false
+		}
+		if scope.Action == "rework" {
+			scope.ReworkID = reworkIntentID(task.MainTaskID, id, taskReworkRequest{
+				SubmissionID: scope.SubmissionID, Spec: coordinationString(input.Arguments, "spec"), Note: coordinationString(input.Arguments, "note"),
+			})
+		}
 		scope.Generation = task.Execution.Generation
 		actor = append(actor, "task", team, id)
 	}
@@ -215,6 +227,19 @@ func (h *ProjectHandler) nativeOperationAuthority(r *http.Request, operation can
 	if err != nil || json.Unmarshal(data, &record) != nil {
 		return nil, errors.New("Task authority unavailable")
 	}
+	if operation.Action == "rework" {
+		mainID := coordinationString(record, "main_task_id")
+		if !isSafeTaskID(mainID) {
+			return nil, errors.New("main task identity unavailable")
+		}
+		mainKey := path.Join(path.Dir(path.Dir(operation.TaskKey)), mainID, "meta.json")
+		main, _, _, err := h.readTaskPlan(r.Context(), mainKey, "")
+		if err != nil {
+			return nil, err
+		}
+		attempt := coordinationMap(coordinationMap(main, "task_attempts"), operation.TaskID)
+		return map[string]any{"task": publicTaskResource(mainID, operation.Team, main), "reworkId": coordinationString(attempt, "rework_id")}, nil
+	}
 	return map[string]any{"task": publicTaskResource(operation.TaskID, operation.Team, record)}, nil
 }
 
@@ -229,7 +254,7 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 	}
 	if input.Mode != "admit" {
 		switch coordinationString(input.Arguments, "action") {
-		case "create", "plan", "begin", "submit", "accept", "reject", "complete", "cancel", "amend", "files_put":
+		case "create", "plan", "begin", "submit", "accept", "reject", "complete", "cancel", "amend", "rework", "files_put":
 		default:
 			writeError(w, 400, "canonical mutation required")
 			return
@@ -264,6 +289,33 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 			authority, err := h.nativeOperationAuthority(r, saved)
 			if err != nil {
 				writeError(w, 503, "Task authority unavailable; keep verification fence")
+				return
+			}
+			// Rework's single main-plan CAS persists an exact intent with the
+			// retired execution. Read it back when the native response was lost.
+			if saved.Action == "rework" && saved.ReworkID != "" && authority["reworkId"] == saved.ReworkID {
+				saved.State = "verified"
+				saved.Result = map[string]any{"task": authority["task"], "reworkId": saved.ReworkID,
+					"reworkedTaskId": saved.TaskID, "dispatchStatus": "pending"}
+				next, _ := json.Marshal(saved)
+				if err := store.PutObjectIfMatchStrict(r.Context(), key, next, contentETag(data)); err != nil {
+					writeError(w, 409, "native operation changed; reread the rework receipt")
+					return
+				}
+				if input.Mode == "admit" {
+					httputil.WriteJSON(w, 200, map[string]any{"mode": "admitted", "action": "rework", "result": saved.Result})
+				} else if saved.Intent == intent {
+					httputil.WriteJSON(w, 200, map[string]any{"mode": "recovered", "operationId": saved.ID, "result": saved.Result})
+				} else {
+					httputil.WriteJSON(w, 200, map[string]any{"mode": "verify", "operationId": saved.ID, "authority": authority})
+				}
+				return
+			}
+			if saved.Action == "rework" && saved.ReworkID != "" && input.Mode == "begin" &&
+				scope.Action == "rework" && saved.Intent == intent && authority["reworkId"] == "" {
+				// Retrying the exact request is safe before its plan CAS: even a
+				// concurrent original request can commit only this same round.
+				httputil.WriteJSON(w, 200, map[string]any{"mode": "execute", "operationId": saved.ID})
 				return
 			}
 			// PlanTask commits the plan and every node in one conditional write
@@ -417,6 +469,13 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 			}
 			if err != nil || !matched {
 				writeError(w, 409, "artifact receipt not durably present")
+				return
+			}
+		} else if saved.Action == "rework" {
+			mainID := coordinationString(actual, "id")
+			if mainID == "" || saved.ReworkID == "" || task["id"] != mainID || input.Result["reworkedTaskId"] != saved.TaskID ||
+				input.Result["reworkId"] != saved.ReworkID || authority["reworkId"] != saved.ReworkID {
+				writeError(w, 409, "rework receipt not durably present")
 				return
 			}
 		} else {

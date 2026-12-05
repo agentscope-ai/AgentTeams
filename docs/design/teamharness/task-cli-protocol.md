@@ -321,6 +321,16 @@ Leader 可以在 `reject` 的同一次决定中提供可选 `replacementSpec`，
 这条链路的公共 API/CLI、原生工具上下文已有隔离验证，真实业务返工仍须随 Harness
 认证取证。
 
+### 从已验收步骤返工
+
+主任务仍在执行时，负责该计划的 Leader 可以选择本轮已验收的返工起点。
+使用 `agt task rework EXEC --submission S --spec "明确修正要求" --note "发现的问题"`，
+对应 `POST /api/v1/tasks/{executionId}/rework`，请求字段为 `submissionId`、`spec` 和 `note`。
+Controller 保留原逻辑步骤、负责人和拓扑，给起点及其直接和间接下游分配新执行 ID，
+并按原依赖逐步派发。计划返回的 `reworkOf` 指向上一次执行，`planned` 表示仍在等待派发。
+旧执行和已保存提交可作为历史查看，新依赖和最终交付只使用当前执行的验收结果。
+无关分支的执行不变，每个新执行仍须满足原有验收和审批要求。相同请求可安全重试。
+
 ### 4. 原始交付路由、派单身份与上下文
 
 主任务使用 `agt task create --leader LEADER --title "原始需求"`

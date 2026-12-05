@@ -86,6 +86,7 @@ func publicTaskCandidate(record map[string]any) *taskCandidateResource {
 }
 
 type taskPlanNodeResource struct {
+	ReworkOf     string   `json:"reworkOf,omitempty"`
 	RevisionOf   string   `json:"revisionOf,omitempty"`
 	RevisionSpec string   `json:"revisionSpec,omitempty"`
 	ID           string   `json:"id"`
@@ -180,7 +181,7 @@ func publicTaskResource(id, team string, record map[string]any) taskResource {
 			data, _ := json.Marshal(node["depends_on"])
 			_ = json.Unmarshal(data, &dependencies)
 			step := coordinationString(node, "step_id")
-			nodes = append(nodes, taskPlanNodeResource{RevisionOf: coordinationString(node, "revision_of"), RevisionSpec: coordinationString(node, "revision_spec"), ID: step, TaskID: coordinationString(node, "task_id"), Title: coordinationString(node, "title"), AssignedTo: coordinationString(node, "assigned_to"), Status: coordinationString(node, "status"), Spec: byStep[step], DependsOn: dependencies})
+			nodes = append(nodes, taskPlanNodeResource{ReworkOf: coordinationString(node, "rework_of"), RevisionOf: coordinationString(node, "revision_of"), RevisionSpec: coordinationString(node, "revision_spec"), ID: step, TaskID: coordinationString(node, "task_id"), Title: coordinationString(node, "title"), AssignedTo: coordinationString(node, "assigned_to"), Status: coordinationString(node, "status"), Spec: byStep[step], DependsOn: dependencies})
 			if nodes[len(nodes)-1].Spec == "" {
 				nodes[len(nodes)-1].Spec = coordinationString(node, "spec")
 			}

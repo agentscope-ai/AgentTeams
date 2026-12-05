@@ -172,13 +172,24 @@ func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Req
 		scope.TaskID, scope.Team, scope.TaskKey = id, team, key
 		raw, err := h.oss.GetObject(r.Context(), key)
 		var task struct {
-			Kind      string `json:"task_kind"`
-			Execution struct {
+			Kind         string `json:"task_kind"`
+			Status       string `json:"status"`
+			SubmissionID string `json:"submission_id"`
+			ResultStatus string `json:"result_status"`
+			Execution    struct {
 				Generation uint64 `json:"generation"`
 			} `json:"execution"`
 		}
 		if err != nil || json.Unmarshal(raw, &task) != nil {
 			writeError(w, 503, "Task execution authority unavailable")
+			return "", scope, false
+		}
+		if input.Mode == "begin" && scope.Action == "accept" && caller.Role == authpkg.RoleTeamLeader &&
+			task.Kind == "execution" && task.Status == "submitted" &&
+			scope.SubmissionID != "" && scope.SubmissionID == task.SubmissionID &&
+			task.ResultStatus != "" && !taskReviewCanAcceptResult(task.ResultStatus) {
+			httputil.WriteJSON(w, http.StatusConflict, map[string]any{"ok": false, "effect": "none",
+				"error": "invalid_task_target", "message": "This candidate requires rejection or revision. Accept requires a successful result."})
 			return "", scope, false
 		}
 		if input.Mode == "begin" && scope.Action == "amend" && task.Kind == "main" {
@@ -280,13 +291,22 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 			rejectedAmend := saved.State == "unknown" && saved.Action == "amend" &&
 				saved.TaskKey == scope.TaskKey && saved.TaskID == scope.TaskID &&
 				authoritativeTask.Kind == "main"
+			// Older clients recorded an invalid accept as uncertain. The same
+			// immutable non-success candidate proves it could not have committed.
+			rejectedAccept := saved.State == "unknown" && saved.Action == "accept" &&
+				saved.TaskKey == scope.TaskKey && saved.TaskID == scope.TaskID &&
+				authoritativeTask.Kind == "execution" && authoritativeTask.Status == "submitted" && authoritativeTask.Review == nil &&
+				saved.SubmissionID != "" && saved.SubmissionID == authoritativeTask.SubmissionID &&
+				authoritativeTask.ResultStatus != "" && !taskReviewCanAcceptResult(authoritativeTask.ResultStatus) &&
+				(input.Mode == "admit" && scope.Action == "get" ||
+					input.Mode == "begin" && scope.Action == "reject" && scope.SubmissionID == saved.SubmissionID)
 			retrySubmit := saved.State == "unknown" && saved.Action == "submit" &&
 				saved.TaskKey == scope.TaskKey && saved.Generation == scope.Generation &&
 				authoritativeTask.Kind == "execution" && authoritativeTask.Status == "in_progress" &&
 				authoritativeTask.SubmissionID == "" &&
 				(input.Mode == "admit" && scope.Action == "get" ||
 					input.Mode == "begin" && (scope.Action == "begin" || scope.Action == "submit"))
-			if !retryPlan && !rejectedAmend && !retrySubmit {
+			if !retryPlan && !rejectedAmend && !rejectedAccept && !retrySubmit {
 				httputil.WriteJSON(w, 200, map[string]any{"mode": "verify", "operationId": saved.ID, "authority": authority})
 				return
 			}

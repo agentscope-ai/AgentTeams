@@ -14,17 +14,28 @@ import (
 // must not reissue the same tool input under a separate message execution.
 func (h *TaskRecoveryHandler) repeatsPendingRoomTool(ctx context.Context, room string, cp *taskCheckpoint) (bool, error) {
 	binding, err := h.roomTaskBinding(ctx, room)
-	if err != nil || binding == nil || binding.pendingTool == nil {
+	if err != nil || binding == nil {
 		return false, err
+	}
+	if binding.ambiguousExecution {
+		return false, service.ErrWorkerStateConflict
+	}
+	if len(binding.pendingTools) == 0 {
+		return false, nil
 	}
 	type callFingerprint struct {
 		Name string `json:"name"`
 		Args string `json:"arguments_sha256"`
 	}
 	var pending, proposed []callFingerprint
-	if json.Unmarshal([]byte(binding.pendingTool.Evidence), &pending) != nil ||
-		json.Unmarshal([]byte(cp.Operation.Evidence), &proposed) != nil {
+	if json.Unmarshal([]byte(cp.Operation.Evidence), &proposed) != nil {
 		return false, nil
+	}
+	for _, tool := range binding.pendingTools {
+		var calls []callFingerprint
+		if json.Unmarshal([]byte(tool.Evidence), &calls) == nil {
+			pending = append(pending, calls...)
+		}
 	}
 	for _, old := range pending {
 		for _, next := range proposed {

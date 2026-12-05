@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runtime: [deepseek-harness, codex]
+        runtime: [openclaw, openhuman]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     steps:
@@ -47,6 +47,14 @@ jobs:
             test "$profile" = docker-default
           fi
           case "$runtime" in
+            openclaw) docker exec -i -w /opt/openclaw agentteams-manager node --import ./scripts/tsx.mjs --input-type=module < .github/fixtures/1773/openclaw.mjs ;;
+            openhuman)
+              upstream="$RUNNER_TEMP/upstream_openhuman.py"
+              curl -fsSL --retry 3 https://raw.githubusercontent.com/agentteams-group/agentteams-harness-openhuman/a1f1a543060870114ef1059fb7087c77d8747426/tests/native_headless_gateway_smoke.py -o "$upstream"
+              echo "9bf77506132b378104032a8b3293f2fef18ca5a94f00773657416175b281a38f  $upstream" | sha256sum -c -
+              sed -i 's/"runtimeName": "worker"/"runtimeName": "manager", "role": "manager"/;s/AGENTTEAMS_AGENT_ROLE="worker"/AGENTTEAMS_AGENT_ROLE="manager"/' "$upstream"
+              docker cp "$upstream" agentteams-manager:/tmp/upstream_openhuman.py
+              docker exec -i -w /tmp agentteams-manager python3 - < .github/fixtures/1773/openhuman.py ;;
             claudecode) docker exec -i -w /opt/agentteams/claude-code agentteams-manager python3 - < .github/fixtures/1773/claude.py ;;
             hermes) docker exec -i agentteams-manager /opt/venv/hermes/bin/python - < .github/fixtures/1773/hermes.py ;;
             qwenpaw) docker exec -i agentteams-manager /opt/venv/qwenpaw/bin/python - < .github/fixtures/1773/qwenpaw.py ;;

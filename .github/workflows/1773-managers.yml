@@ -25,8 +25,8 @@ jobs:
           AGENTTEAMS_DASHBOARD: '0'
           AGENTTEAMS_INSTALL_EMBEDDED_IMAGE: higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-embedded@sha256:a949f34e581158aa8246cc44269fc9a1705111d5804dfa9c15efa875fc91dad5
         run: |
-          curl -fsSL --retry 3 https://raw.githubusercontent.com/agentteams-group/agentteams-group.github.io/e827e59eb2a53ce7372b5d7d5c73f7a9ee6f6234/public/install-preview.sh -o "$RUNNER_TEMP/install.sh"
-          echo "76d8d2bec1d6366eb8699db6ba6d8b95cd791108daeba01bbff77f627075dd4f  $RUNNER_TEMP/install.sh" | sha256sum -c -
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/agentteams-group/agentteams-group.github.io/bf00c589ab399366200ab27e5b054fe2faf2e95e/public/install-preview.sh -o "$RUNNER_TEMP/install.sh"
+          echo "cb9536e62112ee06658bd89e837b5415cd5cb13098861bc9bcb4b1f2cb40bcf7  $RUNNER_TEMP/install.sh" | sha256sum -c -
           if [ "$AGENTTEAMS_MANAGER_RUNTIME" = openhuman ]; then
             stage=$(mktemp -d)
             curl -fsSL --retry 3 https://raw.githubusercontent.com/agentteams-group/agentteams-harness-openhuman/5878effda26a1005a4130e61ee27f55c2cf72cc7/scripts/openhuman-worker-entrypoint.sh -o "$stage/entrypoint"

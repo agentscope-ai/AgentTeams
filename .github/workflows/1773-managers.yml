@@ -9,8 +9,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runtime: [openhuman]
-    runs-on: ubuntu-24.04-arm
+        runtime: [codex, claudecode, deepseek-harness, hermes, qwenpaw, openclaw, openhuman]
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -23,14 +23,16 @@ jobs:
           AGENTTEAMS_READY_TIMEOUT: '150'
           AGENTTEAMS_INSTALL_OPENHUMAN_WORKER_IMAGE: agentteams/openhuman:local-1773
           AGENTTEAMS_DASHBOARD: '0'
-          AGENTTEAMS_INSTALL_EMBEDDED_IMAGE: higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-embedded@sha256:18896e99e541481b3147f10d9f6422700c398c4c13efdb29755a2b93027c7cc4
+          AGENTTEAMS_INSTALL_EMBEDDED_IMAGE: higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-embedded@sha256:a949f34e581158aa8246cc44269fc9a1705111d5804dfa9c15efa875fc91dad5
         run: |
-          curl -fsSL --retry 3 https://raw.githubusercontent.com/agentteams-group/agentteams-group.github.io/85cdbd53c43ec12fccf2b038f406999217c356fc/public/install-preview.sh -o "$RUNNER_TEMP/install.sh"
-          echo "03f9ac747ce9c692677fbe2ffb6038e832595a991d552e02e8aa59f98971dc16  $RUNNER_TEMP/install.sh" | sha256sum -c -
-          stage=$(mktemp -d)
-          curl -fsSL --retry 3 https://raw.githubusercontent.com/agentteams-group/agentteams-harness-openhuman/9d98151cbf5d59c941fc4d2b6ea54129467e734b/scripts/openhuman-worker-entrypoint.sh -o "$stage/entrypoint"
-          printf '%s\n' 'FROM higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-harness-openhuman@sha256:45cc7930b2a63d1c4b552a89a93f807d3b7696e2f011c300b07908d3257972db' 'COPY --chmod=0755 entrypoint /usr/local/bin/openhuman-worker-entrypoint.sh' > "$stage/Dockerfile"
-          docker build -q -t "$AGENTTEAMS_INSTALL_OPENHUMAN_WORKER_IMAGE" "$stage"
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/agentteams-group/agentteams-group.github.io/e827e59eb2a53ce7372b5d7d5c73f7a9ee6f6234/public/install-preview.sh -o "$RUNNER_TEMP/install.sh"
+          echo "76d8d2bec1d6366eb8699db6ba6d8b95cd791108daeba01bbff77f627075dd4f  $RUNNER_TEMP/install.sh" | sha256sum -c -
+          if [ "$AGENTTEAMS_MANAGER_RUNTIME" = openhuman ]; then
+            stage=$(mktemp -d)
+            curl -fsSL --retry 3 https://raw.githubusercontent.com/agentteams-group/agentteams-harness-openhuman/5878effda26a1005a4130e61ee27f55c2cf72cc7/scripts/openhuman-worker-entrypoint.sh -o "$stage/entrypoint"
+            printf '%s\n' 'FROM higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-harness-openhuman@sha256:45cc7930b2a63d1c4b552a89a93f807d3b7696e2f011c300b07908d3257972db' 'COPY --chmod=0755 entrypoint /usr/local/bin/openhuman-worker-entrypoint.sh' > "$stage/Dockerfile"
+            docker build -q -t "$AGENTTEAMS_INSTALL_OPENHUMAN_WORKER_IMAGE" "$stage"
+          fi
           if ! bash "$RUNNER_TEMP/install.sh" >"$RUNNER_TEMP/install.log" 2>&1; then
             grep -Ei 'fatal|denied|failed|error|no space|manifest|could not' "$RUNNER_TEMP/install.log" | tail -8
             python3 .github/fixtures/1773/boot-diagnostics.py | sort -u | tail -30
@@ -47,13 +49,15 @@ jobs:
           test "$runtime" = "$AGENTTEAMS_MANAGER_RUNTIME"
           profile=$(docker inspect -f '{{.AppArmorProfile}}' agentteams-manager)
           echo "runtime=$runtime profile=$profile"
+          if docker exec agentteams-manager sh -c 'test -f /usr/bin/bwrap && test ! -L /usr/bin/bwrap && test -x /usr/bin/bwrap'; then
+            test "$profile" = agentteams-bwrap
+          else
+            test "$profile" = docker-default
+          fi
           if [ "$runtime" = codex ]; then
-            test "$profile" = agentteams-codex
             workspace=$(docker exec agentteams-manager sh -ec 'printf "%s/workspace" "${AGENTTEAMS_WORKER_HOME:-/root/agentteams-fs/agents/${AGENTTEAMS_WORKER_NAME:?}}"')
             docker exec -w "$workspace" agentteams-manager pwd
             docker exec -w "$workspace" agentteams-manager codex sandbox -c 'sandbox_workspace_write.network_access=true' -c 'sandbox_mode="workspace-write"' -- agt get workers -o json | jq -e . >/dev/null
-          else
-            test "$profile" = docker-default
           fi
           case "$runtime" in
             openclaw) docker exec -i -w /opt/openclaw agentteams-manager node --import ./scripts/tsx.mjs --input-type=module < .github/fixtures/1773/openclaw.mjs ;;

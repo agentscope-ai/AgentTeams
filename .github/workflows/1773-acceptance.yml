@@ -20,7 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.SOURCE }}
+          ref: e382e256252aee9ca5051c5607f4f6af13aa138b
       - uses: actions/setup-go@v5
         with:
           go-version-file: agentteams-controller/go.mod

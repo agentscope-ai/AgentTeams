@@ -21,6 +21,7 @@ var AllWorkerRuntimes = []string{
 	backend.RuntimeAntigravity,
 	backend.RuntimeOpenCode,
 	backend.RuntimeClaudeCode,
+	backend.RuntimePI,
 }
 
 // BuiltinAgentDir returns the agent template directory that seeds the given

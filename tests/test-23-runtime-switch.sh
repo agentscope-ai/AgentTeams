@@ -143,18 +143,17 @@ else
 fi
 
 # Wait for the controller to recreate the container. We poll for
-# (a) the container ID changing, and (b) the image containing "qwenpaw".
+# (a) the container ID changing, and (b) the configured QwenPaw image ID.
+QWENPAW_WORKER_IMAGE="$(qwenpaw_test_worker_image)"
 log_info "Waiting for container recreation..."
 DEADLINE=$(( $(date +%s) + 240 ))
 NEW_CONTAINER_ID=""
-NEW_IMAGE=""
 while [ "$(date +%s)" -lt "${DEADLINE}" ]; do
     NEW_CONTAINER="$(worker_container_name "${TEST_WORKER}")"
     NEW_CONTAINER_ID=$(docker inspect --format '{{.Id}}' "${NEW_CONTAINER}" 2>/dev/null | head -c 12 || echo "")
-    NEW_IMAGE=$(docker inspect --format '{{.Config.Image}}' "${NEW_CONTAINER}" 2>/dev/null || echo "")
     if [ -n "${NEW_CONTAINER_ID}" ] \
         && [ "${NEW_CONTAINER_ID}" != "${OLD_CONTAINER_ID}" ] \
-        && echo "${NEW_IMAGE}" | grep -qi "qwenpaw"; then
+        && container_image_matches "${NEW_CONTAINER}" "${QWENPAW_WORKER_IMAGE}"; then
         break
     fi
     sleep 5
@@ -171,10 +170,10 @@ else
     log_fail "Container not recreated (id still ${OLD_CONTAINER_ID})"
 fi
 
-if echo "${NEW_IMAGE}" | grep -qi "qwenpaw"; then
-    log_pass "Post-switch image is qwenpaw: ${NEW_IMAGE}"
+if container_image_matches "${NEW_CONTAINER}" "${QWENPAW_WORKER_IMAGE}"; then
+    log_pass "Post-switch image matches ${QWENPAW_WORKER_IMAGE}"
 else
-    log_fail "Post-switch image does not look like qwenpaw: ${NEW_IMAGE}"
+    log_fail "Post-switch image ID differs from ${QWENPAW_WORKER_IMAGE}"
 fi
 
 # Matrix room preserved

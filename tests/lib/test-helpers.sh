@@ -96,6 +96,21 @@ assert_eq() {
     fi
 }
 
+# The engine may start a container from a tag, digest, or the resolved ID.
+# Compare the local image IDs rather than the container's requested reference.
+container_image_matches() {
+    local expected actual
+    expected=$(docker image inspect --format '{{.Id}}' "$2" 2>/dev/null) || return 1
+    actual=$(docker container inspect --format '{{.Image}}' "$1" 2>/dev/null) || return 1
+    [ -n "${expected}" ] && [ -n "${actual}" ] && [ "${expected#sha256:}" = "${actual#sha256:}" ]
+}
+
+qwenpaw_test_worker_image() {
+    local configured
+    configured=$(docker exec "${TEST_CONTROLLER_CONTAINER}" printenv AGENTTEAMS_QWENPAW_WORKER_IMAGE 2>/dev/null || true)
+    printf '%s\n' "${AGENTTEAMS_E2E_QWENPAW_WORKER_IMAGE:-${configured:-agentteams/agentteams-harness-qwenpaw:latest}}"
+}
+
 assert_contains() {
     local haystack="$1"
     local needle="$2"

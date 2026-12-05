@@ -1,5 +1,7 @@
 """JSON/stdin bridge for native Harnesses using the shared recovery contract."""
 import json
+import os
+from pathlib import Path
 import sys
 import subprocess
 
@@ -82,8 +84,24 @@ def execute(request):
             return request['room_id'] == (_config().get("team") or {}).get("teamRoomId") and matrix.load().get("group_control_version") == 1
         if action == 'matrix.group.start':
             from group_matrix import GroupRun
-            group = GroupRun.start(request['runtime'], request['room_id'], request['sender'], request['message_run'])
+            group = GroupRun.start(request['runtime'], request['room_id'], request['sender'], request['message_run'],
+                                   task=request.get('task'))
             return group.scope if group else None
+        if action == 'matrix.group.task_stop':
+            scope = request['scope']
+            identity = scope['task']
+            task = recovery.tools_current(identity, verification=True)
+            if task.get('room_id') != scope['room'] or task.get('status') != 'in_progress':
+                raise RecoveryConflict("The stopped execution is no longer current in this Task room")
+            common = Path(os.getenv('AGENTTEAMS_PLUGIN_DIR', '/opt/agentteams/plugins/teamharness')) / 'mcp/common'
+            sys.path.insert(0, str(common))
+            from task_cli import run
+            from task_receipt import task_receipt
+            task_id = identity['task_id']
+            result = run({'action': 'submit', 'taskId': task_id, 'team': identity['team_id'],
+                          'status': 'BLOCKED', 'summary': 'An authorized operator stopped the current execution.'})
+            return (task_receipt(result, task_id, 'submit') is not None
+                    and result['task'].get('resultStatus') == 'BLOCKED')
         if action in {'matrix.group.poll', 'matrix.group.finish', 'matrix.group.close'}:
             from group_matrix import GroupRun
             group = GroupRun(request['runtime'], request['scope'], ledger=matrix)

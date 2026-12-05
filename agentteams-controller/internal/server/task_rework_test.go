@@ -169,3 +169,29 @@ func TestTaskReworkCreatesNewReadinessReceiptAndKeepsApprovalGate(t *testing.T) 
 		t.Fatalf("rework bypassed human approval: %d %s", w.Code, w.Body.String())
 	}
 }
+
+func TestNativeReworkCanReadBackTheCommittedRoundAfterLosingTheResponse(t *testing.T) {
+	h, store, leader := nativeOperationFixture(t)
+	plan := planRequest()
+	plan.Nodes = plan.Nodes[:1]
+	if w := callPlan(h, leader, plan); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	old := taskPlanExecutionID("alpha", "main", "A")
+	submission := submitPlannedCandidate(t, h, store, old, "worker-cr", "Old output")
+	args := map[string]any{"action": "rework", "taskId": old, "submissionId": submission,
+		"spec": "Keep the interface and correct rounding", "note": "QA found an upstream defect"}
+	begin := map[string]any{"mode": "begin", "arguments": args}
+	w, claim := callNativeOperation(h, leader, begin)
+	if w.Code != 200 || claim["mode"] != "execute" {
+		t.Fatalf("native rework admission: %d %s", w.Code, w.Body.String())
+	}
+	if w := callTaskRework(h, leader, old, submission); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	w, recovered := callNativeOperation(h, leader, begin)
+	result := coordinationMap(recovered, "result")
+	if w.Code != 200 || recovered["mode"] != "recovered" || result["reworkedTaskId"] != old || result["reworkId"] == "" {
+		t.Fatalf("rework receipt failed readback: %d %s", w.Code, w.Body.String())
+	}
+}

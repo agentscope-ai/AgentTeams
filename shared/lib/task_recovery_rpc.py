@@ -26,7 +26,7 @@ def native_reply_plan(checkpoint, request, bind):
 
 
 def canonical_receipts(admission, task_id):
-    if admission.get('action') not in {'create', 'plan', 'submit', 'accept', 'reject', 'complete'} or not admission.get('result'):
+    if admission.get('action') not in {'create', 'plan', 'submit', 'accept', 'reject', 'complete', 'rework'} or not admission.get('result'):
         return []
     try:
         process = subprocess.run([sys.executable, '/opt/agentteams/plugins/teamharness/mcp/common/task_native.py'],

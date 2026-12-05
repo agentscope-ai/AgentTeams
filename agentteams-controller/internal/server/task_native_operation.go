@@ -25,6 +25,7 @@ type canonicalNativeOperation struct {
 	Action        string         `json:"action"`
 	SourceEventID string         `json:"source_event_id,omitempty"`
 	SubmissionID  string         `json:"submission_id,omitempty"`
+	ReworkID      string         `json:"rework_id,omitempty"`
 	ID            string         `json:"id"`
 	Intent        string         `json:"intent"`
 	State         string         `json:"state"`
@@ -173,6 +174,7 @@ func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Req
 		raw, err := h.oss.GetObject(r.Context(), key)
 		var task struct {
 			Kind         string `json:"task_kind"`
+			MainTaskID   string `json:"main_task_id"`
 			Status       string `json:"status"`
 			SubmissionID string `json:"submission_id"`
 			ResultStatus string `json:"result_status"`
@@ -197,10 +199,15 @@ func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Req
 				"message": "amend requires an execution node; use the current blocked candidate's rejection with replacement instructions to continue"})
 			return "", scope, false
 		}
-		if input.Mode == "begin" && scope.Action == "rework" && (caller.Role != authpkg.RoleTeamLeader || task.Kind != "execution" || task.Status != "completed" || scope.SubmissionID == "" || scope.SubmissionID != task.SubmissionID) {
+		if input.Mode == "begin" && scope.Action == "rework" && (caller.Role != authpkg.RoleTeamLeader || task.Kind != "execution" || task.Status != "completed" || !isSafeTaskID(task.MainTaskID) || scope.SubmissionID == "" || scope.SubmissionID != task.SubmissionID) {
 			httputil.WriteJSON(w, http.StatusConflict, map[string]any{"ok": false, "effect": "none", "error": "invalid_task_target",
 				"message": "rework requires the assigned Leader and the exact accepted execution submission"})
 			return "", scope, false
+		}
+		if scope.Action == "rework" {
+			scope.ReworkID = reworkIntentID(task.MainTaskID, id, taskReworkRequest{
+				SubmissionID: scope.SubmissionID, Spec: coordinationString(input.Arguments, "spec"), Note: coordinationString(input.Arguments, "note"),
+			})
 		}
 		scope.Generation = task.Execution.Generation
 		actor = append(actor, "task", team, id)
@@ -284,6 +291,26 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 				writeError(w, 503, "Task authority unavailable; keep verification fence")
 				return
 			}
+			// Rework's single main-plan CAS persists an exact intent with the
+			// retired execution. Read it back when the native response was lost.
+			if saved.Action == "rework" && saved.ReworkID != "" && authority["reworkId"] == saved.ReworkID {
+				saved.State = "verified"
+				saved.Result = map[string]any{"task": authority["task"], "reworkId": saved.ReworkID,
+					"reworkedTaskId": saved.TaskID, "dispatchStatus": "pending"}
+				next, _ := json.Marshal(saved)
+				if err := store.PutObjectIfMatchStrict(r.Context(), key, next, contentETag(data)); err != nil {
+					writeError(w, 409, "native operation changed; reread the rework receipt")
+					return
+				}
+				if input.Mode == "admit" {
+					httputil.WriteJSON(w, 200, map[string]any{"mode": "admitted", "action": "rework", "result": saved.Result})
+				} else if saved.Intent == intent {
+					httputil.WriteJSON(w, 200, map[string]any{"mode": "recovered", "operationId": saved.ID, "result": saved.Result})
+				} else {
+					httputil.WriteJSON(w, 200, map[string]any{"mode": "verify", "operationId": saved.ID, "authority": authority})
+				}
+				return
+			}
 			// PlanTask commits the plan and every node in one conditional write
 			// before dispatch. Only a finished, uncertain first plan can reopen.
 			retryPlan := saved.State == "unknown" && saved.Action == "plan" &&
@@ -324,7 +351,9 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 				authoritativeTask.SubmissionID == "" &&
 				(input.Mode == "admit" && scope.Action == "get" ||
 					input.Mode == "begin" && (scope.Action == "begin" || scope.Action == "submit"))
-			if !retryPlan && !rejectedAmend && !rejectedAccept && !retrySubmit {
+			retryRework := saved.Action == "rework" && saved.ReworkID != "" && input.Mode == "begin" &&
+				scope.Action == "rework" && saved.Intent == intent && authority["reworkId"] == ""
+			if !retryPlan && !rejectedAmend && !rejectedAccept && !retrySubmit && !retryRework {
 				httputil.WriteJSON(w, 200, map[string]any{"mode": "verify", "operationId": saved.ID, "authority": authority})
 				return
 			}
@@ -416,11 +445,8 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 			}
 		} else if saved.Action == "rework" {
 			mainID := coordinationString(actual, "id")
-			reworkID := reworkIntentID(mainID, saved.TaskID, taskReworkRequest{
-				SubmissionID: saved.SubmissionID, Spec: coordinationString(input.Arguments, "spec"), Note: coordinationString(input.Arguments, "note"),
-			})
-			if mainID == "" || task["id"] != mainID || input.Result["reworkedTaskId"] != saved.TaskID ||
-				input.Result["reworkId"] != reworkID || authority["reworkId"] != reworkID {
+			if mainID == "" || saved.ReworkID == "" || task["id"] != mainID || input.Result["reworkedTaskId"] != saved.TaskID ||
+				input.Result["reworkId"] != saved.ReworkID || authority["reworkId"] != saved.ReworkID {
 				writeError(w, 409, "rework receipt not durably present")
 				return
 			}

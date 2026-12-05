@@ -311,6 +311,13 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 				}
 				return
 			}
+			if saved.Action == "rework" && saved.ReworkID != "" && input.Mode == "begin" &&
+				scope.Action == "rework" && saved.Intent == intent && authority["reworkId"] == "" {
+				// Retrying the exact request is safe before its plan CAS: even a
+				// concurrent original request can commit only this same round.
+				httputil.WriteJSON(w, 200, map[string]any{"mode": "execute", "operationId": saved.ID})
+				return
+			}
 			// PlanTask commits the plan and every node in one conditional write
 			// before dispatch. Only a finished, uncertain first plan can reopen.
 			retryPlan := saved.State == "unknown" && saved.Action == "plan" &&
@@ -351,9 +358,7 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 				authoritativeTask.SubmissionID == "" &&
 				(input.Mode == "admit" && scope.Action == "get" ||
 					input.Mode == "begin" && (scope.Action == "begin" || scope.Action == "submit"))
-			retryRework := saved.Action == "rework" && saved.ReworkID != "" && input.Mode == "begin" &&
-				scope.Action == "rework" && saved.Intent == intent && authority["reworkId"] == ""
-			if !retryPlan && !rejectedAmend && !rejectedAccept && !retrySubmit && !retryRework {
+			if !retryPlan && !rejectedAmend && !rejectedAccept && !retrySubmit {
 				httputil.WriteJSON(w, 200, map[string]any{"mode": "verify", "operationId": saved.ID, "authority": authority})
 				return
 			}

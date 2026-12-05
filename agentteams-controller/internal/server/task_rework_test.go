@@ -186,6 +186,10 @@ func TestNativeReworkCanReadBackTheCommittedRoundAfterLosingTheResponse(t *testi
 	if w.Code != 200 || claim["mode"] != "execute" {
 		t.Fatalf("native rework admission: %d %s", w.Code, w.Body.String())
 	}
+	w, retried := callNativeOperation(h, leader, begin)
+	if w.Code != 200 || retried["mode"] != "execute" || retried["operationId"] != claim["operationId"] {
+		t.Fatalf("uncommitted rework lost its operation identity: %d %s", w.Code, w.Body.String())
+	}
 	if w := callTaskRework(h, leader, old, submission); w.Code != 200 {
 		t.Fatal(w.Body.String())
 	}

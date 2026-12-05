@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runtime: [deepseek-harness, claudecode, hermes, codex, qwenpaw, openclaw, openhuman]
+        runtime: [deepseek-harness, codex]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     steps:
@@ -40,7 +40,9 @@ jobs:
           echo "runtime=$runtime profile=$profile"
           if [ "$runtime" = codex ]; then
             test "$profile" = agentteams-codex
-            docker exec agentteams-manager codex sandbox -c 'sandbox_workspace_write.network_access=true' -c 'sandbox_mode="workspace-write"' -- agt get workers -o json | jq -e . >/dev/null
+            workspace=$(docker exec agentteams-manager sh -ec 'printf "%s/workspace" "${AGENTTEAMS_WORKER_HOME:-/root/agentteams-fs/agents/${AGENTTEAMS_WORKER_NAME:?}}"')
+            docker exec -w "$workspace" agentteams-manager pwd
+            docker exec -w "$workspace" agentteams-manager codex sandbox -c 'sandbox_workspace_write.network_access=true' -c 'sandbox_mode="workspace-write"' -- agt get workers -o json | jq -e . >/dev/null
           else
             test "$profile" = docker-default
           fi

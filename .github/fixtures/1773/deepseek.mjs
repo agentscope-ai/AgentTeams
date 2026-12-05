@@ -34,7 +34,7 @@ let scoped
     scoped = createScope(ctx, agent)
     await scoped.ctx.plugin(bashTools).await()
 
-const result = await ctx.get('tools').execute({agent, callId:'probe', name:'bash', arguments:{
+const result = await ctx.get('tools').execute({agent, callId:'probe', name:'bash', signal: new AbortController().signal, arguments:{
   command:"agt get workers -o json >/dev/null && printf 'agt-pass-%s' 1773", description:'Read the worker inventory'}})
 assert.ok(JSON.stringify(result).includes('agt-pass-1773'), JSON.stringify(result).slice(0,400))
 await scoped.dispose()

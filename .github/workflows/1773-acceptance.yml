@@ -1,4 +1,4 @@
-name: Codex v1.2.9 hotfix candidates
+name: Validate the v1.2.9 Linux hotfix
 on:
   push:
     branches: [codex/1773-linux-acceptance]
@@ -6,10 +6,10 @@ permissions:
   contents: read
 env:
   REG: higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams
-  SOURCE: e382e2562
-  HARNESS: sha256:027fc5e213eaf5bdc24bcf61a47387e7a5146e6424e3c890d905ebddeb82ef05
+  CANDIDATE: sha256:d492a2ed9d10c618a81b4ca1358473eca363d76a65b718ff9f16a15a67c22ad0
+  CTL: sha256:0d0efb0891054a15c7dcd524b48e43cbaa6d64fef0e11892e85c8791ac549c09
 jobs:
-  candidate:
+  upgrade:
     strategy:
       fail-fast: false
       matrix:
@@ -17,45 +17,52 @@ jobs:
           - {runner: ubuntu-24.04, arch: amd64}
           - {runner: ubuntu-24.04-arm, arch: arm64}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: e382e256252aee9ca5051c5607f4f6af13aa138b
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: agentteams-controller/go.mod
-          cache-dependency-path: agentteams-controller/go.sum
-      - uses: docker/login-action@v3
-        with:
-          registry: higress-registry.cn-hangzhou.cr.aliyuncs.com
-          username: ${{ secrets.REGISTRY_USERNAME }}
-          password: ${{ secrets.REGISTRY_PASSWORD }}
-      - name: Verify Docker with the shipped Codex sandbox
+          ref: 0e020ffbfe7de04a801b33cdf67521cbf01c5252
+      - name: Verify official installer candidate and both binary packages
         run: |
-          sudo apparmor_parser -r -T agentteams-controller/config/apparmor/agentteams-codex
-          tests/test-codex-apparmor.sh docker "$REG/agentteams-harness-codex@$HARNESS"
-      - name: Build release binary and stage images
+          set -eu
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/agentteams-group/agentteams-group.github.io/fb990efd891c7ff554a9e8407b81ed66dc99850a/public/install.sh -o "$RUNNER_TEMP/install.sh"
+          echo "481518c18a065b0d4af985af7fc1f4fd9af5395e7488dfb9ec59a7b7dfc48077  $RUNNER_TEMP/install.sh" | sha256sum -c -
+          for pair in controller@$CTL embedded@$CANDIDATE; do
+            image="$REG/agentteams-$pair"
+            docker pull "$image" > "$RUNNER_TEMP/pull.log"
+            test "$(docker image inspect -f '{{.Architecture}}' "$image")" = "${{ matrix.arch }}"
+            test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = 0e020ffbfe7de04a801b33cdf67521cbf01c5252
+            docker run --rm --network none --entrypoint sha256sum "$image" /usr/local/bin/agentteams-controller /opt/agentteams/config/apparmor/agentteams-bwrap > "$RUNNER_TEMP/${pair%%@*}.sums"
+          done
+          cmp "$RUNNER_TEMP/controller.sums" "$RUNNER_TEMP/embedded.sums"
+      - name: Install previous hotfix and upgrade preserving the data
         env:
-          ARCH: ${{ matrix.arch }}
+          AGENTTEAMS_VERSION: v1.2.9
+          AGENTTEAMS_MANAGER_RUNTIME: codex
+          AGENTTEAMS_LOCAL_ONLY: '1'
+          AGENTTEAMS_DASHBOARD: '0'
+          AGENTTEAMS_NON_INTERACTIVE: '1'
         run: |
-          sudo apt-get -qq update
-          sudo apt-get -qq install musl-tools
-          stage=$(mktemp -d)
-          cp agentteams-controller/config/apparmor/agentteams-codex "$stage/profile"
-          (cd agentteams-controller && CC=musl-gcc CGO_ENABLED=1 go build -ldflags "-X main.version=v1.2.9 -extldflags '-static'" -o "$stage/agentteams-controller" ./cmd/controller)
-          cat > "$stage/Dockerfile" <<'EOF'
-          ARG BASE
-          FROM ${BASE}
-          ARG REV
-          LABEL org.opencontainers.image.revision=$REV io.agentteams.codex-apparmor="1"
-          COPY --chmod=0755 agentteams-controller /usr/local/bin/agentteams-controller
-          COPY --chmod=0644 profile /opt/agentteams/config/apparmor/agentteams-codex
-          EOF
-          for component in controller embedded; do
-            case "$component" in
-              controller) digest=sha256:fb1ff7c640c7512ec9d592fd881b8c031318f3ef8e648dc833f69b6dbc7d30e4 ;;
-              embedded) digest=sha256:d21b3cb205bc1ba363ed2f043bb5f21b9bcb947a63e88a5ac115196c2be93d3e ;;
-            esac
-            image="$REG/agentteams-$component"
-            docker buildx build --platform "linux/$ARCH" --provenance=false --build-arg BASE="$image@$digest" --build-arg REV="$(git rev-parse HEAD)" --tag "$image:v1.2.9-1773-$SOURCE-$ARCH" --push "$stage"
+          set -eu
+          export AGENTTEAMS_INSTALL_EMBEDDED_IMAGE="$REG/agentteams-embedded@sha256:d21b3cb205bc1ba363ed2f043bb5f21b9bcb947a63e88a5ac115196c2be93d3e"
+          bash "$RUNNER_TEMP/install.sh" > "$RUNNER_TEMP/original.log" 2>&1
+          test "$(docker inspect -f '{{.AppArmorProfile}}' agentteams-manager)" = docker-default
+          docker volume inspect --format '{{.Name}} {{.CreatedAt}}' agentteams-data > "$RUNNER_TEMP/volume.before"
+          docker inspect -f '{{.Image}}' agentteams-manager > "$RUNNER_TEMP/harness.before"
+          export AGENTTEAMS_INSTALL_EMBEDDED_IMAGE="$REG/agentteams-embedded@$CANDIDATE"
+          bash "$RUNNER_TEMP/install.sh" > "$RUNNER_TEMP/upgrade.log" 2>&1
+          test "$(docker inspect -f '{{.Image}}' agentteams-controller)" = "$(docker image inspect -f '{{.Id}}' "$AGENTTEAMS_INSTALL_EMBEDDED_IMAGE")"
+          docker volume inspect --format '{{.Name}} {{.CreatedAt}}' agentteams-data | cmp - "$RUNNER_TEMP/volume.before"
+          docker inspect -f '{{.Image}}' agentteams-manager | cmp - "$RUNNER_TEMP/harness.before"
+          test "$(docker inspect -f '{{.AppArmorProfile}}' agentteams-manager)" = agentteams-bwrap
+          w=$(docker exec agentteams-manager sh -ec 'echo "$AGENTTEAMS_WORKER_HOME/workspace"')
+          docker exec -w "$w" agentteams-manager codex sandbox -c 'sandbox_mode="workspace-write"' -c 'sandbox_workspace_write.network_access=true' -- agt get workers -o json | jq -e . >/dev/null
+          image=$(cat "$RUNNER_TEMP/harness.before")
+          bash tests/test-codex-apparmor.sh docker "$image"
+      - name: Report validation failure
+        if: failure()
+        run: |
+          docker ps -a --format '{{.Names}} {{.Status}}'
+          for f in "$RUNNER_TEMP/original.log" "$RUNNER_TEMP/upgrade.log"; do
+            if test -s "$f"; then grep -E 'timeout|timed out|denied|failed|not found|Error:|Error response|超时|失败|错误' "$f" | tail -5 | cut -c1-200 || true; fi
           done

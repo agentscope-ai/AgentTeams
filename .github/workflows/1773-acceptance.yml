@@ -6,6 +6,7 @@ permissions:
   contents: read
 env:
   REG: higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams
+  TZ: UTC
   CANDIDATE: sha256:d492a2ed9d10c618a81b4ca1358473eca363d76a65b718ff9f16a15a67c22ad0
   CTL: sha256:0d0efb0891054a15c7dcd524b48e43cbaa6d64fef0e11892e85c8791ac549c09
 jobs:
@@ -22,14 +23,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: 0e020ffbfe7de04a801b33cdf67521cbf01c5252
-      - name: Verify official installer candidate and both binary packages
+      - name: Verify the public installer and published image tags
         run: |
           set -eu
-          curl -fsSL --retry 3 https://raw.githubusercontent.com/agentteams-group/agentteams-group.github.io/fb990efd891c7ff554a9e8407b81ed66dc99850a/public/install.sh -o "$RUNNER_TEMP/install.sh"
+          curl -fsSL --retry 3 https://agentteams.cloud/install.sh -o "$RUNNER_TEMP/install.sh"
           echo "481518c18a065b0d4af985af7fc1f4fd9af5395e7488dfb9ec59a7b7dfc48077  $RUNNER_TEMP/install.sh" | sha256sum -c -
           for pair in controller@$CTL embedded@$CANDIDATE; do
             image="$REG/agentteams-$pair"
-            docker pull "$image" > "$RUNNER_TEMP/pull.log"
+            stable="$REG/agentteams-${pair%%@*}:v1.2.9"
+            docker pull "$stable" > "$RUNNER_TEMP/pull.log"
+            docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$stable" | grep -Fx "$image"
             test "$(docker image inspect -f '{{.Architecture}}' "$image")" = "${{ matrix.arch }}"
             test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = 0e020ffbfe7de04a801b33cdf67521cbf01c5252
             docker run --rm --network none --entrypoint sha256sum "$image" /usr/local/bin/agentteams-controller /opt/agentteams/config/apparmor/agentteams-bwrap > "$RUNNER_TEMP/${pair%%@*}.sums"
@@ -49,9 +52,9 @@ jobs:
           test "$(docker inspect -f '{{.AppArmorProfile}}' agentteams-manager)" = docker-default
           docker volume inspect --format '{{.Name}} {{.CreatedAt}}' agentteams-data > "$RUNNER_TEMP/volume.before"
           docker inspect -f '{{.Image}}' agentteams-manager > "$RUNNER_TEMP/harness.before"
-          export AGENTTEAMS_INSTALL_EMBEDDED_IMAGE="$REG/agentteams-embedded@$CANDIDATE"
+          unset AGENTTEAMS_INSTALL_EMBEDDED_IMAGE AGENTTEAMS_MANAGER_RUNTIME
           bash "$RUNNER_TEMP/install.sh" > "$RUNNER_TEMP/upgrade.log" 2>&1
-          test "$(docker inspect -f '{{.Image}}' agentteams-controller)" = "$(docker image inspect -f '{{.Id}}' "$AGENTTEAMS_INSTALL_EMBEDDED_IMAGE")"
+          test "$(docker inspect -f '{{.Image}}' agentteams-controller)" = "$(docker image inspect -f '{{.Id}}' "$REG/agentteams-embedded@$CANDIDATE")"
           docker volume inspect --format '{{.Name}} {{.CreatedAt}}' agentteams-data | cmp - "$RUNNER_TEMP/volume.before"
           docker inspect -f '{{.Image}}' agentteams-manager | cmp - "$RUNNER_TEMP/harness.before"
           test "$(docker inspect -f '{{.AppArmorProfile}}' agentteams-manager)" = agentteams-bwrap

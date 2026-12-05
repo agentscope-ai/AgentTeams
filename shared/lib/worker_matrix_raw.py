@@ -135,16 +135,8 @@ class RawWorkerSync:
                 raise RecoveryConflict("Raw Matrix consumer cannot decode encrypted input")
             if event.get("type") not in self.event_types or not event.get("event_id"):
                 continue
-            event_id = event["event_id"]
-            content = event.get("content")
-            if (event["type"] == "m.room.message" and isinstance(content, dict)
-                    and content.get("org.agentteams.progress_only") is True
-                    and not {"org.agentteams.coordination", "com.agentteams.control",
-                             "com.agentteams.answer", "m.new_content"}.intersection(content)):
-                if event_id == until:
-                    break
-                continue
             self.require_room(room)
+            event_id = event["event_id"]
             previous = self.matrix.input(matrix_event_key(room, event_id))
             decision = (previous["intent"], None) if previous else self.classify(room, event)
             if decision:

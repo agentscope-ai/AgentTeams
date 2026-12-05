@@ -135,32 +135,6 @@ def test_raw_worker_retains_source_classification_and_stops_on_undecryptable_inp
     matrix.sync.assert_not_called()
 
 
-def test_raw_worker_skips_progress_but_keeps_actionable_inputs_and_history_boundary():
-    from worker_matrix_raw import RawWorkerSync
-    from worker_matrix_state import matrix_event_key
-
-    matrix, client = Mock(), Mock()
-    matrix.input.return_value = None
-    client.request.side_effect = HTTPError("https://hs", 404, "missing", {}, io.BytesIO(b'{"errcode":"M_NOT_FOUND"}'))
-    classify = Mock(side_effect=lambda _, event: None if event["event_id"] == "$progress" else ("message", None))
-    consumer = RawWorkerSync(matrix, client, "@w:hs", classify, Mock())
-    room = "!task:hs"
-    message = {"type": "m.room.message", "sender": "@leader:hs"}
-    progress = {**message, "event_id": "$progress", "content": {"org.agentteams.progress_only": True}}
-    coordination = {**message, "event_id": "$coordination", "content": {
-        "org.agentteams.progress_only": True, "org.agentteams.coordination": {"version": "1"}},
-    }
-    supplement = {**message, "event_id": "$supplement", "content": {"body": "Use the revised input"}}
-
-    assert len(consumer.inputs(room, [progress, coordination, supplement])) == 2
-    assert [call.args[0] for call in matrix.input.call_args_list] == [
-        matrix_event_key(room, "$coordination"), matrix_event_key(room, "$supplement"),
-    ]
-    matrix.input.reset_mock()
-    assert consumer.inputs(room, [progress, supplement], until="$progress") == []
-    matrix.input.assert_not_called()
-
-
 def test_native_room_check_is_shared_by_history_rows_but_media_checks_current_state_again():
     from worker_matrix_raw import RawWorkerSync
 

@@ -1,9 +1,12 @@
 // The worker package management proxy exposes the Pi worker's own package
 // management surface (the bridge-bypass subprocess executor in the pi
 // harness image): a read-only stack view (baked-in plus runtime-installed
-// packages) and the three write operations install/remove/update, which
-// the worker runs as `pi install|remove|update` CLI commands against its
-// own $PI_CODING_AGENT_DIR.
+// packages) and the five write operations install/remove/update/
+// enable/disable. install/remove/update run `pi install|remove|update`
+// against the worker's own $PI_CODING_AGENT_DIR; enable/disable rewrite
+// the package declaration in the worker's personal settings.json (the
+// file-level 'present but not loaded' middle state Pi has no native
+// toggle for) and take effect at room process restart.
 //
 // The deployment-level views (the worker CR, the skill catalog) cannot see
 // this half — the workbench has no way to show "which packages does this
@@ -97,17 +100,19 @@ type workerPackagesProxy struct {
 	// AGENTTEAMS_WORKER_GATEWAY_KEY — the worker management surface
 	// authenticates against exactly that key). Injectable for tests.
 	gatewayKey func(ctx context.Context, workerName string) (string, error)
-	// action is "" (read), "install", "remove", or "update" — fixed at
-	// handler construction by the route registration.
+	// action is "" (read), "install", "remove", "update", "enable", or
+	// "disable" — fixed at handler construction by the route registration.
 	action string
 }
 
 // WorkerPackages returns the handler for
 //
 //	GET  /api/v1/workers/{name}/packages          (action "")
-//	POST /api/v1/workers/{name}/packages/install (action "install")
-//	POST /api/v1/workers/{name}/packages/remove  (action "remove")
-//	POST /api/v1/workers/{name}/packages/update  (action "update")
+//	POST /api/v1/workers/{name}/packages/install  (action "install")
+//	POST /api/v1/workers/{name}/packages/remove   (action "remove")
+//	POST /api/v1/workers/{name}/packages/update   (action "update")
+//	POST /api/v1/workers/{name}/packages/enable   (action "enable")
+//	POST /api/v1/workers/{name}/packages/disable  (action "disable")
 //
 // See the package doc for the contract. kubeMode and containerPrefix
 // come from the ServerDeps at route registration time (same closure-bound
@@ -271,10 +276,11 @@ func (p *workerPackagesProxy) serveWrite(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	// install/remove require a non-empty "source" (the worker pins the
-	// same contract; validating controller-side keeps the worker free of
-	// request-shape duties). update takes no arguments (the worker runs
-	// `pi update --extensions`) and accepts an empty object.
+	// install/remove/enable/disable require a non-empty "source" (the
+	// worker pins the same contract; validating controller-side keeps
+	// the worker free of request-shape duties). update takes no
+	// arguments (the worker runs `pi update --extensions`) and accepts
+	// an empty object.
 	var decoded struct {
 		Source string `json:"source"`
 	}
@@ -284,7 +290,8 @@ func (p *workerPackagesProxy) serveWrite(w http.ResponseWriter, r *http.Request,
 			return
 		}
 	}
-	if (p.action == "install" || p.action == "remove") && decoded.Source == "" {
+	if (p.action == "install" || p.action == "remove" ||
+		p.action == "enable" || p.action == "disable") && decoded.Source == "" {
 		httputil.WriteError(w, http.StatusBadRequest, "source is required")
 		return
 	}

@@ -648,8 +648,7 @@ _patch_worker_package_ref() {
 # ============================================================
 log_section "QwenPaw Image Plugin Package Baseline"
 
-QWENPAW_WORKER_IMAGE="$(_controller_env AGENTTEAMS_QWENPAW_WORKER_IMAGE)"
-QWENPAW_WORKER_IMAGE="${AGENTTEAMS_E2E_QWENPAW_WORKER_IMAGE:-${QWENPAW_WORKER_IMAGE:-agentteams/agentteams-harness-qwenpaw:latest}}"
+QWENPAW_WORKER_IMAGE="$(qwenpaw_test_worker_image)"
 CONTROLLER_NAME="$(_controller_env AGENTTEAMS_CONTROLLER_NAME)"
 
 if docker image inspect "${QWENPAW_WORKER_IMAGE}" >/dev/null 2>&1; then
@@ -789,8 +788,16 @@ assert_eq "qwenpaw" "$(echo "${WORKER_JSON}" | jq -r '.spec.runtime // empty')" 
 assert_not_empty "${LEADER_MXID}" "Leader Matrix ID available"
 assert_not_empty "${WORKER_MXID}" "Worker Matrix ID available"
 
-assert_eq "${QWENPAW_WORKER_IMAGE}" "$(docker inspect --format '{{.Config.Image}}' "${LEADER_CONTAINER}" 2>/dev/null || echo "")" "Leader uses QwenPaw image"
-assert_eq "${QWENPAW_WORKER_IMAGE}" "$(docker inspect --format '{{.Config.Image}}' "${WORKER_CONTAINER}" 2>/dev/null || echo "")" "Worker uses QwenPaw image"
+if container_image_matches "${LEADER_CONTAINER}" "${QWENPAW_WORKER_IMAGE}"; then
+    log_pass "Leader uses QwenPaw image"
+else
+    log_fail "Leader image ID differs from ${QWENPAW_WORKER_IMAGE}"
+fi
+if container_image_matches "${WORKER_CONTAINER}" "${QWENPAW_WORKER_IMAGE}"; then
+    log_pass "Worker uses QwenPaw image"
+else
+    log_fail "Worker image ID differs from ${QWENPAW_WORKER_IMAGE}"
+fi
 
 if _container_has_cmdline "${LEADER_CONTAINER}" "qwenpaw app --host"; then
     log_pass "Leader qwenpaw app process is running"

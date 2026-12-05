@@ -15,10 +15,11 @@ import (
 )
 
 type taskRoomBinding struct {
-	TaskID          string `json:"taskId"`
-	TeamID          string `json:"teamId"`
-	ExecutionTaskID string `json:"executionTaskId,omitempty"`
-	pendingTool     *taskOperation
+	TaskID             string `json:"taskId"`
+	TeamID             string `json:"teamId"`
+	ExecutionTaskID    string `json:"executionTaskId,omitempty"`
+	ambiguousExecution bool
+	pendingTools       []*taskOperation
 }
 
 // roomTaskBinding resolves only the caller's own team; chat content cannot select a Task.
@@ -32,8 +33,9 @@ func (h *TaskRecoveryHandler) roomTaskBinding(ctx context.Context, room string) 
 		return nil, err
 	}
 	var binding *taskRoomBinding
-	execution := ""
-	var pendingTool *taskOperation
+	running := map[string]struct{}{}
+	assigned := map[string]struct{}{}
+	var pendingTools []*taskOperation
 	for _, prefix := range prefixes {
 		team := candidateTeam(prefix)
 		if !callerMatchesStorageTeam(caller, team, aliases) {
@@ -76,20 +78,32 @@ func (h *TaskRecoveryHandler) roomTaskBinding(ctx context.Context, room string) 
 				}
 				binding = &taskRoomBinding{TaskID: id, TeamID: team}
 			} else if (status == "assigned" || status == "in_progress") && taskAssignedTo(task, caller.Username, caller.WorkerName, caller.MatrixUserID) {
-				if execution != "" && execution != id {
-					return nil, service.ErrWorkerStateConflict
+				if status == "in_progress" {
+					running[id] = struct{}{}
+				} else {
+					assigned[id] = struct{}{}
 				}
-				execution = id
 				var owned taskExecution
 				if json.Unmarshal(task["execution"], &owned) == nil && unresolvedOperation(owned.Checkpoint) {
-					pendingTool = owned.Checkpoint.Operation
+					pendingTools = append(pendingTools, owned.Checkpoint.Operation)
 				}
 			}
 		}
 	}
-	if binding != nil && execution != "" {
-		binding.ExecutionTaskID = execution
-		binding.pendingTool = pendingTool
+	if binding != nil {
+		// The room still has one main Task when a Worker has queued DAG
+		// assignments. Continuations prefer its running execution.
+		candidates := running
+		if len(candidates) == 0 {
+			candidates = assigned
+		}
+		if len(candidates) == 1 {
+			for id := range candidates {
+				binding.ExecutionTaskID = id
+			}
+		}
+		binding.ambiguousExecution = len(candidates) > 1
+		binding.pendingTools = pendingTools
 	}
 	return binding, nil
 }

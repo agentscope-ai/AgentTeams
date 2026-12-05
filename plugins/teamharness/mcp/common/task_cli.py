@@ -16,6 +16,7 @@ _ACTIONS = {
     "create": (("leader", "title"), ("spec", "inputId"), {"relatedInputIds": "related-input-id"}),
     "plan": (("nodes",), ("team", "overview"), {}),
     "amend": (("spec", "note"), ("team", "replacementNodes"), {}),
+    "rework": (("submissionId", "spec", "note"), ("team",), {}),
     "get": ((), ("team",), {}),
     "begin": ((), ("team",), {}),
     "submit": (("summary",), ("report", "status", "team", "handoff"), {"files": "file"}),
@@ -65,7 +66,7 @@ TASK_SCHEMA = {
             "status": {"type": "string", "enum": ["SUCCESS", "SUCCESS_WITH_NOTES", "REVISION_NEEDED", "BLOCKED", "INTERRUPTED"]},
             "files": {"type": "array", "items": {"type": "string"}, "description": "For submit: JSON array of filenames relative to this task's prepared output directory, even for one file."},
             "artifacts": {"type": "array", "items": {"type": "string"}, "description": "For complete: final deliverable set, using accepted artifactId values. Exclude superseded intermediate versions and repeated filenames for the same project. Omit to include all accepted outputs; pass [] to return only the final report, for example when code is delivered by a PR."},
-            "submissionId": {"type": "string", "description": "For accept/reject: exact candidate ID from the task system."},
+            "submissionId": {"type": "string", "description": "For accept/reject: exact candidate ID. For rework: exact accepted submission ID of the selected execution."},
             "replacementSpec": {"type": "string", "description": "For reject only: optional explicit corrections to dispatch a new execution of the same step, preserving the rejected attempt."},
             "note": {"type": "string", "description": "For amend: required explanation of the requirements change. For accept/reject: your independent business validation evidence or rejection reason."},
             "reason": {"type": "string", "description": "For cancel: explicit reason for cancelling this exact main Task. Saved results are retained; cancellation does not confirm a running tool has stopped."},
@@ -91,7 +92,7 @@ def schema(role: str) -> dict:
     """Present each runtime role's operations; API authorization remains final."""
     allowed = {
         "manager": {"create", "get", "cancel", "files_list", "files_read", "files_get"},
-        "leader": {"amend", "create", "plan", "get", "accept", "reject", "complete", "cancel", "files_list", "files_read", "files_get"},
+        "leader": {"amend", "rework", "create", "plan", "get", "accept", "reject", "complete", "cancel", "files_list", "files_read", "files_get"},
         "worker": {"begin", "get", "submit", "files_list", "files_read", "files_get", "files_put"},
         "remote-member": {"begin", "get", "submit", "files_list", "files_read", "files_get", "files_put"},
     }.get(role, set(_ACTIONS))
@@ -111,7 +112,8 @@ def schema(role: str) -> dict:
             "Use plan/review/completion only for the framework-prepared Task phase. With plan, include the room overview alongside nodes. "
             "Use amend on an unfinished execution in your registered Team: taskId is that execution node's Task ID, spec is its full updated requirements, and note explains the change. The Task system persists and delivers the supplement to its assigned Worker; do not send a separate @. replacementSpec is for reject, not amend. "
             "With replacementNodes you can reassign or restructure that node before submission, preserving its history and downstream dependencies. Unverified in-flight effects must be resolved before structural replacement. "
-            "After structural amendment, continue the replacement nodes, not the retired node. For submitted or blocked candidates use reject with their exact submissionId and correction DAG."
+            "After structural amendment, continue the replacement nodes, not the retired node. For submitted or blocked candidates use reject with their exact submissionId and correction DAG. "
+            "During final acceptance, if reviewed evidence identifies a defect in an accepted step, use rework with the accepted execution taskId, submissionId, correction spec and note. The system reruns the affected steps on the saved graph."
         )
     properties = result["inputSchema"]["properties"]
     fields = {"action", "taskId"}

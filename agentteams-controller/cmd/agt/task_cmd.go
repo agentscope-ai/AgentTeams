@@ -43,6 +43,7 @@ func taskCmd() *cobra.Command {
 	cmd.AddCommand(taskCompleteCmd())
 	cmd.AddCommand(taskCancelCmd())
 	cmd.AddCommand(taskAmendCmd())
+	cmd.AddCommand(taskReworkCmd())
 	cmd.AddCommand(taskFilesCmd())
 	return cmd
 }

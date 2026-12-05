@@ -18,7 +18,7 @@ if __package__:
 else:
     import task_receipt as receipts
 
-_MUTATIONS = frozenset({'create', 'plan', 'begin', 'submit', 'accept', 'reject', 'complete', 'cancel', 'amend', 'files_put'})
+_MUTATIONS = frozenset({'create', 'plan', 'begin', 'submit', 'accept', 'reject', 'complete', 'cancel', 'amend', 'rework', 'files_put'})
 
 
 def request(payload):
@@ -76,7 +76,7 @@ def confirmed(arguments, result):
         source = arguments.get('_nativeSource') or {}
         if source and receipts.refresh_creation_inputs(result, [source], source.get('eventId')):
             return True  # Successful API control result explicitly registered no Task.
-    if arguments['action'] in {'create', 'plan', 'submit', 'accept', 'reject', 'complete'}:
+    if arguments['action'] in {'create', 'plan', 'submit', 'accept', 'reject', 'complete', 'rework'}:
         return receipt(arguments, result) is not None
     task = result.get('task') or {}
     if arguments['action'] == 'begin':

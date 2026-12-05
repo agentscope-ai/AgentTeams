@@ -333,6 +333,13 @@ func (h *TaskRecoveryHandler) discoverRecoverableTasks(ctx context.Context, call
 			if !recoveryStatus(task) || !taskAssignedTo(task, owners...) {
 				continue
 			}
+			superseded, err := h.project.taskExecutionSuperseded(ctx, key, task)
+			if err != nil {
+				return nil, err
+			}
+			if superseded {
+				continue
+			}
 			tasks = append(tasks, taskRecoveryItem{Team: team, Task: task, ETag: contentETag(data)})
 		}
 	}
@@ -410,6 +417,13 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 	}
 	if !recoveryStatus(task) {
 		writeError(w, 409, "task is not recoverable")
+		return
+	}
+	if superseded, err := h.project.taskExecutionSuperseded(r.Context(), key, task); err != nil {
+		writeError(w, 503, "main task plan unavailable")
+		return
+	} else if superseded {
+		writeError(w, 409, "task execution was superseded by rework")
 		return
 	}
 	instance, runtime, err := h.resolveInstance(r.Context(), caller, nil)

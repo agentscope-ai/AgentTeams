@@ -222,6 +222,12 @@ def prepared_submission_id(arguments: dict, review: list | tuple | None) -> str:
 
 
 def task_receipt(result: object, task_id: str, action: str) -> tuple[str, str] | None:
+    if action == "rework":
+        identity = result.get("reworkId") if isinstance(result, dict) else None
+        if not isinstance(identity, str) or not _ID.fullmatch(identity) or result.get("reworkedTaskId") != task_id:
+            return None
+        return identity, ("[Task system receipt]\nRework is saved. The task system will dispatch affected steps "
+                          "after their new prerequisites pass. End this acceptance turn and wait for the new results.")
     """Return a deduplication identity and code-generated fact, or no receipt.
 
     Callers must supply a successful final result of the authenticated Task tool,

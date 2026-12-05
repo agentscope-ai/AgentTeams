@@ -418,7 +418,7 @@ func (h *ProjectHandler) projectTaskOutcome(ctx context.Context, key string, chi
 				role, name = handoff.ActorRole, handoff.ActorName
 				handoffNote = handoff.Note
 			}
-			notices["ready"] = taskNotificationIntent{Event: coordinationEvent{Kind: "main_task_ready", MainTaskID: mainID, ProjectID: coordinationString(main, "project_id"), Handoff: handoffNote}, ActorRole: role, ActorName: name, Team: coordinationString(main, "team_id"), Status: "pending"}
+			notices["ready"] = taskNotificationIntent{Event: coordinationEvent{Kind: "main_task_ready", MainTaskID: mainID, ProjectID: coordinationString(main, "project_id"), DeliveryID: coordinationString(main, "task_rework_id"), Handoff: handoffNote}, ActorRole: role, ActorName: name, Team: coordinationString(main, "team_id"), Status: "pending"}
 			main["task_notifications"] = notices
 		}
 		next, _ := json.Marshal(main)

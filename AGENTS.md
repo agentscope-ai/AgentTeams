@@ -48,6 +48,7 @@ Logs and local artifacts (for example replay logs) stay out of git via `.gitigno
 | `copaw` (legacy) | Python / AgentScope via CoPaw | Legacy workers only (EOL; do not use for new workers) |
 | `hermes`   | Python / `hermes-worker` package | Alternative worker runtime (Matrix bridge + policies under `hermes/src/`) |
 | `deepseek-harness` | Node.js / DeepSeek Harness | Experimental headless Worker runtime pinned to a tested DSH release |
+| `pi` | Node.js / Pi coding agent | Pi Harness Worker runtime (RPC-mode bridge over the Pi CLI; gateway-native model via `models.json`) |
 
 **Manager runtimes** (container env `AGENTTEAMS_MANAGER_RUNTIME`, Manager CR / Helm `manager.runtime` where applicable):
 

@@ -19,7 +19,7 @@ on:
         description: 'Build only one runtime when recovering a failed platform'
         type: choice
         default: all
-        options: [all, qwenpaw, hermes, deepseek, openhuman, codex, claudecode, openclaw]
+        options: [all, qwenpaw, hermes, deepseek, openhuman, codex, claudecode, pi, openclaw]
       architecture:
         description: 'Build only one architecture; partial builds require publish=false'
         type: choice
@@ -37,6 +37,10 @@ env:
   REGISTRY: higress-registry.cn-hangzhou.cr.aliyuncs.com
   CODEX_REF: 285466e478d5129a07607dac50f7e582a563cf95
   CLAUDECODE_REF: 0db0ad1c390e4a8c459e9adb857939bef12da430
+  # Pinned Pi harness runtime. The commit must exist in
+  # agentteams-group/agentteams-harness-pi; bump it together with the
+  # AGENTTEAMS_PI_WORKER_IMAGE default when the runtime ships a new image.
+  PI_REF: f61f294302519cdcc76aaaa572d0f5003c0fa289
 
 jobs:
   prepare:
@@ -56,11 +60,11 @@ jobs:
           PUBLISH: ${{ inputs.publish }}
         run: |
           [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
-          [[ "$RUNTIME" =~ ^(all|openclaw|qwenpaw|hermes|deepseek|openhuman|codex|claudecode)$ ]] || exit 1
+          [[ "$RUNTIME" =~ ^(all|openclaw|qwenpaw|hermes|deepseek|openhuman|codex|claudecode|pi)$ ]] || exit 1
           [[ "$ARCHITECTURE" =~ ^(all|amd64|arm64)$ ]] || exit 1
           [[ "$PUBLISH" != true || "$ARCHITECTURE" == all ]] || exit 1
           # OpenClaw is manual compatibility only; OpenCode and Qoder are not released.
-          runtimes='["qwenpaw","hermes","deepseek","openhuman","codex","claudecode"]'
+          runtimes='["qwenpaw","hermes","deepseek","openhuman","codex","claudecode","pi"]'
           architectures='["amd64","arm64"]'
           if [[ "$RUNTIME" != all ]]; then runtimes="[\"$RUNTIME\"]"; fi
           if [[ "$ARCHITECTURE" != all ]]; then architectures="[\"$ARCHITECTURE\"]"; fi
@@ -157,6 +161,12 @@ jobs:
           repository: agentteams-group/agentteams-harness-claudecode
           ref: ${{ env.CLAUDECODE_REF }}
           path: claudecode-harness
+      - uses: actions/checkout@v4
+        if: matrix.runtime == 'pi'
+        with:
+          repository: agentteams-group/agentteams-harness-pi
+          ref: ${{ env.PI_REF }}
+          path: pi-harness
       - uses: ruby/setup-ruby@v1
         if: matrix.runtime == 'qwenpaw'
         with:

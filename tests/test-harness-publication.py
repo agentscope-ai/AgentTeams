@@ -12,10 +12,10 @@ import yaml
 SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/release/build-harness-platform.sh'
 
 class HarnessPublicationTest(unittest.TestCase):
-    def test_standard_release_uses_six_selected_harnesses(self):
+    def test_standard_release_uses_seven_selected_harnesses(self):
         workflow = yaml.safe_load((SCRIPT.parents[2] / '.github/workflows/publish-harnesses.yml').read_text())
         script = workflow['jobs']['prepare']['steps'][0]['run']
-        expected = ['qwenpaw', 'hermes', 'deepseek', 'openhuman', 'codex', 'claudecode']
+        expected = ['qwenpaw', 'hermes', 'deepseek', 'openhuman', 'codex', 'claudecode', 'pi']
         self.assertIn("runtimes='" + json.dumps(expected, separators=(',', ':')) + "'", script)
         options = workflow[True]['workflow_dispatch']['inputs']['runtime']['options']
         self.assertNotIn('opencode', options)
@@ -55,8 +55,8 @@ if os.environ.get('FAIL_HARNESS_SMOKE') == '1' and sys.argv[1:4] == ['-C', 'deep
             calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
             return result.returncode, calls
 
-    def test_all_six_names_and_smoke_before_push(self):
-        for runtime in ['openclaw', 'qwenpaw', 'hermes', 'deepseek', 'openhuman', 'codex', 'claudecode']:
+    def test_all_selected_names_and_smoke_before_push(self):
+        for runtime in ['openclaw', 'qwenpaw', 'hermes', 'deepseek', 'openhuman', 'codex', 'claudecode', 'pi']:
             with self.subTest(runtime=runtime):
                 code, calls = self.exercise(runtime)
                 self.assertEqual(code, 0)
@@ -75,6 +75,15 @@ if os.environ.get('FAIL_HARNESS_SMOKE') == '1' and sys.argv[1:4] == ['-C', 'deep
         self.assertEqual(code, 10)
         self.assertEqual(calls[-1], smoke)
         self.assertFalse(any(c[:2] == ['docker', 'push'] for c in calls))
+
+    def test_pi_runs_the_in_image_smoke_before_push(self):
+        smoke = ['make', '-C', 'pi-harness', 'smoke-image',
+                 'IMAGE=registry.test/agentteams/agentteams-harness-pi', 'VERSION=candidate-arm64']
+        code, calls = self.exercise('pi')
+        self.assertEqual(code, 0)
+        self.assertEqual(calls[-2], smoke)
+        self.assertEqual(calls[-1], ['docker', 'push',
+            'registry.test/agentteams/agentteams-harness-pi:candidate-arm64'])
 
     def test_openclaw_uses_the_last_compatibility_base(self):
         code, calls = self.exercise('openclaw')

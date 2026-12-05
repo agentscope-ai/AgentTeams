@@ -541,6 +541,12 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("POST /api/v1/workers/{name}/packages/update",
 		mw.RequireAuthz(authpkg.ActionUpdate, "module", nameFn)(
 			http.HandlerFunc(rh.WorkerPackages(deps.KubeMode, deps.ContainerPrefix, "update", pkgKeyLoader))))
+	mux.Handle("POST /api/v1/workers/{name}/packages/enable",
+		mw.RequireAuthz(authpkg.ActionUpdate, "module", nameFn)(
+			http.HandlerFunc(rh.WorkerPackages(deps.KubeMode, deps.ContainerPrefix, "enable", pkgKeyLoader))))
+	mux.Handle("POST /api/v1/workers/{name}/packages/disable",
+		mw.RequireAuthz(authpkg.ActionUpdate, "module", nameFn)(
+			http.HandlerFunc(rh.WorkerPackages(deps.KubeMode, deps.ContainerPrefix, "disable", pkgKeyLoader))))
 
 
 	// --- Worker coding CLIs (qwen-code / opencode / qoder; controller-side

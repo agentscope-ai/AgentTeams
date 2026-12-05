@@ -50,6 +50,16 @@ class NativeReturnsTest(unittest.TestCase):
         self.assertIs(load(identity, self.operation)['deliver_result'], True)
         self.assertIsNone(load({**identity,'event_key':'other'}, self.operation))
 
+    def test_old_message_return_can_be_recovered_with_delivery_disabled(self):
+        identity = {'event_key':'event', 'generation':1, 'instance_id':'i', 'process_id':'p'}
+        stage(identity, self.operation, self.results)
+        original = load(identity, self.operation)
+        current = {**identity, 'generation':2, 'process_id':'replacement'}
+        stage(current, self.operation, self.results, deliver_result=False)
+        self.assertEqual(load(current, self.operation), original)
+        with self.assertRaisesRegex(RecoveryConflict, 'different'):
+            stage(current, self.operation, self.results, deliver_result=True)
+
     def test_unknown_results_are_not_staged(self):
         with self.assertRaises(RecoveryConflict):
             stage(self.identity, self.operation, [{'id':'call','content':'lost','effect':'unknown'}])

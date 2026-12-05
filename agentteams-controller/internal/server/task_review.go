@@ -37,6 +37,10 @@ type taskReview struct {
 	Actor            string         `json:"actor"`
 }
 
+func taskReviewCanAcceptResult(status string) bool {
+	return status == "SUCCESS" || status == "SUCCESS_WITH_NOTES"
+}
+
 // ReviewTask commits the Leader's business decision against an exact immutable
 // candidate. Parent projection is retriable from this durable child decision.
 func (h *ProjectHandler) ReviewTask(accepted bool) http.HandlerFunc {
@@ -164,7 +168,7 @@ func (h *ProjectHandler) ReviewTask(accepted bool) http.HandlerFunc {
 				if !h.taskExecutionAdmission(w, r, mainKey, main) || !h.taskExecutionAdmission(w, r, key, task) {
 					return
 				}
-				if status := coordinationString(task, "result_status"); status != "SUCCESS" && status != "SUCCESS_WITH_NOTES" {
+				if !taskReviewCanAcceptResult(coordinationString(task, "result_status")) {
 					writeError(w, 409, "non-success candidate cannot be accepted as completed")
 					return
 				}

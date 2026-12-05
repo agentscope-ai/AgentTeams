@@ -36,6 +36,77 @@ func TestNativeMainAmendIsRejectedBeforeRecordingIntent(t *testing.T) {
 	}
 }
 
+func TestNativeAcceptOfNonSuccessDoesNotFenceRejection(t *testing.T) {
+	h, store, caller := nativeOperationFixture(t)
+	submission := strings.Repeat("a", 64)
+	putTask(store, "teams/alpha/shared/tasks/exec-one/meta.json", map[string]any{
+		"task_id": "exec-one", "task_kind": "execution", "main_task_id": "main", "team_id": "alpha",
+		"assigned_to": "worker-cr", "status": "submitted", "submission_id": submission, "result_status": "REVISION_NEEDED",
+	})
+	request := map[string]any{"mode": "begin", "arguments": map[string]any{
+		"action": "accept", "taskId": "exec-one", "submissionId": submission, "note": "Review recorded",
+	}}
+	w, result := callNativeOperation(h, caller, request)
+	if w.Code != http.StatusConflict || result["effect"] != "none" || result["error"] != "invalid_task_target" {
+		t.Fatalf("invalid acceptance: %d %s", w.Code, w.Body.String())
+	}
+	keys, err := store.ListObjects(t.Context(), "control/task-native/")
+	if err != nil || len(keys) != 0 {
+		t.Fatalf("invalid acceptance left an operation fence: %v %v", keys, err)
+	}
+	request["arguments"].(map[string]any)["action"] = "reject"
+	w, result = callNativeOperation(h, caller, request)
+	if w.Code != http.StatusOK || result["mode"] != "execute" {
+		t.Fatalf("corrected rejection was not admitted: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestNativeUnknownAcceptRetainsFenceUnlessCandidateCouldNeverBeAccepted(t *testing.T) {
+	for _, tc := range []struct {
+		name, result, recordedSubmission, want string
+	}{
+		{"same non-success", "BLOCKED", strings.Repeat("a", 64), "admitted"},
+		{"different submission", "BLOCKED", strings.Repeat("b", 64), "verify"},
+		{"successful candidate", "SUCCESS", strings.Repeat("a", 64), "verify"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, store, caller := nativeOperationFixture(t)
+			submission := strings.Repeat("a", 64)
+			putTask(store, "teams/alpha/shared/tasks/exec-one/meta.json", map[string]any{
+				"task_id": "exec-one", "task_kind": "execution", "main_task_id": "main", "team_id": "alpha",
+				"assigned_to": "worker-cr", "status": "submitted", "submission_id": submission, "result_status": tc.result,
+			})
+			args := map[string]any{"action": "reject", "taskId": "exec-one", "submissionId": submission, "note": "Revision needed"}
+			_, begun := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": args})
+			keys, err := store.ListObjects(t.Context(), "control/task-native/")
+			if err != nil || len(keys) != 1 {
+				t.Fatalf("ledger fixture unavailable: %v %v", keys, err)
+			}
+			key := "control/task-native/" + keys[0]
+			data, err := store.GetObject(t.Context(), key)
+			var previous canonicalNativeOperation
+			if err != nil || json.Unmarshal(data, &previous) != nil {
+				t.Fatal("ledger fixture unavailable", err)
+			}
+			previous.Action, previous.State, previous.SubmissionID = "accept", "unknown", tc.recordedSubmission
+			data, _ = json.Marshal(previous)
+			if err := store.PutObject(t.Context(), key, data); err != nil {
+				t.Fatal(err)
+			}
+			w, result := callNativeOperation(h, caller, map[string]any{"mode": "admit", "arguments": map[string]any{"action": "get", "taskId": "exec-one"}})
+			if w.Code != http.StatusOK || result["mode"] != tc.want {
+				t.Fatalf("unexpected recovery: %d %s", w.Code, w.Body.String())
+			}
+			if tc.want == "admitted" {
+				w, result = callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": args})
+				if w.Code != http.StatusOK || result["mode"] != "execute" || result["operationId"] == begun["operationId"] {
+					t.Fatalf("no new operation for valid rejection: %d %s", w.Code, w.Body.String())
+				}
+			}
+		})
+	}
+}
+
 func TestNativeUnknownMainAmendDoesNotFenceTheNextValidOperation(t *testing.T) {
 	h, store, caller := nativeOperationFixture(t)
 	args := map[string]any{"action": "plan", "taskId": "main", "nodes": planRequest().Nodes}

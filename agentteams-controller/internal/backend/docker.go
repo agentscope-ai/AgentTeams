@@ -25,6 +25,7 @@ import (
 
 // DockerConfig holds Docker backend configuration.
 type DockerConfig struct {
+	CodexAppArmor              bool // Host installer loaded the agentteams-codex profile.
 	SocketPath                 string
 	WorkerImage                string // default worker image (AGENTTEAMS_WORKER_IMAGE)
 	CopawWorkerImage           string // default copaw worker image (AGENTTEAMS_COPAW_WORKER_IMAGE)
@@ -1055,6 +1056,9 @@ func (d *DockerBackend) buildCreatePayload(req CreateRequest, consolePort string
 		// Codex's native bubblewrap sandbox needs unprivileged user namespaces;
 		// Docker's default seccomp blocks them before any command can run.
 		hc.SecurityOpt = []string{"seccomp=unconfined"}
+		if d.config.CodexAppArmor {
+			hc.SecurityOpt = append(hc.SecurityOpt, "apparmor=agentteams-codex")
+		}
 	}
 
 	// Bind mounts

@@ -59,6 +59,14 @@ def group_control_allowed(config, original_sender, sender, joined):
     return policy != "disabled" and (not policy or policy == "open" or "*" in allowed or sender in allowed)
 
 
+def task_control_users(config):
+    team = config.get('team') or {}
+    users = {m.get('matrixUserId') for m in team.get('members', [])
+             if team.get('leaderName') and m.get('name') == team['leaderName'] and m.get('role') == 'team_leader'}
+    users.add((team.get('admin') or {}).get('matrixUserId'))
+    return {user for user in users if user}
+
+
 def task_supplement(config, task, source):
     """Authorize a directed supplement without granting stop or approval rights."""
     if not task or not task.get('task_id'):
@@ -71,10 +79,7 @@ def task_supplement(config, task, source):
             or not task.get('room_id') or source.get('room_id') != task['room_id']
             or source.get('answer') is not None or source.get('execution_control') is not None):
         return False
-    owners = {m.get('matrixUserId') for m in team.get('members', [])
-              if team.get('leaderName') and m.get('name') == team['leaderName'] and m.get('role') == 'team_leader'}
-    owners.add((team.get('admin') or {}).get('matrixUserId'))
-    if not sender or sender not in owners:
+    if sender not in task_control_users(config):
         return False
     text = str(source.get('body') or '').strip()
     if text.startswith('/steer '):

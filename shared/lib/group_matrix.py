@@ -1,4 +1,4 @@
-"""Matrix delivery and durable admission for a single native group-chat turn."""
+"""Matrix delivery and durable admission for a single native turn."""
 
 import hashlib
 import json
@@ -12,7 +12,7 @@ from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 import uuid
 
-from runtime_control import GROUP_CONTROL_ACK, GROUP_CONTROL_EVENT, group_control_allowed, group_control_target
+from runtime_control import GROUP_CONTROL_ACK, GROUP_CONTROL_EVENT, group_control_allowed, group_control_target, task_control_users
 from task_recovery import enabled
 from worker_matrix_state import WorkerMatrix, matrix_event_key
 
@@ -51,17 +51,17 @@ class GroupRun:
             return json.load(response)
 
     @classmethod
-    def start(cls, runtime, room, sender, message_run, *, request=None):
+    def start(cls, runtime, room, sender, message_run, *, request=None, task=None):
         if not enabled() or not room or not message_run:
             return None
         try:
             config = _config()
             team = config.get("team") or {}
             own = (config.get("member") or {}).get("matrixUserId")
-            if room != team.get("teamRoomId") or not own:
+            if not own:
                 return None
             run = cls(runtime, {"room": room, "sender": sender, "message_run": message_run,
-                               "agent": own, "run_id": uuid.uuid4().hex}, request=request)
+                               "agent": own, "run_id": uuid.uuid4().hex, "task": task}, request=request)
             snapshot = run.ledger.load()
             if snapshot.get("group_control_version") != 1:
                 return None
@@ -77,8 +77,10 @@ class GroupRun:
             joined = run.request("GET", run.room_path + "/joined_members").get("joined", {})
             if own not in joined:
                 return None
-            users = {sender, (team.get("admin") or {}).get("matrixUserId")}
-            run.scope["controllers"] = sorted(user for user in users if group_control_allowed(config, sender, user, joined))
+            users = task_control_users(config) if task else {sender, (team.get("admin") or {}).get("matrixUserId")}
+            run.scope["controllers"] = sorted(user for user in users if run.authorized(config, user, joined))
+            if task and not run.current_task():
+                return None
             if not run.scope["controllers"]:
                 return None
             run.recover_receipts(snapshot)
@@ -90,6 +92,16 @@ class GroupRun:
         except _errors:
             logger.debug("Group execution capability unavailable", exc_info=True)
             return None
+
+    def authorized(self, config, sender, joined):
+        if self.scope.get("task"):
+            return (self.scope["task"]["team_id"] == (config.get("team") or {}).get("name")
+                    and sender in joined and sender != self.scope["agent"] and sender in task_control_users(config))
+        return group_control_allowed(config, self.scope["sender"], sender, joined)
+
+    def current_task(self):
+        task = self.ledger.recovery.tools_current(self.scope["task"], verification=True)
+        return task.get("room_id") == self.scope["room"] and task.get("status") == "in_progress"
 
     def _send(self, kind, transaction, content):
         txn = hashlib.sha256(transaction.encode()).hexdigest()
@@ -149,12 +161,15 @@ class GroupRun:
             return None
         source = {name: raw[name] for name in ("sender", "type", "content")}
         source["origin_server_ts"] = raw.get("origin_server_ts", 0)
-        room, sender = self.scope["room"], self.scope["sender"]
+        room = self.scope["room"]
         key = matrix_event_key(room, raw["event_id"])
         joined = self.request("GET", self.room_path + "/joined_members").get("joined", {})
         config = _config()
-        if (self.scope["agent"] not in joined or room != (config.get("team") or {}).get("teamRoomId")
-                or not group_control_allowed(config, sender, raw["sender"], joined)):
+        if (self.scope["agent"] not in joined
+                or self.scope["agent"] != (config.get("member") or {}).get("matrixUserId")
+                or raw["sender"] not in self.scope.get("controllers", ())
+                or not self.authorized(config, raw["sender"], joined)
+                or self.scope.get("task") and not self.current_task()):
             return None
         if self.ledger.input(key) is None:
             self.ledger.accept(room, raw["event_id"], source, "control")

@@ -12,6 +12,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/backend"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/gateway"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/matrix"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/modelhealth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -1733,6 +1734,9 @@ func (p *Provisioner) IsManagerLLMAuthReady(ctx context.Context, gatewayKey, mod
 	}
 	req.Header.Set("Authorization", "Bearer "+gatewayKey)
 	req.Header.Set("Content-Type", "application/json")
+	// This is an auth-readiness probe, not a conversation turn. Declare it so a
+	// memory-aware gateway does not recall for it or store it as a session.
+	req.Header.Set(modelhealth.ProbeTaskHeader, modelhealth.ProbeTask)
 	// 30s timeout: a real LLM call can legitimately take several seconds
 	// (cold-start, slow upstream); we want to wait long enough for a
 	// healthy answer but not so long that a wedged backend stalls every

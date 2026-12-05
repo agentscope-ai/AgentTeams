@@ -26,7 +26,7 @@
 
 需要 Admin/Manager 访问权限和网关更新授权。处理函数会重新加载已保存的 Worker 规格和已持久化的 Consumer 凭据；不接受调用方提供的 URL、凭据、模型覆盖、提示词或工具调用，也不会修改授权。
 
-- **Model**：下发 [Harness 统一健康探测](../../design/harness-health.md)，返回 **202 pending** 和 `request_id`。通过 `GET /api/v1/workers/{name}/health` 等待结果回传同一 ID，或等待请求过期。Harness 按自己的模型绑定和协议执行有超时限制、不调用工具的推理，可能产生少量费用。缺失或过期的报告为 `unknown`。Controller 不直连模型。
+- **Model**：下发 [Harness 统一健康探测](../../design/harness-health.md)，返回 **202 pending** 和 `request_id`。通过 `GET /api/v1/workers/{name}/health` 等待结果回传同一 ID，或等待请求过期。Harness 按自己的模型绑定和协议执行有超时限制、不调用工具的推理，可能产生少量费用。缺失或过期的报告为 `unknown`。Controller 不直连模型。探测请求会带上 `X-OpenViking-Task: health`，使模型前面的记忆网关不会把它当作会话导入。
 - **MCP**：在已配置网关的 `/mcp-servers/` 路径下，使用已保存的 Streamable HTTP 端点，初始化协议并用 Worker 凭据列出可用工具，但不会真正执行任何工具调用。Legacy SSE 端点和任意外部 MCP 主机不在本探针的覆盖范围内；上游 SSE 服务可经由 Streamable HTTP 网关端点代理访问。
 
 MCP 请求有 20 秒截止时间、有界的响应读取、不跟随重定向。不会返回上游的错误体和凭据。MCP 结果只标识 Worker Consumer 与本次网关请求是否通过，不说明运行中的 Worker 任务或其本地网络是否成功。供应商特定的网关端点会报告为不支持，而不是错误地探测部署默认网关。

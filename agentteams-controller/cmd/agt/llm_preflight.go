@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/modelhealth"
 	"github.com/spf13/cobra"
 )
 
@@ -236,6 +237,7 @@ func runLLMPreflightAttempt(ctx context.Context, client *http.Client, cfg llmPre
 	req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "AgentTeams/llm-preflight")
+	req.Header.Set(modelhealth.ProbeTaskHeader, modelhealth.ProbeTask)
 
 	resp, err := client.Do(req)
 	if err != nil {

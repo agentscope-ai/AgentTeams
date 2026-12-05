@@ -19,6 +19,9 @@ func TestManagerReadinessUsesModelConfiguredAfterInstallation(t *testing.T) {
 		if request.Model != "dashboard-model" {
 			t.Errorf("readiness still probes install-time model: %s", request.Model)
 		}
+		if got := r.Header.Get("X-OpenViking-Task"); got != "health" {
+			t.Errorf("readiness probe did not declare itself as health housekeeping: %q", got)
+		}
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer upstream.Close()

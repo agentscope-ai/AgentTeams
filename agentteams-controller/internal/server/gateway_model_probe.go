@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/modelhealth"
 )
 
 // Probe an upstream connection separately from a saved Worker's gateway probe.
@@ -95,7 +97,7 @@ func (h *gatewayAssets) probeModel(parent context.Context, req gatewayAssetReque
 	if !policy.hostAllowed(u.Hostname()) {
 		return nil, &gatewayAssetError{status: 400, message: "model probe endpoint is outside the configured network allowlist", code: "model_probe_host_not_allowed", host: u.Hostname()}
 	}
-	headers := map[string]string{"Content-Type": "application/json", "Authorization": "Bearer " + config.Token}
+	headers := map[string]string{"Content-Type": "application/json", "Authorization": "Bearer " + config.Token, modelhealth.ProbeTaskHeader: modelhealth.ProbeTask}
 	payload := map[string]any{"model": config.Model, "messages": []any{map[string]string{"role": "user", "content": "Reply with only one word: OK"}}, "stream": false}
 	endpoint := u.String() + "/chat/completions"
 	if nativeClaude {

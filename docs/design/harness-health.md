@@ -14,7 +14,11 @@ where that Harness supports the role.
   its interpretation of the native readiness signal.
 - `harness-health --json` performs a bounded, tool-free model data-plane request
   using the Harness's selected binding and protocol. It does not create an Agent
-  conversation or Task. It does not certify tools, context limits, native SDK
+  conversation or Task, and it must not become one after the fact: the request
+  declares itself with `X-OpenViking-Task: health` (any value containing
+  `health`, `liveness` or `readiness`) so a memory-aware gateway in front of the
+  model treats it as housekeeping and neither recalls for it nor stores it as a
+  conversation turn. It does not certify tools, context limits, native SDK
   initialization or full Harness admission.
 - `harness-health --configuration` returns only an opaque SHA-256 of the
   selected model binding. No credential, endpoint or model output is returned.

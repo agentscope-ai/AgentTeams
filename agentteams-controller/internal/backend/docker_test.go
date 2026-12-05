@@ -978,7 +978,7 @@ func TestCodexDockerRetainsNativeSandboxNamespaceSupport(t *testing.T) {
 	}
 }
 
-func TestCodexAppArmorAppliesOnlyToCodexOnPreparedHosts(t *testing.T) {
+func TestBubblewrapAppArmorSelectionOnPreparedHosts(t *testing.T) {
 	for _, tc := range []struct {
 		runtime, fallback string
 		prepared, want    bool
@@ -993,13 +993,13 @@ func TestCodexAppArmorAppliesOnlyToCodexOnPreparedHosts(t *testing.T) {
 		{RuntimeOpenClaw, "", true, false},
 		{RuntimeOpenHuman, "", true, false},
 	} {
-		d := &DockerBackend{config: DockerConfig{CodexAppArmor: tc.prepared}}
+		d := &DockerBackend{config: DockerConfig{BubblewrapAppArmorReady: tc.prepared}}
 		p := d.buildCreatePayload(CreateRequest{Runtime: tc.runtime, RuntimeFallback: tc.fallback}, "", 0)
 		var opts []string
 		if p.HostConfig != nil {
 			opts = p.HostConfig.SecurityOpt
 		}
-		if got := containsString(opts, "apparmor=agentteams-codex"); got != tc.want {
+		if got := containsString(opts, "apparmor=agentteams-bwrap"); got != tc.want {
 			t.Errorf("runtime=%q fallback=%q prepared=%t: options=%v", tc.runtime, tc.fallback, tc.prepared, opts)
 		}
 	}

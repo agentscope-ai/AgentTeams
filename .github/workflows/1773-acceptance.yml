@@ -1,0 +1,61 @@
+name: Codex v1.2.9 hotfix candidates
+on:
+  push:
+    branches: [codex/1773-linux-acceptance]
+permissions:
+  contents: read
+env:
+  REG: higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams
+  SOURCE: e382e2562
+  HARNESS: sha256:027fc5e213eaf5bdc24bcf61a47387e7a5146e6424e3c890d905ebddeb82ef05
+jobs:
+  candidate:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, arch: amd64}
+          - {runner: ubuntu-24.04-arm, arch: arm64}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: agentteams-controller/go.mod
+          cache-dependency-path: agentteams-controller/go.sum
+      - uses: docker/login-action@v3
+        with:
+          registry: higress-registry.cn-hangzhou.cr.aliyuncs.com
+          username: ${{ secrets.REGISTRY_USERNAME }}
+          password: ${{ secrets.REGISTRY_PASSWORD }}
+      - name: Verify Docker with the shipped Codex sandbox
+        run: |
+          sudo apparmor_parser -r -T agentteams-controller/config/apparmor/agentteams-codex
+          tests/test-codex-apparmor.sh docker "$REG/agentteams-harness-codex@$HARNESS"
+      - name: Build release binary and stage images
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install musl-tools
+          stage=$(mktemp -d)
+          cp agentteams-controller/config/apparmor/agentteams-codex "$stage/profile"
+          (cd agentteams-controller && CC=musl-gcc CGO_ENABLED=1 go build -ldflags "-X main.version=v1.2.9 -extldflags '-static'" -o "$stage/agentteams-controller" ./cmd/controller)
+          cat > "$stage/Dockerfile" <<'EOF'
+          ARG BASE
+          FROM ${BASE}
+          ARG REV
+          LABEL org.opencontainers.image.revision=$REV io.agentteams.codex-apparmor="1"
+          COPY --chmod=0755 agentteams-controller /usr/local/bin/agentteams-controller
+          COPY --chmod=0644 profile /opt/agentteams/config/apparmor/agentteams-codex
+          EOF
+          for component in controller embedded; do
+            case "$component" in
+              controller) digest=sha256:fb1ff7c640c7512ec9d592fd881b8c031318f3ef8e648dc833f69b6dbc7d30e4 ;;
+              embedded) digest=sha256:d21b3cb205bc1ba363ed2f043bb5f21b9bcb947a63e88a5ac115196c2be93d3e ;;
+            esac
+            image="$REG/agentteams-$component"
+            docker buildx build --platform "linux/$ARCH" --provenance=false --build-arg BASE="$image@$digest" --build-arg REV="$(git rev-parse HEAD)" --tag "$image:v1.2.9-1773-$SOURCE-$ARCH" --push "$stage"
+          done

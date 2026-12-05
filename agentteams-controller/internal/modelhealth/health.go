@@ -15,6 +15,15 @@ import (
 
 const MaxAge = 10 * time.Minute
 
+// ProbeTaskHeader declares a model request as health housekeeping rather than a
+// conversation turn. A memory-aware gateway in front of the model treats any
+// value containing "health", "liveness" or "readiness" as a probe: it neither
+// recalls for the request nor stores it, so probes do not become sessions.
+const ProbeTaskHeader = "X-OpenViking-Task"
+
+// ProbeTask is the value sent with ProbeTaskHeader.
+const ProbeTask = "health"
+
 var digestPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 var requestPattern = regexp.MustCompile(`^[a-f0-9]{32}$`)
 var runtimePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)

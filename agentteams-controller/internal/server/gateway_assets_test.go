@@ -74,6 +74,9 @@ func TestGatewayModelProbeUsesStoredEndpointAndCredential(t *testing.T) {
 		if r.Header.Get("Authorization") != "Bearer stored-secret" || r.URL.Path != "/v1/chat/completions" {
 			t.Error("wrong upstream credential or path")
 		}
+		if r.Header.Get("X-OpenViking-Task") != "health" {
+			t.Error("model probe did not declare itself as health housekeeping")
+		}
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		if body["model"] != "real-model" {

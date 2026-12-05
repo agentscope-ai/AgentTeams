@@ -70,6 +70,9 @@ func TestRunLLMPreflightPostsChatCompletion(t *testing.T) {
 		if got := r.Header.Get("Authorization"); got != "Bearer "+apiKey {
 			t.Fatalf("Authorization=%q", got)
 		}
+		if got := r.Header.Get("X-OpenViking-Task"); got != "health" {
+			t.Fatalf("X-OpenViking-Task=%q, want health", got)
+		}
 		var body struct {
 			Model     string `json:"model"`
 			MaxTokens int    `json:"max_tokens"`

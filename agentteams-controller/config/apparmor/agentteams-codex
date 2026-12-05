@@ -1,0 +1,38 @@
+#include <tunables/global>
+
+# Container file protections shared by the workload and its sandbox helper.
+# Keep the proc and sysfs restrictions from the default container profile.
+@{AGT_ROOT}=/ /oldroot/ /newroot/
+profile agentteams-codex flags=(attach_disconnected,mediate_deleted) {
+  network,
+  capability,
+  file,
+  umount,
+  signal (receive),
+  signal (send) peer=agentteams-codex,
+  ptrace (read,trace) peer=agentteams-codex,
+  deny @{PROC}/* w,
+  deny @{PROC}/{[^1-9],[^1-9][^0-9],[^1-9s][^0-9y][^0-9s],[^1-9][^0-9][^0-9][^0-9]*}/** w,
+  deny @{PROC}/sys/[^k]** w,
+  deny @{PROC}/sys/kernel/{?,??,[^s][^h][^m]**} w,
+  deny @{PROC}/{sysrq-trigger,kcore} rwklx,
+  deny @{AGT_ROOT}sys/[^f]*/** wklx,
+  deny @{AGT_ROOT}sys/f[^s]*/** wklx,
+  deny @{AGT_ROOT}sys/fs/[^c]*/** wklx,
+  deny @{AGT_ROOT}sys/fs/c[^g]*/** wklx,
+  deny @{AGT_ROOT}sys/fs/cg[^r]*/** wklx,
+  deny @{AGT_ROOT}sys/{firmware,kernel/security}/** rwklx,
+
+  # Bubblewrap assembles its filesystem inside a new user and mount namespace.
+  mount options=(rslave) -> /,
+  mount fstype=tmpfs options=(rw,nosuid,nodev) -> /tmp/,
+  mount options=(rbind) /tmp/newroot/ -> /tmp/newroot/,
+  pivot_root oldroot=/tmp/oldroot/ /tmp/,
+  mount options=(rbind) /oldroot/{,**} -> /newroot/{,**},
+  remount options in (ro,rw,bind,nosuid,nodev,noexec,relatime,noatime,nodiratime,strictatime,sync,dirsync) /newroot/{,**},
+  mount fstype=tmpfs options=(rw,nosuid,nodev) -> /newroot/{dev/,**/.git/,**/.codex/,**/.agents/},
+  mount fstype=devpts options=(rw,nosuid,noexec) -> /newroot/dev/pts/,
+  mount fstype=proc options=(rw,nosuid,nodev,noexec) -> /newroot/proc/,
+  mount options=(rprivate) -> /oldroot/,
+  pivot_root oldroot=/newroot/ /newroot/,
+}

@@ -977,3 +977,25 @@ func TestCodexDockerRetainsNativeSandboxNamespaceSupport(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexAppArmorAppliesOnlyToCodexOnPreparedHosts(t *testing.T) {
+	for _, tc := range []struct {
+		runtime, fallback string
+		prepared, want    bool
+	}{
+		{RuntimeCodex, "", true, true},
+		{"", RuntimeCodex, true, true},
+		{RuntimeCodex, "", false, false},
+		{RuntimeQwenPaw, RuntimeCodex, true, false},
+	} {
+		d := &DockerBackend{config: DockerConfig{CodexAppArmor: tc.prepared}}
+		p := d.buildCreatePayload(CreateRequest{Runtime: tc.runtime, RuntimeFallback: tc.fallback}, "", 0)
+		var opts []string
+		if p.HostConfig != nil {
+			opts = p.HostConfig.SecurityOpt
+		}
+		if got := containsString(opts, "apparmor=agentteams-codex"); got != tc.want {
+			t.Errorf("runtime=%q fallback=%q prepared=%t: options=%v", tc.runtime, tc.fallback, tc.prepared, opts)
+		}
+	}
+}

@@ -25,7 +25,7 @@ import (
 
 // DockerConfig holds Docker backend configuration.
 type DockerConfig struct {
-	CodexAppArmor              bool // Host installer loaded the agentteams-codex profile.
+	BubblewrapAppArmorReady    bool // Host installer loaded the agentteams-bwrap profile.
 	SocketPath                 string
 	WorkerImage                string // default worker image (AGENTTEAMS_WORKER_IMAGE)
 	CopawWorkerImage           string // default copaw worker image (AGENTTEAMS_COPAW_WORKER_IMAGE)
@@ -1024,6 +1024,11 @@ type dockerPortBinding struct {
 	HostPort string `json:"HostPort"`
 }
 
+// The shipped Codex Harness uses Bubblewrap for its native shell tool.
+func usesBubblewrapSandbox(runtime string) bool {
+	return runtime == RuntimeCodex
+}
+
 func (d *DockerBackend) buildCreatePayload(req CreateRequest, consolePort string, hostPort int) dockerCreatePayload {
 	// Sort env keys for deterministic output
 	keys := make([]string, 0, len(req.Env))
@@ -1052,13 +1057,14 @@ func (d *DockerBackend) buildCreatePayload(req CreateRequest, consolePort string
 		NetworkMode: req.Network,
 		ExtraHosts:  req.ExtraHosts,
 	}
-	if ResolveRuntime(req.Runtime, req.RuntimeFallback) == RuntimeCodex {
+	runtime := ResolveRuntime(req.Runtime, req.RuntimeFallback)
+	if runtime == RuntimeCodex {
 		// Codex's native bubblewrap sandbox needs unprivileged user namespaces;
 		// Docker's default seccomp blocks them before any command can run.
 		hc.SecurityOpt = []string{"seccomp=unconfined"}
-		if d.config.CodexAppArmor {
-			hc.SecurityOpt = append(hc.SecurityOpt, "apparmor=agentteams-codex")
-		}
+	}
+	if d.config.BubblewrapAppArmorReady && usesBubblewrapSandbox(runtime) {
+		hc.SecurityOpt = append(hc.SecurityOpt, "apparmor=agentteams-bwrap")
 	}
 
 	// Bind mounts

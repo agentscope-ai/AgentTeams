@@ -4,7 +4,7 @@
 # Keep the proc and sysfs restrictions from the default container profile.
 @{AGT_ROOT}=/ /oldroot/ /newroot/
 @{AGT_PROC}=@{PROC} /oldroot/proc /newroot/proc
-profile agentteams-codex flags=(attach_disconnected,mediate_deleted) {
+profile agentteams-bwrap flags=(attach_disconnected,mediate_deleted) {
   network,
   capability,
   file,
@@ -12,8 +12,8 @@ profile agentteams-codex flags=(attach_disconnected,mediate_deleted) {
   deny /usr/bin/bwrap wkl,
   umount,
   signal (receive),
-  signal (send) peer=agentteams-codex{,//setup},
-  ptrace (read,readby) peer=agentteams-codex{,//setup},
+  signal (send) peer=agentteams-bwrap{,//setup},
+  ptrace (read,readby) peer=agentteams-bwrap{,//setup},
   deny @{AGT_PROC}/* w,
   deny @{AGT_PROC}/{[^1-9],[^1-9][^0-9],[^1-9s][^0-9y][^0-9s],[^1-9][^0-9][^0-9][^0-9]*}/** w,
   deny @{AGT_PROC}/sys/[^k]** w,
@@ -32,12 +32,12 @@ profile agentteams-codex flags=(attach_disconnected,mediate_deleted) {
     / r,
     /** rwklm,
     # Stack the parent restrictions back onto every command run by bwrap.
-    /** Px -> "agentteams-codex//setup//&agentteams-codex",
+    /** Px -> "agentteams-bwrap//setup//&agentteams-bwrap",
     deny /usr/bin/bwrap wkl,
     umount,
     signal (receive),
-    signal (send) peer=agentteams-codex{,//setup},
-    ptrace (read,readby) peer=agentteams-codex{,//setup},
+    signal (send) peer=agentteams-bwrap{,//setup},
+    ptrace (read,readby) peer=agentteams-bwrap{,//setup},
     deny @{AGT_PROC}/* w,
     deny @{AGT_PROC}/{[^1-9],[^1-9][^0-9],[^1-9s][^0-9y][^0-9s],[^1-9][^0-9][^0-9][^0-9]*}/** w,
     deny @{AGT_PROC}/sys/[^k]** w,

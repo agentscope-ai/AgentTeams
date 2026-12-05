@@ -33,7 +33,7 @@ func TestRuntimeHandoffConflictNeverDeletesForeignDockerContainer(t *testing.T) 
 	if _, err := b.doCreate(t.Context(), "member", []byte("{}"), false); err == nil || deleted {
 		t.Fatalf("name collision deleted a container: delete=%v err=%v", deleted, err)
 	}
-	labels := b.buildCreatePayload(CreateRequest{Runtime: "hermes", Labels: map[string]string{RuntimeHandoffLabel: "op"}}, "", 0).Labels
+	labels := b.buildCreatePayload(CreateRequest{Runtime: "hermes", Labels: map[string]string{RuntimeHandoffLabel: "op"}}, "", 0, false).Labels
 	if labels[RuntimeHandoffLabel] != "op" {
 		t.Fatal("replacement missing handoff label")
 	}

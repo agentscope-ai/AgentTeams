@@ -53,6 +53,8 @@ COPY --from=builder /agentteams-controller /usr/local/bin/agentteams-controller
 COPY --from=builder /agt /usr/local/bin/agt
 COPY --from=kube-bin /kube-apiserver /usr/local/bin/kube-apiserver
 COPY config/crd/ /opt/agentteams/config/crd/
+COPY config/apparmor/ /opt/agentteams/config/apparmor/
+LABEL io.agentteams.bwrap-apparmor="1"
 COPY agent/ /opt/agentteams/agent/
 COPY plugins/ /opt/agentteams/plugins/
 

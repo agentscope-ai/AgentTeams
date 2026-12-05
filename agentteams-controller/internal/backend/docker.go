@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,6 +27,7 @@ import (
 
 // DockerConfig holds Docker backend configuration.
 type DockerConfig struct {
+	BubblewrapAppArmorReady    bool // Host installer loaded the agentteams-bwrap profile.
 	SocketPath                 string
 	WorkerImage                string // default worker image (AGENTTEAMS_WORKER_IMAGE)
 	CopawWorkerImage           string // default copaw worker image (AGENTTEAMS_COPAW_WORKER_IMAGE)
@@ -194,8 +197,25 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 	}
 
 	// Ensure image is available locally, pull if needed
-	if err := d.ensureImage(ctx, req.Image); err != nil {
+	inspected, err := d.ensureImage(ctx, req.Image)
+	if err != nil {
 		return nil, err
+	}
+
+	// Only the operator-configured Harness images may select a host profile.
+	cfg := &d.config
+	applyBwrap := false
+	if cfg.BubblewrapAppArmorReady && slices.Contains([]string{
+		cfg.WorkerImage, cfg.CopawWorkerImage, cfg.QwenPawWorkerImage, cfg.HermesWorkerImage,
+		cfg.OpenHumanWorkerImage, cfg.DeepSeekHarnessWorkerImage, cfg.ClaudeCodeWorkerImage,
+		cfg.CodexWorkerImage, cfg.OpenCodeWorkerImage,
+	}, req.Image) {
+		applyBwrap, err = d.imageUsesBubblewrap(ctx, inspected)
+		if err != nil {
+			return nil, fmt.Errorf("inspect Bubblewrap support in %s: %w", req.Image, err)
+		}
+		// Use the exact inspected image even if the local tag is updated concurrently.
+		req.Image = inspected.ID
 	}
 
 	// Detect console port from env (for CoPaw workers)
@@ -212,7 +232,7 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 
 	const maxPortRetries = 10
 	for attempt := 0; ; attempt++ {
-		payload := d.buildCreatePayload(req, consolePort, hostPort)
+		payload := d.buildCreatePayload(req, consolePort, hostPort, applyBwrap)
 		body, err := json.Marshal(payload)
 		if err != nil {
 			return nil, fmt.Errorf("marshal create payload: %w", err)
@@ -908,57 +928,69 @@ func (d *DockerBackend) Status(ctx context.Context, name string) (*WorkerResult,
 
 // --- internal helpers ---
 
-// ensureImage checks if an image exists locally and pulls it if not.
-func (d *DockerBackend) ensureImage(ctx context.Context, image string) error {
-	// Check if image exists locally
-	// Note: Docker Engine API expects unescaped image names in the path
-	// (e.g. /images/agentteams/agentteams-harness-openclaw:latest/json), not PathEscaped.
-	u := "http://localhost/images/" + image + "/json"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+type dockerImageInfo struct {
+	ID     string `json:"Id"`
+	Config struct {
+		Labels map[string]string `json:"Labels"`
+	} `json:"Config"`
+}
+
+func (d *DockerBackend) inspectImage(ctx context.Context, image string) (*dockerImageInfo, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://localhost/images/"+image+"/json", nil)
 	if err != nil {
-		return fmt.Errorf("build image inspect request: %w", err)
+		return nil, err
 	}
 	resp, err := d.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("docker image inspect: %w", err)
+		return nil, err
 	}
-	resp.Body.Close()
-
-	if resp.StatusCode == http.StatusOK {
-		return nil // image exists
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, nil
 	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("docker inspect %s: HTTP %d", image, resp.StatusCode)
+	}
+	var info dockerImageInfo
+	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
+		return nil, err
+	}
+	if info.ID == "" {
+		return nil, fmt.Errorf("docker inspect %s returned an empty image ID", image)
+	}
+	return &info, nil
+}
 
+// ensureImage returns local image metadata, pulling a missing image first.
+func (d *DockerBackend) ensureImage(ctx context.Context, image string) (*dockerImageInfo, error) {
+	info, err := d.inspectImage(ctx, image)
+	if err != nil || info != nil {
+		return info, err
+	}
 	// Pull the image
 	log.Printf("[Docker] Image not found locally, pulling: %s", image)
 	pullURL := fmt.Sprintf("http://localhost/images/create?fromImage=%s", url.QueryEscape(image))
 	pullReq, err := http.NewRequestWithContext(ctx, http.MethodPost, pullURL, nil)
 	if err != nil {
-		return fmt.Errorf("build image pull request: %w", err)
+		return nil, fmt.Errorf("build image pull request: %w", err)
 	}
 	pullResp, err := d.client.Do(pullReq)
 	if err != nil {
-		return fmt.Errorf("docker image pull: %w", err)
+		return nil, fmt.Errorf("docker image pull: %w", err)
 	}
 	// Read full body to wait for pull completion (Docker streams progress JSON)
 	io.Copy(io.Discard, pullResp.Body)
 	pullResp.Body.Close()
 
-	// Verify image is now available
-	verifyReq, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	info, err = d.inspectImage(ctx, image)
 	if err != nil {
-		return fmt.Errorf("build image verify request: %w", err)
+		return nil, err
 	}
-	verifyResp, err := d.client.Do(verifyReq)
-	if err != nil {
-		return fmt.Errorf("docker image verify: %w", err)
-	}
-	verifyResp.Body.Close()
-
-	if verifyResp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to pull image %s", image)
+	if info == nil {
+		return nil, fmt.Errorf("failed to pull image %s", image)
 	}
 	log.Printf("[Docker] Image pulled successfully: %s", image)
-	return nil
+	return info, nil
 }
 
 func (d *DockerBackend) startContainer(ctx context.Context, nameOrID string) error {
@@ -1023,7 +1055,54 @@ type dockerPortBinding struct {
 	HostPort string `json:"HostPort"`
 }
 
-func (d *DockerBackend) buildCreatePayload(req CreateRequest, consolePort string, hostPort int) dockerCreatePayload {
+// Older published images have no capability label. Inspect their filesystem
+// through an unstarted container, without executing the image's entrypoint.
+func (d *DockerBackend) imageUsesBubblewrap(ctx context.Context, info *dockerImageInfo) (bool, error) {
+	if value, ok := info.Config.Labels["io.agentteams.harness.bwrap"]; ok {
+		return value == "1", nil
+	}
+	body, err := json.Marshal(dockerCreatePayload{Image: info.ID, HostConfig: &dockerHostConfig{NetworkMode: "none"}})
+	if err != nil {
+		return false, err
+	}
+	id, err := d.doCreate(ctx, "", body, false)
+	if err != nil {
+		return false, err
+	}
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if status, err := d.dockerInstanceRequest(cleanup, http.MethodDelete, id, "?v=true"); err != nil || (status != http.StatusNoContent && status != http.StatusNotFound) {
+			log.Printf("[Docker] Could not remove image probe %s (HTTP %d): %v", id, status, err)
+		}
+	}()
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, "http://localhost/containers/"+url.PathEscape(id)+"/archive?path=/usr/bin/bwrap", nil)
+	if err != nil {
+		return false, err
+	}
+	resp, err := d.client.Do(req)
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return false, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("stat /usr/bin/bwrap: HTTP %d", resp.StatusCode)
+	}
+	var stat struct{ Mode os.FileMode }
+	raw, err := base64.StdEncoding.DecodeString(resp.Header.Get("X-Docker-Container-Path-Stat"))
+	if err != nil {
+		return false, err
+	}
+	if err := json.Unmarshal(raw, &stat); err != nil {
+		return false, err
+	}
+	return stat.Mode.IsRegular() && stat.Mode.Perm()&0111 != 0, nil
+}
+
+func (d *DockerBackend) buildCreatePayload(req CreateRequest, consolePort string, hostPort int, applyBwrap bool) dockerCreatePayload {
 	// Sort env keys for deterministic output
 	keys := make([]string, 0, len(req.Env))
 	for k := range req.Env {
@@ -1051,10 +1130,14 @@ func (d *DockerBackend) buildCreatePayload(req CreateRequest, consolePort string
 		NetworkMode: req.Network,
 		ExtraHosts:  req.ExtraHosts,
 	}
-	if ResolveRuntime(req.Runtime, req.RuntimeFallback) == RuntimeCodex {
+	runtime := ResolveRuntime(req.Runtime, req.RuntimeFallback)
+	if runtime == RuntimeCodex {
 		// Codex's native bubblewrap sandbox needs unprivileged user namespaces;
 		// Docker's default seccomp blocks them before any command can run.
 		hc.SecurityOpt = []string{"seccomp=unconfined"}
+	}
+	if applyBwrap {
+		hc.SecurityOpt = append(hc.SecurityOpt, "apparmor=agentteams-bwrap")
 	}
 
 	// Bind mounts

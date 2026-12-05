@@ -987,6 +987,11 @@ func TestCodexAppArmorAppliesOnlyToCodexOnPreparedHosts(t *testing.T) {
 		{"", RuntimeCodex, true, true},
 		{RuntimeCodex, "", false, false},
 		{RuntimeQwenPaw, RuntimeCodex, true, false},
+		{RuntimeClaudeCode, "", true, false},
+		{RuntimeDeepSeekHarness, "", true, false},
+		{RuntimeHermes, "", true, false},
+		{RuntimeOpenClaw, "", true, false},
+		{RuntimeOpenHuman, "", true, false},
 	} {
 		d := &DockerBackend{config: DockerConfig{CodexAppArmor: tc.prepared}}
 		p := d.buildCreatePayload(CreateRequest{Runtime: tc.runtime, RuntimeFallback: tc.fallback}, "", 0)

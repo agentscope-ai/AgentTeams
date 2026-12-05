@@ -33,9 +33,19 @@ case "$runtime" in
     docker build --platform "$platform" --build-context at=. "${common[@]}" --build-arg "AGENTTEAMS_CONTROLLER_IMAGE=$controller" -t "${image}-source" codex-harness
     docker build --platform "$platform" "${common[@]}" --build-arg "CODEX_IMAGE=${image}-source" --build-arg "CONTROLLER_IMAGE=$controller" -f scripts/release/Dockerfile.codex -t "$image" .
     ;;
+  pi)
+    # The Pi runtime lives in its own repository (checked out at pi-harness by
+    # the release workflow). Its Makefile consumes the same three build
+    # contexts as the in-tree harnesses, pointed at this checkout.
+    make -C pi-harness build VERSION="$version" IMAGE="$image" \
+      AT_SOURCE="$PWD" \
+      SHARED_CONTEXT="$PWD/shared/lib" \
+      TEAMHARNESS_CONTEXT="$PWD/plugins/teamharness" \
+      DOCKER_BUILD_ARGS="${common[*]}"
+    ;;
   *) echo "Unknown runtime: $runtime" >&2; exit 1 ;;
 esac
-if [[ "$runtime" != qoder && "$runtime" != antigravity && "$runtime" != codex && "$runtime" != opencode && "$runtime" != claudecode ]]; then
+if [[ "$runtime" != qoder && "$runtime" != antigravity && "$runtime" != codex && "$runtime" != opencode && "$runtime" != claudecode && "$runtime" != pi ]]; then
   make -o build-agentteams-controller "build-${target}" \
     "$output=$image" "LOCAL_CONTROLLER_BUILD_IMAGE=$controller" "OPENCLAW_BASE_VERSION=v1.2.8" \
     "DOCKER_PLATFORM=$platform" HIGRESS_REGISTRY=higress-registry.us-west-1.cr.aliyuncs.com \
@@ -89,6 +99,7 @@ case "$runtime" in
     docker run --rm --platform "$platform" --network none --user 10302:10302 --entrypoint /usr/local/bin/codex-code-mode-host "$image" --help >/dev/null
     docker run --rm --platform "$platform" --entrypoint /opt/venv/bin/python "$image" -c 'import agentteams_codex.bridge'
     ;;
+  pi) make -C pi-harness smoke-image IMAGE="${image%:*}" VERSION="$version" ;;
 esac
 if [[ "${HARNESS_VERIFY_ONLY:-false}" != true ]]; then
   docker push "$image"

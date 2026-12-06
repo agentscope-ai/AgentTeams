@@ -42,6 +42,7 @@ type taskExecution struct {
 	// The process generation that saved the current reply. Only its own
 	// acknowledged final callback can seal its native turn.
 	ReplyGeneration uint64 `json:"reply_generation,omitempty"`
+	MessageAttempts int    `json:"message_attempts,omitempty"`
 }
 
 type taskArtifact struct {

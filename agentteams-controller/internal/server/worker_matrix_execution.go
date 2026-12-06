@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -15,6 +16,33 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 )
+
+const maxMatrixMessageAttempts = 3
+const matrixMessageFailure = "处理失败：这条消息多次尝试后仍未完成。已停止重试，后续消息可以继续处理。"
+
+func (h *WorkerMatrixHandler) saveMessageAttemptFailure(ctx context.Context, input *service.WorkerMatrixInput, execution *taskExecution, deviceDelivery bool) error {
+	data := []byte(matrixMessageFailure)
+	sum := sha256.Sum256(data)
+	digest := hex.EncodeToString(sum[:])
+	key := input.MemberPrefix + "/runtime/matrix/results/" + digest + ".txt"
+	if err := h.deps.OSS.PutObject(ctx, key, data); err != nil {
+		return err
+	}
+	cp := taskCheckpoint{}
+	if execution.Checkpoint != nil {
+		cp = *execution.Checkpoint
+	}
+	cp.Version++
+	cp.SavedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	cp.Result = &taskArtifact{Key: key, SHA256: digest, Size: int64(len(data))}
+	cp.Delivery = "pending"
+	cp.ReplyTxn = "matrix-reply:" + canonicalNativeHash([]any{input.MemberPrefix, input.RoomID, input.EventID, cp.Version, digest})
+	if deviceDelivery {
+		cp.ReplyAttempt = &matrixReplyAttempt{State: "ready"}
+	}
+	execution.Checkpoint = &cp
+	return nil
+}
 
 func canClaimSavedReply(r *http.Request, cp *taskCheckpoint) bool {
 	return cp == nil || cp.Delivery != "pending" || cp.ReplyAttempt == nil || r.Header.Get("X-AgentTeams-Reply-Scope") == "device-v1"
@@ -176,6 +204,7 @@ func (h *WorkerMatrixHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 	}
 	switch request.Action {
 	case "claim":
+		wasStarted := execution.Generation > 0
 		mode, err := h.messageRecoveryMode(r.Context(), account, state, input, execution)
 		if err != nil {
 			writeError(w, 503, "Task context authority unavailable")
@@ -205,6 +234,16 @@ func (h *WorkerMatrixHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 		execution.State = "active"
 		if unresolvedOperation(execution.Checkpoint) {
 			execution.State = "needs_verification"
+		} else if mode == "resume" && (!wasStarted || sameProcess || input.NativeCommit != nil) {
+			// Deliveries and effect verification never spend inference attempts.
+			// A new process can reopen a session that was only claimed.
+			// The shared CAS below fences the budget across processes and Harnesses.
+			if execution.MessageAttempts < maxMatrixMessageAttempts {
+				execution.MessageAttempts++
+			} else if err := h.saveMessageAttemptFailure(r.Context(), input, &execution, r.Header.Get("X-AgentTeams-Reply-Scope") == "device-v1"); err != nil {
+				writeError(w, 503, "unable to save the message failure reply")
+				return
+			}
 		}
 	case "checkpoint", "release", "cancel", "complete":
 		if !sameProcess || execution.Generation == 0 || request.Generation != execution.Generation || execution.State == "released" {

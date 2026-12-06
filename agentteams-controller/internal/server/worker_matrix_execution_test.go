@@ -138,6 +138,38 @@ func TestMatrixMessageSavedResultResumesDeliveryInsteadOfInference(t *testing.T)
 	}
 }
 
+func TestMatrixMessageStopsAfterThreeClaimsAndDeliversFailureOnce(t *testing.T) {
+	f := newMatrixExecutionFixture(t, nil)
+	for i := 0; i < 3; i++ {
+		if response := f.expect("claim", nil, 200); string(response["recovery"]) != `"resume"` {
+			t.Fatalf("attempt %d did not begin: %s", i+1, response)
+		}
+	}
+	view := sessionBody(t, f.native("GET", nil, "", ""))
+	f.native("POST", map[string]any{"instance_id": f.start.InstanceID, "process_id": f.start.ProcessID,
+		"native_ref": "native-session", "native_digest": strings.Repeat("a", 64)}, view["etag"].(string), f.start.ProcessID)
+	f.replace()
+	response := f.expect("claim", nil, 200)
+	var failed taskExecution
+	if err := json.Unmarshal(response["execution"], &failed); err != nil {
+		t.Fatal(err)
+	}
+	if string(response["recovery"]) != `"deliver"` || !strings.Contains(string(response["saved_result"]), "处理失败") {
+		t.Fatalf("fourth claim resumed inference instead of staging a failure: %s", response)
+	}
+	again := f.expect("claim", nil, 200)
+	if string(again["execution"]) != string(response["execution"]) {
+		t.Fatalf("delivery retry replaced the failure receipt: %s", again)
+	}
+	cp := failed.Checkpoint
+	cp.Version++
+	cp.Delivery, cp.ReplyEvent = "delivered", "$failed-once"
+	f.expect("checkpoint", cp, 200)
+	if response := f.expect("claim", nil, 200); string(response["recovery"]) != `"done"` {
+		t.Fatalf("terminal failure was requeued: %s", response)
+	}
+}
+
 func TestMatrixMessageUnknownEffectRequiresVerificationAfterReplacement(t *testing.T) {
 	f := newMatrixExecutionFixture(t, nil)
 	f.expect("claim", nil, 200)

@@ -49,6 +49,13 @@ func (h *CoordinationHandler) retryAfterNativeFailure(ctx context.Context, d *co
 	if err != nil || !pending {
 		return false, err
 	}
+	if d.Replays >= maxMatrixExecutionRetries {
+		d.Status = "failed"
+		d.Error = "处理失败：多次尝试后仍未完成，已停止重试。"
+		d.NativeStart = nil
+		d.NextAttempt = time.Time{}
+		return false, nil
+	}
 	d.PreviousNativeIDs = append(d.PreviousNativeIDs, nativeID)
 	d.NativeID, d.MatrixEventID, d.Error = "", "", ""
 	d.NativeStart = nil
@@ -136,5 +143,6 @@ func (h *CoordinationHandler) recoverChangedNativeStart(ctx context.Context, d *
 	if state.ActiveStart.InstanceID == "" || state.ActiveStart.ProcessID == "" || state.ActiveStart == *d.NativeStart {
 		return false, nil
 	}
-	return h.retryAfterNativeFailure(ctx, d, d.NativeID)
+	queued, err := h.retryAfterNativeFailure(ctx, d, d.NativeID)
+	return queued || d.Status == "failed", err
 }

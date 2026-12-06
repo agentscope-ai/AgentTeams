@@ -72,5 +72,9 @@ across cases rather than logging in repeatedly.
 The embedded Controller image copies Tuwunel's static `/usr/bin/tuwunel`; rebuild
 it after integrating the image pin. The standalone Helm deployment uses that
 Tuwunel image directly. Rebuild Dashboard for its Controller relay and archive UI.
-Archive does not delete workspace artifacts. Permanent room purge follows the
-homeserver's existing local deletion behavior and does not purge other servers.
+Archive retains task files. Permanent deletion first removes the task directories
+bound to the archived room, including their execution files and task-scoped
+reports. All bound tasks must be completed or cancelled before deletion. If a
+file sweep fails, the room stays archived so the deletion can be retried. A
+homeserver error after the file sweep leaves the archived room available for a
+retry. The homeserver then applies its existing local purge behavior.

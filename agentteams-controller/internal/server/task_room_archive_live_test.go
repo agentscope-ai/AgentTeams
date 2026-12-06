@@ -16,6 +16,7 @@ import (
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/matrix"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss/ossfake"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -105,7 +106,7 @@ func TestTaskRoomArchiveLiveControllerRelay(t *testing.T) {
 		return &v1beta1.Human{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}, Spec: v1beta1.HumanSpec{PermissionLevel: 2, AccessibleTeams: []string{team.Name}}, Status: v1beta1.HumanStatus{MatrixUserID: id}}
 	}
 	k8s := fake.NewClientBuilder().WithScheme(scheme).WithObjects(team, human("alice", alice.UserID), human("bob", bob.UserID)).Build()
-	h := NewTaskRoomArchiveHandler(ServerDeps{Client: k8s, APIReader: k8s, Namespace: "default", MatrixConfig: cfg, MatrixClient: mx})
+	h := NewTaskRoomArchiveHandler(ServerDeps{Client: k8s, APIReader: k8s, OSS: ossfake.NewMemory(), Namespace: "default", MatrixConfig: cfg, MatrixClient: mx})
 	mw := authpkg.NewMiddleware(authpkg.NewMatrixTokenAuthenticator(k8s, "default", mx), nil, nil, k8s, "default")
 	mux := http.NewServeMux()
 	mux.Handle("GET /api/v1/task-rooms/archived", mw.Authenticate(http.HandlerFunc(h.List)))

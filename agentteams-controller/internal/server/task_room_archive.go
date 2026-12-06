@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -142,11 +143,12 @@ func taskRoomRights(caller *authpkg.CallerIdentity, meta map[string]any, teams [
 }
 
 type taskRoomArchiveStatus struct {
-	IsTask     bool           `json:"is_task_room"`
-	Archived   bool           `json:"archived"`
-	Meta       map[string]any `json:"room_meta"`
-	CanArchive bool           `json:"can_archive"`
-	CanDelete  bool           `json:"can_delete"`
+	IsTask      bool           `json:"is_task_room"`
+	Archived    bool           `json:"archived"`
+	Meta        map[string]any `json:"room_meta"`
+	CanArchive  bool           `json:"can_archive"`
+	CanDelete   bool           `json:"can_delete"`
+	storageTeam string
 }
 
 func (h *TaskRoomArchiveHandler) load(w http.ResponseWriter, r *http.Request) (*taskRoomArchiveStatus, string, bool) {
@@ -191,6 +193,13 @@ func (h *TaskRoomArchiveHandler) load(w http.ResponseWriter, r *http.Request) (*
 	}
 	state.CanArchive = state.IsTask && archive
 	state.CanDelete = state.IsTask && state.Archived && remove
+	state.storageTeam, _ = state.Meta["teamName"].(string)
+	for _, team := range teams {
+		if team.Name == state.storageTeam {
+			state.storageTeam = team.Spec.EffectiveTeamName(team.Name)
+			break
+		}
+	}
 	return &state, token, true
 }
 
@@ -216,6 +225,20 @@ func (h *TaskRoomArchiveHandler) Mutate(action string) http.HandlerFunc {
 		if !state.IsTask || !allowed {
 			httputil.WriteError(w, 403, "operation requires an authorized role and an eligible task room")
 			return
+		}
+		if action == "delete" {
+			dirs, err := taskRoomDirectories(r.Context(), h.deps.OSS, r.PathValue("roomId"), state.storageTeam)
+			if errors.Is(err, errActiveTaskRoom) {
+				httputil.WriteError(w, http.StatusConflict, err.Error())
+				return
+			}
+			if err == nil {
+				err = clearTaskRoomDirectories(r.Context(), h.deps.OSS, dirs)
+			}
+			if err != nil {
+				httputil.WriteError(w, http.StatusServiceUnavailable, "task files could not be fully removed; retry while the room is archived")
+				return
+			}
 		}
 		status, body, err := h.request(r.Context(), token, http.MethodPost, taskRoomPath(r.PathValue("roomId"), action))
 		if err != nil {

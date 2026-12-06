@@ -80,6 +80,10 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                         "pass the target task room as a room:!room:domain string."
                     ),
                 },
+                "taskId": {
+                    "type": "string",
+                    "description": "Task that owns a long report when sending to a different room. Omit for non-task messages or when sending directly to the task room.",
+                },
                 "replyRoute": {
                     "type": "object",
                     "description": (

@@ -385,3 +385,33 @@ def test_global_report_pointer_resolves_from_a_team_workspace(tmp_path, monkeypa
     assert sender[3] == receiver[3]
     assert sent["content"]["m.mentions"] == {"user_ids": [LEADER]}
     assert not (tmp_path / "shared/reports").exists()
+
+
+def test_report_in_task_room_is_stored_under_the_assigned_execution(tmp_path, monkeypatch):
+    capture = _prepare(tmp_path, monkeypatch)
+    monkeypatch.setenv("AGENTTEAMS_CONTROLLER_URL", "http://controller")
+    monkeypatch.setattr(sys.modules["mcp.message_tool"], "controller_json", lambda route, **kw: {
+        "taskId": "main-id", "executionTaskId": "exec-id", "teamId": "release-team",
+    })
+    text = "\n".join(f"line {i}" for i in range(6))
+    result = _send(tmp_path, text, storage={"sharedPrefix": "teams/release-team/shared"})
+    assert result["ok"], result
+    assert result["fullReportPath"].startswith("shared/tasks/exec-id/reports/")
+    assert (tmp_path / result["fullReportPath"]).read_text() == text + "\n"
+    assert not capture.artifacts
+    assert result["fullReportPath"].removeprefix("shared/") in capture.requests[-1][1]["body"]
+    assert "org.agentteams.report" not in capture.requests[-1][1]
+
+def test_cross_room_report_checks_the_explicit_task_and_uses_its_directory(tmp_path, monkeypatch):
+    capture = _prepare(tmp_path, monkeypatch)
+    monkeypatch.setattr(sys.modules["mcp.message_tool"], "controller_json", lambda route, **kw: {
+        "task": {"id": route.removeprefix("tasks/"), "team": "own-team"},
+    })
+    text = "\n".join(f"line {i}" for i in range(6))
+    denied = _send(tmp_path, text, taskId="main-id", storage={"sharedPrefix": "teams/other-team/shared"})
+    assert not denied["ok"]
+    assert not capture.requests
+    sent = _send(tmp_path, text, taskId="main-id", storage={"sharedPrefix": "teams/own-team/shared"})
+    assert sent["ok"], sent
+    assert sent["fullReportPath"].startswith("shared/tasks/main-id/reports/")
+    assert not capture.artifacts

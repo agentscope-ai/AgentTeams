@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 import os
+import re
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -18,6 +19,7 @@ from mcp.common.paths import _default_global_shared_prefix, _default_shared_pref
 from mcp.room.matrix import _matrix_user_id
 from mcp.transport.coordination import deliver_event
 from mcp.common import refs
+from mcp.common.task_native import controller_json
 
 _filesync = refs.proxy("_filesync")
 _publish_workspace_artifact = refs.proxy("_publish_workspace_artifact")
@@ -450,6 +452,32 @@ def _self_trigger_intent(
     }
 
 
+def _report_directory(arguments: dict[str, Any], room: str, shared_prefix: str) -> str:
+    requested = arguments.get("taskId")
+    safe_id = r"[A-Za-z0-9][A-Za-z0-9._-]*"
+    if requested is not None:
+        if not isinstance(requested, str) or not re.fullmatch(safe_id, requested):
+            raise ValueError("invalid report taskId")
+        task = controller_json("tasks/" + urllib.parse.quote(requested, safe=""), timeout=5).get("task", {})
+        team = task.get("team")
+        expected = f"teams/{team}/shared" if team else "shared"
+        if task.get("id") != requested or shared_prefix != expected:
+            raise ValueError("report taskId does not belong to the shared workspace")
+        return f"shared/tasks/{requested}/reports"
+
+    if os.getenv("AGENTTEAMS_CONTROLLER_URL", "").strip():
+        try:
+            binding = controller_json("tasks/room-context?roomId=" + urllib.parse.quote(room, safe=""), timeout=5)
+        except (OSError, ValueError, KeyError):
+            binding = {}
+        task_id = binding.get("executionTaskId") or binding.get("taskId")
+        team = binding.get("teamId")
+        expected = f"teams/{team}/shared" if team else "shared"
+        if isinstance(task_id, str) and re.fullmatch(safe_id, task_id) and shared_prefix == expected:
+            return f"shared/tasks/{task_id}/reports"
+    return "shared/reports"
+
+
 def message(arguments: dict[str, Any], deps: MessageToolDeps) -> dict[str, Any]:
     action = arguments.get("action") or "send"
     route = deps.reply_route(arguments)
@@ -523,16 +551,21 @@ def message(arguments: dict[str, Any], deps: MessageToolDeps) -> dict[str, Any]:
     send_text = message_text
     report_path: Path | None = None
     attach_report = False
+    report_directory = "shared/reports"
     if _message_type(arguments) not in SELF_TRIGGER_MESSAGE_TYPES:
         lines = message_text.splitlines()
         if len(lines) > 5:
             workspace_dir = _optional_workspace_dir(arguments)
             if workspace_dir is not None:
                 digest = hashlib.sha256(f"{target_id}\0{message_text}".encode("utf-8")).hexdigest()[:16]
-                report_relpath = f"shared/reports/{digest}/report.md"
-                report_path = workspace_dir / report_relpath
                 storage = arguments.get("storage") if isinstance(arguments.get("storage"), dict) else {}
                 shared_prefix = str(storage.get("sharedPrefix") or _default_shared_prefix()).strip("/")
+                try:
+                    report_directory = _report_directory(arguments, target_id, shared_prefix)
+                except (OSError, ValueError, KeyError) as exc:
+                    return {"ok": False, "tool": "message", "error": f"report task unavailable: {exc}"}
+                report_relpath = f"{report_directory}/{digest}/report.md"
+                report_path = workspace_dir / report_relpath
                 global_prefix = str(storage.get("globalSharedPrefix") or _default_global_shared_prefix()).strip("/")
                 # A Manager's shared tree is global; a Team receiver's shared
                 # tree is not. Use the existing read-only global namespace.
@@ -540,6 +573,8 @@ def message(arguments: dict[str, Any], deps: MessageToolDeps) -> dict[str, Any]:
                 if shared_prefix == global_prefix:
                     read_path = report_relpath.replace("shared/", "global-shared/", 1)
                     send_text = "\n".join(lines[:5]) + f"\n…中间 {len(lines) - 5} 行见 {read_path}"
+                elif report_directory != "shared/reports":
+                    send_text = "\n".join(lines[:5]) + f"\n…完整报告见团队共享文件 {report_relpath.removeprefix('shared/')}"
                 else:
                     attach_report = True
                     send_text = "\n".join(lines[:5]) + "\n…完整报告见本房间附件 report.md"
@@ -559,7 +594,7 @@ def message(arguments: dict[str, Any], deps: MessageToolDeps) -> dict[str, Any]:
         content["org.agentteams.requester_route"] = arguments["requesterReplyRoute"]
     if isinstance(arguments.get("workflowEvent"), dict):
         content["org.agentteams.workflow"] = arguments["workflowEvent"]
-    if report_path is not None and len(message_text.encode("utf-8")) <= 16384:
+    if report_path is not None and report_directory == "shared/reports" and len(message_text.encode("utf-8")) <= 16384:
         full_text = message_text
         if isinstance(coordinator_route, dict) and coordinator_route.get("target_session"):
             full_text = "CoordinatorReplyRoute: " + json.dumps(coordinator_route, ensure_ascii=False) + "\n" + full_text
@@ -641,7 +676,7 @@ def message(arguments: dict[str, Any], deps: MessageToolDeps) -> dict[str, Any]:
             attachment = _publish_workspace_artifact(
                 {**arguments, "publishId": f"report-{digest}"},
                 room_id=target_id, source_path=base["fullReportPath"],
-                filename="report.md", expected_prefix="shared/reports",
+                filename="report.md", expected_prefix=report_directory,
                 summary="", mentions=[],
             )
             if attachment.get("status") != "published":

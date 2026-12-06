@@ -80,6 +80,17 @@ func (h *ProjectHandler) reconcileTaskPlan(ctx context.Context, key string) erro
 	if !strings.HasPrefix(coordinationString(main, "room_id"), "!") {
 		return oss.ErrPreconditionFailed
 	}
+	// Correct stale, superseded or decision-blocked nodes before planning, so a
+	// dead run is never reported as running and never re-dispatched as if it
+	// were live.
+	if changed, err := h.reconcileBoardNodes(ctx, key); err != nil {
+		return err
+	} else if changed {
+		main, plan, _, err = h.readTaskPlan(ctx, key, plan.ID)
+		if err != nil {
+			return err
+		}
+	}
 	// Publish the saved plan before creating any executable assignment. A lost
 	// send response retries the same Matrix transaction; a confirmed send is kept
 	// in the plan, including across Controller restarts.

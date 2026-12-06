@@ -381,7 +381,11 @@ func (h *ProjectHandler) projectTaskOutcome(ctx context.Context, key string, chi
 			blockedReview := coordinationMap(child, "blocked_review")
 			resuming := review != nil && review.ReplacementSpec != "" && node["status"] == "blocked" &&
 				blockedReview != nil && node["review_id"] == blockedReview["id"] && node["submission_id"] == review.SubmissionID
-			if (main["status"] != "in_progress" && !((main["status"] == "planned" || main["status"] == "assigned") && child["task_revision"] != nil)) || (taskStatusIsTerminal(coordinationString(node, "status")) && !resuming) {
+			// The board reconciliation already projected a BLOCKED/INTERRUPTED
+			// submission onto this node. The Leader's decision must still be able
+			// to record and replace that projection.
+			preblocked := coordinationString(node, "status") == "blocked" && coordinationString(node, "submission_id") == outcome.SubmissionID
+			if (main["status"] != "in_progress" && !((main["status"] == "planned" || main["status"] == "assigned") && child["task_revision"] != nil)) || (taskStatusIsTerminal(coordinationString(node, "status")) && !resuming && !preblocked) {
 				return nil, fmt.Errorf("main task or node cannot accept this decision")
 			}
 			plan := coordinationMap(main, "task_plan")

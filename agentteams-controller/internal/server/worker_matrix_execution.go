@@ -17,7 +17,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 )
 
-const maxMatrixMessageAttempts = 3
+const maxMatrixExecutionRetries = 3
 const matrixMessageFailure = "处理失败：这条消息多次尝试后仍未完成。已停止重试，后续消息可以继续处理。"
 
 func (h *WorkerMatrixHandler) saveMessageAttemptFailure(ctx context.Context, input *service.WorkerMatrixInput, execution *taskExecution, deviceDelivery bool) error {
@@ -204,7 +204,6 @@ func (h *WorkerMatrixHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 	}
 	switch request.Action {
 	case "claim":
-		wasStarted := execution.Generation > 0
 		mode, err := h.messageRecoveryMode(r.Context(), account, state, input, execution)
 		if err != nil {
 			writeError(w, 503, "Task context authority unavailable")
@@ -234,11 +233,10 @@ func (h *WorkerMatrixHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 		execution.State = "active"
 		if unresolvedOperation(execution.Checkpoint) {
 			execution.State = "needs_verification"
-		} else if mode == "resume" && (!wasStarted || sameProcess || input.NativeCommit != nil) {
+		} else if mode == "resume" {
 			// Deliveries and effect verification never spend inference attempts.
-			// A new process can reopen a session that was only claimed.
 			// The shared CAS below fences the budget across processes and Harnesses.
-			if execution.MessageAttempts < maxMatrixMessageAttempts {
+			if execution.MessageAttempts < 1+maxMatrixExecutionRetries {
 				execution.MessageAttempts++
 			} else if err := h.saveMessageAttemptFailure(r.Context(), input, &execution, r.Header.Get("X-AgentTeams-Reply-Scope") == "device-v1"); err != nil {
 				writeError(w, 503, "unable to save the message failure reply")

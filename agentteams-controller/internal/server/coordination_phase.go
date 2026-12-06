@@ -143,6 +143,9 @@ func (h *CoordinationHandler) NativePhase(w http.ResponseWriter, r *http.Request
 				return
 			}
 			response = map[string]any{"active": false, "retry_queued": queued}
+			if delivery.Status == "failed" {
+				response["failed"] = true
+			}
 			delivery.LeaseUntil = time.Time{}
 		}
 		next, _ := json.Marshal(delivery)

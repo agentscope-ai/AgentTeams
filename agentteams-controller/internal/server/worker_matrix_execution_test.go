@@ -138,16 +138,13 @@ func TestMatrixMessageSavedResultResumesDeliveryInsteadOfInference(t *testing.T)
 	}
 }
 
-func TestMatrixMessageStopsAfterThreeClaimsAndDeliversFailureOnce(t *testing.T) {
+func TestMatrixMessageStopsAfterThreeRetriesAndDeliversFailureOnce(t *testing.T) {
 	f := newMatrixExecutionFixture(t, nil)
-	for i := 0; i < 3; i++ {
+	for i := 0; i < 4; i++ {
 		if response := f.expect("claim", nil, 200); string(response["recovery"]) != `"resume"` {
 			t.Fatalf("attempt %d did not begin: %s", i+1, response)
 		}
 	}
-	view := sessionBody(t, f.native("GET", nil, "", ""))
-	f.native("POST", map[string]any{"instance_id": f.start.InstanceID, "process_id": f.start.ProcessID,
-		"native_ref": "native-session", "native_digest": strings.Repeat("a", 64)}, view["etag"].(string), f.start.ProcessID)
 	f.replace()
 	response := f.expect("claim", nil, 200)
 	var failed taskExecution
@@ -155,7 +152,7 @@ func TestMatrixMessageStopsAfterThreeClaimsAndDeliversFailureOnce(t *testing.T) 
 		t.Fatal(err)
 	}
 	if string(response["recovery"]) != `"deliver"` || !strings.Contains(string(response["saved_result"]), "处理失败") {
-		t.Fatalf("fourth claim resumed inference instead of staging a failure: %s", response)
+		t.Fatalf("fifth claim resumed inference after three retries: %s", response)
 	}
 	again := f.expect("claim", nil, 200)
 	if string(again["execution"]) != string(response["execution"]) {

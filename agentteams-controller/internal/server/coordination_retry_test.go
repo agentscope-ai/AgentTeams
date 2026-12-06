@@ -85,6 +85,33 @@ func TestCoordinationPhaseCallbackIsScopedAndRetryIsDurable(t *testing.T) {
 	if delivery.Replays != 1 {
 		t.Fatal("duplicate callback created another delivery attempt")
 	}
+	delivery.Replays = maxMatrixExecutionRetries
+	delivery.NativeID, delivery.MatrixEventID, delivery.Status = "matrix:$last", "$last", "running"
+	put()
+	if w := call("retry", "$last", "process", "lead-cr"); w.Code != 200 || !strings.Contains(w.Body.String(), `"failed":true`) {
+		t.Fatalf("retry exhaustion was not reported: %d %s", w.Code, w.Body.String())
+	}
+	b, _ = store.GetObject(t.Context(), key)
+	_ = json.Unmarshal(b, &delivery)
+	if delivery.Status != "failed" || delivery.Replays != maxMatrixExecutionRetries || delivery.NativeID != "matrix:$last" {
+		t.Fatalf("exhausted phase remained eligible for inference: %+v", delivery)
+	}
+	if w := call("begin", "$last", "process", "lead-cr"); w.Code != 200 || !strings.Contains(w.Body.String(), `"active":false`) {
+		t.Fatalf("an exhausted phase admitted a new turn: %d %s", w.Code, w.Body.String())
+	}
+	var projected int
+	h.projectEvent = func(_ context.Context, _ coordinationEvent, _, _, room, txn, body string) (string, error) {
+		projected++
+		if room != "!task:test" || txn != delivery.Event.ID+"-failure" || !strings.Contains(body, "已停止重试") {
+			t.Errorf("unexpected terminal notice: room=%s txn=%s body=%s", room, txn, body)
+		}
+		return "$failure", nil
+	}
+	h.step(t.Context(), key)
+	h.step(t.Context(), key)
+	if projected != 1 {
+		t.Fatalf("terminal notice projected %d times", projected)
+	}
 }
 
 func TestCoordinationRegisteredStartReplacementRecoversWithoutEndCallback(t *testing.T) {
@@ -105,6 +132,11 @@ func TestCoordinationRegisteredStartReplacementRecoversWithoutEndCallback(t *tes
 	}
 	if queued, err := h.recoverChangedNativeStart(t.Context(), &delivery); err != nil || !queued || delivery.Replays != 1 {
 		t.Fatalf("lost end callback left phase stuck: %+v %v", delivery, err)
+	}
+	delivery.Replays = maxMatrixExecutionRetries
+	delivery.Status, delivery.NativeID, delivery.NativeStart = "running", "matrix:$last", &old
+	if handled, err := h.recoverChangedNativeStart(t.Context(), &delivery); err != nil || !handled || delivery.Status != "failed" {
+		t.Fatalf("a replacement bypassed the retry limit: %+v %v", delivery, err)
 	}
 }
 

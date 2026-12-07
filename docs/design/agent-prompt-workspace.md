@@ -23,7 +23,7 @@ An intentionally empty file is valid and is not a request to restore defaults.
 | --- | --- | --- |
 | Native system instructions | Harness | No |
 | AgentTeams collaboration protocol and role contract | TeamHarness | No |
-| `AGENTS.md` | User and that Agent | Yes |
+| `AGENTS.md` | Authorized user, Manager, and the owning Worker when self-edit is enabled | Yes |
 | Team/room/task context, active Skills and memory | Runtime | No, through this prompt API |
 
 Harness adapters must include the user prompt once, in addition to the role
@@ -50,16 +50,42 @@ Proposed public API:
 - Equivalent Manager read/write endpoint resolves the Manager's existing
   storage identity, rather than inventing an independent workspace.
 
+### Worker self-edit policy
+
+Add an Agent-level boolean, `allowSelfPromptEdit`, defaulting to `false` for
+existing and newly created Workers, including Leaders. It is a runtime behavior
+setting, not prompt content, and may be persisted in the Worker CR and projected
+into `runtime.yaml`. An authorized administrator or Manager can configure it;
+the Worker cannot change its own switch. Dashboard exposes it alongside the
+prompt editor as “Allow this Agent to edit its own prompt”.
+
+The switch restricts only Worker/Leader self-edit. It is **not** a read-only
+lock on the prompt file and must never prevent a Manager or an authorized
+human from editing a Worker prompt within their existing management scope.
+
+| Authenticated actor and target | Self-edit off | Self-edit on |
+| --- | --- | --- |
+| Authorized human editing a managed Agent | Allow | Allow |
+| Manager editing its own prompt or a Worker in its management scope | Allow | Allow |
+| Worker/Leader editing its own prompt | Deny | Allow |
+| Worker/Leader editing another Agent's prompt | Deny | Deny |
+| Worker/Leader changing its own self-edit switch | Deny | Deny |
+
 The Controller resolves the target from the authenticated resource identity and
 must not accept an arbitrary storage path. A Worker or Leader service account
-may edit only its own `AGENTS.md`; this does not grant generic Worker updates,
-access to other Agents, arbitrary workspace file writes or role changes.
-Console access follows the existing admin/team scope and explicit workspace-file
-write permission. Cross-scope access must not reveal the target's content.
+may edit only its own `AGENTS.md` when enabled; this does not grant generic
+Worker updates, access to other Agents, arbitrary workspace file writes or role
+changes. The Manager retains existing management authority, independent of the
+target's self-edit flag, and may also use the shared CLI. Console access follows
+the existing admin/team scope and explicit workspace-file write permission.
+Cross-scope access must not reveal the target's content. Every prompt write
+requires a concrete ETag regardless of actor; system instructions and the
+TeamHarness role contract remain outside this editable asset.
 
-Agents may improve their own business instructions, for example by persisting a
-learned testing convention. No separate prompt-specific tool is required if the
-Harness can synchronize native file edits with conflict detection. A shared CLI
+Workers may improve their own business instructions when self-edit is enabled,
+for example by persisting a learned testing convention. No separate
+prompt-specific tool is required if the Harness can synchronize native file
+edits with conflict detection. A shared CLI
 provides an explicit, portable alternative, particularly in coding Harnesses
 whose current directory is a repository rather than their Agent workspace:
 
@@ -79,8 +105,14 @@ silently retried: re-read, merge intentionally, and submit the new version.
   apply a complete version at a turn boundary; do not mutate an active prompt
   midway through a model/tool call.
 - For a native local edit, remember the base ETag, publish using the same strict
-  conditional-write protocol, and retain a conflicting local draft separately.
-  Never allow the generic workspace mirror to overwrite this asset blindly.
+  conditional-write protocol and current actor authorization, and retain a
+  conflicting local draft separately. Exclude `AGENTS.md` from all generic
+  workspace mirrors and direct Worker storage writes: a Worker must not evade
+  the disabled switch via a file sync, a cached token, a stale configuration,
+  a bundled package refresh, or direct object-storage writes. Do not load an
+  uncommitted local edit as an authoritative prompt when self-edit is disabled.
+  Controller-side checks use the current setting on every Worker write;
+  a Manager's authorized edit remains permitted with either setting.
 - On successful publish, update the cache and its validator. Subsequent turns
   see the new prompt, including when resuming an existing native session.
 - If the remote store is unavailable, do not treat that as a missing file or
@@ -113,13 +145,13 @@ feature is declared available:
 
 | Component | Remaining change |
 | --- | --- |
-| Controller | Authorize prompt endpoints, retire CR/inline projection, coordinate one-time migration and stop legacy writers |
-| `agt` | Add self-scoped prompt read and conditional update commands |
+| Controller | Authorize prompt endpoints and self-edit switch, retire CR/inline prompt projection, coordinate one-time migration and stop legacy writers |
+| `agt` | Add self-scoped prompt read and conditional update commands for Workers and management-scoped commands for Manager |
 | QwenPaw | Read single workspace prompt, keep TeamHarness middleware role contract separate; remove legacy inline overwrites |
 | Codex / Claude Code | Load workspace `AGENTS.md` into native instructions on every new/resumed turn, avoiding duplicate repository prompt injection |
 | Hermes / DeepSeek | Bind the user asset to native prompt builder; keep Task/role sections separate |
 | OpenClaw / OpenHuman | Verify native file inputs and migrate legacy generated files without weakening system contract |
-| Dashboard | One shared editor for Manager, Leader and Worker, including version conflict UX |
+| Dashboard | One shared editor for Manager, Leader and Worker, including version conflict UX and Worker self-edit switch |
 
 ## Acceptance criteria
 
@@ -128,4 +160,9 @@ conversation reuse, restart, migration and upgrade. Confirm the next turn uses
 the saved prompt once, preserving all role and collaboration instructions. Run
 the full development squad flow with Manager/Leader/Worker prompts after migration.
 Check that concurrent user/Agent edits reject stale revisions, empty prompts remain
-empty, and no cross-Agent writes or privilege changes are possible.
+empty, and no Worker/Leader cross-Agent writes or privilege changes are possible.
+Verify that the self-edit switch defaults off, that a Worker cannot change it,
+that disabling it invalidates previously authorized Worker write attempts, and
+that Manager plus authorized human edits still succeed for the same Worker with
+the switch off. Exercise both CLI and local-file synchronization paths as well
+as the Dashboard control; do not accept a UI-only restriction as enforcement.

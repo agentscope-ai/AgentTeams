@@ -154,13 +154,28 @@ func (h *gatewayAssets) models(ctx context.Context, req gatewayAssetRequest) (an
 		if err == nil && req.Name != "" && v == nil {
 			return nil, assetError(404, "model provider not found")
 		}
+		if err != nil {
+			return nil, err
+		}
+		descriptions, _, err := h.resources.modelDescriptions(ctx)
+		if err != nil {
+			return nil, assetError(503, "connection descriptions could not be read")
+		}
+		addModelDescriptions(v, descriptions)
 		maskProviderTokens(v)
-		return v, err
-	case "save":
+		return v, nil
+	case "save", "save-with-description":
 		provider := decodeObject(req.Input)
 		name := textField(provider["name"])
 		if !validModelName(name) {
 			return nil, assetError(400, "invalid provider name")
+		}
+		description, err := popModelDescription(provider)
+		if err != nil {
+			return nil, assetError(400, err.Error())
+		}
+		if req.Action == "save-with-description" && description == nil {
+			return nil, assetError(400, "description is required for this action")
 		}
 		if req.Update {
 			value, err := h.ai(ctx, "GET", "providers", name, nil)
@@ -170,6 +185,14 @@ func (h *gatewayAssets) models(ctx context.Context, req gatewayAssetRequest) (an
 			previous := object(value)
 			if previous == nil {
 				return nil, assetError(404, "model provider not found")
+			}
+			if description != nil && len(provider) == 1 {
+				if err := h.resources.saveModelDescription(ctx, name, *description); err != nil {
+					return nil, assetError(503, "description could not be saved")
+				}
+				addModelDescriptions(previous, map[string]string{name: *description})
+				maskProviderTokens(previous)
+				return previous, nil
 			}
 			tokens, _ := provider["tokens"].([]any)
 			if len(tokens) == 0 {
@@ -201,7 +224,7 @@ func (h *gatewayAssets) models(ctx context.Context, req gatewayAssetRequest) (an
 		if req.Update {
 			method, target = "PUT", name
 		}
-		_, err := h.ai(ctx, method, "providers", target, provider)
+		_, err = h.ai(ctx, method, "providers", target, provider)
 		if err != nil {
 			return nil, err
 		}
@@ -209,7 +232,16 @@ func (h *gatewayAssets) models(ctx context.Context, req gatewayAssetRequest) (an
 		if err != nil {
 			return nil, assetError(502, "model connection saved, but route synchronization failed; retry save with update=true")
 		}
-		return map[string]any{"name": name, "ready": route != "", "route": route, "message": "model connection saved; bind a Worker and verify its gateway identity before reporting it usable"}, nil
+		if description != nil {
+			if err := h.resources.saveModelDescription(ctx, name, *description); err != nil {
+				return nil, assetError(503, "connection saved, but its description could not be saved; retry save with update=true")
+			}
+		}
+		result := map[string]any{"name": name, "ready": route != "", "route": route, "message": "model connection saved; bind a Worker and verify its gateway identity before reporting it usable"}
+		if description != nil && *description != "" {
+			result["description"] = *description
+		}
+		return result, nil
 	case "verify", "probe":
 		return h.probeModel(ctx, req)
 	case "bind":

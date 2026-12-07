@@ -141,6 +141,12 @@ credentials:
   llmBaseUrl: https://your-provider.example.com/v1
 ```
 
+Model connection descriptions are optional display metadata. Controller keeps
+them in a single ConfigMap, `agentteams-model-connection-metadata`, using
+`descriptions.json` to map connection IDs to descriptions. Dashboard and the
+Manager share it. Preserve this ConfigMap when migrating installations if you
+want to retain the descriptions. It must not contain credentials.
+
 Internal model connectivity tests can be approved dynamically in Dashboard under
 **Models → Internal allowlist**. Only administrators can change
 the policy. Controller saves it in the namespace's `agentteams-model-probe-policy`

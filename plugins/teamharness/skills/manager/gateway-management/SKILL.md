@@ -51,6 +51,7 @@ agt gateway models verify --worker worker-name
 
 ```yaml
 name: connection-name
+description: 生产环境通用模型 # optional; omit when the user did not provide one
 type: openai
 protocol: openai/v1
 tokens: [USER_SUPPLIED_API_KEY]
@@ -59,6 +60,15 @@ rawConfigs:
   modelMapping:
     team-chat: actual-upstream-model-id
 ```
+
+For a new connection, use a stable ID of 1–40 lowercase ASCII letters, digits,
+or hyphens, starting and ending with a letter or digit. Do not put Chinese or
+spaces in the ID. Put a user-provided label or note in the optional
+`description` (up to 256 characters, including Chinese). In a confirmation,
+list, or detail reply, show the connection ID and its description when set.
+Never use the description in route or model bindings. To edit only the
+description, supply only `name` and `description` with `save --update`;
+an explicit empty string clears it, while omission preserves it.
 
 Use an existing secret file or user-supplied credential; do not echo the key in
 commands, messages or reports. For changes to an existing connection use

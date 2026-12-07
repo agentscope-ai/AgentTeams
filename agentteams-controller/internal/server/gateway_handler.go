@@ -18,6 +18,7 @@ import (
 // GatewayHandler handles /api/v1/gateway/* requests using the unified gateway.Client.
 type GatewayHandler struct {
 	gw                     gateway.Client
+	resources              *ResourceHandler
 	fallbackConfigWritable bool
 }
 

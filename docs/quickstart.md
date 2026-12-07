@@ -104,6 +104,20 @@ docker ps --filter name=agentteams-worker
 
 Wait until `alice` reaches `Running`, and confirm that its conversation appears in Dashboard.
 
+### Persistent tools on Docker Workers
+
+Docker Workers using Codex, QwenPaw, Hermes, DeepSeek,
+OpenHuman, or Claude Code automatically get a named volume at `/opt/agent-data`.
+Install tools under `/opt/agent-data/tools` and put executables in
+`/opt/agent-data/tools/bin`, which the Harness adds to `PATH`.
+The same volume is mounted when the Worker container is replaced. The Worker
+can start without the volume if Docker cannot create it. Look for the
+`WorkerVolumeCreateFailed` warning on the Worker in that case.
+
+Each Harness continues to enforce its file permissions. For example, writing
+outside the DeepSeek session workspace may require its normal escalation
+approval. Keep Task deliverables in the Task output directory.
+
 ## Step 4: Complete your first task
 
 Open Alice's conversation in Dashboard and send:

@@ -79,6 +79,16 @@ func SupportsAutonomousChecks(runtime string) bool {
 	}
 }
 
+// SupportsDockerWorkerVolume reports whether the Harness supports persistent tools.
+func SupportsDockerWorkerVolume(runtime string) bool {
+	switch runtime {
+	case RuntimeCodex, RuntimeQwenPaw, RuntimeHermes, RuntimeDeepSeekHarness, RuntimeOpenHuman, RuntimeClaudeCode:
+		return true
+	default:
+		return false
+	}
+}
+
 // UsesMemberRuntimeConfig reports whether a runtime consumes the
 // controller-projected agents/<runtimeName>/runtime/runtime.yaml contract.
 func UsesMemberRuntimeConfig(runtime string) bool {

@@ -296,16 +296,29 @@ func (h *LifecycleHandler) EnsureReady(w http.ResponseWriter, r *http.Request) {
 
 		// Directly operate on backend for immediate response
 		if b != nil {
-			if err := b.Start(r.Context(), name); err != nil {
+			startErr := b.Start(r.Context(), name)
+			if startErr != nil && errors.Is(startErr, backend.ErrNotFound) {
+				// The CR row exists but the backend resource was removed out-of-band.
+				// Re-materialize the container from the worker spec, then start it so
+				// ensure-ready can recover an orphaned row instead of answering 502
+				// indefinitely (issue #1803).
+				createReq := backend.CreateRequest{Name: name, Runtime: worker.Spec.Runtime, Image: worker.Spec.Image}
+				if _, cerr := b.Create(r.Context(), createReq); cerr != nil && !errors.Is(cerr, backend.ErrConflict) {
+					log.Printf("[WARN] ensure-ready recreate worker %s: %v", name, cerr)
+				} else {
+					startErr = b.Start(r.Context(), name)
+				}
+			}
+			if startErr != nil {
 				// A failed start means the container's state is unknown (it may
 				// have been removed, or the daemon rejected the start). Do NOT
 				// claim Phase "Running" and do NOT answer 200: the declarative
 				// spec update above is still in place, so the reconciler will
 				// (re)create the container and report the true phase. Same
 				// contract as Restart (502 on a backend start failure).
-				log.Printf("[ERROR] ensure-ready start worker %s: %v (reconciler will retry)", name, err)
+				log.Printf("[ERROR] ensure-ready start worker %s: %v (reconciler will retry)", name, startErr)
 				h.setReady(name, false)
-				httputil.WriteError(w, http.StatusBadGateway, "ensure-ready: start worker failed: "+err.Error())
+				httputil.WriteError(w, http.StatusBadGateway, "ensure-ready: start worker failed: "+startErr.Error())
 				return
 			}
 		}

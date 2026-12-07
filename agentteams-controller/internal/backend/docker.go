@@ -124,6 +124,10 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 	req.Runtime = ResolveRuntime(req.Runtime, req.RuntimeFallback)
 
 	// Default image fallback
+	// imageExplicit records whether the caller pinned spec.image: only
+	// operator-configured defaults are eligible for the local-image fallback
+	// below (issue #1802).
+	imageExplicit := req.Image != ""
 	image := req.Image
 	if image == "" {
 		switch {
@@ -160,6 +164,16 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 	}
 	if image == "" {
 		return nil, fmt.Errorf("no image configured for runtime %q", req.Runtime)
+	}
+	// Default-image local fallback (issue #1802): when the resolved image tag
+	// is not present locally, reuse another locally present tag of the same
+	// repository instead of failing the container pull silently. An explicit
+	// spec.image is never rewritten.
+	if !imageExplicit {
+		if alt, ok := d.localImageFallback(ctx, image); ok {
+			log.Printf("[Docker] default worker image %q not present locally; falling back to locally present %q", image, alt)
+			image = alt
+		}
 	}
 	req.Image = image
 
@@ -1029,6 +1043,64 @@ func (d *DockerBackend) inspectImage(ctx context.Context, image string) (*docker
 	return &info, nil
 }
 
+// localImageFallback reports whether a locally present tag of the same
+// repository can stand in for image, and returns that tag. It never pulls.
+// Used for operator-configured default worker images whose pinned tag is
+// missing locally (issue #1802); an explicit spec.image never reaches here.
+func (d *DockerBackend) localImageFallback(ctx context.Context, image string) (string, bool) {
+	if info, err := d.inspectImage(ctx, image); err == nil && info != nil {
+		return image, false // already present locally: nothing to fall back to
+	}
+	repo := image
+	if i := strings.LastIndex(image, ":"); i > strings.LastIndex(image, "/") {
+		repo = image[:i]
+	}
+	list, err := d.listLocalImages(ctx)
+	if err != nil {
+		return "", false
+	}
+	best := ""
+	var bestCreated int64 = -1
+	for _, entry := range list {
+		for _, tag := range entry.RepoTags {
+			if !strings.HasPrefix(tag, repo+":") {
+				continue
+			}
+			if entry.Created > bestCreated {
+				best, bestCreated = tag, entry.Created
+			}
+		}
+	}
+	return best, best != ""
+}
+
+// dockerImageListEntry is the subset of GET /images/json this package reads.
+type dockerImageListEntry struct {
+	RepoTags []string `json:"RepoTags"`
+	Created  int64    `json:"Created"`
+}
+
+// listLocalImages returns the local image list without pulling anything.
+func (d *DockerBackend) listLocalImages(ctx context.Context) ([]dockerImageListEntry, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://localhost/images/json", nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := d.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("docker image list: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("docker image list failed (status %d)", resp.StatusCode)
+	}
+	var entries []dockerImageListEntry
+	if err := json.NewDecoder(resp.Body).Decode(&entries); err != nil {
+		return nil, fmt.Errorf("decode docker image list: %w", err)
+	}
+	return entries, nil
+}
+
 // ensureImage returns local image metadata, pulling a missing image first.
 func (d *DockerBackend) ensureImage(ctx context.Context, image string) (*dockerImageInfo, error) {
 	info, err := d.inspectImage(ctx, image)
@@ -1047,8 +1119,11 @@ func (d *DockerBackend) ensureImage(ctx context.Context, image string) (*dockerI
 		return nil, fmt.Errorf("docker image pull: %w", err)
 	}
 	// Read full body to wait for pull completion (Docker streams progress JSON)
-	io.Copy(io.Discard, pullResp.Body)
+	body, _ := io.ReadAll(pullResp.Body)
 	pullResp.Body.Close()
+	if pullResp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("docker image pull %s failed (status %d): %s", image, pullResp.StatusCode, firstNonEmptyTrimmed(string(body)))
+	}
 
 	info, err = d.inspectImage(ctx, image)
 	if err != nil {

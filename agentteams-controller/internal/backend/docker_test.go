@@ -1173,3 +1173,37 @@ func TestDockerSelectsBubblewrapByImage(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalImageFallback(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/images/json", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode([]dockerImageListEntry{
+			{RepoTags: []string{"agentteams/agentteams-harness-pi:r357-roleplus-local"}, Created: 200},
+			{RepoTags: []string{"agentteams/agentteams-harness-pi:r352-handoff-local"}, Created: 100},
+			{RepoTags: []string{"other/image:latest"}, Created: 300},
+		})
+	})
+	mux.HandleFunc("/images/agentteams/agentteams-harness-pi:r357-roleplus-local/json", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"Id":"sha256:1111"}`))
+	})
+	mux.HandleFunc("/images/", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) })
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	b := newTestDockerBackend(t, srv.URL)
+
+	// A missing tag falls back to the newest local tag of the same repository.
+	got, ok := b.localImageFallback(t.Context(), "agentteams/agentteams-harness-pi:r352-handoff-local")
+	if !ok || got != "agentteams/agentteams-harness-pi:r357-roleplus-local" {
+		t.Fatalf("fallback = %q, %v; want r357-roleplus-local, true", got, ok)
+	}
+
+	// An already-present tag has no fallback.
+	if got, ok := b.localImageFallback(t.Context(), "agentteams/agentteams-harness-pi:r357-roleplus-local"); ok {
+		t.Fatalf("present image must not fall back, got %q", got)
+	}
+
+	// A repository with no local tags has no fallback.
+	if got, ok := b.localImageFallback(t.Context(), "nowhere/image:tag"); ok {
+		t.Fatalf("unrelated repository must not fall back, got %q", got)
+	}
+}

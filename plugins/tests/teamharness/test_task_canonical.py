@@ -297,6 +297,19 @@ def test_amend_is_a_fenced_mutation_with_exact_saved_spec(monkeypatch):
     assert not guard.confirmed(args, dict(result, task=dict(result['task'], id='other')))
 
 
+def test_main_amend_accepts_a_correction_receipt_with_the_original_spec(monkeypatch):
+    monkeypatch.setenv('AGENTTEAMS_CONTROLLER_URL', 'http://own-fixture')
+    ledger = Ledger()
+    args = {'action': 'amend', 'taskId': 'main', 'spec': 'new review requirement',
+            'note': 'add omitted review', 'replacementNodes': [{'id': 'review'}]}
+    result = {'effect': 'committed', 'correctionId': 'correction-1',
+              'task': {'id': 'main', 'spec': 'original request', 'status': 'in_progress'}}
+    call = Mock(return_value=result)
+    assert guard.run(args, call, rpc=ledger) == result
+    assert [row['mode'] for row in ledger.calls] == ['begin', 'finish']
+    assert not guard.confirmed(args, {key: value for key, value in result.items() if key != 'correctionId'})
+
+
 def test_ambiguous_amend_is_never_blindly_replayed(monkeypatch):
     monkeypatch.setenv('AGENTTEAMS_CONTROLLER_URL', 'http://own-fixture')
     ledger = Ledger()

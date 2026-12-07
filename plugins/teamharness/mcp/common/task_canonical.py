@@ -83,7 +83,8 @@ def confirmed(arguments, result):
         return task.get('id') == arguments.get('taskId') and task.get('status') == 'in_progress'
     if arguments['action'] == 'amend':
         return (result.get('effect') == 'committed' and task.get('id') == arguments.get('taskId')
-                and task.get('spec') == arguments.get('spec'))
+                and (task.get('spec') == arguments.get('spec') or
+                     bool(arguments.get('replacementNodes') and result.get('correctionId'))))
     if arguments['action'] == 'cancel':
         return task.get('id') == arguments.get('taskId') and task.get('status') == 'cancelled'
     return arguments['action'] == 'files_put' and bool(result.get('artifactId')) and bool(result.get('version'))

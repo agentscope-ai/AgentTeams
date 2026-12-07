@@ -485,6 +485,9 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 				if json.Unmarshal(data, &completion) != nil || !validArtifactDigest(completion.ReportSHA256) {
 					return reject()
 				}
+				if e.Kind == "main_task_completed" && coordinationString(project, "task_correction_id") != "" && e.DeliveryID != completion.ID {
+					return reject()
+				}
 				e.Artifacts = completion.Artifacts
 				reportDigest = completion.ReportSHA256
 				reportKey = coordinationPlanPath(e, "artifacts/"+reportDigest)
@@ -548,6 +551,9 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 	}
 	if e.MainTaskID != "" {
 		fence = e.StorageTeam + "\x00" + fence
+	}
+	if e.Kind == "main_task_completed" && e.DeliveryID != "" {
+		fence += "\x00" + e.DeliveryID
 	}
 	digest := sha256.Sum256([]byte(e.Kind + "\x00" + e.Actor + "\x00" + fence))
 	e.ID = hex.EncodeToString(digest[:16])

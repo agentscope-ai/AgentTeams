@@ -37,7 +37,7 @@ TASK_SCHEMA = {
     "description": (
         "Operate on tasks through the common task-system CLI/API. Interpret Human intent before choosing an operation. "
         "Manager/Leader: create only when current Human intent authorizes dispatch; honor explicit confirmation boundaries and do not invent preparation Tasks. Manager/Leader: cancel the intended existing main task; "
-        "Leader: use amend to update an unfinished execution spec with a change note; the task system persists and delivers the supplement to its assigned Worker. Do not send a separate @ notification; plan only initial required work, never hypothetical correction nodes; handle failures with replacementNodes local IDs (entry dependsOn=[]), then verify and complete the main task; "
+        "Leader: use amend on an unfinished execution to update its requirements, or on a planned main Task with replacementNodes to add missing correction steps. Use local node IDs, with dependsOn=[] on entry nodes. The task system dispatches the supplement; verify all required work before completion. "
         "Worker: begin and submit truthful outputs; write all generated files under the prepared outputDirectory and temporary files under scratchDirectory; keep inputs read-only. Normal planned SUCCESS hands off directly to ready downstream Workers. Use REVISION_NEEDED for failed checks, not SUCCESS. Use task IDs and artifact IDs, not Project or storage paths. "
         "The task system prepares rooms, dispatches dependencies and returns accepted reports/artifacts "
         "to the original conversation automatically. Do not send duplicate notifications. "
@@ -48,7 +48,7 @@ TASK_SCHEMA = {
         "type": "object", "required": ["action"], "additionalProperties": False,
         "properties": {
             "action": {"type": "string", "enum": list(_ACTIONS)},
-            "taskId": {"type": "string", "description": "Required except create. Use the task-system ID, not a local step alias. For amend, use the execution node's Task ID, not the main Task ID."},
+            "taskId": {"type": "string", "description": "Required except create. Use the public Task ID. For amend, use an execution ID to update its requirements or the main Task ID with replacementNodes to add missing steps."},
             "leader": {"type": "string", "description": "For create: registered Leader name."},
             "title": {"type": "string", "description": "For create: concise original request title."},
             "inputId": {"type": "string", "description": "For create: source input reference supplied by the framework; required when more than one message could be the original request. This is not a room, Project or storage path."},
@@ -84,7 +84,7 @@ TASK_SCHEMA = {
 
 TASK_SCHEMA["inputSchema"]["properties"]["replacementNodes"] = {
     **copy.deepcopy(TASK_SCHEMA["inputSchema"]["properties"]["nodes"]),
-    "description": "For amend or reject: replace this unfinished or failed step with a new DAG, such as Developer fix then independent Reviewer. For amend, spec supplies updated requirements; for reject, replacementSpec is required. Entry nodes inherit this step's upstream inputs; downstream receives all corrected outputs and waits for the complete correction DAG. Use local IDs only. The main Task and prior attempts are retained.",
+    "description": "Use local IDs only. With an execution ID, amend or reject can replace that unfinished or failed step. With a main Task ID, amend adds missing correction nodes and their entries inherit the current accepted outputs. For amend provide spec; for reject provide replacementSpec. The Task retains its prior attempts.",
 }
 
 
@@ -110,10 +110,10 @@ def schema(role: str) -> dict:
             "set leader to your own registered identity and use the supplied Human input reference. "
             "Preserve its receipt and wait for the admitted handoff before plan. "
             "Use plan/review/completion only for the framework-prepared Task phase. With plan, include the room overview alongside nodes. "
-            "Use amend on an unfinished execution in your registered Team: taskId is that execution node's Task ID, spec is its full updated requirements, and note explains the change. The Task system persists and delivers the supplement to its assigned Worker; do not send a separate @. replacementSpec is for reject, not amend. "
+            "Use amend on an unfinished execution in your registered Team: use its execution ID, updated spec and note. To add omitted work such as an independent review, use amend with the main Task ID, spec, note and replacementNodes. This is available in ordinary task-room follow-ups and at final acceptance, including after completion. Entry nodes inherit accepted outputs; the main Task waits for the new steps. Resume a withdrawn Task only on a fresh Human instruction. "
             "With replacementNodes you can reassign or restructure that node before submission, preserving its history and downstream dependencies. Unverified in-flight effects must be resolved before structural replacement. "
             "After structural amendment, continue the replacement nodes, not the retired node. For submitted or blocked candidates use reject with their exact submissionId and correction DAG. "
-            "During final acceptance, if reviewed evidence identifies a defect in an accepted step, use rework with the accepted execution taskId, submissionId, correction spec and note. The system reruns the affected steps on the saved graph."
+            "If an accepted result is itself defective, use rework from its Task room or the prepared final acceptance, with the exact execution taskId, submissionId, correction spec and note. The system reruns the affected steps on the saved graph."
         )
     properties = result["inputSchema"]["properties"]
     fields = {"action", "taskId"}

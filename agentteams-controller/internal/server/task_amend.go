@@ -62,6 +62,10 @@ func (h *ProjectHandler) AmendTask(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 503, "execution snapshot unavailable")
 			return
 		}
+		if task["task_kind"] == "main" && len(input.ReplacementNodes) > 0 {
+			h.amendMainTask(w, r, key, team, id, input, strict)
+			return
+		}
 		mainID := coordinationString(task, "main_task_id")
 		if task["task_kind"] != "execution" || !isSafeTaskID(mainID) {
 			writeError(w, 409, "amend requires a planned execution")

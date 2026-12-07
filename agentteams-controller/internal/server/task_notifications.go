@@ -52,6 +52,22 @@ func (h *ProjectHandler) flushTaskNotification(ctx context.Context, key, kind st
 		if intent.Status == "superseded" {
 			return taskNotificationStatus{Status: "superseded"}
 		}
+		// Normal dispatch and pending-intent recovery both pass here before
+		// admitting the assignment to the outbox.
+		if kind == "assigned" && len(task["task_plan_id"]) > 0 {
+			var execution map[string]any
+			if json.Unmarshal(body, &execution) != nil || !isSafeTaskID(intent.Event.MainTaskID) {
+				return taskNotificationStatus{Status: "pending", Error: "assignment task snapshot unavailable"}
+			}
+			mainKey := path.Join(path.Dir(path.Dir(key)), intent.Event.MainTaskID, "meta.json")
+			main, plan, _, err := h.readTaskPlan(ctx, mainKey, coordinationString(execution, "task_plan_id"))
+			if err != nil || execution["room_id"] != plan.RoomID || taskStatusIsTerminal(coordinationString(main, "status")) {
+				return taskNotificationStatus{Status: "pending", Error: "assignment task room unavailable"}
+			}
+			if err := h.coordination.ensureTaskPlanWorkerInRoom(ctx, main, plan, coordinationString(execution, "assigned_to")); err != nil {
+				return taskNotificationStatus{Status: "pending", Error: err.Error()}
+			}
+		}
 		// A direct Leader intake keeps the original reply route but moves planning
 		// to a durable Task room before admitting its internal wake-up.
 		if kind == "handoff" && intent.ActorRole == authpkg.RoleTeamLeader && intent.Event.Actor == intent.Event.Recipient {

@@ -20,19 +20,21 @@ import (
 // A separate framework ledger fences ambiguous canonical CLI calls without
 // blocking their own Task transactions with a generic started operation.
 type canonicalNativeOperation struct {
-	sourceActor   string         // Current authenticated Matrix identity, resolved for this request only.
-	Generation    uint64         `json:"generation,omitempty"`
-	Action        string         `json:"action"`
-	SourceEventID string         `json:"source_event_id,omitempty"`
-	SubmissionID  string         `json:"submission_id,omitempty"`
-	ReworkID      string         `json:"rework_id,omitempty"`
-	ID            string         `json:"id"`
-	Intent        string         `json:"intent"`
-	State         string         `json:"state"`
-	TaskKey       string         `json:"task_key,omitempty"`
-	TaskID        string         `json:"task_id,omitempty"`
-	Team          string         `json:"team,omitempty"`
-	Result        map[string]any `json:"result,omitempty"`
+	sourceActor     string         // Current authenticated Matrix identity, resolved for this request only.
+	Generation      uint64         `json:"generation,omitempty"`
+	Action          string         `json:"action"`
+	SourceEventID   string         `json:"source_event_id,omitempty"`
+	SubmissionID    string         `json:"submission_id,omitempty"`
+	ReworkID        string         `json:"rework_id,omitempty"`
+	CorrectionID    string         `json:"correction_id,omitempty"`
+	CompletionRound string         `json:"completion_round,omitempty"`
+	ID              string         `json:"id"`
+	Intent          string         `json:"intent"`
+	State           string         `json:"state"`
+	TaskKey         string         `json:"task_key,omitempty"`
+	TaskID          string         `json:"task_id,omitempty"`
+	Team            string         `json:"team,omitempty"`
+	Result          map[string]any `json:"result,omitempty"`
 }
 type canonicalNativeRequest struct {
 	Mode                string            `json:"mode"`
@@ -178,6 +180,7 @@ func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Req
 			Status       string `json:"status"`
 			SubmissionID string `json:"submission_id"`
 			ResultStatus string `json:"result_status"`
+			CorrectionID string `json:"task_correction_id"`
 			Execution    struct {
 				Generation uint64 `json:"generation"`
 			} `json:"execution"`
@@ -194,10 +197,28 @@ func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Req
 				"error": "invalid_task_target", "message": "This candidate requires rejection or revision. Accept requires a successful result."})
 			return "", scope, false
 		}
-		if input.Mode == "begin" && scope.Action == "amend" && task.Kind == "main" {
-			httputil.WriteJSON(w, http.StatusConflict, map[string]any{"ok": false, "effect": "none", "error": "invalid_task_target",
-				"message": "amend requires an execution node; use the current blocked candidate's rejection with replacement instructions to continue"})
-			return "", scope, false
+		if input.Mode == "begin" && scope.Action == "amend" {
+			var amendment taskAmendRequest
+			encoded, _ := json.Marshal(input.Arguments)
+			_ = json.Unmarshal(encoded, &amendment)
+			if task.Kind == "main" {
+				if len(amendment.ReplacementNodes) == 0 {
+					httputil.WriteJSON(w, http.StatusConflict, map[string]any{"ok": false, "effect": "none", "error": "invalid_task_target",
+						"message": "amend requires an execution node for a spec update; supply replacementNodes to add a correction to a planned main Task"})
+					return "", scope, false
+				}
+				plan := taskPlanRequest{Nodes: amendment.ReplacementNodes}
+				if err := normalizeTaskPlan(&plan); err != nil {
+					httputil.WriteJSON(w, http.StatusConflict, map[string]any{"ok": false, "effect": "none", "error": "invalid_task_target", "message": err.Error()})
+					return "", scope, false
+				}
+				amendment.ReplacementNodes = plan.Nodes
+				scope.CorrectionID = mainTaskAmendmentID(id, amendment)
+			} else if task.Kind == "execution" && (task.Status == "submitted" || taskStatusIsTerminal(task.Status)) {
+				httputil.WriteJSON(w, http.StatusConflict, map[string]any{"ok": false, "effect": "none", "error": "invalid_task_target",
+					"message": "execution already submitted or closed; use an exact candidate review, rework, or amend the main Task with correction nodes"})
+				return "", scope, false
+			}
 		}
 		if input.Mode == "begin" && scope.Action == "rework" && (caller.Role != authpkg.RoleTeamLeader || task.Kind != "execution" || task.Status != "completed" || !isSafeTaskID(task.MainTaskID) || scope.SubmissionID == "" || scope.SubmissionID != task.SubmissionID) {
 			httputil.WriteJSON(w, http.StatusConflict, map[string]any{"ok": false, "effect": "none", "error": "invalid_task_target",
@@ -210,6 +231,9 @@ func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Req
 			})
 		}
 		scope.Generation = task.Execution.Generation
+		if scope.Action == "complete" || scope.Action == "get" {
+			scope.CompletionRound = task.CorrectionID
+		}
 		actor = append(actor, "task", team, id)
 	}
 	return canonicalNativeLedgerKey(actor), scope, true
@@ -240,7 +264,11 @@ func (h *ProjectHandler) nativeOperationAuthority(r *http.Request, operation can
 		attempt := coordinationMap(coordinationMap(main, "task_attempts"), operation.TaskID)
 		return map[string]any{"task": publicTaskResource(mainID, operation.Team, main), "reworkId": coordinationString(attempt, "rework_id")}, nil
 	}
-	return map[string]any{"task": publicTaskResource(operation.TaskID, operation.Team, record)}, nil
+	authority := map[string]any{"task": publicTaskResource(operation.TaskID, operation.Team, record)}
+	if operation.CorrectionID != "" && coordinationMap(record, "task_plan_amendments")[operation.CorrectionID] != nil {
+		authority["correctionId"] = operation.CorrectionID
+	}
+	return authority, nil
 }
 
 func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Request) {
@@ -284,6 +312,9 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	intent := canonicalNativeHash([]any{input.Arguments, input.ContentFingerprints, scope.Generation})
+	if scope.CompletionRound != "" && scope.Action == "complete" {
+		intent = canonicalNativeHash([]any{input.Arguments, input.ContentFingerprints, scope.Generation, scope.CompletionRound})
+	}
 	if input.Mode == "admit" || input.Mode == "begin" {
 		if !absent && saved.State != "verified" {
 			authority, err := h.nativeOperationAuthority(r, saved)
@@ -291,19 +322,24 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 				writeError(w, 503, "Task authority unavailable; keep verification fence")
 				return
 			}
-			// Rework's single main-plan CAS persists an exact intent with the
-			// retired execution. Read it back when the native response was lost.
-			if saved.Action == "rework" && saved.ReworkID != "" && authority["reworkId"] == saved.ReworkID {
+			// The main-plan CAS stores the exact change before dispatch. Recover
+			// it from that record if the native tool's response was lost.
+			var planChangeReceipt map[string]any
+			if saved.CorrectionID != "" && authority["correctionId"] == saved.CorrectionID {
+				planChangeReceipt = map[string]any{"task": authority["task"], "effect": "committed", "correctionId": saved.CorrectionID, "dispatchStatus": "pending"}
+			} else if saved.ReworkID != "" && authority["reworkId"] == saved.ReworkID {
+				planChangeReceipt = map[string]any{"task": authority["task"], "reworkId": saved.ReworkID, "reworkedTaskId": saved.TaskID, "dispatchStatus": "pending"}
+			}
+			if planChangeReceipt != nil {
 				saved.State = "verified"
-				saved.Result = map[string]any{"task": authority["task"], "reworkId": saved.ReworkID,
-					"reworkedTaskId": saved.TaskID, "dispatchStatus": "pending"}
+				saved.Result = planChangeReceipt
 				next, _ := json.Marshal(saved)
 				if err := store.PutObjectIfMatchStrict(r.Context(), key, next, contentETag(data)); err != nil {
-					writeError(w, 409, "native operation changed; reread the rework receipt")
+					writeError(w, 409, "native operation changed; reread the plan change receipt")
 					return
 				}
 				if input.Mode == "admit" {
-					httputil.WriteJSON(w, 200, map[string]any{"mode": "admitted", "action": "rework", "result": saved.Result})
+					httputil.WriteJSON(w, 200, map[string]any{"mode": "admitted", "action": saved.Action, "result": saved.Result})
 				} else if saved.Intent == intent {
 					httputil.WriteJSON(w, 200, map[string]any{"mode": "recovered", "operationId": saved.ID, "result": saved.Result})
 				} else {
@@ -311,8 +347,7 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 				}
 				return
 			}
-			if saved.Action == "rework" && saved.ReworkID != "" && input.Mode == "begin" &&
-				scope.Action == "rework" && saved.Intent == intent && authority["reworkId"] == "" {
+			if (saved.ReworkID != "" || saved.CorrectionID != "") && input.Mode == "begin" && saved.Intent == intent {
 				// Retrying the exact request is safe before its plan CAS: even a
 				// concurrent original request can commit only this same round.
 				httputil.WriteJSON(w, 200, map[string]any{"mode": "execute", "operationId": saved.ID})
@@ -336,11 +371,9 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 					task["status"] == "planned" && task["task_plan"] == nil &&
 					(task["tasks"] == nil || valid && len(nodes) == 0)
 			}
-			// AmendTask rejects main Tasks before mutation. The immutable Task
-			// kind proves an old uncertain main amendment cannot have committed;
-			// a CLI error or unchanged spec alone is never this proof.
+			// Legacy spec-only main amendments are rejected before mutation.
 			authoritativeTask, _ := authority["task"].(taskResource)
-			rejectedAmend := saved.State == "unknown" && saved.Action == "amend" &&
+			rejectedAmend := saved.State == "unknown" && saved.Action == "amend" && saved.CorrectionID == "" &&
 				saved.TaskKey == scope.TaskKey && saved.TaskID == scope.TaskID &&
 				authoritativeTask.Kind == "main"
 			// Older clients recorded an invalid accept as uncertain. The same
@@ -387,7 +420,7 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 			}
 		}
 		if input.Mode == "admit" {
-			if saved.Generation != scope.Generation {
+			if saved.Generation != scope.Generation || (saved.Action == "complete" && saved.CompletionRound != scope.CompletionRound) {
 				saved.Result = nil
 			}
 			httputil.WriteJSON(w, 200, map[string]any{"mode": "admitted", "result": saved.Result, "action": saved.Action, "sourceEventId": saved.SourceEventID, "submissionId": saved.SubmissionID})
@@ -481,6 +514,10 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 		} else {
 			if coordinationString(task, "id") != saved.TaskID {
 				writeError(w, 409, "Task receipt identity changed")
+				return
+			}
+			if saved.CorrectionID != "" && (input.Result["correctionId"] != saved.CorrectionID || authority["correctionId"] != saved.CorrectionID) {
+				writeError(w, 409, "correction receipt not durably present")
 				return
 			}
 			field := map[string]string{"plan": "planId", "submit": "submissionId", "complete": "completionId", "begin": "assignmentId"}[saved.Action]

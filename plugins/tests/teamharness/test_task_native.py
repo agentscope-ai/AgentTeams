@@ -608,6 +608,30 @@ def test_plain_room_continuation_rejects_other_room_before_begin(bridge):
     assert calls == ['get']
 
 
+def test_leader_can_rework_exact_accepted_result_in_ordinary_task_room(bridge, monkeypatch):
+    import task_canonical
+    monkeypatch.setattr(task_canonical, 'admit', lambda _: {'ok': True})
+    calls = []
+    task = {'id': 'exec-one', 'kind': 'execution', 'roomId': '!task:test',
+            'mainTaskId': 'main', 'status': 'completed', 'submissionId': 'accepted-one'}
+
+    def call(args):
+        calls.append(args['action'])
+        if args['action'] == 'get':
+            return {'task': task}
+        return {'ok': False, 'effect': 'none'}
+
+    payload = {'operation': 'task', 'context': {'role': 'leader', 'sourceRoom': '!task:test'},
+               'arguments': {'action': 'rework', 'taskId': 'exec-one', 'submissionId': 'accepted-one',
+                             'spec': 'Fix the accepted result', 'note': 'QA found an error'}}
+    bridge.invoke(payload, call=call)
+    assert calls == ['get', 'rework']
+    payload['context']['sourceRoom'] = '!other-task:test'
+    with pytest.raises(ValueError, match='current main Task'):
+        bridge.invoke(payload, call=call)
+    assert calls == ['get', 'rework', 'get']
+
+
 def test_task_room_context_reads_current_task_and_owned_execution_without_chat(bridge):
     calls = []
     def get(path):

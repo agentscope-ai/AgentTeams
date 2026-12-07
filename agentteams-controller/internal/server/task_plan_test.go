@@ -540,13 +540,33 @@ func TestTaskPlanRecoversPreparedAssignmentAfterQueueOutage(t *testing.T) {
 	if child["status"] != "prepared" {
 		t.Fatalf("failed admission activated execution: %+v", child)
 	}
+	if !mx.joined["@worker:test"] {
+		t.Fatal("Worker did not join the original plan")
+	}
+	delete(mx.joined, "@worker:test")
+	for alias, room := range mx.rooms {
+		for index, user := range room.Invite {
+			if user == "@worker:test" {
+				room.Invite = append(room.Invite[:index], room.Invite[index+1:]...)
+				break
+			}
+		}
+		mx.rooms[alias] = room
+	}
 	fault.fail = false
+	mx.joinBlocked = "worker-token"
+	h.recoverTaskNotifications(t.Context())
+	child, _ = h.coordination.read(t.Context(), "teams/alpha/shared/tasks/"+id+"/meta.json")
+	if child["status"] != "prepared" || coordinationString(coordinationMap(coordinationMap(child, "task_notifications"), "assigned"), "status") != "pending" {
+		t.Fatalf("queued assignment while the Worker was absent: %+v", child)
+	}
+	mx.joinBlocked = ""
 	h.recoverTaskNotifications(t.Context())
 	h.recoverTaskNotifications(t.Context())
 	child, _ = h.coordination.read(t.Context(), "teams/alpha/shared/tasks/"+id+"/meta.json")
 	entries, _, _ := store.ListObjectsRecursive(t.Context(), coordinationPending, "", 100)
-	if child["status"] != "assigned" || len(entries) != 2 || mx.creates != 1 {
-		t.Fatalf("queue recovery duplicated assignment or room: %+v events=%d rooms=%d", child, len(entries), mx.creates)
+	if child["status"] != "assigned" || len(entries) != 2 || mx.creates != 1 || !mx.joined["@worker:test"] {
+		t.Fatalf("queue recovery missed membership or duplicated assignment or room: %+v events=%d rooms=%d joined=%t", child, len(entries), mx.creates, mx.joined["@worker:test"])
 	}
 }
 

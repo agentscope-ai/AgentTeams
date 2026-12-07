@@ -55,6 +55,9 @@ spec:
                 peerMentions:
                   type: boolean
                   description: "Whether team workers can @mention each other in group rooms (default: true)"
+                allowLeaderPromptEdit:
+                  type: boolean
+                  description: "Allow the current Team Leader to edit user prompts of Workers in this Team (default: false)."
                 channelPolicy:
                   type: object
                   description: "Team-wide communication policy overrides (applied to all members)"

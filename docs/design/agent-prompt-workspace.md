@@ -68,19 +68,71 @@ human from editing a Worker prompt within their existing management scope.
 | Authorized human editing a managed Agent | Allow | Allow |
 | Manager editing its own prompt or a Worker in its management scope | Allow | Allow |
 | Worker/Leader editing its own prompt | Deny | Allow |
-| Worker/Leader editing another Agent's prompt | Deny | Deny |
+| Worker editing another Agent's prompt | Deny | Deny |
+| Leader editing a Worker in its own Team | See Team delegation policy | See Team delegation policy |
 | Worker/Leader changing its own self-edit switch | Deny | Deny |
 
 The Controller resolves the target from the authenticated resource identity and
-must not accept an arbitrary storage path. A Worker or Leader service account
-may edit only its own `AGENTS.md` when enabled; this does not grant generic
-Worker updates, access to other Agents, arbitrary workspace file writes or role
-changes. The Manager retains existing management authority, independent of the
+must not accept an arbitrary storage path. A Worker service account may edit
+only its own `AGENTS.md` when enabled; a Leader has the same self-edit rule and
+a separate, narrowly scoped Team delegation rule below. Neither grants generic
+Worker updates, arbitrary workspace file writes or role changes. The Manager
+retains existing management authority, independent of the
 target's self-edit flag, and may also use the shared CLI. Console access follows
 the existing admin/team scope and explicit workspace-file write permission.
 Cross-scope access must not reveal the target's content. Every prompt write
 requires a concrete ETag regardless of actor; system instructions and the
 TeamHarness role contract remain outside this editable asset.
+
+### Team Leader delegation policy
+
+Add a separate Team-level boolean `allowLeaderPromptEdit` (default `false`).
+Display it in Dashboard Team settings as “Allow Leader to edit team Worker
+prompts”. Persist the flag in `Team.spec.allowLeaderPromptEdit`, never the
+prompt text. Existing Team update authority (admin/L1 and Manager) controls the
+switch. Leader and Worker service accounts cannot enable it themselves.
+
+The Team CRUD API and `agt create/update team --allow-leader-prompt-edit=true`
+or `=false` carry the flag. Omission on update preserves the previous setting.
+The current Leader can request an `AGENTS.md` write for an actual Worker member
+of the same Team ONLY when the switch is on and the originating human is
+authorized. The target Worker's `allowSelfPromptEdit` is independent: authorized
+Leader delegation is not a Worker self-edit and does not require that flag.
+
+| Human initiating a request through the current Leader | Team switch off | Team switch on |
+| --- | --- | --- |
+| Installation system admin | Deny delegated write | Allow |
+| L1 human | Deny delegated write | Allow |
+| TeamAdmin of this exact Team | Deny delegated write | Allow |
+| Ordinary L2/L3, other Team's TeamAdmin, or a user with chat access only | Deny | Deny |
+| Unknown origin, autonomous Leader action, or untrusted sender claim | Deny | Deny |
+
+These are additional gates on delegated writes, not restrictions on direct
+authorized human/Manager edits. A Leader cannot edit an Agent outside its Team,
+another Leader, or system prompts through this permission. Its own prompt
+still follows its self-edit flag.
+
+**Chat access is not write authority.** Checking the Leader service account
+alone creates a confused-deputy path: a person who can message the Leader
+could induce it to act on their behalf. The Controller must bind the edit to
+the actual, verified human authorization for the current operation. Resolve
+the originating sender through trusted Matrix/request metadata, or require a
+dedicated authenticated human confirmation if provenance cannot be verified.
+Do not trust a model-provided username, a claimed role in message text, an
+arbitrary event ID supplied by the Agent, or authorization from a previous turn.
+Any authorization must be scoped to the current operation and target, with
+short validity and replay protection; it must not grant reusable edit authority.
+
+On each write, read current Team and Human records rather than accepting a
+cached grant. Validate the authenticated Leader's actual membership/role and
+target's Worker membership; resolve the human from the verified sender's full
+Matrix ID (`Human.status.matrixUserID`). Installation admin is the system-admin
+Human, L1 is `Human.spec.permissionLevel == 1`, and TeamAdmin is the Human
+identified by the target Team's `spec.admin.name` with the Matrix ID matching
+the authoritative Human binding (and `spec.admin.matrixUserId` when populated).
+Reject missing/deleted/ambiguous identities, revoked settings, or membership
+changes. Record initiating Human, acting Leader, target Worker, decision and
+prompt version in audit metadata, without logging the prompt body.
 
 Workers may improve their own business instructions when self-edit is enabled,
 for example by persisting a learned testing convention. No separate
@@ -145,13 +197,13 @@ feature is declared available:
 
 | Component | Remaining change |
 | --- | --- |
-| Controller | Authorize prompt endpoints and self-edit switch, retire CR/inline prompt projection, coordinate one-time migration and stop legacy writers |
+| Controller | Wire prompt endpoints, self-edit switch, and chat-origin authorization for Leader delegation; retire CR/inline prompt projection, coordinate one-time migration and stop legacy writers |
 | `agt` | Add self-scoped prompt read and conditional update commands for Workers and management-scoped commands for Manager |
 | QwenPaw | Read single workspace prompt, keep TeamHarness middleware role contract separate; remove legacy inline overwrites |
 | Codex / Claude Code | Load workspace `AGENTS.md` into native instructions on every new/resumed turn, avoiding duplicate repository prompt injection |
 | Hermes / DeepSeek | Bind the user asset to native prompt builder; keep Task/role sections separate |
 | OpenClaw / OpenHuman | Verify native file inputs and migrate legacy generated files without weakening system contract |
-| Dashboard | One shared editor for Manager, Leader and Worker, including version conflict UX and Worker self-edit switch |
+| Dashboard | One shared editor for Manager, Leader and Worker, including version conflict UX, Worker self-edit switch and Team Leader edit switch |
 
 ## Acceptance criteria
 
@@ -160,9 +212,15 @@ conversation reuse, restart, migration and upgrade. Confirm the next turn uses
 the saved prompt once, preserving all role and collaboration instructions. Run
 the full development squad flow with Manager/Leader/Worker prompts after migration.
 Check that concurrent user/Agent edits reject stale revisions, empty prompts remain
-empty, and no Worker/Leader cross-Agent writes or privilege changes are possible.
+empty, and no unauthorized cross-Agent writes or privilege changes are possible.
 Verify that the self-edit switch defaults off, that a Worker cannot change it,
 that disabling it invalidates previously authorized Worker write attempts, and
 that Manager plus authorized human edits still succeed for the same Worker with
 the switch off. Exercise both CLI and local-file synchronization paths as well
 as the Dashboard control; do not accept a UI-only restriction as enforcement.
+For Leader delegation, exercise requests from system admin, L1, TeamAdmin,
+ordinary L2/L3 and a different team's TeamAdmin with both switch states, including
+forged sender claims, stale origin authorization, revoked privileges, reassigned
+Leader and moved/deleted Worker. Verify a target Worker with self-edit disabled
+can still be edited through authorized Leader delegation while an ordinary
+conversation cannot gain that permission.

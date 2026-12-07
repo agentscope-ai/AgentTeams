@@ -836,6 +836,7 @@ func (h *ResourceHandler) CreateTeam(w http.ResponseWriter, r *http.Request) {
 			Admin:                        req.Admin,
 			HumanMembers:                 req.HumanMembers,
 			WorkerMembers:                req.WorkerMembers,
+			AllowLeaderPromptEdit:        req.AllowLeaderPromptEdit,
 			HeartbeatEvery:               req.HeartbeatEvery,
 			LlmStreamFirstContentTimeout: req.LlmStreamFirstContentTimeout,
 			LlmStreamIdleTimeout:         req.LlmStreamIdleTimeout,
@@ -1015,6 +1016,9 @@ func (h *ResourceHandler) UpdateTeam(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.WorkerMembers != nil {
 			team.Spec.WorkerMembers = req.WorkerMembers
+		}
+		if req.AllowLeaderPromptEdit != nil {
+			team.Spec.AllowLeaderPromptEdit = *req.AllowLeaderPromptEdit
 		}
 		if req.HeartbeatEvery != nil {
 			team.Spec.HeartbeatEvery = *req.HeartbeatEvery
@@ -2097,6 +2101,7 @@ func teamToResponse(t *v1beta1.Team) TeamResponse {
 		Admin:                        t.Spec.Admin,
 		HumanMembers:                 t.Spec.HumanMembers,
 		WorkerMembers:                t.Spec.WorkerMembers,
+		AllowLeaderPromptEdit:        t.Spec.AllowLeaderPromptEdit,
 		HeartbeatEvery:               t.Spec.HeartbeatEvery,
 		TeamRoomID:                   t.Status.TeamRoomID,
 		LeaderDMRoomID:               t.Status.LeaderDMRoomID,

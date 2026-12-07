@@ -416,6 +416,7 @@ func (r WorkerResponse) SpecStatusView() WorkerSpecStatusView {
 // --- Team API types ---
 
 type CreateTeamRequest struct {
+	AllowLeaderPromptEdit        bool                       `json:"allowLeaderPromptEdit,omitempty"`
 	GitHubRepository             string                     `json:"githubRepository,omitempty"`
 	LeaderResponsibilities       string                     `json:"leaderResponsibilities,omitempty"`
 	Name                         string                     `json:"name"`
@@ -440,6 +441,7 @@ type CreateTeamRequest struct {
 }
 
 type UpdateTeamRequest struct {
+	AllowLeaderPromptEdit        *bool                      `json:"allowLeaderPromptEdit,omitempty"`
 	GitHubRepository             *string                    `json:"githubRepository,omitempty"`
 	LeaderResponsibilities       *string                    `json:"leaderResponsibilities,omitempty"`
 	AdminProvided                bool                       `json:"-"`
@@ -501,6 +503,7 @@ type TeamResponse struct {
 
 	GitHubRepository       string `json:"githubRepository,omitempty"`
 	LeaderResponsibilities string `json:"leaderResponsibilities,omitempty"`
+	AllowLeaderPromptEdit  bool   `json:"allowLeaderPromptEdit,omitempty"`
 
 	// SubagentModel exposes the team-wide default (Team.spec.subagentModel) so
 	// frontends can display the model members inherit; per-worker values stay

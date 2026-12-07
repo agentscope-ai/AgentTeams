@@ -226,15 +226,16 @@ func renderWorkerStatusSummary(resp *workerResp) string {
 
 func createTeamCmd() *cobra.Command {
 	var (
-		name                 string
-		teamName             string
-		leaderName           string
-		leaderHeartbeatEvery string
-		workers              string
-		description          string
-		adminName            string
-		adminMatrixID        string
-		peerMentions         bool
+		name                  string
+		teamName              string
+		leaderName            string
+		leaderHeartbeatEvery  string
+		workers               string
+		description           string
+		adminName             string
+		adminMatrixID         string
+		peerMentions          bool
+		allowLeaderPromptEdit bool
 	)
 
 	cmd := &cobra.Command{
@@ -275,6 +276,9 @@ resources, skills, and lifecycle state.`,
 				req["admin"] = map[string]interface{}{"name": adminName, "matrixUserId": adminMatrixID}
 			}
 			req["peerMentions"] = peerMentions
+			if cmd.Flags().Changed("allow-leader-prompt-edit") {
+				req["allowLeaderPromptEdit"] = allowLeaderPromptEdit
+			}
 
 			client := NewAPIClient()
 			var resp map[string]interface{}
@@ -295,6 +299,7 @@ resources, skills, and lifecycle state.`,
 	cmd.Flags().StringVar(&adminName, "admin", "", "Existing Human resource used as Team Admin")
 	cmd.Flags().StringVar(&adminMatrixID, "admin-matrix-id", "", "Expected Matrix user ID for the Team Admin")
 	cmd.Flags().BoolVar(&peerMentions, "peer-mentions", true, "Allow Team Workers to mention peers")
+	cmd.Flags().BoolVar(&allowLeaderPromptEdit, "allow-leader-prompt-edit", false, "Allow the Team Leader to edit prompts of Workers in this team")
 	return cmd
 }
 

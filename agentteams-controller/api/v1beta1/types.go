@@ -532,6 +532,12 @@ type TeamSpec struct {
 	// +kubebuilder:validation:MaxItems=128
 	WorkerMembers []TeamWorkerRef `json:"workerMembers,omitempty"`
 
+	// AllowLeaderPromptEdit permits the current Team Leader to edit the
+	// user-owned AGENTS.md of other Workers in this Team only. Default false.
+	// It does not grant generic Worker updates or change the owning Worker's
+	// self-edit policy.
+	AllowLeaderPromptEdit bool `json:"allowLeaderPromptEdit,omitempty"`
+
 	PeerMentions  *bool              `json:"peerMentions,omitempty"`  // default true
 	ChannelPolicy *ChannelPolicySpec `json:"channelPolicy,omitempty"` // team-wide overrides
 
@@ -579,6 +585,27 @@ type TeamWorkerRef struct {
 	// Role is this member's role within the team: "team_leader" or "worker".
 	// +kubebuilder:validation:Enum=team_leader;worker
 	Role string `json:"role"`
+}
+
+// AllowsLeaderPromptEdit checks current declarative membership, not a cached
+// role or a caller-chosen team name. Self-edit is checked separately.
+func (s TeamSpec) AllowsLeaderPromptEdit(leaderName, workerName string) bool {
+	if !s.AllowLeaderPromptEdit || leaderName == "" || workerName == "" || leaderName == workerName {
+		return false
+	}
+	var leaders, leaderMatches, workerMatches int
+	for _, ref := range s.WorkerMembers {
+		if ref.Role == "team_leader" {
+			leaders++
+			if ref.Name == leaderName {
+				leaderMatches++
+			}
+		}
+		if ref.Name == workerName && ref.Role == "worker" {
+			workerMatches++
+		}
+	}
+	return leaders == 1 && leaderMatches == 1 && workerMatches == 1
 }
 
 func (s TeamSpec) EffectiveTeamName(metadataName string) string {

@@ -120,13 +120,14 @@ func updateWorkerCmd() *cobra.Command {
 
 func updateTeamCmd() *cobra.Command {
 	var (
-		name                 string
-		teamName             string
-		description          string
-		leaderName           string
-		leaderHeartbeatEvery string
-		workers              string
-		peerMentions         bool
+		name                  string
+		teamName              string
+		description           string
+		leaderName            string
+		leaderHeartbeatEvery  string
+		workers               string
+		peerMentions          bool
+		allowLeaderPromptEdit bool
 	)
 
 	cmd := &cobra.Command{
@@ -163,6 +164,9 @@ Create or update each Worker separately to configure its runtime fields.`,
 			if cmd.Flags().Changed("peer-mentions") {
 				req["peerMentions"] = peerMentions
 			}
+			if cmd.Flags().Changed("allow-leader-prompt-edit") {
+				req["allowLeaderPromptEdit"] = allowLeaderPromptEdit
+			}
 
 			if len(req) == 0 {
 				return fmt.Errorf("at least one field must be specified for update")
@@ -185,6 +189,7 @@ Create or update each Worker separately to configure its runtime fields.`,
 	cmd.Flags().StringVar(&leaderHeartbeatEvery, "leader-heartbeat-every", "", "Leader heartbeat interval (e.g. 30m)")
 	cmd.Flags().StringVar(&workers, "workers", "", "Comma-separated existing Worker resource names")
 	cmd.Flags().BoolVar(&peerMentions, "peer-mentions", true, "Allow Team Workers to mention peers")
+	cmd.Flags().BoolVar(&allowLeaderPromptEdit, "allow-leader-prompt-edit", false, "Allow the Team Leader to edit prompts of Workers in this team")
 	return cmd
 }
 

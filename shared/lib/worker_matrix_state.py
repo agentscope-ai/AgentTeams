@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import urllib.error
+from urllib.parse import quote
 
 from task_recovery import Recovery, RecoveryConflict, RecoveryUnavailable
 
@@ -116,6 +117,8 @@ class WorkerMatrix:
         A new native consumer reconnects shared room coverage through backfill;
         it never imports another SDK's token or discards its initial timeline.
         """
+        from runtime_control import GROUP_CONTROL_EVENT
+
         current = self.consumer(snapshot, account=consumer["account"],
                                 device=consumer.get("device", ""), format=consumer["format"])
         if consumer["runtime"] != self.runtime or consumer["token"] != current["token"]:
@@ -128,6 +131,8 @@ class WorkerMatrix:
             batch = timeline["inputs"]
             if room in rooms or any(item["room_id"] != room for item in batch):
                 raise ValueError("One ordered timeline per Matrix room is required")
+            inputs.extend(batch)
+            batch = [item for item in batch if item.get("input", {}).get("type") != GROUP_CONTROL_EVENT]
             previous = snapshot["state"]["rooms"].get(room, {})
             needs_bridge = timeline.get("limited") or (not current["token"] and previous.get("through"))
             if not batch and not needs_bridge:
@@ -140,15 +145,31 @@ class WorkerMatrix:
                     raise RecoveryConflict("Unconnected Matrix timeline needs a backfill token")
                 if gap not in gaps:
                     gaps.append(gap)
-            inputs.extend(batch)
             rooms[room] = {"through": batch[-1]["event_id"] if batch else previous.get("through", ""), "gaps": gaps}
-        return self.ingest(snapshot, {**current, "from_token": current["token"], "token": next_batch}, inputs, rooms)
+        saved = self.ingest(snapshot, {**current, "from_token": current["token"], "token": next_batch}, inputs, rooms)
+        return self.recover_group_controls(saved)
 
     def pending(self, snapshot):
         # The server resolves the Worker prefix from authenticated identity.
         # Native adapters cannot supply another Worker's storage path.
         return [self.recovery.request("GET", "runtime/matrix/events/" + key)
                 for key in snapshot["state"]["pending"]]
+
+    def recover_group_controls(self, snapshot):
+        keys = snapshot["state"].get("group_controls") or []
+        if not keys:
+            return snapshot
+        from group_matrix import GroupRun
+
+        settled = False
+        for key in keys:
+            try:
+                record = self.input(key)
+            except (RecoveryConflict, RecoveryUnavailable):
+                continue  # A later sync retries the durable pending entry.
+            if record:
+                settled = GroupRun.recover_pending(self, snapshot["state"]["active_start"], record) or settled
+        return self.load() if settled else snapshot
 
     def input(self, key):
         try:
@@ -158,11 +179,38 @@ class WorkerMatrix:
                 return None
             raise  # Unavailable/forbidden/changed state is not a missing input.
 
-    def group_control(self, key, action, *, status="", reason=""):
+    def group_run(self, run_id, action=None, **fields):
+        path = "runtime/matrix/group-runs/" + quote(run_id, safe="")
+        if action is not None:
+            snapshot = self.start()
+            return self.recovery.request("POST", path, {"action": action, "instance_id": snapshot["instance_id"],
+                                                        "process_id": self.recovery.process, **fields})
+        try:
+            return self.recovery.request("GET", path)
+        except RecoveryConflict as error:
+            if isinstance(error.__cause__, urllib.error.HTTPError) and error.__cause__.code == 404:
+                return None
+            raise
+
+    def prepare_group_input(self, room, account, raw):
+        from runtime_control import group_control_target
+
+        target = group_control_target(raw, account)
+        if not target or len(target["run_id"]) != 32 or any(c not in "0123456789abcdef" for c in target["run_id"]):
+            return None
+        run = self.group_run(target["run_id"])
+        if not run or run["room_id"] != room or raw["sender"] not in run["controllers"]:
+            return None
+        source = {k: raw[k] for k in ("sender", "type", "content")}
+        source["origin_server_ts"] = raw.get("origin_server_ts", 0)
+        return self.prepare_input(room, raw["event_id"], source, "control")
+
+    def group_control(self, key, action, *, status="", reason="", run_id=""):
         snapshot = self.start()
         return self.recovery.request("POST", f"runtime/matrix/events/{key}/group-control", {
             "action": action, "instance_id": snapshot["instance_id"], "process_id": self.recovery.process,
             "status": status, "reason": reason,
+            **({"run_id": run_id} if run_id else {}),
         })
 
     def backfill(self, snapshot, page):
@@ -173,7 +221,7 @@ class WorkerMatrix:
             "action": "backfill", "instance_id": start["instance_id"],
             "process_id": self.recovery.process, "backfill": page,
         }, snapshot["etag"])
-        return {**snapshot, **saved}
+        return self.recover_group_controls({**snapshot, **saved})
 
     def native_input(self, key):
         return self.recovery.request("GET", "runtime/matrix/events/" + key + "/native")

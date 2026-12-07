@@ -125,6 +125,7 @@ class RawWorkerSync:
             self.checked_rooms.add(room)
 
     def inputs(self, room, events, until=None):
+        from runtime_control import GROUP_CONTROL_EVENT
         from worker_matrix_state import matrix_event_key
 
         inputs = []
@@ -133,6 +134,14 @@ class RawWorkerSync:
                 raise RecoveryConflict("Matrix returned an event for a different room")
             if event.get("type") == "m.room.encrypted":
                 raise RecoveryConflict("Raw Matrix consumer cannot decode encrypted input")
+            if event.get("type") == GROUP_CONTROL_EVENT:
+                self.require_room(room)
+                item = self.matrix.prepare_group_input(room, self.sender, event)
+                if item:
+                    inputs.append(item)
+                if event.get("event_id") == until:
+                    break
+                continue
             if event.get("type") not in self.event_types or not event.get("event_id"):
                 continue
             event_id = event["event_id"]

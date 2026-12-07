@@ -70,6 +70,7 @@ type WorkerMatrixState struct {
 	MemberPrefix  string                          `json:"member_prefix"`
 	ActiveStart   WorkerStart                     `json:"active_start"`
 	Pending       []string                        `json:"pending"`
+	GroupControls []string                        `json:"group_controls,omitempty"`
 	Consumers     map[string]WorkerMatrixConsumer `json:"consumers"`
 	Rooms         map[string]WorkerMatrixRoom     `json:"rooms"`
 }
@@ -118,6 +119,14 @@ type WorkerMatrixGroupControl struct {
 	Status string      `json:"status"`
 	Reason string      `json:"reason,omitempty"`
 	Acked  bool        `json:"acked,omitempty"`
+}
+
+func (input *WorkerMatrixInput) DirectExecutionControl() map[string]any {
+	if input.Intent == "control" && input.Input.Type == "m.room.message" {
+		control, _ := input.Input.Content["com.agentteams.control"].(map[string]any)
+		return control
+	}
+	return nil
 }
 
 // WorkerMatrixStore commits the cursor and pending index only after all input
@@ -294,7 +303,7 @@ func sameWorkerMatrixInput(a, b WorkerMatrixInput) bool {
 }
 
 func (input *WorkerMatrixInput) needsPending() (bool, error) {
-	if input.Intent == "control" && input.Input.Type == GroupControlEvent && len(input.Execution) != 0 {
+	if input.Intent == "control" && (input.Input.Type == GroupControlEvent || input.DirectExecutionControl() != nil) && len(input.Execution) != 0 {
 		var control WorkerMatrixGroupControl
 		if err := json.Unmarshal(input.Execution, &control); err != nil {
 			return false, fmt.Errorf("%w: unreadable group control: %v", ErrWorkerStateInvalid, err)
@@ -390,7 +399,8 @@ func (s *WorkerMatrixStore) Ingest(ctx context.Context, name string, start Worke
 		if key != "" && !slices.Contains(state.Pending, key) {
 			state.Pending = append(state.Pending, key)
 			if inputs[i].Intent == "control" && inputs[i].Input.Type == GroupControlEvent {
-				continue // Control polling has its own cursor and cannot anchor a native-history gap.
+				state.GroupControls = append(state.GroupControls, key)
+				continue // Control events cannot anchor a native-history gap.
 			}
 			// A filtered limited window has no right-hand queue anchor until
 			// the next accepted input arrives in its room.
@@ -490,6 +500,7 @@ func (s *WorkerMatrixStore) Retire(ctx context.Context, name string, start Worke
 		}
 	}
 	state.Pending = slices.DeleteFunc(state.Pending, func(key string) bool { return key == eventKey })
+	state.GroupControls = slices.DeleteFunc(state.GroupControls, func(key string) bool { return key == eventKey })
 	_, _, err = s.commit(ctx, state, etag)
 	return err
 }

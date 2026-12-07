@@ -29,7 +29,8 @@ type matrixExecutionFixture struct {
 func newMatrixExecutionFixture(t *testing.T, work *service.WorkerMatrixWork) *matrixExecutionFixture {
 	t.Helper()
 	storage := ossfake.NewMemory()
-	worker := &v1beta1.Worker{ObjectMeta: metav1.ObjectMeta{Name: "alice", Namespace: "default"}, Spec: v1beta1.WorkerSpec{WorkerName: "runtime-alice"}}
+	worker := &v1beta1.Worker{ObjectMeta: metav1.ObjectMeta{Name: "alice", Namespace: "default"}, Spec: v1beta1.WorkerSpec{WorkerName: "runtime-alice"},
+		Status: v1beta1.WorkerStatus{MatrixUserID: "@alice:test"}}
 	deps := ServerDeps{Namespace: "default", OSS: storage, Client: fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithObjects(worker).Build()}
 	f := &matrixExecutionFixture{t: t, storage: storage, start: service.WorkerStart{InstanceID: "actual/source/start", ProcessID: "source-process", Runtime: "hermes"}, key: service.WorkerMatrixEventKey("!room:test", "$input")}
 	recovery := NewTaskRecoveryHandler(nil, deps)

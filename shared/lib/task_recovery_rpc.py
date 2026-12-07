@@ -134,6 +134,11 @@ def execute(request):
             result = []
             for item in request['events']:
                 event_id, source = item['event_id'], item['input']
+                if source['type'] == 'com.agentteams.group_control':
+                    prepared = matrix.prepare_group_input(room, request['account'], {**source, 'event_id': event_id})
+                    if prepared:
+                        result.append(prepared)
+                    continue
                 intent, task_id = item.get('intent'), None
                 previous = matrix.input(matrix_event_key(room, event_id))
                 if previous:

@@ -87,6 +87,9 @@ class GroupRun:
             run.scope["cursor"] = run.request("GET", "/_matrix/client/v3/sync?" + urlencode({
                 "timeout": 0, "filter": json.dumps({"room": {"rooms": [room], "timeline": {"limit": 0}}}),
             }))["next_batch"]
+            if snapshot.get("group_control_recovery"):
+                run.ledger.group_run(run.scope["run_id"], "start", room_id=room, controllers=run.scope["controllers"])
+                run.scope["recover_controls"] = True
             run.status("running")
             return run
         except _errors:
@@ -125,6 +128,8 @@ class GroupRun:
                 "status": saved["status"], "reason": saved.get("reason", ""),
             })
             self.ledger.group_control(control["key"], "ack")
+            return True
+        return False
 
     def recover_receipts(self, snapshot):
         try:
@@ -139,6 +144,50 @@ class GroupRun:
                                "event_id": record["event_id"]}, saved)
         except _errors:
             logger.debug("Group control receipt recovery deferred", exc_info=True)
+
+    @classmethod
+    def recover_pending(cls, ledger, start, record, *, direct=False):
+        source, saved = record["input"], record.get("execution") or {}
+        if saved.get("status") == "started" or (direct and record.get("native_commit")):
+            return
+        if not direct and source["type"] != GROUP_CONTROL_EVENT:
+            return
+        try:
+            from worker_matrix_raw import require_unencrypted_room
+
+            config = _config()
+            agent = (config.get("member") or {}).get("matrixUserId")
+            if direct:
+                target = source["content"].get("com.agentteams.control") or {}
+                if (source["type"] != "m.room.message" or target.get("action") != "steer" or target.get("agent_id") != agent
+                        or not str(target.get("run_id", "")).startswith("$")):
+                    return
+            else:
+                target = group_control_target({**source, "event_id": record["event_id"]}, agent)
+            if not target:
+                return
+            room = record["room_id"]
+            key = matrix_event_key(room, record["event_id"])
+            if saved.get("acked"):
+                ledger.group_control(key, "ack")  # Retry index cleanup without sending another receipt.
+                return True
+            if not saved:
+                known = ledger.group_run(target["run_id"])
+                if (not known or known["room_id"] != room or source["sender"] not in known["controllers"]
+                        or (not known["ended"] and known["owner"] == start)):
+                    return
+            group = cls(ledger.runtime, {"room": room}, ledger=ledger)
+            if group.request("GET", "/_matrix/client/v3/account/whoami").get("user_id") != agent:
+                return
+            require_unencrypted_room(group, room)
+            if not saved:
+                joined = group.request("GET", group.room_path + "/joined_members").get("joined", {})
+                if agent not in joined or source["sender"] not in joined:
+                    return
+                saved = ledger.group_control(key, "reject_ended", run_id=target["run_id"])
+            return group._ack({**target, "key": key, "event_id": record["event_id"]}, saved)
+        except _errors:
+            logger.debug("Pending group control settlement deferred", exc_info=True)
 
     def settle(self, control, status, reason=""):
         with self.result_lock:
@@ -203,6 +252,11 @@ class GroupRun:
 
     def close(self, status):
         self.flush()
+        if self.scope.get("recover_controls"):
+            try:
+                self.ledger.group_run(self.scope["run_id"], "end")
+            except _errors:
+                logger.warning("Durable group run closure failed", exc_info=True)
         try:
             self.status(status)
         except _errors:

@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -9,6 +10,48 @@ import (
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 )
+
+func TestEndedGroupControlRejectsAnUnclaimedSupplement(t *testing.T) {
+	f := newMatrixExecutionFixture(t, nil)
+	const room, event, sender, run = "!room:test", "$late", "@human:test", "7be7dc31a236472b91705e045bf3471e"
+	const worker = "runtime-alice"
+	_, etag, _ := f.h.store.Load(t.Context(), worker)
+	input := service.WorkerMatrixInput{RoomID: room, EventID: event, Intent: "control",
+		Input: service.WorkerMatrixContent{Sender: sender, Type: service.GroupControlEvent,
+			Content: map[string]any{"version": 1, "action": "steer", "body": "additional input",
+				"targets": []any{map[string]any{"agent_id": "@alice:test", "run_id": run}}}}}
+	if _, _, err := f.h.store.Ingest(t.Context(), worker, f.start, etag, service.WorkerMatrixConsumer{}, []service.WorkerMatrixInput{input}, nil); err != nil {
+		t.Fatal(err)
+	}
+	request := func(action string, handler http.HandlerFunc, fields map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		fields["action"], fields["instance_id"], fields["process_id"] = action, f.start.InstanceID, f.start.ProcessID
+		body, _ := json.Marshal(fields)
+		r := withCaller(httptest.NewRequest("POST", "/api/v1/runtime/matrix/", strings.NewReader(string(body))),
+			&authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "alice"})
+		r.SetPathValue("run", run)
+		r.SetPathValue("key", service.WorkerMatrixEventKey(room, event))
+		r.Header.Set("X-AgentTeams-Process-ID", f.start.ProcessID)
+		w := httptest.NewRecorder()
+		handler(w, r)
+		return w
+	}
+	if got := request("start", f.h.UpdateGroupRun, map[string]any{"room_id": room, "controllers": []string{sender}}); got.Code != 200 {
+		t.Fatalf("start: %d %s", got.Code, got.Body)
+	}
+	if got := request("reject_ended", f.h.UpdateGroupControl, map[string]any{"run_id": run}); got.Code != 409 {
+		t.Fatalf("an active run must not reject its input: %d %s", got.Code, got.Body)
+	}
+	if got := request("end", f.h.UpdateGroupRun, map[string]any{}); got.Code != 200 {
+		t.Fatalf("end: %d %s", got.Code, got.Body)
+	}
+	for _, action := range []string{"reject_ended", "reject_ended", "claim"} {
+		got := sessionBody(t, request(action, f.h.UpdateGroupControl, map[string]any{"run_id": run}))
+		if got["apply"] != false || got["status"] != "rejected" || got["reason"] != "run_ended" {
+			t.Fatalf("%s: %+v", action, got)
+		}
+	}
+}
 
 func TestGroupControlSettlementDoesNotReplayTheNativeAction(t *testing.T) {
 	f := newMatrixExecutionFixture(t, nil)

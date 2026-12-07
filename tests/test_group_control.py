@@ -6,6 +6,61 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "shared/lib"))
 
 from runtime_control import group_control_target
 from group_matrix import GroupRun
+from worker_matrix_state import WorkerMatrix, matrix_event_key
+
+
+def test_idle_matrix_sync_delivers_a_late_rejection_even_after_an_ack_retry():
+    from io import BytesIO
+    from urllib.error import HTTPError
+
+    room, sender, agent, run_id = "!room:test", "@human:test", "@worker:test", "a" * 32
+    key = matrix_event_key(room, "$late")
+    start = {"process_id": "worker-after-restart", "runtime": "codex", "instance_id": "instance"}
+    snapshot = {"state": {"active_start": start, "group_controls": [key]}}
+    record = {"room_id": room, "event_id": "$late", "input": {"type": "com.agentteams.group_control",
+              "sender": sender, "content": {"version": 1, "action": "steer", "body": "supplement",
+              "targets": [{"agent_id": agent, "run_id": run_id}]}}}
+    config = {"member": {"matrixUserId": agent}}
+    matrix = WorkerMatrix("codex", recovery=Mock())
+    matrix.load = Mock(return_value=snapshot)
+    matrix.input = Mock(return_value=record)
+    matrix.group_run = Mock(return_value={"room_id": room, "controllers": [sender], "owner": start, "ended": False})
+    requests = []
+
+    def transport(method, path, body=None):
+        if path.endswith("/whoami"):
+            return {"user_id": agent}
+        if path.endswith("/state/m.room.encryption/"):
+            raise HTTPError(path, 404, "Not found", {}, BytesIO(b'{"errcode":"M_NOT_FOUND"}'))
+        if path.endswith("/joined_members"):
+            return {"joined": {agent: {}, sender: {}}}
+        assert method == "PUT"
+        requests.append((path, body))
+        if len(requests) == 1:
+            raise OSError("response lost")
+        return {"event_id": "$receipt"}
+
+    def settle(_key, action, **fields):
+        assert _key == key
+        if action == "reject_ended":
+            assert fields == {"run_id": run_id}
+            record["execution"] = {"status": "rejected", "reason": "run_ended"}
+        else:
+            assert action == "ack"
+            record["execution"]["acked"] = True
+        return record["execution"].copy()
+
+    with patch("group_matrix._config", return_value=config), patch.object(GroupRun, "_matrix_request", side_effect=transport), \
+            patch.object(matrix, "group_control", side_effect=settle) as update:
+        matrix.recover_group_controls(snapshot)
+        update.assert_not_called()
+        matrix.group_run.return_value["owner"] = {**start, "process_id": "stopped-worker"}
+        matrix.recover_group_controls(snapshot)
+        matrix.recover_group_controls(snapshot)
+        matrix.recover_group_controls(snapshot)
+    assert len(requests) == 2 and requests[0] == requests[1]
+    assert requests[0][1] == {"request_event_id": "$late", "run_id": run_id, "version": 1,
+                              "status": "rejected", "reason": "run_ended"}
 
 
 def test_group_supplement_targets_only_the_current_agent_and_run():

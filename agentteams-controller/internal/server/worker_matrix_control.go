@@ -5,16 +5,73 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
+	"strings"
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 )
 
+func (h *WorkerMatrixHandler) GetGroupRun(w http.ResponseWriter, r *http.Request) {
+	name, _, _, _, ok := h.identity(w, r)
+	if !ok {
+		return
+	}
+	record, _, err := h.store.GroupRun(r.Context(), name, r.PathValue("run"))
+	if err != nil {
+		h.writeError(w, err)
+		return
+	}
+	httputil.WriteJSON(w, 200, record)
+}
+
+func (h *WorkerMatrixHandler) UpdateGroupRun(w http.ResponseWriter, r *http.Request) {
+	name, instance, runtime, _, ok := h.identity(w, r)
+	if !ok {
+		return
+	}
+	var request struct {
+		InstanceID  string   `json:"instance_id"`
+		ProcessID   string   `json:"process_id"`
+		Action      string   `json:"action"`
+		RoomID      string   `json:"room_id,omitempty"`
+		Controllers []string `json:"controllers,omitempty"`
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, taskMetaCommitMaxBytes))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&request) != nil || decoder.Decode(new(any)) != io.EOF || request.ProcessID == "" ||
+		request.ProcessID != r.Header.Get("X-AgentTeams-Process-ID") ||
+		(request.Action != "start" && request.Action != "end") ||
+		(request.Action == "start" && (!strings.HasPrefix(request.RoomID, "!") || len(request.Controllers) == 0)) {
+		writeError(w, 400, "valid group run and current process required")
+		return
+	}
+	ctx := r.Context()
+	state, _, err := h.store.Load(ctx, name)
+	if err != nil {
+		h.writeError(w, err)
+		return
+	}
+	start := service.WorkerStart{InstanceID: instance, Runtime: runtime, ProcessID: request.ProcessID}
+	if request.InstanceID != instance || state.ActiveStart != start {
+		writeError(w, 409, "group run belongs to a different Worker start")
+		return
+	}
+	record, err := h.store.SaveGroupRun(ctx, name, r.PathValue("run"), service.WorkerMatrixGroupRun{
+		RoomID: request.RoomID, Controllers: request.Controllers, Owner: start,
+	}, request.Action == "end")
+	if err != nil {
+		h.writeError(w, err)
+		return
+	}
+	httputil.WriteJSON(w, 200, record)
+}
+
 // UpdateGroupControl records the outcome on the retained input. A request
 // already claimed by a native process never grants a second application.
 func (h *WorkerMatrixHandler) UpdateGroupControl(w http.ResponseWriter, r *http.Request) {
-	name, instance, runtime, _, ok := h.identity(w, r)
+	name, instance, runtime, account, ok := h.identity(w, r)
 	if !ok {
 		return
 	}
@@ -24,6 +81,7 @@ func (h *WorkerMatrixHandler) UpdateGroupControl(w http.ResponseWriter, r *http.
 		Action     string `json:"action"`
 		Status     string `json:"status,omitempty"`
 		Reason     string `json:"reason,omitempty"`
+		RunID      string `json:"run_id,omitempty"`
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, taskMetaCommitMaxBytes))
 	decoder.DisallowUnknownFields()
@@ -49,7 +107,9 @@ func (h *WorkerMatrixHandler) UpdateGroupControl(w http.ResponseWriter, r *http.
 		h.writeError(w, err)
 		return
 	}
-	if input.Intent != "control" || input.Input.Type != service.GroupControlEvent {
+	direct := input.DirectExecutionControl()
+	if input.Intent != "control" || (input.Input.Type != service.GroupControlEvent &&
+		(direct == nil || (request.Action != "reject_ended" && request.Action != "ack"))) {
 		writeError(w, 409, "group control input required")
 		return
 	}
@@ -84,6 +144,31 @@ func (h *WorkerMatrixHandler) UpdateGroupControl(w http.ResponseWriter, r *http.
 			return
 		}
 		control.Status, control.Reason = request.Status, request.Reason
+	case "reject_ended":
+		record, _, err := h.store.GroupRun(ctx, name, request.RunID)
+		if err != nil {
+			h.writeError(w, err)
+			return
+		}
+		targets, _ := input.Input.Content["targets"].([]any)
+		targeted := slices.ContainsFunc(targets, func(value any) bool {
+			target, ok := value.(map[string]any)
+			return ok && account != "" && target["agent_id"] == account && target["run_id"] == request.RunID
+		})
+		if direct != nil {
+			targeted = account != "" && direct["agent_id"] == account && direct["run_id"] == request.RunID &&
+				direct["action"] == "steer"
+		}
+		if !targeted || input.RoomID != record.RoomID || !slices.Contains(record.Controllers, input.Input.Sender) ||
+			(!record.Ended && record.Owner == start) {
+			writeError(w, 409, "control does not match an ended group run")
+			return
+		}
+		// A native process may already have applied a claimed input. Preserve
+		// that outcome and only settle requests which never acquired a claim.
+		if control.Status == "" && input.NativeCommit == nil {
+			control.Owner, control.Status, control.Reason = start, "rejected", "run_ended"
+		}
 	case "ack":
 		if control.Status == "" || control.Status == "started" {
 			writeError(w, 409, "group control has no confirmed result")

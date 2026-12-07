@@ -247,9 +247,14 @@ func (h *ProjectHandler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 		index.Artifacts[artifactID] = publishedTaskFile{ArtifactID: artifactID, Name: "result.md", Kind: "output", Version: digest, SHA256: digest, Size: int64(len(input.Report))}
 		index.Heads["result.md"] = artifactID
 		task["task_files"] = index
-		completionIdentity, _ := json.Marshal([]string{team, id, requestDigest})
+		identityParts := []string{team, id, requestDigest}
+		if round := coordinationString(task, "task_correction_id"); round != "" {
+			identityParts = append(identityParts, round)
+		}
+		completionIdentity, _ := json.Marshal(identityParts)
 		completionHash := sha256.Sum256(completionIdentity)
-		task["task_completion"] = taskCompletion{ID: hex.EncodeToString(completionHash[:]), ReportSHA256: digest, RequestDigest: requestDigest, Artifacts: finalFiles}
+		completionID := hex.EncodeToString(completionHash[:])
+		task["task_completion"] = taskCompletion{ID: completionID, ReportSHA256: digest, RequestDigest: requestDigest, Artifacts: finalFiles}
 		task["status"], task["summary"], task["result_status"] = "completed", input.Report, "SUCCESS"
 		task["result_path"] = "shared/tasks/" + id + "/artifacts/" + digest
 		task["deliverables"] = []string{"shared/tasks/" + id + "/artifacts/" + digest}
@@ -257,6 +262,9 @@ func (h *ProjectHandler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 		task["completed_at"] = time.Now().UTC().Format(time.RFC3339)
 		caller := authpkg.CallerFromContext(r.Context())
 		event := coordinationEvent{Kind: "main_task_completed", MainTaskID: id, ProjectID: coordinationString(task, "project_id")}
+		if coordinationString(task, "task_correction_id") != "" {
+			event.DeliveryID = completionID
+		}
 		intents := map[string]taskNotificationIntent{}
 		if len(raw["task_notifications"]) > 0 && json.Unmarshal(raw["task_notifications"], &intents) != nil {
 			writeError(w, 503, "task notification intents unavailable")

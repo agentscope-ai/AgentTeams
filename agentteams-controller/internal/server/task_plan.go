@@ -288,7 +288,7 @@ func (h *ProjectHandler) writeTaskPlan(w http.ResponseWriter, r *http.Request, k
 }
 
 func validateTaskPlanCommit(w http.ResponseWriter, current, next []byte) bool {
-	for _, field := range []string{"task_plan", "task_plan_id"} {
+	for _, field := range []string{"task_plan", "task_plan_id", "task_plan_amendments", "task_correction_id", "task_rework_id"} {
 		a, had := rawJSONField(current, field)
 		b, has := rawJSONField(next, field)
 		if had != has || (had && !sameJSONValue(a, b)) {

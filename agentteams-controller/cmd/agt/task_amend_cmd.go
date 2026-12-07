@@ -12,9 +12,9 @@ import (
 
 func taskAmendCmd() *cobra.Command {
 	var spec, note, team, replacementNodes string
-	cmd := &cobra.Command{Use: "amend <task-id>", Short: "Update requirements of an unfinished execution", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	cmd := &cobra.Command{Use: "amend <task-id>", Short: "Update an execution or add correction steps to a main Task", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		if !taskIdentifier.MatchString(args[0]) || strings.TrimSpace(spec) == "" || strings.TrimSpace(note) == "" {
-			return fmt.Errorf("valid main task id and requirements and change note required")
+			return fmt.Errorf("valid task ID, updated requirements and change note required")
 		}
 		query := url.Values{}
 		if team != "" {
@@ -41,7 +41,7 @@ func taskAmendCmd() *cobra.Command {
 	cmd.Flags().StringVar(&spec, "spec", "", "Updated execution requirements")
 	cmd.Flags().StringVar(&note, "note", "", "Reason for the change")
 	cmd.Flags().StringVar(&team, "team", "", "Task's owning Team when its ID is ambiguous")
-	cmd.Flags().StringVar(&replacementNodes, "replacement-nodes", "", "Optional replacement DAG to reassign unfinished work, preserving history")
+	cmd.Flags().StringVar(&replacementNodes, "replacement-nodes", "", "DAG to replace an unfinished execution or add correction steps to the main Task")
 	_ = cmd.MarkFlagRequired("spec")
 	return cmd
 }

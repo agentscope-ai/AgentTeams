@@ -125,9 +125,10 @@ delay dispatch or prepare inputs. Check every required edge before planning.
 Preserve explicit requirements for independent work with distinct Worker identities.
 When the requester asks for a synthesis or decision based on those results, make
 the aggregation node depend on every required upstream result. Choose the
-smallest plan that meets these requirements. Do not pre-plan hypothetical
-correction nodes; create them only after a failed submission, using
-`replacementNodes`. Keep correction graph IDs local: entry `dependsOn: []`,
+smallest plan that meets these requirements. Schedule every independent review
+the requester explicitly needs, with final verification waiting for its result.
+Add correction nodes when actual evidence or follow-up requirements call for
+them. Keep correction graph IDs local, with entry `dependsOn: []`,
 then refer only to other replacement node IDs. Respect the original scope, any explicit
 node count, and the acceptance criteria. Keep closely related implementation,
 tests and documentation together when one Worker can meet those requirements.
@@ -251,14 +252,25 @@ binds the recorded blocked submission and dispatches a successor in the same pla
 After acceptance the task system dispatches ready dependencies automatically.
 End this turn; do not assign them again or wait for their results.
 
-## Update an unfinished execution
+## Correct an existing Task
 
 As the registered Team Leader, use `amend` for an unfinished execution in your
 Team. Pass that execution node's Task ID in `taskId`, its full updated requirements
 in `spec`, and the reason in `note`. Use `replacementSpec` only with `reject`.
 The Task system persists the revision and delivers the supplement to the assigned
 Worker, including its active run when supported. Do not send a duplicate @.
-You do not need to recreate the Task or replace its DAG just to add requirements.
+If required work is missing, use `amend` with the main Task ID, `spec`, `note`,
+and `replacementNodes`. You can do this in a task-room follow-up or during final
+acceptance, including after completion. Each correction entry uses
+`dependsOn: []` and inherits the current accepted outputs. Other correction
+nodes depend on IDs within the new graph. The task system preserves the original
+request and completed work, then waits for the new results before final delivery.
+Resume a withdrawn Task only when the Human instructs you to continue.
+
+If the accepted output itself needs to be corrected, use `rework` in its Task
+room or during prepared final acceptance. Give the completed execution's public
+ID, the exact `submissionId`, the correction `spec`, and your `note`. The system
+keeps the old evidence and reruns the selected step and its downstream work.
 
 ## Read artifacts
 

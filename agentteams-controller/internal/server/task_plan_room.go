@@ -192,3 +192,58 @@ func (h *CoordinationHandler) ensureTaskPlanRoom(ctx context.Context, main map[s
 	}
 	return room.RoomID, nil
 }
+
+// Recheck membership before assigning work. The Worker can be new to the
+// plan or may have left the existing room while waiting for an assignment.
+func (h *CoordinationHandler) ensureTaskPlanWorkerInRoom(ctx context.Context, main map[string]any, plan taskPlan, name string) error {
+	if h.deps.MatrixClient == nil || h.deps.Provisioner == nil || !strings.HasPrefix(plan.RoomID, "!") || plan.RoomID != main["room_id"] {
+		return fmt.Errorf("task room unavailable")
+	}
+	worker, err := h.worker(ctx, name)
+	if err != nil {
+		return err
+	}
+	if _, err := h.memberTeam(ctx, worker.Name, "worker", coordinationString(main, "team_id")); err != nil {
+		return err
+	}
+	id := worker.Status.MatrixUserID
+	if !strings.HasPrefix(id, "@") {
+		return fmt.Errorf("task room member unavailable")
+	}
+	leaderToken, err := h.deps.Provisioner.AgentMatrixToken(ctx, "worker", plan.ActorName)
+	if err != nil || leaderToken == "" {
+		return fmt.Errorf("task room creator unavailable")
+	}
+	membership := func() (string, error) {
+		members, err := h.deps.MatrixClient.ListRoomMembersWithToken(ctx, plan.RoomID, leaderToken)
+		if err != nil {
+			return "", err
+		}
+		for _, member := range members {
+			if member.UserID == id {
+				return member.Membership, nil
+			}
+		}
+		return "", nil
+	}
+	state, err := membership()
+	if err != nil || state == "join" {
+		return err
+	}
+	if state == "ban" {
+		return fmt.Errorf("task room member is banned")
+	}
+	if state != "invite" {
+		if err := h.deps.MatrixClient.InviteToRoomWithToken(ctx, plan.RoomID, id, leaderToken); err != nil {
+			return err
+		}
+	}
+	workerToken, err := h.deps.Provisioner.AgentMatrixToken(ctx, "worker", worker.Name)
+	if err != nil || workerToken == "" || h.deps.Provisioner.JoinRoomAs(ctx, plan.RoomID, workerToken) != nil {
+		return fmt.Errorf("task room worker membership pending")
+	}
+	if state, err := membership(); err != nil || state != "join" {
+		return fmt.Errorf("task room worker membership pending")
+	}
+	return nil
+}

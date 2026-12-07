@@ -38,6 +38,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	crclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -466,7 +467,7 @@ func (a *App) initBackends(_ context.Context) error {
 			ControllerName: a.cfg.ControllerName,
 		})
 	}
-	workerBackends := buildWorkerBackends(a.cfg, a.scheme, a.remoteClientCache)
+	workerBackends := buildWorkerBackends(a.cfg, a.scheme, a.remoteClientCache, a.mgr.GetEventRecorderFor("agentteams-controller"))
 	a.registry = backend.NewRegistry(workerBackends)
 	return nil
 }
@@ -959,11 +960,13 @@ func bootstrapAdminCLIToken(ctx context.Context, prov *service.Provisioner) erro
 // backend doesn't need it.
 // Gateway selection is handled in initInfraClients via gateway.Client,
 // so this function only cares about worker runtimes (docker vs k8s).
-func buildWorkerBackends(cfg *config.Config, scheme *runtime.Scheme, remoteCache backend.RemoteClusterClientProvider) []backend.WorkerBackend {
+func buildWorkerBackends(cfg *config.Config, scheme *runtime.Scheme, remoteCache backend.RemoteClusterClientProvider, recorder record.EventRecorder) []backend.WorkerBackend {
 	var workers []backend.WorkerBackend
 
 	if cfg.KubeMode == "embedded" {
-		workers = append(workers, backend.NewDockerBackend(cfg.DockerConfig(), cfg.ContainerPrefix))
+		dockerConfig := cfg.DockerConfig()
+		dockerConfig.EventRecorder = recorder
+		workers = append(workers, backend.NewDockerBackend(dockerConfig, cfg.ContainerPrefix))
 	}
 
 	effectiveBackend := cfg.WorkerBackend

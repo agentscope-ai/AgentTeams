@@ -16,10 +16,10 @@ import (
 // readTaskPlan returns the main task document, its saved plan, the backend
 // version token ReadTask returned for that document state, and the raw
 // document bytes. The token is the CAS precondition for committing changes
-// derived from the same read (design 33 section 2.2 CAS alignment; the
+// derived from the same read (task/v1 designsection 2.2 CAS alignment; the
 // token is opaque to protocol handlers: file mode returns the stored
 // object's content ETag, R1 returns the base-10 tasks.version row token).
-// See DEF-AT-NCV-1.
+// See .
 func (h *ProjectHandler) readTaskPlan(ctx context.Context, key, planID string) (map[string]any, taskPlan, string, []byte, error) {
 	body, version, err := h.taskState.ReadTask(ctx, key)
 	var main map[string]any
@@ -272,7 +272,7 @@ func (h *ProjectHandler) dispatchTaskPlanNode(ctx context.Context, mainKey strin
 			// Commit through the task backend so file mode performs the same
 			// strict If-Match object write and R1 mode commits through the
 			// service's meta CAS (the row is the write authority there; a
-			// raw object write would never reach the row). DEF-AT-NCV-1.
+			// raw object write would never reach the row). .
 			if _, err := h.taskState.CommitTaskMeta(ctx, key, next, version); err != nil {
 				if errors.Is(err, ErrTaskVersionConflict) {
 					continue

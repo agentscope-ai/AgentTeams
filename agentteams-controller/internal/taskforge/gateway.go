@@ -44,7 +44,7 @@ var queryWhitelist = map[string]bool{
 	"limit": true, "before": true, "after": true, "status": true, "include": true,
 	"project_uid": true, "subject_type": true, "subject_id": true,
 	"owner_scope": true, "owner_team_id": true, "kind": true, "module": true,
-	// OBS-GWQ-1: read-scope filter parameters accepted by the service
+	// read-scope filter parameters accepted by the service
 	// task-module list/feed handlers but previously dropped here (the
 	// service ignores unknown parameters per endpoint). Authorization is
 	// enforced service-side per endpoint (e.g. list() requires a
@@ -124,7 +124,7 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/config/features", g.forward("POST", "/internal/v1/config/features"))
 	mux.HandleFunc("GET /api/v1/operations", g.forward("GET", "/internal/v1/operations"))
 	mux.HandleFunc("POST /api/v1/approvals/{id}", g.decideApproval)
-	// T4b cutover routes: registered here so the double-mux path can reach
+	// cutover routes: registered here so the double-mux path can reach
 	// the task module; the outer router only exposes them when the cutover
 	// flag is on.
 	mux.HandleFunc("GET /api/v1/projects", g.forward("GET", "/internal/v1/projects"))
@@ -146,9 +146,9 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/projects/{id}/complete", g.forward("POST", "/internal/v1/projects/%s/complete"))
 	mux.HandleFunc("POST /api/v1/projects/{id}/replan", g.forward("POST", "/internal/v1/projects/%s/replan"))
 	mux.HandleFunc("POST /api/v1/projects/{id}/cancel", g.forward("POST", "/internal/v1/projects/%s/cancel"))
-	// D7 (S4): project meta commit (If-Match CAS at the service).
+	// project meta commit (If-Match CAS at the service).
 	mux.HandleFunc("PUT /api/v1/projects/{id}/meta", g.forward("PUT", "/internal/v1/projects/%s/meta"))
-	// D4 (S4 a): task meta commit — the task-side mirror of the project
+	// (a): task meta commit — the task-side mirror of the project
 	// meta forward above. If-Match passes through verbatim (decimal row
 	// version or document ETag; the service's dual-mode CAS resolves it).
 	// Without this route the external PUT /tasks/{id}/meta has no
@@ -160,7 +160,7 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/tasks/{id}/assign", g.forward("POST", "/internal/v1/tasks/%s/assign"))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/start", g.forward("POST", "/internal/v1/tasks/%s/start"))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/reassign", g.forward("POST", "/internal/v1/tasks/%s/reassign"))
-	// B26: workflow/workstream surface (89-op catalog parity). The service
+	// workflow/workstream surface (89-op catalog parity). The service
 	// enforces the project ACL and team partition end to end; the controller
 	// gate stays team-level.
 	mux.HandleFunc("GET /api/v1/workflows/{id}", g.forward("GET", "/internal/v1/workflows/%s"))
@@ -179,7 +179,7 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/workflows/templates", g.forward("POST", "/internal/v1/workflows/templates"))
 	mux.HandleFunc("GET /api/v1/workflows/templates/{id}/versions/{name}", g.templateVersion)
 	mux.HandleFunc("POST /api/v1/workflows/templates/{id}/publish", g.forward("POST", "/internal/v1/workflows/templates/%s/publish"))
-	// B26: loop write surface + occurrences (B25 CreateLoop parity).
+	// loop write surface + occurrences (CreateLoop parity).
 	mux.HandleFunc("POST /api/v1/loops", g.forward("POST", "/internal/v1/loops"))
 	mux.HandleFunc("POST /api/v1/loops/{name}/pause", g.forward("POST", "/internal/v1/loops/%s/pause"))
 	mux.HandleFunc("POST /api/v1/loops/{name}/resume", g.forward("POST", "/internal/v1/loops/%s/resume"))
@@ -188,24 +188,24 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/loops/{name}/occurrences/{oid}/status", g.loopOccurrenceStatus)
 	mux.HandleFunc("GET /api/v1/loops/{name}/iterations", g.forward("GET", "/internal/v1/loops/%s/iterations"))
 	mux.HandleFunc("GET /api/v1/occurrences/{oid}", g.forward("GET", "/internal/v1/occurrences/%s"))
-	// B26: event publish + legacy import surface.
+	// event publish + legacy import surface.
 	mux.HandleFunc("POST /api/v1/events", g.forward("POST", "/internal/v1/events"))
 	mux.HandleFunc("POST /api/v1/imports/legacy", g.forward("POST", "/internal/v1/imports/legacy"))
 	mux.HandleFunc("GET /api/v1/imports", g.forward("GET", "/internal/v1/imports"))
 	mux.HandleFunc("GET /api/v1/imports/{id}", g.forward("GET", "/internal/v1/imports/%s"))
 	mux.HandleFunc("POST /api/v1/imports/{id}/rollback", g.forward("POST", "/internal/v1/imports/%s/rollback"))
 	mux.HandleFunc("GET /api/v1/imports/{id}/conflicts", g.forward("GET", "/internal/v1/imports/%s/conflicts"))
-	// B26: review-gate surface + reopen (W2/W3 parity).
+	// review-gate surface + reopen (/ parity).
 	mux.HandleFunc("PUT /api/v1/tasks/{id}/review-gate", g.forward("PUT", "/internal/v1/tasks/%s/review-gate"))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/review-gate/start", g.forward("POST", "/internal/v1/tasks/%s/review-gate/start"))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/review-gate/votes", g.forward("POST", "/internal/v1/tasks/%s/review-gate/votes"))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/review-gate/decide", g.forward("POST", "/internal/v1/tasks/%s/review-gate/decide"))
 	mux.HandleFunc("GET /api/v1/tasks/{id}/review-gate", g.forward("GET", "/internal/v1/tasks/%s/review-gate"))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/reopen", g.forward("POST", "/internal/v1/tasks/%s/reopen"))
-	// B27: MFGraph read surface (artifacts: project tree / file list / file
+	// MFGraph read surface (artifacts: project tree / file list / file
 	// content). The path remainder is the MFGraph backend API path (opaque);
 	// the service-side module proxy applies the MFGraph authz end to end.
-	// B28: module event history (artifacts discovery; exact path beats the
+	// module event history (artifacts discovery; exact path beats the
 	// {rest...} wildcard in Go mux ranking).
 	mux.HandleFunc("GET /api/v1/mfgraph/events", g.mfgraphEvents)
 	mux.HandleFunc("GET /api/v1/mfgraph/{rest...}", g.mfgraph)
@@ -262,7 +262,7 @@ func (g *Gateway) workstreamGet(w http.ResponseWriter, r *http.Request) {
 	g.proxy(w, r, r.Method, "/internal/v1/workflows/"+id+"/workstreams/"+name)
 }
 
-// workstreamEvents forwards the B25 workstream event timeline (top-level
+// workstreamEvents forwards the workstream event timeline (top-level
 // literal route; see the service-side ServeMux conflict note).
 func (g *Gateway) workstreamEvents(w http.ResponseWriter, r *http.Request) {
 	id, name := r.PathValue("id"), r.PathValue("name")
@@ -291,7 +291,7 @@ func (g *Gateway) templateVersion(w http.ResponseWriter, r *http.Request) {
 // remainder is the MFGraph backend API path and is opaque to the
 // controller; the service-side module proxy applies the MFGraph authz
 // end to end, so the controller gate stays team-level project read
-// (outer reg) — same shape as the B26 workflow surface.
+// (outer reg) — same shape as the workflow surface.
 func (g *Gateway) mfgraph(w http.ResponseWriter, r *http.Request) {
 	rest := r.PathValue("rest")
 	claims, ok := ClaimsFromContext(r.Context())
@@ -315,7 +315,7 @@ func (g *Gateway) mfgraph(w http.ResponseWriter, r *http.Request) {
 	}
 	// Module mode (M1.0a): business routes mount directly under the
 	// /internal/v1/mfgraph prefix (the prefix replaces the standalone
-	// /api/v1 prefix — MFGraph 对接备忘 §1.5 / 05-API 回补 W8), so no
+	// /api/v1 prefix — MFGraph 对接备忘 §1.5 / 05-API 回补), so no
 	// /api/v1 sub-path is added.
 	internalPath := "/internal/v1/mfgraph"
 	if rest != "" {
@@ -332,7 +332,7 @@ func (g *Gateway) mfgraph(w http.ResponseWriter, r *http.Request) {
 	g.proxyWithQuery(w, r, http.MethodGet, internalPath, extra)
 }
 
-// mfgraphEvents forwards the MFGraph module event history (B28) — the
+// mfgraphEvents forwards the MFGraph module event history — the
 // artifacts discovery surface. The module has no list endpoints, so the
 // workbench reconstructs a project's workspaces + head snapshots from the
 // module's outbox events. The service-side handler scopes the query to the
@@ -360,7 +360,7 @@ func (g *Gateway) loopOccurrenceStatus(w http.ResponseWriter, r *http.Request) {
 	g.proxy(w, r, r.Method, "/internal/v1/loops/"+name+"/occurrences/"+oid+"/status")
 }
 
-// OBS-TASK-OCCGET-1 family fix: the variable names of the matched route
+// family fix: the variable names of the matched route
 // pattern (e.g. {id}, {name}, {oid}) are derived from r.Pattern instead of a
 // fixed id/name list, so every path variable declared in the external route
 // is forwarded positionally into the internal pattern's %s placeholders.

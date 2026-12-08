@@ -113,7 +113,7 @@ def test_adapter_installation_failure_is_reported_without_breaking_import(monkey
 
 
 def test_unspanned_warnings_reach_stderr_fallback():
-    # G-04 (DEF-COORD-503 follow-up, adjudicated 2026-11-28): with no active span
+    # G-04 (follow-up, adjudicated 2026-11-28): with no active span
     # the TraceLogHandler used to drop WARNING+ records (the F7 "three surfaces
     # all blind" condition). They must now reach stderr.
     environment = {**os.environ, 'PYTHONPATH': str(Path(__file__).resolve().parents[1] / 'shared/lib/telemetry')}

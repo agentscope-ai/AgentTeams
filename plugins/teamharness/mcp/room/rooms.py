@@ -1,4 +1,4 @@
-# roomflow room create/list/archive and room meta bindings (W1-a2: real module)
+# roomflow room create/list/archive and room meta bindings (-a2: real module)
 from __future__ import annotations
 
 import hashlib

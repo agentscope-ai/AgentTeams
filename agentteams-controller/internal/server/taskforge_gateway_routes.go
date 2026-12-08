@@ -101,7 +101,7 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 	reg("POST /api/v1/tasks/{id}/renew", authpkg.ActionUpdate, "task", id)
 	reg("POST /api/v1/tasks/{id}/attention", authpkg.ActionUpdate, "task", id)
 	reg("GET /api/v1/tasks/{id}/attention", authpkg.ActionGet, "task", id)
-	// Task-scope attention resolve (U4-4): the human decision surface.
+	// Task-scope attention resolve : the human decision surface.
 	// The gateway forward (taskforge.Gateway handler) targets the service
 	// internal resolve endpoint and preserves the caller claims, so the
 	// service-side human-actor requirement is enforced end to end.
@@ -142,18 +142,18 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 		reg("POST /api/v1/projects/{id}/complete", authpkg.ActionUpdate, "project", id)
 		reg("POST /api/v1/projects/{id}/replan", authpkg.ActionUpdate, "project", id)
 		reg("POST /api/v1/projects/{id}/cancel", authpkg.ActionUpdate, "project", id)
-		// D7 (S4): project meta commit — completes the U4-4 write-cutover
+		// project meta commit — completes the write-cutover
 		// contract on the gateway side. The generic forward passes
 		// If-Match + body through to the service CAS endpoint and echoes
 		// the response ETag (workbench putProjectMeta URL semantics
 		// unchanged; see project-meta-carrier-trace-20261121.md).
 		reg("PUT /api/v1/projects/{id}/meta", authpkg.ActionUpdate, "project", id)
-		// D4 (S4 a): task meta commit — completes the task-side write
+		// (a): task meta commit — completes the task-side write
 		// cutover (mirror of the project meta forward above). The legacy
 		// PutTaskMeta registration in http.go is skipped under cutover
-		// (B26 pattern) so the mux never sees both owners of the route.
+		// (pattern) so the mux never sees both owners of the route.
 		reg("PUT /api/v1/tasks/{id}/meta", authpkg.ActionUpdate, "task", id)
-		// S5 switchover (design 33 §2.2, DEF-AT-NCV-1): on R1-backend
+		// switchover (task/v1 design,): on R1-backend
 		// stacks the protocol CreateTask handler (http.go) owns
 		// POST /api/v1/tasks and writes through the state backend; the
 		// bare service forward below it would assign an opaque id, drop
@@ -165,7 +165,7 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 		reg("POST /api/v1/tasks/{id}/assign", authpkg.ActionUpdate, "task", id)
 		reg("POST /api/v1/tasks/{id}/start", authpkg.ActionUpdate, "task", id)
 		reg("POST /api/v1/tasks/{id}/reassign", authpkg.ActionUpdate, "task", id)
-		// B26: workflow/workstream surface (89-op catalog parity). The service
+		// workflow/workstream surface (89-op catalog parity). The service
 		// enforces the project ACL and team partition end to end; the
 		// controller gate stays team-level (no controller-side resource lookup
 		// for service-owned uids).
@@ -185,7 +185,7 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 		reg("POST /api/v1/workflows/templates", authpkg.ActionUpdate, "project", nil)
 		reg("GET /api/v1/workflows/templates/{id}/versions/{name}", authpkg.ActionGet, "project", nil)
 		reg("POST /api/v1/workflows/templates/{id}/publish", authpkg.ActionUpdate, "project", nil)
-		// B26: loop write surface + occurrences (B25 CreateLoop parity).
+		// loop write surface + occurrences (CreateLoop parity).
 		// pause/resume replace the legacy loop control plane (http.go) under
 		// cutover: the service loop row is the authoritative store.
 		reg("POST /api/v1/loops/{name}/pause", authpkg.ActionUpdate, "loop", name)
@@ -196,19 +196,19 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 		reg("POST /api/v1/loops/{name}/occurrences/{oid}/status", authpkg.ActionUpdate, "loop", name)
 		reg("GET /api/v1/loops/{name}/iterations", authpkg.ActionList, "loop", name)
 		reg("GET /api/v1/occurrences/{oid}", authpkg.ActionGet, "loop", nil)
-		// B26: event publish + legacy import surface.
+		// event publish + legacy import surface.
 		reg("POST /api/v1/events", authpkg.ActionUpdate, "task", nil)
 		reg("POST /api/v1/imports/legacy", authpkg.ActionCreate, "project", nil)
 		reg("GET /api/v1/imports", authpkg.ActionList, "project", nil)
 		reg("GET /api/v1/imports/{id}", authpkg.ActionGet, "project", id)
 		reg("POST /api/v1/imports/{id}/rollback", authpkg.ActionDelete, "project", id)
 		reg("GET /api/v1/imports/{id}/conflicts", authpkg.ActionGet, "project", id)
-		// B27: MFGraph read surface (artifacts). Team-level project read
+		// MFGraph read surface (artifacts). Team-level project read
 		// gate; the service-side module proxy applies the MFGraph authz
 		// end to end (opaque backend path, no controller-side lookup).
 		reg("GET /api/v1/mfgraph/events", authpkg.ActionGet, "project", nil)
 		reg("GET /api/v1/mfgraph/{rest...}", authpkg.ActionGet, "project", nil)
-		// B26: task checklist + review-gate + reopen (W2/W3 parity).
+		// task checklist + review-gate + reopen (/ parity).
 		reg("POST /api/v1/tasks/{id}/checklist", authpkg.ActionUpdate, "task", id)
 		reg("GET /api/v1/tasks/{id}/checklist", authpkg.ActionGet, "task", id)
 		reg("PUT /api/v1/tasks/{id}/review-gate", authpkg.ActionUpdate, "task", id)

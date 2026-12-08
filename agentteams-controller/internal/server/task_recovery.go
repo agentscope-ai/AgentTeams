@@ -90,7 +90,7 @@ func NewTaskRecoveryHandler(project *ProjectHandler, deps ServerDeps) *TaskRecov
 }
 
 // recoveryCutover reports whether the recovery endpoints should address the
-// task/v1 state backend seam (W1-1a) instead of OSS directly. The flag is
+// task/v1 state backend seam instead of OSS directly. The flag is
 // staged: off keeps the legacy object-store behavior byte-identical.
 func (h *TaskRecoveryHandler) recoveryCutover() bool {
 	return h.deps.TaskForgeRecoveryCutover && h.deps.TaskStateBackend != nil
@@ -319,7 +319,7 @@ func (h *TaskRecoveryHandler) discoverRecoverableTasks(ctx context.Context, call
 			continue
 		}
 		if h.recoveryCutover() {
-			// W1-1a staged cutover: task documents come from the state backend
+			// the recovery cutover staged cutover: task documents come from the state backend
 			// (service task rows on the service-authoritative stack). A listing
 			// failure must never blind discovery — fall through to the classic
 			// object scan for this scope.
@@ -439,7 +439,7 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 	var version string
 	var err error
 	if h.recoveryCutover() {
-		// W1-1a: the backend version token is the domain CAS token (file
+		// the recovery cutover: the backend version token is the domain CAS token (file
 		// backend: content ETag — the legacy check below stays byte-identical;
 		// r1 backend: tasks.version rendered as a base-10 string).
 		data, version, err = h.deps.TaskStateBackend.ReadTask(r.Context(), key)
@@ -665,7 +665,7 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 	body, _ := json.Marshal(task)
 	var committedETag string
 	if h.recoveryCutover() {
-		// W1-1a: the commit CASes against the backend version token — the file
+		// the recovery cutover: the commit CASes against the backend version token — the file
 		// backend performs the same strict If-Match write the legacy path did;
 		// the r1 backend commits through the service's meta CAS.
 		newVersion, cerr := h.deps.TaskStateBackend.CommitTaskMeta(r.Context(), key, body, version)

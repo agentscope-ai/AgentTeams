@@ -13,7 +13,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskforge"
 )
 
-// U4-3 meta cutover: /projects/{id}/meta and /tasks/{id}/meta serve the
+// Meta cutover: /projects/{id}/meta and /tasks/{id}/meta serve the
 // service row when the reader answers, and fall back to the legacy meta
 // object on 404 or error. X-Workflow-Source reports the source.
 
@@ -212,7 +212,7 @@ func TestGetTaskMeta_CutoverServesServiceRowAndFallsBack(t *testing.T) {
 	}
 }
 
-// U4-3 S6 contract: the service project row (passed through by the meta
+// S6 contract: the service project row (passed through by the meta
 // cutover) must carry the minimum contract a /meta consumer needs to
 // identify and render the project. Shape pinned from the live d41 service
 // (projectView: project_uid/project_key/owner_scope/owner_team_id/name/

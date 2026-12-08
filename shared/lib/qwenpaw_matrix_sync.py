@@ -27,7 +27,7 @@ class ManagedNioSync:
         # Typed events await their batch/page commit and any prior room gap.
         self.waiting = {}
         # Event-level poison isolation keeps the shared cursor advancing past
-        # events that can never be processed (SPEC-W3 section 3).
+        # events that can never be processed (SPEC- section 3).
         self.skip_ledger = MatrixSkipLedger()
         self.assignments = getattr(execution, "assignments", None)
 

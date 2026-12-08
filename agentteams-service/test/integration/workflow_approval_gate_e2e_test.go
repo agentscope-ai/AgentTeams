@@ -85,7 +85,7 @@ func TestWorkflowApprovalGateE2E(t *testing.T) {
 		{PrincipalUID: "ap-admin", Role: "admin"},
 		{PrincipalUID: "ap-rev", Role: "reviewer"},
 		{PrincipalUID: "ap-view", Role: "viewer"},
-	}}, owner); err != nil {
+	}}, owner, ""); err != nil {
 		t.Fatalf("replace acl proj1: %v", err)
 	}
 	inst1, err := s.InstantiateProjectWorkflow(ctx, proj1, "ap-tmpl-1", 0, owner)
@@ -163,7 +163,7 @@ func TestWorkflowApprovalGateE2E(t *testing.T) {
 	if _, err := s.ReplaceProjectACL(ctx, proj2, task.ACLUpdate{Members: []task.ACLMember{
 		{PrincipalUID: "ap-member2", Role: "member"},
 		{PrincipalUID: "ap-view2", Role: "viewer"},
-	}}, owner); err != nil {
+	}}, owner, ""); err != nil {
 		t.Fatalf("replace acl proj2: %v", err)
 	}
 	inst2, err := s.InstantiateProjectWorkflow(ctx, proj2, "ap-tmpl-2", 0, owner)

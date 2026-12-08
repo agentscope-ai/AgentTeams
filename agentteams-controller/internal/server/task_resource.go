@@ -110,7 +110,7 @@ func (h *ProjectHandler) GetTaskResource(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	body, err := h.oss.GetObject(r.Context(), key)
+	body, _, err := h.taskState.ReadTask(r.Context(), key)
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "task state unavailable")
 		return
@@ -140,7 +140,7 @@ func (h *ProjectHandler) GetTaskResource(w http.ResponseWriter, r *http.Request)
 				writeError(w, 503, "accepted result identity unavailable")
 				return
 			}
-			data, err := h.oss.GetObject(r.Context(), path.Join(path.Dir(path.Dir(key)), node.TaskID, "meta.json"))
+			data, _, err := h.taskState.ReadTask(r.Context(), path.Join(path.Dir(path.Dir(key)), node.TaskID, "meta.json"))
 			var child map[string]any
 			if err != nil || json.Unmarshal(data, &child) != nil || coordinationString(child, "task_id") != node.TaskID || coordinationString(child, "main_task_id") != id || coordinationString(child, "project_id") != resource.ProjectID || coordinationString(child, "assigned_to") != node.AssignedTo || coordinationString(child, "task_kind") != "execution" || coordinationString(child, "status") != "completed" {
 				writeError(w, 503, "accepted result snapshot unavailable or changed")

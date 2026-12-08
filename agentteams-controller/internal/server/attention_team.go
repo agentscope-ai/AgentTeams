@@ -88,8 +88,14 @@ type teamAttentionRow struct {
 	Resolution  *string                `json:"resolution"`
 	Freeform    bool                   `json:"freeform"`
 	Notified    *teamAttentionNotified `json:"notified"`
-	RoomID      string                 `json:"roomId"`
-	URL         string                 `json:"url"`
+	// NMH is the optional machine-readable NMH envelope stored on the
+	// record (TeamHarness request_attention nmh); NMHLock is the task-level
+	// terminal lock marker (task meta nmhLock) on every row of that task.
+	// Both are passed through verbatim — the writer owns them.
+	NMH     map[string]any `json:"nmh,omitempty"`
+	NMHLock map[string]any `json:"nmhLock,omitempty"`
+	RoomID  string         `json:"roomId"`
+	URL     string         `json:"url"`
 }
 
 // teamAttentionProject is one project of the requested team, read in the
@@ -236,7 +242,7 @@ func teamAttentionPrefixes(effective, crName string) []string {
 // calls are infrastructure-level: a failure aborts the read (500) instead
 // of returning a silently empty inbox. A per-project read/parse failure is
 // skipped and counted (the inbox must not go blank because one project's
-// object is broken) — same policy as ListProjects' W5.
+// object is broken) — same policy as ListProjects' .
 func (h *ProjectHandler) readTeamAttentionProjects(ctx context.Context, prefixes []string) ([]teamAttentionProject, int, error) {
 	type candidate struct {
 		prefix string
@@ -374,6 +380,12 @@ func (h *ProjectHandler) readTaskAttentionRows(ctx context.Context, proj teamAtt
 	if roomID == "" {
 		roomID = str(raw["roomId"])
 	}
+	// The NMH terminal lock is task-level (written by the terminal
+	// request_attention close), so every row of this task reports it.
+	nmhLock := attentionNMH(raw["nmhLock"])
+	if nmhLock == nil {
+		nmhLock = attentionNMH(raw["nmh_lock"])
+	}
 
 	rows := make([]teamAttentionRow, 0, len(list))
 	for _, entry := range list {
@@ -405,6 +417,8 @@ func (h *ProjectHandler) readTaskAttentionRows(ctx context.Context, proj teamAtt
 			Resolution:  optionalString(m["resolution"]),
 			Freeform:    m["freeform"] == true,
 			Notified:    teamAttentionNotifiedFrom(m["notification_log"]),
+			NMH:         attentionNMH(m["nmh"]),
+			NMHLock:     nmhLock,
 			RoomID:      roomID,
 			URL:         "/projects/" + proj.meta.ProjectID + "/tasks/" + node.TaskID,
 		}

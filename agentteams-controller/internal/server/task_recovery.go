@@ -21,6 +21,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 // Execution is part of the task CAS, never the notification outbox lease.
@@ -86,6 +87,13 @@ type TaskRecoveryHandler struct {
 func NewTaskRecoveryHandler(project *ProjectHandler, deps ServerDeps) *TaskRecoveryHandler {
 	h := &TaskRecoveryHandler{project: project, deps: deps}
 	return h
+}
+
+// recoveryCutover reports whether the recovery endpoints should address the
+// task/v1 state backend seam instead of OSS directly. The flag is
+// staged: off keeps the legacy object-store behavior byte-identical.
+func (h *TaskRecoveryHandler) recoveryCutover() bool {
+	return h.deps.TaskForgeRecoveryCutover && h.deps.TaskStateBackend != nil
 }
 
 func (h *TaskRecoveryHandler) worker(ctx context.Context, caller *authpkg.CallerIdentity) (*v1beta1.Worker, error) {
@@ -304,10 +312,41 @@ func (h *TaskRecoveryHandler) discoverRecoverableTasks(ctx context.Context, call
 		owners = append(owners, worker.Name, worker.Spec.EffectiveWorkerName(worker.Name), worker.Status.MatrixUserID)
 	}
 	tasks := []taskRecoveryItem{}
+	seen := map[string]bool{}
 	for _, prefix := range prefixes {
 		team := candidateTeam(prefix)
 		if !callerMatchesStorageTeam(caller, team, aliases) {
 			continue
+		}
+		if h.recoveryCutover() {
+			// the recovery cutover staged cutover: task documents come from the state backend
+			// (service task rows on the service-authoritative stack). A listing
+			// failure must never blind discovery — fall through to the classic
+			// object scan for this scope.
+			refs, lerr := h.deps.TaskStateBackend.ListTaskDocs(ctx, team)
+			if lerr == nil {
+				for _, ref := range refs {
+					if seen[ref.Key] {
+						continue
+					}
+					seen[ref.Key] = true
+					var task map[string]json.RawMessage
+					if json.Unmarshal(ref.Data, &task) != nil {
+						return nil, errors.New("task snapshot unavailable")
+					}
+					var taskID string
+					_ = json.Unmarshal(task["task_id"], &taskID)
+					if taskID != path.Base(path.Dir(ref.Key)) {
+						return nil, errors.New("task identity does not match storage scope")
+					}
+					if !recoveryStatus(task) || !taskAssignedTo(task, owners...) {
+						continue
+					}
+					tasks = append(tasks, taskRecoveryItem{Team: team, Task: task, ETag: ref.Version})
+				}
+				continue
+			}
+			log.Log.WithName("task-recovery").Info("recovery cutover: backend listing failed, falling back to object scan", "team", team, "error", lerr.Error())
 		}
 		children, err := h.project.oss.ListObjects(ctx, prefix)
 		if err != nil {
@@ -396,13 +435,34 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
-	data, err := h.project.oss.GetObject(r.Context(), key)
+	var data []byte
+	var version string
+	var err error
+	if h.recoveryCutover() {
+		// the recovery cutover: the backend version token is the domain CAS token (file
+		// backend: content ETag — the legacy check below stays byte-identical;
+		// r1 backend: tasks.version rendered as a base-10 string).
+		data, version, err = h.deps.TaskStateBackend.ReadTask(r.Context(), key)
+		if err != nil {
+			writeError(w, 503, "task snapshot unavailable")
+			return
+		}
+	} else {
+		data, err = h.project.oss.GetObject(r.Context(), key)
+		if err != nil {
+			writeError(w, 503, "task snapshot unavailable")
+			return
+		}
+	}
 	var task map[string]json.RawMessage
-	if err != nil || json.Unmarshal(data, &task) != nil {
+	if json.Unmarshal(data, &task) != nil {
 		writeError(w, 503, "task snapshot unavailable")
 		return
 	}
-	if r.Header.Get("If-Match") != contentETag(data) {
+	if version == "" {
+		version = contentETag(data)
+	}
+	if r.Header.Get("If-Match") != version {
 		writeMetaConflict(w)
 		return
 	}
@@ -603,24 +663,42 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 	}
 	task["execution"], _ = json.Marshal(execution)
 	body, _ := json.Marshal(task)
-	strict, ok := h.project.oss.(conditionalWriter)
-	if !ok {
-		writeError(w, 503, "strict conditional storage required")
-		return
-	}
-	if err := strict.PutObjectIfMatchStrict(r.Context(), key, body, contentETag(data)); err != nil {
-		if errors.Is(err, oss.ErrPreconditionFailed) {
+	var committedETag string
+	if h.recoveryCutover() {
+		// the recovery cutover: the commit CASes against the backend version token — the file
+		// backend performs the same strict If-Match write the legacy path did;
+		// the r1 backend commits through the service's meta CAS.
+		newVersion, cerr := h.deps.TaskStateBackend.CommitTaskMeta(r.Context(), key, body, version)
+		if errors.Is(cerr, ErrTaskVersionConflict) {
 			writeMetaConflict(w)
-		} else {
-			writeError(w, 503, "execution commit failed")
+			return
 		}
-		return
+		if cerr != nil {
+			writeError(w, 503, "execution commit failed")
+			return
+		}
+		committedETag = newVersion
+	} else {
+		strict, ok := h.project.oss.(conditionalWriter)
+		if !ok {
+			writeError(w, 503, "strict conditional storage required")
+			return
+		}
+		if err := strict.PutObjectIfMatchStrict(r.Context(), key, body, contentETag(data)); err != nil {
+			if errors.Is(err, oss.ErrPreconditionFailed) {
+				writeMetaConflict(w)
+			} else {
+				writeError(w, 503, "execution commit failed")
+			}
+			return
+		}
+		committedETag = contentETag(body)
 	}
 	if input.Action == "claim" && !handoffClaimStillOpen(w, r, h.project.oss, name, start) {
 		return
 	}
-	w.Header().Set("ETag", contentETag(body))
-	httputil.WriteJSON(w, 200, map[string]any{"task": task, "execution": execution, "etag": contentETag(body), "spec": string(spec), "saved_result": savedResult})
+	w.Header().Set("ETag", committedETag)
+	httputil.WriteJSON(w, 200, map[string]any{"task": task, "execution": execution, "etag": committedETag, "spec": string(spec), "saved_result": savedResult})
 }
 
 func (h *ProjectHandler) validateExecutionCommit(w http.ResponseWriter, r *http.Request, current, body []byte) bool {

@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -21,6 +22,52 @@ import (
 )
 
 const repeatedTaskRequestMessage = "A distinct input repeats the original request without amending it. Use its own inputId for independent work; do not pass it as relatedInputIds. No new Task was registered by this call."
+
+const taskCreateReceiptPrefix = "control/task-create-receipts/"
+
+var idempotencyKeyPattern = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
+
+type taskCreateReceipt struct {
+	Digest string          `json:"digest"`
+	Status int             `json:"status"`
+	Body   json.RawMessage `json:"body"`
+}
+
+// taskCreateDigest is the request fingerprint protected by Idempotency-Key.
+// It covers every input that can change the registered Task or its handoff.
+func taskCreateDigest(source, user, room, leader, title, spec, projectID string, related []string) string {
+	payload, _ := json.Marshal(struct {
+		Source    string   `json:"source"`
+		User      string   `json:"user"`
+		Room      string   `json:"room"`
+		Leader    string   `json:"leader"`
+		Title     string   `json:"title"`
+		Spec      string   `json:"spec"`
+		ProjectID string   `json:"project_id,omitempty"`
+		Related   []string `json:"related,omitempty"`
+	}{source, user, room, leader, title, spec, projectID, related})
+	sum := sha256.Sum256(payload)
+	return hex.EncodeToString(sum[:])
+}
+
+// storeTaskCreateReceipt persists the response for an Idempotency-Key so a
+// retried create can replay it instead of creating another Task. A storage
+// failure must not fail a Task that is already registered; the caller simply
+// loses the replay guarantee for that request.
+func (h *ProjectHandler) storeTaskCreateReceipt(ctx context.Context, key, digest string, status int, response any) {
+	if h.oss == nil {
+		return
+	}
+	body, err := json.Marshal(response)
+	if err != nil {
+		return
+	}
+	raw, err := json.Marshal(taskCreateReceipt{Digest: digest, Status: status, Body: body})
+	if err != nil {
+		return
+	}
+	_ = h.oss.PutObjectIfAbsent(ctx, key, raw)
+}
 
 // CreateTask preserves the incoming request before Leader planning. Source
 // identity is supplied by native tool context, never an Agent-facing parameter.
@@ -34,6 +81,7 @@ func (h *ProjectHandler) CreateTask(w http.ResponseWriter, r *http.Request) {
 		Title          string   `json:"title"`
 		Spec           string   `json:"spec"`
 		Leader         string   `json:"leader"`
+		ProjectID      string   `json:"projectId,omitempty"`
 		RelatedSources []string `json:"relatedSources,omitempty"`
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
@@ -48,13 +96,23 @@ func (h *ProjectHandler) CreateTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input.Title = strings.TrimSpace(input.Title)
+	input.ProjectID = strings.TrimSpace(input.ProjectID)
 	if input.Title == "" || input.Leader == "" {
 		writeError(w, 400, "title and registered Leader required")
+		return
+	}
+	if input.ProjectID != "" && !coordinationSafeID.MatchString(input.ProjectID) {
+		writeError(w, 400, "invalid project id")
 		return
 	}
 	source, user, room := r.Header.Get("X-AgentTeams-Origin-Event-ID"), r.Header.Get("X-AgentTeams-Requester-User-ID"), r.Header.Get("X-AgentTeams-Requester-Room-ID")
 	if source == "" || !strings.HasPrefix(user, "@") || !strings.HasPrefix(room, "!") {
 		writeError(w, 400, "original conversation context unavailable; use the native task tool")
+		return
+	}
+	idempotencyKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	if idempotencyKey != "" && !idempotencyKeyPattern.MatchString(idempotencyKey) {
+		writeError(w, 400, "invalid Idempotency-Key")
 		return
 	}
 	if h.coordination == nil {
@@ -67,6 +125,7 @@ func (h *ProjectHandler) CreateTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	event := resolved
+	event.ProjectID = input.ProjectID
 	original, sourceStatus := h.coordination.taskSourceRequestFor(r.Context(), taskSourceKind(caller), resolved.ActorName, room, source, user)
 	if sourceStatus != 0 {
 		writeError(w, sourceStatus, "original request could not be verified; no new task was registered")
@@ -111,11 +170,34 @@ func (h *ProjectHandler) CreateTask(w http.ResponseWriter, r *http.Request) {
 	} else if input.Spec != original {
 		input.Spec = "# Original request (authoritative)\n" + original + "\n\n# Dispatch context (supplementary; cannot override the Human requests)\n" + input.Spec
 	}
+	var createDigest, receiptKey string
+	if idempotencyKey != "" && h.oss == nil {
+		writeError(w, 503, "task receipt storage unavailable")
+		return
+	}
+	if idempotencyKey != "" {
+		createDigest = taskCreateDigest(source, user, room, input.Leader, input.Title, input.Spec, input.ProjectID, input.RelatedSources)
+		receiptKey = taskCreateReceiptPrefix + createDigest + ".json"
+		data, readErr := h.oss.GetObject(r.Context(), receiptKey)
+		if readErr == nil {
+			var receipt taskCreateReceipt
+			if json.Unmarshal(data, &receipt) != nil {
+				writeError(w, 503, "task receipt unavailable; retry the unchanged creation request")
+				return
+			}
+			httputil.WriteJSON(w, receipt.Status, json.RawMessage(receipt.Body))
+			return
+		}
+		if !errors.Is(readErr, os.ErrNotExist) {
+			writeError(w, 503, "task receipt unavailable; retry the unchanged creation request")
+			return
+		}
+	}
 	event.Text = input.Spec
 	id := sourceMainTaskID(resolved.ActorName, resolved.StorageTeam, resolved.RecipientName, source)
 	key := path.Join("teams", resolved.StorageTeam, "shared/tasks", id, "meta.json")
 	existingTask := false
-	if exists, readErr := h.oss.GetObject(r.Context(), key); readErr != nil {
+	if exists, _, readErr := h.taskState.ReadTask(r.Context(), key); readErr != nil {
 		if !errors.Is(readErr, os.ErrNotExist) {
 			writeError(w, 503, "task state unavailable; no new task was registered")
 			return
@@ -148,6 +230,7 @@ func (h *ProjectHandler) CreateTask(w http.ResponseWriter, r *http.Request) {
 	directLeader := caller.Role == authpkg.RoleTeamLeader
 	if directLeader {
 		event, err = h.coordination.resolve(r.Context(), event, caller)
+		event.ProjectID = input.ProjectID
 		if err == nil {
 			err = h.coordination.registerHandoffTasks(r.Context(), event)
 		}
@@ -170,7 +253,7 @@ func (h *ProjectHandler) CreateTask(w http.ResponseWriter, r *http.Request) {
 	} else if saved := h.flushTaskNotification(r.Context(), key, "handoff"); saved.Status == "queued" {
 		notification = saved
 	}
-	data, err := h.oss.GetObject(r.Context(), key)
+	data, _, err := h.taskState.ReadTask(r.Context(), key)
 	var task map[string]any
 	if err != nil || json.Unmarshal(data, &task) != nil {
 		writeError(w, 503, "task registered; retry the unchanged creation request to obtain its receipt")
@@ -185,12 +268,16 @@ func (h *ProjectHandler) CreateTask(w http.ResponseWriter, r *http.Request) {
 	if directLeader {
 		nextAction = "Task registered. Planning continues in its Task room; end this intake turn. Do not plan here or send another handoff."
 	}
-	httputil.WriteJSON(w, status, struct {
+	response := struct {
 		SourceEventID string                 `json:"sourceEventId"`
 		Task          taskResource           `json:"task"`
 		Notification  taskNotificationStatus `json:"notification"`
 		NextAction    string                 `json:"nextAction"`
-	}{source, publicTaskResource(id, resolved.StorageTeam, task), notification, nextAction})
+	}{source, publicTaskResource(id, resolved.StorageTeam, task), notification, nextAction}
+	if receiptKey != "" {
+		h.storeTaskCreateReceipt(r.Context(), receiptKey, createDigest, status, response)
+	}
+	httputil.WriteJSON(w, status, response)
 }
 
 func taskSourceKind(caller *authpkg.CallerIdentity) string {
@@ -214,6 +301,11 @@ func (h *ProjectHandler) resolveTaskHandoff(ctx context.Context, caller *authpkg
 	}
 	if _, err = h.coordination.memberTeam(ctx, leader.Name, "team_leader", ""); err != nil {
 		return coordinationEvent{}, 403, "Leader must identify one owning Team"
+	}
+	// R2 gate: a Leader that has not proven its Matrix sync consumer is live
+	// for the current runtime start cannot receive a durable handoff yet.
+	if h.requireMatrixReady && !matrixSyncReadyForWorker(ctx, h.oss, leader) {
+		return coordinationEvent{}, 409, "Team Leader Matrix sync not ready; retry unchanged creation request"
 	}
 	// Worker.Status.RoomID is the registered Manager/Worker conversation.
 	// Team.LeaderDMRoomID is private to the Leader and Team Admin.

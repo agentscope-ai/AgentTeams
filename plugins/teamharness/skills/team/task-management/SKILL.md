@@ -145,12 +145,15 @@ Use the framework-prepared `begin` context. If none is supplied, call `begin`
 with your execution Task ID. Use its spec, input previews and actual local
 paths. Do not ACK again, reconstruct paths, or download supplied inputs again.
 Inputs are read-only. Write deliverables in `outputDirectory` and temporary work
-in `scratchDirectory`. This rule applies to every generated file, including code,
-reports, test scripts, local databases and screenshots, in every runtime and when
-continuing through a Task-room message. Use the framework-prepared directories;
-do not write into your home, system paths, another execution or an upstream input
-directory. Correct a denied destination to the prepared task workspace rather
-than requesting broader access merely to place a task file.
+in `scratchDirectory`. Every final deliverable must be a file under
+`outputDirectory` and must be listed in the submit `files` array; a file
+outside it is not delivered by the native Task submit. This rule applies to
+every generated file, including code, reports, test scripts, local databases
+and screenshots, in every runtime and when continuing through a Task-room
+message. Use the framework-prepared directories; do not write into your home,
+system paths, another execution or an upstream input directory. Correct a
+denied destination to the prepared task workspace rather than requesting
+broader access merely to place a task file.
 Use an isolated test directory. Remove only the exact
 scratch paths you created. Do not use wildcard cleanup in a shared temporary
 directory or delete upstream files.
@@ -182,8 +185,9 @@ or ending your turn. Do not rerun the original command to obtain its result.
 
 Call the native Task tool with `action: submit`, `taskId`, a truthful
 `summary`, optional detailed `report` and `files` as a JSON array of paths
-relative to your output directory, even for one file. Keep Task mutations on
-this tool during a managed Task turn. Use the actual result `status`;
+relative to your output directory, even for one file. List every final
+deliverable under `outputDirectory`; an unlisted file is not delivered. Keep
+Task mutations on this tool during a managed Task turn. Use the actual result `status`;
 use `REVISION_NEEDED` when independent review or validation finds a defect,
 and `BLOCKED` when execution cannot proceed. Do not publish a failing review as
 `SUCCESS` merely because you finished checking it.

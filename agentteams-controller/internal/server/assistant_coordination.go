@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"strconv"
 	"time"
 
 	v1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
@@ -168,7 +169,33 @@ func (h *CoordinationHandler) resolveAssistant(ctx context.Context, e coordinati
 	return e, nil
 }
 
+// assistantReceiptMaxAge bounds how long a publicly announced assistant
+// digest may wait for its public send receipt before the Controller fails
+// the delivery (guardrail Rule 4 timeout gate). Zero disables the bound,
+// preserving the legacy unbounded wait.
+func assistantReceiptMaxAge() time.Duration {
+	seconds := 3600
+	if raw := os.Getenv("AGENTTEAMS_COORDINATION_MAX_AGE_SECONDS"); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed >= 0 {
+			seconds = parsed
+		}
+	}
+	if seconds == 0 {
+		return 0
+	}
+	return time.Duration(seconds) * time.Second
+}
+
 func (h *CoordinationHandler) advanceAssistant(ctx context.Context, d *coordinationDelivery) {
+	// A delivery already announced as m.notice never completes on its own
+	// when the recipient stops answering; bound that wait so the pending
+	// face converges instead of rewriting the object every two seconds.
+	if d.NativeID != "" && !d.Created.IsZero() {
+		if maxAge := assistantReceiptMaxAge(); maxAge > 0 && time.Since(d.Created) > maxAge {
+			d.Status, d.Error = "failed", "assistant receipt timeout after "+time.Since(d.Created).Round(time.Second).String()
+			return
+		}
+	}
 	e, err := h.resolveAssistant(ctx, d.Event, &authpkg.CallerIdentity{Role: d.Event.ActorRole, Username: d.Event.ActorName, Team: d.Event.Team})
 	if errors.Is(err, errCoordinationRejected) || err == nil && e.ID != d.Event.ID {
 		d.Status, d.Error = "ignored", "assistant ownership or schedule changed"

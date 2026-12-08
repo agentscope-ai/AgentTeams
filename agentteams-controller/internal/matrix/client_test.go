@@ -1505,3 +1505,100 @@ func TestEnsureUser_OrphanRecovery_IgnoresStaleCachedToken(t *testing.T) {
 		t.Error("expected the reset-password admin command to be sent")
 	}
 }
+
+func TestGetAccountData(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/_matrix/client/v3/login":
+			adminLoginHandler(t, w)
+		case "/_matrix/client/v3/user/@a:d/account_data/m.direct":
+			if r.Method != http.MethodGet {
+				t.Errorf("method = %s, want GET", r.Method)
+			}
+			if auth := r.Header.Get("Authorization"); auth != "Bearer admin-token" {
+				t.Errorf("Authorization = %q, want Bearer admin-token", auth)
+			}
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte(`{"!room:d": true}`))
+		default:
+			t.Errorf("unexpected path: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	c := NewTuwunelClient(Config{
+		ServerURL: server.URL, Domain: "d", AdminUser: "a", AdminPassword: "p",
+	}, server.Client())
+	content, err := c.GetAccountData(context.Background(), "@a:d", "m.direct", "")
+	if err != nil {
+		t.Fatalf("GetAccountData: %v", err)
+	}
+	if _, ok := content["!room:d"]; !ok {
+		t.Fatalf("content = %v, want existing entry", content)
+	}
+}
+
+func TestGetAccountData_NotFound(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/_matrix/client/v3/login":
+			adminLoginHandler(t, w)
+		case "/_matrix/client/v3/user/@a:d/account_data/m.direct":
+			w.WriteHeader(http.StatusNotFound)
+			w.Write([]byte(`{"errcode":"M_NOT_FOUND","error":"no account data"}`))
+		default:
+			t.Errorf("unexpected path: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	c := NewTuwunelClient(Config{
+		ServerURL: server.URL, Domain: "d", AdminUser: "a", AdminPassword: "p",
+	}, server.Client())
+	content, err := c.GetAccountData(context.Background(), "@a:d", "m.direct", "")
+	if err != nil {
+		t.Fatalf("GetAccountData (M_NOT_FOUND) must return nil, got %v", err)
+	}
+	if content != nil {
+		t.Fatalf("content = %v, want nil", content)
+	}
+}
+
+func TestSetAccountData(t *testing.T) {
+	var gotBody map[string]interface{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/_matrix/client/v3/login":
+			adminLoginHandler(t, w)
+		case "/_matrix/client/v3/user/@a:d/account_data/m.direct":
+			if r.Method != http.MethodPut {
+				t.Errorf("method = %s, want PUT", r.Method)
+			}
+			if auth := r.Header.Get("Authorization"); auth != "Bearer admin-token" {
+				t.Errorf("Authorization = %q, want Bearer admin-token", auth)
+			}
+			if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
+				t.Errorf("decode body: %v", err)
+			}
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte("{}"))
+		default:
+			t.Errorf("unexpected path: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	c := NewTuwunelClient(Config{
+		ServerURL: server.URL, Domain: "d", AdminUser: "a", AdminPassword: "p",
+	}, server.Client())
+	err := c.SetAccountData(context.Background(), "@a:d", "m.direct", map[string]interface{}{"!room:d": true}, "")
+	if err != nil {
+		t.Fatalf("SetAccountData: %v", err)
+	}
+	if _, ok := gotBody["!room:d"]; !ok {
+		t.Fatalf("body = %v, want m.direct entry", gotBody)
+	}
+}

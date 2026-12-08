@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"mime"
 	"net/http"
 	"os"
@@ -30,10 +31,9 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/matrix"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskforge"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/workflow"
-	"github.com/google/uuid"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 // ProjectHandler exposes project / workflow data stored in object storage
@@ -46,20 +46,225 @@ import (
 //
 // Response schema is aligned with LangGraph Graph.to_json() / StateSnapshot
 // (MIT License, © LangChain, Inc.) — see the workflow API design doc.
+
 type ProjectHandler struct {
-	client       client.Client
-	configReader client.Reader
-	namespace    string
-	oss          oss.StorageClient
-	matrix       matrix.Client // for intervention notifications; nil to skip
-	taskAssigned func()        // local queue hint after a durable assignment commit
-	recovery     *TaskRecoveryHandler
-	coordination *CoordinationHandler
+	client        client.Client
+	configReader  client.Reader
+	namespace     string
+	oss           oss.StorageClient
+	matrix        matrix.Client // for intervention notifications; nil to skip
+	taskAssigned  func()        // local queue hint after a durable assignment commit
+	recovery      *TaskRecoveryHandler
+	coordination  *CoordinationHandler
+	taskReconcile TaskReconcileFunc
+	signalOutbox  SignalOutboxFunc
+	workflowRead  WorkflowReadFunc
+	// requireMatrixReady gates task handoff creation on the Team Leader
+	// Harness having reported Matrix sync readiness for its current start.
+	requireMatrixReady bool
+	// Meta cutover (nil reader = legacy behavior).
+	taskForgeReader         TaskForgeReader
+	taskForgeClaimsAudience string
+
+	// stopMetaWrites is the stop window : while the task module is
+	// the write authority, PutTaskMeta refuses every commit with
+	// 409/meta_writes_stopped. This line has no legacy project-meta PUT, so
+	// the flag only governs the task-meta commit path.
+	stopMetaWrites bool
+
+	// taskState is the task/v1 protocol state backend (task/v1 design).
+	// NewProjectHandler defaults it to the file backend (the existing OSS
+	// meta.json ETag/If-Match CAS logic); NewServer reselects it from
+	// AGENTTEAMS_TASKFORGE_TASK_V1_BACKEND at startup.
+	taskState TaskStateBackend
+}
+
+// TaskSyncSnapshot is the project/task mirror image of one committed meta
+// write (task dual write, slice A).
+type TaskSyncSnapshot struct {
+	ProjectUID string
+	ProjectKey string
+	Title      string
+	TeamID     string
+	Status     string
+	Tasks      []TaskSyncTask
+}
+
+// TaskSyncTask is one task of the mirrored project.
+type TaskSyncTask struct {
+	TaskID       string
+	ParentTaskID string
+	Title        string
+	AssigneeID   string
+	DependsOn    []string
+	Status       string
+}
+
+// TaskReconcileMismatch is one task whose service parent differs from meta.
+type TaskReconcileMismatch struct {
+	TaskID        string `json:"task_id"`
+	MetaParent    string `json:"meta_parent"`
+	ServiceParent string `json:"service_parent"`
+}
+
+// TaskReconcileReport is the dry-run meta vs task-module comparison (
+// parent reconciliation, slice B).
+type TaskReconcileReport struct {
+	ProjectUID       string                  `json:"project_uid"`
+	InSync           bool                    `json:"in_sync"`
+	Expected         int                     `json:"expected"`
+	Mirrored         int                     `json:"mirrored"`
+	MissingTasks     []string                `json:"missing_tasks,omitempty"`
+	ParentMismatches []TaskReconcileMismatch `json:"parent_mismatches,omitempty"`
+	ExtraTasks       []string                `json:"extra_tasks,omitempty"`
+}
+
+// TaskReconcileFunc runs the read-only reconciliation for one snapshot.
+type TaskReconcileFunc func(ctx context.Context, snap TaskSyncSnapshot) (TaskReconcileReport, error)
+
+// SetTaskReconcile installs the task reconciliation hook (nil disables the
+// reconcile endpoint with 503).
+func (h *ProjectHandler) SetTaskReconcile(fn TaskReconcileFunc) { h.taskReconcile = fn }
+
+// SignalOutboxFunc publishes one controller signal into the task module's
+// transactional outbox .
+type SignalOutboxFunc func(ctx context.Context, eventKind, projectUID, taskID string, payload map[string]any) error
+
+// SetSignalOutbox installs the outbox mirror hook (nil disables it).
+func (h *ProjectHandler) SetSignalOutbox(fn SignalOutboxFunc) { h.signalOutbox = fn }
+
+// ReconcileProjectMeta is the dry-run endpoint comparing a project meta image
+// with the task module rows (missing tasks / parent mismatches / extra rows).
+func (h *ProjectHandler) ReconcileProjectMeta(w http.ResponseWriter, r *http.Request) {
+	if h.taskReconcile == nil {
+		writeError(w, http.StatusServiceUnavailable,
+			"taskforge_reconcile_unavailable: task dual write is not configured")
+		return
+	}
+	pwc, failed := h.readProjectWriteContext(w, r)
+	if failed {
+		return
+	}
+	data, err := h.oss.GetObject(r.Context(), pwc.key)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "read project meta: "+err.Error())
+		return
+	}
+	meta := projectMetaFromCommit(data, r.PathValue("id"))
+	if meta == nil {
+		writeError(w, http.StatusInternalServerError, "decode project meta for reconcile")
+		return
+	}
+	report, err := h.taskReconcile(r.Context(), taskSyncSnapshot(meta))
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "taskforge_reconcile_failed: "+err.Error())
+		return
+	}
+	httputil.WriteJSON(w, http.StatusOK, report)
+}
+
+// taskSyncSnapshot projects one committed meta image onto the mirror payload.
+func taskSyncSnapshot(meta *projectMeta) TaskSyncSnapshot {
+	snap := TaskSyncSnapshot{
+		ProjectUID: meta.ProjectID, ProjectKey: meta.ProjectID,
+		Title: meta.Title, TeamID: meta.TeamID, Status: meta.Status,
+		Tasks: make([]TaskSyncTask, 0, len(meta.Tasks)),
+	}
+	for _, t := range meta.Tasks {
+		snap.Tasks = append(snap.Tasks, TaskSyncTask{
+			TaskID: t.TaskID, ParentTaskID: t.ParentTaskID, Title: t.Title,
+			AssigneeID: t.AssignedTo, DependsOn: append([]string(nil), t.DependsOn...),
+			Status: t.Status,
+		})
+	}
+	return snap
+}
+
+// projectMetaFromCommit decodes a raw meta commit into the tolerant meta model
+// so the task mirror sees the task list (the raw commit path otherwise only
+// knows the project id).
+func projectMetaFromCommit(body []byte, fallbackID string) *projectMeta {
+	var meta projectMeta
+	if err := json.Unmarshal(body, &meta); err != nil {
+		return nil
+	}
+	if meta.ProjectID == "" {
+		meta.ProjectID = fallbackID
+	}
+	return &meta
+}
+
+// DBWorkflowNode/DBWorkflowEdge/DBWorkflowView are the task-module DB
+// projection of a project workflow (read cutover).
+type DBWorkflowNode struct {
+	NodeKey string
+	Title   string
+	Status  string
+}
+
+type DBWorkflowEdge struct {
+	From string
+	To   string
+}
+
+type DBWorkflowView struct {
+	InstanceID string
+	Status     string
+	// Version is the service workflow_instances version counter (
+	// consistency anchor; surfaced as X-Workflow-Version).
+	Version int64
+	Nodes   []DBWorkflowNode
+	Edges   []DBWorkflowEdge
+}
+
+// WorkflowReadFunc reads the DB projection; an error means "fall back to
+// meta" (keeps meta as the fallback path).
+type WorkflowReadFunc func(ctx context.Context, projectUID string) (*DBWorkflowView, error)
+
+// SetWorkflowRead installs the read-cutover hook (nil disables it).
+func (h *ProjectHandler) SetWorkflowRead(fn WorkflowReadFunc) { h.workflowRead = fn }
+
+// TaskForgeReader serves the service-backed reads (detail cutover)
+// and the L1 room bindings (rooms cutover). The handler injects the
+// request's claims into ctx before calling; any error (including
+// ErrNotFound) means the service did not answer authoritatively and the
+// caller falls back to the legacy meta object.
+type TaskForgeReader interface {
+	GetProjectMeta(ctx context.Context, projectUID string) ([]byte, error)
+	GetTaskMeta(ctx context.Context, taskID string) ([]byte, error)
+	GetProjectRooms(ctx context.Context, projectUID string) ([]byte, error)
+	PutProjectRoom(ctx context.Context, projectUID string, body []byte) (int, []byte, error)
+	DeleteProjectRoom(ctx context.Context, projectUID, roomID string) (int, []byte, error)
+	GetProjectEvents(ctx context.Context, projectUID string, limit int, cursor string) ([]byte, error)
+}
+
+// SetTaskForgeReader installs the Meta-cutover reader (nil disables
+// it). claimsAudience scopes the v1 claims derived from the caller.
+func (h *ProjectHandler) SetTaskForgeReader(r TaskForgeReader, claimsAudience string) {
+	h.taskForgeReader = r
+	h.taskForgeClaimsAudience = claimsAudience
+}
+
+// SetStopMetaWrites enables the stop window on task meta commits .
+func (h *ProjectHandler) SetStopMetaWrites(stop bool) { h.stopMetaWrites = stop }
+
+// SetMetaWritePolicy is the policy setter kept for compatibility with the
+// test surface. This line has no dual-write mirror, so
+// dualWriteRequired is accepted and ignored.
+func (h *ProjectHandler) SetMetaWritePolicy(dualWriteRequired, stopMetaWrites bool) {
+	_ = dualWriteRequired
+	h.stopMetaWrites = stopMetaWrites
 }
 
 // NewProjectHandler creates a handler reading project state from object storage.
 func NewProjectHandler(c client.Client, namespace string, o oss.StorageClient, m ...matrix.Client) *ProjectHandler {
 	h := &ProjectHandler{client: c, configReader: c, namespace: namespace, oss: o}
+	// The file backend resolves its storage client at call time (h.oss) so
+	// the task-state path and the handler's keep-direct h.oss surface always
+	// address the same store — including fault-injection tests that swap
+	// h.oss after construction. In production h.oss never changes, so this
+	// is a no-op indirection.
+	h.taskState = newLiveFileTaskStateBackend(func() oss.StorageClient { return h.oss })
 	if len(m) > 0 {
 		h.matrix = m[0]
 	}
@@ -73,7 +278,7 @@ func NewProjectHandler(c client.Client, namespace string, o oss.StorageClient, m
 // (connection fault, transport timeout, HTTP 5xx) — the object's state is
 // unknown — so the caller must get the stable 503 storage_unavailable body
 // ("retry later") and never absence (404 — a sync client would delete its
-// local copy, the D1 failure mode) or a server fault (500). Every other
+// local copy, the failure mode) or a server fault (500). Every other
 // error keeps the endpoint's original status and message, so no non-
 // availability semantics change.
 func writeProjectStorageError(w http.ResponseWriter, err error, status int, message string) {
@@ -87,14 +292,21 @@ func writeProjectStorageError(w http.ResponseWriter, err error, status int, mess
 // --- internal model (mirrors meta.json, tolerant to extra fields) ---
 
 type projectMeta struct {
-	ProjectID           string            `json:"project_id"`
-	Title               string            `json:"title"`
-	Status              string            `json:"status"`
-	PlanType            string            `json:"plan_type"`
-	TeamID              string            `json:"team_id"`
-	Mode                string            `json:"mode"`
-	DispatchMode        string            `json:"dispatch_mode,omitempty"`
-	RoomID              string            `json:"room_id,omitempty"`
+	ProjectID    string `json:"project_id"`
+	Title        string `json:"title"`
+	Status       string `json:"status"`
+	PlanType     string `json:"plan_type"`
+	TeamID       string `json:"team_id"`
+	Mode         string `json:"mode"`
+	DispatchMode string `json:"dispatch_mode,omitempty"`
+	RoomID       string `json:"room_id,omitempty"`
+	// ProjectRoomID is the legacy-generation meta field for the
+	// project's own room (28-真实语料-字段级分析 §4.4; import mapping
+	// project_room_id → project_rooms role=project is_primary=1). JSON
+	// tolerated the field forever without reading it; the rooms rail now
+	// consumes it read-only as a compatibility source (kind "project";
+	// room_id wins on duplicate room ids).
+	ProjectRoomID       string            `json:"project_room_id,omitempty"`
 	Source              string            `json:"source,omitempty"`
 	Tasks               []projectTaskMeta `json:"tasks"`
 	Loop                *loopMeta         `json:"loop,omitempty"`
@@ -296,10 +508,18 @@ type workflowResponse struct {
 	RequesterReport map[string]any      `json:"requester_report,omitempty"`
 	ReplyRoute      map[string]any      `json:"reply_route,omitempty"`
 	SourceRoomID    string              `json:"source_room_id,omitempty"`
+	// ProjectRoomID is the project's collaboration room (meta.json room_id,
+	// written by TeamHarness start_project). It is the authoritative
+	// project↔room key for UI navigation (workbench project→rooms rail);
+	// SourceRoomID is the intake/DM room where the task was submitted and
+	// the two are distinct rooms. omitempty: projects created before the
+	// TeamHarness write the field have no room yet, and consumers must treat
+	// absence as "no authoritative room" (honest fallback), not an error.
+	ProjectRoomID string `json:"project_room_id,omitempty"`
 	// TasksDetail is populated only when ?includeTasks=true; otherwise it is
 	// omitted so the default workflow response stays lightweight.
 	TasksDetail []taskDetail `json:"tasks_detail,omitempty"`
-	// W2: human-intervention audit fields.
+	// human-intervention audit fields.
 	UpdatedBy   string `json:"updated_by,omitempty"`
 	UpdatedAt   string `json:"updated_at,omitempty"`
 	PauseReason string `json:"pause_reason,omitempty"`
@@ -792,7 +1012,7 @@ func (h *ProjectHandler) listProjects(w http.ResponseWriter, r *http.Request, ta
 	// crToEffective expands to the effective storage names too.
 	accessible := callerAccessiblePrefixes(caller, crToEffective)
 
-	// W7: collect all candidate keys first, then fetch meta.json concurrently.
+	// collect all candidate keys first, then fetch meta.json concurrently.
 	// Each GetObject is a separate mc subprocess, so N projects would
 	// otherwise pay N process spawns serially. A small worker pool collapses
 	// that to ~ceil(N/concurrency) rounds.
@@ -859,12 +1079,12 @@ func (h *ProjectHandler) listProjects(w http.ResponseWriter, r *http.Request, ta
 			if errors.Is(res.err, os.ErrNotExist) {
 				continue // project dir without meta.json yet; skip, not 500
 			}
-			// W5: a single project read failure must not fail the whole
+			// a single project read failure must not fail the whole
 			// list (one bad/transient object would 500 everything else);
 			// per-object data failures are skipped like malformed meta.
 			// Exception: a store-availability fault means the store did not
 			// answer at all — the unread meta.json's state is unknown, and a
-			// list that omits it would read as "absent" (the D1 failure mode
+			// list that omits it would read as "absent" (the failure mode
 			// oss.ErrStorageUnavailable exists to prevent). List-level
 			// failures (ListObjects above) and per-object faults alike
 			// answer 503 storage_unavailable; the flag makes the whole list
@@ -954,6 +1174,79 @@ func (h *ProjectHandler) GetProjectWorkflow(w http.ResponseWriter, r *http.Reque
 	format := r.URL.Query().Get("format")
 	teamFilter := r.URL.Query().Get("team")
 
+	// L1 workflow cutover: service-first, 404-fallback-legacy (same
+	// shape as the Meta cutover). The service row doubles as the
+	// existence probe and the data source: its residual metadata fields
+	// (tasks/loop/room_id/source_room_id/plan_type/status) unmarshal onto
+	// the legacy projectMeta shape and buildWorkflow renders them exactly
+	// like the legacy snapshot path. X-Workflow-Source: service marks a
+	// service-row response; on ErrNotFound the request falls through to
+	// the legacy chain below, byte-identical to the pre-change behavior.
+	if h.taskForgeReader != nil && caller != nil {
+		ctx := taskforge.WithClaims(r.Context(), taskForgeClaims(caller, r, h.taskForgeClaimsAudience))
+		svc, rerr := h.taskForgeReader.GetProjectMeta(ctx, projectID)
+		if rerr == nil {
+			var doc struct {
+				ProjectUID   string            `json:"project_uid"`
+				ProjectKey   string            `json:"project_key"`
+				OwnerTeamID  string            `json:"owner_team_id"`
+				Name         string            `json:"name"`
+				Status       string            `json:"status"`
+				RoomID       string            `json:"room_id"`
+				SourceRoomID string            `json:"source_room_id"`
+				PlanType     string            `json:"plan_type"`
+				Tasks        []projectTaskMeta `json:"tasks"`
+				Loop         *loopMeta         `json:"loop"`
+			}
+			if json.Unmarshal(svc, &doc) != nil {
+				slog.Warn("D1 L1 workflow cutover: undecodable service row; falling back to legacy workflow", "project", projectID)
+			} else {
+				meta := projectMeta{
+					ProjectID:    doc.ProjectUID,
+					Title:        doc.Name,
+					Status:       doc.Status,
+					PlanType:     doc.PlanType,
+					TeamID:       doc.OwnerTeamID,
+					RoomID:       doc.RoomID,
+					SourceRoomID: doc.SourceRoomID,
+					Tasks:        doc.Tasks,
+					Loop:         doc.Loop,
+				}
+				if meta.ProjectID == "" {
+					meta.ProjectID = doc.ProjectKey
+				}
+				if format == "mermaid" {
+					resp := h.buildWorkflow(&meta, meta.TeamID, false, time.Time{})
+					snap := workflow.Snapshot{Next: resp.Next}
+					snap.Nodes = make([]workflow.Node, len(resp.Nodes))
+					for i, n := range resp.Nodes {
+						snap.Nodes[i] = workflow.Node{ID: n.ID, Name: n.Name, Status: n.Status, Assignee: n.Assignee}
+					}
+					snap.Edges = make([]workflow.Edge, len(resp.Edges))
+					for i, e := range resp.Edges {
+						snap.Edges[i] = workflow.Edge{Source: e.Source, Target: e.Target, Conditional: e.Conditional}
+					}
+					w.Header().Set("X-Workflow-Source", "service")
+					w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+					w.WriteHeader(http.StatusOK)
+					fmt.Fprint(w, workflow.RenderMermaid(&snap))
+					return
+				}
+				if format != "" {
+					httputil.WriteError(w, http.StatusBadRequest, fmt.Sprintf("unsupported format %q: allowed: mermaid", format))
+					return
+				}
+				resp := h.buildWorkflow(&meta, meta.TeamID, includeTasks, time.Time{})
+				w.Header().Set("X-Workflow-Source", "service")
+				httputil.WriteJSON(w, http.StatusOK, resp)
+				return
+			}
+		}
+		if !errors.Is(rerr, taskforge.ErrNotFound) {
+			slog.Warn("D1 L1 workflow cutover: service read failed; falling back to legacy workflow", "project", projectID, "err", rerr)
+		}
+	}
+
 	// Single K8s List for both meta resolution and the access check (O1).
 	prefixes, crToEffective, err := h.teamProjectPrefixes(r.Context())
 	if err != nil {
@@ -973,7 +1266,7 @@ func (h *ProjectHandler) GetProjectWorkflow(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	meta, team := match.meta, match.team
-	// W4: hide project existence from scoped callers (L2 / team leader) who
+	// hide project existence from scoped callers (L2 / team leader) who
 	// do not own this project. resolveProjectMeta scans all prefixes, so a
 	// cross-team project is found; returning 403 would let callers enumerate
 	// other teams' project ids. Return 404 to hide existence (same as a
@@ -1041,7 +1334,40 @@ func (h *ProjectHandler) GetProjectWorkflow(w http.ResponseWriter, r *http.Reque
 		}
 	}
 
+	// read cutover: when enabled and the task module is reachable, serve
+	// the graph from the DB projection while keeping every other field from
+	// the meta snapshot (UI shape unchanged). DB errors fall back to meta.
+	if h.workflowRead != nil {
+		uid := meta.ProjectID
+		if uid == "" {
+			uid = projectID
+		}
+		if view, err := h.workflowRead(r.Context(), uid); err == nil && view != nil {
+			resp.Nodes = make([]workflowNode, 0, len(view.Nodes))
+			for _, n := range view.Nodes {
+				resp.Nodes = append(resp.Nodes, workflowNode{ID: n.NodeKey, Name: fallbackString(n.Title, n.NodeKey), Status: n.Status})
+			}
+			resp.Edges = make([]workflowEdge, 0, len(view.Edges))
+			for _, e := range view.Edges {
+				resp.Edges = append(resp.Edges, workflowEdge{Source: e.From, Target: e.To})
+			}
+			w.Header().Set("X-Workflow-Source", "db")
+			w.Header().Set("X-Workflow-Version", strconv.FormatInt(view.Version, 10))
+		} else {
+			w.Header().Set("X-Workflow-Source", "meta")
+		}
+	} else {
+		w.Header().Set("X-Workflow-Source", "meta")
+	}
+
 	httputil.WriteJSON(w, http.StatusOK, resp)
+}
+
+func fallbackString(v, fallback string) string {
+	if v != "" {
+		return v
+	}
+	return fallback
 }
 
 // verifyProjectMetaSnapshot binds the freshness anchor to the project meta
@@ -1196,7 +1522,7 @@ func (h *ProjectHandler) buildWorkflow(meta *projectMeta, team string, includeTa
 		}
 	}
 
-	// W1: a paused project is a human interrupt in LangGraph terms — the
+	// a paused project is a human interrupt in LangGraph terms — the
 	// workflow is suspended awaiting a human decision (resume). Surfacing it
 	// as an interrupt (in addition to status=paused) lets consumers show
 	// "paused by human" without parsing project status separately. The
@@ -1262,6 +1588,7 @@ func (h *ProjectHandler) buildWorkflow(meta *projectMeta, team string, includeTa
 		RequesterReport: meta.RequesterReport,
 		ReplyRoute:      meta.ReplyRoute,
 		SourceRoomID:    meta.SourceRoomID,
+		ProjectRoomID:   legacyProjectRoom(meta),
 		TasksDetail:     tasksDetail,
 		UpdatedBy:       meta.UpdatedBy,
 		UpdatedAt:       meta.UpdatedAt,
@@ -1271,13 +1598,24 @@ func (h *ProjectHandler) buildWorkflow(meta *projectMeta, team string, includeTa
 	}
 }
 
+// legacyProjectRoom returns the project collaboration room for the
+// workflow response: the current meta field room_id, falling back to the
+// legacy-generation field project_room_id (yellow #30 read-path
+// compatibility) when the current field is absent.
+func legacyProjectRoom(meta *projectMeta) string {
+	if meta.RoomID != "" {
+		return meta.RoomID
+	}
+	return meta.ProjectRoomID
+}
+
 // readTasksDetail reads TaskMeta (shared/tasks/{id}/meta.json) for every task
 // in the project's graph and returns the detail list in node order.
 //
 // TaskMeta is read only from the project's owning scope:
 // teams/{team}/shared/tasks/{id}/meta.json for team projects, or
 // shared/tasks/{id}/meta.json for standalone projects. Reads are concurrent
-// (W7 pattern) so N tasks cost ~ceil(N/8) storage rounds instead of N serial
+// (pattern) so N tasks cost ~ceil(N/8) storage rounds instead of N serial
 // reads.
 func (h *ProjectHandler) readTasksDetail(meta *projectMeta, team string) ([]taskDetail, time.Time) {
 	// Collect unique task ids from the graph (project tasks, or loop tasks
@@ -1490,7 +1828,7 @@ func (h *ProjectHandler) GetTaskInspection(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	// W4: hide project existence from scoped callers who do not own this
+	// hide project existence from scoped callers who do not own this
 	// project (L2 / team leader). Same 404 semantics as GetProjectWorkflow.
 	if err := h.checkProjectAccess(caller, team, crToEffective); err != nil {
 		if _, ok := err.(*accessDeniedError); ok {
@@ -1612,7 +1950,7 @@ func (h *ProjectHandler) GetTaskArtifact(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	// W4: hide project existence from scoped callers who do not own this
+	// hide project existence from scoped callers who do not own this
 	// project (L2 / team leader). Same 404 semantics as GetProjectWorkflow.
 	if err := h.checkProjectAccess(caller, team, crToEffective); err != nil {
 		if _, ok := err.(*accessDeniedError); ok {
@@ -2087,6 +2425,229 @@ func (h *ProjectHandler) collectProjectRooms(ctx context.Context, meta *projectM
 	return rooms, nil
 }
 
+// projectRoomInfo is one authoritative room associated with a project.
+//
+// Kind is the source of the association:
+//
+//	"project" — meta.json room_id (the project's collaboration room, written
+//	by TeamHarness start_project); the room the UI project rail leads with.
+//	"source"  — meta.json source_room_id (intake/DM room the task was
+//	submitted in).
+//	"task"    — per-task TaskMeta room_id (shared/tasks/{id}/meta.json,
+//	the task assignment room).
+//
+// RoomID is the raw Matrix room id exactly as the writer persisted it
+// (no normalization — the UI needs it verbatim for Matrix addressing;
+// collectProjectRooms' matrix: normalization is spawn-association-only).
+type projectRoomInfo struct {
+	RoomID string `json:"room_id"`
+	Kind   string `json:"kind"`
+	TaskID string `json:"task_id,omitempty"`
+	Title  string `json:"title,omitempty"`
+}
+
+type projectRoomsResponse struct {
+	ProjectID string            `json:"project_id"`
+	TeamID    string            `json:"team_id,omitempty"`
+	Rooms     []projectRoomInfo `json:"rooms"`
+}
+
+// PutProjectRoom binds one Matrix room to the project (SPEC-PROJECT-UID-CA
+// v2 C-side public write face). The service keeps the authoritative
+// uniqueness rules (room_id primary key, uk_project_primary) and its
+// 201/409/400 envelope is served verbatim.
+func (h *ProjectHandler) PutProjectRoom(w http.ResponseWriter, r *http.Request) {
+	projectID := r.PathValue("id")
+	caller := authpkg.CallerFromContext(r.Context())
+	if projectID == "" || h.taskForgeReader == nil || caller == nil {
+		httputil.WriteError(w, http.StatusServiceUnavailable, "project room binding unavailable")
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<10))
+	if err != nil {
+		httputil.WriteError(w, http.StatusBadRequest, "invalid room binding request")
+		return
+	}
+	ctx := taskforge.WithClaims(r.Context(), taskForgeClaims(caller, r, h.taskForgeClaimsAudience))
+	status, respBody, werr := h.taskForgeReader.PutProjectRoom(ctx, projectID, body)
+	if werr != nil {
+		slog.Warn("project room binding: service write failed", "project", projectID, "err", werr)
+		httputil.WriteError(w, http.StatusBadGateway, "project room binding unavailable")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("X-Workflow-Source", "service")
+	w.WriteHeader(status)
+	_, _ = w.Write(respBody)
+}
+
+// DeleteProjectRoom removes one room binding of the project (SPEC-PROJECT-
+// UID-CA v2 C-side unbind). The service answers 200 {deleted:true} or 404
+// when the room is not bound; the envelope is served verbatim.
+func (h *ProjectHandler) DeleteProjectRoom(w http.ResponseWriter, r *http.Request) {
+	projectID := r.PathValue("id")
+	caller := authpkg.CallerFromContext(r.Context())
+	if projectID == "" || h.taskForgeReader == nil || caller == nil {
+		httputil.WriteError(w, http.StatusServiceUnavailable, "project room unbind unavailable")
+		return
+	}
+	var input struct {
+		RoomID string `json:"room_id"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&input); err != nil || strings.TrimSpace(input.RoomID) == "" {
+		httputil.WriteError(w, http.StatusBadRequest, "invalid room unbind request")
+		return
+	}
+	roomID := strings.TrimSpace(input.RoomID)
+	ctx := taskforge.WithClaims(r.Context(), taskForgeClaims(caller, r, h.taskForgeClaimsAudience))
+	status, respBody, werr := h.taskForgeReader.DeleteProjectRoom(ctx, projectID, roomID)
+	if werr != nil {
+		slog.Warn("project room unbind: service write failed", "project", projectID, "err", werr)
+		httputil.WriteError(w, http.StatusBadGateway, "project room unbind unavailable")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("X-Workflow-Source", "service")
+	w.WriteHeader(status)
+	_, _ = w.Write(respBody)
+}
+
+// GetProjectRooms returns the project's authoritative room association list
+// (read-only; the workbench project→rooms navigation rail, stage 1).
+//
+// Data sources are all authoritative writer-side fields — no naming-
+// convention guessing (the frontend previously had to infer rooms from
+// "TASK:<id>" prefixes and "Project: <title>" room names, which broke on
+// renamed rooms and non-standard titles):
+//
+//  1. meta.json room_id           → kind "project"
+//     1b. meta.json project_room_id  → kind "project" (legacy-generation
+//     name for the same project room; read-only compatibility, room_id
+//     wins on duplicate room ids)
+//  2. meta.json source_room_id    → kind "source"
+//  3. shared/tasks/{id}/meta.json room_id → kind "task" (same read +
+//     task/project id validation as collectProjectRooms; unreadable TaskMeta
+//     contributes nothing, never a 500)
+//
+// ACL mirrors the other project GET endpoints (RequireAuthz ActionGet +
+// checkProjectAccess; : scoped callers hitting a project they do not own
+// get 404, never 403, so project ids cannot be enumerated). Duplicate room
+// ids collapse in priority order project > source > task (first wins).
+func (h *ProjectHandler) GetProjectRooms(w http.ResponseWriter, r *http.Request) {
+	projectID := r.PathValue("id")
+	if projectID == "" {
+		httputil.WriteError(w, http.StatusBadRequest, "project id is required")
+		return
+	}
+	caller := authpkg.CallerFromContext(r.Context())
+	teamFilter := r.URL.Query().Get("team")
+
+	// L1 rooms cutover: service-first, 404-fallback-legacy (same shape
+	// as the Meta cutover). The path segment may be the project UID
+	// or the project key; the service resolves both. A service hit serves
+	// the service row body verbatim with X-Workflow-Source: service; on
+	// ErrNotFound the request falls through to the legacy chain below,
+	// which stays byte-identical to the pre-change behavior (the legacy
+	// rooms response carries no source header).
+	if h.taskForgeReader != nil && caller != nil {
+		ctx := taskforge.WithClaims(r.Context(), taskForgeClaims(caller, r, h.taskForgeClaimsAudience))
+		svc, rerr := h.taskForgeReader.GetProjectRooms(ctx, projectID)
+		if rerr == nil {
+			etag := contentETag(svc)
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.Header().Set("ETag", etag)
+			w.Header().Set("X-Workflow-Source", "service")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(svc)
+			return
+		}
+		if !errors.Is(rerr, taskforge.ErrNotFound) {
+			slog.Warn("D1 L1 rooms cutover: service read failed; falling back to legacy rooms", "project", projectID, "err", rerr)
+		}
+	}
+
+	prefixes, crToEffective, err := h.teamProjectPrefixes(r.Context())
+	if err != nil {
+		writeK8sError(w, "get project rooms: resolve prefixes", err)
+		return
+	}
+	matches, err := h.resolveProjectMeta(r.Context(), projectID, prefixes, teamFilter, caller, crToEffective)
+	if err != nil {
+		writeK8sError(w, "get project rooms", err)
+		return
+	}
+	match, ok := h.resolveSingleProjectMatch(w, matches)
+	if !ok {
+		return
+	}
+	meta, team := match.meta, match.team
+	if err := h.checkProjectAccess(caller, team, crToEffective); err != nil {
+		if _, ok := err.(*accessDeniedError); ok {
+			httputil.WriteError(w, http.StatusNotFound, "project not found")
+			return
+		}
+		httputil.WriteError(w, http.StatusForbidden, err.Error())
+		return
+	}
+
+	rooms := make([]projectRoomInfo, 0, 4)
+	seen := make(map[string]bool)
+	addRoom := func(roomID, kind, taskID, title string) {
+		roomID = strings.TrimSpace(roomID)
+		if roomID == "" || seen[roomID] {
+			return
+		}
+		seen[roomID] = true
+		rooms = append(rooms, projectRoomInfo{RoomID: roomID, Kind: kind, TaskID: taskID, Title: title})
+	}
+	addRoom(meta.RoomID, "project", "", meta.Title)
+	// Legacy-generation meta documents name the project's own room
+	// project_room_id (28-真实语料-字段级分析 §4.4). Read-only
+	// compatibility: same class as room_id, which wins on duplicates.
+	addRoom(meta.ProjectRoomID, "project", "", meta.Title)
+	addRoom(meta.SourceRoomID, "source", "", meta.Title)
+
+	// Task rooms: same graph selection as collectProjectRooms (loop plans
+	// read Loop.Tasks), keeping each task's id + title for the UI labels.
+	graphTasks := meta.Tasks
+	if meta.PlanType == "loop" && meta.Loop != nil {
+		graphTasks = meta.Loop.Tasks
+	}
+	seenTask := make(map[string]bool)
+	for _, task := range graphTasks {
+		taskID := strings.TrimSpace(task.TaskID)
+		if taskID == "" || seenTask[taskID] {
+			continue
+		}
+		seenTask[taskID] = true
+		title := strings.TrimSpace(task.Title)
+		if title == "" {
+			title = taskID
+		}
+		for _, key := range taskMetaKeys(taskID, team) {
+			data, gerr := h.oss.GetObject(r.Context(), key)
+			if gerr != nil {
+				continue
+			}
+			var raw map[string]any
+			if json.Unmarshal(data, &raw) != nil {
+				continue
+			}
+			if str(raw["task_id"]) != taskID || str(raw["project_id"]) != meta.ProjectID {
+				continue // another task/project sharing this id
+			}
+			addRoom(str(raw["room_id"]), "task", taskID, title)
+			break
+		}
+	}
+
+	httputil.WriteJSON(w, http.StatusOK, projectRoomsResponse{
+		ProjectID: meta.ProjectID,
+		TeamID:    meta.TeamID,
+		Rooms:     rooms,
+	})
+}
+
 // spawnBelongsToProject reports whether a spawn chat belongs to the project's
 // room set. A spawn without a persisted root_session_id (2.0.1 legacy) cannot
 // be associated safely and is omitted; a root outside the project's rooms is
@@ -2167,7 +2728,7 @@ func (h *ProjectHandler) GetProjectSpawns(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	// W4: hide existence from scoped callers who do not own this project.
+	// hide existence from scoped callers who do not own this project.
 	if err := h.checkProjectAccess(caller, team, crToEffective); err != nil {
 		if _, ok := err.(*accessDeniedError); ok {
 			httputil.WriteError(w, http.StatusNotFound, "project not found")
@@ -2299,7 +2860,7 @@ func openReadOnlySQLite(path string) (*sql.DB, error) {
 // non-SQLite db degrades to a non-200 status (never a 500). A store-
 // availability fault (oss.ErrStorageUnavailable) is reported through
 // storeErr so the caller answers 503 storage_unavailable — the db's state
-// is then unknown, not absent (a 404 would read as deletion, the D1
+// is then unknown, not absent (a 404 would read as deletion, the
 // failure mode).
 func (h *ProjectHandler) readSpawnMessages(ctx context.Context, worker, sessionID string, limit int) (spawnMessagesResponse, int, error) {
 	resp := spawnMessagesResponse{SessionID: sessionID, Messages: make([]spawnMessage, 0)}
@@ -2405,7 +2966,7 @@ func (h *ProjectHandler) GetProjectSpawnMessages(w http.ResponseWriter, r *http.
 	if !ok {
 		return
 	}
-	// W4: hide existence from scoped callers who do not own this project.
+	// hide existence from scoped callers who do not own this project.
 	if err := h.checkProjectAccess(caller, team, crToEffective); err != nil {
 		if _, ok := err.(*accessDeniedError); ok {
 			httputil.WriteError(w, http.StatusNotFound, "project not found")
@@ -2825,6 +3386,44 @@ func (h *ProjectHandler) GetProjectEvents(w http.ResponseWriter, r *http.Request
 	caller := authpkg.CallerFromContext(r.Context())
 	teamFilter := r.URL.Query().Get("team")
 
+	// L1 events cutover: service-first, 404-fallback-legacy (same
+	// shape as the L1 rooms cutover in GetProjectRooms). A
+	// service-plane project (uid unknown to the local plane) is served
+	// from the service's task_events ledger in this endpoint's
+	// response shape, with X-Workflow-Source: service; on ErrNotFound
+	// the legacy chain below stays byte-identical to pre-change
+	// behavior. Only the default task-transition family is cut over:
+	// the control_action family is local-plane semantics (derived from
+	// the project meta) and has no service-plane equivalent.
+	if h.taskForgeReader == nil {
+		slog.Warn("D1 L1 events: taskForge reader is nil; serving legacy events", "project", projectID)
+	}
+	if h.taskForgeReader != nil && caller != nil &&
+		strings.TrimSpace(r.URL.Query().Get("kind")) == "" {
+		slog.Info("D1 L1 events: service read attempt", "project", projectID, "role", caller.Role, "username", caller.Username, "humanLevel", caller.HumanPermissionLevel)
+		ctx := taskforge.WithClaims(r.Context(), taskForgeClaims(caller, r, h.taskForgeClaimsAudience))
+		svcLimit := projectEventsDefaultLimit
+		if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+			if n, aerr := strconv.Atoi(raw); aerr == nil && n >= 1 {
+				svcLimit = n
+			}
+		}
+		if svcLimit >= projectEventsMaxLimit {
+			// The service event feed returns its default page at exactly the
+			// documented max (limit+1 probe edge); one below keeps the full feed.
+			svcLimit = projectEventsMaxLimit - 1
+		}
+		svc, rerr := h.taskForgeReader.GetProjectEvents(ctx, projectID, svcLimit, strings.TrimSpace(r.URL.Query().Get("cursor")))
+		if rerr == nil {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.Header().Set("X-Workflow-Source", "service")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(svc)
+			return
+		}
+		slog.Warn("D1 L1 events: service read returned error; falling back to legacy events", "project", projectID, "err", rerr, "notFound", errors.Is(rerr, taskforge.ErrNotFound))
+	}
+
 	prefixes, crToEffective, err := h.teamProjectPrefixes(r.Context())
 	if err != nil {
 		writeK8sError(w, "get project events: resolve prefixes", err)
@@ -3115,102 +3714,6 @@ func controlActionEvents(meta *projectMeta) []projectEvent {
 // meaningful timeline window for inspection and rollback.
 const projectHistoryLimit = 50
 
-// snapshotProjectMeta stores a best-effort copy of the current meta.json
-// into the project's history/ directory before writeProjectMeta overwrites
-// it. Every intervention therefore leaves a recoverable point in the
-// project timeline (checkpoint-inspired: immutable history files, like the
-// QwenPaw workspace checkpoint model).
-//
-// Everything here is best-effort: failures (unreadable meta, put error,
-// gc error) are logged and swallowed — history bookkeeping must never block
-// or fail the intervention write itself.
-func (h *ProjectHandler) snapshotProjectMeta(ctx context.Context, key string) {
-	if !strings.HasSuffix(key, "meta.json") {
-		return
-	}
-	historyPrefix := strings.TrimSuffix(key, "meta.json") + "history/"
-	historyKey := historyPrefix + strconv.FormatInt(time.Now().UnixNano(), 10) + ".json"
-
-	data, err := h.oss.GetObject(ctx, key)
-	if err != nil {
-		log.FromContext(ctx).Info("snapshot project meta: read current failed", "key", key, "error", err.Error())
-		return
-	}
-	if err := h.oss.PutObject(ctx, historyKey, data); err != nil {
-		log.FromContext(ctx).Info("snapshot project meta: write history failed", "key", historyKey, "error", err.Error())
-		return
-	}
-
-	// Best-effort gc: keep the most recent projectHistoryLimit snapshots.
-	// Timestamp names sort lexically == chronologically.
-	children, err := h.oss.ListObjects(ctx, historyPrefix)
-	if err != nil || len(children) <= projectHistoryLimit {
-		return
-	}
-	sort.Strings(children)
-	for _, old := range children[:len(children)-projectHistoryLimit] {
-		if err := h.oss.DeleteObject(ctx, historyPrefix+old); err != nil {
-			log.FromContext(ctx).Info("snapshot project meta: gc delete failed", "key", historyPrefix+old, "error", err.Error())
-			return
-		}
-	}
-}
-
-// writeProjectMeta is the shared write-back helper. It applies the mtime
-// optimistic lock: if expectedMeta (the ModTime read at resolve time) is
-// non-zero, it re-stats the object and returns a 409 conflict when the
-// remote mtime has advanced — meaning a worker _sync_project pushed a newer
-// version while we were editing.
-// writeProjectMeta writes the updated meta back with a conditional write
-// bound to the ETag read at resolve time. A concurrent modification between
-// read and write (Worker _sync_project, another Controller request) changes
-// the ETag and the write fails with 409 — never silently overwritten. When
-// the backend reported no ETag (empty), it falls back to a plain write.
-func (h *ProjectHandler) writeProjectMeta(ctx context.Context, w http.ResponseWriter, key string, meta *projectMeta, etag string) bool {
-	data, err := json.Marshal(meta)
-	if err != nil {
-		httputil.WriteError(w, http.StatusInternalServerError, "marshal project meta: "+err.Error())
-		return false
-	}
-
-	// Timeline: persist the pre-intervention version before overwriting.
-	// Best-effort — never blocks the write.
-	h.snapshotProjectMeta(ctx, key)
-
-	if etag != "" {
-		// Strict: project meta is critical metadata — a 501 provider must
-		// fail the write closed (503) rather than degrade to the racy
-		// Stat-then-Put, which could clobber a concurrent _sync_project
-		// version (#1426 P1).
-		err = strictPut(ctx, h.oss, key, data, etag)
-		if err == nil {
-			return true
-		}
-		if errors.Is(err, oss.ErrPreconditionFailed) {
-			httputil.WriteError(w, http.StatusConflict, "conflict: project was modified concurrently")
-			return false
-		}
-		if errors.Is(err, oss.ErrConditionalUnsupported) {
-			httputil.WriteError(w, http.StatusServiceUnavailable,
-				"conditional_write_unsupported: storage provider does not support conditional writes")
-			return false
-		}
-		// The store did not answer at all: the write's fate is unknown —
-		// retry later (stable 503), never a 500 server fault.
-		if errors.Is(err, oss.ErrStorageUnavailable) {
-			writeStorageUnavailable(w)
-			return false
-		}
-		httputil.WriteError(w, http.StatusInternalServerError, "write project meta: "+err.Error())
-		return false
-	}
-	if err := h.oss.PutObject(ctx, key, data); err != nil {
-		writeProjectStorageError(w, err, http.StatusInternalServerError, "write project meta: "+err.Error())
-		return false
-	}
-	return true
-}
-
 // projectMetaCommitMaxBytes caps the commit body at 1 MiB: a project meta is
 // small by construction, and the cap bounds the request before it reaches
 // storage.
@@ -3225,69 +3728,6 @@ const projectMetaCommitMaxBytes = 1 << 20
 // is reported as an ambiguity the caller rejects.
 const pauseSourcesField = "pause_sources"
 
-// exactPauseSources returns the exact-key loop.pause_sources list and
-// whether any case-variant alias of "loop" or "pause_sources" is present.
-// The task runtime reads the exact lowercase keys, so only the exact value
-// decides the durable state; an alias can only shadow it.
-func exactPauseSources(meta []byte) (sources []string, hasAlias bool) {
-	if len(meta) == 0 {
-		return nil, false
-	}
-	var top map[string]json.RawMessage
-	if err := json.Unmarshal(meta, &top); err != nil {
-		return nil, false
-	}
-	var loopRaw json.RawMessage
-	for key, raw := range top {
-		switch {
-		case key == "loop":
-			loopRaw = raw
-		case strings.EqualFold(key, "loop"):
-			hasAlias = true
-		}
-	}
-	if len(loopRaw) == 0 {
-		return nil, hasAlias
-	}
-	var loop map[string]json.RawMessage
-	if err := json.Unmarshal(loopRaw, &loop); err != nil {
-		return nil, hasAlias
-	}
-	for key, raw := range loop {
-		switch {
-		case key == pauseSourcesField:
-			_ = json.Unmarshal(raw, &sources)
-		case strings.EqualFold(key, pauseSourcesField):
-			hasAlias = true
-		}
-	}
-	return sources, hasAlias
-}
-
-// exactProjectStatus returns the exact-key top-level “status“ and whether
-// the key is present at all. A case-variant alias is reported separately:
-// the handler treats an alias-only status as "no status", the same way the
-// task runtime does (it reads the exact lowercase key).
-func exactProjectStatus(meta []byte) (status string, present bool, hasAlias bool) {
-	if len(meta) == 0 {
-		return "", false, false
-	}
-	var top map[string]json.RawMessage
-	if err := json.Unmarshal(meta, &top); err != nil {
-		return "", false, false
-	}
-	for key, raw := range top {
-		switch {
-		case key == "status":
-			present = true
-			_ = json.Unmarshal(raw, &status)
-		case strings.EqualFold(key, "status"):
-			hasAlias = true
-		}
-	}
-	return status, present, hasAlias
-}
-
 // canonicalProjectStatuses are the exact project-status values the rest of
 // the system reads: the Controller's own PauseProject / ResumeProject /
 // ReplanProject compare with ==, and the TeamHarness gate treats exactly
@@ -3301,30 +3741,6 @@ var canonicalProjectStatuses = map[string]struct{}{
 	"completed": {},
 }
 
-// canonicalProjectStatus reports whether status is one of the exact values
-// above. An empty or padded string is NOT canonical.
-func canonicalProjectStatus(status string) bool {
-	_, ok := canonicalProjectStatuses[status]
-	return ok
-}
-
-// normalizedProjectStatus is the comparison view used by the AUTHORITY
-// decision only (never for what gets stored): legacy data written before
-// the canonical rule may carry " Paused ", and a canonical rewrite of it
-// must not be mistaken for a release attempt.
-func normalizedProjectStatus(status string) string {
-	return strings.ToLower(strings.TrimSpace(status))
-}
-
-// canonicalPauseSource reports whether source is already in the form both
-// readers produce (Go parsePauseSourcesMeta and the Python gate lowercase
-// and trim). A non-canonical entry is an equivalent-but-unstable spelling:
-// the runtime treats it as the canonical source while the control plane
-// compares exactly, so it must not be introduced by a commit.
-func canonicalPauseSource(source string) bool {
-	return source != "" && source == strings.ToLower(strings.TrimSpace(source))
-}
-
 // writeMetaConflict writes the standard 409 body for a stale meta commit:
 // the caller must re-read, merge and retry (#1402).
 func writeMetaConflict(w http.ResponseWriter) {
@@ -3332,16 +3748,6 @@ func writeMetaConflict(w http.ResponseWriter) {
 		Code    string `json:"code"`
 		Message string `json:"message"`
 	}{Code: "conflict", Message: "project meta changed since the read; re-read, merge and retry"})
-}
-
-// pauseSourcesContain reports whether the exact-key list contains source.
-func pauseSourcesContain(sources []string, source string) bool {
-	for _, entry := range sources {
-		if entry == source {
-			return true
-		}
-	}
-	return false
 }
 
 // PutProjectMeta conditionally commits a project's full meta.json against
@@ -3376,11 +3782,45 @@ func pauseSourcesContain(sources []string, source string) bool {
 // GetProjectMeta serves GET /api/v1/projects/{id}/meta: the stored meta.json
 // verbatim plus its ETag — the read half of the conditional commit pair
 // (PutProjectMeta requires that ETag as If-Match). Access rules are the same
-// as every other project read (W4: scoped callers see 404, never 403).
+// as every other project read (: scoped callers see 404, never 403).
 func (h *ProjectHandler) GetProjectMeta(w http.ResponseWriter, r *http.Request) {
+	projectID := r.PathValue("id")
+	if projectID == "" {
+		writeError(w, http.StatusBadRequest, "project id is required")
+		return
+	}
+	// Meta cutover: the service row is authoritative when the reader is
+	// installed and the caller is authenticated. The service enforces its own
+	// project read gate on the claims (denied reads of existing projects stay
+	// 403; hidden ones 404), so trying it first does not bypass hiding.
+	// A 404/5xx falls back to the legacy OSS meta below, where the legacy
+	// access checks re-apply. X-Workflow-Source reports which source served.
+	metaSource := false
+	if h.taskForgeReader != nil {
+		if caller := authpkg.CallerFromContext(r.Context()); caller != nil {
+			ctx := taskforge.WithClaims(r.Context(), taskForgeClaims(caller, r, h.taskForgeClaimsAudience))
+			svc, rerr := h.taskForgeReader.GetProjectMeta(ctx, projectID)
+			if rerr == nil {
+				etag := contentETag(svc)
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				w.Header().Set("ETag", etag)
+				w.Header().Set("X-Workflow-Source", "service")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(svc)
+				return
+			}
+			if !errors.Is(rerr, taskforge.ErrNotFound) {
+				slog.Warn("U4-3 meta cutover: service read failed; falling back to OSS meta", "project", projectID, "err", rerr)
+			}
+			metaSource = true
+		}
+	}
 	pwc, failed := h.readProjectWriteContext(w, r)
 	if failed {
 		return
+	}
+	if metaSource {
+		w.Header().Set("X-Workflow-Source", "meta")
 	}
 	if caller := authpkg.CallerFromContext(r.Context()); caller != nil && caller.Role == authpkg.RoleWorker && !callerMatchesStorageTeam(caller, pwc.team, pwc.crToEffective) {
 		writeError(w, http.StatusForbidden, "worker can only read project meta in its own team")
@@ -3396,281 +3836,6 @@ func (h *ProjectHandler) GetProjectMeta(w http.ResponseWriter, r *http.Request) 
 	w.Header().Set("ETag", etag)
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
-}
-
-func (h *ProjectHandler) PutProjectMeta(w http.ResponseWriter, r *http.Request) {
-	projectID := r.PathValue("id")
-	if projectID == "" {
-		writeError(w, http.StatusBadRequest, "project id is required")
-		return
-	}
-
-	// The commit is conditional by construction: without an If-Match there
-	// is no read version to bind, and this endpoint never blind-writes.
-	ifMatch := strings.TrimSpace(r.Header.Get("If-Match"))
-	if ifMatch == "" {
-		writeError(w, http.StatusPreconditionRequired,
-			"If-Match is required: read the meta and pass its ETag; this endpoint never blind-writes")
-		return
-	}
-
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, projectMetaCommitMaxBytes))
-	if err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			writeError(w, http.StatusRequestEntityTooLarge, "project meta commit body exceeds 1 MiB")
-			return
-		}
-		writeError(w, http.StatusBadRequest, "read project meta commit body: "+err.Error())
-		return
-	}
-	// The body must be a JSON object. The decode is validation only — the
-	// raw bytes are what get written (byte-identical round-trip).
-	var asObject map[string]json.RawMessage
-	if err := json.Unmarshal(body, &asObject); err != nil {
-		writeError(w, http.StatusBadRequest, "project meta commit body must be a JSON object: "+err.Error())
-		return
-	}
-	// A bare JSON null unmarshals into a nil map WITHOUT an error, and the
-	// raw bytes are what get written — a "null" commit would replace the
-	// whole project meta (including the durable loop.pause_sources) with
-	// the literal null. Reject it before the conditional write (#1402
-	// round 9).
-	if asObject == nil {
-		writeError(w, http.StatusBadRequest, "project meta commit body must be a JSON object, not null")
-		return
-	}
-
-	pwc, failed := h.readProjectWriteContext(w, r)
-	if failed {
-		return
-	}
-
-	// Worker team-scope boundary (the real one): the middleware cannot
-	// resolve project -> team (projectNameFn returns only the id), so the
-	// authorizer's requireSameTeam short-circuits on an empty ResourceTeam.
-	// A worker may commit only the meta of a project in its own team; the
-	// global prefix resolves to team "" and is therefore unreachable for
-	// workers. Admin/manager skip (full access); team leaders and L2 humans
-	// were already scoped above by checkProjectAccess (W4: 404, never 403).
-	if caller := authpkg.CallerFromContext(r.Context()); caller != nil && caller.Role == authpkg.RoleWorker {
-		if !callerMatchesStorageTeam(caller, pwc.team, pwc.crToEffective) {
-			writeError(w, http.StatusForbidden, "worker can only commit the meta of a project in its own team")
-			return
-		}
-	}
-
-	// The human pause source is server-owned state for EVERY non-admin
-	// caller (#1402 round 10, widened in round 12): If-Match binds the
-	// version, not the field authority. A commit from a worker, manager,
-	// team leader or L2 human that drops loop.pause_sources=["user"] — or
-	// omits the loop object entirely — must not clear a pause the admin
-	// placed; only the admin and the dedicated resume endpoint may. The
-	// earlier worker-only gate left the other three identities able to
-	// clear the veto through the metadata path while ResumeLoop still
-	// returned 403.
-	//
-	// Ordinary task-progress commits keep the source and stay on the
-	// no-extra-read path; only a body that lacks the source pays the read
-	// that decides whether protecting it is required.
-	// Field-authority + canonical-spelling rules for the metadata commit
-	// (#1402 rounds 10-15). The body is stored byte-for-byte, so everything
-	// here must agree with what the READERS do with those bytes:
-	//
-	//   * a case-variant alias of "loop"/"pause_sources"/"status" is
-	//     rejected: the readers only look at the exact lowercase keys, so
-	//     an alias would silently empty the real field (round 11);
-	//   * a non-canonical spelling of a pause-relevant value is rejected
-	//     unless it is a byte-identical echo of what is already stored: a
-	//     padded/cased "status" or a " user " source reads differently in
-	//     the runtime than in this check, which is exactly how a manager
-	//     released a pause by writing " paused " (round 15);
-	//   * non-admin callers may not release the human pause source or a
-	//     stored paused status (rounds 10/14), and escalating to paused
-	//     stays allowed (a pause is fail-closed).
-	caller := authpkg.CallerFromContext(r.Context())
-	isAdmin := caller != nil && caller.Role == authpkg.RoleAdmin
-	bodySources, bodySourcesAlias := exactPauseSources(body)
-	bodyStatus, bodyStatusPresent, bodyStatusAlias := exactProjectStatus(body)
-	if bodySourcesAlias {
-		writeError(w, http.StatusBadRequest,
-			"ambiguous case alias for loop."+pauseSourcesField+
-				": the task runtime persists and reads the exact lowercase key")
-		return
-	}
-	if bodyStatusAlias {
-		writeError(w, http.StatusBadRequest,
-			`ambiguous case alias for "status": the task runtime persists and reads the exact lowercase key`)
-		return
-	}
-	statusCanonical := !bodyStatusPresent || canonicalProjectStatus(bodyStatus)
-	sourcesCanonical := true
-	for _, source := range bodySources {
-		if !canonicalPauseSource(source) {
-			sourcesCanonical = false
-			break
-		}
-	}
-	// The read is needed when a non-admin commit might release a pause,
-	// and whenever a canonicality question must be answered against the
-	// stored bytes (the byte-identical-echo exception).
-	needsRead := !isAdmin &&
-		(!pauseSourcesContain(bodySources, pauseSourceUser) ||
-			normalizedProjectStatus(bodyStatus) != "paused")
-	needsRead = needsRead || !statusCanonical || !sourcesCanonical
-	if needsRead {
-		current, readErr := h.oss.GetObject(r.Context(), pwc.key)
-		switch {
-		case readErr == nil:
-			currentStatus, currentStatusPresent, _ := exactProjectStatus(current)
-			currentSources, _ := exactPauseSources(current)
-			if !statusCanonical {
-				if !(currentStatusPresent && bodyStatus == currentStatus) {
-					writeError(w, http.StatusBadRequest,
-						"noncanonical project status "+strconv.Quote(bodyStatus)+
-							": the runtime compares the exact string, so the stored value would not mean what it spells (use one of active, paused, completed)")
-					return
-				}
-			}
-			if !sourcesCanonical {
-				for _, source := range bodySources {
-					if canonicalPauseSource(source) {
-						continue
-					}
-					if !pauseSourcesContain(currentSources, source) {
-						writeError(w, http.StatusBadRequest,
-							"noncanonical pause source "+strconv.Quote(source)+
-								": the runtime lowercases and trims sources, so this entry would pause the project under a spelling the resume endpoint cannot address")
-						return
-					}
-				}
-			}
-			if !isAdmin {
-				// A stale If-Match is a version conflict, not a permanent
-				// refusal: the client must re-read and merge (which keeps
-				// the server-owned values) and retry. Only a caller bound
-				// to the CURRENT version gets the field-authority 403.
-				stale := ifMatch != pwc.etag
-				if !pauseSourcesContain(bodySources, pauseSourceUser) &&
-					pauseSourcesContain(currentSources, pauseSourceUser) {
-					if stale {
-						writeMetaConflict(w)
-						return
-					}
-					writeError(w, http.StatusForbidden,
-						"the human pause source is server-owned; a meta commit cannot clear it (use the resume endpoint)")
-					return
-				}
-				if normalizedProjectStatus(bodyStatus) != "paused" &&
-					currentStatusPresent && normalizedProjectStatus(currentStatus) == "paused" {
-					if stale {
-						writeMetaConflict(w)
-						return
-					}
-					writeError(w, http.StatusForbidden,
-						"the paused project status is server-owned; a meta commit cannot release it (use the resume endpoint)")
-					return
-				}
-			}
-		case errors.Is(readErr, os.ErrNotExist):
-			// No stored meta yet: there is no pause to protect, and a
-			// non-canonical body has no echo to be identical to.
-			if !statusCanonical || !sourcesCanonical {
-				writeError(w, http.StatusBadRequest,
-					"noncanonical pause value: the runtime compares exact strings, so the stored value would not mean what it spells")
-				return
-			}
-		case errors.Is(readErr, oss.ErrStorageUnavailable):
-			// The store did not answer at all: the stored pause state is
-			// unknown — retry later, never a 500 server fault or a
-			// byte-identical-echo guess.
-			writeStorageUnavailable(w)
-			return
-		default:
-			writeError(w, http.StatusInternalServerError,
-				"verify the server-owned pause state: "+readErr.Error())
-			return
-		}
-	}
-
-	// The unified exit is the STRICT conditional write (loop_handler's
-	// conditionalWriter): a backend whose If-Match can degrade to
-	// compare-then-put — or that does not implement it at all — is rejected
-	// with 503, never an unconditional write.
-	strict, ok := h.oss.(conditionalWriter)
-	if !ok {
-		writeError(w, http.StatusServiceUnavailable,
-			"project meta commit requires a backend with strict conditional writes: "+oss.ErrConditionalUnsupported.Error())
-		return
-	}
-	if err := strict.PutObjectIfMatchStrict(r.Context(), pwc.key, body, ifMatch); err != nil {
-		switch {
-		case errors.Is(err, oss.ErrPreconditionFailed):
-			// The meta changed since the caller's read: the write did NOT
-			// land. The client re-reads, merges and retries with the new
-			// ETag — this endpoint never guesses.
-			httputil.WriteJSON(w, http.StatusConflict, struct {
-				Code    string `json:"code"`
-				Message string `json:"message"`
-			}{Code: "conflict", Message: "project meta changed since the read; re-read, merge and retry"})
-		case errors.Is(err, oss.ErrConditionalUnsupported):
-			// The backend cannot honor If-Match at all: fail closed.
-			writeError(w, http.StatusServiceUnavailable,
-				"backend cannot provide conditional writes: "+oss.ErrConditionalUnsupported.Error())
-		case errors.Is(err, oss.ErrStorageUnavailable):
-			// The store did not answer: the write's fate is unknown. The
-			// caller retries with the same inputs (idempotent on an
-			// unchanged store) — the fault is neither a server bug nor a
-			// version conflict.
-			writeStorageUnavailable(w)
-		default:
-			writeError(w, http.StatusInternalServerError, "commit project meta: "+err.Error())
-		}
-		return
-	}
-
-	// Report the ETag of the version that actually landed (re-stat, not
-	// computed): the client binds its next commit to it.
-	committed, err := h.oss.StatMeta(r.Context(), pwc.key)
-	if err != nil {
-		writeProjectStorageError(w, err, http.StatusInternalServerError, "stat project meta after commit: "+err.Error())
-		return
-	}
-	httputil.WriteJSON(w, http.StatusOK, struct {
-		ETag string `json:"etag"`
-	}{ETag: committed.ETag})
-}
-
-// interventionNotify sends an admin message to the project's source room so
-// agents there learn about a human intervention without polling. Best-effort:
-// failures (no source room, no matrix client, send error) are logged and
-// swallowed — the write already succeeded; the notification is a convenience.
-func (h *ProjectHandler) interventionNotify(ctx context.Context, meta *projectMeta, message string) {
-	if h.matrix == nil {
-		return
-	}
-	roomID := strings.TrimSpace(meta.SourceRoomID)
-	if roomID == "" {
-		if rr, ok := meta.ReplyRoute["target_session"].(string); ok && rr != "" {
-			roomID = strings.TrimSpace(rr)
-		}
-	}
-	if roomID == "" {
-		return
-	}
-	if err := h.matrix.SendMessageAsAdmin(ctx, roomID, message); err != nil {
-		ctrlLog := log.FromContext(ctx)
-		ctrlLog.Error(err, "project intervention notification failed", "roomID", roomID)
-	}
-}
-
-// teamHarnessSafeProjectID generates a default project id accepted by
-// TeamHarness _safe_id ([A-Za-z0-9][A-Za-z0-9._-]*). A UUID guarantees
-// uniqueness (crypto/rand), unlike a clock-based suffix whose resolution can
-// repeat across consecutive calls. RFC3339 timestamps contain ':' and are
-// rejected upstream, so the default cannot use utcTimestamp.
-func teamHarnessSafeProjectID() string {
-	return "proj-" + uuid.NewString()
 }
 
 // contentETag returns the MD5 hex digest of data — the ETag MinIO assigns
@@ -3709,24 +3874,6 @@ func authzActor(caller *authpkg.CallerIdentity) string {
 	return fmt.Sprintf("%s (%s)", caller.Username, caller.Role)
 }
 
-// markAuditFields stamps the human-intervention audit fields on a
-// project before writing it back. It also advances the project's committed
-// operation revision (AuditSeq) in the same step: the increment only becomes
-// persistent when the caller's conditional write succeeds (the ETag binds it
-// to the read version — a concurrent writer wins, the write 409s, and the
-// in-memory increment is discarded with the meta), so a committed operation
-// always consumes exactly one seq and a failed/retried attempt consumes none.
-// Callers on a convergence path that does NOT commit a project write must not
-// call this — see CancelTask.
-func markAuditFields(meta *projectMeta, actor, reason string) {
-	meta.UpdatedBy = actor
-	meta.UpdatedAt = utcTimestamp()
-	meta.AuditSeq++
-	if reason != "" {
-		meta.PauseReason = reason
-	}
-}
-
 // controlActionEntry is one record in the project's control-action audit
 // ledger (meta.json controlActions). One entry is written per control
 // action — pause/resume/replan/cancel/complete — on both the success and
@@ -3746,72 +3893,6 @@ type controlActionEntry struct {
 // project (oldest dropped, count preserved) so a long-running project's
 // meta.json cannot grow unbounded.
 const controlActionsLimit = 200
-
-// appendControlAction records one control action on the project's audit
-// ledger. On the success path the entry rides the same meta write as the
-// intervention (no extra write, no concurrent-overwrite window); overflow
-// past controlActionsLimit drops the oldest entries and accumulates the
-// dropped count in ControlActionsTruncatedCount.
-func appendControlAction(meta *projectMeta, action, actor, role, reason, result string) {
-	meta.ControlActions = append(meta.ControlActions, controlActionEntry{
-		ActionID:  uuid.NewString(),
-		ProjectID: meta.ProjectID,
-		Action:    action,
-		Actor:     actor,
-		Role:      role,
-		At:        utcTimestamp(),
-		Reason:    reason,
-		Result:    result,
-	})
-	if len(meta.ControlActions) > controlActionsLimit {
-		dropped := len(meta.ControlActions) - controlActionsLimit
-		meta.ControlActionsTruncatedCount += dropped
-		meta.ControlActions = meta.ControlActions[dropped:]
-	}
-}
-
-// auditCaller resolves the (actor, role) pair for the control-action audit
-// ledger. The project write endpoints carry no authenticated identity in
-// the current configuration (the authz middleware exists but no auth layer
-// is wired), so an absent caller is attributed to the system with the
-// unauthenticated role; the pair fills in automatically once the auth
-// layer lands.
-func auditCaller(caller *authpkg.CallerIdentity) (actor, role string) {
-	if caller != nil && caller.Username != "" {
-		if caller.Role == "" {
-			return caller.Username, "unauthenticated"
-		}
-		return caller.Username, caller.Role
-	}
-	return "system", "unauthenticated"
-}
-
-// persistControlActionAudit is the best-effort audit write for the failure
-// path: the HTTP error response has already been sent, so the updated meta
-// is pushed directly to storage bound to the resolve-time ETag. A
-// concurrent modification (etag mismatch) or a storage failure drops the
-// entry (logged) — the audit must never mask or replace the primary error
-// response. No history snapshot is taken: the audit write changes no
-// lifecycle state.
-func (h *ProjectHandler) persistControlActionAudit(ctx context.Context, key, etag string, meta *projectMeta) {
-	data, err := json.Marshal(meta)
-	if err != nil {
-		log.FromContext(ctx).Info("control action audit: marshal failed", "key", key, "error", err.Error())
-		return
-	}
-	if etag != "" {
-		// Strict: the audit write re-binds the whole meta to the resolve-time
-		// ETag, so on a 501 provider the degraded Stat-then-Put could clobber
-		// a concurrent meta version. Dropping the audit entry (logged) is the
-		// designed best-effort loss; clobbering meta is not.
-		err = strictPut(ctx, h.oss, key, data, etag)
-	} else {
-		err = h.oss.PutObject(ctx, key, data)
-	}
-	if err != nil {
-		log.FromContext(ctx).Info("control action audit: best-effort write failed", "key", key, "error", err.Error())
-	}
-}
 
 // projectWriteContext is the resolved write target: the project meta, its
 // owning team, its exact object key, and the object's ETag at read time.
@@ -3865,7 +3946,7 @@ func (h *ProjectHandler) readProjectWriteContext(w http.ResponseWriter, r *http.
 			break
 		}
 	}
-	// W4: hide project existence from scoped callers (L2 / team leader) who
+	// hide project existence from scoped callers (L2 / team leader) who
 	// do not own this project — same 404 semantics as GetProjectWorkflow.
 	if err := h.checkProjectAccess(caller, team, crToEffective); err != nil {
 		if _, ok := err.(*accessDeniedError); ok {
@@ -3882,196 +3963,6 @@ func (h *ProjectHandler) readProjectWriteContext(w http.ResponseWriter, r *http.
 // write endpoints readable.
 func writeError(w http.ResponseWriter, status int, message string) {
 	httputil.WriteError(w, status, message)
-}
-
-// PauseProject sets a project's status to paused. Pausing stops new task
-// dispatch (ready_nodes/ready_loop_nodes return empty) but does not interrupt
-// in-flight tasks. Pausing an already-paused project is rejected with 409
-// (idempotency guard, aligned with the API boundary vs the MCP tool which is
-// idempotent by design).
-//
-// POST /api/v1/projects/{id}/pause  body: {"reason": "optional note"}
-func (h *ProjectHandler) PauseProject(w http.ResponseWriter, r *http.Request) {
-	pwc, failed := h.readProjectWriteContext(w, r)
-	if failed {
-		return
-	}
-	meta := pwc.meta
-	caller := authpkg.CallerFromContext(r.Context())
-	actor, role := auditCaller(caller)
-	var reqBody struct {
-		Reason string `json:"reason"`
-	}
-	_ = json.NewDecoder(r.Body).Decode(&reqBody)
-
-	// Legacy data may carry a padded/cased status (written before the
-	// canonical rule, round 15). The control plane reads it the way the
-	// pause gate does, and both writes below store a canonical value.
-	if normalizedProjectStatus(meta.Status) == "paused" {
-		writeError(w, http.StatusConflict, "project is already paused")
-		appendControlAction(meta, "pause", actor, role, "project is already paused", "error")
-		h.persistControlActionAudit(r.Context(), pwc.key, pwc.etag, meta)
-		return
-	}
-	if meta.Status == "completed" {
-		writeError(w, http.StatusConflict, "cannot pause a completed project")
-		appendControlAction(meta, "pause", actor, role, "cannot pause a completed project", "error")
-		h.persistControlActionAudit(r.Context(), pwc.key, pwc.etag, meta)
-		return
-	}
-	meta.Status = "paused"
-	markAuditFields(meta, authzActor(caller), reqBody.Reason)
-	appendControlAction(meta, "pause", actor, role, reqBody.Reason, "ok")
-	if !h.writeProjectMeta(r.Context(), w, pwc.key, meta, pwc.etag) {
-		return
-	}
-	h.emitSignalEvent(r.Context(), signalEmitters["PauseProject"], pwc.team, signalTeamID(meta, pwc.team), meta.ProjectID, "", nil, pwc.key, refBytes(meta), map[string]any{
-		"project_id": meta.ProjectID,
-		"reason":     reqBody.Reason,
-		"actor":      authzActor(caller),
-	}, meta.AuditSeq)
-	h.interventionNotify(r.Context(), meta, fmt.Sprintf("⏸️ 项目 %s 已被暂停%s", meta.ProjectID, pauseReasonSuffix(reqBody.Reason)))
-	httputil.WriteJSON(w, http.StatusOK, h.buildWorkflow(meta, pwc.team, false, time.Time{}))
-}
-
-// ResumeProject sets a paused project back to active.
-//
-// POST /api/v1/projects/{id}/resume
-func (h *ProjectHandler) ResumeProject(w http.ResponseWriter, r *http.Request) {
-	pwc, failed := h.readProjectWriteContext(w, r)
-	if failed {
-		return
-	}
-	meta := pwc.meta
-	caller := authpkg.CallerFromContext(r.Context())
-	actor, role := auditCaller(caller)
-	if normalizedProjectStatus(meta.Status) != "paused" {
-		writeError(w, http.StatusConflict, "project is not paused")
-		appendControlAction(meta, "resume", actor, role, "project is not paused", "error")
-		h.persistControlActionAudit(r.Context(), pwc.key, pwc.etag, meta)
-		return
-	}
-	meta.Status = "active"
-	markAuditFields(meta, authzActor(caller), "")
-	appendControlAction(meta, "resume", actor, role, "", "ok")
-	if !h.writeProjectMeta(r.Context(), w, pwc.key, meta, pwc.etag) {
-		return
-	}
-	h.emitSignalEvent(r.Context(), signalEmitters["ResumeProject"], pwc.team, signalTeamID(meta, pwc.team), meta.ProjectID, "", nil, pwc.key, refBytes(meta), map[string]any{
-		"project_id": meta.ProjectID,
-		"actor":      authzActor(caller),
-	}, meta.AuditSeq)
-	h.interventionNotify(r.Context(), meta, fmt.Sprintf("▶️ 项目 %s 已恢复", meta.ProjectID))
-	httputil.WriteJSON(w, http.StatusOK, h.buildWorkflow(meta, pwc.team, false, time.Time{}))
-}
-
-// pauseReasonSuffix formats an optional pause reason for the notification.
-func pauseReasonSuffix(reason string) string {
-	reason = strings.TrimSpace(reason)
-	if reason == "" {
-		return ""
-	}
-	return "（原因：" + reason + "）"
-}
-
-// ReplanProject replaces a project's DAG plan. The new tasks are validated
-// with the same semantics as TeamHarness _validate_task_graph: duplicate
-// task ids, unknown dependencies and dependency cycles are rejected. Fields
-// are normalized like _normalize_task (taskId/task_id, assignedTo/
-// assigned_to, dependsOn/depends_on, status default planned, pending→
-// planned) and previous values are preserved when a task id already exists.
-//
-// Preconditions (409): plan_type must be "dag" (loop replans go through
-// record_loop_iteration's replan decision), status must be "active", and no
-// task may be in_progress/submitted (replanning while tasks run would
-// silently orphan the executing workers).
-//
-// POST /api/v1/projects/{id}/replan  body: {"tasks": [{taskId,title,
-// assignedTo,dependsOn,status}]}
-func (h *ProjectHandler) ReplanProject(w http.ResponseWriter, r *http.Request) {
-	pwc, failed := h.readProjectWriteContext(w, r)
-	if failed {
-		return
-	}
-	meta := pwc.meta
-	caller := authpkg.CallerFromContext(r.Context())
-	actor, role := auditCaller(caller)
-	replanFail := func(message string) {
-		appendControlAction(meta, "replan", actor, role, message, "error")
-		h.persistControlActionAudit(r.Context(), pwc.key, pwc.etag, meta)
-	}
-	var reqBody struct {
-		Tasks []json.RawMessage `json:"tasks"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
-		replanFail("invalid request body: " + err.Error())
-		return
-	}
-
-	if meta.PlanType != "" && meta.PlanType != "dag" {
-		writeError(w, http.StatusConflict, "replan is only supported for dag plans")
-		replanFail("replan is only supported for dag plans")
-		return
-	}
-	if meta.Status != "active" {
-		writeError(w, http.StatusConflict, "replan requires an active project")
-		replanFail("replan requires an active project")
-		return
-	}
-	for _, t := range meta.Tasks {
-		if t.Status == "in_progress" || t.Status == "submitted" {
-			writeError(w, http.StatusConflict, "project has in-flight tasks; replan is only safe before execution")
-			replanFail("project has in-flight tasks; replan is only safe before execution")
-			return
-		}
-	}
-	if meta.Loop != nil {
-		for _, t := range meta.Loop.Tasks {
-			if t.Status == "in_progress" || t.Status == "submitted" {
-				writeError(w, http.StatusConflict, "project has in-flight tasks; replan is only safe before execution")
-				replanFail("project has in-flight tasks; replan is only safe before execution")
-				return
-			}
-		}
-	}
-
-	previous := map[string]projectTaskMeta{}
-	for _, t := range meta.Tasks {
-		previous[t.TaskID] = t
-	}
-	if meta.Loop != nil {
-		for _, t := range meta.Loop.Tasks {
-			previous[t.TaskID] = t
-		}
-	}
-
-	planned, err := normalizeReplanTasks(reqBody.Tasks, previous)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		replanFail(err.Error())
-		return
-	}
-	if err := validateTaskGraph(planned); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		replanFail(err.Error())
-		return
-	}
-
-	meta.Tasks = planned
-	meta.PlanType = "dag"
-	markAuditFields(meta, authzActor(caller), "")
-	appendControlAction(meta, "replan", actor, role, "", "ok")
-	if !h.writeProjectMeta(r.Context(), w, pwc.key, meta, pwc.etag) {
-		return
-	}
-	h.emitSignalEvent(r.Context(), signalEmitters["ReplanProject"], pwc.team, signalTeamID(meta, pwc.team), meta.ProjectID, "", nil, pwc.key, refBytes(meta), map[string]any{
-		"project_id": meta.ProjectID,
-		"task_count": len(planned),
-		"actor":      authzActor(caller),
-	}, meta.AuditSeq)
-	h.interventionNotify(r.Context(), meta, fmt.Sprintf("📋 项目 %s 已重规划（%d 个任务）", meta.ProjectID, len(planned)))
-	httputil.WriteJSON(w, http.StatusOK, h.buildWorkflow(meta, pwc.team, false, time.Time{}))
 }
 
 // isSafeTaskID mirrors TeamHarness _safe_id ([A-Za-z0-9][A-Za-z0-9._-]*).
@@ -4091,720 +3982,4 @@ func isSafeTaskID(s string) bool {
 		}
 	}
 	return true
-}
-
-// normalizeReplanTasks converts raw plan tasks into projectTaskMeta with the
-// same field normalization as TeamHarness _normalize_task: it accepts
-// taskId/task_id, assignedTo/assigned_to, dependsOn/depends_on; status
-// defaults to "planned" and "pending" maps to "planned"; fields missing from
-// a raw task are preserved from the previous value when the task id already
-// exists.
-func normalizeReplanTasks(raw []json.RawMessage, previous map[string]projectTaskMeta) ([]projectTaskMeta, error) {
-	out := make([]projectTaskMeta, 0, len(raw))
-	included := make(map[string]bool, len(raw))
-	for _, item := range raw {
-		var m map[string]any
-		if err := json.Unmarshal(item, &m); err != nil {
-			return nil, fmt.Errorf("invalid task entry: %v", err)
-		}
-		taskID := strings.TrimSpace(firstString(m["taskId"], m["task_id"]))
-		if taskID == "" {
-			return nil, fmt.Errorf("taskId is required")
-		}
-		if !isSafeTaskID(taskID) {
-			return nil, fmt.Errorf("taskId must be a safe id: %s", taskID)
-		}
-		included[taskID] = true
-		prev, hasPrev := previous[taskID]
-		status := firstString(m["status"])
-		if status == "" && hasPrev {
-			status = prev.Status
-		}
-		if status == "" {
-			status = "planned"
-		}
-		if status == "pending" {
-			status = "planned"
-		}
-		if hasPrev && prev.Cancellation != nil && status != prev.Status {
-			return nil, fmt.Errorf("task %s has a committed cancellation and cannot be reopened", taskID)
-		}
-		title := firstString(m["title"])
-		if title == "" && hasPrev {
-			title = prev.Title
-		}
-		if title == "" {
-			title = taskID
-		}
-		assignee := firstString(m["assignedTo"], m["assigned_to"])
-		if assignee == "" && hasPrev {
-			assignee = prev.AssignedTo
-		}
-		deps := make([]string, 0)
-		switch d := m["dependsOn"].(type) {
-		case []any:
-			for _, item := range d {
-				deps = append(deps, str(item))
-			}
-		case []string:
-			deps = append(deps, d...)
-		}
-		if len(deps) == 0 && hasPrev {
-			deps = prev.DependsOn
-		}
-		// also accept depends_on
-		if d, ok := m["depends_on"].([]any); ok && len(d) > 0 {
-			deps = deps[:0]
-			for _, item := range d {
-				deps = append(deps, str(item))
-			}
-		}
-		out = append(out, projectTaskMeta{
-			TaskID:       taskID,
-			ParentTaskID: replanParentTaskID(m, prev.ParentTaskID),
-			Title:        title,
-			AssignedTo:   assignee,
-			DependsOn:    deps,
-			Status:       status,
-			Cancellation: prev.Cancellation,
-		})
-	}
-	for taskID, prev := range previous {
-		if prev.Cancellation != nil && !included[taskID] {
-			return nil, fmt.Errorf("task %s has a committed cancellation and cannot be removed", taskID)
-		}
-	}
-	return out, nil
-}
-
-// validateTaskGraph mirrors TeamHarness _validate_task_graph: rejects
-// duplicate task ids, unknown dependencies, and dependency cycles (with the
-// cycle path in the message).
-func validateTaskGraph(tasks []projectTaskMeta) error {
-	seen := map[string]bool{}
-	ids := map[string]bool{}
-	for _, t := range tasks {
-		if seen[t.TaskID] {
-			return fmt.Errorf("duplicate task id: %s", t.TaskID)
-		}
-		seen[t.TaskID] = true
-		ids[t.TaskID] = true
-	}
-	for _, t := range tasks {
-		for _, dep := range t.DependsOn {
-			if dep == "" {
-				continue
-			}
-			if !ids[dep] {
-				return fmt.Errorf("task %s depends on unknown task: %s", t.TaskID, dep)
-			}
-		}
-	}
-	depsByID := map[string][]string{}
-	for _, t := range tasks {
-		depsByID[t.TaskID] = t.DependsOn
-	}
-	visiting := map[string]bool{}
-	visited := map[string]bool{}
-	var visit func(taskID string, path []string) error
-	visit = func(taskID string, path []string) error {
-		if visited[taskID] {
-			return nil
-		}
-		if visiting[taskID] {
-			return fmt.Errorf("task dependency cycle detected: %s -> %s", strings.Join(path, " -> "), taskID)
-		}
-		visiting[taskID] = true
-		for _, dep := range depsByID[taskID] {
-			if dep == "" {
-				continue
-			}
-			if err := visit(dep, append(path, taskID)); err != nil {
-				return err
-			}
-		}
-		delete(visiting, taskID)
-		visited[taskID] = true
-		return nil
-	}
-	for id := range depsByID {
-		if err := visit(id, nil); err != nil {
-			return err
-		}
-	}
-	byID := map[string]projectTaskMeta{}
-	for _, task := range tasks {
-		byID[task.TaskID] = task
-	}
-	for _, task := range tasks {
-		path := map[string]bool{task.TaskID: true}
-		for parent := task.ParentTaskID; parent != ""; parent = byID[parent].ParentTaskID {
-			if !ids[parent] {
-				return fmt.Errorf("task %s has unknown parent: %s", task.TaskID, parent)
-			}
-			if path[parent] {
-				return fmt.Errorf("task parent cycle detected: %s", parent)
-			}
-			path[parent] = true
-		}
-	}
-	for _, task := range tasks {
-		if task.ParentTaskID != "" && byID[task.ParentTaskID].Status == "completed" && task.Status != "completed" {
-			return fmt.Errorf("task %s has unfinished subtasks", task.ParentTaskID)
-		}
-	}
-	return nil
-}
-
-func replanParentTaskID(raw map[string]any, previous string) string {
-	for _, key := range []string{"parentTaskId", "parent_task_id"} {
-		if value, ok := raw[key]; ok {
-			return strings.TrimSpace(str(value))
-		}
-	}
-	return previous
-}
-
-// firstString returns the first non-empty string among values.
-func firstString(values ...any) string {
-	for _, v := range values {
-		if s := str(v); s != "" {
-			return s
-		}
-	}
-	return ""
-}
-
-// CancelTask cancels a single task in a project. The task must be mutable
-// (not in a terminal status: completed/revision/blocked/cancelled); a reason
-// is required. The cancellation is written to the task's TaskMeta
-// (shared/tasks/{id}/meta.json) and the project node status is updated to
-// cancelled.
-//
-// POST /api/v1/projects/{id}/tasks/{taskId}/cancel
-// body: {"reason":"...","replacementTaskId":"...","submissionId":"..."}
-func (h *ProjectHandler) CancelTask(w http.ResponseWriter, r *http.Request) {
-	projectID := r.PathValue("id")
-	taskID := r.PathValue("taskId")
-	if projectID == "" || taskID == "" {
-		writeError(w, http.StatusBadRequest, "project id and task id are required")
-		return
-	}
-	caller := authpkg.CallerFromContext(r.Context())
-	actor, role := auditCaller(caller)
-	teamFilter := r.URL.Query().Get("team")
-	prefixes, crToEffective, err := h.teamProjectPrefixes(r.Context())
-	if err != nil {
-		writeK8sError(w, "resolve prefixes", err)
-		return
-	}
-	matches, err := h.resolveProjectMeta(r.Context(), projectID, prefixes, teamFilter, caller, crToEffective)
-	if err != nil {
-		// resolveProjectMeta only touches object storage: map a store
-		// availability fault to 503 storage_unavailable (state unknown,
-		// retry later), keep the 500 for any other error.
-		writeProjectStorageError(w, err, http.StatusInternalServerError, "resolve project meta: "+err.Error())
-		return
-	}
-	meta, team, ok := h.resolveSingleProject(w, matches)
-	if !ok {
-		return
-	}
-	key := ""
-	etag := ""
-	for _, m := range matches {
-		if m.meta == meta {
-			key = m.key
-			etag = m.etag
-			break
-		}
-	}
-	if err := h.checkProjectAccess(caller, team, crToEffective); err != nil {
-		// Denied access is not audited: the 404/403 must stay side-effect
-		// free (writing the meta would betray the project's existence).
-		if _, ok := err.(*accessDeniedError); ok {
-			writeError(w, http.StatusNotFound, "project not found")
-			return
-		}
-		writeError(w, http.StatusForbidden, err.Error())
-		return
-	}
-	cancelFail := func(message string) {
-		appendControlAction(meta, "cancel", actor, role, message, "error")
-		h.persistControlActionAudit(r.Context(), key, etag, meta)
-	}
-
-	var reqBody struct {
-		Reason            string `json:"reason"`
-		ReplacementTaskID string `json:"replacementTaskId"`
-		SubmissionID      string `json:"submissionId"`
-	}
-	_ = json.NewDecoder(r.Body).Decode(&reqBody)
-	reason := strings.TrimSpace(reqBody.Reason)
-	if reason == "" {
-		writeError(w, http.StatusBadRequest, "reason is required")
-		cancelFail("reason is required")
-		return
-	}
-	replacementTaskID := strings.TrimSpace(reqBody.ReplacementTaskID)
-	if replacementTaskID != "" && !isPlainToken(replacementTaskID) {
-		writeError(w, http.StatusBadRequest, "replacementTaskId must be a plain token (letters, digits, '-', '_', '.')")
-		cancelFail("replacementTaskId must be a plain token (letters, digits, '-', '_', '.')")
-		return
-	}
-
-	// Verify the task belongs to this project's graph and find its current
-	// status from the project node.
-	graphTasks := meta.Tasks
-	if meta.PlanType == "loop" && meta.Loop != nil {
-		graphTasks = meta.Loop.Tasks
-	}
-	nodeStatus := ""
-	var projectCancellation *taskCancellationDecision
-	found := false
-	for _, t := range graphTasks {
-		if t.TaskID == taskID {
-			found = true
-			nodeStatus = t.Status
-			projectCancellation = t.Cancellation
-			break
-		}
-	}
-	if !found {
-		writeError(w, http.StatusNotFound, "task not found in project")
-		cancelFail("task not found in project")
-		return
-	}
-	// A node already cancelled is NOT rejected: it is the retry-convergence
-	// path — the first attempt may have written the project but failed the
-	// task-meta write, and the retry re-writes the idempotent task meta.
-	if isTerminalTaskStatus(nodeStatus) && nodeStatus != "cancelled" {
-		writeError(w, http.StatusConflict, "cannot cancel terminal task: "+nodeStatus)
-		cancelFail("cannot cancel terminal task: " + nodeStatus)
-		return
-	}
-
-	// Read the task's TaskMeta from the project's owning scope to preserve fields
-	// when writing back, then apply the submission fence and cancellation.
-	taskData, err := readTaskMetaFirst(h, r.Context(), taskID, team)
-	if err != nil {
-		// A store-availability fault is "retry later" (stable 503), not a
-		// server bug (500): the task meta's state is unknown. The failure
-		// audit entry is still recorded (best-effort) as on other faults.
-		if errors.Is(err, oss.ErrStorageUnavailable) {
-			writeStorageUnavailable(w)
-		} else {
-			writeError(w, http.StatusInternalServerError, "read task meta: "+err.Error())
-		}
-		cancelFail("read task meta: " + err.Error())
-		return
-	}
-	if taskData == nil {
-		writeError(w, http.StatusNotFound, "task meta not found")
-		cancelFail("task meta not found")
-		return
-	}
-	if str(taskData["task_id"]) != taskID || str(taskData["project_id"]) != projectID {
-		writeError(w, http.StatusNotFound, "task meta not found")
-		cancelFail("task meta not found (ownership mismatch)")
-		return
-	}
-	persistedSubmissionID, _ := taskData["submission_id"].(string)
-	persistedSubmissionID = strings.TrimSpace(persistedSubmissionID)
-	requestedSubmissionID := strings.TrimSpace(reqBody.SubmissionID)
-	if persistedSubmissionID != "" && requestedSubmissionID == "" {
-		writeError(w, http.StatusConflict, "submissionId is required for the current task submission")
-		cancelFail("submissionId is required for the current task submission")
-		return
-	}
-	if requestedSubmissionID != "" && requestedSubmissionID != persistedSubmissionID {
-		writeError(w, http.StatusConflict, "submissionId does not match the current task submission")
-		cancelFail("submissionId does not match the current task submission")
-		return
-	}
-	if projectCancellation != nil &&
-		(strings.TrimSpace(projectCancellation.SubmissionID) != requestedSubmissionID ||
-			strings.TrimSpace(projectCancellation.Reason) != reason ||
-			strings.TrimSpace(projectCancellation.ReplacementTaskID) != replacementTaskID) {
-		writeError(w, http.StatusConflict, "cancel task conflicts with persisted project cancellation")
-		cancelFail("cancel task conflicts with persisted project cancellation")
-		return
-	}
-	taskStatus, _ := taskData["status"].(string)
-	taskStatus = strings.TrimSpace(taskStatus)
-	if isTerminalTaskStatus(taskStatus) && taskStatus != "cancelled" {
-		writeError(w, http.StatusConflict, "cannot cancel terminal task: "+taskStatus)
-		cancelFail("cannot cancel terminal task: " + taskStatus)
-		return
-	}
-	persistedReason, _ := taskData["cancel_reason"].(string)
-	persistedReplacementTaskID, _ := taskData["replacement_task_id"].(string)
-	persistedCancelledAt, _ := taskData["cancelled_at"].(string)
-	continuation, hasContinuation := taskData["continuation"].(map[string]any)
-	continuationStatus, _ := continuation["status"].(string)
-	continuationResolution, _ := continuation["resolution"].(string)
-	continuationStatus = strings.TrimSpace(continuationStatus)
-	continuationResolution = strings.TrimSpace(continuationResolution)
-	if hasContinuation && continuationStatus == "resolved" && continuationResolution != "cancelled" {
-		writeError(w, http.StatusConflict, "task continuation already resolved as a different decision")
-		cancelFail("task continuation already resolved as a different decision")
-		return
-	}
-	if taskStatus == "cancelled" && (strings.TrimSpace(persistedReason) != reason ||
-		strings.TrimSpace(persistedReplacementTaskID) != replacementTaskID) {
-		writeError(w, http.StatusConflict, "cancel task conflicts with existing cancellation")
-		cancelFail("cancel task conflicts with existing cancellation")
-		return
-	}
-	fullyResolved := taskStatus == "cancelled" && nodeStatus == "cancelled" &&
-		strings.TrimSpace(persistedCancelledAt) != "" &&
-		(!hasContinuation || (continuationStatus == "resolved" && continuationResolution == "cancelled"))
-	if fullyResolved {
-		httputil.WriteJSON(w, http.StatusOK, h.buildWorkflow(meta, team, false, time.Time{}))
-		return
-	}
-	taskData["status"] = "cancelled"
-	taskData["cancel_reason"] = reason
-	cancelledAt := persistedCancelledAt
-	if strings.TrimSpace(cancelledAt) == "" {
-		if projectCancellation != nil {
-			cancelledAt = strings.TrimSpace(projectCancellation.CancelledAt)
-		}
-		if hasContinuation {
-			if cancelledAt == "" {
-				resolvedAt, _ := continuation["resolved_at"].(string)
-				cancelledAt = strings.TrimSpace(resolvedAt)
-			}
-		}
-		if cancelledAt == "" {
-			cancelledAt = utcTimestamp()
-		}
-		taskData["cancelled_at"] = cancelledAt
-	}
-	// Transition audit trail: record the human cancellation in the same
-	// read-modify-write batch (the meta is rewritten anyway — no extra
-	// write amplification). Skipped on the retry-convergence path where
-	// the task meta is already cancelled, so no no-op entry is recorded.
-	if taskStatus != "cancelled" {
-		history := make([]any, 0, 1)
-		if existing, ok := taskData["history"].([]any); ok {
-			history = append(history, existing...)
-		}
-		history = append(history, map[string]any{
-			"ts":     cancelledAt,
-			"from":   taskStatus,
-			"to":     "cancelled",
-			"action": "cancel_task",
-			"actor":  authzActor(caller),
-			"note":   reason,
-		})
-		taskData["history"] = history
-	}
-	if hasContinuation && len(continuation) > 0 {
-		continuation["status"] = "resolved"
-		continuation["resolution"] = "cancelled"
-		if resolvedAt, _ := continuation["resolved_at"].(string); strings.TrimSpace(resolvedAt) == "" {
-			continuation["resolved_at"] = cancelledAt
-		}
-		taskData["continuation"] = continuation
-	}
-	if replacementTaskID != "" {
-		taskData["replacement_task_id"] = replacementTaskID
-	} else {
-		delete(taskData, "replacement_task_id")
-	}
-	cancellationDecision := projectCancellation
-	if cancellationDecision == nil {
-		cancellationDecision = &taskCancellationDecision{
-			SubmissionID:      requestedSubmissionID,
-			Reason:            reason,
-			ReplacementTaskID: replacementTaskID,
-			CancelledAt:       cancelledAt,
-		}
-	}
-	taskJSON, err := json.Marshal(taskData)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "marshal task meta: "+err.Error())
-		return
-	}
-
-	// Update the project node status to cancelled.
-	for i := range meta.Tasks {
-		if meta.Tasks[i].TaskID == taskID {
-			meta.Tasks[i].Status = "cancelled"
-			meta.Tasks[i].Cancellation = cancellationDecision
-		}
-	}
-	if meta.Loop != nil {
-		for i := range meta.Loop.Tasks {
-			if meta.Loop.Tasks[i].TaskID == taskID {
-				meta.Loop.Tasks[i].Status = "cancelled"
-				meta.Loop.Tasks[i].Cancellation = cancellationDecision
-			}
-		}
-	}
-	// The audit stamp — including the audit_seq increment — happens only when
-	// THIS request commits the project write. On the retry-convergence path
-	// (project node already cancelled by the first attempt) the intervention
-	// was already committed with the persisted revision; re-stamping here
-	// would advance the in-memory seq for a write that never happens, and the
-	// re-emit would then hash a revision the store never contained, breaking
-	// the same-operation retry idempotency the deterministic id provides.
-	if nodeStatus != "cancelled" {
-		// First attempt: stamp the audit fields, write the project node,
-		// then the task meta.
-		markAuditFields(meta, authzActor(caller), reason)
-		// Success audit: on the first attempt the entry rides the project-node
-		// write below. The retry-convergence branch (nodeStatus already
-		// "cancelled") performs no project write — the first attempt already
-		// recorded the entry — so nothing is appended there (same no-op
-		// discipline as the transition history above).
-		appendControlAction(meta, "cancel", actor, role, reason, "ok")
-		if !h.writeProjectMeta(r.Context(), w, key, meta, etag) {
-			return
-		}
-	}
-	if err := h.oss.PutObject(r.Context(), taskMetaKeys(taskID, team)[0], taskJSON); err != nil {
-		writeProjectStorageError(w, err, http.StatusInternalServerError, "write task meta: "+err.Error())
-		return
-	}
-	h.emitSignalEvent(r.Context(), signalEmitters["CancelTask"], team, signalTeamID(meta, team), meta.ProjectID, taskID, nil, taskMetaKeys(taskID, team)[0], taskJSON, map[string]any{
-		"project_id": meta.ProjectID,
-		"reason":     reason,
-		"actor":      authzActor(caller),
-	}, meta.AuditSeq)
-	h.interventionNotify(r.Context(), meta, fmt.Sprintf("🚫 任务 %s 已取消（项目 %s）", taskID, meta.ProjectID))
-	httputil.WriteJSON(w, http.StatusOK, h.buildWorkflow(meta, team, false, time.Time{}))
-}
-
-// isTerminalTaskStatus reports whether a project task node status is terminal
-// (cannot be cancelled/updated). Mirrors TERMINAL_TASK_STATUSES in server.py.
-func isTerminalTaskStatus(status string) bool {
-	switch status {
-	case "completed", "revision", "blocked", "cancelled":
-		return true
-	default:
-		return false
-	}
-}
-
-// readTaskMetaFirst reads a task's TaskMeta from the project's owning scope
-// and returns it as a mutable map. Returns nil when no readable TaskMeta
-// exists in that scope.
-func readTaskMetaFirst(h *ProjectHandler, ctx context.Context, taskID, team string) (map[string]any, error) {
-	for _, key := range taskMetaKeys(taskID, team) {
-		data, err := h.oss.GetObject(ctx, key)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			return nil, err
-		}
-		var raw map[string]any
-		if err := json.Unmarshal(data, &raw); err != nil {
-			continue
-		}
-		return raw, nil
-	}
-	return nil, nil
-}
-
-// CreateProject creates a project by writing shared/projects/{id}/meta.json.
-// The id is auto-generated unless provided (validated as a plain token).
-// team_id defaults to the caller's single team when omitted (required for
-// L2 humans with multiple teams). After a successful write an admin
-// notification is sent to the project's source room if one was provided.
-//
-// POST /api/v1/projects  body: {"title","source","requester","team_id",
-// "project_id"(optional),"source_room_id"(optional),"reply_route"(optional)}
-func (h *ProjectHandler) CreateProject(w http.ResponseWriter, r *http.Request) {
-	caller := authpkg.CallerFromContext(r.Context())
-	var reqBody struct {
-		ProjectID    string         `json:"project_id"`
-		Title        string         `json:"title"`
-		Source       string         `json:"source"`
-		Requester    string         `json:"requester"`
-		TeamID       string         `json:"team_id"`
-		SourceRoomID string         `json:"source_room_id"`
-		ReplyRoute   map[string]any `json:"reply_route"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
-		return
-	}
-	title := strings.TrimSpace(reqBody.Title)
-	if title == "" {
-		writeError(w, http.StatusBadRequest, "title is required")
-		return
-	}
-	projectID := strings.TrimSpace(reqBody.ProjectID)
-	if projectID == "" {
-		// TeamHarness _safe_id only accepts [A-Za-z0-9][A-Za-z0-9._-]* —
-		// an RFC3339 timestamp (with ':') would be rejected by every
-		// subsequent projectflow operation. Generate a safe id instead.
-		projectID = teamHarnessSafeProjectID()
-	} else if !isPlainToken(projectID) {
-		writeError(w, http.StatusBadRequest, "project_id must be a plain token (letters, digits, '-', '_', '.')")
-		return
-	}
-	teamID := strings.TrimSpace(reqBody.TeamID)
-	if teamID == "" {
-		// Default to the caller's single team when unambiguous.
-		if caller != nil && len(caller.Teams) == 1 && caller.Team == "" {
-			teamID = caller.Teams[0]
-		} else if caller != nil && caller.Team != "" {
-			teamID = caller.Team
-		}
-	}
-	// Admin/Manager may create a standalone project without a team (global
-	// shared/ prefix); scoped callers (L2 / team leader) must specify a team
-	// they can access.
-	if teamID == "" && caller != nil && caller.Role != authpkg.RoleAdmin && caller.Role != authpkg.RoleManager {
-		writeError(w, http.StatusBadRequest, "team_id is required")
-		return
-	}
-
-	// L2 humans / team leaders may only create in their accessible teams
-	// (code-level). Admin/Manager pass through. checkProjectAccess expects an
-	// already-resolved owning team; construct the same caller + team check.
-	if caller != nil && (caller.Role == authpkg.RoleHuman || caller.Role == authpkg.RoleTeamLeader) {
-		_, crToEffective, err := h.teamProjectPrefixes(r.Context())
-		if err != nil {
-			writeK8sError(w, "resolve prefixes", err)
-			return
-		}
-		if err := h.checkProjectAccess(caller, teamID, crToEffective); err != nil {
-			if _, ok := err.(*accessDeniedError); ok {
-				writeError(w, http.StatusNotFound, "team not accessible")
-				return
-			}
-			writeError(w, http.StatusForbidden, err.Error())
-			return
-		}
-	}
-
-	// Write to the team-scoped prefix when a team is known; standalone
-	// projects live under global shared/. A project id collision (same id
-	// already exists) is rejected with 409.
-	key := "shared/projects/" + projectID + "/meta.json"
-	if teamID != "" {
-		key = "teams/" + teamID + "/shared/projects/" + projectID + "/meta.json"
-	}
-	if err := h.oss.Stat(r.Context(), key); err == nil {
-		writeError(w, http.StatusConflict, "project already exists: "+projectID)
-		return
-	} else if !errors.Is(err, os.ErrNotExist) {
-		// A store-availability fault leaves existence unknown — the
-		// 409 conflict and the 404-adjacent "not yet" are both unprovable,
-		// so the create answers retry-later (503) instead of a 500.
-		writeProjectStorageError(w, err, http.StatusInternalServerError, "stat project meta: "+err.Error())
-		return
-	}
-
-	meta := &projectMeta{
-		ProjectID: projectID,
-		Title:     title,
-		Status:    "active",
-		PlanType:  "dag",
-		TeamID:    teamID,
-		Mode:      "dag",
-		Source:    reqBody.Source,
-		Requester: reqBody.Requester,
-		Tasks:     []projectTaskMeta{},
-		UpdatedBy: authzActor(caller),
-		UpdatedAt: utcTimestamp(),
-	}
-	if reqBody.SourceRoomID != "" {
-		meta.SourceRoomID = reqBody.SourceRoomID
-	}
-	if len(reqBody.ReplyRoute) > 0 {
-		meta.ReplyRoute = reqBody.ReplyRoute
-	}
-	data, err := json.Marshal(meta)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "marshal project meta: "+err.Error())
-		return
-	}
-	if err := h.oss.PutObject(r.Context(), key, data); err != nil {
-		writeProjectStorageError(w, err, http.StatusInternalServerError, "write project meta: "+err.Error())
-		return
-	}
-	h.interventionNotify(r.Context(), meta, fmt.Sprintf("🆕 项目 %s 已创建", projectID))
-	httputil.WriteJSON(w, http.StatusCreated, map[string]any{
-		"project_id": projectID,
-		"title":      title,
-		"status":     "active",
-		"team_id":    teamID,
-		"plan_type":  "dag",
-	})
-}
-
-// isPlainToken reports whether s matches TeamHarness's safe-id contract:
-// [A-Za-z0-9][A-Za-z0-9._-]*.
-func isPlainToken(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i, r := range s {
-		alphaNumeric := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9'
-		if i == 0 && !alphaNumeric {
-			return false
-		}
-		switch {
-		case alphaNumeric:
-		case r == '-', r == '_', r == '.':
-		default:
-			return false
-		}
-	}
-	return true
-}
-
-// CompleteProject marks a project completed. All tasks must be in a terminal
-// state (completed/revision/blocked/cancelled — no in_progress/submitted/
-// planned pending execution) before completion is allowed; otherwise 409.
-//
-// POST /api/v1/projects/{id}/complete
-func (h *ProjectHandler) CompleteProject(w http.ResponseWriter, r *http.Request) {
-	pwc, failed := h.readProjectWriteContext(w, r)
-	if failed {
-		return
-	}
-	meta := pwc.meta
-	caller := authpkg.CallerFromContext(r.Context())
-	actor, role := auditCaller(caller)
-	if meta.Status == "completed" {
-		writeError(w, http.StatusConflict, "project is already completed")
-		appendControlAction(meta, "complete", actor, role, "project is already completed", "error")
-		h.persistControlActionAudit(r.Context(), pwc.key, pwc.etag, meta)
-		return
-	}
-	graphTasks := meta.Tasks
-	if meta.PlanType == "loop" && meta.Loop != nil {
-		graphTasks = meta.Loop.Tasks
-	}
-	for _, t := range graphTasks {
-		if !isTerminalTaskStatus(t.Status) {
-			message := "project has non-terminal tasks (status: " + t.Status + ")"
-			writeError(w, http.StatusConflict, message)
-			appendControlAction(meta, "complete", actor, role, message, "error")
-			h.persistControlActionAudit(r.Context(), pwc.key, pwc.etag, meta)
-			return
-		}
-	}
-	meta.Status = "completed"
-	if meta.Loop != nil {
-		meta.Loop.Status = "completed"
-	}
-	markAuditFields(meta, authzActor(caller), "")
-	appendControlAction(meta, "complete", actor, role, "", "ok")
-	if !h.writeProjectMeta(r.Context(), w, pwc.key, meta, pwc.etag) {
-		return
-	}
-	h.emitSignalEvent(r.Context(), signalEmitters["CompleteProject"], pwc.team, signalTeamID(meta, pwc.team), meta.ProjectID, "", nil, pwc.key, refBytes(meta), map[string]any{
-		"project_id": meta.ProjectID,
-		"actor":      authzActor(caller),
-	}, meta.AuditSeq)
-	h.interventionNotify(r.Context(), meta, fmt.Sprintf("✅ 项目 %s 已完成", meta.ProjectID))
-	httputil.WriteJSON(w, http.StatusOK, h.buildWorkflow(meta, pwc.team, false, time.Time{}))
 }

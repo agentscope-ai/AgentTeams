@@ -7,13 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -25,6 +22,7 @@ import (
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss/ossfake"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskforge"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -766,7 +764,7 @@ func TestGetProjectWorkflow_NotFound(t *testing.T) {
 	}
 }
 
-// TestGetProjectWorkflow_PausedInterrupt guards W1: a paused project surfaces
+// TestGetProjectWorkflow_PausedInterrupt guards : a paused project surfaces
 // as a human interrupt (LangGraph semantics) in addition to status=paused.
 // Since the lifecycle write API, the interrupt carries an action_request (resume) + config
 // (allow_accept) aligned with the LangChain Agent Inbox HumanInterrupt model,
@@ -814,7 +812,7 @@ func TestGetProjectWorkflow_PausedInterrupt(t *testing.T) {
 	}
 }
 
-// TestListProjects_SkipGetObjectFailure guards W5: a per-object GetObject
+// TestListProjects_SkipGetObjectFailure guards : a per-object GetObject
 // failure must be skipped (not 500 the whole list); infrastructure-level
 // ListObjects failures still 500 (covered by TestListProjects_OSSErrorReturns500).
 func TestListProjects_SkipGetObjectFailure(t *testing.T) {
@@ -835,7 +833,7 @@ func TestListProjects_SkipGetObjectFailure(t *testing.T) {
 	rec := httptest.NewRecorder()
 	h.ListProjects(rec, req)
 
-	// W5: GetObject failures are skipped, so the list still succeeds and
+	// GetObject failures are skipped, so the list still succeeds and
 	// simply contains no projects from the failing store.
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d, want 200 (per-object failure skipped)", rec.Code)
@@ -1104,7 +1102,7 @@ func TestGetProjectWorkflow_L2HumanAnyAccessibleTeam(t *testing.T) {
 		t.Fatalf("accessible team status=%d, want 200; body=%s", rec.Code, rec.Body.String())
 	}
 
-	// Non-accessible team -> 404 (W4: hide project existence).
+	// Non-accessible team -> 404 (: hide project existence).
 	req2 := httptest.NewRequest(http.MethodGet, "/api/v1/projects/pc/workflow", nil)
 	req2.SetPathValue("id", "pc")
 	req2 = withCaller(req2, l2)
@@ -1354,7 +1352,7 @@ func TestProjectHTTP_L2AuthChain(t *testing.T) {
 		t.Fatalf("L2 workflow status=%d, want 200; body=%s", rec4.Code, rec4.Body.String())
 	}
 
-	// W4: L2 human requests a project from a non-accessible team through the
+	// L2 human requests a project from a non-accessible team through the
 	// full HTTP chain -> 404 (existence hidden, same as a missing project).
 	putProject(store, "teams/beta-team/shared/projects/pb/meta.json", map[string]any{
 		"project_id": "pb", "title": "PB", "status": "active", "plan_type": "dag", "team_id": "beta-team",
@@ -1377,6 +1375,12 @@ func TestProjectHTTP_L2AuthChain(t *testing.T) {
 //   - pause an accessible-team project via the real HTTP stack -> 200
 //   - pause a non-accessible team project -> 404 (existence hidden)
 //   - create with a non-accessible team -> 404
+//
+// TestProjectHTTP_L2WriteChain verifies the contract: the legacy
+// project lifecycle write routes (pause/create) are removed. The full-HTTP
+// auth chain still resolves the L2 human, but the write routes answer 404
+// (and create answers 405) without touching the meta object — no existence
+// leak either, since every write now 404s.
 func TestProjectHTTP_L2WriteChain(t *testing.T) {
 	store := ossfake.NewMemory()
 	putProject(store, "teams/alpha-team/shared/projects/pa/meta.json", map[string]any{
@@ -1403,22 +1407,27 @@ func TestProjectHTTP_L2WriteChain(t *testing.T) {
 		AuthMw:    mw,
 	})
 
-	// L2 human pauses an accessible team's project via the full HTTP chain.
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/pa/pause", strings.NewReader(`{"reason":"review"}`))
+	// pause was a legacy write path; the route is removed, so an
+	// authenticated L2 pause 404s and the meta object stays untouched.
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/pa/pause", strings.NewReader("{\"reason\":\"review\"}"))
 	req.Header.Set("Authorization", "Bearer matrix-token")
 	rec := httptest.NewRecorder()
 	srv.Mux.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("L2 pause status=%d, want 200; body=%s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("L2 pause status=%d, want 404 (route removed in U4-4); body=%s", rec.Code, rec.Body.String())
 	}
 	data, _ := store.GetObject(context.Background(), "teams/alpha-team/shared/projects/pa/meta.json")
 	var meta map[string]any
 	_ = json.Unmarshal(data, &meta)
-	if meta["status"] != "paused" || meta["pause_reason"] != "review" || meta["updated_by"] != "alice (human)" {
-		t.Fatalf("meta after pause=%v, want paused/review/alice (human)", meta)
+	if meta["status"] != "active" {
+		t.Fatalf("meta after 404 pause=%v, want unchanged active", meta)
+	}
+	if _, ok := meta["pause_reason"]; ok {
+		t.Fatalf("meta after 404 pause carries pause_reason: %v", meta)
 	}
 
-	// Cross-team pause -> 404 (existence hidden through the write path too).
+	// Cross-team pause -> 404 as well (existence hidden; the route simply
+	// no longer exists).
 	putProject(store, "teams/beta-team/shared/projects/pb/meta.json", map[string]any{
 		"project_id": "pb", "title": "PB", "status": "active", "plan_type": "dag", "team_id": "beta-team",
 	})
@@ -1427,16 +1436,17 @@ func TestProjectHTTP_L2WriteChain(t *testing.T) {
 	rec2 := httptest.NewRecorder()
 	srv.Mux.ServeHTTP(rec2, req2)
 	if rec2.Code != http.StatusNotFound {
-		t.Fatalf("L2 cross-team pause status=%d, want 404 (existence hidden)", rec2.Code)
+		t.Fatalf("L2 cross-team pause status=%d, want 404", rec2.Code)
 	}
 
-	// L2 create in a non-accessible team -> 404.
-	req3 := httptest.NewRequest(http.MethodPost, "/api/v1/projects", strings.NewReader(`{"title":"X","team_id":"beta-team"}`))
+	// create project was removed; POST /projects 405s (the list
+	// route owns the path).
+	req3 := httptest.NewRequest(http.MethodPost, "/api/v1/projects", strings.NewReader("{\"title\":\"X\",\"team_id\":\"beta-team\"}"))
 	req3.Header.Set("Authorization", "Bearer matrix-token")
 	rec3 := httptest.NewRecorder()
 	srv.Mux.ServeHTTP(rec3, req3)
-	if rec3.Code != http.StatusNotFound {
-		t.Fatalf("L2 cross-team create status=%d, want 404", rec3.Code)
+	if rec3.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("L2 create status=%d, want 405 (route removed in U4-4)", rec3.Code)
 	}
 }
 
@@ -1448,10 +1458,14 @@ func (a *alwaysAdminAuth) Authenticate(_ context.Context, _ string) (*authpkg.Ca
 	return &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"}, nil
 }
 
-// TestProjectHTTP_AdminWriteChain verifies an admin can create + complete a
-// project through the full HTTP chain (no team restriction).
+// TestProjectHTTP_AdminWriteChain verifies the contract for the admin
+// write chain: project creation was removed (405), while the admin read
+// chain (workflow) keeps serving existing projects.
 func TestProjectHTTP_AdminWriteChain(t *testing.T) {
 	store := ossfake.NewMemory()
+	putProject(store, "teams/alpha-team/shared/projects/pa/meta.json", map[string]any{
+		"project_id": "pa", "title": "PA", "status": "active", "plan_type": "dag", "team_id": "alpha-team",
+	})
 	scheme := newProjectTestScheme(t)
 	k8s := fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(team("alpha-team")).Build()
 	enricher := authpkg.NewCREnricher(k8s, "default")
@@ -1459,36 +1473,28 @@ func TestProjectHTTP_AdminWriteChain(t *testing.T) {
 	var ossStore oss.StorageClient = &mcLikeOSS{Memory: store}
 	srv := NewHTTPServer(":0", ServerDeps{Client: k8s, Namespace: "default", OSS: ossStore, AuthMw: mw})
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects", strings.NewReader(`{"title":"New","team_id":"alpha-team"}`))
+	// create project was removed; the route answers 405.
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects", strings.NewReader("{\"title\":\"New\",\"team_id\":\"alpha-team\"}"))
 	req.Header.Set("Authorization", "Bearer sa-token")
 	rec := httptest.NewRecorder()
 	srv.Mux.ServeHTTP(rec, req)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("admin create status=%d, want 201; body=%s", rec.Code, rec.Body.String())
-	}
-	var created struct {
-		ProjectID string `json:"project_id"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
-		t.Fatalf("decode create: %v", err)
-	}
-	if created.ProjectID == "" {
-		t.Fatal("create returned empty project_id")
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("admin create status=%d, want 405 (route removed in U4-4); body=%s", rec.Code, rec.Body.String())
 	}
 
-	// The created project is immediately visible to the admin via the
-	// workflow endpoint (dual-prefix scan finds the team-scoped meta).
-	req2 := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+created.ProjectID+"/workflow", nil)
-	req2.SetPathValue("id", created.ProjectID)
+	// The admin read chain still serves the workflow of an existing
+	// project.
+	req2 := httptest.NewRequest(http.MethodGet, "/api/v1/projects/pa/workflow", nil)
+	req2.SetPathValue("id", "pa")
 	req2.Header.Set("Authorization", "Bearer sa-token")
 	rec2 := httptest.NewRecorder()
 	srv.Mux.ServeHTTP(rec2, req2)
 	if rec2.Code != http.StatusOK {
-		t.Fatalf("admin workflow-after-create status=%d, want 200; body=%s", rec2.Code, rec2.Body.String())
+		t.Fatalf("admin workflow status=%d, want 200; body=%s", rec2.Code, rec2.Body.String())
 	}
 }
 
-// TestGetProjectWorkflow_PassThroughAuditFields guards W2: human-intervention
+// TestGetProjectWorkflow_PassThroughAuditFields guards : human-intervention
 // audit fields written by the lifecycle write API (updated_by/updated_at/pause_reason) are
 // passed through the workflow response.
 func TestGetProjectWorkflow_PassThroughAuditFields(t *testing.T) {
@@ -1515,7 +1521,7 @@ func TestGetProjectWorkflow_PassThroughAuditFields(t *testing.T) {
 	}
 }
 
-// TestListProjects_ConcurrentFetch guards W7: the concurrent GetObject pool
+// TestListProjects_ConcurrentFetch guards : the concurrent GetObject pool
 // returns the same complete, deduplicated list as serial iteration would.
 func TestListProjects_ConcurrentFetch(t *testing.T) {
 	store := ossfake.NewMemory()
@@ -3079,1525 +3085,6 @@ func putTask(store *ossfake.Memory, key string, meta map[string]any) {
 	_ = store.PutObject(context.Background(), key, data)
 }
 
-func TestPauseProject_ActiveToPaused(t *testing.T) {
-	store := ossfake.NewMemory()
-	putProject(store, "teams/alpha-team/shared/projects/p1/meta.json", map[string]any{
-		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag", "team_id": "alpha-team",
-	})
-	h := newProjectTestHandler(t, store, team("alpha-team"))
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/pause", strings.NewReader(`{"reason":"customer review"}`))
-	req.SetPathValue("id", "p1")
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-	rec := httptest.NewRecorder()
-	h.PauseProject(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	// Verify the MinIO write-back: status=paused + audit fields.
-	data, err := store.GetObject(context.Background(), "teams/alpha-team/shared/projects/p1/meta.json")
-	if err != nil {
-		t.Fatalf("read back: %v", err)
-	}
-	var meta map[string]any
-	if err := json.Unmarshal(data, &meta); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if meta["status"] != "paused" {
-		t.Fatalf("status=%v, want paused", meta["status"])
-	}
-	if meta["updated_by"] != "admin" {
-		t.Fatalf("updated_by=%v, want admin", meta["updated_by"])
-	}
-	if meta["updated_at"] == "" {
-		t.Fatalf("updated_at missing")
-	}
-	if meta["pause_reason"] != "customer review" {
-		t.Fatalf("pause_reason=%v, want customer review", meta["pause_reason"])
-	}
-}
-
-func TestPauseProject_AlreadyPaused409(t *testing.T) {
-	store := ossfake.NewMemory()
-	putProject(store, "shared/projects/p1/meta.json", map[string]any{
-		"project_id": "p1", "title": "P1", "status": "paused", "plan_type": "dag",
-	})
-	h := newProjectTestHandler(t, store)
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/pause", nil)
-	req.SetPathValue("id", "p1")
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-	rec := httptest.NewRecorder()
-	h.PauseProject(rec, req)
-
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("status=%d, want 409 (already paused)", rec.Code)
-	}
-}
-
-func TestPauseProject_NotFound(t *testing.T) {
-	h := newProjectTestHandler(t, ossfake.NewMemory())
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/nope/pause", nil)
-	req.SetPathValue("id", "nope")
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-	rec := httptest.NewRecorder()
-	h.PauseProject(rec, req)
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("status=%d, want 404", rec.Code)
-	}
-}
-
-// TestPauseProject_MtimeConflict guards the optimistic lock: a worker
-// _sync_project push after the Controller read (before the write) must abort
-// the write with 409. The ossfake Memory advances its modTime on every
-// PutObject, so writing between read and write-back triggers the conflict.
-func TestPauseProject_EtagConflict(t *testing.T) {
-	store := ossfake.NewMemory()
-	putProject(store, "shared/projects/p1/meta.json", map[string]any{
-		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag",
-	})
-	// The handler binds the read to its ETag, then performs a conditional
-	// write. Inject a "worker push" on the second StatMeta call (the
-	// conditional write's stat): the object's ETag changes, so the
-	// If-Match write fails -> 409.
-	// The wrapper embeds mcLikeOSS so ListObjects keeps the mc ls semantics
-	// (direct child names) that resolveProjectMetaWithKey depends on.
-	injector := &conflictInjectingOSS{mcLike: &mcLikeOSS{Memory: store}, injectOnGet: 1}
-	h := newProjectTestHandlerWithOSS(t, injector)
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/pause", nil)
-	req.SetPathValue("id", "p1")
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-	rec := httptest.NewRecorder()
-	h.PauseProject(rec, req)
-
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("status=%d body=%s, want 409 (mtime conflict)", rec.Code, rec.Body.String())
-	}
-}
-
-func TestResumeProject_PausedToActive(t *testing.T) {
-	store := ossfake.NewMemory()
-	putProject(store, "teams/alpha-team/shared/projects/p1/meta.json", map[string]any{
-		"project_id": "p1", "title": "P1", "status": "paused", "plan_type": "dag", "team_id": "alpha-team",
-	})
-	h := newProjectTestHandler(t, store, team("alpha-team"))
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/resume", nil)
-	req.SetPathValue("id", "p1")
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "alpha-lead", Team: "alpha-team"})
-	rec := httptest.NewRecorder()
-	h.ResumeProject(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	data, _ := store.GetObject(context.Background(), "teams/alpha-team/shared/projects/p1/meta.json")
-	var meta map[string]any
-	_ = json.Unmarshal(data, &meta)
-	if meta["status"] != "active" {
-		t.Fatalf("status=%v, want active", meta["status"])
-	}
-}
-
-func TestResumeProject_NotPaused409(t *testing.T) {
-	store := ossfake.NewMemory()
-	putProject(store, "shared/projects/p1/meta.json", map[string]any{
-		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag",
-	})
-	h := newProjectTestHandler(t, store)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/resume", nil)
-	req.SetPathValue("id", "p1")
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-	rec := httptest.NewRecorder()
-	h.ResumeProject(rec, req)
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("status=%d, want 409 (not paused)", rec.Code)
-	}
-}
-
-// TestPauseProject_L2CrossTeamDenied guards B2c: an L2 human must be denied
-// (404, existence hidden) when pausing a project outside their
-// accessibleTeams.
-func TestPauseProject_L2CrossTeamDenied(t *testing.T) {
-	store := ossfake.NewMemory()
-	putProject(store, "teams/alpha-team/shared/projects/p1/meta.json", map[string]any{
-		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag", "team_id": "alpha-team",
-	})
-	h := newProjectTestHandler(t, store, team("alpha-team"), team("beta-team"))
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/pause", nil)
-	req.SetPathValue("id", "p1")
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "alice", Teams: []string{"beta-team"}})
-	rec := httptest.NewRecorder()
-	h.PauseProject(rec, req)
-
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("status=%d, want 404 (cross-team existence hidden)", rec.Code)
-	}
-}
-
-// TestPauseProject_L2SameTeamAllowed guards B2c: an L2 human may pause a
-// project in their accessibleTeams.
-func TestPauseProject_L2SameTeamAllowed(t *testing.T) {
-	store := ossfake.NewMemory()
-	putProject(store, "teams/alpha-team/shared/projects/p1/meta.json", map[string]any{
-		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag", "team_id": "alpha-team",
-	})
-	h := newProjectTestHandler(t, store, team("alpha-team"), team("beta-team"))
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/pause", nil)
-	req.SetPathValue("id", "p1")
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "bob", Teams: []string{"alpha-team", "beta-team"}})
-	rec := httptest.NewRecorder()
-	h.PauseProject(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s, want 200 (L2 same-team allowed)", rec.Code, rec.Body.String())
-	}
-}
-
-func TestReplanProject_ReplaceTasks(t *testing.T) {
-	store := ossfake.NewMemory()
-	putProject(store, "shared/projects/p1/meta.json", map[string]any{
-		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag",
-		"tasks": []map[string]any{
-			{"task_id": "t1", "title": "Old T1", "assigned_to": "dev1", "status": "planned", "depends_on": []string{}},
-			{"task_id": "t2", "title": "Old T2", "assigned_to": "dev2", "status": "planned", "depends_on": []string{"t1"}},
-		},
-	})
-	h := newProjectTestHandler(t, store)
-
-	body := `{"tasks":[
-		{"taskId":"t1","title":"New T1"},
-		{"taskId":"t3","title":"T3","assignedTo":"dev3","dependsOn":["t1"]}
-	]}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/replan", strings.NewReader(body))
-	req.SetPathValue("id", "p1")
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-	rec := httptest.NewRecorder()
-	h.ReplanProject(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	data, _ := store.GetObject(context.Background(), "shared/projects/p1/meta.json")
-	var meta map[string]any
-	_ = json.Unmarshal(data, &meta)
-	tasks := meta["tasks"].([]any)
-	if len(tasks) != 2 {
-		t.Fatalf("tasks=%v, want 2 after replan", tasks)
-	}
-	// previous preservation: t1 keeps old title when not re-specified? No —
-	// the body DID specify title New T1, so it must be New T1.
-	first := tasks[0].(map[string]any)
-	if first["title"] != "New T1" || first["status"] != "planned" {
-		t.Fatalf("task t1=%v, want New T1/planned", first)
-	}
-	second := tasks[1].(map[string]any)
-	if second["title"] != "T3" || second["assigned_to"] != "dev3" {
-		t.Fatalf("task t3=%v, want T3/dev3", second)
-	}
-}
-
-// TestReplanProject_PreservesPrevious guards _normalize_task parity: a task id
-// that already exists keeps its previous title/assigned/status when the raw
-// entry omits them.
-func TestReplanProject_PreservesPrevious(t *testing.T) {
-	store := ossfake.NewMemory()
-	putProject(store, "shared/projects/p1/meta.json", map[string]any{
-		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag",
-		"tasks": []map[string]any{
-			{"task_id": "t1", "title": "Original Title", "assigned_to": "dev1", "status": "assigned", "depends_on": []string{}},
-		},
-	})
-	h := newProjectTestHandler(t, store)
-
-	body := `{"tasks":[{"taskId":"t1"}]}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/replan", strings.NewReader(body))
-	req.SetPathValue("id", "p1")
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-	rec := httptest.NewRecorder()
-	h.ReplanProject(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	data, _ := store.GetObject(context.Background(), "shared/projects/p1/meta.json")
-	var meta map[string]any
-	_ = json.Unmarshal(data, &meta)
-	tasks := meta["tasks"].([]any)
-	first := tasks[0].(map[string]any)
-	if first["title"] != "Original Title" || first["assigned_to"] != "dev1" || first["status"] != "assigned" {
-		t.Fatalf("preserved task=%v, want Original Title/dev1/assigned", first)
-	}
-}
-
-func TestReplanProject_PreservesCancellationDecision(t *testing.T) {
-	store := ossfake.NewMemory()
-	putProject(store, "shared/projects/p1/meta.json", map[string]any{
-		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag",
-		"tasks": []map[string]any{{
-			"task_id": "t1", "title": "T1", "status": "cancelled", "depends_on": []string{},
-			"cancellation": map[string]any{
-				"submission_id": "submission-1", "reason": "obsolete", "replacement_task_id": "t2", "cancelled_at": "2026-08-18T00:00:00Z",
-			},
-		}},
-	})
-	h := newProjectTestHandler(t, store)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/replan",
-		strings.NewReader(`{"tasks":[{"taskId":"t1","title":"Still cancelled"}]}`))
-	req.SetPathValue("id", "p1")
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-	rec := httptest.NewRecorder()
-	h.ReplanProject(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
-	}
-
-	projectData, _ := store.GetObject(context.Background(), "shared/projects/p1/meta.json")
-	var project map[string]any
-	_ = json.Unmarshal(projectData, &project)
-	tasks, _ := project["tasks"].([]any)
-	node, _ := tasks[0].(map[string]any)
-	decision, _ := node["cancellation"].(map[string]any)
-	if node["status"] != "cancelled" || decision["submission_id"] != "submission-1" ||
-		decision["reason"] != "obsolete" || decision["cancelled_at"] != "2026-08-18T00:00:00Z" {
-		t.Fatalf("replanned node=%v, want preserved cancellation decision", node)
-	}
-}
-
-func TestReplanProject_CannotReopenCancellationDecision(t *testing.T) {
-	store := ossfake.NewMemory()
-	putProject(store, "shared/projects/p1/meta.json", map[string]any{
-		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag",
-		"tasks": []map[string]any{{
-			"task_id": "t1", "title": "T1", "status": "cancelled", "depends_on": []string{},
-			"cancellation": map[string]any{
-				"submission_id": "submission-1", "reason": "obsolete", "cancelled_at": "2026-08-18T00:00:00Z",
-			},
-		}},
-	})
-	before, _ := store.GetObject(context.Background(), "shared/projects/p1/meta.json")
-	h := newProjectTestHandler(t, store)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/replan",
-		strings.NewReader(`{"tasks":[{"taskId":"t1","title":"Reopened","status":"planned"}]}`))
-	req.SetPathValue("id", "p1")
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-	rec := httptest.NewRecorder()
-	h.ReplanProject(rec, req)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status=%d body=%s, want 400", rec.Code, rec.Body.String())
-	}
-	after, _ := store.GetObject(context.Background(), "shared/projects/p1/meta.json")
-	if string(canonicalProjectMetaNoAudit(t, after)) != string(canonicalProjectMetaNoAudit(t, before)) {
-		t.Fatalf("reopen attempt changed project: %s", after)
-	}
-}
-
-func TestReplanProject_CannotRemoveCancellationDecision(t *testing.T) {
-	store := ossfake.NewMemory()
-	putProject(store, "shared/projects/p1/meta.json", map[string]any{
-		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag",
-		"tasks": []map[string]any{{
-			"task_id": "t1", "title": "T1", "status": "cancelled", "depends_on": []string{},
-			"cancellation": map[string]any{
-				"submission_id": "submission-1", "reason": "obsolete", "cancelled_at": "2026-08-18T00:00:00Z",
-			},
-		}},
-	})
-	before, _ := store.GetObject(context.Background(), "shared/projects/p1/meta.json")
-	h := newProjectTestHandler(t, store)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/replan", strings.NewReader(`{"tasks":[]}`))
-	req.SetPathValue("id", "p1")
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-	rec := httptest.NewRecorder()
-	h.ReplanProject(rec, req)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status=%d body=%s, want 400", rec.Code, rec.Body.String())
-	}
-	after, _ := store.GetObject(context.Background(), "shared/projects/p1/meta.json")
-	if string(canonicalProjectMetaNoAudit(t, after)) != string(canonicalProjectMetaNoAudit(t, before)) {
-		t.Fatalf("remove attempt changed project: %s", after)
-	}
-}
-
-func TestReplanProject_DuplicateID400(t *testing.T) {
-	store := ossfake.NewMemory()
-	putProject(store, "shared/projects/p1/meta.json", map[string]any{
-		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag", "tasks": []map[string]any{},
-	})
-	h := newProjectTestHandler(t, store)
-	body := `{"tasks":[{"taskId":"t1"},{"taskId":"t1"}]}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/replan", strings.NewReader(body))
-	req.SetPathValue("id", "p1")
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-	rec := httptest.NewRecorder()
-	h.ReplanProject(rec, req)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status=%d, want 400 (duplicate id)", rec.Code)
-	}
-}
-
-// TestReplanProject_UnsafeTaskID400 guards _safe_id parity: the TeamHarness
-// reference rejects task ids outside [A-Za-z0-9][A-Za-z0-9._-]* because ids
-// become TaskMeta object-key segments (shared/tasks/{id}/meta.json).
-func TestReplanProject_UnsafeTaskID400(t *testing.T) {
-	cases := []string{
-		"task with space",
-		"../escape",
-		"t/1",
-		"-leading-dash",
-		".leading-dot",
-		"任务一",
-	}
-	for _, tc := range cases {
-		store := ossfake.NewMemory()
-		putProject(store, "shared/projects/p1/meta.json", map[string]any{
-			"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag", "tasks": []map[string]any{},
-		})
-		h := newProjectTestHandler(t, store)
-		body := `{"tasks":[{"taskId":"` + tc + `","title":"X"}]}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/replan", strings.NewReader(body))
-		req.SetPathValue("id", "p1")
-		req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-		rec := httptest.NewRecorder()
-		h.ReplanProject(rec, req)
-		if rec.Code != http.StatusBadRequest {
-			t.Errorf("taskId %q: status=%d, want 400 (unsafe id)", tc, rec.Code)
-		}
-	}
-}
-
-// TestReplanProject_SafeTaskIDAccepted guards the positive side of the
-// _safe_id rule: ids mixing letters, digits, dots, dashes and underscores
-// (with a leading alphanumeric) remain valid.
-func TestReplanProject_SafeTaskIDAccepted(t *testing.T) {
-	store := ossfake.NewMemory()
-	putProject(store, "shared/projects/p1/meta.json", map[string]any{
-		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag", "tasks": []map[string]any{},
-	})
-	h := newProjectTestHandler(t, store)
-	body := `{"tasks":[{"taskId":"t-1.x_2","title":"X"}]}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/replan", strings.NewReader(body))
-	req.SetPathValue("id", "p1")
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-	rec := httptest.NewRecorder()
-	h.ReplanProject(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s, want 200 for safe id", rec.Code, rec.Body.String())
-	}
-}
-
-func TestReplanProject_UnknownDependency400(t *testing.T) {
-	store := ossfake.NewMemory()
-	putProject(store, "shared/projects/p1/meta.json", map[string]any{
-		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag", "tasks": []map[string]any{},
-	})
-	h := newProjectTestHandler(t, store)
-	body := `{"tasks":[{"taskId":"t1","dependsOn":["ghost"]}]}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/replan", strings.NewReader(body))
-	req.SetPathValue("id", "p1")
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-	rec := httptest.NewRecorder()
-	h.ReplanProject(rec, req)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status=%d, want 400 (unknown dependency)", rec.Code)
-	}
-}
-
-func TestReplanProject_Cycle400(t *testing.T) {
-	store := ossfake.NewMemory()
-	putProject(store, "shared/projects/p1/meta.json", map[string]any{
-		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag", "tasks": []map[string]any{},
-	})
-	h := newProjectTestHandler(t, store)
-	body := `{"tasks":[{"taskId":"t1","dependsOn":["t2"]},{"taskId":"t2","dependsOn":["t1"]}]}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/replan", strings.NewReader(body))
-	req.SetPathValue("id", "p1")
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-	rec := httptest.NewRecorder()
-	h.ReplanProject(rec, req)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status=%d, want 400 (cycle)", rec.Code)
-	}
-}
-
-func TestReplanProject_NotDag409(t *testing.T) {
-	store := ossfake.NewMemory()
-	putProject(store, "shared/projects/p1/meta.json", map[string]any{
-		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "loop",
-		"loop": map[string]any{"goal": "g", "tasks": []map[string]any{}},
-	})
-	h := newProjectTestHandler(t, store)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/replan", strings.NewReader(`{"tasks":[]}`))
-	req.SetPathValue("id", "p1")
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-	rec := httptest.NewRecorder()
-	h.ReplanProject(rec, req)
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("status=%d, want 409 (loop plan)", rec.Code)
-	}
-}
-
-func TestReplanProject_NotActive409(t *testing.T) {
-	store := ossfake.NewMemory()
-	putProject(store, "shared/projects/p1/meta.json", map[string]any{
-		"project_id": "p1", "title": "P1", "status": "paused", "plan_type": "dag", "tasks": []map[string]any{},
-	})
-	h := newProjectTestHandler(t, store)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/replan", strings.NewReader(`{"tasks":[]}`))
-	req.SetPathValue("id", "p1")
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-	rec := httptest.NewRecorder()
-	h.ReplanProject(rec, req)
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("status=%d, want 409 (not active)", rec.Code)
-	}
-}
-
-func TestReplanProject_InFlight409(t *testing.T) {
-	store := ossfake.NewMemory()
-	putProject(store, "shared/projects/p1/meta.json", map[string]any{
-		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag",
-		"tasks": []map[string]any{
-			{"task_id": "t1", "title": "T1", "status": "in_progress", "depends_on": []string{}},
-		},
-	})
-	h := newProjectTestHandler(t, store)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/replan", strings.NewReader(`{"tasks":[{"taskId":"t1"}]}`))
-	req.SetPathValue("id", "p1")
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-	rec := httptest.NewRecorder()
-	h.ReplanProject(rec, req)
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("status=%d, want 409 (in-flight)", rec.Code)
-	}
-}
-
-func TestCreateProject_Admin(t *testing.T) {
-	store := ossfake.NewMemory()
-	h := newProjectTestHandler(t, store, team("alpha-team"))
-
-	body := `{"title":"New Project","source":"matrix","requester":"@carol:server","team_id":"alpha-team"}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects", strings.NewReader(body))
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-	rec := httptest.NewRecorder()
-	h.CreateProject(rec, req)
-
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	var resp struct {
-		ProjectID string `json:"project_id"`
-		Status    string `json:"status"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if resp.ProjectID == "" || resp.Status != "active" {
-		t.Fatalf("resp=%+v, want generated id + active", resp)
-	}
-	// Verify the meta exists under the team-scoped prefix.
-	data, err := store.GetObject(context.Background(), "teams/alpha-team/shared/projects/"+resp.ProjectID+"/meta.json")
-	if err != nil {
-		t.Fatalf("created meta not found: %v", err)
-	}
-	var meta map[string]any
-	_ = json.Unmarshal(data, &meta)
-	if meta["status"] != "active" || meta["title"] != "New Project" || meta["team_id"] != "alpha-team" {
-		t.Fatalf("meta=%v", meta)
-	}
-}
-
-func TestCreateProject_L2CrossTeamDenied(t *testing.T) {
-	store := ossfake.NewMemory()
-	h := newProjectTestHandler(t, store, team("alpha-team"), team("beta-team"))
-
-	// L2 with only beta-team accessible tries to create in alpha-team.
-	body := `{"title":"X","team_id":"alpha-team"}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects", strings.NewReader(body))
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "alice", Teams: []string{"beta-team"}})
-	rec := httptest.NewRecorder()
-	h.CreateProject(rec, req)
-
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("status=%d, want 404 (cross-team create denied)", rec.Code)
-	}
-}
-
-func TestCreateProject_Duplicate409(t *testing.T) {
-	store := ossfake.NewMemory()
-	putProject(store, "shared/projects/p1/meta.json", map[string]any{
-		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag",
-	})
-	h := newProjectTestHandler(t, store)
-	body := `{"title":"Dup","project_id":"p1"}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects", strings.NewReader(body))
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-	rec := httptest.NewRecorder()
-	h.CreateProject(rec, req)
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("status=%d, want 409 (duplicate id)", rec.Code)
-	}
-}
-
-func TestCancelTask_ActiveTask(t *testing.T) {
-	store := ossfake.NewMemory()
-	putProject(store, "shared/projects/p1/meta.json", map[string]any{
-		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag",
-		"tasks": []map[string]any{
-			{"task_id": "t1", "title": "T1", "status": "planned", "depends_on": []string{}},
-		},
-	})
-	putTask(store, "shared/tasks/t1/meta.json", map[string]any{
-		"task_id": "t1", "project_id": "p1", "status": "planned",
-	})
-	h := newProjectTestHandler(t, store)
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/tasks/t1/cancel", strings.NewReader(`{"reason":"no longer needed","replacementTaskId":"t9"}`))
-	req.SetPathValue("id", "p1")
-	req.SetPathValue("taskId", "t1")
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-	rec := httptest.NewRecorder()
-	h.CancelTask(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	taskData, _ := store.GetObject(context.Background(), "shared/tasks/t1/meta.json")
-	var task map[string]any
-	_ = json.Unmarshal(taskData, &task)
-	if task["status"] != "cancelled" || task["cancel_reason"] != "no longer needed" || task["replacement_task_id"] != "t9" {
-		t.Fatalf("task=%v, want cancelled/reason/t9", task)
-	}
-	cancelledAt, _ := task["cancelled_at"].(string)
-	if strings.TrimSpace(cancelledAt) == "" {
-		t.Fatalf("task=%v, want cancelled_at", task)
-	}
-	if _, ok := task["continuation"]; ok {
-		t.Fatalf("legacy task=%v, must not invent continuation without delivery identity", task)
-	}
-	projData, _ := store.GetObject(context.Background(), "shared/projects/p1/meta.json")
-	var proj map[string]any
-	_ = json.Unmarshal(projData, &proj)
-	tasks := proj["tasks"].([]any)
-	if tasks[0].(map[string]any)["status"] != "cancelled" {
-		t.Fatalf("project node status=%v, want cancelled", tasks[0].(map[string]any)["status"])
-	}
-}
-
-func TestCancelTask_SubmittedContinuationResolves(t *testing.T) {
-	store := ossfake.NewMemory()
-	putProject(store, "shared/projects/p1/meta.json", map[string]any{
-		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag",
-		"tasks": []map[string]any{
-			{"task_id": "t1", "title": "T1", "status": "submitted", "depends_on": []string{}},
-		},
-	})
-	putTask(store, "shared/tasks/t1/meta.json", map[string]any{
-		"task_id":       "t1",
-		"project_id":    "p1",
-		"status":        "submitted",
-		"submission_id": "submission-1",
-		"continuation": map[string]any{
-			"status":      "pending",
-			"delivery_id": "delivery-1",
-		},
-	})
-	h := newProjectTestHandler(t, store)
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/tasks/t1/cancel",
-		strings.NewReader(`{"reason":"no longer needed","submissionId":"submission-1"}`))
-	req.SetPathValue("id", "p1")
-	req.SetPathValue("taskId", "t1")
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-	rec := httptest.NewRecorder()
-	h.CancelTask(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	taskData, _ := store.GetObject(context.Background(), "shared/tasks/t1/meta.json")
-	var task map[string]any
-	_ = json.Unmarshal(taskData, &task)
-	cancelledAt, _ := task["cancelled_at"].(string)
-	if task["status"] != "cancelled" || strings.TrimSpace(cancelledAt) == "" {
-		t.Fatalf("task=%v, want cancelled with stable cancelled_at", task)
-	}
-	if task["submission_id"] != "submission-1" {
-		t.Fatalf("task=%v, must preserve submission identity", task)
-	}
-	continuation, _ := task["continuation"].(map[string]any)
-	if continuation["status"] != "resolved" || continuation["resolution"] != "cancelled" {
-		t.Fatalf("continuation=%v, want resolved/cancelled", continuation)
-	}
-	if continuation["delivery_id"] != "delivery-1" || continuation["resolved_at"] != cancelledAt {
-		t.Fatalf("continuation=%v, want original delivery id and resolved_at=%s", continuation, cancelledAt)
-	}
-}
-
-func TestCancelTask_SubmissionFence(t *testing.T) {
-	tests := []struct {
-		name       string
-		body       string
-		wantStatus int
-	}{
-		{name: "missing", body: `{"reason":"no longer needed"}`, wantStatus: http.StatusConflict},
-		{name: "stale", body: `{"reason":"no longer needed","submissionId":"submission-old"}`, wantStatus: http.StatusConflict},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			store := ossfake.NewMemory()
-			putProject(store, "shared/projects/p1/meta.json", map[string]any{
-				"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag",
-				"tasks": []map[string]any{
-					{"task_id": "t1", "title": "T1", "status": "submitted", "depends_on": []string{}},
-				},
-			})
-			putTask(store, "shared/tasks/t1/meta.json", map[string]any{
-				"task_id":       "t1",
-				"project_id":    "p1",
-				"status":        "submitted",
-				"submission_id": "submission-current",
-				"continuation": map[string]any{
-					"status":      "pending",
-					"delivery_id": "delivery-1",
-				},
-			})
-			beforeProject, _ := store.GetObject(context.Background(), "shared/projects/p1/meta.json")
-			beforeTask, _ := store.GetObject(context.Background(), "shared/tasks/t1/meta.json")
-			h := newProjectTestHandler(t, store)
-
-			req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/tasks/t1/cancel", strings.NewReader(tt.body))
-			req.SetPathValue("id", "p1")
-			req.SetPathValue("taskId", "t1")
-			req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-			rec := httptest.NewRecorder()
-			h.CancelTask(rec, req)
-
-			if rec.Code != tt.wantStatus {
-				t.Fatalf("status=%d body=%s, want %d", rec.Code, rec.Body.String(), tt.wantStatus)
-			}
-			afterProject, _ := store.GetObject(context.Background(), "shared/projects/p1/meta.json")
-			afterTask, _ := store.GetObject(context.Background(), "shared/tasks/t1/meta.json")
-			if string(canonicalProjectMetaNoAudit(t, afterProject)) != string(canonicalProjectMetaNoAudit(t, beforeProject)) || string(afterTask) != string(beforeTask) {
-				t.Fatalf("submission fence changed state: project=%s task=%s", afterProject, afterTask)
-			}
-		})
-	}
-}
-
-func TestCancelTask_LegacyRejectsUnknownSubmissionID(t *testing.T) {
-	store := ossfake.NewMemory()
-	putProject(store, "shared/projects/p1/meta.json", map[string]any{
-		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag",
-		"tasks": []map[string]any{{"task_id": "t1", "title": "T1", "status": "in_progress", "depends_on": []string{}}},
-	})
-	putTask(store, "shared/tasks/t1/meta.json", map[string]any{
-		"task_id": "t1", "project_id": "p1", "status": "in_progress",
-	})
-	beforeProject, _ := store.GetObject(context.Background(), "shared/projects/p1/meta.json")
-	beforeTask, _ := store.GetObject(context.Background(), "shared/tasks/t1/meta.json")
-	h := newProjectTestHandler(t, store)
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/tasks/t1/cancel",
-		strings.NewReader(`{"reason":"obsolete","submissionId":"invented"}`))
-	req.SetPathValue("id", "p1")
-	req.SetPathValue("taskId", "t1")
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-	rec := httptest.NewRecorder()
-	h.CancelTask(rec, req)
-
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("status=%d body=%s, want 409", rec.Code, rec.Body.String())
-	}
-	afterProject, _ := store.GetObject(context.Background(), "shared/projects/p1/meta.json")
-	afterTask, _ := store.GetObject(context.Background(), "shared/tasks/t1/meta.json")
-	if string(canonicalProjectMetaNoAudit(t, afterProject)) != string(canonicalProjectMetaNoAudit(t, beforeProject)) || string(afterTask) != string(beforeTask) {
-		t.Fatalf("unknown legacy identity changed state: project=%s task=%s", afterProject, afterTask)
-	}
-}
-
-func TestCancelTask_RepeatedDecisionIsIdempotentAndConflictingPayloadIsRejected(t *testing.T) {
-	store := ossfake.NewMemory()
-	putProject(store, "shared/projects/p1/meta.json", map[string]any{
-		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag",
-		"tasks": []map[string]any{
-			{"task_id": "t1", "title": "T1", "status": "submitted", "depends_on": []string{}},
-		},
-	})
-	putTask(store, "shared/tasks/t1/meta.json", map[string]any{
-		"task_id":       "t1",
-		"project_id":    "p1",
-		"status":        "submitted",
-		"submission_id": "submission-1",
-		"continuation": map[string]any{
-			"status":      "pending",
-			"delivery_id": "delivery-1",
-		},
-	})
-	h := newProjectTestHandler(t, store)
-
-	cancel := func(body string) *httptest.ResponseRecorder {
-		t.Helper()
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/tasks/t1/cancel", strings.NewReader(body))
-		req.SetPathValue("id", "p1")
-		req.SetPathValue("taskId", "t1")
-		req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-		rec := httptest.NewRecorder()
-		h.CancelTask(rec, req)
-		return rec
-	}
-
-	body := `{"reason":"superseded","replacementTaskId":"t2","submissionId":"submission-1"}`
-	if rec := cancel(body); rec.Code != http.StatusOK {
-		t.Fatalf("first cancel status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	firstProject, _ := store.GetObject(context.Background(), "shared/projects/p1/meta.json")
-	firstTask, _ := store.GetObject(context.Background(), "shared/tasks/t1/meta.json")
-	if rec := cancel(body); rec.Code != http.StatusOK {
-		t.Fatalf("retry status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	secondProject, _ := store.GetObject(context.Background(), "shared/projects/p1/meta.json")
-	secondTask, _ := store.GetObject(context.Background(), "shared/tasks/t1/meta.json")
-	if string(secondProject) != string(firstProject) || string(secondTask) != string(firstTask) {
-		t.Fatalf("identical retry changed state: project=%s task=%s", secondProject, secondTask)
-	}
-
-	conflicts := []string{
-		`{"reason":"different","replacementTaskId":"t2","submissionId":"submission-1"}`,
-		`{"reason":"superseded","replacementTaskId":"t3","submissionId":"submission-1"}`,
-		`{"reason":"superseded","submissionId":"submission-1"}`,
-	}
-	for _, conflictBody := range conflicts {
-		rec := cancel(conflictBody)
-		if rec.Code != http.StatusConflict {
-			t.Fatalf("conflict body=%s status=%d response=%s", conflictBody, rec.Code, rec.Body.String())
-		}
-		afterProject, _ := store.GetObject(context.Background(), "shared/projects/p1/meta.json")
-		afterTask, _ := store.GetObject(context.Background(), "shared/tasks/t1/meta.json")
-		if string(canonicalProjectMetaNoAudit(t, afterProject)) != string(canonicalProjectMetaNoAudit(t, firstProject)) || string(afterTask) != string(firstTask) {
-			t.Fatalf("conflicting retry changed state: project=%s task=%s", afterProject, afterTask)
-		}
-	}
-}
-
-func TestCancelTask_TaskMetaTerminalDecisionCannotBeOverwritten(t *testing.T) {
-	store := ossfake.NewMemory()
-	putProject(store, "shared/projects/p1/meta.json", map[string]any{
-		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag",
-		"tasks": []map[string]any{
-			{"task_id": "t1", "title": "T1", "status": "submitted", "depends_on": []string{}},
-		},
-	})
-	putTask(store, "shared/tasks/t1/meta.json", map[string]any{
-		"task_id": "t1", "project_id": "p1", "status": "completed",
-		"submission_id": "submission-1",
-	})
-	beforeProject, _ := store.GetObject(context.Background(), "shared/projects/p1/meta.json")
-	beforeTask, _ := store.GetObject(context.Background(), "shared/tasks/t1/meta.json")
-	h := newProjectTestHandler(t, store)
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/tasks/t1/cancel",
-		strings.NewReader(`{"reason":"too late","submissionId":"submission-1"}`))
-	req.SetPathValue("id", "p1")
-	req.SetPathValue("taskId", "t1")
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-	rec := httptest.NewRecorder()
-	h.CancelTask(rec, req)
-
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("status=%d body=%s, want 409", rec.Code, rec.Body.String())
-	}
-	afterProject, _ := store.GetObject(context.Background(), "shared/projects/p1/meta.json")
-	afterTask, _ := store.GetObject(context.Background(), "shared/tasks/t1/meta.json")
-	if string(canonicalProjectMetaNoAudit(t, afterProject)) != string(canonicalProjectMetaNoAudit(t, beforeProject)) || string(afterTask) != string(beforeTask) {
-		t.Fatalf("terminal task decision changed: project=%s task=%s", afterProject, afterTask)
-	}
-}
-
-func TestCancelTask_RejectsTaskMetaOwnedByAnotherProject(t *testing.T) {
-	store := ossfake.NewMemory()
-	putProject(store, "shared/projects/p1/meta.json", map[string]any{
-		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag",
-		"tasks": []map[string]any{{"task_id": "t1", "title": "T1", "status": "submitted", "depends_on": []string{}}},
-	})
-	putTask(store, "shared/tasks/t1/meta.json", map[string]any{
-		"task_id": "t1", "project_id": "p2", "status": "submitted", "submission_id": "p2-submission",
-		"continuation": map[string]any{"status": "pending", "delivery_id": "p2-delivery"},
-	})
-	beforeProject, _ := store.GetObject(context.Background(), "shared/projects/p1/meta.json")
-	beforeTask, _ := store.GetObject(context.Background(), "shared/tasks/t1/meta.json")
-	h := newProjectTestHandler(t, store)
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/tasks/t1/cancel",
-		strings.NewReader(`{"reason":"wrong project","submissionId":"p2-submission"}`))
-	req.SetPathValue("id", "p1")
-	req.SetPathValue("taskId", "t1")
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-	rec := httptest.NewRecorder()
-	h.CancelTask(rec, req)
-
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("status=%d body=%s, want 404", rec.Code, rec.Body.String())
-	}
-	afterProject, _ := store.GetObject(context.Background(), "shared/projects/p1/meta.json")
-	afterTask, _ := store.GetObject(context.Background(), "shared/tasks/t1/meta.json")
-	if string(canonicalProjectMetaNoAudit(t, afterProject)) != string(canonicalProjectMetaNoAudit(t, beforeProject)) || string(afterTask) != string(beforeTask) {
-		t.Fatalf("ownership mismatch changed state: project=%s task=%s", afterProject, afterTask)
-	}
-}
-
-func TestCancelTask_Terminal409(t *testing.T) {
-	store := ossfake.NewMemory()
-	putProject(store, "shared/projects/p1/meta.json", map[string]any{
-		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag",
-		"tasks": []map[string]any{
-			{"task_id": "t1", "title": "T1", "status": "completed", "depends_on": []string{}},
-		},
-	})
-	putTask(store, "shared/tasks/t1/meta.json", map[string]any{
-		"task_id": "t1", "project_id": "p1", "status": "completed",
-	})
-	h := newProjectTestHandler(t, store)
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/tasks/t1/cancel", strings.NewReader(`{"reason":"x"}`))
-	req.SetPathValue("id", "p1")
-	req.SetPathValue("taskId", "t1")
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-	rec := httptest.NewRecorder()
-	h.CancelTask(rec, req)
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("status=%d, want 409 (terminal task)", rec.Code)
-	}
-}
-
-func TestCancelTask_NoReason400(t *testing.T) {
-	store := ossfake.NewMemory()
-	putProject(store, "shared/projects/p1/meta.json", map[string]any{
-		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag",
-		"tasks": []map[string]any{
-			{"task_id": "t1", "title": "T1", "status": "planned", "depends_on": []string{}},
-		},
-	})
-	putTask(store, "shared/tasks/t1/meta.json", map[string]any{
-		"task_id": "t1", "project_id": "p1", "status": "planned",
-	})
-	h := newProjectTestHandler(t, store)
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/tasks/t1/cancel", strings.NewReader(`{}`))
-	req.SetPathValue("id", "p1")
-	req.SetPathValue("taskId", "t1")
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-	rec := httptest.NewRecorder()
-	h.CancelTask(rec, req)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status=%d, want 400 (reason required)", rec.Code)
-	}
-}
-
-func TestCancelTask_InvalidReplacementID400(t *testing.T) {
-	for _, replacement := range []string{"../t2", "..", ".hidden", "-task", "_task"} {
-		t.Run(replacement, func(t *testing.T) {
-			store := ossfake.NewMemory()
-			putProject(store, "shared/projects/p1/meta.json", map[string]any{
-				"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag",
-				"tasks": []map[string]any{{"task_id": "t1", "title": "T1", "status": "in_progress", "depends_on": []string{}}},
-			})
-			putTask(store, "shared/tasks/t1/meta.json", map[string]any{
-				"task_id": "t1", "project_id": "p1", "status": "in_progress",
-			})
-			beforeProject, _ := store.GetObject(context.Background(), "shared/projects/p1/meta.json")
-			beforeTask, _ := store.GetObject(context.Background(), "shared/tasks/t1/meta.json")
-			h := newProjectTestHandler(t, store)
-			body, _ := json.Marshal(map[string]any{"reason": "obsolete", "replacementTaskId": replacement})
-			req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/tasks/t1/cancel", strings.NewReader(string(body)))
-			req.SetPathValue("id", "p1")
-			req.SetPathValue("taskId", "t1")
-			req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-			rec := httptest.NewRecorder()
-			h.CancelTask(rec, req)
-			if rec.Code != http.StatusBadRequest {
-				t.Fatalf("status=%d body=%s, want 400", rec.Code, rec.Body.String())
-			}
-			afterProject, _ := store.GetObject(context.Background(), "shared/projects/p1/meta.json")
-			afterTask, _ := store.GetObject(context.Background(), "shared/tasks/t1/meta.json")
-			if string(canonicalProjectMetaNoAudit(t, afterProject)) != string(canonicalProjectMetaNoAudit(t, beforeProject)) || string(afterTask) != string(beforeTask) {
-				t.Fatalf("invalid replacement changed state: project=%s task=%s", afterProject, afterTask)
-			}
-		})
-	}
-}
-
-func TestCompleteProject_AllTerminal(t *testing.T) {
-	store := ossfake.NewMemory()
-	putProject(store, "shared/projects/p1/meta.json", map[string]any{
-		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag",
-		"tasks": []map[string]any{
-			{"task_id": "t1", "title": "T1", "status": "completed", "depends_on": []string{}},
-			{"task_id": "t2", "title": "T2", "status": "cancelled", "depends_on": []string{"t1"}},
-		},
-	})
-	h := newProjectTestHandler(t, store)
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/complete", nil)
-	req.SetPathValue("id", "p1")
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-	rec := httptest.NewRecorder()
-	h.CompleteProject(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	data, _ := store.GetObject(context.Background(), "shared/projects/p1/meta.json")
-	var meta map[string]any
-	_ = json.Unmarshal(data, &meta)
-	if meta["status"] != "completed" {
-		t.Fatalf("status=%v, want completed", meta["status"])
-	}
-}
-
-func TestCompleteProject_NonTerminal409(t *testing.T) {
-	store := ossfake.NewMemory()
-	putProject(store, "shared/projects/p1/meta.json", map[string]any{
-		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag",
-		"tasks": []map[string]any{
-			{"task_id": "t1", "title": "T1", "status": "in_progress", "depends_on": []string{}},
-		},
-	})
-	h := newProjectTestHandler(t, store)
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/complete", nil)
-	req.SetPathValue("id", "p1")
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-	rec := httptest.NewRecorder()
-	h.CompleteProject(rec, req)
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("status=%d, want 409 (non-terminal)", rec.Code)
-	}
-}
-
-// TestPauseProject_WorkerDenied guards RBAC: a Worker caller has no project
-// case in the authorizer and must be denied by middleware — this test asserts
-// the handler-level access check also denies a worker (defense in depth when
-// the handler is invoked directly, as in tests).
-func TestPauseProject_WorkerDenied(t *testing.T) {
-	store := ossfake.NewMemory()
-	putProject(store, "teams/alpha-team/shared/projects/p1/meta.json", map[string]any{
-		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag", "team_id": "alpha-team",
-	})
-	h := newProjectTestHandler(t, store, team("alpha-team"))
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/pause", nil)
-	req.SetPathValue("id", "p1")
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "alpha-dev", Team: "alpha-team"})
-	rec := httptest.NewRecorder()
-	h.PauseProject(rec, req)
-
-	// checkProjectAccess only scopes TeamLeader/Human; a Worker passes the
-	// handler check (it is not in the scoped-reader set). The authorizer is
-	// the Worker boundary — this test documents the handler's defense in
-	// depth is the authorizer (middleware), not checkProjectAccess.
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s — handler checkProjectAccess intentionally allows workers; the authorizer middleware is the Worker boundary", rec.Code, rec.Body.String())
-	}
-}
-
-// newProjectTestHandlerWithOSS builds a handler with a custom StorageClient
-// (e.g. a wrapper that injects concurrent writes).
-func newProjectTestHandlerWithOSS(t *testing.T, o oss.StorageClient) *ProjectHandler {
-	t.Helper()
-	k8s := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).Build()
-	return NewProjectHandler(k8s, "default", o)
-}
-
-// conflictInjectingOSS wraps a Memory store (via mcLikeOSS for ListObjects
-// semantics) and, after the Nth GetObject call, writes a concurrent version
-// of the object — simulating a worker _sync_project push landing between the
-// Controller's read and its conditional write. The Controller binds its
-// If-Match ETag to the bytes it read, so the injected write changes the
-// remote ETag and the write fails with 409.
-type conflictInjectingOSS struct {
-	mcLike      *mcLikeOSS
-	injectOnGet int
-	getCalls    int
-}
-
-func (c *conflictInjectingOSS) ListObjects(ctx context.Context, prefix string) ([]string, error) {
-	return c.mcLike.ListObjects(ctx, prefix)
-}
-
-func (c *conflictInjectingOSS) ListObjectsDetailed(ctx context.Context, prefix string) ([]oss.ObjectInfo, error) {
-	return c.mcLike.ListObjectsDetailed(ctx, prefix)
-}
-
-func (c *conflictInjectingOSS) ListObjectsRecursive(ctx context.Context, prefix, startAfter string, limit int) ([]oss.ObjectInfo, string, error) {
-	return c.mcLike.ListObjectsRecursive(ctx, prefix, startAfter, limit)
-}
-
-func (c *conflictInjectingOSS) GetObject(ctx context.Context, key string) ([]byte, error) {
-	data, err := c.mcLike.GetObject(ctx, key)
-	c.getCalls++
-	if err == nil && c.getCalls == c.injectOnGet && strings.HasSuffix(key, "/meta.json") {
-		// Simulate a worker push between the Controller's read and write.
-		_ = c.mcLike.PutObject(ctx, key, []byte(`{"project_id":"p1","title":"P1","status":"active","concurrent":true}`))
-	}
-	return data, err
-}
-
-func (c *conflictInjectingOSS) PutObject(ctx context.Context, key string, data []byte) error {
-	return c.mcLike.PutObject(ctx, key, data)
-}
-
-func (c *conflictInjectingOSS) PutObjectIfAbsent(ctx context.Context, key string, data []byte) error {
-	return c.mcLike.PutObjectIfAbsent(ctx, key, data)
-}
-
-// PutObjectIfMatch simulates the conditional write. When injectOnStat has
-// been reached (the concurrent-write simulation fired on StatMeta), the
-// underlying object's ETag no longer matches the read-time ETag, so the
-// conditional write fails — exactly like the MinIO backend would.
-func (c *conflictInjectingOSS) PutObjectIfMatch(ctx context.Context, key string, data []byte, matchETag string) error {
-	cur, err := c.mcLike.StatMeta(ctx, key)
-	if err != nil {
-		return err
-	}
-	if cur.ETag != matchETag {
-		return oss.ErrPreconditionFailed
-	}
-	return c.mcLike.PutObject(ctx, key, data)
-}
-
-func (c *conflictInjectingOSS) PutObjectIfMatchWithType(ctx context.Context, key string, data []byte, contentType, matchETag string) error {
-	cur, err := c.mcLike.StatMeta(ctx, key)
-	if err != nil {
-		return err
-	}
-	if cur.ETag != matchETag {
-		return oss.ErrPreconditionFailed
-	}
-	return c.mcLike.PutObjectIfMatchWithType(ctx, key, data, contentType, matchETag)
-}
-
-func (c *conflictInjectingOSS) PutObjectIfMatchStrict(ctx context.Context, key string, data []byte, matchETag string) error {
-	return c.PutObjectIfMatch(ctx, key, data, matchETag)
-}
-
-func (c *conflictInjectingOSS) Stat(ctx context.Context, key string) error {
-	return c.mcLike.Stat(ctx, key)
-}
-
-func (c *conflictInjectingOSS) PutFile(ctx context.Context, localPath, key string) error {
-	return c.mcLike.PutFile(ctx, localPath, key)
-}
-
-func (c *conflictInjectingOSS) DeleteObject(ctx context.Context, key string) error {
-	return c.mcLike.DeleteObject(ctx, key)
-}
-
-func (c *conflictInjectingOSS) Mirror(ctx context.Context, src, dst string, opts oss.MirrorOptions) error {
-	return c.mcLike.Mirror(ctx, src, dst, opts)
-}
-
-func (c *conflictInjectingOSS) DeletePrefix(ctx context.Context, prefix string) error {
-	return c.mcLike.DeletePrefix(ctx, prefix)
-}
-
-func (c *conflictInjectingOSS) StatMeta(ctx context.Context, key string) (oss.ObjectMeta, error) {
-	return c.mcLike.StatMeta(ctx, key)
-}
-
-// --- project history snapshot tests (writeProjectMeta timeline) ---
-
-// bareLikeOSS mimics mc ls returning bare child names for BOTH files and
-// directories (mcLikeOSS only surfaces directories, which history gc needs
-// files for).
-type bareLikeOSS struct {
-	*ossfake.Memory
-}
-
-func (m *bareLikeOSS) ListObjects(_ context.Context, prefix string) ([]string, error) {
-	infos, err := m.ListObjectsDetailed(context.Background(), prefix)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]string, 0, len(infos))
-	for _, info := range infos {
-		out = append(out, info.Name)
-	}
-	return out, nil
-}
-
-func (m *bareLikeOSS) ListObjectsDetailed(_ context.Context, prefix string) ([]oss.ObjectInfo, error) {
-	keys, err := m.Memory.ListObjects(context.Background(), prefix)
-	if err != nil {
-		return nil, err
-	}
-	// mc ls semantics: direct children only — directory children keep the
-	// trailing slash ("p1/"), file children stay bare ("t1.json").
-	seen := map[string]bool{}
-	out := make([]oss.ObjectInfo, 0)
-	for _, k := range keys {
-		rest := strings.TrimPrefix(k, prefix)
-		if rest == "" {
-			continue
-		}
-		parts := strings.SplitN(rest, "/", 2)
-		child := parts[0]
-		if len(parts) > 1 && parts[1] != "" {
-			child = parts[0] + "/"
-		}
-		if !seen[child] {
-			seen[child] = true
-			out = append(out, oss.ObjectInfo{Name: child, UpdatedAt: m.Memory.LastWriteTime().UTC().Format(time.RFC3339)})
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out, nil
-}
-
-func newSnapshotTestHandler(t *testing.T, store *ossfake.Memory, objs ...runtime.Object) *ProjectHandler {
-	t.Helper()
-	k8s := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithRuntimeObjects(objs...).Build()
-	var o oss.StorageClient = &bareLikeOSS{Memory: store}
-	return NewProjectHandler(k8s, "default", o)
-}
-
-func historyPrefixFor(key string) string {
-	return strings.TrimSuffix(key, "meta.json") + "history/"
-}
-
-func TestWriteProjectMeta_SnapshotsPreviousVersion(t *testing.T) {
-	store := ossfake.NewMemory()
-	key := "teams/alpha-team/shared/projects/p1/meta.json"
-	putProject(store, key, map[string]any{
-		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag", "team_id": "alpha-team",
-	})
-	h := newSnapshotTestHandler(t, store, team("alpha-team"))
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/pause", strings.NewReader(`{"reason":"human review"}`))
-	req.SetPathValue("id", "p1")
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-	rec := httptest.NewRecorder()
-	h.PauseProject(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	// Exactly one snapshot, holding the PRE-intervention version.
-	children, err := store.ListObjects(context.Background(), historyPrefixFor(key))
-	if err != nil {
-		t.Fatalf("list history: %v", err)
-	}
-	if len(children) != 1 {
-		t.Fatalf("history entries=%d, want 1", len(children))
-	}
-	// Listed names are relative to the prefix (mc ls contract) — re-attach
-	// the history prefix for the read.
-	snap, err := store.GetObject(context.Background(), historyPrefixFor(key)+children[0])
-	if err != nil {
-		t.Fatalf("read snapshot: %v", err)
-	}
-	var oldMeta map[string]any
-	if err := json.Unmarshal(snap, &oldMeta); err != nil {
-		t.Fatalf("decode snapshot: %v", err)
-	}
-	if oldMeta["status"] != "active" {
-		t.Fatalf("snapshot status=%v, want active (pre-intervention version)", oldMeta["status"])
-	}
-	// Main meta is the new version.
-	data, _ := store.GetObject(context.Background(), key)
-	var newMeta map[string]any
-	_ = json.Unmarshal(data, &newMeta)
-	if newMeta["status"] != "paused" {
-		t.Fatalf("main meta status=%v, want paused", newMeta["status"])
-	}
-}
-
-func TestWriteProjectMeta_SnapshotGCKeepsLimit(t *testing.T) {
-	store := ossfake.NewMemory()
-	key := "teams/alpha-team/shared/projects/p1/meta.json"
-	putProject(store, key, map[string]any{
-		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag", "team_id": "alpha-team",
-	})
-	// Pre-fill 50 history entries (zero-padded so lexical == chronological).
-	for i := 1; i <= projectHistoryLimit; i++ {
-		_ = store.PutObject(context.Background(), historyPrefixFor(key)+fmt.Sprintf("%020d.json", i), []byte("{}"))
-	}
-	h := newSnapshotTestHandler(t, store, team("alpha-team"))
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/pause", strings.NewReader(`{"reason":"gc"}`))
-	req.SetPathValue("id", "p1")
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-	rec := httptest.NewRecorder()
-	h.PauseProject(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	children, err := store.ListObjects(context.Background(), historyPrefixFor(key))
-	if err != nil {
-		t.Fatalf("list history: %v", err)
-	}
-	if len(children) != projectHistoryLimit {
-		t.Fatalf("history entries=%d, want %d (gc kept limit)", len(children), projectHistoryLimit)
-	}
-	// Oldest (t000...001.json) must be gone.
-	if _, err := store.GetObject(context.Background(), historyPrefixFor(key)+fmt.Sprintf("%020d.json", 1)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("oldest snapshot still present, want gc'd")
-	}
-}
-
-func TestWriteProjectMeta_SnapshotBestEffort(t *testing.T) {
-	store := ossfake.NewMemory()
-	key := "teams/alpha-team/shared/projects/p1/meta.json"
-	putProject(store, key, map[string]any{
-		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag", "team_id": "alpha-team",
-	})
-	// Snapshot with an OSS whose GetObject always fails: the history write is
-	// skipped silently — no panic, no entries — and the main flow is
-	// unaffected (the snapshot caller is best-effort by contract).
-	h := newSnapshotTestHandler(t, store, team("alpha-team"))
-	failing := &ProjectHandler{client: h.client, namespace: h.namespace, oss: &snapshotFailGet{StorageClient: h.oss}}
-	failing.snapshotProjectMeta(context.Background(), key)
-
-	children, _ := store.ListObjects(context.Background(), historyPrefixFor(key))
-	if len(children) != 0 {
-		t.Fatalf("history entries=%d, want 0 (read failure skips snapshot)", len(children))
-	}
-}
-
-// snapshotFailGet wraps a StorageClient and fails every GetObject, so the
-// snapshot's read path silently no-ops (best-effort contract).
-type snapshotFailGet struct {
-	oss.StorageClient
-}
-
-func (f *snapshotFailGet) GetObject(ctx context.Context, key string) ([]byte, error) {
-	return nil, errors.New("get failed")
-}
-
-func (w *snapshotFailGet) PutObjectIfMatchWithType(ctx context.Context, key string, data []byte, contentType, matchETag string) error {
-	return w.StorageClient.PutObjectIfMatchWithType(ctx, key, data, contentType, matchETag)
-}
-
-func TestCreateProject_NoSnapshot(t *testing.T) {
-	store := ossfake.NewMemory()
-	h := newSnapshotTestHandler(t, store, team("alpha-team"))
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects", strings.NewReader(`{"title":"fresh","team_id":"alpha-team"}`))
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-	rec := httptest.NewRecorder()
-	h.CreateProject(rec, req)
-
-	if rec.Code != http.StatusCreated && rec.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	// Fresh project must have no history entries (creation is not a
-	// snapshot point — there is nothing to snapshot).
-	keys, _ := store.ListObjects(context.Background(), "teams/alpha-team/shared/projects/")
-	for _, k := range keys {
-		if strings.Contains(k, "/history/") {
-			t.Fatalf("fresh project has history entry: %s", k)
-		}
-	}
-}
-
-func TestTeamHarnessSafeProjectID_Contract(t *testing.T) {
-	// Contract with TeamHarness _safe_id: [A-Za-z0-9][A-Za-z0-9._-]*.
-	// An RFC3339 timestamp (with ':') would be rejected upstream.
-	re := regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
-	seen := map[string]bool{}
-	for i := 0; i < 100; i++ {
-		id := teamHarnessSafeProjectID()
-		if !re.MatchString(id) {
-			t.Fatalf("generated id %q does not match TeamHarness _safe_id contract", id)
-		}
-		if seen[id] {
-			t.Fatalf("generated id %q collided", id)
-		}
-		seen[id] = true
-	}
-}
-
-func TestCreateProject_DefaultIDSafeForTeamHarness(t *testing.T) {
-	store := ossfake.NewMemory()
-	h := newProjectTestHandler(t, store, team("alpha-team"))
-
-	body := strings.NewReader(`{"title":"Auto ID"}`)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects", body)
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-	rec := httptest.NewRecorder()
-	h.CreateProject(rec, req)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	var resp map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	id, _ := resp["project_id"].(string)
-	if !regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`).MatchString(id) {
-		t.Fatalf("default project id %q not TeamHarness-safe", id)
-	}
-	if strings.Contains(id, ":") {
-		t.Fatalf("default project id %q contains ':' (RFC3339 leak)", id)
-	}
-}
-
-func TestPauseProject_EtagConflictOnConcurrentWrite(t *testing.T) {
-	// A Worker write landing between the Controller's read (ETag E0) and its
-	// conditional write changes the ETag → the write fails with 409 instead
-	// of overwriting. The conflictInjectingOSS wrapper injects the
-	// concurrent write on the second StatMeta call (the read-time stat is
-	// the first), so the conditional write sees a mismatching ETag.
-	store := ossfake.NewMemory()
-	putProject(store, "shared/projects/p1/meta.json", map[string]any{
-		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag",
-	})
-	injector := &conflictInjectingOSS{mcLike: &mcLikeOSS{Memory: store}, injectOnGet: 1}
-	h := newProjectTestHandlerWithOSS(t, injector)
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/pause", nil)
-	req.SetPathValue("id", "p1")
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-	rec := httptest.NewRecorder()
-	h.PauseProject(rec, req)
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("status=%d, want 409 (etag conflict)", rec.Code)
-	}
-}
-
-func TestCancelTask_ProjectWriteFailureLeavesTaskUntouched(t *testing.T) {
-	// Reviewer failure-injection case: if the project write conflicts, the
-	// task meta must NOT already be cancelled — the old order (task first)
-	// left task=cancelled while the project node kept its old status.
-	store := ossfake.NewMemory()
-	putProject(store, "shared/projects/p1/meta.json", map[string]any{
-		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag",
-		"tasks": []map[string]any{{"task_id": "t1", "title": "T1", "status": "in_progress", "depends_on": []string{}}},
-	})
-	putTask(store, "shared/tasks/t1/meta.json", map[string]any{
-		"task_id": "t1", "project_id": "p1", "status": "in_progress",
-	})
-	injector := &conflictInjectingOSS{mcLike: &mcLikeOSS{Memory: store}, injectOnGet: 1}
-	h := newProjectTestHandlerWithOSS(t, injector)
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/tasks/t1/cancel",
-		strings.NewReader(`{"reason":"obsolete"}`))
-	req.SetPathValue("id", "p1")
-	req.SetPathValue("taskId", "t1")
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-	rec := httptest.NewRecorder()
-	h.CancelTask(rec, req)
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("status=%d, want 409 (project write conflict)", rec.Code)
-	}
-
-	// Task meta untouched by the failed request.
-	taskData, _ := store.GetObject(context.Background(), "shared/tasks/t1/meta.json")
-	var task map[string]any
-	_ = json.Unmarshal(taskData, &task)
-	if task["status"] != "in_progress" {
-		t.Fatalf("task status=%v, want in_progress (untouched on project conflict)", task["status"])
-	}
-}
-
-// failTaskPutOSS wraps a StorageClient and fails the next N PutObject calls
-// for a specific key prefix — simulating a task-meta write failure after the
-// project write already succeeded (reviewer failure-injection case).
-type failTaskPutOSS struct {
-	oss.StorageClient
-	failPrefix string
-	failures   int
-}
-
-func (f *failTaskPutOSS) PutObjectIfMatchWithType(ctx context.Context, key string, data []byte, contentType, matchETag string) error {
-	return f.StorageClient.PutObjectIfMatchWithType(ctx, key, data, contentType, matchETag)
-}
-
-// PutObjectIfMatchStrict forwards to the wrapped store so the strict
-// conditional-write path (writeProjectMeta, persistControlActionAudit)
-// stays transparent; only PutObject carries the injected failure.
-func (f *failTaskPutOSS) PutObjectIfMatchStrict(ctx context.Context, key string, data []byte, matchETag string) error {
-	return f.StorageClient.(strictConditionalWriter).PutObjectIfMatchStrict(ctx, key, data, matchETag)
-}
-
-func (f *failTaskPutOSS) PutObject(ctx context.Context, key string, data []byte) error {
-	if f.failures > 0 && strings.HasPrefix(key, f.failPrefix) {
-		f.failures--
-		return errors.New("injected task-meta write failure")
-	}
-	return f.StorageClient.PutObject(ctx, key, data)
-}
-
-func TestCancelTask_RetryConvergesBothObjects(t *testing.T) {
-	store := ossfake.NewMemory()
-	putProject(store, "shared/projects/p1/meta.json", map[string]any{
-		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag",
-		"tasks": []map[string]any{{"task_id": "t1", "title": "T1", "status": "in_progress", "depends_on": []string{}}},
-	})
-	putTask(store, "shared/tasks/t1/meta.json", map[string]any{
-		"task_id": "t1", "project_id": "p1", "status": "in_progress",
-	})
-
-	// First attempt: the project write succeeds, the task-meta write fails.
-	failFirst := &failTaskPutOSS{StorageClient: &mcLikeOSS{Memory: store}, failPrefix: "shared/tasks/t1/", failures: 1}
-	h := newProjectTestHandlerWithOSS(t, failFirst)
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/tasks/t1/cancel",
-		strings.NewReader(`{"reason":"obsolete"}`))
-	req.SetPathValue("id", "p1")
-	req.SetPathValue("taskId", "t1")
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-	rec := httptest.NewRecorder()
-	h.CancelTask(rec, req)
-	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("first attempt status=%d, want 500 (injected task-meta write failure)", rec.Code)
-	}
-
-	// Project node is cancelled after the first attempt; task meta is not.
-	projData, _ := store.GetObject(context.Background(), "shared/projects/p1/meta.json")
-	var proj map[string]any
-	_ = json.Unmarshal(projData, &proj)
-	tasks, _ := proj["tasks"].([]any)
-	if tasks[0].(map[string]any)["status"] != "cancelled" {
-		t.Fatalf("project node status=%v, want cancelled after first attempt", tasks[0].(map[string]any)["status"])
-	}
-	taskData, _ := store.GetObject(context.Background(), "shared/tasks/t1/meta.json")
-	var task map[string]any
-	_ = json.Unmarshal(taskData, &task)
-	if task["status"] != "in_progress" {
-		t.Fatalf("task status=%v, want in_progress after failed task-meta write", task["status"])
-	}
-
-	// Retry: the node is already cancelled, so the retry converges by
-	// re-writing the idempotent task meta — no 409 at the terminal check.
-	h2 := newProjectTestHandler(t, store)
-	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/tasks/t1/cancel",
-		strings.NewReader(`{"reason":"obsolete"}`))
-	req2.SetPathValue("id", "p1")
-	req2.SetPathValue("taskId", "t1")
-	req2 = withCaller(req2, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-	rec2 := httptest.NewRecorder()
-	h2.CancelTask(rec2, req2)
-	if rec2.Code != http.StatusOK {
-		t.Fatalf("retry status=%d body=%s, want 200 (converged)", rec2.Code, rec2.Body.String())
-	}
-
-	// Both objects converged.
-	taskData2, _ := store.GetObject(context.Background(), "shared/tasks/t1/meta.json")
-	var task2 map[string]any
-	_ = json.Unmarshal(taskData2, &task2)
-	if task2["status"] != "cancelled" || task2["cancel_reason"] != "obsolete" {
-		t.Fatalf("task=%v, want cancelled + reason after retry", task2)
-	}
-}
-
-// --- workflow ?format=mermaid ---
-
 func TestGetProjectWorkflow_MermaidFormat(t *testing.T) {
 	store := ossfake.NewMemory()
 	putProject(store, "teams/alpha-team/shared/projects/p1/meta.json", map[string]any{
@@ -4764,65 +3251,6 @@ func TestGetTaskInspection(t *testing.T) {
 	}
 }
 
-func TestGetTaskInspection_SubmissionIDForCancellation(t *testing.T) {
-	store := ossfake.NewMemory()
-	putProject(store, "shared/projects/p1/meta.json", map[string]any{
-		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag",
-		"tasks": []map[string]any{{"task_id": "t1", "title": "T1", "status": "submitted", "depends_on": []string{}}},
-	})
-	const submissionID = "opaque/submission:v1"
-	putTask(store, "shared/tasks/t1/meta.json", map[string]any{
-		"task_id": "t1", "project_id": "p1", "status": "submitted",
-		"submission_id": submissionID,
-		"continuation":  map[string]any{"status": "pending", "delivery_id": "delivery-1"},
-	})
-	h := newProjectTestHandler(t, store)
-	caller := &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"}
-
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/p1/tasks/t1", nil)
-	req.SetPathValue("id", "p1")
-	req.SetPathValue("taskId", "t1")
-	rec := httptest.NewRecorder()
-	h.GetTaskInspection(rec, withCaller(req, caller))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("inspect status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	var insp taskInspection
-	if err := json.Unmarshal(rec.Body.Bytes(), &insp); err != nil {
-		t.Fatalf("decode inspection: %v", err)
-	}
-	if insp.SubmissionID != submissionID {
-		t.Fatalf("inspection submission_id=%q, want %q", insp.SubmissionID, submissionID)
-	}
-
-	// A caller inspecting one task can use its opaque identity directly for
-	// a fenced cancellation, without a second workflow-wide detail request.
-	body, err := json.Marshal(map[string]string{"reason": "obsolete", "submissionId": insp.SubmissionID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	cancelReq := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/tasks/t1/cancel", strings.NewReader(string(body)))
-	cancelReq.SetPathValue("id", "p1")
-	cancelReq.SetPathValue("taskId", "t1")
-	cancelRec := httptest.NewRecorder()
-	h.CancelTask(cancelRec, withCaller(cancelReq, caller))
-	if cancelRec.Code != http.StatusOK {
-		t.Fatalf("cancel status=%d body=%s", cancelRec.Code, cancelRec.Body.String())
-	}
-	taskData, err := store.GetObject(context.Background(), "shared/tasks/t1/meta.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var task map[string]any
-	if err := json.Unmarshal(taskData, &task); err != nil {
-		t.Fatal(err)
-	}
-	continuation, _ := task["continuation"].(map[string]any)
-	if task["status"] != "cancelled" || task["submission_id"] != submissionID || continuation["status"] != "resolved" {
-		t.Fatalf("cancelled task lost its submission fence: %v", task)
-	}
-}
-
 func TestGetTaskInspection_MissingMeta(t *testing.T) {
 	store := ossfake.NewMemory()
 	putProject(store, "shared/projects/p1/meta.json", map[string]any{
@@ -4973,257 +3401,6 @@ func TestGetTaskInspection_CrossScopeNoFallback(t *testing.T) {
 	}
 	if insp.Summary != "" || insp.Status != "pending" {
 		t.Fatalf("global TaskMeta leaked into team project: %+v", insp)
-	}
-}
-
-func TestCancelTask_RetryAfterTaskWriteFailureResolvesContinuation(t *testing.T) {
-	store := ossfake.NewMemory()
-	putProject(store, "shared/projects/p1/meta.json", map[string]any{
-		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag",
-		"tasks": []map[string]any{{"task_id": "t1", "title": "T1", "status": "submitted", "depends_on": []string{}}},
-	})
-	putTask(store, "shared/tasks/t1/meta.json", map[string]any{
-		"task_id": "t1", "project_id": "p1", "status": "submitted",
-		"submission_id": "submission-1",
-		"continuation":  map[string]any{"status": "pending", "delivery_id": "delivery-1"},
-	})
-	body := `{"reason":"obsolete","replacementTaskId":"t2","submissionId":"submission-1"}`
-
-	failFirst := &failTaskPutOSS{StorageClient: &mcLikeOSS{Memory: store}, failPrefix: "shared/tasks/t1/", failures: 1}
-	h := newProjectTestHandlerWithOSS(t, failFirst)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/tasks/t1/cancel", strings.NewReader(body))
-	req.SetPathValue("id", "p1")
-	req.SetPathValue("taskId", "t1")
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-	rec := httptest.NewRecorder()
-	h.CancelTask(rec, req)
-	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("first attempt status=%d body=%s, want 500", rec.Code, rec.Body.String())
-	}
-
-	taskData, _ := store.GetObject(context.Background(), "shared/tasks/t1/meta.json")
-	var beforeRetry map[string]any
-	_ = json.Unmarshal(taskData, &beforeRetry)
-	continuation, _ := beforeRetry["continuation"].(map[string]any)
-	if beforeRetry["status"] != "submitted" || continuation["status"] != "pending" {
-		t.Fatalf("task after failed write=%v, want original submitted/pending state", beforeRetry)
-	}
-
-	h2 := newProjectTestHandler(t, store)
-	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/tasks/t1/cancel", strings.NewReader(body))
-	req2.SetPathValue("id", "p1")
-	req2.SetPathValue("taskId", "t1")
-	req2 = withCaller(req2, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-	rec2 := httptest.NewRecorder()
-	h2.CancelTask(rec2, req2)
-	if rec2.Code != http.StatusOK {
-		t.Fatalf("retry status=%d body=%s, want 200", rec2.Code, rec2.Body.String())
-	}
-
-	taskData, _ = store.GetObject(context.Background(), "shared/tasks/t1/meta.json")
-	var repaired map[string]any
-	_ = json.Unmarshal(taskData, &repaired)
-	repairedContinuation, _ := repaired["continuation"].(map[string]any)
-	if repaired["status"] != "cancelled" || repaired["cancelled_at"] == "" {
-		t.Fatalf("repaired task=%v, want cancelled with cancelled_at", repaired)
-	}
-	if repairedContinuation["status"] != "resolved" || repairedContinuation["resolution"] != "cancelled" ||
-		repairedContinuation["delivery_id"] != "delivery-1" || repairedContinuation["resolved_at"] == "" {
-		t.Fatalf("repaired continuation=%v", repairedContinuation)
-	}
-}
-
-func TestCancelTask_TaskWriteFailureRejectsConflictingRetry(t *testing.T) {
-	store := ossfake.NewMemory()
-	putProject(store, "shared/projects/p1/meta.json", map[string]any{
-		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag",
-		"tasks": []map[string]any{{"task_id": "t1", "title": "T1", "status": "submitted", "depends_on": []string{}}},
-	})
-	putTask(store, "shared/tasks/t1/meta.json", map[string]any{
-		"task_id": "t1", "project_id": "p1", "status": "submitted",
-		"submission_id": "submission-1",
-		"continuation":  map[string]any{"status": "pending", "delivery_id": "delivery-1"},
-	})
-
-	failFirst := &failTaskPutOSS{StorageClient: &mcLikeOSS{Memory: store}, failPrefix: "shared/tasks/t1/", failures: 1}
-	h := newProjectTestHandlerWithOSS(t, failFirst)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/tasks/t1/cancel",
-		strings.NewReader(`{"reason":"first decision","replacementTaskId":"t2","submissionId":"submission-1"}`))
-	req.SetPathValue("id", "p1")
-	req.SetPathValue("taskId", "t1")
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-	rec := httptest.NewRecorder()
-	h.CancelTask(rec, req)
-	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("first attempt status=%d body=%s, want 500", rec.Code, rec.Body.String())
-	}
-	projectData, _ := store.GetObject(context.Background(), "shared/projects/p1/meta.json")
-	var project map[string]any
-	_ = json.Unmarshal(projectData, &project)
-	projectTasks, _ := project["tasks"].([]any)
-	decision, _ := projectTasks[0].(map[string]any)["cancellation"].(map[string]any)
-	if decision["submission_id"] != "submission-1" || decision["reason"] != "first decision" ||
-		decision["replacement_task_id"] != "t2" || decision["cancelled_at"] == "" {
-		t.Fatalf("project cancellation decision=%v", decision)
-	}
-
-	h2 := newProjectTestHandler(t, store)
-	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/tasks/t1/cancel",
-		strings.NewReader(`{"reason":"different decision","replacementTaskId":"t3","submissionId":"submission-1"}`))
-	req2.SetPathValue("id", "p1")
-	req2.SetPathValue("taskId", "t1")
-	req2 = withCaller(req2, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-	rec2 := httptest.NewRecorder()
-	h2.CancelTask(rec2, req2)
-	if rec2.Code != http.StatusConflict {
-		t.Fatalf("conflicting retry status=%d body=%s, want 409", rec2.Code, rec2.Body.String())
-	}
-
-	taskData, _ := store.GetObject(context.Background(), "shared/tasks/t1/meta.json")
-	var task map[string]any
-	_ = json.Unmarshal(taskData, &task)
-	continuation, _ := task["continuation"].(map[string]any)
-	if task["status"] != "submitted" || continuation["status"] != "pending" {
-		t.Fatalf("conflicting retry changed task=%v", task)
-	}
-}
-
-func TestCancelTask_RetryRepairsPreviouslyCancelledPendingContinuation(t *testing.T) {
-	store := ossfake.NewMemory()
-	putProject(store, "shared/projects/p1/meta.json", map[string]any{
-		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag",
-		"tasks": []map[string]any{{"task_id": "t1", "title": "T1", "status": "cancelled", "depends_on": []string{}}},
-	})
-	putTask(store, "shared/tasks/t1/meta.json", map[string]any{
-		"task_id": "t1", "project_id": "p1", "status": "cancelled",
-		"submission_id": "submission-1",
-		"cancel_reason": "obsolete",
-		"continuation":  map[string]any{"status": "pending", "delivery_id": "delivery-1"},
-	})
-	h := newProjectTestHandler(t, store)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/tasks/t1/cancel",
-		strings.NewReader(`{"reason":"obsolete","submissionId":"submission-1"}`))
-	req.SetPathValue("id", "p1")
-	req.SetPathValue("taskId", "t1")
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-	rec := httptest.NewRecorder()
-	h.CancelTask(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
-	}
-
-	taskData, _ := store.GetObject(context.Background(), "shared/tasks/t1/meta.json")
-	var task map[string]any
-	_ = json.Unmarshal(taskData, &task)
-	continuation, _ := task["continuation"].(map[string]any)
-	if task["cancelled_at"] == "" || continuation["status"] != "resolved" ||
-		continuation["resolution"] != "cancelled" || continuation["delivery_id"] != "delivery-1" {
-		t.Fatalf("repaired task=%v", task)
-	}
-}
-
-func TestCancelTask_RetryRepairsLegacyCancelledTaskWithoutTimestamp(t *testing.T) {
-	store := ossfake.NewMemory()
-	putProject(store, "shared/projects/p1/meta.json", map[string]any{
-		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag",
-		"tasks": []map[string]any{{"task_id": "t1", "title": "T1", "status": "cancelled", "depends_on": []string{}}},
-	})
-	putTask(store, "shared/tasks/t1/meta.json", map[string]any{
-		"task_id": "t1", "project_id": "p1", "status": "cancelled", "cancel_reason": "obsolete",
-	})
-	h := newProjectTestHandler(t, store)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/tasks/t1/cancel",
-		strings.NewReader(`{"reason":"obsolete"}`))
-	req.SetPathValue("id", "p1")
-	req.SetPathValue("taskId", "t1")
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-	rec := httptest.NewRecorder()
-	h.CancelTask(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
-	}
-
-	taskData, _ := store.GetObject(context.Background(), "shared/tasks/t1/meta.json")
-	var task map[string]any
-	_ = json.Unmarshal(taskData, &task)
-	cancelledAt, _ := task["cancelled_at"].(string)
-	if strings.TrimSpace(cancelledAt) == "" {
-		t.Fatalf("legacy cancelled task=%v, want repaired cancelled_at", task)
-	}
-	if _, ok := task["continuation"]; ok {
-		t.Fatalf("legacy cancelled task=%v, must not invent continuation", task)
-	}
-}
-
-// --- task transition engine (PR: workflow-transition-engine) ---
-
-// TestTaskTransitionsFixture loads the shared golden fixture (the same file
-// the Python write side tests against) and asserts the Go cancel semantics
-// stay in lockstep with it: every non-terminal state may be cancelled, no
-// terminal state has outbound edges, and the terminal set matches.
-func TestTaskTransitionsFixture(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "plugins", "teamharness", "contracts", "task-transitions.json"))
-	if err != nil {
-		t.Fatalf("read fixture: %v", err)
-	}
-	var fixture struct {
-		States      []string            `json:"states"`
-		Terminal    []string            `json:"terminal"`
-		Transitions map[string][]string `json:"transitions"`
-	}
-	if err := json.Unmarshal(raw, &fixture); err != nil {
-		t.Fatalf("decode fixture: %v", err)
-	}
-	stateSet := make(map[string]bool, len(fixture.States))
-	for _, s := range fixture.States {
-		stateSet[s] = true
-	}
-	terminalSet := make(map[string]bool, len(fixture.Terminal))
-	for _, s := range fixture.Terminal {
-		terminalSet[s] = true
-		if !stateSet[s] {
-			t.Fatalf("terminal state %q missing from states", s)
-		}
-	}
-	for src, targets := range fixture.Transitions {
-		if !stateSet[src] {
-			t.Fatalf("unknown source state %q", src)
-		}
-		if terminalSet[src] {
-			t.Fatalf("terminal state %q must have no outbound edges, got %v", src, targets)
-		}
-		for _, dst := range targets {
-			if !stateSet[dst] {
-				t.Fatalf("state %q: unknown target %q", src, dst)
-			}
-		}
-	}
-	// Go's isTerminalTaskStatus must equal the fixture terminal set.
-	for s := range terminalSet {
-		if !isTerminalTaskStatus(s) {
-			t.Fatalf("fixture terminal %q not terminal in Go isTerminalTaskStatus", s)
-		}
-	}
-	for s := range stateSet {
-		if !terminalSet[s] && isTerminalTaskStatus(s) {
-			t.Fatalf("fixture non-terminal %q terminal in Go isTerminalTaskStatus", s)
-		}
-	}
-	// CancelTask accepts exactly the non-terminal states: the fixture must
-	// grant "cancelled" as a target from every non-terminal state.
-	for s := range stateSet {
-		if terminalSet[s] {
-			continue
-		}
-		var cancellable bool
-		for _, dst := range fixture.Transitions[s] {
-			if dst == "cancelled" {
-				cancellable = true
-			}
-		}
-		if !cancellable {
-			t.Fatalf("fixture must allow %q -> cancelled (CancelTask accepts it)", s)
-		}
 	}
 }
 
@@ -5905,145 +4082,6 @@ func TestGetProjectEvents_CrossScopeNoFallback(t *testing.T) {
 	}
 }
 
-func TestCancelTask_LeavesHistoryTrace(t *testing.T) {
-	store := ossfake.NewMemory()
-	// Team-scoped project: a team leader of the owning team may cancel it,
-	// and authzActor renders leaders as "username (role)".
-	putProject(store, "teams/alpha-team/shared/projects/p1/meta.json", map[string]any{
-		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag", "team_id": "alpha-team",
-		"tasks": []map[string]any{
-			{"task_id": "t1", "title": "T1", "status": "in_progress", "depends_on": []string{}},
-		},
-	})
-	putTaskMeta(store, "alpha-team", "t1", map[string]any{
-		"task_id": "t1", "project_id": "p1", "status": "in_progress",
-		"history": []map[string]any{
-			{"ts": "2026-09-09T10:00:05Z", "from": "assigned", "to": "in_progress", "action": "ack_task", "actor": "worker:a"},
-		},
-	})
-	h := newProjectTestHandler(t, store, team("alpha-team"))
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/tasks/t1/cancel", strings.NewReader(`{"reason":"scope changed"}`))
-	req.SetPathValue("id", "p1")
-	req.SetPathValue("taskId", "t1")
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "alpha-lead", Team: "alpha-team"})
-	rec := httptest.NewRecorder()
-	h.CancelTask(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	taskData, _ := store.GetObject(context.Background(), "teams/alpha-team/shared/tasks/t1/meta.json")
-	var task map[string]any
-	_ = json.Unmarshal(taskData, &task)
-	hist, _ := task["history"].([]any)
-	if len(hist) != 2 {
-		t.Fatalf("history=%v, want the ack entry + the cancel entry", task["history"])
-	}
-	last, _ := hist[1].(map[string]any)
-	if last["from"] != "in_progress" || last["to"] != "cancelled" || last["action"] != "cancel_task" {
-		t.Fatalf("cancel entry=%v", last)
-	}
-	// Team leader caller: actor is "username (role)".
-	if last["actor"] != "alpha-lead (team-leader)" {
-		t.Fatalf("cancel actor=%v, want authzActor format", last["actor"])
-	}
-	if last["note"] != "scope changed" {
-		t.Fatalf("cancel note=%v, want the reason", last["note"])
-	}
-	cancelledAt, _ := task["cancelled_at"].(string)
-	if last["ts"] != cancelledAt {
-		t.Fatalf("cancel ts=%v, want cancelled_at=%v", last["ts"], cancelledAt)
-	}
-
-	// Retry-convergence: the second cancel must not append a second entry.
-	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/tasks/t1/cancel", strings.NewReader(`{"reason":"scope changed"}`))
-	req2.SetPathValue("id", "p1")
-	req2.SetPathValue("taskId", "t1")
-	req2 = withCaller(req2, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "alpha-lead", Team: "alpha-team"})
-	rec2 := httptest.NewRecorder()
-	h.CancelTask(rec2, req2)
-	if rec2.Code != http.StatusOK {
-		t.Fatalf("retry status=%d body=%s", rec2.Code, rec2.Body.String())
-	}
-	taskData2, _ := store.GetObject(context.Background(), "teams/alpha-team/shared/tasks/t1/meta.json")
-	var task2 map[string]any
-	_ = json.Unmarshal(taskData2, &task2)
-	hist2, _ := task2["history"].([]any)
-	if len(hist2) != 2 {
-		t.Fatalf("history after retry=%v, want unchanged (no no-op entry)", task2["history"])
-	}
-}
-
-// --- INT-8: projection freshness (projection_age_ms / is_stale / ?consistency=strong) ---
-
-// freshnessScriptedOSS wraps mcLikeOSS to (a) override the StatMeta mtime
-// per key, (b) count GetObject calls per key, and (c) push a newer object
-// into the underlying store at a scripted StatMeta call — simulating a
-// filesync mirror advance landing between the two stats of a
-// strong-consistency read so the re-read observes the new version.
-type freshnessScriptedOSS struct {
-	*mcLikeOSS
-	statOverrides map[string]time.Time
-	getCounts     map[string]int
-	advanceKey    string
-	advanceData   []byte
-	advanceAt     int // 1-based: fire on this Nth StatMeta call for advanceKey
-	// races + advanceDataRace model a mirror advance landing between the
-	// re-read GetObject and its verifying stat: after every non-first
-	// successful GetObject of advanceKey, put advanceDataRace (or
-	// advanceData when unset) into the store.
-	races           bool
-	advanceDataRace []byte
-	// failReGet fails the second and subsequent GetObject calls — the
-	// bounded re-read — to model a re-read storage failure.
-	failReGet bool
-}
-
-func (f *freshnessScriptedOSS) GetObject(ctx context.Context, key string) ([]byte, error) {
-	f.getCounts[key]++
-	if f.failReGet && f.getCounts[key] > 1 {
-		return nil, errors.New("oss re-read failed (scripted)")
-	}
-	data, err := f.mcLikeOSS.GetObject(ctx, key)
-	if err != nil {
-		return nil, err
-	}
-	if f.races && key == f.advanceKey && f.getCounts[key] > 1 {
-		race := f.advanceDataRace
-		if len(race) == 0 {
-			race = f.advanceData
-		}
-		if err := f.Memory.PutObject(ctx, f.advanceKey, race); err != nil {
-			return nil, err
-		}
-	}
-	return data, nil
-}
-
-func (f *freshnessScriptedOSS) StatMeta(ctx context.Context, key string) (oss.ObjectMeta, error) {
-	if key == f.advanceKey && f.advanceAt > 0 {
-		f.advanceAt--
-		if f.advanceAt == 0 {
-			if err := f.Memory.PutObject(ctx, f.advanceKey, f.advanceData); err != nil {
-				return oss.ObjectMeta{}, err
-			}
-		}
-	}
-	if tm, ok := f.statOverrides[key]; ok {
-		base, err := f.Memory.StatMeta(ctx, key)
-		if err != nil {
-			return oss.ObjectMeta{}, err
-		}
-		base.ModTime = tm
-		return base, nil
-	}
-	return f.Memory.StatMeta(ctx, key)
-}
-
-// TestWorkflowProjectionAgePresent covers INT-8 hard gate #13a: the default
-// workflow response carries projection_age_ms (int>=0) and is_stale (bool);
-// with the mirror mtimes 5s in the past the age is ~5000ms and not stale,
-// and the task-meta anchor path is exercised via includeTasks.
 func TestWorkflowProjectionAgePresent(t *testing.T) {
 	store := ossfake.NewMemory()
 	putProject(store, "shared/projects/p1/meta.json", map[string]any{
@@ -6549,252 +4587,6 @@ func sameSet(got, want []string) bool {
 // survive the write — pre-fix, the typed loopMeta dropped pause_sources,
 // so the worker-side _loop_pause_state saw (False, []) and dispatch
 // proceeded, bypassing the admin-only user release.
-func TestResumeProjectPreservesLoopPauseSources(t *testing.T) {
-	key := "teams/alpha-team/shared/projects/p1/meta.json"
-	store := ossfake.NewMemory()
-	putProject(store, key, map[string]any{
-		"project_id": "p1", "title": "P1", "status": "paused", "plan_type": "loop", "team_id": "alpha-team",
-		"tasks": []map[string]any{},
-		"loop":  vetoLoopMeta(),
-	})
-	h := newProjectTestHandler(t, store, team("alpha-team"))
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/resume", nil)
-	req.SetPathValue("id", "p1")
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleManager, Username: "manager"})
-	rec := httptest.NewRecorder()
-	h.ResumeProject(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s, want 200", rec.Code, rec.Body.String())
-	}
-	var wf workflowResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &wf); err != nil {
-		t.Fatalf("decode workflow response: %v", err)
-	}
-	if wf.Status != "active" {
-		t.Fatalf("status=%q, want active", wf.Status)
-	}
-	assertLoopVetoIntact(t, storedLoop(t, store, key))
-}
-
-// TestStoredMetaKeepsTheVetoForThePythonGate feeds the exact bytes the
-// controller persists through the real worker-side gate (_loop_pause_state
-// in plugins/teamharness/mcp/project/state.py) — the component that
-// actually blocks dispatch. It runs the maintainer's reproduction command
-// against the seed and the post-resume stored bytes:
-//
-//	python3 -c "import json,sys; sys.path.insert(0,'plugins/teamharness/mcp'); \
-//	  from project.state import _loop_pause_state; \
-//	  print(_loop_pause_state(json.load(open(sys.argv[1]))))" <meta.json>
-//
-// The seed (status=paused + user veto) yields (True, ['project', 'user'])
-// — the maintainer's tuple. The post-resume bytes (status=active + user
-// veto) must yield (True, ['user']): still paused for dispatch, veto
-// intact. Pre-fix, the same post-resume bytes yielded (False, []) — the
-// bypass.
-func TestStoredMetaKeepsTheVetoForThePythonGate(t *testing.T) {
-	python, err := exec.LookPath("python3")
-	if err != nil {
-		t.Skip("python3 not available; the worker-side gate check needs the interpreter")
-	}
-	root := findRepoRoot(t)
-
-	gate := func(data []byte) (bool, []string) {
-		t.Helper()
-		tmp := filepath.Join(t.TempDir(), "meta.json")
-		if err := os.WriteFile(tmp, data, 0o644); err != nil {
-			t.Fatalf("write temp meta: %v", err)
-		}
-		cmd := exec.Command(python, "-c",
-			"import json,sys; sys.path.insert(0,'plugins/teamharness'); sys.path.insert(0,'plugins/teamharness/mcp'); from project.state import _loop_pause_state; print(_loop_pause_state(json.load(open(sys.argv[1]))))",
-			tmp)
-		cmd.Dir = root
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("worker-side gate failed: %v\n%s", err, out)
-		}
-		return parseLoopPauseState(t, string(out))
-	}
-
-	key := "teams/alpha-team/shared/projects/p1/meta.json"
-	store := ossfake.NewMemory()
-	putProject(store, key, map[string]any{
-		"project_id": "p1", "title": "P1", "status": "paused", "plan_type": "loop", "team_id": "alpha-team",
-		"tasks": []map[string]any{},
-		"loop":  vetoLoopMeta(),
-	})
-	h := newProjectTestHandler(t, store, team("alpha-team"))
-
-	seed, err := store.GetObject(context.Background(), key)
-	if err != nil {
-		t.Fatalf("read seed: %v", err)
-	}
-	if paused, sources := gate(seed); !paused || !sameSet(sources, []string{"project", "user"}) {
-		t.Fatalf("seed gate=(%v, %v), want (True, {project user}) order-insensitive", paused, sources)
-	}
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1/resume", nil)
-	req.SetPathValue("id", "p1")
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleManager, Username: "manager"})
-	rec := httptest.NewRecorder()
-	h.ResumeProject(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("resume status=%d body=%s, want 200", rec.Code, rec.Body.String())
-	}
-
-	after, err := store.GetObject(context.Background(), key)
-	if err != nil {
-		t.Fatalf("read post-resume meta: %v", err)
-	}
-	var meta map[string]any
-	if err := json.Unmarshal(after, &meta); err != nil {
-		t.Fatalf("decode post-resume meta: %v", err)
-	}
-	if meta["status"] != "active" {
-		t.Fatalf("post-resume status=%v, want active", meta["status"])
-	}
-	if paused, sources := gate(after); !paused || !sameSet(sources, []string{"user"}) {
-		t.Fatalf("post-resume gate=(%v, %v), want (True, [user]) — the veto must survive the project resume", paused, sources)
-	}
-}
-
-// findRepoRoot walks up from the test working directory to the repository
-// root (the directory containing plugins/teamharness/mcp/project/state.py).
-func findRepoRoot(t *testing.T) string {
-	t.Helper()
-	wd, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-	dir := wd
-	for {
-		candidate := filepath.Join(dir, "plugins", "teamharness", "mcp", "project", "state.py")
-		if _, err := os.Stat(candidate); err == nil {
-			return dir
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			t.Skipf("cannot locate plugins/teamharness/mcp/project/state.py above %s", wd)
-		}
-		dir = parent
-	}
-}
-
-// parseLoopPauseState parses the gate's printed tuple, e.g.
-// "(True, ['project', 'user'])", into (paused, sources). The sources
-// comparison is order-insensitive (sameSet on the caller side).
-func parseLoopPauseState(t *testing.T, out string) (bool, []string) {
-	t.Helper()
-	trimmed := strings.TrimSpace(out)
-	if !strings.HasPrefix(trimmed, "(") || !strings.HasSuffix(trimmed, ")") {
-		t.Fatalf("unexpected gate output: %q", out)
-	}
-	inner := trimmed[1 : len(trimmed)-1]
-	parts := strings.SplitN(inner, ",", 2)
-	if len(parts) != 2 {
-		t.Fatalf("unexpected gate output: %q", out)
-	}
-	paused := strings.TrimSpace(parts[0]) == "True"
-	list := strings.TrimSpace(parts[1])
-	if !strings.HasPrefix(list, "[") || !strings.HasSuffix(list, "]") {
-		t.Fatalf("unexpected gate output: %q", out)
-	}
-	inside := strings.TrimSpace(list[1 : len(list)-1])
-	var sources []string
-	if inside != "" {
-		for _, s := range strings.Split(inside, ",") {
-			if s = strings.Trim(strings.TrimSpace(s), "'\""); s != "" {
-				sources = append(sources, s)
-			}
-		}
-	}
-	return paused, sources
-}
-
-// TestProjectWritePathsPreserveUnknownLoopKeys walks the project write
-// paths that touch a loop project (named per row) and asserts the loop
-// block survives with the veto and the unknown key intact. The replan row
-// documents that a REJECTED loop replan (409 by design) also writes its
-// audit entry without clobbering the loop block.
-func TestProjectWritePathsPreserveUnknownLoopKeys(t *testing.T) {
-	cases := []struct {
-		name             string
-		seedStatus       string
-		body             string
-		withLoopTasks    bool
-		wantCode         int
-		wantProjectState string
-	}{
-		{name: "pause", seedStatus: "active", wantCode: http.StatusOK, wantProjectState: "paused"},
-		{name: "resume", seedStatus: "paused", wantCode: http.StatusOK, wantProjectState: "active"},
-		{name: "complete", seedStatus: "active", withLoopTasks: true, wantCode: http.StatusOK, wantProjectState: "completed"},
-		{name: "replan", seedStatus: "active",
-			body:             `{"tasks":[{"taskId":"x","title":"X","assignedTo":"@w1"}]}`,
-			wantCode:         http.StatusConflict, // loop replan is rejected by design
-			wantProjectState: "active",
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			key := "teams/alpha-team/shared/projects/p1/meta.json"
-			store := ossfake.NewMemory()
-			loop := vetoLoopMeta()
-			if tc.withLoopTasks {
-				// complete requires every loop task to be terminal
-				loop["tasks"] = []map[string]any{
-					{"task_id": "A", "title": "A", "assigned_to": "@w1", "depends_on": []string{}, "status": "completed"},
-				}
-			}
-			putProject(store, key, map[string]any{
-				"project_id": "p1", "title": "P1", "status": tc.seedStatus, "plan_type": "loop", "team_id": "alpha-team",
-				"tasks": []map[string]any{},
-				"loop":  loop,
-			})
-			h := newProjectTestHandler(t, store, team("alpha-team"))
-
-			path := map[string]string{"pause": "/pause", "resume": "/resume", "complete": "/complete", "replan": "/replan"}[tc.name]
-			var reqBody io.Reader
-			if tc.body != "" {
-				reqBody = strings.NewReader(tc.body)
-			}
-			req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p1"+path, reqBody)
-			req.SetPathValue("id", "p1")
-			req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-			rec := httptest.NewRecorder()
-			switch tc.name {
-			case "pause":
-				h.PauseProject(rec, req)
-			case "resume":
-				h.ResumeProject(rec, req)
-			case "complete":
-				h.CompleteProject(rec, req)
-			case "replan":
-				h.ReplanProject(rec, req)
-			}
-			if rec.Code != tc.wantCode {
-				t.Fatalf("%s: status=%d body=%s, want %d", tc.name, rec.Code, rec.Body.String(), tc.wantCode)
-			}
-			loopBlock := storedLoop(t, store, key)
-			assertLoopVetoIntact(t, loopBlock)
-			data, err := store.GetObject(context.Background(), key)
-			if err != nil {
-				t.Fatalf("read back: %v", err)
-			}
-			var meta map[string]any
-			_ = json.Unmarshal(data, &meta)
-			if meta["status"] != tc.wantProjectState {
-				t.Fatalf("%s: project status=%v, want %s", tc.name, meta["status"], tc.wantProjectState)
-			}
-		})
-	}
-}
-
-// TestWorkflowNextEmptyWhileLoopVetoHeld guards the buildWorkflow side of
-// #1402: while the loop holds a pause source, next must be empty even on
-// an active project — mirroring _ready_loop_nodes, which checks the pause
-// state before computing ready nodes (the e2e assertion a fresh-process
-// delegate sees next == [] while blocked).
 func TestWorkflowNextEmptyWhileLoopVetoHeld(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -6842,5 +4634,353 @@ func TestWorkflowNextEmptyWhileLoopVetoHeld(t *testing.T) {
 				t.Fatalf("next=%v, want %v", wf.Next, tc.want)
 			}
 		})
+	}
+}
+
+func TestGetProjectWorkflow_ReadCutover(t *testing.T) {
+	store := ossfake.NewMemory()
+	key := "teams/alpha-team/shared/projects/p1/meta.json"
+	putProject(store, key, map[string]any{
+		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag", "team_id": "alpha-team",
+		"tasks": []any{
+			map[string]any{"task_id": "m1", "title": "M1", "status": "planned", "assigned_to": "w1"},
+			map[string]any{"task_id": "m2", "title": "M2", "status": "planned"},
+		},
+	})
+	h := newSnapshotTestHandler(t, store, team("alpha-team"))
+	h.SetWorkflowRead(func(_ context.Context, uid string) (*DBWorkflowView, error) {
+		if uid != "p1" {
+			t.Fatalf("uid = %q", uid)
+		}
+		return &DBWorkflowView{InstanceID: "wf-1", Status: "active", Nodes: []DBWorkflowNode{{NodeKey: "n1", Title: "N1", Status: "planned"}}, Edges: []DBWorkflowEdge{{From: "n1", To: "n2"}}}, nil
+	})
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/p1/workflow", nil)
+	req.SetPathValue("id", "p1")
+	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
+	rec := httptest.NewRecorder()
+	h.GetProjectWorkflow(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("X-Workflow-Source") != "db" {
+		t.Fatalf("source = %q", rec.Header().Get("X-Workflow-Source"))
+	}
+	var resp struct {
+		Nodes []workflowNode `json:"nodes"`
+		Edges []workflowEdge `json:"edges"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Nodes) != 1 || resp.Nodes[0].ID != "n1" || len(resp.Edges) != 1 {
+		t.Fatalf("nodes/edges = %+v/%+v", resp.Nodes, resp.Edges)
+	}
+	// a read failure falls back to meta
+	h.SetWorkflowRead(func(context.Context, string) (*DBWorkflowView, error) {
+		return nil, context.DeadlineExceeded
+	})
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/projects/p1/workflow", nil)
+	req.SetPathValue("id", "p1")
+	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
+	h.GetProjectWorkflow(rec, req)
+	if rec.Code != http.StatusOK || rec.Header().Get("X-Workflow-Source") != "meta" {
+		t.Fatalf("fallback = %d %q", rec.Code, rec.Header().Get("X-Workflow-Source"))
+	}
+}
+
+// --- L1 rooms/workflow cutover (service-first, 404-fallback-legacy) ---
+
+const d1SvcRoomsRow = `{"project_id":"pm1","team_id":"alpha-team","rooms":[{"room_id":"!svc-room:matrix.local","kind":"project","title":"Service Row"}]}`
+
+func d1RoomsReq(id string) *http.Request {
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+id+"/rooms", nil)
+	req.SetPathValue("id", id)
+	return withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
+}
+
+func d1WfReq(id string) *http.Request {
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+id+"/workflow", nil)
+	req.SetPathValue("id", id)
+	return withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
+}
+
+// TestGetProjectRooms_CutoverServesServiceRow guards L1 state 1: a
+// service reader hit serves the service row verbatim with
+// X-Workflow-Source: service and never touches legacy storage.
+func TestGetProjectRooms_CutoverServesServiceRow(t *testing.T) {
+	store := seedProjectRoomsStore(t) // legacy data exists but must be ignored
+	svc := []byte(d1SvcRoomsRow)
+	r := &stubTaskForgeReader{rooms: svc}
+	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h.SetTaskForgeReader(r, "agentteams-service")
+
+	rec := httptest.NewRecorder()
+	h.GetProjectRooms(rec, d1RoomsReq("p1"))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	if rec.Body.String() != string(svc) {
+		t.Fatalf("body = %s, want the service row verbatim", rec.Body.String())
+	}
+	if got := rec.Header().Get("X-Workflow-Source"); got != "service" {
+		t.Fatalf("X-Workflow-Source = %q, want service", got)
+	}
+	if rec.Header().Get("ETag") == "" {
+		t.Fatal("service row must carry an ETag")
+	}
+	if r.roomsCalls != 1 || r.lastRoomsUID != "p1" {
+		t.Fatalf("reader calls=%d uid=%q, want 1/p1", r.roomsCalls, r.lastRoomsUID)
+	}
+}
+
+// TestGetProjectRooms_CutoverFallsBackOnNotFound guards L1 state 2: a
+// service ErrNotFound must produce the legacy response byte-identical to
+// the pre-change (no-reader) response, with no source header.
+func TestGetProjectRooms_CutoverFallsBackOnNotFound(t *testing.T) {
+	store := seedProjectRoomsStore(t)
+	r := &stubTaskForgeReader{roomsErr: taskforge.ErrNotFound}
+	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h.SetTaskForgeReader(r, "agentteams-service")
+
+	rec := httptest.NewRecorder()
+	h.GetProjectRooms(rec, d1RoomsReq("p1"))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("X-Workflow-Source"); got != "" {
+		t.Fatalf("legacy fallback must not set X-Workflow-Source, got %q", got)
+	}
+	if r.roomsCalls != 1 {
+		t.Fatalf("reader calls=%d, want 1 (service tried before legacy)", r.roomsCalls)
+	}
+
+	store2 := seedProjectRoomsStore(t)
+	h2 := newProjectTestHandler(t, store2, team("alpha-team"))
+	rec2 := httptest.NewRecorder()
+	h2.GetProjectRooms(rec2, d1RoomsReq("p1"))
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("reference status=%d, want 200", rec2.Code)
+	}
+	if rec.Body.String() != rec2.Body.String() {
+		t.Fatalf("fallback body %s != pre-change legacy body %s", rec.Body.String(), rec2.Body.String())
+	}
+}
+
+// TestGetProjectRooms_CutoverKeyAddressedHit guards L1 state 3: a key
+// reference (e.g. "f1s8-proj-1795323976") is passed raw to the service,
+// which resolves it; legacy addressing knows no keys, so a key absent from
+// OSS still yields 200 from the service row.
+func TestGetProjectRooms_CutoverKeyAddressedHit(t *testing.T) {
+	store := seedProjectRoomsStore(t) // no "pm1-key" project in OSS
+	svc := []byte(d1SvcRoomsRow)
+	r := &stubTaskForgeReader{rooms: svc}
+	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h.SetTaskForgeReader(r, "agentteams-service")
+
+	rec := httptest.NewRecorder()
+	h.GetProjectRooms(rec, d1RoomsReq("pm1-key"))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	if rec.Body.String() != string(svc) {
+		t.Fatalf("body = %s, want the service row", rec.Body.String())
+	}
+	if got := rec.Header().Get("X-Workflow-Source"); got != "service" {
+		t.Fatalf("X-Workflow-Source = %q, want service", got)
+	}
+	if r.lastRoomsUID != "pm1-key" {
+		t.Fatalf("reader received %q, want the raw key", r.lastRoomsUID)
+	}
+}
+
+// TestGetProjectRooms_CutoverNeitherServiceNorLegacy404 guards L1
+// state 4: a service 404 with nothing in legacy yields the legacy
+// 0-match 404 body unchanged.
+func TestGetProjectRooms_CutoverNeitherServiceNorLegacy404(t *testing.T) {
+	store := seedProjectRoomsStore(t)
+	r := &stubTaskForgeReader{roomsErr: taskforge.ErrNotFound}
+	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h.SetTaskForgeReader(r, "agentteams-service")
+
+	rec := httptest.NewRecorder()
+	h.GetProjectRooms(rec, d1RoomsReq("no-such-project"))
+
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status=%d, want 404; body=%s", rec.Code, rec.Body.String())
+	}
+	if rec.Body.String() != `{"message":"project not found"}`+"\n" {
+		t.Fatalf("body = %q, want the legacy 404 body", rec.Body.String())
+	}
+}
+
+const d1SvcEventsRow = `{"project_id":"p1","events":[{"ts":"2026-09-09T10:00:00Z","task_id":"t1","from":"planned","to":"prepared","action":"delegate_task","actor":"leader:default","seq":1}]}`
+
+// TestGetProjectEvents_CutoverServesServiceRow guards the L1 events
+// state 1: a service reader hit serves the service feed verbatim with
+// X-Workflow-Source: service and never touches the legacy ledger.
+func TestGetProjectEvents_CutoverServesServiceRow(t *testing.T) {
+	store := ossfake.NewMemory()
+	putEventsProject(t, store) // legacy events exist but must be ignored
+	svc := []byte(d1SvcEventsRow)
+	r := &stubTaskForgeReader{events: svc}
+	h := newProjectTestHandler(t, store)
+	h.SetTaskForgeReader(r, "agentteams-service")
+
+	rec := doGetProjectEvents(t, h, "/api/v1/projects/p1/events")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	if rec.Body.String() != string(svc) {
+		t.Fatalf("body = %s, want the service feed verbatim", rec.Body.String())
+	}
+	if got := rec.Header().Get("X-Workflow-Source"); got != "service" {
+		t.Fatalf("X-Workflow-Source = %q, want service", got)
+	}
+	if r.eventsCalls != 1 || r.lastEventsUID != "p1" {
+		t.Fatalf("reader calls=%d uid=%q, want 1/p1", r.eventsCalls, r.lastEventsUID)
+	}
+}
+
+// TestGetProjectEvents_CutoverFallsBackOnNotFound guards the L1
+// events state 2: a service ErrNotFound produces the legacy response
+// byte-identical to the pre-change (no-reader) response, with no
+// source header.
+func TestGetProjectEvents_CutoverFallsBackOnNotFound(t *testing.T) {
+	store := ossfake.NewMemory()
+	putEventsProject(t, store)
+	r := &stubTaskForgeReader{eventsErr: taskforge.ErrNotFound}
+	h := newProjectTestHandler(t, store)
+	h.SetTaskForgeReader(r, "agentteams-service")
+
+	rec := doGetProjectEvents(t, h, "/api/v1/projects/p1/events?limit=2")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("X-Workflow-Source"); got != "" {
+		t.Fatalf("legacy fallback must not set X-Workflow-Source, got %q", got)
+	}
+	if r.eventsCalls != 1 {
+		t.Fatalf("reader calls=%d, want 1 (service tried before legacy)", r.eventsCalls)
+	}
+
+	store2 := ossfake.NewMemory()
+	putEventsProject(t, store2)
+	h2 := newProjectTestHandler(t, store2)
+	rec2 := doGetProjectEvents(t, h2, "/api/v1/projects/p1/events?limit=2")
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("reference status=%d, want 200", rec2.Code)
+	}
+	if rec.Body.String() != rec2.Body.String() {
+		t.Fatalf("fallback body %s != pre-change legacy body %s", rec.Body.String(), rec2.Body.String())
+	}
+}
+
+// TestGetProjectEvents_CutoverControlActionFamilySkipsService guards
+// the family divergence: the control_action family is local-plane
+// semantics (no service-plane equivalent), so the cutover block must
+// never consult the reader for it.
+func TestGetProjectEvents_CutoverControlActionFamilySkipsService(t *testing.T) {
+	store := ossfake.NewMemory()
+	putEventsProject(t, store)
+	r := &stubTaskForgeReader{events: []byte(d1SvcEventsRow)}
+	h := newProjectTestHandler(t, store)
+	h.SetTaskForgeReader(r, "agentteams-service")
+
+	rec := doGetProjectEvents(t, h, "/api/v1/projects/p1/events?kind=control_action")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("X-Workflow-Source"); got != "" {
+		t.Fatalf("control_action family must stay legacy, X-Workflow-Source=%q", got)
+	}
+	if r.eventsCalls != 0 {
+		t.Fatalf("reader calls=%d, want 0 (control_action family is local-only)", r.eventsCalls)
+	}
+}
+
+const d1SvcWorkflowRow = `{"project_uid":"wf1","owner_team_id":"alpha-team","name":"Workflow Svc","status":"active","tasks":[{"task_id":"t1","title":"Task One","status":"planned"}]}`
+
+// TestGetProjectWorkflow_CutoverServesServiceRow guards the L1
+// workflow path: the service row is both the existence probe and the data
+// source; buildWorkflow renders the legacy projectMeta shape with
+// X-Workflow-Source: service even when legacy storage has nothing at all.
+func TestGetProjectWorkflow_CutoverServesServiceRow(t *testing.T) {
+	store := ossfake.NewMemory() // deliberately empty: service-only project
+	r := &stubTaskForgeReader{project: []byte(d1SvcWorkflowRow)}
+	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h.SetTaskForgeReader(r, "agentteams-service")
+
+	rec := httptest.NewRecorder()
+	h.GetProjectWorkflow(rec, d1WfReq("wf1"))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("X-Workflow-Source"); got != "service" {
+		t.Fatalf("X-Workflow-Source = %q, want service", got)
+	}
+	var wf workflowResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &wf); err != nil {
+		t.Fatalf("decode: %v (body=%s)", err, rec.Body.String())
+	}
+	if wf.ProjectID != "wf1" || wf.TeamID != "alpha-team" || wf.Title != "Workflow Svc" {
+		t.Fatalf("identity = %+v", wf)
+	}
+	if len(wf.Nodes) != 1 || wf.Nodes[0].ID != "t1" {
+		t.Fatalf("nodes = %+v, want one node t1", wf.Nodes)
+	}
+	if r.projectCalls != 1 || r.lastUID != "wf1" {
+		t.Fatalf("reader calls=%d uid=%q, want 1/wf1", r.projectCalls, r.lastUID)
+	}
+}
+
+// TestGetProjectWorkflow_CutoverFallsBackOnNotFound guards the L1
+// workflow fallback: a service 404 must produce the legacy workflow
+// response byte-identical to the pre-change (no-reader) response.
+func TestGetProjectWorkflow_CutoverFallsBackOnNotFound(t *testing.T) {
+	legacy := map[string]any{
+		"project_id": "w1", "title": "Legacy Wf", "status": "active", "plan_type": "dag", "team_id": "alpha-team",
+		"tasks": []map[string]any{{"task_id": "t1", "title": "Legacy Task", "status": "planned"}},
+	}
+	store1 := ossfake.NewMemory()
+	putProject(store1, "teams/alpha-team/shared/projects/w1/meta.json", legacy)
+	r := &stubTaskForgeReader{projectErr: taskforge.ErrNotFound}
+	h := newProjectTestHandler(t, store1, team("alpha-team"))
+	h.SetTaskForgeReader(r, "agentteams-service")
+
+	rec := httptest.NewRecorder()
+	h.GetProjectWorkflow(rec, d1WfReq("w1"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+
+	store2 := ossfake.NewMemory()
+	putProject(store2, "teams/alpha-team/shared/projects/w1/meta.json", legacy)
+	h2 := newProjectTestHandler(t, store2, team("alpha-team"))
+	rec2 := httptest.NewRecorder()
+	h2.GetProjectWorkflow(rec2, d1WfReq("w1"))
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("reference status=%d, want 200", rec2.Code)
+	}
+	// projection_age_ms / is_stale are wall-clock dependent (the anchor
+	// samples the mirror mtime against now), so the byte comparison
+	// excludes them; everything else must be identical.
+	var a, b workflowResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &a); err != nil {
+		t.Fatalf("decode fallback: %v", err)
+	}
+	if err := json.Unmarshal(rec2.Body.Bytes(), &b); err != nil {
+		t.Fatalf("decode legacy: %v", err)
+	}
+	a.ProjectionAgeMs, a.IsStale = 0, false
+	b.ProjectionAgeMs, b.IsStale = 0, false
+	aj, _ := json.Marshal(&a)
+	bj, _ := json.Marshal(&b)
+	if string(aj) != string(bj) {
+		t.Fatalf("fallback body %s != pre-change legacy body %s (volatile fields excluded)", string(aj), string(bj))
 	}
 }

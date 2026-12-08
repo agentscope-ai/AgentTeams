@@ -1,0 +1,12 @@
+{
+  "project_id": "proj-CamelCase",
+  "title": "Camel",
+  "room_id": "!camel:matrix.local",
+  "tasks": [
+    {
+      "task_id": "ca1",
+      "title": "C1",
+      "status": "todo"
+    }
+  ]
+}

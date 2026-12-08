@@ -11,37 +11,43 @@ import (
 	"time"
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
-	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 )
 
-func (h *ProjectHandler) readTaskPlan(ctx context.Context, key, planID string) (map[string]any, taskPlan, []byte, error) {
-	body, err := h.oss.GetObject(ctx, key)
+// readTaskPlan returns the main task document, its saved plan, the backend
+// version token ReadTask returned for that document state, and the raw
+// document bytes. The token is the CAS precondition for committing changes
+// derived from the same read (task/v1 designsection 2.2 CAS alignment; the
+// token is opaque to protocol handlers: file mode returns the stored
+// object's content ETag, R1 returns the base-10 tasks.version row token).
+// See .
+func (h *ProjectHandler) readTaskPlan(ctx context.Context, key, planID string) (map[string]any, taskPlan, string, []byte, error) {
+	body, version, err := h.taskState.ReadTask(ctx, key)
 	var main map[string]any
 	var plan taskPlan
 	if err != nil || json.Unmarshal(body, &main) != nil {
-		return nil, plan, nil, fmt.Errorf("main task snapshot unavailable")
+		return nil, plan, "", nil, fmt.Errorf("main task snapshot unavailable")
 	}
 	encoded, _ := json.Marshal(main["task_plan"])
 	if json.Unmarshal(encoded, &plan) != nil || !validArtifactDigest(plan.ID) || (planID != "" && plan.ID != planID) {
-		return nil, plan, nil, fmt.Errorf("saved task plan unavailable or changed")
+		return nil, plan, "", nil, fmt.Errorf("saved task plan unavailable or changed")
 	}
 	if main["task_kind"] != "main" || !isSafeTaskID(coordinationString(main, "task_id")) {
-		return nil, plan, nil, fmt.Errorf("invalid planned main task")
+		return nil, plan, "", nil, fmt.Errorf("invalid planned main task")
 	}
-	return main, plan, body, nil
+	return main, plan, version, body, nil
 }
 
 func (h *ProjectHandler) reconcileTaskPlan(ctx context.Context, key string) error {
-	strict, supported := h.oss.(conditionalWriter)
+	_, supported := h.oss.(conditionalWriter)
 	if !supported || h.coordination == nil {
 		return fmt.Errorf("task plan coordination unavailable")
 	}
 	var main map[string]any
 	var plan taskPlan
 	for attempt := 0; attempt < 3; attempt++ {
-		var body []byte
 		var err error
-		main, plan, body, err = h.readTaskPlan(ctx, key, "")
+		var version string
+		main, plan, version, _, err = h.readTaskPlan(ctx, key, "")
 		if err != nil {
 			return err
 		}
@@ -62,8 +68,8 @@ func (h *ProjectHandler) reconcileTaskPlan(ctx context.Context, key string) erro
 		plan.RoomID = room
 		main["task_plan"] = plan
 		next, _ := json.Marshal(main)
-		if err := strict.PutObjectIfMatchStrict(ctx, key, next, contentETag(body)); err != nil {
-			if errors.Is(err, oss.ErrPreconditionFailed) {
+		if _, err := h.taskState.CommitTaskMeta(ctx, key, next, version); err != nil {
+			if errors.Is(err, ErrTaskVersionConflict) {
 				continue
 			}
 			return err
@@ -71,14 +77,14 @@ func (h *ProjectHandler) reconcileTaskPlan(ctx context.Context, key string) erro
 		break
 	}
 	if !strings.HasPrefix(coordinationString(main, "room_id"), "!") {
-		return oss.ErrPreconditionFailed
+		return ErrTaskVersionConflict
 	}
-	main, plan, _, err := h.readTaskPlan(ctx, key, plan.ID)
+	main, plan, _, _, err := h.readTaskPlan(ctx, key, plan.ID)
 	if err != nil {
 		return err
 	}
 	if !strings.HasPrefix(coordinationString(main, "room_id"), "!") {
-		return oss.ErrPreconditionFailed
+		return ErrTaskVersionConflict
 	}
 	// Publish the saved plan before creating any executable assignment. A lost
 	// send response retries the same Matrix transaction; a confirmed send is kept
@@ -89,7 +95,7 @@ func (h *ProjectHandler) reconcileTaskPlan(ctx context.Context, key string) erro
 			return err
 		}
 		for attempt := 0; attempt < 3; attempt++ {
-			latest, saved, body, err := h.readTaskPlan(ctx, key, plan.ID)
+			latest, saved, version, _, err := h.readTaskPlan(ctx, key, plan.ID)
 			if err != nil {
 				return err
 			}
@@ -100,8 +106,8 @@ func (h *ProjectHandler) reconcileTaskPlan(ctx context.Context, key string) erro
 			saved.OverviewEventID = eventID
 			latest["task_plan"] = saved
 			next, _ := json.Marshal(latest)
-			if err := strict.PutObjectIfMatchStrict(ctx, key, next, contentETag(body)); err != nil {
-				if errors.Is(err, oss.ErrPreconditionFailed) {
+			if _, err := h.taskState.CommitTaskMeta(ctx, key, next, version); err != nil {
+				if errors.Is(err, ErrTaskVersionConflict) {
 					continue
 				}
 				return err
@@ -110,7 +116,7 @@ func (h *ProjectHandler) reconcileTaskPlan(ctx context.Context, key string) erro
 			break
 		}
 		if plan.OverviewEventID == "" {
-			return oss.ErrPreconditionFailed
+			return ErrTaskVersionConflict
 		}
 	}
 	nodes, _ := main["tasks"].([]any)
@@ -133,11 +139,11 @@ func (h *ProjectHandler) reconcileTaskPlan(ctx context.Context, key string) erro
 		planned["notifyTxn"] = "assign-" + plan.ID[:16] + "-" + id
 		planned["spec_path"] = "shared/tasks/" + id + "/spec.md"
 		data, _ := json.Marshal(planned)
-		create, ok := h.oss.(createIfAbsentWriter)
-		if !ok {
-			return oss.ErrConditionalUnsupported
-		}
-		if err := create.PutObjectIfNoneMatchStrict(ctx, path.Join(path.Dir(path.Dir(key)), id, "meta.json"), data); err != nil && !errors.Is(err, oss.ErrPreconditionFailed) {
+		// Create the planned execution record through the task backend:
+		// file mode performs the same strict create-if-absent object
+		// write, the R1 backend creates the service row (an existing
+		// record wins).
+		if _, err := h.taskState.CreateTaskMeta(ctx, path.Join(path.Dir(path.Dir(key)), id, "meta.json"), data); err != nil && !errors.Is(err, ErrTaskVersionConflict) {
 			return err
 		}
 		encoded, _ := json.Marshal(node["depends_on"])
@@ -163,7 +169,7 @@ func (h *ProjectHandler) reconcileTaskPlan(ctx context.Context, key string) erro
 }
 
 func (h *ProjectHandler) dispatchTaskPlanNode(ctx context.Context, mainKey string, plan taskPlan, node map[string]any) error {
-	main, _, _, err := h.readTaskPlan(ctx, mainKey, plan.ID)
+	main, _, _, _, err := h.readTaskPlan(ctx, mainKey, plan.ID)
 	if err != nil {
 		return err
 	}
@@ -194,7 +200,7 @@ func (h *ProjectHandler) dispatchTaskPlanNode(ctx context.Context, mainKey strin
 		if !ok || !isSafeTaskID(name) {
 			return fmt.Errorf("invalid prerequisite")
 		}
-		body, err := h.oss.GetObject(ctx, path.Join(path.Dir(path.Dir(mainKey)), name, "meta.json"))
+		body, _, err := h.taskState.ReadTask(ctx, path.Join(path.Dir(path.Dir(mainKey)), name, "meta.json"))
 		var child map[string]any
 		if err != nil || json.Unmarshal(body, &child) != nil {
 			return fmt.Errorf("accepted prerequisite unavailable")
@@ -218,17 +224,14 @@ func (h *ProjectHandler) dispatchTaskPlanNode(ctx context.Context, mainKey strin
 			}
 		}
 	}
-	create, ok := h.oss.(createIfAbsentWriter)
-	if !ok {
-		return oss.ErrConditionalUnsupported
-	}
 	spec := []byte(coordinationString(node, "spec"))
-	if err := create.PutObjectIfNoneMatchStrict(ctx, path.Dir(key)+"/spec.md", spec); err != nil {
-		if !errors.Is(err, oss.ErrPreconditionFailed) {
-			return err
-		}
-		saved, err := h.oss.GetObject(ctx, path.Dir(key)+"/spec.md")
-		if err != nil || string(saved) != string(spec) {
+	created, _, err := h.taskState.StoreCandidateBlob(ctx, path.Dir(key)+"/spec.md", spec)
+	if err != nil {
+		return err
+	}
+	if !created {
+		saved, readErr := h.taskState.ReadBlob(ctx, path.Dir(key)+"/spec.md")
+		if readErr != nil || string(saved) != string(spec) {
 			return fmt.Errorf("execution specification collision")
 		}
 	}
@@ -249,11 +252,11 @@ func (h *ProjectHandler) dispatchTaskPlanNode(ctx context.Context, mainKey strin
 	if len(encoded) > taskMetaCommitMaxBytes {
 		return fmt.Errorf("execution record limit exceeded")
 	}
-	if err := create.PutObjectIfNoneMatchStrict(ctx, key, encoded); err != nil && !errors.Is(err, oss.ErrPreconditionFailed) {
+	if _, err := h.taskState.CreateTaskMeta(ctx, key, encoded); err != nil && !errors.Is(err, ErrTaskVersionConflict) {
 		return err
 	}
 	for attempt := 0; attempt < 3; attempt++ {
-		body, err := h.oss.GetObject(ctx, key)
+		body, version, err := h.taskState.ReadTask(ctx, key)
 		child = nil
 		if err != nil || json.Unmarshal(body, &child) != nil {
 			return fmt.Errorf("prepared execution unavailable")
@@ -266,8 +269,12 @@ func (h *ProjectHandler) dispatchTaskPlanNode(ctx context.Context, mainKey strin
 			child["status"], child["task_notifications"] = "prepared", prepared["task_notifications"]
 			appendTaskOperationHistory(child, "planned", "prepared", "prepare_task", "task-system")
 			next, _ := json.Marshal(child)
-			if err := h.oss.(conditionalWriter).PutObjectIfMatchStrict(ctx, key, next, contentETag(body)); err != nil {
-				if errors.Is(err, oss.ErrPreconditionFailed) {
+			// Commit through the task backend so file mode performs the same
+			// strict If-Match object write and R1 mode commits through the
+			// service's meta CAS (the row is the write authority there; a
+			// raw object write would never reach the row). .
+			if _, err := h.taskState.CommitTaskMeta(ctx, key, next, version); err != nil {
+				if errors.Is(err, ErrTaskVersionConflict) {
 					continue
 				}
 				return err
@@ -287,7 +294,7 @@ func (h *ProjectHandler) dispatchTaskPlanNode(ctx context.Context, mainKey strin
 			return err
 		}
 		// flushTaskNotification may have updated the child CAS token.
-		body, err = h.oss.GetObject(ctx, key)
+		body, version, _ = h.taskState.ReadTask(ctx, key)
 		child = nil
 		if err != nil || json.Unmarshal(body, &child) != nil {
 			return fmt.Errorf("queued execution unavailable")
@@ -304,9 +311,8 @@ func (h *ProjectHandler) dispatchTaskPlanNode(ctx context.Context, mainKey strin
 		child["status"] = "assigned"
 		appendTaskOperationHistory(child, "prepared", "assigned", "assign_task", "task-system")
 		next, _ := json.Marshal(child)
-		strict := h.oss.(conditionalWriter)
-		if err := strict.PutObjectIfMatchStrict(ctx, key, next, contentETag(body)); err != nil {
-			if errors.Is(err, oss.ErrPreconditionFailed) {
+		if _, err := h.taskState.CommitTaskMeta(ctx, key, next, version); err != nil {
+			if errors.Is(err, ErrTaskVersionConflict) {
 				continue
 			}
 			return err
@@ -314,13 +320,12 @@ func (h *ProjectHandler) dispatchTaskPlanNode(ctx context.Context, mainKey strin
 		h.coordination.wakeRunner()
 		return nil
 	}
-	return oss.ErrPreconditionFailed
+	return ErrTaskVersionConflict
 }
 
 func (h *ProjectHandler) assignTaskPlanNode(ctx context.Context, key, planID, id string) error {
-	strict := h.oss.(conditionalWriter)
 	for attempt := 0; attempt < 3; attempt++ {
-		main, _, body, err := h.readTaskPlan(ctx, key, planID)
+		main, _, version, _, err := h.readTaskPlan(ctx, key, planID)
 		if err != nil {
 			return err
 		}
@@ -354,15 +359,15 @@ func (h *ProjectHandler) assignTaskPlanNode(ctx context.Context, key, planID, id
 			appendTaskOperationHistory(main, "planned", "assigned", "assign_task", "task-system")
 		}
 		next, _ := json.Marshal(main)
-		if err := strict.PutObjectIfMatchStrict(ctx, key, next, contentETag(body)); err != nil {
-			if errors.Is(err, oss.ErrPreconditionFailed) {
+		if _, err := h.taskState.CommitTaskMeta(ctx, key, next, version); err != nil {
+			if errors.Is(err, ErrTaskVersionConflict) {
 				continue
 			}
 			return err
 		}
 		return nil
 	}
-	return oss.ErrPreconditionFailed
+	return ErrTaskVersionConflict
 }
 
 func taskBusinessText(text, runID string) map[string]any {

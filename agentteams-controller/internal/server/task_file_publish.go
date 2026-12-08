@@ -13,7 +13,6 @@ import (
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
-	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 )
 
 type publishedTaskFile struct {
@@ -88,7 +87,7 @@ func (h *ProjectHandler) PublishTaskFile(w http.ResponseWriter, r *http.Request)
 	}
 	var data []byte
 	for attempt := 0; attempt < 3; attempt++ {
-		current, err := h.oss.GetObject(r.Context(), key)
+		current, currentVersion, err := h.taskState.ReadTask(r.Context(), key)
 		var task map[string]json.RawMessage
 		if err != nil || json.Unmarshal(current, &task) != nil {
 			writeError(w, 503, "task snapshot unavailable")
@@ -177,24 +176,15 @@ func (h *ProjectHandler) PublishTaskFile(w http.ResponseWriter, r *http.Request)
 			return
 		}
 
-		commit, commitOK := h.oss.(conditionalWriter)
-		if !commitOK {
-			writeError(w, 503, "conditional artifact storage required")
-			return
-		}
 		if !exists {
-			create, createOK := h.oss.(createIfAbsentWriter)
-			if !createOK {
-				writeError(w, 503, "conditional artifact storage required")
+			blob := path.Dir(key) + "/artifacts/" + digest
+			created, _, err := h.taskState.StoreCandidateBlob(r.Context(), blob, data)
+			if err != nil {
+				writeError(w, 503, "artifact upload unavailable")
 				return
 			}
-			blob := path.Dir(key) + "/artifacts/" + digest
-			if err := create.PutObjectIfNoneMatchStrict(r.Context(), blob, data); err != nil {
-				if !errors.Is(err, oss.ErrPreconditionFailed) {
-					writeError(w, 503, "artifact upload unavailable")
-					return
-				}
-				saved, readErr := h.oss.GetObject(r.Context(), blob)
+			if !created {
+				saved, readErr := h.taskState.ReadBlob(r.Context(), blob)
 				if readErr != nil || sha256.Sum256(saved) != sum {
 					writeError(w, 503, "artifact content verification failed")
 					return
@@ -208,8 +198,8 @@ func (h *ProjectHandler) PublishTaskFile(w http.ResponseWriter, r *http.Request)
 			writeError(w, 413, "task file index exceeds task record limit")
 			return
 		}
-		if err := commit.PutObjectIfMatchStrict(r.Context(), key, next, contentETag(current)); err != nil {
-			if errors.Is(err, oss.ErrPreconditionFailed) {
+		if _, err := h.taskState.CommitTaskMeta(r.Context(), key, next, currentVersion); err != nil {
+			if errors.Is(err, ErrTaskVersionConflict) {
 				continue
 			}
 			writeError(w, 503, "artifact registration unavailable; retry the same upload")
@@ -235,7 +225,7 @@ func (h *ProjectHandler) verifyTaskFileContent(ctx context.Context, key string, 
 	if !validTaskFileName(file.Name) || !validArtifactDigest(file.SHA256) || file.Version != file.SHA256 {
 		return errors.New("invalid artifact reference")
 	}
-	data, err := h.oss.GetObject(ctx, path.Dir(key)+"/artifacts/"+file.SHA256)
+	data, err := h.taskState.ReadBlob(ctx, path.Dir(key)+"/artifacts/"+file.SHA256)
 	sum := sha256.Sum256(data)
 	if err != nil || int64(len(data)) != file.Size || hex.EncodeToString(sum[:]) != file.SHA256 {
 		return errors.New("artifact content unavailable or changed")

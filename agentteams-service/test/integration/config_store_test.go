@@ -4,8 +4,10 @@ package integration
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,17 +29,6 @@ func newConfigStore(t *testing.T) *cfgmod.Store {
 	if err != nil {
 		t.Fatalf("logger: %v", err)
 	}
-	res, err := db.Open(ctx, resDSN)
-	if err != nil {
-		t.Fatalf("open res: %v", err)
-	}
-	defer res.Close()
-	if _, err := res.ExecContext(ctx, "DROP DATABASE IF EXISTS cfg"); err != nil {
-		t.Fatalf("drop cfg: %v", err)
-	}
-	if _, err := res.ExecContext(ctx, "CREATE DATABASE cfg"); err != nil {
-		t.Fatalf("create cfg: %v", err)
-	}
 	cfgDSN := os.Getenv("AGENTTEAMS_TEST_CFG_DSN")
 	if cfgDSN == "" {
 		c, err := gomysql.ParseDSN(opsDSN)
@@ -47,8 +38,30 @@ func newConfigStore(t *testing.T) *cfgmod.Store {
 		c.DBName = "cfg"
 		cfgDSN = c.FormatDSN()
 	}
-	if err := db.MigrateAll(ctx, resDSN, opsDSN, "", cfgDSN, "it-cfg", lg); err != nil {
-		t.Fatalf("migrate cfg: %v", err)
+	// Recreate + migrate the cfg schema ONCE per test binary: repeated DDL
+	// is expensive on seekdb/OceanBase. Each test still starts clean via
+	// the table deletes below.
+	cfgSchemaOnce.Do(func() {
+		res, err := db.Open(ctx, resDSN)
+		if err != nil {
+			cfgSchemaErr = fmt.Errorf("open res: %w", err)
+			return
+		}
+		defer res.Close()
+		if _, err := res.ExecContext(ctx, "DROP DATABASE IF EXISTS cfg"); err != nil {
+			cfgSchemaErr = fmt.Errorf("drop cfg: %w", err)
+			return
+		}
+		if _, err := res.ExecContext(ctx, "CREATE DATABASE cfg"); err != nil {
+			cfgSchemaErr = fmt.Errorf("create cfg: %w", err)
+			return
+		}
+		if err := db.MigrateAll(ctx, resDSN, opsDSN, "", cfgDSN, "it-cfg", lg); err != nil {
+			cfgSchemaErr = fmt.Errorf("migrate cfg: %w", err)
+		}
+	})
+	if cfgSchemaErr != nil {
+		t.Fatalf("cfg schema setup: %v", cfgSchemaErr)
 	}
 	cfgDB, err := db.Open(ctx, cfgDSN)
 	if err != nil {
@@ -131,3 +144,8 @@ func TestConfigStoreIntegrations(t *testing.T) {
 		t.Fatalf("pins = %+v %v", pins, err)
 	}
 }
+
+var (
+	cfgSchemaOnce sync.Once
+	cfgSchemaErr  error
+)

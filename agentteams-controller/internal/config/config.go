@@ -58,6 +58,7 @@ type Config struct {
 	AuthAudience               string // SA token audience for TokenReview
 	AuthTokenExpirationSeconds int64
 	PromptOriginPublicKey      string // Ed25519 public key of the trusted Harness prompt relay
+	PromptOriginPrivateKey     string // generated for the embedded signer, never accepted from a Worker
 
 	// Provider selection (driven by Helm values)
 	GatewayProvider string // "higress"     | "ai-gateway"
@@ -544,6 +545,8 @@ func (c *Config) ManagerResources() *backend.ResourceRequirements {
 
 func (c *Config) DockerConfig() backend.DockerConfig {
 	return backend.DockerConfig{
+		WorkspacePromptDev:         c.KubeMode == "embedded" && envBool("AGENTTEAMS_LOCAL_PROMPT_MIGRATION_TEST"),
+		PromptOriginPrivateKey:     c.PromptOriginPrivateKey,
 		BubblewrapAppArmorReady:    envBool("AGENTTEAMS_BWRAP_APPARMOR_READY"),
 		SocketPath:                 c.SocketPath,
 		WorkerImage:                envOrDefault("AGENTTEAMS_WORKER_IMAGE", "higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-harness-openclaw:v1.2.8"),

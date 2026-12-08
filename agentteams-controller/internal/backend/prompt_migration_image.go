@@ -79,6 +79,22 @@ func (d *DockerBackend) ResolveWorkspacePromptImage(ctx context.Context, runtime
 	if !SupportsWorkspacePrompt(runtime) {
 		return "", fmt.Errorf("Harness %q does not support workspace prompts", runtime)
 	}
+	id, err := d.PrepareWorkspacePromptMigrationImage(ctx, runtime, image)
+	if err != nil {
+		return "", err
+	}
+	if id == "" {
+		return "", fmt.Errorf("image %q does not declare workspace prompt support and an eligible release version", image)
+	}
+	return id, nil
+}
+
+// PrepareWorkspacePromptMigrationImage resolves the requested Docker image
+// before touching the source. An ineligible image retains the legacy prompt.
+func (d *DockerBackend) PrepareWorkspacePromptMigrationImage(ctx context.Context, runtime, image string) (string, error) {
+	if !SupportsWorkspacePrompt(runtime) {
+		return "", nil
+	}
 	if image == "" {
 		image = d.HandoffTargetImage(runtime)
 	}
@@ -89,9 +105,5 @@ func (d *DockerBackend) ResolveWorkspacePromptImage(ctx context.Context, runtime
 	if err != nil {
 		return "", fmt.Errorf("resolve workspace prompt image %q: %w", image, err)
 	}
-	id := workspacePromptImageID(info, false)
-	if id == "" {
-		return "", fmt.Errorf("image %q does not declare workspace prompt support and an eligible release version", image)
-	}
-	return id, nil
+	return workspacePromptImageID(info, d.config.WorkspacePromptDev), nil
 }

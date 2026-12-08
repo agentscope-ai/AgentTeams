@@ -25,6 +25,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/matrix"
 	agentteamsmetrics "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/metrics"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/promptsigner"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/remoteclient"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/server"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
@@ -454,6 +455,13 @@ func (s *ossControllerCredSource) Resolve(ctx context.Context) (oss.Credentials,
 }
 
 func (a *App) initBackends(_ context.Context) error {
+	if a.cfg.KubeMode == "embedded" && a.ossAdmin != nil && a.cfg.PromptOriginPublicKey == "" {
+		privateKey, publicKey, err := promptsigner.LoadOrCreateKey(a.cfg.DataDir)
+		if err != nil {
+			return fmt.Errorf("initialize embedded prompt origin signer: %w", err)
+		}
+		a.cfg.PromptOriginPrivateKey, a.cfg.PromptOriginPublicKey = privateKey, publicKey
+	}
 	// Initialize the remote-cluster k8s client cache when the credential
 	// provider sidecar is configured. The cache holds references to
 	// mgr.GetClient() and the credential client; actual List calls happen
@@ -649,6 +657,7 @@ func (a *App) initReconcilers(_ context.Context) error {
 	if _, err := (&controller.WorkerReconciler{
 		HandoffMatrix:               a.provisioner.HandoffMatrix(),
 		RuntimeStore:                &service.WorkerRuntimeStore{Storage: a.oss},
+		MigrateWorkspacePrompts:     a.cfg.KubeMode == "embedded" && a.ossAdmin != nil && !a.cfg.UsesExternalS3(),
 		Client:                      a.mgr.GetClient(),
 		ObservabilityReader:         a.mgr.GetAPIReader(),
 		Provisioner:                 a.provisioner,

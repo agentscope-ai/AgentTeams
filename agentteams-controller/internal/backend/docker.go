@@ -30,6 +30,8 @@ import (
 
 // DockerConfig holds Docker backend configuration.
 type DockerConfig struct {
+	WorkspacePromptDev         bool // opt in to local DV images in migration fixtures
+	PromptOriginPrivateKey     string
 	BubblewrapAppArmorReady    bool // Host installer loaded the agentteams-bwrap profile.
 	SocketPath                 string
 	WorkerImage                string // default worker image (AGENTTEAMS_WORKER_IMAGE)
@@ -209,11 +211,11 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 	// Only the operator-configured Harness images may select a host profile.
 	cfg := &d.config
 	applyBwrap := false
-	if cfg.BubblewrapAppArmorReady && slices.Contains([]string{
+	if cfg.BubblewrapAppArmorReady && (slices.Contains([]string{
 		cfg.WorkerImage, cfg.CopawWorkerImage, cfg.QwenPawWorkerImage, cfg.HermesWorkerImage,
 		cfg.OpenHumanWorkerImage, cfg.DeepSeekHarnessWorkerImage, cfg.ClaudeCodeWorkerImage,
 		cfg.CodexWorkerImage, cfg.OpenCodeWorkerImage,
-	}, req.Image) {
+	}, req.Image) || (req.Image == inspected.ID && d.matchesConfiguredHarnessImage(ctx, req.Runtime, req.Image, inspected.ID))) {
 		applyBwrap, err = d.imageUsesBubblewrap(ctx, inspected)
 		if err != nil {
 			return nil, fmt.Errorf("inspect Bubblewrap support in %s: %w", req.Image, err)
@@ -235,6 +237,7 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 			req.Volumes = append(req.Volumes, VolumeMount{HostPath: volumeName, ContainerPath: "/opt/agent-data"})
 		}
 	}
+	promptSigner := d.preparePromptSigner(ctx, &req, containerName, inspected)
 
 	// Detect console port from env (for CoPaw workers)
 	consolePort := ""
@@ -268,6 +271,13 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 					_ = d.Delete(ctx, req.Name)
 				}
 				return nil, fmt.Errorf("project auth token: %w", err)
+			}
+		}
+		if promptSigner {
+			if err := d.startPromptSigner(ctx, containerName, req.Name); err != nil {
+				_, _ = d.dockerInstanceRequest(ctx, http.MethodDelete, containerID, "?force=true")
+				_ = d.stopPromptSigner(ctx, containerName)
+				return nil, fmt.Errorf("start Worker prompt signer: %w", err)
 			}
 		}
 
@@ -825,11 +835,23 @@ func (d *DockerBackend) Delete(ctx context.Context, name string) error {
 		return fmt.Errorf("docker delete failed (status %d): %s", resp.StatusCode, string(body))
 	}
 	resp.Body.Close()
+	if d.config.PromptOriginPrivateKey != "" {
+		if err := d.stopPromptSigner(ctx, containerName); err != nil {
+			return err
+		}
+		if err := d.deleteDockerVolume(ctx, dockerPromptSignerName(containerName)); err != nil {
+			return err
+		}
+	}
 	return d.deleteAuthVolume(ctx, containerName)
 }
 
 func (d *DockerBackend) deleteAuthVolume(ctx context.Context, containerName string) error {
-	u := fmt.Sprintf("http://localhost/volumes/%s", url.PathEscape(dockerAuthVolumeName(containerName)))
+	return d.deleteDockerVolume(ctx, dockerAuthVolumeName(containerName))
+}
+
+func (d *DockerBackend) deleteDockerVolume(ctx context.Context, volume string) error {
+	u := fmt.Sprintf("http://localhost/volumes/%s", url.PathEscape(volume))
 	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, u, nil)
 	if err != nil {
 		return fmt.Errorf("build auth volume delete request: %w", err)
@@ -912,6 +934,7 @@ func (d *DockerBackend) Status(ctx context.Context, name string) (*WorkerResult,
 
 	var inspectResp struct {
 		ID     string `json:"Id"`
+		Image  string `json:"Image"`
 		Config struct {
 			Labels map[string]string `json:"Labels"`
 			Env    []string          `json:"Env"`
@@ -956,6 +979,7 @@ func (d *DockerBackend) Status(ctx context.Context, name string) (*WorkerResult,
 		Name:                name,
 		Backend:             "docker",
 		DeploymentMode:      DeployLocal,
+		ImageID:             inspectResp.Image,
 		Status:              status,
 		Message:             message,
 		ContainerID:         inspectResp.ID,
@@ -1065,12 +1089,18 @@ func (d *DockerBackend) startContainer(ctx context.Context, nameOrID string) err
 // dockerCreatePayload is the Docker Engine API container create body.
 type dockerCreatePayload struct {
 	Image            string                  `json:"Image"`
+	Entrypoint       []string                `json:"Entrypoint,omitempty"`
+	Healthcheck      *dockerHealthcheck     `json:"Healthcheck,omitempty"`
 	Env              []string                `json:"Env,omitempty"`
 	WorkingDir       string                  `json:"WorkingDir,omitempty"`
 	ExposedPorts     map[string]struct{}     `json:"ExposedPorts,omitempty"`
 	HostConfig       *dockerHostConfig       `json:"HostConfig,omitempty"`
 	NetworkingConfig *dockerNetworkingConfig `json:"NetworkingConfig,omitempty"`
 	Labels           map[string]string       `json:"Labels,omitempty"`
+}
+
+type dockerHealthcheck struct {
+	Test []string `json:"Test"`
 }
 
 type dockerHostConfig struct {

@@ -720,7 +720,8 @@ func (p *Provisioner) ensureWorkerStoragePolicy(ctx context.Context, credentialN
 		if err != nil && !apierrors.IsNotFound(err) {
 			return fmt.Errorf("read Worker prompt policy: %w", err)
 		}
-		req.ProtectWorkspacePrompt = worker.Annotations[v1beta1.AnnotationPromptSource] == v1beta1.PromptSourceWorkspace
+		req.ProtectWorkspacePrompt = worker.Annotations[v1beta1.AnnotationPromptSource] == v1beta1.PromptSourceWorkspace ||
+			worker.Annotations[v1beta1.AnnotationPromptMigrationGuard] == "true"
 	}
 	if err := p.ossAdmin.EnsurePolicy(ctx, req); err != nil {
 		return err
@@ -774,7 +775,8 @@ func (p *Provisioner) ensureManagerStoragePolicy(ctx context.Context, managerNam
 			return fmt.Errorf("list Worker prompt policies: %w", err)
 		}
 		for _, worker := range workers.Items {
-			if worker.Annotations[v1beta1.AnnotationPromptSource] == v1beta1.PromptSourceWorkspace {
+			if worker.Annotations[v1beta1.AnnotationPromptSource] == v1beta1.PromptSourceWorkspace ||
+				worker.Annotations[v1beta1.AnnotationPromptMigrationGuard] == "true" {
 				req.ProtectedPromptNames = append(req.ProtectedPromptNames, worker.Spec.EffectiveWorkerName(worker.Name))
 			}
 		}

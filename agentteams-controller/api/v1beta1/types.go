@@ -27,6 +27,10 @@ const AnnotationPromptSource = "agentteams.io/prompt-source"
 
 const PromptSourceWorkspace = "workspace-v1"
 
+// AnnotationPromptMigrationGuard is set only after a legacy runtime has stopped.
+// Provisioning then restricts writes before the Controller snapshots its prompt.
+const AnnotationPromptMigrationGuard = "agentteams.io/prompt-migration-guard"
+
 const (
 	LabelWorker  = "agentteams.io/worker"
 	LabelManager = "agentteams.io/manager"

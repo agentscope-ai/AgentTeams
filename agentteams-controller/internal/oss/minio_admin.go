@@ -81,12 +81,14 @@ func (c *MinIOAdminClient) EnsurePolicy(ctx context.Context, req PolicyRequest) 
 		promptNames = append(append([]string(nil), promptNames...), req.WorkerName)
 	}
 	if len(promptNames) != 0 {
-		resources := make([]string, 0, len(promptNames))
+		resources := make([]string, 0, 3*len(promptNames))
 		for _, name := range promptNames {
 			if len(validation.IsDNS1123Label(name)) != 0 {
 				return fmt.Errorf("invalid protected prompt storage identity %q", name)
 			}
-			resources = append(resources, fmt.Sprintf("arn:aws:s3:::%s/agents/%s/AGENTS.md", bucket, name))
+			for _, file := range []string{"AGENTS.md", "IDENTITY.md", "SOUL.md"} {
+				resources = append(resources, fmt.Sprintf("arn:aws:s3:::%s/agents/%s/%s", bucket, name, file))
+			}
 		}
 		policy.Statement = append(policy.Statement, s3PolicyStatement{
 			Effect:   "Deny",

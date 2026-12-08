@@ -341,6 +341,7 @@ type WorkerResult struct {
 	DeploymentMode      string       `json:"deployment_mode"`
 	Status              WorkerStatus `json:"status"`
 	ContainerID         string       `json:"container_id,omitempty"`
+	ImageID             string       `json:"-"` // actual immutable image ID, when available
 	// InstanceID changes on every actual container start, including a restart
 	// of the same container/Pod. Recovery must not use CR generation or a
 	// notification delivery lease as an execution generation.

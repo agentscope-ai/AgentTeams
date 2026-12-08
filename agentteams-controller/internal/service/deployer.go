@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/agentconfig"
@@ -255,7 +256,8 @@ type Deployer struct {
 	// skillScanner runs scan ② (assign-time content scan, mandatory) for
 	// team-layer skills. nil → every team-skill materialization is refused
 	// (fail closed, surfaced as a Worker warning).
-	skillScanner skillscan.SkillScanner
+	skillScanner   skillscan.SkillScanner
+	legacyPromptMu sync.Mutex
 }
 
 func NewDeployer(cfg DeployerConfig) *Deployer {
@@ -708,6 +710,11 @@ func (d *Deployer) InjectCoordinationContext(ctx context.Context, req Coordinati
 	if req.PromptSource == v1beta1.PromptSourceWorkspace {
 		return nil
 	}
+	d.legacyPromptMu.Lock()
+	defer d.legacyPromptMu.Unlock()
+	if fenced, err := d.legacyPromptFenced(ctx, req.LeaderName); fenced || err != nil {
+		return err
+	}
 	leaderAgentPrefix := fmt.Sprintf("agents/%s", req.LeaderName)
 
 	teamWorkers := make([]agentconfig.TeamWorkerInfo, 0, len(req.TeamWorkers))
@@ -788,6 +795,11 @@ func (d *Deployer) InjectWorkerCoordination(ctx context.Context, req WorkerCoord
 	if req.PromptSource == v1beta1.PromptSourceWorkspace {
 		return nil
 	}
+	d.legacyPromptMu.Lock()
+	defer d.legacyPromptMu.Unlock()
+	if fenced, err := d.legacyPromptFenced(ctx, req.WorkerName); fenced || err != nil {
+		return err
+	}
 	agentPrefix := fmt.Sprintf("agents/%s", req.WorkerName)
 	existing, _ := d.oss.GetObject(ctx, agentPrefix+"/AGENTS.md")
 	coordCtx := agentconfig.CoordinationContext{
@@ -843,7 +855,7 @@ func (d *Deployer) SyncTeamLeaderAssets(ctx context.Context, req SyncTeamLeaderA
 	agentPrefix := fmt.Sprintf("agents/%s", req.WorkerName)
 	role := "team_leader"
 	if req.PromptSource != v1beta1.PromptSourceWorkspace {
-		if err := d.prepareAndPushAgentsMD(ctx, req.WorkerName, agentPrefix, role, req.Runtime, "", "", "", nil, ""); err != nil {
+		if err := d.syncLegacyLeaderPrompt(ctx, req, agentPrefix); err != nil {
 			return err
 		}
 	}
@@ -854,6 +866,41 @@ func (d *Deployer) SyncTeamLeaderAssets(ctx context.Context, req SyncTeamLeaderA
 		return err
 	}
 	return nil
+}
+
+func (d *Deployer) syncLegacyLeaderPrompt(ctx context.Context, req SyncTeamLeaderAssetsRequest, agentPrefix string) error {
+	d.legacyPromptMu.Lock()
+	defer d.legacyPromptMu.Unlock()
+	if fenced, err := d.legacyPromptFenced(ctx, req.WorkerName); fenced || err != nil {
+		return err
+	}
+	return d.prepareAndPushAgentsMD(ctx, req.WorkerName, agentPrefix, "team_leader", req.Runtime, "", "", "", nil, "")
+}
+
+// FenceLegacyPromptWriters waits for any Team prompt write already in progress
+// and persists the fence so stale Team requests cannot overwrite the cutover.
+func (d *Deployer) FenceLegacyPromptWriters(ctx context.Context, name string) error {
+	d.legacyPromptMu.Lock()
+	defer d.legacyPromptMu.Unlock()
+	strict, ok := d.oss.(interface {
+		PutObjectIfNoneMatchStrict(context.Context, string, []byte) error
+	})
+	if !ok {
+		return oss.ErrConditionalUnsupported
+	}
+	err := strict.PutObjectIfNoneMatchStrict(ctx, "prompt-migrations/"+name+"/writer-fence", []byte("workspace-v1"))
+	if errors.Is(err, oss.ErrPreconditionFailed) {
+		return nil
+	}
+	return err
+}
+
+func (d *Deployer) legacyPromptFenced(ctx context.Context, name string) (bool, error) {
+	_, err := d.oss.GetObject(ctx, "prompt-migrations/"+name+"/writer-fence")
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // PushOnDemandSkills pushes on-demand skills to a worker.

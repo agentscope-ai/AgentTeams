@@ -48,9 +48,10 @@ const (
 // member_reconcile helpers, not by WorkerReconciler.
 type WorkerReconciler struct {
 	client.Client
-	ObservabilityReader client.Reader
-	RuntimeStore        *service.WorkerRuntimeStore
-	HandoffMatrix       service.WorkerHandoffMatrix
+	ObservabilityReader     client.Reader
+	RuntimeStore            *service.WorkerRuntimeStore
+	HandoffMatrix           service.WorkerHandoffMatrix
+	MigrateWorkspacePrompts bool
 
 	Provisioner                 service.WorkerProvisioner
 	Deployer                    service.WorkerDeployer
@@ -284,6 +285,12 @@ func (r *WorkerReconciler) reconcileNormal(ctx context.Context, w *v1beta1.Worke
 		mctx.TeamName = ""
 	}
 	mctx.SpecChanged = w.Status.SpecHash != "" && w.Status.SpecHash != mctx.AppliedSpecHash
+	if targetHandoff == nil {
+		handled, err := r.reconcileWorkerPromptMigration(ctx, w, mctx)
+		if handled || err != nil {
+			return reconcile.Result{RequeueAfter: handoffPoll}, err
+		}
+	}
 	if targetHandoff == nil && r.RuntimeStore != nil && mctx.SpecChanged && effectiveSpec.DesiredContainerMan() && effectiveSpec.DesiredState() == "Running" && !isEdgeWorker(w) {
 		handled, err := r.beginDesiredRuntimeHandoff(ctx, w, mctx)
 		if err != nil || handled {
@@ -417,6 +424,12 @@ func (r *WorkerReconciler) reconcileNormal(ctx context.Context, w *v1beta1.Worke
 		}
 	} else {
 		logger.Info("worker runtime config owned by TeamReconciler, skipping standalone config reconcile", "worker", w.Name, "team", mctx.TeamName)
+		if r.RuntimeStore != nil && w.Annotations[v1beta1.AnnotationPromptSource] == v1beta1.PromptSourceWorkspace {
+			if err := service.RequireWorkspacePromptRuntimeConfig(ctx, r.RuntimeStore.Storage, mctx.RuntimeName, effectiveRuntime); err != nil {
+				state.Message = "Waiting for the team workspace prompt configuration"
+				return reconcile.Result{RequeueAfter: handoffPoll}, nil
+			}
+		}
 	}
 	if !skillsBeforeConfig {
 		reconcileMemberSkills(ctx, deps, configContext, state)

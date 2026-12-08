@@ -192,7 +192,7 @@ func TestWorkerPackages_KubeMode503(t *testing.T) {
 	}
 }
 
-// TestWorkerPackages_UnknownWorker404: an unknown worker hides as 404 (W8).
+// TestWorkerPackages_UnknownWorker404: an unknown worker hides as 404 .
 func TestWorkerPackages_UnknownWorker404(t *testing.T) {
 	p := newTestWorkerPackagesProxy(t, "embedded", "", nil, nil, "test-gateway-key", piTeamWithWorkers("team-a", "daily-carol")...)
 	rec := httptest.NewRecorder()
@@ -204,7 +204,7 @@ func TestWorkerPackages_UnknownWorker404(t *testing.T) {
 
 // TestWorkerPackages_CrossTeam404: an out-of-scope caller (team leader or
 // L2 human of another team) sees 404 — worker existence is not probeable
-// (W8), and the worker is never dialed.
+// , and the worker is never dialed.
 func TestWorkerPackages_CrossTeam404(t *testing.T) {
 	u := &packagesTestUpstream{status: http.StatusOK, response: packagesReadPayload}
 	p := newTestWorkerPackagesProxy(t, "embedded", "", u.server(t), nil, "test-gateway-key", piTeamWithWorkers("alpha-team", "daily-carol")...)

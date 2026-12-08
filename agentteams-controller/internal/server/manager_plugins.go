@@ -13,7 +13,7 @@ import (
 )
 
 // managerPluginsHandler proxies the manager's qwenpaw plugin registry.
-// Managers are cluster-level resources (no TeamName), so there is no W8
+// Managers are cluster-level resources (no TeamName), so there is no 
 // team boundary here; the route's manager authz is the scope. The port is
 // the qwenpaw manager app (18799); non-qwenpaw managers are rejected
 // because that port is a gateway, not a plugin API.

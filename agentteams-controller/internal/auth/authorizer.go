@@ -18,7 +18,7 @@ const (
 	ActionWorkerApproval Action = "worker-approval"
 	// ActionRuntimeConfig guards the qwenpaw running-config proxy WRITES
 	// (PUT /workers/{name}/runtime-config and the /loops/custom mutations).
-	// L2 humans may write workers in their own teams (W8: the authorizer
+	// L2 humans may write workers in their own teams (the authorizer
 	// allows cross-team so the handler can hide with 404 instead of the
 	// authorizer answering 403); team leaders are read-only (denied here,
 	// #1216 pattern); workers are denied by default.
@@ -26,7 +26,7 @@ const (
 	// ActionWorkerTools guards the qwenpaw tool-settings WRITE
 	// (PATCH /workers/{name}/tools/{tool}: enable / async-execution of
 	// built-in tools). L2 humans may write workers in their own teams
-	// (W8: the authorizer allows cross-team so the handler can hide with
+	// (the authorizer allows cross-team so the handler can hide with
 	// 404 instead of the authorizer answering 403); team leaders are
 	// read-only (denied here, #1216 pattern); workers are denied by
 	// default.
@@ -170,7 +170,7 @@ func (a *Authorizer) authorizeHuman(caller *CallerIdentity, req AuthzRequest) er
 			// NOT rejected cross-team at the authorizer level: the
 			// middleware resolves the worker's team, and a 403 here would
 			// let a scoped caller probe which workers exist in other teams
-			// (W8 anti-probing). The handler is the real boundary — it
+			// (anti-probing). The handler is the real boundary — it
 			// hides cross-team workers as 404 and enforces the per-user
 			// workspaceFileAccess flag and the knowledge base allowlist.
 			return nil
@@ -180,7 +180,7 @@ func (a *Authorizer) authorizeHuman(caller *CallerIdentity, req AuthzRequest) er
 			// their own teams. Like ActionGet this action is NOT rejected
 			// cross-team at the authorizer level: a 403 here would let a
 			// scoped caller probe which workers exist in other teams
-			// (W8 anti-probing). All real enforcement happens in the
+			// (anti-probing). All real enforcement happens in the
 			// HANDLER, not in this authorizer/middleware:
 			// ApprovalHandler.approvalScope performs the worker→team
 			// resolution, hides cross-team and standalone workers as
@@ -191,14 +191,14 @@ func (a *Authorizer) authorizeHuman(caller *CallerIdentity, req AuthzRequest) er
 		}
 		if req.Action == ActionRuntimeConfig {
 			// L2 humans may write the running-config of workers in their
-			// own teams (the workbench 5-tab). Same W8 reasoning as
+			// own teams (the workbench 5-tab). Same reasoning as
 			// ActionWorkerApproval: allowed here, hidden as 404 by the
 			// handler when cross-team.
 			return nil
 		}
 		if req.Action == ActionWorkerTools {
 			// L2 humans may toggle the built-in tools of workers in their
-			// own teams (enable / async-execution). Same W8 reasoning as
+			// own teams (enable / async-execution). Same reasoning as
 			// ActionWorkerApproval: allowed here, hidden as 404 by the
 			// handler when cross-team.
 			return nil
@@ -208,7 +208,7 @@ func (a *Authorizer) authorizeHuman(caller *CallerIdentity, req AuthzRequest) er
 			// may toggle preload on workers in their own teams. Like
 			// ActionGet this action is NOT rejected cross-team at the
 			// authorizer level: a 403 here would let a scoped caller probe
-			// which workers exist in other teams (W8 anti-probing). All
+			// which workers exist in other teams (anti-probing). All
 			// real enforcement happens in the HANDLER: WorkerSkillsHandler
 			// performs the worker→team resolution and hides cross-team and
 			// standalone workers as 404. Team leaders and worker-role
@@ -232,7 +232,7 @@ func (a *Authorizer) authorizeHuman(caller *CallerIdentity, req AuthzRequest) er
 		// L2 humans may read audit events of their own teams (#1245).
 		// The middleware cannot resolve the requested team scope, so the
 		// handler is the real boundary: ?team= is mandatory for scoped
-		// callers, cross-team reads are hidden as 404 (W8 anti-probing),
+		// callers, cross-team reads are hidden as 404 (anti-probing),
 		// and unscoped reads are L1 only.
 		if req.Action == ActionGet {
 			return nil
@@ -240,11 +240,11 @@ func (a *Authorizer) authorizeHuman(caller *CallerIdentity, req AuthzRequest) er
 		return deny(caller, req)
 
 	case "coding-runs":
-		// Coding-run transcript visibility (read-only, D12 路 A): L2 humans
+		// Coding-run transcript visibility (read-only, 路 A): L2 humans
 		// read the coding-run transcripts of teams in their accessibleTeams.
 		// Not rejected cross-team at the authorizer (a 403 would let a scoped
 		// caller probe which tasks exist); the handler (visibleTaskPrefixes +
-		// W4 404) is the real boundary, hiding out-of-scope runs as 404.
+		// 404) is the real boundary, hiding out-of-scope runs as 404.
 		if req.Action == ActionGet || req.Action == ActionList {
 			return nil
 		}
@@ -325,7 +325,7 @@ func (a *Authorizer) authorizeTeamLeader(caller *CallerIdentity, req AuthzReques
 	case "audit":
 		// Team leaders may read audit events of their own team (#1245),
 		// same pattern as the worker/team read paths: the handler enforces
-		// TeamMatches (?team= mandatory, cross-team hidden as 404, W8
+		// TeamMatches (?team= mandatory, cross-team hidden as 404, 
 		// anti-probing); unscoped reads are L1 only.
 		if req.Action == ActionGet {
 			return nil
@@ -335,8 +335,8 @@ func (a *Authorizer) authorizeTeamLeader(caller *CallerIdentity, req AuthzReques
 	case "coding-runs":
 		// Coding-run transcript visibility (read-only): team leaders read
 		// their own team's coding-run transcripts. Not rejected cross-team
-		// at the authorizer (W8 anti-probing); the handler (visibleTaskPrefixes
-		// + W4 404) hides cross-team runs as 404.
+		// at the authorizer (anti-probing); the handler (visibleTaskPrefixes
+		// + 404) hides cross-team runs as 404.
 		if req.Action == ActionGet || req.Action == ActionList {
 			return nil
 		}

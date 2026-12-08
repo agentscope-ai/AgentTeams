@@ -40,12 +40,15 @@ def _sync_task(
     The conflict-bearing object (meta.json) is never written by an
     unguarded push once a remote version exists: every attempt
 
-    1. reads the remote meta ONCE, versioned
-       (``_remote_meta_consistent_read``: filesync ``etag`` =
-       ``mc stat --json`` -> ``cat`` -> ``etag`` again) — the committed
-       body and the commit's version come from the same consistent read,
-       with that version as the If-Match value; a version flip between
-       the bracketing stats discards the body and retries the read;
+    1. reads the remote meta ONCE, versioned (R7: through the
+       Controller's meta endpoint when it answers - a service taskView
+       in the service domain, or a version-bound legacy shape - else
+       the S3 bracket read ``_remote_meta_consistent_read``: filesync
+       ``etag`` = ``mc stat --json`` -> ``cat`` -> ``etag`` again) -
+       the committed body and the commit's version come from the same
+       versioned read, with that version as the If-Match value; a
+       version flip between the bracketing stats discards the body and
+       retries the read;
     2. merges the controller-owned cancellation from that snapshot into
        the local meta and re-writes it (``_merge_task_cancellation_state``):
        a snapshot with status exactly ``cancelled`` carries
@@ -702,6 +705,7 @@ def _controller_task_meta_read(
     if team:
         url += f"?team={urllib.parse.quote(team, safe='')}"
     last_error: str | None = None
+    source = ""
     for _attempt in range(1, _SYNC_META_READ_ATTEMPTS + 1):
         request = urllib.request.Request(url, method="GET")
         token = _controller_bearer_token()
@@ -716,6 +720,14 @@ def _controller_task_meta_read(
                 status = response.status
                 body = response.read()
                 etag = (response.headers.get("ETag") or "").strip().strip('"') or None
+                # U4-3 marks the answer's read domain: "service" = the
+                # service taskView (the meta read cutover answered from
+                # the service row); "meta" = the legacy S3 object the
+                # controller read on the reader's behalf. Pre-cutover
+                # controllers set neither.
+                source = (
+                    response.headers.get("X-Workflow-Source") or ""
+                ).strip().lower()
         except urllib.error.HTTPError as exc:
             status = exc.code
             try:
@@ -756,12 +768,18 @@ def _controller_task_meta_read(
             last_error = "the controller meta read returned a non-object body"
             continue
         metadata = payload.get("metadata_json")
-        if isinstance(metadata, dict):
+        if source == "service" or isinstance(metadata, dict):
             # Service taskView: the typed view fields plus the residual
             # document form the protocol document (design Step 2:
-            # doc = {**typed fields, **metadata_json}).
+            # doc = {**typed fields, **metadata_json}). The U4-3
+            # X-Workflow-Source header is authoritative for the domain:
+            # a residual-free taskView carries typed fields only and no
+            # metadata_json key, so body shape alone would misclassify
+            # the service domain answer as legacy and send the runtime
+            # back to the S3 object the endpoint already read (R7).
             doc = {k: v for k, v in payload.items() if k != "metadata_json"}
-            doc.update(metadata)
+            if isinstance(metadata, dict):
+                doc.update(metadata)
             return doc, etag, None, True
         return payload, etag, None, False
     return None, None, last_error or "the controller meta read failed", False
@@ -777,13 +795,22 @@ def _task_meta_versioned_read(
     (#E-1 a++ Step 2; the project path is unchanged).
 
     The task path reads through the Controller's meta endpoint first. A
-    service taskView answer is the authoritative versioned read in the
-    service domain (its ETag header is the If-Match domain the service
-    putTaskMeta expects). Any legacy-shape answer or read failure falls
-    back to the S3 bracket read — on a legacy stack that keeps the read
-    (and therefore the whole sync) byte-identical to the pre-cutover
-    behaviour, because the legacy controller's own answer is either
-    legacy-shaped or a 404 that the S3 probe re-decides.
+    service taskView answer (marked 'X-Workflow-Source: service', or
+    carrying the 'metadata_json' residual key on a pre-marker
+    controller) is the authoritative versioned read in the service
+    domain (its ETag header is the If-Match domain the service
+    putTaskMeta expects). A legacy-shape answer that carries its
+    version (ETag header) is trusted as-is (R7): the endpoint already
+    read the S3 object and bound these bytes to that version in one
+    response - the same binding the S3 bracket read guarantees - so the
+    runtime does not re-read meta.json from storage; the commit's
+    If-Match CAS still rejects a body read under a stale version. Only a
+    version-less legacy answer, a read failure, or an absent endpoint
+    falls back to the S3 bracket read - on a legacy stack (no endpoint
+    at all) that keeps the read (and therefore the whole sync)
+    byte-identical to the pre-cutover behaviour, because the legacy
+    controller's own answer is either legacy-shaped without a version
+    or a 404 that the S3 probe re-decides.
 
     Returns ``(snapshot, etag, error, service_domain)`` with the same
     snapshot/etag/error semantics as ``_remote_meta_consistent_read``
@@ -794,11 +821,18 @@ def _task_meta_versioned_read(
     )
     if task_view:
         return ctrl_doc, ctrl_etag, None, True
-    # Legacy shape, read failure, or 404: the S3 bracket read decides.
-    # On a legacy stack this is exactly the pre-cutover read; on a
-    # cutover stack it is the fallback for tasks without a service row
-    # (whose commit then fails closed against the service, same as
-    # today).
+    if ctrl_doc is not None and ctrl_etag is not None:
+        # Legacy-shape answer bound to its version by the endpoint
+        # (body + ETag from the same response): the S3 object the
+        # controller read IS the runtime's versioned read - re-reading
+        # meta.json from storage here would be the duplicate read R7
+        # removes.
+        return ctrl_doc, ctrl_etag, None, False
+    # Version-less legacy shape, read failure, or 404: the S3 bracket
+    # read decides. On a legacy stack this is exactly the pre-cutover
+    # read; on a cutover stack it is the fallback when the endpoint
+    # cannot answer (whose commit then fails closed against the
+    # service, same as today).
     snapshot, etag, error = _remote_meta_consistent_read(arguments, meta_path)
     if error is not None and ctrl_error is not None:
         # Both domains unreadable: fail closed — the remote version is

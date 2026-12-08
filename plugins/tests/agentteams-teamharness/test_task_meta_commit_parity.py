@@ -133,3 +133,19 @@ def test_bundle_commit_task_meta_maps_old_controller_responses(server: Any, monk
 
 def test_bundle_fails_closed_when_the_version_read_fails(server: Any, tmp_path: Path, monkeypatch: Any) -> None:
     _load_legacy_tests().test_sync_task_fails_closed_when_the_version_read_fails(server, tmp_path, monkeypatch)
+
+
+def test_bundle_service_taskview_without_residual_is_service_domain(server: Any, tmp_path: Path, monkeypatch: Any) -> None:
+    _load_legacy_tests().test_sync_task_service_taskview_without_residual_is_service_domain(server, tmp_path, monkeypatch)
+
+
+def test_bundle_trusts_version_bound_legacy_answer_from_endpoint(server: Any, tmp_path: Path, monkeypatch: Any) -> None:
+    _load_legacy_tests().test_sync_task_trusts_version_bound_legacy_answer_from_endpoint(server, tmp_path, monkeypatch)
+
+
+def test_bundle_pre_marker_taskview_still_service_domain(server: Any, tmp_path: Path, monkeypatch: Any) -> None:
+    _load_legacy_tests().test_sync_task_pre_marker_taskview_still_service_domain(server, tmp_path, monkeypatch)
+
+
+def test_bundle_versionless_legacy_answer_falls_back_to_bracket_read(server: Any, tmp_path: Path, monkeypatch: Any) -> None:
+    _load_legacy_tests().test_sync_task_versionless_legacy_answer_falls_back_to_bracket_read(server, tmp_path, monkeypatch)

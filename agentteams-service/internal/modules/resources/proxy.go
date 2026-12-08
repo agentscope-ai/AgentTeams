@@ -5,7 +5,7 @@ package resources
 // R1 keeps the controller as the write authority for update/delete: the
 // service forwards the request byte-for-byte to the controller's public API
 // and copies the reply back unchanged, so both proxied routes stay
-// observationally identical to the controller's own handlers (G1). The
+// observationally identical to the controller's own handlers . The
 // service still owns res.workers, so it mirrors the outcome:
 //
 //	PUT    → on 2xx, refresh the row's spec from the response body
@@ -97,7 +97,7 @@ func (p *Proxy) Register(m *http.ServeMux) {
 }
 
 // upstreamResponse is the buffered controller reply. The body is kept as
-// bytes so the client receives it unchanged (G1 compares bytes); the status
+// bytes so the client receives it unchanged (compares bytes); the status
 // and the four pass-through headers are preserved as well.
 type upstreamResponse struct {
 	status int

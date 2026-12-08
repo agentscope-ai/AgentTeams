@@ -7,7 +7,7 @@
 // reverse, then the DB pools deferred).
 //
 // Exit codes: 2 for configuration errors, 1 for runtime errors, 0 for a
-// clean shutdown (and for G1 disabled mode, which boots nothing).
+// clean shutdown (and for disabled mode, which boots nothing).
 package main
 
 import (

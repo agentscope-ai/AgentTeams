@@ -14,7 +14,7 @@ test:
 race:
 	$(GO) test -race -count=1 ./...
 
-# Requires AGENTTEAMS_TEST_RES_DSN / AGENTTEAMS_TEST_OPS_DSN (MySQL 8 or
+# Requires AGENTTEAMS_TEST_RES_DSN / AGENTTEAMS_TEST_OPS_DSN (seekdb / OceanBase or
 # standalone seekdb). The tests skip when the DSNs are unset.
 test-integration:
 	$(GO) test -tags integration -count=1 ./test/integration/...
@@ -35,6 +35,6 @@ run:
 	$(GO) run ./cmd/agentteams-service $(ARGS)
 
 # Multi-stage build (golang:1.26 -> alpine, non-root). Verified with a real
-# container against MySQL 8 and the fake controller.
+# container against seekdb/OceanBase and the fake controller.
 image:
 	docker build -t $(IMAGE) .

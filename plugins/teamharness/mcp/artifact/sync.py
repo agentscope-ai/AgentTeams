@@ -1,9 +1,10 @@
-# shared task/project state sync and pull (W1-a2: real module)
+# shared task/project state sync and pull (-a2: real module)
 from __future__ import annotations
 
 import json
 import copy
 import os
+import stat
 import sys
 import time
 import urllib.error
@@ -33,6 +34,7 @@ def _sync_task(
     task_id: str,
     exclude: list[str] | None = None,
     result_paths: list[str] | None = None,
+    sync_workspace: bool = False,
 ) -> bool:
     """Push a task's derived files and its meta.json to shared storage,
     commit-safe against a concurrent Controller cancellation (#1471).
@@ -107,6 +109,16 @@ def _sync_task(
     commit). An exhausted retry, a fail-closed read, or an
     endpoint-missing commit (controller_upgrade_required) returns False
     — never a silent success.
+
+    ``sync_workspace=True`` (submit_task, b2) additionally mirrors the
+    conventional output directory ``shared/tasks/<task-id>/workspace/``
+    (minus ``workspace/.scratch/``) after the explicit result and
+    deliverable pushes and before the meta commit, so files written with a
+    bare file tool are delivered even when they are not declared in
+    ``deliverables``. The caller validates the tree with
+    ``_task_workspace_plan`` first; the mirror is a single ``mc mirror``
+    without the per-file freshness probe (the Worker's submitted output is
+    authoritative for its own task workspace).
     """
     meta_path = f"shared/tasks/{task_id}/meta.json"
     state_path = _task_state_path(arguments, task_id)
@@ -115,6 +127,15 @@ def _sync_task(
     # qualify the commit with ?team= so the id resolves in this
     # workspace's own scope (the global scope sends no qualifier).
     team = str(_runtime_team_name() or "").strip()
+
+    # #E-1 (a++): the commit-domain flag for this sync. Set when the task
+    # path reads a service taskView (a body carrying metadata_json) or a
+    # service-domain 428 is observed — either proves the task write
+    # cutover is live for this task, so the commit ETag and the
+    # verification ETag must stay in the service domain (MD5 of the
+    # service taskView bytes), never the S3 object domain. A legacy stack
+    # never sets it: the behaviour stays byte-identical.
+    service_domain = False
 
     for attempt in range(1, _SYNC_TASK_MAX_ATTEMPTS + 1):
         if attempt > 1:
@@ -128,7 +149,14 @@ def _sync_task(
             # same consistent read, so the committed body can never be
             # bound to a version it was not read under (or to a create
             # that races a version it did not observe).
-            snapshot, etag, read_error = _remote_meta_consistent_read(arguments, meta_path)
+            snapshot, etag, read_error, task_view = _task_meta_versioned_read(
+                arguments, task_id, team, meta_path
+            )
+            if task_view:
+                # The service row is the write authority for this task
+                # (task write cutover): the read ETag is in the service
+                # domain the service putTaskMeta expects as If-Match.
+                service_domain = True
             if etag is None:
                 if read_error is not None:
                     # A probe or the body read failed, or the version
@@ -147,7 +175,9 @@ def _sync_task(
                 create_if_absent = True
             merged = _merge_task_cancellation_state(_read_json(state_path), snapshot)
             _write_json(state_path, merged)
-        if not _push_task_files(arguments, task_id, exclude, result_paths):
+        if not _push_task_files(
+            arguments, task_id, exclude, result_paths, sync_workspace=sync_workspace
+        ):
             return False
         if not has_local_meta:
             return True
@@ -172,28 +202,248 @@ def _sync_task(
                     file=sys.stderr,
                 )
                 return False
+            if commit.get("service_domain"):
+                # #E-1 (a++/a+++) signalled two ways that the service
+                # domain has no row for this task yet: the 428 before
+                # any row lookup on a create-if-absent attempt, or the
+                # 404 not-found on a steady-state commit (the S3-only
+                # bootstrap state — the S3 meta.json exists, the
+                # service row does not). Register it explicitly
+                # (idempotent by Idempotency-Key; the register body
+                # carries the merged document as metadata_json) and
+                # retry as a steady-state update: the next attempt's
+                # versioned read picks up the service row and its
+                # view-CAS ETag, so the update commit converges. A
+                # legacy stack never takes this branch (its controller
+                # answers both attempts directly).
+                register = _register_task_on_controller(task_id, merged, team)
+                if not register.get("ok"):
+                    print(
+                        f"teamharness: task registration failed for task "
+                        f"{task_id} (the service has no row for it yet): "
+                        f"{register.get('error')}",
+                        file=sys.stderr,
+                    )
+                    return False
+                service_domain = True
+                continue
             if commit.get("conflict"):
                 # The meta changed after the read (a cancellation or
                 # another writer, or it appeared for a create):
                 # re-read (versioned), re-merge and re-commit below.
                 continue
-            # 400/403/428/503, network, or an unexpected response:
+            # 400/403/503, network, or an unexpected response:
             # fail closed; never degrade to an unconditional push.
             return False
-        expected = _task_cancellation_state(merged)
-        verified, _verify_error = _remote_meta_snapshot(arguments, meta_path)
-        if _cancellation_state_missing(expected, verified):
-            continue
-        if not expected["cancelled"]:
-            # Empty expectation: the re-read must also prove the
-            # committed version is still the live one — a cancellation
-            # can land between the commit and the re-read, and a bare
-            # "nothing expected" would early-return over it.
-            verified_etag, _verify_etag_error = _remote_meta_etag(arguments, meta_path)
-            if verified_etag != commit.get("etag"):
+        if service_domain:
+            # #E-1 (a++ Step 5): the service row is the write authority —
+            # verify against the same domain the commit used. A
+            # domain-blind S3 re-read is equally wrong here: on a
+            # task-write-cutover stack the S3 object stays the
+            # controller's registration snapshot (agent credentials are
+            # policy-denied from writing it), so the first
+            # service-domain commit would read a plan-less document,
+            # count it as a missing cancellation state, and loop until
+            # the bounded attempts run out.
+            #
+            # Cross-endpoint ETag equality is no longer asserted: the
+            # commit response ETag = MD5(commit response bytes) while
+            # the verify-read ETag = MD5(read response bytes), and the
+            # service serializes the same row state to different bytes
+            # on the two endpoints — a content-changing commit's
+            # updated_at carries nanosecond precision in the commit
+            # response (the in-memory value) and microsecond precision
+            # once stored and read back — so equality is structurally
+            # unsatisfiable for any content-changing commit. The
+            # verification GET is kept for read-side fail-closed
+            # behaviour: verified is None (read failure or 404
+            # absence) re-enters the bounded read-merge-commit loop,
+            # and concurrent-writer protection is the next round's
+            # versioned read + If-Match CAS + the existing 409
+            # re-read/re-merge/re-commit path.
+            verified, _live_etag, _verify_error, _live_view = _controller_task_meta_read(
+                task_id, team
+            )
+            if verified is None:
                 continue
+        else:
+            # Legacy domain: the S3 re-read is the authority (a verified
+            # commit is required, so an unreadable remote copy counts as
+            # missing).
+            expected = _task_cancellation_state(merged)
+            verified, _verify_error = _remote_meta_snapshot(arguments, meta_path)
+            if _cancellation_state_missing(expected, verified):
+                continue
+            if not expected["cancelled"]:
+                # Empty expectation: the re-read must also prove the
+                # committed version is still the live one — a
+                # cancellation can land between the commit and the
+                # re-read, and a bare "nothing expected" would
+                # early-return over it.
+                verified_etag, _verify_etag_error = _remote_meta_etag(arguments, meta_path)
+                if verified_etag != commit.get("etag"):
+                    continue
+        # #E-1 (a++ Step 4, corrected 2026-11-26 after the d41 chain
+        # failure F4): the service commit above is the only durable
+        # write here. The originally designed client-side S3 mirror of
+        # meta.json is structurally dead on task-write-cutover stacks:
+        # the worker storage policy denies agent credentials PutObject
+        # on teams/*/shared/tasks/*/meta.json (the #1471/#1498
+        # meta.json write-protection that the conditional commit
+        # endpoint exists for), so the push fails with "Insufficient
+        # permissions" on every commit and the S3 object stays the
+        # controller's registration snapshot. The design premise "TH is
+        # the sole S3 writer of the object" was also wrong: the
+        # controller itself writes it at handoff registration. Keeping
+        # the S3 object current on those stacks is a service-side
+        # responsibility, not a client retry loop.
         return True
     return False
+
+
+# b2 (L2 deliverable filesync): the conventional per-task output tree.
+# The Controller's native task begin creates exactly this layout
+# (agentteams-controller/cmd/agt/task_begin_cmd.go:78-85):
+#   <shared>/tasks/<task-id>/workspace           -- outputDirectory
+#   <shared>/tasks/<task-id>/workspace/.scratch  -- scratchDirectory
+# submit_task mirrors the whole output directory automatically, so a file
+# written with a bare write_file is delivered even when the Worker forgets
+# to declare it in ``deliverables``; the declared list remains the explicit
+# channel for files outside the workspace.
+_TASK_WORKSPACE_DIR = "workspace"
+_TASK_WORKSPACE_SCRATCH_DIR = ".scratch"
+# Exclude patterns are relative to the directory being mirrored. mc matches
+# them with wildcard.Match over a flat path namespace (`*` spans path
+# separators), so one trailing-star pattern excludes the whole scratch
+# subtree: minio/mc cmd/mirror-url.go matchExcludeOptions ->
+# minio/pkg/v3/wildcard.Match.
+_TASK_WORKSPACE_EXCLUDE = (f"{_TASK_WORKSPACE_SCRATCH_DIR}/*",)
+_TASK_DIR_SCRATCH_EXCLUDE = (
+    f"{_TASK_WORKSPACE_DIR}/{_TASK_WORKSPACE_SCRATCH_DIR}/*",
+)
+# Bounds for the automatic mirror. A task workspace is a deliverable set,
+# not a build cache: a tree over these bounds fails closed with a
+# remediation naming `deliverables` (explicit files) and scratch (never
+# synchronized). The per-file bound equals the Controller's own native
+# output cap (agentteams-controller/cmd/agt/task_submit_cmd.go:88).
+_TASK_WORKSPACE_MAX_FILES = 200
+_TASK_WORKSPACE_MAX_FILE_BYTES = 64 * 1024 * 1024
+_TASK_WORKSPACE_MAX_TOTAL_BYTES = 256 * 1024 * 1024
+
+
+def _task_workspace_plan(
+    arguments: dict[str, Any], task_id: str
+) -> tuple[int, str | None]:
+    """Validate the conventional output directory for submit_task's
+    automatic sync (b2).
+
+    Returns `(file_count, error)`. `file_count == 0` with no error
+    means there is nothing to synchronize (the ACK did not create the
+    directory, or the tree holds only scratch); the caller then leaves the
+    pre-b2 list-mode sync untouched. An error is a fail-closed refusal: the
+    directory cannot be mirrored faithfully (symbolic link, redirected
+    directory, non-regular entry) or exceeds the automatic-sync bounds, so
+    submit_task must not persist a submission until the Worker fixes the
+    tree. The walk mirrors the tree `mc mirror` will copy
+    (`shared/tasks/<task-id>/workspace/` minus `workspace/.scratch/`);
+    the bounds keep a runaway workspace from turning one submit into an
+    unbounded upload (#1107 I/O amplification).
+    """
+    task_root = _task_dir(arguments, task_id)
+    directory = task_root / _TASK_WORKSPACE_DIR
+    try:
+        if not directory.exists() and not directory.is_symlink():
+            return 0, None
+        root = directory.resolve()
+        expected = task_root.resolve() / _TASK_WORKSPACE_DIR
+    except OSError as exc:
+        return 0, f"task workspace is unavailable: {exc}"
+    if root != expected:
+        return 0, (
+            "task workspace is redirected outside its task directory; "
+            "remove the redirect and retry"
+        )
+    if not root.is_dir():
+        return 0, "task workspace is not a directory"
+    count = 0
+    total = 0
+    for current, dirnames, filenames in os.walk(root, followlinks=False):
+        current_path = Path(current)
+        if current_path == root:
+            dirnames[:] = sorted(
+                name for name in dirnames if name != _TASK_WORKSPACE_SCRATCH_DIR
+            )
+        else:
+            dirnames.sort()
+        for name in sorted(filenames):
+            local = current_path / name
+            relative = f"{_TASK_WORKSPACE_DIR}/" + local.relative_to(root).as_posix()
+            if "\\" in relative:
+                return count, (
+                    "workspace path cannot be mirrored as a shared path: "
+                    f"{relative!r}"
+                )
+            try:
+                info = local.lstat()
+            except OSError as exc:
+                return count, f"workspace path is unavailable ({relative}): {exc}"
+            if stat.S_ISLNK(info.st_mode):
+                return count, (
+                    f"task workspace contains a symbolic link ({relative}); "
+                    "object storage cannot store links: copy the target file "
+                    "into the workspace, or move the link to scratch, and retry"
+                )
+            if not stat.S_ISREG(info.st_mode):
+                return count, (
+                    f"task workspace contains a non-regular file ({relative}); "
+                    "keep sockets, FIFOs and devices out of the output "
+                    "directory and retry"
+                )
+            if info.st_size > _TASK_WORKSPACE_MAX_FILE_BYTES:
+                return count, (
+                    f"workspace file {relative} is {info.st_size} bytes, over "
+                    f"the {_TASK_WORKSPACE_MAX_FILE_BYTES}-byte automatic-sync "
+                    "limit; declare it in deliverables or move it and other "
+                    "build output to scratch, then retry"
+                )
+            count += 1
+            total += info.st_size
+            if count > _TASK_WORKSPACE_MAX_FILES:
+                return count, (
+                    f"task workspace has more than {_TASK_WORKSPACE_MAX_FILES} "
+                    "files; declare the deliverable set explicitly or move "
+                    "intermediate output to scratch, then retry"
+                )
+            if total > _TASK_WORKSPACE_MAX_TOTAL_BYTES:
+                return count, (
+                    f"task workspace exceeds {_TASK_WORKSPACE_MAX_TOTAL_BYTES} "
+                    "bytes; declare the deliverable set explicitly or move "
+                    "intermediate output to scratch, then retry"
+                )
+    return count, None
+
+
+def _push_task_workspace(arguments: dict[str, Any], task_id: str) -> bool:
+    """Mirror the conventional output directory in one filesync push.
+
+    The caller validated the tree with `_task_workspace_plan`; this
+    function performs the directory mirror only. It deliberately does not
+    use per-file pushes: the B13 freshness probe compares the remote
+    last-modified time with the local mtime, and a workspace file already
+    copied by an earlier progress sync would then look stale and block the
+    submission even though the Worker's local copy is the submitted one.
+    The trailing slash selects filesync's directory mode
+    (mcp/artifact/filesync.py:129-137 `_normalize_shared_path`), which
+    runs `mc mirror ... --overwrite` and preserves remote copies of files
+    deleted locally (deliverable history, not a hard delete).
+    """
+    sync_args = dict(arguments)
+    sync_args.update({
+        "action": "push",
+        "path": f"shared/tasks/{task_id}/{_TASK_WORKSPACE_DIR}/",
+        "exclude": list(_TASK_WORKSPACE_EXCLUDE),
+    })
+    return bool(_filesync(sync_args).get("ok"))
 
 
 def _push_task_files(
@@ -203,18 +453,19 @@ def _push_task_files(
     result_paths: list[str] | None,
     *,
     include_meta: bool = False,
+    sync_workspace: bool = False,
 ) -> bool:
     """The derived-file half of a task sync — everything the plain
     filesync push is allowed to write (spec.md, result.md, base/, result
     artifacts), never the meta commit.
 
-    ``include_meta=False`` (the default) is the ONLY mode the commit
+    `include_meta=False` (the default) is the ONLY mode the commit
     flow uses: the directory mirror excludes meta.json and the
     single-file path list can never contain it, so the meta reaches
-    storage only through ``_commit_task_meta`` (create-if-absent for
+    storage only through `_commit_task_meta` (create-if-absent for
     the first creation, If-Match otherwise).
 
-    ``include_meta=True`` has NO production caller since #1498: the
+    `include_meta=True` has NO production caller since #1498: the
     rolling-upgrade fallback it served (degrading to the pre-#1471
     unconditional push of meta.json against an old or absent controller)
     was removed in favour of a fail-closed controller_upgrade_required
@@ -223,6 +474,14 @@ def _push_task_files(
     regression surface for that clobber — the fail-closed tests go red
     the moment any production path pushes meta through it again.  It is
     never the first-push commit.
+
+    `sync_workspace=True` (submit_task, b2) is the list-mode caller's
+    automatic output-directory mirror: after the explicit result and
+    deliverable pushes the conventional workspace (minus scratch) is
+    mirrored as a directory. It is independent of `result_paths`: an
+    empty deliverable list still delivers workspace files. The directory
+    mode also never copies `workspace/.scratch/` (temporary work is not
+    synchronized).
     """
     task_prefix = f"shared/tasks/{task_id}"
     if result_paths is not None:
@@ -250,6 +509,8 @@ def _push_task_files(
                 commit_args.update({"action": action, "path": meta_path})
                 if not _filesync(commit_args).get("ok"):
                     return False
+        if sync_workspace and not _push_task_workspace(arguments, task_id):
+            return False
         return True
     dir_args = dict(arguments)
     dir_args.update({
@@ -259,6 +520,9 @@ def _push_task_files(
     dir_exclude = list(exclude) if exclude is not None else []
     if not include_meta and "meta.json" not in dir_exclude:
         dir_exclude.append("meta.json")
+    for pattern in _TASK_DIR_SCRATCH_EXCLUDE:
+        if pattern not in dir_exclude:
+            dir_exclude.append(pattern)
     if dir_exclude:
         dir_args["exclude"] = dir_exclude
     return bool(_filesync(dir_args).get("ok"))
@@ -574,6 +838,151 @@ def _remote_meta_consistent_read(
     )
 
 
+def _controller_task_meta_read(
+    task_id: str, team: str = ""
+) -> tuple[dict[str, Any] | None, str | None, str | None, bool]:
+    """Versioned task meta read against the Controller's meta endpoint
+    (GET /api/v1/tasks/{id}/meta) — the service-domain half of the task
+    path (#E-1 a++; the project path never uses it).
+
+    The endpoint is the commit-domain oracle: under the task write
+    cutover a task with a service row answers in the service's taskView
+    shape (a ``metadata_json`` key carrying the residual document) with
+    ETag = MD5 of the response bytes — the same domain the service
+    putTaskMeta expects as If-Match (row version or that digest). A task
+    unknown to the service answers in the legacy S3 document shape (or
+    404 when absent from both domains); those answers are reported, and
+    the caller falls back to the S3 bracket read, keeping the legacy
+    stack byte-identical to the pre-cutover behaviour.
+
+    Returns ``(doc, etag, error, task_view)``:
+
+    - ``(doc, etag, None, True)``   -> service taskView (body carries
+      metadata_json); ``doc`` = the view fields with the residual
+      document overlaid (the residual was sent verbatim at create time
+      and holds every non-typed field);
+    - ``(doc, etag, None, False)``  -> legacy S3 shape (the caller falls
+      back to the S3 bracket read);
+    - ``(None, None, None, False)``-> 404: the task is absent from the
+      service and from S3;
+    - ``(None, None, reason, False)`` -> read failure (endpoint missing
+      on an old stack, refused, or non-JSON after bounded retries).
+    """
+    base = _controller_base_url()
+    if not base:
+        return None, None, "AGENTTEAMS_CONTROLLER_URL is not set", False
+    url = f"{base}/api/v1/tasks/{urllib.parse.quote(task_id, safe='')}/meta"
+    if team:
+        url += f"?team={urllib.parse.quote(team, safe='')}"
+    last_error: str | None = None
+    for _attempt in range(1, _SYNC_META_READ_ATTEMPTS + 1):
+        request = urllib.request.Request(url, method="GET")
+        token = _controller_bearer_token()
+        if token:
+            request.add_header("Authorization", f"Bearer {token}")
+        if os.getenv("AGENTTEAMS_PROCESS_ID"):
+            request.add_header("X-AgentTeams-Process-ID", os.environ["AGENTTEAMS_PROCESS_ID"])
+        try:
+            with urllib.request.urlopen(
+                request, timeout=_COMMIT_META_TIMEOUT_SECONDS
+            ) as response:
+                status = response.status
+                body = response.read()
+                etag = (response.headers.get("ETag") or "").strip().strip('"') or None
+        except urllib.error.HTTPError as exc:
+            status = exc.code
+            try:
+                body = exc.read()
+            except OSError:
+                body = b""
+            if status == 404:
+                # Absent from the service and from S3 (the resolver
+                # stats the object before answering) — definitive.
+                return None, None, None, False
+            if status in (500, 502, 503, 504):
+                last_error = (
+                    f"the controller meta read returned {status}: {body[:200]!r}"
+                )
+                continue
+            # 400/403/others: not retryable; report so the caller can
+            # fall back to the S3 bracket read.
+            return (
+                None,
+                None,
+                f"the controller meta read was refused ({status}): {body[:200]!r}",
+                False,
+            )
+        except OSError as exc:  # URLError/timeout: retryable
+            last_error = (
+                f"controller unreachable for the task meta read (retryable): {exc}"
+            )
+            continue
+        if status != 200:
+            last_error = f"the controller meta read returned {status}"
+            continue
+        try:
+            payload = json.loads(body.decode("utf-8", errors="replace"))
+        except ValueError:
+            last_error = "the controller meta read returned a non-JSON body"
+            continue
+        if not isinstance(payload, dict):
+            last_error = "the controller meta read returned a non-object body"
+            continue
+        metadata = payload.get("metadata_json")
+        if isinstance(metadata, dict):
+            # Service taskView: the typed view fields plus the residual
+            # document form the protocol document (design Step 2:
+            # doc = {**typed fields, **metadata_json}).
+            doc = {k: v for k, v in payload.items() if k != "metadata_json"}
+            doc.update(metadata)
+            return doc, etag, None, True
+        return payload, etag, None, False
+    return None, None, last_error or "the controller meta read failed", False
+
+
+def _task_meta_versioned_read(
+    arguments: dict[str, Any],
+    task_id: str,
+    team: str,
+    meta_path: str,
+) -> tuple[dict[str, Any] | None, str | None, str | None, bool]:
+    """The task path's versioned read with commit-domain awareness
+    (#E-1 a++ Step 2; the project path is unchanged).
+
+    The task path reads through the Controller's meta endpoint first. A
+    service taskView answer is the authoritative versioned read in the
+    service domain (its ETag header is the If-Match domain the service
+    putTaskMeta expects). Any legacy-shape answer or read failure falls
+    back to the S3 bracket read — on a legacy stack that keeps the read
+    (and therefore the whole sync) byte-identical to the pre-cutover
+    behaviour, because the legacy controller's own answer is either
+    legacy-shaped or a 404 that the S3 probe re-decides.
+
+    Returns ``(snapshot, etag, error, service_domain)`` with the same
+    snapshot/etag/error semantics as ``_remote_meta_consistent_read``
+    (absent = (None, None, None)) plus the domain flag.
+    """
+    ctrl_doc, ctrl_etag, ctrl_error, task_view = _controller_task_meta_read(
+        task_id, team
+    )
+    if task_view:
+        return ctrl_doc, ctrl_etag, None, True
+    # Legacy shape, read failure, or 404: the S3 bracket read decides.
+    # On a legacy stack this is exactly the pre-cutover read; on a
+    # cutover stack it is the fallback for tasks without a service row
+    # (whose commit then fails closed against the service, same as
+    # today).
+    snapshot, etag, error = _remote_meta_consistent_read(arguments, meta_path)
+    if error is not None and ctrl_error is not None:
+        # Both domains unreadable: fail closed — the remote version is
+        # unknown, so a push including meta.json could clobber a
+        # concurrent cancellation.
+        return None, None, (
+            f"{error}; controller meta read also failed: {ctrl_error}"
+        ), False
+    return snapshot, etag, error, False
+
+
 def _commit_project_meta(project_id: str, meta: dict[str, Any], etag: str) -> dict[str, Any]:
     """Commit the merged meta through the controller's conditional
     endpoint: PUT {AGENTTEAMS_CONTROLLER_URL}/api/v1/projects/{id}/meta
@@ -588,9 +997,13 @@ def _commit_project_meta(project_id: str, meta: dict[str, Any], etag: str) -> di
       retry;
     - {"ok": False, ...}           -> everything else, fail-closed: 428
       (If-Match missing/unsatisfied), 503 (the backend cannot perform the
-      strict conditional write), 404/405 (the controller is too old for
-      the endpoint) and network errors. The caller must never degrade to
-      an unconditional push.
+      strict conditional write) and network errors;
+    - {"ok": False, "registry_miss"} -> 404/405 in ANY body shape: the
+      project meta WRITE endpoint is absent from the Controller
+      (pre-#1402, or removed in U4-4). That absence is exactly the
+      configuration in which no Controller-side writer exists for the
+      project meta, so the caller may degrade to the safe unconditional
+      push.
     """
     base = _controller_base_url()
     if not base:
@@ -644,12 +1057,35 @@ def _commit_project_meta(project_id: str, meta: dict[str, Any], etag: str) -> di
             "error": "the project meta changed after the read (409); re-snapshot and re-commit",
         }
     if status in (404, 405):
+        # Distinguish the endpoint's own not-found JSON (the project has no
+        # Controller-registry row — a teamharness-only project) from the old
+        # controller's mux default (the route itself is missing, rolling
+        # upgrade). A registry-miss project has no Controller-side writer
+        # (pause/resume/cancel touch registered projects only), so the
+        # caller may safely degrade to an unconditional push: #1471's
+        # clobber hazard only bites meta a Controller writer races.
+        # Any 404/405 (the endpoint's own JSON refusal or the mux default)
+        # means the project meta WRITE endpoint is absent from this
+        # Controller. That absence is exactly the configuration in which no
+        # Controller-side writer exists for the project meta: pre-#1402
+        # Controllers never wrote it (pause state did not exist), and
+        # post- Controllers moved the loop pause surface off the S3 meta
+        # (the service owns loop state in its DB). In the only window where
+        # a Controller writes the project meta (#1402- legacy loop
+        # handler, non-cutover), the PUT endpoint exists and answers 200/
+        # 409/428, so this branch never fires. Degrading to an unconditional
+        # push therefore never clobbers a concurrent writer; only genuine
+        # write failures (428/503/409, network) fail closed.
+        detail = text.strip()[:200] or "no body"
         return {
             "ok": False,
+            "registry_miss": True,
             "error": (
-                f"the controller answered {status} for PUT /api/v1/projects/<id>/meta; it "
-                "predates the conditional meta commit endpoint — fail closed instead of "
-                "degrading to an unconditional push"
+                f"the controller answered {status} for PUT "
+                "/api/v1/projects/<id>/meta (write endpoint is absent, e.g. "
+                f"removed in U4-4); no Controller-side writer exists for the "
+                "project meta, so the caller degrades to an unconditional "
+                f"push (endpoint response: {detail})"
             ),
         }
     if status == 428:
@@ -705,10 +1141,27 @@ def _merge_task_cancellation_state(
     - otherwise: the local copy is the base unchanged — the worker owns
       the rest (result fence, progress, transition history) and no other
       controller-side writer moves a task's status.
+
+    The snapshot's ``execution`` record is controller-owned too: the
+    execution endpoint rewrites it on every task restart (a new
+    generation, instance and process identity), and the conditional
+    commit refuses any body whose execution differs from the controller's
+    current one ("execution record is owned by the execution endpoint",
+    HTTP 403). The merge therefore mirrors the snapshot's execution
+    VERBATIM when present and DROPS a stale local record when the snapshot
+    carries none — the worker never fabricates or re-sends its own
+    execution state through the task meta endpoint, so the commit body
+    always matches the version it was read under and the ownership
+    validation (instance, process identity, active state) stays bound to
+    the execution the Controller itself registered.
     """
     merged = dict(local_meta or {})
     if snapshot is None:
         return merged
+    if "execution" in snapshot:
+        merged["execution"] = snapshot["execution"]
+    elif "execution" in merged:
+        del merged["execution"]
     if str(snapshot.get("status") or "") != "cancelled":
         return merged
     merged["status"] = "cancelled"
@@ -783,10 +1236,27 @@ def _commit_task_meta(
     Returns:
 
     - {"ok": True, "etag": <new>}  -> 200: the meta landed and the
-      response carries the new etag;
+      response carries the new etag — in the body ({"etag": ...}) on a
+      legacy controller, in the ETag header on a service-domain answer
+      (the taskView body has no etag field);
     - {"ok": False, "conflict"}    -> 409: the meta changed after the
       read, or it appeared for a create-if-absent (a cancellation or
       another writer landed); re-snapshot, re-merge and retry;
+    - {"ok": False, "service_domain": True, "not_found": True} -> 404
+      on a steady-state commit (#E-1 a+++/F3): the service putTaskMeta's
+      view-CAS path (a 32-hex If-Match) looks the row up before the CAS
+      and answers {"error": {"code": "not_found", ...}} when no
+      service-side row exists yet — the S3-only bootstrap state every
+      handoff-created task is in until its first registered commit.
+      The same signal as the 428 below: the caller registers the task
+      (POST /api/v1/tasks, metadata_json = the document just read) and
+      retries as an update commit;
+    - {"ok": False, "service_domain": True} -> 428 on a create-if-absent
+      attempt (#E-1 a++): the service putTaskMeta requires If-Match
+      (row version or view-CAS digest) and rejects If-None-Match: *
+      before any row lookup — the task has no service-side row yet. The
+      caller registers the task (POST /api/v1/tasks) and retries as an
+      update commit;
     - {"ok": False, "endpoint_missing",
       "code": "controller_upgrade_required"} -> AGENTTEAMS_CONTROLLER_URL
       is not set (no controller endpoint at all — the pre-endpoint
@@ -798,10 +1268,9 @@ def _commit_task_meta(
     - {"ok": False, ...}           -> everything else, fail-closed: 400
       (noncanonical or missing status), 403 (the cancellation is
       server-owned / the task is outside this caller's team), 404 with
-      the endpoint's own JSON body (the task is unknown), 428
-      (If-Match missing/unsatisfied), 503 (the backend cannot perform the
-      strict conditional write) and network errors. The caller must never
-      degrade to an unconditional push.
+      the endpoint's own JSON body (the task is unknown), 503 (the
+      backend cannot perform the strict conditional write) and network
+      errors. The caller must never degrade to an unconditional push.
     """
     base = _controller_base_url()
     if not base:
@@ -850,10 +1319,12 @@ def _commit_task_meta(
     token = _controller_bearer_token()
     if token:
         request.add_header("Authorization", f"Bearer {token}")
+    response_etag: str | None = None
     try:
         with urllib.request.urlopen(request, timeout=_COMMIT_META_TIMEOUT_SECONDS) as response:
             status = response.status
             body = response.read()
+            response_etag = (response.headers.get("ETag") or "").strip().strip('"') or None
     except urllib.error.HTTPError as exc:
         status = exc.code
         try:
@@ -872,6 +1343,12 @@ def _commit_task_meta(
         except ValueError:
             payload = {}
         new_etag = payload.get("etag") if isinstance(payload, dict) else None
+        if not new_etag and response_etag:
+            # #E-1 (a++): the service-domain commit answer carries the
+            # new version in the ETag header (the taskView body has no
+            # etag field); the legacy controller answers {"etag": ...}
+            # in the body, which is tried first above.
+            new_etag = response_etag
         if not new_etag:
             return {
                 "ok": False,
@@ -900,6 +1377,34 @@ def _commit_task_meta(
             payload = json.loads(text)
         except ValueError:
             payload = None
+        # #E-1 (a+++/F3): the service proxy's not-found envelope is
+        # nested ({"error": {"code": "not_found", "message": ...}});
+        # the legacy controller's own 404 refusals carry a top-level
+        # "message". The nested shape therefore identifies the
+        # service-domain answer: the putTaskMeta view-CAS path looked
+        # the row up before the CAS and found no row — the task's
+        # S3-only bootstrap state (the controller's handoff
+        # registration writes the S3 meta.json, not the service row).
+        # Signal it like the 428 create-if-absent answer: no
+        # service-side row yet, so the caller bootstraps the row from
+        # the document it just read (register branch) and retries.
+        if (
+            isinstance(payload, dict)
+            and isinstance(payload.get("error"), dict)
+            and payload["error"].get("code") == "not_found"
+        ):
+            return {
+                "ok": False,
+                "service_domain": True,
+                "not_found": True,
+                "error": (
+                    "the service answered not-found for the steady-state "
+                    f"task meta commit ({status}): the task has no "
+                    "service-side row yet and must be registered first "
+                    "(S3-only bootstrap state): "
+                    f"{text[:300]}"
+                ),
+            }
         if isinstance(payload, dict) and isinstance(payload.get("message"), str):
             return {
                 "ok": False,
@@ -918,12 +1423,30 @@ def _commit_task_meta(
                 "meta.json"
             ),
         }
-    if status in (400, 403, 428, 503):
+    if status == 428:
+        # #E-1 (a++): the service-domain signal. The service putTaskMeta
+        # answers 428 before any row lookup when If-Match is absent —
+        # which is exactly what a create-if-absent (If-None-Match: *)
+        # attempt looks like to it: the task has no service-side row
+        # yet. Not a permanent refusal: the caller registers the task
+        # (POST /api/v1/tasks, idempotent) and retries as an update
+        # commit. A legacy stack never surfaces this to TH (its
+        # create-if-absent PUT is answered directly).
+        return {
+            "ok": False,
+            "service_domain": True,
+            "error": (
+                "the service rejected the create-if-absent task meta commit "
+                f"(428); the task has no service-side row yet and must be "
+                f"registered first: {text[:300]}"
+            ),
+        }
+    if status in (400, 403, 503):
         # Every one of these is a permanent refusal for THIS body/version
         # (noncanonical or missing status, server-owned cancellation,
-        # If-Match rejected, backend without strict conditional
-        # writes): fail closed; never degrade to an unconditional push,
-        # and never retry the same body.
+        # backend without strict conditional writes): fail closed; never
+        # degrade to an unconditional push, and never retry the same
+        # body.
         return {
             "ok": False,
             "error": f"the controller rejected the conditional task meta commit ({status}): {text[:300]}",
@@ -931,6 +1454,100 @@ def _commit_task_meta(
     return {
         "ok": False,
         "error": f"the controller rejected the conditional task meta commit ({status}): {text[:300]}",
+    }
+
+
+def _register_task_on_controller(
+    task_id: str, meta: dict[str, Any], team: str = ""
+) -> dict[str, Any]:
+    """Register a task on the service domain (POST /api/v1/tasks) — the
+    first-creation half of the task write cutover (#E-1 a++ Step 1).
+
+    The service createTask accepts a caller-chosen ``id`` and persists
+    the whole protocol meta document as the initial ``metadata_json``
+    residual (the round-trip base: r1Backend.CreateTaskMeta sends it
+    verbatim), so a subsequent versioned update commit converges. The
+    Idempotency-Key is the task id: a replay with the same payload
+    returns the original 201 (byte replay); an id already registered —
+    including a concurrent creation with a different payload — answers
+    409 and the caller converges by re-reading and committing as an
+    update.
+
+    The body maps the task document onto the service create schema:
+    id / title / description / team_id / executing_team_id (= team_id) /
+    project_uid / task_kind="main" / room_id / metadata_json = the whole
+    document (design 12.1 feasibility point 3).
+
+    Returns ``{"ok": True}`` on 201 (or the idempotent 409 convergence),
+    ``{"ok": False, "error": ...}`` otherwise — the caller fails closed.
+    """
+    base = _controller_base_url()
+    if not base:
+        return {
+            "ok": False,
+            "error": (
+                "AGENTTEAMS_CONTROLLER_URL is not set; the task cannot be "
+                "registered on the service domain"
+            ),
+        }
+    doc = meta if isinstance(meta, dict) else {}
+    body = {
+        "id": task_id,
+        "title": str(doc.get("title") or task_id),
+        "description": str(doc.get("description") or ""),
+        "team_id": team,
+        "executing_team_id": team,
+        "project_uid": str(
+            doc.get("project_uid") or doc.get("project_id") or doc.get("projectId") or ""
+        ),
+        "task_kind": "main",
+        "room_id": str(doc.get("room_id") or doc.get("roomId") or ""),
+        "metadata_json": doc,
+    }
+    request = urllib.request.Request(
+        f"{base}/api/v1/tasks",
+        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+        method="POST",
+    )
+    request.add_header("Content-Type", "application/json")
+    request.add_header("Idempotency-Key", task_id)
+    if os.getenv("AGENTTEAMS_PROCESS_ID"):
+        request.add_header("X-AgentTeams-Process-ID", os.environ["AGENTTEAMS_PROCESS_ID"])
+    token = _controller_bearer_token()
+    if token:
+        request.add_header("Authorization", f"Bearer {token}")
+    try:
+        with urllib.request.urlopen(
+            request, timeout=_COMMIT_META_TIMEOUT_SECONDS
+        ) as response:
+            status = response.status
+            body_bytes = response.read()
+    except urllib.error.HTTPError as exc:
+        status = exc.code
+        try:
+            body_bytes = exc.read()
+        except OSError:
+            body_bytes = b""
+    except OSError as exc:  # URLError/timeout: the controller is unreachable
+        return {
+            "ok": False,
+            "error": (
+                f"controller unreachable for the task registration "
+                f"(retryable): {exc}"
+            ),
+        }
+    text = body_bytes.decode("utf-8", errors="replace")
+    if status == 201:
+        return {"ok": True}
+    if status == 409:
+        # Concurrent creation: the task already exists (or the
+        # idempotency key recorded a different payload). Converge: the
+        # caller re-reads the authoritative version and commits as an
+        # update.
+        return {"ok": True, "converged": True}
+    return {
+        "ok": False,
+        "error": f"task registration on the controller failed ({status}): {text[:300]}",
     }
 
 
@@ -976,9 +1593,12 @@ def _sync_project(
        consistent read observed (``_commit_project_meta``: PUT
        /api/v1/projects/{id}/meta with If-Match): 409 (the meta changed
        after the read — a pause or another writer) retries the whole
-       versioned read + merge + commit; every other failure (428/503/404/405
-       — the controller is too old or its backend cannot strict-CAS — and
-       network errors) fails closed;
+       versioned read + merge + commit; 404/405 in any body shape (the
+       write endpoint is absent — pre-#1402 or removed in U4-4, and that
+       absence is exactly the configuration with no Controller-side
+       writer for the project meta) degrades to the safe unconditional
+       push including meta.json; every other failure (428/503 and network
+       errors) fails closed;
     5. verify the commit by re-reading the remote meta: if any pause state
        carried into the merged set is absent — or, when the merged meta
        carries no pause state at all, if the live ETag is not the one the
@@ -1077,6 +1697,14 @@ def _sync_project(
                 # writer): re-read (versioned), re-merge and re-commit
                 # below.
                 continue
+            if commit.get("registry_miss"):
+                # The project has no Controller-registry row: no
+                # Controller-side writer can race its meta, so the
+                # unconditional directory push — including meta.json — is
+                # the safe commit for this registry-less project.
+                full_args = dict(dir_args)
+                full_args.pop("exclude", None)
+                return bool(_filesync(full_args).get("ok"))
             # 428/503/404/405, network, or an unexpected response: fail
             # closed; never degrade to an unconditional push.
             return False
@@ -1163,7 +1791,29 @@ def _load_authoritative_task_optional(
     caller keeps the legacy no-task compatibility while protocol
     enforcement is off — so the absence is reported as ``None`` instead of
     raising.
+
+    F4 (2026-11-26 d41 chain failure): under the task write cutover the
+    service row is the write authority, and the S3 meta.json object on
+    those stacks is the controller's registration snapshot — agent
+    credentials are storage-policy-denied from writing it, so an S3 pull
+    refreshes the local copy from a permanently plan-less document and
+    every dispatch-side read loses the task_plan ("task not found in
+    main task plan"). When the Controller meta endpoint answers in the
+    service taskView shape (a row exists), that document is the
+    authoritative read and the local copy is refreshed from it; any
+    legacy-shape answer, 404, or read failure falls through to the S3
+    pull below (byte-identical pre-cutover behaviour on legacy stacks).
     """
+    team = str(_runtime_team_name() or "").strip()
+    ctrl_doc, _ctrl_etag, _ctrl_error, task_view = _controller_task_meta_read(
+        task_id, team
+    )
+    if task_view and isinstance(ctrl_doc, dict) and ctrl_doc:
+        state_path = _task_state_path(arguments, task_id)
+        _write_json(state_path, ctrl_doc)
+        if not ctrl_doc.get("task_id") and ctrl_doc.get("taskId"):
+            ctrl_doc["task_id"] = str(ctrl_doc["taskId"])
+        return ctrl_doc
     if not _pull_task(arguments, task_id):
         # A failed pull is ambiguous: a brand-new task has no remote prefix
         # at all (the first delegation), while a storage failure has a
@@ -1324,6 +1974,37 @@ def _load_authoritative_task_versioned(
     )
 
 
+def _load_authoritative_task_versioned_domain(
+    arguments: dict[str, Any], task_id: str, team: str
+) -> tuple[dict[str, Any], str | None, bool]:
+    """The guarded path's authoritative read with commit-domain
+    awareness (#E-1 a++; the project path is unchanged).
+
+    On a task-write-cutover stack the service row is the write authority
+    and may have no S3 object at all (the service never writes storage):
+    the bracketed S3 read would answer "task not found" or bind the body
+    to an S3 ETag the service putTaskMeta can never match (a view-CAS
+    digest is the MD5 of the taskView bytes, not of the S3 document
+    bytes — the guarded commit would 409 on every attempt and fail
+    closed). The Controller meta read in the service taskView shape is
+    therefore preferred: its ETag header is in the same domain the
+    commit sends as If-Match. Any legacy-shape answer or read failure
+    falls back to the bracketed S3 read, keeping the legacy stack
+    byte-identical.
+
+    Returns ``(task, base_etag, service_domain)``.
+    """
+    ctrl_doc, ctrl_etag, _ctrl_error, task_view = _controller_task_meta_read(
+        task_id, team
+    )
+    if task_view and isinstance(ctrl_doc, dict) and ctrl_etag:
+        if not ctrl_doc.get("task_id") and ctrl_doc.get("id"):
+            ctrl_doc["task_id"] = str(ctrl_doc["id"])
+        return ctrl_doc, ctrl_etag, True
+    task, base_etag = _load_authoritative_task_versioned(arguments, task_id)
+    return task, base_etag, False
+
+
 def _task_meta_commit_landed(
     arguments: dict[str, Any], task_id: str, task: dict[str, Any]
 ) -> bool:
@@ -1377,17 +2058,37 @@ def _commit_task_guarded(
     team = str(_runtime_team_name() or "").strip()
     last_conflict = "the task changed concurrently"
     for _attempt in range(1, _TASK_COMMIT_ATTEMPTS + 1):
-        task, base_etag = _load_authoritative_task_versioned(arguments, task_id)
+        task, base_etag, base_service_domain = _load_authoritative_task_versioned_domain(
+            arguments, task_id, team
+        )
         result = mutate(task)
-        current, error = _remote_task_meta_etag(arguments, task_id)
-        if error:
-            raise ValueError(
-                f"{action}: cannot verify the authoritative task version before "
-                "the commit; refusing to write (retry)"
+        if base_service_domain:
+            # #E-1 (a++): the base version lives in the service domain
+            # (view-CAS ETag = MD5 of the taskView bytes) — the pre-write
+            # fast signal must compare against the same domain; the S3
+            # stat is a different domain (or absent on a cutover stack)
+            # and can never match.
+            _, current, current_error, _current_view = _controller_task_meta_read(
+                task_id, team
             )
-        if base_etag is not None and current != base_etag:
-            last_conflict = "a peer committed a newer task version during the commit window"
-            continue
+            if current_error is not None:
+                raise ValueError(
+                    f"{action}: cannot verify the authoritative task version before "
+                    "the commit; refusing to write (retry)"
+                )
+            if base_etag is not None and (current is None or current != base_etag):
+                last_conflict = "a peer committed a newer task version during the commit window"
+                continue
+        else:
+            current, error = _remote_task_meta_etag(arguments, task_id)
+            if error:
+                raise ValueError(
+                    f"{action}: cannot verify the authoritative task version before "
+                    "the commit; refusing to write (retry)"
+                )
+            if base_etag is not None and current != base_etag:
+                last_conflict = "a peer committed a newer task version during the commit window"
+                continue
         _write_task(arguments, task)
         if not _push_task_files(
             arguments,
@@ -1407,6 +2108,27 @@ def _commit_task_guarded(
                 f"{commit.get('error') or 'unknown controller error'}; failing "
                 "closed (never degrading to an unconditional push)"
             )
+        if base_service_domain:
+            # #E-1 (a++ Step 4 / F2): same coordination-plane mirror as
+            # _sync_task — the service commit landed authoritatively;
+            # the S3 meta.json (read by the handoff pending check) is
+            # re-pushed unguarded, loud on failure, never failing the
+            # commit.
+            mirror = _filesync(
+                dict(
+                    arguments,
+                    action="push",
+                    path=f"shared/tasks/{task_id}/meta.json",
+                )
+            )
+            if not mirror.get("ok"):
+                print(
+                    f"teamharness: F2 mirror of task {task_id} meta.json to "
+                    f"shared storage failed (the service commit already "
+                    f"landed; re-pushed on the next sync): "
+                    f"{mirror.get('error')}",
+                    file=sys.stderr,
+                )
         return task, result, True
     raise ValueError(f"{action}: {last_conflict}; reload and retry")
 

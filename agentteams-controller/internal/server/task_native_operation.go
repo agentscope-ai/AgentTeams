@@ -173,7 +173,12 @@ func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Req
 			return "", scope, false
 		}
 		scope.TaskID, scope.Team, scope.TaskKey = id, team, key
-		raw, err := h.oss.GetObject(r.Context(), key)
+		// Read the execution generation through the state backend seam
+		// (task/v1 design, the recovery cutover pattern): the file backend reads the same
+		// OSS object as before; the R1 backend reconstructs the document
+		// from the service row, where task documents live on cutover
+		// stacks and the OSS object never exists.
+		raw, _, err := h.taskState.ReadTask(r.Context(), key)
 		var task struct {
 			Kind         string `json:"task_kind"`
 			MainTaskID   string `json:"main_task_id"`
@@ -243,7 +248,15 @@ func (h *ProjectHandler) nativeOperationAuthority(r *http.Request, operation can
 	if operation.TaskKey == "" {
 		return map[string]any{"task": nil}, nil
 	}
-	data, err := h.oss.GetObject(r.Context(), operation.TaskKey)
+	// Read through the state backend seam (task/v1 design, the recovery cutover
+	// pattern): the file backend reads the same OSS object as before; the
+	// R1 backend reconstructs the document from the service row, where
+	// task documents live on cutover stacks and the OSS object never
+	// exists. Without the seam the fence could never verify a committed
+	// effect on an R1 stack — the create receipt dead-ended at "Task
+	// receipt not durably present" and the ledger stayed poisoned
+	// .
+	data, _, err := h.taskState.ReadTask(r.Context(), operation.TaskKey)
 	if errors.Is(err, os.ErrNotExist) {
 		return map[string]any{"task": nil}, nil
 	}
@@ -257,7 +270,7 @@ func (h *ProjectHandler) nativeOperationAuthority(r *http.Request, operation can
 			return nil, errors.New("main task identity unavailable")
 		}
 		mainKey := path.Join(path.Dir(path.Dir(operation.TaskKey)), mainID, "meta.json")
-		main, _, _, err := h.readTaskPlan(r.Context(), mainKey, "")
+		main, _, _, _, err := h.readTaskPlan(r.Context(), mainKey, "")
 		if err != nil {
 			return nil, err
 		}
@@ -354,15 +367,24 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 				return
 			}
 			// PlanTask commits the plan and every node in one conditional write
-			// before dispatch. Only a finished, uncertain first plan can reopen.
+			// before dispatch. A first plan whose finish never arrived is exactly as
+			// uncertain as a finished-but-unverified one, so both reopen once the
+			// authoritative task proves no plan was applied.
+			// A "started" plan may still be applying right now: reopening it on a
+			// concurrent begin would dispatch the same plan twice. Only an explicit
+			// "unknown" (finish never acknowledged) may be reopened after the
+			// authoritative Task proves nothing was applied.
 			retryPlan := saved.State == "unknown" && saved.Action == "plan" &&
 				saved.TaskKey == scope.TaskKey && saved.TaskID == scope.TaskID &&
 				authpkg.CallerFromContext(r.Context()).Role == authpkg.RoleTeamLeader &&
 				(input.Mode == "admit" && scope.Action == "get" || input.Mode == "begin" && scope.Action == "plan")
 			if retryPlan {
-				raw, err := h.oss.GetObject(r.Context(), saved.TaskKey)
+				// Task documents live in the state backend (service rows on cutover
+				// stacks; the OSS object never exists there), so verify through the
+				// backend seam instead of reading OSS directly.
+				raw, _, rerr := h.taskState.ReadTask(r.Context(), saved.TaskKey)
 				var task map[string]any
-				if err != nil || json.Unmarshal(raw, &task) != nil {
+				if rerr != nil || json.Unmarshal(raw, &task) != nil {
 					writeError(w, 503, "Task plan authority unavailable")
 					return
 				}
@@ -414,7 +436,88 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 					return
 				}
 			}
-			if !retryPlan && !rejectedAmend && !rejectedAccept && !retrySubmit {
+			// A begin whose finish never arrived is provable from the authoritative
+			// Task: status in_progress on the same Task means the begin effect
+			// committed, so the worker may resume instead of replaying the CLI. A
+			// status still assigned/planned proves the uncertain begin never
+			// committed; reopen that ledger slot so the worker can retry after
+			// recovery instead of being fenced out for the rest of the generation.
+			retryBegin := false
+			var beginResult map[string]any
+			if (saved.State == "unknown" || saved.State == "started") && saved.Action == "begin" &&
+				saved.TaskKey == scope.TaskKey && saved.TaskID == scope.TaskID &&
+				(authpkg.CallerFromContext(r.Context()).Role == authpkg.RoleWorker || authpkg.CallerFromContext(r.Context()).Role == authpkg.RoleTeamLeader) {
+				if task, ok := authority["task"].(taskResource); ok && task.ID == saved.TaskID {
+					if task.Status == "in_progress" {
+						retryBegin = true
+						beginResult = map[string]any{"ok": true, "task": task}
+					} else if task.Status == "assigned" || task.Status == "planned" {
+						retryBegin = true
+					}
+				}
+			}
+			// A review_missing rejection happens before the review/accept effect,
+			// so an uncertain accept on a still-submitted Task is provably
+			// unapplied. Reopen it after the reviewer records the missing review;
+			// otherwise the first review_missing 409 fenced the Leader out of every
+			// later accept of the same candidate.
+			retryAccept := false
+			if (saved.State == "unknown" || saved.State == "started") && saved.Action == "accept" &&
+				saved.TaskKey == scope.TaskKey && saved.TaskID == scope.TaskID &&
+				authpkg.CallerFromContext(r.Context()).Role == authpkg.RoleTeamLeader {
+				if task, ok := authority["task"].(taskResource); ok && task.ID == saved.TaskID && task.Status == "submitted" && task.ResultStatus == "" {
+					retryAccept = true
+				}
+			}
+			if retryBegin || retryAccept {
+				saved.State, saved.Result = "verified", beginResult
+				encoded, _ := json.Marshal(saved)
+				if err := store.PutObjectIfMatchStrict(r.Context(), key, encoded, contentETag(data)); err != nil {
+					writeError(w, http.StatusServiceUnavailable, "native operation ledger unavailable")
+					return
+				}
+				// The ledger was rewritten above; bind the next conditional write to
+				// the version this response just produced instead of the stale read
+				// ETag that would fail the reopened operation with a 409.
+				data = encoded
+				if retryBegin {
+					// Only a begin proven committed by the authoritative Task may be
+					// answered with a receipt: the harness treats mode=recovered as
+					// usable only when the result confirms the requested effect. An
+					// unapplied begin reopens the slot so the incoming operation
+					// executes (mode=execute) instead of returning a nil receipt.
+					if beginResult != nil && input.Mode == "begin" && (scope.Action == "begin" || scope.Action == "get") {
+						httputil.WriteJSON(w, 200, map[string]any{"mode": "recovered", "operationId": saved.ID, "result": beginResult})
+						return
+					}
+					// Begin took effect, or never did: let the incoming operation start
+					// a fresh slot rather than replaying a possibly side-effecting run.
+					saved.Intent, saved.Result = "", nil
+				} else {
+					saved.Intent = ""
+				}
+			}
+			// Symmetric to reopening a provably-unapplied slot: when the
+			// authoritative Task proves the uncertain mutation already committed,
+			// close the fence instead of answering mode=verify forever. The R1
+			// gateway writes through the service row, so the authoritative receipt
+			// is the service task view; the canonical Harness confirms that view.
+			fenceClosed := false
+			if !retryBegin && !retryAccept && !retrySubmit && (saved.State == "unknown" || saved.State == "started") &&
+				saved.TaskKey == scope.TaskKey && saved.TaskID == scope.TaskID {
+				receipt := canonicalAppliedReceipt(saved.Action, saved.SubmissionID, authoritativeTask)
+				if receipt != nil && (saved.Action != "submit" || saved.Generation == scope.Generation) {
+					saved.State, saved.Result = "verified", receipt
+					encoded, _ := json.Marshal(saved)
+					if err := store.PutObjectIfMatchStrict(r.Context(), key, encoded, contentETag(data)); err != nil {
+						writeError(w, http.StatusServiceUnavailable, "native operation ledger unavailable")
+						return
+					}
+					data = encoded
+					fenceClosed = true
+				}
+			}
+			if !retryPlan && !rejectedAmend && !rejectedAccept && !retrySubmit && !retryAccept && !retryBegin && !fenceClosed {
 				httputil.WriteJSON(w, 200, map[string]any{"mode": "verify", "operationId": saved.ID, "authority": authority})
 				return
 			}
@@ -469,7 +572,10 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 		}
 		saved.State, saved.Result = "verified", input.Result
 	} else {
-		task := coordinationMap(input.Result, "task")
+		// The legacy controller receipt wraps the task envelope as result.task;
+		// under the R1 cutover the CLI result is the flat service task view. The
+		// same authoritative identity is read from either spelling.
+		task := canonicalResultTask(input.Result)
 		if input.Result == nil || input.Result["ok"] == false {
 			writeError(w, 409, "verified canonical receipt required")
 			return
@@ -521,14 +627,33 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 				return
 			}
 			field := map[string]string{"plan": "planId", "submit": "submissionId", "complete": "completionId", "begin": "assignmentId"}[saved.Action]
-			if field != "" && (coordinationString(task, field) == "" || coordinationString(task, field) != coordinationString(actual, field)) {
-				writeError(w, 409, "canonical receipt identity changed")
-				return
+			if field != "" {
+				receiptID, actualID := coordinationString(task, field), coordinationString(actual, field)
+				if actualID == "" && saved.Action == "complete" && coordinationString(actual, "status") == "completed" {
+					// The R1 service row carries no protocol completionId residual:
+					// a completed authoritative main Task is the completion receipt,
+					// so the derived canonical receipt identity is accepted here.
+				} else if receiptID == "" || receiptID != actualID {
+					writeError(w, 409, "canonical receipt identity changed")
+					return
+				}
 			}
 			if saved.Action == "accept" || saved.Action == "reject" {
 				review := coordinationMap(input.Result, "review")
 				current := coordinationMap(actual, "review")
-				if coordinationString(review, "id") == "" || coordinationString(review, "id") != coordinationString(current, "id") || coordinationString(review, "submissionId") != saved.SubmissionID {
+				legacyReceipt := coordinationString(review, "id") != "" &&
+					coordinationString(review, "id") == coordinationString(current, "id") &&
+					coordinationString(review, "submissionId") == saved.SubmissionID
+				switch {
+				case legacyReceipt:
+					// The durable protocol review residual is the legacy receipt.
+				case canonicalServiceDecisionReceipt(saved.Action, saved.SubmissionID, review, actual):
+					// The R1 gateway synthesizes review.id
+					// "service-<action>:<submission>"; the authoritative decided
+					// service row is the proof for that exact candidate.
+				case len(review) == 0 && canonicalServiceDecisionApplied(saved.Action, saved.SubmissionID, task, actual):
+					// Flat service view without the legacy envelope.
+				default:
 					writeError(w, 409, "candidate decision authority changed")
 					return
 				}
@@ -587,4 +712,148 @@ func (h *ProjectHandler) nativeInputRefreshReceipt(w http.ResponseWriter, r *htt
 		return false
 	}
 	return true
+}
+
+// canonicalResultTask normalizes one canonical Tool receipt task. The legacy
+// controller receipt wraps it as result.task (camelCase taskResource); under the
+// R1 cutover the CLI returns the flat service task view (snake_case). Callers
+// must not depend on which backend produced the receipt.
+func canonicalResultTask(result map[string]any) map[string]any {
+	if task := coordinationMap(result, "task"); len(task) > 0 {
+		return task
+	}
+	id := coordinationString(result, "id")
+	if id == "" {
+		return nil
+	}
+	first := func(keys ...string) string {
+		for _, key := range keys {
+			if value := coordinationString(result, key); value != "" {
+				return value
+			}
+		}
+		return ""
+	}
+	return map[string]any{
+		"id":           id,
+		"status":       coordinationString(result, "status"),
+		"kind":         first("kind", "task_kind"),
+		"submissionId": first("submissionId", "submission_id"),
+		"completionId": first("completionId", "completion_id"),
+		"mainTaskId":   first("mainTaskId", "main_task_id"),
+	}
+}
+
+// canonicalServiceTaskView is the receipt the controller returns from the
+// authoritative R1 task row when a canonical mutation's effect is proven
+// applied. It carries only identities the row actually holds.
+func canonicalServiceTaskView(task taskResource) map[string]any {
+	view := map[string]any{"id": task.ID, "status": task.Status}
+	for key, value := range map[string]string{
+		"kind": task.Kind, "submissionId": task.SubmissionID, "mainTaskId": task.MainTaskID,
+	} {
+		if value != "" {
+			view[key] = value
+		}
+	}
+	return map[string]any{"ok": true, "task": view}
+}
+
+// canonicalAppliedReceipt returns a durable receipt when the authoritative Task
+// proves the uncertain mutation already committed. It is the symmetric half of
+// the retryBegin/retryAccept reopening: without it an applied-but-unconfirmed
+// canonical call stays fenced forever and later admissions answer mode=verify
+// even though the effect is visible on the Task.
+func canonicalAppliedReceipt(action, submission string, task taskResource) map[string]any {
+	if task.ID == "" || task.Status == "" {
+		return nil
+	}
+	matchesCandidate := submission == "" || task.SubmissionID == submission
+	switch action {
+	case "submit":
+		if (task.Status == "submitted" || task.Status == "completed") && task.SubmissionID != "" {
+			return canonicalServiceTaskView(task)
+		}
+	case "accept":
+		if task.Status == "completed" && task.SubmissionID != "" && matchesCandidate {
+			return canonicalServiceTaskView(task)
+		}
+	case "reject":
+		if (task.Status == "revision" || task.Status == "blocked") && task.SubmissionID != "" && matchesCandidate {
+			return canonicalServiceTaskView(task)
+		}
+	case "complete":
+		if task.Status == "completed" {
+			return canonicalServiceTaskView(task)
+		}
+	case "cancel":
+		if task.Status == "cancelled" {
+			return canonicalServiceTaskView(task)
+		}
+	}
+	return nil
+}
+
+// canonicalServiceDecisionApplied is the R1 receipt proof for accept/reject:
+// the authoritative service row shows the decision on the same candidate even
+// though the protocol review residual is not reconstructed there. Unknown or
+// mismatched identities keep the fence (fail closed).
+
+// canonicalServiceDecisionReceipt recognizes the controller-synthesized R1
+// decision receipt. The R1 gateway replies with the legacy envelope but the
+// service row carries no protocol review residual, so review.id is the
+// synthesized identity "service-<action>:<submission>". Accept it only for the
+// exact candidate, only with the matching decision/status, and only when the
+// authoritative task view shows the decided state (candidate matching is never
+// weakened).
+func canonicalServiceDecisionReceipt(action, submission string, review, actual map[string]any) bool {
+	if len(review) == 0 || submission == "" || (action != "accept" && action != "reject") {
+		return false
+	}
+	if coordinationString(review, "id") != "service-"+action+":"+submission ||
+		coordinationString(review, "submissionId") != submission {
+		return false
+	}
+	accepted, _ := review["accepted"].(bool)
+	if accepted != (action == "accept") {
+		return false
+	}
+	actualSubmission := coordinationString(actual, "submissionId")
+	if actualSubmission == "" {
+		actualSubmission = coordinationString(actual, "submission_id")
+	}
+	if actualSubmission != submission {
+		return false
+	}
+	status := coordinationString(actual, "status")
+	if coordinationString(review, "status") != status {
+		return false
+	}
+	if action == "accept" {
+		return status == "completed"
+	}
+	return status == "revision" || status == "blocked"
+}
+
+func canonicalServiceDecisionApplied(action, submission string, receipt, actual map[string]any) bool {
+	if submission == "" {
+		return false
+	}
+	for _, view := range []map[string]any{receipt, actual} {
+		candidate := coordinationString(view, "submissionId")
+		if candidate == "" {
+			candidate = coordinationString(view, "submission_id")
+		}
+		if candidate != submission {
+			return false
+		}
+	}
+	switch action {
+	case "accept":
+		return coordinationString(actual, "status") == "completed"
+	case "reject":
+		status := coordinationString(actual, "status")
+		return status == "revision" || status == "blocked"
+	}
+	return false
 }

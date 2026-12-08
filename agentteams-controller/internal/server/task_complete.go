@@ -14,7 +14,6 @@ import (
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
-	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 )
 
 type taskFinalArtifact struct {
@@ -103,7 +102,7 @@ func (h *ProjectHandler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 	sum := sha256.Sum256([]byte(input.Report))
 	digest := hex.EncodeToString(sum[:])
 	for attempt := 0; attempt < 3; attempt++ {
-		current, err := h.oss.GetObject(r.Context(), key)
+		current, currentVersion, err := h.taskState.ReadTask(r.Context(), key)
 		var task map[string]any
 		var raw map[string]json.RawMessage
 		if err != nil || json.Unmarshal(current, &task) != nil || json.Unmarshal(current, &raw) != nil {
@@ -147,7 +146,7 @@ func (h *ProjectHandler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			childKey := path.Join(path.Dir(path.Dir(key)), childID, "meta.json")
-			data, err := h.oss.GetObject(r.Context(), childKey)
+			data, _, err := h.taskState.ReadTask(r.Context(), childKey)
 			var child map[string]any
 			var childRaw map[string]json.RawMessage
 			if err != nil || json.Unmarshal(data, &child) != nil || json.Unmarshal(data, &childRaw) != nil || coordinationString(child, "task_id") != childID || coordinationString(child, "main_task_id") != id || coordinationString(child, "project_id") != coordinationString(task, "project_id") || coordinationString(child, "status") != "completed" || coordinationString(child, "assigned_to") != coordinationString(node, "assigned_to") {
@@ -179,7 +178,7 @@ func (h *ProjectHandler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 				writeError(w, 409, "accepted child report is not registered")
 				return
 			}
-			report, err := h.oss.GetObject(r.Context(), path.Dir(childKey)+"/artifacts/"+reportDigest)
+			report, err := h.taskState.ReadBlob(r.Context(), path.Dir(childKey)+"/artifacts/"+reportDigest)
 			actual := sha256.Sum256(report)
 			if err != nil || len(report) == 0 || hex.EncodeToString(actual[:]) != reportDigest {
 				writeError(w, 409, "accepted child report unavailable or changed")
@@ -208,7 +207,7 @@ func (h *ProjectHandler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 			return finalFiles[i].Name < finalFiles[j].Name
 		})
 		for _, file := range finalFiles {
-			data, err := h.oss.GetObject(r.Context(), path.Join(path.Dir(path.Dir(key)), file.TaskID, "artifacts", file.SHA256))
+			data, err := h.taskState.ReadBlob(r.Context(), path.Join(path.Dir(path.Dir(key)), file.TaskID, "artifacts", file.SHA256))
 			if err != nil {
 				writeError(w, 503, "final artifact publication check unavailable")
 				return
@@ -218,19 +217,14 @@ func (h *ProjectHandler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		strict, canCommit := h.oss.(conditionalWriter)
-		create, canCreate := h.oss.(createIfAbsentWriter)
-		if !canCommit || !canCreate {
-			writeError(w, 503, "conditional task storage required")
+		blob := path.Dir(key) + "/artifacts/" + digest
+		created, _, err := h.taskState.StoreCandidateBlob(r.Context(), blob, []byte(input.Report))
+		if err != nil {
+			writeError(w, 503, "final report upload unavailable")
 			return
 		}
-		blob := path.Dir(key) + "/artifacts/" + digest
-		if err := create.PutObjectIfNoneMatchStrict(r.Context(), blob, []byte(input.Report)); err != nil {
-			if !errors.Is(err, oss.ErrPreconditionFailed) {
-				writeError(w, 503, "final report upload unavailable")
-				return
-			}
-			saved, readErr := h.oss.GetObject(r.Context(), blob)
+		if !created {
+			saved, readErr := h.taskState.ReadBlob(r.Context(), blob)
 			if readErr != nil || sha256.Sum256(saved) != sum {
 				writeError(w, 503, "final report verification failed")
 				return
@@ -280,8 +274,8 @@ func (h *ProjectHandler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 413, "completion exceeds task record limit")
 			return
 		}
-		if err := strict.PutObjectIfMatchStrict(r.Context(), key, next, contentETag(current)); err != nil {
-			if errors.Is(err, oss.ErrPreconditionFailed) {
+		if _, err := h.taskState.CommitTaskMeta(r.Context(), key, next, currentVersion); err != nil {
+			if errors.Is(err, ErrTaskVersionConflict) {
 				continue
 			}
 			writeError(w, 503, "completion commit uncertain; retry unchanged report")

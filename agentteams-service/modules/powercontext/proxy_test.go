@@ -1,0 +1,112 @@
+package powercontext
+
+import (
+	"context"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestProxyExactRoutes(t *testing.T) {
+	dir := t.TempDir()
+	socket := filepath.Join(dir, "pc.sock")
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var gotPath, gotQuery, gotMethod, gotBody string
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotQuery, gotMethod = r.URL.Path, r.URL.RawQuery, r.Method
+		raw, _ := io.ReadAll(r.Body)
+		gotBody = string(raw)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})}
+	go server.Serve(ln)
+	defer server.Close()
+
+	p := &Proxy{Socket: socket}
+	req := httptest.NewRequest(http.MethodPost, "/internal/v1/mem/search?limit=5", strings.NewReader(`{"q":"x"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	p.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || gotPath != "/v1/atomic-memory/search" || gotQuery != "limit=5" || gotMethod != http.MethodPost || gotBody != `{"q":"x"}` {
+		t.Fatalf("proxy = %d path=%q query=%q method=%q body=%q", rec.Code, gotPath, gotQuery, gotMethod, gotBody)
+	}
+
+	for _, u := range []string{"/internal/v1/mem/artifacts", "/internal/v1/mem/../scopes", "/v1/scopes"} {
+		req := httptest.NewRequest(http.MethodGet, u, nil)
+		rec := httptest.NewRecorder()
+		p.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("%s = %d, want 404", u, rec.Code)
+		}
+	}
+}
+
+type fakeGuard struct{ ok bool }
+
+func (f fakeGuard) Exists(context.Context, string) (bool, error) { return f.ok, nil }
+
+func TestProxyScopeGuard(t *testing.T) {
+	p := &Proxy{Socket: filepath.Join(t.TempDir(), "missing.sock"), ScopeGuard: fakeGuard{}}
+	for body, want := range map[string]int{
+		"{}":                   http.StatusBadRequest,
+		`{"scope_id":"scp_x"}`: http.StatusForbidden,
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/internal/v1/mem/search", strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		p.Handler().ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Fatalf("body %s = %d, want %d", body, rec.Code, want)
+		}
+	}
+}
+
+type fakeActors struct{ scope string }
+
+func (f fakeActors) ScopeForString(context.Context, string, string) (string, error) {
+	return f.scope, nil
+}
+
+func TestProxyActorScope(t *testing.T) {
+	p := &Proxy{Socket: filepath.Join(t.TempDir(), "missing.sock"), RequireActor: true, ActorScopes: fakeActors{scope: "scp_1"}}
+	cases := []struct {
+		name   string
+		actor  bool
+		scope  string
+		status int
+	}{
+		{"missing actor", false, "scp_1", http.StatusUnauthorized},
+		{"wrong scope", true, "scp_2", http.StatusForbidden},
+		{"match", true, "scp_1", http.StatusServiceUnavailable},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest(http.MethodPost, "/internal/v1/mem/search", strings.NewReader(`{"scope_id":"`+tc.scope+`"}`))
+		if tc.actor {
+			req.Header.Set("X-AT-Actor-Type", "project")
+			req.Header.Set("X-AT-Actor-ID", "prj_1")
+		}
+		rec := httptest.NewRecorder()
+		p.Handler().ServeHTTP(rec, req)
+		if rec.Code != tc.status {
+			t.Fatalf("%s = %d, want %d", tc.name, rec.Code, tc.status)
+		}
+	}
+}
+
+func TestProxyUnavailable(t *testing.T) {
+	p := &Proxy{Socket: filepath.Join(t.TempDir(), "missing.sock"), Timeout: time.Second}
+	req := httptest.NewRequest(http.MethodGet, "/internal/v1/mem/scopes", nil)
+	rec := httptest.NewRecorder()
+	p.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("unavailable = %d", rec.Code)
+	}
+}

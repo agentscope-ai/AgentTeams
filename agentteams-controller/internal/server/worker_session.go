@@ -114,10 +114,30 @@ func (h *WorkerMatrixHandler) sessionView(w http.ResponseWriter, r *http.Request
 		if !ok {
 			return nil, false
 		}
-		data, err := h.deps.OSS.GetObject(r.Context(), key)
+		// the recovery cutover seam (task/v1 design): read the authoritative task document
+		// through the state backend selected by the recovery cutover. On an R1
+		// stack the document lives in the service row and the OSS object never
+		// exists, so a classic read 503s the worker's post-claim session lookup
+		// and loops it in RecoveryUnavailable .
+		var data []byte
+		var err error
+		cut := h.recovery.recoveryCutover()
+		if f, e2 := os.OpenFile("/tmp/wsh1-dbg.log", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644); e2 == nil {
+			fmt.Fprintf(f, "ts=%s probe-task=%s key=%s cutover=%v\n", time.Now().UTC().Format("15:04:05.000"), id, key, cut)
+			f.Close()
+		}
+		if cut {
+			data, _, err = h.deps.TaskStateBackend.ReadTask(r.Context(), key)
+		} else {
+			data, err = h.deps.OSS.GetObject(r.Context(), key)
+		}
 		var task map[string]json.RawMessage
 		var actualID string
 		if err != nil || json.Unmarshal(data, &task) != nil || json.Unmarshal(task["task_id"], &actualID) != nil || actualID != id {
+			if f, e2 := os.OpenFile("/tmp/wsh1-dbg.log", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644); e2 == nil {
+				fmt.Fprintf(f, "ts=%s FAIL err=%v dataLen=%d task_id_raw=%s actualID=%s wantID=%s\n", time.Now().UTC().Format("15:04:05.000"), err, len(data), string(task["task_id"]), actualID, id)
+				f.Close()
+			}
 			writeError(w, 503, "Task authority unavailable")
 			return nil, false
 		}

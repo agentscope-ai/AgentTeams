@@ -15,7 +15,6 @@ import (
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
-	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 )
 
 type taskReviewRequest struct {
@@ -87,7 +86,7 @@ func (h *ProjectHandler) ReviewTask(accepted bool) http.HandlerFunc {
 			return
 		}
 		for attempt := 0; attempt < 3; attempt++ {
-			body, err := h.oss.GetObject(r.Context(), key)
+			body, bodyVersion, err := h.taskState.ReadTask(r.Context(), key)
 			var task map[string]any
 			var raw map[string]json.RawMessage
 			if err != nil || json.Unmarshal(body, &task) != nil || json.Unmarshal(body, &raw) != nil {
@@ -100,7 +99,7 @@ func (h *ProjectHandler) ReviewTask(accepted bool) http.HandlerFunc {
 				return
 			}
 			mainKey := path.Join(path.Dir(path.Dir(key)), mainID, "meta.json")
-			mainBody, err := h.oss.GetObject(r.Context(), mainKey)
+			mainBody, _, err := h.taskState.ReadTask(r.Context(), mainKey)
 			var main map[string]any
 			if err != nil || json.Unmarshal(mainBody, &main) != nil || coordinationString(main, "task_id") != mainID || coordinationString(main, "task_kind") != "main" {
 				writeError(w, 503, "main task snapshot unavailable")
@@ -219,17 +218,12 @@ func (h *ProjectHandler) ReviewTask(accepted bool) http.HandlerFunc {
 			task["reviewed_at"] = time.Now().UTC().Format(time.RFC3339)
 			appendTaskOperationHistory(task, previousStatus, status, "review_task", review.Actor)
 			next, _ := json.Marshal(task)
-			strict, supported := h.oss.(conditionalWriter)
-			if !supported {
-				writeError(w, 503, "conditional task storage required")
-				return
-			}
 			if len(next) > taskMetaCommitMaxBytes {
 				writeError(w, 413, "review exceeds task record limit")
 				return
 			}
-			if err := strict.PutObjectIfMatchStrict(r.Context(), key, next, contentETag(body)); err != nil {
-				if errors.Is(err, oss.ErrPreconditionFailed) {
+			if _, err := h.taskState.CommitTaskMeta(r.Context(), key, next, bodyVersion); err != nil {
+				if errors.Is(err, ErrTaskVersionConflict) {
 					continue
 				}
 				writeError(w, 503, "review commit uncertain; retry unchanged decision")
@@ -323,7 +317,7 @@ func (h *ProjectHandler) verifyTaskReviewCandidate(r *http.Request, key, id stri
 	if resultPath != "shared/tasks/"+id+"/artifacts/"+reportDigest || summary != submission.Request.Summary || resultStatus != submission.Request.Status {
 		return fmt.Errorf("candidate projections do not match the immutable submission")
 	}
-	stored, err := h.oss.GetObject(r.Context(), path.Dir(key)+"/artifacts/"+reportDigest)
+	stored, err := h.taskState.ReadBlob(r.Context(), path.Dir(key)+"/artifacts/"+reportDigest)
 	if err != nil || sha256.Sum256(stored) != reportSum {
 		return fmt.Errorf("candidate report unavailable or changed")
 	}
@@ -348,12 +342,8 @@ func (h *ProjectHandler) projectTaskOutcome(ctx context.Context, key string, chi
 		return nil, fmt.Errorf("review snapshot no longer matches candidate")
 	}
 	mainKey := path.Join(path.Dir(path.Dir(key)), mainID, "meta.json")
-	strict, supported := h.oss.(conditionalWriter)
-	if !supported {
-		return nil, oss.ErrConditionalUnsupported
-	}
 	for attempt := 0; attempt < 3; attempt++ {
-		body, err := h.oss.GetObject(ctx, mainKey)
+		body, bodyVersion, err := h.taskState.ReadTask(ctx, mainKey)
 		var main map[string]any
 		if err != nil || json.Unmarshal(body, &main) != nil {
 			return nil, fmt.Errorf("main task snapshot unavailable")
@@ -425,15 +415,15 @@ func (h *ProjectHandler) projectTaskOutcome(ctx context.Context, key string, chi
 		if len(next) > taskMetaCommitMaxBytes {
 			return nil, fmt.Errorf("main task record limit exceeded")
 		}
-		if err := strict.PutObjectIfMatchStrict(ctx, mainKey, next, contentETag(body)); err != nil {
-			if errors.Is(err, oss.ErrPreconditionFailed) {
+		if _, err := h.taskState.CommitTaskMeta(ctx, mainKey, next, bodyVersion); err != nil {
+			if errors.Is(err, ErrTaskVersionConflict) {
 				continue
 			}
 			return nil, err
 		}
 		return main, nil
 	}
-	return nil, oss.ErrPreconditionFailed
+	return nil, ErrTaskVersionConflict
 }
 
 func (h *ProjectHandler) writeTaskReview(w http.ResponseWriter, r *http.Request, key, id, team string, child map[string]any, review taskReview) {
@@ -450,7 +440,7 @@ func (h *ProjectHandler) writeTaskReview(w http.ResponseWriter, r *http.Request,
 		if dispatchErr := h.reconcileTaskPlan(r.Context(), mainKey); dispatchErr != nil {
 			dispatch = "pending"
 		}
-		if latest, _, _, readErr := h.readTaskPlan(r.Context(), mainKey, ""); readErr == nil {
+		if latest, _, _, _, readErr := h.readTaskPlan(r.Context(), mainKey, ""); readErr == nil {
 			var receiptErr error
 			assignments, receiptErr = h.taskPlanAssignments(r.Context(), mainKey, latest)
 			if receiptErr != nil {

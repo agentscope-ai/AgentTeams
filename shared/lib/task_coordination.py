@@ -119,6 +119,20 @@ def notification(content, room, sender, own, *, fetch=controller_json, event_id=
         kind = canonical["kind"]
         if kind in {"task_assigned", "task_submitted"}:
             task = verified_get("tasks/" + urllib.parse.quote(canonical["task_id"], safe="") + "/meta")
+            # Coordination generation fields (notifyTxn, assigned_to,
+            # project_id) live in the tasks.metadata_json column; the
+            # controller API faithfully mirrors the DB schema without
+            # top-level materialization, so overlay the JSON object onto the
+            # top level before the membership and generation checks below.
+            _meta_json = task.get("metadata_json") or {}
+            if isinstance(_meta_json, str):
+                try:
+                    _meta_json = json.loads(_meta_json)
+                except (TypeError, ValueError):
+                    _meta_json = {}
+            if isinstance(_meta_json, dict):
+                for _key, _value in _meta_json.items():
+                    task.setdefault(_key, _value)
             if (task.get("main_task_id", "") != canonical.get("main_task_id", "")
                     or (task.get("project_id") or "") != (canonical.get("project_id") or "")):
                 raise IgnoredNotification("task membership changed")

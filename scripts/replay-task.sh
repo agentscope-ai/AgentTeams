@@ -322,18 +322,25 @@ MANAGER_FULL_ID="@${MANAGER_USER}:${MATRIX_DOMAIN}"
 
 log "Waiting for Manager agent to be ready..."
 
-# Phase 1: Wait for OpenClaw gateway to be healthy inside the container
+# Phase 1: Wait for OpenClaw gateway to be healthy inside the container.
+# QwenPaw/Hermes managers do not expose the OpenClaw health command; callers can
+# set REPLAY_SKIP_GATEWAY_CHECK=1 and rely on the Matrix room readiness check.
 GATEWAY_READY=false
-while [ "${READY_ELAPSED}" -lt "${READY_TIMEOUT}" ]; do
-    if docker exec "${MANAGER_CONTAINER}" openclaw gateway health --json 2>/dev/null | grep -q '"ok"' 2>/dev/null; then
-        GATEWAY_READY=true
-        log "Manager OpenClaw gateway is healthy"
-        break
-    fi
-    sleep 5
-    READY_ELAPSED=$((READY_ELAPSED + 5))
-    printf "\r\033[36m[replay]\033[0m Waiting for OpenClaw gateway... (%ds/%ds)" "${READY_ELAPSED}" "${READY_TIMEOUT}"
-done
+if [ "${REPLAY_SKIP_GATEWAY_CHECK:-0}" = "1" ]; then
+    GATEWAY_READY=true
+    log "Skipping OpenClaw gateway check"
+else
+    while [ "${READY_ELAPSED}" -lt "${READY_TIMEOUT}" ]; do
+        if docker exec "${MANAGER_CONTAINER}" openclaw gateway health --json 2>/dev/null | grep -q '"ok"' 2>/dev/null; then
+            GATEWAY_READY=true
+            log "Manager OpenClaw gateway is healthy"
+            break
+        fi
+        sleep 5
+        READY_ELAPSED=$((READY_ELAPSED + 5))
+        printf "\r\033[36m[replay]\033[0m Waiting for OpenClaw gateway... (%ds/%ds)" "${READY_ELAPSED}" "${READY_TIMEOUT}"
+    done
+fi
 
 if [ "${GATEWAY_READY}" != "true" ]; then
     error "Manager OpenClaw gateway did not become healthy within ${READY_TIMEOUT}s. Check: docker logs ${MANAGER_CONTAINER}"

@@ -1,0 +1,117 @@
+name: Test agentteams-service
+
+# R1 service module CI: independent Go module, independent gates.
+# The repository-wide workflows are untouched (the service is additive).
+# Database = seekdb / OceanBase (MySQL-compatible protocol); no MySQL server is provisioned.
+on:
+  pull_request:
+    paths:
+      - 'agentteams-service/**'
+      - '.github/workflows/test-agentteams-service.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'agentteams-service/**'
+      - '.github/workflows/test-agentteams-service.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-agentteams-service-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: agentteams-service
+
+jobs:
+  unit:
+    name: fmt / vet / build / test -race
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: agentteams-service/go.mod
+          cache-dependency-path: agentteams-service/go.sum
+      - name: gofmt
+        run: |
+          files=$(gofmt -l .)
+          if [ -n "$files" ]; then echo "not gofmt-clean:"; echo "$files"; exit 1; fi
+      - run: go vet ./...
+      - run: go build ./...
+      - run: go test -race -count=1 ./...
+
+  integration:
+    name: real seekdb / OceanBase (integration tag)
+    needs: unit
+    runs-on: ubuntu-latest
+    services:
+      seekdb:
+        image: oceanbase/seekdb:latest
+        ports:
+          - 2881:2881
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: agentteams-service/go.mod
+          cache-dependency-path: agentteams-service/go.sum
+      - name: wait for seekdb
+        run: |
+          for i in $(seq 1 60); do
+            if mysql --protocol=TCP -h127.0.0.1 -P2881 -uroot -e 'SELECT 1' >/dev/null 2>&1; then echo seekdb-ready; break; fi
+            sleep 2
+          done
+          mysql --protocol=TCP -h127.0.0.1 -P2881 -uroot -e 'SELECT VERSION()'
+      - name: create res/ops/work schema
+        run: mysql --protocol=TCP -h127.0.0.1 -P2881 -uroot -e 'CREATE DATABASE IF NOT EXISTS res; CREATE DATABASE IF NOT EXISTS ops; CREATE DATABASE IF NOT EXISTS work;'
+      - name: integration tests
+        env:
+          AGENTTEAMS_TEST_RES_DSN: 'root:@tcp(127.0.0.1:2881)/res?parseTime=true&loc=UTC'
+          AGENTTEAMS_TEST_OPS_DSN: 'root:@tcp(127.0.0.1:2881)/ops?parseTime=true&loc=UTC'
+        run: go test -tags integration -count=1 ./test/integration/...
+
+  e2e:
+    name: real binary against fake controller
+    needs: unit
+    runs-on: ubuntu-latest
+    services:
+      seekdb:
+        image: oceanbase/seekdb:latest
+        ports:
+          - 2881:2881
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: agentteams-service/go.mod
+          cache-dependency-path: agentteams-service/go.sum
+      - name: wait for seekdb
+        run: |
+          for i in $(seq 1 60); do
+            if mysql --protocol=TCP -h127.0.0.1 -P2881 -uroot -e 'SELECT 1' >/dev/null 2>&1; then echo seekdb-ready; break; fi
+            sleep 2
+          done
+          mysql --protocol=TCP -h127.0.0.1 -P2881 -uroot -e 'SELECT VERSION()'
+      - name: create res/ops schema
+        run: mysql --protocol=TCP -h127.0.0.1 -P2881 -uroot -e 'CREATE DATABASE IF NOT EXISTS res; CREATE DATABASE IF NOT EXISTS ops;'
+      - name: e2e (boot, auth, create/list, SIGTERM)
+        env:
+          AGENTTEAMS_TEST_RES_DSN: 'root:@tcp(127.0.0.1:2881)/res?parseTime=true&loc=UTC'
+          AGENTTEAMS_TEST_OPS_DSN: 'root:@tcp(127.0.0.1:2881)/ops?parseTime=true&loc=UTC'
+        run: go test -tags e2e -count=1 ./test/e2e/...
+
+  image:
+    name: container image builds
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: build
+        uses: docker/build-push-action@v6
+        with:
+          context: agentteams-service
+          push: false
+          tags: agentteams-service:ci

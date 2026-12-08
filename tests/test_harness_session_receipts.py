@@ -225,6 +225,27 @@ class HarnessReceiptTests(unittest.TestCase):
                 scan_inputs(self.receipts, runtime, {})
                 self.assertIn(("$" + runtime, "read"), self.states())
 
+    def test_pi_custom_entry_markers_acknowledge_committed_input(self):
+        agent_dir = self.root / "pi-agent"
+        session_dir = agent_dir / "sessions" / "--workspace--"
+        session_dir.mkdir(parents=True)
+        session_path = session_dir / "session.jsonl"
+        rows = [
+            {"type": "message", "id": "e1", "parentId": None, "message": {"role": "user"}},
+            {"type": "custom", "customType": "teamharness_receipt",
+             "data": {"room_id": "!room:hs", "event_id": "$pi-input"},
+             "id": "e2", "parentId": "e1", "timestamp": "2026-12-03T00:00:00Z"},
+            {"type": "custom", "customType": "teamharness_receipt",
+             "data": {"room_id": "not-a-room", "event_id": "not-an-event"},
+             "id": "e3", "parentId": "e2", "timestamp": "2026-12-03T00:00:01Z"},
+        ]
+        session_path.write_text("\n".join(json.dumps(row) for row in rows) + "\n")
+        with patch.dict(os.environ, {"PI_CODING_AGENT_DIR": str(agent_dir)}):
+            scan_inputs(self.receipts, "pi", {})
+        self.assertIn(("$pi-input", "read"), self.states())
+        self.assertNotIn(("not-an-event", "read"), self.states())
+
+
     def test_managed_codex_journal_cannot_ack_an_assignment(self):
         path = self.root / "runtime/codex-bridge-state.json"
         path.parent.mkdir()

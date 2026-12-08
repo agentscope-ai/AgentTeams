@@ -112,6 +112,15 @@ type MemberContext struct {
 	// resolveLlmTuningEnv for the projection rules.
 	TeamLlmTuning map[string]string
 
+	// OperatorPermissionLevel is the permission level of the admin Human
+	// (Team.spec.admin.name -> Human.spec.permissionLevel: 1 = systemAdmin/L1,
+	// 2 = team member, 3 = worker) of the Team that owns this member, resolved
+	// by the owning reconciler. 0 means unknown or no owning team with an
+	// admin. When 1, buildMemberWorkerEnv injects
+	// QWENPAW_OPERATOR_PERMISSION_LEVEL=1 so the QwenPaw runtime approval
+	// gate is bypassed for L1-operated deployments (AgentTeams ISSUE-6).
+	OperatorPermissionLevel int
+
 	// Generation / ObservedGeneration are metadata included in logs to aid
 	// debugging. They are NOT used for spec-change detection — callers must
 	// set SpecChanged explicitly (see field doc below).
@@ -1078,6 +1087,18 @@ func buildMemberWorkerEnv(ctx context.Context, d MemberDeps, m MemberContext, pr
 	// priority (merged after, below).
 	for k, v := range resolveLlmTuningEnv(m, logger) {
 		workerEnv[k] = v
+	}
+	// Operator permission level (AgentTeams ISSUE-6): a deployment whose
+	// owning Team's admin is an L1/systemAdmin human (permissionLevel == 1)
+	// runs with the QwenPaw runtime approval gate disabled via
+	// QWENPAW_OPERATOR_PERMISSION_LEVEL=1. An explicit spec.env declaration
+	// of the same key always wins, so only inject when the user did not
+	// declare it (mergeUserEnv below drops user values that collide with
+	// keys already present here).
+	if m.OperatorPermissionLevel == 1 {
+		if _, explicit := m.Spec.Env["QWENPAW_OPERATOR_PERMISSION_LEVEL"]; !explicit {
+			workerEnv["QWENPAW_OPERATOR_PERMISSION_LEVEL"] = "1"
+		}
 	}
 	mergeUserEnv(workerEnv, m.Spec.Env, logger, string(m.Role)+"/"+m.Name)
 	return workerEnv, nil

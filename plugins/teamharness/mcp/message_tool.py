@@ -26,6 +26,13 @@ _publish_workspace_artifact = refs.proxy("_publish_workspace_artifact")
 
 
 SELF_TRIGGER_MESSAGE_TYPES = {"PROJECT_REQUESTED"}
+# Wake-semantic message types: in API coordination mode the leader's task
+# semantics normally flow through the coordination API and Matrix sends are
+# progress projections (progress_only). A rejected submission (task status
+# revision) emits no task event, so the REVISION_REQUEST message itself is
+# the only wake path for the target worker (AgentTeams ISSUE-A L1,
+# adjudication 2026-11-28) and must not carry the progress_only flag.
+WAKE_SEMANTIC_MESSAGE_TYPES = {"REVISION_REQUEST"}
 TEAMHARNESS_TRIGGER_CONTENT_KEY = "m.teamharness.trigger"
 
 
@@ -583,7 +590,11 @@ def message(arguments: dict[str, Any], deps: MessageToolDeps) -> dict[str, Any]:
     if api_coordination:
         if _message_type(arguments) in SELF_TRIGGER_MESSAGE_TYPES:
             return {"ok": False, "error": "API coordination does not dispatch through Matrix; use projectflow start_project or taskflow delegate_task"}
-        content["org.agentteams.progress_only"] = True
+        # Wake-semantic messages skip the progress_only projection so the
+        # receiving worker's channel processes them as wake events
+        # (mention-gated as any other room message).
+        if _message_type(arguments) not in WAKE_SEMANTIC_MESSAGE_TYPES:
+            content["org.agentteams.progress_only"] = True
     coordinator_route = arguments.get("coordinatorReplyRoute")
     if manager_handoff:
         coordinator_route = {"channel": "matrix", "target_session": target_id, "target_user": _matrix_user_id()}

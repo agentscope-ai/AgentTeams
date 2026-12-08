@@ -525,6 +525,9 @@ def test_commit_task_meta_maps_old_controller_responses(server: Any, monkeypatch
     def ok_response(payload: bytes) -> Any:
         class _Response:
             status = 200
+            # A legacy controller answer carries the version in the body,
+            # not in an ETag header: keep the header set empty.
+            headers: dict[str, str] = {}
 
             def read(self) -> bytes:
                 return payload

@@ -500,7 +500,7 @@ func isSDKNotFound(err error) bool {
 	// Only a missing *object* is a not-found. A 404 for the bucket (wrong
 	// bucket name, missing bucket, IAM misconfiguration) must stay an error:
 	// mapping it to os.ErrNotExist would turn a deployment mistake into a
-	// delete-propagation event for the sync client (the D1 failure mode).
+	// delete-propagation event for the sync client (the failure mode).
 	switch resp.Code {
 	case "NoSuchBucket", "NoSuchUpload", "NoSuchVersion":
 		return false
@@ -533,7 +533,7 @@ func isSDKBucketGone(err error) bool {
 // out-of-band deletion leaves the cached client's location table intact, so
 // the request still reaches the store and gets the bucket-level 404). Probing
 // bucket existence before returning os.ErrNotExist keeps a storage failure
-// from reading as a deleted file — the same class of bug as D1's outage
+// from reading as a deleted file — the same class of bug as 's outage
 // handling. Every other error goes through classifySDKError, so a transport
 // fault is a retryable ErrStorageUnavailable, never a raw 500.
 func (c *MinIOClient) classifyKeyError(ctx context.Context, key string, err error) error {
@@ -783,6 +783,36 @@ func (c *MinIOClient) GetObject(ctx context.Context, key string) ([]byte, error)
 		return nil, c.classifyKeyError(ctx, key, err)
 	}
 	return data, nil
+}
+
+// GetObjectWithETag binds the body and the provider's opaque ETag to the
+// same GET response (the read half of a strict If-Match commit). A separate
+// Stat would let a concurrent write change the version between the body GET
+// and the ETag read; object.Stat after ReadAll returns the GET's cached
+// info instead. Multipart and encrypted objects need not have MD5 ETags, so
+// callers that must not guess use this rather than contentETag.
+func (c *MinIOClient) GetObjectWithETag(ctx context.Context, key string) ([]byte, string, error) {
+	sdk, err := c.sdkClient()
+	if err != nil {
+		return nil, "", err
+	}
+	object, err := sdk.GetObject(ctx, c.config.Bucket, strings.TrimPrefix(key, "/"), minio.GetObjectOptions{})
+	if err != nil {
+		return nil, "", c.classifyKeyError(ctx, key, err)
+	}
+	defer object.Close()
+	data, err := io.ReadAll(object)
+	if err != nil {
+		return nil, "", c.classifyKeyError(ctx, key, err)
+	}
+	info, err := object.Stat()
+	if err != nil {
+		return nil, "", c.classifyKeyError(ctx, key, err)
+	}
+	if info.ETag == "" {
+		return nil, "", fmt.Errorf("object GET returned no ETag")
+	}
+	return data, info.ETag, nil
 }
 
 // OpenRange implements RangeReader: it opens [start, start+length) of the

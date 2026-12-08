@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"reflect"
@@ -16,12 +17,24 @@ import (
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskforge"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // Task meta conditional commit (#1471, follow-up to the project meta commit
 // of #1402).
+//
+// Restored 2026-11-19 (night/all-20261118) after the removal
+// (4966dad96): the deletion audit missed the cross-repo caller — the
+// teamharness plugin baked into the worker image commits the leader/worker
+// task record through this endpoint, and the TaskForge service task module
+// has no meta-commit route to take over (chain 5/5 stall R3, see
+// state/r1-2/tmp/u45/REPORT.md attempt 4). The write lands on the shared
+// storage meta object via the strict conditional write; the #1651 MinIO
+// fence still denies workers direct S3 writes. The #1655 checkStatusLane
+// reassignment transition (assigned -> prepared, undiscoverable until
+// delivered) is re-applied below.
 //
 // The worker's filesync path used to mirror the whole task directory
 // (`mc mirror`), including meta.json, with no version binding: a worker
@@ -174,12 +187,16 @@ func (h *ProjectHandler) resolveTaskMetaCommitKey(
 	var hits []hit
 	for _, candidate := range prefixes {
 		candidateKey := candidate + taskID + "/meta.json"
-		if _, err := h.oss.StatMeta(ctx, candidateKey); err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
+		// Seam probe (-fix): the file backend stats the object (unchanged
+		// semantics); the R1 backend probes the service row by task id, so
+		// records whose object never existed in OSS resolve as well.
+		exists, err := h.taskState.ExistsTask(ctx, candidateKey)
+		if err != nil {
 			writeError(w, http.StatusInternalServerError, "stat task meta: "+err.Error())
 			return "", "", false
+		}
+		if !exists {
+			continue
 		}
 		hits = append(hits, hit{key: candidateKey, team: candidateTeam(candidate)})
 	}
@@ -299,20 +316,47 @@ func (h *ProjectHandler) GetTaskMeta(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "task id is required")
 		return
 	}
+	// Meta cutover (task detail): the service row is authoritative when
+	// the reader is installed; the service gates the read on the caller's
+	// claims (denied reads stay 403; hidden 404), so trying it first does not
+	// bypass the team-scoped 404 hiding. A 404/5xx falls back to the legacy
+	// meta.json, whose resolver re-applies the access boundary below.
+	metaSource := false
+	if h.taskForgeReader != nil {
+		if caller := authpkg.CallerFromContext(r.Context()); caller != nil {
+			ctx := taskforge.WithClaims(r.Context(), taskForgeClaims(caller, r, h.taskForgeClaimsAudience))
+			svc, rerr := h.taskForgeReader.GetTaskMeta(ctx, taskID)
+			if rerr == nil {
+				etag := contentETag(svc)
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				w.Header().Set("ETag", etag)
+				w.Header().Set("X-Workflow-Source", "service")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(svc)
+				return
+			}
+			if !errors.Is(rerr, taskforge.ErrNotFound) {
+				slog.Warn("U4-3 meta cutover: task service read failed; falling back to OSS meta", "task", taskID, "err", rerr)
+			}
+			metaSource = true
+		}
+	}
 	key, _, ok := h.resolveTaskMetaCommitKey(w, r, taskID)
 	if !ok {
 		return
 	}
-	data, err := h.oss.GetObject(r.Context(), key)
+	if metaSource {
+		w.Header().Set("X-Workflow-Source", "meta")
+	}
+	data, version, err := h.taskState.ReadTask(r.Context(), key)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "read task meta: "+err.Error())
 		return
 	}
 	// Bind the version to these bytes; a later StatMeta can observe a
 	// concurrent write and incorrectly authorize committing the old body.
-	etag := contentETag(data)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("ETag", etag)
+	w.Header().Set("ETag", version)
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
 }
@@ -340,6 +384,19 @@ func (h *ProjectHandler) PutTaskMeta(w http.ResponseWriter, r *http.Request) {
 	case ifNoneMatch != "" && ifNoneMatch != "*":
 		writeError(w, http.StatusBadRequest,
 			`If-None-Match must be the literal "*" (create-if-absent); a specific ETag is not supported`)
+		return
+	}
+	// stop window : once the meta write cutover is on, the task's
+	// meta.json is no longer the write authority — the task module owns task
+	// state. Refuse every commit — create-if-absent and If-Match update
+	// alike — with the same 409/meta_writes_stopped body the project meta
+	// commit returns (PutProjectMeta), before the body is read, so nothing
+	// below can change the answer while the window is open.
+	if h.stopMetaWrites {
+		httputil.WriteJSON(w, http.StatusConflict, struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		}{Code: "meta_writes_stopped", Message: "task meta is read-only after the W5 write cutover; the task module is the write authority"})
 		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, taskMetaCommitMaxBytes))
@@ -388,7 +445,7 @@ func (h *ProjectHandler) PutTaskMeta(w http.ResponseWriter, r *http.Request) {
 	}
 	statusCanonical := !bodyStatusPresent || canonicalTaskStatus(bodyStatus)
 
-	current, readErr := h.oss.GetObject(r.Context(), key)
+	current, _, readErr := h.taskState.ReadTask(r.Context(), key)
 	switch {
 	case readErr == nil:
 	case errors.Is(readErr, os.ErrNotExist):
@@ -465,11 +522,11 @@ func (h *ProjectHandler) PutTaskMeta(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// W2 decision-authority guard (#1467 P1b). The ETag/CAS above protects
+	// decision-authority guard (#1467 P1b). The ETag/CAS above protects
 	// against concurrent versions but not against a same-team worker forging
 	// a decision it is not entitled to make: with a real worker bearer it
 	// could otherwise resolve an approval record, flip the decision fields,
-	// or complete/reopen the task. This is the server-side half of the W2
+	// or complete/reopen the task. This is the server-side half of the
 	// gate (the runtime keeps its own Python check; the controller must not
 	// trust the client). It runs after the cancellation guard (cancellation
 	// stays terminal and server-owned regardless of the caller) and before
@@ -479,7 +536,7 @@ func (h *ProjectHandler) PutTaskMeta(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !validateMainTaskAuthority(w, current, body, authpkg.CallerFromContext(r.Context())) {
+	if !h.validateMainTaskAuthority(w, r, team, current, body, authpkg.CallerFromContext(r.Context())) {
 		return
 	}
 
@@ -487,15 +544,10 @@ func (h *ProjectHandler) PutTaskMeta(w http.ResponseWriter, r *http.Request) {
 	// project meta commit: a backend whose If-Match can degrade to
 	// compare-then-put — or that does not implement it — is rejected with
 	// 503, never an unconditional write.
-	strict, ok := h.oss.(conditionalWriter)
-	if !ok {
-		writeError(w, http.StatusServiceUnavailable,
-			"task meta commit requires a backend with strict conditional writes: "+oss.ErrConditionalUnsupported.Error())
-		return
-	}
-	if err := strict.PutObjectIfMatchStrict(r.Context(), key, body, ifMatch); err != nil {
+	newVersion, err := h.taskState.CommitTaskMeta(r.Context(), key, body, ifMatch)
+	if err != nil {
 		switch {
-		case errors.Is(err, oss.ErrPreconditionFailed):
+		case errors.Is(err, ErrTaskVersionConflict):
 			writeMetaConflict(w)
 		case errors.Is(err, oss.ErrConditionalUnsupported):
 			writeError(w, http.StatusServiceUnavailable,
@@ -512,14 +564,15 @@ func (h *ProjectHandler) PutTaskMeta(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "execution committed; main task phase update needs retry")
 		return
 	}
-	committed, err := h.oss.StatMeta(r.Context(), key)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "stat task meta after commit: "+err.Error())
-		return
-	}
+	// The response ETag is the version token the backend reported at commit
+	// time (file backend: content ETag of the committed content — the same
+	// value the read-back StatMeta used to fetch; R1 backend: the
+	// tasks.version the service row carries — reading the object back
+	// through the storage client would miss an R1 record whose object never
+	// existed in OSS).
 	httputil.WriteJSON(w, http.StatusOK, struct {
 		ETag string `json:"etag"`
-	}{ETag: committed.ETag})
+	}{ETag: newVersion})
 }
 
 // putTaskMetaCreateIfAbsent commits the first creation of the task meta
@@ -600,33 +653,32 @@ func (h *ProjectHandler) putTaskMetaCreateIfAbsent(
 		return
 	}
 
-	if !validateMainTaskAuthority(w, nil, body, caller) {
+	if !h.validateMainTaskAuthority(w, r, team, nil, body, caller) {
 		return
 	}
 
-	// The object must not exist: an existing record (a concurrent create,
+	// The record must not exist: an existing record (a concurrent create,
 	// possibly already cancelled) is a conflict — the caller re-reads it
-	// versioned and converges on it.
-	if _, err := h.oss.StatMeta(ctx, key); err == nil {
-		writeMetaConflict(w)
-		return
-	} else if !errors.Is(err, os.ErrNotExist) {
+	// versioned and converges on it. The probe goes through the seam so the
+	// R1 backend checks the service row (an object-presence probe would miss
+	// an R1 record whose object never existed in OSS).
+	exists, err := h.taskState.ExistsTask(ctx, key)
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, "stat task meta: "+err.Error())
+		return
+	}
+	if exists {
+		writeMetaConflict(w)
 		return
 	}
 
 	// The unified exit is the STRICT create-if-absent write, exactly like
 	// the update path's strict If-Match write: a backend without it is
 	// rejected with 503, never a check-then-create.
-	strict, ok := h.oss.(createIfAbsentWriter)
-	if !ok {
-		writeError(w, http.StatusServiceUnavailable,
-			"task meta creation requires a backend with strict create-if-absent writes: "+oss.ErrConditionalUnsupported.Error())
-		return
-	}
-	if err := strict.PutObjectIfNoneMatchStrict(ctx, key, body); err != nil {
+	newVersion, err := h.taskState.CreateTaskMeta(ctx, key, body)
+	if err != nil {
 		switch {
-		case errors.Is(err, oss.ErrPreconditionFailed):
+		case errors.Is(err, ErrTaskVersionConflict):
 			writeMetaConflict(w)
 		case errors.Is(err, oss.ErrConditionalUnsupported):
 			writeError(w, http.StatusServiceUnavailable,
@@ -640,14 +692,13 @@ func (h *ProjectHandler) putTaskMetaCreateIfAbsent(
 		writeError(w, http.StatusServiceUnavailable, "execution created; main task phase update needs retry")
 		return
 	}
-	committed, err := h.oss.StatMeta(ctx, key)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "stat task meta after create: "+err.Error())
-		return
-	}
+	// The response ETag is the version token the backend reported at create
+	// time (file backend: content ETag of the written content — the same
+	// value the post-create StatMeta used to fetch; R1 backend: the
+	// tasks.version the created row carries).
 	httputil.WriteJSON(w, http.StatusOK, struct {
 		ETag string `json:"etag"`
-	}{ETag: committed.ETag})
+	}{ETag: newVersion})
 }
 
 // createIfAbsentWriter is the narrow backend capability the create path
@@ -657,7 +708,7 @@ type createIfAbsentWriter interface {
 	PutObjectIfNoneMatchStrict(ctx context.Context, key string, data []byte) error
 }
 
-// --- W2 decision-authority guard (#1467 P1b) --------------------------------
+// --- decision-authority guard (#1467 P1b) --------------------------------
 //
 // The commit endpoint is the single write path for task meta. The ETag/CAS
 // protects against concurrent versions and the cancellation guard above keeps
@@ -666,7 +717,7 @@ type createIfAbsentWriter interface {
 // holds a real bearer could otherwise mark an approval record resolved,
 // rewrite the decision fields / history, or complete or reopen the task — and
 // a plain leader accept_task_result would then pass with no human approval.
-// The runtime keeps its own (client-side) W2 gate; this block is the
+// The runtime keeps its own (client-side) gate; this block is the
 // server-side half. It fails closed: anything it cannot read or verify is
 // rejected rather than allowed, and it never trusts the committed body.
 //
@@ -762,7 +813,7 @@ func workerStatusLane(from, to string) bool {
 	}
 }
 
-// commitActorClass is the coarse W2 authority class a commit caller belongs to.
+// commitActorClass is the coarse authority class a commit caller belongs to.
 type commitActorClass int
 
 const (
@@ -770,7 +821,7 @@ const (
 	actorDecider
 )
 
-// classifyCommitActor maps a caller onto its W2 authority class. Anything that
+// classifyCommitActor maps a caller onto its authority class. Anything that
 // is not an explicit decider role — including a nil caller — is treated as a
 // worker (the most restrictive class), so a missing or unknown identity can
 // never unlock decision authority.
@@ -1251,7 +1302,7 @@ func (h *ProjectHandler) checkAttention(
 
 // decisionClassSpellings are the two spellings the runtimes read for the
 // decision class: the canonical decision_class and the camelCase alias. The
-// W2 acceptance guard (Python _decision_class_of,
+// acceptance guard (Python _decision_class_of,
 // plugins/agentteams-teamharness/mcp/lifecycle/review.py) resolves the
 // effective value canonical-first from either spelling, so the commit guard
 // must treat the stored bytes of BOTH as protected: a worker that rewrites
@@ -1462,7 +1513,7 @@ func preparesTaskReassignment(cur, next map[string]json.RawMessage) bool {
 		strings.TrimSpace(newTxn) != "" && newTxn != oldTxn && !tookOldEvent
 }
 
-// validateW2DecisionAuthority is the server-side W2 decision-authority guard
+// validateW2DecisionAuthority is the server-side decision-authority guard
 // for a task meta commit. It runs after the cancellation guard and before the
 // strict write, and fails closed: any field it cannot read or verify rejects
 // the commit rather than allowing it.
@@ -1509,16 +1560,42 @@ func (h *ProjectHandler) validateW2DecisionAuthority(
 	return true
 }
 
-// A subtask's plan membership is immutable; only a decision authority may
-// write the coordinating main Task. Worker execution never mutates its parent.
-func validateMainTaskAuthority(w http.ResponseWriter, before, after []byte, caller *authpkg.CallerIdentity) bool {
+// A subtask's plan membership is immutable once established; only a decision
+// authority may write the coordinating main Task. Worker execution never
+// mutates its parent.
+//
+// The one exception is the FIRST binding of a child whose meta was created
+// outside the delegate_task flow — the Controller's DAG expansion creates the
+// child task record without seeding meta.json, so the child's meta can come
+// into existence (create-if-absent) with no main_task_id at all, and no later
+// commit may ever add the field. That dead-ends acceptance and completion for
+// every controller-created subtask (the xstack F6 layer-4 deadlock), so a
+// first-time binding (empty -> value) is permitted when the caller owns the
+// referenced coordinating main task — or is a decider. Reassigning an
+// established binding (value -> different value) stays 403 for everyone.
+func (h *ProjectHandler) validateMainTaskAuthority(w http.ResponseWriter, r *http.Request, team string, before, after []byte, caller *authpkg.CallerIdentity) bool {
 	var old, next map[string]any
 	_ = json.Unmarshal(before, &old)
 	_ = json.Unmarshal(after, &next)
 	if old != nil {
-		for _, key := range []string{"main_task_id", "task_kind"} {
-			if coordinationString(old, key) != coordinationString(next, key) {
-				writeError(w, 403, "task plan membership is immutable")
+		if coordinationString(old, "task_kind") != coordinationString(next, "task_kind") {
+			writeError(w, 403, "task plan membership is immutable")
+			return false
+		}
+		oldMain, nextMain := coordinationString(old, "main_task_id"), coordinationString(next, "main_task_id")
+		switch {
+		case oldMain == nextMain:
+		case oldMain != "":
+			writeError(w, 403, "task plan membership is immutable")
+			return false
+		case nextMain == "":
+			// empty -> empty was handled by the equal case; empty -> missing
+			// would drop a field the runtimes rely on, so refuse it too.
+			writeError(w, 403, "task plan membership is immutable")
+			return false
+		default: // first-time binding of an unbound child
+			if !h.mainTaskBindingAllowed(r, team, nextMain, caller) {
+				writeError(w, 403, "only the coordinating main task's owner or a decision authority may bind a subtask's plan membership")
 				return false
 			}
 		}
@@ -1528,4 +1605,31 @@ func validateMainTaskAuthority(w http.ResponseWriter, before, after []byte, call
 		return false
 	}
 	return true
+}
+
+// mainTaskBindingAllowed decides whether caller may bind a subtask to the
+// main task named by mainID. Deciders (manager/admin/leader/human) may
+// always; a worker may only when it owns that main task. An unreadable main
+// meta fails closed — a binding to a task nobody can prove exists must not
+// pass.
+func (h *ProjectHandler) mainTaskBindingAllowed(r *http.Request, team, mainID string, caller *authpkg.CallerIdentity) bool {
+	if classifyCommitActor(caller) == actorDecider {
+		return true
+	}
+	if caller == nil || mainID == "" || !coordinationSafeID.MatchString(mainID) {
+		return false
+	}
+	prefix := "teams/" + team + "/shared/tasks/"
+	mainMeta, _, err := h.taskState.ReadTask(r.Context(), prefix+mainID+"/meta.json")
+	if err != nil {
+		return false
+	}
+	var meta map[string]any
+	if json.Unmarshal(mainMeta, &meta) != nil {
+		return false
+	}
+	if coordinationString(meta, "task_kind") != "main" {
+		return false
+	}
+	return canonicalAccount(coordinationString(meta, "assigned_to")) == canonicalAccount(caller.Username)
 }

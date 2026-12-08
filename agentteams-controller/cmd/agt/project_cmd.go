@@ -167,7 +167,7 @@ func projectCancelCmd() *cobra.Command {
 func projectCompleteCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "complete <project-id>",
-		Short: "Accept/complete a project (all tasks must be terminal)",
+		Short: "Accept/complete a project (refused with 409 while any task is non-terminal or the project is settled)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return projectWrite("POST", "/api/v1/projects/"+args[0]+"/complete", nil)

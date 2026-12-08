@@ -1,0 +1,2055 @@
+{
+ "version": "1.2.10",
+ "module": "task",
+ "operations": [
+  {
+   "name": "task.create",
+   "group": "tasks",
+   "method": "POST",
+   "path": "/api/v1/tasks",
+   "action": "create",
+   "kind": "task",
+   "audit": true,
+   "description": "Create a task in a project",
+   "params": [
+    {
+     "name": "project_uid",
+     "in": "body",
+     "required": true,
+     "description": "Project uid"
+    },
+    {
+     "name": "title",
+     "in": "body",
+     "required": true,
+     "description": "Task title"
+    },
+    {
+     "name": "description",
+     "in": "body",
+     "required": false,
+     "description": "Description"
+    },
+    {
+     "name": "priority",
+     "in": "body",
+     "required": false,
+     "description": "Priority 1-5"
+    }
+   ]
+  },
+  {
+   "name": "task.list",
+   "group": "tasks",
+   "method": "GET",
+   "path": "/api/v1/tasks",
+   "action": "list",
+   "kind": "task",
+   "audit": false,
+   "description": "List tasks (project_uid required for non-admin)",
+   "params": [
+    {
+     "name": "project_uid",
+     "in": "query",
+     "required": false,
+     "description": "Filter by project"
+    },
+    {
+     "name": "status",
+     "in": "query",
+     "required": false,
+     "description": "Filter by state"
+    },
+    {
+     "name": "assignee_id",
+     "in": "query",
+     "required": false,
+     "description": "Filter by assignee"
+    },
+    {
+     "name": "limit",
+     "in": "query",
+     "required": false,
+     "description": "Page size"
+    }
+   ]
+  },
+  {
+   "name": "task.get",
+   "group": "tasks",
+   "method": "GET",
+   "path": "/api/v1/tasks/{id}",
+   "action": "get",
+   "kind": "task",
+   "audit": false,
+   "description": "Get one task",
+   "params": []
+  },
+  {
+   "name": "task.timeline",
+   "group": "tasks",
+   "method": "GET",
+   "path": "/api/v1/tasks/{id}/timeline",
+   "action": "get",
+   "kind": "task",
+   "audit": false,
+   "description": "Task event timeline",
+   "params": [
+    {
+     "name": "limit",
+     "in": "query",
+     "required": false,
+     "description": "Max events"
+    }
+   ]
+  },
+  {
+   "name": "task.claim",
+   "group": "tasks",
+   "method": "POST",
+   "path": "/api/v1/tasks/{id}/claim",
+   "action": "update",
+   "kind": "task",
+   "audit": true,
+   "description": "Claim a task lease",
+   "params": [
+    {
+     "name": "holder_type",
+     "in": "body",
+     "required": false,
+     "description": "worker|manager|human"
+    },
+    {
+     "name": "holder_id",
+     "in": "body",
+     "required": true,
+     "description": "Holder id"
+    },
+    {
+     "name": "ttl_seconds",
+     "in": "body",
+     "required": false,
+     "description": "Lease seconds"
+    }
+   ]
+  },
+  {
+   "name": "task.prepare",
+   "group": "tasks",
+   "method": "POST",
+   "path": "/api/v1/tasks/{id}/prepare",
+   "action": "update",
+   "kind": "task",
+   "audit": true,
+   "description": "planned -> prepared",
+   "params": []
+  },
+  {
+   "name": "task.assign",
+   "group": "tasks",
+   "method": "POST",
+   "path": "/api/v1/tasks/{id}/assign",
+   "action": "update",
+   "kind": "task",
+   "audit": true,
+   "description": "Move a task to assigned",
+   "params": []
+  },
+  {
+   "name": "task.start",
+   "group": "tasks",
+   "method": "POST",
+   "path": "/api/v1/tasks/{id}/start",
+   "action": "update",
+   "kind": "task",
+   "audit": true,
+   "description": "Move a task to in_progress",
+   "params": []
+  },
+  {
+   "name": "task.submit",
+   "group": "tasks",
+   "method": "POST",
+   "path": "/api/v1/tasks/{id}/submit",
+   "action": "update",
+   "kind": "task",
+   "audit": true,
+   "description": "Submit work with a submission id",
+   "params": [
+    {
+     "name": "submission_id",
+     "in": "body",
+     "required": true,
+     "description": "Idempotent submission id"
+    },
+    {
+     "name": "summary",
+     "in": "body",
+     "required": false,
+     "description": "Result summary"
+    },
+    {
+     "name": "result_status",
+     "in": "body",
+     "required": false,
+     "description": "SUCCESS|SUCCESS_WITH_NOTES|REVISION_NEEDED|BLOCKED|INTERRUPTED (default SUCCESS)"
+    },
+    {
+     "name": "result",
+     "in": "body",
+     "required": false,
+     "description": "Structured result JSON (digest-fenced)"
+    }
+   ]
+  },
+  {
+   "name": "task.accept",
+   "group": "tasks",
+   "method": "POST",
+   "path": "/api/v1/tasks/{id}/accept",
+   "action": "update",
+   "kind": "task",
+   "audit": true,
+   "description": "Accept submitted work",
+   "params": []
+  },
+  {
+   "name": "task.reject",
+   "group": "tasks",
+   "method": "POST",
+   "path": "/api/v1/tasks/{id}/reject",
+   "action": "update",
+   "kind": "task",
+   "audit": true,
+   "description": "Reject submitted work",
+   "params": [
+    {
+     "name": "reason",
+     "in": "body",
+     "required": true,
+     "description": "Reject reason"
+    }
+   ]
+  },
+  {
+   "name": "task.cancel",
+   "group": "tasks",
+   "method": "POST",
+   "path": "/api/v1/tasks/{id}/cancel",
+   "action": "update",
+   "kind": "task",
+   "audit": true,
+   "description": "Cancel a task",
+   "params": [
+    {
+     "name": "reason",
+     "in": "body",
+     "required": true,
+     "description": "Required durable cancellation reason"
+    },
+    {
+     "name": "replacement_task_id",
+     "in": "body",
+     "required": false,
+     "description": "Optional replacement task id"
+    },
+    {
+     "name": "submission_id",
+     "in": "body",
+     "required": false,
+     "description": "Submission fence for submitted tasks"
+    }
+   ]
+  },
+  {
+   "name": "task.block",
+   "group": "tasks",
+   "method": "POST",
+   "path": "/api/v1/tasks/{id}/block",
+   "action": "update",
+   "kind": "task",
+   "audit": true,
+   "description": "Block a task with an optional unblock condition",
+   "params": [
+    {
+     "name": "reason",
+     "in": "body",
+     "required": true,
+     "description": "Block reason"
+    },
+    {
+     "name": "unblock.kind",
+     "in": "body",
+     "required": false,
+     "description": "dependency|approval|attention|time"
+    },
+    {
+     "name": "unblock.ref_id",
+     "in": "body",
+     "required": false,
+     "description": "Condition ref"
+    }
+   ]
+  },
+  {
+   "name": "task.restore",
+   "group": "tasks",
+   "method": "POST",
+   "path": "/api/v1/tasks/{id}/restore",
+   "action": "delete",
+   "kind": "task",
+   "audit": true,
+   "description": "Restore a blocked task (approval required)",
+   "params": [
+    {
+     "name": "approval_id",
+     "in": "body",
+     "required": true,
+     "description": "Approved restore approval"
+    }
+   ]
+  },
+  {
+   "name": "task.reassign",
+   "group": "tasks",
+   "method": "POST",
+   "path": "/api/v1/tasks/{id}/reassign",
+   "action": "update",
+   "kind": "task",
+   "audit": true,
+   "description": "Change the assignee with a version CAS",
+   "params": [
+    {
+     "name": "assignee_type",
+     "in": "body",
+     "required": true,
+     "description": "worker|human"
+    },
+    {
+     "name": "assignee_id",
+     "in": "body",
+     "required": true,
+     "description": "Assignee id"
+    }
+   ]
+  },
+  {
+   "name": "task.checkpoints.create",
+   "group": "tasks",
+   "method": "POST",
+   "path": "/api/v1/tasks/{id}/checkpoints",
+   "action": "update",
+   "kind": "task",
+   "audit": true,
+   "description": "Create a manual checkpoint",
+   "params": [
+    {
+     "name": "kind",
+     "in": "body",
+     "required": false,
+     "description": "manual|imported"
+    },
+    {
+     "name": "name",
+     "in": "body",
+     "required": false,
+     "description": "Checkpoint name"
+    }
+   ]
+  },
+  {
+   "name": "task.checkpoints.list",
+   "group": "tasks",
+   "method": "GET",
+   "path": "/api/v1/tasks/{id}/checkpoints",
+   "action": "get",
+   "kind": "checkpoint",
+   "audit": false,
+   "description": "List task checkpoints",
+   "params": []
+  },
+  {
+   "name": "task.checkpoints.restore",
+   "group": "tasks",
+   "method": "POST",
+   "path": "/api/v1/tasks/{id}/checkpoints/{cid}:restore",
+   "action": "update",
+   "kind": "task",
+   "audit": true,
+   "description": "Restore a checkpoint (dry_run supported)",
+   "params": [
+    {
+     "name": "dry_run",
+     "in": "body",
+     "required": false,
+     "description": "Preview only"
+    },
+    {
+     "name": "approval_id",
+     "in": "body",
+     "required": false,
+     "description": "Approval for blocked status change"
+    }
+   ]
+  },
+  {
+   "name": "task.reopen",
+   "group": "tasks",
+   "method": "POST",
+   "path": "/api/v1/tasks/{id}/reopen",
+   "action": "delete",
+   "kind": "task",
+   "audit": true,
+   "description": "Reopen a terminal task as a new attempt from a checkpoint (B13-1; reviewer/lead approval required)",
+   "params": [
+    {
+     "name": "checkpoint_id",
+     "in": "body",
+     "required": false,
+     "description": "Source checkpoint (latest checkpoint if omitted)"
+    },
+    {
+     "name": "approval_id",
+     "in": "body",
+     "required": true,
+     "description": "Approved reopen approval decided by reviewer/lead"
+    },
+    {
+     "name": "reason",
+     "in": "body",
+     "required": false,
+     "description": "Reopen reason"
+    }
+   ]
+  },
+  {
+   "name": "task.artifacts",
+   "group": "tasks",
+   "method": "GET",
+   "path": "/api/v1/tasks/{id}/artifacts",
+   "action": "get",
+   "kind": "task",
+   "audit": false,
+   "description": "List task artifacts",
+   "params": []
+  },
+  {
+   "name": "task.approvals.request",
+   "group": "tasks",
+   "method": "POST",
+   "path": "/api/v1/tasks/{id}/approvals",
+   "action": "update",
+   "kind": "task",
+   "audit": true,
+   "description": "Request a restore approval",
+   "params": []
+  },
+  {
+   "name": "approval.list",
+   "group": "approvals",
+   "method": "GET",
+   "path": "/api/v1/approvals",
+   "action": "list",
+   "kind": "task",
+   "audit": false,
+   "description": "List approvals",
+   "params": [
+    {
+     "name": "subject_type",
+     "in": "query",
+     "required": false,
+     "description": "Filter"
+    },
+    {
+     "name": "subject_id",
+     "in": "query",
+     "required": false,
+     "description": "Filter"
+    },
+    {
+     "name": "status",
+     "in": "query",
+     "required": false,
+     "description": "pending|approved|rejected"
+    }
+   ]
+  },
+  {
+   "name": "approval.get",
+   "group": "approvals",
+   "method": "GET",
+   "path": "/api/v1/approvals/{id}",
+   "action": "get",
+   "kind": "task",
+   "audit": false,
+   "description": "Get one approval",
+   "params": []
+  },
+  {
+   "name": "approval.decide",
+   "group": "approvals",
+   "method": "POST",
+   "path": "/api/v1/approvals/{id}:decide",
+   "action": "update",
+   "kind": "task",
+   "audit": true,
+   "description": "Approve or reject",
+   "params": [
+    {
+     "name": "decision",
+     "in": "body",
+     "required": true,
+     "description": "approved|rejected"
+    },
+    {
+     "name": "comment",
+     "in": "body",
+     "required": false,
+     "description": "Comment"
+    }
+   ]
+  },
+  {
+   "name": "project.create",
+   "group": "projects",
+   "method": "POST",
+   "path": "/api/v1/projects",
+   "action": "create",
+   "kind": "project",
+   "audit": true,
+   "description": "Create a project",
+   "params": [
+    {
+     "name": "project_key",
+     "in": "body",
+     "required": true,
+     "description": "Project key"
+    },
+    {
+     "name": "name",
+     "in": "body",
+     "required": true,
+     "description": "Display name"
+    },
+    {
+     "name": "owner_team_id",
+     "in": "body",
+     "required": false,
+     "description": "Owning team"
+    }
+   ]
+  },
+  {
+   "name": "project.list",
+   "group": "projects",
+   "method": "GET",
+   "path": "/api/v1/projects",
+   "action": "list",
+   "kind": "project",
+   "audit": false,
+   "description": "List projects",
+   "params": [
+    {
+     "name": "owner_scope",
+     "in": "query",
+     "required": false,
+     "description": "team|global"
+    },
+    {
+     "name": "owner_team_id",
+     "in": "query",
+     "required": false,
+     "description": "Team filter"
+    },
+    {
+     "name": "status",
+     "in": "query",
+     "required": false,
+     "description": "active|paused"
+    }
+   ]
+  },
+  {
+   "name": "project.get",
+   "group": "projects",
+   "method": "GET",
+   "path": "/api/v1/projects/{id}",
+   "action": "get",
+   "kind": "project",
+   "audit": false,
+   "description": "Get one project",
+   "params": []
+  },
+  {
+   "name": "project.rooms",
+   "group": "projects",
+   "method": "GET",
+   "path": "/api/v1/projects/{id}/rooms",
+   "action": "get",
+   "kind": "project",
+   "audit": false,
+   "description": "List a project room bindings (uid or key addressed)",
+   "params": []
+  },
+  {
+   "name": "project.bindRoom",
+   "group": "projects",
+   "method": "PUT",
+   "path": "/api/v1/projects/{id}/rooms",
+   "action": "update",
+   "kind": "project",
+   "audit": true,
+   "description": "Bind one Matrix room to a project (res.project_rooms; room_id strict - an already-bound room or a second primary room answers 409)",
+   "params": [
+    {
+     "name": "room_id",
+     "in": "body",
+     "required": true,
+     "description": "The Matrix room id to bind"
+    },
+    {
+     "name": "role",
+     "in": "body",
+     "required": false,
+     "description": "Binding role: project|task|review|handoff|notification (default project)"
+    },
+    {
+     "name": "is_primary",
+     "in": "body",
+     "required": false,
+     "description": "Mark the room as the project's primary room (default false)"
+    }
+   ]
+  },
+  {
+   "name": "project.events",
+   "group": "projects",
+   "method": "GET",
+   "path": "/api/v1/projects/{id}/events",
+   "action": "get",
+   "kind": "project",
+   "audit": false,
+   "description": "Read one project's task transition event feed (uid or key addressed)",
+   "params": []
+  },
+  {
+   "name": "project.pause",
+   "group": "projects",
+   "method": "POST",
+   "path": "/api/v1/projects/{id}/pause",
+   "action": "update",
+   "kind": "project",
+   "audit": true,
+   "description": "Pause a project",
+   "params": [
+    {
+     "name": "source",
+     "in": "body",
+     "required": false,
+     "description": "Pause source"
+    }
+   ]
+  },
+  {
+   "name": "project.resume",
+   "group": "projects",
+   "method": "POST",
+   "path": "/api/v1/projects/{id}/resume",
+   "action": "update",
+   "kind": "project",
+   "audit": true,
+   "description": "Resume a project",
+   "params": [
+    {
+     "name": "source",
+     "in": "body",
+     "required": false,
+     "description": "Pause source to release"
+    }
+   ]
+  },
+  {
+   "name": "project.replan",
+   "group": "projects",
+   "method": "POST",
+   "path": "/api/v1/projects/{id}/replan",
+   "action": "update",
+   "kind": "project",
+   "audit": true,
+   "description": "Emit a project replan intent event (no lifecycle state change)",
+   "params": []
+  },
+  {
+   "name": "project.complete",
+   "group": "projects",
+   "method": "POST",
+   "path": "/api/v1/projects/{id}/complete",
+   "action": "update",
+   "kind": "project",
+   "audit": true,
+   "description": "Complete a project",
+   "params": []
+  },
+  {
+   "name": "project.cancel",
+   "group": "projects",
+   "method": "POST",
+   "path": "/api/v1/projects/{id}/cancel",
+   "action": "update",
+   "kind": "project",
+   "audit": true,
+   "description": "Cancel a project",
+   "params": []
+  },
+  {
+   "name": "loop.create",
+   "group": "loops",
+   "method": "POST",
+   "path": "/api/v1/loops",
+   "action": "create",
+   "kind": "loop",
+   "audit": true,
+   "description": "Create a recurring loop",
+   "params": [
+    {
+     "name": "team_uid",
+     "in": "body",
+     "required": true,
+     "description": "Team"
+    },
+    {
+     "name": "project_uid",
+     "in": "body",
+     "required": true,
+     "description": "Project"
+    },
+    {
+     "name": "name",
+     "in": "body",
+     "required": true,
+     "description": "Loop name"
+    },
+    {
+     "name": "trigger",
+     "in": "body",
+     "required": true,
+     "description": "cron|interval|event|manual"
+    }
+   ]
+  },
+  {
+   "name": "loop.get",
+   "group": "loops",
+   "method": "GET",
+   "path": "/api/v1/loops/{name}",
+   "action": "get",
+   "kind": "loop",
+   "audit": false,
+   "description": "Get a loop by id or name",
+   "params": []
+  },
+  {
+   "name": "loop.pause",
+   "group": "loops",
+   "method": "POST",
+   "path": "/api/v1/loops/{id}/pause",
+   "action": "update",
+   "kind": "loop",
+   "audit": true,
+   "description": "Pause a loop",
+   "params": [
+    {
+     "name": "source",
+     "in": "body",
+     "required": false,
+     "description": "Pause source"
+    }
+   ]
+  },
+  {
+   "name": "loop.resume",
+   "group": "loops",
+   "method": "POST",
+   "path": "/api/v1/loops/{id}/resume",
+   "action": "update",
+   "kind": "loop",
+   "audit": true,
+   "description": "Resume a loop",
+   "params": [
+    {
+     "name": "source",
+     "in": "body",
+     "required": false,
+     "description": "Pause source to release"
+    }
+   ]
+  },
+  {
+   "name": "loop.trigger",
+   "group": "loops",
+   "method": "POST",
+   "path": "/api/v1/loops/{id}/trigger",
+   "action": "update",
+   "kind": "loop",
+   "audit": true,
+   "description": "Create a manual occurrence",
+   "params": []
+  },
+  {
+   "name": "loop.occurrences",
+   "group": "loops",
+   "method": "GET",
+   "path": "/api/v1/loops/{id}/occurrences",
+   "action": "list",
+   "kind": "loop",
+   "audit": false,
+   "description": "List loop occurrences",
+   "params": [
+    {
+     "name": "status",
+     "in": "query",
+     "required": false,
+     "description": "pending|skipped|wait_human|accepted|delivered|answered"
+    }
+   ]
+  },
+  {
+   "name": "loop.occurrence_status",
+   "group": "loops",
+   "method": "POST",
+   "path": "/api/v1/loops/{id}/occurrences/{oid}/status",
+   "action": "update",
+   "kind": "loop",
+   "audit": true,
+   "description": "Report loop occurrence delivery state (accepted to delivered to answered); admin only (13/30 section 5)",
+   "params": [
+    {
+     "name": "status",
+     "in": "body",
+     "required": true,
+     "description": "delivered|answered"
+    },
+    {
+     "name": "task_id",
+     "in": "body",
+     "required": false,
+     "description": "Execution task id bound when answered"
+    }
+   ]
+  },
+  {
+   "name": "loop.iterations",
+   "group": "loops",
+   "method": "GET",
+   "path": "/api/v1/loops/{id}/iterations",
+   "action": "list",
+   "kind": "loop",
+   "audit": false,
+   "description": "List loop iterations",
+   "params": []
+  },
+  {
+   "name": "event.list",
+   "group": "events",
+   "method": "GET",
+   "path": "/api/v1/events",
+   "action": "list",
+   "kind": "task",
+   "audit": false,
+   "description": "Task event feed",
+   "params": [
+    {
+     "name": "project_uid",
+     "in": "query",
+     "required": false,
+     "description": "Project filter"
+    },
+    {
+     "name": "task_id",
+     "in": "query",
+     "required": false,
+     "description": "Task filter"
+    },
+    {
+     "name": "before",
+     "in": "query",
+     "required": false,
+     "description": "Unix seconds"
+    },
+    {
+     "name": "after",
+     "in": "query",
+     "required": false,
+     "description": "Unix seconds"
+    }
+   ]
+  },
+  {
+   "name": "import.legacy",
+   "group": "imports",
+   "method": "POST",
+   "path": "/api/v1/imports/legacy",
+   "action": "create",
+   "kind": "import",
+   "audit": true,
+   "description": "Import one legacy project meta (dry-run supported)",
+   "params": [
+    {
+     "name": "project_uid",
+     "in": "body",
+     "required": true,
+     "description": "Mapped project uid"
+    },
+    {
+     "name": "meta",
+     "in": "body",
+     "required": true,
+     "description": "Legacy meta JSON"
+    },
+    {
+     "name": "dry_run",
+     "in": "body",
+     "required": false,
+     "description": "Validate only"
+    }
+   ]
+  },
+  {
+   "name": "import.list",
+   "group": "imports",
+   "method": "GET",
+   "path": "/api/v1/imports",
+   "action": "list",
+   "kind": "import",
+   "audit": false,
+   "description": "List import batches",
+   "params": [
+    {
+     "name": "limit",
+     "in": "query",
+     "required": false,
+     "description": "Page size"
+    }
+   ]
+  },
+  {
+   "name": "import.get",
+   "group": "imports",
+   "method": "GET",
+   "path": "/api/v1/imports/{id}",
+   "action": "get",
+   "kind": "import",
+   "audit": false,
+   "description": "Get one import batch",
+   "params": []
+  },
+  {
+   "name": "import.rollback",
+   "group": "imports",
+   "method": "POST",
+   "path": "/api/v1/imports/{id}/rollback",
+   "action": "delete",
+   "kind": "import",
+   "audit": true,
+   "description": "Roll back an import batch",
+   "params": []
+  },
+  {
+   "name": "operation.catalog",
+   "group": "operations",
+   "method": "GET",
+   "path": "/api/v1/operations",
+   "action": "list",
+   "kind": "operation",
+   "audit": false,
+   "description": "The operation catalog itself",
+   "params": []
+  },
+  {
+   "name": "task.artifacts.register",
+   "group": "tasks",
+   "method": "POST",
+   "path": "/api/v1/tasks/{id}/artifacts",
+   "action": "update",
+   "kind": "task",
+   "audit": true,
+   "description": "Register an artifact reference (sha256 required)",
+   "params": [
+    {
+     "name": "name",
+     "in": "body",
+     "required": true,
+     "description": "Artifact name"
+    },
+    {
+     "name": "object_key",
+     "in": "body",
+     "required": true,
+     "description": "Relative object-storage key"
+    },
+    {
+     "name": "sha256",
+     "in": "body",
+     "required": true,
+     "description": "64-hex content hash"
+    },
+    {
+     "name": "size",
+     "in": "body",
+     "required": false,
+     "description": "Bytes"
+    }
+   ]
+  },
+  {
+   "name": "project.acl.get",
+   "group": "projects",
+   "method": "GET",
+   "path": "/api/v1/projects/{id}/acl",
+   "action": "get",
+   "kind": "project",
+   "audit": false,
+   "description": "Get the project ACL (members, teams, acl_version)",
+   "params": []
+  },
+  {
+   "name": "project.acl.update",
+   "group": "projects",
+   "method": "PUT",
+   "path": "/api/v1/projects/{id}/acl",
+   "action": "update",
+   "kind": "project",
+   "audit": true,
+   "description": "Replace project ACL members/teams (admin)",
+   "params": [
+    {
+     "name": "members",
+     "in": "body",
+     "required": false,
+     "description": "principal_uid + role (owner/admin/reviewer/member/viewer)"
+    },
+    {
+     "name": "teams",
+     "in": "body",
+     "required": false,
+     "description": "team_uid + access_mode rw/ro + workspace_scope"
+    }
+   ]
+  },
+  {
+   "name": "notification.route.upsert",
+   "group": "notifications",
+   "method": "POST",
+   "path": "/internal/v1/notifications/routes",
+   "action": "update",
+   "kind": "notification",
+   "audit": false,
+   "description": "Create or update a notification route (scope + channel + target)",
+   "params": []
+  },
+  {
+   "name": "notification.routes.list",
+   "group": "notifications",
+   "method": "GET",
+   "path": "/internal/v1/notifications/routes",
+   "action": "list",
+   "kind": "notification",
+   "audit": false,
+   "description": "List notification routes",
+   "params": []
+  },
+  {
+   "name": "notification.deliveries.list",
+   "group": "notifications",
+   "method": "GET",
+   "path": "/internal/v1/notifications/deliveries",
+   "action": "list",
+   "kind": "notification",
+   "audit": false,
+   "description": "List notification deliveries for a channel adapter",
+   "params": []
+  },
+  {
+   "name": "notification.delivery.ack",
+   "group": "notifications",
+   "method": "POST",
+   "path": "/internal/v1/notifications/deliveries/{id}/ack",
+   "action": "update",
+   "kind": "notification",
+   "audit": false,
+   "description": "Acknowledge a queued notification delivery",
+   "params": []
+  },
+  {
+   "name": "task.renew",
+   "group": "tasks",
+   "method": "POST",
+   "path": "/api/v1/tasks/{id}/renew",
+   "action": "update",
+   "kind": "task",
+   "audit": true,
+   "description": "Renew the live lease (60-3600s, from renew time)",
+   "params": [
+    {
+     "name": "holder_type",
+     "in": "body",
+     "required": false,
+     "description": "worker (default)"
+    },
+    {
+     "name": "holder_id",
+     "in": "body",
+     "required": true,
+     "description": "Current lease holder id"
+    },
+    {
+     "name": "ttl_seconds",
+     "in": "body",
+     "required": false,
+     "description": "60-3600, default 300"
+    }
+   ]
+  },
+  {
+   "name": "task.attention.request",
+   "group": "tasks",
+   "method": "POST",
+   "path": "/api/v1/tasks/{id}/attention",
+   "action": "update",
+   "kind": "task",
+   "audit": true,
+   "description": "Raise or resolve an attention loop (one open loop per kind)",
+   "params": [
+    {
+     "name": "kind",
+     "in": "body",
+     "required": true,
+     "description": "approval|decision|escalation|other"
+    },
+    {
+     "name": "question",
+     "in": "body",
+     "required": false,
+     "description": "Question/summary"
+    },
+    {
+     "name": "options",
+     "in": "body",
+     "required": false,
+     "description": "At most 10 {id,label} options"
+    },
+    {
+     "name": "suggested",
+     "in": "body",
+     "required": false,
+     "description": "Must be one of options"
+    },
+    {
+     "name": "timeout_at",
+     "in": "body",
+     "required": false,
+     "description": "RFC3339 deadline"
+    },
+    {
+     "name": "resolved",
+     "in": "body",
+     "required": false,
+     "description": "true closes the open loop"
+    },
+    {
+     "name": "resolved_via",
+     "in": "body",
+     "required": false,
+     "description": "tool|dashboard|im_reply|im_command|api"
+    },
+    {
+     "name": "resolved_by",
+     "in": "body",
+     "required": false,
+     "description": "Display provenance"
+    }
+   ]
+  },
+  {
+   "name": "task.attention.resolve",
+   "group": "tasks",
+   "method": "POST",
+   "path": "/api/v1/tasks/{id}/attention/resolve",
+   "action": "update",
+   "kind": "task",
+   "audit": true,
+   "description": "Close the latest pending attention record with a structured human answer",
+   "params": [
+    {
+     "name": "resolution",
+     "in": "body",
+     "required": true,
+     "description": "Option id, or free text when evidence.freeform=true"
+    },
+    {
+     "name": "comment",
+     "in": "body",
+     "required": false,
+     "description": "At most 500 characters"
+    },
+    {
+     "name": "evidence",
+     "in": "body",
+     "required": false,
+     "description": "JSON object, at most 4KB"
+    },
+    {
+     "name": "kind",
+     "in": "body",
+     "required": false,
+     "description": "approval|decision|escalation|other (default: latest pending)"
+    },
+    {
+     "name": "resolved_via",
+     "in": "body",
+     "required": false,
+     "description": "dashboard (default)|im_command|api"
+    }
+   ]
+  },
+  {
+   "name": "task.attention.list",
+   "group": "tasks",
+   "method": "GET",
+   "path": "/api/v1/tasks/{id}/attention",
+   "action": "read",
+   "kind": "task",
+   "audit": false,
+   "description": "List attention records and stall counts",
+   "params": []
+  },
+  {
+   "name": "task.review.create",
+   "group": "tasks",
+   "method": "POST",
+   "path": "/api/v1/tasks/{id}/reviews",
+   "action": "create",
+   "kind": "task",
+   "audit": true,
+   "description": "Record a review verdict (submitted tasks; reviewer != submitter)",
+   "params": [
+    {
+     "name": "verdict",
+     "in": "body",
+     "required": true,
+     "description": "pass|fail"
+    },
+    {
+     "name": "note",
+     "in": "body",
+     "required": false,
+     "description": "Review note"
+    }
+   ]
+  },
+  {
+   "name": "task.review.get",
+   "group": "tasks",
+   "method": "GET",
+   "path": "/api/v1/tasks/{id}/reviews",
+   "action": "read",
+   "kind": "task",
+   "audit": false,
+   "description": "Read the review record",
+   "params": []
+  },
+  {
+   "name": "task.review_gate.configure",
+   "group": "tasks",
+   "method": "PUT",
+   "path": "/api/v1/tasks/{id}/review-gate",
+   "action": "update",
+   "kind": "task",
+   "audit": true,
+   "description": "Set the A5 review gate: reviewer list and round budget (1..10)",
+   "params": [
+    {
+     "name": "reviewers",
+     "in": "body",
+     "required": true,
+     "description": "Non-empty list of {type, id} reviewer targets"
+    },
+    {
+     "name": "max_review_rounds",
+     "in": "body",
+     "required": false,
+     "description": "Round budget, 1..10 (default 3)"
+    }
+   ]
+  },
+  {
+   "name": "task.review_gate.start",
+   "group": "tasks",
+   "method": "POST",
+   "path": "/api/v1/tasks/{id}/review-gate/start",
+   "action": "write",
+   "kind": "task",
+   "audit": true,
+   "description": "Open the next review round; escalates to admin when the budget is exhausted",
+   "params": []
+  },
+  {
+   "name": "task.review_gate.vote",
+   "group": "tasks",
+   "method": "POST",
+   "path": "/api/v1/tasks/{id}/review-gate/votes",
+   "action": "write",
+   "kind": "task",
+   "audit": true,
+   "description": "Cast a gate vote; the first cast of the round settles it (first-cast-decides)",
+   "params": [
+    {
+     "name": "verdict",
+     "in": "body",
+     "required": true,
+     "description": "approve|reject"
+    },
+    {
+     "name": "note",
+     "in": "body",
+     "required": false,
+     "description": "Vote note"
+    }
+   ]
+  },
+  {
+   "name": "task.review_gate.decide",
+   "group": "tasks",
+   "method": "POST",
+   "path": "/api/v1/tasks/{id}/review-gate/decide",
+   "action": "decide",
+   "kind": "task",
+   "audit": true,
+   "description": "Admin decision on an escalated gate",
+   "params": [
+    {
+     "name": "verdict",
+     "in": "body",
+     "required": true,
+     "description": "approve|reject"
+    }
+   ]
+  },
+  {
+   "name": "task.review_gate.get",
+   "group": "tasks",
+   "method": "GET",
+   "path": "/api/v1/tasks/{id}/review-gate",
+   "action": "read",
+   "kind": "task",
+   "audit": false,
+   "description": "Read the gate state (status, round, budget, reviewers, vote history)",
+   "params": []
+  },
+  {
+   "name": "task.checkpoints.get",
+   "group": "tasks",
+   "method": "GET",
+   "path": "/api/v1/tasks/{id}/checkpoints/{cid}",
+   "action": "get",
+   "kind": "checkpoint",
+   "audit": false,
+   "description": "Get one task checkpoint",
+   "params": [
+    {
+     "name": "id",
+     "in": "path",
+     "required": true,
+     "description": "Task id"
+    },
+    {
+     "name": "cid",
+     "in": "path",
+     "required": true,
+     "description": "Checkpoint id"
+    }
+   ]
+  },
+  {
+   "name": "task.unblock",
+   "group": "tasks",
+   "method": "POST",
+   "path": "/api/v1/tasks/{id}/unblock",
+   "action": "unblock",
+   "kind": "task",
+   "audit": true,
+   "description": "Manually satisfy a blocked task's unblock condition (L1)",
+   "params": [
+    {
+     "name": "id",
+     "in": "path",
+     "required": true,
+     "description": "Task id"
+    }
+   ]
+  },
+  {
+   "name": "task.progress",
+   "group": "tasks",
+   "method": "POST",
+   "path": "/api/v1/tasks/{id}/progress",
+   "action": "update",
+   "kind": "task",
+   "audit": true,
+   "description": "Record a progress report on an assigned or in_progress task",
+   "params": [
+    {
+     "name": "id",
+     "in": "path",
+     "required": true,
+     "description": "Task id"
+    },
+    {
+     "name": "status",
+     "in": "body",
+     "required": false,
+     "description": "Progress status note"
+    },
+    {
+     "name": "notes",
+     "in": "body",
+     "required": false,
+     "description": "Progress notes (<= 4000 chars)"
+    }
+   ]
+  },
+  {
+   "name": "task.checklist.write",
+   "group": "tasks",
+   "method": "POST",
+   "path": "/api/v1/tasks/{id}/checklist",
+   "action": "update",
+   "kind": "task",
+   "audit": true,
+   "description": "Replace the task checklist (max 50 items, item text max 500 chars); CAS gate via If-Match task version (mismatch -> 409 conflict_version). A non-empty checklist blocks accept until done == total (409 checklist_incomplete)",
+   "params": [
+    {
+     "name": "id",
+     "in": "path",
+     "required": true,
+     "description": "Task id"
+    },
+    {
+     "name": "items",
+     "in": "body",
+     "required": true,
+     "description": "Full replacement list of {text, done} entries; an empty list clears the checklist"
+    }
+   ]
+  },
+  {
+   "name": "task.checklist.get",
+   "group": "tasks",
+   "method": "GET",
+   "path": "/api/v1/tasks/{id}/checklist",
+   "action": "read",
+   "kind": "task",
+   "audit": false,
+   "description": "Read the task checklist entries with the denormalized done/total counters and the current task version (for the If-Match CAS gate on write)",
+   "params": [
+    {
+     "name": "id",
+     "in": "path",
+     "required": true,
+     "description": "Task id"
+    }
+   ]
+  },
+  {
+   "name": "workflow.template.create",
+   "group": "workflows",
+   "method": "POST",
+   "path": "/api/v1/workflows/templates",
+   "action": "create",
+   "kind": "workflow",
+   "audit": true,
+   "description": "Create a workflow template",
+   "params": []
+  },
+  {
+   "name": "workflow.template.list",
+   "group": "workflows",
+   "method": "GET",
+   "path": "/api/v1/workflows/templates",
+   "action": "list",
+   "kind": "workflow",
+   "audit": false,
+   "description": "List workflow templates visible to the caller (scope/team/project filters)",
+   "params": [
+    {
+     "name": "scope",
+     "in": "query",
+     "required": false,
+     "description": "Template scope filter (global/team/project)"
+    },
+    {
+     "name": "team_uid",
+     "in": "query",
+     "required": false,
+     "description": "Caller team uid; makes team-scoped templates visible"
+    },
+    {
+     "name": "project_uid",
+     "in": "query",
+     "required": false,
+     "description": "Caller project uid; makes project-scoped templates visible"
+    }
+   ]
+  },
+  {
+   "name": "workflow.template.version.get",
+   "group": "workflows",
+   "method": "GET",
+   "path": "/api/v1/workflows/templates/{tid}/versions/{v}",
+   "action": "get",
+   "kind": "workflow",
+   "audit": false,
+   "description": "Read one immutable template version definition (v=0 = current)",
+   "params": [
+    {
+     "name": "tid",
+     "in": "path",
+     "required": true,
+     "description": "Template id"
+    },
+    {
+     "name": "v",
+     "in": "path",
+     "required": true,
+     "description": "Version number (0 = current)"
+    }
+   ]
+  },
+  {
+   "name": "workflow.template.publish",
+   "group": "workflows",
+   "method": "POST",
+   "path": "/api/v1/workflows/templates/{tid}/publish",
+   "action": "publish",
+   "kind": "workflow",
+   "audit": true,
+   "description": "Publish a template version (direct publish; definition bytes immutable)",
+   "params": [
+    {
+     "name": "tid",
+     "in": "path",
+     "required": true,
+     "description": "Template id"
+    }
+   ]
+  },
+  {
+   "name": "workflow.instantiate",
+   "group": "workflows",
+   "method": "POST",
+   "path": "/api/v1/workflows/{uid}/instantiate",
+   "action": "instantiate",
+   "kind": "workflow",
+   "audit": true,
+   "description": "Instantiate the project workflow instance from a pinned template version",
+   "params": [
+    {
+     "name": "uid",
+     "in": "path",
+     "required": true,
+     "description": "Project uid"
+    }
+   ]
+  },
+  {
+   "name": "workflow.template.upgrade",
+   "group": "workflows",
+   "method": "POST",
+   "path": "/api/v1/workflows/{uid}/upgrade-template",
+   "action": "upgrade",
+   "kind": "workflow",
+   "audit": true,
+   "description": "Explicitly re-pin the project instance to a new published template version",
+   "params": [
+    {
+     "name": "uid",
+     "in": "path",
+     "required": true,
+     "description": "Project uid"
+    }
+   ]
+  },
+  {
+   "name": "workflow.workstream.list",
+   "group": "workflows",
+   "method": "GET",
+   "path": "/api/v1/workflows/{project_uid}/workstreams",
+   "action": "list",
+   "kind": "workflow",
+   "audit": false,
+   "description": "List the project's workstream instances (team-partitioned by caller_team_uid; the owner team sees all)",
+   "params": [
+    {
+     "name": "project_uid",
+     "in": "path",
+     "required": true,
+     "description": "Project uid"
+    },
+    {
+     "name": "caller_team_uid",
+     "in": "query",
+     "required": false,
+     "description": "Caller team uid; team partition (owner team sees all, other teams see only their own)"
+    }
+   ]
+  },
+  {
+   "name": "workflow.workstream.get",
+   "group": "workflows",
+   "method": "GET",
+   "path": "/api/v1/workflows/{project_uid}/workstreams/{team_uid}",
+   "action": "get",
+   "kind": "workflow",
+   "audit": false,
+   "description": "Read one workstream instance with team-partition ACL (cross-team reads are 404)",
+   "params": [
+    {
+     "name": "project_uid",
+     "in": "path",
+     "required": true,
+     "description": "Project uid"
+    },
+    {
+     "name": "team_uid",
+     "in": "path",
+     "required": true,
+     "description": "Dispatch team uid owning the workstream"
+    },
+    {
+     "name": "caller_team_uid",
+     "in": "query",
+     "required": false,
+     "description": "Caller team uid; must be the workstream team or the project owner team"
+    }
+   ]
+  },
+  {
+   "name": "workflow.workstream.events",
+   "group": "workflows",
+   "method": "GET",
+   "path": "/api/v1/workstreams/{project_uid}/{team_uid}/events",
+   "action": "list",
+   "kind": "workflow",
+   "audit": false,
+   "description": "Keyset-paginated workstream event timeline (B25: 16 section 4.9 workstream event read side); team-partition ACL, cross-team reads are 404",
+   "params": [
+    {
+     "name": "project_uid",
+     "in": "path",
+     "required": true,
+     "description": "Project uid"
+    },
+    {
+     "name": "team_uid",
+     "in": "path",
+     "required": true,
+     "description": "Dispatch team uid owning the workstream"
+    },
+    {
+     "name": "caller_team_uid",
+     "in": "query",
+     "required": false,
+     "description": "Caller team uid; must be the workstream team or the project owner team"
+    },
+    {
+     "name": "cursor",
+     "in": "query",
+     "required": false,
+     "description": "Keyset cursor: seq of the last received event"
+    },
+    {
+     "name": "limit",
+     "in": "query",
+     "required": false,
+     "description": "Page size (default 100, max 500)"
+    }
+   ]
+  },
+  {
+   "name": "workflow.get",
+   "group": "workflows",
+   "method": "GET",
+   "path": "/api/v1/workflows/{uid}",
+   "action": "get",
+   "kind": "workflow",
+   "audit": false,
+   "description": "Get one workflow instance",
+   "params": [
+    {
+     "name": "uid",
+     "in": "path",
+     "required": true,
+     "description": "Workflow project uid"
+    }
+   ]
+  },
+  {
+   "name": "workflow.events.list",
+   "group": "workflows",
+   "method": "GET",
+   "path": "/api/v1/workflows/{uid}/events",
+   "action": "list",
+   "kind": "workflow",
+   "audit": false,
+   "description": "List the workflow event timeline (keyset pagination on instance seq)",
+   "params": [
+    {
+     "name": "uid",
+     "in": "path",
+     "required": true,
+     "description": "Workflow project uid"
+    },
+    {
+     "name": "cursor",
+     "in": "query",
+     "required": false,
+     "description": "Last seq already read; events after it are returned"
+    },
+    {
+     "name": "limit",
+     "in": "query",
+     "required": false,
+     "description": "Page size (default 50, max 200)"
+    },
+    {
+     "name": "team_uid",
+     "in": "query",
+     "required": false,
+     "description": "Team partition; a project owned by another team is a 404"
+    }
+   ]
+  },
+  {
+   "name": "workflow.sync",
+   "group": "workflows",
+   "method": "POST",
+   "path": "/api/v1/workflows/{uid}/sync",
+   "action": "sync",
+   "kind": "workflow",
+   "audit": true,
+   "description": "Sync a workflow instance from legacy project metadata",
+   "params": [
+    {
+     "name": "uid",
+     "in": "path",
+     "required": true,
+     "description": "Workflow project uid"
+    }
+   ]
+  },
+  {
+   "name": "workflow.approval.create",
+   "group": "workflows",
+   "method": "POST",
+   "path": "/api/v1/workflows/{uid}/approvals",
+   "action": "request",
+   "kind": "workflow_approval",
+   "audit": true,
+   "description": "Record a workflow node approval decision",
+   "params": [
+    {
+     "name": "uid",
+     "in": "path",
+     "required": true,
+     "description": "Workflow project uid"
+    }
+   ]
+  },
+  {
+   "name": "workflow.approval.list",
+   "group": "workflows",
+   "method": "GET",
+   "path": "/api/v1/workflows/{uid}/approvals",
+   "action": "list",
+   "kind": "workflow_approval",
+   "audit": false,
+   "description": "List workflow node approvals",
+   "params": [
+    {
+     "name": "uid",
+     "in": "path",
+     "required": true,
+     "description": "Workflow project uid"
+    }
+   ]
+  },
+  {
+   "name": "workflow.checkpoint.create",
+   "group": "workflows",
+   "method": "POST",
+   "path": "/api/v1/workflows/{uid}/checkpoints",
+   "action": "create",
+   "kind": "workflow_checkpoint",
+   "audit": true,
+   "description": "Create a workflow checkpoint",
+   "params": [
+    {
+     "name": "uid",
+     "in": "path",
+     "required": true,
+     "description": "Workflow project uid"
+    }
+   ]
+  },
+  {
+   "name": "workflow.checkpoint.list",
+   "group": "workflows",
+   "method": "GET",
+   "path": "/api/v1/workflows/{uid}/checkpoints",
+   "action": "list",
+   "kind": "workflow_checkpoint",
+   "audit": false,
+   "description": "List workflow checkpoints",
+   "params": [
+    {
+     "name": "uid",
+     "in": "path",
+     "required": true,
+     "description": "Workflow project uid"
+    }
+   ]
+  },
+  {
+   "name": "import.conflicts.list",
+   "group": "imports",
+   "method": "GET",
+   "path": "/api/v1/imports/{id}/conflicts",
+   "action": "list",
+   "kind": "import",
+   "audit": false,
+   "description": "List import conflicts for one batch",
+   "params": [
+    {
+     "name": "id",
+     "in": "path",
+     "required": true,
+     "description": "Import batch id"
+    }
+   ]
+  },
+  {
+   "name": "loop.list",
+   "group": "loops",
+   "method": "GET",
+   "path": "/api/v1/loops",
+   "action": "list",
+   "kind": "loop",
+   "audit": false,
+   "description": "List loops",
+   "params": []
+  },
+  {
+   "name": "occurrence.get",
+   "group": "loops",
+   "method": "GET",
+   "path": "/api/v1/occurrences/{id}",
+   "action": "get",
+   "kind": "occurrence",
+   "audit": false,
+   "description": "Get one loop occurrence",
+   "params": [
+    {
+     "name": "id",
+     "in": "path",
+     "required": true,
+     "description": "Occurrence id"
+    }
+   ]
+  },
+  {
+   "name": "event.publish",
+   "group": "events",
+   "method": "POST",
+   "path": "/api/v1/events",
+   "action": "publish",
+   "kind": "event",
+   "audit": true,
+   "description": "Publish one domain event into the transactional outbox (controller dual write)",
+   "params": [
+    {
+     "name": "event_kind",
+     "in": "body",
+     "required": true,
+     "description": "Notify catalog event kind"
+    },
+    {
+     "name": "project_uid",
+     "in": "body",
+     "required": true,
+     "description": "Project uid"
+    },
+    {
+     "name": "task_id",
+     "in": "body",
+     "required": false,
+     "description": "Optional task id"
+    },
+    {
+     "name": "payload",
+     "in": "body",
+     "required": false,
+     "description": "Event payload object"
+    }
+   ]
+  },
+  {
+   "name": "task.complete",
+   "group": "tasks",
+   "method": "POST",
+   "path": "/api/v1/tasks/{id}/complete",
+   "action": "update",
+   "kind": "task",
+   "audit": true,
+   "description": "Complete an in-progress task with its final report and artifacts (S4 D5)",
+   "params": [
+    {
+     "name": "report",
+     "in": "body",
+     "required": true,
+     "description": "Final report text (required)"
+    },
+    {
+     "name": "artifacts",
+     "in": "body",
+     "required": false,
+     "description": "Artifact refs (each must already be registered on the task)"
+    }
+   ]
+  },
+  {
+   "name": "task.meta_commit",
+   "group": "tasks",
+   "method": "PUT",
+   "path": "/api/v1/tasks/{id}/meta",
+   "action": "update",
+   "kind": "task",
+   "audit": true,
+   "description": "CAS commit of the full task meta document (S4 D4; typed fields extracted, residual stored in tasks.metadata_json, response is the taskView with the new version + ETag)",
+   "params": [
+    {
+     "name": "If-Match",
+     "in": "header",
+     "required": true,
+     "description": "Expected tasks.version (decimal); 428 when missing, 409 conflict_version on a stale version"
+    }
+   ]
+  },
+  {
+   "name": "project.meta_commit",
+   "group": "projects",
+   "method": "PUT",
+   "path": "/api/v1/projects/{id}/meta",
+   "action": "update",
+   "kind": "project",
+   "audit": true,
+   "description": "CAS commit of the full project meta document (S4 D7; If-Match = document ETag, residual fields merge into projects.metadata_json, response is the updated document + new ETag)",
+   "params": [
+    {
+     "name": "If-Match",
+     "in": "header",
+     "required": true,
+     "description": "Document ETag from GET /api/v1/projects/{id}; 428 when missing, 409 conflict on mismatch"
+    }
+   ]
+  },
+  {
+   "name": "project.listNodes",
+   "group": "projects",
+   "method": "GET",
+   "path": "/api/v1/projects/{id}/nodes",
+   "action": "get",
+   "kind": "project",
+   "audit": false,
+   "description": "List a project multi-level node tree (subproject/phase/module), path-ordered",
+   "params": []
+  },
+  {
+   "name": "project.createNode",
+   "group": "projects",
+   "method": "POST",
+   "path": "/api/v1/projects/{id}/nodes",
+   "action": "create",
+   "kind": "project",
+   "audit": true,
+   "description": "Create one project node under the project root or another node (same project; depth-bounded)",
+   "params": [
+    {
+     "name": "name",
+     "in": "body",
+     "required": true,
+     "description": "Node display name"
+    },
+    {
+     "name": "node_kind",
+     "in": "body",
+     "required": false,
+     "description": "subproject|phase|module|... (default subproject)"
+    },
+    {
+     "name": "parent_node_id",
+     "in": "body",
+     "required": false,
+     "description": "Parent node in the same project; omitted = project root"
+    },
+    {
+     "name": "metadata_json",
+     "in": "body",
+     "required": false,
+     "description": "Optional JSON metadata"
+    }
+   ]
+  },
+  {
+   "name": "project.unbindRoom",
+   "group": "projects",
+   "method": "DELETE",
+   "path": "/api/v1/projects/{id}/rooms/{roomId}",
+   "action": "delete",
+   "kind": "project",
+   "audit": true,
+   "description": "Unbind one Matrix room from the project (idempotent 404 when not bound)",
+   "params": [
+    {
+     "name": "roomId",
+     "in": "path",
+     "required": true,
+     "description": "Matrix room id to unbind"
+    }
+   ]
+  },
+  {
+   "name": "project.deleteNode",
+   "group": "projects",
+   "method": "DELETE",
+   "path": "/api/v1/projects/{id}/nodes/{nodeId}",
+   "action": "delete",
+   "kind": "project",
+   "audit": true,
+   "description": "Delete one project node; nodes with children require recursive=1 (explicit subtree cascade)",
+   "params": [
+    {
+     "name": "nodeId",
+     "in": "path",
+     "required": true,
+     "description": "Project node id to delete"
+    },
+    {
+     "name": "recursive",
+     "in": "query",
+     "required": false,
+     "description": "1/true = delete the node and its descendants; default = leaf only"
+    }
+   ]
+  }
+ ]
+}

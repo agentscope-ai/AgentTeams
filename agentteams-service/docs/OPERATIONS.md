@@ -49,7 +49,7 @@ ALTER, which is covered by the runner's duplicate-name tolerance
 
 | Condition | Observed behavior |
 |---|---|
-| MySQL stopped | healthz 200, readyz 503, list/create 500 internal; after restart all recover without restarting the service. |
+| seekdb/OceanBase stopped | healthz 200, readyz 503, list/create 500 internal; after restart all recover without restarting the service. |
 | Controller token-review unreachable | create 502 upstream_unavailable, message identity_resolution_unavailable. |
 | Controller token-review OK, provision 503 | create still 201; outbox row status failed with attempts=1 and next_attempt_at backoff; recovery publishes it. |
 | Service SIGTERM | in-flight requests drain within the shutdown budget; exit code 0. |
@@ -89,7 +89,7 @@ next_attempt_at to NULL, do not edit the payload.
 ## Request limits
 
 - Bodies: 1 MiB (MaxBytesReader); larger requests get 400 invalid_request.
-- A value longer than its column (MySQL 1406) is 400 invalid_request, never 500.
+- A value longer than its column (error 1406) is 400 invalid_request, never 500.
 - TCP: 5s read-header, 30s read, 60s write, 120s idle, 64 KiB headers.
 
 ## Background task pipeline (scheduler / scanner / notify publisher)

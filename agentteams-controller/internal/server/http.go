@@ -560,7 +560,6 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 		mw.RequireAuthz(authpkg.ActionUpdate, "module", nameFn)(
 			http.HandlerFunc(rh.WorkerPackages(deps.KubeMode, deps.ContainerPrefix, "disable", pkgKeyLoader))))
 
-
 	// --- Worker coding CLIs (qwen-code / opencode / qoder; controller-side
 	// management via container exec — runtime-agnostic, works for any
 	// current runtime without worker-side cooperation or a QwenPaw

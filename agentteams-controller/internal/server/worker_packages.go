@@ -144,7 +144,7 @@ func (p *workerPackagesProxy) defaultWorkerBaseURL(name string, env map[string]s
 }
 
 // serve performs the shared request pipeline: name validation,
-// embedded-mode gate, worker resolution, the pi runtime guard, the 
+// embedded-mode gate, worker resolution, the pi runtime guard, the
 // team boundary, the credential lookup, and the upstream dial with the
 // action-specific status mapping (see the package doc).
 func (p *workerPackagesProxy) serve(w http.ResponseWriter, r *http.Request) {

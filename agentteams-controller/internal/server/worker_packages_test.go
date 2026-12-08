@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
+	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
@@ -19,9 +19,9 @@ import (
 // response (one worker's pi management surface).
 type packagesTestUpstream struct {
 	method, path, authHeader, body string
-	dialed                        bool
-	status                        int
-	response                      string
+	dialed                         bool
+	status                         int
+	response                       string
 }
 
 func (u *packagesTestUpstream) server(t *testing.T) *httptest.Server {

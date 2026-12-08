@@ -1093,7 +1093,7 @@ func (d *DockerBackend) startContainer(ctx context.Context, nameOrID string) err
 type dockerCreatePayload struct {
 	Image            string                  `json:"Image"`
 	Entrypoint       []string                `json:"Entrypoint,omitempty"`
-	Healthcheck      *dockerHealthcheck     `json:"Healthcheck,omitempty"`
+	Healthcheck      *dockerHealthcheck      `json:"Healthcheck,omitempty"`
 	Env              []string                `json:"Env,omitempty"`
 	WorkingDir       string                  `json:"WorkingDir,omitempty"`
 	ExposedPorts     map[string]struct{}     `json:"ExposedPorts,omitempty"`

@@ -62,6 +62,17 @@ func (r *ManagerReconciler) ensureManagerContainerPresent(ctx context.Context, s
 
 	desiredHash := r.managerContainerHash(m, wb)
 	specChanged := managerSpecChanged(m, desiredHash)
+	removeForReplacement := func() error {
+		runtime := resolveManagerRuntime(m.Spec.Runtime, r.DefaultRuntime)
+		if _, err := backend.WorkspacePromptTargetImage(ctx, wb, m, runtime, m.Spec.Image); err != nil {
+			return err
+		}
+		err := wb.Delete(ctx, containerName)
+		if errors.Is(err, backend.ErrNotFound) {
+			return nil
+		}
+		return err
+	}
 
 	switch result.Status {
 	case backend.StatusRunning, backend.StatusStarting, backend.StatusReady:
@@ -75,8 +86,8 @@ func (r *ManagerReconciler) ensureManagerContainerPresent(ctx context.Context, s
 		logger.Info("manager pod-spec hash drift, recreating container",
 			"currentSpecHash", m.Status.SpecHash,
 			"desiredSpecHash", desiredHash)
-		if err := wb.Delete(ctx, containerName); err != nil && !errors.Is(err, backend.ErrNotFound) {
-			return reconcile.Result{}, fmt.Errorf("delete container for recreate: %w", err)
+		if err := removeForReplacement(); err != nil {
+			return reconcile.Result{}, fmt.Errorf("replace container: %w", err)
 		}
 		// Delete may only schedule termination. Keep the old spec hash until a
 		// subsequent Status observes absence; never overlap Harness consumers.
@@ -100,7 +111,7 @@ func (r *ManagerReconciler) ensureManagerContainerPresent(ctx context.Context, s
 			"currentSpecHash", m.Status.SpecHash,
 			"desiredSpecHash", desiredHash,
 			"backend", wb.Name())
-		if err := wb.Delete(ctx, containerName); err != nil && !errors.Is(err, backend.ErrNotFound) {
+		if err := removeForReplacement(); err != nil {
 			return reconcile.Result{}, fmt.Errorf("delete stale container: %w", err)
 		}
 		return reconcile.Result{RequeueAfter: reconcileRetryDelay}, nil
@@ -118,7 +129,7 @@ func (r *ManagerReconciler) ensureManagerContainerPresent(ctx context.Context, s
 			return reconcile.Result{RequeueAfter: reconcileRetryDelay}, nil
 		}
 		logger.Info("container in unexpected state, recreating", "status", result.Status)
-		if err := wb.Delete(ctx, containerName); err != nil && !errors.Is(err, backend.ErrNotFound) {
+		if err := removeForReplacement(); err != nil {
 			return reconcile.Result{}, fmt.Errorf("delete container in unknown state: %w", err)
 		}
 		return reconcile.Result{RequeueAfter: reconcileRetryDelay}, nil
@@ -158,6 +169,13 @@ func (r *ManagerReconciler) createManagerContainer(ctx context.Context, s *manag
 	m.Status.Ready = false
 	logger := log.FromContext(ctx)
 
+	effectiveSpec := m.Spec
+	effectiveSpec.Runtime = resolveManagerRuntime(m.Spec.Runtime, r.DefaultRuntime)
+	image, err := backend.WorkspacePromptTargetImage(ctx, wb, m, effectiveSpec.Runtime, effectiveSpec.Image)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+
 	prov := s.provResult
 	if prov.MatrixToken == "" {
 		refreshResult, err := r.Provisioner.RefreshManagerCredentials(ctx, m.Name)
@@ -174,8 +192,6 @@ func (r *ManagerReconciler) createManagerContainer(ctx context.Context, s *manag
 		}
 	}
 
-	effectiveSpec := m.Spec
-	effectiveSpec.Runtime = resolveManagerRuntime(m.Spec.Runtime, r.DefaultRuntime)
 	managerEnv := r.EnvBuilder.BuildManager(m.Name, prov, effectiveSpec)
 	if s.modelProviderInfo != nil && s.modelProviderInfo.IntranetURL != "" {
 		managerEnv["AGENTTEAMS_AI_GATEWAY_URL"] = s.modelProviderInfo.IntranetURL
@@ -200,7 +216,7 @@ func (r *ManagerReconciler) createManagerContainer(ctx context.Context, s *manag
 	createReq := backend.CreateRequest{
 		Name:               m.Name,
 		ContainerName:      containerName,
-		Image:              m.Spec.Image,
+		Image:              image,
 		Runtime:            effectiveSpec.Runtime,
 		RuntimeFallback:    r.DefaultRuntime,
 		Env:                managerEnv,

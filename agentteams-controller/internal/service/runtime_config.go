@@ -37,18 +37,36 @@ func memberRuntimeConfigObjectKey(runtimeName string) string {
 // WorkerRuntimeConfigGeneration binds a native cache to the Controller's
 // current desired config. Never infer it from a Harness-private config file.
 func WorkerRuntimeConfigGeneration(ctx context.Context, store oss.StorageClient, name, runtime string) (int64, error) {
+	doc, err := readWorkerRuntimeConfig(ctx, store, name, runtime)
+	return doc.Metadata.Generation, err
+}
+
+// RequireWorkspacePromptRuntimeConfig prevents the replacement from starting
+// before the Team has published the workspace prompt selector.
+func RequireWorkspacePromptRuntimeConfig(ctx context.Context, store oss.StorageClient, name, runtime string) error {
+	doc, err := readWorkerRuntimeConfig(ctx, store, name, runtime)
+	if err != nil {
+		return err
+	}
+	if doc.Desired.PromptSource != v1beta1.PromptSourceWorkspace {
+		return fmt.Errorf("workspace prompt runtime configuration is not published")
+	}
+	return nil
+}
+
+func readWorkerRuntimeConfig(ctx context.Context, store oss.StorageClient, name, runtime string) (memberRuntimeConfigDocument, error) {
 	if _, err := workerMatrixPrefix(name); err != nil {
-		return 0, err
+		return memberRuntimeConfigDocument{}, err
 	}
 	data, err := store.GetObject(ctx, memberRuntimeConfigObjectKey(name))
 	if err != nil {
-		return 0, err
+		return memberRuntimeConfigDocument{}, err
 	}
 	var doc memberRuntimeConfigDocument
 	if yaml.Unmarshal(data, &doc) != nil || doc.APIVersion != "agentteams.io/v1beta1" || doc.Kind != memberRuntimeConfigKind || doc.Member.RuntimeName != name || doc.Member.Runtime != runtime || doc.Storage.MemberPrefix != "agents/"+name || doc.Metadata.Generation < 0 {
-		return 0, fmt.Errorf("Worker runtime configuration identity unavailable")
+		return memberRuntimeConfigDocument{}, fmt.Errorf("Worker runtime configuration identity unavailable")
 	}
-	return doc.Metadata.Generation, nil
+	return doc, nil
 }
 
 // A Worker CR generation also changes for lifecycle operations such as restart.
@@ -94,6 +112,7 @@ func (d *Deployer) deployManagerRuntimeConfig(ctx context.Context, req ManagerDe
 	}
 	doc, err := d.memberRuntimeConfigDocument(MemberRuntimeConfigDeployRequest{
 		Name: req.Name, RuntimeName: "manager", Role: "manager", Spec: spec,
+		PromptSource:  req.PromptSource,
 		Observability: req.Observability,
 		Generation:    req.Generation, MatrixUserID: req.MatrixUserID,
 		PersonalRoomID: req.RoomID, AIGatewayURL: req.AIGatewayURL,
@@ -162,6 +181,7 @@ type memberRuntimeConfigMatrix struct {
 }
 
 type memberRuntimeConfigDesired struct {
+	PromptSource       string                            `json:"promptSource,omitempty"`
 	ApprovalMode       string                            `json:"approvalMode,omitempty"`
 	Model              *memberRuntimeConfigModel         `json:"model,omitempty"`
 	SubagentModel      *memberRuntimeConfigModel         `json:"subagentModel,omitempty"`
@@ -268,6 +288,13 @@ func (d *Deployer) DeployMemberRuntimeConfig(ctx context.Context, req MemberRunt
 	}
 	if runtimeName == "" {
 		return fmt.Errorf("runtimeName is required")
+	}
+	if req.PromptSource != v1beta1.PromptSourceWorkspace {
+		d.legacyPromptMu.Lock()
+		defer d.legacyPromptMu.Unlock()
+		if fenced, err := d.legacyPromptFenced(ctx, runtimeName); fenced || err != nil {
+			return err
+		}
 	}
 	if err := validateRuntimeCredentialContract(req.Spec); err != nil {
 		return err
@@ -492,7 +519,9 @@ func (d *Deployer) memberRuntimeConfigDocument(req MemberRuntimeConfigDeployRequ
 	if req.Spec.Package != "" {
 		desired.AgentPackage = &memberRuntimeConfigAgentPackage{Ref: req.Spec.Package}
 	}
-	if req.Spec.Identity != "" || req.Spec.Soul != "" || req.Spec.Agents != "" {
+	if backend.SupportsWorkspacePrompt(runtime) && req.PromptSource == v1beta1.PromptSourceWorkspace {
+		desired.PromptSource = v1beta1.PromptSourceWorkspace
+	} else if req.Spec.Identity != "" || req.Spec.Soul != "" || req.Spec.Agents != "" {
 		desired.InlineConfig = &memberRuntimeConfigInlineConfig{
 			Identity: req.Spec.Identity,
 			Soul:     req.Spec.Soul,

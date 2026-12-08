@@ -63,6 +63,8 @@ if os.environ.get('FAIL_HARNESS_SMOKE') == '1' and sys.argv[1:4] == ['-C', 'deep
                 self.assertEqual(calls[-1], ['docker', 'push',
                     f'registry.test/agentteams/agentteams-harness-{runtime}:candidate-arm64'])
                 self.assertTrue(any(c[:2] == ['docker', 'run'] for c in calls[:-1]))
+                self.assertIn('--label io.agentteams.harness.version=v1.2.7', ' '.join(
+                    arg for call in calls for arg in call))
                 self.assertNotIn('agentteams-manager', json.dumps(calls))
 
     def test_deepseek_requires_the_harness_smoke_before_push(self):

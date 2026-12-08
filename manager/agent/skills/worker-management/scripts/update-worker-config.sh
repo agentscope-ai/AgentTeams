@@ -404,12 +404,18 @@ fi
 # Step 6: Sync config to MinIO (exclude memory)
 # ============================================================
 log "Step 6: Syncing config to MinIO (memory preserved)..."
+if ! WORKER_JSON=$(agt get workers "${WORKER_NAME}" -o json); then
+    _fail "Could not read Worker configuration before syncing"
+fi
+PROMPT_SOURCE=$(printf '%s' "${WORKER_JSON}" | jq -r '.promptSource // ""')
+MIRROR_EXCLUDES=(--exclude "memory/*" --exclude "MEMORY.md")
+if [ "${PROMPT_SOURCE}" = "workspace-v1" ]; then
+    MIRROR_EXCLUDES+=(--exclude "AGENTS.md" --exclude "IDENTITY.md" --exclude "SOUL.md")
+fi
 ensure_mc_credentials 2>/dev/null || true
 mc mirror "/root/agentteams-fs/agents/${WORKER_NAME}/" \
     "${AGENTTEAMS_STORAGE_PREFIX}/agents/${WORKER_NAME}/" \
-    --overwrite \
-    --exclude "memory/*" \
-    --exclude "MEMORY.md" \
+    --overwrite "${MIRROR_EXCLUDES[@]}" \
     2>&1 | tail -3
 log "  Config synced (memory excluded)"
 

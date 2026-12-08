@@ -25,6 +25,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/matrix"
 	agentteamsmetrics "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/metrics"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/promptsigner"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/remoteclient"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/server"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
@@ -454,6 +455,13 @@ func (s *ossControllerCredSource) Resolve(ctx context.Context) (oss.Credentials,
 }
 
 func (a *App) initBackends(_ context.Context) error {
+	if a.cfg.KubeMode == "embedded" && a.ossAdmin != nil && a.cfg.PromptOriginPublicKey == "" {
+		privateKey, publicKey, err := promptsigner.LoadOrCreateKey(a.cfg.DataDir)
+		if err != nil {
+			return fmt.Errorf("initialize embedded prompt origin signer: %w", err)
+		}
+		a.cfg.PromptOriginPrivateKey, a.cfg.PromptOriginPublicKey = privateKey, publicKey
+	}
 	// Initialize the remote-cluster k8s client cache when the credential
 	// provider sidecar is configured. The cache holds references to
 	// mgr.GetClient() and the credential client; actual List calls happen
@@ -564,10 +572,15 @@ func (a *App) initServiceLayer(_ context.Context) error {
 		credStore = &service.FileCredentialStore{Dir: cfg.CredsDir()}
 	}
 
+	var workerReader crclient.Reader
+	if a.ossAdmin != nil {
+		workerReader = a.mgr.GetAPIReader()
+	}
 	a.provisioner = service.NewProvisioner(service.ProvisionerConfig{
 		Matrix:            a.matrix,
 		Gateway:           a.gateway,
 		OSSAdmin:          a.ossAdmin,
+		WorkerReader:      workerReader,
 		Creds:             credStore,
 		K8sClient:         a.k8sClient,
 		KubeMode:          cfg.KubeMode,
@@ -644,6 +657,7 @@ func (a *App) initReconcilers(_ context.Context) error {
 	if _, err := (&controller.WorkerReconciler{
 		HandoffMatrix:               a.provisioner.HandoffMatrix(),
 		RuntimeStore:                &service.WorkerRuntimeStore{Storage: a.oss},
+		MigrateWorkspacePrompts:     a.cfg.KubeMode == "embedded" && a.ossAdmin != nil && !a.cfg.UsesExternalS3(),
 		Client:                      a.mgr.GetClient(),
 		ObservabilityReader:         a.mgr.GetAPIReader(),
 		Provisioner:                 a.provisioner,
@@ -709,6 +723,9 @@ func (a *App) initReconcilers(_ context.Context) error {
 			GatewayClient:       a.gateway,
 		}
 		if a.cfg.KubeMode == "embedded" {
+			if a.ossAdmin != nil && !a.cfg.UsesExternalS3() {
+				mgrReconciler.PromptMigrationStorage = a.oss
+			}
 			mgrReconciler.EmbeddedConfig = &controller.ManagerEmbeddedConfig{
 				WorkspaceDir:       a.cfg.ManagerWorkspaceDir,
 				HostShareDir:       a.cfg.HostShareDir,
@@ -747,34 +764,36 @@ func (a *App) adminPasswordRotation() *credentials.AdminPasswordRotation {
 
 func (a *App) initHTTPServer(_ context.Context) error {
 	a.httpServer = server.NewHTTPServer(a.cfg.HTTPAddr, server.ServerDeps{
-		HandoffMatrix:   a.provisioner.HandoffMatrix(),
-		Client:          a.mgr.GetClient(),
-		APIReader:       a.mgr.GetAPIReader(),
-		Backend:         a.registry,
-		Gateway:         a.gateway,
-		OSS:             a.oss,
-		STS:             a.stsService,
-		AuthMw:          a.authMw,
-		KubeMode:        a.cfg.KubeMode,
-		Version:         a.cfg.Version,
-		Namespace:       a.namespace,
-		ControllerName:  a.cfg.ControllerName,
-		SocketPath:      a.cfg.SocketPath,
-		ContainerPrefix: a.cfg.ContainerPrefix,
-		ResourcePrefix:  a.cfg.ResourcePrefix,
-		MatrixConfig:    a.matrixConfig,
-		MatrixClient:    a.matrix,
-		Provisioner:     a.provisioner,
+		HandoffMatrix:         a.provisioner.HandoffMatrix(),
+		Client:                a.mgr.GetClient(),
+		APIReader:             a.mgr.GetAPIReader(),
+		Backend:               a.registry,
+		Gateway:               a.gateway,
+		OSS:                   a.oss,
+		STS:                   a.stsService,
+		AuthMw:                a.authMw,
+		KubeMode:              a.cfg.KubeMode,
+		Version:               a.cfg.Version,
+		Namespace:             a.namespace,
+		ControllerName:        a.cfg.ControllerName,
+		SocketPath:            a.cfg.SocketPath,
+		ContainerPrefix:       a.cfg.ContainerPrefix,
+		ResourcePrefix:        a.cfg.ResourcePrefix,
+		MatrixConfig:          a.matrixConfig,
+		MatrixClient:          a.matrix,
+		PromptOriginPublicKey: a.cfg.PromptOriginPublicKey,
+		Provisioner:           a.provisioner,
 
 		AdminPasswordRotation: a.adminPasswordRotation(),
 
-		WorkerEnvBuilder:     a.envBuilder,
-		GatewayURL:           a.cfg.WorkerEnv.AIGatewayURL,
-		DefaultWorkerRuntime: a.cfg.DefaultWorkerRuntime,
-		DefaultModel:         a.cfg.DefaultModel,
-		WorkerAgentDir:       a.cfg.WorkerAgentDir(),
-		PluginDir:            a.cfg.PluginDir(),
-		SkillScanner:         a.skillScanner,
+		WorkerEnvBuilder:      a.envBuilder,
+		GatewayURL:            a.cfg.WorkerEnv.AIGatewayURL,
+		DefaultWorkerRuntime:  a.cfg.DefaultWorkerRuntime,
+		DefaultManagerRuntime: a.cfg.ManagerRuntime,
+		DefaultModel:          a.cfg.DefaultModel,
+		WorkerAgentDir:        a.cfg.WorkerAgentDir(),
+		PluginDir:             a.cfg.PluginDir(),
+		SkillScanner:          a.skillScanner,
 	})
 	return nil
 }

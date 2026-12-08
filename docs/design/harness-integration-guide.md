@@ -15,6 +15,8 @@
 
 Core 中的 `worker/`、`qwenpaw/`、`hermes/`、`deepseek-harness/`、`openhuman/` 是对应独立仓库的 Git 子模块路径。Codex Harness 由发布工作流独立检出。原生适配的改动提交到所属仓库，再在 Core 更新对应引用。能复用同一镜像的多个角色使用同一构建产物，由启动配置选择角色。[子模块定义](../../.gitmodules) · [Harness 发布工作流](../../.github/workflows/publish-harnesses.yml)
 
+Agent 自定义提示词的统一文件、权限、条件写入和迁移方案见 [Agent prompt workspace contract（讨论稿）](agent-prompt-workspace.md)。在所有适配与迁移完成以前，不将其标记为已支持能力。
+
 在启动入口读取 Controller 投影的成员配置，加载模型、工具、技能和通道，绑定稳定的成员身份并报告实际可用状态。Native SDK 的配置和会话数据由 Harness 维护，公共配置及持久状态以 Core 的契约为准。
 
 一次任务从 Human 原会话进入。Manager 用 `create` 绑定原始请求和 Leader；Leader 在同一主任务上用 `plan` 自主决定节点、分工和依赖；Worker 经 `begin` 领取并准备输入，完成后用 `submit` 保存候选和产物。Leader 用精确 `submissionId` 验收或退回，Controller 根据已验收结果推进依赖。Leader 用 `complete` 完成主任务，框架将最终报告和确定版本的附件投递回原会话，并把交付事实同步到派单 Agent 的上下文。取消、重试和恢复也沿用同一套任务身份、状态及回执。

@@ -398,13 +398,15 @@ func (r *TeamReconciler) reconcileTeam(ctx context.Context, t *v1beta1.Team, pat
 	leaderRuntime := r.teamMemberRuntime(leaderMember)
 
 	if !backend.UsesMemberRuntimeConfig(leaderRuntime) {
+		leaderPromptSource := leaderMember.worker.Annotations[v1beta1.AnnotationPromptSource]
 		// Overlay Team Leader built-ins onto the team-reference leader Worker before
 		// injecting the team coordination context. The Worker still owns its
 		// lifecycle and credentials; this only restores role-specific prompt and
 		// skill assets generated for Team members.
 		if err := r.Deployer.SyncTeamLeaderAssets(ctx, service.SyncTeamLeaderAssetsRequest{
-			WorkerName: leaderRuntimeName,
-			Runtime:    leaderMember.worker.Spec.Runtime,
+			WorkerName:   leaderRuntimeName,
+			Runtime:      leaderMember.worker.Spec.Runtime,
+			PromptSource: leaderPromptSource,
 		}); err != nil {
 			logger.Error(err, "team leader asset sync failed (non-fatal)", "worker", leaderRuntimeName)
 		}
@@ -428,6 +430,7 @@ func (r *TeamReconciler) reconcileTeam(ctx context.Context, t *v1beta1.Team, pat
 			TeamAdminID:        teamAdminMatrixID(derivedTeam),
 			TeamCoordinatorIDs: teamCoordinatorIDs(derivedTeam),
 			LeaderSoul:         leaderMember.worker.Spec.Soul,
+			PromptSource:       leaderPromptSource,
 		}); err != nil {
 			logger.Error(err, "leader coordination context injection failed (non-fatal)")
 		}
@@ -458,7 +461,8 @@ func (r *TeamReconciler) reconcileTeam(ctx context.Context, t *v1beta1.Team, pat
 		if rm.ref.Name == leaderRef.Name {
 			continue
 		}
-		if backend.UsesMemberRuntimeConfig(r.teamMemberRuntime(rm)) {
+		runtime := r.teamMemberRuntime(rm)
+		if backend.UsesMemberRuntimeConfig(runtime) {
 			continue
 		}
 		if err := r.Deployer.InjectWorkerCoordination(ctx, service.WorkerCoordinationRequest{
@@ -467,6 +471,7 @@ func (r *TeamReconciler) reconcileTeam(ctx context.Context, t *v1beta1.Team, pat
 			TeamLeaderName:     leaderRuntimeName,
 			TeamAdminID:        teamAdminMatrixID(derivedTeam),
 			TeamCoordinatorIDs: teamCoordinatorIDs(derivedTeam),
+			PromptSource:       rm.worker.Annotations[v1beta1.AnnotationPromptSource],
 		}); err != nil {
 			logger.Error(err, "worker coordination context injection failed (non-fatal)", "worker", rm.runtimeName)
 		}
@@ -720,6 +725,7 @@ func (r *TeamReconciler) deployTeamRuntimeConfigs(
 			Role:              role.String(),
 			Generation:        member.worker.Generation,
 			Spec:              spec,
+			PromptSource:      member.worker.Annotations[v1beta1.AnnotationPromptSource],
 			SubagentModel:     resolveSubagentModel(member.worker.Spec.SubagentModel, t.Spec.SubagentModel),
 			Observability:     tracing,
 			AIGatewayURL:      aiGatewayURL,
@@ -862,6 +868,7 @@ func (r *TeamReconciler) detachTeamMember(ctx context.Context, t *v1beta1.Team, 
 			TeamLeaderName:     "",
 			TeamAdminID:        "",
 			TeamCoordinatorIDs: nil,
+			PromptSource:       w.Annotations[v1beta1.AnnotationPromptSource],
 		}); err != nil {
 			logger.Error(err, "failed to revert worker coordination to standalone (non-fatal)", "worker", runtimeName)
 		}
@@ -900,6 +907,7 @@ func (r *TeamReconciler) detachTeamMember(ctx context.Context, t *v1beta1.Team, 
 		Role:            RoleStandalone.String(),
 		Generation:      w.Generation,
 		Spec:            w.Spec,
+		PromptSource:    w.Annotations[v1beta1.AnnotationPromptSource],
 		SubagentModel:   w.Spec.SubagentModel,
 		Observability:   tracing,
 		AIGatewayURL:    aiGatewayURL,

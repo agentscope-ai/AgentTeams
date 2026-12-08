@@ -43,3 +43,39 @@ func TestUpdateManagerCanClearModelProvider(t *testing.T) {
 		t.Fatalf("modelProvider=%v, want empty", provider)
 	}
 }
+
+func TestUpdateTeamPromptDelegationFlag(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		flag string
+		want bool
+	}{
+		{"enable", "--allow-leader-prompt-edit=true", true},
+		{"disable", "--allow-leader-prompt-edit=false", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var body map[string]interface{}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPut || r.URL.Path != "/api/v1/teams/alpha" {
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Errorf("decode: %v", err)
+				}
+				_, _ = w.Write([]byte(`{}`))
+			}))
+			defer server.Close()
+			t.Setenv("AGENTTEAMS_CONTROLLER_URL", server.URL)
+			cmd := updateTeamCmd()
+			cmd.SetArgs([]string{"--name", "alpha", tc.flag})
+			if err := cmd.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			if got, ok := body["allowLeaderPromptEdit"]; !ok || got != tc.want {
+				t.Fatalf("flag = %v (present %v), want %v", got, ok, tc.want)
+			}
+		})
+	}
+}

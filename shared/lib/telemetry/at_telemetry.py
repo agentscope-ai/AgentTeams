@@ -28,7 +28,7 @@ _limit = 256 * 1024
 _content_attributes = (
     "langfuse.observation.input", "langfuse.observation.output",
     "langfuse.trace.input", "langfuse.trace.output", "gen_ai.input", "gen_ai.output",
-    "gen_ai.prompt", "gen_ai.completion", "gen_ai.tool.call.arguments", "gen_ai.tool.call.result",
+    "gen_ai.prompt", "gen_ai.completion", "gen_ai.system_instructions", "gen_ai.tool.call.arguments", "gen_ai.tool.call.result",
 )
 
 
@@ -155,10 +155,12 @@ class SanitizingExporter(SpanExporter):
         for span in spans:
             attrs = genai_attributes(span.attributes or {}, span.name)
             status = span.status
-            if span.events:
+            private_prompt = attrs.pop("agentteams.private_model_request", False)
+            events = [] if private_prompt else span.events
+            if events:
                 attrs["langfuse.observation.metadata.events"] = json.dumps([
                     {"name": event.name, "timestamp": event.timestamp, "attributes": dict(event.attributes)}
-                    for event in span.events], ensure_ascii=False, default=str)
+                    for event in events], ensure_ascii=False, default=str)
             operation_name = attrs.get("gen_ai.operation.name")
             if operation_name == "chat":
                 attrs["langfuse.observation.type"] = "generation"
@@ -188,7 +190,7 @@ class SanitizingExporter(SpanExporter):
                     attrs.setdefault(f"langfuse.observation.metadata.{key}", value)
                     if span.name == "worker.turn":
                         attrs.setdefault(f"langfuse.trace.metadata.{key}", value)
-            if os.getenv("AGENTTEAMS_OTEL_CAPTURE_CONTENT", "true").lower() not in ("true", "1"):
+            if private_prompt or os.getenv("AGENTTEAMS_OTEL_CAPTURE_CONTENT", "true").lower() not in ("true", "1"):
                 attrs = {k: v for k, v in attrs.items() if not k.startswith(_content_attributes)}
             sanitized = {key: "[REDACTED]" if _secret_key.search(key) else
                          capture(value, complete=key.startswith(_content_attributes)) for key, value in attrs.items()}
@@ -197,8 +199,8 @@ class SanitizingExporter(SpanExporter):
                      json.dumps(value, ensure_ascii=False) for key, value in sanitized.items()}
             clean.append(ReadableSpan(
                 name=sanitize(span.name), context=span.context, parent=span.parent, resource=span.resource,
-                attributes=attrs, events=[Event(e.name, {k: sanitize(v) for k, v in e.attributes.items()}, e.timestamp) for e in span.events],
-                links=span.links, kind=span.kind, status=trace.Status(status.status_code, sanitize(status.description)),
+                attributes=attrs, events=[Event(e.name, {k: sanitize(v) for k, v in e.attributes.items()}, e.timestamp) for e in events],
+                links=span.links, kind=span.kind, status=trace.Status(status.status_code, None if private_prompt else sanitize(status.description)),
                 start_time=span.start_time, end_time=span.end_time, instrumentation_scope=span.instrumentation_scope,
             ))
         return self.delegate.export(clean)
@@ -337,14 +339,15 @@ class IdentityProcessor(SpanProcessor):
 
     def on_start(self, span, parent_context=None):
         request = _model_request.get()
-        if request and (span.attributes.get("gen_ai.operation.name") == "chat" or span.name == "openai.chat"):
+        correlation = _correlation.get()
+        if request and not correlation.get("agentteams.private_model_request") and (span.attributes.get("gen_ai.operation.name") == "chat" or span.name == "openai.chat"):
             set_io(span, input=request)
         forwarded = baggage.get_all(parent_context)
         worker = os.getenv("AGENTTEAMS_WORKER_NAME", "unknown")
         forwarded = {key: str(value) for key, value in forwarded.items() if key.startswith("agentteams.")} if forwarded.get("agentteams.worker.name") == worker else {}
         fields = {
             **forwarded,
-            **_correlation.get(),
+            **correlation,
             "agentteams.worker.name": worker,
             "agentteams.runtime": os.getenv("AGENTTEAMS_OTEL_RUNTIME", "python"),
             "agentteams.telemetry.schema": "1",

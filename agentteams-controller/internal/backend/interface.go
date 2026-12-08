@@ -95,6 +95,16 @@ func UsesMemberRuntimeConfig(runtime string) bool {
 	return runtime == RuntimeQwenPaw || runtime == RuntimeDeepSeekHarness || runtime == RuntimeCodex || runtime == RuntimeOpenCode || runtime == RuntimeQoder || runtime == RuntimeClaudeCode
 }
 
+// SupportsWorkspacePrompt reports which Harnesses load the saved prompt per turn.
+func SupportsWorkspacePrompt(runtime string) bool {
+	switch runtime {
+	case RuntimeCodex, RuntimeClaudeCode, RuntimeDeepSeekHarness, RuntimeQwenPaw, RuntimeHermes, RuntimeOpenHuman:
+		return true
+	default:
+		return false
+	}
+}
+
 // ResolveRuntime returns the effective runtime for a backend request.
 // Resolution order:
 //  1. The explicit runtime on the request (req.Runtime).
@@ -331,6 +341,7 @@ type WorkerResult struct {
 	DeploymentMode      string       `json:"deployment_mode"`
 	Status              WorkerStatus `json:"status"`
 	ContainerID         string       `json:"container_id,omitempty"`
+	ImageID             string       `json:"-"` // actual immutable image ID, when available
 	// InstanceID changes on every actual container start, including a restart
 	// of the same container/Pod. Recovery must not use CR generation or a
 	// notification delivery lease as an execution generation.

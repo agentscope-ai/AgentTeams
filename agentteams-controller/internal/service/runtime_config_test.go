@@ -1,16 +1,113 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"testing"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/agentconfig"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/backend"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/observability"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss/ossfake"
 	"sigs.k8s.io/yaml"
 )
+
+func TestWorkspacePromptRuntimeConfigOnlyProjectsSource(t *testing.T) {
+	store := ossfake.NewMemory()
+	d := NewDeployer(DeployerConfig{OSS: store, AgentConfig: agentconfig.NewGenerator(agentconfig.Config{})})
+	const legacy = "legacy inline prompt fixture"
+	check := func(t *testing.T, name, source string) {
+		t.Helper()
+		raw, err := store.GetObject(t.Context(), "agents/"+name+"/runtime/runtime.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc memberRuntimeConfigDocument
+		if err := yaml.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		if doc.Desired.PromptSource != source || bytes.Contains(raw, []byte(legacy)) != (source == "") {
+			t.Fatalf("unexpected %s prompt projection with source %q: %s", name, source, raw)
+		}
+	}
+	for _, runtime := range []string{
+		backend.RuntimeCodex, backend.RuntimeClaudeCode, backend.RuntimeDeepSeekHarness,
+		backend.RuntimeQwenPaw, backend.RuntimeHermes, backend.RuntimeOpenHuman, backend.RuntimeOpenClaw,
+	} {
+		t.Run(runtime, func(t *testing.T) {
+			worker := MemberRuntimeConfigDeployRequest{Name: "worker", Role: "team_leader", Runtime: runtime, Spec: v1beta1.WorkerSpec{Identity: legacy, Soul: legacy, Agents: legacy}}
+			for _, source := range []string{"", v1beta1.PromptSourceWorkspace} {
+				worker.PromptSource = source
+				if err := d.DeployMemberRuntimeConfig(t.Context(), worker); err != nil {
+					t.Fatal(err)
+				}
+				if runtime == backend.RuntimeOpenClaw {
+					source = ""
+				}
+				check(t, "worker", source)
+			}
+		})
+	}
+	const saved = "committed manager prompt"
+	for _, runtime := range []string{backend.RuntimeCodex, backend.RuntimeClaudeCode, backend.RuntimeDeepSeekHarness, backend.RuntimeQwenPaw, backend.RuntimeHermes} {
+		t.Run("manager/"+runtime, func(t *testing.T) {
+			manager := ManagerDeployRequest{Name: "default", Spec: v1beta1.ManagerSpec{Runtime: runtime, Soul: legacy, Agents: legacy}}
+			if err := d.DeployManagerConfig(t.Context(), manager); err != nil {
+				t.Fatal(err)
+			}
+			check(t, "manager", "")
+			if err := store.PutObject(t.Context(), "agents/manager/AGENTS.md", []byte(saved)); err != nil {
+				t.Fatal(err)
+			}
+			manager.PromptSource = v1beta1.PromptSourceWorkspace
+			if err := d.DeployManagerConfig(t.Context(), manager); err != nil {
+				t.Fatal(err)
+			}
+			check(t, "manager", v1beta1.PromptSourceWorkspace)
+			body, err := store.GetObject(t.Context(), "agents/manager/AGENTS.md")
+			if err != nil || string(body) != saved {
+				t.Fatalf("Manager reconcile changed the saved prompt: %q (%v)", body, err)
+			}
+		})
+	}
+}
+
+func TestWorkspacePromptSurvivesLegacyWorkerAssetReconciliation(t *testing.T) {
+	for _, runtime := range []string{backend.RuntimeHermes, backend.RuntimeOpenHuman} {
+		t.Run(runtime, func(t *testing.T) {
+			store := ossfake.NewMemory()
+			d := NewDeployer(DeployerConfig{OSS: store, AgentConfig: agentconfig.NewGenerator(agentconfig.Config{}), AgentFSDir: t.TempDir()})
+			const key = "agents/worker/AGENTS.md"
+			const saved = "user-authored prompt"
+			const source = v1beta1.PromptSourceWorkspace
+			if err := store.PutObject(t.Context(), key, []byte(saved)); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.DeployWorkerConfig(t.Context(), WorkerDeployRequest{
+				Name: "worker", Role: "team_leader", TeamName: "team",
+				TeamRoomID: "!team:matrix.test", PromptSource: source,
+				Spec: v1beta1.WorkerSpec{Runtime: runtime, Agents: "legacy inline"},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.SyncTeamLeaderAssets(t.Context(), SyncTeamLeaderAssetsRequest{WorkerName: "worker", Runtime: runtime, PromptSource: source}); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.InjectCoordinationContext(t.Context(), CoordinationDeployRequest{LeaderName: "worker", TeamName: "team", PromptSource: source}); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.InjectWorkerCoordination(t.Context(), WorkerCoordinationRequest{WorkerName: "worker", TeamName: "team", PromptSource: source}); err != nil {
+				t.Fatal(err)
+			}
+			body, err := store.GetObject(t.Context(), key)
+			if err != nil || string(body) != saved {
+				t.Fatalf("reconcile changed the saved prompt: %q (%v)", body, err)
+			}
+		})
+	}
+}
 
 func TestMCPApprovalPolicyReachesRuntimeOnUpdate(t *testing.T) {
 	store := ossfake.NewMemory()

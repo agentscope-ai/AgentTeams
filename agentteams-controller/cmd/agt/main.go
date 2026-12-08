@@ -42,6 +42,7 @@ Environment variables:
 	rootCmd.AddCommand(monitoringCmd())
 	rootCmd.AddCommand(logsCmd())
 	rootCmd.AddCommand(workerCmd())
+	rootCmd.AddCommand(promptCmd())
 	rootCmd.AddCommand(messageCmd())
 	rootCmd.AddCommand(assistantCmd())
 	rootCmd.AddCommand(statusCmd())

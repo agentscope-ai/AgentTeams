@@ -2,7 +2,7 @@
 
 package server
 
-// G1 dual-mode parity (R1 gate): the same five routes must answer the
+// dual-mode parity (R1 gate): the same five routes must answer the
 // same bytes in
 //
 //	closed mode  = controller public API alone

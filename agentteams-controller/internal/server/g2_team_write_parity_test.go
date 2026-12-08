@@ -2,11 +2,11 @@
 
 package server
 
-// G2 team WRITE parity: the same POST/PUT/DELETE sent to the controller and
+// team WRITE parity: the same POST/PUT/DELETE sent to the controller and
 // through the service must return the same status/body, and the service's
 // write-through must make GET/list agree afterwards.
 //
-// The two controllers use separate fake clients (like G1) so the same team
+// The two controllers use separate fake clients (like) so the same team
 // name can exist in both. Each controller is seeded with the Worker CRs the
 // team validator expects.
 

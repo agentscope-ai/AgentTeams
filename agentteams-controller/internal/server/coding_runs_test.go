@@ -504,7 +504,7 @@ func TestGetCodingRun_L2OtherTeam(t *testing.T) {
 	store := ossfake.NewMemory()
 	putRun(store, teamRunKey, "alpha t1")
 	h := newCodingRunsTestHandler(t, store, team("alpha-team"))
-	// beta leader reading an alpha-team run → 404 (W4, no probing).
+	// beta leader reading an alpha-team run → 404 (, no probing).
 	rec := getRun(h, "t1", "run-20261012-120000.log", &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "beta-lead", Team: "beta-team"})
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("L2 cross-team status = %d, want 404", rec.Code)

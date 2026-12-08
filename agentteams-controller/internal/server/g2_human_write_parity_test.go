@@ -2,7 +2,7 @@
 
 package server
 
-// G2 human WRITE parity: the same POST/PUT/DELETE sent to the controller and
+// human WRITE parity: the same POST/PUT/DELETE sent to the controller and
 // through the service returns identical status/body, and the service's
 // write-through keeps GET/list byte-identical afterwards. The create path is
 // pure fake-client CR creation (no Matrix dependency), so it runs without a

@@ -54,9 +54,10 @@ func TestDockerWorkspacePromptMigrationImage(t *testing.T) {
 		{name: "old release", runtime: RuntimeCodex, image: "codex:1.3.0"},
 		{name: "DV defaults off", runtime: RuntimeCodex, image: "codex:1.3.0-DV"},
 		{name: "OpenClaw", runtime: RuntimeOpenClaw, image: "openclaw:1.3.1"},
-		{name: "eligible release", runtime: RuntimeCodex, image: "codex:1.3.1", capability: "workspace-v1", inspect: true, wantID: true},
-		{name: "eligible local", runtime: RuntimeCodex, image: "codex:1.3.0-DV", capability: "workspace-v1", allowDV: true, inspect: true, wantID: true},
+		{name: "eligible release", runtime: RuntimeCodex, image: "codex:1.3.1", capability: "1", inspect: true, wantID: true},
+		{name: "eligible local", runtime: RuntimeCodex, image: "codex:1.3.0-DV", capability: "1", allowDV: true, inspect: true, wantID: true},
 		{name: "missing capability", runtime: RuntimeCodex, image: "codex:1.3.1", inspect: true},
+		{name: "unknown prompt version", runtime: RuntimeCodex, image: "codex:1.3.1", capability: "2", inspect: true},
 		{name: "unavailable image", runtime: RuntimeCodex, image: "codex:1.3.1", status: http.StatusNotFound, inspect: true},
 		{name: "inspect failed", runtime: RuntimeCodex, image: "codex:1.3.1", status: http.StatusServiceUnavailable, inspect: true, fail: true},
 	} {
@@ -72,7 +73,7 @@ func TestDockerWorkspacePromptMigrationImage(t *testing.T) {
 					w.WriteHeader(tc.status)
 					return
 				}
-				fmt.Fprintf(w, `{"Id":%q,"Config":{"Labels":{"io.agentteams.harness.prompt-source":%q}}}`, imageID, tc.capability)
+				fmt.Fprintf(w, `{"Id":%q,"Config":{"Labels":{"io.agentteams.harness.workspace-prompt-version":%q}}}`, imageID, tc.capability)
 			}))
 			t.Cleanup(daemon.Close)
 			d := newTestDockerBackend(t, daemon.URL)

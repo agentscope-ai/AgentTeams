@@ -41,7 +41,7 @@ func (d *DockerBackend) WorkspacePromptMigrationImage(ctx context.Context, runti
 	if err != nil || info == nil {
 		return "", err
 	}
-	if info.Config.Labels["io.agentteams.harness.prompt-source"] != "workspace-v1" {
+	if info.Config.Labels["io.agentteams.harness.workspace-prompt-version"] != "1" {
 		return "", nil
 	}
 	return info.ID, nil

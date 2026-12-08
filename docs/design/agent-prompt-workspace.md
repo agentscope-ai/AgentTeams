@@ -180,7 +180,8 @@ Before migrating an Agent, the Controller must resolve the target Harness
 image for the Agent update. The image tag must be a stable release strictly
 greater than `1.3.0`. The local Docker migration fixture may also opt in to
 `1.3.0-DV` or `1.3.0-DV-<build>` tags. Verify that the resolved image declares
-`io.agentteams.harness.prompt-source=workspace-v1`. Bind the check to the
+`io.agentteams.harness.workspace-prompt-version=1`. This label identifies the
+workspace prompt format supported by the image. Bind the check to the
 image digest or the local image ID that the Controller will launch. A missing
 declaration or a failed inspection leaves a legacy Agent on its existing
 prompt format. For a migrated Agent, require the same capability before

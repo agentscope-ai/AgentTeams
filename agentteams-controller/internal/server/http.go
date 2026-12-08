@@ -395,7 +395,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("GET /api/v1/teams/{name}/attention", mw.RequireAuthz(authpkg.ActionGet, "team", nameFn)(http.HandlerFunc(projh.GetTeamAttention)))
 	mux.Handle("GET /api/v1/projects/{id}/history/{timestamp}", mw.RequireAuthz(authpkg.ActionGet, "project", projectNameFn)(http.HandlerFunc(projh.GetProjectHistorySnapshot)))
 
-	// --- Coding runs (read-only coding-CLI transcript visibility, D12 路 A;
+	// --- Coding runs (read-only coding-CLI transcript visibility, 路 A;
 	// read from object storage, embedded + K8s both) ---
 	crh := NewCodingRunsHandler(deps.Client, deps.Namespace, deps.OSS)
 	mux.Handle("GET /api/v1/coding-runs", mw.RequireAuthz(authpkg.ActionGet, "coding-runs", nil)(http.HandlerFunc(crh.ListCodingRuns)))
@@ -485,7 +485,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// worker-scoped policy applies (L2 human writes ride on the
 	// worker-scoped update rule). The handler is the real boundary: team
 	// leaders are read-only (403 on mutations), L2 humans are team-checked
-	// (W8: 404, never 403) and credential-field writes additionally require
+	// (404, never 403) and credential-field writes additionally require
 	// the channel_secrets capability (gated + audit-logged in the handler).
 	chh := NewChannelsHandler(deps.Client, deps.Namespace, deps.KubeMode, deps.ContainerPrefix, deps.OSS, auditClient)
 	mux.Handle("GET /api/v1/workers/{name}/channels", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(http.HandlerFunc(chh.getChannels)))
@@ -505,7 +505,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// (GET /api/v1/mcp-servers) covers only the shared registry and
 	// spec.mcpServers; this route exposes what the worker's own qwenpaw
 	// app registered (builtin plugins, runtime additions). Same boundary
-	// discipline as channels: ActionGet, W8 team scope in the handler,
+	// discipline as channels: ActionGet, team scope in the handler,
 	// uniform 503 in kube mode, embedded only. ---
 	mux.Handle("GET /api/v1/workers/{name}/mcp", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(rh.WorkerMCP(deps.KubeMode, deps.ContainerPrefix)))
 
@@ -522,7 +522,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("POST /api/v1/workers/{name}/plugins/install", mw.RequireAuthz(authpkg.ActionUpdate, "module", nameFn)(http.HandlerFunc(rh.InstallWorkerPlugin(deps.KubeMode, deps.ContainerPrefix, deps.ResourcePrefix))))
 	// --- Worker plugin registry (the worker's installed qwenpaw plugins;
 	// read-only registry, embedded-only — the qwenpaw runtime guard and
-	// the W8 team boundary live in the handler). ---
+	// the team boundary live in the handler). ---
 	mux.Handle("GET /api/v1/workers/{name}/plugins",
 		mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(
 			http.HandlerFunc(rh.WorkerPlugins(deps.KubeMode, deps.ContainerPrefix))))
@@ -546,7 +546,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// The surface route is a runtime-level static resource: login only, no
 	// team scope, strongly cached with an ETag. The member routes carry the
 	// standing authorizer's worker-scoped policy (ActionGet/ActionUpdate)
-	// plus the handler's W8 team scope, embedded-mode gate, and the
+	// plus the handler's team scope, embedded-mode gate, and the
 	// leader-read-only rule.
 	runtimeReg := newRuntimeRegistry()
 	mch := NewMemberConfigHandler(deps.Client, deps.Namespace, deps.KubeMode, auditClient, deps.Backend, deps.OSS, runtimeReg, deps.DefaultWorkerRuntime)

@@ -37,6 +37,12 @@ const (
 	edgeReconcileInterval = 1 * time.Minute
 	edgeHeartbeatTimeout  = 2 * time.Minute
 	reconcileRetryDelay   = 30 * time.Second
+	// dockerWorkerPresenceRecheck bounds how long a running Docker-managed
+	// Worker can stay "Running" after its container disappears. The periodic
+	// reconcileInterval is the safety net; this shorter bound lets the
+	// StatusNotFound branch rebuild an out-of-band deleted container sooner
+	// than the token refresh cadence.
+	dockerWorkerPresenceRecheck = 90 * time.Second
 	// appServiceNotReadyRequeue is the short backoff used while the
 	// controller's Matrix AppService token has not been registered/verified
 	// with the homeserver yet (transient startup race, M_UNKNOWN_TOKEN).
@@ -400,6 +406,7 @@ func (r *WorkerReconciler) reconcileNormal(ctx context.Context, w *v1beta1.Worke
 
 	if res, err := ReconcileMemberInfra(ctx, deps, mctx, state); err != nil || res.RequeueAfter > 0 {
 		applyMemberStateToWorker(w, state)
+		res.RequeueAfter = r.boundDockerRequeue(ctx, res.RequeueAfter)
 		return res, err
 	}
 	if targetHandoff == nil && w.Status.SpecHash == "" && state.ProvResult != nil {
@@ -504,7 +511,28 @@ func (r *WorkerReconciler) reconcileNormal(ctx context.Context, w *v1beta1.Worke
 	}
 
 	requeueAfter := minPositiveDuration(reconcileInterval, state.RequeueAfter)
+	requeueAfter = r.boundDockerRequeue(ctx, requeueAfter)
 	return reconcile.Result{RequeueAfter: requeueAfter}, nil
+}
+
+// dockerManaged reports whether this controller serves Docker-managed workers,
+// i.e. the container backend auto-detection selects the docker provider.
+func (r *WorkerReconciler) dockerManaged(ctx context.Context) bool {
+	if r.Backend == nil {
+		return false
+	}
+	wb := r.Backend.DetectWorkerBackend(ctx)
+	return wb != nil && wb.Name() == "docker"
+}
+
+// boundDockerRequeue caps the requeue for Docker-managed workers so a container
+// removed out-of-band is noticed by the periodic reconcile within
+// dockerWorkerPresenceRecheck instead of the full reconcileInterval.
+func (r *WorkerReconciler) boundDockerRequeue(ctx context.Context, after time.Duration) time.Duration {
+	if !r.dockerManaged(ctx) {
+		return after
+	}
+	return minPositiveDuration(after, dockerWorkerPresenceRecheck)
 }
 
 // owningTeamSubagentModel returns the subagent model declared on the team

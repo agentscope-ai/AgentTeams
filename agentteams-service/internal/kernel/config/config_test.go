@@ -125,7 +125,7 @@ func TestValidateDisabledNeedsNothing(t *testing.T) {
 	if cfg.Enabled {
 		t.Fatal("Enabled must default to false (G1 mode 1)")
 	}
-	// Disabled mode (G1 mode 1): no DSNs, no controller — Validate passes.
+	// Disabled mode (mode 1): no DSNs, no controller — Validate passes.
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("Validate disabled with no DSNs: %v", err)
 	}

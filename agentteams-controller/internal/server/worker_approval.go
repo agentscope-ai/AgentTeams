@@ -33,7 +33,7 @@ package server
 // Embedded mode only (same addressing as the checkpoint and workspace-file
 // proxies: effective container prefix + system-wins console port). Kube
 // mode returns a uniform 503 before any worker lookup. Cross-team workers
-// hide as 404 (W8 anti-probing, same as reads). A worker on a QwenPaw
+// hide as 404 (anti-probing, same as reads). A worker on a QwenPaw
 // version without the running-config router surfaces the upstream 404
 // verbatim (version-gate contract). Every successful OFF transition is
 // recorded in the durable audit trail (switches between the guarded
@@ -152,7 +152,7 @@ func (h *ApprovalHandler) defaultWorkerBaseURL(name string, env map[string]strin
 }
 
 // approvalScope resolves the worker and its owning team, enforcing the
-// W8 rule for scoped callers (cross-team workers hide as 404). It returns
+// rule for scoped callers (cross-team workers hide as 404). It returns
 // the team name and the resolved base URL for the upstream dial.
 func (h *ApprovalHandler) approvalScope(w http.ResponseWriter, r *http.Request, name string) (string, bool) {
 	if h.kubeMode != "embedded" {

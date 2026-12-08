@@ -1,4 +1,4 @@
-# status/transition constants shared by all fragments (W1-a2: real module)
+# status/transition constants shared by all fragments (-a2: real module)
 from __future__ import annotations
 
 TOOL_NAMES = ["health", "message", "roomflow", "filesync", "artifact", "projectflow", "taskflow", "build_review_context", "task"]
@@ -34,7 +34,7 @@ TRANSITIONS: dict[str, list[str]] = {
 
 TASK_HISTORY_LIMIT = 50
 
-# W2 protocol guard (issue #1451 W2): decision-class vocabulary and the
+# protocol guard (issue #1451): decision-class vocabulary and the
 # decision_status sub-state. The nine runtime states above are untouched;
 # decision_status overlays them as a protocol-layer marker. The
 # vocabulary is mirrored in contracts/decision-classes.json and

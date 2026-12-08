@@ -23,12 +23,12 @@ import (
 //	worker          ❌ 403   ❌ 403            ✅ self only, else 404
 //
 // A denial for get is rendered as 404 (never 403) so a scoped caller
-// cannot probe worker existence (W8); the handler owns that status choice.
+// cannot probe worker existence ; the handler owns that status choice.
 
 // CanCreate reports whether caller may create workers: admin/manager only.
 // Every other role is denied 403 — including team-leader, whose production
 // path is the authorizer 403 (resource_handler.go:212's 409 is the
-// auth-disabled second line and is not part of the frozen G1 surface).
+// auth-disabled second line and is not part of the frozen surface).
 func CanCreate(c *identity.Identity) bool {
 	if c == nil {
 		return false

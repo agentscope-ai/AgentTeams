@@ -13,7 +13,7 @@ import (
 // Field names, JSON tags and DECLARATION ORDER are copied verbatim from
 // agentteams-controller internal/server/types.go:92-146 (71dc233a2): the
 // JSON encoding order is the struct declaration order, so any reordering
-// here is a byte-level G1 regression. It has 43 top-level fields — the
+// here is a byte-level regression. It has 43 top-level fields — the
 // documented count of "45" also counted port/domain, which are in
 // fact the nested fields of ExposedPortInfo, not top-level fields.
 //
@@ -200,10 +200,10 @@ type WorkerSpecStatusView struct {
 //     from teams.spec.workerMembers (resource_handler.go:2277-2288). R2
 //     restores it with team_uid.
 //
-// R1 timestamp assumption (G1 open point): the controller responds with
+// R1 timestamp assumption (open point): the controller responds with
 // lastActiveAt/lastRunAt/lastFinishAt as strings copied from the CR status
 // (already RFC3339). The service stores DATETIME(6) and renders RFC3339Nano
-// in UTC. If the G1 golden shows a different controller rendering, change
+// in UTC. If the golden shows a different controller rendering, change
 // formatTime only.
 func (w *Worker) Response(caller *identity.Identity) WorkerResponse {
 	canManageEnv := caller != nil && caller.CanManageEnv()

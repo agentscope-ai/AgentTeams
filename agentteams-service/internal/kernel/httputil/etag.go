@@ -13,13 +13,13 @@ import (
 // ETagCacheControl mirrors the controller's live value byte for byte
 // (agentteams-controller internal/httputil/etag.go:18). The design doc
 // previously quoted a no-space variant; the implementation is the source
-// of truth — a header-level G1 difference otherwise.
+// of truth — a header-level difference otherwise.
 const ETagCacheControl = "private, max-age=0, must-revalidate"
 
 // StrongETag is the spec-only ETag: first 16 bytes of SHA-256 of the exact
 // response body, hex — a pure function of the serialized bytes, identical
 // to the controller's ETagMiddleware, so a controller ETag validates the
-// service representation of the same body (G1).
+// service representation of the same body .
 func StrongETag(body []byte) string {
 	sum := sha256.Sum256(body)
 	return hex.EncodeToString(sum[:16])
@@ -32,7 +32,7 @@ func BareETag(raw string) string {
 	return strings.Trim(tag, `"`)
 }
 
-// IfNoneMatchMatches implements weak comparison (RFC 7232 §3.2): comma
+// IfNoneMatchMatches implements weak comparison (RFC 72: comma
 // list, "*" matches, W/ prefix tolerated. etag is the bare validator.
 func IfNoneMatchMatches(ifNoneMatch, etag string) bool {
 	if ifNoneMatch == "" {

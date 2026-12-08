@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
 
 	audit "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/audit"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
@@ -170,7 +171,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 		coordinationCancel: coordinationCancel,
 		server: &http.Server{
 			Addr:    addr,
-			Handler: withControllerHTTPMetrics(mux),
+			Handler: withCORS(corsAllowedOrigins(os.Getenv("AGENTTEAMS_CORS_ALLOWED_ORIGINS")), withControllerHTTPMetrics(mux)),
 		},
 	}
 

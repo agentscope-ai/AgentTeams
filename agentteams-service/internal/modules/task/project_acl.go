@@ -2,11 +2,14 @@ package task
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 )
 
@@ -43,6 +46,9 @@ type ACLUpdate struct {
 
 // ErrInvalidACL marks an invalid role or access mode.
 var ErrInvalidACL = errors.New("task: invalid project acl")
+
+// ErrACLPreconditionFailed marks a stale If-Match on an ACL replacement.
+var ErrACLPreconditionFailed = errors.New("task: acl precondition failed")
 
 func validACLRole(role string) bool {
 	switch role {
@@ -95,9 +101,73 @@ func (s *Store) GetProjectACLDetail(ctx context.Context, projectUID string) (*Pr
 	return d, rows.Err()
 }
 
+// aclCanonicalView renders one ACL view as deterministic JSON: owner fields
+// plus members/teams sorted by their natural keys so list order never changes
+// the validator.
+func aclCanonicalView(ownerType, ownerID, ownerTeamID string, members []ACLMember, teams []ACLTeam) string {
+	ms := append([]ACLMember{}, members...)
+	sort.Slice(ms, func(i, j int) bool {
+		if ms[i].PrincipalUID != ms[j].PrincipalUID {
+			return ms[i].PrincipalUID < ms[j].PrincipalUID
+		}
+		return ms[i].Role < ms[j].Role
+	})
+	ts := append([]ACLTeam{}, teams...)
+	sort.Slice(ts, func(i, j int) bool {
+		if ts[i].TeamUID != ts[j].TeamUID {
+			return ts[i].TeamUID < ts[j].TeamUID
+		}
+		if ts[i].AccessMode != ts[j].AccessMode {
+			return ts[i].AccessMode < ts[j].AccessMode
+		}
+		return ts[i].WorkspaceScope < ts[j].WorkspaceScope
+	})
+	raw, _ := json.Marshal(struct {
+		OwnerType   string      `json:"owner_type"`
+		OwnerID     string      `json:"owner_id"`
+		OwnerTeamID string      `json:"owner_team_id"`
+		Members     []ACLMember `json:"members"`
+		Teams       []ACLTeam   `json:"teams"`
+	}{ownerType, ownerID, ownerTeamID, ms, ts})
+	return string(raw)
+}
+
+// ACLETag returns the strong content validator for a project ACL. It is
+// derived, not stored: a no-op replace keeps the same value and no migration
+// is needed for the CAS surface.
+func (d *ProjectACLDetail) ACLETag() string {
+	sum := sha256.Sum256([]byte(aclCanonicalView(d.OwnerType, d.OwnerID, d.OwnerTeamID, d.Members, d.Teams)))
+	return `"` + hex.EncodeToString(sum[:]) + `"`
+}
+
+func normalizeACLETag(v string) string {
+	v = strings.TrimSpace(v)
+	v = strings.TrimPrefix(v, "W/")
+	return strings.Trim(v, `"`)
+}
+
+func aclETagMatches(header, current string) bool {
+	if strings.TrimSpace(header) == "*" {
+		return true
+	}
+	return normalizeACLETag(header) == normalizeACLETag(current)
+}
+
+// aclRequestMatches reports whether upd describes exactly the current ACL
+// view. A matched request is a no-op: it must not bump acl_version or append
+// an audit row.
+func aclRequestMatches(before *ProjectACLDetail, upd ACLUpdate) bool {
+	ownerTeamID := before.OwnerTeamID
+	if upd.OwnerTeamID != nil {
+		ownerTeamID = *upd.OwnerTeamID
+	}
+	return aclCanonicalView(before.OwnerType, before.OwnerID, ownerTeamID, upd.Members, upd.Teams) ==
+		aclCanonicalView(before.OwnerType, before.OwnerID, before.OwnerTeamID, before.Members, before.Teams)
+}
+
 // ReplaceProjectACL replaces members/teams atomically, bumps acl_version and
 // appends project_acl_audit rows with before/after snapshots.
-func (s *Store) ReplaceProjectACL(ctx context.Context, projectUID string, upd ACLUpdate, a Actor) (*ProjectACLDetail, error) {
+func (s *Store) ReplaceProjectACL(ctx context.Context, projectUID string, upd ACLUpdate, a Actor, expectedETag string) (*ProjectACLDetail, error) {
 	for _, m := range upd.Members {
 		if strings.TrimSpace(m.PrincipalUID) == "" || !validACLRole(m.Role) {
 			return nil, fmt.Errorf("%w: member role %q", ErrInvalidACL, m.Role)
@@ -123,6 +193,12 @@ func (s *Store) ReplaceProjectACL(ctx context.Context, projectUID string, upd AC
 		before.OwnerType, before.OwnerID, before.OwnerTeamID = ownerType.String, ownerID.String, ownerTeam.String
 		if err := loadACLLists(ctx, tx, projectUID, &before); err != nil {
 			return err
+		}
+		if strings.TrimSpace(expectedETag) != "" && !aclETagMatches(expectedETag, before.ACLETag()) {
+			return ErrACLPreconditionFailed
+		}
+		if aclRequestMatches(&before, upd) {
+			return nil
 		}
 		if upd.OwnerTeamID != nil {
 			if _, err := tx.ExecContext(ctx, "UPDATE projects SET owner_team_id = ?, updated_at = ? WHERE project_uid = ?", nullStr(*upd.OwnerTeamID), now, projectUID); err != nil {
@@ -232,6 +308,7 @@ func (h *Handler) getProjectACL(w http.ResponseWriter, r *http.Request) {
 		writeTaskError(w, err)
 		return
 	}
+	w.Header().Set("ETag", d.ACLETag())
 	writeJSON(w, http.StatusOK, d)
 }
 
@@ -248,10 +325,11 @@ func (h *Handler) putProjectACL(w http.ResponseWriter, r *http.Request) {
 		writeTaskError(w, err)
 		return
 	}
-	d, err := h.Store.ReplaceProjectACL(r.Context(), uid, body, actorOf(r))
+	d, err := h.Store.ReplaceProjectACL(r.Context(), uid, body, actorOf(r), strings.TrimSpace(r.Header.Get("If-Match")))
 	if err != nil {
 		writeTaskError(w, err)
 		return
 	}
+	w.Header().Set("ETag", d.ACLETag())
 	writeJSON(w, http.StatusOK, d)
 }

@@ -607,6 +607,8 @@ func writeTaskError(w http.ResponseWriter, err error) {
 		status, code = http.StatusForbidden, "forbidden"
 	case errors.Is(err, ErrInvalidACL):
 		status, code = http.StatusBadRequest, "invalid_acl"
+	case errors.Is(err, ErrACLPreconditionFailed):
+		status, code = http.StatusPreconditionFailed, "acl_precondition_failed"
 	case errors.Is(err, ErrSelfReview):
 		status, code = http.StatusForbidden, "self_review_forbidden"
 	case errors.Is(err, ErrReviewMissing):

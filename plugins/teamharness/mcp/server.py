@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-# W1-a3 (issue #1451 P6): the fragment groups are imported as the `mcp.*`
+# -a3 (issue #1451 P6): the fragment groups are imported as the `mcp.*`
 # package below, so the package root (the directory containing mcp/) must be
 # on sys.path. plugin.yaml starts this file as a script (`python mcp/server.py`,
 # whose sys.path[0] is mcp/ itself, not its parent) and the test harnesses
@@ -21,7 +21,7 @@ _PKG_ROOT = Path(__file__).resolve().parents[1]  # the directory containing mcp/
 if str(_PKG_ROOT) not in sys.path:
     sys.path.insert(0, str(_PKG_ROOT))
 
-# W1-a2 (issue #1451 P6): every tool-implementation group is now a real
+# -a2 (issue #1451 P6): every tool-implementation group is now a real
 # module; this file is assembly only. The real modules are registered with
 # the refs layer so call-time lookups (and the PEP 562 __getattr__ below)
 # can fall back to the historical flat namespace, and refs.bind keeps this
@@ -180,6 +180,9 @@ def call_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str, A
     elif name == "taskflow":
         payload = _taskflow(args)
     elif name == "task":
+        source = _native_source_from_environment()
+        if source and not any(key in args for key in ("_nativeSource", "_nativeRunId")):
+            args = dict(args, _nativeSource=source)
         payload = _task(args)
     elif name == "build_review_context":
         payload = build_review_context(args)
@@ -203,6 +206,20 @@ def call_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str, A
         result["isError"] = True
     return result
 
+
+def _native_source_from_environment():
+    """Bind a managed runtime turn to its authenticated Matrix input.
+
+    Harness adapters that cannot inject the native source into model arguments
+    publish the trusted event identity through the environment instead. A
+    partial binding is ignored so the canonical receipt still fails closed.
+    """
+    event = os.getenv("TEAMHARNESS_MATRIX_EVENT_ID", "").strip()
+    room = os.getenv("TEAMHARNESS_MATRIX_ROOM_ID", "").strip()
+    user = os.getenv("TEAMHARNESS_MATRIX_SENDER", "").strip()
+    if not event.startswith("$") or not room.startswith("!") or not user.startswith("@"):
+        return None
+    return {"eventId": event, "roomId": room, "userId": user}
 def _normalize_role(role: str) -> str:
     value = (role or "").strip().replace("_", "-").lower()
     return {
@@ -255,6 +272,35 @@ def _visible_tool_names() -> list[str]:
         return [name for name in TOOL_NAMES if name != "message"]
     return list(TOOL_NAMES)
 
+def _plugin_version() -> str:
+    """Version advertised in MCP initialize, read from the installed manifest.
+
+    The bundle root carries plugin.yaml; the QwenPaw adapter zip root carries
+    plugin.json. Keep this in sync with the bump checklist instead of
+    hard-coding the version in the server entry point.
+    """
+    root = Path(__file__).resolve().parents[1]
+    plugin_json = root / "plugin.json"
+    try:
+        data = json.loads(plugin_json.read_text(encoding="utf-8"))
+        version = str(data.get("version") or "").strip()
+        if version:
+            return version
+    except (OSError, ValueError, TypeError):
+        pass
+    plugin_yaml = root / "plugin.yaml"
+    try:
+        for line in plugin_yaml.read_text(encoding="utf-8").splitlines():
+            stripped = line.strip()
+            if stripped.startswith("version:"):
+                version = stripped.split(":", 1)[1].strip()
+                if version:
+                    return version
+    except OSError:
+        pass
+    return "0.1.0"
+
+
 def _message_tool_blocked_for_runtime_role() -> bool:
     return _runtime_role() in MESSAGE_TOOL_BLOCKED_ROLES
 
@@ -274,7 +320,7 @@ def handle_request(request: dict[str, Any]) -> dict[str, Any] | None:
     if method == "initialize":
         result = {
             "protocolVersion": "2024-11-05",
-            "serverInfo": {"name": "teamharness", "version": "0.1.0"},
+            "serverInfo": {"name": "teamharness", "version": _plugin_version()},
             "capabilities": {"tools": {}},
         }
     elif method == "tools/list":

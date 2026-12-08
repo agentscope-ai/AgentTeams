@@ -10,14 +10,14 @@ import server
 def test_role_schemas_offer_only_relevant_task_operations(monkeypatch):
     for role,expected in {
         "manager":{"create","get","cancel","files_list","files_read","files_get"},
-        "leader":{"amend","create","plan","get","accept","reject","complete","cancel","files_list","files_read","files_get"},
+        "leader":{"amend","rework","create","plan","get","accept","reject","complete","cancel","files_list","files_read","files_get"},
         "worker":{"begin","get","submit","files_list","files_read","files_get","files_put"},
     }.items():
         monkeypatch.setattr(server,"_runtime_role",lambda role=role:role)
         tool=next(tool for tool in server.list_tools() if tool["name"]=="task")
         properties=tool["inputSchema"]["properties"]
         assert set(properties["action"]["enum"])==expected
-        assert not {"_nativeSource","role","projectId","roomId","recipient","controllerURL","env","command"}.intersection(properties)
+        assert not {"_nativeSource","role","roomId","recipient","controllerURL","env","command"}.intersection(properties)
         assert tool["inputSchema"]["additionalProperties"] is False
 
 

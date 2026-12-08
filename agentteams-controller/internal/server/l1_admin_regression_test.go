@@ -150,12 +150,14 @@ func TestL1AdminRegression(t *testing.T) {
 		putProject(store, "teams/team-b/shared/projects/p-b/meta.json", map[string]any{"project_id": "p-b", "team_id": "team-b", "title": "Regression", "status": "active", "plan_type": "dag", "tasks": []any{}})
 		request(t, s, "alice", "GET", "/api/v1/projects/p-b/workflow", "", 200)
 		request(t, s, "bob", "GET", "/api/v1/projects/p-b/workflow", "", 404)
-		request(t, s, "alice", "POST", "/api/v1/projects/p-b/pause", `{"reason":"admin regression"}`, 200)
+		// the legacy lifecycle write routes were removed; pause and
+		// resume 404 without touching the meta object.
+		request(t, s, "alice", "POST", "/api/v1/projects/p-b/pause", "{\"reason\":\"admin regression\"}", 404)
+		request(t, s, "alice", "POST", "/api/v1/projects/p-b/resume", "{}", 404)
 		data, _ := store.GetObject(context.Background(), "teams/team-b/shared/projects/p-b/meta.json")
-		if !bytes.Contains(data, []byte(`"actor":"alice"`)) {
-			t.Fatalf("canonical actor missing: %s", data)
+		if !bytes.Contains(data, []byte("\"status\":\"active\"")) || bytes.Contains(data, []byte("\"actor\"")) {
+			t.Fatalf("meta after 404 lifecycle writes changed: %s", data)
 		}
-		request(t, s, "alice", "POST", "/api/v1/projects/p-b/resume", `{}`, 200)
 		request(t, s, "alice", "GET", "/api/v1/audit", "", 200)
 		request(t, s, "bob", "GET", "/api/v1/audit", "", 400)
 	})

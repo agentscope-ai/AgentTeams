@@ -359,8 +359,12 @@ func (h *LifecycleHandler) Ready(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Authorization (self-only for workers) is enforced by RequireAuthz middleware.
+	report := readWorkerRuntimeReport(r)
+	if report.ProcessID == "" {
+		report.ProcessID = r.Header.Get("X-AgentTeams-Process-ID")
+	}
 	h.setReady(name, true)
-	h.updateWorkerRuntimeReport(name, readWorkerRuntimeReport(r))
+	h.updateWorkerRuntimeReport(name, report)
 	log.Printf("[READY] Worker %s reported ready", name)
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -386,6 +390,13 @@ type workerRuntimeReport struct {
 	LastRunAt                 string    `json:"lastRunAt"`
 	LastFinishAt              string    `json:"lastFinishAt"`
 	SkillWarnings             *[]string `json:"skillWarnings"`
+	// MatrixSyncReady is the Harness's Matrix sync readiness for its current
+	// process start. A pointer keeps an absent field from clearing a stored
+	// value: only an explicit true is persisted.
+	MatrixSyncReady *bool `json:"matrixSyncReady"`
+	// ProcessID identifies the reporting Harness process so a late report
+	// from a previous start cannot be attributed to the current one.
+	ProcessID string `json:"processId"`
 }
 
 func readWorkerRuntimeReport(r *http.Request) workerRuntimeReport {
@@ -401,7 +412,8 @@ func readWorkerRuntimeReport(r *http.Request) workerRuntimeReport {
 // Worker status. Failures are non-fatal: the next heartbeat re-sends them.
 func (h *LifecycleHandler) updateWorkerRuntimeReport(name string, report workerRuntimeReport) {
 	if !report.AutonomousChecksAvailable && report.LastActiveAt == "" && report.AgentStatus == "" &&
-		report.RunningTaskCount == nil && report.LastRunAt == "" && report.LastFinishAt == "" && report.SkillWarnings == nil {
+		report.RunningTaskCount == nil && report.LastRunAt == "" && report.LastFinishAt == "" &&
+		report.SkillWarnings == nil && report.MatrixSyncReady == nil && report.ProcessID == "" {
 		return
 	}
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
@@ -442,6 +454,16 @@ func (h *LifecycleHandler) updateWorkerRuntimeReport(name string, report workerR
 		}
 		if report.LastFinishAt != "" && report.LastFinishAt != worker.Status.LastFinishAt {
 			worker.Status.LastFinishAt = report.LastFinishAt
+			changed = true
+		}
+		// Matrix sync readiness is per process start and only ever set true: a
+		// stale report cannot clear a newer start's readiness, and the dispatch
+		// gate re-checks the process fence before trusting it.
+		if report.MatrixSyncReady != nil && *report.MatrixSyncReady &&
+			(!worker.Status.MatrixSyncReady || report.ProcessID != worker.Status.MatrixSyncReadyProcessID) {
+			worker.Status.MatrixSyncReady = true
+			worker.Status.MatrixSyncReadyAt = time.Now().UTC().Format(time.RFC3339)
+			worker.Status.MatrixSyncReadyProcessID = report.ProcessID
 			changed = true
 		}
 		if !changed {

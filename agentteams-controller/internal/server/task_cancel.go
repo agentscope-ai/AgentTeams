@@ -16,7 +16,6 @@ import (
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
-	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 )
 
 type mainTaskCancellation struct {
@@ -54,13 +53,8 @@ func (h *ProjectHandler) CancelMainTask(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	strict, ok := h.oss.(conditionalWriter)
-	if !ok {
-		writeError(w, 503, "conditional task storage required")
-		return
-	}
 	for attempt := 0; attempt < 3; attempt++ {
-		body, err := h.oss.GetObject(r.Context(), key)
+		body, bodyVersion, err := h.taskState.ReadTask(r.Context(), key)
 		var main map[string]any
 		if err != nil || json.Unmarshal(body, &main) != nil {
 			writeError(w, 503, "main task snapshot unavailable")
@@ -101,8 +95,8 @@ func (h *ProjectHandler) CancelMainTask(w http.ResponseWriter, r *http.Request) 
 				writeError(w, 413, "cancellation exceeds task record limit")
 				return
 			}
-			if err := strict.PutObjectIfMatchStrict(r.Context(), key, next, contentETag(body)); err != nil {
-				if errors.Is(err, oss.ErrPreconditionFailed) {
+			if _, err := h.taskState.CommitTaskMeta(r.Context(), key, next, bodyVersion); err != nil {
+				if errors.Is(err, ErrTaskVersionConflict) {
 					continue
 				}
 				writeError(w, 503, "cancellation commit uncertain; retry unchanged reason")
@@ -113,7 +107,7 @@ func (h *ProjectHandler) CancelMainTask(w http.ResponseWriter, r *http.Request) 
 		if err := h.reconcileTaskCancellation(r.Context(), key); err != nil {
 			projection = "pending"
 		}
-		latest, err := h.oss.GetObject(r.Context(), key)
+		latest, _, err := h.taskState.ReadTask(r.Context(), key)
 		if err != nil || json.Unmarshal(latest, &main) != nil {
 			writeError(w, 503, "cancellation saved; retry unchanged reason for its receipt")
 			return
@@ -130,12 +124,8 @@ func (h *ProjectHandler) CancelMainTask(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *ProjectHandler) reconcileTaskCancellation(ctx context.Context, key string) error {
-	strict, ok := h.oss.(conditionalWriter)
-	if !ok {
-		return fmt.Errorf("conditional task storage required")
-	}
 	for attempt := 0; attempt < 3; attempt++ {
-		body, err := h.oss.GetObject(ctx, key)
+		body, bodyVersion, err := h.taskState.ReadTask(ctx, key)
 		var main map[string]any
 		if err != nil || json.Unmarshal(body, &main) != nil {
 			return fmt.Errorf("main cancellation unavailable")
@@ -158,7 +148,7 @@ func (h *ProjectHandler) reconcileTaskCancellation(ctx context.Context, key stri
 			childKey := path.Join(path.Dir(path.Dir(key)), id, "meta.json")
 			settled := false
 			for retry := 0; retry < 3; retry++ {
-				data, err := h.oss.GetObject(ctx, childKey)
+				data, dataVersion, err := h.taskState.ReadTask(ctx, childKey)
 				if errors.Is(err, os.ErrNotExist) && (node["status"] == "planned" || node["status"] == "cancelled") {
 					node["status"], settled = "cancelled", true
 					break
@@ -178,8 +168,8 @@ func (h *ProjectHandler) reconcileTaskCancellation(ctx context.Context, key stri
 					if err != nil || len(next) > taskMetaCommitMaxBytes {
 						return fmt.Errorf("cancellation child exceeds record limit")
 					}
-					if err := strict.PutObjectIfMatchStrict(ctx, childKey, next, contentETag(data)); err != nil {
-						if errors.Is(err, oss.ErrPreconditionFailed) {
+					if _, err := h.taskState.CommitTaskMeta(ctx, childKey, next, dataVersion); err != nil {
+						if errors.Is(err, ErrTaskVersionConflict) {
 							continue
 						}
 						return err
@@ -204,8 +194,8 @@ func (h *ProjectHandler) reconcileTaskCancellation(ctx context.Context, key stri
 		if string(next) == string(body) {
 			return nil
 		}
-		if err := strict.PutObjectIfMatchStrict(ctx, key, next, contentETag(body)); err != nil {
-			if errors.Is(err, oss.ErrPreconditionFailed) {
+		if _, err := h.taskState.CommitTaskMeta(ctx, key, next, bodyVersion); err != nil {
+			if errors.Is(err, ErrTaskVersionConflict) {
 				continue
 			}
 			return err

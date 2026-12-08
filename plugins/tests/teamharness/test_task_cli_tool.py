@@ -10,6 +10,11 @@ from types import ModuleType
 import pytest
 
 SOURCE=Path(__file__).resolve().parents[3]/"plugins/teamharness/mcp/common/task_cli.py"
+# task_cli falls back to a top-level `import task_canonical` when exec'd as a
+# standalone file (no package context); put the common dir on sys.path so
+# this suite is order-independent instead of relying on test_task_canonical
+# having imported the module first.
+sys.path.insert(0, str(SOURCE.parent))
 
 
 def load(monkeypatch):
@@ -348,8 +353,13 @@ def test_invalid_selection_returns_exact_ids_and_filenames_for_correction(monkey
 def test_amend_contract_uses_task_system_notification_without_extra_mentions(monkeypatch):
     tool = load(monkeypatch)
     description = tool.TASK_SCHEMA["description"]
-    assert "task system persists and delivers the supplement" in description
-    assert "Do not send a separate @ notification" in description
+    # #1798 (4354ac8ed) reworded the amend contract to match the
+    # plan-correction feature; the semantic contract is unchanged (the
+    # task system carries the supplement delivery, the agent sends no
+    # extra notification, and the old "then @ its assigned Worker"
+    # instruction stays gone).
+    assert "The task system dispatches the supplement" in description
+    assert "Do not send duplicate notifications" in description
     assert "then @ its assigned Worker" not in description
 
 

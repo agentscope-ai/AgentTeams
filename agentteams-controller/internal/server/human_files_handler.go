@@ -663,7 +663,7 @@ func writeHumanFileSnapshotError(w http.ResponseWriter, err error) {
 }
 
 // storageUnavailableBody is the stable body for every store-availability
-// fault in the human files API (D1): the object store did not answer, the
+// fault in the human files API : the object store did not answer, the
 // object's state is unknown, and the caller must retry — never treat the
 // path as absent.
 type storageUnavailableBody struct {

@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net/http"
 	"strings"
@@ -28,6 +29,10 @@ func CallerKeyForTest() contextKey {
 	return callerKey
 }
 
+// DenyHook receives every authorization denial before the 403 is written.
+// It must return quickly and must not change the response.
+type DenyHook func(ctx context.Context, caller *CallerIdentity, req AuthzRequest, err error)
+
 // Middleware provides HTTP authentication and authorization middleware.
 type Middleware struct {
 	authenticator Authenticator
@@ -35,6 +40,7 @@ type Middleware struct {
 	authorizer    *Authorizer
 	k8s           client.Client
 	namespace     string
+	denyHook      DenyHook
 }
 
 // NewMiddleware creates an auth Middleware with the full auth chain.
@@ -46,6 +52,12 @@ func NewMiddleware(auth Authenticator, enricher IdentityEnricher, authz *Authori
 		k8s:           k8s,
 		namespace:     namespace,
 	}
+}
+
+// WithDenyHook installs the deny-audit sink (nil clears).
+func (m *Middleware) WithDenyHook(h DenyHook) *Middleware {
+	m.denyHook = h
+	return m
 }
 
 // Authenticate returns middleware that authenticates the caller and places
@@ -107,6 +119,9 @@ func (m *Middleware) RequireAuthz(action Action, kind string, nameFn ResourceNam
 			}
 
 			if err := m.authorizer.Authorize(identity, authzReq); err != nil {
+				if m.denyHook != nil {
+					m.denyHook(r.Context(), identity, authzReq, err)
+				}
 				httputil.WriteError(w, http.StatusForbidden, err.Error())
 				return
 			}
@@ -145,20 +160,33 @@ func (m *Middleware) authenticateAndEnrich(r *http.Request) (*CallerIdentity, bo
 	if token == "" {
 		return nil, false
 	}
-
-	identity, err := m.authenticator.Authenticate(r.Context(), token)
+	identity, err := m.ReviewToken(r.Context(), token)
 	if err != nil {
-		log.Printf("[AUTH] authentication failed: %v", err)
 		return nil, false
 	}
+	return identity, true
+}
 
+// ReviewToken resolves a bearer token through the same authenticator +
+// enricher chain as the public middleware, without reading request headers.
+// The service token-review route is the caller: it receives the
+// public bearer in a JSON body and needs the exact CallerIdentity (teams,
+// accessible workers, capabilities) the public routes would see.
+func (m *Middleware) ReviewToken(ctx context.Context, token string) (*CallerIdentity, error) {
+	if m == nil || m.authenticator == nil {
+		return nil, errors.New("auth: no authenticator configured")
+	}
+	identity, err := m.authenticator.Authenticate(ctx, token)
+	if err != nil {
+		log.Printf("[AUTH] authentication failed: %v", err)
+		return nil, err
+	}
 	if m.enricher != nil {
-		if err := m.enricher.EnrichIdentity(r.Context(), identity); err != nil {
+		if err := m.enricher.EnrichIdentity(ctx, identity); err != nil {
 			log.Printf("[AUTH] identity enrichment failed for %s: %v", identity.Username, err)
 		}
 	}
-
-	return identity, true
+	return identity, nil
 }
 
 func extractBearerToken(r *http.Request) string {

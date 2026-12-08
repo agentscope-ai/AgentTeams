@@ -41,7 +41,7 @@ func (h *ProjectHandler) GetTaskFiles(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	body, err := h.oss.GetObject(r.Context(), metaKey)
+	body, _, err := h.taskState.ReadTask(r.Context(), metaKey)
 	var record map[string]json.RawMessage
 	var taskID string
 	if err != nil || json.Unmarshal(body, &record) != nil || json.Unmarshal(record["task_id"], &taskID) != nil || taskID != id {

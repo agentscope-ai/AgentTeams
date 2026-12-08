@@ -466,6 +466,10 @@ Dir.mktmpdir("teamharness-taskflow-") do |dir|
     analysis_path = pathlib.Path("#{workspace}") / "shared/tasks/t-001/workspace/analysis.md"
     analysis_path.parent.mkdir(parents=True, exist_ok=True)
     analysis_path.write_text("analysis artifact\\n", encoding="utf-8")
+    # b2: a bare workspace file that is NOT declared in deliverables must still
+    # be synchronized by submit_task (the conventional output directory sweep).
+    undeclared_path = analysis_path.parent / "undeclared.txt"
+    undeclared_path.write_text("undeclared but delivered\\n", encoding="utf-8")
     detailed_result_path = pathlib.Path("#{workspace}") / "shared/tasks/t-001/result.md"
     detailed_result_path.write_text(
         "# Detailed Result Body\\n\\n"
@@ -511,6 +515,8 @@ Dir.mktmpdir("teamharness-taskflow-") do |dir|
         raise AssertionError(f"submit_task did not sync result: {submitted!r}")
     if submitted["task"].get("assigned_at") != assigned_at:
         raise AssertionError(f"submit_task should preserve assigned_at: {submitted!r}")
+    if submitted.get("workspaceSync") != {"mode": "auto", "files": 2}:
+        raise AssertionError(f"submit_task should auto-sync the whole workspace: {submitted!r}")
     reacked = payload("taskflow", {
         "role": "worker",
         "action": "ack_task",
@@ -2533,7 +2539,7 @@ Dir.mktmpdir("teamharness-taskflow-") do |dir|
   result = JSON.parse(stdout)
   commands = log_path.read.lines.map(&:strip)
   fail!("delegate_task did not push task dir: #{commands.inspect}") unless commands.include?(
-    "mirror #{workspace}/shared/tasks/t-001/ mock/shared/tasks/t-001/ --overwrite --exclude meta.json"
+    "mirror #{workspace}/shared/tasks/t-001/ mock/shared/tasks/t-001/ --overwrite --exclude meta.json --exclude workspace/.scratch/*"
   )
   result_push = "cp #{workspace}/shared/tasks/t-001/result.md mock/shared/tasks/t-001/result.md"
   result_stat = "stat mock/shared/tasks/t-001/result.md"
@@ -2550,6 +2556,9 @@ Dir.mktmpdir("teamharness-taskflow-") do |dir|
   unless submit_positions.all? && submit_positions == submit_positions.sort
     fail!("submit_task did not publish result payloads before meta commit: #{commands.inspect}")
   end
+  workspace_mirror = "mirror #{workspace}/shared/tasks/t-001/workspace/ mock/shared/tasks/t-001/workspace/ --overwrite --exclude .scratch/*"
+  fail!("submit_task did not mirror the conventional workspace: #{commands.inspect}") unless commands.include?(workspace_mirror)
+  fail!("submit_task must not mirror scratch: #{commands.inspect}") if commands.include?("mirror #{workspace}/shared/tasks/t-001/workspace/.scratch/ mock/shared/tasks/t-001/workspace/.scratch/ --overwrite")
   fail!("ack_task did not pull remote task dir: #{commands.inspect}") unless commands.include?(
     "mirror mock/shared/tasks/remote-001/ #{workspace}/shared/tasks/remote-001 --overwrite"
   )

@@ -608,7 +608,7 @@ def test_row5_r1_with_approval_accepted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, storage: None
 ) -> None:
     _enforce_on(monkeypatch)
-    # Both W2 gates pass: a pass review record AND a resolved approval
+    # Both gates pass: a pass review record AND a resolved approval
     # record carrying the server-written trusted-authority marker
     # (round 4: resolvedRole="human" — written only by the authorized
     # close path — plus a human channel and a decider account that
@@ -708,7 +708,7 @@ def test_row7_fail_verdict_blocks_accept(
 def test_enforce_off_fail_verdict_does_not_block(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, storage: None
 ) -> None:
-    # Switch off: the pre-W2 behaviour, a fail review is advisory only.
+    # Switch off: the pre- behaviour, a fail review is advisory only.
     _write_submitted_task(
         tmp_path,
         submitted_by="worker:alice",
@@ -3415,3 +3415,25 @@ def test_commit_task_guarded_preserves_freeze_committed_between_stat_and_commit(
     assert commits[0]["meta"].get("decision_status") != "frozen"
     assert not any(key.endswith("meta.json") for key in state["pushed"])
     assert state["version"] == 3
+
+# #1515 ↔ #1506: a dashboard answer is a structured decision even when it
+# declines. Only resolution="approve" is an affirmative approval; a deny /
+# cancel / free-text answer closes the prompt but must never authorize the r1
+# accept (legacy IM closes carry no resolution field and keep their contract).
+@pytest.mark.parametrize("resolution,allowed", [("approve", True), ("deny", False), ("cancel", False), ("later", False), ("", False)])
+def test_dashboard_approval_requires_an_affirmative_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, storage: None,
+    resolution: str, allowed: bool,
+) -> None:
+    _enforce_on(monkeypatch)
+    record = _r8_record("human:other", "other")
+    record.update(resolvedVia="dashboard", resolution=resolution)
+    _write_submitted_task(
+        tmp_path, decision_class="r1", assigned_to="@worker:review.test",
+        submitted_by="worker:worker", review=dict(_R8_REVIEW), attention=[record],
+    )
+    result = _accept(tmp_path)
+    assert result["ok"] is allowed, result
+    if not allowed:
+        assert result["error_code"] == "approval_required"
+        assert _task_meta(tmp_path)["status"] == "submitted"

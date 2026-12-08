@@ -2,11 +2,13 @@ apiVersion: agentteams.agentteam/v1alpha1
 kind: AgentTeamPlugin
 metadata:
   name: teamharness
-  version: 0.1.0
+  version: 0.1.2-alpha.7
 requires:
-  agentteams: ">=1.2.6"   # minimum compatible core version
+  agentteams: ">=1.2.8"   # 1.2.8 kernel line for the alpha adapter
   contracts: "1"          # major version of contracts/*.json
   tool_schema: "1"        # wire version of the 7 tool/action names; pinned to 1
+  taskforge: ">=0.1.0 <1.0.0"   # reserved slot; nothing resolves it yet
+  taskforge_protocol: "1"        # reserved; the client speaks protocol 1
 prompts:
   team: prompts/team/TEAMS.md
   agent:
@@ -22,6 +24,9 @@ skills:
     - id: resource-management
       path: skills/manager/resource-management
       roles: [manager]
+    - id: nmh-interrogation
+      path: skills/manager/nmh-interrogation
+      roles: [manager]
   agent:
     - id: task-diagnosis
       path: skills/agent/task-diagnosis
@@ -32,6 +37,9 @@ skills:
     - id: find-skills
       path: skills/agent/find-skills
       roles: [leader, worker, manager, remote-member]
+    - id: nmh-decision-questions
+      path: skills/agent/nmh-decision-questions
+      roles: [leader, worker, remote-member]
   team:
     - id: communication
       path: skills/team/communication

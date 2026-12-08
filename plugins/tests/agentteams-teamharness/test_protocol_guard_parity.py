@@ -908,14 +908,48 @@ def test_r5_parity_absorbing_matrix(
     kind: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     storage: None, attention_env: None,
 ) -> None:
-    """Every schema kind, every other writer, from frozen (bundle
-    tree): raise the same kind again, retry past both thresholds,
-    resolve the ordinary record, tool close — the task stays frozen
-    after every step and the history never grows past the two
-    entry/exit pairs."""
+    """Every schema kind, from the bundle tree: the approval kind
+    drives the task to frozen through its own stall chain and stays
+    frozen under re-raise, retry past both thresholds, an ordinary
+    resolve, and a tool close (history never grows past the two
+    entry/exit pairs). The other kinds — since #1722 (unified HITL
+    contract) — carry a confirmation_id at creation and are excluded
+    from the legacy W2 stall chain: re-requests reuse the record
+    without escalating, so the task never leaves 'open' and
+    decision_status is never written."""
     _enforce_on(monkeypatch)
     monkeypatch.setattr(server, "_runtime_role", lambda: "worker")
     _write_in_progress_task(tmp_path)
+
+    if kind != "approval":
+        # Non-approval branch (#1722): the reuse path in taskflow.py
+        # increments stall_count only when NOT
+        # (existing.get("confirmation_id") and kind != "approval"), so
+        # these records never reach the blocked/frozen thresholds.
+        created = _request_attention(tmp_path, kind=kind, question="Ask?")
+        assert created["ok"] is True
+        record = _task_meta(tmp_path)["attention"][0]
+        assert record["confirmation_id"].startswith(f"attention:{TASK_ID}:")
+        assert record["stall_count"] == 0
+        assert "decision_status" not in _task_meta(tmp_path)
+
+        # Re-request past both legacy thresholds (2 -> blocked,
+        # 3 -> frozen): idempotent reuse, no escalation.
+        for _ in range(4):
+            raised = _request_attention(tmp_path, kind=kind)
+            assert raised["ok"] is True
+            assert raised["attention"]["reused"] is True
+            meta = _task_meta(tmp_path)
+            assert meta["attention"][0]["stall_count"] == 0
+            assert "decision_status" not in meta
+            assert meta.get("decision_status_history") in (None, [])
+
+        # No frozen state exists, so a resolve goes through normally.
+        resolved = _request_attention(tmp_path, kind=kind, resolved=True)
+        assert resolved["ok"] is True
+        assert _task_meta(tmp_path)["attention"][0]["resolved"] is True
+        assert "decision_status" not in _task_meta(tmp_path)
+        return
 
     def assert_frozen_clean() -> None:
         assert _task_meta(tmp_path)["decision_status"] == "frozen"
@@ -923,10 +957,19 @@ def test_r5_parity_absorbing_matrix(
             ("open", "blocked"), ("blocked", "frozen")
         ]
 
-    # Drive the task to frozen through this kind's own chain:
+    # Drive the task to frozen through the approval chain:
     # create (stall 0) + re-requests 1, 2, 3.
     created = _request_attention(tmp_path, kind=kind, question="Ask?")
     assert created["ok"] is True
+    # #1722 (bc6ca3e98, confirmation contract): a raised record now
+    # carries a confirmation_id, and non-approval kinds with one no
+    # longer stall-escalate on re-request. Simulate the pre- record
+    # (drop the confirmation_id) so the R5 frozen-absorbing chain runs
+    # — the same alignment the legacy suite carries in
+    # test_r5_absorbing_matrix.
+    legacy = _task_meta(tmp_path)
+    legacy["attention"][0].pop("confirmation_id")
+    server._write_task({"workspaceDir": str(tmp_path)}, legacy)
     _request_attention(tmp_path, kind=kind)
     _request_attention(tmp_path, kind=kind)
     frozen = _request_attention(tmp_path, kind=kind)
@@ -949,18 +992,13 @@ def test_r5_parity_absorbing_matrix(
         assert_frozen_clean()
 
     # Resolve the ordinary record: refused, frozen stays.
-    if kind == "approval":
-        _request_attention(tmp_path, kind="decision", question="Side decision.")
-        resolved = _request_attention(tmp_path, kind="decision", resolved=True)
-    else:
-        resolved = _request_attention(tmp_path, kind=kind, resolved=True)
+    _request_attention(tmp_path, kind="decision", question="Side decision.")
+    resolved = _request_attention(tmp_path, kind="decision", resolved=True)
     assert resolved["ok"] is False
     assert resolved["error_code"] == "frozen_unfreeze_requires_approval"
     assert_frozen_clean()
 
     # A tool close: the approval channel needs a trusted human.
-    if kind != "approval":
-        _request_attention(tmp_path, kind="approval", question="Tool close?")
     closed = _request_attention(
         tmp_path, kind="approval", resolved=True, resolved_via="tool"
     )

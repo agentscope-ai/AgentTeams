@@ -236,3 +236,62 @@ func TestParseEntryURLRejectsUnsupportedScheme(t *testing.T) {
 		t.Fatal("expected malformed URL to be rejected")
 	}
 }
+
+// The int line adds agentteams-service: /api must prefer it when configured,
+// fall back to the controller when it is not, and use DNS sources for
+// FQDN service names (in-cluster).
+func TestUnifiedEntryAPIPrefersService(t *testing.T) {
+	i, g := newUnifiedEntryInitializer(Config{
+		UnifiedEntryEnabled: true,
+		IsEmbedded:          true,
+		ServiceURL:          "http://127.0.0.1:8092",
+		ControllerURL:       "http://127.0.0.1:8090",
+		DashboardURL:        "http://127.0.0.1:3000",
+	})
+	if err := runUnifiedEntryPass(i); err != nil {
+		t.Fatalf("unified entry: %v", err)
+	}
+	if len(g.sources) != 2 {
+		t.Fatalf("want 2 service sources (service, dashboard), got %v", g.sources)
+	}
+	api := g.sources[0]
+	if api.name != unifiedAPIRoute || !api.static || api.address != "127.0.0.1" || api.port != 8092 {
+		t.Fatalf("/api must prefer the service source, got %+v", api)
+	}
+	dash := g.sources[1]
+	if dash.name != unifiedDashboardRoute || !dash.static || dash.port != 3000 {
+		t.Fatalf("unexpected /dashboard source: %+v", dash)
+	}
+	if len(g.routes) != 2 || g.routes[0].name != unifiedAPIRoute || g.routes[0].path != "/api" || g.routes[0].service != "unified-entry-api.static" || g.routes[0].port != 8092 {
+		t.Fatalf("unexpected /api route: %+v", g.routes)
+	}
+}
+
+func TestUnifiedEntryFallsBackToControllerWhenServiceDisabled(t *testing.T) {
+	i, g := newUnifiedEntryInitializer(Config{UnifiedEntryEnabled: true, IsEmbedded: true})
+	if err := runUnifiedEntryPass(i); err != nil {
+		t.Fatalf("unified entry: %v", err)
+	}
+	if len(g.sources) != 1 || g.sources[0].name != unifiedAPIRoute || g.sources[0].port != 8090 {
+		t.Fatalf("want controller fallback source, got %v", g.sources)
+	}
+	if len(g.routes) != 1 || g.routes[0].service != "unified-entry-api.static" || g.routes[0].path != "/api" {
+		t.Fatalf("want controller fallback /api route, got %v", g.routes)
+	}
+}
+
+func TestUnifiedEntryServiceFQDNUsesDNSSource(t *testing.T) {
+	i, g := newUnifiedEntryInitializer(Config{
+		UnifiedEntryEnabled: true,
+		ServiceURL:          "http://agentteams-service.agentteams.svc:8092",
+	})
+	if err := runUnifiedEntryPass(i); err != nil {
+		t.Fatalf("unified entry: %v", err)
+	}
+	if len(g.sources) != 1 || g.sources[0].static || g.sources[0].address != "agentteams-service.agentteams.svc" {
+		t.Fatalf("want DNS source for FQDN service, got %v", g.sources)
+	}
+	if len(g.routes) != 1 || g.routes[0].service != "unified-entry-api.dns" {
+		t.Fatalf("want DNS /api route, got %v", g.routes)
+	}
+}

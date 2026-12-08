@@ -32,7 +32,7 @@ def _sync_main_plan(
     sessions cannot overwrite each other's node decisions or reopen cancellation.
     """
     from mcp.artifact.sync import (
-        _remote_meta_consistent_read,
+        _task_meta_versioned_read,
         _commit_task_meta,
         _push_task_files,
     )
@@ -53,8 +53,21 @@ def _sync_main_plan(
             refs.resolve("_write_task")(arguments, local)
         return refs.resolve("_sync_task")(arguments, main_id)
     key = f"shared/tasks/{main_id}/meta.json"
+    # F4 (2026-11-26 d41 chain failure): the versioned read is
+    # service-domain-first — on a task-write-cutover stack the service
+    # row is the write authority and the S3 meta.json object is the
+    # controller's plan-less registration snapshot (agent credentials
+    # are storage-policy-denied from writing it), so a plain S3 bracket
+    # read would merge node updates into a document that no longer
+    # carries the task_plan — and its S3-domain ETag can never
+    # satisfy the service putTaskMeta's view-CAS (a permanent 409
+    # loop). Any legacy-shape answer or read failure falls back to the
+    # S3 bracket read, byte-identical pre-cutover behaviour.
+    team = str(_runtime_team_name() or "").strip()
     for _ in range(3):
-        remote, etag, error = _remote_meta_consistent_read(arguments, key)
+        remote, etag, error, _service_domain = _task_meta_versioned_read(
+            arguments, main_id, team, key
+        )
         if error or not remote or etag is None:
             return False
         if remote.get("task_kind") != "main" or remote.get("status") in {
@@ -215,12 +228,16 @@ def _start_task(arguments: dict[str, Any], payload: dict[str, Any]) -> dict[str,
     for node in nodes:
         node["parent_task_id"] = main_id
         node["task_kind"] = "execution"
-        node["spec"] = (
-            "# Original request\n"
-            + spec.strip()
-            + "\n\n# Your assignment\n"
-            + node["spec"]
-        )
+        # Idempotent banner transform: an LLM retry may echo the already
+        # bannered spec back; re-prefixing would double-stack the original
+        # request and fail the preserve gate on every subsequent retry.
+        if not str(node.get("spec") or "").startswith("# Original request"):
+            node["spec"] = (
+                "# Original request\n"
+                + spec.strip()
+                + "\n\n# Your assignment\n"
+                + node["spec"]
+            )
     if os.getenv("TEAMHARNESS_COORDINATION_URL"):
         from mcp.transport.coordination import native_team_members
 
@@ -262,18 +279,63 @@ def _start_task(arguments: dict[str, Any], payload: dict[str, Any]) -> dict[str,
                 for n in items
             ]
 
-        if (
-            existing.get("task_kind") != "main"
-            or shape(existing.get("tasks", [])) != shape(nodes)
-            or existing.get("project_id", "") != project_id
-            or existing.get("requester", "") != payload.get("requester", "")
-            or existing.get("source_room_id", "") != payload.get("sourceRoomId", "")
-            or existing.get("reply_route", {}) != payload.get("replyRoute", {})
-        ):
+        drifted: list[str] = []
+        if existing.get("task_kind") != "main":
+            drifted.append("task_kind")
+        original_shape = shape(existing.get("tasks", []))
+        retry_shape = shape(nodes)
+        if original_shape != retry_shape:
+            if len(original_shape) != len(retry_shape):
+                detail = f"task count differs ({len(original_shape)} vs {len(retry_shape)})"
+            else:
+                detail = ""
+                for i, (original, retry) in enumerate(zip(original_shape, retry_shape)):
+                    for key in ("task_id", "title", "assigned_to", "depends_on", "parent_task_id", "spec"):
+                        if original.get(key) != retry.get(key):
+                            detail = f"tasks[{i}].{key} differs from the original plan"
+                            break
+                    if detail:
+                        break
+            drifted.append(f"tasks: {detail}" if detail else "tasks")
+        if existing.get("project_id", "") != project_id:
+            drifted.append("project_id")
+        if existing.get("requester", "") != payload.get("requester", ""):
+            drifted.append("requester")
+        if existing.get("source_room_id", "") != payload.get("sourceRoomId", ""):
+            drifted.append("source_room_id")
+        if existing.get("reply_route", {}) != payload.get("replyRoute", {}):
+            drifted.append("reply_route")
+        if drifted:
             raise ValueError(
-                "start_task retry must preserve the original plan, membership and requester"
+                "start_task retry must preserve the original plan, membership and requester; "
+                f"drifted field(s): {', '.join(drifted)}"
             )
         main = existing
+        if main.get("status") == "planned":
+            # A legacy main document recorded before start_task activated
+            # the plan at commit time may still sit in planned when the
+            # delegate write-back chain dropped its advance. Re-submitting
+            # the unchanged plan is the protocol's self-healing step:
+            # activate the main document so worker acknowledgements can
+            # proceed instead of deadlocking on the ack precondition.
+            from .transitions import _append_transition_history, _transition_actor
+
+            _append_transition_history(
+                main,
+                "planned",
+                "assigned",
+                "start_task",
+                _transition_actor(arguments),
+                note="start_task retry activates a stuck planned main task",
+            )
+            main["status"] = "assigned"
+            refs.resolve("_write_task")(arguments, main)
+            if not refs.resolve("_sync_task")(arguments, main_id):
+                return {
+                    "ok": False,
+                    "retryable": True,
+                    "error": "main task could not be activated; no assignments sent",
+                }
     else:
         for node in nodes:
             if (
@@ -309,7 +371,12 @@ def _start_task(arguments: dict[str, Any], payload: dict[str, Any]) -> dict[str,
             "task_kind": "main",
             "title": (existing or {}).get("title") or payload.get("title") or main_id,
             "team_id": payload.get("teamId") or _runtime_team_name(),
-            "status": "planned",
+            # Assigned at plan commit: the leader (assigned_to below)
+            # coordinates the dispatch, so the plan is active from the
+            # moment it is committed. A planned document here would have to
+            # wait on the delegate write-back chain to activate it, leaving
+            # worker acknowledgements rejected in the meantime.
+            "status": "assigned",
             "assigned_to": (existing or {}).get("assigned_to") or refs.resolve("_runtime_identity")(),
             "project_id": project_id,
             "plan_type": "dag",
@@ -390,6 +457,21 @@ def _complete_task(
         )
     for node in main["tasks"]:
         child = _load_authoritative_task(arguments, node["task_id"])
+        if not child.get("main_task_id"):
+            # The same unbound-child gap as acceptance: a Controller-created
+            # DAG child has no plan membership, and the Controller permits the
+            # first binding only from the coordinating main task's owner (this
+            # leader). Bind it before the gate below; the sync commits the
+            # binding to shared storage. A mismatched binding still fails the
+            # gate.
+            child["main_task_id"] = main_id
+            refs.resolve("_write_task")(arguments, child)
+            if not refs.resolve("_sync_task")(arguments, node["task_id"]):
+                return {
+                    "ok": False,
+                    "retryable": True,
+                    "error": "subtask plan-membership binding was not committed",
+                }
         if (
             child.get("main_task_id") != main_id
             or child.get("status") != "completed"

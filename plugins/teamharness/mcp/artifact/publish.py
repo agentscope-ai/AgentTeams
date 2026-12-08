@@ -1,4 +1,4 @@
-# artifact publishing, matrix attachments and sensitive-content scan (W1-a2: real module)
+# artifact publishing, matrix attachments and sensitive-content scan (-a2: real module)
 from __future__ import annotations
 
 import hashlib
@@ -32,7 +32,7 @@ import urllib.request
 from mcp.common import refs
 from mcp.common.identity import _canonical_room_id
 from mcp.common.io import _read_json
-from mcp.common.paths import _task_state_path, _workspace_dir, _task_result_path
+from mcp.common.paths import _default_shared_prefix, _storage_root_prefix, _task_state_path, _workspace_dir, _task_result_path
 from mcp.common.payload import _string_list
 from mcp.room.matrix import _matrix_env, _team_leader_matrix_id
 from mcp.room.mention import MATRIX_MENTION_MXID_RE, MATRIX_ROOM_RE, _matrix_content, _matrix_target
@@ -293,8 +293,34 @@ def _resolve_workspace_artifact_path(arguments: dict[str, Any], source_path: str
     return normalized, local_path
 
 
+# Suffix fallback for hosts without a system mime database: slim
+# container images (and the QwenPaw harness image) ship without
+# /etc/mime.types, so mimetypes.guess_type alone would classify .md and
+# friends as application/octet-stream, which also changes the Matrix
+# upload Content-Type. Keep this list aligned with _artifact_is_text.
+_MIME_FALLBACK_BY_SUFFIX = {
+    ".md": "text/markdown",
+    ".markdown": "text/markdown",
+    ".rst": "text/x-rst",
+    ".txt": "text/plain",
+    ".text": "text/plain",
+    ".csv": "text/csv",
+    ".html": "text/html",
+    ".htm": "text/html",
+    ".json": "application/json",
+    ".yaml": "application/yaml",
+    ".yml": "application/yaml",
+    ".xml": "application/xml",
+    ".toml": "application/toml",
+    ".js": "application/javascript",
+}
+
+
 def _artifact_mimetype(path: Path) -> str:
-    return mimetypes.guess_type(str(path))[0] or "application/octet-stream"
+    guessed = mimetypes.guess_type(str(path))[0]
+    if guessed:
+        return guessed
+    return _MIME_FALLBACK_BY_SUFFIX.get(path.suffix.lower()) or "application/octet-stream"
 
 
 def _artifact_is_text(path: Path, mimetype: str) -> bool:
@@ -600,6 +626,108 @@ def _resolve_artifact_mentions(
     return []
 
 
+def _task_artifact_registration(
+    arguments: dict[str, Any],
+    *,
+    task_id: str,
+    normalized: str,
+    path: Path,
+    filename: str,
+    size: int,
+    content_type: str,
+) -> dict[str, Any] | None:
+    """Best-effort storage-ref registration of a published task artifact.
+
+    Called only after the Matrix publish succeeded, and only for files
+    under ``shared/tasks/<task_id>/`` — the object the shared-storage
+    sync layer places in the bucket. The bytes stay in object storage;
+    this records their storage identity (provider, bucket, object key,
+    sha256, size) in the task service's ``task_artifacts`` table via
+    ``POST /api/v1/tasks/<id>/artifacts``.
+
+    Defensive line (sync/publish style): a registration failure must
+    never fail the publish — the file is already where it needs to be —
+    so failures degrade to a stderr warning plus a
+    ``registrationError`` field on the result. A 409 (idempotent
+    conflict) counts as success: the artifact was already registered.
+    Returns None when there is nothing to register (no task id, the
+    file is outside the task's shared directory, or the kernel adapter
+    is off), otherwise a dict with ``registered`` (+ ``artifact_id``
+    on success).
+    """
+    task_id = str(task_id or "").strip()
+    if not task_id or not _path_is_under(normalized, f"shared/tasks/{task_id}"):
+        return None
+    # Lazy import: the lifecycle group resolves this module's functions
+    # through refs at call time, so a top-level import back would be a
+    # cycle (same pattern as _resolve_artifact_mentions).
+    from mcp.lifecycle import kernel_adapter
+    from mcp.lifecycle.taskforge_client import TaskForgeConflict, TaskForgeError, task_sub
+
+    if not kernel_adapter.enabled():
+        return None
+    try:
+        client = kernel_adapter._client()
+    except TaskForgeError as exc:
+        print(f"teamharness: task artifact registration unavailable for {task_id}/{filename}: {exc}", file=sys.stderr)
+        return {"registered": False, "registrationError": str(exc)}
+
+    try:
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError as exc:
+        print(f"teamharness: task artifact registration failed for {task_id}/{filename}: {exc}", file=sys.stderr)
+        return {"registered": False, "registrationError": f"artifact file unreadable: {exc}"}
+
+    # The object key under the bucket is what the filesync push computes
+    # (shared prefix + the path below shared/): default deployments land
+    # at shared/tasks/<task_id>/<file>.
+    storage = arguments.get("storage") if isinstance(arguments.get("storage"), dict) else {}
+    shared_prefix = str(storage.get("sharedPrefix") or "").strip() or _default_shared_prefix()
+    # Defensive: the register contract stores the in-bucket key (what the
+    # filesync layer actually writes).  Explicit storage.sharedPrefix values
+    # can carry the mc alias root (AGENTTEAMS_STORAGE_PREFIX, e.g.
+    # "alias/bucket") because skills document mc targets — strip the root so
+    # the stored key exists in the bucket (live row postmortem).
+    storage_root = _storage_root_prefix()
+    if storage_root and shared_prefix.startswith(f"{storage_root}/"):
+        stripped = shared_prefix[len(storage_root) + 1:]
+        if stripped:
+            shared_prefix = stripped
+    object_key = f"{shared_prefix.rstrip('/')}/{normalized[len('shared/'):]}"
+    payload = {
+        "name": filename,
+        "object_key": object_key,
+        "provider": str(os.getenv("AGENTTEAMS_STORAGE_PROVIDER", "")).strip() or "minio",
+        "bucket": str(os.getenv("AGENTTEAMS_FS_BUCKET", "")).strip(),
+        # The bytes reach the bucket through the shared-storage sync
+        # layer; its mc response does not surface the ETag or version at
+        # publish time, and the contract allows empty identity fields.
+        "version_id": "",
+        "etag": "",
+        "snapshot_id": "",
+        "content_type": content_type,
+        "sha256": digest,
+        "size": size,
+    }
+    # Deterministic per (task, object, content): a re-publish of the same
+    # content replays the first registration response instead of
+    # inserting a duplicate row (21 §3.2 idempotency).
+    idempotency_seed = f"{task_id}|{object_key}|{digest}".encode("utf-8")
+    idempotency_key = f"teamharness-artifact-{hashlib.sha256(idempotency_seed).hexdigest()[:24]}"
+    try:
+        data = client.post(task_sub(task_id, "artifacts"), payload, idempotency_key=idempotency_key)
+    except TaskForgeConflict as exc:
+        # 409: already registered (idempotent conflict) — success.
+        conflict: dict[str, Any] = {"registered": True, "artifact_id": ""}
+        if exc.code:
+            conflict["registrationConflict"] = exc.code
+        return conflict
+    except (TaskForgeError, OSError, ValueError) as exc:
+        print(f"teamharness: task artifact registration failed for {task_id}/{filename}: {exc}", file=sys.stderr)
+        return {"registered": False, "registrationError": str(exc)}
+    return {"registered": True, "artifact_id": str(data.get("artifact_id") or "").strip()}
+
+
 def _publish_workspace_artifact(
     arguments: dict[str, Any],
     *,
@@ -727,6 +855,20 @@ def _publish_workspace_artifact(
     result["mxcUri"] = mxc_uri
     result["eventId"] = event_id
     result["status"] = "published"
+    # Storage-ref registration (best-effort): the file already left the
+    # workspace, so a failed task-service registration must not fail the
+    # publish — it degrades to a warning + registrationError on the result.
+    registration = _task_artifact_registration(
+        arguments,
+        task_id=task_id,
+        normalized=normalized,
+        path=path,
+        filename=filename,
+        size=size,
+        content_type=mimetype,
+    )
+    if registration is not None:
+        result.update(registration)
     return result
 
 

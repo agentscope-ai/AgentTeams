@@ -42,6 +42,15 @@ shared/tasks/{task-id}/progress/
 shared/tasks/{task-id}/result.md
 ```
 
+`shared/tasks/{task-id}/workspace/` is your output directory
+(`outputDirectory` in the ACK). Final deliverables belong there:
+`submit_task` synchronizes the whole directory automatically, so a file you
+write there is delivered even when you do not list it in `deliverables`. Keep
+the directory to final outputs (at most 200 files, 64 MiB per file and 256 MiB
+total); put build output, dependency trees and temporary work under
+`scratchDirectory`. Files outside the workspace are published only when you
+list them in `deliverables`.
+
 Do not edit:
 
 ```text
@@ -127,9 +136,11 @@ prerequisite. When `inputs[].previews` contains complete text for a file, use
 that content directly; read the local file only when the preview is missing,
 truncated or a fresh inspection is required. `submit_task` already synchronizes and publishes your declared
 deliverables; do not pre-push the same task directory.
-Use the ACK's existing `scratchDirectory` for test copies and temporary work,
-for example `mktemp -d <scratchDirectory>/run-XXXXXX`. Do not invent global
-`/tmp` paths for ordinary task scratch work.
+Use the ACK's existing `scratchDirectory`
+(`shared/tasks/{task-id}/workspace/.scratch`) for test copies and temporary
+work, for example `mktemp -d <scratchDirectory>/run-XXXXXX`. Scratch is never
+synchronized. Do not invent global `/tmp` paths for ordinary task scratch
+work.
 Temporary-file cleanup is not an acceptance requirement. If cleanup is needed,
 run it separately with an explicit absolute path in your own task outputs; do
 not append deletion to setup or test commands.
@@ -147,16 +158,19 @@ and checklists may organize the stated acceptance criteria, but must not turn
 optional suggestions or unspecified inputs into new required behavior. Mark
 those observations separately instead of widening the delivery contract.
 
-Keep all deliverables under the task directory. If you need private notes, use:
+Keep all final deliverables under the task's output directory:
 
 ```text
 shared/tasks/{task-id}/workspace/
 ```
 
-Use meaningful filenames for deliverables. Prefer names that describe the
-artifact's purpose, such as `analysis.md`, `trace-summary.log`, or
-`patch-notes.md`; avoid vague names like `output.md` when there are multiple
-files.
+`submit_task` synchronizes this whole directory automatically, independently
+of the declared list; files outside it are published only through
+`deliverables`. Keep private notes and temporary work in
+`scratchDirectory`. Use meaningful filenames for deliverables. Prefer names
+that describe the artifact's purpose, such as `analysis.md`,
+`trace-summary.log`, or `patch-notes.md`; avoid vague names like
+`output.md` when there are multiple files.
 
 Include a non-blank `payload.summary` with every `submit_task` call, even when you supply a full report.
 Supply your complete report as `payload.resultMarkdown` in `submit_task` to
@@ -204,6 +218,54 @@ Batch independent reads or writes in one tool turn when supported, and run
 related acceptance cases together. Once the required evidence is complete,
 submit it; do not add another test framework, verification matrix or cleanup
 phase unless the task or an actual failure requires it.
+
+## Checklist (service policy gate)
+
+For multi-step work, track your execution plan with the `checklist` tool.
+The checklist is a service-side policy gate: while a task carries a non-empty
+checklist, the Leader's acceptance is rejected with `checklist_incomplete`
+until every entry is marked done. It organizes your work; it does not replace
+progress reports or the final report.
+
+Create it once, right after you acknowledge a task with clear stages (one
+entry per acceptance criterion or major step; max 50 entries, each text
+<= 500 characters):
+
+```json
+{
+  "action": "write",
+  "taskId": "demo-project-001-01",
+  "items": [
+    {"text": "Implement the behavior", "done": false},
+    {"text": "Run the acceptance cases", "done": false}
+  ]
+}
+```
+
+`write` replaces the whole list, so always rebuild it from a fresh read:
+
+```json
+{
+  "action": "get",
+  "taskId": "demo-project-001-01"
+}
+```
+
+As you finish steps, rewrite the list with those entries marked
+`done: true`. Pass `baseVersion` from your last `get` (or from the version a
+write returned) so a concurrent edit fails loudly instead of overwriting:
+a stale `baseVersion` comes back as `conflict_version` — re-read, merge,
+and write again. Omit it only when no other writer is expected.
+
+Before you submit, make the gate pass: mark every entry `done: true`
+(preferred — the counters double as completion evidence), or clear the
+checklist with an empty list (`"items": []`) when it no longer describes the
+work. Submitting with unfinished entries leaves the task unacceptable until
+the entries are repaired.
+
+The tool needs the kernel TaskForge adapter (kernel mode). In local file
+mode it fails with `kernel_adapter_disabled` — then skip the checklist and
+track stages with `report_progress` instead.
 
 ## Coding CLI runs (when used)
 
@@ -259,6 +321,10 @@ the task meta, but the completion event shows only the first 5 with a
 pointer to the meta file. Conclusions are not part of the submission
 digest, so an exact retry of status/summary/deliverables may still carry
 a repaired list.
+
+`deliverables` remains required for files outside `outputDirectory` and is
+recommended for naming the important outputs; the whole output directory is
+already synchronized, so do not repeat those filesync pushes.
 
 Use one of:
 
@@ -359,3 +425,33 @@ human noticing an ambient room message. Once the decision is made, close
 the loop by calling again with the same `kind` plus `resolved: true` —
 closing needs an existing record of that kind (it is rejected without
 one) and reuses the original event (no new ping).
+
+### NMH structured questions
+
+When you are asking a human question that belongs to the NMH interrogation
+(the one-question-at-a-time decision tree), add the optional `nmh` envelope
+to the same `request_attention` payload instead of inventing a second
+channel:
+
+```json
+{"kind": "decision", "question": "…", "options": [{"id": "a", "label": "…"}],
+ "nmh": {"kind": "nmh_question", "node": "D3", "index": 2, "total": 5,
+         "phase": "explore", "options_echo": true}}
+```
+
+- One question per `node` at a time; close it with `resolved: true` before
+  raising the next one (the answer is recorded with `resolution`).
+- The room notification first line then carries `[D3/Q2/5]` before the
+  question, so a human can see the position in the decision tree.
+- For a decision with `options`, `resolution` must echo one of the option
+  ids unless you declare `resolveEvidence: {"freeform": true}`; the answer
+  may also carry `comment` (`<=500` characters) from the dashboard.
+- After the **terminal** question — `phase: "lock"`, or the last question of
+  the node's sequence (`index == total`) — the task locks and the close
+  persists `task.nmhLock = {locked_at, nodes:[{id, status, answer}],
+  spec_ref?}` (derived from the resolved NMH records; you may pass an
+  explicit `nmhLock` override with `nodes` and `spec_ref`). A non-terminal
+  close cannot write the lock. Once locked, hand the decomposition to the
+  leader: `plan_dag` with a structured spec (`goal`, `acceptance[]`,
+  `out_of_scope`, `decision_class`) — do not start a new NMH round after
+  the lock.

@@ -53,6 +53,15 @@ type attentionItem struct {
 	Options     []attentionOption `json:"options,omitempty"`
 	Suggested   string            `json:"suggested,omitempty"`
 	ExpiresAt   string            `json:"expires_at,omitempty"`
+	// NMH structured envelope (#NMH): the optional machine-readable Q/A
+	// metadata written by TeamHarness request_attention (kind=nmh_question,
+	// node/index/total/phase). Passed through verbatim — the controller never
+	// derives or validates it (the writer is the authority).
+	NMH map[string]any `json:"nmh,omitempty"`
+	// NMHLock is the task-level terminal lock marker (task meta nmhLock),
+	// passed through on every item of that task. Snake_case to match this
+	// endpoint's row contract; the team inbox uses nmhLock.
+	NMHLock map[string]any `json:"nmh_lock,omitempty"`
 }
 
 type attentionResponse struct {
@@ -199,6 +208,15 @@ func (h *ProjectHandler) readTaskAttention(ctx context.Context, node projectTask
 		if roomID == "" {
 			roomID = str(raw["roomId"])
 		}
+		// NMH terminal lock lives at the task meta top level (written by the
+		// terminal request_attention close), so every item of the task
+		// carries the same marker. Both spellings are tolerated: the writer
+		// uses camelCase nmhLock, the snake_case alias is accepted for a
+		// future reader that normalizes meta keys.
+		nmhLock := attentionNMH(raw["nmhLock"])
+		if nmhLock == nil {
+			nmhLock = attentionNMH(raw["nmh_lock"])
+		}
 		var out []attentionItem
 		for _, entry := range list {
 			m, ok := entry.(map[string]any)
@@ -226,6 +244,8 @@ func (h *ProjectHandler) readTaskAttention(ctx context.Context, node projectTask
 				Options:     attentionOptions(m["options"]),
 				Suggested:   str(m["suggested"]),
 				ExpiresAt:   expires,
+				NMH:         attentionNMH(m["nmh"]),
+				NMHLock:     nmhLock,
 			})
 		}
 		return out
@@ -249,6 +269,18 @@ func attentionOptions(v any) []attentionOption {
 		out = append(out, attentionOption{ID: str(m["id"]), Label: str(m["label"])})
 	}
 	return out
+}
+
+// attentionNMH coerces an optional nmh/nmhLock object to the pass-through
+// map shape (nil when absent or not an object, so omitempty drops it from
+// the wire). The controller deliberately does not interpret the content:
+// the TeamHarness writer owns the envelope and lock semantics.
+func attentionNMH(v any) map[string]any {
+	m, ok := v.(map[string]any)
+	if !ok || len(m) == 0 {
+		return nil
+	}
+	return m
 }
 
 // intFromAny coerces a JSON number to int (0 for absent or non-numeric).

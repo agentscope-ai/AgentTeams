@@ -1,6 +1,19 @@
-"""Exercise the packaged channel entrypoint against stage handoff packets."""
+"""Exercise the packaged channel entrypoint against stage handoff packets.
+
+The same assertions run against two implementations:
+
+* the portable bundle copy (plugins/agentteams-matrix), and
+* the live implementation the QwenPaw image actually installs
+  (qwenpaw/adapters/matrix in the pinned QwenPaw harness checkout).
+
+#1646 added the coordination-packet consumer to the bundle copy only, so the
+shipped channel kept dropping the canonical control input and delivered just
+the caption to the Leader. The live variant keeps the installed implementation
+in scope so that regression cannot pass the suite again.
+"""
 import asyncio
 import importlib.util
+import itertools
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -15,24 +28,52 @@ def _native_channel_available():
         return False
 
 
+ROOT = Path(__file__).resolve().parents[3] if len(Path(__file__).resolve().parents) > 3 else Path("/nonexistent")
+BUNDLE_CHANNEL = ROOT / "plugins/agentteams-matrix/adapters/qwenpaw/agentteams_matrix/channel.py"
+LIVE_CHANNEL = ROOT / "qwenpaw/adapters/matrix/agentteams_matrix/channel.py"
+INSTALLED_CHANNEL = Path("/opt/agentteams/qwenpaw-builtin/qwenpaw/adapters/matrix/agentteams_matrix/channel.py")
+
+_LOADED = itertools.count()
+
+
+def _first_existing(*paths):
+    for path in paths:
+        if path.exists():
+            return path
+    return None
+
+
+def _load_channel(path):
+    """Load one channel implementation under a unique module name."""
+    # The bundle copy imports its shared core package from the plugin root;
+    # the live implementation (QwenPaw harness checkout) bootstraps its own
+    # core lookup, so this entry is a fallback for the bundle copy.
+    if (path.parents[3] / "core").is_dir():
+        extra_path = path.parents[3]
+    else:
+        extra_path = path.parents[1]
+    name = "stage_packet_channel_%d" % next(_LOADED)
+    with patch.object(sys, "path", [str(extra_path), *sys.path]):
+        spec = importlib.util.spec_from_file_location(name, path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+    return module.AgentTeamsMatrixChannel
+
+
 @unittest.skipUnless(_native_channel_available(), "native channel dependencies required")
-class StagePacketTest(unittest.TestCase):
+class _StagePacketMixin:
+    @classmethod
+    def resolve_channel_path(cls):
+        raise NotImplementedError
+
     @classmethod
     def setUpClass(cls):
-        root = Path(__file__).resolve().parents[3] if len(Path(__file__).resolve().parents) > 3 else Path("/nonexistent")
-        cls.root = root
-        path = root / "qwenpaw/adapters/matrix/agentteams_matrix/channel.py"
-        if not path.exists():
-            path = Path("/opt/agentteams/qwenpaw-builtin/qwenpaw/adapters/matrix/agentteams_matrix/channel.py")
-            core_root = path.parents[1]
-        else:
-            core_root = root / "plugins/agentteams-matrix"
-        with patch.object(sys, "path", [str(core_root), *sys.path]):
-            spec = importlib.util.spec_from_file_location("stage_packet_channel", path)
-            module = importlib.util.module_from_spec(spec)
-            sys.modules[spec.name] = module
-            spec.loader.exec_module(module)
-        cls.channel_type = module.AgentTeamsMatrixChannel
+        path = cls.resolve_channel_path()
+        if path is None:
+            raise unittest.SkipTest("channel implementation not available")
+        cls.channel_path = path
+        cls.channel_type = _load_channel(path)
 
     def receive(self, full, body, extra=None, sender="@leader:test"):
         channel = self.channel_type(process=lambda *args, **kwargs: None)
@@ -160,6 +201,22 @@ class StagePacketTest(unittest.TestCase):
         channel._is_dm_room = AsyncMock(side_effect=AssertionError("projection reached routing"))
         event = SimpleNamespace(source={"content": {"org.agentteams.progress_only": True, "m.mentions": {"user_ids": ["@receiver:test"]}}})
         asyncio.run(channel._on_room_event(SimpleNamespace(room_id="!room:test"), event))
+
+
+class StagePacketTest(_StagePacketMixin, unittest.TestCase):
+    """The portable bundle copy."""
+
+    @classmethod
+    def resolve_channel_path(cls):
+        return _first_existing(BUNDLE_CHANNEL, INSTALLED_CHANNEL)
+
+
+class LiveChannelStagePacketTest(StagePacketTest):
+    """The implementation the QwenPaw image actually installs."""
+
+    @classmethod
+    def resolve_channel_path(cls):
+        return _first_existing(LIVE_CHANNEL, INSTALLED_CHANNEL)
 
 
 if __name__ == "__main__":

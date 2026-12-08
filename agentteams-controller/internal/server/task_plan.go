@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path"
@@ -16,7 +17,6 @@ import (
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
-	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 )
 
 type taskPlanNode struct {
@@ -54,7 +54,7 @@ func (h *ProjectHandler) taskPlanAssignments(ctx context.Context, key string, ma
 		if !isSafeTaskID(id) {
 			return nil, fmt.Errorf("invalid execution identity")
 		}
-		body, err := h.oss.GetObject(ctx, path.Join(path.Dir(path.Dir(key)), id, "meta.json"))
+		body, _, err := h.taskState.ReadTask(ctx, path.Join(path.Dir(path.Dir(key)), id, "meta.json"))
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
@@ -177,7 +177,7 @@ func (h *ProjectHandler) PlanTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for attempt := 0; attempt < 3; attempt++ {
-		body, err := h.oss.GetObject(r.Context(), key)
+		body, bodyVersion, err := h.taskState.ReadTask(r.Context(), key)
 		var main map[string]any
 		if err != nil || json.Unmarshal(body, &main) != nil {
 			writeError(w, 503, "main task snapshot unavailable")
@@ -239,13 +239,8 @@ func (h *ProjectHandler) PlanTask(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 413, "plan exceeds task record limit")
 			return
 		}
-		strict, supported := h.oss.(conditionalWriter)
-		if !supported {
-			writeError(w, 503, "conditional task storage required")
-			return
-		}
-		if err := strict.PutObjectIfMatchStrict(r.Context(), key, next, contentETag(body)); err != nil {
-			if errors.Is(err, oss.ErrPreconditionFailed) {
+		if _, err := h.taskState.CommitTaskMeta(r.Context(), key, next, bodyVersion); err != nil {
+			if errors.Is(err, ErrTaskVersionConflict) {
 				continue
 			}
 			writeError(w, 503, "plan commit uncertain; retry unchanged plan")
@@ -259,7 +254,10 @@ func (h *ProjectHandler) PlanTask(w http.ResponseWriter, r *http.Request) {
 
 func (h *ProjectHandler) writeTaskPlan(w http.ResponseWriter, r *http.Request, key, id, team string) {
 	err := h.reconcileTaskPlan(r.Context(), key)
-	body, readErr := h.oss.GetObject(r.Context(), key)
+	if err != nil {
+		log.Printf("task plan reconcile failed: %v", err)
+	}
+	body, _, readErr := h.taskState.ReadTask(r.Context(), key)
 	var main map[string]any
 	if readErr != nil || json.Unmarshal(body, &main) != nil {
 		writeError(w, 503, "plan saved; retry unchanged plan to obtain its receipt")

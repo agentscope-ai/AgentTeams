@@ -1,4 +1,4 @@
-# W2 review gate and protocol guards (issue #1451 W2): the review_task
+# review gate and protocol guards (issue #1451): the review_task
 # record, the accept_task_result acceptance gates, and the structured
 # rejection type shared by the taskflow / projectflow dispatch layers.
 #
@@ -136,6 +136,10 @@ def _has_approval_record(task: dict[str, Any], submitter_account: str = "") -> b
         if str(record.get("kind") or "") != "approval":
             continue
         if not record.get("resolved"):
+            continue
+        # A structured answer closes the prompt even when the human declines.
+        # Legacy IM closes have no resolution field and retain their contract.
+        if "resolution" in record and record["resolution"] != "approve":
             continue
         if record.get("resolvedRole") != "human":
             continue

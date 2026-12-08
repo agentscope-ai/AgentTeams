@@ -1,4 +1,4 @@
-# task meta/console helpers and the taskflow tool implementation (W1-a2: real module)
+# task meta/console helpers and the taskflow tool implementation (-a2: real module)
 from __future__ import annotations
 
 import datetime
@@ -20,6 +20,7 @@ from mcp.common.errors import (
     _pull_failed_response,
     _sync_failure_result,
     _uncommitted_state_failure_result,
+    _workspace_sync_refusal_result,
 )
 from mcp.common.identity import _canonical_account, _canonical_assignee
 from mcp.common.io import _atomic_write_text, _read_json, _safe_read_bytes, _utc_timestamp
@@ -30,7 +31,11 @@ from mcp.artifact.publish import (
     _normalize_workspace_artifact_path,
     _path_is_under,
 )
-from mcp.artifact.sync import _load_authoritative_task, _load_authoritative_task_optional
+from mcp.artifact.sync import (
+    _load_authoritative_task,
+    _load_authoritative_task_optional,
+    _task_workspace_plan,
+)
 from mcp.project.state import _loop_pause_state
 from mcp.room.matrix import _assignee_matrix_id, _matrix_user_id, _team_human_matrix_ids, _team_leader_matrix_id
 from mcp.room.notify import _send_attention_notification, _task_completion_notification
@@ -57,7 +62,7 @@ from .transitions import (
 )
 
 # Cross-group call-time lookups (common.refs): these names are still exec'd
-# fragments or server-level definitions in the W1-a2 intermediate state; they
+# fragments or server-level definitions in the -a2 intermediate state; they
 # resolve against the bound mcp/server.py namespace at call time, so test
 # monkeypatches of server attributes stay visible.
 _continuation_delivery_id = refs.proxy("_continuation_delivery_id")
@@ -295,6 +300,261 @@ def _validate_iso8601(value: str, field: str) -> None:
         raise ValueError(f"{field} must be an ISO-8601 timestamp") from exc
 
 
+# ---------------------------------------------------------------------------
+# NMH structured envelope (2026-11-18): the machine-readable Q/A envelope
+# carried alongside request_attention. NMH stays a prompt protocol; this is
+# only its transport, so every field is optional and a legacy record (no nmh
+# key) keeps its exact shape.
+# ---------------------------------------------------------------------------
+
+NMH_QUESTION_KIND = "nmh_question"
+_NMH_PHASES = {"explore", "lock"}
+_NMH_NODE_MAX_LEN = 64
+
+
+def _validate_attention_options(raw_options: Any) -> list[dict[str, Any]]:
+    """Validate the S0 options[] contract (#1449 strictness): a list of
+    {id, label} objects (at most 10), unique non-empty string ids, optional
+    description capped at 300 chars. Shared by the top-level payload and the
+    NMH envelope's nested echo so both reject identically."""
+    if not isinstance(raw_options, list) or len(raw_options) > 10:
+        raise ValueError(
+            "options must be a list of {id, label} objects with at most 10 entries"
+        )
+    options: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for entry in raw_options:
+        if not isinstance(entry, dict):
+            raise ValueError("options entries must be {id, label} objects")
+        raw_id = entry.get("id")
+        raw_label = entry.get("label")
+        if not isinstance(raw_id, str) or not isinstance(raw_label, str):
+            raise ValueError("options entries require string id and label")
+        option_id = raw_id.strip()
+        option_label = raw_label.strip()
+        if not option_id or not option_label:
+            raise ValueError("options entries require non-empty string id and label")
+        if option_id in seen:
+            raise ValueError("options ids must be unique")
+        seen.add(option_id)
+        option: dict[str, Any] = {"id": option_id, "label": option_label}
+        raw_description = entry.get("description")
+        if raw_description is not None and not isinstance(raw_description, str):
+            raise ValueError("options entries require a string description")
+        description = (raw_description or "").strip()
+        if description:
+            option["description"] = description[:300]
+        options.append(option)
+    return options
+
+
+def _validate_nmh_envelope(
+    raw_nmh: Any,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Validate one payload.nmh envelope.
+
+    Returns (envelope, nested): the envelope is what lands on
+    attention[i].nmh (kind/node/index/total/phase/options_echo; only the
+    keys the caller provided, plus the canonical kind). The nested dict
+    carries the self-contained aliases a pure-NMH caller may put inside the
+    envelope (options / suggested / expires_at) so the caller can merge them
+    with the top-level fields before writing the record.
+
+    Unknown keys are tolerated (forward compatible); malformed known keys
+    fail closed before any write.
+    """
+    if not isinstance(raw_nmh, dict):
+        raise ValueError("nmh must be an object")
+    envelope: dict[str, Any] = {"kind": NMH_QUESTION_KIND}
+    raw_kind = raw_nmh.get("kind")
+    if raw_kind is not None and (
+        not isinstance(raw_kind, str) or raw_kind.strip() != NMH_QUESTION_KIND
+    ):
+        raise ValueError(f"nmh.kind must be '{NMH_QUESTION_KIND}'")
+    raw_node = raw_nmh.get("node")
+    if raw_node is not None:
+        if not isinstance(raw_node, str):
+            raise ValueError("nmh.node must be a string")
+        node = raw_node.strip()
+        if not node:
+            raise ValueError("nmh.node must be non-empty")
+        if len(node) > _NMH_NODE_MAX_LEN or any(
+            ch.isspace() or ch in "[]/\\" for ch in node
+        ):
+            raise ValueError(
+                "nmh.node must be at most 64 chars without whitespace, brackets or slashes"
+            )
+        envelope["node"] = node
+    index = raw_nmh.get("index")
+    if index is not None:
+        if isinstance(index, bool) or not isinstance(index, int) or index < 1:
+            raise ValueError("nmh.index must be a positive integer")
+        envelope["index"] = index
+    total = raw_nmh.get("total")
+    if total is not None:
+        if isinstance(total, bool) or not isinstance(total, int) or total < 1:
+            raise ValueError("nmh.total must be a positive integer")
+        envelope["total"] = total
+    if "index" in envelope and "total" in envelope and envelope["index"] > envelope["total"]:
+        raise ValueError("nmh.index must be less than or equal to nmh.total")
+    raw_phase = raw_nmh.get("phase")
+    if raw_phase is not None:
+        if not isinstance(raw_phase, str) or raw_phase.strip().lower() not in _NMH_PHASES:
+            raise ValueError("nmh.phase must be one of explore, lock")
+        envelope["phase"] = raw_phase.strip().lower()
+    raw_echo = raw_nmh.get("options_echo")
+    if raw_echo is not None:
+        if isinstance(raw_echo, bool):
+            envelope["options_echo"] = raw_echo
+        elif isinstance(raw_echo, list):
+            echoed: list[str] = []
+            for item in raw_echo:
+                if not isinstance(item, str) or not item.strip():
+                    raise ValueError("nmh.options_echo entries must be non-empty strings")
+                if item.strip() in echoed:
+                    raise ValueError("nmh.options_echo ids must be unique")
+                echoed.append(item.strip())
+            envelope["options_echo"] = echoed
+        else:
+            raise ValueError("nmh.options_echo must be a boolean or a list of option ids")
+    nested: dict[str, Any] = {}
+    raw_options = raw_nmh.get("options")
+    if raw_options is not None:
+        nested["options"] = _validate_attention_options(raw_options)
+    raw_suggested = raw_nmh.get("suggested")
+    if raw_suggested is not None:
+        if not isinstance(raw_suggested, str):
+            raise ValueError("nmh.suggested must be a string")
+        if raw_suggested.strip():
+            nested["suggested"] = raw_suggested.strip()
+    raw_expires = raw_nmh.get("expires_at", raw_nmh.get("expiresAt"))
+    if raw_expires is not None:
+        if not isinstance(raw_expires, str):
+            raise ValueError("nmh.expires_at must be a string")
+        if raw_expires.strip():
+            _validate_iso8601(raw_expires.strip(), "nmh.expires_at")
+            nested["expires_at"] = raw_expires.strip()
+    return envelope, nested
+
+
+def _nmh_terminal(nmh: Any) -> bool:
+    """Terminal NMH question: the lock phase, or the last of a declared
+    sequence. A record without a valid nmh envelope is never terminal (the
+    legacy close paths keep their exact behaviour)."""
+    if not isinstance(nmh, dict):
+        return False
+    if str(nmh.get("phase") or "") == "lock":
+        return True
+    index = nmh.get("index")
+    total = nmh.get("total")
+    return (
+        isinstance(index, int)
+        and not isinstance(index, bool)
+        and isinstance(total, int)
+        and not isinstance(total, bool)
+        and index >= total
+        and total >= 1
+    )
+
+
+def _nmh_lock_nodes(attention: list[Any], resolution: str) -> list[dict[str, Any]]:
+    """Derive nmhLock.nodes from the persisted NMH attention records: one
+    entry per decision-tree node, the latest question of a node winning.
+    status is 'answered' once the record is resolved, 'pending' otherwise;
+    the answer is the recorded resolution text (empty when the legacy close
+    path recorded none)."""
+    nodes: dict[str, dict[str, Any]] = {}
+    for item in attention:
+        if not isinstance(item, dict):
+            continue
+        nmh = item.get("nmh")
+        if not isinstance(nmh, dict):
+            continue
+        node_id = str(nmh.get("node") or "").strip()
+        if not node_id:
+            continue
+        resolved = bool(item.get("resolved"))
+        answer = str(item.get("resolution") or "") if resolved else ""
+        nodes[node_id] = {
+            "id": node_id,
+            "status": "answered" if resolved else "pending",
+            "answer": answer,
+        }
+    return list(nodes.values())
+
+
+def _validate_nmh_lock_payload(raw_lock: Any) -> dict[str, Any]:
+    """Validate an explicit payload.nmhLock override (all fields optional).
+
+    The server owns the locked_at timestamp; the caller may override the
+    derived nodes and attach the decomposition's spec reference.
+    """
+    if raw_lock is None:
+        return {}
+    if not isinstance(raw_lock, dict):
+        raise ValueError("nmhLock must be an object")
+    out: dict[str, Any] = {}
+    raw_nodes = raw_lock.get("nodes")
+    if raw_nodes is not None:
+        if not isinstance(raw_nodes, list) or not raw_nodes:
+            raise ValueError("nmhLock.nodes must be a non-empty list")
+        cleaned: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for entry in raw_nodes:
+            if not isinstance(entry, dict):
+                raise ValueError("nmhLock.nodes entries must be objects")
+            raw_id = entry.get("id")
+            if not isinstance(raw_id, str) or not raw_id.strip():
+                raise ValueError("nmhLock nodes require a non-empty string id")
+            node_id = raw_id.strip()
+            if node_id in seen:
+                raise ValueError("nmhLock node ids must be unique")
+            seen.add(node_id)
+            raw_status = entry.get("status", "")
+            if not isinstance(raw_status, str) or not raw_status.strip():
+                raise ValueError("nmhLock nodes require a non-empty string status")
+            raw_answer = entry.get("answer", "")
+            if raw_answer is not None and not isinstance(raw_answer, str):
+                raise ValueError("nmhLock node answer must be a string")
+            cleaned_entry: dict[str, Any] = {
+                "id": node_id,
+                "status": raw_status.strip(),
+            }
+            answer = (raw_answer or "").strip()
+            if answer:
+                cleaned_entry["answer"] = answer[:500]
+            cleaned.append(cleaned_entry)
+        out["nodes"] = cleaned
+    for key in ("spec_ref", "specRef"):
+        raw_spec = raw_lock.get(key)
+        if raw_spec is None:
+            continue
+        if not isinstance(raw_spec, str):
+            raise ValueError("nmhLock.spec_ref must be a string")
+        if raw_spec.strip():
+            out["spec_ref"] = raw_spec.strip()
+            break
+    return out
+
+
+def _build_nmh_lock(
+    attention: list[Any],
+    resolution: str,
+    override: dict[str, Any],
+    locked_at: str,
+) -> dict[str, Any]:
+    """The terminal lock marker written to task.nmhLock: server clock, one
+    node entry per NMH decision node, and the optional spec reference the
+    decomposition (plan_dag) will consume."""
+    lock: dict[str, Any] = {
+        "locked_at": locked_at,
+        "nodes": override.get("nodes") or _nmh_lock_nodes(attention, resolution),
+    }
+    if override.get("spec_ref"):
+        lock["spec_ref"] = override["spec_ref"]
+    return lock
+
+
 def _validate_task_deliverables(task_id: str, deliverables: list[Any]) -> list[str]:
     expected_prefix = f"shared/tasks/{task_id}"
     normalized_deliverables: list[str] = []
@@ -340,6 +600,15 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
     action = str(arguments.get("action") or "").strip()
     payload = _payload(arguments)
     role = _role(arguments)
+    # 1.2.8 kernel mode: taskflow calls the controller gateway instead of
+    # writing shared/*/meta.json. Disabled unless explicitly configured, so
+    # the file-backed path is byte-for-byte unchanged by default.
+    if str(os.getenv("AGENTTEAMS_KERNEL_TASKFORGE", "")).strip().lower() in {"1", "true", "yes", "on"}:
+        from mcp.lifecycle import kernel_adapter
+
+        remote = kernel_adapter.taskflow(arguments, action, payload, role)
+        if remote is not None:
+            return remote
     try:
         if action == "checkpoint_task":
             from task_recovery import Recovery
@@ -384,10 +653,10 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
         if action == "delegate_task":
             if role != "leader":
                 raise ValueError("delegate_task requires leader role")
-            # W2 protocol guard: with the protocol switch on the decision
+            # protocol guard: with the protocol switch on the decision
             # class is required and must be a known r1..r6 class; the
             # result is persisted on the task meta below. With the switch
-            # off the field is ignored (pre-W2 behaviour, byte-for-byte).
+            # off the field is ignored (pre- behaviour, byte-for-byte).
             decision_class = _guard_delegate_decision_class(payload)
             main_task_id = str(payload.get("mainTaskId") or payload.get("main_task_id") or "")
             project_id = str(payload.get("projectId") or payload.get("project_id") or "")
@@ -402,8 +671,16 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                 from .plans import _load_main_plan
                 project = _load_main_plan(arguments, main_task_id)
                 project_id = str(project.get("project_id") or "")
-                if project.get("status") not in {"planned", "assigned", "in_progress"}:
-                    raise ValueError("main task is not active")
+                # The main task is active from plan commit (start_task
+                # records assigned at commit time); planned documents are
+                # stuck legacy state that start_task retry heals, so the
+                # gate mirrors the ack_task precondition exactly.
+                if project.get("status") not in {"assigned", "in_progress"}:
+                    raise ValueError(
+                        "main task is not active (current main status: "
+                        + str(project.get("status"))
+                        + ")"
+                    )
                 if not any(n.get("task_id") == task_id for n in project.get("tasks", [])):
                     raise ValueError("task not found in main task plan")
             else:
@@ -430,7 +707,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                         assigned_to = str(item.get("assigned_to") or item.get("assignedTo") or "").strip()
                         break
             _validate_assignment_room(project, room_id)
-            # W2 round 11 (#1467): a re-delegation rewrites the whole task
+            # round 11 (#1467): a re-delegation rewrites the whole task
             # record, so the existing copy must come from shared storage, not
             # from the leader's cache (a stale cache would erase a peer's
             # freeze / approval record). A genuinely absent task keeps the
@@ -700,8 +977,12 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                 # dispatched work may finish under the agreed contract).
                 if main_task_id:
                     project = _load_main_plan(arguments, main_task_id)
-                    if project.get("status") not in {"planned", "assigned", "in_progress"}:
-                        raise ValueError("main task is not active before assignment")
+                    if project.get("status") not in {"assigned", "in_progress"}:
+                        raise ValueError(
+                            "main task is not active before assignment (current main status: "
+                            + str(project.get("status"))
+                            + ")"
+                        )
                 elif not _pull_project(arguments, project_id):
                     raise ValueError(
                         "cannot refresh the authoritative project state before "
@@ -810,7 +1091,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
             local_task = _read_json(_task_state_path(arguments, task_id))
             if local_task:
                 _require_task_mutable(arguments, local_task, task_id, action, to_status="in_progress")
-            # W2 round 11 (#1467): the authoritative task first — a worker
+            # round 11 (#1467): the authoritative task first — a worker
             # write-back mirrors the WHOLE local directory, so the stale
             # cached copy must never be the write base (fail closed on a
             # failed pull).
@@ -827,7 +1108,11 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                 from .plans import _load_main_plan
                 project = _load_main_plan(arguments, task["main_task_id"])
                 if project.get("status") not in {"assigned", "in_progress"}:
-                    raise ValueError("main task is not active")
+                    raise ValueError(
+                        "main task is not active (current main status: "
+                        + str(project.get("status"))
+                        + ")"
+                    )
             else:
                 project = _read_json(_project_state_path(arguments, project_id)) if project_id else {}
             if project.get("dispatch_mode") == "automatic" and project.get("plan_type") != "loop":
@@ -864,9 +1149,13 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                     inputs.append({"taskId": dependency, "directory": str(directory),
                         "readOnly": True, "summary": str(upstream.get("summary") or "")[:1024],
                         "deliverables": upstream.get("deliverables", []), "previews": previews})
-            scratch = _task_dir(arguments, task_id) / "workspace"
-            if not scratch.resolve().is_relative_to(_task_dir(arguments, task_id).resolve()):
+            workspace = _task_dir(arguments, task_id) / "workspace"
+            if not workspace.resolve().is_relative_to(_task_dir(arguments, task_id).resolve()):
                 raise ValueError("task workspace escapes its task directory")
+            workspace.mkdir(exist_ok=True)
+            scratch = workspace / ".scratch"
+            if not scratch.resolve().is_relative_to(workspace.resolve()):
+                raise ValueError("task scratch directory escapes its task workspace")
             scratch.mkdir(exist_ok=True)
             if task.get("status") != "submitted":
                 # Tightening: ack only makes sense after the assignment
@@ -903,9 +1192,10 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                 "task": task,
                 "spec": spec,
                 "taskDirectory": str(_task_dir(arguments, task_id).resolve()),
+                "outputDirectory": str(workspace.resolve()),
                 "scratchDirectory": str(scratch.resolve()),
                 "inputs": inputs,
-                "executionGuidance": "This ACK pulled your task and accepted prerequisite directories. Complete text previews are supplied below; do not reread those unchanged files. Read local files when a preview is missing or truncated. submit_task synchronizes and publishes declared outputs. Do not repeat those filesync pulls or pushes. Create tests and temporary directories under scratchDirectory; do not invent a global /tmp path. Keep upstream inputs read-only.",
+                "executionGuidance": "This ACK pulled your task and accepted prerequisite directories. Complete text previews are supplied below; do not reread those unchanged files. Read local files when a preview is missing or truncated. Keep final outputs under outputDirectory: submit_task synchronizes the whole output directory automatically, and declared deliverables outside it are synchronized as well. Do not repeat those filesync pulls or pushes. Create tests and temporary directories under scratchDirectory; do not invent a global /tmp path. Keep upstream inputs read-only.",
                 "pulled": pulled,
                 "synced": _sync_task(arguments, task_id, exclude=["spec.md", "base/"]),
             }
@@ -914,7 +1204,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
             if role not in {"worker", "remote-member", "leader"}:
                 raise ValueError("submit_task requires an execution role")
             task_id = _safe_id(payload.get("taskId") or payload.get("task_id"), "taskId")
-            # W2 round 11 (#1467): same invariant as ack/report/review — the
+            # round 11 (#1467): same invariant as ack/report/review — the
             # whole task directory is mirrored back, so the write must start
             # from the authoritative copy (a stale cache would drop a peer's
             # freeze or approval record). Fail closed on a failed pull.
@@ -943,6 +1233,21 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
             if not isinstance(deliverables, list):
                 raise ValueError("deliverables must be a list")
             deliverables = _validate_task_deliverables(task_id, deliverables)
+            # b2: validate the conventional output directory before any
+            # write. A refused tree (symbolic link, redirected directory,
+            # non-regular entry, over the automatic-sync bounds) leaves the
+            # Task untouched so the Worker can fix the directory and resubmit
+            # the same candidate; the automatic mirror then runs as part of
+            # _sync_task below, after the explicit result/deliverable pushes.
+            workspace_files, workspace_error = _task_workspace_plan(arguments, task_id)
+            if workspace_error is not None:
+                return _workspace_sync_refusal_result(
+                    action=action,
+                    task=task,
+                    error=workspace_error,
+                    state_persisted=task.get("status") == "submitted",
+                )
+            sync_workspace = workspace_files > 0
             # TH-9: the completion report must carry a 3-5 item conclusions
             # array. Normalize before the strict check so whitespace-only
             # items cannot dodge it; the rejection happens before any write
@@ -1064,6 +1369,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                     task_id,
                     exclude=["spec.md", "base/"],
                     result_paths=deliverables,
+                    sync_workspace=sync_workspace,
                 )
                 if not synced:
                     return _sync_failure_result({
@@ -1095,6 +1401,8 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                         summary=f"submit_task: {task_id} ({status})",
                     ),
                 }
+                if sync_workspace:
+                    result["workspaceSync"] = {"mode": "auto", "files": workspace_files}
                 if conclusions_warnings:
                     result["warnings"] = conclusions_warnings
                 if not synced:
@@ -1162,13 +1470,13 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                 task.pop("result_path", None)
             if conclusions is not None:
                 result_path_extra["conclusions"] = conclusions
-            # W2: record the submitting actor identity (role:account) so
+            # record the submitting actor identity (role:account) so
             # review_task can enforce reviewer != submitted_by, plus its
             # provenance (runtime / payload) so a trusted member
             # literally named 'default' is not read as the legacy
             # sentinel (#1467 round 7). Written only while protocol
             # enforce is on: with the switch off the meta shape is
-            # byte-for-byte the pre-W2 one.
+            # byte-for-byte the pre- one.
             submission_extra = {}
             if _protocol_enforce_enabled():
                 submission_extra["submitted_by"] = _transition_actor(arguments)
@@ -1256,6 +1564,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                 task_id,
                 exclude=["spec.md", "base/"],
                 result_paths=deliverables,
+                sync_workspace=sync_workspace,
             )
             result = {
                 "ok": True,
@@ -1271,6 +1580,8 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                     summary=f"submit_task: {task_id} ({status})",
                 ),
             }
+            if sync_workspace:
+                result["workspaceSync"] = {"mode": "auto", "files": workspace_files}
             if conclusions_warnings:
                 result["warnings"] = conclusions_warnings
             if not synced:
@@ -1305,7 +1616,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                     "report_progress requires an execution role"
                 )
             task_id = _safe_id(payload.get("taskId") or payload.get("task_id"), "taskId")
-            # W2 round 11 (#1467): authoritative task, fail closed — the
+            # round 11 (#1467): authoritative task, fail closed — the
             # previous pull ignored its own failure and fell back to the
             # stale local copy.
             task = _load_authoritative_task(arguments, task_id)
@@ -1358,7 +1669,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
             # switch on a 'human' caller (trusted runtime role or payload
             # role) may also reach request_attention — it is the channel
             # that closes an approval record. With the switch off the
-            # gate is the pre-W2 one, byte for byte.
+            # gate is the pre- one, byte for byte.
             attention_roles = {"worker", "leader", "remote-member"}
             if _protocol_enforce_enabled():
                 attention_roles.add("human")
@@ -1367,7 +1678,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                     "request_attention requires worker, leader, or remote-member role"
                 )
             task_id = _safe_id(payload.get("taskId") or payload.get("task_id"), "taskId")
-            # W2 round 11 (#1467): request_attention appends to the task and
+            # round 11 (#1467): request_attention appends to the task and
             # mirrors the whole directory back, so an ordinary question on a
             # stale cache would erase a peer's persisted freeze, approval
             # record and decision_status_history. Load the authoritative task
@@ -1380,6 +1691,18 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
             question = str(payload.get("question") or payload.get("reason") or "").strip()
             if not question:
                 raise ValueError("question is required")
+            # NMH structured envelope (2026-11-18): optional machine-readable
+            # Q/A metadata (decision-tree node, sequence position, phase). A
+            # bad envelope is rejected before any write; the validated
+            # envelope lands on the attention record below. A self-contained
+            # NMH caller may nest options / suggested / expires_at inside it,
+            # which merge with (and must agree with) the top-level fields.
+            raw_nmh = payload.get("nmh")
+            if raw_nmh is None:
+                nmh_envelope: dict[str, Any] = {}
+                nmh_nested: dict[str, Any] = {}
+            else:
+                nmh_envelope, nmh_nested = _validate_nmh_envelope(raw_nmh)
             # Structured answer payload (#1418/#1394): options is the
             # validation set a human answer must echo, suggested is advisory
             # only (never auto-applied), and the deadline is recorded under
@@ -1388,42 +1711,33 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
             # and written to the record only when provided, so records from
             # older workers keep their original shape.
             raw_options = payload.get("options")
-            attention_options: list[dict[str, Any]] = []
-            seen: set[str] = set()
-            if raw_options is not None:
-                if not isinstance(raw_options, list) or len(raw_options) > 10:
+            nested_options = nmh_nested.get("options")
+            if raw_options is None and nested_options is not None:
+                # A self-contained NMH caller may nest the options in the
+                # envelope instead of repeating them at the top level.
+                attention_options = list(nested_options)
+            else:
+                attention_options = (
+                    _validate_attention_options(raw_options)
+                    if raw_options is not None
+                    else []
+                )
+                if nested_options is not None and nested_options != attention_options:
                     raise ValueError(
-                        "options must be a list of {id, label} objects with at most 10 entries"
+                        "nmh.options must match the top-level options when both are provided"
                     )
-                for entry in raw_options:
-                    if not isinstance(entry, dict):
-                        raise ValueError("options entries must be {id, label} objects")
-                    raw_id = entry.get("id")
-                    raw_label = entry.get("label")
-                    if not isinstance(raw_id, str) or not isinstance(raw_label, str):
-                        raise ValueError("options entries require string id and label")
-                    option_id = raw_id.strip()
-                    option_label = raw_label.strip()
-                    if not option_id or not option_label:
-                        raise ValueError("options entries require non-empty string id and label")
-                    if option_id in seen:
-                        raise ValueError("options ids must be unique")
-                    seen.add(option_id)
-                    attention_entry: dict[str, Any] = {
-                        "id": option_id,
-                        "label": option_label,
-                    }
-                    raw_description = entry.get("description")
-                    if raw_description is not None and not isinstance(raw_description, str):
-                        raise ValueError("options entries require a string description")
-                    description = (raw_description or "").strip()
-                    if description:
-                        attention_entry["description"] = description[:300]
-                    attention_options.append(attention_entry)
+            seen: set[str] = {str(option["id"]) for option in attention_options}
             suggested_raw = payload.get("suggested")
             if suggested_raw is not None and not isinstance(suggested_raw, str):
                 raise ValueError("suggested must be a string")
             suggested = (suggested_raw or "").strip()
+            nested_suggested = str(nmh_nested.get("suggested") or "").strip()
+            if nested_suggested and suggested and nested_suggested != suggested:
+                raise ValueError(
+                    "nmh.suggested must match the top-level suggested when both are provided"
+                )
+            if nested_suggested and not suggested:
+                suggested = nested_suggested
             if suggested and suggested not in seen:
                 raise ValueError("suggested must be the id of one of the provided options")
             timeout_raw = payload.get("timeoutAt", payload.get("timeout_at"))
@@ -1438,6 +1752,14 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
             expires_at = (expires_raw or "").strip()
             if expires_at:
                 _validate_iso8601(expires_at, "expiresAt")
+            nested_expires = str(nmh_nested.get("expires_at") or "").strip()
+            if nested_expires:
+                if expires_at and nested_expires != expires_at:
+                    raise ValueError(
+                        "nmh.expires_at must match expiresAt when both are provided"
+                    )
+                if not expires_at:
+                    expires_at = nested_expires
             if timeout_at and expires_at and timeout_at != expires_at:
                 raise ValueError(
                     "timeoutAt and expiresAt must be identical when both are provided"
@@ -1466,6 +1788,18 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
             resolve_evidence = payload.get("resolveEvidence", payload.get("resolve_evidence"))
             if resolve_evidence is not None and not isinstance(resolve_evidence, dict):
                 raise ValueError("resolveEvidence must be an object")
+            # Structured human answer (#1515/06 contract parity): an optional
+            # resolution text recorded on the closed record, plus the optional
+            # nmhLock override the terminal NMH answer may carry.
+            resolution_raw = payload.get("resolution")
+            if resolution_raw is not None and not isinstance(resolution_raw, str):
+                raise ValueError("resolution must be a string")
+            resolution = (resolution_raw or "").strip()
+            if len(resolution) > 500:
+                raise ValueError("resolution must be at most 500 characters")
+            nmh_lock_payload = _validate_nmh_lock_payload(
+                payload.get("nmhLock", payload.get("nmh_lock"))
+            )
             attention = task.get("attention")
             if not isinstance(attention, list):
                 attention = []
@@ -1514,7 +1848,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                     and _decision_status_of(task) == "frozen"
                     and kind != "approval"
                 ):
-                    # W2 stall chain: a frozen task is released only
+                    # stall chain: a frozen task is released only
                     # through the approval channel (the resolved
                     # kind=approval record), never by any other answer —
                     # and that close itself needs the trusted human role.
@@ -1538,7 +1872,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                         resolve_evidence=resolve_evidence,
                     )
                 ):
-                    # W2 trusted authority (#1467 round 4): closing an
+                    # trusted authority (#1467 round 4): closing an
                     # approval record is an authorized human decision,
                     # and the only authority is the trusted runtime role
                     # (operator-set env / runtime config). Every payload
@@ -1556,6 +1890,34 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                         "in the runtime config); a tool caller without a "
                         "trusted role cannot approve or unfreeze",
                     )
+                was_resolved = bool(target.get("resolved"))
+                terminal = _nmh_terminal(target.get("nmh"))
+                if nmh_lock_payload and not terminal:
+                    raise ValueError(
+                        "nmhLock is written only by the terminal NMH answer "
+                        "(nmh.phase 'lock' or nmh.index equal to nmh.total)"
+                    )
+                if resolution:
+                    raw_target_options = target.get("options")
+                    freeform = bool(
+                        resolve_evidence
+                        and resolve_evidence.get("freeform") is True
+                    )
+                    if (
+                        kind == "decision"
+                        and isinstance(raw_target_options, list)
+                        and not freeform
+                        and resolution
+                        not in {
+                            str(option.get("id"))
+                            for option in raw_target_options
+                            if isinstance(option, dict)
+                        }
+                    ):
+                        raise ValueError(
+                            "resolution must be the id of one of the record's "
+                            "options (or declare resolveEvidence.freeform=true)"
+                        )
                 target["resolved"] = True
                 # S0 resolve provenance (#1394): who closed the loop and
                 # how. A human reply in a room is recorded as im_reply with
@@ -1569,13 +1931,22 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                 if resolve_evidence:
                     target["resolveEvidence"] = resolve_evidence
                 target["resolvedAt"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+                if resolution:
+                    target["resolution"] = resolution
+                if not was_resolved and terminal:
+                    # Terminal NMH answer: persist the lock marker on the
+                    # task meta (the decomposition reads it; a retry of this
+                    # same close never rewrites locked_at).
+                    task["nmhLock"] = _build_nmh_lock(
+                        attention, resolution, nmh_lock_payload, target["resolvedAt"]
+                    )
                 if _protocol_enforce_enabled():
                     # The answer arrived: zero the stall counter and
                     # return a stall-driven blocked/frozen sub-state to
                     # open (audited in decision_status_history).
                     resolver = _transition_actor(arguments)
                     if kind == "approval":
-                        # W2 trusted authority (#1467 round 4): the
+                        # trusted authority (#1467 round 4): the
                         # server writes the authority marker itself — the
                         # trusted runtime role (the authorization above
                         # guarantees "human" when reached) plus the
@@ -1627,6 +1998,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                             "resolved": True,
                             "eventId": event_id,
                         },
+                        **({"nmhLock": task["nmhLock"]} if task.get("nmhLock") else {}),
                         "synced": False,
                         "statePersisted": True,
                         "error": (
@@ -1653,6 +2025,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                             "resolved": True,
                         },
                     },
+                    **({"nmhLock": task["nmhLock"]} if task.get("nmhLock") else {}),
                     "synced": True,
                 }
             # One open loop per kind: an unresolved same-kind record is
@@ -1673,7 +2046,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                 if existing.get("eventId"):
                     event_id = str(existing["eventId"])
                     if _protocol_enforce_enabled() and not (existing.get("confirmation_id") and kind != "approval"):
-                        # W2 stall chain: an unanswered re-request of the
+                        # stall chain: an unanswered re-request of the
                         # open loop counts as one more stall; the
                         # decision_status sub-state escalates at the
                         # contracts/attention.json thresholds
@@ -1728,6 +2101,8 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                     pending = existing
             if pending is not None:
                 record = pending
+                if nmh_envelope:
+                    record["nmh"] = nmh_envelope
                 attempt = int(record.get("attempt") or 1)
                 question = str(record.get("question") or question)
                 synced = _sync_task(arguments, task_id, exclude=["spec.md", "base/"])
@@ -1767,7 +2142,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                 # the expiresAt alias is echoed (same value) only when the
                 # caller used it, so the #1449/#1434 readers keep working.
                 if _protocol_enforce_enabled():
-                    # W2 stall chain: a freshly raised loop starts at zero
+                    # stall chain: a freshly raised loop starts at zero
                     # unanswered re-requests.
                     record["stall_count"] = 0
                 if attention_options:
@@ -1778,6 +2153,8 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                     record["timeoutAt"] = deadline_at
                 if expires_at:
                     record["expiresAt"] = expires_at
+                if nmh_envelope:
+                    record["nmh"] = nmh_envelope
                 attention.append(record)
                 task["attention"] = attention
                 _write_task(arguments, task)
@@ -1850,6 +2227,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                             humans=_team_human_matrix_ids(),
                             attempt=attempt,
                             record=record,
+                            nmh=record.get("nmh"),
                         )
                         if notification.get("sent"):
                             record["eventId"] = notification.get("eventId")
@@ -1966,7 +2344,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
             if role != "leader":
                 raise ValueError("cancel_task requires leader role")
             task_id = _safe_id(payload.get("taskId") or payload.get("task_id"), "taskId")
-            # W2 round 9 (#1467): cancel is a cross-actor write like
+            # round 9 (#1467): cancel is a cross-actor write like
             # review — the leader's local copy may be a stale cache, and
             # the whole-directory write-back would swallow a
             # decision_status=frozen with the approval records the worker

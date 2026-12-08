@@ -34,9 +34,51 @@ def test_event_uses_runtime_identity_and_scoped_credentials(tmp_path, monkeypatc
 
 
 def test_transport_failure_never_claims_delivery(tmp_path, monkeypatch):
+    # face 4: an unconfirmed transport failure (no response
+    # ever parsed) returns None so the caller falls back to the Matrix
+    # direct send of the same logical event instead of suppressing it.
     monkeypatch.setenv("TEAMHARNESS_COORDINATION_URL", "http://coordination:8099")
     monkeypatch.setenv("AGENTTEAMS_AUTH_TOKEN_FILE", str(tmp_path / "missing"))
-    assert coordination.deliver_event("task_submitted", task_id="t")["sent"] is False
+    # (face 4): an unconfirmed API delivery returns None so
+    # the caller falls back to the Matrix direct send of the same logical
+    # event (same txid dedup) instead of suppressing it on an API failure.
+    # None means "not sent"; it must never be read as a delivery claim.
+    assert coordination.deliver_event("task_submitted", task_id="t") is None
+
+
+def test_http_error_delivery_returns_none_for_fallback(tmp_path, monkeypatch):
+    # face 4: an HTTP-level failure (e.g. the coordination
+    # fence answers 403/409) is still "delivery unconfirmed": None, so the
+    # Matrix direct send of the same txid fires as the fallback.
+    monkeypatch.setenv("TEAMHARNESS_COORDINATION_URL", "http://coordination:8099")
+    token = tmp_path / "token"
+    token.write_text("private-token")
+    monkeypatch.setenv("AGENTTEAMS_AUTH_TOKEN_FILE", str(token))
+    import urllib.error
+
+    def refuse(request, **kwargs):
+        raise urllib.error.HTTPError(request.full_url, 403, "forbidden", {}, io.BytesIO(b""))
+
+    monkeypatch.setattr(coordination.urllib.request, "urlopen", refuse)
+    assert coordination.deliver_event("task_submitted", task_id="t") is None
+
+
+def test_response_rejection_still_suppresses(tmp_path, monkeypatch):
+    # Response-level rejection (accepted=false after a parsed response) is
+    # an explicit service verdict and stays a dict: the caller suppresses
+    # the Matrix fallback (SPEC face-4 scope: only unconfirmed failures
+    # fall back).
+    monkeypatch.setenv("TEAMHARNESS_COORDINATION_URL", "http://coordination:8099")
+    token = tmp_path / "token"
+    token.write_text("private-token")
+    monkeypatch.setenv("AGENTTEAMS_AUTH_TOKEN_FILE", str(token))
+
+    def reject(request, **kwargs):
+        return io.BytesIO(json.dumps({"accepted": False}).encode())
+
+    monkeypatch.setattr(coordination.urllib.request, "urlopen", reject)
+    result = coordination.deliver_event("task_submitted", task_id="t")
+    assert result is not None and result["sent"] is False
 
 
 @pytest.mark.parametrize("serialized", [False, True])

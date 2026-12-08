@@ -1,5 +1,7 @@
-# projectflow tool implementation and task-result acceptance (W1-a2: real module)
+# projectflow tool implementation and task-result acceptance (-a2: real module)
 from __future__ import annotations
+
+import os
 
 import hashlib
 
@@ -282,7 +284,7 @@ def _accept_task_result(arguments: dict[str, Any], payload: dict[str, Any], *, m
     if not project:
         raise ValueError("project not found")
     task_meta = _read_json(_task_state_path(arguments, task_id))
-    # W2 round 10 (#1467): resolve the authoritative task INDEPENDENTLY of
+    # round 10 (#1467): resolve the authoritative task INDEPENDENTLY of
     # the local cache. Round 9 pulled only when a local copy existed, so a
     # fresh Leader workspace skipped the pull — and every acceptance gate
     # below — while the task existed in shared storage: an r1 task with no
@@ -302,7 +304,28 @@ def _accept_task_result(arguments: dict[str, Any], payload: dict[str, Any], *, m
         )
     task_project_id = _first_text(task_meta.get("project_id"), task_meta.get("projectId"))
     if main_task_id and task_meta.get("main_task_id") != main_task_id:
-        raise ValueError("task does not belong to this main task")
+        if not task_meta.get("main_task_id"):
+            # A child whose meta was created outside the delegate_task flow
+            # (a Controller-created DAG child) arrives with no plan
+            # membership at all, and the Controller's membership rule keeps
+            # it there: no later commit may add the field, so acceptance was
+            # structurally dead. The leader accepting the child's result now
+            # binds it to the coordinating main task — the Controller's
+            # first-time-binding rule (owner-gated) makes that commit legal —
+            # and the normal completion-path sync carries the binding to
+            # shared storage. A mismatched (already-established) binding
+            # still fails closed below.
+            task_meta["main_task_id"] = main_task_id
+            try:
+                _write_task(arguments, task_meta)
+            except OSError as exc:
+                return _uncommitted_state_failure_result(
+                    tool="projectflow",
+                    action="accept_task_result",
+                    error=exc,
+                )
+        else:
+            raise ValueError("task does not belong to this main task")
     if task_project_id and task_project_id != project_id:
         raise ValueError("task does not belong to project")
     if task_meta:
@@ -356,7 +379,7 @@ def _accept_task_result(arguments: dict[str, Any], payload: dict[str, Any], *, m
         persisted_result_status = str(task_meta.get("result_status") or "")
         if str(result_status_value or "SUCCESS").strip() != persisted_result_status:
             raise ValueError("resultStatus does not match the submitted task result")
-        # W2 protocol gates (protocol.enforce switch, default off): a
+        # protocol gates (protocol.enforce switch, default off): a
         # missing / non-passing review record or a missing r1 approval
         # record refuses a POSITIVE acceptance (error_code surface); a
         # rejection / return-for-revision (accepted=False) is never gated.
@@ -531,7 +554,7 @@ def _accept_task_result(arguments: dict[str, Any], payload: dict[str, Any], *, m
         }, "accept_task_result project")
     synced: bool | None = None
     if task_meta:
-        # Gap fix (design G2): the task meta moves with the node.
+        # Gap fix (design): the task meta moves with the node.
         # (Idempotent re-accepts returned earlier; from == submitted in the
         # normal path — #1183's guard rejects anything else known.)
         _append_transition_history(
@@ -803,6 +826,17 @@ def _start_project(arguments: dict[str, Any], payload: dict[str, Any]) -> dict[s
 def _projectflow(arguments: dict[str, Any]) -> dict[str, Any]:
     action = str(arguments.get("action") or "").strip()
     payload = _payload(arguments)
+    # 1.2.8 kernel mode: project create/accept/complete/pause/resume call
+    # the controller gateway; plan_dag/ready_nodes use the adapter's
+    # degraded mapping (local DAG structure + remote status overlay); the
+    # remaining projectflow actions fail explicitly until their kernel
+    # mapping lands (never silently fall back to local meta writes).
+    if str(os.getenv("AGENTTEAMS_KERNEL_TASKFORGE", "")).strip().lower() in {"1", "true", "yes", "on"}:
+        from mcp.lifecycle import kernel_adapter
+
+        remote = kernel_adapter.projectflow(arguments, action, payload)
+        if remote is not None:
+            return remote
     try:
         # the lifecycle write API read-before-read: pull the authoritative meta.json from
         # shared storage before any read-type action so a Controller write

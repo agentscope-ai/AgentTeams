@@ -189,6 +189,10 @@ declaration or a failed inspection leaves a legacy Agent on its existing
 prompt format. For a migrated Agent, require the same capability before
 changing its image or Harness.
 
+Docker Worker and Manager replacement checks the target release and prompt
+capability before removing the previous instance. Container creation supplies
+the image ID from the successful check.
+
 Roll out the new prompt composition and sync paths across Harnesses before
 activating migration. First snapshot the existing files and legacy inline
 configuration. Prefer the actual workspace user text; require explicit conflict

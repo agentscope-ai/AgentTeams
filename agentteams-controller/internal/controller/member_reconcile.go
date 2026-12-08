@@ -441,6 +441,13 @@ func ReconcileMemberConfig(ctx context.Context, d MemberDeps, m MemberContext, s
 		return nil
 	}
 	effectiveRuntime := backend.ResolveRuntime(m.Spec.Runtime, d.DefaultRuntime)
+	promptSource := ""
+	if m.Owner != nil {
+		promptSource = m.Owner.GetAnnotations()[v1beta1.AnnotationPromptSource]
+	}
+	if promptSource == v1beta1.PromptSourceWorkspace && !backend.SupportsWorkspacePrompt(effectiveRuntime) {
+		return fmt.Errorf("Harness %q does not support workspace prompts", effectiveRuntime)
+	}
 	var aiGatewayURL string
 	if m.ModelProviderInfo != nil {
 		aiGatewayURL = m.ModelProviderInfo.IntranetURL
@@ -450,10 +457,6 @@ func ReconcileMemberConfig(ctx context.Context, d MemberDeps, m MemberContext, s
 		return deployMemberRuntimeConfig(ctx, d, m, state, effectiveRuntime, aiGatewayURL)
 	}
 
-	promptSource := ""
-	if m.Owner != nil && backend.SupportsWorkspacePrompt(effectiveRuntime) {
-		promptSource = m.Owner.GetAnnotations()[v1beta1.AnnotationPromptSource]
-	}
 	if promptSource != v1beta1.PromptSourceWorkspace {
 		if err := d.Deployer.DeployPackage(ctx, m.RuntimeName, m.Spec.Package, m.IsUpdate); err != nil {
 			return fmt.Errorf("deploy package: %w", err)
@@ -633,6 +636,15 @@ func ensureMemberContainerPresent(ctx context.Context, d MemberDeps, m MemberCon
 			return reconcile.Result{}, fmt.Errorf("query old backend during switch: missing status")
 		}
 		if oldErr == nil && oldResult.Status != backend.StatusNotFound {
+			if m.Owner != nil && m.Owner.GetAnnotations()[v1beta1.AnnotationPromptSource] == v1beta1.PromptSourceWorkspace {
+				target, err := resolveBackendForMember(d.Backend, desiredBackend, m)
+				if err != nil {
+					return reconcile.Result{}, err
+				}
+				if _, err := backend.WorkspacePromptTargetImage(ctx, target, m.Owner, backend.ResolveRuntime(m.Spec.Runtime, d.DefaultRuntime), m.Spec.Image); err != nil {
+					return reconcile.Result{}, err
+				}
+			}
 			if delErr := oldWb.Delete(ctx, m.Name); delErr != nil && !errors.Is(delErr, backend.ErrNotFound) {
 				return reconcile.Result{}, fmt.Errorf("delete old backend resource during switch: %w", delErr)
 			}
@@ -672,6 +684,9 @@ func ensureMemberContainerPresent(ctx context.Context, d MemberDeps, m MemberCon
 		specChanged = specChanged || result.AgentRole != role || result.TeamName != m.TeamName
 	}
 	if specChanged && result.Status != backend.StatusNotFound {
+		if _, err := backend.WorkspacePromptTargetImage(ctx, wb, m.Owner, backend.ResolveRuntime(m.Spec.Runtime, d.DefaultRuntime), m.Spec.Image); err != nil {
+			return reconcile.Result{}, err
+		}
 		logger.Info("spec changed, deleting stale backend resource before recreate",
 			"name", m.Name,
 			"backend", wb.Name(),
@@ -863,6 +878,10 @@ func memberRuntimeStale(m MemberContext, missingHashMeansStale bool) bool {
 
 func createMemberContainer(ctx context.Context, d MemberDeps, m MemberContext, state *MemberState, wb backend.WorkerBackend) (reconcile.Result, error) {
 	logger := log.FromContext(ctx)
+	image, err := backend.WorkspacePromptTargetImage(ctx, wb, m.Owner, backend.ResolveRuntime(m.Spec.Runtime, d.DefaultRuntime), m.Spec.Image)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
 
 	prov := state.ProvResult
 	if prov == nil || prov.MatrixToken == "" {
@@ -906,7 +925,7 @@ func createMemberContainer(ctx context.Context, d MemberDeps, m MemberContext, s
 
 	createReq := backend.CreateRequest{
 		Name:               m.Name,
-		Image:              m.Spec.Image,
+		Image:              image,
 		Runtime:            m.Spec.Runtime,
 		RuntimeFallback:    d.DefaultRuntime,
 		Env:                workerEnv,

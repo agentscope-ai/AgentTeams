@@ -85,3 +85,31 @@ func TestDockerWorkspacePromptMigrationImage(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveWorkspacePromptImageChecksResolvedRelease(t *testing.T) {
+	for _, tc := range []struct {
+		version string
+		wantID  bool
+	}{
+		{version: "1.3.0"},
+		{version: "1.3.0-DV-20261208"},
+		{version: "v1.3.1", wantID: true},
+	} {
+		t.Run(tc.version, func(t *testing.T) {
+			const imageID = "sha256:release-image"
+			daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/images/codex:latest/json" {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				}
+				fmt.Fprintf(w, `{"Id":%q,"Config":{"Labels":{"io.agentteams.harness.version":%q,"io.agentteams.harness.prompt-source":"workspace-v1"}}}`, imageID, tc.version)
+			}))
+			t.Cleanup(daemon.Close)
+			d := newTestDockerBackend(t, daemon.URL)
+			d.config.CodexWorkerImage = "codex:latest"
+			id, err := d.ResolveWorkspacePromptImage(t.Context(), RuntimeCodex, "")
+			if (id == imageID) != tc.wantID || (err == nil) != tc.wantID {
+				t.Fatalf("resolved ID = %q, error = %v", id, err)
+			}
+		})
+	}
+}

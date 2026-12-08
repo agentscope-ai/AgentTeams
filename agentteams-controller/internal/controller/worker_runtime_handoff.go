@@ -77,6 +77,9 @@ func (r *WorkerReconciler) beginDesiredRuntimeHandoff(ctx context.Context, w *v1
 	if err != nil {
 		return false, err
 	}
+	if _, err := backend.WorkspacePromptTargetImage(ctx, wb, w, target, image); err != nil {
+		return false, err
+	}
 	state, etag, err := r.RuntimeStore.Load(ctx, name)
 	if err != nil {
 		return false, err
@@ -117,6 +120,11 @@ func (r *WorkerReconciler) reconcileHandoffSource(ctx context.Context, w *v1beta
 	case "stopping":
 		if err := r.HandoffMatrix.Validate(ctx, w, op.TargetRuntime); err != nil {
 			return wait, err
+		}
+		if w.DeletionTimestamp.IsZero() {
+			if _, err := backend.WorkspacePromptTargetImage(ctx, wb, w, op.TargetRuntime, op.TargetImage); err != nil {
+				return wait, err
+			}
 		}
 		stopped, err := source.StopRuntimeInstance(ctx, w.Name, instance)
 		if err != nil {

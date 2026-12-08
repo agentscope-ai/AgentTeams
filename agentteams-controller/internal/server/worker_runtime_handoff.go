@@ -205,6 +205,10 @@ func (h *WorkerMatrixHandler) RuntimeHandoff(w http.ResponseWriter, r *http.Requ
 		h.writeError(w, err)
 		return
 	}
+	if _, err := backend.WorkspacePromptTargetImage(r.Context(), wb, &worker, input.Target, image); err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
 	if absent {
 		if expected != currentETag {
 			h.writeError(w, service.ErrWorkerStateConflict)

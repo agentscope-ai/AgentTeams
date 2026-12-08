@@ -2,9 +2,12 @@ package backend
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"strings"
 
+	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	version "k8s.io/apimachinery/pkg/util/version"
 )
 
@@ -38,10 +41,57 @@ func (d *DockerBackend) WorkspacePromptMigrationImage(ctx context.Context, runti
 	if err != nil || info == nil {
 		return "", err
 	}
+	return workspacePromptImageID(info, allowDV), nil
+}
+
+func workspacePromptImageID(info *dockerImageInfo, allowDV bool) string {
 	labels := info.Config.Labels
 	if labels["io.agentteams.harness.prompt-source"] != "workspace-v1" ||
 		!promptMigrationImageVersion(labels["io.agentteams.harness.version"], allowDV) {
-		return "", nil
+		return ""
 	}
-	return info.ID, nil
+	return info.ID
+}
+
+// WorkspacePromptTargetImage verifies Docker replacements for workspace prompt
+// Agents. Use the image ID in Create so a movable tag cannot change the image
+// after its capabilities have been verified.
+func WorkspacePromptTargetImage(ctx context.Context, wb WorkerBackend, owner metav1.Object, runtime, image string) (string, error) {
+	if owner == nil || owner.GetAnnotations()[v1beta1.AnnotationPromptSource] != v1beta1.PromptSourceWorkspace {
+		return image, nil
+	}
+	if !SupportsWorkspacePrompt(runtime) {
+		return "", fmt.Errorf("Harness %q does not support workspace prompts", runtime)
+	}
+	if wb.Name() != "docker" {
+		return image, nil
+	}
+	resolver, ok := wb.(interface {
+		ResolveWorkspacePromptImage(context.Context, string, string) (string, error)
+	})
+	if !ok {
+		return "", fmt.Errorf("Docker backend cannot verify the workspace prompt image")
+	}
+	return resolver.ResolveWorkspacePromptImage(ctx, runtime, image)
+}
+
+func (d *DockerBackend) ResolveWorkspacePromptImage(ctx context.Context, runtime, image string) (string, error) {
+	if !SupportsWorkspacePrompt(runtime) {
+		return "", fmt.Errorf("Harness %q does not support workspace prompts", runtime)
+	}
+	if image == "" {
+		image = d.HandoffTargetImage(runtime)
+	}
+	if image == "" {
+		return "", fmt.Errorf("no workspace prompt image configured for Harness %q", runtime)
+	}
+	info, err := d.ensureImage(ctx, image)
+	if err != nil {
+		return "", fmt.Errorf("resolve workspace prompt image %q: %w", image, err)
+	}
+	id := workspacePromptImageID(info, false)
+	if id == "" {
+		return "", fmt.Errorf("image %q does not declare workspace prompt support and an eligible release version", image)
+	}
+	return id, nil
 }

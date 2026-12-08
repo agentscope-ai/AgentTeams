@@ -398,10 +398,7 @@ func (r *TeamReconciler) reconcileTeam(ctx context.Context, t *v1beta1.Team, pat
 	leaderRuntime := r.teamMemberRuntime(leaderMember)
 
 	if !backend.UsesMemberRuntimeConfig(leaderRuntime) {
-		leaderPromptSource := ""
-		if backend.SupportsWorkspacePrompt(leaderRuntime) {
-			leaderPromptSource = leaderMember.worker.Annotations[v1beta1.AnnotationPromptSource]
-		}
+		leaderPromptSource := leaderMember.worker.Annotations[v1beta1.AnnotationPromptSource]
 		// Overlay Team Leader built-ins onto the team-reference leader Worker before
 		// injecting the team coordination context. The Worker still owns its
 		// lifecycle and credentials; this only restores role-specific prompt and
@@ -468,17 +465,13 @@ func (r *TeamReconciler) reconcileTeam(ctx context.Context, t *v1beta1.Team, pat
 		if backend.UsesMemberRuntimeConfig(runtime) {
 			continue
 		}
-		promptSource := ""
-		if backend.SupportsWorkspacePrompt(runtime) {
-			promptSource = rm.worker.Annotations[v1beta1.AnnotationPromptSource]
-		}
 		if err := r.Deployer.InjectWorkerCoordination(ctx, service.WorkerCoordinationRequest{
 			WorkerName:         rm.runtimeName,
 			TeamName:           teamRuntimeName,
 			TeamLeaderName:     leaderRuntimeName,
 			TeamAdminID:        teamAdminMatrixID(derivedTeam),
 			TeamCoordinatorIDs: teamCoordinatorIDs(derivedTeam),
-			PromptSource:       promptSource,
+			PromptSource:       rm.worker.Annotations[v1beta1.AnnotationPromptSource],
 		}); err != nil {
 			logger.Error(err, "worker coordination context injection failed (non-fatal)", "worker", rm.runtimeName)
 		}
@@ -869,17 +862,13 @@ func (r *TeamReconciler) detachTeamMember(ctx context.Context, t *v1beta1.Team, 
 		return fmt.Errorf("revoke team storage access: %w", err)
 	}
 	if !backend.UsesMemberRuntimeConfig(runtime) {
-		promptSource := ""
-		if backend.SupportsWorkspacePrompt(runtime) {
-			promptSource = w.Annotations[v1beta1.AnnotationPromptSource]
-		}
 		if err := r.Deployer.InjectWorkerCoordination(ctx, service.WorkerCoordinationRequest{
 			WorkerName:         runtimeName,
 			TeamName:           "",
 			TeamLeaderName:     "",
 			TeamAdminID:        "",
 			TeamCoordinatorIDs: nil,
-			PromptSource:       promptSource,
+			PromptSource:       w.Annotations[v1beta1.AnnotationPromptSource],
 		}); err != nil {
 			logger.Error(err, "failed to revert worker coordination to standalone (non-fatal)", "worker", runtimeName)
 		}

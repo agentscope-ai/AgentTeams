@@ -26,7 +26,10 @@ func (r *ManagerReconciler) reconcileManagerConfig(ctx context.Context, s *manag
 
 	runtime := resolveManagerRuntime(m.Spec.Runtime, r.DefaultRuntime)
 	promptSource := m.Annotations[v1beta1.AnnotationPromptSource]
-	workspacePrompt := backend.SupportsWorkspacePrompt(runtime) && promptSource == v1beta1.PromptSourceWorkspace
+	workspacePrompt := promptSource == v1beta1.PromptSourceWorkspace
+	if workspacePrompt && !backend.SupportsWorkspacePrompt(runtime) {
+		return reconcile.Result{}, fmt.Errorf("Harness %q does not support workspace prompts", runtime)
+	}
 	if !backend.UsesMemberRuntimeConfig(runtime) && !workspacePrompt {
 		if err := r.Deployer.DeployPackage(ctx, "manager", m.Spec.Package, isUpdate); err != nil {
 			return reconcile.Result{}, fmt.Errorf("deploy package: %w", err)

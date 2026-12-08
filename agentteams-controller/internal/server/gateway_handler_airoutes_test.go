@@ -47,8 +47,8 @@ func TestGatewayHandler_ListAIRoutes(t *testing.T) {
 		wantBody   string
 	}{
 		{
-			name: "standard deployment: default-ai-route catalog",
-			gw:   &aiRoutesListStub{routes: defaultDeploymentRoutes()},
+			name:       "standard deployment: default-ai-route catalog",
+			gw:         &aiRoutesListStub{routes: defaultDeploymentRoutes()},
 			wantStatus: http.StatusOK,
 			// The response is a route catalog: routes, not models.
 			wantBody: `"routes":[{"name":"default-ai-route"`,

@@ -523,6 +523,16 @@ spec:
                   type: string
                   format: date-time
                   description: "Runtime-reported timestamp of the last task finish."
+                matrixSyncReady:
+                  type: boolean
+                  description: "Set by a Harness ready report with matrixSyncReady=true: that start's Matrix sync consumer is live. The dispatcher only trusts it while matrixSyncReadyProcessID matches the registered runtime start."
+                matrixSyncReadyAt:
+                  type: string
+                  format: date-time
+                  description: "RFC3339 UTC time of the last accepted matrixSyncReady report."
+                matrixSyncReadyProcessID:
+                  type: string
+                  description: "Harness process that reported readiness; fences a late report from a previous start."
                 message:
                   type: string
                 exposedPorts:

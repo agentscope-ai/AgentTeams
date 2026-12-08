@@ -924,16 +924,16 @@ func TestCodingCli_WriteFileFailure_502(t *testing.T) {
 // untested).
 type wiringFakeBackend struct{}
 
-func (wiringFakeBackend) Name() string                     { return "docker" }
-func (wiringFakeBackend) DeploymentMode() string           { return backend.DeployLocal }
-func (wiringFakeBackend) Available(context.Context) bool   { return true }
-func (wiringFakeBackend) NeedsCredentialInjection() bool   { return false }
+func (wiringFakeBackend) Name() string                   { return "docker" }
+func (wiringFakeBackend) DeploymentMode() string         { return backend.DeployLocal }
+func (wiringFakeBackend) Available(context.Context) bool { return true }
+func (wiringFakeBackend) NeedsCredentialInjection() bool { return false }
 func (wiringFakeBackend) Create(context.Context, backend.CreateRequest) (*backend.WorkerResult, error) {
 	return nil, nil
 }
-func (wiringFakeBackend) Delete(context.Context, string) error  { return nil }
-func (wiringFakeBackend) Start(context.Context, string) error   { return nil }
-func (wiringFakeBackend) Stop(context.Context, string) error    { return nil }
+func (wiringFakeBackend) Delete(context.Context, string) error { return nil }
+func (wiringFakeBackend) Start(context.Context, string) error  { return nil }
+func (wiringFakeBackend) Stop(context.Context, string) error   { return nil }
 func (wiringFakeBackend) Status(context.Context, string) (*backend.WorkerResult, error) {
 	return nil, nil
 }
@@ -976,7 +976,6 @@ func TestCodingCliHandler_BackendWiringNilRegistry(t *testing.T) {
 		t.Fatal("expected an error when the registry is nil, got nil")
 	}
 }
-
 
 // TestCodingCliStartInstall_QwenPawUsesWorkingDir: QwenPaw persists only
 // QWENPAW_WORKING_DIR (/app/working) + .backups/.secret; $HOME is ephemeral.

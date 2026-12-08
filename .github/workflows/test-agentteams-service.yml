@@ -88,10 +88,13 @@ jobs:
         with:
           go-version-file: agentteams-service/go.mod
           cache-dependency-path: agentteams-service/go.sum
-      - name: create ops and work schemas
+      - name: wait for seekdb and create res/ops/work schemas
         run: |
-          mysql --protocol=TCP -h127.0.0.1 -uroot -pat_svc_root -e 'CREATE DATABASE IF NOT EXISTS ops'
-          mysql --protocol=TCP -h127.0.0.1 -uroot -pat_svc_root -e 'CREATE DATABASE IF NOT EXISTS work'
+          for i in $(seq 1 60); do
+            if mysql --protocol=TCP -h127.0.0.1 -P2881 -uroot -e 'SELECT 1' >/dev/null 2>&1; then break; fi
+            sleep 2
+          done
+          mysql --protocol=TCP -h127.0.0.1 -P2881 -uroot -e 'CREATE DATABASE IF NOT EXISTS res; CREATE DATABASE IF NOT EXISTS ops; CREATE DATABASE IF NOT EXISTS work;'
       - name: e2e (boot, auth, create/list, SIGTERM)
         env:
           AGENTTEAMS_TEST_RES_DSN: 'root:@tcp(127.0.0.1:2881)/res?parseTime=true&loc=UTC'

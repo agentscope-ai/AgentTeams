@@ -6,8 +6,10 @@ coverage and recovery state. The Harness consumes only authorized input for its
 own Matrix device and commits native input before acknowledging it as read.
 
 - A gap with usable bounds can block history-dependent inference temporarily.
-  The paginator reads no more than 50 raw timeline events per gap, counted
-  across pages and restarts. The Controller gives the gap a two-minute deadline.
+  The Controller commits at most 50 raw timeline rows per gap across pages and
+  restarts. A request or batch that fails before the checkpoint can refetch the
+  same page, within the backfill deadline. The Controller sets a two-minute
+  deadline per recoverable gap.
   Unreadable boundaries, exhausted budgets, or expired gaps are retained as
   incomplete history, not declared recovered. A replacement does not reset
   the budget or deadline.

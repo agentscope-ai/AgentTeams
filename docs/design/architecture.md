@@ -111,7 +111,7 @@ flowchart TB
 
 ### 2. Kubernetes — `helm/agentteams`
 
-- **`helm/agentteams/values.yaml`** defines **matrix** (managed Tuwunel), **gateway** (managed Higress or external Alibaba **ai-gateway**), **storage** (managed MinIO or external OSS), optional **credentialProvider**, **controller**, **manager** (bootstrap **Manager** CR), **elementWeb**, **worker** defaults (images for the six current Harnesses and explicitly configured legacy CoPaw).
+- **`helm/agentteams/values.yaml`** defines **matrix** (managed Tuwunel), **gateway** (managed Higress or external Alibaba **ai-gateway**), **storage** (managed MinIO, external OSS, or external S3-compatible storage such as **RustFS** via `storage.provider=s3`), optional **credentialProvider**, **controller**, **manager** (bootstrap **Manager** CR), **elementWeb**, **worker** defaults (images for the six current Harnesses and explicitly configured legacy CoPaw).
 - The **controller** Pod reconciles CRs against **in-cluster** Matrix, Higress, and MinIO endpoints; **Manager** runs with `AGENTTEAMS_RUNTIME=k8s`, syncing workspace from cluster MinIO via `mc` and consuming credentials injected by the operator.
 
 ---
@@ -124,10 +124,21 @@ flowchart TB
 - Rooms provide **human-in-the-loop** visibility: assignments, progress, and interventions share the same timeline.
 - Tuwunel is a **conduwuit**-family homeserver; configuration uses the **`CONDUWUIT_`** environment prefix.
 
-### MinIO (or compatible S3 / OSS)
+### Object storage (MinIO, S3-compatible, or OSS)
 
-- **Shared object storage** for worker workspaces (`agents/<name>/…`), **shared** task trees (`shared/tasks/…`), manager paths (`manager/…`), and team-scoped prefixes when using Teams.
-- **Manager** and **Workers** use the **`mc`** client (and sync scripts) to mirror or push objects; Workers are designed to be **replaceable** because durable state lives in the bucket.
+- **One bucket with in-bucket prefixes**: worker/member trees (`agents/<name>/…`), shared task/project/knowledge trees (`shared/tasks/…`, `shared/projects/…`, `shared/knowledge/…`), team-scoped trees (`teams/<team>/…`), manager paths (`manager/…`), controller-declared config and packages (`agentteams-config/…`), human file areas and controller state (`humans/…`), and controller control records (`control/coordination/…`, `control/task-native/…`). The Manager and Workers address it with **`mc`**; the engine is `storage.provider=minio|oss|s3` (the `s3` provider covers self-hosted engines such as RustFS).
+- **Workers are replaceable for file-shaped state only.** Durable state is not in the bucket alone: task/workflow/ACL/config state lives in the **agentteams-service** database, and several layers are deliberately local-only (see below). The authoritative map, including failure and rollback implications, is [State and storage layers](state-and-storage-layers.md); the external-engine cutover is [External S3-compatible storage backend](storage-external-s3-backend.md).
+
+### agentteams-service (data plane)
+
+- The **agentteams-service** process owns the relational data plane while the Controller keeps the control plane (CRs, lifecycle, REST surface). The service has its own public HTTP face (G1 dual mode) and a Controller-facing internal API guarded by a shared token; supervised module processes are never public — they run on private UDSes and are reached only through the service's `/internal/v1` proxy.
+- Schemas: `res` (platform registry, ACL, rooms, humans), `ops` (outbox, audit, idempotency, leases, module outbox), `work` (tasks, workflows, project nodes, artifact refs), `cfg` (model/MCP/policy/channel config) and `mem` (PowerContext anchors). Artifact **bytes** stay in object storage; the `work.task_artifacts` row records provider/bucket/object key/sha256/size.
+- The service never talks object storage directly: S3-compatible storage is owned by the Controller/`mc` path. See the service stack's ``migration-and-module-contract.md`` for the schema/migration rules.
+
+### MFGraph (file-version module)
+
+- **mfgraph** is a separately versioned, signed module bundle run as a supervised child process on a private UDS and reached only through the service's internal proxy. It owns file version/snapshot blobs under `MFGRAPH_DATA_DIR` (default `/data/mfgraph`), its own `mfgraph` database schema, and publishes structure events (`mfgraph.workspace_created`, `branch_created`, `commit_created`, `branch_updated`) through `ops.module_outbox`.
+- Its blob directory and schema are outside the Controller's object-storage backup path; back them up with the service DB. See [State and storage layers](state-and-storage-layers.md).
 
 ### Higress — AI Gateway and API Gateway
 
@@ -243,3 +254,7 @@ The older compatibility aliases `team-project-management`, `team-task-coordinati
 
 - **[`docs/quickstart.md`](../quickstart.md)** — end-to-end setup.
 - **[`AGENTS.md`](../../AGENTS.md)** — repository map for developers and agents.
+- **[State and storage layers](state-and-storage-layers.md)** — one map of local disk, the one-bucket prefix model, the service DB schemas, and MFGraph blobs/events, with failure and rollback implications.
+- **[Sessions and agent activity](session-and-agent-activity.md)** — native runtime sessions versus the Controller session cache and Matrix room mapping.
+- **[External S3-compatible storage backend](storage-external-s3-backend.md)** — `storage.provider=s3` (RustFS) and the object-plane cutover/rollback procedure.
+- **the service stack's ``migration-and-module-contract.md``** — service schema/migration rules and the module process contract.

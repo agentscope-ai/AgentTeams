@@ -15,12 +15,36 @@ against **RustFS 1.0.3** (see [compatibility matrix](#verified-compatibility)).
 | Worker users/policies | controller via `mc admin` | external | **controller via `mc admin`** |
 | Credential sidecar | no | yes | no |
 
+The deployment uses **one bucket with in-bucket prefixes**, never one bucket per
+tree (see [Bucket and prefix model](#bucket-and-prefix-model)). This document
+covers the **object plane only**: the relational data plane
+(`agentteams-service`: `res`/`ops`/`work`/`cfg`/`mem` schemas), the MFGraph
+module blobs/schema and the Controller embedded `/data` state have their own
+backup and migration procedure. The full layer map and failure implications are
+in [state-and-storage-layers.md](state-and-storage-layers.md).
+
 The backend must speak **S3** and the **MinIO-compatible admin API**
 (`mc admin user/policy`): the controller manages per-worker credentials
 with the `mc` binary bundled in the controller image. RustFS implements
 both (verified; note RustFS duplicate operations are idempotent no-ops
 rather than errors, which the controller's idempotent admin client
 handles in both styles).
+
+## Bucket and prefix model
+
+A deployment uses exactly **one** bucket (`AGENTTEAMS_FS_BUCKET`, default
+`agentteams-storage`) and addresses it as `<mc alias>/<bucket>`; every tree is a
+prefix inside that bucket, never a separate bucket:
+
+| Prefix | Written by |
+|---|---|
+| `agents/<name>/…` | Controller projection (config, runtime, credentials) and the Worker home mirror |
+| `shared/…` (`tasks/`, `projects/`, `knowledge/`, `workers/`) | TeamHarness task/project sync; `global-shared/` is read-only |
+| `teams/<team>/…` | team-scoped shared trees, skills and task state |
+| `manager/…` | Manager boot-time pull only |
+| `agentteams-config/…` | declarative CRD YAML and package artifacts |
+| `humans/<name>/…` | human file area plus controller-owned `.control/` state |
+| `control/coordination/…`, `control/task-native/…` | durable Matrix delivery queue and native-operation idempotency ledger |
 
 ## Verified compatibility
 
@@ -111,13 +135,23 @@ object a worker wrote to the target back to the stale source content.
 Correctness is therefore measured against the **baseline manifest**
 captured right after the bulk copy, not against "source equals target".
 
+This procedure migrates the **object plane only**. The deployment also holds the
+`agentteams-service` relational schemas, the `mfgraph` module blobs
+(`MFGRAPH_DATA_DIR`, default `/data/mfgraph`) and the Controller's embedded
+`/data` state (kine SQLite + MinIO objects + CLI token). Back up or migrate
+those with their own procedure before cutover; the object-plane RPO below does
+not cover them.
+
 ### 1. Bulk copy
 
 ```sh
-mc mirror --overwrite --remove "src/agents"  "dst/agents"
-mc mirror --overwrite --remove "src/shared"  "dst/shared"
-# ... one per bucket (agents / shared / teams / agentteams-config, or the
-# bucket list of your deployment)
+mc mirror --overwrite --remove "src/<bucket>/agents"  "dst/<bucket>/agents"
+mc mirror --overwrite --remove "src/<bucket>/shared"  "dst/<bucket>/shared"
+# ... one command per top-level prefix: agents/, shared/, teams/, humans/,
+# manager/, agentteams-config/, control/coordination/, control/task-native/.
+# All of them share the same bucket name on both sides. agents/ and shared/
+# alone are not a complete copy: they miss the human file area and the
+# durable delivery/idempotency records under control/.
 ```
 
 ### 2. IAM replay

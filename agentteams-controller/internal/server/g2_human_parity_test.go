@@ -2,7 +2,7 @@
 
 package server
 
-// G2 human read parity: the controller HumanResponse and the service
+// human read parity: the controller HumanResponse and the service
 // projection render the same bytes for GET /api/v1/humans (full + summary)
 // and GET /api/v1/humans/{name}, including the detail-only initialPassword.
 

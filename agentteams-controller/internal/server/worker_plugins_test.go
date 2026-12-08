@@ -244,7 +244,7 @@ func TestWorkerPlugins_EntryPoint(t *testing.T) {
 	}
 }
 
-// TestWorkerPlugins_UnknownWorker404: an unknown worker hides as 404 (W8).
+// TestWorkerPlugins_UnknownWorker404: an unknown worker hides as 404 .
 func TestWorkerPlugins_UnknownWorker404(t *testing.T) {
 	p := newTestWorkerPluginsProxy(t, "embedded", nil, checkpointTeamWithWorkers("team-a", "daily-carol")...)
 	rec := httptest.NewRecorder()
@@ -256,7 +256,7 @@ func TestWorkerPlugins_UnknownWorker404(t *testing.T) {
 
 // TestWorkerPlugins_CrossTeam404: an out-of-scope caller (team leader or
 // L2 human of another team) sees 404 — worker existence is not probeable
-// (W8), and the worker is never dialed.
+// , and the worker is never dialed.
 func TestWorkerPlugins_CrossTeam404(t *testing.T) {
 	u := &pluginsTestUpstream{status: http.StatusOK, response: `[]`}
 	p := newTestWorkerPluginsProxy(t, "embedded", u.server(t), checkpointTeamWithWorkers("alpha-team", "daily-carol")...)

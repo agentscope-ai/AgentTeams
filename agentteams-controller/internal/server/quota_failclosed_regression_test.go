@@ -340,7 +340,7 @@ func TestQuotaFailClosed_503MappingWithAudit(t *testing.T) {
 	}
 }
 
-// --- T4: the maintainer's exact interleaving ----------------------------------
+// --- : the maintainer's exact interleaving ----------------------------------
 
 // TestQuotaFailClosed_MaintainerInterleaving reproduces the production
 // interleaving with a PRE-EXISTING ledger: both handlers read the same

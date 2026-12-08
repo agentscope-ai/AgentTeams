@@ -1,4 +1,4 @@
-# matrix env/user/membership helpers (W1-a2: real module)
+# matrix env/user/membership helpers (-a2: real module)
 from __future__ import annotations
 
 import json

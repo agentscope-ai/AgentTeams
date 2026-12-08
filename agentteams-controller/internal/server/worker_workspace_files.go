@@ -294,7 +294,7 @@ func (h *WorkspaceFilesHandler) defaultWorkerBaseURL(name string, env map[string
 // proxyWorkspaceFiles handles GET /api/v1/workers/{name}/workspace-files/{sub}.
 // Scoped callers (team leaders / L2 humans) may only inspect workers in the
 // teams they control — mirrors GET /api/v1/workers/{name} and the
-// checkpoint proxy (W8: 404, not 403, so worker existence cannot be
+// checkpoint proxy (404, not 403, so worker existence cannot be
 // probed).
 func (h *WorkspaceFilesHandler) proxyWorkspaceFiles(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
@@ -442,7 +442,7 @@ func (h *WorkspaceFilesHandler) upstreamKBFileExists(ctx context.Context, baseUR
 // L2 human may write only workers in their own teams while their Human CR
 // carries workspaceFileAccess="readwrite" (explicit opt-in — an
 // empty/missing value means "read"). Team leaders stay read-only on this
-// API. Out-of-scope workers hide as 404 (same W8 anti-probing rule as the
+// API. Out-of-scope workers hide as 404 (same anti-probing rule as the
 // read path).
 //
 // Concurrency: the proxy first probes file-metadata; for an existing file

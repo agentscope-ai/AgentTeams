@@ -7,14 +7,24 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 func TestEndedGroupControlQueuesOriginalSupplement(t *testing.T) {
 	f := newMatrixExecutionFixture(t, nil)
 	const room, event, sender, run = "!room:test", "$late", "@human:test", "7be7dc31a236472b91705e045bf3471e"
 	const worker = "runtime-alice"
+	var alice v1beta1.Worker
+	if err := f.h.deps.Client.Get(t.Context(), client.ObjectKey{Namespace: "default", Name: "alice"}, &alice); err != nil {
+		t.Fatal(err)
+	}
+	alice.Status.MatrixUserID = "@alice:test"
+	if err := f.h.deps.Client.Update(t.Context(), &alice); err != nil {
+		t.Fatal(err)
+	}
 	_, etag, _ := f.h.store.Load(t.Context(), worker)
 	input := service.WorkerMatrixInput{RoomID: room, EventID: event, Intent: "control",
 		Input: service.WorkerMatrixContent{Sender: sender, Type: service.GroupControlEvent,

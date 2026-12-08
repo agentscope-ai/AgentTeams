@@ -119,8 +119,8 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 },
                 "type": {
                     "type": "string",
-                    "enum": ["PROJECT_REQUESTED"],
-                    "description": "Top-level message type alias for trigger messages. PROJECT_REQUESTED is the v1 allowlisted self-trigger type.",
+                    "enum": ["PROJECT_REQUESTED", "REVISION_REQUEST"],
+                    "description": "Top-level message type alias. PROJECT_REQUESTED is the v1 allowlisted self-trigger type. REVISION_REQUEST is the wake-semantic type used to ask a worker to rework a rejected submission: in API coordination mode it is delivered without the progress_only projection flag so the target worker wakes on it.",
                 },
                 "message": {
                     "oneOf": [
@@ -205,11 +205,11 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 },
                 "projectId": {
                     "type": "string",
-                    "description": "Safe project id. Project task rooms are named TASK：<projectId> and reused only by this id.",
+                    "description": "Safe project id. Project task rooms are named from the human title plus a short project id (localized) and reused only by this id.",
                 },
                 "name": {
                     "type": "string",
-                    "description": "Human-readable title for create_task_room. When projectId is present, Matrix room name uses TASK：<projectId>.",
+                    "description": "Human-readable title for create_task_room. When projectId is present, the Matrix room name uses the localized title plus a short project id.",
                 },
                 "source": {
                     "type": "string",
@@ -604,7 +604,19 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 },
                 "payload": {
                     "type": "object",
-                    "description": "Task payload; flat arguments are also accepted. advance_task requires mainTaskId. accept_task_result requires mainTaskId (the coordinating main), taskId (the execution subtask), submissionId, resultStatus and accepted.",
+                    "description": (
+                        "Task payload; flat arguments are also accepted. "
+                        "advance_task requires mainTaskId. accept_task_result "
+                        "requires mainTaskId (the coordinating main), taskId "
+                        "(the execution subtask), submissionId, resultStatus "
+                        "and accepted. request_attention additionally accepts "
+                        "nmh {kind:'nmh_question', node, index, total, phase, "
+                        "options?, suggested?, expires_at?, options_echo?} — the "
+                        "optional NMH structured envelope that lands on the "
+                        "record; and, on the terminal answer (nmh.phase='lock' "
+                        "or nmh.index==nmh.total), nmhLock {nodes:[{id,status,"
+                        "answer}], spec_ref?} to persist task.nmhLock."
+                    ),
                     "additionalProperties": True,
                 },
                 "mainTaskId": {
@@ -673,6 +685,56 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                     "description": "Runtime workspace containing shared/tasks.",
                 },
             },
+            "additionalProperties": True,
+        },
+    },
+    "checklist": {
+        "description": (
+            "Task checklist — the service-policy gate. 'get' reads the "
+            "entries with the done/total counters and the current task "
+            "version; 'write' replaces the whole list (max 50 entries, "
+            "each text max 500 characters; an empty list clears the "
+            "checklist). A non-empty checklist blocks task.accept until "
+            "done == total (the accept fails with checklist_incomplete). "
+            "Pass baseVersion from a fresh 'get' for the CAS gate; a "
+            "stale baseVersion fails with conflict_version."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["write", "get"],
+                    "description": "write replaces the checklist; get reads it.",
+                },
+                "taskId": {
+                    "type": "string",
+                    "description": "Safe task id.",
+                },
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "text": {
+                                "type": "string",
+                                "description": "Entry text (max 500 characters).",
+                            },
+                            "done": {
+                                "type": "boolean",
+                                "description": "Whether the entry is finished.",
+                            },
+                        },
+                        "required": ["text"],
+                    },
+                    "description": "write only: full replacement list; [] clears the checklist.",
+                },
+                "baseVersion": {
+                    "type": "integer",
+                    "description": "write only: CAS gate (If-Match task version from a fresh get); omit to write unconditionally.",
+                },
+            },
+            "required": ["action", "taskId"],
             "additionalProperties": True,
         },
     },

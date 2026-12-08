@@ -13,7 +13,7 @@ import subprocess
 # Required fields, optional fields, and repeated flags. No caller-supplied
 # executable, shell, environment, storage path, recipient or Project routing.
 _ACTIONS = {
-    "create": (("leader", "title"), ("spec", "inputId"), {"relatedInputIds": "related-input-id"}),
+    "create": (("leader", "title"), ("spec", "inputId", "projectId"), {"relatedInputIds": "related-input-id"}),
     "plan": (("nodes",), ("team", "overview"), {}),
     "amend": (("spec", "note"), ("team", "replacementNodes"), {}),
     "rework": (("submissionId", "spec", "note"), ("team",), {}),
@@ -29,7 +29,7 @@ _ACTIONS = {
     "files_get": ((), ("team", "name", "artifactId", "version"), {}),
     "files_put": (("source", "name"), ("kind", "team"), {}),
 }
-_FLAGS = {"submissionId": "submission", "artifactId": "artifact", "replacementSpec": "replacement-spec", "inputId": "input-id"}
+_FLAGS = {"submissionId": "submission", "artifactId": "artifact", "replacementSpec": "replacement-spec", "inputId": "input-id", "projectId": "project-id"}
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _READ_ONLY_ACTIONS = {"get", "files_list", "files_read"}
 
@@ -51,6 +51,7 @@ TASK_SCHEMA = {
             "taskId": {"type": "string", "description": "Required except create. Use the public Task ID. For amend, use an execution ID to update its requirements or the main Task ID with replacementNodes to add missing steps."},
             "leader": {"type": "string", "description": "For create: registered Leader name."},
             "title": {"type": "string", "description": "For create: concise original request title."},
+            "projectId": {"type": "string", "description": "For create: project uid carried by a direct Team Admin intake project-id line; persisted on the main Task and its plan."},
             "inputId": {"type": "string", "description": "For create: source input reference supplied by the framework; required when more than one message could be the original request. This is not a room, Project or storage path."},
             "relatedInputIds": {"type": "array", "items": {"type": "string"}, "description": "For create: later corrections or supplements to this same request, in supplied input order; same Human conversation only. Never use this field to merge distinct work requests merely because their text matches. The task system captures their exact bodies automatically."},
             "spec": {"type": "string", "description": "For amend: required full updated requirements of this unfinished execution, preserving all unchanged requirements. For create: only necessary earlier context outside the supplied inputs. Bind supplied corrections with relatedInputIds; never put only their paraphrase here. The task system captures original Human bodies automatically."},

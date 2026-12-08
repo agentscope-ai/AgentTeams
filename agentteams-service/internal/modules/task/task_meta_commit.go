@@ -139,7 +139,7 @@ func (t *Task) MetaDocument() map[string]any {
 
 // contentETag is the document ETag: the MD5 hex digest of the canonical
 // JSON bytes (Go maps marshal with sorted keys, which is what makes the
-// bytes — and the digest — deterministic). The project meta commit 
+// bytes — and the digest — deterministic). The project meta commit
 // returns it as the ETag header because its GET response bytes ARE the
 // document bytes. The task meta commit instead returns
 // taskViewETag — its response bytes are the taskView serialization,

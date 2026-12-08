@@ -121,7 +121,7 @@ func (s *Store) GetProject(ctx context.Context, uid string) (*Project, error) {
 	return &p, nil
 }
 
-// projectColumnsRoom extends projectColumns with origin_room_id — the 
+// projectColumnsRoom extends projectColumns with origin_room_id — the
 // L1 rooms endpoint reads the project's origin room, no other project read
 // needs the column yet (keeping projectColumns unchanged keeps every
 // existing scan site intact).

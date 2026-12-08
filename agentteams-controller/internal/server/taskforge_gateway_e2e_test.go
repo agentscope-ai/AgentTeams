@@ -502,7 +502,7 @@ func TestTaskForgeGatewayE2E_HumanL1Claims(t *testing.T) {
 // service through the gateway forward — the legacy PutTaskMeta registration
 // is skipped (registering both owners of the path would panic the mux at
 // startup, which constructing the server below proves avoided), and the
-// workbench's If-Match header passes through verbatim to the service's 
+// workbench's If-Match header passes through verbatim to the service's
 // dual-mode CAS.
 func TestTaskForgeGatewayE2E_TaskMetaWriteCutover(t *testing.T) {
 	stub, ts := newTaskForgeE2E(t, true, true)

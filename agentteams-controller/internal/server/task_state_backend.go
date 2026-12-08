@@ -20,11 +20,12 @@
 //   - ReadBlob           ← blob read-back (post-store verification +
 //     resource reads)
 //   - ListTaskDocs       ← task documents of one team scope (the recovery
+//
 // discovery face, the recovery cutover)
 //
 // The design doc's QueueNotificationIntent/ReadDeliveries pair maps onto
 // ReadTask/CommitTaskMeta: task notifications and delivery receipts are
-// fields inside the task meta.json, not separate storage objects (and 
+// fields inside the task meta.json, not separate storage objects (and
 // keeps delivery receipts controller-side, outside the cutover surface).
 //
 // CAS alignment (task/v1 design): the file backend's version token is the

@@ -1,0 +1,9 @@
+# Pinned PowerContext upstream for the service adapter bundle.
+# Update only with a wheel/sha256 rebuild and a smoke run.
+# 2026-11-17: PowerContext v1.5.2 released (PyPI, contains #2585) — pin switched
+# from the master commit 1cb0e75d to the official release wheel (D116: 正式
+# release 后把依赖从 git 切到 PyPI wheel；adapter/契约不变).
+source = "pypi:powercontext==1.5.2"
+version = "1.5.2"
+requires_python = ">=3.11,<4.0"
+artifact_sha256 = "091abe721cba7e7bc3a7304b934e166370aa9f8ed2428102d60791f877838875"

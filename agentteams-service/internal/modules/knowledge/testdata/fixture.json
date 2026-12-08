@@ -1,0 +1,194 @@
+{
+  "scopes": [
+    {
+      "id": "human:h1",
+      "label": "Alice",
+      "members": ["h1", "@h1:test"],
+      "indexed_at": "2026-11-17T22:45:00Z",
+      "nodes": [
+        {
+          "id": "n-h1-memory",
+          "kind": "memory",
+          "path": "humans/h1/memory/profile.md",
+          "label": "Alice profile",
+          "group": "memory",
+          "resolved": true,
+          "indexed": true,
+          "content": "# Alice profile her private note",
+          "content_ref": {
+            "kind": "pc",
+            "scope_id": "pc-scope-h1",
+            "family": "memory",
+            "artifact_id": "art-h1-profile",
+            "revision": "r7"
+          },
+          "updated_at": "2026-11-17T22:40:00Z"
+        },
+        {
+          "id": "n-h1-digest",
+          "kind": "digest",
+          "path": "humans/h1/digest/weekly.md",
+          "label": "Alice weekly digest",
+          "group": "digest",
+          "resolved": true,
+          "indexed": true,
+          "content": "alice weekly digest note"
+        }
+      ]
+    },
+    {
+      "id": "human:h2",
+      "label": "Bob",
+      "members": ["h2"],
+      "nodes": [
+        {
+          "id": "n-h2-memory",
+          "kind": "memory",
+          "path": "humans/h2/memory/notes.md",
+          "label": "Bob notes",
+          "group": "memory",
+          "resolved": true,
+          "indexed": true,
+          "content": "Bob private note"
+        }
+      ]
+    },
+    {
+      "id": "team:alpha",
+      "label": "Alpha",
+      "nodes": [
+        {
+          "id": "n-a-note",
+          "kind": "memory",
+          "path": "teams/alpha/memory/note.md",
+          "label": "Team alpha note",
+          "group": "memory",
+          "origin_agent": "w1",
+          "resolved": true,
+          "indexed": true,
+          "content": "# Team alpha shared note"
+        },
+        {
+          "id": "n-a-decision",
+          "kind": "memory",
+          "path": "teams/alpha/memory/decision.md",
+          "label": "Alpha decision",
+          "group": "memory",
+          "resolved": true,
+          "indexed": true,
+          "content": "alpha decision record"
+        },
+        {
+          "id": "n-a-topic",
+          "kind": "topic",
+          "path": "teams/alpha/topic/overview.md",
+          "label": "Alpha topic",
+          "group": "topic",
+          "resolved": true,
+          "indexed": true,
+          "content": "alpha topic overview"
+        },
+        {
+          "id": "n-a-leak",
+          "kind": "memory",
+          "path": "teams/alpha/memory-digest/h1/private.md",
+          "label": "Leaked private note",
+          "scope": "human:h1",
+          "group": "digest",
+          "resolved": true,
+          "indexed": true,
+          "content": "leaked human private note"
+        }
+      ],
+      "edges": [
+        {"source": "n-a-note", "target": "n-a-decision", "kind": "wikilink"},
+        {"source": "n-a-decision", "target": "n-a-topic", "kind": "reference"},
+        {"source": "n-a-note", "target": "n-a-leak", "kind": "wikilink"}
+      ]
+    },
+    {
+      "id": "team:beta",
+      "label": "Beta",
+      "nodes": [
+        {
+          "id": "n-b-note",
+          "kind": "memory",
+          "path": "teams/beta/memory/note.md",
+          "label": "Team beta note",
+          "group": "memory",
+          "resolved": true,
+          "indexed": true,
+          "content": "team beta shared note"
+        }
+      ]
+    },
+    {
+      "id": "agent:w1",
+      "label": "worker-1",
+      "team": "alpha",
+      "nodes": [
+        {
+          "id": "n-w1-daily",
+          "kind": "daily",
+          "path": "agents/w1/memory/2026-11-17.md",
+          "label": "worker-1 daily",
+          "group": "memory",
+          "resolved": true,
+          "indexed": true,
+          "content": "worker one daily entry note"
+        }
+      ]
+    },
+    {
+      "id": "agent:w2",
+      "label": "worker-2",
+      "team": "beta",
+      "nodes": [
+        {
+          "id": "n-w2-daily",
+          "kind": "daily",
+          "path": "agents/w2/memory/2026-11-17.md",
+          "label": "worker-2 daily",
+          "group": "memory",
+          "resolved": true,
+          "indexed": true,
+          "content": "worker two daily entry note"
+        }
+      ]
+    },
+    {
+      "id": "project:p1",
+      "label": "Project One",
+      "teams": ["alpha"],
+      "nodes": [
+        {
+          "id": "n-p1-handoff",
+          "kind": "handoff",
+          "path": "projects/p1/handoff/latest.md",
+          "label": "Project One handoff",
+          "group": "handoff",
+          "resolved": true,
+          "indexed": true,
+          "content": "project one handoff note"
+        }
+      ]
+    },
+    {
+      "id": "project:p2",
+      "label": "Project Two",
+      "teams": ["beta"],
+      "nodes": [
+        {
+          "id": "n-p2-handoff",
+          "kind": "handoff",
+          "path": "projects/p2/handoff/latest.md",
+          "label": "Project Two handoff",
+          "group": "handoff",
+          "resolved": true,
+          "indexed": true,
+          "content": "project two handoff note"
+        }
+      ]
+    }
+  ]
+}

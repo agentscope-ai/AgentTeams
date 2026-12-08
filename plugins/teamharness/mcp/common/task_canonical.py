@@ -33,8 +33,10 @@ def request(payload):
             result = json.load(response)
     except urllib.error.HTTPError as error:
         # Only this Controller's explicit pre-ledger rejection is correctable.
-        # A status code alone says nothing about an earlier durable operation.
-        if payload.get('mode') == 'begin' and error.code in {403, 409}:
+        # A status code alone says nothing about an earlier durable operation; the
+        # mode gate is not needed because the effect/error tuple below is the
+        # authoritative marker that nothing was durably applied (plan included).
+        if error.code in {403, 409}:
             result = json.load(error)
             if (isinstance(result, dict) and result.get('ok') is False
                     and result.get('effect') == 'none'
@@ -172,6 +174,21 @@ def admit(context, *, rpc=None):
             admission = rpc({'mode': 'admit', 'arguments': arguments})
         except (OSError, ValueError):
             return _failure()
+        if admission.get('mode') == 'verify':
+            # The fence ledger holds a prior operation for this scope that
+            # never reached verified state; the controller refuses a fresh
+            # execute slot until its effect is confirmed. Admitting the
+            # session keeps the conversation alive instead of killing it
+            # (DEF-AT-NCV-1: the fatal path turned one unknown outcome into
+            # an unbounded Matrix redelivery loop). run() re-checks begin
+            # before any CLI call and returns the same authority refusal,
+            # so the unverified mutation cannot be replayed from here.
+            identity = arguments.get('taskId') or (arguments.get('_nativeSource') or {}).get('eventId') or 'unknown'
+            facts.append({'receiptId': f"fence-verify-{arguments.get('action')}-{identity}",
+                          'fact': (f"Task fence: a prior '{arguments.get('action')}' operation for "
+                                   f"'{identity}' is not yet verified; re-execution is blocked until its "
+                                   f"effect is confirmed (controller fence mode='verify').")})
+            continue
         if admission.get('mode') != 'admitted':
             return _failure(admission.get('authority'))
         facts.extend(admission_receipts(admission, arguments.get('taskId')))

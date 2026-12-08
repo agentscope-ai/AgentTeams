@@ -205,6 +205,54 @@ related acceptance cases together. Once the required evidence is complete,
 submit it; do not add another test framework, verification matrix or cleanup
 phase unless the task or an actual failure requires it.
 
+## Checklist (service policy gate)
+
+For multi-step work, track your execution plan with the `checklist` tool.
+The checklist is a service-side policy gate: while a task carries a non-empty
+checklist, the Leader's acceptance is rejected with `checklist_incomplete`
+until every entry is marked done. It organizes your work; it does not replace
+progress reports or the final report.
+
+Create it once, right after you acknowledge a task with clear stages (one
+entry per acceptance criterion or major step; max 50 entries, each text
+<= 500 characters):
+
+```json
+{
+  "action": "write",
+  "taskId": "demo-project-001-01",
+  "items": [
+    {"text": "Implement the behavior", "done": false},
+    {"text": "Run the acceptance cases", "done": false}
+  ]
+}
+```
+
+`write` replaces the whole list, so always rebuild it from a fresh read:
+
+```json
+{
+  "action": "get",
+  "taskId": "demo-project-001-01"
+}
+```
+
+As you finish steps, rewrite the list with those entries marked
+`done: true`. Pass `baseVersion` from your last `get` (or from the version a
+write returned) so a concurrent edit fails loudly instead of overwriting:
+a stale `baseVersion` comes back as `conflict_version` — re-read, merge,
+and write again. Omit it only when no other writer is expected.
+
+Before you submit, make the gate pass: mark every entry `done: true`
+(preferred — the counters double as completion evidence), or clear the
+checklist with an empty list (`"items": []`) when it no longer describes the
+work. Submitting with unfinished entries leaves the task unacceptable until
+the entries are repaired.
+
+The tool needs the kernel TaskForge adapter (kernel mode). In local file
+mode it fails with `kernel_adapter_disabled` — then skip the checklist and
+track stages with `report_progress` instead.
+
 ## Coding CLI runs (when used)
 
 If this task is executed through a coding CLI (`run-coding-cli.sh` / Qwen
@@ -359,3 +407,33 @@ human noticing an ambient room message. Once the decision is made, close
 the loop by calling again with the same `kind` plus `resolved: true` —
 closing needs an existing record of that kind (it is rejected without
 one) and reuses the original event (no new ping).
+
+### NMH structured questions
+
+When you are asking a human question that belongs to the NMH interrogation
+(the one-question-at-a-time decision tree), add the optional `nmh` envelope
+to the same `request_attention` payload instead of inventing a second
+channel:
+
+```json
+{"kind": "decision", "question": "…", "options": [{"id": "a", "label": "…"}],
+ "nmh": {"kind": "nmh_question", "node": "D3", "index": 2, "total": 5,
+         "phase": "explore", "options_echo": true}}
+```
+
+- One question per `node` at a time; close it with `resolved: true` before
+  raising the next one (the answer is recorded with `resolution`).
+- The room notification first line then carries `[D3/Q2/5]` before the
+  question, so a human can see the position in the decision tree.
+- For a decision with `options`, `resolution` must echo one of the option
+  ids unless you declare `resolveEvidence: {"freeform": true}`; the answer
+  may also carry `comment` (`<=500` characters) from the dashboard.
+- After the **terminal** question — `phase: "lock"`, or the last question of
+  the node's sequence (`index == total`) — the task locks and the close
+  persists `task.nmhLock = {locked_at, nodes:[{id, status, answer}],
+  spec_ref?}` (derived from the resolved NMH records; you may pass an
+  explicit `nmhLock` override with `nodes` and `spec_ref`). A non-terminal
+  close cannot write the lock. Once locked, hand the decomposition to the
+  leader: `plan_dag` with a structured spec (`goal`, `acceptance[]`,
+  `out_of_scope`, `decision_class`) — do not start a new NMH round after
+  the lock.

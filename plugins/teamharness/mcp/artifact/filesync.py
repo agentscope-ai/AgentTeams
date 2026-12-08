@@ -1,4 +1,4 @@
-# filesync storage sync (W1-a2: real module)
+# filesync storage sync (-a2: real module)
 from __future__ import annotations
 
 import datetime
@@ -320,7 +320,7 @@ def _filesync(arguments: dict[str, Any]) -> dict[str, Any]:
             command = ["mc", "cp", remote, str(local)]
     else:
         if is_directory:
-            # TODO(B13): consider a per-file guard for directory pushes
+            # TODO: consider a per-file guard for directory pushes
             source = str(local) + ("/" if not str(local).endswith("/") else "")
             command = ["mc", "mirror", source, remote, "--overwrite"]
             for pattern in exclude:

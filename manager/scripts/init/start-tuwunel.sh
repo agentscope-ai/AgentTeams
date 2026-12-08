@@ -8,8 +8,19 @@ export CONDUWUIT_SERVER_NAME="${AGENTTEAMS_MATRIX_DOMAIN:-matrix-local.agentteam
 export CONDUWUIT_DATABASE_PATH="/data/tuwunel"
 export CONDUWUIT_ADDRESS="0.0.0.0"
 export CONDUWUIT_PORT=6167
-export CONDUWUIT_ALLOW_REGISTRATION=true
-export CONDUWUIT_REGISTRATION_TOKEN="${AGENTTEAMS_REGISTRATION_TOKEN}"
+# An empty CONDUWUIT_REGISTRATION_TOKEN is rejected by tuwunel's config
+# check (registration.token must not be empty). Only advertise registration
+# when the installer actually supplied a token; otherwise keep the homeserver
+# private instead of failing to boot.
+registration_token="${AGENTTEAMS_REGISTRATION_TOKEN:-${AGENTTEAMS_MATRIX_REGISTRATION_TOKEN:-}}"
+if [ -n "$registration_token" ]; then
+    export CONDUWUIT_ALLOW_REGISTRATION=true
+    export CONDUWUIT_REGISTRATION_TOKEN="$registration_token"
+else
+    export CONDUWUIT_ALLOW_REGISTRATION=false
+    unset CONDUWUIT_REGISTRATION_TOKEN
+    echo "registration token not set: starting tuwunel with open registration disabled" >&2
+fi
 export CONDUWUIT_ALLOW_LEGACY_MEDIA=true
 export CONDUWUIT_ALLOW_UNSTABLE_ROOM_VERSIONS=true
 export CONDUWUIT_DATABASE__POOL__AFFINITY="${CONDUWUIT_DATABASE__POOL__AFFINITY:-false}"

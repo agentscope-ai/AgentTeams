@@ -86,14 +86,14 @@ func TestSchedulerIntervalOccurrences(t *testing.T) {
 	if stats, err := sched.Tick(ctx); err != nil || stats.Created != 0 {
 		t.Fatalf("idempotent tick = %+v %v", stats, err)
 	}
-	if _, err := s.LoopAction(ctx, l.ID, "pause", "user"); err != nil {
+	if _, err := s.LoopAction(ctx, l.ID, "pause", "user", task.Actor{Type: "system", ID: "test"}); err != nil {
 		t.Fatalf("pause: %v", err)
 	}
 	now = now.Add(60 * time.Second)
 	if stats, err := sched.Tick(ctx); err != nil || stats.Created != 0 {
 		t.Fatalf("paused tick = %+v %v", stats, err)
 	}
-	if _, err := s.LoopAction(ctx, l.ID, "resume", "user"); err != nil {
+	if _, err := s.LoopAction(ctx, l.ID, "resume", "user", task.Actor{Type: "system", ID: "test"}); err != nil {
 		t.Fatalf("resume: %v", err)
 	}
 	if stats, err := sched.Tick(ctx); err != nil || stats.Created != 1 {

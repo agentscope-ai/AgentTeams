@@ -114,7 +114,7 @@ func (h *Handler) loopAction(w http.ResponseWriter, r *http.Request, action stri
 			return
 		}
 	}
-	l, err := h.Store.LoopAction(r.Context(), r.PathValue("id"), action, body.Source)
+	l, err := h.Store.LoopAction(r.Context(), r.PathValue("id"), action, body.Source, actorOf(r))
 	if err != nil {
 		writeTaskError(w, err)
 		return
@@ -131,6 +131,10 @@ func (h *Handler) triggerLoop(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := h.authorizeLoop(r.Context(), r, l, true); err != nil {
 		writeTaskError(w, err)
+		return
+	}
+	if len(l.PauseSources) > 0 {
+		writeJSON(w, http.StatusConflict, map[string]any{"code": "loop_paused", "error": "loop is paused", "pause_sources": l.PauseSources})
 		return
 	}
 	now := h.Store.now()

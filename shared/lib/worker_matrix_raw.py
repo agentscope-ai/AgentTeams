@@ -201,11 +201,12 @@ class RawWorkerSync:
         if self.observe_live is not None:
             self.observe_live(consumer["token"], payload)
 
-        async def fetch(room, token):
+        async def fetch(room, token, limit):
             if room not in rooms:
                 raise RecoveryConflict("Cannot recover history outside current room membership")
-            query = urlencode({"dir": "b", "from": token, "limit": 100})
-            page = self.client.request("GET", "/_matrix/client/v3/rooms/" + quote(room, safe="") + "/messages?" + query)
+            query = urlencode({"dir": "b", "from": token, "limit": limit})
+            page = await asyncio.to_thread(self.client.request, "GET",
+                "/_matrix/client/v3/rooms/" + quote(room, safe="") + "/messages?" + query, timeout=8)
             if page.get("start") != token or not isinstance(page.get("chunk"), list):
                 raise RecoveryConflict("Matrix history response has the wrong boundary")
             return page["chunk"], page.get("end")

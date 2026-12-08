@@ -9,7 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "shared/lib"))
 from task_recovery import RecoveryConflict
-from worker_matrix_history import backfill_round
+from worker_matrix_history import backfill_round, history_blocking, history_scan_blocking
 
 
 def room(*ids):
@@ -25,6 +25,11 @@ def fixture(rooms):
         gap = rooms[page["room_id"]]["backfill"][page["gap_id"]]
         assert gap["from_token"] == page["from_token"]
         gap["from_token"] = page["next_token"]
+        gap["scanned"] = gap.get("scanned", 0) + page.get("scanned", 0)
+        if page.get("degraded"):
+            gap["degraded"] = page["degraded"]
+        elif gap["scanned"] >= 50:
+            gap["degraded"] = "budget"
         snapshot["etag"] += 1
         return copy.deepcopy(snapshot)
     return SimpleNamespace(runtime="hermes", recovery=SimpleNamespace(process="boot"),
@@ -35,7 +40,7 @@ def test_each_gap_advances_one_page_per_round_in_server_order_and_resumes():
     other, main = "!other:test", "!main:test"
     matrix, snapshot = fixture({main: room("first", "second"), other: room("older")})
     cursor_requests = []
-    async def fetch(room_id, token):
+    async def fetch(room_id, token, limit):
         cursor_requests.append((room_id, token))
         return ["$z", "$a"], token + "-next"
     prepare = AsyncMock(side_effect=lambda room_id, events, until: [{"event_id": event} for event in events])
@@ -59,7 +64,7 @@ def test_inaccessible_boundary_and_decode_error_do_not_consume_or_starve_other_r
     fetch = AsyncMock(return_value=([], None))
     failures = asyncio.run(backfill_round(matrix, fetch, prepare))
     assert set(failures) == {blocked}
-    assert [call.args for call in fetch.await_args_list] == [(blocked, "encrypted"), (ready, "ok")]
+    assert [call.args for call in fetch.await_args_list] == [(blocked, "encrypted", 50), (ready, "ok", 50)]
     assert snapshot["state"]["rooms"][blocked]["backfill"]["encrypted"]["from_token"] == "encrypted"
     page = matrix.backfill.call_args.args[1]
     assert page["room_id"] == ready and page["next_token"] == "" and page["inputs"] == []
@@ -103,3 +108,46 @@ def test_cancelled_pagination_or_replaced_worker_cannot_write():
     with pytest.raises(RecoveryConflict):
         asyncio.run(backfill_round(matrix, fetch, AsyncMock()))
     fetch.assert_not_awaited()
+
+
+def test_budget_counts_raw_rows_across_restarts_not_just_decoded_inputs():
+    key, gap_id = "!main:test", "first"
+    matrix, snapshot = fixture({key: room(gap_id)})
+    storage = snapshot["state"]["rooms"][key]["backfill"][gap_id]
+    storage["scanned"] = 49
+    fetch = AsyncMock(return_value=(["$filtered"], "remaining"))
+    assert asyncio.run(backfill_round(matrix, fetch, AsyncMock(return_value=[]))) == {}
+    fetch.assert_awaited_once_with(key, gap_id, 1)
+    assert storage["scanned"] == 50 and storage["degraded"] == "budget"
+    assert not history_blocking(snapshot, key)
+    assert not history_scan_blocking(snapshot)
+    assert asyncio.run(backfill_round(matrix, fetch, AsyncMock(return_value=[]))) == {}
+    assert fetch.await_count == 1
+
+
+def test_deadline_records_degraded_state_without_mutating_cursor_or_replaying_input():
+    key, gap_id = "!main:test", "first"
+    matrix, snapshot = fixture({key: room(gap_id)})
+    snapshot["state"]["rooms"][key]["backfill"][gap_id]["deadline"] = "2000-01-01T00:00:00Z"
+    fetch, prepare = AsyncMock(), AsyncMock()
+    assert asyncio.run(backfill_round(matrix, fetch, prepare)) == {}
+    fetch.assert_not_awaited()
+    prepare.assert_not_awaited()
+    page = matrix.backfill.call_args.args[1]
+    assert page == {"room_id": key, "gap_id": gap_id, "from_token": gap_id, "next_token": "",
+                    "inputs": [], "scanned": 0, "degraded": "timeout"}
+    assert not history_blocking(snapshot, key)
+
+
+def test_reply_bypasses_active_gap_but_uncertain_operation_does_not():
+    key = "!main:test"
+    _, snapshot = fixture({key: room("gap")})
+    assert history_blocking(snapshot, key)
+    cp = {"delivery": "pending", "result": {"sha256": "marker"}}
+    record = {"intent": "message", "execution": {"checkpoint": cp}}
+    assert not history_blocking(snapshot, key, record)
+    cp["operation"] = {"state": "unknown"}
+    assert history_blocking(snapshot, key, record)
+    assert history_scan_blocking(snapshot)
+    snapshot["state"]["rooms"][key]["backfill"]["gap"]["boundary"] = True
+    assert not history_blocking(snapshot, key)

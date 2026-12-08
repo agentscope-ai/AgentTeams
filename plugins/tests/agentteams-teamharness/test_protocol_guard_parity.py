@@ -961,6 +961,15 @@ def test_r5_parity_absorbing_matrix(
     # create (stall 0) + re-requests 1, 2, 3.
     created = _request_attention(tmp_path, kind=kind, question="Ask?")
     assert created["ok"] is True
+    # #1722 (bc6ca3e98, W2 confirmation contract): a raised record now
+    # carries a confirmation_id, and non-approval kinds with one no
+    # longer stall-escalate on re-request. Simulate the pre-W2 record
+    # (drop the confirmation_id) so the R5 frozen-absorbing chain runs
+    # — the same alignment the legacy suite carries in
+    # test_r5_absorbing_matrix.
+    legacy = _task_meta(tmp_path)
+    legacy["attention"][0].pop("confirmation_id")
+    server._write_task({"workspaceDir": str(tmp_path)}, legacy)
     _request_attention(tmp_path, kind=kind)
     _request_attention(tmp_path, kind=kind)
     frozen = _request_attention(tmp_path, kind=kind)

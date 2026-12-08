@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/audit"
 )
 
 // Occurrence is one trigger window of a loop (work.loop_occurrences).
@@ -407,7 +409,7 @@ func (s *Store) CreateLoop(ctx context.Context, l *Loop, a Actor) (*Loop, error)
 }
 
 // LoopAction pauses/resumes a loop with pause-source accumulation.
-func (s *Store) LoopAction(ctx context.Context, loopID, action, source string) (*Loop, error) {
+func (s *Store) LoopAction(ctx context.Context, loopID, action, source string, a Actor) (*Loop, error) {
 	if source == "" {
 		source = "user"
 	}
@@ -461,6 +463,15 @@ func (s *Store) LoopAction(ctx context.Context, loopID, action, source string) (
 			return fmt.Errorf("task: loop action: %w", err)
 		}
 		l.Status, l.PauseSources, l.Version, l.UpdatedAt = status, sources, l.Version+1, now
+		v := l.Version
+		if err := audit.Record(ctx, tx, audit.Event{
+			RequestID: a.RequestID, ActorType: a.Type, ActorID: a.ID,
+			OnBehalfOfType: a.OnBehalfOfType, OnBehalfOfID: a.OnBehalfOfID,
+			TeamUID: l.TeamUID, ProjectUID: l.ProjectUID, Action: "loop." + action,
+			Decision: "allow", TokenJTI: a.TokenJTI, Client: a.Client, ResourceVersion: &v,
+		}, now); err != nil {
+			return fmt.Errorf("task: loop audit: %w", err)
+		}
 		out = l
 		return nil
 	})

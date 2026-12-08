@@ -17,6 +17,7 @@ import (
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 )
 
 const repeatedTaskRequestMessage = "A distinct input repeats the original request without amending it. Use its own inputId for independent work; do not pass it as relatedInputIds. No new Task was registered by this call."
@@ -274,10 +275,46 @@ func (h *CoordinationHandler) taskSourceRequestFor(ctx context.Context, kind, ac
 	if json.NewDecoder(io.LimitReader(response.Body, 128<<10)).Decode(&event) != nil {
 		return "", http.StatusServiceUnavailable
 	}
-	if event.ID != id || event.Room != room || event.Sender != requester || event.Type != "m.room.message" || event.Content.Msgtype == "" || strings.TrimSpace(event.Content.Body) == "" || len(event.Content.Body) > 64<<10 {
+	if event.ID != id || event.Room != room || event.Sender != requester || strings.TrimSpace(event.Content.Body) == "" || len(event.Content.Body) > 64<<10 {
 		return "", http.StatusForbidden
 	}
-	return event.Content.Body, 0
+	switch event.Type {
+	case "m.room.message":
+		if event.Content.Msgtype != "" {
+			return event.Content.Body, 0
+		}
+	case service.GroupControlEvent:
+		if status := h.promotedTaskSourceStatus(ctx, kind, actor, room, id, requester, event.Content.Body); status != 0 {
+			return "", status
+		}
+		return event.Content.Body, 0
+	}
+	return "", http.StatusForbidden
+}
+
+// Keep the accepted event's Matrix ID and use the Controller's promotion as
+// authority for treating a closed-run supplement as an ordinary user message.
+func (h *CoordinationHandler) promotedTaskSourceStatus(ctx context.Context, kind, actor, room, event, requester, body string) int {
+	if kind != "worker" {
+		return http.StatusForbidden
+	}
+	worker, err := h.worker(ctx, actor)
+	if err != nil || worker.Status.MatrixUserID == "" {
+		return http.StatusForbidden
+	}
+	store := service.WorkerMatrixStore{Storage: h.deps.OSS}
+	input, err := store.Input(ctx, worker.Spec.EffectiveWorkerName(worker.Name), service.WorkerMatrixEventKey(room, event))
+	if errors.Is(err, os.ErrNotExist) {
+		return http.StatusForbidden
+	}
+	if err != nil {
+		return http.StatusServiceUnavailable
+	}
+	if input.Intent != "message" || input.PromotedFor != worker.Status.MatrixUserID || input.Input.Type != service.GroupControlEvent ||
+		input.Input.Sender != requester || input.Input.Content["body"] != body {
+		return http.StatusForbidden
+	}
+	return 0
 }
 
 func validateTaskOriginCommit(w http.ResponseWriter, current, next []byte) bool {
@@ -310,7 +347,11 @@ func (h *CoordinationHandler) taskNewerInputsFor(ctx context.Context, kind, acto
 	if err != nil {
 		return nil, http.StatusServiceUnavailable
 	}
-	filter, _ := json.Marshal(map[string]any{"senders": []string{requester}, "types": []string{"m.room.message"}})
+	types := []string{"m.room.message"}
+	if kind == "worker" {
+		types = append(types, service.GroupControlEvent)
+	}
+	filter, _ := json.Marshal(map[string]any{"senders": []string{requester}, "types": types})
 	query := url.Values{"dir": {"b"}, "limit": {"51"}, "filter": {string(filter)}}
 	target := strings.TrimRight(h.deps.MatrixConfig.ServerURL, "/") + "/_matrix/client/v3/rooms/" + url.PathEscape(room) + "/messages?" + query.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
@@ -342,7 +383,18 @@ func (h *CoordinationHandler) taskNewerInputsFor(ctx context.Context, kind, acto
 	}
 	var updates []map[string]string
 	for _, event := range page.Chunk {
-		if !strings.HasPrefix(event.ID, "$") || event.Sender != requester || event.Type != "m.room.message" {
+		if !strings.HasPrefix(event.ID, "$") || event.Sender != requester {
+			return nil, http.StatusServiceUnavailable
+		}
+		if event.Type == service.GroupControlEvent {
+			status := h.promotedTaskSourceStatus(ctx, kind, actor, room, event.ID, requester, event.Content.Body)
+			if status == http.StatusForbidden {
+				continue
+			}
+			if status != 0 {
+				return nil, status
+			}
+		} else if event.Type != "m.room.message" {
 			return nil, http.StatusServiceUnavailable
 		}
 		if event.ID == frontier {
@@ -351,7 +403,7 @@ func (h *CoordinationHandler) taskNewerInputsFor(ctx context.Context, kind, acto
 			}
 			return updates, 0
 		}
-		if event.Content.Msgtype == "" || strings.TrimSpace(event.Content.Body) == "" || len(event.Content.Body) > 64<<10 || len(updates) >= 50 {
+		if (event.Type == "m.room.message" && event.Content.Msgtype == "") || strings.TrimSpace(event.Content.Body) == "" || len(event.Content.Body) > 64<<10 || len(updates) >= 50 {
 			return nil, http.StatusServiceUnavailable
 		}
 		updates = append(updates, map[string]string{"eventId": event.ID, "userId": requester, "roomId": room, "body": event.Content.Body})

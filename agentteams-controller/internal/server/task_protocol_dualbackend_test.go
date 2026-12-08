@@ -345,7 +345,7 @@ func TestTaskProtocolBeginConflictReload_DualBackend(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Case 3: complete (main task completion commit) — parity after the 
+// Case 3: complete (main task completion commit) — parity after the
 // fix (was DIVERGENCE-1, pinned pre-fix)
 // ---------------------------------------------------------------------------
 
@@ -614,7 +614,7 @@ func TestTaskProtocolCancelConflictReload_DualBackend(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Case 6: create main task (create-if-absent path) — parity after the 
+// Case 6: create main task (create-if-absent path) — parity after the
 // fix (was DIVERGENCE-2, pinned pre-fix)
 // ---------------------------------------------------------------------------
 

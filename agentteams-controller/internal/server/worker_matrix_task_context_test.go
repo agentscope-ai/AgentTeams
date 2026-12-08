@@ -12,7 +12,7 @@ func TestVerifiedTaskNotificationDoesNotWaitForChatHistory(t *testing.T) {
 	f := newMatrixExecutionFixture(t, nil)
 	id := strings.Repeat("b", 32)
 	input := &service.WorkerMatrixInput{RoomID: "!task:test", EventID: "$ready", Input: service.WorkerMatrixContent{Sender: "@developer:test", Content: map[string]any{"org.agentteams.coordination": map[string]any{"channel_meta": map[string]any{"teamharness_coordination": map[string]any{"id": id}}}}}}
-	state := &service.WorkerMatrixState{Rooms: map[string]service.WorkerMatrixRoom{input.RoomID: {Gaps: []string{"missing-chat"}}}}
+	state := &service.WorkerMatrixState{Rooms: map[string]service.WorkerMatrixRoom{input.RoomID: {Gaps: []string{"missing-chat"}, Backfill: map[string]service.WorkerMatrixGap{"missing-chat": {FromToken: "missing-chat"}}}}}
 	receipt := coordinationDelivery{Event: coordinationEvent{ID: id, Protocol: "task/v1", Kind: "main_task_ready", Actor: input.Input.Sender, Recipient: "@leader:test", RoomID: input.RoomID}, Transport: "matrix", NativeID: "matrix:" + input.EventID, Status: "running"}
 	save := func() {
 		body, _ := json.Marshal(receipt)
@@ -71,7 +71,7 @@ func TestVerifiedTaskClaimResponseDoesNotRestoreChatHistoryGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state.Rooms[input.RoomID] = service.WorkerMatrixRoom{Through: input.EventID, Gaps: []string{"missing-chat"}}
+	state.Rooms[input.RoomID] = service.WorkerMatrixRoom{Through: input.EventID, Gaps: []string{"missing-chat"}, Backfill: map[string]service.WorkerMatrixGap{"missing-chat": {FromToken: "missing-chat"}}}
 	body, _ = json.Marshal(state)
 	if err := f.storage.PutObjectIfMatchStrict(t.Context(), "agents/runtime-alice/runtime/matrix/state.json", body, etag); err != nil {
 		t.Fatal(err)

@@ -151,3 +151,17 @@ def test_reply_bypasses_active_gap_but_uncertain_operation_does_not():
     assert history_scan_blocking(snapshot)
     snapshot["state"]["rooms"][key]["backfill"]["gap"]["boundary"] = True
     assert not history_blocking(snapshot, key)
+
+
+def test_history_round_budget_rotates_to_unvisited_rooms(monkeypatch):
+    import worker_matrix_history as history
+    monkeypatch.setattr(history, "MAX_HISTORY_PAGES_PER_ROUND", 2)
+    matrix, _ = fixture({f"!room{i}:test": room(f"g{i}") for i in range(4)})
+    calls = []
+    async def fetch(room, token, limit):
+        calls.append(room)
+        return [], token + "-next"
+    assert asyncio.run(backfill_round(matrix, fetch, AsyncMock(return_value=[]))) == {}
+    assert calls == ["!room0:test", "!room1:test"]
+    assert asyncio.run(backfill_round(matrix, fetch, AsyncMock(return_value=[]))) == {}
+    assert calls[2:] == ["!room2:test", "!room3:test"]

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -318,12 +319,18 @@ func TestMatrixMessageSavedResultCannotHideNewWorkInDeliveryAck(t *testing.T) {
 }
 
 func TestMatrixMessageGapBlocksInferenceButAllowsSavedResultDelivery(t *testing.T) {
-	for _, saved := range []bool{false, true} {
+	for _, recovery := range []string{"backfill", "deliver", "verify"} {
 		f := newMatrixExecutionFixture(t, nil)
-		if saved {
+		switch recovery {
+		case "deliver":
 			f.expect("claim", nil, 200)
 			result := f.artifact("reply.txt", "already executed answer")
 			f.expect("checkpoint", &taskCheckpoint{Version: 1, Result: &result, Delivery: "pending", ReplyTxn: "same-txn"}, 200)
+		case "verify":
+			f.expect("claim", nil, 200)
+			f.expect("checkpoint", &taskCheckpoint{Version: 1, RemainingSteps: []string{"one"},
+				Operation: &taskOperation{ID: "external-effect", State: "started"}}, 200)
+			f.replace()
 		}
 		_, etag, err := f.h.store.Load(t.Context(), "runtime-alice")
 		if err != nil {
@@ -341,10 +348,10 @@ func TestMatrixMessageGapBlocksInferenceButAllowsSavedResultDelivery(t *testing.
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !saved {
+		if recovery == "backfill" {
 			f.expect("claim", nil, 409)
-		} else if response := f.expect("claim", nil, 200); string(response["recovery"]) != `"deliver"` {
-			t.Fatal("history gap forced already saved work into normal inference")
+		} else if response := f.expect("claim", nil, 200); string(response["recovery"]) != strconv.Quote(recovery) {
+			t.Fatalf("active gap changed fenced recovery mode: %s", response["recovery"])
 		}
 		r := withCaller(httptest.NewRequest("GET", "/unused", nil), &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "alice"})
 		r.SetPathValue("key", f.key)
@@ -353,8 +360,24 @@ func TestMatrixMessageGapBlocksInferenceButAllowsSavedResultDelivery(t *testing.
 		var response struct {
 			Recovery string `json:"recovery"`
 		}
-		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &response) != nil || (!saved && response.Recovery != "backfill") || (saved && response.Recovery != "deliver") {
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &response) != nil || response.Recovery != recovery {
 			t.Fatalf("room-aware admission: %d %s", w.Code, w.Body)
+		}
+		state, etag, err := f.h.store.Load(t.Context(), "runtime-alice")
+		if err != nil {
+			t.Fatal(err)
+		}
+		state, _, err = f.h.store.Backfill(t.Context(), "runtime-alice", f.start, etag,
+			service.WorkerMatrixBackfill{RoomID: "!room:test", GapID: "limited-gap", FromToken: "limited-gap", Scanned: new(0)})
+		if err != nil || state.Rooms["!room:test"].BlocksDispatch() || len(state.Rooms["!room:test"].Gaps) != 1 {
+			t.Fatalf("expected degraded, retained gap: %+v %v", state, err)
+		}
+		mode := strconv.Quote(recovery)
+		if recovery == "backfill" {
+			mode = `"resume"`
+		}
+		if response := f.expect("claim", nil, 200); string(response["recovery"]) != mode {
+			t.Fatalf("degraded gap produced recovery %s instead of %s", response["recovery"], mode)
 		}
 	}
 }

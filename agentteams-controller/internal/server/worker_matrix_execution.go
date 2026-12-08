@@ -89,7 +89,7 @@ func matrixRecoveryMode(execution taskExecution) string {
 
 func matrixRoomRecoveryMode(state *service.WorkerMatrixState, input *service.WorkerMatrixInput, execution taskExecution) string {
 	mode := matrixRecoveryMode(execution)
-	if mode == "resume" && len(state.Rooms[input.RoomID].Gaps) > 0 {
+	if mode == "resume" && state.Rooms[input.RoomID].BlocksDispatch() {
 		return "backfill"
 	}
 	return mode

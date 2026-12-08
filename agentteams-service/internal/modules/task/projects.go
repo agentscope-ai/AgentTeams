@@ -71,9 +71,21 @@ func projectSettled(status string) bool {
 const projectColumns = "project_uid, project_key, owner_scope, COALESCE(owner_team_id, ''), name, status, created_by_type, created_by_id, pause_sources_json, version, created_at, updated_at, COALESCE(metadata_json, '{}')"
 
 // CreateProject inserts an active project.
+// projectUIDMaxLength mirrors the projects.project_uid column. Creating a
+// longer id must be rejected as invalid input instead of surfacing a
+// database length error as a 500.
+const projectUIDMaxLength = 26
+
+func validProjectUID(uid string) bool {
+	return uid != "" && len(uid) <= projectUIDMaxLength
+}
+
 func (s *Store) CreateProject(ctx context.Context, p *Project, a Actor) (*Project, error) {
 	if p == nil || strings.TrimSpace(p.UID) == "" || strings.TrimSpace(p.Key) == "" || strings.TrimSpace(p.Name) == "" {
 		return nil, invalidRequest("task: project create: uid, key and name are required")
+	}
+	if !validProjectUID(p.UID) {
+		return nil, invalidRequest("task: project create: project_uid must be 1-26 characters")
 	}
 	if p.OwnerScope == "" {
 		p.OwnerScope = "team"

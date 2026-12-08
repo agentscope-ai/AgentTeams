@@ -147,10 +147,10 @@ var reservedChannelSubpaths = map[string]bool{"types": true, "schemas": true}
 
 // ChannelsHandler proxies the worker channel-configuration endpoints.
 type ChannelsHandler struct {
-	client          client.Client
-	namespace       string
-	kubeMode        string
-	http            *http.Client
+	client    client.Client
+	namespace string
+	kubeMode  string
+	http      *http.Client
 	// longPollHTTP is used only for routes whose upstream holds the
 	// connection open (qrcode/status). The generic client's 5s timeout
 	// would cut every iLink status long-poll before it can return.

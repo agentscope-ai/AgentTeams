@@ -63,12 +63,13 @@ type Config struct {
 	ElementWebURL              string // internal Element Web URL (optional)
 
 	// Unified entry: when enabled the initializer registers the single
-	// front door routes (/api -> controller, /dashboard) on the gateway so
-	// clients only need one AgentTeams address.
+	// front door routes (/api -> service or controller, /dashboard) on the
+	// gateway so clients only need one AgentTeams address.
 	UnifiedEntryEnabled bool
 	EntryInternalURL    string // single entry address shown to operators (informational)
 	EntryExternalURL    string // external address of the same entry (informational)
-	ControllerURL       string // controller root used as the /api upstream
+	ServiceURL          string // agentteams-service root; empty falls back to the controller
+	ControllerURL       string // controller root used as /api fallback when the service is disabled
 	DashboardURL        string // dashboard upstream served at /dashboard (optional)
 }
 
@@ -468,7 +469,7 @@ func (i *Initializer) initGatewayRoutes(ctx context.Context) error {
 		}
 	}
 
-	// 5. Remove Higress default landing page
+	// 6. Remove Higress default landing page
 	if err := i.Gateway.DeleteRoute(ctx, "default"); err != nil {
 		logger.Error(err, "failed to remove default route (non-fatal)")
 	}

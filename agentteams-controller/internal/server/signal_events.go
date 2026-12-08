@@ -56,21 +56,28 @@ type signalEmitter struct {
 	EventType   string // one of the 7 closed SIG-* markers
 	Origin      string // signal_event.schema.json origin enum
 	Level       string // contract levels[] value (contract cross-check only)
+	OutboxKind  string // notify catalog kind for the task-module outbox mirror
 }
 
-// signalEmitters — the five Go write endpoints (#1172). source_event values
-// must match the contract rows' source_events (the id_rule hash input).
+// signalEmitters — the Go write endpoints (#1172) plus the read-path
+// overdue sweep and the TH-4 dashboard resolve. source_event values must
+// match the contract rows' source_events (the id_rule hash input).
 var signalEmitters = map[string]signalEmitter{
-	"PauseProject":    {SourceEvent: "project_paused", EventType: "SIG-DECISION", Origin: "decision_lock", Level: "warn"},
-	"ResumeProject":   {SourceEvent: "project_resumed", EventType: "SIG-DECISION", Origin: "decision_reopen", Level: "info"},
-	"ReplanProject":   {SourceEvent: "project_replanned", EventType: "SIG-DECISION", Origin: "decision_lock", Level: "warn"},
-	"CancelTask":      {SourceEvent: "task_cancelled", EventType: "SIG-DECISION", Origin: "decision_lock", Level: "error"},
-	"CompleteProject": {SourceEvent: "project_completed", EventType: "SIG-COMPLETE", Origin: "submit", Level: "info"},
+	"PauseProject":    {SourceEvent: "project_paused", EventType: "SIG-DECISION", Origin: "decision_lock", Level: "warn", OutboxKind: "project.pause"},
+	"ResumeProject":   {SourceEvent: "project_resumed", EventType: "SIG-DECISION", Origin: "decision_reopen", Level: "info", OutboxKind: "project.resume"},
+	"ReplanProject":   {SourceEvent: "project_replanned", EventType: "SIG-DECISION", Origin: "decision_lock", Level: "warn", OutboxKind: "project.replan"},
+	"CancelTask":      {SourceEvent: "task_cancelled", EventType: "SIG-DECISION", Origin: "decision_lock", Level: "error", OutboxKind: "task.cancel"},
+	"CompleteProject": {SourceEvent: "project_completed", EventType: "SIG-COMPLETE", Origin: "submit", Level: "info", OutboxKind: "project.complete"},
 	// Attention overdue sweep (#1394 S1): the read path emits the
 	// event for an item whose deadline has passed, so the stream stays
 	// complete without a background writer. The contract row owns the
 	// emitter (replacing the #1394:S2 placeholder) and pins level=error.
-	"AttentionOverdueSweep": {SourceEvent: "attention_overdue", EventType: "SIG-ATTENTION", Origin: "attention_overdue", Level: "error"},
+	"AttentionOverdueSweep": {SourceEvent: "attention_overdue", EventType: "SIG-ATTENTION", Origin: "attention_overdue", Level: "error", OutboxKind: "task.attention_overdue"},
+	// TH-4 dashboard resolve (#1515): a human answer closes the pending
+	// attention record, so the attention stream must carry the resolved
+	// half of the pair. The outbox mirror is left to the task module's own
+	// resolve path (the file-backed event below is this endpoint's signal).
+	"ResolveAttention": {SourceEvent: "attention_resolved", EventType: "SIG-ATTENTION", Origin: "attention_resolved", Level: "info"},
 }
 
 // signalEventID = "ev_" + first 16 hex of sha256(teamID|projectID|taskID|
@@ -119,11 +126,18 @@ func signalEventKey(team, teamID, eventID string) string {
 // by the attempt that committed the project write (its convergence retry
 // emits with the read value, not a fresh increment).
 func (h *ProjectHandler) emitSignalEvent(ctx context.Context, em signalEmitter, team, teamID, projectID, taskID string, iteration *int, ref string, refBytes []byte, payload map[string]any, auditSeq int) {
+	h.emitSignalEventID(ctx, em, team, teamID, projectID, taskID, iteration, ref, refBytes, payload, auditSeq)
+}
+
+// emitSignalEventID is the emit implementation; it returns the deterministic
+// event id so the caller can report it (the TH-4 resolve response carries
+// the id the S2 consumer dedupes on).
+func (h *ProjectHandler) emitSignalEventID(ctx context.Context, em signalEmitter, team, teamID, projectID, taskID string, iteration *int, ref string, refBytes []byte, payload map[string]any, auditSeq int) string {
 	fingerprint := sha256.Sum256(refBytes)
 	eventID := signalEventID(teamID, projectID, taskID, "", em.EventType, em.SourceEvent, iteration, hex.EncodeToString(fingerprint[:]), 0, auditSeq)
 	key := signalEventKey(team, teamID, eventID)
 	if _, err := h.oss.GetObject(ctx, key); err == nil {
-		return // already emitted — idempotent re-emit, keep the original
+		return eventID // already emitted — idempotent re-emit, keep the original
 	} else if !errors.Is(err, os.ErrNotExist) {
 		log.FromContext(ctx).V(1).Info("signal event dedup check failed; proceeding with write", "key", key, "error", err.Error())
 	}
@@ -143,11 +157,29 @@ func (h *ProjectHandler) emitSignalEvent(ctx context.Context, em signalEmitter, 
 	data, err := json.Marshal(ev)
 	if err != nil {
 		log.FromContext(ctx).V(1).Info("signal event marshal failed (best-effort, dropped)", "key", key, "error", err.Error())
-		return
+		return eventID
 	}
 	if err := h.oss.PutObject(ctx, key, data); err != nil {
 		log.FromContext(ctx).V(1).Info("signal event emit failed (best-effort, dropped)", "key", key, "error", err.Error())
 	}
+	// B5: mirror the same signal into the task module's transactional outbox
+	// so the notify pipeline sees it even when the file-backed signal path is
+	// no longer authoritative. Best-effort: the OSS event above stays the
+	// legacy source of truth during the dual-write window.
+	if h.signalOutbox != nil && em.OutboxKind != "" {
+		outPayload := map[string]any{}
+		for k, v := range payload {
+			outPayload[k] = v
+		}
+		outPayload["event_id"] = eventID
+		outPayload["source_event"] = em.SourceEvent
+		outPayload["event_type"] = em.EventType
+		outPayload["origin"] = em.Origin
+		if err := h.signalOutbox(ctx, em.OutboxKind, projectID, taskID, outPayload); err != nil {
+			log.FromContext(ctx).V(1).Info("signal outbox mirror failed (best-effort, dropped)", "event_id", eventID, "error", err.Error())
+		}
+	}
+	return eventID
 }
 
 // teamID resolves the event path's {team_id} segment: the stamped project

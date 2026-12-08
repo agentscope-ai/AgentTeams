@@ -785,6 +785,36 @@ func (c *MinIOClient) GetObject(ctx context.Context, key string) ([]byte, error)
 	return data, nil
 }
 
+// GetObjectWithETag binds the body and the provider's opaque ETag to the
+// same GET response (the read half of a strict If-Match commit). A separate
+// Stat would let a concurrent write change the version between the body GET
+// and the ETag read; object.Stat after ReadAll returns the GET's cached
+// info instead. Multipart and encrypted objects need not have MD5 ETags, so
+// callers that must not guess use this rather than contentETag.
+func (c *MinIOClient) GetObjectWithETag(ctx context.Context, key string) ([]byte, string, error) {
+	sdk, err := c.sdkClient()
+	if err != nil {
+		return nil, "", err
+	}
+	object, err := sdk.GetObject(ctx, c.config.Bucket, strings.TrimPrefix(key, "/"), minio.GetObjectOptions{})
+	if err != nil {
+		return nil, "", c.classifyKeyError(ctx, key, err)
+	}
+	defer object.Close()
+	data, err := io.ReadAll(object)
+	if err != nil {
+		return nil, "", c.classifyKeyError(ctx, key, err)
+	}
+	info, err := object.Stat()
+	if err != nil {
+		return nil, "", c.classifyKeyError(ctx, key, err)
+	}
+	if info.ETag == "" {
+		return nil, "", fmt.Errorf("object GET returned no ETag")
+	}
+	return data, info.ETag, nil
+}
+
 // OpenRange implements RangeReader: it opens [start, start+length) of the
 // object (or [start, end) when length < 0) as a streamed S3 Range GET,
 // bound to matchETag through the provider's If-Match so a stat-then-open

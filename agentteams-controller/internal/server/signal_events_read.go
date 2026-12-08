@@ -16,6 +16,7 @@ import (
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskforge"
 )
 
 // S2 signal-events read surface (#1405 follow-up).
@@ -89,6 +90,61 @@ func decodeSignalCursor(raw string) (string, string, bool) {
 // Project attribution: the 11-field event contract has no project_id, so
 // project-level events match by ref (…/projects/{id}/meta.json) and
 // task-level events resolve the task meta's project_id.
+// serviceSignalEvents projects the service task_events feed into the signal
+// response shape as SIG-TASK rows (source origin service_task_events). The
+// mapping is a read-side projection of authoritative rows, not a synthetic
+// write path.
+func (h *ProjectHandler) serviceSignalEvents(r *http.Request, caller *authpkg.CallerIdentity, projectID string, limit int, typeFilter map[string]bool, taskFilter string, since string, sinceTime time.Time) []signalEvent {
+	ctx := taskforge.WithClaims(r.Context(), taskForgeClaims(caller, r, h.taskForgeClaimsAudience))
+	raw, rerr := h.taskForgeReader.GetProjectEvents(ctx, projectID, 199, "")
+	if rerr != nil {
+		return nil
+	}
+	var feed struct {
+		Events []struct {
+			Ts     string `json:"ts"`
+			TaskID string `json:"task_id"`
+			From   string `json:"from"`
+			To     string `json:"to"`
+			Actor  string `json:"actor"`
+			Action string `json:"action"`
+			Seq    int64  `json:"seq"`
+		} `json:"events"`
+	}
+	if json.Unmarshal(raw, &feed) != nil {
+		return nil
+	}
+	if typeFilter != nil && len(typeFilter) > 0 && !typeFilter["SIG-TASK"] {
+		return nil
+	}
+	out := make([]signalEvent, 0, len(feed.Events))
+	for _, row := range feed.Events {
+		if row.TaskID == "" || row.Ts == "" {
+			continue
+		}
+		if taskFilter != "" && row.TaskID != taskFilter {
+			continue
+		}
+		if since != "" {
+			if evTime, perr := time.Parse(time.RFC3339, row.Ts); perr == nil && evTime.Before(sinceTime) {
+				continue
+			}
+		}
+		out = append(out, signalEvent{
+			EventID:     fmt.Sprintf("svc-%s-%d", row.TaskID, row.Seq),
+			TaskID:      row.TaskID,
+			EventType:   "SIG-TASK",
+			IsSignal:    false,
+			SourceEvent: signalSource{Origin: "service_task_events"},
+			Ref:         row.TaskID,
+			Payload:     map[string]any{"action": row.Action, "from": row.From, "to": row.To, "actor": row.Actor},
+			OccurredAt:  row.Ts,
+		})
+	}
+	_ = limit
+	return out
+}
+
 func (h *ProjectHandler) GetProjectSignalEvents(w http.ResponseWriter, r *http.Request) {
 	projectID := r.PathValue("id")
 	if projectID == "" {
@@ -107,6 +163,31 @@ func (h *ProjectHandler) GetProjectSignalEvents(w http.ResponseWriter, r *http.R
 	if err != nil {
 		writeK8sError(w, "get signal events", err)
 		return
+	}
+
+	// task/v1 代际的项目建在 service（work.projects），legacy OSS 项目树没有
+	// meta.json —— 按 task_begin.readProjectMetaDocument 的 service-first 顺序
+	// 解析项目身份后返回该团队事件前缀下的 signal 事件（无事件=空列表），
+	// 而不是把已存在项目误报 404。身份/团队仍以 service 行为准。
+	if len(matches) == 0 {
+		if body, ferr := h.readProjectMetaDocument(r.Context(), projectID, ""); ferr == nil {
+			var raw map[string]any
+			if json.Unmarshal(body, &raw) == nil {
+				pick := func(keys ...string) string {
+					for _, k := range keys {
+						if v, ok := raw[k].(string); ok && v != "" {
+							return v
+						}
+					}
+					return ""
+				}
+				team := pick("team_id", "owner_team_id", "team")
+				if team != "" || teamFilter == "" {
+					meta := &projectMeta{ProjectID: projectID, Title: pick("title", "name"), Status: pick("status"), TeamID: team}
+					matches = append(matches, projectMatch{meta: meta, team: team})
+				}
+			}
+		}
 	}
 	match, ok := h.resolveSingleProjectMatch(w, matches)
 	if !ok {
@@ -221,6 +302,13 @@ func (h *ProjectHandler) GetProjectSignalEvents(w http.ResponseWriter, r *http.R
 			// defensive.
 		}
 		events = append(events, ev)
+	}
+
+	// D1 service-derived signal projection: task/v1 transitions live in the
+	// service task_events feed; expose them as SIG-TASK rows so the signal
+	// surface is not silently empty on cutover projects.
+	if h.taskForgeReader != nil && caller != nil {
+		events = append(events, h.serviceSignalEvents(r, caller, projectID, limit, typeFilter, taskFilter, since, sinceTime)...)
 	}
 
 	// Lexicographic order is chronological on purpose: both emitters

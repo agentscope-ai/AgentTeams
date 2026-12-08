@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path"
 	"slices"
 	"time"
 
@@ -108,7 +107,7 @@ func (h *CoordinationHandler) handoffNeedsPlan(ctx context.Context, e coordinati
 func (h *CoordinationHandler) handoffPendingTaskIDs(ctx context.Context, e coordinationEvent) ([]string, error) {
 	var pending []string
 	for _, request := range e.Tasks {
-		current, err := h.read(ctx, path.Join("teams", e.StorageTeam, "shared/tasks", request.TaskID, "meta.json"))
+		current, err := h.readTaskDocument(ctx, e.StorageTeam, request.TaskID)
 		if err != nil {
 			return nil, err
 		}

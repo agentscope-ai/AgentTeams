@@ -20,6 +20,7 @@ from mcp.common.errors import (
     _pull_failed_response,
     _sync_failure_result,
     _uncommitted_state_failure_result,
+    _workspace_sync_refusal_result,
 )
 from mcp.common.identity import _canonical_account, _canonical_assignee
 from mcp.common.io import _atomic_write_text, _read_json, _safe_read_bytes, _utc_timestamp
@@ -30,7 +31,11 @@ from mcp.artifact.publish import (
     _normalize_workspace_artifact_path,
     _path_is_under,
 )
-from mcp.artifact.sync import _load_authoritative_task, _load_authoritative_task_optional
+from mcp.artifact.sync import (
+    _load_authoritative_task,
+    _load_authoritative_task_optional,
+    _task_workspace_plan,
+)
 from mcp.project.state import _loop_pause_state
 from mcp.room.matrix import _assignee_matrix_id, _matrix_user_id, _team_human_matrix_ids, _team_leader_matrix_id
 from mcp.room.notify import _send_attention_notification, _task_completion_notification
@@ -864,9 +869,13 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                     inputs.append({"taskId": dependency, "directory": str(directory),
                         "readOnly": True, "summary": str(upstream.get("summary") or "")[:1024],
                         "deliverables": upstream.get("deliverables", []), "previews": previews})
-            scratch = _task_dir(arguments, task_id) / "workspace"
-            if not scratch.resolve().is_relative_to(_task_dir(arguments, task_id).resolve()):
+            workspace = _task_dir(arguments, task_id) / "workspace"
+            if not workspace.resolve().is_relative_to(_task_dir(arguments, task_id).resolve()):
                 raise ValueError("task workspace escapes its task directory")
+            workspace.mkdir(exist_ok=True)
+            scratch = workspace / ".scratch"
+            if not scratch.resolve().is_relative_to(workspace.resolve()):
+                raise ValueError("task scratch directory escapes its task workspace")
             scratch.mkdir(exist_ok=True)
             if task.get("status") != "submitted":
                 # Tightening: ack only makes sense after the assignment
@@ -903,9 +912,10 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                 "task": task,
                 "spec": spec,
                 "taskDirectory": str(_task_dir(arguments, task_id).resolve()),
+                "outputDirectory": str(workspace.resolve()),
                 "scratchDirectory": str(scratch.resolve()),
                 "inputs": inputs,
-                "executionGuidance": "This ACK pulled your task and accepted prerequisite directories. Complete text previews are supplied below; do not reread those unchanged files. Read local files when a preview is missing or truncated. submit_task synchronizes and publishes declared outputs. Do not repeat those filesync pulls or pushes. Create tests and temporary directories under scratchDirectory; do not invent a global /tmp path. Keep upstream inputs read-only.",
+                "executionGuidance": "This ACK pulled your task and accepted prerequisite directories. Complete text previews are supplied below; do not reread those unchanged files. Read local files when a preview is missing or truncated. Keep final outputs under outputDirectory: submit_task synchronizes the whole output directory automatically, and declared deliverables outside it are synchronized as well. Do not repeat those filesync pulls or pushes. Create tests and temporary directories under scratchDirectory; do not invent a global /tmp path. Keep upstream inputs read-only.",
                 "pulled": pulled,
                 "synced": _sync_task(arguments, task_id, exclude=["spec.md", "base/"]),
             }
@@ -943,6 +953,21 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
             if not isinstance(deliverables, list):
                 raise ValueError("deliverables must be a list")
             deliverables = _validate_task_deliverables(task_id, deliverables)
+            # b2: validate the conventional output directory before any
+            # write. A refused tree (symbolic link, redirected directory,
+            # non-regular entry, over the automatic-sync bounds) leaves the
+            # Task untouched so the Worker can fix the directory and resubmit
+            # the same candidate; the automatic mirror then runs as part of
+            # _sync_task below, after the explicit result/deliverable pushes.
+            workspace_files, workspace_error = _task_workspace_plan(arguments, task_id)
+            if workspace_error is not None:
+                return _workspace_sync_refusal_result(
+                    action=action,
+                    task=task,
+                    error=workspace_error,
+                    state_persisted=task.get("status") == "submitted",
+                )
+            sync_workspace = workspace_files > 0
             # TH-9: the completion report must carry a 3-5 item conclusions
             # array. Normalize before the strict check so whitespace-only
             # items cannot dodge it; the rejection happens before any write
@@ -1064,6 +1089,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                     task_id,
                     exclude=["spec.md", "base/"],
                     result_paths=deliverables,
+                    sync_workspace=sync_workspace,
                 )
                 if not synced:
                     return _sync_failure_result({
@@ -1095,6 +1121,8 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                         summary=f"submit_task: {task_id} ({status})",
                     ),
                 }
+                if sync_workspace:
+                    result["workspaceSync"] = {"mode": "auto", "files": workspace_files}
                 if conclusions_warnings:
                     result["warnings"] = conclusions_warnings
                 if not synced:
@@ -1256,6 +1284,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                 task_id,
                 exclude=["spec.md", "base/"],
                 result_paths=deliverables,
+                sync_workspace=sync_workspace,
             )
             result = {
                 "ok": True,
@@ -1271,6 +1300,8 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                     summary=f"submit_task: {task_id} ({status})",
                 ),
             }
+            if sync_workspace:
+                result["workspaceSync"] = {"mode": "auto", "files": workspace_files}
             if conclusions_warnings:
                 result["warnings"] = conclusions_warnings
             if not synced:

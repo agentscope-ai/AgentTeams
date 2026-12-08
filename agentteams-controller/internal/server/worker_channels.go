@@ -147,10 +147,10 @@ var reservedChannelSubpaths = map[string]bool{"types": true, "schemas": true}
 
 // ChannelsHandler proxies the worker channel-configuration endpoints.
 type ChannelsHandler struct {
-	client          client.Client
-	namespace       string
-	kubeMode        string
-	http            *http.Client
+	client    client.Client
+	namespace string
+	kubeMode  string
+	http      *http.Client
 	// longPollHTTP is used only for routes whose upstream holds the
 	// connection open (qrcode/status). The generic client's 5s timeout
 	// would cut every iLink status long-poll before it can return.
@@ -209,7 +209,7 @@ func (h *ChannelsHandler) defaultWorkerBaseURL(name string, env map[string]strin
 	return fmt.Sprintf("http://%s%s:%s", h.containerPrefix, name, port)
 }
 
-// channelsScope validates the worker name, enforces embedded mode and the 
+// channelsScope validates the worker name, enforces embedded mode and the
 // team boundary, and returns the upstream base URL. It writes the HTTP error
 // response itself and returns ok=false on any rejection.
 func (h *ChannelsHandler) channelsScope(w http.ResponseWriter, r *http.Request, name string) (string, bool) {

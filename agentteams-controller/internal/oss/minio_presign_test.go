@@ -193,8 +193,8 @@ func TestPresignGet_UnconfiguredPublicEndpoint(t *testing.T) {
 		StoragePrefix: "agentteams/agentteams-storage",
 		Bucket:        "agentteams-storage",
 		// PublicEndpoint intentionally left empty.
-		AccessKey:     "ak",
-		SecretKey:     "sk",
+		AccessKey: "ak",
+		SecretKey: "sk",
 	})
 
 	_, err := c.PresignGet(t.Context(), "humans/alice/files/a.txt", 5*time.Minute)

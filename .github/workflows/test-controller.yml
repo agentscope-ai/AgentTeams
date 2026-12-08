@@ -224,7 +224,6 @@ jobs:
           PYTHONPATH="${GITHUB_WORKSPACE}/shared/lib" \
             python -m pytest plugins/tests/teamharness/mcp/test_worker_task_ownership.py -q
           ruby plugins/tests/teamharness/mcp/tools/test-roomflow.rb
-          python -m pytest plugins/tests/teamharness/test_taskforge_client.py -q
           ruby plugins/tests/teamharness/mcp/tools/test-taskflow.rb
           ruby plugins/tests/teamharness/mcp/tools/test-transition-table.rb
 

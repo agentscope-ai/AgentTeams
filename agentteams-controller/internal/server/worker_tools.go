@@ -41,7 +41,7 @@ package server
 //
 // Authorization (same boundary as the approval proxy, #1216): admin/manager
 // any worker; L2 humans workers in their own teams (cross-team hides as 404,
-// W8 anti-probing — the authorizer allows the action so the handler can hide
+// anti-probing — the authorizer allows the action so the handler can hide
 // with 404 instead of the authorizer answering 403); team leaders read-only
 // (the authorizer denies the write action). Toggles that expand execution or
 // network reach may deserve a stricter gate than ordinary edits — when the
@@ -142,7 +142,7 @@ func (h *ToolsHandler) defaultWorkerBaseURL(name string, env map[string]string) 
 
 // toolsScope resolves the worker and its owning team, enforcing the shared
 // gates in order: embedded-only (uniform 503, no existence leak) -> worker
-// lookup (404) -> runtime-aware (400 for non-qwenpaw) -> W8 team scope
+// lookup (404) -> runtime-aware (400 for non-qwenpaw) -> team scope
 // (scoped callers: cross-team hides as 404). It returns the team object and
 // the upstream base URL.
 func (h *ToolsHandler) toolsScope(w http.ResponseWriter, r *http.Request, name string) (*v1beta1.Team, string, bool) {

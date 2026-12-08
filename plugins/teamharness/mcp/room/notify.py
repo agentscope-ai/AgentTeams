@@ -1,4 +1,4 @@
-# delegate/completion/attention notification sending (W1-a2: real module)
+# delegate/completion/attention notification sending (-a2: real module)
 from __future__ import annotations
 
 import json

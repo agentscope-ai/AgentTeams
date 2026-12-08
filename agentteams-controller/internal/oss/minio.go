@@ -500,7 +500,7 @@ func isSDKNotFound(err error) bool {
 	// Only a missing *object* is a not-found. A 404 for the bucket (wrong
 	// bucket name, missing bucket, IAM misconfiguration) must stay an error:
 	// mapping it to os.ErrNotExist would turn a deployment mistake into a
-	// delete-propagation event for the sync client (the D1 failure mode).
+	// delete-propagation event for the sync client (the failure mode).
 	switch resp.Code {
 	case "NoSuchBucket", "NoSuchUpload", "NoSuchVersion":
 		return false
@@ -533,7 +533,7 @@ func isSDKBucketGone(err error) bool {
 // out-of-band deletion leaves the cached client's location table intact, so
 // the request still reaches the store and gets the bucket-level 404). Probing
 // bucket existence before returning os.ErrNotExist keeps a storage failure
-// from reading as a deleted file — the same class of bug as D1's outage
+// from reading as a deleted file — the same class of bug as 's outage
 // handling. Every other error goes through classifySDKError, so a transport
 // fault is a retryable ErrStorageUnavailable, never a raw 500.
 func (c *MinIOClient) classifyKeyError(ctx context.Context, key string, err error) error {

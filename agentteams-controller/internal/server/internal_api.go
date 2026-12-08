@@ -12,7 +12,7 @@ package server
 // is set, authenticated with that shared bearer plus an RFC3339 timestamp
 // inside a ±5min window and an X-AT-Request-Id — never with the public claims
 // chain, and never routed by Higress. Adding it does not change any existing
-// public route (G1 closed-mode zero change).
+// public route (closed-mode zero change).
 
 import (
 	"crypto/subtle"

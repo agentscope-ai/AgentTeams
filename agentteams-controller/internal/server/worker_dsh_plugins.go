@@ -42,7 +42,7 @@
 //	GET  /api/v1/workers/{name}/dsh-plugins/operations/{task}  task state
 //
 // Discipline mirrors the worker coding-CLI surface (worker_coding_cli.go):
-// embedded-mode gate, W8 team scope (the findTeamMember predicate), team
+// embedded-mode gate, team scope (the findTeamMember predicate), team
 // leaders read-only, one operation per worker at a time (busy gate),
 // async task with an in-memory task map (pnpm operations can take minutes
 // on a weak box), audit-logged mutations.

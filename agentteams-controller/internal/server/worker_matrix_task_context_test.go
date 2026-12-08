@@ -8,6 +8,30 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 )
 
+func TestMatrixHistoryGapDoesNotRevokeTheCurrentMessageClaim(t *testing.T) {
+	room := "!room:test"
+	state := &service.WorkerMatrixState{
+		ActiveStart: service.WorkerStart{InstanceID: "instance", Runtime: "hermes", ProcessID: "process"},
+		Rooms: map[string]service.WorkerMatrixRoom{
+			room: {Gaps: []string{"gap"}, Backfill: map[string]service.WorkerMatrixGap{"gap": {FromToken: "history"}}},
+		},
+	}
+	input := &service.WorkerMatrixInput{RoomID: room}
+	execution := taskExecution{InstanceID: "instance", Runtime: "hermes", ProcessID: "process", Generation: 1, State: "active"}
+	if got := matrixRoomRecoveryMode(state, input, execution); got != "resume" {
+		t.Fatalf("current claim was revoked by a later gap: %s", got)
+	}
+	execution.Checkpoint = &taskCheckpoint{Operation: &taskOperation{State: "unknown"}}
+	if got := matrixRoomRecoveryMode(state, input, execution); got != "verify" {
+		t.Fatalf("active claim bypassed unknown-operation verification: %s", got)
+	}
+	execution.Checkpoint = nil
+	state.ActiveStart.ProcessID = "replacement"
+	if got := matrixRoomRecoveryMode(state, input, execution); got != "backfill" {
+		t.Fatalf("the replacement process inherited history admission: %s", got)
+	}
+}
+
 func TestVerifiedTaskNotificationDoesNotWaitForChatHistory(t *testing.T) {
 	f := newMatrixExecutionFixture(t, nil)
 	id := strings.Repeat("b", 32)

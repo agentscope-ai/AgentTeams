@@ -17,6 +17,9 @@ own Matrix device and commits native input before acknowledging it as read.
   available context. A Harness must not make optional older history retrieval
   a dependency again when reconstructing a native conversation. This does not
   authorize replaying a previous operation that is still being verified.
+- A newly discovered gap gates new admissions. An active execution keeps its
+  history admission while the same Worker process owns it. A replacement
+  process evaluates history before claiming the message again.
 - Task assignment, approvals and tool-side-effect verification retain their
   existing authority and ownership checks. A saved reply can be delivered
   using its original transaction and verified bytes; it does not require

@@ -7,6 +7,7 @@
 //     team. Events without a target team (e.g. capability changes on a
 //     human) appear only in unscoped queries.
 //   - scoped readers (team leader, L2 human): ?team= is mandatory; a
+//
 // cross-team read is hidden as 404 (anti-probing), never 403.
 //
 // Degradation: a storage failure or a malformed audit object degrades to

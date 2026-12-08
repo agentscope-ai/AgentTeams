@@ -6,7 +6,7 @@
 // opaque residual (tasks[] plan nodes, execution identity, task_notifications,
 // task_origin, reply_route, handoff fields, submission fields, ...) lives in
 // tasks.metadata_json. The controller never decomposes the document beyond
-// the typed-field overlay below — it sends the document verbatim to 
+// the typed-field overlay below — it sends the document verbatim to
 // (PUT /internal/v1/tasks/{id}/meta) and rebuilds the document from
 // "metadata_json residual + typed row fields" on read-back, so round-trip
 // stability holds regardless of how much of the document the service mirrors

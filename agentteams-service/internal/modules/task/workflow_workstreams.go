@@ -152,7 +152,7 @@ func ensureWorkstreamInstanceTx(ctx context.Context, tx *sql.Tx, projectUID, tea
 	return rep, nil
 }
 
-// linkTaskToWorkstreamTx is the A1 task-side of the U6 lazy hook 
+// linkTaskToWorkstreamTx is the A1 task-side of the U6 lazy hook
 // wiring, L414-426): it ensures the team's workstream instance (creating it
 // lazily when the task is the first team-scoped work), upserts the task's
 // node in that instance, and records the back-link on the task row — all in

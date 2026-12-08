@@ -58,14 +58,14 @@ type ExternalAgentSpec struct {
 	Role string `json:"role,omitempty"`
 	// MatrixHandle is the Matrix user localpart registered at exchange time
 	// (defaults to Name when empty).
-	MatrixHandle string `json:"matrixHandle,omitempty"`
-	DisplayName  string `json:"displayName,omitempty"`
+	MatrixHandle string     `json:"matrixHandle,omitempty"`
+	DisplayName  string     `json:"displayName,omitempty"`
 	JoinCodes    []JoinCode `json:"joinCodes,omitempty"`
 }
 
 // ExternalAgentStatus tracks the binding lifecycle of an ExternalAgent.
 type ExternalAgentStatus struct {
-	Status string `json:"status,omitempty"`
+	Status       string `json:"status,omitempty"`
 	MatrixUserID string `json:"matrixUserId,omitempty"`
 	// BindingTokenHash is the SHA-256 hex of the issued opaque binding token.
 	BindingTokenHash string `json:"bindingTokenHash,omitempty"`

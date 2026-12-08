@@ -412,7 +412,7 @@ func roleInList(role string, roles []string) bool {
 	return false
 }
 
-// insertApprovalNodeEvent appends one approval-gate workflow event (the 
+// insertApprovalNodeEvent appends one approval-gate workflow event (the
 // timeline / lifecycle mechanism: seq = COALESCE(MAX(seq),0)+1 per
 // instance, source 'live').
 func insertApprovalNodeEvent(ctx context.Context, tx *sql.Tx, projectUID, instanceID, nodeKey, eventType, fromStatus, toStatus, assigneeType, assigneeID string, nodeVersion int64, c Caller, a *WorkflowApproval, now time.Time) error {

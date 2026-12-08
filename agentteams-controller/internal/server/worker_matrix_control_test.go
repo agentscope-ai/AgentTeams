@@ -14,8 +14,26 @@ import (
 )
 
 func TestEndedGroupControlQueuesOriginalSupplement(t *testing.T) {
+	t.Run("group", func(t *testing.T) {
+		const run = "7be7dc31a236472b91705e045bf3471e"
+		checkQueuedSupplement(t, run, service.GroupControlEvent, map[string]any{
+			"version": 1, "action": "steer", "body": "additional input",
+			"targets": []any{map[string]any{"agent_id": "@alice:test", "run_id": run}},
+		})
+	})
+	t.Run("direct", func(t *testing.T) {
+		const run = "$original"
+		checkQueuedSupplement(t, run, "m.room.message", map[string]any{
+			"msgtype": "m.text", "body": "additional input",
+			"com.agentteams.control": map[string]any{"action": "steer", "agent_id": "@alice:test", "run_id": run},
+		})
+	})
+}
+
+func checkQueuedSupplement(t *testing.T, run, eventType string, content map[string]any) {
+	t.Helper()
 	f := newMatrixExecutionFixture(t, nil)
-	const room, event, sender, run = "!room:test", "$late", "@human:test", "7be7dc31a236472b91705e045bf3471e"
+	const room, event, sender = "!room:test", "$late", "@human:test"
 	const worker = "runtime-alice"
 	var alice v1beta1.Worker
 	if err := f.h.deps.Client.Get(t.Context(), client.ObjectKey{Namespace: "default", Name: "alice"}, &alice); err != nil {
@@ -27,11 +45,11 @@ func TestEndedGroupControlQueuesOriginalSupplement(t *testing.T) {
 	}
 	_, etag, _ := f.h.store.Load(t.Context(), worker)
 	input := service.WorkerMatrixInput{RoomID: room, EventID: event, Intent: "control",
-		Input: service.WorkerMatrixContent{Sender: sender, Type: service.GroupControlEvent,
-			Content: map[string]any{"version": 1, "action": "steer", "body": "additional input",
-				"targets": []any{map[string]any{"agent_id": "@alice:test", "run_id": run}}}}}
-	if _, _, err := f.h.store.Ingest(t.Context(), worker, f.start, etag, service.WorkerMatrixConsumer{}, []service.WorkerMatrixInput{input}, nil); err != nil {
-		t.Fatal(err)
+		Input: service.WorkerMatrixContent{Sender: sender, Type: eventType, Content: content}}
+	key := service.WorkerMatrixEventKey(room, event)
+	inbox, _, err := f.h.store.Ingest(t.Context(), worker, f.start, etag, service.WorkerMatrixConsumer{}, []service.WorkerMatrixInput{input}, nil)
+	if err != nil || len(inbox.GroupControls) != 1 || inbox.GroupControls[0] != key {
+		t.Fatalf("supplement was not retained for recovery: %+v %v", inbox, err)
 	}
 	request := func(action string, handler http.HandlerFunc, fields map[string]any) *httptest.ResponseRecorder {
 		t.Helper()
@@ -61,9 +79,8 @@ func TestEndedGroupControlQueuesOriginalSupplement(t *testing.T) {
 			t.Fatalf("queue: %+v", got)
 		}
 	}
-	key := service.WorkerMatrixEventKey(room, event)
 	stored, err := f.h.store.Input(t.Context(), worker, key)
-	if err != nil || stored.EventID != event || stored.Input.Type != service.GroupControlEvent ||
+	if err != nil || stored.EventID != event || stored.Input.Type != eventType ||
 		stored.Input.Sender != sender || stored.Input.Content["body"] != "additional input" ||
 		stored.Intent != "message" || stored.Work == nil || stored.Work.Kind != "message" ||
 		stored.NativeCommit != nil || len(stored.Execution) != 0 {

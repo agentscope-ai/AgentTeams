@@ -6,7 +6,9 @@ This ledger records pending work, not proof of inference or Task completion.
 import hashlib
 import json
 import os
+from pathlib import Path
 import subprocess
+import tempfile
 import urllib.error
 from urllib.parse import quote
 
@@ -197,16 +199,28 @@ class WorkerMatrix:
 
     def group_run(self, run_id, action=None, **fields):
         path = "runtime/matrix/group-runs/" + quote(run_id, safe="")
+        # Native runners and their Matrix consumers may call through separate
+        # processes. Keep a failed close retryable for this Worker start.
+        key = hashlib.sha256(json.dumps([self.recovery.process, run_id]).encode()).hexdigest()
+        closing = Path(tempfile.gettempdir()) / ("agentteams-matrix-close-" + key)
         if action is not None:
+            if action == "end":
+                closing.touch(mode=0o600)
             snapshot = self.start()
-            return self.recovery.request("POST", path, {"action": action, "instance_id": snapshot["instance_id"],
+            saved = self.recovery.request("POST", path, {"action": action, "instance_id": snapshot["instance_id"],
                                                         "process_id": self.recovery.process, **fields})
+            if action == "end":
+                closing.unlink(missing_ok=True)
+            return saved
         try:
-            return self.recovery.request("GET", path)
+            run = self.recovery.request("GET", path)
         except RecoveryConflict as error:
             if isinstance(error.__cause__, urllib.error.HTTPError) and error.__cause__.code == 404:
                 return None
             raise
+        if (not run["ended"] and run["owner"]["process_id"] == self.recovery.process and closing.is_file()):
+            return self.group_run(run_id, "end")
+        return run
 
     def prepare_group_input(self, room, account, raw):
         from runtime_control import group_control_target

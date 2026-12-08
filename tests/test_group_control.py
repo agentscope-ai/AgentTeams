@@ -2,11 +2,31 @@ from pathlib import Path
 import sys
 from unittest.mock import Mock, patch
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "shared/lib"))
 
 from runtime_control import group_control_target
 from group_matrix import GroupRun
 from worker_matrix_state import WorkerMatrix, dispatch_input, matrix_event_key
+
+
+def test_pending_supplement_can_retry_failed_run_closure(tmp_path):
+    start = {"instance_id": "worker", "process_id": "process", "runtime": "codex"}
+    recovery = Mock(process=start["process_id"])
+    matrix = WorkerMatrix("codex", recovery=recovery)
+    matrix.start = Mock(return_value={"instance_id": start["instance_id"]})
+    original = {"room_id": "!room:test", "controllers": ["@human:test"], "owner": start, "ended": False}
+    completed = {**original, "ended": True}
+    recovery.request.side_effect = [OSError("storage unavailable"), original, completed, completed]
+    run_id = "b" * 32
+    with patch("tempfile.gettempdir", return_value=str(tmp_path)):
+        with pytest.raises(OSError, match="storage unavailable"):
+            matrix.group_run(run_id, "end")
+        assert matrix.group_run(run_id) == completed
+        assert matrix.group_run(run_id) == completed
+    assert [call.args[0] for call in recovery.request.call_args_list] == ["POST", "GET", "POST", "GET"]
+    assert not list(tmp_path.iterdir())
 
 
 def test_idle_matrix_sync_queues_the_original_supplement_after_worker_restart():

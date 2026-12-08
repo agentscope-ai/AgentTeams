@@ -23,7 +23,9 @@
 set -uo pipefail
 
 MINIO_IMG="higress-registry.cn-hangzhou.cr.aliyuncs.com/higress/minio:20260216"
-RUSTFS_IMG="rustfs/rustfs:1.0.3"
+# E2E_RUSTFS_IMG overrides the migration-target engine (upgrade drills, e.g.
+# 1.0.3 -> 1.0.4 compatibility re-runs); the documented default stays 1.0.3.
+RUSTFS_IMG="${E2E_RUSTFS_IMG:-rustfs/rustfs:1.0.3}"
 MC_IMG="higress-registry.cn-hangzhou.cr.aliyuncs.com/higress/mc:20260216"
 
 WORKDIR="${E2E_WORKDIR:-$(mktemp -d "${TMPDIR:-/tmp}/e2e-externals3.XXXXXX")}"

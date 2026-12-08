@@ -161,8 +161,12 @@ func (l *ManagerConfigStore) PutManagerRuntimeConfig(ctx context.Context, doc me
 	if doc.Desired.ChannelPolicy == nil {
 		doc.Desired.ChannelPolicy = &v1beta1.ChannelPolicySpec{}
 	}
-	if err := preserveRuntimeConfigGeneration(ctx, l.OSS, key, &doc); err != nil {
+	changed, err := preserveRuntimeConfigGeneration(ctx, l.OSS, key, &doc)
+	if err != nil {
 		return err
+	}
+	if !changed {
+		return nil // Effective content unchanged: no rewrite, no version bump, no storage churn.
 	}
 	payload, err := yaml.Marshal(doc)
 	if err != nil {
@@ -188,15 +192,34 @@ func (l *ManagerConfigStore) updateManagerRuntimeAllowFrom(ctx context.Context, 
 		doc.Desired.ChannelPolicy = &v1beta1.ChannelPolicySpec{}
 	}
 	ids := doc.Desired.ChannelPolicy.GroupAllowExtra
-	if human && add {
-		groupPresent, dmPresent := false, false
-		for _, id := range ids {
-			groupPresent = groupPresent || id == matrixID
+	groupPresent := false
+	for _, id := range ids {
+		if id == matrixID {
+			groupPresent = true
+			break
 		}
-		for _, id := range doc.Desired.ChannelPolicy.DmAllowExtra {
-			dmPresent = dmPresent || id == matrixID
+	}
+	dmIDs := doc.Desired.ChannelPolicy.DmAllowExtra
+	dmPresent := false
+	for _, id := range dmIDs {
+		if id == matrixID {
+			dmPresent = true
+			break
 		}
-		if groupPresent && dmPresent {
+	}
+	// Idempotent membership update: re-adding a member that is already
+	// present (or removing one that is absent) must not rewrite the
+	// document. Re-appending an existing ID would only change the list
+	// order, which the content-based version check treats as a
+	// configuration change and bumps the generation on every reconcile.
+	if !human {
+		if (add && groupPresent) || (!add && !groupPresent) {
+			return backend.UsesMemberRuntimeConfig(doc.Member.Runtime), nil
+		}
+	} else {
+		// L1 humans need both DM and group sender permission; skip only
+		// when both lists already reflect the requested membership.
+		if (add && groupPresent && dmPresent) || (!add && !groupPresent && !dmPresent) {
 			return backend.UsesMemberRuntimeConfig(doc.Member.Runtime), nil
 		}
 	}
@@ -211,27 +234,29 @@ func (l *ManagerConfigStore) updateManagerRuntimeAllowFrom(ctx context.Context, 
 	}
 	doc.Desired.ChannelPolicy.GroupAllowExtra = next
 	if human {
-		ids := doc.Desired.ChannelPolicy.DmAllowExtra
-		next := make([]string, 0, len(ids)+1)
-		for _, id := range ids {
+		dmNext := make([]string, 0, len(dmIDs)+1)
+		for _, id := range dmIDs {
 			if id != matrixID {
-				next = append(next, id)
+				dmNext = append(dmNext, id)
 			}
 		}
 		if add {
-			next = append(next, matrixID)
+			dmNext = append(dmNext, matrixID)
 		}
-		doc.Desired.ChannelPolicy.DmAllowExtra = next
+		doc.Desired.ChannelPolicy.DmAllowExtra = dmNext
 	}
-	if err := preserveRuntimeConfigGeneration(ctx, l.OSS, key, &doc); err != nil {
-		return true, err
-	}
-	payload, err := yaml.Marshal(doc)
+	changed, err := preserveRuntimeConfigGeneration(ctx, l.OSS, key, &doc)
 	if err != nil {
 		return true, err
 	}
-	if err := l.OSS.PutObject(ctx, key, payload); err != nil {
-		return true, err
+	if changed {
+		payload, err := yaml.Marshal(doc)
+		if err != nil {
+			return true, err
+		}
+		if err := l.OSS.PutObject(ctx, key, payload); err != nil {
+			return true, err
+		}
 	}
 	// Legacy Harnesses consume openclaw.json as well as the role contract.
 	return backend.UsesMemberRuntimeConfig(doc.Member.Runtime), nil

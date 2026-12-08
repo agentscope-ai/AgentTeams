@@ -1,0 +1,41 @@
+package auth
+
+import "testing"
+
+func TestAuthorizeTaskForgeMatrix(t *testing.T) {
+	cases := []struct {
+		name   string
+		role   string
+		kind   string
+		action Action
+		allow  bool
+	}{
+		{"admin task get", RoleAdmin, "task", ActionGet, true},
+		{"manager task get", RoleManager, "task", ActionGet, true},
+		{"manager task update", RoleManager, "task", ActionUpdate, false},
+		{"human task get", RoleHuman, "task", ActionGet, true},
+		{"human task create", RoleHuman, "task", ActionCreate, true},
+		{"human task delete", RoleHuman, "task", ActionDelete, false},
+		{"admin task delete (restore)", RoleAdmin, "task", ActionDelete, true},
+		{"worker task delete (restore)", RoleWorker, "task", ActionDelete, false},
+		{"leader task delete (restore)", RoleTeamLeader, "task", ActionDelete, false},
+		{"leader task update", RoleTeamLeader, "task", ActionUpdate, true},
+		{"worker task update", RoleWorker, "task", ActionUpdate, true},
+		{"worker task create", RoleWorker, "task", ActionCreate, false},
+		{"human checkpoint get", RoleHuman, "checkpoint", ActionGet, true},
+		{"worker checkpoint update", RoleWorker, "checkpoint", ActionUpdate, false},
+		{"manager loop get", RoleManager, "loop", ActionGet, true},
+		{"human loop get", RoleHuman, "loop", ActionGet, false},
+		{"admin runner update", RoleAdmin, "runner-module", ActionUpdate, true},
+		{"manager runner get", RoleManager, "runner-module", ActionGet, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			caller := &CallerIdentity{Role: tc.role, Username: "u", Team: "alpha"}
+			err := (&Authorizer{}).Authorize(caller, AuthzRequest{Action: tc.action, ResourceKind: tc.kind, ResourceTeam: "alpha"})
+			if (err == nil) != tc.allow {
+				t.Fatalf("allow=%v err=%v", tc.allow, err)
+			}
+		})
+	}
+}

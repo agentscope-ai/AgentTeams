@@ -200,7 +200,8 @@ expected_skills = {
   "agent" => {
     "task-diagnosis" => %w[leader manager],
     "mcporter" => %w[leader worker manager remote-member],
-    "find-skills" => %w[leader worker manager remote-member]
+    "find-skills" => %w[leader worker manager remote-member],
+    "nmh-decision-questions" => %w[leader worker remote-member]
   },
   "team" => {
     "communication" => %w[leader worker manager remote-member],

@@ -109,6 +109,74 @@ func TestTaskCreateNeedsNoModelCopyOfCapturedRequest(t *testing.T) {
 	}
 }
 
+func TestTaskSourceAcceptsOnlyPromotedGroupSupplement(t *testing.T) {
+	h, store := taskCreateFixture(t)
+	const room, event, sender, body = "!source:test", "$late", "@human:test", "Independent follow-up"
+	taskCreateSourceServer(t, h, func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"event_id": event, "room_id": room, "sender": sender,
+			"type": service.GroupControlEvent, "content": map[string]any{"body": body}})
+	})
+	creds := &service.FileCredentialStore{Dir: t.TempDir()}
+	if err := creds.Save(t.Context(), "lead-cr", &service.WorkerCredentials{MatrixToken: "leader-token"}); err != nil {
+		t.Fatal(err)
+	}
+	h.coordination.deps.Provisioner = service.NewProvisioner(service.ProvisionerConfig{Creds: creds})
+	read := func() (string, int) {
+		return h.coordination.taskSourceRequestFor(t.Context(), "worker", "lead-cr", room, event, sender)
+	}
+	if _, status := read(); status != http.StatusForbidden {
+		t.Fatalf("unpromoted control result: %d", status)
+	}
+	const prefix = "agents/lead-runtime"
+	input := service.WorkerMatrixInput{SchemaVersion: 1, Kind: "WorkerMatrixEvent", MemberPrefix: prefix,
+		RoomID: room, EventID: event, Intent: "message", Work: &service.WorkerMatrixWork{Kind: "message"},
+		PromotedFor: "@other:test", Input: service.WorkerMatrixContent{Sender: sender, Type: service.GroupControlEvent,
+			Content: map[string]any{"body": body}}}
+	save := func() {
+		t.Helper()
+		data, err := json.Marshal(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.PutObject(t.Context(), prefix+"/runtime/matrix/events/"+service.WorkerMatrixEventKey(room, event)+".json", data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save()
+	if _, status := read(); status != http.StatusForbidden {
+		t.Fatalf("foreign promotion result: %d", status)
+	}
+	input.PromotedFor = "@lead:test"
+	save()
+	if got, status := read(); status != 0 || got != body {
+		t.Fatalf("promoted control result: %d %q", status, got)
+	}
+	input.Input.Content["body"] = "Changed input"
+	save()
+	if _, status := read(); status != http.StatusForbidden {
+		t.Fatalf("changed promotion result: %d", status)
+	}
+	input.Input.Content["body"] = body
+	save()
+	history := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/_matrix/client/v3/rooms/!source:test/messages" || !strings.Contains(r.URL.Query().Get("filter"), service.GroupControlEvent) {
+			t.Errorf("frontier request did not include promoted event candidates: %s", r.URL)
+		}
+		rows := []map[string]any{
+			{"event_id": "$unpromoted", "sender": sender, "type": service.GroupControlEvent, "content": map[string]any{"body": "Undelivered steer"}},
+			{"event_id": "$newer", "sender": sender, "type": "m.room.message", "content": map[string]any{"body": "Newer input", "msgtype": "m.text"}},
+			{"event_id": event, "sender": sender, "type": service.GroupControlEvent, "content": map[string]any{"body": body}},
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"chunk": rows})
+	}))
+	t.Cleanup(history.Close)
+	h.coordination.deps.MatrixConfig.ServerURL = history.URL
+	updates, status := h.coordination.taskNewerInputsFor(t.Context(), "worker", "lead-cr", room, sender, event)
+	if status != 0 || len(updates) != 1 || updates[0]["eventId"] != "$newer" {
+		t.Fatalf("promoted frontier result: %d %+v", status, updates)
+	}
+}
+
 func TestTaskCreateRejectsUnverifiedSourceBeforeRegistration(t *testing.T) {
 	for _, kind := range []string{"unavailable", "wrong_sender", "wrong_event", "wrong_room", "redacted", "not_message"} {
 		t.Run(kind, func(t *testing.T) {

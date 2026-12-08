@@ -2,10 +2,84 @@ from pathlib import Path
 import sys
 from unittest.mock import Mock, patch
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "shared/lib"))
 
 from runtime_control import group_control_target
 from group_matrix import GroupRun
+from worker_matrix_state import WorkerMatrix, dispatch_input, matrix_event_key
+
+
+def test_pending_supplement_can_retry_failed_run_closure(tmp_path):
+    start = {"instance_id": "worker", "process_id": "process", "runtime": "codex"}
+    recovery = Mock(process=start["process_id"])
+    matrix = WorkerMatrix("codex", recovery=recovery)
+    matrix.start = Mock(return_value={"instance_id": start["instance_id"]})
+    original = {"room_id": "!room:test", "controllers": ["@human:test"], "owner": start, "ended": False}
+    completed = {**original, "ended": True}
+    recovery.request.side_effect = [OSError("storage unavailable"), original, completed, completed]
+    run_id = "b" * 32
+    with patch("tempfile.gettempdir", return_value=str(tmp_path)):
+        with pytest.raises(OSError, match="storage unavailable"):
+            matrix.group_run(run_id, "end")
+        assert matrix.group_run(run_id) == completed
+        assert matrix.group_run(run_id) == completed
+    assert [call.args[0] for call in recovery.request.call_args_list] == ["POST", "GET", "POST", "GET"]
+    assert not list(tmp_path.iterdir())
+
+
+def test_idle_matrix_sync_queues_the_original_supplement_after_worker_restart():
+    from io import BytesIO
+    from urllib.error import HTTPError
+
+    room, sender, agent, run_id = "!room:test", "@human:test", "@worker:test", "a" * 32
+    key = matrix_event_key(room, "$late")
+    start = {"process_id": "worker-after-restart", "runtime": "codex", "instance_id": "instance"}
+    snapshot = {"state": {"active_start": start, "group_controls": [key]}}
+    record = {"room_id": room, "event_id": "$late", "intent": "control", "input": {"type": "com.agentteams.group_control",
+              "sender": sender, "content": {"version": 1, "action": "steer", "body": "supplement",
+              "targets": [{"agent_id": agent, "run_id": run_id}]}}}
+    config = {"member": {"matrixUserId": agent}}
+    matrix = WorkerMatrix("codex", recovery=Mock())
+    matrix.load = Mock(return_value=snapshot)
+    matrix.input = Mock(return_value=record)
+    matrix.group_run = Mock(return_value={"room_id": room, "controllers": [sender], "owner": start, "ended": False})
+    def transport(method, path, body=None):
+        assert method == "GET", "Queueing does not send a Matrix read receipt"
+        if path.endswith("/whoami"):
+            return {"user_id": agent}
+        if path.endswith("/state/m.room.encryption/"):
+            raise HTTPError(path, 404, "Not found", {}, BytesIO(b'{"errcode":"M_NOT_FOUND"}'))
+        if path.endswith("/joined_members"):
+            return {"joined": {agent: {}, sender: {}}}
+        raise AssertionError(path)
+
+    def settle(_key, action, **fields):
+        assert _key == key
+        assert action == "queue_ended" and fields == {"run_id": run_id}
+        if not failures:
+            failures.append("write failed")
+            raise OSError("write failed")
+        record.update(intent="message", promoted_for=agent)
+        return {"status": "queued"}
+
+    failures = []
+    with patch("group_matrix._config", return_value=config), patch.object(GroupRun, "_matrix_request", side_effect=transport), \
+            patch.object(matrix, "group_control", side_effect=settle) as update:
+        matrix.recover_group_controls(snapshot)
+        update.assert_not_called()
+        matrix.group_run.return_value["owner"] = {**start, "process_id": "stopped-worker"}
+        matrix.recover_group_controls(snapshot)
+        matrix.recover_group_controls(snapshot)
+        matrix.recover_group_controls(snapshot)
+    assert update.call_count == 2
+    source = dispatch_input(record)
+    assert source["event_id"] == "$late" and source["room_id"] == room
+    assert source["input"] == {"sender": sender, "type": "m.room.message",
+                               "content": {"msgtype": "m.text", "body": "supplement",
+                                           "m.mentions": {"user_ids": [agent]}}}
+    assert record["input"]["type"] == "com.agentteams.group_control"
 
 
 def test_group_supplement_targets_only_the_current_agent_and_run():
@@ -20,6 +94,18 @@ def test_group_supplement_targets_only_the_current_agent_and_run():
     assert group_control_target(raw, "@other:test") is None
     raw["content"]["action"] = "stop"
     assert group_control_target(raw, "@first:test") is None
+
+
+def test_closed_run_leaves_late_controls_to_the_persistent_inbox():
+    ledger, request = Mock(), Mock(return_value={"event_id": "$complete"})
+    run = GroupRun("codex", {"room": "!room:test", "run_id": "a" * 32,
+                            "message_run": "$start", "controllers": ["@human:test"],
+                            "recover_controls": True}, ledger=ledger, request=request)
+    with patch.object(run, "poll") as poll:
+        run.close("completed")
+        poll.assert_not_called()
+    ledger.group_run.assert_called_once_with("a" * 32, "end")
+    assert request.call_args.args[-1]["com.agentteams.execution"]["status"] == "completed"
 
 
 def test_terminal_group_receipt_can_be_delivered_by_a_later_turn():

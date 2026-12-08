@@ -70,6 +70,7 @@ type WorkerMatrixState struct {
 	MemberPrefix  string                          `json:"member_prefix"`
 	ActiveStart   WorkerStart                     `json:"active_start"`
 	Pending       []string                        `json:"pending"`
+	GroupControls []string                        `json:"group_controls,omitempty"`
 	Consumers     map[string]WorkerMatrixConsumer `json:"consumers"`
 	Rooms         map[string]WorkerMatrixRoom     `json:"rooms"`
 }
@@ -106,6 +107,7 @@ type WorkerMatrixInput struct {
 	Input         WorkerMatrixContent       `json:"input"`
 	InputState    string                    `json:"input_state"`
 	Intent        string                    `json:"intent"`
+	PromotedFor   string                    `json:"promoted_for,omitempty"`
 	Work          *WorkerMatrixWork         `json:"work,omitempty"`
 	NativeCommit  *WorkerMatrixNativeCommit `json:"native_commit,omitempty"`
 	Execution     json.RawMessage           `json:"execution,omitempty"`
@@ -118,6 +120,19 @@ type WorkerMatrixGroupControl struct {
 	Status string      `json:"status"`
 	Reason string      `json:"reason,omitempty"`
 	Acked  bool        `json:"acked,omitempty"`
+}
+
+func (input *WorkerMatrixInput) DirectExecutionControl() map[string]any {
+	if input.Intent == "control" && input.Input.Type == "m.room.message" {
+		control, _ := input.Input.Content["com.agentteams.control"].(map[string]any)
+		return control
+	}
+	return nil
+}
+
+func (input *WorkerMatrixInput) needsControlRecovery() bool {
+	return input.Intent == "control" &&
+		(input.Input.Type == GroupControlEvent || input.DirectExecutionControl()["action"] == "steer")
 }
 
 // WorkerMatrixStore commits the cursor and pending index only after all input
@@ -288,13 +303,18 @@ func sameWorkerMatrixInput(a, b WorkerMatrixInput) bool {
 	a.InputState, b.InputState = "received", "received"
 	a.NativeCommit, b.NativeCommit = nil, nil
 	a.Execution, b.Execution = nil, nil
+	if a.PromotedFor != "" && b.Intent == "control" && b.Work == nil {
+		// Matrix can replay the original control after it has been queued.
+		a.Intent, a.Work = "control", nil
+	}
+	a.PromotedFor = ""
 	x, err := json.Marshal(a)
 	y, otherErr := json.Marshal(b)
 	return err == nil && otherErr == nil && bytes.Equal(x, y)
 }
 
 func (input *WorkerMatrixInput) needsPending() (bool, error) {
-	if input.Intent == "control" && input.Input.Type == GroupControlEvent && len(input.Execution) != 0 {
+	if input.Intent == "control" && (input.Input.Type == GroupControlEvent || input.DirectExecutionControl() != nil) && len(input.Execution) != 0 {
 		var control WorkerMatrixGroupControl
 		if err := json.Unmarshal(input.Execution, &control); err != nil {
 			return false, fmt.Errorf("%w: unreadable group control: %v", ErrWorkerStateInvalid, err)
@@ -330,7 +350,7 @@ func (s *WorkerMatrixStore) persistInputs(ctx context.Context, name string, stat
 		if !strings.HasPrefix(input.RoomID, "!") || !strings.HasPrefix(input.EventID, "$") || !strings.HasPrefix(input.Input.Sender, "@") || input.Input.Type == "" || input.Input.Content == nil || !slices.Contains([]string{"context", "message", "task_notification", "control"}, input.Intent) {
 			return nil, fmt.Errorf("%w: complete accepted Matrix input required", ErrWorkerStateInvalid)
 		}
-		if (input.MemberPrefix != "" && input.MemberPrefix != state.MemberPrefix) || (input.SchemaVersion != 0 && input.SchemaVersion != 1) || (input.InputState != "" && input.InputState != "received") || input.NativeCommit != nil || input.Execution != nil {
+		if (input.MemberPrefix != "" && input.MemberPrefix != state.MemberPrefix) || (input.SchemaVersion != 0 && input.SchemaVersion != 1) || (input.InputState != "" && input.InputState != "received") || input.NativeCommit != nil || input.Execution != nil || input.PromotedFor != "" {
 			return nil, fmt.Errorf("%w: input scope/version or forged native receipt", ErrWorkerStateInvalid)
 		}
 		if input.Work != nil && ((input.Work.Kind != "task" && input.Work.Kind != "message") || (input.Work.Kind == "task" && (!workerStateName.MatchString(input.Work.TeamID) || !workerStateName.MatchString(input.Work.TaskID)))) {
@@ -389,8 +409,11 @@ func (s *WorkerMatrixStore) Ingest(ctx context.Context, name string, start Worke
 	for i, key := range keys {
 		if key != "" && !slices.Contains(state.Pending, key) {
 			state.Pending = append(state.Pending, key)
+			if inputs[i].needsControlRecovery() {
+				state.GroupControls = append(state.GroupControls, key)
+			}
 			if inputs[i].Intent == "control" && inputs[i].Input.Type == GroupControlEvent {
-				continue // Control polling has its own cursor and cannot anchor a native-history gap.
+				continue // Control events cannot anchor a native-history gap.
 			}
 			// A filtered limited window has no right-hand queue anchor until
 			// the next accepted input arrives in its room.
@@ -490,6 +513,7 @@ func (s *WorkerMatrixStore) Retire(ctx context.Context, name string, start Worke
 		}
 	}
 	state.Pending = slices.DeleteFunc(state.Pending, func(key string) bool { return key == eventKey })
+	state.GroupControls = slices.DeleteFunc(state.GroupControls, func(key string) bool { return key == eventKey })
 	_, _, err = s.commit(ctx, state, etag)
 	return err
 }

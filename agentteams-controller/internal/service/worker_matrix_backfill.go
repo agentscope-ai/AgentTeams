@@ -49,14 +49,23 @@ func (s *WorkerMatrixStore) Backfill(ctx context.Context, name string, start Wor
 		return nil, "", err
 	}
 	insert := []string{}
-	for _, key := range keys {
+	var through string
+	for i, key := range keys {
+		input := inputs[i]
+		group := input.Intent == "control" && input.Input.Type == GroupControlEvent
+		if !group {
+			through = input.EventID
+		}
 		if key != "" && key != WorkerMatrixEventKey(page.RoomID, gap.Until) && !slices.Contains(state.Pending, key) && !slices.Contains(insert, key) {
+			if input.needsControlRecovery() {
+				state.GroupControls = append(state.GroupControls, key)
+			}
 			insert = append(insert, key)
 		}
 	}
 	state.Pending = slices.Insert(state.Pending, before, insert...)
-	if len(inputs) > 0 && gap.Before == "" && room.Gaps[len(room.Gaps)-1] == page.GapID && room.Through == gap.Until {
-		room.Through = inputs[len(inputs)-1].EventID
+	if through != "" && gap.Before == "" && room.Gaps[len(room.Gaps)-1] == page.GapID && room.Through == gap.Until {
+		room.Through = through
 	}
 	if len(insert) > 0 {
 		// Consecutive filtered windows can share a right-hand anchor.

@@ -351,6 +351,8 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("GET /api/v1/runtime/matrix/events/{key}/execution", mw.Authenticate(http.HandlerFunc(workerMatrix.GetExecution)))
 	mux.Handle("POST /api/v1/runtime/matrix/events/{key}/execution", mw.Authenticate(http.HandlerFunc(workerMatrix.UpdateExecution)))
 	mux.Handle("POST /api/v1/runtime/matrix/events/{key}/group-control", mw.Authenticate(http.HandlerFunc(workerMatrix.UpdateGroupControl)))
+	mux.Handle("GET /api/v1/runtime/matrix/group-runs/{run}", mw.Authenticate(http.HandlerFunc(workerMatrix.GetGroupRun)))
+	mux.Handle("POST /api/v1/runtime/matrix/group-runs/{run}", mw.Authenticate(http.HandlerFunc(workerMatrix.UpdateGroupRun)))
 	projh.taskAssigned = s.coordination.wakeRunner
 	if deps.APIReader != nil {
 		projh.configReader = deps.APIReader

@@ -134,6 +134,11 @@ def execute(request):
             result = []
             for item in request['events']:
                 event_id, source = item['event_id'], item['input']
+                if source['type'] == 'com.agentteams.group_control':
+                    prepared = matrix.prepare_group_input(room, request['account'], {**source, 'event_id': event_id})
+                    if prepared:
+                        result.append(prepared)
+                    continue
                 intent, task_id = item.get('intent'), None
                 previous = matrix.input(matrix_event_key(room, event_id))
                 if previous:
@@ -158,7 +163,11 @@ def execute(request):
         if action == 'matrix.pending':
             return matrix.pending(request['snapshot'])
         if action == 'matrix.input':
-            return matrix.input(request['event_key'])
+            record = matrix.input(request['event_key'])
+            if request.get('dispatch'):
+                from worker_matrix_state import dispatch_input
+                return dispatch_input(record)
+            return record
         if action == 'matrix.backfill':
             return matrix.backfill(request['snapshot'], request['page'])
         if action == 'matrix.native.get':

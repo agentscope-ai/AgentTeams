@@ -168,11 +168,29 @@ class WorkerMatrix:
                             inputs, rooms, **({"quarantine": quarantine} if quarantine else {}))
         return self.recover_group_controls(saved)
 
-    def pending(self, snapshot):
+    def pending(self, snapshot, *, on_unavailable=None):
+        """Read pending work in index order, strictly unless a callback is supplied.
+
+        Opted-in dispatchers may report an unreadable row via
+        on_unavailable(key, error) and let healthy rows continue. This never
+        acknowledges or removes the failed row; the next poll can retry it.
+        """
         # The server resolves the Worker prefix from authenticated identity.
         # Native adapters cannot supply another Worker's storage path.
-        return [dispatch_input(self.recovery.request("GET", "runtime/matrix/events/" + key))
-                for key in snapshot["state"]["pending"]]
+        rows = []
+        for key in snapshot["state"]["pending"]:
+            try:
+                record = self.recovery.request("GET", "runtime/matrix/events/" + key)
+            except (RecoveryConflict, RecoveryUnavailable) as error:
+                cause = error.__cause__
+                if (on_unavailable is None or
+                        (isinstance(cause, urllib.error.HTTPError)
+                         and cause.code not in {404, 409, 412} and not 500 <= cause.code < 600)):
+                    raise
+                on_unavailable(key, error)
+                continue
+            rows.append(dispatch_input(record))
+        return rows
 
     def recover_group_controls(self, snapshot):
         keys = snapshot["state"].get("group_controls") or []

@@ -3,13 +3,14 @@ import io
 import json
 import os
 from pathlib import Path
+from urllib.error import HTTPError
 import sys
 from unittest.mock import Mock, call, patch
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "shared/lib"))
-from task_recovery import Recovery, RecoveryConflict
+from task_recovery import Recovery, RecoveryConflict, RecoveryUnavailable
 from task_recovery_rpc import execute
 from worker_matrix_state import WorkerMatrix
 
@@ -44,6 +45,67 @@ def test_resume_keeps_conditional_version_and_reads_pending_without_project_list
     assert request.call_args_list[2].args[3] == "started"
     assert state.pending(updated) == [{"event_id": "$one"}]
     assert request.call_args.args == ("GET", "runtime/matrix/events/event-key")
+
+
+def pending_http_error(status):
+    cause = HTTPError("http://controller.invalid/runtime/matrix/events/unavailable", status, "failed", {}, None)
+    kind = RecoveryConflict if status in {403, 404, 409, 412} else RecoveryUnavailable
+    try:
+        raise kind("pending event read failed") from cause
+    except kind as error:
+        return error
+
+
+@pytest.mark.parametrize("status", [404, 409, 503])
+def test_pending_can_isolate_one_unavailable_read_without_mutating_snapshot(status):
+    current = snapshot()
+    current["state"]["pending"] = ["first", "unavailable", "last"]
+    before = json.dumps(current)
+    error = pending_http_error(status)
+    request = Mock(side_effect=[{"event_id": "$first"}, error, {"event_id": "$last"}])
+    matrix = WorkerMatrix("hermes", recovery=Mock(request=request))
+    with pytest.raises(type(error)) as strict:
+        matrix.pending(current)
+    assert strict.value is error
+    assert request.call_count == 2  # Strict callers retain all-or-nothing reads.
+
+    request.reset_mock(side_effect=True)
+    request.side_effect = [{"event_id": "$first"}, error, {"event_id": "$last"}]
+    unavailable = Mock()
+    assert matrix.pending(current, on_unavailable=unavailable) == [
+        {"event_id": "$first"}, {"event_id": "$last"},
+    ]
+    assert request.call_args_list == [
+        call("GET", "runtime/matrix/events/first"),
+        call("GET", "runtime/matrix/events/unavailable"),
+        call("GET", "runtime/matrix/events/last"),
+    ]
+    unavailable.assert_called_once_with("unavailable", error)
+    assert json.dumps(current) == before
+
+
+@pytest.mark.parametrize("error", [pending_http_error(401), pending_http_error(403),
+                                   pending_http_error(400), RuntimeError("unexpected reader failure")])
+def test_pending_isolation_does_not_hide_authorization_or_unexpected_errors(error):
+    current = snapshot()
+    current["state"]["pending"] = ["problem", "later"]
+    request = Mock(side_effect=error)
+    unavailable = Mock()
+    matrix = WorkerMatrix("hermes", recovery=Mock(request=request))
+    with pytest.raises(type(error)) as result:
+        matrix.pending(current, on_unavailable=unavailable)
+    assert result.value is error
+    unavailable.assert_not_called()
+    request.assert_called_once_with("GET", "runtime/matrix/events/problem")
+
+
+def test_pending_isolation_does_not_hide_rendering_errors():
+    current = snapshot()
+    matrix = WorkerMatrix("hermes", recovery=Mock(request=Mock(return_value={"promoted_for": "someone"})))
+    unavailable = Mock()
+    with pytest.raises(KeyError):
+        matrix.pending(current, on_unavailable=unavailable)
+    unavailable.assert_not_called()
 
 
 def test_repeated_start_does_not_race_with_matrix_or_tool_checkpoint_writes():

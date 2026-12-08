@@ -2539,7 +2539,7 @@ Dir.mktmpdir("teamharness-taskflow-") do |dir|
   result = JSON.parse(stdout)
   commands = log_path.read.lines.map(&:strip)
   fail!("delegate_task did not push task dir: #{commands.inspect}") unless commands.include?(
-    "mirror #{workspace}/shared/tasks/t-001/ mock/shared/tasks/t-001/ --overwrite --exclude meta.json"
+    "mirror #{workspace}/shared/tasks/t-001/ mock/shared/tasks/t-001/ --overwrite --exclude meta.json --exclude workspace/.scratch/*"
   )
   result_push = "cp #{workspace}/shared/tasks/t-001/result.md mock/shared/tasks/t-001/result.md"
   result_stat = "stat mock/shared/tasks/t-001/result.md"

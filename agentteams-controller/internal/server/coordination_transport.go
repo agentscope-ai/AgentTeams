@@ -170,6 +170,46 @@ func coordinationPayload(e coordinationEvent) map[string]any {
 	}
 	return map[string]any{"user_id": user, "session_id": coordinationSession(e), "input": []any{map[string]any{"role": "user", "content": []any{map[string]any{"type": "text", "text": text}}}}, "channel_meta": meta, "request_context": map[string]any{"teamharness_coordination": meta}}
 }
+
+// coordinationRecipientIdentity returns the durable canonical recipient name of
+// a queued coordination event: the persisted recipient_name, or - for events
+// queued before recipient_name existed - the Matrix localpart of the recipient.
+// It returns "" when neither form names a worker safely.
+func coordinationRecipientIdentity(e coordinationEvent) string {
+	if e.RecipientName != "" {
+		return e.RecipientName
+	}
+	if !strings.HasPrefix(e.Recipient, "@") {
+		return ""
+	}
+	body := strings.TrimPrefix(e.Recipient, "@")
+	name, _, ok := strings.Cut(body, ":")
+	if !ok || name == "" || strings.ContainsAny(name, "@/\\ ") {
+		return ""
+	}
+	return name
+}
+
+// coordinationRetryRecipient builds the re-resolution input for a durable event
+// whose Matrix user id may have been recreated: the recipient is replaced by
+// the durable canonical worker name so resolve() can find the current worker.
+func coordinationRetryRecipient(e coordinationEvent) (coordinationEvent, bool) {
+	name := coordinationRecipientIdentity(e)
+	if name == "" || name == e.Recipient {
+		return e, false
+	}
+	e.Recipient = name
+	return e, true
+}
+
+// coordinationAcceptRecoveredRecipient reports whether a re-resolved event still
+// targets the same registered worker as the queued event. A different worker
+// name must stay rejected: only the Matrix user id may be refreshed.
+func coordinationAcceptRecoveredRecipient(queued, resolved coordinationEvent) bool {
+	name := coordinationRecipientIdentity(queued)
+	return name != "" && resolved.RecipientName == name
+}
+
 func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelivery, persist func() error) {
 	if d.Event.Kind == "assistant_digest" {
 		h.advanceAssistant(ctx, d)
@@ -187,16 +227,42 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 			return
 		}
 	}
-	e, err := h.resolve(ctx, d.Event, &authpkg.CallerIdentity{Role: d.Event.ActorRole, Username: d.Event.ActorName, Team: d.Event.Team})
-	if err != nil && !errors.Is(err, errCoordinationRejected) {
-		d.Error = "canonical routing unavailable"
-		return
-	}
+	caller := &authpkg.CallerIdentity{Role: d.Event.ActorRole, Username: d.Event.ActorName, Team: d.Event.Team}
+	e, err := h.resolve(ctx, d.Event, caller)
 	if err != nil || e.Recipient != d.Event.Recipient {
-		d.Status = "ignored"
-		d.Error = "recipient or execution identity changed"
+		// A Worker's MatrixUserID can change while its registered name stays
+		// the same (room / pod recreation). The durable outbox event keeps
+		// the old Matrix user id, so a plain resolve either fails or returns
+		// a different recipient and the handoff would be ignored forever.
+		// Re-resolve with the durable canonical recipient name and only
+		// accept the result when it is still the same worker.
+		if retry, ok := coordinationRetryRecipient(d.Event); ok {
+			if retried, retryErr := h.resolve(ctx, retry, caller); retryErr == nil {
+				if coordinationAcceptRecoveredRecipient(d.Event, retried) {
+					e, err = retried, nil
+				}
+			}
+		}
+	}
+	if err != nil {
+		if errors.Is(err, errCoordinationRejected) {
+			d.Status = "ignored"
+			d.Error = "recipient or execution identity changed"
+		} else {
+			d.Error = "canonical routing unavailable"
+		}
 		return
 	}
+	if e.Recipient != d.Event.Recipient {
+		if !coordinationAcceptRecoveredRecipient(d.Event, e) {
+			d.Status = "ignored"
+			d.Error = "recipient or execution identity changed"
+			return
+		}
+		// Same registered worker, refreshed Matrix user id.
+		d.Event.Recipient = e.Recipient
+	}
+	d.Event.RecipientName = e.RecipientName
 	d.Event.ActorName = e.ActorName
 	p, t, err := h.state(ctx, e)
 	if err != nil {

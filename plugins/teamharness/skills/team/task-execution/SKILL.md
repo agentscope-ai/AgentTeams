@@ -42,6 +42,15 @@ shared/tasks/{task-id}/progress/
 shared/tasks/{task-id}/result.md
 ```
 
+`shared/tasks/{task-id}/workspace/` is your output directory
+(`outputDirectory` in the ACK). Final deliverables belong there:
+`submit_task` synchronizes the whole directory automatically, so a file you
+write there is delivered even when you do not list it in `deliverables`. Keep
+the directory to final outputs (at most 200 files, 64 MiB per file and 256 MiB
+total); put build output, dependency trees and temporary work under
+`scratchDirectory`. Files outside the workspace are published only when you
+list them in `deliverables`.
+
 Do not edit:
 
 ```text
@@ -127,9 +136,11 @@ prerequisite. When `inputs[].previews` contains complete text for a file, use
 that content directly; read the local file only when the preview is missing,
 truncated or a fresh inspection is required. `submit_task` already synchronizes and publishes your declared
 deliverables; do not pre-push the same task directory.
-Use the ACK's existing `scratchDirectory` for test copies and temporary work,
-for example `mktemp -d <scratchDirectory>/run-XXXXXX`. Do not invent global
-`/tmp` paths for ordinary task scratch work.
+Use the ACK's existing `scratchDirectory`
+(`shared/tasks/{task-id}/workspace/.scratch`) for test copies and temporary
+work, for example `mktemp -d <scratchDirectory>/run-XXXXXX`. Scratch is never
+synchronized. Do not invent global `/tmp` paths for ordinary task scratch
+work.
 Temporary-file cleanup is not an acceptance requirement. If cleanup is needed,
 run it separately with an explicit absolute path in your own task outputs; do
 not append deletion to setup or test commands.
@@ -147,16 +158,19 @@ and checklists may organize the stated acceptance criteria, but must not turn
 optional suggestions or unspecified inputs into new required behavior. Mark
 those observations separately instead of widening the delivery contract.
 
-Keep all deliverables under the task directory. If you need private notes, use:
+Keep all final deliverables under the task's output directory:
 
 ```text
 shared/tasks/{task-id}/workspace/
 ```
 
-Use meaningful filenames for deliverables. Prefer names that describe the
-artifact's purpose, such as `analysis.md`, `trace-summary.log`, or
-`patch-notes.md`; avoid vague names like `output.md` when there are multiple
-files.
+`submit_task` synchronizes this whole directory automatically, independently
+of the declared list; files outside it are published only through
+`deliverables`. Keep private notes and temporary work in
+`scratchDirectory`. Use meaningful filenames for deliverables. Prefer names
+that describe the artifact's purpose, such as `analysis.md`,
+`trace-summary.log`, or `patch-notes.md`; avoid vague names like
+`output.md` when there are multiple files.
 
 Include a non-blank `payload.summary` with every `submit_task` call, even when you supply a full report.
 Supply your complete report as `payload.resultMarkdown` in `submit_task` to
@@ -259,6 +273,10 @@ the task meta, but the completion event shows only the first 5 with a
 pointer to the meta file. Conclusions are not part of the submission
 digest, so an exact retry of status/summary/deliverables may still carry
 a repaired list.
+
+`deliverables` remains required for files outside `outputDirectory` and is
+recommended for naming the important outputs; the whole output directory is
+already synchronized, so do not repeat those filesync pushes.
 
 Use one of:
 

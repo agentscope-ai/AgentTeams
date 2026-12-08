@@ -74,7 +74,13 @@ func (i *Initializer) reconcileUnifiedEntryRoutes(ctx context.Context, interval 
 // desiredUnifiedEntryRoutes includes only the two routes reserved for this feature.
 func (i *Initializer) desiredUnifiedEntryRoutes() []unifiedEntryRoute {
 	cfg := i.Config
-	apiURL := strings.TrimSpace(cfg.ControllerURL)
+	// agentteams-service owns the R1 route split (native + transparent-proxy
+	// routes) and serves the closed face byte-for-byte, so /api prefers the
+	// service when configured and falls back to the controller.
+	apiURL := strings.TrimSpace(cfg.ServiceURL)
+	if apiURL == "" {
+		apiURL = strings.TrimSpace(cfg.ControllerURL)
+	}
 	if apiURL == "" && cfg.IsEmbedded {
 		apiURL = unifiedEntryDefaultControllerURL
 	}

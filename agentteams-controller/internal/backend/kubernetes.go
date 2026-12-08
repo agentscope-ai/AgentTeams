@@ -37,6 +37,7 @@ type K8sConfig struct {
 	CodexWorkerImage           string
 	OpenCodeWorkerImage        string
 	ClaudeCodeWorkerImage      string
+	PIWorkerImage              string
 	WorkerCPU                  string
 	WorkerMemory               string
 
@@ -274,6 +275,8 @@ func (k *K8sBackend) Create(ctx context.Context, req CreateRequest) (*WorkerResu
 			image = k.config.QwenPawWorkerImage
 		case req.Runtime == RuntimeDeepSeekHarness:
 			image = k.config.DeepSeekHarnessWorkerImage
+		case req.Runtime == RuntimePI:
+			image = k.config.PIWorkerImage
 		case req.Runtime == RuntimeOpenCode:
 			image = k.config.OpenCodeWorkerImage
 			if image == "" {

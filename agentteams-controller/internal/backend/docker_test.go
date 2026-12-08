@@ -714,6 +714,53 @@ func TestDockerStartStopped(t *testing.T) {
 	}
 }
 
+// TestDockerStartContainer404SurfacesDaemonBody verifies that a 404 from
+// POST /containers/{id}/start carries the daemon's message. The daemon
+// answers 404 both for a missing container and for a start that fails
+// before network setup ("failed to set up container networking: network
+// <name> not found"); the body is what disambiguates the two.
+func TestDockerStartContainer404SurfacesDaemonBody(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /containers/{id}/start", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		w.Write([]byte("failed to set up container networking: network agentteams-net not found"))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	b := newTestDockerBackend(t, srv.URL)
+
+	err := b.startContainer(context.Background(), "agentteams-worker-x")
+	if err == nil {
+		t.Fatal("expected error, got nil")
+	}
+	if !strings.Contains(err.Error(), "status 404") {
+		t.Errorf("expected status 404 marker, got: %v", err)
+	}
+	if !strings.Contains(err.Error(), "failed to set up container networking: network agentteams-net not found") {
+		t.Errorf("expected daemon message in error, got: %v", err)
+	}
+}
+
+// TestDockerStartContainer404EmptyBodyKeepsFallback verifies the
+// container-not-found wording is kept when the daemon sends no body.
+func TestDockerStartContainer404EmptyBodyKeepsFallback(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /containers/{id}/start", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	b := newTestDockerBackend(t, srv.URL)
+
+	err := b.startContainer(context.Background(), "agentteams-worker-y")
+	if err == nil {
+		t.Fatal("expected error, got nil")
+	}
+	if !strings.Contains(err.Error(), "container not found") {
+		t.Errorf("expected fallback wording, got: %v", err)
+	}
+}
+
 func TestDockerDelete(t *testing.T) {
 	srv := mockDockerAPI(t)
 	defer srv.Close()
@@ -994,7 +1041,7 @@ func TestBuildCreatePayloadPreservesExplicitPortMappingHostIP(t *testing.T) {
 	}
 }
 
-// TestDockerWriteFileCreatesMissingParentDir pins the G4 fix: Docker's
+// TestDockerWriteFileCreatesMissingParentDir pins the fix: Docker's
 // archive upload 404s when the parent directory does not exist yet (first
 // write of e.g. /root/.qwen/settings.json into a fresh worker container —
 // field-verified on the Pi embedded stack, 2026-10-11). The backend must

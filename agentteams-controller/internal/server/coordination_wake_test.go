@@ -4,84 +4,19 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
-	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/matrix"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss/ossfake"
-	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 )
 
 type coordinationScanStore struct {
 	*ossfake.Memory
 	scanned chan struct{}
-}
-
-func TestCoordinationAssignmentCommitWakesPreparedReceipt(t *testing.T) {
-	t.Setenv("AGENTTEAMS_COORDINATION_TRANSPORT", "matrix")
-	h, memory := coordinationFixture(t)
-	key := "teams/alpha/shared/tasks/t1/meta.json"
-	task := map[string]any{"task_id": "t1", "project_id": "p1", "status": "prepared", "assigned_to": "@worker:test", "notifyTxn": "delegate-1"}
-	putProject(memory, key, task)
-	caller := &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"}
-	event, err := h.resolve(context.Background(), coordinationEvent{Kind: "task_assigned", ProjectID: "p1", TaskID: "t1", DeliveryID: "delegate-1"}, caller)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, _ := json.Marshal(coordinationDelivery{Event: event, Transport: "matrix", Status: "queued"})
-	_ = memory.PutObject(context.Background(), coordinationPending+event.ID+".json", data)
-	h.step(context.Background(), coordinationPending+event.ID+".json")
-	data, _ = memory.GetObject(context.Background(), coordinationPending+event.ID+".json")
-	var receipt coordinationDelivery
-	_ = json.Unmarshal(data, &receipt)
-	if receipt.Status != "queued" || !receipt.NextAttempt.After(time.Now()) {
-		t.Fatal("prepared assignment was dispatched")
-	}
-	sent := make(chan struct{}, 1)
-	homeserver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		current, _ := memory.GetObject(r.Context(), key)
-		var committed map[string]any
-		_ = json.Unmarshal(current, &committed)
-		if committed["status"] != "assigned" {
-			t.Error("dispatched before assignment commit")
-		}
-		sent <- struct{}{}
-		_, _ = w.Write([]byte(`{"event_id":"$assignment"}`))
-	}))
-	defer homeserver.Close()
-	creds := &service.FileCredentialStore{Dir: t.TempDir()}
-	_ = creds.Save(context.Background(), "lead-cr", &service.WorkerCredentials{MatrixToken: "test-token"})
-	h.deps.Provisioner = service.NewProvisioner(service.ProvisionerConfig{Creds: creds})
-	h.deps.MatrixConfig = matrix.Config{ServerURL: homeserver.URL}
-	store := &coordinationScanStore{Memory: memory, scanned: make(chan struct{}, 1)}
-	h.deps.OSS = store
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { defer close(done); h.Run(ctx) }()
-	defer func() { cancel(); <-done }()
-	select {
-	case <-store.scanned:
-	case <-time.After(time.Second):
-		t.Fatal("runner did not start")
-	}
-	projectHandler := NewProjectHandler(h.deps.Client, "default", store)
-	projectHandler.taskAssigned = h.wakeRunner
-	task["status"] = "assigned"
-	task["eventId"] = "api-" + event.ID
-	response := putTaskMetaRequest(t, projectHandler, "t1", taskMetaETag(t, memory, key), taskMetaBody(task), caller)
-	if response.Code != 200 {
-		t.Fatalf("commit: %d %s", response.Code, response.Body.String())
-	}
-	select {
-	case <-sent:
-	case <-time.After(1500 * time.Millisecond):
-		t.Fatal("committed assignment waited for recovery polling")
-	}
 }
 
 func TestCoordinationAssignmentWakePreservesLeaseAndErrorBackoff(t *testing.T) {

@@ -32,6 +32,14 @@ func taskResultCompleted(task map[string]any) bool {
 	if task["status"] != "completed" || task["submission_id"] == "" {
 		return false
 	}
+	// R1 plan executions are accepted through the service review gate, which
+	// does not write the legacy task_review residual into the reconstructed
+	// meta document. A completed planned candidate with a success result is
+	// the authoritative accepted state on that path.
+	if coordinationString(task, "task_plan_id") != "" &&
+		(coordinationString(task, "result_status") == "SUCCESS" || coordinationString(task, "result_status") == "SUCCESS_WITH_NOTES") {
+		return true
+	}
 	if taskHandoffOf(task) != nil && coordinationString(task, "task_plan_id") != "" && (task["result_status"] == "SUCCESS" || task["result_status"] == "SUCCESS_WITH_NOTES") {
 		return true
 	}
@@ -45,7 +53,7 @@ func (h *ProjectHandler) directTaskHandoff(r *http.Request, key string, task map
 		return false, nil // Legacy work and explicit human-approval gates keep their existing review contract.
 	}
 	mainKey := path.Join(path.Dir(path.Dir(key)), coordinationString(task, "main_task_id"), "meta.json")
-	main, plan, _, err := h.readTaskPlan(r.Context(), mainKey, coordinationString(task, "task_plan_id"))
+	main, plan, _, _, err := h.readTaskPlan(r.Context(), mainKey, coordinationString(task, "task_plan_id"))
 	if err != nil || plan.ID == "" || main["status"] != "in_progress" || !taskReviewMembership(main, task) {
 		return false, fmt.Errorf("active main-task assignment required for handoff")
 	}
@@ -73,7 +81,7 @@ func (h *ProjectHandler) writeTaskHandoff(w http.ResponseWriter, r *http.Request
 	}
 	var assignments []taskPlanAssignment
 	if err == nil {
-		if latest, _, _, readErr := h.readTaskPlan(r.Context(), mainKey, ""); readErr == nil {
+		if latest, _, _, _, readErr := h.readTaskPlan(r.Context(), mainKey, ""); readErr == nil {
 			assignments, readErr = h.taskPlanAssignments(r.Context(), mainKey, latest)
 			if readErr != nil {
 				dispatch = "pending"

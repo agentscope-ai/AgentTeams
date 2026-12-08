@@ -2,7 +2,7 @@
 // (its qwenpaw chats) for the dashboard and other API clients. It is the
 // same thin, byte-transparent pattern as the worker checkpoint proxy: the
 // controller resolves the worker, enforces the worker-scoped read boundary
-// (W8: 404, not 403, so worker existence cannot be probed) plus the
+// (404, not 403, so worker existence cannot be probed) plus the
 // participation boundary (L2 humans see the worker's conversations in the
 // Matrix rooms they are current members of — server-side, resolved with the
 // caller's own Matrix token via GET /joined_rooms; no privilege escalation),
@@ -225,7 +225,7 @@ func matrixRoomID(sessionID string) string {
 
 // proxy performs the shared request pipeline for all three routes:
 // worker-name validation, the kube-mode gate, worker resolution, the
-// worker-scoped read boundary (W8), the participation boundary (L2
+// worker-scoped read boundary , the participation boundary (L2
 // humans: server-side, own conversations only), the upstream dial, and
 // the status mapping.
 func (h *ChatsHandler) proxy(w http.ResponseWriter, r *http.Request, name string, route chatRoute) {
@@ -264,7 +264,7 @@ func (h *ChatsHandler) proxy(w http.ResponseWriter, r *http.Request, name string
 		teamName = teamObj.Name
 	}
 	// Scoped callers (team leaders / L2 humans) may only inspect workers in
-	// the teams they control — mirrors GET /api/v1/workers/{name} (W8: 404,
+	// the teams they control — mirrors GET /api/v1/workers/{name} (404,
 	// not 403, so worker existence cannot be probed).
 	if caller := authpkg.CallerFromContext(r.Context()); caller != nil &&
 		(caller.Role == authpkg.RoleTeamLeader || caller.Role == authpkg.RoleHuman) &&

@@ -33,7 +33,7 @@ import (
 //
 // Authorization: the route reuses the worker GET permission (the middleware
 // cannot resolve ?worker=, so this handler is the real team boundary —
-// out-of-scope workers are hidden as 404, W8 anti-probing).
+// out-of-scope workers are hidden as 404, anti-probing).
 
 // reasonNoWriteAccess is reported on surfaces the caller cannot write through
 // this release's write entries at all: the write entry's own team-scope
@@ -215,7 +215,7 @@ func (h *ResourceHandler) writeWorkerModelAccess(ctx context.Context, w http.Res
 		role = memberships[0].role
 	}
 
-	// W8 anti-probing read scope, applied before any preview is serialized:
+	// anti-probing read scope, applied before any preview is serialized:
 	//   - human: workers in their accessibleTeams (or explicitly assigned);
 	//   - team leader: its own team only — the same boundary the worker GET
 	//     entry applies (WorkerReadable reduces to TeamMatches for an

@@ -2,7 +2,7 @@
 
 package server
 
-// G2 team read parity: the controller's TeamResponse derivation and the
+// team read parity: the controller's TeamResponse derivation and the
 // service's imported-projection derivation must produce the same bytes for
 // GET /api/v1/teams and GET /api/v1/teams/{name}, for an admin and for a
 // team-scoped human. The service DB is seeded directly with the same Team

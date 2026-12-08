@@ -994,7 +994,7 @@ func TestBuildCreatePayloadPreservesExplicitPortMappingHostIP(t *testing.T) {
 	}
 }
 
-// TestDockerWriteFileCreatesMissingParentDir pins the G4 fix: Docker's
+// TestDockerWriteFileCreatesMissingParentDir pins the fix: Docker's
 // archive upload 404s when the parent directory does not exist yet (first
 // write of e.g. /root/.qwen/settings.json into a fresh worker container —
 // field-verified on the Pi embedded stack, 2026-10-11). The backend must

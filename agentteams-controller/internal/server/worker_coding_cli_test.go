@@ -791,7 +791,7 @@ func TestCodingCli_HumanL2_SameTeam_Read200(t *testing.T) {
 	}
 }
 
-// L2 humans outside the worker's team see it as 404, not 403 (W8
+// L2 humans outside the worker's team see it as 404, not 403 (
 // anti-probing: a 403 would disclose the worker's existence).
 func TestCodingCli_HumanL2_CrossTeam_Read404(t *testing.T) {
 	exec := &fakeExecBackend{fileWrites: map[string]string{}}

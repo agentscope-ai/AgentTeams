@@ -730,7 +730,7 @@ func TestChat_L3HumanDenied(t *testing.T) {
 }
 
 // TestChat_StandaloneHumanDenied: an L2 human with no teams cannot read any
-// worker's sessions (W8: 404, not 403).
+// worker's sessions (404, not 403).
 func TestChat_StandaloneHumanDenied(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`[]`))

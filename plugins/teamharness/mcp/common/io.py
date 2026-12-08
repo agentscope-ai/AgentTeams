@@ -1,4 +1,4 @@
-# json/atomic-file helpers and timestamps (W1-a2: real module)
+# json/atomic-file helpers and timestamps (-a2: real module)
 from __future__ import annotations
 
 import datetime

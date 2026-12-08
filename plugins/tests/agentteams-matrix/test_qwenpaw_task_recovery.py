@@ -927,7 +927,7 @@ def test_nio_history_page_uses_immutable_anchor_and_native_policy(native_channel
         room, [newer, event("$ignore", "NO_REPLY"), older, anchor, event("$outside", "outside boundary")], "page", "next"))
     async def scenario():
         events, token = await runner.fetch_page(room, "page")
-        client.room_messages.assert_awaited_once_with(room, start="page")
+        client.room_messages.assert_awaited_once_with(room, start="page", limit=50)
         assert token == "next"
         prepared = await runner.inputs(room, events, "$anchor")
         assert [(item["event_id"], item["intent"]) for item in prepared] == [

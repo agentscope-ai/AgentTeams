@@ -104,8 +104,8 @@ class ManagedNioSync:
                 break
         return result
 
-    async def fetch_page(self, room, token):
-        response = await self.client.room_messages(room, start=token)
+    async def fetch_page(self, room, token, limit=50):
+        response = await self.client.room_messages(room, start=token, limit=limit)
         if not isinstance(response, RoomMessagesResponse):
             raise RecoveryConflict("Matrix history request failed: " + type(response).__name__)
         if response.room_id != room or response.start != token:

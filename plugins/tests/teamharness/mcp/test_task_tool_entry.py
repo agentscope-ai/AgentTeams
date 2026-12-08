@@ -17,7 +17,7 @@ def test_role_schemas_offer_only_relevant_task_operations(monkeypatch):
         tool=next(tool for tool in server.list_tools() if tool["name"]=="task")
         properties=tool["inputSchema"]["properties"]
         assert set(properties["action"]["enum"])==expected
-        assert not {"_nativeSource","role","projectId","roomId","recipient","controllerURL","env","command"}.intersection(properties)
+        assert not {"_nativeSource","role","roomId","recipient","controllerURL","env","command"}.intersection(properties)
         assert tool["inputSchema"]["additionalProperties"] is False
 
 

@@ -469,7 +469,7 @@ func (h *ProjectHandler) PutTaskMeta(w http.ResponseWriter, r *http.Request) {
 	// against concurrent versions but not against a same-team worker forging
 	// a decision it is not entitled to make: with a real worker bearer it
 	// could otherwise resolve an approval record, flip the decision fields,
-	// or complete/reopen the task. This is the server-side half of the 
+	// or complete/reopen the task. This is the server-side half of the
 	// gate (the runtime keeps its own Python check; the controller must not
 	// trust the client). It runs after the cancellation guard (cancellation
 	// stays terminal and server-owned regardless of the caller) and before

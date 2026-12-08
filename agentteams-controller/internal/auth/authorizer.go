@@ -325,7 +325,7 @@ func (a *Authorizer) authorizeTeamLeader(caller *CallerIdentity, req AuthzReques
 	case "audit":
 		// Team leaders may read audit events of their own team (#1245),
 		// same pattern as the worker/team read paths: the handler enforces
-		// TeamMatches (?team= mandatory, cross-team hidden as 404, 
+		// TeamMatches (?team= mandatory, cross-team hidden as 404,
 		// anti-probing); unscoped reads are L1 only.
 		if req.Action == ActionGet {
 			return nil

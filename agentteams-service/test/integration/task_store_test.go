@@ -6,8 +6,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"io"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,19 +31,6 @@ func newTaskStore(t *testing.T) (*task.Store, *sql.DB) {
 	if err != nil {
 		t.Fatalf("logger: %v", err)
 	}
-	res, err := db.Open(ctx, resDSN)
-	if err != nil {
-		t.Fatalf("open res: %v", err)
-	}
-	defer res.Close()
-	// Integration databases are throwaway: recreate work so a DDL change
-	// is always picked up.
-	if _, err := res.ExecContext(ctx, "DROP DATABASE IF EXISTS work"); err != nil {
-		t.Fatalf("drop work schema: %v", err)
-	}
-	if _, err := res.ExecContext(ctx, "CREATE DATABASE work"); err != nil {
-		t.Fatalf("create work schema: %v", err)
-	}
 	workDSN := os.Getenv("AGENTTEAMS_TEST_WORK_DSN")
 	if workDSN == "" {
 		cfg, err := gomysql.ParseDSN(opsDSN)
@@ -51,17 +40,41 @@ func newTaskStore(t *testing.T) (*task.Store, *sql.DB) {
 		cfg.DBName = "work"
 		workDSN = cfg.FormatDSN()
 	}
-	if err := db.MigrateAll(ctx, resDSN, opsDSN, workDSN, "", "it-task", lg); err != nil {
-		t.Fatalf("migrate: %v", err)
+	// Integration databases are throwaway: recreate + migrate the work
+	// schema ONCE per test binary (DDL is expensive on seekdb/OceanBase;
+	// repeating it for every test previously pushed the suite past the
+	// go test 10m timeout). Each test still gets a clean slate via the
+	// table deletes below.
+	taskSchemaOnce.Do(func() {
+		res, err := db.Open(ctx, resDSN)
+		if err != nil {
+			taskSchemaErr = fmt.Errorf("open res: %w", err)
+			return
+		}
+		defer res.Close()
+		if _, err := res.ExecContext(ctx, "DROP DATABASE IF EXISTS work"); err != nil {
+			taskSchemaErr = fmt.Errorf("drop work schema: %w", err)
+			return
+		}
+		if _, err := res.ExecContext(ctx, "CREATE DATABASE work"); err != nil {
+			taskSchemaErr = fmt.Errorf("create work schema: %w", err)
+			return
+		}
+		if err := db.MigrateAll(ctx, resDSN, opsDSN, workDSN, "", "it-task", lg); err != nil {
+			taskSchemaErr = fmt.Errorf("migrate: %w", err)
+		}
+	})
+	if taskSchemaErr != nil {
+		t.Fatalf("task schema setup: %v", taskSchemaErr)
 	}
 	work, err := db.Open(ctx, workDSN)
 	if err != nil {
 		t.Fatalf("open work: %v", err)
 	}
 	t.Cleanup(func() { work.Close() })
+	cleanWorkTables(t, work)
 	for _, stmt := range []string{
-		"DELETE FROM tasks", "DELETE FROM task_events", "DELETE FROM task_dependencies",
-		"DELETE FROM approvals", "DELETE FROM ops.audit_events", "DELETE FROM ops.idempotency_keys",
+		"DELETE FROM ops.audit_events", "DELETE FROM ops.idempotency_keys",
 		// Per-role background leases (taskforge:scheduler/scanner/notify) are
 		// shared ops state; a leftover unexpired row would block the next
 		// test's fake clock from acquiring it.
@@ -229,5 +242,38 @@ func TestTaskStoreList(t *testing.T) {
 	}
 	if len(list) != 2 {
 		t.Fatalf("list = %d", len(list))
+	}
+}
+
+var (
+	taskSchemaOnce sync.Once
+	taskSchemaErr  error
+)
+
+// cleanWorkTables deletes every row from the work schema's tables so a test
+// starts from an empty database without paying the DDL+migration cost.
+func cleanWorkTables(t *testing.T, db *sql.DB) {
+	t.Helper()
+	ctx := context.Background()
+	rows, err := db.QueryContext(ctx, "SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE()")
+	if err != nil {
+		t.Fatalf("list work tables: %v", err)
+	}
+	var tables []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			t.Fatalf("scan work table: %v", err)
+		}
+		tables = append(tables, name)
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatalf("close work tables: %v", err)
+	}
+	for _, name := range tables {
+		if _, err := db.ExecContext(ctx, "DELETE FROM `"+name+"`"); err != nil {
+			t.Fatalf("clean work table %s: %v", name, err)
+		}
 	}
 }

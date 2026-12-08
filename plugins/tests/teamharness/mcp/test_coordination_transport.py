@@ -39,6 +39,10 @@ def test_transport_failure_never_claims_delivery(tmp_path, monkeypatch):
     # direct send of the same logical event instead of suppressing it.
     monkeypatch.setenv("TEAMHARNESS_COORDINATION_URL", "http://coordination:8099")
     monkeypatch.setenv("AGENTTEAMS_AUTH_TOKEN_FILE", str(tmp_path / "missing"))
+    # DEF-COORD-503 (face 4): an unconfirmed API delivery returns None so
+    # the caller falls back to the Matrix direct send of the same logical
+    # event (same txid dedup) instead of suppressing it on an API failure.
+    # None means "not sent"; it must never be read as a delivery claim.
     assert coordination.deliver_event("task_submitted", task_id="t") is None
 
 

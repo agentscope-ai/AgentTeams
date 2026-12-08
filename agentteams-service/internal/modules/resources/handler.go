@@ -175,7 +175,7 @@ func (h *Handler) createWorker(w http.ResponseWriter, r *http.Request) {
 		runtimeName = runtimeOpenClaw
 	}
 	// Controller order (resource_handler.go:146-166): name -> env -> runtime.
-	// Keeping it identical matters for multi-error G1 fixtures.
+	// Keeping it identical matters for multi-error fixtures.
 	if err := ValidateEnv(req.Env, caller.CanManageEnv()); err != nil {
 		h.writeValidationError(w, r, caller, "worker.create", err)
 		return
@@ -444,7 +444,7 @@ func (h *Handler) getWorker(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !CanRead(caller, worker) {
-		// W8: hide existence from scoped callers — 404, not 403.
+		// hide existence from scoped callers — 404, not 403.
 		h.fail(w, r, caller, "worker.get", http.StatusNotFound, httputil.CodeNotFound, "get worker: not found")
 		return
 	}

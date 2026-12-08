@@ -61,8 +61,9 @@ type MirrorOptions struct {
 
 // PolicyRequest describes a scoped access policy for a worker.
 type PolicyRequest struct {
-	WorkerName string // worker name (used as MinIO username and in path scoping)
-	Bucket     string // bucket name, e.g. "agentteams-storage"
-	TeamName   string // optional: grants additional access to teams/<teamName>/ prefix
-	IsManager  bool   // when true, grants additional access to manager/ prefix for workspace sync
+	WorkerName             string // worker name (used as MinIO username and in path scoping)
+	Bucket                 string // bucket name, e.g. "agentteams-storage"
+	TeamName               string // optional: grants additional access to teams/<teamName>/ prefix
+	IsManager              bool   // when true, grants additional access to manager/ prefix for workspace sync
+	ProtectWorkspacePrompt bool   // restrict writes to the canonical prompt object
 }

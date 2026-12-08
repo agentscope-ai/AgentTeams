@@ -47,8 +47,10 @@ type ResourceHandler struct {
 	// then report the shared half as unavailable instead of failing.
 	oss oss.StorageClient
 
-	defaultWorkerRuntime string
-	defaultWorkerModel   string
+	defaultWorkerRuntime  string
+	defaultManagerRuntime string
+	defaultWorkerModel    string
+	promptOrigin          promptOriginVerifier
 
 	// controllerName is stamped as agentteams.io/controller on every CR this
 	// handler creates, overwriting any value supplied by the client. This
@@ -595,6 +597,13 @@ func (h *ResourceHandler) UpdateWorker(w http.ResponseWriter, r *http.Request) {
 			writeK8sError(w, "get worker for update", err)
 			return
 		}
+		if worker.Annotations[v1beta1.AnnotationPromptSource] == v1beta1.PromptSourceWorkspace &&
+			(req.Identity != "" || req.Soul != "" || req.Agents != "" || req.Package != "" ||
+				req.WorkerName != "" && req.WorkerName != worker.Spec.EffectiveWorkerName(name) ||
+				req.Runtime != "" && req.Runtime != backend.ResolveRuntime(worker.Spec.Runtime, h.defaultWorkerRuntime)) {
+			httputil.WriteError(w, http.StatusConflict, "workspace prompt Agents require the prompt endpoint and their existing storage identity and runtime")
+			return
+		}
 
 		// Pre-mutation model values: the update-grant comparison (and the
 		// implicit grant append) must see the state this attempt starts from.
@@ -836,6 +845,7 @@ func (h *ResourceHandler) CreateTeam(w http.ResponseWriter, r *http.Request) {
 			Admin:                        req.Admin,
 			HumanMembers:                 req.HumanMembers,
 			WorkerMembers:                req.WorkerMembers,
+			AllowLeaderPromptEdit:        req.AllowLeaderPromptEdit,
 			HeartbeatEvery:               req.HeartbeatEvery,
 			LlmStreamFirstContentTimeout: req.LlmStreamFirstContentTimeout,
 			LlmStreamIdleTimeout:         req.LlmStreamIdleTimeout,
@@ -1015,6 +1025,9 @@ func (h *ResourceHandler) UpdateTeam(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.WorkerMembers != nil {
 			team.Spec.WorkerMembers = req.WorkerMembers
+		}
+		if req.AllowLeaderPromptEdit != nil {
+			team.Spec.AllowLeaderPromptEdit = *req.AllowLeaderPromptEdit
 		}
 		if req.HeartbeatEvery != nil {
 			team.Spec.HeartbeatEvery = *req.HeartbeatEvery
@@ -1875,6 +1888,11 @@ func (h *ResourceHandler) UpdateManager(w http.ResponseWriter, r *http.Request) 
 			writeK8sError(w, "get manager for update", err)
 			return
 		}
+		if mgr.Annotations[v1beta1.AnnotationPromptSource] == v1beta1.PromptSourceWorkspace &&
+			(req.Soul != "" || req.Agents != "" || req.Package != "" || req.Runtime != "" && req.Runtime != backend.ResolveRuntime(mgr.Spec.Runtime, h.defaultManagerRuntime)) {
+			httputil.WriteError(w, http.StatusConflict, "workspace prompt Managers require the prompt endpoint and their existing runtime")
+			return
+		}
 
 		if req.Env != nil {
 			mgr.Spec.Env = req.Env
@@ -1994,6 +2012,7 @@ func workerToResponse(w *v1beta1.Worker) WorkerResponse {
 		LlmRateLimitJitter:           w.Spec.LlmRateLimitJitter,
 		LlmAcquireTimeout:            w.Spec.LlmAcquireTimeout,
 		Runtime:                      w.Spec.Runtime,
+		PromptSource:                 w.Annotations[v1beta1.AnnotationPromptSource],
 		Image:                        w.Spec.Image,
 		Identity:                     w.Spec.Identity,
 		Soul:                         w.Spec.Soul,
@@ -2097,6 +2116,7 @@ func teamToResponse(t *v1beta1.Team) TeamResponse {
 		Admin:                        t.Spec.Admin,
 		HumanMembers:                 t.Spec.HumanMembers,
 		WorkerMembers:                t.Spec.WorkerMembers,
+		AllowLeaderPromptEdit:        t.Spec.AllowLeaderPromptEdit,
 		HeartbeatEvery:               t.Spec.HeartbeatEvery,
 		TeamRoomID:                   t.Status.TeamRoomID,
 		LeaderDMRoomID:               t.Status.LeaderDMRoomID,
@@ -2427,7 +2447,7 @@ func (h *ResourceHandler) validateTeamWorkerMembers(ctx context.Context, teamNam
 
 // findTeamMember resolves the Team CR and member name used to enrich Worker
 // responses from both declarative and lifecycle endpoints.
-func findTeamMember(ctx context.Context, c client.Client, namespace, name string) (*v1beta1.Team, string, bool, error) {
+func findTeamMember(ctx context.Context, c client.Reader, namespace, name string) (*v1beta1.Team, string, bool, error) {
 	var list v1beta1.TeamList
 	if err := c.List(ctx, &list, client.InNamespace(namespace)); err != nil {
 		return nil, "", false, err

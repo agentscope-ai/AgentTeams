@@ -405,7 +405,8 @@ func TestListWorkersTeamFilterIncludesTeamReferencesMembers(t *testing.T) {
 	lead := &v1beta1.Worker{}
 	lead.Name = "alpha-lead"
 	lead.Namespace = "default"
-	lead.Spec.Runtime = "copaw"
+	lead.Spec.Runtime = "codex"
+	lead.Annotations = map[string]string{v1beta1.AnnotationPromptSource: v1beta1.PromptSourceWorkspace}
 
 	dev := &v1beta1.Worker{}
 	dev.Name = "alpha-dev"
@@ -444,6 +445,9 @@ func TestListWorkersTeamFilterIncludesTeamReferencesMembers(t *testing.T) {
 	for _, w := range list.Workers {
 		if w.Team != "alpha-team" {
 			t.Fatalf("unexpected team for %s: %+v", w.Name, w)
+		}
+		if (w.PromptSource == v1beta1.PromptSourceWorkspace) != (w.Name == lead.Name) {
+			t.Fatalf("unexpected prompt source for %s: %q", w.Name, w.PromptSource)
 		}
 		roles[w.Name] = w.Role
 	}

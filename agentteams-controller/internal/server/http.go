@@ -31,31 +31,33 @@ type ServerDeps struct {
 	// APIReader reads CRs straight from the API server (uncached). Write-path
 	// reference validation uses it so a reference created moments earlier in
 	// the same request chain is visible; nil falls back to Client.
-	APIReader       client.Reader
-	Backend         *backend.Registry
-	Gateway         gateway.Client
-	OSS             oss.StorageClient
-	STS             *credentials.STSService
-	AuthMw          *authpkg.Middleware
-	KubeMode        string
-	Version         string // controller version for /api/v1/version (stamped at build time; empty falls back to "dev")
-	Namespace       string
-	ControllerName  string               // AGENTTEAMS_CONTROLLER_NAME; empty in embedded mode
-	SocketPath      string               // Docker proxy (embedded only)
-	SkillScanner    *skillscan.Client    // shared skill content scan (upload ① + assign ②)
-	ContainerPrefix string               // effective worker container prefix (config.ContainerPrefix); embedded-only address resolution
-	ResourcePrefix  string               // resource name prefix ("" = agentteams-); manager container name derivation for skillscan
-	MatrixConfig    matrix.Config        // for AppService rotation endpoint
-	MatrixClient    matrix.Client        // for project intervention notifications (SendMessageAsAdmin); nil to skip
-	Provisioner     *service.Provisioner // for Matrix token refresh
+	APIReader             client.Reader
+	Backend               *backend.Registry
+	Gateway               gateway.Client
+	OSS                   oss.StorageClient
+	STS                   *credentials.STSService
+	AuthMw                *authpkg.Middleware
+	KubeMode              string
+	Version               string // controller version for /api/v1/version (stamped at build time; empty falls back to "dev")
+	Namespace             string
+	ControllerName        string            // AGENTTEAMS_CONTROLLER_NAME; empty in embedded mode
+	SocketPath            string            // Docker proxy (embedded only)
+	SkillScanner          *skillscan.Client // shared skill content scan (upload ① + assign ②)
+	ContainerPrefix       string            // effective worker container prefix (config.ContainerPrefix); embedded-only address resolution
+	ResourcePrefix        string            // resource name prefix ("" = agentteams-); manager container name derivation for skillscan
+	MatrixConfig          matrix.Config     // for AppService rotation endpoint
+	MatrixClient          matrix.Client     // for project intervention notifications (SendMessageAsAdmin); nil to skip
+	PromptOriginPublicKey string
+	Provisioner           *service.Provisioner // for Matrix token refresh
 
 	AdminPasswordRotation *credentials.AdminPasswordRotation
 
-	GatewayURL           string
-	DefaultWorkerRuntime string // install-time default for Worker create requests
-	DefaultModel         string // install-time model for Worker create requests without a model
-	WorkerAgentDir       string // source of builtin agent templates (skill catalog)
-	PluginDir            string // bundled plugin packages (skill catalog plugin source); empty = no plugin entries
+	GatewayURL            string
+	DefaultWorkerRuntime  string // install-time default for Worker create requests
+	DefaultManagerRuntime string // install-time default for Manager prompt requests
+	DefaultModel          string // install-time model for Worker create requests without a model
+	WorkerAgentDir        string // source of builtin agent templates (skill catalog)
+	PluginDir             string // bundled plugin packages (skill catalog plugin source); empty = no plugin entries
 }
 
 // HTTPServer serves the unified controller REST API.
@@ -152,8 +154,16 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	rh := NewResourceHandler(deps.Client, deps.Namespace, deps.Backend, deps.ControllerName, auditClient).WithOSS(deps.OSS).WithAPIReader(deps.APIReader)
 	rh.workerEnvBuilder = deps.WorkerEnvBuilder
 	rh.defaultWorkerRuntime = deps.DefaultWorkerRuntime
+	rh.defaultManagerRuntime = deps.DefaultManagerRuntime
 	rh.defaultWorkerModel = deps.DefaultModel
+	if events, ok := deps.MatrixClient.(promptRoomEvents); ok && deps.Provisioner != nil {
+		rh.promptOrigin = newPromptOriginVerifier(deps.PromptOriginPublicKey, events, deps.Provisioner.AgentMatrixToken)
+	}
 	nameFn := authpkg.NameFromPath
+	for _, method := range []string{http.MethodGet, http.MethodPut} {
+		mux.Handle(method+" /api/v1/workers/{name}/prompt", mw.Authenticate(rh.agentPrompt(false)))
+		mux.Handle(method+" /api/v1/managers/{name}/prompt", mw.Authenticate(rh.agentPrompt(true)))
+	}
 
 	// Workers
 	mux.Handle("POST /api/v1/workers", mw.RequireAuthz(authpkg.ActionCreate, "worker", nil)(http.HandlerFunc(rh.CreateWorker)))

@@ -108,13 +108,15 @@ def publish_raw_saved(client, room_id, text, checkpoint, expected_sender, bind, 
 class RawWorkerSync:
     """Commit unencrypted native sync and history pages before dispatching shared work."""
 
-    def __init__(self, matrix, client, sender, classify, observe_rooms, *, event_types=("m.room.message",)):
+    def __init__(self, matrix, client, sender, classify, observe_rooms, *, event_types=("m.room.message",),
+                 observe_live=None):
         self.matrix = matrix
         self.event_types = event_types
         self.client = client
         self.sender = sender
         self.classify = classify
         self.observe_rooms = observe_rooms
+        self.observe_live = observe_live
         self.ready = False
         self.checked_rooms = set()
 
@@ -187,6 +189,8 @@ class RawWorkerSync:
                 timelines.append({"room_id": room, "inputs": self.inputs(room, timeline.get("events", [])),
                     "limited": timeline.get("limited", False), "prev_batch": timeline.get("prev_batch")})
         snapshot = self.matrix.sync(snapshot, consumer, payload["next_batch"], timelines)
+        if self.observe_live is not None:
+            self.observe_live(consumer["token"], payload)
 
         async def fetch(room, token):
             if room not in rooms:

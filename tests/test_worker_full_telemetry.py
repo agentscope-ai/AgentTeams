@@ -20,6 +20,32 @@ import at_telemetry as telemetry
 
 
 
+def test_private_workspace_request_preserves_usage_without_exporting_content(monkeypatch):
+    monkeypatch.setenv("AGENTTEAMS_OTEL_CAPTURE_CONTENT", "true")
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(telemetry.IdentityProcessor())
+    provider.add_span_processor(SimpleSpanProcessor(telemetry.SanitizingExporter(exporter)))
+    marker = "PRIVATE WORKSPACE PROMPT"
+    token = telemetry._correlation.set({"agentteams.private_model_request": True})
+    try:
+        tracer = provider.get_tracer("workspace-prompt")
+        with tracer.start_as_current_span("openai.chat", attributes={"gen_ai.operation.name": "chat"}) as span:
+            span.set_attribute("gen_ai.system_instructions", marker)
+            span.set_attribute("gen_ai.prompt.0.content", marker)
+            span.set_attribute("gen_ai.usage.input_tokens", 12)
+            span.add_event("gen_ai.system.message", {"content": marker})
+            span.set_status(trace.Status(trace.StatusCode.ERROR, marker))
+    finally:
+        telemetry._correlation.reset(token)
+        provider.shutdown()
+    (span,) = exporter.get_finished_spans()
+    assert span.attributes["gen_ai.usage.input_tokens"] == 12
+    assert marker not in str(span.attributes)
+    assert not span.events
+    assert not span.status.description
+
+
 def test_local_runtime_events_keep_model_tool_failures_without_content(tmp_path, monkeypatch):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'shared/lib'))
     monkeypatch.setenv('AGENTTEAMS_LOG_DIR', str(tmp_path))

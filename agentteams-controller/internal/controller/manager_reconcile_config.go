@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/backend"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/observability"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
@@ -24,7 +25,9 @@ func (r *ManagerReconciler) reconcileManagerConfig(ctx context.Context, s *manag
 	isUpdate := m.Status.Phase != "" && m.Status.Phase != "Pending" && m.Status.Phase != "Failed"
 
 	runtime := resolveManagerRuntime(m.Spec.Runtime, r.DefaultRuntime)
-	if !backend.UsesMemberRuntimeConfig(runtime) {
+	promptSource := m.Annotations[v1beta1.AnnotationPromptSource]
+	workspacePrompt := backend.SupportsWorkspacePrompt(runtime) && promptSource == v1beta1.PromptSourceWorkspace
+	if !backend.UsesMemberRuntimeConfig(runtime) && !workspacePrompt {
 		if err := r.Deployer.DeployPackage(ctx, "manager", m.Spec.Package, isUpdate); err != nil {
 			return reconcile.Result{}, fmt.Errorf("deploy package: %w", err)
 		}
@@ -44,6 +47,7 @@ func (r *ManagerReconciler) reconcileManagerConfig(ctx context.Context, s *manag
 		Name:           m.Name,
 		Observability:  tracing,
 		Spec:           spec,
+		PromptSource:   promptSource,
 		Generation:     m.Generation,
 		MatrixUserID:   m.Status.MatrixUserID,
 		RoomID:         m.Status.RoomID,

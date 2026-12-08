@@ -3,10 +3,12 @@ package oss
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestMinIOAdminClient_* reproduces the controller's mc admin user/policy
@@ -163,6 +165,56 @@ func countCalls(calls []string, prefix string) int {
 	return n
 }
 
+func TestWorkspacePromptStoragePolicy(t *testing.T) {
+	endpoint, mc := os.Getenv("AGENTTEAMS_PROMPT_FIXTURE_S3"), os.Getenv("AGENTTEAMS_PROMPT_FIXTURE_MC")
+	if endpoint == "" || mc == "" {
+		t.Skip("requires a disposable S3 service and mc")
+	}
+	ctx := t.Context()
+	name := fmt.Sprintf("prompt-policy-%d", time.Now().UnixMilli())
+	conf := Config{
+		Endpoint: endpoint, Bucket: "prompt-six-harness",
+		AccessKey: "prompt-fixture", SecretKey: "prompt-fixture-password", MCBinary: mc,
+	}
+	store := NewMinIOClient(conf)
+	if err := store.EnsureBucket(ctx); err != nil {
+		t.Fatal(err)
+	}
+	prompt := "agents/" + name + "/AGENTS.md"
+	draft := "agents/" + name + "/workspace/notes.md"
+	if err := store.PutObject(ctx, prompt, []byte("saved prompt")); err != nil {
+		t.Fatal(err)
+	}
+	defer store.DeleteObject(context.Background(), prompt)
+	defer store.DeleteObject(context.Background(), draft)
+	admin := NewMinIOAdminClient(conf)
+	const password = "prompt-policy-test-password"
+	if err := admin.EnsureUser(ctx, name, password); err != nil {
+		t.Fatal(err)
+	}
+	defer admin.DeleteUser(context.Background(), name)
+	if err := admin.EnsurePolicy(ctx, PolicyRequest{WorkerName: name, ProtectWorkspacePrompt: true}); err != nil {
+		t.Fatal(err)
+	}
+	conf.AccessKey, conf.SecretKey = name, password
+	worker := NewMinIOClient(conf)
+	if body, err := worker.GetObject(ctx, prompt); err != nil || string(body) != "saved prompt" {
+		t.Fatalf("Worker read: %q (%v)", body, err)
+	}
+	if err := worker.PutObject(ctx, draft, []byte("ordinary workspace write")); err != nil {
+		t.Fatalf("Worker workspace write: %v", err)
+	}
+	if err := worker.PutObject(ctx, prompt, []byte("Worker override")); err == nil {
+		t.Fatal("Worker overwrote its saved prompt")
+	}
+	if err := worker.DeleteObject(ctx, prompt); err == nil {
+		t.Fatal("Worker deleted its saved prompt")
+	}
+	if err := store.PutObject(ctx, prompt, []byte("Controller update")); err != nil {
+		t.Fatalf("Controller write: %v", err)
+	}
+}
+
 func TestMinIOAdminClient_LifecycleMinIOBehaviour(t *testing.T) {
 	client, logPath := newFakeMCClient(t, "minio")
 	ctx := context.Background()
@@ -208,7 +260,7 @@ func TestMinIOAdminClient_LifecycleMinIOBehaviour(t *testing.T) {
 	calls = readCalls(t, logPath)
 	detach := -1
 	premove := -1
- uremove := -1
+	uremove := -1
 	for i, c := range calls {
 		switch {
 		case strings.HasPrefix(c, "admin policy detach"):

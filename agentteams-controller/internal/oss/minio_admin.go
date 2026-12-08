@@ -75,6 +75,13 @@ func (c *MinIOAdminClient) EnsurePolicy(ctx context.Context, req PolicyRequest) 
 	}
 
 	policy := c.buildWorkerPolicy(req.WorkerName, bucket, req.TeamName, req.IsManager)
+	if req.ProtectWorkspacePrompt {
+		policy.Statement = append(policy.Statement, s3PolicyStatement{
+			Effect:   "Deny",
+			Action:   []string{"s3:PutObject", "s3:DeleteObject"},
+			Resource: []string{fmt.Sprintf("arn:aws:s3:::%s/agents/%s/AGENTS.md", bucket, req.WorkerName)},
+		})
+	}
 	logger := log.FromContext(ctx)
 	logger.Info("ensuring MinIO worker policy",
 		"worker", req.WorkerName,

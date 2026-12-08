@@ -564,10 +564,15 @@ func (a *App) initServiceLayer(_ context.Context) error {
 		credStore = &service.FileCredentialStore{Dir: cfg.CredsDir()}
 	}
 
+	var workerReader crclient.Reader
+	if a.ossAdmin != nil {
+		workerReader = a.mgr.GetAPIReader()
+	}
 	a.provisioner = service.NewProvisioner(service.ProvisionerConfig{
 		Matrix:            a.matrix,
 		Gateway:           a.gateway,
 		OSSAdmin:          a.ossAdmin,
+		WorkerReader:      workerReader,
 		Creds:             credStore,
 		K8sClient:         a.k8sClient,
 		KubeMode:          cfg.KubeMode,
@@ -747,34 +752,36 @@ func (a *App) adminPasswordRotation() *credentials.AdminPasswordRotation {
 
 func (a *App) initHTTPServer(_ context.Context) error {
 	a.httpServer = server.NewHTTPServer(a.cfg.HTTPAddr, server.ServerDeps{
-		HandoffMatrix:   a.provisioner.HandoffMatrix(),
-		Client:          a.mgr.GetClient(),
-		APIReader:       a.mgr.GetAPIReader(),
-		Backend:         a.registry,
-		Gateway:         a.gateway,
-		OSS:             a.oss,
-		STS:             a.stsService,
-		AuthMw:          a.authMw,
-		KubeMode:        a.cfg.KubeMode,
-		Version:         a.cfg.Version,
-		Namespace:       a.namespace,
-		ControllerName:  a.cfg.ControllerName,
-		SocketPath:      a.cfg.SocketPath,
-		ContainerPrefix: a.cfg.ContainerPrefix,
-		ResourcePrefix:  a.cfg.ResourcePrefix,
-		MatrixConfig:    a.matrixConfig,
-		MatrixClient:    a.matrix,
-		Provisioner:     a.provisioner,
+		HandoffMatrix:         a.provisioner.HandoffMatrix(),
+		Client:                a.mgr.GetClient(),
+		APIReader:             a.mgr.GetAPIReader(),
+		Backend:               a.registry,
+		Gateway:               a.gateway,
+		OSS:                   a.oss,
+		STS:                   a.stsService,
+		AuthMw:                a.authMw,
+		KubeMode:              a.cfg.KubeMode,
+		Version:               a.cfg.Version,
+		Namespace:             a.namespace,
+		ControllerName:        a.cfg.ControllerName,
+		SocketPath:            a.cfg.SocketPath,
+		ContainerPrefix:       a.cfg.ContainerPrefix,
+		ResourcePrefix:        a.cfg.ResourcePrefix,
+		MatrixConfig:          a.matrixConfig,
+		MatrixClient:          a.matrix,
+		PromptOriginPublicKey: a.cfg.PromptOriginPublicKey,
+		Provisioner:           a.provisioner,
 
 		AdminPasswordRotation: a.adminPasswordRotation(),
 
-		WorkerEnvBuilder:     a.envBuilder,
-		GatewayURL:           a.cfg.WorkerEnv.AIGatewayURL,
-		DefaultWorkerRuntime: a.cfg.DefaultWorkerRuntime,
-		DefaultModel:         a.cfg.DefaultModel,
-		WorkerAgentDir:       a.cfg.WorkerAgentDir(),
-		PluginDir:            a.cfg.PluginDir(),
-		SkillScanner:         a.skillScanner,
+		WorkerEnvBuilder:      a.envBuilder,
+		GatewayURL:            a.cfg.WorkerEnv.AIGatewayURL,
+		DefaultWorkerRuntime:  a.cfg.DefaultWorkerRuntime,
+		DefaultManagerRuntime: a.cfg.ManagerRuntime,
+		DefaultModel:          a.cfg.DefaultModel,
+		WorkerAgentDir:        a.cfg.WorkerAgentDir(),
+		PluginDir:             a.cfg.PluginDir(),
+		SkillScanner:          a.skillScanner,
 	})
 	return nil
 }

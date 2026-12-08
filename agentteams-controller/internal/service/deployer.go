@@ -36,6 +36,7 @@ type WorkerDeployRequest struct {
 	Name                   string
 	PersonalRoomID         string
 	Spec                   v1beta1.WorkerSpec
+	PromptSource           string
 	// SubagentModel is the resolved subagent model for this worker
 	// (explicit spec value or the team default, resolved by the caller).
 	// Non-empty values take precedence over Spec.SubagentModel.
@@ -93,12 +94,13 @@ type RuntimeProjectionConfig struct {
 // MemberRuntimeConfigDeployRequest describes one runtime.yaml projection.
 // RuntimeName, not Name, is the object-storage member key.
 type MemberRuntimeConfigDeployRequest struct {
-	Name        string
-	RuntimeName string
-	Runtime     string
-	Role        string
-	Generation  int64
-	Spec        v1beta1.WorkerSpec
+	Name         string
+	RuntimeName  string
+	Runtime      string
+	Role         string
+	Generation   int64
+	Spec         v1beta1.WorkerSpec
+	PromptSource string
 
 	// SubagentModel is the resolved subagent model for this member (an
 	// explicit Worker value wins over the team-wide default; callers pass
@@ -167,6 +169,7 @@ type CoordinationDeployRequest struct {
 	TeamAdminID        string
 	TeamCoordinatorIDs []string
 	LeaderSoul         string // from the referenced leader Worker's spec.soul; used as seed if non-empty
+	PromptSource       string
 }
 
 // TeamWorkerEntry carries worker name + room ID for coordination context rendering.
@@ -182,6 +185,7 @@ type WorkerCoordinationRequest struct {
 	TeamLeaderName     string
 	TeamAdminID        string
 	TeamCoordinatorIDs []string
+	PromptSource       string
 }
 
 // InjectHeartbeatRequest describes heartbeat config injection into a leader's openclaw.json.
@@ -207,8 +211,9 @@ type InjectChannelPolicyRequest struct {
 // assets that must be overlaid when a standalone Worker is attached as a Team
 // Leader in the Team-reference Team path.
 type SyncTeamLeaderAssetsRequest struct {
-	WorkerName string
-	Runtime    string
+	WorkerName   string
+	Runtime      string
+	PromptSource string
 }
 
 // --- Deployer ---
@@ -338,6 +343,7 @@ func workerChannelPolicy(spec *v1beta1.ChannelPolicySpec) *agentconfig.ChannelPo
 // openclaw.json, SOUL.md, mcporter config, Matrix password, agent file sync,
 // AGENTS.md merge with builtin section + coordination context, builtin skills.
 func (d *Deployer) DeployWorkerConfig(ctx context.Context, req WorkerDeployRequest) error {
+	workspacePrompt := req.PromptSource == v1beta1.PromptSourceWorkspace
 	logger := log.FromContext(ctx)
 	agentPrefix := fmt.Sprintf("agents/%s", req.Name)
 	localAgentDir := fmt.Sprintf("%s/%s", d.agentFSDir, req.Name)
@@ -460,7 +466,7 @@ func (d *Deployer) DeployWorkerConfig(ctx context.Context, req WorkerDeployReque
 	// Written once on first deploy; never overwritten so the agent owns it
 	// after startup. Team leaders are handled by renderAndPushSoulTemplate
 	// in InjectCoordinationContext, so skip here.
-	if req.Role != "team_leader" {
+	if req.Role != "team_leader" && !workspacePrompt {
 		soulKey := agentPrefix + "/SOUL.md"
 		inlineOwnsSoul := req.Spec.Soul != "" || ((strings.EqualFold(req.Spec.Runtime, "copaw") || strings.EqualFold(req.Spec.Runtime, "hermes")) && req.Spec.Identity != "")
 		// Try external config ref if no inline soul
@@ -522,10 +528,12 @@ func (d *Deployer) DeployWorkerConfig(ctx context.Context, req WorkerDeployReque
 	}
 
 	// --- AGENTS.md: merge builtin section + inject coordination context ---
-	if err := d.prepareAndPushAgentsMD(ctx, req.Name, agentPrefix, req.Role, req.Spec.Runtime, req.TeamName, req.TeamLeaderName, req.TeamAdminMatrixID, req.TeamCoordinatorIDs, req.Spec.Agents); err != nil {
-		logger.Error(err, "AGENTS.md prepare failed (non-fatal)")
+	if !workspacePrompt {
+		if err := d.prepareAndPushAgentsMD(ctx, req.Name, agentPrefix, req.Role, req.Spec.Runtime, req.TeamName, req.TeamLeaderName, req.TeamAdminMatrixID, req.TeamCoordinatorIDs, req.Spec.Agents); err != nil {
+			logger.Error(err, "AGENTS.md prepare failed (non-fatal)")
+		}
 	}
-	if req.Role == "team_leader" && req.TeamName != "" && req.TeamRoomID != "" {
+	if !workspacePrompt && req.Role == "team_leader" && req.TeamName != "" && req.TeamRoomID != "" {
 		teamWorkers := make([]TeamWorkerEntry, 0, len(req.TeamMembers))
 		for _, member := range req.TeamMembers {
 			if member.Role != "worker" {
@@ -697,6 +705,9 @@ func mcporterURLOrigin(u *url.URL) string {
 
 // InjectCoordinationContext writes team coordination context into the leader's AGENTS.md.
 func (d *Deployer) InjectCoordinationContext(ctx context.Context, req CoordinationDeployRequest) error {
+	if req.PromptSource == v1beta1.PromptSourceWorkspace {
+		return nil
+	}
 	leaderAgentPrefix := fmt.Sprintf("agents/%s", req.LeaderName)
 
 	teamWorkers := make([]agentconfig.TeamWorkerInfo, 0, len(req.TeamWorkers))
@@ -774,6 +785,9 @@ func (d *Deployer) renderAndPushSoulTemplate(ctx context.Context, agentPrefix st
 // worker's AGENTS.md. This is the worker-side counterpart to
 // InjectCoordinationContext, which targets the leader.
 func (d *Deployer) InjectWorkerCoordination(ctx context.Context, req WorkerCoordinationRequest) error {
+	if req.PromptSource == v1beta1.PromptSourceWorkspace {
+		return nil
+	}
 	agentPrefix := fmt.Sprintf("agents/%s", req.WorkerName)
 	existing, _ := d.oss.GetObject(ctx, agentPrefix+"/AGENTS.md")
 	coordCtx := agentconfig.CoordinationContext{
@@ -828,8 +842,10 @@ func (d *Deployer) SyncTeamLeaderAssets(ctx context.Context, req SyncTeamLeaderA
 	}
 	agentPrefix := fmt.Sprintf("agents/%s", req.WorkerName)
 	role := "team_leader"
-	if err := d.prepareAndPushAgentsMD(ctx, req.WorkerName, agentPrefix, role, req.Runtime, "", "", "", nil, ""); err != nil {
-		return err
+	if req.PromptSource != v1beta1.PromptSourceWorkspace {
+		if err := d.prepareAndPushAgentsMD(ctx, req.WorkerName, agentPrefix, role, req.Runtime, "", "", "", nil, ""); err != nil {
+			return err
+		}
 	}
 	if err := d.pushBuiltinSkills(ctx, req.WorkerName, agentPrefix, role, req.Runtime); err != nil {
 		return err
@@ -1575,6 +1591,7 @@ type ManagerDeployRequest struct {
 	MatrixUserID   string
 	RoomID         string
 	Spec           v1beta1.ManagerSpec
+	PromptSource   string
 	MatrixToken    string
 	GatewayKey     string
 	MatrixPassword string
@@ -1641,28 +1658,30 @@ func (d *Deployer) DeployManagerConfig(ctx context.Context, req ManagerDeployReq
 		}
 	}
 
-	// --- SOUL.md: inline > external ref ---
-	soulContent := req.Spec.Soul
-	if soulContent != "" {
-		if err := d.oss.PutObject(ctx, agentPrefix+"/SOUL.md", []byte(soulContent)); err != nil {
-			logger.Error(err, "SOUL.md push failed (non-fatal)")
+	if req.PromptSource != v1beta1.PromptSourceWorkspace || !backend.SupportsWorkspacePrompt(req.Spec.Runtime) {
+		// --- SOUL.md: inline > external ref ---
+		soulContent := req.Spec.Soul
+		if soulContent != "" {
+			if err := d.oss.PutObject(ctx, agentPrefix+"/SOUL.md", []byte(soulContent)); err != nil {
+				logger.Error(err, "SOUL.md push failed (non-fatal)")
+			}
 		}
-	}
 
-	agentsContent := req.Spec.Agents
-	if agentsContent == "" && req.Spec.Package != "" {
-		if content, err := d.oss.GetObject(ctx, agentPrefix+"/AGENTS.md"); err == nil {
-			agentsContent = string(content)
-		} else if !os.IsNotExist(err) {
+		agentsContent := req.Spec.Agents
+		if agentsContent == "" && req.Spec.Package != "" {
+			if content, err := d.oss.GetObject(ctx, agentPrefix+"/AGENTS.md"); err == nil {
+				agentsContent = string(content)
+			} else if !os.IsNotExist(err) {
+				return err
+			}
+		}
+		if err := d.prepareAndPushAgentsMD(ctx, "manager", agentPrefix, "manager", req.Spec.Runtime, "", "", "", nil, agentsContent); err != nil {
 			return err
 		}
-	}
-	if err := d.prepareAndPushAgentsMD(ctx, "manager", agentPrefix, "manager", req.Spec.Runtime, "", "", "", nil, agentsContent); err != nil {
-		return err
-	}
-	if _, err := d.oss.GetObject(ctx, agentPrefix+"/SOUL.md"); os.IsNotExist(err) {
-		if err := d.oss.PutObject(ctx, agentPrefix+"/SOUL.md", []byte("You coordinate resources and teams for your administrator.\n")); err != nil {
-			return err
+		if _, err := d.oss.GetObject(ctx, agentPrefix+"/SOUL.md"); os.IsNotExist(err) {
+			if err := d.oss.PutObject(ctx, agentPrefix+"/SOUL.md", []byte("You coordinate resources and teams for your administrator.\n")); err != nil {
+				return err
+			}
 		}
 	}
 	if err := d.pushBuiltinSkills(ctx, "manager", agentPrefix, "manager", req.Spec.Runtime); err != nil {

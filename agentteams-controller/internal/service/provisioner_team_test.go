@@ -15,6 +15,9 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/gateway"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/matrix"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 type fakeTeamMatrix struct {
@@ -434,6 +437,14 @@ func (f *fakeStorageAdmin) DeleteUser(context.Context, string) error { return ni
 
 func TestRefreshWorkerCredentialsRestoresMinIOAccess(t *testing.T) {
 	admin := &fakeStorageAdmin{}
+	scheme := runtime.NewScheme()
+	if err := v1beta1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	worker := &v1beta1.Worker{ObjectMeta: metav1.ObjectMeta{
+		Name: "alpha-worker-lead", Namespace: "default",
+		Annotations: map[string]string{v1beta1.AnnotationPromptSource: v1beta1.PromptSourceWorkspace},
+	}}
 	creds := fakeCredentialStore{
 		"alpha-worker-lead": {
 			MatrixToken:   "leader-token",
@@ -442,9 +453,11 @@ func TestRefreshWorkerCredentialsRestoresMinIOAccess(t *testing.T) {
 		},
 	}
 	p := NewProvisioner(ProvisionerConfig{
-		Matrix:   newFakeTeamMatrix(),
-		Creds:    creds,
-		OSSAdmin: admin,
+		Matrix:       newFakeTeamMatrix(),
+		Creds:        creds,
+		OSSAdmin:     admin,
+		WorkerReader: fake.NewClientBuilder().WithScheme(scheme).WithObjects(worker).Build(),
+		Namespace:    worker.Namespace,
 	})
 
 	result, err := p.RefreshWorkerCredentials(context.Background(), "alpha-worker-lead", "leader", "alpha")
@@ -463,8 +476,8 @@ func TestRefreshWorkerCredentialsRestoresMinIOAccess(t *testing.T) {
 	if len(admin.policies) != 1 {
 		t.Fatalf("EnsurePolicy calls=%d, want 1", len(admin.policies))
 	}
-	if got := admin.policies[0]; got.WorkerName != "leader" || got.TeamName != "alpha" {
-		t.Fatalf("EnsurePolicy=%+v, want worker leader team alpha", got)
+	if got := admin.policies[0]; got.WorkerName != "leader" || got.TeamName != "alpha" || !got.ProtectWorkspacePrompt {
+		t.Fatalf("EnsurePolicy=%+v, want worker leader team alpha with a protected prompt", got)
 	}
 }
 

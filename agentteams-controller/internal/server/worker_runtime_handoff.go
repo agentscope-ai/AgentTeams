@@ -91,6 +91,10 @@ func (h *WorkerMatrixHandler) RuntimeHandoff(w http.ResponseWriter, r *http.Requ
 		writeError(w, 400, "valid request ID and supported target Harness required")
 		return
 	}
+	if worker.Annotations[v1beta1.AnnotationPromptSource] == v1beta1.PromptSourceWorkspace && !backend.SupportsWorkspacePrompt(input.Target) {
+		writeError(w, http.StatusConflict, "target Harness does not support the workspace prompt")
+		return
+	}
 	setAnnotation := func(value string) error {
 		wake := strings.HasPrefix(value, "request:") && worker.Spec.DesiredState() != "Running"
 		if worker.Annotations[service.WorkerRuntimeHandoffAnnotation] == value && !wake {

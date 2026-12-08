@@ -94,6 +94,7 @@ func (d *Deployer) deployManagerRuntimeConfig(ctx context.Context, req ManagerDe
 	}
 	doc, err := d.memberRuntimeConfigDocument(MemberRuntimeConfigDeployRequest{
 		Name: req.Name, RuntimeName: "manager", Role: "manager", Spec: spec,
+		PromptSource:  req.PromptSource,
 		Observability: req.Observability,
 		Generation:    req.Generation, MatrixUserID: req.MatrixUserID,
 		PersonalRoomID: req.RoomID, AIGatewayURL: req.AIGatewayURL,
@@ -162,6 +163,7 @@ type memberRuntimeConfigMatrix struct {
 }
 
 type memberRuntimeConfigDesired struct {
+	PromptSource       string                            `json:"promptSource,omitempty"`
 	ApprovalMode       string                            `json:"approvalMode,omitempty"`
 	Model              *memberRuntimeConfigModel         `json:"model,omitempty"`
 	SubagentModel      *memberRuntimeConfigModel         `json:"subagentModel,omitempty"`
@@ -492,7 +494,9 @@ func (d *Deployer) memberRuntimeConfigDocument(req MemberRuntimeConfigDeployRequ
 	if req.Spec.Package != "" {
 		desired.AgentPackage = &memberRuntimeConfigAgentPackage{Ref: req.Spec.Package}
 	}
-	if req.Spec.Identity != "" || req.Spec.Soul != "" || req.Spec.Agents != "" {
+	if backend.SupportsWorkspacePrompt(runtime) && req.PromptSource == v1beta1.PromptSourceWorkspace {
+		desired.PromptSource = v1beta1.PromptSourceWorkspace
+	} else if req.Spec.Identity != "" || req.Spec.Soul != "" || req.Spec.Agents != "" {
 		desired.InlineConfig = &memberRuntimeConfigInlineConfig{
 			Identity: req.Spec.Identity,
 			Soul:     req.Spec.Soul,

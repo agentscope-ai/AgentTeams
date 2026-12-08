@@ -57,6 +57,7 @@ type Config struct {
 	// Auth
 	AuthAudience               string // SA token audience for TokenReview
 	AuthTokenExpirationSeconds int64
+	PromptOriginPublicKey      string // Ed25519 public key of the trusted Harness prompt relay
 
 	// Provider selection (driven by Helm values)
 	GatewayProvider string // "higress"     | "ai-gateway"
@@ -311,6 +312,7 @@ func LoadConfig() *Config {
 			envOrDefault("AGENTTEAMS_AUTH_AUDIENCE", "agentteams-controller"),
 		),
 		AuthTokenExpirationSeconds: int64(envOrDefaultInt("AGENTTEAMS_AUTH_TOKEN_EXPIRATION_SECONDS", int(backend.DefaultAuthTokenExpirationSeconds))),
+		PromptOriginPublicKey:      os.Getenv("AGENTTEAMS_PROMPT_ORIGIN_PUBLIC_KEY"),
 
 		GatewayProvider: envOrDefault("AGENTTEAMS_GATEWAY_PROVIDER", "higress"),
 		StorageProvider: envOrDefault("AGENTTEAMS_STORAGE_PROVIDER", "minio"),

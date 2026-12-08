@@ -450,11 +450,17 @@ func ReconcileMemberConfig(ctx context.Context, d MemberDeps, m MemberContext, s
 		return deployMemberRuntimeConfig(ctx, d, m, state, effectiveRuntime, aiGatewayURL)
 	}
 
-	if err := d.Deployer.DeployPackage(ctx, m.RuntimeName, m.Spec.Package, m.IsUpdate); err != nil {
-		return fmt.Errorf("deploy package: %w", err)
+	promptSource := ""
+	if m.Owner != nil && backend.SupportsWorkspacePrompt(effectiveRuntime) {
+		promptSource = m.Owner.GetAnnotations()[v1beta1.AnnotationPromptSource]
 	}
-	if err := d.Deployer.WriteInlineConfigs(m.RuntimeName, m.Spec); err != nil {
-		return fmt.Errorf("write inline configs: %w", err)
+	if promptSource != v1beta1.PromptSourceWorkspace {
+		if err := d.Deployer.DeployPackage(ctx, m.RuntimeName, m.Spec.Package, m.IsUpdate); err != nil {
+			return fmt.Errorf("deploy package: %w", err)
+		}
+		if err := d.Deployer.WriteInlineConfigs(m.RuntimeName, m.Spec); err != nil {
+			return fmt.Errorf("write inline configs: %w", err)
+		}
 	}
 
 	// Subagent model: explicit worker value wins; otherwise inherit the
@@ -463,6 +469,7 @@ func ReconcileMemberConfig(ctx context.Context, d MemberDeps, m MemberContext, s
 		Name:                   m.RuntimeName,
 		PersonalRoomID:         state.RoomID,
 		Spec:                   m.Spec,
+		PromptSource:           promptSource,
 		SubagentModel:          resolveSubagentModel(m.Spec.SubagentModel, m.TeamSubagentModel),
 		Role:                   m.Role.String(),
 		Heartbeat:              m.TeamHeartbeat,
@@ -498,6 +505,10 @@ func deployMemberRuntimeConfig(ctx context.Context, d MemberDeps, m MemberContex
 		matrixAccessToken = state.ProvResult.MatrixToken
 		gatewayKey = state.ProvResult.GatewayKey
 	}
+	promptSource := ""
+	if m.Owner != nil {
+		promptSource = m.Owner.GetAnnotations()[v1beta1.AnnotationPromptSource]
+	}
 	if err := d.Deployer.DeployMemberRuntimeConfig(ctx, service.MemberRuntimeConfigDeployRequest{
 		Name:                  m.Name,
 		RuntimeName:           m.RuntimeName,
@@ -505,6 +516,7 @@ func deployMemberRuntimeConfig(ctx context.Context, d MemberDeps, m MemberContex
 		Role:                  m.Role.String(),
 		Generation:            m.Generation,
 		Spec:                  m.Spec,
+		PromptSource:          promptSource,
 		SubagentModel:         resolveSubagentModel(m.Spec.SubagentModel, m.TeamSubagentModel),
 		Heartbeat:             m.TeamHeartbeat,
 		Observability:         tracing,

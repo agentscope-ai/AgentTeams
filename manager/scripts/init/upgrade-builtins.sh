@@ -176,12 +176,14 @@ if [ -d "${WORKER_AGENT_SRC}" ] && mc alias ls "${AGENTTEAMS_STORAGE_ALIAS}" > /
                 _worker_agent_src="${WORKER_AGENT_SRC}"
             fi
 
-            # Merge AGENTS.md (preserve user content after builtin-end marker)
-            update_builtin_section_minio \
-                "${AGENTTEAMS_STORAGE_PREFIX}/agents/${_worker_name}/AGENTS.md" \
-                "${_worker_agent_src}/AGENTS.md" \
-                && log "    Merged AGENTS.md" \
-                || log "    WARNING: Failed to merge AGENTS.md"
+            _prompt_source=$(printf '%s' "${WORKERS_JSON}" | jq -r --arg w "${_worker_name}" '.workers[] | select(.name == $w) | .promptSource // ""')
+            if [ "${_prompt_source}" != "workspace-v1" ]; then
+                update_builtin_section_minio \
+                    "${AGENTTEAMS_STORAGE_PREFIX}/agents/${_worker_name}/AGENTS.md" \
+                    "${_worker_agent_src}/AGENTS.md" \
+                    && log "    Merged AGENTS.md" \
+                    || log "    WARNING: Failed to merge AGENTS.md"
+            fi
 
             if [ -f "${_worker_agent_src}/HEARTBEAT.md" ]; then
                 mc cp "${_worker_agent_src}/HEARTBEAT.md" \

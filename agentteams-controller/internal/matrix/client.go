@@ -233,6 +233,17 @@ type MessageEvent struct {
 	Mentions []string
 }
 
+type RoomEvent struct {
+	RoomID  string `json:"room_id"`
+	EventID string `json:"event_id"`
+	Sender  string `json:"sender"`
+	Type    string `json:"type"`
+	Content struct {
+		MessageType string          `json:"msgtype"`
+		Relation    json.RawMessage `json:"m.relates_to"`
+	} `json:"content"`
+}
+
 type SyncMessagesResult struct {
 	NextBatch string
 	Events    []MessageEvent
@@ -1030,6 +1041,19 @@ func (c *TuwunelClient) GetRoomState(ctx context.Context, roomID, eventType, sta
 		return nil, fmt.Errorf("get room encryption state %s: missing content", roomID)
 	}
 	return content, nil
+}
+
+func (c *TuwunelClient) GetRoomEvent(ctx context.Context, roomID, eventID, token string) (RoomEvent, error) {
+	var event RoomEvent
+	path := "/_matrix/client/v3/rooms/" + encodeRoomID(roomID) + "/event/" + url.PathEscape(eventID)
+	status, body, err := c.doJSON(ctx, http.MethodGet, path, token, nil, &event)
+	if err != nil {
+		return event, err
+	}
+	if status != http.StatusOK {
+		return event, apiErrorFromBody(status, body)
+	}
+	return event, nil
 }
 
 func (c *TuwunelClient) JoinRoom(ctx context.Context, roomID, userToken string) error {

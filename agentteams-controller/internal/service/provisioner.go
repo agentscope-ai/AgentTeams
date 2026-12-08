@@ -13,7 +13,9 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/gateway"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/matrix"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/kubernetes"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
@@ -94,6 +96,7 @@ type ProvisionerConfig struct {
 	MatrixConfig matrix.Config
 	Gateway      gateway.Client
 	OSSAdmin     oss.StorageAdminClient // nil in incluster/cloud mode
+	WorkerReader client.Reader
 	Creds        CredentialStore
 	K8sClient    kubernetes.Interface
 	KubeMode     string
@@ -158,6 +161,7 @@ type Provisioner struct {
 	matrixConfig   matrix.Config
 	gateway        gateway.Client
 	ossAdmin       oss.StorageAdminClient
+	workerReader   client.Reader
 	creds          CredentialStore
 	k8sClient      kubernetes.Interface
 	kubeMode       string
@@ -192,6 +196,7 @@ func NewProvisioner(cfg ProvisionerConfig) *Provisioner {
 		matrixConfig:      cfg.MatrixConfig,
 		gateway:           cfg.Gateway,
 		ossAdmin:          cfg.OSSAdmin,
+		workerReader:      cfg.WorkerReader,
 		creds:             cfg.Creds,
 		k8sClient:         cfg.K8sClient,
 		kubeMode:          cfg.KubeMode,
@@ -382,10 +387,7 @@ func (p *Provisioner) ProvisionWorker(ctx context.Context, req WorkerProvisionRe
 		if err := p.ossAdmin.EnsureUser(ctx, workerName, creds.MinIOPassword); err != nil {
 			return nil, fmt.Errorf("MinIO user creation failed: %w", err)
 		}
-		if err := p.ossAdmin.EnsurePolicy(ctx, oss.PolicyRequest{
-			WorkerName: workerName,
-			TeamName:   req.TeamName,
-		}); err != nil {
+		if err := p.ensureWorkerStoragePolicy(ctx, credentialName, workerName, req.TeamName); err != nil {
 			return nil, fmt.Errorf("MinIO policy creation failed: %w", err)
 		}
 	}
@@ -690,10 +692,7 @@ func (p *Provisioner) RefreshWorkerCredentials(ctx context.Context, credentialNa
 		if err := p.ossAdmin.EnsureUser(ctx, workerName, creds.MinIOPassword); err != nil {
 			return nil, fmt.Errorf("MinIO user refresh failed: %w", err)
 		}
-		if err := p.ossAdmin.EnsurePolicy(ctx, oss.PolicyRequest{
-			WorkerName: workerName,
-			TeamName:   teamName,
-		}); err != nil {
+		if err := p.ensureWorkerStoragePolicy(ctx, credentialName, workerName, teamName); err != nil {
 			return nil, fmt.Errorf("MinIO policy refresh failed: %w", err)
 		}
 	}
@@ -708,6 +707,19 @@ func (p *Provisioner) RefreshWorkerCredentials(ctx context.Context, credentialNa
 
 func (p *Provisioner) loadWorkerCredentials(ctx context.Context, credentialName string) (*WorkerCredentials, error) {
 	return p.creds.Load(ctx, credentialName)
+}
+
+func (p *Provisioner) ensureWorkerStoragePolicy(ctx context.Context, credentialName, workerName, teamName string) error {
+	req := oss.PolicyRequest{WorkerName: workerName, TeamName: teamName}
+	if p.workerReader != nil {
+		var worker v1beta1.Worker
+		err := p.workerReader.Get(ctx, client.ObjectKey{Namespace: p.namespace, Name: credentialName}, &worker)
+		if err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("read Worker prompt policy: %w", err)
+		}
+		req.ProtectWorkspacePrompt = worker.Annotations[v1beta1.AnnotationPromptSource] == v1beta1.PromptSourceWorkspace
+	}
+	return p.ossAdmin.EnsurePolicy(ctx, req)
 }
 
 // RefreshManagerCredentials loads persisted credentials for the Manager and

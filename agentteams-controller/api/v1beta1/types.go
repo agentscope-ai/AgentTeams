@@ -22,6 +22,11 @@ const LabelController = "agentteams.io/controller"
 // LabelSystemAdmin marks the existing installation administrator's Human.
 const LabelSystemAdmin = "agentteams.io/system-admin"
 
+// AnnotationPromptSource marks an Agent whose workspace prompt has been migrated.
+const AnnotationPromptSource = "agentteams.io/prompt-source"
+
+const PromptSourceWorkspace = "workspace-v1"
+
 const (
 	LabelWorker  = "agentteams.io/worker"
 	LabelManager = "agentteams.io/manager"
@@ -532,6 +537,11 @@ type TeamSpec struct {
 	// +kubebuilder:validation:MaxItems=128
 	WorkerMembers []TeamWorkerRef `json:"workerMembers,omitempty"`
 
+	// AllowLeaderPromptEdit permits authorized human requests to the current
+	// Team Leader to edit its own prompt or a Worker prompt in this Team.
+	// Default false.
+	AllowLeaderPromptEdit bool `json:"allowLeaderPromptEdit,omitempty"`
+
 	PeerMentions  *bool              `json:"peerMentions,omitempty"`  // default true
 	ChannelPolicy *ChannelPolicySpec `json:"channelPolicy,omitempty"` // team-wide overrides
 
@@ -579,6 +589,27 @@ type TeamWorkerRef struct {
 	// Role is this member's role within the team: "team_leader" or "worker".
 	// +kubebuilder:validation:Enum=team_leader;worker
 	Role string `json:"role"`
+}
+
+// AllowsLeaderPromptEdit checks current declarative membership for a request
+// to edit the active Leader's prompt or a Worker prompt in its Team.
+func (s TeamSpec) AllowsLeaderPromptEdit(leaderName, workerName string) bool {
+	if !s.AllowLeaderPromptEdit || leaderName == "" || workerName == "" {
+		return false
+	}
+	var leaders, leaderMatches, workerMatches int
+	for _, ref := range s.WorkerMembers {
+		if ref.Role == "team_leader" {
+			leaders++
+			if ref.Name == leaderName {
+				leaderMatches++
+			}
+		}
+		if ref.Name == workerName && ref.Role == "worker" {
+			workerMatches++
+		}
+	}
+	return leaders == 1 && leaderMatches == 1 && (leaderName == workerName || workerMatches == 1)
 }
 
 func (s TeamSpec) EffectiveTeamName(metadataName string) string {

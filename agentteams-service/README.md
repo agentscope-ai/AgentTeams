@@ -43,7 +43,7 @@ YAML file. No DSN default and no sample credential exists in code.
 | `ENABLED` | `false` | G1 dual mode: false = boot nothing, exit 0 |
 | `LISTEN_ADDR` | `:8080` | public HTTP face |
 | `UDS` | empty | unix-socket health face, 0600 |
-| `RES_DSN` / `OPS_DSN` | required when enabled | MySQL 8 / OceanBase / seekdb 5.7 |
+| `RES_DSN` / `OPS_DSN` | required when enabled | seekdb / OceanBase (MySQL-compatible protocol) |
 | `CONTROLLER_URL` | required when enabled | controller internal API root |
 | `INTERNAL_TOKEN` | required when enabled | shared service↔controller bearer |
 | `SERVICE_ID` | `agentteams-service` | upgrade-lease holder / audit correlation |
@@ -69,7 +69,7 @@ make test-e2e           # same DSNs; runs the binary against a fake controller
 make image IMAGE=agentteams-service:dev   # multi-stage, non-root, static binary
 ```
 
-Integration tests run against MySQL 8 **and** standalone seekdb
+Integration tests run against seekdb / OceanBase (MySQL-compatible protocol)
 (5.7.25-OceanBase); both are green as of 2026-11-13. Without the DSNs the
 tests skip, so `go test ./...` stays green on a bare machine.
 
@@ -97,7 +97,7 @@ canonical create request; reusing a key with a different body returns 409
 - The controller's `/internal/v1` receiver + status pusher lands in a
   separate PR (branch `feat/agentteams-controller-internal-r1`). With both
   branches the cross-process e2e (controller test tag `service_e2e`) and
-  the G1 dual-mode parity test run green on MySQL 8 and seekdb.
+  the G1 dual-mode parity test run green on seekdb and OceanBase.
 - The outbox dispatcher assumes a single service instance (no
   `SKIP LOCKED`, which seekdb 5.7 lacks); multi-instance claiming lands in
   R2.
@@ -109,7 +109,7 @@ Operations runbook (config, failure matrix, outbox statuses, runbook SQL):
 
 - Request bodies are capped at 1 MiB (MaxBytesReader). Larger bodies get the
   normal 400 invalid_request envelope; a value that exceeds a column width
-  (MySQL 1406) is also 400, never a 500.
+  (error 1406) is also 400, never a 500.
 - TCP: 5s read-header, 30s read, 60s write, 120s idle, 64 KiB headers.
   The UDS health listener uses the same header/idle bounds.
 

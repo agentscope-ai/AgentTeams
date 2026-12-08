@@ -59,6 +59,9 @@ type ProjectHandler struct {
 	taskReconcile TaskReconcileFunc
 	signalOutbox  SignalOutboxFunc
 	workflowRead  WorkflowReadFunc
+	// requireMatrixReady gates task handoff creation on the Team Leader
+	// Harness having reported Matrix sync readiness for its current start.
+	requireMatrixReady bool
 	// Meta cutover (nil reader = legacy behavior).
 	taskForgeReader         TaskForgeReader
 	taskForgeClaimsAudience string

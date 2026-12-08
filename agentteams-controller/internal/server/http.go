@@ -135,6 +135,10 @@ type ServerDeps struct {
 	TaskForgeRecoveryCutover bool
 	WorkerAgentDir           string // source of builtin agent templates (skill catalog)
 	PluginDir                string // bundled plugin packages (skill catalog plugin source); empty = no plugin entries
+	// TaskDispatchRequireMatrixReady gates handoff creation and Matrix
+	// assignment delivery on the recipient Harness having reported
+	// matrixSyncReady for its current runtime start. Off by default.
+	TaskDispatchRequireMatrixReady bool
 }
 
 // HTTPServer serves the unified controller REST API.
@@ -421,6 +425,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 
 	// --- Projects (workflow inspection; read from object storage) ---
 	projh := NewProjectHandler(deps.Client, deps.Namespace, deps.OSS, deps.MatrixClient)
+	projh.requireMatrixReady = deps.TaskDispatchRequireMatrixReady
 	if deps.TaskStateBackend != nil {
 		projh.taskState = deps.TaskStateBackend
 	}

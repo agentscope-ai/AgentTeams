@@ -7,6 +7,7 @@ controller=${4:?controller image required}
 registry=${REGISTRY:-higress-registry.cn-hangzhou.cr.aliyuncs.com}
 image="${registry}/agentteams/agentteams-harness-${runtime}:${version}"
 common=(--label "org.opencontainers.image.revision=$(git rev-parse HEAD)" --label "org.opencontainers.image.version=${RELEASE_VERSION:?}" --build-arg APT_MIRROR= --build-arg PIP_INDEX_URL=https://pypi.org/simple/)
+common+=(--label "io.agentteams.harness.version=$RELEASE_VERSION")
 case "$runtime" in
   openclaw) target=worker; output=LOCAL_WORKER ;;
   qwenpaw) target=qwenpaw-worker; output=LOCAL_QWENPAW_WORKER ;;

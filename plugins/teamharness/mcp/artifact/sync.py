@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import copy
 import os
-import stat
 import sys
 import time
 import urllib.error
@@ -34,7 +33,6 @@ def _sync_task(
     task_id: str,
     exclude: list[str] | None = None,
     result_paths: list[str] | None = None,
-    sync_workspace: bool = False,
 ) -> bool:
     """Push a task's derived files and its meta.json to shared storage,
     commit-safe against a concurrent Controller cancellation (#1471).
@@ -112,16 +110,6 @@ def _sync_task(
     commit). An exhausted retry, a fail-closed read, or an
     endpoint-missing commit (controller_upgrade_required) returns False
     — never a silent success.
-
-    ``sync_workspace=True`` (submit_task, b2) additionally mirrors the
-    conventional output directory ``shared/tasks/<task-id>/workspace/``
-    (minus ``workspace/.scratch/``) after the explicit result and
-    deliverable pushes and before the meta commit, so files written with a
-    bare file tool are delivered even when they are not declared in
-    ``deliverables``. The caller validates the tree with
-    ``_task_workspace_plan`` first; the mirror is a single ``mc mirror``
-    without the per-file freshness probe (the Worker's submitted output is
-    authoritative for its own task workspace).
     """
     meta_path = f"shared/tasks/{task_id}/meta.json"
     state_path = _task_state_path(arguments, task_id)
@@ -178,9 +166,7 @@ def _sync_task(
                 create_if_absent = True
             merged = _merge_task_cancellation_state(_read_json(state_path), snapshot)
             _write_json(state_path, merged)
-        if not _push_task_files(
-            arguments, task_id, exclude, result_paths, sync_workspace=sync_workspace
-        ):
+        if not _push_task_files(arguments, task_id, exclude, result_paths):
             return False
         if not has_local_meta:
             return True
@@ -304,151 +290,6 @@ def _sync_task(
     return False
 
 
-# b2 (L2 deliverable filesync): the conventional per-task output tree.
-# The Controller's native task begin creates exactly this layout
-# (agentteams-controller/cmd/agt/task_begin_cmd.go:78-85):
-#   <shared>/tasks/<task-id>/workspace           -- outputDirectory
-#   <shared>/tasks/<task-id>/workspace/.scratch  -- scratchDirectory
-# submit_task mirrors the whole output directory automatically, so a file
-# written with a bare write_file is delivered even when the Worker forgets
-# to declare it in ``deliverables``; the declared list remains the explicit
-# channel for files outside the workspace.
-_TASK_WORKSPACE_DIR = "workspace"
-_TASK_WORKSPACE_SCRATCH_DIR = ".scratch"
-# Exclude patterns are relative to the directory being mirrored. mc matches
-# them with wildcard.Match over a flat path namespace (`*` spans path
-# separators), so one trailing-star pattern excludes the whole scratch
-# subtree: minio/mc cmd/mirror-url.go matchExcludeOptions ->
-# minio/pkg/v3/wildcard.Match.
-_TASK_WORKSPACE_EXCLUDE = (f"{_TASK_WORKSPACE_SCRATCH_DIR}/*",)
-_TASK_DIR_SCRATCH_EXCLUDE = (
-    f"{_TASK_WORKSPACE_DIR}/{_TASK_WORKSPACE_SCRATCH_DIR}/*",
-)
-# Bounds for the automatic mirror. A task workspace is a deliverable set,
-# not a build cache: a tree over these bounds fails closed with a
-# remediation naming `deliverables` (explicit files) and scratch (never
-# synchronized). The per-file bound equals the Controller's own native
-# output cap (agentteams-controller/cmd/agt/task_submit_cmd.go:88).
-_TASK_WORKSPACE_MAX_FILES = 200
-_TASK_WORKSPACE_MAX_FILE_BYTES = 64 * 1024 * 1024
-_TASK_WORKSPACE_MAX_TOTAL_BYTES = 256 * 1024 * 1024
-
-
-def _task_workspace_plan(
-    arguments: dict[str, Any], task_id: str
-) -> tuple[int, str | None]:
-    """Validate the conventional output directory for submit_task's
-    automatic sync (b2).
-
-    Returns `(file_count, error)`. `file_count == 0` with no error
-    means there is nothing to synchronize (the ACK did not create the
-    directory, or the tree holds only scratch); the caller then leaves the
-    pre-b2 list-mode sync untouched. An error is a fail-closed refusal: the
-    directory cannot be mirrored faithfully (symbolic link, redirected
-    directory, non-regular entry) or exceeds the automatic-sync bounds, so
-    submit_task must not persist a submission until the Worker fixes the
-    tree. The walk mirrors the tree `mc mirror` will copy
-    (`shared/tasks/<task-id>/workspace/` minus `workspace/.scratch/`);
-    the bounds keep a runaway workspace from turning one submit into an
-    unbounded upload (#1107 I/O amplification).
-    """
-    task_root = _task_dir(arguments, task_id)
-    directory = task_root / _TASK_WORKSPACE_DIR
-    try:
-        if not directory.exists() and not directory.is_symlink():
-            return 0, None
-        root = directory.resolve()
-        expected = task_root.resolve() / _TASK_WORKSPACE_DIR
-    except OSError as exc:
-        return 0, f"task workspace is unavailable: {exc}"
-    if root != expected:
-        return 0, (
-            "task workspace is redirected outside its task directory; "
-            "remove the redirect and retry"
-        )
-    if not root.is_dir():
-        return 0, "task workspace is not a directory"
-    count = 0
-    total = 0
-    for current, dirnames, filenames in os.walk(root, followlinks=False):
-        current_path = Path(current)
-        if current_path == root:
-            dirnames[:] = sorted(
-                name for name in dirnames if name != _TASK_WORKSPACE_SCRATCH_DIR
-            )
-        else:
-            dirnames.sort()
-        for name in sorted(filenames):
-            local = current_path / name
-            relative = f"{_TASK_WORKSPACE_DIR}/" + local.relative_to(root).as_posix()
-            if "\\" in relative:
-                return count, (
-                    "workspace path cannot be mirrored as a shared path: "
-                    f"{relative!r}"
-                )
-            try:
-                info = local.lstat()
-            except OSError as exc:
-                return count, f"workspace path is unavailable ({relative}): {exc}"
-            if stat.S_ISLNK(info.st_mode):
-                return count, (
-                    f"task workspace contains a symbolic link ({relative}); "
-                    "object storage cannot store links: copy the target file "
-                    "into the workspace, or move the link to scratch, and retry"
-                )
-            if not stat.S_ISREG(info.st_mode):
-                return count, (
-                    f"task workspace contains a non-regular file ({relative}); "
-                    "keep sockets, FIFOs and devices out of the output "
-                    "directory and retry"
-                )
-            if info.st_size > _TASK_WORKSPACE_MAX_FILE_BYTES:
-                return count, (
-                    f"workspace file {relative} is {info.st_size} bytes, over "
-                    f"the {_TASK_WORKSPACE_MAX_FILE_BYTES}-byte automatic-sync "
-                    "limit; declare it in deliverables or move it and other "
-                    "build output to scratch, then retry"
-                )
-            count += 1
-            total += info.st_size
-            if count > _TASK_WORKSPACE_MAX_FILES:
-                return count, (
-                    f"task workspace has more than {_TASK_WORKSPACE_MAX_FILES} "
-                    "files; declare the deliverable set explicitly or move "
-                    "intermediate output to scratch, then retry"
-                )
-            if total > _TASK_WORKSPACE_MAX_TOTAL_BYTES:
-                return count, (
-                    f"task workspace exceeds {_TASK_WORKSPACE_MAX_TOTAL_BYTES} "
-                    "bytes; declare the deliverable set explicitly or move "
-                    "intermediate output to scratch, then retry"
-                )
-    return count, None
-
-
-def _push_task_workspace(arguments: dict[str, Any], task_id: str) -> bool:
-    """Mirror the conventional output directory in one filesync push.
-
-    The caller validated the tree with `_task_workspace_plan`; this
-    function performs the directory mirror only. It deliberately does not
-    use per-file pushes: the B13 freshness probe compares the remote
-    last-modified time with the local mtime, and a workspace file already
-    copied by an earlier progress sync would then look stale and block the
-    submission even though the Worker's local copy is the submitted one.
-    The trailing slash selects filesync's directory mode
-    (mcp/artifact/filesync.py:129-137 `_normalize_shared_path`), which
-    runs `mc mirror ... --overwrite` and preserves remote copies of files
-    deleted locally (deliverable history, not a hard delete).
-    """
-    sync_args = dict(arguments)
-    sync_args.update({
-        "action": "push",
-        "path": f"shared/tasks/{task_id}/{_TASK_WORKSPACE_DIR}/",
-        "exclude": list(_TASK_WORKSPACE_EXCLUDE),
-    })
-    return bool(_filesync(sync_args).get("ok"))
-
-
 def _push_task_files(
     arguments: dict[str, Any],
     task_id: str,
@@ -456,19 +297,18 @@ def _push_task_files(
     result_paths: list[str] | None,
     *,
     include_meta: bool = False,
-    sync_workspace: bool = False,
 ) -> bool:
     """The derived-file half of a task sync — everything the plain
     filesync push is allowed to write (spec.md, result.md, base/, result
     artifacts), never the meta commit.
 
-    `include_meta=False` (the default) is the ONLY mode the commit
+    ``include_meta=False`` (the default) is the ONLY mode the commit
     flow uses: the directory mirror excludes meta.json and the
     single-file path list can never contain it, so the meta reaches
-    storage only through `_commit_task_meta` (create-if-absent for
+    storage only through ``_commit_task_meta`` (create-if-absent for
     the first creation, If-Match otherwise).
 
-    `include_meta=True` has NO production caller since #1498: the
+    ``include_meta=True`` has NO production caller since #1498: the
     rolling-upgrade fallback it served (degrading to the pre-#1471
     unconditional push of meta.json against an old or absent controller)
     was removed in favour of a fail-closed controller_upgrade_required
@@ -477,14 +317,6 @@ def _push_task_files(
     regression surface for that clobber — the fail-closed tests go red
     the moment any production path pushes meta through it again.  It is
     never the first-push commit.
-
-    `sync_workspace=True` (submit_task, b2) is the list-mode caller's
-    automatic output-directory mirror: after the explicit result and
-    deliverable pushes the conventional workspace (minus scratch) is
-    mirrored as a directory. It is independent of `result_paths`: an
-    empty deliverable list still delivers workspace files. The directory
-    mode also never copies `workspace/.scratch/` (temporary work is not
-    synchronized).
     """
     task_prefix = f"shared/tasks/{task_id}"
     if result_paths is not None:
@@ -512,8 +344,6 @@ def _push_task_files(
                 commit_args.update({"action": action, "path": meta_path})
                 if not _filesync(commit_args).get("ok"):
                     return False
-        if sync_workspace and not _push_task_workspace(arguments, task_id):
-            return False
         return True
     dir_args = dict(arguments)
     dir_args.update({
@@ -523,9 +353,6 @@ def _push_task_files(
     dir_exclude = list(exclude) if exclude is not None else []
     if not include_meta and "meta.json" not in dir_exclude:
         dir_exclude.append("meta.json")
-    for pattern in _TASK_DIR_SCRATCH_EXCLUDE:
-        if pattern not in dir_exclude:
-            dir_exclude.append(pattern)
     if dir_exclude:
         dir_args["exclude"] = dir_exclude
     return bool(_filesync(dir_args).get("ok"))

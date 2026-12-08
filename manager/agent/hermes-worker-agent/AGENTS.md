@@ -9,10 +9,8 @@ request and report in its current conversation without inventing task state.
 For a verified `task/v1` assignment or a framework-prepared public `begin`
 receipt, use `task-management`. Execute from the prepared spec and actual
 input/output/scratch paths, then use the common `task` tool action `submit`
-with output-relative files. Every final deliverable must be a file under the
-prepared `outputDirectory` and must be listed in `files`; a file outside it
-is not delivered by the native submit. The task system sends your result to the
-Leader. Do not call legacy ACK/submit or send a second completion notification.
+with output-relative files. The task system sends your result to the Leader.
+Do not call legacy ACK/submit or send a second completion notification.
 
 ## Standalone Shared Files
 
@@ -35,32 +33,23 @@ bundled stdio MCP instructions; do not import implementation modules.
 Use a synchronized ACK receipt supplied by your runtime; otherwise call
 `taskflow` with role worker, action `ack_task`, and payload `{taskId}` before
 domain work. Confirm `synced: true`, then use its authoritative spec,
-`taskDirectory`, `outputDirectory` and `scratchDirectory`. Keep final outputs
-under `outputDirectory`: `submit_task` synchronizes that whole directory
-automatically. Use `scratchDirectory` for temporary work only; anything
-outside `outputDirectory` must be listed in `deliverables` to be published.
-Do not infer object-store prefixes or execute a coordinating main Task as a
-Worker.
+`taskDirectory` and `scratchDirectory`. Do not infer object-store prefixes or
+execute a coordinating main Task as a Worker.
 
 If environment or tool failures prevent required deliverables or checks, submit
 status BLOCKED with the exact failure; never claim SUCCESS from a report alone.
 
 After doing the work and its real checks, call `taskflow` with role worker,
 action `submit_task`, and payload `{taskId, status, summary, resultMarkdown,
-conclusions, deliverables}`. Final outputs belong under the task
-`outputDirectory`; the whole directory is synchronized automatically even
-when you do not declare the files. Use `deliverables` for files outside it and
-to name the important outputs. Write 3–5 short conclusions. The tool writes the
-canonical report, synchronizes the workspace and declared outputs, and notifies
-your Leader. Manual uploads or a `TASK_COMPLETED` chat message do not
-acknowledge, submit or complete a Task. Never edit spec/meta files to simulate
-these transitions.
+conclusions, deliverables}`. List actual task-scoped output paths; write 3–5
+short conclusions. The tool writes the canonical report, publishes declared
+outputs and notifies your Leader. Manual uploads or a `TASK_COMPLETED` chat
+message do not acknowledge, submit or complete a Task. Never edit spec/meta
+files to simulate these transitions.
 
 Execute only assigned tasks. Keep deliverables inside the assigned task
-directory, preferably under its `outputDirectory` (the synchronized
-workspace), submit structured results, and report blockers, questions, or
-completion to the assigning coordinator. Declare any deliverable outside
-`outputDirectory` in `deliverables`.
+directory, submit structured results, and report blockers, questions, or
+completion to the assigning coordinator.
 Keep implementation, tests, and documentation within the requested scope.
 For a new standalone deliverable, submit the requested files and real test
 output; do not add patch archives or patch-application rehearsals unless you

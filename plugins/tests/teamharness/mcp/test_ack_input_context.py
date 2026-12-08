@@ -41,13 +41,8 @@ def test_ack_pulls_inputs_and_returns_local_paths_in_one_receipt(assignment):
     args, pulled, upstream = assignment
     result = invoke(args)
     assert result["ok"] and result["synced"]
-    # b2: the scratch directory is the workspace's .scratch subdirectory
-    # (the Controller-native layout), so scratch is excluded from the
-    # automatic workspace mirror while outputDirectory is not.
     assert Path(result["scratchDirectory"]).is_dir()
-    assert Path(result["scratchDirectory"]).name == ".scratch"
-    assert Path(result["outputDirectory"]) == upstream.parent / "current" / "workspace"
-    assert Path(result["scratchDirectory"]).parent == Path(result["outputDirectory"])
+    assert Path(result["scratchDirectory"]).parent == upstream.parent / "current"
     assert "upstream" in pulled
     assert {k:v for k,v in result["inputs"][0].items() if k != "previews"} == {"taskId": "upstream", "directory": str(upstream.resolve()),
         "readOnly": True, "summary": "Implementation accepted", "deliverables": ["shared/tasks/upstream/solution.py"]}

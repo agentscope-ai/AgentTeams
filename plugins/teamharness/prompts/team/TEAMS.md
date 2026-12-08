@@ -122,11 +122,9 @@ artifact path instead.
 
 ### Artifacts And Documents
 
-For task reports and deliverables, use `submit_task`; it synchronizes the
-whole task output directory and publishes eligible declared files, and can
-save your full report through `resultMarkdown` in that same call. List files
-outside the output directory in `deliverables`; do not publish the same files
-again.
+For task reports and deliverables, use `submit_task`; it synchronizes and
+publishes eligible declared files, and can save your full report through
+`resultMarkdown` in that same call. Do not publish the same files again.
 For artifacts outside task submission, write the file in the workspace and
 publish it with `artifact publish_file`. Do not paste the full artifact as chat
 text.
@@ -215,11 +213,9 @@ turn; resume when a submitted-result event arrives.
 - Use local shared paths in messages and task specs.
 - Use `shared/projects/{project-id}/` for project files.
 - Use `shared/tasks/{task-id}/` for task files and deliverables.
-- Keep final deliverables in the task's `workspace/` output directory; the
-  whole directory is synchronized automatically on submit. List any file
-  outside it in `submit_task` `deliverables`; TeamHarness will publish
-  eligible files to the Matrix room as standard file events when Matrix room
-  context is available.
+- Keep important task deliverables in the task directory and list them in
+  `submit_task`; TeamHarness will publish eligible files to the Matrix room as
+  standard file events when Matrix room context is available.
 - Do not expose object storage internals in human-facing messages.
 
 ## Credential Safety

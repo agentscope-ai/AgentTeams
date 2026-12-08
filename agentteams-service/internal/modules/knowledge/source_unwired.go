@@ -7,11 +7,11 @@ import (
 
 // UnwiredSource is the honest "projection backend not wired" source: every
 // read and reindex answers ErrBackendNotWired, which the HTTP layer maps to
-// 503 upstream_unavailable. It exists so a deployment can state the W4 gap
+// 503 upstream_unavailable. It exists so a deployment can state the gap
 // explicitly (AGENTTEAMS_SERVICE_KNOWLEDGE_BACKEND=unwired) instead of
 // serving an empty graph that looks like "the scope has no knowledge".
 //
-// The real source to replace it: the W4 indexer fills
+// The real source to replace it: the indexer fills
 // knowledge_nodes/knowledge_edges from PC (human/team/project) and ReMe
 // (agent); the Knowledge API then reads that derived store. Neither is part
 // of this slice (README "PC 集成缺口").

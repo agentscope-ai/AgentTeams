@@ -1,7 +1,7 @@
 package task
 
-// S4 tests for D4 (the task meta CAS commit), D5 (the service-side complete
-// action) and D6 (the INTERRUPTED result status). Store level is
+// tests for (the task meta CAS commit), (the service-side complete
+// action) and (the INTERRUPTED result status). Store level is
 // sqlmock-based (DB-free, the service unit-test convention); handler level
 // covers the If-Match status-code contract of PUT /tasks/{id}/meta.
 
@@ -482,7 +482,7 @@ func TestPutTaskMetaContract(t *testing.T) {
 		}
 	})
 	t.Run("view ETag If-Match (current) commits via the row version", func(t *testing.T) {
-		// Dual-mode If-Match (S4 a2): the workbench sends back the task
+		// Dual-mode If-Match (a2): the workbench sends back the task
 		// view ETag it read from GET /tasks/{id}/meta (MD5 of the response
 		// bytes). The handler resolves the current row's view digest,
 		// accepts a match, and commits against the true row version (the
@@ -564,7 +564,7 @@ func TestPutTaskMetaContract(t *testing.T) {
 	})
 }
 
-// TestCreateTaskPersistsMetadataJSON pins the S4 lossless-migration
+// TestCreateTaskPersistsMetadataJSON pins the lossless-migration
 // invariant on the create path: the metadata_json residual supplied at
 // create time must reach tasks.metadata_json (r1Backend.CreateTaskMeta
 // sends the whole protocol document verbatim; a dropped residual would

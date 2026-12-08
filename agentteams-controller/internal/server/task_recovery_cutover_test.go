@@ -1,6 +1,6 @@
 package server
 
-// W1-1a recovery cutover tests: with AGENTTEAMS_TASKFORGE_RECOVERY_CUTOVER on
+// the recovery cutover recovery cutover tests: with AGENTTEAMS_TASKFORGE_RECOVERY_CUTOVER on
 // (and a state backend wired), the discovery face reads task documents from
 // the backend seam instead of the object-store scan, and the execution write
 // face commits through the backend's CAS instead of a strict OSS If-Match.

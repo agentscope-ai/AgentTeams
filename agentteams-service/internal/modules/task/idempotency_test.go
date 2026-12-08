@@ -14,7 +14,7 @@ import (
 	sqlmock "github.com/DATA-DOG/go-sqlmock"
 )
 
-// B13-8 tests: 413 request_too_large, non-failing capture past the 1MiB
+// tests: 413 request_too_large, non-failing capture past the 1MiB
 // limit, reference replay, byte replay regression, and same-key
 // different-payload conflicts.
 
@@ -109,7 +109,7 @@ func TestRequestTooLargeReturns413(t *testing.T) {
 	}
 }
 
-// TestByteReplayRegression: the pre-B13-8 behaviour — a captured first
+// TestByteReplayRegression: the pre- behaviour — a captured first
 // response replays byte-for-byte with its recorded status and the
 // Idempotent-Replayed header.
 func TestByteReplayRegression(t *testing.T) {

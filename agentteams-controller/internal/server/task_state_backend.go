@@ -1,4 +1,4 @@
-// TaskStateBackend — task/v1 protocol storage abstraction (design 33 §2.2).
+// TaskStateBackend — task/v1 protocol storage abstraction (task/v1 design).
 //
 // The task/v1 protocol operation surface (agt task CLI → /api/v1/tasks/*)
 // reduces to seven storage primitives:
@@ -20,16 +20,16 @@
 //   - ReadBlob           ← blob read-back (post-store verification +
 //     resource reads)
 //   - ListTaskDocs       ← task documents of one team scope (the recovery
-//     discovery face, W1-1a)
+// discovery face, the recovery cutover)
 //
 // The design doc's QueueNotificationIntent/ReadDeliveries pair maps onto
 // ReadTask/CommitTaskMeta: task notifications and delivery receipts are
-// fields inside the task meta.json, not separate storage objects (and G3
+// fields inside the task meta.json, not separate storage objects (and 
 // keeps delivery receipts controller-side, outside the cutover surface).
 //
-// CAS alignment (design 33 §2.2): the file backend's version token is the
+// CAS alignment (task/v1 design): the file backend's version token is the
 // MD5 ETag of the meta.json content (MinIO single-part PutObject semantics);
-// the R1 backend (S4) will map the same token to tasks.version. Both sides
+// the R1 backend will map the same token to tasks.version. Both sides
 // resolve a conflict as 409 + reload, never blind retry.
 package server
 
@@ -53,7 +53,7 @@ var ErrTaskVersionConflict = errors.New("taskstate: version conflict (cas failed
 // selection between implementations is one env flag
 // (AGENTTEAMS_TASKFORGE_TASK_V1_BACKEND=file|r1, default file); the W-series
 // flag sequence (dual-write → read cutover → stop file writes → route
-// closure) rides on top in S5.
+// closure) rides on top in .
 type TaskStateBackend interface {
 	// ReadTask loads the task meta.json at key. version is the opaque CAS
 	// token to pass back to CommitTaskMeta (file backend: MD5 ETag of the
@@ -106,7 +106,7 @@ type TaskStateBackend interface {
 	ReadBlob(ctx context.Context, key string) ([]byte, error)
 
 	// ListTaskDocs enumerates the task state documents attributed to one
-	// storage team (the recovery discovery face, W1-1a). File backend: the
+	// storage team (the recovery discovery face, the recovery cutover). File backend: the
 	// meta.json objects under teams/{team}/shared/tasks/ — the classic
 	// discovery scan (an empty teamID is the global-scope shared/tasks/).
 	// R1 backend: the service task rows attributed to the team
@@ -125,7 +125,7 @@ type TaskDocRef struct {
 }
 
 // fileTaskStateBackend is the existing OSS meta.json ETag/If-Match CAS logic
-// moved behind the interface unchanged (design 33 §2.2 "现有 OSS meta.json
+// moved behind the interface unchanged (task/v1 design "现有 OSS meta.json
 // CAS 逻辑原样搬入"). It is the default and the rollback target.
 //
 // The storage client is held as an accessor and resolved at call time, not
@@ -235,7 +235,7 @@ func (b *fileTaskStateBackend) ReadBlob(ctx context.Context, key string) ([]byte
 
 // ListTaskDocs is the classic recovery discovery scan behind the interface:
 // enumerate the meta.json objects of one team scope and read each back
-// (W1-1a moved the scan out of TaskRecoveryHandler so both backends expose
+// (the recovery cutover moved the scan out of TaskRecoveryHandler so both backends expose
 // the same discovery face).
 func (b *fileTaskStateBackend) ListTaskDocs(ctx context.Context, teamID string) ([]TaskDocRef, error) {
 	sc := b.client()
@@ -268,7 +268,7 @@ func (b *fileTaskStateBackend) ListTaskDocs(ctx context.Context, teamID string) 
 // NewTaskStateBackend builds the backend selected by the
 // AGENTTEAMS_TASKFORGE_TASK_V1_BACKEND value. Exported so app wiring can
 // fail startup on an invalid value before the HTTP server is constructed.
-// "file" is the default and the rollback target; "r1" (S4) maps the five
+// "file" is the default and the rollback target; "r1" maps the five
 // primitives onto the task service REST surface and requires r1deps
 // (taskforge client + claims audience) — an "r1" selection without wired
 // dependencies fails startup so a misconfigured deployment never runs

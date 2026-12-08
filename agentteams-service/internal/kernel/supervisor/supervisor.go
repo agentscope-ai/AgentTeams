@@ -35,7 +35,7 @@ const (
 	StateFailed   State = "failed"
 )
 
-// Spec is one module process contract (55 §7 / 29 §2).
+// Spec is one module process contract (55 §7 / .
 type Spec struct {
 	ID           string
 	Version      string
@@ -421,7 +421,7 @@ func (s *Supervisor) StatusAll() []Status {
 	return out
 }
 
-// StatusHandler serves GET /internal/v1/modules (29 §5).
+// StatusHandler serves GET /internal/v1/modules .
 func (s *Supervisor) StatusHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -445,7 +445,7 @@ func (s *Supervisor) Healthy() bool {
 // ProxyLimits controls the kernel->module reverse proxy limits. Zero values
 // keep the historical defaults (8 MiB body, no explicit request timeout, the
 // process-wide http.Server timeouts). RouteMaxBody maps path prefixes to
-// larger/smaller body caps (upload routes can opt in explicitly; see 68 §6).
+// larger/smaller body caps (upload routes can opt in explicitly; see .
 // RouteTimeout maps path prefixes to a request timeout override. It is needed
 // by upload routes that legitimately run for minutes: the kernel HTTP server's
 // process-wide ReadTimeout/WriteTimeout stay metered for every ordinary route,

@@ -1,4 +1,4 @@
-# W2 review gate and protocol guards (issue #1451 W2): the review_task
+# review gate and protocol guards (issue #1451): the review_task
 # record, the accept_task_result acceptance gates, and the structured
 # rejection type shared by the taskflow / projectflow dispatch layers.
 #

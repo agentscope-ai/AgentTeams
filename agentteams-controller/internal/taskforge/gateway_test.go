@@ -52,7 +52,7 @@ func TestGatewayRouteRewriteAndQuery(t *testing.T) {
 	}
 }
 
-// OBS-GWQ-1 regression: the service task-module list/feed handlers accept
+// regression: the service task-module list/feed handlers accept
 // read-scope filter parameters beyond the original whitelist; the gateway
 // must forward them instead of silently dropping them (previously
 // ?team_id= / ?assignee_id= / ?roots_only= ... on the task list never
@@ -91,7 +91,7 @@ func TestGatewayForwardsServiceListParams(t *testing.T) {
 	}
 }
 
-// OBS-TASK-OCCGET-1 regression: /api/v1/occurrences/{oid} declares the
+// regression: /api/v1/occurrences/{oid} declares the
 // path variable as {oid}; the old fixed-name read in forward() never saw
 // it, so the upstream path became the literal "%!s(MISSING)" and the
 // endpoint was permanently 404. The fix derives variable names from the

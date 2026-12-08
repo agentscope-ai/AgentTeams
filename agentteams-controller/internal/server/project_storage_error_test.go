@@ -3,7 +3,7 @@ package server
 // PR-M2 (issue #1704): a store that does not answer is 503
 // storage_unavailable at every projects-API surface that could otherwise
 // surface the fault as a 500 (or, on the list endpoint, as a 200 whose
-// shorter body reads as absence — the D1 failure mode) — while the
+// shorter body reads as absence — the failure mode) — while the
 // semantics the mapping must never disturb (genuine absence 404, malformed
 // meta skip, If-Match conflict 409) stay put. The fault is injected at the
 // storage layer on the in-memory fake (one storage operation per endpoint),
@@ -122,7 +122,7 @@ func TestProjectStorageFault_ListProjects_ListFault(t *testing.T) {
 	assertStorageUnavailable(t, rec, "list projects (ListObjects fault)")
 }
 
-// TestProjectStorageFault_ListProjects_MetaReadFault is the D1 guard: every
+// TestProjectStorageFault_ListProjects_MetaReadFault is the guard: every
 // meta.json read hit a store-availability fault, so the list must NOT come
 // back as a 200 with a (possibly empty) projects array — that shorter body
 // reads as "these projects were deleted" and a sync client would delete its
@@ -227,7 +227,7 @@ func TestProjectStorageFault_GetProjectHistory_ListFault(t *testing.T) {
 
 // TestProjectStorageFault_SpawnMessages_HistoryDBFault: the worker's
 // history.db read hit a store fault. Before the fix the endpoint answered
-// 404 "spawn messages unavailable" — absence, the D1 failure mode; now it
+// 404 "spawn messages unavailable" — absence, the failure mode; now it
 // answers the stable 503 storage_unavailable.
 func TestProjectStorageFault_SpawnMessages_HistoryDBFault(t *testing.T) {
 	rows := []historyRow{
@@ -243,12 +243,12 @@ func TestProjectStorageFault_SpawnMessages_HistoryDBFault(t *testing.T) {
 }
 
 // NOTE (ROOM-ASSOC lineage hygiene, 2026-11-24): the PR-M2 (issue #1704)
-// PutProjectMeta/CreateProject fault tests were removed with U4-4
+// PutProjectMeta/CreateProject fault tests were removed with 
 // (78a3d4ee8 "remove legacy project/task meta write paths - task module
 // is write authority"): those controller-side endpoints no longer exist
 // on this branch (the meta write surface cutover to the TaskForge
-// service, U4-3/U4-4 + AGENTTEAMS_TASKFORGE_META_CUTOVER). The test file
-// was left behind by U4-4 and broke the internal/server test build at
+// service, / + AGENTTEAMS_TASKFORGE_META_CUTOVER). The test file
+// was left behind by a later cutover and broke the internal/server test build at
 // the rebased branch tip.
 
 // TestProjectStorageFault_AbsenceStays404 is the guard against over-mapping:

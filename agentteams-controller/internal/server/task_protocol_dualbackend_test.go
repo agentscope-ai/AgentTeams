@@ -345,7 +345,7 @@ func TestTaskProtocolBeginConflictReload_DualBackend(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Case 3: complete (main task completion commit) — parity after the S4(D5)
+// Case 3: complete (main task completion commit) — parity after the 
 // fix (was DIVERGENCE-1, pinned pre-fix)
 // ---------------------------------------------------------------------------
 
@@ -355,7 +355,7 @@ func TestTaskProtocolBeginConflictReload_DualBackend(t *testing.T) {
 // path rejects in_progress -> completed (NOT a contract edge of the
 // service 9-state machine — service task_meta_commit.go + state.go), and
 // r1TaskStateBackend routes that rejection to the service-side complete
-// action (the completion authority per the S4(D5) ruling; the report rides
+// action (the completion authority per the ruling; the report rides
 // the row's result fields) followed by the document residual commit.
 // Both sides complete the task identically.
 func TestTaskProtocolComplete_DualBackend(t *testing.T) {
@@ -377,7 +377,7 @@ func TestTaskProtocolComplete_DualBackend(t *testing.T) {
 		}
 	}
 
-	// -- r1 side: parity after the S4(D5) fix. The plain seam commit hits
+	// -- r1 side: parity after the fix. The plain seam commit hits
 	// the service state-machine rejection (flat 409 {"code":"conflict"},
 	// "no legal edge in_progress -> completed"), and r1TaskStateBackend
 	// routes that rejection to the service-side complete action (report
@@ -614,7 +614,7 @@ func TestTaskProtocolCancelConflictReload_DualBackend(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Case 6: create main task (create-if-absent path) — parity after the S5
+// Case 6: create main task (create-if-absent path) — parity after the 
 // fix (was DIVERGENCE-2, pinned pre-fix)
 // ---------------------------------------------------------------------------
 
@@ -743,7 +743,7 @@ func TestTaskProtocolCreateMainTaskConflict_DualBackend(t *testing.T) {
 // version token is backend-specific and opaque to the protocol handlers:
 // the file backend token is the 32-char MD5 ETag of the stored bytes, the
 // r1 token is the tasks.version decimal string. Tokens are never
-// comparable across backends — and since the S5 fix the response surfaces
+// comparable across backends — and since the fix the response surfaces
 // report the seam token verbatim (it is exactly the value the next CAS must
 // echo back), so a client feeding an r1 service-version token into a
 // file-backend If-Match (or vice versa) would fail its CAS. Pinned here so

@@ -34,12 +34,12 @@ def test_event_uses_runtime_identity_and_scoped_credentials(tmp_path, monkeypatc
 
 
 def test_transport_failure_never_claims_delivery(tmp_path, monkeypatch):
-    # DEF-COORD-503 face 4: an unconfirmed transport failure (no response
+    # face 4: an unconfirmed transport failure (no response
     # ever parsed) returns None so the caller falls back to the Matrix
     # direct send of the same logical event instead of suppressing it.
     monkeypatch.setenv("TEAMHARNESS_COORDINATION_URL", "http://coordination:8099")
     monkeypatch.setenv("AGENTTEAMS_AUTH_TOKEN_FILE", str(tmp_path / "missing"))
-    # DEF-COORD-503 (face 4): an unconfirmed API delivery returns None so
+    # (face 4): an unconfirmed API delivery returns None so
     # the caller falls back to the Matrix direct send of the same logical
     # event (same txid dedup) instead of suppressing it on an API failure.
     # None means "not sent"; it must never be read as a delivery claim.
@@ -47,7 +47,7 @@ def test_transport_failure_never_claims_delivery(tmp_path, monkeypatch):
 
 
 def test_http_error_delivery_returns_none_for_fallback(tmp_path, monkeypatch):
-    # DEF-COORD-503 face 4: an HTTP-level failure (e.g. the coordination
+    # face 4: an HTTP-level failure (e.g. the coordination
     # fence answers 403/409) is still "delivery unconfirmed": None, so the
     # Matrix direct send of the same txid fires as the fallback.
     monkeypatch.setenv("TEAMHARNESS_COORDINATION_URL", "http://coordination:8099")

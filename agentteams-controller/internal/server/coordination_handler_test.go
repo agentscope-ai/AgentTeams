@@ -722,7 +722,7 @@ func TestMainTaskRejectsCrossMainChildAndUnacceptedClosure(t *testing.T) {
 }
 
 // r1TestService stands up the fake task-service surface the coordination
-// tests point a service-authoritative backend at (DEF-COORD-503 face-1
+// tests point a service-authoritative backend at (face-1
 // tests): rows are served from the map by task id, missing ids answer 404.
 func r1TestService(t *testing.T, rows map[string]string) *r1TaskStateBackend {
 	t.Helper()
@@ -744,7 +744,7 @@ func r1TestService(t *testing.T, rows map[string]string) *r1TaskStateBackend {
 	return newR1TaskStateBackend(&R1Dependencies{Client: cl, Audience: "agentteams-service"}, newTaskStateMemoryStore())
 }
 
-// DEF-COORD-503 face 1+2: with a service-authoritative task-state backend
+// face 1+2: with a service-authoritative task-state backend
 // and NO task document in the object store at all, the main-task-form
 // task_assigned event resolves both documents from the service rows - the
 // face-2 row-column overlay (project_uid/assignee_id -> project_id/
@@ -767,7 +767,7 @@ func TestCoordinationMainTaskFormResolvesFromServiceRow(t *testing.T) {
 	}
 }
 
-// DEF-COORD-503 face-1 fallback: a task whose row does not exist (pre-
+// face-1 fallback: a task whose row does not exist (pre-
 // cutover file-only task) still resolves from the classic object-store
 // document when the backend answers 404 - byte-compatible behavior with
 // the pre-fix file-mode path.
@@ -783,7 +783,7 @@ func TestCoordinationTaskFormFallsBackToStoreOnRowMiss(t *testing.T) {
 	}
 }
 
-// DEF-COORD-503 face-1 no-line semantics: backend row missing AND no
+// face-1 no-line semantics: backend row missing AND no
 // object-store document = the classic os.ErrNotExist failure surfaces
 // unchanged (the conservative admission semantics stay).
 func TestCoordinationTaskFormNoLineKeepsClassicError(t *testing.T) {

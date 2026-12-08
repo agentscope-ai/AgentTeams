@@ -33,7 +33,7 @@ type TaskImportReport struct {
 // tuple comes from legacyOwnerScope, the same single source as the workflow
 // phase.
 func (s *Store) ImportProjectTasks(ctx context.Context, projectUID string, legacy map[string]any, a Actor) (*TaskImportReport, error) {
-	// B25 (16 §4.9): stamp the project main instance onto the imported rows
+	// stamp the project main instance onto the imported rows
 	// when one exists (the /sync flow creates it in the workflow phase first;
 	// a standalone import of a fresh project has none yet and stays NULL).
 	instanceID := ""
@@ -48,8 +48,8 @@ func (s *Store) ImportProjectTasks(ctx context.Context, projectUID string, legac
 // non-empty means this call owns the projects row (standalone entry points);
 // the legacy batch flow passes false because the workflow phase already
 // ensured and converged the row for the whole import.
-// workflowInstanceID (B25, 16 §4.9) is stamped onto every imported task
-// row (workflow_node_key = task id, the B11 convention) in the same
+// workflowInstanceID (, is stamped onto every imported task
+// row (workflow_node_key = task id, the convention) in the same
 // transaction; empty leaves the columns NULL (standalone task import).
 func (s *Store) importProjectTasks(ctx context.Context, projectUID string, legacy map[string]any, a Actor, batchID string, ensure bool, workflowInstanceID string) (*TaskImportReport, error) {
 	if strings.TrimSpace(projectUID) == "" {

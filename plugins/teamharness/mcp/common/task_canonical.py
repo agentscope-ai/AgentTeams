@@ -179,7 +179,7 @@ def admit(context, *, rpc=None):
             # never reached verified state; the controller refuses a fresh
             # execute slot until its effect is confirmed. Admitting the
             # session keeps the conversation alive instead of killing it
-            # (DEF-AT-NCV-1: the fatal path turned one unknown outcome into
+            # (: the fatal path turned one unknown outcome into
             # an unbounded Matrix redelivery loop). run() re-checks begin
             # before any CLI call and returns the same authority refusal,
             # so the unverified mutation cannot be replayed from here.

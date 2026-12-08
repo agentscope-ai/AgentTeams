@@ -520,7 +520,7 @@ def test_nmh_envelope_persisted_and_nested_fields_merge(tmp_path, monkeypatch):
     assert record["suggested"] == "pg"
     assert record["timeoutAt"] == "2026-11-19T00:00:00Z"
     # The notifier receives the envelope (the room line then carries the
-    # [D3/Q2/5] marker before the question).
+    # [/Q2/5] marker before the question).
     assert calls[-1]["nmh"]["node"] == "D3"
 
 

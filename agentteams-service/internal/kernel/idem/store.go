@@ -95,7 +95,7 @@ func putSQL() string {
 // MySQL/seekdb normalise a JSON object's whitespace/key order, while a JSON
 // string round-trips the exact bytes. An empty body is stored as SQL NULL
 // (response_body is a nullable JSON column). Replayable/ResourceRef/
-// ResponseHash are persisted for B13-8 reference replay: a record with
+// ResponseHash are persisted for reference replay: a record with
 // Replayable = false and an empty body still round-trips through Get.
 func (s *SQLStore) Put(ctx context.Context, principal, key string, p resources.IdemPut) error {
 	now := s.now()

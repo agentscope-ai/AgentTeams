@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// Legacy corpus merge (design 28 §5.4): the real Node1 export has global and
+// Legacy corpus merge (task/v1 design): the real Node1 export has global and
 // team copies of the same entities (12 project ids, 15 task ids) written by
 // two different writers with different field coverage. The naive per-file
 // import cannot represent that; this file groups the copies, applies the
@@ -89,7 +89,7 @@ type corpusTask struct {
 
 // LoadLegacyCorpus walks a corpus tree, decodes every meta.json, groups the
 // project copies by legacy project id and the task copies by task id, and
-// returns the merged images (design 28 §5.4) plus a report.
+// returns the merged images (task/v1 design) plus a report.
 func LoadLegacyCorpus(root string) (*CorpusReport, []*LegacyProjectImage, error) {
 	rep := &CorpusReport{}
 	var files []CorpusFile
@@ -201,7 +201,7 @@ func LoadLegacyCorpus(root string) (*CorpusReport, []*LegacyProjectImage, error)
 		}
 		t.Merged = mergeLegacyTask(t)
 	}
-	// Design 28 §7.2: a task must have a project; tasks whose project image
+	// Design : a task must have a project; tasks whose project image
 	// is missing get a global stub project (one stub per missing id, plus one
 	// shared stub for project-less task-only images).
 	const orphanStubProjectID = "legacy-orphan-tasks"
@@ -264,7 +264,7 @@ func corpusDirName(rel string) string {
 }
 
 // corpusMissingDirs lists entity dirs under */shared/projects|tasks without a
-// direct meta.json (design 28 §6.1).
+// direct meta.json (task/v1 design).
 func corpusMissingDirs(root, section string) []string {
 	var out []string
 	_ = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
@@ -304,7 +304,7 @@ func legacyMetaString(meta map[string]any, key string) string {
 	return ""
 }
 
-// mergeLegacyProject applies design 28 §5.4 rules: team copy primary, global
+// mergeLegacyProject applies task/v1 design rules: team copy primary, global
 // fills the fields the team writer does not produce, explicit §5.3 status
 // table wins over both, timestamps min/max, provenance recorded.
 func mergeLegacyProject(img *LegacyProjectImage) (map[string]any, []string) {

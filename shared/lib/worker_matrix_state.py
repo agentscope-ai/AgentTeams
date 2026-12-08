@@ -469,7 +469,7 @@ class WorkerMatrix:
 
 
 # ---------------------------------------------------------------------------
-# Event-level poison isolation (SPEC-W3-POISON-EVENT-ISOLATION section 3).
+# Event-level poison isolation (SPEC--POISON-EVENT-ISOLATION section 3).
 #
 # The shared Matrix cursor must never wedge on one event that can never be
 # processed. A deterministic identity conflict isolates its event on the

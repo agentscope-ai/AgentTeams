@@ -34,7 +34,7 @@ const (
 	ActionBlock   Action = "block"
 	ActionCancel  Action = "cancel"
 	ActionRestore Action = "restore"
-	// ActionComplete is the S4 (D5) main-task completion edge
+	// ActionComplete is the main-task completion edge
 	// in_progress -> completed with the final report + artifacts. Like
 	// restore it is deliberately NOT in the contract transition table
 	// (TestContractFileSync pins the table to
@@ -43,7 +43,7 @@ const (
 	ActionComplete Action = "complete"
 	// ActionReopen is the 1.2.8 terminal-reopen event action. It is NOT a
 	// contract transition: Apply always rejects it; only the reopen store
-	// path (B13-1) uses it as the audit/event action label.
+	// path uses it as the audit/event action label.
 	ActionReopen Action = "reopen"
 )
 
@@ -163,7 +163,7 @@ func Apply(from State, action Action) (State, error) {
 		return "", &TransitionError{From: from, Action: action}
 	}
 	if action == ActionComplete {
-		// S4 (D5): complete is validated in the store Transition path
+		// complete is validated in the store Transition path
 		// (in_progress -> completed with a final report), not in the
 		// contract table.
 		return "", &TransitionError{From: from, Action: action}

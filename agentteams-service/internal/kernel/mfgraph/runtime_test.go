@@ -67,7 +67,7 @@ type ioDiscard struct{}
 func (ioDiscard) Write(p []byte) (int, error) { return len(p), nil }
 
 // writeInstalledBundle creates a fake source bundle whose runtime entrypoint
-// is this test binary in helper mode, converts it to a host manifest (W1
+// is this test binary in helper mode, converts it to a host manifest (
 // path), installs and activates it under modulesRoot.
 func writeInstalledBundle(t *testing.T, root, version string, modulesRoot string) *module.Manager {
 	t.Helper()
@@ -134,7 +134,7 @@ func newTestRuntime(t *testing.T, mgr *module.Manager) (*Runtime, string) {
 	return rt, socket
 }
 
-// TestRuntimeStartReadyStop covers W3: the process starts from the installed
+// TestRuntimeStartReadyStop covers : the process starts from the installed
 // manifest, becomes ready, stops on SIGTERM within the 8s module budget, and
 // removes its socket.
 func TestRuntimeStartReadyStop(t *testing.T) {
@@ -179,7 +179,7 @@ func TestRuntimeStartReadyStop(t *testing.T) {
 }
 
 // TestRuntimeCrashRestart: the supervisor restarts a crashed module process
-// (W3 crash restart), back on the same installed bytes.
+// (crash restart), back on the same installed bytes.
 func TestRuntimeCrashRestart(t *testing.T) {
 	root := t.TempDir()
 	modulesRoot := filepath.Join(root, "modules")
@@ -205,7 +205,7 @@ func TestRuntimeCrashRestart(t *testing.T) {
 	}
 }
 
-// TestRuntimeRestartOnActivatedVersion is the W3 activation path: after a new
+// TestRuntimeRestartOnActivatedVersion is the activation path: after a new
 // version is activated, the probe restarts the process onto that version's
 // directory and waits for readiness.
 func TestRuntimeRestartOnActivatedVersion(t *testing.T) {

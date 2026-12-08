@@ -148,7 +148,7 @@ class _Stub(BaseHTTPRequestHandler):
         body = self._record()
         path = self.path
         if path == "/api/v1/tasks/bad400/attention":
-            # Service-shape 400 with a structured error code (G10: the
+            # Service-shape 400 with a structured error code (: the
             # adapter must forward the server's code, not mask it).
             self._send(400, {"error": {"code": "invalid_request", "message": "options are invalid"}})
             return
@@ -467,7 +467,7 @@ def test_delegate_existing_submitted_is_invalid_transition(stub: Any) -> None:
 
 
 def test_delegate_new_task_commits_meta_residual(stub: Any) -> None:
-    # DEF-COORD-503 face 3: a fresh delegation commits the protocol
+    # face 3: a fresh delegation commits the protocol
     # residual (task_id/project_id/assigned_to/status/notifyTxn) to the
     # service row's metadata_json under the row version, so the
     # controller's coordination admission can read the assignment.
@@ -489,7 +489,7 @@ def test_delegate_new_task_commits_meta_residual(stub: Any) -> None:
 
 
 def test_delegate_redelegate_rotates_txn_and_carries_residual(stub: Any) -> None:
-    # DEF-COORD-503 face 3: re-delegation to a different assignee mints a
+    # face 3: re-delegation to a different assignee mints a
     # fresh notifyTxn (a genuinely new attempt) and carries the
     # pre-existing residual keys into the meta commit (REPLACE semantics:
     # nothing pre-existing is lost).
@@ -510,7 +510,7 @@ def test_delegate_redelegate_rotates_txn_and_carries_residual(stub: Any) -> None
 
 
 def test_delegate_same_assignee_retry_does_not_recommit(stub: Any) -> None:
-    # DEF-COORD-503 face 3 parity with file mode: a same-assignee retry of
+    # face 3 parity with file mode: a same-assignee retry of
     # an assigned task is an idempotent no-op - no meta re-commit, no
     # notification re-send (the attempt's notification already went out).
     row = _assigned_row("t1", "w1")
@@ -545,7 +545,7 @@ def test_submit_maps_result_and_idempotency(stub: Any) -> None:
 
 
 def test_cancel_and_attention_and_review(stub: Any) -> None:
-    # t1 has no current submission (row without submission_id), so the G9
+    # t1 has no current submission (row without submission_id), so the 
     # submission-identity fence does not apply.
     stub.task_by_id["t1"] = {"id": "t1", "project_uid": "p1", "title": "task", "status": "submitted"}
     assert _taskflow("cancel_task", {"taskId": "t1", "reason": "stop"}, role="leader")["ok"]
@@ -715,7 +715,7 @@ def test_plan_dag_invalid_graph_fails_fast(stub: Any) -> None:
 def test_plan_dag_missing_project_is_kernel_error(stub: Any) -> None:
     out = _projectflow("plan_dag", {"projectId": "missing", "tasks": [{"taskId": "t1", "title": "one"}]})
     assert out is not None and out["ok"] is False
-    # G10: the adapter now forwards the server error code from the JSON
+    # the adapter now forwards the server error code from the JSON
     # body instead of masking it as generic taskforge_error.
     assert out["code"] == "project_not_found" and out.get("status") == 404
 
@@ -766,7 +766,7 @@ def test_kernel_project_pause_gates_ready_nodes(stub: Any) -> None:
     ("record_loop_iteration", "invalid_request", None, 0),
 ])
 def test_loop_actions_fail_typed(stub: Any, action: str, code: str, status: int | None, remote_calls: int) -> None:
-    # U4-2c: the loop actions are implemented; the minimal payload still
+    # the loop actions are implemented; the minimal payload still
     # fails typed before any write (plan_loop validates first; the other
     # two type the loop 404 after a single read).
     out = _projectflow(action, {"projectId": "p1"})
@@ -780,7 +780,7 @@ def test_loop_actions_fail_typed(stub: Any, action: str, code: str, status: int 
 
 
 def test_loop_actions_documented_degradations(stub: Any) -> None:
-    # U4-2c: plan_loop requires the file-mode loop contract fields
+    # plan_loop requires the file-mode loop contract fields
     # (stopCondition/iterationTemplate are validated even though the
     # service has no stop_condition column); unknown loops type
     # loop_not_found; iteration bounds are validated before the ledger.
@@ -1194,7 +1194,7 @@ def test_taskflow_start_retry_preserves_original_request(stub: Any, monkeypatch:
 
 
 
-# -- U4-2b: kernel projectflow (start/advance/replan/list_events/quick) -------
+# -- : kernel projectflow (start/advance/replan/list_events/quick) -------
 
 
 def test_projectflow_start_creates_project_and_dispatches(stub: Any, monkeypatch: Any) -> None:
@@ -1344,7 +1344,7 @@ def test_projectflow_create_quick_project(stub: Any) -> None:
 
 
 # ---------------------------------------------------------------------------
-# U4-2c: loop actions (plan_loop / ready_loop_nodes / record_loop_iteration)
+# loop actions (plan_loop / ready_loop_nodes / record_loop_iteration)
 
 
 def _loop_payload(project_id: str = "p1", **overrides: Any) -> dict[str, Any]:

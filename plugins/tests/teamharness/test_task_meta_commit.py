@@ -600,11 +600,11 @@ def test_sync_task_fails_closed_when_the_version_read_fails(server: Any, tmp_pat
 
 
 # ---------------------------------------------------------------------------
-# R7: the endpoint answer IS the versioned read.
+# the endpoint answer IS the versioned read.
 #
-# Before R7 the task path read the meta through the endpoint AND, on any
+# Before the task path read the meta through the endpoint AND, on any
 # legacy-shape answer, re-read meta.json from S3 (stat -> cat -> stat) — a
-# duplicate read of the same object the endpoint had just read. R7 trusts
+# duplicate read of the same object the endpoint had just read. trusts
 # the endpoint's answer when it is version-bound (service taskView marked
 # X-Workflow-Source: service, or a legacy shape carrying its ETag), so the
 # runtime's meta read is the endpoint read alone.
@@ -657,7 +657,7 @@ def test_sync_task_service_taskview_without_residual_is_service_domain(
 
     storage = FakeTaskStorage()
     # The S3 object exists (the controller's registration snapshot):
-    # the pre-R7 behaviour read it anyway; the assertion is that the
+    # the pre- behaviour read it anyway; the assertion is that the
     # sync never touches it.
     storage.put("shared/tasks/t1/meta.json", _task_meta())
     _write_task(tmp_path, _task_meta(), {"result.md": "done"})

@@ -21,7 +21,7 @@ import (
 // and the frozen response shapes. The team-scope invariant (no human:*
 // nodes, no edges touching them) is enforced here, inside the projection, so
 // every caller and every route sees the same filtered graph (1412-02 §5.5:
-// "team 图构造时排除 human:*", W4 acceptance "team 图无 human:*").
+// "team 图构造时排除 human:*", acceptance "team 图无 human:*").
 type Source interface {
 	// Name identifies the backend for logs and tests ("memory", "unwired").
 	Name() string
@@ -72,7 +72,7 @@ type ReindexResult struct {
 
 // MemorySource is the deterministic contract-reference source: an in-memory
 // projection loaded from a JSON fixture (see internal/modules/knowledge/
-// testdata/fixture.json). It is what the W4 contract tests and the e2e run
+// testdata/fixture.json). It is what the contract tests and the e2e run
 // against until the PC/ReMe indexer fills knowledge_nodes/knowledge_edges.
 // It performs no I/O per request and holds no authority: every mutation of
 // the real index must come from the indexer, never from this type.
@@ -510,7 +510,7 @@ func (s *MemorySource) Search(_ context.Context, scopeID, query, mode string) (S
 
 // Reindex implements Source: recompute the projection version; the reference
 // source is static, so a repeated call reports changed=false with the same
-// version (idempotency, W4 acceptance "reindex 幂等").
+// version (idempotency, acceptance "reindex 幂等").
 func (s *MemorySource) Reindex(_ context.Context, scopeID string) (ReindexResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

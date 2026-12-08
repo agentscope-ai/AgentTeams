@@ -1,4 +1,4 @@
-# replyRoute parsing and normalization (W1-a2: real module)
+# replyRoute parsing and normalization (-a2: real module)
 from __future__ import annotations
 
 from typing import Any

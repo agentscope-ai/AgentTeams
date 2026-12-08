@@ -136,7 +136,7 @@ func (h *Handler) getTeam(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, caller, "team.get", http.StatusNotFound, httputil.CodeNotFound, "get team: not found")
 		return
 	}
-	// W8-style hiding: a scoped caller cannot probe other teams by name.
+	// -style hiding: a scoped caller cannot probe other teams by name.
 	if teamScoped(caller) && !caller.TeamMatches(name) {
 		h.fail(w, r, caller, "team.get", http.StatusNotFound, httputil.CodeNotFound, "get team: not found")
 		return

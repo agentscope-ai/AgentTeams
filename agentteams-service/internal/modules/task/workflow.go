@@ -51,7 +51,7 @@ func MapLegacyStatus(s string) State {
 
 // ImportProjectWorkflow imports a legacy project meta (tasks and depends_on)
 // into work.projects/work.workflow_* and is safe to call on every meta write
-// (the T4b dual-write primitive). It is idempotent: the instance is created
+// (the dual-write primitive). It is idempotent: the instance is created
 // once, nodes/edges are upserted, and stale dependency edges are removed.
 // The input is the decoded project meta JSON.
 //
@@ -59,7 +59,7 @@ func MapLegacyStatus(s string) State {
 // ownership tuple comes from legacyOwnerScope (meta team field), shared with
 // the tasks phase, so one import never writes two rows with contradictory
 // scopes for the same key. A dual-write pair converges on the existing row
-// and logs a kept_live conflict instead of hard-failing (F-B, design 28
+// and logs a kept_live conflict instead of hard-failing (F-B, task/v1 design
 // §V10), and the report carries the converged uid (F-D).
 func (s *Store) ImportProjectWorkflow(ctx context.Context, projectUID string, legacy map[string]any, a Actor) (*WorkflowImportReport, error) {
 	return s.importProjectWorkflow(ctx, projectUID, legacy, a, "")
@@ -197,11 +197,11 @@ func (s *Store) importProjectWorkflow(ctx context.Context, projectUID string, le
 // WorkflowView is the read side of one project workflow instance.
 type WorkflowView struct {
 	InstanceID string
-	// Status is the workflow instance lifecycle status (W6 pause/resume
+	// Status is the workflow instance lifecycle status (pause/resume
 	// own it); it mirrors the project status via the legacy sync.
 	Status string
 	// Version is the workflow_instances version counter, exposed so
-	// service-backed readers (U4-3) can anchor consistency checks the same
+	// service-backed readers can anchor consistency checks the same
 	// way the legacy meta path anchors on the object ETag.
 	Version int64
 
@@ -509,7 +509,7 @@ func legacyTaskArray(v any) []map[string]any {
 // metadata_json in Go (read-modify-write; no JSON_MERGE_PATCH, which keeps
 // the seekdb 5.7-compatible DDL constraint) and skips the write when
 // nothing changed, so repeated idempotent syncs do not churn the row.
-// workflow_instances.status is mirrored too (the W6 lifecycle owns the
+// workflow_instances.status is mirrored too (the lifecycle owns the
 // instance status; a paused project pauses its instance).
 func (s *Store) syncLegacyProjectFields(ctx context.Context, tx *sql.Tx, projectUID string, legacy map[string]any, now time.Time) error {
 	var metadata []byte

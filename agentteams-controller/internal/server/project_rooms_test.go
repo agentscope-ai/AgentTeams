@@ -157,7 +157,7 @@ func mustRooms(t *testing.T, rec *httptest.ResponseRecorder) []projectRoomInfo {
 func TestGetProjectRooms_L2CrossTeam404(t *testing.T) {
 	store := seedProjectRoomsStore(t)
 	// L2 human controlling only beta-team: alpha-team's project must read
-	// as non-existent (W4: never 403, ids cannot be enumerated).
+	// as non-existent (: never 403, ids cannot be enumerated).
 	l2 := &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "eve", Teams: []string{"beta-team"}}
 	h := newProjectTestHandler(t, store, team("alpha-team"))
 

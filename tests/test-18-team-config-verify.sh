@@ -85,7 +85,7 @@ log_section "Create Team"
 # Channel policy test:
 #   Team-level: add "test-external-bot" to all members' groupAllowFrom
 #   Worker 1 (dev): deny Worker 2 (qa) from groupAllowFrom (overrides peer mention)
-#   Worker 2 (qa): no per-worker policy (should still have W1 via peer mention)
+# Worker 2 (qa): no per-worker policy (should still have via peer mention)
 
 exec_in_agent bash -c "cat > /tmp/agentteams-test-${TEST_TEAM}.yaml << 'YAMLEOF'
 apiVersion: agentteams.io/v1beta1
@@ -308,7 +308,7 @@ wait_agent_matrix_allow_contains "${TEST_W2}" ".channels.matrix.groupAllowFrom" 
 wait_agent_matrix_allow_contains "${TEST_W1}" ".channels.matrix.groupAllowFrom" "@test-external-bot:" 120 || true
 wait_agent_matrix_allow_contains "manager" ".channels.matrix.groupAllowFrom" "@${TEST_LEADER}:" 120 || true
 
-# Leader: should have [Manager, Admin, W1, W2]
+# Leader: should have [Manager, Admin, , ]
 LEADER_GAF=$(read_worker_matrix_allowlist "${TEST_LEADER}")
 if echo "${LEADER_GAF}" | grep -q "@manager:"; then
     log_pass "Leader groupAllowFrom includes Manager"
@@ -339,7 +339,7 @@ else
 fi
 
 # Peer mentions: Workers should have each other in groupAllowFrom (default peerMentions=true)
-# EXCEPT: W1 has groupDenyExtra for W2, so W1 should NOT have W2
+# EXCEPT: has groupDenyExtra for , so should NOT have 
 W2_GAF=$(read_worker_matrix_allowlist "${TEST_W2}")
 
 if echo "${W1_GAF}" | grep -q "@${TEST_W2}:"; then

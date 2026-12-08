@@ -202,11 +202,8 @@ can guarantee legacy writers are quiesced and enforce object write protection.
 | Component | Remaining change |
 | --- | --- |
 | Controller | Coordinate one-time production migration, retire legacy CR inputs, and block direct Agent writes to the canonical prompt object in MinIO and OSS |
-| QwenPaw | Read single workspace prompt, keep TeamHarness middleware role contract separate; remove legacy inline overwrites |
-| Codex | Validate migration of existing native sessions that contain legacy inline instructions |
-| Claude Code | Load workspace `AGENTS.md` into native instructions at each turn, preserving repository instructions |
-| Hermes / DeepSeek | Bind the user asset to native prompt builder; keep Task/role sections separate |
-| OpenHuman | Verify the workspace prompt and built-in role with the native Matrix session |
+| Harness packaging | Distribute a root-only trusted signer through normal deployments and test those deployment artifacts |
+| Cloud OSS | Apply the canonical object write restriction and supply the atomic replay check before enabling delegation |
 
 OpenClaw stays on its existing prompt file mechanism in this rollout.
 

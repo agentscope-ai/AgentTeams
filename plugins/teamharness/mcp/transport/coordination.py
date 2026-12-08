@@ -70,7 +70,13 @@ def deliver_event(kind: str, **event: Any) -> dict[str, Any] | None:
                 "eventId": data.get("matrix_event_id") or "api-" + data["event_id"],
                 "deliveryId": data["event_id"], "reused": bool(data.get("reused"))}
     except urllib.error.HTTPError as exc:
-        return {"sent": False, "transport": "agent-api", "httpStatus": exc.code,
-                "error": f"coordination delivery failed: HTTP {exc.code}"}
-    except (OSError, ValueError, KeyError, urllib.error.URLError) as exc:
-        return {"sent": False, "transport": "agent-api", "error": f"coordination delivery failed: {type(exc).__name__}"}
+        # Delivery unconfirmed (DEF-COORD-503 face 4): return None so the
+        # caller falls back to the Matrix direct send of the same logical
+        # event (same txid dedup) instead of suppressing it on an API
+        # failure.
+        return None
+    except (OSError, ValueError, KeyError, urllib.error.URLError):
+        # Same failure class: the response never confirmed delivery
+        # (JSONDecodeError is a ValueError, so an unparseable response
+        # belongs here too).
+        return None

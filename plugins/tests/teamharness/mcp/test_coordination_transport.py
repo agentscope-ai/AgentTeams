@@ -36,7 +36,8 @@ def test_event_uses_runtime_identity_and_scoped_credentials(tmp_path, monkeypatc
 def test_transport_failure_never_claims_delivery(tmp_path, monkeypatch):
     monkeypatch.setenv("TEAMHARNESS_COORDINATION_URL", "http://coordination:8099")
     monkeypatch.setenv("AGENTTEAMS_AUTH_TOKEN_FILE", str(tmp_path / "missing"))
-    assert coordination.deliver_event("task_submitted", task_id="t")["sent"] is False
+    # An unconfirmed delivery is reported as None, never as a claim.
+    assert coordination.deliver_event("task_submitted", task_id="t") is None
 
 
 @pytest.mark.parametrize("serialized", [False, True])

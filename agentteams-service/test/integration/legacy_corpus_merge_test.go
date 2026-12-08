@@ -11,7 +11,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/task"
 )
 
-// TestLegacyCorpusMerge is the design 28 §5.4 acceptance run: the real corpus
+// TestLegacyCorpusMerge is the task/v1 design acceptance run: the real corpus
 // is grouped (global + team copies of one entity), merged with the documented
 // precedence rules, then imported once per entity. It fails when the merged
 // entity/task counts drift from the inventory or when an import fails.
@@ -34,12 +34,12 @@ func TestLegacyCorpusMerge(t *testing.T) {
 	}
 	// 43 = 41 main project entities (52 valid metas - 11 dual-meta duplicate
 	// pairs) + 2 cross-project-only entities; the 3 cross-project dirs
-	// (design 28 §6.5) fold into these (one shares its id with a main project).
-	// +3 global stub projects for orphan tasks (design 28 §7.2: stubs for the
+	// (task/v1 design) fold into these (one shares its id with a main project).
+	// +3 global stub projects for orphan tasks (task/v1 design: stubs for the
 	// two missing project images "daily-luo" / "sle-toolchain-survey-...",
 	// plus one shared stub for the 7 project-less task-only images) = 46.
 	// 94 = 102 real task metas - 8 dual-meta duplicate pairs; the other 7 of
-	// design 28's 15 directory-level duplicate task ids have no global meta and
+	// task/v1 design's 15 directory-level duplicate task ids have no global meta and
 	// are therefore not entities.
 	if rep.ProjectImages != 46 || rep.TaskImages != 94 {
 		t.Fatalf("entity drift: projects=%d tasks=%d (expected 46/94)", rep.ProjectImages, rep.TaskImages)

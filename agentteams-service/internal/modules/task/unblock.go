@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// UnblockCondition is the L1 conditional auto-unblock row (59 §8.5).
+// UnblockCondition is the L1 conditional auto-unblock row .
 type UnblockCondition struct {
 	TaskID      string
 	Kind        string // dependency|approval|attention|time

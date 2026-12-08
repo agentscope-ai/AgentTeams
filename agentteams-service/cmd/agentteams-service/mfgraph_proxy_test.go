@@ -1,6 +1,6 @@
 package main
 
-// MFGraph host proxy wiring test (MFGraph M1.0a W4).
+// MFGraph host proxy wiring test (MFGraph M1.0a).
 //
 // A fake module process (this test binary in helper mode) speaks the module
 // UDS protocol: it requires the kernel-injected internal token and claims
@@ -160,7 +160,7 @@ func startFakeModule(t *testing.T) *mfgraph.Runtime {
 	return rt
 }
 
-// proxyServer mounts the W4 proxy behind the same bearer + claims guards as
+// proxyServer mounts the proxy behind the same bearer + claims guards as
 // the kernel internal mux.
 func proxyServer(t *testing.T, rt *mfgraph.Runtime) *httptest.Server {
 	t.Helper()
@@ -219,7 +219,7 @@ func doRequest(t *testing.T, req *http.Request) (int, []byte) {
 	return resp.StatusCode, body
 }
 
-// TestMFGraphProxyGuardsAndClaims covers W4: 401 without the internal bearer,
+// TestMFGraphProxyGuardsAndClaims covers : 401 without the internal bearer,
 // 401 without verified claims, and claims/token injection on success (client
 // supplied identity/token headers are stripped by the supervisor).
 func TestMFGraphProxyGuardsAndClaims(t *testing.T) {
@@ -295,7 +295,7 @@ func TestMFGraphProxyStatusPassthrough(t *testing.T) {
 	}
 }
 
-// TestMFGraphProxySmallUploadDownload covers the W4 walk-through: a small
+// TestMFGraphProxySmallUploadDownload covers the walk-through: a small
 // upload through the host proxy (default 8 MiB limit) and a download.
 func TestMFGraphProxySmallUploadDownload(t *testing.T) {
 	rt := startFakeModule(t)
@@ -319,7 +319,7 @@ func TestMFGraphProxySmallUploadDownload(t *testing.T) {
 	}
 }
 
-// TestModulesStatusHandlerListsSupervisedMfgraph covers the W3 exit
+// TestModulesStatusHandlerListsSupervisedMfgraph covers the exit
 // (/internal/v1/modules shows the supervised process).
 func TestModulesStatusHandlerListsSupervisedMfgraph(t *testing.T) {
 	rt := startFakeModule(t)

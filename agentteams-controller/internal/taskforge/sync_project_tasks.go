@@ -11,7 +11,7 @@ import (
 )
 
 // ProjectSnapshot is the task/project mirror payload of one committed project
-// meta write (W2 dual write for the task module, T4b slice A).
+// meta write (dual write for the task module, slice A).
 type ProjectSnapshot struct {
 	ProjectUID string         `json:"project_uid"`
 	ProjectKey string         `json:"project_key,omitempty"`

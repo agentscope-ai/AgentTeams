@@ -9,7 +9,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/config"
 )
 
-// G1 disabled mode (default) boots nothing and exits 0.
+// disabled mode (default) boots nothing and exits 0.
 func TestRunDisabledExitsZero(t *testing.T) {
 	t.Setenv(config.EnvEnabled, "false")
 	t.Setenv(config.EnvResDSN, "")

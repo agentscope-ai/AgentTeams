@@ -20,7 +20,7 @@ func mfgraphManifest() *module.BundleManifest {
 	}
 }
 
-// TestBuildSpecFromManifest covers W3's spec derivation: command, {socket}
+// TestBuildSpecFromManifest covers 's spec derivation: command, {socket}
 // replacement, working dir, env, health/ready paths and restart bounds.
 func TestBuildSpecFromManifest(t *testing.T) {
 	env := []string{"MODULE_ID=mfgraph", "MFGRAPH_DSN=mysql://u:p@tcp/db/mfgraph"}

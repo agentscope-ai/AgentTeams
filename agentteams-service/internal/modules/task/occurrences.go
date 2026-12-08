@@ -367,13 +367,13 @@ func (s *Store) CreateLoop(ctx context.Context, l *Loop, a Actor) (*Loop, error)
 	}
 	now := s.now()
 	l.Version, l.CreatedAt, l.UpdatedAt = 1, now, now
-	// B25 (16 §4.9): the loop row lands with its workflow linkage in the
+	// the loop row lands with its workflow linkage in the
 	// same transaction — instance = the project main instance, node = the
 	// workflow_nodes node bound to the loop's task (task_id fallback).
 	// A project without an instance yet leaves the link NULL (fail-open:
 	// the loop row is the scheduling source of truth; the link fills on
 	// the next lazy instance generation via the same node lookup is out of
-	// scope, B25 links at creation).
+	// scope, links at creation).
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO loops (id, team_uid, project_uid, name, goal, trigger_json, status, pause_sources_json, max_iterations, current_iteration, max_human_touch, human_touch_used, min_interval_seconds, max_interval_seconds, version, created_by_type, created_by_id, created_at, updated_at, task_id, owner_type, owner_id, target_kind, target_id, target_room_id, sender_type, sender_id, prompt) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, 0, ?, 0, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			l.ID, nullStr(l.TeamUID), nullStr(l.ProjectUID), l.Name, nullStr(l.Goal), string(l.Trigger), l.Status, l.MaxIterations, nullInt(l.MaxHumanTouch), l.MinIntervalSec, l.MaxIntervalSec, nullStr(a.Type), nullStr(a.ID), now, now, nullStr(l.TaskID), nullStr(l.OwnerType), nullStr(l.OwnerID), nullStr(l.TargetKind), nullStr(l.TargetID), nullStr(l.TargetRoomID), nullStr(l.SenderType), nullStr(l.SenderID), nullStr(l.Prompt)); err != nil {

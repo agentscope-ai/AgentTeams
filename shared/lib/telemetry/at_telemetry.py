@@ -526,7 +526,7 @@ class TraceLogHandler(logging.Handler):
             span.add_event("log", {"log.severity": record.levelname, "log.logger": record.name,
                                    "log.message": json.dumps(capture(record.getMessage()), ensure_ascii=False)})
         else:
-            # G-04 (DEF-COORD-503 follow-up, adjudicated 2026-11-28): with no active
+            # G-04 (follow-up, adjudicated 2026-11-28): with no active
             # span (background loops / startup / exporter paths) the root logger had
             # no WARNING+ handler left, so these records were silently dropped - the
             # F7 "three surfaces all blind" condition. Fall back to stderr in a

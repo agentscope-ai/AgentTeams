@@ -69,7 +69,7 @@ func TestMonitorReadyAndOutboxOK(t *testing.T) {
 	}
 }
 
-// TestMonitorStalledOutbox covers W5's key point: HTTP 200 with
+// TestMonitorStalledOutbox covers 's key point: HTTP 200 with
 // checks.outbox=stalled must be treated as an alert, not as healthy.
 func TestMonitorStalledOutbox(t *testing.T) {
 	body := `{"status":"ready","version":"0.1.0","checks":{"db":"ok","storage":"ok","outbox":"stalled"},

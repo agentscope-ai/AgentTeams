@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-// F3: template lifecycle and instance pinning (16 §6.1, §10 L581).
+// F3: template lifecycle and instance pinning , §10 L581).
 //
 // A template version is immutable once written: UpsertWorkflowTemplate
 // appends a new version for changed definitions and
@@ -118,7 +118,7 @@ func (s *Store) PublishWorkflowTemplate(ctx context.Context, templateID string, 
 }
 
 // ListWorkflowTemplatesVisible lists templates visible to a caller with the
-// given visibility (16 §5: global templates are readable by all projects;
+// given visibility : global templates are readable by all projects;
 // team/project scopes resolve against the caller's team/project uids). An
 // empty scope returns all visible scopes; a concrete scope filters on it.
 func (s *Store) ListWorkflowTemplatesVisible(ctx context.Context, scope, teamUID, projectUID string) ([]WorkflowTemplate, error) {
@@ -167,7 +167,7 @@ type templateNode struct {
 	NodeKey string `json:"node_key"`
 	Title   string `json:"title"`
 	Kind    string `json:"kind"`
-	// Config is the node gate config (C5, 16 §4.7): e.g.
+	// Config is the node gate config (C5, : e.g.
 	// {"quorum": 2, "roles": ["owner","admin"]} for approval nodes.
 	// Empty/absent means {} at instantiation.
 	Config json.RawMessage `json:"config"`
@@ -207,7 +207,7 @@ type edgeFact struct {
 // comparison: empty / whitespace / JSON null becomes {}, otherwise the
 // JSON value is unmarshaled and re-marshaled (object keys sorted,
 // whitespace removed) so formatting jitter — including MySQL JSON column
-// re-rendering — does not change the graph digest (C5, 16 §4.7). Non-JSON
+// re-rendering — does not change the graph digest (C5, . Non-JSON
 // bytes are compared trimmed-raw as a best effort (the column is
 // JSON-typed, so a live schema cannot hold invalid JSON).
 func normalizeNodeConfig(b []byte) []byte {
@@ -330,7 +330,7 @@ func storedGraphFacts(ctx context.Context, tx *sql.Tx, instanceID string) ([]nod
 }
 
 // InstantiateProjectWorkflow creates (or refreshes) the project's workflow
-// instance from a pinned template version (16 §6.1 instantiate). It pins
+// instance from a pinned template version instantiate). It pins
 // (template_id, template_version) on the project instance, (re)writes the
 // node/edge graph from the version definition and appends an
 // 'instantiated' workflow event. Re-calling with the same pin and an
@@ -491,7 +491,7 @@ func (s *Store) InstantiateProjectWorkflow(ctx context.Context, projectUID, temp
 }
 
 // UpgradeProjectWorkflowTemplate explicitly re-pins a project instance to a
-// new published version of its template (16 §10: 升级显式). It changes only
+// new published version of its template : 升级显式). It changes only
 // the pin and instance version and appends a 'template_upgraded' event; the
 // node graph is left untouched until the next replan/re-instantiate.
 func (s *Store) UpgradeProjectWorkflowTemplate(ctx context.Context, projectUID, templateID string, version int, a Actor) (*WorkflowInstantiateReport, error) {

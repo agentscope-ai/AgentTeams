@@ -1,6 +1,6 @@
 package task
 
-// S4 tests for D7 (the service-side project meta CAS commit). Store level
+// tests for (the service-side project meta CAS commit). Store level
 // is sqlmock-based; handler level covers the ETag-based If-Match contract
 // of PUT /projects/{uid}/meta.
 
@@ -73,7 +73,7 @@ func TestCommitProjectMetaMergePreservesExisting(t *testing.T) {
 	s := &Store{DB: db}
 	s.Now = func() time.Time { return lifecycleNow }
 	// The row already carries a residual document: the commit MERGES, it
-	// does not replace (the mission D7 semantics).
+	// does not replace (the mission semantics).
 	rows := sqlmock.NewRows([]string{
 		"project_uid", "project_key", "owner_scope", "owner_team_id", "name", "status",
 		"created_by_type", "created_by_id", "pause_sources_json", "version", "created_at", "updated_at",

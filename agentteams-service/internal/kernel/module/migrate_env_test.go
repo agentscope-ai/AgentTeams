@@ -46,7 +46,7 @@ func writeMigrationBundle(t *testing.T, root, version, script string) (*Manager,
 	return m, inst.Version, inst.Path
 }
 
-// TestMigrateVersionInjectsEnv covers W2: the migration command gets the
+// TestMigrateVersionInjectsEnv covers : the migration command gets the
 // module env from Manager.Env, is repeatable via the migration marker, and the
 // env is shared with the serve process by construction (same manager hook).
 func TestMigrateVersionInjectsEnv(t *testing.T) {
@@ -89,7 +89,7 @@ func TestMigrateVersionInjectsEnv(t *testing.T) {
 	}
 }
 
-// TestMigrateVersionMissingEnvFailsClearly covers the W2 failure mode: with no
+// TestMigrateVersionMissingEnvFailsClearly covers the failure mode: with no
 // module env the command fails, its output is surfaced (the module names the
 // variable), and no secret value is invented or leaked.
 func TestMigrateVersionMissingEnvFailsClearly(t *testing.T) {

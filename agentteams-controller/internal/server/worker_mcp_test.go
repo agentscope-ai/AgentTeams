@@ -115,7 +115,7 @@ func TestWorkerMCP_EntryPoint(t *testing.T) {
 	}
 }
 
-// TestWorkerMCP_UnknownWorker404: an unknown worker hides as 404 (W8).
+// TestWorkerMCP_UnknownWorker404: an unknown worker hides as 404 .
 func TestWorkerMCP_UnknownWorker404(t *testing.T) {
 	p := newTestWorkerMCPProxy(t, "embedded", nil, checkpointTeamWithWorkers("team-a", "daily-carol")...)
 	rec := httptest.NewRecorder()
@@ -127,7 +127,7 @@ func TestWorkerMCP_UnknownWorker404(t *testing.T) {
 
 // TestWorkerMCP_CrossTeam404: an out-of-scope caller (team leader or L2
 // human of another team) sees 404 — worker existence is not probeable
-// (W8), and the worker is never dialed.
+// , and the worker is never dialed.
 func TestWorkerMCP_CrossTeam404(t *testing.T) {
 	u := &mcpTestUpstream{status: http.StatusOK, response: `[]`}
 	p := newTestWorkerMCPProxy(t, "embedded", u.server(t), checkpointTeamWithWorkers("alpha-team", "daily-carol")...)

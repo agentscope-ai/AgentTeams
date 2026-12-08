@@ -36,7 +36,7 @@ var Routes = []Route{
 	{Method: "GET", Pattern: "/internal/v1/projects"},
 	{Method: "POST", Pattern: "/internal/v1/projects"},
 	{Method: "GET", Pattern: "/internal/v1/projects/{uid}"},
-	// D1 L1: service-side room bindings of one project (uid or key addressed).
+	// L1: service-side room bindings of one project (uid or key addressed).
 	{Method: "GET", Pattern: "/internal/v1/projects/{uid}/rooms"},
 	{Method: "GET", Pattern: "/internal/v1/projects/{uid}/nodes"},
 	{Method: "POST", Pattern: "/internal/v1/projects/{uid}/nodes"},
@@ -48,7 +48,7 @@ var Routes = []Route{
 	// Unbind one room from the project (idempotent 404 when not bound).
 	{Method: "DELETE", Pattern: "/internal/v1/projects/{uid}/rooms/{roomId}"},
 	{Method: "GET", Pattern: "/internal/v1/projects/{uid}/events"},
-	// S4 (D7): generic CAS commit of the project meta document.
+	// generic CAS commit of the project meta document.
 	{Method: "PUT", Pattern: "/internal/v1/projects/{uid}/meta"},
 	{Method: "POST", Pattern: "/internal/v1/projects/{uid}/pause"},
 	{Method: "POST", Pattern: "/internal/v1/projects/{uid}/resume"},
@@ -63,7 +63,7 @@ var Routes = []Route{
 	{Method: "GET", Pattern: "/internal/v1/tasks"},
 	{Method: "POST", Pattern: "/internal/v1/tasks"},
 	{Method: "GET", Pattern: "/internal/v1/tasks/{id}"},
-	// S4 (D4): generic CAS commit of the task meta document.
+	// generic CAS commit of the task meta document.
 	{Method: "PUT", Pattern: "/internal/v1/tasks/{id}/meta"},
 	{Method: "POST", Pattern: "/internal/v1/tasks/{id}/claim"},
 	{Method: "POST", Pattern: "/internal/v1/tasks/{id}/reassign"},

@@ -1,4 +1,4 @@
-// Package knowledge implements the W4 Knowledge API: the six frozen routes
+// Package knowledge implements the Knowledge API: the six frozen routes
 // of 1412-02 §4.2 under /api/v1/knowledge, projecting the KB tree and the
 // unified KG over the four root anchors (human / team / agent / project).
 //

@@ -131,7 +131,7 @@ func (c *Client) Health(ctx context.Context, cl Claims) (HealthStatus, error) {
 	return out, nil
 }
 
-// SyncWorkflow mirrors a project meta write into the task module (W2).
+// SyncWorkflow mirrors a project meta write into the task module .
 // It returns nil only on a 2xx response; the caller treats a failure as a
 // retryable/best-effort dual-write error and never blocks the meta write.
 func (c *Client) SyncWorkflow(ctx context.Context, cl Claims, projectUID string, payload []byte) error {
@@ -152,7 +152,7 @@ func (c *Client) SyncWorkflow(ctx context.Context, cl Claims, projectUID string,
 }
 
 // DBWorkflowNode/DBWorkflowEdge/DBWorkflow are the task module DB workflow
-// projection used by the W3 read cutover.
+// projection used by the read cutover.
 type DBWorkflowNode struct {
 	NodeKey string `json:"node_key"`
 	Title   string `json:"title"`
@@ -168,14 +168,14 @@ type DBWorkflowEdge struct {
 type DBWorkflow struct {
 	InstanceID string `json:"instance_id"`
 	Status     string `json:"status"`
-	// Version is the service-side workflow_instances version counter (U4-3
+	// Version is the service-side workflow_instances version counter (
 	// consistency anchor for the service-backed workflow read path).
 	Version int64            `json:"version"`
 	Nodes   []DBWorkflowNode `json:"nodes"`
 	Edges   []DBWorkflowEdge `json:"edges"`
 }
 
-// GetWorkflow reads the DB workflow projection for a project (W3).
+// GetWorkflow reads the DB workflow projection for a project .
 // A 404 returns ErrUnavailable so the caller falls back to meta.
 func (c *Client) GetWorkflow(ctx context.Context, cl Claims, projectUID string) (*DBWorkflow, error) {
 	if strings.TrimSpace(projectUID) == "" {
@@ -202,16 +202,16 @@ func (c *Client) GetWorkflow(ctx context.Context, cl Claims, projectUID string) 
 }
 
 // ErrNotFound signals that the resource does not exist in the service (HTTP
-// 404). U4-3 callers treat it like ErrUnavailable for fallback purposes
+// 404). callers treat it like ErrUnavailable for fallback purposes
 // (serve the legacy meta object) but log it distinctly: "not in the service"
 // is an import-coverage signal, not an availability fault.
 var ErrNotFound = errors.New("taskforge: not found")
 
-// metaReadLimit bounds the passthrough bodies of the U4-3 service-backed
+// metaReadLimit bounds the passthrough bodies of the service-backed
 // reads (project/task detail, project task list).
 const metaReadLimit = 8 << 20
 
-// readJSON is the thin U4-3 fetcher: fixed GET, bounded body, 404 mapped to
+// readJSON is the thin fetcher: fixed GET, bounded body, 404 mapped to
 // ErrNotFound, non-2xx mapped to a descriptive error.
 func (c *Client) readJSON(ctx context.Context, cl Claims, path string, query url.Values) ([]byte, error) {
 	resp, err := c.Do(ctx, cl, http.MethodGet, path, query, nil)
@@ -230,7 +230,7 @@ func (c *Client) readJSON(ctx context.Context, cl Claims, path string, query url
 	return io.ReadAll(io.LimitReader(resp.Body, metaReadLimit))
 }
 
-// GetProjectMeta reads the service project row (U4-3 detail cutover). The
+// GetProjectMeta reads the service project row (detail cutover). The
 // raw JSON is returned so the controller can pass the service view through
 // unchanged; X-Workflow-Source: service is set by the handler.
 func (c *Client) GetProjectMeta(ctx context.Context, cl Claims, projectUID string) ([]byte, error) {
@@ -240,7 +240,7 @@ func (c *Client) GetProjectMeta(ctx context.Context, cl Claims, projectUID strin
 	return c.readJSON(ctx, cl, "/internal/v1/projects/"+url.PathEscape(projectUID), nil)
 }
 
-// GetTaskMeta reads the service task row (U4-3 detail cutover).
+// GetTaskMeta reads the service task row (detail cutover).
 func (c *Client) GetTaskMeta(ctx context.Context, cl Claims, taskID string) ([]byte, error) {
 	if strings.TrimSpace(taskID) == "" {
 		return nil, fmt.Errorf("taskforge: get task meta requires a task id")
@@ -249,7 +249,7 @@ func (c *Client) GetTaskMeta(ctx context.Context, cl Claims, taskID string) ([]b
 }
 
 // GetProjectRooms reads the service-side room bindings of one project
-// (D1 L1 rooms cutover). The path segment may be the project UID or the
+// (L1 rooms cutover). The path segment may be the project UID or the
 // project key — the service resolves both. The raw JSON is returned so the
 // controller can pass the service view through unchanged; the handler sets
 // X-Workflow-Source: service.
@@ -300,7 +300,7 @@ func (c *Client) DeleteProjectRoom(ctx context.Context, cl Claims, projectUID, r
 }
 
 // GetProjectEvents reads the service's task transition event feed for
-// one project (D1 L1 events cutover). The service answers in the
+// one project (L1 events cutover). The service answers in the
 // controller-local response shape (project_id + events[] + next_cursor),
 // so the caller serves the bytes verbatim. limit is 1..200; cursor is
 // the opaque service-issued resume anchor ("" = from the start).
@@ -318,7 +318,7 @@ func (c *Client) GetProjectEvents(ctx context.Context, cl Claims, projectUID str
 	return c.readJSON(ctx, cl, "/internal/v1/projects/"+url.PathEscape(projectUID)+"/events", q)
 }
 
-// ListProjectTasks reads the service task rows for one project (U4-3
+// ListProjectTasks reads the service task rows for one project (
 // workflow cutover: assignee enrichment and the includeTasks payload).
 func (c *Client) ListProjectTasks(ctx context.Context, cl Claims, projectUID string) ([]byte, error) {
 	if strings.TrimSpace(projectUID) == "" {
@@ -330,7 +330,7 @@ func (c *Client) ListProjectTasks(ctx context.Context, cl Claims, projectUID str
 }
 
 // ListTeamTasks reads the service task rows attributed to one storage team
-// (W1-1a recovery cutover: the service-side equivalent of the classic OSS
+// (the recovery cutover recovery cutover: the service-side equivalent of the classic OSS
 // scan of teams/{team}/shared/tasks/). An empty teamID omits the team
 // filter, which the caller then narrows to team-less rows (the global
 // scope of shared/tasks/).

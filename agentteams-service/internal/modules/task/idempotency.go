@@ -21,13 +21,13 @@ import (
 var ErrIdempotencyConflict = errors.New("task: idempotency key reused with a different payload")
 
 // ErrIdempotencyReplayUnavailable marks a replay whose first response was
-// too large to capture and carries no resource reference (B13-8): the
+// too large to capture and carries no resource reference : the
 // middleware answers 409 idempotency_replay_unavailable with Retry-After
 // instead of failing with 500.
 var ErrIdempotencyReplayUnavailable = errors.New("task: idempotency replay unavailable (no captured body and no resource reference)")
 
 // responseCaptureLimit is the max first-response body captured for byte
-// replay (B13-8). Past it the recording writer stops buffering, keeps
+// replay . Past it the recording writer stops buffering, keeps
 // streaming to the client, and the record is stored replayable=false with
 // a resource reference for reference replay.
 const responseCaptureLimit = 1 << 20
@@ -43,7 +43,7 @@ const replayUnavailableRetryAfter = "30"
 // after 24h (ops.idempotency_keys). Without a key (or ops pool) it is a
 // passthrough.
 //
-// B13-8: a request body over the 1MiB limit is 413 request_too_large
+// a request body over the 1MiB limit is 413 request_too_large
 // (problem+json carrying the limit), and an oversized first response never
 // fails the request — it degrades to reference replay.
 func (h *Handler) idempotent(next http.HandlerFunc) http.HandlerFunc {
@@ -84,7 +84,7 @@ func (h *Handler) idempotent(next http.HandlerFunc) http.HandlerFunc {
 					_, _ = w.Write(rec.Body)
 				}
 			case rec.ResourceRef != "":
-				// Reference replay (B13-8): the first response was over the
+				// Reference replay : the first response was over the
 				// capture limit; replay the effect, not the bytes.
 				writeJSON(w, http.StatusOK, map[string]any{
 					"replayed":        true,
@@ -147,14 +147,14 @@ func resourceRef(r *http.Request, body []byte) string {
 
 // requestHash is the canonical binding of method + path + body used to
 // detect a same-key/different-payload conflict (21 §3.2). The formula is
-// frozen: pre-B13-8 records must still compare equal on replay.
+// frozen: pre- records must still compare equal on replay.
 func requestHash(method, path string, body []byte) string {
 	sum := sha256.Sum256(append([]byte(method+"\n"+path+"\n"), body...))
 	return hex.EncodeToString(sum[:])
 }
 
 // recordingWriter captures the first response for idempotent replay. Per
-// B13-8 its Write never fails the request on capture: past
+// its Write never fails the request on capture: past
 // responseCaptureLimit it stops buffering (replayable=false) but keeps
 // streaming to the client; the full body is still hashed for the record's
 // response_hash.

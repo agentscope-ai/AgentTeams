@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// Upstream TeamHarness W2 protocol errors (error-codes.json).
+// Upstream TeamHarness protocol errors (error-codes.json).
 var (
 	ErrReviewMissing              = errors.New("task: review record is required before accepting")
 	ErrReviewNotPassed            = errors.New("task: review verdict is not pass")
@@ -49,7 +49,7 @@ func decisionClassOf(t *Task) string {
 	return t.DecisionClass
 }
 
-// S4 (D6): INTERRUPTED is the fifth protocol result status
+// INTERRUPTED is the fifth protocol result status
 // (agentteams-controller task_submit.go L61-67; protocol spec L181 — an
 // INTERRUPTED submit value routes to the blocked terminal handling). The
 // service accepts it verbatim as the stored result_status.
@@ -146,7 +146,7 @@ func (s *Store) GetReview(ctx context.Context, taskID string) (*TaskReview, erro
 	return &r, nil
 }
 
-// protocolAcceptGate enforces the upstream W2 positive-acceptance gates.
+// protocolAcceptGate enforces the upstream positive-acceptance gates.
 func (s *Store) protocolAcceptGate(ctx context.Context, t *Task, o TransitionOpts) error {
 	if !o.ProtocolEnforce {
 		return nil

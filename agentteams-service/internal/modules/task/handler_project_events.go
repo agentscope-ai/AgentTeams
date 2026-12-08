@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// D1 L1 project event feed (design-flow event surface on cutover stacks).
+// L1 project event feed (design-flow event surface on cutover stacks).
 //
 // The controller-local GET /api/v1/projects/{id}/events reads the legacy
 // plane's task-transition ledger; on a data-plane-cutover stack the
@@ -77,7 +77,7 @@ func decodeProjectEventsCursor(raw string) (int64, bool) {
 // Query: limit (1..200, default 50), cursor (opaque, see above). The
 // path segment is the project UID or key (GetProjectByRef resolves
 // both), mirroring getProjectRooms. Reads are project-ACL-gated with
-// the W4 hiding contract: a denied read of an existing project is
+// the hiding contract: a denied read of an existing project is
 // indistinguishable from a missing one (404 not_found).
 func (h *Handler) getProjectEvents(w http.ResponseWriter, r *http.Request) {
 	ref := strings.TrimSpace(r.PathValue("uid"))

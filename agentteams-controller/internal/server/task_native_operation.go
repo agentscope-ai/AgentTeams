@@ -174,7 +174,7 @@ func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Req
 		}
 		scope.TaskID, scope.Team, scope.TaskKey = id, team, key
 		// Read the execution generation through the state backend seam
-		// (design 33 §2.2, W1-1a pattern): the file backend reads the same
+		// (task/v1 design, the recovery cutover pattern): the file backend reads the same
 		// OSS object as before; the R1 backend reconstructs the document
 		// from the service row, where task documents live on cutover
 		// stacks and the OSS object never exists.
@@ -248,14 +248,14 @@ func (h *ProjectHandler) nativeOperationAuthority(r *http.Request, operation can
 	if operation.TaskKey == "" {
 		return map[string]any{"task": nil}, nil
 	}
-	// Read through the state backend seam (design 33 §2.2, W1-1a
+	// Read through the state backend seam (task/v1 design, the recovery cutover
 	// pattern): the file backend reads the same OSS object as before; the
 	// R1 backend reconstructs the document from the service row, where
 	// task documents live on cutover stacks and the OSS object never
 	// exists. Without the seam the fence could never verify a committed
 	// effect on an R1 stack — the create receipt dead-ended at "Task
 	// receipt not durably present" and the ledger stayed poisoned
-	// (DEF-AT-NCV-1).
+	// .
 	data, _, err := h.taskState.ReadTask(r.Context(), operation.TaskKey)
 	if errors.Is(err, os.ErrNotExist) {
 		return map[string]any{"task": nil}, nil

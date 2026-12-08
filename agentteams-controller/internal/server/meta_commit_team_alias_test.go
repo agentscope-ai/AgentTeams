@@ -11,10 +11,10 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss/ossfake"
 )
 
-// Task-meta commit key team-alias resolution, carried from the pre-U4-4
+// Task-meta commit key team-alias resolution, carried from the pre-
 // suite (restored 2026-11-19 with the PutTaskMeta restoration, chain R3).
 // The project-side leg is gone: PUT /api/v1/projects/{id}/meta was removed
-// in U4-4 and stays removed (no live callers).
+// in and stays removed (no live callers).
 func TestWorkerMetaCommit_EffectiveTeamName(t *testing.T) {
 	for _, callerTeam := range []string{"delivery-team", "other-team", ""} {
 		t.Run("tasks/"+callerTeam, func(t *testing.T) {

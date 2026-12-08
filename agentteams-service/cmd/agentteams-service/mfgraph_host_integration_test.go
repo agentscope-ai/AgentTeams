@@ -1,6 +1,6 @@
 package main
 
-// Host-side MFGraph M1.0a integration test (W1-W5) against the real module
+// Host-side MFGraph M1.0a integration test (-) against the real module
 // binary and a MySQL/seekdb instance. It is skipped unless both env vars are
 // set (host CI without the release artifact and database stays green):
 //
@@ -143,7 +143,7 @@ func copyAll(t *testing.T, src, dst string) {
 	}
 }
 
-// TestMFGraphHostIntegration is the W1-W5 end-to-end host wiring check.
+// TestMFGraphHostIntegration is the - end-to-end host wiring check.
 func TestMFGraphHostIntegration(t *testing.T) {
 	release := os.Getenv("MFGRAPH_IT_RELEASE_DIR")
 	baseDSN := os.Getenv("MFGRAPH_IT_DB_DSN")
@@ -178,7 +178,7 @@ func TestMFGraphHostIntegration(t *testing.T) {
 	}
 	mustExec(t, opsPool, string(ddl))
 
-	// ---- W1: convert the real release bundle ----
+	// ---- : convert the real release bundle ----
 	dir := t.TempDir()
 	bundleDir := filepath.Join(dir, "unpack")
 	copyAll(t, filepath.Join(release, "unpack"), bundleDir)
@@ -231,7 +231,7 @@ func TestMFGraphHostIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// ---- W2: install + activation-window migrations with the module env ----
+	// ---- : install + activation-window migrations with the module env ----
 	mgr := &module.Manager{Root: filepath.Join(dir, "modules"), KernelVersion: "0.1.0", Env: mfgraph.MigrationEnvFunc(mfCfg)}
 	inst, err := mgr.Install(ctx, bundleDir, conv.ManifestPath)
 	if err != nil {
@@ -277,7 +277,7 @@ func TestMFGraphHostIntegration(t *testing.T) {
 	}
 	t.Logf("W2 PASS: migrate x2 with only MFGRAPH_DSN; 7 schema_migrations rows for component mfgraph; no kernel tables; manager marker idempotent")
 
-	// ---- W3: activate, start, readyz, crash restart, SIGTERM ----
+	// ---- : activate, start, readyz, crash restart, SIGTERM ----
 	if err := mgr.Activate(ctx, "mfgraph", inst.Version, nil); err != nil {
 		t.Fatalf("W3 activate: %v", err)
 	}
@@ -337,7 +337,7 @@ func TestMFGraphHostIntegration(t *testing.T) {
 		return rt.Healthy(), "not healthy"
 	})
 
-	// ---- W4: internal proxy through bearer + verified-claims guards ----
+	// ---- : internal proxy through bearer + verified-claims guards ----
 	mux := http.NewServeMux()
 	mountMFGraphInternal(mux, rt, supervisor.ProxyLimits{})
 	verifier := &task.ClaimsVerifier{Audience: "agentteams-service", Secret: proxyClaimsSecret}
@@ -453,7 +453,7 @@ func TestMFGraphHostIntegration(t *testing.T) {
 	}
 	t.Logf("W4 PASS: 401(no token)/401(no claims); workspace=%s snapshot=%s upload+download sha256 ok; cross-project 404; /api/v1 404", wsOut.WorkspaceID, commitOut.SnapshotID)
 
-	// ---- W5: minimum publisher drains the real ops.module_outbox rows ----
+	// ---- : minimum publisher drains the real ops.module_outbox rows ----
 	waitFor(t, 30*time.Second, "outbox rows", func() (bool, string) {
 		var n int
 		if err := opsPool.QueryRowContext(ctx, "SELECT COUNT(*) FROM module_outbox WHERE module='mfgraph' AND scope_id=?", project).Scan(&n); err != nil {

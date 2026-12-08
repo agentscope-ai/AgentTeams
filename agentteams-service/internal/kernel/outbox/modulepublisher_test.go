@@ -107,7 +107,7 @@ func expectPublished(mock sqlmock.Sqlmock, id int64) {
 		WillReturnResult(sqlmock.NewResult(0, 1))
 }
 
-// TestModulePublisherPendingToPublished covers the W5 exit: a pending row is
+// TestModulePublisherPendingToPublished covers the exit: a pending row is
 // validated, delivered to the sink and marked published (attempts/status/
 // published_at), read by id order.
 func TestModulePublisherPendingToPublished(t *testing.T) {

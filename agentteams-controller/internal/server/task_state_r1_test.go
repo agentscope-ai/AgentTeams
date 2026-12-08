@@ -1,6 +1,6 @@
-// r1TaskStateBackend unit tests (S4, design 33 §2.2).
+// r1TaskStateBackend unit tests (, task/v1 design).
 //
-// Pins the contract the D4 endpoint must satisfy for the protocol handlers
+// Pins the contract the endpoint must satisfy for the protocol handlers
 // to work: document reconstruction (metadata_json residual + typed row
 // overlay), version token = tasks.version as a base-10 string, If-Match
 // passthrough, 409 = ErrTaskVersionConflict, 404 = os.ErrNotExist, and the
@@ -246,7 +246,7 @@ func TestR1BackendBlobFaceDelegatesToOSS(t *testing.T) {
 	}
 }
 
-// DEF-COORD-503 face 2: the row's project/assignee columns surface under
+// face 2: the row's project/assignee columns surface under
 // their protocol names (project_id/assigned_to) so a service-authoritative
 // task document carries the coordination identity; empty columns never
 // inject keys (round-trip byte stability).

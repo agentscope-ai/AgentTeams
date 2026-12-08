@@ -20,7 +20,7 @@ import (
 type Handler struct {
 	Store *Store
 	Log   *slog.Logger
-	// ProtocolEnforce enables the upstream W2 review/decision gates
+	// ProtocolEnforce enables the upstream review/decision gates
 	// (TEAMHARNESS_PROTOCOL_ENFORCE parity; default off).
 	ProtocolEnforce bool
 	// ACL, when set, enforces the project access matrix on every route
@@ -57,7 +57,7 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	add("POST "+prefix+"/workflows/{uid}/upgrade-template", h.upgradeTemplate)
 	add("GET "+prefix+"/workflows/{uid}/workstreams", h.listWorkstreams)
 	add("GET "+prefix+"/workflows/{uid}/workstreams/{team}", h.getWorkstream)
-	// B25: the workstream event timeline. It cannot live under
+	// the workstream event timeline. It cannot live under
 	// /workflows/{uid}/workstreams/{team}/events: any fourth-segment pattern
 	// there has wildcard positions that cross GET
 	// /workflows/templates/{tid}/versions/{v} (neither more specific, so
@@ -95,7 +95,7 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	add("POST "+prefix+"/projects", h.createProject)
 	add("GET "+prefix+"/projects", h.listProjects)
 	add("GET "+prefix+"/projects/{uid}", h.getProject)
-	// D1 L1: service-side room bindings of one project (uid or key addressed).
+	// L1: service-side room bindings of one project (uid or key addressed).
 	add("GET "+prefix+"/projects/{uid}/rooms", h.getProjectRooms)
 	add("GET "+prefix+"/projects/{uid}/nodes", h.listProjectNodes)
 	add("POST "+prefix+"/projects/{uid}/nodes", h.createProjectNode)
@@ -105,14 +105,14 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	add("PUT "+prefix+"/projects/{uid}/rooms", h.putProjectRoom)
 	// SPEC-PROJECT-UID-CA v2 (C-side): unbind one room from the project.
 	add("DELETE "+prefix+"/projects/{uid}/rooms/{roomId}", h.deleteProjectRoom)
-	// D1 L1: service-side task event feed of one project (uid or key addressed).
+	// L1: service-side task event feed of one project (uid or key addressed).
 	add("GET "+prefix+"/projects/{uid}/events", h.getProjectEvents)
 	add("POST "+prefix+"/projects/{uid}/pause", func(w http.ResponseWriter, r *http.Request) { h.projectAction(w, r, "pause") })
 	add("POST "+prefix+"/projects/{uid}/resume", func(w http.ResponseWriter, r *http.Request) { h.projectAction(w, r, "resume") })
 	add("POST "+prefix+"/projects/{uid}/complete", func(w http.ResponseWriter, r *http.Request) { h.projectAction(w, r, "complete") })
 	add("POST "+prefix+"/projects/{uid}/replan", func(w http.ResponseWriter, r *http.Request) { h.projectAction(w, r, "replan") })
 	add("POST "+prefix+"/projects/{uid}/cancel", func(w http.ResponseWriter, r *http.Request) { h.projectAction(w, r, "cancel") })
-	// S4 (D7): generic CAS commit of the project meta document.
+	// generic CAS commit of the project meta document.
 	add("PUT "+prefix+"/projects/{uid}/meta", h.putProjectMeta)
 	add("POST "+prefix+"/imports/legacy", h.createLegacyImport)
 	add("GET "+prefix+"/imports", h.listLegacyImports)
@@ -145,7 +145,7 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	add("GET "+prefix+"/tasks/{id}/artifacts", h.artifacts)
 	add("POST "+prefix+"/tasks/{id}/artifacts", h.idempotent(h.registerArtifact))
 	add("POST "+prefix+"/tasks/{id}/claim", h.claim)
-	// S4 (D4): generic CAS commit of the task meta document. If-Match is
+	// generic CAS commit of the task meta document. If-Match is
 	// the expected tasks.version (decimal); the endpoint never blind-writes.
 	add("PUT "+prefix+"/tasks/{id}/meta", h.putTaskMeta)
 	for action := range actionRoutes {
@@ -169,7 +169,7 @@ var actionRoutes = map[Action]bool{
 	ActionPrepare: true, ActionAssign: true, ActionStart: true,
 	ActionSubmit: true, ActionAccept: true, ActionReject: true,
 	ActionCancel: true, ActionBlock: true, ActionRestore: true,
-	// S4 (D5): the service-side completion action.
+	// the service-side completion action.
 	ActionComplete: true,
 }
 
@@ -209,13 +209,13 @@ type taskView struct {
 	Version           int64           `json:"version"`
 	CreatedAt         time.Time       `json:"created_at"`
 	UpdatedAt         time.Time       `json:"updated_at"`
-	// S4 (G1(c)): lineage + origin-family fields (create-path only, G2(b)).
+	// (c)): lineage + origin-family fields (create-path only, (b)).
 	RetryOfTaskID      string `json:"retry_of_task_id,omitempty"`
 	SourceEventID      string `json:"source_event_id,omitempty"`
 	FinalRecipientType string `json:"final_recipient_type,omitempty"`
 	FinalRecipientID   string `json:"final_recipient_id,omitempty"`
 	DispatchAgentID    string `json:"dispatch_agent_id,omitempty"`
-	// S4 (D4): the residual metadata document. r1Backend.ReadTask rebuilds
+	// the residual metadata document. r1Backend.ReadTask rebuilds
 	// the protocol meta.json from the typed fields + metadata_json, so the
 	// GET response must carry it (lead coordination 2026-11-21).
 	MetadataJSON json.RawMessage `json:"metadata_json,omitempty"`
@@ -397,7 +397,7 @@ func (h *Handler) transition(w http.ResponseWriter, r *http.Request, action Acti
 		Result            json.RawMessage `json:"result"`
 		AcceptanceRef     string          `json:"acceptance_ref"`
 		ReplacementTaskID string          `json:"replacement_task_id"`
-		// S4 (D5): the complete action's final report + artifact refs.
+		// the complete action's final report + artifact refs.
 		Report    string   `json:"report"`
 		Artifacts []string `json:"artifacts"`
 		Unblock   *struct {
@@ -480,7 +480,7 @@ func actorOf(r *http.Request) Actor {
 	}
 }
 
-// DefaultBodyLimit is the request-body cap for task routes (B13-8): a body
+// DefaultBodyLimit is the request-body cap for task routes : a body
 // over the limit is rejected with 413 request_too_large.
 const DefaultBodyLimit = 1 << 20
 
@@ -493,7 +493,7 @@ func decodeBody(r *http.Request, dst any) error {
 }
 
 func decodeBodyLimit(r *http.Request, dst any, limit int64) error {
-	// A declared length over the limit fails fast before any read (B13-8).
+	// A declared length over the limit fails fast before any read .
 	if r.ContentLength > limit {
 		return requestTooLarge(limit)
 	}
@@ -522,7 +522,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	// Serialize without a trailing newline: ETag-bearing endpoints (project
-	// meta D7, task meta D4) must return response bytes identical to the
+	// meta , task meta) must return response bytes identical to the
 	// canonical document bytes, so the MD5 digest the cutover read path
 	// computes from the raw response equals the CAS comparison value the
 	// commit path computes from the stored document. json.Encoder.Encode
@@ -547,7 +547,7 @@ func (e *invalidRequestError) Unwrap() error { return ErrInvalidRequest }
 
 func invalidRequest(msg string) error { return &invalidRequestError{msg: msg} }
 
-// ErrRequestTooLarge marks a request body over the route limit (B13-8).
+// ErrRequestTooLarge marks a request body over the route limit .
 // The HTTP layer answers 413 with an RFC 7807 problem+json body carrying
 // the limit, instead of a 400 invalid_request.
 var ErrRequestTooLarge = errors.New("task: request too large")
@@ -562,7 +562,7 @@ func (e *requestTooLargeError) Limit() int64  { return e.limit }
 
 func requestTooLarge(limit int64) error { return &requestTooLargeError{limit: limit} }
 
-// writeProblem writes an RFC 7807 problem+json body (B13-8: request_too_large
+// writeProblem writes an RFC 7807 problem+json body (: request_too_large
 // must carry the limit as a machine-readable field).
 func writeProblem(w http.ResponseWriter, status int, code, title, detail string, limit int64) {
 	w.Header().Set("Content-Type", "application/problem+json")
@@ -778,7 +778,7 @@ func (h *Handler) getWorkflow(w http.ResponseWriter, r *http.Request) {
 	if view.Values != nil {
 		// F1: the project-level fields plus the five-tuple exactly as the
 		// file-mode renderer emits it (LangGraph-aligned; the freshness
-		// fields stay file-mode only). The controller's W3 read cutover
+		// fields stay file-mode only). The controller's read cutover
 		// lifts out["wf"] wholesale.
 		out["project_id"] = view.ProjectID
 		out["title"] = view.Title

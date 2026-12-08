@@ -3,10 +3,10 @@ package server
 // E4 dual-backend matrix — fake R1 task service.
 //
 // An in-memory stand-in for the agentteams-service task-module REST surface
-// (S4/D4) that r1TaskStateBackend talks to. Semantics are copied from the
+// (/) that r1TaskStateBackend talks to. Semantics are copied from the
 // service source, which is authoritative:
 //
-//   - PUT /internal/v1/tasks/{id}/meta (modules/task/task_meta_commit.go, D4):
+// - PUT /internal/v1/tasks/{id}/meta (modules/task/task_meta_commit.go,):
 //       If-Match missing              -> 428 {"code":"precondition_required"}
 //       If-Match unparseable / < 0    -> 400 invalid_request
 //       body not a JSON object        -> 400 invalid_request
@@ -329,7 +329,7 @@ func (s *fakeR1Service) handleGet(w http.ResponseWriter, id string) {
 	_ = json.NewEncoder(w).Encode(row)
 }
 
-// handlePutMeta mirrors the service D4 contract, check-for-check, in the
+// handlePutMeta mirrors the service contract, check-for-check, in the
 // source-verified order (the id check runs before the row fetch; the version
 // check runs before status validation).
 func (s *fakeR1Service) handlePutMeta(w http.ResponseWriter, r *http.Request, id string) {
@@ -556,7 +556,7 @@ func applyFakeR1Commit(s *fakeR1Service, id string, doc map[string]any, fromVers
 // handleCreate mirrors createTask (handler_projects.go): id+title required,
 // duplicate id -> 409 conflict, success forces Status=planned / Version=1
 // regardless of the document status.
-// handleList serves GET /internal/v1/tasks (W1-1a discovery face): the rows
+// handleList serves GET /internal/v1/tasks (the recovery cutover discovery face): the rows
 // table filtered by ?team_id= (absent = all rows), in the service response
 // shape {"tasks": [...]} sorted by id.
 func (s *fakeR1Service) handleList(w http.ResponseWriter, r *http.Request) {

@@ -10,8 +10,8 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/task"
 )
 
-// TestWorkflowWiringB25 covers 16 section 4.9 wiring (B25, closes the three
-// B11 leftovers):
+// TestWorkflowWiringB25 covers 16 section 4.9 wiring (, closes the three
+// leftovers):
 //   - projects.workflow_instance_id is stamped on the /sync (import) path
 //   - synced task rows carry workflow_instance_id + workflow_node_key
 //   - loops carry the instance + node link at creation (and ListLoops scans

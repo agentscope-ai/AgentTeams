@@ -1,7 +1,7 @@
 package module
 
 // The host release pipeline converts a module's own v2 bundle manifest into
-// the kernel loader's bundle manifest (55 §2, MFGraph M1.0a W1).
+// the kernel loader's bundle manifest (55 §2, MFGraph M1.0a).
 //
 // A module ships manifest.json (id/version/protocol/.../sha256/signature) and
 // is not coupled to the kernel loader; the kernel loader needs module +

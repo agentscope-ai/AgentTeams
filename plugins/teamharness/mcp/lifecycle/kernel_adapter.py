@@ -42,7 +42,7 @@ _send_delegate_notification = refs.proxy("_send_delegate_notification")
 
 _WORKER_ROLES = {"worker", "remote-member"}
 
-# U8 (61 §3): kernel/21 HTTP error codes -> TeamHarness MCP error vocabulary
+# U8 : kernel/21 HTTP error codes -> TeamHarness MCP error vocabulary
 # (contracts/error-codes.json). Codes without a counterpart stay verbatim so
 # callers still see a stable machine code.
 _TH_ERROR_CODE_MAP = {
@@ -320,7 +320,7 @@ def _taskflow_delegate(payload: dict[str, Any], role: str, room: str) -> dict[st
             return _error("taskflow", "delegate_task",
                           "delegate subtasks instead of their coordinating parent task",
                           code="invalid_request", status=400)
-    # W2 protocol guard (shared with the file-backed path): with the switch
+    # protocol guard (shared with the file-backed path): with the switch
     # on, delegate requires a known r1..r6 decision class.
     decision_class = str(payload.get("decisionClass") or payload.get("decision_class") or "").strip()
     if _protocol_enforce_enabled():
@@ -480,7 +480,7 @@ def _taskflow_cancel(payload: dict[str, Any], room: str, role: str) -> dict[str,
     if not task_id or not reason:
         return _error("taskflow", "cancel_task", "taskId and reason are required")
     client = _client()
-    # G9 (BUG-5 follow-up): mirror the file-backed submission-identity fence
+    # (BUG-5 follow-up): mirror the file-backed submission-identity fence
     # (taskflow.py:1831-1834, always on locally) so kernel-mode cancel is
     # equivalent regardless of the service's PROTOCOL_ENFORCE flag (the
     # kernel enforces it only when enforce is on: store.go:305-312).
@@ -1665,7 +1665,7 @@ def _projectflow_ready_nodes(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# U4-2c: loop actions on the service loop + task APIs.
+# loop actions on the service loop + task APIs.
 #
 # The service loop row (0012_loops.sql) stores loop identity, goal,
 # trigger, max_iterations, current_iteration, pause sources and the

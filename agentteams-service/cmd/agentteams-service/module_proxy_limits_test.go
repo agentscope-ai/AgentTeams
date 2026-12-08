@@ -1,6 +1,6 @@
 package main
 
-// Tests for the module proxy limits configuration (68 §6) and for the HTTP
+// Tests for the module proxy limits configuration and for the HTTP
 // face body-cap exemption that lets explicitly configured upload routes reach
 // the module proxy (MFGraph 1 GiB upload path).
 

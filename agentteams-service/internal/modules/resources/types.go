@@ -257,7 +257,7 @@ type IdemRecord struct {
 	Status      int
 	Body        []byte
 	// Replayable reports whether Body is the complete first response and can
-	// be replayed byte-for-byte (B13-8). When the first response exceeded the
+	// be replayed byte-for-byte . When the first response exceeded the
 	// capture limit the store keeps no body; ResourceRef/ResponseHash then
 	// drive reference replay.
 	Replayable   bool
@@ -267,7 +267,7 @@ type IdemRecord struct {
 	ExpiresAt    time.Time
 }
 
-// IdemPut is the first response persisted for one Idempotency-Key (B13-8).
+// IdemPut is the first response persisted for one Idempotency-Key .
 // Body may be empty when Replayable is false; ResourceRef and ResponseHash
 // then carry the reference-replay semantics for that key.
 type IdemPut struct {

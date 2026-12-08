@@ -1,4 +1,4 @@
-# shared task/project state sync and pull (W1-a2: real module)
+# shared task/project state sync and pull (-a2: real module)
 from __future__ import annotations
 
 import json
@@ -896,9 +896,9 @@ def _commit_project_meta(project_id: str, meta: dict[str, Any], etag: str) -> di
         # Controller. That absence is exactly the configuration in which no
         # Controller-side writer exists for the project meta: pre-#1402
         # Controllers never wrote it (pause state did not exist), and
-        # post-U4-4 Controllers moved the loop pause surface off the S3 meta
+        # post- Controllers moved the loop pause surface off the S3 meta
         # (the service owns loop state in its DB). In the only window where
-        # a Controller writes the project meta (#1402-U4-4 legacy loop
+        # a Controller writes the project meta (#1402- legacy loop
         # handler, non-cutover), the PUT endpoint exists and answers 200/
         # 409/428, so this branch never fires. Degrading to an unconditional
         # push therefore never clobbers a concurrent writer; only genuine

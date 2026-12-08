@@ -1,4 +1,4 @@
-// Command legacy-corpus-merge is the offline production path of the design 28
+// Command legacy-corpus-merge is the offline production path of the task/v1 design
 // §5.4 legacy corpus import: it walks an exported shared/ tree, groups the
 // global and team copies of each entity, merges them with the documented
 // precedence rules, imports one project per merged entity through the same

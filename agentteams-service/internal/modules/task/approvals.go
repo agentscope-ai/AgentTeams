@@ -11,7 +11,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/audit"
 )
 
-// Approval is one row of the generic work.approvals table (21 §4.6, D132).
+// Approval is one row of the generic work.approvals table (21 §4.6,).
 type Approval struct {
 	ApprovalID    string
 	SubjectType   string
@@ -62,17 +62,17 @@ type ApprovalPolicy struct {
 
 var destructiveApprovalActions = map[string]bool{
 	"restore": true, "delete": true, "rollback": true, "rotate": true,
-	// B13-1: terminal reopen is destructive and approval-gated.
+	// terminal reopen is destructive and approval-gated.
 	"reopen": true,
 }
 
 // ApprovalRequired reports whether the action is approval-gated by default
-// (destructive actions, D29/59).
+// (destructive actions, /59).
 func ApprovalRequired(action string) bool { return destructiveApprovalActions[action] }
 
 // DefaultApprovalPolicy returns the v1 one-step approval policy. Quorum > 1
 // is reserved for a later decision (21 §4.6: v1 has no double sign-off).
-// B13-1: reopen requires a reviewer/lead decider (RequiredRole "reviewer").
+// reopen requires a reviewer/lead decider (RequiredRole "reviewer").
 func DefaultApprovalPolicy(action string) ApprovalPolicy {
 	p := ApprovalPolicy{Quorum: 1, TTL: 24 * time.Hour}
 	if action == "reopen" {

@@ -38,7 +38,7 @@ type Loop struct {
 	SenderType   string
 	SenderID     string
 	Prompt       string
-	// B25 (16 §4.9): workflow linkage — the project main instance and the
+	// workflow linkage — the project main instance and the
 	// node the loop attaches to (node_key of the task node, task_id fallback).
 	WorkflowInstanceID string
 	WorkflowNodeKey    string

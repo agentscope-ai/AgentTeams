@@ -43,6 +43,13 @@ type fakeTeamMatrix struct {
 	powerStates   map[string]map[string]interface{}
 	powerStateErr error
 
+	// directSeed is the current m.direct content served by
+	// GetAccountData; accountDataGets/Sets record the calls.
+	directSeed      map[string]interface{}
+	accountDataGets []accountDataCall
+	accountDataSets []accountDataCall
+	accountDataErr  error
+
 	// --- Matrix room-auth model (spec v8 rules) — the fake enforces
 	// authorization on power-level writes and kicks so that passing
 	// tests prove the controller survives a real homeserver's
@@ -81,6 +88,13 @@ type roomStateCall struct {
 	token     string
 }
 
+type accountDataCall struct {
+	userID    string
+	eventType string
+	content   map[string]interface{}
+	token     string
+}
+
 func newFakeTeamMatrix() *fakeTeamMatrix {
 	return &fakeTeamMatrix{
 		members:    make(map[string][]matrix.RoomMember),
@@ -103,6 +117,69 @@ func TestProvisionTeamRoomsUsesAliasNameWithoutChangingDisplayName(t *testing.T)
 	room := matrixClient.createRooms[0]
 	if room.RoomAliasName != "agentteams-team-release-smoke" || room.Name != "Team: Release smoke" {
 		t.Fatalf("alias=%q display name=%q", room.RoomAliasName, room.Name)
+	}
+}
+
+func TestProvisionTeamRoomsMergesLeaderDMIntoAdminDirect(t *testing.T) {
+	matrixClient := newFakeTeamMatrix()
+	matrixClient.directSeed = map[string]interface{}{"!existing:localhost": true}
+	p := NewProvisioner(ProvisionerConfig{Matrix: matrixClient, AdminUser: "admin"})
+	result, err := p.ProvisionTeamRooms(context.Background(), TeamRoomRequest{
+		TeamName: "alpha", LeaderName: "lead",
+	})
+	if err != nil {
+		t.Fatalf("ProvisionTeamRooms: %v", err)
+	}
+	if len(matrixClient.accountDataSets) != 1 {
+		t.Fatalf("expected exactly 1 m.direct write, got %d", len(matrixClient.accountDataSets))
+	}
+	call := matrixClient.accountDataSets[0]
+	if call.userID != "@admin:localhost" || call.eventType != "m.direct" {
+		t.Fatalf("unexpected account data call: %+v", call)
+	}
+	rooms, ok := call.content["@lead:localhost"].([]interface{})
+	if !ok || len(rooms) != 1 || rooms[0] != result.LeaderDMRoomID {
+		t.Fatalf("leader DM room %s not registered under standard counterparty key @lead:localhost: %v", result.LeaderDMRoomID, call.content)
+	}
+	if _, ok := call.content["!existing:localhost"]; !ok {
+		t.Fatalf("pre-existing m.direct entry lost in merge: %v", call.content)
+	}
+}
+
+func TestProvisionTeamRoomsSkipsMDirectWriteWhenAlreadyRegistered(t *testing.T) {
+	matrixClient := newFakeTeamMatrix()
+	p := NewProvisioner(ProvisionerConfig{Matrix: matrixClient, AdminUser: "admin"})
+	result, err := p.ProvisionTeamRooms(context.Background(), TeamRoomRequest{
+		TeamName: "beta", LeaderName: "lead",
+	})
+	if err != nil {
+		t.Fatalf("ProvisionTeamRooms: %v", err)
+	}
+	if len(matrixClient.accountDataSets) != 1 {
+		t.Fatalf("first provision: expected 1 m.direct write, got %d", len(matrixClient.accountDataSets))
+	}
+	// Second provisioning with the room already registered in the
+	// admin's m.direct under the standard counterparty key must not
+	// write again (idempotency).
+	matrixClient.directSeed = map[string]interface{}{"@lead:localhost": []interface{}{result.LeaderDMRoomID}}
+	if _, err := p.ProvisionTeamRooms(context.Background(), TeamRoomRequest{
+		TeamName: "beta", LeaderName: "lead", LeaderDMRoomID: result.LeaderDMRoomID,
+	}); err != nil {
+		t.Fatalf("ProvisionTeamRooms (second): %v", err)
+	}
+	if len(matrixClient.accountDataSets) != 1 {
+		t.Fatalf("second provision: expected no additional m.direct write, got %d total", len(matrixClient.accountDataSets))
+	}
+}
+
+func TestProvisionTeamRoomsToleratesMDirectMergeFailure(t *testing.T) {
+	matrixClient := newFakeTeamMatrix()
+	matrixClient.accountDataErr = errors.New("homeserver down")
+	p := NewProvisioner(ProvisionerConfig{Matrix: matrixClient, AdminUser: "admin"})
+	if _, err := p.ProvisionTeamRooms(context.Background(), TeamRoomRequest{
+		TeamName: "gamma", LeaderName: "lead",
+	}); err != nil {
+		t.Fatalf("ProvisionTeamRooms must tolerate m.direct merge failure: %v", err)
 	}
 }
 
@@ -237,6 +314,37 @@ func (f *fakeTeamMatrix) GetRoomState(_ context.Context, roomID, eventType, _ st
 		return nil, err
 	}
 	return out, nil
+}
+
+func (f *fakeTeamMatrix) GetAccountData(_ context.Context, userID, eventType, token string) (map[string]interface{}, error) {
+	f.accountDataGets = append(f.accountDataGets, accountDataCall{userID: userID, eventType: eventType, token: token})
+	if f.accountDataErr != nil {
+		return nil, f.accountDataErr
+	}
+	if eventType == "m.direct" && f.directSeed != nil {
+		// Wire-faithful round-trip, same rationale as GetRoomState.
+		data, err := json.Marshal(f.directSeed)
+		if err != nil {
+			return nil, err
+		}
+		var out map[string]interface{}
+		if err := json.Unmarshal(data, &out); err != nil {
+			return nil, err
+		}
+		return out, nil
+	}
+	return nil, nil // account data never set
+}
+
+func (f *fakeTeamMatrix) SetAccountData(_ context.Context, userID, eventType string, content map[string]interface{}, token string) error {
+	if f.accountDataErr != nil {
+		return f.accountDataErr
+	}
+	f.accountDataSets = append(f.accountDataSets, accountDataCall{userID: userID, eventType: eventType, content: content, token: token})
+	if eventType == "m.direct" {
+		f.directSeed = content
+	}
+	return nil
 }
 
 func (f *fakeTeamMatrix) JoinRoom(_ context.Context, roomID, token string) error {

@@ -34,6 +34,7 @@ func (h *ProjectHandler) CreateTask(w http.ResponseWriter, r *http.Request) {
 		Title          string   `json:"title"`
 		Spec           string   `json:"spec"`
 		Leader         string   `json:"leader"`
+		ProjectID      string   `json:"projectId,omitempty"`
 		RelatedSources []string `json:"relatedSources,omitempty"`
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
@@ -48,8 +49,13 @@ func (h *ProjectHandler) CreateTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input.Title = strings.TrimSpace(input.Title)
+	input.ProjectID = strings.TrimSpace(input.ProjectID)
 	if input.Title == "" || input.Leader == "" {
 		writeError(w, 400, "title and registered Leader required")
+		return
+	}
+	if input.ProjectID != "" && !coordinationSafeID.MatchString(input.ProjectID) {
+		writeError(w, 400, "invalid project id")
 		return
 	}
 	source, user, room := r.Header.Get("X-AgentTeams-Origin-Event-ID"), r.Header.Get("X-AgentTeams-Requester-User-ID"), r.Header.Get("X-AgentTeams-Requester-Room-ID")
@@ -67,6 +73,7 @@ func (h *ProjectHandler) CreateTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	event := resolved
+	event.ProjectID = input.ProjectID
 	original, sourceStatus := h.coordination.taskSourceRequestFor(r.Context(), taskSourceKind(caller), resolved.ActorName, room, source, user)
 	if sourceStatus != 0 {
 		writeError(w, sourceStatus, "original request could not be verified; no new task was registered")
@@ -115,7 +122,7 @@ func (h *ProjectHandler) CreateTask(w http.ResponseWriter, r *http.Request) {
 	id := sourceMainTaskID(resolved.ActorName, resolved.StorageTeam, resolved.RecipientName, source)
 	key := path.Join("teams", resolved.StorageTeam, "shared/tasks", id, "meta.json")
 	existingTask := false
-	if exists, readErr := h.oss.GetObject(r.Context(), key); readErr != nil {
+	if exists, _, readErr := h.taskState.ReadTask(r.Context(), key); readErr != nil {
 		if !errors.Is(readErr, os.ErrNotExist) {
 			writeError(w, 503, "task state unavailable; no new task was registered")
 			return
@@ -148,6 +155,7 @@ func (h *ProjectHandler) CreateTask(w http.ResponseWriter, r *http.Request) {
 	directLeader := caller.Role == authpkg.RoleTeamLeader
 	if directLeader {
 		event, err = h.coordination.resolve(r.Context(), event, caller)
+		event.ProjectID = input.ProjectID
 		if err == nil {
 			err = h.coordination.registerHandoffTasks(r.Context(), event)
 		}
@@ -170,7 +178,7 @@ func (h *ProjectHandler) CreateTask(w http.ResponseWriter, r *http.Request) {
 	} else if saved := h.flushTaskNotification(r.Context(), key, "handoff"); saved.Status == "queued" {
 		notification = saved
 	}
-	data, err := h.oss.GetObject(r.Context(), key)
+	data, _, err := h.taskState.ReadTask(r.Context(), key)
 	var task map[string]any
 	if err != nil || json.Unmarshal(data, &task) != nil {
 		writeError(w, 503, "task registered; retry the unchanged creation request to obtain its receipt")

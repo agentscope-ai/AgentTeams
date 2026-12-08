@@ -96,9 +96,17 @@ func (h *CoordinationHandler) projectStageArtifacts(ctx context.Context, e coord
 		if !isSafeTaskID(id) {
 			return fmt.Errorf("invalid artifact source Task")
 		}
-		stage, err := h.read(ctx, path.Join("teams", e.StorageTeam, "shared/tasks", id, "meta.json"))
+		stage, err := h.readTaskDocument(ctx, e.StorageTeam, id)
 		if err != nil || stage["main_task_id"] != e.MainTaskID || stage["task_id"] != id {
 			return fmt.Errorf("artifact source Task changed")
+		}
+		if _, present := stage["task_submission"]; !present {
+			// No command record, no declared stage attachments: the R1 service
+			// backend reconstructs a task document from the service row and does
+			// not synthesize the submission residual, so an absent record means
+			// "nothing declared to publish" rather than a corrupt document.
+			// Blocking here turned every dependent handoff on such a stack red.
+			continue
 		}
 		var submission taskSubmission
 		encoded, _ := json.Marshal(stage["task_submission"])

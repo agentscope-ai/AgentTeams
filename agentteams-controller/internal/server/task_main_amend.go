@@ -83,7 +83,7 @@ func (h *ProjectHandler) amendMainTask(w http.ResponseWriter, r *http.Request, k
 		if err := h.reconcileTaskPlan(r.Context(), key); err != nil {
 			progress = "pending"
 		}
-		if current, _, _, err := h.readTaskPlan(r.Context(), key, ""); err == nil {
+		if current, _, _, _, err := h.readTaskPlan(r.Context(), key, ""); err == nil {
 			main = current
 		}
 		httputil.WriteJSON(w, 200, map[string]any{"task": publicTaskResource(id, team, main), "effect": "committed", "correctionId": correctionID, "dispatchStatus": progress})

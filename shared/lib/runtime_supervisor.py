@@ -40,6 +40,12 @@ def main():
         os.environ['AGENTTEAMS_LOG_NATIVE_EVENTS'] = '1'
         os.environ['AGENTTEAMS_OTEL_RUNTIME'] = runtime
     os.environ['AGENTTEAMS_LOG_AGENT_NAME'] = name
+    # Standalone workers have no controller to project the TeamHarness runtime
+    # config; point the runtime at the file the init scripts materialize when
+    # present so team-scoped endpoints resolve without a restart.
+    _rh_cfg = '/root/agentteams-fs/agents/' + name + '/.teamharness/runtime.json'
+    if os.path.exists(_rh_cfg):
+        os.environ['TEAMHARNESS_RUNTIME_CONFIG'] = _rh_cfg
     os.environ['AGENTTEAMS_BOOT_ID'] = uuid.uuid4().hex
     # The supervisor owns the entire native process tree for this start.
     # Every tool child inherits this fence; it is unrelated to outbox leases.

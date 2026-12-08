@@ -232,6 +232,7 @@ $env:AGENTTEAMS_LLM_API_KEY = "your-api-key"
 
 | Variable | Description | Default |
 |----------|-------------|---------|
+| `AGENTTEAMS_INSTALL_NAMESPACE` | Prefix for controller/network/data names (disposable e2e) | `agentteams` |
 | `AGENTTEAMS_NON_INTERACTIVE` | Skip all prompts | `0` |
 | `AGENTTEAMS_LLM_PROVIDER` | LLM provider (`qwen` or `openai-compat`) | `qwen` |
 | `AGENTTEAMS_DEFAULT_MODEL` | Default model ID | `qwen3.5-plus` |
@@ -248,6 +249,44 @@ $env:AGENTTEAMS_LLM_API_KEY = "your-api-key"
 | `AGENTTEAMS_CODEX_WORKER_VERSION` | Codex Harness image tag override; defaults to the unified Harness release | `v1.2.7` |
 | `AGENTTEAMS_REGISTRY` | Image registry | *(auto-detected by timezone)* |
 | `AGENTTEAMS_HIGRESS_WASM_PLUGIN_REGISTRY` | Higress WASM plugin registry (independent of AgentTeams images; saved for upgrades) | `higress-registry.cn-hangzhou.cr.aliyuncs.com` |
+| `AGENTTEAMS_SEEKDB_IMAGE` | Embedded seekdb image | `oceanbase/seekdb:latest` |
+| `AGENTTEAMS_SEEKDB_DATA_VOLUME` | seekdb data volume | `agentteams-seekdb-data` |
+| `AGENTTEAMS_SERVICE_ENABLED` | Run the embedded data-plane service | `1` |
+| `AGENTTEAMS_INSTALL_SERVICE_IMAGE` | agentteams-service image | registry service image at `AGENTTEAMS_VERSION` |
+| `AGENTTEAMS_KEEP_SEEKDB_DATA` | Keep seekdb data on uninstall | `0` (removed) |
+
+## Embedded Database (seekdb)
+
+Embedded mode **requires seekdb**; MySQL is CI-only and is not installed by
+AgentTeams.
+
+The installer starts a container named `agentteams-seekdb` on
+`agentteams-net`, persists data in `agentteams-seekdb-data`, waits for
+SQL readiness, and creates the `res`, `ops`, `work` and `mem` schemas.
+Changing `AGENTTEAMS_SEEKDB_IMAGE` recreates the container against the same
+volume. `uninstall` stops/removes the container and its volume; set
+`AGENTTEAMS_KEEP_SEEKDB_DATA=1` to keep the data.
+
+The installer then starts `agentteams-service` on `agentteams-net` with
+res/ops DSNs, the controller internal URL and a generated
+`AGENTTEAMS_INTERNAL_TOKEN`; `/healthz` must pass before installation
+continues. Set `AGENTTEAMS_SERVICE_ENABLED=0` only for diagnostics.
+
+Kubernetes mode uses OceanBase instead; the Helm chart must configure an
+OceanBase instance and the same schemas. OceanBase installation is a separate
+deployment step and is not provided by this embedded installer.
+
+### Disposable install e2e
+
+For isolated verification, set a unique namespace and non-default ports:
+
+~~~bash
+AGENTTEAMS_E2E_RUN=1 tests/e2e/install-disposable.sh
+~~~
+
+The script namespaces the controller, network and data volume, and snapshots
+the default `agentteams-*` resources before/after. Default installs are
+unchanged.
 
 ## Platform Notes
 

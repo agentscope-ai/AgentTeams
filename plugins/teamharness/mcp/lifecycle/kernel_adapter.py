@@ -286,6 +286,83 @@ def _delegate_coordination(
     return notification
 
 
+def _loop_pause_sources(loop: dict[str, Any]) -> list[str]:
+    """Normalize a service loop row's pause sources (toLoopView shape)."""
+    sources: list[str] = []
+    for raw in loop.get("pause_sources") or []:
+        source = str(raw).strip().lower()
+        if source and source not in sources:
+            sources.append(source)
+    return sources
+
+
+def _loop_is_paused(loop: dict[str, Any]) -> bool:
+    """True when a service loop row carries an effective pause."""
+    if _loop_pause_sources(loop):
+        return True
+    return str(loop.get("status") or "").strip().lower() == "paused"
+
+
+def _delegate_loop_veto(
+    client: TaskForgeClient,
+    project_id: str,
+    payload: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Return the loop_paused error when a paused project loop vetoes dispatch.
+
+    #1402 parity for the kernel/cutover path: the file-backed delegate
+    gate reads ``loop.pause_sources`` from the project meta, so a loop
+    pause blocks new dispatch even while the project itself is active,
+    and it applies to every task of that project (taskflow.py
+    delegate_task ``_loop_pause_state``; #1634/doc 23: an effective pause
+    starts no new task, downstream release or loop iteration).  On the
+    kernel contract the authoritative loop state is the service ``loops``
+    row, so list the project's loops (``GET /api/v1/loops
+    ?project_uid=``, handler_feed.go listLoops) and reject when any of
+    them is paused -- the same project-wide scope as file mode.
+
+    The payload may additionally name its loop (``loopId``/``loop_id``):
+    that row is included when the project list does not carry it yet
+    (eventual consistency), resolved by id OR name like the service
+    ``GetLoop`` route.  A loop of another project is never considered.
+
+    A resolution problem (unreadable list, 404 on the explicit id)
+    degrades to the pre-existing project-status gate -- a loop read
+    failure must not fail delegation, mirroring the file-mode gate
+    reading from the merged meta snapshot.
+    """
+    try:
+        listed = client.get("/api/v1/loops", {"project_uid": project_id})
+    except TaskForgeError:
+        return None
+    rows = listed.get("loops") if isinstance(listed, dict) else None
+    loops = [
+        row for row in (rows or [])
+        if isinstance(row, dict) and str(row.get("project_uid") or "") in ("", project_id)
+    ]
+    explicit = str(payload.get("loopId") or payload.get("loop_id") or "").strip()
+    if explicit and not any(
+        str(row.get("id") or row.get("name") or "").strip() == explicit for row in loops
+    ):
+        try:
+            candidate = client.get(f"/api/v1/loops/{explicit}")
+        except TaskForgeError:
+            candidate = None
+        candidate_project = str(candidate.get("project_uid") or "") if isinstance(candidate, dict) else ""
+        if isinstance(candidate, dict) and candidate_project in ("", project_id):
+            loops.append(candidate)
+    paused = [loop for loop in loops if _loop_is_paused(loop)]
+    if not paused:
+        return None
+    sources = sorted({source for loop in paused for source in _loop_pause_sources(loop)})
+    message = "loop is paused"
+    if sources:
+        message += " (sources: %s)" % ", ".join(sources)
+    error = _error("taskflow", "delegate_task", message, code="loop_paused", status=409)
+    error["pause_sources"] = sources
+    return error
+
+
 def _taskflow_delegate(payload: dict[str, Any], role: str, room: str) -> dict[str, Any] | None:
     if role != "leader":
         return _error("taskflow", "delegate_task", "delegate_task requires leader role")
@@ -307,6 +384,14 @@ def _taskflow_delegate(payload: dict[str, Any], role: str, room: str) -> dict[st
     if project is not None and str(project.get("status") or "") == "paused":
         sources = [str(s) for s in (project.get("pause_sources") or [])]
         return _error("taskflow", "delegate_task", "project is paused (sources: %s)" % ", ".join(sources), code="project_paused", status=409)
+    # #1402 loop veto parity: a paused loop blocks dispatch even while the
+    # project is active, for every task of that project (file-backed
+    # taskflow.py ``_loop_pause_state`` reads the project meta loop).  The
+    # kernel loop is its own service row, so the gate lists the project's
+    # loops; an unresolvable list degrades to the project-only gate above.
+    loop_veto = _delegate_loop_veto(client, project_id, payload)
+    if loop_veto is not None:
+        return loop_veto
     # #1640: Worker delegation is limited to executable leaf tasks; a
     # coordinating parent must have its subtasks delegated instead
     # (taskflow.py raises the same ValueError). The kernel has no

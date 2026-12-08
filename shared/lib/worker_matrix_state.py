@@ -59,7 +59,7 @@ class WorkerMatrix:
             saved = self.recovery.request("POST", "runtime/matrix", body, create=True)
         return {**snapshot, **saved}
 
-    def ingest(self, snapshot, consumer, inputs, rooms=None):
+    def ingest(self, snapshot, consumer, inputs, rooms=None, *, quarantine=None):
         start = snapshot["state"]["active_start"]
         if (start["process_id"] != self.recovery.process or start["runtime"] != self.runtime
                 or (consumer is not None and consumer["runtime"] != self.runtime)):
@@ -67,6 +67,7 @@ class WorkerMatrix:
         saved = self.recovery.request("POST", "runtime/matrix", {
             "action": "ingest", "instance_id": start["instance_id"], "process_id": self.recovery.process,
             "consumer": consumer, "inputs": inputs, "rooms": rooms or {},
+            **({"quarantine": quarantine} if quarantine else {}),
         }, snapshot["etag"])
         return {**snapshot, **saved}
 
@@ -126,7 +127,7 @@ class WorkerMatrix:
                 return {**identity, "token": saved["token"]}
         return {**identity, "token": ""}
 
-    def sync(self, snapshot, consumer, next_batch, timelines):
+    def sync(self, snapshot, consumer, next_batch, timelines, *, quarantine=None):
         """Commit decoded, policy-classified timelines before native dispatch.
 
         Adapters supply inputs in server order, including retained context.
@@ -163,7 +164,8 @@ class WorkerMatrix:
                 if gap not in gaps:
                     gaps.append(gap)
             rooms[room] = {"through": batch[-1]["event_id"] if batch else previous.get("through", ""), "gaps": gaps}
-        saved = self.ingest(snapshot, {**current, "from_token": current["token"], "token": next_batch}, inputs, rooms)
+        saved = self.ingest(snapshot, {**current, "from_token": current["token"], "token": next_batch},
+                            inputs, rooms, **({"quarantine": quarantine} if quarantine else {}))
         return self.recover_group_controls(saved)
 
     def pending(self, snapshot):

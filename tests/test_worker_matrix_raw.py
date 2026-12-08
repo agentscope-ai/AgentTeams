@@ -214,3 +214,49 @@ def test_room_context_uses_only_prior_authorized_inputs_and_confirmed_worker_rep
     client.request.return_value["event"]["room_id"]="!other"
     with pytest.raises(RecoveryConflict, match="context"):
         raw_room_history(client,matrix,worker,room,"$now",allow)
+
+
+@pytest.mark.parametrize("error", [None, RecoveryConflict("durable record unavailable")])
+def test_raw_live_sync_quarantines_only_deterministic_unsupported_inputs(error):
+    from worker_matrix_raw import RawWorkerSync
+
+    blocked, healthy = "!unsupported:hs", "!healthy:hs"
+    state = {"intake_quarantine": 1, "state": {"rooms": {}}, "instance_id": "worker"}
+    matrix, client = Mock(), Mock()
+    matrix.load.return_value = matrix.sync.return_value = state
+    matrix.consumer.return_value = {"token": "from"}
+    matrix.input.return_value = None
+    matrix.input.side_effect = error
+    matrix.prepare_input.return_value = {"room_id": healthy, "event_id": "$fresh"}
+    normal = {"event_id": "$fresh", "sender": "@u:hs", "type": "m.room.message", "content": {"body": "new"}}
+    blocked_events = [
+        {**normal, "event_id": "$encrypted", "type": "m.room.encrypted", "content": {"ciphertext": "not retained"}},
+        {**normal, "event_id": "$malformed", "content": ["not retained"]},
+    ]
+    def respond(method, path, body=None, **kwargs):
+        if path.endswith("/whoami"):
+            return {"user_id": "@w:hs", "device_id": "worker-device"}
+        if path.endswith("/state/m.room.encryption/"):
+            raise HTTPError(path, 404, "missing", {}, io.BytesIO(b'{"errcode":"M_NOT_FOUND"}'))
+        return {"next_batch": "after", "rooms": {"join": {
+            blocked: {"timeline": {"events": blocked_events}},
+            healthy: {"timeline": {"events": [normal]}},
+        }}}
+    client.request.side_effect = respond
+    receiver = RawWorkerSync(matrix, client, "@w:hs", Mock(return_value=("message", None)),
+                             lambda payload: {blocked, healthy})
+    receiver.ready = True
+    if error:
+        with pytest.raises(RecoveryConflict, match="durable record unavailable"):
+            receiver.poll()
+        matrix.sync.assert_not_called()
+        return
+    assert receiver.poll() == (state, {})
+    assert matrix.sync.call_args.args[2] == "after"
+    assert matrix.sync.call_args.args[3] == [
+        {"room_id": healthy, "inputs": [matrix.prepare_input.return_value], "limited": False, "prev_batch": None}]
+    quarantine = matrix.sync.call_args.kwargs["quarantine"]
+    assert [(i["room_id"], i["event_id"], i["reason"]) for i in quarantine] == [
+        (blocked, "$encrypted", "unsupported_encrypted_event"), (blocked, "$malformed", "malformed_message")]
+    assert all(len(i["digest"]) == 64 and set(i) == {"room_id", "event_id", "reason", "digest"} for i in quarantine)
+    assert "not retained" not in str(quarantine)

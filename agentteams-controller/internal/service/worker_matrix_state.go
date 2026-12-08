@@ -455,6 +455,12 @@ func (s *WorkerMatrixStore) persistInputs(ctx context.Context, name string, stat
 }
 
 func (s *WorkerMatrixStore) Ingest(ctx context.Context, name string, start WorkerStart, expected string, consumer WorkerMatrixConsumer, inputs []WorkerMatrixInput, rooms map[string]WorkerMatrixRoom) (*WorkerMatrixState, string, error) {
+	return s.IngestWithQuarantine(ctx, name, start, expected, consumer, inputs, rooms, nil)
+}
+
+// IngestWithQuarantine advances a native cursor only after all accepted input
+// and any deterministic quarantine evidence are durably stored.
+func (s *WorkerMatrixStore) IngestWithQuarantine(ctx context.Context, name string, start WorkerStart, expected string, consumer WorkerMatrixConsumer, inputs []WorkerMatrixInput, rooms map[string]WorkerMatrixRoom, quarantine []WorkerMatrixQuarantine) (*WorkerMatrixState, string, error) {
 	state, etag, err := s.Load(ctx, name)
 	if err != nil {
 		return nil, "", err
@@ -465,6 +471,12 @@ func (s *WorkerMatrixStore) Ingest(ctx context.Context, name string, start Worke
 	hasCursor := consumer != (WorkerMatrixConsumer{})
 	if hasCursor && (consumer.Runtime != start.Runtime || !strings.HasPrefix(consumer.Account, "@") || consumer.Format == "" || consumer.Token == "") {
 		return nil, "", fmt.Errorf("%w: native consumer identity required", ErrWorkerStateInvalid)
+	}
+	if len(quarantine) != 0 && (!hasCursor || consumer.Device == "") {
+		return nil, "", fmt.Errorf("%w: quarantine requires a device-bound native Matrix consumer", ErrWorkerStateInvalid)
+	}
+	if err := validateMatrixQuarantine(inputs, quarantine); err != nil {
+		return nil, "", err
 	}
 	consumerKey := WorkerMatrixConsumerKey(consumer)
 	if previous, exists := state.Consumers[consumerKey]; hasCursor && exists && consumer.FromToken != previous.Token {
@@ -555,6 +567,11 @@ func (s *WorkerMatrixStore) Ingest(ctx context.Context, name string, start Worke
 			room.Gaps = append(room.Gaps, id)
 		}
 		state.Rooms[roomID] = room
+	}
+	if len(quarantine) > 0 {
+		if err := s.persistMatrixQuarantine(ctx, name, quarantine); err != nil {
+			return nil, "", err
+		}
 	}
 	// Preserve the native batch's accepted order. Event hashes are identities,
 	// not a conversation ordering; redelivery must not reshuffle queued work.

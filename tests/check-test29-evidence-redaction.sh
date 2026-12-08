@@ -8,7 +8,7 @@
 # carrying SYNTHETIC credentials, and asserts:
 #
 #   A. Redaction rule matrix - every rule of evidence_redact (see the lib
-#      header for the R1-R7 table) masks its target form, while
+# header for the R1- table) masks its target form, while
 #      non-sensitive diagnostics (image ref, roomID) survive verbatim.
 #   B. Structured scrub - evidence_scrub_json masks sensitive keys and
 #      {name,value} pairs (both key orders) at any nesting.
@@ -129,11 +129,11 @@ check_rule R5b-envquoted \
 check_rule R5c-flag \
     '--apiKey=sk-cli-secret-value-0123' \
     '--apiKey=***'
-# R6: unquoted key: value
+# unquoted key: value
 check_rule R6-colon \
     'db_password: plaintext-pw-0123' \
     'db_password: ***'
-# R7: explicit blacklist names
+# explicit blacklist names
 check_rule R7-blacklist-token \
     'MY_WORKER_TOKEN=abcdef123456789012' \
     'MY_WORKER_TOKEN=***'

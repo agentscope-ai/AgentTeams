@@ -1,4 +1,4 @@
-# project state normalization, task graph validation and plan writing (W1-a2: real module)
+# project state normalization, task graph validation and plan writing (-a2: real module)
 from __future__ import annotations
 
 import time

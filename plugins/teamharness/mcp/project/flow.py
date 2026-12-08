@@ -1,4 +1,4 @@
-# projectflow tool implementation and task-result acceptance (W1-a2: real module)
+# projectflow tool implementation and task-result acceptance (-a2: real module)
 from __future__ import annotations
 
 import hashlib
@@ -282,7 +282,7 @@ def _accept_task_result(arguments: dict[str, Any], payload: dict[str, Any], *, m
     if not project:
         raise ValueError("project not found")
     task_meta = _read_json(_task_state_path(arguments, task_id))
-    # W2 round 10 (#1467): resolve the authoritative task INDEPENDENTLY of
+    # round 10 (#1467): resolve the authoritative task INDEPENDENTLY of
     # the local cache. Round 9 pulled only when a local copy existed, so a
     # fresh Leader workspace skipped the pull — and every acceptance gate
     # below — while the task existed in shared storage: an r1 task with no
@@ -356,7 +356,7 @@ def _accept_task_result(arguments: dict[str, Any], payload: dict[str, Any], *, m
         persisted_result_status = str(task_meta.get("result_status") or "")
         if str(result_status_value or "SUCCESS").strip() != persisted_result_status:
             raise ValueError("resultStatus does not match the submitted task result")
-        # W2 protocol gates (protocol.enforce switch, default off): a
+        # protocol gates (protocol.enforce switch, default off): a
         # missing / non-passing review record or a missing r1 approval
         # record refuses a POSITIVE acceptance (error_code surface); a
         # rejection / return-for-revision (accepted=False) is never gated.
@@ -531,7 +531,7 @@ def _accept_task_result(arguments: dict[str, Any], payload: dict[str, Any], *, m
         }, "accept_task_result project")
     synced: bool | None = None
     if task_meta:
-        # Gap fix (design G2): the task meta moves with the node.
+        # Gap fix (design): the task meta moves with the node.
         # (Idempotent re-accepts returned earlier; from == submitted in the
         # normal path — #1183's guard rejects anything else known.)
         _append_transition_history(

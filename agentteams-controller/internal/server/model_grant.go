@@ -15,7 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
-// --- Model grant enforcement (PR-B1) ---
+// --- Model grant enforcement (PR-) ---
 //
 // Explicit caller grants plus current values authorize selections. The worker's
 // L1-issued annotation records history only: removing an explicit grant must

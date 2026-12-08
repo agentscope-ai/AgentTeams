@@ -351,7 +351,7 @@ func TestRuntimeConfig_RuntimeAware400(t *testing.T) {
 }
 
 // TestRuntimeConfig_CrossTeam404: a team-leader from a different team gets
-// 404 (no existence probe, W8).
+// 404 (no existence probe,).
 func TestRuntimeConfig_CrossTeam404(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{}`))

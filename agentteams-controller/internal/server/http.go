@@ -52,10 +52,10 @@ type ServerDeps struct {
 
 	AdminPasswordRotation *credentials.AdminPasswordRotation
 
-	GatewayURL           string
-	DefaultWorkerRuntime string // install-time default for Worker create requests
+	GatewayURL            string
+	DefaultWorkerRuntime  string // install-time default for Worker create requests
 	DefaultManagerRuntime string // install-time default for Manager prompt requests
-	DefaultModel         string // install-time model for Worker create requests without a model
+	DefaultModel          string // install-time model for Worker create requests without a model
 	// InternalToken enables the /internal/v1 surface when non-empty.
 	// It is the shared service↔controller bearer; empty = routes not
 	// registered at all (no internal surface on deployments without the

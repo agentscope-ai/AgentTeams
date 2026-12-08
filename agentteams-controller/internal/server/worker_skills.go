@@ -117,7 +117,7 @@ func (h *WorkerSkillsHandler) defaultWorkerBaseURL(name string, env map[string]s
 	return fmt.Sprintf("http://%s%s:%s", h.containerPrefix, name, port)
 }
 
-// skillScope validates the worker name, enforces embedded mode and the 
+// skillScope validates the worker name, enforces embedded mode and the
 // team boundary, and returns the upstream base URL. It writes the HTTP
 // error response itself and returns ok=false on any rejection.
 func (h *WorkerSkillsHandler) skillScope(w http.ResponseWriter, r *http.Request, name string) (string, bool) {

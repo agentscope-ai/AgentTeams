@@ -105,7 +105,8 @@ func (s *Store) PublishWorkflowTemplate(ctx context.Context, templateID string, 
 		if _, err := tx.ExecContext(ctx, "UPDATE workflow_templates SET status = 'published', current_version = ?, updated_at = ? WHERE template_id = ?", version, now, templateID); err != nil {
 			return fmt.Errorf("task: publish template header: %w", err)
 		}
-		return nil
+		v := int64(version)
+		return auditRecordResource(ctx, tx, a, "workflow.template.publish", "", "", &v, now)
 	})
 	if err != nil {
 		return nil, err
@@ -482,6 +483,10 @@ func (s *Store) InstantiateProjectWorkflow(ctx context.Context, projectUID, temp
 			return err
 		}
 		report.Changed = true
+		v := instanceVersion
+		if err := auditRecordResource(ctx, tx, a, "workflow.instantiate", projectUID, "", &v, now); err != nil {
+			return err
+		}
 		return linkProjectWorkflowInstance(ctx, tx, projectUID, instanceID)
 	})
 	if err != nil {
@@ -555,6 +560,10 @@ func (s *Store) UpgradeProjectWorkflowTemplate(ctx context.Context, projectUID, 
 		report.InstanceID = instanceID
 		report.InstanceVersion = instanceVersion + 1
 		report.Changed = true
+		v := report.InstanceVersion
+		if err := auditRecordResource(ctx, tx, a, "workflow.template.upgrade", projectUID, "", &v, now); err != nil {
+			return err
+		}
 		return linkProjectWorkflowInstance(ctx, tx, projectUID, instanceID)
 	})
 	if err != nil {

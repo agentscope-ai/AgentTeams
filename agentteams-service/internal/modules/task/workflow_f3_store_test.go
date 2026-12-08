@@ -33,6 +33,7 @@ func TestPublishWorkflowTemplate(t *testing.T) {
 			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec("UPDATE workflow_templates SET status = 'published'").
 			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec("INSERT INTO .*audit_events").WillReturnResult(sqlmock.NewResult(1, 1))
 		mock.ExpectCommit()
 		mock.ExpectQuery("SELECT template_id, template_key, name, scope, current_version FROM workflow_templates").
 			WithArgs("t1").
@@ -180,6 +181,7 @@ func TestInstantiateProjectWorkflow(t *testing.T) {
 			WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(1))
 		// the fresh instance is linked onto the projects row
 		// in the same transaction (generated instance id → no arg assertion).
+		mock.ExpectExec("INSERT INTO .*audit_events").WillReturnResult(sqlmock.NewResult(1, 1))
 		mock.ExpectExec("UPDATE projects SET workflow_instance_id").
 			WillReturnResult(sqlmock.NewResult(1, 1))
 		mock.ExpectCommit()
@@ -290,6 +292,7 @@ func TestInstantiateProjectWorkflow(t *testing.T) {
 		mock.ExpectQuery("COUNT\\(\\*\\) FROM workflow_edges").
 			WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
 		// the rewrite path also (re)asserts the projects link.
+		mock.ExpectExec("INSERT INTO .*audit_events").WillReturnResult(sqlmock.NewResult(1, 1))
 		mock.ExpectExec("UPDATE projects SET workflow_instance_id").
 			WithArgs("inst-1", "p1", "inst-1").
 			WillReturnResult(sqlmock.NewResult(1, 1))

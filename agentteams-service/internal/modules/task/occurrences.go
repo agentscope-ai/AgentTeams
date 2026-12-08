@@ -82,6 +82,52 @@ func (s *Store) CreateOccurrence(ctx context.Context, loopID, kind string, windo
 	return o, created, nil
 }
 
+// TriggerManualOccurrence creates the manual occurrence of
+// POST /loops/{id}/trigger and its loop.trigger audit row in one
+// transaction. The generic CreateOccurrence path (scheduler windows) stays
+// audit-free: scheduled windows are not the manual trigger op.
+func (s *Store) TriggerManualOccurrence(ctx context.Context, loop *Loop, a Actor, now time.Time) (*Occurrence, bool, error) {
+	var occ *Occurrence
+	var created bool
+	err := s.withTx(ctx, func(tx *sql.Tx) error {
+		id := NewID()
+		res, err := tx.ExecContext(ctx, `INSERT IGNORE INTO loop_occurrences (id, loop_id, trigger_kind, window_start, window_end, status, attempt, created_at, updated_at, task_id, sender_type, sender_id, room_id, owner_type, owner_id) VALUES (?, ?, 'manual', ?, ?, 'pending', 0, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			id, loop.ID, now.UTC(), now, now, now, nullStr(loop.TaskID), nullStr(loop.SenderType), nullStr(loop.SenderID), nullStr(loop.TargetRoomID), nullStr(loop.OwnerType), nullStr(loop.OwnerID))
+		if err != nil {
+			return fmt.Errorf("task: create occurrence: %w", err)
+		}
+		if n, _ := res.RowsAffected(); n == 1 {
+			created = true
+		} else {
+			if err := tx.QueryRowContext(ctx, "SELECT id FROM loop_occurrences WHERE loop_id = ? AND trigger_kind = 'manual' AND window_start = ?", loop.ID, now.UTC()).Scan(&id); err != nil {
+				return fmt.Errorf("task: find occurrence: %w", err)
+			}
+		}
+		o, err := getOccurrenceTx(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		occ = o
+		if !created {
+			return nil // idempotent replay: no new row, no new audit row
+		}
+		v := loop.Version
+		return auditRecordResource(ctx, tx, a, "loop.trigger", loop.ProjectUID, loop.TeamUID, &v, now)
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return occ, created, nil
+}
+
+func getOccurrenceTx(ctx context.Context, tx *sql.Tx, id string) (*Occurrence, error) {
+	o, err := scanOccurrence(tx.QueryRowContext(ctx, "SELECT "+occurrenceColumns+" FROM loop_occurrences WHERE id = ?", id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrOccurrenceNotFound
+	}
+	return o, err
+}
+
 // GetOccurrence reads one occurrence.
 func (s *Store) GetOccurrence(ctx context.Context, id string) (*Occurrence, error) {
 	row := s.DB.QueryRowContext(ctx, "SELECT "+occurrenceColumns+" FROM loop_occurrences WHERE id = ?", id)
@@ -174,7 +220,7 @@ var ErrOccurrenceAnswerOpen = errors.New("task: occurrence answered while execut
 // delivered is the controller/manager delivery confirmation (delivered_at is
 // backfilled); answered is the execution task reaching a terminal state.
 // Acceptance is never completion.
-func (s *Store) UpdateOccurrenceStatus(ctx context.Context, id, toStatus, taskID string, now time.Time) (*Occurrence, error) {
+func (s *Store) UpdateOccurrenceStatus(ctx context.Context, id, toStatus, taskID string, a Actor, now time.Time) (*Occurrence, error) {
 	if toStatus != "delivered" && toStatus != "answered" {
 		return nil, invalidRequest("task: occurrence status: must be delivered or answered")
 	}
@@ -221,7 +267,20 @@ func (s *Store) UpdateOccurrenceStatus(ctx context.Context, id, toStatus, taskID
 		if _, err := tx.ExecContext(ctx, set, args...); err != nil {
 			return fmt.Errorf("task: occurrence status update: %w", err)
 		}
-		return nil
+		var projectUID, teamUID string
+		if err := tx.QueryRowContext(ctx, "SELECT COALESCE(l.project_uid,''), COALESCE(l.team_uid,'') FROM loop_occurrences o JOIN loops l ON l.id = o.loop_id WHERE o.id = ?", id).Scan(&projectUID, &teamUID); err != nil {
+			return fmt.Errorf("task: occurrence audit attribution: %w", err)
+		}
+		e := audit.Event{
+			RequestID: a.RequestID, ActorType: a.Type, ActorID: a.ID,
+			OnBehalfOfType: a.OnBehalfOfType, OnBehalfOfID: a.OnBehalfOfID,
+			TeamUID: teamUID, ProjectUID: projectUID, Action: "loop.occurrence_status", Decision: "allow",
+			TokenJTI: a.TokenJTI, Client: a.Client,
+		}
+		if toStatus == "answered" && taskID != "" {
+			e.TaskID = taskID
+		}
+		return audit.Record(ctx, tx, e, now)
 	})
 	if err != nil {
 		return nil, err
@@ -400,7 +459,8 @@ func (s *Store) CreateLoop(ctx context.Context, l *Loop, a Actor) (*Loop, error)
 		if _, err := tx.ExecContext(ctx, "UPDATE loops SET workflow_instance_id = ?, workflow_node_key = ? WHERE id = ?", nullStr(instanceID), nullStr(nodeKey), l.ID); err != nil {
 			return fmt.Errorf("task: create loop workflow link: %w", err)
 		}
-		return nil
+		v := l.Version // 1, set at occurrences.go:373
+		return auditRecordResource(ctx, tx, a, "loop.create", l.ProjectUID, l.TeamUID, &v, now)
 	})
 	if err != nil {
 		return nil, err

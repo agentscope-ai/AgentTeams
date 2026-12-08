@@ -62,10 +62,10 @@ func MapLegacyStatus(s string) State {
 // and logs a kept_live conflict instead of hard-failing (F-B, task/v1 design
 // §V10), and the report carries the converged uid (F-D).
 func (s *Store) ImportProjectWorkflow(ctx context.Context, projectUID string, legacy map[string]any, a Actor) (*WorkflowImportReport, error) {
-	return s.importProjectWorkflow(ctx, projectUID, legacy, a, "")
+	return s.importProjectWorkflow(ctx, projectUID, legacy, a, "", "workflow.sync")
 }
 
-func (s *Store) importProjectWorkflow(ctx context.Context, projectUID string, legacy map[string]any, a Actor, batchID string) (*WorkflowImportReport, error) {
+func (s *Store) importProjectWorkflow(ctx context.Context, projectUID string, legacy map[string]any, a Actor, batchID, auditAction string) (*WorkflowImportReport, error) {
 	if strings.TrimSpace(projectUID) == "" {
 		return nil, invalidRequest("task: import workflow: project_uid is required")
 	}
@@ -185,6 +185,9 @@ func (s *Store) importProjectWorkflow(ctx context.Context, projectUID string, le
 				NewID(), uid, instanceID, payload, now); err != nil {
 				return fmt.Errorf("task: import workflow event: %w", err)
 			}
+		}
+		if auditAction != "" {
+			return auditRecordResource(ctx, tx, a, auditAction, rep.ProjectUID, "", nil, now)
 		}
 		return nil
 	})

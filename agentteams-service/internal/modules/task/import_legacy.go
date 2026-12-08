@@ -295,10 +295,19 @@ func (s *Store) ImportLegacyProject(ctx context.Context, req LegacyImportRequest
 		batchID, req.Source, req.Scope, nullStr(req.Path), nullStr(req.SHA256), string(errJSON), now); err != nil {
 		return nil, fmt.Errorf("task: import legacy batch: %w", err)
 	}
-	finish := func(status string, stats map[string]any) error {
+	var converged string
+	finish := func(status string, stats map[string]any, projectUID string) error {
 		raw, _ := json.Marshal(stats)
-		_, err := s.DB.ExecContext(ctx, "UPDATE import_batches SET status = ?, stats_json = ?, finished_at = ? WHERE id = ?", status, string(raw), s.now(), batchID)
-		return err
+		now := s.now()
+		return s.withTx(ctx, func(tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, "UPDATE import_batches SET status = ?, stats_json = ?, finished_at = ? WHERE id = ?", status, string(raw), now, batchID); err != nil {
+				return err
+			}
+			if status != "completed" {
+				return nil // failed batch: no allow row
+			}
+			return auditRecordResource(ctx, tx, a, "import.legacy", projectUID, "", nil, now)
+		})
 	}
 	// The workflow phase owns the projects row (F-A single source): it
 	// converges on the one (owner_scope, owner_team_key, project_key) row,
@@ -306,21 +315,21 @@ func (s *Store) ImportLegacyProject(ctx context.Context, req LegacyImportRequest
 	// different import identity already owns the key (F-B, task/v1 designV10:
 	// write conflict log, do not block), and writes the key->uid alias. The
 	// tasks phase no longer upserts the projects row at all in this flow.
-	wf, err := s.importProjectWorkflow(ctx, req.ProjectUID, req.Meta, a, batchID)
+	wf, err := s.importProjectWorkflow(ctx, req.ProjectUID, req.Meta, a, batchID, "")
 	if err != nil {
-		_ = finish("failed", map[string]any{"error": err.Error()})
+		_ = finish("failed", map[string]any{"error": err.Error()}, "")
 		return nil, err
 	}
 	// Every later statement — task count, task insert, legacy_sources,
 	// import_rows, reconciliation — runs under the converged uid (F-D).
-	converged := wf.ProjectUID
+	converged = wf.ProjectUID
 	var beforeTasks int
 	if err := s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM tasks WHERE project_uid = ?", converged).Scan(&beforeTasks); err != nil {
 		return nil, fmt.Errorf("task: import legacy pre-count: %w", err)
 	}
 	tk, err := s.importProjectTasks(ctx, converged, req.Meta, a, batchID, false, wf.InstanceID)
 	if err != nil {
-		_ = finish("failed", map[string]any{"error": err.Error()})
+		_ = finish("failed", map[string]any{"error": err.Error()}, "")
 		return nil, err
 	}
 	var conflicts int
@@ -329,7 +338,7 @@ func (s *Store) ImportLegacyProject(ctx context.Context, req LegacyImportRequest
 	}
 	rec, err := s.reconcileImport(ctx, converged, wf, beforeTasks, tk)
 	if err != nil {
-		_ = finish("failed", map[string]any{"error": err.Error()})
+		_ = finish("failed", map[string]any{"error": err.Error()}, "")
 		return nil, err
 	}
 	if !rec.OK {
@@ -356,7 +365,7 @@ func (s *Store) ImportLegacyProject(ctx context.Context, req LegacyImportRequest
 		"nodes": wf.Nodes, "edges": wf.Edges,
 		"conflicts": conflicts, "reconciliation": rec,
 	}
-	if err := finish("completed", stats); err != nil {
+	if err := finish("completed", stats, converged); err != nil {
 		return nil, err
 	}
 	rep.BatchID, rep.Workflow, rep.Tasks, rep.Reconciliation, rep.Conflicts = batchID, wf, tk, rec, conflicts

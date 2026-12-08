@@ -17,7 +17,7 @@ type PublishEventRequest struct {
 }
 
 // PublishEvent publishes one controller-produced domain event into the task
-// module's transactional outbox (B5: signal events must reach the same notify
+// module's transactional outbox (: signal events must reach the same notify
 // pipeline as task events instead of living only as OSS signal files).
 func (c *Client) PublishEvent(ctx context.Context, cl Claims, req PublishEventRequest) error {
 	if strings.TrimSpace(req.EventKind) == "" || strings.TrimSpace(req.ProjectUID) == "" {

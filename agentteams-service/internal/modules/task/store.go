@@ -35,11 +35,11 @@ var (
 	ErrLeaseExpired = errors.New("task: lease expired")
 	// ErrApprovalSettled marks a decision on an approval node that is not
 	// pending/in_progress: the node is missing, not an approval node, or
-	// already settled (completed/blocked/cancelled) (C5, 16 §10 L582).
+	// already settled (completed/blocked/cancelled) (C5, L582).
 	ErrApprovalSettled = errors.New("task: approval node already settled")
 	// ErrApprovalDuplicate marks a repeated decision on the same request:
 	// 0054 uk_workflow_approval(instance_id, node_key, reviewer_uid,
-	// request_id) rejects the second insert (1062) (C5, 16 §4.7).
+	// request_id) rejects the second insert (1062) (C5, .
 	ErrApprovalDuplicate = errors.New("task: duplicate workflow approval decision")
 )
 
@@ -62,10 +62,10 @@ type Task struct {
 	MaxReviewRounds int
 	ReviewStatus    string
 	ReviewRound     int
-	// A1 (16 §4.9, B9 follow-up): the workflow node this task belongs to —
+	// A1 , follow-up): the workflow node this task belongs to —
 	// its workstream instance for team-scoped tasks. Set by the Create hook
 	// in the same transaction (U6) and kept in lockstep by Transition
-	// (16 §10 L578: node state and task state update in the same tx).
+	// L578: node state and task state update in the same tx).
 	WorkflowInstanceID string
 	WorkflowNodeKey    string
 	Title              string
@@ -102,13 +102,13 @@ type Task struct {
 	ChecklistTotal int
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
-	// S4 (G1(c), DECISION-BATCH-20261121-NIGHT): retry lineage pointer
+	// (c), DECISION-BATCH-20261121-NIGHT): retry lineage pointer
 	// (column since 0053-tasks-retry-of.sql, wired into the row here). The
 	// multi-round new-row creation site stays controller-side
 	// (task_plan_dispatch.go revision_of -> CreateTaskMeta); the service
 	// keeps the column writable and accepts it on create only.
 	RetryOfTaskID string
-	// S4 (G2(b)): origin-family columns (0059-tasks-s4-columns.sql).
+	// (b)): origin-family columns (0059-tasks-s4-columns.sql).
 	// App-level immutability: only the create path may write them — no
 	// UPDATE statement in the module sets them, so the guarantee is
 	// structural. Server-owned; the meta-commit endpoints never write them.
@@ -116,12 +116,12 @@ type Task struct {
 	FinalRecipientType string
 	FinalRecipientID   string
 	DispatchAgentID    string
-	// D1 rooms (16-数据模型 §4.4 rule 5): the Matrix room this task is
+	// rooms (16-数据模型 §4.4 rule 5): the Matrix room this task is
 	// discussed in (the leader-pulled group, 先项目再房间). Written ONLY on
-	// the create path (origin-family immutability); the D1 L1 rooms
+	// the create path (origin-family immutability); the L1 rooms
 	// endpoint surfaces it via ListProjectTaskRooms.
 	OriginRoomID string
-	// S4 (D4): the opaque residual task meta document (tasks.metadata_json).
+	// the opaque residual task meta document (tasks.metadata_json).
 	// Read and written by the meta-commit endpoint only.
 	MetadataJSON json.RawMessage
 }
@@ -163,14 +163,14 @@ type TransitionOpts struct {
 	ApprovalID      string
 	IdempotencyKey  string
 	// ResultStatus/ResultJSON/AcceptanceRef carry the submission/acceptance
-	// payloads (upstream W2 result fences).
+	// payloads (upstream result fences).
 	ResultStatus  string
 	ResultJSON    json.RawMessage
 	AcceptanceRef string
 	// ReplacementTaskID is the optional replacement for a cancelled task
 	// (upstream cancel_task replacementTaskId).
 	ReplacementTaskID string
-	// ProtocolEnforce toggles the upstream W2 review/decision gates and
+	// ProtocolEnforce toggles the upstream review/decision gates and
 	// submission-identity fences on cancellation.
 	ProtocolEnforce bool
 	// UnblockKind/UnblockRef/UnblockAt are recorded when a task is blocked
@@ -178,7 +178,7 @@ type TransitionOpts struct {
 	UnblockKind string
 	UnblockRef  string
 	UnblockAt   string
-	// S4 (D5): the complete action's final report (required) and artifact
+	// the complete action's final report (required) and artifact
 	// references (each must resolve to a registered task_artifacts row).
 	Report    string
 	Artifacts []string
@@ -190,7 +190,7 @@ type Store struct {
 	// Ops is the ops pool used for the task-write Idempotency-Key ledger
 	// (ops.idempotency_keys). nil disables replay.
 	Ops *sql.DB
-	// Res is the resources-schema pool (D1 L1 rooms endpoint reads the
+	// Res is the resources-schema pool (L1 rooms endpoint reads the
 	// res.project_rooms bindings). nil keeps single-schema test stores
 	// (ListResProjectRooms then returns an empty list).
 	Res *sql.DB
@@ -265,10 +265,10 @@ func (s *Store) Create(ctx context.Context, t *Task, a Actor) (*Task, error) {
 		if err := s.checkAllowlist(ctx, t.ProjectUID, t.ExecutingTeamID, t.AssigneeID); err != nil {
 			return err
 		}
-		// S4 (G1(c)/G2(b)): the retry lineage pointer and the four
+		// (c)/(b)): the retry lineage pointer and the four
 		// origin-family columns are written ONLY here — the create path is
 		// the only write authority for them (app-level immutability).
-		// S4 (lossless-migration pin): the initial metadata_json residual is
+		// (lossless-migration pin): the initial metadata_json residual is
 		// written ONLY here (create path = the only write authority, same
 		// app-level immutability as the origin-family columns above). Empty
 		// residual stores NULL (scanTask maps NULL back to nil).
@@ -469,7 +469,7 @@ func (s *Store) Transition(ctx context.Context, id string, action Action, a Acto
 				}
 			}
 		}
-		// S4 (D5): the final report is the contract of complete — a task
+		// the final report is the contract of complete — a task
 		// without one is an invalid request, not a state conflict.
 		if action == ActionComplete && strings.TrimSpace(o.Report) == "" {
 			return invalidRequest("task: complete requires a final report")
@@ -486,7 +486,7 @@ func (s *Store) Transition(ctx context.Context, id string, action Action, a Acto
 				return fmt.Errorf("task: transition %q: %w", id, err)
 			}
 		case ActionComplete:
-			// S4 (D5): in_progress -> completed, validated here (the action
+			// in_progress -> completed, validated here (the action
 			// is outside the contract transition table on purpose).
 			if t.Status != StateInProgress {
 				return fmt.Errorf("task: transition %q: %w", id, &TransitionError{From: t.Status, Action: action})
@@ -581,7 +581,7 @@ func (s *Store) Transition(ctx context.Context, id string, action Action, a Acto
 			}
 		}
 		if action == ActionComplete {
-			// S4 (D5): persist the final result the same way submit does.
+			// persist the final result the same way submit does.
 			if _, err := tx.ExecContext(ctx, "UPDATE tasks SET result_status = ?, result_json = ?, result_digest = ? WHERE id = ?",
 				t.ResultStatus, []byte(t.ResultJSON), t.ResultDigest, id); err != nil {
 				return fmt.Errorf("task: transition %q result fence: %w", id, err)
@@ -601,7 +601,7 @@ func (s *Store) Transition(ctx context.Context, id string, action Action, a Acto
 		if o.Reason != "" {
 			t.BlockedReason = o.Reason
 		}
-		// A1 (16 §10 L578): the linked workflow node mirrors the task status
+		// A1 L578): the linked workflow node mirrors the task status
 		// in the same transaction. Unlinked tasks (no workstream) are
 		// untouched; a sync failure rolls the transition back (fail-closed).
 		if t.WorkflowInstanceID != "" && t.WorkflowNodeKey != "" {
@@ -672,7 +672,7 @@ func insertEvent(ctx context.Context, tx *sql.Tx, t *Task, from, to State, kind 
 	if err != nil {
 		return fmt.Errorf("task: insert event: %w", err)
 	}
-	// D78: 任务状态转换与 workflow_events 关联写（task_event_id 关联）。
+	// 任务状态转换与 workflow_events 关联写（task_event_id 关联）。
 	// 默认关闭，由 AGENTTEAMS_SERVICE_D78_WORKFLOW_EVENTS=1 启用；只写状态变化
 	// 的事件（from != to），避免 checklist/attention 等非拓扑事件污染工作流时间线。
 	if string(from) != string(to) {
@@ -685,7 +685,7 @@ func insertEvent(ctx context.Context, tx *sql.Tx, t *Task, from, to State, kind 
 }
 
 // insertWorkflowEventForTask 把一次任务状态转换写入项目工作流实例的
-// workflow_events（D78 关联：task_event_id 指向 task_events.id）。
+// workflow_events（ 关联：task_event_id 指向 task_events.id）。
 // 环境开关关闭或项目没有 workflow 实例时跳过（legacy 项目不阻塞）。
 func insertWorkflowEventForTask(ctx context.Context, tx *sql.Tx, t *Task, from, to State, kind string, action Action, a Actor, taskEventID int64, now time.Time) error {
 	if os.Getenv("AGENTTEAMS_SERVICE_D78_WORKFLOW_EVENTS") != "1" {
@@ -747,7 +747,7 @@ func checkRestoreApproval(ctx context.Context, tx *sql.Tx, taskID, approvalID st
 }
 
 // checkReopenApproval classifies the approval for a terminal reopen
-// (B13-1): the approval must target this task with action "reopen", and the
+// the approval must target this task with action "reopen", and the
 // deciding side must have satisfied the reviewer/lead bucket (defense in
 // depth — DecideApproval already gates the decision on the row's
 // required_role). Missing or pending is approval_required; rejected,
@@ -803,7 +803,7 @@ func scanTask(r rowScanner) (*Task, error) {
 	var cancelledAt sql.NullTime
 	var taskKind, teamID, mainTaskID, scopeType, scopeID sql.NullString
 	var wfInstance, wfNodeKey sql.NullString
-	// S4 (G1(c)/G2(b)/D4): lineage, origin-family and meta-residual columns.
+	// (c)/(b)/): lineage, origin-family and meta-residual columns.
 	var retryOf, sourceEventID, finalRecipientType, finalRecipientID, dispatchAgentID sql.NullString
 	var metadataJSON []byte
 	var checklistJSON []byte

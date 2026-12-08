@@ -8,7 +8,7 @@ import (
 	sqlmock "github.com/DATA-DOG/go-sqlmock"
 )
 
-// U4-3 S1: the workflow instance view must expose the version counter so
+// S1: the workflow instance view must expose the version counter so
 // service-backed readers can anchor consistency checks (the service-side
 // equivalent of the legacy meta ETag anchor).
 func TestGetProjectWorkflowExposesVersion(t *testing.T) {

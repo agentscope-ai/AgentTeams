@@ -8,7 +8,7 @@ func TestEvaluateScope(t *testing.T) {
 	teamTask := &Task{ID: "t1", ScopeType: ScopeTeam, TeamID: "team-a", ScopeID: "team-a", CreatorID: "h-creator"}
 	agentTask := &Task{ID: "t2", ScopeType: ScopeAgent, ScopeID: "agent-x", CreatorID: "agent-x"}
 	principalTask := &Task{ID: "t3", ScopeType: ScopePrincipal, ScopeID: "h-creator", CreatorID: "h-creator"}
-	// DEF-AT-SCOPE-1: a row materialized by the controller R1 seam
+	// a row materialized by the controller R1 seam
 	// (system actor, no team claim) is principal-scoped to that system
 	// actor; its dispatch team (team_id) is the effective access boundary.
 	sysTask := &Task{ID: "t4", ScopeType: ScopePrincipal, ScopeID: "controller-task-state", CreatorID: "controller-task-state", TeamID: "team-a"}
@@ -62,7 +62,7 @@ func TestResolveScopeFromClaims(t *testing.T) {
 	if behalf.ScopeType != ScopePrincipal || behalf.ScopeID != "h9" {
 		t.Fatalf("behalf = %+v", behalf)
 	}
-	// DEF-AT-SCOPE-1: the R1 seam (system actor, no team claim) materializing
+	// the R1 seam (system actor, no team claim) materializing
 	// a row for a named team scopes it to that team.
 	sealed := &Task{Title: "x", TeamID: "team-a"}
 	resolveScope(sealed, Caller{ActorType: "system", ActorID: "controller-task-state"})

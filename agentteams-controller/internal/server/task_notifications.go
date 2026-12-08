@@ -39,8 +39,8 @@ func (h *ProjectHandler) flushTaskNotification(ctx context.Context, key, kind st
 		// this attempt's document state: the file backend renders the
 		// stored object's content ETag, the R1 backend renders the
 		// base-10 tasks.version row token the service's meta commit
-		// compares against (design 33 section 2.2 CAS alignment;
-		// DEF-AT-NCV-1 — re-deriving the digest from the document bytes
+		// compares against (task/v1 designsection 2.2 CAS alignment;
+		// — re-deriving the digest from the document bytes
 		// never matched an R1 commit).
 		body, version, err := h.taskState.ReadTask(ctx, key)
 		var task map[string]json.RawMessage

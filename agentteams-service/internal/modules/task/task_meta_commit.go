@@ -1,9 +1,9 @@
 package task
 
-// S4 (D4, DECISION-BATCH-20261121-NIGHT + lead coordination 2026-11-21):
+// (, DECISION-BATCH-20261121-NIGHT + lead coordination 2026-11-21):
 // the service-side generic CAS commit of the task meta document. The
-// controller's r1Backend (S4-controller) implements its CommitTaskMeta on
-// this endpoint, the service-side twin of the pre-U4-4 controller
+// controller's r1Backend (-controller) implements its CommitTaskMeta on
+// this endpoint, the service-side twin of the pre- controller
 // PutTaskMeta (state/r1-2/tmp/task_meta_commit_orig.go).
 //
 // Contract (lead-aligned):
@@ -21,11 +21,11 @@ package task
 //   - every other body key NOT backed by a tasks column is the opaque
 //     residual and is stored verbatim in tasks.metadata_json (REPLACE
 //     semantics — the body is the full document, mirroring the
-//     pre-U4-4 controller meta commit);
+// pre- controller meta commit);
 //   - typed keys that are server-owned (id, project_uid, creator_*,
-//     review_*, lease_*, decision_*, the G2(b) origin family, ...) are
+// review_*, lease_*, decision_*, the (b) origin family, ...) are
 //     carried in the document for round-trip fidelity but ignored in the
-//     commit (U4-4: the typed endpoints own those columns);
+// commit (: the typed endpoints own those columns);
 //   - a commit that changes nothing is a no-op returning the current row
 //     without bumping the version;
 //   - success = UPDATE tasks row + version + 1 + task_events row
@@ -73,7 +73,7 @@ var taskMetaTypedKeys = map[string]bool{
 	"replacement_task_id": true, "cancelled_at": true, "decision_status": true,
 	"lease_holder_type": true, "lease_holder_id": true, "lease_until": true,
 	"attempt": true, "version": true, "created_at": true, "updated_at": true,
-	// S4 origin-family fields: server-owned, create-path only (G2(b)).
+	// origin-family fields: server-owned, create-path only (b)).
 	"retry_of_task_id": true, "source_event_id": true, "final_recipient_type": true,
 	"final_recipient_id": true, "dispatch_agent_id": true,
 }
@@ -139,9 +139,9 @@ func (t *Task) MetaDocument() map[string]any {
 
 // contentETag is the document ETag: the MD5 hex digest of the canonical
 // JSON bytes (Go maps marshal with sorted keys, which is what makes the
-// bytes — and the digest — deterministic). The project meta commit (D7)
+// bytes — and the digest — deterministic). The project meta commit 
 // returns it as the ETag header because its GET response bytes ARE the
-// document bytes. The task meta commit (D4) instead returns
+// document bytes. The task meta commit instead returns
 // taskViewETag — its response bytes are the taskView serialization,
 // and the client-visible ETag must be the MD5 of what GET returned.
 func contentETag(doc map[string]any) string {
@@ -404,11 +404,11 @@ func (s *Store) CommitTaskMeta(ctx context.Context, id string, body map[string]a
 	return out, newETag, nil
 }
 
-// putTaskMeta serves PUT /tasks/{id}/meta (S4 D4).
+// putTaskMeta serves PUT /tasks/{id}/meta .
 func (h *Handler) putTaskMeta(w http.ResponseWriter, r *http.Request) {
 	v := strings.TrimSpace(r.Header.Get("If-Match"))
 	if v == "" {
-		// The endpoint never blind-writes (pre-U4-4 semantics).
+		// The endpoint never blind-writes (pre- semantics).
 		writeJSON(w, http.StatusPreconditionRequired, map[string]string{
 			"code":    "precondition_required",
 			"message": "If-Match with the task version is required",
@@ -418,7 +418,7 @@ func (h *Handler) putTaskMeta(w http.ResponseWriter, r *http.Request) {
 	v = strings.Trim(v, string(rune(34)))
 	expectedVersion, perr := strconv.ParseInt(v, 10, 64)
 	if perr != nil || expectedVersion < 0 {
-		// Dual-mode If-Match (S4 a2): a client that read the task view ETag
+		// Dual-mode If-Match (a2): a client that read the task view ETag
 		// (MD5 of the bytes GET /tasks/{id} returns — the controller
 		// cutover read of /tasks/{id}/meta sets the client ETag to the MD5
 		// of exactly those response bytes) sends that digest back as

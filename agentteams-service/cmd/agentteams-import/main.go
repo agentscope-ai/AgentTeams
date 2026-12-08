@@ -1,6 +1,6 @@
 // Command agentteams-import imports controller CR JSON into the service res
 // schema. It is the offline arm of R2-4: the service DB is the authority
-// (D39) and the controller annotations are optional projections.
+// and the controller annotations are optional projections.
 //
 // Inputs: -workers and/or -teams, each a kubectl List ("items": [...]), an
 // array, or one object. Workers are imported first so Team memberships can

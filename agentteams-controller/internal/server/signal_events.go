@@ -162,7 +162,7 @@ func (h *ProjectHandler) emitSignalEventID(ctx context.Context, em signalEmitter
 	if err := h.oss.PutObject(ctx, key, data); err != nil {
 		log.FromContext(ctx).V(1).Info("signal event emit failed (best-effort, dropped)", "key", key, "error", err.Error())
 	}
-	// B5: mirror the same signal into the task module's transactional outbox
+	// mirror the same signal into the task module's transactional outbox
 	// so the notify pipeline sees it even when the file-backed signal path is
 	// no longer authoritative. Best-effort: the OSS event above stays the
 	// legacy source of truth during the dual-write window.

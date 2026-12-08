@@ -11,7 +11,7 @@ import (
 )
 
 // projectRowQueryUID / projectRowQueryKey are the GetProjectByRef row
-// selects (projectColumnsRoom, D1 L1): uid pass, then key pass on a miss.
+// selects (projectColumnsRoom, L1): uid pass, then key pass on a miss.
 const projectRowQueryUID = "SELECT project_uid, project_key, owner_scope, COALESCE(owner_team_id, ''), name, status, created_by_type, created_by_id, pause_sources_json, version, created_at, updated_at, COALESCE(metadata_json, '{}'), COALESCE(origin_room_id, '') FROM projects WHERE project_uid = ?"
 const projectRowQueryKey = "SELECT project_uid, project_key, owner_scope, COALESCE(owner_team_id, ''), name, status, created_by_type, created_by_id, pause_sources_json, version, created_at, updated_at, COALESCE(metadata_json, '{}'), COALESCE(origin_room_id, '') FROM projects WHERE project_key = ?"
 
@@ -23,7 +23,7 @@ var projectRowCols = []string{
 
 // TestGetProjectEnforcesReadACL verifies GET /projects/{uid} is read-gated by
 // the project ACL matrix (P0-10): members/viewers/owners read, outsiders are
-// denied. D1 L1 order: the row is resolved first (uid pass of
+// denied. L1 order: the row is resolved first (uid pass of
 // GetProjectByRef), then the ACL loads owner/members/teams on the resolved
 // uid; the resolved row is served without a second fetch.
 func TestGetProjectEnforcesReadACL(t *testing.T) {
@@ -54,7 +54,7 @@ func TestGetProjectEnforcesReadACL(t *testing.T) {
 			h.RegisterAt(mux, "/internal/v1")
 
 			now := time.Now()
-			// D1 L1 order: GetProjectByRef resolves the row first (uid
+			// L1 order: GetProjectByRef resolves the row first (uid
 			// pass); the COALESCE expressions guarantee non-NULL, so
 			// origin_room_id is emulated as "". Then Authorize loads the
 			// project ACL (owner row, members, teams) on the resolved uid;
@@ -118,7 +118,7 @@ func TestGetProjectUnknownReturns404(t *testing.T) {
 			h := &Handler{Store: NewStore(db), ACL: NewACLEvaluator(NewStore(db))}
 			mux := http.NewServeMux()
 			h.RegisterAt(mux, "/internal/v1")
-			// D1 L1 order: GetProjectByRef probes the uid pass first, then
+			// L1 order: GetProjectByRef probes the uid pass first, then
 			// the key pass on a miss; unknown on both => 404 without any
 			// ACL load.
 			mock.ExpectQuery(regexp.QuoteMeta(projectRowQueryUID)).

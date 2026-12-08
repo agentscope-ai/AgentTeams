@@ -1,5 +1,5 @@
 // Command module-host-manifest converts an unpacked module bundle into the
-// host loader's manifest (MFGraph M1.0a W1): it generates files[] from the
+// host loader's manifest (MFGraph M1.0a): it generates files[] from the
 // unpacked bytes, checks the release sha256sums.txt/BUILDINFO, writes
 // host-manifest.json next to (or outside) the bundle and signs it with the
 // platform ed25519 key as bundle.sig in the bundle directory.

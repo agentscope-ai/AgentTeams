@@ -11,7 +11,7 @@ import (
 const crockford = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 // NewTeamUID returns a 26-character ULID: 48-bit millisecond timestamp plus
-// 80 random bits, Crockford-base32 encoded. D35 makes team_uid the immutable
+// 80 random bits, Crockford-base32 encoded. makes team_uid the immutable
 // platform id; the importer generates it when the CR carries no
 // agentteams.io/team-id annotation yet.
 func NewTeamUID() (string, error) {

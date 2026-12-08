@@ -92,42 +92,42 @@ type ServerDeps struct {
 	TaskForgeTaskListCutover bool
 	// TaskForgeClaimsAudience scopes v1 claims (empty = legacy v0).
 	TaskForgeClaimsAudience string
-	// TaskStateBackend is the task/v1 protocol state backend (design 33
+	// TaskStateBackend is the task/v1 protocol state backend (task/v1 design
 	// §2.2), constructed by the app wiring from
 	// AGENTTEAMS_TASKFORGE_TASK_V1_BACKEND. Nil keeps the ProjectHandler
 	// default (file backend).
 	TaskStateBackend TaskStateBackend
 	// TaskStateBackendIsR1 is true when TaskStateBackend is the R1 backend
 	// (AGENTTEAMS_TASKFORGE_TASK_V1_BACKEND=r1): task state documents live
-	// in service rows, not OSS objects. Gates the S5 create-route
+	// in service rows, not OSS objects. Gates the create-route
 	// switchover — the protocol CreateTask handler owns POST /api/v1/tasks
 	// and writes through the backend — and retires the gateway's bare
-	// create forward on the same stacks (design 33 §2.2, S5;
-	// DEF-AT-NCV-1: the bare forward dropped provenance headers and
+	// create forward on the same stacks (task/v1 design, ;
+	// the bare forward dropped provenance headers and
 	// assigned opaque service-side ids, which failed receipt confirmation
 	// and poisoned the native-operation fence).
 	TaskStateBackendIsR1 bool
 	// TaskReconcile, when set, serves the dry-run meta vs task-module
-	// reconciliation (T4b parent reconciliation, slice B).
+	// reconciliation (parent reconciliation, slice B).
 	TaskReconcile TaskReconcileFunc
 	// SignalOutbox, when set, mirrors controller signal events into the task
-	// module's transactional outbox (B5; nil disables it).
+	// module's transactional outbox (; nil disables it).
 	SignalOutbox SignalOutboxFunc
 	// WorkflowRead, when set, serves the workflow graph from the task module
-	// DB projection (W3 read cutover) with meta fallback.
+	// DB projection (read cutover) with meta fallback.
 	WorkflowRead WorkflowReadFunc
 	// TaskForgeMetaReader, when set, serves /projects/{id}/meta and
-	// /tasks/{id}/meta from service rows (U4-3 detail cutover) with the
+	// /tasks/{id}/meta from service rows (detail cutover) with the
 	// legacy meta object as fallback. Nil keeps the legacy behavior.
 	TaskForgeMetaReader TaskForgeReader
-	// TaskForgeDualWriteRequired makes the mirror a write precondition (W4).
+	// TaskForgeDualWriteRequired makes the mirror a write precondition .
 	TaskForgeDualWriteRequired bool
-	// TaskForgeStopMetaWrites freezes project and task meta writes (W5).
+	// TaskForgeStopMetaWrites freezes project and task meta writes .
 	TaskForgeStopMetaWrites bool
 	// TaskForgeRoutesCutover moves project/task business routes to the task
-	// module (T4b cutover).
+	// module (cutover).
 	TaskForgeRoutesCutover bool
-	// TaskForgeRecoveryCutover (W1-1a) switches the Worker recovery endpoints
+	// TaskForgeRecoveryCutover switches the Worker recovery endpoints
 	// (task discovery + execution commit) onto the task/v1 state backend seam.
 	// Effective only when TaskStateBackend is wired; off by default.
 	TaskForgeRecoveryCutover bool
@@ -388,7 +388,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// the Loop CRD is only read to resolve team/project and never patched.
 	// The middleware cannot resolve loop -> team, so the handler is the real
 	// team-scope boundary (same pattern as the project endpoints).
-	// B26: under routes cutover the loop write surface moves to the task
+	// under routes cutover the loop write surface moves to the task
 	// service (registerTaskForgeGateway registers the same external paths
 	// forward to the service); registering both would panic the mux.
 	if !deps.TaskForgeRoutesCutover {
@@ -441,7 +441,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// TaskForgeRoutesCutover) owns the path; registering both panics the
 	// mux. Gateway-less stacks get the protocol handler.
 	//
-	// S5 switchover (design 33 §2.2), landed 2026-12-04 (DEF-AT-NCV-1):
+	// switchover (task/v1 design), landed 2026-12-04 :
 	// with the R1 task state backend the protocol handler owns the route
 	// again — it verifies the original Matrix request, binds the row to
 	// the deterministic sourceMainTaskID identity the native-operation
@@ -519,10 +519,10 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("GET /api/v1/teams/{name}/attention", mw.RequireAuthz(authpkg.ActionGet, "team", nameFn)(http.HandlerFunc(projh.GetTeamAttention)))
 	// Attention resolve (#1515) moved to the task module: the gateway
 	// forwards POST /api/v1/tasks/{id}/attention/resolve to the service.
-	// The legacy project-scoped meta write endpoint was removed in U4-4.
+	// The legacy project-scoped meta write endpoint was removed in a later cutover.
 	mux.Handle("GET /api/v1/projects/{id}/history/{timestamp}", mw.RequireAuthz(authpkg.ActionGet, "project", projectNameFn)(http.HandlerFunc(projh.GetProjectHistorySnapshot)))
 
-	// --- Coding runs (read-only coding-CLI transcript visibility, D12 路 A;
+	// --- Coding runs (read-only coding-CLI transcript visibility, 路 A;
 	// read from object storage, embedded + K8s both) ---
 	crh := NewCodingRunsHandler(deps.Client, deps.Namespace, deps.OSS)
 	mux.Handle("GET /api/v1/coding-runs", mw.RequireAuthz(authpkg.ActionGet, "coding-runs", nil)(http.HandlerFunc(crh.ListCodingRuns)))
@@ -612,7 +612,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// worker-scoped policy applies (L2 human writes ride on the
 	// worker-scoped update rule). The handler is the real boundary: team
 	// leaders are read-only (403 on mutations), L2 humans are team-checked
-	// (W8: 404, never 403) and credential-field writes additionally require
+	// (404, never 403) and credential-field writes additionally require
 	// the channel_secrets capability (gated + audit-logged in the handler).
 	chh := NewChannelsHandler(deps.Client, deps.Namespace, deps.KubeMode, deps.ContainerPrefix, deps.OSS, auditClient)
 	mux.Handle("GET /api/v1/workers/{name}/channels", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(http.HandlerFunc(chh.getChannels)))
@@ -632,7 +632,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// (GET /api/v1/mcp-servers) covers only the shared registry and
 	// spec.mcpServers; this route exposes what the worker's own qwenpaw
 	// app registered (builtin plugins, runtime additions). Same boundary
-	// discipline as channels: ActionGet, W8 team scope in the handler,
+	// discipline as channels: ActionGet, team scope in the handler,
 	// uniform 503 in kube mode, embedded only. ---
 	mux.Handle("GET /api/v1/workers/{name}/mcp", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(rh.WorkerMCP(deps.KubeMode, deps.ContainerPrefix)))
 
@@ -649,14 +649,14 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("POST /api/v1/workers/{name}/plugins/install", mw.RequireAuthz(authpkg.ActionUpdate, "module", nameFn)(http.HandlerFunc(rh.InstallWorkerPlugin(deps.KubeMode, deps.ContainerPrefix, deps.ResourcePrefix))))
 	// --- Worker plugin registry (the worker's installed qwenpaw plugins;
 	// read-only registry, embedded-only — the qwenpaw runtime guard and
-	// the W8 team boundary live in the handler). ---
+	// the team boundary live in the handler). ---
 	mux.Handle("GET /api/v1/workers/{name}/plugins",
 		mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(
 			http.HandlerFunc(rh.WorkerPlugins(deps.KubeMode, deps.ContainerPrefix))))
 
 	// --- Worker package management (Pi runtime only; the worker's own
-	// bridge-bypass package executor, design W8). The read side follows
-	// the plugin registry boundary (ActionGet on "worker", W8 team scope
+	// bridge-bypass package executor, design). The read side follows
+	// the plugin registry boundary (ActionGet on "worker", team scope
 	// in the handler); the write side is a deployment operation on the
 	// "module" resource kind, same as plugins/install (only admin/manager
 	// pass; unknown kinds are denied for humans, team leaders and
@@ -719,7 +719,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// The surface route is a runtime-level static resource: login only, no
 	// team scope, strongly cached with an ETag. The member routes carry the
 	// standing authorizer's worker-scoped policy (ActionGet/ActionUpdate)
-	// plus the handler's W8 team scope, embedded-mode gate, and the
+	// plus the handler's team scope, embedded-mode gate, and the
 	// leader-read-only rule.
 	runtimeReg := newRuntimeRegistry()
 	mch := NewMemberConfigHandler(deps.Client, deps.Namespace, deps.KubeMode, auditClient, deps.Backend, deps.OSS, runtimeReg, deps.DefaultWorkerRuntime)
@@ -729,19 +729,19 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("POST /api/members/{name}/config/rollback", mw.RequireAuthz(authpkg.ActionUpdate, "worker", nameFn)(http.HandlerFunc(mch.rollbackConfig)))
 
 	// Project lifecycle writes (create/pause/resume/replan/cancel/complete)
-	// were removed in U4-4: under TaskForgeRoutesCutover the task module is
+	// were removed in a later cutover: under TaskForgeRoutesCutover the task module is
 	// the write authority (gateway forwards to the service), and the legacy
 	// handlers' meta.json write paths no longer exist.
-	// Project meta read surface (#1402 read half; U4-3 cutover serves the
+	// Project meta read surface (#1402 read half; cutover serves the
 	// service row with X-Workflow-Source and the legacy meta object as
-	// fallback). The #1402 conditional commit endpoint was removed in U4-4
+	// fallback). The #1402 conditional commit endpoint was removed in a later cutover
 	// — the task module is the write authority.
 	mux.Handle("GET /api/v1/projects/{id}/meta", mw.RequireAuthz(authpkg.ActionGet, "project-meta", projectNameFn)(http.HandlerFunc(projh.GetProjectMeta)))
 	mux.Handle("GET /api/v1/projects/{id}/meta:reconcile", mw.RequireAuthz(authpkg.ActionGet, "project-meta", projectNameFn)(http.HandlerFunc(projh.ReconcileProjectMeta)))
 
-	// Task meta read surface (#1471 read half; U4-3 cutover serves the
+	// Task meta read surface (#1471 read half; cutover serves the
 	// service row with X-Workflow-Source and the legacy meta object as
-	// fallback). The #1471 conditional commit endpoint was removed in U4-4
+	// fallback). The #1471 conditional commit endpoint was removed in a later cutover
 	// and restored 2026-11-19 (chain R3): the teamharness plugin (worker
 	// image) commits the leader/worker task record through it and the task
 	// module has no meta-commit route; the strict If-Match CAS and the
@@ -753,7 +753,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// whenever a gateway is configured — preserving the pre-task-protocol
 	// behavior on gateway-configured stacks, where the service row is the
 	// task authority. The protocol handlers own them on gateway-less
-	// stacks; the task/v1 switchover (design 33 §2.2, S5) replaces this
+	// stacks; the task/v1 switchover (task/v1 design,) replaces this
 	// nil-gate with the backend flag.
 	if deps.TaskForgeGateway == nil {
 		mux.Handle("GET /api/v1/tasks/{id}", mw.RequireAuthz(authpkg.ActionGet, "task-meta", taskNameFn)(http.HandlerFunc(projh.GetTaskResource)))
@@ -771,10 +771,10 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("POST /api/v1/tasks/{id}/amend", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(projh.AmendTask)))
 	mux.Handle("POST /api/v1/tasks/{id}/rework", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(projh.ReworkTask)))
 	mux.Handle("GET /api/v1/tasks/{id}/meta", mw.RequireAuthz(authpkg.ActionGet, "task-meta", taskNameFn)(http.HandlerFunc(projh.GetTaskMeta)))
-	// B26 pattern (BUG-② a / a-b): under routes cutover the task meta WRITE
+	// pattern (BUG-② a / a-b): under routes cutover the task meta WRITE
 	// surface moves to the task service — registerTaskForgeGateway registers
 	// the same external path for the service forward, and registering both
-	// would panic the mux. The W5 stop window (PutTaskMeta) therefore applies
+	// would panic the mux. The stop window (PutTaskMeta) therefore applies
 	// only to the legacy path: on the cutover stack the forwarded service
 	// write is the intended write authority, and STOP_META_WRITES freezes the
 	// legacy OSS branch, not the service path ("double-state dead" fixed).

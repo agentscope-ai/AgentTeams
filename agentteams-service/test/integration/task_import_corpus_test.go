@@ -106,7 +106,7 @@ func TestLegacyCorpusSampleSet(t *testing.T) {
 // non-empty task_id lands exactly once (INSERT IGNORE, first occurrence
 // wins) with the mapped status (MapLegacyStatus; unknown raw status maps to
 // planned, the same default the importer applies). It is the corpus-side
-// ground truth for the C8 reconciliation diff table (16 §10 L584).
+// ground truth for the C8 reconciliation diff table L584).
 func corpusStatusDist(meta map[string]any) map[string]int {
 	dist := map[string]int{}
 	seen := map[string]bool{}
@@ -173,7 +173,7 @@ func TestLegacyCorpusDirectory(t *testing.T) {
 		// dual-write share (batch total minus the task-phase count).
 		Conflicts        int `json:"conflicts"`
 		ProjectConflicts int `json:"project_conflicts,omitempty"`
-		// C8 reconciliation (16 §10 L584): the corpus-side ground truth for
+		// C8 reconciliation L584): the corpus-side ground truth for
 		// this file, compared against the DB in the post-import diff table.
 		UID        string         `json:"project_uid,omitempty"`
 		StatusDist map[string]int `json:"expect_status_dist,omitempty"`
@@ -271,7 +271,7 @@ func TestLegacyCorpusDirectory(t *testing.T) {
 	if imported == 0 {
 		t.Fatalf("imported 0 of %d", len(files))
 	}
-	// C8 (16 §10 L584) corpus-scale reconciliation: every imported project
+	// C8 L584) corpus-scale reconciliation: every imported project
 	// must match its corpus meta exactly - task count, status distribution
 	// and the task.created import events. The diff table below is the 差异表;
 	// it must end empty (zero diff).

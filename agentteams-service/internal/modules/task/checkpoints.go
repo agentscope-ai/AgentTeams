@@ -38,7 +38,7 @@ type CheckpointDetail struct {
 // ErrCheckpointNotFound marks a missing checkpoint.
 var ErrCheckpointNotFound = errors.New("task: checkpoint not found")
 
-// PlanKind classifies what a checkpoint restore does (B13-1):
+// PlanKind classifies what a checkpoint restore does :
 // field-only rollback, blocked->planned resume, terminal->planned reopen,
 // or a plan that is blocked and cannot execute.
 type PlanKind string
@@ -56,7 +56,7 @@ const (
 const ReopenRequiredRole = "reviewer"
 
 // RestorePlan is the single plan shared by dry-run and execute of a
-// checkpoint restore/reopen (B13-1). planRestore derives it purely from
+// checkpoint restore/reopen . planRestore derives it purely from
 // (task, checkpoint, actor); the store then evaluates the approval gate and
 // writes the outcome back onto the plan, so both modes compute ToStatus
 // through the same planner and can never disagree.
@@ -97,7 +97,7 @@ func fieldChangesFrom(t *Task, cp checkpointState) map[string]any {
 	return changed
 }
 
-// planRestore is the pure planner shared by dry-run and execute (B13-1):
+// planRestore is the pure planner shared by dry-run and execute :
 // any non-terminal state restores fields only (no status move, no
 // approval); blocked resumes to planned under the existing restore
 // approval gate; completed/cancelled/revision reopens to planned as a new
@@ -266,7 +266,7 @@ func (s *Store) GetCheckpoint(ctx context.Context, taskID, checkpointID string) 
 	return &cp, nil
 }
 
-// RestoreCheckpoint plans and applies a checkpoint restore (B13-1).
+// RestoreCheckpoint plans and applies a checkpoint restore .
 // Dry-run and execute share planRestore: the dry-run returns the plan the
 // execute would consume (same ToStatus, same gate outcome). The target
 // checkpoint is pinned on execute so GC cannot prune the rollback target.
@@ -306,7 +306,7 @@ func (s *Store) RestoreCheckpoint(ctx context.Context, taskID, checkpointID, app
 // ReopenTask reopens a terminal task (completed/cancelled/revision) as a
 // new attempt from a checkpoint (latest when checkpointID is empty),
 // requiring an approved "reopen" approval decided by a reviewer/lead
-// (B13-1). It pins the target checkpoint, takes the pre_restore snapshot,
+// . It pins the target checkpoint, takes the pre_restore snapshot,
 // moves the task to planned under the version CAS, and emits
 // task.reopened + task.checkpoint_restored.
 func (s *Store) ReopenTask(ctx context.Context, taskID, checkpointID, approvalID, reason string, expectedVersion int64, a Actor) (*RestorePlan, *Task, error) {

@@ -15,7 +15,7 @@ import (
 	gomysql "github.com/go-sql-driver/mysql"
 )
 
-// ValidationError is one legacy-import rule violation (13/28 §9).
+// ValidationError is one legacy-import rule violation (13/.
 type ValidationError struct {
 	Code     string `json:"code"`
 	EntityID string `json:"entity_id,omitempty"`
@@ -303,7 +303,7 @@ func (s *Store) ImportLegacyProject(ctx context.Context, req LegacyImportRequest
 	// The workflow phase owns the projects row (F-A single source): it
 	// converges on the one (owner_scope, owner_team_key, project_key) row,
 	// logs a V10 dual-write conflict with kept_live semantics when a
-	// different import identity already owns the key (F-B, design 28 §V10:
+	// different import identity already owns the key (F-B, task/v1 designV10:
 	// write conflict log, do not block), and writes the key->uid alias. The
 	// tasks phase no longer upserts the projects row at all in this flow.
 	wf, err := s.importProjectWorkflow(ctx, req.ProjectUID, req.Meta, a, batchID)
@@ -526,7 +526,7 @@ func (s *Store) lookupProjectRow(ctx context.Context, tx *sql.Tx, ownerScope, ow
 //   - present under a different projectUID: a second legacy source claims
 //     the same key — a V10 dual-write conflict. Record kept_live in
 //     import_conflicts (only when batchID is set) and converge on the
-//     existing row's uid; the import proceeds (design 28 §V10: write the
+// existing row's uid; the import proceeds (task/v1 designV10: write the
 //     conflict log, do not block; F-B replaces the hard 1062 error).
 //
 // The returned uid is the one aliases, workflow instances, and tasks must

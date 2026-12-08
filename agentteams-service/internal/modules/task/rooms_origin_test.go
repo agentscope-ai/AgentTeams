@@ -9,7 +9,7 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 )
 
-// TestResolveTaskOriginRoom pins the D1 rooms provenance resolution on
+// TestResolveTaskOriginRoom pins the rooms provenance resolution on
 // the create path: the explicit typed field wins, then the legacy
 // protocol meta.json residual shapes (room_id / source_room_id /
 // task_origin.room_id). Malformed residuals never fail the create -

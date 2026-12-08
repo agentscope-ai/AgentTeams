@@ -800,14 +800,14 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		}
 		workflowRead = serverWorkflowRead
 	}
-	// U4-3 meta cutover: /projects/{id}/meta + /tasks/{id}/meta from service
+	// Meta cutover: /projects/{id}/meta + /tasks/{id}/meta from service
 	// rows (fallback = legacy meta object; X-Workflow-Source reports the
 	// source). Nil keeps the legacy behavior byte-for-byte.
 	var taskForgeMetaReader server.TaskForgeReader
 	if a.cfg.TaskForgeMetaCutover && taskForgeClient != nil {
 		taskForgeMetaReader = &appTaskForgeMetaReader{client: taskForgeClient, audience: a.cfg.TaskForgeClaimsAudience}
 	}
-	// B5 signal outbox mirror: controller-emitted signal events are also
+	// signal outbox mirror: controller-emitted signal events are also
 	// published into the task module's transactional outbox when dual write
 	// is on (the OSS signal file stays the legacy source of truth).
 	var signalOutbox server.SignalOutboxFunc
@@ -821,9 +821,9 @@ func (a *App) initHTTPServer(_ context.Context) error {
 			})
 		}
 	}
-	// T4b dry-run reconciliation (slice B): read-only meta vs task-module
-	// comparison served by GET /projects/{id}/meta:reconcile. The T4b mirror
-	// write was removed in U4-4 — the task module is the write authority.
+	// Dry-run reconciliation: read-only meta vs task-module
+	// comparison served by GET /projects/{id}/meta:reconcile. The mirror
+	// write was removed in a later cutover — the task module is the write authority.
 	var taskReconcile server.TaskReconcileFunc
 	if taskForgeClient != nil {
 		audience := a.cfg.TaskForgeClaimsAudience
@@ -849,7 +849,7 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		}
 	}
 
-	// task/v1 protocol state backend selection (design 33 §2.2): an invalid
+	// task/v1 protocol state backend selection (task/v1 design): an invalid
 	// AGENTTEAMS_TASKFORGE_TASK_V1_BACKEND value fails startup so a
 	// misconfigured deployment never runs half-cutover.
 	taskStateBackend, err := server.NewTaskStateBackend(a.cfg.TaskForgeTaskV1Backend, a.oss, &server.R1Dependencies{
@@ -1142,7 +1142,7 @@ func buildWorkerBackends(cfg *config.Config, scheme *runtime.Scheme, remoteCache
 // toProjectSnapshot converts the server mirror image into the client payload
 // used by both the dual write and the reconciliation.
 // appTaskForgeMetaReader adapts the taskforge client to the server package's
-// U4-3 meta-cutover reader. Claims come from the request context (the
+// Meta-cutover reader. Claims come from the request context (the
 // handler injects them from the authenticated caller); a missing context
 // falls back to system claims (read-only surface).
 type appTaskForgeMetaReader struct {

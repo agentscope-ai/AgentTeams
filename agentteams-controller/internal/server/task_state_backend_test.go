@@ -1,6 +1,6 @@
-// TaskStateBackend — file backend unit tests (design 33 §2.2, S3).
+// TaskStateBackend — file backend unit tests (task/v1 design, S3).
 //
-// These tests pin the fileBackend contract that the R1 backend (S4) must
+// These tests pin the fileBackend contract that the R1 backend must
 // match byte-for-byte at the handler level: version token = MD5 ETag of
 // the stored content, CAS conflict = ErrTaskVersionConflict (409 at the
 // HTTP layer, never a blind retry), unsupported conditional writes =
@@ -200,13 +200,13 @@ func TestNewTaskStateBackendSelection(t *testing.T) {
 			t.Fatalf("backend %q: got %T, want *fileTaskStateBackend", name, backend)
 		}
 	}
-	// r1 without wired dependencies fails startup: an S4 half-cutover
+	// r1 without wired dependencies fails startup: an half-cutover
 	// deployment (r1 selected but no taskforge client) must never run.
 	if _, err := NewTaskStateBackend("r1", store, nil); err == nil || !strings.Contains(err.Error(), "requires wired") {
 		t.Fatalf("backend r1 (unwired): want wired-deps error, got %v", err)
 	}
 	// r1 with a taskforge client constructs (primitives are exercised
-	// against the live service at cutover time, S5).
+	// against the live service at cutover time,).
 	cl, err := taskforge.NewClient("http://127.0.0.1:1", "test-secret")
 	if err != nil {
 		t.Fatalf("taskforge.NewClient: %v", err)

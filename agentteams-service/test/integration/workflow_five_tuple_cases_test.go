@@ -11,7 +11,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/task"
 )
 
-// The fixed sample set (B8/F1 acceptance: five-tuple diff=0). Each case is
+// The fixed sample set (/F1 acceptance: five-tuple diff=0). Each case is
 // a legacy project meta image; loopStatus/loopPause are the DB loop state
 // the case needs (empty = no loop row).
 type ftCase struct {

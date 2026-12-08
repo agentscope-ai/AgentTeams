@@ -1,4 +1,4 @@
-// C5 (16 §4.7 L582): the approval-node gate — DecideWorkflowApproval runs
+// C5 L582): the approval-node gate — DecideWorkflowApproval runs
 // the role/quorum evaluation in one transaction: pending -> in_progress on
 // the first decision, quorum completion, rejection blocks, role gate and
 // viewer 403, self-review allowed, settled node 409, duplicate request

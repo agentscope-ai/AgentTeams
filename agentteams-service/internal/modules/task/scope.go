@@ -89,7 +89,7 @@ func resolveScope(t *Task, c Caller) {
 		// controller R1 task-state seam: system actor, no team claim)
 		// scopes the row to that team so the team's workers can operate
 		// on it; otherwise the row stays principal-scoped to the caller
-		// (DEF-AT-SCOPE-1).
+		// .
 		if t.TeamID != "" {
 			t.ScopeType = ScopeTeam
 			t.ScopeID = t.TeamID

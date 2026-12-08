@@ -22,7 +22,7 @@ import "github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/i
 //   - reindex is maintenance (admin/ops): L1 only in v1.
 //
 // Unauthorized scopes answer 404 (not 403) so a caller cannot probe scope
-// ids; the handler never leaks "exists but forbidden" (W8-style hiding).
+// ids; the handler never leaks "exists but forbidden" (-style hiding).
 type Policy struct{}
 
 // CanRead reports whether caller may read the scope's tree/graph/content/
@@ -68,7 +68,7 @@ func (Policy) CanRead(caller *identity.Identity, info ScopeInfo) bool {
 
 // CanReindex reports whether caller may rebuild a scope's projection. Reindex
 // changes no authoritative content, but it is an operator action: v1 keeps it
-// L1-only (the W4 acceptance says "reindex admin/ops").
+// L1-only (the acceptance says "reindex admin/ops").
 func (Policy) CanReindex(caller *identity.Identity) bool {
 	if caller == nil {
 		return false
@@ -99,7 +99,7 @@ func isOwnHumanScope(caller *identity.Identity, info ScopeInfo) bool {
 // carried by the service identity yet; a project is visible when one of its
 // participating teams intersects the caller's accessibleTeams or when the
 // caller is listed in the scope member list. That approximation is a
-// documented W4 gap (README: "项目成员 ACL 未接 res.project_members").
+// documented gap (README: "项目成员 ACL 未接 res.project_members").
 func matchesCallerScope(caller *identity.Identity, info ScopeInfo) bool {
 	switch info.Kind {
 	case ScopeTeam:

@@ -205,7 +205,7 @@ func TestTaskForgeGatewayE2E_ForwardingAndClaims(t *testing.T) {
 		{http.MethodPost, "/api/v1/tasks/t1/approvals", "/internal/v1/tasks/t1/approvals"},
 		{http.MethodPost, "/api/v1/tasks/t1/checkpoints", "/internal/v1/tasks/t1/checkpoints"},
 		{http.MethodGet, "/api/v1/tasks/t1/checkpoints/01ARZ3NDEKTSV4RRFFQ69G5FAV", "/internal/v1/tasks/t1/checkpoints/01ARZ3NDEKTSV4RRFFQ69G5FAV"},
-		// OBS-TASK-CKREST-1: the restore suffix is now validated and
+		// the restore suffix is now validated and
 		// re-attached on the internal path (the service restore endpoint
 		// requires it); previously the gateway stripped it, which made
 		// the external restore permanently fail with 400.
@@ -502,7 +502,7 @@ func TestTaskForgeGatewayE2E_HumanL1Claims(t *testing.T) {
 // service through the gateway forward — the legacy PutTaskMeta registration
 // is skipped (registering both owners of the path would panic the mux at
 // startup, which constructing the server below proves avoided), and the
-// workbench's If-Match header passes through verbatim to the service's D4
+// workbench's If-Match header passes through verbatim to the service's 
 // dual-mode CAS.
 func TestTaskForgeGatewayE2E_TaskMetaWriteCutover(t *testing.T) {
 	stub, ts := newTaskForgeE2E(t, true, true)

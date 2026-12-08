@@ -54,7 +54,7 @@ type MonitorStatus struct {
 
 // Monitor polls the module /readyz over its UDS and logs its state. It is
 // deliberately not wired into the service /readyz: an optional module being
-// down must not degrade the whole platform (task book W5 risk table), so the
+// down must not degrade the whole platform (task book risk table), so the
 // signal goes to kernel logs (and StalledHook, for an auditor/alerter).
 type Monitor struct {
 	// Socket is the module UDS path.

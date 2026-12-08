@@ -22,7 +22,7 @@ type HumanWriter interface {
 }
 
 // HumanProxy forwards human create/update/delete to the controller and mirrors
-// the result into the humans projection (R2-5a, D110 A1).
+// the result into the humans projection (R2-5a, A1).
 type HumanProxy struct {
 	Store         HumanWriter
 	ControllerURL string

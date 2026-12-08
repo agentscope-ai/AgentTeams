@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Capture the five-route G1 surface from a running deployment.
+# Capture the five-route surface from a running deployment.
 # Usage: BASE_URL=http://host:port TOKEN=<bearer> ./capture.sh <out-dir>
 # Never commit the output: it contains environment-specific ids and timestamps.
 set -euo pipefail

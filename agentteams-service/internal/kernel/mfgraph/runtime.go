@@ -14,7 +14,7 @@ import (
 
 // Runtime owns one supervised MFGraph module process. It resolves the active
 // bundle's manifest at start/restart time, so an activation that switches the
-// current symlink is picked up by the next restart (W3).
+// current symlink is picked up by the next restart .
 type Runtime struct {
 	mgr *module.Manager
 	cfg Config
@@ -91,7 +91,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 }
 
 // Restart restarts the process onto the active bundle after an activation and
-// waits for readiness. It is the W3 health-to-process probe body.
+// waits for readiness. It is the health-to-process probe body.
 func (r *Runtime) Restart(ctx context.Context) (bool, string) {
 	spec, err := r.Spec()
 	if err != nil {

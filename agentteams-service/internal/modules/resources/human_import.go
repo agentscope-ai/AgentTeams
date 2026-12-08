@@ -11,7 +11,7 @@ import (
 )
 
 // HumanIDAnnotation optionally pins human_uid (identity model §2.1); the
-// importer generates a ULID when it is absent (D35-style stable ids).
+// importer generates a ULID when it is absent (-style stable ids).
 const HumanIDAnnotation = "agentteams.io/human-id"
 
 // HumanRecord is one res.humans row.

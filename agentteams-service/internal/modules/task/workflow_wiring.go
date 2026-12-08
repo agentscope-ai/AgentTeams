@@ -8,7 +8,7 @@ import (
 )
 
 // linkProjectWorkflowInstance records the project's default workflow instance
-// on the projects row (16 §4.9: projects.workflow_instance_id = 项目主实例;
+// on the projects row : projects.workflow_instance_id = 项目主实例;
 // 16 L426: no FK, application-layer consistency). It is called inside the same
 // transaction as every default-instance creation path (legacy import, template
 // instantiate, U6 lazy workstream generation) so the link lands atomically.

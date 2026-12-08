@@ -1,4 +1,4 @@
-# signal contract emission, event listing, and retention (W1-a2: real module)
+# signal contract emission, event listing, and retention (-a2: real module)
 from __future__ import annotations
 
 import base64

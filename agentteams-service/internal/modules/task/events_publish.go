@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/audit"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/notify"
 )
 
@@ -22,7 +23,7 @@ var (
 // PublishOutboxEvent writes one externally produced domain event into the
 // transactional outbox (the controller in dual-write mode uses this instead of
 // emitting a file-backed signal only). It returns the outbox row id.
-func (s *Store) PublishOutboxEvent(ctx context.Context, projectUID, taskID, kind string, payload map[string]any) (string, error) {
+func (s *Store) PublishOutboxEvent(ctx context.Context, projectUID, taskID, kind string, payload map[string]any, a Actor) (string, error) {
 	projectUID = strings.TrimSpace(projectUID)
 	if projectUID == "" {
 		return "", ErrInvalidEventRequest
@@ -50,7 +51,12 @@ func (s *Store) PublishOutboxEvent(ctx context.Context, projectUID, taskID, kind
 		if err != nil {
 			return fmt.Errorf("task: publish event: %w", err)
 		}
-		return nil
+		return audit.Record(ctx, tx, audit.Event{
+			RequestID: a.RequestID, ActorType: a.Type, ActorID: a.ID,
+			OnBehalfOfType: a.OnBehalfOfType, OnBehalfOfID: a.OnBehalfOfID,
+			ProjectUID: projectUID, TaskID: strings.TrimSpace(taskID),
+			Action: "event.publish", Decision: "allow", TokenJTI: a.TokenJTI, Client: a.Client,
+		}, now)
 	})
 	if err != nil {
 		return "", err

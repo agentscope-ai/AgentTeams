@@ -30,7 +30,7 @@ type ProjectNode struct {
 
 // CreateProjectNode adds one child node under a project (or under another node).
 // The parent must belong to the same project and the tree is depth-bounded.
-func (s *Store) CreateProjectNode(ctx context.Context, projectUID, parentNodeID, kind, name string, metadata json.RawMessage) (*ProjectNode, error) {
+func (s *Store) CreateProjectNode(ctx context.Context, projectUID, parentNodeID, kind, name string, metadata json.RawMessage, a Actor) (*ProjectNode, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return nil, invalidRequest("task: project node name is required")
@@ -46,39 +46,50 @@ func (s *Store) CreateProjectNode(ctx context.Context, projectUID, parentNodeID,
 		return nil, invalidRequest("task: project node kind too long")
 	}
 	parentNodeID = strings.TrimSpace(parentNodeID)
-	parentPath := ""
-	if parentNodeID != "" {
-		var parentProject, parentPathDB string
-		err := s.DB.QueryRowContext(ctx, "SELECT project_uid, path FROM project_nodes WHERE node_id = ?", parentNodeID).Scan(&parentProject, &parentPathDB)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, invalidRequest("task: parent project node not found")
-		}
-		if err != nil {
-			return nil, fmt.Errorf("task: project node parent: %w", err)
-		}
-		if parentProject != projectUID {
-			return nil, invalidRequest("task: parent project node belongs to another project")
-		}
-		if strings.Count(parentPathDB, "/") >= projectNodeMaxDepth {
-			return nil, invalidRequest("task: project node depth exceeds limit")
-		}
-		parentPath = parentPathDB
-	}
-	id := NewID()
-	path := id
-	if parentPath != "" {
-		path = parentPath + "/" + id
-	}
 	var metaArg any
 	if len(metadata) > 0 && string(metadata) != "null" {
 		metaArg = string(metadata)
 	}
 	now := s.now()
-	if _, err := s.DB.ExecContext(ctx, "INSERT INTO project_nodes (node_id, project_uid, parent_node_id, node_kind, name, path, metadata_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-		id, projectUID, nullStr(parentNodeID), kind, name, path, metaArg, now, now); err != nil {
-		return nil, fmt.Errorf("task: create project node: %w", err)
+	var node *ProjectNode
+	err := s.withTx(ctx, func(tx *sql.Tx) error {
+		parentPath := ""
+		if parentNodeID != "" {
+			var parentProject, parentPathDB string
+			err := tx.QueryRowContext(ctx, "SELECT project_uid, path FROM project_nodes WHERE node_id = ?", parentNodeID).Scan(&parentProject, &parentPathDB)
+			if errors.Is(err, sql.ErrNoRows) {
+				return invalidRequest("task: parent project node not found")
+			}
+			if err != nil {
+				return fmt.Errorf("task: project node parent: %w", err)
+			}
+			if parentProject != projectUID {
+				return invalidRequest("task: parent project node belongs to another project")
+			}
+			if strings.Count(parentPathDB, "/") >= projectNodeMaxDepth {
+				return invalidRequest("task: project node depth exceeds limit")
+			}
+			parentPath = parentPathDB
+		}
+		id := NewID()
+		path := id
+		if parentPath != "" {
+			path = parentPath + "/" + id
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO project_nodes (node_id, project_uid, parent_node_id, node_kind, name, path, metadata_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+			id, projectUID, nullStr(parentNodeID), kind, name, path, metaArg, now, now); err != nil {
+			return fmt.Errorf("task: create project node: %w", err)
+		}
+		if err := auditRecordResource(ctx, tx, a, "project.createNode", projectUID, "", nil, now); err != nil {
+			return err
+		}
+		node = &ProjectNode{NodeID: id, ProjectUID: projectUID, ParentNodeID: parentNodeID, NodeKind: kind, Name: name, Path: path, MetadataJSON: metadata, CreatedAt: now, UpdatedAt: now}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	return &ProjectNode{NodeID: id, ProjectUID: projectUID, ParentNodeID: parentNodeID, NodeKind: kind, Name: name, Path: path, MetadataJSON: metadata, CreatedAt: now, UpdatedAt: now}, nil
+	return node, nil
 }
 
 // ListProjectNodes returns the project tree in path order (stable for UI trees).
@@ -166,7 +177,7 @@ func (h *Handler) createProjectNode(w http.ResponseWriter, r *http.Request) {
 		writeTaskError(w, err)
 		return
 	}
-	node, err := h.Store.CreateProjectNode(r.Context(), p.UID, body.ParentNodeID, body.NodeKind, body.Name, body.Metadata)
+	node, err := h.Store.CreateProjectNode(r.Context(), p.UID, body.ParentNodeID, body.NodeKind, body.Name, body.Metadata, actorOf(r))
 	if err != nil {
 		writeTaskError(w, err)
 		return
@@ -178,27 +189,35 @@ func (h *Handler) createProjectNode(w http.ResponseWriter, r *http.Request) {
 // A leaf-only delete is rejected when children exist: callers must opt into
 // the cascade explicitly. Both paths are one conditional DELETE statement so
 // a concurrent child insert cannot slip between a check and the write.
-func (s *Store) DeleteProjectNode(ctx context.Context, projectUID, nodeID string, recursive bool) (int64, error) {
-	var path string
-	if err := s.DB.QueryRowContext(ctx, "SELECT path FROM project_nodes WHERE node_id = ? AND project_uid = ?", nodeID, projectUID).Scan(&path); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return 0, ErrNotFound
+func (s *Store) DeleteProjectNode(ctx context.Context, projectUID, nodeID string, recursive bool, a Actor) (int64, error) {
+	now := s.now()
+	var n int64
+	err := s.withTx(ctx, func(tx *sql.Tx) error {
+		var path string
+		if err := tx.QueryRowContext(ctx, "SELECT path FROM project_nodes WHERE node_id = ? AND project_uid = ?", nodeID, projectUID).Scan(&path); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrNotFound
+			}
+			return fmt.Errorf("task: project node lookup: %w", err)
 		}
-		return 0, fmt.Errorf("task: project node lookup: %w", err)
-	}
-	var res sql.Result
-	var err error
-	if recursive {
-		res, err = s.DB.ExecContext(ctx, "DELETE FROM project_nodes WHERE project_uid = ? AND (node_id = ? OR path LIKE CONCAT(?, '/%'))", projectUID, nodeID, path)
-	} else {
-		res, err = s.DB.ExecContext(ctx, "DELETE p FROM project_nodes p LEFT JOIN project_nodes c ON c.project_uid = p.project_uid AND c.parent_node_id = p.node_id WHERE p.project_uid = ? AND p.node_id = ? AND c.node_id IS NULL", projectUID, nodeID)
-	}
+		var res sql.Result
+		var err error
+		if recursive {
+			res, err = tx.ExecContext(ctx, "DELETE FROM project_nodes WHERE project_uid = ? AND (node_id = ? OR path LIKE CONCAT(?, '/%'))", projectUID, nodeID, path)
+		} else {
+			res, err = tx.ExecContext(ctx, "DELETE p FROM project_nodes p LEFT JOIN project_nodes c ON c.project_uid = p.project_uid AND c.parent_node_id = p.node_id WHERE p.project_uid = ? AND p.node_id = ? AND c.node_id IS NULL", projectUID, nodeID)
+		}
+		if err != nil {
+			return fmt.Errorf("task: delete project node: %w", err)
+		}
+		n, _ = res.RowsAffected()
+		if n == 0 {
+			return invalidRequest("task: project node has children; delete children first or use recursive")
+		}
+		return auditRecordResource(ctx, tx, a, "project.deleteNode", projectUID, "", nil, now)
+	})
 	if err != nil {
-		return 0, fmt.Errorf("task: delete project node: %w", err)
-	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return 0, invalidRequest("task: project node has children; delete children first or use recursive")
+		return 0, err
 	}
 	return n, nil
 }
@@ -219,7 +238,7 @@ func (h *Handler) deleteProjectNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	recursive := r.URL.Query().Get("recursive") == "1" || r.URL.Query().Get("recursive") == "true"
-	count, err := h.Store.DeleteProjectNode(r.Context(), p.UID, nodeID, recursive)
+	count, err := h.Store.DeleteProjectNode(r.Context(), p.UID, nodeID, recursive, actorOf(r))
 	if err != nil {
 		writeTaskError(w, err)
 		return

@@ -789,6 +789,29 @@ func auditRecord(ctx context.Context, tx *sql.Tx, t *Task, a Actor, action strin
 	}, now)
 }
 
+// auditRecordResource writes one allow row for a write whose subject is a
+// project/team/loop/template rather than a task (task rows keep auditRecord).
+// It runs in the caller transaction so the row is atomic with the write.
+func auditRecordResource(ctx context.Context, tx *sql.Tx, a Actor, action, projectUID, teamUID string, version *int64, now time.Time) error {
+	return audit.Record(ctx, tx, audit.Event{
+		RequestID: a.RequestID, ActorType: a.Type, ActorID: a.ID,
+		OnBehalfOfType: a.OnBehalfOfType, OnBehalfOfID: a.OnBehalfOfID,
+		TeamUID: teamUID, ProjectUID: projectUID, Action: action, Decision: "allow",
+		TokenJTI: a.TokenJTI, Client: a.Client, ResourceVersion: version,
+	}, now)
+}
+
+// RecordAudit writes one standalone audit row (own transaction). The
+// registration-layer guard uses it for deny rows and for the P2 manifest
+// audit fallback; business writes must audit in their own tx instead.
+func (s *Store) RecordAudit(ctx context.Context, e audit.Event) error {
+	if s == nil || s.DB == nil {
+		return errors.New("task: audit store unavailable")
+	}
+	now := s.now()
+	return s.withTx(ctx, func(tx *sql.Tx) error { return audit.Record(ctx, tx, e, now) })
+}
+
 type rowScanner interface{ Scan(dest ...any) error }
 
 func scanTask(r rowScanner) (*Task, error) {

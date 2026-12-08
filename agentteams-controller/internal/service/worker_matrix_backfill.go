@@ -57,12 +57,10 @@ func (s *WorkerMatrixStore) Backfill(ctx context.Context, name string, start Wor
 			through = input.EventID
 		}
 		if key != "" && key != WorkerMatrixEventKey(page.RoomID, gap.Until) && !slices.Contains(state.Pending, key) && !slices.Contains(insert, key) {
-			if group {
+			if input.needsControlRecovery() {
 				state.GroupControls = append(state.GroupControls, key)
-				state.Pending = append(state.Pending, key)
-			} else {
-				insert = append(insert, key)
 			}
+			insert = append(insert, key)
 		}
 	}
 	state.Pending = slices.Insert(state.Pending, before, insert...)

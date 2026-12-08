@@ -163,7 +163,11 @@ def execute(request):
         if action == 'matrix.pending':
             return matrix.pending(request['snapshot'])
         if action == 'matrix.input':
-            return matrix.input(request['event_key'])
+            record = matrix.input(request['event_key'])
+            if request.get('dispatch'):
+                from worker_matrix_state import dispatch_input
+                return dispatch_input(record)
+            return record
         if action == 'matrix.backfill':
             return matrix.backfill(request['snapshot'], request['page'])
         if action == 'matrix.native.get':

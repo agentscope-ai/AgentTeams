@@ -6,10 +6,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "shared/lib"))
 
 from runtime_control import group_control_target
 from group_matrix import GroupRun
-from worker_matrix_state import WorkerMatrix, matrix_event_key
+from worker_matrix_state import WorkerMatrix, dispatch_input, matrix_event_key
 
 
-def test_idle_matrix_sync_delivers_a_late_rejection_even_after_an_ack_retry():
+def test_idle_matrix_sync_queues_the_original_supplement_after_worker_restart():
     from io import BytesIO
     from urllib.error import HTTPError
 
@@ -17,7 +17,7 @@ def test_idle_matrix_sync_delivers_a_late_rejection_even_after_an_ack_retry():
     key = matrix_event_key(room, "$late")
     start = {"process_id": "worker-after-restart", "runtime": "codex", "instance_id": "instance"}
     snapshot = {"state": {"active_start": start, "group_controls": [key]}}
-    record = {"room_id": room, "event_id": "$late", "input": {"type": "com.agentteams.group_control",
+    record = {"room_id": room, "event_id": "$late", "intent": "control", "input": {"type": "com.agentteams.group_control",
               "sender": sender, "content": {"version": 1, "action": "steer", "body": "supplement",
               "targets": [{"agent_id": agent, "run_id": run_id}]}}}
     config = {"member": {"matrixUserId": agent}}
@@ -25,31 +25,26 @@ def test_idle_matrix_sync_delivers_a_late_rejection_even_after_an_ack_retry():
     matrix.load = Mock(return_value=snapshot)
     matrix.input = Mock(return_value=record)
     matrix.group_run = Mock(return_value={"room_id": room, "controllers": [sender], "owner": start, "ended": False})
-    requests = []
-
     def transport(method, path, body=None):
+        assert method == "GET", "Queueing does not send a Matrix read receipt"
         if path.endswith("/whoami"):
             return {"user_id": agent}
         if path.endswith("/state/m.room.encryption/"):
             raise HTTPError(path, 404, "Not found", {}, BytesIO(b'{"errcode":"M_NOT_FOUND"}'))
         if path.endswith("/joined_members"):
             return {"joined": {agent: {}, sender: {}}}
-        assert method == "PUT"
-        requests.append((path, body))
-        if len(requests) == 1:
-            raise OSError("response lost")
-        return {"event_id": "$receipt"}
+        raise AssertionError(path)
 
     def settle(_key, action, **fields):
         assert _key == key
-        if action == "reject_ended":
-            assert fields == {"run_id": run_id}
-            record["execution"] = {"status": "rejected", "reason": "run_ended"}
-        else:
-            assert action == "ack"
-            record["execution"]["acked"] = True
-        return record["execution"].copy()
+        assert action == "queue_ended" and fields == {"run_id": run_id}
+        if not failures:
+            failures.append("write failed")
+            raise OSError("write failed")
+        record.update(intent="message", promoted_for=agent)
+        return {"status": "queued"}
 
+    failures = []
     with patch("group_matrix._config", return_value=config), patch.object(GroupRun, "_matrix_request", side_effect=transport), \
             patch.object(matrix, "group_control", side_effect=settle) as update:
         matrix.recover_group_controls(snapshot)
@@ -58,9 +53,13 @@ def test_idle_matrix_sync_delivers_a_late_rejection_even_after_an_ack_retry():
         matrix.recover_group_controls(snapshot)
         matrix.recover_group_controls(snapshot)
         matrix.recover_group_controls(snapshot)
-    assert len(requests) == 2 and requests[0] == requests[1]
-    assert requests[0][1] == {"request_event_id": "$late", "run_id": run_id, "version": 1,
-                              "status": "rejected", "reason": "run_ended"}
+    assert update.call_count == 2
+    source = dispatch_input(record)
+    assert source["event_id"] == "$late" and source["room_id"] == room
+    assert source["input"] == {"sender": sender, "type": "m.room.message",
+                               "content": {"msgtype": "m.text", "body": "supplement",
+                                           "m.mentions": {"user_ids": [agent]}}}
+    assert record["input"]["type"] == "com.agentteams.group_control"
 
 
 def test_group_supplement_targets_only_the_current_agent_and_run():
@@ -75,6 +74,18 @@ def test_group_supplement_targets_only_the_current_agent_and_run():
     assert group_control_target(raw, "@other:test") is None
     raw["content"]["action"] = "stop"
     assert group_control_target(raw, "@first:test") is None
+
+
+def test_closed_run_leaves_late_controls_to_the_persistent_inbox():
+    ledger, request = Mock(), Mock(return_value={"event_id": "$complete"})
+    run = GroupRun("codex", {"room": "!room:test", "run_id": "a" * 32,
+                            "message_run": "$start", "controllers": ["@human:test"],
+                            "recover_controls": True}, ledger=ledger, request=request)
+    with patch.object(run, "poll") as poll:
+        run.close("completed")
+        poll.assert_not_called()
+    ledger.group_run.assert_called_once_with("a" * 32, "end")
+    assert request.call_args.args[-1]["com.agentteams.execution"]["status"] == "completed"
 
 
 def test_terminal_group_receipt_can_be_delivered_by_a_later_turn():

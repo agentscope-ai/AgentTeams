@@ -11,7 +11,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 )
 
-func TestEndedGroupControlRejectsAnUnclaimedSupplement(t *testing.T) {
+func TestEndedGroupControlQueuesOriginalSupplement(t *testing.T) {
 	f := newMatrixExecutionFixture(t, nil)
 	const room, event, sender, run = "!room:test", "$late", "@human:test", "7be7dc31a236472b91705e045bf3471e"
 	const worker = "runtime-alice"
@@ -39,17 +39,30 @@ func TestEndedGroupControlRejectsAnUnclaimedSupplement(t *testing.T) {
 	if got := request("start", f.h.UpdateGroupRun, map[string]any{"room_id": room, "controllers": []string{sender}}); got.Code != 200 {
 		t.Fatalf("start: %d %s", got.Code, got.Body)
 	}
-	if got := request("reject_ended", f.h.UpdateGroupControl, map[string]any{"run_id": run}); got.Code != 409 {
-		t.Fatalf("an active run must not reject its input: %d %s", got.Code, got.Body)
+	if got := request("queue_ended", f.h.UpdateGroupControl, map[string]any{"run_id": run}); got.Code != 409 {
+		t.Fatalf("an active run must not queue its supplement: %d %s", got.Code, got.Body)
 	}
 	if got := request("end", f.h.UpdateGroupRun, map[string]any{}); got.Code != 200 {
 		t.Fatalf("end: %d %s", got.Code, got.Body)
 	}
-	for _, action := range []string{"reject_ended", "reject_ended", "claim"} {
-		got := sessionBody(t, request(action, f.h.UpdateGroupControl, map[string]any{"run_id": run}))
-		if got["apply"] != false || got["status"] != "rejected" || got["reason"] != "run_ended" {
-			t.Fatalf("%s: %+v", action, got)
+	for range 2 {
+		got := sessionBody(t, request("queue_ended", f.h.UpdateGroupControl, map[string]any{"run_id": run}))
+		if got["apply"] != false || got["status"] != "queued" {
+			t.Fatalf("queue: %+v", got)
 		}
+	}
+	key := service.WorkerMatrixEventKey(room, event)
+	stored, err := f.h.store.Input(t.Context(), worker, key)
+	if err != nil || stored.EventID != event || stored.Input.Type != service.GroupControlEvent ||
+		stored.Input.Sender != sender || stored.Input.Content["body"] != "additional input" ||
+		stored.Intent != "message" || stored.Work == nil || stored.Work.Kind != "message" ||
+		stored.NativeCommit != nil || len(stored.Execution) != 0 {
+		t.Fatalf("queued original event without native read: %+v %v", stored, err)
+	}
+	_, etag, _ = f.h.store.Load(t.Context(), worker)
+	state, _, err := f.h.store.Ingest(t.Context(), worker, f.start, etag, service.WorkerMatrixConsumer{}, []service.WorkerMatrixInput{input}, nil)
+	if err != nil || len(state.Pending) != 2 || state.Pending[1] != key {
+		t.Fatalf("replaying the original event must keep one pending supplement: %+v %v", state, err)
 	}
 }
 

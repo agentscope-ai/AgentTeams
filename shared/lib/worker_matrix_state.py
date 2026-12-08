@@ -10,12 +10,27 @@ import subprocess
 import urllib.error
 from urllib.parse import quote
 
+from runtime_control import GROUP_CONTROL_EVENT
 from task_recovery import Recovery, RecoveryConflict, RecoveryUnavailable
 
 
 def matrix_event_key(room_id, event_id):
     return hashlib.sha256(json.dumps([room_id, event_id], ensure_ascii=False,
                                      separators=(",", ":")).encode()).hexdigest()
+
+
+def dispatch_input(record):
+    """Render a promoted control as ordinary input without changing its Matrix identity."""
+    if not record or not record.get("promoted_for"):
+        return record
+    source = record["input"]
+    content = dict(source["content"])
+    if source["type"] == GROUP_CONTROL_EVENT:
+        content = {"msgtype": "m.text", "body": content["body"],
+                   "m.mentions": {"user_ids": [record["promoted_for"]]}}
+    else:
+        content.pop("com.agentteams.control", None)
+    return {**record, "input": {**source, "type": "m.room.message", "content": content}}
 
 
 class WorkerMatrix:
@@ -152,7 +167,7 @@ class WorkerMatrix:
     def pending(self, snapshot):
         # The server resolves the Worker prefix from authenticated identity.
         # Native adapters cannot supply another Worker's storage path.
-        return [self.recovery.request("GET", "runtime/matrix/events/" + key)
+        return [dispatch_input(self.recovery.request("GET", "runtime/matrix/events/" + key))
                 for key in snapshot["state"]["pending"]]
 
     def recover_group_controls(self, snapshot):
@@ -168,7 +183,8 @@ class WorkerMatrix:
             except (RecoveryConflict, RecoveryUnavailable):
                 continue  # A later sync retries the durable pending entry.
             if record:
-                settled = GroupRun.recover_pending(self, snapshot["state"]["active_start"], record) or settled
+                direct = record["input"]["type"] == "m.room.message"
+                settled = GroupRun.recover_pending(self, snapshot["state"]["active_start"], record, direct=direct) or settled
         return self.load() if settled else snapshot
 
     def input(self, key):

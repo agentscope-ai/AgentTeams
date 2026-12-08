@@ -107,9 +107,13 @@ func (h *WorkerMatrixHandler) UpdateGroupControl(w http.ResponseWriter, r *http.
 		h.writeError(w, err)
 		return
 	}
+	if input.PromotedFor != "" && (request.Action == "queue_ended" || request.Action == "claim") {
+		httputil.WriteJSON(w, 200, map[string]any{"apply": false, "status": "queued"})
+		return
+	}
 	direct := input.DirectExecutionControl()
 	if input.Intent != "control" || (input.Input.Type != service.GroupControlEvent &&
-		(direct == nil || (request.Action != "reject_ended" && request.Action != "ack"))) {
+		(direct == nil || request.Action != "queue_ended")) {
 		writeError(w, 409, "group control input required")
 		return
 	}
@@ -120,6 +124,7 @@ func (h *WorkerMatrixHandler) UpdateGroupControl(w http.ResponseWriter, r *http.
 	}
 	before := control
 	apply := false
+	queued := false
 	switch request.Action {
 	case "claim":
 		if control.Status == "" {
@@ -144,29 +149,39 @@ func (h *WorkerMatrixHandler) UpdateGroupControl(w http.ResponseWriter, r *http.
 			return
 		}
 		control.Status, control.Reason = request.Status, request.Reason
-	case "reject_ended":
+	case "queue_ended", "reject_ended":
 		record, _, err := h.store.GroupRun(ctx, name, request.RunID)
 		if err != nil {
 			h.writeError(w, err)
 			return
 		}
+		action, _ := input.Input.Content["action"].(string)
 		targets, _ := input.Input.Content["targets"].([]any)
 		targeted := slices.ContainsFunc(targets, func(value any) bool {
 			target, ok := value.(map[string]any)
 			return ok && account != "" && target["agent_id"] == account && target["run_id"] == request.RunID
 		})
 		if direct != nil {
-			targeted = account != "" && direct["agent_id"] == account && direct["run_id"] == request.RunID &&
-				direct["action"] == "steer"
+			action, _ = direct["action"].(string)
+			targeted = account != "" && direct["agent_id"] == account && direct["run_id"] == request.RunID
 		}
-		if !targeted || input.RoomID != record.RoomID || !slices.Contains(record.Controllers, input.Input.Sender) ||
+		if !targeted || (request.Action == "queue_ended" && action != "steer") ||
+			(request.Action == "reject_ended" && action != "stop") ||
+			input.RoomID != record.RoomID || !slices.Contains(record.Controllers, input.Input.Sender) ||
 			(!record.Ended && record.Owner == start) {
 			writeError(w, 409, "control does not match an ended group run")
 			return
 		}
-		// A native process may already have applied a claimed input. Preserve
-		// that outcome and only settle requests which never acquired a claim.
-		if control.Status == "" && input.NativeCommit == nil {
+		// A claimed action can be queued only when the native adapter
+		// confirmed that the turn had already closed without applying it.
+		if request.Action == "queue_ended" && input.NativeCommit == nil &&
+			(control.Status == "" || (control.Status == "rejected" && !control.Acked &&
+				control.Reason == "run_ending")) {
+			input.PromotedFor, input.Intent = account, "message"
+			input.Work = &service.WorkerMatrixWork{Kind: "message"}
+			input.Execution = nil
+			queued = true
+		} else if request.Action == "reject_ended" && control.Status == "" && input.NativeCommit == nil {
 			control.Owner, control.Status, control.Reason = start, "rejected", "run_ended"
 		}
 	case "ack":
@@ -181,6 +196,8 @@ func (h *WorkerMatrixHandler) UpdateGroupControl(w http.ResponseWriter, r *http.
 	}
 	if control != before {
 		input.Execution, _ = json.Marshal(control)
+	}
+	if queued || control != before {
 		body, err := json.Marshal(input)
 		strict, ok := h.deps.OSS.(conditionalWriter)
 		if err != nil || !ok {
@@ -195,6 +212,10 @@ func (h *WorkerMatrixHandler) UpdateGroupControl(w http.ResponseWriter, r *http.
 			}
 			return
 		}
+	}
+	if queued {
+		httputil.WriteJSON(w, 200, map[string]any{"apply": false, "status": "queued"})
+		return
 	}
 	if apply && !handoffClaimStillOpen(w, r, h.deps.OSS, name, start) {
 		return

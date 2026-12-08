@@ -76,10 +76,10 @@ type Config struct {
 	// ServiceID identifies this instance (upgrade lease holder, audit
 	// correlation). Default: DefaultServiceID.
 	ServiceID string
-	// ResDSN is the MySQL/OceanBase DSN for the res schema.
+	// ResDSN is the seekdb/OceanBase DSN (MySQL-compatible protocol) for the res schema.
 	// Required when Enabled. No default: credentials from the environment.
 	ResDSN string
-	// OpsDSN is the MySQL/OceanBase DSN for the ops schema.
+	// OpsDSN is the seekdb/OceanBase DSN (MySQL-compatible protocol) for the ops schema.
 	// Required when Enabled. No default.
 	OpsDSN string
 	// ControllerURL is the base URL of agentteams-controller's internal

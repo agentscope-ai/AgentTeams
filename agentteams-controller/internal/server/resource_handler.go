@@ -2034,6 +2034,8 @@ func workerToResponse(w *v1beta1.Worker) WorkerResponse {
 		LastRunAt:                    w.Status.LastRunAt,
 		LastFinishAt:                 w.Status.LastFinishAt,
 		SkillWarnings:                w.Status.SkillWarnings,
+		MatrixSyncReady:              w.Status.MatrixSyncReady,
+		MatrixSyncReadyAt:            w.Status.MatrixSyncReadyAt,
 	}
 	if backend.SupportsAutonomousChecks(w.Spec.Runtime) {
 		setAutonomousChecks(&resp, agentconfig.ResolveLLMHeartbeat(w.Spec.LlmHeartbeatEnabled, nil))

@@ -125,6 +125,11 @@ type Config struct {
 	TaskForgeDualWriteRequired bool
 	// TaskForgeStopMetaWrites freezes task meta commits (stop window,).
 	TaskForgeStopMetaWrites bool
+	// TaskDispatchRequireMatrixReady gates task handoff creation and Matrix
+	// assignment delivery on the recipient Harness having reported
+	// matrixSyncReady for its current runtime start (#1819 R1/R2 gate).
+	// Off by default: legacy runtimes never report it.
+	TaskDispatchRequireMatrixReady bool
 
 	// Provider selection (driven by Helm values)
 	GatewayProvider string // "higress"     | "ai-gateway"
@@ -416,21 +421,22 @@ func LoadConfig() *Config {
 		EntryExternalURL:    os.Getenv("AGENTTEAMS_ENTRY_EXTERNAL_URL"),
 		DashboardURL:        os.Getenv("AGENTTEAMS_DASHBOARD_URL"),
 
-		TaskForgeURL:               taskForgeURL,
-		TaskForgeClaimsSecret:      taskForgeSecret,
-		TaskForgeClaimsAudience:    taskForgeAudience,
-		TaskForgeTimeout:           taskForgeTimeout,
-		TaskForgeToken:             os.Getenv("AGENTTEAMS_TASKFORGE_INTERNAL_TOKEN"),
-		TaskForgeEnabled:           taskForgeURL != "",
-		TaskForgeTaskListCutover:   envBoolDefault("AGENTTEAMS_TASKFORGE_TASK_LIST_CUTOVER", false),
-		TaskForgeDualWrite:         envBoolDefault("AGENTTEAMS_TASKFORGE_DUAL_WRITE", false),
-		TaskForgeRoutesCutover:     envBoolDefault("AGENTTEAMS_TASKFORGE_ROUTES_CUTOVER", false),
-		TaskForgeReadCutover:       envBoolDefault("AGENTTEAMS_TASKFORGE_READ_CUTOVER", false),
-		TaskForgeMetaCutover:       envBoolDefault("AGENTTEAMS_TASKFORGE_META_CUTOVER", false),
-		TaskForgeTaskV1Backend:     envOrDefault("AGENTTEAMS_TASKFORGE_TASK_V1_BACKEND", "file"),
-		TaskForgeDualWriteRequired: envBoolDefault("AGENTTEAMS_TASKFORGE_DUAL_WRITE_REQUIRED", false),
-		TaskForgeStopMetaWrites:    envBoolDefault("AGENTTEAMS_TASKFORGE_STOP_META_WRITES", false),
-		TaskForgeRecoveryCutover:   envBoolDefault("AGENTTEAMS_TASKFORGE_RECOVERY_CUTOVER", false),
+		TaskForgeURL:                   taskForgeURL,
+		TaskForgeClaimsSecret:          taskForgeSecret,
+		TaskForgeClaimsAudience:        taskForgeAudience,
+		TaskForgeTimeout:               taskForgeTimeout,
+		TaskForgeToken:                 os.Getenv("AGENTTEAMS_TASKFORGE_INTERNAL_TOKEN"),
+		TaskForgeEnabled:               taskForgeURL != "",
+		TaskForgeTaskListCutover:       envBoolDefault("AGENTTEAMS_TASKFORGE_TASK_LIST_CUTOVER", false),
+		TaskForgeDualWrite:             envBoolDefault("AGENTTEAMS_TASKFORGE_DUAL_WRITE", false),
+		TaskForgeRoutesCutover:         envBoolDefault("AGENTTEAMS_TASKFORGE_ROUTES_CUTOVER", false),
+		TaskForgeReadCutover:           envBoolDefault("AGENTTEAMS_TASKFORGE_READ_CUTOVER", false),
+		TaskForgeMetaCutover:           envBoolDefault("AGENTTEAMS_TASKFORGE_META_CUTOVER", false),
+		TaskForgeTaskV1Backend:         envOrDefault("AGENTTEAMS_TASKFORGE_TASK_V1_BACKEND", "file"),
+		TaskForgeDualWriteRequired:     envBoolDefault("AGENTTEAMS_TASKFORGE_DUAL_WRITE_REQUIRED", false),
+		TaskForgeStopMetaWrites:        envBoolDefault("AGENTTEAMS_TASKFORGE_STOP_META_WRITES", false),
+		TaskForgeRecoveryCutover:       envBoolDefault("AGENTTEAMS_TASKFORGE_RECOVERY_CUTOVER", false),
+		TaskDispatchRequireMatrixReady: envBoolDefault("AGENTTEAMS_TASK_DISPATCH_REQUIRE_MATRIX_READY", false),
 
 		GatewayProvider: envOrDefault("AGENTTEAMS_GATEWAY_PROVIDER", "higress"),
 		StorageProvider: envOrDefault("AGENTTEAMS_STORAGE_PROVIDER", "minio"),

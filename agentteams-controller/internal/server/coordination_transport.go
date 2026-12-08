@@ -307,6 +307,15 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 			return
 		}
 		if d.Transport == "matrix" {
+			if h.deps.TaskDispatchRequireMatrixReady && coordinationDispatchGatedKind(e.Kind) {
+				recipient, lookupErr := h.worker(ctx, e.RecipientName)
+				if lookupErr != nil || !matrixSyncReadyForWorker(ctx, h.deps.OSS, recipient) {
+					// Keep the delivery queued until the recipient Harness reports
+					// Matrix sync readiness for its current runtime start.
+					d.Error = ""
+					return
+				}
+			}
 			pending, err := h.taskResultPublicationPending(ctx, e, p, t)
 			if err != nil {
 				d.Error = "upstream stage publication state unavailable"

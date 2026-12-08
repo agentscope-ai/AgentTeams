@@ -10,6 +10,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
+	"k8s.io/client-go/tools/record"
 )
 
 // mockDockerAPI creates a test HTTP server that simulates Docker Engine API responses.
@@ -445,8 +448,10 @@ func TestDockerCreatePullsImage(t *testing.T) {
 // field of every POST /containers/create request. Other endpoints return the
 // minimum responses required to make DockerBackend.Create succeed.
 type capturedCreateBodies struct {
-	srv    *httptest.Server
-	images []string
+	srv         *httptest.Server
+	images      []string
+	binds       [][]string
+	volumeNames []string
 }
 
 func (c *capturedCreateBodies) lastImage() string {
@@ -456,7 +461,7 @@ func (c *capturedCreateBodies) lastImage() string {
 	return c.images[len(c.images)-1]
 }
 
-func captureCreateImagesServer(t *testing.T) *capturedCreateBodies {
+func captureCreateImagesServer(t *testing.T, volumeStatus int) *capturedCreateBodies {
 	t.Helper()
 	captured := &capturedCreateBodies{}
 
@@ -464,12 +469,26 @@ func captureCreateImagesServer(t *testing.T) *capturedCreateBodies {
 	mux.HandleFunc("GET /images/", func(w http.ResponseWriter, _ *http.Request) {
 		json.NewEncoder(w).Encode(map[string]string{"Id": "sha256-x"})
 	})
-	mux.HandleFunc("POST /containers/create", func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]interface{}
-		json.NewDecoder(r.Body).Decode(&body)
-		if img, ok := body["Image"].(string); ok {
-			captured.images = append(captured.images, img)
+	mux.HandleFunc("POST /volumes/create", func(w http.ResponseWriter, r *http.Request) {
+		var body struct{ Name string }
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
 		}
+		captured.volumeNames = append(captured.volumeNames, body.Name)
+		w.WriteHeader(volumeStatus)
+		if volumeStatus != http.StatusCreated {
+			_, _ = io.WriteString(w, `{"message":"volume driver unavailable"}`)
+		}
+	})
+	mux.HandleFunc("POST /containers/create", func(w http.ResponseWriter, r *http.Request) {
+		var body dockerCreatePayload
+		json.NewDecoder(r.Body).Decode(&body)
+		captured.images = append(captured.images, body.Image)
+		var binds []string
+		if body.HostConfig != nil {
+			binds = body.HostConfig.Binds
+		}
+		captured.binds = append(captured.binds, binds)
 		w.WriteHeader(http.StatusCreated)
 		json.NewEncoder(w).Encode(map[string]string{"Id": "sha256-test"})
 	})
@@ -488,6 +507,98 @@ func captureCreateImagesServer(t *testing.T) *capturedCreateBodies {
 
 	captured.srv = httptest.NewServer(mux)
 	return captured
+}
+
+func TestDockerCreateKeepsWorkerVolumeOnReplacement(t *testing.T) {
+	captured := captureCreateImagesServer(t, http.StatusCreated)
+	defer captured.srv.Close()
+	d := &DockerBackend{
+		client:          &http.Client{Transport: &testTransport{serverURL: captured.srv.URL}},
+		containerPrefix: "test-worker-",
+	}
+	ctx := context.Background()
+	req := CreateRequest{
+		Name: "reviewer", Runtime: RuntimeCodex, Image: "codex:test",
+		Labels: map[string]string{"agentteams.io/worker": "reviewer"},
+	}
+	if _, err := d.Create(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	req.Image = "codex:updated"
+	if _, err := d.Create(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	if len(captured.volumeNames) != 2 || captured.volumeNames[0] != "test-worker-reviewer-volume" || captured.volumeNames[1] != captured.volumeNames[0] {
+		t.Fatalf("expected the same volume on both creates, got %v", captured.volumeNames)
+	}
+	for i, binds := range captured.binds {
+		if len(binds) != 1 || binds[0] != "test-worker-reviewer-volume:/opt/agent-data" {
+			t.Errorf("container creation %d used mounts %v", i+1, binds)
+		}
+	}
+}
+
+func TestDockerCreateWorkerVolumeScope(t *testing.T) {
+	for _, tc := range []struct {
+		runtime string
+		enabled bool
+	}{
+		{RuntimeCodex, true}, {RuntimeQwenPaw, true}, {RuntimeHermes, true},
+		{RuntimeDeepSeekHarness, true}, {RuntimeOpenHuman, true}, {RuntimeClaudeCode, true},
+		{RuntimeOpenClaw, false}, {RuntimeOpenCode, false}, {RuntimeQoder, false}, {RuntimeCopaw, false},
+	} {
+		t.Run(tc.runtime, func(t *testing.T) {
+			captured := captureCreateImagesServer(t, http.StatusCreated)
+			defer captured.srv.Close()
+			d := newTestDockerBackend(t, captured.srv.URL)
+			for _, worker := range []bool{true, false} {
+				labels := map[string]string{}
+				if worker {
+					labels[v1beta1.LabelWorker] = "alice"
+				}
+				capturedBefore := len(captured.volumeNames)
+				if _, err := d.Create(context.Background(), CreateRequest{
+					Name: "alice", Runtime: tc.runtime, Image: "test:local", Labels: labels,
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if got, want := len(captured.volumeNames) > capturedBefore, worker && tc.enabled; got != want {
+					t.Fatalf("volume created for worker=%t runtime=%s: got %t, want %t", worker, tc.runtime, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestDockerCreateStartsCodexWorkerWithoutVolumeAndRecordsWarning(t *testing.T) {
+	captured := captureCreateImagesServer(t, http.StatusInternalServerError)
+	defer captured.srv.Close()
+	recorder := record.NewFakeRecorder(1)
+	d := &DockerBackend{
+		config:          DockerConfig{EventRecorder: recorder},
+		client:          &http.Client{Transport: &testTransport{serverURL: captured.srv.URL}},
+		containerPrefix: "test-worker-",
+	}
+	result, err := d.Create(context.Background(), CreateRequest{
+		Name: "reviewer", Runtime: RuntimeCodex, Image: "codex:test",
+		Labels: map[string]string{v1beta1.LabelWorker: "reviewer"},
+		Owner:  &v1beta1.Worker{},
+	})
+	if err != nil || result.Status != StatusRunning {
+		t.Fatalf("expected the worker to start without a volume, got %+v, %v", result, err)
+	}
+	if len(captured.binds) != 1 || len(captured.binds[0]) != 0 {
+		t.Fatalf("expected the failed volume to be omitted, got %v", captured.binds)
+	}
+	select {
+	case warning := <-recorder.Events:
+		if !strings.HasPrefix(warning, "Warning WorkerVolumeCreateFailed ") ||
+			!strings.Contains(warning, "test-worker-reviewer-volume") || !strings.Contains(warning, "volume driver unavailable") {
+			t.Fatalf("unexpected warning: %s", warning)
+		}
+	default:
+		t.Fatal("no Warning event recorded")
+	}
 }
 
 func TestDockerStatus(t *testing.T) {
@@ -709,7 +820,7 @@ func TestDockerCreateResolvesImageFromRuntime(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			capturedImages := captureCreateImagesServer(t)
+			capturedImages := captureCreateImagesServer(t, http.StatusCreated)
 			defer capturedImages.srv.Close()
 
 			b := &DockerBackend{
@@ -753,7 +864,7 @@ func TestDockerCreateResolvesImageFromRuntime(t *testing.T) {
 // the built-in agentteams-copaw-worker:latest fallback. test-29 does not
 // cover this case because it explicitly pins spec.image.
 func TestDockerCreateRecreationKeepsLegacyCopawImage(t *testing.T) {
-	capturedImages := captureCreateImagesServer(t)
+	capturedImages := captureCreateImagesServer(t, http.StatusCreated)
 	defer capturedImages.srv.Close()
 
 	// Same image test-29 pins as the legacy fingerprint (old chart default

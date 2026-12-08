@@ -40,6 +40,10 @@ func (h *GatewayHandler) ManageAI(w http.ResponseWriter, r *http.Request) {
 		if name != "" {
 			value["name"] = name
 		}
+		if _, hasDescription := value["description"]; resource == "providers" && hasDescription {
+			httputil.WriteError(w, 400, "use the model asset API to save a description")
+			return
+		}
 		if err := validateAIManagement(resource, value, r.Method == http.MethodPut); err != "" {
 			httputil.WriteError(w, 400, err)
 			return
@@ -62,17 +66,35 @@ func (h *GatewayHandler) ManageAI(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, status, "gateway rejected the operation")
 		return
 	}
-	if len(response) == 0 {
-		w.WriteHeader(status)
-		return
-	}
 	var value interface{}
-	if json.Unmarshal(response, &value) != nil {
+	if len(response) != 0 && json.Unmarshal(response, &value) != nil {
 		httputil.WriteError(w, 502, "invalid gateway response")
 		return
 	}
 	if resource == "providers" {
+		if r.Method == http.MethodDelete && h.resources != nil {
+			if result, ok := value.(map[string]any); ok && result["success"] == false {
+				httputil.WriteError(w, 502, "gateway rejected the operation")
+				return
+			}
+			if err := h.resources.saveModelDescription(r.Context(), name, ""); err != nil {
+				httputil.WriteError(w, 503, "connection deleted, but its description could not be cleared")
+				return
+			}
+		}
+		if r.Method == http.MethodGet && value != nil {
+			descriptions, _, err := h.resources.modelDescriptions(r.Context())
+			if err != nil {
+				httputil.WriteError(w, 503, "connection descriptions could not be read")
+				return
+			}
+			addModelDescriptions(value, descriptions)
+		}
 		maskProviderTokens(value)
+	}
+	if value == nil {
+		w.WriteHeader(status)
+		return
 	}
 	if resource == "routes" {
 		if envelope, ok := value.(map[string]interface{}); ok {
@@ -107,6 +129,9 @@ func validateAIManagement(resource string, value map[string]interface{}, update 
 		return "name is required"
 	}
 	if resource == "providers" {
+		if !update && !newModelConnectionID.MatchString(textField(value["name"])) {
+			return "connection ID must be 1–40 lowercase ASCII letters, digits or hyphens, and start and end with a letter or digit"
+		}
 		if v, exists := value["type"]; (!update || exists) && !nonempty(v) {
 			return "provider type is required"
 		}

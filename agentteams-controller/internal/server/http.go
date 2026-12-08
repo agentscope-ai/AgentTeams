@@ -592,6 +592,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("GET /api/v1/gateway/model-probe-policy", mw.RequireAuthz(authpkg.ActionGet, "gateway", nil)(http.HandlerFunc(rh.GetModelProbePolicy)))
 	mux.Handle("PUT /api/v1/gateway/model-probe-policy", mw.RequireAuthz(authpkg.ActionUpdate, "gateway", nil)(http.HandlerFunc(rh.PutModelProbePolicy)))
 	gh := NewGatewayHandler(deps.Gateway)
+	gh.resources = rh
 	managerMCPHandler := mw.Authenticate(managerMCP(deps))
 	mux.Handle("POST /api/v1/gateway/manager-mcp/service-sources", managerMCPHandler)
 	mux.Handle("GET /api/v1/gateway/manager-mcp/mcpServer", managerMCPHandler)

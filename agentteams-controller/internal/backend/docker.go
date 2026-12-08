@@ -23,6 +23,9 @@ import (
 	"time"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/record"
 )
 
 // DockerConfig holds Docker backend configuration.
@@ -39,6 +42,7 @@ type DockerConfig struct {
 	OpenCodeWorkerImage        string
 	ClaudeCodeWorkerImage      string
 	DefaultNetwork             string // default Docker network (default "agentteams-net")
+	EventRecorder              record.EventRecorder
 }
 
 // DockerBackend manages worker containers via the Docker Engine API over a Unix socket.
@@ -217,6 +221,20 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 		// Use the exact inspected image even if the local tag is updated concurrently.
 		req.Image = inspected.ID
 	}
+	if SupportsDockerWorkerVolume(req.Runtime) && req.Labels[v1beta1.LabelWorker] != "" {
+		volumeName := containerName + "-volume"
+		// Docker reuses an existing local volume with this name on replacement.
+		// Create explicitly so a volume-only failure does not block container startup.
+		if err := d.ensureWorkerVolume(ctx, volumeName); err != nil {
+			message := fmt.Sprintf("Starting Worker %s without persistent Docker volume %s: %v", req.Name, volumeName, err)
+			log.Printf("[WARN] [Docker] %s", message)
+			if owner, ok := req.Owner.(runtime.Object); ok && cfg.EventRecorder != nil {
+				cfg.EventRecorder.Event(owner, corev1.EventTypeWarning, "WorkerVolumeCreateFailed", message)
+			}
+		} else {
+			req.Volumes = append(req.Volumes, VolumeMount{HostPath: volumeName, ContainerPath: "/opt/agent-data"})
+		}
+	}
 
 	// Detect console port from env (for CoPaw workers)
 	consolePort := ""
@@ -291,6 +309,32 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 
 		return nil, fmt.Errorf("start after create: %w", startErr)
 	}
+}
+
+func (d *DockerBackend) ensureWorkerVolume(ctx context.Context, name string) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	var body bytes.Buffer
+	if err := json.NewEncoder(&body).Encode(map[string]string{"Name": name}); err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://localhost/volumes/create", &body)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := d.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		message, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("Docker API status %d: %s", resp.StatusCode, strings.TrimSpace(string(message)))
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return nil
 }
 
 func dockerAuthVolumeName(containerName string) string {

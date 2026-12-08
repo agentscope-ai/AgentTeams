@@ -141,6 +141,10 @@ credentials:
   llmBaseUrl: https://your-provider.example.com/v1
 ```
 
+模型连接描述是可选的展示信息。Controller 使用单个 `agentteams-model-connection-metadata`
+ConfigMap，在 `descriptions.json` 中保存连接 ID 到描述的映射，供 Dashboard 和 Manager 共用。
+迁移安装时如需保留描述，请一并保留此 ConfigMap。不要在描述中填写凭据。
+
 内网模型的连接测试可在 Dashboard **模型 → 内网白名单** 中动态放行，仅管理员可修改。
 Controller 将策略保存到当前 namespace 的 `agentteams-model-probe-policy` ConfigMap，新增或移除后，后续测试立即生效，无需重启。
 读取使用 API Server 的最新配置，避免 informer 缓存延迟；迁移安装时请保留这个 ConfigMap。

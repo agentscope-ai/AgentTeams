@@ -82,6 +82,28 @@ func (h *CoordinationHandler) enqueue(ctx context.Context, event coordinationEve
 	data, _ := json.Marshal(delivery)
 	if err := h.deps.OSS.PutObjectIfAbsent(ctx, coordinationPending+resolved.ID+".json", data); err != nil {
 		if errors.Is(err, oss.ErrPreconditionFailed) {
+			// A concurrent admission won the create race. Re-read the stored
+			// event: an identical payload is the same admission (reused), not a
+			// client error. Only a different payload keeps the conflict.
+			for _, prefix := range []string{coordinationDone, coordinationPending} {
+				data, getErr := h.deps.OSS.GetObject(ctx, prefix+resolved.ID+".json")
+				if getErr != nil {
+					continue
+				}
+				var raced coordinationDelivery
+				if json.Unmarshal(data, &raced) != nil {
+					return fail(503, "invalid coordination record")
+				}
+				previous, _ := json.Marshal(raced.Event)
+				current, _ := json.Marshal(resolved)
+				if !bytes.Equal(previous, current) {
+					return fail(409, "coordination identity already has a different payload")
+				}
+				if prefix == coordinationPending {
+					h.wakeRunner()
+				}
+				return coordinationAdmission{Accepted: true, EventID: resolved.ID, Recipient: resolved.RecipientName, Reused: true}, nil
+			}
 			return fail(409, "coordination admission raced; retry unchanged event")
 		}
 		return fail(503, "coordination queue unavailable")

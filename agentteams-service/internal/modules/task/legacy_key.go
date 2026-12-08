@@ -15,7 +15,7 @@ func clampProjectKey(key string) string {
 }
 
 // legacyProjectKey resolves the project key of one legacy image, preferring
-// project_id (design 28 §7.1), then the camelCase projectId spelling the
+// project_id (task/v1 design), then the camelCase projectId spelling the
 // 2026-07 corpus slice uses, and finally title for task-only images without
 // either id (F-C: camelCase metas must key off projectId, not title).
 func legacyProjectKey(legacy map[string]any) string {

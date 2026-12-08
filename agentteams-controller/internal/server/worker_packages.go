@@ -8,7 +8,7 @@
 // The deployment-level views (the worker CR, the skill catalog) cannot see
 // this half — the workbench has no way to show "which packages does this
 // Pi worker have, and let me add one". The controller resolves the worker,
-// enforces the same read boundary as the worker plugin registry (W8:
+// enforces the same read boundary as the worker plugin registry (
 // 404, never 403, so worker existence cannot be probed), authenticates
 // against the worker's own management surface with the worker gateway key
 // it issued (zero new credential surface), and forwards over loopback.
@@ -138,7 +138,7 @@ func (p *workerPackagesProxy) defaultWorkerBaseURL(name string, env map[string]s
 }
 
 // serve performs the shared request pipeline: name validation,
-// embedded-mode gate, worker resolution, the pi runtime guard, the W8
+// embedded-mode gate, worker resolution, the pi runtime guard, the 
 // team boundary, the credential lookup, and the upstream dial with the
 // action-specific status mapping (see the package doc).
 func (p *workerPackagesProxy) serve(w http.ResponseWriter, r *http.Request) {

@@ -38,7 +38,7 @@ func (h *Handler) getTaskCheckpoint(w http.ResponseWriter, r *http.Request) {
 }
 
 // The wildcard captures the ":restore" suffix (canonical 21/26 path form).
-// B13-1: dry-run and execute share the planner; the response carries the
+// dry-run and execute share the planner; the response carries the
 // RestorePlan (kind field_only/resume/reopen/blocked). If-Match sets the
 // CAS version (409 conflict_version on mismatch).
 func (h *Handler) restoreTaskCheckpoint(w http.ResponseWriter, r *http.Request) {
@@ -72,7 +72,7 @@ func (h *Handler) restoreTaskCheckpoint(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if body.DryRun {
-		// Keep the pre-B13 top-level fields for existing clients while
+		// Keep the pre- top-level fields for existing clients while
 		// exposing the full planner result under plan.
 		writeJSON(w, http.StatusOK, map[string]any{
 			"dry_run": true, "checkpoint_id": cpid,
@@ -84,7 +84,7 @@ func (h *Handler) restoreTaskCheckpoint(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{"restore": plan, "task": toView(t)})
 }
 
-// reopenTask serves POST /tasks/{id}/reopen (B13-1): reopens a terminal
+// reopenTask serves POST /tasks/{id}/reopen : reopens a terminal
 // task as a new attempt from a checkpoint (latest when checkpoint_id is
 // empty). Requires an approved "reopen" approval (reviewer/lead);
 // If-Match sets the CAS version.

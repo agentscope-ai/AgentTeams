@@ -70,7 +70,7 @@ def deliver_event(kind: str, **event: Any) -> dict[str, Any] | None:
                 "eventId": data.get("matrix_event_id") or "api-" + data["event_id"],
                 "deliveryId": data["event_id"], "reused": bool(data.get("reused"))}
     except urllib.error.HTTPError as exc:
-        # Delivery unconfirmed (DEF-COORD-503 face 4): return None so the
+        # Delivery unconfirmed (face 4): return None so the
         # caller falls back to the Matrix direct send of the same logical
         # event (same txid dedup) instead of suppressing it on an API
         # failure.

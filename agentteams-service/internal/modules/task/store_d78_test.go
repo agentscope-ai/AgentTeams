@@ -10,7 +10,7 @@ import (
 )
 
 // TestD78WorkflowEventWriter verifies that a status transition writes the
-// associated workflow_events row (D78: task_event_id link) inside the same
+// associated workflow_events row (: task_event_id link) inside the same
 // transaction, and that the env flag is required.
 func TestD78WorkflowEventWriter(t *testing.T) {
 	t.Setenv("AGENTTEAMS_SERVICE_D78_WORKFLOW_EVENTS", "1")

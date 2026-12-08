@@ -150,7 +150,7 @@ func TestL1AdminRegression(t *testing.T) {
 		putProject(store, "teams/team-b/shared/projects/p-b/meta.json", map[string]any{"project_id": "p-b", "team_id": "team-b", "title": "Regression", "status": "active", "plan_type": "dag", "tasks": []any{}})
 		request(t, s, "alice", "GET", "/api/v1/projects/p-b/workflow", "", 200)
 		request(t, s, "bob", "GET", "/api/v1/projects/p-b/workflow", "", 404)
-		// U4-4: the legacy lifecycle write routes were removed; pause and
+		// the legacy lifecycle write routes were removed; pause and
 		// resume 404 without touching the meta object.
 		request(t, s, "alice", "POST", "/api/v1/projects/p-b/pause", "{\"reason\":\"admin regression\"}", 404)
 		request(t, s, "alice", "POST", "/api/v1/projects/p-b/resume", "{}", 404)

@@ -1,6 +1,6 @@
 package main
 
-// MFGraph module events — the artifacts discovery surface (B28).
+// MFGraph module events — the artifacts discovery surface .
 //
 // The MFGraph module (M1.0a, module mode) has no list endpoints: the
 // workbench cannot enumerate a project's workspaces or snapshots from the

@@ -304,7 +304,7 @@ func (h *ProjectHandler) GetProjectSignalEvents(w http.ResponseWriter, r *http.R
 		events = append(events, ev)
 	}
 
-	// D1 service-derived signal projection: task/v1 transitions live in the
+	// service-derived signal projection: task/v1 transitions live in the
 	// service task_events feed; expose them as SIG-TASK rows so the signal
 	// surface is not silently empty on cutover projects.
 	if h.taskForgeReader != nil && caller != nil {

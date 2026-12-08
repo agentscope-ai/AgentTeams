@@ -14,7 +14,7 @@ import (
 
 // TeamIDAnnotation is the optional controller projection of team_uid
 // (identity model §2.2). When present the importer honours it; otherwise it
-// generates a ULID and the service DB remains the authority (D35/D39).
+// generates a ULID and the service DB remains the authority (/).
 const TeamIDAnnotation = "agentteams.io/team-id"
 
 // TeamImportResult reports one import batch. Errors are per document; one
@@ -130,7 +130,7 @@ func (s *SQLStore) importTeam(ctx context.Context, raw json.RawMessage, now time
 			return nil
 		}
 
-		// team_uid is immutable (D35): the stored value wins over a changed
+		// team_uid is immutable : the stored value wins over a changed
 		// annotation, but a conflicting annotation is a import error.
 		if annotated != "" && annotated != uid {
 			return fmt.Errorf("annotation %s=%q conflicts with stored team_uid %q", TeamIDAnnotation, annotated, uid)

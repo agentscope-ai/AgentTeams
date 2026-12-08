@@ -2,7 +2,7 @@
 
 package server
 
-// Controller module-install e2e (night matrix row 12 / design 67 beta
+// Controller module-install e2e (task/v1 designbeta
 // gate "controller 安装包验证"): the real install pipeline — index
 // resolution, artifact download, sha256 verification, zip identity
 // check, upload to a real QwenPaw app, load confirmation — against a

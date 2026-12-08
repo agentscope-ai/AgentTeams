@@ -26,17 +26,17 @@ type Project struct {
 	Version       int64
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
-	// S4 (D7): residual metadata document (projects.metadata_json),
+	// residual metadata document (projects.metadata_json),
 	// merged by CommitProjectMeta and carried in MetaDocument.
 	Metadata map[string]any
-	// D1 L1: the Matrix room the project originated from
+	// L1: the Matrix room the project originated from
 	// (projects.origin_room_id). Populated by GetProjectByRef only —
 	// the rooms endpoint reads it; no other project read needs it yet.
 	OriginRoomID string
 }
 
 // unmarshalMetadata loads a metadata_json column value into a map, skipping
-// NULL/empty/'{}' payloads (S4 D7).
+// NULL/empty/'{}' payloads .
 func unmarshalMetadata(raw []byte, dst *map[string]any) {
 	if len(raw) == 0 || string(raw) == "{}" || string(raw) == "null" {
 		return
@@ -66,7 +66,7 @@ func projectSettled(status string) bool {
 	return status == "completed" || status == "cancelled"
 }
 
-// S4 (D7): metadata_json is the residual document carrier of the project
+// metadata_json is the residual document carrier of the project
 // meta commit; COALESCE to '{}' keeps the scan non-NULL.
 const projectColumns = "project_uid, project_key, owner_scope, COALESCE(owner_team_id, ''), name, status, created_by_type, created_by_id, pause_sources_json, version, created_at, updated_at, COALESCE(metadata_json, '{}')"
 
@@ -83,7 +83,7 @@ func (s *Store) CreateProject(ctx context.Context, p *Project, a Actor) (*Projec
 	p.CreatedAt, p.UpdatedAt = now, now
 	p.CreatedByType, p.CreatedByID = a.Type, a.ID
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
-		// D1 rooms (16-数据模型 §2.4/§4.1): origin_room_id is provenance
+		// rooms (16-数据模型 §2.4/§4.1): origin_room_id is provenance
 		// only (the room the project was initiated from). Written ONLY on
 		// the create path (app-level immutability) and never into
 		// project_rooms bindings - source rooms are not project rooms.
@@ -121,7 +121,7 @@ func (s *Store) GetProject(ctx context.Context, uid string) (*Project, error) {
 	return &p, nil
 }
 
-// projectColumnsRoom extends projectColumns with origin_room_id — the D1
+// projectColumnsRoom extends projectColumns with origin_room_id — the 
 // L1 rooms endpoint reads the project's origin room, no other project read
 // needs the column yet (keeping projectColumns unchanged keeps every
 // existing scan site intact).
@@ -138,7 +138,7 @@ func scanProjectRowWithRoom(p *Project, raw, metaRaw []byte, cbType, cbID sql.Nu
 }
 
 // GetProjectByRef resolves a project reference that may be either the
-// project UID or the project key (D1 L1: the rooms endpoint — and the
+// project UID or the project key (L1: the rooms endpoint — and the
 // detail endpoint — accept both addressing forms). The UID lookup wins;
 // only on a miss is the key addressed, so a UID-addressed request behaves
 // exactly like GetProject. An unknown ref returns ErrProjectNotFound.
@@ -169,7 +169,7 @@ func (s *Store) GetProjectByRef(ctx context.Context, ref string) (*Project, erro
 	return &p, nil
 }
 
-// ResProjectRoom is one res.project_rooms binding row of the project (D1 L1
+// ResProjectRoom is one res.project_rooms binding row of the project (L1
 // rooms endpoint). Role is the res schema role enum value
 // (project|task|review|handoff|notification).
 type ResProjectRoom struct {
@@ -255,7 +255,7 @@ func (s *Store) DeleteResProjectRoom(ctx context.Context, projectUID, roomID str
 }
 
 // TaskProjectRoom is one task's origin-room binding (work.tasks.
-// origin_room_id) under the project (D1 L1 rooms endpoint).
+// origin_room_id) under the project (L1 rooms endpoint).
 type TaskProjectRoom struct {
 	TaskID string
 	Title  string
@@ -326,7 +326,7 @@ func (s *Store) ListProjects(ctx context.Context, ownerScope, ownerTeamID, statu
 }
 
 // ProjectAction applies pause/resume/complete/cancel with version CAS.
-// projectEventKind maps a project action to its notify catalog kind (59 §8.5,
+// projectEventKind maps a project action to its notify catalog kind ,
 // kernel/notify/notify.go eventKinds). cancel/replan have no writer yet.
 var projectEventKind = map[string]string{
 	"pause":    "project.pause",
@@ -429,7 +429,7 @@ func (s *Store) ProjectAction(ctx context.Context, uid, action, source string, e
 		// workflow instances (project + per-team workstream) in the same
 		// transaction; replan bumps the project instance version without a
 		// lifecycle change; every action leaves a workflow_events row on
-		// the project instance so the B8 timeline stays traceable.
+		// the project instance so the timeline stays traceable.
 		if err := s.projectActionWorkflowCascade(ctx, tx, uid, action, status, sources, source, a, now); err != nil {
 			return err
 		}
@@ -439,7 +439,7 @@ func (s *Store) ProjectAction(ctx context.Context, uid, action, source string, e
 		// Project lifecycle events feed the same transactional outbox as task
 		// events so the notify publisher (and the Matrix adapter behind the
 		// route table) sees pause/resume/complete without the controller
-		// emitting a duplicate signal. `cancel` has no catalog entry (D134).
+		// emitting a duplicate signal. `cancel` has no catalog entry .
 		if kind, ok := projectEventKind[action]; ok {
 			payload := map[string]any{"action": action, "status": status, "sources": sources, "source": source}
 			if err := insertTaskOutboxRow(ctx, tx, uid, "", kind, payload, now); err != nil {
@@ -501,7 +501,7 @@ func projectTerminalGuardTx(ctx context.Context, tx *sql.Tx, projectUID string) 
 // pause cascades to every project instance (project + workstream) while
 // active; resume releases only its own source, so instances un-pause only
 // when the last source leaves; complete/cancel settle the instances;
-// replan bumps the project instance version (the U4-3 consistency anchor)
+// replan bumps the project instance version (the consistency anchor)
 // without a lifecycle change. A team pause source never cascades upward:
 // no writer exists that turns a workstream pause into a project pause.
 // Projects without a workflow instance have no cascade target; the audit

@@ -121,7 +121,7 @@ func generateKeypair(t *testing.T) (ed25519.PublicKey, ed25519.PrivateKey) {
 	return pub, priv
 }
 
-// TestHostManifestConversion covers the W1 exit: files[] generated from the
+// TestHostManifestConversion covers the exit: files[] generated from the
 // unpacked bytes (including the source manifest), channel/module names set,
 // bundle.sig valid, the source bundle untouched, and Manager.Install
 // accepting the result.

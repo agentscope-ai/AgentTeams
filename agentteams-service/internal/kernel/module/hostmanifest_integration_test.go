@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// TestRealBundleHostManifestIntegration runs the W1 release conversion against
+// TestRealBundleHostManifestIntegration runs the release conversion against
 // a real MFGraph release directory (unpacked bundle + sha256sums.txt +
 // BUILDINFO.txt + tarball). It is skipped unless MFGRAPH_IT_RELEASE_DIR points
 // at that directory; CI without the release artifact stays green.

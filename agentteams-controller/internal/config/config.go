@@ -68,7 +68,7 @@ type Config struct {
 	// writeback. Empty disables the status pusher.
 	ServiceURL string
 
-	// UnifiedEntryEnabled turns on the D41 single-entry front door: the
+	// UnifiedEntryEnabled turns on the single-entry front door: the
 	// controller registers /api (data+execution plane) and /dashboard on the
 	// Higress gateway so clients only need one AgentTeams address.
 	UnifiedEntryEnabled bool
@@ -93,21 +93,21 @@ type Config struct {
 	// TaskForgeTaskListCutover replaces the legacy GET /api/v1/tasks
 	// projection with the TaskForge list. Off by default.
 	TaskForgeTaskListCutover bool
-	// TaskForgeDualWrite gates the B5 signal-outbox mirror into the task
-	// module (the W2/T4b meta mirrors were removed in U4-4). Off by default.
+	// TaskForgeDualWrite gates the signal-outbox mirror into the task
+	// module (the meta mirrors were removed in a later cutover). Off by default.
 	TaskForgeDualWrite bool
 	// TaskForgeRoutesCutover moves the legacy project/task business routes
 	// (project lifecycle + task writes) to the task module. Off by default.
 	TaskForgeRoutesCutover bool
 	// TaskForgeReadCutover serves /projects/{id}/workflow from the task
-	// module DB projection with meta fallback (W3). Off by default.
+	// module DB projection with meta fallback . Off by default.
 	TaskForgeReadCutover bool
-	// TaskForgeMetaCutover (U4-3 detail) serves GET /projects/{id}/meta and
+	// TaskForgeMetaCutover (detail) serves GET /projects/{id}/meta and
 	// GET /tasks/{id}/meta from service rows. Service primary, legacy meta
 	// object fallback on 404/unavailable; X-Workflow-Source reports the
 	// source. Off by default.
 	TaskForgeMetaCutover bool
-	// TaskForgeRecoveryCutover (W1-1a) switches the Worker recovery endpoints
+	// TaskForgeRecoveryCutover switches the Worker recovery endpoints
 	// (GET /api/v1/tasks/recoverable + POST /api/v1/tasks/{id}/execution) onto
 	// the task/v1 state backend seam: task documents are read through the
 	// backend (service rows when AGENTTEAMS_TASKFORGE_TASK_V1_BACKEND=r1) and
@@ -116,14 +116,14 @@ type Config struct {
 	// object scan when a backend listing fails. Off by default.
 	TaskForgeRecoveryCutover bool
 	// TaskForgeTaskV1Backend selects the task/v1 protocol state backend
-	// (design 33 §2.2): "file" (OSS meta.json ETag/If-Match CAS, default) or
-	// "r1" (taskforge client → service /internal/v1; S4). Validation and
+	// (task/v1 design): "file" (OSS meta.json ETag/If-Match CAS, default) or
+	// "r1" (taskforge client → service /internal/v1;). Validation and
 	// startup fail-fast live in server.taskStateBackendFromName.
 	TaskForgeTaskV1Backend string
-	// TaskForgeDualWriteRequired makes the W2 mirror a precondition of a
-	// project meta write (W4 write cutover).
+	// TaskForgeDualWriteRequired makes the mirror a precondition of a
+	// project meta write (write cutover).
 	TaskForgeDualWriteRequired bool
-	// TaskForgeStopMetaWrites freezes task meta commits (W5 stop window, U4-1).
+	// TaskForgeStopMetaWrites freezes task meta commits (stop window,).
 	TaskForgeStopMetaWrites bool
 
 	// Provider selection (driven by Helm values)

@@ -772,7 +772,7 @@ func TestWorkspaceFilesWrite_ETagConflictPassthrough(t *testing.T) {
 	}
 }
 
-// TestWorkspaceFilesWrite_CrossTeamHidden: W8 — cross-team writes hide the
+// TestWorkspaceFilesWrite_CrossTeamHidden: — cross-team writes hide the
 // worker as 404 (existence must not be probeable).
 func TestWorkspaceFilesWrite_CrossTeamHidden(t *testing.T) {
 	upstream, putCalls := kbWriteUpstream(t, false, "")
@@ -988,7 +988,7 @@ func TestWorkspaceFilesDownload_InScopeAllowed(t *testing.T) {
 	}
 }
 
-// TestWorkspaceFilesDownload_CrossTeamHidden: W8 applies to downloads.
+// TestWorkspaceFilesDownload_CrossTeamHidden: applies to downloads.
 func TestWorkspaceFilesDownload_CrossTeamHidden(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("secret"))

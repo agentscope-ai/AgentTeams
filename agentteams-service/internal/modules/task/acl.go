@@ -201,7 +201,7 @@ func (e *ACLEvaluator) AuthorizeTask(ctx context.Context, t *Task, c Caller, wri
 // The creator keeps full control; a team scope opens to the task's team;
 // an agent scope stays with the agent; a principal scope is creator-only,
 // except that a row materialized by the system (creator = system actor)
-// with a dispatch team (team_id) opens to that team's members (DEF-AT-SCOPE-1).
+// with a dispatch team (team_id) opens to that team's members .
 func EvaluateScope(t *Task, c Caller) Access {
 	if c.IsAdmin() {
 		return AccessAdmin

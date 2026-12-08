@@ -1,4 +1,4 @@
-// Package knowledge_test is the W4 knowledge end-to-end test: it serves the
+// Package knowledge_test is the knowledge end-to-end test: it serves the
 // six frozen routes through the real kernel HTTP face (httpapi + identity
 // middleware + response envelope) over httptest, with the reference in-memory
 // projection as the fake PC/ReMe backend. Nothing here touches PC, MySQL or a

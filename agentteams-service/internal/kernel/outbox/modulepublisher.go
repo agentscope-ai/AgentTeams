@@ -1,6 +1,6 @@
 package outbox
 
-// The ops.module_outbox publisher (MFGraph M1.0a W5).
+// The ops.module_outbox publisher (MFGraph M1.0a).
 //
 // Modules write host events into ops.module_outbox in the same transaction as
 // their business write (a forwarder inside the module process; 0029). This

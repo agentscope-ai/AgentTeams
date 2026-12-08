@@ -1,5 +1,5 @@
 // Package modulerun turns an installed module bundle manifest into the
-// kernel supervisor contract (MFGraph M1.0a W3): the process command, working
+// kernel supervisor contract (MFGraph M1.0a): the process command, working
 // directory, environment, health/ready paths and restart bound come from the
 // manifest, so a module is started from its signed bundle declaration rather
 // than from kernel code.

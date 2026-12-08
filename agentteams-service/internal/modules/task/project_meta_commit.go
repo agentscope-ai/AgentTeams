@@ -1,16 +1,16 @@
 package task
 
-// S4 (D7, DECISION-BATCH-20261121-NIGHT + carrier-trace section 4): the
+// (, DECISION-BATCH-20261121-NIGHT + carrier-trace section 4): the
 // service-side generic CAS commit of the project meta document — the
 // service-side twin of the controller PutProjectMeta. The body is the FULL
 // project document (the GET /projects/{uid} round-trip shape: typed fields
 // + residual metadata fields at top level); If-Match carries the document
 // ETag (contentETag, MD5 hex of the canonical document bytes) and a
-// mismatch is a 409 conflict. The controller gateway (S4-controller)
+// mismatch is a 409 conflict. The controller gateway (-controller)
 // forwards If-Match + body verbatim and echoes the response ETag back to
 // the workbench (lead coordination 2026-11-21).
 //
-// Semantics (documented in the S4-service report):
+// Semantics (documented in the -service report):
 //   - typed validation: name non-empty and at most 512 chars (DDL
 //     VARCHAR(512)); status within the store domain
 //     (active|paused|completed|cancelled, the ProjectAction lifecycle
@@ -224,7 +224,7 @@ func (s *Store) CommitProjectMeta(ctx context.Context, uid string, body map[stri
 	return out, newETag, nil
 }
 
-// putProjectMeta serves PUT /projects/{uid}/meta (S4 D7).
+// putProjectMeta serves PUT /projects/{uid}/meta .
 func (h *Handler) putProjectMeta(w http.ResponseWriter, r *http.Request) {
 	ifMatch := strings.TrimSpace(r.Header.Get("If-Match"))
 	if ifMatch == "" {

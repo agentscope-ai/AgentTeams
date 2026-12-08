@@ -12,7 +12,7 @@ import (
 
 // TestCfgMigrationVersionsContiguous is the ledger discipline for the cfg
 // schema: versions must be 0001..NNNN with no gaps or duplicates (the
-// G3 1054 trap class: DDL and code drifting apart silently).
+// 1054 trap class: DDL and code drifting apart silently).
 func TestCfgMigrationVersionsContiguous(t *testing.T) {
 	names, err := migrations.SQLFiles(migrations.CfgSQL, "cfg")
 	if err != nil {
@@ -114,7 +114,7 @@ var skipTokens = map[string]bool{
 // TestCfgStoreMatchesDDL is the drift gate: every table and column the
 // store references must exist in the embedded cfg DDL. A mismatch is the
 // 1054 "unknown column" / 1146 "no such table" class that only shows up
-// at migration time (the G3 binary/kernel mismatch lesson).
+// at migration time (the binary/kernel mismatch lesson).
 func TestCfgStoreMatchesDDL(t *testing.T) {
 	dl := parseCfgDDL(t)
 	refs := storeSQLRefs(t)

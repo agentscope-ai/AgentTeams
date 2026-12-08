@@ -65,7 +65,7 @@ func TestTeamImport(t *testing.T) {
 		t.Fatalf("updated response = %+v", a.Response())
 	}
 
-	// A recreated CR (new metadata.uid) keeps the service team_uid (D35).
+	// A recreated CR (new metadata.uid) keeps the service team_uid .
 	docA3 := json.RawMessage(`{"metadata":{"name":"import-a","uid":"crd-a-new"},"spec":{"teamName":"Team A2"},"status":{"phase":"Degraded"}}`)
 	res4, err := h.store.ImportTeams(ctx, []json.RawMessage{docA3})
 	if err != nil {

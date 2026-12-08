@@ -13,7 +13,7 @@ import (
 )
 
 // TestLegacyDualWriteConvergence is the acceptance test for the legacy
-// importer F-A~F-D fixes (design 28 §V10 + the 20261118 finding):
+// importer F-A~F-D fixes (task/v1 designV10 + the 20261118 finding):
 // dual-write images (the same project key appearing in several legacy files)
 // must
 //   - not block the import: the second writer records a kept_live conflict

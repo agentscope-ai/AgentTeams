@@ -178,7 +178,7 @@ func TestInstantiateProjectWorkflow(t *testing.T) {
 			WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(2))
 		mock.ExpectQuery("COUNT\\(\\*\\) FROM workflow_edges").
 			WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(1))
-		// B25 (16 §4.9): the fresh instance is linked onto the projects row
+		// the fresh instance is linked onto the projects row
 		// in the same transaction (generated instance id → no arg assertion).
 		mock.ExpectExec("UPDATE projects SET workflow_instance_id").
 			WillReturnResult(sqlmock.NewResult(1, 1))
@@ -227,7 +227,7 @@ func TestInstantiateProjectWorkflow(t *testing.T) {
 			WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(1))
 		mock.ExpectQuery("COUNT\\(\\*\\) FROM workflow_edges").
 			WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
-		// B25 (16 §4.9): the no-op path still (re)asserts the projects link.
+		// the no-op path still (re)asserts the projects link.
 		mock.ExpectExec("UPDATE projects SET workflow_instance_id").
 			WithArgs("inst-1", "p1", "inst-1").
 			WillReturnResult(sqlmock.NewResult(1, 1))
@@ -289,7 +289,7 @@ func TestInstantiateProjectWorkflow(t *testing.T) {
 			WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(1))
 		mock.ExpectQuery("COUNT\\(\\*\\) FROM workflow_edges").
 			WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
-		// B25 (16 §4.9): the rewrite path also (re)asserts the projects link.
+		// the rewrite path also (re)asserts the projects link.
 		mock.ExpectExec("UPDATE projects SET workflow_instance_id").
 			WithArgs("inst-1", "p1", "inst-1").
 			WillReturnResult(sqlmock.NewResult(1, 1))
@@ -329,7 +329,7 @@ func TestUpgradeProjectWorkflowTemplate(t *testing.T) {
 	})
 }
 
-// C5 (16 §4.7): node config is part of the graph digest. Empty/null
+// C5 : node config is part of the graph digest. Empty/null
 // configs normalize to {}, formatting jitter (whitespace, key order,
 // MySQL JSON re-rendering) must not change the digest, but a semantic
 // config change must.

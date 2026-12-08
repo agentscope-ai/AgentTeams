@@ -169,7 +169,7 @@ type approvalNodeGate struct {
 	Roles  []string `json:"roles"`
 }
 
-// normalize applies the gate defaults (C5, 16 §4.7: quorum=1, roles=[]).
+// normalize applies the gate defaults (C5, : quorum=1, roles=[]).
 func (g *approvalNodeGate) normalize() {
 	if g.Quorum < 1 {
 		g.Quorum = 1
@@ -178,7 +178,7 @@ func (g *approvalNodeGate) normalize() {
 
 // callerRoleQualifies reports whether one of the caller's member roles
 // (ActorID / OnBehalfOfID in project_members) is in roles. Team access and
-// the owner-team shortcut never satisfy the role gate (C5, 16 §4.7:
+// the owner-team shortcut never satisfy the role gate (C5, :
 // 「团队访问不计入角色门」).
 func callerRoleQualifies(members map[string]string, c Caller, roles []string) bool {
 	for _, principal := range []string{c.ActorID, c.OnBehalfOfID} {
@@ -199,7 +199,7 @@ func callerRoleQualifies(members map[string]string, c Caller, roles []string) bo
 }
 
 // DecideWorkflowApproval records one reviewer decision on an approval node
-// and advances the node through its gate (C5, 16 §4.7 L582: 「审批节点按
+// and advances the node through its gate (C5, L582: 「审批节点按
 // 角色/人数推进；可审自己的合并」). One fail-closed transaction; any error
 // rolls back:
 //
@@ -379,7 +379,7 @@ func (s *Store) DecideWorkflowApproval(ctx context.Context, projectUID, instance
 // the current tx (after the new decision was inserted). When a role gate is
 // configured (roles non-empty) only approvals whose reviewer's member role
 // qualifies count — workflow_approvals stores no role, so the rows are
-// re-read and filtered in Go against the ACL (C5, 16 §4.7).
+// re-read and filtered in Go against the ACL (C5, .
 func countQualifyingApprovals(ctx context.Context, tx *sql.Tx, instanceID, nodeKey string, members map[string]string, roles []string) (int, error) {
 	rows, err := tx.QueryContext(ctx, "SELECT reviewer_uid, decision FROM workflow_approvals WHERE instance_id = ? AND node_key = ?", instanceID, nodeKey)
 	if err != nil {
@@ -412,8 +412,8 @@ func roleInList(role string, roles []string) bool {
 	return false
 }
 
-// insertApprovalNodeEvent appends one approval-gate workflow event (the B8
-// timeline / B12 lifecycle mechanism: seq = COALESCE(MAX(seq),0)+1 per
+// insertApprovalNodeEvent appends one approval-gate workflow event (the 
+// timeline / lifecycle mechanism: seq = COALESCE(MAX(seq),0)+1 per
 // instance, source 'live').
 func insertApprovalNodeEvent(ctx context.Context, tx *sql.Tx, projectUID, instanceID, nodeKey, eventType, fromStatus, toStatus, assigneeType, assigneeID string, nodeVersion int64, c Caller, a *WorkflowApproval, now time.Time) error {
 	var seq int64

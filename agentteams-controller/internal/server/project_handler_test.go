@@ -764,7 +764,7 @@ func TestGetProjectWorkflow_NotFound(t *testing.T) {
 	}
 }
 
-// TestGetProjectWorkflow_PausedInterrupt guards W1: a paused project surfaces
+// TestGetProjectWorkflow_PausedInterrupt guards : a paused project surfaces
 // as a human interrupt (LangGraph semantics) in addition to status=paused.
 // Since the lifecycle write API, the interrupt carries an action_request (resume) + config
 // (allow_accept) aligned with the LangChain Agent Inbox HumanInterrupt model,
@@ -812,7 +812,7 @@ func TestGetProjectWorkflow_PausedInterrupt(t *testing.T) {
 	}
 }
 
-// TestListProjects_SkipGetObjectFailure guards W5: a per-object GetObject
+// TestListProjects_SkipGetObjectFailure guards : a per-object GetObject
 // failure must be skipped (not 500 the whole list); infrastructure-level
 // ListObjects failures still 500 (covered by TestListProjects_OSSErrorReturns500).
 func TestListProjects_SkipGetObjectFailure(t *testing.T) {
@@ -833,7 +833,7 @@ func TestListProjects_SkipGetObjectFailure(t *testing.T) {
 	rec := httptest.NewRecorder()
 	h.ListProjects(rec, req)
 
-	// W5: GetObject failures are skipped, so the list still succeeds and
+	// GetObject failures are skipped, so the list still succeeds and
 	// simply contains no projects from the failing store.
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d, want 200 (per-object failure skipped)", rec.Code)
@@ -1102,7 +1102,7 @@ func TestGetProjectWorkflow_L2HumanAnyAccessibleTeam(t *testing.T) {
 		t.Fatalf("accessible team status=%d, want 200; body=%s", rec.Code, rec.Body.String())
 	}
 
-	// Non-accessible team -> 404 (W4: hide project existence).
+	// Non-accessible team -> 404 (: hide project existence).
 	req2 := httptest.NewRequest(http.MethodGet, "/api/v1/projects/pc/workflow", nil)
 	req2.SetPathValue("id", "pc")
 	req2 = withCaller(req2, l2)
@@ -1352,7 +1352,7 @@ func TestProjectHTTP_L2AuthChain(t *testing.T) {
 		t.Fatalf("L2 workflow status=%d, want 200; body=%s", rec4.Code, rec4.Body.String())
 	}
 
-	// W4: L2 human requests a project from a non-accessible team through the
+	// L2 human requests a project from a non-accessible team through the
 	// full HTTP chain -> 404 (existence hidden, same as a missing project).
 	putProject(store, "teams/beta-team/shared/projects/pb/meta.json", map[string]any{
 		"project_id": "pb", "title": "PB", "status": "active", "plan_type": "dag", "team_id": "beta-team",
@@ -1376,7 +1376,7 @@ func TestProjectHTTP_L2AuthChain(t *testing.T) {
 //   - pause a non-accessible team project -> 404 (existence hidden)
 //   - create with a non-accessible team -> 404
 //
-// TestProjectHTTP_L2WriteChain verifies the U4-4 contract: the legacy
+// TestProjectHTTP_L2WriteChain verifies the contract: the legacy
 // project lifecycle write routes (pause/create) are removed. The full-HTTP
 // auth chain still resolves the L2 human, but the write routes answer 404
 // (and create answers 405) without touching the meta object — no existence
@@ -1407,7 +1407,7 @@ func TestProjectHTTP_L2WriteChain(t *testing.T) {
 		AuthMw:    mw,
 	})
 
-	// U4-4: pause was a legacy write path; the route is removed, so an
+	// pause was a legacy write path; the route is removed, so an
 	// authenticated L2 pause 404s and the meta object stays untouched.
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/pa/pause", strings.NewReader("{\"reason\":\"review\"}"))
 	req.Header.Set("Authorization", "Bearer matrix-token")
@@ -1439,7 +1439,7 @@ func TestProjectHTTP_L2WriteChain(t *testing.T) {
 		t.Fatalf("L2 cross-team pause status=%d, want 404", rec2.Code)
 	}
 
-	// U4-4: create project was removed; POST /projects 405s (the list
+	// create project was removed; POST /projects 405s (the list
 	// route owns the path).
 	req3 := httptest.NewRequest(http.MethodPost, "/api/v1/projects", strings.NewReader("{\"title\":\"X\",\"team_id\":\"beta-team\"}"))
 	req3.Header.Set("Authorization", "Bearer matrix-token")
@@ -1458,7 +1458,7 @@ func (a *alwaysAdminAuth) Authenticate(_ context.Context, _ string) (*authpkg.Ca
 	return &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"}, nil
 }
 
-// TestProjectHTTP_AdminWriteChain verifies the U4-4 contract for the admin
+// TestProjectHTTP_AdminWriteChain verifies the contract for the admin
 // write chain: project creation was removed (405), while the admin read
 // chain (workflow) keeps serving existing projects.
 func TestProjectHTTP_AdminWriteChain(t *testing.T) {
@@ -1473,7 +1473,7 @@ func TestProjectHTTP_AdminWriteChain(t *testing.T) {
 	var ossStore oss.StorageClient = &mcLikeOSS{Memory: store}
 	srv := NewHTTPServer(":0", ServerDeps{Client: k8s, Namespace: "default", OSS: ossStore, AuthMw: mw})
 
-	// U4-4: create project was removed; the route answers 405.
+	// create project was removed; the route answers 405.
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects", strings.NewReader("{\"title\":\"New\",\"team_id\":\"alpha-team\"}"))
 	req.Header.Set("Authorization", "Bearer sa-token")
 	rec := httptest.NewRecorder()
@@ -1494,7 +1494,7 @@ func TestProjectHTTP_AdminWriteChain(t *testing.T) {
 	}
 }
 
-// TestGetProjectWorkflow_PassThroughAuditFields guards W2: human-intervention
+// TestGetProjectWorkflow_PassThroughAuditFields guards : human-intervention
 // audit fields written by the lifecycle write API (updated_by/updated_at/pause_reason) are
 // passed through the workflow response.
 func TestGetProjectWorkflow_PassThroughAuditFields(t *testing.T) {
@@ -1521,7 +1521,7 @@ func TestGetProjectWorkflow_PassThroughAuditFields(t *testing.T) {
 	}
 }
 
-// TestListProjects_ConcurrentFetch guards W7: the concurrent GetObject pool
+// TestListProjects_ConcurrentFetch guards : the concurrent GetObject pool
 // returns the same complete, deduplicated list as serial iteration would.
 func TestListProjects_ConcurrentFetch(t *testing.T) {
 	store := ossfake.NewMemory()
@@ -4689,7 +4689,7 @@ func TestGetProjectWorkflow_ReadCutover(t *testing.T) {
 	}
 }
 
-// --- D1 L1 rooms/workflow cutover (service-first, 404-fallback-legacy) ---
+// --- L1 rooms/workflow cutover (service-first, 404-fallback-legacy) ---
 
 const d1SvcRoomsRow = `{"project_id":"pm1","team_id":"alpha-team","rooms":[{"room_id":"!svc-room:matrix.local","kind":"project","title":"Service Row"}]}`
 
@@ -4705,7 +4705,7 @@ func d1WfReq(id string) *http.Request {
 	return withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
 }
 
-// TestGetProjectRooms_CutoverServesServiceRow guards D1 L1 state 1: a
+// TestGetProjectRooms_CutoverServesServiceRow guards L1 state 1: a
 // service reader hit serves the service row verbatim with
 // X-Workflow-Source: service and never touches legacy storage.
 func TestGetProjectRooms_CutoverServesServiceRow(t *testing.T) {
@@ -4735,7 +4735,7 @@ func TestGetProjectRooms_CutoverServesServiceRow(t *testing.T) {
 	}
 }
 
-// TestGetProjectRooms_CutoverFallsBackOnNotFound guards D1 L1 state 2: a
+// TestGetProjectRooms_CutoverFallsBackOnNotFound guards L1 state 2: a
 // service ErrNotFound must produce the legacy response byte-identical to
 // the pre-change (no-reader) response, with no source header.
 func TestGetProjectRooms_CutoverFallsBackOnNotFound(t *testing.T) {
@@ -4769,7 +4769,7 @@ func TestGetProjectRooms_CutoverFallsBackOnNotFound(t *testing.T) {
 	}
 }
 
-// TestGetProjectRooms_CutoverKeyAddressedHit guards D1 L1 state 3: a key
+// TestGetProjectRooms_CutoverKeyAddressedHit guards L1 state 3: a key
 // reference (e.g. "f1s8-proj-1795323976") is passed raw to the service,
 // which resolves it; legacy addressing knows no keys, so a key absent from
 // OSS still yields 200 from the service row.
@@ -4797,7 +4797,7 @@ func TestGetProjectRooms_CutoverKeyAddressedHit(t *testing.T) {
 	}
 }
 
-// TestGetProjectRooms_CutoverNeitherServiceNorLegacy404 guards D1 L1
+// TestGetProjectRooms_CutoverNeitherServiceNorLegacy404 guards L1
 // state 4: a service 404 with nothing in legacy yields the legacy
 // 0-match 404 body unchanged.
 func TestGetProjectRooms_CutoverNeitherServiceNorLegacy404(t *testing.T) {
@@ -4819,7 +4819,7 @@ func TestGetProjectRooms_CutoverNeitherServiceNorLegacy404(t *testing.T) {
 
 const d1SvcEventsRow = `{"project_id":"p1","events":[{"ts":"2026-09-09T10:00:00Z","task_id":"t1","from":"planned","to":"prepared","action":"delegate_task","actor":"leader:default","seq":1}]}`
 
-// TestGetProjectEvents_CutoverServesServiceRow guards the D1 L1 events
+// TestGetProjectEvents_CutoverServesServiceRow guards the L1 events
 // state 1: a service reader hit serves the service feed verbatim with
 // X-Workflow-Source: service and never touches the legacy ledger.
 func TestGetProjectEvents_CutoverServesServiceRow(t *testing.T) {
@@ -4845,7 +4845,7 @@ func TestGetProjectEvents_CutoverServesServiceRow(t *testing.T) {
 	}
 }
 
-// TestGetProjectEvents_CutoverFallsBackOnNotFound guards the D1 L1
+// TestGetProjectEvents_CutoverFallsBackOnNotFound guards the L1
 // events state 2: a service ErrNotFound produces the legacy response
 // byte-identical to the pre-change (no-reader) response, with no
 // source header.
@@ -4904,7 +4904,7 @@ func TestGetProjectEvents_CutoverControlActionFamilySkipsService(t *testing.T) {
 
 const d1SvcWorkflowRow = `{"project_uid":"wf1","owner_team_id":"alpha-team","name":"Workflow Svc","status":"active","tasks":[{"task_id":"t1","title":"Task One","status":"planned"}]}`
 
-// TestGetProjectWorkflow_CutoverServesServiceRow guards the D1 L1
+// TestGetProjectWorkflow_CutoverServesServiceRow guards the L1
 // workflow path: the service row is both the existence probe and the data
 // source; buildWorkflow renders the legacy projectMeta shape with
 // X-Workflow-Source: service even when legacy storage has nothing at all.
@@ -4938,7 +4938,7 @@ func TestGetProjectWorkflow_CutoverServesServiceRow(t *testing.T) {
 	}
 }
 
-// TestGetProjectWorkflow_CutoverFallsBackOnNotFound guards the D1 L1
+// TestGetProjectWorkflow_CutoverFallsBackOnNotFound guards the L1
 // workflow fallback: a service 404 must produce the legacy workflow
 // response byte-identical to the pre-change (no-reader) response.
 func TestGetProjectWorkflow_CutoverFallsBackOnNotFound(t *testing.T) {

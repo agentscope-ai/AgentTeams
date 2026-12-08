@@ -114,11 +114,11 @@ func (h *WorkerMatrixHandler) sessionView(w http.ResponseWriter, r *http.Request
 		if !ok {
 			return nil, false
 		}
-		// W1-1a seam (design 33 §2.2): read the authoritative task document
+		// the recovery cutover seam (task/v1 design): read the authoritative task document
 		// through the state backend selected by the recovery cutover. On an R1
 		// stack the document lives in the service row and the OSS object never
 		// exists, so a classic read 503s the worker's post-claim session lookup
-		// and loops it in RecoveryUnavailable (DEF-AT-WSH-1).
+		// and loops it in RecoveryUnavailable .
 		var data []byte
 		var err error
 		cut := h.recovery.recoveryCutover()

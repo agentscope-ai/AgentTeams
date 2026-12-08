@@ -7,7 +7,7 @@
 // reverse, then the DB pools deferred).
 //
 // Exit codes: 2 for configuration errors, 1 for runtime errors, 0 for a
-// clean shutdown (and for G1 disabled mode, which boots nothing).
+// clean shutdown (and for disabled mode, which boots nothing).
 package main
 
 import (
@@ -172,7 +172,7 @@ func run(args []string) int {
 		return modulesSup
 	}
 	var modulesStatusMounted bool
-	// MFGraph module wiring (W1-W5): nil unless AGENTTEAMS_SERVICE_MFGRAPH_ENABLED.
+	// MFGraph module wiring (-): nil unless AGENTTEAMS_SERVICE_MFGRAPH_ENABLED.
 	var mfgraphRuntime *mfgraph.Runtime
 	var mfgraphMonitor *mfgraph.Monitor
 	// defer closes over the variable, so it shuts down whichever supervisor
@@ -280,7 +280,7 @@ func run(args []string) int {
 		return 1
 	}
 
-	// --- kernel module manager + MFGraph wiring (MFGraph M1.0a W1-W5) ---
+	// --- kernel module manager + MFGraph wiring (MFGraph M1.0a -) ---
 	//
 	// The manager is built when the controller-facing module endpoints are
 	// exposed or when MFGraph is wired: both need the install root and the
@@ -317,17 +317,17 @@ func run(args []string) int {
 			lg.Error("mfgraph configuration", "err", err)
 			return 2
 		}
-		// W2: the migration command and the serve process share one env
+		// the migration command and the serve process share one env
 		// source; the DSN is injected, never logged.
 		mgr.Env = mfgraph.MigrationEnvFunc(mfCfg)
 		mfgraphRuntime = mfgraph.NewRuntime(mgr, mfCfg, supervisorOrCreate(), lg.With("component", "mfgraph"))
-		// W3: start on the already-activated bundle when one is installed; a
+		// start on the already-activated bundle when one is installed; a
 		// missing bundle is not fatal (the activation probe starts it later).
 		if err := mfgraphRuntime.Start(ctx); err != nil {
 			lg.Error("start mfgraph module", "err", err)
 			return 1
 		}
-		// W5: the module's /readyz body is the host's only view of
+		// the module's /readyz body is the host's only view of
 		// checks.outbox (HTTP 200 even when the forwarder is stalled).
 		mfgraphMonitor = &mfgraph.Monitor{
 			Socket: mfCfg.Socket, Interval: cfg.MFGraphReadyInterval,
@@ -369,7 +369,7 @@ func run(args []string) int {
 		return httpapi.InternalAuth(cfg.InternalToken, config.ReplayWindow, nil, h)
 	}
 	// knowledgeIdentity projects the verified internal claims (task.Caller)
-	// onto the kernel identity context the public W4 knowledge handlers read.
+	// onto the kernel identity context the public knowledge handlers read.
 	// Only controller-gateway callers reach these internal mounts; the mapping
 	// keeps the handlers' own policy checks intact.
 	knowledgeIdentity := func(h http.Handler) http.Handler {
@@ -436,7 +436,7 @@ func run(args []string) int {
 	api.Mount("POST /api/v1/humans", authed(humanProxy.CreateHTTP()))
 	api.Mount("PUT /api/v1/humans/{name}", authed(humanProxy.UpdateHTTP()))
 	api.Mount("DELETE /api/v1/humans/{name}", authed(humanProxy.DeleteHTTP()))
-	// R2-5a: writes stay on the controller (D110 A1); the service mirrors the
+	// R2-5a: writes stay on the controller (A1); the service mirrors the
 	// controller response into res.teams/projection and records deletes.
 	teamProxy := &resources.TeamProxy{
 		Store:         store,
@@ -450,12 +450,12 @@ func run(args []string) int {
 		handler.TeamRefresh = teamProxy
 		handler.HumanRefresh = humanProxy
 	}
-	// D110 = A1: PUT/DELETE keep the controller as write authority and are
+	// = A1: PUT/DELETE keep the controller as write authority and are
 	// forwarded byte-for-byte; the service mirrors the outcome into
 	// res.workers (write-through / status-code rule).
 	api.Mount("PUT /api/v1/workers/{name}", authed(proxy.UpdateHTTP()))
 	api.Mount("DELETE /api/v1/workers/{name}", authed(proxy.DeleteHTTP()))
-	// W4 Knowledge API (1412-02 §4.2): the six frozen /api/v1/knowledge
+	// Knowledge API (1412-02 §4.2): the six frozen /api/v1/knowledge
 	// routes projected over the KB tree and the unified KG, behind the same
 	// Entry/api identity middleware as every other public route. The
 	// projection indexer (PC artifacts/sources for human/team/project, ReMe
@@ -487,7 +487,7 @@ func run(args []string) int {
 	// claims guards and the subtree mount.
 	if pools.Work != nil || pools.Cfg != nil || cfg.MFGraphEnabled {
 		internalMux := http.NewServeMux()
-		// Controller-gateway knowledge face: same handlers as the public W4 API,
+		// Controller-gateway knowledge face: same handlers as the public API,
 		// mounted behind the internal bearer + HMAC claims guard. The patterns are
 		// more specific than the module /internal/v1/ subtree and keep working in
 		// both in-process and supervised task-module modes.
@@ -500,7 +500,7 @@ func run(args []string) int {
 		if pools.Work != nil {
 			taskStore := task.NewStore(pools.Work)
 			taskStore.Ops = pools.Ops
-			// D1 L1 rooms endpoint: the res.project_rooms bindings live in the
+			// L1 rooms endpoint: the res.project_rooms bindings live in the
 			// resources schema.
 			taskStore.Res = pools.Res
 			if pools.Cfg != nil {
@@ -609,7 +609,7 @@ func run(args []string) int {
 				lg.Info("task scheduler/scanner started", "holder", sched.Holder, "interval", sched.Interval, "grace", sched.Grace)
 			}
 		}
-		// MFGraph module internal proxy (W4): the bearer + claims guards wrap
+		// MFGraph module internal proxy : the bearer + claims guards wrap
 		// the whole internal mux below, so only a controller-gateway call with
 		// verified claims reaches this proxy; the supervisor strips any
 		// client-supplied identity/token headers before the inject hook adds
@@ -674,7 +674,7 @@ func run(args []string) int {
 			// Module.Health by the gate). PowerContext activation points the module
 			// at <modules>/powercontext/<version> and restarts the adapter.
 			healthProbe := module.ProcessProbe(func(pctx context.Context, moduleID string) (bool, string) {
-				// W3: an mfgraph activation restarts the supervised process on
+				// an mfgraph activation restarts the supervised process on
 				// the new version directory and waits for its manifest-declared
 				// readiness before the symlink switch is accepted.
 				if moduleID == mfgraph.ModuleID && mfgraphRuntime != nil {
@@ -775,7 +775,7 @@ func run(args []string) int {
 		dispatcher.Run(dispCtx)
 	}()
 
-	// MFGraph ops.module_outbox minimum publisher (W5): pending -> published
+	// MFGraph ops.module_outbox minimum publisher : pending -> published
 	// with a runtime lease as the single-writer guard. Only runs when the
 	// deployment explicitly enables it (AGENTTEAMS_SERVICE_MFGRAPH_PUBLISHER_ENABLED).
 	var cancelModulePublisher context.CancelFunc
@@ -969,7 +969,7 @@ func claimsDenyAuditor(db *sql.DB, log *slog.Logger) func(context.Context, *http
 	}
 }
 
-// bootToken returns a per-boot random module internal token (design 60).
+// bootToken returns a per-boot random module internal token (task/v1 design).
 func bootToken() string {
 	var b [32]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -978,14 +978,14 @@ func bootToken() string {
 	return hex.EncodeToString(b[:])
 }
 
-// knowledgeSourceFromEnv selects the W4 Knowledge API projection source.
+// knowledgeSourceFromEnv selects the Knowledge API projection source.
 //
 //	AGENTTEAMS_SERVICE_KNOWLEDGE_FIXTURE=<path>     → reference projection JSON
 //	AGENTTEAMS_SERVICE_KNOWLEDGE_BACKEND=fixture    → empty reference catalog
 //	otherwise (default)                             → honest 503 "not wired"
 //
 // The PC/ReMe indexer that will fill knowledge_nodes/knowledge_edges is the
-// remaining W4 backend gap (internal/modules/knowledge/README.md); keeping the
+// remaining backend gap (internal/modules/knowledge/README.md); keeping the
 // seam here means the HTTP face never changes when the real source lands. The
 // default is deliberately the not-wired source: without an indexer the routes
 // must say so, never serve a fake "successful" empty projection.
@@ -1020,7 +1020,7 @@ func effectiveMFGraphOpsDSN(cfg *config.Config) string {
 }
 
 // moduleProxyLimits builds the kernel->module reverse-proxy limits from the
-// existing AGENTTEAMS_MODULE_PROXY_* variables (68 §6). Zero limits keep the
+// existing AGENTTEAMS_MODULE_PROXY_* variables . Zero limits keep the
 // historical defaults: 8 MiB body, the process-wide HTTP server timeouts, and
 // no process-wide body-cap exemption. Upload routes opt in explicitly:
 //
@@ -1090,7 +1090,7 @@ func moduleProxyBodyExempt(limits supervisor.ProxyLimits, mounts []string, path 
 }
 
 // mountMFGraphInternal mounts the supervised MFGraph proxy on the internal
-// mux (W4). Callers must wrap the mux with the bearer + verified-claims guard:
+// mux . Callers must wrap the mux with the bearer + verified-claims guard:
 // the proxy only forwards requests whose claims the controller gateway signed.
 // The supervisor strips every client-supplied identity/token header; inject
 // then adds the kernel-verified claims and the module's internal token.

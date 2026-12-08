@@ -47,20 +47,20 @@ func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 		AssigneeType    string `json:"assignee_type"`
 		AssigneeID      string `json:"assignee_id"`
 		DecisionClass   string `json:"decision_class"`
-		// S4 (G1(c)/G2(b)): lineage + origin family, writable only here
+		// (c)/(b)): lineage + origin family, writable only here
 		// (the create path is the only write authority for these columns).
 		RetryOfTaskID      string `json:"retry_of_task_id"`
 		SourceEventID      string `json:"source_event_id"`
 		FinalRecipientType string `json:"final_recipient_type"`
 		FinalRecipientID   string `json:"final_recipient_id"`
 		DispatchAgentID    string `json:"dispatch_agent_id"`
-		// S4 (lossless-migration pin): the whole protocol meta.json document
+		// (lossless-migration pin): the whole protocol meta.json document
 		// arrives as the initial metadata_json residual (r1Backend.CreateTaskMeta
 		// sends it verbatim). The create path must persist it: the residual is
 		// the round-trip base, so a dropped residual makes the first read-back
 		// lossy (create → read → commit would silently truncate the document).
 		MetadataJSON json.RawMessage `json:"metadata_json"`
-		// D1 rooms (先项目再房间): the leader-pulled Matrix room this task
+		// rooms (先项目再房间): the leader-pulled Matrix room this task
 		// is discussed in (tasks.origin_room_id). The explicit field wins;
 		// the legacy protocol meta.json residual is the fallback for
 		// callers that only carry the document.
@@ -77,7 +77,7 @@ func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// D1 rooms: resolve the task origin room from the explicit field or
+	// rooms: resolve the task origin room from the explicit field or
 	// the legacy protocol meta.json residual shapes.
 	roomID := resolveTaskOriginRoom(body.RoomID, body.MetadataJSON)
 	// A-side room->project inference (SPEC-PROJECT-UID-CA v2): when the
@@ -142,7 +142,7 @@ func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, toView(created))
 }
 
-// resolveTaskOriginRoom picks the task origin room (D1 rooms, 先项目再房间).
+// resolveTaskOriginRoom picks the task origin room (rooms, 先项目再房间).
 // Priority: the explicit typed field, then the legacy protocol meta.json
 // residual (metadata_json), which carries the provenance in one of three
 // shapes: room_id (legacy task meta, 16-数据模型 §1.3), source_room_id
@@ -210,7 +210,7 @@ func (h *Handler) createProject(w http.ResponseWriter, r *http.Request) {
 		OwnerScope  string `json:"owner_scope"`
 		OwnerTeamID string `json:"owner_team_id"`
 		Name        string `json:"name"`
-		// D1 rooms (先项目再房间): the Matrix room the project was
+		// rooms (先项目再房间): the Matrix room the project was
 		// initiated from (legacy meta.json source_room_id semantics).
 		// Provenance only - projects.origin_room_id, never the
 		// project_rooms binding table (16-数据模型 §2.4).
@@ -267,13 +267,13 @@ func (h *Handler) listProjects(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"projects": out})
 }
 
-// S4 (D7): the response is the FULL project meta document (the PUT
+// the response is the FULL project meta document (the PUT
 // /projects/{uid}/meta round-trip shape: typed fields + residual metadata
 // fields) with the document ETag in the ETag header, so a client can
 // read-modify-write the document with If-Match CAS. The document is a
 // superset of the previous projectView (same keys, plus the residual
 // metadata fields), so existing consumers keep working.
-// D1 L1: the path segment may be the project UID or the project key —
+// L1: the path segment may be the project UID or the project key —
 // key-addressed detail reads were 404s before this (the Store resolved
 // uid only). The row is read-gated on the RESOLVED uid, so a denied read of
 // an existing project keeps its 403 and unknown refs stay 404; a
@@ -298,7 +298,7 @@ func (h *Handler) getProject(w http.ResponseWriter, r *http.Request) {
 }
 
 // projectRoom / projectRoomsResponse mirror the controller's legacy rooms
-// shape field-for-field (D1 L1: the workbench renders both project
+// shape field-for-field (L1: the workbench renders both project
 // generations through the same contract).
 type projectRoom struct {
 	RoomID string `json:"room_id"`
@@ -313,7 +313,7 @@ type projectRoomsResponse struct {
 	Rooms     []projectRoom `json:"rooms"`
 }
 
-// getProjectRooms serves GET {prefix}/projects/{uid}/rooms (D1 L1 rooms
+// getProjectRooms serves GET {prefix}/projects/{uid}/rooms (L1 rooms
 // cutover). The path segment may be the project UID or the project key.
 // Room data comes only from the service DB's authoritative fields:
 // projects.metadata_json (the committed legacy meta document's room_id /
@@ -321,7 +321,7 @@ type projectRoomsResponse struct {
 // res.project_rooms role bindings, and tasks.origin_room_id. Duplicate
 // room ids collapse first-wins in the order project > source > task. A
 // denied read of an existing project answers 404 not_found — never 403 —
-// so project refs stay non-enumerable (the W4 hiding contract, stronger
+// so project refs stay non-enumerable (the hiding contract, stronger
 // here than on the detail endpoint).
 func (h *Handler) getProjectRooms(w http.ResponseWriter, r *http.Request) {
 	ref := strings.TrimSpace(r.PathValue("uid"))
@@ -337,7 +337,7 @@ func (h *Handler) getProjectRooms(w http.ResponseWriter, r *http.Request) {
 	if h.ACL != nil {
 		if err := h.ACL.Authorize(r.Context(), p.UID, CallerFromRequest(r), false); err != nil {
 			if errors.Is(err, ErrForbidden) {
-				// W4 hiding contract: a denied read of an existing project
+				// hiding contract: a denied read of an existing project
 				// is indistinguishable from a missing one.
 				writeTaskError(w, ErrProjectNotFound)
 				return

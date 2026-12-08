@@ -13,7 +13,7 @@ import (
 	sqlmock "github.com/DATA-DOG/go-sqlmock"
 )
 
-// B13-1 tests: the restore/resume/reopen planner and the plan-based
+// tests: the restore/resume/reopen planner and the plan-based
 // RestoreCheckpoint / ReopenTask store paths.
 
 var plannerNow = time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
@@ -25,8 +25,8 @@ func fixedStore(t *testing.T, db *sql.DB) *Store {
 	return s
 }
 
-// taskRow builds one row of the 53-column task SELECT (S4: metadata_json +
-// the five G1(c)/G2(b) lineage columns at the tail). Nullable columns are
+// taskRow builds one row of the 53-column task SELECT (: metadata_json +
+// the five (c)/(b) lineage columns at the tail). Nullable columns are
 // nil; the COALESCE'd columns must be empty strings, not nil (sqlmock does
 // not apply the SELECT expression).
 func taskRow(status string, version int64) *sqlmock.Rows {
@@ -243,7 +243,7 @@ func TestRestoreFieldOnlyDryRun(t *testing.T) {
 	}
 }
 
-// TestRestoreDryRunMatchesExecute is the B13-1 core invariant: dry-run and
+// TestRestoreDryRunMatchesExecute is the core invariant: dry-run and
 // execute share the planner, so both report the same kind/From/To/allowed for
 // a gated resume — the dry-run already evaluates the approval gate.
 func TestRestoreDryRunMatchesExecute(t *testing.T) {
@@ -421,7 +421,7 @@ func TestReopenRequiresTerminalTask(t *testing.T) {
 	if !errors.Is(err, ErrStateConflict) {
 		t.Fatalf("err = %v, want ErrStateConflict", err)
 	}
-	// OBS-TASK-REOPEN-1 regression: the not-terminal message must name the
+	// regression: the not-terminal message must name the
 	// TASK id, not the checkpoint id (field-swap bug printed checkpoint_id
 	// = misleading diagnostic on LIVE).
 	if !strings.Contains(err.Error(), "task-1") {

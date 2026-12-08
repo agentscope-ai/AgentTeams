@@ -22,7 +22,7 @@ func normalize(pattern string) string {
 }
 
 // dynamicTaskActions are the ten task transitions served by one wildcard route
-// (mux: POST /internal/v1/tasks/{id}/{action}). S4 (D5) adds the
+// (mux: POST /internal/v1/tasks/{id}/{action}). adds the
 // service-side completion action.
 var dynamicTaskActions = map[string]bool{
 	"prepare": true, "assign": true, "start": true, "submit": true, "accept": true,

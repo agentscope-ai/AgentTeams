@@ -1,4 +1,4 @@
-# task meta/console helpers and the taskflow tool implementation (W1-a2: real module)
+# task meta/console helpers and the taskflow tool implementation (-a2: real module)
 from __future__ import annotations
 
 import datetime
@@ -57,7 +57,7 @@ from .transitions import (
 )
 
 # Cross-group call-time lookups (common.refs): these names are still exec'd
-# fragments or server-level definitions in the W1-a2 intermediate state; they
+# fragments or server-level definitions in the -a2 intermediate state; they
 # resolve against the bound mcp/server.py namespace at call time, so test
 # monkeypatches of server attributes stay visible.
 _continuation_delivery_id = refs.proxy("_continuation_delivery_id")
@@ -648,10 +648,10 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
         if action == "delegate_task":
             if role != "leader":
                 raise ValueError("delegate_task requires leader role")
-            # W2 protocol guard: with the protocol switch on the decision
+            # protocol guard: with the protocol switch on the decision
             # class is required and must be a known r1..r6 class; the
             # result is persisted on the task meta below. With the switch
-            # off the field is ignored (pre-W2 behaviour, byte-for-byte).
+            # off the field is ignored (pre- behaviour, byte-for-byte).
             decision_class = _guard_delegate_decision_class(payload)
             main_task_id = str(payload.get("mainTaskId") or payload.get("main_task_id") or "")
             project_id = str(payload.get("projectId") or payload.get("project_id") or "")
@@ -702,7 +702,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                         assigned_to = str(item.get("assigned_to") or item.get("assignedTo") or "").strip()
                         break
             _validate_assignment_room(project, room_id)
-            # W2 round 11 (#1467): a re-delegation rewrites the whole task
+            # round 11 (#1467): a re-delegation rewrites the whole task
             # record, so the existing copy must come from shared storage, not
             # from the leader's cache (a stale cache would erase a peer's
             # freeze / approval record). A genuinely absent task keeps the
@@ -1086,7 +1086,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
             local_task = _read_json(_task_state_path(arguments, task_id))
             if local_task:
                 _require_task_mutable(arguments, local_task, task_id, action, to_status="in_progress")
-            # W2 round 11 (#1467): the authoritative task first — a worker
+            # round 11 (#1467): the authoritative task first — a worker
             # write-back mirrors the WHOLE local directory, so the stale
             # cached copy must never be the write base (fail closed on a
             # failed pull).
@@ -1194,7 +1194,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
             if role not in {"worker", "remote-member", "leader"}:
                 raise ValueError("submit_task requires an execution role")
             task_id = _safe_id(payload.get("taskId") or payload.get("task_id"), "taskId")
-            # W2 round 11 (#1467): same invariant as ack/report/review — the
+            # round 11 (#1467): same invariant as ack/report/review — the
             # whole task directory is mirrored back, so the write must start
             # from the authoritative copy (a stale cache would drop a peer's
             # freeze or approval record). Fail closed on a failed pull.
@@ -1442,13 +1442,13 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                 task.pop("result_path", None)
             if conclusions is not None:
                 result_path_extra["conclusions"] = conclusions
-            # W2: record the submitting actor identity (role:account) so
+            # record the submitting actor identity (role:account) so
             # review_task can enforce reviewer != submitted_by, plus its
             # provenance (runtime / payload) so a trusted member
             # literally named 'default' is not read as the legacy
             # sentinel (#1467 round 7). Written only while protocol
             # enforce is on: with the switch off the meta shape is
-            # byte-for-byte the pre-W2 one.
+            # byte-for-byte the pre- one.
             submission_extra = {}
             if _protocol_enforce_enabled():
                 submission_extra["submitted_by"] = _transition_actor(arguments)
@@ -1585,7 +1585,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                     "report_progress requires an execution role"
                 )
             task_id = _safe_id(payload.get("taskId") or payload.get("task_id"), "taskId")
-            # W2 round 11 (#1467): authoritative task, fail closed — the
+            # round 11 (#1467): authoritative task, fail closed — the
             # previous pull ignored its own failure and fell back to the
             # stale local copy.
             task = _load_authoritative_task(arguments, task_id)
@@ -1638,7 +1638,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
             # switch on a 'human' caller (trusted runtime role or payload
             # role) may also reach request_attention — it is the channel
             # that closes an approval record. With the switch off the
-            # gate is the pre-W2 one, byte for byte.
+            # gate is the pre- one, byte for byte.
             attention_roles = {"worker", "leader", "remote-member"}
             if _protocol_enforce_enabled():
                 attention_roles.add("human")
@@ -1647,7 +1647,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                     "request_attention requires worker, leader, or remote-member role"
                 )
             task_id = _safe_id(payload.get("taskId") or payload.get("task_id"), "taskId")
-            # W2 round 11 (#1467): request_attention appends to the task and
+            # round 11 (#1467): request_attention appends to the task and
             # mirrors the whole directory back, so an ordinary question on a
             # stale cache would erase a peer's persisted freeze, approval
             # record and decision_status_history. Load the authoritative task
@@ -1817,7 +1817,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                     and _decision_status_of(task) == "frozen"
                     and kind != "approval"
                 ):
-                    # W2 stall chain: a frozen task is released only
+                    # stall chain: a frozen task is released only
                     # through the approval channel (the resolved
                     # kind=approval record), never by any other answer —
                     # and that close itself needs the trusted human role.
@@ -1841,7 +1841,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                         resolve_evidence=resolve_evidence,
                     )
                 ):
-                    # W2 trusted authority (#1467 round 4): closing an
+                    # trusted authority (#1467 round 4): closing an
                     # approval record is an authorized human decision,
                     # and the only authority is the trusted runtime role
                     # (operator-set env / runtime config). Every payload
@@ -1915,7 +1915,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                     # open (audited in decision_status_history).
                     resolver = _transition_actor(arguments)
                     if kind == "approval":
-                        # W2 trusted authority (#1467 round 4): the
+                        # trusted authority (#1467 round 4): the
                         # server writes the authority marker itself — the
                         # trusted runtime role (the authorization above
                         # guarantees "human" when reached) plus the
@@ -2015,7 +2015,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                 if existing.get("eventId"):
                     event_id = str(existing["eventId"])
                     if _protocol_enforce_enabled() and not (existing.get("confirmation_id") and kind != "approval"):
-                        # W2 stall chain: an unanswered re-request of the
+                        # stall chain: an unanswered re-request of the
                         # open loop counts as one more stall; the
                         # decision_status sub-state escalates at the
                         # contracts/attention.json thresholds
@@ -2111,7 +2111,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                 # the expiresAt alias is echoed (same value) only when the
                 # caller used it, so the #1449/#1434 readers keep working.
                 if _protocol_enforce_enabled():
-                    # W2 stall chain: a freshly raised loop starts at zero
+                    # stall chain: a freshly raised loop starts at zero
                     # unanswered re-requests.
                     record["stall_count"] = 0
                 if attention_options:
@@ -2313,7 +2313,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
             if role != "leader":
                 raise ValueError("cancel_task requires leader role")
             task_id = _safe_id(payload.get("taskId") or payload.get("task_id"), "taskId")
-            # W2 round 9 (#1467): cancel is a cross-actor write like
+            # round 9 (#1467): cancel is a cross-actor write like
             # review — the leader's local copy may be a stale cache, and
             # the whole-directory write-back would swallow a
             # decision_status=frozen with the approval records the worker

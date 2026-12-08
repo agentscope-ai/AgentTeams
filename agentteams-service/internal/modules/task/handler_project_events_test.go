@@ -16,7 +16,7 @@ const projectEventsFeedQuery = "SELECT id, seq, task_id, kind, COALESCE(from_sta
 
 var projectEventsFeedCols = []string{"id", "seq", "task_id", "kind", "from_status", "to_status", "actor_id", "action", "created_at"}
 
-// expectProjectRow emulates the D1 L1 read order: GetProjectByRef's uid
+// expectProjectRow emulates the L1 read order: GetProjectByRef's uid
 // pass resolves the row (the COALESCE expressions guarantee non-NULL
 // columns, so origin_room_id is emulated as "").
 func expectProjectRow(mock sqlmock.Sqlmock, uid string) {
@@ -237,7 +237,7 @@ func TestGetProjectEvents_UnknownProject404(t *testing.T) {
 	}
 }
 
-// TestGetProjectEvents_DeniedIs404 pins the W4 hiding contract on the
+// TestGetProjectEvents_DeniedIs404 pins the hiding contract on the
 // feed: an outsider human (no membership, no team grant) reading an
 // existing project gets 404 not_found, indistinguishable from missing.
 func TestGetProjectEvents_DeniedIs404(t *testing.T) {

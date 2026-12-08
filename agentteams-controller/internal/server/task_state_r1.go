@@ -1,19 +1,19 @@
 // r1TaskStateBackend — the R1 (task-service) TaskStateBackend implementation
-// (S4, design 33 §2.2/§2.3).
+// (, task/v1 design/§2.3).
 //
 // Meta operations ride the task service REST surface: the service's typed
-// tasks row is the write authority (U4-4), the protocol meta.json document's
+// tasks row is the write authority , the protocol meta.json document's
 // opaque residual (tasks[] plan nodes, execution identity, task_notifications,
 // task_origin, reply_route, handoff fields, submission fields, ...) lives in
 // tasks.metadata_json. The controller never decomposes the document beyond
-// the typed-field overlay below — it sends the document verbatim to D4
+// the typed-field overlay below — it sends the document verbatim to 
 // (PUT /internal/v1/tasks/{id}/meta) and rebuilds the document from
 // "metadata_json residual + typed row fields" on read-back, so round-trip
 // stability holds regardless of how much of the document the service mirrors
 // into typed columns.
 //
 // Candidate-blob operations stay on OSS: content-addressed report/spec bytes
-// are shared across rounds (G1(c) row-lineage fact) and are unaffected by
+// are shared across rounds (c) row-lineage fact) and are unaffected by
 // the R1 cutover, so the blob face is the unchanged file backend over the
 // same storage client.
 package server
@@ -36,7 +36,7 @@ import (
 )
 
 // R1Dependencies carries the task-service REST dependencies the r1 backend
-// needs beyond object storage (S4). Wired once in app.go where the taskforge
+// needs beyond object storage . Wired once in app.go where the taskforge
 // client already exists (the same client the taskforge gateway and the
 // reconcile closure use — identical credentials, no second secret).
 type R1Dependencies struct {
@@ -48,7 +48,7 @@ type R1Dependencies struct {
 
 // r1TaskStateBackend maps the five TaskStateBackend primitives onto the R1
 // service. The version token is tasks.version rendered as a base-10 string
-// (design 33 §2.2 CAS alignment); the token is opaque to protocol handlers.
+// (task/v1 design CAS alignment); the token is opaque to protocol handlers.
 type r1TaskStateBackend struct {
 	client   func() *taskforge.Client
 	audience string
@@ -184,7 +184,7 @@ func (b *r1TaskStateBackend) ReadTask(ctx context.Context, key string) ([]byte, 
 }
 
 // ListTaskDocs serves the recovery discovery face from the service's task
-// rows (W1-1a): one GET /internal/v1/tasks?team_id=<team>. An empty teamID
+// rows : one GET /internal/v1/tasks?team_id=<team>. An empty teamID
 // omits the filter (global scope); the caller keeps only team-less rows,
 // matching the shared/tasks/ key form. Each row reconstructs its protocol
 // document exactly as ReadTask does; Version is tasks.version rendered as a
@@ -243,7 +243,7 @@ func (b *r1TaskStateBackend) ListTaskDocs(ctx context.Context, teamID string) ([
 // the CAS failure) and "conflict" (plain JSON, message carries
 // "no legal edge ..." - the status change is not a contract-table edge).
 // The in_progress -> completed edge is deliberately outside the contract
-// table (S4(D5); TestContractFileSync pins the table), so it lands in the
+// table (; TestContractFileSync pins the table), so it lands in the
 // second class and is routed to the service-side complete action below.
 func r1ConflictKind(body []byte) string {
 	var p struct {
@@ -302,7 +302,7 @@ func (b *r1TaskStateBackend) CommitTaskMeta(ctx context.Context, key string, nex
 	case resp.StatusCode == http.StatusConflict:
 		switch r1ConflictKind(body) {
 		case "complete-edge":
-			// S4(D5): the service-side complete action is the authority for
+			// the service-side complete action is the authority for
 			// in_progress -> completed (report required; result_status SUCCESS
 			// rides the row's result fields). Run the action, then re-commit
 			// the document residual - the document's status field now equals
@@ -326,7 +326,7 @@ func (b *r1TaskStateBackend) CommitTaskMeta(ctx context.Context, key string, nex
 	}
 }
 
-// r1CompleteThenCommit is the S4(D5) two-step completion of the R1 backend.
+// r1CompleteThenCommit is the two-step completion of the R1 backend.
 // Step 1 runs the service-side complete action (row in_progress -> completed;
 // the final report rides the row's result fields, result_status SUCCESS).
 // Step 2 commits the protocol document's residual fields (task_completion

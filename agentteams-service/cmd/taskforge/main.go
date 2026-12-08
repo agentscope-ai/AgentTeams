@@ -1,5 +1,5 @@
 // Command taskforge serves the task module behind a UDS-only HTTP listener
-// (kernel module protocol, 29 §2 / design 60): the kernel supervisor starts
+// (kernel module protocol, / task/v1 design): the kernel supervisor starts
 // this binary, injects the per-boot internal token and the verified identity
 // headers, and reverse-proxies /internal/v1/* to it.
 package main

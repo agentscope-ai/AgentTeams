@@ -1,4 +1,4 @@
-# shared task/project state sync and pull (W1-a2: real module)
+# shared task/project state sync and pull (-a2: real module)
 from __future__ import annotations
 
 import json
@@ -720,7 +720,7 @@ def _controller_task_meta_read(
                 status = response.status
                 body = response.read()
                 etag = (response.headers.get("ETag") or "").strip().strip('"') or None
-                # U4-3 marks the answer's read domain: "service" = the
+                # marks the answer's read domain: "service" = the
                 # service taskView (the meta read cutover answered from
                 # the service row); "meta" = the legacy S3 object the
                 # controller read on the reader's behalf. Pre-cutover
@@ -771,12 +771,12 @@ def _controller_task_meta_read(
         if source == "service" or isinstance(metadata, dict):
             # Service taskView: the typed view fields plus the residual
             # document form the protocol document (design Step 2:
-            # doc = {**typed fields, **metadata_json}). The U4-3
+            # doc = {**typed fields, **metadata_json}). The 
             # X-Workflow-Source header is authoritative for the domain:
             # a residual-free taskView carries typed fields only and no
             # metadata_json key, so body shape alone would misclassify
             # the service domain answer as legacy and send the runtime
-            # back to the S3 object the endpoint already read (R7).
+            # back to the S3 object the endpoint already read .
             doc = {k: v for k, v in payload.items() if k != "metadata_json"}
             if isinstance(metadata, dict):
                 doc.update(metadata)
@@ -825,7 +825,7 @@ def _task_meta_versioned_read(
         # Legacy-shape answer bound to its version by the endpoint
         # (body + ETag from the same response): the S3 object the
         # controller read IS the runtime's versioned read - re-reading
-        # meta.json from storage here would be the duplicate read R7
+        # meta.json from storage here would be the duplicate read 
         # removes.
         return ctrl_doc, ctrl_etag, None, False
     # Version-less legacy shape, read failure, or 404: the S3 bracket
@@ -930,9 +930,9 @@ def _commit_project_meta(project_id: str, meta: dict[str, Any], etag: str) -> di
         # Controller. That absence is exactly the configuration in which no
         # Controller-side writer exists for the project meta: pre-#1402
         # Controllers never wrote it (pause state did not exist), and
-        # post-U4-4 Controllers moved the loop pause surface off the S3 meta
+        # post- Controllers moved the loop pause surface off the S3 meta
         # (the service owns loop state in its DB). In the only window where
-        # a Controller writes the project meta (#1402-U4-4 legacy loop
+        # a Controller writes the project meta (#1402- legacy loop
         # handler, non-cutover), the PUT endpoint exists and answers 200/
         # 409/428, so this branch never fires. Degrading to an unconditional
         # push therefore never clobbers a concurrent writer; only genuine

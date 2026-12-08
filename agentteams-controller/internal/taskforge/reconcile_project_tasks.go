@@ -18,7 +18,7 @@ type ParentMismatch struct {
 }
 
 // ReconcileReport is the dry-run comparison between a project meta image and
-// the task module's task rows (T4b parent reconciliation, slice B).
+// the task module's task rows (parent reconciliation, slice B).
 type ReconcileReport struct {
 	ProjectUID       string           `json:"project_uid"`
 	InSync           bool             `json:"in_sync"`

@@ -17,9 +17,9 @@ type mainTaskRequest struct {
 }
 
 // The Manager assigns the request before the Leader has an execution plan.
-// S4/R6: the create-if-absent write rides the TaskStateBackend seam so the
+// /: the create-if-absent write rides the TaskStateBackend seam so the
 // handoff main-task record uses the same storage path as the task/v1
-// protocol handlers (file backend: byte-identical to the pre-R6 OSS path).
+// protocol handlers (file backend: byte-identical to the pre- OSS path).
 func (h *CoordinationHandler) registerHandoffTasks(ctx context.Context, e coordinationEvent) error {
 	if len(e.Tasks) == 0 {
 		return nil
@@ -37,7 +37,7 @@ func (h *CoordinationHandler) registerHandoffTasks(ctx context.Context, e coordi
 	tsb := h.deps.TaskStateBackend
 	if tsb == nil {
 		// Test-seam fallback for harnesses that build ServerDeps without a
-		// backend: the file backend on deps.OSS is the pre-R6 behavior.
+		// backend: the file backend on deps.OSS is the pre- behavior.
 		tsb = newFileTaskStateBackend(h.deps.OSS)
 	}
 	for _, request := range e.Tasks {
@@ -81,8 +81,8 @@ func (h *CoordinationHandler) registerHandoffTasks(ctx context.Context, e coordi
 
 // Only a durable child assignment/ACK advances the parent's execution phase.
 // Workers keep writing their own task; the Controller owns this parent update.
-// S4/R6: the read-modify-CAS-write loop rides the TaskStateBackend seam
-// (file backend: byte-identical to the pre-R6 GetObject +
+// /: the read-modify-CAS-write loop rides the TaskStateBackend seam
+// (file backend: byte-identical to the pre- GetObject +
 // PutObjectIfMatchStrict(path); R1 backend: tasks.version optimistic lock
 // with the same conflict-retry shape).
 func (h *ProjectHandler) advanceMainTaskExecution(ctx context.Context, childKey string, body []byte) error {

@@ -125,7 +125,7 @@ type Config struct {
 	// UDS is the Unix domain socket path for the internal health face.
 	// Empty means the UDS face is disabled.
 	UDS string
-	// Enabled switches the service API on (G1 dual mode):
+	// Enabled switches the service API on (dual mode):
 	// disabled (default) = the controller's current state, the service
 	// boots nothing and exits 0; enabled = the 5 public worker routes are
 	// served.
@@ -201,9 +201,9 @@ type Config struct {
 	NotifyDefaultChannel string
 	NotifyDefaultTarget  string
 	// TaskForgeSupervised runs the task module as a supervised UDS process
-	// instead of mounting the handlers in-process (design 60).
+	// instead of mounting the handlers in-process (task/v1 design).
 	TaskForgeSupervised bool
-	// ProtocolEnforce enables the upstream W2 review/decision gates.
+	// ProtocolEnforce enables the upstream review/decision gates.
 	ProtocolEnforce bool
 	// TaskForgeBin is the module binary path (default: found in PATH).
 	TaskForgeBin string
@@ -230,12 +230,12 @@ type Config struct {
 	PowerContextPython string
 	// PowerContextSocket is the absolute UDS path for the PC server.
 	PowerContextSocket string
-	// MFGraphEnabled wires the MFGraph module (MFGraph M1.0a W1-W5): its
+	// MFGraphEnabled wires the MFGraph module (MFGraph M1.0a -): its
 	// migration env, supervised process, /internal/v1/mfgraph/ proxy and
 	// readiness monitor. Default false = previous boot path unchanged.
 	MFGraphEnabled bool
 	// MFGraphPublisherEnabled additionally starts the ops.module_outbox
-	// minimum publisher (W5).
+	// minimum publisher .
 	MFGraphPublisherEnabled bool
 	// MFGraphDSN is the mfgraph schema DSN (go-sql-driver format).
 	MFGraphDSN string
@@ -602,7 +602,7 @@ func envIfNotSet(explicit map[string]bool, flagName, envName string) (string, bo
 // Validate checks the resolved configuration. main prints the error to
 // stderr and exits 2.
 //
-// Disabled mode (G1 mode 1) needs no database or controller: the process
+// Disabled mode (mode 1) needs no database or controller: the process
 // exits 0 before touching either, so only the log level and shutdown
 // timeout are validated. Enabled mode requires DSNs plus the controller
 // connection (dual mode).

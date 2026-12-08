@@ -23,7 +23,7 @@ type TeamWriter interface {
 }
 
 // TeamProxy forwards teams create/update/delete to the controller and mirrors
-// the outcome into res.teams/projection (D110 A1, R2-5a). The response bytes
+// the outcome into res.teams/projection (A1, R2-5a). The response bytes
 // are always the controller's.
 type TeamProxy struct {
 	Store         TeamWriter

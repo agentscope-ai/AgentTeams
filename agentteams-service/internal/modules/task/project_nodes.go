@@ -11,11 +11,11 @@ import (
 	"time"
 )
 
-// projectNodeMaxDepth bounds the multi-level project tree (D93/D94). The root
+// projectNodeMaxDepth bounds the multi-level project tree (/). The root
 // scope is the project uid; nodes may nest as subproject/phase/module packages.
 const projectNodeMaxDepth = 16
 
-// ProjectNode is one row of work.project_nodes (work authority per D141).
+// ProjectNode is one row of work.project_nodes (work authority per).
 type ProjectNode struct {
 	NodeID       string          `json:"node_id"`
 	ProjectUID   string          `json:"project_uid"`
@@ -130,7 +130,7 @@ func (h *Handler) listProjectNodes(w http.ResponseWriter, r *http.Request) {
 	if h.ACL != nil {
 		if err := h.ACL.Authorize(r.Context(), p.UID, CallerFromRequest(r), false); err != nil {
 			if errors.Is(err, ErrForbidden) {
-				// W4 hiding contract: denied read == missing project.
+				// hiding contract: denied read == missing project.
 				writeTaskError(w, ErrProjectNotFound)
 				return
 			}

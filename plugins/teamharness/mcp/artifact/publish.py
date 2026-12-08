@@ -1,4 +1,4 @@
-# artifact publishing, matrix attachments and sensitive-content scan (W1-a2: real module)
+# artifact publishing, matrix attachments and sensitive-content scan (-a2: real module)
 from __future__ import annotations
 
 import hashlib
@@ -687,7 +687,7 @@ def _task_artifact_registration(
     # filesync layer actually writes).  Explicit storage.sharedPrefix values
     # can carry the mc alias root (AGENTTEAMS_STORAGE_PREFIX, e.g.
     # "alias/bucket") because skills document mc targets — strip the root so
-    # the stored key exists in the bucket (T4b live row postmortem).
+    # the stored key exists in the bucket (live row postmortem).
     storage_root = _storage_root_prefix()
     if storage_root and shared_prefix.startswith(f"{storage_root}/"):
         stripped = shared_prefix[len(storage_root) + 1:]

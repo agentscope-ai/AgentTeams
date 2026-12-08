@@ -555,7 +555,7 @@ func (h *CodingCliHandler) putCliSettings(w http.ResponseWriter, r *http.Request
 	}
 
 	// L1 (admin/manager) writes carry no grant check — the full
-	// provider/config surface stays theirs (PR-B1 §2.3). An L2 human may not
+	// provider/config surface stays theirs (PR- §2.3). An L2 human may not
 	// touch provider-defining keys at all: reject before any exec, so the
 	// worker container is never poked for a write that cannot proceed.
 	if caller != nil && caller.Role == authpkg.RoleHuman {
@@ -607,7 +607,7 @@ func (h *CodingCliHandler) putCliSettings(w http.ResponseWriter, r *http.Request
 	}
 	merged := codingCliDeepMerge(current, incoming)
 
-	// PR-B1 §2.3: an L2 human's model change is grant-gated on the merged
+	// PR- §2.3: an L2 human's model change is grant-gated on the merged
 	// result (the value actually written), with same-value writes always
 	// allowed. The check runs after the merge and before the exec write.
 	if caller != nil && caller.Role == authpkg.RoleHuman {
@@ -913,7 +913,7 @@ func writeCodingCliJSON(w http.ResponseWriter, status int, v interface{}) {
 // error — the same contract as the qwenpaw worker-side P1a merge.
 
 // codingCliDefinitionKeys lists the settings keys that define the CLI's
-// provider/endpoint surface (PR-B1 §2.3). L1 owns that surface; an L2 human
+// provider/endpoint surface (PR- §2.3). L1 owns that surface; an L2 human
 // touching any of these keys gets provider_config_l1_only.
 func codingCliDefinitionKeys(cliID string) []string {
 	switch cliID {
@@ -959,7 +959,7 @@ func providerModel(cliID, value string) (string, string) {
 }
 
 // checkHumanCLIModel enforces the caller's grant set on an L2 human's
-// coding-CLI model change (PR-B1 §2.3). The effective value is the merged
+// coding-CLI model change (PR- §2.3). The effective value is the merged
 // "model" key; an explicit clear ("") needs the CLI grant's inherit flag,
 // and a non-empty value must be admitted by the CLI's effective entries.
 // An over-cap implicit annotation fails closed with 409

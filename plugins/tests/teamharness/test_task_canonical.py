@@ -154,7 +154,7 @@ def test_readonly_authority_lookup_is_not_recorded_as_a_mutation(monkeypatch):
 
 
 def test_admission_checks_every_trusted_task_and_never_treats_active_as_no_effect(monkeypatch):
-    # DEF-AT-NCV-1 contract (commit 989188572): the controller's mode='verify'
+    # contract (commit 989188572): the controller's mode='verify'
     # answer means the fence ledger holds a prior unverified operation for
     # this scope. admit() records the fence fact and keeps the session alive
     # (the old fatal path turned one unknown outcome into an unbounded Matrix

@@ -766,7 +766,7 @@ func TestGetProjectWorkflow_NotFound(t *testing.T) {
 	}
 }
 
-// TestGetProjectWorkflow_PausedInterrupt guards W1: a paused project surfaces
+// TestGetProjectWorkflow_PausedInterrupt guards : a paused project surfaces
 // as a human interrupt (LangGraph semantics) in addition to status=paused.
 // Since the lifecycle write API, the interrupt carries an action_request (resume) + config
 // (allow_accept) aligned with the LangChain Agent Inbox HumanInterrupt model,
@@ -814,7 +814,7 @@ func TestGetProjectWorkflow_PausedInterrupt(t *testing.T) {
 	}
 }
 
-// TestListProjects_SkipGetObjectFailure guards W5: a per-object GetObject
+// TestListProjects_SkipGetObjectFailure guards : a per-object GetObject
 // failure must be skipped (not 500 the whole list); infrastructure-level
 // ListObjects failures still 500 (covered by TestListProjects_OSSErrorReturns500).
 func TestListProjects_SkipGetObjectFailure(t *testing.T) {
@@ -835,7 +835,7 @@ func TestListProjects_SkipGetObjectFailure(t *testing.T) {
 	rec := httptest.NewRecorder()
 	h.ListProjects(rec, req)
 
-	// W5: GetObject failures are skipped, so the list still succeeds and
+	// GetObject failures are skipped, so the list still succeeds and
 	// simply contains no projects from the failing store.
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d, want 200 (per-object failure skipped)", rec.Code)
@@ -1104,7 +1104,7 @@ func TestGetProjectWorkflow_L2HumanAnyAccessibleTeam(t *testing.T) {
 		t.Fatalf("accessible team status=%d, want 200; body=%s", rec.Code, rec.Body.String())
 	}
 
-	// Non-accessible team -> 404 (W4: hide project existence).
+	// Non-accessible team -> 404 (: hide project existence).
 	req2 := httptest.NewRequest(http.MethodGet, "/api/v1/projects/pc/workflow", nil)
 	req2.SetPathValue("id", "pc")
 	req2 = withCaller(req2, l2)
@@ -1354,7 +1354,7 @@ func TestProjectHTTP_L2AuthChain(t *testing.T) {
 		t.Fatalf("L2 workflow status=%d, want 200; body=%s", rec4.Code, rec4.Body.String())
 	}
 
-	// W4: L2 human requests a project from a non-accessible team through the
+	// L2 human requests a project from a non-accessible team through the
 	// full HTTP chain -> 404 (existence hidden, same as a missing project).
 	putProject(store, "teams/beta-team/shared/projects/pb/meta.json", map[string]any{
 		"project_id": "pb", "title": "PB", "status": "active", "plan_type": "dag", "team_id": "beta-team",
@@ -1488,7 +1488,7 @@ func TestProjectHTTP_AdminWriteChain(t *testing.T) {
 	}
 }
 
-// TestGetProjectWorkflow_PassThroughAuditFields guards W2: human-intervention
+// TestGetProjectWorkflow_PassThroughAuditFields guards : human-intervention
 // audit fields written by the lifecycle write API (updated_by/updated_at/pause_reason) are
 // passed through the workflow response.
 func TestGetProjectWorkflow_PassThroughAuditFields(t *testing.T) {
@@ -1515,7 +1515,7 @@ func TestGetProjectWorkflow_PassThroughAuditFields(t *testing.T) {
 	}
 }
 
-// TestListProjects_ConcurrentFetch guards W7: the concurrent GetObject pool
+// TestListProjects_ConcurrentFetch guards : the concurrent GetObject pool
 // returns the same complete, deduplicated list as serial iteration would.
 func TestListProjects_ConcurrentFetch(t *testing.T) {
 	store := ossfake.NewMemory()
@@ -3217,7 +3217,7 @@ func TestResumeProject_NotPaused409(t *testing.T) {
 	}
 }
 
-// TestPauseProject_L2CrossTeamDenied guards B2c: an L2 human must be denied
+// TestPauseProject_L2CrossTeamDenied guards : an L2 human must be denied
 // (404, existence hidden) when pausing a project outside their
 // accessibleTeams.
 func TestPauseProject_L2CrossTeamDenied(t *testing.T) {
@@ -3238,7 +3238,7 @@ func TestPauseProject_L2CrossTeamDenied(t *testing.T) {
 	}
 }
 
-// TestPauseProject_L2SameTeamAllowed guards B2c: an L2 human may pause a
+// TestPauseProject_L2SameTeamAllowed guards : an L2 human may pause a
 // project in their accessibleTeams.
 func TestPauseProject_L2SameTeamAllowed(t *testing.T) {
 	store := ossfake.NewMemory()

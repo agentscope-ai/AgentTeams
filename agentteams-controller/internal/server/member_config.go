@@ -20,7 +20,7 @@
 //   - embedded-mode gate (uniform 503 in kube mode — the exec capability is
 //     docker-backend only; uniform so worker existence cannot be probed);
 //   - team scope via the same findTeamMember predicate; hidden resources ->
-//     404, never 403 (W8);
+// 404, never 403 ;
 //   - team leaders are read-only (403 on writes);
 //   - permissions come from the standing authorizer (ActionGet/ActionUpdate
 //     on kind "worker") — no authorization logic invented here;
@@ -118,7 +118,7 @@ func NewMemberConfigHandler(c client.Client, namespace, kubeMode string, ac *aud
 
 // memberScope validates the worker name, enforces embedded mode and team
 // scope, and resolves the exec-capable backend. Mirrors codingCliScope:
-// hidden resources are 404, never 403 (W8).
+// hidden resources are 404, never 403 .
 func (h *MemberConfigHandler) memberScope(w http.ResponseWriter, r *http.Request, name string) (v1beta1.Worker, runtimeconfig.ExecBackend, bool) {
 	var worker v1beta1.Worker
 	if name == "" || !workerNamePattern.MatchString(name) {

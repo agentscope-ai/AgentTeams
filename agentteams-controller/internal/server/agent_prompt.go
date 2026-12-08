@@ -33,6 +33,10 @@ func (h *ResourceHandler) agentPrompt(manager bool) http.HandlerFunc {
 			httputil.WriteError(w, http.StatusUnauthorized, "caller identity required")
 			return
 		}
+		if caller.ServiceAccountNamespace != "" && caller.ServiceAccountNamespace != h.namespace {
+			httputil.WriteError(w, http.StatusForbidden, "caller belongs to another Controller namespace")
+			return
+		}
 		name := r.PathValue("name")
 		key := client.ObjectKey{Namespace: h.namespace, Name: name}
 		reader := h.referenceReader()

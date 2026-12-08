@@ -56,10 +56,12 @@ func newPromptFixture(t *testing.T, store oss.StorageClient) http.Handler {
 		}
 	}
 	tokens := promptFixtureTokens{
-		"fixture-admin":   {Role: authpkg.RoleAdmin, Username: "admin"},
-		"fixture-manager": {Role: authpkg.RoleManager, Username: "manager"},
-		"fixture-worker":  {Role: authpkg.RoleWorker, Username: worker.Name},
-		"fixture-leader":  {Role: authpkg.RoleTeamLeader, Username: leader.Name, Team: team.Name},
+		"fixture-admin":         {Role: authpkg.RoleAdmin, Username: "admin", ServiceAccountNamespace: "default"},
+		"fixture-manager":       {Role: authpkg.RoleManager, Username: "manager", ServiceAccountNamespace: "default"},
+		"fixture-worker":        {Role: authpkg.RoleWorker, Username: worker.Name, ServiceAccountNamespace: "default"},
+		"fixture-leader":        {Role: authpkg.RoleTeamLeader, Username: leader.Name, Team: team.Name, ServiceAccountNamespace: "default"},
+		"fixture-other-manager": {Role: authpkg.RoleManager, Username: "manager", ServiceAccountNamespace: "other"},
+		"fixture-other-worker":  {Role: authpkg.RoleWorker, Username: worker.Name, ServiceAccountNamespace: "other"},
 	}
 	authentication := authpkg.NewCompositeAuthenticator(tokens,
 		authpkg.NewMatrixTokenAuthenticator(api, "default", &staticWhoami{validToken: "fixture-human", userID: human.Status.MatrixUserID}),
@@ -102,6 +104,9 @@ func TestAgentPromptHTTP(t *testing.T) {
 	}
 	initial := writeBody("updated", snapshot.ETag)
 	request("GET", path, "unknown", "", 401)
+	request("GET", path, "fixture-other-worker", "", 403)
+	request("PUT", path, "fixture-other-manager", initial, 403)
+	request("GET", "managers/default/prompt", "fixture-other-manager", "", 403)
 	request("GET", "workers/legacy/prompt", "fixture-admin", "", 404)
 	request("PUT", path, "fixture-worker", initial, 403)
 	request("PUT", path, "fixture-leader", initial, 404)

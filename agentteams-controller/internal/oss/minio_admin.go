@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
@@ -75,11 +76,22 @@ func (c *MinIOAdminClient) EnsurePolicy(ctx context.Context, req PolicyRequest) 
 	}
 
 	policy := c.buildWorkerPolicy(req.WorkerName, bucket, req.TeamName, req.IsManager)
+	promptNames := req.ProtectedPromptNames
 	if req.ProtectWorkspacePrompt {
+		promptNames = append(append([]string(nil), promptNames...), req.WorkerName)
+	}
+	if len(promptNames) != 0 {
+		resources := make([]string, 0, len(promptNames))
+		for _, name := range promptNames {
+			if len(validation.IsDNS1123Label(name)) != 0 {
+				return fmt.Errorf("invalid protected prompt storage identity %q", name)
+			}
+			resources = append(resources, fmt.Sprintf("arn:aws:s3:::%s/agents/%s/AGENTS.md", bucket, name))
+		}
 		policy.Statement = append(policy.Statement, s3PolicyStatement{
 			Effect:   "Deny",
 			Action:   []string{"s3:PutObject", "s3:DeleteObject"},
-			Resource: []string{fmt.Sprintf("arn:aws:s3:::%s/agents/%s/AGENTS.md", bucket, req.WorkerName)},
+			Resource: resources,
 		})
 	}
 	logger := log.FromContext(ctx)

@@ -445,19 +445,23 @@ func TestRefreshWorkerCredentialsRestoresMinIOAccess(t *testing.T) {
 		Name: "alpha-worker-lead", Namespace: "default",
 		Annotations: map[string]string{v1beta1.AnnotationPromptSource: v1beta1.PromptSourceWorkspace},
 	}}
+	worker.Spec.WorkerName = "leader"
+	manager := &v1beta1.Manager{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: worker.Namespace}}
 	creds := fakeCredentialStore{
 		"alpha-worker-lead": {
 			MatrixToken:   "leader-token",
 			MinIOPassword: "minio-secret",
 			GatewayKey:    "gateway-key",
 		},
+		"default": {MinIOPassword: "manager-minio-secret"},
 	}
 	p := NewProvisioner(ProvisionerConfig{
-		Matrix:       newFakeTeamMatrix(),
-		Creds:        creds,
-		OSSAdmin:     admin,
-		WorkerReader: fake.NewClientBuilder().WithScheme(scheme).WithObjects(worker).Build(),
-		Namespace:    worker.Namespace,
+		Matrix:         newFakeTeamMatrix(),
+		Creds:          creds,
+		OSSAdmin:       admin,
+		WorkerReader:   fake.NewClientBuilder().WithScheme(scheme).WithObjects(worker, manager).Build(),
+		Namespace:      worker.Namespace,
+		ManagerEnabled: true,
 	})
 
 	result, err := p.RefreshWorkerCredentials(context.Background(), "alpha-worker-lead", "leader", "alpha")
@@ -473,11 +477,14 @@ func TestRefreshWorkerCredentialsRestoresMinIOAccess(t *testing.T) {
 	if got := admin.users[0]; got.name != "leader" || got.password != "minio-secret" {
 		t.Fatalf("EnsureUser=%+v, want leader/minio-secret", got)
 	}
-	if len(admin.policies) != 1 {
-		t.Fatalf("EnsurePolicy calls=%d, want 1", len(admin.policies))
+	if len(admin.policies) != 2 {
+		t.Fatalf("EnsurePolicy calls=%d, want Worker and Manager", len(admin.policies))
 	}
 	if got := admin.policies[0]; got.WorkerName != "leader" || got.TeamName != "alpha" || !got.ProtectWorkspacePrompt {
 		t.Fatalf("EnsurePolicy=%+v, want worker leader team alpha with a protected prompt", got)
+	}
+	if got := admin.policies[1]; !got.IsManager || got.WorkerName != manager.Name || !reflect.DeepEqual(got.ProtectedPromptNames, []string{"leader"}) {
+		t.Fatalf("EnsurePolicy=%+v, want Manager policy protecting leader's prompt", got)
 	}
 }
 
@@ -496,6 +503,19 @@ func TestManagerMatrixRefreshUsesRuntimeIdentity(t *testing.T) {
 
 func TestRefreshManagerCredentialsRestoresMinIOAccess(t *testing.T) {
 	admin := &fakeStorageAdmin{}
+	scheme := runtime.NewScheme()
+	if err := v1beta1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	migrated := metav1.ObjectMeta{
+		Name: "default", Namespace: "default",
+		Annotations: map[string]string{v1beta1.AnnotationPromptSource: v1beta1.PromptSourceWorkspace},
+	}
+	manager := &v1beta1.Manager{ObjectMeta: migrated}
+	worker := &v1beta1.Worker{ObjectMeta: *migrated.DeepCopy()}
+	worker.Name = "worker-cr"
+	worker.Spec.WorkerName = "worker-runtime"
+	legacy := &v1beta1.Worker{ObjectMeta: metav1.ObjectMeta{Name: "legacy", Namespace: "default"}}
 	creds := fakeCredentialStore{
 		"default": {
 			MatrixToken:   "manager-token",
@@ -504,9 +524,11 @@ func TestRefreshManagerCredentialsRestoresMinIOAccess(t *testing.T) {
 		},
 	}
 	p := NewProvisioner(ProvisionerConfig{
-		Matrix:   newFakeTeamMatrix(),
-		Creds:    creds,
-		OSSAdmin: admin,
+		Matrix:       newFakeTeamMatrix(),
+		Creds:        creds,
+		OSSAdmin:     admin,
+		WorkerReader: fake.NewClientBuilder().WithScheme(scheme).WithObjects(manager, worker, legacy).Build(),
+		Namespace:    manager.Namespace,
 	})
 
 	result, err := p.RefreshManagerCredentials(context.Background(), "default")
@@ -527,6 +549,9 @@ func TestRefreshManagerCredentialsRestoresMinIOAccess(t *testing.T) {
 	}
 	if got := admin.policies[0]; got.WorkerName != "default" || !got.IsManager {
 		t.Fatalf("EnsurePolicy=%+v, want Manager policy for default", got)
+	}
+	if got := admin.policies[0].ProtectedPromptNames; !reflect.DeepEqual(got, []string{"manager", "worker-runtime"}) {
+		t.Fatalf("protected prompt names = %v, want Manager and migrated Worker storage names", got)
 	}
 }
 

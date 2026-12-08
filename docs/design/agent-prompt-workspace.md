@@ -57,9 +57,10 @@ QwenPaw, Hermes and OpenHuman can load this source. The Controller projects only
 endpoint uses the installation's `default` Manager CR and its `manager` storage
 identity. Production migration must first restrict direct writes to the prompt
 object and retire legacy writers before selecting this mode for existing Agents.
-Embedded MinIO Worker policies deny replacement and deletion of the canonical
-prompt in workspace mode while retaining read access. The cloud OSS credential
-provider must enforce the same restriction before migration.
+Embedded MinIO policies deny replacement and deletion of canonical prompts in
+workspace mode, including through the Manager's workspace credentials. Read
+access and direct writes to legacy workspaces remain available. The cloud OSS
+credential provider must enforce the same restriction before migration.
 
 ### Direct edit policy
 

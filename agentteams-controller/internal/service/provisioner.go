@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
@@ -176,6 +178,7 @@ type Provisioner struct {
 	managerPassword   string
 	managerGatewayKey string
 	managerEnabled    bool
+	managerStorageMu  sync.Mutex
 
 	// aiGatewayURL is the data-plane base URL used by IsManagerLLMAuthReady.
 	// Empty in tests / unconfigured deploys; the probe treats empty as
@@ -719,6 +722,65 @@ func (p *Provisioner) ensureWorkerStoragePolicy(ctx context.Context, credentialN
 		}
 		req.ProtectWorkspacePrompt = worker.Annotations[v1beta1.AnnotationPromptSource] == v1beta1.PromptSourceWorkspace
 	}
+	if err := p.ossAdmin.EnsurePolicy(ctx, req); err != nil {
+		return err
+	}
+	if !req.ProtectWorkspacePrompt || !p.managerEnabled {
+		return nil
+	}
+	var manager v1beta1.Manager
+	err := p.workerReader.Get(ctx, client.ObjectKey{Namespace: p.namespace, Name: "default"}, &manager)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read Manager for Worker prompt protection: %w", err)
+	}
+	if p.controllerName != "" && manager.Labels[v1beta1.LabelController] != p.controllerName {
+		return nil
+	}
+	credentials, err := p.creds.Load(ctx, manager.Name)
+	if err != nil {
+		return fmt.Errorf("read Manager storage credentials: %w", err)
+	}
+	if credentials == nil || credentials.MinIOPassword == "" {
+		return nil
+	}
+	return p.ensureManagerStoragePolicy(ctx, manager.Name)
+}
+
+// Manager credentials can write to every Agent workspace. Protect the same
+// canonical objects in that policy, including the Manager's own prompt.
+func (p *Provisioner) ensureManagerStoragePolicy(ctx context.Context, managerName string) error {
+	p.managerStorageMu.Lock()
+	defer p.managerStorageMu.Unlock()
+
+	req := oss.PolicyRequest{WorkerName: managerName, IsManager: true}
+	if p.workerReader != nil {
+		var manager v1beta1.Manager
+		err := p.workerReader.Get(ctx, client.ObjectKey{Namespace: p.namespace, Name: managerName}, &manager)
+		if err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("read Manager prompt policy: %w", err)
+		}
+		if manager.Annotations[v1beta1.AnnotationPromptSource] == v1beta1.PromptSourceWorkspace {
+			req.ProtectedPromptNames = append(req.ProtectedPromptNames, "manager")
+		}
+		var workers v1beta1.WorkerList
+		options := []client.ListOption{client.InNamespace(p.namespace)}
+		if p.controllerName != "" {
+			options = append(options, client.MatchingLabels{v1beta1.LabelController: p.controllerName})
+		}
+		if err := p.workerReader.List(ctx, &workers, options...); err != nil {
+			return fmt.Errorf("list Worker prompt policies: %w", err)
+		}
+		for _, worker := range workers.Items {
+			if worker.Annotations[v1beta1.AnnotationPromptSource] == v1beta1.PromptSourceWorkspace {
+				req.ProtectedPromptNames = append(req.ProtectedPromptNames, worker.Spec.EffectiveWorkerName(worker.Name))
+			}
+		}
+		slices.Sort(req.ProtectedPromptNames)
+		req.ProtectedPromptNames = slices.Compact(req.ProtectedPromptNames)
+	}
 	return p.ossAdmin.EnsurePolicy(ctx, req)
 }
 
@@ -746,10 +808,7 @@ func (p *Provisioner) RefreshManagerCredentials(ctx context.Context, managerName
 		if err := p.ossAdmin.EnsureUser(ctx, managerName, creds.MinIOPassword); err != nil {
 			return nil, fmt.Errorf("MinIO Manager user refresh failed: %w", err)
 		}
-		if err := p.ossAdmin.EnsurePolicy(ctx, oss.PolicyRequest{
-			WorkerName: managerName,
-			IsManager:  true,
-		}); err != nil {
+		if err := p.ensureManagerStoragePolicy(ctx, managerName); err != nil {
 			return nil, fmt.Errorf("MinIO Manager policy refresh failed: %w", err)
 		}
 	}
@@ -1568,10 +1627,7 @@ func (p *Provisioner) ProvisionManager(ctx context.Context, req ManagerProvision
 		if err := p.ossAdmin.EnsureUser(ctx, managerName, creds.MinIOPassword); err != nil {
 			return nil, fmt.Errorf("MinIO user creation failed: %w", err)
 		}
-		if err := p.ossAdmin.EnsurePolicy(ctx, oss.PolicyRequest{
-			WorkerName: managerName,
-			IsManager:  true,
-		}); err != nil {
+		if err := p.ensureManagerStoragePolicy(ctx, managerName); err != nil {
 			return nil, fmt.Errorf("MinIO policy creation failed: %w", err)
 		}
 	}

@@ -182,11 +182,13 @@ func TestWorkspacePromptStoragePolicy(t *testing.T) {
 	}
 	prompt := "agents/" + name + "/AGENTS.md"
 	draft := "agents/" + name + "/workspace/notes.md"
+	legacy := "agents/" + name + "-legacy/AGENTS.md"
 	if err := store.PutObject(ctx, prompt, []byte("saved prompt")); err != nil {
 		t.Fatal(err)
 	}
 	defer store.DeleteObject(context.Background(), prompt)
 	defer store.DeleteObject(context.Background(), draft)
+	defer store.DeleteObject(context.Background(), legacy)
 	admin := NewMinIOAdminClient(conf)
 	const password = "prompt-policy-test-password"
 	if err := admin.EnsureUser(ctx, name, password); err != nil {
@@ -209,6 +211,30 @@ func TestWorkspacePromptStoragePolicy(t *testing.T) {
 	}
 	if err := worker.DeleteObject(ctx, prompt); err == nil {
 		t.Fatal("Worker deleted its saved prompt")
+	}
+	managerName := name + "-manager"
+	if err := admin.EnsureUser(ctx, managerName, password); err != nil {
+		t.Fatal(err)
+	}
+	defer admin.DeleteUser(context.Background(), managerName)
+	if err := admin.EnsurePolicy(ctx, PolicyRequest{
+		WorkerName: managerName, IsManager: true, ProtectedPromptNames: []string{name},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	conf.AccessKey = managerName
+	manager := NewMinIOClient(conf)
+	if body, err := manager.GetObject(ctx, prompt); err != nil || string(body) != "saved prompt" {
+		t.Fatalf("Manager read: %q (%v)", body, err)
+	}
+	if err := manager.PutObject(ctx, prompt, []byte("Manager direct override")); err == nil {
+		t.Fatal("Manager overwrote a canonical prompt directly")
+	}
+	if err := manager.DeleteObject(ctx, prompt); err == nil {
+		t.Fatal("Manager deleted a canonical prompt directly")
+	}
+	if err := manager.PutObject(ctx, legacy, []byte("legacy prompt")); err != nil {
+		t.Fatalf("Manager write to an unmigrated example: %v", err)
 	}
 	if err := store.PutObject(ctx, prompt, []byte("Controller update")); err != nil {
 		t.Fatalf("Controller write: %v", err)

@@ -16,10 +16,10 @@ const testManifestKey = "humans/alice/.sync/manifest.json"
 // summary keys, mixed input casing and prefixing on the way in.
 func testSyncMetadata() map[string]string {
 	return map[string]string{
-		"x-amz-meta-AGENTTEAMS-SYNC-ENTRIES":   "2",
-		"AgentTeams-Sync-Tombstones":           "1",
-		"agentteams-sync-generation":           "3",
-		"agentteams-sync-updated-at":           "2026-11-07T00:00:00Z",
+		"x-amz-meta-AGENTTEAMS-SYNC-ENTRIES":    "2",
+		"AgentTeams-Sync-Tombstones":            "1",
+		"agentteams-sync-generation":            "3",
+		"agentteams-sync-updated-at":            "2026-11-07T00:00:00Z",
 		"X-Amz-Meta-Agentteams-Sync-Updated-By": "alice",
 	}
 }

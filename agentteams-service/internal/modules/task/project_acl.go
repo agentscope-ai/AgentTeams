@@ -1,0 +1,257 @@
+package task
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+)
+
+// ACLMember is one project-scoped principal.
+type ACLMember struct {
+	PrincipalUID string `json:"principal_uid"`
+	Role         string `json:"role"`
+}
+
+// ACLTeam is one participating team and its workspace access mode.
+type ACLTeam struct {
+	TeamUID        string `json:"team_uid"`
+	AccessMode     string `json:"access_mode"`
+	WorkspaceScope string `json:"workspace_scope,omitempty"`
+}
+
+// ProjectACLDetail is the control-plane view of one project ACL.
+type ProjectACLDetail struct {
+	ProjectUID  string      `json:"project_uid"`
+	OwnerType   string      `json:"owner_type,omitempty"`
+	OwnerID     string      `json:"owner_id,omitempty"`
+	OwnerTeamID string      `json:"owner_team_id,omitempty"`
+	ACLVersion  int64       `json:"acl_version"`
+	Members     []ACLMember `json:"members"`
+	Teams       []ACLTeam   `json:"teams"`
+}
+
+// ACLUpdate replaces the project-scoped members and teams.
+type ACLUpdate struct {
+	OwnerTeamID *string     `json:"owner_team_id,omitempty"`
+	Members     []ACLMember `json:"members"`
+	Teams       []ACLTeam   `json:"teams"`
+}
+
+// ErrInvalidACL marks an invalid role or access mode.
+var ErrInvalidACL = errors.New("task: invalid project acl")
+
+func validACLRole(role string) bool {
+	switch role {
+	case "owner", "admin", "reviewer", "member", "viewer":
+		return true
+	}
+	return false
+}
+
+func validAccessMode(mode string) bool { return mode == "rw" || mode == "ro" }
+
+// GetProjectACLDetail reads the ACL control-plane view.
+func (s *Store) GetProjectACLDetail(ctx context.Context, projectUID string) (*ProjectACLDetail, error) {
+	d := &ProjectACLDetail{ProjectUID: projectUID, Members: []ACLMember{}, Teams: []ACLTeam{}}
+	var ownerType, ownerID, ownerTeam sql.NullString
+	err := s.DB.QueryRowContext(ctx, "SELECT COALESCE(owner_type,''), COALESCE(owner_id,''), COALESCE(owner_team_id,''), acl_version FROM projects WHERE project_uid = ?", projectUID).
+		Scan(&ownerType, &ownerID, &ownerTeam, &d.ACLVersion)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrProjectNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("task: get project acl: %w", err)
+	}
+	d.OwnerType, d.OwnerID, d.OwnerTeamID = ownerType.String, ownerID.String, ownerTeam.String
+	rows, err := s.DB.QueryContext(ctx, "SELECT principal_uid, role FROM project_members WHERE project_uid = ? ORDER BY principal_uid", projectUID)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var m ACLMember
+		if err := rows.Scan(&m.PrincipalUID, &m.Role); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		d.Members = append(d.Members, m)
+	}
+	rows.Close()
+	rows, err = s.DB.QueryContext(ctx, "SELECT team_uid, access_mode, COALESCE(workspace_scope,'') FROM project_teams WHERE project_uid = ? ORDER BY team_uid", projectUID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var t ACLTeam
+		if err := rows.Scan(&t.TeamUID, &t.AccessMode, &t.WorkspaceScope); err != nil {
+			return nil, err
+		}
+		d.Teams = append(d.Teams, t)
+	}
+	return d, rows.Err()
+}
+
+// ReplaceProjectACL replaces members/teams atomically, bumps acl_version and
+// appends project_acl_audit rows with before/after snapshots.
+func (s *Store) ReplaceProjectACL(ctx context.Context, projectUID string, upd ACLUpdate, a Actor) (*ProjectACLDetail, error) {
+	for _, m := range upd.Members {
+		if strings.TrimSpace(m.PrincipalUID) == "" || !validACLRole(m.Role) {
+			return nil, fmt.Errorf("%w: member role %q", ErrInvalidACL, m.Role)
+		}
+	}
+	for _, tm := range upd.Teams {
+		if strings.TrimSpace(tm.TeamUID) == "" || !validAccessMode(tm.AccessMode) {
+			return nil, fmt.Errorf("%w: team access mode %q", ErrInvalidACL, tm.AccessMode)
+		}
+	}
+	now := s.now()
+	err := s.withTx(ctx, func(tx *sql.Tx) error {
+		var before ProjectACLDetail
+		var ownerType, ownerID, ownerTeam sql.NullString
+		if err := tx.QueryRowContext(ctx, "SELECT COALESCE(owner_type,''), COALESCE(owner_id,''), COALESCE(owner_team_id,''), acl_version FROM projects WHERE project_uid = ? FOR UPDATE", projectUID).
+			Scan(&ownerType, &ownerID, &ownerTeam, &before.ACLVersion); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrProjectNotFound
+			}
+			return err
+		}
+		before.ProjectUID = projectUID
+		before.OwnerType, before.OwnerID, before.OwnerTeamID = ownerType.String, ownerID.String, ownerTeam.String
+		if err := loadACLLists(ctx, tx, projectUID, &before); err != nil {
+			return err
+		}
+		if upd.OwnerTeamID != nil {
+			if _, err := tx.ExecContext(ctx, "UPDATE projects SET owner_team_id = ?, updated_at = ? WHERE project_uid = ?", nullStr(*upd.OwnerTeamID), now, projectUID); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM project_members WHERE project_uid = ?", projectUID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM project_teams WHERE project_uid = ?", projectUID); err != nil {
+			return err
+		}
+		for _, m := range upd.Members {
+			if _, err := tx.ExecContext(ctx, "INSERT INTO project_members (project_uid, principal_uid, role, version, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?)", projectUID, m.PrincipalUID, m.Role, now, now); err != nil {
+				return fmt.Errorf("task: acl member %q: %w", m.PrincipalUID, err)
+			}
+		}
+		for _, tm := range upd.Teams {
+			if _, err := tx.ExecContext(ctx, "INSERT INTO project_teams (project_uid, team_uid, workspace_scope, access_mode, version, created_at, updated_at) VALUES (?, ?, ?, ?, 1, ?, ?)", projectUID, tm.TeamUID, nullStr(tm.WorkspaceScope), tm.AccessMode, now, now); err != nil {
+				return fmt.Errorf("task: acl team %q: %w", tm.TeamUID, err)
+			}
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE projects SET acl_version = acl_version + 1, updated_at = ? WHERE project_uid = ?", now, projectUID); err != nil {
+			return err
+		}
+		after := ProjectACLDetail{ProjectUID: projectUID, OwnerType: before.OwnerType, OwnerID: before.OwnerID, OwnerTeamID: before.OwnerTeamID, ACLVersion: before.ACLVersion + 1}
+		if upd.OwnerTeamID != nil {
+			after.OwnerTeamID = *upd.OwnerTeamID
+		}
+		if err := loadACLLists(ctx, tx, projectUID, &after); err != nil {
+			return err
+		}
+		beforeRaw, _ := json.Marshal(before)
+		afterRaw, _ := json.Marshal(after)
+		if _, err := tx.ExecContext(ctx, "INSERT INTO project_acl_audit (project_uid, actor_type, actor_id, action, target_type, target_id, before_json, after_json, request_id, created_at) VALUES (?, ?, ?, 'acl.update', 'project', ?, ?, ?, ?, ?)",
+			projectUID, a.ActorTypeOrSystem(), a.ID, projectUID, string(beforeRaw), string(afterRaw), nullStr(a.RequestID), now); err != nil {
+			return fmt.Errorf("task: acl audit: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.GetProjectACLDetail(ctx, projectUID)
+}
+
+func loadACLLists(ctx context.Context, tx *sql.Tx, projectUID string, d *ProjectACLDetail) error {
+	rows, err := tx.QueryContext(ctx, "SELECT principal_uid, role FROM project_members WHERE project_uid = ?", projectUID)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var m ACLMember
+		if err := rows.Scan(&m.PrincipalUID, &m.Role); err != nil {
+			rows.Close()
+			return err
+		}
+		d.Members = append(d.Members, m)
+	}
+	rows.Close()
+	rows, err = tx.QueryContext(ctx, "SELECT team_uid, access_mode, COALESCE(workspace_scope,'') FROM project_teams WHERE project_uid = ?", projectUID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var t ACLTeam
+		if err := rows.Scan(&t.TeamUID, &t.AccessMode, &t.WorkspaceScope); err != nil {
+			return err
+		}
+		d.Teams = append(d.Teams, t)
+	}
+	return rows.Err()
+}
+
+// ActorTypeOrSystem defaults the audit actor type.
+func (a Actor) ActorTypeOrSystem() string {
+	if a.Type != "" {
+		return a.Type
+	}
+	return "system"
+}
+
+// AuthorizeAdmin requires project-admin access (owner/admin/system).
+func (e *ACLEvaluator) AuthorizeAdmin(ctx context.Context, projectUID string, c Caller) error {
+	if c.IsAdmin() {
+		return nil
+	}
+	acl, err := e.Store.LoadProjectACL(ctx, projectUID)
+	if err != nil {
+		return ErrForbidden
+	}
+	if Evaluate(acl, c) < AccessAdmin {
+		return ErrForbidden
+	}
+	return nil
+}
+
+func (h *Handler) getProjectACL(w http.ResponseWriter, r *http.Request) {
+	uid := r.PathValue("uid")
+	if err := h.authorizeProject(r.Context(), r, uid, false); err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	d, err := h.Store.GetProjectACLDetail(r.Context(), uid)
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, d)
+}
+
+func (h *Handler) putProjectACL(w http.ResponseWriter, r *http.Request) {
+	uid := r.PathValue("uid")
+	if h.ACL != nil {
+		if err := h.ACL.AuthorizeAdmin(r.Context(), uid, CallerFromRequest(r)); err != nil {
+			writeTaskError(w, err)
+			return
+		}
+	}
+	var body ACLUpdate
+	if err := decodeBody(r, &body); err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	d, err := h.Store.ReplaceProjectACL(r.Context(), uid, body, actorOf(r))
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, d)
+}

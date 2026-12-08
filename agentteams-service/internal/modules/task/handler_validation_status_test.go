@@ -93,6 +93,7 @@ func TestValidationErrorsReturn400(t *testing.T) {
 		WillReturnResult(sqlmock.NewResult(1, 1))
 	mock3.ExpectExec("INSERT INTO workflow_template_versions").
 		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock3.ExpectExec("INSERT INTO .*audit_events").WillReturnResult(sqlmock.NewResult(1, 1))
 	mock3.ExpectCommit()
 	mock3.ExpectQuery("SELECT template_id, template_key, name, scope, current_version FROM workflow_templates WHERE template_id = ?").
 		WithArgs("v43-nod").

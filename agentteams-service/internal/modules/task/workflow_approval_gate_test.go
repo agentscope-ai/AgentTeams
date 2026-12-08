@@ -115,6 +115,7 @@ func TestDecideWorkflowApprovalGate(t *testing.T) {
 			WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), "pi1", "approve-1").
 			WillReturnResult(sqlmock.NewResult(2, 1))
 		expectApprovalEvent(mock, 2, "approval_passed", "in_progress", "completed", owner)
+		mock.ExpectExec("INSERT INTO .*audit_events").WillReturnResult(sqlmock.NewResult(1, 1))
 		mock.ExpectCommit()
 		s := approvalStore(db)
 		a, err := s.DecideWorkflowApproval(context.Background(), "prj1", "pi1", "approve-1", owner, "approved", "", "")
@@ -153,6 +154,7 @@ func TestDecideWorkflowApprovalGate(t *testing.T) {
 			WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), "pi1", "approve-1").
 			WillReturnResult(sqlmock.NewResult(2, 1))
 		expectApprovalEvent(mock, 2, "approval_passed", "in_progress", "completed", owner)
+		mock.ExpectExec("INSERT INTO .*audit_events").WillReturnResult(sqlmock.NewResult(1, 1))
 		mock.ExpectCommit()
 		s := approvalStore(db)
 		a, err := s.DecideWorkflowApproval(context.Background(), "prj1", "pi1", "approve-1", owner, "approved", "", "")
@@ -184,6 +186,7 @@ func TestDecideWorkflowApprovalGate(t *testing.T) {
 		expectApprovalEvent(mock, 1, "approval_started", "pending", "in_progress", owner)
 		expectApprovalDecision(mock, "owner-1", "approved")
 		expectQuorumRead(mock, [][2]string{{"owner-1", "approved"}})
+		mock.ExpectExec("INSERT INTO .*audit_events").WillReturnResult(sqlmock.NewResult(1, 1))
 		mock.ExpectCommit()
 		s := approvalStore(db)
 		a, err := s.DecideWorkflowApproval(context.Background(), "prj1", "pi1", "approve-1", owner, "approved", "", "")
@@ -216,6 +219,7 @@ func TestDecideWorkflowApprovalGate(t *testing.T) {
 			WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), "pi1", "approve-1").
 			WillReturnResult(sqlmock.NewResult(2, 1))
 		expectApprovalEvent(mock, 2, "approval_passed", "in_progress", "completed", reviewer)
+		mock.ExpectExec("INSERT INTO .*audit_events").WillReturnResult(sqlmock.NewResult(1, 1))
 		mock.ExpectCommit()
 		s := approvalStore(db)
 		a, err := s.DecideWorkflowApproval(context.Background(), "prj1", "pi1", "approve-1", reviewer, "approved", "", "")
@@ -250,6 +254,7 @@ func TestDecideWorkflowApprovalGate(t *testing.T) {
 			WithArgs(sqlmock.AnyArg(), "pi1", "approve-1").
 			WillReturnResult(sqlmock.NewResult(2, 1))
 		expectApprovalEvent(mock, 2, "approval_rejected", "in_progress", "blocked", owner)
+		mock.ExpectExec("INSERT INTO .*audit_events").WillReturnResult(sqlmock.NewResult(1, 1))
 		mock.ExpectCommit()
 		s := approvalStore(db)
 		a, err := s.DecideWorkflowApproval(context.Background(), "prj1", "pi1", "approve-1", owner, "rejected", "", "")
@@ -329,6 +334,7 @@ func TestDecideWorkflowApprovalGate(t *testing.T) {
 			WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), "pi1", "approve-1").
 			WillReturnResult(sqlmock.NewResult(2, 1))
 		expectApprovalEvent(mock, 2, "approval_passed", "in_progress", "completed", owner)
+		mock.ExpectExec("INSERT INTO .*audit_events").WillReturnResult(sqlmock.NewResult(1, 1))
 		mock.ExpectCommit()
 		s := approvalStore(db)
 		a, err := s.DecideWorkflowApproval(context.Background(), "prj1", "pi1", "approve-1", owner, "approved", "", "")

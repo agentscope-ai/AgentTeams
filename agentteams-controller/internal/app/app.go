@@ -14,6 +14,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/accessresolver"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/agentconfig"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/apiserver"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/audit"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/backend"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/config"
@@ -521,6 +522,19 @@ func (a *App) initFieldIndexers(ctx context.Context) error {
 func (a *App) initAuth(ctx context.Context) error {
 	logger := ctrl.Log.WithName("app")
 
+	// Deny-audit sink shared by both middleware arms: controller-side
+	// authorization denials land in the controller dual-layer audit trail.
+	// A denied request never reaches the service; the service records its own
+	// 403 rows at its registration-layer guard.
+	auditClient := audit.NewClient(a.oss)
+	denyHook := func(ctx context.Context, caller *authpkg.CallerIdentity, req authpkg.AuthzRequest, err error) {
+		auditClient.Record(ctx, audit.Event{
+			Who: caller.Username, Role: caller.Role, // Role is a string field
+			Target: req.ResourceName, TargetTeam: req.ResourceTeam,
+			Action: "authz_deny", Detail: err.Error(),
+		})
+	}
+
 	if a.restCfg != nil {
 		var err error
 		a.k8sClient, err = kubernetes.NewForConfig(a.restCfg)
@@ -537,10 +551,10 @@ func (a *App) initAuth(ctx context.Context) error {
 		composite := authpkg.NewCompositeAuthenticator(authenticator, matrixAuth)
 		enricher := authpkg.NewCREnricher(a.mgr.GetClient(), a.namespace)
 		authorizer := authpkg.NewAuthorizer()
-		a.authMw = authpkg.NewMiddleware(composite, enricher, authorizer, a.mgr.GetClient(), a.namespace)
+		a.authMw = authpkg.NewMiddleware(composite, enricher, authorizer, a.mgr.GetClient(), a.namespace).WithDenyHook(denyHook)
 		logger.Info("K8s SA + Matrix token authentication enabled", "audience", a.cfg.AuthAudience)
 	} else {
-		a.authMw = authpkg.NewMiddleware(nil, nil, authpkg.NewAuthorizer(), nil, a.namespace)
+		a.authMw = authpkg.NewMiddleware(nil, nil, authpkg.NewAuthorizer(), nil, a.namespace).WithDenyHook(denyHook)
 		logger.Info("authentication disabled (no REST config)")
 	}
 	return nil

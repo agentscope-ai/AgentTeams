@@ -61,7 +61,8 @@ func (s *Store) UpsertWorkflowTemplate(ctx context.Context, id, key, name, scope
 				return err
 			}
 			ver = 1
-			return nil
+			v := int64(1)
+			return auditRecordResource(ctx, tx, a, "workflow.template.create", "", "", &v, now)
 		case err != nil:
 			return fmt.Errorf("task: read workflow template: %w", err)
 		}
@@ -80,7 +81,8 @@ func (s *Store) UpsertWorkflowTemplate(ctx context.Context, id, key, name, scope
 			return err
 		}
 		ver = next
-		return nil
+		v := int64(next)
+		return auditRecordResource(ctx, tx, a, "workflow.template.create", "", "", &v, now)
 	})
 	if err != nil {
 		return nil, err
@@ -257,6 +259,10 @@ func (s *Store) DecideWorkflowApproval(ctx context.Context, projectUID, instance
 		ReviewerID: reviewerID, Decision: decision, Comment: comment, DecidedAt: now,
 	}
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
+		auditActor := Actor{Type: c.ActorType, ID: c.ActorID, OnBehalfOfID: c.OnBehalfOfID, RequestID: requestID}
+		recordDecision := func() error {
+			return auditRecordResource(ctx, tx, auditActor, "workflow.approval.decide", projectUID, c.TeamUID, nil, now)
+		}
 		var (
 			nodeType, nodeStatus   string
 			assigneeType           string
@@ -345,7 +351,7 @@ func (s *Store) DecideWorkflowApproval(ctx context.Context, projectUID, instance
 				return err
 			}
 			a.NodeStatus = "blocked"
-			return nil
+			return recordDecision()
 		}
 		if a.Decision == "approved" {
 			approved, err := countQualifyingApprovals(ctx, tx, instanceID, nodeKey, acl.Members, gate.Roles)
@@ -367,7 +373,7 @@ func (s *Store) DecideWorkflowApproval(ctx context.Context, projectUID, instance
 			}
 		}
 		a.NodeStatus = curStatus
-		return nil
+		return recordDecision()
 	})
 	if err != nil {
 		return nil, err
@@ -464,7 +470,7 @@ type WorkflowCheckpoint struct {
 }
 
 // CreateWorkflowCheckpoint stores a state snapshot; seq is per instance.
-func (s *Store) CreateWorkflowCheckpoint(ctx context.Context, projectUID, instanceID, kind, name string, state []byte) (*WorkflowCheckpoint, error) {
+func (s *Store) CreateWorkflowCheckpoint(ctx context.Context, projectUID, instanceID, kind, name string, state []byte, a Actor) (*WorkflowCheckpoint, error) {
 	if instanceID == "" {
 		id, err := s.instanceForProject(ctx, projectUID)
 		if err != nil {
@@ -496,7 +502,7 @@ func (s *Store) CreateWorkflowCheckpoint(ctx context.Context, projectUID, instan
 		if err != nil {
 			return fmt.Errorf("task: insert workflow checkpoint: %w", err)
 		}
-		return nil
+		return auditRecordResource(ctx, tx, a, "workflow.checkpoint.create", projectUID, "", nil, now)
 	})
 	if err != nil {
 		return nil, err

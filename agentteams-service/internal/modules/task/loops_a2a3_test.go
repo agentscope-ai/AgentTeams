@@ -91,6 +91,10 @@ func TestOccurrenceStateMachine(t *testing.T) {
 				}
 				mock.ExpectExec(regexp.QuoteMeta("UPDATE loop_occurrences SET status")).
 					WillReturnResult(sqlmock.NewResult(0, 1))
+				mock.ExpectQuery(regexp.QuoteMeta("SELECT COALESCE(l.project_uid,''), COALESCE(l.team_uid,'') FROM loop_occurrences o JOIN loops l ON l.id = o.loop_id WHERE o.id = ?")).
+					WithArgs("occ-1").
+					WillReturnRows(sqlmock.NewRows([]string{"project_uid", "team_uid"}).AddRow("p-1", "t-1"))
+				mock.ExpectExec("INSERT INTO .*audit_events").WillReturnResult(sqlmock.NewResult(1, 1))
 				mock.ExpectCommit()
 				var deliveredAt any
 				if c.to == "delivered" {
@@ -99,7 +103,7 @@ func TestOccurrenceStateMachine(t *testing.T) {
 				mock.ExpectQuery(regexp.QuoteMeta("FROM loop_occurrences WHERE id = ?")).
 					WithArgs("occ-1").
 					WillReturnRows(occurrenceRow17(c.to, "", deliveredAt))
-				o, err := s.UpdateOccurrenceStatus(context.Background(), "occ-1", c.to, "task-x", plannerNow)
+				o, err := s.UpdateOccurrenceStatus(context.Background(), "occ-1", c.to, "task-x", Actor{Type: "system", ID: "it"}, plannerNow)
 				if err != nil {
 					t.Fatalf("UpdateOccurrenceStatus: %v", err)
 				}
@@ -111,7 +115,7 @@ func TestOccurrenceStateMachine(t *testing.T) {
 				}
 			} else {
 				mock.ExpectRollback()
-				_, err := s.UpdateOccurrenceStatus(context.Background(), "occ-1", c.to, "task-x", plannerNow)
+				_, err := s.UpdateOccurrenceStatus(context.Background(), "occ-1", c.to, "task-x", Actor{Type: "system", ID: "it"}, plannerNow)
 				if !errors.Is(err, ErrOccurrenceTransition) {
 					t.Fatalf("err = %v, want ErrOccurrenceTransition", err)
 				}
@@ -138,7 +142,7 @@ func TestOccurrenceAnswerRequiresTerminalTask(t *testing.T) {
 		WithArgs("task-open").
 		WillReturnRows(sqlmock.NewRows([]string{"status"}).AddRow("planned"))
 	mock.ExpectRollback()
-	if _, err := s.UpdateOccurrenceStatus(context.Background(), "occ-1", "answered", "task-open", plannerNow); !errors.Is(err, ErrOccurrenceAnswerOpen) {
+	if _, err := s.UpdateOccurrenceStatus(context.Background(), "occ-1", "answered", "task-open", Actor{Type: "system", ID: "it"}, plannerNow); !errors.Is(err, ErrOccurrenceAnswerOpen) {
 		t.Fatalf("err = %v, want ErrOccurrenceAnswerOpen", err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {

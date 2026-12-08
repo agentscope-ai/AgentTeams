@@ -32,7 +32,7 @@ const (
 )
 
 // WriteJSON encodes v with a trailing newline (json.Encoder), matching the
-// controller's WriteJSON so 2xx bodies stay byte-comparable in G1.
+// controller's WriteJSON so 2xx bodies stay byte-comparable in .
 func WriteJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)

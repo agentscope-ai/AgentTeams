@@ -111,6 +111,8 @@ type WorkerMatrixInput struct {
 	Work          *WorkerMatrixWork         `json:"work,omitempty"`
 	NativeCommit  *WorkerMatrixNativeCommit `json:"native_commit,omitempty"`
 	Execution     json.RawMessage           `json:"execution,omitempty"`
+	ContentDigest string                    `json:"retired_content_sha256,omitempty"`
+	BodyDigest    string                    `json:"retired_body_sha256,omitempty"`
 }
 
 const GroupControlEvent = "com.agentteams.group_control"
@@ -184,6 +186,10 @@ func workerMatrixIdentity(parts ...string) string {
 
 func WorkerMatrixEventKey(room, event string) string {
 	return workerMatrixIdentity(room, event)
+}
+
+func (input *WorkerMatrixInput) ResultPrefix() string {
+	return input.MemberPrefix + "/runtime/matrix/results/" + WorkerMatrixEventKey(input.RoomID, input.EventID) + "/"
 }
 
 func WorkerTaskSessionKey(memberPrefix, team, task string) string {
@@ -308,9 +314,29 @@ func sameWorkerMatrixInput(a, b WorkerMatrixInput) bool {
 		a.Intent, a.Work = "control", nil
 	}
 	a.PromotedFor = ""
+	if a.ContentDigest != "" {
+		content, err := json.Marshal(b.Input.Content)
+		if err != nil || a.ContentDigest != matrixPayloadDigest(content) {
+			return false
+		}
+		a.Input.Content, b.Input.Content = nil, nil
+		a.ContentDigest, a.BodyDigest = "", ""
+	}
 	x, err := json.Marshal(a)
 	y, otherErr := json.Marshal(b)
 	return err == nil && otherErr == nil && bytes.Equal(x, y)
+}
+
+func matrixPayloadDigest(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func (input *WorkerMatrixInput) MatchesBody(body string) bool {
+	if input.BodyDigest != "" {
+		return input.BodyDigest == matrixPayloadDigest([]byte(body))
+	}
+	return input.Input.Content["body"] == body
 }
 
 func (input *WorkerMatrixInput) needsPending() (bool, error) {
@@ -350,7 +376,7 @@ func (s *WorkerMatrixStore) persistInputs(ctx context.Context, name string, stat
 		if !strings.HasPrefix(input.RoomID, "!") || !strings.HasPrefix(input.EventID, "$") || !strings.HasPrefix(input.Input.Sender, "@") || input.Input.Type == "" || input.Input.Content == nil || !slices.Contains([]string{"context", "message", "task_notification", "control"}, input.Intent) {
 			return nil, fmt.Errorf("%w: complete accepted Matrix input required", ErrWorkerStateInvalid)
 		}
-		if (input.MemberPrefix != "" && input.MemberPrefix != state.MemberPrefix) || (input.SchemaVersion != 0 && input.SchemaVersion != 1) || (input.InputState != "" && input.InputState != "received") || input.NativeCommit != nil || input.Execution != nil || input.PromotedFor != "" {
+		if (input.MemberPrefix != "" && input.MemberPrefix != state.MemberPrefix) || (input.SchemaVersion != 0 && input.SchemaVersion != 1) || (input.InputState != "" && input.InputState != "received") || input.NativeCommit != nil || input.Execution != nil || input.PromotedFor != "" || input.ContentDigest != "" || input.BodyDigest != "" {
 			return nil, fmt.Errorf("%w: input scope/version or forged native receipt", ErrWorkerStateInvalid)
 		}
 		if input.Work != nil && ((input.Work.Kind != "task" && input.Work.Kind != "message") || (input.Work.Kind == "task" && (!workerStateName.MatchString(input.Work.TeamID) || !workerStateName.MatchString(input.Work.TaskID)))) {
@@ -502,18 +528,30 @@ func (s *WorkerMatrixStore) Retire(ctx context.Context, name string, start Worke
 	if state.ActiveStart != start {
 		return ErrWorkerStateConflict
 	}
-	if !slices.Contains(state.Pending, eventKey) {
-		return nil
+	input, inputETag, err := s.InputSnapshot(ctx, name, eventKey)
+	if err != nil {
+		return err
 	}
-	for _, room := range state.Rooms {
-		for _, gap := range room.Backfill {
-			if gap.Before == eventKey {
-				return ErrWorkerStateConflict // Keep the queue insertion anchor until covered.
+	pending, err := input.needsPending()
+	if err != nil {
+		return err
+	}
+	if pending {
+		return ErrWorkerStateConflict
+	}
+	if slices.Contains(state.Pending, eventKey) {
+		for _, room := range state.Rooms {
+			for _, gap := range room.Backfill {
+				if gap.Before == eventKey {
+					return ErrWorkerStateConflict // Keep the queue insertion anchor until covered.
+				}
 			}
 		}
+		state.Pending = slices.DeleteFunc(state.Pending, func(key string) bool { return key == eventKey })
+		state.GroupControls = slices.DeleteFunc(state.GroupControls, func(key string) bool { return key == eventKey })
+		if _, _, err := s.commit(ctx, state, etag); err != nil {
+			return err
+		}
 	}
-	state.Pending = slices.DeleteFunc(state.Pending, func(key string) bool { return key == eventKey })
-	state.GroupControls = slices.DeleteFunc(state.GroupControls, func(key string) bool { return key == eventKey })
-	_, _, err = s.commit(ctx, state, etag)
-	return err
+	return s.reclaimMatrixPayload(ctx, eventKey, input, inputETag)
 }

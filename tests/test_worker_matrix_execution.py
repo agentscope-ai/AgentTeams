@@ -92,6 +92,8 @@ def test_receipt_upload_timeout_retries_only_the_same_immutable_bytes():
     assert upload.call_count == 2
     assert upload.call_args_list[0] == upload.call_args_list[1]
     assert artifact['sha256'] == hashlib.sha256(b'verified native result').hexdigest()
+    from worker_matrix_state import matrix_event_key
+    assert artifact['key'] == f"agents/worker/runtime/matrix/results/{matrix_event_key('!room:test', '$input')}/{artifact['sha256']}.txt"
 
 
 def test_receipt_storage_failure_stays_a_controlled_unavailable_result():

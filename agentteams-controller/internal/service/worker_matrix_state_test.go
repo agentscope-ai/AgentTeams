@@ -36,6 +36,52 @@ func startMatrixStore(t *testing.T, storage oss.StorageClient) (*WorkerMatrixSto
 	return s, start, etag
 }
 
+func TestWorkerMatrixRetireRemovesPayloadWithoutRequeuingReplay(t *testing.T) {
+	storage := ossfake.NewMemory()
+	store, start, etag := startMatrixStore(t, storage)
+	ctx := t.Context()
+	source := matrixInput("$done")
+	key := WorkerMatrixEventKey(source.RoomID, source.EventID)
+	object := "agents/worker/runtime/matrix/events/" + key + ".json"
+	if _, _, err := store.Ingest(ctx, "worker", start, etag, WorkerMatrixConsumer{}, []WorkerMatrixInput{source}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Retire(ctx, "worker", start, key); !errors.Is(err, ErrWorkerStateConflict) {
+		t.Fatalf("retiring unconsumed work: %v", err)
+	}
+	row, err := store.Input(ctx, "worker", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row.Execution = json.RawMessage(`{"state":"active","checkpoint":{"delivery":"delivered"}}`)
+	data, err := json.Marshal(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.PutObject(ctx, object, data); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Retire(ctx, "worker", start, key); err != nil {
+		t.Fatal(err)
+	}
+	row, err = store.Input(ctx, "worker", key)
+	if err != nil || row.Input.Content["body"] != nil || row.EventID != source.EventID {
+		t.Fatalf("expected a terminal event reference without its original payload: %+v %v", row, err)
+	}
+	_, etag, err = store.Load(ctx, "worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, etag, err := store.Ingest(ctx, "worker", start, etag, WorkerMatrixConsumer{}, []WorkerMatrixInput{source, matrixInput("$different-id")}, nil)
+	if err != nil || !slices.Equal(state.Pending, []string{WorkerMatrixEventKey(source.RoomID, "$different-id")}) {
+		t.Fatalf("replay or same-text event mishandled: %+v %v", state, err)
+	}
+	source.Input.Content["body"] = "different body"
+	if _, _, err := store.Ingest(ctx, "worker", start, etag, WorkerMatrixConsumer{}, []WorkerMatrixInput{source}, nil); !errors.Is(err, ErrWorkerStateConflict) {
+		t.Fatalf("changed replay accepted: %v", err)
+	}
+}
+
 func TestWorkerMatrixStateSurvivesReplacementWithoutNativeDirectory(t *testing.T) {
 	storage := ossfake.NewMemory()
 	s, start, etag := startMatrixStore(t, storage)

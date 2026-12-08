@@ -409,7 +409,9 @@ class WorkerMatrix:
     @staticmethod
     def _message_artifact(entry, data):
         digest = hashlib.sha256(data).hexdigest()
-        key = entry["input"]["member_prefix"] + "/runtime/matrix/results/" + digest + ".txt"
+        source = entry["input"]
+        event = matrix_event_key(source["room_id"], source["event_id"])
+        key = f'{source["member_prefix"]}/runtime/matrix/results/{event}/{digest}.txt'
         for attempt in range(2):
             try:
                 subprocess.run(["mc", "pipe", os.environ["AGENTTEAMS_STORAGE_PREFIX"].rstrip("/") + "/" + key],

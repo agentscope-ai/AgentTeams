@@ -24,7 +24,7 @@ func (h *WorkerMatrixHandler) saveMessageAttemptFailure(ctx context.Context, inp
 	data := []byte(matrixMessageFailure)
 	sum := sha256.Sum256(data)
 	digest := hex.EncodeToString(sum[:])
-	key := input.MemberPrefix + "/runtime/matrix/results/" + digest + ".txt"
+	key := input.ResultPrefix() + digest + ".txt"
 	if err := h.deps.OSS.PutObject(ctx, key, data); err != nil {
 		return err
 	}
@@ -266,7 +266,22 @@ func (h *WorkerMatrixHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 			return
 		}
 		key := input.MemberPrefix + "/runtime/matrix/events/" + r.PathValue("key") + ".json"
-		if err := validateWorkCheckpoint(r.Context(), h.deps.OSS, key, input.MemberPrefix+"/runtime/matrix/results/", execution.Checkpoint, request.Checkpoint); err != nil {
+		resultRoot := input.MemberPrefix + "/runtime/matrix/results/"
+		// Old Harnesses can finish with existing flat artifacts. Nested
+		// artifacts must belong to this event because retirement deletes them.
+		if cp := request.Checkpoint; cp != nil {
+			artifacts := append([]taskArtifact{}, cp.Artifacts...)
+			if cp.Result != nil {
+				artifacts = append(artifacts, *cp.Result)
+			}
+			for _, artifact := range artifacts {
+				if strings.Contains(strings.TrimPrefix(artifact.Key, resultRoot), "/") && !strings.HasPrefix(artifact.Key, input.ResultPrefix()) {
+					writeError(w, 409, "nested message artifacts must belong to this Matrix event")
+					return
+				}
+			}
+		}
+		if err := validateWorkCheckpoint(r.Context(), h.deps.OSS, key, resultRoot, execution.Checkpoint, request.Checkpoint); err != nil {
 			writeError(w, 409, err.Error())
 			return
 		}

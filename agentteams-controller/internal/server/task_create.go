@@ -311,7 +311,7 @@ func (h *CoordinationHandler) promotedTaskSourceStatus(ctx context.Context, kind
 		return http.StatusServiceUnavailable
 	}
 	if input.Intent != "message" || input.PromotedFor != worker.Status.MatrixUserID || input.Input.Type != service.GroupControlEvent ||
-		input.Input.Sender != requester || input.Input.Content["body"] != body {
+		input.Input.Sender != requester || !input.MatchesBody(body) {
 		return http.StatusForbidden
 	}
 	return 0

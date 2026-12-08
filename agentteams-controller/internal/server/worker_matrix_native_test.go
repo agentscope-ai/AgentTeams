@@ -5,10 +5,73 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 )
+
+func TestWorkerMatrixNativeReceiptReclaimsAnOlderConsumedInput(t *testing.T) {
+	f := newMatrixExecutionFixture(t, nil)
+	ctx := t.Context()
+	oldKey := f.key
+	old, err := f.h.store.Input(ctx, "runtime-alice", oldKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.Execution = json.RawMessage(`{"state":"active","checkpoint":{"delivery":"delivered"}}`)
+	legacy, err := json.Marshal(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.storage.PutObject(ctx, f.objectKey(), legacy); err != nil {
+		t.Fatal(err)
+	}
+	// Model the previous Controller's retirement behavior: the old event is
+	// out of the pending index, with its accepted payload still on storage.
+	state, _, err := f.h.store.Load(ctx, "runtime-alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Pending = []string{}
+	data, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.storage.PutObject(ctx, old.MemberPrefix+"/runtime/matrix/state.json", data); err != nil {
+		t.Fatal(err)
+	}
+	_, etag, err := f.h.store.Load(ctx, "runtime-alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := service.WorkerMatrixInput{RoomID: old.RoomID, EventID: "$fresh", Intent: "message", Input: old.Input}
+	if _, _, err := f.h.store.Ingest(ctx, "runtime-alice", f.start, etag, service.WorkerMatrixConsumer{}, []service.WorkerMatrixInput{current}, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.key = service.WorkerMatrixEventKey(current.RoomID, current.EventID)
+	view := sessionBody(t, f.native("GET", nil, "", ""))
+	request := map[string]any{"instance_id": f.start.InstanceID, "process_id": f.start.ProcessID,
+		"native_ref": "session/fresh", "native_digest": strings.Repeat("a", 64)}
+	sessionBody(t, f.native("POST", request, view["etag"].(string), f.start.ProcessID))
+	for deadline := time.Now().Add(250 * time.Millisecond); ; {
+		previous, err := f.h.store.Input(ctx, "runtime-alice", oldKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if previous.Input.Content["body"] == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("receipt did not reclaim prior consumed input")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	unsettled, err := f.h.store.Input(ctx, "runtime-alice", f.key)
+	if err != nil || unsettled.Input.Content["body"] != current.Input.Content["body"] || unsettled.NativeCommit == nil {
+		t.Fatalf("new native receipt retired uncompleted work: %+v %v", unsettled, err)
+	}
+}
 
 func (f *matrixExecutionFixture) native(method string, body any, etag, process string) *httptest.ResponseRecorder {
 	f.t.Helper()

@@ -684,6 +684,10 @@ func ensureMemberContainerPresent(ctx context.Context, d MemberDeps, m MemberCon
 			if err != nil {
 				return reconcile.Result{RequeueAfter: reconcileRetryDelay}, err
 			}
+			// Presence recheck: requeue sooner than the token refresh cadence
+			// so a container removed out-of-band is rebuilt by the
+			// StatusNotFound branch within dockerWorkerPresenceRecheck.
+			state.RequeueAfter = minPositiveDuration(state.RequeueAfter, dockerWorkerPresenceRecheck)
 		}
 		if wb.Name() == "sandbox" && memberUsesSandboxClaim(m) {
 			requeueAfter, tokenMessage, err := refreshSandboxSetWorkerDeps(ctx, d, m, state.ProvResult)

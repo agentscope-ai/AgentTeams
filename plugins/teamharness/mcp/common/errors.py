@@ -1,4 +1,4 @@
-# failure-response constructors shared by project/task flows (W1-a2: real module)
+# failure-response constructors shared by project/task flows (-a2: real module)
 from __future__ import annotations
 
 from typing import Any

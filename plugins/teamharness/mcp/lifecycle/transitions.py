@@ -338,7 +338,7 @@ def _append_transition_history(
     task["history"] = history
 
 
-# W2 protocol sub-state (issue #1451 W2): decision_status overlays the
+# protocol sub-state (issue #1451): decision_status overlays the
 # nine runtime states; only the protocol layer writes it. The attention
 # stall chain is the convergence point that writes "blocked"; "frozen"
 # is an absorbing state (issue #1467) — released only through the

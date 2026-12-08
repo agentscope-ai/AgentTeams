@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/backend"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
@@ -53,6 +54,25 @@ type WorkerMatrixGap struct {
 	Until     string `json:"until"`
 	Before    string `json:"before"`
 	Boundary  bool   `json:"boundary,omitempty"`
+	Scanned   int    `json:"scanned,omitempty"`
+	Deadline  string `json:"deadline,omitempty"`
+	Degraded  string `json:"degraded,omitempty"`
+}
+
+// BlocksDispatch reports recoverable gaps only. Legacy records that have no
+// paging bounds or already reached an inaccessible boundary cannot be recovered
+// automatically, but remain visible in the room's history state.
+func (r WorkerMatrixRoom) BlocksDispatch() bool {
+	for _, id := range r.Gaps {
+		if gap, ok := r.Backfill[id]; ok && gap.blocksDispatch() {
+			return true
+		}
+	}
+	return false
+}
+
+func (g WorkerMatrixGap) blocksDispatch() bool {
+	return g.FromToken != "" && !g.Boundary && g.Degraded == ""
 }
 
 // Inputs are the decoded /messages dir=b chunk, in server return order.
@@ -61,6 +81,8 @@ type WorkerMatrixBackfill struct {
 	GapID     string              `json:"gap_id"`
 	FromToken string              `json:"from_token"`
 	NextToken string              `json:"next_token"`
+	Scanned   *int                `json:"scanned,omitempty"`
+	Degraded  string              `json:"degraded,omitempty"`
 	Inputs    []WorkerMatrixInput `json:"inputs"`
 }
 
@@ -73,6 +95,26 @@ type WorkerMatrixState struct {
 	GroupControls []string                        `json:"group_controls,omitempty"`
 	Consumers     map[string]WorkerMatrixConsumer `json:"consumers"`
 	Rooms         map[string]WorkerMatrixRoom     `json:"rooms"`
+}
+
+// refreshGapDeadlines upgrades legacy active gaps exactly once. Ingest and
+// Start run this under their Worker state CAS so restarting cannot extend the
+// deadline and a new batch need not wait for a stale paginator to report it.
+func (state *WorkerMatrixState) refreshGapDeadlines(now time.Time) {
+	for _, room := range state.Rooms {
+		for _, id := range room.Gaps {
+			gap, ok := room.Backfill[id]
+			if !ok || !gap.blocksDispatch() {
+				continue
+			}
+			if gap.Deadline == "" {
+				gap.Deadline = now.UTC().Add(workerMatrixBackfillTimeout).Format(time.RFC3339Nano)
+			} else if deadline, err := time.Parse(time.RFC3339Nano, gap.Deadline); err == nil && !now.Before(deadline) {
+				gap.Degraded = "timeout"
+			}
+			room.Backfill[id] = gap
+		}
+	}
 }
 
 type WorkerMatrixContent struct {
@@ -273,6 +315,7 @@ func (s *WorkerMatrixStore) Start(ctx context.Context, name string, start Worker
 		return nil, "", ErrWorkerStateConflict
 	}
 	state.ActiveStart = start
+	state.refreshGapDeadlines(time.Now())
 	return s.commit(ctx, state, etag)
 }
 
@@ -412,6 +455,12 @@ func (s *WorkerMatrixStore) persistInputs(ctx context.Context, name string, stat
 }
 
 func (s *WorkerMatrixStore) Ingest(ctx context.Context, name string, start WorkerStart, expected string, consumer WorkerMatrixConsumer, inputs []WorkerMatrixInput, rooms map[string]WorkerMatrixRoom) (*WorkerMatrixState, string, error) {
+	return s.IngestWithQuarantine(ctx, name, start, expected, consumer, inputs, rooms, nil)
+}
+
+// IngestWithQuarantine advances a native cursor only after all accepted input
+// and any deterministic quarantine evidence are durably stored.
+func (s *WorkerMatrixStore) IngestWithQuarantine(ctx context.Context, name string, start WorkerStart, expected string, consumer WorkerMatrixConsumer, inputs []WorkerMatrixInput, rooms map[string]WorkerMatrixRoom, quarantine []WorkerMatrixQuarantine) (*WorkerMatrixState, string, error) {
 	state, etag, err := s.Load(ctx, name)
 	if err != nil {
 		return nil, "", err
@@ -423,11 +472,19 @@ func (s *WorkerMatrixStore) Ingest(ctx context.Context, name string, start Worke
 	if hasCursor && (consumer.Runtime != start.Runtime || !strings.HasPrefix(consumer.Account, "@") || consumer.Format == "" || consumer.Token == "") {
 		return nil, "", fmt.Errorf("%w: native consumer identity required", ErrWorkerStateInvalid)
 	}
+	if len(quarantine) != 0 && (!hasCursor || consumer.Device == "") {
+		return nil, "", fmt.Errorf("%w: quarantine requires a device-bound native Matrix consumer", ErrWorkerStateInvalid)
+	}
+	if err := validateMatrixQuarantine(inputs, quarantine); err != nil {
+		return nil, "", err
+	}
 	consumerKey := WorkerMatrixConsumerKey(consumer)
 	if previous, exists := state.Consumers[consumerKey]; hasCursor && exists && consumer.FromToken != previous.Token {
 		return nil, "", fmt.Errorf("%w: native sync started from an older cursor", ErrWorkerStateConflict)
 	}
 	consumer.FromToken = "" // Request precondition, not another persisted cursor.
+	now := time.Now()
+	state.refreshGapDeadlines(now)
 	keys, err := s.persistInputs(ctx, name, state, inputs)
 	if err != nil {
 		return nil, "", err
@@ -445,7 +502,7 @@ func (s *WorkerMatrixStore) Ingest(ctx context.Context, name string, start Worke
 			// the next accepted input arrives in its room.
 			room := state.Rooms[inputs[i].RoomID]
 			for id, gap := range room.Backfill {
-				if gap.Before == "" {
+				if gap.blocksDispatch() && gap.Before == "" {
 					gap.Before = key
 					room.Backfill[id] = gap
 				}
@@ -503,10 +560,18 @@ func (s *WorkerMatrixStore) Ingest(ctx context.Context, name string, start Worke
 			if !hasInput && !filtered {
 				return nil, "", fmt.Errorf("%w: limited timeline inputs required", ErrWorkerStateInvalid)
 			}
-			room.Backfill[id] = WorkerMatrixGap{FromToken: id, Until: previous.Through, Before: first}
+			room.Backfill[id] = WorkerMatrixGap{
+				FromToken: id, Until: previous.Through, Before: first,
+				Deadline: now.UTC().Add(workerMatrixBackfillTimeout).Format(time.RFC3339Nano),
+			}
 			room.Gaps = append(room.Gaps, id)
 		}
 		state.Rooms[roomID] = room
+	}
+	if len(quarantine) > 0 {
+		if err := s.persistMatrixQuarantine(ctx, name, quarantine); err != nil {
+			return nil, "", err
+		}
 	}
 	// Preserve the native batch's accepted order. Event hashes are identities,
 	// not a conversation ordering; redelivery must not reshuffle queued work.
@@ -542,7 +607,7 @@ func (s *WorkerMatrixStore) Retire(ctx context.Context, name string, start Worke
 	if slices.Contains(state.Pending, eventKey) {
 		for _, room := range state.Rooms {
 			for _, gap := range room.Backfill {
-				if gap.Before == eventKey {
+				if gap.blocksDispatch() && gap.Before == eventKey {
 					return ErrWorkerStateConflict // Keep the queue insertion anchor until covered.
 				}
 			}

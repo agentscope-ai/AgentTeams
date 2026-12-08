@@ -59,7 +59,7 @@ class WorkerMatrix:
             saved = self.recovery.request("POST", "runtime/matrix", body, create=True)
         return {**snapshot, **saved}
 
-    def ingest(self, snapshot, consumer, inputs, rooms=None):
+    def ingest(self, snapshot, consumer, inputs, rooms=None, *, quarantine=None):
         start = snapshot["state"]["active_start"]
         if (start["process_id"] != self.recovery.process or start["runtime"] != self.runtime
                 or (consumer is not None and consumer["runtime"] != self.runtime)):
@@ -67,6 +67,7 @@ class WorkerMatrix:
         saved = self.recovery.request("POST", "runtime/matrix", {
             "action": "ingest", "instance_id": start["instance_id"], "process_id": self.recovery.process,
             "consumer": consumer, "inputs": inputs, "rooms": rooms or {},
+            **({"quarantine": quarantine} if quarantine else {}),
         }, snapshot["etag"])
         return {**snapshot, **saved}
 
@@ -126,7 +127,7 @@ class WorkerMatrix:
                 return {**identity, "token": saved["token"]}
         return {**identity, "token": ""}
 
-    def sync(self, snapshot, consumer, next_batch, timelines):
+    def sync(self, snapshot, consumer, next_batch, timelines, *, quarantine=None):
         """Commit decoded, policy-classified timelines before native dispatch.
 
         Adapters supply inputs in server order, including retained context.
@@ -134,14 +135,19 @@ class WorkerMatrix:
         A new native consumer reconnects shared room coverage through backfill;
         it never imports another SDK's token or discards its initial timeline.
         """
-        from runtime_control import GROUP_CONTROL_EVENT
+        if not isinstance(next_batch, str) or not next_batch:
+            raise ValueError("A complete native sync response needs its next_batch token")
+        return self._commit_sync(snapshot, consumer, next_batch, timelines, quarantine=quarantine)
 
+    def observe_sync(self, snapshot, consumer, timelines):
+        """Retain fully decoded rooms and their history gaps while another room awaits decode."""
+        return self._commit_sync(snapshot, consumer, None, timelines)
+
+    def _commit_sync(self, snapshot, consumer, next_batch, timelines, *, quarantine=None):
         current = self.consumer(snapshot, account=consumer["account"],
                                 device=consumer.get("device", ""), format=consumer["format"])
         if consumer["runtime"] != self.runtime or consumer["token"] != current["token"]:
             raise RecoveryConflict("Sync response started from a different native cursor")
-        if not isinstance(next_batch, str) or not next_batch:
-            raise ValueError("A complete native sync response needs its next_batch token")
         inputs, rooms = [], {}
         for timeline in timelines:
             room = timeline["room_id"]
@@ -163,14 +169,33 @@ class WorkerMatrix:
                 if gap not in gaps:
                     gaps.append(gap)
             rooms[room] = {"through": batch[-1]["event_id"] if batch else previous.get("through", ""), "gaps": gaps}
-        saved = self.ingest(snapshot, {**current, "from_token": current["token"], "token": next_batch}, inputs, rooms)
+        cursor = None if next_batch is None else {**current, "from_token": current["token"], "token": next_batch}
+        saved = self.ingest(snapshot, cursor, inputs, rooms, **({"quarantine": quarantine} if quarantine else {}))
         return self.recover_group_controls(saved)
 
-    def pending(self, snapshot):
+    def pending(self, snapshot, *, on_unavailable=None):
+        """Read pending work in index order, strictly unless a callback is supplied.
+
+        Opted-in dispatchers may report an unreadable row via
+        on_unavailable(key, error) and let healthy rows continue. This never
+        acknowledges or removes the failed row; the next poll can retry it.
+        """
         # The server resolves the Worker prefix from authenticated identity.
         # Native adapters cannot supply another Worker's storage path.
-        return [dispatch_input(self.recovery.request("GET", "runtime/matrix/events/" + key))
-                for key in snapshot["state"]["pending"]]
+        rows = []
+        for key in snapshot["state"]["pending"]:
+            try:
+                record = self.recovery.request("GET", "runtime/matrix/events/" + key)
+            except (RecoveryConflict, RecoveryUnavailable) as error:
+                cause = error.__cause__
+                if (on_unavailable is None or
+                        (isinstance(cause, urllib.error.HTTPError)
+                         and cause.code not in {404, 409, 412} and not 500 <= cause.code < 600)):
+                    raise
+                on_unavailable(key, error)
+                continue
+            rows.append(dispatch_input(record))
+        return rows
 
     def recover_group_controls(self, snapshot):
         keys = snapshot["state"].get("group_controls") or []

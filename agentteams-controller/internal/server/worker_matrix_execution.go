@@ -89,10 +89,16 @@ func matrixRecoveryMode(execution taskExecution) string {
 
 func matrixRoomRecoveryMode(state *service.WorkerMatrixState, input *service.WorkerMatrixInput, execution taskExecution) string {
 	mode := matrixRecoveryMode(execution)
-	if mode == "resume" && len(state.Rooms[input.RoomID].Gaps) > 0 {
-		return "backfill"
+	if mode != "resume" || !state.Rooms[input.RoomID].BlocksDispatch() {
+		return mode
 	}
-	return mode
+	// A later sync gap gates new admissions. The process already admitted
+	// for this execution keeps its claim until it releases or loses ownership.
+	owner := service.WorkerStart{InstanceID: execution.InstanceID, Runtime: execution.Runtime, ProcessID: execution.ProcessID}
+	if execution.State == "active" && execution.Generation > 0 && owner == state.ActiveStart {
+		return mode
+	}
+	return "backfill"
 }
 
 func (h *WorkerMatrixHandler) GetExecution(w http.ResponseWriter, r *http.Request) {

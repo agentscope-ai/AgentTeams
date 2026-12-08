@@ -8,11 +8,35 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 )
 
+func TestMatrixHistoryGapDoesNotRevokeTheCurrentMessageClaim(t *testing.T) {
+	room := "!room:test"
+	state := &service.WorkerMatrixState{
+		ActiveStart: service.WorkerStart{InstanceID: "instance", Runtime: "hermes", ProcessID: "process"},
+		Rooms: map[string]service.WorkerMatrixRoom{
+			room: {Gaps: []string{"gap"}, Backfill: map[string]service.WorkerMatrixGap{"gap": {FromToken: "history"}}},
+		},
+	}
+	input := &service.WorkerMatrixInput{RoomID: room}
+	execution := taskExecution{InstanceID: "instance", Runtime: "hermes", ProcessID: "process", Generation: 1, State: "active"}
+	if got := matrixRoomRecoveryMode(state, input, execution); got != "resume" {
+		t.Fatalf("current claim was revoked by a later gap: %s", got)
+	}
+	execution.Checkpoint = &taskCheckpoint{Operation: &taskOperation{State: "unknown"}}
+	if got := matrixRoomRecoveryMode(state, input, execution); got != "verify" {
+		t.Fatalf("active claim bypassed unknown-operation verification: %s", got)
+	}
+	execution.Checkpoint = nil
+	state.ActiveStart.ProcessID = "replacement"
+	if got := matrixRoomRecoveryMode(state, input, execution); got != "backfill" {
+		t.Fatalf("the replacement process inherited history admission: %s", got)
+	}
+}
+
 func TestVerifiedTaskNotificationDoesNotWaitForChatHistory(t *testing.T) {
 	f := newMatrixExecutionFixture(t, nil)
 	id := strings.Repeat("b", 32)
 	input := &service.WorkerMatrixInput{RoomID: "!task:test", EventID: "$ready", Input: service.WorkerMatrixContent{Sender: "@developer:test", Content: map[string]any{"org.agentteams.coordination": map[string]any{"channel_meta": map[string]any{"teamharness_coordination": map[string]any{"id": id}}}}}}
-	state := &service.WorkerMatrixState{Rooms: map[string]service.WorkerMatrixRoom{input.RoomID: {Gaps: []string{"missing-chat"}}}}
+	state := &service.WorkerMatrixState{Rooms: map[string]service.WorkerMatrixRoom{input.RoomID: {Gaps: []string{"missing-chat"}, Backfill: map[string]service.WorkerMatrixGap{"missing-chat": {FromToken: "missing-chat"}}}}}
 	receipt := coordinationDelivery{Event: coordinationEvent{ID: id, Protocol: "task/v1", Kind: "main_task_ready", Actor: input.Input.Sender, Recipient: "@leader:test", RoomID: input.RoomID}, Transport: "matrix", NativeID: "matrix:" + input.EventID, Status: "running"}
 	save := func() {
 		body, _ := json.Marshal(receipt)
@@ -71,7 +95,7 @@ func TestVerifiedTaskClaimResponseDoesNotRestoreChatHistoryGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state.Rooms[input.RoomID] = service.WorkerMatrixRoom{Through: input.EventID, Gaps: []string{"missing-chat"}}
+	state.Rooms[input.RoomID] = service.WorkerMatrixRoom{Through: input.EventID, Gaps: []string{"missing-chat"}, Backfill: map[string]service.WorkerMatrixGap{"missing-chat": {FromToken: "missing-chat"}}}
 	body, _ = json.Marshal(state)
 	if err := f.storage.PutObjectIfMatchStrict(t.Context(), "agents/runtime-alice/runtime/matrix/state.json", body, etag); err != nil {
 		t.Fatal(err)

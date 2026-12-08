@@ -62,7 +62,7 @@ func (h *WorkerMatrixHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("ETag", etag)
-	httputil.WriteJSON(w, 200, map[string]any{"state": state, "etag": etag, "instance_id": instance, "runtime": runtime, "group_control_version": 1, "group_control_recovery": true})
+	httputil.WriteJSON(w, 200, map[string]any{"state": state, "etag": etag, "instance_id": instance, "runtime": runtime, "group_control_version": 1, "group_control_recovery": true, "intake_quarantine": 1})
 }
 
 func (h *WorkerMatrixHandler) GetInput(w http.ResponseWriter, r *http.Request) {
@@ -88,6 +88,7 @@ func (h *WorkerMatrixHandler) Update(w http.ResponseWriter, r *http.Request) {
 		InstanceID string                              `json:"instance_id"`
 		ProcessID  string                              `json:"process_id"`
 		Consumer   *service.WorkerMatrixConsumer       `json:"consumer,omitempty"`
+		Quarantine []service.WorkerMatrixQuarantine    `json:"quarantine,omitempty"`
 		Inputs     []service.WorkerMatrixInput         `json:"inputs,omitempty"`
 		Rooms      map[string]service.WorkerMatrixRoom `json:"rooms,omitempty"`
 		Backfill   *service.WorkerMatrixBackfill       `json:"backfill,omitempty"`
@@ -120,7 +121,7 @@ func (h *WorkerMatrixHandler) Update(w http.ResponseWriter, r *http.Request) {
 	var err error
 	switch input.Action {
 	case "start":
-		if input.Consumer != nil || len(input.Inputs) != 0 || len(input.Rooms) != 0 || input.Backfill != nil {
+		if input.Consumer != nil || len(input.Inputs) != 0 || len(input.Rooms) != 0 || len(input.Quarantine) != 0 || input.Backfill != nil {
 			writeError(w, 400, "start cannot commit a Matrix batch")
 			return
 		}
@@ -142,13 +143,17 @@ func (h *WorkerMatrixHandler) Update(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 403, "Matrix consumer must belong to this Worker identity")
 			return
 		}
+		if len(input.Quarantine) != 0 && input.Consumer == nil {
+			writeError(w, 400, "Matrix quarantine requires a registered native consumer")
+			return
+		}
 		var consumer service.WorkerMatrixConsumer
 		if input.Consumer != nil {
 			consumer = *input.Consumer
 		}
-		state, etag, err = h.store.Ingest(r.Context(), name, start, expected, consumer, input.Inputs, input.Rooms)
+		state, etag, err = h.store.IngestWithQuarantine(r.Context(), name, start, expected, consumer, input.Inputs, input.Rooms, input.Quarantine)
 	case "backfill":
-		if create != "" || input.Backfill == nil || input.Consumer != nil || len(input.Inputs) != 0 || len(input.Rooms) != 0 {
+		if create != "" || input.Backfill == nil || input.Consumer != nil || len(input.Inputs) != 0 || len(input.Rooms) != 0 || len(input.Quarantine) != 0 {
 			writeError(w, 400, "registered start and one explicit history page required")
 			return
 		}

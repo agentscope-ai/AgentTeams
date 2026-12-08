@@ -82,7 +82,7 @@ func TestWorkerMatrixHTTPUsesSelfScopeAndActualStart(t *testing.T) {
 	if reader.gets != 1 || reader.lists != 0 {
 		t.Fatalf("self-state request repeated authoritative reads: gets=%d lists=%d", reader.gets, reader.lists)
 	}
-	if r.Code != 200 || !strings.Contains(r.Body.String(), `"member_prefix":"agents/storage-worker"`) || !strings.Contains(r.Body.String(), `"runtime":"hermes"`) {
+	if r.Code != 200 || !strings.Contains(r.Body.String(), `"member_prefix":"agents/storage-worker"`) || !strings.Contains(r.Body.String(), `"runtime":"hermes"`) || !strings.Contains(r.Body.String(), `"intake_quarantine":1`) {
 		t.Fatalf("self discovery used desired runtime or CR name as storage identity: %d %s", r.Code, r.Body)
 	}
 	body := `{"action":"start","instance_id":"mock/source-start","process_id":"process-one"}`
@@ -103,7 +103,8 @@ func TestWorkerMatrixHTTPUsesSelfScopeAndActualStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	input := map[string]any{"action": "ingest", "instance_id": "mock/source-start", "process_id": "process-one",
-		"consumer": service.WorkerMatrixConsumer{Runtime: "hermes", Account: "@worker:test", Format: "matrix-sync/v3", Token: "next"},
+		"consumer":   service.WorkerMatrixConsumer{Runtime: "hermes", Account: "@worker:test", Device: "actual-device", Format: "matrix-sync/v3", Token: "next"},
+		"quarantine": []service.WorkerMatrixQuarantine{{RoomID: "!room:test", EventID: "$bad", Reason: "malformed_message", Digest: strings.Repeat("a", 64)}},
 		"inputs": []service.WorkerMatrixInput{{RoomID: "!room:test", EventID: "$one", Intent: "message",
 			Input: service.WorkerMatrixContent{Sender: "@human:test", Type: "m.room.message", Content: map[string]any{"body": "continue"}}}}}
 	encoded, _ := json.Marshal(input)
@@ -119,6 +120,10 @@ func TestWorkerMatrixHTTPUsesSelfScopeAndActualStart(t *testing.T) {
 	}
 	if r := call(workerCaller, http.MethodPost, string(encoded), response.ETag, "process-one"); r.Code != 409 {
 		t.Fatalf("stale snapshot accepted: %d %s", r.Code, r.Body)
+	}
+	key := service.WorkerMatrixEventKey("!room:test", "$bad")
+	if _, err := storage.GetObject(t.Context(), "agents/storage-worker/runtime/matrix/intake-quarantine/"+key+".json"); err != nil {
+		t.Fatalf("authenticated live ingest did not store its quarantine evidence: %v", err)
 	}
 	input["instance_id"] = "mock/old-start"
 	encoded, _ = json.Marshal(input)

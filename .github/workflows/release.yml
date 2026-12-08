@@ -54,8 +54,7 @@ jobs:
         run: |
           # Keep this list aligned with the release targets in build.yml.
           images=(
-            openclaw-base agentteams-controller agentteams-service agentteams-embedded
-            agentteams-harness-openclaw
+            agentteams-controller agentteams-service agentteams-embedded
             agentteams-harness-qwenpaw agentteams-harness-hermes agentteams-harness-openhuman
             agentteams-harness-deepseek agentteams-harness-codex agentteams-harness-claudecode
           )

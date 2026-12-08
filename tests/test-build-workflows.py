@@ -62,8 +62,7 @@ class BuildWorkflowTests(unittest.TestCase):
         self.assertEqual(values['version'], 'v1.2.3')
         selected = set(json.loads(values['targets']))
         self.assertEqual(selected, {
-            'openclaw-base', 'agentteams-controller', 'agentteams-service', 'embedded',
-            'worker',
+            'agentteams-controller', 'agentteams-service', 'embedded',
             'hermes-worker', 'qwenpaw-worker', 'openhuman-worker',
         })
         self.assertEqual(selected, set(BUILD['jobs']) - {'prepare', 'release', 'worker', 'openclaw-base'})
@@ -259,7 +258,7 @@ class BuildWorkflowTests(unittest.TestCase):
                                                  'MANIFEST': both, 'LAST_MANIFEST': manifest,
                                                  'LAST_STATUS': status, 'IMAGE_LOG': str(log)})
                     self.assertEqual(result.returncode == 0, success, result.stderr)
-                    self.assertEqual(len(set(log.read_text().splitlines())), 10 if success else 8)
+                    self.assertEqual(len(set(log.read_text().splitlines())), 9 if success else 6)
 
 
 if __name__ == '__main__':

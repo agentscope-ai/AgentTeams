@@ -243,7 +243,7 @@ func TestProjectStorageFault_SpawnMessages_HistoryDBFault(t *testing.T) {
 }
 
 // NOTE (ROOM-ASSOC lineage hygiene, 2026-11-24): the PR-M2 (issue #1704)
-// PutProjectMeta/CreateProject fault tests were removed with 
+// PutProjectMeta/CreateProject fault tests were removed with
 // (78a3d4ee8 "remove legacy project/task meta write paths - task module
 // is write authority"): those controller-side endpoints no longer exist
 // on this branch (the meta write surface cutover to the TaskForge

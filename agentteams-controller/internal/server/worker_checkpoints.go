@@ -103,7 +103,7 @@ func (h *CheckpointHandler) defaultWorkerBaseURL(name string, env map[string]str
 
 // proxyCheckpoint handles GET /api/v1/workers/{name}/checkpoints/{sub}.
 // Scoped callers (team leaders / L2 humans) may only inspect workers in the
-// teams they control — mirrors GET /api/v1/workers/{name} (W8: 404, not 403,
+// teams they control — mirrors GET /api/v1/workers/{name} (404, not 403,
 // so worker existence cannot be probed).
 func (h *CheckpointHandler) proxyCheckpoint(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")

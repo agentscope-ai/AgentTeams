@@ -59,7 +59,7 @@ func TestUpdateWorker_SubagentModelL1SetOmitClear(t *testing.T) {
 	}
 }
 
-// PR-B1 §2.3: an L2 human clearing subagentModel (returning to inheritance)
+// PR- §2.3: an L2 human clearing subagentModel (returning to inheritance)
 // needs the spawn inherit grant — without one, 403 inherit_not_granted.
 // (Writing the current value is always allowed, so the rig's empty current
 // value is set by L1 first to make the clear a real value change.)

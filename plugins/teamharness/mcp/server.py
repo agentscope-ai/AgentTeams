@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-# W1-a3 (issue #1451 P6): the fragment groups are imported as the `mcp.*`
+# -a3 (issue #1451 P6): the fragment groups are imported as the `mcp.*`
 # package below, so the package root (the directory containing mcp/) must be
 # on sys.path. plugin.yaml starts this file as a script (`python mcp/server.py`,
 # whose sys.path[0] is mcp/ itself, not its parent) and the test harnesses
@@ -21,7 +21,7 @@ _PKG_ROOT = Path(__file__).resolve().parents[1]  # the directory containing mcp/
 if str(_PKG_ROOT) not in sys.path:
     sys.path.insert(0, str(_PKG_ROOT))
 
-# W1-a2 (issue #1451 P6): every tool-implementation group is now a real
+# -a2 (issue #1451 P6): every tool-implementation group is now a real
 # module; this file is assembly only. The real modules are registered with
 # the refs layer so call-time lookups (and the PEP 562 __getattr__ below)
 # can fall back to the historical flat namespace, and refs.bind keeps this

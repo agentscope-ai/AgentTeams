@@ -233,6 +233,33 @@ def scan_inputs(receipts, runtime, offsets):
                     event = record["event"]
                     for event_id in event.get("session_source_event_ids", [event["event_id"]]):
                         receipts.enqueue(event["room_id"], event_id)
+    elif runtime == "pi":
+        # The bridge leaves one handoff marker file per Matrix event; the
+        # in-process extension commits it as a custom session entry at turn
+        # start (design section 6 row 5, teamharness-pi extension.js). Scan
+        # the custom entries in the Pi session files under
+        # $PI_CODING_AGENT_DIR/sessions/ (entrypoint step 10 exports it for
+        # this process); enqueue is idempotent, so the full rescan every
+        # cycle follows the deepseek branch pattern.
+        agent_dir = os.getenv("PI_CODING_AGENT_DIR")
+        if agent_dir:
+            sessions = Path(agent_dir) / "sessions"
+            if sessions.exists():
+                for path in sorted(sessions.rglob("*.jsonl")):
+                    for line in path.read_text().splitlines():
+                        if "teamharness_receipt" not in line:
+                            continue
+                        try:
+                            row = json.loads(line)
+                        except ValueError:
+                            continue
+                        if row.get("type") != "custom" or row.get("customType") != "teamharness_receipt":
+                            continue
+                        data = row.get("data") or {}
+                        room = data.get("room_id")
+                        event = data.get("event_id")
+                        if isinstance(room, str) and room.startswith("!") and isinstance(event, str) and event.startswith("$"):
+                            receipts.enqueue(room, event)
 
 
 def credentials(workspace):
@@ -286,7 +313,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=["serve", "enqueue"])
     parser.add_argument("--workspace", type=Path, default=Path(os.getenv("AGENTTEAMS_WORKER_HOME") or os.environ["HOME"]))
-    parser.add_argument("--runtime", choices=["openclaw", "hermes", "deepseek", "codex", "openhuman"])
+    parser.add_argument("--runtime", choices=["openclaw", "hermes", "deepseek", "codex", "openhuman", "pi"])
     parser.add_argument("--room")
     parser.add_argument("--event")
     parser.add_argument("--status", choices=["received", "read"], default="read")

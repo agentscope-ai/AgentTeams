@@ -1,0 +1,378 @@
+package taskforge
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+)
+
+var ErrUnavailable = errors.New("taskforge: unavailable")
+
+type Client struct {
+	BaseURL   *url.URL
+	Secret    string
+	Token     string
+	HTTP      *http.Client
+	UserAgent string
+}
+
+type HealthStatus struct {
+	Status string `json:"status"`
+}
+
+func NewClient(baseURL, secret string) (*Client, error) {
+	u, err := url.Parse(baseURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, fmt.Errorf("taskforge: invalid base URL")
+	}
+	return &Client{BaseURL: u, Secret: secret, HTTP: &http.Client{Timeout: 10 * time.Second}, UserAgent: "agentteams-controller"}, nil
+}
+
+func (c *Client) Do(ctx context.Context, cl Claims, method, path string, query url.Values, body []byte) (*http.Response, error) {
+	return c.DoWithHeaders(ctx, cl, method, path, query, body, nil)
+}
+
+// DoWithHeaders is Do plus the caller's Idempotency-Key/If-Match. Only those
+// two headers are forwarded; arbitrary caller headers are not.
+func (c *Client) DoWithHeaders(ctx context.Context, cl Claims, method, path string, query url.Values, body []byte, headers http.Header) (*http.Response, error) {
+	if c == nil || c.BaseURL == nil {
+		return nil, fmt.Errorf("taskforge: client is not configured")
+	}
+	if err := cl.Validate(); err != nil {
+		return nil, err
+	}
+	if !strings.HasPrefix(path, "/internal/v1/") || strings.Contains(path, "..") {
+		return nil, fmt.Errorf("taskforge: path must be a fixed /internal/v1 path")
+	}
+	u := *c.BaseURL
+	u.Path = strings.TrimRight(c.BaseURL.Path, "/") + path
+	u.RawQuery = query.Encode()
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	if c.UserAgent != "" {
+		req.Header.Set("User-Agent", c.UserAgent)
+	}
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if cl.IsV1() {
+		if cl.TokenJTI == "" {
+			buf := make([]byte, 16)
+			_, _ = rand.Read(buf)
+			cl.TokenJTI = hex.EncodeToString(buf)
+		}
+		req.Header.Set("X-Atf-Audience", cl.Audience)
+		req.Header.Set("X-Atf-Project", cl.ProjectUID)
+	}
+	req.Header.Set("X-Atf-Actor-Type", string(cl.ActorType))
+	req.Header.Set("X-Atf-Actor", cl.ActorID)
+	req.Header.Set("X-Atf-On-Behalf-Of", cl.OnBehalfOf)
+	req.Header.Set("X-Atf-Team", cl.TeamID)
+	if cl.Human {
+		req.Header.Set("X-Atf-Human", "1")
+	}
+	req.Header.Set("X-Request-Id", cl.RequestID)
+	req.Header.Set("X-Trace-Id", cl.TraceID)
+	req.Header.Set("X-Atf-Token-Jti", cl.TokenJTI)
+	req.Header.Set("X-Atf-Issued-At", strconv.FormatInt(cl.IssuedAt, 10))
+	principalKind := "agent"
+	if cl.ActorType == ActorHuman {
+		principalKind = "human"
+	}
+	req.Header.Set("X-AT-Actor-Type", principalKind)
+	req.Header.Set("X-AT-Actor-UID", cl.ActorID)
+	req.Header.Set("X-Atf-Signature", Sign(c.Secret, cl))
+	if headers != nil {
+		if v := headers.Get("Idempotency-Key"); v != "" {
+			req.Header.Set("Idempotency-Key", v)
+		}
+		if v := headers.Get("If-Match"); v != "" {
+			req.Header.Set("If-Match", v)
+		}
+	}
+	client := c.HTTP
+	if client == nil {
+		client = &http.Client{Timeout: 10 * time.Second}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	return resp, nil
+}
+
+func (c *Client) Health(ctx context.Context, cl Claims) (HealthStatus, error) {
+	resp, err := c.Do(ctx, cl, http.MethodGet, "/internal/v1/healthz", nil, nil)
+	if err != nil {
+		return HealthStatus{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return HealthStatus{}, fmt.Errorf("taskforge: health status %d", resp.StatusCode)
+	}
+	var out HealthStatus
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return HealthStatus{}, fmt.Errorf("taskforge: decode health: %w", err)
+	}
+	return out, nil
+}
+
+// SyncWorkflow mirrors a project meta write into the task module (W2).
+// It returns nil only on a 2xx response; the caller treats a failure as a
+// retryable/best-effort dual-write error and never blocks the meta write.
+func (c *Client) SyncWorkflow(ctx context.Context, cl Claims, projectUID string, payload []byte) error {
+	if strings.TrimSpace(projectUID) == "" {
+		return fmt.Errorf("taskforge: sync workflow requires a project uid")
+	}
+	resp, err := c.Do(ctx, cl, http.MethodPost, "/internal/v1/workflows/"+url.PathEscape(projectUID)+"/sync", nil, payload)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+		return nil
+	}
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	return fmt.Errorf("taskforge: sync workflow: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+}
+
+// DBWorkflowNode/DBWorkflowEdge/DBWorkflow are the task module DB workflow
+// projection used by the W3 read cutover.
+type DBWorkflowNode struct {
+	NodeKey string `json:"node_key"`
+	Title   string `json:"title"`
+	Status  string `json:"status"`
+	TaskID  string `json:"task_id,omitempty"`
+}
+
+type DBWorkflowEdge struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
+type DBWorkflow struct {
+	InstanceID string `json:"instance_id"`
+	Status     string `json:"status"`
+	// Version is the service-side workflow_instances version counter (U4-3
+	// consistency anchor for the service-backed workflow read path).
+	Version int64            `json:"version"`
+	Nodes   []DBWorkflowNode `json:"nodes"`
+	Edges   []DBWorkflowEdge `json:"edges"`
+}
+
+// GetWorkflow reads the DB workflow projection for a project (W3).
+// A 404 returns ErrUnavailable so the caller falls back to meta.
+func (c *Client) GetWorkflow(ctx context.Context, cl Claims, projectUID string) (*DBWorkflow, error) {
+	if strings.TrimSpace(projectUID) == "" {
+		return nil, fmt.Errorf("taskforge: get workflow requires a project uid")
+	}
+	resp, err := c.Do(ctx, cl, http.MethodGet, "/internal/v1/workflows/"+url.PathEscape(projectUID), nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return nil, ErrUnavailable
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, fmt.Errorf("taskforge: get workflow: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var out DBWorkflow
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&out); err != nil {
+		return nil, fmt.Errorf("taskforge: decode workflow: %w", err)
+	}
+	return &out, nil
+}
+
+// ErrNotFound signals that the resource does not exist in the service (HTTP
+// 404). U4-3 callers treat it like ErrUnavailable for fallback purposes
+// (serve the legacy meta object) but log it distinctly: "not in the service"
+// is an import-coverage signal, not an availability fault.
+var ErrNotFound = errors.New("taskforge: not found")
+
+// metaReadLimit bounds the passthrough bodies of the U4-3 service-backed
+// reads (project/task detail, project task list).
+const metaReadLimit = 8 << 20
+
+// readJSON is the thin U4-3 fetcher: fixed GET, bounded body, 404 mapped to
+// ErrNotFound, non-2xx mapped to a descriptive error.
+func (c *Client) readJSON(ctx context.Context, cl Claims, path string, query url.Values) ([]byte, error) {
+	resp, err := c.Do(ctx, cl, http.MethodGet, path, query, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return nil, ErrNotFound
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, fmt.Errorf("taskforge: GET %s: HTTP %d: %s", path, resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, metaReadLimit))
+}
+
+// GetProjectMeta reads the service project row (U4-3 detail cutover). The
+// raw JSON is returned so the controller can pass the service view through
+// unchanged; X-Workflow-Source: service is set by the handler.
+func (c *Client) GetProjectMeta(ctx context.Context, cl Claims, projectUID string) ([]byte, error) {
+	if strings.TrimSpace(projectUID) == "" {
+		return nil, fmt.Errorf("taskforge: get project meta requires a project uid")
+	}
+	return c.readJSON(ctx, cl, "/internal/v1/projects/"+url.PathEscape(projectUID), nil)
+}
+
+// GetTaskMeta reads the service task row (U4-3 detail cutover).
+func (c *Client) GetTaskMeta(ctx context.Context, cl Claims, taskID string) ([]byte, error) {
+	if strings.TrimSpace(taskID) == "" {
+		return nil, fmt.Errorf("taskforge: get task meta requires a task id")
+	}
+	return c.readJSON(ctx, cl, "/internal/v1/tasks/"+url.PathEscape(taskID), nil)
+}
+
+// GetProjectRooms reads the service-side room bindings of one project
+// (D1 L1 rooms cutover). The path segment may be the project UID or the
+// project key — the service resolves both. The raw JSON is returned so the
+// controller can pass the service view through unchanged; the handler sets
+// X-Workflow-Source: service.
+func (c *Client) GetProjectRooms(ctx context.Context, cl Claims, projectUID string) ([]byte, error) {
+	if strings.TrimSpace(projectUID) == "" {
+		return nil, fmt.Errorf("taskforge: get project rooms requires a project uid or key")
+	}
+	return c.readJSON(ctx, cl, "/internal/v1/projects/"+url.PathEscape(projectUID)+"/rooms", nil)
+}
+
+// PutProjectRoom binds one Matrix room to the project (SPEC-PROJECT-UID-CA
+// v2 C-side public write face). The service owns the uniqueness rules
+// (room_id primary key, uk_project_primary) and answers 201/409/400; the
+// status and body are handed to the caller verbatim.
+func (c *Client) PutProjectRoom(ctx context.Context, cl Claims, projectUID string, body []byte) (int, []byte, error) {
+	if strings.TrimSpace(projectUID) == "" {
+		return 0, nil, fmt.Errorf("taskforge: put project room requires a project uid or key")
+	}
+	resp, err := c.Do(ctx, cl, http.MethodPut, "/internal/v1/projects/"+url.PathEscape(projectUID)+"/rooms", nil, body)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	data, rerr := io.ReadAll(resp.Body)
+	if rerr != nil {
+		return 0, nil, fmt.Errorf("taskforge: read project room binding response: %w", rerr)
+	}
+	return resp.StatusCode, data, nil
+}
+
+// DeleteProjectRoom removes one room binding of the project. The service
+// answers 200 with {deleted:true} or 404 when the room is not bound; the
+// status and body are handed to the caller verbatim.
+func (c *Client) DeleteProjectRoom(ctx context.Context, cl Claims, projectUID, roomID string) (int, []byte, error) {
+	if strings.TrimSpace(projectUID) == "" || strings.TrimSpace(roomID) == "" {
+		return 0, nil, fmt.Errorf("taskforge: delete project room requires a project uid or key and room id")
+	}
+	resp, err := c.Do(ctx, cl, http.MethodDelete, "/internal/v1/projects/"+url.PathEscape(projectUID)+"/rooms/"+url.PathEscape(roomID), nil, nil)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	data, rerr := io.ReadAll(resp.Body)
+	if rerr != nil {
+		return 0, nil, fmt.Errorf("taskforge: read project room unbind response: %w", rerr)
+	}
+	return resp.StatusCode, data, nil
+}
+
+// GetProjectEvents reads the service's task transition event feed for
+// one project (D1 L1 events cutover). The service answers in the
+// controller-local response shape (project_id + events[] + next_cursor),
+// so the caller serves the bytes verbatim. limit is 1..200; cursor is
+// the opaque service-issued resume anchor ("" = from the start).
+func (c *Client) GetProjectEvents(ctx context.Context, cl Claims, projectUID string, limit int, cursor string) ([]byte, error) {
+	if strings.TrimSpace(projectUID) == "" {
+		return nil, fmt.Errorf("taskforge: get project events requires a project uid or key")
+	}
+	q := url.Values{}
+	if limit > 0 {
+		q.Set("limit", strconv.Itoa(limit))
+	}
+	if cursor != "" {
+		q.Set("cursor", cursor)
+	}
+	return c.readJSON(ctx, cl, "/internal/v1/projects/"+url.PathEscape(projectUID)+"/events", q)
+}
+
+// ListProjectTasks reads the service task rows for one project (U4-3
+// workflow cutover: assignee enrichment and the includeTasks payload).
+func (c *Client) ListProjectTasks(ctx context.Context, cl Claims, projectUID string) ([]byte, error) {
+	if strings.TrimSpace(projectUID) == "" {
+		return nil, fmt.Errorf("taskforge: list project tasks requires a project uid")
+	}
+	q := url.Values{}
+	q.Set("project_uid", projectUID)
+	return c.readJSON(ctx, cl, "/internal/v1/tasks", q)
+}
+
+// ListTeamTasks reads the service task rows attributed to one storage team
+// (W1-1a recovery cutover: the service-side equivalent of the classic OSS
+// scan of teams/{team}/shared/tasks/). An empty teamID omits the team
+// filter, which the caller then narrows to team-less rows (the global
+// scope of shared/tasks/).
+func (c *Client) ListTeamTasks(ctx context.Context, cl Claims, teamID string) ([]byte, error) {
+	q := url.Values{}
+	if teamID != "" {
+		q.Set("team_id", teamID)
+	}
+	return c.readJSON(ctx, cl, "/internal/v1/tasks", q)
+}
+
+// NotificationRoute is one service ops.notification_routes row. The controller
+// owns the route that delivers task.submit/task.accept signals to its internal
+// webhook; the service publisher falls back to its queue channel for event
+// kinds with no matching route, so without this row an accepted candidate is
+// never projected into the main Task plan and dependents are never dispatched.
+type NotificationRoute struct {
+	RouteID    string   `json:"route_id,omitempty"`
+	ScopeType  string   `json:"scope_type"`
+	ScopeID    string   `json:"scope_id,omitempty"`
+	EventKinds []string `json:"event_kinds"`
+	Channel    string   `json:"channel"`
+	Target     string   `json:"target,omitempty"`
+	Enabled    bool     `json:"enabled"`
+}
+
+// UpsertNotificationRoute creates or replaces one service notification route.
+// The route id is stable, so a repeated call is an idempotent upsert (the
+// service uses INSERT .. ON DUPLICATE KEY UPDATE on route_id).
+func (c *Client) UpsertNotificationRoute(ctx context.Context, cl Claims, route NotificationRoute) error {
+	body, err := json.Marshal(route)
+	if err != nil {
+		return fmt.Errorf("taskforge: encode notification route: %w", err)
+	}
+	resp, err := c.Do(ctx, cl, http.MethodPost, "/internal/v1/notifications/routes", nil, body)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("taskforge: upsert notification route: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	return nil
+}

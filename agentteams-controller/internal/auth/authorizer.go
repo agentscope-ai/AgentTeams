@@ -60,9 +60,73 @@ func NewAuthorizer() *Authorizer {
 
 // Authorize checks whether caller is allowed to perform the requested action.
 // Returns nil if allowed, an error describing the denial otherwise.
+func isTaskForgeKind(kind string) bool {
+	switch kind {
+	case "task", "checkpoint", "loop", "runner-module":
+		return true
+	}
+	return false
+}
+
+// authorizeTaskForge is the TaskForge role gate. TaskForge remains authoritative for
+// task/worker self-boundaries via signed claims; this layer only enforces the
+// controller-side role/team boundary.
+func (a *Authorizer) authorizeTaskForge(caller *CallerIdentity, req AuthzRequest) error {
+	if caller.Role == RoleAdmin {
+		return nil
+	}
+	switch req.ResourceKind {
+	case "runner-module":
+		return deny(caller, req)
+	case "loop":
+		if caller.Role == RoleManager && (req.Action == ActionGet || req.Action == ActionList) {
+			return nil
+		}
+		return deny(caller, req)
+	case "task":
+		switch caller.Role {
+		case RoleManager:
+			if req.Action == ActionGet || req.Action == ActionList {
+				return nil
+			}
+		case RoleHuman, RoleTeamLeader:
+			switch req.Action {
+			case ActionGet, ActionList, ActionCreate, ActionUpdate:
+				return a.requireSameTeam(caller, req)
+			}
+		case RoleWorker:
+			if req.Action == ActionGet || req.Action == ActionUpdate {
+				return a.requireSameTeam(caller, req)
+			}
+		}
+		return deny(caller, req)
+	case "checkpoint":
+		switch caller.Role {
+		case RoleManager:
+			if req.Action == ActionGet || req.Action == ActionList {
+				return nil
+			}
+		case RoleHuman, RoleTeamLeader:
+			if req.Action == ActionGet || req.Action == ActionList {
+				return a.requireSameTeam(caller, req)
+			}
+		case RoleWorker:
+			if req.Action == ActionGet {
+				return a.requireSameTeam(caller, req)
+			}
+		}
+		return deny(caller, req)
+	}
+	return deny(caller, req)
+}
+
 func (a *Authorizer) Authorize(caller *CallerIdentity, req AuthzRequest) error {
 	if caller == nil {
 		return fmt.Errorf("authorization denied: no caller identity")
+	}
+
+	if isTaskForgeKind(req.ResourceKind) {
+		return a.authorizeTaskForge(caller, req)
 	}
 
 	switch caller.Role {

@@ -3,7 +3,7 @@
 AgentTeams can use an external S3-compatible object store as its storage
 backend instead of the embedded MinIO. The chart ships MinIO as the
 default; this document covers the optional `s3` provider, verified today
-against **RustFS 1.0.3** (see [compatibility matrix](#verified-compatibility)).
+against **RustFS 1.0.3 and 1.0.4** (see [compatibility matrix](#verified-compatibility)).
 
 ## What `provider=s3` means
 
@@ -32,6 +32,7 @@ actually exercised:
 | AgentTeams | `main` @ `6ede5977` (v1.2.5) + this PR | K8s chart install |
 | `mc` (controller-embedded & test) | `RELEASE.2025-08-13T08-35-41Z` (commit `7394ce0d`) | same binary the controller image ships |
 | RustFS | `1.0.3` (`rustfs/rustfs:1.0.3`, amd64/arm64) | single-node, local disk; single-node on NFS loopback |
+| RustFS | `1.0.4` (`rustfs/rustfs:1.0.4`, amd64/arm64) | same full e2e matrix re-run green on the upgrade-drill run (2026-11-30) |
 | MinIO (migration source) | `RELEASE.2025-09-07` | single-node, migration source only |
 | Test env | Raspberry Pi 5 (arm64), Docker | full migrate→verify→cutover E2E, 200 MiB / 100 objects / 3 users / 7 policies |
 

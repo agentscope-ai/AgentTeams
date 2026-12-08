@@ -1,0 +1,239 @@
+diff --git a/install/agentteams-install.sh b/install/agentteams-install.sh
+index e3a9b5d2e..59f22ab23 100755
+--- a/install/agentteams-install.sh
++++ b/install/agentteams-install.sh
+@@ -2292,6 +2292,10 @@ step_existing() {
+                 ${DOCKER_CMD} rm "${w}" 2>/dev/null || true
+                 log "$(msg install.reinstall.removed_worker "${w}")"
+             done
++            if ${DOCKER_CMD} ps -a --format '{{.Names}}' | grep -q "^agentteams-service$"; then
++                ${DOCKER_CMD} stop agentteams-service 2>/dev/null || true
++                ${DOCKER_CMD} rm agentteams-service 2>/dev/null || true
++            fi
+             if ${DOCKER_CMD} ps -a --format '{{.Names}}' | grep -q "^agentteams-controller$"; then
+                 log "$(msg install.reinstall.removing_proxy)"
+                 ${DOCKER_CMD} stop agentteams-controller 2>/dev/null || true
+@@ -3958,6 +3962,113 @@ _start_dashboard() {
+ # Manager Installation (Interactive)
+ # ============================================================
+ 
++# Ensure the embedded seekdb container is running and the four schemas
++# exist. Embedded AgentTeams always uses seekdb (D139); MySQL is CI-only.
++_ensure_embedded_seekdb() {
++    local image="${AGENTTEAMS_SEEKDB_IMAGE:-oceanbase/seekdb:latest}"
++    local name="agentteams-seekdb"
++    local volume="${AGENTTEAMS_SEEKDB_DATA_VOLUME:-agentteams-seekdb-data}"
++
++    $DOCKER_CMD volume inspect "$volume" >/dev/null 2>&1 || \
++        $DOCKER_CMD volume create "$volume" >/dev/null || return 1
++
++    if $DOCKER_CMD ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "$name"; then
++        local current_image=""
++        current_image=$($DOCKER_CMD inspect "$name" --format '{{.Config.Image}}' 2>/dev/null || true)
++        if [ -n "$current_image" ] && [ "$current_image" != "$image" ]; then
++            log "Recreating embedded seekdb on image change: $current_image -> $image"
++            $DOCKER_CMD stop "$name" >/dev/null 2>&1 || true
++            $DOCKER_CMD rm "$name" >/dev/null 2>&1 || true
++        fi
++    fi
++    if $DOCKER_CMD ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "$name" && \
++       ! $DOCKER_CMD ps --format '{{.Names}}' 2>/dev/null | grep -qx "$name"; then
++        log "Starting embedded seekdb: $name"
++        $DOCKER_CMD start "$name" >/dev/null || return 1
++    fi
++    if ! $DOCKER_CMD ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "$name"; then
++        log "Starting embedded seekdb: $image"
++        $DOCKER_CMD run -d \
++            --name "$name" \
++            --network agentteams-net \
++            --network-alias "$name" \
++            -e "SEEKDB_DATABASE=res" \
++            -v "$volume:/var/lib/seekdb" \
++            --restart unless-stopped \
++            "$image" >/dev/null || return 1
++    fi
++
++    local waited=0
++    while [ "$waited" -lt 120 ]; do
++        if $DOCKER_CMD exec "$name" mysqladmin --protocol=tcp -h127.0.0.1 -P2881 -uroot ping >/dev/null 2>&1; then
++            break
++        fi
++        sleep 2
++        waited=$((waited + 2))
++    done
++    if [ "$waited" -ge 120 ]; then
++        log "ERROR: embedded seekdb did not become ready after 120s"
++        return 1
++    fi
++
++    local db
++    for db in res ops work mem; do
++        $DOCKER_CMD exec "$name" mysql --protocol=tcp -h127.0.0.1 -P2881 -uroot \
++            -e "CREATE DATABASE IF NOT EXISTS $db" >/dev/null || return 1
++    done
++    log "Embedded seekdb ready: res/ops/work/mem"
++    return 0
++}
++
++# Start the embedded data-plane service after seekdb and the controller are up.
++_start_agentteams_service() {
++    if [ "${AGENTTEAMS_SERVICE_ENABLED:-1}" != "1" ]; then
++        log "agentteams-service disabled (AGENTTEAMS_SERVICE_ENABLED=0)"
++        return 0
++    fi
++    local name="agentteams-service"
++    local image="${AGENTTEAMS_SERVICE_IMAGE}"
++    if $DOCKER_CMD ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "$name"; then
++        local current=""
++        current=$($DOCKER_CMD inspect "$name" --format '{{.Config.Image}}' 2>/dev/null || true)
++        if [ "$current" != "$image" ]; then
++            log "Recreating agentteams-service: $current -> $image"
++            $DOCKER_CMD stop "$name" >/dev/null 2>&1 || true
++            $DOCKER_CMD rm "$name" >/dev/null 2>&1 || true
++        fi
++    fi
++    if ! $DOCKER_CMD ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "$name"; then
++        log "Starting agentteams-service: $image"
++        $DOCKER_CMD run -d \
++            --name "$name" \
++            --network agentteams-net \
++            --network-alias "$name" \
++            -e "AGENTTEAMS_SERVICE_ENABLED=true" \
++            -e "AGENTTEAMS_SERVICE_RES_DSN=root:@tcp(agentteams-seekdb:2881)/res?parseTime=true&loc=UTC" \
++            -e "AGENTTEAMS_SERVICE_OPS_DSN=root:@tcp(agentteams-seekdb:2881)/ops?parseTime=true&loc=UTC" \
++            -e "AGENTTEAMS_SERVICE_CONTROLLER_URL=http://agentteams-controller:8090" \
++            -e "AGENTTEAMS_SERVICE_INTERNAL_TOKEN=${AGENTTEAMS_INTERNAL_TOKEN}" \
++            -e "AGENTTEAMS_SERVICE_LISTEN_ADDR=:8080" \
++            -e "AGENTTEAMS_SERVICE_TASKFORGE_SUPERVISED=${AGENTTEAMS_SERVICE_TASKFORGE_SUPERVISED:-0}" \
++            -e "AGENTTEAMS_SERVICE_TASKFORGE_BIN=${AGENTTEAMS_SERVICE_TASKFORGE_BIN:-/usr/local/bin/taskforge}" \
++            -e "AGENTTEAMS_SERVICE_MODULE_SOCKET_DIR=${AGENTTEAMS_SERVICE_MODULE_SOCKET_DIR:-/tmp/agentteams-modules}" \
++            --restart unless-stopped \
++            "$image" >/dev/null || return 1
++    fi
++    local waited=0
++    while [ "$waited" -lt 90 ]; do
++        if $DOCKER_CMD exec "$name" wget -qO- http://127.0.0.1:8080/healthz >/dev/null 2>&1; then
++            log "agentteams-service ready"
++            return 0
++        fi
++        sleep 2
++        waited=$((waited + 2))
++    done
++    log "ERROR: agentteams-service did not become healthy after 90s"
++    $DOCKER_CMD logs --tail 30 "$name" 2>/dev/null || true
++    return 1
++}
++
+ install_manager() {
+     log "$(msg install.title)"
+     log "$(msg install.registry "${AGENTTEAMS_REGISTRY}")"
+@@ -4082,6 +4193,10 @@ install_manager() {
+     fi
+     AGENTTEAMS_MINIO_PASSWORD="${AGENTTEAMS_MINIO_PASSWORD:-${AGENTTEAMS_ADMIN_PASSWORD}}"
+     AGENTTEAMS_MANAGER_GATEWAY_KEY="${AGENTTEAMS_MANAGER_GATEWAY_KEY:-$(generate_key)}"
++    AGENTTEAMS_INTERNAL_TOKEN="${AGENTTEAMS_INTERNAL_TOKEN:-$(generate_key)}"
++    export AGENTTEAMS_INTERNAL_TOKEN
++    AGENTTEAMS_SERVICE_ENABLED="${AGENTTEAMS_SERVICE_ENABLED:-1}"
++    AGENTTEAMS_SERVICE_IMAGE="${AGENTTEAMS_INSTALL_SERVICE_IMAGE:-${AGENTTEAMS_REGISTRY}/agentteams/agentteams-service:${AGENTTEAMS_VERSION}}"
+     # Dashboard session secret for multi-user login (issue #1311).
+     # Generated once and written to the env file so upgrades and rebuilds reuse it.
+     DASHBOARD_SESSION_SECRET="${DASHBOARD_SESSION_SECRET:-$(generate_key)}"
+@@ -4295,6 +4410,14 @@ AGENTTEAMS_MINIO_PASSWORD=${AGENTTEAMS_MINIO_PASSWORD}
+ # Internal
+ AGENTTEAMS_MANAGER_PASSWORD=${AGENTTEAMS_MANAGER_PASSWORD}
+ AGENTTEAMS_REGISTRATION_TOKEN=${AGENTTEAMS_REGISTRATION_TOKEN}
++AGENTTEAMS_INTERNAL_TOKEN=${AGENTTEAMS_INTERNAL_TOKEN}
++
++# Data-plane service (embedded)
++AGENTTEAMS_SERVICE_ENABLED=${AGENTTEAMS_SERVICE_ENABLED:-1}
++AGENTTEAMS_SERVICE_IMAGE=${AGENTTEAMS_SERVICE_IMAGE}
++AGENTTEAMS_SERVICE_TASKFORGE_SUPERVISED=${AGENTTEAMS_SERVICE_TASKFORGE_SUPERVISED:-0}
++AGENTTEAMS_SERVICE_TASKFORGE_BIN=${AGENTTEAMS_SERVICE_TASKFORGE_BIN:-/usr/local/bin/taskforge}
++AGENTTEAMS_SERVICE_MODULE_SOCKET_DIR=${AGENTTEAMS_SERVICE_MODULE_SOCKET_DIR:-/tmp/agentteams-modules}
+ 
+ # GitHub (optional)
+ AGENTTEAMS_GITHUB_TOKEN=${AGENTTEAMS_GITHUB_TOKEN:-}
+@@ -4568,6 +4691,15 @@ CREDEOF
+     # Ensure agentteams-net Docker network exists
+     ${DOCKER_CMD} network inspect agentteams-net >/dev/null 2>&1 || ${DOCKER_CMD} network create agentteams-net
+ 
++    # Embedded mode always uses seekdb (D139); it is not optional and MySQL is
++    # only a CI dialect surrogate.
++    if [ "$AGENTTEAMS_USE_EMBEDDED" = "1" ]; then
++        if ! _ensure_embedded_seekdb; then
++            error "Embedded seekdb failed to start; refusing to install without the required database."
++            exit 1
++        fi
++    fi
++
+     if [ "${AGENTTEAMS_USE_EMBEDDED}" != "1" ] && [ "${AGENTTEAMS_UPGRADE:-0}" = "1" ]; then
+         # Check if current installation is embedded — downgrade to legacy is not supported
+         if ${DOCKER_CMD} ps -a --format '{{.Names}} {{.Image}}' 2>/dev/null | grep "^agentteams-controller " | grep -q "embedded"; then
+@@ -4611,6 +4743,7 @@ CREDEOF
+             -e "${_ctrl_env_prefix}LLM_API_KEY=${AGENTTEAMS_LLM_API_KEY}"
+             -e "${_ctrl_env_prefix}DEFAULT_MODEL=${AGENTTEAMS_DEFAULT_MODEL}"
+             -e "${_ctrl_env_prefix}MANAGER_GATEWAY_KEY=${AGENTTEAMS_MANAGER_GATEWAY_KEY}"
++            -e "AGENTTEAMS_INTERNAL_TOKEN=${AGENTTEAMS_INTERNAL_TOKEN}"
+             -e "${_ctrl_env_prefix}MANAGER_RUNTIME=${AGENTTEAMS_MANAGER_RUNTIME:-qwenpaw}"
+             -e "${_ctrl_env_prefix}MANAGER_IMAGE=${_selected_manager_image}"
+             -e "${_ctrl_env_prefix}DEFAULT_WORKER_RUNTIME=${AGENTTEAMS_DEFAULT_WORKER_RUNTIME:-qwenpaw}"
+@@ -4732,6 +4865,11 @@ CREDEOF
+             _ctrl_env_args+=(-e "${_ctrl_env_prefix}CMS_WORKSPACE=${AGENTTEAMS_CMS_WORKSPACE}")
+         fi
+ 
++        if [ "${AGENTTEAMS_SERVICE_ENABLED:-1}" = "1" ]; then
++            _ctrl_env_args+=(-e "AGENTTEAMS_SERVICE_URL=http://agentteams-service:8080")
++            _ctrl_env_args+=(-e "AGENTTEAMS_PROJECT_SERVICE_ENABLED=${AGENTTEAMS_PROJECT_SERVICE_ENABLED:-0}")
++        fi
++
+         # The Controller advertises its own in-network URL to the Manager and
+         # Workers it provisions; the image default (127.0.0.1) only resolves
+         # inside the Controller container itself.
+@@ -4787,6 +4925,11 @@ CREDEOF
+         _wait_for_url "http://127.0.0.1:9000/minio/health/live" agentteams-controller 60 "MinIO" || exit 1
+         _wait_for_url "http://127.0.0.1:8080/status" agentteams-controller 120 "Higress Gateway" || exit 1
+ 
++        if ! _start_agentteams_service; then
++            error "agentteams-service failed to start; install aborted."
++            exit 1
++        fi
++
+         # Wait for controller to create Manager Agent container
+         log "Waiting for Manager Agent container..."
+         local _mgr_wait=0
+@@ -5309,12 +5452,35 @@ uninstall_agentteams() {
+     # rm` against an in-use volume fails silently because of the trailing
+     # `|| true`. Skipping this used to leave room/message history behind
+     # across "uninstall + reinstall" cycles. See PR #692.
++    if ${DOCKER_CMD} ps -a --format '{{.Names}}' 2>/dev/null | grep -q "^agentteams-service$"; then
++        log "Stopping and removing agentteams-service..."
++        ${DOCKER_CMD} stop agentteams-service >/dev/null 2>&1 || true
++        ${DOCKER_CMD} rm agentteams-service >/dev/null 2>&1 || true
++    fi
++
+     if ${DOCKER_CMD} ps -a --format '{{.Names}}' 2>/dev/null | grep -q "^agentteams-controller$"; then
+         log "$(msg uninstall.stopping_controller)"
+         ${DOCKER_CMD} stop agentteams-controller >/dev/null 2>&1 || true
+         ${DOCKER_CMD} rm agentteams-controller >/dev/null 2>&1 || true
+     fi
+ 
++    # Embedded seekdb is part of the stack and owns project/ACL data. Stop it
++    # before the network is removed; keep its volume only when explicitly
++    # requested.
++    local seekdb_volume="${AGENTTEAMS_SEEKDB_DATA_VOLUME:-agentteams-seekdb-data}"
++    if ${DOCKER_CMD} ps -a --format '{{.Names}}' 2>/dev/null | grep -q "^agentteams-seekdb$"; then
++        log "Stopping and removing agentteams-seekdb..."
++        ${DOCKER_CMD} stop agentteams-seekdb >/dev/null 2>&1 || true
++        ${DOCKER_CMD} rm agentteams-seekdb >/dev/null 2>&1 || true
++    fi
++    if [ "${AGENTTEAMS_KEEP_SEEKDB_DATA:-0}" != "1" ] && \
++       ${DOCKER_CMD} volume inspect "${seekdb_volume}" >/dev/null 2>&1; then
++        log "Removing seekdb data volume: ${seekdb_volume}"
++        ${DOCKER_CMD} volume rm "${seekdb_volume}" >/dev/null 2>&1 || true
++    elif [ "${AGENTTEAMS_KEEP_SEEKDB_DATA:-0}" = "1" ]; then
++        log "Keeping seekdb data volume: ${seekdb_volume}"
++    fi
++
+     # Read env file for data/workspace info before removing
+     local env_file="${AGENTTEAMS_ENV_FILE:-${HOME}/agentteams-manager.env}"
+     [ ! -f "${env_file}" ] && [ -f "./agentteams-manager.env" ] && env_file="./agentteams-manager.env"

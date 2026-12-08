@@ -73,7 +73,7 @@ func (h *CoordinationHandler) enqueue(ctx context.Context, event coordinationEve
 		if errors.Is(err, errCoordinationRejected) {
 			return fail(400, "invalid main task requests")
 		}
-		if errors.Is(err, oss.ErrPreconditionFailed) {
+		if errors.Is(err, ErrTaskVersionConflict) {
 			return fail(409, "main task ID already belongs to another request")
 		}
 		return fail(503, "main task registration unavailable")

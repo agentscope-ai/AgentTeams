@@ -496,6 +496,22 @@ def capture_logs():
         root.addHandler(TraceLogHandler())
 
 
+_stderr_fallback_cache = None
+
+
+def _stderr_fallback():
+    # Lazy singleton StreamHandler on sys.stderr (the logging.lastResort sink,
+    # but with an explicit WARNING floor and a stable one-line format).
+    global _stderr_fallback_cache
+    if _stderr_fallback_cache is None:
+        import sys
+        handler = logging.StreamHandler(sys.stderr)
+        handler.setLevel(logging.WARNING)
+        handler.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
+        _stderr_fallback_cache = handler
+    return _stderr_fallback_cache
+
+
 class TraceLogHandler(logging.Handler):
     """Keep warnings/errors with their active operation; never recurse on exporter logs."""
 
@@ -509,3 +525,11 @@ class TraceLogHandler(logging.Handler):
         if span.is_recording():
             span.add_event("log", {"log.severity": record.levelname, "log.logger": record.name,
                                    "log.message": json.dumps(capture(record.getMessage()), ensure_ascii=False)})
+        else:
+            # G-04 (DEF-COORD-503 follow-up, adjudicated 2026-11-28): with no active
+            # span (background loops / startup / exporter paths) the root logger had
+            # no WARNING+ handler left, so these records were silently dropped - the
+            # F7 "three surfaces all blind" condition. Fall back to stderr in a
+            # standard single-line format so every WARNING+ record reaches at least
+            # one observable sink.
+            _stderr_fallback().emit(record)

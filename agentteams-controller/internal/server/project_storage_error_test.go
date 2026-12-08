@@ -165,7 +165,7 @@ func TestProjectStorageFault_GetTaskInspection_TaskMetaReadFault(t *testing.T) {
 	store := ossfake.NewMemory()
 	putProject(store, "teams/alpha-team/shared/projects/p1/meta.json", map[string]any{
 		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag", "team_id": "alpha-team",
-		"tasks":    []map[string]any{{"task_id": "t1", "status": "planned"}},
+		"tasks": []map[string]any{{"task_id": "t1", "status": "planned"}},
 	})
 	h := newProjectTestHandler(t, store, team("alpha-team"))
 	h.oss = newProjectFaultOSS(t, store, "teams/alpha-team/shared/tasks/", "GetObject")
@@ -188,7 +188,7 @@ func TestProjectStorageFault_GetTaskArtifact_ScopeReadFault(t *testing.T) {
 	store := ossfake.NewMemory()
 	putProject(store, "teams/alpha-team/shared/projects/p1/meta.json", map[string]any{
 		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag", "team_id": "alpha-team",
-		"tasks":    []map[string]any{{"task_id": "t1", "status": "in_progress"}},
+		"tasks": []map[string]any{{"task_id": "t1", "status": "in_progress"}},
 	})
 	putTaskMeta(store, "alpha-team", "t1", map[string]any{
 		"project_id": "p1", "status": "in_progress", "result_path": "shared/projects/p1/result.md",
@@ -242,54 +242,14 @@ func TestProjectStorageFault_SpawnMessages_HistoryDBFault(t *testing.T) {
 	assertStorageUnavailable(t, rec, "spawn messages (history.db read fault)")
 }
 
-// TestProjectStorageFault_PutProjectMeta_StrictPutFault: the strict
-// conditional commit never got a semantic response — the write's fate is
-// unknown, so the endpoint answers retry-later (the caller may safely
-// re-issue the same commit) instead of a 500 server fault.
-func TestProjectStorageFault_PutProjectMeta_StrictPutFault(t *testing.T) {
-	store := ossfake.NewMemory()
-	key := metaCommitKey("alpha-team", "pm1")
-	original := []byte(`{"project_id":"pm1","title":"PM1","status":"active","plan_type":"dag","team_id":"alpha-team"}`)
-	if err := store.PutObject(context.Background(), key, original); err != nil {
-		t.Fatal(err)
-	}
-	h := newProjectTestHandler(t, store, team("alpha-team"))
-	read, err := store.StatMeta(context.Background(), key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	h.oss = newProjectFaultOSS(t, store, key, "PutObjectIfMatchStrict")
-
-	body := []byte(`{"project_id":"pm1","title":"PM1","status":"active","plan_type":"dag","team_id":"alpha-team","note":"committed-bytes"}`)
-	req := httptest.NewRequest(http.MethodPut, "/api/v1/projects/pm1/meta", strings.NewReader(string(body)))
-	req.SetPathValue("id", "pm1")
-	req.Header.Set("If-Match", read.ETag)
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "alpha-dev", Team: "alpha-team"})
-	rec := httptest.NewRecorder()
-	h.PutProjectMeta(rec, req)
-	assertStorageUnavailable(t, rec, "commit project meta (strict put fault)")
-
-	// The faulted write must not have landed: the object is byte-identical.
-	stored, err := store.GetObject(context.Background(), key)
-	if err != nil || string(stored) != string(original) {
-		t.Fatalf("object changed after 503: %q (err=%v)", stored, err)
-	}
-}
-
-// TestProjectStorageFault_CreateProject_PutFault: existence was verified
-// (404-absent, not a fault), then the create write hit a store fault —
-// retry-later, never a 500.
-func TestProjectStorageFault_CreateProject_PutFault(t *testing.T) {
-	store := ossfake.NewMemory()
-	h := newProjectTestHandler(t, store, team("alpha-team"))
-	h.oss = newProjectFaultOSS(t, store, "teams/alpha-team/shared/projects/", "PutObject")
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects", strings.NewReader(`{"title":"New","team_id":"alpha-team"}`))
-	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
-	rec := httptest.NewRecorder()
-	h.CreateProject(rec, req)
-	assertStorageUnavailable(t, rec, "create project (put fault)")
-}
+// NOTE (ROOM-ASSOC lineage hygiene, 2026-11-24): the PR-M2 (issue #1704)
+// PutProjectMeta/CreateProject fault tests were removed with U4-4
+// (78a3d4ee8 "remove legacy project/task meta write paths - task module
+// is write authority"): those controller-side endpoints no longer exist
+// on this branch (the meta write surface cutover to the TaskForge
+// service, U4-3/U4-4 + AGENTTEAMS_TASKFORGE_META_CUTOVER). The test file
+// was left behind by U4-4 and broke the internal/server test build at
+// the rebased branch tip.
 
 // TestProjectStorageFault_AbsenceStays404 is the guard against over-mapping:
 // a project that genuinely does not exist stays a 404 (no fault injected) —

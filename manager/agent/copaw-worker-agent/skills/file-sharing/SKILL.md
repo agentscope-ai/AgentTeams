@@ -1,72 +1,107 @@
 ---
-name: file-sharing
-description: Use before direct filesync calls, reading non-task shared files, pushing mid-task progress, or troubleshooting missing shared files. Do not use for normal task acceptance or submission; taskflow ack_task and submit_task handle lifecycle sync internally.
+name: teamharness-file-sharing
+description: "Use for TeamHarness shared workspace paths, filesync, artifact publication, and Matrix room file boundaries, including artifact publish_file and task/project deliverables. Do not use for message routing or project state changes."
 ---
 
 # File Sharing
 
-Use local shared paths only. Do not expose storage internals.
+Use shared workspace paths in task specs and team messages.
 
-## Local Paths
+For a standalone request without a registered execution assignment, write the
+requested workspace-relative file, call `filesync` with `action="push"` and
+that path, then `action="stat"` with the same path. Only the successful shared
+operation confirms publication. Private Worker workspace backup is a separate
+namespace; a bulk sync or an `agents/<worker>/shared/...` backup is not evidence
+that the requested shared file was delivered. Do not create a Task for this.
+For verified `task/v1` assignments, use the prepared Task `submit` tool; its
+receipt handles publication and handoff without a second filesync cycle.
 
-Use:
+Project files belong under `shared/projects/{project-id}/`. Task specs,
+deliverables, and results belong under `shared/tasks/{task-id}/`.
 
-- `shared/tasks/{task-id}/`
-- `shared/projects/{project-id}/` only for read-only project context
+Do not expose object storage internals in human-facing messages. Use TeamHarness
+filesync tools for explicit shared file operations.
 
-Directory sync paths must end with `/`. If a directory pull fails, report the filesync result instead of creating local placeholder directories or switching to absolute paths.
+## Shared Files vs Room Files
 
-Do not use in chat, task outputs, or normal reasoning:
+`shared/...` paths are durable collaboration state. They let Leaders, Workers,
+and recovery flows find the same project/task files.
 
-- `agentteams/agentteams-storage/...`
-- `teams/{team}/shared/...`
-- `/root/agentteams-fs/...`
-- `/root/agentteams-fs/agents/...`
+Matrix room files are UI-visible file events. The room Files panel is populated
+from Matrix `m.file` events, not from text that merely mentions a `shared/...`
+path.
 
-## Task Lifecycle Sync
+DingTalk, Feishu, WeChat, and other non-Matrix requester channels do not receive
+TeamHarness `artifact publish_file` room files. For those requester reports,
+mention the `shared/...` artifact paths and say they are available from the
+shared workspace or platform object-storage view. Do not tell the requester to
+open a chat file card unless the file was actually published to a Matrix room.
 
-`taskflow(action="ack_task")` and `taskflow(action="submit_task")` handle all task lifecycle file sync internally (pull, push, stat). Do not call `filesync` separately for these operations.
+For important task outputs, write the files under `shared/tasks/{task-id}/` and
+list them in `taskflow submit_task` `deliverables`. Worker task deliverables
+must not include `shared/projects/...` paths. For important project reports,
+the Leader writes `shared/projects/{project-id}/result.md` from accepted
+project state before publishing it.
 
-## Non-Task Shared Files
+Use `artifact publish_file` when an explicit extra workspace file must become a
+Matrix room file outside the task/project submit flow. The `path` can be any
+workspace-relative file path, not only `shared/...`, but it must not be absolute
+or escape the workspace. Always pass an explicit Matrix room `target` or
+`roomId`. When publishing files for a requester report that was just sent with
+`message` to a Matrix room, pass the returned Matrix `messageId` as
+`parentEventId`.
 
-For shared files outside the task lifecycle (project context, reference materials), call `filesync` before reading:
+Do not manually send sensitive files. TeamHarness refuses obvious sensitive
+paths and text content by default, and reports the publish status in
+`publishedArtifacts`.
+
+## Shared Paths
+
+Use these paths in task specs and team messages:
+
+```text
+shared/projects/{project-id}/meta.json
+shared/projects/{project-id}/plan.md
+shared/projects/{project-id}/result.md
+shared/tasks/{task-id}/meta.json
+shared/tasks/{task-id}/spec.md
+shared/tasks/{task-id}/workspace/
+shared/tasks/{task-id}/result.md
+```
+
+The Leader owns project files and task specs. Workers own task workspaces,
+task deliverables, and task results.
+
+## Filesync
+
+Use `filesync` when you need an explicit shared file operation.
+
+List a concrete shared directory:
+
+```json
+{
+  "action": "list",
+  "path": "shared/projects/demo-project-001"
+}
+```
+
+Pull before reading remote shared state:
 
 ```json
 {
   "action": "pull",
-  "payload": {
-    "path": "shared/projects/{project-id}/"
-  }
+  "path": "shared/tasks/task-001"
 }
 ```
 
-To push mid-task progress or non-result files that the coordinator needs before submission:
+Push after writing project-level files:
 
 ```json
 {
   "action": "push",
-  "payload": {
-    "path": "shared/tasks/{task-id}/progress/",
-    "exclude": ["spec.md", "base/"]
-  }
+  "path": "shared/projects/demo-project-001"
 }
 ```
 
-## If You Cannot Find Files
-
-1. Call `filesync` with `action="pull"` for `shared/tasks/{task-id}/`.
-2. Check `pwd`, then check the local relative path from the task message:
-
-   ```bash
-   pwd
-   ls -la
-   ls -la shared/tasks/{task-id}/
-   ```
-
-3. If still missing, @mention your coordinator with the `filesync` outcome and the exact local path you checked:
-
-```text
-@coordinator:domain BLOCKED: I pulled shared/tasks/{task-id}/ but cannot find shared/tasks/{task-id}/spec.md.
-```
-
-Do not search random container absolute paths or create the missing task directory yourself.
+Do not ask humans or Workers to inspect storage bucket names, access keys, or
+provider-specific prefixes. Use `shared/...` paths in all visible coordination.

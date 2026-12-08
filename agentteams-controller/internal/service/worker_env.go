@@ -155,6 +155,9 @@ func (b *WorkerEnvBuilder) applyClusterDefaults(env map[string]string) {
 			env[k] = v
 		}
 	}
+	if b.defaults.KernelTaskForge {
+		env["AGENTTEAMS_KERNEL_TASKFORGE"] = "1"
+	}
 
 	// YOLO mode: when the controller was started with AGENTTEAMS_YOLO=1, propagate
 	// it to every manager and worker container it provisions so the agent's

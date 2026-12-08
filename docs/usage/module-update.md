@@ -64,7 +64,7 @@ Fetches and validates a channel index, then returns it with fetch metadata.
 | `source` | yes | — | `github` or `gitcode` |
 | `repo` | no | `LUOSENGWA/millforge` | Must be `org/name` |
 | `ref` | no | `main` | Branch, tag, or commit |
-| `channel` | no | `beta` | `alpha`, `beta` or `stable` |
+| `channel` | no | `stable` | `alpha`, `beta` or `stable` (pre-releases are explicit opt-in) |
 
 Response:
 

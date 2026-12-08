@@ -206,7 +206,7 @@ credentialProvider:
   env: {}                       # additional env vars as key/value map
   envFrom: []                   # raw envFrom[] entries (secretRef / configMapRef)
 
-# Unified single entry: expose only the Higress gateway; the controller
+# D41 unified single entry: expose only the Higress gateway; the controller
 # registers /api (+ optional /dashboard) behind that single address. Clients
 # then only need one AgentTeams address (internal/external) plus an L1/L2
 # account, and the Controller performs unified authentication.
@@ -350,6 +350,9 @@ worker:
       tag: ""
     deepseekHarness:
       repository: higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-harness-deepseek
+      tag: ""                 # defaults to global.imageTag
+    pi:
+      repository: higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-harness-pi
       tag: ""                 # defaults to global.imageTag
     claudecode:
       repository: higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-harness-claudecode

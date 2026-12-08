@@ -11,6 +11,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/backend"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/gateway"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/metrics"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 	corev1 "k8s.io/api/core/v1"
 	kerrors "k8s.io/apimachinery/pkg/util/errors"
@@ -38,14 +39,15 @@ type ManagerReconciler struct {
 	client.Client
 	ObservabilityReader client.Reader
 
-	Provisioner      service.ManagerProvisioner
-	Deployer         service.ManagerDeployer
-	Backend          *backend.Registry
-	EnvBuilder       service.ManagerEnvBuilderI
-	ManagerResources *backend.ResourceRequirements
-	ResourcePrefix   auth.ResourcePrefix    // tenant prefix used to derive Pod names and labels
-	EmbeddedConfig   *ManagerEmbeddedConfig // non-nil in embedded mode only
-	GatewayClient    gateway.Client         // gateway client for modelProvider resolution
+	Provisioner            service.ManagerProvisioner
+	Deployer               service.ManagerDeployer
+	Backend                *backend.Registry
+	EnvBuilder             service.ManagerEnvBuilderI
+	ManagerResources       *backend.ResourceRequirements
+	ResourcePrefix         auth.ResourcePrefix    // tenant prefix used to derive Pod names and labels
+	EmbeddedConfig         *ManagerEmbeddedConfig // non-nil in embedded mode only
+	GatewayClient          gateway.Client         // gateway client for modelProvider resolution
+	PromptMigrationStorage oss.StorageClient
 
 	// DefaultRuntime is the value passed to backend.CreateRequest.RuntimeFallback
 	// when a Manager CR omits spec.runtime. Sourced from AGENTTEAMS_MANAGER_RUNTIME
@@ -147,6 +149,9 @@ func (r *ManagerReconciler) reconcileManagerNormal(ctx context.Context, s *manag
 
 	if res, err := r.reconcileManagerInfrastructure(ctx, s); err != nil || res.RequeueAfter > 0 {
 		return res, err
+	}
+	if handled, err := r.reconcileManagerPromptMigration(ctx, s.manager); handled || err != nil {
+		return reconcile.Result{RequeueAfter: handoffPoll}, err
 	}
 	if s.modelProviderInfo != nil && r.GatewayClient != nil && s.provResult != nil {
 		consumerName := "manager"

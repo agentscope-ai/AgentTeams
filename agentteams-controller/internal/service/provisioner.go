@@ -763,7 +763,8 @@ func (p *Provisioner) ensureManagerStoragePolicy(ctx context.Context, managerNam
 		if err != nil && !apierrors.IsNotFound(err) {
 			return fmt.Errorf("read Manager prompt policy: %w", err)
 		}
-		if manager.Annotations[v1beta1.AnnotationPromptSource] == v1beta1.PromptSourceWorkspace {
+		if manager.Annotations[v1beta1.AnnotationPromptSource] == v1beta1.PromptSourceWorkspace ||
+			manager.Annotations[v1beta1.AnnotationPromptMigrationGuard] == "true" {
 			req.ProtectedPromptNames = append(req.ProtectedPromptNames, "manager")
 		}
 		var workers v1beta1.WorkerList

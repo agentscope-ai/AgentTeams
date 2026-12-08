@@ -67,7 +67,7 @@ func TestWorkerPromptMigrationWaitsForStopAndResumesFromSavedRevision(t *testing
 			t.Fatal(err)
 		}
 		m := MemberContext{Name: worker.Name, RuntimeName: name, Spec: worker.Spec, SpecChanged: true}
-		if handled, err := r.reconcileWorkerPromptMigration(ctx, worker, m); err != nil || !handled {
+		if handled, err := r.reconcileWorkerPromptMigration(ctx, worker, m, false); err != nil || !handled {
 			t.Fatalf("migration handled=%t err=%v", handled, err)
 		}
 	}
@@ -110,5 +110,41 @@ func TestWorkerPromptMigrationWaitsForStopAndResumesFromSavedRevision(t *testing
 	}
 	if err := service.RequireWorkspacePromptRuntimeConfig(ctx, storage, name, backend.RuntimeCodex); err != nil {
 		t.Fatalf("stale Team projection reverted workspace mode: %v", err)
+	}
+}
+
+func TestManagerPromptMigrationActivatesProtectedWorkspace(t *testing.T) {
+	ctx := t.Context()
+	storage := ossfake.NewMemory()
+	manager := &v1beta1.Manager{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "default"},
+		Spec: v1beta1.ManagerSpec{Image: "codex:new", Runtime: backend.RuntimeCodex, Soul: "Keep the Manager's tone."}}
+	scheme := runtime.NewScheme()
+	if err := v1beta1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(manager).Build()
+	b := &promptMigrationBackend{
+		runtimeHandoffBackend: &runtimeHandoffBackend{MockWorkerBackend: mocks.NewMockWorkerBackend()},
+		image:                 "sha256:verified",
+	}
+	b.NameOverride = "docker"
+	b.StatusFn = func(context.Context, string) (*backend.WorkerResult, error) {
+		return &backend.WorkerResult{Status: backend.StatusNotFound}, nil
+	}
+	r := &ManagerReconciler{Client: kube, PromptMigrationStorage: storage,
+		Backend: backend.NewRegistry([]backend.WorkerBackend{b}), Provisioner: mocks.NewMockManagerProvisioner(),
+		Deployer: service.NewDeployer(service.DeployerConfig{OSS: storage})}
+	for range 4 {
+		if err := kube.Get(ctx, client.ObjectKeyFromObject(manager), manager); err != nil {
+			t.Fatal(err)
+		}
+		if handled, err := r.reconcileManagerPromptMigration(ctx, manager); err != nil || !handled {
+			t.Fatalf("Manager migration handled=%t err=%v", handled, err)
+		}
+	}
+	prompt, err := (agentconfig.UserPromptStore{Storage: storage}).Read(ctx, "manager")
+	if err != nil || strings.Count(prompt.Content, "Keep the Manager's tone.") != 1 ||
+		manager.Annotations[v1beta1.AnnotationPromptSource] != v1beta1.PromptSourceWorkspace || manager.Spec.Soul != "" || manager.Spec.Image != b.image {
+		t.Fatalf("Manager prompt migration did not commit: %q (%v), %+v %+v", prompt.Content, err, manager.Annotations, manager.Spec)
 	}
 }

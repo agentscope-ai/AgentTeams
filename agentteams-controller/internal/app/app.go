@@ -723,6 +723,9 @@ func (a *App) initReconcilers(_ context.Context) error {
 			GatewayClient:       a.gateway,
 		}
 		if a.cfg.KubeMode == "embedded" {
+			if a.ossAdmin != nil && !a.cfg.UsesExternalS3() {
+				mgrReconciler.PromptMigrationStorage = a.oss
+			}
 			mgrReconciler.EmbeddedConfig = &controller.ManagerEmbeddedConfig{
 				WorkspaceDir:       a.cfg.ManagerWorkspaceDir,
 				HostShareDir:       a.cfg.HostShareDir,

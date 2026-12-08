@@ -286,7 +286,7 @@ func (r *WorkerReconciler) reconcileNormal(ctx context.Context, w *v1beta1.Worke
 	}
 	mctx.SpecChanged = w.Status.SpecHash != "" && w.Status.SpecHash != mctx.AppliedSpecHash
 	if targetHandoff == nil {
-		handled, err := r.reconcileWorkerPromptMigration(ctx, w, mctx)
+		handled, err := r.reconcileWorkerPromptMigration(ctx, w, mctx, false)
 		if handled || err != nil {
 			return reconcile.Result{RequeueAfter: handoffPoll}, err
 		}
@@ -401,6 +401,12 @@ func (r *WorkerReconciler) reconcileNormal(ctx context.Context, w *v1beta1.Worke
 	if res, err := ReconcileMemberInfra(ctx, deps, mctx, state); err != nil || res.RequeueAfter > 0 {
 		applyMemberStateToWorker(w, state)
 		return res, err
+	}
+	if targetHandoff == nil && w.Status.SpecHash == "" && state.ProvResult != nil {
+		if handled, err := r.reconcileWorkerPromptMigration(ctx, w, mctx, true); handled || err != nil {
+			applyMemberStateToWorker(w, state)
+			return reconcile.Result{RequeueAfter: handoffPoll}, err
+		}
 	}
 	if err := EnsureModelProviderAuth(ctx, deps, mctx, state); err != nil {
 		applyMemberStateToWorker(w, state)

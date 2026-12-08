@@ -135,7 +135,7 @@ jobs:
     secrets: inherit
 
   release:
-    needs: [prepare, openclaw-base, agentteams-controller, agentteams-service, embedded, worker, hermes-worker, qwenpaw-worker, openhuman-worker]
+    needs: [prepare, agentteams-controller, agentteams-service, embedded, hermes-worker, qwenpaw-worker, openhuman-worker]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     permissions:
       contents: write

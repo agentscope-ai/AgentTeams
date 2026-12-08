@@ -81,7 +81,10 @@ func (s *Store) SetReviewGate(ctx context.Context, taskID string, reviewers []Re
 		if _, err := tx.ExecContext(ctx, "UPDATE tasks SET reviewers_json = ?, max_review_rounds = ? WHERE id = ?", enc, maxRounds, taskID); err != nil {
 			return fmt.Errorf("task: set review gate: %w", err)
 		}
-		return insertEvent(ctx, tx, t, t.Status, t.Status, "task.review_gate_configured", Action("review_configure"), a, "", now)
+		if err := insertEvent(ctx, tx, t, t.Status, t.Status, "task.review_gate_configured", Action("review_configure"), a, "", now); err != nil {
+			return err
+		}
+		return auditRecord(ctx, tx, t, a, "task.review_gate.configure", now)
 	})
 	if err != nil {
 		return nil, err
@@ -114,7 +117,10 @@ func (s *Store) StartReviewGate(ctx context.Context, taskID string, a Actor) (*T
 		if _, err := tx.ExecContext(ctx, "UPDATE tasks SET review_status = ?, review_round = ? WHERE id = ?", status, next, taskID); err != nil {
 			return fmt.Errorf("task: start review gate: %w", err)
 		}
-		return insertEvent(ctx, tx, t, t.Status, t.Status, kind, Action("review_start"), a, "", now)
+		if err := insertEvent(ctx, tx, t, t.Status, t.Status, kind, Action("review_start"), a, "", now); err != nil {
+			return err
+		}
+		return auditRecord(ctx, tx, t, a, "task.review_gate.start", now)
 	})
 	if err != nil {
 		return nil, err
@@ -162,7 +168,10 @@ func (s *Store) CastReviewVote(ctx context.Context, taskID, verdict, note string
 		if _, err := tx.ExecContext(ctx, "UPDATE tasks SET review_status = ? WHERE id = ?", settled, taskID); err != nil {
 			return fmt.Errorf("task: settle review: %w", err)
 		}
-		return insertEvent(ctx, tx, t, t.Status, t.Status, "task.review_gate_settled", Action("review_vote"), a, "", now)
+		if err := insertEvent(ctx, tx, t, t.Status, t.Status, "task.review_gate_settled", Action("review_vote"), a, "", now); err != nil {
+			return err
+		}
+		return auditRecord(ctx, tx, t, a, "task.review_gate.vote", now)
 	})
 	if err != nil {
 		return nil, err
@@ -191,7 +200,11 @@ func (s *Store) DecideReviewGate(ctx context.Context, taskID, verdict string, a 
 		if _, err := tx.ExecContext(ctx, "UPDATE tasks SET review_status = ? WHERE id = ?", settled, taskID); err != nil {
 			return fmt.Errorf("task: decide review gate: %w", err)
 		}
-		return insertEvent(ctx, tx, t, t.Status, t.Status, "task.review_gate_decided", Action("review_decide"), a, "", s.now())
+		now := s.now()
+		if err := insertEvent(ctx, tx, t, t.Status, t.Status, "task.review_gate_decided", Action("review_decide"), a, "", now); err != nil {
+			return err
+		}
+		return auditRecord(ctx, tx, t, a, "task.review_gate.decide", now)
 	})
 	if err != nil {
 		return nil, err

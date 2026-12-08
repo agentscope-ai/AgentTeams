@@ -138,7 +138,7 @@ func (h *Handler) triggerLoop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := h.Store.now()
-	occ, created, err := h.Store.CreateOccurrence(r.Context(), l.ID, "manual", now, now, "pending", now)
+	occ, created, err := h.Store.TriggerManualOccurrence(r.Context(), l, actorOf(r), now)
 	if err != nil {
 		writeTaskError(w, err)
 		return
@@ -247,7 +247,7 @@ func (h *Handler) updateOccurrenceStatus(w http.ResponseWriter, r *http.Request)
 		writeTaskError(w, err)
 		return
 	}
-	o, err := h.Store.UpdateOccurrenceStatus(r.Context(), r.PathValue("oid"), body.Status, body.TaskID, h.Store.now())
+	o, err := h.Store.UpdateOccurrenceStatus(r.Context(), r.PathValue("oid"), body.Status, body.TaskID, actorOf(r), h.Store.now())
 	if err != nil {
 		writeTaskError(w, err)
 		return

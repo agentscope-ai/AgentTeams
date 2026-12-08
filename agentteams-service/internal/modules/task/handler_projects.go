@@ -437,7 +437,7 @@ func (h *Handler) putProjectRoom(w http.ResponseWriter, r *http.Request) {
 		writeTaskError(w, err)
 		return
 	}
-	if err := h.Store.UpsertResProjectRoom(r.Context(), p.UID, roomID, body.Role, body.IsPrimary); err != nil {
+	if err := h.Store.UpsertResProjectRoom(r.Context(), p.UID, roomID, body.Role, body.IsPrimary, actorOf(r)); err != nil {
 		writeTaskError(w, err)
 		return
 	}
@@ -466,7 +466,7 @@ func (h *Handler) deleteProjectRoom(w http.ResponseWriter, r *http.Request) {
 		writeTaskError(w, err)
 		return
 	}
-	deleted, derr := h.Store.DeleteResProjectRoom(r.Context(), p.UID, roomID)
+	deleted, derr := h.Store.DeleteResProjectRoom(r.Context(), p.UID, roomID, actorOf(r))
 	if derr != nil {
 		writeTaskError(w, derr)
 		return

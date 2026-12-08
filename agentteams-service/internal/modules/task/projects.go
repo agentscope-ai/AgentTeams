@@ -225,7 +225,7 @@ func (s *Store) GetProjectUIDByRoom(ctx context.Context, roomID string) (string,
 // project fails with the driver's duplicate-entry error (the handler
 // maps it to 409), and the DDL's UNIQUE uk_project_primary likewise
 // denies a project's second primary room.
-func (s *Store) UpsertResProjectRoom(ctx context.Context, projectUID, roomID, role string, isPrimary bool) error {
+func (s *Store) UpsertResProjectRoom(ctx context.Context, projectUID, roomID, role string, isPrimary bool, a Actor) error {
 	if s.Res == nil {
 		return fmt.Errorf("task: bind res project room %q: the res schema pool is not configured", roomID)
 	}
@@ -233,24 +233,49 @@ func (s *Store) UpsertResProjectRoom(ctx context.Context, projectUID, roomID, ro
 	if isPrimary {
 		primary = 1
 	}
-	if _, err := s.Res.ExecContext(ctx, "INSERT INTO project_rooms (room_id, project_uid, role, is_primary, created_at) VALUES (?, ?, ?, ?, ?)",
-		roomID, projectUID, role, primary, s.now()); err != nil {
+	now := s.now()
+	tx, err := s.Res.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("task: bind res project room %q: %w", roomID, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, "INSERT INTO project_rooms (room_id, project_uid, role, is_primary, created_at) VALUES (?, ?, ?, ?, ?)", roomID, projectUID, role, primary, now); err != nil {
 		return fmt.Errorf("task: bind res project room %q to project %q: %w", roomID, projectUID, err)
+	}
+	if err := auditRecordResource(ctx, tx, a, "project.bindRoom", projectUID, "", nil, now); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("task: bind res project room %q: %w", roomID, err)
 	}
 	return nil
 }
 
 // DeleteResProjectRoom removes one room binding of the project. The bool
 // reports whether a row matched (false = the room was not bound).
-func (s *Store) DeleteResProjectRoom(ctx context.Context, projectUID, roomID string) (bool, error) {
+func (s *Store) DeleteResProjectRoom(ctx context.Context, projectUID, roomID string, a Actor) (bool, error) {
 	if s.Res == nil {
 		return false, fmt.Errorf("task: unbind res project room %q: the res schema pool is not configured", roomID)
 	}
-	res, err := s.Res.ExecContext(ctx, "DELETE FROM project_rooms WHERE room_id = ? AND project_uid = ?", roomID, projectUID)
+	now := s.now()
+	tx, err := s.Res.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("task: unbind res project room %q: %w", roomID, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx, "DELETE FROM project_rooms WHERE room_id = ? AND project_uid = ?", roomID, projectUID)
 	if err != nil {
 		return false, fmt.Errorf("task: unbind res project room %q from project %q: %w", roomID, projectUID, err)
 	}
 	n, _ := res.RowsAffected()
+	if n > 0 {
+		if err := auditRecordResource(ctx, tx, a, "project.unbindRoom", projectUID, "", nil, now); err != nil {
+			return false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("task: unbind res project room %q: %w", roomID, err)
+	}
 	return n > 0, nil
 }
 

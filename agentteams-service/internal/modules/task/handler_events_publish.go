@@ -43,7 +43,7 @@ func (h *Handler) publishEvent(w http.ResponseWriter, r *http.Request) {
 	for k, v := range body.Payload {
 		payload[k] = v
 	}
-	id, err := h.Store.PublishOutboxEvent(r.Context(), body.ProjectUID, strings.TrimSpace(body.TaskID), body.EventKind, payload)
+	id, err := h.Store.PublishOutboxEvent(r.Context(), body.ProjectUID, strings.TrimSpace(body.TaskID), body.EventKind, payload, actorOf(r))
 	if err != nil {
 		if h.Log != nil {
 			h.Log.Warn("publish outbox event failed", "event_kind", body.EventKind, "project_uid", body.ProjectUID, "err", err)

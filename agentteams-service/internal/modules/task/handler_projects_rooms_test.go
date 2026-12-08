@@ -334,8 +334,11 @@ func putProjectRoomSetup(t *testing.T) (*http.ServeMux, sqlmock.Sqlmock, sqlmock
 func TestPutProjectRoomBinds(t *testing.T) {
 	mux, workMock, resMock := putProjectRoomSetup(t)
 	expectProjectRow(workMock, "proj-1")
+	resMock.ExpectBegin()
 	resMock.ExpectExec(regexp.QuoteMeta("INSERT INTO project_rooms")).
 		WillReturnResult(sqlmock.NewResult(1, 1))
+	resMock.ExpectExec("INSERT INTO .*audit_events").WillReturnResult(sqlmock.NewResult(1, 1))
+	resMock.ExpectCommit()
 
 	req := httptest.NewRequest(http.MethodPut, "/internal/v1/projects/proj-1/rooms", strings.NewReader(
 		"{\"room_id\":\"!room-1:matrix-local\"}"))
@@ -371,8 +374,10 @@ func TestPutProjectRoomBinds(t *testing.T) {
 func TestPutProjectRoomAlreadyBound409(t *testing.T) {
 	mux, workMock, resMock := putProjectRoomSetup(t)
 	expectProjectRow(workMock, "proj-1")
+	resMock.ExpectBegin()
 	resMock.ExpectExec(regexp.QuoteMeta("INSERT INTO project_rooms")).
 		WillReturnError(errors.New("Error 1062 (23000): Duplicate entry '!room-1:matrix-local' for key 'project_rooms.PRIMARY'"))
+	resMock.ExpectRollback()
 
 	req := httptest.NewRequest(http.MethodPut, "/internal/v1/projects/proj-1/rooms", strings.NewReader(
 		"{\"room_id\":\"!room-1:matrix-local\"}"))
@@ -401,8 +406,10 @@ func TestPutProjectRoomAlreadyBound409(t *testing.T) {
 func TestPutProjectRoomSecondPrimary409(t *testing.T) {
 	mux, workMock, resMock := putProjectRoomSetup(t)
 	expectProjectRow(workMock, "proj-1")
+	resMock.ExpectBegin()
 	resMock.ExpectExec(regexp.QuoteMeta("INSERT INTO project_rooms")).
 		WillReturnError(errors.New("Error 1062 (23000): Duplicate entry 'proj-1' for key 'project_rooms.uk_project_primary'"))
+	resMock.ExpectRollback()
 
 	req := httptest.NewRequest(http.MethodPut, "/internal/v1/projects/proj-1/rooms", strings.NewReader(
 		"{\"room_id\":\"!room-2:matrix-local\",\"is_primary\":true}"))

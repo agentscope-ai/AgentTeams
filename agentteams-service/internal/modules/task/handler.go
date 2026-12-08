@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/audit"
 )
 
 // Handler serves the task module internal API. The controller gateway
@@ -43,7 +45,7 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	add := func(pattern string, hdl http.HandlerFunc) {
 		sp := strings.IndexByte(pattern, ' ')
 		h.registered = append(h.registered, Route{Method: pattern[:sp], Pattern: pattern[sp+1:]})
-		m.HandleFunc(pattern, hdl)
+		m.HandleFunc(pattern, h.requestGuard(pattern, hdl))
 	}
 	// The controller gateway health-checks this path before proxying.
 	add("GET "+prefix+"/healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -589,6 +591,79 @@ func (e *stateConflictError) Unwrap() error { return ErrStateConflict }
 
 func stateConflict(msg string) error { return &stateConflictError{msg: msg} }
 
+// statusWriter records the response status for the registration-layer audits.
+// Task handlers write small JSON bodies only; Unwrap keeps
+// http.ResponseController working for future handlers.
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+	wrote  bool
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	if !w.wrote {
+		w.status, w.wrote = code, true
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusWriter) Write(b []byte) (int, error) {
+	if !w.wrote {
+		w.status, w.wrote = http.StatusOK, true
+	}
+	return w.ResponseWriter.Write(b)
+}
+
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// requestGuard is the single registration/middleware layer of the task
+// module. Phase 1 records deny decisions; phase 2 adds the ops-manifest
+// audit=true enforcement on the same wrapper. It never changes the response.
+func (h *Handler) requestGuard(pattern string, hdl http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+		hdl(sw, r)
+		if sw.status != http.StatusForbidden || h.Store == nil {
+			return
+		}
+		h.auditDeny(r, pattern)
+	}
+}
+
+// auditDeny records one authz.deny row for a 403 (best effort: an audit
+// failure is logged and never changes the 403 the client sees). The
+// subject attribution comes from the matched pattern path values.
+func (h *Handler) auditDeny(r *http.Request, pattern string) {
+	e := audit.Event{
+		RequestID:      r.Header.Get("X-Request-Id"),
+		ActorType:      r.Header.Get("X-Atf-Actor-Type"),
+		ActorID:        r.Header.Get("X-Atf-Actor"),
+		OnBehalfOfType: r.Header.Get("X-Atf-On-Behalf-Of-Type"),
+		OnBehalfOfID:   r.Header.Get("X-Atf-On-Behalf-Of"),
+		TeamUID:        r.Header.Get("X-Atf-Team"),
+		Action:         "authz.deny",
+		Decision:       "deny",
+		DenyReason:     "403 on " + pattern,
+		TokenJTI:       r.Header.Get("X-Atf-Token-Jti"),
+		Client:         r.UserAgent(),
+	}
+	e.ProjectUID, e.TaskID = auditSubject(pattern, r)
+	if err := h.Store.RecordAudit(r.Context(), e); err != nil && h.Log != nil {
+		h.Log.Warn("deny audit: record", "err", err, "pattern", pattern)
+	}
+}
+
+// auditSubject derives the project/task columns from the matched route pattern.
+func auditSubject(pattern string, r *http.Request) (projectUID, taskID string) {
+	if strings.Contains(pattern, "/internal/v1/tasks/") {
+		taskID = r.PathValue("id")
+	}
+	if strings.Contains(pattern, "/internal/v1/projects/") || strings.Contains(pattern, "/internal/v1/workflows/") {
+		projectUID = r.PathValue("uid")
+	}
+	return projectUID, taskID
+}
+
 func writeTaskError(w http.ResponseWriter, err error) {
 	status, code := http.StatusInternalServerError, "internal"
 	if errors.Is(err, ErrRequestTooLarge) {
@@ -1115,7 +1190,7 @@ func (h *Handler) createCheckpoint(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	cp, err := h.Store.CreateWorkflowCheckpoint(r.Context(), r.PathValue("uid"), instanceID, body.Kind, body.Name, body.State)
+	cp, err := h.Store.CreateWorkflowCheckpoint(r.Context(), r.PathValue("uid"), instanceID, body.Kind, body.Name, body.State, actorOf(r))
 	if err != nil {
 		writeTaskError(w, err)
 		return

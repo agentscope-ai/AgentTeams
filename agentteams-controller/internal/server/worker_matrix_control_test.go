@@ -19,18 +19,32 @@ func TestEndedGroupControlQueuesOriginalSupplement(t *testing.T) {
 		checkQueuedSupplement(t, run, service.GroupControlEvent, map[string]any{
 			"version": 1, "action": "steer", "body": "additional input",
 			"targets": []any{map[string]any{"agent_id": "@alice:test", "run_id": run}},
-		})
+		}, "")
+	})
+	t.Run("claimed without native application", func(t *testing.T) {
+		const run = "7be7dc31a236472b91705e045bf3471e"
+		checkQueuedSupplement(t, run, service.GroupControlEvent, map[string]any{
+			"version": 1, "action": "steer", "body": "additional input",
+			"targets": []any{map[string]any{"agent_id": "@alice:test", "run_id": run}},
+		}, "run_ending")
+	})
+	t.Run("unconfirmed native application", func(t *testing.T) {
+		const run = "7be7dc31a236472b91705e045bf3471e"
+		checkQueuedSupplement(t, run, service.GroupControlEvent, map[string]any{
+			"version": 1, "action": "steer", "body": "additional input",
+			"targets": []any{map[string]any{"agent_id": "@alice:test", "run_id": run}},
+		}, "run_ended")
 	})
 	t.Run("direct", func(t *testing.T) {
 		const run = "$original"
 		checkQueuedSupplement(t, run, "m.room.message", map[string]any{
 			"msgtype": "m.text", "body": "additional input",
 			"com.agentteams.control": map[string]any{"action": "steer", "agent_id": "@alice:test", "run_id": run},
-		})
+		}, "")
 	})
 }
 
-func checkQueuedSupplement(t *testing.T, run, eventType string, content map[string]any) {
+func checkQueuedSupplement(t *testing.T, run, eventType string, content map[string]any, rejectedReason string) {
 	t.Helper()
 	f := newMatrixExecutionFixture(t, nil)
 	const room, event, sender = "!room:test", "$late", "@human:test"
@@ -67,11 +81,28 @@ func checkQueuedSupplement(t *testing.T, run, eventType string, content map[stri
 	if got := request("start", f.h.UpdateGroupRun, map[string]any{"room_id": room, "controllers": []string{sender}}); got.Code != 200 {
 		t.Fatalf("start: %d %s", got.Code, got.Body)
 	}
+	if rejectedReason != "" {
+		got := sessionBody(t, request("claim", f.h.UpdateGroupControl, map[string]any{}))
+		if got["apply"] != true {
+			t.Fatalf("claim: %+v", got)
+		}
+		got = sessionBody(t, request("finish", f.h.UpdateGroupControl, map[string]any{"status": "rejected", "reason": rejectedReason}))
+		if got["status"] != "rejected" {
+			t.Fatalf("finish: %+v", got)
+		}
+	}
 	if got := request("queue_ended", f.h.UpdateGroupControl, map[string]any{"run_id": run}); got.Code != 409 {
 		t.Fatalf("an active run must not queue its supplement: %d %s", got.Code, got.Body)
 	}
 	if got := request("end", f.h.UpdateGroupRun, map[string]any{}); got.Code != 200 {
 		t.Fatalf("end: %d %s", got.Code, got.Body)
+	}
+	if rejectedReason == "run_ended" {
+		got := sessionBody(t, request("queue_ended", f.h.UpdateGroupControl, map[string]any{"run_id": run}))
+		if got["status"] != "rejected" || got["reason"] != rejectedReason {
+			t.Fatalf("unconfirmed native application must not queue: %+v", got)
+		}
+		return
 	}
 	for range 2 {
 		got := sessionBody(t, request("queue_ended", f.h.UpdateGroupControl, map[string]any{"run_id": run}))

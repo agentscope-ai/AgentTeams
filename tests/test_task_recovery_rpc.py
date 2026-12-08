@@ -79,7 +79,8 @@ class RecoveryRPCTest(unittest.TestCase):
             {'meta': {'teamharness_coordination': {'kind':'task_assigned', 'task_id':'T'}}},
             IgnoredNotification(), NotificationUnavailable(),
         ]).start()
-        event = {'event_id':'$one', 'input':{'sender':'@manager:d', 'content':{'org.agentteams.coordination':{}}}}
+        event = {'event_id': '$one', 'input': {'sender': '@manager:d', 'type': 'org.agentteams.coordination',
+                                             'content': {'org.agentteams.coordination': {}}}}
         request = dict(action='matrix.prepare', runtime='openhuman', room_id='!r:d', account='@worker:d',
                        events=[event, dict(event, event_id='$two'), dict(event, event_id='$three')])
         self.assertEqual(rpc.execute(request), [('$one','task_notification','T'), ('$two','context',None)])

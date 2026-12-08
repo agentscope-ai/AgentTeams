@@ -52,8 +52,8 @@ package server
 import (
 	"context"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/base32"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -379,7 +379,6 @@ func parseDshProfileReadout(workerName, out string) (map[string]interface{}, err
 	return view, nil
 }
 
-
 // Detail serves GET /api/v1/workers/{name}/dsh-plugins/{plugin}: the
 // plugin package manifest plus the loader patch entry that targets it.
 // The manifest is the plugin interface declaration (exports, dsh config,
@@ -523,6 +522,7 @@ func (h *dshPluginHandler) PutPluginConfig(w http.ResponseWriter, r *http.Reques
 		"ok": true, "plugin": req.Plugin, "restartRequired": true,
 	})
 }
+
 // StartOperation serves POST /api/v1/workers/{name}/dsh-plugins/operations.
 func (h *dshPluginHandler) StartOperation(w http.ResponseWriter, r *http.Request) {
 	eb, _, ok := h.dshPluginScope(w, r, r.PathValue("name"))

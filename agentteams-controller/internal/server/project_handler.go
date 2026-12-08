@@ -289,14 +289,14 @@ func writeProjectStorageError(w http.ResponseWriter, err error, status int, mess
 // --- internal model (mirrors meta.json, tolerant to extra fields) ---
 
 type projectMeta struct {
-	ProjectID           string            `json:"project_id"`
-	Title               string            `json:"title"`
-	Status              string            `json:"status"`
-	PlanType            string            `json:"plan_type"`
-	TeamID              string            `json:"team_id"`
-	Mode                string            `json:"mode"`
-	DispatchMode        string            `json:"dispatch_mode,omitempty"`
-	RoomID              string            `json:"room_id,omitempty"`
+	ProjectID    string `json:"project_id"`
+	Title        string `json:"title"`
+	Status       string `json:"status"`
+	PlanType     string `json:"plan_type"`
+	TeamID       string `json:"team_id"`
+	Mode         string `json:"mode"`
+	DispatchMode string `json:"dispatch_mode,omitempty"`
+	RoomID       string `json:"room_id,omitempty"`
 	// ProjectRoomID is the legacy-generation meta field for the
 	// project's own room (28-真实语料-字段级分析 §4.4; import mapping
 	// project_room_id → project_rooms role=project is_primary=1). JSON
@@ -1605,6 +1605,7 @@ func legacyProjectRoom(meta *projectMeta) string {
 	}
 	return meta.ProjectRoomID
 }
+
 // readTasksDetail reads TaskMeta (shared/tasks/{id}/meta.json) for every task
 // in the project's graph and returns the detail list in node order.
 //
@@ -2517,7 +2518,7 @@ func (h *ProjectHandler) DeleteProjectRoom(w http.ResponseWriter, r *http.Reques
 // renamed rooms and non-standard titles):
 //
 //  1. meta.json room_id           → kind "project"
-//  1b. meta.json project_room_id  → kind "project" (legacy-generation
+//     1b. meta.json project_room_id  → kind "project" (legacy-generation
 //     name for the same project room; read-only compatibility, room_id
 //     wins on duplicate room ids)
 //  2. meta.json source_room_id    → kind "source"
@@ -2856,7 +2857,7 @@ func openReadOnlySQLite(path string) (*sql.DB, error) {
 // non-SQLite db degrades to a non-200 status (never a 500). A store-
 // availability fault (oss.ErrStorageUnavailable) is reported through
 // storeErr so the caller answers 503 storage_unavailable — the db's state
-// is then unknown, not absent (a 404 would read as deletion, the 
+// is then unknown, not absent (a 404 would read as deletion, the
 // failure mode).
 func (h *ProjectHandler) readSpawnMessages(ctx context.Context, worker, sessionID string, limit int) (spawnMessagesResponse, int, error) {
 	resp := spawnMessagesResponse{SessionID: sessionID, Messages: make([]spawnMessage, 0)}

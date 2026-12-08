@@ -526,8 +526,10 @@ func (s *Store) lookupProjectRow(ctx context.Context, tx *sql.Tx, ownerScope, ow
 //   - present under a different projectUID: a second legacy source claims
 //     the same key — a V10 dual-write conflict. Record kept_live in
 //     import_conflicts (only when batchID is set) and converge on the
+//
 // existing row's uid; the import proceeds (task/v1 designV10: write the
-//     conflict log, do not block; F-B replaces the hard 1062 error).
+//
+//	conflict log, do not block; F-B replaces the hard 1062 error).
 //
 // The returned uid is the one aliases, workflow instances, and tasks must
 // reference (F-D). The helper never rewrites owner_scope/owner_team_id on

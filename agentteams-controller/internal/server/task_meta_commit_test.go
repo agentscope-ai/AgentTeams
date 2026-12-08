@@ -406,7 +406,7 @@ func humanCR(name, matrixUserID string) *v1beta1.Human {
 	}
 }
 
-// approvalTaskMeta is the P1 fixture: a submitted result, frozen by the 
+// approvalTaskMeta is the P1 fixture: a submitted result, frozen by the
 // stall chain, with an OPEN approval attention record raised by the
 // assignee. The r1 gate reads exactly this record.
 func approvalTaskMeta() map[string]any {

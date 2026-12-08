@@ -282,6 +282,27 @@ func TestReconcileMemberExposeSkipsUnsupportedGatewayProvider(t *testing.T) {
 	}
 }
 
+func TestReconcileMemberContainerDockerRunningRechecksPresence(t *testing.T) {
+	wb := mocks.NewMockWorkerBackend()
+	wb.NameOverride = "docker"
+	wb.StatusFn = func(context.Context, string) (*backend.WorkerResult, error) {
+		return &backend.WorkerResult{Name: "alice", Backend: "docker", Status: backend.StatusRunning}, nil
+	}
+	member := MemberContext{
+		Name:            "alice",
+		AppliedSpecHash: "current-desired-hash",
+		CurrentSpecHash: "current-desired-hash",
+	}
+	state := &MemberState{ProvResult: &service.WorkerProvisionResult{}}
+	if _, err := ReconcileMemberContainer(context.Background(), MemberDeps{
+		Backend: backend.NewRegistry([]backend.WorkerBackend{wb}),
+	}, member, state); err != nil {
+		t.Fatalf("ReconcileMemberContainer: %v", err)
+	}
+	if got := state.RequeueAfter; got <= 0 || got > dockerWorkerPresenceRecheck {
+		t.Fatalf("state.RequeueAfter = %v, want (0, %v]", got, dockerWorkerPresenceRecheck)
+	}
+}
 func TestCreateMemberContainerPassesMemberRoleEnv(t *testing.T) {
 	wb := mocks.NewMockWorkerBackend()
 	state := &MemberState{

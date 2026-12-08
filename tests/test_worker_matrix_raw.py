@@ -216,6 +216,43 @@ def test_room_context_uses_only_prior_authorized_inputs_and_confirmed_worker_rep
         raw_room_history(client,matrix,worker,room,"$now",allow)
 
 
+@pytest.mark.parametrize("compacted_content", [None, {}])
+def test_room_context_skips_compacted_input_and_its_reply_without_stalling_neighbors(compacted_content):
+    from worker_matrix_raw import raw_room_history
+    from worker_matrix_state import matrix_event_key
+
+    room, worker, human = "!room:hs", "@worker:hs", "@human:hs"
+    def event(event_id, sender, body, **extra):
+        return {"type": "m.room.message", "event_id": event_id, "sender": sender,
+                "content": {"msgtype": "m.text", "body": body, **extra}}
+
+    older = event("$older", human, "older live")
+    retired = event("$retired", human, "old retired input")
+    answer = event("$reply", worker, "confirmed old reply",
+                   **{"m.relates_to": {"m.in_reply_to": {"event_id": "$retired"}}})
+    latest = event("$latest", human, "latest live")
+    records = {}
+    for item in [older, retired, latest]:
+        records[matrix_event_key(room, item["event_id"])] = {
+            "room_id": room, "event_id": item["event_id"], "intent": "message",
+            "input": {"sender": human, "content": item["content"]},
+        }
+    old = records[matrix_event_key(room, "$retired")]
+    old["input"]["content"] = compacted_content
+    old["content_digest"] = "sha256:retired-source"
+    old["execution"] = {"checkpoint": {"delivery": "delivered", "reply_event": "$reply",
+                        "result": {"sha256": hashlib.sha256(b"confirmed old reply").hexdigest()}}}
+    matrix, client = Mock(), Mock()
+    matrix.input.side_effect = records.get
+    client.request.return_value = {"event": {"event_id": "$now", "room_id": room},
+                                   "events_before": [latest, answer, retired, older]}
+    # Native decoders require the source dict. Compacted rows must never be
+    # passed to the decoder even when their outgoing reply was confirmed.
+    admit = Mock(side_effect=lambda _, item: bool(item["content"]["body"]))
+    assert [row["event_id"] for row in raw_room_history(client, matrix, worker, room, "$now", admit)] == ["$older", "$latest"]
+    assert [call.args[1]["event_id"] for call in admit.call_args_list] == ["$older", "$latest"]
+
+
 @pytest.mark.parametrize("error", [None, RecoveryConflict("durable record unavailable")])
 def test_raw_live_sync_quarantines_only_deterministic_unsupported_inputs(error):
     from worker_matrix_raw import RawWorkerSync

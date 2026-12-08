@@ -61,14 +61,21 @@ def raw_room_history(client, matrix, account, room, source, admit):
         prior = matrix.input(matrix_event_key(room, parent)) if parent else None
         if not prior or prior.get("intent") != "message" or prior.get("room_id") != room or prior.get("event_id") != parent:
             continue
+        prior_input = prior.get("input") or {}
+        prior_content = prior_input.get("content")
+        # Compacted history has only durable receipt evidence, not the
+        # original source required to re-evaluate admission for this session.
+        if (prior.get("content_digest") or not isinstance(prior_content, dict)
+                or not isinstance(prior_content.get("body"), str)):
+            continue
         if sender == account:
             cp = (prior.get("execution") or {}).get("checkpoint") or {}
             if (cp.get("delivery") != "delivered" or cp.get("reply_event") != event_id
                     or (cp.get("result") or {}).get("sha256") != hashlib.sha256(text.encode()).hexdigest()):
                 continue
-        elif prior["input"]["sender"] != sender or prior["input"]["content"] != content:
+        elif prior_input.get("sender") != sender or prior_content != content:
             continue
-        if admit(room, {**prior["input"], "event_id": parent, "room_id": room}):
+        if admit(room, {**prior_input, "event_id": parent, "room_id": room}):
             history.append({"sender": sender, "event_id": event_id, "text": text})
     return history
 

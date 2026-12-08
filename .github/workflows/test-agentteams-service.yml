@@ -92,8 +92,10 @@ jobs:
         with:
           go-version-file: agentteams-service/go.mod
           cache-dependency-path: agentteams-service/go.sum
-      - name: create ops schema
-        run: mysql --protocol=TCP -h127.0.0.1 -uroot -pat_svc_root -e 'CREATE DATABASE IF NOT EXISTS ops'
+      - name: create ops and work schemas
+        run: |
+          mysql --protocol=TCP -h127.0.0.1 -uroot -pat_svc_root -e 'CREATE DATABASE IF NOT EXISTS ops'
+          mysql --protocol=TCP -h127.0.0.1 -uroot -pat_svc_root -e 'CREATE DATABASE IF NOT EXISTS work'
       - name: e2e (boot, auth, create/list, SIGTERM)
         env:
           AGENTTEAMS_TEST_RES_DSN: 'root:at_svc_root@tcp(127.0.0.1:3306)/res?parseTime=true&loc=UTC'

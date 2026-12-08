@@ -208,7 +208,7 @@ func TestMinIOAdminClient_LifecycleMinIOBehaviour(t *testing.T) {
 	calls = readCalls(t, logPath)
 	detach := -1
 	premove := -1
- uremove := -1
+	uremove := -1
 	for i, c := range calls {
 		switch {
 		case strings.HasPrefix(c, "admin policy detach"):

@@ -20,6 +20,7 @@
 //   - embedded-mode gate (uniform 503 in kube mode — the exec capability is
 //     docker-backend only; uniform so worker existence cannot be probed);
 //   - team scope via the same findTeamMember predicate; hidden resources ->
+//
 // 404, never 403 ;
 //   - team leaders are read-only (403 on writes);
 //   - permissions come from the standing authorizer (ActionGet/ActionUpdate

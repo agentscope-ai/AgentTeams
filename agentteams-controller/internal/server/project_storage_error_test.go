@@ -165,7 +165,7 @@ func TestProjectStorageFault_GetTaskInspection_TaskMetaReadFault(t *testing.T) {
 	store := ossfake.NewMemory()
 	putProject(store, "teams/alpha-team/shared/projects/p1/meta.json", map[string]any{
 		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag", "team_id": "alpha-team",
-		"tasks":    []map[string]any{{"task_id": "t1", "status": "planned"}},
+		"tasks": []map[string]any{{"task_id": "t1", "status": "planned"}},
 	})
 	h := newProjectTestHandler(t, store, team("alpha-team"))
 	h.oss = newProjectFaultOSS(t, store, "teams/alpha-team/shared/tasks/", "GetObject")
@@ -188,7 +188,7 @@ func TestProjectStorageFault_GetTaskArtifact_ScopeReadFault(t *testing.T) {
 	store := ossfake.NewMemory()
 	putProject(store, "teams/alpha-team/shared/projects/p1/meta.json", map[string]any{
 		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag", "team_id": "alpha-team",
-		"tasks":    []map[string]any{{"task_id": "t1", "status": "in_progress"}},
+		"tasks": []map[string]any{{"task_id": "t1", "status": "in_progress"}},
 	})
 	putTaskMeta(store, "alpha-team", "t1", map[string]any{
 		"project_id": "p1", "status": "in_progress", "result_path": "shared/projects/p1/result.md",

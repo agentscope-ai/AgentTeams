@@ -49,7 +49,7 @@ type teamModulesResponse struct {
 // qwenpaw plugin registry into one row per module id (versions by count,
 // per-member installed version, consistent flag). Member failures do not
 // abort the response: they are reported under errors and the remaining
-// members are still aggregated. Scoping follows GetTeam (W8: out-of-scope
+// members are still aggregated. Scoping follows GetTeam (out-of-scope
 // callers see 404).
 func (h *ResourceHandler) GetTeamModules(kubeMode, containerPrefix string) http.HandlerFunc {
 	return h.getTeamModulesWithProxy(newWorkerPluginsProxy(h, kubeMode, containerPrefix), kubeMode)

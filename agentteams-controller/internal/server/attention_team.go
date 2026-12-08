@@ -236,7 +236,7 @@ func teamAttentionPrefixes(effective, crName string) []string {
 // calls are infrastructure-level: a failure aborts the read (500) instead
 // of returning a silently empty inbox. A per-project read/parse failure is
 // skipped and counted (the inbox must not go blank because one project's
-// object is broken) — same policy as ListProjects' W5.
+// object is broken) — same policy as ListProjects' .
 func (h *ProjectHandler) readTeamAttentionProjects(ctx context.Context, prefixes []string) ([]teamAttentionProject, int, error) {
 	type candidate struct {
 		prefix string

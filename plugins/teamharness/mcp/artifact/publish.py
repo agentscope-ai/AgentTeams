@@ -1,4 +1,4 @@
-# artifact publishing, matrix attachments and sensitive-content scan (W1-a2: real module)
+# artifact publishing, matrix attachments and sensitive-content scan (-a2: real module)
 from __future__ import annotations
 
 import hashlib

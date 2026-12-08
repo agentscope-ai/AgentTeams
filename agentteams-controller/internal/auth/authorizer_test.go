@@ -51,12 +51,12 @@ func TestAuthorizer_HumanScoped(t *testing.T) {
 		// W3②-rw: the knowledge base write action is allowed at the
 		// authorizer level even cross-team (ResourceTeam filled by the
 		// middleware) — a denial here would leak worker existence via 403
-		// (W8 anti-probing). The handler is the real boundary (404).
+		// (anti-probing). The handler is the real boundary (404).
 		{Action: ActionWorkspaceFilesWrite, ResourceKind: "worker"},
 		{Action: ActionWorkspaceFilesWrite, ResourceKind: "worker", ResourceTeam: "another-team"},
 		// Skill preload policy (QwenPaw 2.2.1): allowed at the authorizer
 		// level even cross-team — the handler hides cross-team workers as
-		// 404 (W8 anti-probing); a denial here would leak worker existence.
+		// 404 (anti-probing); a denial here would leak worker existence.
 		{Action: ActionWorkerSkillPreload, ResourceKind: "worker"},
 		{Action: ActionWorkerSkillPreload, ResourceKind: "worker", ResourceTeam: "another-team"},
 	}
@@ -406,7 +406,7 @@ func TestAuthorizer_WorkerApproval_W8Boundary(t *testing.T) {
 	az := NewAuthorizer()
 	human := &CallerIdentity{Role: RoleHuman, Username: "alice", Teams: []string{"market-team"}}
 
-	// W8: like ActionGet, the approval write is allowed at the authorizer
+	// like ActionGet, the approval write is allowed at the authorizer
 	// even cross-team, so the handler can hide it as 404 — a 403 from the
 	// middleware would let a scoped caller probe which workers exist in
 	// other teams. The handler is the real boundary.
@@ -433,7 +433,7 @@ func TestAuthorizer_WorkerApproval_W8Boundary(t *testing.T) {
 	}
 }
 
-// TestAuthorize_RuntimeConfig pins the W8 decision for the qwenpaw
+// TestAuthorize_RuntimeConfig pins the decision for the qwenpaw
 // running-config proxy writes: the L2 human write action is allowed at the
 // authorizer even cross-team (the handler hides it as 404 — a 403 from the
 // middleware would let a scoped caller probe which workers exist in other
@@ -476,7 +476,7 @@ func TestAuthorizer_WorkerTools_W8Boundary(t *testing.T) {
 	worker := &CallerIdentity{Role: RoleWorker, Username: "alpha-dev", WorkerName: "alpha-dev"}
 
 	// 1. L2 human writing a CROSS-team worker: allowed at the authorizer
-	// (so the handler can hide it as 404 — the W8 anti-probing contract);
+	// (so the handler can hide it as 404 — the anti-probing contract);
 	// the in-scope write is allowed as well.
 	for _, req := range []AuthzRequest{
 		{Action: ActionWorkerTools, ResourceKind: "worker", ResourceName: "beta-dev", ResourceTeam: "beta-team"},
@@ -504,7 +504,7 @@ func TestAuthorizer_WorkerTools_W8Boundary(t *testing.T) {
 
 // TestAuthorizer_AuditRead pins the audit route's role matrix (#1245):
 // L2 humans and team leaders may read at the authorizer level (the handler
-// is the team-scope boundary: ?team= mandatory, cross-team 404, W8
+// is the team-scope boundary: ?team= mandatory, cross-team 404, 
 // anti-probing); workers are denied; admin/manager pass by role baseline.
 func TestAuthorizer_AuditRead(t *testing.T) {
 	az := NewAuthorizer()
@@ -584,7 +584,7 @@ func TestAuthorizer_HumanL3WriteDenied(t *testing.T) {
 
 // TestAuthorizer_CodingRunsScoped pins the coding-run transcript visibility
 // boundary (GET /api/v1/coding-runs): L2 humans and team leaders READ (the
-// handler enforces the team-scope boundary and hides cross-team as 404 — W8
+// handler enforces the team-scope boundary and hides cross-team as 404 — 
 // anti-probing); workers are denied (they run the CLIs, they don't read
 // transcripts through the API). This is what the handler's visibleTaskPrefixes
 // L2 logic depends on — without the "coding-runs" case here, L2 callers are

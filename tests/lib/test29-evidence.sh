@@ -24,8 +24,8 @@
 #       escape pairs), single-quoted, or a plain run - an escaped
 #       quote or a single quote can therefore not split the value
 #       and leave a secret tail (#1476 round 3).
-#   R6  key: value (unquoted) with a sensitive key name     -> "***"
-#   R7  explicit blacklist: AGENTTEAMS_LLM_API_KEY, *_TOKEN, *_SECRET,
+# key: value (unquoted) with a sensitive key name -> "***"
+# explicit blacklist: AGENTTEAMS_LLM_API_KEY, *_TOKEN, *_SECRET,
 #       *_API_KEY, *_PASSWORD (covers the spec's named variables)  -> "***"
 #   R8  hyphenated sensitive name + whitespace + value (log/header/
 #       CLI form, e.g. "x-auth-token <token>") -> "***"; bare prose
@@ -33,7 +33,7 @@
 #   R9  URL userinfo "scheme://user:pass@host" -> "scheme://user:***@host"
 #
 # Long (>=24 char) high-entropy values under a suspected sensitive key name
-# are subsumed by R3-R7: the whole value is replaced regardless of length,
+# are subsumed by R3-: the whole value is replaced regardless of length,
 # so no entropy gate can let a long secret through a short-value path.
 #
 # Structured JSON artifacts (Worker CR) additionally pass through

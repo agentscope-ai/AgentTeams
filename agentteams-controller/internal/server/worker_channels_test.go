@@ -672,7 +672,7 @@ func TestChannelsInvalidChannelName400(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Scope (W8 + real boundary)
+// Scope (+ real boundary)
 // ---------------------------------------------------------------------------
 
 func TestChannelsCrossTeam404(t *testing.T) {
@@ -1149,7 +1149,7 @@ func TestChannelsL3AssignedReadAllowed(t *testing.T) {
 	}
 }
 
-// TestChannelsL3UnassignedHidden guards the W8 boundary for L3 reads:
+// TestChannelsL3UnassignedHidden guards the boundary for L3 reads:
 // unassigned workers stay hidden (404, no upstream dial) even when the
 // human is a fully-provisioned L3 identity.
 func TestChannelsL3UnassignedHidden(t *testing.T) {

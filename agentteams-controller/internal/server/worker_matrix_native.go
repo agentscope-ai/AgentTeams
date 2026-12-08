@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 func (h *WorkerMatrixHandler) nativeInputView(w http.ResponseWriter, r *http.Request, name, instance, runtime string, input *service.WorkerMatrixInput, etag string) {
@@ -39,12 +41,17 @@ func (h *WorkerMatrixHandler) GetNativeInput(w http.ResponseWriter, r *http.Requ
 	h.nativeInputView(w, r, name, instance, runtime, input, etag)
 }
 
-func (h *WorkerMatrixHandler) retireNativeContext(r *http.Request, name string, start service.WorkerStart, input *service.WorkerMatrixInput) {
+func (h *WorkerMatrixHandler) retireNativeContext(r *http.Request, name string, start service.WorkerStart, input *service.WorkerMatrixInput, etag string) (*service.WorkerMatrixInput, string) {
 	if input.Intent == "context" && input.Work == nil {
-		// Retain the immutable context, but its native input work is done. The
-		// store preserves pending anchors needed by an outstanding backfill.
-		_ = h.store.Retire(r.Context(), name, start, r.PathValue("key"))
+		// The store preserves pending anchors needed by an outstanding backfill.
+		key := r.PathValue("key")
+		if err := h.store.Retire(r.Context(), name, start, key); err == nil && input.ContentDigest == "" {
+			if retired, current, err := h.store.InputSnapshot(r.Context(), name, key); err == nil {
+				return retired, current
+			}
+		}
 	}
+	return input, etag
 }
 
 // CommitNativeInput records an adapter's fact after native input serialization.
@@ -96,7 +103,7 @@ func (h *WorkerMatrixHandler) CommitNativeInput(w http.ResponseWriter, r *http.R
 		return
 	}
 	if receipt := input.NativeCommit; receipt != nil && receipt.Start == start && receipt.NativeRef == request.NativeRef && receipt.NativeDigest == request.NativeDigest {
-		h.retireNativeContext(r, name, start, input)
+		input, etag = h.retireNativeContext(r, name, start, input, etag)
 		h.nativeInputView(w, r, name, instance, runtime, input, etag)
 		return
 	}
@@ -122,9 +129,24 @@ func (h *WorkerMatrixHandler) CommitNativeInput(w http.ResponseWriter, r *http.R
 		}
 		return
 	}
-	h.retireNativeContext(r, name, start, input)
+	input, etag = h.retireNativeContext(r, name, start, input, contentETag(body))
+	h.reclaimHistoryAfterNativeReceipt(r.Context(), name, start)
 	// Receipt and index are separate: even an in-flight source receipt retains
 	// its source start, never target execution authority. Re-read the index for
 	// current-start eligibility; failed cleanup cannot imply executed work.
-	h.nativeInputView(w, r, name, instance, runtime, input, contentETag(body))
+	h.nativeInputView(w, r, name, instance, runtime, input, etag)
+}
+
+func (h *WorkerMatrixHandler) reclaimHistoryAfterNativeReceipt(ctx context.Context, name string, start service.WorkerStart) {
+	if _, running := h.historySweeps.LoadOrStore(name, struct{}{}); running {
+		return
+	}
+	go func() {
+		defer h.historySweeps.Delete(name)
+		sweepCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if err := h.store.ReclaimHistory(sweepCtx, name, start); err != nil && !errors.Is(err, service.ErrWorkerStateConflict) {
+			log.FromContext(sweepCtx).Error(err, "unable to reclaim retired Matrix history", "worker", name)
+		}
+	}()
 }

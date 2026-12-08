@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -135,6 +137,32 @@ func TestMatrixMessageSavedResultResumesDeliveryInsteadOfInference(t *testing.T)
 	state, _, err := f.h.store.Load(t.Context(), "runtime-alice")
 	if err != nil || len(state.Pending) != 0 {
 		t.Fatalf("delivered input remains actionable: %+v %v", state, err)
+	}
+}
+
+func TestMatrixMessageReclaimsOnlyItsOwnDeliveredResult(t *testing.T) {
+	f := newMatrixExecutionFixture(t, nil)
+	f.expect("claim", nil, 200)
+	this := f.artifact(f.key+"/reply.txt", "same reply")
+	other := f.artifact(service.WorkerMatrixEventKey("!room:test", "$other")+"/reply.txt", "same reply")
+	legacy := f.artifact("shared.txt", "same reply")
+	cp := &taskCheckpoint{Version: 1, Result: &other, Delivery: "pending", ReplyTxn: "stable-message-reply"}
+	f.expect("checkpoint", cp, 409)
+	cp.Result = &this
+	f.expect("checkpoint", cp, 200)
+	if err := f.storage.Stat(t.Context(), this.Key); err != nil {
+		t.Fatal("pending result was removed:", err)
+	}
+	cp.Version = 2
+	cp.Delivery, cp.ReplyEvent = "delivered", "$final"
+	f.expect("checkpoint", cp, 200)
+	if err := f.storage.Stat(t.Context(), this.Key); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("delivered result still retained:", err)
+	}
+	for _, artifact := range []taskArtifact{other, legacy} {
+		if err := f.storage.Stat(t.Context(), artifact.Key); err != nil {
+			t.Fatalf("unrelated result removed: %s: %v", artifact.Key, err)
+		}
 	}
 }
 

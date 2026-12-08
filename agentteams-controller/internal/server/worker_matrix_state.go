@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
@@ -17,9 +18,10 @@ import (
 // WorkerMatrixHandler exposes only the authenticated Worker's own consumption
 // state. It grants no Project or cross-Worker listing/read capability.
 type WorkerMatrixHandler struct {
-	deps     ServerDeps
-	recovery *TaskRecoveryHandler
-	store    *service.WorkerMatrixStore
+	deps          ServerDeps
+	recovery      *TaskRecoveryHandler
+	store         *service.WorkerMatrixStore
+	historySweeps sync.Map
 }
 
 func NewWorkerMatrixHandler(deps ServerDeps, recovery *TaskRecoveryHandler) *WorkerMatrixHandler {

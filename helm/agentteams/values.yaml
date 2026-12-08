@@ -351,6 +351,9 @@ worker:
     deepseekHarness:
       repository: higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-harness-deepseek
       tag: ""                 # defaults to global.imageTag
+    pi:
+      repository: higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-harness-pi
+      tag: ""                 # defaults to global.imageTag
     claudecode:
       repository: higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-harness-claudecode
       tag: ""

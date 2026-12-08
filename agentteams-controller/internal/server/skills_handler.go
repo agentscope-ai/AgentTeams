@@ -116,12 +116,14 @@ func NewSkillsHandler(workerAgentDir, pluginDir string, o oss.StorageClient, c c
 //   - manager / worker: 403 (the Manager agent does not participate in
 //     team-skill paths);
 //   - cross-team or unknown team: 404 — deliberately indistinguishable
-//     (W8 anti-probing: a 403 here would let a scoped caller probe which
-//     teams exist).
+//
+// (anti-probing: a 403 here would let a scoped caller probe which
+//
+//	teams exist).
 //
 // Team-scope check errors; the status-code mapping is centralized in
 // writeTeamScopeError (403 = role not allowed, 404 = cross-team or unknown
-// — deliberately indistinguishable, W8 anti-probing, 400 = bad input).
+// — deliberately indistinguishable, anti-probing, 400 = bad input).
 var (
 	errScopeForbidden = errors.New("team-scope not available for this role")
 	errScopeNotFound  = errors.New("team not found")

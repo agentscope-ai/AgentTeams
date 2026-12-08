@@ -42,6 +42,7 @@ const (
 	RuntimeOpenCode        = "opencode"
 	RuntimeQoder           = "qoder"
 	RuntimeClaudeCode      = "claudecode"
+	RuntimePI              = "pi"
 )
 
 const (
@@ -66,7 +67,7 @@ func NormalizeAuthTokenExpirationSeconds(seconds int64) int64 {
 // ValidRuntime reports whether r is a recognized runtime value.
 // An empty string is valid — backends resolve it via ResolveRuntime.
 func ValidRuntime(r string) bool {
-	return r == "" || r == RuntimeOpenClaw || r == RuntimeCopaw || r == RuntimeHermes || r == RuntimeOpenHuman || r == RuntimeQwenPaw || r == RuntimeDeepSeekHarness || r == RuntimeCodex || r == RuntimeOpenCode || r == RuntimeQoder || r == RuntimeClaudeCode
+	return r == "" || r == RuntimeOpenClaw || r == RuntimeCopaw || r == RuntimeHermes || r == RuntimeOpenHuman || r == RuntimeQwenPaw || r == RuntimeDeepSeekHarness || r == RuntimeCodex || r == RuntimeOpenCode || r == RuntimeQoder || r == RuntimeClaudeCode || r == RuntimePI
 }
 
 // SupportsAutonomousChecks reports whether the runtime implements model-driven patrols.
@@ -92,7 +93,7 @@ func SupportsDockerWorkerVolume(runtime string) bool {
 // UsesMemberRuntimeConfig reports whether a runtime consumes the
 // controller-projected agents/<runtimeName>/runtime/runtime.yaml contract.
 func UsesMemberRuntimeConfig(runtime string) bool {
-	return runtime == RuntimeQwenPaw || runtime == RuntimeDeepSeekHarness || runtime == RuntimeCodex || runtime == RuntimeOpenCode || runtime == RuntimeQoder || runtime == RuntimeClaudeCode
+	return runtime == RuntimeQwenPaw || runtime == RuntimeDeepSeekHarness || runtime == RuntimeCodex || runtime == RuntimeOpenCode || runtime == RuntimeQoder || runtime == RuntimeClaudeCode || runtime == RuntimePI
 }
 
 // SupportsWorkspacePrompt reports which Harnesses load the saved prompt per turn.
@@ -190,7 +191,7 @@ type CreateRequest struct {
 	Name    string            `json:"name"`
 	Image   string            `json:"image,omitempty"`
 	Env     map[string]string `json:"env,omitempty"`
-	Runtime string            `json:"runtime,omitempty"` // "openclaw" | "copaw" | "hermes" | "qwenpaw" | "deepseek-harness"
+	Runtime string            `json:"runtime,omitempty"` // backend.Runtime* value ("openclaw" | "copaw" | "hermes" | "openhuman" | "qwenpaw" | "deepseek-harness" | "codex" | "opencode" | "qoder" | "claudecode" | "pi")
 	// RuntimeFallback is the value used by Backend.Create when Runtime is
 	// empty, before falling back to RuntimeOpenClaw. Manager / Worker
 	// reconcilers populate this from AGENTTEAMS_MANAGER_RUNTIME /

@@ -36,7 +36,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 MCP_DIR = REPO_ROOT / "plugins" / "teamharness" / "mcp"
 SERVER_PATH = MCP_DIR / "server.py"
 
-# W1-a2 (issue #1451 P6): the split moved _accept_task_result (the second
+# -a2 (issue #1451 P6): the split moved _accept_task_result (the second
 # whitelisted status-write site) into project/flow.py while _transition_task
 # stays pinned in server.py. The static audit therefore scans the
 # concatenated sources of both files; the detector and whitelist are

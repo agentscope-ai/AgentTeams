@@ -42,7 +42,7 @@ package server
 //     read-back below covers the persistence gap that burned manual edits.
 //   - Read contract (round-trip, by design): credential values round-trip
 //     unmasked. Rationale: scoped callers can only reach agents in their own
-//     teams (W8), and the config form needs the saved values to round-trip
+// teams , and the config form needs the saved values to round-trip
 //     unchanged. Decided per #1220 §13 Q5 (2026-09-16) — maintainer
 //     confirmation requested in the PR; a masked read would be a separate
 //     change (mask helper + a reveal capability), not a config flag.
@@ -52,7 +52,7 @@ package server
 //     (credential fields omitted, maintainer decision, #1277 review).
 //   - Write contract: the handler is the real boundary (middleware
 //     requires): team leaders are read-only on channels (403 on mutations);
-//     L2 humans are scoped to their accessibleTeams (W8: 404, never 403, so
+// L2 humans are scoped to their accessibleTeams (404, never 403, so
 //     cross-team existence cannot be probed) and may write non-credential
 //     fields by default. A PUT is diffed against the saved channel config
 //     before the write: credential fields (channelCredentialKeys) whose
@@ -147,10 +147,10 @@ var reservedChannelSubpaths = map[string]bool{"types": true, "schemas": true}
 
 // ChannelsHandler proxies the worker channel-configuration endpoints.
 type ChannelsHandler struct {
-	client          client.Client
-	namespace       string
-	kubeMode        string
-	http            *http.Client
+	client    client.Client
+	namespace string
+	kubeMode  string
+	http      *http.Client
 	// longPollHTTP is used only for routes whose upstream holds the
 	// connection open (qrcode/status). The generic client's 5s timeout
 	// would cut every iLink status long-poll before it can return.
@@ -209,7 +209,7 @@ func (h *ChannelsHandler) defaultWorkerBaseURL(name string, env map[string]strin
 	return fmt.Sprintf("http://%s%s:%s", h.containerPrefix, name, port)
 }
 
-// channelsScope validates the worker name, enforces embedded mode and the W8
+// channelsScope validates the worker name, enforces embedded mode and the
 // team boundary, and returns the upstream base URL. It writes the HTTP error
 // response itself and returns ok=false on any rejection.
 func (h *ChannelsHandler) channelsScope(w http.ResponseWriter, r *http.Request, name string) (string, bool) {

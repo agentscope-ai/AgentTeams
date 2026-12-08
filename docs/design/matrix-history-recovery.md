@@ -28,6 +28,9 @@ own Matrix device and commits native input before acknowledging it as read.
   authorization, unavailable storage, unverified native effects and immutable
   accepted-input conflicts are not reasons to skip silently. An E2EE-capable
   decoder waiting for keys must not treat this as a permanent unsupported event.
+- A native decoder can commit fully decoded room timelines, including any
+  history gaps, through the shared partial-sync path. Its device cursor stays
+  at the last fully committed batch while another room still awaits decoding.
 
 ## Rollout and recovery
 

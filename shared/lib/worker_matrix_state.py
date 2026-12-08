@@ -135,14 +135,19 @@ class WorkerMatrix:
         A new native consumer reconnects shared room coverage through backfill;
         it never imports another SDK's token or discards its initial timeline.
         """
-        from runtime_control import GROUP_CONTROL_EVENT
+        if not isinstance(next_batch, str) or not next_batch:
+            raise ValueError("A complete native sync response needs its next_batch token")
+        return self._commit_sync(snapshot, consumer, next_batch, timelines, quarantine=quarantine)
 
+    def observe_sync(self, snapshot, consumer, timelines):
+        """Retain fully decoded rooms and their history gaps while another room awaits decode."""
+        return self._commit_sync(snapshot, consumer, None, timelines)
+
+    def _commit_sync(self, snapshot, consumer, next_batch, timelines, *, quarantine=None):
         current = self.consumer(snapshot, account=consumer["account"],
                                 device=consumer.get("device", ""), format=consumer["format"])
         if consumer["runtime"] != self.runtime or consumer["token"] != current["token"]:
             raise RecoveryConflict("Sync response started from a different native cursor")
-        if not isinstance(next_batch, str) or not next_batch:
-            raise ValueError("A complete native sync response needs its next_batch token")
         inputs, rooms = [], {}
         for timeline in timelines:
             room = timeline["room_id"]
@@ -164,8 +169,8 @@ class WorkerMatrix:
                 if gap not in gaps:
                     gaps.append(gap)
             rooms[room] = {"through": batch[-1]["event_id"] if batch else previous.get("through", ""), "gaps": gaps}
-        saved = self.ingest(snapshot, {**current, "from_token": current["token"], "token": next_batch},
-                            inputs, rooms, **({"quarantine": quarantine} if quarantine else {}))
+        cursor = None if next_batch is None else {**current, "from_token": current["token"], "token": next_batch}
+        saved = self.ingest(snapshot, cursor, inputs, rooms, **({"quarantine": quarantine} if quarantine else {}))
         return self.recover_group_controls(saved)
 
     def pending(self, snapshot, *, on_unavailable=None):

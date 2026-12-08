@@ -47,6 +47,32 @@ def test_resume_keeps_conditional_version_and_reads_pending_without_project_list
     assert request.call_args.args == ("GET", "runtime/matrix/events/event-key")
 
 
+def test_partial_native_sync_commits_healthy_timeline_without_advancing_cursor():
+    current = snapshot()
+    consumer = {"runtime": "hermes", "account": "@worker:test", "device": "worker-device",
+                "format": "native", "token": "before-unresolved-event"}
+    current["state"].update(consumers={"worker-device": consumer}, rooms={
+        "!healthy:test": {"through": "$old", "gaps": []},
+    })
+    state = WorkerMatrix("hermes", recovery=Mock(process="actual-process"))
+    state.ingest = Mock(return_value=current)
+    state.recover_group_controls = Mock(return_value=current)
+    event = {"room_id": "!healthy:test", "event_id": "$fresh", "intent": "message"}
+    timeline = {"room_id": "!healthy:test", "inputs": [event], "limited": True, "prev_batch": "gap"}
+
+    assert state.observe_sync(current, consumer, [timeline]) is current
+    state.ingest.assert_called_once_with(
+        current, None, [event], {"!healthy:test": {"through": "$fresh", "gaps": ["gap"]}},
+    )
+    state.recover_group_controls.assert_called_once_with(current)
+
+    with pytest.raises(RecoveryConflict, match="different native cursor"):
+        state.observe_sync(current, {**consumer, "token": "stale"}, [timeline])
+    with pytest.raises(ValueError, match="next_batch"):
+        state.sync(current, consumer, None, [timeline])
+    assert state.ingest.call_count == 1
+
+
 def pending_http_error(status):
     cause = HTTPError("http://controller.invalid/runtime/matrix/events/unavailable", status, "failed", {}, None)
     kind = RecoveryConflict if status in {403, 404, 409, 412} else RecoveryUnavailable

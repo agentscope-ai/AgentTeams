@@ -160,6 +160,8 @@ def execute(request):
             return result
         if action == 'matrix.sync':
             return matrix.sync(request['snapshot'], request['consumer'], request['next_batch'], request['timelines'])
+        if action == 'matrix.sync.partial':
+            return matrix.observe_sync(request['snapshot'], request['consumer'], request['timelines'])
         if action == 'matrix.pending':
             return matrix.pending(request['snapshot'])
         if action == 'matrix.input':

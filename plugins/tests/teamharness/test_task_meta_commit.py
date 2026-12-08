@@ -525,6 +525,9 @@ def test_commit_task_meta_maps_old_controller_responses(server: Any, monkeypatch
     def ok_response(payload: bytes) -> Any:
         class _Response:
             status = 200
+            # Old-controller responses carry no ETag; the empty header map
+            # exercises the ETag-absent branch of _commit_task_meta.
+            headers = {}
 
             def read(self) -> bytes:
                 return payload

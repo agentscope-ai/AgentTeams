@@ -129,6 +129,23 @@ def test_durably_cached_receipt_survives_lost_finish_response_without_second_cli
     call.assert_called_once()
 
 
+def test_submit_handoff_without_assignment_facts_is_a_verified_receipt(monkeypatch):
+    monkeypatch.setenv('AGENTTEAMS_CONTROLLER_URL', 'http://own-fixture')
+    result = {
+        'ok': True,
+        'task': {
+            'id': 'task-1', 'status': 'completed', 'submissionId': 'sub-1',
+            'handoff': {'submissionId': 'sub-1', 'actorRole': 'worker', 'actorName': 'worker-a'},
+        },
+        'mainProjection': 'pending',
+        'dispatchStatus': 'pending',
+        'assignments': None,
+    }
+    ledger = Ledger()
+    call = Mock(return_value=result)
+    assert guard.run({'action': 'submit', 'taskId': 'task-1'}, call, rpc=ledger) == result
+    assert [item['mode'] for item in ledger.calls] == ['begin', 'finish']
+
 def test_readonly_authority_lookup_is_not_recorded_as_a_mutation(monkeypatch):
     monkeypatch.setenv('AGENTTEAMS_CONTROLLER_URL', 'http://own-fixture')
     call, rpc = Mock(return_value={'task': {'id': 'main'}}), Mock()
@@ -137,10 +154,18 @@ def test_readonly_authority_lookup_is_not_recorded_as_a_mutation(monkeypatch):
 
 
 def test_admission_checks_every_trusted_task_and_never_treats_active_as_no_effect(monkeypatch):
+    # DEF-AT-NCV-1 contract (commit 989188572): the controller's mode='verify'
+    # answer means the fence ledger holds a prior unverified operation for
+    # this scope. admit() records the fence fact and keeps the session alive
+    # (the old fatal path turned one unknown outcome into an unbounded Matrix
+    # redelivery loop); run() re-checks begin and returns the same authority
+    # refusal, so the unverified mutation is never replayed.
     monkeypatch.setenv('AGENTTEAMS_CONTROLLER_URL', 'http://own-fixture')
     rpc = Mock(side_effect=[{'mode': 'admitted'}, {'mode': 'verify', 'authority': {'task': {'status': 'in_progress'}}}])
     result = guard.admit({'role': 'leader', 'planning': ['first', 'second'], 'team': 'own-team'}, rpc=rpc)
-    assert result['effect'] == 'unknown'
+    assert result['ok'] is True
+    assert [fact['receiptId'] for fact in result['receipts']] == ['fence-verify-get-second']
+    assert 're-execution is blocked' in result['receipts'][0]['fact']
     assert rpc.call_args_list[1].args[0]['arguments'] == {'action': 'get', 'taskId': 'second', 'team': 'own-team'}
 
 
@@ -268,11 +293,15 @@ def test_http_preledger_contract_is_required_and_never_trusted_after_execution(m
                          'message': 'Use a distinct inputId for independent work.'}
     target_rejected = {'ok': False, 'effect': 'none', 'error': 'invalid_task_target',
                        'message': 'Amend an execution node.'}
-    for mode, body, correctable in [('begin', rejected, True), ('finish', rejected, False),
-                                    ('begin', plan_rejected, True), ('finish', plan_rejected, False),
-                                    ('begin', relation_rejected, True), ('finish', relation_rejected, False),
-                                    ('begin', target_rejected, True), ('finish', target_rejected, False),
-                                    ('begin', {'message': 'Forbidden'}, False)]:
+    # Commit 989188572 removed the begin-only mode gate: the effect='none' +
+    # trusted-error tuple is the authoritative pre-ledger marker in both
+    # begin and finish mode; only bodies lacking that marker still raise.
+    for mode, body, correctable in [('begin', rejected, True), ('finish', rejected, True),
+                                    ('begin', plan_rejected, True), ('finish', plan_rejected, True),
+                                    ('begin', relation_rejected, True), ('finish', relation_rejected, True),
+                                    ('begin', target_rejected, True), ('finish', target_rejected, True),
+                                    ('begin', {'message': 'Forbidden'}, False),
+                                    ('finish', {'message': 'Forbidden'}, False)]:
         with patch.object(guard.urllib.request, 'urlopen', side_effect=response(body)):
             if correctable:
                 assert guard.request({'mode': mode}) == body

@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"net"
@@ -35,6 +36,17 @@ func TestTaskForgeModuleUDSEndToEnd(t *testing.T) {
 	cfg.DBName = "work"
 	workDSN := cfg.FormatDSN()
 	ctx := context.Background()
+	// CI jobs may only provision res/ops; create the work schema the task
+	// module migrates into so the e2e run does not depend on an out-of-band
+	// mysql step.
+	admin, err := sql.Open("mysql", opsDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.ExecContext(ctx, "CREATE DATABASE IF NOT EXISTS work"); err != nil {
+		t.Fatalf("create work database: %v", err)
+	}
+	_ = admin.Close()
 	lg, _ := klog.New("error", os.Stderr)
 	if err := db.MigrateAll(ctx, resDSN, opsDSN, workDSN, "", "e2e-module", lg); err != nil {
 		t.Fatalf("migrate: %v", err)

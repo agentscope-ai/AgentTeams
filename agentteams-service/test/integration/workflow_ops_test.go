@@ -58,7 +58,7 @@ func TestWorkflowOpsHTTP(t *testing.T) {
 	if _, err := s.InstantiateProjectWorkflow(ctx, uid, "tpl-ap", 0, system); err != nil {
 		t.Fatalf("instantiate: %v", err)
 	}
-	if _, err := s.ReplaceProjectACL(ctx, uid, task.ACLUpdate{Members: []task.ACLMember{{PrincipalUID: "u1", Role: "admin"}}}, system); err != nil {
+	if _, err := s.ReplaceProjectACL(ctx, uid, task.ACLUpdate{Members: []task.ACLMember{{PrincipalUID: "u1", Role: "admin"}}}, system, ""); err != nil {
 		t.Fatalf("acl: %v", err)
 	}
 

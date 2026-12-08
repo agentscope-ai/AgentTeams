@@ -176,6 +176,21 @@ func coordinationPayload(e coordinationEvent) map[string]any {
 	}
 	return map[string]any{"user_id": user, "session_id": coordinationSession(e), "input": []any{map[string]any{"role": "user", "content": []any{map[string]any{"type": "text", "text": text}}}}, "channel_meta": meta, "request_context": map[string]any{"teamharness_coordination": meta}}
 }
+// coordinationRecipientFallback extracts the registered worker name from a
+// Matrix user id (@name:server) for stale-identity recovery. It refuses ids
+// that are not shaped like a Matrix localpart so routing cannot be guessed.
+func coordinationRecipientFallback(recipient string) (string, bool) {
+	if !strings.HasPrefix(recipient, "@") {
+		return "", false
+	}
+	body := strings.TrimPrefix(recipient, "@")
+	name, _, ok := strings.Cut(body, ":")
+	if !ok || name == "" || strings.ContainsAny(name, "@/\\ ") {
+		return "", false
+	}
+	return name, true
+}
+
 func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelivery, persist func() error) {
 	if d.Event.Kind == "assistant_digest" {
 		h.advanceAssistant(ctx, d)
@@ -194,14 +209,38 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 		}
 	}
 	e, err := h.resolve(ctx, d.Event, &authpkg.CallerIdentity{Role: d.Event.ActorRole, Username: d.Event.ActorName, Team: d.Event.Team})
-	if err != nil && !errors.Is(err, errCoordinationRejected) {
-		d.Error = "canonical routing unavailable"
+	if err != nil {
+		// A Worker's MatrixUserID can change while the registered worker
+		// name remains the same (room/pod recreation). Re-resolve the
+		// canonical recipient by the Matrix localpart instead of dropping
+		// the durable handoff forever. Only the same worker name is
+		// accepted; a genuinely different recipient stays ignored.
+		if fallback, ok := coordinationRecipientFallback(d.Event.Recipient); ok {
+			retryEvent := d.Event
+			retryEvent.Recipient = fallback
+			if retried, retryErr := h.resolve(ctx, retryEvent, &authpkg.CallerIdentity{Role: d.Event.ActorRole, Username: d.Event.ActorName, Team: d.Event.Team}); retryErr == nil {
+				e, err = retried, nil
+			}
+		}
+	}
+	if err != nil {
+		if errors.Is(err, errCoordinationRejected) {
+			d.Status = "ignored"
+			d.Error = "recipient or execution identity changed"
+		} else {
+			d.Error = "canonical routing unavailable"
+		}
 		return
 	}
-	if err != nil || e.Recipient != d.Event.Recipient {
-		d.Status = "ignored"
-		d.Error = "recipient or execution identity changed"
-		return
+	if e.Recipient != d.Event.Recipient {
+		oldName, _ := coordinationRecipientFallback(d.Event.Recipient)
+		if e.RecipientName == "" || oldName == "" || e.RecipientName != oldName {
+			d.Status = "ignored"
+			d.Error = "recipient or execution identity changed"
+			return
+		}
+		d.Event.Recipient = e.Recipient
+		d.Event.RecipientName = e.RecipientName
 	}
 	d.Event.ActorName = e.ActorName
 	p, t, err := h.state(ctx, e)

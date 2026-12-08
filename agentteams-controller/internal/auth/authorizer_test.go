@@ -504,7 +504,7 @@ func TestAuthorizer_WorkerTools_W8Boundary(t *testing.T) {
 
 // TestAuthorizer_AuditRead pins the audit route's role matrix (#1245):
 // L2 humans and team leaders may read at the authorizer level (the handler
-// is the team-scope boundary: ?team= mandatory, cross-team 404, 
+// is the team-scope boundary: ?team= mandatory, cross-team 404,
 // anti-probing); workers are denied; admin/manager pass by role baseline.
 func TestAuthorizer_AuditRead(t *testing.T) {
 	az := NewAuthorizer()
@@ -584,7 +584,7 @@ func TestAuthorizer_HumanL3WriteDenied(t *testing.T) {
 
 // TestAuthorizer_CodingRunsScoped pins the coding-run transcript visibility
 // boundary (GET /api/v1/coding-runs): L2 humans and team leaders READ (the
-// handler enforces the team-scope boundary and hides cross-team as 404 — 
+// handler enforces the team-scope boundary and hides cross-team as 404 —
 // anti-probing); workers are denied (they run the CLIs, they don't read
 // transcripts through the API). This is what the handler's visibleTaskPrefixes
 // L2 logic depends on — without the "coding-runs" case here, L2 callers are

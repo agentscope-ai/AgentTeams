@@ -82,11 +82,11 @@ var (
 // CliSpec (agentscope-ai/QwenPaw P1a registry) so both surfaces agree on
 // binary, package, settings location and auth detection.
 type codingCliSpec struct {
-	ID            string
-	NpmPackage    string
-	BinName       string
-	SettingsPath  string // ~ expanded at use time via the container shell
-	AuthDotPaths  []string
+	ID             string
+	NpmPackage     string
+	BinName        string
+	SettingsPath   string // ~ expanded at use time via the container shell
+	AuthDotPaths   []string
 	ExtraAuthFiles []string
 	// AuthEnvVars are container env vars whose non-empty value counts as
 	// configured auth (reported with method "env"). Qoder's headless auth
@@ -161,10 +161,10 @@ type CodingCliHandler struct {
 
 	// install tasks (in-memory; controller restart drops in-flight state,
 	// same property as the qwenpaw worker-side task map).
-	tasksMu    sync.Mutex
-	tasks      map[string]*codingCliInstallTask
-	taskSeq    int
-	lastPrune  time.Time
+	tasksMu   sync.Mutex
+	tasks     map[string]*codingCliInstallTask
+	taskSeq   int
+	lastPrune time.Time
 	// Protected by tasksMu; each entry covers the whole settings read/merge/write.
 	settingsBusy map[string]bool
 }
@@ -186,11 +186,11 @@ type codingCliInstallTask struct {
 // embedded mode), matching how lifecycle_handler resolves its backend.
 func NewCodingCliHandler(c client.Client, namespace, kubeMode string, ac *audit.Client, reg *backend.Registry) *CodingCliHandler {
 	h := &CodingCliHandler{
-		client:     c,
-		namespace:  namespace,
-		kubeMode:   kubeMode,
-		audit:      ac,
-		tasks:      map[string]*codingCliInstallTask{},
+		client:    c,
+		namespace: namespace,
+		kubeMode:  kubeMode,
+		audit:     ac,
+		tasks:     map[string]*codingCliInstallTask{},
 	}
 	// The worker name passed at call time is NOT a backend name — the
 	// backend is auto-detected. Treating the worker name as a backend name

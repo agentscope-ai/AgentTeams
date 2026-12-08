@@ -2299,7 +2299,7 @@ func openReadOnlySQLite(path string) (*sql.DB, error) {
 // non-SQLite db degrades to a non-200 status (never a 500). A store-
 // availability fault (oss.ErrStorageUnavailable) is reported through
 // storeErr so the caller answers 503 storage_unavailable — the db's state
-// is then unknown, not absent (a 404 would read as deletion, the 
+// is then unknown, not absent (a 404 would read as deletion, the
 // failure mode).
 func (h *ProjectHandler) readSpawnMessages(ctx context.Context, worker, sessionID string, limit int) (spawnMessagesResponse, int, error) {
 	resp := spawnMessagesResponse{SessionID: sessionID, Messages: make([]spawnMessage, 0)}

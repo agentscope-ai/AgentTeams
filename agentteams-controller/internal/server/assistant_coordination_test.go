@@ -3,7 +3,9 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http/httptest"
+	"os"
 	"path"
 	"strings"
 	"testing"
@@ -221,5 +223,135 @@ func TestAssistantControllerSchedulesOnlyDueWorkOnce(t *testing.T) {
 	h.scheduleAssistants(t.Context())
 	if count() != 1 {
 		t.Fatal("scheduler duplicated the same role/user cycle", count())
+	}
+}
+
+// runAssistantDigestAdvance admits a Teams digest delivery through enqueue,
+// announces it through the stubbed Matrix send and returns the stored object.
+func runAssistantDigestAdvance(t *testing.T, h *CoordinationHandler, caller *authpkg.CallerIdentity, route assistantRoute, ageCreated time.Duration) coordinationDelivery {
+	t.Helper()
+	state, err := h.assistant.contextState(t.Context(), route)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := coordinationEvent{Kind: "assistant_digest", DeliveryID: route.owner, OriginEventID: assistantRequestID(state), SourceRoute: map[string]any{"team": "alpha"}, Text: "untrusted"}
+	first, err := h.enqueue(t.Context(), input, caller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := coordinationPending + first.EventID + ".json"
+	b, err := h.deps.OSS.GetObject(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var delivery coordinationDelivery
+	if err := json.Unmarshal(b, &delivery); err != nil {
+		t.Fatal(err)
+	}
+	h.assistant.send = func(context.Context, string, string, string, string, map[string]any) (string, error) {
+		return "$wake", nil
+	}
+	h.advance(t.Context(), &delivery, func() error { return nil })
+	if delivery.Status != "running" || delivery.NativeID == "" {
+		t.Fatalf("delivery never entered the receipt wait: %+v", delivery)
+	}
+	if ageCreated != 0 {
+		delivery.Created = time.Now().UTC().Add(ageCreated)
+		data, _ := json.Marshal(delivery)
+		if err := h.deps.OSS.PutObject(t.Context(), key, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return delivery
+}
+
+func TestAssistantDigestReceiptTimeoutFailsAfterMaxAge(t *testing.T) {
+	t.Setenv("AGENTTEAMS_COORDINATION_MAX_AGE_SECONDS", "5")
+	h, caller, route := assistantFixture(t, "qwenpaw")
+	delivery := runAssistantDigestAdvance(t, h, caller, route, -time.Hour)
+	key := coordinationPending + delivery.Event.ID + ".json"
+	h.projectEvent = func(_ context.Context, _ coordinationEvent, _, _, _, suffix string, _ string) (string, error) {
+		return "evt-" + suffix, nil
+	}
+	h.step(t.Context(), key)
+	archived, err := h.deps.OSS.GetObject(t.Context(), coordinationDone+delivery.Event.ID+".json")
+	if err != nil {
+		t.Fatalf("timed-out delivery was not archived: %v", err)
+	}
+	var done coordinationDelivery
+	if err := json.Unmarshal(archived, &done); err != nil {
+		t.Fatal(err)
+	}
+	if done.Status != "failed" || done.FailureEventID == "" || !strings.Contains(done.Error, "assistant receipt timeout") {
+		t.Fatalf("timeout did not fail the delivery with a projected room event: %+v", done)
+	}
+	if _, err := h.deps.OSS.GetObject(t.Context(), key); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("pending face still holds the timed-out delivery")
+	}
+}
+
+func TestAssistantDigestWithinMaxAgeKeepsWaiting(t *testing.T) {
+	t.Setenv("AGENTTEAMS_COORDINATION_MAX_AGE_SECONDS", "3600")
+	h, caller, route := assistantFixture(t, "qwenpaw")
+	delivery := runAssistantDigestAdvance(t, h, caller, route, 0)
+	key := coordinationPending + delivery.Event.ID + ".json"
+	h.step(t.Context(), key)
+	b, err := h.deps.OSS.GetObject(t.Context(), key)
+	if err != nil {
+		t.Fatalf("object left the pending face before its receipt: %v", err)
+	}
+	var still coordinationDelivery
+	if err := json.Unmarshal(b, &still); err != nil {
+		t.Fatal(err)
+	}
+	if still.Status != "running" || still.NativeID == "" {
+		t.Fatalf("healthy receipt wait was disturbed: %+v", still)
+	}
+}
+
+func TestAssistantDigestDisabledMaxAgeKeepsLegacyWait(t *testing.T) {
+	t.Setenv("AGENTTEAMS_COORDINATION_MAX_AGE_SECONDS", "0")
+	h, caller, route := assistantFixture(t, "qwenpaw")
+	delivery := runAssistantDigestAdvance(t, h, caller, route, -time.Hour)
+	key := coordinationPending + delivery.Event.ID + ".json"
+	h.step(t.Context(), key)
+	b, err := h.deps.OSS.GetObject(t.Context(), key)
+	if err != nil {
+		t.Fatalf("object left the pending face in disabled mode: %v", err)
+	}
+	var still coordinationDelivery
+	if err := json.Unmarshal(b, &still); err != nil {
+		t.Fatal(err)
+	}
+	if still.Status != "running" {
+		t.Fatalf("disabled bound must preserve the legacy unbounded wait: %+v", still)
+	}
+}
+
+func TestAssistantReceiptDeadlineDoesNotTouchOtherKinds(t *testing.T) {
+	t.Setenv("AGENTTEAMS_COORDINATION_MAX_AGE_SECONDS", "5")
+	h, _ := coordinationFixture(t)
+	e := coordinationEvent{Kind: "task_assigned", ProjectID: "p1", TaskID: "t1", ID: "aa11bb22cc33dd44ee55ff66aa11bb22", DeliveryID: "d1", Recipient: "@worker:test", Actor: "@lead:test", RoomID: "!task:test"}
+	d := coordinationDelivery{Event: e, Transport: "matrix", Status: "running", NativeID: "matrix:$old", MatrixEventID: "$old", Created: time.Now().UTC().Add(-time.Hour)}
+	data, _ := json.Marshal(d)
+	key := coordinationPending + e.ID + ".json"
+	if err := h.deps.OSS.PutObject(t.Context(), key, data); err != nil {
+		t.Fatal(err)
+	}
+	h.step(t.Context(), key)
+	var stored coordinationDelivery
+	found := false
+	for _, k := range []string{key, coordinationDone + e.ID + ".json"} {
+		if b, err := h.deps.OSS.GetObject(t.Context(), k); err == nil {
+			_ = json.Unmarshal(b, &stored)
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("delivery vanished without a stored record")
+	}
+	if strings.Contains(stored.Error, "assistant receipt timeout") {
+		t.Fatalf("non-assistant delivery hit the assistant deadline: %+v", stored)
 	}
 }

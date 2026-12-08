@@ -4,15 +4,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/matrix"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss/ossfake"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskforge"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"strings"
 	"testing"
@@ -715,5 +718,82 @@ func TestMainTaskRejectsCrossMainChildAndUnacceptedClosure(t *testing.T) {
 		if _, err := h.resolve(context.Background(), e, caller); err == nil {
 			t.Fatal("cross-main child or unaccepted closure admitted")
 		}
+	}
+}
+
+// r1TestService stands up the fake task-service surface the coordination
+// tests point a service-authoritative backend at (DEF-COORD-503 face-1
+// tests): rows are served from the map by task id, missing ids answer 404.
+func r1TestService(t *testing.T, rows map[string]string) *r1TaskStateBackend {
+	t.Helper()
+	mux := http.NewServeMux()
+	for id, body := range rows {
+		mux.HandleFunc("GET /internal/v1/tasks/"+id, func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprint(w, body)
+		})
+	}
+	mux.HandleFunc("GET /internal/v1/{id}", func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"error":"task not found"}`, http.StatusNotFound)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	cl, err := taskforge.NewClient(srv.URL, "test-secret")
+	if err != nil {
+		t.Fatalf("taskforge.NewClient: %v", err)
+	}
+	return newR1TaskStateBackend(&R1Dependencies{Client: cl, Audience: "agentteams-service"}, newTaskStateMemoryStore())
+}
+
+// DEF-COORD-503 face 1+2: with a service-authoritative task-state backend
+// and NO task document in the object store at all, the main-task-form
+// task_assigned event resolves both documents from the service rows - the
+// face-2 row-column overlay (project_uid/assignee_id -> project_id/
+// assigned_to) carries the coordination identity that used to 503.
+func TestCoordinationMainTaskFormResolvesFromServiceRow(t *testing.T) {
+	h, store := coordinationFixture(t)
+	h.deps.TaskStateBackend = r1TestService(t, map[string]string{
+		"m-1": `{"id":"m-1","status":"active","task_kind":"main","team_id":"alpha","project_uid":"p1","metadata_json":{"task_id":"m-1","project_id":"p1","room_id":"!m:test","tasks":[{"task_id":"t-1","title":"Node"}]}}`,
+		"t-1": `{"id":"t-1","status":"assigned","project_uid":"p1","team_id":"alpha","main_task_id":"m-1","assignee_id":"@worker:test","metadata_json":{"notifyTxn":"delegate-1"}}`,
+	})
+	if b, err := store.GetObject(context.Background(), "teams/alpha/shared/tasks/t-1/meta.json"); err == nil {
+		t.Fatalf("premise violated: object store carries task document %q", string(b))
+	}
+	e, err := h.resolve(context.Background(), coordinationEvent{Kind: "task_assigned", ProjectID: "p1", MainTaskID: "m-1", TaskID: "t-1", DeliveryID: "delegate-1"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"})
+	if err != nil {
+		t.Fatalf("service-row resolve failed (DEF-COORD-503 chain): %v", err)
+	}
+	if e.Recipient != "@worker:test" || e.RoomID != "!m:test" || e.ProjectID != "p1" {
+		t.Fatalf("resolved event = %+v", e)
+	}
+}
+
+// DEF-COORD-503 face-1 fallback: a task whose row does not exist (pre-
+// cutover file-only task) still resolves from the classic object-store
+// document when the backend answers 404 - byte-compatible behavior with
+// the pre-fix file-mode path.
+func TestCoordinationTaskFormFallsBackToStoreOnRowMiss(t *testing.T) {
+	h, _ := coordinationFixture(t)
+	h.deps.TaskStateBackend = r1TestService(t, nil) // every id answers 404
+	e, err := h.resolve(context.Background(), coordinationEvent{Kind: "task_assigned", ProjectID: "p1", TaskID: "t1", DeliveryID: "delegate-1"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"})
+	if err != nil {
+		t.Fatalf("row-miss fallback resolve failed: %v", err)
+	}
+	if e.Recipient != "@worker:test" {
+		t.Fatalf("fallback event = %+v", e)
+	}
+}
+
+// DEF-COORD-503 face-1 no-line semantics: backend row missing AND no
+// object-store document = the classic os.ErrNotExist failure surfaces
+// unchanged (the conservative admission semantics stay).
+func TestCoordinationTaskFormNoLineKeepsClassicError(t *testing.T) {
+	h, _ := coordinationFixture(t)
+	h.deps.TaskStateBackend = r1TestService(t, nil)
+	_, err := h.resolve(context.Background(), coordinationEvent{Kind: "task_assigned", ProjectID: "p1", TaskID: "ghost", DeliveryID: "delegate-1"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"})
+	if err == nil {
+		t.Fatal("missing document admitted")
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected os.ErrNotExist semantics, got: %v", err)
 	}
 }

@@ -25,10 +25,10 @@ func testResp(code int, body string) *http.Response {
 }
 
 func testInstaller(artifact []byte, sha string) (*moduleInstaller, *http.Client) {
-	index := fmt.Sprintf(`{"schema":1,"channel":"beta","modules":{"teamharness":{"latest":"0.1.0","versions":{"0.1.0":{"artifacts":[{"name":"teamharness-0.1.0-qwenpaw.zip","sha256":"%s"}]}}}}}`, sha)
+	index := fmt.Sprintf(`{"schema":1,"channel":"stable","modules":{"teamharness":{"latest":"0.1.0","versions":{"0.1.0":{"artifacts":[{"name":"teamharness-0.1.0-qwenpaw.zip","sha256":"%s"}]}}}}}`, sha)
 	c := &http.Client{Transport: rtFunc(func(r *http.Request) (*http.Response, error) {
 		switch {
-		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/releases/beta/channels.json"):
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/releases/stable/channels.json"):
 			return testResp(200, index), nil
 		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/releases/teamharness/0.1.0/"):
 			return testResp(200, string(artifact)), nil
@@ -137,7 +137,7 @@ func TestInstallOneChannelMismatch(t *testing.T) {
 	sum := sha256.Sum256(artifact)
 	m, _ := testInstaller(artifact, hex.EncodeToString(sum[:]))
 	_, _, status, _ := m.installOne(context.Background(), "http://worker.test", "teamharness", moduleInstallRequest{
-		Source: "github", Repo: "o/r", Ref: "main", Channel: "stable", Version: "0.1.0",
+		Source: "github", Repo: "o/r", Ref: "main", Channel: "beta", Version: "0.1.0",
 	})
 	if status != 404 {
 		t.Fatalf("status=%d, want 404", status)
@@ -229,10 +229,10 @@ func TestIndexArtifactPrefersZip(t *testing.T) {
 func TestInstallOneUsesIndexPluginID(t *testing.T) {
 	artifact := moduleIdentityZip(t, "agentteams-matrix-channel", "0.1.0")
 	sum := sha256.Sum256(artifact)
-	index := fmt.Sprintf(`{"schema":1,"channel":"beta","modules":{"agentteams-matrix":{"latest":"0.1.0","pluginId":"agentteams-matrix-channel","kind":"bundle","versions":{"0.1.0":{"artifacts":[{"name":"agentteams-matrix-channel-0.1.0.zip","sha256":"%s"}]}}}}}`, hex.EncodeToString(sum[:]))
+	index := fmt.Sprintf(`{"schema":1,"channel":"stable","modules":{"agentteams-matrix":{"latest":"0.1.0","pluginId":"agentteams-matrix-channel","kind":"bundle","versions":{"0.1.0":{"artifacts":[{"name":"agentteams-matrix-channel-0.1.0.zip","sha256":"%s"}]}}}}}`, hex.EncodeToString(sum[:]))
 	c := &http.Client{Transport: rtFunc(func(r *http.Request) (*http.Response, error) {
 		switch {
-		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/releases/beta/channels.json"):
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/releases/stable/channels.json"):
 			return testResp(200, index), nil
 		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/releases/agentteams-matrix/0.1.0/"):
 			return testResp(200, string(artifact)), nil
@@ -256,10 +256,10 @@ func TestInstallOneUsesIndexPluginID(t *testing.T) {
 func TestInstallOneFailsWhenNotLoaded(t *testing.T) {
 	artifact := moduleIdentityZip(t, "teamharness", "0.1.0")
 	sum := sha256.Sum256(artifact)
-	index := fmt.Sprintf(`{"schema":1,"channel":"beta","modules":{"teamharness":{"latest":"0.1.0","versions":{"0.1.0":{"artifacts":[{"name":"teamharness-0.1.0-qwenpaw.zip","sha256":"%s"}]}}}}}`, hex.EncodeToString(sum[:]))
+	index := fmt.Sprintf(`{"schema":1,"channel":"stable","modules":{"teamharness":{"latest":"0.1.0","versions":{"0.1.0":{"artifacts":[{"name":"teamharness-0.1.0-qwenpaw.zip","sha256":"%s"}]}}}}}`, hex.EncodeToString(sum[:]))
 	c := &http.Client{Transport: rtFunc(func(r *http.Request) (*http.Response, error) {
 		switch {
-		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/releases/beta/channels.json"):
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/releases/stable/channels.json"):
 			return testResp(200, index), nil
 		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/releases/teamharness/0.1.0/"):
 			return testResp(200, string(artifact)), nil

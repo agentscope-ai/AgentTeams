@@ -72,13 +72,19 @@ func (h *CoordinationHandler) state(ctx context.Context, e coordinationEvent) (m
 	if e.Kind == "handoff" {
 		return map[string]any{}, map[string]any{}, nil
 	}
-	p, err := h.read(ctx, coordinationPlanPath(e, "meta.json"))
+	var p map[string]any
+	var err error
+	if e.MainTaskID != "" {
+		p, err = h.readTaskDocument(ctx, e.StorageTeam, e.MainTaskID)
+	} else {
+		p, err = h.read(ctx, coordinationPlanPath(e, "meta.json"))
+	}
 	if err != nil {
 		return nil, nil, err
 	}
 	t := map[string]any{}
 	if e.TaskID != "" {
-		t, err = h.read(ctx, path.Join("teams", e.StorageTeam, "shared/tasks", e.TaskID, "meta.json"))
+		t, err = h.readTaskDocument(ctx, e.StorageTeam, e.TaskID)
 	}
 	return p, t, err
 }
@@ -790,12 +796,22 @@ func (h *CoordinationHandler) taskResultPublicationPending(ctx context.Context, 
 		if !isSafeTaskID(id) {
 			return true, fmt.Errorf("invalid stage identity")
 		}
-		stage, err := h.read(ctx, path.Join("teams", e.StorageTeam, "shared/tasks", id, "meta.json"))
+		stage, err := h.readTaskDocument(ctx, e.StorageTeam, id)
 		if err != nil {
 			return true, err
 		}
 		execution := coordinationMap(stage, "execution")
 		checkpoint := coordinationMap(execution, "checkpoint")
+		if len(checkpoint) == 0 {
+			// The ordering contract ("the stage result must precede its files")
+			// only applies to a stage that recorded a result checkpoint. A
+			// runtime that never writes execution.checkpoint (or an R1 task
+			// document, which the service backend reconstructs without the
+			// residual) can never satisfy it; waiting on that stage used to hold
+			// the pending notification silently forever (no error, no native id,
+			// no Matrix post — the live pi-squad4 handoff was lost this way).
+			continue
+		}
 		if checkpoint["delivery"] != "delivered" || coordinationString(checkpoint, "reply_event") == "" {
 			return true, nil
 		}

@@ -5,15 +5,19 @@ This ledger records pending work, not proof of inference or Task completion.
 """
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import urllib.error
 from urllib.parse import quote
 
 from runtime_control import GROUP_CONTROL_EVENT
 from task_recovery import Recovery, RecoveryConflict, RecoveryUnavailable
+
+log = logging.getLogger(__name__)
 
 
 def matrix_event_key(room_id, event_id):
@@ -460,4 +464,99 @@ class WorkerMatrix:
         return self._message_view(identity["event_key"], self._message_update(identity["event_key"], self._message_owned(identity), "complete"))
 
     def message_cancel(self, identity):
+        """Mark an owned message's execution as cancelled without a room reply."""
         return self._message_view(identity["event_key"], self._message_update(identity["event_key"], self._message_owned(identity), "cancel"))
+
+
+# ---------------------------------------------------------------------------
+# Event-level poison isolation (SPEC-W3-POISON-EVENT-ISOLATION section 3).
+#
+# The shared Matrix cursor must never wedge on one event that can never be
+# processed. A deterministic identity conflict isolates its event on the
+# first failure; a transient conflict isolates it after repeated consecutive
+# failures. Isolated events stay out of later input batches so the cursor can
+# advance past them while the rest of the batch is retained.
+# ---------------------------------------------------------------------------
+
+POISON_LEDGER_LIMIT = 200
+TRANSIENT_POISON_THRESHOLD = 5
+DETERMINISTIC_IDENTITY_CONFLICT = "Task input has no unambiguous Worker/team/room identity"
+
+
+class MatrixSkipLedger:
+    """Bounded, durable skip ledger for isolated Matrix events.
+
+    Only already-isolated entries survive a restart: deterministic events
+    re-isolate on their first failure anyway, and transient accounting is
+    meaningful within one loop lifetime.
+    """
+
+    def __init__(self, path=None):
+        self.path = path or os.environ.get(
+            "AGENTTEAMS_MATRIX_SKIP_LEDGER", "/root/agentteams-fs/matrix_skip_ledger.json")
+        self.entries = {}
+        self._load()
+
+    def _load(self):
+        try:
+            with open(self.path) as handle:
+                data = json.load(handle)
+        except (OSError, ValueError):
+            self.entries = {}
+            return
+        entries = data.get("entries") if isinstance(data, dict) else None
+        if isinstance(entries, dict):
+            self.entries = {key: dict(value) for key, value in entries.items()
+                            if isinstance(value, dict) and value.get("poisoned_ts")}
+
+    def _persist(self):
+        ordered = sorted(self.entries.items(), key=lambda item: item[1].get("first_ts", ""))
+        while len(ordered) > POISON_LEDGER_LIMIT:
+            evicted, _ = ordered.pop(0)
+            self.entries.pop(evicted, None)
+            log.info("Matrix skip ledger full; evicted oldest isolated event %s", evicted)
+        try:
+            with open(self.path, "w") as handle:
+                json.dump({"entries": self.entries}, handle)
+        except OSError:
+            pass  # Persistence is best effort; the in-memory map still isolates.
+
+    def isolated(self, key):
+        entry = self.entries.get(key)
+        return bool(entry and entry.get("poisoned_ts"))
+
+    def record_failure(self, key, room_id, event_id, error):
+        """Record one event-level failure.
+
+        Returns True while the event should still be retried (the caller
+        re-raises the conflict); returns False the moment it is isolated so
+        the caller can let the rest of the batch proceed.
+        """
+        deterministic = DETERMINISTIC_IDENTITY_CONFLICT in str(error)
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        entry = self.entries.get(key) or {}
+        if entry.get("poisoned_ts"):
+            self.entries[key] = entry
+            return False
+        entry["event_id"] = event_id
+        entry["room_id"] = room_id
+        entry.setdefault("first_ts", now)
+        entry["consecutive_failures"] = int(entry.get("consecutive_failures", 0)) + 1
+        entry["error_class"] = type(error).__name__
+        threshold = 1 if deterministic else TRANSIENT_POISON_THRESHOLD
+        if entry["consecutive_failures"] >= threshold:
+            entry["poisoned_ts"] = now
+            self.entries[key] = entry
+            self._persist()
+            return False
+        self.entries[key] = entry
+        self._persist()
+        return True
+
+    def clear_failure(self, key):
+        """A successful preparation resets transient failure accounting."""
+        entry = self.entries.get(key)
+        if entry and not entry.get("poisoned_ts"):
+            self.entries.pop(key, None)
+            self._persist()
+

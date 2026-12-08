@@ -73,27 +73,6 @@ func TestPutTaskMeta_WorkerPreservesReorderedReview(t *testing.T) {
 	}
 }
 
-func taskMeta(extra map[string]any) map[string]any {
-	meta := map[string]any{
-		"task_id":    "t1",
-		"project_id": "p1",
-		"status":     "in_progress",
-		"room_id":    "!room:example.org",
-	}
-	for key, value := range extra {
-		meta[key] = value
-	}
-	return meta
-}
-
-func taskMetaBody(meta map[string]any) string {
-	raw, err := json.Marshal(meta)
-	if err != nil {
-		panic(err)
-	}
-	return string(raw)
-}
-
 func putTaskMetaRequest(t *testing.T, h *ProjectHandler, taskID, ifMatch, body string, caller *authpkg.CallerIdentity) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPut, "/api/v1/tasks/"+taskID+"/meta", strings.NewReader(body))
@@ -418,28 +397,6 @@ func TestPutTaskMeta_HTTPChainRegistersRouteAndWorkerWrites(t *testing.T) {
 
 const standaloneTaskMetaKey = "shared/tasks/t1/meta.json"
 
-func taskMetaETag(t *testing.T, store *ossfake.Memory, key string) string {
-	t.Helper()
-	read, err := store.StatMeta(context.Background(), key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return read.ETag
-}
-
-// teamWithRoster is a Team CR carrying a human roster: two members (luo,
-// zhang) and the team admin — the identities a leader/operator close may
-// name as the human decider.
-func teamWithRoster(name string) *v1beta1.Team {
-	tm := team(name)
-	tm.Spec.HumanMembers = []v1beta1.TeamMemberSpec{
-		{Name: "luo", MatrixUserID: "@luo:example.test"},
-		{Name: "zhang", MatrixUserID: "@zhang:example.test"},
-	}
-	tm.Spec.Admin = &v1beta1.TeamAdminSpec{Name: "ops-admin", MatrixUserID: "@ops-admin:example.test"}
-	return tm
-}
-
 // humanCR is a Human CR pinning the Matrix identity of a human member.
 func humanCR(name, matrixUserID string) *v1beta1.Human {
 	return &v1beta1.Human{
@@ -721,43 +678,6 @@ func TestPutTaskMeta_WorkerStatusTransition(t *testing.T) {
 	rec = putTaskMetaRequest(t, h, "t1", taskMetaETag(t, store, taskMetaKey), taskMetaBody(submittedBody), worker)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("in_progress -> submitted as worker -> %d %s, want 200", rec.Code, rec.Body.String())
-	}
-}
-
-func TestPutTaskMeta_LeaderPreparesReassignmentBeforeExecution(t *testing.T) {
-	leader := &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "alpha-lead", Team: "alpha-team"}
-	worker := &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "alpha-dev", Team: "alpha-team"}
-	for _, tc := range []struct {
-		name   string
-		caller *authpkg.CallerIdentity
-		change func(before, after map[string]any)
-		want   int
-	}{
-		{"leader reassigns", leader, nil, http.StatusOK},
-		{"worker reassigns", worker, nil, http.StatusForbidden},
-		{"old notification transaction", leader, func(_, after map[string]any) { after["notifyTxn"] = "old-notify" }, http.StatusForbidden},
-		{"old assignment event", leader, func(_, after map[string]any) { after["eventId"] = "$old" }, http.StatusForbidden},
-		{"same assignee", leader, func(_, after map[string]any) { after["assigned_to"] = "@alpha-dev:example.test" }, http.StatusForbidden},
-		{"execution already claimed", leader, func(before, after map[string]any) {
-			execution := map[string]any{"generation": 1, "state": "active"}
-			before["execution"], after["execution"] = execution, execution
-		}, http.StatusForbidden},
-		{"acknowledged", leader, func(before, _ map[string]any) { before["status"] = "in_progress" }, http.StatusForbidden},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			store := ossfake.NewMemory()
-			h := newProjectTestHandler(t, store, teamWithRoster("alpha-team"))
-			before := taskMeta(map[string]any{"status": "assigned", "assigned_to": "@alpha-dev:example.test", "notifyTxn": "old-notify", "eventId": "$old"})
-			after := taskMeta(map[string]any{"status": "prepared", "assigned_to": "@alpha-qa:example.test", "notifyTxn": "next-notify"})
-			if tc.change != nil {
-				tc.change(before, after)
-			}
-			putTask(store, taskMetaKey, before)
-			rec := putTaskMetaRequest(t, h, "t1", taskMetaETag(t, store, taskMetaKey), taskMetaBody(after), tc.caller)
-			if rec.Code != tc.want {
-				t.Fatalf("prepare reassignment: %d %s, want %d", rec.Code, rec.Body, tc.want)
-			}
-		})
 	}
 }
 
@@ -1576,4 +1496,214 @@ func stringSetEqual(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+// =====================================================================
+// W5 stop window (U4-1) — the stop-meta-writes policy on the task-meta
+// commit
+// =====================================================================
+//
+// With the W5 stop window on, the task's meta.json is no longer the write
+// authority: PutTaskMeta refuses every commit — create-if-absent
+// (If-None-Match: *) and If-Match update alike — with the same
+// 409/meta_writes_stopped body the project meta commit returns, before the
+// body is read, and the stored object never changes. With the flag off (the
+// default) both commit paths behave exactly as before.
+
+func TestPutTaskMeta_StopMetaWrites_RefusesUpdate(t *testing.T) {
+	store := ossfake.NewMemory()
+	putTask(store, taskMetaKey, taskMeta(nil))
+	before, err := store.GetObject(context.Background(), taskMetaKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h.SetMetaWritePolicy(false, true)
+	worker := &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "alpha-dev", Team: "alpha-team"}
+
+	rec := putTaskMetaRequest(t, h, "t1", taskMetaETag(t, store, taskMetaKey),
+		taskMetaBody(taskMeta(map[string]any{"progress": "mine"})), worker)
+
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "meta_writes_stopped") {
+		t.Fatalf("status=%d, want 409 meta_writes_stopped; body=%s", rec.Code, rec.Body.String())
+	}
+	after, err := store.GetObject(context.Background(), taskMetaKey)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("stored meta changed despite stop: before=%s after=%s err=%v", before, after, err)
+	}
+}
+
+func TestPutTaskMeta_StopMetaWrites_RefusesCreate(t *testing.T) {
+	store := ossfake.NewMemory()
+	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h.SetMetaWritePolicy(false, true)
+	worker := &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "alpha-dev", Team: "alpha-team"}
+
+	rec := putTaskMetaCreateRequest(t, h, "t1", "alpha-team", taskMetaBody(taskMeta(nil)), worker)
+
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "meta_writes_stopped") {
+		t.Fatalf("status=%d, want 409 meta_writes_stopped; body=%s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || resp.Code != "meta_writes_stopped" {
+		t.Fatalf("409 body=%s, want code=meta_writes_stopped", rec.Body.String())
+	}
+	if _, err := store.StatMeta(context.Background(), taskMetaKey); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("create wrote the object despite stop: %v", err)
+	}
+}
+
+func TestPutTaskMeta_StopMetaWrites_DefaultOffUnchanged(t *testing.T) {
+	// stop=false is the default: both commit paths behave exactly as before
+	// the W5 window existed.
+	store := ossfake.NewMemory()
+	putTask(store, taskMetaKey, taskMeta(nil))
+	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h.SetMetaWritePolicy(false, false)
+	worker := &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "alpha-dev", Team: "alpha-team"}
+
+	rec := putTaskMetaRequest(t, h, "t1", taskMetaETag(t, store, taskMetaKey),
+		taskMetaBody(taskMeta(map[string]any{"progress": "still writable"})), worker)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update status=%d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	stored, err := store.GetObject(context.Background(), taskMetaKey)
+	if err != nil || !strings.Contains(string(stored), "still writable") {
+		t.Fatalf("update not committed: %q err=%v", stored, err)
+	}
+
+	store = ossfake.NewMemory()
+	h = newProjectTestHandler(t, store, team("alpha-team"))
+	h.SetMetaWritePolicy(false, false)
+	rec = putTaskMetaCreateRequest(t, h, "t1", "alpha-team", taskMetaBody(taskMeta(nil)), worker)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create status=%d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	if _, err := store.StatMeta(context.Background(), taskMetaKey); err != nil {
+		t.Fatalf("create not committed: %v", err)
+	}
+}
+
+// TestPutTaskMeta_StopMetaWrites_WiredThroughHTTPServer proves the policy
+// reaches the task meta route through the real ServerDeps wiring
+// (deps.TaskForgeStopMetaWrites -> ProjectHandler.SetMetaWritePolicy ->
+// PutTaskMeta), not just a directly-set handler field.
+func TestPutTaskMeta_StopMetaWrites_WiredThroughHTTPServer(t *testing.T) {
+	store := ossfake.NewMemory()
+	putTask(store, taskMetaKey, taskMeta(nil))
+	before, err := store.GetObject(context.Background(), taskMetaKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k8s := fake.NewClientBuilder().
+		WithScheme(newProjectTestScheme(t)).
+		WithRuntimeObjects(team("alpha-team")).
+		Build()
+	worker := &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "alpha-dev", Team: "alpha-team"}
+	mw := authpkg.NewMiddleware(&roleAuthenticator{identity: worker}, nil, authpkg.NewAuthorizer(), k8s, "default")
+	var ossStore oss.StorageClient = &mcLikeOSS{Memory: store}
+	srv := NewHTTPServer(":0", ServerDeps{Client: k8s, Namespace: "default", OSS: ossStore, AuthMw: mw, TaskForgeStopMetaWrites: true})
+
+	read, err := store.StatMeta(context.Background(), taskMetaKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// If-Match update through the real mux.
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/tasks/t1/meta", strings.NewReader(taskMetaBody(taskMeta(map[string]any{"progress": "chain"}))))
+	req.Header.Set("Authorization", "Bearer sa-token")
+	req.Header.Set("If-Match", read.ETag)
+	rec := httptest.NewRecorder()
+	srv.Mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "meta_writes_stopped") {
+		t.Fatalf("wired stop (update): status=%d, want 409 meta_writes_stopped; body=%s", rec.Code, rec.Body.String())
+	}
+	after, err := store.GetObject(context.Background(), taskMetaKey)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("wired stop did not protect the object: before=%s after=%s err=%v", before, after, err)
+	}
+
+	// If-None-Match: * create through the same chain.
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/tasks/t9/meta?team=alpha-team", strings.NewReader(taskMetaBody(taskMeta(nil))))
+	req.Header.Set("Authorization", "Bearer sa-token")
+	req.Header.Set("If-None-Match", "*")
+	rec = httptest.NewRecorder()
+	srv.Mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "meta_writes_stopped") {
+		t.Fatalf("wired stop (create): status=%d, want 409 meta_writes_stopped; body=%s", rec.Code, rec.Body.String())
+	}
+	if _, err := store.StatMeta(context.Background(), "teams/alpha-team/shared/tasks/t9/meta.json"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("wired stop (create) wrote the object: %v", err)
+	}
+} // F6 layer-4: a Controller-created child arrives without plan membership —
+// the DAG expansion creates the task record, not meta.json, so create-if-absent
+// carries no main_task_id and no later commit may add it (acceptance and
+// completion were structurally dead). The first-time binding (empty -> value)
+// is therefore permitted for the coordinating main task's owner or a decider;
+// an established binding stays immutable for everyone.
+func TestPutTaskMeta_FirstTimeMainTaskBinding(t *testing.T) {
+	const childKey = "teams/alpha-team/shared/tasks/child1/meta.json"
+	store := ossfake.NewMemory()
+	for key, raw := range map[string]string{
+		"teams/alpha-team/shared/tasks/main1/meta.json": `{"task_id":"main1","task_kind":"main","team_id":"alpha-team","assigned_to":"alpha-dev","status":"in_progress"}`,
+		childKey: `{"task_id":"child1","status":"submitted","submission_id":"s1"}`,
+	} {
+		if err := store.PutObject(context.Background(), key, []byte(raw)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := newProjectTestHandler(t, store, team("alpha-team"))
+	owner := &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "alpha-dev", Team: "alpha-team"}
+	stranger := &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "alpha-test", Team: "alpha-team"}
+	manager := &authpkg.CallerIdentity{Role: authpkg.RoleManager, Username: "manager", Team: "alpha-team"}
+
+	bind := func(caller *authpkg.CallerIdentity, mainID string) *httptest.ResponseRecorder {
+		return putTaskMetaRequest(t, h, "child1", taskMetaETag(t, store, childKey),
+			`{"task_id":"child1","status":"submitted","submission_id":"s1","main_task_id":"`+mainID+`"}`, caller)
+	}
+
+	// A non-owner may not perform the first binding; the object stays clean.
+	if rec := bind(stranger, "main1"); rec.Code != http.StatusForbidden {
+		t.Fatalf("stranger first bind -> %d %s, want 403", rec.Code, rec.Body.String())
+	}
+	if data, _ := store.GetObject(context.Background(), childKey); bytes.Contains(data, []byte("main_task_id")) {
+		t.Fatal("stranger first bind wrote the object")
+	}
+
+	// A decider may bind without owning the main task.
+	if rec := bind(manager, "main1"); rec.Code != http.StatusOK {
+		t.Fatalf("manager first bind -> %d %s, want 200", rec.Code, rec.Body.String())
+	}
+
+	// The established binding is immutable: even the owner cannot reassign.
+	if rec := bind(owner, "main2"); rec.Code != http.StatusForbidden {
+		t.Fatalf("owner reassign -> %d %s, want 403", rec.Code, rec.Body.String())
+	}
+
+	// Binding to a main task that does not exist fails closed.
+	ghostKey := "teams/alpha-team/shared/tasks/child2/meta.json"
+	if err := store.PutObject(context.Background(), ghostKey,
+		[]byte(`{"task_id":"child2","status":"submitted","submission_id":"s2"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if rec := putTaskMetaRequest(t, h, "child2", taskMetaETag(t, store, ghostKey),
+		`{"task_id":"child2","status":"submitted","submission_id":"s2","main_task_id":"ghost"}`, owner); rec.Code != http.StatusForbidden {
+		t.Fatalf("ghost main bind -> %d %s, want 403", rec.Code, rec.Body.String())
+	}
+
+	// The owner performs the first binding; the write lands.
+	okKey := "teams/alpha-team/shared/tasks/child3/meta.json"
+	if err := store.PutObject(context.Background(), okKey,
+		[]byte(`{"task_id":"child3","status":"submitted","submission_id":"s3"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if rec := putTaskMetaRequest(t, h, "child3", taskMetaETag(t, store, okKey),
+		`{"task_id":"child3","status":"submitted","submission_id":"s3","main_task_id":"main1"}`, owner); rec.Code != http.StatusOK {
+		t.Fatalf("owner first bind -> %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	data, err := store.GetObject(context.Background(), okKey)
+	if err != nil || !bytes.Contains(data, []byte(`"main_task_id":"main1"`)) {
+		t.Fatalf("owner first bind not reflected: %s err=%v", data, err)
+	}
 }

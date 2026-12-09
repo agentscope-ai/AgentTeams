@@ -708,6 +708,16 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 		mw.RequireAuthz(authpkg.ActionUpdate, "module", nameFn)(
 			http.HandlerFunc(rh.WorkerPackages(deps.KubeMode, deps.ContainerPrefix, "disable", pkgKeyLoader))))
 
+	// --- Pi extension detail (Pi runtime only; read-only inventory of the
+	// worker's .pi agent state through one container exec — baked template
+	// extensions, agent extensions with their MCP server declarations, and
+	// the model provider config with redacted credentials; see
+	// worker_pi_detail.go). Same boundary discipline as the package read
+	// side: ActionGet on "worker", team scope in the handler, embedded
+	// only, uniform 503 in kube mode. ---
+	pidh := NewPiDetailHandler(deps.Client, deps.Namespace, deps.KubeMode, deps.Backend)
+	mux.Handle("GET /api/v1/workers/{name}/pi-detail", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(http.HandlerFunc(pidh.List)))
+
 	// --- DSH profile plugins (deepseek-harness workers only; controller-side
 	// management through the dsh plugin CLI via container exec — the headless
 	// profile has no worker-side management surface; see

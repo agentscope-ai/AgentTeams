@@ -34,6 +34,9 @@ func (r serviceAcceptReader) DeleteProjectRoom(context.Context, string, string) 
 func (r serviceAcceptReader) GetProjectEvents(context.Context, string, int, string) ([]byte, error) {
 	return nil, errors.New("unused")
 }
+func (r serviceAcceptReader) GetProjectHistory(context.Context, string) ([]byte, error) {
+	return nil, errors.New("unused")
+}
 
 // The R1 gateway sends accept straight to the service, so the controller never
 // runs the legacy review write path that queues the main-task closure. The

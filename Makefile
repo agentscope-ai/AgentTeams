@@ -111,7 +111,7 @@ LINES          ?= 50
 
 # ---------- Phony targets ----------
 
-.PHONY: all build build-openclaw-base build-agentteams-controller build-agentteams-service build-embedded build-manager build-manager-qwenpaw build-worker build-hermes-worker build-openhuman-worker \
+.PHONY: all build build-openclaw-base build-agentteams-controller build-agentteams-service build-agentteams-service-pc build-embedded build-manager build-manager-qwenpaw build-worker build-hermes-worker build-openhuman-worker \
         build-qwenpaw-worker build-deepseek-harness-worker \
         tag push push-openclaw-base push-agentteams-controller push-agentteams-service push-embedded push-manager push-manager-qwenpaw push-worker push-hermes-worker push-openhuman-worker \
         push-qwenpaw-worker push-deepseek-harness-worker push-openclaw-base-platform push-openclaw-base-manifest \
@@ -198,6 +198,13 @@ build-opencode-worker: build-agentteams-controller ## Build experimental OpenCod
 build-agentteams-service: ## Build agentteams-service image
 	@echo "==> Building agentteams-service image: $(LOCAL_SERVICE)"
 	docker build $(PLATFORM_FLAG) $(DOCKER_BUILD_ARGS) \
+		-t $(LOCAL_SERVICE) \
+		./agentteams-service/
+
+build-agentteams-service-pc: ## Build agentteams-service image with the PowerContext runtime (opt-in variant)
+	@echo "==> Building agentteams-service (powercontext) image: $(LOCAL_SERVICE)"
+	docker build $(PLATFORM_FLAG) $(DOCKER_BUILD_ARGS) \
+		-f ./agentteams-service/Dockerfile.powercontext \
 		-t $(LOCAL_SERVICE) \
 		./agentteams-service/
 

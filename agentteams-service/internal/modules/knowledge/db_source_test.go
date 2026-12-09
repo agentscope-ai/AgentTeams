@@ -595,3 +595,29 @@ func TestDBSourceReindexDelegates(t *testing.T) {
 		t.Fatalf("expectations: %v", err)
 	}
 }
+
+// TestDBSourceTreeNullTitleAndVersion guards the d41 baseline rows:
+// knowledge_nodes.title and .version are nullable in the schema
+// (migrations/mem/0004) and legacy rows carry NULL in both. Scanning
+// them into plain string/int64 fails with "converting NULL to
+// string is unsupported" and every read route of that scope 500s.
+func TestDBSourceTreeNullTitleAndVersion(t *testing.T) {
+	db, mock := newMockDB(t)
+	src := NewDBSource(db, nil, testLog())
+	updatedAt := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
+	mockMeta := `{"group":"memory","node_scope":"agent:w1","origin_agent":"w1"}`
+	scopeExists(mock, "agent", "w1", 1)
+	rows := sqlmock.NewRows(nodeCols)
+	rows.AddRow("n-1", "memory", "memory/row.md", nil, nil, mockMeta, updatedAt)
+	mock.ExpectQuery(selNodesDB).WithArgs("agent", "w1").WillReturnRows(rows)
+	page, err := src.Tree(context.Background(), "agent:w1", "", "")
+	if err != nil {
+		t.Fatalf("Tree over NULL title/version row: %v", err)
+	}
+	if len(page.Nodes) != 1 {
+		t.Fatalf("nodes = %d, want 1", len(page.Nodes))
+	}
+	if page.Nodes[0].Label != "n-1" {
+		t.Errorf("Label = %q, want node-id fallback %q", page.Nodes[0].Label, "n-1")
+	}
+}

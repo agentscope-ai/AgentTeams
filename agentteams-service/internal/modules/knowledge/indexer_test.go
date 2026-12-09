@@ -629,6 +629,31 @@ func TestIndexerReindexAgentScope(t *testing.T) {
 	}
 }
 
+// TestIndexerReindexNullBaselineRow guards the reindex path against the
+// same d41 baseline rows: a knowledge_nodes row with NULL title and
+// NULL version must survive the pre-rebuild loadProjection scan
+// instead of failing Reindex with a SQL scan error.
+func TestIndexerReindexNullBaselineRow(t *testing.T) {
+	x, mock, built, _, lastMod := reindexAgentFixture(t)
+	nodeRows := sqlmock.NewRows([]string{"node_id", "kind", "path", "title", "version", "meta", "updated_at"})
+	nodeRows.AddRow(built[0].node.ID, built[0].node.Kind, built[0].node.Path, nil, nil, built[0].meta, lastMod)
+	edgeRows := sqlmock.NewRows([]string{"src_id", "dst_id", "kind"})
+	mock.ExpectQuery(selNodesIdx).WithArgs("agent", "w1").WillReturnRows(nodeRows)
+	mock.ExpectQuery(selEdges).WithArgs("agent", "w1").WillReturnRows(edgeRows)
+	mock.ExpectBegin()
+	mock.ExpectExec(delNodes).WithArgs("agent", "w1").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(delEdges).WithArgs("agent", "w1").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(insNodes).WithArgs("agent", "w1", built[0].node.ID, built[0].node.Kind, built[0].node.Path, built[0].node.Label, int64(0), built[0].meta, lastMod).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+	if _, err := x.Reindex(context.Background(), "agent:w1"); err != nil {
+		t.Fatalf("Reindex over NULL baseline row: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("expectations: %v", err)
+	}
+}
+
 func TestIndexerReindexNewScope(t *testing.T) {
 	x, mock, built, _, lastMod := reindexAgentFixture(t)
 	mock.ExpectQuery(selNodesIdx).WithArgs("agent", "w1").

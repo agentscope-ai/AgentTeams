@@ -591,15 +591,16 @@ func (ix *Indexer) loadProjection(ctx context.Context, kind ScopeKind, owner str
 	var nodes []Node
 	for rows.Next() {
 		var (
-			nodeID, k, path, title string
-			ver                    int64
-			metaRaw                sql.NullString
-			updatedAt              time.Time
+			nodeID, k, path string
+			title           sql.NullString
+			ver             sql.NullInt64
+			metaRaw         sql.NullString
+			updatedAt       time.Time
 		)
 		if err := rows.Scan(&nodeID, &k, &path, &title, &ver, &metaRaw, &updatedAt); err != nil {
 			return nil, nil, fmt.Errorf("knowledge/indexer: scan knowledge node: %w", err)
 		}
-		node, _ := nodeFromRow(scopeID, nodeID, k, path, title, ver, metaRaw.String, updatedAt)
+		node, _ := nodeFromRow(scopeID, nodeID, k, path, title.String, ver.Int64, metaRaw.String, updatedAt)
 		nodes = append(nodes, node)
 	}
 	if err := rows.Err(); err != nil {

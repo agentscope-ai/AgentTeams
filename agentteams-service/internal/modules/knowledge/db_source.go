@@ -482,15 +482,16 @@ func (s *DBSource) loadNodes(ctx context.Context, kind ScopeKind, owner string) 
 	var out []indexedNode
 	for rows.Next() {
 		var (
-			nodeID, k, path, title string
-			ver                    int64
-			metaRaw                sql.NullString
-			updatedAt              time.Time
+			nodeID, k, path string
+			title           sql.NullString
+			ver             sql.NullInt64
+			metaRaw         sql.NullString
+			updatedAt       time.Time
 		)
 		if err := rows.Scan(&nodeID, &k, &path, &title, &ver, &metaRaw, &updatedAt); err != nil {
 			return nil, fmt.Errorf("knowledge/db: scan node %s: %w", scopeID, err)
 		}
-		node, meta := nodeFromRow(scopeID, nodeID, k, path, title, ver, metaRaw.String, updatedAt)
+		node, meta := nodeFromRow(scopeID, nodeID, k, path, title.String, ver.Int64, metaRaw.String, updatedAt)
 		out = append(out, indexedNode{Node: node, meta: meta})
 	}
 	if err := rows.Err(); err != nil {

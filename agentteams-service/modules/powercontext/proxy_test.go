@@ -69,6 +69,45 @@ func TestProxyScopeGuard(t *testing.T) {
 	}
 }
 
+// TestProxyScopeCreationBypassesGuard pins the scope-creation carve-out:
+// POST /internal/v1/mem/scopes names the new scope only in the body, so the
+// scope guard (which requires an existing pc_anchors row) must not run;
+// the request must reach the upstream PC server. A `break`-out-of-switch
+// version of this guard rejected first-time scope creation with 403
+// "scope is not anchored", which made every gateway first-write fail with
+// 403 "access to this anchor is forbidden".
+func TestProxyScopeCreationBypassesGuard(t *testing.T) {
+	dir := t.TempDir()
+	socket := filepath.Join(dir, "pc.sock")
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var gotPath, gotBody string
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		raw, _ := io.ReadAll(r.Body)
+		gotBody = string(raw)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})}
+	go server.Serve(ln)
+	defer server.Close()
+	p := &Proxy{Socket: socket, ScopeGuard: fakeGuard{ok: false}}
+	req := httptest.NewRequest(http.MethodPost, "/internal/v1/mem/scopes",
+		strings.NewReader(`{"scope_id":"scp_new","anchor_type":"agent","anchor_id":"a1"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	p.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("scope creation with unanchored body scope_id = %d body=%s, want 200 (upstream reached)", rec.Code, rec.Body.String())
+	}
+	if gotPath != "/v1/scopes" || !strings.Contains(gotBody, `"scope_id":"scp_new"`) {
+		t.Fatalf("upstream = %q body=%q, want POST /v1/scopes with body scope_id", gotPath, gotBody)
+	}
+}
+
 type fakeActors struct{ scope string }
 
 func (f fakeActors) ScopeForString(context.Context, string, string) (string, error) {

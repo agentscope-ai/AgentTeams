@@ -217,20 +217,24 @@ func (p *Proxy) handle(w http.ResponseWriter, r *http.Request) {
 		scopeID = asString(reqBody["scope_id"])
 	}
 	if p.ScopeGuard != nil {
+		// POST /v1/scopes creates the scope named in the body: there is no
+		// pc_anchors row yet (the gateway registers it right after creation
+		// returns), so the guard must not run. GET /v1/capabilities has no
+		// scope dimension at all.
+		needsScope := true
 		switch rt.up[1] {
 		case "scopes":
 			if len(rt.up) == 2 && rt.method == http.MethodPost {
-				break // scope creation: no scope to guard yet
+				needsScope = false
 			}
 		case "capabilities":
-			// Global capability report: no scope dimension, so no guard.
-		default:
+			needsScope = false
+		}
+		if needsScope {
 			if scopeID == "" {
 				httputil.WriteError(w, http.StatusBadRequest, httputil.CodeInvalidRequest, "scope_id is required")
 				return
 			}
-		}
-		if scopeID != "" {
 			ok, err := p.ScopeGuard.Exists(r.Context(), scopeID)
 			if err != nil {
 				httputil.WriteError(w, http.StatusInternalServerError, httputil.CodeInternal, "scope lookup failed")

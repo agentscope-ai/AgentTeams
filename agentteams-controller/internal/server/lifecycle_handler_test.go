@@ -856,3 +856,161 @@ func TestLifecycleSkillHotReloadFollowsRunningWorkerSpec(t *testing.T) {
 	ready(`{"skillHotReload":true}`, true)
 	ready(`{"skillHotReload":false}`, false)
 }
+
+// issue #1823: externally managed workers (containerManaged=false) must not
+// receive lifecycle results the controller cannot actually deliver.
+
+func TestLifecycleSleepExternallyManagedRefuses(t *testing.T) {
+	falsy := false
+	scheme := newLifecycleTestScheme(t)
+	worker := &v1beta1.Worker{
+		ObjectMeta: metav1.ObjectMeta{Name: "alpha-dev", Namespace: "default"},
+		Spec:       v1beta1.WorkerSpec{ContainerManaged: &falsy},
+		Status:     v1beta1.WorkerStatus{Phase: "Running"},
+	}
+	running := "Running"
+	worker.Spec.State = &running
+	k8sClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&v1beta1.Worker{}).
+		WithObjects(worker).
+		Build()
+	backendStub := &stubWorkerBackend{status: backend.StatusStopped}
+	handler := NewLifecycleHandler(k8sClient, backend.NewRegistry([]backend.WorkerBackend{backendStub}), "default")
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/workers/alpha-dev/sleep", nil)
+	req.SetPathValue("name", "alpha-dev")
+	rec := httptest.NewRecorder()
+
+	handler.Sleep(rec, req)
+
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected status %d, got %d: %s", http.StatusConflict, rec.Code, rec.Body.String())
+	}
+	if backendStub.stopCalls != 0 {
+		t.Fatalf("expected zero stop calls for externally managed worker, got %d", backendStub.stopCalls)
+	}
+	var updated v1beta1.Worker
+	if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: "alpha-dev", Namespace: "default"}, &updated); err != nil {
+		t.Fatalf("get worker: %v", err)
+	}
+	if updated.Status.Phase != "Running" {
+		t.Fatalf("phase must stay Running, got %q", updated.Status.Phase)
+	}
+	if updated.Spec.DesiredState() != "Running" {
+		t.Fatalf("spec.state must stay Running, got %q", updated.Spec.DesiredState())
+	}
+}
+
+func TestLifecycleRestartExternallyManagedRefuses(t *testing.T) {
+	falsy := false
+	scheme := newLifecycleTestScheme(t)
+	worker := &v1beta1.Worker{
+		ObjectMeta: metav1.ObjectMeta{Name: "alpha-dev", Namespace: "default"},
+		Spec:       v1beta1.WorkerSpec{ContainerManaged: &falsy},
+		Status:     v1beta1.WorkerStatus{Phase: "Running"},
+	}
+	running := "Running"
+	worker.Spec.State = &running
+	k8sClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&v1beta1.Worker{}).
+		WithObjects(worker).
+		Build()
+	backendStub := &stubWorkerBackend{status: backend.StatusRunning}
+	handler := NewLifecycleHandler(k8sClient, backend.NewRegistry([]backend.WorkerBackend{backendStub}), "default")
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/workers/alpha-dev/restart", nil)
+	req.SetPathValue("name", "alpha-dev")
+	rec := httptest.NewRecorder()
+
+	handler.Restart(rec, req)
+
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected status %d, got %d: %s", http.StatusConflict, rec.Code, rec.Body.String())
+	}
+	if backendStub.stopCalls != 0 || backendStub.startCalls != 0 {
+		t.Fatalf("expected no backend calls, got stop=%d start=%d", backendStub.stopCalls, backendStub.startCalls)
+	}
+	var updated v1beta1.Worker
+	if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: "alpha-dev", Namespace: "default"}, &updated); err != nil {
+		t.Fatalf("get worker: %v", err)
+	}
+	if updated.Spec.DesiredState() != "Running" {
+		t.Fatalf("spec.state must stay Running, got %q", updated.Spec.DesiredState())
+	}
+}
+
+func TestLifecycleEnsureReadyExternallyManagedRefusesWhenPending(t *testing.T) {
+	falsy := false
+	scheme := newLifecycleTestScheme(t)
+	worker := &v1beta1.Worker{
+		ObjectMeta: metav1.ObjectMeta{Name: "alpha-dev", Namespace: "default"},
+		Spec:       v1beta1.WorkerSpec{ContainerManaged: &falsy},
+		Status:     v1beta1.WorkerStatus{Phase: "Pending"},
+	}
+	k8sClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&v1beta1.Worker{}).
+		WithObjects(worker).
+		Build()
+	backendStub := &stubWorkerBackend{status: backend.StatusNotFound}
+	handler := NewLifecycleHandler(k8sClient, backend.NewRegistry([]backend.WorkerBackend{backendStub}), "default")
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/workers/alpha-dev/ensure-ready", nil)
+	req.SetPathValue("name", "alpha-dev")
+	rec := httptest.NewRecorder()
+
+	handler.EnsureReady(rec, req)
+
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected status %d, got %d: %s", http.StatusConflict, rec.Code, rec.Body.String())
+	}
+	if backendStub.startCalls != 0 {
+		t.Fatalf("expected no start calls, got %d", backendStub.startCalls)
+	}
+	var updated v1beta1.Worker
+	if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: "alpha-dev", Namespace: "default"}, &updated); err != nil {
+		t.Fatalf("get worker: %v", err)
+	}
+	if updated.Status.Phase != "Pending" {
+		t.Fatalf("phase must stay Pending, got %q", updated.Status.Phase)
+	}
+}
+
+func TestLifecycleEnsureReadyExternallyManagedRefusesWhenStopped(t *testing.T) {
+	falsy := false
+	scheme := newLifecycleTestScheme(t)
+	worker := &v1beta1.Worker{
+		ObjectMeta: metav1.ObjectMeta{Name: "alpha-dev", Namespace: "default"},
+		Spec:       v1beta1.WorkerSpec{ContainerManaged: &falsy},
+		Status:     v1beta1.WorkerStatus{Phase: "Stopped"},
+	}
+	k8sClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&v1beta1.Worker{}).
+		WithObjects(worker).
+		Build()
+	backendStub := &stubWorkerBackend{status: backend.StatusNotFound}
+	handler := NewLifecycleHandler(k8sClient, backend.NewRegistry([]backend.WorkerBackend{backendStub}), "default")
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/workers/alpha-dev/ensure-ready", nil)
+	req.SetPathValue("name", "alpha-dev")
+	rec := httptest.NewRecorder()
+
+	handler.EnsureReady(rec, req)
+
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected status %d, got %d: %s", http.StatusConflict, rec.Code, rec.Body.String())
+	}
+	if backendStub.startCalls != 0 {
+		t.Fatalf("expected no start calls, got %d", backendStub.startCalls)
+	}
+	var updated v1beta1.Worker
+	if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: "alpha-dev", Namespace: "default"}, &updated); err != nil {
+		t.Fatalf("get worker: %v", err)
+	}
+	if updated.Spec.DesiredState() != "Running" {
+		t.Fatalf("spec.state must not be changed by refused ensure-ready, got %q", updated.Spec.DesiredState())
+	}
+}

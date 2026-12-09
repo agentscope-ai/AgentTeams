@@ -98,6 +98,17 @@ func (h *LifecycleHandler) Sleep(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Externally managed workers (containerManaged=false) are stopped by
+	// the user's own process supervisor (systemd, a separate host, ...).
+	// The controller must not claim it stopped them: writing
+	// Phase=Sleeping and answering 200 would be a lie the reconciler
+	// cannot repair, because it deliberately skips container management
+	// for these workers (issue #1823).
+	if !worker.Spec.DesiredContainerMan() {
+		httputil.WriteError(w, http.StatusConflict, "worker is externally managed (containerManaged=false); the controller will not stop its process")
+		return
+	}
+
 	// Set desired state in spec (declarative, triggers reconciler)
 	sleeping := "Sleeping"
 	worker.Spec.State = &sleeping
@@ -139,6 +150,15 @@ func (h *LifecycleHandler) Restart(w http.ResponseWriter, r *http.Request) {
 	var worker v1beta1.Worker
 	if err := h.k8s.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &worker); err != nil {
 		writeK8sError(w, "get worker", err)
+		return
+	}
+
+	// Restart issues a real stop + start on the configured backend. For an
+	// externally managed worker the controller owns no container, so a
+	// "restarted" answer would be unconfirmable; refuse before touching
+	// the desired state (issue #1823).
+	if !worker.Spec.DesiredContainerMan() {
+		httputil.WriteError(w, http.StatusConflict, "worker is externally managed (containerManaged=false); the controller cannot restart its process")
 		return
 	}
 
@@ -258,6 +278,16 @@ func (h *LifecycleHandler) EnsureReady(w http.ResponseWriter, r *http.Request) {
 	var worker v1beta1.Worker
 	if err := h.k8s.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &worker); err != nil {
 		writeK8sError(w, "get worker", err)
+		return
+	}
+
+	// Ensure Ready promises "the worker is (or now is) running". For an
+	// externally managed worker the controller neither starts the remote
+	// process nor can verify it, so any readiness answer would be a claim
+	// it cannot back up (issue #1823). Refuse explicitly instead of
+	// acknowledging the request without establishing readiness.
+	if !worker.Spec.DesiredContainerMan() {
+		httputil.WriteError(w, http.StatusConflict, "worker is externally managed (containerManaged=false); the controller cannot establish or verify container readiness")
 		return
 	}
 

@@ -50,6 +50,45 @@ func TestProxyExactRoutes(t *testing.T) {
 	}
 }
 
+// TestProxyForwardsIfMatch pins the CAS contract: the conditional-write
+// header must reach the upstream PC server verbatim — dropping it turns
+// every artifact replace into a 428 PreconditionRequired at the PC side
+// (live-verified against d41's real PC server).
+func TestProxyForwardsIfMatch(t *testing.T) {
+	dir := t.TempDir()
+	socket := filepath.Join(dir, "pc.sock")
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var gotIfMatch string
+	var hadIfMatch bool
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotIfMatch = r.Header.Get("If-Match")
+		hadIfMatch = gotIfMatch != ""
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})}
+	go server.Serve(ln)
+	defer server.Close()
+
+	p := &Proxy{Socket: socket}
+	req := httptest.NewRequest(http.MethodPut, "/internal/v1/mem/scopes/scp_x/artifacts/atomic-memory/art_1", strings.NewReader(`{"content":{"text":"v2"}}`))
+	req.Header.Set("If-Match", `"revision:1"`)
+	rec := httptest.NewRecorder()
+	p.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !hadIfMatch || gotIfMatch != `"revision:1"` {
+		t.Fatalf("If-Match not forwarded to upstream: status=%d had=%v gotIfMatch=%q", rec.Code, hadIfMatch, gotIfMatch)
+	}
+	req2 := httptest.NewRequest(http.MethodPut, "/internal/v1/mem/scopes/scp_x/artifacts/atomic-memory/art_1", strings.NewReader(`{"content":{"text":"v2"}}`))
+	rec2 := httptest.NewRecorder()
+	p.Handler().ServeHTTP(rec2, req2)
+	if hadIfMatch {
+		t.Fatalf("absent If-Match must not be injected upstream: got %q", gotIfMatch)
+	}
+}
+
 type fakeGuard struct{ ok bool }
 
 func (f fakeGuard) Exists(context.Context, string) (bool, error) { return f.ok, nil }

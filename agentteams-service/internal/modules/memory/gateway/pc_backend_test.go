@@ -362,7 +362,13 @@ func TestArtifactMappingRoundTrip(t *testing.T) {
 	if len(pc.lifecycle) != 1 {
 		t.Fatalf("lifecycle calls = %+v", pc.lifecycle)
 	}
-	restored, err := b.Restore(ctx, anchor, created.ID, 2)
+	// Platform semantics: forget consumed If-Match=2 and recorded the
+	// tombstone at revision 3, so restore names platform revision 3.
+	// Naming the raw PC content revision (2) is stale -> conflict.
+	if _, err := b.Restore(ctx, anchor, created.ID, 2); !memory.IsConflict(err) {
+		t.Fatalf("restore with stale platform revision err = %v, want conflict", err)
+	}
+	restored, err := b.Restore(ctx, anchor, created.ID, 3)
 	if err != nil {
 		t.Fatalf("Restore: %v", err)
 	}

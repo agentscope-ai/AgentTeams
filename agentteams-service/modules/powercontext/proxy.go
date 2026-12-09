@@ -290,6 +290,15 @@ func (p *Proxy) handle(w http.ResponseWriter, r *http.Request) {
 	if ct := r.Header.Get("Content-Type"); ct != "" {
 		req.Header.Set("Content-Type", ct)
 	}
+	// Forward the conditional-write headers verbatim: the CAS contract
+	// (If-Match naming the current head) is enforced upstream, so the
+	// proxy must not strip them.
+	if v := r.Header.Get("If-Match"); v != "" {
+		req.Header.Set("If-Match", v)
+	}
+	if v := r.Header.Get("If-None-Match"); v != "" {
+		req.Header.Set("If-None-Match", v)
+	}
 	if p.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+p.Token)
 	}

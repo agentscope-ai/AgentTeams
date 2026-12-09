@@ -572,9 +572,17 @@ func (b *PCProxyBackend) Restore(ctx context.Context, a memory.Anchor, id string
 	if st.State != "forgotten" {
 		return memory.Entry{}, memory.ErrNotFound
 	}
-	// Real PC restorations target the current content revision (state read);
-	// there is no +1 tombstone revision on the server side.
-	if ifRevision != st.Artifact.Revision {
+	// Platform semantics (frozen in TestSearchExportAndWriteHeaders): every
+	// CAS operation consumes If-Match = current platform revision and bumps
+	// it. Forget records a tombstone at revision+1 without changing PC's
+	// content revision, so a forgotten artifact's current platform revision
+	// sits one above the PC content revision. PC restore then commits a new
+	// content revision from the target (live-verified: rev 2 -> rev 3).
+	expected := st.Artifact.Revision
+	if st.State == "forgotten" {
+		expected = st.Artifact.Revision + 1
+	}
+	if ifRevision != expected {
 		head, _, err := b.getArtifact(ctx, scope, id)
 		if err != nil {
 			return memory.Entry{}, err

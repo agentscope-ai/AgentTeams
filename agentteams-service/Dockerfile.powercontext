@@ -9,6 +9,10 @@
 # Pin source: modules/powercontext/powercontext.lock (pypi:powercontext==1.5.2).
 # The top-level wheel sha256 is verified inside the build against the lock
 # value; the extras install pulls the same version's dependencies from PyPI.
+#
+# Base is python:3.12-slim (glibc/Debian): the "builtin" extra depends on
+# sqlite-vec, which publishes manylinux wheels only (no musllinux), so an
+# Alpine base cannot resolve its dependencies.
 
 FROM golang:1.26.11 AS build
 WORKDIR /src
@@ -21,12 +25,11 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" \
     -o /out/taskforge ./cmd/taskforge
 
 # Runtime stage: CPython 3.12 (wheel requires >=3.11,<4.0) + pinned wheel.
-FROM python:3.12-alpine3.20
+FROM python:3.12-slim
 ARG POWERCONTEXT_VERSION=1.5.2
 ARG POWERCONTEXT_WHEEL_SHA256=091abe721cba7e7bc3a7304b934e166370aa9f8ed2428102d60791f877838875
 RUN set -eux; \
-    apk add --no-cache ca-certificates; \
-    adduser -D -u 10001 -h /nonexistent -s /sbin/nologin app; \
+    useradd --uid 10001 --system --home-dir /nonexistent --shell /usr/sbin/nologin app; \
     pip download --no-deps --quiet --dest /wheel "powercontext==${POWERCONTEXT_VERSION}"; \
     echo "${POWERCONTEXT_WHEEL_SHA256}  /wheel/powercontext-${POWERCONTEXT_VERSION}-py3-none-any.whl" | sha256sum -c -; \
     pip install --no-cache-dir "powercontext[builtin,cli,server]==${POWERCONTEXT_VERSION}"; \

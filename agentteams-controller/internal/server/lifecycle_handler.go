@@ -48,6 +48,14 @@ func NewLifecycleHandler(k8s client.Client, registry *backend.Registry, namespac
 	}
 }
 
+func rejectExternalWorker(w http.ResponseWriter, worker *v1beta1.Worker) bool {
+	if worker.Spec.DesiredContainerMan() {
+		return false
+	}
+	httputil.WriteError(w, http.StatusConflict, "worker container is externally managed")
+	return true
+}
+
 // Wake handles POST /api/v1/workers/{name}/wake
 func (h *LifecycleHandler) Wake(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
@@ -97,6 +105,9 @@ func (h *LifecycleHandler) Sleep(w http.ResponseWriter, r *http.Request) {
 		writeK8sError(w, "get worker", err)
 		return
 	}
+	if rejectExternalWorker(w, &worker) {
+		return
+	}
 
 	// Set desired state in spec (declarative, triggers reconciler)
 	sleeping := "Sleeping"
@@ -138,6 +149,9 @@ func (h *LifecycleHandler) Restart(w http.ResponseWriter, r *http.Request) {
 	var worker v1beta1.Worker
 	if err := h.k8s.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &worker); err != nil {
 		writeK8sError(w, "get worker", err)
+		return
+	}
+	if rejectExternalWorker(w, &worker) {
 		return
 	}
 
@@ -256,6 +270,9 @@ func (h *LifecycleHandler) EnsureReady(w http.ResponseWriter, r *http.Request) {
 	var worker v1beta1.Worker
 	if err := h.k8s.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &worker); err != nil {
 		writeK8sError(w, "get worker", err)
+		return
+	}
+	if rejectExternalWorker(w, &worker) {
 		return
 	}
 

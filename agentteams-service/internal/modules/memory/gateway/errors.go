@@ -71,6 +71,9 @@ func writeStoreError(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrBackendUnwired):
 		writeError(w, http.StatusServiceUnavailable, httputil.CodeUpstreamUnavailable,
 			"memory content backend is not wired yet")
+	case errors.Is(err, ErrUpstreamUnavailable):
+		writeError(w, http.StatusServiceUnavailable, httputil.CodeUpstreamUnavailable,
+			"memory content backend is unavailable")
 	default:
 		writeError(w, http.StatusInternalServerError, httputil.CodeInternal, "internal error")
 	}

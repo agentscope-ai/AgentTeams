@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/httputil"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/anchors"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/memory"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/task"
 )
@@ -39,6 +40,9 @@ type stubBackend struct {
 	searched   []memory.Entry
 	exported   []memory.Entry
 	replaceErr error
+
+	ensureCalls int
+	ensureErr   error
 }
 
 func (b *stubBackend) Create(_ context.Context, in memory.NewEntry) (memory.Entry, error) {
@@ -97,26 +101,64 @@ func (b *stubBackend) Status(context.Context) BackendStatus {
 	return b.status
 }
 
-type stubRegistry struct {
-	scopes map[string]string
-	err    error
+func (b *stubBackend) EnsureScope(_ context.Context, a memory.Anchor) (string, error) {
+	b.ensureCalls++
+	if b.ensureErr != nil {
+		return "", b.ensureErr
+	}
+	return "scp_stub_" + string(a.Kind) + "_" + a.ID, nil
 }
 
-func (r *stubRegistry) ScopeFor(_ context.Context, t anchorsType, id string) (string, error) {
+type stubRegistry struct {
+	rows map[string]anchors.Anchor
+	err  error
+}
+
+func newStubRegistry(scopes map[string]string) *stubRegistry {
+	r := &stubRegistry{rows: map[string]anchors.Anchor{}}
+	for key, scope := range scopes {
+		i := strings.IndexByte(key, ':')
+		if i <= 0 {
+			continue
+		}
+		r.rows[key] = anchors.Anchor{Type: anchors.Type(key[:i]), ID: key[i+1:], PCScopeID: scope, BackendKind: "powercontext"}
+	}
+	return r
+}
+
+func (r *stubRegistry) ScopeFor(_ context.Context, t anchors.Type, id string) (string, error) {
 	if r.err != nil {
 		return "", r.err
 	}
-	key := string(t) + ":" + id
-	if scope, ok := r.scopes[key]; ok {
-		return scope, nil
+	a, ok := r.rows[string(t)+":"+id]
+	if !ok {
+		return "", sql.ErrNoRows
 	}
-	return "", sql.ErrNoRows
+	return a.PCScopeID, nil
 }
 
-// anchorsType aliases the registry's parameter type so the stub stays short.
-type anchorsType = memory.Kind
+func (r *stubRegistry) Get(_ context.Context, t anchors.Type, id string) (anchors.Anchor, error) {
+	a, ok := r.rows[string(t)+":"+id]
+	if !ok {
+		return anchors.Anchor{}, sql.ErrNoRows
+	}
+	return a, nil
+}
 
-func newTestServer(t *testing.T, b Backend, r AnchorRegistry) *Server {
+func (r *stubRegistry) List(context.Context) ([]anchors.Anchor, error) {
+	out := make([]anchors.Anchor, 0, len(r.rows))
+	for _, a := range r.rows {
+		out = append(out, a)
+	}
+	return out, nil
+}
+
+func (r *stubRegistry) Upsert(_ context.Context, a anchors.Anchor) (anchors.Anchor, error) {
+	r.rows[string(a.Type)+":"+a.ID] = a
+	return a, nil
+}
+
+func newTestServer(t *testing.T, b Backend, r AnchorStore) *Server {
 	t.Helper()
 	gw, err := New(Config{
 		Backend: b, Registry: r, BearerToken: testBearer, ClaimsSecret: testSecret,
@@ -180,11 +222,11 @@ func managerActor() Actor { return Actor{Type: "manager", ID: "mgr-1"} }
 func leaderActor() Actor  { return Actor{Type: "team_leader", ID: "lead-1", Team: "t-1"} }
 func systemActor() Actor  { return Actor{Type: "system", ID: "sys-1"} }
 func allowedRegistry() *stubRegistry {
-	return &stubRegistry{scopes: map[string]string{
+	return newStubRegistry(map[string]string{
 		agentAnchor: "scp_agent_worker_1",
 		humanAnchor: "scp_human_alice",
 		teamAnchor:  "scp_team_t_1",
-	}}
+	})
 }
 
 // --- authentication --------------------------------------------------
@@ -316,15 +358,24 @@ func TestCreateAllowsOwnAnchorAndRejectsForeign(t *testing.T) {
 	}
 }
 
-func TestUnknownAnchorAndBadAnchor(t *testing.T) {
-	gw := newTestServer(t, &stubBackend{}, allowedRegistry())
-	rec := serve(t, gw, http.MethodPost, Prefix+"/anchors/agent:ghost/entries",
-		`{"content_type":"fact","text":"x"}`, managerActor(), true)
+func TestUnknownAnchorReadIs404AndWriteRegisters(t *testing.T) {
+	backend := &stubBackend{}
+	reg := newStubRegistry(nil)
+	gw := newTestServer(t, backend, reg)
+	rec := serve(t, gw, http.MethodGet, Prefix+"/anchors/agent:ghost/export", "", managerActor(), true)
 	if rec.Code != http.StatusNotFound {
-		t.Fatalf("unknown anchor status = %d (%s)", rec.Code, rec.Body.String())
+		t.Fatalf("unknown anchor read status = %d (%s)", rec.Code, rec.Body.String())
 	}
 	if env := decodeEnvelope(t, rec); env["code"] != httputil.CodeNotFound {
 		t.Fatalf("code = %v", env["code"])
+	}
+	rec = serve(t, gw, http.MethodPost, Prefix+"/anchors/agent:ghost/entries",
+		`{"content_type":"fact","text":"x"}`, managerActor(), true)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("first write should register the anchor, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	if _, err := reg.ScopeFor(context.Background(), memory.KindAgent, "ghost"); err != nil {
+		t.Fatalf("anchor not registered: %v", err)
 	}
 	rec = serve(t, gw, http.MethodPost, Prefix+"/anchors/not-an-anchor/entries",
 		`{"content_type":"fact","text":"x"}`, managerActor(), true)
@@ -470,6 +521,48 @@ func TestSearchExportAndWriteHeaders(t *testing.T) {
 	}
 }
 
+// --- W2 anchor ensure + L1 inventory --------------------------------
+
+func TestAnchorEnsureIsIdempotentOnDoubleWrite(t *testing.T) {
+	backend := &stubBackend{}
+	reg := newStubRegistry(nil)
+	gw := newTestServer(t, backend, reg)
+	for i := 0; i < 2; i++ {
+		rec := serve(t, gw, http.MethodPost, Prefix+"/anchors/"+agentAnchor+"/entries",
+			`{"content_type":"fact","text":"x"}`, workerActor(), true)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("write %d status = %d (%s)", i, rec.Code, rec.Body.String())
+		}
+	}
+	if backend.ensureCalls != 1 {
+		t.Fatalf("EnsureScope calls = %d, want 1 (idempotent registration)", backend.ensureCalls)
+	}
+	scope, err := reg.ScopeFor(context.Background(), memory.KindAgent, "worker-1")
+	if err != nil || scope != "scp_stub_agent_worker-1" {
+		t.Fatalf("registered scope = %q, %v", scope, err)
+	}
+	if len(reg.rows) != 1 {
+		t.Fatalf("registry rows = %d, want 1", len(reg.rows))
+	}
+}
+
+func TestL1InventoryListsRegistry(t *testing.T) {
+	backend := &stubBackend{}
+	reg := newStubRegistry(map[string]string{humanAnchor: "scp_h", teamAnchor: "scp_t"})
+	gw := newTestServer(t, backend, reg)
+	rec := serve(t, gw, http.MethodGet, Prefix+"/anchors", "", managerActor(), true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("L1 anchors status = %d (%s)", rec.Code, rec.Body.String())
+	}
+	var out anchorsEnvelope
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if !out.All || len(out.Anchors) != 2 {
+		t.Fatalf("L1 inventory = %+v, want all=true and 2 anchors", out)
+	}
+}
+
 // --- PC proxy seam ----------------------------------------------------
 
 func TestPCProxyBackendProbesAndStaysHonest(t *testing.T) {
@@ -490,7 +583,7 @@ func TestPCProxyBackendProbesAndStaysHonest(t *testing.T) {
 		Now:     func() time.Time { return testNow },
 	})
 	st := b.Status(context.Background())
-	if !st.Configured || !st.Reachable || st.Writable {
+	if !st.Configured || !st.Reachable || !st.Writable {
 		t.Fatalf("status = %+v", st)
 	}
 	if gotAuth != "Bearer "+testBearer || gotTS != testNow.Format(time.RFC3339) || gotReqID == "" {

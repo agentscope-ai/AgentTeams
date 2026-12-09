@@ -417,7 +417,7 @@ func run(args []string) int {
 						lg.Warn("memory gateway content backend stays unwired", "reason", err.Error())
 					} else {
 						backend = gateway.NewPCProxyBackend(gateway.PCProxyConfig{
-							BaseURL: base, Token: cfg.InternalToken,
+							BaseURL: base, Token: cfg.InternalToken, Scopes: anchorStore,
 						})
 					}
 				}

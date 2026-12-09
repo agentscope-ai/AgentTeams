@@ -21,18 +21,22 @@ import (
 // precedence keeps both faces reachable (see mount_test.go).
 const Prefix = "/internal/v1/mem"
 
-// AnchorRegistry resolves an anchor to its backend scope. The W1 gateway
-// reuses the anchors module (pc_anchors) as the single registry: an anchor
-// that has no registered scope does not exist for the memory API.
-type AnchorRegistry interface {
+// AnchorStore is the anchor registry seam of the gateway. It reuses the
+// anchors module (pc_anchors) as the single registry: reads resolve a scope,
+// the first write per anchor registers it idempotently (W2 G2) and L1 lists
+// the full inventory. *anchors.Store satisfies it.
+type AnchorStore interface {
 	ScopeFor(ctx context.Context, t anchors.Type, id string) (string, error)
+	Get(ctx context.Context, t anchors.Type, id string) (anchors.Anchor, error)
+	List(ctx context.Context) ([]anchors.Anchor, error)
+	Upsert(ctx context.Context, a anchors.Anchor) (anchors.Anchor, error)
 }
 
 // Config wires the gateway. BearerToken and ClaimsSecret are required (the
 // gateway fails closed without them).
 type Config struct {
 	Backend              Backend
-	Registry             AnchorRegistry
+	Registry             AnchorStore
 	BearerToken          string
 	ClaimsAudience       string
 	ClaimsSecret         string
@@ -158,6 +162,42 @@ func (s *Server) resolveAnchor(w http.ResponseWriter, r *http.Request, a memory.
 	return true
 }
 
+// ensureAnchor registers the anchor in pc_anchors on its first write (W2 G2):
+// when the registry has no scope yet, the content backend creates the PC scope
+// with a deterministic scope id and the anchor row is inserted; an existing
+// anchor is returned unchanged. The flow is idempotent: concurrent first
+// writers converge on one row and one scope (duplicate scope creation is a
+// success, and a scope already claimed by the same anchor is not an error).
+func (s *Server) ensureAnchor(w http.ResponseWriter, r *http.Request, a memory.Anchor) bool {
+	ctx := r.Context()
+	if _, err := s.cfg.Registry.ScopeFor(ctx, a.Kind, a.ID); err == nil {
+		return true
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		writeError(w, http.StatusInternalServerError, httputil.CodeInternal, "anchor lookup failed")
+		return false
+	}
+	scope, err := s.cfg.Backend.EnsureScope(ctx, a)
+	if err != nil {
+		writeStoreError(w, err)
+		return false
+	}
+	_, err = s.cfg.Registry.Upsert(ctx, anchors.Anchor{
+		Type: a.Kind, ID: a.ID, PCScopeID: scope, BackendKind: "powercontext",
+	})
+	if err != nil {
+		if errors.Is(err, anchors.ErrScopeTaken) {
+			// A concurrent writer registered the same anchor (or, if the scope
+			// id collides with another anchor, re-read and verify).
+			if _, getErr := s.cfg.Registry.Get(ctx, a.Kind, a.ID); getErr == nil {
+				return true
+			}
+		}
+		writeError(w, http.StatusInternalServerError, httputil.CodeInternal, "anchor registration failed")
+		return false
+	}
+	return true
+}
+
 func requireIfMatch(w http.ResponseWriter, r *http.Request) (uint64, bool) {
 	revision, ok := memory.ParseIfMatch(r.Header.Get("If-Match"))
 	if !ok {
@@ -171,12 +211,26 @@ func requireIfMatch(w http.ResponseWriter, r *http.Request) (uint64, bool) {
 
 func (s *Server) handleListAnchors(w http.ResponseWriter, r *http.Request) {
 	actor := ActorFromContext(r.Context())
-	list, all := actor.AuthorizedAnchors()
+	if actor.IsL1() {
+		// W2 G2: L1 gets the full pc_anchors inventory, not just its own.
+		rows, err := s.cfg.Registry.List(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, httputil.CodeInternal, "anchor list failed")
+			return
+		}
+		out := make([]string, 0, len(rows))
+		for _, a := range rows {
+			out = append(out, string(a.Type)+":"+a.ID)
+		}
+		httputil.WriteJSON(w, http.StatusOK, anchorsEnvelope{All: true, Anchors: out})
+		return
+	}
+	list, _ := actor.AuthorizedAnchors()
 	out := make([]string, 0, len(list))
 	for _, a := range list {
 		out = append(out, a.String())
 	}
-	httputil.WriteJSON(w, http.StatusOK, anchorsEnvelope{All: all, Anchors: out})
+	httputil.WriteJSON(w, http.StatusOK, anchorsEnvelope{All: false, Anchors: out})
 }
 
 func (s *Server) handleBackendStatus(w http.ResponseWriter, r *http.Request) {
@@ -201,7 +255,7 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 		writeBadRequest(w, "invalid Idempotency-Key")
 		return
 	}
-	if !s.resolveAnchor(w, r, anchor) {
+	if !s.ensureAnchor(w, r, anchor) {
 		return
 	}
 	var prov memory.Provenance
@@ -275,7 +329,7 @@ func (s *Server) handleReplace(w http.ResponseWriter, r *http.Request) {
 		writeBadRequest(w, "patch must set content_type, text or provenance")
 		return
 	}
-	if !s.resolveAnchor(w, r, anchor) {
+	if !s.ensureAnchor(w, r, anchor) {
 		return
 	}
 	entry, err := s.cfg.Backend.Replace(r.Context(), anchor, r.PathValue("id"), revision, memory.Patch{
@@ -298,7 +352,7 @@ func (s *Server) handleForget(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !s.resolveAnchor(w, r, anchor) {
+	if !s.ensureAnchor(w, r, anchor) {
 		return
 	}
 	if err := s.cfg.Backend.Forget(r.Context(), anchor, r.PathValue("id"), revision); err != nil {
@@ -317,7 +371,7 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !s.resolveAnchor(w, r, anchor) {
+	if !s.ensureAnchor(w, r, anchor) {
 		return
 	}
 	entry, err := s.cfg.Backend.Restore(r.Context(), anchor, r.PathValue("id"), revision)

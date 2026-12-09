@@ -110,3 +110,38 @@ func TestProxyUnavailable(t *testing.T) {
 		t.Fatalf("unavailable = %d", rec.Code)
 	}
 }
+
+// TestProxyEntryWriteRoutes pins the W2 G1 proxy projection: platform entry
+// writes reach the PC scope/artifact and lifecycle paths.
+func TestProxyEntryWriteRoutes(t *testing.T) {
+	dir := t.TempDir()
+	socket := filepath.Join(dir, "pc.sock")
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var gotMethod, gotPath string
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod, gotPath = r.Method, r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})}
+	go server.Serve(ln)
+	defer server.Close()
+	p := &Proxy{Socket: socket}
+	for _, tc := range []struct{ method, path, wantPath string }{
+		{http.MethodPut, "/internal/v1/mem/scopes/scp_x/artifacts/memory/e1", "/v1/scopes/scp_x/artifacts/memory/e1"},
+		{http.MethodPatch, "/internal/v1/mem/scopes/scp_x/artifacts/memory/e1", "/v1/scopes/scp_x/artifacts/memory/e1"},
+		{http.MethodDelete, "/internal/v1/mem/scopes/scp_x/artifacts/memory/e1", "/v1/scopes/scp_x/artifacts/memory/e1"},
+		{http.MethodPost, "/internal/v1/mem/memory/lifecycle", "/v1/atomic-memory/lifecycle"},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(`{"scope_id":"scp_x"}`))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		p.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || gotMethod != tc.method || gotPath != tc.wantPath {
+			t.Fatalf("%s %s -> %d method=%q path=%q, want %s %q", tc.method, tc.path, rec.Code, gotMethod, gotPath, tc.method, tc.wantPath)
+		}
+	}
+}

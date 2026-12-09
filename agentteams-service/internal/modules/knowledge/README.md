@@ -1,10 +1,15 @@
 # knowledge module — W4 Knowledge API (1412-02 §4.2)
 
-**Status: contract + read-only face landed; projection backend not wired.**
-The six routes are served by this module behind the Entry/api identity
-middleware; the KB/KG indexer (PC artifacts/sources for human/team/project,
-ReMe graph for agent → `knowledge_nodes/knowledge_edges`) is the remaining W4
-gap. `UnwiredSource` makes that state explicit (503) instead of faking data.
+**Status: contract + projection backend (W4 indexer) landed.**
+The six frozen routes are served behind the Entry/api identity middleware.
+Two source implementations exist: the reference in-memory source (fixture
+JSON, used by acceptance harnesses) and the production DB projection
+(`db_source.go` + `indexer.go`) that reads `knowledge_nodes`/
+`knowledge_edges` from the mem schema and rebuilds them from ReMe object
+storage (agent scopes) and the PowerContext proxy (human/team/project
+scopes). When neither is configured the routes answer the honest
+503 "not wired" instead of faking data.
+
 ## Routes (frozen, 1412-02 §4.2)
 
 | Method | Path | Query | Notes |
@@ -12,7 +17,7 @@ gap. `UnwiredSource` makes that state explicit (503) instead of faking data.
 | GET | `/api/v1/knowledge/scopes` | — | caller-visible anchors + capabilities |
 | GET | `/api/v1/knowledge/{scope}/tree` | `group`, `cursor` | page cap 200, opaque cursor |
 | GET | `/api/v1/knowledge/{scope}/graph` | `depth=2` (1..5), `kinds` | frozen node schema |
-| GET | `/api/v1/knowledge/{scope}/content` | `path` (required) | node + body + `content_ref` |
+| GET | `/api/v1/knowledge/{scope}/content` | `path` (required)` | node + body + `content_ref` |
 | GET | `/api/v1/knowledge/{scope}/search` | `q` (required), `mode=keyword\|hybrid` | 50-hit cap; `degraded` flag |
 | POST | `/api/v1/knowledge/{scope}/reindex` | — | synchronous, idempotent, L1 only |
 
@@ -21,6 +26,7 @@ segment). Subproject scopes are deferred in v1 (SCOPE-MODEL §1).
 
 Graph node schema (byte-frozen): `{id,kind,path,label,scope,virtual,resolved,
 indexed,origin_agent}`; edges `{source,target,kind}`.
+
 ## Authorization (Entry/api identity → Policy in `authz.go`)
 
 - **L1** (`admin`/`manager`): all scopes; the only role allowed `reindex`.
@@ -32,27 +38,156 @@ indexed,origin_agent}`; edges `{source,target,kind}`.
 - **worker**: its own `agent:` scope only.
 - Unauthorized scopes answer **404** (no existence leak). `team:*` projections
   never expose `human:*` nodes or edges touching them (all callers).
+
+## Source selection (deployment seam in `cmd/agentteams-service`)
+
+`knowledgeSourceFromEnv` picks, in priority order:
+
+1. `AGENTTEAMS_SERVICE_KNOWLEDGE_FIXTURE=<path>` — reference projection JSON
+   (`testdata/fixture.json`); load failure falls back to not-wired.
+2. `AGENTTEAMS_SERVICE_KNOWLEDGE_BACKEND=fixture` — empty reference catalog.
+3. mem pool available (`AGENTTEAMS_SERVICE_MEM_DSN`) — **the production
+   path**: `DBSource` over `knowledge_nodes`/`knowledge_edges` plus the
+   `Indexer` for `reindex`. Seams:
+   - ReMe object storage (agent scopes):
+     `AGENTTEAMS_SERVICE_KNOWLEDGE_S3_ENDPOINT`,
+     `AGENTTEAMS_SERVICE_KNOWLEDGE_S3_ACCESS_KEY`,
+     `AGENTTEAMS_SERVICE_KNOWLEDGE_S3_SECRET_KEY`,
+     `AGENTTEAMS_SERVICE_KNOWLEDGE_S3_BUCKET` (default `agentteams-storage`),
+     `AGENTTEAMS_SERVICE_KNOWLEDGE_S3_REGION` (default `us-east-1`),
+     `AGENTTEAMS_SERVICE_KNOWLEDGE_STORAGE_PREFIX` (default `""`).
+     Missing/unusable storage leaves agent scopes honestly empty; only
+     `reindex` reports `ErrBackendNotWired` (503).
+   - PowerContext probe (human/team/project scopes): enabled automatically
+     when the in-process PowerContext proxy is mounted
+     (`PowerContextProxyEnabled=true`) with an internal bearer token; it
+     talks to the service's own `/internal/v1/mem` artifact routes.
+4. otherwise — `UnwiredSource`: the six routes answer 503
+   `upstream_unavailable "knowledge backend not wired"`, byte-for-byte the
+   pre-W4 behavior.
+
+## W4 indexer (`indexer.go`)
+
+### Agent scopes (ReMe object storage)
+
+`Reindex("agent:<w>")` issues a single `ListObjects` over
+`<storage_prefix>agents/<w>/` and selects the knowledge projection files:
+
+- **Selection rule**: any `*.md` object whose path-segment sequence contains
+  a directory named `memory` or `digest` (path depth capped at 16 segments).
+  The rule deliberately matches both the spec layout
+  `agents/<w>/{memory,digest}/**` and the live QwenPaw agent-home mirror
+  `agents/<w>/.qwenpaw/workspaces/default/memory/**` +
+  `.../digest/{procedure,wiki,personal}/*` (verified against the live d41
+  RustFS bucket, where the spec layout holds zero files).
+- **Exclusions** (non-knowledge state that shares the agent prefix): paths
+  containing `.qwenpaw.secret`, `.mc.bin`, `plugins/`, `governance/`, or
+  ending in `.db`, `.db-shm`, `.db-wal`.
+- **Kind mapping**: an object under a `digest` segment → `digest`; under
+  `memory`, a date-named file (`YYYY-MM-DD.md`) or a file inside a date
+  directory → `daily`; anything else under `memory` → `memory`.
+- **Path semantics**: node `path`/`node_id` are scope-root-relative (i.e.
+  relative to `agents/<w>/`). This diverges from the fixture source, whose
+  paths are storage-root-relative — the divergence is documented, not a
+  bug, and keeps node ids stable across layout aliases.
+- Node `meta` JSON carries `uri`, `sha256`, `size_bytes`,
+  `last_modified`, `snippet`, `node_scope`, `group`, `origin_agent` —
+  everything the read path needs to restore
+  `ContentRef`/`Group`/`OriginAgent`/`NodeScope` from the row alone.
+- Node bodies are NOT stored in the DB; `content` fetches the live object
+  from S3 at `<prefix>agents/<w>/<path>` (500 when the node exists but the
+  body is gone — honest).
+
+### human/team/project scopes (PowerContext)
+
+- A scope is indexable only when a `pc_anchors` row registers it.
+- Seven PC families are probed per scope: `profile`, `handoff`, `experience`,
+  `skill`, `prompt`, `atomic-memory`, `topic-memory` (page loop, 100-page
+  cap per family; a page error logs and stops that family at zero nodes,
+  never fabricates data).
+- Node id = `<family>/<artifact_id>`; `content_ref.kind = "pc"` with
+  scope/family/artifact/revision. JSON-object artifacts are served
+  compacted as `application/json`; JSON-string artifacts as `text/plain`.
+- `artifacts[]` cross-references become `EdgeReference` edges only when the
+  target artifact exists in the same scope; PC `sources[]` are deliberately
+  not projected (see gaps).
+- `Updated_at` uses the artifact `published_at` when present, else the
+  reindex time; `versionOf` pins `updated_at` to zero before hashing so a
+  rebuild stamp never makes `changed` lie.
+
+### Team-scope invariant
+
+Applied at BUILD time (`applyTeamInvariant` before hashing/writing) and
+again at READ time (`filterTeamInvariant` on rows): `team:*` projections
+drop `human:*`-scoped nodes and any edge touching them, for every caller.
+The node scope is persisted in `meta.node_scope` so the read path can
+filter without re-reading authoritative state.
+
+### Reindex semantics
+
+Synchronous delete-then-insert inside one transaction; `changed` compares
+the sha256 over the sorted node+edge set (version fingerprint). Unchanged
+content → `changed=false`, no writes beyond the transaction.
+
+### Search scoring
+
+Keyword mode scores label ×2 + path ×1 + meta-snippet ×0.5 over the
+scope's projected rows (team invariant applied), capped at 50 hits;
+`mode=hybrid` returns the same keyword results with `degraded=true` until
+embedding support lands.
+
 ## Mapping to 1412-02 / differences
 
 - Paths/params and graph schema: **identical** to §4.2 L201-212.
 - Ownership moved **Controller → service module** (2026-11-18 decision; the
   1412-02 diagram still says Controller).
 - `reindex` v1 is synchronous + `changed` flag; the async job/202 pattern of
-  §4.4 is deferred with the indexer.
-- `content_ref` is the flat v1 form of SCOPE-MODEL §6.5 (not yet the nested
-  pc/mfgraph/external object); it is forwarded, never resolved here.
-- Project ACL uses participating teams + scope `members`; `res.project_members`
-  lookup is not wired (gap).
-- TTL 60/300s, single-flight, stale flag, nightly rebuild (§5.5) await the
-  indexer; `stale` is plumbed through from the source.
+  §4.4 is deferred.
+- `content_ref` is the flat v1 form of SCOPE-MODEL §6.5.
+- Project ACL uses participating teams + scope `members`;
+  `res.project_members` lookup is not wired (gap).
+- TTL 60/300s, single-flight, nightly rebuild (§5.5) are not in v1;
+  `stale` is plumbed through from the source (always false in v1).
+
 ## Wiring / tests
 
-- `cmd/agentteams-service/main.go` mounts the six routes under `authed`.
-- Env: `AGENTTEAMS_SERVICE_KNOWLEDGE_FIXTURE=<json>` (reference projection;
-  see `testdata/fixture.json`) or `AGENTTEAMS_SERVICE_KNOWLEDGE_BACKEND=fixture`
-  (empty reference catalog). Default = honest 503 until the indexer lands.
-- `go test ./internal/modules/knowledge/ -count=1`: table-driven contract
-  tests + e2e (real httpapi + identity middleware + httptest, in-memory
-  fake PC/ReMe) — no MySQL/PC/container needed.
-- PC integration gaps: indexer, PC artifact/source reader, ReMe agent graph
-  ingest, project membership ACL, L1 audit rows, publication gating.
+- `cmd/agentteams-service/main.go` mounts the six routes under `authed`
+  (public face) and under `knowledgeIdentity` on the internal mux
+  (`/internal/v1/knowledge/*` for the controller gateway).
+- `go test ./internal/modules/knowledge/ -count=1`:
+  - contract tests (`source_test.go`, `types_test.go`) against the reference
+    source;
+  - S3 client request-shape tests (`s3_test.go`, stdlib SigV4, no AWS SDK);
+  - PC probe wire tests (`pc_probe_test.go`);
+  - indexer unit tests on sqlmock (`indexer_test.go`) covering agent
+    projection, selection rule, PC projection, team invariant, versioning;
+  - DBSource unit tests on sqlmock (`db_source_test.go`) covering scopes
+    UNION, scope existence semantics, pagination, graph depth/kinds, team
+    invariant on reads, content fetch paths, search scoring, reindex
+    delegation;
+  - full-HTTP e2e over the real httpapi + identity middleware + sqlmock
+    (`e2e_db_test.go`): scopes listing, worker own-scope tree, no-leak
+    404s, team human-row exclusion, registered-but-empty scopes,
+    L1-only reindex (403 for worker).
+  - external fixture e2e (`e2e_test.go`) keeps the frozen-API byte checks
+    against the reference projection.
+- `go-sqlmock` is a test-only dependency already present in the base
+  `go.mod`; this branch adds no runtime dependency.
+
+## Known gaps (v1)
+
+- PC artifact `sources[]` references are not projected into
+  `knowledge_edges`; cross-scope source references stay inside PowerContext.
+- The d41 live RustFS bucket has **zero** files in the spec layout
+  `agents/<w>/{memory,digest}/**`; all live content sits in the QwenPaw
+  agent-home mirror layout, which the directory-segment selection rule
+  covers (W4.1 layout-alias question: resolved by design).
+- Team-scope membership (which agents' content belongs to a `team:`
+  projection) is not derivable from the mem schema alone; team content
+  arrives via the PC probe per scope.
+- `res.project_members` ACL lookup is not wired (documented approximation).
+- Nightly rebuild / TTL cache of §5.5 awaits a scheduler; reindex is
+  manual (L1) in v1.
+- The seekdb `mem` schema carries three junk rows (anchor `itest-*`) in
+  `knowledge_nodes`/`knowledge_edges` from an earlier meta integration
+  test; they are not deleted here.

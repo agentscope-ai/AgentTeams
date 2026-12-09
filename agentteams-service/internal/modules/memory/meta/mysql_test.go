@@ -115,7 +115,7 @@ func TestPendingEvents(t *testing.T) {
 	now := fixedTime()
 	rows := sqlmock.NewRows([]string{"seq", "aggregate_type", "aggregate_id", "anchor_type", "anchor_id",
 		"event_type", "payload", "created_at", "published_at", "attempts", "last_error"}).
-		AddRow(int64(1), "entry", "e1", "team", "t1", "memory.entry.created", `{}`, now, nil, 0, "").
+		AddRow(int64(1), "entry", "e1", "team", "t1", "memory.entry.created", `{}`, now, nil, 0, nil).
 		AddRow(int64(2), "export", "x1", "human", "h1", "memory.export.done", `{}`, now, now, 1, "err")
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT " + eventRowsCols + " FROM memory_outbox WHERE published_at IS NULL ORDER BY seq LIMIT ?")).
 		WithArgs(10).

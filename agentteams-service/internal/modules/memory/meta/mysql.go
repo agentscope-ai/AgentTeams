@@ -121,11 +121,13 @@ func (s *MySQL) PendingEvents(ctx context.Context, limit int) ([]Event, error) {
 			anchorTyp string
 			anchorID  string
 			published sql.NullTime
+			lastErr   sql.NullString
 		)
 		if err := rows.Scan(&e.Seq, &e.AggregateType, &e.AggregateID, &anchorTyp, &anchorID,
-			&e.EventType, &e.Payload, &e.CreatedAt, &published, &e.Attempts, &e.LastError); err != nil {
+			&e.EventType, &e.Payload, &e.CreatedAt, &published, &e.Attempts, &lastErr); err != nil {
 			return nil, fmt.Errorf("memory/meta: scan event: %w", err)
 		}
+		e.LastError = lastErr.String
 		e.Anchor = memory.Anchor{Kind: memory.Kind(anchorTyp), ID: anchorID}
 		if published.Valid {
 			t := published.Time

@@ -331,32 +331,49 @@ func (b *PCProxyBackend) statePath(scope, id string) string {
 	return b.artifactPath(scope, id) + "/state"
 }
 
-// ScopeIDForAnchor derives the deterministic PowerContext scope id for an
-// anchor. Determinism makes first-write registration idempotent across retries
-// and concurrent writers: the same anchor always asks for the same scope id,
-// and a duplicate create (409) is treated as success.
-func ScopeIDForAnchor(a memory.Anchor) string {
+// anchorScopeKey derives the deterministic PowerContext idempotency key for an
+// anchor's scope registration. PC assigns the scope id server-side and
+// replays a same-key same-digest create with the existing descriptor, so
+// determinism makes first-write registration idempotent across retries and
+// concurrent writers.
+func anchorScopeKey(a memory.Anchor) string {
 	sum := sha256.Sum256([]byte(a.String()))
-	return "scp_" + string(a.Kind) + "_" + hex.EncodeToString(sum[:8])
+	return "atf-mem-scope-" + hex.EncodeToString(sum[:8])
 }
 
-// EnsureScope registers the anchor's PC scope idempotently. The deterministic
-// scope id makes a duplicate create (409) success, so retries and concurrent
-// first writers converge on one scope.
+// EnsureScope registers the anchor's PowerContext scope idempotently against
+// the pinned PC contract (Phase 0 + live-verified): POST /v1/scopes takes
+// title/summary/idempotency_key only (additionalProperties=false rejects any
+// client-chosen scope id) and answers 201 with the server-assigned
+// ScopeDescriptor.scope_id, which the caller stores in the anchor registry.
 func (b *PCProxyBackend) EnsureScope(ctx context.Context, a memory.Anchor) (string, error) {
 	if b.cfg.BaseURL == "" || b.cfg.Token == "" {
 		return "", ErrBackendUnwired
 	}
-	scope := ScopeIDForAnchor(a)
-	status, _, _, err := b.do(ctx, http.MethodPost, "/scopes", map[string]string{
-		"scope_id": scope, "anchor_type": string(a.Kind), "anchor_id": a.ID,
-	}, nil)
+	titl := "AgentTeams memory anchor " + a.String()
+	if len(titl) > 256 {
+		titl = titl[:256]
+	}
+	summ := "Registered by the AgentTeams memory gateway for anchor " + a.String()
+	if len(summ) > 2000 {
+		summ = summ[:2000]
+	}
+	payload := map[string]string{
+		"title": titl, "summary": summ, "idempotency_key": anchorScopeKey(a),
+	}
+	status, _, raw, err := b.do(ctx, http.MethodPost, "/scopes", payload, nil)
 	if err != nil {
 		return "", err
 	}
 	switch {
-	case status >= 200 && status < 300, status == http.StatusConflict:
-		return scope, nil
+	case status == http.StatusCreated || status == http.StatusOK:
+		var desc struct {
+			ScopeID string `json:"scope_id"`
+		}
+		if err := json.Unmarshal(raw, &desc); err != nil || desc.ScopeID == "" {
+			return "", fmt.Errorf("%w: scope registration response missing scope_id", ErrUpstreamUnavailable)
+		}
+		return desc.ScopeID, nil
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		return "", memory.ErrForbidden
 	default:

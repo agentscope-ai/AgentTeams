@@ -37,12 +37,13 @@ func (*noRowsErr) Error() string { return "no rows" }
 // restoration routes, search and list. It proves the SERVICE-SIDE path only;
 // it is not a substitute for the live-PC acceptance.
 type fakePC struct {
-	mu        sync.Mutex
-	scopes    map[string]bool
-	artifacts map[string]*fakeArtifact
-	order     []string
-	scopeHits int
-	lifecycle []map[string]any
+	mu          sync.Mutex
+	scopes      map[string]bool
+	scopeByIkey map[string]string
+	artifacts   map[string]*fakeArtifact
+	order       []string
+	scopeHits   int
+	lifecycle   []map[string]any
 }
 
 type fakeArtifact struct {
@@ -57,7 +58,7 @@ type fakeArtifact struct {
 }
 
 func newFakePC() *fakePC {
-	return &fakePC{scopes: map[string]bool{}, artifacts: map[string]*fakeArtifact{}}
+	return &fakePC{scopes: map[string]bool{}, scopeByIkey: map[string]string{}, artifacts: map[string]*fakeArtifact{}}
 }
 
 func (f *fakePC) writeError(w http.ResponseWriter, status int, code, message string) {
@@ -87,18 +88,29 @@ func (f *fakePC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	parts := splitPath(r.URL.Path)
 	switch {
 	case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/mem/scopes":
+		// Real PC contract (CreateScopeRequest): title/summary/idempotency_key
+		// required, additionalProperties=false, scope id server-assigned in the
+		// 201 ScopeDescriptor; same-key replay returns the existing scope.
 		f.scopeHits++
-		var body map[string]string
+		var body struct {
+			Title          string `json:"title"`
+			Summary        string `json:"summary"`
+			IdempotencyKey string `json:"idempotency_key"`
+		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		scope := body["scope_id"]
-		if f.scopes[scope] {
-			f.writeError(w, http.StatusConflict, "idempotency_conflict", "scope exists")
+		if body.Title == "" || body.Summary == "" || body.IdempotencyKey == "" {
+			f.writeError(w, http.StatusUnprocessableEntity, "invalid_request", "title, summary and idempotency_key are required")
 			return
 		}
-		f.scopes[scope] = true
+		scope, ok := f.scopeByIkey[body.IdempotencyKey]
+		if !ok {
+			scope = fmt.Sprintf("scp_srv_%03d", len(f.scopeByIkey)+1)
+			f.scopeByIkey[body.IdempotencyKey] = scope
+			f.scopes[scope] = true
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(map[string]any{"scope_id": scope})
+		_ = json.NewEncoder(w).Encode(map[string]any{"scope_id": scope, "title": body.Title, "summary": body.Summary, "context_references": []any{}, "external_references": []any{}, "version": 1})
 	case r.Method == http.MethodGet && r.URL.Path == "/internal/v1/mem/scopes":
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}})

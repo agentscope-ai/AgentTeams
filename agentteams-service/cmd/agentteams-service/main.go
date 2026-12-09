@@ -50,6 +50,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/anchors"
 	cfgmod "github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/config"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/knowledge"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/memory/gateway"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/resources"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/selfupdate"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/task"
@@ -403,6 +404,36 @@ func run(args []string) int {
 		api.Mount("POST /internal/v1/mem/anchors", internalAuth(http.HandlerFunc(anchorHandler.UpsertHTTP)))
 		api.Mount("GET /internal/v1/mem/anchors/by-scope/{pc_scope_id}", internalAuth(http.HandlerFunc(anchorHandler.ByScopeHTTP)))
 		api.Mount("GET /internal/v1/mem/anchors/{anchor_type}/{anchor_id}", internalAuth(http.HandlerFunc(anchorHandler.GetHTTP)))
+		// W1 memory gateway: internal face only, actor claims authz, content
+		// backend wired to the PowerContext module proxy (honest 503 until the
+		// PC entry mapping lands). Disabled by default; requires claims.
+		if cfg.MemoryGatewayEnabled {
+			if cfg.ClaimsSecret == "" {
+				lg.Warn("refusing to mount memory gateway", "reason", "claims secret is empty")
+			} else {
+				backend := gateway.Backend(gateway.NewUnwiredBackend("powercontext proxy is disabled"))
+				if cfg.PowerContextProxyEnabled {
+					if base, err := gateway.LoopbackBaseURL(cfg.ListenAddr, gateway.Prefix); err != nil {
+						lg.Warn("memory gateway content backend stays unwired", "reason", err.Error())
+					} else {
+						backend = gateway.NewPCProxyBackend(gateway.PCProxyConfig{
+							BaseURL: base, Token: cfg.InternalToken,
+						})
+					}
+				}
+				gw, err := gateway.New(gateway.Config{
+					Backend: backend, Registry: anchorStore,
+					BearerToken: cfg.InternalToken, ClaimsAudience: cfg.ClaimsAudience,
+					ClaimsSecret: cfg.ClaimsSecret, ClaimsSecretPrevious: cfg.ClaimsSecretPrevious,
+				})
+				if err != nil {
+					lg.Warn("refusing to mount memory gateway", "reason", err.Error())
+				} else {
+					gw.Mount(api)
+					lg.Info("memory gateway mounted", "prefix", gateway.Prefix)
+				}
+			}
+		}
 	}
 	if cfg.PowerContextProxyEnabled {
 		if anchorStore == nil {

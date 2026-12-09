@@ -43,3 +43,50 @@ rules are pinned by `ProjectGraph` + `graph_projection_test.go` there.
 - No real PowerContext client, no MySQL schema application at boot beyond the
   existing runner (the runner applies the new files like every other mem file).
 - No outbox publisher, no index builder, no GC, no export job runner.
+## W1 — internal memory gateway (`gateway/`)
+
+Status: mounted on the **internal** face behind the kernel bearer + signed
+claims; no public `/api/v1/mem` face exists. Enabled with
+`AGENTTEAMS_SERVICE_MEMORY_GATEWAY_ENABLED=true` (default false) and only when
+the mem schema and a claims secret are configured.
+
+Routes (all under `/internal/v1/mem`):
+
+| Method | Path | Semantics |
+|---|---|---|
+| GET | `/anchors` | authorized anchors of the caller (`all=true` for L1) |
+| GET | `/backend` | honest content-seam status (`powercontext-proxy` / `unwired`; `writable` false in W1) |
+| POST | `/anchors/{anchor}/entries` | create (`Idempotency-Key`) |
+| GET | `/anchors/{anchor}/entries?q=` | search |
+| PUT | `/anchors/{anchor}/entries/{id}` | replace (`If-Match`) |
+| DELETE | `/anchors/{anchor}/entries/{id}` | forget (`If-Match`) |
+| POST | `/anchors/{anchor}/entries/{id}/restore` | restore (`If-Match`) |
+| GET | `/anchors/{anchor}/export` | export |
+
+The exact PowerContext proxy routes (`/internal/v1/mem/scopes`, `/search`, …)
+keep their own paths; the gateway patterns are more specific, so both faces
+coexist on the kernel ServeMux (`gateway/mount_test.go` proves it).
+
+Actor authorization reuses the kernel claims pattern (`X-Atf-*` + shared
+bearer; `task.ClaimsVerifier`): L1 (`system`/`manager`/privileged human) may
+touch every anchor; `team_leader` its team/project; `worker` its own agent
+anchor; `human` its own human anchor plus its team/project claims. Anything
+else is 403; an anchor with no `pc_anchors` row is 404.
+
+Error mapping keeps the service's frozen `httputil` codes: 409 revision
+conflict → `already_exists` + `current {revision,etag,text}`; missing
+`If-Match` → HTTP 428 with `invalid_request` (no frozen precondition code);
+content backend not wired/unreachable → 503 `upstream_unavailable`.
+
+The content seam (`gateway.PCProxyBackend`) is wired to the PowerContext
+module proxy for its status probe only; the memory-entry → PC artifact mapping
+is W2, so content operations answer an honest 503 instead of falling back to a
+fake local store. `gateway.UnwiredBackend` is the fail-closed wiring when the
+PC proxy is disabled.
+
+## Not in W1
+
+- Public `/api/v1/mem` routes and controller changes (none; controller remains
+  the caller of the internal face).
+- PC entry/artifact mapping and real persistence (W2; see backend seam above).
+- Outbox publisher, export jobs runner, storage GC, KB/KG indexer (W3–W5).

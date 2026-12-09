@@ -15,6 +15,15 @@ import (
 
 type Type string
 
+// Valid reports whether t is one of the four AgentTeams anchor types.
+func (t Type) Valid() bool {
+	switch t {
+	case Human, Team, Agent, Project:
+		return true
+	}
+	return false
+}
+
 const (
 	Human   Type = "human"
 	Team    Type = "team"
@@ -33,9 +42,7 @@ type Anchor struct {
 }
 
 func (a Anchor) Validate() error {
-	switch a.Type {
-	case Human, Team, Agent, Project:
-	default:
+	if !a.Type.Valid() {
 		return fmt.Errorf("invalid anchor_type %q", a.Type)
 	}
 	if strings.TrimSpace(a.ID) == "" || len(a.ID) > 191 {

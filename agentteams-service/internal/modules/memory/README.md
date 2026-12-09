@@ -117,3 +117,33 @@ a delivery loop with no target would be fake work.
 Not in W3: PC search/export mapping (Search/Export keep the honest 503),
 storage GC, export-jobs runner, controller changes, public /api/v1/mem, and
 actor-to-scope ACL enforcement.
+## W2b — real PowerContext 1.5.2 Atomic Memory mapping
+
+Status: the gateway content seam now speaks the real PC 1.5.2 Atomic Memory
+contract (verified by executing the pinned wheel; see MEMORY-W2B-R137.md
+Phase 0). One platform memory entry is one PC Atomic Memory artifact:
+
+| Platform | PC |
+|---|---|
+| entry id | `artifact_id` (server-assigned, `art_…`) |
+| revision | content revision (`ArtifactRevision.revision`) |
+| ETag | `"<revision>"` (PC: `"revision:<N>"`; translated in the adapter) |
+| text / content_type | `content.text` (NFC-trimmed, ≤8192 bytes) / `content.kind` |
+
+Routes used through the module proxy: `POST /v1/scopes/{s}/artifacts`
+(create), `GET/PUT /v1/scopes/{s}/artifacts/atomic-memory/{id}` (read /
+If-Match CAS replace; 428/412 → typed conflict), `GET …/{id}/state`
+(state + state_version), `POST /v1/atomic-memory/lifecycle` (forget),
+`POST /v1/atomic-memory/restorations` (restore), `POST
+/v1/atomic-memory/search` and `POST /v1/atomic-memory/list` (search/export).
+
+Documented PC contradictions kept as-is (PC wins): forget keeps the content
+revision (no platform +1 tombstone); restore targets the current content
+revision and returns the next one; PC atomic memory has no provenance,
+created-time ordering for export, or Idempotency-Key replay on create;
+artifact handles pin a revision and cannot be re-bound (409), so they are not
+used for addressing — the server-assigned `artifact_id` is the platform id.
+
+Honest losses: provenance is not persisted; export is sorted by artifact id
+(PC list has no creation order) and caps at 10k entries; search returns PC
+relevance order and at most 100 hits; empty query maps to list(active).

@@ -3,8 +3,10 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -29,30 +31,60 @@ type noRowsErr struct{}
 
 func (*noRowsErr) Error() string { return "no rows" }
 
-// fakePC stores artifacts in memory and implements the mapped PC surface:
-// scope create, artifact PUT (create/If-Match CAS) and GET, and lifecycle.
+// fakePC speaks the REAL PowerContext 1.5.2 Atomic Memory wire contract from
+// the Phase 0 recordings (MEMORY-W2B-R137.md): server-assigned artifact ids,
+// "revision:N" ETags, 428/412 CAS, state/state_version, lifecycle and
+// restoration routes, search and list. It proves the SERVICE-SIDE path only;
+// it is not a substitute for the live-PC acceptance.
 type fakePC struct {
 	mu        sync.Mutex
 	scopes    map[string]bool
-	artifacts map[string]fakeArtifact
+	artifacts map[string]*fakeArtifact
+	order     []string
 	scopeHits int
 	lifecycle []map[string]any
 }
 
 type fakeArtifact struct {
-	ID      string `json:"artifact_id"`
-	Family  string `json:"family"`
-	Version uint64 `json:"version"`
-	Request artifactWire
+	ScopeID   string
+	ID        string
+	Kind      string
+	Text      string
+	Revision  uint64
+	State     string
+	StateVer  uint64
+	CreatedAt time.Time
 }
 
 func newFakePC() *fakePC {
-	return &fakePC{scopes: map[string]bool{}, artifacts: map[string]fakeArtifact{}}
+	return &fakePC{scopes: map[string]bool{}, artifacts: map[string]*fakeArtifact{}}
+}
+
+func (f *fakePC) writeError(w http.ResponseWriter, status int, code, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": code, "message": message}})
+}
+
+func (f *fakePC) artifactOf(a *fakeArtifact) map[string]any {
+	return map[string]any{
+		"scope_id": a.ScopeID, "family": artifactFamily, "artifact_id": a.ID, "revision": a.Revision,
+		"content":    map[string]any{"schema": atomicMemorySchema, "kind": a.Kind, "text": a.Text, "description": a.Text},
+		"created_at": a.CreatedAt.Format(time.RFC3339Nano),
+	}
+}
+
+func (f *fakePC) recordOf(a *fakeArtifact) map[string]any {
+	return map[string]any{
+		"artifact": map[string]any{"family": artifactFamily, "artifact_id": a.ID, "revision": a.Revision},
+		"kind":     a.Kind, "text": a.Text, "state": a.State, "state_version": a.StateVer, "merged_into_id": nil,
+	}
 }
 
 func (f *fakePC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	parts := splitPath(r.URL.Path)
 	switch {
 	case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/mem/scopes":
 		f.scopeHits++
@@ -60,66 +92,186 @@ func (f *fakePC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		scope := body["scope_id"]
 		if f.scopes[scope] {
-			w.WriteHeader(http.StatusConflict)
+			f.writeError(w, http.StatusConflict, "idempotency_conflict", "scope exists")
 			return
 		}
 		f.scopes[scope] = true
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"scope_id":"` + scope + `"}`))
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{"scope_id": scope})
 	case r.Method == http.MethodGet && r.URL.Path == "/internal/v1/mem/scopes":
-		_, _ = w.Write([]byte(`{"scopes":[]}`))
-	case r.Method == http.MethodPut && len(r.URL.Path) > 0 && containsSeg(r.URL.Path, "artifacts"):
-		key := r.URL.Path
-		var req artifactWire
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		cur, exists := f.artifacts[key]
-		if exists {
-			want := memory.ETagForRevision(cur.Version)
-			if r.Header.Get("If-Match") != want {
-				w.WriteHeader(http.StatusPreconditionFailed)
-				return
-			}
-			cur.Version++
-			cur.Request = req
-			f.artifacts[key] = cur
-		} else {
-			cur = fakeArtifact{ID: req.ArtifactID, Family: "memory", Version: 1, Request: req}
-			f.artifacts[key] = cur
-			w.WriteHeader(http.StatusCreated)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}})
+	case r.Method == http.MethodPost && len(parts) == 6 && parts[3] == "scopes" && parts[5] == "artifacts":
+		// /internal/v1/mem/scopes/{scope}/artifacts
+		scope := parts[4]
+		var body struct {
+			Family  string       `json:"family"`
+			Content writeContent `json:"content"`
 		}
-		w.Header().Set("ETag", memory.ETagForRevision(cur.Version))
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"artifact_id": cur.ID, "family": "memory", "version": cur.Version,
-			"content_type": req.ContentType, "text": req.Text,
-		})
-	case r.Method == http.MethodGet && containsSeg(r.URL.Path, "artifacts"):
-		cur, ok := f.artifacts[r.URL.Path]
-		if !ok {
-			w.WriteHeader(http.StatusNotFound)
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body.Family != artifactFamily || body.Content.Kind == "" || body.Content.Text == "" {
+			f.writeError(w, http.StatusUnprocessableEntity, "invalid_request", "bad artifact create")
 			return
 		}
-		w.Header().Set("ETag", memory.ETagForRevision(cur.Version))
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"artifact_id": cur.ID, "family": "memory", "version": cur.Version,
-			"content_type": cur.Request.ContentType, "text": cur.Request.Text,
-		})
-	case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/mem/memory/lifecycle":
-		var body map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		f.lifecycle = append(f.lifecycle, body)
-		w.WriteHeader(http.StatusOK)
-	default:
-		w.WriteHeader(http.StatusNotFound)
-	}
-}
-
-func containsSeg(path, seg string) bool {
-	for _, p := range splitPath(path) {
-		if p == seg {
-			return true
+		id := fmt.Sprintf("art_%032x", time.Now().UnixNano())
+		a := &fakeArtifact{ScopeID: scope, ID: id, Kind: body.Content.Kind, Text: body.Content.Text, Revision: 1, State: "active", CreatedAt: time.Now().UTC()}
+		f.artifacts[id] = a
+		f.order = append(f.order, id)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("ETag", pcETag(1))
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{"scope_id": scope, "family": artifactFamily, "artifact_id": id, "revision": 1, "sources": []any{}, "artifacts": []any{}})
+	case len(parts) == 9 && parts[3] == "scopes" && parts[5] == "artifacts" && parts[8] == "state" && r.Method == http.MethodGet:
+		// /internal/v1/mem/scopes/{scope}/artifacts/atomic-memory/{id}/state
+		a := f.artifacts[parts[7]]
+		if a == nil {
+			f.writeError(w, http.StatusNotFound, "not_found", "artifact not found")
+			return
 		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("ETag", fmt.Sprintf("\"revision:%d:state:%d\"", a.Revision, a.StateVer))
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"artifact": map[string]any{"family": artifactFamily, "artifact_id": a.ID, "revision": a.Revision},
+			"state":    a.State, "state_version": a.StateVer, "merged_into_id": nil,
+		})
+	case len(parts) == 8 && parts[3] == "scopes" && parts[5] == "artifacts" && r.Method == http.MethodGet:
+		a := f.artifacts[parts[7]]
+		if a == nil {
+			f.writeError(w, http.StatusNotFound, "not_found", "artifact not found")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("ETag", pcETag(a.Revision))
+		_ = json.NewEncoder(w).Encode(f.artifactOf(a))
+	case len(parts) == 8 && parts[3] == "scopes" && parts[5] == "artifacts" && r.Method == http.MethodPut:
+		a := f.artifacts[parts[7]]
+		if a == nil {
+			f.writeError(w, http.StatusNotFound, "not_found", "artifact not found")
+			return
+		}
+		im := r.Header.Get("If-Match")
+		if im == "" {
+			f.writeError(w, http.StatusPreconditionRequired, "precondition_required", "If-Match required")
+			return
+		}
+		if im != pcETag(a.Revision) {
+			f.writeError(w, http.StatusPreconditionFailed, "precondition_failed", "stale revision")
+			return
+		}
+		var body struct {
+			Content writeContent `json:"content"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		a.Revision++
+		a.Kind = body.Content.Kind
+		a.Text = body.Content.Text
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("ETag", pcETag(a.Revision))
+		_ = json.NewEncoder(w).Encode(f.artifactOf(a))
+	case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/mem/memory/lifecycle":
+		var body struct {
+			ScopeID string         `json:"scope_id"`
+			Target  map[string]any `json:"target"`
+			State   string         `json:"state"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		f.lifecycle = append(f.lifecycle, map[string]any{"body": body.Target, "state": body.State})
+		artifact, _ := body.Target["artifact"].(map[string]any)
+		id, _ := artifact["artifact_id"].(string)
+		stateVersion, _ := body.Target["state_version"].(float64)
+		a := f.artifacts[id]
+		if a == nil {
+			f.writeError(w, http.StatusNotFound, "not_found", "artifact not found")
+			return
+		}
+		if a.State != "active" || uint64(stateVersion) != a.StateVer {
+			f.writeError(w, http.StatusConflict, "conflict", "state version mismatch")
+			return
+		}
+		if body.State != "forgotten" {
+			f.writeError(w, http.StatusUnprocessableEntity, "invalid_request", "unsupported state")
+			return
+		}
+		a.State = "forgotten"
+		a.StateVer++
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"changed": true, "records": []any{f.recordOf(a)}})
+	case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/mem/memory/restorations":
+		var body struct {
+			ScopeID   string         `json:"scope_id"`
+			Target    map[string]any `json:"target"`
+			Operation string         `json:"operation"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		id, _ := body.Target["artifact_id"].(string)
+		a := f.artifacts[id]
+		if a == nil {
+			f.writeError(w, http.StatusNotFound, "not_found", "artifact not found")
+			return
+		}
+		if a.State != "forgotten" {
+			f.writeError(w, http.StatusNotFound, "not_found", "nothing to restore")
+			return
+		}
+		if body.Operation != "restore" {
+			f.writeError(w, http.StatusUnprocessableEntity, "invalid_request", "unsupported operation")
+			return
+		}
+		a.Revision++
+		a.State = "active"
+		a.StateVer++
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"changed":  true,
+			"restored": []any{map[string]any{"family": artifactFamily, "artifact_id": a.ID, "revision": a.Revision}},
+			"retired":  []any{}, "undo_merge_results": []any{},
+		})
+	case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/mem/search":
+		var body struct {
+			ScopeID string `json:"scope_id"`
+			Query   string `json:"query"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		hits := []any{}
+		for _, id := range f.order {
+			a := f.artifacts[id]
+			if a.ScopeID != body.ScopeID || a.State != "active" {
+				continue
+			}
+			if !strings.Contains(strings.ToLower(a.Text), strings.ToLower(body.Query)) {
+				continue
+			}
+			hits = append(hits, map[string]any{"memory": f.recordOf(a), "score": 1.0, "matched_by": []string{"text"}})
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"mode": "text", "hits": hits})
+	case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/mem/memory/list":
+		var body struct {
+			ScopeID string   `json:"scope_id"`
+			States  []string `json:"states"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		want := map[string]bool{}
+		for _, st := range body.States {
+			want[st] = true
+		}
+		items := []any{}
+		for _, id := range f.order {
+			a := f.artifacts[id]
+			if a.ScopeID != body.ScopeID {
+				continue
+			}
+			if len(want) > 0 && !want[a.State] {
+				continue
+			}
+			items = append(items, f.recordOf(a))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": items, "next_cursor": nil})
+	default:
+		f.writeError(w, http.StatusNotFound, "not_found", "route not found")
 	}
-	return false
 }
 
 func splitPath(p string) []string {
@@ -155,9 +307,9 @@ func newSeamBackend(t *testing.T) (*PCProxyBackend, *fakePC) {
 	return b, pc
 }
 
-// TestArtifactMappingRoundTrip is the W2 G1 gate: platform entry fields map
-// onto the PC scope/artifact objects and back (create -> replace CAS ->
-// conflict current -> forget/restore).
+// TestArtifactMappingRoundTrip is the W2b G1 gate against the real PC wire
+// shapes: create (server-assigned id) -> replace with If-Match CAS ->
+// conflict current -> forget with state_version -> restore -> search/list.
 func TestArtifactMappingRoundTrip(t *testing.T) {
 	b, pc := newSeamBackend(t)
 	ctx := context.Background()
@@ -169,45 +321,57 @@ func TestArtifactMappingRoundTrip(t *testing.T) {
 	if _, err := b.EnsureScope(ctx, anchor); err != nil {
 		t.Fatalf("idempotent EnsureScope: %v", err)
 	}
-	created, err := b.Create(ctx, memory.NewEntry{Anchor: anchor, ContentType: "fact", Text: "v1"})
+	created, err := b.Create(ctx, memory.NewEntry{Anchor: anchor, ContentType: "fact", Text: "alpha original"})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	if created.ID == "" || created.Revision != 1 || created.Text != "v1" || created.ContentType != "fact" {
+	if !strings.HasPrefix(created.ID, "art_") || created.Revision != 1 || created.Text != "alpha original" || created.ContentType != "fact" {
 		t.Fatalf("created = %+v", created)
 	}
 	if created.ETag != memory.ETagForRevision(1) {
 		t.Fatalf("created ETag = %q", created.ETag)
 	}
-	text := "v2"
+	text := "alpha v2"
 	replaced, err := b.Replace(ctx, anchor, created.ID, 1, memory.Patch{Text: &text})
 	if err != nil {
 		t.Fatalf("Replace: %v", err)
 	}
-	if replaced.Revision != 2 || replaced.Text != "v2" {
+	if replaced.Revision != 2 || replaced.Text != "alpha v2" {
 		t.Fatalf("replaced = %+v", replaced)
 	}
-	_, err = b.Replace(ctx, anchor, created.ID, 1, memory.Patch{Text: &text})
-	if !memory.IsConflict(err) {
+	if _, err := b.Replace(ctx, anchor, created.ID, 1, memory.Patch{Text: &text}); !memory.IsConflict(err) {
 		t.Fatalf("stale Replace err = %v, want conflict", err)
-	}
-	if cur := memory.ConflictOf(err); cur == nil || cur.Current.Revision != 2 || cur.Current.Text != "v2" {
+	} else if cur := memory.ConflictOf(err); cur == nil || cur.Current.Revision != 2 || cur.Current.Text != "alpha v2" {
 		t.Fatalf("conflict current = %+v", cur)
 	}
 	if err := b.Forget(ctx, anchor, created.ID, 2); err != nil {
 		t.Fatalf("Forget: %v", err)
 	}
-	if len(pc.lifecycle) != 1 || pc.lifecycle[0]["action"] != "forget" {
-		t.Fatalf("lifecycle = %+v", pc.lifecycle)
+	if len(pc.lifecycle) != 1 {
+		t.Fatalf("lifecycle calls = %+v", pc.lifecycle)
 	}
-	restored, err := b.Restore(ctx, anchor, created.ID, 3)
-	if err != nil || restored.Revision != 4 {
-		t.Fatalf("Restore = %+v, %v", restored, err)
+	restored, err := b.Restore(ctx, anchor, created.ID, 2)
+	if err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+	if restored.Revision != 3 || restored.Text != "alpha v2" {
+		t.Fatalf("restored = %+v", restored)
+	}
+	hits, err := b.Search(ctx, memory.SearchQuery{Anchor: anchor, Query: "alpha"})
+	if err != nil || len(hits) != 1 || hits[0].ID != created.ID || hits[0].Revision != 3 {
+		t.Fatalf("search = %+v, %v", hits, err)
+	}
+	all, err := b.Search(ctx, memory.SearchQuery{Anchor: anchor})
+	if err != nil || len(all) != 1 {
+		t.Fatalf("empty-query search (list fallback) = %+v, %v", all, err)
+	}
+	exported, err := b.Export(ctx, anchor)
+	if err != nil || len(exported) != 1 || exported[0].ID != created.ID {
+		t.Fatalf("export = %+v, %v", exported, err)
 	}
 }
 
-// TestSeamHonestWhenDisabled pins the no-fake-persistence rule: without a
-// proxy/config the backend answers ErrBackendUnwired, never a local write.
+// TestSeamHonestWhenDisabled pins the no-fake-persistence rule.
 func TestSeamHonestWhenDisabled(t *testing.T) {
 	unwired := NewUnwiredBackend("proxy disabled")
 	anchor := memory.Anchor{Kind: memory.KindHuman, ID: "alice"}

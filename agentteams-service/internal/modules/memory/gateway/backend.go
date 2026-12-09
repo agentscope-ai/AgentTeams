@@ -4,27 +4,36 @@
 // Placement: memory content authority is PowerContext (the powercontext
 // module proxy, /internal/v1/mem/*). The gateway owns the actor-facing
 // memory contract (create/replace/forget/restore/search/export), the
-// actor -> anchor authorization and the anchor first-write registration; it
-// never persists content itself.
+// actor -> anchor authorization, the anchor first-write registration and the
+// same-transaction outbox event; it never persists content itself.
 //
-// Content mapping (W2): one memory entry maps onto one PowerContext artifact
-// of the fixed family "memory" in the anchor's PC scope. The platform
-// revision is the artifact version; the platform ETag is the PC ETag when
-// present, otherwise "<version>" (memory.ETagForRevision). Writes use
-// PUT /v1/scopes/{scope}/artifacts/memory/{id} with If-Match for CAS and
-// POST /v1/atomic-memory/lifecycle for forget/restore, all reached through
-// the kernel module proxy (modules/powercontext/proxy.go).
+// W2b content mapping (verified against the pinned PowerContext 1.5.2 wheel,
+// see MEMORY-W2B-R137.md Phase 0): one platform memory entry is one
+// PowerContext Atomic Memory artifact of family "atomic-memory".
 //
-// Honesty rule: when the proxy is disabled the fail-closed backend answers
-// ErrBackendUnwired (503). Search/export stay unwired in W2 and answer the
-// same honest 503. There is no in-memory/fake persistence path in production
-// wiring.
+//	platform ID       = PC artifact_id (server-assigned on create, e.g. art_...)
+//	platform revision = PC content revision (ArtifactRevision.revision)
+//	platform ETag     = "<revision>" (PC returns "revision:<N>")
+//	platform text     = PC content.text (PC NFC-normalizes/trims, <=8192 bytes)
+//	platform kind     = PC content.kind
+//
+// Operations are the real PC routes: POST /v1/scopes/{scope}/artifacts
+// (create), GET/PUT /v1/scopes/{scope}/artifacts/atomic-memory/{id}
+// (read/If-Match replace), GET .../{id}/state for the (state,state_version)
+// pair, POST /v1/atomic-memory/lifecycle (forget), POST
+// /v1/atomic-memory/restorations (restore), POST /v1/atomic-memory/search
+// and POST /v1/atomic-memory/list (search/export).
+//
+// Known losses (documented in the report): PC atomic memory has no
+// provenance, creation-time ordering for export, or idempotency-key replay
+// on create; forget keeps the content revision (no platform +1 tombstone).
+// The gateway keeps the honest-503 discipline and never uses a local
+// fallback store.
 package gateway
 
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -34,6 +43,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -42,13 +52,16 @@ import (
 )
 
 // ErrBackendUnwired marks a content operation the PowerContext mapping does
-// not cover yet. It is mapped to 503 upstream_unavailable, never to a
-// fabricated success or a fake local store.
+// not cover. It is mapped to 503 upstream_unavailable, never to a fabricated
+// success or a fake local store.
 var ErrBackendUnwired = errors.New("memory: powercontext mapping is not wired yet")
 
 // ErrUpstreamUnavailable marks a reachable seam whose upstream call failed.
-// It maps to the same honest 503 upstream_unavailable.
 var ErrUpstreamUnavailable = errors.New("memory: powercontext upstream unavailable")
+
+// ErrInvalidRequest marks a request PowerContext rejected as invalid (400 or
+// 422: kind/text/schema limits). The gateway maps it to 400 invalid_request.
+var ErrInvalidRequest = errors.New("memory: powercontext rejected the request")
 
 // BackendStatus is the honest state of the content seam, exposed on the
 // internal /backend route and used by tests/ops.
@@ -56,7 +69,7 @@ type BackendStatus struct {
 	Kind       string `json:"kind"` // powercontext-proxy | unwired
 	Configured bool   `json:"configured"`
 	Reachable  bool   `json:"reachable"`
-	Writable   bool   `json:"writable"` // true only for the wired PC proxy seam
+	Writable   bool   `json:"writable"`
 	Detail     string `json:"detail,omitempty"`
 }
 
@@ -128,70 +141,123 @@ type PCProxyConfig struct {
 	Now     func() time.Time
 }
 
-// artifactFamily is the fixed PC artifact family a platform memory entry maps
-// onto: the artifact id is the platform entry id, the artifact version is the
-// platform revision.
-const artifactFamily = "memory"
+// artifactFamily and atomicMemorySchema are the real PowerContext Atomic
+// Memory object identity (Phase 0: artifact.create family must be
+// "atomic-memory"; lifecycle forget rejects any other family).
+const (
+	artifactFamily     = "atomic-memory"
+	atomicMemorySchema = "powercontext.atomic-memory.v1"
+)
 
-// ScopeIDForAnchor derives the deterministic PowerContext scope id for an
-// anchor. Determinism makes first-write registration idempotent across retries
-// and concurrent writers: the same anchor always asks for the same scope id,
-// and a duplicate create is treated as success.
-func ScopeIDForAnchor(a memory.Anchor) string {
-	sum := sha256.Sum256([]byte(a.String()))
-	return "scp_" + string(a.Kind) + "_" + hex.EncodeToString(sum[:8])
+// --- real PC wire shapes (Phase 0 recordings) ------------------------
+
+type artifactRef struct {
+	Family     string `json:"family"`
+	ArtifactID string `json:"artifact_id"`
+	Revision   uint64 `json:"revision"`
 }
 
-// newEntryID returns a random platform entry id (also the PC artifact id).
-func newEntryID() string {
-	var buf [16]byte
-	if _, err := rand.Read(buf[:]); err != nil {
-		return fmt.Sprintf("mem-%d", time.Now().UnixNano())
-	}
-	return hex.EncodeToString(buf[:])
+type artifactCreated struct {
+	ScopeID    string        `json:"scope_id"`
+	Family     string        `json:"family"`
+	ArtifactID string        `json:"artifact_id"`
+	Revision   uint64        `json:"revision"`
+	Sources    []any         `json:"sources"`
+	Artifacts  []artifactRef `json:"artifacts"`
 }
 
-// artifactWire is the documented platform <-> PC artifact mapping:
-//
-//	artifact_id = platform entry id
-//	family      = "memory"
-//	version     = platform revision
-//	content     = {content_type, text, provenance}
-//
-// Responses may carry the version as version or revision; the ETag header
-// (when present) is the platform ETag, otherwise "<version>".
-type artifactWire struct {
-	ArtifactID  string             `json:"artifact_id,omitempty"`
-	ID          string             `json:"id,omitempty"`
-	Family      string             `json:"family,omitempty"`
-	Version     uint64             `json:"version,omitempty"`
-	Revision    uint64             `json:"revision,omitempty"`
-	ContentType string             `json:"content_type,omitempty"`
-	Text        string             `json:"text,omitempty"`
-	Provenance  *memory.Provenance `json:"provenance,omitempty"`
-	CreatedAt   *time.Time         `json:"created_at,omitempty"`
-	UpdatedAt   *time.Time         `json:"updated_at,omitempty"`
+type writeContent struct {
+	Schema string `json:"schema,omitempty"`
+	Kind   string `json:"kind"`
+	Text   string `json:"text"`
 }
 
-func (w artifactWire) entryVersion() uint64 {
-	if w.Version > 0 {
-		return w.Version
+type persistedContent struct {
+	Schema string `json:"schema"`
+	Kind   string `json:"kind"`
+	Text   string `json:"text"`
+}
+
+type artifactRevision struct {
+	ScopeID    string           `json:"scope_id"`
+	Family     string           `json:"family"`
+	ArtifactID string           `json:"artifact_id"`
+	Revision   uint64           `json:"revision"`
+	Content    persistedContent `json:"content"`
+	CreatedAt  *time.Time       `json:"created_at"`
+}
+
+type atomicMemoryState struct {
+	Artifact     artifactRef `json:"artifact"`
+	State        string      `json:"state"`
+	StateVersion uint64      `json:"state_version"`
+}
+
+type atomicMemoryRecord struct {
+	Artifact     artifactRef `json:"artifact"`
+	Kind         string      `json:"kind"`
+	Text         string      `json:"text"`
+	State        string      `json:"state"`
+	StateVersion uint64      `json:"state_version"`
+}
+
+type atomicMemoryMutation struct {
+	Changed bool                 `json:"changed"`
+	Records []atomicMemoryRecord `json:"records"`
+}
+
+type atomicMemoryRestoration struct {
+	Changed  bool          `json:"changed"`
+	Restored []artifactRef `json:"restored"`
+}
+
+type atomicMemorySearch struct {
+	Hits []struct {
+		Memory atomicMemoryRecord `json:"memory"`
+		Score  float64            `json:"score"`
+	} `json:"hits"`
+}
+
+type atomicMemoryList struct {
+	Items      []atomicMemoryRecord `json:"items"`
+	NextCursor *string              `json:"next_cursor"`
+}
+
+// platformETag maps a PC content revision to the platform ETag ("<N>").
+func platformETag(revision uint64) string { return memory.ETagForRevision(revision) }
+
+// pcETag maps a platform revision to the real PC If-Match value
+// ("revision:<N>", quoted; Phase 0 artifact create/replace use this form).
+func pcETag(revision uint64) string {
+	return "\"revision:" + fmt.Sprintf("%d", revision) + "\""
+}
+
+// pcETagRevision parses a PC ETag header ("revision:N" or
+// "revision:N:state:S") into the content revision.
+func pcETagRevision(etag string) (uint64, bool) {
+	s := strings.Trim(strings.TrimSpace(etag), "\"")
+	if !strings.HasPrefix(s, "revision:") {
+		return 0, false
 	}
-	if w.Revision > 0 {
-		return w.Revision
+	s = strings.TrimPrefix(s, "revision:")
+	if i := strings.IndexByte(s, ':'); i >= 0 {
+		s = s[:i]
 	}
-	return 1
+	var n uint64
+	if _, err := fmt.Sscanf(s, "%d", &n); err != nil || n == 0 {
+		return 0, false
+	}
+	return n, true
 }
 
 // PCProxyBackend wires the memory content seam to the PowerContext module
-// proxy: scope creation plus artifact entry mapping. Search/export stay
-// ErrBackendUnwired (W3).
+// proxy using the real Atomic Memory artifact contract.
 type PCProxyBackend struct{ cfg PCProxyConfig }
 
 // NewPCProxyBackend returns the proxy-backed content seam.
 func NewPCProxyBackend(cfg PCProxyConfig) *PCProxyBackend {
 	if cfg.Client == nil {
-		cfg.Client = &http.Client{Timeout: 5 * time.Second}
+		cfg.Client = &http.Client{Timeout: 10 * time.Second}
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -253,8 +319,25 @@ func (b *PCProxyBackend) do(ctx context.Context, method, path string, payload an
 	return resp.StatusCode, resp.Header, raw, nil
 }
 
-func artifactPath(scope, id string) string {
-	return "/scopes/" + url.PathEscape(scope) + "/artifacts/" + artifactFamily + "/" + url.PathEscape(id)
+func (b *PCProxyBackend) artifactsPath(scope string) string {
+	return "/scopes/" + url.PathEscape(scope) + "/artifacts"
+}
+
+func (b *PCProxyBackend) artifactPath(scope, id string) string {
+	return b.artifactsPath(scope) + "/" + artifactFamily + "/" + url.PathEscape(id)
+}
+
+func (b *PCProxyBackend) statePath(scope, id string) string {
+	return b.artifactPath(scope, id) + "/state"
+}
+
+// ScopeIDForAnchor derives the deterministic PowerContext scope id for an
+// anchor. Determinism makes first-write registration idempotent across retries
+// and concurrent writers: the same anchor always asks for the same scope id,
+// and a duplicate create (409) is treated as success.
+func ScopeIDForAnchor(a memory.Anchor) string {
+	sum := sha256.Sum256([]byte(a.String()))
+	return "scp_" + string(a.Kind) + "_" + hex.EncodeToString(sum[:8])
 }
 
 // EnsureScope registers the anchor's PC scope idempotently. The deterministic
@@ -281,58 +364,89 @@ func (b *PCProxyBackend) EnsureScope(ctx context.Context, a memory.Anchor) (stri
 	}
 }
 
-func (b *PCProxyBackend) getEntry(ctx context.Context, a memory.Anchor, scope, id string) (memory.Entry, error) {
-	status, hdr, raw, err := b.do(ctx, http.MethodGet, artifactPath(scope, id), nil, nil)
+// getArtifact reads the current PC artifact head and its PC ETag.
+func (b *PCProxyBackend) getArtifact(ctx context.Context, scope, id string) (artifactRevision, string, error) {
+	status, hdr, raw, err := b.do(ctx, http.MethodGet, b.artifactPath(scope, id), nil, nil)
 	if err != nil {
-		return memory.Entry{}, err
+		return artifactRevision{}, "", err
 	}
 	switch {
+	case status >= 200 && status < 300:
 	case status == http.StatusNotFound:
-		return memory.Entry{}, memory.ErrNotFound
+		return artifactRevision{}, "", memory.ErrNotFound
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
-		return memory.Entry{}, memory.ErrForbidden
-	case status < 200 || status >= 300:
-		return memory.Entry{}, fmt.Errorf("%w: artifact get returned %d", ErrUpstreamUnavailable, status)
+		return artifactRevision{}, "", memory.ErrForbidden
+	case status == http.StatusUnprocessableEntity || status == http.StatusBadRequest:
+		return artifactRevision{}, "", fmt.Errorf("%w: artifact read returned %d", ErrInvalidRequest, status)
+	default:
+		return artifactRevision{}, "", fmt.Errorf("%w: artifact read returned %d", ErrUpstreamUnavailable, status)
 	}
-	var w artifactWire
-	if err := json.Unmarshal(raw, &w); err != nil {
-		return memory.Entry{}, fmt.Errorf("%w: artifact body", ErrUpstreamUnavailable)
+	var rev artifactRevision
+	if err := json.Unmarshal(raw, &rev); err != nil {
+		return artifactRevision{}, "", fmt.Errorf("%w: artifact body", ErrUpstreamUnavailable)
 	}
-	return b.entryOf(a, w, id, hdr.Get("ETag")), nil
+	if n, ok := pcETagRevision(hdr.Get("ETag")); ok && rev.Revision == 0 {
+		rev.Revision = n
+	}
+	return rev, hdr.Get("ETag"), nil
 }
 
-func (b *PCProxyBackend) entryOf(a memory.Anchor, w artifactWire, id, etag string) memory.Entry {
-	rev := w.entryVersion()
-	if w.ArtifactID != "" {
-		id = w.ArtifactID
-	} else if w.ID != "" {
-		id = w.ID
+// getState reads the real PC (state, state_version) pair.
+func (b *PCProxyBackend) getState(ctx context.Context, scope, id string) (atomicMemoryState, error) {
+	status, _, raw, err := b.do(ctx, http.MethodGet, b.statePath(scope, id), nil, nil)
+	if err != nil {
+		return atomicMemoryState{}, err
 	}
-	if etag == "" {
-		etag = memory.ETagForRevision(rev)
+	switch {
+	case status >= 200 && status < 300:
+	case status == http.StatusNotFound:
+		return atomicMemoryState{}, memory.ErrNotFound
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		return atomicMemoryState{}, memory.ErrForbidden
+	default:
+		return atomicMemoryState{}, fmt.Errorf("%w: state read returned %d", ErrUpstreamUnavailable, status)
 	}
-	e := memory.Entry{ID: id, Anchor: a, Revision: rev, ETag: etag, ContentType: w.ContentType, Text: w.Text}
-	if w.Provenance != nil {
-		e.Provenance = *w.Provenance
+	var st atomicMemoryState
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return atomicMemoryState{}, fmt.Errorf("%w: state body", ErrUpstreamUnavailable)
 	}
-	if w.CreatedAt != nil {
-		e.CreatedAt = *w.CreatedAt
-	}
-	if w.UpdatedAt != nil {
-		e.UpdatedAt = *w.UpdatedAt
-	}
-	return e
+	return st, nil
 }
 
-// conflictError maps a PC CAS failure (412/428/409) onto the platform typed
-// conflict carrying the current entry. A missing current entry is a plain
-// ErrNotFound, never a partial trust of the upstream body.
-func (b *PCProxyBackend) conflictError(ctx context.Context, a memory.Anchor, scope, id string) error {
-	current, err := b.getEntry(ctx, a, scope, id)
+func entryOf(a memory.Anchor, rev artifactRevision) memory.Entry {
+	created := time.Time{}
+	if rev.CreatedAt != nil {
+		created = *rev.CreatedAt
+	}
+	return memory.Entry{
+		ID: rev.ArtifactID, Anchor: a, ContentType: rev.Content.Kind, Text: rev.Content.Text,
+		Revision: rev.Revision, ETag: platformETag(rev.Revision), CreatedAt: created, UpdatedAt: created,
+	}
+}
+
+// conflictCurrent fetches the head and returns the typed conflict carrying it.
+func (b *PCProxyBackend) conflictCurrent(ctx context.Context, a memory.Anchor, scope, id string) error {
+	rev, _, err := b.getArtifact(ctx, scope, id)
 	if err != nil {
 		return err
 	}
-	return &memory.ErrConflict{Current: current}
+	return &memory.ErrConflict{Current: entryOf(a, rev)}
+}
+
+// statusError maps a non-2xx PC response to the platform error vocabulary.
+func (b *PCProxyBackend) statusError(ctx context.Context, a memory.Anchor, scope, id string, status int, op string) error {
+	switch {
+	case status == http.StatusBadRequest || status == http.StatusUnprocessableEntity:
+		return fmt.Errorf("%w: %s returned %d", ErrInvalidRequest, op, status)
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		return memory.ErrForbidden
+	case status == http.StatusNotFound:
+		return memory.ErrNotFound
+	case status == http.StatusConflict || status == http.StatusPreconditionFailed || status == http.StatusPreconditionRequired:
+		return b.conflictCurrent(ctx, a, scope, id)
+	default:
+		return fmt.Errorf("%w: %s returned %d", ErrUpstreamUnavailable, op, status)
+	}
 }
 
 func (b *PCProxyBackend) Create(ctx context.Context, in memory.NewEntry) (memory.Entry, error) {
@@ -340,26 +454,26 @@ func (b *PCProxyBackend) Create(ctx context.Context, in memory.NewEntry) (memory
 	if err != nil {
 		return memory.Entry{}, err
 	}
-	id := newEntryID()
-	payload := artifactWire{ArtifactID: id, ContentType: in.ContentType, Text: in.Text, Provenance: &in.Provenance}
-	status, hdr, raw, err := b.do(ctx, http.MethodPut, artifactPath(scope, id), payload, nil)
+	payload := map[string]any{
+		"family":  artifactFamily,
+		"content": writeContent{Schema: atomicMemorySchema, Kind: in.ContentType, Text: in.Text},
+	}
+	status, _, raw, err := b.do(ctx, http.MethodPost, b.artifactsPath(scope), payload, nil)
 	if err != nil {
 		return memory.Entry{}, err
 	}
-	switch {
-	case status == http.StatusUnauthorized || status == http.StatusForbidden:
-		return memory.Entry{}, memory.ErrForbidden
-	case status != http.StatusOK && status != http.StatusCreated:
-		return memory.Entry{}, fmt.Errorf("%w: artifact create returned %d", ErrUpstreamUnavailable, status)
+	if status < 200 || status >= 300 {
+		return memory.Entry{}, b.statusError(ctx, in.Anchor, scope, "", status, "artifact create")
 	}
-	var w artifactWire
-	if len(raw) > 0 {
-		_ = json.Unmarshal(raw, &w)
+	var created artifactCreated
+	if err := json.Unmarshal(raw, &created); err != nil || created.ArtifactID == "" {
+		return memory.Entry{}, fmt.Errorf("%w: artifact create body", ErrUpstreamUnavailable)
 	}
-	if w.Text == "" {
-		w = artifactWire{ArtifactID: id, Version: 1, ContentType: in.ContentType, Text: in.Text, Provenance: &in.Provenance}
+	rev, _, err := b.getArtifact(ctx, scope, created.ArtifactID)
+	if err != nil {
+		return memory.Entry{}, err
 	}
-	return b.entryOf(in.Anchor, w, id, hdr.Get("ETag")), nil
+	return entryOf(in.Anchor, rev), nil
 }
 
 func (b *PCProxyBackend) Replace(ctx context.Context, a memory.Anchor, id string, ifRevision uint64, patch memory.Patch) (memory.Entry, error) {
@@ -367,92 +481,205 @@ func (b *PCProxyBackend) Replace(ctx context.Context, a memory.Anchor, id string
 	if err != nil {
 		return memory.Entry{}, err
 	}
-	current, err := b.getEntry(ctx, a, scope, id)
+	head, _, err := b.getArtifact(ctx, scope, id)
 	if err != nil {
 		return memory.Entry{}, err
 	}
-	next := current
-	if patch.ContentType != nil {
-		next.ContentType = *patch.ContentType
+	if head.Revision != ifRevision {
+		return memory.Entry{}, &memory.ErrConflict{Current: entryOf(a, head)}
 	}
+	kind := head.Content.Kind
+	if patch.ContentType != nil && *patch.ContentType != "" {
+		kind = *patch.ContentType
+	}
+	text := head.Content.Text
 	if patch.Text != nil {
-		next.Text = *patch.Text
+		text = *patch.Text
 	}
-	if patch.Provenance != nil {
-		next.Provenance = *patch.Provenance
-	}
-	payload := artifactWire{ArtifactID: id, ContentType: next.ContentType, Text: next.Text, Provenance: &next.Provenance}
-	headers := map[string]string{"If-Match": memory.ETagForRevision(ifRevision)}
-	status, hdr, raw, err := b.do(ctx, http.MethodPut, artifactPath(scope, id), payload, headers)
+	body := map[string]any{"content": writeContent{Schema: atomicMemorySchema, Kind: kind, Text: text}}
+	status, _, raw, err := b.do(ctx, http.MethodPut, b.artifactPath(scope, id), body, map[string]string{"If-Match": pcETag(ifRevision)})
 	if err != nil {
 		return memory.Entry{}, err
 	}
-	switch {
-	case status == http.StatusUnauthorized || status == http.StatusForbidden:
-		return memory.Entry{}, memory.ErrForbidden
-	case status == http.StatusPreconditionFailed || status == http.StatusConflict || status == http.StatusPreconditionRequired:
-		return memory.Entry{}, b.conflictError(ctx, a, scope, id)
-	case status == http.StatusNotFound:
-		return memory.Entry{}, memory.ErrNotFound
-	case status != http.StatusOK:
-		return memory.Entry{}, fmt.Errorf("%w: artifact update returned %d", ErrUpstreamUnavailable, status)
+	if status < 200 || status >= 300 {
+		return memory.Entry{}, b.statusError(ctx, a, scope, id, status, "artifact replace")
 	}
-	var w artifactWire
-	if len(raw) > 0 {
-		_ = json.Unmarshal(raw, &w)
+	var rev artifactRevision
+	if err := json.Unmarshal(raw, &rev); err != nil {
+		return memory.Entry{}, fmt.Errorf("%w: artifact replace body", ErrUpstreamUnavailable)
 	}
-	if w.Text == "" {
-		w = artifactWire{ArtifactID: id, Version: ifRevision + 1, ContentType: next.ContentType, Text: next.Text, Provenance: &next.Provenance}
+	if rev.Revision == 0 {
+		return memory.Entry{}, fmt.Errorf("%w: artifact replace revision missing", ErrUpstreamUnavailable)
 	}
-	return b.entryOf(a, w, id, hdr.Get("ETag")), nil
+	return entryOf(a, rev), nil
 }
 
-func (b *PCProxyBackend) lifecycle(ctx context.Context, a memory.Anchor, id string, ifRevision uint64, action string) error {
+func (b *PCProxyBackend) Forget(ctx context.Context, a memory.Anchor, id string, ifRevision uint64) error {
 	scope, err := b.scope(ctx, a)
 	if err != nil {
 		return err
 	}
-	payload := map[string]any{
-		"scope_id": scope, "family": artifactFamily, "artifact_id": id,
-		"action": action, "if_version": ifRevision,
-	}
-	status, _, _, err := b.do(ctx, http.MethodPost, "/memory/lifecycle", payload, nil)
+	st, err := b.getState(ctx, scope, id)
 	if err != nil {
 		return err
 	}
-	switch {
-	case status >= 200 && status < 300:
-		return nil
-	case status == http.StatusUnauthorized || status == http.StatusForbidden:
-		return memory.ErrForbidden
-	case status == http.StatusNotFound:
+	if st.State != "active" {
 		return memory.ErrNotFound
-	case status == http.StatusPreconditionFailed || status == http.StatusConflict || status == http.StatusPreconditionRequired:
-		return b.conflictError(ctx, a, scope, id)
-	default:
-		return fmt.Errorf("%w: lifecycle %s returned %d", ErrUpstreamUnavailable, action, status)
 	}
-}
-
-func (b *PCProxyBackend) Forget(ctx context.Context, a memory.Anchor, id string, ifRevision uint64) error {
-	return b.lifecycle(ctx, a, id, ifRevision, "forget")
+	status, _, _, err := b.do(ctx, http.MethodPost, "/memory/lifecycle", map[string]any{
+		"scope_id": scope,
+		"target": map[string]any{
+			"artifact":      artifactRef{Family: artifactFamily, ArtifactID: id, Revision: st.Artifact.Revision},
+			"state_version": st.StateVersion,
+		},
+		"state": "forgotten",
+	}, nil)
+	if err != nil {
+		return err
+	}
+	if status < 200 || status >= 300 {
+		return b.statusError(ctx, a, scope, id, status, "forget")
+	}
+	return nil
 }
 
 func (b *PCProxyBackend) Restore(ctx context.Context, a memory.Anchor, id string, ifRevision uint64) (memory.Entry, error) {
-	if err := b.lifecycle(ctx, a, id, ifRevision, "restore"); err != nil {
+	scope, err := b.scope(ctx, a)
+	if err != nil {
 		return memory.Entry{}, err
 	}
-	return memory.Entry{ID: id, Anchor: a, Revision: ifRevision + 1, ETag: memory.ETagForRevision(ifRevision + 1)}, nil
+	st, err := b.getState(ctx, scope, id)
+	if err != nil {
+		return memory.Entry{}, err
+	}
+	if st.State != "forgotten" {
+		return memory.Entry{}, memory.ErrNotFound
+	}
+	// Real PC restorations target the current content revision (state read);
+	// there is no +1 tombstone revision on the server side.
+	if ifRevision != st.Artifact.Revision {
+		head, _, err := b.getArtifact(ctx, scope, id)
+		if err != nil {
+			return memory.Entry{}, err
+		}
+		return memory.Entry{}, &memory.ErrConflict{Current: entryOf(a, head)}
+	}
+	status, _, raw, err := b.do(ctx, http.MethodPost, "/memory/restorations", map[string]any{
+		"scope_id":  scope,
+		"target":    map[string]any{"artifact_id": id, "revision": st.Artifact.Revision},
+		"operation": "restore",
+	}, nil)
+	if err != nil {
+		return memory.Entry{}, err
+	}
+	if status < 200 || status >= 300 {
+		return memory.Entry{}, b.statusError(ctx, a, scope, id, status, "restore")
+	}
+	var resp atomicMemoryRestoration
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return memory.Entry{}, fmt.Errorf("%w: restoration body", ErrUpstreamUnavailable)
+	}
+	rev, _, err := b.getArtifact(ctx, scope, id)
+	if err != nil {
+		return memory.Entry{}, err
+	}
+	return entryOf(a, rev), nil
 }
 
-// Search and Export are not mapped in W2: they stay honest 503 until the PC
-// search/export projection is wired (W3).
-func (b *PCProxyBackend) Search(context.Context, memory.SearchQuery) ([]memory.Entry, error) {
-	return nil, ErrBackendUnwired
+// atomicEntry maps one PC record (search/list) to the platform entry.
+func atomicEntry(a memory.Anchor, rec atomicMemoryRecord) memory.Entry {
+	return memory.Entry{
+		ID: rec.Artifact.ArtifactID, Anchor: a, ContentType: rec.Kind, Text: rec.Text,
+		Revision: rec.Artifact.Revision, ETag: platformETag(rec.Artifact.Revision),
+	}
 }
 
-func (b *PCProxyBackend) Export(context.Context, memory.Anchor) ([]memory.Entry, error) {
-	return nil, ErrBackendUnwired
+// listActive returns active atomic-memory records of the scope, following the
+// real cursor up to maxPages. It is the Export primitive and the empty-query
+// Search fallback.
+func (b *PCProxyBackend) listActive(ctx context.Context, a memory.Anchor, scope string, maxPages int) ([]memory.Entry, bool, error) {
+	out := make([]memory.Entry, 0, 100)
+	cursor := ""
+	for page := 0; page < maxPages; page++ {
+		body := map[string]any{"scope_id": scope, "states": []string{"active"}, "limit": 100}
+		if cursor != "" {
+			body["cursor"] = cursor
+		}
+		status, _, raw, err := b.do(ctx, http.MethodPost, "/memory/list", body, nil)
+		if err != nil {
+			return nil, false, err
+		}
+		if status < 200 || status >= 300 {
+			return nil, false, b.statusError(ctx, a, scope, "", status, "list")
+		}
+		var page atomicMemoryList
+		if err := json.Unmarshal(raw, &page); err != nil {
+			return nil, false, fmt.Errorf("%w: list body", ErrUpstreamUnavailable)
+		}
+		for _, rec := range page.Items {
+			out = append(out, atomicEntry(a, rec))
+		}
+		if page.NextCursor == nil || *page.NextCursor == "" {
+			return out, false, nil
+		}
+		cursor = *page.NextCursor
+	}
+	return out, true, nil
+}
+
+// Search maps the platform query onto real PC atomic-memory search. An empty
+// platform query means "all live entries", which PC expresses as list(active).
+func (b *PCProxyBackend) Search(ctx context.Context, q memory.SearchQuery) ([]memory.Entry, error) {
+	scope, err := b.scope(ctx, q.Anchor)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(q.Query) == "" {
+		entries, truncated, err := b.listActive(ctx, q.Anchor, scope, 10)
+		if err != nil {
+			return nil, err
+		}
+		if truncated {
+			return nil, fmt.Errorf("%w: search result exceeds the supported page budget", ErrUpstreamUnavailable)
+		}
+		return entries, nil
+	}
+	body := map[string]any{"scope_id": scope, "query": q.Query, "limit": 100}
+	status, _, raw, err := b.do(ctx, http.MethodPost, "/search", body, nil)
+	if err != nil {
+		return nil, err
+	}
+	if status < 200 || status >= 300 {
+		return nil, b.statusError(ctx, q.Anchor, scope, "", status, "search")
+	}
+	var resp atomicMemorySearch
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return nil, fmt.Errorf("%w: search body", ErrUpstreamUnavailable)
+	}
+	out := make([]memory.Entry, 0, len(resp.Hits))
+	for _, hit := range resp.Hits {
+		out = append(out, atomicEntry(q.Anchor, hit.Memory))
+	}
+	return out, nil
+}
+
+// Export maps the platform export (all live entries) onto paginated PC
+// list(active). PC has no creation-time ordering, so entries are sorted by
+// artifact id for determinism (documented deviation).
+func (b *PCProxyBackend) Export(ctx context.Context, a memory.Anchor) ([]memory.Entry, error) {
+	scope, err := b.scope(ctx, a)
+	if err != nil {
+		return nil, err
+	}
+	entries, truncated, err := b.listActive(ctx, a, scope, 100)
+	if err != nil {
+		return nil, err
+	}
+	if truncated {
+		return nil, fmt.Errorf("%w: export exceeds 10000 entries", ErrUpstreamUnavailable)
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].ID < entries[j].ID })
+	return entries, nil
 }
 
 // Status probes GET {BaseURL}/scopes through the same internal auth the
@@ -470,7 +697,7 @@ func (b *PCProxyBackend) Status(ctx context.Context) BackendStatus {
 	}
 	st.Reachable = true
 	st.Writable = true
-	st.Detail = "artifact entry mapping enabled"
+	st.Detail = "atomic-memory artifact mapping enabled"
 	return st
 }
 

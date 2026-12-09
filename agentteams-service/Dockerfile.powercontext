@@ -29,7 +29,7 @@ FROM python:3.12-slim
 ARG POWERCONTEXT_VERSION=1.5.2
 ARG POWERCONTEXT_WHEEL_SHA256=091abe721cba7e7bc3a7304b934e166370aa9f8ed2428102d60791f877838875
 RUN set -eux; \
-    useradd --uid 10001 --system --home-dir /nonexistent --shell /usr/sbin/nologin app; \
+    useradd --uid 10001 --system --create-home --home-dir /home/app --shell /usr/sbin/nologin app; \
     pip download --no-deps --quiet --dest /wheel "powercontext==${POWERCONTEXT_VERSION}"; \
     echo "${POWERCONTEXT_WHEEL_SHA256}  /wheel/powercontext-${POWERCONTEXT_VERSION}-py3-none-any.whl" | sha256sum -c -; \
     pip install --no-cache-dir "powercontext[builtin,cli,server]==${POWERCONTEXT_VERSION}"; \

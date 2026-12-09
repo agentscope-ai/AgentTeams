@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type projectView struct {
@@ -503,4 +504,47 @@ func (h *Handler) projectAction(w http.ResponseWriter, r *http.Request, action s
 		return
 	}
 	writeJSON(w, http.StatusOK, toProjectView(p))
+}
+
+
+// getProjectHistory serves GET /projects/{uid}/history (C① new feature).
+// Returns the project lifecycle snapshot list (newest first). Pre-feature
+// projects have zero snapshots = honest empty list, not 404.
+func (h *Handler) getProjectHistory(w http.ResponseWriter, r *http.Request) {
+	uid := r.PathValue("uid")
+	if uid == "" {
+		writeTaskError(w, invalidRequest("task: history: uid is required"))
+		return
+	}
+	snapshots, err := h.Store.ListProjectHistory(r.Context(), uid)
+	if err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	type historyView struct {
+		SnapshotID  int64         `json:"snapshot_id"`
+		EventType   string        `json:"event_type"`
+		ActorType   string        `json:"actor_type"`
+		ActorID     string        `json:"actor_id"`
+		State       map[string]any `json:"state"`
+		Detail      map[string]any `json:"detail,omitempty"`
+		CreatedAt   string        `json:"created_at"`
+	}
+	views := make([]historyView, 0, len(snapshots))
+	for _, s := range snapshots {
+		views = append(views, historyView{
+			SnapshotID: s.SnapshotID,
+			EventType:  s.EventType,
+			ActorType:  s.ActorType,
+			ActorID:    s.ActorID,
+			State:      s.State,
+			Detail:     s.Detail,
+			CreatedAt:  s.CreatedAt.Format(time.RFC3339Nano),
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"project_uid": uid,
+		"snapshots":   views,
+		"count":       len(views),
+	})
 }

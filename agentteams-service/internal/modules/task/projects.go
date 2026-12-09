@@ -104,7 +104,10 @@ func (s *Store) CreateProject(ctx context.Context, p *Project, a Actor) (*Projec
 		if err != nil {
 			return fmt.Errorf("task: create project %q: %w", p.UID, err)
 		}
-		return recordProjectAudit(ctx, tx, p.UID, a, "project.create", now)
+		if err := recordProjectAudit(ctx, tx, p.UID, a, "project.create", now); err != nil {
+			return err
+		}
+		return s.recordProjectHistoryInline(ctx, tx, p, a, "project.created", now)
 	})
 	if err != nil {
 		return nil, err

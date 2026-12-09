@@ -1,6 +1,6 @@
 # memory module — W0 contract and mem-schema skeleton (1412)
 
-**Status: contract + skeleton only; no routes and no auth wiring.**
+**Status: W0 contract, W1 internal gateway, W2 PC mapping/anchor ensure, W3 same-transaction outbox + events cursor. No public /api/v1/mem face; the publisher loop is deliberately deferred (see W3).**
 
 Placement: memory is an `agentteams-service` domain. The content authority is the
 PowerContext module (Python, `mem` namespace); the platform meta database is the
@@ -37,7 +37,7 @@ The graph response shape is owned by `internal/modules/knowledge` (frozen
 `GraphResponse`/`GraphNode`); the W0b scope-isolation and deterministic-ordering
 rules are pinned by `ProjectGraph` + `graph_projection_test.go` there.
 
-## Not in W0
+## Not in W0 (historical)
 
 - No route registration, no authn/authz, no kernel mount (`main.go` untouched).
 - No real PowerContext client, no MySQL schema application at boot beyond the
@@ -90,3 +90,30 @@ PC proxy is disabled.
   the caller of the internal face).
 - PC entry/artifact mapping and real persistence (W2; see backend seam above).
 - Outbox publisher, export jobs runner, storage GC, KB/KG indexer (W3–W5).
+## W3 — same-transaction outbox + events cursor
+
+Every successful content write through the gateway (create / replace / forget /
+restore) appends one `memory_outbox` event **inside the same `meta.Store.Tx`
+transaction**: the PC call runs in the Tx callback, so a PC failure rolls the
+transaction back and appends nothing; the event INSERT commits only after the
+write succeeded. Event: `aggregate_type=entry`, `aggregate_id=<entry id>`,
+`event_type ∈ {memory.entry.created, memory.entry.updated,
+memory.entry.deleted}` (restore is an update of the tombstoned entry), payload
+= compact JSON change fact (event type, entry id, resulting revision/etag,
+timestamp, scope id) — no content, no secrets.
+
+`GET /internal/v1/modules/memory/events?after_seq=N&limit=M` (internal mux,
+same shared-bearer + claims gating as the mfgraph events endpoint) is a
+read-only cursor over `memory_outbox.seq` ascending: default limit 20, cap 200,
+`next_after_seq` = last returned seq (unchanged cursor on an empty page). It is
+mounted only when the mem pool is wired; no mem DSN means no route. The handler
+never mutates state — the consumer owns its cursor.
+
+Deliberately deferred: the in-process publisher/delivery loop with
+attempts/dead-letter semantics. There is no subscriber yet (candidate: KB
+reindex on entry change), so `published_at`/`attempts`/`last_error` stay unused;
+a delivery loop with no target would be fake work.
+
+Not in W3: PC search/export mapping (Search/Export keep the honest 503),
+storage GC, export-jobs runner, controller changes, public /api/v1/mem, and
+actor-to-scope ACL enforcement.

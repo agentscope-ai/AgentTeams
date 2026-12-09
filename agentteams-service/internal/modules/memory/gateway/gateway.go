@@ -37,6 +37,7 @@ type AnchorStore interface {
 type Config struct {
 	Backend              Backend
 	Registry             AnchorStore
+	Meta                 OutboxStore
 	BearerToken          string
 	ClaimsAudience       string
 	ClaimsSecret         string
@@ -57,6 +58,8 @@ func New(cfg Config) (*Server, error) {
 		return nil, errors.New("memory gateway: content backend is required")
 	case cfg.Registry == nil:
 		return nil, errors.New("memory gateway: anchor registry is required")
+	case cfg.Meta == nil:
+		return nil, errors.New("memory gateway: outbox store is required")
 	case cfg.BearerToken == "":
 		return nil, errors.New("memory gateway: internal bearer token is required")
 	case cfg.ClaimsSecret == "":
@@ -168,18 +171,18 @@ func (s *Server) resolveAnchor(w http.ResponseWriter, r *http.Request, a memory.
 // anchor is returned unchanged. The flow is idempotent: concurrent first
 // writers converge on one row and one scope (duplicate scope creation is a
 // success, and a scope already claimed by the same anchor is not an error).
-func (s *Server) ensureAnchor(w http.ResponseWriter, r *http.Request, a memory.Anchor) bool {
+func (s *Server) ensureAnchor(w http.ResponseWriter, r *http.Request, a memory.Anchor) (string, bool) {
 	ctx := r.Context()
-	if _, err := s.cfg.Registry.ScopeFor(ctx, a.Kind, a.ID); err == nil {
-		return true
+	if scope, err := s.cfg.Registry.ScopeFor(ctx, a.Kind, a.ID); err == nil {
+		return scope, true
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusInternalServerError, httputil.CodeInternal, "anchor lookup failed")
-		return false
+		return "", false
 	}
 	scope, err := s.cfg.Backend.EnsureScope(ctx, a)
 	if err != nil {
 		writeStoreError(w, err)
-		return false
+		return "", false
 	}
 	_, err = s.cfg.Registry.Upsert(ctx, anchors.Anchor{
 		Type: a.Kind, ID: a.ID, PCScopeID: scope, BackendKind: "powercontext",
@@ -188,14 +191,14 @@ func (s *Server) ensureAnchor(w http.ResponseWriter, r *http.Request, a memory.A
 		if errors.Is(err, anchors.ErrScopeTaken) {
 			// A concurrent writer registered the same anchor (or, if the scope
 			// id collides with another anchor, re-read and verify).
-			if _, getErr := s.cfg.Registry.Get(ctx, a.Kind, a.ID); getErr == nil {
-				return true
+			if existing, getErr := s.cfg.Registry.ScopeFor(ctx, a.Kind, a.ID); getErr == nil {
+				return existing, true
 			}
 		}
 		writeError(w, http.StatusInternalServerError, httputil.CodeInternal, "anchor registration failed")
-		return false
+		return "", false
 	}
-	return true
+	return scope, true
 }
 
 func requireIfMatch(w http.ResponseWriter, r *http.Request) (uint64, bool) {
@@ -255,16 +258,24 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 		writeBadRequest(w, "invalid Idempotency-Key")
 		return
 	}
-	if !s.ensureAnchor(w, r, anchor) {
+	scope, ok := s.ensureAnchor(w, r, anchor)
+	if !ok {
 		return
 	}
 	var prov memory.Provenance
 	if body.Provenance != nil {
 		prov = *body.Provenance
 	}
-	entry, err := s.cfg.Backend.Create(r.Context(), memory.NewEntry{
-		Anchor: anchor, ContentType: body.ContentType, Text: body.Text,
-		Provenance: prov, IdempotencyKey: key,
+	var entry memory.Entry
+	err = s.writeWithEvent(r.Context(), anchor, scope, EventEntryCreated, func() error {
+		var createErr error
+		entry, createErr = s.cfg.Backend.Create(r.Context(), memory.NewEntry{
+			Anchor: anchor, ContentType: body.ContentType, Text: body.Text,
+			Provenance: prov, IdempotencyKey: key,
+		})
+		return createErr
+	}, func() entryFact {
+		return entryFact{id: entry.ID, revision: entry.Revision, etag: entry.ETag}
 	})
 	if err != nil {
 		writeStoreError(w, err)
@@ -329,11 +340,19 @@ func (s *Server) handleReplace(w http.ResponseWriter, r *http.Request) {
 		writeBadRequest(w, "patch must set content_type, text or provenance")
 		return
 	}
-	if !s.ensureAnchor(w, r, anchor) {
+	scope, ok := s.ensureAnchor(w, r, anchor)
+	if !ok {
 		return
 	}
-	entry, err := s.cfg.Backend.Replace(r.Context(), anchor, r.PathValue("id"), revision, memory.Patch{
-		ContentType: body.ContentType, Text: body.Text, Provenance: body.Provenance,
+	var entry memory.Entry
+	err := s.writeWithEvent(r.Context(), anchor, scope, EventEntryUpdated, func() error {
+		var replaceErr error
+		entry, replaceErr = s.cfg.Backend.Replace(r.Context(), anchor, r.PathValue("id"), revision, memory.Patch{
+			ContentType: body.ContentType, Text: body.Text, Provenance: body.Provenance,
+		})
+		return replaceErr
+	}, func() entryFact {
+		return entryFact{id: entry.ID, revision: entry.Revision, etag: entry.ETag}
 	})
 	if err != nil {
 		writeStoreError(w, err)
@@ -352,10 +371,16 @@ func (s *Server) handleForget(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !s.ensureAnchor(w, r, anchor) {
+	scope, ok := s.ensureAnchor(w, r, anchor)
+	if !ok {
 		return
 	}
-	if err := s.cfg.Backend.Forget(r.Context(), anchor, r.PathValue("id"), revision); err != nil {
+	id := r.PathValue("id")
+	if err := s.writeWithEvent(r.Context(), anchor, scope, EventEntryDeleted, func() error {
+		return s.cfg.Backend.Forget(r.Context(), anchor, id, revision)
+	}, func() entryFact {
+		return entryFact{id: id, revision: revision + 1, etag: memory.ETagForRevision(revision + 1)}
+	}); err != nil {
 		writeStoreError(w, err)
 		return
 	}
@@ -371,10 +396,18 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !s.ensureAnchor(w, r, anchor) {
+	scope, ok := s.ensureAnchor(w, r, anchor)
+	if !ok {
 		return
 	}
-	entry, err := s.cfg.Backend.Restore(r.Context(), anchor, r.PathValue("id"), revision)
+	var entry memory.Entry
+	err := s.writeWithEvent(r.Context(), anchor, scope, EventEntryUpdated, func() error {
+		var restoreErr error
+		entry, restoreErr = s.cfg.Backend.Restore(r.Context(), anchor, r.PathValue("id"), revision)
+		return restoreErr
+	}, func() entryFact {
+		return entryFact{id: entry.ID, revision: entry.Revision, etag: entry.ETag}
+	})
 	if err != nil {
 		writeStoreError(w, err)
 		return

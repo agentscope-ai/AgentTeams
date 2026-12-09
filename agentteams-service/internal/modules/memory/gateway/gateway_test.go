@@ -161,7 +161,7 @@ func (r *stubRegistry) Upsert(_ context.Context, a anchors.Anchor) (anchors.Anch
 func newTestServer(t *testing.T, b Backend, r AnchorStore) *Server {
 	t.Helper()
 	gw, err := New(Config{
-		Backend: b, Registry: r, BearerToken: testBearer, ClaimsSecret: testSecret,
+		Backend: b, Registry: r, Meta: &fakeOutbox{}, BearerToken: testBearer, ClaimsSecret: testSecret,
 		ClaimsAudience: "", Now: func() time.Time { return testNow },
 	})
 	if err != nil {
@@ -671,4 +671,22 @@ func TestNewFailsClosed(t *testing.T) {
 			t.Fatalf("%s: New accepted an incomplete config", tc.name)
 		}
 	}
+}
+
+// setActorHeaders installs the signed X-Atf-* claims for an actor.
+func setActorHeaders(req *http.Request, actor Actor) {
+	c := task.Claims{
+		ActorType: actor.Type, ActorID: actor.ID, OnBehalfOf: actor.OnBehalfOf,
+		TeamID: actor.Team, RequestID: "req-1", TraceID: "trace-1", TokenJTI: "jti-1",
+		IssuedAt: testNow.Unix(),
+	}
+	req.Header.Set("X-Atf-Actor-Type", c.ActorType)
+	req.Header.Set("X-Atf-Actor", c.ActorID)
+	req.Header.Set("X-Atf-On-Behalf-Of", c.OnBehalfOf)
+	req.Header.Set("X-Atf-Team", c.TeamID)
+	req.Header.Set("X-Request-Id", c.RequestID)
+	req.Header.Set("X-Trace-Id", c.TraceID)
+	req.Header.Set("X-Atf-Token-Jti", c.TokenJTI)
+	req.Header.Set("X-Atf-Issued-At", strconv.FormatInt(c.IssuedAt, 10))
+	req.Header.Set("X-Atf-Signature", task.Sign(testSecret, c))
 }

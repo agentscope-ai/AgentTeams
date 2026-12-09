@@ -51,6 +51,7 @@ import (
 	cfgmod "github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/config"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/knowledge"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/memory/gateway"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/memory/meta"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/resources"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/selfupdate"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/task"
@@ -422,7 +423,7 @@ func run(args []string) int {
 					}
 				}
 				gw, err := gateway.New(gateway.Config{
-					Backend: backend, Registry: anchorStore,
+					Backend: backend, Registry: anchorStore, Meta: gateway.NewOutboxStore(meta.NewMySQL(pools.Mem)),
 					BearerToken: cfg.InternalToken, ClaimsAudience: cfg.ClaimsAudience,
 					ClaimsSecret: cfg.ClaimsSecret, ClaimsSecretPrevious: cfg.ClaimsSecretPrevious,
 				})
@@ -515,7 +516,7 @@ func run(args []string) int {
 	// The internal mux also exists for the MFGraph proxy when neither the task
 	// nor the config module is configured: the proxy still needs the bearer +
 	// claims guards and the subtree mount.
-	if pools.Work != nil || pools.Cfg != nil || cfg.MFGraphEnabled {
+	if pools.Work != nil || pools.Cfg != nil || cfg.MFGraphEnabled || pools.Mem != nil {
 		internalMux := http.NewServeMux()
 		// Controller-gateway knowledge face: same handlers as the public API,
 		// mounted behind the internal bearer + HMAC claims guard. The patterns are
@@ -656,6 +657,13 @@ func run(args []string) int {
 		if mfgraphRuntime != nil && pools.Ops != nil {
 			internalMux.HandleFunc("GET /internal/v1/modules/mfgraph/events", (&mfgraphEventsHandler{db: pools.Ops}).ServeHTTP)
 			lg.Info("mfgraph module events endpoint mounted", "path", "GET /internal/v1/modules/mfgraph/events")
+		}
+		// Memory outbox cursor (W3): same internal-mux gating as the mfgraph
+		// events endpoint. Mounted only when the mem pool is wired; no mem DSN
+		// means the route is absent (no pool access, no goroutine).
+		if pools.Mem != nil {
+			internalMux.HandleFunc("GET /internal/v1/modules/memory/events", (&gateway.EventsHandler{DB: pools.Mem}).ServeHTTP)
+			lg.Info("memory events endpoint mounted", "path", "GET /internal/v1/modules/memory/events")
 		}
 		if pools.Cfg != nil {
 			cfgHandler := &cfgmod.Handler{Store: cfgmod.NewStore(pools.Cfg)}

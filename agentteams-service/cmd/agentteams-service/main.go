@@ -403,7 +403,7 @@ func run(args []string) int {
 		anchorStore = &anchors.Store{DB: pools.Mem}
 		anchorHandler := &anchors.Handler{Store: anchorStore}
 		api.Mount("POST /internal/v1/mem/anchors", internalAuth(http.HandlerFunc(anchorHandler.UpsertHTTP)))
-		api.Mount("GET /internal/v1/mem/anchors/by-scope/{pc_scope_id}", internalAuth(http.HandlerFunc(anchorHandler.ByScopeHTTP)))
+		api.Mount("GET /internal/v1/mem/anchors-by-scope/{pc_scope_id}", internalAuth(http.HandlerFunc(anchorHandler.ByScopeHTTP)))
 		api.Mount("GET /internal/v1/mem/anchors/{anchor_type}/{anchor_id}", internalAuth(http.HandlerFunc(anchorHandler.GetHTTP)))
 		// W1 memory gateway: internal face only, actor claims authz, content
 		// backend wired to the PowerContext module proxy (honest 503 until the

@@ -32,7 +32,7 @@ All routes use the service internal auth:
 ```text
 POST /internal/v1/mem/anchors
 GET  /internal/v1/mem/anchors/{anchor_type}/{anchor_id}
-GET  /internal/v1/mem/anchors/by-scope/{pc_scope_id}
+GET  /internal/v1/mem/anchors-by-scope/{pc_scope_id}
 ```
 
 Upsert body:

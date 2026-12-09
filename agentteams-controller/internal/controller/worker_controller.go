@@ -17,6 +17,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/metrics"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/types"
 	kerrors "k8s.io/apimachinery/pkg/util/errors"
 	"k8s.io/client-go/dynamic"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -274,11 +275,15 @@ func (r *WorkerReconciler) reconcileNormal(ctx context.Context, w *v1beta1.Worke
 	}
 	// Runtime identity comes from registered Team membership, independently of
 	// the standalone infrastructure owner. Include startup-only identity in the
-	// applied hash so joining, changing role, and leaving converge once.
+	// applied hash so joining, changing role, and leaving converge once. The
+	// owning team admin's operator permission level (AgentTeams ISSUE-6) is
+	// folded in as well so a permissionLevel change converges through
+	// container recreation.
 	if inTeam {
 		mctx.AgentRole = teamRole
+		mctx.OperatorPermissionLevel = r.owningTeamAdminPermissionLevel(ctx, w)
 		h := fnv.New64a()
-		data, _ := json.Marshal([]string{mctx.AppliedSpecHash, mctx.TeamName, teamRole.String()})
+		data, _ := json.Marshal([]any{mctx.AppliedSpecHash, mctx.TeamName, teamRole.String(), mctx.OperatorPermissionLevel})
 		_, _ = h.Write(data)
 		mctx.AppliedSpecHash = fmt.Sprintf("%x", h.Sum64())
 	} else {
@@ -616,6 +621,44 @@ func (r *WorkerReconciler) owningTeamLlmTuning(ctx context.Context, w *v1beta1.W
 		}
 	}
 	return nil
+}
+
+// owningTeamAdminPermissionLevel resolves the permission level of the admin
+// Human of the Team that owns this worker (Team.spec.admin.name -> Human
+// CR spec.permissionLevel in the worker's namespace: 1 = systemAdmin/L1,
+// 2 = team member, 3 = worker). It returns 0 when the worker is not a
+// member of any team, the owning team declares no admin, the admin Human
+// does not exist, or the lookup fails; in every case buildMemberWorkerEnv
+// then leaves QWENPAW_OPERATOR_PERMISSION_LEVEL unset and the QwenPaw
+// runtime approval gate keeps its product default (AgentTeams ISSUE-6).
+func (r *WorkerReconciler) owningTeamAdminPermissionLevel(ctx context.Context, w *v1beta1.Worker) int {
+	logger := log.FromContext(ctx)
+	var teams v1beta1.TeamList
+	if err := r.List(ctx, &teams, client.InNamespace(w.Namespace)); err != nil {
+		logger.Error(err, "list teams for operator permission level (non-fatal)", "worker", w.Name)
+		return 0
+	}
+	for i := range teams.Items {
+		team := &teams.Items[i]
+		memberOf := false
+		for _, member := range team.Spec.WorkerMembers {
+			if member.Name == w.Name {
+				memberOf = true
+				break
+			}
+		}
+		if !memberOf || team.Spec.Admin == nil || team.Spec.Admin.Name == "" {
+			continue
+		}
+		var human v1beta1.Human
+		if err := r.Get(ctx, types.NamespacedName{Namespace: w.Namespace, Name: team.Spec.Admin.Name}, &human); err != nil {
+			logger.Error(err, "get team admin human for operator permission level (non-fatal)",
+				"team", team.Name, "admin", team.Spec.Admin.Name, "worker", w.Name)
+			return 0
+		}
+		return human.Spec.PermissionLevel
+	}
+	return 0
 }
 
 func (r *WorkerReconciler) workerTeamName(ctx context.Context, w *v1beta1.Worker) (string, error) {

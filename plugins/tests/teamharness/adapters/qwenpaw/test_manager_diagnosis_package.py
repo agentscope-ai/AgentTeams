@@ -11,6 +11,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[5]
 
 
+@pytest.mark.skipif(shutil.which("ruby") is None,
+    reason="ruby is required to build the qwenpaw plugin package; upstream CI provides it")
 def test_packaged_manager_and_leader_can_load_shared_diagnosis(tmp_path, monkeypatch):
     source = ROOT / "plugins/teamharness"
     result = subprocess.run(

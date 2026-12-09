@@ -525,6 +525,11 @@ def test_commit_task_meta_maps_old_controller_responses(server: Any, monkeypatch
     def ok_response(payload: bytes) -> Any:
         class _Response:
             status = 200
+            # #E-1 (a++): the commit client reads the new version from
+            # the ETag header on a service-domain answer; this legacy
+            # body-shape answer carries its etag in the body, so an
+            # empty header set is the faithful legacy controller shape.
+            headers = {}
 
             def read(self) -> bytes:
                 return payload
@@ -592,3 +597,209 @@ def test_sync_task_fails_closed_when_the_version_read_fails(server: Any, tmp_pat
     assert server._sync_task(_arguments(tmp_path), "t1") is False
     assert storage.calls == [("etag", "shared/tasks/t1/meta.json")] * len(storage.calls)
     assert storage.remote == {}
+
+
+# ---------------------------------------------------------------------------
+# the endpoint answer IS the versioned read.
+#
+# Before the task path read the meta through the endpoint AND, on any
+# legacy-shape answer, re-read meta.json from S3 (stat -> cat -> stat) — a
+# duplicate read of the same object the endpoint had just read. trusts
+# the endpoint's answer when it is version-bound (service taskView marked
+# X-Workflow-Source: service, or a legacy shape carrying its ETag), so the
+# runtime's meta read is the endpoint read alone.
+# ---------------------------------------------------------------------------
+
+
+def _fake_response(status: int, payload: bytes, headers: dict[str, str] | None = None) -> Any:
+    class _Response:
+        def __init__(self) -> None:
+            self.status = status
+            self.headers = headers or {}
+
+        def read(self) -> bytes:
+            return payload
+
+        def __enter__(self) -> Any:
+            return self
+
+        def __exit__(self, *args: Any) -> bool:
+            return False
+
+    return _Response()
+
+
+def test_sync_task_service_taskview_without_residual_is_service_domain(
+    server: Any, tmp_path: Path, monkeypatch: Any
+) -> None:
+    """R7: a service taskView carrying no metadata_json key (a
+    residual-free task) is still a service domain answer — the
+    X-Workflow-Source header, not the body shape, marks the domain.
+    The sync must not re-read meta.json from S3: the commit ETag stays
+    in the service domain (the endpoint's ETag header) and the
+    verification is an endpoint GET, not storage."""
+    monkeypatch.setenv("AGENTTEAMS_CONTROLLER_URL", "http://controller.invalid:8080")
+    monkeypatch.delenv("AGENTTEAMS_AUTH_TOKEN", raising=False)
+    monkeypatch.delenv("AGENTTEAMS_AUTH_TOKEN_FILE", raising=False)
+
+    task_view = {"id": "t1", "project_uid": "p1", "status": "in_progress", "version": 3}
+    service_etag = "31d0c60f0949d534f6228e2960cfc48a"
+
+    def fake_urlopen(request: Any, timeout: float | None = None) -> Any:
+        # The versioned read and the verification GET both get the
+        # service answer (verified is not None -> the sync returns).
+        return _fake_response(200, json.dumps(task_view).encode("utf-8"), {
+            "ETag": service_etag,
+            "X-Workflow-Source": "service",
+        })
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    storage = FakeTaskStorage()
+    # The S3 object exists (the controller's registration snapshot):
+    # the pre- behaviour read it anyway; the assertion is that the
+    # sync never touches it.
+    storage.put("shared/tasks/t1/meta.json", _task_meta())
+    _write_task(tmp_path, _task_meta(), {"result.md": "done"})
+    commits: list[dict[str, Any]] = []
+    _install(monkeypatch, server, storage, commits,
+            commit_result=[{"ok": True, "etag": service_etag}])
+
+    assert server._sync_task(_arguments(tmp_path), "t1") is True
+
+    # The commit was bound to the SERVICE domain ETag, not an S3 version.
+    assert commits[0]["etag"] == service_etag
+    # No S3 meta read at all: no stat/cat/etag filesync call against
+    # meta.json (the verification is an endpoint GET, not storage).
+    meta_reads = [
+        c for c in storage.calls
+        if c[0] in ("stat", "cat", "etag") and c[1].endswith("/meta.json")
+    ]
+    assert meta_reads == []
+    # The derived file still reached storage.
+    assert "shared/tasks/t1/result.md" in storage.remote
+
+
+def test_sync_task_trusts_version_bound_legacy_answer_from_endpoint(
+    server: Any, tmp_path: Path, monkeypatch: Any
+) -> None:
+    """R7: a legacy-shape endpoint answer that carries its version
+    (ETag header) is the runtime's versioned read — the S3 bracket
+    read is skipped (the endpoint already read the object and bound
+    these bytes to that version in one response). The commit uses the
+    endpoint's version as If-Match; the legacy domain verification
+    still re-reads storage (cat + etag, unchanged)."""
+    monkeypatch.setenv("AGENTTEAMS_CONTROLLER_URL", "http://controller.invalid:8080")
+    monkeypatch.delenv("AGENTTEAMS_AUTH_TOKEN", raising=False)
+    monkeypatch.delenv("AGENTTEAMS_AUTH_TOKEN_FILE", raising=False)
+
+    legacy_doc = _task_meta()
+
+    def fake_urlopen(request: Any, timeout: float | None = None) -> Any:
+        return _fake_response(200, json.dumps(legacy_doc).encode("utf-8"), {
+            "ETag": "v1",
+            "X-Workflow-Source": "meta",
+        })
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    storage = FakeTaskStorage()
+    storage.put("shared/tasks/t1/meta.json", _task_meta())  # version 1
+    _write_task(tmp_path, _task_meta(), {"result.md": "done"})
+    commits: list[dict[str, Any]] = []
+    _install(monkeypatch, server, storage, commits)
+
+    assert server._sync_task(_arguments(tmp_path), "t1") is True
+
+    # The commit was bound to the endpoint's version, not a fresh S3
+    # bracket read.
+    assert commits[0]["etag"] == "v1"
+    # The bracket read (etag + cat + etag) is gone: only the legacy
+    # domain verification touches storage.
+    meta_reads = [
+        c for c in storage.calls
+        if c[0] in ("stat", "cat", "etag") and c[1].endswith("/meta.json")
+    ]
+    assert meta_reads == [
+        ("cat", "shared/tasks/t1/meta.json"),
+        ("etag", "shared/tasks/t1/meta.json"),
+    ]
+
+
+def test_sync_task_pre_marker_taskview_still_service_domain(
+    server: Any, tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Pre-U4-3-marker controllers carry the metadata_json key but no
+    X-Workflow-Source header: body-shape detection still classifies
+    the answer as service domain (backwards compatible)."""
+    monkeypatch.setenv("AGENTTEAMS_CONTROLLER_URL", "http://controller.invalid:8080")
+    monkeypatch.delenv("AGENTTEAMS_AUTH_TOKEN", raising=False)
+    monkeypatch.delenv("AGENTTEAMS_AUTH_TOKEN_FILE", raising=False)
+
+    body = {"id": "t1", "status": "in_progress", "metadata_json": {"progress": 0.5}}
+    service_etag = "9e107d9d372bb6826bd81d3542a419d6"
+
+    def fake_urlopen(request: Any, timeout: float | None = None) -> Any:
+        # No X-Workflow-Source header at all (pre-marker controller).
+        return _fake_response(200, json.dumps(body).encode("utf-8"), {
+            "ETag": service_etag,
+        })
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    storage = FakeTaskStorage()
+    _write_task(tmp_path, _task_meta(), {"result.md": "done"})
+    commits: list[dict[str, Any]] = []
+    _install(monkeypatch, server, storage, commits,
+            commit_result=[{"ok": True, "etag": service_etag}])
+
+    assert server._sync_task(_arguments(tmp_path), "t1") is True
+    assert commits[0]["etag"] == service_etag
+    meta_reads = [
+        c for c in storage.calls
+        if c[0] in ("stat", "cat", "etag") and c[1].endswith("/meta.json")
+    ]
+    assert meta_reads == []
+
+
+def test_sync_task_versionless_legacy_answer_falls_back_to_bracket_read(
+    server: Any, tmp_path: Path, monkeypatch: Any
+) -> None:
+    """A legacy-shape answer WITHOUT a version (ETag header) cannot be
+    trusted (the body is unbound): the S3 bracket read decides, exactly
+    the pre-R7 path."""
+    monkeypatch.setenv("AGENTTEAMS_CONTROLLER_URL", "http://controller.invalid:8080")
+    monkeypatch.delenv("AGENTTEAMS_AUTH_TOKEN", raising=False)
+    monkeypatch.delenv("AGENTTEAMS_AUTH_TOKEN_FILE", raising=False)
+
+    legacy_doc = _task_meta()
+
+    def fake_urlopen(request: Any, timeout: float | None = None) -> Any:
+        return _fake_response(200, json.dumps(legacy_doc).encode("utf-8"), {
+            "X-Workflow-Source": "meta",
+        })
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    storage = FakeTaskStorage()
+    storage.put("shared/tasks/t1/meta.json", _task_meta())  # version 1
+    _write_task(tmp_path, _task_meta(), {"result.md": "done"})
+    commits: list[dict[str, Any]] = []
+    _install(monkeypatch, server, storage, commits)
+
+    assert server._sync_task(_arguments(tmp_path), "t1") is True
+
+    # The bracket read ran (etag + cat + etag), then the legacy domain
+    # verification (cat + etag).
+    meta_reads = [
+        c for c in storage.calls
+        if c[0] in ("stat", "cat", "etag") and c[1].endswith("/meta.json")
+    ]
+    assert meta_reads == [
+        ("etag", "shared/tasks/t1/meta.json"),
+        ("cat", "shared/tasks/t1/meta.json"),
+        ("etag", "shared/tasks/t1/meta.json"),
+        ("cat", "shared/tasks/t1/meta.json"),
+        ("etag", "shared/tasks/t1/meta.json"),
+    ]
+    assert commits[0]["etag"] == "v1"

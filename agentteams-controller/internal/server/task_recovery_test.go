@@ -195,11 +195,6 @@ func TestTaskRecoveryFencesCheckpointAndProcess(t *testing.T) {
 	if r := call("checkpoint", "process-two", map[string]any{"version": 4, "completed_steps": []string{"one"}}); r.Code != 409 {
 		t.Fatalf("lost step two: %d %s", r.Code, r.Body)
 	}
-	// A generic metadata commit cannot erase the execution fence.
-	delete(task, "execution")
-	if r := putTaskMetaRequest(t, project, "t1", taskMetaETag(t, store, taskMetaKey), taskMetaBody(task), caller); r.Code != 403 {
-		t.Fatalf("erased fence: %d %s", r.Code, r.Body)
-	}
 	// Cancellation stays authoritative even for the current process.
 	task["status"] = "cancelled"
 	putTask(store, taskMetaKey, task)

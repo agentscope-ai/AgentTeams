@@ -1,4 +1,4 @@
-# roomflow room create/list/archive and room meta bindings (W1-a2: real module)
+# roomflow room create/list/archive and room meta bindings (-a2: real module)
 from __future__ import annotations
 
 import hashlib
@@ -140,15 +140,30 @@ def _roomflow(arguments: dict[str, Any]) -> dict[str, Any]:
     return {"ok": False, "tool": "roomflow", "action": action, "error": f"unsupported action: {action}"}
 
 
-def _task_room_name(value: Any) -> str:
-    name = str(value or "").strip()
-    lowered = name.lower()
-    for prefix in ("task:", "task\uff1a"):
-        if lowered.startswith(prefix):
-            name = name[len(prefix) :].strip()
-            break
-    return f"TASK\uff1a{name}" if name else ""
+def _task_room_name(value: Any, display_name: Any = "") -> str:
+    """Visible task-room name: human label plus a short id, localized.
 
+    The room alias/meta keeps the full project id for identity; this helper
+    only controls what humans and Agents see in Matrix, so the opaque id
+    alone ("TASK:task-…") no longer becomes the room name.
+    """
+    raw = str(value or "").strip()
+    lowered = raw.lower()
+    for prefix in ("task:", "task：", "project:", "project："):
+        if lowered.startswith(prefix):
+            raw = raw[len(prefix) :].strip()
+            break
+    if raw.lower().startswith("task-"):
+        raw = raw[5:]
+    short = raw[:8]
+    label = str(display_name or "").strip()
+    if len(label) > 28:
+        label = label[:28] + "…"
+    language = (os.getenv("AGENTTEAMS_LANGUAGE") or os.getenv("LANG") or "zh").lower()
+    english = language.startswith("en")
+    if not label:
+        return f"TASK: {short}" if english else f"任务：{short}"
+    return f"TASK: {label} · {short}" if english else f"任务：{label} · {short}"
 
 def _accountable_user_ids(creator: str = "") -> list[str]:
     """Accountable users (TH-10): the team leader first, then the human
@@ -185,14 +200,21 @@ def _create_task_room(arguments: dict[str, Any], payload: dict[str, Any]) -> dic
     except ValueError as exc:
         return {"ok": False, "tool": "roomflow", "action": "create_task_room", "error": str(exc)}
     task_id = project_id
-    name = _task_room_name(project_id)
+    display_name = str(payload.get("name") or arguments.get("name") or "").strip()
+    name = _task_room_name(project_id, display_name)
     if not name:
         return {"ok": False, "tool": "roomflow", "action": "create_task_room", "error": "projectId is required"}
     source = str(payload.get("source") or "").strip()
     topic = str(payload.get("topic") or "").strip()
     if not topic:
         suffix = f" [source: {source}]" if source else ""
-        topic = f"Task room for {task_id}{suffix}"
+        language = (os.getenv("AGENTTEAMS_LANGUAGE") or os.getenv("LANG") or "zh").lower()
+        topic_label = display_name or task_id
+        topic = (
+            f"Task room: {topic_label}{suffix}"
+            if language.startswith("en")
+            else f"任务房间：{topic_label}{suffix}"
+        )
     invite = _string_list(payload.get("invite") if "invite" in payload else arguments.get("invite"))
     admin = str(payload.get("admin") or payload.get("adminUser") or payload.get("admin_user") or _runtime_team_admin_user_id()).strip()
     if admin and admin not in invite:

@@ -7,6 +7,12 @@ from types import SimpleNamespace
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "teamharness" / "mcp"))
+# task_recovery lives in shared/lib (the matrix suites import it the same
+# way); PR #1678 added this file without the path line, so the checkpoint
+# and recoverable-submission tests could never import it. This file sits
+# one directory deeper than the matrix suites, so the repo root is
+# parents[4].
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "shared" / "lib"))
 import server
 
 

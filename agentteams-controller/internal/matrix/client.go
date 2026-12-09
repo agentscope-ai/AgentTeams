@@ -113,6 +113,18 @@ type Client interface {
 	// any other failure (including M_FORBIDDEN) is returned.
 	GetRoomState(ctx context.Context, roomID, eventType, stateKey, userToken string) (map[string]interface{}, error)
 
+	// GetAccountData reads one of the user's account-data events (e.g.
+	// m.direct). Returns (nil, nil) when the event has never been set
+	// (M_NOT_FOUND); any other failure is returned as an error. The
+	// read uses userToken when non-empty, otherwise the
+	// homeserver-admin identity.
+	GetAccountData(ctx context.Context, userID, eventType, userToken string) (map[string]interface{}, error)
+
+	// SetAccountData writes one of the user's account-data events,
+	// fully replacing its content object. Uses userToken when
+	// non-empty, otherwise the homeserver-admin identity.
+	SetAccountData(ctx context.Context, userID, eventType string, content map[string]interface{}, userToken string) error
+
 	// JoinRoom makes the user identified by token join the given room.
 	JoinRoom(ctx context.Context, roomID, userToken string) error
 
@@ -1056,6 +1068,60 @@ func (c *TuwunelClient) GetRoomEvent(ctx context.Context, roomID, eventID, token
 	return event, nil
 }
 
+func (c *TuwunelClient) GetAccountData(ctx context.Context, userID, eventType, userToken string) (map[string]interface{}, error) {
+	token := userToken
+	if token == "" {
+		var err error
+		token, err = c.ensureAdminToken(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("get account data %s %s: %w", userID, eventType, err)
+		}
+	}
+	path := fmt.Sprintf("/_matrix/client/v3/user/%s/account_data/%s",
+		encodeUserID(userID), url.PathEscape(eventType))
+	statusCode, respBody, err := c.doJSON(ctx, http.MethodGet, path, token, nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("get account data %s %s: %w", userID, eventType, err)
+	}
+	if statusCode == http.StatusNotFound {
+		return nil, nil // account-data event never set
+	}
+	if statusCode != http.StatusOK {
+		return nil, fmt.Errorf("get account data %s %s: %w",
+			userID, eventType, apiErrorFromBody(statusCode, respBody))
+	}
+	var content map[string]interface{}
+	if err := json.Unmarshal(respBody, &content); err != nil {
+		return nil, fmt.Errorf("get account data %s %s: decode: %w", userID, eventType, err)
+	}
+	return content, nil
+}
+
+func (c *TuwunelClient) SetAccountData(ctx context.Context, userID, eventType string, content map[string]interface{}, userToken string) error {
+	token := userToken
+	if token == "" {
+		var err error
+		token, err = c.ensureAdminToken(ctx)
+		if err != nil {
+			return fmt.Errorf("set account data %s %s: %w", userID, eventType, err)
+		}
+	}
+	if content == nil {
+		content = map[string]interface{}{}
+	}
+	path := fmt.Sprintf("/_matrix/client/v3/user/%s/account_data/%s",
+		encodeUserID(userID), url.PathEscape(eventType))
+	statusCode, respBody, err := c.doJSON(ctx, http.MethodPut, path, token, content, nil)
+	if err != nil {
+		return fmt.Errorf("set account data %s %s: %w", userID, eventType, err)
+	}
+	if statusCode != http.StatusOK && statusCode != http.StatusCreated {
+		return fmt.Errorf("set account data %s %s: %w",
+			userID, eventType, apiErrorFromBody(statusCode, respBody))
+	}
+	return nil
+}
+
 func (c *TuwunelClient) JoinRoom(ctx context.Context, roomID, userToken string) error {
 	encodedRoom := encodeRoomID(roomID)
 	statusCode, respBody, err := c.doJSON(ctx, http.MethodPost,
@@ -1557,6 +1623,13 @@ func matrixOperation(method, path string) string {
 // encodeRoomID percent-encodes the "!" in room IDs for URL paths.
 func encodeRoomID(roomID string) string {
 	return strings.ReplaceAll(roomID, "!", "%21")
+}
+
+// encodeUserID percent-encodes the "@" and ":" characters in a Matrix
+// user ID for safe inclusion in URL paths.
+func encodeUserID(userID string) string {
+	s := strings.ReplaceAll(userID, "@", "%40")
+	return strings.ReplaceAll(s, ":", "%3A")
 }
 
 // roomAliasFullFor builds the full Matrix alias "#localpart:server" from a

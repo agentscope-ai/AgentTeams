@@ -1,10 +1,13 @@
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import zipfile
 from pathlib import Path
+
+import pytest
 
 
 REPO_ROOT = Path(__file__).resolve().parents[5]
@@ -18,6 +21,8 @@ def _manifest_version() -> str:
     return match.group(1)
 
 
+@pytest.mark.skipif(shutil.which("ruby") is None,
+    reason="ruby is required to build the qwenpaw plugin package; upstream CI provides it")
 def test_build_qwenpaw_native_plugin_package(tmp_path: Path) -> None:
     result = subprocess.run(
         ["ruby", str(BUILD_SCRIPT), str(MANIFEST)],

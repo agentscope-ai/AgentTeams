@@ -378,7 +378,7 @@ def _install_sync_fakes(
     controller's conditional commit (module global on server.sync)."""
     monkeypatch.setattr(server, "_filesync", storage)
     monkeypatch.setattr(server.sync, "_commit_project_meta", storage.commit)
-    # The W2 Task guards pull the authoritative task before a cross-actor
+    # The Task guards pull the authoritative task before a cross-actor
     # write (ack/submit/review). These tests model a task that already
     # exists in shared storage, so the pull succeeds as a no-op and the
     # local copy stays authoritative: the pause semantics under test are
@@ -1300,16 +1300,20 @@ def test_versioned_read_exhausts_on_persistent_flip_no_stale_commit(
     assert _read_project(workspace, project_id) == base_meta
 
 
-@pytest.mark.parametrize("status", [404, 405, 428, 503])
+@pytest.mark.parametrize("status", [428, 503])
 def test_sync_project_fails_closed_on_endpoint_rejection(
     server: Any, tmp_path: Path, monkeypatch: Any, status: int
 ) -> None:
-    """Spec 17: the controller rejects the conditional commit (404/405 =
-    the controller predates the endpoint, 428 = If-Match rejected, 503 =
-    the backend cannot strict-CAS) -> _sync_project fails closed; the
-    remote store is untouched and the meta is never written through an
+    """Spec 17 (revised for U4-4): the controller rejects the conditional
+    commit with a genuine WRITE failure (428 = If-Match rejected, 503 = the
+    backend cannot strict-CAS) -> _sync_project fails closed; the remote
+    store is untouched and the meta is never written through an
     unconditional filesync push (the tripwire would fire on a
-    regression)."""
+    regression). 404/405 no longer fail closed: they mean the project meta
+    WRITE endpoint is absent from the Controller (pre-#1402 or removed in
+    U4-4), and that absence is exactly the configuration in which no
+    Controller-side writer exists for the project meta — see
+    test_sync_project_degrades_on_removed_write_endpoint."""
     monkeypatch.setattr(server.sync, "_SYNC_PROJECT_RETRY_BACKOFFS", (0.0, 0.0))
     workspace = tmp_path / "agent"
     project_id = f"pg-15-{status}"
@@ -1326,6 +1330,118 @@ def test_sync_project_fails_closed_on_endpoint_rejection(
     assert storage.commit_calls == 1
     # No commit landed and no unconditional push replaced it.
     assert storage.remote[meta_path] == base_meta
+
+
+@pytest.mark.parametrize("status", [404, 405])
+def test_sync_project_degrades_on_removed_write_endpoint(
+    server: Any, tmp_path: Path, monkeypatch: Any, status: int
+) -> None:
+    """U4-4: the Controller answers 404/405 for PUT /api/v1/projects/{id}/meta
+    (the write endpoint is absent — pre-#1402 Controllers never wrote the
+    project meta, post-U4-4 Controllers moved the loop pause surface off the
+    S3 meta). _commit_project_meta classifies that as registry_miss, and
+    _sync_project degrades to the unconditional directory push INCLUDING
+    meta.json — safe because no Controller-side writer can race it. The
+    commit is attempted exactly once, and the pushed meta lands in the
+    store."""
+    monkeypatch.setattr(server.sync, "_SYNC_PROJECT_RETRY_BACKOFFS", (0.0, 0.0))
+    workspace = tmp_path / "agent"
+    project_id = f"pg-18-{status}"
+    meta_path = f"shared/projects/{project_id}/meta.json"
+    base_meta = _project(project_id, status="active", loop=_loop())
+    updated = dict(base_meta)
+    # A worker-owned field (progress): the merge keeps worker-owned fields
+    # and the unconditional push must land it in the store. status stays
+    # "active" on both sides — it is controller-owned and the remote
+    # snapshot is authoritative for it.
+    updated["progress"] = 0.9
+    storage = FakeProjectStorage(
+        {meta_path: base_meta},
+        fail_closed={
+            "ok": False,
+            "registry_miss": True,
+            "error": f"write endpoint absent ({status})",
+        },
+    )
+    _install_sync_fakes(monkeypatch, server, storage)
+    _write_project(workspace, project_id, updated)
+
+    assert server.sync._sync_project(_arguments(workspace, "noop"), project_id) is True
+    assert storage.commit_calls == 1
+    # The degradation is a full directory push (meta.json included). The
+    # conditional path's exclusion push goes out first — the registry miss
+    # is only knowable after the commit attempt — so exactly one
+    # UNCONDITIONAL push must carry the meta into the store.
+    unconditional = [
+        call
+        for call in storage.calls
+        if call.get("action") == "push"
+        and call.get("path") == f"shared/projects/{project_id}"
+        and "exclude" not in call
+    ]
+    assert len(unconditional) == 1
+    assert storage.remote[meta_path].get("progress") == 0.9
+
+
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [
+        (404, b'{"error": {"code": "not_found", "message": "task: project not found"}}\n'),
+        (404, b"Not Found\n"),
+        (405, b"Method Not Allowed\n"),
+    ],
+)
+def test_commit_project_meta_classifies_absent_endpoint(
+    server: Any, monkeypatch: Any, status: int, body: bytes
+) -> None:
+    """U4-4 classification at the HTTP boundary: ANY 404/405 — the endpoint's
+    own JSON refusal or the mux default text — means the project meta WRITE
+    endpoint is absent from the Controller, which is exactly the
+    configuration in which no Controller-side writer exists for the project
+    meta (pre-#1402: no pause feature; post-U4-4: loop state moved to the
+    service DB). Both shapes must classify as registry_miss so the caller
+    degrades to the safe unconditional push."""
+    import urllib.error
+    import urllib.request
+
+    monkeypatch.setenv("AGENTTEAMS_CONTROLLER_URL", "http://controller.test:8090")
+    monkeypatch.setenv("AGENTTEAMS_CONTROLLER_TOKEN", "test-token")
+
+    def fake_urlopen(request, timeout=None):
+        raise urllib.error.HTTPError(
+            request.full_url, status, "simulated", {}, __import__("io").BytesIO(body)
+        )
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    result = server.sync._commit_project_meta("u44-probe", {"status": "active"}, "etag-x")
+    assert result["ok"] is False
+    assert result.get("registry_miss") is True
+    assert "write endpoint is absent" in result["error"]
+
+
+@pytest.mark.parametrize("status", [428, 503])
+def test_commit_project_meta_keeps_fail_closed_on_write_failure(
+    server: Any, monkeypatch: Any, status: int
+) -> None:
+    """A genuine write failure (428 = If-Match rejected, 503 = the backend
+    cannot strict-CAS) keeps the fail-closed shape: no registry_miss flag,
+    so the caller fails closed instead of degrading to an unconditional
+    push — a clobbered meta would be worse than a reported failure."""
+    import urllib.error
+    import urllib.request
+
+    monkeypatch.setenv("AGENTTEAMS_CONTROLLER_URL", "http://controller.test:8090")
+    monkeypatch.setenv("AGENTTEAMS_CONTROLLER_TOKEN", "test-token")
+
+    def fake_urlopen(request, timeout=None):
+        raise urllib.error.HTTPError(
+            request.full_url, status, "simulated", {}, __import__("io").BytesIO(b"failure\n")
+        )
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    result = server.sync._commit_project_meta("u44-probe", {"status": "active"}, "etag-x")
+    assert result["ok"] is False
+    assert not result.get("registry_miss")
 
 
 def test_sync_project_first_push_when_remote_meta_absent(

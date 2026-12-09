@@ -1,0 +1,111 @@
+// Package meta is the MemoryMetaStore contract for the platform memory meta
+// database in the service `mem` schema: the outbox, the object-store refs and
+// the derived knowledge tables.
+//
+// Placement: the service owns the mem schema and the single forward-only
+// migration runner (internal/kernel/db, files under migrations/mem). This
+// package therefore has no migration runner and no EnsureSchema: the runner
+// applies 0002-0008 at boot, and the schema drift gate (schema_test.go) pins
+// the store SQL to that DDL.
+//
+// The anchor registry is NOT duplicated here: anchors live in
+// internal/modules/anchors (pc_anchors), and every row in this package keys
+// its anchor by the same (anchor_type, anchor_id) pair.
+//
+// W0 scope: contract plus a MySQL implementation with CRUD only (no outbox
+// publisher, no index builder, no GC). W1 writes an event in the same
+// transaction as the business write through Store.Tx.
+package meta
+
+import (
+	"context"
+	"time"
+
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/memory"
+)
+
+// Event is one memory_outbox row: a domain fact that outlives the write that
+// produced it. Payload carries ids, versions and summaries only - never full
+// text, never credentials.
+type Event struct {
+	Seq           int64
+	AggregateType string // entry | anchor | promotion | export
+	AggregateID   string
+	Anchor        memory.Anchor
+	EventType     string // memory.entry.created | updated | deleted | promoted | ...
+	Payload       string // JSON
+	CreatedAt     time.Time
+	PublishedAt   *time.Time // nil = pending
+	Attempts      int
+	LastError     string
+}
+
+// StorageRef is one storage_refs row: the single reference source for
+// object-store GC. A blob is deleted only at refcount 0 (W1).
+type StorageRef struct {
+	ObjectKey string
+	SHA256    string
+	SizeBytes int64
+	OwnerType string // memory | knowledge | export | backup
+	OwnerID   string
+	CreatedAt time.Time
+}
+
+// KnowledgeNode is one knowledge_nodes row: a derived index entry, never the
+// source of truth (drop/rebuild allowed; the W4 indexer rebuilds it).
+type KnowledgeNode struct {
+	Anchor    memory.Anchor
+	NodeID    string
+	Kind      string // document|profile|memory|source|digest|daily|handoff|experience|skill
+	Path      string
+	Title     string
+	Version   int64  // 0 = none
+	Meta      string // JSON, "" = none
+	UpdatedAt time.Time
+}
+
+// KnowledgeEdge is one knowledge_edges row. Both endpoints belong to the same
+// anchor (scope-local graph); the anchor is part of the primary key.
+type KnowledgeEdge struct {
+	Anchor memory.Anchor
+	SrcID  string
+	DstID  string
+	Kind   string // wikilink|source|promotion|reference
+}
+
+// TxHandle is one open meta transaction: the write surface Store.Tx handlers
+// get. The W1 rule "every mutation appends its outbox event in the same
+// transaction" is expressible exactly through this handle.
+type TxHandle interface {
+	EnqueueEvent(ctx context.Context, e Event) (int64, error)
+	UpsertStorageRef(ctx context.Context, r StorageRef) error
+	UpsertKnowledgeNode(ctx context.Context, n KnowledgeNode) error
+	UpsertKnowledgeEdge(ctx context.Context, e KnowledgeEdge) error
+}
+
+// Store is the MemoryMetaStore contract: transaction / outbox_* /
+// storage_ref_* / knowledge_*. The plain (non-Tx) methods each run on the
+// pool; Tx is for writes that must commit together (a row plus its outbox
+// event).
+type Store interface {
+	// Tx runs fn in one meta transaction; an error from fn rolls it back.
+	Tx(ctx context.Context, fn func(h TxHandle) error) error
+
+	// outbox_*
+	// EnqueueEvent appends one event and returns its seq.
+	EnqueueEvent(ctx context.Context, e Event) (int64, error)
+	// PendingEvents returns the unpublished events in seq order; limit 0
+	// means no limit.
+	PendingEvents(ctx context.Context, limit int) ([]Event, error)
+
+	// storage_ref_*
+	UpsertStorageRef(ctx context.Context, r StorageRef) error
+	GetStorageRef(ctx context.Context, objectKey, ownerType, ownerID string) (StorageRef, error)
+	DeleteStorageRef(ctx context.Context, objectKey, ownerType, ownerID string) error
+
+	// knowledge_* (anchor-local)
+	UpsertKnowledgeNode(ctx context.Context, n KnowledgeNode) error
+	UpsertKnowledgeEdge(ctx context.Context, e KnowledgeEdge) error
+	ListKnowledgeNodes(ctx context.Context, anchor memory.Anchor) ([]KnowledgeNode, error)
+	ListKnowledgeEdges(ctx context.Context, anchor memory.Anchor) ([]KnowledgeEdge, error)
+}

@@ -49,7 +49,10 @@ acknowledgements that contain no new work or evidence.
 ## Common Task Protocol
 
 For a verified `task/v1` event, use `task-management` and the common `task`
-tool. Preserve Manager's registered main Task ID. Use `plan` with registered
+tool. Preserve Manager's registered main Task ID. When a direct Team Admin
+intake carries a project-id line (`【项目ID】` / `project_uid`), pass it as
+`projectId` to `task create`; never infer the project from the shared Leader DM
+room. Use `plan` with registered
 Workers and real dependencies; the task system creates the room and dispatches
 ready steps. On a submitted candidate, inspect the prepared public snapshot,
 read exact artifact IDs when needed, and `accept` or `reject` the exact
@@ -66,5 +69,6 @@ Use `communication` for questions, clarifications, and one-off coordination
 without creating a Task, Project or assignment. Load `project-management`
 only for verified legacy work, sources outside the common Task protocol, or
 explicitly requested Projects. When continuing existing work, preserve the
-original Task ID, spec, requester and reply route. Use the common Task Protocol
-above for `task/v1` events.
+original Task ID, spec, requester and reply route; when the work belongs to a
+Project, keep its `projectId` attached. Use the common Task Protocol above for
+`task/v1` events.

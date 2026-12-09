@@ -1,0 +1,1205 @@
+// Command agentteams-service is the service entrypoint.
+//
+// Boot order: config → log → db → migrate → module registry
+// (kernel noop proves the lifecycle chain) → business wiring (resources
+// store/handlers + identity review cache) → httpapi + uds health faces →
+// wait for signal → graceful shutdown (HTTP faces first, then modules in
+// reverse, then the DB pools deferred).
+//
+// Exit codes: 2 for configuration errors, 1 for runtime errors, 0 for a
+// clean shutdown (and for disabled mode, which boots nothing).
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/adapter"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/audit"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/config"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/db"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/gate"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/httpapi"
+	idemstore "github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/idem"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/identity"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/lease"
+	klog "github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/log"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/mfgraph"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/module"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/notify"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/operations"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/opsqual"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/outbox"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/policy"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/supervisor"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/uds"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/anchors"
+	cfgmod "github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/config"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/knowledge"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/memory/gateway"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/memory/meta"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/resources"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/selfupdate"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/task"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/modules/powercontext"
+)
+
+// waitForPCHealthy polls the restarted PowerContext adapter until /health/ready
+// answers or the deadline expires; the adapter needs a few seconds to spawn
+// the PC server and bind the UDS after Start.
+func waitForPCHealthy(ctx context.Context, mod *powercontext.Module, timeout time.Duration) string {
+	deadline := time.Now().Add(timeout)
+	last := module.Health{Status: module.StatusDown, Detail: "not started"}
+	for time.Now().Before(deadline) {
+		if err := ctx.Err(); err != nil {
+			return err.Error()
+		}
+		last = mod.Health(ctx)
+		if last.Status == module.StatusOK {
+			return ""
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	return string(last.Status) + ": " + last.Detail
+}
+
+// taskforgeModuleSpec builds the supervisor contract for the supervised task
+// module (U5-2): the configured binary (default "taskforge", resolved on
+// PATH; the service image places it at /usr/local/bin/taskforge), the UDS
+// socket under ModuleSocketDir, and exactly the env the module binary reads
+// — per-boot token, socket, DSNs, log level, protocol switch. The supervisor
+// prepends os.Environ(), so nothing else is passed.
+func taskforgeModuleSpec(bin, socketDir, token, logLevel, workDSN, opsDSN, cfgDSN string, protocolEnforce bool) supervisor.Spec {
+	socket := filepath.Join(socketDir, "taskforge.sock")
+	return supervisor.Spec{
+		ID: "taskforge", SocketPath: socket, Command: []string{bin},
+		Env: []string{
+			"MODULE_ID=taskforge", "MODULE_SOCKET=" + socket, "MODULE_INTERNAL_TOKEN=" + token,
+			"TASKFORGE_WORK_DSN=" + workDSN, "TASKFORGE_OPS_DSN=" + opsDSN,
+			"TASKFORGE_CFG_DSN=" + cfgDSN,
+			"TASKFORGE_LOG_LEVEL=" + logLevel, "TASKFORGE_PROTOCOL_ENFORCE=" + strconv.FormatBool(protocolEnforce),
+		},
+		ReadyTimeout: time.Minute, MaxRestarts: 3,
+	}
+}
+
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+func main() {
+	os.Exit(run(os.Args[1:]))
+}
+
+// run is the testable entrypoint.
+func run(args []string) int {
+	cfg, err := config.Load(args)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "config:", err)
+		return 2
+	}
+	if err := cfg.Validate(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
+	lg, err := klog.New(cfg.LogLevel, os.Stdout)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "log:", err)
+		return 2
+	}
+
+	if !cfg.Enabled {
+		lg.Info("service disabled (G1 dual mode); nothing to do",
+			"hint", "set "+config.EnvEnabled+"=true to serve the worker API")
+		return 0
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	// ops-schema SQL (audit, idempotency, outbox) is schema-qualified with
+	// the schema named by the OPS DSN, the same schema migrations create
+	// the ops tables in. Parse it once at boot so a DSN without a database
+	// segment fails fast instead of misdirecting writes at runtime.
+	if cfg.OpsDSN != "" {
+		opsSchema, err := db.SchemaOf(cfg.OpsDSN)
+		if err != nil {
+			lg.Error("parse ops schema", "err", err)
+			return 1
+		}
+		opsqual.Set(opsSchema)
+		lg.Info("ops schema", "schema", opsSchema)
+	}
+
+	pools, err := db.OpenAllWithMem(ctx, cfg.ResDSN, cfg.OpsDSN, cfg.WorkDSN, cfg.CfgDSN, cfg.MemDSN)
+	if err != nil {
+		lg.Error("open database pools", "err", err)
+		return 1
+	}
+	defer pools.Close()
+	// shutdownHooks release process-scoped resources (e.g. the scheduler /
+	// scanner / notify runtime leases) so a replacement instance can fail over
+	// without waiting for the lease TTL.
+	var shutdownHooks []func(context.Context)
+	// pcModule is the registered PowerContext module (A5); the module-update
+	// health probe reconfigures and restarts it onto the activated bundle.
+	var pcModule *powercontext.Module
+	// A3 health-to-process probe for supervised module activations (set when
+	// the taskforge supervisor starts).
+	var processProbe module.ProcessProbe
+	// modulesSup owns every supervised module process (taskforge and/or
+	// mfgraph). Created lazily; shut down once at the end of run.
+	var modulesSup *supervisor.Supervisor
+	supervisorOrCreate := func() *supervisor.Supervisor {
+		if modulesSup == nil {
+			modulesSup = supervisor.New(lg.With("component", "supervisor"))
+		}
+		return modulesSup
+	}
+	var modulesStatusMounted bool
+	// MFGraph module wiring (-): nil unless AGENTTEAMS_SERVICE_MFGRAPH_ENABLED.
+	var mfgraphRuntime *mfgraph.Runtime
+	var mfgraphMonitor *mfgraph.Monitor
+	// defer closes over the variable, so it shuts down whichever supervisor
+	// was created even when a later boot step fails.
+	defer func() {
+		if modulesSup != nil {
+			modulesSup.Shutdown()
+		}
+	}()
+
+	if err := db.MigrateAllWithMem(ctx, cfg.ResDSN, cfg.OpsDSN, cfg.WorkDSN, cfg.CfgDSN, cfg.MemDSN, cfg.ServiceID, lg); err != nil {
+		lg.Error("run migrations", "err", err)
+		return 1
+	}
+
+	// --- business wiring (R1 resources slice) -------------------------
+	//
+	// The store's transactions run on the res pool and address the ops
+	// tables with schema-qualified names, so the ResDSN account must hold
+	// INSERT/SELECT on ops (deployment prerequisite).
+	store := resources.NewSQLStore(pools.Res)
+	reviewClient := adapter.New(cfg.ControllerURL, cfg.InternalToken)
+	reviews := identity.NewCache(reviewClient)
+
+	idemStore := idemstore.NewSQLStore(pools.Res)
+	handler := &resources.Handler{
+		Store:          store,
+		Teams:          store,
+		Memberships:    store,
+		Humans:         store,
+		Idem:           idemStore,
+		Log:            lg.With("component", "resources"),
+		DefaultRuntime: cfg.DefaultWorkerRuntime,
+		DefaultModel:   cfg.DefaultModel,
+		Auditor:        &denyAuditor{db: pools.Res, log: lg.With("component", "audit")},
+	}
+
+	proxy := &resources.Proxy{
+		Store:         store,
+		ControllerURL: cfg.ControllerURL,
+		Log:           lg.With("component", "proxy"),
+	}
+	status := &resources.StatusHandler{Store: store, Log: lg.With("component", "status")}
+	dispatcher := &outbox.Dispatcher{
+		DB:       pools.Ops,
+		Client:   reviewClient,
+		Interval: cfg.OutboxInterval,
+		Log:      lg.With("component", "outbox"),
+	}
+
+	// get-by-name cache-aside: the controller is authoritative
+	// for execution state and existence; an unreachable controller degrades
+	// to the stored row.
+	handler.ResolveExecution = func(ctx context.Context, name string) (resources.Observed, int64, bool, error) {
+		ex, err := reviewClient.Execution(ctx, name)
+		if err != nil {
+			if errors.Is(err, adapter.ErrNotFound) {
+				return resources.Observed{}, 0, false, nil
+			}
+			return resources.Observed{}, 0, false, err
+		}
+		return resources.Observed{
+			Phase:            ex.Phase,
+			ContainerState:   ex.ContainerState,
+			MatrixUserID:     ex.MatrixUserID,
+			RoomID:           ex.RoomID,
+			Message:          ex.Message,
+			LastActiveAt:     parseObservedTime(ex.LastActiveAt),
+			AgentStatus:      ex.AgentStatus,
+			RunningTaskCount: ex.RunningTaskCount,
+			LastRunAt:        parseObservedTime(ex.LastRunAt),
+			LastFinishAt:     parseObservedTime(ex.LastFinishAt),
+		}, ex.Generation, true, nil
+	}
+
+	reg := module.NewRegistry()
+	if err := reg.Register(&noopModule{id: "kernel-noop"}); err != nil {
+		lg.Error("register noop module", "err", err)
+		return 1
+	}
+	if cfg.PowerContextEnabled {
+		// PC server shutdown (uvicorn lifespan + SQLite) can exceed the kernel's
+		// default shutdown window; give the module a bounded longer stop wait.
+		pcStopWait := cfg.ShutdownTimeout
+		if pcStopWait < 45*time.Second {
+			pcStopWait = 45 * time.Second
+		}
+		pc := &powercontext.Module{
+			Dir: cfg.PowerContextDir, Python: cfg.PowerContextPython,
+			Socket: cfg.PowerContextSocket, StopWait: pcStopWait,
+			Logger: lg.With("component", "powercontext"),
+		}
+		if err := reg.Register(pc); err != nil {
+			lg.Error("register PowerContext module", "err", err)
+			return 1
+		}
+		pcModule = pc
+	}
+	if err := reg.InitAll(ctx); err != nil {
+		lg.Error("init modules", "err", err)
+		return 1
+	}
+	if err := reg.StartAll(ctx); err != nil {
+		lg.Error("start modules", "err", err)
+		return 1
+	}
+
+	// --- kernel module manager + MFGraph wiring (MFGraph M1.0a -) ---
+	//
+	// The manager is built when the controller-facing module endpoints are
+	// exposed or when MFGraph is wired: both need the install root and the
+	// manifest reader, and MFGraph's activation restart goes through the same
+	// health-to-process gate as any other binary module. With both flags off
+	// this whole section (and every branch below keyed on cfg.MFGraph*) is
+	// skipped, so the default boot path is unchanged.
+	var mgr *module.Manager
+	if cfg.ModulesEnabled || cfg.MFGraphEnabled {
+		mgr = &module.Manager{Root: cfg.ModulesDir, AllowedChannels: cfg.ModulesChannels}
+		if pools.Ops != nil && cfg.ModulesEnabled {
+			mgr.Recorder = &module.SQLRecorder{DB: pools.Ops}
+		}
+		if cfg.ModulesEnabled && cfg.ModulesTrustedKey != "" {
+			key, err := module.LoadPublicKey(cfg.ModulesTrustedKey)
+			if err != nil {
+				lg.Error("load module trusted key", "err", err)
+				return 1
+			}
+			mgr.TrustedKey = key
+		}
+	}
+	if cfg.MFGraphEnabled {
+		mfToken := cfg.MFGraphInternalToken
+		if mfToken == "" {
+			mfToken = bootToken()
+		}
+		mfCfg := mfgraph.Config{
+			DSN: cfg.MFGraphDSN, OpsDSN: effectiveMFGraphOpsDSN(cfg),
+			DataDir: cfg.MFGraphDataDir, TenantID: cfg.MFGraphTenantID,
+			Socket: cfg.MFGraphSocket, InternalToken: mfToken,
+		}
+		if err := mfCfg.Validate(); err != nil {
+			lg.Error("mfgraph configuration", "err", err)
+			return 2
+		}
+		// the migration command and the serve process share one env
+		// source; the DSN is injected, never logged.
+		mgr.Env = mfgraph.MigrationEnvFunc(mfCfg)
+		mfgraphRuntime = mfgraph.NewRuntime(mgr, mfCfg, supervisorOrCreate(), lg.With("component", "mfgraph"))
+		// start on the already-activated bundle when one is installed; a
+		// missing bundle is not fatal (the activation probe starts it later).
+		if err := mfgraphRuntime.Start(ctx); err != nil {
+			lg.Error("start mfgraph module", "err", err)
+			return 1
+		}
+		// the module's /readyz body is the host's only view of
+		// checks.outbox (HTTP 200 even when the forwarder is stalled).
+		mfgraphMonitor = &mfgraph.Monitor{
+			Socket: mfCfg.Socket, Interval: cfg.MFGraphReadyInterval,
+			Log: lg.With("component", "mfgraph-monitor"),
+		}
+		go mfgraphMonitor.Run(ctx)
+	}
+
+	api := httpapi.New(lg.With("component", "http"))
+	// Module proxy limits are configured once (AGENTTEAMS_MODULE_PROXY_*) and
+	// shared by every mounted module proxy; moduleProxyMounts is appended to
+	// where the proxies are mounted below (still before ListenAndServe). A
+	// route that opted into an explicit body cap is handed to the proxy's own
+	// gate instead of the process-wide 1 MiB HTTP guard; routes without an
+	// override keep the unchanged default guard.
+	moduleLimits := moduleProxyLimits()
+	var moduleProxyMounts []string
+	api.SetBodyLimitExempt(func(r *http.Request) bool {
+		return moduleProxyBodyExempt(moduleLimits, moduleProxyMounts, r.URL.Path)
+	})
+	// Module-update freeze: module routes answer 503 while an activation runs.
+	writeGate := gate.New()
+	api.AddReadyCheck("db", func(ctx context.Context) module.Health {
+		if err := pools.Health(ctx); err != nil {
+			// Detail must stay DSN-free: /readyz is unauthenticated and a
+			// raw driver error can carry host/port/user. The full
+			// error stays in the server log for diagnosis.
+			lg.Warn("readyz db check failed", "err", err)
+			return module.Health{Status: module.StatusDown, Detail: "database unreachable"}
+		}
+		return module.Health{Status: module.StatusOK}
+	})
+	api.AddReadyCheck("modules", reg.HealthAll)
+
+	// PowerContext anchor registry + internal UDS proxy (A5). The proxy is
+	// only mounted when the anchor registry is available: without it the
+	// scope/actor guards would have nothing to check against.
+	internalAuth := func(h http.Handler) http.Handler {
+		return httpapi.InternalAuth(cfg.InternalToken, config.ReplayWindow, nil, h)
+	}
+	// knowledgeIdentity projects the verified internal claims (task.Caller)
+	// onto the kernel identity context the public knowledge handlers read.
+	// Only controller-gateway callers reach these internal mounts; the mapping
+	// keeps the handlers' own policy checks intact.
+	knowledgeIdentity := func(h http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			c := task.CallerFromRequest(r)
+			id := &identity.Identity{Role: identity.RoleHuman, Username: c.ActorID, Team: c.TeamUID}
+			switch c.ActorType {
+			case "system":
+				id.Role = identity.RoleAdmin
+			case "manager":
+				id.Role = identity.RoleManager
+			case "team_leader", "leader":
+				id.Role = identity.RoleTeamLeader
+			case "worker":
+				id.Role = identity.RoleWorker
+			}
+			if id.Username == "" {
+				id.Username = "internal"
+			}
+			if id.Team != "" {
+				id.Teams = []string{id.Team}
+			}
+			r = r.WithContext(identity.WithIdentity(r.Context(), id))
+			h.ServeHTTP(w, r)
+		})
+	}
+	var anchorStore *anchors.Store
+	if pools.Mem != nil {
+		anchorStore = &anchors.Store{DB: pools.Mem}
+		anchorHandler := &anchors.Handler{Store: anchorStore}
+		api.Mount("POST /internal/v1/mem/anchors", internalAuth(http.HandlerFunc(anchorHandler.UpsertHTTP)))
+		api.Mount("GET /internal/v1/mem/anchors-by-scope/{pc_scope_id}", internalAuth(http.HandlerFunc(anchorHandler.ByScopeHTTP)))
+		api.Mount("GET /internal/v1/mem/anchors/{anchor_type}/{anchor_id}", internalAuth(http.HandlerFunc(anchorHandler.GetHTTP)))
+		// W1 memory gateway: internal face only, actor claims authz, content
+		// backend wired to the PowerContext module proxy (honest 503 until the
+		// PC entry mapping lands). Disabled by default; requires claims.
+		if cfg.MemoryGatewayEnabled {
+			if cfg.ClaimsSecret == "" {
+				lg.Warn("refusing to mount memory gateway", "reason", "claims secret is empty")
+			} else {
+				backend := gateway.Backend(gateway.NewUnwiredBackend("powercontext proxy is disabled"))
+				if cfg.PowerContextProxyEnabled {
+					if base, err := gateway.LoopbackBaseURL(cfg.ListenAddr, gateway.Prefix); err != nil {
+						lg.Warn("memory gateway content backend stays unwired", "reason", err.Error())
+					} else {
+						backend = gateway.NewPCProxyBackend(gateway.PCProxyConfig{
+							BaseURL: base, Token: cfg.InternalToken, Scopes: anchorStore,
+						})
+					}
+				}
+				gw, err := gateway.New(gateway.Config{
+					Backend: backend, Registry: anchorStore, Meta: gateway.NewOutboxStore(meta.NewMySQL(pools.Mem)),
+					BearerToken: cfg.InternalToken, ClaimsAudience: cfg.ClaimsAudience,
+					ClaimsSecret: cfg.ClaimsSecret, ClaimsSecretPrevious: cfg.ClaimsSecretPrevious,
+				})
+				if err != nil {
+					lg.Warn("refusing to mount memory gateway", "reason", err.Error())
+				} else {
+					gw.Mount(api)
+					lg.Info("memory gateway mounted", "prefix", gateway.Prefix)
+				}
+			}
+		}
+	}
+	if cfg.PowerContextProxyEnabled {
+		if anchorStore == nil {
+			lg.Warn("refusing to mount PowerContext proxy", "reason", "proxy enabled but mem schema/anchor registry unavailable")
+		} else {
+			pcProxy := &powercontext.Proxy{
+				Socket: cfg.PowerContextSocket, ScopeGuard: anchorStore,
+				ActorScopes: anchorStore, RequireActor: cfg.PowerContextRequireActor,
+			}
+			api.Mount("/internal/v1/mem/", internalAuth(pcProxy.Handler()))
+		}
+	}
+
+	// Public face: every native route resolves the caller through the
+	// controller token-review cache, so handlers only see an
+	// authenticated identity.
+	authed := identity.Middleware(reviews)
+	api.Mount("POST /api/v1/workers", authed(handler.CreateHTTP()))
+	api.Mount("GET /api/v1/workers", authed(handler.ListHTTP()))
+	api.Mount("GET /api/v1/workers/{name}", authed(handler.GetHTTP()))
+	// R2-2 read-only teams (native; writes stay on the controller in R1/R2-2).
+	api.Mount("GET /api/v1/teams", authed(handler.ListTeamsHTTP()))
+	api.Mount("GET /api/v1/teams/{name}", authed(handler.GetTeamHTTP()))
+	api.Mount("GET /api/v1/humans", authed(handler.ListHumansHTTP()))
+	api.Mount("GET /api/v1/humans/{name}", authed(handler.GetHumanHTTP()))
+	humanProxy := &resources.HumanProxy{
+		Store:         store,
+		ControllerURL: cfg.ControllerURL,
+		Log:           lg.With("component", "human-proxy"),
+	}
+	api.Mount("POST /api/v1/humans", authed(humanProxy.CreateHTTP()))
+	api.Mount("PUT /api/v1/humans/{name}", authed(humanProxy.UpdateHTTP()))
+	api.Mount("DELETE /api/v1/humans/{name}", authed(humanProxy.DeleteHTTP()))
+	// R2-5a: writes stay on the controller (A1); the service mirrors the
+	// controller response into res.teams/projection and records deletes.
+	teamProxy := &resources.TeamProxy{
+		Store:         store,
+		ControllerURL: cfg.ControllerURL,
+		Log:           lg.With("component", "team-proxy"),
+	}
+	api.Mount("POST /api/v1/teams", authed(teamProxy.CreateHTTP()))
+	api.Mount("PUT /api/v1/teams/{name}", authed(teamProxy.UpdateHTTP()))
+	api.Mount("DELETE /api/v1/teams/{name}", authed(teamProxy.DeleteHTTP()))
+	if cfg.ReadThrough {
+		handler.TeamRefresh = teamProxy
+		handler.HumanRefresh = humanProxy
+	}
+	// = A1: PUT/DELETE keep the controller as write authority and are
+	// forwarded byte-for-byte; the service mirrors the outcome into
+	// res.workers (write-through / status-code rule).
+	api.Mount("PUT /api/v1/workers/{name}", authed(proxy.UpdateHTTP()))
+	api.Mount("DELETE /api/v1/workers/{name}", authed(proxy.DeleteHTTP()))
+	// Knowledge API (1412-02 §4.2): the six frozen /api/v1/knowledge
+	// routes behind the same Entry/api identity middleware as every other
+	// public route. Source selection is the deployment seam (see
+	// knowledgeSourceFromEnv): fixture JSON, the mem-schema DB projection
+	// (PC/ReMe indexer, W4) when the mem pool is configured, or the honest
+	// 503 "not wired" otherwise.
+	knowledgeHandler := &knowledge.Handler{
+		Source: knowledgeSourceFromEnv(lg, cfg, pools.Mem),
+		Log:    lg.With("component", "knowledge"),
+	}
+	api.Mount("GET /api/v1/knowledge/scopes", authed(knowledgeHandler.ScopesHTTP()))
+	api.Mount("GET /api/v1/knowledge/{scope}/tree", authed(knowledgeHandler.TreeHTTP()))
+	api.Mount("GET /api/v1/knowledge/{scope}/graph", authed(knowledgeHandler.GraphHTTP()))
+	api.Mount("GET /api/v1/knowledge/{scope}/content", authed(knowledgeHandler.ContentHTTP()))
+	api.Mount("GET /api/v1/knowledge/{scope}/search", authed(knowledgeHandler.SearchHTTP()))
+	api.Mount("POST /api/v1/knowledge/{scope}/reindex", authed(knowledgeHandler.ReindexHTTP()))
+	// Controller → service observation writeback: shared bearer +
+	// RFC3339 timestamp inside the ±5min replay window + request id.
+	api.Mount("POST /internal/v1/workers/status",
+		httpapi.InternalAuth(cfg.InternalToken, config.ReplayWindow, nil, status.ReceiveHTTP()))
+
+	// Module internal faces: the controller gateway forwards task calls
+	// with the shared bearer and HMAC claims; config namespaces share the
+	// same guard. The subtree mount is safe next to the exact
+	// /internal/v1/workers/status pattern (ServeMux prefers the more
+	// specific pattern).
+	// The internal mux also exists for the MFGraph proxy when neither the task
+	// nor the config module is configured: the proxy still needs the bearer +
+	// claims guards and the subtree mount.
+	if pools.Work != nil || pools.Cfg != nil || cfg.MFGraphEnabled || pools.Mem != nil {
+		internalMux := http.NewServeMux()
+		// Controller-gateway knowledge face: same handlers as the public API,
+		// mounted behind the internal bearer + HMAC claims guard. The patterns are
+		// more specific than the module /internal/v1/ subtree and keep working in
+		// both in-process and supervised task-module modes.
+		internalMux.Handle("GET /internal/v1/knowledge/scopes", knowledgeIdentity(knowledgeHandler.ScopesHTTP()))
+		internalMux.Handle("GET /internal/v1/knowledge/{scope}/tree", knowledgeIdentity(knowledgeHandler.TreeHTTP()))
+		internalMux.Handle("GET /internal/v1/knowledge/{scope}/graph", knowledgeIdentity(knowledgeHandler.GraphHTTP()))
+		internalMux.Handle("GET /internal/v1/knowledge/{scope}/content", knowledgeIdentity(knowledgeHandler.ContentHTTP()))
+		internalMux.Handle("GET /internal/v1/knowledge/{scope}/search", knowledgeIdentity(knowledgeHandler.SearchHTTP()))
+		internalMux.Handle("POST /internal/v1/knowledge/{scope}/reindex", knowledgeIdentity(knowledgeHandler.ReindexHTTP()))
+		if pools.Work != nil {
+			taskStore := task.NewStore(pools.Work)
+			taskStore.Ops = pools.Ops
+			// L1 rooms endpoint: the res.project_rooms bindings live in the
+			// resources schema.
+			taskStore.Res = pools.Res
+			if pools.Cfg != nil {
+				// config.policy enforcement (quota + approval) for in-process
+				// task routes.
+				taskStore.Policies = &policy.Quota{DB: pools.Cfg}
+				taskStore.ApprovalPolicies = &policy.Approval{DB: pools.Cfg}
+				taskStore.Allowlists = &policy.Allowlist{DB: pools.Cfg}
+			}
+			if cfg.TaskForgeSupervised {
+				token := bootToken()
+				sup := supervisorOrCreate()
+				spec := taskforgeModuleSpec(cfg.TaskForgeBin, cfg.ModuleSocketDir, token, cfg.LogLevel, cfg.WorkDSN, cfg.OpsDSN, cfg.CfgDSN, cfg.ProtocolEnforce)
+				// U5-2: fail with an exact diagnostic when the binary is not
+				// on PATH / not at the configured path; routes stay 503.
+				if _, lerr := exec.LookPath(cfg.TaskForgeBin); lerr != nil {
+					lg.Error("taskforge binary not found; module routes return 503", "bin", cfg.TaskForgeBin, "err", lerr)
+				} else if err := sup.Start(ctx, spec); err != nil {
+					lg.Error("taskforge supervised start failed; module routes return 503", "err", err)
+				}
+				// A3 health-to-process: on a taskforge activation, restart the
+				// supervised process on the new bytes and wait for readiness.
+				processProbe = func(pctx context.Context, moduleID string) (bool, string) {
+					if moduleID != "taskforge" {
+						return true, ""
+					}
+					if err := sup.Restart(pctx, "taskforge"); err != nil {
+						return false, "restart: " + err.Error()
+					}
+					st, ok := sup.Status("taskforge")
+					if !ok {
+						return false, "process not found after restart"
+					}
+					if st.State != supervisor.StateHealthy {
+						return false, "state=" + string(st.State) + " last_error=" + st.LastError
+					}
+					return true, ""
+				}
+				inject := func(out *http.Request) {
+					task.InjectVerifiedHeaders(out)
+					out.Header.Set("X-Atf-Internal-Token", token)
+				}
+				moduleProxyMounts = append(moduleProxyMounts, "/internal/v1/")
+				internalMux.Handle("/internal/v1/", sup.ProxyWithLimits("taskforge", inject, moduleLimits))
+				lg.Info("taskforge supervised (UDS)", "socket", spec.SocketPath)
+			} else {
+				taskHandler := &task.Handler{Store: taskStore, Log: lg.With("component", "task"), ACL: task.NewACLEvaluator(taskStore), ProtocolEnforce: cfg.ProtocolEnforce}
+				taskHandler.RegisterAt(internalMux, "/internal/v1")
+			}
+			if pools.Ops != nil {
+				notifyHandler := &notify.Handler{Store: &notify.Store{DB: pools.Ops}, Log: lg.With("component", "notify")}
+				notifyHandler.RegisterAt(internalMux, "/internal/v1")
+			}
+			if cfg.SchedulerEnabled {
+				// One lease store for the three single-writer roles; holders mirror
+				// the per-role scopes so shutdown can release exactly what we hold.
+				roleLeases := &lease.Store{DB: pools.Ops}
+				roleHolders := map[string]string{
+					lease.ScopeTaskForgeScheduler: cfg.ServiceID,
+					lease.ScopeTaskForgeScanner:   cfg.ServiceID + "-scanner",
+					lease.ScopeTaskForgeNotify:    cfg.ServiceID + "-notify",
+				}
+				shutdownHooks = append(shutdownHooks, func(sctx context.Context) {
+					for scope, holder := range roleHolders {
+						if err := roleLeases.Release(sctx, scope, holder); err != nil {
+							lg.Warn("role lease release", "scope", scope, "err", err)
+						}
+					}
+				})
+				sched := task.NewScheduler(taskStore, roleLeases)
+				sched.Holder = cfg.ServiceID
+				if cfg.SchedulerInterval > 0 {
+					sched.Interval = cfg.SchedulerInterval
+				}
+				if cfg.SchedulerGrace > 0 {
+					sched.Grace = cfg.SchedulerGrace
+				}
+				scanner := task.NewScanner(taskStore, roleLeases)
+				scanner.Holder = cfg.ServiceID + "-scanner"
+				scanner.Interval = cfg.SchedulerInterval
+				// A3: freeze background work while a module activation holds the
+				// global upgrade lease (the HTTP write gate already returns 503).
+				paused := func(pctx context.Context) bool {
+					held, err := db.UpgradeLeaseHeld(pctx, pools.Ops)
+					if err != nil {
+						lg.Warn("upgrade lease probe", "err", err)
+						return false
+					}
+					return held
+				}
+				sched.Paused = paused
+				scanner.Paused = paused
+				go task.RunWorker(ctx, sched, scanner, cfg.SchedulerInterval)
+				publisher := &notify.Publisher{
+					Work: pools.Work, Ops: pools.Ops,
+					Leases: roleLeases, Holder: cfg.ServiceID + "-notify",
+					Paused: paused,
+					Channels: map[string]notify.Channel{
+						"webhook": &notify.WebhookChannel{},
+						"log":     &notify.LogChannel{Log: lg.With("component", "notify")},
+					},
+					Log:            lg.With("component", "notify"),
+					DefaultChannel: cfg.NotifyDefaultChannel, DefaultTarget: cfg.NotifyDefaultTarget,
+				}
+				go publisher.Run(ctx, cfg.SchedulerInterval)
+				lg.Info("task scheduler/scanner started", "holder", sched.Holder, "interval", sched.Interval, "grace", sched.Grace)
+			}
+		}
+		// MFGraph module internal proxy : the bearer + claims guards wrap
+		// the whole internal mux below, so only a controller-gateway call with
+		// verified claims reaches this proxy; the supervisor strips any
+		// client-supplied identity/token headers before the inject hook adds
+		// the verified claims and the module internal token.
+		if mfgraphRuntime != nil {
+			moduleProxyMounts = append(moduleProxyMounts, "/internal/v1/mfgraph/")
+			mountMFGraphInternal(internalMux, mfgraphRuntime, moduleLimits)
+			lg.Info("mfgraph module proxy mounted", "prefix", "/internal/v1/mfgraph/")
+		}
+		if modulesSup != nil && !modulesStatusMounted {
+			internalMux.HandleFunc("GET /internal/v1/modules", modulesSup.StatusHandler())
+			modulesStatusMounted = true
+		}
+		if mfgraphRuntime != nil && pools.Ops != nil {
+			internalMux.HandleFunc("GET /internal/v1/modules/mfgraph/events", (&mfgraphEventsHandler{db: pools.Ops}).ServeHTTP)
+			lg.Info("mfgraph module events endpoint mounted", "path", "GET /internal/v1/modules/mfgraph/events")
+		}
+		// Memory outbox cursor (W3): same internal-mux gating as the mfgraph
+		// events endpoint. Mounted only when the mem pool is wired; no mem DSN
+		// means the route is absent (no pool access, no goroutine).
+		if pools.Mem != nil {
+			internalMux.HandleFunc("GET /internal/v1/modules/memory/events", (&gateway.EventsHandler{DB: pools.Mem}).ServeHTTP)
+			lg.Info("memory events endpoint mounted", "path", "GET /internal/v1/modules/memory/events")
+		}
+		if pools.Cfg != nil {
+			cfgHandler := &cfgmod.Handler{Store: cfgmod.NewStore(pools.Cfg)}
+			cfgHandler.RegisterAt(internalMux, "/internal/v1/config")
+		}
+		verifier := &task.ClaimsVerifier{Audience: cfg.ClaimsAudience, Secret: cfg.ClaimsSecret, Previous: cfg.ClaimsSecretPrevious, V0Disabled: cfg.ClaimsV0Disabled}
+		verifier.Deny = claimsDenyAuditor(pools.Res, lg.With("component", "audit"))
+		guarded := task.BearerGuard(cfg.InternalToken, writeGate.Middleware(verifier.Middleware(internalMux)))
+		api.Mount("/internal/v1/", guarded)
+	}
+
+	// Operation catalog (single source for HTTP/CLI/Skill).
+	if cfg.InternalToken != "" {
+		api.Mount("GET /internal/v1/operations", task.BearerGuard(cfg.InternalToken, http.HandlerFunc(operations.ServeHTTP)))
+	}
+
+	// Kernel module manager face (24/55): the controller triggers, the
+	// kernel executes install/activate/rollback. Without an internal token
+	// the endpoints are not exposed.
+	if cfg.ModulesEnabled {
+		if cfg.InternalToken == "" {
+			lg.Warn("modules enabled without internal token; module endpoints not mounted")
+		} else {
+			// mgr was built above (with the recorder/trusted key) when this flag
+			// or MFGraph is enabled: both share one manager and install root, so
+			// a controller activation is the same operation for every module.
+			up := module.NewUpgrader(mgr)
+			up.StopWrites = writeGate.Set
+			// A3: logical bundle backup before migrations/activation. The root is
+			// configurable (object-store backups stay a deployment concern).
+			backupRoot := os.Getenv("AGENTTEAMS_MODULES_BACKUP_DIR")
+			if backupRoot == "" {
+				backupRoot = filepath.Join(cfg.ModulesDir, "backups")
+			}
+			if backupRoot != "" {
+				// A3: bundle backup before migrations/activation. The root is a
+				// deployment-provided object-store mount point; archive + sha256
+				// sidecar let external sync tooling verify the synced object.
+				up.Backup = func(ctx context.Context, moduleID, version string) error {
+					_, err := mgr.ArchiveBackup(ctx, moduleID, version, backupRoot)
+					return err
+				}
+			}
+			// A3 health-to-process: restart the module process onto the activated
+			// bundle, then judge health (registry modules are also checked through
+			// Module.Health by the gate). PowerContext activation points the module
+			// at <modules>/powercontext/<version> and restarts the adapter.
+			healthProbe := module.ProcessProbe(func(pctx context.Context, moduleID string) (bool, string) {
+				// an mfgraph activation restarts the supervised process on
+				// the new version directory and waits for its manifest-declared
+				// readiness before the symlink switch is accepted.
+				if moduleID == mfgraph.ModuleID && mfgraphRuntime != nil {
+					return mfgraphRuntime.Restart(pctx)
+				}
+				if moduleID == "powercontext" && pcModule != nil {
+					current, err := mgr.Current("powercontext")
+					if err != nil || current == "" {
+						return false, "no active powercontext bundle: " + errString(err)
+					}
+					pcDir := filepath.Join(cfg.ModulesDir, "powercontext", current)
+					pcModule.SetDir(pcDir)
+					if python, err := powercontext.EnsureVenv(pcDir, pcModule.Python); err != nil {
+						return false, "powercontext venv: " + err.Error()
+					} else if python != pcModule.Python {
+						pcModule.SetPython(python)
+					}
+					if err := pcModule.Stop(pctx); err != nil {
+						return false, "powercontext stop: " + err.Error()
+					}
+					if err := pcModule.Start(pctx); err != nil {
+						return false, "powercontext start: " + err.Error()
+					}
+					if detail := waitForPCHealthy(pctx, pcModule, 45*time.Second); detail != "" {
+						return false, "powercontext health: " + detail
+					}
+					return true, ""
+				}
+				if processProbe != nil {
+					return processProbe(pctx, moduleID)
+				}
+				return true, ""
+			})
+			up.Health = module.HealthGate(reg, healthProbe)
+			if pools.Ops != nil {
+				holder := cfg.ServiceID
+				up.Lease = func(ctx context.Context) (func(), error) {
+					return db.AcquireUpgradeLease(ctx, pools.Ops, holder, module.UpgradeLeaseTTL)
+				}
+			}
+			su := &selfupdate.Handler{Manager: mgr, Upgrader: up, Log: lg.With("component", "selfupdate")}
+			guard := func(h http.Handler) http.Handler { return task.BearerGuard(cfg.InternalToken, h) }
+			api.Mount("POST /internal/v1/self/update", guard(http.HandlerFunc(su.Update)))
+			api.Mount("GET /internal/v1/self/modules", guard(http.HandlerFunc(su.Modules)))
+			api.Mount("POST /internal/v1/self/rollback", guard(http.HandlerFunc(su.Rollback)))
+			lg.Info("module manager enabled", "root", cfg.ModulesDir)
+		}
+	}
+
+	tcpSrv := &http.Server{
+		Addr:              cfg.ListenAddr,
+		Handler:           api.Handler(),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		// Default is 1 MiB of headers; worker requests carry a bearer token
+		// and small custom headers, so 64 KiB is already generous.
+		MaxHeaderBytes: 64 << 10,
+	}
+	var udsSrv *uds.Server
+	if cfg.UDS != "" {
+		udsSrv = uds.New(cfg.UDS, api.HealthHandler(), lg.With("component", "uds"))
+		if err := udsSrv.Listen(); err != nil {
+			lg.Error("uds listen", "err", err)
+			return 1
+		}
+		go udsSrv.Serve()
+	}
+
+	// The outbox dispatcher is the only writer of provision/deprovision
+	// deliveries. Run it on a child context so shutdown can stop it even on
+	// the listen-error path.
+	// Expired idempotency rows ride the dispatcher cadence: same
+	// process, same interval, no separate scheduler.
+	go func() {
+		ticker := time.NewTicker(time.Hour)
+		defer ticker.Stop()
+		for {
+			if n, err := idemStore.DeleteExpired(ctx); err != nil {
+				lg.Warn("idempotency cleanup failed", "err", err)
+			} else if n > 0 {
+				lg.Info("idempotency rows expired", "rows", n)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+
+	dispCtx, cancelDispatcher := context.WithCancel(ctx)
+	defer cancelDispatcher()
+	dispDone := make(chan struct{})
+	go func() {
+		defer close(dispDone)
+		dispatcher.Run(dispCtx)
+	}()
+
+	// MFGraph ops.module_outbox minimum publisher : pending -> published
+	// with a runtime lease as the single-writer guard. Only runs when the
+	// deployment explicitly enables it (AGENTTEAMS_SERVICE_MFGRAPH_PUBLISHER_ENABLED).
+	var cancelModulePublisher context.CancelFunc
+	var modulePublisherDone chan struct{}
+	if cfg.MFGraphPublisherEnabled {
+		if pools.Ops == nil {
+			lg.Error("module outbox publisher enabled without an ops pool")
+			return 1
+		}
+		holder := cfg.ServiceID + "-module-outbox"
+		leases := &lease.Store{DB: pools.Ops}
+		pub := &outbox.ModulePublisher{
+			DB: pools.Ops, Lease: leases, LeaseHolder: holder,
+			Module:   outbox.ModuleOutboxEventModule,
+			Interval: cfg.MFGraphPublishInterval,
+			Log:      lg.With("component", "module-outbox"),
+			Sink:     &outbox.LogModuleEventSink{Log: lg.With("component", "module-outbox-event")},
+		}
+		shutdownHooks = append(shutdownHooks, func(sctx context.Context) {
+			if err := leases.Release(sctx, outbox.ModuleOutboxLeaseScope, holder); err != nil {
+				lg.Warn("module outbox lease release", "err", err)
+			}
+		})
+		var pubCtx context.Context
+		pubCtx, cancelModulePublisher = context.WithCancel(ctx)
+		modulePublisherDone = make(chan struct{})
+		go func() {
+			defer close(modulePublisherDone)
+			pub.Run(pubCtx)
+		}()
+		lg.Info("module outbox publisher started", "module", outbox.ModuleOutboxEventModule, "interval", cfg.MFGraphPublishInterval)
+	}
+
+	listenErr := make(chan error, 1)
+	go func() {
+		if err := tcpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			listenErr <- err
+		}
+	}()
+
+	lg.Info("service started",
+		"service_id", cfg.ServiceID,
+		"listen", cfg.ListenAddr,
+		"uds", cfg.UDS,
+		"controller", cfg.ControllerURL)
+
+	// Graceful shutdown: HTTP faces first, then modules in reverse,
+	// then the DB pools (deferred). Bounded by ShutdownTimeout.
+	shutdown := func() {
+		sctx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+		defer cancel()
+		if err := tcpSrv.Shutdown(sctx); err != nil {
+			lg.Warn("http shutdown incomplete (forced)", "err", err)
+		}
+		if udsSrv != nil {
+			if err := udsSrv.Shutdown(sctx); err != nil {
+				lg.Warn("uds shutdown incomplete (forced)", "err", err)
+			}
+		}
+		if err := reg.StopAll(sctx); err != nil {
+			lg.Warn("module stop", "err", err)
+		}
+		cancelDispatcher()
+		select {
+		case <-dispDone:
+		case <-time.After(2 * time.Second):
+			lg.Warn("outbox dispatcher did not stop in time")
+		}
+		if cancelModulePublisher != nil {
+			cancelModulePublisher()
+			select {
+			case <-modulePublisherDone:
+			case <-time.After(2 * time.Second):
+				lg.Warn("module outbox publisher did not stop in time")
+			}
+		}
+		for _, hook := range shutdownHooks {
+			hook(sctx)
+		}
+	}
+
+	code := 0
+	select {
+	case <-ctx.Done():
+		lg.Info("shutdown signal received", "timeout", cfg.ShutdownTimeout)
+	case err := <-listenErr:
+		lg.Error("http server failed", "err", err)
+		code = 1
+	}
+	shutdown()
+	lg.Info("service stopped")
+	return code
+}
+
+// denyAuditor persists handler rejections (4xx/5xx decisions) to
+// ops.audit_events (every decision is auditable). It is best-effort:
+// an audit failure is logged but never changes the client-visible response.
+type denyAuditor struct {
+	db  *sql.DB
+	log *slog.Logger
+}
+
+func (d *denyAuditor) Deny(ctx context.Context, meta *resources.AuditMeta, code, reason string) error {
+	if meta == nil {
+		meta = &resources.AuditMeta{}
+	}
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		d.log.Warn("audit deny: begin", "err", err)
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := audit.Record(ctx, tx, audit.Event{
+		RequestID:       meta.RequestID,
+		ActorType:       meta.ActorType,
+		ActorID:         meta.ActorID,
+		OnBehalfOfType:  meta.OnBehalfOfType,
+		OnBehalfOfID:    meta.OnBehalfOfID,
+		TeamUID:         meta.TeamUID,
+		ProjectUID:      meta.ProjectUID,
+		TaskID:          meta.TaskID,
+		Action:          meta.Action,
+		Decision:        "deny",
+		DenyReason:      truncate(reason+" ("+code+")", 255),
+		TokenJTI:        meta.TokenJTI,
+		Client:          meta.Client,
+		ResourceVersion: meta.ResourceVersion,
+	}, time.Now().UTC()); err != nil {
+		d.log.Warn("audit deny: record", "err", err)
+		return err
+	}
+	return tx.Commit()
+}
+
+// parseObservedTime parses the controller's RFC3339 status timestamps; an
+// empty or malformed value is "not reported" (nil).
+func parseObservedTime(raw string) *time.Time {
+	if raw == "" {
+		return nil
+	}
+	t, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		return nil
+	}
+	return &t
+}
+
+func truncate(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	return s[:max]
+}
+
+// noopModule proves the module lifecycle chain end-to-end: R1 registers
+// only a noop module.
+type noopModule struct{ id string }
+
+func (m *noopModule) ID() string                      { return m.id }
+func (m *noopModule) Init(ctx context.Context) error  { return nil }
+func (m *noopModule) Start(ctx context.Context) error { return nil }
+func (m *noopModule) Stop(ctx context.Context) error  { return nil }
+func (m *noopModule) Health(ctx context.Context) module.Health {
+	return module.Health{Status: module.StatusOK}
+}
+
+// claimsDenyAuditor records a failed claims verification in
+// ops.audit_events. It is best effort: an audit failure is logged and
+// never changes the 401 the client sees.
+func claimsDenyAuditor(db *sql.DB, log *slog.Logger) func(context.Context, *http.Request, error) {
+	return func(ctx context.Context, r *http.Request, verifyErr error) {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			log.Warn("claims deny audit: begin", "err", err)
+			return
+		}
+		defer func() { _ = tx.Rollback() }()
+		meta := audit.Event{
+			RequestID: r.Header.Get("X-Request-Id"), ActorType: r.Header.Get("X-Atf-Actor-Type"),
+			ActorID: r.Header.Get("X-Atf-Actor"), Action: "auth.claims", Decision: "deny",
+			DenyReason: verifyErr.Error(), TokenJTI: r.Header.Get("X-Atf-Token-Jti"),
+			Client: r.UserAgent(),
+		}
+		if err := audit.Record(ctx, tx, meta, time.Now().UTC()); err != nil {
+			log.Warn("claims deny audit: record", "err", err)
+			return
+		}
+		if err := tx.Commit(); err != nil {
+			log.Warn("claims deny audit: commit", "err", err)
+		}
+	}
+}
+
+// bootToken returns a per-boot random module internal token (task/v1 design).
+func bootToken() string {
+	var b [32]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return hex.EncodeToString([]byte(time.Now().Format(time.RFC3339Nano)))
+	}
+	return hex.EncodeToString(b[:])
+}
+
+// knowledgeSourceFromEnv selects the Knowledge API projection source.
+//
+//	AGENTTEAMS_SERVICE_KNOWLEDGE_FIXTURE=<path>     → reference projection JSON
+//	AGENTTEAMS_SERVICE_KNOWLEDGE_BACKEND=fixture    → empty reference catalog
+//	mem pool available (AGENTTEAMS_SERVICE_MEM_DSN) → DB projection source:
+//	    the six routes are served from knowledge_nodes/knowledge_edges, which
+//	    the knowledge.Indexer fills from ReMe object storage (agent scopes)
+//	    and the PowerContext proxy (human/team/project scopes). Object
+//	    storage is configured with:
+//	        AGENTTEAMS_SERVICE_KNOWLEDGE_S3_ENDPOINT
+//	        AGENTTEAMS_SERVICE_KNOWLEDGE_S3_ACCESS_KEY
+//	        AGENTTEAMS_SERVICE_KNOWLEDGE_S3_SECRET_KEY
+//	        AGENTTEAMS_SERVICE_KNOWLEDGE_S3_BUCKET (default agentteams-storage)
+//	        AGENTTEAMS_SERVICE_KNOWLEDGE_S3_REGION  (default us-east-1)
+//	        AGENTTEAMS_SERVICE_KNOWLEDGE_STORAGE_PREFIX (default "")
+//	    The PowerContext probe is enabled when the in-process PowerContext
+//	    proxy is mounted (PowerContextProxyEnabled=true) and talks to the
+//	    service own /internal/v1/mem artifact routes with the internal
+//	    bearer token.
+//	otherwise (default)                             → honest 503 "not wired"
+//
+// The fixture branches keep byte-for-byte current behavior for the
+// reference/acceptance harnesses; the DB branch is the production path. The
+// default is deliberately the not-wired source: with no mem DSN the routes
+// must say so, never serve a fake "successful" empty projection.
+func knowledgeSourceFromEnv(lg *slog.Logger, cfg *config.Config, memPool *sql.DB) knowledge.Source {
+	if fixture := os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_FIXTURE"); fixture != "" {
+		source := knowledge.NewMemorySource()
+		if err := source.LoadFile(fixture); err != nil {
+			lg.Warn("knowledge fixture not loaded; keeping the routes in not-wired mode", "path", fixture, "err", err)
+			return knowledge.NewUnwiredSource("knowledge fixture failed to load")
+		}
+		lg.Info("knowledge reference projection loaded from fixture", "path", fixture)
+		return source
+	}
+	if os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_BACKEND") == "fixture" {
+		return knowledge.NewMemorySource()
+	}
+	if memPool != nil {
+		return knowledgeDBSourceFromEnv(lg, cfg, memPool)
+	}
+	lg.Warn("knowledge backend unwired; the six routes answer 503 (no mem DSN)")
+	return knowledge.NewUnwiredSource("")
+}
+
+// knowledgeDBSourceFromEnv assembles the DB projection source over the mem
+// pool plus its two backing-store seams (ReMe object storage, PowerContext
+// probe). A seam that is not configured simply leaves the corresponding
+// scopes empty (honestly); the routes themselves never 503 on the read path
+// because of a missing seam — only Reindex does (ErrBackendNotWired).
+func knowledgeDBSourceFromEnv(lg *slog.Logger, cfg *config.Config, memPool *sql.DB) knowledge.Source {
+	ix := &knowledge.Indexer{
+		DB:            memPool,
+		StoragePrefix: os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_STORAGE_PREFIX"),
+		Log:           lg,
+	}
+	endpoint := os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_S3_ENDPOINT")
+	accessKey := os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_S3_ACCESS_KEY")
+	if endpoint != "" && accessKey != "" {
+		bucket := os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_S3_BUCKET")
+		if bucket == "" {
+			bucket = "agentteams-storage"
+		}
+		store, err := knowledge.NewS3Store(knowledge.S3Config{
+			Endpoint:  endpoint,
+			AccessKey: accessKey,
+			SecretKey: os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_S3_SECRET_KEY"),
+			Bucket:    bucket,
+			Region:    os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_S3_REGION"),
+		})
+		if err != nil {
+			lg.Warn("knowledge object store not usable; agent scopes stay empty", "err", err)
+		} else {
+			ix.Objects = store
+			ix.Bucket = bucket
+		}
+	} else {
+		lg.Warn("knowledge object store not configured; agent scopes stay empty", "hint", "set AGENTTEAMS_SERVICE_KNOWLEDGE_S3_ENDPOINT/_ACCESS_KEY")
+	}
+	if cfg != nil && cfg.PowerContextProxyEnabled && cfg.InternalToken != "" {
+		base, err := gateway.LoopbackBaseURL(cfg.ListenAddr, "/internal/v1/mem")
+		if err != nil {
+			lg.Warn("powercontext probe not enabled for the knowledge indexer", "err", err)
+		} else {
+			ix.PC = knowledge.NewHTTPPCProbe(base, cfg.InternalToken)
+		}
+	}
+	lg.Info("knowledge DB projection source enabled", "object_storage", ix.Objects != nil, "pc_probe", ix.PC != nil)
+	return knowledge.NewDBSource(memPool, ix, lg.With("component", "knowledge"))
+}
+
+// effectiveMFGraphOpsDSN returns the module's outbox-write connection: the
+// dedicated MFGRAPH_OPS_DSN when configured, else the service ops DSN (whose
+// account then needs INSERT on ops.module_outbox, memo §2.4).
+func effectiveMFGraphOpsDSN(cfg *config.Config) string {
+	if cfg == nil {
+		return ""
+	}
+	if cfg.MFGraphOpsDSN != "" {
+		return cfg.MFGraphOpsDSN
+	}
+	return cfg.OpsDSN
+}
+
+// moduleProxyLimits builds the kernel->module reverse-proxy limits from the
+// existing AGENTTEAMS_MODULE_PROXY_* variables . Zero limits keep the
+// historical defaults: 8 MiB body, the process-wide HTTP server timeouts, and
+// no process-wide body-cap exemption. Upload routes opt in explicitly:
+//
+//	AGENTTEAMS_MODULE_PROXY_MAX_BODY            module-wide body cap
+//	AGENTTEAMS_MODULE_PROXY_TIMEOUT             module-wide request timeout
+//	AGENTTEAMS_MODULE_PROXY_ROUTE_MAX_BODY      prefix=bytes,... route body caps
+//	AGENTTEAMS_MODULE_PROXY_ROUTE_TIMEOUT       prefix=duration,... route timeouts
+//
+// A route body cap also exempts exactly that route from the HTTP face's 1 MiB
+// process guard (the proxy's cap is the authority); nothing else changes.
+func moduleProxyLimits() supervisor.ProxyLimits {
+	limits := supervisor.ProxyLimits{}
+	if v := os.Getenv("AGENTTEAMS_MODULE_PROXY_MAX_BODY"); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
+			limits.MaxBody = n
+		}
+	}
+	if v := os.Getenv("AGENTTEAMS_MODULE_PROXY_TIMEOUT"); v != "" {
+		if d, err := time.ParseDuration(v); err == nil && d > 0 {
+			limits.Timeout = d
+		}
+	}
+	if v := os.Getenv("AGENTTEAMS_MODULE_PROXY_ROUTE_MAX_BODY"); v != "" {
+		limits.RouteMaxBody = map[string]int64{}
+		for _, pair := range strings.Split(v, ",") {
+			kv := strings.SplitN(strings.TrimSpace(pair), "=", 2)
+			if len(kv) != 2 {
+				continue
+			}
+			n, err := strconv.ParseInt(kv[1], 10, 64)
+			if err == nil && n > 0 && strings.HasPrefix(kv[0], "/") {
+				limits.RouteMaxBody[kv[0]] = n
+			}
+		}
+	}
+	if v := os.Getenv("AGENTTEAMS_MODULE_PROXY_ROUTE_TIMEOUT"); v != "" {
+		limits.RouteTimeout = map[string]time.Duration{}
+		for _, pair := range strings.Split(v, ",") {
+			kv := strings.SplitN(strings.TrimSpace(pair), "=", 2)
+			if len(kv) != 2 {
+				continue
+			}
+			d, err := time.ParseDuration(kv[1])
+			if err == nil && d > 0 && strings.HasPrefix(kv[0], "/") {
+				limits.RouteTimeout[kv[0]] = d
+			}
+		}
+	}
+	return limits
+}
+
+// moduleProxyBodyExempt reports whether path belongs to a mounted module proxy
+// and carries an operator-configured body cap, so the HTTP face must let the
+// proxy enforce that cap instead of pre-empting the request with the
+// process-wide 1 MiB guard. Every other path (and every module proxy route
+// without an explicit cap) keeps the default guard.
+func moduleProxyBodyExempt(limits supervisor.ProxyLimits, mounts []string, path string) bool {
+	if !limits.ExplicitBodyLimit(path) {
+		return false
+	}
+	for _, prefix := range mounts {
+		if strings.HasPrefix(path, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// mountMFGraphInternal mounts the supervised MFGraph proxy on the internal
+// mux . Callers must wrap the mux with the bearer + verified-claims guard:
+// the proxy only forwards requests whose claims the controller gateway signed.
+// The supervisor strips every client-supplied identity/token header; inject
+// then adds the kernel-verified claims and the module's internal token.
+func mountMFGraphInternal(mux *http.ServeMux, rt *mfgraph.Runtime, limits supervisor.ProxyLimits) {
+	token := rt.Token()
+	inject := func(out *http.Request) {
+		task.InjectVerifiedHeaders(out)
+		out.Header.Set("X-Atf-Internal-Token", token)
+	}
+	mux.Handle("/internal/v1/mfgraph/", rt.Supervisor().ProxyWithLimits(mfgraph.ModuleID, inject, limits))
+}

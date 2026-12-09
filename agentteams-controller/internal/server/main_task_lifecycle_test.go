@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
-	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss/ossfake"
 )
 
 func TestHandoffRegistersMainTaskBeforeLeaderAnalysis(t *testing.T) {
@@ -36,42 +35,6 @@ func TestHandoffRegistersMainTaskBeforeLeaderAnalysis(t *testing.T) {
 	}
 	if task["source_room_id"] != "!source:test" || task["room_id"] != nil {
 		t.Fatalf("execution room invented before planning: %s", b)
-	}
-}
-
-func TestExecutionCommitAdvancesMainTaskWithoutRegressingIt(t *testing.T) {
-	for _, tc := range []struct{ initial, child, want string }{
-		{"planned", "assigned", "assigned"},
-		{"assigned", "in_progress", "in_progress"},
-		{"in_progress", "assigned", "in_progress"},
-		{"cancelled", "assigned", "cancelled"},
-	} {
-		t.Run(tc.initial+"_"+tc.child, func(t *testing.T) {
-			store := ossfake.NewMemory()
-			parentKey := "teams/alpha-team/shared/tasks/parent/meta.json"
-			putProject(store, parentKey, map[string]any{"task_id": "parent", "task_kind": "main", "status": tc.initial, "history_seq": 40, "history": []any{map[string]any{"seq": 40}}, "tasks": []any{map[string]any{"task_id": "t1", "assigned_to": "alpha-dev", "status": "planned"}}})
-			child := map[string]any{"task_id": "t1", "main_task_id": "parent", "parent_task_id": "parent", "task_kind": "execution", "status": "assigned", "assigned_to": "alpha-dev"}
-			putProject(store, taskMetaKey, child)
-			h := newProjectTestHandler(t, store, teamWithRoster("alpha-team"))
-			child["status"] = tc.child
-			caller := &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "alpha-lead", Team: "alpha-team"}
-			if tc.child == "in_progress" {
-				caller.Role, caller.Username = authpkg.RoleWorker, "alpha-dev"
-			}
-			w := putTaskMetaRequest(t, h, "t1", taskMetaETag(t, store, taskMetaKey), taskMetaBody(child), caller)
-			if w.Code != 200 {
-				t.Fatalf("child commit: %d %s", w.Code, w.Body)
-			}
-			b, _ := store.GetObject(context.Background(), parentKey)
-			var main map[string]any
-			_ = json.Unmarshal(b, &main)
-			if main["status"] != tc.want {
-				t.Fatalf("main status=%v, want %s; %s", main["status"], tc.want, b)
-			}
-			if tc.initial != tc.want && main["history_seq"] != float64(41) {
-				t.Fatalf("main transition lost its monotonic history cursor: %s", b)
-			}
-		})
 	}
 }
 

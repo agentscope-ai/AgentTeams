@@ -43,6 +43,7 @@ type DockerConfig struct {
 	CodexWorkerImage           string
 	OpenCodeWorkerImage        string
 	ClaudeCodeWorkerImage      string
+	PIWorkerImage              string // default Pi worker image (AGENTTEAMS_PI_WORKER_IMAGE)
 	DefaultNetwork             string // default Docker network (default "agentteams-net")
 	EventRecorder              record.EventRecorder
 }
@@ -137,6 +138,8 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 			image = d.config.QwenPawWorkerImage
 		case req.Runtime == RuntimeDeepSeekHarness:
 			image = d.config.DeepSeekHarnessWorkerImage
+		case req.Runtime == RuntimePI:
+			image = d.config.PIWorkerImage
 		case req.Runtime == RuntimeOpenCode:
 			image = d.config.OpenCodeWorkerImage
 			if image == "" {
@@ -1077,7 +1080,17 @@ func (d *DockerBackend) startContainer(ctx context.Context, nameOrID string) err
 		return nil // already running
 	}
 	if resp.StatusCode == http.StatusNotFound {
-		return fmt.Errorf("docker start failed (status 404): container not found")
+		// The daemon answers 404 for both a missing container and a
+		// start that fails before network setup (body: "failed to set
+		// up container networking: network <name> not found"). Surface
+		// the daemon message so the real cause is not masked by the
+		// status code.
+		body, _ := io.ReadAll(resp.Body)
+		msg := strings.TrimSpace(string(body))
+		if msg == "" {
+			return fmt.Errorf("docker start failed (status 404): container not found")
+		}
+		return fmt.Errorf("docker start failed (status 404): %s", msg)
 	}
 	if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
@@ -1090,7 +1103,7 @@ func (d *DockerBackend) startContainer(ctx context.Context, nameOrID string) err
 type dockerCreatePayload struct {
 	Image            string                  `json:"Image"`
 	Entrypoint       []string                `json:"Entrypoint,omitempty"`
-	Healthcheck      *dockerHealthcheck     `json:"Healthcheck,omitempty"`
+	Healthcheck      *dockerHealthcheck      `json:"Healthcheck,omitempty"`
 	Env              []string                `json:"Env,omitempty"`
 	WorkingDir       string                  `json:"WorkingDir,omitempty"`
 	ExposedPorts     map[string]struct{}     `json:"ExposedPorts,omitempty"`

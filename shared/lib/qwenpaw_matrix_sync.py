@@ -10,7 +10,7 @@ from nio import (Event, MegolmEvent, RoomEncryptedAudio, RoomEncryptedFile, Room
 
 from task_recovery import RecoveryConflict
 from worker_matrix_history import backfill_round
-from worker_matrix_state import matrix_event_key
+from worker_matrix_state import MatrixSkipLedger, matrix_event_key
 
 log = logging.getLogger(__name__)
 
@@ -26,6 +26,9 @@ class ManagedNioSync:
         self.tasks_scanned = False
         # Typed events await their batch/page commit and any prior room gap.
         self.waiting = {}
+        # Event-level poison isolation keeps the shared cursor advancing past
+        # events that can never be processed (SPEC- section 3).
+        self.skip_ledger = MatrixSkipLedger()
         self.assignments = getattr(execution, "assignments", None)
 
     def task_scan_complete(self):
@@ -85,21 +88,30 @@ class ManagedNioSync:
 
         result = []
         for event in events:
-            handler = self.handler(event)
-            if not handler:
-                continue
             key = matrix_event_key(room, event.event_id)
-            previous = await asyncio.to_thread(self.matrix.input, key)
-            if previous:
-                # Verify the decoded source against immutable stored bytes, even
-                # if new membership or assignment would classify it differently.
-                item = await self.prepare(room, event, previous["intent"])
-            else:
-                item = await handler(self.client.rooms[room], event, prepare=prepare)
+            if self.skip_ledger.isolated(key):
+                continue  # Isolated poison events stay excluded without log churn.
+            try:
+                handler = self.handler(event)
+                if not handler:
+                    continue
+                previous = await asyncio.to_thread(self.matrix.input, key)
+                if previous:
+                    # Verify the decoded source against immutable stored bytes, even
+                    # if new membership or assignment would classify it differently.
+                    item = await self.prepare(room, event, previous["intent"])
+                else:
+                    item = await handler(self.client.rooms[room], event, prepare=prepare)
+                    if item:
+                        self.waiting[key] = (room, event)
                 if item:
-                    self.waiting[key] = (room, event)
-            if item:
-                result.append(item)
+                    result.append(item)
+                    self.skip_ledger.clear_failure(key)
+            except RecoveryConflict as error:
+                if self.skip_ledger.record_failure(key, room, event.event_id, error):
+                    raise
+                log.warning("Poison event isolated in %s: %s (%s); cursor will advance past it",
+                            room, event.event_id, type(error).__name__)
             if until and event.event_id == until:
                 break
         return result

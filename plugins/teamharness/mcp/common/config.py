@@ -1,4 +1,4 @@
-# runtime config loading and storage-root defaults (W1-a2: real module)
+# runtime config loading and storage-root defaults (-a2: real module)
 from __future__ import annotations
 
 import json

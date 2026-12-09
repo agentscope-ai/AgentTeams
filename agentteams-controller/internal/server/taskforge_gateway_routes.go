@@ -1,0 +1,246 @@
+package server
+
+import (
+	"net/http"
+	"time"
+
+	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskforge"
+)
+
+func taskForgeClaims(c *authpkg.CallerIdentity, r *http.Request, audience string) taskforge.Claims {
+	actorType := taskforge.ActorHuman
+	switch c.Role {
+	case authpkg.RoleAdmin:
+		actorType = taskforge.ActorSystem
+	case authpkg.RoleManager:
+		actorType = taskforge.ActorManager
+	case authpkg.RoleTeamLeader:
+		actorType = taskforge.ActorLeader
+	case authpkg.RoleWorker:
+		actorType = taskforge.ActorWorker
+	}
+	actorID := c.WorkerName
+	if actorID == "" {
+		actorID = c.Username
+	}
+	if actorID == "" {
+		actorID = c.MatrixUserID
+	}
+	// L2 humans authenticate via Matrix with the multi-team set from the Human
+	// CR (accessibleTeams); the single Team field is never filled for them, so a
+	// team-less claim would make the service deny every team-scoped list call
+	// (403 on GET /projects for a team-scoped L2 account). The claim wire
+	// format carries one team per call (X-Atf-Team), so a single-team L2 human
+	// is scoped to that team (the union of a one-element set). Multi-team L2
+	// humans stay unscoped: picking any single team would hide the others, and
+	// team-less non-admin list denial is the pre-existing baseline.
+	teamID := c.Team
+	if teamID == "" && c.Role == authpkg.RoleHuman && len(c.Teams) == 1 {
+		teamID = c.Teams[0]
+	}
+	projectUID := r.URL.Query().Get("project_uid")
+	if projectUID == "" {
+		projectUID = r.Header.Get("X-Atf-Project")
+	}
+	return taskforge.Claims{
+		ActorType: actorType, ActorID: actorID, TeamID: teamID,
+		ProjectUID: projectUID, Audience: audience,
+		RequestID: r.Header.Get("X-Request-Id"), TraceID: r.Header.Get("X-Trace-Id"),
+		IssuedAt: time.Now().Unix(),
+		Human:    c.HumanPermissionLevel > 0,
+	}
+}
+
+func withTaskForgeClaims(next http.Handler, audience string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		caller := authpkg.CallerFromContext(r.Context())
+		if caller == nil {
+			http.Error(w, "invalid or missing bearer token", http.StatusUnauthorized)
+			return
+		}
+		ctx := taskforge.WithClaims(r.Context(), taskForgeClaims(caller, r, audience))
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *taskforge.Gateway, taskListCutover, routesCutover, taskV1R1 bool, claimsAudience string, project *ProjectHandler) {
+	if gw == nil {
+		return
+	}
+	h := withTaskForgeClaims(gw.Handler(), claimsAudience)
+	id := func(r *http.Request) string { return r.PathValue("id") }
+	name := func(r *http.Request) string { return r.PathValue("name") }
+	reg := func(pattern string, action authpkg.Action, kind string, nameFn authpkg.ResourceNameFunc) {
+		mux.Handle(pattern, mw.RequireAuthz(action, kind, nameFn)(h))
+	}
+	// Transition routes return the canonical TeamHarness receipt envelope: the R1
+	// gateway response is the flat service view, while the canonical task tool
+	// confirms effects only from the legacy controller receipt shape.
+	regReceipt := func(pattern string, action authpkg.Action, nameFn authpkg.ResourceNameFunc, receipt string) {
+		mux.Handle(pattern, mw.RequireAuthz(action, "task", nameFn)(canonicalReceiptRoute(h, project, receipt)))
+	}
+	reg("GET /api/v1/taskforge/tasks", authpkg.ActionList, "task", nil)
+	if taskListCutover {
+		reg("GET /api/v1/tasks", authpkg.ActionList, "task", nil)
+	}
+	reg("GET /api/v1/tasks/{id}", authpkg.ActionGet, "task", id)
+	reg("POST /api/v1/tasks/{id}/claim", authpkg.ActionUpdate, "task", id)
+	regReceipt("POST /api/v1/tasks/{id}/submit", authpkg.ActionUpdate, id, "submit")
+	regReceipt("POST /api/v1/tasks/{id}/complete", authpkg.ActionUpdate, id, "complete")
+	regReceipt("POST /api/v1/tasks/{id}/accept", authpkg.ActionUpdate, id, "accept")
+	regReceipt("POST /api/v1/tasks/{id}/reject", authpkg.ActionUpdate, id, "reject")
+	reg("POST /api/v1/tasks/{id}/cancel", authpkg.ActionUpdate, "task", id)
+	reg("POST /api/v1/tasks/{id}/block", authpkg.ActionUpdate, "task", id)
+	reg("POST /api/v1/tasks/{id}/unblock", authpkg.ActionUpdate, "task", id)
+	reg("POST /api/v1/tasks/{id}/approvals", authpkg.ActionUpdate, "task", id)
+	reg("POST /api/v1/tasks/{id}/checkpoints", authpkg.ActionUpdate, "checkpoint", id)
+	reg("GET /api/v1/tasks/{id}/checkpoints/{cid}", authpkg.ActionGet, "checkpoint", id)
+	reg("POST /api/v1/tasks/{id}/checkpoints/{cid}", authpkg.ActionUpdate, "checkpoint", id)
+
+	reg("POST /api/v1/tasks/{id}/renew", authpkg.ActionUpdate, "task", id)
+	reg("POST /api/v1/tasks/{id}/attention", authpkg.ActionUpdate, "task", id)
+	reg("GET /api/v1/tasks/{id}/attention", authpkg.ActionGet, "task", id)
+	// Task-scope attention resolve : the human decision surface.
+	// The gateway forward (taskforge.Gateway handler) targets the service
+	// internal resolve endpoint and preserves the caller claims, so the
+	// service-side human-actor requirement is enforced end to end.
+	reg("POST /api/v1/tasks/{id}/attention/resolve", authpkg.ActionUpdate, "task", id)
+	reg("POST /api/v1/tasks/{id}/reviews", authpkg.ActionUpdate, "task", id)
+	reg("GET /api/v1/tasks/{id}/reviews", authpkg.ActionGet, "task", id)
+	// restore is a sensitive action gated by the approvals surface; the
+	// controller-side gate therefore maps it to the delete action so only
+	// admins can call it directly.
+	reg("POST /api/v1/tasks/{id}/restore", authpkg.ActionDelete, "task", id)
+	reg("GET /api/v1/tasks/{id}/timeline", authpkg.ActionGet, "task", id)
+	reg("GET /api/v1/tasks/{id}/checkpoints", authpkg.ActionGet, "checkpoint", id)
+	reg("GET /api/v1/tasks/{id}/artifacts", authpkg.ActionGet, "task", id)
+	reg("POST /api/v1/tasks/{id}/progress", authpkg.ActionUpdate, "task", id)
+	reg("POST /api/v1/tasks/{id}/artifacts", authpkg.ActionUpdate, "task", id)
+	reg("GET /api/v1/loops", authpkg.ActionList, "loop", nil)
+	reg("GET /api/v1/loops/{name}", authpkg.ActionGet, "loop", name)
+	reg("GET /api/v1/events", authpkg.ActionList, "task", nil)
+	reg("GET /api/v1/approvals", authpkg.ActionList, "task", nil)
+	reg("GET /api/v1/approvals/{id}", authpkg.ActionGet, "task", id)
+	if routesCutover {
+		reg("GET /api/v1/projects", authpkg.ActionList, "project", nil)
+		reg("POST /api/v1/projects", authpkg.ActionCreate, "project", nil)
+		reg("GET /api/v1/projects/{id}", authpkg.ActionGet, "project", id)
+		reg("GET /api/v1/knowledge/scopes", authpkg.ActionList, "knowledge", nil)
+		reg("GET /api/v1/knowledge/{scope}/tree", authpkg.ActionGet, "knowledge", nil)
+		reg("GET /api/v1/knowledge/{scope}/graph", authpkg.ActionGet, "knowledge", nil)
+		reg("GET /api/v1/knowledge/{scope}/content", authpkg.ActionGet, "knowledge", nil)
+		reg("GET /api/v1/knowledge/{scope}/search", authpkg.ActionGet, "knowledge", nil)
+		reg("POST /api/v1/knowledge/{scope}/reindex", authpkg.ActionUpdate, "knowledge", nil)
+		reg("GET /api/v1/projects/{id}/nodes", authpkg.ActionGet, "project", id)
+		reg("POST /api/v1/projects/{id}/nodes", authpkg.ActionUpdate, "project", id)
+		reg("DELETE /api/v1/projects/{id}/nodes/{nodeId}", authpkg.ActionUpdate, "project", id)
+		reg("GET /api/v1/projects/{id}/acl", authpkg.ActionGet, "project", id)
+		reg("PUT /api/v1/projects/{id}/acl", authpkg.ActionUpdate, "project", id)
+		reg("POST /api/v1/projects/{id}/pause", authpkg.ActionUpdate, "project", id)
+		reg("POST /api/v1/projects/{id}/resume", authpkg.ActionUpdate, "project", id)
+		reg("POST /api/v1/projects/{id}/complete", authpkg.ActionUpdate, "project", id)
+		reg("POST /api/v1/projects/{id}/replan", authpkg.ActionUpdate, "project", id)
+		reg("POST /api/v1/projects/{id}/cancel", authpkg.ActionUpdate, "project", id)
+		// project meta commit — completes the write-cutover
+		// contract on the gateway side. The generic forward passes
+		// If-Match + body through to the service CAS endpoint and echoes
+		// the response ETag (workbench putProjectMeta URL semantics
+		// unchanged; see project-meta-carrier-trace-20261121.md).
+		reg("PUT /api/v1/projects/{id}/meta", authpkg.ActionUpdate, "project", id)
+		// (a): task meta commit — completes the task-side write
+		// cutover (mirror of the project meta forward above). The legacy
+		// PutTaskMeta registration in http.go is skipped under cutover
+		// (pattern) so the mux never sees both owners of the route.
+		reg("PUT /api/v1/tasks/{id}/meta", authpkg.ActionUpdate, "task", id)
+		// switchover (task/v1 design,): on R1-backend
+		// stacks the protocol CreateTask handler (http.go) owns
+		// POST /api/v1/tasks and writes through the state backend; the
+		// bare service forward below it would assign an opaque id, drop
+		// the provenance headers, and panic the mux if registered twice.
+		if !taskV1R1 {
+			reg("POST /api/v1/tasks", authpkg.ActionCreate, "task", nil)
+		}
+		reg("POST /api/v1/tasks/{id}/prepare", authpkg.ActionUpdate, "task", id)
+		reg("POST /api/v1/tasks/{id}/assign", authpkg.ActionUpdate, "task", id)
+		reg("POST /api/v1/tasks/{id}/start", authpkg.ActionUpdate, "task", id)
+		reg("POST /api/v1/tasks/{id}/reassign", authpkg.ActionUpdate, "task", id)
+		// workflow/workstream surface (89-op catalog parity). The service
+		// enforces the project ACL and team partition end to end; the
+		// controller gate stays team-level (no controller-side resource lookup
+		// for service-owned uids).
+		reg("GET /api/v1/workflows/{id}", authpkg.ActionGet, "project", nil)
+		reg("GET /api/v1/workflows/{id}/events", authpkg.ActionGet, "project", nil)
+		reg("GET /api/v1/workflows/{id}/workstreams", authpkg.ActionGet, "project", nil)
+		reg("GET /api/v1/workflows/{id}/workstreams/{name}", authpkg.ActionGet, "project", nil)
+		reg("GET /api/v1/workstreams/{id}/{name}/events", authpkg.ActionGet, "project", nil)
+		reg("GET /api/v1/workflows/{id}/approvals", authpkg.ActionGet, "project", nil)
+		reg("POST /api/v1/workflows/{id}/approvals", authpkg.ActionUpdate, "project", nil)
+		reg("GET /api/v1/workflows/{id}/checkpoints", authpkg.ActionGet, "project", nil)
+		reg("POST /api/v1/workflows/{id}/checkpoints", authpkg.ActionUpdate, "project", nil)
+		reg("POST /api/v1/workflows/{id}/sync", authpkg.ActionUpdate, "project", nil)
+		reg("POST /api/v1/workflows/{id}/instantiate", authpkg.ActionUpdate, "project", nil)
+		reg("POST /api/v1/workflows/{id}/upgrade-template", authpkg.ActionUpdate, "project", nil)
+		reg("GET /api/v1/workflows/templates", authpkg.ActionList, "project", nil)
+		reg("POST /api/v1/workflows/templates", authpkg.ActionUpdate, "project", nil)
+		reg("GET /api/v1/workflows/templates/{id}/versions/{name}", authpkg.ActionGet, "project", nil)
+		reg("POST /api/v1/workflows/templates/{id}/publish", authpkg.ActionUpdate, "project", nil)
+		// loop write surface + occurrences (CreateLoop parity).
+		// pause/resume replace the legacy loop control plane (http.go) under
+		// cutover: the service loop row is the authoritative store.
+		reg("POST /api/v1/loops/{name}/pause", authpkg.ActionUpdate, "loop", name)
+		reg("POST /api/v1/loops/{name}/resume", authpkg.ActionUpdate, "loop", name)
+		reg("POST /api/v1/loops", authpkg.ActionCreate, "loop", nil)
+		reg("POST /api/v1/loops/{name}/trigger", authpkg.ActionUpdate, "loop", name)
+		reg("GET /api/v1/loops/{name}/occurrences", authpkg.ActionList, "loop", name)
+		reg("POST /api/v1/loops/{name}/occurrences/{oid}/status", authpkg.ActionUpdate, "loop", name)
+		reg("GET /api/v1/loops/{name}/iterations", authpkg.ActionList, "loop", name)
+		reg("GET /api/v1/occurrences/{oid}", authpkg.ActionGet, "loop", nil)
+		// event publish + legacy import surface.
+		reg("POST /api/v1/events", authpkg.ActionUpdate, "task", nil)
+		reg("POST /api/v1/imports/legacy", authpkg.ActionCreate, "project", nil)
+		reg("GET /api/v1/imports", authpkg.ActionList, "project", nil)
+		reg("GET /api/v1/imports/{id}", authpkg.ActionGet, "project", id)
+		reg("POST /api/v1/imports/{id}/rollback", authpkg.ActionDelete, "project", id)
+		reg("GET /api/v1/imports/{id}/conflicts", authpkg.ActionGet, "project", id)
+		// MFGraph read surface (artifacts). Team-level project read
+		// gate; the service-side module proxy applies the MFGraph authz
+		// end to end (opaque backend path, no controller-side lookup).
+		reg("GET /api/v1/mfgraph/events", authpkg.ActionGet, "project", nil)
+		reg("GET /api/v1/mfgraph/{rest...}", authpkg.ActionGet, "project", nil)
+		// task checklist + review-gate + reopen (/ parity).
+		reg("POST /api/v1/tasks/{id}/checklist", authpkg.ActionUpdate, "task", id)
+		reg("GET /api/v1/tasks/{id}/checklist", authpkg.ActionGet, "task", id)
+		reg("PUT /api/v1/tasks/{id}/review-gate", authpkg.ActionUpdate, "task", id)
+		reg("POST /api/v1/tasks/{id}/review-gate/start", authpkg.ActionUpdate, "task", id)
+		reg("POST /api/v1/tasks/{id}/review-gate/votes", authpkg.ActionUpdate, "task", id)
+		reg("POST /api/v1/tasks/{id}/review-gate/decide", authpkg.ActionUpdate, "task", id)
+		reg("GET /api/v1/tasks/{id}/review-gate", authpkg.ActionGet, "task", id)
+		reg("POST /api/v1/tasks/{id}/reopen", authpkg.ActionUpdate, "task", id)
+	}
+	reg("POST /api/v1/approvals/{id}", authpkg.ActionUpdate, "task", id)
+	reg("GET /api/v1/runner-modules/taskforge/status", authpkg.ActionGet, "runner-module", nil)
+	reg("POST /api/v1/runner-modules/taskforge/update", authpkg.ActionUpdate, "runner-module", nil)
+	reg("GET /api/v1/config/providers", authpkg.ActionList, "config", nil)
+	reg("POST /api/v1/config/providers", authpkg.ActionUpdate, "config", nil)
+	reg("GET /api/v1/config/routes", authpkg.ActionList, "config", nil)
+	reg("POST /api/v1/config/routes", authpkg.ActionUpdate, "config", nil)
+	reg("GET /api/v1/config/grants", authpkg.ActionList, "config", nil)
+	reg("POST /api/v1/config/grants", authpkg.ActionUpdate, "config", nil)
+	reg("GET /api/v1/config/mcp-servers", authpkg.ActionList, "config", nil)
+	reg("POST /api/v1/config/mcp-servers", authpkg.ActionUpdate, "config", nil)
+	reg("GET /api/v1/config/module-pins", authpkg.ActionGet, "config", nil)
+	reg("GET /api/v1/config/runtime/surfaces", authpkg.ActionList, "config", nil)
+	reg("POST /api/v1/config/runtime/surfaces", authpkg.ActionUpdate, "config", nil)
+	reg("GET /api/v1/config/runtime/defaults", authpkg.ActionList, "config", nil)
+	reg("POST /api/v1/config/runtime/defaults", authpkg.ActionUpdate, "config", nil)
+	reg("GET /api/v1/config/policies", authpkg.ActionList, "config", nil)
+	reg("POST /api/v1/config/policies", authpkg.ActionUpdate, "config", nil)
+	reg("GET /api/v1/config/channels", authpkg.ActionList, "config", nil)
+	reg("POST /api/v1/config/channels", authpkg.ActionUpdate, "config", nil)
+	reg("GET /api/v1/config/features", authpkg.ActionList, "config", nil)
+	reg("POST /api/v1/config/features", authpkg.ActionUpdate, "config", nil)
+	reg("GET /api/v1/operations", authpkg.ActionList, "task", nil)
+	reg("GET /api/v1/runner-modules/{name}/modules", authpkg.ActionGet, "runner-module", name)
+	reg("POST /api/v1/runner-modules/{name}/rollback", authpkg.ActionUpdate, "runner-module", name)
+}

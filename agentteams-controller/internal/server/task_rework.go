@@ -65,7 +65,7 @@ func (h *ProjectHandler) ReworkTask(w http.ResponseWriter, r *http.Request) {
 	mainKey := path.Join(path.Dir(path.Dir(key)), mainID, "meta.json")
 	reworkID := reworkIntentID(mainID, id, input)
 	for attempt := 0; attempt < 3; attempt++ {
-		main, _, body, err := h.readTaskPlan(r.Context(), mainKey, "")
+		main, _, _, body, err := h.readTaskPlan(r.Context(), mainKey, "")
 		if err != nil || main["task_id"] != mainID {
 			writeError(w, 503, "main task plan unavailable")
 			return
@@ -103,7 +103,7 @@ func (h *ProjectHandler) ReworkTask(w http.ResponseWriter, r *http.Request) {
 		if h.reconcileTaskPlan(r.Context(), mainKey) != nil {
 			dispatch = "pending"
 		}
-		if latest, _, _, err := h.readTaskPlan(r.Context(), mainKey, ""); err == nil {
+		if latest, _, _, _, err := h.readTaskPlan(r.Context(), mainKey, ""); err == nil {
 			main = latest
 		}
 		httputil.WriteJSON(w, 200, map[string]any{"task": publicTaskResource(mainID, team, main), "reworkId": reworkID, "reworkedTaskId": id, "dispatchStatus": dispatch})
@@ -214,7 +214,7 @@ func (h *ProjectHandler) taskExecutionSuperseded(ctx context.Context, key string
 	if !isSafeTaskID(mainID) {
 		return false, fmt.Errorf("invalid main task identity")
 	}
-	main, _, _, err := h.readTaskPlan(ctx, path.Join(path.Dir(path.Dir(key)), mainID, "meta.json"), planID)
+	main, _, _, _, err := h.readTaskPlan(ctx, path.Join(path.Dir(path.Dir(key)), mainID, "meta.json"), planID)
 	if err != nil {
 		return false, err
 	}

@@ -72,13 +72,19 @@ func (h *CoordinationHandler) state(ctx context.Context, e coordinationEvent) (m
 	if e.Kind == "handoff" {
 		return map[string]any{}, map[string]any{}, nil
 	}
-	p, err := h.read(ctx, coordinationPlanPath(e, "meta.json"))
+	var p map[string]any
+	var err error
+	if e.MainTaskID != "" {
+		p, err = h.readTaskDocument(ctx, e.StorageTeam, e.MainTaskID)
+	} else {
+		p, err = h.read(ctx, coordinationPlanPath(e, "meta.json"))
+	}
 	if err != nil {
 		return nil, nil, err
 	}
 	t := map[string]any{}
 	if e.TaskID != "" {
-		t, err = h.read(ctx, path.Join("teams", e.StorageTeam, "shared/tasks", e.TaskID, "meta.json"))
+		t, err = h.readTaskDocument(ctx, e.StorageTeam, e.TaskID)
 	}
 	return p, t, err
 }
@@ -170,6 +176,22 @@ func coordinationPayload(e coordinationEvent) map[string]any {
 	}
 	return map[string]any{"user_id": user, "session_id": coordinationSession(e), "input": []any{map[string]any{"role": "user", "content": []any{map[string]any{"type": "text", "text": text}}}}, "channel_meta": meta, "request_context": map[string]any{"teamharness_coordination": meta}}
 }
+
+// coordinationRecipientFallback extracts the registered worker name from a
+// Matrix user id (@name:server) for stale-identity recovery. It refuses ids
+// that are not shaped like a Matrix localpart so routing cannot be guessed.
+func coordinationRecipientFallback(recipient string) (string, bool) {
+	if !strings.HasPrefix(recipient, "@") {
+		return "", false
+	}
+	body := strings.TrimPrefix(recipient, "@")
+	name, _, ok := strings.Cut(body, ":")
+	if !ok || name == "" || strings.ContainsAny(name, "@/\\ ") {
+		return "", false
+	}
+	return name, true
+}
+
 func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelivery, persist func() error) {
 	if d.Event.Kind == "assistant_digest" {
 		h.advanceAssistant(ctx, d)
@@ -188,14 +210,38 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 		}
 	}
 	e, err := h.resolve(ctx, d.Event, &authpkg.CallerIdentity{Role: d.Event.ActorRole, Username: d.Event.ActorName, Team: d.Event.Team})
-	if err != nil && !errors.Is(err, errCoordinationRejected) {
-		d.Error = "canonical routing unavailable"
+	if err != nil {
+		// A Worker's MatrixUserID can change while the registered worker
+		// name remains the same (room/pod recreation). Re-resolve the
+		// canonical recipient by the Matrix localpart instead of dropping
+		// the durable handoff forever. Only the same worker name is
+		// accepted; a genuinely different recipient stays ignored.
+		if fallback, ok := coordinationRecipientFallback(d.Event.Recipient); ok {
+			retryEvent := d.Event
+			retryEvent.Recipient = fallback
+			if retried, retryErr := h.resolve(ctx, retryEvent, &authpkg.CallerIdentity{Role: d.Event.ActorRole, Username: d.Event.ActorName, Team: d.Event.Team}); retryErr == nil {
+				e, err = retried, nil
+			}
+		}
+	}
+	if err != nil {
+		if errors.Is(err, errCoordinationRejected) {
+			d.Status = "ignored"
+			d.Error = "recipient or execution identity changed"
+		} else {
+			d.Error = "canonical routing unavailable"
+		}
 		return
 	}
-	if err != nil || e.Recipient != d.Event.Recipient {
-		d.Status = "ignored"
-		d.Error = "recipient or execution identity changed"
-		return
+	if e.Recipient != d.Event.Recipient {
+		oldName, _ := coordinationRecipientFallback(d.Event.Recipient)
+		if e.RecipientName == "" || oldName == "" || e.RecipientName != oldName {
+			d.Status = "ignored"
+			d.Error = "recipient or execution identity changed"
+			return
+		}
+		d.Event.Recipient = e.Recipient
+		d.Event.RecipientName = e.RecipientName
 	}
 	d.Event.ActorName = e.ActorName
 	p, t, err := h.state(ctx, e)
@@ -261,6 +307,15 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 			return
 		}
 		if d.Transport == "matrix" {
+			if h.deps.TaskDispatchRequireMatrixReady && coordinationDispatchGatedKind(e.Kind) {
+				recipient, lookupErr := h.worker(ctx, e.RecipientName)
+				if lookupErr != nil || !matrixSyncReadyForWorker(ctx, h.deps.OSS, recipient) {
+					// Keep the delivery queued until the recipient Harness reports
+					// Matrix sync readiness for its current runtime start.
+					d.Error = ""
+					return
+				}
+			}
 			pending, err := h.taskResultPublicationPending(ctx, e, p, t)
 			if err != nil {
 				d.Error = "upstream stage publication state unavailable"
@@ -314,6 +369,7 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 				d.Error = "Matrix coordination notification unavailable"
 				return
 			}
+			d.SentAt = time.Now().UTC()
 			d.NativeID, d.MatrixEventID = "matrix:"+id, id
 			d.Status, d.Error = "running", ""
 			return
@@ -354,6 +410,9 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 				if status != "in_progress" {
 					d.Status = "completed"
 				}
+			}
+			if !matrixAssignmentAcknowledged(t) && d.requeueUnackedMatrix(time.Now().UTC()) {
+				return
 			}
 		case "handoff":
 			if e.Protocol == "task/v1" {
@@ -688,7 +747,8 @@ func (h *CoordinationHandler) sendMatrixEvent(ctx context.Context, kind, name, r
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return "", fmt.Errorf("Matrix projection rejected")
+		body, _ := io.ReadAll(io.LimitReader(response.Body, 1024))
+		return "", fmt.Errorf("Matrix projection rejected: status=%d body=%s", response.StatusCode, string(body))
 	}
 	var result map[string]any
 	if err = json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(&result); err != nil {
@@ -790,15 +850,69 @@ func (h *CoordinationHandler) taskResultPublicationPending(ctx context.Context, 
 		if !isSafeTaskID(id) {
 			return true, fmt.Errorf("invalid stage identity")
 		}
-		stage, err := h.read(ctx, path.Join("teams", e.StorageTeam, "shared/tasks", id, "meta.json"))
+		stage, err := h.readTaskDocument(ctx, e.StorageTeam, id)
 		if err != nil {
 			return true, err
 		}
 		execution := coordinationMap(stage, "execution")
 		checkpoint := coordinationMap(execution, "checkpoint")
+		if len(checkpoint) == 0 {
+			// The ordering contract ("the stage result must precede its files")
+			// only applies to a stage that recorded a result checkpoint. A
+			// runtime that never writes execution.checkpoint (or an R1 task
+			// document, which the service backend reconstructs without the
+			// residual) can never satisfy it; waiting on that stage used to hold
+			// the pending notification silently forever (no error, no native id,
+			// no Matrix post — the live pi-squad4 handoff was lost this way).
+			continue
+		}
 		if checkpoint["delivery"] != "delivered" || coordinationString(checkpoint, "reply_event") == "" {
 			return true, nil
 		}
 	}
 	return false, nil
+}
+
+// matrixTaskAssignmentAckTimeout bounds how long a Matrix task assignment
+// notification may stay "running" without the runtime claiming the task.
+// Without it a send API success would be treated as delivery forever.
+const matrixTaskAssignmentAckTimeout = 2 * time.Minute
+
+// matrixAssignmentAcknowledged reports the runtime-side claim of an assigned
+// task. The execution claim is written by POST /api/v1/tasks/{id}/execution
+// before the runtime starts its model turn, so it is a stronger signal than
+// the task status (which stays assigned until the first result).
+func matrixAssignmentAcknowledged(task map[string]any) bool {
+	if execution := coordinationMap(task, "execution"); len(execution) > 0 && coordinationString(execution, "process_id") != "" {
+		return true
+	}
+	switch coordinationString(task, "status") {
+	case "in_progress", "submitted", "completed", "revision", "cancelled", "blocked":
+		return true
+	}
+	return false
+}
+
+// requeueUnackedMatrix resets a matrix delivery whose notification was sent
+// but never acknowledged by the runtime, so the outbox re-sends it with a
+// bounded attempt budget. It returns false while the delivery is still fresh.
+func (d *coordinationDelivery) requeueUnackedMatrix(now time.Time) bool {
+	if d.Status != "running" || d.NativeID == "" || d.SentAt.IsZero() || now.Sub(d.SentAt) < matrixTaskAssignmentAckTimeout {
+		return false
+	}
+	if d.Attempts >= maxMatrixExecutionRetries {
+		d.Status = "failed"
+		d.Error = "task assignment was never acknowledged after repeated sends; operator recovery required"
+		d.NativeStart = nil
+		d.NextAttempt = time.Time{}
+		return true
+	}
+	d.Attempts++
+	d.Status = "queued"
+	d.NativeID = ""
+	d.MatrixEventID = ""
+	d.SentAt = time.Time{}
+	d.Error = ""
+	d.NextAttempt = now.Add(time.Duration(d.Attempts) * 15 * time.Second)
+	return true
 }

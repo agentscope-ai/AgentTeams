@@ -318,6 +318,19 @@ func (c *Client) GetProjectEvents(ctx context.Context, cl Claims, projectUID str
 	return c.readJSON(ctx, cl, "/internal/v1/projects/"+url.PathEscape(projectUID)+"/events", q)
 }
 
+// GetProjectHistory reads the service-plane project lifecycle history
+// (C① new feature; PROJECT-P1-HISTORY-20261209.md). The service answers in
+// its own response shape ({project_uid, snapshots[], count}) and the caller
+// serves the bytes verbatim. Pre-feature projects answer an honest empty
+// list (count: 0) rather than a 404, so the controller cutover treats a
+// 200 as authoritative even when empty.
+func (c *Client) GetProjectHistory(ctx context.Context, cl Claims, projectUID string) ([]byte, error) {
+	if strings.TrimSpace(projectUID) == "" {
+		return nil, fmt.Errorf("taskforge: get project history requires a project uid or key")
+	}
+	return c.readJSON(ctx, cl, "/internal/v1/projects/"+url.PathEscape(projectUID)+"/history", nil)
+}
+
 // ListProjectTasks reads the service task rows for one project (
 // workflow cutover: assignee enrichment and the includeTasks payload).
 func (c *Client) ListProjectTasks(ctx context.Context, cl Claims, projectUID string) ([]byte, error) {

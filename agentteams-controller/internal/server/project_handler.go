@@ -236,6 +236,11 @@ type TaskForgeReader interface {
 	PutProjectRoom(ctx context.Context, projectUID string, body []byte) (int, []byte, error)
 	DeleteProjectRoom(ctx context.Context, projectUID, roomID string) (int, []byte, error)
 	GetProjectEvents(ctx context.Context, projectUID string, limit int, cursor string) ([]byte, error)
+	// GetProjectHistory reads the service-plane lifecycle history (C①
+	// new feature). A 200 (including an honest empty list) is authoritative;
+	// any error means the service did not answer and the caller falls back to
+	// the legacy OSS history/ directory.
+	GetProjectHistory(ctx context.Context, projectUID string) ([]byte, error)
 }
 
 // SetTaskForgeReader installs the Meta-cutover reader (nil disables
@@ -3097,6 +3102,26 @@ func (h *ProjectHandler) GetProjectHistory(w http.ResponseWriter, r *http.Reques
 		}
 		httputil.WriteError(w, http.StatusForbidden, err.Error())
 		return
+	}
+
+	// Service-plane history cutover (C① new feature): when configured and the
+	// caller is authenticated, the service is authoritative. A 200 response —
+	// including the honest empty list a pre-feature project answers — is served
+	// verbatim. A transport error or non-2xx status falls through to the legacy
+	// OSS history/ directory below (byte-identical pre-change behavior), so a
+	// service outage never turns a readable project into a failure.
+	if h.taskForgeReader != nil && caller != nil {
+		ctx := taskforge.WithClaims(r.Context(), taskForgeClaims(caller, r, h.taskForgeClaimsAudience))
+		svc, rerr := h.taskForgeReader.GetProjectHistory(ctx, projectID)
+		if rerr == nil {
+			w.Header().Set("X-Project-History-Source", "service")
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(svc)
+			return
+		}
+		slog.Warn("project history cutover: service did not answer authoritatively; falling back to OSS",
+			"project", projectID, "err", rerr)
 	}
 
 	historyPrefix := strings.TrimSuffix(match.key, "meta.json") + "history/"

@@ -204,11 +204,14 @@ class RawWorkerSync:
                 continue
             previous = self.matrix.input(matrix_event_key(room, event_id))
             decision = (previous["intent"], None) if previous else self.classify(room, event)
-            leader_intake = not decision and self.leader_intake and self.leader_intake(room, event)
-            if leader_intake:
-                decision = "message", None
             if decision:
-                intent, task_id = decision
+                leader_intake = len(decision) == 3 and decision[2] is True
+            else:
+                leader_intake = bool(self.leader_intake and self.leader_intake(room, event))
+                if leader_intake:
+                    decision = "message", None
+            if decision:
+                intent, task_id = decision[:2]
                 source = {k: event[k] for k in ("sender", "type", "content")}
                 source["origin_server_ts"] = event.get("origin_server_ts", 0)
                 options = {"leader_intake": True} if leader_intake else {}

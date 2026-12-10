@@ -324,3 +324,16 @@ def test_leader_fallback_preserves_the_original_event_and_explicit_route():
     consumer.inputs("!room:hs", [message])
     fallback.assert_not_called()
     assert "leader_intake" not in matrix.prepare_input.call_args.kwargs
+
+
+def test_native_classifier_can_persist_its_leader_work_decision():
+    from worker_matrix_raw import RawWorkerSync
+
+    matrix = Mock()
+    matrix.input.return_value = None
+    consumer = RawWorkerSync(matrix, Mock(), "@leader:hs", Mock(return_value=("message", None, True)), Mock())
+    consumer.checked_rooms.add("!room:hs")
+    event = {"event_id": "$one", "type": "m.room.message", "sender": "@human:hs",
+             "content": {"msgtype": "m.text", "body": "Please check"}}
+    assert len(consumer.inputs("!room:hs", [event])) == 1
+    assert matrix.prepare_input.call_args.kwargs == {"task_id": None, "leader_intake": True}

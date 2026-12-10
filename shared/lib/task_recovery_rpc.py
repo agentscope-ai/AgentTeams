@@ -190,7 +190,12 @@ def execute(request):
             return matrix.native_current(request['snapshot'], request.get('native_ref'), request.get('native_digest'))
         if action == 'matrix.leader_prompt':
             from leader_room_input import triage_prompt
-            return triage_prompt(request['room_id'], request['event_id'], request['text'])
+            text = request['text']
+            if request.get('runtime') == 'openhuman':
+                text = ('For a room delegation use mcp_call_tool with server "teamharness", tool "message", '
+                        'and arguments containing target, message, and replyToEventId. '
+                        'Use your native task tool for formal Task operations.\n\n' + text)
+            return triage_prompt(request['room_id'], request['event_id'], text)
         if action == 'matrix.message.leader_result':
             from leader_room_input import is_leader_intake, leader_result, quiet_leader_result
             identity = request['identity']

@@ -75,9 +75,12 @@ class Receipts:
             return db.execute("SELECT 1 FROM receipts WHERE room=? AND event=? AND status='completed'",
                               (room, event)).fetchone() is not None
 
-    def flush(self, request):
+    def flush(self, request, *, read_only=False):
+        query = "SELECT room,event,status,trace_context FROM receipts WHERE delivered=0"
+        if read_only:
+            query += " AND status='read'"
         with self.connect() as db:
-            pending = db.execute("SELECT room,event,status,trace_context FROM receipts WHERE delivered=0").fetchall()
+            pending = db.execute(query).fetchall()
         for room, event, status, stored in pending:
             txn = hashlib.sha256(json.dumps([room, event, status]).encode()).hexdigest()
             try:

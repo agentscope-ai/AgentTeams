@@ -28,6 +28,12 @@ Dir.mktmpdir("teamharness-message-") do |_dir|
     sys.path.insert(0, str(pathlib.Path("#{mcp_dir}")))
     from server import call_tool, list_tools
 
+    # TH-11: the multi-line dryRun assertions below intentionally run
+    # without a resolvable workspace (report truncation must pass the
+    # message through unchanged); make the inherited env deterministic.
+    for _env_key in ("TEAMHARNESS_SHARED_DIR", "AGENTTEAMS_SHARED_DIR", "QWENPAW_WORKING_DIR", "COPAW_WORKING_DIR"):
+        os.environ.pop(_env_key, None)
+
     captured = {}
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -203,8 +209,8 @@ Dir.mktmpdir("teamharness-message-") do |_dir|
         "message": "@worker:example.test please verify",
         "dryRun": True,
     })
-    if user_target.get("ok") is not False or "user targets are not supported yet" not in user_target.get("error", ""):
-        raise AssertionError(f"user target was not rejected: {user_target!r}")
+    if not user_target.get("ok") or user_target.get("targetKind") != "user" or user_target.get("target") != "@worker:example.test":
+        raise AssertionError(f"user target dry-run did not preserve the recipient: {user_target!r}")
 
     dingtalk_dry = payload({
         "action": "send",

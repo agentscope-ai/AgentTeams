@@ -9,11 +9,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
 	"net/http"
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"sort"
 	"strconv"
@@ -45,37 +47,62 @@ import (
 // Response schema is aligned with LangGraph Graph.to_json() / StateSnapshot
 // (MIT License, © LangChain, Inc.) — see the workflow API design doc.
 type ProjectHandler struct {
-	client    client.Client
-	namespace string
-	oss       oss.StorageClient
-	matrix    matrix.Client // for intervention notifications; nil to skip
+	client       client.Client
+	configReader client.Reader
+	namespace    string
+	oss          oss.StorageClient
+	matrix       matrix.Client // for intervention notifications; nil to skip
+	taskAssigned func()        // local queue hint after a durable assignment commit
+	recovery     *TaskRecoveryHandler
+	coordination *CoordinationHandler
 }
 
 // NewProjectHandler creates a handler reading project state from object storage.
 func NewProjectHandler(c client.Client, namespace string, o oss.StorageClient, m ...matrix.Client) *ProjectHandler {
-	h := &ProjectHandler{client: c, namespace: namespace, oss: o}
+	h := &ProjectHandler{client: c, configReader: c, namespace: namespace, oss: o}
 	if len(m) > 0 {
 		h.matrix = m[0]
 	}
 	return h
 }
 
+// writeProjectStorageError maps a storage-layer error to its HTTP form on
+// the projects API, mirroring the human files API's unified storage mapping
+// (writeStorageError / writeStorageUnavailable in human_files_handler.go):
+// oss.ErrStorageUnavailable means the object store could not answer at all
+// (connection fault, transport timeout, HTTP 5xx) — the object's state is
+// unknown — so the caller must get the stable 503 storage_unavailable body
+// ("retry later") and never absence (404 — a sync client would delete its
+// local copy, the D1 failure mode) or a server fault (500). Every other
+// error keeps the endpoint's original status and message, so no non-
+// availability semantics change.
+func writeProjectStorageError(w http.ResponseWriter, err error, status int, message string) {
+	if errors.Is(err, oss.ErrStorageUnavailable) {
+		writeStorageUnavailable(w)
+		return
+	}
+	httputil.WriteError(w, status, message)
+}
+
 // --- internal model (mirrors meta.json, tolerant to extra fields) ---
 
 type projectMeta struct {
-	ProjectID       string            `json:"project_id"`
-	Title           string            `json:"title"`
-	Status          string            `json:"status"`
-	PlanType        string            `json:"plan_type"`
-	TeamID          string            `json:"team_id"`
-	Mode            string            `json:"mode"`
-	Source          string            `json:"source,omitempty"`
-	Tasks           []projectTaskMeta `json:"tasks"`
-	Loop            *loopMeta         `json:"loop,omitempty"`
-	Requester       string            `json:"requester,omitempty"`
-	RequesterReport map[string]any    `json:"requester_report,omitempty"`
-	ReplyRoute      map[string]any    `json:"reply_route,omitempty"`
-	SourceRoomID    string            `json:"source_room_id,omitempty"`
+	ProjectID           string            `json:"project_id"`
+	Title               string            `json:"title"`
+	Status              string            `json:"status"`
+	PlanType            string            `json:"plan_type"`
+	TeamID              string            `json:"team_id"`
+	Mode                string            `json:"mode"`
+	DispatchMode        string            `json:"dispatch_mode,omitempty"`
+	RoomID              string            `json:"room_id,omitempty"`
+	Source              string            `json:"source,omitempty"`
+	Tasks               []projectTaskMeta `json:"tasks"`
+	Loop                *loopMeta         `json:"loop,omitempty"`
+	Requester           string            `json:"requester,omitempty"`
+	RequesterReport     map[string]any    `json:"requester_report,omitempty"`
+	ReplyRoute          map[string]any    `json:"reply_route,omitempty"`
+	RequesterReplyRoute map[string]any    `json:"requester_reply_route,omitempty"`
+	SourceRoomID        string            `json:"source_room_id,omitempty"`
 	// human-intervention audit fields (written by the lifecycle write API;
 	// tolerated by json.Unmarshal when absent, and passed through here so
 	// consumers can show who paused/resumed and why).
@@ -93,12 +120,21 @@ type projectMeta struct {
 	// (same seq, same bytes) re-lands on the same id. Always serialized (no
 	// omitempty) so the field is a stable part of the stored bytes.
 	AuditSeq int `json:"audit_seq"`
+	// Control-action audit ledger (dual ledger, audit side): one entry per
+	// control action (pause/resume/replan/cancel/complete), ok or error.
+	// Written by the same meta write as the intervention itself; capped at
+	// controlActionsLimit with the dropped count preserved.
+	ControlActions               []controlActionEntry `json:"controlActions,omitempty"`
+	ControlActionsTruncatedCount int                  `json:"controlActionsTruncatedCount,omitempty"`
 }
 
 type projectTaskMeta struct {
 	TaskID       string                    `json:"task_id"`
+	RevisionOf   string                    `json:"revision_of,omitempty"`
+	ParentTaskID string                    `json:"parent_task_id,omitempty"`
 	Title        string                    `json:"title"`
 	AssignedTo   string                    `json:"assigned_to"`
+	Spec         string                    `json:"spec,omitempty"`
 	DependsOn    []string                  `json:"depends_on"`
 	Status       string                    `json:"status"`
 	Cancellation *taskCancellationDecision `json:"cancellation,omitempty"`
@@ -121,8 +157,123 @@ type loopMeta struct {
 	CurrentIteration  int               `json:"current_iteration"`
 	MaxIterations     int               `json:"max_iterations"`
 	Status            string            `json:"status"`
+	PauseSources      []string          `json:"pause_sources,omitempty"`
 	Tasks             []projectTaskMeta `json:"tasks,omitempty"`
 	History           []json.RawMessage `json:"history,omitempty"`
+	// Extra keeps the loop keys this struct does not model. A project
+	// write must round-trip the durable loop block byte-for-byte — the
+	// worker-side pause veto (pause_sources, and any future field) is
+	// owned by the loop endpoints and the worker gate
+	// (_loop_pause_state), so dropping an unmodeled key here would
+	// silently clear state only the worker side understands (#1402).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// loopModeled is loopMeta without its custom JSON methods, so
+// json.Unmarshal/Marshal on it cannot recurse into them.
+type loopModeled loopMeta
+
+// loopModeledKeys is the set of JSON keys the loopMeta struct models,
+// derived from the struct tags: a field added to the struct must never
+// also survive in Extra (that would emit the key twice), and drift in
+// the other direction would silently drop it.
+var loopModeledKeys = func() map[string]bool {
+	set := make(map[string]bool)
+	typ := reflect.TypeOf(loopMeta{})
+	for i := 0; i < typ.NumField(); i++ {
+		tag := typ.Field(i).Tag.Get("json")
+		if tag == "" || tag == "-" {
+			continue
+		}
+		if name := strings.Split(tag, ",")[0]; name != "" {
+			set[name] = true
+		}
+	}
+	return set
+}()
+
+// UnmarshalJSON decodes the modeled fields and keeps every unmodeled key
+// verbatim in Extra, so project writes preserve the loop block.
+func (m *loopMeta) UnmarshalJSON(data []byte) error {
+	var modeled loopModeled
+	if err := json.Unmarshal(data, &modeled); err != nil {
+		return err
+	}
+	*m = loopMeta(modeled)
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	for key, value := range raw {
+		if !loopModeledKeys[key] {
+			if m.Extra == nil {
+				m.Extra = make(map[string]json.RawMessage)
+			}
+			m.Extra[key] = value
+		}
+	}
+	return nil
+}
+
+// MarshalJSON emits the modeled fields (struct order, exactly as before)
+// followed by the Extra keys sorted, with their stored bytes verbatim.
+// With no Extra keys the output is byte-identical to the plain struct
+// marshal, so stored JSON stays byte-stable for unchanged input.
+func (m loopMeta) MarshalJSON() ([]byte, error) {
+	base, err := json.Marshal(loopModeled(m))
+	if err != nil {
+		return nil, err
+	}
+	if len(m.Extra) == 0 {
+		return base, nil
+	}
+	keys := make([]string, 0, len(m.Extra))
+	for key := range m.Extra {
+		if !loopModeledKeys[key] {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	if len(keys) == 0 {
+		return base, nil
+	}
+	// A struct marshal is always an object: append the extra keys before
+	// the closing brace.
+	out := make([]byte, 0, len(base)+16*len(keys))
+	out = append(out, base[:len(base)-1]...)
+	// "{}" is the empty object; any other base already carries fields, so
+	// the first extra key needs a separator.
+	hasBase := len(base) > 2
+	for i, key := range keys {
+		quoted, err := json.Marshal(key)
+		if err != nil {
+			return nil, err
+		}
+		if hasBase || i > 0 {
+			out = append(out, ',')
+		}
+		out = append(out, quoted...)
+		out = append(out, ':')
+		out = append(out, m.Extra[key]...)
+	}
+	out = append(out, '}')
+	return out, nil
+}
+
+// loopPaused reports whether the loop block holds a pause source,
+// mirroring the worker-side _loop_pause_state veto: while any
+// pause_sources entry is non-empty (after trimming), dispatch stays
+// blocked even if the project itself is active.
+func loopPaused(loop *loopMeta) bool {
+	if loop == nil {
+		return false
+	}
+	for _, source := range loop.PauseSources {
+		if strings.TrimSpace(source) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // --- workflow response (LangGraph-aligned) ---
@@ -175,10 +326,11 @@ type workflowValues struct {
 }
 
 type workflowNode struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Status   string `json:"status"`
-	Assignee string `json:"assignee,omitempty"`
+	ID           string `json:"id"`
+	ParentTaskID string `json:"parent_task_id,omitempty"`
+	Name         string `json:"name"`
+	Status       string `json:"status"`
+	Assignee     string `json:"assignee,omitempty"`
 }
 
 type workflowEdge struct {
@@ -225,6 +377,9 @@ type interruptConfig struct {
 // project's owning scope and never fall back across team/global boundaries.
 type taskDetail struct {
 	TaskID       string `json:"task_id"`
+	ParentTaskID string `json:"parent_task_id,omitempty"`
+	RoomID       string `json:"room_id,omitempty"`
+	SourceRoomID string `json:"source_room_id,omitempty"`
 	ProjectID    string `json:"project_id,omitempty"`
 	Status       string `json:"status,omitempty"`
 	SpecPath     string `json:"spec_path,omitempty"`
@@ -566,6 +721,22 @@ func callerAccessiblePrefixes(caller *authpkg.CallerIdentity, crToEffective map[
 	return out
 }
 
+// A worker's token carries Team CR names; storage uses EffectiveTeamName.
+func callerMatchesStorageTeam(caller *authpkg.CallerIdentity, team string, crToEffective map[string]string) bool {
+	if team == "" {
+		return false
+	}
+	if caller.TeamMatches(team) {
+		return true
+	}
+	for crName, effective := range crToEffective {
+		if effective == team && caller.TeamMatches(crName) {
+			return true
+		}
+	}
+	return false
+}
+
 type accessDeniedError struct{ msg string }
 
 func (e *accessDeniedError) Error() string { return e.msg }
@@ -574,6 +745,15 @@ func (e *accessDeniedError) Error() string { return e.msg }
 
 // GET /api/v1/projects
 func (h *ProjectHandler) ListProjects(w http.ResponseWriter, r *http.Request) {
+	h.listProjects(w, r, false)
+}
+
+// ListTasks lists Task-owned plans and legacy Project graphs in the same team scope.
+func (h *ProjectHandler) ListTasks(w http.ResponseWriter, r *http.Request) {
+	h.listProjects(w, r, true)
+}
+
+func (h *ProjectHandler) listProjects(w http.ResponseWriter, r *http.Request, tasksOnly bool) {
 	caller := authpkg.CallerFromContext(r.Context())
 	teamFilter := r.URL.Query().Get("team")
 
@@ -581,6 +761,11 @@ func (h *ProjectHandler) ListProjects(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeK8sError(w, "list projects: resolve prefixes", err)
 		return
+	}
+	if tasksOnly {
+		if effective := crToEffective[teamFilter]; effective != "" {
+			teamFilter = effective
+		}
 	}
 
 	type projectSummary struct {
@@ -598,6 +783,8 @@ func (h *ProjectHandler) ListProjects(w http.ResponseWriter, r *http.Request) {
 		UpdatedAt string `json:"updated_at,omitempty"`
 	}
 	projects := make([]projectSummary, 0)
+	tasks := make([]teamTask, 0)
+	skippedProjects := 0
 	seen := map[string]bool{}
 
 	// Team leaders (legacy single-team SA or L2 human multi-team) only scan
@@ -627,7 +814,9 @@ func (h *ProjectHandler) ListProjects(w http.ResponseWriter, r *http.Request) {
 		}
 		children, err := h.oss.ListObjects(r.Context(), prefix)
 		if err != nil {
-			writeK8sError(w, "list projects", err)
+			// The store may not have answered at all (oss.ErrStorageUnavailable):
+			// the candidate set is then unknown, not empty — 503, never 500.
+			writeProjectStorageError(w, err, http.StatusInternalServerError, "list projects: "+err.Error())
 			return
 		}
 		for _, child := range children {
@@ -660,22 +849,38 @@ func (h *ProjectHandler) ListProjects(w http.ResponseWriter, r *http.Request) {
 	}
 	wg.Wait()
 
+	// storeDown flips when any per-object meta read hit a store-availability
+	// fault (oss.ErrStorageUnavailable): every unread project's state is
+	// then unknown, not absent, so the list must not report it as missing.
+	storeDown := false
 	for _, res := range results {
 		if res.err != nil {
+			skippedProjects++
 			if errors.Is(res.err, os.ErrNotExist) {
 				continue // project dir without meta.json yet; skip, not 500
 			}
 			// W5: a single project read failure must not fail the whole
-			// list (one bad/transient object would 500 everything else).
-			// Infrastructure-level failures (ListObjects) still 500;
+			// list (one bad/transient object would 500 everything else);
 			// per-object data failures are skipped like malformed meta.
+			// Exception: a store-availability fault means the store did not
+			// answer at all — the unread meta.json's state is unknown, and a
+			// list that omits it would read as "absent" (the D1 failure mode
+			// oss.ErrStorageUnavailable exists to prevent). List-level
+			// failures (ListObjects above) and per-object faults alike
+			// answer 503 storage_unavailable; the flag makes the whole list
+			// fail closed below.
+			if errors.Is(res.err, oss.ErrStorageUnavailable) {
+				storeDown = true
+			}
 			continue
 		}
 		var meta projectMeta
 		if err := json.Unmarshal(res.data, &meta); err != nil {
+			skippedProjects++
 			continue // skip malformed meta instead of failing the whole list
 		}
 		if meta.ProjectID == "" {
+			skippedProjects++
 			continue
 		}
 		team := teamFromPrefix(res.prefix)
@@ -695,6 +900,11 @@ func (h *ProjectHandler) ListProjects(w http.ResponseWriter, r *http.Request) {
 		if teamFilter != "" && meta.TeamID != teamFilter {
 			continue
 		}
+		if tasksOnly {
+			for _, task := range projectTraceTasks(&meta) {
+				tasks = append(tasks, teamTask{projectTaskMeta: task, ProjectID: meta.ProjectID, TeamID: meta.TeamID})
+			}
+		}
 		projects = append(projects, projectSummary{
 			ProjectID: meta.ProjectID,
 			Title:     meta.Title,
@@ -706,8 +916,28 @@ func (h *ProjectHandler) ListProjects(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
+	if storeDown {
+		// At least one meta.json read never got a semantic response: the
+		// list's contents are unprovable, so it answers retry-later
+		// instead of a 200 whose shorter body reads as deletion.
+		writeStorageUnavailable(w)
+		return
+	}
+
 	// Deterministic ordering across prefixes.
 	sort.Slice(projects, func(i, j int) bool { return projects[i].ProjectID < projects[j].ProjectID })
+	if tasksOnly {
+		tasks, err = h.appendMainTasks(r.Context(), tasks, prefixes, accessible, teamFilter)
+		if err != nil {
+			writeError(w, 503, "task index unavailable")
+			return
+		}
+		sort.Slice(tasks, func(i, j int) bool {
+			return tasks[i].TeamID+"/"+tasks[i].ProjectID+"/"+tasks[i].TaskID < tasks[j].TeamID+"/"+tasks[j].ProjectID+"/"+tasks[j].TaskID
+		})
+		httputil.WriteJSON(w, http.StatusOK, map[string]any{"tasks": tasks, "total": len(tasks), "complete": skippedProjects == 0, "skipped_projects": skippedProjects})
+		return
+	}
 
 	httputil.WriteJSON(w, http.StatusOK, map[string]any{"projects": projects, "total": len(projects)})
 }
@@ -732,7 +962,10 @@ func (h *ProjectHandler) GetProjectWorkflow(w http.ResponseWriter, r *http.Reque
 	}
 	matches, err := h.resolveProjectMeta(r.Context(), projectID, prefixes, teamFilter, caller, crToEffective)
 	if err != nil {
-		writeK8sError(w, "get project workflow", err)
+		// resolveProjectMeta only touches object storage: map a store
+		// availability fault to 503 storage_unavailable (state unknown,
+		// retry later), keep the 500 for any other error.
+		writeProjectStorageError(w, err, http.StatusInternalServerError, "get project workflow: "+err.Error())
 		return
 	}
 	match, ok := h.resolveSingleProjectMatch(w, matches)
@@ -889,6 +1122,12 @@ func (h *ProjectHandler) buildWorkflow(meta *projectMeta, team string, includeTa
 	}
 
 	completed := map[string]bool{}
+	parents := map[string]bool{}
+	for _, t := range graphTasks {
+		if t.ParentTaskID != "" {
+			parents[t.ParentTaskID] = true
+		}
+	}
 	for _, t := range graphTasks {
 		if t.Status == "completed" {
 			completed[t.TaskID] = true
@@ -897,10 +1136,11 @@ func (h *ProjectHandler) buildWorkflow(meta *projectMeta, team string, includeTa
 			interrupts = append(interrupts, workflowInterrupt{ID: t.TaskID, Value: "blocked"})
 		}
 		nodes = append(nodes, workflowNode{
-			ID:       t.TaskID,
-			Name:     t.Title,
-			Status:   normalizeTaskStatus(t.Status),
-			Assignee: t.AssignedTo,
+			ID:           t.TaskID,
+			ParentTaskID: t.ParentTaskID,
+			Name:         t.Title,
+			Status:       normalizeTaskStatus(t.Status),
+			Assignee:     t.AssignedTo,
 		})
 		for _, dep := range t.DependsOn {
 			edges = append(edges, workflowEdge{Source: dep, Target: t.TaskID, Conditional: false})
@@ -915,6 +1155,13 @@ func (h *ProjectHandler) buildWorkflow(meta *projectMeta, team string, includeTa
 		if meta.Loop.Status == "completed" || meta.Loop.Status == "blocked" || meta.Loop.Status == "waiting_user" {
 			loopBlocked = true
 		}
+		// The pause veto is independent of the loop status: a loop paused
+		// by a human keeps its "running" status but must not dispatch
+		// until every pause source is released. Mirrors _ready_loop_nodes,
+		// which checks _loop_pause_state before computing ready nodes.
+		if !loopBlocked && loopPaused(meta.Loop) {
+			loopBlocked = true
+		}
 	}
 	if !loopBlocked && (meta.Status == "" || meta.Status == "active") {
 		for _, t := range graphTasks {
@@ -923,7 +1170,7 @@ func (h *ProjectHandler) buildWorkflow(meta *projectMeta, team string, includeTa
 			// Checking the raw status (not the normalized output) avoids
 			// treating "" or unknown statuses as pending — upstream skips
 			// those, so a consumer must not see them as executable.
-			if t.Status != "planned" && t.Status != "assigned" {
+			if parents[t.TaskID] || t.Status != "planned" && t.Status != "assigned" {
 				continue
 			}
 			allDone := true
@@ -1110,6 +1357,8 @@ func (h *ProjectHandler) readTasksDetail(meta *projectMeta, team string) ([]task
 		}
 		detail := taskDetail{
 			TaskID:       str(taskIDFromRaw(raw, res.taskID)),
+			RoomID:       str(raw["room_id"]),
+			SourceRoomID: str(raw["source_room_id"]),
 			Status:       str(raw["status"]),
 			SpecPath:     str(raw["spec_path"]),
 			AssignedTo:   str(raw["assigned_to"]),
@@ -1136,6 +1385,12 @@ func (h *ProjectHandler) readTasksDetail(meta *projectMeta, team string) ([]task
 	out := make([]taskDetail, 0, len(taskIDs))
 	for _, id := range taskIDs {
 		if d, ok := detailByTask[id]; ok {
+			for _, t := range graphTasks {
+				if t.TaskID == id {
+					d.ParentTaskID = t.ParentTaskID
+					break
+				}
+			}
 			out = append(out, d)
 		}
 	}
@@ -1228,7 +1483,7 @@ func (h *ProjectHandler) GetTaskInspection(w http.ResponseWriter, r *http.Reques
 	}
 	matches, err := h.resolveProjectMeta(r.Context(), projectID, prefixes, teamFilter, caller, crToEffective)
 	if err != nil {
-		writeK8sError(w, "get task inspection", err)
+		writeProjectStorageError(w, err, http.StatusInternalServerError, "get task inspection: "+err.Error())
 		return
 	}
 	meta, team, ok := h.resolveSingleProject(w, matches)
@@ -1274,7 +1529,9 @@ func (h *ProjectHandler) GetTaskInspection(w http.ResponseWriter, r *http.Reques
 			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
-			httputil.WriteError(w, http.StatusInternalServerError, "read task meta: "+err.Error())
+			// A store-availability fault is "retry later" (503), not a
+			// server bug (500): the meta's state is unknown, not corrupt.
+			writeProjectStorageError(w, err, http.StatusInternalServerError, "read task meta: "+err.Error())
 			return
 		}
 		var raw map[string]any
@@ -1348,7 +1605,7 @@ func (h *ProjectHandler) GetTaskArtifact(w http.ResponseWriter, r *http.Request)
 	}
 	matches, err := h.resolveProjectMeta(r.Context(), projectID, prefixes, teamFilter, caller, crToEffective)
 	if err != nil {
-		writeK8sError(w, "get task artifact", err)
+		writeProjectStorageError(w, err, http.StatusInternalServerError, "get task artifact: "+err.Error())
 		return
 	}
 	meta, team, ok := h.resolveSingleProject(w, matches)
@@ -1398,7 +1655,9 @@ func (h *ProjectHandler) GetTaskArtifact(w http.ResponseWriter, r *http.Request)
 			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
-			httputil.WriteError(w, http.StatusInternalServerError, "read task meta: "+err.Error())
+			// A store-availability fault is "retry later" (503), not a
+			// server bug (500): the meta's state is unknown, not corrupt.
+			writeProjectStorageError(w, err, http.StatusInternalServerError, "read task meta: "+err.Error())
 			return
 		}
 		var raw map[string]any
@@ -1476,6 +1735,7 @@ func (h *ProjectHandler) GetTaskArtifact(w http.ResponseWriter, r *http.Request)
 	// global one (mirrors taskMetaKeys ordering).
 	var data []byte
 	var readErr error
+	var storeFault error
 	for _, key := range artifactKeys(artifactRelative, team) {
 		d, err := h.oss.GetObject(r.Context(), key)
 		if err == nil {
@@ -1483,13 +1743,23 @@ func (h *ProjectHandler) GetTaskArtifact(w http.ResponseWriter, r *http.Request)
 			break
 		}
 		readErr = err
+		// Remember a store-availability fault even if a later scope key
+		// yields a different error: the artifact's state in that scope is
+		// then unknown, so absence (404) must not be reported.
+		if storeFault == nil && errors.Is(err, oss.ErrStorageUnavailable) {
+			storeFault = err
+		}
 	}
 	if data == nil {
+		if storeFault != nil {
+			writeStorageUnavailable(w)
+			return
+		}
 		if errors.Is(readErr, os.ErrNotExist) {
 			httputil.WriteError(w, http.StatusNotFound, "artifact not found")
 			return
 		}
-		httputil.WriteError(w, http.StatusInternalServerError, "read artifact: "+errStr(readErr))
+		writeProjectStorageError(w, readErr, http.StatusInternalServerError, "read artifact: "+errStr(readErr))
 		return
 	}
 
@@ -1776,9 +2046,9 @@ func (h *ProjectHandler) teamWorkerNames(ctx context.Context, team string) []str
 // this project: the project's source_room_id plus every graph task's
 // TaskMeta.room_id. Spawn association is derived through this set — a spawn's
 // persisted root_session_id (QwenPaw 2.1+) is the session that called
-// spawn_subagent, i.e. one of these rooms. Reads are best-effort: an
-// unreadable TaskMeta just contributes nothing, never a 500.
-func (h *ProjectHandler) collectProjectRooms(ctx context.Context, meta *projectMeta, team string) map[string]bool {
+// spawn_subagent, i.e. one of these rooms. Missing/malformed TaskMeta is
+// skipped, but storage unavailability leaves association unknown.
+func (h *ProjectHandler) collectProjectRooms(ctx context.Context, meta *projectMeta, team string) (map[string]bool, error) {
 	rooms := map[string]bool{}
 	if r := normalizeSessionKey(meta.SourceRoomID); r != "" {
 		rooms[r] = true
@@ -1796,6 +2066,9 @@ func (h *ProjectHandler) collectProjectRooms(ctx context.Context, meta *projectM
 		for _, key := range taskMetaKeys(t.TaskID, team) {
 			data, err := h.oss.GetObject(ctx, key)
 			if err != nil {
+				if errors.Is(err, oss.ErrStorageUnavailable) {
+					return nil, err
+				}
 				continue
 			}
 			var raw map[string]any
@@ -1811,7 +2084,7 @@ func (h *ProjectHandler) collectProjectRooms(ctx context.Context, meta *projectM
 			break
 		}
 	}
-	return rooms
+	return rooms, nil
 }
 
 // spawnBelongsToProject reports whether a spawn chat belongs to the project's
@@ -1833,15 +2106,18 @@ func spawnBelongsToProject(c workerChat, rooms map[string]bool) bool {
 // agents/{worker}/.
 const workerChatsPath = ".qwenpaw/workspaces/default/chats.json"
 
-func (h *ProjectHandler) readWorkerSpawns(ctx context.Context, worker string, rooms map[string]bool) []spawnInfo {
+func (h *ProjectHandler) readWorkerSpawns(ctx context.Context, worker string, rooms map[string]bool) ([]spawnInfo, error) {
 	out := make([]spawnInfo, 0)
 	data, err := h.oss.GetObject(ctx, "agents/"+worker+"/"+workerChatsPath)
 	if err != nil {
-		return out // chats.json missing/unreadable: skip worker, don't 500
+		if errors.Is(err, oss.ErrStorageUnavailable) {
+			return nil, err
+		}
+		return out, nil // genuinely missing/unreadable legacy index
 	}
 	var file workerChatsFile
 	if err := json.Unmarshal(data, &file); err != nil {
-		return out // truncated/legacy shape: skip worker
+		return out, nil // truncated/legacy shape: skip worker
 	}
 	for _, c := range file.Chats {
 		if !isSpawnChat(c) {
@@ -1862,7 +2138,7 @@ func (h *ProjectHandler) readWorkerSpawns(ctx context.Context, worker string, ro
 			Skills:        spawnSkills(c),
 		})
 	}
-	return out
+	return out, nil
 }
 
 // GetProjectSpawns handles GET /api/v1/projects/{id}/spawns.
@@ -1884,7 +2160,7 @@ func (h *ProjectHandler) GetProjectSpawns(w http.ResponseWriter, r *http.Request
 	}
 	matches, err := h.resolveProjectMeta(r.Context(), projectID, prefixes, teamFilter, caller, crToEffective)
 	if err != nil {
-		writeK8sError(w, "get project spawns", err)
+		writeProjectStorageError(w, err, http.StatusInternalServerError, "get project spawns: "+err.Error())
 		return
 	}
 	meta, team, ok := h.resolveSingleProject(w, matches)
@@ -1901,13 +2177,22 @@ func (h *ProjectHandler) GetProjectSpawns(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	rooms := h.collectProjectRooms(r.Context(), meta, team)
+	rooms, err := h.collectProjectRooms(r.Context(), meta, team)
+	if err != nil {
+		writeStorageUnavailable(w)
+		return
+	}
 	workers := h.teamWorkerNames(r.Context(), team)
 	resp := projectSpawnsResponse{ProjectID: projectID, Workers: make([]workerSpawns, 0, len(workers))}
 	for _, worker := range workers {
+		spawns, err := h.readWorkerSpawns(r.Context(), worker, rooms)
+		if err != nil {
+			writeStorageUnavailable(w)
+			return
+		}
 		resp.Workers = append(resp.Workers, workerSpawns{
 			Worker: worker,
-			Spawns: h.readWorkerSpawns(r.Context(), worker, rooms),
+			Spawns: spawns,
 		})
 	}
 	httputil.WriteJSON(w, http.StatusOK, resp)
@@ -1965,10 +2250,13 @@ type spawnMessagesResponse struct {
 // on both sides so bare room ids and channel-prefixed keys compare reliably;
 // the raw value is kept for the SQL lookup because history.db stores the
 // original key.
-func (h *ProjectHandler) findSpawnWorker(ctx context.Context, workers []string, sessionID string) (string, string, *string) {
+func (h *ProjectHandler) findSpawnWorker(ctx context.Context, workers []string, sessionID string) (string, string, *string, error) {
 	for _, worker := range workers {
 		data, err := h.oss.GetObject(ctx, "agents/"+worker+"/"+workerChatsPath)
 		if err != nil {
+			if errors.Is(err, oss.ErrStorageUnavailable) {
+				return "", "", nil, err
+			}
 			continue
 		}
 		var file workerChatsFile
@@ -1980,11 +2268,11 @@ func (h *ProjectHandler) findSpawnWorker(ctx context.Context, workers []string, 
 				continue
 			}
 			if normalizeSessionKey(c.SessionID) == sessionID {
-				return worker, c.SessionID, spawnRootSession(c)
+				return worker, c.SessionID, spawnRootSession(c), nil
 			}
 		}
 	}
-	return "", "", nil
+	return "", "", nil, nil
 }
 
 // openReadOnlySQLite opens a SQLite database read-only, falling back to
@@ -2007,27 +2295,35 @@ func openReadOnlySQLite(path string) (*sql.DB, error) {
 }
 
 // readSpawnMessages pulls the worker's history.db from object storage and
-// returns the spawn session's conversation stream. Failures degrade to a
-// non-200 status (never a 500): the db is missing/unreadable on the object
-// store, or the copy cannot be opened as SQLite.
-func (h *ProjectHandler) readSpawnMessages(ctx context.Context, worker, sessionID string, limit int) (spawnMessagesResponse, int) {
+// returns the spawn session's conversation stream. A genuinely missing or
+// non-SQLite db degrades to a non-200 status (never a 500). A store-
+// availability fault (oss.ErrStorageUnavailable) is reported through
+// storeErr so the caller answers 503 storage_unavailable — the db's state
+// is then unknown, not absent (a 404 would read as deletion, the D1
+// failure mode).
+func (h *ProjectHandler) readSpawnMessages(ctx context.Context, worker, sessionID string, limit int) (spawnMessagesResponse, int, error) {
 	resp := spawnMessagesResponse{SessionID: sessionID, Messages: make([]spawnMessage, 0)}
-	unavailable := func() (spawnMessagesResponse, int) {
-		return resp, http.StatusNotFound
+	unavailable := func() (spawnMessagesResponse, int, error) {
+		return resp, http.StatusNotFound, nil
 	}
 
 	dbData, err := h.oss.GetObject(ctx, "agents/"+worker+"/"+workerHistoryDBPath)
 	if err != nil {
+		if errors.Is(err, oss.ErrStorageUnavailable) {
+			// The store did not answer at all: unknown state — the caller
+			// answers retry-later (503), never absence (404).
+			return resp, 0, err
+		}
 		return unavailable()
 	}
 	tmp, err := os.MkdirTemp("", "spawn-msgs-")
 	if err != nil {
-		return resp, http.StatusInternalServerError
+		return resp, http.StatusInternalServerError, nil
 	}
 	defer os.RemoveAll(tmp)
 	dbPath := filepath.Join(tmp, "history.db")
 	if err := os.WriteFile(dbPath, dbData, 0o600); err != nil {
-		return resp, http.StatusInternalServerError
+		return resp, http.StatusInternalServerError, nil
 	}
 	// Best-effort WAL sidecars: the most recent rows live in -wal until a
 	// checkpoint; without them (or when stale) the immutable fallback below
@@ -2079,7 +2375,7 @@ func (h *ProjectHandler) readSpawnMessages(ctx context.Context, worker, sessionI
 	for i := range desc {
 		resp.Messages[len(desc)-1-i] = desc[i]
 	}
-	return resp, http.StatusOK
+	return resp, http.StatusOK, nil
 }
 
 // GetProjectSpawnMessages handles GET /api/v1/projects/{id}/spawns/{sessionId}/messages.
@@ -2102,7 +2398,7 @@ func (h *ProjectHandler) GetProjectSpawnMessages(w http.ResponseWriter, r *http.
 	}
 	matches, err := h.resolveProjectMeta(r.Context(), projectID, prefixes, teamFilter, caller, crToEffective)
 	if err != nil {
-		writeK8sError(w, "get spawn messages", err)
+		writeProjectStorageError(w, err, http.StatusInternalServerError, "get spawn messages: "+err.Error())
 		return
 	}
 	meta, team, ok := h.resolveSingleProject(w, matches)
@@ -2129,7 +2425,11 @@ func (h *ProjectHandler) GetProjectSpawnMessages(w http.ResponseWriter, r *http.
 		}
 	}
 
-	worker, rawSessionID, root := h.findSpawnWorker(r.Context(), h.teamWorkerNames(r.Context(), team), sessionID)
+	worker, rawSessionID, root, err := h.findSpawnWorker(r.Context(), h.teamWorkerNames(r.Context(), team), sessionID)
+	if err != nil {
+		writeStorageUnavailable(w)
+		return
+	}
 	if worker == "" {
 		httputil.WriteError(w, http.StatusNotFound, "spawn session not found")
 		return
@@ -2137,7 +2437,11 @@ func (h *ProjectHandler) GetProjectSpawnMessages(w http.ResponseWriter, r *http.
 	// Project scoping: the spawn must belong to this project (root session in
 	// the project's room set). Legacy spawns without a root and other
 	// projects' spawns are hidden as 404.
-	rooms := h.collectProjectRooms(r.Context(), meta, team)
+	rooms, err := h.collectProjectRooms(r.Context(), meta, team)
+	if err != nil {
+		writeStorageUnavailable(w)
+		return
+	}
 	spawnChat := workerChat{Meta: map[string]any{}}
 	if root != nil {
 		spawnChat.Meta["root_session_id"] = *root
@@ -2146,7 +2450,13 @@ func (h *ProjectHandler) GetProjectSpawnMessages(w http.ResponseWriter, r *http.
 		httputil.WriteError(w, http.StatusNotFound, "spawn session not found")
 		return
 	}
-	resp, status := h.readSpawnMessages(r.Context(), worker, rawSessionID, limit)
+	resp, status, storeErr := h.readSpawnMessages(r.Context(), worker, rawSessionID, limit)
+	if storeErr != nil {
+		// The object store did not answer at all: the history.db's state is
+		// unknown — stable 503 storage_unavailable, never 404 "absent".
+		writeStorageUnavailable(w)
+		return
+	}
 	if status != http.StatusOK {
 		httputil.WriteError(w, status, "spawn messages unavailable")
 		return
@@ -2212,7 +2522,7 @@ func (h *ProjectHandler) GetProjectHistory(w http.ResponseWriter, r *http.Reques
 	}
 	matches, err := h.resolveProjectMeta(r.Context(), projectID, prefixes, teamFilter, caller, crToEffective)
 	if err != nil {
-		writeK8sError(w, "get project history", err)
+		writeProjectStorageError(w, err, http.StatusInternalServerError, "get project history: "+err.Error())
 		return
 	}
 	match, ok := h.resolveSingleProjectMatch(w, matches)
@@ -2231,7 +2541,7 @@ func (h *ProjectHandler) GetProjectHistory(w http.ResponseWriter, r *http.Reques
 	historyPrefix := strings.TrimSuffix(match.key, "meta.json") + "history/"
 	children, err := h.oss.ListObjects(r.Context(), historyPrefix)
 	if err != nil {
-		httputil.WriteError(w, http.StatusInternalServerError, "list project history: "+err.Error())
+		writeProjectStorageError(w, err, http.StatusInternalServerError, "list project history: "+err.Error())
 		return
 	}
 	snapshots := make([]projectSnapshot, 0, len(children))
@@ -2273,7 +2583,7 @@ func (h *ProjectHandler) GetProjectHistorySnapshot(w http.ResponseWriter, r *htt
 	}
 	matches, err := h.resolveProjectMeta(r.Context(), projectID, prefixes, teamFilter, caller, crToEffective)
 	if err != nil {
-		writeK8sError(w, "get project history snapshot", err)
+		writeProjectStorageError(w, err, http.StatusInternalServerError, "get project history snapshot: "+err.Error())
 		return
 	}
 	match, ok := h.resolveSingleProjectMatch(w, matches)
@@ -2296,7 +2606,7 @@ func (h *ProjectHandler) GetProjectHistorySnapshot(w http.ResponseWriter, r *htt
 			httputil.WriteError(w, http.StatusNotFound, "snapshot not found")
 			return
 		}
-		httputil.WriteError(w, http.StatusInternalServerError, "read project history snapshot: "+err.Error())
+		writeProjectStorageError(w, err, http.StatusInternalServerError, "read project history snapshot: "+err.Error())
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -2372,6 +2682,14 @@ type projectEventsResponse struct {
 // event. V marks the cursor format; anchors without it (pre-seq
 // content-tuple cursors) are answered with cursor_expired.
 //
+// Kind records the ledger family the cursor was issued from: "" for the
+// default task-transition feed, "control_action" for the audit feed. The
+// two feeds share no positions, so a cursor presented to a feed of a
+// different kind is rejected with 400 cursor_kind_mismatch. Cursors
+// issued before the kind field existed carry no Kind (format upgrade):
+// they stay valid on the default feed and are rejected on the
+// control-action feed.
+//
 // Occ and N only concern seq-less legacy entries, whose identity
 // (ts, task_id, seq=0) is shared by every duplicate written in the same
 // second:
@@ -2388,6 +2706,7 @@ type projectEventsResponse struct {
 // Cursors anchored at a unique identity carry neither field.
 type eventsCursorAnchor struct {
 	V      int    `json:"v"`
+	Kind   string `json:"kind,omitempty"`
 	Ts     string `json:"ts"`
 	TaskID string `json:"task_id"`
 	Seq    int64  `json:"seq"`
@@ -2397,9 +2716,10 @@ type eventsCursorAnchor struct {
 
 const eventsCursorVersion = 1
 
-func anchorOfEvent(e projectEvent, occ, n int64) eventsCursorAnchor {
+func anchorOfEvent(e projectEvent, occ, n int64, kind string) eventsCursorAnchor {
 	return eventsCursorAnchor{
 		V:      eventsCursorVersion,
+		Kind:   kind,
 		Ts:     e.Ts,
 		TaskID: e.TaskID,
 		Seq:    e.Seq,
@@ -2415,7 +2735,7 @@ func anchorOfEvent(e projectEvent, occ, n int64) eventsCursorAnchor {
 // length as a snapshot marker, so the next request resumes exactly past
 // this event — and expires explicitly if the snapshot truncated —
 // instead of issuing a cursor that cannot advance.
-func encodeEventsCursorFor(events []projectEvent, pos int) string {
+func encodeEventsCursorFor(events []projectEvent, pos int, kind string) string {
 	e := events[pos]
 	total, occ := int64(0), int64(0)
 	for i, f := range events {
@@ -2428,15 +2748,15 @@ func encodeEventsCursorFor(events []projectEvent, pos int) string {
 		}
 	}
 	if total <= 1 {
-		return encodeEventsCursor(e, 0, 0)
+		return encodeEventsCursor(e, 0, 0, kind)
 	}
-	return encodeEventsCursor(e, occ, int64(len(events)))
+	return encodeEventsCursor(e, occ, int64(len(events)), kind)
 }
 
 // encodeEventsCursor packs an anchor as an opaque cursor. Raw URL-safe
 // base64 keeps it free to pass as a query parameter unescaped.
-func encodeEventsCursor(e projectEvent, occ, n int64) string {
-	b, err := json.Marshal(anchorOfEvent(e, occ, n))
+func encodeEventsCursor(e projectEvent, occ, n int64, kind string) string {
+	b, err := json.Marshal(anchorOfEvent(e, occ, n, kind))
 	if err != nil {
 		return ""
 	}
@@ -2456,10 +2776,16 @@ func decodeEventsCursor(raw string) (eventsCursorAnchor, bool) {
 	if err := json.Unmarshal(b, &a); err != nil {
 		return eventsCursorAnchor{}, false
 	}
-	// ts + task_id are the minimum identity of a transition; from/to/action
-	// would be empty only for a malformed event that collectProjectEvents
-	// never produces.
-	if a.Ts == "" || a.TaskID == "" || a.Occ < 0 || a.N < 0 {
+	// ts is the minimum identity of a transition. task_id is NOT required:
+	// the control-action feed has no task (events carry task_id ""), and
+	// pre-kind cursors may legitimately omit it. from/to/action would be
+	// empty only for a malformed event that collectProjectEvents never
+	// produces; an unknown kind is rejected because it cannot bind to any
+	// feed.
+	if a.Ts == "" || a.Occ < 0 || a.N < 0 {
+		return eventsCursorAnchor{}, false
+	}
+	if a.Kind != "" && a.Kind != "control_action" {
 		return eventsCursorAnchor{}, false
 	}
 	return a, true
@@ -2476,8 +2802,18 @@ const (
 // meta of the project graph is read (same scope rules as readTasksDetail —
 // the project's owning prefix only, no cross-scope fallback) and its
 // `history` entries are merged into one ascending list. No new storage and
-// no write-side hook. Project-level intervention events are out of scope
-// here; the /history snapshot endpoint covers those.
+// no write-side hook.
+//
+// The kind query parameter selects the ledger family: absent (default)
+// serves the task-transition aggregation exactly as before;
+// "control_action" serves the control-action audit ledger derived from the
+// project meta's controlActions entries (action values "control.pause" /
+// "control.resume" / "control.replan" / "control.cancel" / "control.complete").
+// Any other value is rejected with 400. Cursors are bound to the feed
+// they were issued from via the anchor's kind field: presenting a
+// cursor issued for one feed on the other is rejected with 400
+// cursor_kind_mismatch, and a cursor issued before the kind field
+// existed (no kind) is only valid on the default feed.
 //
 // Auth mirrors GetProjectHistory: cross-team access is hidden as 404.
 func (h *ProjectHandler) GetProjectEvents(w http.ResponseWriter, r *http.Request) {
@@ -2496,7 +2832,7 @@ func (h *ProjectHandler) GetProjectEvents(w http.ResponseWriter, r *http.Request
 	}
 	matches, err := h.resolveProjectMeta(r.Context(), projectID, prefixes, teamFilter, caller, crToEffective)
 	if err != nil {
-		writeK8sError(w, "get project events", err)
+		writeProjectStorageError(w, err, http.StatusInternalServerError, "get project events: "+err.Error())
 		return
 	}
 	match, ok := h.resolveSingleProjectMatch(w, matches)
@@ -2524,6 +2860,15 @@ func (h *ProjectHandler) GetProjectEvents(w http.ResponseWriter, r *http.Request
 	if limit > projectEventsMaxLimit {
 		limit = projectEventsMaxLimit
 	}
+	// kind selects the ledger family; anything but "" / "control_action"
+	// is rejected so a typo cannot silently filter the wrong ledger.
+	kind := strings.TrimSpace(r.URL.Query().Get("kind"))
+	switch kind {
+	case "", "control_action":
+	default:
+		httputil.WriteError(w, http.StatusBadRequest, "kind must be empty or control_action")
+		return
+	}
 	anchor := eventsCursorAnchor{}
 	hasCursor := false
 	if raw := strings.TrimSpace(r.URL.Query().Get("cursor")); raw != "" {
@@ -2532,11 +2877,28 @@ func (h *ProjectHandler) GetProjectEvents(w http.ResponseWriter, r *http.Request
 			httputil.WriteError(w, http.StatusBadRequest, "invalid cursor")
 			return
 		}
+		// Cursors are bound to the feed they were issued from: the anchor
+		// records the issuing kind ("" = default task-transition feed)
+		// and the two feeds share no positions, so a cross-feed cursor
+		// would resume at a meaningless offset. Cursors issued before the
+		// kind field existed carry no Kind (format upgrade); they are
+		// only meaningful for the default feed, so a non-empty kind
+		// rejects them exactly like any other mismatch.
+		if a.Kind != kind {
+			httputil.WriteError(w, http.StatusBadRequest, "cursor_kind_mismatch")
+			return
+		}
 		anchor = a
 		hasCursor = true
 	}
 
 	events := h.collectProjectEvents(r.Context(), match.meta, match.team)
+	if kind == "control_action" {
+		// Audit ledger family: replace the task-transition aggregation with
+		// the control-actions derived from the project meta. The cursor and
+		// pagination machinery below is reused unchanged.
+		events = controlActionEvents(match.meta)
+	}
 	resp := projectEventsResponse{ProjectID: projectID, Events: []projectEvent{}}
 	if hasCursor && anchor.V != eventsCursorVersion {
 		// A pre-seq (content-tuple) cursor has no unambiguous identity
@@ -2569,7 +2931,7 @@ func (h *ProjectHandler) GetProjectEvents(w http.ResponseWriter, r *http.Request
 		}
 		resp.Events = events[offset:pageEnd]
 		if pageEnd < len(events) {
-			resp.NextCursor = encodeEventsCursorFor(events, pageEnd-1)
+			resp.NextCursor = encodeEventsCursorFor(events, pageEnd-1, kind)
 		}
 	}
 	httputil.WriteJSON(w, http.StatusOK, resp)
@@ -2719,6 +3081,34 @@ func (h *ProjectHandler) collectProjectEvents(ctx context.Context, meta *project
 	return events
 }
 
+// controlActionEvents derives the project's control-action audit ledger as
+// projectEvent values for the ?kind=control_action feed. Each entry is
+// project-level (task_id empty, no writer-persisted seq), so cursors
+// anchored inside this feed use the occurrence/snapshot mechanism the
+// feed already provides for seq-less identities.
+func controlActionEvents(meta *projectMeta) []projectEvent {
+	if len(meta.ControlActions) == 0 {
+		return nil
+	}
+	events := make([]projectEvent, 0, len(meta.ControlActions))
+	for _, a := range meta.ControlActions {
+		events = append(events, projectEvent{
+			Ts:     a.At,
+			TaskID: "",
+			Actor:  a.Actor,
+			Action: "control." + a.Action,
+			Note:   a.Reason,
+		})
+	}
+	sort.SliceStable(events, func(i, j int) bool {
+		if events[i].Ts != events[j].Ts {
+			return events[i].Ts < events[j].Ts
+		}
+		return events[i].Action < events[j].Action
+	})
+	return events
+}
+
 // projectHistoryLimit caps the retained meta.json snapshots per project.
 // Snapshots are written on every human intervention (pause/resume/replan/
 // cancel/complete), so the limit bounds storage growth while keeping a
@@ -2788,7 +3178,11 @@ func (h *ProjectHandler) writeProjectMeta(ctx context.Context, w http.ResponseWr
 	h.snapshotProjectMeta(ctx, key)
 
 	if etag != "" {
-		err = h.oss.PutObjectIfMatch(ctx, key, data, etag)
+		// Strict: project meta is critical metadata — a 501 provider must
+		// fail the write closed (503) rather than degrade to the racy
+		// Stat-then-Put, which could clobber a concurrent _sync_project
+		// version (#1426 P1).
+		err = strictPut(ctx, h.oss, key, data, etag)
 		if err == nil {
 			return true
 		}
@@ -2796,14 +3190,455 @@ func (h *ProjectHandler) writeProjectMeta(ctx context.Context, w http.ResponseWr
 			httputil.WriteError(w, http.StatusConflict, "conflict: project was modified concurrently")
 			return false
 		}
+		if errors.Is(err, oss.ErrConditionalUnsupported) {
+			httputil.WriteError(w, http.StatusServiceUnavailable,
+				"conditional_write_unsupported: storage provider does not support conditional writes")
+			return false
+		}
+		// The store did not answer at all: the write's fate is unknown —
+		// retry later (stable 503), never a 500 server fault.
+		if errors.Is(err, oss.ErrStorageUnavailable) {
+			writeStorageUnavailable(w)
+			return false
+		}
 		httputil.WriteError(w, http.StatusInternalServerError, "write project meta: "+err.Error())
 		return false
 	}
 	if err := h.oss.PutObject(ctx, key, data); err != nil {
-		httputil.WriteError(w, http.StatusInternalServerError, "write project meta: "+err.Error())
+		writeProjectStorageError(w, err, http.StatusInternalServerError, "write project meta: "+err.Error())
 		return false
 	}
 	return true
+}
+
+// projectMetaCommitMaxBytes caps the commit body at 1 MiB: a project meta is
+// small by construction, and the cap bounds the request before it reaches
+// storage.
+const projectMetaCommitMaxBytes = 1 << 20
+
+// pauseSourcesField is the exact JSON key the task runtime persists and
+// reads. Go's struct decoding matches JSON names case-insensitively, so a
+// struct-based presence check accepts "PAUSE_SOURCES":["user"] while the
+// runtime reads the exact lowercase key (the round-11 maintainer repro:
+// the check passed and the durable pause stayed cleared). The helpers below
+// therefore parse the object maps and bind to the exact key; a case variant
+// is reported as an ambiguity the caller rejects.
+const pauseSourcesField = "pause_sources"
+
+// exactPauseSources returns the exact-key loop.pause_sources list and
+// whether any case-variant alias of "loop" or "pause_sources" is present.
+// The task runtime reads the exact lowercase keys, so only the exact value
+// decides the durable state; an alias can only shadow it.
+func exactPauseSources(meta []byte) (sources []string, hasAlias bool) {
+	if len(meta) == 0 {
+		return nil, false
+	}
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(meta, &top); err != nil {
+		return nil, false
+	}
+	var loopRaw json.RawMessage
+	for key, raw := range top {
+		switch {
+		case key == "loop":
+			loopRaw = raw
+		case strings.EqualFold(key, "loop"):
+			hasAlias = true
+		}
+	}
+	if len(loopRaw) == 0 {
+		return nil, hasAlias
+	}
+	var loop map[string]json.RawMessage
+	if err := json.Unmarshal(loopRaw, &loop); err != nil {
+		return nil, hasAlias
+	}
+	for key, raw := range loop {
+		switch {
+		case key == pauseSourcesField:
+			_ = json.Unmarshal(raw, &sources)
+		case strings.EqualFold(key, pauseSourcesField):
+			hasAlias = true
+		}
+	}
+	return sources, hasAlias
+}
+
+// exactProjectStatus returns the exact-key top-level “status“ and whether
+// the key is present at all. A case-variant alias is reported separately:
+// the handler treats an alias-only status as "no status", the same way the
+// task runtime does (it reads the exact lowercase key).
+func exactProjectStatus(meta []byte) (status string, present bool, hasAlias bool) {
+	if len(meta) == 0 {
+		return "", false, false
+	}
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(meta, &top); err != nil {
+		return "", false, false
+	}
+	for key, raw := range top {
+		switch {
+		case key == "status":
+			present = true
+			_ = json.Unmarshal(raw, &status)
+		case strings.EqualFold(key, "status"):
+			hasAlias = true
+		}
+	}
+	return status, present, hasAlias
+}
+
+// canonicalProjectStatuses are the exact project-status values the rest of
+// the system reads: the Controller's own PauseProject / ResumeProject /
+// ReplanProject compare with ==, and the TeamHarness gate treats exactly
+// "paused" as paused and exactly "active" as runnable. The metadata
+// endpoint stores the body byte-for-byte, so any other spelling — " paused ",
+// "PAUSED", "" — would persist a value no reader interprets the way the
+// writer meant (round 15).
+var canonicalProjectStatuses = map[string]struct{}{
+	"active":    {},
+	"paused":    {},
+	"completed": {},
+}
+
+// canonicalProjectStatus reports whether status is one of the exact values
+// above. An empty or padded string is NOT canonical.
+func canonicalProjectStatus(status string) bool {
+	_, ok := canonicalProjectStatuses[status]
+	return ok
+}
+
+// normalizedProjectStatus is the comparison view used by the AUTHORITY
+// decision only (never for what gets stored): legacy data written before
+// the canonical rule may carry " Paused ", and a canonical rewrite of it
+// must not be mistaken for a release attempt.
+func normalizedProjectStatus(status string) string {
+	return strings.ToLower(strings.TrimSpace(status))
+}
+
+// canonicalPauseSource reports whether source is already in the form both
+// readers produce (Go parsePauseSourcesMeta and the Python gate lowercase
+// and trim). A non-canonical entry is an equivalent-but-unstable spelling:
+// the runtime treats it as the canonical source while the control plane
+// compares exactly, so it must not be introduced by a commit.
+func canonicalPauseSource(source string) bool {
+	return source != "" && source == strings.ToLower(strings.TrimSpace(source))
+}
+
+// writeMetaConflict writes the standard 409 body for a stale meta commit:
+// the caller must re-read, merge and retry (#1402).
+func writeMetaConflict(w http.ResponseWriter) {
+	httputil.WriteJSON(w, http.StatusConflict, struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}{Code: "conflict", Message: "project meta changed since the read; re-read, merge and retry"})
+}
+
+// pauseSourcesContain reports whether the exact-key list contains source.
+func pauseSourcesContain(sources []string, source string) bool {
+	for _, entry := range sources {
+		if entry == source {
+			return true
+		}
+	}
+	return false
+}
+
+// PutProjectMeta conditionally commits a project's full meta.json against
+// the version the caller read (the controller-side conditional commit
+// endpoint, #1402). The worker's filesync path used to `mc stat` and then
+// `mc cp` unconditionally: when a Controller handler committed a pause into
+// the meta in between, the blind copy clobbered it (remote
+// pause_sources=[], gate unpaused) while the sync still reported
+// ok=true/synced=true. This endpoint removes the blind write — the commit
+// is a strict If-Match CAS (PutObjectIfMatchStrict) bound to the ETag the
+// caller passes, and a mismatch is a 409 the client must resolve by
+// re-reading, merging and retrying.
+//
+// PUT /api/v1/projects/{id}/meta
+//
+//	Header If-Match: <ETag from the read / previous commit> (required)
+//	Body: the full meta.json as a JSON object (<= 1 MiB), written through
+//	byte-for-byte (no re-marshal, so the stored bytes equal the commit).
+//
+// Responses: 428 missing If-Match · 413 body > 1 MiB · 400 body not a JSON
+// object · 404 unknown project · 403 worker outside its team · 409 ETag
+// mismatch · 503 backend without strict conditional writes ·
+// 200 {"etag": <new ETag of the committed version>}.
+//
+// No history snapshot and no control-action audit entry: this is the
+// worker's high-frequency commit path, and amplifying every commit with
+// extra writes would widen the write storm this endpoint exists to close.
+// The intervention audit trail stays on the lifecycle endpoints.
+// Idempotency is intrinsic to If-Match: re-sending the same body against
+// the same version succeeds once; the second attempt sees the new ETag and
+// fails with 409 until it re-reads.
+// GetProjectMeta serves GET /api/v1/projects/{id}/meta: the stored meta.json
+// verbatim plus its ETag — the read half of the conditional commit pair
+// (PutProjectMeta requires that ETag as If-Match). Access rules are the same
+// as every other project read (W4: scoped callers see 404, never 403).
+func (h *ProjectHandler) GetProjectMeta(w http.ResponseWriter, r *http.Request) {
+	pwc, failed := h.readProjectWriteContext(w, r)
+	if failed {
+		return
+	}
+	if caller := authpkg.CallerFromContext(r.Context()); caller != nil && caller.Role == authpkg.RoleWorker && !callerMatchesStorageTeam(caller, pwc.team, pwc.crToEffective) {
+		writeError(w, http.StatusForbidden, "worker can only read project meta in its own team")
+		return
+	}
+	data, err := h.oss.GetObject(r.Context(), pwc.key)
+	if err != nil {
+		writeProjectStorageError(w, err, http.StatusInternalServerError, "read project meta: "+err.Error())
+		return
+	}
+	etag := contentETag(data)
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("ETag", etag)
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
+func (h *ProjectHandler) PutProjectMeta(w http.ResponseWriter, r *http.Request) {
+	projectID := r.PathValue("id")
+	if projectID == "" {
+		writeError(w, http.StatusBadRequest, "project id is required")
+		return
+	}
+
+	// The commit is conditional by construction: without an If-Match there
+	// is no read version to bind, and this endpoint never blind-writes.
+	ifMatch := strings.TrimSpace(r.Header.Get("If-Match"))
+	if ifMatch == "" {
+		writeError(w, http.StatusPreconditionRequired,
+			"If-Match is required: read the meta and pass its ETag; this endpoint never blind-writes")
+		return
+	}
+
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, projectMetaCommitMaxBytes))
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeError(w, http.StatusRequestEntityTooLarge, "project meta commit body exceeds 1 MiB")
+			return
+		}
+		writeError(w, http.StatusBadRequest, "read project meta commit body: "+err.Error())
+		return
+	}
+	// The body must be a JSON object. The decode is validation only — the
+	// raw bytes are what get written (byte-identical round-trip).
+	var asObject map[string]json.RawMessage
+	if err := json.Unmarshal(body, &asObject); err != nil {
+		writeError(w, http.StatusBadRequest, "project meta commit body must be a JSON object: "+err.Error())
+		return
+	}
+	// A bare JSON null unmarshals into a nil map WITHOUT an error, and the
+	// raw bytes are what get written — a "null" commit would replace the
+	// whole project meta (including the durable loop.pause_sources) with
+	// the literal null. Reject it before the conditional write (#1402
+	// round 9).
+	if asObject == nil {
+		writeError(w, http.StatusBadRequest, "project meta commit body must be a JSON object, not null")
+		return
+	}
+
+	pwc, failed := h.readProjectWriteContext(w, r)
+	if failed {
+		return
+	}
+
+	// Worker team-scope boundary (the real one): the middleware cannot
+	// resolve project -> team (projectNameFn returns only the id), so the
+	// authorizer's requireSameTeam short-circuits on an empty ResourceTeam.
+	// A worker may commit only the meta of a project in its own team; the
+	// global prefix resolves to team "" and is therefore unreachable for
+	// workers. Admin/manager skip (full access); team leaders and L2 humans
+	// were already scoped above by checkProjectAccess (W4: 404, never 403).
+	if caller := authpkg.CallerFromContext(r.Context()); caller != nil && caller.Role == authpkg.RoleWorker {
+		if !callerMatchesStorageTeam(caller, pwc.team, pwc.crToEffective) {
+			writeError(w, http.StatusForbidden, "worker can only commit the meta of a project in its own team")
+			return
+		}
+	}
+
+	// The human pause source is server-owned state for EVERY non-admin
+	// caller (#1402 round 10, widened in round 12): If-Match binds the
+	// version, not the field authority. A commit from a worker, manager,
+	// team leader or L2 human that drops loop.pause_sources=["user"] — or
+	// omits the loop object entirely — must not clear a pause the admin
+	// placed; only the admin and the dedicated resume endpoint may. The
+	// earlier worker-only gate left the other three identities able to
+	// clear the veto through the metadata path while ResumeLoop still
+	// returned 403.
+	//
+	// Ordinary task-progress commits keep the source and stay on the
+	// no-extra-read path; only a body that lacks the source pays the read
+	// that decides whether protecting it is required.
+	// Field-authority + canonical-spelling rules for the metadata commit
+	// (#1402 rounds 10-15). The body is stored byte-for-byte, so everything
+	// here must agree with what the READERS do with those bytes:
+	//
+	//   * a case-variant alias of "loop"/"pause_sources"/"status" is
+	//     rejected: the readers only look at the exact lowercase keys, so
+	//     an alias would silently empty the real field (round 11);
+	//   * a non-canonical spelling of a pause-relevant value is rejected
+	//     unless it is a byte-identical echo of what is already stored: a
+	//     padded/cased "status" or a " user " source reads differently in
+	//     the runtime than in this check, which is exactly how a manager
+	//     released a pause by writing " paused " (round 15);
+	//   * non-admin callers may not release the human pause source or a
+	//     stored paused status (rounds 10/14), and escalating to paused
+	//     stays allowed (a pause is fail-closed).
+	caller := authpkg.CallerFromContext(r.Context())
+	isAdmin := caller != nil && caller.Role == authpkg.RoleAdmin
+	bodySources, bodySourcesAlias := exactPauseSources(body)
+	bodyStatus, bodyStatusPresent, bodyStatusAlias := exactProjectStatus(body)
+	if bodySourcesAlias {
+		writeError(w, http.StatusBadRequest,
+			"ambiguous case alias for loop."+pauseSourcesField+
+				": the task runtime persists and reads the exact lowercase key")
+		return
+	}
+	if bodyStatusAlias {
+		writeError(w, http.StatusBadRequest,
+			`ambiguous case alias for "status": the task runtime persists and reads the exact lowercase key`)
+		return
+	}
+	statusCanonical := !bodyStatusPresent || canonicalProjectStatus(bodyStatus)
+	sourcesCanonical := true
+	for _, source := range bodySources {
+		if !canonicalPauseSource(source) {
+			sourcesCanonical = false
+			break
+		}
+	}
+	// The read is needed when a non-admin commit might release a pause,
+	// and whenever a canonicality question must be answered against the
+	// stored bytes (the byte-identical-echo exception).
+	needsRead := !isAdmin &&
+		(!pauseSourcesContain(bodySources, pauseSourceUser) ||
+			normalizedProjectStatus(bodyStatus) != "paused")
+	needsRead = needsRead || !statusCanonical || !sourcesCanonical
+	if needsRead {
+		current, readErr := h.oss.GetObject(r.Context(), pwc.key)
+		switch {
+		case readErr == nil:
+			currentStatus, currentStatusPresent, _ := exactProjectStatus(current)
+			currentSources, _ := exactPauseSources(current)
+			if !statusCanonical {
+				if !(currentStatusPresent && bodyStatus == currentStatus) {
+					writeError(w, http.StatusBadRequest,
+						"noncanonical project status "+strconv.Quote(bodyStatus)+
+							": the runtime compares the exact string, so the stored value would not mean what it spells (use one of active, paused, completed)")
+					return
+				}
+			}
+			if !sourcesCanonical {
+				for _, source := range bodySources {
+					if canonicalPauseSource(source) {
+						continue
+					}
+					if !pauseSourcesContain(currentSources, source) {
+						writeError(w, http.StatusBadRequest,
+							"noncanonical pause source "+strconv.Quote(source)+
+								": the runtime lowercases and trims sources, so this entry would pause the project under a spelling the resume endpoint cannot address")
+						return
+					}
+				}
+			}
+			if !isAdmin {
+				// A stale If-Match is a version conflict, not a permanent
+				// refusal: the client must re-read and merge (which keeps
+				// the server-owned values) and retry. Only a caller bound
+				// to the CURRENT version gets the field-authority 403.
+				stale := ifMatch != pwc.etag
+				if !pauseSourcesContain(bodySources, pauseSourceUser) &&
+					pauseSourcesContain(currentSources, pauseSourceUser) {
+					if stale {
+						writeMetaConflict(w)
+						return
+					}
+					writeError(w, http.StatusForbidden,
+						"the human pause source is server-owned; a meta commit cannot clear it (use the resume endpoint)")
+					return
+				}
+				if normalizedProjectStatus(bodyStatus) != "paused" &&
+					currentStatusPresent && normalizedProjectStatus(currentStatus) == "paused" {
+					if stale {
+						writeMetaConflict(w)
+						return
+					}
+					writeError(w, http.StatusForbidden,
+						"the paused project status is server-owned; a meta commit cannot release it (use the resume endpoint)")
+					return
+				}
+			}
+		case errors.Is(readErr, os.ErrNotExist):
+			// No stored meta yet: there is no pause to protect, and a
+			// non-canonical body has no echo to be identical to.
+			if !statusCanonical || !sourcesCanonical {
+				writeError(w, http.StatusBadRequest,
+					"noncanonical pause value: the runtime compares exact strings, so the stored value would not mean what it spells")
+				return
+			}
+		case errors.Is(readErr, oss.ErrStorageUnavailable):
+			// The store did not answer at all: the stored pause state is
+			// unknown — retry later, never a 500 server fault or a
+			// byte-identical-echo guess.
+			writeStorageUnavailable(w)
+			return
+		default:
+			writeError(w, http.StatusInternalServerError,
+				"verify the server-owned pause state: "+readErr.Error())
+			return
+		}
+	}
+
+	// The unified exit is the STRICT conditional write (loop_handler's
+	// conditionalWriter): a backend whose If-Match can degrade to
+	// compare-then-put — or that does not implement it at all — is rejected
+	// with 503, never an unconditional write.
+	strict, ok := h.oss.(conditionalWriter)
+	if !ok {
+		writeError(w, http.StatusServiceUnavailable,
+			"project meta commit requires a backend with strict conditional writes: "+oss.ErrConditionalUnsupported.Error())
+		return
+	}
+	if err := strict.PutObjectIfMatchStrict(r.Context(), pwc.key, body, ifMatch); err != nil {
+		switch {
+		case errors.Is(err, oss.ErrPreconditionFailed):
+			// The meta changed since the caller's read: the write did NOT
+			// land. The client re-reads, merges and retries with the new
+			// ETag — this endpoint never guesses.
+			httputil.WriteJSON(w, http.StatusConflict, struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			}{Code: "conflict", Message: "project meta changed since the read; re-read, merge and retry"})
+		case errors.Is(err, oss.ErrConditionalUnsupported):
+			// The backend cannot honor If-Match at all: fail closed.
+			writeError(w, http.StatusServiceUnavailable,
+				"backend cannot provide conditional writes: "+oss.ErrConditionalUnsupported.Error())
+		case errors.Is(err, oss.ErrStorageUnavailable):
+			// The store did not answer: the write's fate is unknown. The
+			// caller retries with the same inputs (idempotent on an
+			// unchanged store) — the fault is neither a server bug nor a
+			// version conflict.
+			writeStorageUnavailable(w)
+		default:
+			writeError(w, http.StatusInternalServerError, "commit project meta: "+err.Error())
+		}
+		return
+	}
+
+	// Report the ETag of the version that actually landed (re-stat, not
+	// computed): the client binds its next commit to it.
+	committed, err := h.oss.StatMeta(r.Context(), pwc.key)
+	if err != nil {
+		writeProjectStorageError(w, err, http.StatusInternalServerError, "stat project meta after commit: "+err.Error())
+		return
+	}
+	httputil.WriteJSON(w, http.StatusOK, struct {
+		ETag string `json:"etag"`
+	}{ETag: committed.ETag})
 }
 
 // interventionNotify sends an admin message to the project's source room so
@@ -2892,16 +3727,103 @@ func markAuditFields(meta *projectMeta, actor, reason string) {
 	}
 }
 
+// controlActionEntry is one record in the project's control-action audit
+// ledger (meta.json controlActions). One entry is written per control
+// action — pause/resume/replan/cancel/complete — on both the success and
+// the failure path of the write endpoint.
+type controlActionEntry struct {
+	ActionID  string `json:"action_id"`
+	ProjectID string `json:"project_id"`
+	Action    string `json:"action"` // pause|resume|replan|cancel|complete
+	Actor     string `json:"actor"`
+	Role      string `json:"role"`
+	At        string `json:"at"`
+	Reason    string `json:"reason,omitempty"`
+	Result    string `json:"result"` // ok|error
+}
+
+// controlActionsLimit caps the retained control-action audit entries per
+// project (oldest dropped, count preserved) so a long-running project's
+// meta.json cannot grow unbounded.
+const controlActionsLimit = 200
+
+// appendControlAction records one control action on the project's audit
+// ledger. On the success path the entry rides the same meta write as the
+// intervention (no extra write, no concurrent-overwrite window); overflow
+// past controlActionsLimit drops the oldest entries and accumulates the
+// dropped count in ControlActionsTruncatedCount.
+func appendControlAction(meta *projectMeta, action, actor, role, reason, result string) {
+	meta.ControlActions = append(meta.ControlActions, controlActionEntry{
+		ActionID:  uuid.NewString(),
+		ProjectID: meta.ProjectID,
+		Action:    action,
+		Actor:     actor,
+		Role:      role,
+		At:        utcTimestamp(),
+		Reason:    reason,
+		Result:    result,
+	})
+	if len(meta.ControlActions) > controlActionsLimit {
+		dropped := len(meta.ControlActions) - controlActionsLimit
+		meta.ControlActionsTruncatedCount += dropped
+		meta.ControlActions = meta.ControlActions[dropped:]
+	}
+}
+
+// auditCaller resolves the (actor, role) pair for the control-action audit
+// ledger. The project write endpoints carry no authenticated identity in
+// the current configuration (the authz middleware exists but no auth layer
+// is wired), so an absent caller is attributed to the system with the
+// unauthenticated role; the pair fills in automatically once the auth
+// layer lands.
+func auditCaller(caller *authpkg.CallerIdentity) (actor, role string) {
+	if caller != nil && caller.Username != "" {
+		if caller.Role == "" {
+			return caller.Username, "unauthenticated"
+		}
+		return caller.Username, caller.Role
+	}
+	return "system", "unauthenticated"
+}
+
+// persistControlActionAudit is the best-effort audit write for the failure
+// path: the HTTP error response has already been sent, so the updated meta
+// is pushed directly to storage bound to the resolve-time ETag. A
+// concurrent modification (etag mismatch) or a storage failure drops the
+// entry (logged) — the audit must never mask or replace the primary error
+// response. No history snapshot is taken: the audit write changes no
+// lifecycle state.
+func (h *ProjectHandler) persistControlActionAudit(ctx context.Context, key, etag string, meta *projectMeta) {
+	data, err := json.Marshal(meta)
+	if err != nil {
+		log.FromContext(ctx).Info("control action audit: marshal failed", "key", key, "error", err.Error())
+		return
+	}
+	if etag != "" {
+		// Strict: the audit write re-binds the whole meta to the resolve-time
+		// ETag, so on a 501 provider the degraded Stat-then-Put could clobber
+		// a concurrent meta version. Dropping the audit entry (logged) is the
+		// designed best-effort loss; clobbering meta is not.
+		err = strictPut(ctx, h.oss, key, data, etag)
+	} else {
+		err = h.oss.PutObject(ctx, key, data)
+	}
+	if err != nil {
+		log.FromContext(ctx).Info("control action audit: best-effort write failed", "key", key, "error", err.Error())
+	}
+}
+
 // projectWriteContext is the resolved write target: the project meta, its
 // owning team, its exact object key, and the object's ETag at read time.
 // The ETag binds the read version to the write — writeProjectMeta performs
 // a conditional write against it, so any concurrent modification between
 // read and write fails with 409 instead of being silently overwritten.
 type projectWriteContext struct {
-	meta *projectMeta
-	team string
-	key  string
-	etag string
+	meta          *projectMeta
+	team          string
+	key           string
+	etag          string
+	crToEffective map[string]string
 }
 
 // readProjectWriteContext resolves the project + key + access check for a
@@ -2925,14 +3847,17 @@ func (h *ProjectHandler) readProjectWriteContext(w http.ResponseWriter, r *http.
 	// first-match would let an id collision mutate the wrong team's project.
 	matches, err := h.resolveProjectMeta(r.Context(), projectID, prefixes, teamFilter, caller, crToEffective)
 	if err != nil {
-		writeK8sError(w, "resolve project meta", err)
+		// resolveProjectMeta only touches object storage: map a store
+		// availability fault to 503 storage_unavailable (state unknown,
+		// retry later), keep the 500 for any other error.
+		writeProjectStorageError(w, err, http.StatusInternalServerError, "resolve project meta: "+err.Error())
 		return nil, true
 	}
 	meta, team, ok := h.resolveSingleProject(w, matches)
 	if !ok {
 		return nil, true
 	}
-	pwc := &projectWriteContext{meta: meta, team: team}
+	pwc := &projectWriteContext{meta: meta, team: team, crToEffective: crToEffective}
 	for _, m := range matches {
 		if m.meta == meta {
 			pwc.key = m.key
@@ -2973,21 +3898,30 @@ func (h *ProjectHandler) PauseProject(w http.ResponseWriter, r *http.Request) {
 	}
 	meta := pwc.meta
 	caller := authpkg.CallerFromContext(r.Context())
+	actor, role := auditCaller(caller)
 	var reqBody struct {
 		Reason string `json:"reason"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&reqBody)
 
-	if meta.Status == "paused" {
+	// Legacy data may carry a padded/cased status (written before the
+	// canonical rule, round 15). The control plane reads it the way the
+	// pause gate does, and both writes below store a canonical value.
+	if normalizedProjectStatus(meta.Status) == "paused" {
 		writeError(w, http.StatusConflict, "project is already paused")
+		appendControlAction(meta, "pause", actor, role, "project is already paused", "error")
+		h.persistControlActionAudit(r.Context(), pwc.key, pwc.etag, meta)
 		return
 	}
 	if meta.Status == "completed" {
 		writeError(w, http.StatusConflict, "cannot pause a completed project")
+		appendControlAction(meta, "pause", actor, role, "cannot pause a completed project", "error")
+		h.persistControlActionAudit(r.Context(), pwc.key, pwc.etag, meta)
 		return
 	}
 	meta.Status = "paused"
 	markAuditFields(meta, authzActor(caller), reqBody.Reason)
+	appendControlAction(meta, "pause", actor, role, reqBody.Reason, "ok")
 	if !h.writeProjectMeta(r.Context(), w, pwc.key, meta, pwc.etag) {
 		return
 	}
@@ -3010,12 +3944,16 @@ func (h *ProjectHandler) ResumeProject(w http.ResponseWriter, r *http.Request) {
 	}
 	meta := pwc.meta
 	caller := authpkg.CallerFromContext(r.Context())
-	if meta.Status != "paused" {
+	actor, role := auditCaller(caller)
+	if normalizedProjectStatus(meta.Status) != "paused" {
 		writeError(w, http.StatusConflict, "project is not paused")
+		appendControlAction(meta, "resume", actor, role, "project is not paused", "error")
+		h.persistControlActionAudit(r.Context(), pwc.key, pwc.etag, meta)
 		return
 	}
 	meta.Status = "active"
 	markAuditFields(meta, authzActor(caller), "")
+	appendControlAction(meta, "resume", actor, role, "", "ok")
 	if !h.writeProjectMeta(r.Context(), w, pwc.key, meta, pwc.etag) {
 		return
 	}
@@ -3057,25 +3995,34 @@ func (h *ProjectHandler) ReplanProject(w http.ResponseWriter, r *http.Request) {
 	}
 	meta := pwc.meta
 	caller := authpkg.CallerFromContext(r.Context())
+	actor, role := auditCaller(caller)
+	replanFail := func(message string) {
+		appendControlAction(meta, "replan", actor, role, message, "error")
+		h.persistControlActionAudit(r.Context(), pwc.key, pwc.etag, meta)
+	}
 	var reqBody struct {
 		Tasks []json.RawMessage `json:"tasks"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
+		replanFail("invalid request body: " + err.Error())
 		return
 	}
 
 	if meta.PlanType != "" && meta.PlanType != "dag" {
 		writeError(w, http.StatusConflict, "replan is only supported for dag plans")
+		replanFail("replan is only supported for dag plans")
 		return
 	}
 	if meta.Status != "active" {
 		writeError(w, http.StatusConflict, "replan requires an active project")
+		replanFail("replan requires an active project")
 		return
 	}
 	for _, t := range meta.Tasks {
 		if t.Status == "in_progress" || t.Status == "submitted" {
 			writeError(w, http.StatusConflict, "project has in-flight tasks; replan is only safe before execution")
+			replanFail("project has in-flight tasks; replan is only safe before execution")
 			return
 		}
 	}
@@ -3083,6 +4030,7 @@ func (h *ProjectHandler) ReplanProject(w http.ResponseWriter, r *http.Request) {
 		for _, t := range meta.Loop.Tasks {
 			if t.Status == "in_progress" || t.Status == "submitted" {
 				writeError(w, http.StatusConflict, "project has in-flight tasks; replan is only safe before execution")
+				replanFail("project has in-flight tasks; replan is only safe before execution")
 				return
 			}
 		}
@@ -3101,23 +4049,26 @@ func (h *ProjectHandler) ReplanProject(w http.ResponseWriter, r *http.Request) {
 	planned, err := normalizeReplanTasks(reqBody.Tasks, previous)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
+		replanFail(err.Error())
 		return
 	}
 	if err := validateTaskGraph(planned); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
+		replanFail(err.Error())
 		return
 	}
 
 	meta.Tasks = planned
 	meta.PlanType = "dag"
 	markAuditFields(meta, authzActor(caller), "")
+	appendControlAction(meta, "replan", actor, role, "", "ok")
 	if !h.writeProjectMeta(r.Context(), w, pwc.key, meta, pwc.etag) {
 		return
 	}
 	h.emitSignalEvent(r.Context(), signalEmitters["ReplanProject"], pwc.team, signalTeamID(meta, pwc.team), meta.ProjectID, "", nil, pwc.key, refBytes(meta), map[string]any{
-		"project_id":  meta.ProjectID,
-		"task_count":  len(planned),
-		"actor":       authzActor(caller),
+		"project_id": meta.ProjectID,
+		"task_count": len(planned),
+		"actor":      authzActor(caller),
 	}, meta.AuditSeq)
 	h.interventionNotify(r.Context(), meta, fmt.Sprintf("📋 项目 %s 已重规划（%d 个任务）", meta.ProjectID, len(planned)))
 	httputil.WriteJSON(w, http.StatusOK, h.buildWorkflow(meta, pwc.team, false, time.Time{}))
@@ -3210,6 +4161,7 @@ func normalizeReplanTasks(raw []json.RawMessage, previous map[string]projectTask
 		}
 		out = append(out, projectTaskMeta{
 			TaskID:       taskID,
+			ParentTaskID: replanParentTaskID(m, prev.ParentTaskID),
 			Title:        title,
 			AssignedTo:   assignee,
 			DependsOn:    deps,
@@ -3280,7 +4232,37 @@ func validateTaskGraph(tasks []projectTaskMeta) error {
 			return err
 		}
 	}
+	byID := map[string]projectTaskMeta{}
+	for _, task := range tasks {
+		byID[task.TaskID] = task
+	}
+	for _, task := range tasks {
+		path := map[string]bool{task.TaskID: true}
+		for parent := task.ParentTaskID; parent != ""; parent = byID[parent].ParentTaskID {
+			if !ids[parent] {
+				return fmt.Errorf("task %s has unknown parent: %s", task.TaskID, parent)
+			}
+			if path[parent] {
+				return fmt.Errorf("task parent cycle detected: %s", parent)
+			}
+			path[parent] = true
+		}
+	}
+	for _, task := range tasks {
+		if task.ParentTaskID != "" && byID[task.ParentTaskID].Status == "completed" && task.Status != "completed" {
+			return fmt.Errorf("task %s has unfinished subtasks", task.ParentTaskID)
+		}
+	}
 	return nil
+}
+
+func replanParentTaskID(raw map[string]any, previous string) string {
+	for _, key := range []string{"parentTaskId", "parent_task_id"} {
+		if value, ok := raw[key]; ok {
+			return strings.TrimSpace(str(value))
+		}
+	}
+	return previous
 }
 
 // firstString returns the first non-empty string among values.
@@ -3309,6 +4291,7 @@ func (h *ProjectHandler) CancelTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	caller := authpkg.CallerFromContext(r.Context())
+	actor, role := auditCaller(caller)
 	teamFilter := r.URL.Query().Get("team")
 	prefixes, crToEffective, err := h.teamProjectPrefixes(r.Context())
 	if err != nil {
@@ -3317,7 +4300,10 @@ func (h *ProjectHandler) CancelTask(w http.ResponseWriter, r *http.Request) {
 	}
 	matches, err := h.resolveProjectMeta(r.Context(), projectID, prefixes, teamFilter, caller, crToEffective)
 	if err != nil {
-		writeK8sError(w, "resolve project meta", err)
+		// resolveProjectMeta only touches object storage: map a store
+		// availability fault to 503 storage_unavailable (state unknown,
+		// retry later), keep the 500 for any other error.
+		writeProjectStorageError(w, err, http.StatusInternalServerError, "resolve project meta: "+err.Error())
 		return
 	}
 	meta, team, ok := h.resolveSingleProject(w, matches)
@@ -3334,12 +4320,18 @@ func (h *ProjectHandler) CancelTask(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := h.checkProjectAccess(caller, team, crToEffective); err != nil {
+		// Denied access is not audited: the 404/403 must stay side-effect
+		// free (writing the meta would betray the project's existence).
 		if _, ok := err.(*accessDeniedError); ok {
 			writeError(w, http.StatusNotFound, "project not found")
 			return
 		}
 		writeError(w, http.StatusForbidden, err.Error())
 		return
+	}
+	cancelFail := func(message string) {
+		appendControlAction(meta, "cancel", actor, role, message, "error")
+		h.persistControlActionAudit(r.Context(), key, etag, meta)
 	}
 
 	var reqBody struct {
@@ -3351,11 +4343,13 @@ func (h *ProjectHandler) CancelTask(w http.ResponseWriter, r *http.Request) {
 	reason := strings.TrimSpace(reqBody.Reason)
 	if reason == "" {
 		writeError(w, http.StatusBadRequest, "reason is required")
+		cancelFail("reason is required")
 		return
 	}
 	replacementTaskID := strings.TrimSpace(reqBody.ReplacementTaskID)
 	if replacementTaskID != "" && !isPlainToken(replacementTaskID) {
 		writeError(w, http.StatusBadRequest, "replacementTaskId must be a plain token (letters, digits, '-', '_', '.')")
+		cancelFail("replacementTaskId must be a plain token (letters, digits, '-', '_', '.')")
 		return
 	}
 
@@ -3378,6 +4372,7 @@ func (h *ProjectHandler) CancelTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if !found {
 		writeError(w, http.StatusNotFound, "task not found in project")
+		cancelFail("task not found in project")
 		return
 	}
 	// A node already cancelled is NOT rejected: it is the retry-convergence
@@ -3385,6 +4380,7 @@ func (h *ProjectHandler) CancelTask(w http.ResponseWriter, r *http.Request) {
 	// task-meta write, and the retry re-writes the idempotent task meta.
 	if isTerminalTaskStatus(nodeStatus) && nodeStatus != "cancelled" {
 		writeError(w, http.StatusConflict, "cannot cancel terminal task: "+nodeStatus)
+		cancelFail("cannot cancel terminal task: " + nodeStatus)
 		return
 	}
 
@@ -3392,15 +4388,25 @@ func (h *ProjectHandler) CancelTask(w http.ResponseWriter, r *http.Request) {
 	// when writing back, then apply the submission fence and cancellation.
 	taskData, err := readTaskMetaFirst(h, r.Context(), taskID, team)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "read task meta: "+err.Error())
+		// A store-availability fault is "retry later" (stable 503), not a
+		// server bug (500): the task meta's state is unknown. The failure
+		// audit entry is still recorded (best-effort) as on other faults.
+		if errors.Is(err, oss.ErrStorageUnavailable) {
+			writeStorageUnavailable(w)
+		} else {
+			writeError(w, http.StatusInternalServerError, "read task meta: "+err.Error())
+		}
+		cancelFail("read task meta: " + err.Error())
 		return
 	}
 	if taskData == nil {
 		writeError(w, http.StatusNotFound, "task meta not found")
+		cancelFail("task meta not found")
 		return
 	}
 	if str(taskData["task_id"]) != taskID || str(taskData["project_id"]) != projectID {
 		writeError(w, http.StatusNotFound, "task meta not found")
+		cancelFail("task meta not found (ownership mismatch)")
 		return
 	}
 	persistedSubmissionID, _ := taskData["submission_id"].(string)
@@ -3408,10 +4414,12 @@ func (h *ProjectHandler) CancelTask(w http.ResponseWriter, r *http.Request) {
 	requestedSubmissionID := strings.TrimSpace(reqBody.SubmissionID)
 	if persistedSubmissionID != "" && requestedSubmissionID == "" {
 		writeError(w, http.StatusConflict, "submissionId is required for the current task submission")
+		cancelFail("submissionId is required for the current task submission")
 		return
 	}
 	if requestedSubmissionID != "" && requestedSubmissionID != persistedSubmissionID {
 		writeError(w, http.StatusConflict, "submissionId does not match the current task submission")
+		cancelFail("submissionId does not match the current task submission")
 		return
 	}
 	if projectCancellation != nil &&
@@ -3419,12 +4427,14 @@ func (h *ProjectHandler) CancelTask(w http.ResponseWriter, r *http.Request) {
 			strings.TrimSpace(projectCancellation.Reason) != reason ||
 			strings.TrimSpace(projectCancellation.ReplacementTaskID) != replacementTaskID) {
 		writeError(w, http.StatusConflict, "cancel task conflicts with persisted project cancellation")
+		cancelFail("cancel task conflicts with persisted project cancellation")
 		return
 	}
 	taskStatus, _ := taskData["status"].(string)
 	taskStatus = strings.TrimSpace(taskStatus)
 	if isTerminalTaskStatus(taskStatus) && taskStatus != "cancelled" {
 		writeError(w, http.StatusConflict, "cannot cancel terminal task: "+taskStatus)
+		cancelFail("cannot cancel terminal task: " + taskStatus)
 		return
 	}
 	persistedReason, _ := taskData["cancel_reason"].(string)
@@ -3437,11 +4447,13 @@ func (h *ProjectHandler) CancelTask(w http.ResponseWriter, r *http.Request) {
 	continuationResolution = strings.TrimSpace(continuationResolution)
 	if hasContinuation && continuationStatus == "resolved" && continuationResolution != "cancelled" {
 		writeError(w, http.StatusConflict, "task continuation already resolved as a different decision")
+		cancelFail("task continuation already resolved as a different decision")
 		return
 	}
 	if taskStatus == "cancelled" && (strings.TrimSpace(persistedReason) != reason ||
 		strings.TrimSpace(persistedReplacementTaskID) != replacementTaskID) {
 		writeError(w, http.StatusConflict, "cancel task conflicts with existing cancellation")
+		cancelFail("cancel task conflicts with existing cancellation")
 		return
 	}
 	fullyResolved := taskStatus == "cancelled" && nodeStatus == "cancelled" &&
@@ -3542,12 +4554,18 @@ func (h *ProjectHandler) CancelTask(w http.ResponseWriter, r *http.Request) {
 		// First attempt: stamp the audit fields, write the project node,
 		// then the task meta.
 		markAuditFields(meta, authzActor(caller), reason)
+		// Success audit: on the first attempt the entry rides the project-node
+		// write below. The retry-convergence branch (nodeStatus already
+		// "cancelled") performs no project write — the first attempt already
+		// recorded the entry — so nothing is appended there (same no-op
+		// discipline as the transition history above).
+		appendControlAction(meta, "cancel", actor, role, reason, "ok")
 		if !h.writeProjectMeta(r.Context(), w, key, meta, etag) {
 			return
 		}
 	}
 	if err := h.oss.PutObject(r.Context(), taskMetaKeys(taskID, team)[0], taskJSON); err != nil {
-		writeError(w, http.StatusInternalServerError, "write task meta: "+err.Error())
+		writeProjectStorageError(w, err, http.StatusInternalServerError, "write task meta: "+err.Error())
 		return
 	}
 	h.emitSignalEvent(r.Context(), signalEmitters["CancelTask"], team, signalTeamID(meta, team), meta.ProjectID, taskID, nil, taskMetaKeys(taskID, team)[0], taskJSON, map[string]any{
@@ -3676,7 +4694,10 @@ func (h *ProjectHandler) CreateProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "project already exists: "+projectID)
 		return
 	} else if !errors.Is(err, os.ErrNotExist) {
-		writeError(w, http.StatusInternalServerError, "stat project meta: "+err.Error())
+		// A store-availability fault leaves existence unknown — the
+		// 409 conflict and the 404-adjacent "not yet" are both unprovable,
+		// so the create answers retry-later (503) instead of a 500.
+		writeProjectStorageError(w, err, http.StatusInternalServerError, "stat project meta: "+err.Error())
 		return
 	}
 
@@ -3705,7 +4726,7 @@ func (h *ProjectHandler) CreateProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.oss.PutObject(r.Context(), key, data); err != nil {
-		writeError(w, http.StatusInternalServerError, "write project meta: "+err.Error())
+		writeProjectStorageError(w, err, http.StatusInternalServerError, "write project meta: "+err.Error())
 		return
 	}
 	h.interventionNotify(r.Context(), meta, fmt.Sprintf("🆕 项目 %s 已创建", projectID))
@@ -3751,8 +4772,11 @@ func (h *ProjectHandler) CompleteProject(w http.ResponseWriter, r *http.Request)
 	}
 	meta := pwc.meta
 	caller := authpkg.CallerFromContext(r.Context())
+	actor, role := auditCaller(caller)
 	if meta.Status == "completed" {
 		writeError(w, http.StatusConflict, "project is already completed")
+		appendControlAction(meta, "complete", actor, role, "project is already completed", "error")
+		h.persistControlActionAudit(r.Context(), pwc.key, pwc.etag, meta)
 		return
 	}
 	graphTasks := meta.Tasks
@@ -3761,7 +4785,10 @@ func (h *ProjectHandler) CompleteProject(w http.ResponseWriter, r *http.Request)
 	}
 	for _, t := range graphTasks {
 		if !isTerminalTaskStatus(t.Status) {
-			writeError(w, http.StatusConflict, "project has non-terminal tasks (status: "+t.Status+")")
+			message := "project has non-terminal tasks (status: " + t.Status + ")"
+			writeError(w, http.StatusConflict, message)
+			appendControlAction(meta, "complete", actor, role, message, "error")
+			h.persistControlActionAudit(r.Context(), pwc.key, pwc.etag, meta)
 			return
 		}
 	}
@@ -3770,6 +4797,7 @@ func (h *ProjectHandler) CompleteProject(w http.ResponseWriter, r *http.Request)
 		meta.Loop.Status = "completed"
 	}
 	markAuditFields(meta, authzActor(caller), "")
+	appendControlAction(meta, "complete", actor, role, "", "ok")
 	if !h.writeProjectMeta(r.Context(), w, pwc.key, meta, pwc.etag) {
 		return
 	}

@@ -54,7 +54,8 @@ wait_for_session_stable 5 60
 
 # Snapshot metrics baseline before sending message (to calculate delta later)
 METRICS_BASELINE=$(snapshot_baseline)
-TEST_WORKER_RUNTIME="${AGENTTEAMS_DEFAULT_WORKER_RUNTIME:-openclaw}"
+TEST_WORKER_RUNTIME="${AGENTTEAMS_DEFAULT_WORKER_RUNTIME:-qwenpaw}"
+TEST_WORKER_MODEL="${AGENTTEAMS_DEFAULT_MODEL:-$(exec_in_agent printenv AGENTTEAMS_DEFAULT_MODEL 2>/dev/null)}"
 
 # Send create worker request.
 #
@@ -68,12 +69,13 @@ TEST_WORKER_RUNTIME="${AGENTTEAMS_DEFAULT_WORKER_RUNTIME:-openclaw}"
 # confirmation, so the test exercises actual Worker creation rather than the
 # LLM's confirmation-loop behavior.
 #
-# The runtime is explicit for the same reason: CI matrix runtime must win over
-# any rendered fallback text the Manager may have cached in its workspace.
+# The runtime and model policy are explicit. CI selects the runtime, and the
+# CLI must use the installed default model when the request omits a model ID.
 matrix_send_message "${ADMIN_TOKEN}" "${DM_ROOM}" \
     "Please create a new Worker now using these exact values — do not ask me to confirm any of them:
 - name: alice
 - runtime: ${TEST_WORKER_RUNTIME} (use this exact runtime; do not reinterpret it as the install default)
+- model: use the configured default by omitting --model
 - SOUL/role: Frontend developer specializing in modern web frameworks, responsive design, and clean UI implementation
 - skills: github-operations (file-sync / task-progress / project-participation are auto-included, no need to ask)
 
@@ -109,12 +111,12 @@ fi
 
 log_section "Verify Infrastructure"
 
-# Check Worker openclaw.json has memorySearch config (only if embedding model is configured)
+# Check Worker openclaw.json has memory.search config (only if embedding model is configured)
 minio_setup
 ALICE_OPENCLAW=$(minio_read_file "agents/alice/openclaw.json" 2>/dev/null || echo "{}")
-MEMORY_SEARCH_MODEL=$(echo "${ALICE_OPENCLAW}" | jq -r '.agents.defaults.memorySearch.model // empty' 2>/dev/null)
+MEMORY_SEARCH_MODEL=$(echo "${ALICE_OPENCLAW}" | jq -r '.memory.search.model // empty' 2>/dev/null)
 if [ -n "${AGENTTEAMS_EMBEDDING_MODEL}" ] && [ -n "${ALICE_OPENCLAW}" ] && [ "${ALICE_OPENCLAW}" != "{}" ]; then
-    assert_not_empty "${MEMORY_SEARCH_MODEL}" "Worker openclaw.json has memorySearch.model configured"
+    assert_not_empty "${MEMORY_SEARCH_MODEL}" "Worker openclaw.json has memory.search.model configured"
     log_info "Worker embedding model: ${MEMORY_SEARCH_MODEL}"
 fi
 
@@ -156,13 +158,23 @@ minio_wait_for_file "agents/alice/SOUL.md" 60
 ALICE_SOUL_EXISTS=$?
 assert_eq "0" "${ALICE_SOUL_EXISTS}" "Worker Alice SOUL.md exists in MinIO"
 
-ALICE_SOUL=$(minio_read_file "agents/alice/SOUL.md")
+# Runtime readiness can precede the Manager's separate role update. Wait for
+# the requested content, rather than asserting against the bootstrap SOUL.
+for _ in $(seq 1 60); do
+    ALICE_SOUL=$(minio_read_file "agents/alice/SOUL.md" 2>/dev/null || true)
+    echo "${ALICE_SOUL}" | grep -qi "frontend" && break
+    sleep 1
+done
 assert_contains_i "${ALICE_SOUL}" "frontend" "Alice's SOUL.md mentions frontend"
 
 ALICE_WORKER_JSON=$(exec_in_agent agt get workers alice -o json 2>/dev/null || echo "{}")
 ALICE_RUNTIME=$(echo "${ALICE_WORKER_JSON}" | jq -r '.runtime // empty')
 assert_eq "${TEST_WORKER_RUNTIME}" "${ALICE_RUNTIME}" \
     "Worker Alice runtime matches test matrix (got: '${ALICE_RUNTIME}', want: '${TEST_WORKER_RUNTIME}')"
+if [ -n "${TEST_WORKER_MODEL}" ]; then
+    ALICE_MODEL=$(echo "${ALICE_WORKER_JSON}" | jq -r '.model // empty')
+    assert_eq "${TEST_WORKER_MODEL}" "${ALICE_MODEL}" "Worker Alice uses the configured default model"
+fi
 
 log_section "Start Worker Container"
 

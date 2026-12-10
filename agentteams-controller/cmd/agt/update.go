@@ -23,16 +23,18 @@ func updateCmd() *cobra.Command {
 
 func updateWorkerCmd() *cobra.Command {
 	var (
-		name       string
-		model      string
-		runtime    string
-		image      string
-		identity   string
-		soul       string
-		skills     string
-		packageURI string
-		expose     string
-		state      string
+		name                    string
+		model                   string
+		runtime                 string
+		image                   string
+		identity                string
+		soul                    string
+		skills                  string
+		packageURI              string
+		expose                  string
+		state                   string
+		llmHeartbeatEnabled     bool
+		autonomousChecksEnabled bool
 	)
 
 	cmd := &cobra.Command{
@@ -41,7 +43,7 @@ func updateWorkerCmd() *cobra.Command {
 		Long: `Update an existing Worker resource. Only specified fields are changed.
 
   agt update worker --name alice --model claude-sonnet-4-6
-  agt update worker --name alice --image agentteams/agentteams-worker:v1.2.0
+  agt update worker --name alice --image agentteams/agentteams-harness-openclaw:v1.2.0
   agt update worker --name alice --skills github-operations,code-review
   To update CPU/memory resources, use a YAML manifest and pass it with 'agt apply -f worker.yaml'.
   To update mcpServers, use a YAML manifest and pass it with 'agt apply -f worker.yaml'.`,
@@ -59,6 +61,12 @@ func updateWorkerCmd() *cobra.Command {
 			}
 
 			req := map[string]interface{}{}
+			if cmd.Flags().Changed("llm-heartbeat-enabled") {
+				req["llmHeartbeatEnabled"] = llmHeartbeatEnabled
+			}
+			if cmd.Flags().Changed("autonomous-checks-enabled") {
+				req["autonomousChecksEnabled"] = autonomousChecksEnabled
+			}
 			setIfNotEmpty(req, "model", model)
 			setIfNotEmpty(req, "runtime", runtime)
 			setIfNotEmpty(req, "image", image)
@@ -92,8 +100,10 @@ func updateWorkerCmd() *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&name, "name", "", "Worker name (required)")
+	cmd.Flags().BoolVar(&autonomousChecksEnabled, "autonomous-checks-enabled", false, "Enable or disable model-driven autonomous checks")
+	cmd.Flags().BoolVar(&llmHeartbeatEnabled, "llm-heartbeat-enabled", false, "Compatibility alias for autonomous checks")
 	cmd.Flags().StringVar(&model, "model", "", "LLM model ID")
-	cmd.Flags().StringVar(&runtime, "runtime", "", "Agent runtime (openclaw|copaw|qwenpaw|hermes|openhuman|deepseek-harness)")
+	cmd.Flags().StringVar(&runtime, "runtime", "", "Agent runtime (qwenpaw|codex|claudecode|hermes|deepseek-harness|openhuman|copaw|openclaw); OpenClaw is legacy and not recommended")
 	cmd.Flags().StringVar(&image, "image", "", "Container image override")
 	cmd.Flags().StringVar(&identity, "identity", "", "Worker identity description")
 	cmd.Flags().StringVar(&soul, "soul", "", "Worker SOUL.md content")
@@ -110,13 +120,14 @@ func updateWorkerCmd() *cobra.Command {
 
 func updateTeamCmd() *cobra.Command {
 	var (
-		name                 string
-		teamName             string
-		description          string
-		leaderName           string
-		leaderHeartbeatEvery string
-		workers              string
-		peerMentions         bool
+		name                  string
+		teamName              string
+		description           string
+		leaderName            string
+		leaderHeartbeatEvery  string
+		workers               string
+		peerMentions          bool
+		allowLeaderPromptEdit bool
 	)
 
 	cmd := &cobra.Command{
@@ -153,6 +164,9 @@ Create or update each Worker separately to configure its runtime fields.`,
 			if cmd.Flags().Changed("peer-mentions") {
 				req["peerMentions"] = peerMentions
 			}
+			if cmd.Flags().Changed("allow-leader-prompt-edit") {
+				req["allowLeaderPromptEdit"] = allowLeaderPromptEdit
+			}
 
 			if len(req) == 0 {
 				return fmt.Errorf("at least one field must be specified for update")
@@ -175,6 +189,7 @@ Create or update each Worker separately to configure its runtime fields.`,
 	cmd.Flags().StringVar(&leaderHeartbeatEvery, "leader-heartbeat-every", "", "Leader heartbeat interval (e.g. 30m)")
 	cmd.Flags().StringVar(&workers, "workers", "", "Comma-separated existing Worker resource names")
 	cmd.Flags().BoolVar(&peerMentions, "peer-mentions", true, "Allow Team Workers to mention peers")
+	cmd.Flags().BoolVar(&allowLeaderPromptEdit, "allow-leader-prompt-edit", false, "Allow authorized requests for the Leader to edit its own or a team Worker's prompt")
 	return cmd
 }
 
@@ -232,7 +247,7 @@ func updateManagerCmd() *cobra.Command {
 	cmd.Flags().StringVar(&name, "name", "", "Manager name (required)")
 	cmd.Flags().StringVar(&model, "model", "", "LLM model ID")
 	cmd.Flags().StringVar(&modelProvider, "model-provider", "", "LLM provider name (empty clears the binding)")
-	cmd.Flags().StringVar(&runtime, "runtime", "", "Agent runtime (openclaw|copaw|hermes|openhuman)")
+	cmd.Flags().StringVar(&runtime, "runtime", "", "Agent runtime (openclaw|copaw|qwenpaw|hermes|deepseek-harness|openhuman|codex|claudecode)")
 	cmd.Flags().StringVar(&image, "image", "", "Container image override")
 	cmd.Flags().StringVar(&soul, "soul", "", "Manager SOUL.md content")
 	return cmd

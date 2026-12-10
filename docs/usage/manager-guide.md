@@ -31,18 +31,18 @@ The Manager is configured via environment variables set during installation. The
 | `AGENTTEAMS_PORT_CONSOLE` | No | `18001` | Host port for Higress console |
 | `AGENTTEAMS_PORT_ELEMENT_WEB` | No | `18088` | Host port for Element Web direct access |
 | `AGENTTEAMS_GITHUB_TOKEN` | No | - | GitHub PAT for MCP Server |
-| `AGENTTEAMS_WORKER_IMAGE` | No | `agentteams/worker-agent:latest` | Worker Docker image for direct creation |
+| `AGENTTEAMS_WORKER_IMAGE` | No | `agentteams/agentteams-harness-openclaw:latest` | Worker Docker image for direct creation |
 | `AGENTTEAMS_WORKSPACE_DIR` | No | `~/agentteams-manager` | Host directory for Manager workspace (bind-mounted to `/root/manager-workspace`) |
 | `AGENTTEAMS_DATA_DIR` | No | `agentteams-data` | Docker volume name for persistent data |
 | `AGENTTEAMS_MOUNT_SOCKET` | No | `1` | Mount container runtime socket for direct Worker creation |
 | `AGENTTEAMS_YOLO` | No | - | Set to `1` to enable YOLO mode (autonomous decisions, no interactive prompts) |
-| `AGENTTEAMS_MANAGER_RUNTIME` | No | `qwenpaw` | Manager engine: **`qwenpaw`** (default, `agentteams-manager-qwenpaw` image) or **`openclaw`** (`agentteams-manager` image). Hermes is supported for **Workers** only, not as a Manager runtime. |
+| `AGENTTEAMS_MANAGER_RUNTIME` | No | `qwenpaw` | Manager Harness: `qwenpaw` (default), `hermes`, `deepseek-harness`, or `openhuman`. |
 
-The user-facing Manager runtime choices remain **CoPaw** and **OpenClaw**. The startup entrypoint treats `copaw` as a compatibility alias for `qwenpaw`: the local installer currently writes `copaw`, while Helm uses `qwenpaw`; both select the CoPaw/QwenPaw Python Manager image.
+Manager runtime choices are `qwenpaw`, `openclaw`, `hermes`, `deepseek-harness`, and `openhuman`. `copaw` remains a compatibility alias for the QwenPaw Manager. Each runtime uses the same Harness image and entrypoint as its Workers and Leaders; role prompts, credentials, and permissions come from the controller. Set `manager.runtime` in Helm; the local installer's interactive choices are QwenPaw and OpenClaw. An explicit Manager image override must support this role contract.
 
 ### QwenPaw Manager (`AGENTTEAMS_MANAGER_RUNTIME=qwenpaw`)
 
-When you choose the QwenPaw Manager at install time, the controller runs the **`agentteams-manager-qwenpaw`** image instead of the OpenClaw-based **`agentteams-manager`**. Behavior is the same role (coordinate Workers/Teams over Matrix, drive Higress/MCP flows); only the agent engine and config layout differ (Python QwenPaw vs Node OpenClaw). Multi-channel setup and skills follow the QwenPaw workspace conventions under `/root/manager-workspace`.
+The controller runs the shared QwenPaw Harness with the Manager role under `/root/manager-workspace`. Core v1.2.7 uses `agentteams-harness-qwenpaw`; dedicated Manager images are no longer published. The Manager coordinates resources and delegates work to Leaders; it does not acquire Leader workflow tools merely by changing its Harness. The other Harnesses follow the same role boundary and can use `agt message` for cross-room handoffs.
 
 ### Customizing the Manager Agent
 
@@ -157,8 +157,8 @@ The Manager and Worker OpenClaw instances use **type-based session policies**:
 ```json
 "session": {
   "resetByType": {
-    "dm":    { "mode": "daily", "atHour": 4 },
-    "group": { "mode": "daily", "atHour": 4 }
+    "direct": { "mode": "daily", "atHour": 4 },
+    "group":  { "mode": "daily", "atHour": 4 }
   }
 }
 ```
@@ -247,6 +247,14 @@ curl -s http://127.0.0.1:18001/
 - **Element Web**: http://127.0.0.1:18088 — IM (direct host port), or via gateway hostname `http://matrix-client-local.agentteams.io:18080` when `*-local.agentteams.io` resolves to localhost
 - **MinIO**: embedded install keeps MinIO **inside** `agentteams-controller` (no default host publish). Use `mc` from that container, the MinIO API through internal URLs, or browse objects if you add a console route yourself
 - **OpenClaw control UI** (OpenClaw Manager): http://127.0.0.1:18888
+  - The host console port is published to the manager container's nginx on 18888, which reverse-proxies to the gateway at `127.0.0.1:18799`. The proxy deliberately sets no forwarding headers (Host/X-Real-IP) and injects the gateway token into the URL hash (`#token=...`).
+  - Since OpenClaw v2026.10.9 the Control UI requires a device identity; the browser provisions one automatically in pure JavaScript (plain HTTP works, no TLS needed). Behaviour by entry point:
+
+    | Entry point | First open after upgrading to v2026.10.9 |
+    |---|---|
+    | Host localhost (e.g. `http://127.0.0.1:18888`) | Seamless — the gateway sees a loopback connection, so pairing is auto-approved (no manual step) |
+    | Container IP / LAN address / custom hostname | One-time device approval: read the pending id with `docker exec agentteams-manager openclaw devices list`, then `docker exec agentteams-manager openclaw devices approve <requestId>` (or approve in the Devices UI; `--latest` only previews the request and exits 1) |
+    | Token-only programmatic WS client | No longer accepted — a device identity is required, like any other client |
 
 ## Backup and Recovery
 
@@ -297,7 +305,7 @@ facilitating file transfer and processing workflows with path consistency.
 
 ```bash
 # Example 1: Install with home directory sharing (recommended)
-AGENTTEAMS_LLM_API_KEY=your-key-here ./install/agentteams-install.sh manager
+AGENTTEAMS_LLM_API_KEY=your-key-here bash <(curl -fsSL https://agentteams.cloud/install.sh) manager
 
 # Example 2: Place files in home directory for agent access
 mkdir -p ~/project-inputs/

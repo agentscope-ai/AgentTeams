@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""Exercise publishing orchestration without building or contacting a registry."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+import yaml
+
+SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/release/build-harness-platform.sh'
+
+class HarnessPublicationTest(unittest.TestCase):
+    def test_standard_release_uses_six_selected_harnesses(self):
+        workflow = yaml.safe_load((SCRIPT.parents[2] / '.github/workflows/publish-harnesses.yml').read_text())
+        script = workflow['jobs']['prepare']['steps'][0]['run']
+        expected = ['qwenpaw', 'hermes', 'deepseek', 'openhuman', 'codex', 'claudecode']
+        self.assertIn("runtimes='" + json.dumps(expected, separators=(',', ':')) + "'", script)
+        options = workflow[True]['workflow_dispatch']['inputs']['runtime']['options']
+        self.assertNotIn('opencode', options)
+        self.assertNotIn('qoder', options)
+        self.assertEqual(options[-1], 'openclaw')
+
+    def test_staging_only_build_cannot_publish_release_tags(self):
+        workflow = yaml.safe_load((SCRIPT.parents[2] / '.github/workflows/publish-harnesses.yml').read_text())
+        inputs = workflow[True]['workflow_dispatch']['inputs']
+        self.assertEqual(inputs['publish']['type'], 'boolean')
+        self.assertTrue(inputs['publish']['default'])
+        self.assertEqual(workflow['jobs']['publish']['if'], 'inputs.publish')
+
+    def exercise(self, runtime, fail_smoke=False, fail_harness_smoke=False, bwrap=False):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            log = root / 'calls.jsonl'
+            tool = '#!' + sys.executable + '''
+import json, os, sys
+with open(os.environ['CALL_LOG'], 'a') as out:
+    out.write(json.dumps([os.path.basename(sys.argv[0]), *sys.argv[1:]]) + '\\n')
+if os.path.basename(sys.argv[0]) == 'git': print('candidate-sha')
+if '/usr/bin/bwrap' in ' '.join(sys.argv) and sys.argv[1:2] == ['run']: print(os.environ.get('BWRAP', '0'))
+if os.environ.get('FAIL_SMOKE') == '1' and sys.argv[1:2] == ['run']: sys.exit(9)
+if os.environ.get('FAIL_HARNESS_SMOKE') == '1' and sys.argv[1:4] == ['-C', 'deepseek-harness', 'smoke']: sys.exit(10)
+'''
+            for name in ['docker', 'make', 'git']:
+                (root / name).write_text(tool)
+                (root / name).chmod(0o755)
+            env = {**os.environ, 'PATH': str(root) + ':' + os.environ['PATH'],
+                   'BWRAP': str(int(bwrap)), 'CALL_LOG': str(log), 'REGISTRY': 'registry.test',
+                   'RELEASE_VERSION': 'v1.2.7', 'FAIL_SMOKE': str(int(fail_smoke)),
+                   'FAIL_HARNESS_SMOKE': str(int(fail_harness_smoke))}
+            result = subprocess.run(['bash', str(SCRIPT), runtime, 'candidate-arm64',
+                                     'linux/arm64', 'registry.test/controller@sha256:123'],
+                                    env=env, capture_output=True, text=True)
+            calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+            return result.returncode, calls
+
+    def test_all_six_names_and_smoke_before_push(self):
+        for runtime in ['openclaw', 'qwenpaw', 'hermes', 'deepseek', 'openhuman', 'codex', 'claudecode']:
+            with self.subTest(runtime=runtime):
+                code, calls = self.exercise(runtime)
+                self.assertEqual(code, 0)
+                self.assertEqual(calls[-1], ['docker', 'push',
+                    f'registry.test/agentteams/agentteams-harness-{runtime}:candidate-arm64'])
+                self.assertTrue(any(c[:2] == ['docker', 'run'] for c in calls[:-1]))
+                self.assertIn('--label io.agentteams.harness.version=v1.2.7', ' '.join(
+                    arg for call in calls for arg in call))
+                self.assertNotIn('agentteams-manager', json.dumps(calls))
+
+    def test_deepseek_requires_the_harness_smoke_before_push(self):
+        smoke = ['make', '-C', 'deepseek-harness', 'smoke',
+                 'IMAGE=registry.test/agentteams/agentteams-harness-deepseek', 'VERSION=candidate-arm64']
+        code, calls = self.exercise('deepseek')
+        self.assertEqual(code, 0)
+        self.assertEqual(calls[-2], smoke)
+        code, calls = self.exercise('deepseek', fail_harness_smoke=True)
+        self.assertEqual(code, 10)
+        self.assertEqual(calls[-1], smoke)
+        self.assertFalse(any(c[:2] == ['docker', 'push'] for c in calls))
+
+    def test_openclaw_uses_the_last_compatibility_base(self):
+        code, calls = self.exercise('openclaw')
+        self.assertEqual(code, 0)
+        build = next(call for call in calls if call[0] == 'make')
+        self.assertIn('OPENCLAW_BASE_VERSION=v1.2.8', build)
+
+    def test_label_follows_helper_in_each_image(self):
+        for runtime in ['codex', 'hermes']:
+            for present in [False, True]:
+                with self.subTest(runtime=runtime, present=present):
+                    code, calls = self.exercise(runtime, bwrap=present)
+                    self.assertEqual(code, 0)
+                    self.assertTrue(any('io.agentteams.harness.bwrap=' + str(int(present)) in c for c in calls))
+
+    def test_failed_smoke_never_pushes(self):
+        code, calls = self.exercise('qwenpaw', fail_smoke=True)
+        self.assertNotEqual(code, 0)
+        self.assertFalse(any(c[:2] == ['docker', 'push'] for c in calls))
+
+    def test_codex_source_build_uses_the_same_controller(self):
+        code, calls = self.exercise('codex')
+        self.assertEqual(code, 0)
+        source_build = next(call for call in calls if call[:2] == ['docker', 'build'] and call[-1] == 'codex-harness')
+        self.assertIn('AGENTTEAMS_CONTROLLER_IMAGE=registry.test/controller@sha256:123', source_build)
+
+    def test_unknown_runtime_never_builds_or_pushes(self):
+        code, calls = self.exercise('unknown')
+        self.assertNotEqual(code, 0)
+        self.assertFalse(any(c[0] in ['make', 'docker'] for c in calls))
+
+if __name__ == '__main__':
+    unittest.main()

@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
@@ -13,7 +15,9 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/gateway"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/matrix"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/kubernetes"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
@@ -48,7 +52,11 @@ type WorkerDeprovisionRequest struct {
 
 // TeamRoomRequest describes rooms to create for a team.
 type TeamRoomRequest struct {
+	LeaderDMRoomID       string // reuse the Team-owned conversation during Leader replacement
+	LeaderDMRecipient    string // previous Human binding; never reuse another user's DM
+	AdminUID             string
 	TeamName             string
+	TeamAliasName        string
 	LeaderName           string
 	LeaderCredentialName string
 	WorkerNames          []string
@@ -90,6 +98,7 @@ type ProvisionerConfig struct {
 	MatrixConfig matrix.Config
 	Gateway      gateway.Client
 	OSSAdmin     oss.StorageAdminClient // nil in incluster/cloud mode
+	WorkerReader client.Reader
 	Creds        CredentialStore
 	K8sClient    kubernetes.Interface
 	KubeMode     string
@@ -154,6 +163,7 @@ type Provisioner struct {
 	matrixConfig   matrix.Config
 	gateway        gateway.Client
 	ossAdmin       oss.StorageAdminClient
+	workerReader   client.Reader
 	creds          CredentialStore
 	k8sClient      kubernetes.Interface
 	kubeMode       string
@@ -168,6 +178,7 @@ type Provisioner struct {
 	managerPassword   string
 	managerGatewayKey string
 	managerEnabled    bool
+	managerStorageMu  sync.Mutex
 
 	// aiGatewayURL is the data-plane base URL used by IsManagerLLMAuthReady.
 	// Empty in tests / unconfigured deploys; the probe treats empty as
@@ -188,6 +199,7 @@ func NewProvisioner(cfg ProvisionerConfig) *Provisioner {
 		matrixConfig:      cfg.MatrixConfig,
 		gateway:           cfg.Gateway,
 		ossAdmin:          cfg.OSSAdmin,
+		workerReader:      cfg.WorkerReader,
 		creds:             cfg.Creds,
 		k8sClient:         cfg.K8sClient,
 		kubeMode:          cfg.KubeMode,
@@ -378,10 +390,7 @@ func (p *Provisioner) ProvisionWorker(ctx context.Context, req WorkerProvisionRe
 		if err := p.ossAdmin.EnsureUser(ctx, workerName, creds.MinIOPassword); err != nil {
 			return nil, fmt.Errorf("MinIO user creation failed: %w", err)
 		}
-		if err := p.ossAdmin.EnsurePolicy(ctx, oss.PolicyRequest{
-			WorkerName: workerName,
-			TeamName:   req.TeamName,
-		}); err != nil {
+		if err := p.ensureWorkerStoragePolicy(ctx, credentialName, workerName, req.TeamName); err != nil {
 			return nil, fmt.Errorf("MinIO policy creation failed: %w", err)
 		}
 	}
@@ -497,6 +506,16 @@ func (p *Provisioner) ProvisionWorker(ctx context.Context, req WorkerProvisionRe
 			logger.Info("worker joined own room", "name", workerName, "roomID", roomID)
 		}
 	}
+	// A standalone Worker room is also the Manager-to-Leader handoff route
+	// when that Worker later leads a Team. Accept the configured authority's
+	// existing invitation using its own token before a Task can use the room.
+	if authorityID == managerMatrixID && p.managerEnabled {
+		if token, err := p.AgentMatrixToken(ctx, "manager", "default"); err == nil {
+			if err := p.matrix.JoinRoom(ctx, roomID, token); err != nil {
+				logger.Error(err, "failed to join Manager into its Worker room (non-fatal)", "name", workerName, "roomID", roomID)
+			}
+		}
+	}
 
 	// Step 5: Gateway consumer and authorization
 	logger.Info("creating gateway consumer", "consumer", consumerName)
@@ -605,6 +624,16 @@ func (p *Provisioner) ensureMatrixToken(ctx context.Context, matrixUsername stri
 // worker/manager, bypassing the cache. Called when the caller reports a 401
 // from the homeserver. Persists the new token to the credential store.
 func (p *Provisioner) ForceRefreshMatrixToken(ctx context.Context, name string) (*RefreshResult, error) {
+	return p.forceRefreshMatrixToken(ctx, name, name)
+}
+
+// ForceRefreshManagerMatrixToken preserves the Manager CR credential owner
+// while logging in as its stable Matrix runtime identity.
+func (p *Provisioner) ForceRefreshManagerMatrixToken(ctx context.Context, name string) (*RefreshResult, error) {
+	return p.forceRefreshMatrixToken(ctx, name, "manager")
+}
+
+func (p *Provisioner) forceRefreshMatrixToken(ctx context.Context, name, matrixUsername string) (*RefreshResult, error) {
 	creds, err := p.creds.Load(ctx, name)
 	if err != nil {
 		return nil, fmt.Errorf("load credentials for %s: %w", name, err)
@@ -618,9 +647,9 @@ func (p *Provisioner) ForceRefreshMatrixToken(ctx context.Context, name string) 
 
 	var tok string
 	if p.MatrixAppServiceEnabled() {
-		tok, err = p.matrix.LoginAppServiceUser(ctx, name)
+		tok, err = p.matrix.LoginAppServiceUser(ctx, matrixUsername)
 	} else {
-		tok, err = p.matrix.Login(ctx, name, creds.MatrixPassword)
+		tok, err = p.matrix.Login(ctx, matrixUsername, creds.MatrixPassword)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("re-login for %s: %w", name, err)
@@ -666,10 +695,7 @@ func (p *Provisioner) RefreshWorkerCredentials(ctx context.Context, credentialNa
 		if err := p.ossAdmin.EnsureUser(ctx, workerName, creds.MinIOPassword); err != nil {
 			return nil, fmt.Errorf("MinIO user refresh failed: %w", err)
 		}
-		if err := p.ossAdmin.EnsurePolicy(ctx, oss.PolicyRequest{
-			WorkerName: workerName,
-			TeamName:   teamName,
-		}); err != nil {
+		if err := p.ensureWorkerStoragePolicy(ctx, credentialName, workerName, teamName); err != nil {
 			return nil, fmt.Errorf("MinIO policy refresh failed: %w", err)
 		}
 	}
@@ -684,6 +710,81 @@ func (p *Provisioner) RefreshWorkerCredentials(ctx context.Context, credentialNa
 
 func (p *Provisioner) loadWorkerCredentials(ctx context.Context, credentialName string) (*WorkerCredentials, error) {
 	return p.creds.Load(ctx, credentialName)
+}
+
+func (p *Provisioner) ensureWorkerStoragePolicy(ctx context.Context, credentialName, workerName, teamName string) error {
+	req := oss.PolicyRequest{WorkerName: workerName, TeamName: teamName}
+	if p.workerReader != nil {
+		var worker v1beta1.Worker
+		err := p.workerReader.Get(ctx, client.ObjectKey{Namespace: p.namespace, Name: credentialName}, &worker)
+		if err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("read Worker prompt policy: %w", err)
+		}
+		req.ProtectWorkspacePrompt = worker.Annotations[v1beta1.AnnotationPromptSource] == v1beta1.PromptSourceWorkspace ||
+			worker.Annotations[v1beta1.AnnotationPromptMigrationGuard] == "true"
+	}
+	if err := p.ossAdmin.EnsurePolicy(ctx, req); err != nil {
+		return err
+	}
+	if !req.ProtectWorkspacePrompt || !p.managerEnabled {
+		return nil
+	}
+	var manager v1beta1.Manager
+	err := p.workerReader.Get(ctx, client.ObjectKey{Namespace: p.namespace, Name: "default"}, &manager)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read Manager for Worker prompt protection: %w", err)
+	}
+	if p.controllerName != "" && manager.Labels[v1beta1.LabelController] != p.controllerName {
+		return nil
+	}
+	credentials, err := p.creds.Load(ctx, manager.Name)
+	if err != nil {
+		return fmt.Errorf("read Manager storage credentials: %w", err)
+	}
+	if credentials == nil || credentials.MinIOPassword == "" {
+		return nil
+	}
+	return p.ensureManagerStoragePolicy(ctx, manager.Name)
+}
+
+// Manager credentials can write to every Agent workspace. Protect the same
+// canonical objects in that policy, including the Manager's own prompt.
+func (p *Provisioner) ensureManagerStoragePolicy(ctx context.Context, managerName string) error {
+	p.managerStorageMu.Lock()
+	defer p.managerStorageMu.Unlock()
+
+	req := oss.PolicyRequest{WorkerName: managerName, IsManager: true}
+	if p.workerReader != nil {
+		var manager v1beta1.Manager
+		err := p.workerReader.Get(ctx, client.ObjectKey{Namespace: p.namespace, Name: managerName}, &manager)
+		if err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("read Manager prompt policy: %w", err)
+		}
+		if manager.Annotations[v1beta1.AnnotationPromptSource] == v1beta1.PromptSourceWorkspace ||
+			manager.Annotations[v1beta1.AnnotationPromptMigrationGuard] == "true" {
+			req.ProtectedPromptNames = append(req.ProtectedPromptNames, "manager")
+		}
+		var workers v1beta1.WorkerList
+		options := []client.ListOption{client.InNamespace(p.namespace)}
+		if p.controllerName != "" {
+			options = append(options, client.MatchingLabels{v1beta1.LabelController: p.controllerName})
+		}
+		if err := p.workerReader.List(ctx, &workers, options...); err != nil {
+			return fmt.Errorf("list Worker prompt policies: %w", err)
+		}
+		for _, worker := range workers.Items {
+			if worker.Annotations[v1beta1.AnnotationPromptSource] == v1beta1.PromptSourceWorkspace ||
+				worker.Annotations[v1beta1.AnnotationPromptMigrationGuard] == "true" {
+				req.ProtectedPromptNames = append(req.ProtectedPromptNames, worker.Spec.EffectiveWorkerName(worker.Name))
+			}
+		}
+		slices.Sort(req.ProtectedPromptNames)
+		req.ProtectedPromptNames = slices.Compact(req.ProtectedPromptNames)
+	}
+	return p.ossAdmin.EnsurePolicy(ctx, req)
 }
 
 // RefreshManagerCredentials loads persisted credentials for the Manager and
@@ -710,10 +811,7 @@ func (p *Provisioner) RefreshManagerCredentials(ctx context.Context, managerName
 		if err := p.ossAdmin.EnsureUser(ctx, managerName, creds.MinIOPassword); err != nil {
 			return nil, fmt.Errorf("MinIO Manager user refresh failed: %w", err)
 		}
-		if err := p.ossAdmin.EnsurePolicy(ctx, oss.PolicyRequest{
-			WorkerName: managerName,
-			IsManager:  true,
-		}); err != nil {
+		if err := p.ensureManagerStoragePolicy(ctx, managerName); err != nil {
 			return nil, fmt.Errorf("MinIO Manager policy refresh failed: %w", err)
 		}
 	}
@@ -813,6 +911,10 @@ func (p *Provisioner) ProvisionTeamRooms(ctx context.Context, req TeamRoomReques
 	}
 
 	teamMeta := teamRoomMeta(req, teamAdminID, leaderMatrixID, p.matrix.UserID)
+	teamAliasName := req.TeamAliasName
+	if teamAliasName == "" {
+		teamAliasName = req.TeamName
+	}
 	teamRoom, err := p.matrix.CreateRoom(ctx, matrix.CreateRoomRequest{
 		Name:          fmt.Sprintf("Team: %s", req.TeamName),
 		Topic:         fmt.Sprintf("Team room for %s", req.TeamName),
@@ -820,7 +922,7 @@ func (p *Provisioner) ProvisionTeamRooms(ctx context.Context, req TeamRoomReques
 		PowerLevels:   teamRoomPowerLevels,
 		CreatorToken:  req.TeamAdminActorToken,
 		InitialState:  roomMetaState(teamMeta),
-		RoomAliasName: roomAliasLocalpart("team", req.TeamName),
+		RoomAliasName: roomAliasLocalpart("team", teamAliasName),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("team room creation failed: %w", err)
@@ -831,13 +933,18 @@ func (p *Provisioner) ProvisionTeamRooms(ctx context.Context, req TeamRoomReques
 	// took effect and Reconcile is a no-op; on alias resolution it catches
 	// up members added/removed since the previous run.
 	if hasTeamAdmin {
-		if err := p.matrix.JoinRoom(ctx, teamRoom.RoomID, req.TeamAdminActorToken); err != nil {
+		if err := p.ensureTeamAdminJoinedRoom(ctx, teamRoom.RoomID, teamAdminID, req.TeamAdminActorToken, req.LeaderCredentialName, req.LeaderName, req.TeamName, teamRoom.Created); err != nil {
 			return nil, fmt.Errorf("team admin join team room: %w", err)
+		}
+		if !teamRoom.Created {
+			if err := p.ensureExistingRoomTeamAdminPower(ctx, teamRoom.RoomID, teamAdminID, req); err != nil {
+				return nil, err
+			}
 		}
 		if err := p.ReconcileRoomMembershipWithActorToken(ctx, teamRoom.RoomID, teamDesired, req.TeamAdminActorToken, req.TeamAdminActorName); err != nil {
 			return nil, fmt.Errorf("reconcile team room membership as team admin: %w", err)
 		}
-		if teamAdminID != adminMatrixID {
+		if teamAdminID != adminMatrixID && !containsString(teamDesired, adminMatrixID) {
 			if present, _, err := p.observedRoomMembershipWithToken(ctx, teamRoom.RoomID, adminMatrixID, req.TeamAdminActorToken); err != nil {
 				return nil, fmt.Errorf("check global admin team room membership: %w", err)
 			} else if present {
@@ -870,24 +977,46 @@ func (p *Provisioner) ProvisionTeamRooms(ctx context.Context, req TeamRoomReques
 		leaderDMInvites = withoutString(leaderDMDesired, teamAdminID)
 	}
 	leaderDMMeta := leaderDMRoomMeta(req, teamAdminID, leaderMatrixID)
-	leaderDMRoom, err := p.matrix.CreateRoom(ctx, matrix.CreateRoomRequest{
-		Name:          fmt.Sprintf("Leader DM: %s", req.LeaderName),
-		Topic:         fmt.Sprintf("DM channel for team leader %s", req.LeaderName),
-		Invite:        leaderDMInvites,
-		PowerLevels:   p.leaderDMPowerLevels(managerMatrixID, adminMatrixID, leaderMatrixID, teamAdminID, hasTeamAdmin),
-		CreatorToken:  req.TeamAdminActorToken,
-		IsDirect:      true,
-		InitialState:  roomMetaState(leaderDMMeta),
-		RoomAliasName: roomAliasLocalpart("leader-dm", req.LeaderName),
-	})
-	if err != nil {
-		return nil, fmt.Errorf("leader DM room creation failed: %w", err)
+	leaderDMRoom := &matrix.RoomInfo{RoomID: req.LeaderDMRoomID}
+	recipient := TeamAssistantRecipient(teamAdminID, req.AdminUID)
+	if req.LeaderDMRecipient != "" && req.LeaderDMRecipient != recipient {
+		leaderDMRoom.RoomID = ""
+	} else if leaderDMRoom.RoomID != "" && req.LeaderDMRecipient == "" && hasTeamAdmin {
+		// Legacy rooms have no stored Human binding. Only their existing
+		// Admin may retain them during migration, never a newly selected user.
+		if _, readErr := p.matrix.GetRoomState(ctx, leaderDMRoom.RoomID, "m.room.power_levels", "", req.TeamAdminActorToken); matrix.IsForbidden(readErr) {
+			leaderDMRoom.RoomID = ""
+		} else if readErr != nil {
+			return nil, fmt.Errorf("verify assistant recipient: %w", readErr)
+		}
+	}
+	if leaderDMRoom.RoomID == "" {
+		leaderDMRoom, err = p.matrix.CreateRoom(ctx, matrix.CreateRoomRequest{
+			Name:          fmt.Sprintf("%s助手", req.TeamName),
+			Topic:         fmt.Sprintf("DM channel for team leader %s", req.LeaderName),
+			Invite:        leaderDMInvites,
+			PowerLevels:   p.leaderDMPowerLevels(managerMatrixID, adminMatrixID, leaderMatrixID, teamAdminID, hasTeamAdmin),
+			CreatorToken:  req.TeamAdminActorToken,
+			IsDirect:      true,
+			InitialState:  roomMetaState(leaderDMMeta),
+			RoomAliasName: roomAliasLocalpart("team-assistant", teamAliasName+"-"+recipient),
+		})
+		if err != nil {
+			return nil, fmt.Errorf("leader DM room creation failed: %w", err)
+		}
+	} else if err := p.matrix.SetRoomName(ctx, leaderDMRoom.RoomID, req.TeamName+"助手", req.TeamAdminActorToken); err != nil {
+		return nil, fmt.Errorf("update team assistant name: %w", err)
 	}
 	logger.Info("leader DM room ready", "roomID", leaderDMRoom.RoomID, "created", leaderDMRoom.Created)
 
 	if hasTeamAdmin {
-		if err := p.ensureTeamAdminJoinedLeaderDM(ctx, leaderDMRoom.RoomID, teamAdminID, req.TeamAdminActorToken, req.LeaderCredentialName, req.LeaderName, req.TeamName, leaderDMRoom.Created); err != nil {
+		if err := p.ensureTeamAdminJoinedRoom(ctx, leaderDMRoom.RoomID, teamAdminID, req.TeamAdminActorToken, req.LeaderCredentialName, req.LeaderName, req.TeamName, leaderDMRoom.Created); err != nil {
 			return nil, err
+		}
+		if !leaderDMRoom.Created {
+			if err := p.ensureExistingRoomTeamAdminPower(ctx, leaderDMRoom.RoomID, teamAdminID, req); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -928,22 +1057,45 @@ func (p *Provisioner) ProvisionTeamRooms(ctx context.Context, req TeamRoomReques
 	}, nil
 }
 
-func (p *Provisioner) ensureTeamAdminJoinedLeaderDM(ctx context.Context, roomID, teamAdminID, teamAdminToken, leaderCredentialName, leaderName, teamName string, created bool) error {
+// Alias resolution does not apply CreateRoom's power-level overrides to an
+// existing room. Use its leader to grant the configured admin power before
+// switching membership and metadata writes to the new admin's token.
+func (p *Provisioner) ensureExistingRoomTeamAdminPower(ctx context.Context, roomID, teamAdminID string, req TeamRoomRequest) error {
+	state, err := p.matrix.GetRoomState(ctx, roomID, "m.room.power_levels", "", req.TeamAdminActorToken)
+	if err != nil {
+		return fmt.Errorf("read team admin power in %s: %w", roomID, err)
+	}
+	if users, ok := state["users"].(map[string]interface{}); ok {
+		if level, ok := users[teamAdminID].(float64); ok && level >= 100 {
+			return nil
+		}
+	}
+	token, err := p.leaderInviteToken(ctx, req.LeaderCredentialName, req.LeaderName, req.TeamName)
+	if err != nil {
+		return fmt.Errorf("load leader token to grant team admin power: %w", err)
+	}
+	if err := p.matrix.JoinRoom(ctx, roomID, token); err != nil {
+		return fmt.Errorf("leader join room to grant team admin power: %w", err)
+	}
+	return p.EnsureRoomPowerLevel(ctx, roomID, teamAdminID, 100, token, "")
+}
+
+func (p *Provisioner) ensureTeamAdminJoinedRoom(ctx context.Context, roomID, teamAdminID, teamAdminToken, leaderCredentialName, leaderName, teamName string, created bool) error {
 	if err := p.matrix.JoinRoom(ctx, roomID, teamAdminToken); err == nil {
 		return nil
 	} else if created {
-		return fmt.Errorf("team admin join leader DM room: %w", err)
+		return fmt.Errorf("team admin join room: %w", err)
 	} else {
 		joinErr := err
 		leaderToken, tokenErr := p.leaderInviteToken(ctx, leaderCredentialName, leaderName, teamName)
 		if tokenErr != nil {
-			return fmt.Errorf("team admin join leader DM room: %w", joinErr)
+			return fmt.Errorf("team admin join room: %w", joinErr)
 		}
 		if inviteErr := p.matrix.InviteToRoomWithToken(ctx, roomID, teamAdminID, leaderToken); inviteErr != nil {
-			return fmt.Errorf("leader invite team admin to leader DM room: %w", inviteErr)
+			return fmt.Errorf("leader invite team admin to room: %w", inviteErr)
 		}
 		if retryErr := p.matrix.JoinRoom(ctx, roomID, teamAdminToken); retryErr != nil {
-			return fmt.Errorf("team admin join leader DM room after leader invite: %w", retryErr)
+			return fmt.Errorf("team admin join room after leader invite: %w", retryErr)
 		}
 		return nil
 	}
@@ -1231,15 +1383,21 @@ func (p *Provisioner) ReconcileRoomMembershipWithActorToken(ctx context.Context,
 			if shouldForceLeaveAfterKickError(err) {
 				if forceErr := p.ForceLeaveRoom(ctx, m.UserID, roomID); forceErr == nil {
 					logger.Info("force-leave-room command sent after kick failed", "room", roomID, "user", m.UserID)
-					stillPresent, memberships, checkErr := p.observedRoomMembership(ctx, roomID, m.UserID)
+					stillPresent, memberships, checkErr := p.observedRoomMembershipWithToken(ctx, roomID, m.UserID, actorToken)
 					if checkErr != nil {
 						logger.Error(checkErr, "failed to verify force-leave-room result", "room", roomID, "user", m.UserID)
+						if firstErr == nil {
+							firstErr = fmt.Errorf("verify previous role holder removal: %w", checkErr)
+						}
 					} else {
 						logger.Info("force-leave-room post-check",
 							"room", roomID,
 							"user", m.UserID,
 							"stillPresent", stillPresent,
 							"memberships", memberships)
+						if stillPresent && firstErr == nil {
+							firstErr = fmt.Errorf("previous role holder remains in room %s", roomID)
+						}
 					}
 					continue
 				} else {
@@ -1472,10 +1630,7 @@ func (p *Provisioner) ProvisionManager(ctx context.Context, req ManagerProvision
 		if err := p.ossAdmin.EnsureUser(ctx, managerName, creds.MinIOPassword); err != nil {
 			return nil, fmt.Errorf("MinIO user creation failed: %w", err)
 		}
-		if err := p.ossAdmin.EnsurePolicy(ctx, oss.PolicyRequest{
-			WorkerName: managerName,
-			IsManager:  true,
-		}); err != nil {
+		if err := p.ensureManagerStoragePolicy(ctx, managerName); err != nil {
 			return nil, fmt.Errorf("MinIO policy creation failed: %w", err)
 		}
 	}
@@ -1504,6 +1659,11 @@ func (p *Provisioner) ProvisionManager(ctx context.Context, req ManagerProvision
 
 	if err := p.matrix.SetRoomState(ctx, roomID, roomMetaEventType, "", managerMeta, ""); err != nil {
 		return nil, fmt.Errorf("set manager admin DM room meta: %w", err)
+	}
+	if userCreds.AccessToken != "" {
+		if err := p.matrix.JoinRoom(ctx, roomID, userCreds.AccessToken); err != nil {
+			logger.Error(err, "failed to join Manager into its Admin DM (non-fatal)", "name", managerName, "roomID", roomID)
+		}
 	}
 
 	if err := p.creds.Save(ctx, managerName, creds); err != nil {
@@ -1629,12 +1789,15 @@ const llmAuthProbePromptTemplate = `{"model":%q,"messages":[{"role":"user","cont
 // so unit tests and bring-your-own-gateway deploys (where the
 // controller doesn't know the data-plane URL or the model) do not
 // stall the welcome forever.
-func (p *Provisioner) IsManagerLLMAuthReady(ctx context.Context, gatewayKey string) (bool, error) {
-	if p.aiGatewayURL == "" || p.managerModel == "" || gatewayKey == "" {
+func (p *Provisioner) IsManagerLLMAuthReady(ctx context.Context, gatewayKey, model string) (bool, error) {
+	if model == "" {
+		model = p.managerModel
+	}
+	if p.aiGatewayURL == "" || model == "" || gatewayKey == "" {
 		return true, nil
 	}
 	url := strings.TrimRight(p.aiGatewayURL, "/") + "/v1/chat/completions"
-	body := fmt.Sprintf(llmAuthProbePromptTemplate, p.managerModel)
+	body := fmt.Sprintf(llmAuthProbePromptTemplate, model)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(body))
 	if err != nil {
 		return false, fmt.Errorf("welcome: build llm probe: %w", err)
@@ -1657,7 +1820,7 @@ func (p *Provisioner) IsManagerLLMAuthReady(ctx context.Context, gatewayKey stri
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
 		return false, nil
 	default:
-		return false, fmt.Errorf("welcome: llm probe %s returned HTTP %d (model=%q)", url, resp.StatusCode, p.managerModel)
+		return false, fmt.Errorf("welcome: llm probe %s returned HTTP %d (model=%q)", url, resp.StatusCode, model)
 	}
 }
 
@@ -1815,8 +1978,8 @@ func (p *Provisioner) BackfillLegacyPasswords(ctx context.Context) error {
 		}
 
 		creds.MatrixPassword = password
-		// Clear cached AS token — it's no longer valid after password reset
-		// and legacy mode will obtain a new token via password login.
+		// Clear the stored AS token so legacy mode obtains a fresh token
+		// through password login.
 		creds.MatrixToken = ""
 		if err := p.creds.Save(ctx, name, creds); err != nil {
 			logger.Error(err, "failed to save backfilled credentials", "name", name)
@@ -1844,4 +2007,29 @@ func (p *Provisioner) WorkerGatewayKey(ctx context.Context, name string) (string
 		return "", fmt.Errorf("worker gateway credentials unavailable")
 	}
 	return creds.GatewayKey, nil
+}
+
+// ManagerGatewayKey reads the saved Manager identity for server-side probes.
+func (p *Provisioner) ManagerGatewayKey(ctx context.Context, name string) (string, error) {
+	creds, err := p.creds.Load(ctx, name)
+	if err != nil || creds == nil || creds.GatewayKey == "" {
+		return "", fmt.Errorf("manager gateway credentials unavailable")
+	}
+	return creds.GatewayKey, nil
+}
+
+// AgentMatrixToken reads an existing runtime identity for Controller-owned
+// progress projection. It never logs in, rotates credentials or grants access.
+func (p *Provisioner) AgentMatrixToken(ctx context.Context, kind, name string) (string, error) {
+	var creds *WorkerCredentials
+	var err error
+	if kind == "manager" {
+		creds, err = p.creds.Load(ctx, name)
+	} else {
+		creds, err = p.loadWorkerCredentials(ctx, name)
+	}
+	if err != nil || creds == nil || creds.MatrixToken == "" {
+		return "", fmt.Errorf("agent Matrix credentials unavailable")
+	}
+	return creds.MatrixToken, nil
 }

@@ -36,9 +36,15 @@ mirror_skill() {
     local worker="$1"
     local skill="$2"
     local source
+    local recover_only="${3:-false}"
     local destination="${AGENTTEAMS_STORAGE_PREFIX}/agents/${worker}/skills/${skill}"
     if declare -F ensure_mc_credentials >/dev/null 2>&1; then
         ensure_mc_credentials
+    fi
+    # Reconciliation restores missing files; it must not roll back a newer
+    # copy distributed through the public Skill API from a stale workspace.
+    if [ "${recover_only}" = true ] && mc stat "${destination}/SKILL.md" >/dev/null 2>&1; then
+        return
     fi
     if source=$(find_skill_source "${skill}"); then
         # Keep the Worker copy exact so files removed from a replacement Skill
@@ -116,11 +122,15 @@ fi
 if [ -n "${WORKER_NAME}" ] && [ -n "${SKILL_NAME}" ] \
     && [ -z "${ADD_SKILL}" ] && [ -z "${REMOVE_SKILL}" ] \
     && [ "${NOTIFY}" = false ]; then
-    mirror_skill "${WORKER_NAME}" "${SKILL_NAME}"
+    mirror_skill "${WORKER_NAME}" "${SKILL_NAME}" true
     exit 0
 fi
 
-workers_json=$(agt get workers -o json)
+# Request the full view explicitly (issue #1477): the --skill selector below
+# reads .skills from each list row, and the notify path reads .roomID — both
+# are omitted from the slim spec/status views. Explicit --fields=all keeps
+# this working even if the server default ever switches to a summary view.
+workers_json=$(agt get workers --fields=all -o json)
 if [ -n "${WORKER_NAME}" ]; then
     targets="${WORKER_NAME}"
 else
@@ -128,6 +138,10 @@ else
 fi
 
 for worker in ${targets}; do
+    # Baseline for --add-skill/--remove-skill is the single-worker DETAIL
+    # endpoint (agt get workers <name> hits GET /api/v1/workers/<name>, not
+    # the list), so it always carries skills regardless of the list view
+    # (issue #1477).
     current=$(agt get workers "${worker}" -o json | jq '.skills // []')
     if [ -n "${ADD_SKILL}" ]; then
         desired=$(echo "${current}" | jq --arg skill "${ADD_SKILL}" 'if index($skill) then . else . + [$skill] end')

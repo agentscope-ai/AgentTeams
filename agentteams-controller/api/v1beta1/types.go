@@ -19,6 +19,18 @@ const (
 // the same namespace do not reconcile each other's resources.
 const LabelController = "agentteams.io/controller"
 
+// LabelSystemAdmin marks the existing installation administrator's Human.
+const LabelSystemAdmin = "agentteams.io/system-admin"
+
+// AnnotationPromptSource marks an Agent whose workspace prompt has been migrated.
+const AnnotationPromptSource = "agentteams.io/prompt-source"
+
+const PromptSourceWorkspace = "workspace-v1"
+
+// AnnotationPromptMigrationGuard is set only after a legacy runtime has stopped.
+// Provisioning then restricts writes before the Controller snapshots its prompt.
+const AnnotationPromptMigrationGuard = "agentteams.io/prompt-migration-guard"
+
 const (
 	LabelWorker  = "agentteams.io/worker"
 	LabelManager = "agentteams.io/manager"
@@ -106,9 +118,16 @@ type CredentialBinding struct {
 // control is the gateway operator's responsibility (or, for local Higress
 // deployments, handled out-of-band by Manager skills).
 type MCPServer struct {
-	Name      string `json:"name"`
-	URL       string `json:"url"`
-	Transport string `json:"transport,omitempty"`
+	Approvals *MCPApprovals `json:"approvals,omitempty"`
+	Name      string        `json:"name"`
+	URL       string        `json:"url"`
+	Transport string        `json:"transport,omitempty"`
+}
+
+// MCPApprovals controls native tool calls on this agent's MCP binding.
+type MCPApprovals struct {
+	Tools string `json:"tools"`
+	Mode  string `json:"mode"`
 }
 
 // RemoteSkill identifies one skill from a remote source.
@@ -183,8 +202,15 @@ type Worker struct {
 }
 
 type WorkerSpec struct {
+	// ApprovalMode selects native tool approval behavior without changing sandbox access.
+	// +kubebuilder:validation:Enum=ask;allow
+	ApprovalMode  string `json:"approvalMode,omitempty"`
 	Model         string `json:"model"`
 	ModelProvider string `json:"modelProvider,omitempty"` // APIG Model API name for per-worker LLM provider
+	// LlmHeartbeatEnabled stores the override for model-driven autonomous checks.
+	// Nil defaults off for ordinary Workers and inherits the Team cadence for Leaders.
+	// Health reporting and independent scheduled jobs are unaffected.
+	LlmHeartbeatEnabled *bool `json:"llmHeartbeatEnabled,omitempty"`
 	// SubagentModel optionally names a (cheaper/faster) model used by
 	// spawned subagents instead of the worker's primary model. It must be
 	// a model id served by the team's AI gateway (free string; the
@@ -202,8 +228,8 @@ type WorkerSpec struct {
 	// worker value wins over the team default (TeamSpec.LlmStream*).
 	// Consumed by QwenPaw >= 2.2.1 (envs hot-apply API); older runtimes
 	// ignore them.
-	LlmStreamFirstContentTimeout string                     `json:"llmStreamFirstContentTimeout,omitempty"`
-	LlmStreamIdleTimeout         string                     `json:"llmStreamIdleTimeout,omitempty"`
+	LlmStreamFirstContentTimeout string `json:"llmStreamFirstContentTimeout,omitempty"`
+	LlmStreamIdleTimeout         string `json:"llmStreamIdleTimeout,omitempty"`
 	// Llm* tuning knobs are the QwenPaw startup-only LLM settings
 	// (QWENPAW_LLM_MAX_RETRIES and friends). The controller projects the
 	// effective value (worker over team default) into the worker container
@@ -214,29 +240,29 @@ type WorkerSpec struct {
 	// float); invalid values are skipped with a log, never breaking the
 	// container. All eight default to empty = "do not set the env" (the
 	// QwenPaw registry default then applies: 3/1/10/10/600/5/1/300).
-	LlmMaxRetries       string `json:"llmMaxRetries,omitempty"`
-	LlmBackoffBase      string `json:"llmBackoffBase,omitempty"`
-	LlmBackoffCap       string `json:"llmBackoffCap,omitempty"`
-	LlmMaxConcurrent    string `json:"llmMaxConcurrent,omitempty"`
-	LlmMaxQpm           string `json:"llmMaxQpm,omitempty"`
-	LlmRateLimitPause   string `json:"llmRateLimitPause,omitempty"`
-	LlmRateLimitJitter  string `json:"llmRateLimitJitter,omitempty"`
-	LlmAcquireTimeout   string `json:"llmAcquireTimeout,omitempty"`
-	Runtime             string `json:"runtime,omitempty"`    // openclaw | copaw | hermes | qwenpaw | deepseek-harness (default: openclaw)
-	Image                        string                     `json:"image,omitempty"`      // custom Docker image
-	WorkerName                   string                     `json:"workerName,omitempty"` // business/runtime identity (Matrix localpart, OSS path key)
-	Identity                     string                     `json:"identity,omitempty"`
-	Soul                         string                     `json:"soul,omitempty"`
-	Agents                       string                     `json:"agents,omitempty"`
-	Skills                       []string                   `json:"skills,omitempty"`       // built-in skills only
-	RemoteSkills                 []RemoteSkillSource        `json:"remoteSkills,omitempty"` // remote skills from source registries
-	McpServers                   []MCPServer                `json:"mcpServers,omitempty"`
-	Package                      string                     `json:"package,omitempty"` // file://, http(s)://, or nacos://[user:pass@]host:port/...; optional ?authType=nacos|sts-agentteams|none
-	Expose                       []ExposePort               `json:"expose,omitempty"`  // ports to expose via Higress gateway
-	ChannelPolicy                *ChannelPolicySpec         `json:"channelPolicy,omitempty"`
-	Channels                     *ChannelsSpec              `json:"channels,omitempty"`
-	Resources                    *AgentResourceRequirements `json:"resources,omitempty"`
-	IdleTimeout                  string                     `json:"idleTimeout,omitempty"`
+	LlmMaxRetries      string                     `json:"llmMaxRetries,omitempty"`
+	LlmBackoffBase     string                     `json:"llmBackoffBase,omitempty"`
+	LlmBackoffCap      string                     `json:"llmBackoffCap,omitempty"`
+	LlmMaxConcurrent   string                     `json:"llmMaxConcurrent,omitempty"`
+	LlmMaxQpm          string                     `json:"llmMaxQpm,omitempty"`
+	LlmRateLimitPause  string                     `json:"llmRateLimitPause,omitempty"`
+	LlmRateLimitJitter string                     `json:"llmRateLimitJitter,omitempty"`
+	LlmAcquireTimeout  string                     `json:"llmAcquireTimeout,omitempty"`
+	Runtime            string                     `json:"runtime,omitempty"`    // openclaw | copaw | hermes | qwenpaw | deepseek-harness | codex | opencode | qoder | claudecode (default: codex)
+	Image              string                     `json:"image,omitempty"`      // custom Docker image
+	WorkerName         string                     `json:"workerName,omitempty"` // business/runtime identity (Matrix localpart, OSS path key)
+	Identity           string                     `json:"identity,omitempty"`
+	Soul               string                     `json:"soul,omitempty"`
+	Agents             string                     `json:"agents,omitempty"`
+	Skills             []string                   `json:"skills,omitempty"`       // built-in skills only
+	RemoteSkills       []RemoteSkillSource        `json:"remoteSkills,omitempty"` // remote skills from source registries
+	McpServers         []MCPServer                `json:"mcpServers,omitempty"`
+	Package            string                     `json:"package,omitempty"` // file://, http(s)://, or nacos://[user:pass@]host:port/...; optional ?authType=nacos|sts-agentteams|none
+	Expose             []ExposePort               `json:"expose,omitempty"`  // ports to expose via Higress gateway
+	ChannelPolicy      *ChannelPolicySpec         `json:"channelPolicy,omitempty"`
+	Channels           *ChannelsSpec              `json:"channels,omitempty"`
+	Resources          *AgentResourceRequirements `json:"resources,omitempty"`
+	IdleTimeout        string                     `json:"idleTimeout,omitempty"`
 
 	// ContainerManaged indicates whether the controller should manage
 	// container lifecycle for this worker. When false, container
@@ -402,6 +428,17 @@ type ChannelPolicySpec struct {
 
 type ChannelsSpec struct {
 	DingTalk *DingTalkChannelSpec `json:"dingtalk,omitempty"`
+	Matrix   *MatrixChannelSpec   `json:"matrix,omitempty"`
+}
+
+// MatrixChannelSpec holds display flags for the worker's Matrix channel.
+// Declarative source of truth for Matrix display flags; runtime channel-API
+// writes are not persisted to the CRD and survive only until this section
+// is set. When the section is present, unset flags default to false
+// (hidden), mirroring DingTalk semantics.
+type MatrixChannelSpec struct {
+	ShowThinking  bool `json:"showThinking,omitempty"`
+	ShowToolCalls bool `json:"showToolCalls,omitempty"`
 }
 
 type DingTalkChannelSpec struct {
@@ -417,14 +454,15 @@ type DingTalkChannelSpec struct {
 }
 
 type WorkerStatus struct {
-	ObservedGeneration int64  `json:"observedGeneration,omitempty"`
-	SpecHash           string `json:"specHash,omitempty"`
-	Phase              string `json:"phase,omitempty"` // Pending/Running/Sleeping/Failed
-	MatrixUserID       string `json:"matrixUserID,omitempty"`
-	RoomID             string `json:"roomID,omitempty"`
-	ContainerState     string `json:"containerState,omitempty"`
-	LastHeartbeat      string `json:"lastHeartbeat,omitempty"`
-	LastActiveAt       string `json:"lastActiveAt,omitempty"`
+	ObservedGeneration         int64  `json:"observedGeneration,omitempty"`
+	SpecHash                   string `json:"specHash,omitempty"`
+	Phase                      string `json:"phase,omitempty"` // Pending/Running/Sleeping/Failed
+	MatrixUserID               string `json:"matrixUserID,omitempty"`
+	RoomID                     string `json:"roomID,omitempty"`
+	ContainerState             string `json:"containerState,omitempty"`
+	LastHeartbeat              string `json:"lastHeartbeat,omitempty"`
+	LastActiveAt               string `json:"lastActiveAt,omitempty"`
+	AutonomousChecksReportedAt string `json:"autonomousChecksReportedAt,omitempty"`
 	// AgentStatus is the worker runtime's task-level state self-reported by
 	// the worker heartbeat. Values: "idle" (no active tasks), "running"
 	// (one or more active tasks), "disabled". Empty when the runtime does
@@ -438,9 +476,15 @@ type WorkerStatus struct {
 	LastRunAt string `json:"lastRunAt,omitempty"`
 	// LastFinishAt is the runtime-reported timestamp of the last task finish
 	// (RFC3339 UTC, from the QwenPaw agent-status endpoint).
-	LastFinishAt string              `json:"lastFinishAt,omitempty"`
-	Message      string              `json:"message,omitempty"`
-	ExposedPorts []ExposedPortStatus `json:"exposedPorts,omitempty"`
+	LastFinishAt string `json:"lastFinishAt,omitempty"`
+	// SkillHotReloadSpecHash identifies the deployed Worker spec that reported Skill hot reload.
+	SkillHotReloadSpecHash string `json:"skillHotReloadSpecHash,omitempty"`
+	// SkillHotReloadBaseHash records the last applied legacy Worker spec without its Skills.
+	SkillHotReloadBaseHash string `json:"skillHotReloadBaseHash,omitempty"`
+	// SkillWarnings are non-blocking skill load/enable failures reported by the runtime.
+	SkillWarnings []string            `json:"skillWarnings,omitempty"`
+	Message       string              `json:"message,omitempty"`
+	ExposedPorts  []ExposedPortStatus `json:"exposedPorts,omitempty"`
 
 	// BackendRuntime records the backend type currently used for this worker's container.
 	// Set after successful creation or backend switch.
@@ -485,12 +529,26 @@ type TeamSpec struct {
 	Admin        *TeamAdminSpec   `json:"admin,omitempty"`
 	HumanMembers []TeamMemberSpec `json:"humanMembers,omitempty"`
 
+	// GitHubRepository is the owner/repository assigned at squad deployment.
+	// +kubebuilder:validation:MaxLength=256
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+$`
+	GitHubRepository string `json:"githubRepository,omitempty"`
+
+	// LeaderResponsibilities records the team's additional priorities for scheduled Leader reminders.
+	// +kubebuilder:validation:MaxLength=4000
+	LeaderResponsibilities string `json:"leaderResponsibilities,omitempty"`
+
 	// WorkerMembers references existing Worker CRs as team members.
 	// The TeamReconciler validates membership, provisions rooms, injects
 	// runtime context, and aggregates member status from these references.
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=128
 	WorkerMembers []TeamWorkerRef `json:"workerMembers,omitempty"`
+
+	// AllowLeaderPromptEdit permits authorized human requests to the current
+	// Team Leader to edit its own prompt or a Worker prompt in this Team.
+	// Default false.
+	AllowLeaderPromptEdit bool `json:"allowLeaderPromptEdit,omitempty"`
 
 	PeerMentions  *bool              `json:"peerMentions,omitempty"`  // default true
 	ChannelPolicy *ChannelPolicySpec `json:"channelPolicy,omitempty"` // team-wide overrides
@@ -541,6 +599,27 @@ type TeamWorkerRef struct {
 	Role string `json:"role"`
 }
 
+// AllowsLeaderPromptEdit checks current declarative membership for a request
+// to edit the active Leader's prompt or a Worker prompt in its Team.
+func (s TeamSpec) AllowsLeaderPromptEdit(leaderName, workerName string) bool {
+	if !s.AllowLeaderPromptEdit || leaderName == "" || workerName == "" {
+		return false
+	}
+	var leaders, leaderMatches, workerMatches int
+	for _, ref := range s.WorkerMembers {
+		if ref.Role == "team_leader" {
+			leaders++
+			if ref.Name == leaderName {
+				leaderMatches++
+			}
+		}
+		if ref.Name == workerName && ref.Role == "worker" {
+			workerMatches++
+		}
+	}
+	return leaders == 1 && leaderMatches == 1 && (leaderName == workerName || workerMatches == 1)
+}
+
 func (s TeamSpec) EffectiveTeamName(metadataName string) string {
 	if s.TeamName != "" {
 		return s.TeamName
@@ -556,17 +635,20 @@ type TeamAdminSpec struct {
 type TeamMemberSpec struct {
 	Name         string `json:"name"`
 	MatrixUserID string `json:"matrixUserId,omitempty"`
-	Role         string `json:"role,omitempty"` // coordinator (default)
+	Role         string `json:"role,omitempty"` // coordinator (default) or member
 }
 
 type TeamStatus struct {
 	Phase          string `json:"phase,omitempty"` // Pending/Active/Degraded/Failed
 	TeamRoomID     string `json:"teamRoomID,omitempty"`
 	LeaderDMRoomID string `json:"leaderDMRoomID,omitempty"`
-	LeaderReady    bool   `json:"leaderReady,omitempty"`
-	ReadyWorkers   int    `json:"readyWorkers,omitempty"`
-	TotalWorkers   int    `json:"totalWorkers,omitempty"`
-	Message        string `json:"message,omitempty"`
+	// AssistantRecipient binds the private room to its Human identity.
+	// Leader replacement preserves it; Admin replacement creates a separate DM.
+	AssistantRecipient string `json:"assistantRecipient,omitempty"`
+	LeaderReady        bool   `json:"leaderReady,omitempty"`
+	ReadyWorkers       int    `json:"readyWorkers,omitempty"`
+	TotalWorkers       int    `json:"totalWorkers,omitempty"`
+	Message            string `json:"message,omitempty"`
 	// Members carries per-member state (one entry per leader + worker).
 	// TeamReconciler sorts the slice by Name for stable status patches and
 	// deterministic test assertions.
@@ -693,6 +775,59 @@ type HumanSpec struct {
 	// are rejected at admission by the human-update API. Team leaders and
 	// other SA-based identities never hold capabilities (#1220 §5).
 	Capabilities []string `json:"capabilities,omitempty"`
+	// WorkspaceQuotaBytes is the total byte budget for this human's file
+	// area (#1414 P1): files/** plus .trash/**. nil = unlimited. Enforced
+	// before writes and trash restores (413 quota_exceeded); usage is
+	// computed live, never persisted.
+	WorkspaceQuotaBytes *int64 `json:"workspaceQuotaBytes,omitempty"`
+	// ModelAccess is the per-human model-grant table. Absent means every
+	// model surface is locked (fail-closed).
+	ModelAccess *ModelAccessSpec `json:"modelAccess,omitempty"`
+
+	// WorkspaceAccess holds per-team access rules for this human's file
+	// area (#1414 P2). The default set — accessibleTeams plus every team
+	// that lists the human in spec.humanMembers (its Leader and Worker
+	// SAs) — has readwrite on files/**; Team.spec.admin grants nothing.
+	// Grants extend non-member teams, restrictions narrow default teams,
+	// and a restriction always wins over a grant (fail closed).
+	// memory/** and digest/** are never addressable through the files API
+	// and cannot be granted.
+	WorkspaceAccess *HumanWorkspaceAccess `json:"workspaceAccess,omitempty"`
+}
+
+// HumanWorkspaceAccessRule is one per-team rule of HumanWorkspaceAccess
+// (#1414 P2). Grant rules use mode read|readwrite; restriction rules use
+// none|read (the per-list mode set is enforced by the human-update API,
+// which rejects mismatches with 400). Paths are glob patterns under
+// files/ where "*" matches exactly one segment and "**" matches zero or
+// more whole segments.
+type HumanWorkspaceAccessRule struct {
+	// Team is the metadata.name of the Team CR this rule applies to.
+	// +kubebuilder:validation:MinLength=1
+	Team string `json:"team"`
+	// Paths are the files/ glob patterns this rule covers.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=16
+	Paths []string `json:"paths"`
+	// Mode is the access level the rule sets: read|readwrite in grants,
+	// none|read in restrictions. The CRD-level enum is the union of both
+	// sets because one struct serves both lists.
+	// +kubebuilder:validation:Enum=none;read;readwrite
+	Mode string `json:"mode"`
+}
+
+// HumanWorkspaceAccess is the per-team workspace access configuration of a
+// human's file area (#1414 P2). At most one rule per team within a list;
+// the same team may appear in both lists, in which case the restriction
+// wins (fail closed).
+type HumanWorkspaceAccess struct {
+	// Grants add access for teams outside the default set.
+	// +kubebuilder:validation:MaxItems=32
+	Grants []HumanWorkspaceAccessRule `json:"grants,omitempty"`
+	// Restrictions narrow the default readwrite of a default team to read
+	// or none.
+	// +kubebuilder:validation:MaxItems=32
+	Restrictions []HumanWorkspaceAccessRule `json:"restrictions,omitempty"`
 }
 
 type IdentitySourceSpec struct {
@@ -706,8 +841,10 @@ type HumanStatus struct {
 	InitialPassword             string   `json:"initialPassword,omitempty"` // Set on creation, shown once
 	DisplayNameSyncedGeneration int64    `json:"displayNameSyncedGeneration,omitempty"`
 	Rooms                       []string `json:"rooms,omitempty"`
-	EmailSent                   bool     `json:"emailSent,omitempty"`
-	Message                     string   `json:"message,omitempty"`
+	// ManagerRooms retains personal DM mappings across demotion/re-promotion.
+	ManagerRooms map[string]string `json:"managerRooms,omitempty"`
+	EmailSent    bool              `json:"emailSent,omitempty"`
+	Message      string            `json:"message,omitempty"`
 }
 
 // EffectiveUsername returns the Matrix localpart for a Human.
@@ -727,6 +864,76 @@ type HumanList struct {
 	Items           []Human `json:"items"`
 }
 
+// ModelAccessSpec is a list of role-scoped model grants. There is no team
+// dimension: a grant follows the human across every accessible team, and the
+// role is resolved from the target worker's TeamWorkerRef.Role.
+type ModelAccessSpec struct {
+	Scopes []ModelAccessScope `json:"scopes,omitempty"`
+}
+
+// ModelAccessScope grants one role either a shared table (Table) or an
+// inline set of surfaces — never both.
+type ModelAccessScope struct {
+	// Role is team_leader, worker, "*" or empty ("*" and empty both mean
+	// "every role"; an explicit role block wins over the blanket).
+	Role string `json:"role,omitempty"`
+	// Table names a ModelAccessTable in the same namespace.
+	Table string `json:"table,omitempty"`
+
+	Main      *ModelAccessSurface `json:"main,omitempty"`
+	Spawn     *ModelAccessSurface `json:"spawn,omitempty"`
+	CodingCli []ModelAccessCli    `json:"codingCli,omitempty"`
+}
+
+// ModelAccessSurface is the allowed (provider, model) table of one surface.
+type ModelAccessSurface struct {
+	Entries []ModelAccessEntry `json:"entries,omitempty"`
+	// Inherit allows the value to stay empty: spawn inherits the primary
+	// model, a coding CLI follows the worker's spawn model.
+	Inherit *bool `json:"inherit,omitempty"`
+}
+
+// ModelAccessCli is one coding CLI's table.
+type ModelAccessCli struct {
+	CLI     string             `json:"cli"`
+	Entries []ModelAccessEntry `json:"entries,omitempty"`
+	Inherit *bool              `json:"inherit,omitempty"`
+}
+
+// ModelAccessEntry is one row: the provider that serves the model, plus the
+// model name (a Higress route alias).
+type ModelAccessEntry struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// ModelAccessTable is a reusable grant set shared by many humans.
+type ModelAccessTable struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec ModelAccessTableSpec `json:"spec,omitempty"`
+}
+
+// ModelAccessTableSpec mirrors the inline surfaces of a scope.
+type ModelAccessTableSpec struct {
+	Main      *ModelAccessSurface `json:"main,omitempty"`
+	Spawn     *ModelAccessSurface `json:"spawn,omitempty"`
+	CodingCli []ModelAccessCli    `json:"codingCli,omitempty"`
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// ModelAccessTableList is the list type for the table CRD.
+type ModelAccessTableList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+
+	Items []ModelAccessTable `json:"items"`
+}
+
 // +genclient
 // +kubebuilder:subresource:status
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
@@ -742,9 +949,11 @@ type Manager struct {
 }
 
 type ManagerSpec struct {
+	// +kubebuilder:validation:Enum=ask;allow
+	ApprovalMode  string                     `json:"approvalMode,omitempty"`
 	Model         string                     `json:"model"`
 	ModelProvider string                     `json:"modelProvider,omitempty"` // APIG Model API name for per-manager LLM provider
-	Runtime       string                     `json:"runtime,omitempty"`       // openclaw | copaw | qwenpaw
+	Runtime       string                     `json:"runtime,omitempty"`       // Harness runtime; independent of the Manager role
 	Image         string                     `json:"image,omitempty"`         // custom Docker image
 	Soul          string                     `json:"soul,omitempty"`          // custom SOUL.md content
 	Agents        string                     `json:"agents,omitempty"`        // custom AGENTS.md content
@@ -792,6 +1001,7 @@ type ManagerConfig struct {
 }
 
 type ManagerStatus struct {
+	Ready              bool   `json:"ready,omitempty"`
 	ObservedGeneration int64  `json:"observedGeneration,omitempty"`
 	SpecHash           string `json:"specHash,omitempty"`
 	Phase              string `json:"phase,omitempty"` // Pending/Running/Updating/Failed

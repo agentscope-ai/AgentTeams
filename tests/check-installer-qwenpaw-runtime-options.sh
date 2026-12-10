@@ -5,8 +5,8 @@ set -euo pipefail
 # Verify that QwenPaw is a first-class local installer runtime.
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BASH_INSTALLER="${ROOT_DIR}/install/agentteams-install.sh"
-POWERSHELL_INSTALLER="${ROOT_DIR}/install/agentteams-install.ps1"
+BASH_INSTALLER="${ROOT_DIR}/.installer-source/public/install.sh"
+POWERSHELL_INSTALLER="${ROOT_DIR}/.installer-source/public/install.ps1"
 INTEGRATION_WORKFLOW="${ROOT_DIR}/.github/workflows/test-integration.yml"
 RELEASE_WORKFLOW="${ROOT_DIR}/.github/workflows/release.yml"
 
@@ -37,8 +37,8 @@ AGENTTEAMS_MANAGER_RUNTIME=""
 step_runtime >/dev/null
 step_manager_runtime >/dev/null
 
-[ "${AGENTTEAMS_DEFAULT_WORKER_RUNTIME}" = "qwenpaw" ] ||
-    fail "Bash installer must default new Workers to QwenPaw"
+[ "${AGENTTEAMS_DEFAULT_WORKER_RUNTIME}" = "codex" ] ||
+    fail "Bash installer must default new Workers to Codex"
 [ "${AGENTTEAMS_MANAGER_RUNTIME}" = "qwenpaw" ] ||
     fail "Bash installer must default the Manager to QwenPaw"
 
@@ -70,8 +70,8 @@ grep -Fq 'log "      $(msg manager_runtime.copaw)"' <<<"${bash_runtime_blocks}" 
     fail "Bash installer must keep the legacy CoPaw upgrade hint for existing instances"
 grep -Fq 'CoPaw（旧版本，建议升级为 QwenPaw）' "${BASH_INSTALLER}" ||
     fail "Bash installer must recommend upgrading CoPaw to QwenPaw"
-grep -E '_pull_image.*QWENPAW_WORKER_IMAGE' "${BASH_INSTALLER}" | grep -Eqv '^[[:space:]]*#' ||
-    fail "Bash installer must pull the published QwenPaw Worker image"
+grep -Fq 'AGENTTEAMS_QWENPAW_WORKER_IMAGE=${QWENPAW_WORKER_IMAGE}' "${BASH_INSTALLER}" ||
+    fail "Bash installer must pass the QwenPaw Worker image to the Controller for on-demand creation"
 grep -Fq 'AGENTTEAMS_INSTALL_MANAGER_QWENPAW_IMAGE' "${BASH_INSTALLER}" ||
     fail "Bash installer must support a QwenPaw Manager image override"
 grep -Fq 'agentteams-manager-qwenpaw:${AGENTTEAMS_VERSION}' "${BASH_INSTALLER}" ||
@@ -97,12 +97,11 @@ grep -Fq 'CoPaw（旧版本，建议升级为 QwenPaw）' "${POWERSHELL_INSTALLE
     fail "PowerShell installer must recommend upgrading CoPaw to QwenPaw"
 grep -Fq 'AGENTTEAMS_INSTALL_MANAGER_QWENPAW_IMAGE' "${POWERSHELL_INSTALLER}" ||
     fail "PowerShell installer must support a QwenPaw Manager image override"
-powershell_worker_images="$(sed -n '/\$workerImages = @(/,/^    )/p' "${POWERSHELL_INSTALLER}")"
-grep -F 'QWENPAW_WORKER_IMAGE' <<<"${powershell_worker_images}" | grep -Eqv '^[[:space:]]*#' ||
-    fail "PowerShell installer must pull the published QwenPaw Worker image"
+grep -Fq 'AGENTTEAMS_QWENPAW_WORKER_IMAGE=$($Config.QWENPAW_WORKER_IMAGE)' "${POWERSHELL_INSTALLER}" ||
+    fail "PowerShell installer must pass the QwenPaw Worker image to the Controller for on-demand creation"
 
 # Tag-triggered image selection is exercised in test-build-workflows.py.
-grep -Fq 'docker pull ${REGISTRY}/${REPO}/agentteams-qwenpaw-worker:${VERSION}' \
+grep -Fq 'docker pull ${REGISTRY}/${REPO}/agentteams-harness-qwenpaw:${VERSION}' \
     "${RELEASE_WORKFLOW}" ||
     fail "Release notes must list the versioned QwenPaw Worker image"
 
@@ -115,9 +114,9 @@ for manager_crd in \
         fail "Manager CRD must keep accepting legacy CoPaw: ${manager_crd}"
 done
 
-# Fork CI must exercise the PR-built QwenPaw Manager directly.
-grep -Fq 'AGENTTEAMS_INSTALL_MANAGER_QWENPAW_IMAGE: agentteams/manager-qwenpaw:latest' \
+# CI sets the Make variable for the QwenPaw Manager to the shared Harness build.
+grep -Fq 'LOCAL_MANAGER_QWENPAW=agentteams/agentteams-harness-qwenpaw:latest' \
     "${INTEGRATION_WORKFLOW}" ||
-    fail "Integration CI must map the QwenPaw runtime to the PR-built Manager image"
+    fail "Integration CI must map the QwenPaw runtime to the PR-built QwenPaw Harness image"
 
 echo "PASS: QwenPaw Manager and Worker are first-class local installer options"

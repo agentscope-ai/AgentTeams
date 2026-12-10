@@ -107,9 +107,9 @@ func TestAuthorizer_SkillPublishRoles(t *testing.T) {
 	if err := a.Authorize(leader, req); err == nil {
 		t.Error("leader skill-publish: allowed, want denied")
 	}
-	// Manager does not participate in team-skill paths; workers never.
-	if err := a.Authorize(manager, req); err == nil {
-		t.Error("manager skill-publish: allowed, want denied")
+	// The handler allows the platform Manager to upload deployment skills.
+	if err := a.Authorize(manager, req); err != nil {
+		t.Errorf("manager skill-publish: denied: %v", err)
 	}
 	if err := a.Authorize(worker, req); err == nil {
 		t.Error("worker skill-publish: allowed, want denied")
@@ -169,11 +169,7 @@ func TestAuthorizer_TeamLeaderOwnTeam(t *testing.T) {
 	allowedCases := []AuthzRequest{
 		{Action: ActionGet, ResourceKind: "worker", ResourceName: "alpha-dev", ResourceTeam: "alpha-team"},
 		{Action: ActionReady, ResourceKind: "worker", ResourceName: "alpha-lead", ResourceTeam: "alpha-team"},
-		{Action: ActionCreate, ResourceKind: "worker", ResourceTeam: "alpha-team"},
-		{Action: ActionWake, ResourceKind: "worker", ResourceName: "alpha-dev", ResourceTeam: "alpha-team"},
-		{Action: ActionSleep, ResourceKind: "worker", ResourceName: "alpha-dev", ResourceTeam: "alpha-team"},
-		{Action: ActionEnsureReady, ResourceKind: "worker", ResourceName: "alpha-dev", ResourceTeam: "alpha-team"},
-		{Action: ActionReady, ResourceKind: "worker", ResourceName: "alpha-dev", ResourceTeam: "alpha-team"},
+		{Action: ActionStatus, ResourceKind: "worker", ResourceName: "alpha-dev", ResourceTeam: "alpha-team"},
 		{Action: ActionList, ResourceKind: "worker"},
 		{Action: ActionGet, ResourceKind: "status"},
 	}
@@ -608,5 +604,95 @@ func TestAuthorizer_CodingRunsScoped(t *testing.T) {
 	if err := az.Authorize(&CallerIdentity{Role: RoleWorker, Username: "w", WorkerName: "w"},
 		AuthzRequest{Action: ActionGet, ResourceKind: "coding-runs"}); err == nil {
 		t.Errorf("worker should NOT be allowed to read coding-runs")
+	}
+}
+
+// TestAuthorizer_ProjectMetaCommit guards the #1402 conditional commit
+// boundary (PUT /api/v1/projects/{id}/meta, kind "project-meta"):
+// admin/manager always; human and team leader under the same criteria as
+// "project" Update; worker on the single project-kind write opened to it —
+// while "project" Update stays closed to workers (adding a "project" case
+// to authorizeWorker would open pause/resume/replan/complete/cancel).
+func TestAuthorizer_ProjectMetaCommit(t *testing.T) {
+	az := NewAuthorizer()
+	admin := &CallerIdentity{Role: RoleAdmin, Username: "admin"}
+	manager := &CallerIdentity{Role: RoleManager, Username: "manager"}
+	leader := &CallerIdentity{Role: RoleTeamLeader, Username: "alpha-lead", Team: "alpha-team"}
+	human := &CallerIdentity{Role: RoleHuman, Username: "alice", Teams: []string{"alpha-team"}}
+	workerSame := &CallerIdentity{Role: RoleWorker, Username: "alpha-dev", Team: "alpha-team"}
+	workerNone := &CallerIdentity{Role: RoleWorker, Username: "standalone-dev"}
+
+	allowed := []struct {
+		caller *CallerIdentity
+		req    AuthzRequest
+	}{
+		// Admin/manager: full access (top-level switch).
+		{admin, AuthzRequest{Action: ActionUpdate, ResourceKind: "project-meta", ResourceName: "p1"}},
+		{manager, AuthzRequest{Action: ActionUpdate, ResourceKind: "project-meta", ResourceName: "p1"}},
+		// Human / team leader: same criteria as "project" Update. The
+		// middleware cannot resolve project -> team, so the request carries
+		// an empty ResourceTeam and requireSameTeam passes at this layer;
+		// the handler enforces team equality (the real boundary).
+		{human, AuthzRequest{Action: ActionUpdate, ResourceKind: "project-meta", ResourceName: "p1"}},
+		{leader, AuthzRequest{Action: ActionUpdate, ResourceKind: "project-meta", ResourceName: "p1"}},
+		// Worker: the single project-kind write opened to it (#1402).
+		{workerSame, AuthzRequest{Action: ActionUpdate, ResourceKind: "project-meta", ResourceName: "p1"}},
+	}
+	for _, tc := range allowed {
+		if err := az.Authorize(tc.caller, tc.req); err != nil {
+			t.Errorf("%s %s: want project-meta Update allowed, got: %v", tc.caller.Role, tc.caller.Username, err)
+		}
+	}
+
+	denied := []struct {
+		caller *CallerIdentity
+		req    AuthzRequest
+		why    string
+	}{
+		// Team-less worker: requireSameTeam denies.
+		{workerNone, AuthzRequest{Action: ActionUpdate, ResourceKind: "project-meta", ResourceName: "p1"},
+			"teamless worker"},
+		// Cross-team resource (populated ResourceTeam): requireSameTeam
+		// denies whenever the middleware CAN resolve the team.
+		{workerSame, AuthzRequest{Action: ActionUpdate, ResourceKind: "project-meta", ResourceName: "p2", ResourceTeam: "beta-team"},
+			"worker cross-team"},
+		{leader, AuthzRequest{Action: ActionUpdate, ResourceKind: "project-meta", ResourceName: "p2", ResourceTeam: "beta-team"},
+			"leader cross-team"},
+		{human, AuthzRequest{Action: ActionUpdate, ResourceKind: "project-meta", ResourceName: "p2", ResourceTeam: "beta-team"},
+			"human cross-team"},
+		// Other actions on record kinds stay closed.
+		{workerSame, AuthzRequest{Action: ActionList, ResourceKind: "project-meta"},
+			"worker list project-meta"},
+		{leader, AuthzRequest{Action: ActionDelete, ResourceKind: "project-meta", ResourceName: "p1"},
+			"leader delete project-meta"},
+		// REGRESSION NAIL: "project" Update stays closed to workers — this
+		// is pause/resume/replan/complete/cancel.
+		{workerSame, AuthzRequest{Action: ActionUpdate, ResourceKind: "project", ResourceName: "p1"},
+			"worker update project"},
+		{workerNone, AuthzRequest{Action: ActionUpdate, ResourceKind: "project", ResourceName: "p1"},
+			"teamless worker update project"},
+	}
+	for _, tc := range denied {
+		if err := az.Authorize(tc.caller, tc.req); err == nil {
+			t.Errorf("%s: want deny, got allow", tc.why)
+		}
+	}
+}
+
+func TestAuthorizer_WorkerReadsCoordinationStateWithinTeam(t *testing.T) {
+	az := NewAuthorizer()
+	worker := &CallerIdentity{Role: RoleWorker, Username: "alpha-dev", Team: "alpha"}
+	for _, kind := range []string{"project-meta", "task-meta"} {
+		for _, team := range []string{"", "alpha"} {
+			if err := az.Authorize(worker, AuthzRequest{Action: ActionGet, ResourceKind: kind, ResourceTeam: team}); err != nil {
+				t.Fatalf("worker cannot read %s in own team: %v", kind, err)
+			}
+		}
+		if err := az.Authorize(worker, AuthzRequest{Action: ActionGet, ResourceKind: kind, ResourceTeam: "beta"}); err == nil {
+			t.Fatalf("worker read crossed team boundary for %s", kind)
+		}
+		if err := az.Authorize(&CallerIdentity{Role: RoleWorker, Username: "standalone"}, AuthzRequest{Action: ActionGet, ResourceKind: kind}); err == nil {
+			t.Fatalf("team-less worker read %s", kind)
+		}
 	}
 }

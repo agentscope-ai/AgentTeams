@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -15,14 +16,23 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/record"
 )
 
 // DockerConfig holds Docker backend configuration.
 type DockerConfig struct {
+	WorkspacePromptDev         bool // opt in to local DV images in migration fixtures
+	PromptOriginPrivateKey     string
+	BubblewrapAppArmorReady    bool // Host installer loaded the agentteams-bwrap profile.
 	SocketPath                 string
 	WorkerImage                string // default worker image (AGENTTEAMS_WORKER_IMAGE)
 	CopawWorkerImage           string // default copaw worker image (AGENTTEAMS_COPAW_WORKER_IMAGE)
@@ -30,7 +40,11 @@ type DockerConfig struct {
 	OpenHumanWorkerImage       string // default openhuman worker image (AGENTTEAMS_OPENHUMAN_WORKER_IMAGE)
 	QwenPawWorkerImage         string // default qwenpaw worker image (AGENTTEAMS_QWENPAW_WORKER_IMAGE)
 	DeepSeekHarnessWorkerImage string // default DeepSeek Harness worker image (AGENTTEAMS_DEEPSEEK_HARNESS_WORKER_IMAGE)
+	CodexWorkerImage           string
+	OpenCodeWorkerImage        string
+	ClaudeCodeWorkerImage      string
 	DefaultNetwork             string // default Docker network (default "agentteams-net")
+	EventRecorder              record.EventRecorder
 }
 
 // DockerBackend manages worker containers via the Docker Engine API over a Unix socket.
@@ -100,7 +114,7 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 		containerName = prefix + req.Name
 	}
 
-	// Resolve effective runtime once: explicit > caller fallback > openclaw.
+	// Resolve effective runtime once: explicit > caller fallback > codex.
 	// We do this before image fallback so all runtime-dependent decisions
 	// (image, working dir, labels) see a consistent normalized value. The
 	// CRD intentionally does not pin a default — see ResolveRuntime godoc.
@@ -115,17 +129,37 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 		switch {
 		case req.Runtime == RuntimeCopaw:
 			image = d.config.CopawWorkerImage
-		case req.Runtime == RuntimeHermes && d.config.HermesWorkerImage != "":
+		case req.Runtime == RuntimeHermes:
 			image = d.config.HermesWorkerImage
-		case req.Runtime == RuntimeOpenHuman && d.config.OpenHumanWorkerImage != "":
+		case req.Runtime == RuntimeOpenHuman:
 			image = d.config.OpenHumanWorkerImage
-		case req.Runtime == RuntimeQwenPaw && d.config.QwenPawWorkerImage != "":
+		case req.Runtime == RuntimeQwenPaw:
 			image = d.config.QwenPawWorkerImage
-		case req.Runtime == RuntimeDeepSeekHarness && d.config.DeepSeekHarnessWorkerImage != "":
+		case req.Runtime == RuntimeDeepSeekHarness:
 			image = d.config.DeepSeekHarnessWorkerImage
-		default:
+		case req.Runtime == RuntimeOpenCode:
+			image = d.config.OpenCodeWorkerImage
+			if image == "" {
+				return nil, fmt.Errorf("opencode runtime requires spec.image or AGENTTEAMS_OPENCODE_WORKER_IMAGE")
+			}
+		case req.Runtime == RuntimeClaudeCode:
+			image = d.config.ClaudeCodeWorkerImage
+			if image == "" {
+				return nil, fmt.Errorf("claudecode runtime requires spec.image or AGENTTEAMS_CLAUDECODE_WORKER_IMAGE")
+			}
+		case req.Runtime == RuntimeCodex:
+			image = d.config.CodexWorkerImage
+			if image == "" {
+				return nil, fmt.Errorf("codex runtime requires spec.image or AGENTTEAMS_CODEX_WORKER_IMAGE")
+			}
+		case req.Runtime == RuntimeQoder:
+			return nil, fmt.Errorf("qoder runtime requires an explicitly built spec.image")
+		case req.Runtime == RuntimeOpenClaw:
 			image = d.config.WorkerImage
 		}
+	}
+	if image == "" {
+		return nil, fmt.Errorf("no image configured for runtime %q", req.Runtime)
 	}
 	req.Image = image
 
@@ -169,9 +203,41 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 	}
 
 	// Ensure image is available locally, pull if needed
-	if err := d.ensureImage(ctx, req.Image); err != nil {
+	inspected, err := d.ensureImage(ctx, req.Image)
+	if err != nil {
 		return nil, err
 	}
+
+	// Only the operator-configured Harness images may select a host profile.
+	cfg := &d.config
+	applyBwrap := false
+	if cfg.BubblewrapAppArmorReady && (slices.Contains([]string{
+		cfg.WorkerImage, cfg.CopawWorkerImage, cfg.QwenPawWorkerImage, cfg.HermesWorkerImage,
+		cfg.OpenHumanWorkerImage, cfg.DeepSeekHarnessWorkerImage, cfg.ClaudeCodeWorkerImage,
+		cfg.CodexWorkerImage, cfg.OpenCodeWorkerImage,
+	}, req.Image) || (req.Image == inspected.ID && d.matchesConfiguredHarnessImage(ctx, req.Runtime, req.Image, inspected.ID))) {
+		applyBwrap, err = d.imageUsesBubblewrap(ctx, inspected)
+		if err != nil {
+			return nil, fmt.Errorf("inspect Bubblewrap support in %s: %w", req.Image, err)
+		}
+		// Use the exact inspected image even if the local tag is updated concurrently.
+		req.Image = inspected.ID
+	}
+	if SupportsDockerWorkerVolume(req.Runtime) && req.Labels[v1beta1.LabelWorker] != "" {
+		volumeName := containerName + "-volume"
+		// Docker reuses an existing local volume with this name on replacement.
+		// Create explicitly so a volume-only failure does not block container startup.
+		if err := d.ensureWorkerVolume(ctx, volumeName); err != nil {
+			message := fmt.Sprintf("Starting Worker %s without persistent Docker volume %s: %v", req.Name, volumeName, err)
+			log.Printf("[WARN] [Docker] %s", message)
+			if owner, ok := req.Owner.(runtime.Object); ok && cfg.EventRecorder != nil {
+				cfg.EventRecorder.Event(owner, corev1.EventTypeWarning, "WorkerVolumeCreateFailed", message)
+			}
+		} else {
+			req.Volumes = append(req.Volumes, VolumeMount{HostPath: volumeName, ContainerPath: "/opt/agent-data"})
+		}
+	}
+	promptSigner := d.preparePromptSigner(ctx, &req, containerName, inspected)
 
 	// Detect console port from env (for CoPaw workers)
 	consolePort := ""
@@ -187,20 +253,31 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 
 	const maxPortRetries = 10
 	for attempt := 0; ; attempt++ {
-		payload := d.buildCreatePayload(req, consolePort, hostPort)
+		payload := d.buildCreatePayload(req, consolePort, hostPort, applyBwrap)
 		body, err := json.Marshal(payload)
 		if err != nil {
 			return nil, fmt.Errorf("marshal create payload: %w", err)
 		}
 
-		containerID, err := d.doCreate(ctx, containerName, body)
+		containerID, err := d.doCreate(ctx, containerName, body, req.Labels[RuntimeHandoffLabel] == "")
 		if err != nil {
 			return nil, err
 		}
 		if req.AuthToken != "" && req.AuthTokenFile != "" {
 			if err := d.writeContainerFile(ctx, containerID, req.AuthTokenFile, req.AuthToken); err != nil {
-				_ = d.Delete(ctx, req.Name)
+				if req.Labels[RuntimeHandoffLabel] != "" {
+					_, _ = d.dockerInstanceRequest(ctx, http.MethodDelete, containerID, "?force=true")
+				} else {
+					_ = d.Delete(ctx, req.Name)
+				}
 				return nil, fmt.Errorf("project auth token: %w", err)
+			}
+		}
+		if promptSigner {
+			if err := d.startPromptSigner(ctx, containerName, req.Name); err != nil {
+				_, _ = d.dockerInstanceRequest(ctx, http.MethodDelete, containerID, "?force=true")
+				_ = d.stopPromptSigner(ctx, containerName)
+				return nil, fmt.Errorf("start Worker prompt signer: %w", err)
 			}
 		}
 
@@ -231,7 +308,11 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 			log.Printf("[Docker] Host port %d in use, retrying with %d...", hostPort, hostPort+1)
 			hostPort++
 			// Clean up the container we just created
-			d.Delete(ctx, req.Name)
+			if req.Labels[RuntimeHandoffLabel] != "" {
+				_, _ = d.dockerInstanceRequest(ctx, http.MethodDelete, containerID, "?force=true")
+			} else {
+				_ = d.Delete(ctx, req.Name)
+			}
 			time.Sleep(500 * time.Millisecond)
 			continue
 		}
@@ -240,15 +321,146 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 	}
 }
 
+func (d *DockerBackend) ensureWorkerVolume(ctx context.Context, name string) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	var body bytes.Buffer
+	if err := json.NewEncoder(&body).Encode(map[string]string{"Name": name}); err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://localhost/volumes/create", &body)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := d.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		message, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("Docker API status %d: %s", resp.StatusCode, strings.TrimSpace(string(message)))
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return nil
+}
+
 func dockerAuthVolumeName(containerName string) string {
 	return containerName + "-auth"
 }
 
 func (d *DockerBackend) writeContainerFile(ctx context.Context, containerName, filePath, content string) error {
-	return d.writeContainerFileWithMode(ctx, containerName, filePath, content, 0400)
+	uid, gid, err := d.containerAuthOwner(ctx, containerName)
+	if err != nil {
+		return fmt.Errorf("resolve auth token owner: %w", err)
+	}
+	return d.writeContainerFileWithMode(ctx, containerName, filePath, content, 0400, uid, gid)
 }
 
-func (d *DockerBackend) writeContainerFileWithMode(ctx context.Context, containerName, filePath, content string, mode int64) error {
+func (d *DockerBackend) containerAuthOwner(ctx context.Context, container string) (int, int, error) {
+	endpoint := "http://localhost/containers/" + url.PathEscape(container)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"/json", nil)
+	if err != nil {
+		return 0, 0, err
+	}
+	response, err := d.client.Do(request)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return 0, 0, fmt.Errorf("inspect container user: HTTP %d", response.StatusCode)
+	}
+	var inspect struct {
+		Config struct{ User string }
+	}
+	if err := json.NewDecoder(response.Body).Decode(&inspect); err != nil {
+		return 0, 0, err
+	}
+	if inspect.Config.User == "" {
+		return 0, 0, nil
+	}
+
+	account, group, explicitGroup := strings.Cut(inspect.Config.User, ":")
+	uid, uidErr := dockerAccountID(account)
+	gid, gidErr := dockerAccountID(group)
+	if uidErr != nil || !explicitGroup {
+		// Archive reads work before the container starts, when Docker Exec
+		// cannot resolve the image's named user or its default group.
+		passwd, err := d.readDockerAccountFile(ctx, endpoint, "/etc/passwd")
+		if err != nil && (uidErr != nil || !os.IsNotExist(err)) {
+			return 0, 0, err
+		}
+		for _, line := range strings.Split(passwd, "\n") {
+			fields := strings.Split(line, ":")
+			if len(fields) < 4 || (fields[0] != account && (uidErr != nil || fields[2] != strconv.Itoa(uid))) {
+				continue
+			}
+			uid, uidErr = dockerAccountID(fields[2])
+			if !explicitGroup {
+				gid, gidErr = dockerAccountID(fields[3])
+			}
+			break
+		}
+	}
+	if uidErr != nil {
+		return 0, 0, fmt.Errorf("container user %q could not be resolved", account)
+	}
+	if explicitGroup && gidErr != nil {
+		groups, err := d.readDockerAccountFile(ctx, endpoint, "/etc/group")
+		if err != nil {
+			return 0, 0, err
+		}
+		for _, line := range strings.Split(groups, "\n") {
+			fields := strings.Split(line, ":")
+			if len(fields) >= 3 && fields[0] == group {
+				gid, gidErr = dockerAccountID(fields[2])
+				break
+			}
+		}
+		if gidErr != nil {
+			return 0, 0, fmt.Errorf("container group %q could not be resolved", group)
+		}
+	}
+	return uid, gid, nil
+}
+
+func dockerAccountID(raw string) (int, error) {
+	id, err := strconv.ParseUint(raw, 10, 32)
+	return int(id), err
+}
+
+func (d *DockerBackend) readDockerAccountFile(ctx context.Context, endpoint, file string) (string, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"/archive?path="+url.QueryEscape(file), nil)
+	if err != nil {
+		return "", err
+	}
+	response, err := d.client.Do(request)
+	if err != nil {
+		return "", err
+	}
+	defer response.Body.Close()
+	if response.StatusCode == http.StatusNotFound {
+		return "", os.ErrNotExist
+	}
+	if response.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("read container %s: HTTP %d", file, response.StatusCode)
+	}
+	archive := tar.NewReader(response.Body)
+	header, err := archive.Next()
+	if err != nil {
+		return "", err
+	}
+	if header.Name != path.Base(file) || header.Typeflag != tar.TypeReg || header.Size > 1<<20 {
+		return "", fmt.Errorf("unexpected container account archive for %s", file)
+	}
+	data, err := io.ReadAll(archive)
+	return string(data), err
+}
+
+func (d *DockerBackend) writeContainerFileWithMode(ctx context.Context, containerName, filePath, content string, mode int64, uid, gid int) error {
 	cleanPath := path.Clean(filePath)
 	if !path.IsAbs(cleanPath) || cleanPath == "/" || path.Base(cleanPath) == "." {
 		return fmt.Errorf("invalid container file path %q", filePath)
@@ -261,6 +473,8 @@ func (d *DockerBackend) writeContainerFileWithMode(ctx context.Context, containe
 		Name: path.Base(cleanPath),
 		Mode: mode,
 		Size: int64(len(data)),
+		Uid:  uid,
+		Gid:  gid,
 	}); err != nil {
 		return fmt.Errorf("write archive header: %w", err)
 	}
@@ -301,26 +515,25 @@ func (d *DockerBackend) ProjectAuthToken(ctx context.Context, name, token string
 	if err := d.writeContainerFile(ctx, containerName, nextPath, token); err != nil {
 		return fmt.Errorf("write next auth token: %w", err)
 	}
-	command := []string{
-		"/bin/sh",
-		"-c",
-		"mv -f " + nextPath + " " + DefaultAuthTokenFile,
-	}
-	if err := d.execContainer(ctx, containerName, command); err != nil {
+	// The private mount's parent directory is managed by Docker as root.
+	command := []string{"mv", "-f", nextPath, DefaultAuthTokenFile}
+	if err := d.execContainer(ctx, containerName, "0:0", command); err != nil {
 		return fmt.Errorf("activate next auth token: %w", err)
 	}
 	return nil
 }
 
-func (d *DockerBackend) execContainer(ctx context.Context, containerName string, command []string) error {
+func (d *DockerBackend) execContainer(ctx context.Context, containerName, user string, command []string) error {
 	payload, err := json.Marshal(struct {
 		AttachStdout bool     `json:"AttachStdout"`
 		AttachStderr bool     `json:"AttachStderr"`
 		Cmd          []string `json:"Cmd"`
+		User         string   `json:"User,omitempty"`
 	}{
 		AttachStdout: true,
 		AttachStderr: true,
 		Cmd:          command,
+		User:         user,
 	})
 	if err != nil {
 		return fmt.Errorf("marshal exec payload: %w", err)
@@ -512,15 +725,15 @@ func (d *DockerBackend) WriteFile(ctx context.Context, name, filePath, content s
 	// the Create-path auth-token projection runs before the container
 	// starts, where exec 409s).
 	if dir := path.Dir(path.Clean(filePath)); dir != "/" {
-		if err := d.execContainer(ctx, containerName, []string{"mkdir", "-p", dir}); err != nil {
+		if err := d.execContainer(ctx, containerName, "", []string{"mkdir", "-p", dir}); err != nil {
 			return fmt.Errorf("prepare parent dir for %s: %w", filePath, err)
 		}
 	}
 	nextPath := filePath + ".next"
-	if err := d.writeContainerFileWithMode(ctx, containerName, nextPath, content, 0600); err != nil {
+	if err := d.writeContainerFileWithMode(ctx, containerName, nextPath, content, 0600, 0, 0); err != nil {
 		return fmt.Errorf("write next file: %w", err)
 	}
-	if err := d.execContainer(ctx, containerName, []string{"mv", "-f", nextPath, filePath}); err != nil {
+	if err := d.execContainer(ctx, containerName, "", []string{"mv", "-f", nextPath, filePath}); err != nil {
 		return fmt.Errorf("activate next file: %w", err)
 	}
 	return nil
@@ -560,7 +773,7 @@ func readDockerExecStream(r io.Reader) (string, string, error) {
 
 // doCreate sends the container create request to Docker, handling conflict by
 // deleting the existing container and retrying once.
-func (d *DockerBackend) doCreate(ctx context.Context, containerName string, body []byte) (string, error) {
+func (d *DockerBackend) doCreate(ctx context.Context, containerName string, body []byte, replaceConflict bool) (string, error) {
 	for retry := 0; retry < 2; retry++ {
 		u := fmt.Sprintf("http://localhost/containers/create?name=%s", url.QueryEscape(containerName))
 		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, u, strings.NewReader(string(body)))
@@ -576,7 +789,7 @@ func (d *DockerBackend) doCreate(ctx context.Context, containerName string, body
 		respBody, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
 
-		if resp.StatusCode == http.StatusConflict && retry == 0 {
+		if resp.StatusCode == http.StatusConflict && replaceConflict && retry == 0 {
 			// Remove existing container and retry once
 			log.Printf("[Docker] Container %s already exists, removing before recreate", containerName)
 			// Extract worker name from container name
@@ -622,11 +835,23 @@ func (d *DockerBackend) Delete(ctx context.Context, name string) error {
 		return fmt.Errorf("docker delete failed (status %d): %s", resp.StatusCode, string(body))
 	}
 	resp.Body.Close()
+	if d.config.PromptOriginPrivateKey != "" {
+		if err := d.stopPromptSigner(ctx, containerName); err != nil {
+			return err
+		}
+		if err := d.deleteDockerVolume(ctx, dockerPromptSignerName(containerName)); err != nil {
+			return err
+		}
+	}
 	return d.deleteAuthVolume(ctx, containerName)
 }
 
 func (d *DockerBackend) deleteAuthVolume(ctx context.Context, containerName string) error {
-	u := fmt.Sprintf("http://localhost/volumes/%s", url.PathEscape(dockerAuthVolumeName(containerName)))
+	return d.deleteDockerVolume(ctx, dockerAuthVolumeName(containerName))
+}
+
+func (d *DockerBackend) deleteDockerVolume(ctx context.Context, volume string) error {
+	u := fmt.Sprintf("http://localhost/volumes/%s", url.PathEscape(volume))
 	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, u, nil)
 	if err != nil {
 		return fmt.Errorf("build auth volume delete request: %w", err)
@@ -708,78 +933,132 @@ func (d *DockerBackend) Status(ctx context.Context, name string) (*WorkerResult,
 	}
 
 	var inspectResp struct {
-		ID    string `json:"Id"`
+		ID     string `json:"Id"`
+		Image  string `json:"Image"`
+		Config struct {
+			Labels map[string]string `json:"Labels"`
+			Env    []string          `json:"Env"`
+		} `json:"Config"`
 		State struct {
-			Status string `json:"Status"`
+			Status    string `json:"Status"`
+			StartedAt string `json:"StartedAt"`
+			PID       *int   `json:"Pid"`
+			Running   *bool  `json:"Running"`
+			OOMKilled bool   `json:"OOMKilled"`
+			ExitCode  int    `json:"ExitCode"`
 		} `json:"State"`
 	}
 	if err := json.Unmarshal(body, &inspectResp); err != nil {
 		return nil, fmt.Errorf("parse inspect response: %w", err)
 	}
 
+	instanceID := ""
+	if inspectResp.ID != "" && inspectResp.State.StartedAt != "" {
+		instanceID = inspectResp.ID + "/" + inspectResp.State.StartedAt
+	}
+	status := normalizeDockerStatus(inspectResp.State.Status)
+	var message string
+	if status == StatusStopped {
+		if inspectResp.State.OOMKilled {
+			message = "Container ran out of memory (OOMKilled)."
+		} else if inspectResp.State.ExitCode != 0 {
+			message = fmt.Sprintf("Container exited with code %d.", inspectResp.State.ExitCode)
+		}
+	}
+	var agentRole, teamName string
+	for _, entry := range inspectResp.Config.Env {
+		key, value, _ := strings.Cut(entry, "=")
+		switch key {
+		case "AGENTTEAMS_AGENT_ROLE":
+			agentRole = value
+		case "AGENTTEAMS_TEAM_NAME":
+			teamName = value
+		}
+	}
 	return &WorkerResult{
-		Name:           name,
-		Backend:        "docker",
-		DeploymentMode: DeployLocal,
-		Status:         normalizeDockerStatus(inspectResp.State.Status),
-		ContainerID:    inspectResp.ID,
-		RawStatus:      inspectResp.State.Status,
+		Name:                name,
+		Backend:             "docker",
+		DeploymentMode:      DeployLocal,
+		ImageID:             inspectResp.Image,
+		Status:              status,
+		Message:             message,
+		ContainerID:         inspectResp.ID,
+		InstanceID:          instanceID,
+		Runtime:             inspectResp.Config.Labels[v1beta1.LabelRuntime],
+		AgentRole:           agentRole,
+		TeamName:            teamName,
+		HandoffLabel:        inspectResp.Config.Labels[RuntimeHandoffLabel],
+		HandoffSpecHash:     inspectResp.Config.Labels[RuntimeHandoffSpecLabel],
+		dockerProcessExited: inspectResp.State.PID != nil && *inspectResp.State.PID == 0 && inspectResp.State.Running != nil && !*inspectResp.State.Running,
+		RawStatus:           inspectResp.State.Status,
 	}, nil
 }
 
 // --- internal helpers ---
 
-// ensureImage checks if an image exists locally and pulls it if not.
-func (d *DockerBackend) ensureImage(ctx context.Context, image string) error {
-	// Check if image exists locally
-	// Note: Docker Engine API expects unescaped image names in the path
-	// (e.g. /images/agentteams/worker-agent:latest/json), not PathEscaped.
-	u := "http://localhost/images/" + image + "/json"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+type dockerImageInfo struct {
+	ID     string `json:"Id"`
+	Config struct {
+		Labels map[string]string `json:"Labels"`
+	} `json:"Config"`
+}
+
+func (d *DockerBackend) inspectImage(ctx context.Context, image string) (*dockerImageInfo, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://localhost/images/"+image+"/json", nil)
 	if err != nil {
-		return fmt.Errorf("build image inspect request: %w", err)
+		return nil, err
 	}
 	resp, err := d.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("docker image inspect: %w", err)
+		return nil, err
 	}
-	resp.Body.Close()
-
-	if resp.StatusCode == http.StatusOK {
-		return nil // image exists
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, nil
 	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("docker inspect %s: HTTP %d", image, resp.StatusCode)
+	}
+	var info dockerImageInfo
+	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
+		return nil, err
+	}
+	if info.ID == "" {
+		return nil, fmt.Errorf("docker inspect %s returned an empty image ID", image)
+	}
+	return &info, nil
+}
 
+// ensureImage returns local image metadata, pulling a missing image first.
+func (d *DockerBackend) ensureImage(ctx context.Context, image string) (*dockerImageInfo, error) {
+	info, err := d.inspectImage(ctx, image)
+	if err != nil || info != nil {
+		return info, err
+	}
 	// Pull the image
 	log.Printf("[Docker] Image not found locally, pulling: %s", image)
 	pullURL := fmt.Sprintf("http://localhost/images/create?fromImage=%s", url.QueryEscape(image))
 	pullReq, err := http.NewRequestWithContext(ctx, http.MethodPost, pullURL, nil)
 	if err != nil {
-		return fmt.Errorf("build image pull request: %w", err)
+		return nil, fmt.Errorf("build image pull request: %w", err)
 	}
 	pullResp, err := d.client.Do(pullReq)
 	if err != nil {
-		return fmt.Errorf("docker image pull: %w", err)
+		return nil, fmt.Errorf("docker image pull: %w", err)
 	}
 	// Read full body to wait for pull completion (Docker streams progress JSON)
 	io.Copy(io.Discard, pullResp.Body)
 	pullResp.Body.Close()
 
-	// Verify image is now available
-	verifyReq, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	info, err = d.inspectImage(ctx, image)
 	if err != nil {
-		return fmt.Errorf("build image verify request: %w", err)
+		return nil, err
 	}
-	verifyResp, err := d.client.Do(verifyReq)
-	if err != nil {
-		return fmt.Errorf("docker image verify: %w", err)
-	}
-	verifyResp.Body.Close()
-
-	if verifyResp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to pull image %s", image)
+	if info == nil {
+		return nil, fmt.Errorf("failed to pull image %s", image)
 	}
 	log.Printf("[Docker] Image pulled successfully: %s", image)
-	return nil
+	return info, nil
 }
 
 func (d *DockerBackend) startContainer(ctx context.Context, nameOrID string) error {
@@ -810,11 +1089,18 @@ func (d *DockerBackend) startContainer(ctx context.Context, nameOrID string) err
 // dockerCreatePayload is the Docker Engine API container create body.
 type dockerCreatePayload struct {
 	Image            string                  `json:"Image"`
+	Entrypoint       []string                `json:"Entrypoint,omitempty"`
+	Healthcheck      *dockerHealthcheck     `json:"Healthcheck,omitempty"`
 	Env              []string                `json:"Env,omitempty"`
 	WorkingDir       string                  `json:"WorkingDir,omitempty"`
 	ExposedPorts     map[string]struct{}     `json:"ExposedPorts,omitempty"`
 	HostConfig       *dockerHostConfig       `json:"HostConfig,omitempty"`
 	NetworkingConfig *dockerNetworkingConfig `json:"NetworkingConfig,omitempty"`
+	Labels           map[string]string       `json:"Labels,omitempty"`
+}
+
+type dockerHealthcheck struct {
+	Test []string `json:"Test"`
 }
 
 type dockerHostConfig struct {
@@ -843,7 +1129,54 @@ type dockerPortBinding struct {
 	HostPort string `json:"HostPort"`
 }
 
-func (d *DockerBackend) buildCreatePayload(req CreateRequest, consolePort string, hostPort int) dockerCreatePayload {
+// Older published images have no capability label. Inspect their filesystem
+// through an unstarted container, without executing the image's entrypoint.
+func (d *DockerBackend) imageUsesBubblewrap(ctx context.Context, info *dockerImageInfo) (bool, error) {
+	if value, ok := info.Config.Labels["io.agentteams.harness.bwrap"]; ok {
+		return value == "1", nil
+	}
+	body, err := json.Marshal(dockerCreatePayload{Image: info.ID, HostConfig: &dockerHostConfig{NetworkMode: "none"}})
+	if err != nil {
+		return false, err
+	}
+	id, err := d.doCreate(ctx, "", body, false)
+	if err != nil {
+		return false, err
+	}
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if status, err := d.dockerInstanceRequest(cleanup, http.MethodDelete, id, "?v=true"); err != nil || (status != http.StatusNoContent && status != http.StatusNotFound) {
+			log.Printf("[Docker] Could not remove image probe %s (HTTP %d): %v", id, status, err)
+		}
+	}()
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, "http://localhost/containers/"+url.PathEscape(id)+"/archive?path=/usr/bin/bwrap", nil)
+	if err != nil {
+		return false, err
+	}
+	resp, err := d.client.Do(req)
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return false, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("stat /usr/bin/bwrap: HTTP %d", resp.StatusCode)
+	}
+	var stat struct{ Mode os.FileMode }
+	raw, err := base64.StdEncoding.DecodeString(resp.Header.Get("X-Docker-Container-Path-Stat"))
+	if err != nil {
+		return false, err
+	}
+	if err := json.Unmarshal(raw, &stat); err != nil {
+		return false, err
+	}
+	return stat.Mode.IsRegular() && stat.Mode.Perm()&0111 != 0, nil
+}
+
+func (d *DockerBackend) buildCreatePayload(req CreateRequest, consolePort string, hostPort int, applyBwrap bool) dockerCreatePayload {
 	// Sort env keys for deterministic output
 	keys := make([]string, 0, len(req.Env))
 	for k := range req.Env {
@@ -860,11 +1193,25 @@ func (d *DockerBackend) buildCreatePayload(req CreateRequest, consolePort string
 		Image:      req.Image,
 		Env:        envList,
 		WorkingDir: req.WorkingDir,
+		Labels:     map[string]string{v1beta1.LabelRuntime: ResolveRuntime(req.Runtime, req.RuntimeFallback)},
 	}
 
+	if handoff := req.Labels[RuntimeHandoffLabel]; handoff != "" {
+		p.Labels[RuntimeHandoffLabel] = handoff
+		p.Labels[RuntimeHandoffSpecLabel] = req.Labels[RuntimeHandoffSpecLabel]
+	}
 	hc := &dockerHostConfig{
 		NetworkMode: req.Network,
 		ExtraHosts:  req.ExtraHosts,
+	}
+	runtime := ResolveRuntime(req.Runtime, req.RuntimeFallback)
+	if runtime == RuntimeCodex {
+		// Codex's native bubblewrap sandbox needs unprivileged user namespaces;
+		// Docker's default seccomp blocks them before any command can run.
+		hc.SecurityOpt = []string{"seccomp=unconfined"}
+	}
+	if applyBwrap {
+		hc.SecurityOpt = append(hc.SecurityOpt, "apparmor=agentteams-bwrap")
 	}
 
 	// Bind mounts
@@ -913,7 +1260,7 @@ func (d *DockerBackend) buildCreatePayload(req CreateRequest, consolePort string
 	}
 
 	if hc.NetworkMode != "" || len(hc.ExtraHosts) > 0 || len(hc.PortBindings) > 0 ||
-		len(hc.Binds) > 0 || hc.RestartPolicy != nil {
+		len(hc.Binds) > 0 || hc.RestartPolicy != nil || len(hc.SecurityOpt) > 0 {
 		p.HostConfig = hc
 	}
 

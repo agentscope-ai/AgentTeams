@@ -22,6 +22,13 @@ spec:
                 modelProvider:
                   type: string
                   description: Name of the AI gateway Model API to use as the LLM provider.
+                llmHeartbeatEnabled:
+                  type: boolean
+                  description: >
+                    Enable OpenClaw model-driven autonomous checks. Defaults off for
+                    ordinary Workers. An omitted Leader setting inherits the Team
+                    heartbeat cadence; explicit false overrides it. Independent
+                    scheduled jobs and health reporting are unaffected.
                 subagentModel:
                   type: string
                   description: >
@@ -100,11 +107,11 @@ spec:
                     empty inherits, else default (300).
                 runtime:
                   type: string
-                  enum: [openclaw, copaw, hermes, qwenpaw, deepseek-harness]
+                  enum: [openclaw, copaw, hermes, qwenpaw, deepseek-harness, openhuman, codex, opencode, qoder, claudecode]
                   description: |
                     Agent runtime. When omitted the controller falls back to
                     AGENTTEAMS_DEFAULT_WORKER_RUNTIME (set at install time), and
-                    finally to "openclaw" if neither is set.
+                    finally to the controller default, "codex", if neither is set.
                 image:
                   type: string
                   description: Custom Docker image for this worker
@@ -156,6 +163,10 @@ spec:
                               type: string
                             label:
                               type: string
+                approvalMode:
+                  type: string
+                  enum: [ask, allow]
+                  description: Native tool approval mode; does not change sandbox access.
                 mcpServers:
                   type: array
                   description: MCP servers callable via mcporter. url is the full endpoint; transport defaults to http.
@@ -163,6 +174,16 @@ spec:
                     type: object
                     required: [name, url]
                     properties:
+                      approvals:
+                        type: object
+                        required: [tools, mode]
+                        properties:
+                          tools:
+                            type: string
+                            enum: ["*"]
+                          mode:
+                            type: string
+                            enum: [ask, allow]
                       name:
                         type: string
                         description: Key in mcporter-servers.json; used by tool calls as <name>.<tool>.
@@ -253,6 +274,20 @@ spec:
                         cardTemplateId:
                           type: string
                           description: "DingTalk card template ID, required for card message type."
+                    matrix:
+                      type: object
+                      description: >
+                        Matrix channel display flags. When the whole section
+                        is omitted, the worker keeps showing thinking and tool
+                        output; when present, unset flags default to false
+                        (hidden).
+                      properties:
+                        showThinking:
+                          type: boolean
+                          description: "Whether Matrix replies may include thinking content."
+                        showToolCalls:
+                          type: boolean
+                          description: "Whether Matrix replies may include tool-call content."
                 containerManaged:
                   type: boolean
                   description: >
@@ -464,12 +499,23 @@ spec:
                 lastHeartbeat:
                   type: string
                   format: date-time
+                autonomousChecksReportedAt:
+                  type: string
                 lastActiveAt:
                   type: string
                   format: date-time
                 agentStatus:
                   type: string
                   description: "Worker runtime task-level state self-reported by the heartbeat: idle / running / disabled; empty when not reported."
+                skillHotReloadBaseHash:
+                  type: string
+                skillHotReloadSpecHash:
+                  type: string
+                skillWarnings:
+                  type: array
+                  description: "Non-blocking skill load or enable warnings reported by the runtime."
+                  items:
+                    type: string
                 runningTaskCount:
                   type: integer
                   description: "Number of active runtime tasks reported by the worker heartbeat; absent when unknown."

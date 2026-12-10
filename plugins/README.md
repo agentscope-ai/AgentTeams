@@ -1,115 +1,102 @@
 # AgentTeams Plugins
 
-This directory contains AgentTeams runtime plugin packages and the local fallback
-CLI for installing them.
+This directory contains every AgentTeams runtime plugin package, the local
+fallback CLI for installing bundles, and the shared manifest schemas/tests.
 
-Stage 2 establishes the TeamHarness plugin package contract. The package is
-installed by the AgentTeams `agentteams` CLI by default, and it is also compatible
-with the LoongSuite/Pilot `plugin-probe` convention for local QwenPaw runtime
-deployment.
+Two distribution paths exist:
 
-Remote-managed local workers use runtime-specific packages under
-`teamharness/remote/`. Claude Code local management assets, worker code, and
-LoongSuite runtime templates live there so they do not mix with the
-runtime-neutral TeamHarness base package.
+* **Image / CLI** — bundles are packed into tarballs and installed by the
+  `agentteams` CLI (fallback) or a runtime adapter; built-in plugins ship inside
+  the controller/worker images.
+* **Module channels (Millforge)** — plugins can also be installed and upgraded on
+  a running deployment from the Millforge release mirror. See
+  [docs/usage/module-update.md](../docs/usage/module-update.md) for the index and
+  install contract.
 
-## Default Path: AgentTeams CLI
+## Inventory
 
-The default installer is the AgentTeams-owned `agentteams` CLI:
+| Directory | Plugin id | Form | Runtime / entry | How it is installed |
+|:--|:--|:--|:--|:--|
+| `teamharness` | `teamharness` | Shared prompts, skills and MCP tools | Harness-independent | Bundled with Core |
+| `agentteams-teamharness` | `agentteams-teamharness` | Bundle referencing the shared TeamHarness source | OpenClaw / Hermes | Bundle lifecycle scripts |
+| `agentteams-matrix` | `agentteams-matrix` | Shared Matrix core and OpenClaw config projector | Shared / OpenClaw | Bundle lifecycle scripts; native Hermes adapter is owned by its Harness |
+| `agentteams-matrix-openclaw` | `agentteams-matrix-openclaw` | OpenClaw channel plugin (JS plugin + Python sidecar) | OpenClaw | OpenClaw adapter path (`openclaw.plugin.json`, `install.sh`) |
+| [`qwen-code-bridge`](https://github.com/agentteams-group/agentteams-harness-qwenpaw/tree/main/plugins/qwen-code-bridge) | `qwen-code-bridge` | QwenPaw Harness-owned plugin (`type: general`), packaged in its Harness repository | QwenPaw 2.2.x | `qwenpaw plugin install` / `POST /api/plugins/upload` / Millforge module `qwenpaw-qwencode-bridge` |
+| `agentteams-manager-tools` | `agentteams-manager-tools` | QwenPaw tool plugin (`type: tool`) | QwenPaw (manager) | shipped in the controller/manager image (`plugins/` → `/opt/agentteams/plugins/`) |
+| `agentteams-upgrade` | `agentteams-upgrade` | QwenPaw general plugin (`type: general`) | QwenPaw | shipped in the controller/manager image |
+| `workerflow` | `workerflow` | `AgentTeamPlugin` (prompts only) | QwenPaw worker | built into the worker image by the Makefile adapter targets |
+| `cli` | `agentteams` | Python CLI (PyPI package) | — | `pip install -e plugins/cli` (or the PyPI release) |
+| `schemas` | — | `plugin.schema.json`, `bundle.schema.json` | — | referenced by validators and tests |
+| `scripts` | — | `validate-plugin.rb`, `package-plugin.rb`, `install-artifact.sh`, `verify-artifact.sh`, `resolve-plugin-release.sh`, `status.sh` | — | build/release tooling |
+| `tests` | — | Shared plugin test suites (manifest, bundle lifecycle, parity, release resolver) | — | `pytest -q plugins/tests` |
 
-```bash
-agentteams plugin install teamharness --package dist/teamharness.tar.gz
-agentteams plugin list
-agentteams plugin update teamharness --package dist/teamharness.tar.gz
-agentteams plugin uninstall teamharness
-```
+## Versioning and release discipline
 
-The CLI stores local state under `.agentteams/`. It does not manage cluster
-worker lifecycle, and it does not hard-code QwenPaw or Claude Code install
-details. It unpacks the TeamHarness tarball, calls the package lifecycle script,
-and records the installed manifest.
+* Every manifest carries the plugin version (`plugin.yaml` → `metadata.version`,
+  or `plugin.json` → `version`); the CHANGELOG’s top heading must match it — the
+  release gate (`plugins/tests/plugins/test_plugin_manifests.py`) enforces both.
+* Adapter manifests (`adapters/*/plugin.json`, `openclaw.plugin.json`,
+  `adapters/*/plugin.yaml`) carry the **same** version as their bundle when they
+  declare one.
+* Release tags are `<module>-v<semver>`; the tag, the manifest and the Millforge
+  index entry must agree. Pre-releases use `-alpha.N` / `-beta.N` suffixes.
+* `plugins/teamharness/` owns the shared Task protocol. The
+  `plugins/agentteams-teamharness/` bundle references the shared source and
+  materializes it in portable releases. Controller and Embedded images ship
+  the canonical `plugins/teamharness/` tree.
 
-## LoongSuite Compatibility
+## OpenClaw Sidecar Source
 
-LoongSuite/Pilot is currently a local deployment integration path. The base
-TeamHarness package keeps only the generic QwenPaw-compatible plugin-probe
-definition. Remote-managed Claude Code runtime templates are packaged from
-`teamharness/remote/claude-code/`.
+The optional [OpenClaw sidecar plugin](https://github.com/agentteams-group/agentteams-harness-openclaw/tree/main/plugins/agentteams-matrix-openclaw)
+is maintained in its Harness repository. Its source is no longer in Core;
+the shared Matrix library remains here. The managed image continues to use
+native Matrix by default. Existing sidecar installations retain their plugin
+identity, configuration, credentials and upgrade/rollback paths.
 
-TeamHarness is compatible with LoongSuite by providing:
+## QwenPaw Source and Upgrade
 
-```text
-loongsuite-pilot/
-├── agents.d/teamharness.json
-└── plugins/teamharness.tar.gz
-```
+The [QwenPaw Harness](https://github.com/agentteams-group/agentteams-harness-qwenpaw)
+owns the native Task tools, receipts, and Matrix channel. The managed QwenPaw
+image packages those adapters with the shared TeamHarness and Matrix assets
+from Core. Upgrade Core and the QwenPaw Harness as one release.
 
-`agents.d/teamharness.json` uses LoongSuite's `plugin-probe` shape:
-
-```json
-{
-  "id": "teamharness",
-  "displayName": "TeamHarness",
-  "deployMode": "plugin-probe",
-  "detection": {
-    "paths": ["~/.qwenpaw"],
-    "commands": ["qwenpaw"]
-  },
-  "pluginProbe": {
-    "source": {
-      "type": "tar",
-      "tarball": "$PILOT_DIR/plugins/teamharness.tar.gz",
-      "destDir": "$PILOT_DATA/plugins/teamharness"
-    },
-    "mountType": "wrapper"
-  }
-}
-```
-
-LoongSuite only discovers the local runtime, unpacks the tarball, and runs the
-standard lifecycle script. It does not parse `plugin.yaml`, prompts, skills, MCP
-tools, hooks, or runtime adapter internals.
-
-## TeamHarness Package Contract
-
-TeamHarness is distributed as a tarball whose root is the plugin content itself:
-
-```text
-teamharness.tar.gz
-├── plugin.yaml
-├── prompts/
-├── skills/
-├── mcp/
-├── hooks/
-├── adapters/
-│   └── qwenpaw/
-└── scripts/
-    ├── install.sh
-    └── uninstall.sh
-```
+## OpenClaw and Hermes Bundles
 
 The lifecycle entrypoints are the shared contract:
 
-- `scripts/install.sh`: detects supported local runtimes and dispatches to the
-  matching TeamHarness adapter.
-- `scripts/uninstall.sh`: removes the runtime-specific installation through the
-  matching adapter when available.
+- `scripts/install.sh`: detects the supported local runtimes — `openclaw` on PATH or via `$OPENCLAW_CONFIG` /
+  `~/.openclaw/openclaw.json`; `hermes` on PATH or via `$HERMES_HOME` /
+  `~/.hermes/config.yaml` — and dispatches to the matching adapter for every
+  detected runtime, so coexisting runtimes are all installed.
+  `--runtime <name>` (repeatable) selects runtimes explicitly and bypasses
+  detection; `--dry-run` previews through every adapter without writing.
+- `scripts/uninstall.sh`: removes the runtime-specific installation through
+  the matching adapter. Detection is artifact-driven (config files and staged
+  plugin roots, not just the runtime binary), so residue is removed even
+  after the runtime binary is gone; the adapters are idempotent, so an
+  uninstall with nothing installed is a no-op. `--runtime` and `--dry-run`
+  behave as in install.
 
-Both the AgentTeams CLI and LoongSuite `plugin-probe` path call the same lifecycle
-scripts. Runtime-specific details stay inside TeamHarness adapters.
+Interpreter contract: the lifecycle scripts (and every per-runtime adapter
+script) run on the system shell — **bash 3.2 or later, macOS system bash
+included**. They deliberately avoid bash-4-only constructs (associative
+arrays, `mapfile`/`readarray`, case-modifying expansions such as `${var^^}`,
+`[[ -v ]]`, `wait -n`, `&>>`, `|&`, `coproc`, nameref declarations); the
+per-runtime status state is plain variables plus `set_status`/`get_status`
+helpers. `plugins/tests/teamharness/test_shell_portability.py` enforces the
+contract with a static denylist scan over every lifecycle script and a
+real-interpreter dry-run when a bash 3.2 is resolvable: set
+`TEAMHARNESS_BASH32` to a bash 3.2 path (or provide `bash3.2` / `bash-3.2`
+on PATH) and the whole lifecycle suite runs under it. On macOS the system
+`/bin/bash` is 3.2.57, so macOS CI exercises this automatically.
 
 ## Boundaries
 
 - `desired.agentPackage` in the runtime config contract is an AgentTeams AgentSpec
   package. It is not this TeamHarness plugin package.
-- Cluster QwenPaw workers do not use LoongSuite. They may later reuse the same
-  TeamHarness tarball or bundled assets from the worker image.
 - Remote-managed Claude Code workers use
   `teamharness/remote/claude-code/` and produce a separate
   `agentteams-claude-code-local-runtime-0.0.1.tar.gz` bundle.
-- Stage 2 only defines package, lifecycle, CLI fallback, and LoongSuite
-  compatibility contracts. TeamHarness business semantics and real QwenPaw /
-  remote-managed Claude Code runtime integration are covered in later phases.
 
 ## Validation
 

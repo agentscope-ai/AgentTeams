@@ -49,7 +49,7 @@ matrix:
   tuwunel:
     image:
       repository: higress-registry.cn-hangzhou.cr.aliyuncs.com/higress/tuwunel
-      tag: "20260216"
+      tag: "2.0.0-agentteams"
       pullPolicy: IfNotPresent
     newUserDisplayNameSuffix: ""  # empty disables Tuwunel's default "💕" suffix
     replicaCount: 1
@@ -104,6 +104,14 @@ storage:
   provider: minio             # minio | oss | s3
   mode: managed               # managed | existing
   bucket: "agentteams-storage"
+  # Caller-reachable origin of the same storage, e.g. "https://files.example.com"
+  # (Ingress/LoadBalancer in front of the storage service). Used ONLY to mint
+  # presigned download URLs (?presign=1 on the human file API): the S3 V4
+  # signature binds the Host header, so the URL must be signed for the origin
+  # the caller can reach, not the internal cluster endpoint. Leave empty to
+  # disable presign: ?presign=1 then answers 501 presign_unsupported and
+  # clients fall back to the streamed GET.
+  publicEndpoint: ""
   # Required when provider=oss:
   oss:
     region: ""                # e.g. "cn-hangzhou"
@@ -198,6 +206,18 @@ credentialProvider:
   env: {}                       # additional env vars as key/value map
   envFrom: []                   # raw envFrom[] entries (secretRef / configMapRef)
 
+# Unified single entry: expose only the Higress gateway; the controller
+# registers /api (+ optional /dashboard) behind that single address. Clients
+# then only need one AgentTeams address (internal/external) plus an L1/L2
+# account, and the Controller performs unified authentication.
+unifiedEntry:
+  enabled: false
+  # Addresses shown to operators/clients (informational; routes live on the gateway).
+  internalURL: ""
+  externalURL: ""
+  # Dashboard upstream served at /dashboard when the dashboard is deployed.
+  dashboardURL: ""
+
 # ── Controller (CRD reconciler + worker lifecycle + gateway + credentials) ─
 controller:
   replicaCount: 1               # increase for HA with leader election
@@ -257,10 +277,10 @@ controller:
 manager:
   enabled: true                 # create Manager CR during cluster initialization
   model: ""                     # LLM model; defaults to credentials.defaultModel
-  runtime: "openclaw"           # openclaw | qwenpaw
+  runtime: "qwenpaw"            # qwenpaw | codex | claudecode | hermes | deepseek-harness | openhuman | openclaw (legacy)
   image:
-    repository: higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-manager
-    tag: ""                     # defaults to global.imageTag
+    repository: ""             # defaults to the selected Harness worker.defaultImage
+    tag: ""                     # defaults to the Harness tag, then global.imageTag
   resources:
     requests:
       cpu: 500m
@@ -304,8 +324,8 @@ cms:
 worker:
   defaultImage:
     openclaw:
-      repository: higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-worker
-      tag: ""                 # defaults to global.imageTag
+      repository: higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-harness-openclaw
+      tag: "v1.2.8"           # last compatibility release; no new standard OpenClaw build
     copaw:
       # Legacy CoPaw deployments only (issue #1310): new releases must not
       # inject AGENTTEAMS_COPAW_WORKER_IMAGE, so repository stays empty by
@@ -320,15 +340,27 @@ worker:
       repository: ""
       tag: ""
     hermes:
-      repository: higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-hermes-worker
+      repository: higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-harness-hermes
       tag: ""                 # defaults to global.imageTag
     openhuman:
-      repository: higress-registry.cn-hangzhou.cr.aliyuncs.com/higress/agentteams-openhuman-worker
+      repository: higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-harness-openhuman
       tag: ""                 # defaults to global.imageTag
+    qwenpaw:
+      repository: higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-harness-qwenpaw
+      tag: ""
     deepseekHarness:
-      repository: higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-deepseek-harness-worker
-      tag: "v0.1.0"           # experimental; released independently from global.imageTag
-  defaultRuntime: "openclaw"
+      repository: higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-harness-deepseek
+      tag: ""                 # defaults to global.imageTag
+    claudecode:
+      repository: higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-harness-claudecode
+      tag: ""
+    codex:
+      repository: higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-harness-codex
+      tag: ""                 # defaults to global.imageTag
+    opencode:
+      repository: ""          # experimental; set an explicitly built candidate
+      tag: ""                 # required when repository is configured
+  defaultRuntime: "codex"
   resources:
     requests:
       cpu: 100m

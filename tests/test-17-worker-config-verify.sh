@@ -17,7 +17,7 @@ test_setup "17-worker-config-verify"
 
 TEST_WORKER="test-cfg-$$"
 STORAGE_PREFIX="${STORAGE_PREFIX:-${TEST_STORAGE_PREFIX:-agentteams/agentteams-storage}}"
-TEST_WORKER_RUNTIME="${AGENTTEAMS_DEFAULT_WORKER_RUNTIME:-openclaw}"
+TEST_WORKER_RUNTIME="${AGENTTEAMS_DEFAULT_WORKER_RUNTIME:-qwenpaw}"
 
 if [ "${TEST_WORKER_RUNTIME}" = "copaw" ]; then
     BUILTIN_CONTENT_SENTINEL="Task Execution Workflow"
@@ -28,7 +28,7 @@ elif [ "${TEST_WORKER_RUNTIME}" = "qwenpaw" ]; then
     BUILTIN_SKILLS=(communication file-sharing team-coordination project-management task-delegation task-execution mcporter)
     FILE_SHARING_SKILL="file-sharing"
 else
-    BUILTIN_CONTENT_SENTINEL="Every Session"
+    BUILTIN_CONTENT_SENTINEL="Assigned Task Lifecycle"
     BUILTIN_SKILLS=(file-sync task-progress mcporter find-skills project-participation)
     FILE_SHARING_SKILL="file-sync"
 fi

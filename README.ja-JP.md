@@ -30,6 +30,14 @@
 
 ## ニュース
 
+- **2026-11-08**: [Release Notes](https://github.com/agentscope-ai/AgentTeams/releases/tag/v1.2.6) — AgentTeams v1.2.6：Dashboard v1.4.0 と連携し、新しいワークスペース、音声入力、オプションの QwenPaw/Hermes セッショントレースを提供。タスクの一時停止・再開とチームの人間対応事項受信箱を追加し、マルチユーザー権限とモデル利用権限を強化。ランタイム設定、ユーザー専用ファイル領域、S3 互換ストレージ対応を拡充し、実験的な DeepSeek Harness Worker イメージを v0.1.1 に更新。Matrix 連携とアップグレードの信頼性も改善。
+- **2026-10-16**: [Release Notes](https://github.com/agentscope-ai/AgentTeams/releases/tag/v1.2.5) — AgentTeams v1.2.5：コーディングツールへの委任、Worker 設定管理、QwenPaw ランタイムのインプレースアップグレードを強化し、Dashboard v1.3.1 をデフォルトで同梱。MCP 登録、Matrix メッセージ連携、Worker 復旧に関する複数の問題を修正。
+- **2026-09-20**: [Release Notes](https://github.com/agentscope-ai/AgentTeams/releases/tag/v1.2.4) — AgentTeams v1.2.4：TeamHarness のタスク状態履歴、進捗トラッキング、完了通知を追加。QwenPaw 2.2.1 と Dashboard v1.2.4.9 にアップグレードし、チーム権限・監査・スキル管理を拡充、実験的な DeepSeek Harness Worker を導入。Worker の状態永続化とインストールの信頼性を改善。
+- **2026-08-22**: [Release Notes](https://github.com/agentscope-ai/AgentTeams/releases/tag/v1.2.3) — AgentTeams v1.2.3：新しい Controller API、`agt` コマンド、Dashboard v1.2.4 により、長時間実行される Project ワークフローを可視化・制御可能に。監査記録付きの人による介入、Project 履歴、QwenPaw Worker チェックポイントを追加。QwenPaw をローカル Manager / Worker の推奨ランタイムに昇格し、Skill の復旧、Windows での AppService 起動、ランタイムの信頼性を改善。
+- **2026-08-08**: [Release Notes](https://github.com/agentscope-ai/AgentTeams/releases/tag/v1.2.2) — AgentTeams v1.2.2：Manager から Worker へのカスタム Skill 配信を追加（検証、ストレージへのアップロード、`Worker.spec.skills` への割り当て、QwenPaw による再起動不要のホットリフレッシュと有効化に対応）。Manager と Worker の Skill 読み込みを堅牢化し、Team Leader と Worker が招待後に Team Room へ明示的に参加するよう改善。
+- **2026-08-06**: [Release Notes](https://github.com/agentscope-ai/AgentTeams/releases/tag/v1.2.1) — AgentTeams v1.2.1：Manager と Worker のランタイムスタックを QwenPaw 2.0.1 に統一し、QwenPaw Worker のマルチアーキテクチャイメージを公開。Matrix と TeamHarness のタスク割り当てのアトミック性、および CoPaw から QwenPaw への状態移行を強化。カスタムモデルの視覚・推論能力のオーバーライドを追加し、Worker のライフサイクルとランタイム管理の信頼性を向上。
+- **2026-07-30**: [Release Notes](https://github.com/agentscope-ai/AgentTeams/releases/tag/v1.2.0) — AgentTeams v1.2.0（安定版）：AgentTeams の命名と最終的な Team/Worker リソース契約をエンドツーエンドで確立し、オプションの AgentTeams Dashboard を追加。Worker ストレージ同期、Team ルーティングとライフサイクルの収束を改善し、インストーラーは旧来の環境変数とストレージ契約で v1.1.2 をデプロイ可能に（それ以前のバージョンは対応する旧インストーラーが必要）。Dashboard の信頼性、ツールと診断の安全性も向上。
+- **2026-07-17**: [Release Notes](https://github.com/agentscope-ai/AgentTeams/releases/tag/v1.2.0-beta.1) — AgentTeams v1.2.0-beta.1（プレリリース）：イメージ、Kubernetes API、Helm、Matrix、ストレージ、ランタイム契約にわたり、旧名称からの公開リネームを完了。プラグインプラットフォーム、TeamHarness と WorkerFlow の統合、Matrix AppService と Human SSO、モデルプロバイダールーティングと LLM プリフライト、より充実したコントローラーのオブザーバビリティを追加。ベータ版のインストールには明示的なオプトインが必要で、安定版のデフォルトは引き続き v1.1.2。
 - **2026-05-27**: [Release Notes](https://github.com/agentscope-ai/AgentTeams/releases/tag/v1.1.2) — AgentTeams v1.1.2：インストーラのデフォルト Worker ランタイムを QwenPaw に変更し keep-all アップグレードフローをサポート、Team に人間コーディネーターを追加し Team Leader の協調ツールを刷新、Nacos リモートスキル対応と `sts-agentteams` / `ai-registry` STS 認証、Worker の CR 名と Runtime 名の分離、コントローラーの reconcile メトリクスと正常終了を追加。
 - **2026-05-07**: [Release Notes](https://github.com/agentscope-ai/AgentTeams/releases/tag/v1.1.1) | [Changelog](changelog/v1.1.1.md) — AgentTeams v1.1.1：Worker/Manager/Team CRD と Team Leader 上の宣言的 MCP（破壊的変更）、CR の `spec.env` カスタム環境変数、Token Plan・Qwen Cloud international・`qwen3.6-plus` モデル、コントローラー RBAC の名前空間スコープ化、Worker パッケージの `SOUL.md` 任意化。
 - **2026-04-24**: [English](blog/agentteams-1.1.0-release.md) | [中文](blog/zh-cn/agentteams-1.1.0-release.md) — AgentTeams v1.1.0：Kubernetes ネイティブコントロールプレーン、Hermes 自律コーディング Agent ランタイム、1.7 GB イメージ縮小、agt CLI がシェルスクリプトに代わる。
@@ -51,7 +59,7 @@
 
 - **ワンコマンドセットアップ**: `curl | bash` だけで完了 — AI ゲートウェイ、Matrix サーバー、ファイルストレージ、Web クライアント、Manager Agent のすべてが揃います。
 
-- **スキルエコシステム**: Worker は必要に応じて [skills.sh](https://skills.sh)（80,000 以上のコミュニティスキル）からスキルを取得します。Worker は実際の認証情報にアクセスできないため、安全に利用できます。
+- **スキルエコシステム**: Worker は必要に応じて [skills.sh](https://skills.sh)（80,000 以上のコミュニティスキル）からスキルを取得します。Worker を隔離することでスキルの影響範囲は限定されますが、第三者のスキルの安全性が保証されるわけではありません。よく知っている信頼できる公開元を優先し、インストール前にスキルのファイルやコマンドを確認してください。
 
 ## クイックスタート
 
@@ -63,12 +71,12 @@
 
 **macOS / Linux:**
 ```bash
-bash <(curl -sSL https://raw.githubusercontent.com/agentscope-ai/AgentTeams/main/install/agentteams-install.sh)
+bash <(curl -sSL https://agentteams.cloud/install.sh)
 ```
 
 **Windows（PowerShell 7+ 推奨）:**
 ```powershell
-Set-ExecutionPolicy Bypass -Scope Process -Force; $wc=New-Object Net.WebClient; $wc.Encoding=[Text.Encoding]::UTF8; iex $wc.DownloadString('https://raw.githubusercontent.com/agentscope-ai/AgentTeams/main/install/agentteams-install.ps1')
+Set-ExecutionPolicy Bypass -Scope Process -Force; $wc=New-Object Net.WebClient; $wc.Encoding=[Text.Encoding]::UTF8; iex $wc.DownloadString('https://agentteams.cloud/install.ps1')
 ```
 
 インストーラーが以下の手順をガイドします：
@@ -89,22 +97,22 @@ Set-ExecutionPolicy Bypass -Scope Process -Force; $wc=New-Object Net.WebClient; 
 
 ```bash
 # 最新版にアップグレード（データはすべて保持）
-bash <(curl -sSL https://raw.githubusercontent.com/agentscope-ai/AgentTeams/main/install/agentteams-install.sh)
+bash <(curl -sSL https://agentteams.cloud/install.sh)
 
 # 特定バージョンにアップグレード
-AGENTTEAMS_VERSION=v1.0.5 bash <(curl -sSL https://raw.githubusercontent.com/agentscope-ai/AgentTeams/main/install/agentteams-install.sh)
+AGENTTEAMS_VERSION=v1.2.5 bash <(curl -sSL https://agentteams.cloud/install.sh)
 ```
 
 ## アンインストール
 
 **macOS / Linux:**
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/agentscope-ai/AgentTeams/main/install/agentteams-install.sh) uninstall
+bash <(curl -fsSL https://agentteams.cloud/install.sh) uninstall
 ```
 
 **Windows (PowerShell):**
 ```powershell
-Set-ExecutionPolicy Bypass -Scope Process -Force; $wc=New-Object Net.WebClient; $wc.Encoding=[Text.Encoding]::UTF8; $s=$wc.DownloadString('https://raw.githubusercontent.com/agentscope-ai/AgentTeams/main/install/agentteams-install.ps1'); & ([scriptblock]::Create($s)) uninstall
+Set-ExecutionPolicy Bypass -Scope Process -Force; $wc=New-Object Net.WebClient; $wc.Encoding=[Text.Encoding]::UTF8; $s=$wc.DownloadString('https://agentteams.cloud/install.ps1'); & ([scriptblock]::Create($s)) uninstall
 ```
 
 すべての AgentTeams コンテナ（Manager、Worker、docker-proxy）、Docker ボリューム、ネットワーク、env ファイル、ワークスペースディレクトリ、インストールログが削除されます。
@@ -170,16 +178,20 @@ helm install agentteams higress.io/agentteams \
 | `credentials.llmProvider` | 任意 | LLM プロバイダー名、デフォルトは `openai-compat` |
 | `credentials.defaultModel` | 任意 | デフォルトモデル、デフォルトは `gpt-5.4` |
 | `credentials.llmBaseUrl` | 任意 | OpenAI 互換のベース URL（例: `https://api.deepseek.com/v1`）。公式 OpenAI API を使用する場合は空のまま |
-| `manager.runtime` | 任意 | Manager エージェントランタイム: `openclaw`（デフォルト）、`copaw`、または `hermes` |
-| `worker.defaultRuntime` | 任意 | Worker デフォルトランタイム: `openclaw`（デフォルト）、`copaw`、`hermes`、または実験的な `deepseek-harness` |
+| `manager.runtime` | 任意 | 現行ソース Chart: `openclaw`（デフォルト）、`qwenpaw`、`hermes`、`deepseek-harness`、`openhuman`。`copaw` は QwenPaw の互換エイリアス。Harness イメージは自動選択 |
+| `worker.defaultRuntime` | 任意 | `codex`（Chart デフォルト）、`qwenpaw`、`openclaw`（互換用途）、`hermes`、`deepseek-harness`、`openhuman`、`codex`。旧 `copaw` は以前のイメージを明示的に固定 |
 
 <details>
 <summary>代替ランタイムの使用（QwenPaw Manager + Hermes Workers）</summary>
 
+現行ソースのリポジトリルートで実行してください：
+
 ```bash
-helm install agentteams higress.io/agentteams \
-  -n agentteams-system --create-namespace --devel \
-  --set manager.runtime=copaw \
+helm dependency build helm/agentteams
+helm install agentteams ./helm/agentteams \
+  -n agentteams-system --create-namespace \
+  --set global.imageTag=v1.2.7 \
+  --set manager.runtime=qwenpaw \
   --set worker.defaultRuntime=hermes \
   --set credentials.llmApiKey=<your-api-key> \
   --set credentials.llmBaseUrl=https://your-provider.example.com/v1 \
@@ -188,7 +200,7 @@ helm install agentteams higress.io/agentteams \
   --set gateway.publicURL=http://localhost:18080
 ```
 
-各コンポーネントのイメージはランタイムに基づいて自動的に選択されます（Manager: `agentteams-manager` / `agentteams-manager-qwenpaw`、Worker: `agentteams-worker` / `agentteams-copaw-worker` / `agentteams-hermes-worker`）。
+現行ソース Chart は `worker.defaultImage.<runtime>` から共有 Harness イメージを選択します。カスタムイメージを使う場合のみ `manager.image` を上書きしてください。Core v1.2.7 は専用 Manager イメージを公開しません。[Kubernetes ガイド](docs/usage/deployment/kubernetes.md)で Chart とイメージのバージョンを確認してください。
 
 </details>
 
@@ -369,6 +381,8 @@ Agent チームを観察・制御するための組み込みダッシュボー�
 ---
 
 ## ドキュメント
+
+v1.4.1 のワークスペース、モデル設定、チーム、ファイル、Tracing は [Dashboard Guide](docs/usage/dashboard.md) を参照してください。
 
 [ドキュメントディレクトリ](docs/)を参照するか、概要とクイックスタートから始めてください。
 

@@ -18,7 +18,7 @@ _cleanup_hot_skill() {
 trap _cleanup_hot_skill EXIT
 
 # Guard: skip if Manager is not QwenPaw (e.g., openclaw shard)
-_MANAGER_RUNTIME=$(docker exec "${_AGENT_CTR}" printenv AGENTTEAMS_MANAGER_RUNTIME 2>/dev/null || echo "openclaw")
+_MANAGER_RUNTIME=$(docker exec "${_AGENT_CTR}" printenv AGENTTEAMS_MANAGER_RUNTIME 2>/dev/null || echo "qwenpaw")
 if [ "${_MANAGER_RUNTIME}" != "qwenpaw" ] && [ "${_MANAGER_RUNTIME}" != "copaw" ]; then
     log_info "Manager runtime is ${_MANAGER_RUNTIME} — skipping QwenPaw-specific test"
     test_teardown "27-qwenpaw-manager-startup"
@@ -77,7 +77,7 @@ fi
 # ---- Workspace prompt files ----
 log_section "Workspace Prompts"
 
-for _file in SOUL.md AGENTS.md HEARTBEAT.md; do
+for _file in SOUL.md MANAGER.md HEARTBEAT.md; do
     _found=false
     if docker exec "${_AGENT_CTR}" test -f "${_qwenpaw_wd}/workspaces/default/${_file}" 2>/dev/null; then
         _found=true
@@ -108,17 +108,16 @@ fi
 # ---- Process check ----
 log_section "Process Check"
 
-if docker exec "${_AGENT_CTR}" pgrep -f "copaw(_worker\\.run_copaw_app)? app" >/dev/null 2>&1 || \
-   docker exec "${_AGENT_CTR}" pgrep -f "qwenpaw app" >/dev/null 2>&1; then
-    log_pass "QwenPaw process running"
+if wait_for_manager_agent_ready 30; then
+    log_pass "QwenPaw native runtime ready"
 else
-    log_fail "QwenPaw process running"
+    log_fail "QwenPaw native runtime ready"
 fi
 
 # ---- Health endpoint ----
 log_section "Health Endpoint"
 
-if docker exec "${_AGENT_CTR}" curl -sf http://127.0.0.1:18799/ >/dev/null 2>&1; then
+if docker exec "${_AGENT_CTR}" curl -sf http://127.0.0.1:18799/api/version >/dev/null 2>&1; then
     log_pass "QwenPaw health endpoint responding on :18799"
 else
     log_fail "QwenPaw health endpoint responding on :18799"

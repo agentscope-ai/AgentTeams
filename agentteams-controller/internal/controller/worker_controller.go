@@ -10,6 +10,7 @@ import (
 	"time"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/agentconfig"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/backend"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/gateway"
@@ -47,6 +48,10 @@ const (
 // member_reconcile helpers, not by WorkerReconciler.
 type WorkerReconciler struct {
 	client.Client
+	ObservabilityReader     client.Reader
+	RuntimeStore            *service.WorkerRuntimeStore
+	HandoffMatrix           service.WorkerHandoffMatrix
+	MigrateWorkspacePrompts bool
 
 	Provisioner                 service.WorkerProvisioner
 	Deployer                    service.WorkerDeployer
@@ -63,7 +68,7 @@ type WorkerReconciler struct {
 	// when a Worker CR omits spec.runtime. Sourced from
 	// AGENTTEAMS_DEFAULT_WORKER_RUNTIME (Config.DefaultWorkerRuntime). Empty means
 	// "no operator preference" — backend.ResolveRuntime will fall back to
-	// "openclaw".
+	// "qwenpaw".
 	DefaultRuntime string
 
 	// DefaultBackendRuntime is the cluster-level default backendRuntime ("pod" or "sandbox").
@@ -143,6 +148,10 @@ func (r *WorkerReconciler) Reconcile(ctx context.Context, req reconcile.Request)
 		} else {
 			worker.Status.Phase = computeWorkerPhase(&worker, state.ContainerState, reterr)
 		}
+		if worker.Status.Phase != "Running" {
+			worker.Status.AutonomousChecksReportedAt = ""
+			worker.Status.SkillHotReloadSpecHash = ""
+		}
 		if reterr == nil {
 			worker.Status.ObservedGeneration = worker.Generation
 			worker.Status.Message = state.statusMessage()
@@ -192,8 +201,34 @@ func edgeHeartbeatStale(lastHeartbeat string, timeout time.Duration) bool {
 // member reconcile phases, and writes runtime state back to Worker.Status.
 func (r *WorkerReconciler) reconcileNormal(ctx context.Context, w *v1beta1.Worker, state *MemberState) (reconcile.Result, error) {
 	logger := log.FromContext(ctx)
+	var targetHandoff *service.WorkerHandoff
+	var handoffETag string
+	if w.Annotations[service.WorkerRuntimeHandoffAnnotation] != "" && r.RuntimeStore != nil {
+		record, etag, err := r.RuntimeStore.ResumeStop(ctx, w.Spec.EffectiveWorkerName(w.Name))
+		if err != nil {
+			return reconcile.Result{}, err
+		}
+		op := record.Handoff
+		if op != nil && op.Phase != "completed" {
+			switch op.Phase {
+			case "stopping", "stopped":
+				return r.reconcileHandoffSource(ctx, w, op, etag, state)
+			case "creating", "recovering":
+				if w.Spec.DesiredState() == "Running" && w.Spec.DesiredContainerMan() {
+					if w.Spec.Runtime != op.TargetRuntime {
+						return reconcile.Result{RequeueAfter: handoffPoll}, r.applyHandoffTargetSpec(ctx, w, op)
+					}
+					if w.Spec.Image != "" && w.Spec.Image != op.TargetImage {
+						return reconcile.Result{}, fmt.Errorf("Worker image changed during handoff")
+					}
+					targetHandoff, handoffETag = op, etag
+				}
+			}
+		}
+	}
 
 	deps := MemberDeps{
+		ObservabilityReader:         r.ObservabilityReader,
 		Provisioner:                 r.Provisioner,
 		Deployer:                    r.Deployer,
 		Backend:                     r.Backend,
@@ -238,6 +273,39 @@ func (r *WorkerReconciler) reconcileNormal(ctx context.Context, w *v1beta1.Worke
 	if err != nil {
 		return reconcile.Result{}, err
 	}
+	// Runtime identity comes from registered Team membership, independently of
+	// the standalone infrastructure owner. Include startup-only identity in the
+	// applied hash so joining, changing role, and leaving converge once.
+	skillBaseHash := ""
+	workerRuntime := backend.ResolveRuntime(effectiveSpec.Runtime, r.DefaultRuntime)
+	if workerRuntime == backend.RuntimeHermes || workerRuntime == backend.RuntimeOpenHuman {
+		withoutSkills := effectiveSpec
+		withoutSkills.Skills = nil
+		skillBaseHash = workerPodHash(withoutSkills, workerRuntime, mctx.BackendRuntime, resourceSpec, teamLlmTuning)
+	}
+	if inTeam {
+		mctx.AgentRole = teamRole
+		mctx.AppliedSpecHash = workerTeamPodHash(mctx.AppliedSpecHash, mctx.TeamName, teamRole)
+		if skillBaseHash != "" {
+			skillBaseHash = workerTeamPodHash(skillBaseHash, mctx.TeamName, teamRole)
+		}
+	} else {
+		mctx.TeamName = ""
+	}
+	skillsCanReload := workerCanApplySkillUpdate(w.Status, skillBaseHash)
+	mctx.SpecChanged = w.Status.SpecHash != "" && w.Status.SpecHash != mctx.AppliedSpecHash && !skillsCanReload
+	if targetHandoff == nil {
+		handled, err := r.reconcileWorkerPromptMigration(ctx, w, mctx, false)
+		if handled || err != nil {
+			return reconcile.Result{RequeueAfter: handoffPoll}, err
+		}
+	}
+	if targetHandoff == nil && r.RuntimeStore != nil && mctx.SpecChanged && effectiveSpec.DesiredContainerMan() && effectiveSpec.DesiredState() == "Running" && !isEdgeWorker(w) {
+		handled, err := r.beginDesiredRuntimeHandoff(ctx, w, mctx)
+		if err != nil || handled {
+			return reconcile.Result{RequeueAfter: handoffPoll}, err
+		}
+	}
 	effectiveRuntime := backend.ResolveRuntime(effectiveSpec.Runtime, r.DefaultRuntime)
 	configOwnedByTeam := inTeam && backend.UsesMemberRuntimeConfig(effectiveRuntime)
 	skillsBeforeConfig := backend.UsesMemberRuntimeConfig(effectiveRuntime)
@@ -250,8 +318,22 @@ func (r *WorkerReconciler) reconcileNormal(ctx context.Context, w *v1beta1.Worke
 		mctx.ModelProviderInfo = info
 	}
 	configContext := mctx
+	if !inTeam {
+		grants, err := humanWorkerGrants(ctx, r.Client, w.Namespace)
+		if err != nil {
+			return reconcile.Result{}, err
+		}
+		configContext.HumanMatrixIDs = grants[w.Name]
+		configContext.Spec = withHumanWorkerGrants(configContext.Spec, grants[w.Name])
+	}
 	if inTeam && teamRole == RoleTeamLeader {
 		configContext.Role = RoleTeamLeader
+		if effectiveRuntime == backend.RuntimeOpenClaw {
+			configContext.TeamHeartbeat, err = r.owningTeamHeartbeat(ctx, w)
+			if err != nil {
+				return reconcile.Result{}, err
+			}
+		}
 	}
 	// Team-wide subagent model default (read-time merge). Only workers
 	// without an explicit value consult the team, and only when they are
@@ -329,6 +411,12 @@ func (r *WorkerReconciler) reconcileNormal(ctx context.Context, w *v1beta1.Worke
 		applyMemberStateToWorker(w, state)
 		return res, err
 	}
+	if targetHandoff == nil && w.Status.SpecHash == "" && state.ProvResult != nil {
+		if handled, err := r.reconcileWorkerPromptMigration(ctx, w, mctx, true); handled || err != nil {
+			applyMemberStateToWorker(w, state)
+			return reconcile.Result{RequeueAfter: handoffPoll}, err
+		}
+	}
 	if err := EnsureModelProviderAuth(ctx, deps, mctx, state); err != nil {
 		applyMemberStateToWorker(w, state)
 		return reconcile.Result{}, err
@@ -351,13 +439,25 @@ func (r *WorkerReconciler) reconcileNormal(ctx context.Context, w *v1beta1.Worke
 		}
 	} else {
 		logger.Info("worker runtime config owned by TeamReconciler, skipping standalone config reconcile", "worker", w.Name, "team", mctx.TeamName)
+		if r.RuntimeStore != nil && w.Annotations[v1beta1.AnnotationPromptSource] == v1beta1.PromptSourceWorkspace {
+			if err := service.RequireWorkspacePromptRuntimeConfig(ctx, r.RuntimeStore.Storage, mctx.RuntimeName, effectiveRuntime); err != nil {
+				state.Message = "Waiting for the team workspace prompt configuration"
+				return reconcile.Result{RequeueAfter: handoffPoll}, nil
+			}
+		}
 	}
 	if !skillsBeforeConfig {
 		reconcileMemberSkills(ctx, deps, configContext, state)
 	}
-	if res, err := ReconcileMemberContainer(ctx, deps, mctx, state); err != nil || res.RequeueAfter > 0 {
+	var containerResult reconcile.Result
+	if targetHandoff != nil {
+		containerResult, err = r.reconcileHandoffTarget(ctx, w, deps, mctx, state, targetHandoff, handoffETag)
+	} else {
+		containerResult, err = ReconcileMemberContainer(ctx, deps, mctx, state)
+	}
+	if err != nil || containerResult.RequeueAfter > 0 {
 		applyMemberStateToWorker(w, state)
-		return res, err
+		return containerResult, err
 	}
 	applyDeploymentTargetStatus(w, mctx)
 	svcName, err := ReconcileMemberService(ctx, &mctx, &deps)
@@ -377,7 +477,15 @@ func (r *WorkerReconciler) reconcileNormal(ctx context.Context, w *v1beta1.Worke
 	}
 	_ = ReconcileMemberExpose(ctx, deps, mctx, state)
 	applyMemberStateToWorker(w, state)
-	w.Status.SpecHash = mctx.AppliedSpecHash
+	// Sleeping retains the old container. Its applied hash must survive a
+	// Harness/image update so waking deletes it instead of starting it again.
+	if mctx.Spec.DesiredState() == "Running" {
+		w.Status.SpecHash = mctx.AppliedSpecHash
+		w.Status.SkillHotReloadBaseHash = skillBaseHash
+		if skillsCanReload {
+			w.Status.SkillHotReloadSpecHash = mctx.AppliedSpecHash
+		}
+	}
 	applyDeploymentTargetStatus(w, mctx)
 
 	// Hot-apply a changed subagent model to the running worker process
@@ -386,6 +494,13 @@ func (r *WorkerReconciler) reconcileNormal(ctx context.Context, w *v1beta1.Worke
 	// in-memory config until it is dialed. Best-effort — a failed dial
 	// leaves the annotation unset and the periodic reconcile retries.
 	r.applySubagentModelHot(ctx, w, effectiveSpec, configContext, state)
+
+	// Hot-apply the primary model as well: `model` is excluded from the
+	// container-recreation hash (config-only), so without this dial a running
+	// qwenpaw process kept the old in-memory model until a restart. Uses the
+	// same model-settings endpoint (mutates agent.json + schedules an
+	// in-process agent reload).
+	r.applyActiveModelHot(ctx, w, effectiveSpec, state)
 
 	// Hot-apply changed LLM stream timeouts to the running worker process
 	// via the QwenPaw envs API (the runtime re-reads the envs on every
@@ -550,7 +665,11 @@ func (r *WorkerReconciler) reconcileDelete(ctx context.Context, w *v1beta1.Worke
 		return reconcile.Result{RequeueAfter: reconcileInterval}, nil
 	}
 
+	if result, err := r.finishDeletingHandoffSource(ctx, w); err != nil || result.RequeueAfter > 0 {
+		return result, err
+	}
 	deps := MemberDeps{
+		ObservabilityReader:         r.ObservabilityReader,
 		Provisioner:                 r.Provisioner,
 		Deployer:                    r.Deployer,
 		Backend:                     r.Backend,
@@ -642,6 +761,21 @@ func (r *WorkerReconciler) reconcileManagerAccess(ctx context.Context, w *v1beta
 		}
 	}
 
+}
+
+func (r *WorkerReconciler) owningTeamHeartbeat(ctx context.Context, w *v1beta1.Worker) (*agentconfig.HeartbeatConfig, error) {
+	var teams v1beta1.TeamList
+	if err := r.List(ctx, &teams, client.InNamespace(w.Namespace)); err != nil {
+		return nil, fmt.Errorf("list teams for heartbeat: %w", err)
+	}
+	for _, team := range teams.Items {
+		for _, member := range team.Spec.WorkerMembers {
+			if member.Name == w.Name && member.Role == RoleTeamLeader.String() {
+				return &agentconfig.HeartbeatConfig{Enabled: team.Spec.HeartbeatEvery != "" && team.Spec.HeartbeatEvery != "0m", Every: team.Spec.HeartbeatEvery}, nil
+			}
+		}
+	}
+	return nil, nil
 }
 
 func (r *WorkerReconciler) teamRoleForWorker(ctx context.Context, namespace, workerName string) (MemberRole, bool, error) {
@@ -769,6 +903,23 @@ func (r *WorkerReconciler) workerMemberContext(w *v1beta1.Worker) MemberContext 
 	return r.workerMemberContextWithSpec(w, w.Spec, nil, "", nil)
 }
 
+func workerPodHash(spec v1beta1.WorkerSpec, runtime, backendRuntime string, resources *v1beta1.AgentResourceRequirements, teamLlmTuning map[string]string) string {
+	hashSpec := workerSpecWithEffectiveBackendRuntimeForHash(spec, backendRuntime)
+	return hashAppliedWorkerSpecForRuntimeAndResources(hashSpecWithLlmTuningDefaults(hashSpec, teamLlmTuning), runtime, resources)
+}
+
+func workerTeamPodHash(specHash, team string, role MemberRole) string {
+	h := fnv.New64a()
+	data, _ := json.Marshal([]string{specHash, team, role.String()})
+	_, _ = h.Write(data)
+	return fmt.Sprintf("%x", h.Sum64())
+}
+
+func workerCanApplySkillUpdate(status v1beta1.WorkerStatus, skillBaseHash string) bool {
+	return status.SpecHash != "" && status.SkillHotReloadSpecHash == status.SpecHash &&
+		skillBaseHash != "" && status.SkillHotReloadBaseHash == skillBaseHash
+}
+
 // teamLlmTuning is the owning team's startup-only LLM tuning defaults
 // (QWENPAW_LLM_* env keys), resolved by the caller. It feeds two consumers
 // with the same effective values: the pod spec hash (merged in, so a change
@@ -781,8 +932,7 @@ func (r *WorkerReconciler) workerMemberContextWithSpec(w *v1beta1.Worker, spec v
 	if backendRuntime == "" {
 		backendRuntime = r.DefaultBackendRuntime
 	}
-	hashSpec := workerSpecWithEffectiveBackendRuntimeForHash(spec, backendRuntime)
-	appliedSpecHash := hashAppliedWorkerSpecForRuntimeAndResources(hashSpecWithLlmTuningDefaults(hashSpec, teamLlmTuning), effectiveRuntime, resourceSpec)
+	appliedSpecHash := workerPodHash(spec, effectiveRuntime, backendRuntime, resourceSpec, teamLlmTuning)
 	// Only pod-affecting fields trigger recreation. A Worker without a recorded
 	// spec hash follows the normal create path and records it after success.
 	specChanged := w.Status.SpecHash != "" && w.Status.SpecHash != appliedSpecHash
@@ -890,6 +1040,15 @@ func (r *WorkerReconciler) SetupWithManager(mgr ctrl.Manager) (controller.Contro
 	bldr := ctrl.NewControllerManagedBy(mgr).
 		For(&v1beta1.Worker{})
 
+	// Enqueue every visible Worker on Human changes, including revocations:
+	// the new Human object alone no longer names a removed grant.
+	bldr = bldr.Watches(&v1beta1.Human{}, handler.EnqueueRequestsFromMapFunc(r.humanToWorkerRequests))
+
+	// Team updates can change a running Worker's role without editing its spec.
+	// The handler maps both versions on update, including removed members.
+	bldr = bldr.Watches(&v1beta1.Team{}, handler.EnqueueRequestsFromMapFunc(teamWorkerRequests),
+		builder.WithPredicates(predicate.GenerationChangedPredicate{}))
+
 	if r.Backend != nil {
 		ctx := context.Background()
 		// Watch Pods when the K8s ("pod") backend is registered & available.
@@ -921,6 +1080,18 @@ func (r *WorkerReconciler) SetupWithManager(mgr ctrl.Manager) (controller.Contro
 	}
 
 	return bldr.Build(r)
+}
+
+func teamWorkerRequests(_ context.Context, obj client.Object) []reconcile.Request {
+	team := obj.(*v1beta1.Team)
+	requests := make([]reconcile.Request, 0, len(team.Spec.WorkerMembers))
+	for _, member := range team.Spec.WorkerMembers {
+		requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKey{
+			Namespace: team.Namespace,
+			Name:      member.Name,
+		}})
+	}
+	return requests
 }
 
 // WorkerPodMapFunc returns a MapFunc for routing Pod events to Worker reconcile
@@ -969,10 +1140,11 @@ func WorkerPodMapFunc(namespace string) handler.MapFunc {
 // which owning reconcilers write to status.specHash after a successful
 // reconcile. Sandbox resources no longer store this hash.
 func hashAppliedWorkerSpec(spec v1beta1.WorkerSpec) string {
-	spec.Model = ""          // config-only: written to openclaw.json/runtime.yaml
-	spec.McpServers = nil    // config-only: written to mcporter/runtime config
-	spec.AccessEntries = nil // permission-only: resolved when credentials are issued
-	spec.AgentIdentity = nil // config-only: written to runtime.yaml
+	spec.LlmHeartbeatEnabled = nil // config-only: applied by the running Harness
+	spec.Model = ""                // config-only: applied by the running Harness/runtime.yaml
+	spec.McpServers = nil          // config-only: written to mcporter/runtime config
+	spec.AccessEntries = nil       // permission-only: resolved when credentials are issued
+	spec.AgentIdentity = nil       // config-only: written to runtime.yaml
 	spec.CredentialBindings = nil
 	spec.State = nil          // exclude lifecycle state from hash
 	spec.IdleTimeout = ""     // exclude controller-side autosleep policy from hash
@@ -1024,7 +1196,7 @@ func hashAppliedWorkerSpecForRuntimeAndResources(spec v1beta1.WorkerSpec, runtim
 	if resources == nil {
 		return hashAppliedWorkerSpec(spec)
 	}
-	spec.Model = ""           // config-only: written to openclaw.json/runtime.yaml
+	spec.Model = ""           // config-only: applied by the running Harness/runtime.yaml
 	spec.SubagentModel = ""   // config-only: hot-applied via model-settings (#1292), no restart
 	spec.McpServers = nil     // config-only: written to mcporter/runtime config
 	spec.AccessEntries = nil  // permission-only: resolved when credentials are issued

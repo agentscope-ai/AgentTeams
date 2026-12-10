@@ -1,4 +1,10 @@
 #!/bin/bash
+
+# Coding-CLI home: QwenPaw persists QWENPAW_WORKING_DIR (not $HOME);
+# OpenClaw/Hermes use their MinIO-synced $HOME.
+if [ -n "${QWENPAW_WORKING_DIR:-}" ]; then HOME="$QWENPAW_WORKING_DIR"; export HOME; fi
+_cli_prefix="${AGENTTEAMS_CODING_CLI_PREFIX:-${QWENPAW_WORKING_DIR:-$HOME}/.coding-cli}"
+if [ -d "$_cli_prefix/bin" ]; then PATH="$_cli_prefix/bin:$PATH"; export PATH; fi
 # Detect available AI coding CLI tools and their config/auth surfaces
 # Output: JSON with available tools and details
 # Usage: bash detect-available-cli.sh
@@ -22,7 +28,7 @@
 # Env var names checked (names only, never values):
 #   qwen (verified against qwen 0.25.0):
 #     DASHSCOPE_API_KEY        Qwen Cloud provider key; referenced by this
-#                              repo's installer (install/agentteams-install.sh)
+#                              repo's installer (bash <(curl -fsSL https://agentteams.cloud/install.sh))
 #     QWEN_OAUTH_DYNAMIC_TOKEN OAuth dynamic-token form; found in the qwen
 #                              0.25.0 CLI bundle
 #     QWEN_API_KEY             provider key for the qwen endpoint; found in

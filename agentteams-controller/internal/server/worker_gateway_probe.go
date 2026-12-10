@@ -14,7 +14,9 @@ import (
 	"time"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/gateway"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/modelhealth"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -24,6 +26,9 @@ type workerGatewayProbe struct {
 	client                client.Client
 	namespace, gatewayURL string
 	key                   func(context.Context, string) (string, error)
+	manager               bool
+	gateway               gateway.Client
+	healthStore           modelhealth.Store
 }
 
 func (h *workerGatewayProbe) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -39,28 +44,31 @@ func (h *workerGatewayProbe) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, 400, "kind must be model or mcp")
 		return
 	}
+	if input.Kind == "model" {
+		(&harnessHealth{client: h.client, namespace: h.namespace, store: h.healthStore, manager: h.manager}).Probe(w, r)
+		return
+	}
+	if h.manager {
+		httputil.WriteError(w, 400, "manager probes support model only")
+		return
+	}
 	var worker v1beta1.Worker
-	if err := h.client.Get(r.Context(), client.ObjectKey{Name: r.PathValue("name"), Namespace: h.namespace}, &worker); err != nil {
+	name := r.PathValue("name")
+	if err := h.client.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &worker); err != nil {
 		writeK8sError(w, "get worker", err)
 		return
 	}
-	if worker.Spec.ModelProvider != "" {
-		httputil.WriteError(w, 501, "provider-specific gateway probing is not available; verify using the provider console")
-		return
-	}
+	consumer := "worker-" + worker.Spec.EffectiveWorkerName(worker.Name)
+	servers := worker.Spec.McpServers
 	base, err := url.Parse(h.gatewayURL)
 	if err != nil || base.Host == "" || (base.Scheme != "http" && base.Scheme != "https") || base.User != nil {
 		httputil.WriteError(w, 503, "gateway URL not configured")
 		return
 	}
-	endpoint := strings.TrimRight(h.gatewayURL, "/") + "/v1/chat/completions"
-	if input.Kind == "model" && worker.Spec.Model == "" {
-		httputil.WriteError(w, 409, "save an explicit worker model before probing")
-		return
-	}
+	endpoint := ""
 	if input.Kind == "mcp" {
 		endpoint = ""
-		for _, srv := range worker.Spec.McpServers {
+		for _, srv := range servers {
 			if srv.Name == input.Server {
 				endpoint = srv.URL
 				break
@@ -73,12 +81,12 @@ func (h *workerGatewayProbe) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if h.key == nil {
-		httputil.WriteError(w, 503, "worker credentials unavailable")
+		httputil.WriteError(w, 503, "agent credentials unavailable")
 		return
 	}
-	key, err := h.key(r.Context(), worker.Name)
+	key, err := h.key(r.Context(), name)
 	if err != nil {
-		httputil.WriteError(w, 409, "worker credentials unavailable")
+		httputil.WriteError(w, 409, "agent credentials unavailable")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
@@ -138,18 +146,7 @@ func (h *workerGatewayProbe) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return b, nil
 	}
 	var probeErr error
-	if input.Kind == "model" {
-		var raw json.RawMessage
-		raw, probeErr = call(map[string]any{"model": worker.Spec.Model, "messages": []map[string]string{{"role": "user", "content": "Reply OK."}}, "max_tokens": 8, "stream": false})
-		if probeErr == nil {
-			var response struct {
-				Choices []json.RawMessage `json:"choices"`
-			}
-			if json.Unmarshal(raw, &response) != nil || len(response.Choices) == 0 {
-				probeErr = fmt.Errorf("gateway response did not contain model choices")
-			}
-		}
-	} else {
+	{
 		rpc := func(id int, method string, params any) (json.RawMessage, error) {
 			payload := map[string]any{"jsonrpc": "2.0", "method": method, "params": params}
 			if id > 0 {
@@ -197,9 +194,9 @@ func (h *workerGatewayProbe) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	message := "Worker identity verified through gateway"
+	message := "Agent identity verified through gateway"
 	if probeErr != nil {
 		message = probeErr.Error()
 	}
-	httputil.WriteJSON(w, 200, map[string]any{"success": probeErr == nil, "message": message, "latencyMs": time.Since(started).Milliseconds(), "consumer": "worker-" + worker.Spec.EffectiveWorkerName(worker.Name), "kind": input.Kind})
+	httputil.WriteJSON(w, 200, map[string]any{"success": probeErr == nil, "message": message, "latencyMs": time.Since(started).Milliseconds(), "consumer": consumer, "kind": input.Kind})
 }

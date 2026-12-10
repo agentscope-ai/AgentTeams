@@ -39,6 +39,15 @@ matrix_login() {
     local username="$1"
     local password="$2"
 
+    # The orchestrator shares one Admin session across child test processes.
+    # Tuwunel 2.0 rate-limits repeated successful password logins per account.
+    if [ "$username" = "${TEST_ADMIN_USER:-}" ] && \
+       [ "$password" = "${TEST_ADMIN_PASSWORD:-}" ] && \
+       [ -n "${TEST_MATRIX_ADMIN_SESSION:-}" ]; then
+        jq -cn --arg access_token "$TEST_MATRIX_ADMIN_SESSION" '{access_token:$access_token}'
+        return 0
+    fi
+
     exec_in_manager curl -sf -X POST "${TEST_MATRIX_DIRECT_URL}/_matrix/client/v3/login" \
         -H 'Content-Type: application/json' \
         -d '{
@@ -146,7 +155,9 @@ matrix_read_messages() {
     local room_enc
     room_enc="$(_encode_room_id "${room_id}")"
 
-    exec_in_manager curl -sf "${TEST_MATRIX_DIRECT_URL}/_matrix/client/v3/rooms/${room_enc}/messages?dir=b&limit=${limit}" \
+    # Keep receipt metadata outside the message polling window.
+    exec_in_manager curl -sfG "${TEST_MATRIX_DIRECT_URL}/_matrix/client/v3/rooms/${room_enc}/messages?dir=b&limit=${limit}" \
+        --data-urlencode 'filter={"not_types":["com.agentteams.session_receipt"]}' \
         -H "Authorization: Bearer ${token}"
 }
 
@@ -268,7 +279,9 @@ matrix_wait_for_reply_since() {
 # Wait for a reply from a specific user that matches a (case-insensitive) regex.
 #
 # Usage: matrix_wait_for_reply_matching <token> <room_id> <from_user_prefix> <pattern> \
-#        [timeout_seconds] [nudge_token nudge_room nudge_message nudge_interval]
+#        [timeout_seconds] [nudge_token nudge_room nudge_message nudge_interval] [baseline_event]
+# Pass a baseline captured before sending, or an explicit empty baseline when
+# matching a unique per-request marker, so an immediate reply cannot be missed.
 #
 # Returns: the body of the FIRST matching reply (printed to stdout), exit 0 on
 # match, or exit 1 on timeout. Non-matching new replies during the wait are
@@ -294,10 +307,10 @@ matrix_wait_for_reply_matching() {
     local elapsed=0
 
     # Snapshot the baseline event_id so we only consider NEW messages.
-    local baseline_event
-    baseline_event=$(matrix_read_messages "${token}" "${room_id}" 20 2>/dev/null | \
-        jq -r --arg user "${from_user}" \
-        '[.chunk[] | select(.sender | startswith($user)) | select(.type == "m.room.message") | select(.content.body != null) | .event_id] | first // ""' 2>/dev/null)
+    local baseline_event="${10:-}"
+    if [ "$#" -lt 10 ]; then
+        baseline_event=$(matrix_latest_message_event_id "${token}" "${room_id}" "${from_user}")
+    fi
 
     # Track which non-matching new replies we've already logged, to avoid
     # repeating them on every poll.
@@ -600,15 +613,26 @@ matrix_find_dm_room() {
     local rooms
     rooms=$(matrix_joined_rooms "${token}" | jq -r '.joined_rooms[]')
 
+    # The Manager can invite a Worker into its room during collaboration.
+    # Resolve its canonical room before falling back to two-member DM discovery.
+    local manager_room
+    manager_room=$(exec_in_agent agt get managers -o json 2>/dev/null \
+        | jq -r --arg user "${other_user}" '.managers[]? | select(.matrixUserID == $user) | .roomID // empty' \
+        | head -n 1) || true
+    if [ -n "${manager_room}" ] && printf '%s\n' "${rooms}" | grep -Fxq -- "${manager_room}"; then
+        printf '%s\n' "${manager_room}"
+        return 0
+    fi
+
     for room_id in ${rooms}; do
         local room_enc members member_count
         room_enc="$(_encode_room_id "${room_id}")"
         members=$(exec_in_manager curl -sf "${TEST_MATRIX_DIRECT_URL}/_matrix/client/v3/rooms/${room_enc}/members" \
-            -H "Authorization: Bearer ${token}" 2>/dev/null | jq -r '.chunk[].state_key' 2>/dev/null)
+            -H "Authorization: Bearer ${token}" 2>/dev/null | jq -r '.chunk[] | select(.content.membership == "join" or .content.membership == "invite") | .state_key' 2>/dev/null)
 
         # DM rooms have exactly 2 members; skip group rooms (3+ members)
         member_count=$(echo "${members}" | grep -c '.' 2>/dev/null || echo 0)
-        if [ "${member_count}" -eq 2 ] && echo "${members}" | grep -q "${other_user}"; then
+        if [ "${member_count}" -eq 2 ] && echo "${members}" | grep -Fxq -- "${other_user}"; then
             echo "${room_id}"
             return 0
         fi

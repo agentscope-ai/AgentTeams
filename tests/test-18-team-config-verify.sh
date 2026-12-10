@@ -22,7 +22,7 @@ TEST_LEADER="${TEST_TEAM}-lead"
 TEST_W1="${TEST_TEAM}-dev"
 TEST_W2="${TEST_TEAM}-qa"
 STORAGE_PREFIX="${STORAGE_PREFIX:-${TEST_STORAGE_PREFIX:-agentteams/agentteams-storage}}"
-TEST_WORKER_RUNTIME="${AGENTTEAMS_DEFAULT_WORKER_RUNTIME:-openclaw}"
+TEST_WORKER_RUNTIME="${AGENTTEAMS_DEFAULT_WORKER_RUNTIME:-qwenpaw}"
 
 _cleanup() {
     log_info "Cleaning up team: ${TEST_TEAM}"
@@ -386,7 +386,7 @@ else
 fi
 
 # Manager: should have Leader but NOT team workers
-MGR_GAF=$(exec_in_manager mc cat "${STORAGE_PREFIX}/agents/manager/openclaw.json" 2>/dev/null | jq -r '.channels.matrix.groupAllowFrom[]' 2>/dev/null)
+MGR_GAF=$(read_worker_matrix_allowlist "manager")
 if echo "${MGR_GAF}" | grep -q "@${TEST_LEADER}:"; then
     log_pass "Manager groupAllowFrom includes Leader"
 else
@@ -482,17 +482,13 @@ fi
 log_section "Verify Containers"
 
 for w in "${TEST_LEADER}" "${TEST_W1}" "${TEST_W2}"; do
-    RUNNING=$(docker ps --format '{{.Names}}' 2>/dev/null | grep "$(worker_container_name "${w}")" || echo "")
-    if [ -n "${RUNNING}" ]; then
+    MANAGED=$(echo "${WORKERS_RESOURCE}" | jq -r --arg w "${w}" '.workers[] | select(.name == $w) | .containerManaged')
+    if [ "${MANAGED}" = "false" ]; then
+        log_pass "Agent ${w} registered in remote mode"
+    elif wait_for_worker_container "${w}" 120; then
         log_pass "Container running: $(worker_container_name "${w}")"
     else
-        MANAGED=$(echo "${WORKERS_RESOURCE}" | jq -r --arg w "${w}" '.workers[] | select(.name == $w) | .containerManaged')
-        if [ "${MANAGED}" = "false" ]; then
-            log_pass "Agent ${w} registered in remote mode"
-        else
-            dump_diagnostics worker "${w}"
-            log_fail "Container not running: $(worker_container_name "${w}")"
-        fi
+        log_fail "Container not running: $(worker_container_name "${w}")"
     fi
 done
 

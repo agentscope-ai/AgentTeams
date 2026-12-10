@@ -9,13 +9,20 @@ Covers the Python side of the shared contract:
 - submit_task / accept_task_result: SIG-COMPLETE
 - idempotency: an emit-level retry of the same operation is one object on
   disk, while a later operation (advanced state bytes) gets a new object
+- retention (#1702): terminal/expired projects get their live event files
+  merged into one archive object (sources deleted, mirror pruned), and the
+  mtime-sorted recent-window fast path serves bounded newest-first pages
 """
 
 from __future__ import annotations
 
+import base64
+import datetime
 import hashlib
 import importlib.util
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -25,6 +32,10 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 MCP_DIR = REPO_ROOT / "plugins" / "teamharness" / "mcp"
+# P0 compatibility copy shipped in the portable bundle (DEDUPE.md). It is a
+# whole-tree copy of MCP_DIR and must stay behaviourally identical, not only
+# byte-identical to the live tree at sync time.
+BUNDLE_MCP_DIR = REPO_ROOT / "plugins" / "agentteams-teamharness" / "mcp"
 CONTRACT_PATH = REPO_ROOT / "plugins" / "teamharness" / "contracts" / "signal-mapping.json"
 
 # id_rule v1.2 fixed input: the post-write ref state bytes `{"project_id":
@@ -348,6 +359,64 @@ def test_list_events_filters_and_pagination(server: Any, tmp_path: Path, monkeyp
     assert "cursor" in bad["error"]
 
 
+def test_list_events_cursor_accepts_both_base64_forms(server: Any, tmp_path: Path, monkeypatch: Any) -> None:
+    # #1433 round 2: the cursor is opaque across the two read surfaces —
+    # the Go endpoint emits unpadded base64url (RawURLEncoding) while this
+    # side emits padded (urlsafe_b64encode); a page must resume from the
+    # same anchor under BOTH forms.
+    monkeypatch.setattr(server, "_filesync", FakeFilesync())
+    workspace = tmp_path / "agent"
+    team = _team(server)
+    directory = _events_dir(server, workspace)
+    directory.mkdir(parents=True, exist_ok=True)
+
+    def seed(event_id: str, occurred_at: str) -> None:
+        (directory / f"{event_id}.json").write_text(json.dumps({
+            "event_id": event_id,
+            "task_id": "",
+            "loop_id": None,
+            "event_type": "SIG-DECISION",
+            "is_signal": True,
+            "source_event": {"origin": "submit", "request_id": None},
+            "ref": "shared/projects/p1/meta.json",
+            "fingerprint": "0" * 64,
+            "iteration_index": None,
+            "payload": {},
+            "occurred_at": occurred_at,
+        }), encoding="utf-8")
+
+    seed("ev_01", "2026-10-01T00:00:01Z")
+    seed("ev_02", "2026-10-01T00:00:02Z")
+    seed("ev_03", "2026-10-01T00:00:03Z")
+
+    # The exact bytes Go's encodeSignalCursor builds for this anchor.
+    anchor = "2026-10-01T00:00:02Z\x00ev_02"
+    encoded = base64.urlsafe_b64encode(anchor.encode("utf-8")).decode("ascii")
+    padded = encoded  # this side's (Python) form
+    unpadded = encoded.rstrip("=")  # Go's form (RawURLEncoding)
+    assert len(anchor) % 4 != 0, "vector must actually differ between the two forms"
+
+    def query(**payload: Any) -> dict[str, Any]:
+        return server._projectflow(_arguments(workspace, "list_events", team=team, **payload))
+
+    # Padded form (existing behavior must not regress).
+    res_padded = query(cursor=padded)
+    assert res_padded["ok"] is True
+    assert [e["event_id"] for e in res_padded["events"]] == ["ev_03"]
+
+    # Unpadded form (Go-shaped) resumes from the same anchor.
+    res_unpadded = query(cursor=unpadded)
+    assert res_unpadded["ok"] is True
+    assert res_unpadded == res_padded
+
+    # Invalid cursors are still rejected, not guessed at.
+    no_separator = base64.urlsafe_b64encode(b"2026-10-01T00:00:02Zev_02").decode("ascii")
+    for bad in ("not-a-valid-cursor", no_separator):
+        res = query(cursor=bad)
+        assert res["ok"] is False
+        assert "cursor" in res["error"]
+
+
 def test_record_loop_iteration_emits(server: Any, tmp_path: Path, monkeypatch: Any) -> None:
     monkeypatch.setattr(server, "_filesync", FakeFilesync())
     monkeypatch.setattr(server, "_sync_project", lambda *a, **k: True)
@@ -548,3 +617,375 @@ def test_submit_retry_after_project_revision_advances_is_one_event(
     events = _read_events(server, workspace)
     assert len(events) == 1, [e["event_id"] for e in events]
     assert events[0]["event_type"] == "SIG-COMPLETE"
+
+
+def test_go_cursor_is_accepted_through_both_installed_entries(
+    server: Any, tmp_path: Path, monkeypatch: Any
+) -> None:
+    """The shipped bundle entry must decode a Go-produced cursor too (#1433).
+
+    ``plugins/agentteams-teamharness/mcp`` is a P0 compatibility copy
+    (``DEDUPE.md``). The drift test proves byte equality at sync time; this
+    test proves the *behaviour* through the bundle's own entry point, so a
+    future change that touches only the live tree is caught even before a
+    re-sync (and a stale copy that still rejects Go cursors fails here).
+    The bundle runs in a fresh process: ``mcp.*`` submodules are cached in
+    ``sys.modules``, so an in-process second import would silently reuse the
+    live tree.
+    """
+    monkeypatch.setattr(server, "_filesync", FakeFilesync())
+    workspace = tmp_path / "agent"
+    team = _team(server)
+    directory = _events_dir(server, workspace)
+    directory.mkdir(parents=True, exist_ok=True)
+    for event_id, occurred_at in (
+        ("ev_01", "2026-10-01T00:00:01Z"),
+        ("ev_02", "2026-10-01T00:00:02Z"),
+        ("ev_03", "2026-10-01T00:00:03Z"),
+    ):
+        (directory / f"{event_id}.json").write_text(json.dumps({
+            "event_id": event_id,
+            "task_id": "",
+            "loop_id": None,
+            "event_type": "SIG-DECISION",
+            "is_signal": True,
+            "source_event": {"origin": "submit", "request_id": None},
+            "ref": "shared/projects/p1/meta.json",
+            "fingerprint": "0" * 64,
+            "iteration_index": None,
+            "payload": {},
+            "occurred_at": occurred_at,
+        }), encoding="utf-8")
+
+    # Exactly what Go's encodeSignalCursor emits: unpadded base64url.
+    anchor = "2026-10-01T00:00:02Z\x00ev_02"
+    unpadded = base64.urlsafe_b64encode(anchor.encode("utf-8")).decode("ascii").rstrip("=")
+
+    live_args = _arguments(workspace, "list_events", team=team, cursor=unpadded)
+    live_result = server._projectflow(live_args)
+    assert live_result["ok"] is True
+
+    script = f"""
+import importlib.util, json, sys
+mcp_dir = {json.dumps(str(BUNDLE_MCP_DIR))}
+sys.path.insert(0, mcp_dir)
+spec = importlib.util.spec_from_file_location("bundle_server_under_test", mcp_dir + "/server.py")
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+args = {json.dumps(live_args)}
+print(json.dumps(module._projectflow(args)))
+"""
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    assert proc.returncode == 0, proc.stderr
+    bundle_result = json.loads(proc.stdout)
+    assert bundle_result.get("ok") is True, bundle_result
+    # Both entries resume from the same Go cursor with the same page.
+    assert json.dumps(bundle_result, sort_keys=True) == json.dumps(live_result, sort_keys=True)
+# ---------------------------------------------------------------------------
+# S2 event retention (#1702): terminal/expired project events merge into one
+# archive object, local sources are deleted, the MinIO mirror is pruned —
+# plus the mtime-sorted recent-window fast path and the emit-tail throttle.
+# ---------------------------------------------------------------------------
+
+def _seed_event(directory: Path, event_id: str, occurred_at: str, *, task_id: str = "", project_id: str | None = None, ref: str = "shared/projects/p1/meta.json") -> None:
+    """Write one live event file with the 11-field contract shape."""
+    payload: dict[str, Any] = {}
+    if project_id is not None:
+        payload["project_id"] = project_id
+    (directory / f"{event_id}.json").write_text(
+        json.dumps({
+            "event_id": event_id,
+            "task_id": task_id,
+            "loop_id": None,
+            "event_type": "SIG-DECISION",
+            "is_signal": True,
+            "source_event": {"origin": "submit", "request_id": None},
+            "ref": ref,
+            "fingerprint": "0" * 64,
+            "iteration_index": None,
+            "payload": payload,
+            "occurred_at": occurred_at,
+        }),
+        encoding="utf-8",
+    )
+
+
+class FakeFilesyncFailPush(FakeFilesync):
+    """Records calls; the push action fails (storage unreachable)."""
+
+    def __call__(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        self.calls.append(dict(arguments))
+        if arguments.get("action") == "push":
+            return {
+                "ok": False,
+                "tool": "filesync",
+                "action": "push",
+                "path": arguments.get("path"),
+                "error": "storage unreachable",
+            }
+        return {
+            "ok": True,
+            "tool": "filesync",
+            "action": arguments.get("action"),
+            "path": arguments.get("path"),
+        }
+
+
+def test_retention_sweeps_completed_project_events(server: Any, tmp_path: Path, monkeypatch: Any) -> None:
+    filesync = FakeFilesync()
+    monkeypatch.setattr(server, "_filesync", filesync)
+    workspace = tmp_path / "agent"
+    team = _team(server)
+    directory = _events_dir(server, workspace)
+    directory.mkdir(parents=True, exist_ok=True)
+
+    _write_project(workspace, "p1", {"project_id": "p1", "title": "P1", "status": "completed", "tasks": [], "history": []})
+    _write_project(workspace, "p2", {"project_id": "p2", "title": "P2", "status": "active", "tasks": [], "history": []})
+    _write_task(workspace, "t1", {"task_id": "t1", "project_id": "p1", "status": "in_progress"})
+
+    # Three p1 events covering the three attribution paths + one p2 event.
+    _seed_event(directory, "ev_a1", "2026-10-01T00:00:01Z", task_id="t1", project_id="p1")
+    _seed_event(directory, "ev_a2", "2026-10-01T00:00:02Z", task_id="t1", project_id=None)
+    _seed_event(directory, "ev_a3", "2026-10-01T00:00:03Z", task_id="", project_id=None, ref="shared/projects/p1/meta.json")
+    _seed_event(directory, "ev_b1", "2026-10-01T00:00:04Z", task_id="", project_id="p2", ref="shared/projects/p2/meta.json")
+
+    # Lazy trigger on list_events: no retention state yet, so the sweep runs
+    # before the stream read.
+    res = server._projectflow(_arguments(workspace, "list_events", team=team))
+    assert res["ok"] is True
+
+    remaining = sorted(p.name for p in directory.glob("*.json"))
+    assert "ev_a1.json" not in remaining
+    assert "ev_a2.json" not in remaining
+    assert "ev_a3.json" not in remaining
+    assert "ev_b1.json" in remaining
+    archives = [name for name in remaining if "p1-archive-" in name]
+    assert len(archives) == 1, remaining
+
+    archive = json.loads((directory / archives[0]).read_text(encoding="utf-8"))
+    assert archive["archive"] is True
+    assert archive["project_id"] == "p1"
+    assert archive["team_id"] == team
+    assert archive["reason"] == "project_completed"
+    assert [e["event_id"] for e in archive["events"]] == ["ev_a1", "ev_a2", "ev_a3"]
+    assert archive["event_count"] == 3
+
+    # ...and list_events serves only the live (p2) event.
+    assert [e["event_id"] for e in res["events"]] == ["ev_b1"]
+
+    # Mirror synced: archive push + one prune per deleted source file.
+    actions = [(c.get("action"), c.get("path")) for c in filesync.calls]
+    assert ("push", f"shared/events/{team}/{archives[0]}") in actions
+    assert ("delete", f"shared/events/{team}/ev_a1.json") in actions
+    assert ("delete", f"shared/events/{team}/ev_a2.json") in actions
+    assert ("delete", f"shared/events/{team}/ev_a3.json") in actions
+    assert ("delete", f"shared/events/{team}/ev_b1.json") not in actions
+
+
+def test_retention_keeps_sources_when_archive_push_fails(server: Any, tmp_path: Path, monkeypatch: Any) -> None:
+    # Nothing is ever lost: when the archive object cannot reach the mirror,
+    # the local source files stay live.
+    filesync = FakeFilesyncFailPush()
+    monkeypatch.setattr(server, "_filesync", filesync)
+    workspace = tmp_path / "agent"
+    team = _team(server)
+    directory = _events_dir(server, workspace)
+    directory.mkdir(parents=True, exist_ok=True)
+
+    _write_project(workspace, "p1", {"project_id": "p1", "title": "P1", "status": "completed", "tasks": [], "history": []})
+    _seed_event(directory, "ev_a1", "2026-10-01T00:00:01Z", task_id="", project_id="p1", ref="shared/projects/p1/meta.json")
+
+    res = server._projectflow(_arguments(workspace, "list_events", team=team))
+    assert res["ok"] is True
+
+    assert (directory / "ev_a1.json").exists(), "source file must survive a failed archive push"
+    assert any(c.get("action") == "push" for c in filesync.calls)
+    assert not any(c.get("action") == "delete" for c in filesync.calls)
+    # The event stays in the live stream.
+    assert [e["event_id"] for e in res["events"]] == ["ev_a1"]
+
+
+def test_retention_expiry_trigger_uses_retention_days(server: Any, tmp_path: Path, monkeypatch: Any) -> None:
+    # status "active" but last activity 84 days ago > default 7-day window.
+    filesync = FakeFilesync()
+    monkeypatch.setattr(server, "_filesync", filesync)
+    workspace = tmp_path / "agent"
+    team = _team(server)
+    directory = _events_dir(server, workspace)
+    directory.mkdir(parents=True, exist_ok=True)
+
+    _write_project(workspace, "p1", {"project_id": "p1", "title": "P1", "status": "active",
+                                     "updated_at": "2026-09-01T00:00:00Z", "tasks": [], "history": []})
+    _seed_event(directory, "ev_x1", "2026-09-01T00:00:01Z", task_id="", project_id="p1", ref="shared/projects/p1/meta.json")
+
+    res = server._projectflow(_arguments(workspace, "list_events", team=team))
+    assert res["ok"] is True
+    assert not (directory / "ev_x1.json").exists()
+    archives = [p.name for p in directory.glob("*.json") if "p1-archive-" in p.name]
+    assert len(archives) == 1
+    archive = json.loads((directory / archives[0]).read_text(encoding="utf-8"))
+    assert archive["reason"] == "expired"
+    assert res["events"] == []
+
+
+def test_list_events_recent_window_is_bounded_and_newest_first(server: Any, tmp_path: Path, monkeypatch: Any) -> None:
+    monkeypatch.setattr(server, "_filesync", FakeFilesync())
+    workspace = tmp_path / "agent"
+    team = _team(server)
+    directory = _events_dir(server, workspace)
+    directory.mkdir(parents=True, exist_ok=True)
+
+    for i in range(1, 26):
+        _seed_event(directory, f"ev_{i:02d}", f"2026-10-01T00:00:{i:02d}Z", task_id="t1", project_id="p1")
+    # mtime order matches occurred_at order (ev_01 oldest ... ev_25 newest).
+    base = directory.stat().st_mtime
+    for i in range(1, 26):
+        os.utime(directory / f"ev_{i:02d}.json", (base + i, base + i))
+
+    # Exact mode (default): all 25, ascending, no fast-path fields.
+    res_exact = server._projectflow(_arguments(workspace, "list_events", team=team))
+    assert [e["event_id"] for e in res_exact["events"]] == [f"ev_{i:02d}" for i in range(1, 26)]
+    assert "recent" not in res_exact
+    assert "approximate" not in res_exact
+    assert "window_files" not in res_exact
+
+    # recent mode, limit=5: window = max(20, 4*5) = 20 of the 25 files.
+    res = server._projectflow(_arguments(workspace, "list_events", team=team, recent=True, limit=5))
+    assert res["ok"] is True
+    assert res["recent"] is True
+    assert res["window_files"] == 20
+    assert res["approximate"] is True
+    assert [e["event_id"] for e in res["events"]] == ["ev_25", "ev_24", "ev_23", "ev_22", "ev_21"]
+    assert res["next_cursor"] is not None
+
+    # The next page resumes strictly before the anchor (the page's oldest).
+    page2 = server._projectflow(_arguments(workspace, "list_events", team=team, recent=True, limit=5, cursor=res["next_cursor"]))
+    assert [e["event_id"] for e in page2["events"]] == ["ev_20", "ev_19", "ev_18", "ev_17", "ev_16"]
+
+    # Filters still apply inside the window.
+    page_filtered = server._projectflow(_arguments(workspace, "list_events", team=team, recent=True, limit=5, taskId="t1"))
+    assert page_filtered["events"] == res["events"]
+
+
+def test_emit_tail_retention_throttle_runs_sweep_every_n_emits(server: Any, tmp_path: Path, monkeypatch: Any) -> None:
+    # The emit-tail trigger sweeps only every N emits (O(1) check otherwise).
+    filesync = FakeFilesync()
+    monkeypatch.setattr(server, "_filesync", filesync)
+    workspace = tmp_path / "agent"
+    team = _team(server)
+    directory = _events_dir(server, workspace)
+    directory.mkdir(parents=True, exist_ok=True)
+    _write_project(workspace, "p1", {"project_id": "p1", "title": "P1", "status": "completed", "tasks": [], "history": []})
+    _seed_event(directory, "ev_z1", "2026-10-01T00:00:01Z", task_id="", project_id="p1", ref="shared/projects/p1/meta.json")
+
+    # A recent past sweep: only the emit counter gates the next one.
+    now_iso = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    (directory / server.signal_events._RETENTION_STATE_NAME).write_text(
+        json.dumps({"emit_count": 0, "last_sweep_at": now_iso}), encoding="utf-8"
+    )
+
+    arguments = _arguments(workspace, "list_events")
+    n = server.signal_events._RETENTION_SWEEP_EVERY_N_EMITS
+    for _i in range(n - 1):
+        server.signal_events._maybe_run_retention(arguments, team, emit_occurred=True)
+    assert (directory / "ev_z1.json").exists(), "sweep must not run before the Nth emit"
+    assert not any(c.get("action") == "push" for c in filesync.calls)
+    state = json.loads((directory / server.signal_events._RETENTION_STATE_NAME).read_text(encoding="utf-8"))
+    assert state["emit_count"] == n - 1
+
+    server.signal_events._maybe_run_retention(arguments, team, emit_occurred=True)
+    assert not (directory / "ev_z1.json").exists(), "sweep runs on the Nth emit"
+    assert any(c.get("action") == "push" for c in filesync.calls)
+    assert any(name.startswith("p1-archive-") for name in os.listdir(directory))
+    state = json.loads((directory / server.signal_events._RETENTION_STATE_NAME).read_text(encoding="utf-8"))
+    assert state["emit_count"] == 0
+
+    # A list_events after the sweep does not re-sweep (max-lag not reached).
+    filesync.calls.clear()
+    res = server._projectflow(_arguments(workspace, "list_events", team=team))
+    assert res["ok"] is True
+    assert res["events"] == []
+    assert filesync.calls == []
+@pytest.mark.parametrize("failed_action", ["push", "delete"])
+def test_retention_retries_publication_and_cleanup(server: Any, tmp_path: Path, monkeypatch: Any, failed_action: str) -> None:
+    workspace = tmp_path / "agent"
+    directory = _events_dir(server, workspace)
+    directory.mkdir(parents=True)
+    _write_project(workspace, "p1", {"project_id": "p1", "status": "completed"})
+    _seed_event(directory, "ev_retry", "2026-10-01T00:00:00Z", task_id="", project_id="p1")
+    calls = []
+    fail = True
+    def sync(args: dict[str, Any]) -> dict[str, Any]:
+        calls.append(args["action"])
+        return {"ok": not (fail and args["action"] == failed_action)}
+    monkeypatch.setattr(server, "_filesync", sync)
+    server.signal_events._retention_sweep({"workspaceDir": str(workspace)}, _team(server))
+    assert (directory / "ev_retry.json").exists()
+    fail = False
+    server.signal_events._retention_sweep({"workspaceDir": str(workspace)}, _team(server))
+    assert not (directory / "ev_retry.json").exists()
+    assert calls.count("push") == 2
+    assert calls.count("delete") == (2 if failed_action == "delete" else 1)
+
+
+def test_retention_preserves_distinct_workspace_subsets(server: Any, tmp_path: Path, monkeypatch: Any) -> None:
+    remote = {}
+    def sync(args: dict[str, Any]) -> dict[str, Any]:
+        if args["action"] == "push":
+            remote[args["path"]] = json.loads((Path(args["workspaceDir"]) / args["path"]).read_text())
+        return {"ok": True}
+    monkeypatch.setattr(server, "_filesync", sync)
+    for name in ("a", "b"):
+        workspace = tmp_path / name
+        directory = _events_dir(server, workspace)
+        directory.mkdir(parents=True)
+        _write_project(workspace, "p1", {"project_id": "p1", "status": "completed"})
+        _seed_event(directory, "ev_" + name, "2026-10-01T00:00:00Z", task_id="", project_id="p1")
+        server.signal_events._retention_sweep({"workspaceDir": str(workspace)}, _team(server))
+        assert not (directory / ("ev_" + name + ".json")).exists()
+    assert len(remote) == 2
+    assert {e["event_id"] for archive in remote.values() for e in archive["events"]} == {"ev_a", "ev_b"}
+
+
+def test_retention_keeps_fresh_active_project_signals(server: Any, tmp_path: Path, monkeypatch: Any) -> None:
+    monkeypatch.setenv("TEAMHARNESS_RETENTION_DAYS", "7")
+    monkeypatch.setattr(server, "_filesync", FakeFilesync())
+    workspace = tmp_path / "agent"
+    directory = _events_dir(server, workspace)
+    directory.mkdir(parents=True)
+    _write_project(workspace, "p1", {"project_id": "p1", "status": "active", "updated_at": "2026-01-01T00:00:00Z"})
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    _seed_event(directory, "ev_fresh", now, task_id="", project_id="p1")
+    result = server._projectflow(_arguments(workspace, "list_events", team=_team(server)))
+    assert [e["event_id"] for e in result["events"]] == ["ev_fresh"]
+    assert (directory / "ev_fresh.json").exists()
+
+
+def test_live_readers_skip_archive_payloads(server: Any, tmp_path: Path, monkeypatch: Any) -> None:
+    workspace = tmp_path / "agent"
+    directory = _events_dir(server, workspace)
+    directory.mkdir(parents=True)
+    archives = [directory / "p1-archive-20261124.json", directory / "p1-archive-20261124-0123456789abcdef.json"]
+    for path in archives:
+        path.write_text('{"archive":true,"events":[]}')
+    reads = []
+    original = Path.read_text
+    def read(path: Path, *args: Any, **kwargs: Any) -> str:
+        if path in archives:
+            reads.append(path)
+        return original(path, *args, **kwargs)
+    monkeypatch.setattr(Path, "read_text", read)
+    server._projectflow(_arguments(workspace, "list_events", team=_team(server)))
+    server.review_context._review_signals(workspace, _team(server), "t1")
+    assert reads == []
+
+
+def test_filesync_global_shared_delete_is_read_only(server: Any, tmp_path: Path) -> None:
+    result = server._filesync({"workspaceDir": str(tmp_path), "action": "delete", "path": "global-shared/policies/example.json", "dryRun": True})
+    assert result["ok"] is False
+    assert "read-only" in result["error"]

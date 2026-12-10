@@ -2,24 +2,8 @@ name: Integration Tests
 
 on:
   pull_request:
-    branches:
-      - main
-    paths:
-      - 'manager/**'
-      - 'worker/**'
-      - 'openclaw-base/**'
-      - 'agentteams-controller/**'
-      - 'tests/**'
-      - 'install/**'
-      - 'shared/**'
-      - 'qwenpaw/**'
-      - 'hermes/**'
-      - 'deepseek-harness/**'
-      - 'plugins/teamharness/adapters/qwenpaw/**'
-      - 'plugins/teamharness/adapters/deepseek-harness/**'
-      - 'plugins/workerflow/adapters/qwenpaw/**'
-      - 'Makefile'
-      - '.github/workflows/test-integration.yml'
+    branches: [main]
+    types: [opened, reopened, synchronize, labeled, unlabeled]
   push:
     branches:
       - main
@@ -27,19 +11,27 @@ on:
       - 'v*'
     paths:
       - 'manager/**'
+      - 'worker'
       - 'worker/**'
       - 'openclaw-base/**'
       - 'agentteams-controller/**'
       - 'tests/**'
       - 'install/**'
       - 'shared/**'
+      - 'qwenpaw'
       - 'qwenpaw/**'
+      - 'hermes'
       - 'hermes/**'
+      - '.gitmodules'
+      - 'deepseek-harness'
       - 'deepseek-harness/**'
-      - 'plugins/teamharness/adapters/qwenpaw/**'
-      - 'plugins/teamharness/adapters/deepseek-harness/**'
+      - 'plugins/teamharness/**'
       - 'plugins/workerflow/adapters/qwenpaw/**'
       - 'Makefile'
+      - 'hack/versions.env'
+      - 'hack/ci-*.py'
+      - 'hack/install-mc.py'
+      - '.github/workflows/build-integration-images.yml'
   workflow_dispatch:
     inputs:
       test_filter:
@@ -60,6 +52,18 @@ on:
           - qwenpaw
           - hermes
         default: 'both'
+      # Sibling input (declared after worker_runtime is complete). Lets a
+      # maintainer exercise the published-base consumer path on a ref that
+      # does not touch openclaw-base/**, without crafting a PR for it.
+      openclaw_base_override:
+        description: 'auto = use changed inputs/published prerequisite; force_unchanged probes the published base; force_rebuild compiles it once.'
+        required: false
+        type: choice
+        options:
+          - auto
+          - force_unchanged
+          - force_rebuild
+        default: auto
       model:
         description: 'LLM model to use'
         required: false
@@ -80,51 +84,47 @@ env:
   SHARD_A_TESTS: "01 02 03 04 05 06"
   SHARD_C_TESTS: "15 17 18 19 20 22 24 100"
   SHARD_C_QWENPAW_TESTS: "15 17 18 19 20 22 23 24 25 27 28 29 100"
+  SHARD_C_QWENPAW_PR_TESTS: "15 17 18 19 20 22 24 25 27 28 100"
   SHARD_QWENPAW_TESTS: "26"
   NON_GITHUB_TESTS: "01 02 03 04 05 06 15 17 18 19 20 22 23 24 25 27 28 100"
 
 jobs:
-  # Step 0: Detect which paths changed so we can decide whether to rebuild
-  # the openclaw-base image (slow, ~10min) or reuse the published `:latest`.
-  # On non-PR triggers (push to main, tag, workflow_dispatch) we conservatively
-  # always rebuild so release/baseline runs validate against the current source.
+  # Release tags/manual runs keep full coverage. Pipeline-only diffs keep image
+  # builds and Controller checks; docs/version pins avoid repeated model runs.
   detect-changes:
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 5
     outputs:
-      openclaw_base: ${{ steps.decide.outputs.openclaw_base }}
+      base_changed: ${{ steps.plan.outputs.base_changed }}
       test_matrix: ${{ steps.test-matrix.outputs.matrix }}
+      run_builds: ${{ steps.plan.outputs.run_builds }}
+      harnesses: ${{ steps.plan.outputs.harnesses }}
+      native_harnesses: ${{ steps.plan.outputs.native_harnesses }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
         with:
+          submodules: recursive
           fetch-depth: 0
 
-      - name: Detect openclaw-base changes (PR only)
-        id: filter
-        if: github.event_name == 'pull_request'
-        uses: dorny/paths-filter@v3
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          base: ${{ github.event.pull_request.base.sha }}
-          filters: |
-            openclaw_base:
-              - 'openclaw-base/**'
-
-      - name: Decide whether to rebuild openclaw-base
-        id: decide
+      - name: Plan validation from the actual diff
+        id: plan
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            echo "openclaw_base=${{ steps.filter.outputs.openclaw_base }}" >> $GITHUB_OUTPUT
-          else
-            # push to main / tag / workflow_dispatch: always rebuild
-            echo "openclaw_base=true" >> $GITHUB_OUTPUT
-          fi
+          python3 hack/ci-integration-plan.py --base "$BASE_SHA" --head "$HEAD_SHA" \
+            --event "$GITHUB_EVENT_NAME" --ref "$GITHUB_REF" | tee "$RUNNER_TEMP/integration-plan.json"
+          echo "### Integration plan" >> "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/integration-plan.json" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Select integration test matrix
         id: test-matrix
         env:
           UNTRUSTED_PR: ${{ github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || github.actor == 'dependabot[bot]') }}
+          RUN_MODELS: ${{ steps.plan.outputs.run_models }}
+          HARNESSES: ${{ steps.plan.outputs.harnesses }}
+          FULL_MATRIX: ${{ steps.plan.outputs.full_matrix }}
         run: |
           MATRIX='[
             {"shard":"llm-interaction","filter_env":"SHARD_A_TESTS","manager_runtime":"openclaw","worker_runtime":"openclaw","requires_secret":true},
@@ -135,11 +135,65 @@ jobs:
             {"shard":"llm-interaction","filter_env":"SHARD_A_TESTS","manager_runtime":"qwenpaw","worker_runtime":"hermes","requires_secret":true},
             {"shard":"controller-cr","filter_env":"SHARD_C_TESTS","manager_runtime":"qwenpaw","worker_runtime":"hermes","requires_secret":false}
           ]'
-          if [ "$UNTRUSTED_PR" = "true" ]; then
+          if [ "$UNTRUSTED_PR" = "true" ] || [ "${RUN_MODELS:-true}" = false ]; then
             MATRIX=$(echo "$MATRIX" | jq -c '[.[] | select(.requires_secret == false)]')
+          fi
+          if [ "${FULL_MATRIX:-true}" = false ]; then
+            # The full matrix also exercises OpenClaw switching (23) and the legacy CoPaw upgrade (29).
+            MATRIX=$(echo "$MATRIX" | jq -c --argjson selected "$HARNESSES" '[.[] |
+              select((.worker_runtime as $worker | $selected | index($worker)) and
+                     (.manager_runtime as $manager | $selected | index($manager))) |
+              if .shard == "controller-cr" and .worker_runtime == "qwenpaw"
+              then .filter_env = "SHARD_C_QWENPAW_PR_TESTS" else . end]')
           fi
           MATRIX=$(echo "$MATRIX" | jq -c '.')
           echo "matrix={\"include\":$MATRIX}" >> "$GITHUB_OUTPUT"
+
+  # Registry/source-base failures affect only OpenClaw consumers.
+  resolve-openclaw-base:
+    needs: detect-changes
+    if: contains(fromJSON(needs.detect-changes.outputs.harnesses), 'openclaw') && needs.detect-changes.outputs.run_builds == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+    outputs:
+      openclaw_base: ${{ steps.decide.outputs.openclaw_base }}
+      openclaw_base_ref: ${{ steps.decide.outputs.openclaw_base_ref }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        if: env.REGISTRY_USERNAME != ''
+        with:
+          registry: higress-registry.cn-hangzhou.cr.aliyuncs.com
+          username: ${{ env.REGISTRY_USERNAME }}
+          password: ${{ secrets.REGISTRY_PASSWORD }}
+
+      - name: Decide whether to rebuild openclaw-base
+        id: decide
+        env:
+          OVERRIDE: ${{ inputs.openclaw_base_override }}
+          BASE_CHANGED: ${{ needs.detect-changes.outputs.base_changed }}
+          RUN_BUILDS: ${{ needs.detect-changes.outputs.run_builds }}
+          UNTRUSTED_PR: ${{ github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || github.actor == 'dependabot[bot]') }}
+        run: |
+          if [ "${OVERRIDE}" = "force_unchanged" ]; then
+            BASE_CHANGED=false
+          fi
+          if [ "$RUN_BUILDS" != true ]; then
+            echo 'openclaw_base=false' >> "$GITHUB_OUTPUT"
+          elif [ "$OVERRIDE" = force_rebuild ] || [ "$BASE_CHANGED" = true ] || \
+               { [ "$UNTRUSTED_PR" = true ] && [ -z "$REGISTRY_USERNAME" ]; }; then
+            echo 'openclaw_base=true' >> "$GITHUB_OUTPUT"
+          else
+            BASE_TAG=$(sed -n 's/^OPENCLAW_BASE_TAG=//p' hack/versions.env)
+            python3 hack/ci-base-image.py \
+              "higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/openclaw-base:$BASE_TAG"
+          fi
 
   deepseek-harness-tests:
     runs-on: ubuntu-latest
@@ -147,32 +201,64 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
 
       - name: Check integration scheduling
-        run: python3 tests/check-integration-scheduling.py
-
-      - name: Run DeepSeek Harness bridge tests
         run: |
-          python3 -m unittest discover -s deepseek-harness/tests -p 'test_*.py' -v
-          node --test deepseek-harness/tests/*.test.mjs
+          python3 tests/test_runtime_hitl.py
+          python3 tests/test_attention_hitl.py
+          node --experimental-strip-types tests/test-openclaw-hitl.mjs
+          python3 tests/check-integration-scheduling.py
+          python3 tests/test-ci-interaction.py
+          python3 tests/test_teamharness_notification_wait.py
+          python3 tests/test-ci-release-tools.py
+          python3 tests/test-install-mc.py
+          python3 tests/test-release-metrics.py
+
+      # Native bridge/SDK tests run in agentteams-harness-deepseek CI.
 
   mcp-setup-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
       - name: Check MCP setup and Console session handling
         run: |
           python3 -m unittest discover -s manager/tests -p 'test_mcp*.py' -v
           bash tests/check-mcp-setup-domain-parsing.sh
 
+  worker-file-sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Check Worker config pull and workspace upload
+        run: |
+          python3 -m pip install 'PyYAML>=6,<7'
+          python3 shared/tests/test_worker_runtime_config.py
+          bash shared/tests/test-worker-file-sync.sh
+          bash shared/tests/test-merge-openclaw-config.sh
+
   # Step 1a: Build the shared base image (agentteams-controller)
   build-base:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.run_builds == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -197,12 +283,11 @@ jobs:
           path: /tmp/agentteams-controller.tar.gz
           retention-days: 1
 
-  # Step 1b: Build openclaw-base from this PR's source, but only when
-  # openclaw-base/** actually changed. Otherwise downstream builds reuse the
-  # published `:latest` from the registry (default Makefile behaviour).
+  # Step 1b: Compile a changed or genuinely missing prerequisite once.
+  # Otherwise all consumers use the immutable published index resolved above.
   build-openclaw-base:
-    needs: detect-changes
-    if: needs.detect-changes.outputs.openclaw_base == 'true'
+    needs: resolve-openclaw-base
+    if: needs.resolve-openclaw-base.outputs.openclaw_base == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -218,22 +303,23 @@ jobs:
 
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
       - name: Build openclaw-base (local tag)
-        run: |
-          # `make build-openclaw-base` always tags as agentteams/openclaw-base:latest
-          # (LOCAL_OPENCLAW_BASE is hardcoded in the Makefile), which is exactly
-          # what downstream build-manager/build-worker jobs consume via the
-          # OPENCLAW_BASE_IMAGE / OPENCLAW_BASE_VERSION overrides.
-          # Override HIGRESS_REGISTRY to the us-west mirror — the default
-          # cn-hangzhou registry is unreachable from GitHub-hosted runners.
-          make build-openclaw-base \
-            HIGRESS_REGISTRY=higress-registry.us-west-1.cr.aliyuncs.com \
-            DOCKER_BUILD_ARGS="--build-arg APT_MIRROR="
-          docker images | grep openclaw-base || true
+        uses: docker/build-push-action@v7
+        with:
+          context: ./openclaw-base
+          load: true
+          tags: agentteams/openclaw-base:latest
+          build-args: |
+            HIGRESS_REGISTRY=higress-registry.us-west-1.cr.aliyuncs.com
+            APT_MIRROR=
+          cache-from: type=gha,scope=openclaw-base-amd64
+          cache-to: type=gha,mode=max,scope=openclaw-base-amd64,ignore-error=true,timeout=2m
 
       - name: Save image
         run: |
@@ -246,102 +332,123 @@ jobs:
           path: /tmp/agentteams-openclaw-base.tar.gz
           retention-days: 1
 
-  # Step 2: Build downstream images in parallel (all depend on agentteams-controller;
-  # manager and worker additionally depend on openclaw-base when it was rebuilt).
-  build-images:
-    needs: [detect-changes, build-base, build-openclaw-base]
-    # Run even if build-openclaw-base was skipped (no openclaw-base changes).
+  # Each group waits only for the images its Dockerfiles actually consume.
+  build-images-independent:
+    needs: [detect-changes, build-base]
+    if: needs.detect-changes.outputs.run_builds == 'true'
+    uses: ./.github/workflows/build-integration-images.yml
+    with:
+      targets: '["qwenpaw-worker", "deepseek-harness-worker"]'
+      exclude_target: ${{ !contains(fromJSON(needs.detect-changes.outputs.harnesses), 'deepseek') && 'deepseek-harness-worker' || '' }}
+      controller: true
+    secrets: inherit
+
+  build-images-controller:
+    needs: [detect-changes, build-base]
+    if: needs.detect-changes.outputs.run_builds == 'true'
+    uses: ./.github/workflows/build-integration-images.yml
+    with:
+      targets: '["embedded", "hermes-worker"]'
+      exclude_target: ${{ !contains(fromJSON(needs.detect-changes.outputs.harnesses), 'hermes') && 'hermes-worker' || '' }}
+      controller: true
+    secrets: inherit
+
+  build-images-openclaw:
+    needs: [detect-changes, resolve-openclaw-base, build-base, build-openclaw-base]
     if: |
-      always() &&
+      always() && needs.detect-changes.result == 'success' &&
+      contains(fromJSON(needs.detect-changes.outputs.harnesses), 'openclaw') &&
+      needs.detect-changes.outputs.run_builds == 'true' &&
+      needs.resolve-openclaw-base.result == 'success' &&
       needs.build-base.result == 'success' &&
       (needs.build-openclaw-base.result == 'success' || needs.build-openclaw-base.result == 'skipped')
+    uses: ./.github/workflows/build-integration-images.yml
+    with:
+      targets: '["openclaw"]'
+      controller: true
+      local_openclaw_base: ${{ needs.resolve-openclaw-base.outputs.openclaw_base == 'true' }}
+      published_base_ref: ${{ needs.resolve-openclaw-base.outputs.openclaw_base_ref }}
+    secrets: inherit
+
+  # These adapters have separate native CI rather than Core embedded shards.
+  native-harness-regressions:
+    needs: [detect-changes, build-base]
+    if: needs.detect-changes.outputs.native_harnesses != '[]'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
-        # The copaw-worker image is no longer built from the branch: the
-        # legacy-upgrade coverage (test-29) pulls the pinned published image
-        # (agentteams-copaw-worker) instead.
-        target: [embedded, manager, manager-qwenpaw, worker, qwenpaw-worker, hermes-worker, deepseek-harness-worker]
+        harness: ${{ fromJSON(needs.detect-changes.outputs.native_harnesses) }}
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Download controller image
-        uses: actions/download-artifact@v4
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Read the pinned Harness commit
+        if: matrix.harness != 'openhuman'
+        id: harness
+        env:
+          HARNESS: ${{ matrix.harness }}
+        run: |
+          case "$HARNESS" in
+            codex) key=CODEX_REF ;;
+            claudecode) key=CLAUDECODE_REF ;;
+            *) exit 1 ;;
+          esac
+          ref=$(sed -n "s/^  $key: //p" .github/workflows/publish-harnesses.yml)
+          [[ "$ref" =~ ^[0-9a-f]{40}$ ]]
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        if: matrix.harness != 'openhuman'
+        with:
+          submodules: recursive
+          repository: agentteams-group/agentteams-harness-${{ matrix.harness }}
+          ref: ${{ steps.harness.outputs.ref }}
+          path: selected-harness
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - name: Run Codex native controls and Trace checks
+        if: matrix.harness == 'codex'
+        run: |
+          make -C selected-harness build AT_CONTEXT="$PWD" IMAGE=agentteams/ci-codex VERSION=latest
+          make -C selected-harness direct-control-smoke native-trace-content-smoke IMAGE=agentteams/ci-codex VERSION=latest
+      - uses: actions/download-artifact@v4
+        if: matrix.harness != 'codex'
         with:
           name: image-controller
           path: /tmp
-
-      - name: Load controller image
+      - name: Load the shared Controller image
+        if: matrix.harness != 'codex'
         run: gunzip -c /tmp/agentteams-controller.tar.gz | docker load
-
-      - name: Download local openclaw-base image
-        if: |
-          needs.detect-changes.outputs.openclaw_base == 'true' &&
-          (matrix.target == 'manager' || matrix.target == 'worker')
-        uses: actions/download-artifact@v4
-        with:
-          name: image-openclaw-base
-          path: /tmp
-
-      - name: Load local openclaw-base image
-        if: |
-          needs.detect-changes.outputs.openclaw_base == 'true' &&
-          (matrix.target == 'manager' || matrix.target == 'worker')
-        run: gunzip -c /tmp/agentteams-openclaw-base.tar.gz | docker load
-
-      - name: Build image
+      - name: Build and test OpenHuman startup and headless gateway
+        if: matrix.harness == 'openhuman'
         run: |
-          # When openclaw-base was rebuilt from this PR's source, point manager
-          # and worker builds at the local image instead of pulling :latest from
-          # the published registry. Other targets (embedded, manager-qwenpaw)
-          # do not depend on openclaw-base so the override is a no-op for them.
-          EXTRA=""
-          if [ "${{ needs.detect-changes.outputs.openclaw_base }}" = "true" ] && \
-             { [ "${{ matrix.target }}" = "manager" ] || [ "${{ matrix.target }}" = "worker" ]; }; then
-            EXTRA="OPENCLAW_BASE_IMAGE=agentteams/openclaw-base OPENCLAW_BASE_VERSION=latest"
-            echo "Using locally-built openclaw-base for ${{ matrix.target }}"
-          elif [ "${{ matrix.target }}" = "manager" ] || [ "${{ matrix.target }}" = "worker" ]; then
-            # The pinned base predates the AgentTeams registry namespace. Keep
-            # using its existing location until a release seeds the new repo.
-            EXTRA="OPENCLAW_BASE_IMAGE=higress-registry.cn-hangzhou.cr.aliyuncs.com/higress/openclaw-base OPENCLAW_BASE_VERSION=20260423-8359cbc"
-            echo "Using published migration base for ${{ matrix.target }}"
-          fi
-          # Override HIGRESS_REGISTRY to the us-west mirror — the default
-          # cn-hangzhou registry is unreachable from GitHub-hosted runners.
-          make build-${{ matrix.target }} \
-            HIGRESS_REGISTRY=higress-registry.us-west-1.cr.aliyuncs.com \
-            DOCKER_BUILD_ARGS="--build-arg APT_MIRROR= --build-arg PIP_INDEX_URL=https://pypi.org/simple/" \
-            $EXTRA
-
-      - name: Save image
+          make -o build-agentteams-controller build-openhuman-worker \
+            DOCKER_BUILD_ARGS="--build-arg APT_MIRROR="
+          make -C openhuman smoke IMAGE=agentteams/agentteams-harness-openhuman VERSION=latest
+      - name: Build and test Claude Code against this Core
+        if: matrix.harness == 'claudecode'
         run: |
-          # Exclude already-uploaded base images (controller, openclaw-base) so
-          # each per-target tar only contains its own deltas.
-          docker save \
-            $(docker images --format '{{.Repository}}:{{.Tag}}' \
-              | grep -E '^agentteams/' \
-              | grep -v '<none>' \
-              | grep -v 'agentteams-controller' \
-              | grep -v 'openclaw-base') \
-            | gzip > /tmp/agentteams-${{ matrix.target }}.tar.gz
-
-      - name: Upload image
-        uses: actions/upload-artifact@v4
-        with:
-          name: image-${{ matrix.target }}
-          path: /tmp/agentteams-${{ matrix.target }}.tar.gz
-          retention-days: 1
+          docker build --build-context agentteams=. \
+            --build-arg AGENTTEAMS_CONTROLLER_IMAGE=agentteams/agentteams-controller:latest \
+            -t agentteams/ci-claudecode:latest selected-harness
+          docker run --rm --entrypoint sh --workdir /core/selected-harness \
+            -e AGENTTEAMS_CORE_DIR=/core \
+            -e PYTHONPATH=/core/shared/lib/telemetry:/core/shared/lib \
+            -v "$PWD:/core:ro" agentteams/ci-claudecode:latest \
+            -ec 'python -m pip install pytest; python -m pytest /core/selected-harness/tests -q -p no:cacheprovider'
 
   # Step 3: Run test shards in parallel, each on its own runner with isolated cluster
   integration-tests:
-    needs: [detect-changes, deepseek-harness-tests, build-images]
-    if: always() && needs.detect-changes.result == 'success' && needs.deepseek-harness-tests.result == 'success' && needs.build-images.result == 'success'
+    needs: [detect-changes, deepseek-harness-tests, build-images-independent, build-images-controller, build-images-openclaw]
+    if: |
+      always() && needs.detect-changes.result == 'success' && needs.deepseek-harness-tests.result == 'success' &&
+      needs.build-images-independent.result == 'success' &&
+      needs.build-images-controller.result == 'success' &&
+      (needs.build-images-openclaw.result == 'success' ||
+       (!contains(fromJSON(needs.detect-changes.outputs.harnesses), 'openclaw') &&
+        needs.build-images-openclaw.result == 'skipped'))
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -371,6 +478,8 @@ jobs:
 
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - name: Login to Higress registry (when credentials are available)
         if: env.REGISTRY_USERNAME != ''
@@ -380,11 +489,66 @@ jobs:
           username: ${{ env.REGISTRY_USERNAME }}
           password: ${{ secrets.REGISTRY_PASSWORD }}
 
-      - name: Download all images
+      # Consumer docker-save archives already include their base layers.
+      # image-openclaw-base is only needed by the image-building jobs.
+      - name: Download runtime images
+        id: download-images
+        continue-on-error: true
         uses: actions/download-artifact@v4
         with:
-          pattern: image-*
+          pattern: image-!(openclaw-base)
           path: /tmp/images
+
+      # download-artifact can end a large transfer without reporting an error
+      # (a stalled chunk, a runner-side network reset). The truncated tar.gz
+      # then only surfaces much later as an opaque gzip "unexpected end of
+      # file" inside docker load. Verify every archive here, and retry the
+      # whole download once before failing the shard.
+      - name: Verify image archives
+        id: verify-images
+        continue-on-error: true
+        run: |
+          broken=0
+          shopt -s nullglob
+          archives=(/tmp/images/image-*/*.tar.gz)
+          if [ "${#archives[@]}" -eq 0 ]; then
+            echo "no image archives were downloaded" >&2
+            exit 1
+          fi
+          for f in "${archives[@]}"; do
+            if ! gzip -t "$f"; then
+              echo "::warning file=$f::truncated image archive"
+              broken=1
+            fi
+          done
+          if [ "${broken}" -ne 0 ]; then
+            echo "one or more image archives are truncated" >&2
+            exit 1
+          fi
+
+      - name: Reset the image download directory
+        if: steps.download-images.outcome == 'failure' || steps.verify-images.outcome == 'failure'
+        run: rm -rf /tmp/images && mkdir -p /tmp/images
+
+      - name: Retry the image download once
+        if: steps.download-images.outcome == 'failure' || steps.verify-images.outcome == 'failure'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: image-!(openclaw-base)
+          path: /tmp/images
+
+      - name: Verify image archives after the retry
+        if: steps.download-images.outcome == 'failure' || steps.verify-images.outcome == 'failure'
+        run: |
+          shopt -s nullglob
+          archives=(/tmp/images/image-*/*.tar.gz)
+          if [ "${#archives[@]}" -eq 0 ]; then
+            echo "no image archives were downloaded" >&2
+            exit 1
+          fi
+          for f in "${archives[@]}"; do
+            gzip -t "$f"
+          done
 
       - name: Load images
         run: |
@@ -394,6 +558,17 @@ jobs:
 
       - name: Install dependencies
         run: sudo apt-get update && sudo apt-get install -y jq curl unzip
+      - name: Control UI device-identity policy (HTTP/LAN entries)
+        # #1460/#1479: the gateway requires a device identity on the Control UI
+        # handshake. Runs one real gateway from the shared OpenClaw Harness this
+        # shard already loaded (it is FROM the pinned openclaw-base),
+        # so the probe tests the shipped pairing and needs no extra pull; the
+        # script asserts that gateway version == the pin in hack/versions.env.
+        if: matrix.shard == 'controller-cr' && matrix.manager_runtime == 'openclaw' && matrix.worker_runtime == 'openclaw'
+        env:
+          OPENCLAW_BASE_IMAGE: agentteams/agentteams-harness-openclaw:latest
+        run: bash manager/tests/test-control-ui-device-identity.sh
+
 
       - name: Configure registry-dependent coverage
         run: |
@@ -405,7 +580,7 @@ jobs:
             # no test in this run actually starts a CoPaw worker (test-23
             # rejects the copaw switch; test-29 skips via
             # COPAW_LEGACY_IMAGE_OPTIONAL).
-            echo "CI_COPAW_WORKER_IMAGE=agentteams/qwenpaw-worker:latest" >> "$GITHUB_ENV"
+            echo "CI_COPAW_WORKER_IMAGE=agentteams/agentteams-harness-qwenpaw:latest" >> "$GITHUB_ENV"
             echo "::notice::Registry credentials unavailable in this run — the legacy-upgrade test (29) will skip, and the copaw install slot uses a local placeholder image."
           else
             echo "COPAW_LEGACY_IMAGE_OPTIONAL=0" >> "$GITHUB_ENV"
@@ -419,8 +594,6 @@ jobs:
           AGENTTEAMS_LLM_PROVIDER: qwen
           AGENTTEAMS_DEFAULT_MODEL: ${{ inputs.model || 'qwen3.6-plus' }}
           AGENTTEAMS_MANAGER_RUNTIME: ${{ matrix.manager_runtime }}
-          # Exercise the PR-built QwenPaw Manager directly.
-          AGENTTEAMS_INSTALL_MANAGER_QWENPAW_IMAGE: agentteams/manager-qwenpaw:latest
           # Propagate the worker runtime to worker-creating tests too. Without
           # this the apply-zip path (test-15) silently falls back to openclaw
           # on the qwenpaw and hermes matrix entries because the controller's
@@ -448,6 +621,8 @@ jobs:
           # prefixes because the install script (not make) consumes them.
           AGENTTEAMS_VERSION=v1.2.0-beta.1 SKIP_BUILD=1 \
           make test-embedded \
+            LOCAL_MANAGER=agentteams/agentteams-harness-openclaw:latest \
+            LOCAL_MANAGER_QWENPAW=agentteams/agentteams-harness-qwenpaw:latest \
             LOCAL_COPAW_WORKER="${CI_COPAW_WORKER_IMAGE}" \
             TEST_FILTER="$FILTER"
 
@@ -502,12 +677,12 @@ jobs:
           COMPARISON=$(compare_metrics_with_baseline "$CURRENT" "$BASELINE")
           REPORT=$(generate_comparison_markdown "$COMPARISON")
 
-          # Append debug log artifact link
+          # Append the test diagnostics artifact link
           ARTIFACT_URL="https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           REPORT="${REPORT}
 
           ---
-          📦 [Download debug logs & test artifacts](${ARTIFACT_URL}#artifacts)"
+          📦 [Download test diagnostics](${ARTIFACT_URL}#artifacts)"
 
           mkdir -p tests/output
           echo "$COMPARISON" > tests/output/metrics-comparison.json
@@ -527,18 +702,6 @@ jobs:
       # Artifacts
       # ============================================================
 
-      - name: Export debug logs
-        if: always()
-        continue-on-error: true
-        run: |
-          python3 scripts/export-debug-log.py --range 2h --no-redact
-          DEBUG_DIR=$(ls -td debug-log/*/ 2>/dev/null | head -1)
-          if [ -n "$DEBUG_DIR" ]; then
-            echo "Debug log exported: $DEBUG_DIR"
-          else
-            echo "No debug logs generated"
-          fi
-
       - name: Post failure comment to PR
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && failure()
         continue-on-error: true
@@ -549,45 +712,13 @@ jobs:
           REPO="${{ github.repository }}"
           ARTIFACT_URL="https://github.com/${REPO}/actions/runs/${{ github.run_id }}"
 
-          # Collect test result summary
-          TEST_SUMMARY=""
-          if ls tests/output/result-*.txt 1>/dev/null 2>&1; then
-            TEST_SUMMARY=$(cat tests/output/result-*.txt 2>/dev/null | head -50)
-          fi
-
-          # Collect debug log tail
-          DEBUG_TAIL=""
-          DEBUG_DIR=$(ls -td debug-log/*/ 2>/dev/null | head -1)
-          if [ -n "$DEBUG_DIR" ]; then
-            # Get the last 80 lines from agent logs
-            DEBUG_TAIL=$(find "$DEBUG_DIR" -name "*.log" -exec tail -20 {} + 2>/dev/null | tail -80)
-          fi
-
           BODY="## ❌ Integration Tests Failed (${{ matrix.shard }} / mgr=${{ matrix.manager_runtime }} / wk=${{ matrix.worker_runtime }})
 
           **Commit:** ${{ github.event.pull_request.head.sha }}
           **Workflow run:** [#${{ github.run_number }}](${ARTIFACT_URL})
+          **Test step:** ${{ steps.tests.outcome }}
 
-          <details>
-          <summary>Test Results</summary>
-
-          \`\`\`
-          ${TEST_SUMMARY:-No test output captured.}
-          \`\`\`
-
-          </details>
-
-          <details>
-          <summary>Debug Log (tail)</summary>
-
-          \`\`\`
-          ${DEBUG_TAIL:-No debug logs available.}
-          \`\`\`
-
-          </details>
-
-          ---
-          📦 [Download full debug logs & test artifacts](${ARTIFACT_URL}#artifacts)"
+          [Download test diagnostics](${ARTIFACT_URL}#artifacts)"
 
           # Update or create comment
           EXISTING=$(gh api "repos/$REPO/issues/$PR_NUM/comments" \
@@ -602,8 +733,13 @@ jobs:
         if: always()
         run: |
           mkdir -p test-artifacts
-          [ -d "tests/output" ] && cp -r tests/output/* test-artifacts/ 2>/dev/null || true
-          [ -d "debug-log" ] && cp -r debug-log test-artifacts/debug-log 2>/dev/null || true
+          # The artifacts are public. Collect metrics and runner status only.
+          for file in tests/output/metrics-*.json; do
+            if [ -f "$file" ]; then
+              cp "$file" test-artifacts/
+            fi
+          done
+          printf '%s\n' "Test step: ${{ steps.tests.outcome }}" > test-artifacts/test-status.txt
 
       - name: Upload test artifacts
         if: always()
@@ -637,19 +773,6 @@ jobs:
           gh release upload "${GITHUB_REF_NAME}" metrics-baseline.json \
             --repo "${{ github.repository }}" --clobber
           echo "✅ Baseline uploaded to release ${GITHUB_REF_NAME}"
-
-      - name: Upload debug log to release
-        if: startsWith(github.ref, 'refs/tags/v') && matrix.shard == 'llm-interaction' && matrix.manager_runtime == 'openclaw' && matrix.worker_runtime == 'openclaw' && always()
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          if [ -d debug-log ]; then
-            cd debug-log && zip -r ../debug-log.zip . && cd ..
-            gh release upload "${GITHUB_REF_NAME}" debug-log.zip \
-              --repo "${{ github.repository }}" --clobber
-            echo "✅ Debug log uploaded to release ${GITHUB_REF_NAME}"
-          fi
 
       - name: Cleanup
         if: always()
@@ -686,6 +809,7 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
         with:
+          submodules: recursive
           ref: ${{ steps.version.outputs.version }}
 
       - name: Set up Docker Buildx
@@ -701,11 +825,17 @@ jobs:
           # from GitHub-hosted runners (frequently times out on `docker pull`).
           # Published images are auto-mirrored from cn-hangzhou to us-west-1.
           REGISTRY=higress-registry.us-west-1.cr.aliyuncs.com/agentteams
-          docker pull ${REGISTRY}/agentteams-manager:${VERSION}
-          docker pull ${REGISTRY}/agentteams-worker:${VERSION}
+          WORKER_REPOSITORY=agentteams-harness-openclaw
+          MANAGER_REPOSITORY=agentteams-harness-openclaw
+          if [ "$(printf '%s\n' v1.2.7 "${VERSION}" | sort -V | head -1)" != v1.2.7 ]; then
+            WORKER_REPOSITORY=agentteams-worker
+            MANAGER_REPOSITORY=agentteams-manager
+          fi
+          docker pull ${REGISTRY}/${MANAGER_REPOSITORY}:${VERSION}
+          docker pull ${REGISTRY}/${WORKER_REPOSITORY}:${VERSION}
           docker pull ${REGISTRY}/agentteams-controller:${VERSION}
-          docker tag ${REGISTRY}/agentteams-manager:${VERSION} agentteams/manager:${VERSION}
-          docker tag ${REGISTRY}/agentteams-worker:${VERSION} agentteams/worker-agent:${VERSION}
+          docker tag ${REGISTRY}/${MANAGER_REPOSITORY}:${VERSION} agentteams/manager:${VERSION}
+          docker tag ${REGISTRY}/${WORKER_REPOSITORY}:${VERSION} agentteams/agentteams-harness-openclaw:${VERSION}
           docker tag ${REGISTRY}/agentteams-controller:${VERSION} agentteams/agentteams-controller:${VERSION}
 
       - name: Install AgentTeams
@@ -719,9 +849,9 @@ jobs:
           AGENTTEAMS_MATRIX_E2EE=0 \
           AGENTTEAMS_LLM_PROVIDER=qwen \
           AGENTTEAMS_INSTALL_MANAGER_IMAGE=agentteams/manager:${VERSION} \
-          AGENTTEAMS_INSTALL_WORKER_IMAGE=agentteams/worker-agent:${VERSION} \
+          AGENTTEAMS_INSTALL_WORKER_IMAGE=agentteams/agentteams-harness-openclaw:${VERSION} \
           AGENTTEAMS_INSTALL_CONTROLLER_IMAGE=agentteams/agentteams-controller:${VERSION} \
-          bash ./install/agentteams-install.sh manager
+          bash <(curl -fsSL https://agentteams.cloud/install.sh) manager
 
       - name: Wait for Manager to be ready
         run: |
@@ -760,19 +890,6 @@ jobs:
           echo "Baseline generated for version ${VERSION}"
           cat metrics-baseline.json | jq '{totals: .totals, by_role: .by_role}'
 
-      - name: Export debug logs
-        if: always()
-        continue-on-error: true
-        run: |
-          python3 scripts/export-debug-log.py --range 2h --no-redact
-          DEBUG_DIR=$(ls -td debug-log/*/ 2>/dev/null | head -1)
-          if [ -n "$DEBUG_DIR" ]; then
-            cd debug-log && zip -r ../debug-log.zip . && cd ..
-            echo "Debug log exported: $(du -sh debug-log.zip | cut -f1)"
-          else
-            echo "No debug logs generated"
-          fi
-
       - name: Upload baseline to release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -781,21 +898,6 @@ jobs:
           gh release upload "${VERSION}" metrics-baseline.json \
             --repo "${{ github.repository }}" --clobber
           echo "✅ Baseline uploaded to release ${VERSION}"
-
-      - name: Upload debug log to release
-        if: always()
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          VERSION=${{ steps.version.outputs.version }}
-          if [ -f debug-log.zip ]; then
-            gh release upload "${VERSION}" debug-log.zip \
-              --repo "${{ github.repository }}" --clobber
-            echo "✅ Debug log uploaded to release ${VERSION}"
-          else
-            echo "No debug log to upload"
-          fi
 
       - name: Cleanup
         if: always()
@@ -806,9 +908,45 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - name: Run the LLM-smoke regression suite (stubbed docker/curl)
         run: bash install/tests/verify-llm-regressions.sh
+
+      - name: Wait for complete task content in object storage
+        run: bash tests/test-minio-wait.sh
+
+      - name: Run the OpenClaw version-guard regression (stubbed fs/node)
+        run: bash manager/tests/test-openclaw-version-guard.sh
+
+      - name: Run the Control UI pin-assertion regression (stubbed docker)
+        run: bash manager/tests/test-control-ui-version-assert.sh
+
+  install-upgrade-cli:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Run the upgrade CLI regression suite (stubbed docker/agt)
+        run: bash install/tests/test-upgrade-cli.sh
+
+      - name: Run the console-approval hint literal-print regression (stubbed docker)
+        # #1460: the upgrade's device-approval hint must print its command
+        # examples literally - backticks in the double-quoted log line would
+        # execute them while printing. Pure bash + stubbed docker, no engine.
+        run: bash install/tests/test-upgrade-console-hint.sh
+
+      - name: Run the live boundary-preservation regression (real engine)
+        run: |
+          if docker info >/dev/null 2>&1; then
+            bash install/tests/test-upgrade-preserve-live.sh
+          else
+            echo "SKIP live boundary test (no docker)"
+          fi
 
 # ============================================================
 # Offline pre-flight suite: qwenpaw upgrade checker (AgentTeams#1341)
@@ -820,6 +958,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -850,6 +990,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - name: Run the in-place upgrade battery (stubbed selftest)
         run: timeout 150 bash qwenpaw/scripts/upgrade_qwenpaw_runtime.sh --selftest

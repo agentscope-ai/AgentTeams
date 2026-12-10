@@ -13,7 +13,51 @@ Guide for contributing to AgentTeams, building images locally, and running tests
 
 See [../../AGENTS.md](../../AGENTS.md) for a comprehensive codebase navigation guide.
 
+## Runtime Harness checkouts
+
+OpenClaw Worker source is maintained in
+[agentteams-harness-openclaw](https://github.com/agentteams-group/agentteams-harness-openclaw)
+and pinned here as the `worker/` Git submodule. `make build-worker` and
+`make push-worker` initialize a missing checkout automatically. Update the
+harness first, then bump the submodule commit to upgrade the Worker packaging.
+Manager bootstrap, `openclaw-base/`, platform plugins and role templates remain
+in this repository.
+
+Hermes runtime source is maintained in
+[agentteams-harness-hermes](https://github.com/agentteams-group/agentteams-harness-hermes)
+and pinned here as the `hermes/` Git submodule. Initialize it after cloning or
+pulling changes:
+
+```sh
+git submodule update --init --recursive
+```
+
+`make build-hermes-worker` initializes a missing checkout automatically. To
+upgrade Hermes, update the harness first, then bump the submodule commit and
+`HERMES_GIT_REF` in `hack/versions.env` together. Helm image defaults remain in
+this repository; installer defaults are maintained in the website repository.
+
 ## Building Images Locally
+
+From Core 1.2.7, Harness image repositories use these names:
+
+| Runtime | Image repository basename |
+| --- | --- |
+| OpenClaw | `agentteams-harness-openclaw` |
+| QwenPaw | `agentteams-harness-qwenpaw` |
+| Hermes | `agentteams-harness-hermes` |
+| DeepSeek Harness | `agentteams-harness-deepseek` |
+| OpenHuman | `agentteams-harness-openhuman` |
+| Codex | `agentteams-harness-codex` |
+
+Core local builds use the `agentteams/` prefix. The v1.2.7 release publishes all
+six Harness images with the same `v1.2.7` tag for amd64 and arm64 through
+`.github/workflows/publish-harnesses.yml`. Codex source remains in its independent
+repository. Manager roles reuse Harness images; dedicated Manager images are
+no longer published. Local Manager compatibility build targets remain available.
+Container names, runtime IDs and image override variables are unchanged.
+Installation scripts and their compatibility mappings are maintained in the
+[website repository](https://github.com/agentteams-group/agentteams-group.github.io).
 
 All builds go through the root `Makefile`:
 
@@ -37,10 +81,10 @@ make build-hermes-worker
 make build-deepseek-harness-worker
 
 # Build with a specific version tag
-make build VERSION=0.1.0
+make build VERSION=local-dev
 
-# DeepSeek Harness releases independently from the core VERSION
-make push-deepseek-harness-worker DEEPSEEK_HARNESS_WORKER_VERSION=v0.1.0
+# Build a local DeepSeek Harness image with an explicit development tag
+make build-deepseek-harness-worker VERSION=local-dev
 
 # Build for a specific platform
 make build DOCKER_PLATFORM=linux/amd64
@@ -106,7 +150,7 @@ AGENTTEAMS_LLM_API_KEY="sk-xxx" make install
 
 This will:
 1. Build Manager and Worker images (`make build`)
-2. Run the install script (`install/agentteams-install.sh manager`)
+2. Run the install script (`bash <(curl -fsSL https://agentteams.cloud/install.sh) manager`)
 3. Mount the container runtime socket for direct Worker creation
 4. Save configuration to `./agentteams-manager.env`
 
@@ -126,7 +170,7 @@ make install
 ### Uninstall
 
 ```bash
-make uninstall   # Runs install/agentteams-install.sh uninstall (v1.1+: controller + manager + workers + volume + env)
+make uninstall   # Runs bash <(curl -fsSL https://agentteams.cloud/install.sh) uninstall (v1.1+: controller + manager + workers + volume + env)
 ```
 
 ### Replay (Send Task to Manager)
@@ -334,7 +378,7 @@ The Manager detects the socket at startup and sets `AGENTTEAMS_CONTAINER_RUNTIME
 # Docker
 docker run -d --name agentteams-manager \
   -v /var/run/docker.sock:/var/run/docker.sock \
-  -e AGENTTEAMS_WORKER_IMAGE=agentteams/worker-agent:latest \
+  -e AGENTTEAMS_WORKER_IMAGE=agentteams/agentteams-harness-openclaw:latest \
   ... \
   agentteams/manager:latest
 
@@ -342,7 +386,7 @@ docker run -d --name agentteams-manager \
 podman run -d --name agentteams-manager \
   -v /run/podman/podman.sock:/var/run/docker.sock \
   --security-opt label=disable \
-  -e AGENTTEAMS_WORKER_IMAGE=agentteams/worker-agent:latest \
+  -e AGENTTEAMS_WORKER_IMAGE=agentteams/agentteams-harness-openclaw:latest \
   ... \
   agentteams/manager:latest
 ```
@@ -361,8 +405,9 @@ Mounting the container runtime socket gives the container full control over the 
 
 OpenClaw requires **Node.js >= 22** (the `--disable-warning` flag used internally requires Node.js 21.3+). The Manager image is built on `openclaw-base` which already includes Node.js 24. The Worker Dockerfile copies Node.js 24 from a build stage.
 
-- **Manager**: Node 24 is provided by `openclaw-base` (the base image already includes it).
-- **Worker**: Node 24 binary copied from build stage replaces Ubuntu 24.04 apt's Node.js 18.x (which lacks `--disable-warning` support).
+- **Manager**: The latest Node 24 LTS (floor 24.22.1) is provided by `openclaw-base` (resolved and SHA-verified at build time).
+- **Node overrides**: `NODE_VERSION` selects a 24.x patch (≥24.22.1); the major is fixed to 24, so 25.x/26.x overrides are rejected even when `NODE_MAJOR=24` is passed.
+- **Worker**: The latest Node 24 LTS (floor 24.22.1) binary copied from build stage replaces Ubuntu 24.04 apt's Node.js 18.x (which lacks `--disable-warning` support).
 
 ### Higress AI Provider API
 

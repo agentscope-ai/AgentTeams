@@ -1,10 +1,12 @@
+> The installation scripts are maintained in the [website repository](https://github.com/agentteams-group/agentteams-group.github.io). Use `https://agentteams.cloud/install.sh` or `https://agentteams.cloud/install.ps1`; no installer implementation is shipped in this repository.
+
 # AgentTeams Installation
 
 One-click installation script for AgentTeams Manager and Worker Agents.
 
 ## Requirements
 
-- **Docker Desktop** (Windows/macOS) or **Docker Engine** (Linux) must be installed and running
+- A running **OrbStack**, **Docker Desktop**, **Docker Engine**, or **Podman**. If no engine is ready, the installer opens the recommended installation guide and waits for you to install/start it before continuing. macOS recommends OrbStack; Windows recommends Docker Desktop.
 - **PowerShell 7+** (Windows only)
 
 ## Quick Start
@@ -12,24 +14,30 @@ One-click installation script for AgentTeams Manager and Worker Agents.
 ### macOS / Linux
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/agentscope-ai/AgentTeams/main/install/agentteams-install.sh)
+bash <(curl -fsSL https://agentteams.cloud/install.sh)
 ```
 
 ### Windows (PowerShell 7+)
 
 ```powershell
-Set-ExecutionPolicy Bypass -Scope Process -Force; $wc=New-Object Net.WebClient; $wc.Encoding=[Text.Encoding]::UTF8; iex $wc.DownloadString('https://raw.githubusercontent.com/agentscope-ai/AgentTeams/main/install/agentteams-install.ps1')
+Set-ExecutionPolicy Bypass -Scope Process -Force; $wc=New-Object Net.WebClient; $wc.Encoding=[Text.Encoding]::UTF8; iex $wc.DownloadString('https://agentteams.cloud/install.ps1')
 ```
 
 ## Installation Modes
 
 ### Quick Start (Recommended)
 
-Fast installation with Alibaba Cloud Bailian as the default LLM provider. Just provide your API key and go!
+The default command starts the local services and Dashboard without configuration questions. Once Dashboard is ready, the installer copies your generated password to the clipboard and opens the browser. The username is prefilled as `admin`; paste the password and sign in. If the desktop cannot be opened or the clipboard is unavailable, use the address and credentials printed in the terminal.
+
+No model API key is required to install. The Manager conversation guides you to model management when configuration is missing. You can select Worker runtimes and models when creating Workers, and configure embedding when you need it. Worker images are pulled on demand.
+
+To start with a model already configured, export `AGENTTEAMS_LLM_API_KEY` before running the command. Custom endpoints can also set `AGENTTEAMS_LLM_PROVIDER=openai-compat`, `AGENTTEAMS_OPENAI_BASE_URL` and `AGENTTEAMS_DEFAULT_MODEL`. These values are preserved. For unattended automation, set `AGENTTEAMS_NON_INTERACTIVE=1` to suppress browser, clipboard and environment-installation guidance.
 
 ### Manual
 
 Customize each option:
+
+Run `bash <(curl -fsSL https://agentteams.cloud/install.sh) --manual` or `& ([scriptblock]::Create((iwr -UseBasicParsing https://agentteams.cloud/install.ps1).Content)) -Manual` to use the interactive configuration flow.
 - LLM Provider (Alibaba Cloud Bailian or OpenAI-compatible)
 - Admin credentials
 - Port configuration
@@ -43,19 +51,19 @@ Customize each option:
 
 **macOS / Linux:**
 ```bash
-./agentteams-install.sh manager
+bash <(curl -fsSL https://agentteams.cloud/install.sh) manager
 # or simply
-./agentteams-install.sh
+bash <(curl -fsSL https://agentteams.cloud/install.sh)
 ```
 
 **Windows:**
 ```powershell
-.\agentteams-install.ps1 manager
+& ([scriptblock]::Create((iwr -UseBasicParsing https://agentteams.cloud/install.ps1).Content)) manager
 # or simply
-.\agentteams-install.ps1
+& ([scriptblock]::Create((iwr -UseBasicParsing https://agentteams.cloud/install.ps1).Content))
 ```
 
-Interactive prompts will ask for:
+With `--manual` / `-Manual`, interactive prompts ask for:
 - LLM Provider and API Key
 - Admin credentials
 - Domain names (optional, defaults to `*-local.agentteams.io`)
@@ -67,7 +75,7 @@ Workers are created by the Manager Agent through conversation. The Manager provi
 
 **macOS / Linux:**
 ```bash
-./agentteams-install.sh worker \
+bash <(curl -fsSL https://agentteams.cloud/install.sh) worker \
   --name alice \
   --fs http://fs-local.agentteams.io:18080 \
   --fs-key <ACCESS_KEY> \
@@ -76,7 +84,7 @@ Workers are created by the Manager Agent through conversation. The Manager provi
 
 **Windows:**
 ```powershell
-.\agentteams-install.ps1 worker `
+& ([scriptblock]::Create((iwr -UseBasicParsing https://agentteams.cloud/install.ps1).Content)) worker `
   -Name alice `
   -Fs http://fs-local.agentteams.io:18080 `
   -FsKey <ACCESS_KEY> `
@@ -87,7 +95,7 @@ Workers are created by the Manager Agent through conversation. The Manager provi
 
 **macOS / Linux:**
 ```bash
-./agentteams-install.sh worker --reset --name alice \
+bash <(curl -fsSL https://agentteams.cloud/install.sh) worker --reset --name alice \
   --fs http://fs-local.agentteams.io:18080 \
   --fs-key <ACCESS_KEY> \
   --fs-secret <SECRET_KEY>
@@ -95,7 +103,7 @@ Workers are created by the Manager Agent through conversation. The Manager provi
 
 **Windows:**
 ```powershell
-.\agentteams-install.ps1 worker -Reset `
+& ([scriptblock]::Create((iwr -UseBasicParsing https://agentteams.cloud/install.ps1).Content)) worker -Reset `
   -Name alice `
   -Fs http://fs-local.agentteams.io:18080 `
   -FsKey <ACCESS_KEY> `
@@ -106,13 +114,101 @@ Workers are created by the Manager Agent through conversation. The Manager provi
 
 **macOS / Linux:**
 ```bash
-./agentteams-install.sh uninstall
+bash <(curl -fsSL https://agentteams.cloud/install.sh) uninstall
 ```
 
 **Windows:**
 ```powershell
-.\agentteams-install.ps1 uninstall
+& ([scriptblock]::Create((iwr -UseBasicParsing https://agentteams.cloud/install.ps1).Content)) uninstall
 ```
+
+### Upgrade an existing local installation
+
+Run the same installation command again. It detects the saved configuration and asks once whether to upgrade while keeping data. Press Enter to continue; enter `n` to cancel. Accounts, passwords, model settings, chat history, workspaces and data mounts are retained. Core services briefly restart; normal embedded-stack upgrades leave existing Worker containers in place.
+
+Service images are prepared before replacing services or saving the new configuration. The original configuration is copied to `agentteams-manager.env.before-upgrade-<timestamp>`. This is a configuration backup; use the separate upgrade tool below when you need a database backup and rollback workflow.
+
+Older installations without a Dashboard setting now enable it by default. An explicit `AGENTTEAMS_DASHBOARD=0` stays disabled. Standard Dashboard images at the previously shipped default versions (`v1.2.4`, `v1.3.1`, `v1.4.0`) advance to the recommended `v1.4.1`; custom images and other versions stay unchanged. Export `AGENTTEAMS_DASHBOARD_VERSION` or `AGENTTEAMS_DASHBOARD_IMAGE` when running the installer to explicitly pin a version, including an old default.
+
+If the configuration file is missing, the installer attempts to recover the original mounts and credentials from the existing container. Incomplete recovery, conflicting data mounts or orphaned data stop installation without deleting data. Restore the original configuration and retry.
+
+Destructive reinstallation is a separate command, `bash <(curl -fsSL https://agentteams.cloud/install.sh) reinstall` or `& ([scriptblock]::Create((iwr -UseBasicParsing https://agentteams.cloud/install.ps1).Content)) reinstall`, and still requires typing the workspace path. It is never the default upgrade action.
+
+### Controller upgrade with backup and rollback
+
+`install/agentteams-upgrade.sh` upgrades the **controller as a separate step**,
+with a cold kine backup, a health gate and a rollback path. It does not use the
+big-bang in-place flow of `agentteams-install.sh`.
+
+```bash
+# 1. inspect (read-only, JSON)
+./install/agentteams-upgrade.sh preflight --json
+
+# 2. back up kine + env + image IDs (stop/start the controller)
+./install/agentteams-upgrade.sh backup --yes
+
+# 3. upgrade the controller only; the old container is kept for rollback
+./install/agentteams-upgrade.sh controller --yes --controller-image <image>
+
+# 4. inspect the last state
+./install/agentteams-upgrade.sh status
+```
+
+`backup` copies kine only after the controller is confirmed stopped; a failed stop, a container that is still running, a failed cp, a failed restart, or a failed post-backup health gate all exit nonzero and write `status: failed` (with a `detail`), and the failure path still attempts to bring the controller back whenever it was stopped.
+
+No remote mount is required: Docker volumes work out of the box. Bind and remote mounts are detected and preserved as-is; remote filesystems are reported as warnings, not failures.
+The preflight also detects the storage backend (embedded MinIO vs external S3/RustFS) from the endpoint, bucket and `/data/minio` mount, and compares the **live** `AGENTTEAMS_FS_ENDPOINT` / `AGENTTEAMS_STORAGE_PROVIDER` / bucket reported by the controller, Manager and Workers. A split — for example, the controller on RustFS while a Manager or Worker still points at MinIO — fails closed with `storage split-brain`; `--allow-storage-split` is an explicit migration-window override, not a normal upgrade flag. Storage migration itself is a separate runbook; do not combine it with a controller upgrade.
+
+> **Gateway note:** if the controller embeds the Higress gateway, a controller upgrade can leave `healthz` green while the data plane is down (Wasm plugin version mismatch). Verify `http://127.0.0.1:8080/v1/models` after the controller step; plugin files are container-layer and may need a backfill after each rebuild.
+> If plugin files were added to the running container at runtime, a fresh container from the same image fails the default 8080 gate and the controller step rolls back (live-validated on a single-node aarch64 host: same image, no backfill → rollback; with `--higress-backfill-dir` → `8080/v1/models=401`, `state=done`). Pass `--higress-backfill-dir <dir>` on upgrade in that case.
+
+### Boundary preservation
+
+A controller rebuilt from the image would silently lose any security or
+resource boundary applied to the running container (`--user`, read-only
+rootfs, memory caps, dropped capabilities, ...). The `controller` step
+therefore carries the current container's boundary over into the new one:
+
+- **Preserved and re-applied:** `user`, `workdir`, read-only rootfs,
+  `memory`, `memory-swap`, `cpus`, `cpu-shares`, `cpuset-cpus`, `pids-limit`,
+  `init`, `privileged`, `group-add`, `security-opt`, `cap-add`, `cap-drop`,
+  `tmpfs`, `ulimit`, `devices`, **`shm-size`**, `domainname`, `stop-signal`,
+  `stop-timeout`, `oom-kill-disable`, `cgroupns`. The shared-memory size is
+  always passed explicitly (`--shm-size <old value>`): daemons differ in
+  their default (64 MiB vs several GiB), so relying on the default silently
+  changes the runtime configuration.
+- **Not representable in `docker create`** and **refused while non-default:**
+  `ipc-mode`, `pid-mode`, `uts-mode`, `userns-mode`, `cgroup-parent`,
+  `sysctls`, `extra-hosts`, `dns*`, non-default log driver, `oom-score-adj`,
+  `runtime`, `blkio-weight`, `memory-reservation`, `cpu-quota`,
+  `cpu-period`, an explicitly set `mac-address` (it would collide with the
+  retained old container) and a custom `hostname` (the default is the
+  container id and cannot be compared across a rebuild). Preflight reports them (and fails the gate) before anything
+  is stopped; the controller step refuses to rename the container while any
+  of them is set.
+- After the new container is created, the preserved fields are compared
+  key by key (`boundary verify`); a mismatch discards the new container and
+  restores the old one before it is ever stopped. Empty/default values are
+  treated as "not set".
+- `--prepare-only` runs exactly that cycle — create, verify, discard the new
+  container, restore the old one — and exits 0 with `boundary preserved: ...`
+  without starting anything. Use it as a pre-check before a real upgrade.
+
+- `OomKillDisable` is a `*bool`: an unset value renders `<nil>` on an ordinary
+  `docker run` container, while `docker create` stores `false`. The verifier
+  normalizes unset/false to the same default but keeps explicit `true`
+  distinct; the real-engine regression is
+  `bash install/tests/test-upgrade-boundary-real.sh` (skips without a
+  daemon/cached image, or when the daemon rejects `--oom-kill-disable`).- `--controller-name <name>` targets a controller container with a
+  non-default name; the preserved-boundary logic applies identically.
+
+This is the same failure mode class as the gateway note above: the health
+gate would pass while the security posture silently regressed. `--dry-run`
+shows the exact `docker create` line including every preserved flag.
+
+Add `--dry-run` to any mutating command to print the exact steps first. P1
+covers `preflight`/`backup`/`controller`/`status`; workers (canary), manager,
+dashboard and memory are follow-ups. See the upgrade design issue for the full design.
 
 ## Non-Interactive Mode (Automation)
 
@@ -122,14 +218,14 @@ Set environment variables to skip prompts:
 ```bash
 export AGENTTEAMS_NON_INTERACTIVE=1
 export AGENTTEAMS_LLM_API_KEY="your-api-key"
-./agentteams-install.sh
+bash <(curl -fsSL https://agentteams.cloud/install.sh)
 ```
 
 **Windows:**
 ```powershell
 $env:AGENTTEAMS_NON_INTERACTIVE = "1"
 $env:AGENTTEAMS_LLM_API_KEY = "your-api-key"
-.\agentteams-install.ps1
+& ([scriptblock]::Create((iwr -UseBasicParsing https://agentteams.cloud/install.ps1).Content))
 ```
 
 ## Environment Variables
@@ -148,8 +244,10 @@ $env:AGENTTEAMS_LLM_API_KEY = "your-api-key"
 | `AGENTTEAMS_DATA_DIR` | Data directory | Docker volume |
 | `AGENTTEAMS_WORKSPACE_DIR` | Manager workspace | `~/agentteams-manager` |
 | `AGENTTEAMS_VERSION` | Image tag | `latest` |
-| `AGENTTEAMS_DEEPSEEK_HARNESS_WORKER_VERSION` | Experimental DeepSeek Harness runtime image tag; released independently from AgentTeams | `v0.1.0` |
+| `AGENTTEAMS_DEEPSEEK_HARNESS_WORKER_VERSION` | DeepSeek Harness image tag override; defaults to the unified Harness release | `v1.2.7` |
+| `AGENTTEAMS_CODEX_WORKER_VERSION` | Codex Harness image tag override; defaults to the unified Harness release | `v1.2.7` |
 | `AGENTTEAMS_REGISTRY` | Image registry | *(auto-detected by timezone)* |
+| `AGENTTEAMS_HIGRESS_WASM_PLUGIN_REGISTRY` | Higress WASM plugin registry (independent of AgentTeams images; saved for upgrades) | `higress-registry.cn-hangzhou.cr.aliyuncs.com` |
 
 ## Platform Notes
 

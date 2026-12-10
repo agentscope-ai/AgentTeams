@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/credentials"
 	agentteamsmetrics "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/metrics"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
@@ -232,6 +233,17 @@ type MessageEvent struct {
 	Mentions []string
 }
 
+type RoomEvent struct {
+	RoomID  string `json:"room_id"`
+	EventID string `json:"event_id"`
+	Sender  string `json:"sender"`
+	Type    string `json:"type"`
+	Content struct {
+		MessageType string          `json:"msgtype"`
+		Relation    json.RawMessage `json:"m.relates_to"`
+	} `json:"content"`
+}
+
 type SyncMessagesResult struct {
 	NextBatch string
 	Events    []MessageEvent
@@ -270,10 +282,22 @@ type TuwunelClient struct {
 	orphanRetryBaseDelay time.Duration
 }
 
+// DefaultHTTPTimeout bounds each Matrix homeserver request when
+// NewTuwunelClient is built with a nil *http.Client. Without an explicit
+// deadline the fallback http.DefaultClient (Timeout=0) lets a homeserver
+// that accepts connections but never answers pin the request forever;
+// every homeserver call in this package flows through doJSON — the auth
+// path (Whoami on every cache miss) and all room/message/invite/sync
+// operations included — so an unbounded client is a standing DoS surface.
+// 30 s matches the in-cluster upstream-client convention used by the
+// credprovider sidecar client.
+const DefaultHTTPTimeout = 30 * time.Second
+
 // NewTuwunelClient creates a Matrix client for a Tuwunel homeserver.
+// When httpClient is nil, a client with DefaultHTTPTimeout is used.
 func NewTuwunelClient(cfg Config, httpClient *http.Client) *TuwunelClient {
 	if httpClient == nil {
-		httpClient = http.DefaultClient
+		httpClient = &http.Client{Timeout: DefaultHTTPTimeout}
 	}
 	return &TuwunelClient{
 		config:               cfg,
@@ -317,12 +341,21 @@ func (c *TuwunelClient) UserID(localpart string) string {
 	return fmt.Sprintf("@%s:%s", localpart, c.config.Domain)
 }
 
+// ControllerAdminToken is used only after Controller lifecycle authorization.
+func (c *TuwunelClient) ControllerAdminToken(ctx context.Context) (string, error) {
+	return c.ensureAdminToken(ctx)
+}
+
 // ensureAdminToken obtains and caches an admin access token via Login.
 func (c *TuwunelClient) ensureAdminToken(ctx context.Context) (string, error) {
 	if t, ok := c.adminToken.Load().(string); ok && t != "" {
 		return t, nil
 	}
-	token, err := c.Login(ctx, c.config.AdminUser, c.config.AdminPassword)
+	password, err := c.config.CurrentAdminPassword(ctx)
+	if err != nil {
+		return "", err
+	}
+	token, err := c.Login(ctx, c.config.AdminUser, password)
 	if err != nil {
 		return "", fmt.Errorf("admin login: %w", err)
 	}
@@ -389,6 +422,10 @@ func (c *TuwunelClient) EnsureUser(ctx context.Context, req EnsureUserRequest) (
 		}, nil
 	}
 
+	if req.PreventPasswordReset {
+		return nil, fmt.Errorf("verify existing Matrix account %s: %w", req.Username, err)
+	}
+
 	// Orphan recovery: Matrix still has a userid_password entry for
 	// this username (either deactivated by a prior delete flow, or the
 	// password was rotated out-of-band), so login with our current
@@ -447,7 +484,14 @@ func (c *TuwunelClient) Login(ctx context.Context, username, password string) (s
 // may be dead (account deactivated out-of-band) and must not short-
 // circuit the recovery flow.
 func (c *TuwunelClient) loginFresh(ctx context.Context, username, password string) (string, error) {
-	userID := c.UserID(username)
+	token, err := c.requestPasswordLogin(ctx, username, password)
+	if err == nil {
+		c.storeLoginToken(c.UserID(username), token)
+	}
+	return token, err
+}
+
+func (c *TuwunelClient) requestPasswordLogin(ctx context.Context, username, password string) (string, error) {
 	body := map[string]interface{}{
 		"type": "m.login.password",
 		"identifier": map[string]string{
@@ -465,14 +509,46 @@ func (c *TuwunelClient) loginFresh(ctx context.Context, username, password strin
 	if err != nil {
 		return "", fmt.Errorf("login %s: %w", username, err)
 	}
+	if statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden {
+		return "", fmt.Errorf("login %s: HTTP %d: %s: %w", username, statusCode, truncate(respBody, 500), credentials.ErrInvalidAdminPassword)
+	}
 	if statusCode != http.StatusOK {
 		return "", fmt.Errorf("login %s: HTTP %d: %s", username, statusCode, truncate(respBody, 500))
 	}
 	if resp.AccessToken == "" {
 		return "", fmt.Errorf("login %s: empty access token", username)
 	}
-	c.storeLoginToken(userID, resp.AccessToken)
 	return resp.AccessToken, nil
+}
+
+func (c *TuwunelClient) VerifyAdminPassword(ctx context.Context, password string) error {
+	token, err := c.requestPasswordLogin(ctx, c.config.AdminUser, password)
+	if err == nil {
+		c.logoutPasswordProbe(ctx, token)
+	}
+	return err
+}
+
+func (c *TuwunelClient) ChangeAdminPassword(ctx context.Context, old, next string) error {
+	token, err := c.requestPasswordLogin(ctx, c.config.AdminUser, old)
+	if err != nil {
+		return err
+	}
+	defer c.logoutPasswordProbe(ctx, token)
+	userID := c.UserID(c.config.AdminUser)
+	status, _, err := c.doJSON(ctx, http.MethodPost,
+		"/_synapse/admin/v1/reset_password/"+url.PathEscape(userID), token,
+		map[string]any{"new_password": next, "logout_devices": false}, nil)
+	if err != nil || status != http.StatusOK {
+		return fmt.Errorf("Matrix administrator password change failed (HTTP %d)", status)
+	}
+	return nil
+}
+
+func (c *TuwunelClient) logoutPasswordProbe(ctx context.Context, token string) {
+	logoutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	_, _, _ = c.doJSON(logoutCtx, http.MethodPost, "/_matrix/client/v3/logout", token, map[string]any{}, nil)
 }
 
 // EnsureAppServiceUser registers a user via the Matrix Application Service API.
@@ -598,13 +674,31 @@ func (c *TuwunelClient) loginAppServiceFresh(ctx context.Context, username strin
 // This is used in AppService mode to set initial passwords for Human users
 // so they can still log in via Element with username/password.
 func (c *TuwunelClient) SetPasswordAsAdmin(ctx context.Context, userID, password string) error {
-	cmd := fmt.Sprintf("!admin users reset-password %s %s", userID, password)
+	// Initial password assignment must not revoke the newly issued AS token.
+	cmd := fmt.Sprintf("!admin users reset-password --no-logout-devices %s %s", userID, password)
 	if err := c.AdminCommand(ctx, cmd); err != nil {
 		return err
 	}
-	// A password reset may invalidate the user's existing access tokens
-	// (see the provisioner's "clear cached AS token" convention): drop any
-	// cached one so the next Login goes to the homeserver.
+	// Switching to password authentication must obtain a fresh login token.
+	c.InvalidateUserToken(userID)
+	return nil
+}
+
+// ResetUserPassword changes an existing password through the admin HTTP API.
+func (c *TuwunelClient) ResetUserPassword(ctx context.Context, userID, password string) error {
+	token, err := c.ensureAdminToken(ctx)
+	if err != nil {
+		return err
+	}
+	status, _, err := c.doJSON(ctx, http.MethodPost,
+		"/_synapse/admin/v1/reset_password/"+url.PathEscape(userID), token,
+		map[string]any{"new_password": password, "logout_devices": true}, nil)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("Matrix password reset returned HTTP %d", status)
+	}
 	c.InvalidateUserToken(userID)
 	return nil
 }
@@ -929,7 +1023,7 @@ func (c *TuwunelClient) GetRoomState(ctx context.Context, roomID, eventType, sta
 	if err != nil {
 		return nil, fmt.Errorf("get room state %s %s: %w", roomID, eventType, err)
 	}
-	if statusCode == http.StatusNotFound {
+	if statusCode == http.StatusNotFound && (eventType != "m.room.encryption" || apiErrorFromBody(statusCode, respBody).ErrCode == "M_NOT_FOUND") {
 		return nil, nil // state event never set on this room
 	}
 	if statusCode != http.StatusOK {
@@ -943,7 +1037,23 @@ func (c *TuwunelClient) GetRoomState(ctx context.Context, roomID, eventType, sta
 	if err := json.Unmarshal(respBody, &content); err != nil {
 		return nil, fmt.Errorf("get room state %s %s: decode: %w", roomID, eventType, err)
 	}
+	if eventType == "m.room.encryption" && content == nil {
+		return nil, fmt.Errorf("get room encryption state %s: missing content", roomID)
+	}
 	return content, nil
+}
+
+func (c *TuwunelClient) GetRoomEvent(ctx context.Context, roomID, eventID, token string) (RoomEvent, error) {
+	var event RoomEvent
+	path := "/_matrix/client/v3/rooms/" + encodeRoomID(roomID) + "/event/" + url.PathEscape(eventID)
+	status, body, err := c.doJSON(ctx, http.MethodGet, path, token, nil, &event)
+	if err != nil {
+		return event, err
+	}
+	if status != http.StatusOK {
+		return event, apiErrorFromBody(status, body)
+	}
+	return event, nil
 }
 
 func (c *TuwunelClient) JoinRoom(ctx context.Context, roomID, userToken string) error {
@@ -1384,7 +1494,11 @@ func (c *TuwunelClient) doJSON(ctx context.Context, method, path, token string, 
 		c.adminToken.Store("")
 	}
 
-	respBody, _ := io.ReadAll(resp.Body)
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		observeErr = err
+		return resp.StatusCode, respBody, fmt.Errorf("read response body: %w", err)
+	}
 
 	if respOut != nil && len(respBody) > 0 {
 		if err := json.Unmarshal(respBody, respOut); err != nil {
@@ -1470,3 +1584,18 @@ func truncate(b []byte, max int) string {
 
 // txnCounter provides unique transaction IDs for Matrix event sends.
 var txnCounter atomic.Int64
+
+// SendNotice uses a persistent caller-owned transaction ID to make retries safe.
+func (c *TuwunelClient) SendNotice(ctx context.Context, room, token, txn, body string) error {
+	status, data, err := c.doJSON(ctx, http.MethodPut, fmt.Sprintf("/_matrix/client/v3/rooms/%s/send/m.room.message/%s", encodeRoomID(room), url.PathEscape(txn)), token, map[string]string{"msgtype": "m.notice", "body": body}, nil)
+	if err != nil {
+		return fmt.Errorf("Matrix notice transport failed")
+	}
+	var result struct {
+		EventID string `json:"event_id"`
+	}
+	if (status != http.StatusOK && status != http.StatusCreated) || json.Unmarshal(data, &result) != nil || result.EventID == "" {
+		return fmt.Errorf("Matrix notice not acknowledged")
+	}
+	return nil
+}

@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-INSTALLER="${ROOT_DIR}/install/agentteams-install.sh"
+INSTALLER="${ROOT_DIR}/.installer-source/public/install.sh"
 fail() { echo "FAIL: $*" >&2; exit 1; }
 for fn in _normalize_version _ver_lt _supports_deepseek_harness resolve_image_tags manager_image_for_runtime _check_install_image _check_version_images _select_available_auto_version; do
     eval "$(sed -n "/^${fn}()/,/^}/p" "$INSTALLER")"
 done
 log() { :; }
+msg() { printf '%s' "$1"; }
 error() { :; }
 die() { exit 9; }
 CALLS=$(mktemp)
@@ -44,11 +45,13 @@ reset_case() {
     AGENTTEAMS_KNOWN_STABLE_VERSION=v1.2.4
     AGENTTEAMS_DEEPSEEK_HARNESS_MIN_VERSION=v1.2.4
     AGENTTEAMS_DEEPSEEK_HARNESS_WORKER_VERSION=v0.1.0
+    AGENTTEAMS_CODEX_WORKER_VERSION=v0.1.0
     AGENTTEAMS_REGISTRY=registry.example
     AGENTTEAMS_MANAGER_RUNTIME=qwenpaw
     AGENTTEAMS_DEFAULT_WORKER_RUNTIME=qwenpaw
     AGENTTEAMS_UPGRADE=0
     AGENTTEAMS_DASHBOARD=1
+    AGENTTEAMS_DASHBOARD_VERSION=v1.4.1
     DOCKER_CMD=mock_docker
     BAD_IMAGE=does-not-match
     FAILURE=missing
@@ -62,13 +65,15 @@ reset_case() {
 reset_case
 _select_available_auto_version
 [ "$AGENTTEAMS_VERSION" = v1.2.4 ] || fail 'complete release rejected'
-[ "$(wc -l < "$CALLS" | tr -d ' ')" = 7 ] || fail 'incomplete image set'
+[ "$(wc -l < "$CALLS" | tr -d ' ')" = 3 ] || fail 'incomplete image set'
 grep -q 'agentteams-manager-qwenpaw:v1.2.4' "$CALLS" || fail 'selected manager missing'
-grep -q 'agentteams-deepseek-harness-worker:v0.1.0' "$CALLS" || fail 'independent runtime tag lost'
-grep -q 'agentteams-dashboard:v1.3.1' "$CALLS" || fail 'dashboard missing'
+[ "$DEEPSEEK_HARNESS_WORKER_IMAGE" = registry.example/agentteams/agentteams-deepseek-harness-worker:v0.1.0 ] || fail 'independent runtime tag lost'
+! grep -q 'agentteams-.*worker' "$CALLS" || fail 'Worker images must be pulled on demand'
+[ "$CODEX_WORKER_IMAGE" = registry.example/agentteams/agentteams-harness-codex:v0.1.0 ] || fail 'Codex default image missing'
+grep -q 'agentteams-dashboard:v1.4.1' "$CALLS" || fail 'dashboard missing'
 for FAILURE_KIND in missing arch; do
     reset_case
-    BAD_IMAGE=agentteams-hermes-worker:v1.2.4
+    BAD_IMAGE=agentteams-manager-qwenpaw:v1.2.4
     FAILURE=$FAILURE_KIND
     _select_available_auto_version
     [ "$AGENTTEAMS_VERSION" = v1.2.3 ] || fail 'incomplete release did not fall back'
@@ -76,16 +81,16 @@ for FAILURE_KIND in missing arch; do
 done
 for FAILURE_KIND in auth network; do
     reset_case
-    BAD_IMAGE=agentteams-worker:v1.2.4
+    BAD_IMAGE=agentteams-manager-qwenpaw:v1.2.4
     FAILURE=$FAILURE_KIND
     if ( _select_available_auto_version ); then fail 'ambiguous error accepted'; fi
     ! grep -q ':v1.2.3' "$CALLS" || fail 'ambiguous error caused downgrade'
 done
 reset_case
-BAD_IMAGE=agentteams-worker:
+BAD_IMAGE=agentteams-manager-qwenpaw:
 if ( _select_available_auto_version ); then fail 'incomplete fallback accepted'; fi
 reset_case
-BAD_IMAGE=agentteams-worker:v1.2.4
+BAD_IMAGE=agentteams-manager-qwenpaw:v1.2.4
 AGENTTEAMS_UPGRADE=1
 if ( _select_available_auto_version ); then fail 'upgrade silently downgraded'; fi
 ! grep -q ':v1.2.3' "$CALLS" || fail 'upgrade probed fallback'
@@ -114,11 +119,11 @@ LOCAL_PLATFORM=linux/amd64
 _select_available_auto_version
 [ -s "$CALLS" ] || fail 'wrong local architecture accepted'
 reset_case
-BAD_IMAGE=agentteams-worker:v1.2.4
+BAD_IMAGE=agentteams-manager-qwenpaw:v1.2.4
 AGENTTEAMS_DEFAULT_WORKER_RUNTIME=deepseek-harness
 if ( _select_available_auto_version ); then fail 'unsupported runtime fallback accepted'; fi
 reset_case
-BAD_IMAGE=agentteams-dashboard:v1.3.1
+BAD_IMAGE=agentteams-dashboard:v1.4.1
 if ( _select_available_auto_version ); then fail 'missing independent dashboard accepted'; fi
 reset_case
 PULLED_PLATFORM=linux/amd64
@@ -126,20 +131,19 @@ if ( _select_available_auto_version ); then fail 'wrong pulled platform accepted
 reset_case
 ENGINE_PLATFORM=windows/amd64
 if ( _select_available_auto_version ); then fail 'unsupported platform accepted'; fi
-# Exercise interactive selection: stable is automatic, latest/custom are explicit.
+# The website pins its stable default; explicit environment versions remain explicit.
 eval "$(sed -n '/^step_version()/,/^}/p' "$INSTALLER")"
 _refresh_known_stable_version() { :; }
 msg() { :; }
-for choice in stable latest custom; do
+for version in '' latest v1.2.4; do
     reset_case
-    AGENTTEAMS_VERSION=""
+    AGENTTEAMS_VERSION="$version"
     AGENTTEAMS_AUTO_VERSION=0
-    step_version > /dev/null <<< "$choice
-v1.2.4"
-    if [ "$choice" = stable ]; then
-        [ "$AGENTTEAMS_AUTO_VERSION" = 1 ] || fail 'stable selection not checked'
+    step_version > /dev/null
+    if [ -z "$version" ]; then
+        [ "$AGENTTEAMS_AUTO_VERSION" = 1 ] || fail 'stable default not checked'
     else
         [ "$AGENTTEAMS_AUTO_VERSION" = 0 ] || fail 'explicit selection marked automatic'
     fi
 done
-echo 'PASS: automatic release selection checks required images and platform'
+echo 'PASS: website release selection checks required images and platform'

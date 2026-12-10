@@ -31,18 +31,18 @@ Manager 通过安装时设置的环境变量进行配置。安装脚本会生成
 | `AGENTTEAMS_PORT_CONSOLE` | 否 | `18001` | Higress 控制台的宿主机端口 |
 | `AGENTTEAMS_PORT_ELEMENT_WEB` | 否 | `18088` | Element Web 直接访问的宿主机端口 |
 | `AGENTTEAMS_GITHUB_TOKEN` | 否 | - | GitHub PAT，用于 MCP Server |
-| `AGENTTEAMS_WORKER_IMAGE` | 否 | `agentteams/worker-agent:latest` | 直接创建 Worker 时使用的 Docker 镜像 |
+| `AGENTTEAMS_WORKER_IMAGE` | 否 | `agentteams/agentteams-harness-openclaw:latest` | 直接创建 Worker 时使用的 Docker 镜像 |
 | `AGENTTEAMS_WORKSPACE_DIR` | 否 | `~/agentteams-manager` | Manager 工作空间的宿主机目录（bind mount 到 `/root/manager-workspace`） |
 | `AGENTTEAMS_DATA_DIR` | 否 | `agentteams-data` | 持久化数据的 Docker 卷名称 |
 | `AGENTTEAMS_MOUNT_SOCKET` | 否 | `1` | 挂载容器运行时 socket 以支持直接创建 Worker |
 | `AGENTTEAMS_YOLO` | 否 | - | 设为 `1` 启用 YOLO 模式（自主决策，无交互提示） |
-| `AGENTTEAMS_MANAGER_RUNTIME` | 否 | `qwenpaw` | Manager 引擎：**`qwenpaw`**（默认，`agentteams-manager-qwenpaw` 镜像）或 **`openclaw`**（`agentteams-manager` 镜像）。**Hermes** 仅支持 **Worker**，不能作为 Manager 运行时。 |
+| `AGENTTEAMS_MANAGER_RUNTIME` | 否 | `qwenpaw` | Manager Harness：`qwenpaw`（默认）、`hermes`、`deepseek-harness` 或 `openhuman`。 |
 
-用户看到的 Manager runtime 选项仍是 **CoPaw** 和 **OpenClaw**。启动入口会把 `copaw` 作为 `qwenpaw` 的兼容别名：本地安装器当前写入 `copaw`，Helm 当前使用 `qwenpaw`，两者都启动 CoPaw/QwenPaw Python Manager 镜像。
+Manager 支持 `qwenpaw`、`openclaw`、`hermes`、`deepseek-harness` 和 `openhuman`。`copaw` 保留为 QwenPaw Manager 的兼容别名。每种运行时的 Manager、Leader、Worker 复用同一 Harness 镜像和入口，由 Controller 注入角色提示词、凭据与权限。Helm 使用 `manager.runtime` 选择，本地安装器的交互选项为 QwenPaw 和 OpenClaw；显式指定的 Manager 镜像也必须支持该角色契约。
 
 ### QwenPaw Manager（`AGENTTEAMS_MANAGER_RUNTIME=qwenpaw`）
 
-安装时若选择 QwenPaw Manager，controller 会拉起 **`agentteams-manager-qwenpaw`** 镜像而非基于 OpenClaw 的 **`agentteams-manager`**。职责相同（经 Matrix 协调 Worker/Team、驱动 Higress/MCP），差异在于 Agent 引擎与配置形态（Python QwenPaw vs Node OpenClaw）。多通道与技能遵循 QwenPaw 工作区约定（容器内 **`/root/manager-workspace`**）。
+Controller 在 **`/root/manager-workspace`** 中以 Manager 角色运行共享 QwenPaw Harness；Core v1.2.7 使用 `agentteams-harness-qwenpaw`，不再发布专用 Manager 镜像。Manager 管理资源并委派 Leader，不因切换 Harness 获得 Leader 的工作流工具。其他 Harness 遵循同一角色边界，可通过 `agt message` 完成跨房间交接。
 
 ### 自定义 Manager Agent
 
@@ -157,8 +157,8 @@ Manager 和 Worker 的 OpenClaw 实例使用**基于类型的会话策略**：
 ```json
 "session": {
   "resetByType": {
-    "dm":    { "mode": "daily", "atHour": 4 },
-    "group": { "mode": "daily", "atHour": 4 }
+    "direct": { "mode": "daily", "atHour": 4 },
+    "group":  { "mode": "daily", "atHour": 4 }
   }
 }
 ```
@@ -247,6 +247,14 @@ curl -s http://127.0.0.1:18001/
 - **Element Web**：http://127.0.0.1:18088 — IM（宿主机直连端口），或经网关 `http://matrix-client-local.agentteams.io:18080`（需将 `*-local.agentteams.io` 解析到本机）
 - **MinIO**：嵌入式安装下 MinIO 在 **`agentteams-controller`** 内，默认不把控制台端口映射到宿主机；请用容器内 `mc`、内部 API，或自行增加访问方式
 - **OpenClaw 控制 UI**（仅 OpenClaw Manager）：http://127.0.0.1:18888
+  - 宿主机控制台端口发布到 manager 容器的 nginx 18888，由 nginx 反向代理到 `127.0.0.1:18799` 的 gateway。代理刻意不设置转发头（Host/X-Real-IP），并将 gateway token 注入 URL hash（`#token=...`）。
+  - 自 OpenClaw v2026.10.9 起，Control UI 要求设备身份（device identity）；浏览器用纯 JavaScript 自动生成（纯 HTTP 即可，无需 TLS）。各入口行为：
+
+    | 入口 | 升级到 v2026.10.9 后首次打开 |
+    |---|---|
+    | 宿主机 localhost（如 `http://127.0.0.1:18888`） | 无缝 — gateway 看到 loopback 连接，配对自动批准（无需手动步骤） |
+    | 容器 IP / 局域网地址 / 自定义域名 | 一次性设备审批：先用 `docker exec agentteams-manager openclaw devices list` 取得待批 requestId，再 `docker exec agentteams-manager openclaw devices approve <requestId>`（或在 Devices UI 中批准；`--latest` 仅预览请求并退出 1） |
+    | 仅带 token 的程序化 WS 客户端 | 不再被接受 — 需要设备身份，与其它客户端相同 |
 
 ## 备份与恢复
 
@@ -296,7 +304,7 @@ docker run --rm -v agentteams-data:/data -v $(pwd):/backup ubuntu \
 
 ```bash
 # 示例 1：安装时启用主目录共享（推荐）
-AGENTTEAMS_LLM_API_KEY=your-key-here ./install/agentteams-install.sh manager
+AGENTTEAMS_LLM_API_KEY=your-key-here bash <(curl -fsSL https://agentteams.cloud/install.sh) manager
 
 # 示例 2：把需要 Agent 访问的文件放入主目录
 mkdir -p ~/project-inputs/

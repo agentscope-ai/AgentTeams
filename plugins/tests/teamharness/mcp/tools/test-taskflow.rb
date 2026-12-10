@@ -33,6 +33,7 @@ Dir.mktmpdir("teamharness-taskflow-") do |dir|
   ))
   (remote_task / "spec.md").write("Remote task spec\n")
   bin_dir.mkpath
+  controller_log = root / "controller.log"
   (bin_dir / "mc").write(<<~SH)
     #!/usr/bin/env bash
     printf '%s\\n' "$*" >> "#{log_path}"
@@ -123,6 +124,85 @@ Dir.mktmpdir("teamharness-taskflow-") do |dir|
             "globalSharedPrefix": "mock/global-shared",
         },
     }
+
+    # The task/project publish now commits meta.json through the Controller's
+    # conditional endpoint and fails closed when it is unavailable. This
+    # harness runs against a fake `mc` (no Controller), so it stands in a
+    # minimal Controller: PUT /api/v1/(tasks|projects)/<id>/meta with
+    # If-None-Match: * or If-Match: <etag>, recording the committed meta so
+    # the publish verification round-trips. The fail-closed contract itself is
+    # covered by plugins/tests/teamharness/test_task_meta_commit.py.
+    import hashlib
+    import re
+    import mcp.artifact.sync as _sync_mod
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    _VIRTUAL_META = {}
+
+    def _fake_snapshot(arguments, meta_path):
+        entry = _VIRTUAL_META.get(meta_path)
+        return (entry[0] if entry else None), None
+
+    def _fake_etag(arguments, meta_path):
+        entry = _VIRTUAL_META.get(meta_path)
+        return (entry[1] if entry else None), None
+
+    def _fake_consistent_read(arguments, meta_path):
+        entry = _VIRTUAL_META.get(meta_path)
+        if entry is None:
+            return None, None, None
+        return entry[0], entry[1], None
+
+    _sync_mod._remote_meta_snapshot = _fake_snapshot
+    _sync_mod._remote_meta_etag = _fake_etag
+    _sync_mod._remote_meta_consistent_read = _fake_consistent_read
+
+    class _MetaController(BaseHTTPRequestHandler):
+        def _send(self, code, payload=None):
+            raw = b"" if payload is None else json.dumps(payload).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            if raw:
+                self.wfile.write(raw)
+
+        def do_PUT(self):  # noqa: N802
+            parsed = urllib.parse.urlparse(self.path)
+            match = re.match(r"^/api/v1/(tasks|projects)/([^/]+)/meta$", parsed.path)
+            if not match:
+                return self._send(404, {"error": "not_found"})
+            kind = match.group(1)
+            item_id = urllib.parse.unquote(match.group(2))
+            meta_path = "shared/" + kind + "/" + item_id + "/meta.json"
+            length = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(length)
+            current = _VIRTUAL_META.get(meta_path)
+            if self.headers.get("If-None-Match") == "*":
+                if current is not None:
+                    return self._send(409, {"error": "conflict"})
+            else:
+                expect = (self.headers.get("If-Match") or "").strip('"')
+                if current is None:
+                    return self._send(404, {"error": "not_found"})
+                if expect and expect != current[1]:
+                    return self._send(409, {"error": "conflict"})
+            try:
+                parsed_meta = json.loads(raw.decode("utf-8"))
+            except ValueError:
+                return self._send(422, {"error": "invalid_meta"})
+            etag = hashlib.md5(raw).hexdigest()
+            _VIRTUAL_META[meta_path] = (parsed_meta, etag)
+            with open("#{controller_log}", "a") as _fh:
+                _fh.write("PUT " + kind + "/" + item_id + "/meta.json\\n")
+            return self._send(200, {"ok": True, "etag": etag})
+
+        def log_message(self, *args):
+            pass
+
+    _controller = ThreadingHTTPServer(("127.0.0.1", 0), _MetaController)
+    threading.Thread(target=_controller.serve_forever, daemon=True).start()
+    os.environ["AGENTTEAMS_CONTROLLER_URL"] = "http://127.0.0.1:%d" % _controller.server_address[1]
     runtime_config = pathlib.Path("#{root}") / "runtime.yaml"
     runtime_config.write_text(
         "team:\\n"
@@ -566,8 +646,14 @@ Dir.mktmpdir("teamharness-taskflow-") do |dir|
         "action": "ack_task",
         "payload": {"taskId": context_task_id},
     })
-    context_result_path = pathlib.Path("#{workspace}") / "shared/tasks/context-parent-task/result.md"
-    context_result_path.write_text("context result body\\n", encoding="utf-8")
+    context_report_source = f"shared/tasks/{context_task_id}/qa-report.md"
+    context_result_path = pathlib.Path("#{workspace}") / context_report_source
+    invalid_inline = payload("taskflow", {
+        "role": "worker", "action": "submit_task",
+        "payload": {"taskId": context_task_id, "status": "SUCCESS", "summary": "Ready", "resultMarkdown": 42},
+    })
+    if invalid_inline.get("ok") or context_result_path.exists():
+        raise AssertionError(f"invalid inline report must fail without a write: {invalid_inline!r}")
     context_file.write_text(json.dumps({
         "rooms": {
             "!team:example.test": {
@@ -583,9 +669,35 @@ Dir.mktmpdir("teamharness-taskflow-") do |dir|
             "taskId": context_task_id,
             "status": "SUCCESS",
             "summary": "Submitted using Matrix context parent.",
+            "resultMarkdown": "context result body\\n", "resultPath": context_report_source,
             "deliverables": [],
         },
     })
+    if context_result_path.read_text(encoding="utf-8") != "context result body\\n":
+        raise AssertionError("inline report must be saved exactly before publication")
+    inline_retry_args = {
+        "role": "worker", "action": "submit_task",
+        "payload": {"taskId": context_task_id, "status": "SUCCESS",
+                    "summary": "Submitted using Matrix context parent.",
+                    "resultMarkdown": "context result body\\n", "resultPath": context_report_source, "deliverables": []},
+    }
+    inline_retry = payload("taskflow", inline_retry_args)
+    if not inline_retry.get("ok") or not inline_retry.get("reused"):
+        raise AssertionError(f"identical inline report retry must be idempotent: {inline_retry!r}")
+    inline_retry_args["payload"]["resultMarkdown"] = "changed submitted report"
+    inline_conflict = payload("taskflow", inline_retry_args)
+    if inline_conflict.get("ok") or context_result_path.read_text(encoding="utf-8") != "context result body\\n":
+        raise AssertionError(f"retry must not mutate a submitted report: {inline_conflict!r}")
+    if (context_result_path.parent / "result.md").exists():
+        raise AssertionError("named canonical report must not create a duplicate result.md")
+    checked_named = payload("taskflow", {"role":"leader", "action":"check_task", "payload":{"taskId":context_task_id}})
+    if checked_named.get("report") != "context result body\\n" or not checked_named.get("effective"):
+        raise AssertionError(f"check_task must return the actual canonical report: {checked_named!r}")
+    inline_retry_args["payload"]["resultMarkdown"] = "context result body\\n"
+    inline_retry_args["payload"]["resultPath"] = f"shared/tasks/{context_task_id}/another.md"
+    changed_path = payload("taskflow", inline_retry_args)
+    if changed_path.get("ok") or (context_result_path.parent/"another.md").exists():
+        raise AssertionError("retry must not change canonical report identity")
     context_published = context_submitted.get("publishedArtifacts") or []
     if len(context_published) != 1 or context_published[0].get("status") != "published":
         raise AssertionError(f"context submit_task should publish result artifact: {context_submitted!r}")
@@ -1432,12 +1544,14 @@ Dir.mktmpdir("teamharness-taskflow-") do |dir|
         "payload": {
             "taskId": task_id,
             "status": "SUCCESS",
-            "summary": "This should be rejected for leader role.",
+            "summary": "A completed task cannot be submitted again.",
             "deliverables": ["shared/tasks/t-001/result.md"],
         },
     })
-    if forbidden_submit.get("ok") or "worker or remote-member role" not in forbidden_submit.get("error", ""):
-        raise AssertionError(f"leader role should not submit: {forbidden_submit!r}")
+    if (forbidden_submit.get("ok")
+            or forbidden_submit.get("error") != "illegal_transition"
+            or forbidden_submit.get("from") != "completed"):
+        raise AssertionError(f"leader must not resubmit a completed task: {forbidden_submit!r}")
 
     os.environ["AGENTTEAMS_WORKER_ROLE"] = "worker"
     remote_ack = payload("taskflow", {
@@ -1727,6 +1841,11 @@ Dir.mktmpdir("teamharness-taskflow-") do |dir|
     att_body = att_ev[0]["content"].get("body", "")
     if f"ATTENTION_APPROVAL: {att_tid} - Ship to production?" not in att_body:
         raise AssertionError(f"attention event must carry the contract line: {att_body!r}")
+    hitl_block = att_ev[0]["content"]["org.agentteams.run"]["blocks"][0]
+    if hitl_block.get("confirmation_id") != att1["task"]["attention"][-1]["confirmation_id"]:
+        raise AssertionError(f"attention card must bind the persisted question: {hitl_block!r}")
+    if hitl_block.get("questions", [{}])[0].get("id") != "decision":
+        raise AssertionError(f"attention card must preserve the shared answer schema: {hitl_block!r}")
     mentions = (att_ev[0]["content"].get("m.mentions") or {}).get("user_ids", [])
     if "@admin:example.test" not in mentions or "@carol:example.test" not in mentions:
         raise AssertionError(f"attention event must mention leader and human: {mentions!r}")
@@ -1929,6 +2048,334 @@ Dir.mktmpdir("teamharness-taskflow-") do |dir|
     if len([it for it in (pt_meta3.get("attention") or []) if it.get("kind") == "decision"]) != 1:
         raise AssertionError(f"reuse must not create a second record: {pt_meta3.get('attention')!r}")
 
+    # --- request_attention structured answer payload (#1418): options /
+    #     suggested / expiresAt are written to the meta.json record
+    #     (camelCase, only when provided), suggested must be one of the
+    #     option ids, and the resolved path is unaffected. ---
+    ao_tid = "att-options"
+    _lifecycle_setup(ao_tid)
+    ao1 = payload("taskflow", {
+        "role": "worker",
+        "action": "request_attention",
+        "payload": {
+            "taskId": ao_tid,
+            "kind": "decision",
+            "question": "Storage full - drop or keep?",
+            "options": [
+                {"id": "drop", "label": "Drop the oldest file"},
+                {"id": "keep", "label": "Keep everything"},
+            ],
+            "suggested": "drop",
+            "expiresAt": "2026-10-27T12:00:00Z",
+        },
+    })
+    if not ao1.get("ok"):
+        raise AssertionError(f"request_attention with an option payload must succeed: {ao1!r}")
+    ao_meta = json.loads(
+        (pathlib.Path("#{workspace}") / f"shared/tasks/{ao_tid}/meta.json").read_text(encoding="utf-8")
+    )
+    ao_records = [it for it in (ao_meta.get("attention") or []) if it.get("kind") == "decision"]
+    if len(ao_records) != 1:
+        raise AssertionError(f"expected exactly one decision record: {ao_meta.get('attention')!r}")
+    if ao_records[0].get("options") != [
+        {"id": "drop", "label": "Drop the oldest file"},
+        {"id": "keep", "label": "Keep everything"},
+    ]:
+        raise AssertionError(f"options must be written to the record: {ao_records[0]!r}")
+    if ao_records[0].get("suggested") != "drop":
+        raise AssertionError(f"suggested must be written to the record: {ao_records[0]!r}")
+    if ao_records[0].get("expiresAt") != "2026-10-27T12:00:00Z":
+        raise AssertionError(f"expiresAt must be written verbatim to the record: {ao_records[0]!r}")
+    ao_bad = payload("taskflow", {
+        "role": "worker",
+        "action": "request_attention",
+        "payload": {
+            "taskId": ao_tid,
+            "kind": "escalation",
+            "question": "Storage at capacity.",
+            "options": [{"id": "only", "label": "Only option"}],
+            "suggested": "nope",
+        },
+    })
+    if ao_bad.get("ok") is not False or "suggested" not in str(ao_bad.get("error", "")):
+        raise AssertionError(f"suggested outside the option ids must be rejected: {ao_bad!r}")
+    ao_bad2 = payload("taskflow", {
+        "role": "worker",
+        "action": "request_attention",
+        "payload": {
+            "taskId": ao_tid,
+            "kind": "escalation",
+            "question": "Storage at capacity.",
+            "options": [{"id": "only", "label": ""}],
+        },
+    })
+    if ao_bad2.get("ok") is not False or "options" not in str(ao_bad2.get("error", "")):
+        raise AssertionError(f"an option with an empty label must be rejected: {ao_bad2!r}")
+    ao_bad3 = payload("taskflow", {
+        "role": "worker",
+        "action": "request_attention",
+        "payload": {
+            "taskId": ao_tid,
+            "kind": "escalation",
+            "question": "Storage at capacity.",
+            "options": [{"id": f"o{i}", "label": f"L{i}"} for i in range(11)],
+        },
+    })
+    if ao_bad3.get("ok") is not False or "options" not in str(ao_bad3.get("error", "")):
+        raise AssertionError(f"more than 10 options must be rejected: {ao_bad3!r}")
+    ao_meta_bad = json.loads(
+        (pathlib.Path("#{workspace}") / f"shared/tasks/{ao_tid}/meta.json").read_text(encoding="utf-8")
+    )
+    if [it for it in (ao_meta_bad.get("attention") or []) if it.get("kind") == "escalation"]:
+        raise AssertionError(f"rejected payloads must not record anything: {ao_meta_bad.get('attention')!r}")
+    ao_plain_tid = "att-options-none"
+    _lifecycle_setup(ao_plain_tid)
+    ao2 = payload("taskflow", {
+        "role": "worker",
+        "action": "request_attention",
+        "payload": {"taskId": ao_plain_tid, "kind": "approval", "question": "Ship it?"},
+    })
+    if not ao2.get("ok"):
+        raise AssertionError(f"request_attention without the new fields must still work: {ao2!r}")
+    ao2_meta = json.loads(
+        (pathlib.Path("#{workspace}") / f"shared/tasks/{ao_plain_tid}/meta.json").read_text(encoding="utf-8")
+    )
+    ao2_records = [it for it in (ao2_meta.get("attention") or []) if it.get("kind") == "approval"]
+    if len(ao2_records) != 1:
+        raise AssertionError(f"expected exactly one approval record: {ao2_meta.get('attention')!r}")
+    if "options" in ao2_records[0] or "suggested" in ao2_records[0] or "expiresAt" in ao2_records[0]:
+        raise AssertionError(f"omitted fields must not appear on the record: {ao2_records[0]!r}")
+    ao_close = payload("taskflow", {
+        "role": "worker",
+        "action": "request_attention",
+        "payload": {
+            "taskId": ao_tid,
+            "kind": "decision",
+            "question": "Storage full - drop or keep?",
+            "resolved": True,
+        },
+    })
+    if not ao_close.get("ok") or (ao_close.get("attention") or {}).get("resolved") is not True:
+        raise AssertionError(f"explicit close of the options record must succeed: {ao_close!r}")
+    ao_meta2 = json.loads(
+        (pathlib.Path("#{workspace}") / f"shared/tasks/{ao_tid}/meta.json").read_text(encoding="utf-8")
+    )
+    ao_records2 = [it for it in (ao_meta2.get("attention") or []) if it.get("kind") == "decision"]
+    if len(ao_records2) != 1 or not ao_records2[0].get("resolved"):
+        raise AssertionError(f"the close must resolve exactly the one record: {ao_meta2.get('attention')!r}")
+    if (
+        ao_records2[0].get("options") != [
+            {"id": "drop", "label": "Drop the oldest file"},
+            {"id": "keep", "label": "Keep everything"},
+        ]
+        or ao_records2[0].get("suggested") != "drop"
+        or ao_records2[0].get("expiresAt") != "2026-10-27T12:00:00Z"
+    ):
+        raise AssertionError(f"the close must not alter the structured payload: {ao_records2[0]!r}")
+
+    # --- request_attention validation hardening (#1449): duplicate option
+    #     ids, strict string types for id/label/suggested/expiresAt, and
+    #     the meta-on-disk invariant when validation fails. ---
+    # 1) duplicate option ids must be rejected.
+    nv_dup = payload("taskflow", {
+        "role": "worker",
+        "action": "request_attention",
+        "payload": {
+            "taskId": ao_tid,
+            "kind": "escalation",
+            "question": "Duplicate ids.",
+            "options": [
+                {"id": "same", "label": "Delete"},
+                {"id": "same", "label": "Keep"},
+            ],
+        },
+    })
+    if nv_dup.get("ok") is not False or "unique" not in str(nv_dup.get("error", "")):
+        raise AssertionError(f"duplicate option ids must be rejected: {nv_dup!r}")
+    # 2) strict string types: a numeric id and a boolean label are rejected.
+    nv_id = payload("taskflow", {
+        "role": "worker",
+        "action": "request_attention",
+        "payload": {
+            "taskId": ao_tid,
+            "kind": "escalation",
+            "question": "Numeric id.",
+            "options": [{"id": 1, "label": "Numeric id"}],
+        },
+    })
+    if nv_id.get("ok") is not False or "string" not in str(nv_id.get("error", "")):
+        raise AssertionError(f"a non-string option id must be rejected: {nv_id!r}")
+    nv_label = payload("taskflow", {
+        "role": "worker",
+        "action": "request_attention",
+        "payload": {
+            "taskId": ao_tid,
+            "kind": "escalation",
+            "question": "Boolean label.",
+            "options": [{"id": "bool-label", "label": True}],
+        },
+    })
+    if nv_label.get("ok") is not False or "string" not in str(nv_label.get("error", "")):
+        raise AssertionError(f"a non-string option label must be rejected: {nv_label!r}")
+    # 3) suggested must be one of the option ids, and must be a string;
+    #    expiresAt must be a string too.
+    nv_sug = payload("taskflow", {
+        "role": "worker",
+        "action": "request_attention",
+        "payload": {
+            "taskId": ao_tid,
+            "kind": "escalation",
+            "question": "Suggested elsewhere.",
+            "options": [
+                {"id": "a", "label": "A"},
+                {"id": "b", "label": "B"},
+            ],
+            "suggested": "zzz",
+        },
+    })
+    if nv_sug.get("ok") is not False or "suggested" not in str(nv_sug.get("error", "")):
+        raise AssertionError(f"suggested outside the option ids must be rejected: {nv_sug!r}")
+    nv_sug2 = payload("taskflow", {
+        "role": "worker",
+        "action": "request_attention",
+        "payload": {
+            "taskId": ao_tid,
+            "kind": "escalation",
+            "question": "Numeric suggested.",
+            "options": [{"id": "a", "label": "A"}],
+            "suggested": 1,
+        },
+    })
+    if nv_sug2.get("ok") is not False or "suggested" not in str(nv_sug2.get("error", "")):
+        raise AssertionError(f"a non-string suggested must be rejected: {nv_sug2!r}")
+    nv_exp = payload("taskflow", {
+        "role": "worker",
+        "action": "request_attention",
+        "payload": {
+            "taskId": ao_tid,
+            "kind": "escalation",
+            "question": "Numeric expiry.",
+            "expiresAt": 1730000000,
+        },
+    })
+    if nv_exp.get("ok") is not False or "expiresAt" not in str(nv_exp.get("error", "")):
+        raise AssertionError(f"a non-string expiresAt must be rejected: {nv_exp!r}")
+    # 4) legal options + suggested + expiresAt round-trip into meta.json.
+    nv_ok_tid = "att-options-legal"
+    _lifecycle_setup(nv_ok_tid)
+    nv_ok = payload("taskflow", {
+        "role": "worker",
+        "action": "request_attention",
+        "payload": {
+            "taskId": nv_ok_tid,
+            "kind": "decision",
+            "question": "Ship it or hold?",
+            "options": [
+                {"id": "ship", "label": "Ship it now"},
+                {"id": "hold", "label": "Hold for review"},
+            ],
+            "suggested": "hold",
+            "expiresAt": "2026-10-29T08:00:00Z",
+        },
+    })
+    if not nv_ok.get("ok"):
+        raise AssertionError(f"legal structured fields must be accepted: {nv_ok!r}")
+    nv_ok_meta = json.loads(
+        (pathlib.Path("#{workspace}") / f"shared/tasks/{nv_ok_tid}/meta.json").read_text(encoding="utf-8")
+    )
+    nv_ok_records = [it for it in (nv_ok_meta.get("attention") or []) if it.get("kind") == "decision"]
+    if len(nv_ok_records) != 1:
+        raise AssertionError(f"expected exactly one decision record: {nv_ok_meta.get('attention')!r}")
+    if nv_ok_records[0].get("options") != [
+        {"id": "ship", "label": "Ship it now"},
+        {"id": "hold", "label": "Hold for review"},
+    ]:
+        raise AssertionError(f"options must be written to the record: {nv_ok_records[0]!r}")
+    if nv_ok_records[0].get("suggested") != "hold":
+        raise AssertionError(f"suggested must be written to the record: {nv_ok_records[0]!r}")
+    if nv_ok_records[0].get("expiresAt") != "2026-10-29T08:00:00Z":
+        raise AssertionError(f"expiresAt must be written to the record: {nv_ok_records[0]!r}")
+    # 5) legacy arguments retain optional defaults and gain a stable HITL identity.
+    nv_plain_tid = "att-options-plain"
+    _lifecycle_setup(nv_plain_tid)
+    nv_plain = payload("taskflow", {
+        "role": "worker",
+        "action": "request_attention",
+        "payload": {"taskId": nv_plain_tid, "kind": "approval", "question": "OK to proceed?"},
+    })
+    if not nv_plain.get("ok"):
+        raise AssertionError(f"request without structured fields must work: {nv_plain!r}")
+    nv_plain_meta = json.loads(
+        (pathlib.Path("#{workspace}") / f"shared/tasks/{nv_plain_tid}/meta.json").read_text(encoding="utf-8")
+    )
+    nv_plain_records = [it for it in (nv_plain_meta.get("attention") or []) if it.get("kind") == "approval"]
+    if len(nv_plain_records) != 1:
+        raise AssertionError(f"expected exactly one approval record: {nv_plain_meta.get('attention')!r}")
+    # notification_log is the S4a outcome entry: it is always present on a
+    # record that went through the notification stage, independent of the
+    # optional S0 fields this shape check guards.
+    legacy_keys = {"kind", "question", "attempt", "requestedAt", "resolved", "eventId", "notification_log", "confirmation_id", "requested_of"}
+    if not set(nv_plain_records[0].keys()) <= legacy_keys:
+        raise AssertionError(f"omitted fields must keep the legacy record shape: {nv_plain_records[0]!r}")
+    if any(key in nv_plain_records[0] for key in ("options", "suggested", "expiresAt")):
+        raise AssertionError(f"omitted fields must not appear on the record: {nv_plain_records[0]!r}")
+    # 6) more than 10 options are rejected.
+    nv_many = payload("taskflow", {
+        "role": "worker",
+        "action": "request_attention",
+        "payload": {
+            "taskId": ao_tid,
+            "kind": "escalation",
+            "question": "Too many options.",
+            "options": [{"id": f"o{i}", "label": f"L{i}"} for i in range(11)],
+        },
+    })
+    if nv_many.get("ok") is not False or "options" not in str(nv_many.get("error", "")):
+        raise AssertionError(f"more than 10 options must be rejected: {nv_many!r}")
+    # 7) a validation failure must not touch the on-disk meta: the
+    #     attention array is identical across a valid call and a
+    #     rejected call (two-call comparison).
+    nv_fail_tid = "att-options-fail"
+    _lifecycle_setup(nv_fail_tid)
+    nv_first = payload("taskflow", {
+        "role": "worker",
+        "action": "request_attention",
+        "payload": {
+            "taskId": nv_fail_tid,
+            "kind": "decision",
+            "question": "First, valid.",
+            "options": [{"id": "yes", "label": "Yes"}],
+        },
+    })
+    if not nv_first.get("ok"):
+        raise AssertionError(f"the valid first request must succeed: {nv_first!r}")
+    nv_meta_before = json.loads(
+        (pathlib.Path("#{workspace}") / f"shared/tasks/{nv_fail_tid}/meta.json").read_text(encoding="utf-8")
+    )
+    nv_second = payload("taskflow", {
+        "role": "worker",
+        "action": "request_attention",
+        "payload": {
+            "taskId": nv_fail_tid,
+            "kind": "escalation",
+            "question": "Second, invalid.",
+            "options": [
+                {"id": "dup", "label": "One"},
+                {"id": "dup", "label": "Two"},
+            ],
+        },
+    })
+    if nv_second.get("ok") is not False:
+        raise AssertionError(f"the invalid second request must be rejected: {nv_second!r}")
+    nv_meta_after = json.loads(
+        (pathlib.Path("#{workspace}") / f"shared/tasks/{nv_fail_tid}/meta.json").read_text(encoding="utf-8")
+    )
+    if (nv_meta_after.get("attention") or []) != (nv_meta_before.get("attention") or []):
+        raise AssertionError(
+            f"validation failure must not rewrite the attention array: "
+            f"{nv_meta_after.get('attention')!r}"
+        )
+
     # --- complete_project: PROJECT_COMPLETED event + idempotent retry. ---
     comp_tid = "comp-task"
     comp_pid = _lifecycle_setup(comp_tid)
@@ -2016,6 +2463,55 @@ Dir.mktmpdir("teamharness-taskflow-") do |dir|
     if ofail_meta2.get("projectCompletionEventId") != ofail_note.get("eventId"):
         raise AssertionError(f"persisted event id must match the sent event: {ofail_meta2!r}")
 
+    # Shared HITL consumption uses the real conditional meta HTTP endpoint and
+    # Matrix receipt transport; storage reads project the fake authoritative object.
+    import hitl_answer
+    hitl_tid = "hitl-durable-answer"
+    _lifecycle_setup(hitl_tid)
+    hitl_request = payload("taskflow", {
+        "role": "worker", "action": "request_attention", "payload": {
+            "taskId": hitl_tid, "kind": "decision", "question": "Continue?",
+            "options": [{"id": "go", "label": "Go"}],
+        },
+    })
+    hitl_id = hitl_request["task"]["attention"][-1]["confirmation_id"]
+    os.environ["TEAMHARNESS_SHARED_DIR"] = str(workspace / "shared")
+    os.environ["AGENTTEAMS_SHARED_STORAGE_PREFIX"] = "mock/shared"
+    os.environ["AGENTTEAMS_MATRIX_USER_ID"] = "@worker-a:example.test"
+
+    def hitl_pull(arguments, tid):
+        remote = _VIRTUAL_META.get(f"shared/tasks/{tid}/meta.json")
+        if remote is None:
+            return False
+        path = workspace / f"shared/tasks/{tid}/meta.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(remote[0]), encoding="utf-8")
+        return True
+
+    _sync_mod._pull_task = hitl_pull
+    _sync_mod._remote_task_meta_etag = lambda arguments, tid: _fake_etag(arguments, f"shared/tasks/{tid}/meta.json")
+    decision = {"room_id": "!team:example.test", "event_id": "$hitl-answer", "source": {
+        "sender": "@carol:example.test", "content": {"com.agentteams.answer": {
+            "kind": "ask_user", "agent_id": "@worker-a:example.test", "actor": "@forged:example.test",
+            "confirmation_id": hitl_id, "responses": [{"id": "decision", "selected": ["go"]}],
+        }},
+    }}
+    if hitl_answer.consume({**decision, "source": {**decision["source"], "sender": "@stranger:example.test"}})["accepted"]:
+        raise AssertionError("an unauthorized sender must not settle the question")
+    if not hitl_answer.consume(decision)["accepted"]:
+        raise AssertionError(f"the question must persist the authorized decision: {_VIRTUAL_META[f'shared/tasks/{hitl_tid}/meta.json'][0]!r}")
+    hitl_meta = _VIRTUAL_META[f"shared/tasks/{hitl_tid}/meta.json"][0]
+    answer_record = hitl_meta["attention"][-1]
+    if answer_record["answer"]["sender"] != "@carol:example.test" or hitl_meta["session_state"] != "running":
+        raise AssertionError(f"the actual sender and continuation state must be durable: {hitl_meta!r}")
+    if hitl_answer.consume({**decision, "event_id": "$different-answer"})["accepted"]:
+        raise AssertionError("another event must not replace the first accepted answer")
+    (workspace / f"shared/tasks/{hitl_tid}/meta.json").unlink()
+    if not hitl_answer.consume(decision)["accepted"]:
+        raise AssertionError("a replay must recover the committed decision without local task state")
+    if matrix["events"][-1]["content"]["org.agentteams.run"]["blocks"][0]["status"] != "answered":
+        raise AssertionError("a committed decision must produce the shared owner receipt")
+
     matrix_server.shutdown()
     matrix_server.server_close()
 
@@ -2037,15 +2533,19 @@ Dir.mktmpdir("teamharness-taskflow-") do |dir|
   result = JSON.parse(stdout)
   commands = log_path.read.lines.map(&:strip)
   fail!("delegate_task did not push task dir: #{commands.inspect}") unless commands.include?(
-    "mirror #{workspace}/shared/tasks/t-001/ mock/shared/tasks/t-001/ --overwrite"
+    "mirror #{workspace}/shared/tasks/t-001/ mock/shared/tasks/t-001/ --overwrite --exclude meta.json"
   )
   result_push = "cp #{workspace}/shared/tasks/t-001/result.md mock/shared/tasks/t-001/result.md"
   result_stat = "stat mock/shared/tasks/t-001/result.md"
   analysis_push = "cp #{workspace}/shared/tasks/t-001/workspace/analysis.md mock/shared/tasks/t-001/workspace/analysis.md"
   analysis_stat = "stat mock/shared/tasks/t-001/workspace/analysis.md"
-  meta_commit = "cp #{workspace}/shared/tasks/t-001/meta.json mock/shared/tasks/t-001/meta.json"
-  meta_stat = "stat mock/shared/tasks/t-001/meta.json"
-  ordered_submit_commands = [result_push, result_stat, analysis_push, analysis_stat, meta_commit, meta_stat]
+  fail!("meta.json was pushed unconditionally: #{commands.inspect}") if commands.include?(
+    "cp #{workspace}/shared/tasks/t-001/meta.json mock/shared/tasks/t-001/meta.json"
+  )
+  fail!("submit_task did not commit meta through the controller") unless controller_log.read.include?(
+    "PUT tasks/t-001/meta.json"
+  )
+  ordered_submit_commands = [result_push, result_stat, analysis_push, analysis_stat]
   submit_positions = ordered_submit_commands.map { |command| commands.index(command) }
   unless submit_positions.all? && submit_positions == submit_positions.sort
     fail!("submit_task did not publish result payloads before meta commit: #{commands.inspect}")

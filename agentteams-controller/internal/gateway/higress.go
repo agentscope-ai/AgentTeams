@@ -8,11 +8,15 @@ import (
 	"io"
 	"log"
 	"math/rand"
+	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/credentials"
 )
 
 // HigressClient implements Client for self-hosted Higress gateway.
@@ -42,14 +46,23 @@ func (c *HigressClient) ensureSession(ctx context.Context) error {
 	if len(c.cookies) > 0 {
 		return nil
 	}
+	password := c.config.AdminPassword
+	if c.config.AdminPasswordSource != nil {
+		var err error
+		password, err = c.config.AdminPasswordSource(ctx)
+		if err != nil {
+			return err
+		}
+	}
 
 	// Initialize admin account on first boot (idempotent — succeeds if already initialized).
 	// Higress Console requires /system/init before login works.
-	initBody := fmt.Sprintf(`{"adminUser":{"name":%q,"password":%q,"displayName":%q}}`,
-		c.config.AdminUser, c.config.AdminPassword, c.config.AdminUser)
+	initBody, _ := json.Marshal(map[string]map[string]string{
+		"adminUser": {"name": c.config.AdminUser, "password": password, "displayName": c.config.AdminUser},
+	})
 	initReq, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		c.config.ConsoleURL+"/system/init",
-		strings.NewReader(initBody))
+		bytes.NewReader(initBody))
 	if err != nil {
 		return err
 	}
@@ -65,9 +78,10 @@ func (c *HigressClient) ensureSession(ctx context.Context) error {
 	// admin/admin before AgentTeams reaches /system/init. In that bootstrap-only
 	// case, recover with admin/admin once, converge the password, then re-login
 	// with the configured credentials.
-	if err := c.loginLocked(ctx, c.config.AdminUser, c.config.AdminPassword); err == nil {
+	if err := c.loginLocked(ctx, c.config.AdminUser, password); err == nil {
 		return nil
-	} else if !c.config.AllowDefaultAdminFallback || c.config.AdminUser != "admin" || c.config.AdminPassword == "admin" {
+	} else if !c.config.AllowDefaultAdminFallback || c.config.AdminUser != "admin" || password == "admin" ||
+		(c.config.CanRecoverDefaultAdmin != nil && !c.config.CanRecoverDefaultAdmin()) {
 		return err
 	}
 
@@ -75,22 +89,22 @@ func (c *HigressClient) ensureSession(ctx context.Context) error {
 		return fmt.Errorf("higress login with configured credentials failed; fallback admin/admin login also failed: %w", err)
 	}
 
-	if err := c.changePasswordLocked(ctx, "admin", c.config.AdminPassword); err != nil {
+	if err := c.changePasswordLocked(ctx, "admin", password); err != nil {
 		return fmt.Errorf("higress default admin/admin login succeeded but password convergence failed: %w", err)
 	}
 
 	c.cookies = nil
-	if err := c.loginLocked(ctx, c.config.AdminUser, c.config.AdminPassword); err != nil {
+	if err := c.loginLocked(ctx, c.config.AdminUser, password); err != nil {
 		return fmt.Errorf("higress password converged but relogin with configured credentials failed: %w", err)
 	}
 	return nil
 }
 
 func (c *HigressClient) loginLocked(ctx context.Context, username, password string) error {
-	body := fmt.Sprintf(`{"username":%q,"password":%q}`, username, password)
+	body, _ := json.Marshal(map[string]string{"username": username, "password": password})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		c.config.ConsoleURL+"/session/login",
-		strings.NewReader(body))
+		bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -106,15 +120,47 @@ func (c *HigressClient) loginLocked(ctx context.Context, username, password stri
 		c.cookies = resp.Cookies()
 		return nil
 	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return fmt.Errorf("higress login failed for user %q: HTTP %d: %w", username, resp.StatusCode, credentials.ErrInvalidAdminPassword)
+	}
 
 	return fmt.Errorf("higress login failed for user %q: HTTP %d (check higress-console state/secret)", username, resp.StatusCode)
 }
 
+func (c *HigressClient) VerifyAdminPassword(ctx context.Context, password string) error {
+	probe := NewHigressClient(c.config, c.http)
+	return probe.loginForPasswordChange(ctx, password)
+}
+
+func (c *HigressClient) ChangeAdminPassword(ctx context.Context, old, next string) error {
+	probe := NewHigressClient(c.config, c.http)
+	if err := probe.loginForPasswordChange(ctx, old); err != nil {
+		return err
+	}
+	if err := probe.changePasswordLocked(ctx, old, next); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.cookies = nil
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *HigressClient) loginForPasswordChange(ctx context.Context, password string) error {
+	if err := c.loginLocked(ctx, c.config.AdminUser, password); err != nil {
+		return err
+	}
+	if len(c.cookies) == 0 {
+		return credentials.ErrInvalidAdminPassword
+	}
+	return nil
+}
+
 func (c *HigressClient) changePasswordLocked(ctx context.Context, oldPassword, newPassword string) error {
-	body := fmt.Sprintf(`{"oldPassword":%q,"newPassword":%q}`, oldPassword, newPassword)
+	body, _ := json.Marshal(map[string]string{"oldPassword": oldPassword, "newPassword": newPassword})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		c.config.ConsoleURL+"/user/changePassword",
-		strings.NewReader(body))
+		bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -135,6 +181,31 @@ func (c *HigressClient) changePasswordLocked(ctx context.Context, oldPassword, n
 
 	respBody, _ := io.ReadAll(resp.Body)
 	return fmt.Errorf("higress change password failed: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+}
+
+// ListConsumers reads all pages without returning the gateway's credentials.
+func (c *HigressClient) ListConsumers(ctx context.Context) ([]ConsumerSummary, error) {
+	consumers := []ConsumerSummary{}
+	for page := 1; ; page++ {
+		body, status, err := c.doJSON(ctx, http.MethodGet, fmt.Sprintf("/v1/consumers?pageNum=%d&pageSize=100", page), nil)
+		if err != nil {
+			return nil, fmt.Errorf("list consumers: %w", err)
+		}
+		if status != http.StatusOK {
+			return nil, fmt.Errorf("list consumers: HTTP %d", status)
+		}
+		var response struct {
+			Data  []ConsumerSummary `json:"data"`
+			Total int               `json:"total"`
+		}
+		if err := json.Unmarshal(body, &response); err != nil {
+			return nil, fmt.Errorf("decode consumers: %w", err)
+		}
+		consumers = append(consumers, response.Data...)
+		if len(response.Data) == 0 || len(consumers) >= response.Total {
+			return consumers, nil
+		}
+	}
 }
 
 func (c *HigressClient) EnsureConsumer(ctx context.Context, req ConsumerRequest) (*ConsumerResult, error) {
@@ -273,6 +344,12 @@ func (c *HigressClient) modifyAIRoutes(ctx context.Context, consumerName string,
 			}
 
 			consumers := toStringSlice(authConfig["allowedConsumers"])
+			// Managed model routes grant access explicitly through asset binding.
+			// Legacy startup repair may re-sync an existing grant, but must not
+			// add every newly provisioned Worker to these routes.
+			if add && providerFilter == "" && strings.HasPrefix(routeInfo.Name, "agentteams-") && !containsString(consumers, consumerName) {
+				break
+			}
 
 			changed := true
 			if add && matchesProvider {
@@ -475,17 +552,32 @@ func (c *HigressClient) EnsureServiceSource(ctx context.Context, name, domain st
 	return c.ensureServiceSource(ctx, name, domain, port, protocol)
 }
 
-func (c *HigressClient) EnsureStaticServiceSource(ctx context.Context, name, address string, port int) error {
-	return c.ensureStaticServiceSource(ctx, name, address, port)
+func (c *HigressClient) EnsureStaticServiceSource(ctx context.Context, name, address string, port int, protocol string) error {
+	return c.ensureStaticServiceSource(ctx, name, address, port, protocol)
 }
 
 func (c *HigressClient) EnsureRoute(ctx context.Context, name string, domains []string, serviceName string, port int, pathPrefix string) error {
 	return c.ensureRoute(ctx, name, domains, serviceName, port, pathPrefix)
 }
 
+// EnsureManagedRoute updates the controller-owned routing fields on conflict.
+// Leave the create-only semantics of EnsureRoute unchanged for other callers.
+func (c *HigressClient) EnsureManagedRoute(ctx context.Context, name, serviceName string, port int, pathPrefix string) error {
+	body := routeBody(name, nil, serviceName, port, pathPrefix)
+	// Host restrictions added by operators aren't part of the managed backend.
+	delete(body, "domains")
+	return c.ensureCustomEndpointResource(ctx, "/v1/routes", name, body)
+}
+
 func (c *HigressClient) DeleteRoute(ctx context.Context, name string) error {
-	c.deleteRoute(ctx, name)
-	return nil
+	_, status, err := c.doJSON(ctx, http.MethodDelete, "/v1/routes/"+url.PathEscape(name), nil)
+	if err != nil {
+		return fmt.Errorf("delete route %s: %w", name, err)
+	}
+	if (status >= 200 && status < 300) || status == http.StatusNotFound {
+		return nil
+	}
+	return fmt.Errorf("delete route %s: HTTP %d", name, status)
 }
 
 func (c *HigressClient) EnsureAIProvider(ctx context.Context, req AIProviderRequest) error {
@@ -498,6 +590,10 @@ func (c *HigressClient) EnsureAIProvider(ctx context.Context, req AIProviderRequ
 	if req.Raw != nil {
 		body["rawConfigs"] = req.Raw
 	}
+	if req.Raw != nil && req.Raw["openaiCustomServiceName"] != nil {
+		return c.ensureCustomEndpointResource(ctx, "/v1/ai/providers", req.Name, body)
+	}
+
 	_, sc, err := c.doJSON(ctx, http.MethodPost, "/v1/ai/providers", body)
 	if err != nil {
 		return fmt.Errorf("ensure AI provider %s: %w", req.Name, err)
@@ -768,38 +864,84 @@ func (c *HigressClient) ensureServiceSource(ctx context.Context, name, dnsDomain
 		"properties": map[string]interface{}{},
 		"authN":      map[string]interface{}{"enabled": false},
 	}
-	_, sc, err := c.doJSON(ctx, http.MethodPost, "/v1/service-sources", body)
+	return c.ensureCustomEndpointResource(ctx, "/v1/service-sources", name, body)
+}
+
+// ensureCustomEndpointResource also repairs existing bootstrap configuration.
+func (c *HigressClient) ensureCustomEndpointResource(ctx context.Context, path, name string, body map[string]interface{}) error {
+	_, status, err := c.doJSON(ctx, http.MethodPost, path, body)
 	if err != nil {
-		return fmt.Errorf("ensure service source %s: %w", name, err)
+		return err
 	}
-	if sc != 200 && sc != 201 && sc != 409 {
-		return fmt.Errorf("ensure service source %s: HTTP %d", name, sc)
+	if status == http.StatusOK || status == http.StatusCreated {
+		return nil
+	}
+	if status != http.StatusConflict {
+		return fmt.Errorf("ensure %s/%s: HTTP %d", path, name, status)
+	}
+	resourcePath := path + "/" + url.PathEscape(name)
+	existing, status, err := c.doJSON(ctx, http.MethodGet, resourcePath, nil)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("read %s: HTTP %d", resourcePath, status)
+	}
+	var response struct {
+		Data map[string]interface{} `json:"data"`
+	}
+	if err := json.Unmarshal(existing, &response); err != nil {
+		return err
+	}
+	if response.Data == nil {
+		return fmt.Errorf("read %s: missing resource data", resourcePath)
+	}
+	// Keep other source/provider options; update only bootstrap-owned fields.
+	for key, value := range body {
+		if (key == "properties" || key == "authN") && response.Data[key] != nil {
+			continue
+		}
+		if key == "rawConfigs" {
+			if current, ok := response.Data[key].(map[string]interface{}); ok {
+				for field, updated := range value.(map[string]interface{}) {
+					current[field] = updated
+				}
+				continue
+			}
+		}
+		response.Data[key] = value
+	}
+	_, status, err = c.doJSON(ctx, http.MethodPut, resourcePath, response.Data)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK && status != http.StatusCreated && status != http.StatusNoContent {
+		return fmt.Errorf("update %s: HTTP %d", resourcePath, status)
 	}
 	return nil
 }
 
-func (c *HigressClient) ensureStaticServiceSource(ctx context.Context, name, address string, port int) error {
+func (c *HigressClient) ensureStaticServiceSource(ctx context.Context, name, address string, port int, protocol string) error {
+	if strings.Contains(address, ":") {
+		return fmt.Errorf("Higress Console static service sources do not support IPv6 addresses: %s", address)
+	}
+	if protocol == "" {
+		protocol = "http"
+	}
 	body := map[string]interface{}{
-		"type": "static", "name": name, "domain": fmt.Sprintf("%s:%d", address, port),
-		"port": port, "protocol": "http",
+		"type": "static", "name": name, "domain": net.JoinHostPort(address, strconv.Itoa(port)),
+		"port": port, "protocol": protocol,
 		"properties": map[string]interface{}{},
 		"authN":      map[string]interface{}{"enabled": false},
 	}
-	_, sc, err := c.doJSON(ctx, http.MethodPost, "/v1/service-sources", body)
-	if err != nil {
-		return fmt.Errorf("ensure static service source %s: %w", name, err)
-	}
-	if sc != 200 && sc != 201 && sc != 409 {
-		return fmt.Errorf("ensure static service source %s: HTTP %d", name, sc)
-	}
-	return nil
+	return c.ensureCustomEndpointResource(ctx, "/v1/service-sources", name, body)
 }
 
-func (c *HigressClient) ensureRoute(ctx context.Context, name string, domains []string, serviceName string, port int, pathPrefix string) error {
+func routeBody(name string, domains []string, serviceName string, port int, pathPrefix string) map[string]interface{} {
 	if pathPrefix == "" {
 		pathPrefix = "/"
 	}
-	body := map[string]interface{}{
+	return map[string]interface{}{
 		"name":    name,
 		"domains": domains,
 		"path":    map[string]interface{}{"matchType": "PRE", "matchValue": pathPrefix, "caseSensitive": false},
@@ -807,7 +949,10 @@ func (c *HigressClient) ensureRoute(ctx context.Context, name string, domains []
 			{"name": serviceName, "port": port, "weight": 100},
 		},
 	}
-	_, sc, err := c.doJSON(ctx, http.MethodPost, "/v1/routes", body)
+}
+
+func (c *HigressClient) ensureRoute(ctx context.Context, name string, domains []string, serviceName string, port int, pathPrefix string) error {
+	_, sc, err := c.doJSON(ctx, http.MethodPost, "/v1/routes", routeBody(name, domains, serviceName, port, pathPrefix))
 	if err != nil {
 		return fmt.Errorf("ensure route %s: %w", name, err)
 	}

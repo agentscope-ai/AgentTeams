@@ -21,17 +21,16 @@ TEST_LEADER="${TEST_TEAM}-leader"
 TEST_WORKER="${TEST_TEAM}-worker"
 TEST_MODEL="${AGENTTEAMS_E2E_MODEL:-${AGENTTEAMS_DEFAULT_MODEL:-qwen3.7-max}}"
 STORAGE_PREFIX="${STORAGE_PREFIX:-${TEST_STORAGE_PREFIX:-agentteams/agentteams-storage}}"
-PROJECT_ID="test26-project-$$"
-TASK_ID="test26-task-$$"
+TASK_ID=""
 TEST_RUN_ID="$$_$(date +%s)"
-MARKER="TEST26_TEAMHARNESS_PLUGIN_MODE_${TEST_RUN_ID}"
+# Keep a unique marker short enough for a real model to copy verbatim across handoffs.
+MARKER="ready-$(printf '%s' "${TEST_RUN_ID}" | sha256sum | cut -c1-12)"
 BOOTSTRAP_LEADER_MARKER="TEST26_QWENPAW_BOOTSTRAP_LEADER_${TEST_RUN_ID}"
 BOOTSTRAP_WORKER_MARKER="TEST26_QWENPAW_BOOTSTRAP_WORKER_${TEST_RUN_ID}"
 LEADER_PACKAGE_V1_MARKER="TEST26_LEADER_PACKAGE_V1_${TEST_RUN_ID}"
 WORKER_PACKAGE_V1_MARKER="TEST26_WORKER_PACKAGE_V1_${TEST_RUN_ID}"
 LEADER_PACKAGE_V2_MARKER="TEST26_LEADER_PACKAGE_V2_${TEST_RUN_ID}"
 WORKER_PACKAGE_V2_MARKER="TEST26_WORKER_PACKAGE_V2_${TEST_RUN_ID}"
-DONE_LINE="TASK_COMPLETED: ${TASK_ID}"
 LEADER_CONTAINER="$(worker_container_name "${TEST_LEADER}")"
 WORKER_CONTAINER="$(worker_container_name "${TEST_WORKER}")"
 K8S_NAMESPACE="${AGENTTEAMS_E2E_NAMESPACE:-default}"
@@ -83,8 +82,6 @@ _cleanup() {
     exec_in_manager mc rm -r --force "${STORAGE_PREFIX}/agents/${TEST_WORKER}/" 2>/dev/null || true
     exec_in_manager mc rm -r --force "${STORAGE_PREFIX}/agents/${TEST_LEADER}/runtime/" 2>/dev/null || true
     exec_in_manager mc rm -r --force "${STORAGE_PREFIX}/agents/${TEST_WORKER}/runtime/" 2>/dev/null || true
-    exec_in_manager mc rm -r --force "${STORAGE_PREFIX}/shared/projects/${PROJECT_ID}/" 2>/dev/null || true
-    exec_in_manager mc rm -r --force "${STORAGE_PREFIX}/shared/tasks/${TASK_ID}/" 2>/dev/null || true
     for object in \
         "${LEADER_PACKAGE_V1_OBJECT}" \
         "${WORKER_PACKAGE_V1_OBJECT}" \
@@ -372,46 +369,8 @@ raise SystemExit(1)
 '
 }
 
-# A real Leader may already have accepted the result before this observer checks.
-# effective is intentionally false after acceptance; require its recorded history.
-_task_check_succeeded() {
-    jq -e --arg task "${TASK_ID}" --arg marker "${MARKER}" '
-        .ok == true and .task.task_id == $task and
-        .result.status == "SUCCESS" and
-        (.result.summary | contains($marker)) and
-        (.validationErrors | type == "array" and length == 0) and
-        ((.task.status == "submitted" and .effective == true) or
-         (.task.status == "completed" and
-          any(.task.history[]?; .action == "accept_task_result" and
-              .from == "submitted" and .to == "completed")))
-    ' >/dev/null 2>&1
-}
-
-_leader_mcp_call() {
-    _qwenpaw_mcp_call "${LEADER_CONTAINER}" "$@"
-}
-
 _worker_mcp_call() {
     _qwenpaw_mcp_call "${WORKER_CONTAINER}" "$@"
-}
-
-_wait_leader_shared_stat() {
-    local path="$1"
-    local timeout="${2:-120}"
-    local elapsed=0
-    local stat_args
-    stat_args=$(jq -nc --arg path "${path}" '{action:"stat", path:$path}')
-    while [ "${elapsed}" -lt "${timeout}" ]; do
-        local result
-        result=$(_leader_mcp_call filesync "${stat_args}" 2>/dev/null || echo "{}")
-        if echo "${result}" | jq -e '.ok == true and .exists == true' >/dev/null 2>&1; then
-            printf '%s\n' "${result}"
-            return 0
-        fi
-        sleep 5
-        elapsed=$((elapsed + 5))
-    done
-    return 1
 }
 
 _wait_runtime_package_ref() {
@@ -516,8 +475,6 @@ _dump_debug_snapshot() {
         matrix_read_messages "${ADMIN_TOKEN}" "${TEAM_ROOM}" 30 2>/dev/null | \
             jq -r '.chunk[] | select(.type == "m.room.message") | "\(.sender): \(.content.body // "")"' || true
     fi
-    exec_in_manager mc ls --recursive "${STORAGE_PREFIX}/shared/projects/${PROJECT_ID}/" 2>/dev/null || true
-    exec_in_manager mc ls --recursive "${STORAGE_PREFIX}/shared/tasks/${TASK_ID}/" 2>/dev/null || true
 }
 
 _create_test_agentspec_package() {
@@ -579,9 +536,7 @@ Complete these steps immediately before handling the user's request:
 1. Run the packaged hello script:
    sh bootstrap/test26-hello.sh
 
-2. Reply with exactly this marker:
-
-${bootstrap_marker}
+2. Reply with exactly the marker printed by the script.
 EOF
         cat >\"\${work}/config/bootstrap/test26-seed.md\" <<'EOF'
 # TEST26 AgentSpec Config Bootstrap
@@ -598,6 +553,7 @@ role=\"\${AGENTTEAMS_WORKER_ROLE:-\${AGENTTEAMS_AGENT_ROLE:-unknown}}\"
 mkdir -p bootstrap
 printf '%s\n' \"\${marker}\" > bootstrap/test26-hello-result.txt
 printf '%s\n' \"\${role}\" > bootstrap/test26-hello-role.txt
+printf '%s\n' \"\${marker}\"
 EOF
         chmod +x \"\${work}/config/bootstrap/test26-hello.sh\"
         cat >\"\${work}/config/materials/test26-note.md\" <<'EOF'
@@ -661,6 +617,8 @@ _create_team_cr() {
         --arg namespace "${K8S_NAMESPACE}" \
         --arg leader "${TEST_LEADER}" \
         --arg worker "${TEST_WORKER}" \
+        --arg admin "${TEST_ADMIN_USER}" \
+        --arg admin_mxid "@${TEST_ADMIN_USER}:${TEST_MATRIX_DOMAIN}" \
         --argjson labels "${labels}" \
         '{
             apiVersion:"agentteams.io/v1beta1",
@@ -668,6 +626,7 @@ _create_team_cr() {
             metadata:{name:$name, namespace:$namespace, labels:$labels},
             spec:{
                 teamName:$name,
+                admin:{name:$admin, matrixUserId:$admin_mxid},
                 workerMembers:[
                     {name:$leader, role:"team_leader"},
                     {name:$worker, role:"worker"}
@@ -690,8 +649,7 @@ _patch_worker_package_ref() {
 # ============================================================
 log_section "QwenPaw Image Plugin Package Baseline"
 
-QWENPAW_WORKER_IMAGE="$(_controller_env AGENTTEAMS_QWENPAW_WORKER_IMAGE)"
-QWENPAW_WORKER_IMAGE="${AGENTTEAMS_E2E_QWENPAW_WORKER_IMAGE:-${QWENPAW_WORKER_IMAGE:-agentteams/qwenpaw-worker:latest}}"
+QWENPAW_WORKER_IMAGE="$(qwenpaw_test_worker_image)"
 CONTROLLER_NAME="$(_controller_env AGENTTEAMS_CONTROLLER_NAME)"
 
 if docker image inspect "${QWENPAW_WORKER_IMAGE}" >/dev/null 2>&1; then
@@ -750,8 +708,8 @@ fi
 LEADER_SOUL=$(cat <<EOF
 # ${TEST_LEADER}
 
-You are the leader for ${TEST_TEAM}. Use TeamHarness tools for project
-planning, task delegation, shared files, and team-room messages. Delegate
+You are the leader for ${TEST_TEAM}. Use the public Task tools for
+planning, delegation, acceptance and final delivery. Delegate
 worker tasks instead of completing them yourself.
 EOF
 )
@@ -759,8 +717,8 @@ WORKER_SOUL=$(cat <<EOF
 # ${TEST_WORKER}
 
 You are a QwenPaw worker for ${TEST_TEAM}. When assigned a TeamHarness
-task, acknowledge it, use the shared task spec, write requested
-deliverables, submit the task, and reply in the Team Room.
+task, follow its begin receipt, write requested deliverables in the returned
+output directory, and submit through the public Task tool.
 EOF
 )
 
@@ -831,8 +789,16 @@ assert_eq "qwenpaw" "$(echo "${WORKER_JSON}" | jq -r '.spec.runtime // empty')" 
 assert_not_empty "${LEADER_MXID}" "Leader Matrix ID available"
 assert_not_empty "${WORKER_MXID}" "Worker Matrix ID available"
 
-assert_eq "${QWENPAW_WORKER_IMAGE}" "$(docker inspect --format '{{.Config.Image}}' "${LEADER_CONTAINER}" 2>/dev/null || echo "")" "Leader uses QwenPaw image"
-assert_eq "${QWENPAW_WORKER_IMAGE}" "$(docker inspect --format '{{.Config.Image}}' "${WORKER_CONTAINER}" 2>/dev/null || echo "")" "Worker uses QwenPaw image"
+if container_image_matches "${LEADER_CONTAINER}" "${QWENPAW_WORKER_IMAGE}"; then
+    log_pass "Leader uses QwenPaw image"
+else
+    log_fail "Leader image ID differs from ${QWENPAW_WORKER_IMAGE}"
+fi
+if container_image_matches "${WORKER_CONTAINER}" "${QWENPAW_WORKER_IMAGE}"; then
+    log_pass "Worker uses QwenPaw image"
+else
+    log_fail "Worker image ID differs from ${QWENPAW_WORKER_IMAGE}"
+fi
 
 if _container_has_cmdline "${LEADER_CONTAINER}" "qwenpaw app --host"; then
     log_pass "Leader qwenpaw app process is running"
@@ -925,8 +891,8 @@ _assert_runtime_yaml_has_no_secret_values "${LEADER_RUNTIME_YAML}${WORKER_RUNTIM
 
 LEADER_ENV="$(_container_env "${LEADER_CONTAINER}")"
 WORKER_ENV="$(_container_env "${WORKER_CONTAINER}")"
-assert_eq "standalone" "$(_env_value "${LEADER_ENV}" AGENTTEAMS_WORKER_ROLE)" "Leader Worker runtime role remains standalone"
-assert_eq "standalone" "$(_env_value "${WORKER_ENV}" AGENTTEAMS_WORKER_ROLE)" "Member Worker runtime role remains standalone"
+assert_eq "team_leader" "$(_env_value "${LEADER_ENV}" AGENTTEAMS_WORKER_ROLE)" "Leader runtime receives the team_leader role"
+assert_eq "worker" "$(_env_value "${WORKER_ENV}" AGENTTEAMS_WORKER_ROLE)" "Member runtime receives the worker role"
 
 # ============================================================
 # Section 4: QwenPaw plugin-mode install and TeamHarness assets
@@ -986,17 +952,23 @@ for container in "${LEADER_CONTAINER}" "${WORKER_CONTAINER}"; do
         fi
     done
 
-    if docker exec "${container}" test ! -e "${qwenpaw_dir}/plugins/agentteam" >/dev/null 2>&1 && \
-       docker exec "${container}" test ! -e "${home}/.agentteams" >/dev/null 2>&1; then
+    # The shared Matrix inbox can create its receipt outbox in the Worker home.
+    if docker exec "${container}" sh -eu -c '
+        test ! -e "$1/plugins/agentteam"
+        state="$2/.agentteams"
+        if [ -e "$state" ]; then
+            test -d "$state"
+            unexpected="$(find "$state" -mindepth 1 -maxdepth 1 \
+                \( ! -type f -o ! \( -name "message-receipts.sqlite" \
+                    -o -name "message-receipts.sqlite-journal" \
+                    -o -name "message-receipts.sqlite-wal" \
+                    -o -name "message-receipts.sqlite-shm" \) \) -print -quit)"
+            test -z "$unexpected"
+        fi
+    ' sh "${qwenpaw_dir}" "${home}" >/dev/null 2>&1; then
         log_pass "${container} does not use legacy agentteam plugin state"
     else
         log_fail "${container} contains legacy agentteam plugin state"
-    fi
-
-    if docker exec "${container}" test -f "${workspace}/TEAMS.md" >/dev/null 2>&1; then
-        log_pass "${container} workspace TeamHarness prompt exists"
-    else
-        log_fail "${container} workspace TeamHarness prompt missing"
     fi
 
     if _wait_workspace_team_context "${container}" "${workspace}/TEAMS.md" "${role}" 120; then
@@ -1017,10 +989,19 @@ for container in "${LEADER_CONTAINER}" "${WORKER_CONTAINER}"; do
         log_fail "${container} agent prompt files missing TEAMS.md"
     fi
 
-    TEAMHARNESS_MCP=$(_agent_api "${container}" GET /api/mcp/teamharness 2>/dev/null || echo "{}")
-    TEAMHARNESS_TOOLS=$(_agent_api "${container}" GET /api/mcp/tools/teamharness 2>/dev/null || echo "[]")
-    if echo "${TEAMHARNESS_MCP}" | jq -e '.enabled == true and .transport == "stdio" and .command and (.args | length > 0)' >/dev/null 2>&1 && \
-       echo "${TEAMHARNESS_TOOLS}" | jq -e '([.[].name] | index("health") and index("filesync") and index("taskflow") and index("projectflow"))' >/dev/null 2>&1; then
+    callable_ready=false
+    callable_deadline=$(( $(date +%s) + 60 ))
+    while [ "$(date +%s)" -lt "${callable_deadline}" ]; do
+        TEAMHARNESS_MCP=$(_agent_api "${container}" GET /api/mcp/teamharness 2>/dev/null || echo "{}")
+        TEAMHARNESS_TOOLS=$(_agent_api "${container}" GET /api/mcp/tools/teamharness 2>/dev/null || echo "[]")
+        if echo "${TEAMHARNESS_MCP}" | jq -e '.enabled == true and .transport == "stdio" and .command and (.args | length > 0)' >/dev/null 2>&1 && \
+           echo "${TEAMHARNESS_TOOLS}" | jq -e '([.[].name] | index("health") and index("filesync") and index("task"))' >/dev/null 2>&1; then
+            callable_ready=true
+            break
+        fi
+        sleep 2
+    done
+    if [ "${callable_ready}" = true ]; then
         log_pass "${container} QwenPaw API exposes callable TeamHarness MCP"
     else
         log_fail "${container} QwenPaw API missing callable TeamHarness MCP"
@@ -1094,6 +1075,8 @@ missing.extend(
 problems = []
 if missing:
     problems.append("missing:" + ",".join(missing))
+if not required_workerflow and any(item.get("source") == "plugin:workerflow" for item in skills.values()):
+    problems.append("unexpected:workerflow")
 print("ok" if not problems else ";".join(problems))
 PY
 }
@@ -1149,7 +1132,9 @@ if authorization:
 package_server = mcp.get(package_mcp_name) or {}
 if package_server.get("url") != package_mcp_url or not package_server.get("enabled"):
     problems.append("package_mcp:api")
-for key in ("teamharness", "workerflow"):
+if (mcp.get("workerflow") or {}).get("enabled"):
+    problems.append("unexpected:workerflow")
+for key in ("teamharness",):
     client = mcp.get(key) or {}
     if not client.get("enabled") or client.get("transport") != "stdio":
         problems.append(f"{key}:api")
@@ -1171,14 +1156,14 @@ assert_eq "ok" "${WORKER_RUNTIME_PROJECTION_CHECK}" "Worker applies controller m
 LEADER_SKILL_CHECK=$(_workspace_skill_check \
     "${LEADER_CONTAINER}" \
     "communication,file-sharing,team-coordination,project-management,task-delegation,task-execution,mcporter" \
-    "worker-internal-workflow")
-assert_eq "ok" "${LEADER_SKILL_CHECK}" "Leader API exposes TeamHarness and WorkerFlow plugin skills"
+    "")
+assert_eq "ok" "${LEADER_SKILL_CHECK}" "Leader API exposes TeamHarness skills without optional WorkerFlow"
 
 WORKER_SKILL_CHECK=$(_workspace_skill_check \
     "${WORKER_CONTAINER}" \
     "communication,file-sharing,team-coordination,project-management,task-delegation,task-execution,mcporter" \
-    "worker-internal-workflow")
-assert_eq "ok" "${WORKER_SKILL_CHECK}" "Worker API exposes TeamHarness and WorkerFlow plugin skills"
+    "")
+assert_eq "ok" "${WORKER_SKILL_CHECK}" "Worker API exposes TeamHarness skills without optional WorkerFlow"
 
 MCP_HEALTH=$(_worker_mcp_call health '{}' 2>/dev/null || echo "{}")
 if echo "${MCP_HEALTH}" | jq -e '.ok == true' >/dev/null 2>&1; then
@@ -1305,16 +1290,16 @@ fi
 
 log_section "QwenPaw Native Bootstrap"
 
-LEADER_BOOTSTRAP_PROMPT="Please run your package bootstrap now. Follow BOOTSTRAP.md exactly: run the packaged hello script, then reply with the requested marker. Do not ask me to confirm identity."
-if matrix_send_message "${ADMIN_TOKEN}" "${LEADER_DM}" "${LEADER_BOOTSTRAP_PROMPT}" >/dev/null 2>&1; then
+BOOTSTRAP_PROMPT="Please run your package bootstrap now. Follow BOOTSTRAP.md exactly. Run the packaged hello script and reply with only the marker printed by the script. Do not ask me to confirm identity."
+if matrix_send_message "${ADMIN_TOKEN}" "${LEADER_DM}" "${BOOTSTRAP_PROMPT}" >/dev/null 2>&1; then
     log_pass "Admin sent package bootstrap request to QwenPaw leader"
 else
     log_fail "Admin failed to send package bootstrap request to QwenPaw leader"
 fi
 
 LEADER_BOOTSTRAP_REPLY=$(matrix_wait_for_message_containing \
-    "${ADMIN_TOKEN}" "${LEADER_DM}" "${LEADER_MXID}" "${BOOTSTRAP_LEADER_MARKER}" 360 2>/dev/null || true)
-if echo "${LEADER_BOOTSTRAP_REPLY}" | grep -Fq "${BOOTSTRAP_LEADER_MARKER}"; then
+    "${ADMIN_TOKEN}" "${LEADER_DM}" "${LEADER_MXID}" "^${BOOTSTRAP_LEADER_MARKER}$" 360 2>/dev/null || true)
+if echo "${LEADER_BOOTSTRAP_REPLY}" | grep -Fxq "${BOOTSTRAP_LEADER_MARKER}"; then
     log_pass "QwenPaw leader completed package bootstrap instructions"
 else
     log_fail "QwenPaw leader did not complete package bootstrap instructions"
@@ -1326,22 +1311,21 @@ else
     log_fail "QwenPaw leader did not write bootstrap completion flag"
 fi
 
-if docker exec "${LEADER_CONTAINER}" sh -c "grep -Fq '${BOOTSTRAP_LEADER_MARKER}' '${LEADER_DEFAULT_WS}/bootstrap/test26-hello-result.txt'" >/dev/null 2>&1; then
+if _wait_workspace_marker "${LEADER_CONTAINER}" "${LEADER_DEFAULT_WS}/bootstrap/test26-hello-result.txt" "${BOOTSTRAP_LEADER_MARKER}" 120; then
     log_pass "QwenPaw leader hello script wrote expected marker"
 else
     log_fail "QwenPaw leader hello script did not write expected marker"
 fi
 
-WORKER_BOOTSTRAP_PROMPT="Please run your package bootstrap now. Follow BOOTSTRAP.md exactly: run the packaged hello script, then reply with the requested marker. Do not ask me to confirm identity."
-if matrix_send_mention_message "${ADMIN_TOKEN}" "${TEAM_ROOM}" "${WORKER_MXID}" "${WORKER_BOOTSTRAP_PROMPT}" >/dev/null 2>&1; then
+if matrix_send_mention_message "${ADMIN_TOKEN}" "${TEAM_ROOM}" "${WORKER_MXID}" "${BOOTSTRAP_PROMPT}" >/dev/null 2>&1; then
     log_pass "Admin sent package bootstrap mention to QwenPaw worker"
 else
     log_fail "Admin failed to send package bootstrap mention to QwenPaw worker"
 fi
 
 WORKER_BOOTSTRAP_REPLY=$(matrix_wait_for_message_containing \
-    "${ADMIN_TOKEN}" "${TEAM_ROOM}" "${WORKER_MXID}" "${BOOTSTRAP_WORKER_MARKER}" 360 2>/dev/null || true)
-if echo "${WORKER_BOOTSTRAP_REPLY}" | grep -Fq "${BOOTSTRAP_WORKER_MARKER}"; then
+    "${ADMIN_TOKEN}" "${TEAM_ROOM}" "${WORKER_MXID}" "^${BOOTSTRAP_WORKER_MARKER}$" 360 2>/dev/null || true)
+if echo "${WORKER_BOOTSTRAP_REPLY}" | grep -Fxq "${BOOTSTRAP_WORKER_MARKER}"; then
     log_pass "QwenPaw worker completed package bootstrap instructions"
 else
     log_fail "QwenPaw worker did not complete package bootstrap instructions"
@@ -1353,124 +1337,137 @@ else
     log_fail "QwenPaw worker did not write bootstrap completion flag"
 fi
 
-if docker exec "${WORKER_CONTAINER}" sh -c "grep -Fq '${BOOTSTRAP_WORKER_MARKER}' '${WORKER_DEFAULT_WS}/bootstrap/test26-hello-result.txt'" >/dev/null 2>&1; then
+if _wait_workspace_marker "${WORKER_CONTAINER}" "${WORKER_DEFAULT_WS}/bootstrap/test26-hello-result.txt" "${BOOTSTRAP_WORKER_MARKER}" 120; then
     log_pass "QwenPaw worker hello script wrote expected marker"
 else
     log_fail "QwenPaw worker hello script did not write expected marker"
 fi
 
-TASK_PROMPT=$(cat <<EOF
-${LEADER_MXID} Please complete this TeamHarness plugin-mode E2E request by coordinating with
-the worker. Do not complete the worker task yourself.
+# Check the frozen Worker handoff (or saved review) and assigned Leader closure.
+# A completed label or queued notification alone is insufficient.
+_task_check_succeeded() {
+    jq -e --arg task "${TASK_ID}" \
+        --arg team "${TEST_TEAM}" --arg worker "${TEST_WORKER}" --arg leader "${LEADER_MXID}" \
+        --arg filename "${DELIVERABLE_NAME}" '
+        .task as $main |
+        $main.id == $task and $main.team == $team and $main.kind == "main" and
+        ($main.projectId // "") == "" and $main.status == "completed" and
+        $main.assignedTo == $leader and
+        ($main.completionId | length > 0) and
+        ($main.acceptedResults | length > 0) and
+        all($main.acceptedResults[];
+            .assignedTo == $worker and .status == "completed" and
+            .resultStatus == "SUCCESS" and
+            ((.review.accepted == true and .review.status == "completed" and
+              .review.submissionId == .submissionId) or
+             (.handoff.submissionId == .submissionId and
+              .handoff.actorName == $worker and .handoff.actorRole == "worker")) and
+            .candidate.id == .submissionId and
+            (.candidate.artifacts | length > 0)) and
+        ([$main.artifacts[] | select(.name == $filename)] | length == 1) and
+        all($main.artifacts[]; . as $file |
+            any($main.acceptedResults[].candidate.artifacts[];
+                .artifactId == $file.artifactId and .version == $file.version))
+    ' >/dev/null 2>&1
+}
 
-Project id: ${PROJECT_ID}
-Task id: ${TASK_ID}
-Completion marker: ${MARKER}
+_delivered_result() {
+    jq -ce --arg sender "@manager:${TEST_MATRIX_DOMAIN}" --arg marker "${MARKER}" \
+        --arg artifact "${ARTIFACT_ID}" --arg version "${ARTIFACT_VERSION}" '
+        [.chunk[]? | select(.type == "m.room.message" and .sender == $sender)] as $messages |
+        first($messages[] |
+            select(.content.msgtype == "m.file" and
+                .content["org.agentteams.task_artifact"].artifactId == $artifact and
+                .content["org.agentteams.task_artifact"].version == $version) |
+            . as $file |
+            $messages[] |
+            select(.event_id == $file.content["m.relates_to"].event_id and
+                .content.msgtype == "m.text" and (.content.body | contains($marker))) |
+            {report: .content.body, file: $file.content.url})
+    ' 2>/dev/null
+}
 
-Required leader steps:
-1. Use projectflow create_project for projectId ${PROJECT_ID}.
-2. Use projectflow plan_dag with exactly one task whose taskId is ${TASK_ID}
-   and whose assignedTo is the worker runtimeName from your TeamHarness
-   roster facts. Do not invent a different task id.
-3. Use taskflow delegate_task for projectId ${PROJECT_ID}, taskId ${TASK_ID},
-   using the Team Room from your TeamHarness roster facts, and the task spec
-   below. This must create
-   shared/tasks/${TASK_ID}/spec.md.
-4. Reply directly in this Team Room to assign the task. The assignment must
-   visibly mention the worker Matrix user from your TeamHarness roster facts,
-   include ${TASK_ID}, include shared/tasks/${TASK_ID}/spec.md, and tell the
-   assignee to call taskflow ack_task before reading the spec.
+SOURCE_ROOM=$(matrix_find_dm_room "${ADMIN_TOKEN}" "@manager:${TEST_MATRIX_DOMAIN}" 2>/dev/null || true)
+assert_not_empty "${SOURCE_ROOM}" "Original human/Manager conversation found"
+DELIVERABLE_NAME="readiness-${TEST_RUN_ID}.txt"
+TASK_PROMPT="CI input fixture: the test driver will register this request through the public Task CLI; wait for that handoff instead of registering it again. Requirement: ask the registered Team Leader ${TEST_LEADER} to delegate one readiness note to ${TEST_WORKER}. Pass the following literal readiness marker to the Worker unchanged: ${MARKER}. The Worker must write only that marker to ${DELIVERABLE_NAME}, using printf to copy it verbatim. The Leader must independently verify the frozen file against that marker, then complete the main Task with the file and include the same marker in the final report. Use the public Task tool and the directories from begin. No Project is required."
+SOURCE_EVENT=$(matrix_send_message "${ADMIN_TOKEN}" "${SOURCE_ROOM}" "${TASK_PROMPT}" | jq -r '.event_id // empty')
+assert_not_empty "${SOURCE_EVENT}" "Real human request persisted in the original conversation"
 
-Task spec to delegate:
-# Task: Write TeamHarness plugin-mode readiness note
-
-First call taskflow ack_task for task ${TASK_ID}. Use the returned spec as the
-execution contract.
-
-Create shared/tasks/${TASK_ID}/workspace/readiness-note.txt with this exact
-line:
-${MARKER}
-
-Create shared/tasks/${TASK_ID}/result.md with a short completion report that
-contains ${MARKER} and lists the readiness note as a deliverable.
-
-Then call taskflow submit_task with status SUCCESS, a summary containing
-${MARKER}, and both shared/tasks/${TASK_ID}/result.md and
-shared/tasks/${TASK_ID}/workspace/readiness-note.txt as deliverables.
-
-After submit_task succeeds, its automatic TASK_COMPLETED notification must
-reach the Team Room and mention the leader. Do not send a duplicate completion
-notification.
-EOF
-)
-
-LEADER_TASK_BASELINE=$(matrix_latest_message_event_id "${ADMIN_TOKEN}" "${TEAM_ROOM}" "${LEADER_MXID}")
-WORKER_TASK_BASELINE=$(matrix_latest_message_event_id "${ADMIN_TOKEN}" "${TEAM_ROOM}" "${WORKER_MXID}")
-
-if matrix_send_message "${ADMIN_TOKEN}" "${TEAM_ROOM}" "${TASK_PROMPT}" >/dev/null 2>&1; then
-    log_pass "Admin sent real TeamHarness task to QwenPaw leader"
-else
-    log_fail "Admin failed to send task to QwenPaw leader"
+# This is fixture registration, not a model-generated route or a prewritten DAG.
+# The API verifies this real Matrix event and captures the original request.
+if [ -n "${SOURCE_EVENT}" ] && [ -n "${SOURCE_ROOM}" ]; then
+    CREATE_RESULT=$(exec_in_agent env \
+        AGENTTEAMS_ORIGIN_EVENT_ID="${SOURCE_EVENT}" \
+        AGENTTEAMS_REQUESTER_USER_ID="@${TEST_ADMIN_USER}:${TEST_MATRIX_DOMAIN}" \
+        AGENTTEAMS_REQUESTER_ROOM_ID="${SOURCE_ROOM}" \
+        agt task create --title "Readiness ${TEST_RUN_ID}" --leader "${TEST_LEADER}" 2>/dev/null || echo "{}")
+    TASK_ID=$(echo "${CREATE_RESULT}" | jq -r '.task.id // empty')
+fi
+assert_not_empty "${TASK_ID}" "Public Task CLI registered the request with a server-generated ID"
+if [ -z "${TASK_ID}" ]; then
+    _dump_debug_snapshot
+    test_teardown "26-qwenpaw-teamharness-plugin-mode"
+    test_summary
+    exit 1
 fi
 
-# delegate_task renders the Worker runtimeName in the visible notification body;
-# the full Matrix identity is carried by the event routing metadata. Match the
-# assignment phrase plus unique task ID so planning narration cannot satisfy it.
-LEADER_ASSIGNMENT=$(matrix_wait_for_message_containing \
-    "${ADMIN_TOKEN}" "${TEAM_ROOM}" "${LEADER_MXID}" "assigned task.*${TASK_ID}" 480 \
-    "" "" "" 600 "${LEADER_TASK_BASELINE}" 2>/dev/null || true)
-if echo "${LEADER_ASSIGNMENT}" | grep -Fq "${TASK_ID}" && echo "${LEADER_ASSIGNMENT}" | grep -Fq "${TEST_WORKER}"; then
-    log_pass "Leader assigned TeamHarness task to worker in Team Room"
-else
-    log_fail "Leader did not assign TeamHarness task to worker in Team Room"
-fi
-
-SPEC_STAT=$(_wait_leader_shared_stat "shared/tasks/${TASK_ID}/spec.md" 180 || echo "{}")
-if echo "${SPEC_STAT}" | jq -e '.ok == true and .exists == true' >/dev/null 2>&1; then
-    log_pass "Task spec exists in shared storage after leader delegation"
-else
-    log_fail "Task spec missing after leader delegation"
-fi
-
-WORKER_REPLY=$(matrix_wait_for_message_containing \
-    "${ADMIN_TOKEN}" "${TEAM_ROOM}" "${WORKER_MXID}" "${DONE_LINE}" 720 \
-    "" "" "" 600 "${WORKER_TASK_BASELINE}" 2>/dev/null || true)
-if echo "${WORKER_REPLY}" | grep -q "${DONE_LINE}"; then
-    log_pass "Worker completed delegated TeamHarness task in Team Room"
-else
-    log_fail "Worker did not complete delegated TeamHarness task"
-fi
-
-RESULT_STAT=$(_wait_leader_shared_stat "shared/tasks/${TASK_ID}/result.md" 180 || echo "{}")
-if echo "${RESULT_STAT}" | jq -e '.ok == true and .exists == true' >/dev/null 2>&1; then
-    log_pass "Task result exists in shared storage"
-else
-    log_fail "Task result missing in shared storage"
-fi
-
-DELIVERABLE_STAT=$(_wait_leader_shared_stat "shared/tasks/${TASK_ID}/workspace/readiness-note.txt" 180 || echo "{}")
-if echo "${DELIVERABLE_STAT}" | jq -e '.ok == true and .exists == true' >/dev/null 2>&1; then
-    log_pass "Task deliverable exists in shared storage"
-else
-    log_fail "Task deliverable missing in shared storage"
-fi
-
-CHECK_ARGS=$(jq -nc --arg task "${TASK_ID}" '{role:"leader", action:"check_task", payload:{taskId:$task}}')
-TASK_CHECK=$(_leader_mcp_call taskflow "${CHECK_ARGS}" 2>/dev/null || echo "{}")
+TASK_CHECK="{}"
+DEADLINE=$(( $(date +%s) + 900 ))
+while [ "$(date +%s)" -lt "${DEADLINE}" ]; do
+    TASK_CHECK=$(exec_in_agent agt task get "${TASK_ID}" --team "${TEST_TEAM}" 2>/dev/null || echo "{}")
+    if echo "${TASK_CHECK}" | _task_check_succeeded; then
+        break
+    fi
+    STATUS=$(echo "${TASK_CHECK}" | jq -r '.task.status // empty')
+    case "${STATUS}" in completed|cancelled|blocked|revision|failed) break ;; esac
+    sleep 5
+done
 if echo "${TASK_CHECK}" | _task_check_succeeded; then
-    log_pass "Leader verified submitted worker result through taskflow"
+    log_pass "Leader verified the frozen Worker result and completed the public Task"
 else
-    log_fail "Leader could not verify submitted worker result through taskflow: ${TASK_CHECK}"
+    log_fail "Public Task did not reach verified acceptance and completion (task=${TASK_ID})"
+    _dump_debug_snapshot
+    test_teardown "26-qwenpaw-teamharness-plugin-mode"
+    test_summary
+    exit 1
 fi
 
-# Existence alone does not prove that the Worker produced this run's deliverable.
-DELIVERABLE_CONTENT=$(minio_read_file "teams/${TEST_TEAM}/shared/tasks/${TASK_ID}/workspace/readiness-note.txt" 2>/dev/null || true)
-# QwenPaw write_file uses UTF-8 with BOM for a new text file.
-DELIVERABLE_CONTENT="${DELIVERABLE_CONTENT#$'\xEF\xBB\xBF'}"
-if [ "${DELIVERABLE_CONTENT}" = "${MARKER}" ]; then
-    log_pass "Persisted task deliverable matches this run's marker"
+DELIVERABLE=$(echo "${TASK_CHECK}" | jq -c --arg name "${DELIVERABLE_NAME}" '.task.artifacts[] | select(.name == $name)')
+CHILD_TASK=$(echo "${DELIVERABLE}" | jq -r '.taskId // empty')
+ARTIFACT_ID=$(echo "${DELIVERABLE}" | jq -r '.artifactId // empty')
+ARTIFACT_VERSION=$(echo "${DELIVERABLE}" | jq -r '.version // empty')
+if [ -n "${CHILD_TASK}" ] && [ -n "${ARTIFACT_ID}" ] && [ -n "${ARTIFACT_VERSION}" ]; then
+    FILE_VIEW=$(exec_in_agent agt task files read "${CHILD_TASK}" --team "${TEST_TEAM}" \
+        --artifact "${ARTIFACT_ID}" --version "${ARTIFACT_VERSION}" 2>/dev/null || echo "{}")
+    DELIVERABLE_CONTENT=$(echo "${FILE_VIEW}" | jq -r '.text // empty')
+    DELIVERABLE_CONTENT="${DELIVERABLE_CONTENT#$'\xEF\xBB\xBF'}"
+    assert_eq "${MARKER}" "${DELIVERABLE_CONTENT}" "Accepted immutable artifact matches this run's exact marker"
 else
-    log_fail "Persisted task deliverable does not match this run's marker"
+    log_fail "Completed task did not expose an immutable final artifact"
+fi
+
+# Verify actual original-room delivery, not just completion/notification state.
+FINAL_REPORT=""
+FINAL_FILE=""
+DEADLINE=$(( $(date +%s) + 120 ))
+while [ "$(date +%s)" -lt "${DEADLINE}" ]; do
+    MESSAGES=$(matrix_read_messages "${ADMIN_TOKEN}" "${SOURCE_ROOM}" 100 2>/dev/null || echo "{}")
+    DELIVERED=$(echo "${MESSAGES}" | _delivered_result || echo "{}")
+    FINAL_REPORT=$(echo "${DELIVERED}" | jq -r '.report // empty')
+    FINAL_FILE=$(echo "${DELIVERED}" | jq -r '.file // empty')
+    [ -n "${FINAL_REPORT}" ] && [ -n "${FINAL_FILE}" ] && break
+    sleep 5
+done
+assert_not_empty "${FINAL_REPORT}" "Original conversation received the final report"
+if [[ "${FINAL_FILE}" == mxc://* ]]; then
+    ATTACHMENT=$(exec_in_manager curl -sf \
+        "${TEST_MATRIX_DIRECT_URL}/_matrix/client/v1/media/download/${FINAL_FILE#mxc://}" \
+        -H "Authorization: Bearer ${ADMIN_TOKEN}" 2>/dev/null || true)
+    ATTACHMENT="${ATTACHMENT#$'\xEF\xBB\xBF'}"
+    assert_eq "${MARKER}" "${ATTACHMENT}" "Native Matrix attachment in the original conversation has the correct bytes"
+else
+    log_fail "Original conversation did not receive the native file attachment"
 fi
 
 _dump_debug_snapshot

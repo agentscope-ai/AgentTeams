@@ -150,6 +150,7 @@ func (r *WorkerReconciler) Reconcile(ctx context.Context, req reconcile.Request)
 		}
 		if worker.Status.Phase != "Running" {
 			worker.Status.AutonomousChecksReportedAt = ""
+			worker.Status.SkillHotReloadSpecHash = ""
 		}
 		if reterr == nil {
 			worker.Status.ObservedGeneration = worker.Generation

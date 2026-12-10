@@ -117,6 +117,7 @@ func (h *LifecycleHandler) Sleep(w http.ResponseWriter, r *http.Request) {
 	// Refresh and update status
 	_ = h.k8s.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &worker)
 	worker.Status.Phase = "Sleeping"
+	worker.Status.SkillHotReloadSpecHash = ""
 	worker.Status.Message = ""
 	_ = h.k8s.Status().Update(r.Context(), &worker)
 
@@ -164,9 +165,11 @@ func (h *LifecycleHandler) Restart(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, http.StatusBadGateway, "restart worker: stop failed: "+err.Error())
 		return
 	}
+	h.setReady(name, false)
+	skillHotReload := false
+	h.updateWorkerRuntimeReport(name, workerRuntimeReport{SkillHotReload: &skillHotReload})
 	if err := b.Start(r.Context(), name); err != nil {
 		if errors.Is(err, backend.ErrNotFound) {
-			h.setReady(name, false)
 			httputil.WriteJSON(w, http.StatusOK, WorkerLifecycleResponse{Name: name, Phase: "Restarting"})
 			return
 		}
@@ -174,7 +177,6 @@ func (h *LifecycleHandler) Restart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.setReady(name, false)
 	_ = h.k8s.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &worker)
 	worker.Status.Phase = "Running"
 	worker.Status.Message = ""
@@ -360,12 +362,7 @@ func (h *LifecycleHandler) Ready(w http.ResponseWriter, r *http.Request) {
 
 	// Authorization (self-only for workers) is enforced by RequireAuthz middleware.
 	h.setReady(name, true)
-	report := readWorkerRuntimeReport(r)
-	if report.SkillHotReload == nil {
-		legacy := false
-		report.SkillHotReload = &legacy
-	}
-	h.updateWorkerRuntimeReport(name, report)
+	h.updateWorkerRuntimeReport(name, readWorkerRuntimeReport(r))
 	log.Printf("[READY] Worker %s reported ready", name)
 	w.WriteHeader(http.StatusNoContent)
 }

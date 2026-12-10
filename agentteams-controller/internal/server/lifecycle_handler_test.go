@@ -846,9 +846,13 @@ func TestLifecycleSkillHotReloadFollowsRunningWorkerSpec(t *testing.T) {
 	}
 	ready("", false)
 	ready(`{"skillHotReload":true}`, true)
+	ready(`{"skillWarnings":[]}`, true)
+	ready("", true)
 	worker.Status.SpecHash = "replacement"
-	if workerToResponse(worker).SkillHotReload {
-		t.Fatal("replacement inherited the capability from the previous spec")
+	if err := k8sClient.Status().Update(context.Background(), worker); err != nil {
+		t.Fatal(err)
 	}
 	ready("", false)
+	ready(`{"skillHotReload":true}`, true)
+	ready(`{"skillHotReload":false}`, false)
 }

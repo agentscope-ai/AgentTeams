@@ -21,9 +21,11 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    if: ${{ !startsWith(github.ref_name, 'qwen-code-bridge-v') && !(github.event_name == 'workflow_dispatch' && inputs.plugin == 'plugins/qwen-code-bridge') }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+      - run: git submodule update --init -- qwenpaw
 
       - name: Set up Ruby
         uses: ruby/setup-ruby@v1
@@ -45,6 +47,14 @@ jobs:
             bash plugins/scripts/resolve-plugin-release.sh --plugin "$PLUGIN_INPUT" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install manifest validation dependencies
+        run: python -m pip install 'PyYAML>=6.0,<7' 'jsonschema>=4,<5'
+
       - name: Validate plugin manifest
         run: ruby plugins/scripts/validate-plugin.rb "${{ steps.resolve.outputs.manifest }}"
 
@@ -57,4 +67,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.resolve.outputs.name }}-${{ steps.resolve.outputs.version }}
-          path: dist/*.tar.gz
+          path: dist/*

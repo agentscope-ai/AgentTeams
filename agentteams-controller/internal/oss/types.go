@@ -21,8 +21,10 @@ type Config struct {
 	// means presign is unsupported: PresignGet returns
 	// ErrPresignUnsupported and callers fall back to the streamed GET.
 	PublicEndpoint string
-	// PublicAlias is the mc alias used to sign presigned URLs against
-	// PublicEndpoint, default "agentteams-public".
+	// PublicAlias was the mc alias used to sign presigned URLs against
+	// PublicEndpoint, default "agentteams-public". Retained for config
+	// compatibility only: the SDK now signs presigned URLs directly
+	// against PublicEndpoint and registers no mc alias.
 	PublicAlias string
 }
 
@@ -59,8 +61,10 @@ type MirrorOptions struct {
 
 // PolicyRequest describes a scoped access policy for a worker.
 type PolicyRequest struct {
-	WorkerName string // worker name (used as MinIO username and in path scoping)
-	Bucket     string // bucket name, e.g. "agentteams-storage"
-	TeamName   string // optional: grants additional access to teams/<teamName>/ prefix
-	IsManager  bool   // when true, grants additional access to manager/ prefix for workspace sync
+	WorkerName             string   // worker name (used as MinIO username and in path scoping)
+	Bucket                 string   // bucket name, e.g. "agentteams-storage"
+	TeamName               string   // optional: grants additional access to teams/<teamName>/ prefix
+	IsManager              bool     // when true, grants additional access to manager/ prefix for workspace sync
+	ProtectWorkspacePrompt bool     // restrict writes to the canonical prompt object
+	ProtectedPromptNames   []string // storage identities whose canonical prompts this user may only read
 }

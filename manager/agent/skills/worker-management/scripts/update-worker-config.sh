@@ -243,7 +243,7 @@ if [ -n "${PACKAGE_DIR}" ] && [ -d "${PACKAGE_DIR}" ]; then
     # Determine correct agent source for builtin content
     _worker_json=$(agt get workers "${WORKER_NAME}" -o json)
     _role=$(echo "${_worker_json}" | jq -r '.role // "worker"')
-    _runtime=$(echo "${_worker_json}" | jq -r '.runtime // "openclaw"')
+    _runtime=$(echo "${_worker_json}" | jq -r '.runtime // "qwenpaw"')
     if [ "${_role}" = "team_leader" ] && [ -d "/opt/agentteams/agent/team-leader-agent" ]; then
         _agent_src="/opt/agentteams/agent/team-leader-agent"
     elif [ "${_runtime}" = "copaw" ]; then
@@ -391,7 +391,7 @@ fi
 if [ -n "${MCP_SERVERS}" ]; then
     log "Step 5: Reauthorizing MCP servers..."
     source /opt/agentteams/scripts/lib/gateway-api.sh
-    gateway_ensure_session || log "  WARNING: Failed to establish gateway session"
+    gateway_ensure_mcp_session || log "  WARNING: Failed to establish gateway session"
     CONSUMER_NAME="worker-${WORKER_NAME}"
     gateway_authorize_mcp "${CONSUMER_NAME}" "${MCP_SERVERS}" \
         || log "  WARNING: MCP reauthorization failed"
@@ -404,12 +404,18 @@ fi
 # Step 6: Sync config to MinIO (exclude memory)
 # ============================================================
 log "Step 6: Syncing config to MinIO (memory preserved)..."
+if ! WORKER_JSON=$(agt get workers "${WORKER_NAME}" -o json); then
+    _fail "Could not read Worker configuration before syncing"
+fi
+PROMPT_SOURCE=$(printf '%s' "${WORKER_JSON}" | jq -r '.promptSource // ""')
+MIRROR_EXCLUDES=(--exclude "memory/*" --exclude "MEMORY.md")
+if [ "${PROMPT_SOURCE}" = "workspace-v1" ]; then
+    MIRROR_EXCLUDES+=(--exclude "AGENTS.md" --exclude "IDENTITY.md" --exclude "SOUL.md")
+fi
 ensure_mc_credentials 2>/dev/null || true
 mc mirror "/root/agentteams-fs/agents/${WORKER_NAME}/" \
     "${AGENTTEAMS_STORAGE_PREFIX}/agents/${WORKER_NAME}/" \
-    --overwrite \
-    --exclude "memory/*" \
-    --exclude "MEMORY.md" \
+    --overwrite "${MIRROR_EXCLUDES[@]}" \
     2>&1 | tail -3
 log "  Config synced (memory excluded)"
 

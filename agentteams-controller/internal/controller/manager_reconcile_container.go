@@ -10,6 +10,7 @@ import (
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/backend"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/observability"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -55,11 +56,29 @@ func (r *ManagerReconciler) ensureManagerContainerPresent(ctx context.Context, s
 		return reconcile.Result{}, fmt.Errorf("query container status: %w", err)
 	}
 
-	desiredHash := hashAppliedManagerSpec(m.Spec)
+	if result == nil {
+		return reconcile.Result{}, fmt.Errorf("query container status: empty result")
+	}
+
+	desiredHash := r.managerContainerHash(m, wb)
 	specChanged := managerSpecChanged(m, desiredHash)
+	removeForReplacement := func() error {
+		runtime := resolveManagerRuntime(m.Spec.Runtime, r.DefaultRuntime)
+		if _, err := backend.WorkspacePromptTargetImage(ctx, wb, m, runtime, m.Spec.Image); err != nil {
+			return err
+		}
+		err := wb.Delete(ctx, containerName)
+		if errors.Is(err, backend.ErrNotFound) {
+			return nil
+		}
+		return err
+	}
 
 	switch result.Status {
 	case backend.StatusRunning, backend.StatusStarting, backend.StatusReady:
+		if result.Status == backend.StatusStarting {
+			m.Status.Ready = false
+		}
 		if !managerRuntimeStale(m.Status.SpecHash, specChanged, false) {
 			m.Status.SpecHash = desiredHash
 			return reconcile.Result{}, nil
@@ -67,12 +86,16 @@ func (r *ManagerReconciler) ensureManagerContainerPresent(ctx context.Context, s
 		logger.Info("manager pod-spec hash drift, recreating container",
 			"currentSpecHash", m.Status.SpecHash,
 			"desiredSpecHash", desiredHash)
-		if err := wb.Delete(ctx, containerName); err != nil && !errors.Is(err, backend.ErrNotFound) {
-			return reconcile.Result{}, fmt.Errorf("delete container for recreate: %w", err)
+		if err := removeForReplacement(); err != nil {
+			return reconcile.Result{}, fmt.Errorf("replace container: %w", err)
 		}
-		return r.createManagerContainer(ctx, s, wb)
+		// Delete may only schedule termination. Keep the old spec hash until a
+		// subsequent Status observes absence; never overlap Harness consumers.
+		m.Status.Ready = false
+		return reconcile.Result{RequeueAfter: reconcileRetryDelay}, nil
 
 	case backend.StatusStopped:
+		m.Status.Ready = false
 		stale := managerRuntimeStale(m.Status.SpecHash, specChanged, true)
 		if !stale {
 			switch wb.Name() {
@@ -88,15 +111,16 @@ func (r *ManagerReconciler) ensureManagerContainerPresent(ctx context.Context, s
 			"currentSpecHash", m.Status.SpecHash,
 			"desiredSpecHash", desiredHash,
 			"backend", wb.Name())
-		if err := wb.Delete(ctx, containerName); err != nil && !errors.Is(err, backend.ErrNotFound) {
+		if err := removeForReplacement(); err != nil {
 			return reconcile.Result{}, fmt.Errorf("delete stale container: %w", err)
 		}
-		return r.createManagerContainer(ctx, s, wb)
+		return reconcile.Result{RequeueAfter: reconcileRetryDelay}, nil
 
 	case backend.StatusNotFound:
 		return r.createManagerContainer(ctx, s, wb)
 
 	default:
+		m.Status.Ready = false
 		if wb.Name() == "sandbox" && result.Status == backend.StatusUnknown {
 			logger.Info("sandbox manager container in transient state, waiting",
 				"status", result.Status,
@@ -105,10 +129,10 @@ func (r *ManagerReconciler) ensureManagerContainerPresent(ctx context.Context, s
 			return reconcile.Result{RequeueAfter: reconcileRetryDelay}, nil
 		}
 		logger.Info("container in unexpected state, recreating", "status", result.Status)
-		if err := wb.Delete(ctx, containerName); err != nil && !errors.Is(err, backend.ErrNotFound) {
+		if err := removeForReplacement(); err != nil {
 			return reconcile.Result{}, fmt.Errorf("delete container in unknown state: %w", err)
 		}
-		return r.createManagerContainer(ctx, s, wb)
+		return reconcile.Result{RequeueAfter: reconcileRetryDelay}, nil
 	}
 }
 
@@ -117,6 +141,7 @@ func (r *ManagerReconciler) ensureManagerContainerPresent(ctx context.Context, s
 // If remove is false (Sleeping), the container is stopped but kept (Docker)
 // or deleted (K8s, which has no stop-without-delete).
 func (r *ManagerReconciler) ensureManagerContainerAbsent(ctx context.Context, s *managerScope, remove bool) (reconcile.Result, error) {
+	s.manager.Status.Ready = false
 	wb := r.managerBackend(ctx)
 	if wb == nil {
 		return reconcile.Result{}, nil
@@ -141,7 +166,15 @@ func (r *ManagerReconciler) ensureManagerContainerAbsent(ctx context.Context, s 
 // ErrConflict (container already exists) is treated as success for idempotency.
 func (r *ManagerReconciler) createManagerContainer(ctx context.Context, s *managerScope, wb backend.WorkerBackend) (reconcile.Result, error) {
 	m := s.manager
+	m.Status.Ready = false
 	logger := log.FromContext(ctx)
+
+	effectiveSpec := m.Spec
+	effectiveSpec.Runtime = resolveManagerRuntime(m.Spec.Runtime, r.DefaultRuntime)
+	image, err := backend.WorkspacePromptTargetImage(ctx, wb, m, effectiveSpec.Runtime, effectiveSpec.Image)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
 
 	prov := s.provResult
 	if prov.MatrixToken == "" {
@@ -159,9 +192,18 @@ func (r *ManagerReconciler) createManagerContainer(ctx context.Context, s *manag
 		}
 	}
 
-	managerEnv := r.EnvBuilder.BuildManager(m.Name, prov, m.Spec)
+	managerEnv := r.EnvBuilder.BuildManager(m.Name, prov, effectiveSpec)
 	if s.modelProviderInfo != nil && s.modelProviderInfo.IntranetURL != "" {
 		managerEnv["AGENTTEAMS_AI_GATEWAY_URL"] = s.modelProviderInfo.IntranetURL
+	}
+	if r.ObservabilityReader != nil && observability.SupportsRuntime(effectiveSpec.Runtime) {
+		config, _, err := observability.Read(ctx, r.ObservabilityReader, m.Namespace)
+		if err != nil {
+			return reconcile.Result{}, fmt.Errorf("read Manager observability configuration: %w", err)
+		}
+		for key, value := range observability.WorkerEnv(config) {
+			managerEnv[key] = value
+		}
 	}
 	mergeUserEnv(managerEnv, m.Spec.Env, logger, "manager/"+m.Name)
 	containerName := r.managerContainerName(m.Name)
@@ -174,8 +216,8 @@ func (r *ManagerReconciler) createManagerContainer(ctx context.Context, s *manag
 	createReq := backend.CreateRequest{
 		Name:               m.Name,
 		ContainerName:      containerName,
-		Image:              m.Spec.Image,
-		Runtime:            m.Spec.Runtime,
+		Image:              image,
+		Runtime:            effectiveSpec.Runtime,
 		RuntimeFallback:    r.DefaultRuntime,
 		Env:                managerEnv,
 		ServiceAccountName: saName,
@@ -190,7 +232,7 @@ func (r *ManagerReconciler) createManagerContainer(ctx context.Context, s *manag
 				"app":                   r.ResourcePrefix.ManagerAppLabel(),
 				v1beta1.LabelManager:    m.Name,
 				v1beta1.LabelRole:       "manager",
-				v1beta1.LabelRuntime:    backend.ResolveRuntime(m.Spec.Runtime, r.DefaultRuntime),
+				v1beta1.LabelRuntime:    effectiveSpec.Runtime,
 				v1beta1.LabelController: r.ControllerName,
 			},
 		),
@@ -202,19 +244,22 @@ func (r *ManagerReconciler) createManagerContainer(ctx context.Context, s *manag
 			logger.Error(err, "SA token request failed (non-fatal, manager auth will fail)")
 		}
 		createReq.AuthToken = token
+		if wb.Name() == "docker" {
+			createReq.AuthTokenFile = backend.DefaultAuthTokenFile
+		}
 	}
 
 	r.applyEmbeddedConfig(&createReq, wb)
 
 	if _, err := wb.Create(ctx, createReq); err != nil {
 		if errors.Is(err, backend.ErrConflict) {
-			m.Status.SpecHash = hashAppliedManagerSpec(m.Spec)
+			m.Status.SpecHash = r.managerContainerHash(m, wb)
 			return reconcile.Result{}, nil
 		}
 		return reconcile.Result{}, fmt.Errorf("create container: %w", err)
 	}
 
-	m.Status.SpecHash = hashAppliedManagerSpec(m.Spec)
+	m.Status.SpecHash = r.managerContainerHash(m, wb)
 	return reconcile.Result{}, nil
 }
 
@@ -255,6 +300,16 @@ func (r *ManagerReconciler) applyEmbeddedConfig(req *backend.CreateRequest, wb b
 			req.Env[k] = v
 		}
 	}
+}
+
+// Include the startup configuration scheme so an upgrade replaces a legacy
+// Manager once to remove its bootstrap admin password. Rotations keep this hash.
+func (r *ManagerReconciler) managerContainerHash(m *v1beta1.Manager, wb backend.WorkerBackend) string {
+	hash := hashAppliedManagerSpec(m.Spec)
+	if wb.Name() == "docker" && r.EmbeddedConfig != nil {
+		hash += "-controller-credentials"
+	}
+	return hash
 }
 
 func managerSpecChanged(m *v1beta1.Manager, desiredHash string) bool {

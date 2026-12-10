@@ -10,6 +10,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
+	"k8s.io/client-go/tools/record"
 )
 
 // mockDockerAPI creates a test HTTP server that simulates Docker Engine API responses.
@@ -210,8 +213,24 @@ func TestDockerCreateProjectsAuthTokenFileBeforeStart(t *testing.T) {
 	var createPayload dockerCreatePayload
 	var projectedName string
 	var projectedToken string
+	var projectedOwner [3]int
 	var events []string
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /containers/{id}/json", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"Config":{"User":"runtime"}}`)
+	})
+	mux.HandleFunc("GET /containers/{id}/archive", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("path") != "/etc/passwd" {
+			t.Errorf("unexpected archive path: %s", r.URL.Query().Get("path"))
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		data := "root:x:0:0:root:/root:/bin/sh\nruntime:x:10001:10002::/home/runtime:/bin/sh\n"
+		archive := tar.NewWriter(w)
+		_ = archive.WriteHeader(&tar.Header{Name: "passwd", Mode: 0644, Size: int64(len(data))})
+		_, _ = io.WriteString(archive, data)
+		_ = archive.Close()
+	})
 	mux.HandleFunc("GET /images/", func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"Id": "sha256-worker"})
 	})
@@ -241,6 +260,7 @@ func TestDockerCreateProjectsAuthTokenFileBeforeStart(t *testing.T) {
 			t.Fatalf("read projected token header: %v", err)
 		}
 		projectedName = hdr.Name
+		projectedOwner = [3]int{hdr.Uid, hdr.Gid, int(hdr.Mode)}
 		content, err := io.ReadAll(tr)
 		if err != nil {
 			t.Fatalf("read projected token: %v", err)
@@ -272,6 +292,9 @@ func TestDockerCreateProjectsAuthTokenFileBeforeStart(t *testing.T) {
 	if projectedName != "token" || projectedToken != "secret-token" {
 		t.Fatalf("projected file=%q content=%q", projectedName, projectedToken)
 	}
+	if projectedOwner != ([3]int{10001, 10002, 0400}) {
+		t.Fatalf("token UID/GID/mode = %v", projectedOwner)
+	}
 	env := strings.Join(createPayload.Env, "\n")
 	if strings.Contains(env, "AGENTTEAMS_AUTH_TOKEN=secret-token") {
 		t.Fatalf("create env contains plaintext token: %v", createPayload.Env)
@@ -287,9 +310,26 @@ func TestDockerCreateProjectsAuthTokenFileBeforeStart(t *testing.T) {
 func TestDockerProjectAuthTokenAtomicallyReplacesRunningWorkerFile(t *testing.T) {
 	var projectedName string
 	var projectedToken string
+	var projectedOwner [3]int
 	var execCommand []string
+	var execUser string
 	var events []string
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /containers/{id}/json", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"Config":{"User":"runtime"}}`)
+	})
+	mux.HandleFunc("GET /containers/{id}/archive", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("path") != "/etc/passwd" {
+			t.Errorf("unexpected archive path: %s", r.URL.Query().Get("path"))
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		data := "root:x:0:0:root:/root:/bin/sh\nruntime:x:10001:10002::/home/runtime:/bin/sh\n"
+		archive := tar.NewWriter(w)
+		_ = archive.WriteHeader(&tar.Header{Name: "passwd", Mode: 0644, Size: int64(len(data))})
+		_, _ = io.WriteString(archive, data)
+		_ = archive.Close()
+	})
 	mux.HandleFunc("PUT /containers/{id}/archive", func(w http.ResponseWriter, r *http.Request) {
 		events = append(events, "project-next")
 		tr := tar.NewReader(r.Body)
@@ -298,6 +338,7 @@ func TestDockerProjectAuthTokenAtomicallyReplacesRunningWorkerFile(t *testing.T)
 			t.Fatalf("read projected token header: %v", err)
 		}
 		projectedName = hdr.Name
+		projectedOwner = [3]int{hdr.Uid, hdr.Gid, int(hdr.Mode)}
 		content, err := io.ReadAll(tr)
 		if err != nil {
 			t.Fatalf("read projected token: %v", err)
@@ -308,12 +349,13 @@ func TestDockerProjectAuthTokenAtomicallyReplacesRunningWorkerFile(t *testing.T)
 	mux.HandleFunc("POST /containers/{id}/exec", func(w http.ResponseWriter, r *http.Request) {
 		events = append(events, "create-exec")
 		var payload struct {
-			Cmd []string `json:"Cmd"`
+			Cmd  []string `json:"Cmd"`
+			User string   `json:"User"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 			t.Fatalf("decode exec payload: %v", err)
 		}
-		execCommand = payload.Cmd
+		execCommand, execUser = payload.Cmd, payload.User
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(map[string]string{"Id": "exec-id"})
 	})
@@ -335,6 +377,9 @@ func TestDockerProjectAuthTokenAtomicallyReplacesRunningWorkerFile(t *testing.T)
 	if projectedName != "token.next" || projectedToken != "rotated-token" {
 		t.Fatalf("projected file=%q content=%q", projectedName, projectedToken)
 	}
+	if projectedOwner != ([3]int{10001, 10002, 0400}) {
+		t.Fatalf("token UID/GID/mode = %v", projectedOwner)
+	}
 	// ProjectAuthToken writes via writeContainerFileWithMode directly
 	// (NOT WriteFile), so no parent mkdir runs — the sequence is
 	// archive PUT (token.next) → mv (exec). The Create path projects the
@@ -343,7 +388,10 @@ func TestDockerProjectAuthTokenAtomicallyReplacesRunningWorkerFile(t *testing.T)
 	if strings.Join(events, ",") != "project-next,create-exec,start-exec,inspect-exec" {
 		t.Fatalf("events=%v", events)
 	}
-	wantCommand := "/bin/sh,-c,mv -f /var/run/secrets/agentteams/token.next /var/run/secrets/agentteams/token"
+	if execUser != "0:0" {
+		t.Fatalf("rename user = %q, want root in the container", execUser)
+	}
+	wantCommand := "mv,-f,/var/run/secrets/agentteams/token.next,/var/run/secrets/agentteams/token"
 	if strings.Join(execCommand, ",") != wantCommand {
 		t.Fatalf("exec command=%v, want %s", execCommand, wantCommand)
 	}
@@ -400,8 +448,10 @@ func TestDockerCreatePullsImage(t *testing.T) {
 // field of every POST /containers/create request. Other endpoints return the
 // minimum responses required to make DockerBackend.Create succeed.
 type capturedCreateBodies struct {
-	srv    *httptest.Server
-	images []string
+	srv         *httptest.Server
+	images      []string
+	binds       [][]string
+	volumeNames []string
 }
 
 func (c *capturedCreateBodies) lastImage() string {
@@ -411,7 +461,7 @@ func (c *capturedCreateBodies) lastImage() string {
 	return c.images[len(c.images)-1]
 }
 
-func captureCreateImagesServer(t *testing.T) *capturedCreateBodies {
+func captureCreateImagesServer(t *testing.T, volumeStatus int) *capturedCreateBodies {
 	t.Helper()
 	captured := &capturedCreateBodies{}
 
@@ -419,12 +469,26 @@ func captureCreateImagesServer(t *testing.T) *capturedCreateBodies {
 	mux.HandleFunc("GET /images/", func(w http.ResponseWriter, _ *http.Request) {
 		json.NewEncoder(w).Encode(map[string]string{"Id": "sha256-x"})
 	})
-	mux.HandleFunc("POST /containers/create", func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]interface{}
-		json.NewDecoder(r.Body).Decode(&body)
-		if img, ok := body["Image"].(string); ok {
-			captured.images = append(captured.images, img)
+	mux.HandleFunc("POST /volumes/create", func(w http.ResponseWriter, r *http.Request) {
+		var body struct{ Name string }
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
 		}
+		captured.volumeNames = append(captured.volumeNames, body.Name)
+		w.WriteHeader(volumeStatus)
+		if volumeStatus != http.StatusCreated {
+			_, _ = io.WriteString(w, `{"message":"volume driver unavailable"}`)
+		}
+	})
+	mux.HandleFunc("POST /containers/create", func(w http.ResponseWriter, r *http.Request) {
+		var body dockerCreatePayload
+		json.NewDecoder(r.Body).Decode(&body)
+		captured.images = append(captured.images, body.Image)
+		var binds []string
+		if body.HostConfig != nil {
+			binds = body.HostConfig.Binds
+		}
+		captured.binds = append(captured.binds, binds)
 		w.WriteHeader(http.StatusCreated)
 		json.NewEncoder(w).Encode(map[string]string{"Id": "sha256-test"})
 	})
@@ -445,6 +509,98 @@ func captureCreateImagesServer(t *testing.T) *capturedCreateBodies {
 	return captured
 }
 
+func TestDockerCreateKeepsWorkerVolumeOnReplacement(t *testing.T) {
+	captured := captureCreateImagesServer(t, http.StatusCreated)
+	defer captured.srv.Close()
+	d := &DockerBackend{
+		client:          &http.Client{Transport: &testTransport{serverURL: captured.srv.URL}},
+		containerPrefix: "test-worker-",
+	}
+	ctx := context.Background()
+	req := CreateRequest{
+		Name: "reviewer", Runtime: RuntimeCodex, Image: "codex:test",
+		Labels: map[string]string{"agentteams.io/worker": "reviewer"},
+	}
+	if _, err := d.Create(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	req.Image = "codex:updated"
+	if _, err := d.Create(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	if len(captured.volumeNames) != 2 || captured.volumeNames[0] != "test-worker-reviewer-volume" || captured.volumeNames[1] != captured.volumeNames[0] {
+		t.Fatalf("expected the same volume on both creates, got %v", captured.volumeNames)
+	}
+	for i, binds := range captured.binds {
+		if len(binds) != 1 || binds[0] != "test-worker-reviewer-volume:/opt/agent-data" {
+			t.Errorf("container creation %d used mounts %v", i+1, binds)
+		}
+	}
+}
+
+func TestDockerCreateWorkerVolumeScope(t *testing.T) {
+	for _, tc := range []struct {
+		runtime string
+		enabled bool
+	}{
+		{RuntimeCodex, true}, {RuntimeQwenPaw, true}, {RuntimeHermes, true},
+		{RuntimeDeepSeekHarness, true}, {RuntimeOpenHuman, true}, {RuntimeClaudeCode, true},
+		{RuntimeOpenClaw, false}, {RuntimeOpenCode, false}, {RuntimeQoder, false}, {RuntimeCopaw, false},
+	} {
+		t.Run(tc.runtime, func(t *testing.T) {
+			captured := captureCreateImagesServer(t, http.StatusCreated)
+			defer captured.srv.Close()
+			d := newTestDockerBackend(t, captured.srv.URL)
+			for _, worker := range []bool{true, false} {
+				labels := map[string]string{}
+				if worker {
+					labels[v1beta1.LabelWorker] = "alice"
+				}
+				capturedBefore := len(captured.volumeNames)
+				if _, err := d.Create(context.Background(), CreateRequest{
+					Name: "alice", Runtime: tc.runtime, Image: "test:local", Labels: labels,
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if got, want := len(captured.volumeNames) > capturedBefore, worker && tc.enabled; got != want {
+					t.Fatalf("volume created for worker=%t runtime=%s: got %t, want %t", worker, tc.runtime, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestDockerCreateStartsCodexWorkerWithoutVolumeAndRecordsWarning(t *testing.T) {
+	captured := captureCreateImagesServer(t, http.StatusInternalServerError)
+	defer captured.srv.Close()
+	recorder := record.NewFakeRecorder(1)
+	d := &DockerBackend{
+		config:          DockerConfig{EventRecorder: recorder},
+		client:          &http.Client{Transport: &testTransport{serverURL: captured.srv.URL}},
+		containerPrefix: "test-worker-",
+	}
+	result, err := d.Create(context.Background(), CreateRequest{
+		Name: "reviewer", Runtime: RuntimeCodex, Image: "codex:test",
+		Labels: map[string]string{v1beta1.LabelWorker: "reviewer"},
+		Owner:  &v1beta1.Worker{},
+	})
+	if err != nil || result.Status != StatusRunning {
+		t.Fatalf("expected the worker to start without a volume, got %+v, %v", result, err)
+	}
+	if len(captured.binds) != 1 || len(captured.binds[0]) != 0 {
+		t.Fatalf("expected the failed volume to be omitted, got %v", captured.binds)
+	}
+	select {
+	case warning := <-recorder.Events:
+		if !strings.HasPrefix(warning, "Warning WorkerVolumeCreateFailed ") ||
+			!strings.Contains(warning, "test-worker-reviewer-volume") || !strings.Contains(warning, "volume driver unavailable") {
+			t.Fatalf("unexpected warning: %s", warning)
+		}
+	default:
+		t.Fatal("no Warning event recorded")
+	}
+}
+
 func TestDockerStatus(t *testing.T) {
 	srv := mockDockerAPI(t)
 	defer srv.Close()
@@ -462,6 +618,38 @@ func TestDockerStatus(t *testing.T) {
 	}
 	if result.Status != StatusRunning {
 		t.Errorf("expected running, got %s", result.Status)
+	}
+}
+
+func TestDockerStatusReadsActualCollaborationIdentity(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"Config":{"Env":["UNRELATED=value","AGENTTEAMS_AGENT_ROLE=team_leader","AGENTTEAMS_TEAM_NAME=alpha"]},"State":{"Status":"running"}}`))
+	}))
+	defer srv.Close()
+	b := newTestDockerBackend(t, srv.URL)
+
+	result, err := b.Status(t.Context(), "leader")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.AgentRole != "team_leader" || result.TeamName != "alpha" {
+		t.Fatalf("collaboration identity = %q/%q, want team_leader/alpha", result.AgentRole, result.TeamName)
+	}
+}
+
+func TestDockerStatusReportsOOMKill(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"State":{"Status":"exited","OOMKilled":true,"ExitCode":137,"Pid":0,"Running":false}}`))
+	}))
+	defer srv.Close()
+	b := newTestDockerBackend(t, srv.URL)
+
+	result, err := b.Status(t.Context(), "worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Status != StatusStopped || result.Message != "Container ran out of memory (OOMKilled)." {
+		t.Fatalf("unexpected exited container status: %+v", result)
 	}
 }
 
@@ -619,17 +807,20 @@ func TestDockerCreateResolvesImageFromRuntime(t *testing.T) {
 		{"explicit_copaw_uses_copaw_image", RuntimeCopaw, "", "agentteams/copaw-worker:latest"},
 		{"explicit_hermes_uses_hermes_image", RuntimeHermes, "", "agentteams/hermes-worker:latest"},
 		{"explicit_qwenpaw_uses_qwenpaw_image", RuntimeQwenPaw, "", "agentteams/qwenpaw-worker:latest"},
+		{"explicit_codex_uses_codex_image", RuntimeCodex, "", "agentteams/codex-harness:v1"},
+		{"explicit_claudecode_uses_claudecode_image", RuntimeClaudeCode, "", "agentteams/claudecode-harness:v1"},
 		{"explicit_deepseek_harness_uses_deepseek_harness_image", RuntimeDeepSeekHarness, "", "agentteams/deepseek-harness-worker:latest"},
 		{"explicit_openclaw_uses_worker_image", RuntimeOpenClaw, "", "agentteams/worker-agent:latest"},
-		{"empty_runtime_with_no_fallback_uses_worker_image", "", "", "agentteams/worker-agent:latest"},
+		{"empty_runtime_with_no_fallback_uses_codex_image", "", "", "agentteams/codex-harness:v1"},
 		{"empty_runtime_with_copaw_fallback_uses_copaw_image", "", RuntimeCopaw, "agentteams/copaw-worker:latest"},
 		{"empty_runtime_with_hermes_fallback_uses_hermes_image", "", RuntimeHermes, "agentteams/hermes-worker:latest"},
 		{"empty_runtime_with_qwenpaw_fallback_uses_qwenpaw_image", "", RuntimeQwenPaw, "agentteams/qwenpaw-worker:latest"},
+		{"empty_runtime_with_claudecode_fallback_uses_claudecode_image", "", RuntimeClaudeCode, "agentteams/claudecode-harness:v1"},
 		{"explicit_runtime_overrides_fallback", RuntimeOpenClaw, RuntimeHermes, "agentteams/worker-agent:latest"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			capturedImages := captureCreateImagesServer(t)
+			capturedImages := captureCreateImagesServer(t, http.StatusCreated)
 			defer capturedImages.srv.Close()
 
 			b := &DockerBackend{
@@ -638,6 +829,8 @@ func TestDockerCreateResolvesImageFromRuntime(t *testing.T) {
 					CopawWorkerImage:           "agentteams/copaw-worker:latest",
 					HermesWorkerImage:          "agentteams/hermes-worker:latest",
 					QwenPawWorkerImage:         "agentteams/qwenpaw-worker:latest",
+					CodexWorkerImage:           "agentteams/codex-harness:v1",
+					ClaudeCodeWorkerImage:      "agentteams/claudecode-harness:v1",
 					DeepSeekHarnessWorkerImage: "agentteams/deepseek-harness-worker:latest",
 					DefaultNetwork:             "agentteams-net",
 				},
@@ -671,7 +864,7 @@ func TestDockerCreateResolvesImageFromRuntime(t *testing.T) {
 // the built-in agentteams-copaw-worker:latest fallback. test-29 does not
 // cover this case because it explicitly pins spec.image.
 func TestDockerCreateRecreationKeepsLegacyCopawImage(t *testing.T) {
-	capturedImages := captureCreateImagesServer(t)
+	capturedImages := captureCreateImagesServer(t, http.StatusCreated)
 	defer capturedImages.srv.Close()
 
 	// Same image test-29 pins as the legacy fingerprint (old chart default
@@ -789,7 +982,7 @@ func TestBuildCreatePayloadPreservesExplicitPortMappingHostIP(t *testing.T) {
 			{HostIP: "", HostPort: "9090", ContainerPort: "9090"},
 			{HostIP: "192.0.2.10", HostPort: "9191", ContainerPort: "9191"},
 		},
-	}, "", 0)
+	}, "", 0, false)
 
 	allInterfaces := p.HostConfig.PortBindings["9090/tcp"]
 	if len(allInterfaces) != 1 || allInterfaces[0].HostIP != "" || allInterfaces[0].HostPort != "9090" {
@@ -880,4 +1073,103 @@ func slicesEqual(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+func TestCodexDockerRetainsNativeSandboxNamespaceSupport(t *testing.T) {
+	d := &DockerBackend{}
+	for _, runtime := range []string{RuntimeCodex, RuntimeOpenClaw, RuntimeHermes, RuntimeQwenPaw, RuntimeDeepSeekHarness, RuntimeOpenHuman} {
+		p := d.buildCreatePayload(CreateRequest{Runtime: runtime}, "", 0, false)
+		var options []string
+		if p.HostConfig != nil {
+			options = p.HostConfig.SecurityOpt
+		}
+		if got := containsString(options, "seccomp=unconfined"); got != (runtime == RuntimeCodex) {
+			t.Fatalf("runtime %s: nested native sandbox namespace support=%v", runtime, got)
+		}
+	}
+}
+
+func TestDockerSelectsBubblewrapByImage(t *testing.T) {
+	for _, tc := range []struct {
+		name, runtime, label                      string
+		prepared, trusted, helper, probe, profile bool
+	}{
+		{"named runtime with capability", RuntimeCodex, "1", true, true, false, false, true},
+		{"another runtime with identical capability", "example-harness", "1", true, true, false, false, true},
+		{"negative marker wins over runtime", RuntimeCodex, "0", true, true, true, false, false},
+		{"legacy image with helper", RuntimeHermes, "", true, true, true, true, true},
+		{"legacy image without helper", RuntimeCodex, "", true, true, false, true, false},
+		{"untrusted image cannot select profile", RuntimeHermes, "1", true, false, true, false, false},
+		{"host without policy", RuntimeCodex, "1", false, true, true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var probed, cleaned, created bool
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /images/", func(w http.ResponseWriter, r *http.Request) {
+				labels := map[string]string{}
+				if tc.label != "" {
+					labels["io.agentteams.harness.bwrap"] = tc.label
+				}
+				json.NewEncoder(w).Encode(map[string]any{"Id": "sha256:123", "Config": map[string]any{"Labels": labels}})
+			})
+			mux.HandleFunc("POST /containers/create", func(w http.ResponseWriter, r *http.Request) {
+				var p dockerCreatePayload
+				if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+					t.Error(err)
+				}
+				w.WriteHeader(http.StatusCreated)
+				if r.URL.Query().Get("name") == "" {
+					if p.Image != "sha256:123" || p.HostConfig == nil || p.HostConfig.NetworkMode != "none" {
+						t.Errorf("unexpected probe: %+v", p)
+					}
+					json.NewEncoder(w).Encode(map[string]string{"Id": "probe"})
+					return
+				}
+				created = true
+				var opts []string
+				if p.HostConfig != nil {
+					opts = p.HostConfig.SecurityOpt
+				}
+				if containsString(opts, "apparmor=agentteams-bwrap") != tc.profile {
+					t.Errorf("options=%v", opts)
+				}
+				if tc.profile && p.Image != "sha256:123" {
+					t.Errorf("expected inspected image, got %s", p.Image)
+				}
+				json.NewEncoder(w).Encode(map[string]string{"Id": "member"})
+			})
+			mux.HandleFunc("HEAD /containers/probe/archive", func(w http.ResponseWriter, r *http.Request) {
+				probed = true
+				if r.URL.Query().Get("path") != "/usr/bin/bwrap" {
+					t.Error(r.URL)
+				}
+				if !tc.helper {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("X-Docker-Container-Path-Stat", "eyJtb2RlIjo0OTN9")
+			})
+			mux.HandleFunc("DELETE /containers/probe", func(w http.ResponseWriter, r *http.Request) {
+				cleaned = true
+				if r.URL.Query().Get("v") != "true" {
+					t.Error("anonymous volumes must be removed")
+				}
+				w.WriteHeader(http.StatusNoContent)
+			})
+			mux.HandleFunc("POST /containers/member/start", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
+			srv := httptest.NewServer(mux)
+			defer srv.Close()
+			image := "registry.test/example:release"
+			cfg := DockerConfig{BubblewrapAppArmorReady: tc.prepared}
+			if tc.trusted {
+				cfg.HermesWorkerImage = image
+			}
+			d := NewDockerBackend(cfg, "test-")
+			d.client = &http.Client{Transport: &testTransport{serverURL: srv.URL}}
+			_, err := d.Create(context.Background(), CreateRequest{Name: "example", Runtime: tc.runtime, Image: image})
+			if err != nil || !created || probed != tc.probe || cleaned != tc.probe {
+				t.Fatalf("create=%t probe=%t cleanup=%t err=%v", created, probed, cleaned, err)
+			}
+		})
+	}
 }

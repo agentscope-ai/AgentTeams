@@ -50,6 +50,9 @@ const subagentModelDialTimeout = 5 * time.Second
 // network) logs and leaves the annotation untouched, so the next periodic
 // reconcile retries. It never fails the worker reconcile.
 func (r *WorkerReconciler) applySubagentModelHot(ctx context.Context, w *v1beta1.Worker, spec v1beta1.WorkerSpec, configCtx MemberContext, state *MemberState) {
+	if runtime := backend.ResolveRuntime(spec.Runtime, r.DefaultRuntime); runtime == backend.RuntimeDeepSeekHarness || runtime == backend.RuntimeCodex || runtime == backend.RuntimeOpenCode || runtime == backend.RuntimeQoder || runtime == backend.RuntimeClaudeCode {
+		return // These Harnesses read runtime.yaml per turn and have no QwenPaw console API.
+	}
 	if r.KubeMode != "embedded" {
 		return
 	}
@@ -103,6 +106,9 @@ const annotationActiveModelProviderApplied = "agentteams.io/active-model-provide
 // restart. Same guard rails as applySubagentModelHot; an empty spec.Model is
 // left untouched (the deployment default stays in place).
 func (r *WorkerReconciler) applyActiveModelHot(ctx context.Context, w *v1beta1.Worker, spec v1beta1.WorkerSpec, state *MemberState) {
+	if runtime := backend.ResolveRuntime(spec.Runtime, r.DefaultRuntime); runtime == backend.RuntimeDeepSeekHarness || runtime == backend.RuntimeCodex || runtime == backend.RuntimeOpenCode || runtime == backend.RuntimeQoder || runtime == backend.RuntimeClaudeCode {
+		return // These Harnesses read runtime.yaml per turn and have no QwenPaw console API.
+	}
 	if r.KubeMode != "embedded" {
 		return
 	}
@@ -151,12 +157,11 @@ const subagentConsoleAgentID = "default"
 // (bridge.py writes it into the provider list at startup).
 const subagentModelProviderID = "agentteams-gateway"
 
-// hotApplyProviderID mirrors the model projection: the provider that serves
-// the worker's models, defaulting to the built-in gateway provider.
-func hotApplyProviderID(spec v1beta1.WorkerSpec) string {
-	if v := strings.TrimSpace(spec.ModelProvider); v != "" {
-		return v
-	}
+// hotApplyProviderID returns the runtime provider id for model-settings
+// dials. spec.modelProvider is the AI-gateway provider name used by the
+// controller to resolve the gateway URL; it must not be forwarded as a local
+// runtime provider id (it can collide with QwenPaw built-in provider ids).
+func hotApplyProviderID(_ v1beta1.WorkerSpec) string {
 	return subagentModelProviderID
 }
 

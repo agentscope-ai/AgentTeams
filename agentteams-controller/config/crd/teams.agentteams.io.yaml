@@ -18,6 +18,15 @@ spec:
               properties:
                 description:
                   type: string
+                githubRepository:
+                  type: string
+                  maxLength: 256
+                  pattern: '^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+$'
+                  description: GitHub owner/repository assigned at squad deployment.
+                leaderResponsibilities:
+                  type: string
+                  maxLength: 4000
+                  description: Additional team priorities for scheduled Leader reminders.
                 teamName:
                   type: string
                   description: Runtime/storage team identity. Defaults to metadata.name.
@@ -46,6 +55,9 @@ spec:
                 peerMentions:
                   type: boolean
                   description: "Whether team workers can @mention each other in group rooms (default: true)"
+                allowLeaderPromptEdit:
+                  type: boolean
+                  description: "Allow authorized requests for the Leader to edit its own or a team Worker's prompt (default: false)."
                 channelPolicy:
                   type: object
                   description: "Team-wide communication policy overrides (applied to all members)"
@@ -157,7 +169,7 @@ spec:
                       description: "Matrix user ID (e.g. @john:domain)"
                 humanMembers:
                   type: array
-                  description: "Additional human members of this Team. In this version, role=coordinator joins the Team Room and can assign work there like the Team admin."
+                  description: "Additional human members of this Team. Coordinators can assign work; ordinary members join the Team Room."
                   items:
                     type: object
                     required: [name]
@@ -170,8 +182,8 @@ spec:
                         description: "Matrix user ID (e.g. @john:domain)"
                       role:
                         type: string
-                        enum: [coordinator]
-                        description: "Human member role. coordinator can @mention the leader/workers in the Team Room; Leader DM remains limited to the Team admin and leader."
+                        enum: [coordinator, member]
+                        description: "Human member role. coordinator can assign work via @mention; member joins without coordinator authority. Defaults to coordinator."
             status:
               type: object
               properties:
@@ -181,6 +193,8 @@ spec:
                 teamRoomID:
                   type: string
                 leaderDMRoomID:
+                  type: string
+                assistantRecipient:
                   type: string
                 leaderReady:
                   type: boolean

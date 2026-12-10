@@ -84,39 +84,32 @@ helm version
 
 ### 3.3 Manager runtime
 
-Manager 对用户呈现的 runtime 选项只有 **OpenClaw** 和 **CoPaw**：
+当前源码 Chart 和 Manager CRD 支持 `openclaw`、`qwenpaw`、`hermes`、`deepseek-harness` 和 `openhuman`。Chart 默认 QwenPaw；本地安装器推荐 QwenPaw，并提供 OpenClaw 选项。`copaw` 是旧 Manager 配置映射到 QwenPaw 的兼容别名。Codex 用于 Worker，Manager CRD 不接受它。
 
-| 选项 | `manager.runtime` | Manager 镜像 | 说明 |
-|---|---|---|---|
-| OpenClaw | `openclaw` | `agentteams-manager` | 当前 Chart 默认值 |
-| CoPaw | `qwenpaw` | `agentteams-manager-qwenpaw` | 当前 Python Manager 实现；`copaw` 是兼容旧配置的别名 |
-
-Hermes、DeepSeek Harness、OpenHuman 等 runtime 仅用于 Worker，不能作为 Manager runtime。
-
-当前 Chart 不会仅根据 `manager.runtime` 自动改写 `manager.image.repository`。选择 CoPaw 时必须同时设置：
+Manager、Leader 和 Worker 复用所选 Harness 镜像。`manager.image.repository` 留空时，Chart 自动从 `worker.defaultImage` 选择对应镜像；只有自定义镜像时才需要覆盖：
 
 ```yaml
 manager:
   runtime: qwenpaw
-  image:
-    repository: higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-manager-qwenpaw
 ```
 
-只修改 runtime 而继续使用 OpenClaw Manager 镜像，会导致 Manager Pod 无法启动或运行时行为不匹配。
+例如，QwenPaw 使用 `agentteams-harness-qwenpaw`，OpenClaw 使用 `agentteams-harness-openclaw`。显式覆盖的镜像必须与 runtime 匹配。Core v1.2.7 不再发布专用 Manager 镜像。
 
 ### 3.4 默认 Worker runtime
 
-`worker.defaultRuntime` 决定后续创建 Worker 时使用的默认 runtime；在单个 `Worker` CR 中显式设置 `spec.runtime` 可以覆盖它。
+`worker.defaultRuntime` 决定新 Worker 的默认运行时，单个 `Worker.spec.runtime` 可覆盖它。
 
-| runtime | 默认镜像配置项 | 适用说明 |
+| runtime | 默认镜像配置项 | 说明 |
 |---|---|---|
-| `openclaw` | `worker.defaultImage.openclaw` | 默认通用 Worker runtime |
-| `copaw` | `worker.defaultImage.copaw` | Python / CoPaw Worker |
-| `hermes` | `worker.defaultImage.hermes` | Hermes Worker |
-| `deepseek-harness` | `worker.defaultImage.deepseekHarness` | 实验性的 headless DeepSeek Harness Worker，支持 Matrix 文本/文件和对象存储恢复；当前固定在通过测试的 DSH release candidate；Matrix E2EE 配置会在启动时被明确拒绝 |
-| `openhuman` | `worker.defaultImage.openhuman` | Chart 中已有默认镜像配置，但当前 Worker CRD enum 不接受显式的 `spec.runtime: openhuman` |
+| `openclaw` | `worker.defaultImage.openclaw` | 兼容镜像，固定为 v1.2.8 |
+| `qwenpaw` | `worker.defaultImage.qwenpaw` | 本地安装器默认值 |
+| `hermes` | `worker.defaultImage.hermes` | Python Harness |
+| `deepseek-harness` | `worker.defaultImage.deepseekHarness` | 实验性 headless Harness；启动时拒绝 Matrix E2EE |
+| `openhuman` | `worker.defaultImage.openhuman` | 原生 Matrix 的 Rust Harness |
+| `codex` | `worker.defaultImage.codex` | 独立维护的 Codex Harness |
+| `copaw` | `worker.defaultImage.copaw` | 仅供旧部署使用，必须同时固定旧镜像仓库和 tag |
 
-Controller 也认识 `qwenpaw` Worker runtime，但当前 Chart 没有为它提供独立的默认镜像配置。使用时应在 `Worker.spec.image` 中显式指定 QwenPaw Worker 镜像。OpenHuman 的后端与 Helm values 已存在，但 CRD 契约尚未对齐；业务代码单独修正前，不应在 Worker YAML 中显式使用 `openhuman`。
+当前 Worker CRD 接受以上七个值。六种现行 Harness 镜像均发布 Core `v1.2.7` 标签。DeepSeek 和 Codex 在 Chart 中有显式 tag，选择其他镜像集时需单独覆盖对应 `tag`。CoPaw 不再发布新镜像，也没有默认镜像仓库。
 
 ## 4. 配置模型服务
 
@@ -151,6 +144,28 @@ credentials:
   llmBaseUrl: https://your-provider.example.com/v1
 ```
 
+模型连接描述是可选的展示信息。Controller 使用单个 `agentteams-model-connection-metadata`
+ConfigMap，在 `descriptions.json` 中保存连接 ID 到描述的映射，供 Dashboard 和 Manager 共用。
+迁移安装时如需保留描述，请一并保留此 ConfigMap。不要在描述中填写凭据。
+
+内网模型的连接测试可在 Dashboard **模型 → 内网白名单** 中动态放行，仅管理员可修改。
+Controller 将策略保存到当前 namespace 的 `agentteams-model-probe-policy` ConfigMap，新增或移除后，后续测试立即生效，无需重启。
+读取使用 API Server 的最新配置，避免 informer 缓存延迟；迁移安装时请保留这个 ConfigMap。
+
+首次保存前，沿用 `MODEL_PROBE_ALLOW_HOSTS` 和 `MODEL_PROBE_ALLOW_PRIVATE_NETWORK` 的旧默认值；
+保存后，持久化配置覆盖这两个环境变量，空列表和关闭内网全量放行也会生效。
+高级选项保留原有的允许所有内网地址模式；普通主机条目仅填写主机名或 IP，不含协议、端口、路径、通配符或 CIDR。
+此配置只控制 Controller 的模型连接测试，不控制 Chart 安装前探测或 Worker 运行时健康检查。
+
+模型测试被规则拦截后，Dashboard 可弹窗确认加入实际被拦截的主机，保存到最新配置后重试当前模型。
+拦截响应提供 `code: model_probe_host_not_allowed` 和 `host`，主机来自 Controller 最终解析的模型地址；
+使用已保存连接时，不会用浏览器传入的覆盖地址替代它。
+
+管理员也可通过 `GET` / `PUT /api/v1/gateway/model-probe-policy` 管理策略。PUT 使用
+`{"allowedHosts":["172.16.50.89"],"allowPrivateNetwork":false,"revision":"<GET 返回值>"}`
+整体替换；首次保存前 GET 的 revision 为空字符串。并发修改返回 409，需重新读取后再保存；
+配置不可用或损坏时返回 503，不会回退到更宽泛的环境变量权限。
+
 ### 通义千问
 
 ```yaml
@@ -182,7 +197,7 @@ preflight:
 
 ## 5. 编写 values 文件
 
-与在命令行中传入大量 `--set` 相比，values 文件更容易审查、复用和升级。下面是一份使用默认托管基础设施、OpenClaw Manager 和 OpenClaw Worker 的示例：
+与在命令行中传入大量 `--set` 相比，values 文件更容易审查、复用和升级。下面是一份使用默认托管基础设施、QwenPaw Manager 和 QwenPaw Worker 的示例：
 
 ```yaml
 # agentteams-values.yaml
@@ -225,9 +240,9 @@ storage:
 
 manager:
   enabled: true
-  runtime: openclaw
+  runtime: qwenpaw
   image:
-    repository: higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-manager
+    repository: higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-harness-qwenpaw
   resources:
     requests:
       cpu: 500m
@@ -237,7 +252,7 @@ manager:
       memory: 4Gi
 
 worker:
-  defaultRuntime: openclaw
+  defaultRuntime: codex
   resources:
     requests:
       cpu: 100m
@@ -255,7 +270,7 @@ chmod 600 agentteams-values.yaml
 
 不要把真实密钥提交到 Git。生产环境可以结合 Secret 管理工具生成或注入 values；无论采用哪种方式，最终的 `credentials.llmApiKey` 都必须在 Helm 渲染时可用。
 
-如果 `credentials.adminPassword` 留空，Chart 会生成密码，并在后续升级时复用已有 Secret 中的值。生产环境更建议显式管理一个强密码。
+首次安装时，`credentials.adminPassword` 留空会由 Chart 生成密码。保留数据升级时，Controller 会校验旧 `runtime-env` 中的密码并迁入 `*-admin-credentials` Secret。后续以该 Secret 中的凭据为准。
 
 ### 选择对象存储后端
 
@@ -521,9 +536,9 @@ kubectl port-forward -n agentteams-system svc/higress-gateway 18080:80
 如果安装时没有设置管理员密码，可以读取自动生成的值：
 
 ```bash
-kubectl get secret agentteams-runtime-env \
+kubectl get secret agentteams-controller-admin-credentials \
   -n agentteams-system \
-  -o go-template='{{index .data "AGENTTEAMS_ADMIN_PASSWORD" | base64decode}}{{"\n"}}'
+  -o go-template='{{index .data "password" | base64decode}}{{"\n"}}'
 ```
 
 Secret 名称取决于 Release 名称。无法找到时，先执行：
@@ -602,7 +617,7 @@ metadata:
   namespace: agentteams-system
 spec:
   model: gpt-5.4
-  runtime: openclaw
+  runtime: qwenpaw
   identity: 开发工程师，负责编码、测试和代码审查
 ```
 
@@ -703,6 +718,8 @@ credentialProvider:
 
 ## 12. 升级
 
+使用 Higress 的部署可在 Dashboard 的管理员头像菜单中修改密码。新密码由 Controller 保存至本次部署的 Kubernetes Secret，后续 Helm 升级会沿用已完成的改密结果。迁移部署时，请随 Matrix 和 Higress 数据一起迁移该凭据 Secret。
+
 先查看差异并继续使用同一份 values 文件：
 
 ```bash
@@ -766,7 +783,7 @@ kubectl get pvc -n agentteams-system
 
 ### Pod 是 `ImagePullBackOff`
 
-确认节点能访问镜像仓库、镜像 tag 存在、CPU 架构匹配，并为私有仓库配置 `imagePullSecrets`。切换 CoPaw Manager 时同时检查 runtime 和 Manager 镜像是否匹配。
+确认节点能访问镜像仓库、镜像 tag 存在、CPU 架构匹配，并为私有仓库配置 `imagePullSecrets`。切换 QwenPaw Manager 时同时检查 runtime 和 Manager 镜像是否匹配。
 
 如果从源码安装时日志显示类似 `agentteams-controller:v<Chart.appVersion>` 不存在，先确认渲染结果，再临时覆盖为确实存在的 tag：
 

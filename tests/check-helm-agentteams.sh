@@ -9,6 +9,7 @@ COMMON_ARGS=(
     --set credentials.adminPassword=test
     --set credentials.llmApiKey=test
     --set gateway.publicURL=http://localhost:18080
+    --set global.imageTag=v9.9.9
 )
 
 render="$(mktemp)"
@@ -23,6 +24,49 @@ grep -q 'name: agentteams-controller' "${render}"
 grep -q 'app.kubernetes.io/name: agentteams' "${render}"
 
 echo "PASS: AgentTeams Helm release renders canonical resource names"
+grep -A1 'name: AGENTTEAMS_DEFAULT_WORKER_RUNTIME' "${render}" | grep -q 'value: "codex"'
+grep -A1 'name: AGENTTEAMS_MANAGER_SPEC' "${render}" | grep -qF '\"runtime\":\"qwenpaw\"'
+echo "PASS: fresh Helm defaults keep QwenPaw Manager and Codex Workers independent"
+grep -qF -- 'value: "higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-harness-codex:v9.9.9"' "${render}"
+grep -qF -- 'value: "higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-harness-deepseek:v9.9.9"' "${render}"
+
+# Old releases using --reuse-values can omit the new Codex map. Null removes
+# the chart default so this render exercises the same missing-map boundary.
+helm template agentteams "${CHART}" "${COMMON_ARGS[@]}" \
+    --set worker.defaultImage.codex=null > "${upg_render}"
+if grep -qF -- "- name: AGENTTEAMS_CODEX_WORKER_IMAGE" "${upg_render}"; then
+    echo "FAIL: old values without Codex must not inject a Codex image"
+    exit 1
+fi
+echo "PASS: old values without a Codex map remain renderable"
+
+helm template agentteams "${CHART}" "${COMMON_ARGS[@]}" \
+    --set worker.defaultImage.codex.repository=example.test/codex \
+    --set worker.defaultImage.codex.tag=v0.1.0 \
+    --set worker.defaultImage.deepseekHarness.tag=v0.2.0 > "${upg_render}"
+grep -qF -- "- name: AGENTTEAMS_CODEX_WORKER_IMAGE" "${upg_render}"
+grep -qF -- 'value: "example.test/codex:v0.1.0"' "${upg_render}"
+grep -qF -- 'value: "higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-harness-deepseek:v0.2.0"' "${upg_render}"
+echo "PASS: Codex and DeepSeek images follow the chart version and accept explicit overrides"
+
+grep -qF -- "- name: AGENTTEAMS_CLAUDECODE_WORKER_IMAGE" "${render}"
+grep -qF -- 'value: "higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-harness-claudecode:' "${render}"
+grep -A1 'name: AGENTTEAMS_MANAGER_SPEC' "${render}" | grep -qF '\"runtime\":\"qwenpaw\"'
+helm template agentteams "${CHART}" "${COMMON_ARGS[@]}" \
+    --set worker.defaultImage.claudecode=null > "${upg_render}"
+helm template agentteams "${CHART}" "${COMMON_ARGS[@]}" \
+    --set manager.runtime=claudecode \
+    --set worker.defaultImage.claudecode.repository=example.test/claudecode \
+    --set worker.defaultImage.claudecode.tag=dev > "${upg_render}"
+grep -qF -- "- name: AGENTTEAMS_CLAUDECODE_WORKER_IMAGE" "${upg_render}"
+grep -qF -- 'value: "example.test/claudecode:dev"' "${upg_render}"
+helm template agentteams "${CHART}" "${COMMON_ARGS[@]}" \
+    --set worker.defaultImage.claudecode.repository=example.test/claudecode \
+    --set worker.defaultImage.claudecode.tag= \
+    --set global.imageTag=v9.9.9 > "${upg_render}"
+grep -qF -- 'value: "example.test/claudecode:v9.9.9"' "${upg_render}"
+grep -qF -- 'value: "higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-harness-openclaw:v1.2.8"' "${upg_render}"
+echo "PASS: Claude Code supports old values and explicit Manager/Worker image selection"
 
 # ---------------------------------------------------------------------------
 # Legacy CoPaw worker image (issue #1310 / PR #1335)

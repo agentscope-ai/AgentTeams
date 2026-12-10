@@ -1,0 +1,173 @@
+package server
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
+)
+
+func callMainAmend(h *ProjectHandler, caller *authpkg.CallerIdentity, input taskAmendRequest) *httptest.ResponseRecorder {
+	body, _ := json.Marshal(input)
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/tasks/main/amend", strings.NewReader(string(body)))
+	r.SetPathValue("id", "main")
+	w := httptest.NewRecorder()
+	h.AmendTask(w, withCaller(r, caller))
+	return w
+}
+
+func TestLeaderCanAddMissingReviewAfterAutomaticHandoff(t *testing.T) {
+	h, store, leader, matrix := taskPlanFixture(t)
+	plan := planRequest()
+	plan.Nodes = plan.Nodes[:1]
+	if w := callPlan(h, leader, plan); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	develop := taskPlanExecutionID("alpha", "main", "A")
+	submitPlannedCandidate(t, h, store, develop, "worker-cr", "Draft PR at the frozen commit")
+	input := taskAmendRequest{Spec: "Verify the published Draft PR", Note: "Independent review was omitted",
+		ReplacementNodes: []taskPlanNode{{ID: "review", AssignedTo: "second-cr", Spec: "Review the frozen source", DependsOn: []string{}}}}
+	worker := &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "worker-cr", Team: "alpha"}
+	if w := callMainAmend(h, worker, input); w.Code != 403 {
+		t.Fatalf("worker can change plan: %d %s", w.Code, w.Body.String())
+	}
+	foreign := &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: leader.Username, Team: "foreign"}
+	if w := callMainAmend(h, foreign, input); w.Code < 400 {
+		t.Fatalf("other Team can change plan: %d %s", w.Code, w.Body.String())
+	}
+	var response struct {
+		Task           taskResource `json:"task"`
+		CorrectionID   string       `json:"correctionId"`
+		DispatchStatus string       `json:"dispatchStatus"`
+	}
+	if matrix.joined["@second:test"] {
+		t.Fatal("reviewer should be absent from the original room")
+	}
+	matrix.joinBlocked = "second-token"
+	w := callMainAmend(h, leader, input)
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &response) != nil || response.DispatchStatus != "pending" || response.Task.Nodes[1].Status != "planned" {
+		t.Fatalf("assigned a reviewer before joining the room: %d %s", w.Code, w.Body.String())
+	}
+	matrix.joinBlocked = ""
+	for range 2 {
+		w := callMainAmend(h, leader, input)
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &response) != nil || response.CorrectionID == "" {
+			t.Fatalf("correction failed: %d %s", w.Code, w.Body.String())
+		}
+	}
+	if len(response.Task.Nodes) != 2 || response.Task.Nodes[0].TaskID != develop || response.Task.Nodes[0].Status != "completed" {
+		t.Fatalf("original accepted work changed: %+v", response.Task.Nodes)
+	}
+	if !matrix.joined["@second:test"] {
+		t.Fatal("late reviewer never joined the original task room")
+	}
+	reviewNode := response.Task.Nodes[1]
+	if len(reviewNode.DependsOn) != 1 || reviewNode.DependsOn[0] != develop {
+		t.Fatalf("review did not inherit the accepted result: %+v", reviewNode)
+	}
+	review := reviewNode.TaskID
+	if w := callTaskComplete(h, leader, "Missing review"); w.Code != 409 {
+		t.Fatalf("review did not gate completion: %d %s", w.Code, w.Body.String())
+	}
+	submitPlannedCandidate(t, h, store, review, "second-cr", "Independent review passed")
+	if w := callTaskComplete(h, leader, "Reviewed Draft PR"); w.Code != 200 {
+		t.Fatalf("corrected plan did not complete: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestLeaderMainAmendmentReopensClosedTaskWithoutRewritingHistory(t *testing.T) {
+	for _, closed := range []string{"completed", "cancelled"} {
+		t.Run(closed, func(t *testing.T) {
+			h, store, leader, _ := taskPlanFixture(t)
+			plan := planRequest()
+			plan.Nodes = plan.Nodes[:1]
+			if w := callPlan(h, leader, plan); w.Code != 200 {
+				t.Fatal(w.Body.String())
+			}
+			oldID := taskPlanExecutionID("alpha", "main", "A")
+			var oldCompletion string
+			if closed == "completed" {
+				submitPlannedCandidate(t, h, store, oldID, "worker-cr", "The original delivery")
+				w := callTaskComplete(h, leader, "Published report")
+				var completion struct{ Task taskResource }
+				if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &completion) != nil {
+					t.Fatal(w.Body.String())
+				}
+				oldCompletion = completion.Task.CompletionID
+			} else if w := callMainCancellation(h, leader, "Original request withdrawn"); w.Code != 200 {
+				t.Fatal(w.Body.String())
+			}
+			const oldKey = "teams/alpha/shared/tasks/"
+			before, _ := store.GetObject(t.Context(), oldKey+oldID+"/meta.json")
+			input := taskAmendRequest{Spec: "Check and report the correction", Note: "The requester asked to continue",
+				ReplacementNodes: []taskPlanNode{{ID: "review", AssignedTo: "second-cr", Spec: "Verify the corrected result", DependsOn: []string{}}}}
+			w := callMainAmend(h, leader, input)
+			var correction struct {
+				Task         taskResource
+				CorrectionID string
+			}
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &correction) != nil || correction.Task.Status != "in_progress" || correction.Task.CompletionID != "" {
+				t.Fatalf("cannot reopen %s Task: %d %s", closed, w.Code, w.Body.String())
+			}
+			after, _ := store.GetObject(t.Context(), oldKey+oldID+"/meta.json")
+			if string(before) != string(after) {
+				t.Fatal("correction changed the previous execution record")
+			}
+			main, _ := h.coordination.read(t.Context(), oldKey+"main/meta.json")
+			previous := coordinationMap(coordinationMap(main, "task_plan_amendments"), correction.CorrectionID)
+			if previous["from"] != closed || (closed == "completed" && previous["task_completion"] == nil) || (closed == "cancelled" && previous["task_cancellation"] == nil) {
+				t.Fatalf("previous closure was not retained: %+v", previous)
+			}
+			last := correction.Task.Nodes[len(correction.Task.Nodes)-1]
+			submitPlannedCandidate(t, h, store, last.TaskID, "second-cr", "New review evidence")
+			w = callTaskComplete(h, leader, "Published report")
+			var completion struct{ Task taskResource }
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &completion) != nil || completion.Task.CompletionID == oldCompletion {
+				t.Fatalf("new delivery did not receive a new receipt: %d %s", w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
+func TestNativeMainAmendmentRecoversAfterLostResponse(t *testing.T) {
+	h, _, leader := nativeOperationFixture(t)
+	if w := callPlan(h, leader, planRequest()); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	nodes := []taskPlanNode{{ID: "review", AssignedTo: "second-cr", Spec: "Review", DependsOn: []string{}}}
+	input := taskAmendRequest{Spec: "Add missing review", Note: "Preserve the business result", ReplacementNodes: nodes}
+	arguments := map[string]any{"action": "amend", "taskId": "main", "spec": input.Spec, "note": input.Note, "replacementNodes": nodes}
+	begin := map[string]any{"mode": "begin", "arguments": arguments}
+	w, claim := callNativeOperation(h, leader, begin)
+	if w.Code != 200 || claim["mode"] != "execute" {
+		t.Fatalf("native correction admission: %d %s", w.Code, w.Body.String())
+	}
+	if w := callMainAmend(h, leader, input); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	w, recovered := callNativeOperation(h, leader, begin)
+	if w.Code != 200 || recovered["mode"] != "recovered" || recovered["operationId"] != claim["operationId"] || coordinationString(coordinationMap(recovered, "result"), "correctionId") == "" {
+		t.Fatalf("native correction receipt unavailable: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestLeaderCanContinueTaskWithdrawnBeforePlanning(t *testing.T) {
+	h, store, leader, _ := taskPlanFixture(t)
+	if w := callMainCancellation(h, leader, "Withdraw before assigning work"); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	input := taskAmendRequest{Spec: "Proceed with the original request", Note: "The requester asked to continue",
+		ReplacementNodes: []taskPlanNode{{ID: "first", AssignedTo: "worker-cr", Spec: "Start work", DependsOn: []string{}}}}
+	w := callMainAmend(h, leader, input)
+	var resumed struct{ Task taskResource }
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &resumed) != nil || len(resumed.Task.Nodes) != 1 || resumed.Task.Status != "in_progress" {
+		t.Fatalf("cannot start withdrawn Task: %d %s", w.Code, w.Body.String())
+	}
+	submitPlannedCandidate(t, h, store, resumed.Task.Nodes[0].TaskID, "worker-cr", "First delivery")
+	if w := callTaskComplete(h, leader, "Finished after resuming"); w.Code != 200 {
+		t.Fatalf("resumed Task did not complete: %d %s", w.Code, w.Body.String())
+	}
+}

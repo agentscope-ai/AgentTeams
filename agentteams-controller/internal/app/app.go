@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/accessresolver"
@@ -24,6 +25,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/matrix"
 	agentteamsmetrics "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/metrics"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/promptsigner"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/remoteclient"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/server"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
@@ -37,6 +39,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	crclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -80,6 +83,10 @@ type App struct {
 	agentGen *agentconfig.Generator
 	registry *backend.Registry
 
+	adminPasswords *credentials.AdminPasswordStore
+	createdAdmin   atomic.Bool
+	matrixConfig   matrix.Config
+
 	// Remote-cluster k8s client cache. Non-nil only when the credential
 	// provider sidecar is configured; consumed by the K8s worker backend
 	// to route operations against Workers/Managers deployed to remote
@@ -107,12 +114,12 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		fn   func(context.Context) error
 	}{
 		{"scheme", a.initScheme},
-		{"infra-clients", a.initInfraClients},
 		// controller-manager must be initialized before backends so that
 		// initBackends can construct the remote-client cache with
 		// mgr.GetClient() (only used by the maintenance loop, not yet at
 		// construction time).
 		{"controller-manager", a.initControllerManager},
+		{"infra-clients", a.initInfraClients},
 		{"backends", a.initBackends},
 		{"field-indexers", a.initFieldIndexers},
 		{"auth", a.initAuth},
@@ -175,7 +182,18 @@ func (a *App) Start(ctx context.Context) error {
 		<-a.mgr.Elected()
 		logger.Info("elected as leader, running cluster initialization")
 
+		adminPassword := a.cfg.MatrixAdminPassword
+		adminPasswordPending := false
+		if a.adminPasswords != nil {
+			var err error
+			adminPassword, adminPasswordPending, err = a.adminPasswords.MatrixBootstrapPassword(ctx)
+			if err != nil {
+				logger.Error(err, "cannot read administrator credential for cluster initialization")
+				return
+			}
+		}
 		init := &initializer.Initializer{
+			Client:  a.mgr.GetClient(),
 			OSS:     a.oss,
 			Matrix:  a.matrix,
 			Gateway: a.gateway,
@@ -187,7 +205,8 @@ func (a *App) Start(ctx context.Context) error {
 				ManagerImage:               a.cfg.ManagerImage,
 				ManagerResources:           a.cfg.ManagerSpecResources,
 				AdminUser:                  a.cfg.MatrixAdminUser,
-				AdminPassword:              a.cfg.MatrixAdminPassword,
+				AdminPassword:              adminPassword,
+				AdminPasswordPending:       adminPasswordPending,
 				Namespace:                  a.namespace,
 				IsEmbedded:                 a.cfg.KubeMode == "embedded",
 				AgentFSDir:                 a.cfg.AgentFSDir(),
@@ -199,6 +218,11 @@ func (a *App) Start(ctx context.Context) error {
 				AIStreamIdleTimeoutSeconds: a.cfg.AIStreamIdleTimeoutSeconds,
 				TuwunelURL:                 a.cfg.MatrixServerURL,
 				ElementWebURL:              a.cfg.ElementWebURL,
+				UnifiedEntryEnabled:        a.cfg.UnifiedEntryEnabled,
+				EntryInternalURL:           a.cfg.EntryInternalURL,
+				EntryExternalURL:           a.cfg.EntryExternalURL,
+				ControllerURL:              a.cfg.ControllerURL,
+				DashboardURL:               a.cfg.DashboardURL,
 				ControllerName:             a.cfg.ControllerName,
 				AppServiceEnabled:          a.cfg.MatrixAppServiceEnabled,
 				AppServiceID:               a.cfg.MatrixAppServiceID,
@@ -209,9 +233,22 @@ func (a *App) Start(ctx context.Context) error {
 				MatrixDomain:               a.cfg.MatrixDomain,
 			},
 		}
+		if rotation := a.adminPasswordRotation(); rotation != nil {
+			init.Config.OnAdminCreated = func() { a.createdAdmin.Store(true) }
+			init.Config.PersistAdminPassword = func(ctx context.Context) error {
+				err := rotation.Initialize(ctx)
+				if err == nil {
+					a.createdAdmin.Store(false)
+				}
+				return err
+			}
+		}
 		if err := init.Run(ctx); err != nil {
 			logger.Error(err, "cluster initialization failed (non-fatal, continuing)")
 		}
+		// The installer starts Dashboard after the Manager. Don't block either
+		// bootstrap on DNS or route propagation for the unified entry.
+		a.wg.Go(func() { init.ReconcileUnifiedEntryRoutes(ctx) })
 
 		// When switching from AppService mode to managerConfig password mode,
 		// automatically backfill passwords for workers/managers that were
@@ -290,7 +327,30 @@ func (a *App) initInfraClients(_ context.Context) error {
 	cfg := a.cfg
 	logger := ctrl.Log.WithName("app")
 
-	a.matrix = matrix.NewTuwunelClient(cfg.MatrixConfig(), nil)
+	matrixConfig := cfg.MatrixConfig()
+	higressConfig := cfg.GatewayConfig()
+	if a.restCfg != nil && !cfg.UsesAIGateway() && cfg.HigressAdminUser != "" &&
+		cfg.HigressAdminUser == cfg.MatrixAdminUser {
+		kube, err := kubernetes.NewForConfig(a.restCfg)
+		if err != nil {
+			return fmt.Errorf("create admin credential store client: %w", err)
+		}
+		a.adminPasswords = &credentials.AdminPasswordStore{
+			Secrets:  kube.CoreV1().Secrets(a.namespace),
+			Name:     credentials.AdminPasswordSecretName(cfg.ControllerName),
+			Initial:  cfg.MatrixAdminPassword,
+			Username: cfg.MatrixAdminUser,
+		}
+		matrixConfig.AdminPasswordSource = func(ctx context.Context) (string, error) {
+			return a.adminPasswords.Password(ctx, "matrix")
+		}
+		higressConfig.CanRecoverDefaultAdmin = a.createdAdmin.Load
+		higressConfig.AdminPasswordSource = func(ctx context.Context) (string, error) {
+			return a.adminPasswords.Password(ctx, "higress")
+		}
+	}
+	a.matrixConfig = matrixConfig
+	a.matrix = matrix.NewTuwunelClient(a.matrixConfig, nil)
 	a.agentGen = agentconfig.NewGenerator(cfg.AgentConfig())
 	a.shell = executor.NewShell(cfg.SkillsDir)
 	a.packages = executor.NewPackageResolver("/tmp/import")
@@ -325,7 +385,7 @@ func (a *App) initInfraClients(_ context.Context) error {
 		a.gateway = cli
 		logger.Info("gateway provider: ai-gateway (APIG)", "region", cfg.Region, "gatewayId", cfg.GWGatewayID)
 	} else {
-		a.gateway = gateway.NewHigressClient(cfg.GatewayConfig(), nil)
+		a.gateway = gateway.NewHigressClient(higressConfig, nil)
 		logger.Info("gateway provider: higress", "url", cfg.HigressBaseURL)
 	}
 
@@ -395,6 +455,13 @@ func (s *ossControllerCredSource) Resolve(ctx context.Context) (oss.Credentials,
 }
 
 func (a *App) initBackends(_ context.Context) error {
+	if a.cfg.KubeMode == "embedded" && a.ossAdmin != nil && a.cfg.PromptOriginPublicKey == "" {
+		privateKey, publicKey, err := promptsigner.LoadOrCreateKey(a.cfg.DataDir)
+		if err != nil {
+			return fmt.Errorf("initialize embedded prompt origin signer: %w", err)
+		}
+		a.cfg.PromptOriginPrivateKey, a.cfg.PromptOriginPublicKey = privateKey, publicKey
+	}
 	// Initialize the remote-cluster k8s client cache when the credential
 	// provider sidecar is configured. The cache holds references to
 	// mgr.GetClient() and the credential client; actual List calls happen
@@ -408,7 +475,7 @@ func (a *App) initBackends(_ context.Context) error {
 			ControllerName: a.cfg.ControllerName,
 		})
 	}
-	workerBackends := buildWorkerBackends(a.cfg, a.scheme, a.remoteClientCache)
+	workerBackends := buildWorkerBackends(a.cfg, a.scheme, a.remoteClientCache, a.mgr.GetEventRecorderFor("agentteams-controller"))
 	a.registry = backend.NewRegistry(workerBackends)
 	return nil
 }
@@ -505,10 +572,15 @@ func (a *App) initServiceLayer(_ context.Context) error {
 		credStore = &service.FileCredentialStore{Dir: cfg.CredsDir()}
 	}
 
+	var workerReader crclient.Reader
+	if a.ossAdmin != nil {
+		workerReader = a.mgr.GetAPIReader()
+	}
 	a.provisioner = service.NewProvisioner(service.ProvisionerConfig{
 		Matrix:            a.matrix,
 		Gateway:           a.gateway,
 		OSSAdmin:          a.ossAdmin,
+		WorkerReader:      workerReader,
 		Creds:             credStore,
 		K8sClient:         a.k8sClient,
 		KubeMode:          cfg.KubeMode,
@@ -523,7 +595,7 @@ func (a *App) initServiceLayer(_ context.Context) error {
 		ManagerEnabled:    cfg.ManagerEnabled,
 		AIGatewayURL:      cfg.WorkerEnv.AIGatewayURL,
 		ManagerModel:      cfg.ManagerModel,
-		MatrixConfig:      cfg.MatrixConfig(),
+		MatrixConfig:      a.matrixConfig,
 		RemoteCache:       a.remoteClientCache,
 	})
 
@@ -560,6 +632,9 @@ func (a *App) initServiceLayer(_ context.Context) error {
 		MatrixDomain:    cfg.MatrixDomain,
 		NacosCredClient: a.credProvider,
 		SkillScanner:    a.skillScanner,
+		RuntimeProjection: service.RuntimeProjectionConfig{
+			AIGatewayURL: cfg.WorkerEnv.AIGatewayURL,
+		},
 	})
 
 	return nil
@@ -580,7 +655,11 @@ func (a *App) initReconcilers(_ context.Context) error {
 		remoteDynamicClientProvider = a.remoteClientCache
 	}
 	if _, err := (&controller.WorkerReconciler{
+		HandoffMatrix:               a.provisioner.HandoffMatrix(),
+		RuntimeStore:                &service.WorkerRuntimeStore{Storage: a.oss},
+		MigrateWorkspacePrompts:     a.cfg.KubeMode == "embedded" && a.ossAdmin != nil && !a.cfg.UsesExternalS3(),
 		Client:                      a.mgr.GetClient(),
+		ObservabilityReader:         a.mgr.GetAPIReader(),
 		Provisioner:                 a.provisioner,
 		Deployer:                    a.deployer,
 		Backend:                     a.registry,
@@ -605,41 +684,48 @@ func (a *App) initReconcilers(_ context.Context) error {
 	}
 
 	if _, err := (&controller.TeamReconciler{
-		Client:          a.mgr.GetClient(),
-		Provisioner:     a.provisioner,
-		Deployer:        a.deployer,
-		ManagerConfig:   a.managerConfig,
-		DefaultRuntime:  a.cfg.DefaultWorkerRuntime,
-		GatewayClient:   a.gateway,
-		SystemAdminUser: a.cfg.MatrixAdminUser,
+		Client:              a.mgr.GetClient(),
+		ObservabilityReader: a.mgr.GetAPIReader(),
+		Provisioner:         a.provisioner,
+		Deployer:            a.deployer,
+		ManagerConfig:       a.managerConfig,
+		DefaultRuntime:      a.cfg.DefaultWorkerRuntime,
+		GatewayClient:       a.gateway,
+		SystemAdminUser:     a.cfg.MatrixAdminUser,
 	}).SetupWithManager(a.mgr); err != nil {
 		return fmt.Errorf("setup TeamReconciler: %w", err)
 	}
 
 	if err := (&controller.HumanReconciler{
-		Client:      a.mgr.GetClient(),
-		Provisioner: a.provisioner,
-		Deployer:    a.deployer,
+		SystemAdminUser: a.cfg.MatrixAdminUser,
+		Client:          a.mgr.GetClient(),
+		Provisioner:     a.provisioner,
+		ManagerConfig:   a.managerConfig,
+		Deployer:        a.deployer,
 	}).SetupWithManager(a.mgr); err != nil {
 		return fmt.Errorf("setup HumanReconciler: %w", err)
 	}
 
 	if a.cfg.ManagerEnabled {
 		mgrReconciler := &controller.ManagerReconciler{
-			Client:           a.mgr.GetClient(),
-			Provisioner:      a.provisioner,
-			Deployer:         a.deployer,
-			Backend:          a.registry,
-			EnvBuilder:       a.envBuilder,
-			ResourcePrefix:   resourcePrefix,
-			ManagerResources: a.cfg.ManagerResources(),
-			DefaultRuntime:   a.cfg.ManagerRuntime,
-			ControllerName:   a.cfg.ControllerName,
-			UserLanguage:     a.cfg.UserLanguage,
-			UserTimezone:     a.cfg.UserTimezone,
-			GatewayClient:    a.gateway,
+			ObservabilityReader: a.mgr.GetAPIReader(),
+			Client:              a.mgr.GetClient(),
+			Provisioner:         a.provisioner,
+			Deployer:            a.deployer,
+			Backend:             a.registry,
+			EnvBuilder:          a.envBuilder,
+			ResourcePrefix:      resourcePrefix,
+			ManagerResources:    a.cfg.ManagerResources(),
+			DefaultRuntime:      a.cfg.ManagerRuntime,
+			ControllerName:      a.cfg.ControllerName,
+			UserLanguage:        a.cfg.UserLanguage,
+			UserTimezone:        a.cfg.UserTimezone,
+			GatewayClient:       a.gateway,
 		}
 		if a.cfg.KubeMode == "embedded" {
+			if a.ossAdmin != nil && !a.cfg.UsesExternalS3() {
+				mgrReconciler.PromptMigrationStorage = a.oss
+			}
 			mgrReconciler.EmbeddedConfig = &controller.ManagerEmbeddedConfig{
 				WorkspaceDir:       a.cfg.ManagerWorkspaceDir,
 				HostShareDir:       a.cfg.HostShareDir,
@@ -665,32 +751,49 @@ func (a *App) initReconcilers(_ context.Context) error {
 	return nil
 }
 
+func (a *App) adminPasswordRotation() *credentials.AdminPasswordRotation {
+	if a.adminPasswords == nil {
+		return nil
+	}
+	return &credentials.AdminPasswordRotation{
+		Store:   a.adminPasswords,
+		Matrix:  a.matrix.(*matrix.TuwunelClient),
+		Higress: a.gateway.(*gateway.HigressClient),
+	}
+}
+
 func (a *App) initHTTPServer(_ context.Context) error {
 	a.httpServer = server.NewHTTPServer(a.cfg.HTTPAddr, server.ServerDeps{
-		Client:          a.mgr.GetClient(),
-		APIReader:       a.mgr.GetAPIReader(),
-		Backend:         a.registry,
-		Gateway:         a.gateway,
-		OSS:             a.oss,
-		STS:             a.stsService,
-		AuthMw:          a.authMw,
-		KubeMode:        a.cfg.KubeMode,
-		Namespace:       a.namespace,
-		ControllerName:  a.cfg.ControllerName,
-		SocketPath:      a.cfg.SocketPath,
-		ContainerPrefix: a.cfg.ContainerPrefix,
-		ResourcePrefix:  a.cfg.ResourcePrefix,
-		MatrixConfig:    a.cfg.MatrixConfig(),
-		MatrixClient:    a.matrix,
-		Provisioner:     a.provisioner,
+		HandoffMatrix:         a.provisioner.HandoffMatrix(),
+		Client:                a.mgr.GetClient(),
+		APIReader:             a.mgr.GetAPIReader(),
+		Backend:               a.registry,
+		Gateway:               a.gateway,
+		OSS:                   a.oss,
+		STS:                   a.stsService,
+		AuthMw:                a.authMw,
+		KubeMode:              a.cfg.KubeMode,
+		Version:               a.cfg.Version,
+		Namespace:             a.namespace,
+		ControllerName:        a.cfg.ControllerName,
+		SocketPath:            a.cfg.SocketPath,
+		ContainerPrefix:       a.cfg.ContainerPrefix,
+		ResourcePrefix:        a.cfg.ResourcePrefix,
+		MatrixConfig:          a.matrixConfig,
+		MatrixClient:          a.matrix,
+		PromptOriginPublicKey: a.cfg.PromptOriginPublicKey,
+		Provisioner:           a.provisioner,
 
-		WorkerEnvBuilder:     a.envBuilder,
-		GatewayURL:           a.cfg.WorkerEnv.AIGatewayURL,
-		DefaultWorkerRuntime: a.cfg.DefaultWorkerRuntime,
-		DefaultModel:         a.cfg.DefaultModel,
-		WorkerAgentDir:       a.cfg.WorkerAgentDir(),
-		PluginDir:            a.cfg.PluginDir(),
-		SkillScanner:         a.skillScanner,
+		AdminPasswordRotation: a.adminPasswordRotation(),
+
+		WorkerEnvBuilder:      a.envBuilder,
+		GatewayURL:            a.cfg.WorkerEnv.AIGatewayURL,
+		DefaultWorkerRuntime:  a.cfg.DefaultWorkerRuntime,
+		DefaultManagerRuntime: a.cfg.ManagerRuntime,
+		DefaultModel:          a.cfg.DefaultModel,
+		WorkerAgentDir:        a.cfg.WorkerAgentDir(),
+		PluginDir:             a.cfg.PluginDir(),
+		SkillScanner:          a.skillScanner,
 	})
 	return nil
 }
@@ -876,11 +979,13 @@ func bootstrapAdminCLIToken(ctx context.Context, prov *service.Provisioner) erro
 // backend doesn't need it.
 // Gateway selection is handled in initInfraClients via gateway.Client,
 // so this function only cares about worker runtimes (docker vs k8s).
-func buildWorkerBackends(cfg *config.Config, scheme *runtime.Scheme, remoteCache backend.RemoteClusterClientProvider) []backend.WorkerBackend {
+func buildWorkerBackends(cfg *config.Config, scheme *runtime.Scheme, remoteCache backend.RemoteClusterClientProvider, recorder record.EventRecorder) []backend.WorkerBackend {
 	var workers []backend.WorkerBackend
 
 	if cfg.KubeMode == "embedded" {
-		workers = append(workers, backend.NewDockerBackend(cfg.DockerConfig(), cfg.ContainerPrefix))
+		dockerConfig := cfg.DockerConfig()
+		dockerConfig.EventRecorder = recorder
+		workers = append(workers, backend.NewDockerBackend(dockerConfig, cfg.ContainerPrefix))
 	}
 
 	effectiveBackend := cfg.WorkerBackend

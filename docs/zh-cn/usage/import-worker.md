@@ -185,7 +185,7 @@ worker-package.zip
     "suggested_name": "my-worker",
     "model": "qwen3.5-plus",
     "runtime": "openclaw",
-    "base_image": "agentteams/worker-agent:latest",
+    "base_image": "agentteams/agentteams-harness-openclaw:latest",
     "apt_packages": ["ffmpeg", "imagemagick"],
     "pip_packages": [],
     "npm_packages": []
@@ -194,7 +194,7 @@ worker-package.zip
 ```
 
 `worker.runtime`（`openclaw`、`qwenpaw`、`copaw`（旧版兼容）或 `hermes`）会被 `agt apply worker --zip` 读取，
-显式传入的 `--runtime` 参数优先级更高。两者都没设置时由 controller 兜底（默认 `openclaw`）。
+显式传入的 `--runtime` 参数优先级更高。两者都没设置时由 controller 兜底（默认 `qwenpaw`）。
 
 ## 场景一：迁移独立运行的 OpenClaw
 
@@ -333,7 +333,7 @@ bash agentteams-apply.sh -f worker.yaml
   },
   "worker": {
     "suggested_name": "devops-worker",
-    "base_image": "agentteams/worker-agent:latest",
+    "base_image": "agentteams/agentteams-harness-openclaw:latest",
     "apt_packages": [],
     "pip_packages": [],
     "npm_packages": []

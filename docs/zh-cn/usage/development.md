@@ -13,7 +13,45 @@
 
 参见 [../../../AGENTS.md](../../../AGENTS.md) 获取完整的代码库导航指南。
 
+## 检出运行时 Harness
+
+OpenClaw Worker 源码维护在
+[agentteams-harness-openclaw](https://github.com/agentteams-group/agentteams-harness-openclaw)，
+主仓库通过 `worker/` Git 子模块固定提交。`make build-worker` 和
+`make push-worker` 会自动初始化缺失的子模块。升级 Worker 打包代码时，先更新独立仓库，
+再更新子模块提交。Manager 启动逻辑、`openclaw-base/`、平台插件和角色模板仍在主仓库维护。
+
+Hermes 运行时代码维护在
+[agentteams-harness-hermes](https://github.com/agentteams-group/agentteams-harness-hermes)，
+主仓库通过 `hermes/` Git 子模块固定其提交。克隆仓库或拉取更新后执行：
+
+```sh
+git submodule update --init --recursive
+```
+
+`make build-hermes-worker` 会自动初始化缺失的子模块。升级 Hermes 时，先更新独立仓库，
+再同时更新子模块提交和 `hack/versions.env` 中的 `HERMES_GIT_REF`。
+Helm 镜像默认值由主仓库管理；安装器默认值由官网仓库管理。
+
 ## 本地构建镜像
+
+从 Core 1.2.7 起，Harness 镜像仓库统一使用以下名称：
+
+| 运行时 | 镜像仓库名称 |
+| --- | --- |
+| OpenClaw | `agentteams-harness-openclaw` |
+| QwenPaw | `agentteams-harness-qwenpaw` |
+| Hermes | `agentteams-harness-hermes` |
+| DeepSeek Harness | `agentteams-harness-deepseek` |
+| OpenHuman | `agentteams-harness-openhuman` |
+| Codex | `agentteams-harness-codex` |
+
+Core 本地构建使用 `agentteams/` 前缀。v1.2.7 通过
+`.github/workflows/publish-harnesses.yml` 为六种 Harness 统一发布 `v1.2.7`
+标签及 amd64/arm64 镜像。Codex 源码仍独立维护。Manager 角色复用 Harness
+镜像，不再发布专用 Manager 镜像；本地 Manager 兼容构建目标仍保留。
+容器名、运行时 ID 和镜像覆盖环境变量保持不变。安装脚本及历史版本映射由
+[官网仓库](https://github.com/agentteams-group/agentteams-group.github.io)维护。
 
 所有构建都通过根目录的 `Makefile` 进行：
 
@@ -37,10 +75,10 @@ make build-hermes-worker
 make build-deepseek-harness-worker
 
 # 使用指定版本标签构建
-make build VERSION=0.1.0
+make build VERSION=local-dev
 
-# DeepSeek Harness 使用独立于主版本的 runtime 版本
-make push-deepseek-harness-worker DEEPSEEK_HARNESS_WORKER_VERSION=v0.1.0
+# 使用明确的开发标签构建本地 DeepSeek Harness 镜像
+make build-deepseek-harness-worker VERSION=local-dev
 
 # 为指定平台构建
 make build DOCKER_PLATFORM=linux/amd64
@@ -106,7 +144,7 @@ AGENTTEAMS_LLM_API_KEY="sk-xxx" make install
 
 此命令将：
 1. 构建 Manager 和 Worker 镜像（`make build`）
-2. 运行安装脚本（`install/agentteams-install.sh manager`）
+2. 运行安装脚本（`bash <(curl -fsSL https://agentteams.cloud/install.sh) manager`）
 3. 挂载容器运行时 socket 以支持直接创建 Worker
 4. 将配置保存到 `./agentteams-manager.env`
 
@@ -126,7 +164,7 @@ make install
 ### 卸载
 
 ```bash
-make uninstall   # 调用 install/agentteams-install.sh uninstall（v1.1+：controller、manager、workers、数据卷、env 等）
+make uninstall   # 调用 bash <(curl -fsSL https://agentteams.cloud/install.sh) uninstall（v1.1+：controller、manager、workers、数据卷、env 等）
 ```
 
 ### Replay（向 Manager 发送任务）
@@ -334,7 +372,7 @@ Manager 在启动时检测 socket 并设置 `AGENTTEAMS_CONTAINER_RUNTIME=socket
 # Docker
 docker run -d --name agentteams-manager \
   -v /var/run/docker.sock:/var/run/docker.sock \
-  -e AGENTTEAMS_WORKER_IMAGE=agentteams/worker-agent:latest \
+  -e AGENTTEAMS_WORKER_IMAGE=agentteams/agentteams-harness-openclaw:latest \
   ... \
   agentteams/manager:latest
 
@@ -342,7 +380,7 @@ docker run -d --name agentteams-manager \
 podman run -d --name agentteams-manager \
   -v /run/podman/podman.sock:/var/run/docker.sock \
   --security-opt label=disable \
-  -e AGENTTEAMS_WORKER_IMAGE=agentteams/worker-agent:latest \
+  -e AGENTTEAMS_WORKER_IMAGE=agentteams/agentteams-harness-openclaw:latest \
   ... \
   agentteams/manager:latest
 ```

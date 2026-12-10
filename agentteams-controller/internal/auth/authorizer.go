@@ -37,10 +37,8 @@ const (
 	ActionGateway             Action = "gateway"
 	ActionWorkspaceFilesWrite Action = "workspace-files-write"
 	// ActionSkillPublish authorizes POST /api/v1/skills (skill upload,
-	// #1221). Granted to admin (any scope) and L2 humans (own team,
-	// scope=team only); explicitly denied to manager, team leader, and
-	// worker. The scope/team refinement happens in the handler (403 for
-	// non-admin scope=deployment; 404 anti-probing for cross-team).
+	// #1221). The handler enforces scope: admin (any scope), platform
+	// Manager (deployment), and L2 human (own team).
 	ActionSkillPublish       Action = "skill-publish"
 	ActionWorkerSkillPreload Action = "worker-skill-preload"
 )
@@ -69,13 +67,6 @@ func (a *Authorizer) Authorize(caller *CallerIdentity, req AuthzRequest) error {
 
 	switch caller.Role {
 	case RoleAdmin, RoleManager:
-		// Manager is a full-access SA but does NOT participate in the
-		// team-skill paths (#1221): publishing a team skill is admin (any
-		// scope) and L2 human (own team) only — never manager, never team
-		// leader. The manager agent manages workers, not team assets.
-		if caller.Role == RoleManager && req.ResourceKind == "skills" && req.Action == ActionSkillPublish {
-			return deny(caller, req)
-		}
 		return nil // full access
 
 	case RoleTeamLeader:
@@ -135,6 +126,9 @@ func (a *Authorizer) authorizeHuman(caller *CallerIdentity, req AuthzRequest) er
 		// within their accessibleTeams scope. The middleware cannot resolve
 		// project/task -> team (empty ResourceTeam short-circuits
 		// requireSameTeam); the handler is the real team boundary.
+		if req.Action == ActionGet {
+			return nil // record handlers filter scoped reads, as for project Get
+		}
 		if req.Action == ActionUpdate {
 			return a.requireSameTeam(caller, req)
 		}
@@ -323,7 +317,7 @@ func (a *Authorizer) authorizeTeamLeader(caller *CallerIdentity, req AuthzReques
 		// cannot resolve project/task -> team (empty ResourceTeam
 		// short-circuits requireSameTeam); the handler enforces team
 		// equality after resolving the record.
-		if req.Action == ActionUpdate {
+		if req.Action == ActionGet || req.Action == ActionUpdate {
 			return a.requireSameTeam(caller, req)
 		}
 		return deny(caller, req)
@@ -359,10 +353,16 @@ func (a *Authorizer) authorizeTeamLeaderWorkerAction(caller *CallerIdentity, req
 		return a.requireSameTeam(caller, req)
 	case ActionList:
 		return nil // handler filters by team
-	case ActionCreate, ActionUpdate:
+	case ActionStatus:
 		return a.requireSameTeam(caller, req)
-	case ActionWake, ActionSleep, ActionEnsureReady, ActionReady, ActionStatus:
-		return a.requireSameTeam(caller, req)
+	case ActionReady:
+		// A Leader is also a Worker runtime and must report its own startup.
+		// This is not authority to change another Worker's lifecycle.
+		if req.ResourceName == "" {
+			return deny(caller, req)
+		}
+		return a.requireSelf(caller, req)
+	// Deployment resource writes and lifecycle control belong to Admin/Manager.
 	// ActionWorkerApproval, ActionRuntimeConfig and ActionWorkerTools
 	// deliberately fall through to deny: team leaders are READ-ONLY for
 	// worker approval, running-config, and tool settings (mirrors the
@@ -403,7 +403,7 @@ func (a *Authorizer) authorizeWorker(caller *CallerIdentity, req AuthzRequest) e
 		// that would open pause/resume/replan/complete/cancel (registered as
 		// ActionUpdate + "project" / "task") to every worker. Pinned by
 		// TestAuthorizer_ProjectMetaCommit.
-		if req.Action == ActionUpdate {
+		if req.Action == ActionUpdate || req.Action == ActionGet {
 			return a.requireSameTeam(caller, req)
 		}
 		return deny(caller, req)

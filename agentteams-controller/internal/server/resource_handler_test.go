@@ -405,7 +405,8 @@ func TestListWorkersTeamFilterIncludesTeamReferencesMembers(t *testing.T) {
 	lead := &v1beta1.Worker{}
 	lead.Name = "alpha-lead"
 	lead.Namespace = "default"
-	lead.Spec.Runtime = "copaw"
+	lead.Spec.Runtime = "codex"
+	lead.Annotations = map[string]string{v1beta1.AnnotationPromptSource: v1beta1.PromptSourceWorkspace}
 
 	dev := &v1beta1.Worker{}
 	dev.Name = "alpha-dev"
@@ -444,6 +445,9 @@ func TestListWorkersTeamFilterIncludesTeamReferencesMembers(t *testing.T) {
 	for _, w := range list.Workers {
 		if w.Team != "alpha-team" {
 			t.Fatalf("unexpected team for %s: %+v", w.Name, w)
+		}
+		if (w.PromptSource == v1beta1.PromptSourceWorkspace) != (w.Name == lead.Name) {
+			t.Fatalf("unexpected prompt source for %s: %q", w.Name, w.PromptSource)
 		}
 		roles[w.Name] = w.Role
 	}
@@ -566,6 +570,46 @@ func TestUpdateTeamMembershipAndHeartbeat(t *testing.T) {
 	}
 	if !reflect.DeepEqual(resp.WorkerMembers, updated.Spec.WorkerMembers) {
 		t.Fatalf("workerMembers = %#v, want %#v", resp.WorkerMembers, updated.Spec.WorkerMembers)
+	}
+}
+
+func TestUpdateTeamAdmin(t *testing.T) {
+	initial := &v1beta1.TeamAdminSpec{Name: "alice"}
+	for _, tc := range []struct {
+		name string
+		body string
+		want *v1beta1.TeamAdminSpec
+	}{
+		{"replace", `{"admin":{"name":"bob"}}`, &v1beta1.TeamAdminSpec{Name: "bob"}},
+		{"remove", `{"admin":null}`, nil},
+		{"omitted", `{"teamName":"Alpha"}`, initial},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			team := &v1beta1.Team{ObjectMeta: metav1.ObjectMeta{Name: "alpha-team", Namespace: "default"}, Spec: v1beta1.TeamSpec{Admin: initial}}
+			k8s := fake.NewClientBuilder().WithScheme(newServerTestScheme(t)).WithObjects(team).Build()
+			handler := NewResourceHandler(k8s, "default", nil, "", nil)
+			req := httptest.NewRequest(http.MethodPut, "/api/v1/teams/alpha-team", strings.NewReader(tc.body))
+			req.SetPathValue("name", "alpha-team")
+			rec := httptest.NewRecorder()
+			handler.UpdateTeam(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("update status = %d: %s", rec.Code, rec.Body.String())
+			}
+			var stored v1beta1.Team
+			if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(team), &stored); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(stored.Spec.Admin, tc.want) {
+				t.Fatalf("admin = %#v, want %#v", stored.Spec.Admin, tc.want)
+			}
+			var resp TeamResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(resp.Admin, tc.want) {
+				t.Fatalf("response admin = %#v, want %#v", resp.Admin, tc.want)
+			}
+		})
 	}
 }
 
@@ -816,8 +860,8 @@ func TestCreateWorkerDefaultsRuntime(t *testing.T) {
 	if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: "worker-cr", Namespace: "default"}, &stored); err != nil {
 		t.Fatalf("get created worker: %v", err)
 	}
-	if got := stored.Spec.Runtime; got != "openclaw" {
-		t.Fatalf("worker.spec.runtime = %q, want openclaw", got)
+	if got := stored.Spec.Runtime; got != "codex" {
+		t.Fatalf("worker.spec.runtime = %q, want codex", got)
 	}
 }
 

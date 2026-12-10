@@ -1588,7 +1588,7 @@ func TestHumanFiles_QuotaSamePathReplacementReservations(t *testing.T) {
 	if a1 == nil {
 		t.Fatalf("authorize h1: %d %s", status, msg)
 	}
-	token1, status, msg := h1.reserveQuota(req1.Context(), a1, "alice", "first.txt", 10, 1)
+	token1, status, _, msg := h1.reserveQuota(req1.Context(), a1, "alice", "first.txt", 10, 1)
 	if status != 0 || token1 == "" {
 		t.Fatalf("first reservation: status=%d token=%q msg=%s", status, token1, msg)
 	}
@@ -1598,7 +1598,7 @@ func TestHumanFiles_QuotaSamePathReplacementReservations(t *testing.T) {
 	if a2 == nil {
 		t.Fatalf("authorize h2: %d %s", status, msg)
 	}
-	token2, status, msg := h2.reserveQuota(req2.Context(), a2, "alice", "first.txt", 10, 1)
+	token2, status, _, msg := h2.reserveQuota(req2.Context(), a2, "alice", "first.txt", 10, 1)
 	if status != 0 || token2 == "" {
 		t.Fatalf("second reservation: status=%d token=%q msg=%s", status, token2, msg)
 	}
@@ -1647,11 +1647,11 @@ func TestHumanFiles_QuotaSamePathReplacementCommitOrder(t *testing.T) {
 	if a == nil {
 		t.Fatalf("authorize: %d %s", status, msg)
 	}
-	token1, status, msg := h.reserveQuota(req.Context(), a, "alice", "first.txt", 10, 5)
+	token1, status, _, msg := h.reserveQuota(req.Context(), a, "alice", "first.txt", 10, 5)
 	if status != 0 {
 		t.Fatalf("first reserve: %d %s", status, msg)
 	}
-	token2, status, msg := h.reserveQuota(req.Context(), a, "alice", "first.txt", 10, 1)
+	token2, status, _, msg := h.reserveQuota(req.Context(), a, "alice", "first.txt", 10, 1)
 	if status != 0 {
 		t.Fatalf("second reserve: %d %s", status, msg)
 	}
@@ -1687,7 +1687,7 @@ func TestHumanFiles_QuotaSetPreservesInFlightReservation(t *testing.T) {
 	if access == nil {
 		t.Fatalf("authorize: %d %s", status, msg)
 	}
-	token, status, msg := h1.reserveQuota(req.Context(), access, "alice", "a.txt", 0, 6)
+	token, status, _, msg := h1.reserveQuota(req.Context(), access, "alice", "a.txt", 0, 6)
 	if status != 0 || token == "" {
 		t.Fatalf("reserve: status=%d token=%q msg=%s", status, token, msg)
 	}
@@ -1882,7 +1882,7 @@ func TestHumanFiles_QuotaLargerOlderOutstandingReplacementStaysAccounted(t *test
 	if a1 == nil {
 		t.Fatalf("authorize h1: %d %s", status, msg)
 	}
-	token1, status, msg := h1.reserveQuota(req1.Context(), a1, "alice", "first.txt", 1, 10)
+	token1, status, _, msg := h1.reserveQuota(req1.Context(), a1, "alice", "first.txt", 1, 10)
 	if status != 0 || token1 == "" {
 		t.Fatalf("A reservation: status=%d token=%q msg=%s", status, token1, msg)
 	}
@@ -1893,7 +1893,7 @@ func TestHumanFiles_QuotaLargerOlderOutstandingReplacementStaysAccounted(t *test
 	if a2 == nil {
 		t.Fatalf("authorize h2: %d %s", status, msg)
 	}
-	token2, status, msg := h2.reserveQuota(req2.Context(), a2, "alice", "first.txt", 1, 1)
+	token2, status, _, msg := h2.reserveQuota(req2.Context(), a2, "alice", "first.txt", 1, 1)
 	if status != 0 || token2 == "" {
 		t.Fatalf("B reservation: status=%d token=%q msg=%s", status, token2, msg)
 	}
@@ -1999,7 +1999,7 @@ func TestHumanFiles_QuotaReverseInterleavedCommitStaysAccounted(t *testing.T) {
 	if a1 == nil {
 		t.Fatalf("authorize h1: %d %s", status, msg)
 	}
-	token1, status, msg := h1.reserveQuota(req1.Context(), a1, "alice", "first.txt", 1, 10)
+	token1, status, _, msg := h1.reserveQuota(req1.Context(), a1, "alice", "first.txt", 1, 10)
 	if status != 0 || token1 == "" {
 		t.Fatalf("A reservation: status=%d token=%q msg=%s", status, token1, msg)
 	}
@@ -2009,7 +2009,7 @@ func TestHumanFiles_QuotaReverseInterleavedCommitStaysAccounted(t *testing.T) {
 	if a2 == nil {
 		t.Fatalf("authorize h2: %d %s", status, msg)
 	}
-	token2, status, msg := h2.reserveQuota(req2.Context(), a2, "alice", "first.txt", 1, 1)
+	token2, status, _, msg := h2.reserveQuota(req2.Context(), a2, "alice", "first.txt", 1, 1)
 	if status != 0 || token2 == "" {
 		t.Fatalf("B reservation: status=%d token=%q msg=%s", status, token2, msg)
 	}
@@ -2065,7 +2065,7 @@ func TestHumanFiles_QuotaLostTokenFallback(t *testing.T) {
 	if a == nil {
 		t.Fatalf("authorize: %d %s", status, msg)
 	}
-	token, status, msg := h.reserveQuota(req.Context(), a, "alice", "a.txt", 0, 6)
+	token, status, _, msg := h.reserveQuota(req.Context(), a, "alice", "a.txt", 0, 6)
 	if status != 0 || token == "" {
 		t.Fatalf("reserve: status=%d token=%q msg=%s", status, token, msg)
 	}
@@ -2209,7 +2209,7 @@ func TestHumanFiles_QuotaStatFaultDoesNotDropInFlightCharge(t *testing.T) {
 	if access == nil {
 		t.Fatalf("authorize: %d %s", status, msg)
 	}
-	token, status, msg := h1.reserveQuota(req.Context(), access, "alice", "first.txt", 0, 6)
+	token, status, _, msg := h1.reserveQuota(req.Context(), access, "alice", "first.txt", 0, 6)
 	if status != 0 || token == "" {
 		t.Fatalf("reserve: status=%d token=%q msg=%s", status, token, msg)
 	}
@@ -2295,6 +2295,22 @@ func (c *concurrentPutOSS) GetObject(ctx context.Context, key string) ([]byte, e
 	return c.Memory.GetObject(ctx, key)
 }
 
+// OpenRange is the GET path's primitive now: a ranged/full read is opened
+// against the snapshot ETag before any byte is served. Inject the competing
+// put here, then let the fake enforce the ETag match, so the handler must
+// re-stat and serve the new version (rather than mixing A's bytes with B's
+// validator). The legacy GetObject override above remains for PUT's
+// read-modify-write path.
+func (c *concurrentPutOSS) OpenRange(ctx context.Context, key string, start, length int64, matchETag string) (io.ReadCloser, error) {
+	if !c.used && key == c.key {
+		c.used = true
+		if err := c.Memory.PutObject(ctx, c.key, c.injected); err != nil {
+			return nil, err
+		}
+	}
+	return c.Memory.OpenRange(ctx, key, start, length, matchETag)
+}
+
 // multipartETagOSS reports one key's ETag in multipart form (md5-N), which
 // cannot be verified against the body locally and forces the double-read
 // consistency fallback in readFileSnapshot.
@@ -2314,6 +2330,37 @@ func (m *multipartETagOSS) StatMeta(ctx context.Context, key string) (oss.Object
 		}
 	}
 	return meta, nil
+}
+
+// OpenRange keeps the ranged reads consistent with the overridden StatMeta:
+// the wrapper is a RangeReader (via the embedded fake), so the GET path
+// opens the fake's key bound to the ETag the stat reports — and the
+// provider-side If-Match compares the multipart form, which the bare
+// embedded fake cannot emulate (it compares the plain MD5). The slice
+// semantics mirror Memory.OpenRange for every other key.
+func (m *multipartETagOSS) OpenRange(ctx context.Context, key string, start, length int64, matchETag string) (io.ReadCloser, error) {
+	if key != m.key {
+		return m.Memory.OpenRange(ctx, key, start, length, matchETag)
+	}
+	data, err := m.Memory.GetObject(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	if matchETag != "" && matchETag != md5Hex(data)+"-3" {
+		return nil, oss.ErrPreconditionFailed
+	}
+	size := int64(len(data))
+	if start < 0 || start >= size {
+		return nil, oss.ErrRangeNotSatisfiable
+	}
+	end := size
+	if length > 0 {
+		end = start + length
+		if end > size {
+			end = size
+		}
+	}
+	return io.NopCloser(bytes.NewReader(data[start:end])), nil
 }
 
 // hfTrashIDs returns the valid trash entry ids currently present for a
@@ -2608,10 +2655,10 @@ func TestHumanFiles_PathLockExpiredLeaseCanBeStolen(t *testing.T) {
 	}
 }
 
-// TestHumanFiles_GetSnapshotHandlesMultipartETag verifies the fallback for
-// ETags that cannot be verified locally (multipart md5-N): the double-read
-// consistency check accepts a stable object and the GET still reports the
-// multipart ETag verbatim.
+// TestHumanFiles_GetSnapshotHandlesMultipartETag verifies the GET path for
+// ETags that cannot be verified locally (multipart md5-N): the stat reports
+// the multipart form, the ranged open binds to that same form, and the
+// GET still reports the multipart ETag verbatim (quoted on the wire).
 func TestHumanFiles_GetSnapshotHandlesMultipartETag(t *testing.T) {
 	base := ossfake.NewMemory()
 	ctx := context.Background()
@@ -2632,8 +2679,8 @@ func TestHumanFiles_GetSnapshotHandlesMultipartETag(t *testing.T) {
 	if !bytes.Equal(rec.Body.Bytes(), content) {
 		t.Fatalf("body = %q, want %q", rec.Body.Bytes(), content)
 	}
-	if got, want := rec.Result().Header.Get("ETag"), md5Hex(content)+"-3"; got != want {
-		t.Fatalf("ETag = %q, want the multipart form %q", got, want)
+	if got, want := rec.Result().Header.Get("ETag"), `"`+md5Hex(content)+`-3"`; got != want {
+		t.Fatalf("ETag = %q, want the quoted multipart form %q", got, want)
 	}
 }
 

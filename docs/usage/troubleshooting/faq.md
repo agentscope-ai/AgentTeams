@@ -57,7 +57,7 @@ explicit `AGENTTEAMS_VERSION`.
 To install a specific version, use the `AGENTTEAMS_VERSION` environment variable during installation:
 
 ```bash
-AGENTTEAMS_VERSION=v1.2.2 bash <(curl -sSL https://raw.githubusercontent.com/agentscope-ai/AgentTeams/main/install/agentteams-install.sh)
+AGENTTEAMS_VERSION=v1.2.2 bash <(curl -sSL https://agentteams.cloud/install.sh)
 ```
 
 ---
@@ -273,7 +273,7 @@ If installation fails, check that the folder name matches the `name` in `SKILL.m
 
 ### Distribute through the Dashboard
 
-Open **资源中心 (Resource Center) → 市场 (Marketplace)**. If the Skill is not yet in the marketplace, click **上传技能 (Upload Skill)** and upload a Skill ZIP no larger than 64 MB. Then click **分发到 Worker (Distribute to Worker)** in the target Skill's row, select one or more Workers, and click **分发到 N 个 Worker (Distribute to N Workers)**. You can also upload a ZIP directly to one Worker through **Workers → target Worker → 详情 (Details) → 上传技能包 (Upload Skill Package)**, or select existing marketplace or Nacos Skills in the **技能 (Skills)** field when creating or editing a Worker. The ZIP must contain a `SKILL.md` with `name` and `description` frontmatter.
+Open **资产中心 (Asset Center) → 技能 (Skills)**. If the Skill is not yet in the marketplace, click **上传技能 (Upload Skill)** and upload a Skill ZIP no larger than 64 MB. Then click **分发到 Worker (Distribute to Worker)** in the target Skill's row, select one or more Workers, and click **分发到 N 个 Worker (Distribute to N Workers)**. You can also upload a ZIP directly to one Worker through **成员与团队 (Members & Teams) → 团队与Agent (Teams & Agents) → target Worker → 上传技能包 (Upload Skill Package)**, or select existing marketplace or Nacos Skills in the **技能 (Skills)** field when creating or editing a Worker. The ZIP must contain a `SKILL.md` with `name` and `description` frontmatter.
 
 Do not confuse **上传技能 (Upload Skill)** in the upper-right corner of the marketplace with Worker distribution: that action only manages the Dashboard's centralized marketplace. After uploading, click **分发到 Worker (Distribute to Worker)** in the target Skill's row. After distribution, check **已分发技能 (Distributed Skills)** in Worker details and `Worker.spec.skills`. The Dashboard attempts to restart the Worker to trigger loading. If the restart is not confirmed, the files and `spec.skills` remain in place, the UI reports a partial failure, and a subsequent Controller reconcile can still make the assignment effective.
 
@@ -291,7 +291,7 @@ During installation, set or enter `AGENTTEAMS_GITHUB_TOKEN` when the installer a
 for the optional GitHub Personal Access Token:
 
 ```bash
-AGENTTEAMS_GITHUB_TOKEN=ghp_xxx bash <(curl -sSL https://raw.githubusercontent.com/agentscope-ai/AgentTeams/main/install/agentteams-install.sh)
+AGENTTEAMS_GITHUB_TOKEN=ghp_xxx bash <(curl -sSL https://agentteams.cloud/install.sh)
 ```
 
 When this variable is present, AgentTeams configures the GitHub MCP Server and
@@ -379,7 +379,7 @@ Increase Docker VM memory to at least 4 GB: Docker Desktop → Settings → Reso
 Re-run the install command and choose **delete and reinstall**:
 
 ```bash
-bash <(curl -sSL https://raw.githubusercontent.com/agentscope-ai/AgentTeams/main/install/agentteams-install.sh)
+bash <(curl -sSL https://agentteams.cloud/install.sh)
 ```
 
 When the installer detects an existing installation, it will ask how to proceed. Choosing delete will wipe the stale data and start fresh.
@@ -498,7 +498,7 @@ After creating a Worker, Manager automatically adds you and the Worker to a shar
 
 When using Element or similar clients, type `@` followed by the first letter(s) of the Worker's display name to trigger autocomplete and select the right user.
 
-Alternatively, you can click the Worker's avatar and open a **direct message** (DM) conversation. In a DM you don't need to @mention — every message triggers the Worker. Keep in mind that Manager is not in the DM room and won't see any of that conversation.
+Alternatively, you can click the Worker's avatar and open a **direct message** (DM) conversation. You can send the Worker a direct message without an @mention. Keep in mind that Manager is not in the DM room and won't see any of that conversation.
 
 ---
 
@@ -522,6 +522,19 @@ Then ask Manager to switch to that same model id, or create/update a Worker with
 that model. Do not rely on `/model list` alone as the source of available
 Higress providers; it shows the agent-side known model list, not every route
 defined in Higress.
+
+### External gateway deployments
+
+In the default embedded deployment, configure a third-party model service as an
+upstream of the bundled Higress gateway. To use an existing Higress instance with
+the Bash installer, set `AGENTTEAMS_HIGRESS_ADAPTER_MODE=external` and provide its
+gateway and Console URLs as `AGENTTEAMS_AI_GATEWAY_URL` and
+`AGENTTEAMS_AI_GATEWAY_ADMIN_URL`.
+
+For a Kubernetes deployment with an existing Alibaba Cloud AI Gateway and OSS,
+follow the [external gateway deployment guide](../deployment/kubernetes.md#11-external-ai-gateway-and-oss).
+This configuration requires a `credentialProvider` sidecar to issue scoped
+temporary credentials.
 
 ### Local models such as Ollama or LM Studio
 
@@ -687,7 +700,7 @@ The current Worker CR supports the following runtime values:
 | QwenPaw | Python | Current QwenPaw 2.x path, Python-native workflows, and data science |
 | Hermes | Python | Autonomous coding, development tasks |
 
-The Controller and CLI contain OpenHuman-related implementation, but the shipped Worker CRD enum does not accept `openhuman`. When creating a Worker through YAML or the Kubernetes API, use the four values in the table above.
+The current Worker CRD also accepts `deepseek-harness`, `openhuman`, and `codex`. See the [complete runtime/image table](../deployment/kubernetes.md#34-default-worker-runtime).
 
 ### At creation time
 
@@ -709,7 +722,7 @@ spec:
   model: qwen3.5-plus
 ```
 
-If no runtime is specified, the default set during installation (`AGENTTEAMS_DEFAULT_WORKER_RUNTIME`) is used, falling back to `openclaw`.
+If no runtime is specified, the default set during installation (`AGENTTEAMS_DEFAULT_WORKER_RUNTIME`) is used, falling back to `qwenpaw`.
 
 ### After creation
 
@@ -724,22 +737,21 @@ Manager will use the worker-management skill to trigger a container recreation. 
 
 `QwenPaw` is the current Python runtime implementation. Both `qwenpaw` and the
 legacy compatibility value `copaw` are still accepted. The local installer
-currently writes `copaw`, while the Helm Manager configuration uses `qwenpaw`;
-both Manager values start the QwenPaw-based Python implementation.
+writes `qwenpaw`; old Manager configurations using `copaw` still resolve to
+QwenPaw. Helm defaults to QwenPaw unless `manager.runtime` is overridden.
 
 For Workers, keep the runtime and image paired instead of rewriting the value
 alone: existing deployments may map `copaw` to `agentteams-copaw-worker`, while
-the newer QwenPaw path uses `agentteams-qwenpaw-worker`. The QwenPaw Manager
-image is `agentteams-manager-qwenpaw`.
+the newer QwenPaw path uses `agentteams-harness-qwenpaw`. The QwenPaw Manager
+uses the same `agentteams-harness-qwenpaw` image as its Workers in Core v1.2.7.
 
 ---
 
 ## Can I connect my own agent implementation as a Worker
 
-Not by adding an arbitrary new `spec.runtime` value. The Worker CRD currently
-accepts `openclaw`, `qwenpaw`, `copaw` (legacy), or `hermes`. Although the
-Controller and CLI contain an OpenHuman path, the CRD does not currently accept
-`openhuman`, so it cannot be used directly in Worker YAML.
+Choose a `spec.runtime` value allowed by the Worker CRD in your installed Core
+version. For example, the [v1.2.8 Worker CRD](https://github.com/agentscope-ai/AgentTeams/blob/v1.2.8/agentteams-controller/config/crd/workers.agentteams.io.yaml)
+accepts `openhuman`.
 
 For most custom Worker needs, package your role prompt, skills, dependencies,
 and optional Dockerfile as a Worker package, or set a custom image while keeping
@@ -747,17 +759,15 @@ one of the supported runtimes. See [Importing Existing Workers](../import-worker
 and the `spec.package` / `spec.image` fields in
 [Declarative Resource Management](../resource-management.md#worker-resource).
 
-Adding a completely new runtime requires code changes in the controller,
-runtime image defaults, and the corresponding agent template wiring. It is not
-a configuration-only operation.
+To integrate a different runtime, follow the [Harness integration guide](../../design/harness-integration-guide.md)
+for the adapter, Controller registration, image, and role configuration.
 
 ---
 
 ## Can AgentTeams connect to an existing Higress instance
 
-Not with `gateway.provider=higress` today. The Helm chart validates that
-`gateway.provider=higress` uses `gateway.mode=managed`, which means AgentTeams
-deploys and owns the Higress instance it uses.
+For Helm deployments, `gateway.provider=higress` requires `gateway.mode=managed`.
+AgentTeams deploys and manages that Higress instance.
 
 Do not copy an existing Higress configuration directory into the AgentTeams-managed
 Higress instance. AgentTeams reconciles the AI routes, consumers, and gateway
@@ -769,8 +779,8 @@ The supported paths are:
 - use the Higress instance managed by AgentTeams for AgentTeams traffic
 - use the external `ai-gateway` provider path where applicable
 
-Connecting to an existing self-managed Higress instance would require a separate
-external-Higress design, including gateway/console URLs, credentials, resource
+Connecting the Helm chart to an existing self-managed Higress instance would
+require a separate external-Higress design, including gateway/console URLs, credentials, resource
 naming isolation, and safeguards around existing routes and consumers.
 
 ---
@@ -811,9 +821,9 @@ container path.
 
 ## Why does Manager/Worker keep showing "typing"
 
-This is normal — it means the underlying Agent engine is actively executing. AgentTeams sets a 30-minute timeout per task, so an agent can stay in this state for up to 30 minutes while working.
+The typing indicator can stay visible while the Agent handles a turn. A long-running turn can also outlast the indicator. Check runtime logs to see what the Agent is doing.
 
-To see what the agent is actually doing, exec into the Manager or Worker container and check the session logs:
+For OpenClaw, check the session logs in the Agent's container:
 
 ```bash
 # For Manager
@@ -831,43 +841,32 @@ The `.jsonl` files in that directory are written in real time and contain the fu
 
 ## Manager/Worker not responding to messages
 
-If Manager or Worker doesn't respond to your messages, check these common causes:
+### 1. Check the message status
 
-### 1. Check if the agent is working
-
-**If there's no response and no "typing" indicator**, the agent is almost certainly **busy working**.
-
-OpenClaw limits the "typing" indicator to a maximum of **2 minutes**. If the agent's task takes longer than 2 minutes, the typing indicator stops showing even though the agent is still working.
-
-**How to confirm your message is queued**:
-- After sending a message, look for a small **"m" icon** on the right side of your message
-- This icon indicates the Manager has **read** your message
-- When you see this icon, your message is in the queue and will be processed after the current task finishes
+A read receipt marks the message as read. Use runtime diagnostics to check
+whether the Agent accepted it for execution, whether the turn ran, and whether
+the reply reached the room. Typing indicators can appear or expire during a turn,
+so use logs or available traces to check progress.
 
 ### 2. Check the chat environment
 
-**Direct message vs. group chat**:
-- In a **direct message** (DM, just you and one agent), every message triggers a response
-- In a **group chat** (2+ participants), you must **@mention the agent** for it to respond — messages without mentions are ignored
+In a group room, @mention the Agent you want to respond. In a direct message to
+that Agent, you can omit the mention.
 
-### 3. Check session status
+### 3. Collect diagnostics before retrying
 
-The session might be corrupted. Enter the Manager or Worker container and use the OpenClaw TUI to investigate:
+Record the Agent, room, Matrix event ID, message time with time zone, and the Core
+and Harness versions. Use [runtime diagnostics](../runtime-diagnosis.md) to
+correlate monitoring, logs, and any available trace for that message. A container
+can be running while a message is still waiting to execute. If logs or traces are
+unavailable, record that gap.
 
-```bash
-# Manager
-docker exec -it agentteams-manager openclaw tui
-
-# Worker (replace <worker-name> with actual container name)
-docker exec -it <worker-name> openclaw tui
-```
-
-In the TUI:
-1. Type `/sessions` to list all sessions
-2. Switch to the session for the relevant chat
-3. Try sending a message and observe if there are any errors
-
-If the session is corrupted, try sending `/new` as a standalone message in the corresponding chat in Element (or other Matrix client) to reset the session and see if that restores normal behavior.
+If you see `Message is not admitted for normal inference or tools`, the
+AgentTeams execution guard has blocked normal execution. Possible causes include
+an unverified tool result or a gap in room history. Save the relevant diagnostics
+before restarting, resending the message, or resetting the session. Verify the
+outcome of any pending tool operation before retrying it. Share only the
+diagnostic excerpts needed for the report and redact sensitive content.
 
 ---
 

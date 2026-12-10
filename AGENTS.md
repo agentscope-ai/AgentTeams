@@ -4,7 +4,7 @@ This file helps AI Agents (and human developers) quickly understand the project 
 
 ## What is AgentTeams
 
-AgentTeams is an open-source Agent Teams system that uses IM (Matrix protocol) for multi-Agent collaboration with human-in-the-loop oversight. It consists of a Manager Agent (coordinator) and Worker Agents (task executors), connected via an AI Gateway (Higress), Matrix Homeserver (Tuwunel), and HTTP file storage (MinIO or cloud OSS). Production-style deployments use the Kubernetes operator and Helm chart; local installs use Docker Compose scripts under `install/`.
+AgentTeams is an open-source Agent Teams system that uses IM (Matrix protocol) for multi-Agent collaboration with human-in-the-loop oversight. It consists of a Manager Agent (coordinator) and Worker Agents (task executors), connected via an AI Gateway (Higress), Matrix Homeserver (Tuwunel), and HTTP file storage (MinIO or cloud OSS). Production-style deployments use the Kubernetes operator and Helm chart; local installs use the website-maintained installer at `https://agentteams.cloud/install.sh` or `install.ps1` to start the embedded container stack.
 
 ## Project Structure
 
@@ -13,17 +13,18 @@ AgentTeams/
 ├── agentteams-controller/   # Kubernetes operator (Go): reconciles Worker, Manager, Team, Human CRDs
 ├── helm/                # Helm chart (K8s): Higress, Tuwunel, MinIO, controller, Manager CR, defaults
 ├── manager/             # Manager images: OpenClaw-based (Dockerfile) and QwenPaw-based (Dockerfile.qwenpaw)
-├── worker/              # OpenClaw Worker image (shared base pattern; runtime also selected at deploy time)
-├── hermes/              # Hermes Python package source (Hermes Matrix worker runtime)
-├── deepseek-harness/    # Experimental headless DeepSeek Harness Worker image and Matrix bridge
-├── openhuman/           # OpenHuman Worker image: Rust core + native Matrix (channel-matrix feature)
+├── worker/              # Pinned submodule: agentteams-group/agentteams-harness-openclaw
+├── qwenpaw/             # Pinned submodule: agentteams-group/agentteams-harness-qwenpaw
+├── hermes/              # Pinned submodule: agentteams-group/agentteams-harness-hermes
+├── deepseek-harness/    # Pinned submodule: agentteams-group/agentteams-harness-deepseek
+├── openhuman/           # Git submodule: agentteams-group/agentteams-harness-openhuman
 ├── openclaw-base/       # Base image: Ubuntu + Node.js + bundled agent assets + mcporter
 ├── shared/lib/          # Shared shell libs copied into images (agentteams-env.sh, render-skills.sh, …)
-├── install/             # Local install scripts (Docker Compose / embedded “all-in-one” stack)
+├── install/             # Install documentation, import/upgrade helpers and tests; full installer lives in website repo
 ├── scripts/             # Project-level utilities (e.g. replay-task.sh)
 ├── tests/               # Automated integration tests
 ├── docs/                # User-facing documentation
-├── design/              # Internal design notes and API specs
+│   └── design/          # Design notes and API specs under docs/design/
 ├── changelog/           # Archived release notes from earlier releases
 ├── hack/                # Maintenance helpers (e.g. image mirror scripts)
 ├── migrate/             # Optional migration helpers
@@ -39,25 +40,34 @@ Logs and local artifacts (for example replay logs) stay out of git via `.gitigno
 
 | Runtime   | Stack | Role |
 |-----------|--------|------|
-| `openclaw` | Node.js / OpenClaw (default) | Primary worker agent runtime |
+| `openclaw` | Node.js / OpenClaw | Legacy compatibility Worker runtime |
+| `qwenpaw` | Python / QwenPaw | Alternative shared Worker runtime |
+| `openhuman` | Rust / OpenHuman | Native Matrix Worker runtime |
+| `codex` | Independent Codex Harness | Default for newly created Workers; shared Manager/Worker image |
+| `claudecode` | Native Claude Agent SDK / Claude Code | Shared Manager, Leader and Worker image |
 | `copaw` (legacy) | Python / AgentScope via CoPaw | Legacy workers only (EOL; do not use for new workers) |
 | `hermes`   | Python / `hermes-worker` package | Alternative worker runtime (Matrix bridge + policies under `hermes/src/`) |
 | `deepseek-harness` | Node.js / DeepSeek Harness | Experimental headless Worker runtime pinned to a tested DSH release |
 
-**Manager runtimes** (container env `AGENTTEAMS_MANAGER_RUNTIME`, CoPaw Manager CR / Helm `manager.runtime` where applicable):
+**Manager runtimes** (container env `AGENTTEAMS_MANAGER_RUNTIME`, Manager CR / Helm `manager.runtime` where applicable):
 
 | Runtime   | Behavior |
 |-----------|-----------|
-| `openclaw` | OpenClaw gateway; primary Matrix channel uses the **message** tool pattern (see upstream OpenClaw / AgentTeams manager config). |
-| `qwenpaw` (default) | Python QwenPaw workspace; Matrix traffic uses the **`copaw channels send`** CLI (see `start-qwenpaw-manager.sh`). |
+| `openclaw` | Shared OpenClaw Worker image and entrypoint; Manager role assets and credentials are projected by the controller. |
+| `qwenpaw` (local installer default) | Shared QwenPaw Harness image and `qwenpaw-worker-entrypoint.sh`; `runtime.yaml` selects the Manager role, with TeamHarness communication and `agt` management tools. |
+| `hermes` | Shared Hermes image; Manager instructions are bound into the native system prompt and Matrix policies remain scoped to DM/group senders. |
+| `deepseek-harness` | Shared DSH image; TeamHarness selects Manager context and skills without requiring Team membership. |
+| `openhuman` | Shared OpenHuman image; native Matrix receives explicitly mentioned Manager messages across joined rooms. |
+| `codex` | Updated shared Codex image; consumes Manager prompts/skills and sender policy through the member contract; requires a Responses API route. |
+| `claudecode` | Shared Claude Code image; Manager role uses the same native SDK and standard member approval/channel policy. |
 
-Hermes, DeepSeek Harness, and OpenHuman are **Worker-only** runtimes in the API and Helm worker defaults; the Manager entrypoint in `start-manager-agent.sh` today starts **openclaw** or **qwenpaw** only.
+The supported Manager Harnesses use their Worker image and entrypoint for Manager, Leader, and Worker. Manager defaults to QwenPaw and newly created Workers default to Codex; preserve explicit runtime/image selections. Helm defaults to QwenPaw; the local installer offers QwenPaw and OpenClaw. Core v1.2.7 publishes six shared Harness images with tag `v1.2.7`, including the Worker-only Codex image, and does not publish dedicated Manager images. Use an updated Codex image explicitly for the Manager role until a release containing that support is published. The controller projects role, credentials, prompts, and policy; the Manager remains a Manager API resource. The legacy Manager selector `copaw` resolves to QwenPaw without changing the CoPaw Worker runtime. `agt message` supplies cross-room messaging when a Harness lacks a native tool. OpenClaw keeps the controller compatibility projection separate from its SDK-owned native config so SDK migrations survive controller updates.
 
-**Deployment runtime** (`AGENTTEAMS_RUNTIME`): local embedded stack vs `aliyun` vs `k8s` changes which bootstrap steps run inside the Manager container (for example Matrix registration and Higress setup are skipped or reduced in `k8s` because the controller owns them).
+**Deployment runtime** (`AGENTTEAMS_RUNTIME`): local embedded stack, `aliyun`, or `k8s` selects infrastructure and storage integration. Controller/installer infrastructure bootstrap is separate from the shared Harness entrypoints.
 
-## `manager/agent/` layout (built into Manager images)
+## `manager/agent/` layout (legacy Manager assets and current member templates)
 
-Agent-facing Markdown and skills under `manager/agent/` are copied to `/opt/agentteams/agent/` in the image and synced into the Manager workspace by `upgrade-builtins.sh`. This tree is the single source of truth for builtin prompts and skills.
+Shared Manager, Leader and Worker role content lives under `plugins/teamharness/prompts/` and `plugins/teamharness/skills/`. `make stage-agent-assets` assembles those role bundles for Controller images, including the native Worker Task lifecycle in each compatibility template. The embedded image reuses the assembled role bundles. Do not restore separate Leader business prompts or skills under `manager/agent/`; that tree retains compatibility templates, Leader identity and legacy installer assets.
 
 ```
 manager/agent/
@@ -74,25 +84,25 @@ manager/agent/
 ├── worker-agent/                # Builtin OpenClaw Worker workspace template
 ├── copaw-worker-agent/          # Builtin CoPaw Worker workspace template
 ├── hermes-worker-agent/         # Builtin Hermes Worker workspace template
-├── team-leader-agent/           # Team Leader agent template (Teams feature)
+├── team-leader-agent/           # Leader identity template; prompts/skills assembled from TeamHarness
 └── worker-skills/               # Extra worker skill templates (e.g. GitHub) pushed on demand
 ```
 
 **Which files apply at startup**
 
-- **OpenClaw Manager**: workspace copies of `AGENTS.md`, `HEARTBEAT.md`, `SOUL.md`, plus everything under `skills/` (from image builtins).
-- **CoPaw Manager**: `copaw-manager-agent/AGENTS.md` and `copaw-manager-agent/HEARTBEAT.md` are merged into the workspace copies during `upgrade-builtins.sh` when `MANAGER_RUNTIME=copaw`; **skills/** stay shared with OpenClaw Manager.
+- **Shared Managers**: Controller projects `runtime.yaml`, the common Manager prompt/skills, and native compatibility config where required. QwenPaw/DSH use TeamHarness adapters; OpenClaw, Hermes, and OpenHuman bind these assets into their native config/prompt inputs.
+- **Legacy Managers**: `upgrade-builtins.sh` retains the old OpenClaw/CoPaw workspace migration logic; current shared Harness images use their own entrypoints.
 - **Workers**: the controller (or local registry) records `runtime` per worker; init scripts materialize the matching `*-worker-agent/` tree into that worker’s storage.
 
-**Template rendering**: `shared/lib/render-skills.sh` runs from `start-manager-agent.sh` over workspace and image paths so known `${VAR}` placeholders become literal text before agents read them.
+**Legacy template rendering**: `shared/lib/render-skills.sh` runs from `start-manager-agent.sh`. Shared Harness adapters consume the Controller-written role contract instead.
 
 ## Key Entry Points
 
 ### To understand the architecture
 
 - Read [docs/design/architecture.md](docs/design/architecture.md) for system overview and component diagram
-- Read [design/design.md](design/design.md) for full product design (Chinese)
-- Read [design/poc-design.md](design/poc-design.md) for detailed implementation specs
+- Read [TeamHarness contracts](docs/design/teamharness/boundary-and-contracts.md) for runtime boundaries
+- Read the [Dashboard Guide](docs/usage/dashboard.md) for the user workspace
 
 ### Kubernetes deployment
 
@@ -106,7 +116,7 @@ manager/agent/
 
 - [Makefile](Makefile) — unified build/test/push/install/replay interface (`make help` for all targets)
 - [docs/quickstart.md](docs/quickstart.md) — end-to-end guide from zero to working team
-- [install/agentteams-install.sh](install/agentteams-install.sh) — local installation script
+- [bash <(curl -fsSL https://agentteams.cloud/install.sh)](https://agentteams.cloud/install.sh) — local installation script
 - [scripts/replay-task.sh](scripts/replay-task.sh) — send tasks to Manager via Matrix CLI
 
 ### Local full build (from source)
@@ -155,34 +165,37 @@ make build-openclaw-base DOCKER_BUILD_ARGS="--build-arg APT_MIRROR=mirrors.aliyu
 
 ### To modify the Manager container
 
-- [manager/Dockerfile](manager/Dockerfile) — OpenClaw-based Manager (from `openclaw-base`; bundles `agt` CLI from controller image)
-- [manager/Dockerfile.qwenpaw](manager/Dockerfile.qwenpaw) — QwenPaw-based Manager (Python venv + QwenPaw from PyPI; same agent tree and scripts pattern)
+- [worker/Dockerfile](https://github.com/agentteams-group/agentteams-harness-openclaw/blob/main/Dockerfile) and [worker/scripts/worker-entrypoint.sh](https://github.com/agentteams-group/agentteams-harness-openclaw/blob/main/scripts/worker-entrypoint.sh) — shared OpenClaw Harness; [manager/Dockerfile](manager/Dockerfile) is a compatibility wrapper
+- [qwenpaw/Dockerfile](https://github.com/agentteams-group/agentteams-harness-qwenpaw/blob/main/Dockerfile) — shared QwenPaw Harness for Manager, Leader, and Worker; [manager/Dockerfile.qwenpaw](manager/Dockerfile.qwenpaw) only aliases an explicitly supplied Harness image
 - [manager/supervisord.conf](manager/supervisord.conf) — process orchestration (local embedded stack)
-- [manager/scripts/init/](manager/scripts/init/) — startup: `start-manager-agent.sh` (runtime + `AGENTTEAMS_RUNTIME`), `upgrade-builtins.sh`, Higress/Matrix bootstrap where applicable
+- [hermes/](hermes/), [deepseek-harness/](deepseek-harness/), [openhuman/](openhuman/) — shared entrypoints and native Manager role bindings for the other Harnesses
+- [plugins/teamharness/prompts/manager/](plugins/teamharness/prompts/manager/) and [plugins/teamharness/skills/manager/](plugins/teamharness/skills/manager/) — common role instructions and resource-management tools
+- [manager/scripts/init/](manager/scripts/init/) — legacy startup and migration scripts, including `start-manager-agent.sh` and `upgrade-builtins.sh`
 - [manager/scripts/lib/](manager/scripts/lib/) — shared libraries (`base.sh`, `container-api.sh`, …)
 - [manager/configs/](manager/configs/) — init-time configuration templates (e.g. `manager-openclaw.json.tmpl`)
 
-The Manager **image** is an agent runtime plus scripts; Higress, Tuwunel, MinIO, and Element Web are brought up by **Helm** or **install/**, not inside the slim Manager Dockerfile unless you use the legacy all-in-one local compose layout.
+The Manager uses the selected Harness image. Higress, Tuwunel, MinIO, and Element Web are brought up by **Helm** or **install/**; embedded infrastructure runs in the Controller image.
 
 ### To modify the Worker container (OpenClaw)
 
-- [worker/Dockerfile](worker/Dockerfile) — build definition (Node.js from build stage / openclaw-base pattern)
-- [worker/scripts/worker-entrypoint.sh](worker/scripts/worker-entrypoint.sh) — startup logic
+- [worker/Dockerfile](https://github.com/agentteams-group/agentteams-harness-openclaw/blob/main/Dockerfile) — build definition (Node.js from build stage / openclaw-base pattern)
+- [worker/scripts/worker-entrypoint.sh](https://github.com/agentteams-group/agentteams-harness-openclaw/blob/main/scripts/worker-entrypoint.sh) — startup logic
 
 ### To modify the Hermes worker runtime
 
-- [hermes/](hermes/) — Python package layout under `hermes/src/` (`hermes_worker`, `hermes_matrix`, CLI)
+- [agentteams-harness-hermes](https://github.com/agentteams-group/agentteams-harness-hermes) — canonical Hermes runtime source, tests and standalone image CI
+- [hermes/](hermes/) — pinned Git submodule; run `git submodule update --init --recursive` after cloning or updating
 
 ### To modify the DeepSeek Harness worker runtime
 
 - [deepseek-harness/](deepseek-harness/) — managed image, Matrix bridge, persisted room sessions, and runtime tests
-- [plugins/teamharness/adapters/deepseek-harness/](plugins/teamharness/adapters/deepseek-harness/) — DSH-native TeamHarness adapter and compatibility checks
+- [deepseek-harness/plugins/teamharness/adapters/deepseek-harness/](https://github.com/agentteams-group/agentteams-harness-deepseek/tree/main/plugins/teamharness/adapters/deepseek-harness) — DSH-native TeamHarness adapter and compatibility checks
 
 ### To modify the OpenHuman worker runtime
 
-- [openhuman/](openhuman/) — Rust-based Worker runtime with native Matrix support (`channel-matrix` feature flag)
-- [openhuman/Dockerfile](openhuman/Dockerfile) — Multi-stage build: `rust:1.93-bookworm` → `debian:bookworm-slim`
-- [openhuman/scripts/openhuman-worker-entrypoint.sh](openhuman/scripts/openhuman-worker-entrypoint.sh) — Entrypoint: config.toml generation, MinIO sync, health check
+- [agentteams-group/agentteams-harness-openhuman](https://github.com/agentteams-group/agentteams-harness-openhuman) — independent Rust runtime integration, checked out as the `openhuman/` Git submodule
+- [openhuman/Dockerfile](https://github.com/agentteams-group/agentteams-harness-openhuman/blob/main/Dockerfile) — Build from the Harness directory with `--build-context agentteams=.` pointing to this Core checkout. Multi-stage build: `rust:1.93-bookworm` → `debian:bookworm-slim`
+- [openhuman/scripts/openhuman-worker-entrypoint.sh](https://github.com/agentteams-group/agentteams-harness-openhuman/blob/main/scripts/openhuman-worker-entrypoint.sh) — Entrypoint: config.toml generation, MinIO sync, health check
 - [manager/agent/openhuman-worker-agent/](manager/agent/openhuman-worker-agent/) — Agent template and skills
 
 ### To manage Worker containers via socket (local Docker)
@@ -208,7 +221,7 @@ In `k8s` / `aliyun` modes, Workers are created via the controller API instead of
 ### To modify Higress routing and initialization
 
 - [manager/scripts/init/setup-higress.sh](manager/scripts/init/setup-higress.sh) — route, consumer, MCP server setup (local / full console mode)
-- [design/higress-console-api.yaml](design/higress-console-api.yaml) — Higress Console API spec (OpenAPI 3.0)
+- [docs/usage/higress-gateway-api.md](docs/usage/higress-gateway-api.md) — gateway management API guide
 
 ## Technology Stack
 
@@ -219,8 +232,9 @@ In `k8s` / `aliyun` modes, Workers are created via the controller API instead of
 | Matrix Server | Tuwunel (conduwuit fork) | IM between Agents and Human |
 | Matrix Client | Element Web (optional) | Browser-based IM interface |
 | File System | MinIO or OSS | Centralized object storage for workspaces and agent state |
-| Agent Framework | OpenClaw (fork) | Default Manager/Worker runtime (Node.js gateway + Matrix plugin) |
-| Agent Framework | CoPaw (Python / AgentScope) | Alternative Manager and Worker runtime |
+| Agent Framework | OpenClaw (fork) | Legacy compatibility Manager/Worker runtime (Node.js gateway + Matrix plugin) |
+| Agent Framework | QwenPaw | Default Manager runtime; alternative Worker runtime |
+| Agent Framework | CoPaw (Python / AgentScope) | Legacy Workers only; Manager selector maps to QwenPaw |
 | Agent Framework | Hermes (`hermes-worker`) | Alternative Python Worker runtime |
 | Agent Framework | DeepSeek Harness (`@deepseek-ai/dsh`) | Experimental headless Worker runtime with room-scoped session continuation |
 | Agent Framework | OpenHuman (`openhuman-core`) | Alternative Rust Worker runtime with native Matrix |
@@ -319,10 +333,10 @@ entries, task audit history the last 50.
 |------|-----------------|------------------------|--------|
 | Token | no cap; `tokens_used` is a passive ledger | recorded only; never blocks | `plugins/teamharness/mcp/project/flow.py` |
 | Human touch | `request_attention` options ≤ 10 when provided (unique string ids); `ask_user` loop decision parks the loop in `waiting_user` | malformed requests rejected; open request must not be self-resolved | `plugins/teamharness/mcp/lifecycle/taskflow.py`, `plugins/teamharness/mcp/project/flow.py` |
-| Retry — Matrix room send | 3 retries; backoff 1.0 s × 2^attempt + 0–0.5 s jitter; `retry_after_ms` preferred; 5xx/429/network only; single `tx_id` | exhaustion logs an error and fails (raises or returns the error) | `plugins/agentteams-matrix-channel/agentteams_matrix/channel.py` |
+| Retry — Matrix room send | 3 retries; backoff 1.0 s × 2^attempt + 0–0.5 s jitter; `retry_after_ms` preferred; 5xx/429/network only; single `tx_id` | exhaustion logs an error and fails (raises or returns the error) | `qwenpaw/adapters/matrix/agentteams_matrix/channel.py` |
 | Retry — shared-storage sync | 3 attempts (backoffs 0.1 s, 0.25 s); metadata read 3 attempts | project sync returns `False`; callers must handle failure | `plugins/teamharness/mcp/artifact/sync.py` |
-| Timeout — Matrix sync | 30 s default; configurable | sync request uses the configured timeout | `plugins/agentteams-matrix-channel/agentteams_matrix/channel.py` |
-| Timeout — typing indicator | 30 s server; 25 s renewal; 120 s max duration | indicator dropped | `plugins/agentteams-matrix-channel/agentteams_matrix/channel.py` |
+| Timeout — Matrix sync | 30 s default; configurable | sync request uses the configured timeout | `qwenpaw/adapters/matrix/agentteams_matrix/channel.py` |
+| Timeout — typing indicator | 30 s server; 25 s renewal; 120 s max duration | indicator dropped | `qwenpaw/adapters/matrix/agentteams_matrix/channel.py` |
 | Timeout — LLM first content / idle | 300 s each (`AGENTTEAMS_LLM_STREAM_TIMEOUT_S`) | that wait times out; no total-stream deadline is implied | `manager/scripts/init/start-qwenpaw-manager.sh` |
 | Timeout — task attention deadline | optional; no default; caller sets `timeoutAt` | attention becomes overdue only when a deadline was provided | `plugins/teamharness/mcp/lifecycle/taskflow.py` |
 | Budget — loop iterations | simple 3 / standard 5 / full 10; explicit `iteration_budget` wins; no tier = no budget | `over_budget` flagged, work not truncated | `plugins/teamharness/mcp/common/constants.py`, `plugins/teamharness/mcp/project/flow.py` |
@@ -355,7 +369,7 @@ See [manager/scripts/init/start-manager-agent.sh](manager/scripts/init/start-man
 
 ## Verified Technical Details
 
-All technical assumptions have been verified in POC. See [design/poc-tech-verification.md](design/poc-tech-verification.md) for detailed verification results. Key findings that affect implementation:
+Check current implementation and the [architecture guide](docs/design/architecture.md) when changing these integrations. Key implementation details:
 
 - Tuwunel uses `CONDUWUIT_` env prefix (not `TUWUNEL_`)
 - Higress Console uses Session Cookie auth (not Basic Auth)

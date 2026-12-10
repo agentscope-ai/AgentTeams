@@ -24,7 +24,7 @@ spec:
                   description: Name of the AI gateway Model API to use as the LLM provider.
                 runtime:
                   type: string
-                  enum: [openclaw, copaw, qwenpaw]
+                  enum: [openclaw, copaw, qwenpaw, hermes, deepseek-harness, openhuman, codex, claudecode]
                   description: |
                     Manager runtime. When omitted the controller falls back to
                     AGENTTEAMS_MANAGER_RUNTIME (set at install time), and finally
@@ -43,6 +43,10 @@ spec:
                   items:
                     type: string
                   description: On-demand skills to enable
+                approvalMode:
+                  type: string
+                  enum: [ask, allow]
+                  description: Native tool approval mode; does not change sandbox access.
                 mcpServers:
                   type: array
                   description: MCP servers callable by the Manager via mcporter. url is the full endpoint; transport defaults to http.
@@ -50,6 +54,16 @@ spec:
                     type: object
                     required: [name, url]
                     properties:
+                      approvals:
+                        type: object
+                        required: [tools, mode]
+                        properties:
+                          tools:
+                            type: string
+                            enum: ["*"]
+                          mode:
+                            type: string
+                            enum: [ask, allow]
                       name:
                         type: string
                         description: Key in mcporter-servers.json; used by tool calls as <name>.<tool>.
@@ -160,6 +174,8 @@ spec:
             status:
               type: object
               properties:
+                ready:
+                  type: boolean
                 observedGeneration:
                   type: integer
                   format: int64

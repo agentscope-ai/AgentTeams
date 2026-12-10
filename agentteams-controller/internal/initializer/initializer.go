@@ -19,6 +19,7 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // Config holds parameters for cluster initialization.
@@ -34,6 +35,10 @@ type Config struct {
 	IsEmbedded       bool   // embedded mode: use static service sources for local services
 	AgentFSDir       string // local filesystem root for agent workspaces (embedded mode)
 	ControllerName   string // AGENTTEAMS_CONTROLLER_NAME; stamped as agentteams.io/controller label on created CRs in incluster mode
+
+	AdminPasswordPending bool
+	PersistAdminPassword func(context.Context) error
+	OnAdminCreated       func()
 
 	// Matrix AppService mode
 	AppServiceEnabled         bool
@@ -56,6 +61,15 @@ type Config struct {
 	AIStreamIdleTimeoutSeconds int
 	TuwunelURL                 string // internal Tuwunel URL, e.g. http://tuwunel:6167
 	ElementWebURL              string // internal Element Web URL (optional)
+
+	// Unified entry: when enabled the initializer registers the single
+	// front door routes (/api -> controller, /dashboard) on the gateway so
+	// clients only need one AgentTeams address.
+	UnifiedEntryEnabled bool
+	EntryInternalURL    string // single entry address shown to operators (informational)
+	EntryExternalURL    string // external address of the same entry (informational)
+	ControllerURL       string // controller root used as the /api upstream
+	DashboardURL        string // dashboard upstream served at /dashboard (optional)
 }
 
 func (c Config) managesGatewayRoutes() bool {
@@ -75,6 +89,7 @@ func (c Config) managesStorage() bool {
 // initializes storage structure, registers the admin account, sets up gateway
 // routes, and optionally creates the Manager CR.
 type Initializer struct {
+	Client  client.Client
 	OSS     oss.StorageClient
 	Matrix  matrix.Client
 	Gateway gateway.Client
@@ -105,6 +120,9 @@ func (i *Initializer) Run(ctx context.Context) error {
 		return fmt.Errorf("admin registration failed: %w", err)
 	}
 	logger.Info("admin account ready", "user", i.Config.AdminUser)
+	if err := i.ensureAdminHuman(ctx); err != nil {
+		return fmt.Errorf("admin Human registration failed: %w", err)
+	}
 
 	// Register Matrix AppService if enabled (must happen after admin is ready)
 	if i.Config.AppServiceEnabled {
@@ -121,6 +139,11 @@ func (i *Initializer) Run(ctx context.Context) error {
 			return fmt.Errorf("Gateway not ready: %w", err)
 		}
 		logger.Info("Gateway is ready")
+		if i.Config.PersistAdminPassword != nil {
+			if err := i.Config.PersistAdminPassword(ctx); err != nil {
+				return fmt.Errorf("persist administrator credential: %w", err)
+			}
+		}
 
 		if i.Config.managesGatewayRoutes() {
 			if err := i.initGatewayRoutes(ctx); err != nil {
@@ -202,10 +225,19 @@ func (i *Initializer) waitForMatrix(ctx context.Context) error {
 }
 
 func (i *Initializer) registerAdmin(ctx context.Context) error {
-	_, err := i.Matrix.EnsureUser(ctx, matrix.EnsureUserRequest{
-		Username: i.Config.AdminUser,
-		Password: i.Config.AdminPassword,
+	if i.Config.AdminPasswordPending {
+		// A provider might have applied a pending change before a timeout.
+		// Do not let bootstrap reset it to the previously configured password.
+		return nil
+	}
+	creds, err := i.Matrix.EnsureUser(ctx, matrix.EnsureUserRequest{
+		Username:             i.Config.AdminUser,
+		Password:             i.Config.AdminPassword,
+		PreventPasswordReset: i.Config.PersistAdminPassword != nil,
 	})
+	if err == nil && creds != nil && creds.Created && i.Config.OnAdminCreated != nil {
+		i.Config.OnAdminCreated()
+	}
 	return err
 }
 

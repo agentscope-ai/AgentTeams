@@ -19,7 +19,7 @@ if ! require_llm_key; then
     exit 0
 fi
 
-TEST_WORKER_RUNTIME="${AGENTTEAMS_DEFAULT_WORKER_RUNTIME:-openclaw}"
+TEST_WORKER_RUNTIME="${AGENTTEAMS_DEFAULT_WORKER_RUNTIME:-qwenpaw}"
 
 ADMIN_LOGIN=$(matrix_login "${TEST_ADMIN_USER}" "${TEST_ADMIN_PASSWORD}")
 ADMIN_TOKEN=$(echo "${ADMIN_LOGIN}" | jq -r '.access_token')
@@ -197,10 +197,10 @@ assert_not_empty "${PROJECT_ROOM}" "Project room created by Manager"
 log_info "Project room: ${PROJECT_ROOM}"
 
 case "${TEST_WORKER_RUNTIME}" in
-    openclaw) EXPECTED_WORKER_IMAGE="agentteams/worker-agent:" ;;
+    openclaw) EXPECTED_WORKER_IMAGE="agentteams/agentteams-harness-openclaw:" ;;
     copaw) EXPECTED_WORKER_IMAGE="agentteams/copaw-worker:" ;;
-    hermes) EXPECTED_WORKER_IMAGE="agentteams/hermes-worker:" ;;
-    qwenpaw) EXPECTED_WORKER_IMAGE="agentteams/qwenpaw-worker:" ;;
+    hermes) EXPECTED_WORKER_IMAGE="agentteams/agentteams-harness-hermes:" ;;
+    qwenpaw) EXPECTED_WORKER_IMAGE="agentteams/agentteams-harness-qwenpaw:" ;;
     *) EXPECTED_WORKER_IMAGE="" ;;
 esac
 

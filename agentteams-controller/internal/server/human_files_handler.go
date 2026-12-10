@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
@@ -76,6 +77,13 @@ type humanFilesHandler struct {
 	// from AGENTTEAMS_PRESIGN_TTL (Go duration) clamped to
 	// maxHumanPresignTTL.
 	presignTTL time.Duration
+	// changesPruneInterval gates the per-human change-log retention
+	// sweep; tests set it to 0 to prune on every append.
+	changesPruneInterval time.Duration
+	// changesPruneMu guards changesPruneAt, the last retention sweep per
+	// human (username -> wall-clock time).
+	changesPruneMu sync.Mutex
+	changesPruneAt map[string]time.Time
 }
 
 // NewHumanFilesHandler constructs the handler. The per-file size limit is
@@ -83,14 +91,16 @@ type humanFilesHandler struct {
 // back to the 64 MiB default.
 func NewHumanFilesHandler(k8sClient client.Client, namespace string, sc oss.StorageClient, ac *audit.Client) *humanFilesHandler {
 	h := &humanFilesHandler{
-		client:          k8sClient,
-		namespace:       namespace,
-		oss:             sc,
-		auditClient:     ac,
-		maxFileBytes:    defaultHumanFileMaxBytes,
-		presignMaxBytes: defaultHumanFilePresignMaxBytes,
-		pathLockTTL:     humanPathLockTTL,
-		presignTTL:      defaultHumanPresignTTL,
+		client:               k8sClient,
+		namespace:            namespace,
+		oss:                  sc,
+		auditClient:          ac,
+		maxFileBytes:         defaultHumanFileMaxBytes,
+		presignMaxBytes:      defaultHumanFilePresignMaxBytes,
+		pathLockTTL:          humanPathLockTTL,
+		presignTTL:           defaultHumanPresignTTL,
+		changesPruneInterval: humanChangePruneInterval,
+		changesPruneAt:       make(map[string]time.Time),
 	}
 	if v := os.Getenv("HUMAN_FILE_MAX_BYTES"); v != "" {
 		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
@@ -197,6 +207,105 @@ type trashMeta struct {
 	Role        string `json:"role"`
 	Size        int64  `json:"size"`
 	ContentType string `json:"contentType,omitempty"`
+}
+
+// humanTrashIndexPath is the per-human trash listing index: the summary of
+// every live trash entry, keyed by id. It exists because a listing reports
+// object names, sizes, and timestamps but never an entry's path or caller —
+// the summary fields only meta.json carries. One index read per listing
+// replaces one meta.json read per entry.
+//
+// It lives under .control/ (controller-owned state, outside the quota's
+// files/ + .trash/ walk, so a listing never moves usage) and it is a
+// cache: meta.json stays authoritative, so a missing, stale, or corrupt
+// index costs a meta.json read for the ids it does not cover.
+const humanTrashIndexPath = ".control/trash-index.json"
+
+// humanTrashIndexVersion is the only accepted index schema version; an
+// older or unknown version reads as an absent index (rebuilt on demand).
+const humanTrashIndexVersion = 1
+
+func humanTrashIndexKey(username string) string {
+	return humanAreaPrefix(username) + humanTrashIndexPath
+}
+
+// humanTrashIndex is the stored index body.
+type humanTrashIndex struct {
+	Version int                  `json:"version"`
+	Entries map[string]trashMeta `json:"entries"`
+}
+
+// liveTrashIDs folds a .trash/ listing into the set of live entry ids.
+// Listing rows that are not a valid entry id (the index object itself, or
+// a stray key from an out-of-band write) are ignored.
+func liveTrashIDs(infos []oss.ObjectInfo) map[string]struct{} {
+	ids := make(map[string]struct{})
+	for _, info := range infos {
+		rel := strings.TrimSuffix(info.Name, "/")
+		if rel == "" {
+			continue
+		}
+		id := rel
+		if i := strings.IndexByte(rel, '/'); i >= 0 {
+			id = rel[:i]
+		}
+		if !trashIDRegex.MatchString(id) {
+			continue
+		}
+		ids[id] = struct{}{}
+	}
+	return ids
+}
+
+// readTrashIndex returns the cached summaries for one human. A missing
+// index reads as empty; so does a body that does not parse or carries
+// another schema version (both are rebuilt by the caller). A storage
+// fault is returned so the listing can answer 503 instead of treating an
+// unreadable index as an empty one.
+func (h *humanFilesHandler) readTrashIndex(ctx context.Context, username string) (map[string]trashMeta, error) {
+	data, err := h.oss.GetObject(ctx, humanTrashIndexKey(username))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var idx humanTrashIndex
+	if err := json.Unmarshal(data, &idx); err != nil || idx.Version != humanTrashIndexVersion {
+		return nil, nil
+	}
+	if idx.Entries == nil {
+		return map[string]trashMeta{}, nil
+	}
+	return idx.Entries, nil
+}
+
+// writeTrashIndex stores the summaries for exactly the ids it is given,
+// so a rewrite also drops entries that left the trash.
+func (h *humanFilesHandler) writeTrashIndex(ctx context.Context, username string, entries map[string]trashMeta) error {
+	data, err := json.Marshal(humanTrashIndex{Version: humanTrashIndexVersion, Entries: entries})
+	if err != nil {
+		return err
+	}
+	return h.oss.PutObject(ctx, humanTrashIndexKey(username), data)
+}
+
+// upsertTrashIndexEntry records one new trash entry in the index,
+// best-effort: the entry's meta.json is already stored, so a failed index
+// write only costs the next listing one meta.json read. Listings prune
+// stale entries, so deletes need not scan the entire trash to update it.
+// Concurrent cache writes may lose summaries; listings recover missing
+// ids from authoritative meta.json objects.
+func (h *humanFilesHandler) upsertTrashIndexEntry(ctx context.Context, username, id string, m trashMeta) {
+	entries, err := h.readTrashIndex(ctx, username)
+	if err != nil {
+		return // an unreadable index is rebuilt by the next listing
+	}
+	if entries == nil {
+		entries = make(map[string]trashMeta, 1)
+	}
+	entries[id] = m
+	_ = h.writeTrashIndex(ctx, username, entries)
 }
 
 // humanFileAccess is the resolved authorization result for one request
@@ -542,18 +651,48 @@ func (h *humanFilesHandler) readFileSnapshot(ctx context.Context, key string) ([
 
 // writeHumanFileSnapshotError maps a readFileSnapshot failure to its HTTP
 // form: NotExist is a plain 404, an unstable snapshot is 503 with the
-// stable code, anything else is a storage fault.
+// stable code, a store-availability fault is 503 storage_unavailable,
+// anything else a storage 500.
 func writeHumanFileSnapshotError(w http.ResponseWriter, err error) {
-	if errors.Is(err, os.ErrNotExist) {
-		httputil.WriteError(w, http.StatusNotFound, "file not found")
-		return
-	}
 	if errors.Is(err, errHumanFileSnapshotUnstable) {
 		writeHumanFileCodedError(w, http.StatusServiceUnavailable, "snapshot_unstable",
 			"the file changed while it was being read; retry the request")
 		return
 	}
-	httputil.WriteError(w, http.StatusInternalServerError, "read file failed")
+	writeStorageError(w, err, "file not found", "read file failed")
+}
+
+// storageUnavailableBody is the stable body for every store-availability
+// fault in the human files API (D1): the object store did not answer, the
+// object's state is unknown, and the caller must retry — never treat the
+// path as absent.
+type storageUnavailableBody struct {
+	Error string `json:"error"`
+}
+
+// writeStorageUnavailable is the single 503 storage_unavailable emitter
+// for the human files API.
+func writeStorageUnavailable(w http.ResponseWriter) {
+	httputil.WriteJSON(w, http.StatusServiceUnavailable, storageUnavailableBody{Error: "storage_unavailable"})
+}
+
+// writeStorageError is the unified storage-error mapping for the human
+// files API: os.ErrNotExist is a genuine absence (404 notFoundMsg),
+// oss.ErrStorageUnavailable is 503 storage_unavailable, and everything
+// else (auth/config faults like 403 AccessDenied, NoSuchBucket, ...) is a
+// plain 500 otherMsg. The callers check the semantics this mapping must
+// never disturb — tombstone 404, anti-probing 404, If-Match 412,
+// conditional-write 503 — before reaching it.
+func writeStorageError(w http.ResponseWriter, err error, notFoundMsg, otherMsg string) {
+	if errors.Is(err, os.ErrNotExist) {
+		httputil.WriteError(w, http.StatusNotFound, notFoundMsg)
+		return
+	}
+	if errors.Is(err, oss.ErrStorageUnavailable) {
+		writeStorageUnavailable(w)
+		return
+	}
+	httputil.WriteError(w, http.StatusInternalServerError, otherMsg)
 }
 
 // humanFileTombstoneType marks a soft-deleted path. The object carries no
@@ -567,6 +706,15 @@ func isHumanFileTombstone(meta oss.ObjectMeta) bool {
 }
 
 // --- GET files (read one file or list a directory) --------------------------
+
+// serveListing runs one listing branch under the list-optimization
+// pipeline: the ETag middleware inner (validator over
+// the uncompressed JSON, so gzip and identity share one ETag) and the gzip
+// middleware outer. Only listing branches take it — readSingleFile keeps
+// its own content-bound ETag / If-Range / Range / ServeContent.
+func (h *humanFilesHandler) serveListing(w http.ResponseWriter, r *http.Request, listing func(http.ResponseWriter, *http.Request)) {
+	httputil.GzipMiddleware(httputil.ETagMiddleware(http.HandlerFunc(listing))).ServeHTTP(w, r)
+}
 
 // getFile handles GET /api/v1/humans/{name}/files/{path...}. When the path
 // is empty (the files root), ends with "/", or ?list=1 is present the
@@ -595,7 +743,9 @@ func (h *humanFilesHandler) getFile(w http.ResponseWriter, r *http.Request) {
 	username := a.human.Spec.EffectiveUsername(a.human.Name)
 
 	if rawPath == "" || strings.HasSuffix(rawPath, "/") || r.URL.Query().Has("list") {
-		h.listDirectory(w, r, a, username, rawPath)
+		h.serveListing(w, r, func(w http.ResponseWriter, r *http.Request) {
+			h.listDirectory(w, r, a, username, rawPath)
+		})
 		return
 	}
 	h.readSingleFile(w, r, a, username, rawPath)
@@ -617,25 +767,52 @@ func (h *humanFilesHandler) readSingleFile(w http.ResponseWriter, r *http.Reques
 	}
 	ctx := r.Context()
 	key := humanFilesPrefix(username) + rel
-	// The bytes and the ETag must come from one consistent snapshot: an
-	// independent GetObject+StatMeta pair could straddle a concurrent PUT
-	// and hand the client "A's bytes + B's ETag", whose If-Match write
-	// would then silently clobber the never-seen B.
-	data, meta, err := h.readFileSnapshot(ctx, key)
+
+	// One StatMeta prices the answer (304 / 416 / 404 need only it); the
+	// bytes stream lazily against the same snapshot, bound to its ETag,
+	// so the GET path never double-reads the object. The consistency the
+	// old snapshot double-read guaranteed (served bytes and served
+	// validator from one version) is carried by the ETag-bound open: a
+	// concurrent writer moves the ETag, the open 412s, and the request
+	// re-stats — or answers 503 snapshot_unstable — never mixed bytes.
+	rep, seeker, notModified, err := h.openForRead(ctx, r, key, rel)
 	if err != nil {
-		writeHumanFileSnapshotError(w, err)
+		h.writeReadError(w, rep, err)
 		return
 	}
-	if isHumanFileTombstone(meta) {
-		httputil.WriteError(w, http.StatusNotFound, "file not found")
+
+	hdr := w.Header()
+	if notModified {
+		// Revalidation hit: the validators of the current
+		// representation, no body (RFC 9110 §15.4.5).
+		if rep.etag != "" {
+			hdr.Set("ETag", httputil.EtagQuoted(rep.etag))
+		}
+		hdr.Set("Cache-Control", httputil.ETagCacheControl)
+		hdr.Set("Vary", "Authorization")
+		w.WriteHeader(http.StatusNotModified)
 		return
 	}
-	if meta.ETag != "" {
-		w.Header().Set("ETag", meta.ETag)
+
+	if rep.etag != "" {
+		hdr.Set("ETag", httputil.EtagQuoted(rep.etag))
 	}
-	w.Header().Set("Content-Type", contentTypeForName(rel))
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(data)
+	hdr.Set("Cache-Control", httputil.ETagCacheControl)
+	hdr.Set("Vary", "Authorization")
+	hdr.Set("Accept-Ranges", "bytes")
+	hdr.Set("Content-Type", rep.contentType)
+
+	// ServeContent does not close the reader; release the SDK stream on
+	// success, client disconnect and panic alike.
+	if seeker != nil {
+		defer func() { _ = seeker.Close() }()
+	}
+
+	// ServeContent owns the content from here on (206/416, Content-Range,
+	// Content-Length); If-None-Match and If-Range were resolved — or the
+	// headers stripped — in openForRead, so its internal condition
+	// evaluation never sees them.
+	http.ServeContent(w, r, rel, rep.modTime, seeker)
 }
 
 // presignFile handles GET .../files/{path}?presign=1 (#1475 PR-4): it mints
@@ -657,11 +834,7 @@ func (h *humanFilesHandler) presignFile(w http.ResponseWriter, r *http.Request, 
 
 	meta, err := h.oss.StatMeta(ctx, key)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			httputil.WriteError(w, http.StatusNotFound, "file not found")
-			return
-		}
-		httputil.WriteError(w, http.StatusInternalServerError, "stat file failed")
+		writeStorageError(w, err, "file not found", "stat file failed")
 		return
 	}
 	if isHumanFileTombstone(meta) {
@@ -682,6 +855,10 @@ func (h *humanFilesHandler) presignFile(w http.ResponseWriter, r *http.Request, 
 				Error:  "presign_unsupported",
 				Reason: "storage endpoint is not caller-reachable; set AGENTTEAMS_FS_PUBLIC_ENDPOINT or use the streamed GET",
 			})
+			return
+		}
+		if errors.Is(err, oss.ErrStorageUnavailable) {
+			writeStorageUnavailable(w)
 			return
 		}
 		httputil.WriteError(w, http.StatusInternalServerError, "presign failed")
@@ -714,7 +891,7 @@ func (h *humanFilesHandler) listDirectory(w http.ResponseWriter, r *http.Request
 	}
 	infos, err := h.oss.ListObjectsDetailed(ctx, prefix)
 	if err != nil {
-		httputil.WriteError(w, http.StatusInternalServerError, "list directory failed")
+		writeStorageError(w, err, "list directory failed", "list directory failed")
 		return
 	}
 	entries := make(map[string]*humanFileEntry)
@@ -906,7 +1083,7 @@ func (h *humanFilesHandler) listRecursiveFiles(w http.ResponseWriter, r *http.Re
 	for {
 		infos, nextKey, err := h.oss.ListObjectsRecursive(ctx, prefix, startAfter, limit)
 		if err != nil {
-			httputil.WriteError(w, http.StatusInternalServerError, "list files failed")
+			writeStorageError(w, err, "list files failed", "list files failed")
 			return
 		}
 		entries := make([]humanFileRecursiveEntry, 0, len(infos))
@@ -998,6 +1175,10 @@ func (h *humanFilesHandler) putFile(w http.ResponseWriter, r *http.Request) {
 				"storage provider does not support conditional writes; the path lease cannot be taken (fail closed)")
 			return
 		}
+		if errors.Is(err, oss.ErrStorageUnavailable) {
+			writeStorageUnavailable(w)
+			return
+		}
 		httputil.WriteError(w, http.StatusInternalServerError, "acquire path lease failed")
 		return
 	}
@@ -1025,15 +1206,22 @@ func (h *humanFilesHandler) putFile(w http.ResponseWriter, r *http.Request) {
 			oldSize = meta.Size
 		}
 	} else if !errors.Is(merr, os.ErrNotExist) {
-		httputil.WriteError(w, http.StatusInternalServerError, "stat file failed")
+		writeStorageError(w, merr, "stat file failed", "stat file failed")
 		return
 	}
-	reservedToken, status, msg := h.reserveQuota(ctx, a, username, rel, oldSize, int64(len(data)))
+	reservedToken, status, code, msg := h.reserveQuota(ctx, a, username, rel, oldSize, int64(len(data)))
 	if status != 0 {
-		switch status {
-		case http.StatusRequestEntityTooLarge:
+		switch {
+		case status == http.StatusRequestEntityTooLarge:
 			writeHumanFileCodedError(w, status, "quota_exceeded", msg)
-		case http.StatusServiceUnavailable:
+		case status == http.StatusServiceUnavailable && code == "storage_unavailable":
+			// The ledger could not be read or written: the store did not
+			// answer, so the write is refused as a retryable 503 — never
+			// a 500 (not retryable by the sync contract) and never a 404.
+			writeStorageUnavailable(w)
+			h.recordAudit(ctx, a, "human_file_write_blocked",
+				"path", "files/"+rel, "size", len(data), "reason", "storage_unavailable")
+		case status == http.StatusServiceUnavailable:
 			// The storage provider rejected the atomic ledger write
 			// (501/NotImplemented): without it the quota cannot be
 			// reserved, so the write is refused rather than applied
@@ -1062,6 +1250,12 @@ func (h *humanFilesHandler) putFile(w http.ResponseWriter, r *http.Request) {
 	// mutating the file. The lease object is CAS-released, never deleted, so
 	// this read can tell "still mine" from "replaced by a successor".
 	if verr := lock.Verify(ctx); verr != nil {
+		if errors.Is(verr, oss.ErrStorageUnavailable) {
+			// The fence read itself failed because the store did not
+			// answer: report the availability fault, not a takeover.
+			writeStorageUnavailable(w)
+			return
+		}
 		writeHumanFileCodedError(w, http.StatusConflict, "lease_lost",
 			"the path lease was taken over by another operation; nothing was written")
 		return
@@ -1077,7 +1271,7 @@ func (h *humanFilesHandler) putFile(w http.ResponseWriter, r *http.Request) {
 				"If-Match failed: the file does not exist")
 			return
 		case merr != nil:
-			httputil.WriteError(w, http.StatusInternalServerError, "stat file failed")
+			writeStorageError(w, merr, "stat file failed", "stat file failed")
 			return
 		case isHumanFileTombstone(meta):
 			// A soft delete leaves the path as a zero-byte tombstone,
@@ -1091,16 +1285,31 @@ func (h *humanFilesHandler) putFile(w http.ResponseWriter, r *http.Request) {
 				"If-Match failed: the file does not exist")
 			return
 		case meta.ETag != "":
-			if meta.ETag != match {
+			// Compare the bare form: a client echoing the quoted ETag
+			// straight back from a GET must not 412 (the single
+			// validator source is the storage form, normalized once).
+			if httputil.BareETag(meta.ETag) != httputil.BareETag(match) {
 				writeHumanFileCodedError(w, http.StatusPreconditionFailed, "etag_mismatch",
 					"If-Match failed: the file changed since it was read")
 				return
 			}
 		}
-		if err := h.oss.PutObjectIfMatch(ctx, key, data, match); err != nil {
+		// Pass the storage form down: the object's current ETag when the
+		// backend reports one (exactly what the comparison checked), the
+		// normalized client value otherwise (a backend without ETags
+		// accepts any validator).
+		matchETag := httputil.BareETag(match)
+		if meta.ETag != "" {
+			matchETag = httputil.BareETag(meta.ETag)
+		}
+		if err := h.oss.PutObjectIfMatch(ctx, key, data, matchETag); err != nil {
 			if errors.Is(err, oss.ErrPreconditionFailed) {
 				writeHumanFileCodedError(w, http.StatusPreconditionFailed, "etag_mismatch",
 					"If-Match failed: the file changed since it was read")
+				return
+			}
+			if errors.Is(err, oss.ErrStorageUnavailable) {
+				writeStorageUnavailable(w)
 				return
 			}
 			httputil.WriteError(w, http.StatusInternalServerError, "write file failed")
@@ -1110,6 +1319,10 @@ func (h *humanFilesHandler) putFile(w http.ResponseWriter, r *http.Request) {
 		h.commitQuota(ctx, username, rel, reservedToken)
 	} else {
 		if err := h.oss.PutObject(ctx, key, data); err != nil {
+			if errors.Is(err, oss.ErrStorageUnavailable) {
+				writeStorageUnavailable(w)
+				return
+			}
 			httputil.WriteError(w, http.StatusInternalServerError, "write file failed")
 			return
 		}
@@ -1124,6 +1337,10 @@ func (h *humanFilesHandler) putFile(w http.ResponseWriter, r *http.Request) {
 	// than an ETag that would silently authorize a future If-Match.
 	snapData, snapMeta, serr := h.readFileSnapshot(ctx, key)
 	if serr != nil {
+		if errors.Is(serr, oss.ErrStorageUnavailable) {
+			writeStorageUnavailable(w)
+			return
+		}
 		httputil.WriteError(w, http.StatusInternalServerError, "confirm file write failed")
 		return
 	}
@@ -1133,6 +1350,12 @@ func (h *humanFilesHandler) putFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	etag := snapMeta.ETag
+	h.appendHumanChange(ctx, username, humanChangeEntry{
+		Op:   "put",
+		Path: "files/" + rel,
+		Size: int64(len(data)),
+		ETag: etag,
+	})
 	h.recordAudit(ctx, a, "human_file_write",
 		"path", "files/"+rel, "size", len(data), "etag", etag)
 	httputil.WriteJSON(w, http.StatusOK, map[string]any{
@@ -1185,6 +1408,10 @@ func (h *humanFilesHandler) deleteFile(w http.ResponseWriter, r *http.Request) {
 				"storage provider does not support conditional writes; the path lease cannot be taken (fail closed)")
 			return
 		}
+		if errors.Is(err, oss.ErrStorageUnavailable) {
+			writeStorageUnavailable(w)
+			return
+		}
 		httputil.WriteError(w, http.StatusInternalServerError, "acquire path lease failed")
 		return
 	}
@@ -1226,11 +1453,19 @@ func (h *humanFilesHandler) deleteFile(w http.ResponseWriter, r *http.Request) {
 	// between leaves the file readable (at worst with a recoverable trash
 	// copy) — never both gone.
 	if err := h.oss.PutObject(ctx, trashPrefix+"meta.json", metaJSON); err != nil {
+		if errors.Is(err, oss.ErrStorageUnavailable) {
+			writeStorageUnavailable(w)
+			return
+		}
 		httputil.WriteError(w, http.StatusInternalServerError, "write trash metadata failed")
 		return
 	}
 	if err := h.oss.PutObject(ctx, trashPrefix+"content", data); err != nil {
 		_ = h.oss.DeleteObject(ctx, trashPrefix+"meta.json") // roll back the partial entry
+		if errors.Is(err, oss.ErrStorageUnavailable) {
+			writeStorageUnavailable(w)
+			return
+		}
 		httputil.WriteError(w, http.StatusInternalServerError, "write trash content failed")
 		return
 	}
@@ -1253,6 +1488,10 @@ func (h *humanFilesHandler) deleteFile(w http.ResponseWriter, r *http.Request) {
 	case merr != nil:
 		_ = h.oss.DeleteObject(ctx, trashPrefix+"content")
 		_ = h.oss.DeleteObject(ctx, trashPrefix+"meta.json")
+		if errors.Is(merr, oss.ErrStorageUnavailable) {
+			writeStorageUnavailable(w)
+			return
+		}
 		httputil.WriteError(w, http.StatusInternalServerError, "stat file failed")
 		return
 	case !strings.EqualFold(fresh.ETag, snapMeta.ETag):
@@ -1265,6 +1504,10 @@ func (h *humanFilesHandler) deleteFile(w http.ResponseWriter, r *http.Request) {
 		if verr := lock.Verify(ctx); verr != nil {
 			_ = h.oss.DeleteObject(ctx, trashPrefix+"content")
 			_ = h.oss.DeleteObject(ctx, trashPrefix+"meta.json")
+			if errors.Is(verr, oss.ErrStorageUnavailable) {
+				writeStorageUnavailable(w)
+				return
+			}
 			writeHumanFileCodedError(w, http.StatusConflict, "lease_lost",
 				"the path lease was taken over by another operation; nothing was deleted")
 			return
@@ -1282,13 +1525,29 @@ func (h *humanFilesHandler) deleteFile(w http.ResponseWriter, r *http.Request) {
 					"the file changed since it was read; nothing was deleted")
 				return
 			}
+			if errors.Is(err, oss.ErrStorageUnavailable) {
+				writeStorageUnavailable(w)
+				return
+			}
 			httputil.WriteError(w, http.StatusInternalServerError,
 				"remove original failed; the file is preserved in the trash and may still be readable")
 			return
 		}
+		// Only this request's own successful soft delete is recorded: the
+		// ErrNotExist fall-through above means a concurrent delete won and
+		// recorded its own entry.
+		h.appendHumanChange(ctx, username, humanChangeEntry{
+			Op:   "delete",
+			Path: "files/" + rel,
+			Size: int64(len(data)),
+			ETag: snapMeta.ETag,
+		})
 	}
 	h.recordAudit(ctx, a, "human_file_delete",
 		"path", "files/"+rel, "size", len(data), "trashId", trashID)
+	// Cache the entry just archived for the trash listing (best-effort;
+	// meta.json stays authoritative).
+	h.upsertTrashIndexEntry(ctx, username, trashID, m)
 	httputil.WriteJSON(w, http.StatusOK, map[string]any{"trashId": trashID})
 }
 
@@ -1296,6 +1555,15 @@ func (h *humanFilesHandler) deleteFile(w http.ResponseWriter, r *http.Request) {
 
 // listTrash handles GET /api/v1/humans/{name}/trash. Entries are newest
 // first (the trash id is time-prefixed).
+//
+// The whole recycle bin is enumerated by one listing, and the summaries
+// come from the per-human index: one listing plus one index read answers
+// any number of entries. Ids the index does not cover (a deployment
+// upgraded from before the index existed, or a delete whose best-effort
+// index write failed) are resolved individually from their meta.json and
+// folded back into the index, so the next listing is covered again. A
+// meta.json read that fails for a reason other than availability leaves
+// that entry with empty fields — the pre-index degradation, per item.
 func (h *humanFilesHandler) listTrash(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	a, status, msg := h.authorizeHumanFile(r.Context(), name, "", false, false)
@@ -1308,32 +1576,65 @@ func (h *humanFilesHandler) listTrash(w http.ResponseWriter, r *http.Request) {
 	prefix := humanTrashPrefix(username)
 	infos, err := h.oss.ListObjectsDetailed(ctx, prefix)
 	if err != nil {
-		httputil.WriteError(w, http.StatusInternalServerError, "list trash failed")
+		writeStorageError(w, err, "list trash failed", "list trash failed")
 		return
 	}
-	ids := make(map[string]struct{})
-	for _, info := range infos {
-		rel := strings.TrimSuffix(info.Name, "/")
-		if rel == "" {
+	ids := liveTrashIDs(infos)
+	cached, err := h.readTrashIndex(ctx, username)
+	if err != nil {
+		if errors.Is(err, oss.ErrStorageUnavailable) {
+			// A listing whose entries cannot be verified answers the
+			// availability fault, not a 200 with empty fields.
+			writeStorageUnavailable(w)
+			return
+		}
+		cached = nil // any other index fault degrades to per-entry reads
+	}
+	metas := make(map[string]trashMeta, len(ids))
+	missing := make([]string, 0, len(ids))
+	for id := range ids {
+		if m, ok := cached[id]; ok {
+			metas[id] = m
 			continue
 		}
-		id := rel
-		if i := strings.IndexByte(rel, '/'); i >= 0 {
-			id = rel[:i]
-		}
-		if !trashIDRegex.MatchString(id) {
+		missing = append(missing, id)
+	}
+	sort.Strings(missing) // deterministic read order for a deterministic response
+	resolved := 0
+	for _, id := range missing {
+		data, gerr := h.oss.GetObject(ctx, prefix+id+"/meta.json")
+		if gerr != nil {
+			if errors.Is(gerr, oss.ErrStorageUnavailable) {
+				writeStorageUnavailable(w)
+				return
+			}
+			// Any other read error keeps the entry with empty fields and
+			// out of the index, so a later listing retries it.
 			continue
 		}
-		ids[id] = struct{}{}
+		var m trashMeta
+		if json.Unmarshal(data, &m) != nil {
+			continue
+		}
+		metas[id] = m
+		resolved++
+	}
+	if resolved > 0 || len(cached) != len(metas) {
+		// Best-effort refill: the entries above are already resolved, and
+		// only the ids in this listing are stored (the write prunes any
+		// summary whose entry has left the trash).
+		_ = h.writeTrashIndex(ctx, username, metas)
 	}
 	out := make([]trashEntry, 0, len(ids))
 	for id := range ids {
-		e := trashEntry{ID: id}
-		if data, gerr := h.oss.GetObject(ctx, prefix+id+"/meta.json"); gerr == nil {
-			var m trashMeta
-			if json.Unmarshal(data, &m) == nil {
-				e.Path, e.Size, e.DeletedAt, e.Caller, e.Role = m.Path, m.Size, m.DeletedAt, m.Caller, m.Role
-			}
+		m := metas[id]
+		e := trashEntry{
+			ID:        id,
+			Path:      m.Path,
+			Size:      m.Size,
+			DeletedAt: m.DeletedAt,
+			Caller:    m.Caller,
+			Role:      m.Role,
 		}
 		if !a.isAdmin && !a.isManager && !a.isSelf {
 			rel, ok := strings.CutPrefix(e.Path, "files/")
@@ -1383,6 +1684,10 @@ func (h *humanFilesHandler) restoreTrash(w http.ResponseWriter, r *http.Request)
 				"storage provider does not support conditional writes; the trash entry lease cannot be taken (fail closed)")
 			return
 		}
+		if errors.Is(err, oss.ErrStorageUnavailable) {
+			writeStorageUnavailable(w)
+			return
+		}
 		httputil.WriteError(w, http.StatusInternalServerError, "acquire path lease failed")
 		return
 	}
@@ -1390,11 +1695,7 @@ func (h *humanFilesHandler) restoreTrash(w http.ResponseWriter, r *http.Request)
 
 	metaData, err := h.oss.GetObject(ctx, trashPrefix+"meta.json")
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			httputil.WriteError(w, http.StatusNotFound, "trash entry not found")
-			return
-		}
-		httputil.WriteError(w, http.StatusInternalServerError, "read trash metadata failed")
+		writeStorageError(w, err, "trash entry not found", "read trash metadata failed")
 		return
 	}
 	var m trashMeta
@@ -1404,11 +1705,7 @@ func (h *humanFilesHandler) restoreTrash(w http.ResponseWriter, r *http.Request)
 	}
 	content, err := h.oss.GetObject(ctx, trashPrefix+"content")
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			httputil.WriteError(w, http.StatusNotFound, "trash content not found")
-			return
-		}
-		httputil.WriteError(w, http.StatusInternalServerError, "read trash content failed")
+		writeStorageError(w, err, "trash content not found", "read trash content failed")
 		return
 	}
 	// Defense against a tampered meta.json: the recorded path must still
@@ -1460,6 +1757,10 @@ func (h *humanFilesHandler) restoreTrash(w http.ResponseWriter, r *http.Request)
 				"storage provider does not support conditional writes; the path lease cannot be taken (fail closed)")
 			return
 		}
+		if errors.Is(err, oss.ErrStorageUnavailable) {
+			writeStorageUnavailable(w)
+			return
+		}
 		httputil.WriteError(w, http.StatusInternalServerError, "acquire path lease failed")
 		return
 	}
@@ -1483,6 +1784,10 @@ func (h *humanFilesHandler) restoreTrash(w http.ResponseWriter, r *http.Request)
 		}
 	case errors.Is(serr, os.ErrNotExist):
 	default:
+		if errors.Is(serr, oss.ErrStorageUnavailable) {
+			writeStorageUnavailable(w)
+			return
+		}
 		httputil.WriteError(w, http.StatusInternalServerError, "stat restore target failed")
 		return
 	}
@@ -1504,6 +1809,10 @@ func (h *humanFilesHandler) restoreTrash(w http.ResponseWriter, r *http.Request)
 	// mutating the file. The lease object is CAS-released, never deleted, so
 	// this read can tell "still mine" from "replaced by a successor".
 	if verr := lock.Verify(ctx); verr != nil {
+		if errors.Is(verr, oss.ErrStorageUnavailable) {
+			writeStorageUnavailable(w)
+			return
+		}
 		writeHumanFileCodedError(w, http.StatusConflict, "lease_lost",
 			"the path lease was taken over by another operation; nothing was written")
 		return
@@ -1520,10 +1829,18 @@ func (h *humanFilesHandler) restoreTrash(w http.ResponseWriter, r *http.Request)
 				"trash entry is no longer available; retry")
 			return
 		}
+		if errors.Is(serr, oss.ErrStorageUnavailable) {
+			writeStorageUnavailable(w)
+			return
+		}
 		httputil.WriteError(w, http.StatusInternalServerError, "stat trash entry failed")
 		return
 	}
 	if verr := trashLock.Verify(ctx); verr != nil {
+		if errors.Is(verr, oss.ErrStorageUnavailable) {
+			writeStorageUnavailable(w)
+			return
+		}
 		writeHumanFileCodedError(w, http.StatusConflict, "lease_lost",
 			"the trash entry lease was taken over by another operation; nothing was written")
 		return
@@ -1546,6 +1863,10 @@ func (h *humanFilesHandler) restoreTrash(w http.ResponseWriter, r *http.Request)
 					"a file already exists at the restore target")
 				return
 			}
+			if errors.Is(werr, oss.ErrStorageUnavailable) {
+				writeStorageUnavailable(w)
+				return
+			}
 			httputil.WriteError(w, http.StatusInternalServerError, "write restored file failed")
 			return
 		}
@@ -1559,6 +1880,10 @@ func (h *humanFilesHandler) restoreTrash(w http.ResponseWriter, r *http.Request)
 		case errors.Is(serr, os.ErrNotExist):
 			// Deleted between the stats: recreate as a fresh object.
 		case serr != nil:
+			if errors.Is(serr, oss.ErrStorageUnavailable) {
+				writeStorageUnavailable(w)
+				return
+			}
 			httputil.WriteError(w, http.StatusInternalServerError, "stat restore target failed")
 			return
 		case !strings.EqualFold(fresh.ETag, existingETag):
@@ -1567,6 +1892,10 @@ func (h *humanFilesHandler) restoreTrash(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		if err := h.oss.PutObject(ctx, target, content); err != nil {
+			if errors.Is(err, oss.ErrStorageUnavailable) {
+				writeStorageUnavailable(w)
+				return
+			}
 			httputil.WriteError(w, http.StatusInternalServerError, "write restored file failed")
 			return
 		}
@@ -1597,6 +1926,12 @@ func (h *humanFilesHandler) restoreTrash(w http.ResponseWriter, r *http.Request)
 				"human", username, "trashId", id, "size", existingSize)
 		}
 	}
+	h.appendHumanChange(ctx, username, humanChangeEntry{
+		Op:   "restore",
+		Path: "files/" + rel,
+		Size: int64(len(content)),
+		ETag: md5Hex(content),
+	})
 	h.recordAudit(ctx, a, "human_trash_restore",
 		"path", "files/"+rel, "size", len(content), "trashId", id, "overwrite", override)
 	httputil.WriteJSON(w, http.StatusOK, map[string]any{
@@ -1640,6 +1975,10 @@ func (h *humanFilesHandler) purgeTrash(w http.ResponseWriter, r *http.Request) {
 				"storage provider does not support conditional writes; the trash entry lease cannot be taken (fail closed)")
 			return
 		}
+		if errors.Is(err, oss.ErrStorageUnavailable) {
+			writeStorageUnavailable(w)
+			return
+		}
 		httputil.WriteError(w, http.StatusInternalServerError, "acquire path lease failed")
 		return
 	}
@@ -1649,10 +1988,18 @@ func (h *humanFilesHandler) purgeTrash(w http.ResponseWriter, r *http.Request) {
 	if data, err := h.oss.GetObject(ctx, trashPrefix+"meta.json"); err == nil {
 		_ = json.Unmarshal(data, &m)
 	} else if !errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, oss.ErrStorageUnavailable) {
+			writeStorageUnavailable(w)
+			return
+		}
 		httputil.WriteError(w, http.StatusInternalServerError, "read trash metadata failed")
 		return
 	}
 	if serr := h.oss.Stat(ctx, trashPrefix+"content"); serr != nil && !errors.Is(serr, os.ErrNotExist) {
+		if errors.Is(serr, oss.ErrStorageUnavailable) {
+			writeStorageUnavailable(w)
+			return
+		}
 		httputil.WriteError(w, http.StatusInternalServerError, "stat trash entry failed")
 		return
 	}
@@ -1668,6 +2015,10 @@ func (h *humanFilesHandler) purgeTrash(w http.ResponseWriter, r *http.Request) {
 	// be written back; abort without deleting and without touching the
 	// ledger.
 	if verr := trashLock.Verify(ctx); verr != nil {
+		if errors.Is(verr, oss.ErrStorageUnavailable) {
+			writeStorageUnavailable(w)
+			return
+		}
 		writeHumanFileCodedError(w, http.StatusConflict, "lease_lost",
 			"the trash entry lease was taken over by another operation; nothing was deleted")
 		return
@@ -1681,10 +2032,18 @@ func (h *humanFilesHandler) purgeTrash(w http.ResponseWriter, r *http.Request) {
 				"trash entry is no longer available; retry")
 			return
 		}
+		if errors.Is(serr, oss.ErrStorageUnavailable) {
+			writeStorageUnavailable(w)
+			return
+		}
 		httputil.WriteError(w, http.StatusInternalServerError, "stat trash entry failed")
 		return
 	}
 	if err := h.oss.DeletePrefix(ctx, trashPrefix); err != nil {
+		if errors.Is(err, oss.ErrStorageUnavailable) {
+			writeStorageUnavailable(w)
+			return
+		}
 		httputil.WriteError(w, http.StatusInternalServerError, "purge trash entry failed")
 		return
 	}
@@ -1702,6 +2061,15 @@ func (h *humanFilesHandler) purgeTrash(w http.ResponseWriter, r *http.Request) {
 	} else {
 		log.FromContext(ctx).Info("warning: trash purge deleted the entry but lost the entry lease before the ledger release; the bytes stay counted (conservative overstate)",
 			"human", username, "trashId", id, "size", m.Size)
+	}
+	// A degenerate entry without a recorded path is not surfaced in the
+	// change feed; the purge itself (and its audit) still happens.
+	if m.Path != "" {
+		h.appendHumanChange(ctx, username, humanChangeEntry{
+			Op:   "purge",
+			Path: m.Path,
+			Size: m.Size,
+		})
 	}
 	h.recordAudit(ctx, a, "human_trash_purge",
 		"path", m.Path, "size", m.Size, "trashId", id)
@@ -1802,7 +2170,7 @@ func (h *humanFilesHandler) getQuota(w http.ResponseWriter, r *http.Request) {
 	username := a.human.Spec.EffectiveUsername(a.human.Name)
 	used, err := h.usedBytes(r.Context(), username)
 	if err != nil {
-		httputil.WriteError(w, http.StatusInternalServerError, "compute usage failed")
+		writeStorageError(w, err, "compute usage failed", "compute usage failed")
 		return
 	}
 	httputil.WriteJSON(w, http.StatusOK, humanQuotaResponse{
@@ -1856,6 +2224,10 @@ func (h *humanFilesHandler) putQuota(w http.ResponseWriter, r *http.Request) {
 				if errors.Is(err, oss.ErrConditionalUnsupported) {
 					writeHumanFileCodedError(w, http.StatusServiceUnavailable, "conditional_write_unsupported",
 						"storage provider does not support conditional writes; the quota ledger cannot be reconciled (fail closed)")
+					return
+				}
+				if errors.Is(err, oss.ErrStorageUnavailable) {
+					writeStorageUnavailable(w)
 					return
 				}
 				httputil.WriteError(w, http.StatusInternalServerError, "quota ledger reconciliation failed")
@@ -2123,10 +2495,14 @@ func (h *humanFilesHandler) presignUploadFile(w http.ResponseWriter, r *http.Req
 		case errors.Is(lerr, os.ErrNotExist):
 			used, err = h.usedBytes(ctx, username)
 			if err != nil {
-				httputil.WriteError(w, http.StatusInternalServerError, "compute usage failed")
+				writeStorageError(w, err, "compute usage failed", "compute usage failed")
 				return
 			}
 		default:
+			if errors.Is(lerr, oss.ErrStorageUnavailable) {
+				writeStorageUnavailable(w)
+				return
+			}
 			httputil.WriteError(w, http.StatusInternalServerError, "read quota ledger failed")
 			return
 		}
@@ -2161,6 +2537,10 @@ func (h *humanFilesHandler) presignUploadFile(w http.ResponseWriter, r *http.Req
 				"configure AGENTTEAMS_FS_PUBLIC_ENDPOINT for direct uploads or use the existing file PUT")
 			return
 		}
+		if errors.Is(err, oss.ErrStorageUnavailable) {
+			writeStorageUnavailable(w)
+			return
+		}
 		httputil.WriteError(w, http.StatusInternalServerError, "issue presigned upload failed")
 		return
 	}
@@ -2174,6 +2554,10 @@ func (h *humanFilesHandler) presignUploadFile(w http.ResponseWriter, r *http.Req
 		prev := s.Commits[rel]
 		s.Commits[rel] = presignCommitEntry{Session: session, Committed: prev.Committed}
 	}); err != nil {
+		if errors.Is(err, oss.ErrStorageUnavailable) {
+			writeStorageUnavailable(w)
+			return
+		}
 		httputil.WriteError(w, http.StatusInternalServerError, "record presign session failed")
 		return
 	}
@@ -2223,6 +2607,10 @@ func (h *humanFilesHandler) commitPresignedFile(w http.ResponseWriter, r *http.R
 	key := humanFilesPrefix(username) + rel
 	state, _, serr := h.readPresignCommitState(ctx, username)
 	if serr != nil && !errors.Is(serr, os.ErrNotExist) {
+		if errors.Is(serr, oss.ErrStorageUnavailable) {
+			writeStorageUnavailable(w)
+			return
+		}
 		httputil.WriteError(w, http.StatusInternalServerError, "read presign commit state failed")
 		return
 	}
@@ -2248,6 +2636,10 @@ func (h *humanFilesHandler) commitPresignedFile(w http.ResponseWriter, r *http.R
 			"no object at this path; the direct upload has not landed")
 		return
 	case merr != nil:
+		if errors.Is(merr, oss.ErrStorageUnavailable) {
+			writeStorageUnavailable(w)
+			return
+		}
 		httputil.WriteError(w, http.StatusInternalServerError, "stat file failed")
 		return
 	}
@@ -2277,6 +2669,10 @@ func (h *humanFilesHandler) commitPresignedFile(w http.ResponseWriter, r *http.R
 				"storage provider does not support conditional writes; the path lease cannot be taken (fail closed)")
 			return
 		}
+		if errors.Is(err, oss.ErrStorageUnavailable) {
+			writeStorageUnavailable(w)
+			return
+		}
 		httputil.WriteError(w, http.StatusInternalServerError, "acquire path lease failed")
 		return
 	}
@@ -2287,6 +2683,10 @@ func (h *humanFilesHandler) commitPresignedFile(w http.ResponseWriter, r *http.R
 	// session clear), and a newer presign supersedes this session.
 	freshState, _, fserr := h.readPresignCommitState(ctx, username)
 	if fserr != nil && !errors.Is(fserr, os.ErrNotExist) {
+		if errors.Is(fserr, oss.ErrStorageUnavailable) {
+			writeStorageUnavailable(w)
+			return
+		}
 		httputil.WriteError(w, http.StatusInternalServerError, "read presign commit state failed")
 		return
 	}
@@ -2346,16 +2746,26 @@ func (h *humanFilesHandler) commitPresignedFile(w http.ResponseWriter, r *http.R
 			oldSize = fmeta.Size
 		}
 	} else if !errors.Is(ferr, os.ErrNotExist) {
+		if errors.Is(ferr, oss.ErrStorageUnavailable) {
+			writeStorageUnavailable(w)
+			return
+		}
 		httputil.WriteError(w, http.StatusInternalServerError, "stat file failed")
 		return
 	}
-	token, status, msg := h.reserveQuota(ctx, a, username, rel, oldSize, int64(len(data)))
+	token, status, code, msg := h.reserveQuota(ctx, a, username, rel, oldSize, int64(len(data)))
 	if status != 0 {
 		switch status {
 		case http.StatusRequestEntityTooLarge:
 			writeHumanFileCodedError(w, status, "quota_exceeded", msg)
 		case http.StatusServiceUnavailable:
-			writeHumanFileCodedError(w, status, "conditional_write_unsupported", msg)
+			if code == "storage_unavailable" {
+				writeStorageUnavailable(w)
+				h.recordAudit(ctx, a, "human_file_write_blocked",
+					"path", "files/"+rel, "size", int64(len(data)), "reason", "storage_unavailable")
+			} else {
+				writeHumanFileCodedError(w, status, code, msg)
+			}
 		default:
 			httputil.WriteError(w, status, msg)
 		}
@@ -2375,6 +2785,10 @@ func (h *humanFilesHandler) commitPresignedFile(w http.ResponseWriter, r *http.R
 	// Fence: an expired holder whose lease was taken over must not keep
 	// mutating the file.
 	if verr := lock.Verify(ctx); verr != nil {
+		if errors.Is(verr, oss.ErrStorageUnavailable) {
+			writeStorageUnavailable(w)
+			return
+		}
 		writeHumanFileCodedError(w, http.StatusConflict, "lease_lost",
 			"the path lease was taken over by another operation; nothing was written")
 		return
@@ -2383,6 +2797,10 @@ func (h *humanFilesHandler) commitPresignedFile(w http.ResponseWriter, r *http.R
 	// the lease the target cannot change in-API, so a plain put is safe;
 	// the confirm snapshot below re-verifies the bytes that landed.
 	if err := h.oss.PutObject(ctx, key, data); err != nil {
+		if errors.Is(err, oss.ErrStorageUnavailable) {
+			writeStorageUnavailable(w)
+			return
+		}
 		httputil.WriteError(w, http.StatusInternalServerError, "write file failed")
 		return
 	}
@@ -2390,6 +2808,10 @@ func (h *humanFilesHandler) commitPresignedFile(w http.ResponseWriter, r *http.R
 	h.commitQuota(ctx, username, rel, token)
 	snapData, finalMeta, cerr := h.readFileSnapshot(ctx, key)
 	if cerr != nil {
+		if errors.Is(cerr, oss.ErrStorageUnavailable) {
+			writeStorageUnavailable(w)
+			return
+		}
 		httputil.WriteError(w, http.StatusInternalServerError, "confirm file write failed")
 		return
 	}
@@ -2417,9 +2839,16 @@ func (h *humanFilesHandler) commitPresignedFile(w http.ResponseWriter, r *http.R
 		}
 		s.Commits[rel] = presignCommitEntry{Committed: finalMeta.ETag}
 	}); err != nil {
+		if errors.Is(err, oss.ErrStorageUnavailable) {
+			writeStorageUnavailable(w)
+			return
+		}
 		httputil.WriteError(w, http.StatusInternalServerError, "record presign commit failed")
 		return
 	}
+	h.appendHumanChange(ctx, username, humanChangeEntry{
+		Op: "put", Path: "files/" + rel, Size: finalMeta.Size, ETag: finalMeta.ETag,
+	})
 	h.recordAudit(ctx, a, "human_file_presign_commit",
 		"path", "files/"+rel, "size", len(data), "oldSize", oldSize, "etag", finalMeta.ETag)
 	httputil.WriteJSON(w, http.StatusOK, humanPresignCommitResponse{
@@ -2436,6 +2865,16 @@ func (h *humanFilesHandler) commitPresignedFile(w http.ResponseWriter, r *http.R
 func (h *humanFilesHandler) finishCommittedRetry(w http.ResponseWriter, r *http.Request, a *humanFileAccess, username, rel, key, committedETag string) {
 	ctx := r.Context()
 	meta, merr := h.oss.StatMeta(ctx, key)
+	if merr != nil && !errors.Is(merr, os.ErrNotExist) {
+		// The retry check cannot answer on an unverifiable store: a
+		// storage fault is 503, never the 409 a gone version would give.
+		if errors.Is(merr, oss.ErrStorageUnavailable) {
+			writeStorageUnavailable(w)
+			return
+		}
+		httputil.WriteError(w, http.StatusInternalServerError, "stat file failed")
+		return
+	}
 	if merr == nil && !isHumanFileTombstone(meta) && strings.EqualFold(meta.ETag, committedETag) {
 		h.recordAudit(ctx, a, "human_file_presign_commit_idempotent",
 			"path", "files/"+rel, "size", meta.Size, "etag", meta.ETag)

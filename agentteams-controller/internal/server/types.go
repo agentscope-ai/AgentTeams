@@ -1,6 +1,8 @@
 package server
 
 import (
+	"encoding/json"
+
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/gateway"
 )
@@ -8,6 +10,9 @@ import (
 // --- Worker API types ---
 
 type CreateWorkerRequest struct {
+	ApprovalMode                 string                             `json:"approvalMode,omitempty"`
+	AutonomousChecksEnabled      *bool                              `json:"autonomousChecksEnabled,omitempty"`
+	LlmHeartbeatEnabled          *bool                              `json:"llmHeartbeatEnabled,omitempty"`
 	Env                          map[string]string                  `json:"env,omitempty"`
 	Name                         string                             `json:"name"`
 	WorkerName                   string                             `json:"workerName,omitempty"`
@@ -45,10 +50,15 @@ type CreateWorkerRequest struct {
 	State            *string `json:"state,omitempty"` // desired lifecycle state: Running, Sleeping, Stopped
 }
 
+// UpdateWorkerRequest preserves modelProvider when omitted or null and clears it
+// when an explicit empty string is supplied.
 type UpdateWorkerRequest struct {
-	Env        map[string]string `json:"env,omitempty"`
-	WorkerName string            `json:"workerName,omitempty"`
-	Model      string            `json:"model,omitempty"`
+	ApprovalMode            *string           `json:"approvalMode,omitempty"`
+	AutonomousChecksEnabled *bool             `json:"autonomousChecksEnabled,omitempty"`
+	LlmHeartbeatEnabled     *bool             `json:"llmHeartbeatEnabled,omitempty"`
+	Env                     map[string]string `json:"env,omitempty"`
+	WorkerName              string            `json:"workerName,omitempty"`
+	Model                   string            `json:"model,omitempty"`
 	// SubagentModel is a pointer so callers can distinguish omission (nil:
 	// keep the current value) from an explicit clear ("" — the worker
 	// returns to inheriting the team default / the runtime default).
@@ -65,7 +75,7 @@ type UpdateWorkerRequest struct {
 	LlmRateLimitPause            *string                            `json:"llmRateLimitPause,omitempty"`
 	LlmRateLimitJitter           *string                            `json:"llmRateLimitJitter,omitempty"`
 	LlmAcquireTimeout            *string                            `json:"llmAcquireTimeout,omitempty"`
-	ModelProvider                string                             `json:"modelProvider,omitempty"`
+	ModelProvider                *string                            `json:"modelProvider,omitempty"`
 	Runtime                      string                             `json:"runtime,omitempty"`
 	Image                        string                             `json:"image,omitempty"`
 	Identity                     string                             `json:"identity,omitempty"`
@@ -88,14 +98,20 @@ type UpdateWorkerRequest struct {
 }
 
 type WorkerResponse struct {
-	EnvEditable      bool              `json:"envEditable"`
-	Env              map[string]string `json:"env,omitempty"`
-	Name             string            `json:"name"`
-	WorkerName       string            `json:"workerName,omitempty"`
-	Phase            string            `json:"phase"`
-	ContainerManaged bool              `json:"containerManaged"`
-	State            string            `json:"state,omitempty"` // desired lifecycle state
-	Model            string            `json:"model,omitempty"`
+	SkillHotReload            bool              `json:"skillHotReload,omitempty"`
+	ApprovalMode              string            `json:"approvalMode,omitempty"`
+	AutonomousChecksAvailable *bool             `json:"autonomousChecksAvailable,omitempty"`
+	AutonomousChecksEvery     string            `json:"autonomousChecksEvery,omitempty"`
+	AutonomousChecksEnabled   *bool             `json:"autonomousChecksEnabled,omitempty"`
+	LlmHeartbeatEnabled       *bool             `json:"llmHeartbeatEnabled,omitempty"`
+	EnvEditable               bool              `json:"envEditable"`
+	Env                       map[string]string `json:"env,omitempty"`
+	Name                      string            `json:"name"`
+	WorkerName                string            `json:"workerName,omitempty"`
+	Phase                     string            `json:"phase"`
+	ContainerManaged          bool              `json:"containerManaged"`
+	State                     string            `json:"state,omitempty"` // desired lifecycle state
+	Model                     string            `json:"model,omitempty"`
 	// ModelProvider is the worker's LLM provider (WorkerSpec.ModelProvider,
 	// an APIG Model API name). The model alias alone does not select the
 	// upstream when the deployment has several Higress providers.
@@ -115,6 +131,7 @@ type WorkerResponse struct {
 	LlmRateLimitJitter           string `json:"llmRateLimitJitter,omitempty"`
 	LlmAcquireTimeout            string `json:"llmAcquireTimeout,omitempty"`
 	Runtime                      string `json:"runtime,omitempty"`
+	PromptSource                 string `json:"promptSource,omitempty"`
 	// RuntimeDeprecated marks legacy runtimes that are upgrade-compat
 	// only (CoPaw): new creation is rejected; migrate to QwenPaw.
 	RuntimeDeprecated bool                       `json:"runtimeDeprecated,omitempty"`
@@ -138,6 +155,7 @@ type WorkerResponse struct {
 	RunningTaskCount *int              `json:"runningTaskCount,omitempty"`
 	LastRunAt        string            `json:"lastRunAt,omitempty"`
 	LastFinishAt     string            `json:"lastFinishAt,omitempty"`
+	SkillWarnings    []string          `json:"skillWarnings,omitempty"`
 	ExposedPorts     []ExposedPortInfo `json:"exposedPorts,omitempty"`
 	Team             string            `json:"team,omitempty"`
 	Role             string            `json:"role,omitempty"`
@@ -190,6 +208,10 @@ type workerListProjection struct {
 
 // WorkerSpecView is the fields=spec projection of a worker.
 type WorkerSpecView struct {
+	AutonomousChecksAvailable    *bool             `json:"autonomousChecksAvailable,omitempty"`
+	AutonomousChecksEvery        string            `json:"autonomousChecksEvery,omitempty"`
+	AutonomousChecksEnabled      *bool             `json:"autonomousChecksEnabled,omitempty"`
+	LlmHeartbeatEnabled          *bool             `json:"llmHeartbeatEnabled,omitempty"`
 	Name                         string            `json:"name"`
 	WorkerName                   string            `json:"workerName,omitempty"`
 	ContainerManaged             bool              `json:"containerManaged"`
@@ -224,23 +246,32 @@ type WorkerSpecView struct {
 // row can be keyed by name instead of by its position in the list
 // (issue #1477).
 type WorkerStatusView struct {
-	Name             string `json:"name"`
-	WorkerName       string `json:"workerName,omitempty"`
-	Phase            string `json:"phase"`
-	ContainerState   string `json:"containerState,omitempty"`
-	Message          string `json:"message,omitempty"`
-	LastActiveAt     string `json:"lastActiveAt,omitempty"`
-	AgentStatus      string `json:"agentStatus,omitempty"`
-	RunningTaskCount *int   `json:"runningTaskCount,omitempty"`
-	LastRunAt        string `json:"lastRunAt,omitempty"`
-	LastFinishAt     string `json:"lastFinishAt,omitempty"`
-	Team             string `json:"team,omitempty"`
-	Role             string `json:"role,omitempty"`
+	SkillHotReload            bool     `json:"skillHotReload,omitempty"`
+	AutonomousChecksAvailable *bool    `json:"autonomousChecksAvailable,omitempty"`
+	SkillWarnings             []string `json:"skillWarnings,omitempty"`
+	Name                      string   `json:"name"`
+	WorkerName                string   `json:"workerName,omitempty"`
+	Phase                     string   `json:"phase"`
+	ContainerState            string   `json:"containerState,omitempty"`
+	Message                   string   `json:"message,omitempty"`
+	LastActiveAt              string   `json:"lastActiveAt,omitempty"`
+	AgentStatus               string   `json:"agentStatus,omitempty"`
+	RunningTaskCount          *int     `json:"runningTaskCount,omitempty"`
+	LastRunAt                 string   `json:"lastRunAt,omitempty"`
+	LastFinishAt              string   `json:"lastFinishAt,omitempty"`
+	Team                      string   `json:"team,omitempty"`
+	Role                      string   `json:"role,omitempty"`
 }
 
 // WorkerSpecStatusView is the fields=spec,status projection: the union of
 // WorkerSpecView and WorkerStatusView in WorkerResponse field order.
 type WorkerSpecStatusView struct {
+	SkillHotReload               bool              `json:"skillHotReload,omitempty"`
+	SkillWarnings                []string          `json:"skillWarnings,omitempty"`
+	AutonomousChecksAvailable    *bool             `json:"autonomousChecksAvailable,omitempty"`
+	AutonomousChecksEvery        string            `json:"autonomousChecksEvery,omitempty"`
+	AutonomousChecksEnabled      *bool             `json:"autonomousChecksEnabled,omitempty"`
+	LlmHeartbeatEnabled          *bool             `json:"llmHeartbeatEnabled,omitempty"`
 	Name                         string            `json:"name"`
 	WorkerName                   string            `json:"workerName,omitempty"`
 	Phase                        string            `json:"phase"`
@@ -282,6 +313,10 @@ type WorkerSpecStatusView struct {
 // configuration fields (GET /api/v1/workers?fields=spec).
 func (r WorkerResponse) SpecView() WorkerSpecView {
 	return WorkerSpecView{
+		AutonomousChecksAvailable:    r.AutonomousChecksAvailable,
+		AutonomousChecksEvery:        r.AutonomousChecksEvery,
+		AutonomousChecksEnabled:      r.AutonomousChecksEnabled,
+		LlmHeartbeatEnabled:          r.LlmHeartbeatEnabled,
 		Name:                         r.Name,
 		WorkerName:                   r.WorkerName,
 		ContainerManaged:             r.ContainerManaged,
@@ -318,18 +353,21 @@ func (r WorkerResponse) SpecView() WorkerSpecView {
 // (issue #1477).
 func (r WorkerResponse) StatusView() WorkerStatusView {
 	return WorkerStatusView{
-		Name:             r.Name,
-		WorkerName:       r.WorkerName,
-		Phase:            r.Phase,
-		ContainerState:   r.ContainerState,
-		Message:          r.Message,
-		LastActiveAt:     r.LastActiveAt,
-		AgentStatus:      r.AgentStatus,
-		RunningTaskCount: r.RunningTaskCount,
-		LastRunAt:        r.LastRunAt,
-		LastFinishAt:     r.LastFinishAt,
-		Team:             r.Team,
-		Role:             r.Role,
+		SkillHotReload:            r.SkillHotReload,
+		AutonomousChecksAvailable: r.AutonomousChecksAvailable,
+		Name:                      r.Name,
+		WorkerName:                r.WorkerName,
+		Phase:                     r.Phase,
+		ContainerState:            r.ContainerState,
+		Message:                   r.Message,
+		LastActiveAt:              r.LastActiveAt,
+		AgentStatus:               r.AgentStatus,
+		RunningTaskCount:          r.RunningTaskCount,
+		LastRunAt:                 r.LastRunAt,
+		LastFinishAt:              r.LastFinishAt,
+		SkillWarnings:             r.SkillWarnings,
+		Team:                      r.Team,
+		Role:                      r.Role,
 	}
 }
 
@@ -337,6 +375,11 @@ func (r WorkerResponse) StatusView() WorkerStatusView {
 // union (GET /api/v1/workers?fields=spec,status).
 func (r WorkerResponse) SpecStatusView() WorkerSpecStatusView {
 	return WorkerSpecStatusView{
+		SkillHotReload:               r.SkillHotReload,
+		AutonomousChecksAvailable:    r.AutonomousChecksAvailable,
+		AutonomousChecksEvery:        r.AutonomousChecksEvery,
+		AutonomousChecksEnabled:      r.AutonomousChecksEnabled,
+		LlmHeartbeatEnabled:          r.LlmHeartbeatEnabled,
 		Name:                         r.Name,
 		WorkerName:                   r.WorkerName,
 		Phase:                        r.Phase,
@@ -369,6 +412,7 @@ func (r WorkerResponse) SpecStatusView() WorkerSpecStatusView {
 		RunningTaskCount:             r.RunningTaskCount,
 		LastRunAt:                    r.LastRunAt,
 		LastFinishAt:                 r.LastFinishAt,
+		SkillWarnings:                r.SkillWarnings,
 		ExposedPorts:                 r.ExposedPorts,
 		Team:                         r.Team,
 		Role:                         r.Role,
@@ -378,6 +422,9 @@ func (r WorkerResponse) SpecStatusView() WorkerSpecStatusView {
 // --- Team API types ---
 
 type CreateTeamRequest struct {
+	AllowLeaderPromptEdit        bool                       `json:"allowLeaderPromptEdit,omitempty"`
+	GitHubRepository             string                     `json:"githubRepository,omitempty"`
+	LeaderResponsibilities       string                     `json:"leaderResponsibilities,omitempty"`
 	Name                         string                     `json:"name"`
 	TeamName                     string                     `json:"teamName,omitempty"`
 	Description                  string                     `json:"description,omitempty"`
@@ -400,6 +447,10 @@ type CreateTeamRequest struct {
 }
 
 type UpdateTeamRequest struct {
+	AllowLeaderPromptEdit        *bool                      `json:"allowLeaderPromptEdit,omitempty"`
+	GitHubRepository             *string                    `json:"githubRepository,omitempty"`
+	LeaderResponsibilities       *string                    `json:"leaderResponsibilities,omitempty"`
+	AdminProvided                bool                       `json:"-"`
 	TeamName                     string                     `json:"teamName,omitempty"`
 	Description                  string                     `json:"description,omitempty"`
 	Admin                        *v1beta1.TeamAdminSpec     `json:"admin,omitempty"`
@@ -420,6 +471,22 @@ type UpdateTeamRequest struct {
 	ChannelPolicy                *v1beta1.ChannelPolicySpec `json:"channelPolicy,omitempty"`
 }
 
+// An explicit null clears the admin; omission preserves the current assignment.
+func (req *UpdateTeamRequest) UnmarshalJSON(data []byte) error {
+	type request UpdateTeamRequest
+	var decoded request
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	_, decoded.AdminProvided = fields["admin"]
+	*req = UpdateTeamRequest(decoded)
+	return nil
+}
+
 type TeamResponse struct {
 	Name               string                       `json:"name"`
 	TeamName           string                       `json:"teamName,omitempty"`
@@ -428,6 +495,7 @@ type TeamResponse struct {
 	Admin              *v1beta1.TeamAdminSpec       `json:"admin,omitempty"`
 	HumanMembers       []v1beta1.TeamMemberSpec     `json:"humanMembers,omitempty"`
 	WorkerMembers      []v1beta1.TeamWorkerRef      `json:"workerMembers"`
+	Members            []TeamMemberView             `json:"members,omitempty"`
 	LeaderName         string                       `json:"leaderName"`
 	HeartbeatEvery     string                       `json:"heartbeatEvery,omitempty"`
 	TeamRoomID         string                       `json:"teamRoomID,omitempty"`
@@ -438,6 +506,11 @@ type TeamResponse struct {
 	Message            string                       `json:"message,omitempty"`
 	WorkerNames        []string                     `json:"workerNames,omitempty"`
 	WorkerExposedPorts map[string][]ExposedPortInfo `json:"workerExposedPorts,omitempty"`
+
+	GitHubRepository       string `json:"githubRepository,omitempty"`
+	LeaderResponsibilities string `json:"leaderResponsibilities,omitempty"`
+	AllowLeaderPromptEdit  bool   `json:"allowLeaderPromptEdit,omitempty"`
+
 	// SubagentModel exposes the team-wide default (Team.spec.subagentModel) so
 	// frontends can display the model members inherit; per-worker values stay
 	// on WorkerResponse.
@@ -456,9 +529,65 @@ type TeamResponse struct {
 	LlmAcquireTimeout            string `json:"llmAcquireTimeout,omitempty"`
 }
 
+// TeamMemberView contains only the identity and readiness needed for delegation.
+type TeamMemberView struct {
+	Name                        string   `json:"name"`
+	Role                        string   `json:"role"`
+	MatrixUserID                string   `json:"matrixUserID,omitempty"`
+	Runtime                     string   `json:"runtime,omitempty"`
+	Phase                       string   `json:"phase"`
+	State                       string   `json:"state,omitempty"`
+	Skills                      []string `json:"skills,omitempty"`
+	NativeCoordinationSupported bool     `json:"nativeCoordinationSupported"`
+}
+
 type TeamListResponse struct {
 	Teams []TeamResponse `json:"teams"`
 	Total int            `json:"total"`
+}
+
+// teamListProjection is the GET /api/v1/teams envelope for a ?fields=
+// projection: the same teams/total wrapping as TeamListResponse, with
+// each row already reduced to the requested view (TeamSummaryView).
+type teamListProjection struct {
+	Teams []any `json:"teams"`
+	Total int   `json:"total"`
+}
+
+// TeamSummaryView is the fields=summary projection of a team (issue
+// #1475): the stable identity, readiness and membership-name fields a
+// list card renders. Fields follow TeamResponse's order, so the JSON
+// encoding is byte-stable. Excluded from the list: the member and port
+// references (admin, humanMembers, workerMembers, workerExposedPorts),
+// the room IDs, heartbeatEvery and the team-wide LLM defaults — those
+// stay on the detail endpoint.
+type TeamSummaryView struct {
+	Name         string   `json:"name"`
+	TeamName     string   `json:"teamName,omitempty"`
+	Phase        string   `json:"phase"`
+	Description  string   `json:"description,omitempty"`
+	LeaderName   string   `json:"leaderName"`
+	LeaderReady  bool     `json:"leaderReady"`
+	ReadyWorkers int      `json:"readyWorkers"`
+	TotalWorkers int      `json:"totalWorkers"`
+	Message      string   `json:"message,omitempty"`
+	WorkerNames  []string `json:"workerNames,omitempty"`
+}
+
+// SummaryView projects a full team response down to its list summary.
+func (r TeamResponse) SummaryView() TeamSummaryView {
+	return TeamSummaryView{
+		Name:         r.Name,
+		TeamName:     r.TeamName,
+		Phase:        r.Phase,
+		Description:  r.Description,
+		LeaderName:   r.LeaderName,
+		LeaderReady:  r.LeaderReady,
+		ReadyWorkers: r.ReadyWorkers,
+		TotalWorkers: r.TotalWorkers,
+		Message:      r.Message,
+		WorkerNames:  r.WorkerNames,
+	}
 }
 
 // --- Human API types ---
@@ -501,25 +630,64 @@ type UpdateHumanRequest struct {
 }
 
 type HumanResponse struct {
-	Name              string                   `json:"name"`
-	Phase             string                   `json:"phase"`
-	DisplayName       string                   `json:"displayName"`
-	Email             string                   `json:"email,omitempty"`
-	PermissionLevel   int                      `json:"permissionLevel"`
-	AccessibleTeams   []string                 `json:"accessibleTeams,omitempty"`
-	AccessibleWorkers []string                 `json:"accessibleWorkers,omitempty"`
-	Capabilities      []string                 `json:"capabilities,omitempty"`
-	Note              string                   `json:"note,omitempty"`
-	MatrixUserID      string                   `json:"matrixUserID,omitempty"`
-	InitialPassword   string                   `json:"initialPassword,omitempty"`
-	Rooms             []string                 `json:"rooms,omitempty"`
-	Message           string                   `json:"message,omitempty"`
-	ModelAccess       *v1beta1.ModelAccessSpec `json:"modelAccess,omitempty"`
+	PasswordResetAvailable bool                     `json:"passwordResetAvailable,omitempty"`
+	SystemAdmin            bool                     `json:"systemAdmin,omitempty"`
+	Name                   string                   `json:"name"`
+	Phase                  string                   `json:"phase"`
+	DisplayName            string                   `json:"displayName"`
+	Email                  string                   `json:"email,omitempty"`
+	PermissionLevel        int                      `json:"permissionLevel"`
+	AccessibleTeams        []string                 `json:"accessibleTeams,omitempty"`
+	AccessibleWorkers      []string                 `json:"accessibleWorkers,omitempty"`
+	Capabilities           []string                 `json:"capabilities,omitempty"`
+	Note                   string                   `json:"note,omitempty"`
+	MatrixUserID           string                   `json:"matrixUserID,omitempty"`
+	InitialPassword        string                   `json:"initialPassword,omitempty"`
+	Rooms                  []string                 `json:"rooms,omitempty"`
+	Message                string                   `json:"message,omitempty"`
+	ModelAccess            *v1beta1.ModelAccessSpec `json:"modelAccess,omitempty"`
 }
 
 type HumanListResponse struct {
 	Humans []HumanResponse `json:"humans"`
 	Total  int             `json:"total"`
+}
+
+// humanListProjection is the GET /api/v1/humans envelope for a ?fields=
+// projection: the same humans/total wrapping as HumanListResponse, with
+// each row already reduced to the requested view (HumanSummaryView).
+type humanListProjection struct {
+	Humans []any `json:"humans"`
+	Total  int   `json:"total"`
+}
+
+// HumanSummaryView is the fields=summary projection of a human (issue
+// #1475): identity and permission level for a list card. Fields follow
+// HumanResponse's order, so the JSON encoding is byte-stable. Excluded
+// from the list: the scope lists (accessibleTeams/accessibleWorkers),
+// capabilities, note, rooms and initialPassword — those stay on the
+// detail endpoint. initialPassword is never a list field in any view.
+type HumanSummaryView struct {
+	Name            string `json:"name"`
+	Phase           string `json:"phase"`
+	DisplayName     string `json:"displayName"`
+	Email           string `json:"email,omitempty"`
+	PermissionLevel int    `json:"permissionLevel"`
+	MatrixUserID    string `json:"matrixUserID,omitempty"`
+	Message         string `json:"message,omitempty"`
+}
+
+// SummaryView projects a full human response down to its list summary.
+func (r HumanResponse) SummaryView() HumanSummaryView {
+	return HumanSummaryView{
+		Name:            r.Name,
+		Phase:           r.Phase,
+		DisplayName:     r.DisplayName,
+		Email:           r.Email,
+		PermissionLevel: r.PermissionLevel,
+		MatrixUserID:    r.MatrixUserID,
+		Message:         r.Message,
+	}
 }
 
 // ModelAccessTableRequest is the writable body of a table.
@@ -547,6 +715,7 @@ type ModelAccessTableListResponse struct {
 // --- Manager API types ---
 
 type CreateManagerRequest struct {
+	ApprovalMode  string                             `json:"approvalMode,omitempty"`
 	Name          string                             `json:"name"`
 	Model         string                             `json:"model"`
 	ModelProvider string                             `json:"modelProvider,omitempty"`
@@ -564,6 +733,8 @@ type CreateManagerRequest struct {
 }
 
 type UpdateManagerRequest struct {
+	ApprovalMode  *string                            `json:"approvalMode,omitempty"`
+	Env           map[string]string                  `json:"env,omitempty"`
 	Model         string                             `json:"model,omitempty"`
 	ModelProvider *string                            `json:"modelProvider,omitempty"`
 	Runtime       string                             `json:"runtime,omitempty"`
@@ -580,10 +751,12 @@ type UpdateManagerRequest struct {
 }
 
 type ManagerResponse struct {
-	Name  string `json:"name"`
-	Phase string `json:"phase"`
-	State string `json:"state,omitempty"` // desired lifecycle state
-	Model string `json:"model,omitempty"`
+	ApprovalMode string `json:"approvalMode,omitempty"`
+	Ready        bool   `json:"ready"`
+	Name         string `json:"name"`
+	Phase        string `json:"phase"`
+	State        string `json:"state,omitempty"` // desired lifecycle state
+	Model        string `json:"model,omitempty"`
 	// ModelProvider mirrors ManagerSpec.ModelProvider (APIG Model API name).
 	ModelProvider string `json:"modelProvider,omitempty"`
 	Runtime       string `json:"runtime,omitempty"`
@@ -600,6 +773,10 @@ type ManagerResponse struct {
 	// + welcome prompt actually delivered). Always present (false until set)
 	// so the install script can rely on a stable JSON shape.
 	WelcomeSent bool `json:"welcomeSent"`
+
+	// Environment values are returned only by privileged detail/update requests.
+	Env         map[string]string `json:"env,omitzero"`
+	EnvEditable bool              `json:"envEditable,omitempty"`
 }
 
 type ManagerListResponse struct {

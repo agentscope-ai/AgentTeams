@@ -9,7 +9,7 @@
 ARG HIGRESS_REGISTRY=higress-registry.cn-hangzhou.cr.aliyuncs.com
 
 # ============ Stage 1: Build Go binaries ============
-FROM ${HIGRESS_REGISTRY}/higress/golang:1.25-alpine AS builder
+FROM ${HIGRESS_REGISTRY}/higress/golang:1.26-alpine AS builder
 
 ARG GOPROXY=https://goproxy.cn,direct
 ENV GOPROXY=${GOPROXY}
@@ -20,7 +20,10 @@ COPY go.mod go.sum ./
 RUN go mod download || true
 
 COPY . .
-RUN CGO_ENABLED=1 go build -ldflags '-extldflags "-static"' -o /agentteams-controller ./cmd/controller/
+# CONTROLLER_VERSION is stamped into the binary (-X main.version) and reported
+# by GET /api/v1/version. Release builds pass --build-arg CONTROLLER_VERSION=vX.Y.Z.
+ARG CONTROLLER_VERSION=dev
+RUN CGO_ENABLED=1 go build -ldflags "-X main.version=${CONTROLLER_VERSION} -extldflags '-static'" -o /agentteams-controller ./cmd/controller/
 RUN CGO_ENABLED=0 go build -o /agt ./cmd/agt/
 
 # ============ Stage 2: mc (MinIO Client) ============
@@ -50,6 +53,8 @@ COPY --from=builder /agentteams-controller /usr/local/bin/agentteams-controller
 COPY --from=builder /agt /usr/local/bin/agt
 COPY --from=kube-bin /kube-apiserver /usr/local/bin/kube-apiserver
 COPY config/crd/ /opt/agentteams/config/crd/
+COPY config/apparmor/ /opt/agentteams/config/apparmor/
+LABEL io.agentteams.bwrap-apparmor="1"
 COPY agent/ /opt/agentteams/agent/
 COPY plugins/ /opt/agentteams/plugins/
 

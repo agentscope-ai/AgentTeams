@@ -6,6 +6,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"time"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -33,6 +34,9 @@ type K8sConfig struct {
 	OpenHumanWorkerImage       string
 	QwenPawWorkerImage         string
 	DeepSeekHarnessWorkerImage string
+	CodexWorkerImage           string
+	OpenCodeWorkerImage        string
+	ClaudeCodeWorkerImage      string
 	WorkerCPU                  string
 	WorkerMemory               string
 
@@ -216,7 +220,7 @@ func (k *K8sBackend) Available(_ context.Context) bool {
 }
 
 func (k *K8sBackend) Create(ctx context.Context, req CreateRequest) (*WorkerResult, error) {
-	// Resolve effective runtime once: explicit > caller fallback > openclaw.
+	// Resolve effective runtime once: explicit > caller fallback > codex.
 	// See ResolveRuntime godoc — the Worker / Manager CRDs intentionally have
 	// no schema-level default, so the only place the operator-side env var can
 	// take effect is here, via the caller-provided RuntimeFallback (which the
@@ -262,15 +266,32 @@ func (k *K8sBackend) Create(ctx context.Context, req CreateRequest) (*WorkerResu
 		// default image). An unset CoPaw image fails loudly below.
 		case req.Runtime == RuntimeCopaw:
 			image = k.config.CopawWorkerImage
-		case req.Runtime == RuntimeHermes && k.config.HermesWorkerImage != "":
+		case req.Runtime == RuntimeHermes:
 			image = k.config.HermesWorkerImage
-		case req.Runtime == RuntimeOpenHuman && k.config.OpenHumanWorkerImage != "":
+		case req.Runtime == RuntimeOpenHuman:
 			image = k.config.OpenHumanWorkerImage
-		case req.Runtime == RuntimeQwenPaw && k.config.QwenPawWorkerImage != "":
+		case req.Runtime == RuntimeQwenPaw:
 			image = k.config.QwenPawWorkerImage
-		case req.Runtime == RuntimeDeepSeekHarness && k.config.DeepSeekHarnessWorkerImage != "":
+		case req.Runtime == RuntimeDeepSeekHarness:
 			image = k.config.DeepSeekHarnessWorkerImage
-		case k.config.WorkerImage != "":
+		case req.Runtime == RuntimeOpenCode:
+			image = k.config.OpenCodeWorkerImage
+			if image == "" {
+				return nil, fmt.Errorf("opencode runtime requires spec.image or AGENTTEAMS_OPENCODE_WORKER_IMAGE")
+			}
+		case req.Runtime == RuntimeCodex:
+			image = k.config.CodexWorkerImage
+			if image == "" {
+				return nil, fmt.Errorf("codex runtime requires spec.image or AGENTTEAMS_CODEX_WORKER_IMAGE")
+			}
+		case req.Runtime == RuntimeClaudeCode:
+			image = k.config.ClaudeCodeWorkerImage
+			if image == "" {
+				return nil, fmt.Errorf("claudecode runtime requires spec.image or AGENTTEAMS_CLAUDECODE_WORKER_IMAGE")
+			}
+		case req.Runtime == RuntimeQoder:
+			return nil, fmt.Errorf("qoder runtime requires an explicitly built spec.image")
+		case req.Runtime == RuntimeOpenClaw:
 			image = k.config.WorkerImage
 		}
 	}
@@ -479,13 +500,29 @@ func (k *K8sBackend) Status(ctx context.Context, name string) (*WorkerResult, er
 	}
 
 	return &WorkerResult{
-		Name:           name,
-		Backend:        "k8s",
-		DeploymentMode: DeployCloud,
-		Status:         status,
-		Message:        message,
-		RawStatus:      rawStatus,
+		Name:            name,
+		Backend:         "k8s",
+		DeploymentMode:  DeployCloud,
+		Status:          status,
+		InstanceID:      podInstanceID(pod),
+		Runtime:         pod.Labels[v1beta1.LabelRuntime],
+		HandoffLabel:    pod.Labels[RuntimeHandoffLabel],
+		HandoffSpecHash: pod.Labels[RuntimeHandoffSpecLabel],
+		Message:         message,
+		RawStatus:       rawStatus,
 	}, nil
+}
+
+func podInstanceID(pod *corev1.Pod) string {
+	if pod.DeletionTimestamp != nil || pod.UID == "" {
+		return ""
+	}
+	for _, container := range pod.Status.ContainerStatuses {
+		if container.Name == "worker" && container.State.Running != nil && container.ContainerID != "" {
+			return string(pod.UID) + "/" + container.ContainerID + "/" + container.State.Running.StartedAt.UTC().Format(time.RFC3339Nano)
+		}
+	}
+	return ""
 }
 
 func podContainerFailureStatus(statusGroups ...[]corev1.ContainerStatus) (WorkerStatus, string, string, bool) {
@@ -746,16 +783,28 @@ func rawK8sPhase(phase corev1.PodPhase) string {
 
 func defaultRuntime(runtime string) string {
 	switch runtime {
+	case RuntimeOpenClaw:
+		return RuntimeOpenClaw
 	case RuntimeCopaw:
 		return RuntimeCopaw
 	case RuntimeHermes:
 		return RuntimeHermes
+	case RuntimeOpenHuman:
+		return RuntimeOpenHuman
 	case RuntimeQwenPaw:
 		return RuntimeQwenPaw
 	case RuntimeDeepSeekHarness:
 		return RuntimeDeepSeekHarness
+	case RuntimeCodex:
+		return RuntimeCodex
+	case RuntimeOpenCode:
+		return RuntimeOpenCode
+	case RuntimeQoder:
+		return RuntimeQoder
+	case RuntimeClaudeCode:
+		return RuntimeClaudeCode
 	default:
-		return RuntimeOpenClaw
+		return RuntimeQwenPaw
 	}
 }
 

@@ -14,6 +14,26 @@ import urllib.request
 # Cross-group imports are top-level absolutes (see lifecycle/transitions.py
 # note): mcp/ on sys.path keeps one module identity in both load modes.
 from mcp.common.config import _load_runtime_config, _section
+from .mention import MATRIX_MENTION_MXID_RE
+
+
+def _assignee_matrix_id(assignee: str) -> str:
+    """Resolve a roster name without guessing a homeserver or a user identity."""
+    identity = str(assignee or "").strip()
+    if MATRIX_MENTION_MXID_RE.fullmatch(identity):
+        return identity
+    members = _section(_load_runtime_config(), "team").get("members", [])
+    matches = set()
+    for member in members if isinstance(members, list) else []:
+        if not isinstance(member, dict):
+            continue
+        names = {str(member.get(key) or "").strip() for key in
+                 ("name", "runtimeName", "runtime_name")}
+        if identity and identity in names:
+            mxid = str(member.get("matrixUserId") or member.get("matrix_user_id") or "").strip()
+            if MATRIX_MENTION_MXID_RE.fullmatch(mxid):
+                matches.add(mxid)
+    return next(iter(matches)) if len(matches) == 1 else ""
 
 
 def _matrix_env(tool: str) -> tuple[str, str]:
@@ -140,3 +160,26 @@ def _team_human_matrix_ids() -> list[str]:
     return ids
 
 
+
+
+def _auto_join_task_humans(room_id: str, team_name: str) -> dict[str, Any]:
+    """Accept scoped Human invitations through the Controller, without user tokens."""
+    from mcp.artifact.sync import _controller_base_url, _controller_bearer_token
+    base, token = _controller_base_url(), _controller_bearer_token()
+    if not base or not token or not team_name:
+        return {"skipped": True}
+    target = base + "/api/v1/teams/" + urllib.parse.quote(team_name, safe="") + "/task-rooms/" + urllib.parse.quote(room_id, safe="") + "/join-humans"
+    request = urllib.request.Request(target, data=b"{}", method="POST",
+        headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            result = json.load(response)
+        if not isinstance(result, dict):
+            raise ValueError("invalid membership receipt")
+        return result
+    except urllib.error.HTTPError as exc:
+        if exc.code in {404, 405}:
+            return {"skipped": True, "reason": "controller_upgrade_required"}
+        return {"error": "task room auto-join unavailable", "status": exc.code}
+    except (OSError, ValueError):
+        return {"error": "task room auto-join unavailable"}

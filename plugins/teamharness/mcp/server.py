@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 import os
 import subprocess  # noqa: F401 — kept as an attribute: tests patch server.subprocess.run
 import sys
@@ -30,7 +31,7 @@ from mcp.artifact import filesync, publish, sync
 
 from mcp.common import config, constants, errors, identity, io, payload, paths, refs, tool_schemas
 
-from mcp.lifecycle import review, signal_events, taskflow, transitions
+from mcp.lifecycle import review, review_context, signal_events, taskflow, transitions
 
 from mcp.project import flow, state
 
@@ -44,9 +45,9 @@ from mcp import roomflow_tool
 
 refs.register_modules((
     constants, tool_schemas, paths, config, io, payload, errors, identity,
-    transitions, signal_events, review, taskflow, state, flow, filesync,
-    publish, sync, mention, matrix, rooms, notify, route, message,
-    message_tool, roomflow_tool,
+    transitions, signal_events, review, review_context, taskflow, state, flow,
+    filesync, publish, sync, mention, matrix, rooms, notify, route,
+    message, message_tool, roomflow_tool,
 ))
 
 # Every test loads its own server instance (function-scoped) and the bind
@@ -58,8 +59,10 @@ refs.bind(globals())
 from mcp.common.config import _load_runtime_config, _protocol_enforce_enabled, _section
 from mcp.common.constants import MESSAGE_TOOL_BLOCKED_ROLES, TOOL_NAMES
 from mcp.common.tool_schemas import TOOL_SCHEMAS
+from mcp.common.task_cli import run as _task, schema as _task_schema
 from mcp.lifecycle.transitions import _append_transition_history, _assert_transition, _transition_actor
 from mcp.artifact.publish import _artifact
+from mcp.lifecycle.review_context import build_review_context
 from mcp.lifecycle.taskflow import _taskflow
 from mcp.project.flow import _projectflow
 from mcp.room.rooms import _roomflow
@@ -69,6 +72,7 @@ from mcp.transport.message import _message
 # test patch of this module's attribute stays visible at the call site.
 _filesync = refs.proxy("_filesync")
 _write_task = refs.proxy("_write_task")
+from mcp.message_tool import _message_type
 
 
 # Pinned in server.py: test_transition_validation.py statically audits this
@@ -106,7 +110,32 @@ refs.define("_transition_task", _transition_task)
 
 
 def _tool_schema(name: str) -> dict[str, Any]:
-    schema = TOOL_SCHEMAS[name]
+    if name == "message" and _runtime_role() == "manager":
+        return {
+            "name": name,
+            "description": "Send a non-Task message once to a registered standalone Worker or Team Leader. For Team task requests use task create; task system handles its handoff and completion automatically. This compatibility message entry resolves user:<registered-name> and supports legacy handoffs. For the current room, reply directly.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["send"]},
+                    "channel": {"type": "string", "enum": ["matrix"]},
+                    "replyToEventId": {"type": "string", "description": "When delegating an unmentioned request, use the original accepted event ID in the current room."},
+                    "target": {"type": "string", "description": "Registered standalone Worker or Leader: user:<registered-name> or user:@agent:domain. Explicit room: room:!roomId:domain. Address a Team's work to its Leader."},
+                    "message": {"type": "string", "description": "Text with the recipient's full Matrix mention, goal, and acceptance criteria."},
+                    "originEventId": {"type": "string", "description": "Source event supplied by the runtime; do not invent it."},
+                    "requesterReplyRoute": TOOL_SCHEMAS["message"]["inputSchema"]["properties"]["requesterReplyRoute"],
+                    "coordinatorReplyRoute": {"type": "object", "additionalProperties": True,
+                                              "description": "Coordinator route supplied by the runtime; preserve it."},
+                    "tasks": {"type": "array", "minItems": 1, "maxItems": 50,
+                              "description": "For task handoffs, register each independent original request as a pending main Task assigned to this Leader. Do not decompose execution work.",
+                              "items": {"type": "object", "properties": {"taskId": {"type": "string"}, "title": {"type": "string"}, "spec": {"type": "string"}},
+                                        "required": ["taskId", "title", "spec"], "additionalProperties": False}},
+                },
+                "required": ["target", "message"],
+                "additionalProperties": False,
+            },
+        }
+    schema = _task_schema(_runtime_role()) if name == "task" else TOOL_SCHEMAS[name]
     return {
         "name": name,
         "description": schema["description"],
@@ -116,10 +145,21 @@ def _tool_schema(name: str) -> dict[str, Any]:
 def list_tools() -> list[dict[str, Any]]:
     return [_tool_schema(name) for name in _visible_tool_names()]
 
-def call_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+def call_tool(name: str, arguments: dict[str, Any] | None = None, *,
+              room_reply: tuple[str, str] | None = None) -> dict[str, Any]:
     args = arguments or {}
     if name not in TOOL_NAMES:
         payload = {"ok": False, "error": "unknown_tool", "tool": name}
+    elif _runtime_role() == "manager" and name not in _visible_tool_names():
+        payload = {
+            "ok": False, "error": "forbidden_tool", "tool": name,
+            "message": "team workflow tools are not available to the Manager role",
+        }
+    elif name == "message" and _runtime_role() == "manager" and _message_type(args) == "PROJECT_REQUESTED":
+        payload = {
+            "ok": False, "error": "forbidden_action", "tool": name,
+            "message": "Manager handoffs must be ordinary cross-agent messages. Omit type, sender, and agentId; mention the Leader's full Matrix ID in message.",
+        }
     elif name == "message" and _message_tool_blocked_for_runtime_role():
         payload = {
             "ok": False,
@@ -130,7 +170,7 @@ def call_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str, A
     elif name == "health":
         payload = {"ok": True, "tool": name, "status": "ok"}
     elif name == "message":
-        payload = _message(args)
+        payload = _message(args, room_reply=room_reply) if room_reply else _message(args)
     elif name == "roomflow":
         payload = _roomflow(args)
     elif name == "filesync":
@@ -141,6 +181,10 @@ def call_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str, A
         payload = _projectflow(args)
     elif name == "taskflow":
         payload = _taskflow(args)
+    elif name == "task":
+        payload = _task(args)
+    elif name == "build_review_context":
+        payload = build_review_context(args)
     else:
         payload = {
             "ok": True,
@@ -149,7 +193,7 @@ def call_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str, A
             "reason": "tool behavior is defined by later TeamHarness behavior slices",
             "arguments": args,
         }
-    return {
+    result = {
         "content": [
             {
                 "type": "text",
@@ -157,6 +201,9 @@ def call_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str, A
             }
         ]
     }
+    if name == "task" and payload.get("ok") is False:
+        result["isError"] = True
+    return result
 
 def _normalize_role(role: str) -> str:
     value = (role or "").strip().replace("_", "-").lower()
@@ -169,9 +216,9 @@ def _normalize_role(role: str) -> str:
     }.get(value, value)
 
 def _runtime_role() -> str:
-    role = os.getenv("AGENTTEAMS_AGENT_ROLE", "").strip() or os.getenv("AGENTTEAMS_WORKER_ROLE", "").strip()
+    role = str(_section(_load_runtime_config(), "member").get("role") or "").strip()
     if not role:
-        role = str(_section(_load_runtime_config(), "member").get("role") or "").strip()
+        role = os.getenv("AGENTTEAMS_AGENT_ROLE", "").strip() or os.getenv("AGENTTEAMS_WORKER_ROLE", "").strip()
     return _normalize_role(role)
 
 def _runtime_identity() -> str:
@@ -204,6 +251,8 @@ def _runtime_identity() -> str:
     return identity.lower()
 
 def _visible_tool_names() -> list[str]:
+    if _runtime_role() == "manager":
+        return [name for name in TOOL_NAMES if name in {"health", "message", "filesync", "artifact", "task"}]
     if _message_tool_blocked_for_runtime_role():
         return [name for name in TOOL_NAMES if name != "message"]
     return list(TOOL_NAMES)
@@ -219,7 +268,7 @@ def _role(arguments: dict[str, Any]) -> str:
 
 refs.define("_role", _role)
 
-def handle_request(request: dict[str, Any]) -> dict[str, Any] | None:
+def handle_request(request: dict[str, Any], *, room_reply: tuple[str, str] | None = None) -> dict[str, Any] | None:
     method = request.get("method")
     request_id = request.get("id")
     if request_id is None and isinstance(method, str) and method.startswith("notifications/"):
@@ -234,7 +283,21 @@ def handle_request(request: dict[str, Any]) -> dict[str, Any] | None:
         result = {"tools": list_tools()}
     elif method == "tools/call":
         params = request.get("params", {}) or {}
-        result = call_tool(str(params.get("name", "")), params.get("arguments", {}) or {})
+        scope = nullcontext()
+        if os.getenv("AGENTTEAMS_OTEL_ENABLED", "").lower() in ("true", "1"):
+            try:
+                from at_trace_transport import mcp_request
+            except ImportError:
+                pass
+            else:
+                scope = mcp_request(params.get("_meta", {}), str(params.get("name", "")))
+        with scope as span:
+            options = {"room_reply": room_reply} if room_reply else {}
+            result = call_tool(str(params.get("name", "")), params.get("arguments", {}) or {}, **options)
+            if span is not None:
+                from at_telemetry import set_io, outcome
+                set_io(span, input=params.get("arguments", {}), output=result)
+                outcome(span, json.loads(result["content"][0]["text"]))
     else:
         result = {
             "content": [
@@ -247,6 +310,13 @@ def handle_request(request: dict[str, Any]) -> dict[str, Any] | None:
     return {"jsonrpc": "2.0", "id": request_id, "result": result}
 
 def main() -> int:
+    try:
+        source = json.loads(os.environ.get("TEAMHARNESS_LEADER_REPLY", "null"))
+    except ValueError:
+        source = None
+    room_reply = tuple(source) if (isinstance(source, list) and len(source) == 2
+        and all(isinstance(part, str) for part in source) and source[0].startswith("!")
+        and source[1].startswith("$")) else None
     for line in sys.stdin:
         line = line.strip()
         if not line:
@@ -261,7 +331,7 @@ def main() -> int:
             }
             print(json.dumps(response, ensure_ascii=False), flush=True)
             continue
-        response = handle_request(request)
+        response = handle_request(request, room_reply=room_reply)
         if response is not None:
             print(json.dumps(response, ensure_ascii=False), flush=True)
     return 0

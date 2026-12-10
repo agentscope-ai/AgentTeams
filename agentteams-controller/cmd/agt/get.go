@@ -22,6 +22,7 @@ func getCmd() *cobra.Command {
 	cmd.AddCommand(getHumansCmd())
 	cmd.AddCommand(getManagersCmd())
 	cmd.AddCommand(getProjectsCmd())
+	cmd.AddCommand(getTasksCmd())
 	return cmd
 }
 
@@ -294,6 +295,7 @@ func toStr(v any) string {
 
 func getTeamsCmd() *cobra.Command {
 	var output string
+	var fields string
 
 	cmd := &cobra.Command{
 		Use:   "teams [name]",
@@ -302,31 +304,64 @@ func getTeamsCmd() *cobra.Command {
 
   agt get teams
   agt get teams alpha-team
-  agt get teams alpha-team -o json`,
+  agt get teams alpha-team -o json
+  agt get teams --fields=summary -o json
+
+The list accepts --fields to select the row view (issue #1475): all or
+summary. The default "all" sends fields=all and keeps the full response,
+so scripts that read the member lists or LLM tuning from the list keep
+working unchanged. The summary view carries only the list-card fields;
+the member and port references, room IDs, heartbeat and LLM tuning stay
+on the detail endpoint. A named team always returns the full detail,
+regardless of --fields.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client := NewAPIClient()
 
 			if len(args) == 1 {
-				var resp teamResp
-				if err := client.DoJSON("GET", "/api/v1/teams/"+args[0], nil, &resp); err != nil {
-					return fmt.Errorf("get team: %w", err)
-				}
+				path := "/api/v1/teams/" + args[0]
 				if output == "json" {
-					printJSON(resp)
+					// Verbatim pass-through: the detail response carries
+					// fields (workerExposedPorts, subagentModel, llm*)
+					// the CLI's teamResp type would drop on a round-trip.
+					data, err := client.DoRaw("GET", path)
+					if err != nil {
+						return fmt.Errorf("get team: %w", err)
+					}
+					printRawJSON(data)
 					return nil
+				}
+				var resp teamResp
+				if err := client.DoJSON("GET", path, nil, &resp); err != nil {
+					return fmt.Errorf("get team: %w", err)
 				}
 				printDetail(teamDetail(resp))
 				return nil
 			}
 
-			var resp teamListResp
-			if err := client.DoJSON("GET", "/api/v1/teams", nil, &resp); err != nil {
-				return fmt.Errorf("list teams: %w", err)
+			query := url.Values{}
+			if fields != "" {
+				query.Set("fields", fields)
+			}
+			path := "/api/v1/teams"
+			if encoded := query.Encode(); encoded != "" {
+				path += "?" + encoded
 			}
 			if output == "json" {
-				printJSON(resp)
+				// Verbatim pass-through of the selected view (issue #1475):
+				// re-encoding teamListResp would drop the view's fields
+				// (workerExposedPorts, subagentModel, llm*) the legacy
+				// struct does not model.
+				data, err := client.DoRaw("GET", path)
+				if err != nil {
+					return fmt.Errorf("list teams: %w", err)
+				}
+				printRawJSON(data)
 				return nil
+			}
+			var resp teamListResp
+			if err := client.DoJSON("GET", path, nil, &resp); err != nil {
+				return fmt.Errorf("list teams: %w", err)
 			}
 			if resp.Total == 0 {
 				fmt.Println("No teams found.")
@@ -349,6 +384,7 @@ func getTeamsCmd() *cobra.Command {
 		},
 	}
 
+	cmd.Flags().StringVar(&fields, "fields", "all", "List row view: all or summary (default: all, the full response)")
 	cmd.Flags().StringVarP(&output, "output", "o", "", "Output format (json)")
 	return cmd
 }
@@ -359,6 +395,7 @@ func getTeamsCmd() *cobra.Command {
 
 func getHumansCmd() *cobra.Command {
 	var output string
+	var fields string
 
 	cmd := &cobra.Command{
 		Use:   "humans [name]",
@@ -367,31 +404,63 @@ func getHumansCmd() *cobra.Command {
 
   agt get humans
   agt get humans bob
-  agt get humans bob -o json`,
+  agt get humans bob -o json
+  agt get humans --fields=summary -o json
+
+The list accepts --fields to select the row view (issue #1475): all or
+summary. The default "all" sends fields=all and keeps the full response.
+The summary view carries only the identity, permission level and Matrix
+ID a list card renders; the scope lists, capabilities, note and rooms
+stay on the detail endpoint. No list view carries initialPassword
+(one-shot provisioning credential); the detail endpoint still returns
+it. A named human always returns the full detail, regardless of --fields.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client := NewAPIClient()
 
 			if len(args) == 1 {
-				var resp humanResp
-				if err := client.DoJSON("GET", "/api/v1/humans/"+args[0], nil, &resp); err != nil {
-					return fmt.Errorf("get human: %w", err)
-				}
+				path := "/api/v1/humans/" + args[0]
 				if output == "json" {
-					printJSON(resp)
+					// Verbatim pass-through: the detail response carries
+					// fields (email, capabilities, note) the CLI's
+					// humanResp type would drop on a round-trip.
+					data, err := client.DoRaw("GET", path)
+					if err != nil {
+						return fmt.Errorf("get human: %w", err)
+					}
+					printRawJSON(data)
 					return nil
+				}
+				var resp humanResp
+				if err := client.DoJSON("GET", path, nil, &resp); err != nil {
+					return fmt.Errorf("get human: %w", err)
 				}
 				printDetail(humanDetail(resp))
 				return nil
 			}
 
-			var resp humanListResp
-			if err := client.DoJSON("GET", "/api/v1/humans", nil, &resp); err != nil {
-				return fmt.Errorf("list humans: %w", err)
+			query := url.Values{}
+			if fields != "" {
+				query.Set("fields", fields)
+			}
+			path := "/api/v1/humans"
+			if encoded := query.Encode(); encoded != "" {
+				path += "?" + encoded
 			}
 			if output == "json" {
-				printJSON(resp)
+				// Verbatim pass-through of the selected view (issue #1475):
+				// re-encoding humanListResp would re-serialize the rows
+				// instead of emitting the server's bytes for the view.
+				data, err := client.DoRaw("GET", path)
+				if err != nil {
+					return fmt.Errorf("list humans: %w", err)
+				}
+				printRawJSON(data)
 				return nil
+			}
+			var resp humanListResp
+			if err := client.DoJSON("GET", path, nil, &resp); err != nil {
+				return fmt.Errorf("list humans: %w", err)
 			}
 			if resp.Total == 0 {
 				fmt.Println("No humans found.")
@@ -412,6 +481,7 @@ func getHumansCmd() *cobra.Command {
 		},
 	}
 
+	cmd.Flags().StringVar(&fields, "fields", "all", "List row view: all or summary (default: all, the full response)")
 	cmd.Flags().StringVarP(&output, "output", "o", "", "Output format (json)")
 	return cmd
 }
@@ -484,23 +554,27 @@ func getManagersCmd() *cobra.Command {
 // ---------------------------------------------------------------------------
 
 type workerResp struct {
-	Name             string                   `json:"name"`
-	WorkerName       string                   `json:"workerName,omitempty"`
-	Phase            string                   `json:"phase"`
-	ContainerManaged bool                     `json:"containerManaged"`
-	State            string                   `json:"state,omitempty"`
-	Model            string                   `json:"model,omitempty"`
-	Runtime          string                   `json:"runtime,omitempty"`
-	Image            string                   `json:"image,omitempty"`
-	Identity         string                   `json:"identity,omitempty"`
-	Skills           []string                 `json:"skills,omitempty"`
-	McpServers       []map[string]interface{} `json:"mcpServers,omitempty"`
-	ContainerState   string                   `json:"containerState,omitempty"`
-	MatrixUserID     string                   `json:"matrixUserID,omitempty"`
-	RoomID           string                   `json:"roomID,omitempty"`
-	Message          string                   `json:"message,omitempty"`
-	Team             string                   `json:"team,omitempty"`
-	Role             string                   `json:"role,omitempty"`
+	AutonomousChecksEnabled   *bool                    `json:"autonomousChecksEnabled,omitempty"`
+	AutonomousChecksAvailable *bool                    `json:"autonomousChecksAvailable,omitempty"`
+	AutonomousChecksEvery     string                   `json:"autonomousChecksEvery,omitempty"`
+	LlmHeartbeatEnabled       *bool                    `json:"llmHeartbeatEnabled,omitempty"`
+	Name                      string                   `json:"name"`
+	WorkerName                string                   `json:"workerName,omitempty"`
+	Phase                     string                   `json:"phase"`
+	ContainerManaged          bool                     `json:"containerManaged"`
+	State                     string                   `json:"state,omitempty"`
+	Model                     string                   `json:"model,omitempty"`
+	Runtime                   string                   `json:"runtime,omitempty"`
+	Image                     string                   `json:"image,omitempty"`
+	Identity                  string                   `json:"identity,omitempty"`
+	Skills                    []string                 `json:"skills,omitempty"`
+	McpServers                []map[string]interface{} `json:"mcpServers,omitempty"`
+	ContainerState            string                   `json:"containerState,omitempty"`
+	MatrixUserID              string                   `json:"matrixUserID,omitempty"`
+	RoomID                    string                   `json:"roomID,omitempty"`
+	Message                   string                   `json:"message,omitempty"`
+	Team                      string                   `json:"team,omitempty"`
+	Role                      string                   `json:"role,omitempty"`
 }
 
 type workerListResp struct {
@@ -568,6 +642,7 @@ type humanListResp struct {
 }
 
 type managerResp struct {
+	Ready        bool   `json:"ready"`
 	Name         string `json:"name"`
 	Phase        string `json:"phase"`
 	Model        string `json:"model,omitempty"`

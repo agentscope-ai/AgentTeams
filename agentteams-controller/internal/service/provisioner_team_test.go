@@ -15,24 +15,28 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/gateway"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/matrix"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 type fakeTeamMatrix struct {
-	createRooms  []matrix.CreateRoomRequest
-	members      map[string][]matrix.RoomMember
-	listErrs     map[string]error
-	tokenUsers   map[string]string
-	leaves       []string
-	joins        []roomUserCall
-	kicks        []roomUserCall
-	tokenKicks   []roomUserCall
-	kickErr      error
-	adminCmds    []string
-	deletedAlias []string
-	roomNames    []roomNameCall
-	roomStates   []roomStateCall
-	tokenInvites []roomUserCall
-	created      bool
+	createRooms   []matrix.CreateRoomRequest
+	members       map[string][]matrix.RoomMember
+	listErrs      map[string]error
+	tokenUsers    map[string]string
+	leaves        []string
+	joins         []roomUserCall
+	kicks         []roomUserCall
+	tokenKicks    []roomUserCall
+	kickErr       error
+	adminCmds     []string
+	deletedAlias  []string
+	roomNames     []roomNameCall
+	roomStates    []roomStateCall
+	tokenInvites  []roomUserCall
+	created       bool
+	requireInvite bool
 
 	// powerStates seeds m.room.power_levels reads per room; an absent room
 	// reports (nil, nil) — the legacy "state never set" case.
@@ -87,6 +91,21 @@ func newFakeTeamMatrix() *fakeTeamMatrix {
 	}
 }
 
+func TestProvisionTeamRoomsUsesAliasNameWithoutChangingDisplayName(t *testing.T) {
+	matrixClient := newFakeTeamMatrix()
+	p := NewProvisioner(ProvisionerConfig{Matrix: matrixClient, AdminUser: "admin"})
+	_, err := p.ProvisionTeamRooms(context.Background(), TeamRoomRequest{
+		TeamName: "Release smoke", TeamAliasName: "release-smoke", LeaderName: "lead",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	room := matrixClient.createRooms[0]
+	if room.RoomAliasName != "agentteams-team-release-smoke" || room.Name != "Team: Release smoke" {
+		t.Fatalf("alias=%q display name=%q", room.RoomAliasName, room.Name)
+	}
+}
+
 func (f *fakeTeamMatrix) EnsureUser(context.Context, matrix.EnsureUserRequest) (*matrix.UserCredentials, error) {
 	return &matrix.UserCredentials{
 		Password:    "matrix-password",
@@ -97,7 +116,7 @@ func (f *fakeTeamMatrix) EnsureUser(context.Context, matrix.EnsureUserRequest) (
 func (f *fakeTeamMatrix) CreateRoom(_ context.Context, req matrix.CreateRoomRequest) (*matrix.RoomInfo, error) {
 	f.createRooms = append(f.createRooms, req)
 	roomID := "!team:localhost"
-	if strings.Contains(req.RoomAliasName, "leader-dm") {
+	if strings.Contains(req.RoomAliasName, "leader-dm") || strings.Contains(req.RoomAliasName, "team-assistant") {
 		roomID = "!leader-dm:localhost"
 	} else if strings.Contains(req.RoomAliasName, "manager") {
 		roomID = "!manager:localhost"
@@ -223,6 +242,9 @@ func (f *fakeTeamMatrix) GetRoomState(_ context.Context, roomID, eventType, _ st
 func (f *fakeTeamMatrix) JoinRoom(_ context.Context, roomID, token string) error {
 	f.joins = append(f.joins, roomUserCall{roomID: roomID, userID: token})
 	if userID := f.tokenUsers[token]; userID != "" {
+		if f.requireInvite && !f.hasMembership(roomID, userID) {
+			return fakeForbidden("invite required")
+		}
 		f.members[roomID] = append(f.members[roomID], matrix.RoomMember{UserID: userID, Membership: "join"})
 	}
 	return nil
@@ -415,17 +437,31 @@ func (f *fakeStorageAdmin) DeleteUser(context.Context, string) error { return ni
 
 func TestRefreshWorkerCredentialsRestoresMinIOAccess(t *testing.T) {
 	admin := &fakeStorageAdmin{}
+	scheme := runtime.NewScheme()
+	if err := v1beta1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	worker := &v1beta1.Worker{ObjectMeta: metav1.ObjectMeta{
+		Name: "alpha-worker-lead", Namespace: "default",
+		Annotations: map[string]string{v1beta1.AnnotationPromptSource: v1beta1.PromptSourceWorkspace},
+	}}
+	worker.Spec.WorkerName = "leader"
+	manager := &v1beta1.Manager{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: worker.Namespace}}
 	creds := fakeCredentialStore{
 		"alpha-worker-lead": {
 			MatrixToken:   "leader-token",
 			MinIOPassword: "minio-secret",
 			GatewayKey:    "gateway-key",
 		},
+		"default": {MinIOPassword: "manager-minio-secret"},
 	}
 	p := NewProvisioner(ProvisionerConfig{
-		Matrix:   newFakeTeamMatrix(),
-		Creds:    creds,
-		OSSAdmin: admin,
+		Matrix:         newFakeTeamMatrix(),
+		Creds:          creds,
+		OSSAdmin:       admin,
+		WorkerReader:   fake.NewClientBuilder().WithScheme(scheme).WithObjects(worker, manager).Build(),
+		Namespace:      worker.Namespace,
+		ManagerEnabled: true,
 	})
 
 	result, err := p.RefreshWorkerCredentials(context.Background(), "alpha-worker-lead", "leader", "alpha")
@@ -441,16 +477,45 @@ func TestRefreshWorkerCredentialsRestoresMinIOAccess(t *testing.T) {
 	if got := admin.users[0]; got.name != "leader" || got.password != "minio-secret" {
 		t.Fatalf("EnsureUser=%+v, want leader/minio-secret", got)
 	}
-	if len(admin.policies) != 1 {
-		t.Fatalf("EnsurePolicy calls=%d, want 1", len(admin.policies))
+	if len(admin.policies) != 2 {
+		t.Fatalf("EnsurePolicy calls=%d, want Worker and Manager", len(admin.policies))
 	}
-	if got := admin.policies[0]; got.WorkerName != "leader" || got.TeamName != "alpha" {
-		t.Fatalf("EnsurePolicy=%+v, want worker leader team alpha", got)
+	if got := admin.policies[0]; got.WorkerName != "leader" || got.TeamName != "alpha" || !got.ProtectWorkspacePrompt {
+		t.Fatalf("EnsurePolicy=%+v, want worker leader team alpha with a protected prompt", got)
+	}
+	if got := admin.policies[1]; !got.IsManager || got.WorkerName != manager.Name || !reflect.DeepEqual(got.ProtectedPromptNames, []string{"leader"}) {
+		t.Fatalf("EnsurePolicy=%+v, want Manager policy protecting leader's prompt", got)
+	}
+}
+
+func TestManagerMatrixRefreshUsesRuntimeIdentity(t *testing.T) {
+	creds := fakeCredentialStore{"default": {MatrixToken: "old-token"}}
+	p := NewProvisioner(ProvisionerConfig{Matrix: newFakeTeamMatrix(), Creds: creds})
+	p.matrixConfig.AppServiceEnabled = true
+	result, err := p.ForceRefreshManagerMatrixToken(context.Background(), "default")
+	if err != nil || result.MatrixToken != "as-token-manager" {
+		t.Fatalf("Manager login must use runtime identity: %+v, %v", result, err)
+	}
+	if creds["default"].MatrixToken != "as-token-manager" || creds["manager"] != nil {
+		t.Fatal("Manager credential ownership changed from its CR name")
 	}
 }
 
 func TestRefreshManagerCredentialsRestoresMinIOAccess(t *testing.T) {
 	admin := &fakeStorageAdmin{}
+	scheme := runtime.NewScheme()
+	if err := v1beta1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	migrated := metav1.ObjectMeta{
+		Name: "default", Namespace: "default",
+		Annotations: map[string]string{v1beta1.AnnotationPromptSource: v1beta1.PromptSourceWorkspace},
+	}
+	manager := &v1beta1.Manager{ObjectMeta: migrated}
+	worker := &v1beta1.Worker{ObjectMeta: *migrated.DeepCopy()}
+	worker.Name = "worker-cr"
+	worker.Spec.WorkerName = "worker-runtime"
+	legacy := &v1beta1.Worker{ObjectMeta: metav1.ObjectMeta{Name: "legacy", Namespace: "default"}}
 	creds := fakeCredentialStore{
 		"default": {
 			MatrixToken:   "manager-token",
@@ -459,9 +524,11 @@ func TestRefreshManagerCredentialsRestoresMinIOAccess(t *testing.T) {
 		},
 	}
 	p := NewProvisioner(ProvisionerConfig{
-		Matrix:   newFakeTeamMatrix(),
-		Creds:    creds,
-		OSSAdmin: admin,
+		Matrix:       newFakeTeamMatrix(),
+		Creds:        creds,
+		OSSAdmin:     admin,
+		WorkerReader: fake.NewClientBuilder().WithScheme(scheme).WithObjects(manager, worker, legacy).Build(),
+		Namespace:    manager.Namespace,
 	})
 
 	result, err := p.RefreshManagerCredentials(context.Background(), "default")
@@ -482,6 +549,9 @@ func TestRefreshManagerCredentialsRestoresMinIOAccess(t *testing.T) {
 	}
 	if got := admin.policies[0]; got.WorkerName != "default" || !got.IsManager {
 		t.Fatalf("EnsurePolicy=%+v, want Manager policy for default", got)
+	}
+	if got := admin.policies[0].ProtectedPromptNames; !reflect.DeepEqual(got, []string{"manager", "worker-runtime"}) {
+		t.Fatalf("protected prompt names = %v, want Manager and migrated Worker storage names", got)
 	}
 }
 
@@ -564,6 +634,35 @@ func TestProvisionWorkerTeamMemberRoomMeta(t *testing.T) {
 	}
 }
 
+func TestProvisionWorkerJoinsOnlyInvitedManagerAuthority(t *testing.T) {
+	for _, tc := range []struct {
+		name, teamLeader string
+		wantManager      bool
+	}{
+		{name: "manager and standalone worker", wantManager: true},
+		{name: "team worker uses Leader authority", teamLeader: "lead"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			matrixClient := newFakeTeamMatrix()
+			p := NewProvisioner(ProvisionerConfig{
+				Matrix: matrixClient, Gateway: fakeGateway{}, AdminUser: "admin", ManagerEnabled: true,
+				Creds: fakeCredentialStore{"default": {MatrixToken: "manager-token"}},
+			})
+			result, err := p.ProvisionWorker(context.Background(), WorkerProvisionRequest{Name: "dev", TeamLeaderName: tc.teamLeader})
+			if err != nil {
+				t.Fatal(err)
+			}
+			joined := false
+			for _, call := range matrixClient.joins {
+				joined = joined || (call.roomID == result.RoomID && call.userID == "manager-token")
+			}
+			if joined != tc.wantManager {
+				t.Fatalf("Manager joined Worker room = %v, want %v", joined, tc.wantManager)
+			}
+		})
+	}
+}
+
 func TestProvisionManagerWritesDirectRoomMeta(t *testing.T) {
 	matrixClient := newFakeTeamMatrix()
 	p := NewProvisioner(ProvisionerConfig{
@@ -579,6 +678,9 @@ func TestProvisionManagerWritesDirectRoomMeta(t *testing.T) {
 	}
 	if result.RoomID != "!manager:localhost" {
 		t.Fatalf("manager room=%q, want !manager:localhost", result.RoomID)
+	}
+	if got := matrixClient.joins; !reflect.DeepEqual(got, []roomUserCall{{roomID: result.RoomID, userID: result.MatrixToken}}) {
+		t.Fatalf("Manager room joins=%v, want one join with the provisioned Manager credentials", got)
 	}
 	state := requireRoomState(t, matrixClient, "!manager:localhost")
 	if got := state.content["roomKind"]; got != "direct_room" {
@@ -729,6 +831,29 @@ func TestProvisionTeamRoomsInvitesExplicitTeamAdminAndLeavesNewLeaderDM(t *testi
 	}
 }
 
+func TestProvisionTeamRoomsKeepsExplicitGlobalAdminMember(t *testing.T) {
+	matrixClient := newFakeTeamMatrix()
+	matrixClient.tokenUsers["team-admin-token"] = "@alice:localhost"
+	p := NewProvisioner(ProvisionerConfig{Matrix: matrixClient, AdminUser: "admin"})
+	_, err := p.ProvisionTeamRooms(context.Background(), TeamRoomRequest{
+		TeamName: "alpha", LeaderName: "lead",
+		AdminSpec:           &v1beta1.TeamAdminSpec{Name: "alice", MatrixUserID: "@alice:localhost"},
+		HumanMembers:        []v1beta1.TeamMemberSpec{{Name: "admin", MatrixUserID: "@admin:localhost", Role: "coordinator"}},
+		TeamAdminActorToken: "team-admin-token", TeamAdminActorName: "alice",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsString(matrixClient.createRooms[0].Invite, "@admin:localhost") {
+		t.Fatal("explicit global admin not invited")
+	}
+	for _, leave := range matrixClient.leaves {
+		if leave == "!team:localhost" {
+			t.Fatal("explicit global admin removed from team room")
+		}
+	}
+}
+
 func TestProvisionTeamRoomsInvitesCoordinatorMembersLikeTeamAdmin(t *testing.T) {
 	matrixClient := newFakeTeamMatrix()
 	matrixClient.tokenUsers["team-admin-token"] = "@alice:example.com"
@@ -789,6 +914,24 @@ func TestProvisionTeamRoomsInvitesCoordinatorMembersLikeTeamAdmin(t *testing.T) 
 	}
 	if !reflect.DeepEqual(members, wantMembers) {
 		t.Fatalf("humanMembers=%v, want %v", members, wantMembers)
+	}
+}
+
+func TestTeamOrdinaryMemberHasRoomMembershipWithoutCoordinatorAuthority(t *testing.T) {
+	p := NewProvisioner(ProvisionerConfig{Matrix: newFakeTeamMatrix(), AdminUser: "admin"})
+	members := []v1beta1.TeamMemberSpec{
+		{Name: "alice", Role: "coordinator"},
+		{Name: "bob", Role: "member"},
+	}
+	if got := p.resolveTeamMemberMatrixIDs(members); !reflect.DeepEqual(got, []string{"@alice:localhost", "@bob:localhost"}) {
+		t.Fatalf("room members = %v", got)
+	}
+	if got := p.resolveTeamCoordinatorMatrixIDs(nil, members); !reflect.DeepEqual(got, []string{"@alice:localhost"}) {
+		t.Fatalf("coordinators = %v", got)
+	}
+	members[0].Role = "member"
+	if got := p.resolveTeamCoordinatorMatrixIDs(nil, members); len(got) != 0 {
+		t.Fatalf("demoted user retained coordinator authority: %v", got)
 	}
 }
 
@@ -1002,6 +1145,7 @@ func TestProvisionTeamRoomsUsesTeamAdminTokenForExistingTeamRoom(t *testing.T) {
 func TestProvisionTeamRoomsAddsAdminToExistingRooms(t *testing.T) {
 	m := newFakeTeamMatrix()
 	m.created = false
+	m.requireInvite = true
 	m.tokenUsers["leader-token"] = "@lead:localhost"
 	m.tokenUsers["alice-token"] = "@alice:localhost"
 	m.powerStates = map[string]map[string]interface{}{}
@@ -1032,7 +1176,7 @@ func TestProvisionTeamRoomsAddsAdminToExistingRooms(t *testing.T) {
 	}
 }
 
-func TestReconcileRoomMembershipForceLeavesWhenKickPowerDenied(t *testing.T) {
+func TestReconcileRoomMembershipDoesNotCompleteBeforeForceLeaveIsObserved(t *testing.T) {
 	matrixClient := newFakeTeamMatrix()
 	matrixClient.members["!team:localhost"] = []matrix.RoomMember{
 		{UserID: "@lead:localhost", Membership: "join"},
@@ -1044,8 +1188,8 @@ func TestReconcileRoomMembershipForceLeavesWhenKickPowerDenied(t *testing.T) {
 		AdminUser: "admin",
 	})
 
-	if err := p.ReconcileRoomMembership(context.Background(), "!team:localhost", []string{"@lead:localhost"}); err != nil {
-		t.Fatalf("ReconcileRoomMembership: %v", err)
+	if err := p.ReconcileRoomMembership(context.Background(), "!team:localhost", []string{"@lead:localhost"}); err == nil {
+		t.Fatal("pending force-leave was incorrectly reported as completed")
 	}
 
 	if got, want := matrixClient.kicks, []roomUserCall{{roomID: "!team:localhost", userID: "@nov11:localhost"}}; !reflect.DeepEqual(got, want) {

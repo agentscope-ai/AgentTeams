@@ -56,7 +56,7 @@ docker exec agentteams-controller agt version
 安装时指定版本：
 
 ```bash
-AGENTTEAMS_VERSION=v1.2.2 bash <(curl -sSL https://raw.githubusercontent.com/agentscope-ai/AgentTeams/main/install/agentteams-install.sh)
+AGENTTEAMS_VERSION=v1.2.2 bash <(curl -sSL https://agentteams.cloud/install.sh)
 ```
 
 ---
@@ -272,7 +272,7 @@ agt get workers amy-ai -o json | jq '.skills'
 
 ### 通过 Dashboard 分发
 
-进入**资源中心 → 市场**。如果 Skill 尚未入库，先点击**上传技能**并上传不超过 64 MB 的 Skill ZIP；然后在目标 Skill 所在行点击**分发到 Worker**，选择一个或多个 Worker，再点击**分发到 N 个 Worker**。也可以通过 **Workers → 目标 Worker → 详情 → 上传技能包**直接为单个 Worker 上传 ZIP，或者在创建、编辑 Worker 时通过表单的**技能**字段选择市场或 Nacos 中已有的 Skill。ZIP 必须包含带 `name`、`description` frontmatter 的 `SKILL.md`。
+进入**资产中心 → 技能**。如果 Skill 尚未入库，先点击**上传技能**并上传不超过 64 MB 的 Skill ZIP；然后在目标 Skill 所在行点击**分发到 Worker**，选择一个或多个 Worker，再点击**分发到 N 个 Worker**。也可以通过 **成员与团队 → 团队与Agent → 目标 Worker → 上传技能包**直接为单个 Worker 上传 ZIP，或者在创建、编辑 Worker 时通过表单的**技能**字段选择市场或 Nacos 中已有的 Skill。ZIP 必须包含带 `name`、`description` frontmatter 的 `SKILL.md`。
 
 不要把市场右上角的**上传技能**当作 Worker 分发入口：该按钮只维护 Dashboard 的集中式市场。上传后还需从目标 Skill 所在行点击**分发到 Worker**。Worker 分发完成后，应在 Worker 详情的“已分发技能”和 `Worker.spec.skills` 中检查结果；Dashboard 会尝试重启 Worker 触发加载。若重启未确认，文件和 `spec.skills` 仍会保留，页面会报告部分失败，后续 Controller reconcile 可以继续使该分配生效。
 
@@ -289,7 +289,7 @@ GitHub 凭据应作为 MCP Server 凭据配置，不要复制到 Worker 容器�
 `AGENTTEAMS_GITHUB_TOKEN`：
 
 ```bash
-AGENTTEAMS_GITHUB_TOKEN=ghp_xxx bash <(curl -sSL https://raw.githubusercontent.com/agentscope-ai/AgentTeams/main/install/agentteams-install.sh)
+AGENTTEAMS_GITHUB_TOKEN=ghp_xxx bash <(curl -sSL https://agentteams.cloud/install.sh)
 ```
 
 该变量存在时，AgentTeams 会自动配置 GitHub MCP Server，并生成 Manager 侧
@@ -374,7 +374,7 @@ Controller 会自动启动 Manager 容器。如果 `docker ps` 中看不到 Mana
 建议到原安装目录重新执行安装命令，选择**删除重装**：
 
 ```bash
-bash <(curl -sSL https://raw.githubusercontent.com/agentscope-ai/AgentTeams/main/install/agentteams-install.sh)
+bash <(curl -sSL https://agentteams.cloud/install.sh)
 ```
 
 安装脚本检测到已有安装时会询问处理方式，选择删除后重装即可清除脏数据。
@@ -480,7 +480,7 @@ Element 要求填写自定义 homeserver 时，不要填写 Element Web UI 的�
 
 在 Element 等客户端中，输入 `@` 后再输入 Worker 昵称的首字母，才会出现补全列表，选择对应用户即可。
 
-也可以点击 Worker 的头像，进入**私聊**。私聊中不需要 @，每条消息都会触发 Worker 响应。但注意：私聊对 Manager 不可见，Manager 不会感知到这部分对话内容。
+也可以点击 Worker 的头像，进入**私聊**。私聊中可以直接给 Worker 发消息，无需 @。Manager 不在私聊房间内，无法看到这部分对话。
 
 ---
 
@@ -501,6 +501,16 @@ provider；Higress 再根据请求里的模型名路由到真实上游供应商�
 然后让 Manager 切换到同一个 model id，或创建/更新 Worker 时指定这个模型。不要只把
 `/model list` 当成 Higress 可用供应商列表；它展示的是 Agent 侧已知模型列表，不是
 Higress 里定义的全部路由。
+
+### 外部 AI 网关部署
+
+默认的内嵌部署通过内置 Higress 转发模型请求，第三方模型服务可以配置为它的上游。
+如需通过 Bash 安装器接入已有的 Higress，请设置 `AGENTTEAMS_HIGRESS_ADAPTER_MODE=external`，
+并通过 `AGENTTEAMS_AI_GATEWAY_URL` 和 `AGENTTEAMS_AI_GATEWAY_ADMIN_URL` 分别指定网关和 Console 地址。
+
+Kubernetes 部署如需接入已有的阿里云 AI Gateway 和 OSS，请参考
+[外部网关部署指南](../deployment/kubernetes.md#11-外部-ai-gateway-与-oss)。
+该配置需要 `credentialProvider` sidecar 签发受限的临时凭证。
 
 ### Ollama、LM Studio 等本地模型
 
@@ -657,7 +667,7 @@ OpenRouter 示例：
 | QwenPaw | Python | 当前 QwenPaw 2.x 路径、Python 原生工作流和数据科学 |
 | Hermes | Python | 自主编程，开发任务 |
 
-Controller 与 CLI 中已经存在 OpenHuman 相关实现，但当前发布的 Worker CRD enum 不接受 `openhuman`。通过 YAML 或 Kubernetes API 创建 Worker 时，应以上表四个值为准。
+当前 Worker CRD 也接受 `deepseek-harness`、`openhuman` 和 `codex`，参见[完整运行时与镜像表](../deployment/kubernetes.md#34-默认-worker-runtime)。
 
 ### 创建时指定
 
@@ -679,7 +689,7 @@ spec:
   model: qwen3.5-plus
 ```
 
-如果未指定运行时，使用安装时设定的默认值（`AGENTTEAMS_DEFAULT_WORKER_RUNTIME`），最终回退为 `openclaw`。
+如果未指定运行时，使用安装时设定的默认值（`AGENTTEAMS_DEFAULT_WORKER_RUNTIME`），最终回退为 `qwenpaw`。
 
 ### 创建后切换
 
@@ -693,21 +703,20 @@ Manager 会通过 worker-management 技能触发容器重建。Worker 的 Matrix
 ## 为什么 QwenPaw 的部分配置值和镜像名仍使用 `copaw`
 
 `QwenPaw` 是当前的 Python 运行时实现。系统仍同时接受 `qwenpaw` 和旧版兼容值
-`copaw`：本地安装器目前写入 `copaw`，Helm 的 Manager 配置使用 `qwenpaw`；对于
-Manager，这两个值都会启动基于 QwenPaw 的 Python 实现。
+`copaw`：本地安装器写入 `qwenpaw`，旧 Manager 配置中的 `copaw` 仍映射到
+QwenPaw。Helm 默认 QwenPaw，可通过 `manager.runtime` 覆盖。
 
 对于 Worker，不要只改 runtime 值，应保持 runtime 与镜像配套：已有部署可能把
 `copaw` 映射到 `agentteams-copaw-worker`，新的 QwenPaw 路径则使用
-`agentteams-qwenpaw-worker`。QwenPaw Manager 镜像为 `agentteams-manager-qwenpaw`。
+`agentteams-harness-qwenpaw`。Core v1.2.7 的 QwenPaw Manager 与 Worker 使用同一 Harness 镜像。
 
 ---
 
 ## 如何接入自己实现的 agent 作为 Worker
 
-不能直接通过新增任意 `spec.runtime` 值来接入。当前 Worker CRD 接受
-`openclaw`、`qwenpaw`、`copaw`（旧版兼容值）或 `hermes`。虽然 Controller 与
-CLI 中已有 OpenHuman 路径，但 CRD 目前不接受 `openhuman`，不能在 Worker YAML
-中直接使用该值。
+请从已部署 Core 版本的 Worker CRD 中选择允许的 `spec.runtime` 值。
+例如，[v1.2.8 的 Worker CRD](https://github.com/agentscope-ai/AgentTeams/blob/v1.2.8/agentteams-controller/config/crd/workers.agentteams.io.yaml)
+接受 `openhuman`。
 
 大多数自定义 Worker 场景应通过 Worker package 或自定义镜像完成：把角色提示词、
 skills、依赖和可选 Dockerfile 打包，或在保留受支持 runtime 的前提下设置自定义
@@ -715,15 +724,15 @@ image。具体见 [导入已有 Worker](../import-worker.md)，以及
 [声明式资源管理](../resource-management.md#worker-资源) 中的
 `spec.package` / `spec.image` 字段。
 
-如果要新增一种完全不同的 runtime，需要修改 controller、runtime 默认镜像以及对应
-agent 模板接线，不是纯配置项。
+如需接入其他运行时，请按照 [Harness 接入指南](../../../design/harness-integration-guide.md)
+完成适配器、Controller 注册、镜像和角色配置。
 
 ---
 
 ## AgentTeams 可以连接已有的 Higress 实例吗
 
-当前不能通过 `gateway.provider=higress` 连接已有 Higress。Helm chart 会校验
-`gateway.provider=higress` 必须搭配 `gateway.mode=managed`，也就是由 AgentTeams 部署并管理 Higress。
+在 Helm 部署中，`gateway.provider=higress` 必须搭配 `gateway.mode=managed`。
+AgentTeams 会部署并管理这个 Higress 实例。
 
 不建议把已有 Higress 配置目录直接复制到 AgentTeams 托管的 Higress 中。AgentTeams 会调和它需要的
 AI routes、consumers 和网关资源，复制进去的资源可能和 AgentTeams 管理的状态冲突，或在安装/调和流程中被覆盖。
@@ -733,7 +742,7 @@ AI routes、consumers 和网关资源，复制进去的资源可能和 AgentTeam
 - 使用 AgentTeams 托管的 Higress 承载 AgentTeams 流量
 - 在适用场景下使用外部 `ai-gateway` provider
 
-如果要支持已有的自管 Higress，需要单独设计 external Higress 模式，包括 Gateway/Console URL、
+如果要让 Helm chart 支持已有的自管 Higress，需要单独设计 external Higress 模式，包括 Gateway/Console URL、
 访问凭据、资源命名隔离，以及避免影响已有 routes 和 consumers 的保护策略。
 
 ---
@@ -772,9 +781,9 @@ Manager 或 Worker 输出的路径通常是容器内部路径。如果你在宿�
 
 ## 为什么 Manager/Worker 一直显示"输入中"
 
-这是正常现象，说明底层的 Agent 引擎正在执行任务。AgentTeams 设定的单次任务超时时间为 30 分钟，Agent 最长会持续执行 30 分钟。
+Agent 处理消息时可能持续显示「输入中」。一次执行也可能在提示消失后继续。查看运行日志可以了解 Agent 实际在做什么。
 
-如果想查看 Agent 的执行细节，可以进入 Manager 或 Worker 容器，查看 session 日志：
+使用 OpenClaw 时，可在 Agent 容器内查看会话日志：
 
 ```bash
 # Manager
@@ -792,43 +801,19 @@ docker exec -it <worker-name> ls .openclaw/agents/main/sessions/
 
 ## Manager/Worker 不回复消息怎么办
 
-如果给 Manager 或 Worker 发送消息后没有回复，可以按以下步骤排查：
+### 1. 检查消息状态
 
-### 1. 检查是否正在工作
-
-**如果一直不回复，且没有显示"输入中"**，绝大多数原因是 **Agent 正在工作**。
-
-OpenClaw 限制"输入中"状态最多持续 **2 分钟**，工作超过 2 分钟就不会再显示"输入中"了。
-
-**如何确认消息已入队列**：
-- 发送消息后，查看消息右边是否有一个 **m 小图标**
-- 这个图标表示 Manager 已读
-- 出现这个图标就说明消息已入队列，会在当前任务执行完后继续处理该消息
+已读回执表示消息被标记为已读。请通过运行诊断确认消息是否获准执行、运行时是否已处理，以及回复是否送达房间。「输入中」提示可能在执行过程中出现或消失，请结合日志和可用的 Trace 判断进度。
 
 ### 2. 检查聊天环境
 
-**私聊 vs 群聊**：
-- 如果是**私聊**（只有你和一个 Agent），每条消息都会触发 Agent 响应
-- 如果是**2 人以上的房间**（群聊），必须 **@ Agent** 才能让它响应，没有 @ 的消息会被忽略
+在群聊中，请 @ 你希望回复的 Agent。给该 Agent 发私聊消息时，可以省略 @。
 
-### 3. 检查 Session 状态
+### 3. 重试前收集诊断信息
 
-可能是 session 损坏了。进入 Manager 或 Worker 容器，使用 OpenClaw TUI 查看：
+记录目标 Agent、房间、Matrix 事件 ID、带时区的消息时间，以及 Core 和 Harness 的版本。参照[运行诊断](../runtime-diagnosis.md)，结合监控、日志和可用的 Trace 核对这条消息。容器处于运行状态时，消息仍可能在等待执行。日志或 Trace 不可用时，请记录这一情况。
 
-```bash
-# Manager
-docker exec -it agentteams-manager openclaw tui
-
-# Worker（将 <worker-name> 替换为实际容器名）
-docker exec -it <worker-name> openclaw tui
-```
-
-进入 TUI 后：
-1. 输入 `/sessions` 查看所有 session
-2. 切换到对应聊天记录的 session
-3. 尝试对话，观察是否有报错
-
-如果 session 确实损坏了，可以尝试在 Element 等 Matrix 客户端中对应的会话里直接输入 `/new` 重置会话，看是否恢复正常。
+遇到 `Message is not admitted for normal inference or tools` 时，表示 AgentTeams 的执行检查阻止了正常执行。可能的原因包括工具结果待核实或房间历史缺失。在重启、重发消息或重置会话前保留相关诊断信息，并在重试工具操作前核实上一次的结果。提交报告时只分享排查所需的片段，并先脱敏。
 
 ---
 

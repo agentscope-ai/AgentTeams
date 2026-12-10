@@ -84,39 +84,32 @@ This value is written into Element Web and Matrix-related configuration. It must
 
 ### 3.3 Manager runtime
 
-The user-facing Manager runtime choices are **OpenClaw** and **CoPaw** only:
+The current source chart and Manager CRD support `openclaw`, `qwenpaw`, `hermes`, `deepseek-harness`, and `openhuman`. The chart defaults to QwenPaw; the local installer recommends QwenPaw and offers OpenClaw as the alternative. `copaw` is a legacy Manager alias for QwenPaw. Codex is a Worker runtime and is not accepted by the Manager CRD.
 
-| Choice | `manager.runtime` | Manager image | Notes |
-|---|---|---|---|
-| OpenClaw | `openclaw` | `agentteams-manager` | Current chart default |
-| CoPaw | `qwenpaw` | `agentteams-manager-qwenpaw` | Current Python Manager implementation; `copaw` is a legacy compatibility alias |
-
-Hermes, DeepSeek Harness, OpenHuman, and other Worker runtimes are not Manager runtime choices.
-
-The current chart does not rewrite `manager.image.repository` based only on `manager.runtime`. When choosing CoPaw, set both values:
+Manager, Leader, and Worker roles reuse the selected Harness image. Leave `manager.image.repository` empty to select it from `worker.defaultImage`; only set it when using a custom image:
 
 ```yaml
 manager:
   runtime: qwenpaw
-  image:
-    repository: higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-manager-qwenpaw
 ```
 
-Changing only the runtime while retaining the OpenClaw Manager image can leave the Manager Pod unable to start or running with mismatched behavior.
+For example, QwenPaw resolves to `agentteams-harness-qwenpaw`, and OpenClaw to `agentteams-harness-openclaw`. An explicit image override must match the selected runtime. Core v1.2.7 no longer publishes dedicated Manager images.
 
 ### 3.4 Default Worker runtime
 
-`worker.defaultRuntime` selects the default runtime for subsequently created Workers. An explicit `spec.runtime` on an individual `Worker` CR overrides it.
+`worker.defaultRuntime` selects the default for new Workers; individual `Worker.spec.runtime` values override it.
 
 | Runtime | Default image value | Notes |
 |---|---|---|
-| `openclaw` | `worker.defaultImage.openclaw` | Default general-purpose Worker runtime |
-| `copaw` | `worker.defaultImage.copaw` | Python / CoPaw Worker |
-| `hermes` | `worker.defaultImage.hermes` | Hermes Worker |
-| `deepseek-harness` | `worker.defaultImage.deepseekHarness` | Experimental headless DeepSeek Harness Worker with Matrix text/files and object-storage-backed recovery; pinned to a tested DSH release candidate; Matrix E2EE is rejected at startup |
-| `openhuman` | `worker.defaultImage.openhuman` | The chart has a default image value, but the current Worker CRD enum does not accept an explicit `spec.runtime: openhuman` |
+| `openclaw` | `worker.defaultImage.openclaw` | Legacy compatibility image, pinned to v1.2.8 |
+| `qwenpaw` | `worker.defaultImage.qwenpaw` | Local installer default |
+| `hermes` | `worker.defaultImage.hermes` | Python Harness |
+| `deepseek-harness` | `worker.defaultImage.deepseekHarness` | Experimental headless Harness; Matrix E2EE is rejected at startup |
+| `openhuman` | `worker.defaultImage.openhuman` | Rust Harness with native Matrix |
+| `codex` | `worker.defaultImage.codex` | Independently maintained Codex Harness |
+| `copaw` | `worker.defaultImage.copaw` | Legacy deployments only; explicitly pin both the old repository and tag |
 
-The Controller recognizes the `qwenpaw` Worker runtime, but the current chart does not provide a separate default image value for it. Set the QwenPaw Worker image explicitly in `Worker.spec.image` when using it. The OpenHuman backend and Helm value exist, but the CRD contract is not aligned yet; do not use `openhuman` explicitly in Worker YAML until a separate business-code change resolves it.
+All seven values are accepted by the current Worker CRD. The six current Harness images are published with the Core `v1.2.7` tag. DeepSeek and Codex have explicit chart tags; override their `tag` values separately when selecting a different image set. CoPaw has no new release image and no default repository.
 
 ## 4. Configure the model service
 
@@ -151,6 +144,40 @@ credentials:
   llmBaseUrl: https://your-provider.example.com/v1
 ```
 
+Model connection descriptions are optional display metadata. Controller keeps
+them in a single ConfigMap, `agentteams-model-connection-metadata`, using
+`descriptions.json` to map connection IDs to descriptions. Dashboard and the
+Manager share it. Preserve this ConfigMap when migrating installations if you
+want to retain the descriptions. It must not contain credentials.
+
+Internal model connectivity tests can be approved dynamically in Dashboard under
+**Models → Internal allowlist**. Only administrators can change
+the policy. Controller saves it in the namespace's `agentteams-model-probe-policy`
+ConfigMap; saves and removals apply to subsequent probes without a restart.
+Controller reads the current API-server value rather than a lagging informer
+cache. Preserve this ConfigMap when migrating the installation.
+
+Until the first save, `MODEL_PROBE_ALLOW_HOSTS` and
+`MODEL_PROBE_ALLOW_PRIVATE_NETWORK` provide legacy defaults. Once saved, the
+persistent policy overrides both, including an empty host list and disabled
+private-network access. The existing broad-private mode remains available in
+the advanced setting; normal host entries contain no scheme, port, path,
+wildcard or CIDR. This setting governs the Controller's model connection test,
+not chart preflight jobs or Worker runtime health checks.
+
+When a model test is blocked, Dashboard can ask the administrator to approve
+the actual rejected host, save it to the latest policy and retry the same model.
+The rejection includes `code: model_probe_host_not_allowed` and `host` from the
+Controller-resolved endpoint, including saved providers. Browser endpoint
+parameters cannot replace this host when stored credentials are selected.
+
+For automation, administrators can `GET` and `PUT`
+`/api/v1/gateway/model-probe-policy`. A PUT replaces the policy with
+`{"allowedHosts":["172.16.50.89"],"allowPrivateNetwork":false,"revision":"<GET revision>"}`.
+Use the empty revision returned before the first save. A concurrent edit returns
+409 and requires reloading; unavailable or invalid configuration returns 503
+and does not fall back to broader environment permissions.
+
 ### Qwen
 
 ```yaml
@@ -182,7 +209,7 @@ Keep strict probing enabled in production. Temporarily set `strict: false` or di
 
 ## 5. Write a values file
 
-A values file is easier to review, reuse, and upgrade than a long list of `--set` arguments. This example uses managed infrastructure, an OpenClaw Manager, and OpenClaw Workers:
+A values file is easier to review, reuse, and upgrade than a long list of `--set` arguments. This example uses managed infrastructure, a QwenPaw Manager, and QwenPaw Workers:
 
 ```yaml
 # agentteams-values.yaml
@@ -225,9 +252,9 @@ storage:
 
 manager:
   enabled: true
-  runtime: openclaw
+  runtime: qwenpaw
   image:
-    repository: higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-manager
+    repository: higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-harness-qwenpaw
   resources:
     requests:
       cpu: 500m
@@ -237,7 +264,7 @@ manager:
       memory: 4Gi
 
 worker:
-  defaultRuntime: openclaw
+  defaultRuntime: codex
   resources:
     requests:
       cpu: 100m
@@ -602,7 +629,7 @@ metadata:
   namespace: agentteams-system
 spec:
   model: gpt-5.4
-  runtime: openclaw
+  runtime: qwenpaw
   identity: Software engineer responsible for implementation, tests, and code review
 ```
 
@@ -766,7 +793,7 @@ Check node resources, the default StorageClass, PVC binding, taints, and schedul
 
 ### A Pod is in `ImagePullBackOff`
 
-Confirm that nodes can reach the registry, the image tag exists, the CPU architecture matches, and private registries have `imagePullSecrets`. When switching to the CoPaw Manager, verify that both the runtime and Manager image match.
+Confirm that nodes can reach the registry, the image tag exists, the CPU architecture matches, and private registries have `imagePullSecrets`. When switching to the QwenPaw Manager, verify that both the runtime and Manager image match.
 
 If a source installation reports that an image such as `agentteams-controller:v<Chart.appVersion>` does not exist, inspect the rendered images and temporarily override the tag with one that exists:
 

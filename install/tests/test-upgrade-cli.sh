@@ -151,7 +151,14 @@ case "$1" in
         fi
         case "$fmt" in
             *"len .HostConfig.PortBindings"*) echo 4 ;;
-            *PortBindings*) printf '8080/tcp 0.0.0.0 18080\n9090/tcp 0.0.0.0 19090\n' ;;
+            *PortBindings*)
+                case "${STUB_SCENARIO:-ok}" in
+                    port_bindings)
+                        printf '8001/tcp||6868\n8080/tcp|0.0.0.0|18080\n8080/tcp|::|18080\n9090/tcp|::|19090\n9000/tcp|::1|19000\n9001/tcp|127.0.0.1|\n'
+                        ;;
+                    *) printf '8080/tcp|0.0.0.0|18080\n9090/tcp|0.0.0.0|19090\n' ;;
+                esac
+                ;;
             *"len .Mounts"*) echo 4 ;;
             *"/data"*) echo "agentteams-data" ;;
             *".Mounts"*) printf 'volume|agentteams-data|/var/lib/docker/volumes/agentteams-data/_data|/data|true|rprivate|local\nbind||/host/config|/config|true|rprivate|\n' ;;
@@ -175,8 +182,14 @@ case "$1" in
         ;;
     exec)
         case "$*" in
+            *'grep -Rhao'*)
+                [ "${STUB_SCENARIO:-ok}" = "wasm_missing" ] && echo 'plugins/review/99.0.0/plugin.wasm'
+                exit 0
+                ;;
             *"printenv AGENTTEAMS_FS_ENDPOINT"*)
                 case "$*" in
+                    *"custom-worker"*) echo "http://custom-controller:9000" ;;
+                    *"custom-controller"*) echo "http://127.0.0.1:9000" ;;
                     *"agentteams-manager"*) echo "http://agentteams-controller:9000" ;;
                     *)
                         [ "${STUB_SCENARIO:-ok}" = "storage_embedded" ] && echo "http://127.0.0.1:9000" || echo "http://rustfs.example:9000"
@@ -185,7 +198,8 @@ case "$1" in
                 ;;
             *"printenv AGENTTEAMS_STORAGE_PROVIDER"*)
                 case "$*" in
-                    *"agentteams-manager"*) echo "minio" ;;
+                    *"custom-controller"*) echo "" ;;
+                    *"custom-worker"*|*"agentteams-manager"*) echo "minio" ;;
                     *) [ "${STUB_SCENARIO:-ok}" = "storage_embedded" ] && echo "" || echo "s3" ;;
                 esac
                 ;;
@@ -239,8 +253,17 @@ case "$1" in
         printf '%s\n' "$*" >> "${REC}.create"
         exit 0
         ;;
-    rename|run|rm) exit 0 ;;
+    run)
+        [ "${STUB_SCENARIO:-ok}" = "wasm_missing" ] && exit 1
+        exit 0
+        ;;
+    rename|rm) exit 0 ;;
     ps)
+        if [ "${STUB_SCENARIO:-ok}" = "storage_other_stack" ]; then
+            printf '%s\n' custom-controller custom-worker
+            case "$*" in *"network=agentteams-net"*) ;; *) echo agentteams-controller ;; esac
+            exit 0
+        fi
         echo "agentteams-controller"
         case "${STUB_SCENARIO:-ok}" in storage_split|storage_embedded) echo "agentteams-manager" ;; esac
         ;;
@@ -371,6 +394,13 @@ run_case ok preflight --env-file "${TMP}/external.env" --backup-dir "${TMP}/b3s1
 assert_eq "${RC}" "0" "preflight storage consistent rc"
 assert_contains '"consistent":true' "${OUT}" "preflight storage consistent flag"
 assert_contains '"components":' "${OUT}" "preflight storage components array"
+
+# A separately named embedded stack uses loopback and its own controller DNS.
+run_case storage_other_stack preflight --controller-name custom-controller --env-file "${TMP}/embedded.env" --backup-dir "${TMP}/b3sn" --json
+assert_eq "${RC}" "0" "preflight isolated named stack rc"
+assert_contains '"consistent":true' "${OUT}" "preflight named embedded aliases"
+assert_contains '"name":"custom-worker"' "${OUT}" "preflight named worker included"
+assert_not_contains '"name":"agentteams-controller"' "${OUT}" "preflight excluded a different Docker network"
 
 # 3.9 live split-brain fails closed
 run_case storage_split preflight --env-file "${TMP}/external.env" --backup-dir "${TMP}/b3s2" --json
@@ -634,6 +664,25 @@ run_case boundary_true_false controller --yes --prepare-only --controller-image 
 assert_eq "${RC}" "3" "oom true/false rc"
 assert_contains 'boundary mismatch: oom_kill_disable' "${OUT}" "oom true/false mismatch"
 assert_not_contains '^start ' "${REC}" "oom true/false never starts replacement"
+
+# 7.20 preserve every explicit published address, including both dual-stack entries.
+run_case port_bindings controller --yes --prepare-only --controller-image example/controller:new \
+    --env-file "${ENV_FILE}" --backup-dir "${TMP}/ports" --state-file "${TMP}/ports/state.json"
+assert_eq "${RC}" "0" "port bindings prepare rc"
+assert_contains_fixed '-p 6868:8001/tcp ' "${REC}.create" "empty HostIp keeps host port"
+assert_contains_fixed '-p 0.0.0.0:18080:8080/tcp ' "${REC}.create" "explicit IPv4 wildcard preserved"
+assert_contains_fixed '-p [::]:18080:8080/tcp ' "${REC}.create" "dual-stack IPv6 binding preserved"
+assert_contains_fixed '-p [::]:19090:9090/tcp ' "${REC}.create" "IPv6-only wildcard preserved"
+assert_contains_fixed '-p [::1]:19000:9000/tcp ' "${REC}.create" "IPv6 loopback bracketed"
+assert_contains_fixed '-p 127.0.0.1::9001/tcp ' "${REC}.create" "empty host port keeps explicit address"
+
+# Plugin warnings must stay out of the numeric result in normal (non-JSON) mode.
+plugin_result="$(bash -c 'upgrade_script="$1"; set --; export AGENTTEAMS_UPGRADE_FUNCTIONS_ONLY=1; source "${upgrade_script}"; higress_plugin_check' bash "${UPGRADE}" 2> "${TMP}/plugin.err")"
+assert_eq "${plugin_result}" "0" "no target image returns only a number"
+assert_contains 'no target controller image' "${TMP}/plugin.err" "no target image warning"
+plugin_result="$(STUB_SCENARIO=wasm_missing bash -c 'upgrade_script="$1"; set --; export AGENTTEAMS_UPGRADE_FUNCTIONS_ONLY=1; source "${upgrade_script}"; DOCKER_CMD=docker; CONTROLLER_IMAGE=example/controller:new; higress_plugin_check' bash "${UPGRADE}" 2> "${TMP}/plugin.err")"
+assert_eq "${plugin_result}" "1" "missing target plugin returns only a number"
+assert_contains 'missing in target image' "${TMP}/plugin.err" "missing target plugin warning"
 
 # 8. status --json
 run_case ok status --state-file "${TMP}/b5/state.json" --json

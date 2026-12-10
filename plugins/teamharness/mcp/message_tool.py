@@ -4,13 +4,25 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
 import json
 import os
+import re
 import time
+from pathlib import Path
 from typing import Any, Callable
 import urllib.error
 import urllib.parse
 import urllib.request
+
+from mcp.common.paths import _default_global_shared_prefix, _default_shared_prefix, _optional_workspace_dir
+from mcp.room.matrix import _matrix_user_id
+from mcp.transport.coordination import deliver_event
+from mcp.common import refs
+from mcp.common.task_native import controller_json
+
+_filesync = refs.proxy("_filesync")
+_publish_workspace_artifact = refs.proxy("_publish_workspace_artifact")
 
 
 SELF_TRIGGER_MESSAGE_TYPES = {"PROJECT_REQUESTED"}
@@ -77,6 +89,74 @@ def _message_type(arguments: dict[str, Any]) -> str:
             if value is not None:
                 return _text(value)
     return ""
+
+
+def _manager_recipient(recipient: str) -> tuple[str, bool]:
+    """Resolve registered aliases and keep standalone messages out of Leader coordination."""
+    token = Path(os.environ["AGENTTEAMS_AUTH_TOKEN_FILE"]).read_text().strip()
+    controller = os.environ["AGENTTEAMS_CONTROLLER_URL"].rstrip("/")
+    request = urllib.request.Request(controller + "/api/v1/workers", headers={"Authorization": "Bearer " + token})
+    with urllib.request.urlopen(request, timeout=5) as response:
+        workers = json.loads(response.read().decode()).get("workers", [])
+    matches = [worker for worker in workers if recipient and recipient in {
+        worker.get("name"), worker.get("workerName"), worker.get("matrixUserID"), worker.get("matrixUserId"),
+    }]
+    if len(matches) != 1:
+        raise ValueError("recipient must identify one registered Worker or Team Leader")
+    worker = matches[0]
+    matrix_id = str(worker.get("matrixUserID") or worker.get("matrixUserId") or "").strip()
+    if not _is_matrix_user_id(matrix_id):
+        raise ValueError("registered recipient has no Matrix identity")
+    if worker.get("team") and worker.get("role") != "team_leader":
+        raise ValueError("send the request to this Worker's Team Leader")
+    return matrix_id, not bool(worker.get("team"))
+
+
+def _direct_message_room(homeserver: str, token: str, recipient: str) -> str:
+    """Resolve the current sender's private pair, never an admin-owned DM."""
+    if not _is_matrix_user_id(recipient) or any(c.isspace() for c in recipient):
+        raise ValueError("a full recipient Matrix user ID is required")
+
+    def request(path: str, body: dict[str, Any] | None = None) -> Any:
+        req = urllib.request.Request(
+            f"{homeserver}/_matrix/client/v3/{path}",
+            data=json.dumps(body).encode() if body is not None else None,
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+            method="POST" if body is not None else "GET",
+        )
+        with urllib.request.urlopen(req, timeout=10) as response:
+            return json.loads(response.read().decode())
+
+    sender = request("account/whoami")["user_id"]
+    if recipient == sender:
+        raise ValueError("self-trigger messages require an explicit room target")
+    pair = "\0".join(sorted([sender, recipient]))
+    local_alias = "agentteams-dm-" + hashlib.sha256(pair.encode()).hexdigest()[:24]
+    alias = f"#{local_alias}:{sender.split(':', 1)[1]}"
+    directory = "directory/room/" + urllib.parse.quote(alias, safe="")
+    try:
+        room_id = request(directory)["room_id"]
+    except urllib.error.HTTPError as exc:
+        if exc.code != 404:
+            raise
+        try:
+            return request("createRoom", {
+                "room_alias_name": local_alias, "preset": "private_chat",
+                "is_direct": True, "invite": [recipient],
+            })["room_id"]
+        except urllib.error.HTTPError as create_error:
+            if create_error.code != 409:
+                raise
+            room_id = request(directory)["room_id"]
+    room = urllib.parse.quote(room_id, safe="")
+    joined = set(request(f"rooms/{room}/joined_members").get("joined", {}))
+    if sender not in joined or not joined.issubset({sender, recipient}):
+        raise ValueError("direct room membership does not match the sender and recipient")
+    if recipient not in joined:
+        member = request(f"rooms/{room}/state/m.room.member/" + urllib.parse.quote(recipient, safe=""))
+        if member.get("membership") != "invite":
+            raise ValueError("recipient is not joined or invited to the direct room")
+    return room_id
 
 
 def _agent_from(value: Any) -> str:
@@ -372,7 +452,34 @@ def _self_trigger_intent(
     }
 
 
-def message(arguments: dict[str, Any], deps: MessageToolDeps) -> dict[str, Any]:
+def _report_directory(arguments: dict[str, Any], room: str, shared_prefix: str) -> str:
+    requested = arguments.get("taskId")
+    safe_id = r"[A-Za-z0-9][A-Za-z0-9._-]*"
+    if requested is not None:
+        if not isinstance(requested, str) or not re.fullmatch(safe_id, requested):
+            raise ValueError("invalid report taskId")
+        task = controller_json("tasks/" + urllib.parse.quote(requested, safe=""), timeout=5).get("task", {})
+        team = task.get("team")
+        expected = f"teams/{team}/shared" if team else "shared"
+        if task.get("id") != requested or shared_prefix != expected:
+            raise ValueError("report taskId does not belong to the shared workspace")
+        return f"shared/tasks/{requested}/reports"
+
+    if os.getenv("AGENTTEAMS_CONTROLLER_URL", "").strip():
+        try:
+            binding = controller_json("tasks/room-context?roomId=" + urllib.parse.quote(room, safe=""), timeout=5)
+        except (OSError, ValueError, KeyError):
+            binding = {}
+        task_id = binding.get("executionTaskId") or binding.get("taskId")
+        team = binding.get("teamId")
+        expected = f"teams/{team}/shared" if team else "shared"
+        if isinstance(task_id, str) and re.fullmatch(safe_id, task_id) and shared_prefix == expected:
+            return f"shared/tasks/{task_id}/reports"
+    return "shared/reports"
+
+
+def message(arguments: dict[str, Any], deps: MessageToolDeps, *,
+            room_reply: tuple[str, str] | None = None) -> dict[str, Any]:
     action = arguments.get("action") or "send"
     route = deps.reply_route(arguments)
     channel = str(arguments.get("channel") or route.get("channel") or "matrix")
@@ -386,15 +493,136 @@ def message(arguments: dict[str, Any], deps: MessageToolDeps) -> dict[str, Any]:
         target_kind, target_id = deps.matrix_target(_target_value(arguments, route))
     except ValueError as exc:
         return {"ok": False, "tool": "message", "error": str(exc)}
+    direct_handoff = target_kind == "user"
+    manager_handoff = direct_handoff and refs.resolve("_runtime_role")() == "manager"
+    standalone_worker = False
+    if manager_handoff:
+        if arguments.get("dryRun"):
+            return {"ok": True, "tool": "message", "dryRun": True, "targetKind": "user", "target": target_id}
+        if os.getenv("AGENTTEAMS_CONTROLLER_URL", "").strip():
+            try:
+                target_id, standalone_worker = _manager_recipient(target_id)
+            except (OSError, ValueError, KeyError) as exc:
+                error = str(exc) if isinstance(exc, ValueError) else f"registered recipient lookup failed: {type(exc).__name__}"
+                return {"ok": False, "tool": "message", "error": error}
+        if standalone_worker and arguments.get("tasks"):
+            return {"ok": False, "tool": "message", "error": "structured task handoff requires a Team Leader; send an ordinary message to a standalone Worker"}
+    if manager_handoff and not standalone_worker:
+        handoff_room = ""
+        if (os.getenv("TEAMHARNESS_COORDINATION_URL", "").strip() or arguments.get("tasks")) and not arguments.get("dryRun"):
+            try:
+                handoff_room = _direct_message_room(os.getenv("AGENTTEAMS_MATRIX_URL", "").rstrip("/"),
+                    os.getenv("AGENTTEAMS_WORKER_MATRIX_TOKEN", ""), target_id)
+            except (OSError, ValueError, KeyError) as exc:
+                return {"ok": False, "tool": "message", "error": f"handoff room unavailable: {exc}"}
+        if arguments.get("tasks") and not (os.getenv("TEAMHARNESS_COORDINATION_URL", "").strip() or os.getenv("AGENTTEAMS_CONTROLLER_URL", "").strip()):
+            return {"ok": False, "tool": "message", "error": "task handoff requires Controller coordination to register pending main tasks"}
+        delivery = deliver_event("handoff", recipient=target_id, text=message_text, tasks=arguments.get("tasks"),
+            origin_event_id=arguments.get("originEventId"), source_route=arguments.get("requesterReplyRoute") or {},
+            room_id=handoff_room or (arguments.get("requesterReplyRoute") or {}).get("target_session"))
+        if delivery is not None:
+            return {"ok": bool(delivery.get("sent")), "tool": "message", "transport": "agent-api",
+                    "delivery": delivery, "messageId": delivery.get("eventId"), "error": delivery.get("error")}
     if target_kind == "user":
-        return {"ok": False, "tool": "message", "error": "Matrix user targets are not supported yet"}
+        if _message_type(arguments) in SELF_TRIGGER_MESSAGE_TYPES:
+            return {"ok": False, "tool": "message", "error": "PROJECT_REQUESTED requires an explicit room target"}
+        if arguments.get("dryRun"):
+            return {"ok": True, "tool": "message", "dryRun": True, "targetKind": "user", "target": target_id}
+        try:
+            target_id = _direct_message_room(
+                os.getenv("AGENTTEAMS_MATRIX_URL", "").rstrip("/"),
+                os.getenv("AGENTTEAMS_WORKER_MATRIX_TOKEN", ""), target_id,
+            )
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError, KeyError) as exc:
+            return {"ok": False, "tool": "message", "error": f"direct room resolution failed: {exc}"}
+        target_kind = "room"
 
     mentions = deps.mentions(message_text, target_id)
     blocked = deps.ping_pong_error(message_text, mentions)
     if blocked:
         return {"ok": False, "tool": "message", "error": blocked}
 
-    content = deps.matrix_content(message_text, mentions)
+    # TH-11: report bodies are capped at 5 lines in the room. A longer
+    # body is truncated to the first 5 lines plus a pointer to the full
+    # text under shared/reports/ (written only when the message is
+    # actually sent, so a dryRun already shows the exact pointer).
+    # Mentions were computed above on the full text, so the @target
+    # survives the truncation via m.mentions. Self-trigger types
+    # (PROJECT_REQUESTED) keep their exact body contract.
+    send_text = message_text
+    report_path: Path | None = None
+    attach_report = False
+    report_directory = "shared/reports"
+    if _message_type(arguments) not in SELF_TRIGGER_MESSAGE_TYPES:
+        lines = message_text.splitlines()
+        if len(lines) > 5:
+            workspace_dir = _optional_workspace_dir(arguments)
+            if workspace_dir is not None:
+                digest = hashlib.sha256(f"{target_id}\0{message_text}".encode("utf-8")).hexdigest()[:16]
+                storage = arguments.get("storage") if isinstance(arguments.get("storage"), dict) else {}
+                shared_prefix = str(storage.get("sharedPrefix") or _default_shared_prefix()).strip("/")
+                try:
+                    report_directory = _report_directory(arguments, target_id, shared_prefix)
+                except (OSError, ValueError, KeyError) as exc:
+                    return {"ok": False, "tool": "message", "error": f"report task unavailable: {exc}"}
+                report_relpath = f"{report_directory}/{digest}/report.md"
+                report_path = workspace_dir / report_relpath
+                global_prefix = str(storage.get("globalSharedPrefix") or _default_global_shared_prefix()).strip("/")
+                # A Manager's shared tree is global; a Team receiver's shared
+                # tree is not. Use the existing read-only global namespace.
+                read_path = report_relpath
+                if shared_prefix == global_prefix:
+                    read_path = report_relpath.replace("shared/", "global-shared/", 1)
+                    send_text = "\n".join(lines[:5]) + f"\n…中间 {len(lines) - 5} 行见 {read_path}"
+                elif report_directory != "shared/reports":
+                    send_text = "\n".join(lines[:5]) + f"\n…完整报告见团队共享文件 {report_relpath.removeprefix('shared/')}"
+                else:
+                    attach_report = True
+                    send_text = "\n".join(lines[:5]) + "\n…完整报告见本房间附件 report.md"
+    content = deps.matrix_content(send_text, mentions)
+    if room_reply is None and arguments.get("replyToEventId"):
+        from leader_room_input import is_leader_intake
+        from task_coordination import controller_json
+        from worker_matrix_state import matrix_event_key
+
+        source_event = arguments["replyToEventId"]
+        if (direct_handoff or not mentions or not isinstance(source_event, str)
+                or not source_event.startswith("$") or len(source_event) > 1024
+                or refs.resolve("_runtime_role")() not in {"leader", "team_leader"}):
+            return {"ok": False, "tool": "message", "error": "A Leader reply must mention a Worker in the source room"}
+        try:
+            native_input = controller_json("runtime/matrix/events/" + matrix_event_key(target_id, source_event))
+        except urllib.error.HTTPError as error:
+            if error.code != 404:
+                raise
+            native_input = None
+        if not native_input or not is_leader_intake(native_input):
+            return {"ok": False, "tool": "message", "error": "No accepted Leader input with that event ID in the target room"}
+        room_reply = (target_id, source_event)
+    if (room_reply and not direct_handoff and target_id == room_reply[0]
+            and mentions and _message_type(arguments) not in SELF_TRIGGER_MESSAGE_TYPES):
+        content["m.relates_to"] = {"m.in_reply_to": {"event_id": room_reply[1]}}
+        content["com.agentteams.leader_delegation"] = True
+    api_coordination = bool(os.getenv("TEAMHARNESS_COORDINATION_URL", "").strip()) and not standalone_worker
+    if api_coordination:
+        if _message_type(arguments) in SELF_TRIGGER_MESSAGE_TYPES:
+            return {"ok": False, "error": "API coordination does not dispatch through Matrix; use projectflow start_project or taskflow delegate_task"}
+        content["org.agentteams.progress_only"] = True
+    coordinator_route = arguments.get("coordinatorReplyRoute")
+    if manager_handoff:
+        coordinator_route = {"channel": "matrix", "target_session": target_id, "target_user": _matrix_user_id()}
+    if isinstance(coordinator_route, dict) and coordinator_route.get("target_session"):
+        content["org.agentteams.coordinator_route"] = coordinator_route
+        content["body"] = "CoordinatorReplyRoute: " + json.dumps(coordinator_route, ensure_ascii=False) + "\n" + content["body"]
+    if isinstance(arguments.get("requesterReplyRoute"), dict):
+        content["org.agentteams.requester_route"] = arguments["requesterReplyRoute"]
+    if isinstance(arguments.get("workflowEvent"), dict):
+        content["org.agentteams.workflow"] = arguments["workflowEvent"]
+    if report_path is not None and report_directory == "shared/reports" and len(message_text.encode("utf-8")) <= 16384:
+        full_text = message_text
+        if isinstance(coordinator_route, dict) and coordinator_route.get("target_session"):
+            full_text = "CoordinatorReplyRoute: " + json.dumps(coordinator_route, ensure_ascii=False) + "\n" + full_text
+        content["org.agentteams.report"] = {"text": full_text}
     trigger = _self_trigger_intent(arguments, route, channel=channel, target_id=target_id)
     if _message_type(arguments) in SELF_TRIGGER_MESSAGE_TYPES and trigger is None:
         return {
@@ -440,8 +668,13 @@ def message(arguments: dict[str, Any], deps: MessageToolDeps) -> dict[str, Any]:
         "mentions": mentions,
         "content": content,
     }
+    if api_coordination:
+        base["projectionOnly"] = True
     if trigger is not None:
         base["trigger"] = trigger
+    if report_path is not None:
+        base["fullReportPath"] = str(report_path.relative_to(workspace_dir).as_posix())
+        base["reportDelivery"] = {"status": "planned", "readerPath": "room_attachment" if attach_report else read_path}
     if arguments.get("dryRun"):
         base["dryRun"] = True
         return base
@@ -451,8 +684,32 @@ def message(arguments: dict[str, Any], deps: MessageToolDeps) -> dict[str, Any]:
     if not homeserver or not token:
         return {"ok": False, "tool": "message", "error": "AGENTTEAMS_MATRIX_URL and AGENTTEAMS_WORKER_MATRIX_TOKEN are required"}
 
+    if report_path is not None:
+        try:
+            report_path.parent.mkdir(parents=True, exist_ok=True)
+            report_body = message_text if message_text.endswith("\n") else message_text + "\n"
+            report_path.write_text(report_body, encoding="utf-8")
+        except OSError as exc:
+            return {"ok": False, "tool": "message", "error": f"full report could not be written: {exc}"}
+        for sync_action in ("push", "stat"):
+            sync_args = dict(arguments)
+            sync_args.update(action=sync_action, path=base["fullReportPath"])
+            if not _filesync(sync_args).get("ok"):
+                return {"ok": False, "tool": "message", "error": "full report could not be published to shared storage"}
+        if attach_report:
+            attachment = _publish_workspace_artifact(
+                {**arguments, "publishId": f"report-{digest}"},
+                room_id=target_id, source_path=base["fullReportPath"],
+                filename="report.md", expected_prefix=report_directory,
+                summary="", mentions=[],
+            )
+            if attachment.get("status") != "published":
+                return {"ok": False, "tool": "message", "error": f"full report attachment failed: {attachment.get('error', 'unknown error')}"}
+            base["reportAttachment"] = attachment
+        base["reportDelivery"]["status"] = "published"
+
     room_id = urllib.parse.quote(target_id, safe="")
-    txn_id = f"teamharness-{os.getpid()}-{int(time.time() * 1000)}"
+    txn_id = urllib.parse.quote(str(arguments.get("transactionId") or f"teamharness-{os.getpid()}-{int(time.time() * 1000)}"), safe="")
     url = f"{homeserver}/_matrix/client/v3/rooms/{room_id}/send/m.room.message/{txn_id}"
     request = urllib.request.Request(
         url,
@@ -467,6 +724,8 @@ def message(arguments: dict[str, Any], deps: MessageToolDeps) -> dict[str, Any]:
         with urllib.request.urlopen(request, timeout=10) as response:
             data = json.loads(response.read().decode("utf-8") or "{}")
         base["messageId"] = data.get("event_id")
+        if not base["messageId"]:
+            return {"ok": False, "tool": "message", "error": "Matrix did not return a message event ID; delivery is not confirmed"}
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")[:200]
         return {"ok": False, "tool": "message", "error": f"Matrix API error: HTTP {exc.code}: {body}"}
@@ -488,5 +747,5 @@ def message(arguments: dict[str, Any], deps: MessageToolDeps) -> dict[str, Any]:
         )
     except Exception:
         base["sessionRecorded"] = False
-        base["warning"] = "message sent, but local session record failed"
+        base.setdefault("warning", "message sent, but local session record failed")
     return base

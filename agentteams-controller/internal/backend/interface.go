@@ -38,6 +38,10 @@ const (
 	RuntimeOpenHuman       = "openhuman"
 	RuntimeQwenPaw         = "qwenpaw"
 	RuntimeDeepSeekHarness = "deepseek-harness"
+	RuntimeCodex           = "codex"
+	RuntimeOpenCode        = "opencode"
+	RuntimeQoder           = "qoder"
+	RuntimeClaudeCode      = "claudecode"
 )
 
 const (
@@ -62,13 +66,43 @@ func NormalizeAuthTokenExpirationSeconds(seconds int64) int64 {
 // ValidRuntime reports whether r is a recognized runtime value.
 // An empty string is valid — backends resolve it via ResolveRuntime.
 func ValidRuntime(r string) bool {
-	return r == "" || r == RuntimeOpenClaw || r == RuntimeCopaw || r == RuntimeHermes || r == RuntimeOpenHuman || r == RuntimeQwenPaw || r == RuntimeDeepSeekHarness
+	return r == "" || r == RuntimeOpenClaw || r == RuntimeCopaw || r == RuntimeHermes || r == RuntimeOpenHuman || r == RuntimeQwenPaw || r == RuntimeDeepSeekHarness || r == RuntimeCodex || r == RuntimeOpenCode || r == RuntimeQoder || r == RuntimeClaudeCode
+}
+
+// SupportsAutonomousChecks reports whether the runtime implements model-driven patrols.
+func SupportsAutonomousChecks(runtime string) bool {
+	switch runtime {
+	case RuntimeOpenClaw, RuntimeQwenPaw, RuntimeCodex, RuntimeHermes, RuntimeClaudeCode, RuntimeDeepSeekHarness:
+		return true
+	default:
+		return false
+	}
+}
+
+// SupportsDockerWorkerVolume reports whether the Harness supports persistent tools.
+func SupportsDockerWorkerVolume(runtime string) bool {
+	switch runtime {
+	case RuntimeCodex, RuntimeQwenPaw, RuntimeHermes, RuntimeDeepSeekHarness, RuntimeOpenHuman, RuntimeClaudeCode:
+		return true
+	default:
+		return false
+	}
 }
 
 // UsesMemberRuntimeConfig reports whether a runtime consumes the
 // controller-projected agents/<runtimeName>/runtime/runtime.yaml contract.
 func UsesMemberRuntimeConfig(runtime string) bool {
-	return runtime == RuntimeQwenPaw || runtime == RuntimeDeepSeekHarness
+	return runtime == RuntimeQwenPaw || runtime == RuntimeDeepSeekHarness || runtime == RuntimeCodex || runtime == RuntimeOpenCode || runtime == RuntimeQoder || runtime == RuntimeClaudeCode
+}
+
+// SupportsWorkspacePrompt reports which Harnesses load the saved prompt per turn.
+func SupportsWorkspacePrompt(runtime string) bool {
+	switch runtime {
+	case RuntimeCodex, RuntimeClaudeCode, RuntimeDeepSeekHarness, RuntimeQwenPaw, RuntimeHermes, RuntimeOpenHuman:
+		return true
+	default:
+		return false
+	}
 }
 
 // ResolveRuntime returns the effective runtime for a backend request.
@@ -78,7 +112,7 @@ func UsesMemberRuntimeConfig(runtime string) bool {
 //     AGENTTEAMS_MANAGER_RUNTIME for Manager pods, AGENTTEAMS_DEFAULT_WORKER_RUNTIME
 //     for Worker pods. The caller (reconciler) is responsible for picking the
 //     right env var since Backend.Create is shared between both.
-//  3. RuntimeOpenClaw — the historical default.
+//  3. RuntimeCodex — the default for new Workers.
 //
 // Backends call this once at the top of Create() so downstream image / working-
 // dir / label resolution can rely on a non-empty, normalized runtime value.
@@ -94,7 +128,7 @@ func ResolveRuntime(reqRuntime, fallback string) string {
 	if fallback != "" {
 		return fallback
 	}
-	return RuntimeOpenClaw
+	return RuntimeCodex
 }
 
 // ResourceRequirements specifies CPU/memory requests and limits for a container.
@@ -301,14 +335,25 @@ type ServiceBackend interface {
 
 // WorkerResult holds the result of a worker operation.
 type WorkerResult struct {
-	Name            string       `json:"name"`
-	Backend         string       `json:"backend"`
-	DeploymentMode  string       `json:"deployment_mode"`
-	Status          WorkerStatus `json:"status"`
-	ContainerID     string       `json:"container_id,omitempty"`
-	AppID           string       `json:"app_id,omitempty"`
-	RawStatus       string       `json:"raw_status,omitempty"`
-	ConsoleHostPort string       `json:"console_host_port,omitempty"`
+	dockerProcessExited bool         // Docker inspect confirmed Running=false and PID=0.
+	Name                string       `json:"name"`
+	Backend             string       `json:"backend"`
+	DeploymentMode      string       `json:"deployment_mode"`
+	Status              WorkerStatus `json:"status"`
+	ContainerID         string       `json:"container_id,omitempty"`
+	ImageID             string       `json:"-"` // actual immutable image ID, when available
+	// InstanceID changes on every actual container start, including a restart
+	// of the same container/Pod. Recovery must not use CR generation or a
+	// notification delivery lease as an execution generation.
+	HandoffSpecHash string `json:"handoff_spec_hash,omitempty"`
+	HandoffLabel    string `json:"handoff_label,omitempty"`
+	InstanceID      string `json:"instance_id,omitempty"`
+	Runtime         string `json:"runtime,omitempty"` // Runtime recorded on the actual backend instance.
+	AgentRole       string `json:"-"`                 // Role from the actual container environment, when available.
+	TeamName        string `json:"-"`
+	AppID           string `json:"app_id,omitempty"`
+	RawStatus       string `json:"raw_status,omitempty"`
+	ConsoleHostPort string `json:"console_host_port,omitempty"`
 
 	// Message carries a human-readable status detail from the backend.
 	// Populated when Ready condition is False with a non-empty message

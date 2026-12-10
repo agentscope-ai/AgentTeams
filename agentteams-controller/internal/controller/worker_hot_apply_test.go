@@ -15,6 +15,29 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
+func TestDeepSeekHarnessDoesNotDialQwenPawModelAPIs(t *testing.T) {
+	dials := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		dials++
+		w.WriteHeader(http.StatusNotImplemented)
+	}))
+	defer srv.Close()
+	for _, explicit := range []bool{true, false} {
+		spec := v1beta1.WorkerSpec{Model: "deepseek-flash", SubagentModel: "deepseek-v4-pro"}
+		if explicit {
+			spec.Runtime = "deepseek-harness"
+		}
+		r := &WorkerReconciler{KubeMode: "embedded", DefaultRuntime: "deepseek-harness", subagentModelURLFor: func(*v1beta1.Worker, v1beta1.WorkerSpec) string { return srv.URL }}
+		worker := &v1beta1.Worker{ObjectMeta: metav1.ObjectMeta{Name: "dsh"}}
+		state := &MemberState{ContainerState: "running"}
+		r.applyActiveModelHot(context.Background(), worker, spec, state)
+		r.applySubagentModelHot(context.Background(), worker, spec, MemberContext{}, state)
+	}
+	if dials != 0 {
+		t.Fatalf("DSH received %d QwenPaw API calls", dials)
+	}
+}
+
 func TestPatchSubagentModel(t *testing.T) {
 	var gotMethod, gotPath, gotBody string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -120,6 +143,7 @@ func TestApplySubagentModelHotDialsOnce(t *testing.T) {
 	w := &v1beta1.Worker{ObjectMeta: metav1.ObjectMeta{Name: "alpha-dev", Namespace: "default"}}
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(w.DeepCopy()).Build()
 	r := &WorkerReconciler{
+		DefaultRuntime:      "qwenpaw",
 		Client:              k8sClient,
 		KubeMode:            "embedded",
 		subagentModelURLFor: func(*v1beta1.Worker, v1beta1.WorkerSpec) string { return srv.URL },
@@ -164,6 +188,7 @@ func TestApplySubagentModelHotSkips(t *testing.T) {
 	}
 	mkR := func(w *v1beta1.Worker, kubeMode string) *WorkerReconciler {
 		return &WorkerReconciler{
+			DefaultRuntime:      "qwenpaw",
 			Client:              fake.NewClientBuilder().WithScheme(scheme).WithObjects(w.DeepCopy()).Build(),
 			KubeMode:            kubeMode,
 			subagentModelURLFor: func(*v1beta1.Worker, v1beta1.WorkerSpec) string { return srv.URL },
@@ -200,6 +225,7 @@ func TestApplySubagentModelHotResolvesTeamDefault(t *testing.T) {
 	scheme := newControllerTestScheme(t)
 	w := &v1beta1.Worker{ObjectMeta: metav1.ObjectMeta{Name: "alpha-dev", Namespace: "default"}}
 	r := &WorkerReconciler{
+		DefaultRuntime:      "qwenpaw",
 		Client:              fake.NewClientBuilder().WithScheme(scheme).WithObjects(w.DeepCopy()).Build(),
 		KubeMode:            "embedded",
 		subagentModelURLFor: func(*v1beta1.Worker, v1beta1.WorkerSpec) string { return srv.URL },
@@ -224,7 +250,8 @@ func TestApplySubagentModelHotResolvesTeamDefault(t *testing.T) {
 	}
 }
 
-// Both native model APIs must carry the configured provider_id.
+// Both native model APIs must carry the constant runtime provider_id, not the
+// AI-gateway provider name from spec.modelProvider.
 func TestHotApplyProviderProjection(t *testing.T) {
 	var bodies []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -234,7 +261,7 @@ func TestHotApplyProviderProjection(t *testing.T) {
 		}
 		w.WriteHeader(http.StatusOK)
 		if r.Method == http.MethodGet {
-			_, _ = w.Write([]byte(`{"active_llm":{"provider_id":"custom-gw","model":"qwen3.6-plus"}}`))
+			_, _ = w.Write([]byte(`{"active_llm":{"provider_id":"agentteams-gateway","model":"qwen3.6-plus"}}`))
 		}
 	}))
 	defer srv.Close()
@@ -242,6 +269,7 @@ func TestHotApplyProviderProjection(t *testing.T) {
 	scheme := newControllerTestScheme(t)
 	w := &v1beta1.Worker{ObjectMeta: metav1.ObjectMeta{Name: "alpha-dev", Namespace: "default"}}
 	r := &WorkerReconciler{
+		DefaultRuntime:      "qwenpaw",
 		Client:              fake.NewClientBuilder().WithScheme(scheme).WithObjects(w.DeepCopy()).Build(),
 		KubeMode:            "embedded",
 		subagentModelURLFor: func(*v1beta1.Worker, v1beta1.WorkerSpec) string { return srv.URL },
@@ -267,11 +295,11 @@ func TestHotApplyProviderProjection(t *testing.T) {
 		switch {
 		case payload["subagent_model"] != nil:
 			slot, _ := payload["subagent_model"].(map[string]any)
-			if slot["provider_id"] != "custom-gw" {
-				t.Errorf("subagent_model.provider_id = %v, want custom-gw", slot["provider_id"])
+			if slot["provider_id"] != "agentteams-gateway" {
+				t.Errorf("subagent_model.provider_id = %v, want agentteams-gateway", slot["provider_id"])
 			}
 		case payload["scope"] == "agent":
-			if payload["provider_id"] != "custom-gw" || payload["agent_id"] != "default" {
+			if payload["provider_id"] != "agentteams-gateway" || payload["agent_id"] != "default" {
 				t.Errorf("wrong primary model scope/provider: %v", payload)
 			}
 		default:

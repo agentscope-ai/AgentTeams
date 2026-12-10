@@ -19,6 +19,18 @@ const (
 // the same namespace do not reconcile each other's resources.
 const LabelController = "agentteams.io/controller"
 
+// LabelSystemAdmin marks the existing installation administrator's Human.
+const LabelSystemAdmin = "agentteams.io/system-admin"
+
+// AnnotationPromptSource marks an Agent whose workspace prompt has been migrated.
+const AnnotationPromptSource = "agentteams.io/prompt-source"
+
+const PromptSourceWorkspace = "workspace-v1"
+
+// AnnotationPromptMigrationGuard is set only after a legacy runtime has stopped.
+// Provisioning then restricts writes before the Controller snapshots its prompt.
+const AnnotationPromptMigrationGuard = "agentteams.io/prompt-migration-guard"
+
 const (
 	LabelWorker  = "agentteams.io/worker"
 	LabelManager = "agentteams.io/manager"
@@ -106,9 +118,16 @@ type CredentialBinding struct {
 // control is the gateway operator's responsibility (or, for local Higress
 // deployments, handled out-of-band by Manager skills).
 type MCPServer struct {
-	Name      string `json:"name"`
-	URL       string `json:"url"`
-	Transport string `json:"transport,omitempty"`
+	Approvals *MCPApprovals `json:"approvals,omitempty"`
+	Name      string        `json:"name"`
+	URL       string        `json:"url"`
+	Transport string        `json:"transport,omitempty"`
+}
+
+// MCPApprovals controls native tool calls on this agent's MCP binding.
+type MCPApprovals struct {
+	Tools string `json:"tools"`
+	Mode  string `json:"mode"`
 }
 
 // RemoteSkill identifies one skill from a remote source.
@@ -183,8 +202,15 @@ type Worker struct {
 }
 
 type WorkerSpec struct {
+	// ApprovalMode selects native tool approval behavior without changing sandbox access.
+	// +kubebuilder:validation:Enum=ask;allow
+	ApprovalMode  string `json:"approvalMode,omitempty"`
 	Model         string `json:"model"`
 	ModelProvider string `json:"modelProvider,omitempty"` // APIG Model API name for per-worker LLM provider
+	// LlmHeartbeatEnabled stores the override for model-driven autonomous checks.
+	// Nil defaults off for ordinary Workers and inherits the Team cadence for Leaders.
+	// Health reporting and independent scheduled jobs are unaffected.
+	LlmHeartbeatEnabled *bool `json:"llmHeartbeatEnabled,omitempty"`
 	// SubagentModel optionally names a (cheaper/faster) model used by
 	// spawned subagents instead of the worker's primary model. It must be
 	// a model id served by the team's AI gateway (free string; the
@@ -222,7 +248,7 @@ type WorkerSpec struct {
 	LlmRateLimitPause  string                     `json:"llmRateLimitPause,omitempty"`
 	LlmRateLimitJitter string                     `json:"llmRateLimitJitter,omitempty"`
 	LlmAcquireTimeout  string                     `json:"llmAcquireTimeout,omitempty"`
-	Runtime            string                     `json:"runtime,omitempty"`    // openclaw | copaw | hermes | qwenpaw | deepseek-harness (default: openclaw)
+	Runtime            string                     `json:"runtime,omitempty"`    // openclaw | copaw | hermes | qwenpaw | deepseek-harness | codex | opencode | qoder | claudecode (default: codex)
 	Image              string                     `json:"image,omitempty"`      // custom Docker image
 	WorkerName         string                     `json:"workerName,omitempty"` // business/runtime identity (Matrix localpart, OSS path key)
 	Identity           string                     `json:"identity,omitempty"`
@@ -428,14 +454,15 @@ type DingTalkChannelSpec struct {
 }
 
 type WorkerStatus struct {
-	ObservedGeneration int64  `json:"observedGeneration,omitempty"`
-	SpecHash           string `json:"specHash,omitempty"`
-	Phase              string `json:"phase,omitempty"` // Pending/Running/Sleeping/Failed
-	MatrixUserID       string `json:"matrixUserID,omitempty"`
-	RoomID             string `json:"roomID,omitempty"`
-	ContainerState     string `json:"containerState,omitempty"`
-	LastHeartbeat      string `json:"lastHeartbeat,omitempty"`
-	LastActiveAt       string `json:"lastActiveAt,omitempty"`
+	ObservedGeneration         int64  `json:"observedGeneration,omitempty"`
+	SpecHash                   string `json:"specHash,omitempty"`
+	Phase                      string `json:"phase,omitempty"` // Pending/Running/Sleeping/Failed
+	MatrixUserID               string `json:"matrixUserID,omitempty"`
+	RoomID                     string `json:"roomID,omitempty"`
+	ContainerState             string `json:"containerState,omitempty"`
+	LastHeartbeat              string `json:"lastHeartbeat,omitempty"`
+	LastActiveAt               string `json:"lastActiveAt,omitempty"`
+	AutonomousChecksReportedAt string `json:"autonomousChecksReportedAt,omitempty"`
 	// AgentStatus is the worker runtime's task-level state self-reported by
 	// the worker heartbeat. Values: "idle" (no active tasks), "running"
 	// (one or more active tasks), "disabled". Empty when the runtime does
@@ -449,9 +476,15 @@ type WorkerStatus struct {
 	LastRunAt string `json:"lastRunAt,omitempty"`
 	// LastFinishAt is the runtime-reported timestamp of the last task finish
 	// (RFC3339 UTC, from the QwenPaw agent-status endpoint).
-	LastFinishAt string              `json:"lastFinishAt,omitempty"`
-	Message      string              `json:"message,omitempty"`
-	ExposedPorts []ExposedPortStatus `json:"exposedPorts,omitempty"`
+	LastFinishAt string `json:"lastFinishAt,omitempty"`
+	// SkillHotReloadSpecHash identifies the deployed Worker spec that reported Skill hot reload.
+	SkillHotReloadSpecHash string `json:"skillHotReloadSpecHash,omitempty"`
+	// SkillHotReloadBaseHash records the last applied legacy Worker spec without its Skills.
+	SkillHotReloadBaseHash string `json:"skillHotReloadBaseHash,omitempty"`
+	// SkillWarnings are non-blocking skill load/enable failures reported by the runtime.
+	SkillWarnings []string            `json:"skillWarnings,omitempty"`
+	Message       string              `json:"message,omitempty"`
+	ExposedPorts  []ExposedPortStatus `json:"exposedPorts,omitempty"`
 
 	// BackendRuntime records the backend type currently used for this worker's container.
 	// Set after successful creation or backend switch.
@@ -496,12 +529,26 @@ type TeamSpec struct {
 	Admin        *TeamAdminSpec   `json:"admin,omitempty"`
 	HumanMembers []TeamMemberSpec `json:"humanMembers,omitempty"`
 
+	// GitHubRepository is the owner/repository assigned at squad deployment.
+	// +kubebuilder:validation:MaxLength=256
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+$`
+	GitHubRepository string `json:"githubRepository,omitempty"`
+
+	// LeaderResponsibilities records the team's additional priorities for scheduled Leader reminders.
+	// +kubebuilder:validation:MaxLength=4000
+	LeaderResponsibilities string `json:"leaderResponsibilities,omitempty"`
+
 	// WorkerMembers references existing Worker CRs as team members.
 	// The TeamReconciler validates membership, provisions rooms, injects
 	// runtime context, and aggregates member status from these references.
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=128
 	WorkerMembers []TeamWorkerRef `json:"workerMembers,omitempty"`
+
+	// AllowLeaderPromptEdit permits authorized human requests to the current
+	// Team Leader to edit its own prompt or a Worker prompt in this Team.
+	// Default false.
+	AllowLeaderPromptEdit bool `json:"allowLeaderPromptEdit,omitempty"`
 
 	PeerMentions  *bool              `json:"peerMentions,omitempty"`  // default true
 	ChannelPolicy *ChannelPolicySpec `json:"channelPolicy,omitempty"` // team-wide overrides
@@ -552,6 +599,27 @@ type TeamWorkerRef struct {
 	Role string `json:"role"`
 }
 
+// AllowsLeaderPromptEdit checks current declarative membership for a request
+// to edit the active Leader's prompt or a Worker prompt in its Team.
+func (s TeamSpec) AllowsLeaderPromptEdit(leaderName, workerName string) bool {
+	if !s.AllowLeaderPromptEdit || leaderName == "" || workerName == "" {
+		return false
+	}
+	var leaders, leaderMatches, workerMatches int
+	for _, ref := range s.WorkerMembers {
+		if ref.Role == "team_leader" {
+			leaders++
+			if ref.Name == leaderName {
+				leaderMatches++
+			}
+		}
+		if ref.Name == workerName && ref.Role == "worker" {
+			workerMatches++
+		}
+	}
+	return leaders == 1 && leaderMatches == 1 && (leaderName == workerName || workerMatches == 1)
+}
+
 func (s TeamSpec) EffectiveTeamName(metadataName string) string {
 	if s.TeamName != "" {
 		return s.TeamName
@@ -567,17 +635,20 @@ type TeamAdminSpec struct {
 type TeamMemberSpec struct {
 	Name         string `json:"name"`
 	MatrixUserID string `json:"matrixUserId,omitempty"`
-	Role         string `json:"role,omitempty"` // coordinator (default)
+	Role         string `json:"role,omitempty"` // coordinator (default) or member
 }
 
 type TeamStatus struct {
 	Phase          string `json:"phase,omitempty"` // Pending/Active/Degraded/Failed
 	TeamRoomID     string `json:"teamRoomID,omitempty"`
 	LeaderDMRoomID string `json:"leaderDMRoomID,omitempty"`
-	LeaderReady    bool   `json:"leaderReady,omitempty"`
-	ReadyWorkers   int    `json:"readyWorkers,omitempty"`
-	TotalWorkers   int    `json:"totalWorkers,omitempty"`
-	Message        string `json:"message,omitempty"`
+	// AssistantRecipient binds the private room to its Human identity.
+	// Leader replacement preserves it; Admin replacement creates a separate DM.
+	AssistantRecipient string `json:"assistantRecipient,omitempty"`
+	LeaderReady        bool   `json:"leaderReady,omitempty"`
+	ReadyWorkers       int    `json:"readyWorkers,omitempty"`
+	TotalWorkers       int    `json:"totalWorkers,omitempty"`
+	Message            string `json:"message,omitempty"`
 	// Members carries per-member state (one entry per leader + worker).
 	// TeamReconciler sorts the slice by Name for stable status patches and
 	// deterministic test assertions.
@@ -770,8 +841,10 @@ type HumanStatus struct {
 	InitialPassword             string   `json:"initialPassword,omitempty"` // Set on creation, shown once
 	DisplayNameSyncedGeneration int64    `json:"displayNameSyncedGeneration,omitempty"`
 	Rooms                       []string `json:"rooms,omitempty"`
-	EmailSent                   bool     `json:"emailSent,omitempty"`
-	Message                     string   `json:"message,omitempty"`
+	// ManagerRooms retains personal DM mappings across demotion/re-promotion.
+	ManagerRooms map[string]string `json:"managerRooms,omitempty"`
+	EmailSent    bool              `json:"emailSent,omitempty"`
+	Message      string            `json:"message,omitempty"`
 }
 
 // EffectiveUsername returns the Matrix localpart for a Human.
@@ -876,9 +949,11 @@ type Manager struct {
 }
 
 type ManagerSpec struct {
+	// +kubebuilder:validation:Enum=ask;allow
+	ApprovalMode  string                     `json:"approvalMode,omitempty"`
 	Model         string                     `json:"model"`
 	ModelProvider string                     `json:"modelProvider,omitempty"` // APIG Model API name for per-manager LLM provider
-	Runtime       string                     `json:"runtime,omitempty"`       // openclaw | copaw | qwenpaw
+	Runtime       string                     `json:"runtime,omitempty"`       // Harness runtime; independent of the Manager role
 	Image         string                     `json:"image,omitempty"`         // custom Docker image
 	Soul          string                     `json:"soul,omitempty"`          // custom SOUL.md content
 	Agents        string                     `json:"agents,omitempty"`        // custom AGENTS.md content
@@ -926,6 +1001,7 @@ type ManagerConfig struct {
 }
 
 type ManagerStatus struct {
+	Ready              bool   `json:"ready,omitempty"`
 	ObservedGeneration int64  `json:"observedGeneration,omitempty"`
 	SpecHash           string `json:"specHash,omitempty"`
 	Phase              string `json:"phase,omitempty"` // Pending/Running/Updating/Failed

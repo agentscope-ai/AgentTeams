@@ -154,7 +154,7 @@ func TestLoadConfigUsesManagerEnvFallback(t *testing.T) {
 }
 
 func TestBackendConfigsIncludeQwenPawWorkerImage(t *testing.T) {
-	t.Setenv("AGENTTEAMS_QWENPAW_WORKER_IMAGE", "agentteams/qwenpaw-worker:test")
+	t.Setenv("AGENTTEAMS_QWENPAW_WORKER_IMAGE", "agentteams/agentteams-harness-qwenpaw:test")
 
 	cfg := LoadConfig()
 
@@ -163,14 +163,54 @@ func TestBackendConfigsIncludeQwenPawWorkerImage(t *testing.T) {
 		"k8s":     cfg.K8sConfig().QwenPawWorkerImage,
 		"sandbox": cfg.SandboxConfig().QwenPawWorkerImage,
 	} {
-		if want := "agentteams/qwenpaw-worker:test"; got != want {
+		if want := "agentteams/agentteams-harness-qwenpaw:test"; got != want {
 			t.Fatalf("%s QwenPawWorkerImage = %q, want %q", name, got, want)
 		}
 	}
 }
 
+func TestBackendConfigsResolveCodexWorkerImage(t *testing.T) {
+	for _, image := range []string{"", "example.test/codex:custom"} {
+		t.Run(image, func(t *testing.T) {
+			t.Setenv("AGENTTEAMS_CODEX_WORKER_IMAGE", image)
+			cfg := LoadConfig()
+			want := image
+			if want == "" {
+				want = "higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-harness-codex:v1.2.8"
+			}
+			for name, got := range map[string]string{
+				"docker":  cfg.DockerConfig().CodexWorkerImage,
+				"k8s":     cfg.K8sConfig().CodexWorkerImage,
+				"sandbox": cfg.SandboxConfig().CodexWorkerImage,
+			} {
+				if got != want {
+					t.Errorf("%s CodexWorkerImage = %q, want %q", name, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestBackendConfigsResolveOpenCodeWorkerImage(t *testing.T) {
+	for _, image := range []string{"", "example.test/opencode:custom"} {
+		t.Run(image, func(t *testing.T) {
+			t.Setenv("AGENTTEAMS_OPENCODE_WORKER_IMAGE", image)
+			cfg := LoadConfig()
+			for name, got := range map[string]string{
+				"docker":  cfg.DockerConfig().OpenCodeWorkerImage,
+				"k8s":     cfg.K8sConfig().OpenCodeWorkerImage,
+				"sandbox": cfg.SandboxConfig().OpenCodeWorkerImage,
+			} {
+				if got != image {
+					t.Errorf("%s OpenCodeWorkerImage = %q, want %q", name, got, image)
+				}
+			}
+		})
+	}
+}
+
 func TestBackendConfigsIncludeDeepSeekHarnessWorkerImage(t *testing.T) {
-	t.Setenv("AGENTTEAMS_DEEPSEEK_HARNESS_WORKER_IMAGE", "agentteams/deepseek-harness-worker:test")
+	t.Setenv("AGENTTEAMS_DEEPSEEK_HARNESS_WORKER_IMAGE", "agentteams/agentteams-harness-deepseek:test")
 
 	cfg := LoadConfig()
 
@@ -179,7 +219,7 @@ func TestBackendConfigsIncludeDeepSeekHarnessWorkerImage(t *testing.T) {
 		"k8s":     cfg.K8sConfig().DeepSeekHarnessWorkerImage,
 		"sandbox": cfg.SandboxConfig().DeepSeekHarnessWorkerImage,
 	} {
-		if want := "agentteams/deepseek-harness-worker:test"; got != want {
+		if want := "agentteams/agentteams-harness-deepseek:test"; got != want {
 			t.Fatalf("%s DeepSeekHarnessWorkerImage = %q, want %q", name, got, want)
 		}
 	}
@@ -195,7 +235,7 @@ func TestBackendConfigsDefaultToIndependentDeepSeekHarnessVersion(t *testing.T) 
 		"k8s":     cfg.K8sConfig().DeepSeekHarnessWorkerImage,
 		"sandbox": cfg.SandboxConfig().DeepSeekHarnessWorkerImage,
 	} {
-		if want := "agentteams/agentteams-deepseek-harness-worker:v0.1.0"; got != want {
+		if want := "agentteams/agentteams-harness-deepseek:v0.1.2"; got != want {
 			t.Fatalf("%s DeepSeekHarnessWorkerImage = %q, want %q", name, got, want)
 		}
 	}
@@ -391,5 +431,20 @@ func TestLoadConfigAutoPrefixDisabledKeepsExplicitContainerPrefix(t *testing.T) 
 
 	if cfg.ContainerPrefix != "custom-worker-" {
 		t.Fatalf("ContainerPrefix = %q, want %q", cfg.ContainerPrefix, "custom-worker-")
+	}
+}
+
+func TestFreshRuntimeDefaultsKeepManagerAndWorkerIndependent(t *testing.T) {
+	t.Setenv("AGENTTEAMS_MANAGER_RUNTIME", "")
+	t.Setenv("AGENTTEAMS_DEFAULT_WORKER_RUNTIME", "")
+	cfg := LoadConfig()
+	if cfg.ManagerRuntime != "qwenpaw" || cfg.DefaultWorkerRuntime != "codex" {
+		t.Fatalf("fresh defaults: manager=%q worker=%q", cfg.ManagerRuntime, cfg.DefaultWorkerRuntime)
+	}
+	t.Setenv("AGENTTEAMS_MANAGER_RUNTIME", "hermes")
+	t.Setenv("AGENTTEAMS_DEFAULT_WORKER_RUNTIME", "openclaw")
+	cfg = LoadConfig()
+	if cfg.ManagerRuntime != "hermes" || cfg.DefaultWorkerRuntime != "openclaw" {
+		t.Fatalf("explicit saved choices were changed: manager=%q worker=%q", cfg.ManagerRuntime, cfg.DefaultWorkerRuntime)
 	}
 }

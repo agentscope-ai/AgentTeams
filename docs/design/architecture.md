@@ -8,9 +8,9 @@ AgentTeams is an **Agent Teams** platform: a **Manager** coordinates **Workers**
 
 | Layer | Role | Typical images |
 |--------|------|------------------|
-| **agentteams-controller** | Go operator: reconciles **Worker**, **Manager**, **Team**, and **Human** CRDs; REST API; worker/manager lifecycle; gateway consumer setup; credential flows when cloud providers are enabled. | `agentteams-controller` (Kubernetes) or **`agentteams-controller-embedded`** (local): Higress all-in-one + **Tuwunel** + **MinIO** + **Element Web** (nginx) + controller binary |
-| **Manager** | Coordinator agent: tasks, workers, teams, humans, Higress routes/MCP—via Matrix and the controller API. | `agentteams-manager` (OpenClaw / Node) or `agentteams-manager-qwenpaw` (QwenPaw / Python)—based on **openclaw-base** or slim Python, **without** full infra stack |
-| **Worker** | Task executor: one container per worker, created on demand; stateless; config and artifacts on object storage. | `agentteams-worker`, `agentteams-copaw-worker`, `agentteams-qwenpaw-worker`, `agentteams-hermes-worker`, or experimental `agentteams-deepseek-harness-worker` |
+| **agentteams-controller** | Go operator: reconciles **Worker**, **Manager**, **Team**, and **Human** CRDs; REST API; worker/manager lifecycle; gateway consumer setup; credential flows when cloud providers are enabled. | `agentteams-controller` (Kubernetes) or **`agentteams-embedded`** (local): Higress all-in-one + **Tuwunel** + **MinIO** + **Element Web** (nginx) + controller binary |
+| **Manager** | Coordinates resources and delegates work through Matrix and the Controller API. | Shared `agentteams-harness-openclaw`, `agentteams-harness-qwenpaw`, or another supported Manager Harness; no embedded infrastructure |
+| **Worker** | Executes tasks in a container per Worker, with persistent configuration and artifacts in object storage. | `agentteams-harness-{openclaw,qwenpaw,hermes,deepseek,openhuman,codex}`; legacy CoPaw keeps its pinned old image |
 
 The **openclaw-base** image supplies **Ubuntu 24.04**, **Node.js 24**, **OpenClaw**, and **mcporter** for OpenClaw-based Manager/Worker images. It intentionally **does not** ship the old all-in-one Higress bundle; the AI gateway runs in the **controller** (embedded) or as the **Higress Helm subchart** (Kubernetes).
 
@@ -105,13 +105,13 @@ flowchart TB
 
 ### 1. Local single machine — `install/`
 
-- **`install/agentteams-install.sh`** pulls the **embedded controller** image (`Dockerfile.embedded`): Higress **all-in-one** base, plus **Tuwunel**, **MinIO**, **mc**, **Element Web**, **`agentteams-controller`**, **`agt`**, and **supervisord** wiring (`supervisord.embedded.conf`).
+- **`bash <(curl -fsSL https://agentteams.cloud/install.sh)`** pulls the **embedded controller** image (`Dockerfile.embedded`): Higress **all-in-one** base, plus **Tuwunel**, **MinIO**, **mc**, **Element Web**, **`agentteams-controller`**, **`agt`**, and **supervisord** wiring (`supervisord.embedded.conf`).
 - The installer starts **`agentteams-controller`**, waits for internal Higress / Tuwunel / MinIO health, then the **ManagerReconciler** creates the **`agentteams-manager`** container (and Workers when you add **Worker** CRs or use the CLI).
 - **Manager** uses `AGENTTEAMS_RUNTIME` outside `aliyun`/`k8s`: it waits on **localhost** ports inside the **host** network namespace only where documented—when co-located, the install script maps host ports (e.g. gateway **18080**) into the controller container; the Manager container receives `AGENTTEAMS_CONTROLLER_URL` and optional **Docker socket** for Worker lifecycle.
 
 ### 2. Kubernetes — `helm/agentteams`
 
-- **`helm/agentteams/values.yaml`** defines **matrix** (Tuwunel managed or existing Synapse), **gateway** (managed Higress or external Alibaba **ai-gateway**), **storage** (managed MinIO or external OSS), optional **credentialProvider**, **controller**, **manager** (bootstrap **Manager** CR), **elementWeb**, **worker** defaults (images per **openclaw** / **copaw** / **hermes** runtime).
+- **`helm/agentteams/values.yaml`** defines **matrix** (managed Tuwunel), **gateway** (managed Higress or external Alibaba **ai-gateway**), **storage** (managed MinIO or external OSS), optional **credentialProvider**, **controller**, **manager** (bootstrap **Manager** CR), **elementWeb**, **worker** defaults (images for the six current Harnesses and explicitly configured legacy CoPaw).
 - The **controller** Pod reconciles CRs against **in-cluster** Matrix, Higress, and MinIO endpoints; **Manager** runs with `AGENTTEAMS_RUNTIME=k8s`, syncing workspace from cluster MinIO via `mc` and consuming credentials injected by the operator.
 
 ---
@@ -147,24 +147,25 @@ the Console API surface.
 
 | Runtime | Stack | Notes |
 |---------|--------|--------|
-| **openclaw** (default) | Node.js / OpenClaw gateway in **openclaw-base**-derived image | Primary worker path; **mcporter** for MCP tool calls through Higress |
+| **openclaw** (legacy compatibility) | Node.js / OpenClaw gateway in **openclaw-base**-derived image | Primary worker path; **mcporter** for MCP tool calls through Higress |
 | **copaw** | Python / CoPaw compatibility path | Retained for existing deployments; uses `agentteams-copaw-worker` and the `.copaw/` runtime directory |
-| **qwenpaw** | Python / **QwenPaw 2.x** | Current QwenPaw Worker path; uses `agentteams-qwenpaw-worker` and the `.qwenpaw/` runtime directory |
+| **qwenpaw** | Python / **QwenPaw 2.x** | Current QwenPaw Worker path; uses `agentteams-harness-qwenpaw` and the `.qwenpaw/` runtime directory |
 | **hermes** | Python / **`hermes-worker`** | Matrix worker runtime with Hermes policy/config tree under `hermes-worker-agent/` |
 | **deepseek-harness** (experimental) | Node.js / **DeepSeek Harness** | Headless DSH Worker; consumes Controller-projected `runtime.yaml`, supports Matrix text/files, and persists room sessions and delivery state to object storage; pinned to a tested DSH release candidate |
+| **openhuman** | Rust / OpenHuman | Native Matrix Harness |
+| **codex** | Independent Codex Harness | Packaged separately; shared v1.2.7 release image |
 
-The shipped Worker CRD enum accepts the five values above. The Controller and Helm values already contain an OpenHuman backend and default image configuration, but the current CRD does not accept an explicit `spec.runtime: openhuman`, so this document does not list it as a directly declarable Worker runtime. The current chart also has no `worker.defaultImage.qwenpaw`; set `spec.image` explicitly when using `qwenpaw` in a CR. The controller resolves the effective runtime and image when creating Pods or Docker containers.
+The current Worker CRD accepts all seven values above. Helm provides default images for the six current Harnesses, including QwenPaw. Legacy CoPaw requires an explicitly pinned old image. The Controller resolves the runtime and image when creating Pods or containers; the local installer defaults to QwenPaw, while Helm defaults to QwenPaw.
 
 ### Manager runtimes
 
-The shipped **Manager entrypoint** (`start-manager-agent.sh`) selects:
+Manager, Leader, and Worker use the same image and entrypoint for each supported Harness. The Controller projects role instructions, credentials, permissions, and `runtime.yaml`; Manager credentials remain distinct from Worker credentials.
 
-| Mode | `AGENTTEAMS_MANAGER_RUNTIME` | Behavior |
-|------|---------------------------|----------|
-| **OpenClaw** | `openclaw` | Node/OpenClaw gateway; Matrix “message tool” style integration; the current Helm chart sets this value explicitly by default |
-| **QwenPaw** | `qwenpaw` | Python QwenPaw workspace; Matrix via **`copaw channels send`** (`start-qwenpaw-manager.sh`); the Manager entrypoint and controller fall back to this value when none is configured |
+The current Manager CRD accepts `openclaw`, `qwenpaw`, `hermes`, `deepseek-harness`, and `openhuman`. `copaw` is a legacy Manager alias for QwenPaw and does not change the standalone CoPaw Worker runtime. Codex is Worker-only at this API boundary.
 
-The local installer still presents **CoPaw** and writes the compatibility value `copaw`; the Manager entrypoint routes it to the QwenPaw implementation. **Hermes** and **DeepSeek Harness** are Worker-only runtimes, and the existing OpenHuman implementation is also Worker-side but remains subject to the CRD limitation above. Manager images today boot **OpenClaw** or **QwenPaw** only (see comments in `start-manager-agent.sh`).
+Helm defaults to QwenPaw and selects the Harness image from `worker.defaultImage` unless `manager.image` is overridden. The local installer defaults to QwenPaw and offers OpenClaw as the alternative. Core v1.2.7 publishes shared Harness images, not dedicated Manager images; local compatibility wrappers remain under `manager/`.
+
+The QwenPaw Manager runs under `/root/manager-workspace`, using the shared Manager prompts and management skills. See the [Manager Guide](../usage/manager-guide.md) and [Kubernetes runtime configuration](../usage/deployment/kubernetes.md#33-manager-runtime).
 
 ---
 

@@ -195,10 +195,9 @@ func TestManagerUpdate_SpecChange_RecreatesContainer(t *testing.T) {
 
 	waitForManagerRunning(t, mgr)
 
-	mockMgrBackend.Reset()
-	mockMgrBackend.StatusFn = func(_ context.Context, _ string) (*backend.WorkerResult, error) {
-		return &backend.WorkerResult{Status: backend.StatusRunning}, nil
-	}
+	// Preserve the live container's tracked state. A permanent Running
+	// override would hide Delete's observed absence and prevent safe recreate.
+	mockMgrBackend.ClearCalls()
 
 	updateManagerSpecField(t, mgr, func(m *v1beta1.Manager) {
 		m.Spec.Model = "claude-sonnet-4-20250514"
@@ -208,6 +207,10 @@ func TestManagerUpdate_SpecChange_RecreatesContainer(t *testing.T) {
 		var m v1beta1.Manager
 		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(mgr), &m); err != nil {
 			return err
+		}
+		creates, _, _, _, _ := mockMgrBackend.CallSnapshot()
+		if len(creates) == 0 {
+			return fmt.Errorf("waiting for replacement after observed absence")
 		}
 		if m.Status.ObservedGeneration != m.Generation {
 			return fmt.Errorf("ObservedGeneration=%d, want %d", m.Status.ObservedGeneration, m.Generation)
@@ -934,7 +937,7 @@ func TestManagerCreate_EnvPassesToBackend(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 // TestManagerWelcome_HappyPath_SendsOnce verifies that once the manager
-// container reports Running, the controller calls SendManagerWelcome
+// Harness reports ready, the controller calls SendManagerWelcome
 // exactly once and persists Status.WelcomeSent=true. Forwarded
 // language/timezone must reflect the values wired from controller config
 // (see suite_test.go: en / America/Los_Angeles).
@@ -952,6 +955,10 @@ func TestManagerWelcome_HappyPath_SendsOnce(t *testing.T) {
 	})
 
 	waitForManagerRunning(t, mgr)
+	if calls := mockMgrProv.WelcomeCallCount(); calls != 0 {
+		t.Fatalf("welcome sent %d times before Harness readiness", calls)
+	}
+	reportManagerReady(t, mgr)
 
 	assertEventually(t, func() error {
 		var m v1beta1.Manager
@@ -998,6 +1005,7 @@ func TestManagerWelcome_Idempotent_NoResendOnReconcile(t *testing.T) {
 	})
 
 	waitForManagerRunning(t, mgr)
+	reportManagerReady(t, mgr)
 	assertEventually(t, func() error {
 		var m v1beta1.Manager
 		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(mgr), &m); err != nil {
@@ -1056,6 +1064,7 @@ func TestManagerWelcome_NotJoinedYet_RequeuesUntilJoined(t *testing.T) {
 	})
 
 	waitForManagerRunning(t, mgr)
+	reportManagerReady(t, mgr)
 
 	assertEventually(t, func() error {
 		var m v1beta1.Manager
@@ -1104,7 +1113,7 @@ func TestManagerWelcome_LLMAuthNotReady_RequeuesUntilPropagated(t *testing.T) {
 	resetManagerMocks()
 
 	var authChecks atomic.Int32
-	mockMgrProv.IsManagerLLMAuthReadyFn = func(_ context.Context, _ string) (bool, error) {
+	mockMgrProv.IsManagerLLMAuthReadyFn = func(_ context.Context, _, _ string) (bool, error) {
 		n := authChecks.Add(1)
 		return n >= 3, nil
 	}
@@ -1120,6 +1129,7 @@ func TestManagerWelcome_LLMAuthNotReady_RequeuesUntilPropagated(t *testing.T) {
 	})
 
 	waitForManagerRunning(t, mgr)
+	reportManagerReady(t, mgr)
 
 	assertEventually(t, func() error {
 		var m v1beta1.Manager
@@ -1154,6 +1164,19 @@ func TestManagerWelcome_LLMAuthNotReady_RequeuesUntilPropagated(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
+// Simulate the Harness readiness callback after the mock container starts.
+func reportManagerReady(t *testing.T, mgr *v1beta1.Manager) {
+	t.Helper()
+	assertEventually(t, func() error {
+		var current v1beta1.Manager
+		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(mgr), &current); err != nil {
+			return err
+		}
+		current.Status.Ready = true
+		return k8sClient.Status().Update(ctx, &current)
+	})
+}
+
 // CR Labels → Pod Labels propagation
 // ---------------------------------------------------------------------------
 

@@ -15,7 +15,7 @@
 #      the embedded kube-apiserver
 #   3. controller provisions the legacy instance; container runs the old image
 #   4. persist real .copaw workspace/session/secret state (MinIO-backed)
-#   5. upgrade to qwenpaw via update-worker-config.sh → container recreated
+#   5. upgrade to qwenpaw via agt update worker → container recreated
 #   6. state migrated under .qwenpaw with the same content; room/consumer preserved
 #   7. NEW CoPaw worker creation via the product API must be REJECTED
 #
@@ -37,7 +37,7 @@ STORAGE_PREFIX="${STORAGE_PREFIX:-${TEST_STORAGE_PREFIX:-agentteams/agentteams-s
 # (May be pinned via @sha256: digest in the future.)
 LEGACY_IMAGE="${COPAW_LEGACY_IMAGE:-higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-copaw-worker:v1.2.4}"
 
-CTRL=agentteams-controller
+CTRL="${TEST_CONTROLLER_CONTAINER:-agentteams-controller}"
 
 # CI test-artifact directory (the workflow copies tests/output/* into the
 # uploaded artifacts); failure evidence is written under it.
@@ -111,7 +111,19 @@ _get_higress_consumers_or_fail() {
 # ============================================================
 log_section "Pull Fixed Legacy CoPaw Image"
 
-if docker pull "${LEGACY_IMAGE}" >/dev/null 2>&1; then
+LEGACY_PULL_OK=false
+for attempt in 1 2 3; do
+    if docker pull "${LEGACY_IMAGE}"; then
+        LEGACY_PULL_OK=true
+        break
+    fi
+    if [ "${attempt}" -lt 3 ]; then
+        log_info "Legacy CoPaw image pull attempt ${attempt} failed; retrying"
+        sleep 5
+    fi
+done
+
+if [ "${LEGACY_PULL_OK}" = "true" ]; then
     log_pass "Legacy CoPaw image pulled: ${LEGACY_IMAGE}"
 elif [ "${COPAW_LEGACY_IMAGE_OPTIONAL:-0}" = "1" ]; then
     # Fork PR runs receive no registry credentials and may be unable to reach
@@ -188,7 +200,7 @@ NEW_CONTAINER_ID=$(docker inspect --format '{{.Id}}' "${COPAW_CONTAINER}" 2>/dev
 log_info "Legacy container image: ${LEGACY_ACTUAL_IMAGE}"
 log_info "Legacy container ID (short): ${NEW_CONTAINER_ID}"
 
-if [ "${LEGACY_ACTUAL_IMAGE}" = "${LEGACY_IMAGE}" ]; then
+if container_image_matches "${COPAW_CONTAINER}" "${LEGACY_IMAGE}"; then
     log_pass "Container runs the pinned legacy image (existing instance fingerprint)"
 else
     log_fail "Container image is not the pinned legacy image (expected: ${LEGACY_IMAGE}, got: ${LEGACY_ACTUAL_IMAGE})"
@@ -283,8 +295,7 @@ fi
 # ============================================================
 log_section "Switch Runtime (copaw → qwenpaw)"
 
-QWEN_SWITCH_OUTPUT=$(exec_in_agent bash \
-    /opt/agentteams/agent/skills/worker-management/scripts/update-worker-config.sh \
+QWEN_SWITCH_OUTPUT=$(exec_in_agent agt update worker \
     --name "${TEST_WORKER}" --runtime qwenpaw 2>&1)
 QWEN_SWITCH_EXIT=$?
 if [ "${QWEN_SWITCH_EXIT}" -eq 0 ]; then
@@ -296,14 +307,13 @@ fi
 COPAW_CONTAINER_ID="${NEW_CONTAINER_ID}"
 DEADLINE=$(( $(date +%s) + 240 ))
 QWEN_CONTAINER_ID=""
-QWEN_IMAGE=""
+QWENPAW_WORKER_IMAGE="$(qwenpaw_test_worker_image)"
 while [ "$(date +%s)" -lt "${DEADLINE}" ]; do
     QWEN_CONTAINER="$(worker_container_name "${TEST_WORKER}")"
     QWEN_CONTAINER_ID=$(docker inspect --format '{{.Id}}' "${QWEN_CONTAINER}" 2>/dev/null | head -c 12 || echo "")
-    QWEN_IMAGE=$(docker inspect --format '{{.Config.Image}}' "${QWEN_CONTAINER}" 2>/dev/null || echo "")
     if [ -n "${QWEN_CONTAINER_ID}" ] \
         && [ "${QWEN_CONTAINER_ID}" != "${COPAW_CONTAINER_ID}" ] \
-        && echo "${QWEN_IMAGE}" | grep -qi "qwenpaw"; then
+        && container_image_matches "${QWEN_CONTAINER}" "${QWENPAW_WORKER_IMAGE}"; then
         break
     fi
     sleep 5
@@ -315,10 +325,10 @@ else
     log_fail "Container was not recreated for QwenPaw"
 fi
 
-if echo "${QWEN_IMAGE}" | grep -qi "qwenpaw"; then
-    log_pass "Post-migration image is QwenPaw: ${QWEN_IMAGE}"
+if container_image_matches "${QWEN_CONTAINER}" "${QWENPAW_WORKER_IMAGE}"; then
+    log_pass "Post-migration image matches ${QWENPAW_WORKER_IMAGE}"
 else
-    log_fail "Post-migration image does not look like QwenPaw: ${QWEN_IMAGE}"
+    log_fail "Post-migration image ID differs from ${QWENPAW_WORKER_IMAGE}"
 fi
 
 if wait_worker_provisioned "${TEST_WORKER}" 180; then

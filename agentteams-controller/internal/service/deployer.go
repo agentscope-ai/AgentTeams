@@ -12,11 +12,14 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/agentconfig"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/backend"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/credprovider"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/executor"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/observability"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/skillscan"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -32,7 +35,9 @@ type WorkerDeployRequest struct {
 	HumanMatrixIDs         []string
 	ReconcileChannelPolicy bool
 	Name                   string
+	PersonalRoomID         string
 	Spec                   v1beta1.WorkerSpec
+	PromptSource           string
 	// SubagentModel is the resolved subagent model for this worker
 	// (explicit spec value or the team default, resolved by the caller).
 	// Non-empty values take precedence over Spec.SubagentModel.
@@ -90,18 +95,21 @@ type RuntimeProjectionConfig struct {
 // MemberRuntimeConfigDeployRequest describes one runtime.yaml projection.
 // RuntimeName, not Name, is the object-storage member key.
 type MemberRuntimeConfigDeployRequest struct {
-	Name        string
-	RuntimeName string
-	Runtime     string
-	Role        string
-	Generation  int64
-	Spec        v1beta1.WorkerSpec
+	Name         string
+	RuntimeName  string
+	Runtime      string
+	Role         string
+	Generation   int64
+	Spec         v1beta1.WorkerSpec
+	PromptSource string
 
 	// SubagentModel is the resolved subagent model for this member (an
 	// explicit Worker value wins over the team-wide default; callers pass
 	// the merged result). Empty means no subagent override is declared and
 	// the runtime keeps its current/unset setting.
 	SubagentModel string
+	Heartbeat     *agentconfig.HeartbeatConfig
+	Observability *observability.WorkerSettings
 
 	MatrixUserID   string
 	PersonalRoomID string
@@ -117,7 +125,8 @@ type MemberRuntimeConfigDeployRequest struct {
 	SkillRegistryURL      string
 	SkillRegistryAuthType string
 
-	TeamName          string
+	TeamName          string // Existing display/storage name; not the Team API key.
+	TeamResourceName  string // Team metadata.name for API lookups.
 	TeamRoomID        string
 	LeaderName        string
 	LeaderRuntimeName string
@@ -125,10 +134,17 @@ type MemberRuntimeConfigDeployRequest struct {
 	TeamAdminName     string
 	TeamAdminMatrixID string
 	TeamMembers       []RuntimeConfigTeamMember
+	MatrixAllowLists  *RuntimeMatrixAllowLists
 
 	// DropTeamContext forces a standalone runtime.yaml even when an older
 	// team-scoped runtime.yaml exists for the same runtime name.
 	DropTeamContext bool
+}
+
+// RuntimeMatrixAllowLists holds the resolved Team policy for one Worker.
+type RuntimeMatrixAllowLists struct {
+	GroupAllowFrom []string
+	DMAllowFrom    []string
 }
 
 // RuntimeConfigTeamMember is a non-secret roster entry projected into
@@ -154,6 +170,7 @@ type CoordinationDeployRequest struct {
 	TeamAdminID        string
 	TeamCoordinatorIDs []string
 	LeaderSoul         string // from the referenced leader Worker's spec.soul; used as seed if non-empty
+	PromptSource       string
 }
 
 // TeamWorkerEntry carries worker name + room ID for coordination context rendering.
@@ -169,11 +186,13 @@ type WorkerCoordinationRequest struct {
 	TeamLeaderName     string
 	TeamAdminID        string
 	TeamCoordinatorIDs []string
+	PromptSource       string
 }
 
 // InjectHeartbeatRequest describes heartbeat config injection into a leader's openclaw.json.
 type InjectHeartbeatRequest struct {
 	WorkerName string
+	Runtime    string
 	Enabled    bool
 	Every      string // e.g. "30m"
 }
@@ -193,8 +212,9 @@ type InjectChannelPolicyRequest struct {
 // assets that must be overlaid when a standalone Worker is attached as a Team
 // Leader in the Team-reference Team path.
 type SyncTeamLeaderAssetsRequest struct {
-	WorkerName string
-	Runtime    string
+	WorkerName   string
+	Runtime      string
+	PromptSource string
 }
 
 // --- Deployer ---
@@ -236,7 +256,8 @@ type Deployer struct {
 	// skillScanner runs scan ② (assign-time content scan, mandatory) for
 	// team-layer skills. nil → every team-skill materialization is refused
 	// (fail closed, surfaced as a Worker warning).
-	skillScanner skillscan.SkillScanner
+	skillScanner   skillscan.SkillScanner
+	legacyPromptMu sync.Mutex
 }
 
 func NewDeployer(cfg DeployerConfig) *Deployer {
@@ -312,10 +333,19 @@ func resolvedSubagentModel(req WorkerDeployRequest) string {
 	return req.Spec.SubagentModel
 }
 
+func workerChannelPolicy(spec *v1beta1.ChannelPolicySpec) *agentconfig.ChannelPolicy {
+	if spec == nil {
+		return nil
+	}
+	return &agentconfig.ChannelPolicy{GroupAllowExtra: spec.GroupAllowExtra, GroupDenyExtra: spec.GroupDenyExtra,
+		DMAllowExtra: spec.DmAllowExtra, DMDenyExtra: spec.DmDenyExtra}
+}
+
 // DeployWorkerConfig generates and pushes all configuration files to OSS:
 // openclaw.json, SOUL.md, mcporter config, Matrix password, agent file sync,
 // AGENTS.md merge with builtin section + coordination context, builtin skills.
 func (d *Deployer) DeployWorkerConfig(ctx context.Context, req WorkerDeployRequest) error {
+	workspacePrompt := req.PromptSource == v1beta1.PromptSourceWorkspace
 	logger := log.FromContext(ctx)
 	agentPrefix := fmt.Sprintf("agents/%s", req.Name)
 	localAgentDir := fmt.Sprintf("%s/%s", d.agentFSDir, req.Name)
@@ -349,28 +379,21 @@ func (d *Deployer) DeployWorkerConfig(ctx context.Context, req WorkerDeployReque
 	}
 
 	// --- openclaw.json ---
-	var channelPolicy *agentconfig.ChannelPolicy
-	if req.Spec.ChannelPolicy != nil {
-		channelPolicy = &agentconfig.ChannelPolicy{
-			GroupAllowExtra: req.Spec.ChannelPolicy.GroupAllowExtra,
-			GroupDenyExtra:  req.Spec.ChannelPolicy.GroupDenyExtra,
-			DMAllowExtra:    req.Spec.ChannelPolicy.DmAllowExtra,
-			DMDenyExtra:     req.Spec.ChannelPolicy.DmDenyExtra,
-		}
-	}
 
 	configJSON, err := d.agentConfig.GenerateOpenClawConfig(agentconfig.WorkerConfigRequest{
-		WorkerName:        req.Name,
-		MatrixToken:       req.MatrixToken,
-		GatewayKey:        req.GatewayKey,
-		ModelName:         req.Spec.Model,
-		ModelProvider:     req.Spec.ModelProvider,
-		SubagentModelName: resolvedSubagentModel(req),
-		AIGatewayURL:      req.AIGatewayURL,
-		TeamLeaderName:    req.TeamLeaderName,
-		ChannelPolicy:     channelPolicy,
-		Heartbeat:         req.Heartbeat,
-		Runtime:           req.Spec.Runtime,
+		WorkerName:          req.Name,
+		PersonalRoomID:      req.PersonalRoomID,
+		MatrixToken:         req.MatrixToken,
+		GatewayKey:          req.GatewayKey,
+		ModelName:           req.Spec.Model,
+		ModelProvider:       req.Spec.ModelProvider,
+		SubagentModelName:   resolvedSubagentModel(req),
+		AIGatewayURL:        req.AIGatewayURL,
+		TeamLeaderName:      req.TeamLeaderName,
+		ChannelPolicy:       workerChannelPolicy(req.Spec.ChannelPolicy),
+		Heartbeat:           req.Heartbeat,
+		LlmHeartbeatEnabled: req.Spec.LlmHeartbeatEnabled,
+		Runtime:             req.Spec.Runtime,
 	})
 	if err != nil {
 		return fmt.Errorf("config generation failed: %w", err)
@@ -445,7 +468,7 @@ func (d *Deployer) DeployWorkerConfig(ctx context.Context, req WorkerDeployReque
 	// Written once on first deploy; never overwritten so the agent owns it
 	// after startup. Team leaders are handled by renderAndPushSoulTemplate
 	// in InjectCoordinationContext, so skip here.
-	if req.Role != "team_leader" {
+	if req.Role != "team_leader" && !workspacePrompt {
 		soulKey := agentPrefix + "/SOUL.md"
 		inlineOwnsSoul := req.Spec.Soul != "" || ((strings.EqualFold(req.Spec.Runtime, "copaw") || strings.EqualFold(req.Spec.Runtime, "hermes")) && req.Spec.Identity != "")
 		// Try external config ref if no inline soul
@@ -507,10 +530,12 @@ func (d *Deployer) DeployWorkerConfig(ctx context.Context, req WorkerDeployReque
 	}
 
 	// --- AGENTS.md: merge builtin section + inject coordination context ---
-	if err := d.prepareAndPushAgentsMD(ctx, req.Name, agentPrefix, req.Role, req.Spec.Runtime, req.TeamName, req.TeamLeaderName, req.TeamAdminMatrixID, req.TeamCoordinatorIDs, req.Spec.Agents); err != nil {
-		logger.Error(err, "AGENTS.md prepare failed (non-fatal)")
+	if !workspacePrompt {
+		if err := d.prepareAndPushAgentsMD(ctx, req.Name, agentPrefix, req.Role, req.Spec.Runtime, req.TeamName, req.TeamLeaderName, req.TeamAdminMatrixID, req.TeamCoordinatorIDs, req.Spec.Agents); err != nil {
+			logger.Error(err, "AGENTS.md prepare failed (non-fatal)")
+		}
 	}
-	if req.Role == "team_leader" && req.TeamName != "" && req.TeamRoomID != "" {
+	if !workspacePrompt && req.Role == "team_leader" && req.TeamName != "" && req.TeamRoomID != "" {
 		teamWorkers := make([]TeamWorkerEntry, 0, len(req.TeamMembers))
 		for _, member := range req.TeamMembers {
 			if member.Role != "worker" {
@@ -682,6 +707,14 @@ func mcporterURLOrigin(u *url.URL) string {
 
 // InjectCoordinationContext writes team coordination context into the leader's AGENTS.md.
 func (d *Deployer) InjectCoordinationContext(ctx context.Context, req CoordinationDeployRequest) error {
+	if req.PromptSource == v1beta1.PromptSourceWorkspace {
+		return nil
+	}
+	d.legacyPromptMu.Lock()
+	defer d.legacyPromptMu.Unlock()
+	if fenced, err := d.legacyPromptFenced(ctx, req.LeaderName); fenced || err != nil {
+		return err
+	}
 	leaderAgentPrefix := fmt.Sprintf("agents/%s", req.LeaderName)
 
 	teamWorkers := make([]agentconfig.TeamWorkerInfo, 0, len(req.TeamWorkers))
@@ -759,6 +792,14 @@ func (d *Deployer) renderAndPushSoulTemplate(ctx context.Context, agentPrefix st
 // worker's AGENTS.md. This is the worker-side counterpart to
 // InjectCoordinationContext, which targets the leader.
 func (d *Deployer) InjectWorkerCoordination(ctx context.Context, req WorkerCoordinationRequest) error {
+	if req.PromptSource == v1beta1.PromptSourceWorkspace {
+		return nil
+	}
+	d.legacyPromptMu.Lock()
+	defer d.legacyPromptMu.Unlock()
+	if fenced, err := d.legacyPromptFenced(ctx, req.WorkerName); fenced || err != nil {
+		return err
+	}
 	agentPrefix := fmt.Sprintf("agents/%s", req.WorkerName)
 	existing, _ := d.oss.GetObject(ctx, agentPrefix+"/AGENTS.md")
 	coordCtx := agentconfig.CoordinationContext{
@@ -779,7 +820,7 @@ func (d *Deployer) InjectWorkerCoordination(ctx context.Context, req WorkerCoord
 func (d *Deployer) InjectHeartbeatConfig(ctx context.Context, req InjectHeartbeatRequest) error {
 	agentPrefix := fmt.Sprintf("agents/%s", req.WorkerName)
 	existing, _ := d.oss.GetObject(ctx, agentPrefix+"/openclaw.json")
-	updated := agentconfig.InjectHeartbeat(existing, req.Enabled, req.Every)
+	updated := agentconfig.InjectHeartbeat(existing, req.Enabled, req.Every, req.Runtime)
 	return d.oss.PutObject(ctx, agentPrefix+"/openclaw.json", updated)
 }
 
@@ -795,7 +836,10 @@ func (d *Deployer) InjectChannelPolicy(ctx context.Context, req InjectChannelPol
 		return nil
 	}
 	agentPrefix := fmt.Sprintf("agents/%s", req.WorkerName)
-	existing, _ := d.oss.GetObject(ctx, agentPrefix+"/openclaw.json")
+	existing, err := d.oss.GetObject(ctx, agentPrefix+"/openclaw.json")
+	if err != nil {
+		return fmt.Errorf("read existing Worker channel config: %w", err)
+	}
 	updated := agentconfig.InjectChannelPolicy(existing, req.GroupAllowFrom, req.DMAllowFrom)
 	return d.oss.PutObject(ctx, agentPrefix+"/openclaw.json", updated)
 }
@@ -810,8 +854,10 @@ func (d *Deployer) SyncTeamLeaderAssets(ctx context.Context, req SyncTeamLeaderA
 	}
 	agentPrefix := fmt.Sprintf("agents/%s", req.WorkerName)
 	role := "team_leader"
-	if err := d.prepareAndPushAgentsMD(ctx, req.WorkerName, agentPrefix, role, req.Runtime, "", "", "", nil, ""); err != nil {
-		return err
+	if req.PromptSource != v1beta1.PromptSourceWorkspace {
+		if err := d.syncLegacyLeaderPrompt(ctx, req, agentPrefix); err != nil {
+			return err
+		}
 	}
 	if err := d.pushBuiltinSkills(ctx, req.WorkerName, agentPrefix, role, req.Runtime); err != nil {
 		return err
@@ -820,6 +866,41 @@ func (d *Deployer) SyncTeamLeaderAssets(ctx context.Context, req SyncTeamLeaderA
 		return err
 	}
 	return nil
+}
+
+func (d *Deployer) syncLegacyLeaderPrompt(ctx context.Context, req SyncTeamLeaderAssetsRequest, agentPrefix string) error {
+	d.legacyPromptMu.Lock()
+	defer d.legacyPromptMu.Unlock()
+	if fenced, err := d.legacyPromptFenced(ctx, req.WorkerName); fenced || err != nil {
+		return err
+	}
+	return d.prepareAndPushAgentsMD(ctx, req.WorkerName, agentPrefix, "team_leader", req.Runtime, "", "", "", nil, "")
+}
+
+// FenceLegacyPromptWriters waits for any Team prompt write already in progress
+// and persists the fence so stale Team requests cannot overwrite the cutover.
+func (d *Deployer) FenceLegacyPromptWriters(ctx context.Context, name string) error {
+	d.legacyPromptMu.Lock()
+	defer d.legacyPromptMu.Unlock()
+	strict, ok := d.oss.(interface {
+		PutObjectIfNoneMatchStrict(context.Context, string, []byte) error
+	})
+	if !ok {
+		return oss.ErrConditionalUnsupported
+	}
+	err := strict.PutObjectIfNoneMatchStrict(ctx, "prompt-migrations/"+name+"/writer-fence", []byte("workspace-v1"))
+	if errors.Is(err, oss.ErrPreconditionFailed) {
+		return nil
+	}
+	return err
+}
+
+func (d *Deployer) legacyPromptFenced(ctx context.Context, name string) (bool, error) {
+	_, err := d.oss.GetObject(ctx, "prompt-migrations/"+name+"/writer-fence")
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // PushOnDemandSkills pushes on-demand skills to a worker.
@@ -1551,8 +1632,13 @@ func (d *Deployer) EnsureHumanStorage(ctx context.Context, human *v1beta1.Human)
 
 // ManagerDeployRequest describes a Manager config deployment (create or update).
 type ManagerDeployRequest struct {
+	Observability  *observability.WorkerSettings
 	Name           string
+	Generation     int64
+	MatrixUserID   string
+	RoomID         string
 	Spec           v1beta1.ManagerSpec
+	PromptSource   string
 	MatrixToken    string
 	GatewayKey     string
 	MatrixPassword string
@@ -1568,11 +1654,17 @@ type ManagerDeployRequest struct {
 }
 
 // DeployManagerConfig generates and pushes Manager configuration files to OSS.
-// Unlike Worker, AGENTS.md and builtin skills are managed by the Manager container
-// itself (via upgrade-builtins.sh), so we only push runtime-generated files.
+// Role identity is shared across Harnesses. Legacy adapters also receive their
+// native config projection and the common Manager prompt/skills.
 func (d *Deployer) DeployManagerConfig(ctx context.Context, req ManagerDeployRequest) error {
+	if req.Spec.Runtime == "qwenpaw" || req.Spec.Runtime == "copaw" {
+		req.Spec.Runtime = "qwenpaw"
+	}
+	if backend.UsesMemberRuntimeConfig(req.Spec.Runtime) {
+		return d.deployManagerRuntimeConfig(ctx, req)
+	}
 	logger := log.FromContext(ctx)
-	agentPrefix := fmt.Sprintf("agents/%s", req.Name)
+	agentPrefix := "agents/manager"
 
 	// --- openclaw.json ---
 	// Manager's Matrix username is always "manager" regardless of the Manager
@@ -1581,8 +1673,16 @@ func (d *Deployer) DeployManagerConfig(ctx context.Context, req ManagerDeployReq
 	// Matrix client filters all DMs to that wrong localpart, and the agent
 	// silently never sees admin messages. See commit 3f8f84b which fixed this
 	// originally before the controller refactor accidentally reverted it.
+	var managerHeartbeat *agentconfig.HeartbeatConfig
+	if req.Spec.Runtime == "openclaw" || req.Spec.Runtime == "" {
+		managerHeartbeat = &agentconfig.HeartbeatConfig{
+			Enabled: req.Spec.Config.HeartbeatInterval != "0m",
+			Every:   req.Spec.Config.HeartbeatInterval,
+		}
+	}
 	configJSON, err := d.agentConfig.GenerateOpenClawConfig(agentconfig.WorkerConfigRequest{
 		WorkerName:    "manager",
+		Heartbeat:     managerHeartbeat,
 		MatrixToken:   req.MatrixToken,
 		GatewayKey:    req.GatewayKey,
 		ModelName:     req.Spec.Model,
@@ -1605,20 +1705,37 @@ func (d *Deployer) DeployManagerConfig(ctx context.Context, req ManagerDeployReq
 		}
 	}
 
-	// --- SOUL.md: inline > external ref ---
-	soulContent := req.Spec.Soul
-	if soulContent != "" {
-		if err := d.oss.PutObject(ctx, agentPrefix+"/SOUL.md", []byte(soulContent)); err != nil {
-			logger.Error(err, "SOUL.md push failed (non-fatal)")
+	if req.PromptSource != v1beta1.PromptSourceWorkspace || !backend.SupportsWorkspacePrompt(req.Spec.Runtime) {
+		// --- SOUL.md: inline > external ref ---
+		soulContent := req.Spec.Soul
+		if soulContent != "" {
+			if err := d.oss.PutObject(ctx, agentPrefix+"/SOUL.md", []byte(soulContent)); err != nil {
+				logger.Error(err, "SOUL.md push failed (non-fatal)")
+			}
+		}
+
+		agentsContent := req.Spec.Agents
+		if agentsContent == "" && req.Spec.Package != "" {
+			if content, err := d.oss.GetObject(ctx, agentPrefix+"/AGENTS.md"); err == nil {
+				agentsContent = string(content)
+			} else if !os.IsNotExist(err) {
+				return err
+			}
+		}
+		if err := d.prepareAndPushAgentsMD(ctx, "manager", agentPrefix, "manager", req.Spec.Runtime, "", "", "", nil, agentsContent); err != nil {
+			return err
+		}
+		if _, err := d.oss.GetObject(ctx, agentPrefix+"/SOUL.md"); os.IsNotExist(err) {
+			if err := d.oss.PutObject(ctx, agentPrefix+"/SOUL.md", []byte("You coordinate resources and teams for your administrator.\n")); err != nil {
+				return err
+			}
 		}
 	}
-
-	// --- AGENTS.md: inline > external ref ---
-	agentsContent := req.Spec.Agents
-	if agentsContent != "" {
-		if err := d.oss.PutObject(ctx, agentPrefix+"/AGENTS.md", []byte(agentsContent)); err != nil {
-			logger.Error(err, "AGENTS.md push failed (non-fatal)")
-		}
+	if err := d.pushBuiltinSkills(ctx, "manager", agentPrefix, "manager", req.Spec.Runtime); err != nil {
+		return err
+	}
+	if err := d.pushBuiltinTopLevelFiles(ctx, "manager", agentPrefix, "manager", req.Spec.Runtime); err != nil {
+		return err
 	}
 
 	// --- mcporter-servers.json ---
@@ -1649,7 +1766,7 @@ func (d *Deployer) DeployManagerConfig(ctx context.Context, req ManagerDeployReq
 		}
 	}
 
-	return nil
+	return d.deployManagerRuntimeConfig(ctx, req)
 }
 
 // --- Internal helpers ---
@@ -1681,6 +1798,9 @@ func (d *Deployer) prepareAndPushAgentsMD(ctx context.Context, workerName, agent
 	} else {
 		logger.Info("AGENTS.md builtin template not found", "worker", workerName, "role", role, "runtime", runtime, "path", builtinPath)
 	}
+	if len(builtinContent) > 0 && role != "manager" && runtime != backend.RuntimeCodex && backend.SupportsDockerWorkerVolume(runtime) {
+		builtinContent = append(builtinContent, []byte("\n\nWhen /opt/agent-data is available, keep your personal persistent files there. Install persistent tools and dependencies under /opt/agent-data/tools, with executables in /opt/agent-data/tools/bin. Keep Task deliverables in the Task output directory.\n")...)
+	}
 
 	// Priority: inline spec (user intent) > OSS (from package).
 	// Read inline directly from memory to avoid local file race with background mc mirror.
@@ -1702,6 +1822,11 @@ func (d *Deployer) prepareAndPushAgentsMD(ctx context.Context, workerName, agent
 			logger.Info("AGENTS.md package/OSS source loaded", "worker", workerName, "key", agentPrefix+"/AGENTS.md", "bytes", len(existing), "hasBuiltinMarkers", strings.Contains(string(existing), "<!-- agentteams-builtin-start -->"))
 		}
 		content = string(existing)
+		// Old Manager builtins can name a different Harness's CLI. Replace
+		// those instructions while preserving custom text outside marked builtins.
+		if role == "manager" && !strings.Contains(content, "<!-- agentteams-builtin-end -->") {
+			content = ""
+		}
 	}
 	logger.Info("AGENTS.md source selected", "worker", workerName, "source", source, "bytes", len(content), "hasBuiltinMarkers", strings.Contains(content, "<!-- agentteams-builtin-start -->"))
 	if len(builtinContent) > 0 {
@@ -1712,7 +1837,7 @@ func (d *Deployer) prepareAndPushAgentsMD(ctx context.Context, workerName, agent
 
 	// Team leaders get their coordination context from TeamReconciler.InjectCoordinationContext
 	// which has the full context (room IDs, worker list). Skip here to avoid overwriting.
-	if role != "team_leader" {
+	if role != "team_leader" && role != "manager" {
 		if role == "standalone" && hasTeamContext(content) {
 			logger.Info("AGENTS.md team coordination context preserved", "worker", workerName, "role", role, "reason", "worker is likely referenced by a Team-reference Team")
 			if err := d.oss.PutObject(ctx, agentPrefix+"/AGENTS.md", []byte(content)); err != nil {

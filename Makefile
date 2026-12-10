@@ -5,7 +5,7 @@
 # Used locally and in CI/CD (GitHub Actions).
 #
 # Usage:
-#   make build                    # Build all images (native arch, local)
+#   make build                    # Build Core-context images (Codex/Claude use publish-harnesses)
 #   make build-manager            # Build Manager image only
 #   make build-worker             # Build Worker image only
 #   make test                     # Build + run all integration tests
@@ -21,17 +21,17 @@
 # ---------- Configuration ----------
 
 VERSION        ?= latest
-DEEPSEEK_HARNESS_WORKER_VERSION ?= v0.1.0
+DEEPSEEK_HARNESS_WORKER_VERSION ?= $(VERSION)
 REGISTRY       ?= higress-registry.cn-hangzhou.cr.aliyuncs.com
 REPO           ?= agentteams
 
-MANAGER_IMAGE        ?= $(REGISTRY)/$(REPO)/agentteams-manager
-MANAGER_QWENPAW_IMAGE  ?= $(REGISTRY)/$(REPO)/agentteams-manager-qwenpaw
-WORKER_IMAGE         ?= $(REGISTRY)/$(REPO)/agentteams-worker
-HERMES_WORKER_IMAGE  ?= $(REGISTRY)/$(REPO)/agentteams-hermes-worker
-QWENPAW_WORKER_IMAGE ?= $(REGISTRY)/$(REPO)/agentteams-qwenpaw-worker
-OPENHUMAN_WORKER_IMAGE ?= $(REGISTRY)/$(REPO)/agentteams-openhuman-worker
-DEEPSEEK_HARNESS_WORKER_IMAGE ?= $(REGISTRY)/$(REPO)/agentteams-deepseek-harness-worker
+MANAGER_IMAGE        ?= $(WORKER_IMAGE)
+MANAGER_QWENPAW_IMAGE  ?= $(QWENPAW_WORKER_IMAGE)
+WORKER_IMAGE         ?= $(REGISTRY)/$(REPO)/agentteams-harness-openclaw
+HERMES_WORKER_IMAGE  ?= $(REGISTRY)/$(REPO)/agentteams-harness-hermes
+QWENPAW_WORKER_IMAGE ?= $(REGISTRY)/$(REPO)/agentteams-harness-qwenpaw
+OPENHUMAN_WORKER_IMAGE ?= $(REGISTRY)/$(REPO)/agentteams-harness-openhuman
+DEEPSEEK_HARNESS_WORKER_IMAGE ?= $(REGISTRY)/$(REPO)/agentteams-harness-deepseek
 OPENCLAW_BASE_IMAGE  ?= $(REGISTRY)/$(REPO)/openclaw-base
 CONTROLLER_IMAGE     ?= $(REGISTRY)/$(REPO)/agentteams-controller
 EMBEDDED_IMAGE       ?= $(REGISTRY)/$(REPO)/agentteams-embedded
@@ -50,11 +50,11 @@ EMBEDDED_TAG       ?= $(EMBEDDED_IMAGE):$(VERSION)
 # Local image names (no registry prefix, used by tests and install script)
 LOCAL_MANAGER        = agentteams/manager:$(VERSION)
 LOCAL_MANAGER_QWENPAW  = agentteams/manager-qwenpaw:$(VERSION)
-LOCAL_WORKER         = agentteams/worker-agent:$(VERSION)
-LOCAL_HERMES_WORKER  = agentteams/hermes-worker:$(VERSION)
-LOCAL_QWENPAW_WORKER = agentteams/qwenpaw-worker:$(VERSION)
-LOCAL_OPENHUMAN_WORKER = agentteams/openhuman-worker:$(VERSION)
-LOCAL_DEEPSEEK_HARNESS_WORKER = agentteams/deepseek-harness-worker:$(VERSION)
+LOCAL_WORKER         = agentteams/agentteams-harness-openclaw:$(VERSION)
+LOCAL_HERMES_WORKER  = agentteams/agentteams-harness-hermes:$(VERSION)
+LOCAL_QWENPAW_WORKER = agentteams/agentteams-harness-qwenpaw:$(VERSION)
+LOCAL_OPENHUMAN_WORKER = agentteams/agentteams-harness-openhuman:$(VERSION)
+LOCAL_DEEPSEEK_HARNESS_WORKER = agentteams/agentteams-harness-deepseek:$(VERSION)
 LOCAL_OPENCLAW_BASE  = agentteams/openclaw-base:$(VERSION)
 LOCAL_CONTROLLER     = agentteams/agentteams-controller:$(VERSION)
 LOCAL_CONTROLLER_BUILD_IMAGE ?= $(LOCAL_CONTROLLER)
@@ -80,9 +80,11 @@ endif
 
 REGISTRY_ARG = --build-arg HIGRESS_REGISTRY=$(HIGRESS_REGISTRY)
 BUILTIN_VERSION_ARG = --build-arg BUILTIN_VERSION=$(VERSION)
+CONTROLLER_VERSION ?= $(if $(filter latest,$(VERSION)),dev,$(VERSION))
+CONTROLLER_VERSION_ARG = --build-arg CONTROLLER_VERSION=$(CONTROLLER_VERSION) --label org.opencontainers.image.version=$(CONTROLLER_VERSION)
 
 # Named build context for shared libraries (requires BuildKit / Docker 23+)
-SHARED_LIB_CTX = --build-context shared=./shared/lib
+SHARED_LIB_CTX = --build-context agentteams=. --build-context shared=./shared/lib
 
 # Multi-arch build configuration
 # Platforms for multi-arch builds (comma-separated, no spaces)
@@ -109,7 +111,7 @@ LINES          ?= 50
 .PHONY: all build build-openclaw-base build-agentteams-controller build-embedded build-manager build-manager-qwenpaw build-worker build-hermes-worker build-openhuman-worker \
         build-qwenpaw-worker build-deepseek-harness-worker \
         tag push push-openclaw-base push-agentteams-controller push-embedded push-manager push-manager-qwenpaw push-worker push-hermes-worker push-openhuman-worker \
-        push-qwenpaw-worker push-deepseek-harness-worker \
+        push-qwenpaw-worker push-deepseek-harness-worker push-openclaw-base-platform push-openclaw-base-manifest \
         push-native push-native-manager push-native-manager-qwenpaw push-native-worker push-native-hermes-worker push-native-openhuman-worker \
         push-native-qwenpaw-worker push-native-deepseek-harness-worker \
         buildx-setup \
@@ -126,7 +128,7 @@ all: build
 
 # ---------- Build ----------
 
-build: build-manager build-manager-qwenpaw build-worker build-hermes-worker build-openhuman-worker build-qwenpaw-worker build-agentteams-controller ## Build core images (experimental runtimes have explicit build targets)
+build: build-manager-qwenpaw build-hermes-worker build-openhuman-worker build-qwenpaw-worker build-deepseek-harness-worker build-agentteams-controller ## Build Core-context Harness images and local role aliases; Codex/Claude use publish-harnesses
 
 build-openclaw-base: ## Build OpenClaw base image
 	@echo "==> Building OpenClaw base image: $(LOCAL_OPENCLAW_BASE) (registry: $(HIGRESS_REGISTRY))"
@@ -142,29 +144,48 @@ OPENCLAW_BASE_VERSION ?= $(shell sed -n 's/^OPENCLAW_BASE_TAG=//p' hack/versions
 OPENCLAW_BASE_BUILD_ARG = --build-arg OPENCLAW_BASE_IMAGE=$(OPENCLAW_BASE_IMAGE):$(OPENCLAW_BASE_VERSION)
 OPENCLAW_BASE_PUSH_ARG  = --build-arg OPENCLAW_BASE_IMAGE=$(OPENCLAW_BASE_IMAGE):$(OPENCLAW_BASE_VERSION)
 
-build-agentteams-controller: ## Build agentteams-controller image (prerequisite for Manager)
+.PHONY: stage-agent-assets
+qwenpaw/adapters/teamharness/plugin.py:
+	git submodule update --init -- qwenpaw
+
+stage-agent-assets: ## Assemble shared role prompts and skills for Controller images
+	@rm -rf ./agentteams-controller/agent ./agentteams-controller/plugins && cp -r ./manager/agent ./agentteams-controller/agent && cp -RP ./plugins ./agentteams-controller/plugins
+	@rm -rf ./agentteams-controller/plugins/agentteams-teamharness ./agentteams-controller/plugins/tests
+	@mkdir -p ./agentteams-controller/agent/manager-agent
+	@cp ./plugins/teamharness/prompts/manager/*.md ./agentteams-controller/agent/manager-agent/
+	@cp -r ./plugins/teamharness/skills/manager ./agentteams-controller/agent/manager-agent/skills
+	@cp -r ./plugins/teamharness/skills/agent/task-diagnosis ./agentteams-controller/agent/manager-agent/skills/
+	@mkdir -p ./agentteams-controller/agent/team-leader-agent/skills
+	@cp ./plugins/teamharness/prompts/agent/leader.md ./agentteams-controller/agent/team-leader-agent/AGENTS.md
+	@cp ./plugins/teamharness/prompts/agent/leader-heartbeat.md ./agentteams-controller/agent/team-leader-agent/HEARTBEAT.md
+	@for skill in communication file-sharing roomflow team-coordination project-management task-delegation task-management organization; do cp -r ./plugins/teamharness/skills/team/$$skill ./agentteams-controller/agent/team-leader-agent/skills/; done
+	@for skill in task-diagnosis mcporter find-skills; do cp -r ./plugins/teamharness/skills/agent/$$skill ./agentteams-controller/agent/team-leader-agent/skills/; done
+	@for template in worker-agent hermes-worker-agent copaw-worker-agent; do \
+		cp ./plugins/teamharness/prompts/agent/worker.md ./agentteams-controller/agent/$$template/AGENTS.md; \
+		for skill in communication file-sharing task-execution; do cp -r ./plugins/teamharness/skills/team/$$skill ./agentteams-controller/agent/$$template/skills/; done; \
+		for skill in mcporter find-skills; do cp -r ./plugins/teamharness/skills/agent/$$skill ./agentteams-controller/agent/$$template/skills/; done; \
+	done
+
+build-agentteams-controller: stage-agent-assets ## Build agentteams-controller image (prerequisite for Manager)
 	@echo "==> Building agentteams-controller image: $(LOCAL_CONTROLLER)"
-	@rm -rf ./agentteams-controller/agent ./agentteams-controller/plugins && cp -r ./manager/agent ./agentteams-controller/agent && cp -r ./plugins ./agentteams-controller/plugins
-	docker build $(PLATFORM_FLAG) $(REGISTRY_ARG) $(DOCKER_BUILD_ARGS) \
+	docker build $(PLATFORM_FLAG) $(REGISTRY_ARG) $(CONTROLLER_VERSION_ARG) $(DOCKER_BUILD_ARGS) \
 		-t $(LOCAL_CONTROLLER) \
 		./agentteams-controller/
 	@rm -rf ./agentteams-controller/agent ./agentteams-controller/plugins
 
-build-manager: build-agentteams-controller ## Build Manager image (OpenClaw runtime)
-	@echo "==> Building Manager image: $(LOCAL_MANAGER) (registry: $(HIGRESS_REGISTRY))"
-	docker build $(PLATFORM_FLAG) $(REGISTRY_ARG) $(BUILTIN_VERSION_ARG) $(OPENCLAW_BASE_BUILD_ARG) $(SHARED_LIB_CTX) $(DOCKER_BUILD_ARGS) \
+OPENCODE_HARNESS_DIR ?= opencode-harness
+LOCAL_OPENCODE_WORKER ?= agentteams/agentteams-harness-opencode:latest
+.PHONY: build-opencode-worker
+build-opencode-worker: build-agentteams-controller ## Build experimental OpenCode Worker/Leader image from its independent checkout
+	docker build $(PLATFORM_FLAG) --build-context at=. $(DOCKER_BUILD_ARGS) \
 		--build-arg AGENTTEAMS_CONTROLLER_IMAGE=$(LOCAL_CONTROLLER_BUILD_IMAGE) \
-		-f manager/Dockerfile \
-		-t $(LOCAL_MANAGER) \
-		.
+		-t $(LOCAL_OPENCODE_WORKER) $(OPENCODE_HARNESS_DIR)
 
-build-manager-qwenpaw: build-agentteams-controller ## Build Manager QwenPaw image (Python runtime)
-	@echo "==> Building Manager QwenPaw image: $(LOCAL_MANAGER_QWENPAW) (registry: $(HIGRESS_REGISTRY))"
-	docker build $(PLATFORM_FLAG) $(REGISTRY_ARG) $(BUILTIN_VERSION_ARG) $(DOCKER_BUILD_ARGS) \
-		--build-arg AGENTTEAMS_CONTROLLER_IMAGE=$(LOCAL_CONTROLLER_BUILD_IMAGE) \
-		-f manager/Dockerfile.qwenpaw \
-		-t $(LOCAL_MANAGER_QWENPAW) \
-		.
+build-manager: build-worker ## Alias the shared OpenClaw Harness as the legacy Manager image
+	docker tag $(LOCAL_WORKER) $(LOCAL_MANAGER)
+
+build-manager-qwenpaw: build-qwenpaw-worker ## Alias the shared QwenPaw Harness as the legacy Manager image
+	docker tag $(LOCAL_QWENPAW_WORKER) $(LOCAL_MANAGER_QWENPAW)
 
 build-embedded: build-agentteams-controller ## Build embedded all-in-one controller image (infra + controller, no agent)
 	@echo "==> Building embedded image: $(LOCAL_EMBEDDED) (registry: $(HIGRESS_REGISTRY))"
@@ -174,41 +195,60 @@ build-embedded: build-agentteams-controller ## Build embedded all-in-one control
 		-t $(LOCAL_EMBEDDED) \
 		.
 
-build-worker: ## Build Worker image
+worker/Dockerfile:
+	git submodule update --init -- worker
+
+build-worker push-worker: | worker/Dockerfile
+
+build-worker: build-agentteams-controller ## Build shared OpenClaw Harness image
 	@echo "==> Building Worker image: $(LOCAL_WORKER) (registry: $(HIGRESS_REGISTRY))"
-	docker build $(PLATFORM_FLAG) $(REGISTRY_ARG) $(OPENCLAW_BASE_BUILD_ARG) $(SHARED_LIB_CTX) $(DOCKER_BUILD_ARGS) \
+	docker build $(PLATFORM_FLAG) $(REGISTRY_ARG) $(OPENCLAW_BASE_BUILD_ARG) $(SHARED_LIB_CTX) --build-context teamharness=./plugins/teamharness $(DOCKER_BUILD_ARGS) \
 		--build-arg AGENTTEAMS_CONTROLLER_IMAGE=$(LOCAL_CONTROLLER_BUILD_IMAGE) \
 		-t $(LOCAL_WORKER) \
 		./worker/
 
-build-hermes-worker: ## Build Hermes Worker image
+hermes/Dockerfile:
+	git submodule update --init -- hermes
+
+build-hermes-worker push-hermes-worker: | hermes/Dockerfile qwenpaw/adapters/teamharness/plugin.py
+
+build-hermes-worker: build-agentteams-controller ## Build Hermes Worker image
 	@echo "==> Building Hermes Worker image: $(LOCAL_HERMES_WORKER) (registry: $(HIGRESS_REGISTRY))"
-	docker build $(PLATFORM_FLAG) $(REGISTRY_ARG) $(SHARED_LIB_CTX) $(DOCKER_BUILD_ARGS) \
+	docker build $(PLATFORM_FLAG) $(REGISTRY_ARG) $(SHARED_LIB_CTX) --build-context teamharness_trace=./qwenpaw/adapters/teamharness --build-context teamharness=./plugins/teamharness $(DOCKER_BUILD_ARGS) \
 		--build-arg AGENTTEAMS_CONTROLLER_IMAGE=$(LOCAL_CONTROLLER_BUILD_IMAGE) \
 		-t $(LOCAL_HERMES_WORKER) \
 		./hermes/
 
-build-openhuman-worker: ## Build OpenHuman Worker image (Rust + native Matrix)
+openhuman/Dockerfile:
+	git submodule update --init -- openhuman
+
+build-openhuman-worker push-openhuman-worker: | openhuman/Dockerfile
+
+build-openhuman-worker: build-agentteams-controller ## Build OpenHuman Worker image (Rust + native Matrix)
 	@echo "==> Building OpenHuman Worker image: $(LOCAL_OPENHUMAN_WORKER)"
-	docker build $(PLATFORM_FLAG) $(DOCKER_BUILD_ARGS) \
+	docker build $(PLATFORM_FLAG) $(REGISTRY_ARG) --build-context agentteams=. $(DOCKER_BUILD_ARGS) \
+		--build-arg AGENTTEAMS_CONTROLLER_IMAGE=$(LOCAL_CONTROLLER_BUILD_IMAGE) \
 		-t $(LOCAL_OPENHUMAN_WORKER) \
-		-f openhuman/Dockerfile .
+		./openhuman/
 
-build-qwenpaw-worker: ## Build QwenPaw Worker image
+build-qwenpaw-worker push-qwenpaw-worker: | qwenpaw/adapters/teamharness/plugin.py
+
+build-qwenpaw-worker: build-agentteams-controller ## Build the shared QwenPaw Harness image
 	@echo "==> Building QwenPaw Worker image: $(LOCAL_QWENPAW_WORKER) (registry: $(HIGRESS_REGISTRY))"
-	OUT_DIR=dist/adapters/qwenpaw ruby plugins/teamharness/adapters/qwenpaw/scripts/build-qwenpaw-plugin.rb plugins/teamharness/plugin.yaml >/dev/null
+	OUT_DIR=dist/adapters/qwenpaw ruby qwenpaw/adapters/teamharness/scripts/build-qwenpaw-plugin.rb plugins/teamharness/plugin.yaml >/dev/null
 	OUT_DIR=dist/adapters/qwenpaw ruby plugins/workerflow/adapters/qwenpaw/scripts/build-qwenpaw-plugin.rb plugins/workerflow/plugin.yaml >/dev/null
-	docker build $(PLATFORM_FLAG) $(REGISTRY_ARG) $(SHARED_LIB_CTX) $(DOCKER_BUILD_ARGS) \
-		-f qwenpaw/Dockerfile \
+	docker build $(PLATFORM_FLAG) $(REGISTRY_ARG) $(SHARED_LIB_CTX) --build-context agentteams=. $(DOCKER_BUILD_ARGS) \
+		--build-arg AGENTTEAMS_CONTROLLER_IMAGE=$(LOCAL_CONTROLLER_BUILD_IMAGE) \
 		-t $(LOCAL_QWENPAW_WORKER) \
-		.
+		./qwenpaw/
 
-build-deepseek-harness-worker: ## Build DeepSeek Harness Worker image
+build-deepseek-harness-worker: build-agentteams-controller ## Build DeepSeek Harness image
 	@echo "==> Building DeepSeek Harness Worker image: $(LOCAL_DEEPSEEK_HARNESS_WORKER) (registry: $(HIGRESS_REGISTRY))"
-	docker build $(PLATFORM_FLAG) $(REGISTRY_ARG) $(DOCKER_BUILD_ARGS) \
+	docker build $(PLATFORM_FLAG) $(REGISTRY_ARG) $(SHARED_LIB_CTX) --build-context teamharness=./plugins/teamharness $(DOCKER_BUILD_ARGS) \
+		--build-arg AGENTTEAMS_CONTROLLER_IMAGE=$(LOCAL_CONTROLLER_BUILD_IMAGE) \
 		-f deepseek-harness/Dockerfile \
 		-t $(LOCAL_DEEPSEEK_HARNESS_WORKER) \
-		.
+		deepseek-harness
 
 # ---------- Tag ----------
 
@@ -252,7 +292,7 @@ else
 	fi
 endif
 
-push: push-manager push-manager-qwenpaw push-worker push-hermes-worker push-openhuman-worker push-qwenpaw-worker push-agentteams-controller push-embedded ## Build + push core multi-arch images; experimental runtimes publish independently
+push: push-hermes-worker push-openhuman-worker push-qwenpaw-worker push-deepseek-harness-worker push-agentteams-controller push-embedded ## Build + push shared Harness images; experimental runtimes publish independently
 
 push-openclaw-base: buildx-setup ## Build + push multi-arch OpenClaw base image
 	@echo "==> Building + pushing multi-arch OpenClaw base: $(OPENCLAW_BASE_TAG) [$(MULTIARCH_PLATFORMS)]"
@@ -280,15 +320,22 @@ else
 		./openclaw-base/
 endif
 
-push-agentteams-controller: buildx-setup ## Build + push multi-arch agentteams-controller image
+push-openclaw-base-platform: ## Push one native OpenClaw base platform to a staging tag
+	$(MAKE) push-openclaw-base MULTIARCH_PLATFORMS=linux/$(ARCH) OPENCLAW_BASE_TAG=$(OPENCLAW_BASE_TAG)-$(ARCH) PUSH_LATEST=
+
+push-openclaw-base-manifest: ## Publish the completed OpenClaw base architectures together
+	docker buildx imagetools create -t $(OPENCLAW_BASE_TAG) \
+		$(if $(PUSH_LATEST),-t $(OPENCLAW_BASE_IMAGE):latest) \
+		$(OPENCLAW_BASE_TAG)-amd64 $(OPENCLAW_BASE_TAG)-arm64
+
+push-agentteams-controller: buildx-setup stage-agent-assets ## Build + push multi-arch agentteams-controller image
 	@echo "==> Building + pushing multi-arch agentteams-controller: $(CONTROLLER_TAG) [$(MULTIARCH_PLATFORMS)]"
-	@rm -rf ./agentteams-controller/agent ./agentteams-controller/plugins && cp -r ./manager/agent ./agentteams-controller/agent && cp -r ./plugins ./agentteams-controller/plugins
 ifeq ($(IS_PODMAN),1)
 	-podman manifest rm $(CONTROLLER_TAG) 2>/dev/null
 	$(foreach plat,$(subst $(comma), ,$(MULTIARCH_PLATFORMS)), \
 		echo "  -> Building agentteams-controller for $(plat)..." && \
 		podman build --platform $(plat) \
-			$(REGISTRY_ARG) $(DOCKER_BUILD_ARGS) \
+			$(REGISTRY_ARG) $(CONTROLLER_VERSION_ARG) $(DOCKER_BUILD_ARGS) \
 			--manifest $(CONTROLLER_TAG) \
 			./agentteams-controller/ && ) true
 	podman manifest push --all $(CONTROLLER_TAG) docker://$(CONTROLLER_TAG)
@@ -299,7 +346,7 @@ else
 	docker buildx build \
 		--builder $(BUILDX_BUILDER) \
 		--platform $(MULTIARCH_PLATFORMS) \
-		$(REGISTRY_ARG) $(DOCKER_BUILD_ARGS) \
+		$(REGISTRY_ARG) $(CONTROLLER_VERSION_ARG) $(DOCKER_BUILD_ARGS) \
 		-t $(CONTROLLER_TAG) \
 		$(if $(PUSH_LATEST),-t $(CONTROLLER_IMAGE):latest) \
 		--push \
@@ -334,65 +381,11 @@ else
 		-f agentteams-controller/Dockerfile.embedded .
 endif
 
-push-manager: push-agentteams-controller buildx-setup ## Build + push multi-arch Manager image (OpenClaw)
-	@echo "==> Building + pushing multi-arch Manager: $(MANAGER_TAG) [$(MULTIARCH_PLATFORMS)]"
-ifeq ($(IS_PODMAN),1)
-	-podman manifest rm $(MANAGER_TAG) 2>/dev/null
-	$(foreach plat,$(subst $(comma), ,$(MULTIARCH_PLATFORMS)), \
-		echo "  -> Building Manager for $(plat)..." && \
-		podman build --platform $(plat) \
-			$(REGISTRY_ARG) $(BUILTIN_VERSION_ARG) $(OPENCLAW_BASE_PUSH_ARG) $(SHARED_LIB_CTX) $(DOCKER_BUILD_ARGS) \
-			--build-arg AGENTTEAMS_CONTROLLER_IMAGE=$(CONTROLLER_TAG) \
-			-f manager/Dockerfile \
-			--manifest $(MANAGER_TAG) \
-			. && ) true
-	podman manifest push --all $(MANAGER_TAG) docker://$(MANAGER_TAG)
-	$(if $(PUSH_LATEST), \
-		podman manifest push --all $(MANAGER_TAG) docker://$(MANAGER_IMAGE):latest && \
-		echo "  -> Also pushed :latest tag")
-else
-	docker buildx build \
-		--builder $(BUILDX_BUILDER) \
-		--platform $(MULTIARCH_PLATFORMS) \
-		$(REGISTRY_ARG) $(BUILTIN_VERSION_ARG) $(OPENCLAW_BASE_PUSH_ARG) $(SHARED_LIB_CTX) $(DOCKER_BUILD_ARGS) \
-		--build-arg AGENTTEAMS_CONTROLLER_IMAGE=$(CONTROLLER_TAG) \
-		-f manager/Dockerfile \
-		-t $(MANAGER_TAG) \
-		$(if $(PUSH_LATEST),-t $(MANAGER_IMAGE):latest) \
-		--push \
-		.
-endif
+push-manager: push-worker ## Compatibility command: publish the shared OpenClaw Harness
 
-push-manager-qwenpaw: buildx-setup ## Build + push multi-arch Manager QwenPaw image
-	@echo "==> Building + pushing multi-arch Manager QwenPaw: $(MANAGER_QWENPAW_TAG) [$(MULTIARCH_PLATFORMS)]"
-ifeq ($(IS_PODMAN),1)
-	-podman manifest rm $(MANAGER_QWENPAW_TAG) 2>/dev/null
-	$(foreach plat,$(subst $(comma), ,$(MULTIARCH_PLATFORMS)), \
-		echo "  -> Building Manager QwenPaw for $(plat)..." && \
-		podman build --platform $(plat) \
-			$(REGISTRY_ARG) $(BUILTIN_VERSION_ARG) $(DOCKER_BUILD_ARGS) \
-			--build-arg AGENTTEAMS_CONTROLLER_IMAGE=$(CONTROLLER_TAG) \
-			-f manager/Dockerfile.qwenpaw \
-			--manifest $(MANAGER_QWENPAW_TAG) \
-			. && ) true
-	podman manifest push --all $(MANAGER_QWENPAW_TAG) docker://$(MANAGER_QWENPAW_TAG)
-	$(if $(PUSH_LATEST), \
-		podman manifest push --all $(MANAGER_QWENPAW_TAG) docker://$(MANAGER_QWENPAW_IMAGE):latest && \
-		echo "  -> Also pushed :latest tag")
-else
-	docker buildx build \
-		--builder $(BUILDX_BUILDER) \
-		--platform $(MULTIARCH_PLATFORMS) \
-		$(REGISTRY_ARG) $(BUILTIN_VERSION_ARG) $(DOCKER_BUILD_ARGS) \
-		--build-arg AGENTTEAMS_CONTROLLER_IMAGE=$(CONTROLLER_TAG) \
-		-f manager/Dockerfile.qwenpaw \
-		-t $(MANAGER_QWENPAW_TAG) \
-		$(if $(PUSH_LATEST),-t $(MANAGER_QWENPAW_IMAGE):latest) \
-		--push \
-		.
-endif
+push-manager-qwenpaw: push-qwenpaw-worker ## Compatibility command: publish the shared QwenPaw Harness
 
-push-worker: buildx-setup ## Build + push multi-arch Worker image
+push-worker: push-agentteams-controller ## Build + push multi-arch OpenClaw Harness image
 	@echo "==> Building + pushing multi-arch Worker: $(WORKER_TAG) [$(MULTIARCH_PLATFORMS)]"
 ifeq ($(IS_PODMAN),1)
 	@# Podman: build each platform into a manifest list, then push
@@ -400,7 +393,7 @@ ifeq ($(IS_PODMAN),1)
 	$(foreach plat,$(subst $(comma), ,$(MULTIARCH_PLATFORMS)), \
 		echo "  -> Building Worker for $(plat)..." && \
 		podman build --platform $(plat) \
-			$(REGISTRY_ARG) $(OPENCLAW_BASE_PUSH_ARG) $(SHARED_LIB_CTX) $(DOCKER_BUILD_ARGS) \
+			$(REGISTRY_ARG) $(OPENCLAW_BASE_PUSH_ARG) $(SHARED_LIB_CTX) --build-context teamharness=./plugins/teamharness $(DOCKER_BUILD_ARGS) \
 			--build-arg AGENTTEAMS_CONTROLLER_IMAGE=$(CONTROLLER_TAG) \
 			--manifest $(WORKER_TAG) \
 			./worker/ && ) true
@@ -412,7 +405,7 @@ else
 	docker buildx build \
 		--builder $(BUILDX_BUILDER) \
 		--platform $(MULTIARCH_PLATFORMS) \
-		$(REGISTRY_ARG) $(OPENCLAW_BASE_PUSH_ARG) $(SHARED_LIB_CTX) $(DOCKER_BUILD_ARGS) \
+		$(REGISTRY_ARG) $(OPENCLAW_BASE_PUSH_ARG) $(SHARED_LIB_CTX) --build-context teamharness=./plugins/teamharness $(DOCKER_BUILD_ARGS) \
 		--build-arg AGENTTEAMS_CONTROLLER_IMAGE=$(CONTROLLER_TAG) \
 		-t $(WORKER_TAG) \
 		$(if $(PUSH_LATEST),-t $(WORKER_IMAGE):latest) \
@@ -420,14 +413,14 @@ else
 		./worker/
 endif
 
-push-hermes-worker: buildx-setup ## Build + push multi-arch Hermes Worker image
+push-hermes-worker: push-agentteams-controller buildx-setup ## Build + push multi-arch Hermes Worker image
 	@echo "==> Building + pushing multi-arch Hermes Worker: $(HERMES_WORKER_TAG) [$(MULTIARCH_PLATFORMS)]"
 ifeq ($(IS_PODMAN),1)
 	-podman manifest rm $(HERMES_WORKER_TAG) 2>/dev/null
 	$(foreach plat,$(subst $(comma), ,$(MULTIARCH_PLATFORMS)), \
 		echo "  -> Building Hermes Worker for $(plat)..." && \
 		podman build --platform $(plat) \
-			$(REGISTRY_ARG) $(SHARED_LIB_CTX) $(DOCKER_BUILD_ARGS) \
+			$(REGISTRY_ARG) $(SHARED_LIB_CTX) --build-context teamharness_trace=./qwenpaw/adapters/teamharness --build-context teamharness=./plugins/teamharness $(DOCKER_BUILD_ARGS) \
 			--build-arg AGENTTEAMS_CONTROLLER_IMAGE=$(CONTROLLER_TAG) \
 			--manifest $(HERMES_WORKER_TAG) \
 			./hermes/ && ) true
@@ -439,7 +432,7 @@ else
 	docker buildx build \
 		--builder $(BUILDX_BUILDER) \
 		--platform $(MULTIARCH_PLATFORMS) \
-		$(REGISTRY_ARG) $(SHARED_LIB_CTX) $(DOCKER_BUILD_ARGS) \
+		$(REGISTRY_ARG) $(SHARED_LIB_CTX) --build-context teamharness_trace=./qwenpaw/adapters/teamharness --build-context teamharness=./plugins/teamharness $(DOCKER_BUILD_ARGS) \
 		--build-arg AGENTTEAMS_CONTROLLER_IMAGE=$(CONTROLLER_TAG) \
 		-t $(HERMES_WORKER_TAG) \
 		$(if $(PUSH_LATEST),-t $(HERMES_WORKER_IMAGE):latest) \
@@ -447,18 +440,36 @@ else
 		./hermes/
 endif
 
-push-qwenpaw-worker: buildx-setup ## Build + push multi-arch QwenPaw Worker image
+push-openhuman-worker: push-agentteams-controller buildx-setup ## Build + push multi-arch OpenHuman Harness image
+ifeq ($(IS_PODMAN),1)
+	-podman manifest rm $(OPENHUMAN_WORKER_TAG) 2>/dev/null
+	$(foreach plat,$(subst $(comma), ,$(MULTIARCH_PLATFORMS)), \
+		podman build --platform $(plat) $(REGISTRY_ARG) --build-context agentteams=. $(DOCKER_BUILD_ARGS) \
+			--build-arg AGENTTEAMS_CONTROLLER_IMAGE=$(CONTROLLER_TAG) \
+			--manifest $(OPENHUMAN_WORKER_TAG) ./openhuman/ && ) true
+	podman manifest push --all $(OPENHUMAN_WORKER_TAG) docker://$(OPENHUMAN_WORKER_TAG)
+	$(if $(PUSH_LATEST),podman manifest push --all $(OPENHUMAN_WORKER_TAG) docker://$(OPENHUMAN_WORKER_IMAGE):latest)
+else
+	docker buildx build --builder $(BUILDX_BUILDER) --platform $(MULTIARCH_PLATFORMS) \
+		$(REGISTRY_ARG) --build-context agentteams=. $(DOCKER_BUILD_ARGS) \
+		--build-arg AGENTTEAMS_CONTROLLER_IMAGE=$(CONTROLLER_TAG) \
+		-t $(OPENHUMAN_WORKER_TAG) $(if $(PUSH_LATEST),-t $(OPENHUMAN_WORKER_IMAGE):latest) \
+		--push ./openhuman/
+endif
+
+push-qwenpaw-worker: push-agentteams-controller ## Build + push multi-arch QwenPaw Harness image
 	@echo "==> Building + pushing multi-arch QwenPaw Worker: $(QWENPAW_WORKER_TAG) [$(MULTIARCH_PLATFORMS)]"
-	OUT_DIR=dist/adapters/qwenpaw ruby plugins/teamharness/adapters/qwenpaw/scripts/build-qwenpaw-plugin.rb plugins/teamharness/plugin.yaml >/dev/null
+	OUT_DIR=dist/adapters/qwenpaw ruby qwenpaw/adapters/teamharness/scripts/build-qwenpaw-plugin.rb plugins/teamharness/plugin.yaml >/dev/null
 	OUT_DIR=dist/adapters/qwenpaw ruby plugins/workerflow/adapters/qwenpaw/scripts/build-qwenpaw-plugin.rb plugins/workerflow/plugin.yaml >/dev/null
 ifeq ($(IS_PODMAN),1)
 	-podman manifest rm $(QWENPAW_WORKER_TAG) 2>/dev/null
 	$(foreach plat,$(subst $(comma), ,$(MULTIARCH_PLATFORMS)), \
 		echo "  -> Building QwenPaw Worker for $(plat)..." && \
 		podman build --platform $(plat) \
-			$(REGISTRY_ARG) $(SHARED_LIB_CTX) $(DOCKER_BUILD_ARGS) \
+			$(REGISTRY_ARG) $(SHARED_LIB_CTX) --build-context agentteams=. $(DOCKER_BUILD_ARGS) \
+			--build-arg AGENTTEAMS_CONTROLLER_IMAGE=$(CONTROLLER_TAG) \
 			--manifest $(QWENPAW_WORKER_TAG) \
-			-f qwenpaw/Dockerfile . && ) true
+			./qwenpaw/ && ) true
 	podman manifest push --all $(QWENPAW_WORKER_TAG) docker://$(QWENPAW_WORKER_TAG)
 	$(if $(PUSH_LATEST), \
 		podman manifest push --all $(QWENPAW_WORKER_TAG) docker://$(QWENPAW_WORKER_IMAGE):latest && \
@@ -467,32 +478,35 @@ else
 	docker buildx build \
 		--builder $(BUILDX_BUILDER) \
 		--platform $(MULTIARCH_PLATFORMS) \
-		$(REGISTRY_ARG) $(SHARED_LIB_CTX) $(DOCKER_BUILD_ARGS) \
+		$(REGISTRY_ARG) $(SHARED_LIB_CTX) --build-context agentteams=. $(DOCKER_BUILD_ARGS) \
+		--build-arg AGENTTEAMS_CONTROLLER_IMAGE=$(CONTROLLER_TAG) \
 		-t $(QWENPAW_WORKER_TAG) \
 		$(if $(PUSH_LATEST),-t $(QWENPAW_WORKER_IMAGE):latest) \
 		--push \
-		-f qwenpaw/Dockerfile .
+		./qwenpaw/
 endif
 
-push-deepseek-harness-worker: buildx-setup ## Build + push multi-arch DeepSeek Harness Worker image
+push-deepseek-harness-worker: push-agentteams-controller ## Build + push multi-arch DeepSeek Harness image
 	@echo "==> Building + pushing multi-arch DeepSeek Harness Worker: $(DEEPSEEK_HARNESS_WORKER_TAG) [$(MULTIARCH_PLATFORMS)]"
 ifeq ($(IS_PODMAN),1)
 	-podman manifest rm $(DEEPSEEK_HARNESS_WORKER_TAG) 2>/dev/null
 	$(foreach plat,$(subst $(comma), ,$(MULTIARCH_PLATFORMS)), \
 		echo "  -> Building DeepSeek Harness Worker for $(plat)..." && \
 		podman build --platform $(plat) \
-			$(REGISTRY_ARG) $(DOCKER_BUILD_ARGS) \
+			$(REGISTRY_ARG) $(SHARED_LIB_CTX) --build-context teamharness=./plugins/teamharness $(DOCKER_BUILD_ARGS) \
+			--build-arg AGENTTEAMS_CONTROLLER_IMAGE=$(CONTROLLER_TAG) \
 			--manifest $(DEEPSEEK_HARNESS_WORKER_TAG) \
-			-f deepseek-harness/Dockerfile . && ) true
+			-f deepseek-harness/Dockerfile deepseek-harness && ) true
 	podman manifest push --all $(DEEPSEEK_HARNESS_WORKER_TAG) docker://$(DEEPSEEK_HARNESS_WORKER_TAG)
 else
 	docker buildx build \
 		--builder $(BUILDX_BUILDER) \
 		--platform $(MULTIARCH_PLATFORMS) \
-		$(REGISTRY_ARG) $(DOCKER_BUILD_ARGS) \
+		$(REGISTRY_ARG) $(SHARED_LIB_CTX) --build-context teamharness=./plugins/teamharness $(DOCKER_BUILD_ARGS) \
 		-t $(DEEPSEEK_HARNESS_WORKER_TAG) \
+		--build-arg AGENTTEAMS_CONTROLLER_IMAGE=$(CONTROLLER_TAG) \
 		--push \
-		-f deepseek-harness/Dockerfile .
+		-f deepseek-harness/Dockerfile deepseek-harness
 endif
 
 # ---------- Push native-arch only (dev use) ----------
@@ -606,7 +620,7 @@ endif
 		AGENTTEAMS_INSTALL_HERMES_WORKER_IMAGE=$(LOCAL_HERMES_WORKER) \
 		AGENTTEAMS_INSTALL_OPENHUMAN_WORKER_IMAGE=$(LOCAL_OPENHUMAN_WORKER) \
 		AGENTTEAMS_INSTALL_CONTROLLER_IMAGE=$(LOCAL_CONTROLLER) \
-		bash ./install/agentteams-install.sh manager
+		bash -c 'bash <(curl -fsSL https://agentteams.cloud/install.sh) "$${@}"' -- manager
 
 install-interactive: ## Install Manager interactively (prompts for config)
 ifndef SKIP_BUILD
@@ -618,7 +632,7 @@ endif
 		AGENTTEAMS_INSTALL_WORKER_IMAGE=$(LOCAL_WORKER) \
 		AGENTTEAMS_INSTALL_HERMES_WORKER_IMAGE=$(LOCAL_HERMES_WORKER) \
 		AGENTTEAMS_INSTALL_OPENHUMAN_WORKER_IMAGE=$(LOCAL_OPENHUMAN_WORKER) \
-		bash ./install/agentteams-install.sh manager
+		bash -c 'bash <(curl -fsSL https://agentteams.cloud/install.sh) "$${@}"' -- manager
 
 uninstall: ## Stop and remove Manager + all Worker containers
 	@echo "==> Uninstalling AgentTeams..."
@@ -641,8 +655,8 @@ uninstall: ## Stop and remove Manager + all Worker containers
 		if [ -n "$$WORKSPACE_DIR" ] && [ -d "$$WORKSPACE_DIR" ]; then \
 			PARENT=$$(dirname "$$WORKSPACE_DIR"); \
 			BASE=$$(basename "$$WORKSPACE_DIR"); \
-			RUNTIME=$$(grep '^AGENTTEAMS_MANAGER_RUNTIME=' "$$ENV_FILE" 2>/dev/null | cut -d= -f2- || echo "openclaw"); \
-			if [ "$$RUNTIME" = "copaw" ]; then \
+			RUNTIME=$$(grep '^AGENTTEAMS_MANAGER_RUNTIME=' "$$ENV_FILE" 2>/dev/null | cut -d= -f2- || echo "qwenpaw"); \
+			if [ "$$RUNTIME" != "openclaw" ]; then \
 				RM_IMAGE="$(LOCAL_MANAGER_QWENPAW)"; \
 			else \
 				RM_IMAGE="$(LOCAL_MANAGER)"; \
@@ -672,7 +686,7 @@ endif
 		AGENTTEAMS_INSTALL_HERMES_WORKER_IMAGE=$(LOCAL_HERMES_WORKER) \
 		AGENTTEAMS_INSTALL_OPENHUMAN_WORKER_IMAGE=$(LOCAL_OPENHUMAN_WORKER) \
 		AGENTTEAMS_MATRIX_E2EE=0 \
-		bash ./install/agentteams-install.sh
+		bash -c 'bash <(curl -fsSL https://agentteams.cloud/install.sh) "$${@}"' --
 
 wait-ready-embedded: ## Wait for embedded-mode services to be ready
 	@echo "==> Waiting for embedded services..."
@@ -914,11 +928,11 @@ help: ## Show this help
 # Variables:
 #   DASHBOARD_CONTEXT   Path to dashboard source tree (default: ../agentteams-dashboard)
 #   DASHBOARD_IMAGE     Override dashboard image (derived from DASHBOARD_VERSION by default)
-#   DASHBOARD_VERSION   Dashboard version tag (default: v1.3.1)
+#   DASHBOARD_VERSION   Dashboard version tag (default: v1.4.1)
 #   AGENTTEAMS_PORT_DASHBOARD   Dashboard host port (default: 13000)
 
 DASHBOARD_CONTEXT ?= ../agentteams-dashboard
-DASHBOARD_VERSION ?= v1.3.1
+DASHBOARD_VERSION ?= v1.4.1
 DASHBOARD_IMAGE ?= $(REGISTRY)/$(REPO)/agentteams-dashboard:$(DASHBOARD_VERSION)
 AGENTTEAMS_PORT_DASHBOARD ?= 13000
 
@@ -958,7 +972,7 @@ install-dashboard:
 		AGENTTEAMS_DASHBOARD_VERSION=$(DASHBOARD_VERSION) \
 		AGENTTEAMS_DASHBOARD_IMAGE=$(DASHBOARD_IMAGE) \
 		AGENTTEAMS_PORT_DASHBOARD=$(AGENTTEAMS_PORT_DASHBOARD) \
-		bash ./install/agentteams-install.sh dashboard
+		bash -c 'bash <(curl -fsSL https://agentteams.cloud/install.sh) "$${@}"' -- dashboard
 	@echo "==> Dashboard installed. Access it at http://localhost:$(AGENTTEAMS_PORT_DASHBOARD)"
 
 .PHONY: update-dashboard
@@ -970,7 +984,7 @@ update-dashboard: build-dashboard
 		AGENTTEAMS_DASHBOARD_VERSION=$(DASHBOARD_VERSION) \
 		AGENTTEAMS_DASHBOARD_IMAGE=$(DASHBOARD_IMAGE) \
 		AGENTTEAMS_PORT_DASHBOARD=$(AGENTTEAMS_PORT_DASHBOARD) \
-		bash ./install/agentteams-install.sh dashboard
+		bash -c 'bash <(curl -fsSL https://agentteams.cloud/install.sh) "$${@}"' -- dashboard
 	@echo "==> Dashboard updated."
 
 .PHONY: uninstall-dashboard

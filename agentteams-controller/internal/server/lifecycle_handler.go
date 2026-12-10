@@ -6,7 +6,9 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"slices"
 	"sync"
+	"time"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
@@ -68,11 +70,8 @@ func (h *LifecycleHandler) Wake(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Directly operate on backend for immediate response
-	b := h.registry.DetectWorkerBackend(r.Context())
-	if b != nil {
-		_ = b.Start(r.Context(), name)
-	}
+	// The reconciler must inspect the retained instance before starting it:
+	// a sleeping Worker may have a pending Harness/image replacement.
 
 	h.setReady(name, false)
 
@@ -118,6 +117,7 @@ func (h *LifecycleHandler) Sleep(w http.ResponseWriter, r *http.Request) {
 	// Refresh and update status
 	_ = h.k8s.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &worker)
 	worker.Status.Phase = "Sleeping"
+	worker.Status.SkillHotReloadSpecHash = ""
 	worker.Status.Message = ""
 	_ = h.k8s.Status().Update(r.Context(), &worker)
 
@@ -165,9 +165,11 @@ func (h *LifecycleHandler) Restart(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, http.StatusBadGateway, "restart worker: stop failed: "+err.Error())
 		return
 	}
+	h.setReady(name, false)
+	skillHotReload := false
+	h.updateWorkerRuntimeReport(name, workerRuntimeReport{SkillHotReload: &skillHotReload})
 	if err := b.Start(r.Context(), name); err != nil {
 		if errors.Is(err, backend.ErrNotFound) {
-			h.setReady(name, false)
 			httputil.WriteJSON(w, http.StatusOK, WorkerLifecycleResponse{Name: name, Phase: "Restarting"})
 			return
 		}
@@ -175,7 +177,6 @@ func (h *LifecycleHandler) Restart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.setReady(name, false)
 	_ = h.k8s.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &worker)
 	worker.Status.Phase = "Running"
 	worker.Status.Message = ""
@@ -236,7 +237,17 @@ func (h *LifecycleHandler) RestartManager(w http.ResponseWriter, r *http.Request
 	httputil.WriteJSON(w, http.StatusOK, map[string]string{"name": name, "phase": "Running"})
 }
 
-// EnsureReady handles POST /api/v1/workers/{name}/ensure-ready
+// EnsureReady handles POST /api/v1/workers/{name}/ensure-ready.
+//
+// Failure contract: when the worker needs a start and the backend's Start
+// call fails, the endpoint answers 502 Bad Gateway with the sanitized start
+// error (the same status Restart/RestartManager use for backend start
+// failures) and does NOT write Status.Phase="Running" -- the container's
+// state is unknown and the declarative spec update leaves recreation to the
+// reconciler. Callers that see 502 should treat the worker as not running
+// and re-check status (the agt CLI surfaces non-2xx as a command failure;
+// the Manager's lifecycle-worker.sh ensure-ready path is declarative and
+// does not read this response at all).
 func (h *LifecycleHandler) EnsureReady(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if name == "" {
@@ -288,9 +299,16 @@ func (h *LifecycleHandler) EnsureReady(w http.ResponseWriter, r *http.Request) {
 		// Directly operate on backend for immediate response
 		if b != nil {
 			if err := b.Start(r.Context(), name); err != nil {
-				// Start may fail if container/pod was removed (Stopped state on K8s).
-				// The reconciler will handle recreation.
-				log.Printf("[WARN] ensure-ready start worker %s: %v (reconciler will retry)", name, err)
+				// A failed start means the container's state is unknown (it may
+				// have been removed, or the daemon rejected the start). Do NOT
+				// claim Phase "Running" and do NOT answer 200: the declarative
+				// spec update above is still in place, so the reconciler will
+				// (re)create the container and report the true phase. Same
+				// contract as Restart (502 on a backend start failure).
+				log.Printf("[ERROR] ensure-ready start worker %s: %v (reconciler will retry)", name, err)
+				h.setReady(name, false)
+				httputil.WriteError(w, http.StatusBadGateway, "ensure-ready: start worker failed: "+err.Error())
+				return
 			}
 		}
 
@@ -311,6 +329,29 @@ func (h *LifecycleHandler) EnsureReady(w http.ResponseWriter, r *http.Request) {
 	httputil.WriteJSON(w, http.StatusOK, WorkerLifecycleResponse{Name: name, Phase: phase})
 }
 
+// ManagerReady accepts readiness reports from the shared Harness.
+func (h *LifecycleHandler) ManagerReady(w http.ResponseWriter, r *http.Request) {
+	var manager v1beta1.Manager
+	if err := h.k8s.Get(r.Context(), client.ObjectKey{Name: r.PathValue("name"), Namespace: h.namespace}, &manager); err != nil {
+		writeK8sError(w, "get manager", err)
+		return
+	}
+	if manager.Spec.DesiredState() != "Running" {
+		httputil.WriteError(w, http.StatusConflict, "manager is not expected to run")
+		return
+	}
+	if manager.Status.Ready {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	manager.Status.Ready = true
+	if err := h.k8s.Status().Update(r.Context(), &manager); err != nil {
+		writeK8sError(w, "report manager ready", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // Ready handles POST /api/v1/workers/{name}/ready — worker self-reports readiness.
 func (h *LifecycleHandler) Ready(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
@@ -326,14 +367,28 @@ func (h *LifecycleHandler) Ready(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// ReportSkillWarnings accepts diagnostics before startup without marking ready.
+func (h *LifecycleHandler) ReportSkillWarnings(w http.ResponseWriter, r *http.Request) {
+	var report workerRuntimeReport
+	if err := json.NewDecoder(r.Body).Decode(&report); err != nil || report.SkillWarnings == nil {
+		httputil.WriteError(w, http.StatusBadRequest, "skillWarnings must be an array")
+		return
+	}
+	h.updateWorkerRuntimeReport(r.PathValue("name"), workerRuntimeReport{SkillWarnings: report.SkillWarnings})
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // workerRuntimeReport is the optional heartbeat payload sent by workers.
 // Every field is optional so legacy workers (empty body) keep working.
 type workerRuntimeReport struct {
-	LastActiveAt     string `json:"lastActiveAt"`
-	AgentStatus      string `json:"agentStatus"`
-	RunningTaskCount *int   `json:"runningTaskCount"`
-	LastRunAt        string `json:"lastRunAt"`
-	LastFinishAt     string `json:"lastFinishAt"`
+	AutonomousChecksAvailable bool      `json:"autonomousChecksAvailable"`
+	LastActiveAt              string    `json:"lastActiveAt"`
+	AgentStatus               string    `json:"agentStatus"`
+	RunningTaskCount          *int      `json:"runningTaskCount"`
+	LastRunAt                 string    `json:"lastRunAt"`
+	LastFinishAt              string    `json:"lastFinishAt"`
+	SkillWarnings             *[]string `json:"skillWarnings"`
+	SkillHotReload            *bool     `json:"skillHotReload"`
 }
 
 func readWorkerRuntimeReport(r *http.Request) workerRuntimeReport {
@@ -348,8 +403,8 @@ func readWorkerRuntimeReport(r *http.Request) workerRuntimeReport {
 // updateWorkerRuntimeReport persists the runtime-reported fields onto the
 // Worker status. Failures are non-fatal: the next heartbeat re-sends them.
 func (h *LifecycleHandler) updateWorkerRuntimeReport(name string, report workerRuntimeReport) {
-	if report.LastActiveAt == "" && report.AgentStatus == "" &&
-		report.RunningTaskCount == nil && report.LastRunAt == "" && report.LastFinishAt == "" {
+	if !report.AutonomousChecksAvailable && report.LastActiveAt == "" && report.AgentStatus == "" &&
+		report.RunningTaskCount == nil && report.LastRunAt == "" && report.LastFinishAt == "" && report.SkillWarnings == nil && report.SkillHotReload == nil {
 		return
 	}
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
@@ -358,6 +413,28 @@ func (h *LifecycleHandler) updateWorkerRuntimeReport(name string, report workerR
 			return client.IgnoreNotFound(err)
 		}
 		changed := false
+		if report.SkillHotReload != nil {
+			hash := ""
+			if *report.SkillHotReload {
+				hash = worker.Status.SpecHash
+			}
+			if worker.Status.SkillHotReloadSpecHash != hash {
+				worker.Status.SkillHotReloadSpecHash = hash
+				changed = true
+			}
+		}
+		if report.AutonomousChecksAvailable {
+			now := time.Now().UTC()
+			last, _ := time.Parse(time.RFC3339, worker.Status.AutonomousChecksReportedAt)
+			if now.Sub(last) >= time.Minute {
+				worker.Status.AutonomousChecksReportedAt = now.Format(time.RFC3339)
+				changed = true
+			}
+		}
+		if report.SkillWarnings != nil && !slices.Equal(worker.Status.SkillWarnings, *report.SkillWarnings) {
+			worker.Status.SkillWarnings = slices.Clone(*report.SkillWarnings)
+			changed = true
+		}
 		if report.LastActiveAt != "" && isLastActiveNewer(report.LastActiveAt, worker.Status.LastActiveAt) {
 			worker.Status.LastActiveAt = report.LastActiveAt
 			changed = true
@@ -410,7 +487,7 @@ func (h *LifecycleHandler) GetWorkerRuntimeStatus(w http.ResponseWriter, r *http
 		writeK8sError(w, "get worker team membership", terr)
 		return
 	} else if ok {
-		applyTeamMember(&resp, team, member)
+		applyTeamMember(&resp, team, member, worker.Spec.LlmHeartbeatEnabled)
 	}
 
 	b := h.registry.DetectWorkerBackend(r.Context())

@@ -41,6 +41,9 @@ type SandboxConfig struct {
 	OpenHumanWorkerImage         string
 	QwenPawWorkerImage           string
 	DeepSeekHarnessWorkerImage   string
+	CodexWorkerImage             string
+	OpenCodeWorkerImage          string
+	ClaudeCodeWorkerImage        string
 	WorkerCPU                    string
 	WorkerMemory                 string
 	SandboxPrewarmSize           int
@@ -149,15 +152,32 @@ func (s *SandboxBackend) Create(ctx context.Context, req CreateRequest) (*Worker
 		switch {
 		case req.Runtime == RuntimeCopaw:
 			workerImage = s.config.CopawWorkerImage
-		case req.Runtime == RuntimeHermes && s.config.HermesWorkerImage != "":
+		case req.Runtime == RuntimeHermes:
 			workerImage = s.config.HermesWorkerImage
-		case req.Runtime == RuntimeOpenHuman && s.config.OpenHumanWorkerImage != "":
+		case req.Runtime == RuntimeOpenHuman:
 			workerImage = s.config.OpenHumanWorkerImage
-		case req.Runtime == RuntimeQwenPaw && s.config.QwenPawWorkerImage != "":
+		case req.Runtime == RuntimeQwenPaw:
 			workerImage = s.config.QwenPawWorkerImage
-		case req.Runtime == RuntimeDeepSeekHarness && s.config.DeepSeekHarnessWorkerImage != "":
+		case req.Runtime == RuntimeDeepSeekHarness:
 			workerImage = s.config.DeepSeekHarnessWorkerImage
-		case s.config.WorkerImage != "":
+		case req.Runtime == RuntimeOpenCode:
+			workerImage = s.config.OpenCodeWorkerImage
+			if workerImage == "" {
+				return nil, fmt.Errorf("opencode runtime requires spec.image or AGENTTEAMS_OPENCODE_WORKER_IMAGE")
+			}
+		case req.Runtime == RuntimeClaudeCode:
+			workerImage = s.config.ClaudeCodeWorkerImage
+			if workerImage == "" {
+				return nil, fmt.Errorf("claudecode runtime requires spec.image or AGENTTEAMS_CLAUDECODE_WORKER_IMAGE")
+			}
+		case req.Runtime == RuntimeCodex:
+			workerImage = s.config.CodexWorkerImage
+			if workerImage == "" {
+				return nil, fmt.Errorf("codex runtime requires spec.image or AGENTTEAMS_CODEX_WORKER_IMAGE")
+			}
+		case req.Runtime == RuntimeQoder:
+			return nil, fmt.Errorf("qoder runtime requires an explicitly built spec.image")
+		case req.Runtime == RuntimeOpenClaw:
 			workerImage = s.config.WorkerImage
 		}
 	}

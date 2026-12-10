@@ -1,9 +1,11 @@
-# TOOL_SCHEMAS registration table for the 7 MCP tools (W1-a2: real module)
+# TOOL_SCHEMAS registration table for the MCP tools.
 from __future__ import annotations
 
 from typing import Any
+from mcp.common.task_cli import TASK_SCHEMA
 
 TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
+    "task": TASK_SCHEMA,
     "health": {
         "description": (
             "Check TeamHarness MCP server availability and basic tool wiring. "
@@ -73,10 +75,14 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 "target": {
                     "type": "string",
                     "description": (
-                        "Matrix room target for cross-room sends, for example "
+                        "Matrix room or user target for cross-room sends, for example user:@leader:domain or "
                         "room:!room:domain. For PROJECT_REQUESTED self-trigger, "
                         "pass the target task room as a room:!room:domain string."
                     ),
+                },
+                "taskId": {
+                    "type": "string",
+                    "description": "Task that owns a long report when sending to a different room. Omit for non-task messages or when sending directly to the task room.",
                 },
                 "replyRoute": {
                     "type": "object",
@@ -146,6 +152,24 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 "text": {
                     "type": "string",
                     "description": "Plain message text for ordinary cross-room or external sends. message and body aliases are also accepted.",
+                },
+                "requesterReplyRoute": {
+                    "type": "object",
+                    "additionalProperties": True,
+                    "description": "Original requester route supplied by the runtime; preserve it across handoffs.",
+                },
+                "tasks": {
+                    "type": "array",
+                    "description": "For Manager-to-Leader handoff, register each original main Task before delivery. Pass an array, not serialized JSON; preserve taskId, title and complete spec.",
+                    "items": {
+                        "type": "object",
+                        "required": ["taskId", "title", "spec"],
+                        "properties": {
+                            "taskId": {"type": "string"},
+                            "title": {"type": "string"},
+                            "spec": {"type": "string"},
+                        },
+                    },
                 },
                 "dryRun": {
                     "type": "boolean",
@@ -235,8 +259,8 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
     },
     "filesync": {
         "description": (
-            "Explicitly list, stat, pull, push, or cat TeamHarness shared "
-            "artifacts under shared/ or read-only global-shared. "
+            "Explicitly list, stat, pull, push, cat, or delete TeamHarness "
+            "shared artifacts under shared/ or read-only global-shared. "
             "Use this for deliberate shared file operations, not periodic "
             "workspace sync or runtime package updates."
         ),
@@ -245,10 +269,12 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["list", "stat", "pull", "push", "cat"],
+                    "enum": ["list", "stat", "pull", "push", "cat", "delete"],
                     "description": (
                         "Shared artifact operation to perform. cat reads one "
-                        "remote object (content) without touching local state."
+                        "remote object (content) without touching local "
+                        "state; delete removes one remote object (the "
+                        "retention sweep uses it for the mirror prune)."
                     ),
                 },
                 "path": {
@@ -347,11 +373,13 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
     },
     "projectflow": {
         "description": (
-            "Manage durable TeamHarness project state only after Quick Task "
-            "or Project Work mode is selected: create quick projects, create "
-            "projects, plan or update DAG and Loop work, query ready nodes, "
-            "and record loop iterations. Do not use for ordinary direct "
-            "replies or one-off checks. complete_project persists the "
+            "Manage explicitly requested Project Work, never ordinary direct replies. "
+            "For ordinary task requests use task create/plan, including multiple workers "
+            "or dependencies. Manage existing projects, including DAG and Loop "
+            "plans, query ready nodes, and record loop iterations. "
+            "start_project combines task-room creation, "
+            "initial DAG storage and first ready assignments; supply create_project "
+            "fields plus tasks with specs for initially ready nodes. complete_project persists the "
             "terminal state locally and syncs it to shared storage before "
             "the PROJECT_COMPLETED event is emitted; if that sync fails the "
             "action returns a retryable failure with the event withheld, so "
@@ -363,6 +391,8 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 "action": {
                     "type": "string",
                     "enum": [
+                        "start_project",
+                        "advance_project",
                         "create_project",
                         "create_quick_project",
                         "resolve_project",
@@ -405,6 +435,18 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                     "type": "integer",
                     "description": "For list_events: page size (default 50, max 200).",
                 },
+                "recent": {
+                    "type": "boolean",
+                    "description": (
+                        "For list_events: opt into the mtime-sorted "
+                        "recent-window fast path (#1702) — read only the "
+                        "most-recently-written max(20, 4 x limit) live "
+                        "event files and serve pages newest-first; "
+                        "'approximate' is true when the window does not "
+                        "cover every live file (see "
+                        "contracts/signal-mapping.json 'retention')."
+                    ),
+                },
                 "projectId": {
                     "type": "string",
                     "description": "Safe project id used under shared/projects/{projectId}.",
@@ -416,8 +458,18 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 },
                 "tasks": {
                     "type": "array",
-                    "description": "DAG or Loop task nodes for planning actions.",
-                    "items": {"type": "object", "additionalProperties": True},
+                    "description": "DAG or Loop task nodes. Each node needs taskId (or task_id), not id; use parentTaskId for a subtask's parent, assignedTo for its Worker and dependsOn for execution prerequisites. A coordinating parent is not delegated to a Worker.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "taskId": {"type": "string", "description": "Required safe task identifier (task_id is also accepted)."},
+                            "title": {"type": "string"},
+                            "assignedTo": {"type": "string"},
+                            "dependsOn": {"type": "array", "items": {"type": "string"}},
+                            "parentTaskId": {"type": "string"},
+                        },
+                        "additionalProperties": True,
+                    },
                 },
                 "taskId": {
                     "type": "string",
@@ -435,6 +487,14 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 "sourceRoomId": {
                     "type": "string",
                     "description": "Stable external requester room/conversation id to persist with external project and task state.",
+                },
+                "spec": {
+                    "type": "string",
+                    "description": "For start_project, the shared original contract materialized into each execution leaf's spec; leaf specs still define their own assignments.",
+                },
+                "report": {
+                    "type": "string",
+                    "description": "Verified final user report for complete_project; saved before terminal state and delivery.",
                 },
                 "accepted": {
                     "type": "boolean",
@@ -466,9 +526,10 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
     },
     "taskflow": {
         "description": (
-            "Coordinate bounded TeamHarness tasks after a project node is ready: "
+            "Compatibility operations for existing legacy tasks and attention governance. For new main-task collaboration use the task tool or agt task CLI. Project is optional existing membership, never created implicitly. "
+            "For advance_task pass mainTaskId; for accept_task_result pass payload {mainTaskId, taskId, submissionId, resultStatus, accepted}. "
             "leader delegates and checks tasks; worker or remote-member "
-            "acknowledges and submits results; worker or leader raises in-flight "
+            "acknowledges and submits results; a leader can also ACK and submit its own assigned subtasks. worker or leader raises in-flight "
             "attention (approval / decision / escalation) with request_attention. "
             "Do not use for direct questions, readiness checks, or ordinary "
             "conversation."
@@ -484,17 +545,24 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 "action": {
                     "type": "string",
                     "enum": [
+                        "start_task",
+                        "advance_task",
+                        "accept_task_result",
+                        "complete_task",
                         "delegate_task",
                         "ack_task",
                         "submit_task",
                         "check_task",
                         "cancel_task",
                         "report_progress",
+                        "checkpoint_task",
                         "request_attention",
                         "review_task",
                     ],
                     "description": (
-                        "Task lifecycle operation. report_progress records a "
+                        "Task lifecycle operation. checkpoint_task saves payload.checkpoint with the next version, completed_steps, remaining_steps, operation (id/state/evidence), persisted artifacts (key/sha256/size), and optional saved result and pending delivery. Persist artifacts first; this action verifies their digests. "
+                        "Use before/after an external side effect and at step boundaries. submit_task saves its own canonical "
+                        "result. Call it directly after prior operations are verified. report_progress records a "
                         "non-terminal progress note on an in-flight task (state "
                         "unchanged, no leader notification). request_attention "
                         "pulls a human decision (kind: approval / decision / "
@@ -536,20 +604,48 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 },
                 "payload": {
                     "type": "object",
-                    "description": "Task payload; flat arguments are also accepted.",
+                    "description": "Task payload; flat arguments are also accepted. advance_task requires mainTaskId. accept_task_result requires mainTaskId (the coordinating main), taskId (the execution subtask), submissionId, resultStatus and accepted.",
                     "additionalProperties": True,
+                },
+                "mainTaskId": {
+                    "type": "string",
+                    "description": "Coordinating main Task ID, required for advance_task and accept_task_result; distinct from the execution taskId.",
                 },
                 "spec": {
                     "type": "string",
-                    "description": "Task execution contract for delegate_task.",
+                    "description": "Original request for start_task; execution contract for delegate_task.",
                 },
                 "summary": {
                     "type": "string",
-                    "description": "Worker result summary for submit_task.",
+                    "description": "Required non-blank result summary for submit_task, including when resultMarkdown is supplied.",
+                },
+                "report": {
+                    "type": "string",
+                    "description": "Required verified final report text for complete_task; saves the main Task result and notifies the requester.",
+                },
+                "resultMarkdown": {
+                    "type": "string",
+                    "description": (
+                        "Optional complete result.md body saved with submit_task. "
+                        "Omit to preserve an existing report; retries require identical text."
+                    ),
                 },
                 "deliverables": {
                     "type": "array",
                     "description": "Shared deliverable paths included in submit_task.",
+                    "items": {"type": "string"},
+                },
+                "conclusions": {
+                    "type": "array",
+                    "description": (
+                        "Completion-report conclusions for submit_task: 3-5 "
+                        "short one-line strings (what was done, verified, or "
+                        "left open). Fewer than 3 warns by default and is "
+                        "rejected when AGENTTEAMS_TASK_CONCLUSIONS_STRICT is "
+                        "on; more than 5 are all recorded on the task meta, "
+                        "but the completion event shows the first 5 with a "
+                        "pointer to shared/tasks/{taskId}/meta.json."
+                    ),
                     "items": {"type": "string"},
                 },
                 "reason": {
@@ -564,13 +660,46 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                     "type": "string",
                     "description": "Worker Matrix id or stable member name assigned to delegate_task.",
                 },
+                "roomId": {
+                    "type": "string",
+                    "description": "Required for delegate_task: Matrix task room id. Can also be passed as payload.roomId.",
+                },
                 "decisionClass": {
                     "type": "string",
-                    "description": "Delegate_task decision class r1..r6 (contracts/decision-classes.json); required while the protocol.enforce switch is on.",
+                    "description": "Use r3 for delegate_task, including first assignment. Other classes: r1 result acceptance, r2 cancellation, r4 loop review, r5 project lifecycle, r6 attention escalation. Required while protocol.enforce is on.",
                 },
                 "workspaceDir": {
                     "type": "string",
                     "description": "Runtime workspace containing shared/tasks.",
+                },
+            },
+            "additionalProperties": True,
+        },
+    },
+    "build_review_context": {
+        "description": (
+            "Assemble the review context for one task: exactly two ref "
+            "classes — S2 signal refs (the closed SIG-* event types "
+            "emitted for this task, read from the local events mirror) "
+            "and artifact refs (the task's deliverables and result_path). "
+            "Group history and chat noise are never included; a task with "
+            "no refs returns an empty set, not an error. Read-only and "
+            "local: this tool never contacts Matrix."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "taskId": {
+                    "type": "string",
+                    "description": "Safe task id used under shared/tasks/{taskId}.",
+                },
+                "team": {
+                    "type": "string",
+                    "description": "Team whose S2 event stream to read (default: the current runtime team).",
+                },
+                "workspaceDir": {
+                    "type": "string",
+                    "description": "Runtime workspace containing shared/; usually inferred.",
                 },
             },
             "additionalProperties": True,

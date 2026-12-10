@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
@@ -75,6 +76,26 @@ func (c *MinIOAdminClient) EnsurePolicy(ctx context.Context, req PolicyRequest) 
 	}
 
 	policy := c.buildWorkerPolicy(req.WorkerName, bucket, req.TeamName, req.IsManager)
+	promptNames := req.ProtectedPromptNames
+	if req.ProtectWorkspacePrompt {
+		promptNames = append(append([]string(nil), promptNames...), req.WorkerName)
+	}
+	if len(promptNames) != 0 {
+		resources := make([]string, 0, 3*len(promptNames))
+		for _, name := range promptNames {
+			if len(validation.IsDNS1123Label(name)) != 0 {
+				return fmt.Errorf("invalid protected prompt storage identity %q", name)
+			}
+			for _, file := range []string{"AGENTS.md", "IDENTITY.md", "SOUL.md"} {
+				resources = append(resources, fmt.Sprintf("arn:aws:s3:::%s/agents/%s/%s", bucket, name, file))
+			}
+		}
+		policy.Statement = append(policy.Statement, s3PolicyStatement{
+			Effect:   "Deny",
+			Action:   []string{"s3:PutObject", "s3:DeleteObject"},
+			Resource: resources,
+		})
+	}
 	logger := log.FromContext(ctx)
 	logger.Info("ensuring MinIO worker policy",
 		"worker", req.WorkerName,
@@ -267,6 +288,25 @@ func (c *MinIOAdminClient) buildWorkerPolicy(workerName, bucket, teamName string
 			},
 		)
 	}
+	// Native sync must not bypass Task CAS or overwrite Worker configuration.
+	// The Controller writes these control objects with its own storage identity.
+	statements = append(statements, s3PolicyStatement{
+		Effect: "Deny",
+		Action: []string{"s3:PutObject", "s3:DeleteObject"},
+		Resource: []string{
+			fmt.Sprintf("arn:aws:s3:::%s/teams/*/roles/*", bucket),
+			fmt.Sprintf("arn:aws:s3:::%s/manager/roles/*", bucket),
+			fmt.Sprintf("arn:aws:s3:::%s/agents/*/runtime/runtime.yaml", bucket),
+			fmt.Sprintf("arn:aws:s3:::%s/agents/*/runtime/compat-config.json*", bucket),
+			fmt.Sprintf("arn:aws:s3:::%s/agents/*/runtime/state.json", bucket),
+			fmt.Sprintf("arn:aws:s3:::%s/agents/*/runtime/matrix/state.json", bucket),
+			fmt.Sprintf("arn:aws:s3:::%s/agents/*/runtime/matrix/history-sweep.json", bucket),
+			fmt.Sprintf("arn:aws:s3:::%s/agents/*/runtime/matrix/events/*", bucket),
+			fmt.Sprintf("arn:aws:s3:::%s/agents/*/runtime/sessions/*", bucket),
+			fmt.Sprintf("arn:aws:s3:::%s/shared/tasks/*/meta.json", bucket),
+			fmt.Sprintf("arn:aws:s3:::%s/teams/*/shared/tasks/*/meta.json", bucket),
+		},
+	})
 	return s3Policy{
 		Version:   "2012-10-17",
 		Statement: statements,

@@ -26,9 +26,12 @@ case "${MANAGER_RUNTIME}" in
     copaw|qwenpaw)
         log "Manager runtime: QwenPaw (Python workspace, runtime=${MANAGER_RUNTIME})"
         ;;
-    *)
+    openclaw)
         log "Manager runtime: OpenClaw (Node.js gateway)"
-        MANAGER_RUNTIME="openclaw"
+        ;;
+    *)
+        log "Unsupported Manager runtime: ${MANAGER_RUNTIME}; use its Harness entrypoint"
+        exit 1
         ;;
 esac
 
@@ -1194,5 +1197,6 @@ else
         log "AGENTTEAMS_MATRIX_DEBUG=1 detected; OPENCLAW_MATRIX_DEBUG=1 exported for matrix plugin tracing"
     fi
 
+    python3 /opt/agentteams/scripts/lib/agentteams_receipts.py serve --runtime openclaw --workspace "${HOME}" &
     exec openclaw gateway run --verbose --force
 fi

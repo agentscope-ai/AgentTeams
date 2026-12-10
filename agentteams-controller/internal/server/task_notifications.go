@@ -1,0 +1,245 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"path"
+	"strings"
+
+	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
+)
+
+type taskNotificationIntent struct {
+	Event     coordinationEvent `json:"event"`
+	ActorRole string            `json:"actor_role"`
+	ActorName string            `json:"actor_name"`
+	Team      string            `json:"team"`
+	Status    string            `json:"status"`
+	EventID   string            `json:"event_id,omitempty"`
+	Recipient string            `json:"recipient,omitempty"`
+}
+
+type taskNotificationStatus struct {
+	Status    string `json:"status"`
+	Recipient string `json:"recipient,omitempty"`
+	EventID   string `json:"eventId,omitempty"`
+	Error     string `json:"error,omitempty"`
+}
+
+// flushTaskNotification can be retried after either queue admission or the Task
+// receipt update becomes uncertain. The existing outbox deduplicates admission.
+func (h *ProjectHandler) flushTaskNotification(ctx context.Context, key, kind string) taskNotificationStatus {
+	if h.coordination == nil {
+		return taskNotificationStatus{Status: "pending", Error: "automatic notification is pending; the task system will retry"}
+	}
+	for attempt := 0; attempt < 3; attempt++ {
+		body, err := h.oss.GetObject(ctx, key)
+		var task map[string]json.RawMessage
+		var intents map[string]taskNotificationIntent
+		if err != nil || json.Unmarshal(body, &task) != nil || json.Unmarshal(task["task_notifications"], &intents) != nil {
+			return taskNotificationStatus{Status: "pending", Error: "notification intent unavailable"}
+		}
+		intent, exists := intents[kind]
+		if !exists {
+			return taskNotificationStatus{Status: "pending", Error: "notification intent missing"}
+		}
+		if intent.Status == "queued" {
+			return taskNotificationStatus{Status: "queued", EventID: intent.EventID, Recipient: intent.Recipient}
+		}
+		if intent.Status == "superseded" {
+			return taskNotificationStatus{Status: "superseded"}
+		}
+		// Normal dispatch and pending-intent recovery both pass here before
+		// admitting the assignment to the outbox.
+		if kind == "assigned" && len(task["task_plan_id"]) > 0 {
+			var execution map[string]any
+			if json.Unmarshal(body, &execution) != nil || !isSafeTaskID(intent.Event.MainTaskID) {
+				return taskNotificationStatus{Status: "pending", Error: "assignment task snapshot unavailable"}
+			}
+			mainKey := path.Join(path.Dir(path.Dir(key)), intent.Event.MainTaskID, "meta.json")
+			main, plan, _, err := h.readTaskPlan(ctx, mainKey, coordinationString(execution, "task_plan_id"))
+			if err != nil || execution["room_id"] != plan.RoomID || taskStatusIsTerminal(coordinationString(main, "status")) {
+				return taskNotificationStatus{Status: "pending", Error: "assignment task room unavailable"}
+			}
+			if err := h.coordination.ensureTaskPlanWorkerInRoom(ctx, main, plan, coordinationString(execution, "assigned_to")); err != nil {
+				return taskNotificationStatus{Status: "pending", Error: err.Error()}
+			}
+		}
+		// A direct Leader intake keeps the original reply route but moves planning
+		// to a durable Task room before admitting its internal wake-up.
+		if kind == "handoff" && intent.ActorRole == authpkg.RoleTeamLeader && intent.Event.Actor == intent.Event.Recipient {
+			var main map[string]any
+			if json.Unmarshal(body, &main) != nil {
+				return taskNotificationStatus{Status: "pending", Error: "task snapshot unavailable"}
+			}
+			room := coordinationString(main, "room_id")
+			if room == "" {
+				room, err = h.coordination.ensureTaskPlanRoom(ctx, main, taskPlan{ActorName: intent.ActorName})
+				if err != nil {
+					return taskNotificationStatus{Status: "pending", Error: err.Error()}
+				}
+			}
+			if intent.Event.RoomID != room {
+				intent.Event.RoomID = room
+				intents[kind] = intent
+				task["room_id"], _ = json.Marshal(room)
+				task["task_notifications"], _ = json.Marshal(intents)
+				next, _ := json.Marshal(task)
+				strict, ok := h.oss.(conditionalWriter)
+				if !ok {
+					return taskNotificationStatus{Status: "pending", Error: "conditional task storage required"}
+				}
+				if err := strict.PutObjectIfMatchStrict(ctx, key, next, contentETag(body)); err != nil && !errors.Is(err, oss.ErrPreconditionFailed) {
+					return taskNotificationStatus{Status: "pending", Error: err.Error()}
+				}
+				continue
+			}
+		}
+		caller := &authpkg.CallerIdentity{Role: intent.ActorRole, Username: intent.ActorName, Team: intent.Team}
+		var admitted coordinationAdmission
+		if strings.HasPrefix(kind, "amended-") {
+			// Reuse canonical assignment routing solely to authenticate the sender
+			// and recipient. Deliver ordinary directed text so the common room
+			// supplement path steers an active run or resumes the existing task.
+			var event coordinationEvent
+			event, err = h.coordination.resolve(ctx, intent.Event, caller)
+			if err == nil {
+				var main, execution map[string]any
+				main, execution, err = h.coordination.state(ctx, event)
+				if err == nil && (taskStatusIsTerminal(coordinationString(main, "status")) || coordinationString(execution, "status") == "submitted" || taskStatusIsTerminal(coordinationString(execution, "status"))) {
+					intent.Status = "superseded"
+					intents[kind] = intent
+					task["task_notifications"], _ = json.Marshal(intents)
+					next, _ := json.Marshal(task)
+					strict, ok := h.oss.(conditionalWriter)
+					if !ok {
+						return taskNotificationStatus{Status: "pending", Error: "conditional task storage required"}
+					}
+					if err := strict.PutObjectIfMatchStrict(ctx, key, next, contentETag(body)); err != nil && !errors.Is(err, oss.ErrPreconditionFailed) {
+						return taskNotificationStatus{Status: "pending", Error: err.Error()}
+					}
+					continue
+				}
+			}
+			if err == nil {
+				content := map[string]any{"msgtype": "m.text", "body": event.Recipient + " 任务 " + event.TaskID + " 的要求已更新：" + event.Text + "。请读取当前任务要求，在原执行节点继续；不要重新创建任务或重复已完成的外部操作。", "m.mentions": map[string]any{"user_ids": []string{event.Recipient}}}
+				admitted.EventID, err = h.coordination.sendMatrixContent(ctx, intent.ActorRole, intent.ActorName, event.RoomID, kind, content, false)
+				admitted.Accepted, admitted.Recipient = err == nil, event.Recipient
+			}
+		} else {
+			admitted, err = h.coordination.enqueue(ctx, intent.Event, caller)
+		}
+		if err != nil {
+			return taskNotificationStatus{Status: "pending", Error: err.Error()}
+		}
+		if !admitted.Accepted || admitted.EventID == "" {
+			return taskNotificationStatus{Status: "pending", Error: "native notification not admitted"}
+		}
+		result := taskNotificationStatus{Status: "queued", EventID: admitted.EventID, Recipient: admitted.Recipient}
+		intent.Status, intent.EventID, intent.Recipient = "queued", admitted.EventID, admitted.Recipient
+		intents[kind] = intent
+		task["task_notifications"], _ = json.Marshal(intents)
+		next, _ := json.Marshal(task)
+		strict, ok := h.oss.(conditionalWriter)
+		if !ok {
+			return result
+		}
+		if err := strict.PutObjectIfMatchStrict(ctx, key, next, contentETag(body)); err != nil {
+			if errors.Is(err, oss.ErrPreconditionFailed) {
+				continue
+			}
+			return result // Queue admission is durable even if this marker lags.
+		}
+		return result
+	}
+	return taskNotificationStatus{Status: "pending", Error: "notification receipt update raced; recovery will retry"}
+}
+
+// Task state and pending intents are committed in one CAS. This scan closes the
+// crash gap between that commit and the separate, existing notification outbox.
+func (h *ProjectHandler) recoverTaskNotifications(ctx context.Context) {
+	if h.oss == nil || h.configReader == nil {
+		return
+	}
+	prefixes, _, err := h.taskMetaPrefixes(ctx)
+	if err != nil {
+		return
+	}
+	for _, prefix := range prefixes {
+		cursor := ""
+		for ctx.Err() == nil {
+			entries, next, err := h.oss.ListObjectsRecursive(ctx, prefix, cursor, 200)
+			if err != nil {
+				break
+			}
+			for _, entry := range entries {
+				if !strings.HasSuffix(entry.Name, "/meta.json") || strings.Count(entry.Name, "/") != 1 {
+					continue
+				}
+				key := path.Join(prefix, entry.Name)
+				body, err := h.oss.GetObject(ctx, key)
+				if err != nil {
+					continue
+				}
+				var task map[string]json.RawMessage
+				var intents map[string]taskNotificationIntent
+				if json.Unmarshal(body, &task) != nil {
+					continue
+				}
+				if len(task["task_cancellation"]) > 0 {
+					_ = h.reconcileTaskCancellation(ctx, key)
+				}
+				if len(task["task_plan"]) > 0 {
+					_ = h.reconcileTaskPlan(ctx, key)
+				}
+				if len(task["task_handoff"]) > 0 {
+					var child map[string]any
+					if json.Unmarshal(body, &child) == nil {
+						if _, err := h.projectTaskHandoff(ctx, key, child); err == nil {
+							_ = h.reconcileTaskPlan(ctx, path.Join(path.Dir(path.Dir(key)), coordinationString(child, "main_task_id"), "meta.json"))
+						}
+					}
+				}
+				var review taskReview
+				reviewData := task["task_review"]
+				if len(reviewData) == 0 {
+					reviewData = task["task_revision"]
+				}
+				if json.Unmarshal(reviewData, &review) == nil && review.ID != "" {
+					var child map[string]any
+					if json.Unmarshal(body, &child) == nil {
+						main, err := h.projectTaskReview(ctx, key, child, review)
+						if err == nil && main["task_plan"] != nil {
+							_ = h.reconcileTaskPlan(ctx, path.Join(path.Dir(path.Dir(key)), coordinationString(child, "main_task_id"), "meta.json"))
+						}
+					}
+				}
+				if json.Unmarshal(task["task_notifications"], &intents) != nil {
+					continue
+				}
+				for kind, intent := range intents {
+					if intent.Status == "pending" {
+						h.flushTaskNotification(ctx, key, kind)
+					}
+				}
+			}
+			if next == "" {
+				break
+			}
+			cursor = next
+		}
+	}
+}
+
+func validateTaskNotificationsCommit(w http.ResponseWriter, current, next []byte) bool {
+	before, had := rawJSONField(current, "task_notifications")
+	after, has := rawJSONField(next, "task_notifications")
+	if had != has || (had && !sameJSONValue(before, after)) {
+		writeError(w, 403, "task notifications are server-owned")
+		return false
+	}
+	return true
+}

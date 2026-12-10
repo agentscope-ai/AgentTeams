@@ -8,6 +8,7 @@ import (
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/backend"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -273,6 +274,14 @@ func (h *ResourceHandler) writeWorkerModelAccess(ctx context.Context, w http.Res
 		writeAccess = caller.TeamMatches(team)
 	}
 
+	// Implicit-annotation cap: an over-cap annotation is a 409 with the
+	// count, never a silently truncated view. The projection itself keeps
+	// the established (pre-#1514) read contract: rows come from the
+	// resolved grant table, not from the merged enforcement set.
+	if _, err := buildModelGrantSet(scope, tableSpec, &worker); err != nil {
+		writeGrantResolutionError(w, "resolve model access", err)
+		return
+	}
 	eff := authpkg.Resolve(scope, tableSpec)
 
 	// Caller-view gate: a surface the write entry does not authorize for
@@ -314,10 +323,7 @@ func (h *ResourceHandler) writeWorkerModelAccess(ctx context.Context, w http.Res
 		}
 	}
 
-	runtime := worker.Spec.Runtime
-	if runtime == "" {
-		runtime = "openclaw"
-	}
+	runtime := backend.ResolveRuntime(worker.Spec.Runtime, h.defaultWorkerRuntime)
 	// writeVia records the identity that executes the write through this
 	// release's REAL write entries — not a guess:
 	//   - the model fields (main/spawn) are L1-only: the scoped-writer

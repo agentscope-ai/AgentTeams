@@ -244,6 +244,9 @@ func (h *WorkerMatrixHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 			// The shared CAS below fences the budget across processes and Harnesses.
 			if execution.MessageAttempts < 1+maxMatrixExecutionRetries {
 				execution.MessageAttempts++
+			} else if input.Work != nil && input.Work.LeaderIntake {
+				// Triage has not established that this Human message expects a reply.
+				execution.State = "completed"
 			} else if err := h.saveMessageAttemptFailure(r.Context(), input, &execution, r.Header.Get("X-AgentTeams-Reply-Scope") == "device-v1"); err != nil {
 				writeError(w, 503, "unable to save the message failure reply")
 				return

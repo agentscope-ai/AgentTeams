@@ -276,16 +276,24 @@ func (r *WorkerReconciler) reconcileNormal(ctx context.Context, w *v1beta1.Worke
 	// Runtime identity comes from registered Team membership, independently of
 	// the standalone infrastructure owner. Include startup-only identity in the
 	// applied hash so joining, changing role, and leaving converge once.
+	skillBaseHash := ""
+	workerRuntime := backend.ResolveRuntime(effectiveSpec.Runtime, r.DefaultRuntime)
+	if workerRuntime == backend.RuntimeHermes || workerRuntime == backend.RuntimeOpenHuman {
+		withoutSkills := effectiveSpec
+		withoutSkills.Skills = nil
+		skillBaseHash = workerPodHash(withoutSkills, workerRuntime, mctx.BackendRuntime, resourceSpec, teamLlmTuning)
+	}
 	if inTeam {
 		mctx.AgentRole = teamRole
-		h := fnv.New64a()
-		data, _ := json.Marshal([]string{mctx.AppliedSpecHash, mctx.TeamName, teamRole.String()})
-		_, _ = h.Write(data)
-		mctx.AppliedSpecHash = fmt.Sprintf("%x", h.Sum64())
+		mctx.AppliedSpecHash = workerTeamPodHash(mctx.AppliedSpecHash, mctx.TeamName, teamRole)
+		if skillBaseHash != "" {
+			skillBaseHash = workerTeamPodHash(skillBaseHash, mctx.TeamName, teamRole)
+		}
 	} else {
 		mctx.TeamName = ""
 	}
-	mctx.SpecChanged = w.Status.SpecHash != "" && w.Status.SpecHash != mctx.AppliedSpecHash
+	skillsCanReload := workerCanApplySkillUpdate(w.Status, skillBaseHash)
+	mctx.SpecChanged = w.Status.SpecHash != "" && w.Status.SpecHash != mctx.AppliedSpecHash && !skillsCanReload
 	if targetHandoff == nil {
 		handled, err := r.reconcileWorkerPromptMigration(ctx, w, mctx, false)
 		if handled || err != nil {
@@ -473,6 +481,10 @@ func (r *WorkerReconciler) reconcileNormal(ctx context.Context, w *v1beta1.Worke
 	// Harness/image update so waking deletes it instead of starting it again.
 	if mctx.Spec.DesiredState() == "Running" {
 		w.Status.SpecHash = mctx.AppliedSpecHash
+		w.Status.SkillHotReloadBaseHash = skillBaseHash
+		if skillsCanReload {
+			w.Status.SkillHotReloadSpecHash = mctx.AppliedSpecHash
+		}
 	}
 	applyDeploymentTargetStatus(w, mctx)
 
@@ -891,6 +903,23 @@ func (r *WorkerReconciler) workerMemberContext(w *v1beta1.Worker) MemberContext 
 	return r.workerMemberContextWithSpec(w, w.Spec, nil, "", nil)
 }
 
+func workerPodHash(spec v1beta1.WorkerSpec, runtime, backendRuntime string, resources *v1beta1.AgentResourceRequirements, teamLlmTuning map[string]string) string {
+	hashSpec := workerSpecWithEffectiveBackendRuntimeForHash(spec, backendRuntime)
+	return hashAppliedWorkerSpecForRuntimeAndResources(hashSpecWithLlmTuningDefaults(hashSpec, teamLlmTuning), runtime, resources)
+}
+
+func workerTeamPodHash(specHash, team string, role MemberRole) string {
+	h := fnv.New64a()
+	data, _ := json.Marshal([]string{specHash, team, role.String()})
+	_, _ = h.Write(data)
+	return fmt.Sprintf("%x", h.Sum64())
+}
+
+func workerCanApplySkillUpdate(status v1beta1.WorkerStatus, skillBaseHash string) bool {
+	return status.SpecHash != "" && status.SkillHotReloadSpecHash == status.SpecHash &&
+		skillBaseHash != "" && status.SkillHotReloadBaseHash == skillBaseHash
+}
+
 // teamLlmTuning is the owning team's startup-only LLM tuning defaults
 // (QWENPAW_LLM_* env keys), resolved by the caller. It feeds two consumers
 // with the same effective values: the pod spec hash (merged in, so a change
@@ -903,8 +932,7 @@ func (r *WorkerReconciler) workerMemberContextWithSpec(w *v1beta1.Worker, spec v
 	if backendRuntime == "" {
 		backendRuntime = r.DefaultBackendRuntime
 	}
-	hashSpec := workerSpecWithEffectiveBackendRuntimeForHash(spec, backendRuntime)
-	appliedSpecHash := hashAppliedWorkerSpecForRuntimeAndResources(hashSpecWithLlmTuningDefaults(hashSpec, teamLlmTuning), effectiveRuntime, resourceSpec)
+	appliedSpecHash := workerPodHash(spec, effectiveRuntime, backendRuntime, resourceSpec, teamLlmTuning)
 	// Only pod-affecting fields trigger recreation. A Worker without a recorded
 	// spec hash follows the normal create path and records it after success.
 	specChanged := w.Status.SpecHash != "" && w.Status.SpecHash != appliedSpecHash

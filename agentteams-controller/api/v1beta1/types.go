@@ -479,6 +479,8 @@ type WorkerStatus struct {
 	LastFinishAt string `json:"lastFinishAt,omitempty"`
 	// SkillHotReloadSpecHash identifies the deployed Worker spec that reported Skill hot reload.
 	SkillHotReloadSpecHash string `json:"skillHotReloadSpecHash,omitempty"`
+	// SkillHotReloadBaseHash records the last applied legacy Worker spec without its Skills.
+	SkillHotReloadBaseHash string `json:"skillHotReloadBaseHash,omitempty"`
 	// SkillWarnings are non-blocking skill load/enable failures reported by the runtime.
 	SkillWarnings []string            `json:"skillWarnings,omitempty"`
 	Message       string              `json:"message,omitempty"`

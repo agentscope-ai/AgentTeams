@@ -48,6 +48,8 @@ var Routes = []Route{
 	// Unbind one room from the project (idempotent 404 when not bound).
 	{Method: "DELETE", Pattern: "/internal/v1/projects/{uid}/rooms/{roomId}"},
 	{Method: "GET", Pattern: "/internal/v1/projects/{uid}/events"},
+	// C① new feature: project lifecycle history (service-plane snapshots).
+	{Method: "GET", Pattern: "/internal/v1/projects/{uid}/history"},
 	// generic CAS commit of the project meta document.
 	{Method: "PUT", Pattern: "/internal/v1/projects/{uid}/meta"},
 	{Method: "POST", Pattern: "/internal/v1/projects/{uid}/pause"},

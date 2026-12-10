@@ -41,6 +41,7 @@ Regenerate with: go run ./cmd/gen-operations -module task
 | `project.deleteNode` | DELETE | `/api/v1/projects/{id}/nodes/{nodeId}` | delete/project | yes | Delete one project node; nodes with children require recursive=1 (explicit subtree cascade) |
 | `project.events` | GET | `/api/v1/projects/{id}/events` | get/project | no | Read one project's task transition event feed (uid or key addressed) |
 | `project.get` | GET | `/api/v1/projects/{id}` | get/project | no | Get one project |
+| `project.history` | GET | `/api/v1/projects/{id}/history` | get/project | no | Read the project lifecycle history snapshots (C① service-plane) |
 | `project.list` | GET | `/api/v1/projects` | list/project | no | List projects |
 | `project.listNodes` | GET | `/api/v1/projects/{id}/nodes` | get/project | no | List a project multi-level node tree (subproject/phase/module), path-ordered |
 | `project.meta_commit` | PUT | `/api/v1/projects/{id}/meta` | update/project | yes | CAS commit of the full project meta document (S4 D7; If-Match = document ETag, residual fields merge into projects.metadata_json, response is the updated document + new ETag) |

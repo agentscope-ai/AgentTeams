@@ -633,6 +633,17 @@
    "params": []
   },
   {
+   "name": "project.history",
+   "group": "projects",
+   "method": "GET",
+   "path": "/api/v1/projects/{id}/history",
+   "action": "get",
+   "kind": "project",
+   "audit": false,
+   "description": "Read the project lifecycle history snapshots (C① service-plane)",
+   "params": []
+  },
+  {
    "name": "project.pause",
    "group": "projects",
    "method": "POST",

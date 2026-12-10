@@ -12,13 +12,81 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "shared/lib"))
 from task_recovery import Recovery, RecoveryConflict, RecoveryUnavailable
 from task_recovery_rpc import execute
-from worker_matrix_state import WorkerMatrix
+from worker_matrix_state import WorkerMatrix, matrix_event_key
 
 
 def snapshot(etag="version-one"):
     return {"instance_id": "actual-instance", "runtime": "hermes", "etag": etag,
             "state": {"active_start": {"instance_id": "actual-instance", "process_id": "actual-process", "runtime": "hermes"},
                       "pending": ["event-key"]}}
+
+
+@pytest.mark.parametrize("runtime", ["codex", "qwenpaw", "hermes", "deepseek-harness",
+                                     "openhuman", "claudecode", "opencode", "qoder", "openclaw"])
+def test_inbox_read_is_exact_and_follows_durable_commit(runtime, tmp_path, monkeypatch):
+    from group_matrix import GroupRun
+    from agentteams_receipts import Receipts
+
+    config = tmp_path / "runtime" / "runtime.yaml"
+    config.parent.mkdir()
+    config.write_text("member:\n  matrixUserId: '@worker:test'\n")
+    monkeypatch.setenv("TEAMHARNESS_RUNTIME_CONFIG", str(config))
+    monkeypatch.setenv("AGENTTEAMS_WORKER_HOME", str(tmp_path))
+    current = snapshot()
+    current["state"]["active_start"]["runtime"] = runtime
+    room = "!room:test"
+    inputs = [
+        {"room_id": room, "event_id": event, "intent": intent,
+         "input": {"type": "m.room.message", "sender": sender, "content": {"msgtype": msgtype, **extra}}}
+        for event, intent, sender, msgtype, extra in [
+            ("$queued", "message", "@human:test", "m.text", {}),
+            ("$image", "message", "@human:test", "m.image", {}),
+            ("$control", "control", "@human:test", "m.text", {}),
+            ("$supplement", "message", "@human:test", "m.text", {"com.agentteams.control": {}}),
+            ("$progress", "message", "@human:test", "m.text", {"org.agentteams.progress_only": True}),
+            ("$edit", "message", "@human:test", "m.text", {"m.relates_to": {"rel_type": "m.replace"}}),
+            ("$self", "message", "@worker:test", "m.text", {}),
+            ("$retired", "message", "@human:test", "m.text", {}),
+        ]
+    ]
+    saved = {"state": {"pending": [matrix_event_key(room, i["event_id"]) for i in inputs[:-1]]}}
+    request = Mock(side_effect=[RecoveryUnavailable("write failed"), saved, saved])
+    ledger = WorkerMatrix(runtime, recovery=Mock(process="actual-process", request=request))
+    outbox = Receipts(tmp_path)
+    outbox.enqueue(room, "$supplement", "received")
+    with patch.object(GroupRun, "_matrix_request") as send:
+        with pytest.raises(RecoveryUnavailable):
+            ledger.ingest(current, {"runtime": runtime, "account": "@worker:test"}, inputs)
+        send.assert_not_called()
+        ledger.ingest(current, {"runtime": runtime, "account": "@worker:test"}, inputs)
+        ledger.ingest(current, {"runtime": runtime, "account": "@worker:test"}, inputs)
+    assert request.call_count == 3
+    assert [(call.args[2]["m.relates_to"]["event_id"], call.args[2]["status"])
+            for call in send.call_args_list] == [("$queued", "read"), ("$image", "read")]
+    assert not outbox.was_completed(room, "$queued")
+
+
+def test_accepted_backfill_read_retries_the_same_matrix_transaction(tmp_path, monkeypatch):
+    from group_matrix import GroupRun
+
+    config = tmp_path / "runtime" / "runtime.yaml"
+    config.parent.mkdir()
+    config.write_text("member:\n  matrixUserId: '@worker:test'\n")
+    monkeypatch.setenv("TEAMHARNESS_RUNTIME_CONFIG", str(config))
+    monkeypatch.setenv("AGENTTEAMS_WORKER_HOME", str(tmp_path))
+    room = "!room:test"
+    item = {"room_id": room, "event_id": "$backfill", "intent": "message",
+            "input": {"type": "m.room.message", "sender": "@human:test", "content": {"msgtype": "m.file"}}}
+    current = snapshot()
+    saved = {"state": {"pending": [matrix_event_key(room, "$backfill")]}}
+    ledger = WorkerMatrix("hermes", recovery=Mock(process="actual-process", request=Mock(return_value=saved)))
+    with patch.object(GroupRun, "_matrix_request", side_effect=[OSError("temporary"), {}]) as send:
+        ledger.backfill(current, {"inputs": [item]})
+        ledger.ingest(current, {"runtime": "hermes", "account": "@other:test"}, [])
+        assert send.call_count == 1
+        ledger.ingest(current, {"runtime": "hermes", "account": "@worker:test"}, [])
+    assert send.call_count == 2
+    assert send.call_args_list[0] == send.call_args_list[1]
 
 
 def test_start_uses_actual_instance_and_create_if_absent():

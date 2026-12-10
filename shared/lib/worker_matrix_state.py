@@ -5,8 +5,10 @@ This ledger records pending work, not proof of inference or Task completion.
 """
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import tempfile
 import urllib.error
@@ -14,6 +16,9 @@ from urllib.parse import quote
 
 from runtime_control import GROUP_CONTROL_EVENT
 from task_recovery import Recovery, RecoveryConflict, RecoveryUnavailable
+
+
+logger = logging.getLogger(__name__)
 
 
 def matrix_event_key(room_id, event_id):
@@ -69,7 +74,42 @@ class WorkerMatrix:
             "consumer": consumer, "inputs": inputs, "rooms": rooms or {},
             **({"quarantine": quarantine} if quarantine else {}),
         }, snapshot["etag"])
+        self.acknowledge_inbox(saved["state"], inputs, account=(consumer or {}).get("account"))
         return {**snapshot, **saved}
+
+    def acknowledge_inbox(self, state, inputs, *, account=None):
+        """Publish read receipts for accepted messages in the durable inbox."""
+        runtime_config = os.getenv("TEAMHARNESS_RUNTIME_CONFIG")
+        if not runtime_config:
+            return
+        from agentteams_receipts import Receipts
+        from group_matrix import GroupRun, _config
+        from yaml import YAMLError
+
+        try:
+            own = (_config().get("member") or {}).get("matrixUserId")
+            if not own or (account and account != own):
+                return
+            workspace = os.getenv("AGENTTEAMS_WORKER_HOME") or Path(runtime_config).parent.parent
+            outbox = Receipts(workspace)
+            pending = set(state["pending"])
+            for item in inputs:
+                source = item.get("input") or {}
+                content = source.get("content") or {}
+                relation = content.get("m.relates_to")
+                if (item.get("intent") != "message" or source.get("type") != "m.room.message"
+                        or source.get("sender") == own or "com.agentteams.control" in content
+                        or "com.agentteams.answer" in content or "org.agentteams.coordination" in content
+                        or content.get("org.agentteams.progress_only")
+                        or (isinstance(relation, dict) and relation.get("rel_type") == "m.replace")
+                        or content.get("msgtype") not in {"m.text", "m.image", "m.file", "m.audio", "m.video"}):
+                    continue
+                room, event_id = item["room_id"], item["event_id"]
+                if matrix_event_key(room, event_id) in pending:
+                    outbox.enqueue(room, event_id, "read")
+            outbox.flush(GroupRun._matrix_request, read_only=True)
+        except (OSError, ValueError, KeyError, TypeError, sqlite3.Error, YAMLError) as error:
+            logger.warning("Worker inbox receipt deferred: %s", type(error).__name__)
 
     def accept(self, room, event_id, source, intent, *, task_id=None):
         """Retain one policy-accepted input; the caller serializes native admission.
@@ -276,6 +316,7 @@ class WorkerMatrix:
             "action": "backfill", "instance_id": start["instance_id"],
             "process_id": self.recovery.process, "backfill": page,
         }, snapshot["etag"])
+        self.acknowledge_inbox(saved["state"], page["inputs"])
         return self.recover_group_controls({**snapshot, **saved})
 
     def native_input(self, key):

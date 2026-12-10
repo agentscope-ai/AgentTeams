@@ -144,7 +144,8 @@ def _tool_schema(name: str) -> dict[str, Any]:
 def list_tools() -> list[dict[str, Any]]:
     return [_tool_schema(name) for name in _visible_tool_names()]
 
-def call_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+def call_tool(name: str, arguments: dict[str, Any] | None = None, *,
+              room_reply: tuple[str, str] | None = None) -> dict[str, Any]:
     args = arguments or {}
     if name not in TOOL_NAMES:
         payload = {"ok": False, "error": "unknown_tool", "tool": name}
@@ -168,7 +169,7 @@ def call_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str, A
     elif name == "health":
         payload = {"ok": True, "tool": name, "status": "ok"}
     elif name == "message":
-        payload = _message(args)
+        payload = _message(args, room_reply=room_reply) if room_reply else _message(args)
     elif name == "roomflow":
         payload = _roomflow(args)
     elif name == "filesync":

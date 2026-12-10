@@ -478,7 +478,8 @@ def _report_directory(arguments: dict[str, Any], room: str, shared_prefix: str) 
     return "shared/reports"
 
 
-def message(arguments: dict[str, Any], deps: MessageToolDeps) -> dict[str, Any]:
+def message(arguments: dict[str, Any], deps: MessageToolDeps, *,
+            room_reply: tuple[str, str] | None = None) -> dict[str, Any]:
     action = arguments.get("action") or "send"
     route = deps.reply_route(arguments)
     channel = str(arguments.get("channel") or route.get("channel") or "matrix")
@@ -579,6 +580,9 @@ def message(arguments: dict[str, Any], deps: MessageToolDeps) -> dict[str, Any]:
                     attach_report = True
                     send_text = "\n".join(lines[:5]) + "\n…完整报告见本房间附件 report.md"
     content = deps.matrix_content(send_text, mentions)
+    if (room_reply and not direct_handoff and target_id == room_reply[0]
+            and mentions and _message_type(arguments) not in SELF_TRIGGER_MESSAGE_TYPES):
+        content["m.relates_to"] = {"m.in_reply_to": {"event_id": room_reply[1]}}
     api_coordination = bool(os.getenv("TEAMHARNESS_COORDINATION_URL", "").strip()) and not standalone_worker
     if api_coordination:
         if _message_type(arguments) in SELF_TRIGGER_MESSAGE_TYPES:

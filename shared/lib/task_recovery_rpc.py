@@ -140,6 +140,7 @@ def execute(request):
                         result.append(prepared)
                     continue
                 intent, task_id = item.get('intent'), None
+                leader_intake = False
                 previous = matrix.input(matrix_event_key(room, event_id))
                 if previous:
                     intent = previous['intent']
@@ -155,8 +156,14 @@ def execute(request):
                         intent, task_id = 'task_notification', meta['task_id']
                     else:
                         intent = 'message'
+                elif item.get('leader_candidate'):
+                    from leader_room_input import managed_leader_room_input
+                    leader_intake = bool(managed_leader_room_input(room, source, request['account']))
+                    if leader_intake:
+                        intent = 'message'
                 if intent:
-                    result.append(matrix.prepare_input(room, event_id, source, intent, task_id=task_id))
+                    options = {"leader_intake": True} if leader_intake else {}
+                    result.append(matrix.prepare_input(room, event_id, source, intent, task_id=task_id, **options))
             return result
         if action == 'matrix.sync':
             return matrix.sync(request['snapshot'], request['consumer'], request['next_batch'], request['timelines'])
@@ -178,6 +185,24 @@ def execute(request):
             return matrix.native_committed(request['event_key'], request['snapshot'], request['native_ref'], request['native_digest'])
         if action == 'matrix.native.current':
             return matrix.native_current(request['snapshot'], request.get('native_ref'), request.get('native_digest'))
+        if action == 'matrix.leader_prompt':
+            from leader_room_input import triage_prompt
+            return triage_prompt(request['room_id'], request['event_id'], request['text'])
+        if action == 'matrix.message.leader_result':
+            from leader_room_input import is_leader_intake, leader_result, quiet_leader_result
+            identity = request['identity']
+            row = matrix.input(identity['event_key'])
+            if not row or not is_leader_intake(row):
+                raise RecoveryConflict("Expected an admitted Leader input")
+            text = request['text']
+            if not request.get('saved'):
+                text = leader_result(text)
+            if not quiet_leader_result(text):
+                return text
+            if not request.get('saved'):
+                matrix.message_save_reply(identity, "NO_REPLY")
+            matrix.message_complete(identity)
+            return None
         if action == 'matrix.message.get':
             return matrix.message(request['event_key'])
         if action == 'matrix.message.claim':

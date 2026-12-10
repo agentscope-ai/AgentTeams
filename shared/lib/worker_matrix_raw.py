@@ -135,7 +135,7 @@ class RawWorkerSync:
     """Commit unencrypted native sync and history pages before dispatching shared work."""
 
     def __init__(self, matrix, client, sender, classify, observe_rooms, *, event_types=("m.room.message",),
-                 observe_live=None):
+                 observe_live=None, leader_intake=None):
         self.matrix = matrix
         self.event_types = event_types
         self.client = client
@@ -143,6 +143,7 @@ class RawWorkerSync:
         self.classify = classify
         self.observe_rooms = observe_rooms
         self.observe_live = observe_live
+        self.leader_intake = leader_intake
         self.ready = False
         self.checked_rooms = set()
         self.encrypted_rooms = set()
@@ -203,11 +204,15 @@ class RawWorkerSync:
                 continue
             previous = self.matrix.input(matrix_event_key(room, event_id))
             decision = (previous["intent"], None) if previous else self.classify(room, event)
+            leader_intake = not decision and self.leader_intake and self.leader_intake(room, event)
+            if leader_intake:
+                decision = "message", None
             if decision:
                 intent, task_id = decision
                 source = {k: event[k] for k in ("sender", "type", "content")}
                 source["origin_server_ts"] = event.get("origin_server_ts", 0)
-                inputs.append(self.matrix.prepare_input(room, event_id, source, intent, task_id=task_id))
+                options = {"leader_intake": True} if leader_intake else {}
+                inputs.append(self.matrix.prepare_input(room, event_id, source, intent, task_id=task_id, **options))
             if event_id == until:
                 break
         return inputs

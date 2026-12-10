@@ -119,6 +119,7 @@ def _tool_schema(name: str) -> dict[str, Any]:
                 "properties": {
                     "action": {"type": "string", "enum": ["send"]},
                     "channel": {"type": "string", "enum": ["matrix"]},
+                    "replyToEventId": {"type": "string", "description": "When delegating an unmentioned request, use the original accepted event ID in the current room."},
                     "target": {"type": "string", "description": "Registered standalone Worker or Leader: user:<registered-name> or user:@agent:domain. Explicit room: room:!roomId:domain. Address a Team's work to its Leader."},
                     "message": {"type": "string", "description": "Text with the recipient's full Matrix mention, goal, and acceptance criteria."},
                     "originEventId": {"type": "string", "description": "Source event supplied by the runtime; do not invent it."},
@@ -267,7 +268,7 @@ def _role(arguments: dict[str, Any]) -> str:
 
 refs.define("_role", _role)
 
-def handle_request(request: dict[str, Any]) -> dict[str, Any] | None:
+def handle_request(request: dict[str, Any], *, room_reply: tuple[str, str] | None = None) -> dict[str, Any] | None:
     method = request.get("method")
     request_id = request.get("id")
     if request_id is None and isinstance(method, str) and method.startswith("notifications/"):
@@ -291,7 +292,8 @@ def handle_request(request: dict[str, Any]) -> dict[str, Any] | None:
             else:
                 scope = mcp_request(params.get("_meta", {}), str(params.get("name", "")))
         with scope as span:
-            result = call_tool(str(params.get("name", "")), params.get("arguments", {}) or {})
+            options = {"room_reply": room_reply} if room_reply else {}
+            result = call_tool(str(params.get("name", "")), params.get("arguments", {}) or {}, **options)
             if span is not None:
                 from at_telemetry import set_io, outcome
                 set_io(span, input=params.get("arguments", {}), output=result)
@@ -308,6 +310,13 @@ def handle_request(request: dict[str, Any]) -> dict[str, Any] | None:
     return {"jsonrpc": "2.0", "id": request_id, "result": result}
 
 def main() -> int:
+    try:
+        source = json.loads(os.environ.get("TEAMHARNESS_LEADER_REPLY", "null"))
+    except ValueError:
+        source = None
+    room_reply = tuple(source) if (isinstance(source, list) and len(source) == 2
+        and all(isinstance(part, str) for part in source) and source[0].startswith("!")
+        and source[1].startswith("$")) else None
     for line in sys.stdin:
         line = line.strip()
         if not line:
@@ -322,7 +331,7 @@ def main() -> int:
             }
             print(json.dumps(response, ensure_ascii=False), flush=True)
             continue
-        response = handle_request(request)
+        response = handle_request(request, room_reply=room_reply)
         if response is not None:
             print(json.dumps(response, ensure_ascii=False), flush=True)
     return 0

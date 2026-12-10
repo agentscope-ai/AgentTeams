@@ -580,6 +580,25 @@ def message(arguments: dict[str, Any], deps: MessageToolDeps, *,
                     attach_report = True
                     send_text = "\n".join(lines[:5]) + "\n…完整报告见本房间附件 report.md"
     content = deps.matrix_content(send_text, mentions)
+    if room_reply is None and arguments.get("replyToEventId"):
+        from leader_room_input import is_leader_intake
+        from task_coordination import controller_json
+        from worker_matrix_state import matrix_event_key
+
+        source_event = arguments["replyToEventId"]
+        if (direct_handoff or not mentions or not isinstance(source_event, str)
+                or not source_event.startswith("$") or len(source_event) > 1024
+                or refs.resolve("_runtime_role")() not in {"leader", "team_leader"}):
+            return {"ok": False, "tool": "message", "error": "A Leader reply must mention a Worker in the source room"}
+        try:
+            native_input = controller_json("runtime/matrix/events/" + matrix_event_key(target_id, source_event))
+        except urllib.error.HTTPError as error:
+            if error.code != 404:
+                raise
+            native_input = None
+        if not native_input or not is_leader_intake(native_input):
+            return {"ok": False, "tool": "message", "error": "No accepted Leader input with that event ID in the target room"}
+        room_reply = (target_id, source_event)
     if (room_reply and not direct_handoff and target_id == room_reply[0]
             and mentions and _message_type(arguments) not in SELF_TRIGGER_MESSAGE_TYPES):
         content["m.relates_to"] = {"m.in_reply_to": {"event_id": room_reply[1]}}

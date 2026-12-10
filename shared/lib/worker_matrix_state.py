@@ -111,18 +111,18 @@ class WorkerMatrix:
         except (OSError, ValueError, KeyError, TypeError, sqlite3.Error, YAMLError) as error:
             logger.warning("Worker inbox receipt deferred: %s", type(error).__name__)
 
-    def accept(self, room, event_id, source, intent, *, task_id=None):
+    def accept(self, room, event_id, source, intent, *, task_id=None, leader_intake=False):
         """Retain one policy-accepted input; the caller serializes native admission.
 
         Source is the decoded Matrix event, never the rendered model prompt.
         Per-event callbacks have no sync-batch cursor to commit.
         """
         snapshot = self.start()
-        item = self.prepare_input(room, event_id, source, intent, task_id=task_id)
+        item = self.prepare_input(room, event_id, source, intent, task_id=task_id, **({"leader_intake": True} if leader_intake else {}))
         self.ingest(snapshot, None, [item])
         return matrix_event_key(room, event_id)
 
-    def prepare_input(self, room, event_id, source, intent, *, task_id=None):
+    def prepare_input(self, room, event_id, source, intent, *, task_id=None, leader_intake=False):
         """Prepare one accepted input for an atomic batch or history-page commit."""
         from runtime_hitl import consume_attention
         decision = consume_attention(room, event_id, source)
@@ -151,7 +151,7 @@ class WorkerMatrix:
                 raise RecoveryConflict("Task input has no unambiguous Worker/team/room identity")
             input_["work"] = {"kind": "task", "team_id": matches[0]["team_id"], "task_id": task_id}
         elif intent == "message":
-            input_["work"] = {"kind": "message"}
+            input_["work"] = {"kind": "message", **({"leader_intake": True} if leader_intake else {})}
         return input_
 
     def consumer(self, snapshot, *, account, format, device=""):

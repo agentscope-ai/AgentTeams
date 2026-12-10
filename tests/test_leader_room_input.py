@@ -60,3 +60,41 @@ def test_delegation_links_to_the_human_event_only_in_its_own_room(monkeypatch):
         result = call_tool("message", {**arguments, "target": target, "message": message},
                            room_reply=("!team:test", "$request"))
         assert "m.relates_to" not in json.loads(result["content"][0]["text"])["content"]
+
+
+def test_quiet_leader_results_use_only_a_terminal_control():
+    from leader_room_input import quiet_leader_result
+
+    assert quiet_leader_result("")
+    assert quiet_leader_result("NO_REPLY")
+    assert quiet_leader_result("Sent the delegation.\nNOREPLY。")
+    assert not quiet_leader_result("The string NO_REPLY has eight characters.")
+    assert not quiet_leader_result("NO_REPLY\nThis is the requested final report.")
+
+
+def test_unscoped_mcp_link_requires_a_durable_source_in_the_same_room(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "plugins/teamharness"))
+    monkeypatch.setenv("AGENTTEAMS_AGENT_ROLE", "team_leader")
+    from mcp.server import call_tool
+    import task_coordination
+    from worker_matrix_state import matrix_event_key
+
+    key = "runtime/matrix/events/" + matrix_event_key("!team:test", "$request")
+    lookup = Mock(side_effect=lambda candidate: {"work": {"leader_intake": True}} if candidate == key else None)
+    monkeypatch.setattr(task_coordination, "controller_json", lookup)
+    arguments = {"target": "room:!team:test", "message": "@worker:test Please check", "dryRun": True,
+                 "replyToEventId": "$request"}
+    result = json.loads(call_tool("message", arguments)["content"][0]["text"])
+    assert result["content"]["m.relates_to"]["m.in_reply_to"]["event_id"] == "$request"
+    failed = json.loads(call_tool("message", {**arguments, "target": "room:!other:test"})["content"][0]["text"])
+    assert failed["ok"] is False
+
+
+def test_only_explicit_public_answers_escape_the_leader_turn():
+    from leader_room_input import leader_result
+
+    assert leader_result("是呀，天气不错。") == "NO_REPLY"
+    assert leader_result("NO_REPLY") == "NO_REPLY"
+    assert leader_result("PUBLIC_REPLY\n已检查，结果正常。") == "已检查，结果正常。"
+    assert leader_result("PUBLIC_REPLY\nNO_REPLY") == "NO_REPLY"
+    assert leader_result("我打算回复\nPUBLIC_REPLY\n你好。") == "NO_REPLY"

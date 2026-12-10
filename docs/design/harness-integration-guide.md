@@ -80,6 +80,8 @@ Controller 将模型连接、MCP 和技能的期望状态投影到 Worker 的共
 
 使用公共收件箱的 Harness 把该判断保存为 `work.leader_intake`，并在重放时沿用已保存的分类。模型使用公共分流提示判断是否需要处理。委派由 Leader 另发一条真实提及 Worker 的消息，关联原始事件。使用公共提示时，只有显式标为 `PUBLIC_REPLY` 的最终正文可公开，前缀在发送前移除。无需公开回复时，保存内部静默结果并关闭回合。推理草稿、工具进度、确认和完成通知不得提前写入房间。
 
+委派关联通过 TeamHarness 消息工具的 `replyToEventId` 传递，由公共层核验为同一房间中已接收的 Leader 输入。Worker 回复中的自动提及只用于显示回复关系。公共层确认原消息确为 Leader 对该 Worker 的委派后，自动提及不会再次唤醒 Leader。Worker 显式提及 Leader 或通过任务协议提交结果时，继续沿用对应的处理入口。
+
 对每个 Harness 使用 Dashboard 在 Team 房间和任务房间验收直接处理、委派、显式提及和普通聊天。检查原始消息不含自动提及，委派消息的 `m.mentions` 和 `m.in_reply_to` 均正确，静默场景没有可见事件。回放持久收件箱验证同一消息只处理一次。追踪见 [#1830](https://github.com/agentscope-ai/AgentTeams/issues/1830)。
 
 ### 2. 协调阶段与执行通知

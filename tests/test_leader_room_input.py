@@ -98,3 +98,20 @@ def test_only_explicit_public_answers_escape_the_leader_turn():
     assert leader_result("PUBLIC_REPLY\n已检查，结果正常。") == "已检查，结果正常。"
     assert leader_result("PUBLIC_REPLY\nNO_REPLY") == "NO_REPLY"
     assert leader_result("我打算回复\nPUBLIC_REPLY\n你好。") == "NO_REPLY"
+
+
+def test_only_verified_automatic_delegation_replies_stay_quiet(monkeypatch):
+    from leader_room_input import is_automatic_delegation_return
+
+    monkeypatch.setenv("AGENTTEAMS_AGENT_ROLE", "team_leader")
+    own, worker = "@leader:test", "@worker:test"
+    content = {"com.agentteams.auto_source_mention": True, "m.mentions": {"user_ids": [own]},
+               "m.relates_to": {"m.in_reply_to": {"event_id": "$delegation"}}, "body": "Done"}
+    event = {"sender": worker, "content": content}
+    request = Mock(return_value={"event_id": "$delegation", "sender": own, "content": {
+        "com.agentteams.leader_delegation": True, "m.mentions": {"user_ids": [worker]}}})
+    assert is_automatic_delegation_return("!room:test", event, own, request=request)
+    assert not is_automatic_delegation_return("!room:test",
+        {**event, "content": {**content, "body": own + " please review the blocker"}}, own, request=request)
+    request.return_value["sender"] = "@another:test"
+    assert not is_automatic_delegation_return("!room:test", event, own, request=request)

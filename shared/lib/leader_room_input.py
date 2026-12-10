@@ -15,7 +15,9 @@ TRIAGE_INSTRUCTIONS = (
     "a courtesy response, acknowledgement, or invitation to ask for help. "
     "When there is a clear request for you or your team, handle it or send one separate "
     "TeamHarness message mentioning the registered Worker by full Matrix ID and linking the original event. "
-    "Use the existing Task context when applicable. After a successful delegation, return NO_REPLY. "
+    "Use the existing Task context when applicable. For a chat request, delegate with the message "
+    "tool and a normal text message. Use a formal Task only when the human requests one. "
+    "After a successful delegation, return NO_REPLY. "
     "For a direct answer to a clear request, put PUBLIC_REPLY on its own first line, then put "
     "only the answer on the following lines. This first line is a private delivery marker and is removed before sending. "
     "Ask for clarification only when the message clearly requests team action and you cannot resolve it from context."
@@ -32,6 +34,39 @@ def managed_leader_room_input(room, event, own):
     agents = {member["matrixUserId"] for member in team.get("members") or []
               if member.get("role") != "human" and member.get("matrixUserId")}
     return leader_room_input(room, event, own, agents, lambda method, path, **_: GroupRun._matrix_request(method, path))
+
+
+def is_automatic_delegation_return(room, event, own, *, request=None):
+    content = event.get("content") or {}
+    mentions, relation, body = (content.get(key) for key in ("m.mentions", "m.relates_to", "body"))
+    if (os.getenv("AGENTTEAMS_AGENT_ROLE") not in {"leader", "team_leader"}
+            or content.get("com.agentteams.auto_source_mention") is not True
+            or not isinstance(mentions, dict) or mentions.get("user_ids") != [own]
+            or not isinstance(relation, dict) or not isinstance(body, str)
+            or own.split(":", 1)[0] in body):
+        return False
+    sender = event.get("sender")
+    if not sender or sender == own:
+        return False
+    reply = relation.get("m.in_reply_to")
+    source = reply.get("event_id") if isinstance(reply, dict) else None
+    if not isinstance(source, str) or not source.startswith("$"):
+        return False
+    if request is None:
+        from group_matrix import GroupRun
+        request = GroupRun._matrix_request
+    try:
+        parent = request("GET", f"/_matrix/client/v3/rooms/{quote(room, safe='')}/event/{quote(source, safe='')}")
+    except HTTPError as error:
+        if error.code in {403, 404}:
+            return False
+        raise
+    original = parent.get("content") or {}
+    targets = original.get("m.mentions")
+    users = targets.get("user_ids") if isinstance(targets, dict) else None
+    return (parent.get("event_id") == source and parent.get("sender") == own
+            and original.get("com.agentteams.leader_delegation") is True
+            and isinstance(users, list) and sender in users)
 
 
 def is_leader_intake(record):

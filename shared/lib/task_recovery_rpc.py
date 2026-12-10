@@ -129,6 +129,7 @@ def execute(request):
                                    device=request.get('device', ''), format=request['format'])
         if action == 'matrix.prepare':
             from worker_matrix_state import matrix_event_key
+            from leader_room_input import is_automatic_delegation_return
             from task_coordination import IgnoredNotification, notification
             room = request['room_id']
             result = []
@@ -144,6 +145,8 @@ def execute(request):
                 previous = matrix.input(matrix_event_key(room, event_id))
                 if previous:
                     intent = previous['intent']
+                elif is_automatic_delegation_return(room, source, request['account']):
+                    continue
                 elif source['content'].get('org.agentteams.coordination') is not None:
                     try:
                         packet = notification(source['content'], room, source['sender'], request['account'], event_id=event_id)

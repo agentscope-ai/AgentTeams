@@ -161,6 +161,7 @@ class RawWorkerSync:
             self.checked_rooms.add(room)
 
     def inputs(self, room, events, until=None, *, quarantine=None):
+        from leader_room_input import is_automatic_delegation_return
         from runtime_control import GROUP_CONTROL_EVENT
         from worker_matrix_state import matrix_event_key
 
@@ -203,6 +204,10 @@ class RawWorkerSync:
                     break
                 continue
             previous = self.matrix.input(matrix_event_key(room, event_id))
+            if not previous and is_automatic_delegation_return(room, event, self.sender):
+                if event_id == until:
+                    break
+                continue
             decision = (previous["intent"], None) if previous else self.classify(room, event)
             if decision:
                 leader_intake = len(decision) == 3 and decision[2] is True

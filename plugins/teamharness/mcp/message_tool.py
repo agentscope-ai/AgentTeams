@@ -602,6 +602,7 @@ def message(arguments: dict[str, Any], deps: MessageToolDeps, *,
     if (room_reply and not direct_handoff and target_id == room_reply[0]
             and mentions and _message_type(arguments) not in SELF_TRIGGER_MESSAGE_TYPES):
         content["m.relates_to"] = {"m.in_reply_to": {"event_id": room_reply[1]}}
+        content["com.agentteams.leader_delegation"] = True
     api_coordination = bool(os.getenv("TEAMHARNESS_COORDINATION_URL", "").strip()) and not standalone_worker
     if api_coordination:
         if _message_type(arguments) in SELF_TRIGGER_MESSAGE_TYPES:

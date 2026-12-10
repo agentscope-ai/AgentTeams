@@ -952,8 +952,20 @@ for container in "${LEADER_CONTAINER}" "${WORKER_CONTAINER}"; do
         fi
     done
 
-    if docker exec "${container}" test ! -e "${qwenpaw_dir}/plugins/agentteam" >/dev/null 2>&1 && \
-       docker exec "${container}" test ! -e "${home}/.agentteams" >/dev/null 2>&1; then
+    # The shared Matrix inbox can create its receipt outbox in the Worker home.
+    if docker exec "${container}" sh -eu -c '
+        test ! -e "$1/plugins/agentteam"
+        state="$2/.agentteams"
+        if [ -e "$state" ]; then
+            test -d "$state"
+            unexpected="$(find "$state" -mindepth 1 -maxdepth 1 \
+                \( ! -type f -o ! \( -name "message-receipts.sqlite" \
+                    -o -name "message-receipts.sqlite-journal" \
+                    -o -name "message-receipts.sqlite-wal" \
+                    -o -name "message-receipts.sqlite-shm" \) \) -print -quit)"
+            test -z "$unexpected"
+        fi
+    ' sh "${qwenpaw_dir}" "${home}" >/dev/null 2>&1; then
         log_pass "${container} does not use legacy agentteam plugin state"
     else
         log_fail "${container} contains legacy agentteam plugin state"

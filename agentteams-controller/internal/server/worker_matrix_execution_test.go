@@ -196,6 +196,26 @@ func TestMatrixMessageStopsAfterThreeRetriesAndDeliversFailureOnce(t *testing.T)
 	}
 }
 
+func TestMatrixLeaderIntakeExhaustionClosesWithoutReply(t *testing.T) {
+	f := newMatrixExecutionFixture(t, &service.WorkerMatrixWork{Kind: "message", LeaderIntake: true})
+	for i := 0; i <= maxMatrixExecutionRetries; i++ {
+		if response := f.expect("claim", nil, 200); string(response["recovery"]) != `"resume"` {
+			t.Fatalf("attempt %d did not begin: %s", i+1, response)
+		}
+	}
+	f.replace()
+	for i := 0; i < 2; i++ {
+		response := f.expect("claim", nil, 200)
+		if string(response["recovery"]) != `"done"` || strings.Contains(string(response["saved_result"]), "处理失败") {
+			t.Fatalf("exhausted triage advertised a public reply: %s", response)
+		}
+	}
+	state, _, err := f.h.store.Load(t.Context(), "runtime-alice")
+	if err != nil || len(state.Pending) != 0 {
+		t.Fatalf("exhausted triage is still pending: %+v %v", state, err)
+	}
+}
+
 func TestMatrixMessageUnknownEffectRequiresVerificationAfterReplacement(t *testing.T) {
 	f := newMatrixExecutionFixture(t, nil)
 	f.expect("claim", nil, 200)

@@ -125,9 +125,10 @@ type WorkerMatrixContent struct {
 }
 
 type WorkerMatrixWork struct {
-	Kind   string `json:"kind"`
-	TeamID string `json:"team_id,omitempty"`
-	TaskID string `json:"task_id,omitempty"`
+	Kind         string `json:"kind"`
+	TeamID       string `json:"team_id,omitempty"`
+	TaskID       string `json:"task_id,omitempty"`
+	LeaderIntake bool   `json:"leader_intake,omitempty"`
 }
 
 type WorkerMatrixNativeCommit struct {
@@ -424,6 +425,9 @@ func (s *WorkerMatrixStore) persistInputs(ctx context.Context, name string, stat
 		}
 		if input.Work != nil && ((input.Work.Kind != "task" && input.Work.Kind != "message") || (input.Work.Kind == "task" && (!workerStateName.MatchString(input.Work.TeamID) || !workerStateName.MatchString(input.Work.TaskID)))) {
 			return nil, fmt.Errorf("%w: work identity", ErrWorkerStateInvalid)
+		}
+		if input.Work != nil && input.Work.LeaderIntake && (input.Work.Kind != "message" || input.Intent != "message" || input.Input.Type != "m.room.message") {
+			return nil, fmt.Errorf("%w: Leader intake must be ordinary Matrix message work", ErrWorkerStateInvalid)
 		}
 		input.SchemaVersion, input.Kind, input.MemberPrefix, input.InputState = 1, "WorkerMatrixEvent", state.MemberPrefix, "received"
 		data, err := json.Marshal(input)

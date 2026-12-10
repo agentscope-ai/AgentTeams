@@ -376,7 +376,7 @@ def _record_matrix_outbound_to_session(room_id: str, text: str, message_id: str 
     return recorded
 
 
-def _message(arguments: dict[str, Any]) -> dict[str, Any]:
+def _message(arguments: dict[str, Any], *, room_reply: tuple[str, str] | None = None) -> dict[str, Any]:
     return _message_impl(
         arguments,
         MessageToolDeps(
@@ -388,6 +388,7 @@ def _message(arguments: dict[str, Any]) -> dict[str, Any]:
             matrix_content=_matrix_content,
             record_matrix_outbound_to_session=_record_matrix_outbound_to_session,
         ),
+        room_reply=room_reply,
     )
 
 

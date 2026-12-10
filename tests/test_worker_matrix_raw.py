@@ -297,3 +297,43 @@ def test_raw_live_sync_quarantines_only_deterministic_unsupported_inputs(error):
         (blocked, "$encrypted", "unsupported_encrypted_event"), (blocked, "$malformed", "malformed_message")]
     assert all(len(i["digest"]) == 64 and set(i) == {"room_id", "event_id", "reason", "digest"} for i in quarantine)
     assert "not retained" not in str(quarantine)
+
+
+def test_leader_fallback_preserves_the_original_event_and_explicit_route():
+    from worker_matrix_raw import RawWorkerSync
+
+    matrix = Mock()
+    matrix.input.return_value = None
+    fallback = Mock(return_value={"eligible": True})
+    message = {"event_id": "$one", "type": "m.room.message", "sender": "@human:hs",
+               "origin_server_ts": 1, "content": {"msgtype": "m.text", "body": "Please check."}}
+    consumer = RawWorkerSync(matrix, Mock(), "@leader:hs", Mock(return_value=None),
+                             Mock(), leader_intake=fallback)
+    consumer.checked_rooms.add("!room:hs")
+
+    assert len(consumer.inputs("!room:hs", [message])) == 1
+    matrix.prepare_input.assert_called_once_with("!room:hs", "$one", {
+        k: message[k] for k in ("type", "sender", "content", "origin_server_ts")
+    }, "message", task_id=None, leader_intake=True)
+    fallback.assert_called_once_with("!room:hs", message)
+    assert "m.mentions" not in message["content"]
+
+    consumer.classify.return_value = ("message", None)
+    fallback.reset_mock()
+    matrix.prepare_input.reset_mock()
+    consumer.inputs("!room:hs", [message])
+    fallback.assert_not_called()
+    assert "leader_intake" not in matrix.prepare_input.call_args.kwargs
+
+
+def test_native_classifier_can_persist_its_leader_work_decision():
+    from worker_matrix_raw import RawWorkerSync
+
+    matrix = Mock()
+    matrix.input.return_value = None
+    consumer = RawWorkerSync(matrix, Mock(), "@leader:hs", Mock(return_value=("message", None, True)), Mock())
+    consumer.checked_rooms.add("!room:hs")
+    event = {"event_id": "$one", "type": "m.room.message", "sender": "@human:hs",
+             "content": {"msgtype": "m.text", "body": "Please check"}}
+    assert len(consumer.inputs("!room:hs", [event])) == 1
+    assert matrix.prepare_input.call_args.kwargs == {"task_id": None, "leader_intake": True}

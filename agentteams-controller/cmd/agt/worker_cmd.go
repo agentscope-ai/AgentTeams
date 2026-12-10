@@ -282,10 +282,15 @@ Worker name is read from --name, AGENTTEAMS_WORKER_CR_NAME, or AGENTTEAMS_WORKER
 				path = "/api/v1/managers/" + name + "/ready"
 			}
 
+			var runtimeReport any
+			if os.Getenv("AGENTTEAMS_WORKER_SKILL_HOT_RELOAD") == "1" && os.Getenv("AGENTTEAMS_AGENT_ROLE") != "manager" {
+				runtimeReport = map[string]bool{"skillHotReload": true}
+			}
+
 			// Initial ready report with retries
 			var lastErr error
 			for attempt := 1; attempt <= 5; attempt++ {
-				if err := client.DoJSON("POST", path, nil, nil); err != nil {
+				if err := client.DoJSON("POST", path, runtimeReport, nil); err != nil {
 					lastErr = err
 					fmt.Fprintf(os.Stderr, "report-ready attempt %d/5 failed: %v\n", attempt, err)
 					time.Sleep(time.Duration(attempt) * 2 * time.Second)
@@ -308,7 +313,7 @@ Worker name is read from --name, AGENTTEAMS_WORKER_CR_NAME, or AGENTTEAMS_WORKER
 			// Heartbeat loop
 			for {
 				time.Sleep(interval)
-				if err := client.DoJSON("POST", path, nil, nil); err != nil {
+				if err := client.DoJSON("POST", path, runtimeReport, nil); err != nil {
 					fmt.Fprintf(os.Stderr, "heartbeat failed: %v (will retry)\n", err)
 					// Re-read token on failure (may have rotated)
 					client = NewAPIClient()

@@ -2073,6 +2073,59 @@ func TestWorkerMemberContextDeepSeekHarnessConfigOnlyChangeDoesNotSetSpecChanged
 	}
 }
 
+func TestWorkerReconcileLegacyRuntimeSkillUpdate(t *testing.T) {
+	for _, tc := range []struct {
+		name, runtime          string
+		hotReload, imageChange bool
+	}{
+		{name: "old Hermes still recreates", runtime: backend.RuntimeHermes},
+		{name: "current Hermes hot reloads", runtime: backend.RuntimeHermes, hotReload: true},
+		{name: "current OpenHuman hot reloads", runtime: backend.RuntimeOpenHuman, hotReload: true},
+		{name: "image still recreates", runtime: backend.RuntimeHermes, hotReload: true, imageChange: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			worker := newWorker("solo", v1beta1.WorkerSpec{Runtime: tc.runtime, Image: "worker:v1"})
+			worker.Generation = 1
+			rig := newWorkerRig(t, worker)
+			live, _, err := rig.reconcile("solo")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if live.Status.SkillHotReloadBaseHash == "" {
+				t.Fatal("missing applied spec hash excluding Skills")
+			}
+			if tc.hotReload {
+				live.Status.SkillHotReloadSpecHash = live.Status.SpecHash
+				if err := rig.client.Status().Update(context.Background(), live); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rig.backend.ClearCalls()
+			rig.deployer.ClearCalls()
+			live.Spec.Skills = []string{"new-skill"}
+			if tc.imageChange {
+				live.Spec.Image = "worker:v2"
+			}
+			live.Generation++
+			if err := rig.client.Update(context.Background(), live); err != nil {
+				t.Fatal(err)
+			}
+			out, _, err := rig.reconcile("solo")
+			if err != nil {
+				t.Fatal(err)
+			}
+			creates, deletes, _, _, _ := rig.backend.CallSnapshot()
+			wantReload := tc.hotReload && !tc.imageChange
+			if got := len(creates) == 0 && len(deletes) == 0; got != wantReload {
+				t.Fatalf("creates=%v deletes=%v, want config-only=%v", creates, deletes, wantReload)
+			}
+			if wantReload && (out.Status.SkillHotReloadSpecHash != out.Status.SpecHash || len(rig.deployer.Calls.DeployMemberRuntimeConfig) != 1) {
+				t.Fatal("expected capability retained and new assignment published")
+			}
+		})
+	}
+}
+
 func TestWorkerReconcileQwenPawConfigOnlyUpdateWritesRuntimeConfigWithoutRecreate(t *testing.T) {
 	worker := newWorker("solo", v1beta1.WorkerSpec{
 		Runtime:    "qwenpaw",

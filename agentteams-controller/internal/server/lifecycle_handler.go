@@ -117,6 +117,7 @@ func (h *LifecycleHandler) Sleep(w http.ResponseWriter, r *http.Request) {
 	// Refresh and update status
 	_ = h.k8s.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &worker)
 	worker.Status.Phase = "Sleeping"
+	worker.Status.SkillHotReloadSpecHash = ""
 	worker.Status.Message = ""
 	_ = h.k8s.Status().Update(r.Context(), &worker)
 
@@ -164,9 +165,11 @@ func (h *LifecycleHandler) Restart(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, http.StatusBadGateway, "restart worker: stop failed: "+err.Error())
 		return
 	}
+	h.setReady(name, false)
+	skillHotReload := false
+	h.updateWorkerRuntimeReport(name, workerRuntimeReport{SkillHotReload: &skillHotReload})
 	if err := b.Start(r.Context(), name); err != nil {
 		if errors.Is(err, backend.ErrNotFound) {
-			h.setReady(name, false)
 			httputil.WriteJSON(w, http.StatusOK, WorkerLifecycleResponse{Name: name, Phase: "Restarting"})
 			return
 		}
@@ -174,7 +177,6 @@ func (h *LifecycleHandler) Restart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.setReady(name, false)
 	_ = h.k8s.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &worker)
 	worker.Status.Phase = "Running"
 	worker.Status.Message = ""
@@ -386,6 +388,7 @@ type workerRuntimeReport struct {
 	LastRunAt                 string    `json:"lastRunAt"`
 	LastFinishAt              string    `json:"lastFinishAt"`
 	SkillWarnings             *[]string `json:"skillWarnings"`
+	SkillHotReload            *bool     `json:"skillHotReload"`
 }
 
 func readWorkerRuntimeReport(r *http.Request) workerRuntimeReport {
@@ -401,7 +404,7 @@ func readWorkerRuntimeReport(r *http.Request) workerRuntimeReport {
 // Worker status. Failures are non-fatal: the next heartbeat re-sends them.
 func (h *LifecycleHandler) updateWorkerRuntimeReport(name string, report workerRuntimeReport) {
 	if !report.AutonomousChecksAvailable && report.LastActiveAt == "" && report.AgentStatus == "" &&
-		report.RunningTaskCount == nil && report.LastRunAt == "" && report.LastFinishAt == "" && report.SkillWarnings == nil {
+		report.RunningTaskCount == nil && report.LastRunAt == "" && report.LastFinishAt == "" && report.SkillWarnings == nil && report.SkillHotReload == nil {
 		return
 	}
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
@@ -410,6 +413,16 @@ func (h *LifecycleHandler) updateWorkerRuntimeReport(name string, report workerR
 			return client.IgnoreNotFound(err)
 		}
 		changed := false
+		if report.SkillHotReload != nil {
+			hash := ""
+			if *report.SkillHotReload {
+				hash = worker.Status.SpecHash
+			}
+			if worker.Status.SkillHotReloadSpecHash != hash {
+				worker.Status.SkillHotReloadSpecHash = hash
+				changed = true
+			}
+		}
 		if report.AutonomousChecksAvailable {
 			now := time.Now().UTC()
 			last, _ := time.Parse(time.RFC3339, worker.Status.AutonomousChecksReportedAt)

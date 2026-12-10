@@ -818,3 +818,41 @@ func TestLifecycleWorkerStatusDoesNotReportStoppedContainerAsRunning(t *testing.
 		})
 	}
 }
+
+func TestLifecycleSkillHotReloadFollowsRunningWorkerSpec(t *testing.T) {
+	worker := &v1beta1.Worker{
+		ObjectMeta: metav1.ObjectMeta{Name: "skills-worker", Namespace: "default"},
+		Status:     v1beta1.WorkerStatus{Phase: "Running", SpecHash: "first"},
+	}
+	k8sClient := fake.NewClientBuilder().WithScheme(newLifecycleTestScheme(t)).
+		WithStatusSubresource(&v1beta1.Worker{}).WithObjects(worker).Build()
+	handler := NewLifecycleHandler(k8sClient, backend.NewRegistry(nil), "default")
+	key := client.ObjectKeyFromObject(worker)
+	ready := func(body string, want bool) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/workers/skills-worker/ready", strings.NewReader(body))
+		req.SetPathValue("name", key.Name)
+		rec := httptest.NewRecorder()
+		handler.Ready(rec, req)
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("ready: %d %s", rec.Code, rec.Body.String())
+		}
+		if err := k8sClient.Get(context.Background(), key, worker); err != nil {
+			t.Fatal(err)
+		}
+		if got := workerToResponse(worker).SkillHotReload; got != want {
+			t.Fatalf("SkillHotReload = %t, want %t", got, want)
+		}
+	}
+	ready("", false)
+	ready(`{"skillHotReload":true}`, true)
+	ready(`{"skillWarnings":[]}`, true)
+	ready("", true)
+	worker.Status.SpecHash = "replacement"
+	if err := k8sClient.Status().Update(context.Background(), worker); err != nil {
+		t.Fatal(err)
+	}
+	ready("", false)
+	ready(`{"skillHotReload":true}`, true)
+	ready(`{"skillHotReload":false}`, false)
+}

@@ -10,9 +10,87 @@ import copy
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 
 import yaml
+
+
+WORKER_CONFIG_REFRESH_SECONDS = 5
+
+
+def _storage_component(name: str) -> str:
+    if not isinstance(name, str) or not name or name in {".", ".."} or "/" in name or "\\" in name:
+        raise ValueError("invalid Worker storage path component")
+    return name
+
+
+def _effective_snapshot(record):
+    metadata = record.get("metadata") or {}
+    if not isinstance(metadata, dict):
+        return record
+    return {**record, "metadata": {
+        key: value for key, value in metadata.items() if key != "updatedAt"
+    }}
+
+
+def refresh_snapshot(path: Path, fetch, validate):
+    """Publish an updated snapshot only after validation; callers serialize refreshes."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".runtime-config-", delete=False) as pending:
+        candidate = Path(pending.name)
+    try:
+        fetch(candidate)
+        incoming = yaml.safe_load(candidate.read_bytes())
+        if not isinstance(incoming, dict):
+            raise ValueError("Worker runtime snapshot must be a mapping")
+        if incoming.get("metadata") is not None and not isinstance(incoming["metadata"], dict):
+            raise ValueError("Worker runtime snapshot metadata must be a mapping")
+        try:
+            current = yaml.safe_load(path.read_bytes())
+        except (FileNotFoundError, yaml.YAMLError):
+            current = None
+        if isinstance(current, dict) and _effective_snapshot(current) == _effective_snapshot(incoming):
+            return None
+        snapshot = validate(candidate)
+        candidate.chmod(0o600)
+        candidate.replace(path)
+        return snapshot
+    finally:
+        candidate.unlink(missing_ok=True)
+
+
+def refresh_worker_snapshot(path: Path, storage_prefix: str, worker: str, validate):
+    source = f"{storage_prefix.rstrip('/')}/agents/{_storage_component(worker)}/runtime/runtime.yaml"
+
+    def fetch(candidate):
+        subprocess.run(["mc", "cp", source, str(candidate)], check=True, capture_output=True, timeout=4)
+
+    return refresh_snapshot(path, fetch, validate)
+
+
+def sync_skill_files(storage_prefix: str, worker: str, skill: str, directory: Path):
+    """Refresh an adapter-owned skill cache, retaining the old files on a failed download."""
+    source = f"{storage_prefix.rstrip('/')}/agents/{_storage_component(worker)}/skills/{_storage_component(skill)}/"
+    if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
+        raise ValueError("Worker skill cache must be a real directory")
+    directory.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=directory.parent, prefix=".worker-skill-") as temporary:
+        staging = Path(temporary)
+        candidate = staging / "download"
+        candidate.mkdir()
+        subprocess.run(["mc", "mirror", source, str(candidate)], check=True, capture_output=True, timeout=15)
+        if not (candidate / "SKILL.md").is_file():
+            raise ValueError("Worker skill package is missing SKILL.md")
+        previous = staging / "previous"
+        if directory.is_dir():
+            directory.replace(previous)
+        try:
+            candidate.replace(directory)
+        except OSError:
+            if previous.is_dir():
+                previous.replace(directory)
+            raise
 
 
 def project(record, harness, worker, compatibility=None):

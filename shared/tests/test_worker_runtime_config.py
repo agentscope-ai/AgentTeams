@@ -3,6 +3,7 @@ import copy
 import importlib.util
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -106,6 +107,61 @@ class WorkerRuntimeConfigTests(unittest.TestCase):
                     config.materialize(workspace, "openhuman", "worker")
                 self.assertEqual(output.read_bytes(), previous)
                 self.assertEqual(list((workspace / "credentials").iterdir()), [])
+
+    def test_refresh_publishes_only_valid_changes_and_recovers_a_bad_cache(self):
+        def validate(candidate):
+            record = yaml.safe_load(candidate.read_text())
+            if not record.get("desired", {}).get("model"):
+                raise ValueError("missing model")
+            return record
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "runtime.yaml"
+            record = self.record()
+            record["metadata"] = {"generation": 1, "updatedAt": "first"}
+            path.write_text("broken: [")
+
+            def fetch(candidate):
+                candidate.write_text(yaml.safe_dump(record))
+
+            self.assertEqual(config.refresh_snapshot(path, fetch, validate), record)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            previous = path.read_bytes()
+            record["metadata"]["updatedAt"] = "next reconcile"
+            self.assertIsNone(config.refresh_snapshot(path, fetch, validate))
+            self.assertEqual(path.read_bytes(), previous)
+            record["desired"].clear()
+            with self.assertRaisesRegex(ValueError, "missing model"):
+                config.refresh_snapshot(path, fetch, validate)
+            self.assertEqual(path.read_bytes(), previous)
+            self.assertEqual(list(Path(temp).iterdir()), [path])
+
+    def test_skill_sync_preserves_last_valid_files_if_transfer_fails(self):
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp) / "skill"
+            target.mkdir()
+            (target / "SKILL.md").write_text("previous skill")
+            (target / "old.txt").write_text("obsolete asset")
+
+            def download(command, **kwargs):
+                self.assertEqual(command[-2], "storage/workers/agents/worker/skills/skill/")
+                candidate = Path(command[-1])
+                (candidate / "SKILL.md").write_text("next skill")
+                raise subprocess.CalledProcessError(1, command)
+
+            with patch.object(config.subprocess, "run", side_effect=download):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    config.sync_skill_files("storage/workers", "worker", "skill", target)
+            self.assertEqual((target / "SKILL.md").read_text(), "previous skill")
+            self.assertTrue((target / "old.txt").exists())
+
+            def downloaded(command, **kwargs):
+                (Path(command[-1]) / "SKILL.md").write_text("next skill")
+
+            with patch.object(config.subprocess, "run", side_effect=downloaded):
+                config.sync_skill_files("storage/workers", "worker", "skill", target)
+            self.assertEqual((target / "SKILL.md").read_text(), "next skill")
+            self.assertFalse((target / "old.txt").exists())
 
 
 if __name__ == "__main__":

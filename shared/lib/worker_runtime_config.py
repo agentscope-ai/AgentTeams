@@ -15,6 +15,8 @@ import tempfile
 
 import yaml
 
+from agentteams_skill_warnings import check_skill
+
 
 WORKER_CONFIG_REFRESH_SECONDS = 5
 
@@ -80,8 +82,7 @@ def sync_skill_files(storage_prefix: str, worker: str, skill: str, directory: Pa
         candidate = staging / "download"
         candidate.mkdir()
         subprocess.run(["mc", "mirror", source, str(candidate)], check=True, capture_output=True, timeout=15)
-        if not (candidate / "SKILL.md").is_file():
-            raise ValueError("Worker skill package is missing SKILL.md")
+        check_skill(candidate)
         previous = staging / "previous"
         if directory.is_dir():
             directory.replace(previous)

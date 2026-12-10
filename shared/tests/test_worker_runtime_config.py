@@ -1,18 +1,17 @@
 """Contract/projection tests; no native startup or Task execution is implied."""
 import copy
-import importlib.util
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import yaml
 
-spec = importlib.util.spec_from_file_location("worker_runtime_config", Path(__file__).parents[1] / "lib/worker_runtime_config.py")
-config = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(config)
+sys.path.insert(0, str(Path(__file__).parents[1] / "lib"))
+import worker_runtime_config as config
 
 
 class WorkerRuntimeConfigTests(unittest.TestCase):
@@ -154,6 +153,14 @@ class WorkerRuntimeConfigTests(unittest.TestCase):
                     config.sync_skill_files("storage/workers", "worker", "skill", target)
             self.assertEqual((target / "SKILL.md").read_text(), "previous skill")
             self.assertTrue((target / "old.txt").exists())
+
+            def malformed(command, **kwargs):
+                (Path(command[-1]) / "SKILL.md").write_text("---\ninvalid")
+
+            with patch.object(config.subprocess, "run", side_effect=malformed):
+                with self.assertRaisesRegex(ValueError, "frontmatter"):
+                    config.sync_skill_files("storage/workers", "worker", "skill", target)
+            self.assertEqual((target / "SKILL.md").read_text(), "previous skill")
 
             def downloaded(command, **kwargs):
                 (Path(command[-1]) / "SKILL.md").write_text("next skill")

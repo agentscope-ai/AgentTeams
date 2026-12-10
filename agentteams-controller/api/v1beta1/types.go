@@ -477,6 +477,8 @@ type WorkerStatus struct {
 	// LastFinishAt is the runtime-reported timestamp of the last task finish
 	// (RFC3339 UTC, from the QwenPaw agent-status endpoint).
 	LastFinishAt string `json:"lastFinishAt,omitempty"`
+	// SkillHotReloadSpecHash identifies the deployed Worker spec that reported Skill hot reload.
+	SkillHotReloadSpecHash string `json:"skillHotReloadSpecHash,omitempty"`
 	// SkillWarnings are non-blocking skill load/enable failures reported by the runtime.
 	SkillWarnings []string            `json:"skillWarnings,omitempty"`
 	Message       string              `json:"message,omitempty"`

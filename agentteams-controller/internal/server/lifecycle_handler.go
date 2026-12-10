@@ -360,7 +360,12 @@ func (h *LifecycleHandler) Ready(w http.ResponseWriter, r *http.Request) {
 
 	// Authorization (self-only for workers) is enforced by RequireAuthz middleware.
 	h.setReady(name, true)
-	h.updateWorkerRuntimeReport(name, readWorkerRuntimeReport(r))
+	report := readWorkerRuntimeReport(r)
+	if report.SkillHotReload == nil {
+		legacy := false
+		report.SkillHotReload = &legacy
+	}
+	h.updateWorkerRuntimeReport(name, report)
 	log.Printf("[READY] Worker %s reported ready", name)
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -386,6 +391,7 @@ type workerRuntimeReport struct {
 	LastRunAt                 string    `json:"lastRunAt"`
 	LastFinishAt              string    `json:"lastFinishAt"`
 	SkillWarnings             *[]string `json:"skillWarnings"`
+	SkillHotReload            *bool     `json:"skillHotReload"`
 }
 
 func readWorkerRuntimeReport(r *http.Request) workerRuntimeReport {
@@ -401,7 +407,7 @@ func readWorkerRuntimeReport(r *http.Request) workerRuntimeReport {
 // Worker status. Failures are non-fatal: the next heartbeat re-sends them.
 func (h *LifecycleHandler) updateWorkerRuntimeReport(name string, report workerRuntimeReport) {
 	if !report.AutonomousChecksAvailable && report.LastActiveAt == "" && report.AgentStatus == "" &&
-		report.RunningTaskCount == nil && report.LastRunAt == "" && report.LastFinishAt == "" && report.SkillWarnings == nil {
+		report.RunningTaskCount == nil && report.LastRunAt == "" && report.LastFinishAt == "" && report.SkillWarnings == nil && report.SkillHotReload == nil {
 		return
 	}
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
@@ -410,6 +416,16 @@ func (h *LifecycleHandler) updateWorkerRuntimeReport(name string, report workerR
 			return client.IgnoreNotFound(err)
 		}
 		changed := false
+		if report.SkillHotReload != nil {
+			hash := ""
+			if *report.SkillHotReload {
+				hash = worker.Status.SpecHash
+			}
+			if worker.Status.SkillHotReloadSpecHash != hash {
+				worker.Status.SkillHotReloadSpecHash = hash
+				changed = true
+			}
+		}
 		if report.AutonomousChecksAvailable {
 			now := time.Now().UTC()
 			last, _ := time.Parse(time.RFC3339, worker.Status.AutonomousChecksReportedAt)

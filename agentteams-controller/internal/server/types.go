@@ -98,6 +98,7 @@ type UpdateWorkerRequest struct {
 }
 
 type WorkerResponse struct {
+	SkillHotReload            bool              `json:"skillHotReload,omitempty"`
 	ApprovalMode              string            `json:"approvalMode,omitempty"`
 	AutonomousChecksAvailable *bool             `json:"autonomousChecksAvailable,omitempty"`
 	AutonomousChecksEvery     string            `json:"autonomousChecksEvery,omitempty"`
@@ -245,6 +246,7 @@ type WorkerSpecView struct {
 // row can be keyed by name instead of by its position in the list
 // (issue #1477).
 type WorkerStatusView struct {
+	SkillHotReload            bool     `json:"skillHotReload,omitempty"`
 	AutonomousChecksAvailable *bool    `json:"autonomousChecksAvailable,omitempty"`
 	SkillWarnings             []string `json:"skillWarnings,omitempty"`
 	Name                      string   `json:"name"`
@@ -264,6 +266,7 @@ type WorkerStatusView struct {
 // WorkerSpecStatusView is the fields=spec,status projection: the union of
 // WorkerSpecView and WorkerStatusView in WorkerResponse field order.
 type WorkerSpecStatusView struct {
+	SkillHotReload               bool              `json:"skillHotReload,omitempty"`
 	SkillWarnings                []string          `json:"skillWarnings,omitempty"`
 	AutonomousChecksAvailable    *bool             `json:"autonomousChecksAvailable,omitempty"`
 	AutonomousChecksEvery        string            `json:"autonomousChecksEvery,omitempty"`
@@ -350,6 +353,7 @@ func (r WorkerResponse) SpecView() WorkerSpecView {
 // (issue #1477).
 func (r WorkerResponse) StatusView() WorkerStatusView {
 	return WorkerStatusView{
+		SkillHotReload:            r.SkillHotReload,
 		AutonomousChecksAvailable: r.AutonomousChecksAvailable,
 		Name:                      r.Name,
 		WorkerName:                r.WorkerName,
@@ -371,6 +375,7 @@ func (r WorkerResponse) StatusView() WorkerStatusView {
 // union (GET /api/v1/workers?fields=spec,status).
 func (r WorkerResponse) SpecStatusView() WorkerSpecStatusView {
 	return WorkerSpecStatusView{
+		SkillHotReload:               r.SkillHotReload,
 		AutonomousChecksAvailable:    r.AutonomousChecksAvailable,
 		AutonomousChecksEvery:        r.AutonomousChecksEvery,
 		AutonomousChecksEnabled:      r.AutonomousChecksEnabled,

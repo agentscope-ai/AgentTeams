@@ -507,6 +507,8 @@ spec:
                 agentStatus:
                   type: string
                   description: "Worker runtime task-level state self-reported by the heartbeat: idle / running / disabled; empty when not reported."
+                skillHotReloadSpecHash:
+                  type: string
                 skillWarnings:
                   type: array
                   description: "Non-blocking skill load or enable warnings reported by the runtime."

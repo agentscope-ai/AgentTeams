@@ -93,7 +93,8 @@ func TestLoadConfigEmbeddedExternalS3WorkerStorageWiring(t *testing.T) {
 	t.Setenv("AGENTTEAMS_CONTROLLER_URL", "http://agentteams-controller:8090")
 	t.Setenv("AGENTTEAMS_MATRIX_URL", "http://127.0.0.1:6167")
 	t.Setenv("AGENTTEAMS_STORAGE_PROVIDER", "s3")
-	t.Setenv("AGENTTEAMS_FS_ENDPOINT", "http://s3.external.test:9000")
+	const endpoint = "http://s3.external.test:8080"
+	t.Setenv("AGENTTEAMS_FS_ENDPOINT", endpoint)
 	t.Setenv("AGENTTEAMS_FS_BUCKET", "review-external-bucket")
 	t.Setenv("AGENTTEAMS_FS_ACCESS_KEY", "test-access-key")
 	t.Setenv("AGENTTEAMS_FS_SECRET_KEY", "test-secret-key")
@@ -102,8 +103,11 @@ func TestLoadConfigEmbeddedExternalS3WorkerStorageWiring(t *testing.T) {
 
 	// The external S3 endpoint must survive for child runtimes; rewriting
 	// it to the controller host sends workers to the embedded MinIO sidecar.
-	if got := cfg.WorkerEnv.FSEndpoint; got != "http://s3.external.test:9000" {
+	if got := cfg.WorkerEnv.FSEndpoint; got != endpoint {
 		t.Fatalf("WorkerEnv.FSEndpoint = %q, want the external S3 endpoint preserved", got)
+	}
+	if got := cfg.ManagerAgentEnv()["AGENTTEAMS_FS_ENDPOINT"]; got != endpoint {
+		t.Fatalf("Manager endpoint = %q, want %q", got, endpoint)
 	}
 	// Matrix (Tuwunel) still runs in the controller container and keeps the
 	// controller-host rewrite.
@@ -125,7 +129,7 @@ func TestLoadConfigEmbeddedExternalS3WorkerStorageWiring(t *testing.T) {
 	if got := ossCfg.StoragePrefix; got != "agentteams/review-external-bucket" {
 		t.Fatalf("OSSConfig().StoragePrefix = %q, want agentteams/review-external-bucket", got)
 	}
-	if got := ossCfg.Endpoint; got != "http://s3.external.test:9000" {
+	if got := ossCfg.Endpoint; got != endpoint {
 		t.Fatalf("OSSConfig().Endpoint = %q, want the external S3 endpoint", got)
 	}
 }
@@ -138,12 +142,15 @@ func TestLoadConfigEmbeddedMinIOStillRewritesEndpoint(t *testing.T) {
 	t.Setenv("AGENTTEAMS_KUBE_MODE", "embedded")
 	t.Setenv("AGENTTEAMS_CONTROLLER_URL", "http://agentteams-controller:8090")
 	t.Setenv("AGENTTEAMS_STORAGE_PROVIDER", "minio")
-	t.Setenv("AGENTTEAMS_FS_ENDPOINT", "http://127.0.0.1:9000")
+	t.Setenv("AGENTTEAMS_FS_ENDPOINT", "http://127.0.0.1:8080")
 
 	cfg := LoadConfig()
 
 	if got := cfg.WorkerEnv.FSEndpoint; got != "http://agentteams-controller:9000" {
 		t.Fatalf("WorkerEnv.FSEndpoint = %q, want the embedded-MinIO rewrite retained", got)
+	}
+	if got, want := cfg.OSSConfig().Endpoint, "http://127.0.0.1:9000"; got != want {
+		t.Fatalf("OSSConfig().Endpoint = %q, want %q", got, want)
 	}
 }
 

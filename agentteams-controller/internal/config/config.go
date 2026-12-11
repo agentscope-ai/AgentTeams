@@ -476,14 +476,14 @@ func LoadConfig() *Config {
 			// MinIO sidecar. External S3/OSS endpoints (e.g. RustFS) must
 			// stay reachable as configured; rewriting them sends workers
 			// back to the embedded MinIO and creates a storage split-brain.
-			if provider := strings.ToLower(strings.TrimSpace(cfg.WorkerEnv.StorageProvider)); provider == "" || provider == "minio" {
+			if cfg.usesMinIOStorage() {
 				cfg.WorkerEnv.FSEndpoint = replaceHost(cfg.WorkerEnv.FSEndpoint, ctrlHost)
 			}
 		}
 	}
-	// S3/MinIO API is never on the Higress HTTP gateway port (8080). Misconfigured
-	// AGENTTEAMS_FS_DOMAIN:8080 URLs are rewritten to the MinIO object port.
-	cfg.WorkerEnv.FSEndpoint = normalizeMinIOS3Endpoint(cfg.WorkerEnv.FSEndpoint)
+	if cfg.usesMinIOStorage() {
+		cfg.WorkerEnv.FSEndpoint = normalizeMinIOS3Endpoint(cfg.WorkerEnv.FSEndpoint)
+	}
 
 	if specJSON := os.Getenv("AGENTTEAMS_MANAGER_SPEC"); specJSON != "" {
 		if err := applyManagerSpec(cfg, specJSON); err != nil {
@@ -615,6 +615,11 @@ func (c *Config) UsesExternalOSS() bool {
 // via mc (see MinIOAdminClient) — verified against RustFS 1.0.3.
 func (c *Config) UsesExternalS3() bool {
 	return c.StorageProvider == "s3"
+}
+
+func (c *Config) usesMinIOStorage() bool {
+	provider := strings.ToLower(strings.TrimSpace(c.StorageProvider))
+	return provider == "" || provider == "minio"
 }
 
 func (c *Config) K8sConfig() backend.K8sConfig {
@@ -844,10 +849,13 @@ func (c *Config) OSSConfig() oss.Config {
 	accessKey := firstNonEmpty(os.Getenv("AGENTTEAMS_FS_ACCESS_KEY"), os.Getenv("AGENTTEAMS_MINIO_USER"))
 	secretKey := firstNonEmpty(os.Getenv("AGENTTEAMS_FS_SECRET_KEY"), os.Getenv("AGENTTEAMS_MINIO_PASSWORD"))
 	endpoint := firstNonEmpty(os.Getenv("AGENTTEAMS_FS_ENDPOINT"), c.WorkerEnv.FSEndpoint)
+	if c.usesMinIOStorage() {
+		endpoint = normalizeMinIOS3Endpoint(endpoint)
+	}
 	return oss.Config{
 		StoragePrefix: c.OSSStoragePrefix,
 		Bucket:        c.OSSBucket,
-		Endpoint:      normalizeMinIOS3Endpoint(endpoint),
+		Endpoint:      endpoint,
 		AccessKey:     accessKey,
 		SecretKey:     secretKey,
 		// Caller-reachable origin for presigned downloads (#1501). It is an

@@ -2,6 +2,7 @@
 Validate public values at render time. Supported combinations:
 
   matrix.provider=tuwunel     matrix.mode=managed
+  matrix.provider=tuwunel     matrix.mode=existing   → connect to an existing Tuwunel
   gateway.provider=higress    gateway.mode=managed    → deploy Higress subchart
   gateway.provider=ai-gateway gateway.mode=existing   → external APIG, consumers only
   storage.provider=minio      storage.mode=managed    → deploy MinIO StatefulSet
@@ -13,8 +14,19 @@ Validate public values at render time. Supported combinations:
 {{- if ne $matrixProvider "tuwunel" -}}
 {{- fail (printf "unsupported matrix.provider %q: only \"tuwunel\" is supported" $matrixProvider) -}}
 {{- end -}}
-{{- if ne (.Values.matrix.mode | default "") "managed" -}}
-{{- fail (printf "unsupported matrix.mode %q: only \"managed\" is supported" (.Values.matrix.mode | default "")) -}}
+{{- $matrixMode := .Values.matrix.mode | default "" -}}
+{{- if eq $matrixMode "existing" -}}
+  {{- if not (regexMatch "^https?://[^/?#@[:space:]]+/?$" (.Values.matrix.internalURL | default "")) -}}
+    {{- fail "matrix.internalURL must be an HTTP(S) origin when matrix.mode=existing" -}}
+  {{- end -}}
+  {{- if not (trim (.Values.matrix.serverName | default "")) -}}
+    {{- fail "matrix.serverName is required when matrix.mode=existing" -}}
+  {{- end -}}
+  {{- if .Values.matrix.appservice.enabled -}}
+    {{- fail "matrix.mode=existing requires matrix.appservice.enabled=false to avoid claiming the external homeserver's user namespace" -}}
+  {{- end -}}
+{{- else if ne $matrixMode "managed" -}}
+  {{- fail (printf "unsupported matrix.mode %q: expected \"managed\" or \"existing\"" $matrixMode) -}}
 {{- end -}}
 
 {{- $gatewayProvider := .Values.gateway.provider | default "" -}}

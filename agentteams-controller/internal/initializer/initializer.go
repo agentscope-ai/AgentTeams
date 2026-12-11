@@ -282,15 +282,19 @@ func (i *Initializer) initGatewayRoutes(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("parse Tuwunel URL: %w", err)
 		}
+		protocol := "http"
+		if strings.HasPrefix(cfg.TuwunelURL, "https://") {
+			protocol = "https"
+		}
 
 		var svcSuffix string
 		if cfg.IsEmbedded {
-			if err := i.Gateway.EnsureStaticServiceSource(ctx, "tuwunel", host, port, "http"); err != nil {
+			if err := i.Gateway.EnsureStaticServiceSource(ctx, "tuwunel", host, port, protocol); err != nil {
 				logger.Error(err, "failed to register Tuwunel static service source (non-fatal)")
 			}
 			svcSuffix = "static"
 		} else {
-			if err := i.Gateway.EnsureServiceSource(ctx, "tuwunel", host, port, "http"); err != nil {
+			if err := i.Gateway.EnsureServiceSource(ctx, "tuwunel", host, port, protocol); err != nil {
 				logger.Error(err, "failed to register Tuwunel service source (non-fatal)")
 			}
 			svcSuffix = "dns"

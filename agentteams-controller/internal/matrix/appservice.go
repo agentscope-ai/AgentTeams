@@ -17,9 +17,8 @@ import (
 //	namespace, which means the as_token can impersonate EVERY local user on
 //	the homeserver. This is only safe when the homeserver is exclusively
 //	AgentTeams-managed — i.e. AgentTeams provisions the homeserver and every local
-//	user on it. That is the only supported deployment mode: the embedded
-//	install ships an embedded Tuwunel, and Helm's 00-validate.yaml rejects
-//	anything but matrix.provider=tuwunel + matrix.mode=managed.
+//	user on it. Helm's existing Tuwunel mode uses registration-token and password
+//	authentication and requires AppService mode to be disabled.
 //
 //	DO NOT enable AppService mode against a shared or pre-existing
 //	homeserver that also hosts non-AgentTeams users. Doing so would let the

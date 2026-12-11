@@ -50,9 +50,9 @@ helm version
 
 当前 Chart 支持以下组合：
 
-| 能力 | 推荐默认值 | 可选云上组合 |
+| 能力 | 推荐默认值 | 可选组合 |
 |---|---|---|
-| Matrix | `tuwunel` + `managed` | 当前 Chart 仍只接受托管 Tuwunel |
+| Matrix | `tuwunel` + `managed` | `tuwunel` + `existing` |
 | Gateway | `higress` + `managed` | `ai-gateway` + `existing` |
 | Storage | `minio` + `managed` | `oss` + `existing` |
 
@@ -60,12 +60,32 @@ helm version
 
 以下组合会在 Helm 渲染阶段直接报错：
 
-- 非 `tuwunel` 的 `matrix.provider`，或非 `managed` 的 `matrix.mode`。
+- `matrix.provider` 不是 `tuwunel`，或者 `matrix.mode` 不在 `managed`、`existing` 之中。
 - `gateway.provider=higress` 与非 `managed` 模式组合。
 - `gateway.provider=ai-gateway` 与非 `existing` 模式组合。
 - `storage.provider=minio` 与非 `managed` 模式组合。
 - `storage.provider=oss` 与非 `existing` 模式组合。
 - 使用 AI Gateway 或 OSS，却没有启用并配置 `credentialProvider`。
+
+#### 接入已有的 Tuwunel
+
+全新安装 AgentTeams 时，可以接入一个专供本次部署使用的 Tuwunel 实例。在 Tuwunel 中启用带注册令牌的注册方式，并使用已有的 Matrix 管理员账号。将以下配置加入 values 文件：
+
+```yaml
+matrix:
+  provider: tuwunel
+  mode: existing
+  internalURL: https://matrix-api.example.com
+  serverName: matrix.example.com
+  appservice:
+    enabled: false
+credentials:
+  adminUser: "<已有 Matrix 管理员的用户名>"
+  adminPassword: "<已有 Matrix 管理员的密码>"
+  registrationToken: "<Tuwunel 注册令牌>"
+```
+
+`internalURL` 填 Controller、Worker 和 Chart 托管的 Higress 都能访问的 HTTP(S) 地址。`serverName` 填 Tuwunel 配置的 Matrix 服务器名，也就是用户 ID 的后缀，它可以和访问地址的主机名不同。此模式下 Chart 不会创建 Tuwunel StatefulSet 或 Service。Controller 通过注册令牌和密码管理账号。
 
 ### 3.2 访问方式
 

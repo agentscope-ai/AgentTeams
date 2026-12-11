@@ -50,9 +50,9 @@ For an initial evaluation, allocate at least 4 CPU cores, 8 GiB of memory, and 2
 
 The current chart supports these combinations:
 
-| Capability | Recommended default | Optional cloud combination |
+| Capability | Recommended default | Optional combination |
 |---|---|---|
-| Matrix | `tuwunel` + `managed` | The current chart still accepts only managed Tuwunel |
+| Matrix | `tuwunel` + `managed` | `tuwunel` + `existing` |
 | Gateway | `higress` + `managed` | `ai-gateway` + `existing` |
 | Storage | `minio` + `managed` | `oss` + `existing` |
 
@@ -60,12 +60,32 @@ Use the fully managed defaults for a first deployment. External AI Gateway or OS
 
 The chart fails during Helm rendering for these combinations:
 
-- A `matrix.provider` other than `tuwunel`, or a `matrix.mode` other than `managed`.
+- A `matrix.provider` other than `tuwunel`, or a `matrix.mode` other than `managed` or `existing`.
 - `gateway.provider=higress` with a mode other than `managed`.
 - `gateway.provider=ai-gateway` with a mode other than `existing`.
 - `storage.provider=minio` with a mode other than `managed`.
 - `storage.provider=oss` with a mode other than `existing`.
 - AI Gateway or OSS without an enabled and configured `credentialProvider`.
+
+#### Use an existing Tuwunel homeserver
+
+For a fresh AgentTeams release, use a Tuwunel homeserver dedicated to this AgentTeams deployment. Enable token-gated registration on the homeserver and use its existing Matrix administrator account. Add these settings to your values file:
+
+```yaml
+matrix:
+  provider: tuwunel
+  mode: existing
+  internalURL: https://matrix-api.example.com
+  serverName: matrix.example.com
+  appservice:
+    enabled: false
+credentials:
+  adminUser: "<existing Matrix administrator localpart>"
+  adminPassword: "<existing Matrix administrator password>"
+  registrationToken: "<Tuwunel registration token>"
+```
+
+`internalURL` is an HTTP(S) origin reachable from the Controller, Workers, and chart-managed Higress. `serverName` is the homeserver's configured Matrix identity (the suffix of its user IDs), which can differ from the URL hostname. The chart skips the Tuwunel StatefulSet and Service. The Controller uses registration-token and password authentication to provision accounts.
 
 ### 3.2 Access method
 

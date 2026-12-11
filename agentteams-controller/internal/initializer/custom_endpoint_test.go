@@ -43,6 +43,39 @@ func TestInvalidCustomEndpoint(t *testing.T) {
 	}
 }
 
+func TestExternalMatrixGatewayUpstream(t *testing.T) {
+	var source, route map[string]interface{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/session/login":
+			http.SetCookie(w, &http.Cookie{Name: "session", Value: "test"})
+		case "/v1/service-sources":
+			if err := json.NewDecoder(r.Body).Decode(&source); err != nil {
+				t.Error(err)
+			}
+		case "/v1/routes":
+			if err := json.NewDecoder(r.Body).Decode(&route); err != nil {
+				t.Error(err)
+			}
+		}
+	}))
+	defer server.Close()
+
+	i := Initializer{
+		Config:  Config{TuwunelURL: "https://matrix-api.example.test:8443"},
+		Gateway: gateway.NewHigressClient(gateway.Config{ConsoleURL: server.URL}, server.Client()),
+	}
+	if err := i.initGatewayRoutes(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if source["domain"] != "matrix-api.example.test" || source["port"] != float64(8443) || source["protocol"] != "https" {
+		t.Fatalf("unexpected Matrix upstream: %+v", source)
+	}
+	if route["name"] != "matrix-homeserver" {
+		t.Fatalf("Matrix route was not created: %+v", route)
+	}
+}
+
 // Exercise both initializer branches through the real Higress HTTP client.
 func TestCustomEndpointInitializer(t *testing.T) {
 	for _, provider := range []string{"openai-compat", "local-model"} {

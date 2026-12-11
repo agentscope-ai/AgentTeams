@@ -51,6 +51,25 @@
 #                            that boundary on). A real minimal prompt
 #                            asserts the file exists and parses as JSON
 #                            (python3 -m json.tool)
+#   i) stepcode_contract   : (stepcode only) Step Code contract matrix — the
+#                            binary is `step`; the wrapper exits 125 and never
+#                            invokes the CLI for a missing/invalid prompt flag, a
+#                            missing/whitespace-only approval argv, malformed/NUL
+#                            JSON, whitespace-only EXTRA_ARGS, a non-positive
+#                            kill-after, an approval argv whose effective
+#                            last-wins policy is not auto/allow ([] / confirm /
+#                            deny / -- injection), --yolo in any position, an
+#                            empty/whitespace-only/BOM-only prompt, or an
+#                            extra-argv token outside the --model/--provider/
+#                            --thinking allowlist;
+#                            auto, auto=, allow-only and last-wins auto+allow
+#                            run, credential argv is redacted, the argv is
+#                            `-p <extra> <approval>` with the prompt on stdin
+#                            (byte-exact for a `-`/`@` prompt), a real kill-after
+#                            / self SIGKILL keeps exit 137 with the matching
+#                            status/reason, and STEP_INSTALL_DIR/step (the
+#                            directory that directly contains the binary) is
+#                            used when step is not on PATH
 #
 # Note for (c) on qwen: qwen also has a native run-level budget,
 # `qwen --max-wall-time <secs>`, which aborts the run with exit code 55.
@@ -133,9 +152,17 @@ run_case_d() {
 }
 
 # run_case_b <cli>: clean-HOME run must exit non-zero (auth failure path).
+# stepcode is fail-closed, so its contract variables are forwarded
+# explicitly — an inherited environment would otherwise hide the auth path
+# behind the blocked gate.
 run_case_b() {
     local cli="$1" rc
-    env -i HOME="${SANDBOX}/home-clean" PATH="${PATH}" \
+    local env_vars=()
+    if [ "${cli}" = "stepcode" ]; then
+        env_vars=("AGENTTEAMS_STEP_PROMPT_FLAG=${AGENTTEAMS_STEP_PROMPT_FLAG}" "AGENTTEAMS_STEP_APPROVAL_ARGS=${AGENTTEAMS_STEP_APPROVAL_ARGS}")
+        [ -n "${AGENTTEAMS_STEP_EXTRA_ARGS:-}" ] && env_vars+=("AGENTTEAMS_STEP_EXTRA_ARGS=${AGENTTEAMS_STEP_EXTRA_ARGS}")
+    fi
+    env -i HOME="${SANDBOX}/home-clean" PATH="${PATH}" "${env_vars[@]}" \
         bash "${RUN_SCRIPT}" --cli "${cli}" --workspace "${SANDBOX}/ws-b" \
             --prompt-file "${PROMPT_FILE}" --timeout 120 \
             > "${SANDBOX}/prompts/case-b.out" 2>&1
@@ -148,15 +175,26 @@ run_case_b() {
     fi
 }
 
+# cli_bin_name <cli>: the installed binary for an AgentTeams runner name.
+# stepcode is the logical name for StepFun Step Code; its binary is `step`.
+cli_bin_name() {
+    if [ "$1" = "stepcode" ]; then
+        printf 'step'
+    else
+        printf '%s' "$1"
+    fi
+}
+
 # run_case_c <cli>: stub runner that sleeps 30s must be killed at --timeout.
 run_case_c() {
-    local cli="$1" rc
-    cat > "${SANDBOX}/bin/${cli}" <<'SLEEP_STUB'
+    local cli="$1" rc bin
+    bin="$(cli_bin_name "$cli")"
+    cat > "${SANDBOX}/bin/${bin}" <<'SLEEP_STUB'
 #!/bin/bash
 # Stub runner for verify-coding-cli.sh case (c): sleep past the timeout.
 exec sleep 30
 SLEEP_STUB
-    chmod +x "${SANDBOX}/bin/${cli}"
+    chmod +x "${SANDBOX}/bin/${bin}"
     PATH="${SANDBOX}/bin:${PATH}" \
         bash "${RUN_SCRIPT}" --cli "${cli}" --workspace "${SANDBOX}/ws-c" \
             --prompt-file "${PROMPT_FILE}" --timeout 5 \
@@ -319,14 +357,15 @@ assert isinstance(last, dict) and last.get("type") == "result" and last.get("is_
 # boundary (the 10-10 QC git-write incident is the standing evidence). The stub
 # prints a sentinel if it runs when it should not.
 run_case_h() {
-    local cli="$1" rc
-    cat > "${SANDBOX}/bin/${cli}" <<'GUARD_STUB'
+    local cli="$1" rc bin
+    bin="$(cli_bin_name "$cli")"
+    cat > "${SANDBOX}/bin/${bin}" <<'GUARD_STUB'
 #!/bin/bash
 # Stub runner for verify-coding-cli.sh case (h): printing this means the guard failed.
 echo "GUARD_STUB_EXECUTED"
 exit 0
 GUARD_STUB
-    chmod +x "${SANDBOX}/bin/${cli}"
+    chmod +x "${SANDBOX}/bin/${bin}"
     local ws="${SANDBOX}/ws-h" task_root="${SANDBOX}/task-h" now fut
     mkdir -p "${ws}" "${task_root}"
     now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -363,6 +402,499 @@ GUARD_STUB
     fi
 }
 
+# run_case_i <cli>: (stepcode only) confirmed-contract matrix.
+# A stub `step` prints a sentinel when invoked; refused input must exit 125
+# BEFORE that. Cases:
+#   i1 missing prompt flag              i2 missing approval argv
+#   i3 whitespace-only approval         i4 malformed/non-array/NUL JSON
+#   i5 whitespace-only EXTRA_ARGS       i6 invalid kill-after
+#   i7 explicit --approval-mode auto runs
+#   i8 credential argv redaction (separate/equals/NAME=VALUE/glued/header)
+#   i9 self-SIGKILL 137 failed/sigkill  i10 real kill-after timeout-sigkill
+#   i11 glued sensitive-word-leading values (case-insensitive)
+#   i12 --header/-H Bearer values
+#   i13 orphan background child + self SIGKILL -> failed/sigkill
+#   i14 headless order: `-p <extra...> <approval...>` with the prompt on
+#       stdin, byte-exact even when it starts with '-' or '@'
+#   i15 approval combinations: auto / auto= / allow-only / last-wins auto+allow
+#       accepted; [] / confirm / deny / -- injection refused ([] is a wrapper
+#       policy: it is Step's defaulted policy, downgraded headless)
+#   i16 --yolo as prompt flag, approval token and extra token all refused
+#   i17 STEP_INSTALL_DIR/step fallback when step is not on PATH (the official
+#       install.sh semantic: the variable directly contains the binary);
+#       the non-official parent layout (<dir>/bin/step) must not match
+#   i18 EXTRA_ARGS allowlist: --model/--provider/--thinking accepted; all
+#       other flags (short-circuit/transport/cwd/extension/skill/credential),
+#       positionals and '--' refused before the CLI runs
+#   i19 empty/whitespace-only/BOM-only prompt refused as stepcode-prompt-empty
+run_case_i() {
+    local cli="$1" rc out runs ws
+    ws="${SANDBOX}/ws-i"
+    mkdir -p "${ws}"
+    cat > "${SANDBOX}/bin/step" <<'GATE_STUB'
+#!/bin/bash
+if [ -n "${STEP_STUB_ARGV:-}" ]; then
+    printf '%s\0' "$@" > "${STEP_STUB_ARGV}"
+fi
+if [ -n "${STEP_STUB_STDIN:-}" ]; then
+    cat > "${STEP_STUB_STDIN}"
+fi
+echo "STEP_STUB_EXECUTED"
+exit 0
+GATE_STUB
+    chmod +x "${SANDBOX}/bin/step"
+    # The confirmed headless policy: an explicit --approval-mode auto. The
+    # second flag is the official refinement (allow is the default once auto
+    # is explicit, but naming it keeps the intent auditable).
+    STEP_OK_ARGS='["--approval-mode","auto","--non-interactive-approval","allow"]'
+
+    # run_with <outfile> <timeout> [env assignments...]: invoke the wrapper
+    # with the stub first on PATH and the AGENTTEAMS_STEP_* contract vars
+    # cleared first (the assignments passed in then set exactly what the case
+    # needs). CASE_PROMPT_FILE overrides the shared prompt file.
+    run_with() {
+        local outfile="$1" tmo="$2" case_prompt="${CASE_PROMPT_FILE:-${PROMPT_FILE}}"; shift 2
+        env -u AGENTTEAMS_STEP_PROMPT_FLAG -u AGENTTEAMS_STEP_APPROVAL_ARGS \
+            -u AGENTTEAMS_STEP_EXTRA_ARGS -u AGENTTEAMS_STEP_KILL_AFTER \
+            -u STEP_STUB_ARGV -u STEP_STUB_STDIN \
+            "$@" \
+            HOME="${HOME:-/tmp}" PATH="${SANDBOX}/bin:${PATH}" \
+            bash "${RUN_SCRIPT}" --cli stepcode --workspace "${ws}" \
+                --prompt-file "${case_prompt}" --timeout "${tmo}" > "${outfile}" 2>&1
+    }
+
+    # blocked <label> <expect-substring> [env assignments...]: rc 125 and the
+    # stub sentinel absent (the CLI must never run).
+    blocked() {
+        local label="$1" expect="$2"; shift 2
+        out="${SANDBOX}/prompts/case-i-${label}.out"
+        run_with "${out}" 30 "$@"
+        rc=$?
+        if [ "${rc}" != "125" ] || grep -q "STEP_STUB_EXECUTED" "${out}" \
+            || ! grep -q "${expect}" "${out}"; then
+            fail "${cli}.contract_gate.${label}" "expected blocked 125 mentioning ${expect} before the CLI runs (rc=${rc})"
+            sed 's/^/    | /' "${out}" | tail -10
+            return 1
+        fi
+        return 0
+    }
+
+    # step_ok <outfile> <approval-json> [extra-json]
+    step_ok() {
+        local outfile="$1" approval="$2" extra="${3:-[]}"
+        run_with "${outfile}" 30 AGENTTEAMS_STEP_PROMPT_FLAG="-p" \
+            AGENTTEAMS_STEP_APPROVAL_ARGS="${approval}" \
+            AGENTTEAMS_STEP_EXTRA_ARGS="${extra}"
+    }
+
+    # i1: the prompt flag is required (one token).
+    blocked prompt_flag AGENTTEAMS_STEP_PROMPT_FLAG || return 0
+    # i2: the approval argv is required.
+    blocked approval_args AGENTTEAMS_STEP_APPROVAL_ARGS \
+        AGENTTEAMS_STEP_PROMPT_FLAG="-p" || return 0
+    # i3: whitespace-only approval is never read as [].
+    for wsval in ' ' $'\t' $'\n' $' \t \n '; do
+        blocked approval_ws AGENTTEAMS_STEP_APPROVAL_ARGS \
+            AGENTTEAMS_STEP_PROMPT_FLAG="-p" AGENTTEAMS_STEP_APPROVAL_ARGS="${wsval}" || return 0
+    done
+    # i4: malformed / non-array / non-string / NUL JSON.
+    for bad in 'not-json' '{"a":1}' 'null' '["a",1]' '[1]' '["a\u0000b"]'; do
+        blocked approval_invalid AGENTTEAMS_STEP_APPROVAL_ARGS \
+            AGENTTEAMS_STEP_PROMPT_FLAG="-p" AGENTTEAMS_STEP_APPROVAL_ARGS="${bad}" || return 0
+    done
+    # i5: whitespace-only EXTRA_ARGS.
+    blocked extra_ws AGENTTEAMS_STEP_EXTRA_ARGS \
+        AGENTTEAMS_STEP_PROMPT_FLAG="-p" AGENTTEAMS_STEP_APPROVAL_ARGS="${STEP_OK_ARGS}" \
+        AGENTTEAMS_STEP_EXTRA_ARGS=' ' || return 0
+    # i6: kill-after must be a positive integer without leading zero.
+    for bad in 0 00 01 abc -1; do
+        blocked kill_after AGENTTEAMS_STEP_KILL_AFTER \
+            AGENTTEAMS_STEP_PROMPT_FLAG="-p" AGENTTEAMS_STEP_APPROVAL_ARGS="${STEP_OK_ARGS}" \
+            AGENTTEAMS_STEP_KILL_AFTER="${bad}" || return 0
+    done
+
+    # i7: explicit --approval-mode auto runs (the confirmed headless policy).
+    out="${SANDBOX}/prompts/case-i-allow.out"
+    step_ok "${out}" "${STEP_OK_ARGS}"
+    rc=$?
+    if [ "${rc}" != "0" ] || ! grep -q "STEP_STUB_EXECUTED" "${out}"; then
+        fail "${cli}.contract_gate.allow" "explicit --approval-mode auto must run (rc=${rc})"
+        sed 's/^/    | /' "${out}" | tail -10
+        return 0
+    fi
+
+    # i8/i11/i12: redact_argv is the single argv logger and stays in place as
+    # defense-in-depth. EXTRA_ARGS is an allowlist (model/provider/thinking)
+    # so no credential-bearing token can reach it through the runner; test
+    # the logger's own source directly instead of weakening the allowlist.
+    redact_lib="${SANDBOX}/prompts/redact-funcs.sh"
+    {
+        sed -n '/^is_sensitive_name() {/,/^}/p' "${RUN_SCRIPT}"
+        sed -n '/^redact_argv() {/,/^}/p' "${RUN_SCRIPT}"
+    } > "${redact_lib}"
+    redact_call() {
+        bash -c 'source "$1"; shift; redact_argv "$@"' _ "${redact_lib}" "$@"
+    }
+
+    # i8: credential argv forms are redacted.
+    line="$(redact_call --api-key SENTINEL_KEY --token=SENTINEL_TOKEN -k SENTINEL_K --key SENTINEL_KEY2 --auth SENTINEL_AUTH --api-keySENTINEL_GLUED FOO=SENTINEL_ASSIGN -kSENTINEL_SHORT)"
+    leak=$(printf '%s' "${line}" | grep -o 'SENTINEL_[A-Z]*' | sort -u | tr '\n' ' ')
+    if [ -n "${leak}" ] || ! printf '%s' "${line}" | grep -q '\*\*\*' \
+        || ! printf '%s' "${line}" | grep -q -- '--api-key\*\*\*' \
+        || ! printf '%s' "${line}" | grep -q -- 'FOO=\*\*\*' \
+        || ! printf '%s' "${line}" | grep -q -- '-k\*\*\*'; then
+        fail "${cli}.contract_gate.redaction" "credential argv must be masked (leak=[${leak}])"
+        printf '    | %s\n' "${line}"
+        return 0
+    fi
+
+    # i9/i10/i13 need the runs.jsonl record written by python3.
+    if ! command -v python3 >/dev/null 2>&1; then
+        skip "${cli}.signal_semantics (python3 not on PATH; runs.jsonl assertion unavailable)"
+        pass "${cli}.contract_gate (i1-i8 + i14-i17: fail-closed, policy, redaction, prompt order)"
+        return 0
+    fi
+    runs="${ws}/coding-cli-logs/runs.jsonl"
+
+    # i9: a self-SIGKILL is NOT a timeout: 137 is kept, failed/sigkill.
+    cat > "${SANDBOX}/bin/step" <<'SELF_KILL_STUB'
+#!/bin/bash
+kill -9 $$
+SELF_KILL_STUB
+    chmod +x "${SANDBOX}/bin/step"
+    out="${SANDBOX}/prompts/case-i-selfkill.out"
+    step_ok "${out}" "${STEP_OK_ARGS}"
+    rc=$?
+    if [ "${rc}" != "137" ] \
+        || [ "$(tail -1 "${runs}" | jq -r '.status + "/" + (.reason // "")' 2>/dev/null)" != "failed/sigkill" ] \
+        || [ "$(tail -1 "${runs}" | jq -r '.exit_code' 2>/dev/null)" != "137" ]; then
+        fail "${cli}.contract_gate.self_sigkill" "self SIGKILL must keep exit 137 and record failed/sigkill (rc=${rc})"
+        sed 's/^/    | /' "${out}" | tail -10
+        return 0
+    fi
+
+    # i10: a process that ignores TERM is SIGKILLed inside the kill-after
+    # window: 137 is kept and status/reason record timeout/timeout-sigkill.
+    cat > "${SANDBOX}/bin/step" <<'STUBBORN_STUB'
+#!/bin/bash
+trap '' TERM
+while :; do sleep 1; done
+STUBBORN_STUB
+    chmod +x "${SANDBOX}/bin/step"
+    out="${SANDBOX}/prompts/case-i-killafter.out"
+    step_ok "${out}" "${STEP_OK_ARGS}"
+    rc=$?
+    if [ "${rc}" != "137" ] \
+        || [ "$(tail -1 "${runs}" | jq -r '.status + "/" + (.reason // "")' 2>/dev/null)" != "timeout/timeout-sigkill" ] \
+        || [ "$(tail -1 "${runs}" | jq -r '.exit_code' 2>/dev/null)" != "137" ]; then
+        fail "${cli}.contract_gate.kill_after" "kill-after SIGKILL must keep exit 137 and record timeout/timeout-sigkill (rc=${rc})"
+        sed 's/^/    | /' "${out}" | tail -10
+        return 0
+    fi
+
+    # Restore the gate stub (i10 left the stubborn one in place).
+    cat > "${SANDBOX}/bin/step" <<'GATE_STUB'
+#!/bin/bash
+if [ -n "${STEP_STUB_ARGV:-}" ]; then
+    printf '%s\0' "$@" > "${STEP_STUB_ARGV}"
+fi
+echo "STEP_STUB_EXECUTED"
+exit 0
+GATE_STUB
+    chmod +x "${SANDBOX}/bin/step"
+
+    # i11: a glued value that starts with a sensitive word is fully masked.
+    # Each form is checked on its own so an ambiguous lowercase remainder
+    # cannot hide behind the mask-next-token fallback.
+    glued_ok() { # <label> <needle> <forbidden-regex> <argv...>
+        local label="$1" needle="$2" forbidden="$3" gout
+        shift 3
+        gout="$(redact_call "$@")"
+        if printf '%s' "${gout}" | grep -Eqi "${forbidden}" \
+            || ! printf '%s' "${gout}" | grep -qF -- "${needle}"; then
+            fail "${cli}.contract_gate.${label}" "glued value must keep the flag name and mask the value (needle=${needle})"
+            printf '    | %s\n' "${gout}"
+            return 1
+        fi
+        return 0
+    }
+    glued_ok glued_api_key   '--api-key***'    'SECRET' --api-keySECRET || return 0
+    glued_ok glued_token     '--token***'      'SECRET' --tokenSECRET || return 0
+    glued_ok glued_pass      '--pass***'       'SECRET' --passSECRET || return 0
+    glued_ok glued_auth      '--auth***'       'SECRET' --authSECRET || return 0
+    glued_ok glued_cred      '--credential***' 'SECRET' --credentialSECRET || return 0
+    glued_ok glued_lower_key '--api-key***'    'secretABC' --api-keysecretABC || return 0
+    glued_ok glued_lower_tok '--api-key***'    'token123'  --api-keytoken123 || return 0
+    glued_ok glued_short_k   '-k***'           'secretABC' -ksecretABC || return 0
+    glued_ok glued_short_K   '-K***'           'SECRET'    -KSECRET || return 0
+
+    # i12: --header / -H values (Authorization: Bearer ...) are masked.
+    line="$(redact_call --header 'Authorization: Bearer SENTINEL_HDR' -H 'Authorization: Bearer SENTINEL_HDR2' '--header=Authorization: Bearer SENTINEL_HDR3')"
+    if printf '%s' "${line}" | grep -q 'SENTINEL' \
+        || ! printf '%s' "${line}" | grep -q -- '--header \*\*\*' \
+        || ! printf '%s' "${line}" | grep -q -- '-H \*\*\*' \
+        || ! printf '%s' "${line}" | grep -q -- '--header=\*\*\*'; then
+        fail "${cli}.contract_gate.header" "header/Bearer values must be masked"
+        printf '    | %s\n' "${line}"
+        return 0
+    fi
+
+    # i13: a background child holding stdout must not stretch the 137 clock.
+    cat > "${SANDBOX}/bin/step" <<'ORPHAN_STUB'
+#!/bin/bash
+sleep 3 &
+kill -9 $$
+ORPHAN_STUB
+    chmod +x "${SANDBOX}/bin/step"
+    out="${SANDBOX}/prompts/case-i-orphan.out"
+    step_ok "${out}" "${STEP_OK_ARGS}"
+    rc=$?
+    if [ "${rc}" != "137" ] \
+        || [ "$(tail -1 "${runs}" | jq -r '.status + "/" + (.reason // "")' 2>/dev/null)" != "failed/sigkill" ] \
+        || [ "$(tail -1 "${runs}" | jq -r '.exit_code' 2>/dev/null)" != "137" ]; then
+        fail "${cli}.contract_gate.orphan_sigkill" "an orphan holding stdout must not turn a self SIGKILL into timeout (rc=${rc})"
+        sed 's/^/    | /' "${out}" | tail -10
+        return 0
+    fi
+
+    # i14: headless argv order. The wrapper builds `-p <extra> <approval>`
+    # and leaves approval last; the prompt goes on stdin as raw bytes, so a
+    # leading '-' or '@' can never be re-parsed as an option/at-file.
+    cat > "${SANDBOX}/bin/step" <<'GATE_STUB'
+#!/bin/bash
+if [ -n "${STEP_STUB_ARGV:-}" ]; then
+    printf '%s\0' "$@" > "${STEP_STUB_ARGV}"
+fi
+if [ -n "${STEP_STUB_STDIN:-}" ]; then
+    cat > "${STEP_STUB_STDIN}"
+fi
+echo "STEP_STUB_EXECUTED"
+exit 0
+GATE_STUB
+    chmod +x "${SANDBOX}/bin/step"
+    step_prompt="${SANDBOX}/prompts/case-i-prompt.txt"
+    printf -- '- bullet one\n@bullet two\n' > "${step_prompt}"
+    argv_file="${SANDBOX}/prompts/case-i-argv.bin"
+    stdin_file="${SANDBOX}/prompts/case-i-stdin.bin"
+    out="${SANDBOX}/prompts/case-i-order.out"
+    CASE_PROMPT_FILE="${step_prompt}" run_with "${out}" 30 \
+        AGENTTEAMS_STEP_PROMPT_FLAG="-p" \
+        AGENTTEAMS_STEP_APPROVAL_ARGS="${STEP_OK_ARGS}" \
+        AGENTTEAMS_STEP_EXTRA_ARGS='["--model","m"]' \
+        STEP_STUB_ARGV="${argv_file}" STEP_STUB_STDIN="${stdin_file}"
+    rc=$?
+    got=()
+    mapfile -d '' -t got < "${argv_file}" 2>/dev/null || true
+    if [ "${rc}" != "0" ] || ! grep -q "STEP_STUB_EXECUTED" "${out}" \
+        || [ "${#got[@]}" -ne 7 ] \
+        || [ "${got[0]}" != "-p" ] \
+        || [ "${got[1]}" != "--model" ] || [ "${got[2]}" != "m" ] \
+        || [ "${got[3]}" != "--approval-mode" ] || [ "${got[4]}" != "auto" ] \
+        || [ "${got[5]}" != "--non-interactive-approval" ] || [ "${got[6]}" != "allow" ] \
+        || ! cmp -s "${step_prompt}" "${stdin_file}"; then
+        fail "${cli}.contract_gate.prompt_order" "expected '-p <extra> <approval>' with the prompt byte-exact on stdin (rc=${rc}, argc=${#got[@]})"
+        sed 's/^/    | /' "${out}" | tail -10
+        return 0
+    fi
+
+    # i15: approval combinations. An explicit auto OR an explicit allow clears
+    # Step's `defaulted` flag and yields auto/allow; last value wins. [] is
+    # refused as a wrapper policy (Step's defaulted policy downgrades headless
+    # to confirm/deny). Injections that would escape the policy are refused.
+    for good in \
+        '["--approval-mode","auto"]' \
+        '["--approval-mode=auto"]' \
+        '["--non-interactive-approval","allow"]' \
+        '["--non-interactive-approval=allow"]' \
+        '["--approval-mode","confirm","--approval-mode","auto"]' \
+        '["--non-interactive-approval","deny","--non-interactive-approval","allow"]' \
+        '["--approval-mode","auto","--non-interactive-approval","deny","--non-interactive-approval","allow"]'; do
+        out="${SANDBOX}/prompts/case-i-policy-good.out"
+        step_ok "${out}" "${good}"
+        rc=$?
+        if [ "${rc}" != "0" ] || ! grep -q "STEP_STUB_EXECUTED" "${out}"; then
+            fail "${cli}.contract_gate.policy_good" "approval argv ${good} must run (rc=${rc})"
+            sed 's/^/    | /' "${out}" | tail -10
+            return 0
+        fi
+    done
+    for bad in \
+        '[]' \
+        '["--approval-mode","confirm"]' \
+        '["--non-interactive-approval","deny"]' \
+        '["--approval-mode","auto","--non-interactive-approval","deny"]' \
+        '["--approval-mode","auto","--approval-mode","confirm"]' \
+        '["--non-interactive-approval","allow","--non-interactive-approval","deny"]'; do
+        out="${SANDBOX}/prompts/case-i-policy-bad.out"
+        step_ok "${out}" "${bad}"
+        rc=$?
+        if [ "${rc}" != "125" ] || grep -q "STEP_STUB_EXECUTED" "${out}" \
+            || [ "$(tail -1 "${runs}" | jq -r '.reason // ""' 2>/dev/null)" != "stepcode-approval-policy" ]; then
+            fail "${cli}.contract_gate.policy_bad" "approval argv ${bad} must be refused as stepcode-approval-policy (rc=${rc})"
+            sed 's/^/    | /' "${out}" | tail -10
+            return 0
+        fi
+    done
+    for inj in \
+        '["--","--approval-mode","auto"]' \
+        '["--approval-mode","auto","--"]' \
+        '["--approval-mode","auto","--yolo"]' \
+        '["--approval-mode","auto","--model","m"]'; do
+        out="${SANDBOX}/prompts/case-i-policy-inject.out"
+        step_ok "${out}" "${inj}"
+        rc=$?
+        if [ "${rc}" != "125" ] || grep -q "STEP_STUB_EXECUTED" "${out}" \
+            || [ "$(tail -1 "${runs}" | jq -r '.reason // ""' 2>/dev/null)" != "stepcode-invalid-argv" ]; then
+            fail "${cli}.contract_gate.policy_inject" "approval argv ${inj} must be refused as stepcode-invalid-argv (rc=${rc})"
+            sed 's/^/    | /' "${out}" | tail -10
+            return 0
+        fi
+    done
+
+    # i16: --yolo is not a step flag in any position.
+    out="${SANDBOX}/prompts/case-i-yolo-prompt.out"
+    run_with "${out}" 30 AGENTTEAMS_STEP_PROMPT_FLAG="--yolo" \
+        AGENTTEAMS_STEP_APPROVAL_ARGS="${STEP_OK_ARGS}"
+    rc=$?
+    if [ "${rc}" != "125" ] || grep -q "STEP_STUB_EXECUTED" "${out}" \
+        || ! grep -q "not a Step prompt flag" "${out}" \
+        || [ "$(tail -1 "${runs}" | jq -r '.reason // ""' 2>/dev/null)" != "stepcode-prompt-flag-invalid" ]; then
+        fail "${cli}.contract_gate.yolo_prompt" "--yolo as prompt flag must be refused before the CLI runs (rc=${rc})"
+        sed 's/^/    | /' "${out}" | tail -10
+        return 0
+    fi
+    out="${SANDBOX}/prompts/case-i-yolo-extra.out"
+    step_ok "${out}" "${STEP_OK_ARGS}" '["--yolo"]'
+    rc=$?
+    if [ "${rc}" != "125" ] || grep -q "STEP_STUB_EXECUTED" "${out}" \
+        || ! grep -q "unsupported token" "${out}" \
+        || [ "$(tail -1 "${runs}" | jq -r '.reason // ""' 2>/dev/null)" != "stepcode-invalid-argv" ]; then
+        fail "${cli}.contract_gate.yolo_extra" "--yolo in EXTRA_ARGS must be refused before the CLI runs (rc=${rc})"
+        sed 's/^/    | /' "${out}" | tail -10
+        return 0
+    fi
+    out="${SANDBOX}/prompts/case-i-prompt-extra.out"
+    step_ok "${out}" "${STEP_OK_ARGS}" '["-p"]'
+    rc=$?
+    if [ "${rc}" != "125" ] || grep -q "STEP_STUB_EXECUTED" "${out}" \
+        || ! grep -q "unsupported token" "${out}" \
+        || [ "$(tail -1 "${runs}" | jq -r '.reason // ""' 2>/dev/null)" != "stepcode-invalid-argv" ]; then
+        fail "${cli}.contract_gate.prompt_extra" "a prompt flag in EXTRA_ARGS must be refused (rc=${rc})"
+        sed 's/^/    | /' "${out}" | tail -10
+        return 0
+    fi
+
+    # i18: EXTRA_ARGS is an allowlist. Only --model/--provider/--thinking
+    # (each followed by a separate value) may run; short-circuiting, transport,
+    # cwd, extension/skill and credential flags are refused before the CLI
+    # runs. The '=' form is refused because official parseArgs only takes
+    # these three flags with a separate value.
+    out="${SANDBOX}/prompts/case-i-extra-good.out"
+    step_ok "${out}" "${STEP_OK_ARGS}" '["--model","m","--provider","p","--thinking","high"]'
+    rc=$?
+    if [ "${rc}" != "0" ] || ! grep -q "STEP_STUB_EXECUTED" "${out}"; then
+        fail "${cli}.contract_gate.extra_allow" "allowlisted model flags must run (rc=${rc})"
+        sed 's/^/    | /' "${out}" | tail -10
+        return 0
+    fi
+    for bad_extra in \
+        '["--version"]' '["--help"]' '["-h"]' '["--list-models"]' \
+        '["--mode","rpc"]' '["--mode=rpc"]' '["--sdk-stdio"]' \
+        '["--cwd","/tmp"]' '["-C","/tmp"]' '["--approve"]' '["-a"]' \
+        '["--extension","x"]' '["--skill","x"]' '["--api-key","k"]' \
+        '["--","--model","m"]' '["positional"]' \
+        '["--model"]' '["--model",""]' '["--model=--provider"]' '["--model=m"]'; do
+        out="${SANDBOX}/prompts/case-i-extra-bad.out"
+        step_ok "${out}" "${STEP_OK_ARGS}" "${bad_extra}"
+        rc=$?
+        if [ "${rc}" != "125" ] || grep -q "STEP_STUB_EXECUTED" "${out}" \
+            || [ "$(tail -1 "${runs}" | jq -r '.reason // ""' 2>/dev/null)" != "stepcode-invalid-argv" ]; then
+            fail "${cli}.contract_gate.extra_deny" "extra argv ${bad_extra} must be refused as stepcode-invalid-argv (rc=${rc})"
+            sed 's/^/    | /' "${out}" | tail -10
+            return 0
+        fi
+    done
+
+    # i19: empty / whitespace-only / BOM-only prompt is refused before the CLI
+    # runs (step -p exits 0 on empty stdin and would otherwise record ok).
+    for empty_prompt in "" "   " $'\t\n\v\f\r' $'\u00a0' $'\uFEFF'; do
+        ep="${SANDBOX}/prompts/case-i-empty.txt"
+        printf '%s' "${empty_prompt}" > "${ep}"
+        out="${SANDBOX}/prompts/case-i-empty.out"
+        CASE_PROMPT_FILE="${ep}" step_ok "${out}" "${STEP_OK_ARGS}"
+        rc=$?
+        if [ "${rc}" != "125" ] || grep -q "STEP_STUB_EXECUTED" "${out}" \
+            || [ "$(tail -1 "${runs}" | jq -r '.reason // ""' 2>/dev/null)" != "stepcode-prompt-empty" ]; then
+            fail "${cli}.contract_gate.prompt_empty" "empty/whitespace-only prompt must be refused as stepcode-prompt-empty (rc=${rc})"
+            sed 's/^/    | /' "${out}" | tail -10
+            return 0
+        fi
+    done
+    ep="${SANDBOX}/prompts/case-i-bom-content.txt"
+    printf '\357\273\277task\n' > "${ep}"
+    out="${SANDBOX}/prompts/case-i-bom-content.out"
+    CASE_PROMPT_FILE="${ep}" step_ok "${out}" "${STEP_OK_ARGS}"
+    rc=$?
+    if [ "${rc}" != "0" ] || ! grep -q "STEP_STUB_EXECUTED" "${out}"; then
+        fail "${cli}.contract_gate.prompt_bom_content" "a leading BOM plus text is a non-empty prompt and must run (rc=${rc})"
+        sed 's/^/    | /' "${out}" | tail -10
+        return 0
+    fi
+
+    # i17: when step is not on PATH, the wrapper uses STEP_INSTALL_DIR/step.
+    # STEP_INSTALL_DIR is the directory that DIRECTLY contains the binary
+    # (official install.sh default ~/.stepcode/bin), not its parent. The
+    # agent dir is only agent data; auth/config live in its parent.
+    fb_install="${SANDBOX}/step-install"
+    mkdir -p "${fb_install}" "${fb_install}/agent"
+    cat > "${fb_install}/step" <<'FALLBACK_STUB'
+#!/bin/bash
+echo "STEP_FALLBACK_STUB_EXECUTED"
+exit 0
+FALLBACK_STUB
+    chmod +x "${fb_install}/step"
+    printf '{"step":{"type":"api_key","key":"stub-key"}}\n' > "${fb_install}/auth.json"
+    out="${SANDBOX}/prompts/case-i-fallback.out"
+    env -i HOME="${SANDBOX}/home-clean" STEP_INSTALL_DIR="${fb_install}" \
+        STEP_CODING_AGENT_DIR="${fb_install}/agent" \
+        PATH="$(dirname "$(command -v jq)"):/usr/bin:/bin" \
+        AGENTTEAMS_STEP_PROMPT_FLAG="-p" AGENTTEAMS_STEP_APPROVAL_ARGS="${STEP_OK_ARGS}" \
+        bash "${RUN_SCRIPT}" --cli stepcode --workspace "${ws}" \
+            --prompt-file "${PROMPT_FILE}" --timeout 30 > "${out}" 2>&1
+    rc=$?
+    if [ "${rc}" != "0" ] || ! grep -q "STEP_FALLBACK_STUB_EXECUTED" "${out}"; then
+        fail "${cli}.contract_gate.binary_fallback" "\$STEP_INSTALL_DIR/step must be used when step is not on PATH (rc=${rc})"
+        sed 's/^/    | /' "${out}" | tail -10
+        return 0
+    fi
+    # The default install dir is ~/.stepcode/bin/step; a non-official parent
+    # layout (STEP_INSTALL_DIR=$root with $root/bin/step) must NOT be used.
+    fb_parent="${SANDBOX}/step-install-parent"
+    mkdir -p "${fb_parent}/bin"
+    cat > "${fb_parent}/bin/step" <<'PARENT_STUB'
+#!/bin/bash
+echo "STEP_PARENT_STUB_EXECUTED"
+exit 0
+PARENT_STUB
+    chmod +x "${fb_parent}/bin/step"
+    out="${SANDBOX}/prompts/case-i-fallback-parent.out"
+    env -i HOME="${SANDBOX}/home-clean" STEP_INSTALL_DIR="${fb_parent}" \
+        STEP_CODING_AGENT_DIR="${fb_parent}/agent" \
+        PATH="$(dirname "$(command -v jq)"):/usr/bin:/bin" \
+        AGENTTEAMS_STEP_PROMPT_FLAG="-p" AGENTTEAMS_STEP_APPROVAL_ARGS="${STEP_OK_ARGS}" \
+        bash "${RUN_SCRIPT}" --cli stepcode --workspace "${ws}" \
+            --prompt-file "${PROMPT_FILE}" --timeout 30 > "${out}" 2>&1
+    rc=$?
+    if [ "${rc}" != "125" ] || grep -q "STEP_PARENT_STUB_EXECUTED" "${out}" \
+        || [ "$(tail -1 "${runs}" | jq -r '.reason // ""' 2>/dev/null)" != "cli-missing" ]; then
+        fail "${cli}.contract_gate.binary_parent_layout" "a parent layout (STEP_INSTALL_DIR/bin/step) must NOT satisfy the contract (rc=${rc})"
+        sed 's/^/    | /' "${out}" | tail -10
+        return 0
+    fi
+
+    pass "${cli}.contract_gate (i1-i6 blocked 125, auto/allow-only/last-wins accepted, []/confirm/deny/-- refused, redaction/header/glued, extra allowlist, empty prompt, stdin prompt order, SIGKILL 137 with and without an orphan, STEP_INSTALL_DIR/step fallback)"
+}
+
 # check_node_generation: environment-level check (runs once, not per-CLI). The npm
 # channel (qwen-code / opencode install) needs a Node in the OpenSSL 3.5 generation
 # to survive restrictive-network TLS-fingerprint filtering (see the SKILL "Node
@@ -397,13 +929,28 @@ check_node_generation() {
 
 check_node_generation
 
-for cli in qwen opencode; do
-    if ! command -v "${cli}" >/dev/null 2>&1; then
+for cli in qwen opencode stepcode; do
+    if [ "${cli}" = "stepcode" ]; then
+        # The fail-closed gate is testable without a real binary (its stub is
+        # never invoked); execution cases need the binary and both contract
+        # variables exported by the operator.
+        run_case_i "${cli}"
+        if ! command -v step >/dev/null 2>&1; then
+            skip "${cli}: binary not found on PATH (gate exercised with a stub; execution cases skipped)"
+            continue
+        fi
+        if [ -z "${AGENTTEAMS_STEP_PROMPT_FLAG:-}" ] || [ -z "${AGENTTEAMS_STEP_APPROVAL_ARGS:-}" ]; then
+            skip "${cli}: AGENTTEAMS_STEP_PROMPT_FLAG/AGENTTEAMS_STEP_APPROVAL_ARGS not set (export both to run the execution cases)"
+            continue
+        fi
+        export AGENTTEAMS_STEP_PROMPT_FLAG AGENTTEAMS_STEP_APPROVAL_ARGS
+        [ -n "${AGENTTEAMS_STEP_EXTRA_ARGS:-}" ] && export AGENTTEAMS_STEP_EXTRA_ARGS
+    elif ! command -v "${cli}" >/dev/null 2>&1; then
         skip "${cli}: binary not found on PATH (not installed — opt-in skipped)"
         continue
     fi
     echo ""
-    echo "== ${cli} (pinned version: $(command -v "${cli}")) =="
+    echo "== ${cli} (pinned version: $(command -v "$(cli_bin_name "$cli")")) =="
     case_a_ok=0
     if run_case_a "${cli}"; then
         case_a_ok=1

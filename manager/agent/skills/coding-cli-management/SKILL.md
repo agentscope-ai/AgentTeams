@@ -1,6 +1,6 @@
 ---
 name: coding-cli-management
-description: "Execute AI coding CLI tools (Claude Code / Gemini CLI / qodercli / Qwen Code / OpenCode) on behalf of Workers. Use when a Worker sends a coding-request: message, asking the delegating agent (Manager, team Leader, or an authorized Worker) to run coding operations in their workspace."
+description: "Execute AI coding CLI tools (Claude Code / Gemini CLI / qodercli / Qwen Code / OpenCode / stepcode) on behalf of Workers. Use when a Worker sends a coding-request: message, asking the delegating agent (Manager, team Leader, or an authorized Worker) to run coding operations in their workspace."
 ---
 
 # Coding CLI Management
@@ -9,7 +9,7 @@ description: "Execute AI coding CLI tools (Claude Code / Gemini CLI / qodercli /
 > Deployments may localize outbound messages at the channel layer; do not
 > hardcode localized copy in this skill.
 
-This skill enables the delegating agent (Manager, team Leader, or an authorized Worker) to execute AI coding CLI tools (claude/gemini/qodercli/qwen/opencode) on behalf of Workers. Workers generate precise prompts; the delegating agent runs the CLI in the Worker's workspace and returns the result.
+This skill enables the delegating agent (Manager, team Leader, or an authorized Worker) to execute AI coding CLI tools (claude/gemini/qodercli/qwen/opencode/stepcode) on behalf of Workers. Workers generate precise prompts; the delegating agent runs the CLI in the Worker's workspace and returns the result.
 
 Operational guidance distilled from field operation, in two parts, both detailed in [`references/delegation-guidance.md`](references/delegation-guidance.md) — Part A (first increment, currently supported): task-spec discipline, auth and execution boundary, preflight checks (including runner placement), and a pitfalls list; Part B (later capabilities, not yet implemented, evaluated separately): supervision and steering (including the delivery and wake contract), approval expectations, and a pitfalls list.
 
@@ -28,7 +28,7 @@ Path: `~/coding-cli-config.json` — this is the **delegating agent's own** conf
 | `enabled` | `cli` | Meaning |
 |-----------|-------|---------|
 | `false`   | any   | Admin declined; use normal task flow |
-| `true`    | `"claude"` / `"gemini"` / `"qodercli"` / `"qwen"` / `"opencode"` | Active — use this CLI |
+| `true`    | `"claude"` / `"gemini"` / `"qodercli"` / `"qwen"` / `"opencode"` / `"stepcode"` | Active — use this CLI (`stepcode` additionally requires the exported `AGENTTEAMS_STEP_*` contract variables; see Runner notes) |
 
 Optional budget / execution-boundary fields (consumed by `run-coding-cli.sh` for `qwen` only — the other runners have no equivalent and ignore them):
 
@@ -72,6 +72,23 @@ Use the runner's own init frame (`-o json` prints a `tools` array and `permissio
 
 - --json-file <path> — optional structured output; the wrapper's contract: when the run ends, a parseable JSON audit file exists at <path>. The mechanism: **the wrapper itself captures the `-o json` stdout event array into <path> (stderr is diverted to the run log to keep the file pure JSON) — the default for every version** (measured 2026-10-30 with the real CLI: no published qwen, `0.24.7`-`0.26.3`, writes the native `--json-file` file in headless one-shot mode, so there is no version the pass-through serves); a post-run assertion proves the capture is non-empty and parseable before it is moved onto <path> (an empty or unparseable capture fails the run loudly, `JSON-FILE-DRIFT` / `JSON-CAPTURE-FAILED`, instead of recording ok). The native pass-through exists **only** behind an explicit `CODING_CLI_JSON_BOUNDARY` override (detected qwen version vs the override, `sort -V`; detection failure with the override set also lands there) pinning an older CLI — an escape hatch with no supported version, whose post-run assertion fails loudly when the file does not land. A pre-existing non-regular target (FIFO/device) is refused before the run on both branches (regular file paths only). Default off, raw stream still tees to the run log (the audit source of truth when the flag is absent); with the flag, the run log also carries the captured JSON array plus one structured branch-record line per json run.
 
+**Runner notes (StepFun Step Code — logical runner name `stepcode`).** The product is StepFun **Step Code** (`stepfun-ai/Step-Code`); the installed binary is `step`, not `stepcode`. Detection and execution resolve the binary as `step` on PATH, then `$STEP_INSTALL_DIR/step`. `STEP_INSTALL_DIR` is the directory that **directly contains** `step` (the official installer default is `~/.stepcode/bin`, and `--install-dir <dir>` writes `<dir>/step`), not a parent of `bin/`. **The install dir, the config dir and the agent dir are three different things.** `STEP_CODING_AGENT_DIR` is only the agent-data directory (default `~/.stepcode/agent`); its **parent** is the config root that holds `auth.json`, `config.toml` and `models.json` (alternative config base: `STEPCODE_CONFIG_DIR`, default `~/.stepcode`; an absolute value is joined under `$HOME` like the official `path.join`). Headless invocation is built by the wrapper: `step -p <extra...> <approval...>` with the prompt on **stdin**. The approval group is last so no later flag can override it; there is no positional prompt and no `--`, because `--` terminates option parsing and a positional starting with `@` or `-` is re-parsed as an at-file/option. Stdin keeps every prompt byte literal. An empty or whitespace-only prompt is refused before the CLI starts: `step -p` exits 0 on empty stdin without running a model turn, so accepting it would record a no-op as ok.
+
+**Official config/auth contract.** Auth is `STEP_API_KEY` or a parsed credential in `<config-root>/auth.json` (0600), overridable with `STEPCODE_AUTH_PATH`. The file must be valid JSON with a non-blank `step.access` / `step.key` / legacy top-level `apiKey`; `{}`, invalid text, other-provider-only files and the `<your_api_key>` placeholder are logout/empty states and do **not** count as configured. `STEPCODE_API_KEY` is not read by `step`. Official configuration surfaces are `<config-root>/config.toml` (global, TOML), `<project>/.stepcode/config.toml` (project, TOML, requires project trust), and `<config-root>/models.json` (JSON); `STEPCODE_CONFIG_PATH` is Step's own external **JSON model config** and is neither read nor written by this wrapper. This wrapper reads none of these files except `auth.json` for detection — it only passes argv and relies on `step` for config resolution.
+
+**Unattended policy (fail-closed).** The wrapper only accepts the three approval flags (`--approval-mode`, `--non-interactive-approval`, `--non-interactive-denial`) with valid values, and computes the final **last-wins** policy the way `args.ts` does. An explicit `--approval-mode auto` **or** an explicit `--non-interactive-approval allow` yields the official auto/allow tier (allow-only is a valid official authorization; an explicit `auto` is this wrapper's recommended policy, not an official requirement). `--approval-mode confirm` or `--non-interactive-approval deny` as the last effective value is refused. Empty `[]` is refused as a **wrapper policy**: it is Step's `defaulted` policy, which headless Step downgrades to confirm/deny. `AGENTTEAMS_STEP_EXTRA_ARGS` is an **allowlist** (`--model`, `--provider`, `--thinking`, each followed by a separate value; the `=` form is refused because official `parseArgs` only takes these three with a separate value); `--`, approval flags, prompt flags, short-circuit flags (`--version`/`--help`/`--list-models`), transport/cwd/extension/skill flags, positionals and `--yolo` are all refused, because a run that never executes a model turn can still exit 0. Recommended argv: `["--approval-mode","auto","--non-interactive-approval","allow"]`; optionally add `["--non-interactive-denial","continue"]` so a blocked tool becomes a failed tool result instead of terminating the run. **Ceiling:** Approve for Me is the highest headless tier; dangerous commands still require confirmation and are blocked without a UI, and Full Access cannot be obtained from configuration alone. stepcode therefore cannot promise that every command auto-executes.
+
+| Variable | Required | Meaning |
+|---|---|---|
+| `AGENTTEAMS_STEP_PROMPT_FLAG` | yes | Exactly `-p` or `--print`; any other value (including `--yolo`) is refused |
+| `AGENTTEAMS_STEP_APPROVAL_ARGS` | yes | JSON array of strings; only the three approval flags are allowed. Final last-wins policy must be auto/allow (`--approval-mode auto` and/or `--non-interactive-approval allow`). `[]`, `confirm`, `deny`, `--` and unrelated tokens are refused |
+| `AGENTTEAMS_STEP_EXTRA_ARGS` | no | JSON array of strings (default `[]`), placed after `-p` and before the approval group. **Allowlist:** only `--model`, `--provider` and `--thinking` (each followed by a separate value) are forwarded; every other flag, positional or `--` is refused |
+| `AGENTTEAMS_STEP_KILL_AFTER` | no | Positive integer seconds (default `10`, no leading zero) for `timeout --kill-after` |
+
+**Migration from v4:** the wrapper previously used a `STEPCODE_*` prefix. v5 reads only `AGENTTEAMS_STEP_*`; the old names are ignored (deliberately, so the wrapper never collides with Step's own `STEPCODE_CONFIG_PATH`). Rename any exported variables, and replace `--yolo` with `--approval-mode auto` and/or `--non-interactive-approval allow`.
+
+JSON contract for the two arrays: UTF-8, top-level array of strings; spaces, tabs, quotes and non-ASCII are preserved per element; backslash escapes are JSON escapes (`\"`, `\\`, `\n`, `\uXXXX`). There is no shell evaluation and no IFS splitting — one array element is exactly one argv token, so `["--model", "name with spaces"]` works as written; an element containing a NUL (`\u0000`) is refused, because the decoder would split it into two tokens. The wrapper logs a **redacted** argv line because `coding-cli-logs/` is mirrored to shared storage. Masked forms: `--flag VALUE` / `-k VALUE` (the value), `--flag=VALUE` / `-k=VALUE` (the value), any `NAME=VALUE` (the value), and glued `--api-keyVALUE` / `-kVALUE`. The whole glued remainder is masked even when it itself starts with a sensitive word (`--api-keySECRET` → `--api-key***`, `-KSECRET` → `-K***`), and name matching is case-insensitive. The sensitive-name pattern is key/token/secret/pass/auth/credential (password/passphrase/passwd included), header/cookie (a header value can be `Authorization: Bearer <token>`), plus the short `-k`/`-K`/`-h`/`-H`, `pat` and `bearer`; the match is deliberately broad (an over-masked value is harmless). Coverage boundary: only the logged argv is filtered — a credential passed as the value of an unrelated non-sensitive flag, or text the CLI itself prints, is not covered. A sensitive flag followed by another flag keeps masking until a non-flag token, so a malformed value cannot trail into the log. The argv line is logged as `stepcode argv: ... < <prompt-file>`, and control characters in the line are escaped so argv cannot inject a line. CLI stdout/stderr is not filtered. A SIGKILL keeps its real exit code `137`. The classification clock starts before `timeout` and stops the moment the CLI (or `timeout`) exits, not when the log pipe reaches EOF: a background child that inherited stdout can keep the logging `tee` alive after the CLI died, and it no longer inflates the measurement. It is recorded as `timeout` with reason `timeout-sigkill` only when that elapsed time reaches the `--kill-after` window (`timeout_secs + kill_after`, 1s tolerance); an external/OOM/self SIGKILL is recorded as `failed` with reason `sigkill`. Detection requires the `step` binary (PATH or `$STEP_INSTALL_DIR/step`, default `~/.stepcode/bin/step`) **and** either a `STEP_API_KEY` with at least one non-whitespace character or a parsed credential in `auth.json` at the config root (or `STEPCODE_AUTH_PATH`). A non-empty `~/.stepcode` directory alone is not evidence (the installer always creates `bin/` and `logs/`), auth inside the agent dir is not read, and the `<your_api_key>` placeholder is not a credential. `verify-coding-cli.sh` runs the contract matrix with a stub (fail-closed gates, approval policy incl. last-wins and `--` injection, parsed-auth detection, redaction including glued/header values, extra-arg allowlist, empty-prompt rejection, stdin prompt order with a `-`/`@` prompt, 137 attribution with and without an orphan, and `$STEP_INSTALL_DIR/step` fallback with the non-official parent layout refused) and, when both required variables are exported and the binary is present, the standard cases. Governance flags (`--model`, `--allowed-tools`, …) remain qwen-only and are ignored with a note for stepcode — pass stepcode-specific argv through `AGENTTEAMS_STEP_EXTRA_ARGS`. Pin/report the tested `step --version` and run a headless smoke before relying on this runner; permission tiers are documented from v0.1.4 and the argv above is confirmed against the current CLI reference, but this repo does not pin a version.
+
 **Version channels and upgrades (Qwen Code).** qwen-code iterates fast (several hundred npm versions published) and ships three channels as dist-tags: `latest` (stable), `nightly` (dated + commit, published daily), and `preview`. Install or upgrade with npm (Node.js **24 LTS** — floor 22.20+ / 24.5+, OpenSSL 3.5 generation; see the Node-generation note in the install matrix), choosing the channel per the user's preference — stable by default, nightly only when the user explicitly wants newer behavior:
 
 ```bash
@@ -103,6 +120,7 @@ npm and the release assets cover Linux x64/arm64, macOS x64/arm64, and Windows. 
 - `qwen --yolo` automatically approves **all** tool calls — file edits and shell commands included, with no further prompts.
 - `opencode run --auto` auto-approves permissions, but **explicit deny rules are still enforced**.
 - `qodercli --yolo` bypasses prompts **only in a trusted directory**: in an untrusted workspace it silently falls back to `default` mode, where every would-ask operation is **auto-denied in headless** — the run degrades to read-only with no error. Org policy `security.disableYoloMode` disables `--yolo` entirely.
+- `stepcode` is fail-closed: the wrapper refuses to start (blocked, exit 125) unless `AGENTTEAMS_STEP_APPROVAL_ARGS` yields an effective auto/allow policy. `--approval-mode auto` **or** `--non-interactive-approval allow` is sufficient (allow-only is valid official authorization; explicit `auto` is the wrapper's recommended policy). `[]`, an effective `confirm`/`deny`, `--`, approval flags in extra argv, and `--yolo` are refused. Without an explicit policy, `step` uses its `defaulted` policy, which headless Step downgrades to `confirm`+`deny` and blocks every would-ask tool. Approve for Me is the ceiling; dangerous commands still require confirmation and stay blocked headless.
 - **Neither changing the working directory nor adding a timeout establishes a permission boundary.** The workspace and the timeout shape scope and duration only; the runner keeps every capability of the delegating agent's process.
 
 ---
@@ -226,20 +244,31 @@ DM — in the language the admin used — and wait for an explicit choice:
 > run the CLI to make the changes. The CLI runs unattended: `qwen --yolo`
 > approves all tool calls, `opencode --auto` still enforces explicit deny rules,
 > and `qodercli --yolo` becomes read-only unless the workspace is trusted; the
-> workspace and timeout are not permission boundaries. See the Execution
-> boundary section for sandbox, approval-tier and budget options. Reply with the
-> tool name (claude/gemini/qodercli/qwen/opencode) to enable, or "no" to have
+> workspace and timeout are not permission boundaries. `stepcode` is fail-closed:
+> it needs an effective auto/allow approval policy supplied through its wrapper
+> variables (`--approval-mode auto` and/or `--non-interactive-approval allow`),
+> and even then Approve for Me still blocks dangerous commands
+> headless. See the Execution boundary section for sandbox,
+> approval-tier and budget options. Reply with the tool name
+> (claude/gemini/qodercli/qwen/opencode/stepcode) to enable, or "no" to have
 > Workers code on their own.
 
 On an explicit reply:
 
-- Tool name (`claude` / `gemini` / `qodercli` / `qwen` / `opencode`):
+- Tool name (`claude` / `gemini` / `qodercli` / `qwen` / `opencode` / `stepcode`):
 
   ```bash
   tmp="$(mktemp)"
   printf '%s\n' '{"enabled":true,"cli":"<chosen-tool>","confirmed_at":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'"}' > "$tmp"
   mv "$tmp" ~/coding-cli-config.json
   ```
+
+  Choosing `stepcode` also requires exporting `AGENTTEAMS_STEP_PROMPT_FLAG` and
+  `AGENTTEAMS_STEP_APPROVAL_ARGS` in the delegating agent's environment; the
+  approval array must yield effective auto/allow (`--approval-mode auto` and/or
+  `--non-interactive-approval allow`; see Runner notes).
+  Without them every stepcode run is refused as blocked. Availability alone
+  never enables it.
 
 - `"no"` or any decline:
 
@@ -338,6 +367,9 @@ PROMPT_EOF
 
 # 5. Get configured CLI
 cli=$(jq -r '.cli' ~/coding-cli-config.json)
+# stepcode runs fail closed: export AGENTTEAMS_STEP_PROMPT_FLAG and
+# AGENTTEAMS_STEP_APPROVAL_ARGS='["--approval-mode","auto",...]' (or allow-only)
+# first, or the run exits 125 (blocked).
 
 # 6. Run CLI
 # --timeout is the wall-clock bound for the run. Delegated coding runs are
@@ -410,6 +442,7 @@ Suggested checks:
 - qwen credentials live in ~/.qwen (settings.json security.auth or model env vars); opencode credentials live in ~/.config/opencode or ~/.local/share/opencode/auth.json (opencode auth login / provider config).
 - opencode: `ProviderModelNotFoundError` / requests not reaching the custom gateway → provider config not loaded: 1.19.0 only reads the **project-level** `<workspace>/.config/opencode/opencode.json`; the global `~/.config/opencode/` is ignored (headless `--dir`: use project-level).
 - qwen: `API Error: 403 (no body)` while curl/fetch with the same key/endpoint returns 200 → the **default model name** is likely not routed by the custom gateway (0.25.1 defaults to `qwen3.7-max`): rerun with an explicit `-m <model>`.
+- stepcode: exit 125 (blocked) → the fail-closed contract is unmet: set/export `AGENTTEAMS_STEP_PROMPT_FLAG` (`-p` or `--print`) and `AGENTTEAMS_STEP_APPROVAL_ARGS` (JSON array yielding effective auto/allow: `--approval-mode auto` and/or `--non-interactive-approval allow`) and check the `step` binary is on PATH or directly under `$STEP_INSTALL_DIR` (default `~/.stepcode/bin/step`); `AGENTTEAMS_STEP_EXTRA_ARGS` is an allowlist (`--model`/`--provider`/`--thinking` only); an empty prompt is refused (`stepcode-prompt-empty`); the transcript names the missing or refused variable. Auth needs `STEP_API_KEY` (non-blank) or a parsed credential in `<config-root>/auth.json` (parent of `STEP_CODING_AGENT_DIR`; override `STEPCODE_AUTH_PATH`) — `{}`, invalid JSON, other-provider-only files and `<your_api_key>` do not count.
 ```
 
 **Record in config** (optional, for heartbeat diagnostics):

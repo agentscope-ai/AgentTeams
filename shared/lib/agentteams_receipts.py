@@ -52,6 +52,12 @@ class Receipts:
             if status == "received" and db.execute("SELECT 1 FROM committed WHERE event=?", (event,)).fetchone():
                 db.execute("INSERT OR IGNORE INTO receipts(room,event,status) VALUES(?,?,'read')", (room, event))
 
+    def acknowledge_inbox(self, room, event, *, wake=None):
+        """Record a read after the caller has durably saved the input."""
+        self.enqueue(room, event, "read")
+        if wake is not None:
+            wake.set()
+
     def committed(self, events):
         with self.connect() as db:
             for event in set(events):
@@ -251,7 +257,7 @@ def credentials(workspace):
     raise ValueError("Matrix credentials are not ready")
 
 
-def serve(receipts, runtime):
+def serve(receipts, runtime, *, wake=None):
     stop = threading.Event()
 
     def receive():
@@ -277,12 +283,17 @@ def serve(receipts, runtime):
     threading.Thread(target=receive, daemon=True).start()
     offsets = {}
     while True:
+        if wake is not None:
+            wake.clear()
         try:
+            request = matrix_request(*credentials(receipts.workspace))
+            if wake is not None:
+                receipts.flush(request, read_only=True)
             scan_inputs(receipts, runtime, offsets)
-            receipts.flush(matrix_request(*credentials(receipts.workspace)))
+            receipts.flush(request)
         except Exception:
             pass  # A failed native checkpoint or transport never creates a read.
-        stop.wait(1)
+        (wake if wake is not None else stop).wait(1)
 
 
 def main():

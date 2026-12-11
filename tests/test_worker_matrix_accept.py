@@ -65,3 +65,27 @@ def test_non_python_adapters_use_the_same_acceptance_contract():
         assert execute({"action": "matrix.accept", "runtime": "codex", "room_id": "!room:test",
             "event_id": "$event", "source": source, "intent": "message", "task_id": "T"}) == "key"
         accept.assert_called_once_with("!room:test", "$event", source, "message", task_id="T")
+
+
+def test_durable_inbox_receipts_include_unrecognized_room_message_payloads(monkeypatch, tmp_path):
+    monkeypatch.setenv("TEAMHARNESS_RUNTIME_CONFIG", str(tmp_path / "runtime.yaml"))
+    monkeypatch.setenv("AGENTTEAMS_WORKER_HOME", str(tmp_path))
+    room = "!room:test"
+    inputs = [
+        {"room_id": room, "event_id": event, "intent": intent, "input": {
+            "sender": "@human:test", "type": "m.room.message", "content": content,
+        }}
+        for event, intent, content in (
+            ("$new", "message", {"msgtype": "com.example.document"}),
+            ("$edit", "message", {"m.relates_to": {"rel_type": "m.replace"}}),
+            ("$context", "context", {"msgtype": "m.text"}),
+        )
+    ]
+    with patch("group_matrix._config", return_value={"member": {"matrixUserId": "@agent:test"}}), \
+            patch("group_matrix.GroupRun._matrix_request") as request:
+        WorkerMatrix("codex", recovery=Mock()).acknowledge_inbox(
+            {"pending": [matrix_event_key(room, item["event_id"]) for item in inputs]}, inputs)
+    request.assert_called_once()
+    payload = request.call_args.args[2]
+    assert payload["status"] == "read"
+    assert payload["m.relates_to"]["event_id"] == "$new"

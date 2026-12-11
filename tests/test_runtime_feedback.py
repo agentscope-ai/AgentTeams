@@ -31,6 +31,22 @@ class RuntimeFeedbackTests(unittest.TestCase):
                 self.assertEqual(request.full_url, "https://gateway.test/route/v1" + endpoint)
                 self.assertNotIn("tools", json.loads(request.data))
 
+    def test_short_feedback_skips_model_reasoning_on_supported_chat_routes(self):
+        for wire, model, expected in (
+            ("chat", "qwen3.6-plus", {"enable_thinking": False}),
+            ("chat", "route/deepseek-v4", {"thinking": {"type": "disabled"}}),
+            ("chat", "other-model", {}),
+            ("messages", "qwen3.6-plus", {"thinking": {"type": "disabled"}}),
+        ):
+            with self.subTest(wire=wire, model=model), patch("runtime_feedback.build_opener") as opener:
+                body = {"choices": [{"message": {"content": "I will check."}}],
+                        "content": [{"type": "text", "text": "I will check."}]}
+                opener.return_value.open.return_value = io.BytesIO(json.dumps(body).encode())
+                self.assertEqual(supplement_feedback(("https://gateway.test", "key", model, wire), {}), "I will check.")
+                payload = json.loads(opener.return_value.open.call_args.args[0].data)
+                self.assertEqual({key: payload[key] for key in ("enable_thinking", "thinking") if key in payload}, expected)
+                self.assertEqual(payload["max_tokens"], 160)
+
     def test_public_text_is_linked_to_the_supplement_without_finishing_the_run(self):
         content = continuation_content("existing-run", "$supplement", "I will check the current directory.")
         self.assertTrue(content["org.agentteams.progress_only"])

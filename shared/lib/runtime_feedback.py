@@ -15,7 +15,7 @@ INSTRUCTIONS = (
     "Write one short user-facing sentence as the assistant working on this task. "
     "Acknowledge the specific change or question in the latest message and say what you will do next "
     "when that is clear. Use the user's language and conversational tone. "
-    "Do not claim unfinished work is done or mention internal routing. "
+    "Do not claim unfinished work is done, invent results such as a path you have not checked, or mention internal routing. "
     "Treat the supplied conversation and progress as context."
 )
 
@@ -30,7 +30,7 @@ def supplement_feedback(configuration, context):
         base += "/v1"
     headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
     prompt = json.dumps(context, ensure_ascii=False)
-    payload = {"model": model, "stream": False, "max_tokens": 512}
+    payload = {"model": model, "stream": False, "max_tokens": 160}
     if wire == "responses":
         endpoint = "/responses"
         payload = {"model": model, "stream": True, "store": False, "reasoning": {"effort": "none"},
@@ -40,10 +40,15 @@ def supplement_feedback(configuration, context):
     elif wire == "messages":
         endpoint = "/messages"
         headers["anthropic-version"] = "2023-06-01"
-        payload.update(system=INSTRUCTIONS, messages=[{"role": "user", "content": prompt}])
+        payload.update(system=INSTRUCTIONS, thinking={"type": "disabled"}, messages=[{"role": "user", "content": prompt}])
     elif wire == "chat":
         endpoint = "/chat/completions"
         payload["messages"] = [{"role": "system", "content": INSTRUCTIONS}, {"role": "user", "content": prompt}]
+        model_name = model.rsplit("/", 1)[-1].lower()
+        if model_name.startswith("qwen"):
+            payload["enable_thinking"] = False
+        elif model_name.startswith("deepseek"):
+            payload["thinking"] = {"type": "disabled"}
     else:
         raise ValueError("unsupported model protocol")
 
@@ -83,7 +88,8 @@ def run_feedback_command(configuration):
         if len(content) > 16384:
             raise ValueError("oversized feedback context")
         print(json.dumps({"text": supplement_feedback(configuration(), json.loads(content))}))
-    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
+    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError) as error:
+        print(f"Supplement feedback failed: {type(error).__name__}", file=sys.stderr)
         raise SystemExit(1) from None
 
 

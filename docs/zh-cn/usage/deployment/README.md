@@ -20,7 +20,7 @@ AgentTeams 有两种受支持的运行方式。按目标选一行，跟链接走
 - 健康检查：Dashboard 可达、Manager ready、数据面 `/healthz` `/readyz`；
 - 继续看 [Dashboard 指南](../dashboard.md)、[Manager 指南](../manager-guide.md)、[Worker 指南](../worker-guide.md)；
 - 本地安装细节/非交互参数/卸载：[install/README.md](../../../../install/README.md)；
-- 升级/回滚：K8s 用 `helm upgrade --install`；本地可重跑 installer。
+- 升级：K8s 用 `helm upgrade --install`；本地可重跑 installer。
 
 ## 排障
 

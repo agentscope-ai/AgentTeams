@@ -38,6 +38,14 @@ def group_control_target(raw, agent_id):
         ids.add(recipient)
         if recipient == agent_id:
             selected = {"action": action, "run_id": run, "body": body if action == "steer" else ""}
+    if selected and content.get("msgtype") in ("m.image", "m.file"):
+        url = content.get("url")
+        if action != "steer" or not isinstance(url, str) or not re.fullmatch(r"mxc://[^/\s]+/[^/\s]+", url):
+            return None
+        info = content.get("info")
+        selected.update(kind="image" if content["msgtype"] == "m.image" else "file",
+                        mxc_url=url, filename=body,
+                        mimetype=str(info.get("mimetype") or "") if isinstance(info, dict) else "")
     return selected
 
 

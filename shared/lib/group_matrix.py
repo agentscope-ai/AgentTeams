@@ -57,7 +57,7 @@ class GroupRun:
             return json.load(response)
 
     @classmethod
-    def start(cls, runtime, room, sender, message_run, *, request=None, task=None):
+    def start(cls, runtime, room, sender, message_run, *, request=None, task=None, steer_media=False):
         if not enabled() or not room or not message_run:
             return None
         try:
@@ -67,7 +67,8 @@ class GroupRun:
             if not own:
                 return None
             run = cls(runtime, {"room": room, "sender": sender, "message_run": message_run,
-                               "agent": own, "run_id": uuid.uuid4().hex, "task": task}, request=request)
+                               "agent": own, "run_id": uuid.uuid4().hex, "task": task,
+                               "steer_media": steer_media}, request=request)
             snapshot = run.ledger.load()
             if snapshot.get("group_control_version") != 1:
                 return None
@@ -124,7 +125,8 @@ class GroupRun:
             "msgtype": "m.notice", "body": status, "org.agentteams.progress_only": True,
             "com.agentteams.execution": {
                 "run_id": self.scope["run_id"], "message_run_id": self.scope["message_run"], "status": status,
-                "capabilities": ["group_steer", "group_stop"], "controllers": self.scope["controllers"],
+                "capabilities": ["group_steer", "group_stop"] + (["group_steer_media"] if self.scope.get("steer_media") else []),
+                "controllers": self.scope["controllers"],
             },
         })
 
@@ -220,6 +222,8 @@ class GroupRun:
     def claim(self, raw):
         target = group_control_target(raw, self.scope["agent"])
         if not target or target["run_id"] != self.scope["run_id"]:
+            return None
+        if target.get("mxc_url") and not self.scope.get("steer_media"):
             return None
         source = {name: raw[name] for name in ("sender", "type", "content")}
         source["origin_server_ts"] = raw.get("origin_server_ts", 0)

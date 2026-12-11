@@ -199,6 +199,9 @@ func coordinationRecipientIdentity(e coordinationEvent) string {
 // delivery is stopped and surfaced instead of being replayed onto the new
 // account. It returns the Worker's current Matrix user id when drifted.
 func (h *CoordinationHandler) recipientIdentityDrifted(ctx context.Context, queued coordinationEvent) (string, bool) {
+	if queued.RecipientKind != "" && queued.RecipientKind != "worker" {
+		return "", false
+	}
 	identity := coordinationRecipientIdentity(queued)
 	if identity == "" || identity == queued.Recipient {
 		return "", false
@@ -233,7 +236,7 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 	caller := &authpkg.CallerIdentity{Role: d.Event.ActorRole, Username: d.Event.ActorName, Team: d.Event.Team}
 	e, err := h.resolve(ctx, d.Event, caller)
 	if err != nil {
-		if errors.Is(err, errCoordinationRejected) && d.NativeID == "" {
+		if errors.Is(err, errCoordinationRejected) {
 			// A Worker's Matrix user id can change while its registered name
 			// stays the same (domain migration, Worker CR recreation). The
 			// queued event stays bound to the old full Matrix user id, and
@@ -248,12 +251,10 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 			if current, drifted := h.recipientIdentityDrifted(ctx, d.Event); drifted {
 				d.Status = "failed"
 				d.Error = fmt.Sprintf("recipient Matrix user identity changed from %s to %s; delivery stopped pending Team Leader reassignment", d.Event.Recipient, current)
-				return
+			} else {
+				d.Status = "ignored"
+				d.Error = "recipient or execution identity changed"
 			}
-		}
-		if errors.Is(err, errCoordinationRejected) {
-			d.Status = "ignored"
-			d.Error = "recipient or execution identity changed"
 		} else {
 			d.Error = "canonical routing unavailable"
 		}
@@ -266,12 +267,15 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 		// surface it for the Team Leader instead of auto-redelivering to a
 		// different Matrix account. A durable recipient given as a plain
 		// name still canonicalizes to the registered full id.
-		if d.NativeID == "" && strings.HasPrefix(d.Event.Recipient, "@") {
+		if strings.HasPrefix(d.Event.Recipient, "@") {
 			if current, drifted := h.recipientIdentityDrifted(ctx, d.Event); drifted {
 				d.Status = "failed"
 				d.Error = fmt.Sprintf("recipient Matrix user identity changed from %s to %s; delivery stopped pending Team Leader reassignment", d.Event.Recipient, current)
-				return
+			} else {
+				d.Status = "ignored"
+				d.Error = "recipient or execution identity changed"
 			}
+			return
 		}
 		d.Event.Recipient = e.Recipient
 	}

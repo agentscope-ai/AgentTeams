@@ -89,6 +89,34 @@ func TestStaleRecipientDeliveryStopsAndSurfaces(t *testing.T) {
 	}
 }
 
+func TestRunningAssignmentKeepsItsOriginalMatrixRecipient(t *testing.T) {
+	h, _ := coordinationFixture(t)
+	d := coordinationDelivery{
+		Status:    "running",
+		Transport: "matrix",
+		NativeID:  "matrix:$assignment",
+		Event: coordinationEvent{
+			Kind:          "task_assigned",
+			ProjectID:     "p1",
+			TaskID:        "t1",
+			DeliveryID:    "delegate-1",
+			Recipient:     "@worker:old-server",
+			RecipientName: "worker-cr",
+			RecipientKind: "worker",
+			ActorRole:     authpkg.RoleTeamLeader,
+			ActorName:     "lead-cr",
+			Team:          "alpha",
+		},
+	}
+	h.advance(t.Context(), &d, func() error { return nil })
+	if d.Status != "failed" || !strings.Contains(d.Error, "Team Leader reassignment") {
+		t.Fatalf("running delivery status = %q, error = %q", d.Status, d.Error)
+	}
+	if d.Event.Recipient != "@worker:old-server" || d.NativeID != "matrix:$assignment" {
+		t.Fatalf("running delivery lost its original recipient or execution: %q, %q", d.Event.Recipient, d.NativeID)
+	}
+}
+
 // TestUnknownRecipientStaysIgnored keeps the legacy outcome for a recipient
 // that no registered worker answers to: there is nothing to surface and
 // nowhere to reassign.

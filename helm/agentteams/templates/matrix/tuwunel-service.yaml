@@ -1,4 +1,4 @@
-{{- if eq .Values.matrix.provider "tuwunel" }}
+{{- if and (eq .Values.matrix.provider "tuwunel") (eq .Values.matrix.mode "managed") }}
 {{- $comp := dict "root" . "component" "tuwunel" }}
 apiVersion: v1
 kind: Service

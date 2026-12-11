@@ -24,6 +24,44 @@ grep -q 'name: agentteams-controller' "${render}"
 grep -q 'app.kubernetes.io/name: agentteams' "${render}"
 
 echo "PASS: AgentTeams Helm release renders canonical resource names"
+
+grep -qF '# Source: agentteams/templates/matrix/tuwunel-statefulset.yaml' "${render}"
+grep -qF '# Source: agentteams/templates/matrix/tuwunel-service.yaml' "${render}"
+
+MATRIX_ARGS=("${COMMON_ARGS[@]}" --set matrix.mode=existing --set matrix.appservice.enabled=false)
+MATRIX_CONNECTION_ARGS=(
+    --set matrix.internalURL=https://matrix-api.example.test
+    --set matrix.serverName=matrix.example.test
+)
+helm template agentteams "${CHART}" "${MATRIX_ARGS[@]}" "${MATRIX_CONNECTION_ARGS[@]}" > "${upg_render}"
+if grep -qF '# Source: agentteams/templates/matrix/tuwunel-' "${upg_render}"; then
+    echo "FAIL: existing Matrix must not render Tuwunel resources"
+    exit 1
+fi
+grep -A1 'name: AGENTTEAMS_MATRIX_URL' "${upg_render}" | grep -qF 'value: "https://matrix-api.example.test"'
+grep -A1 'name: AGENTTEAMS_MATRIX_DOMAIN' "${upg_render}" | grep -qF 'value: "matrix.example.test"'
+grep -qF 'AGENTTEAMS_MATRIX_APPSERVICE_ENABLED: "false"' "${upg_render}"
+grep -qF 'AGENTTEAMS_MATRIX_REGISTRATION_TOKEN: "test"' "${upg_render}"
+grep -qF 'AGENTTEAMS_ADMIN_PASSWORD: "test"' "${upg_render}"
+echo "PASS: existing Matrix wires the Controller to the external homeserver"
+
+check_existing_matrix_error() {
+    local expected="$1"
+    shift
+    if helm template agentteams "${CHART}" "${MATRIX_ARGS[@]}" "${MATRIX_CONNECTION_ARGS[@]}" "$@" > /dev/null 2> "${drift_err}"; then
+        echo "FAIL: existing Matrix rendered without the expected validation: ${expected}"
+        exit 1
+    fi
+    grep -Fq "${expected}" "${drift_err}" || { cat "${drift_err}"; exit 1; }
+}
+
+check_existing_matrix_error 'matrix.appservice.enabled=false' --set matrix.appservice.enabled=true
+check_existing_matrix_error 'matrix.internalURL must be an HTTP(S) origin' --set matrix.internalURL=
+check_existing_matrix_error 'matrix.serverName is required' --set matrix.serverName=
+check_existing_matrix_error 'credentials.registrationToken is required' --set credentials.registrationToken=
+check_existing_matrix_error 'credentials.adminPassword is required' --set credentials.adminPassword=
+echo "PASS: existing Matrix requires its connection and registration configuration"
+
 grep -A1 'name: AGENTTEAMS_DEFAULT_WORKER_RUNTIME' "${render}" | grep -q 'value: "codex"'
 grep -A1 'name: AGENTTEAMS_MANAGER_SPEC' "${render}" | grep -qF '\"runtime\":\"qwenpaw\"'
 echo "PASS: fresh Helm defaults keep QwenPaw Manager and Codex Workers independent"

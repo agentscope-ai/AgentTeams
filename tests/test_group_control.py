@@ -202,3 +202,20 @@ def test_task_control_requires_a_current_task_and_its_authorized_operator():
         ledger.accept.assert_not_called()
         assert run.claim(raw)["action"] == "stop"
     ledger.recovery.tools_current.assert_called_with(identity, verification=True)
+
+
+def test_group_attachment_retains_its_media_when_the_turn_ends():
+    agent = "@worker:test"
+    source = {"type": "com.agentteams.group_control", "event_id": "$upload", "sender": "@admin:test",
+              "content": {"version": 1, "action": "steer", "msgtype": "m.image",
+                          "targets": [{"agent_id": agent, "run_id": "active"}], "body": "diagram.png",
+                          "url": "mxc://matrix.test/diagram", "info": {"mimetype": "image/png"}}}
+    assert group_control_target(source, agent) == {"action": "steer", "run_id": "active",
+        "body": "diagram.png", "filename": "diagram.png", "kind": "image",
+        "mxc_url": "mxc://matrix.test/diagram", "mimetype": "image/png"}
+    promoted = dispatch_input({"input": source, "promoted_for": agent})
+    assert promoted["input"]["type"] == "m.room.message"
+    assert promoted["input"]["content"]["msgtype"] == "m.image"
+    assert promoted["input"]["content"]["url"] == "mxc://matrix.test/diagram"
+    source["content"]["url"] = "https://example.test/diagram"
+    assert group_control_target(source, agent) is None

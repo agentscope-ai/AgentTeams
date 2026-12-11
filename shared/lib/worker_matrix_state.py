@@ -33,8 +33,11 @@ def dispatch_input(record):
     source = record["input"]
     content = dict(source["content"])
     if source["type"] == GROUP_CONTROL_EVENT:
-        content = {"msgtype": "m.text", "body": content["body"],
+        message = {"msgtype": "m.text", "body": content["body"],
                    "m.mentions": {"user_ids": [record["promoted_for"]]}}
+        if content.get("msgtype") in {"m.image", "m.file"}:
+            message.update({key: content[key] for key in ("msgtype", "url", "info", "filename") if key in content})
+        content = message
     else:
         content.pop("com.agentteams.control", None)
     return {**record, "input": {**source, "type": "m.room.message", "content": content}}

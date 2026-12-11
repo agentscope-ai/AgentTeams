@@ -170,6 +170,52 @@ func coordinationPayload(e coordinationEvent) map[string]any {
 	}
 	return map[string]any{"user_id": user, "session_id": coordinationSession(e), "input": []any{map[string]any{"role": "user", "content": []any{map[string]any{"type": "text", "text": text}}}}, "channel_meta": meta, "request_context": map[string]any{"teamharness_coordination": meta}}
 }
+
+// coordinationRecipientIdentity returns the durable canonical recipient name of
+// a queued coordination event: the persisted recipient_name, or - for events
+// queued before recipient_name existed - the Matrix localpart of the recipient.
+// It returns "" when neither form names a worker safely.
+func coordinationRecipientIdentity(e coordinationEvent) string {
+	if e.RecipientName != "" {
+		return e.RecipientName
+	}
+	if !strings.HasPrefix(e.Recipient, "@") {
+		return ""
+	}
+	body := strings.TrimPrefix(e.Recipient, "@")
+	name, _, ok := strings.Cut(body, ":")
+	if !ok || name == "" || strings.ContainsAny(name, "@/\\ ") {
+		return ""
+	}
+	return name
+}
+
+// recipientIdentityDrifted reports whether the queued event's full Matrix user
+// id is stale for the same registered worker: the durable identity (persisted
+// recipient_name, or for legacy events the Matrix localpart) still resolves to
+// a registered Worker whose current Status.MatrixUserID differs from the
+// queued full id. @worker-a:old-server and @worker-a:new-server are different
+// Matrix accounts even when the registered name stays the same, so such a
+// delivery is stopped and surfaced instead of being replayed onto the new
+// account. It returns the Worker's current Matrix user id when drifted.
+func (h *CoordinationHandler) recipientIdentityDrifted(ctx context.Context, queued coordinationEvent) (string, bool) {
+	if queued.RecipientKind != "" && queued.RecipientKind != "worker" {
+		return "", false
+	}
+	identity := coordinationRecipientIdentity(queued)
+	if identity == "" || identity == queued.Recipient {
+		return "", false
+	}
+	w, err := h.worker(ctx, identity)
+	if err != nil {
+		return "", false
+	}
+	if w.Status.MatrixUserID == "" || w.Status.MatrixUserID == queued.Recipient {
+		return "", false
+	}
+	return w.Status.MatrixUserID, true
+}
+
 func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelivery, persist func() error) {
 	if d.Event.Kind == "assistant_digest" {
 		h.advanceAssistant(ctx, d)
@@ -187,16 +233,53 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 			return
 		}
 	}
-	e, err := h.resolve(ctx, d.Event, &authpkg.CallerIdentity{Role: d.Event.ActorRole, Username: d.Event.ActorName, Team: d.Event.Team})
-	if err != nil && !errors.Is(err, errCoordinationRejected) {
-		d.Error = "canonical routing unavailable"
+	caller := &authpkg.CallerIdentity{Role: d.Event.ActorRole, Username: d.Event.ActorName, Team: d.Event.Team}
+	e, err := h.resolve(ctx, d.Event, caller)
+	if err != nil {
+		if errors.Is(err, errCoordinationRejected) {
+			// A Worker's Matrix user id can change while its registered name
+			// stays the same (domain migration, Worker CR recreation). The
+			// queued event stays bound to the old full Matrix user id, and
+			// @worker-a:old-server and @worker-a:new-server are different
+			// Matrix accounts: replaying the delivery onto the new account
+			// could hand an existing assignment to an account that was
+			// never assigned that task. Stop the old delivery and surface
+			// the failure (the outbox projects it into the room) so the
+			// Team Leader can reassign the affected execution node through
+			// the amendment flow; only that new dispatch may target the
+			// new account.
+			if current, drifted := h.recipientIdentityDrifted(ctx, d.Event); drifted {
+				d.Status = "failed"
+				d.Error = fmt.Sprintf("recipient Matrix user identity changed from %s to %s; delivery stopped pending Team Leader reassignment", d.Event.Recipient, current)
+			} else {
+				d.Status = "ignored"
+				d.Error = "recipient or execution identity changed"
+			}
+		} else {
+			d.Error = "canonical routing unavailable"
+		}
 		return
 	}
-	if err != nil || e.Recipient != d.Event.Recipient {
-		d.Status = "ignored"
-		d.Error = "recipient or execution identity changed"
-		return
+	if e.Recipient != d.Event.Recipient {
+		// resolve() rewrites the recipient from the registered worker's
+		// current Status.MatrixUserID. A queued full Matrix user id that no
+		// longer matches is identity drift, not a refresh: stop it and
+		// surface it for the Team Leader instead of auto-redelivering to a
+		// different Matrix account. A durable recipient given as a plain
+		// name still canonicalizes to the registered full id.
+		if strings.HasPrefix(d.Event.Recipient, "@") {
+			if current, drifted := h.recipientIdentityDrifted(ctx, d.Event); drifted {
+				d.Status = "failed"
+				d.Error = fmt.Sprintf("recipient Matrix user identity changed from %s to %s; delivery stopped pending Team Leader reassignment", d.Event.Recipient, current)
+			} else {
+				d.Status = "ignored"
+				d.Error = "recipient or execution identity changed"
+			}
+			return
+		}
+		d.Event.Recipient = e.Recipient
 	}
+	d.Event.RecipientName = e.RecipientName
 	d.Event.ActorName = e.ActorName
 	p, t, err := h.state(ctx, e)
 	if err != nil {

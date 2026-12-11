@@ -34,9 +34,27 @@ Matrix message `content['org.agentteams.run']`:
 | Field | Type | Required | Notes |
 |---|---|---|---|
 | `version` | `"1"` \| `"0"` \| absent | no | `"0"`/absent = legacy lenient shape; `"1"` = normalized shape. Any other value = unknown version → the parser returns `undefined` and the caller falls back to the text heuristics |
-| `run_id` | string | no | correlates the messages of one run (reserved in v1) |
+| `run_id` | string | no | correlates the messages of one run, including its continuation segments |
 | `step_id` | string | no | current step within a run (reserved in v1) |
-| `blocks` | Block[] | yes | see below |
+| `supplement_event_id` | string | no | Matrix event ID of the accepted human input that opens this segment |
+| `supplement_ack` | boolean | no | marks the public, contextual introduction of a continuation segment |
+| `blocks` | Block[] | for structured blocks | omit on a plain-text final reply that only carries segment metadata |
+
+### Continuing an active run
+
+Start a segment when the active runtime accepts a human supplement. Keep the same
+`run_id` and tag the next progress and final reply with `supplement_event_id`.
+A tool keeps the segment assigned when it first started. Its completion or
+later edits update that original card even when a new segment has opened.
+
+If a contextual transition is available, emit one public `text` block with
+`supplement_ack: true`, a reply relation targeting the supplement, and
+`org.agentteams.progress_only: true`. Generate its content from the original
+request, the latest human input, and the current progress. Use the runtime's
+public commentary when available, or a text-only generation with no tools or
+side effects. A timeout or missing commentary leaves the transition out and
+lets the existing run proceed. Treat the transition as presentation only.
+The original input receipt, task identity, and authorization stay independent.
 
 ## 3. Blocks (`type`-discriminated union)
 

@@ -170,21 +170,31 @@ func TestBackendConfigsIncludeQwenPawWorkerImage(t *testing.T) {
 }
 
 func TestBackendConfigsResolveCodexWorkerImage(t *testing.T) {
-	for _, image := range []string{"", "example.test/codex:custom"} {
-		t.Run(image, func(t *testing.T) {
-			t.Setenv("AGENTTEAMS_CODEX_WORKER_IMAGE", image)
+	const repository = "higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-harness-codex"
+	tests := []struct {
+		name    string
+		version string
+		image   string
+		want    string
+	}{
+		{name: "release", version: "v1.3.0", want: repository + ":v1.3.0"},
+		{name: "preview", version: "v1.3.0-rc.1", want: repository + ":v1.3.0-rc.1"},
+		{name: "development", version: "dev", want: repository + ":v1.2.9"},
+		{name: "local build", version: "local-20261211", want: repository + ":v1.2.9"},
+		{name: "explicit override", version: "v1.3.0", image: "example.test/codex:custom", want: "example.test/codex:custom"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("AGENTTEAMS_CODEX_WORKER_IMAGE", tt.image)
 			cfg := LoadConfig()
-			want := image
-			if want == "" {
-				want = "higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-harness-codex:v1.2.8"
-			}
+			cfg.Version = tt.version
 			for name, got := range map[string]string{
 				"docker":  cfg.DockerConfig().CodexWorkerImage,
 				"k8s":     cfg.K8sConfig().CodexWorkerImage,
 				"sandbox": cfg.SandboxConfig().CodexWorkerImage,
 			} {
-				if got != want {
-					t.Errorf("%s CodexWorkerImage = %q, want %q", name, got, want)
+				if got != tt.want {
+					t.Errorf("%s CodexWorkerImage = %q, want %q", name, got, tt.want)
 				}
 			}
 		})

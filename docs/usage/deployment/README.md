@@ -20,7 +20,7 @@ If an AI agent is doing the setup, use the [SETUP playbook](setup-playbook.md): 
 - Verify health: Dashboard reachable, Manager ready, `/healthz` / `/readyz` for the data-plane service.
 - Continue with the [Dashboard guide](../dashboard.md), then the [Manager guide](../manager-guide.md) and [Worker guide](../worker-guide.md).
 - Local install details, non-interactive flags and uninstall: [install/README.md](../../../install/README.md).
-- Upgrade/rollback notes: Helm `helm upgrade --install` for Kubernetes; the installer can be re-run for local upgrades.
+- Upgrade notes: Helm `helm upgrade --install` for Kubernetes; the installer can be re-run for local upgrades.
 
 ## Troubleshooting
 

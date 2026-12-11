@@ -101,8 +101,7 @@ class WorkerMatrix:
                         or source.get("sender") == own or "com.agentteams.control" in content
                         or "com.agentteams.answer" in content or "org.agentteams.coordination" in content
                         or content.get("org.agentteams.progress_only")
-                        or (isinstance(relation, dict) and relation.get("rel_type") == "m.replace")
-                        or content.get("msgtype") not in {"m.text", "m.image", "m.file", "m.audio", "m.video"}):
+                        or (isinstance(relation, dict) and relation.get("rel_type") == "m.replace")):
                     continue
                 room, event_id = item["room_id"], item["event_id"]
                 if matrix_event_key(room, event_id) in pending:

@@ -25,7 +25,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss/ossfake"
 )
 
-// assertStorageUnavailable pins the D1 contract: 503 with the stable
+// assertStorageUnavailable pins the contract: 503 with the stable
 // machine-readable body, and explicitly not the 404 (absence) or 500
 // (server fault) the same fault used to surface as.
 func assertStorageUnavailable(t *testing.T, rec *httptest.ResponseRecorder, what string) {

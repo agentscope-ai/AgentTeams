@@ -246,7 +246,7 @@ func TestModelAccessWorkerNotFoundAndCrossTeam(t *testing.T) {
 		t.Fatalf("missing worker: expected 404, got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	// Human probing a worker outside accessibleTeams -> 404 (W8).
+	// Human probing a worker outside accessibleTeams -> 404 .
 	rec = httptest.NewRecorder()
 	h.GetModelAccess(rec, maReq(t, "/api/v1/model-access?worker=w2", alice))
 	if rec.Code != http.StatusNotFound {
@@ -516,7 +516,7 @@ func TestModelAccess_L3HumanReadOnly(t *testing.T) {
 // TestModelAccess_HumanWriteEntryConsistency: the preview and the real write
 // entry agree. An L2 human of the worker's team previews coding-cli
 // canEdit=true (writeVia direct), then writes the CLI settings (200) and
-// reads the merged value back. A cross-team human is hidden as 404 (W8) and
+// reads the merged value back. A cross-team human is hidden as 404 and
 // no write lands. (The model fields stay L1-only in this release, so the
 // coding-CLI settings surface is the one a human actually writes.)
 func TestModelAccess_HumanWriteEntryConsistency(t *testing.T) {
@@ -606,7 +606,7 @@ func TestModelAccess_HumanWriteEntryConsistency(t *testing.T) {
 		t.Errorf("read-back settings = %v, want model=m-dave + keepme=1", readBack.Settings)
 	}
 
-	// 4) Cross-team human: hidden as 404 (W8), state unchanged.
+	// 4) Cross-team human: hidden as 404 , state unchanged.
 	erin := &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "erin", Teams: []string{"beta"}}
 	erinReq := withCaller(codingCliRequest(http.MethodPut, "/api/v1/workers/w1/coding-cli/qwen-code/settings", `{"model":"m-erin"}`, "name", "w1", "cli", "qwen-code"), erin)
 	rec = httptest.NewRecorder()

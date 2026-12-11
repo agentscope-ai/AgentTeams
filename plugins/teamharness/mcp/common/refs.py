@@ -1,4 +1,4 @@
-# Cross-copy name binding for the teamharness MCP package (W1-a2, issue #1451 P6)
+# Cross-copy name binding for the teamharness MCP package (-a2, issue #1451 P6)
 from __future__ import annotations
 
 from typing import Any

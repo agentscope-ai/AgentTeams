@@ -236,7 +236,7 @@ func (h *ResourceHandler) CreateWorker(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, http.StatusConflict, "team leaders cannot create Worker resources")
 		return
 	}
-	// Create-grant (PR-B1 §2.1): an L1 create carries the chosen model into
+	// Create-grant (PR- §2.1): an L1 create carries the chosen model into
 	// the worker's implicit grant list before the object exists.
 	if caller != nil &&
 		(caller.Role == authpkg.RoleAdmin || caller.Role == authpkg.RoleManager) &&
@@ -286,9 +286,9 @@ func (h *ResourceHandler) GetWorker(w http.ResponseWriter, r *http.Request) {
 		// Scoped readers (team leaders or humans) may only fetch workers in
 		// the teams they control; L3 (worker-scoped) humans may additionally
 		// fetch exactly their assigned workers (standalone or team members).
-		// W8: return 404 (not 403) so scoped callers cannot probe worker
+		// return 404 (not 403) so scoped callers cannot probe worker
 		// existence by name — consistent with the project enumeration fix
-		// (W4).
+		// .
 		caller := authpkg.CallerFromContext(r.Context())
 		if caller != nil &&
 			(caller.Role == authpkg.RoleTeamLeader || caller.Role == authpkg.RoleHuman) &&
@@ -733,7 +733,7 @@ func (h *ResourceHandler) UpdateWorker(w http.ResponseWriter, r *http.Request) {
 			worker.Spec.State = req.State
 		}
 
-		// Update-grant (PR-B1 §2.1): an L1 model/provider change appends the
+		// Update-grant (PR- §2.1): an L1 model/provider change appends the
 		// resulting pair to the worker's implicit grant list.
 		if caller != nil &&
 			(caller.Role == authpkg.RoleAdmin || caller.Role == authpkg.RoleManager) &&
@@ -890,9 +890,9 @@ func (h *ResourceHandler) GetTeam(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Scoped readers (team leaders or L2 humans) may only fetch the teams
-	// they control. W8: return 404 (not 403) so scoped callers cannot probe
+	// they control. return 404 (not 403) so scoped callers cannot probe
 	// team existence by name — consistent with the project enumeration fix
-	// (W4). The team exists but is out of scope, so it is hidden the same
+	// . The team exists but is out of scope, so it is hidden the same
 	// way a non-existent team is.
 	if caller := authpkg.CallerFromContext(r.Context()); caller != nil &&
 		(caller.Role == authpkg.RoleTeamLeader || caller.Role == authpkg.RoleHuman) &&
@@ -2233,7 +2233,7 @@ func (h *ResourceHandler) findTeamForMember(ctx context.Context, name string) (s
 }
 
 // checkScopedWorkerUpdate enforces the scoped write boundary on worker
-// updates for L2 humans (#1220 §5/§9, B2). Team leaders cannot write resource
+// updates for L2 humans (#1220 §5/§9,). Team leaders cannot write resource
 // configuration, including when this handler is used without middleware.
 // L2 humans may touch only the non-sensitive surfaces: skills (public-catalog assignment)
 // and mcpServers — the gateway credential is attached at generation time
@@ -2243,13 +2243,13 @@ func (h *ResourceHandler) findTeamForMember(ctx context.Context, name string) (s
 // (arbitrary external registries whose source URIs may embed tokens) is
 // gated on the external_sources capability; team leaders are
 // service-account scoped and never carry it. The model slot is grant-gated
-// for L2 humans (PR-B1 §2.3: value-changing writes are checked against the
+// for L2 humans (PR- §2.3: value-changing writes are checked against the
 // caller's effective grant set; team leaders stay hard-forbidden).
 // Everything else (image, identity, resources, ...) is the team owner's /
 // admin's domain.
 // The worker must be a member of one of the caller's accessibleTeams —
 // standalone workers are hidden from scoped readers (ListWorkers), so they
-// are hidden here as well (404 keeps the endpoint probe-resistant, W8).
+// are hidden here as well (404 keeps the endpoint probe-resistant,).
 // The middleware still carries the ActionUpdate+requireSameTeam scope; this
 // handler is the field-level boundary (same pattern as the #1216 approval
 // proxy — the middleware cannot parse the request body).
@@ -2267,7 +2267,7 @@ func (h *ResourceHandler) checkScopedWorkerUpdate(ctx context.Context, caller *a
 	// Out-of-scope workers are hidden from L2 readers on the read path
 	// (GET → 404, LIST → filtered). The update path must not reopen that
 	// probe surface: a 403 here would let a scoped human enumerate workers
-	// it cannot see and learn which team owns them (W8).
+	// it cannot see and learn which team owns them .
 	if !caller.TeamMatches(team.Name) {
 		return http.StatusNotFound, "worker: not found"
 	}
@@ -2283,7 +2283,7 @@ func (h *ResourceHandler) checkScopedWorkerUpdate(ctx context.Context, caller *a
 	}
 	// model / subagentModel: for team leaders the model slot remains a
 	// decision-layer field owned by the team owner / admin (L1). For L2
-	// humans it is grant-gated instead (PR-B1 §2.3): only a value change is
+	// humans it is grant-gated instead (PR- §2.3): only a value change is
 	// checked against the caller's effective set, so identical writes pass —
 	// enforced in checkHumanModelUpdate, not in this forbidden list.
 	if caller.Role != authpkg.RoleHuman {
@@ -2329,7 +2329,7 @@ func (h *ResourceHandler) checkScopedWorkerUpdate(ctx context.Context, caller *a
 	if req.LlmAcquireTimeout != nil {
 		forbidden = append(forbidden, "llmAcquireTimeout")
 	}
-	// modelProvider is grant-gated for L2 humans too (PR-B1 §2.3): it must
+	// modelProvider is grant-gated for L2 humans too (PR- §2.3): it must
 	// travel with model (model_pair_required), so it never lands in this
 	// forbidden list for humans — checkHumanModelUpdate owns both outcomes.
 	if req.ModelProvider != nil && caller.Role != authpkg.RoleHuman {
@@ -2388,7 +2388,7 @@ func (h *ResourceHandler) checkScopedWorkerUpdate(ctx context.Context, caller *a
 		return http.StatusBadRequest,
 			"L2 humans and team leaders may only update the skills and mcpServers fields; model slots follow the caller's model grants (PR-B1); remoteSkills requires the external_sources capability; not allowed: " + strings.Join(forbidden, ", ")
 	}
-	// PR-B1 §2.3: an L2 human's model-slot write is grant-gated, with
+	// PR- §2.3: an L2 human's model-slot write is grant-gated, with
 	// same-value writes always allowed ("lock ≠ unavailable").
 	if caller.Role == authpkg.RoleHuman {
 		return h.checkHumanModelUpdate(ctx, caller, team, name, req)

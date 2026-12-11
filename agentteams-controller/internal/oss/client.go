@@ -62,7 +62,7 @@ var ErrStorageBucketUnavailable = errors.New("oss: bucket unavailable")
 // refused/reset/EOF, a transport timeout, or an HTTP 5xx / RequestTimeout
 // error body). The object's state is unknown, so callers must answer
 // "retry later" (HTTP 503 storage_unavailable), never "absent" (404 — a
-// sync client would delete its local copy, the D1 failure mode). It wraps
+// sync client would delete its local copy, the failure mode). It wraps
 // the underlying error with %w, keeping it reachable via errors.As.
 var ErrStorageUnavailable = errors.New("oss: storage unavailable")
 

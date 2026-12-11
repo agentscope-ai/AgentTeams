@@ -61,6 +61,21 @@ type Config struct {
 	PromptOriginPublicKey      string // Ed25519 public key of the trusted Harness prompt relay
 	PromptOriginPrivateKey     string // generated for the embedded signer, never accepted from a Worker
 
+	// Internal API: shared bearer for service→controller calls.
+	// Empty disables the /internal/v1 surface entirely.
+	InternalToken string
+	// ServiceURL is the agentteams-service root used for observation
+	// writeback. Empty disables the status pusher.
+	ServiceURL string
+
+	// TaskForge proxy (P0 controller-internal foundation): the
+	// /internal/v1/taskforge/* pass-through forwards to TaskForgeURL with
+	// Bearer TaskForgeToken. TaskForgeEnabled is derived at load time: true
+	// iff TaskForgeURL is non-empty. No public route exists yet.
+	TaskForgeURL     string
+	TaskForgeToken   string
+	TaskForgeEnabled bool
+
 	// Provider selection (driven by Helm values)
 	GatewayProvider string // "higress"     | "ai-gateway"
 	StorageProvider string // "minio" | "oss" | "s3"
@@ -294,6 +309,10 @@ func LoadConfig() *Config {
 		containerPrefix = resourcePrefix + "worker-"
 	}
 
+	// TaskForge proxy (P0): AGENTTEAMS_TASKFORGE_URL selects the upstream;
+	// the trailing slash is trimmed so suffix concatenation stays clean.
+	taskForgeURL := strings.TrimRight(os.Getenv("AGENTTEAMS_TASKFORGE_URL"), "/")
+
 	cfg := &Config{
 		KubeMode:        kubeMode,
 		DataDir:         dataDir,
@@ -315,6 +334,13 @@ func LoadConfig() *Config {
 		),
 		AuthTokenExpirationSeconds: int64(envOrDefaultInt("AGENTTEAMS_AUTH_TOKEN_EXPIRATION_SECONDS", int(backend.DefaultAuthTokenExpirationSeconds))),
 		PromptOriginPublicKey:      os.Getenv("AGENTTEAMS_PROMPT_ORIGIN_PUBLIC_KEY"),
+
+		InternalToken: os.Getenv("AGENTTEAMS_INTERNAL_TOKEN"),
+		ServiceURL:    os.Getenv("AGENTTEAMS_SERVICE_URL"),
+
+		TaskForgeURL:     taskForgeURL,
+		TaskForgeToken:   os.Getenv("AGENTTEAMS_TASKFORGE_INTERNAL_TOKEN"),
+		TaskForgeEnabled: taskForgeURL != "",
 
 		GatewayProvider: envOrDefault("AGENTTEAMS_GATEWAY_PROVIDER", "higress"),
 		StorageProvider: envOrDefault("AGENTTEAMS_STORAGE_PROVIDER", "minio"),

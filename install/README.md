@@ -1,4 +1,5 @@
-> The installation scripts are maintained in the [website repository](https://github.com/agentteams-group/agentteams-group.github.io). Use `https://agentteams.cloud/install.sh` or `https://agentteams.cloud/install.ps1`; no installer implementation is shipped in this repository.
+> The installation scripts are maintained in the [website repository](https://github.com/agentteams-group/agentteams-group.github.io).
+> Choosing between the local installer and Kubernetes Helm? Start with the [deployment entry index](../docs/usage/deployment/README.md). Use `https://agentteams.cloud/install.sh` or `https://agentteams.cloud/install.ps1`; no installer implementation is shipped in this repository.
 
 # AgentTeams Installation
 

@@ -34,6 +34,7 @@ OPENHUMAN_WORKER_IMAGE ?= $(REGISTRY)/$(REPO)/agentteams-harness-openhuman
 DEEPSEEK_HARNESS_WORKER_IMAGE ?= $(REGISTRY)/$(REPO)/agentteams-harness-deepseek
 OPENCLAW_BASE_IMAGE  ?= $(REGISTRY)/$(REPO)/openclaw-base
 CONTROLLER_IMAGE     ?= $(REGISTRY)/$(REPO)/agentteams-controller
+SERVICE_IMAGE        ?= $(REGISTRY)/$(REPO)/agentteams-service
 EMBEDDED_IMAGE       ?= $(REGISTRY)/$(REPO)/agentteams-embedded
 
 MANAGER_TAG        ?= $(MANAGER_IMAGE):$(VERSION)
@@ -45,6 +46,7 @@ OPENHUMAN_WORKER_TAG ?= $(OPENHUMAN_WORKER_IMAGE):$(VERSION)
 DEEPSEEK_HARNESS_WORKER_TAG ?= $(DEEPSEEK_HARNESS_WORKER_IMAGE):$(DEEPSEEK_HARNESS_WORKER_VERSION)
 OPENCLAW_BASE_TAG  ?= $(OPENCLAW_BASE_IMAGE):$(VERSION)
 CONTROLLER_TAG     ?= $(CONTROLLER_IMAGE):$(VERSION)
+SERVICE_TAG        ?= $(SERVICE_IMAGE):$(VERSION)
 EMBEDDED_TAG       ?= $(EMBEDDED_IMAGE):$(VERSION)
 
 # Local image names (no registry prefix, used by tests and install script)
@@ -57,6 +59,7 @@ LOCAL_OPENHUMAN_WORKER = agentteams/agentteams-harness-openhuman:$(VERSION)
 LOCAL_DEEPSEEK_HARNESS_WORKER = agentteams/agentteams-harness-deepseek:$(VERSION)
 LOCAL_OPENCLAW_BASE  = agentteams/openclaw-base:$(VERSION)
 LOCAL_CONTROLLER     = agentteams/agentteams-controller:$(VERSION)
+LOCAL_SERVICE        = agentteams/agentteams-service:$(VERSION)
 LOCAL_CONTROLLER_BUILD_IMAGE ?= $(LOCAL_CONTROLLER)
 LOCAL_EMBEDDED       = agentteams/agentteams-embedded:$(VERSION)
 
@@ -108,9 +111,9 @@ LINES          ?= 50
 
 # ---------- Phony targets ----------
 
-.PHONY: all build build-openclaw-base build-agentteams-controller build-embedded build-manager build-manager-qwenpaw build-worker build-hermes-worker build-openhuman-worker \
+.PHONY: all build build-openclaw-base build-agentteams-controller build-agentteams-service build-embedded build-manager build-manager-qwenpaw build-worker build-hermes-worker build-openhuman-worker \
         build-qwenpaw-worker build-deepseek-harness-worker \
-        tag push push-openclaw-base push-agentteams-controller push-embedded push-manager push-manager-qwenpaw push-worker push-hermes-worker push-openhuman-worker \
+        tag push push-openclaw-base push-agentteams-controller push-agentteams-service push-embedded push-manager push-manager-qwenpaw push-worker push-hermes-worker push-openhuman-worker \
         push-qwenpaw-worker push-deepseek-harness-worker push-openclaw-base-platform push-openclaw-base-manifest \
         push-native push-native-manager push-native-manager-qwenpaw push-native-worker push-native-hermes-worker push-native-openhuman-worker \
         push-native-qwenpaw-worker push-native-deepseek-harness-worker \
@@ -180,6 +183,12 @@ build-opencode-worker: build-agentteams-controller ## Build experimental OpenCod
 	docker build $(PLATFORM_FLAG) --build-context at=. $(DOCKER_BUILD_ARGS) \
 		--build-arg AGENTTEAMS_CONTROLLER_IMAGE=$(LOCAL_CONTROLLER_BUILD_IMAGE) \
 		-t $(LOCAL_OPENCODE_WORKER) $(OPENCODE_HARNESS_DIR)
+
+build-agentteams-service: ## Build agentteams-service image
+	@echo "==> Building agentteams-service image: $(LOCAL_SERVICE)"
+	docker build $(PLATFORM_FLAG) $(DOCKER_BUILD_ARGS) \
+		-t $(LOCAL_SERVICE) \
+		./agentteams-service/
 
 build-manager: build-worker ## Alias the shared OpenClaw Harness as the legacy Manager image
 	docker tag $(LOCAL_WORKER) $(LOCAL_MANAGER)
@@ -329,6 +338,16 @@ push-openclaw-base-manifest: ## Publish the completed OpenClaw base architecture
 		$(OPENCLAW_BASE_TAG)-amd64 $(OPENCLAW_BASE_TAG)-arm64
 
 push-agentteams-controller: buildx-setup stage-agent-assets ## Build + push multi-arch agentteams-controller image
+
+push-agentteams-service: buildx-setup ## Build + push multi-arch agentteams-service image
+	@echo "==> Building + pushing multi-arch agentteams-service: $(SERVICE_TAG) [$(MULTIARCH_PLATFORMS)]"
+	docker buildx build \
+		--platform $(MULTIARCH_PLATFORMS) \
+		--push \
+		-t $(SERVICE_TAG) \
+		./agentteams-service/
+
+push-agentteams-controller: buildx-setup ## Build + push multi-arch agentteams-controller image
 	@echo "==> Building + pushing multi-arch agentteams-controller: $(CONTROLLER_TAG) [$(MULTIARCH_PLATFORMS)]"
 ifeq ($(IS_PODMAN),1)
 	-podman manifest rm $(CONTROLLER_TAG) 2>/dev/null

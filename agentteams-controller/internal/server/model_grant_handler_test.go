@@ -17,7 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
-// --- PR-B1: grant-based enforcement on the write paths ---
+// --- PR-: grant-based enforcement on the write paths ---
 
 // grantRigWith builds a ResourceHandler over:
 //   - team alpha-team (leader alpha-lead, worker alpha-dev, Model qwen3.5-plus)
@@ -350,7 +350,7 @@ func TestModelGrant_L1CreateAndUpdateAppendImplicitGrant(t *testing.T) {
 	}
 }
 
-// --- coding-CLI side (PR-B1 §2.3) ---
+// --- coding-CLI side (PR- §2.3) ---
 
 // cliGrantRig builds a CodingCliHandler over team-a / daily-carol with a
 // human "luo" whose worker-scope grant covers qwen-code with the given

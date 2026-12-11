@@ -608,7 +608,7 @@ def test_row5_r1_with_approval_accepted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, storage: None
 ) -> None:
     _enforce_on(monkeypatch)
-    # Both W2 gates pass: a pass review record AND a resolved approval
+    # Both gates pass: a pass review record AND a resolved approval
     # record carrying the server-written trusted-authority marker
     # (round 4: resolvedRole="human" — written only by the authorized
     # close path — plus a human channel and a decider account that
@@ -708,7 +708,7 @@ def test_row7_fail_verdict_blocks_accept(
 def test_enforce_off_fail_verdict_does_not_block(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, storage: None
 ) -> None:
-    # Switch off: the pre-W2 behaviour, a fail review is advisory only.
+    # Switch off: the pre- behaviour, a fail review is advisory only.
     _write_submitted_task(
         tmp_path,
         submitted_by="worker:alice",

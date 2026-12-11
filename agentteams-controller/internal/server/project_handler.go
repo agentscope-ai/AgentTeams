@@ -73,7 +73,7 @@ func NewProjectHandler(c client.Client, namespace string, o oss.StorageClient, m
 // (connection fault, transport timeout, HTTP 5xx) — the object's state is
 // unknown — so the caller must get the stable 503 storage_unavailable body
 // ("retry later") and never absence (404 — a sync client would delete its
-// local copy, the D1 failure mode) or a server fault (500). Every other
+// local copy, the failure mode) or a server fault (500). Every other
 // error keeps the endpoint's original status and message, so no non-
 // availability semantics change.
 func writeProjectStorageError(w http.ResponseWriter, err error, status int, message string) {
@@ -299,7 +299,7 @@ type workflowResponse struct {
 	// TasksDetail is populated only when ?includeTasks=true; otherwise it is
 	// omitted so the default workflow response stays lightweight.
 	TasksDetail []taskDetail `json:"tasks_detail,omitempty"`
-	// W2: human-intervention audit fields.
+	// human-intervention audit fields.
 	UpdatedBy   string `json:"updated_by,omitempty"`
 	UpdatedAt   string `json:"updated_at,omitempty"`
 	PauseReason string `json:"pause_reason,omitempty"`
@@ -792,7 +792,7 @@ func (h *ProjectHandler) listProjects(w http.ResponseWriter, r *http.Request, ta
 	// crToEffective expands to the effective storage names too.
 	accessible := callerAccessiblePrefixes(caller, crToEffective)
 
-	// W7: collect all candidate keys first, then fetch meta.json concurrently.
+	// collect all candidate keys first, then fetch meta.json concurrently.
 	// Each GetObject is a separate mc subprocess, so N projects would
 	// otherwise pay N process spawns serially. A small worker pool collapses
 	// that to ~ceil(N/concurrency) rounds.
@@ -859,12 +859,12 @@ func (h *ProjectHandler) listProjects(w http.ResponseWriter, r *http.Request, ta
 			if errors.Is(res.err, os.ErrNotExist) {
 				continue // project dir without meta.json yet; skip, not 500
 			}
-			// W5: a single project read failure must not fail the whole
+			// a single project read failure must not fail the whole
 			// list (one bad/transient object would 500 everything else);
 			// per-object data failures are skipped like malformed meta.
 			// Exception: a store-availability fault means the store did not
 			// answer at all — the unread meta.json's state is unknown, and a
-			// list that omits it would read as "absent" (the D1 failure mode
+			// list that omits it would read as "absent" (the failure mode
 			// oss.ErrStorageUnavailable exists to prevent). List-level
 			// failures (ListObjects above) and per-object faults alike
 			// answer 503 storage_unavailable; the flag makes the whole list
@@ -973,7 +973,7 @@ func (h *ProjectHandler) GetProjectWorkflow(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	meta, team := match.meta, match.team
-	// W4: hide project existence from scoped callers (L2 / team leader) who
+	// hide project existence from scoped callers (L2 / team leader) who
 	// do not own this project. resolveProjectMeta scans all prefixes, so a
 	// cross-team project is found; returning 403 would let callers enumerate
 	// other teams' project ids. Return 404 to hide existence (same as a
@@ -1196,7 +1196,7 @@ func (h *ProjectHandler) buildWorkflow(meta *projectMeta, team string, includeTa
 		}
 	}
 
-	// W1: a paused project is a human interrupt in LangGraph terms — the
+	// a paused project is a human interrupt in LangGraph terms — the
 	// workflow is suspended awaiting a human decision (resume). Surfacing it
 	// as an interrupt (in addition to status=paused) lets consumers show
 	// "paused by human" without parsing project status separately. The
@@ -1277,7 +1277,7 @@ func (h *ProjectHandler) buildWorkflow(meta *projectMeta, team string, includeTa
 // TaskMeta is read only from the project's owning scope:
 // teams/{team}/shared/tasks/{id}/meta.json for team projects, or
 // shared/tasks/{id}/meta.json for standalone projects. Reads are concurrent
-// (W7 pattern) so N tasks cost ~ceil(N/8) storage rounds instead of N serial
+// (pattern) so N tasks cost ~ceil(N/8) storage rounds instead of N serial
 // reads.
 func (h *ProjectHandler) readTasksDetail(meta *projectMeta, team string) ([]taskDetail, time.Time) {
 	// Collect unique task ids from the graph (project tasks, or loop tasks
@@ -1490,7 +1490,7 @@ func (h *ProjectHandler) GetTaskInspection(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	// W4: hide project existence from scoped callers who do not own this
+	// hide project existence from scoped callers who do not own this
 	// project (L2 / team leader). Same 404 semantics as GetProjectWorkflow.
 	if err := h.checkProjectAccess(caller, team, crToEffective); err != nil {
 		if _, ok := err.(*accessDeniedError); ok {
@@ -1612,7 +1612,7 @@ func (h *ProjectHandler) GetTaskArtifact(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	// W4: hide project existence from scoped callers who do not own this
+	// hide project existence from scoped callers who do not own this
 	// project (L2 / team leader). Same 404 semantics as GetProjectWorkflow.
 	if err := h.checkProjectAccess(caller, team, crToEffective); err != nil {
 		if _, ok := err.(*accessDeniedError); ok {
@@ -2167,7 +2167,7 @@ func (h *ProjectHandler) GetProjectSpawns(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	// W4: hide existence from scoped callers who do not own this project.
+	// hide existence from scoped callers who do not own this project.
 	if err := h.checkProjectAccess(caller, team, crToEffective); err != nil {
 		if _, ok := err.(*accessDeniedError); ok {
 			httputil.WriteError(w, http.StatusNotFound, "project not found")
@@ -2299,7 +2299,7 @@ func openReadOnlySQLite(path string) (*sql.DB, error) {
 // non-SQLite db degrades to a non-200 status (never a 500). A store-
 // availability fault (oss.ErrStorageUnavailable) is reported through
 // storeErr so the caller answers 503 storage_unavailable — the db's state
-// is then unknown, not absent (a 404 would read as deletion, the D1
+// is then unknown, not absent (a 404 would read as deletion, the
 // failure mode).
 func (h *ProjectHandler) readSpawnMessages(ctx context.Context, worker, sessionID string, limit int) (spawnMessagesResponse, int, error) {
 	resp := spawnMessagesResponse{SessionID: sessionID, Messages: make([]spawnMessage, 0)}
@@ -2405,7 +2405,7 @@ func (h *ProjectHandler) GetProjectSpawnMessages(w http.ResponseWriter, r *http.
 	if !ok {
 		return
 	}
-	// W4: hide existence from scoped callers who do not own this project.
+	// hide existence from scoped callers who do not own this project.
 	if err := h.checkProjectAccess(caller, team, crToEffective); err != nil {
 		if _, ok := err.(*accessDeniedError); ok {
 			httputil.WriteError(w, http.StatusNotFound, "project not found")
@@ -3376,7 +3376,7 @@ func pauseSourcesContain(sources []string, source string) bool {
 // GetProjectMeta serves GET /api/v1/projects/{id}/meta: the stored meta.json
 // verbatim plus its ETag — the read half of the conditional commit pair
 // (PutProjectMeta requires that ETag as If-Match). Access rules are the same
-// as every other project read (W4: scoped callers see 404, never 403).
+// as every other project read (: scoped callers see 404, never 403).
 func (h *ProjectHandler) GetProjectMeta(w http.ResponseWriter, r *http.Request) {
 	pwc, failed := h.readProjectWriteContext(w, r)
 	if failed {
@@ -3452,7 +3452,7 @@ func (h *ProjectHandler) PutProjectMeta(w http.ResponseWriter, r *http.Request) 
 	// A worker may commit only the meta of a project in its own team; the
 	// global prefix resolves to team "" and is therefore unreachable for
 	// workers. Admin/manager skip (full access); team leaders and L2 humans
-	// were already scoped above by checkProjectAccess (W4: 404, never 403).
+	// were already scoped above by checkProjectAccess (: 404, never 403).
 	if caller := authpkg.CallerFromContext(r.Context()); caller != nil && caller.Role == authpkg.RoleWorker {
 		if !callerMatchesStorageTeam(caller, pwc.team, pwc.crToEffective) {
 			writeError(w, http.StatusForbidden, "worker can only commit the meta of a project in its own team")
@@ -3865,7 +3865,7 @@ func (h *ProjectHandler) readProjectWriteContext(w http.ResponseWriter, r *http.
 			break
 		}
 	}
-	// W4: hide project existence from scoped callers (L2 / team leader) who
+	// hide project existence from scoped callers (L2 / team leader) who
 	// do not own this project — same 404 semantics as GetProjectWorkflow.
 	if err := h.checkProjectAccess(caller, team, crToEffective); err != nil {
 		if _, ok := err.(*accessDeniedError); ok {

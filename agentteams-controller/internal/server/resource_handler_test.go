@@ -1291,7 +1291,7 @@ func TestListWorkers_L2Scoped(t *testing.T) {
 }
 
 // TestGetTeam_L2Scoped guards single-team fetch: an L2 human may only read a
-// team in its accessibleTeams; other teams are hidden (404, W8).
+// team in its accessibleTeams; other teams are hidden (404,).
 func TestGetTeam_L2Scoped(t *testing.T) {
 	scheme := newServerTestScheme(t)
 	alpha := &v1beta1.Team{}
@@ -1326,7 +1326,7 @@ func TestGetTeam_L2Scoped(t *testing.T) {
 
 // TestGetWorker_L2Scoped guards single-worker fetch: an L2 human may only read
 // workers in its accessible teams; other-team/standalone workers are hidden
-// (404, W8).
+// (404,).
 func TestGetWorker_L2Scoped(t *testing.T) {
 	scheme := newServerTestScheme(t)
 	alphaLead := &v1beta1.Worker{}
@@ -1363,7 +1363,7 @@ func TestGetWorker_L2Scoped(t *testing.T) {
 		t.Fatalf("own team worker status=%d, want 200; body=%s", rec.Code, rec.Body.String())
 	}
 
-	// Other team worker -> 404 (hidden, W8).
+	// Other team worker -> 404 (hidden,).
 	req2 := httptest.NewRequest(http.MethodGet, "/api/v1/workers/beta-dev", nil)
 	req2.SetPathValue("name", "beta-dev")
 	req2 = req2.WithContext(context.WithValue(req2.Context(), authpkg.CallerKeyForTest(), l2))
@@ -1373,7 +1373,7 @@ func TestGetWorker_L2Scoped(t *testing.T) {
 		t.Fatalf("other team worker status=%d, want 404 (W8: hide existence)", rec2.Code)
 	}
 
-	// Standalone worker -> 404 (hidden, W8).
+	// Standalone worker -> 404 (hidden,).
 	req3 := httptest.NewRequest(http.MethodGet, "/api/v1/workers/solo", nil)
 	req3.SetPathValue("name", "solo")
 	req3 = req3.WithContext(context.WithValue(req3.Context(), authpkg.CallerKeyForTest(), l2))
@@ -1386,7 +1386,7 @@ func TestGetWorker_L2Scoped(t *testing.T) {
 
 // TestGetWorker_L3Scoped guards single-worker fetch for L3 (worker-scoped)
 // humans: exactly the assigned workers are readable (team members and
-// standalone alike); everything else is hidden (404, W8).
+// standalone alike); everything else is hidden (404,).
 func TestGetWorker_L3Scoped(t *testing.T) {
 	scheme := newServerTestScheme(t)
 	alphaDev := &v1beta1.Worker{}
@@ -1430,7 +1430,7 @@ func TestGetWorker_L3Scoped(t *testing.T) {
 	if code := get("solo"); code != http.StatusOK {
 		t.Fatalf("assigned standalone worker status=%d, want 200", code)
 	}
-	// Unassigned worker in an uncontrolled team -> 404 (hidden, W8).
+	// Unassigned worker in an uncontrolled team -> 404 (hidden,).
 	if code := get("beta-dev"); code != http.StatusNotFound {
 		t.Fatalf("unassigned other-team worker status=%d, want 404 (W8)", code)
 	}

@@ -801,7 +801,14 @@ func (d *Deployer) InjectWorkerCoordination(ctx context.Context, req WorkerCoord
 		return err
 	}
 	agentPrefix := fmt.Sprintf("agents/%s", req.WorkerName)
-	existing, _ := d.oss.GetObject(ctx, agentPrefix+"/AGENTS.md")
+	// Tolerate a not-yet-provisioned worker (no AGENTS.md yet) but fail on a
+	// transient storage fault: an unreadable existing file must never be
+	// replaced by a coordination-only document (same pattern as
+	// SyncSoulTemplate below).
+	existing, err := d.oss.GetObject(ctx, agentPrefix+"/AGENTS.md")
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("read existing AGENTS.md: %w", err)
+	}
 	coordCtx := agentconfig.CoordinationContext{
 		WorkerName:         req.WorkerName,
 		Role:               "worker",
@@ -819,7 +826,14 @@ func (d *Deployer) InjectWorkerCoordination(ctx context.Context, req WorkerCoord
 // injects or updates the heartbeat configuration, and writes it back.
 func (d *Deployer) InjectHeartbeatConfig(ctx context.Context, req InjectHeartbeatRequest) error {
 	agentPrefix := fmt.Sprintf("agents/%s", req.WorkerName)
-	existing, _ := d.oss.GetObject(ctx, agentPrefix+"/openclaw.json")
+	// Tolerate a not-yet-provisioned leader (no openclaw.json yet) but fail on
+	// a transient storage fault: writing back after a failed read would drop
+	// the LLM provider/key/model config and leave only the heartbeat section
+	// (same pattern as SyncSoulTemplate and InjectChannelPolicy below).
+	existing, err := d.oss.GetObject(ctx, agentPrefix+"/openclaw.json")
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("read existing openclaw.json: %w", err)
+	}
 	updated := agentconfig.InjectHeartbeat(existing, req.Enabled, req.Every, req.Runtime)
 	return d.oss.PutObject(ctx, agentPrefix+"/openclaw.json", updated)
 }

@@ -5,12 +5,17 @@ import logging
 import time
 from itertools import zip_longest
 
-from task_recovery import RecoveryConflict
+from task_recovery import RecoveryConflict, RecoveryUnavailable
 
 MAX_HISTORY_EVENTS = 50
 HISTORY_PAGE_TIMEOUT_SECONDS = 8
 HISTORY_ROUND_TIMEOUT_SECONDS = 10
 MAX_HISTORY_PAGES_PER_ROUND = 8
+HISTORY_COMMIT_ATTEMPTS = 2
+# Gap fields a fetched page depends on. A live ingest that only advances the
+# sync cursor replaces the whole state ETag while leaving every one of them
+# equal, so an unchanged projection means the page is still committable.
+GAP_COMMIT_FIELDS = ("from_token", "until", "before", "boundary", "degraded", "deadline")
 log = logging.getLogger(__name__)
 
 
@@ -47,6 +52,63 @@ def _expired(gap):
     return bool(deadline and datetime.fromisoformat(deadline.replace("Z", "+00:00")) <= datetime.now(timezone.utc))
 
 
+def _gap_projection(gap):
+    return tuple((gap or {}).get(field) for field in GAP_COMMIT_FIELDS)
+
+
+def _owns_start(matrix, snapshot):
+    start = snapshot["state"]["active_start"]
+    return (start["instance_id"] == snapshot["instance_id"] and start["runtime"] == matrix.runtime
+            and snapshot["runtime"] == matrix.runtime and start["process_id"] == matrix.recovery.process)
+
+
+def _committed_elsewhere(gap, page, scanned):
+    """Recognize a page Core stored before the response to that write was lost."""
+    if not gap:
+        return False
+    if page.get("degraded"):
+        return gap.get("degraded") == page["degraded"]
+    return gap.get("from_token") == page["next_token"] and gap.get("scanned", 0) == scanned + page["scanned"]
+
+
+async def _commit_page(matrix, snapshot, gap, round_deadline, page):
+    """Commit one already fetched page across an unrelated concurrent write.
+
+    Pagination and classification run outside every lock, so the pre-fetch
+    snapshot is only a starting ETag and not a valid precondition afterwards.
+    Reload and re-verify the registered start plus the whole gap projection
+    before re-offering the very same page; a gap that really moved keeps its
+    stale-page rejection. Retries are bounded and stay inside the round budget.
+    """
+    expected, scanned = _gap_projection(gap), gap.get("scanned", 0)
+    for attempt in range(HISTORY_COMMIT_ATTEMPTS):
+        try:
+            return await asyncio.to_thread(matrix.backfill, snapshot, page)
+        except RecoveryUnavailable:
+            # The conditional write may have committed before its response was
+            # lost. Confirm that exact page instead of replaying it.
+            snapshot = await asyncio.to_thread(matrix.load)
+            stored = snapshot["state"]["rooms"].get(page["room_id"], {}).get("backfill", {}).get(page["gap_id"])
+            if not _committed_elsewhere(stored, page, scanned):
+                raise
+            return snapshot
+        except RecoveryConflict as error:
+            if attempt + 1 >= HISTORY_COMMIT_ATTEMPTS or time.monotonic() >= round_deadline:
+                raise
+            snapshot = await asyncio.to_thread(matrix.load)
+            if not _owns_start(matrix, snapshot):
+                raise RecoveryConflict("Worker changed during Matrix history recovery") from error
+            room = snapshot["state"]["rooms"].get(page["room_id"], {})
+            fresh = room.get("backfill", {}).get(page["gap_id"])
+            if (page["gap_id"] not in room.get("gaps", ()) or not gap_blocks_history(room, page["gap_id"])
+                    or _gap_projection(fresh) != expected
+                    or MAX_HISTORY_EVENTS - (fresh or {}).get("scanned", 0) < page["scanned"]
+                    or (_expired(fresh) and not page.get("degraded"))):
+                raise RecoveryConflict("Matrix history gap changed while its page was in flight") from error
+            log.warning("Matrix history revalidated %s %s after a concurrent state write (attempt %d)",
+                        page["room_id"], page["gap_id"], attempt + 1)
+
+
 async def backfill_round(matrix, fetch_page, prepare_inputs):
     """Use native decoding and policy with the Controller's pagination bounds.
 
@@ -56,8 +118,7 @@ async def backfill_round(matrix, fetch_page, prepare_inputs):
     """
     snapshot = await asyncio.to_thread(matrix.load)
     start = snapshot["state"]["active_start"]
-    if (start["instance_id"] != snapshot["instance_id"] or start["runtime"] != matrix.runtime
-            or snapshot["runtime"] != matrix.runtime or start["process_id"] != matrix.recovery.process):
+    if not _owns_start(matrix, snapshot):
         raise RecoveryConflict("Matrix history requires the registered Worker start")
     batches = [[(room_id, gap_id) for gap_id in room.get("gaps", ())]
                for room_id, room in snapshot["state"]["rooms"].items() if room.get("gaps")]
@@ -89,7 +150,7 @@ async def backfill_round(matrix, fetch_page, prepare_inputs):
             token = gap["from_token"]
             page = {"room_id": room_id, "gap_id": gap_id, "from_token": token}
             if _expired(gap):
-                snapshot = await asyncio.to_thread(matrix.backfill, snapshot,
+                snapshot = await _commit_page(matrix, snapshot, gap, deadline,
                     {**page, "next_token": "", "inputs": [], "scanned": 0, "degraded": "timeout"})
                 log.warning("Matrix history incomplete in %s: recovery deadline reached", room_id)
                 continue
@@ -106,7 +167,7 @@ async def backfill_round(matrix, fetch_page, prepare_inputs):
                 raise RecoveryConflict("Matrix history pagination repeated its token")
             inputs = await asyncio.wait_for(prepare_inputs(room_id, events, gap["until"]),
                 timeout=max(0.001, deadline - time.monotonic()))
-            snapshot = await asyncio.to_thread(matrix.backfill, snapshot,
+            snapshot = await _commit_page(matrix, snapshot, gap, deadline,
                 {**page, "next_token": next_token or "", "inputs": inputs, "scanned": len(events)})
             updated = snapshot["state"]["rooms"].get(room_id, {}).get("backfill", {}).get(gap_id) or {}
             if updated.get("degraded") or updated.get("boundary"):

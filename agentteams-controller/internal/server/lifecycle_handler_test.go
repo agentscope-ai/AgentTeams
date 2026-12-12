@@ -18,6 +18,50 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
+func TestLifecycleRejectsExternallyManagedWorker(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		handle func(*LifecycleHandler, http.ResponseWriter, *http.Request)
+	}{
+		{"sleep", (*LifecycleHandler).Sleep},
+		{"restart", (*LifecycleHandler).Restart},
+		{"ensure-ready", (*LifecycleHandler).EnsureReady},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			managed := false
+			running := "Running"
+			worker := &v1beta1.Worker{
+				ObjectMeta: metav1.ObjectMeta{Name: "external", Namespace: "default"},
+				Spec:       v1beta1.WorkerSpec{ContainerManaged: &managed, State: &running},
+				Status:     v1beta1.WorkerStatus{Phase: "Running"},
+			}
+			k8sClient := fake.NewClientBuilder().WithScheme(newLifecycleTestScheme(t)).
+				WithStatusSubresource(&v1beta1.Worker{}).WithObjects(worker).Build()
+			backendStub := &stubWorkerBackend{status: backend.StatusStopped}
+			handler := NewLifecycleHandler(k8sClient, backend.NewRegistry([]backend.WorkerBackend{backendStub}), "default")
+			handler.setReady("external", true)
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/workers/external/"+tc.name, nil)
+			req.SetPathValue("name", "external")
+			rec := httptest.NewRecorder()
+			tc.handle(handler, rec, req)
+
+			if rec.Code != http.StatusConflict {
+				t.Fatalf("expected conflict for externally managed worker, got %d: %s", rec.Code, rec.Body.String())
+			}
+			if backendStub.startCalls != 0 || backendStub.stopCalls != 0 || backendStub.statusCalls != 0 {
+				t.Fatalf("unexpected backend calls: starts=%d stops=%d status=%d", backendStub.startCalls, backendStub.stopCalls, backendStub.statusCalls)
+			}
+			var updated v1beta1.Worker
+			if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: "external", Namespace: "default"}, &updated); err != nil {
+				t.Fatalf("get worker: %v", err)
+			}
+			if updated.Spec.DesiredState() != "Running" || updated.Status.Phase != "Running" || !handler.isReady("external") {
+				t.Fatalf("externally managed worker was changed: spec=%s phase=%s ready=%t", updated.Spec.DesiredState(), updated.Status.Phase, handler.isReady("external"))
+			}
+		})
+	}
+}
+
 func TestLifecycleSleepSetsSleepingPhase(t *testing.T) {
 	scheme := newLifecycleTestScheme(t)
 	worker := &v1beta1.Worker{

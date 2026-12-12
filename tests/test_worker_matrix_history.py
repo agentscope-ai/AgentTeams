@@ -8,8 +8,9 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "shared/lib"))
-from task_recovery import RecoveryConflict
-from worker_matrix_history import backfill_round, history_blocking, history_scan_blocking
+from task_recovery import RecoveryConflict, RecoveryUnavailable
+from worker_matrix_history import (HISTORY_COMMIT_ATTEMPTS, backfill_round, history_blocking,
+                                   history_scan_blocking)
 
 
 def room(*ids):
@@ -83,9 +84,13 @@ def test_invalid_or_cyclic_pages_never_commit(end):
 
 def test_conflicting_old_page_cannot_be_relabelled_with_the_next_etag():
     matrix, snapshot = fixture({"!conflict:test": room("older"), "!valid:test": room("valid")})
+    raced = snapshot["state"]["rooms"]["!conflict:test"]["backfill"]["older"]
     save = matrix.backfill.side_effect
     def conflict_once(previous, page):
         if page["room_id"] == "!conflict:test":
+            # A competing writer really advanced this gap, it did not only move
+            # an unrelated cursor. The fetched page is therefore stale.
+            raced["from_token"] = "raced"
             snapshot["etag"] += 1
             raise RecoveryConflict("competing page")
         return save(previous, page)
@@ -93,9 +98,106 @@ def test_conflicting_old_page_cannot_be_relabelled_with_the_next_etag():
     fetch, prepare = AsyncMock(return_value=([], "next")), AsyncMock(return_value=[])
     failures = asyncio.run(backfill_round(matrix, fetch, prepare))
     assert set(failures) == {"!conflict:test"}
-    assert matrix.backfill.call_count == 2
+    assert isinstance(failures["!conflict:test"], RecoveryConflict)
+    assert [call.args[1]["room_id"] for call in matrix.backfill.call_args_list] == ["!conflict:test", "!valid:test"]
     assert matrix.backfill.call_args.args[0]["etag"] == 2
-    assert snapshot["state"]["rooms"]["!conflict:test"]["backfill"]["older"]["from_token"] == "older"
+    assert raced["from_token"] == "raced"
+
+
+def test_cursor_only_conflict_is_revalidated_and_commits_the_same_page():
+    """A live ingest that only moves the sync cursor must not lose the page."""
+    key, gap_id = "!main:test", "first"
+    matrix, snapshot = fixture({key: room(gap_id)})
+    save = matrix.backfill.side_effect
+    def conditional(previous, page):
+        if previous["etag"] != snapshot["etag"]:
+            raise RecoveryConflict("worker runtime state changed")
+        return save(previous, page)
+    matrix.backfill.side_effect = conditional
+    tokens = []
+    async def fetch(room_id, token, limit):
+        snapshot["etag"] += 1  # live ingest: cursor only, the gap is untouched
+        tokens.append(token)
+        return ["$a"], token + "-next"
+    prepare = AsyncMock(side_effect=lambda room_id, events, until: [{"event_id": event} for event in events])
+    for _ in range(5):
+        assert asyncio.run(backfill_round(matrix, fetch, prepare)) == {}
+    gap = snapshot["state"]["rooms"][key]["backfill"][gap_id]
+    assert tokens == ["first" + "-next" * round for round in range(5)]
+    assert gap["from_token"] == "first" + "-next" * 5 and gap["scanned"] == 5
+    assert matrix.backfill.call_count == 10  # one bounded retry per overlapping round
+    assert history_blocking(snapshot, key)
+
+
+def test_repeated_conflicts_stay_bounded_and_never_repaginate():
+    key, gap_id = "!main:test", "first"
+    matrix, snapshot = fixture({key: room(gap_id)})
+    def always_conflict(previous, page):
+        snapshot["etag"] += 1  # every attempt races with another state write
+        raise RecoveryConflict("worker runtime state changed")
+    matrix.backfill.side_effect = always_conflict
+    fetch, prepare = AsyncMock(return_value=(["$a"], "next")), AsyncMock(return_value=[])
+    failures = asyncio.run(backfill_round(matrix, fetch, prepare))
+    assert isinstance(failures[key], RecoveryConflict)
+    assert matrix.backfill.call_count == HISTORY_COMMIT_ATTEMPTS
+    fetch.assert_awaited_once_with(key, gap_id, 50)
+    assert snapshot["state"]["rooms"][key]["backfill"][gap_id]["from_token"] == gap_id
+
+
+def test_replaced_worker_is_detected_while_the_page_is_revalidated():
+    key, gap_id = "!main:test", "first"
+    matrix, snapshot = fixture({key: room(gap_id)})
+    def competing_start(previous, page):
+        snapshot["state"]["active_start"]["process_id"] = "other"
+        snapshot["etag"] += 1
+        raise RecoveryConflict("worker runtime state changed")
+    matrix.backfill.side_effect = competing_start
+    fetch, prepare = AsyncMock(return_value=(["$a"], "next")), AsyncMock(return_value=[])
+    with pytest.raises(RecoveryConflict):
+        asyncio.run(backfill_round(matrix, fetch, prepare))
+    assert matrix.backfill.call_count == 1
+    assert snapshot["state"]["rooms"][key]["backfill"][gap_id]["from_token"] == gap_id
+
+
+def test_lost_commit_response_is_confirmed_without_replaying_the_page():
+    key, gap_id = "!main:test", "first"
+    matrix, snapshot = fixture({key: room(gap_id)})
+    save = matrix.backfill.side_effect
+    def lost_response(previous, page):
+        saved = save(previous, page)  # Core stores the page...
+        if matrix.backfill.call_count == 1:
+            raise RecoveryUnavailable("connection reset")  # ...then the response is lost
+        return saved
+    matrix.backfill.side_effect = lost_response
+    fetch = AsyncMock(return_value=(["$a"], "next"))
+    prepare = AsyncMock(side_effect=lambda room_id, events, until: [{"event_id": event} for event in events])
+    assert asyncio.run(backfill_round(matrix, fetch, prepare)) == {}
+    assert matrix.backfill.call_count == 1
+    gap = snapshot["state"]["rooms"][key]["backfill"][gap_id]
+    assert gap["from_token"] == "next" and gap["scanned"] == 1
+
+
+def test_gap_expiring_during_pagination_is_reported_degraded_not_committed():
+    key, gap_id = "!main:test", "first"
+    matrix, snapshot = fixture({key: room(gap_id)})
+    save = matrix.backfill.side_effect
+    storage = snapshot["state"]["rooms"][key]["backfill"][gap_id]
+    def competing_deadline(previous, page):
+        if not page.get("degraded"):
+            storage["deadline"] = "2000-01-01T00:00:00Z"
+            snapshot["etag"] += 1
+            raise RecoveryConflict("worker runtime state changed")
+        return save(previous, page)
+    matrix.backfill.side_effect = competing_deadline
+    fetch, prepare = AsyncMock(return_value=(["$a"], "next")), AsyncMock(return_value=[])
+    assert set(asyncio.run(backfill_round(matrix, fetch, prepare))) == {key}
+    assert storage["from_token"] == gap_id and "degraded" not in storage
+    # The next round reports the deadline instead of replaying the stale page.
+    assert asyncio.run(backfill_round(matrix, fetch, prepare)) == {}
+    fetch.assert_awaited_once()
+    page = matrix.backfill.call_args.args[1]
+    assert page["degraded"] == "timeout" and page["next_token"] == "" and page["scanned"] == 0
+    assert not history_blocking(snapshot, key)
 
 
 def test_cancelled_pagination_or_replaced_worker_cannot_write():

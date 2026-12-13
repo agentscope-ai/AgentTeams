@@ -1427,6 +1427,11 @@ if echo "${TASK_CHECK}" | _task_check_succeeded; then
     log_pass "Leader verified the frozen Worker result and completed the public Task"
 else
     log_fail "Public Task did not reach verified acceptance and completion (task=${TASK_ID})"
+    printf '%s\n' "${TASK_CHECK}" | jq -c '.task | {
+        status, nodes: [.nodes[]?.status], accepted: (.acceptedResults | length),
+        artifacts: (.artifacts | length),
+        notifications: ((.notifications // {}) | map_values(.status))
+    }' || true
     _dump_debug_snapshot
     test_teardown "26-qwenpaw-teamharness-plugin-mode"
     test_summary

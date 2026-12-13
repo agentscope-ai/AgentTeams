@@ -11,7 +11,7 @@ import (
 )
 
 func taskCompleteCmd() *cobra.Command {
-	var report, team string
+	var report, team, forceEndReason string
 	var artifacts []string
 	var noArtifacts bool
 	cmd := &cobra.Command{Use: "complete <task-id>", Short: "Complete an accepted main task and return its final report to the original conversation", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
@@ -23,6 +23,12 @@ func taskCompleteCmd() *cobra.Command {
 			query.Set("team", team)
 		}
 		body := map[string]any{"report": report}
+		if cmd.Flags().Changed("force-end-reason") {
+			if strings.TrimSpace(forceEndReason) == "" {
+				return fmt.Errorf("force-end reason required")
+			}
+			body["forceEndReason"] = forceEndReason
+		}
 		if noArtifacts {
 			body["artifacts"] = []string{}
 		} else if len(artifacts) > 0 {
@@ -38,6 +44,7 @@ func taskCompleteCmd() *cobra.Command {
 		}
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(result)
 	}}
+	cmd.Flags().StringVar(&forceEndReason, "force-end-reason", "", "End an abnormal main task successfully with this explanation and the available results")
 	cmd.Flags().StringArrayVar(&artifacts, "artifact", nil, "Accepted artifact ID to deliver; repeat to select final outputs (default: report only)")
 	cmd.Flags().BoolVar(&noArtifacts, "no-artifacts", false, "Return the final report without attaching accepted files")
 	cmd.MarkFlagsMutuallyExclusive("artifact", "no-artifacts")

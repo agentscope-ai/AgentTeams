@@ -142,7 +142,15 @@ func (h *ProjectHandler) reconcileTaskCancellation(ctx context.Context, key stri
 		}
 		encoded, _ := json.Marshal(main["task_cancellation"])
 		var cancellation mainTaskCancellation
-		if json.Unmarshal(encoded, &cancellation) != nil || cancellation.ID == "" || main["status"] != "cancelled" || main["task_kind"] != "main" {
+		if main["status"] == "completed" {
+			// Only unfinished children are cancelled on forced completion.
+			saved := coordinationMap(main, "task_completion")
+			cancellation = mainTaskCancellation{ID: coordinationString(saved, "id"), Reason: coordinationString(saved, "forceEndReason"),
+				Actor: coordinationString(saved, "forcedBy"), CancelledAt: coordinationString(main, "completed_at")}
+		} else if main["status"] != "cancelled" || json.Unmarshal(encoded, &cancellation) != nil {
+			return fmt.Errorf("invalid main cancellation")
+		}
+		if cancellation.ID == "" || cancellation.Reason == "" || main["task_kind"] != "main" {
 			return fmt.Errorf("invalid main cancellation")
 		}
 		if main["task_cancellation_applied"] == true {
@@ -155,11 +163,14 @@ func (h *ProjectHandler) reconcileTaskCancellation(ctx context.Context, key stri
 			if !ok || !isSafeTaskID(id) {
 				return fmt.Errorf("invalid cancellation node")
 			}
+			if main["status"] == "completed" && taskStatusIsTerminal(coordinationString(node, "status")) {
+				continue
+			}
 			childKey := path.Join(path.Dir(path.Dir(key)), id, "meta.json")
 			settled := false
 			for retry := 0; retry < 3; retry++ {
 				data, err := h.oss.GetObject(ctx, childKey)
-				if errors.Is(err, os.ErrNotExist) && (node["status"] == "planned" || node["status"] == "cancelled") {
+				if errors.Is(err, os.ErrNotExist) && (main["status"] == "completed" || node["status"] == "planned" || node["status"] == "cancelled") {
 					node["status"], settled = "cancelled", true
 					break
 				}

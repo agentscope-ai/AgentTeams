@@ -95,3 +95,23 @@ func TestTaskCompleteExplicitlyOmitsAcceptedFiles(t *testing.T) {
 		t.Fatalf("conflicting selection reached API: %d", calls)
 	}
 }
+
+func TestTaskCompleteWithForceEndReason(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var input map[string]string
+		if r.URL.Path != "/api/v1/tasks/main/complete" || json.NewDecoder(r.Body).Decode(&input) != nil || input["report"] != "Results" || input["forceEndReason"] != "Missing QA" {
+			t.Error(input)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"task":{"id":"main","status":"completed","forceEndReason":"Missing QA"}}`))
+	}))
+	defer server.Close()
+	t.Setenv("AGENTTEAMS_CONTROLLER_URL", server.URL)
+	t.Setenv("AGENTTEAMS_AUTH_TOKEN", "fixture")
+	cmd := newRootCommand("agt")
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetArgs([]string{"task", "complete", "main", "--report", "Results", "--force-end-reason", "Missing QA"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+}

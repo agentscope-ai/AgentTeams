@@ -788,3 +788,26 @@ def test_room_review_requires_exact_current_submission(bridge, action):
     with pytest.raises(bridge.NativeTaskValidationError):
         bridge.invoke(payload, call=call)
     assert calls[-1] == "get"
+
+
+def test_force_end_requires_marked_success_receipt_without_ready_event(bridge):
+    args = {"action": "force_end", "taskId": "main", "reason": "Missing QA", "report": "Results"}
+    payload = {"operation": "task", "context": {"role": "leader", "sourceRoom": "!task:test"}, "arguments": args}
+    result = {"task": {"id": "main", "status": "completed", "resultStatus": "SUCCESS", "completionId": "c",
+                       "forceEndReason": "Missing QA", "summary": "Results\n\n强制结束 · Missing QA"},
+              "notification": {"status": "pending"}}
+    outcome = bridge.invoke(payload, call=lambda _: result)
+    assert outcome["phaseComplete"] and outcome["displayText"] == result["task"]["summary"]
+    del result["task"]["forceEndReason"]
+    assert not bridge.invoke(payload, call=lambda _: result)["phaseComplete"]
+    payload["context"]["role"] = "worker"
+    with pytest.raises(ValueError):
+        bridge.invoke(payload, call=lambda _: pytest.fail("worker attempted forced closure"))
+
+
+def test_unavailable_evidence_preserves_bound_room_for_diagnosis(bridge):
+    result = bridge.invoke({"operation": "room_context", "room": "!task:test"},
+                           get_json=lambda _: {"taskId": "main", "teamId": "alpha"},
+                           call=lambda _: {"ok": False, "httpStatus": 503})
+    assert result["context"]["task"]["id"] == "main"
+    assert "unavailable" in result["fact"] and "completion" not in result

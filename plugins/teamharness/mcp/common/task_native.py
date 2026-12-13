@@ -107,6 +107,8 @@ def terminal_display(action, arguments, result):
     if action == "create" and task.get("roomId"):
         link = "#workbench/tasks/" + quote(task["id"], safe="") + "/collaboration?room=" + quote(task["roomId"], safe="")
         return "已受理「" + task.get("title", task["id"]) + "」，接下来在任务房间规划和执行。[查看任务](" + link + ")"
+    if action == "force_end":
+        return task["summary"]
     if action == "complete":
         return arguments.get("report") or task.get("report") or result.get("report")
     if action == "submit":
@@ -206,6 +208,12 @@ def _invoke(payload, *, call=None, get_json=None, notify=None):
         if not binding.get("taskId"):
             return {}
         result = call({"action": "get", "taskId": binding["taskId"]})
+        if (result.get("ok") is False and result.get("httpStatus") == 503
+                and binding.get("teamId") and not binding.get("executionTaskId")):
+            # Keep the trusted room binding usable even when a child snapshot is
+            # unavailable. Never turn it into prepared acceptance evidence.
+            return {"context": {"task": {"id": binding["taskId"], "team": binding["teamId"], "roomId": room}},
+                    "fact": "Task evidence is unavailable. Inspect the current state before deciding how to proceed."}
         if result.get("ok") is False or (result.get("task") or {}).get("roomId") != room:
             raise ValueError("Task room context unavailable")
         if binding.get("executionTaskId"):

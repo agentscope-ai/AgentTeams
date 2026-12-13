@@ -545,3 +545,60 @@ func TestRecoveredWorkerCanReportBlockedAfterUnknownSubmission(t *testing.T) {
 		})
 	}
 }
+
+func TestNativeForceEndIndependentOfUncertainMainOperation(t *testing.T) {
+	for _, action := range []string{"plan", "amend", "complete", "cancel"} {
+		t.Run(action, func(t *testing.T) {
+			h, _, caller := nativeOperationFixture(t)
+			args := map[string]any{"action": action, "taskId": "main"}
+			if action == "amend" {
+				args["replacementNodes"] = planRequest().Nodes
+			}
+			w, original := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": args})
+			if original["mode"] != "execute" {
+				t.Fatal(w.Body.String())
+			}
+			_, admitted := callNativeOperation(h, caller, map[string]any{"mode": "admit", "arguments": map[string]any{"action": "get", "taskId": "main"}})
+			if admitted["mode"] != "admitted" {
+				t.Fatal("Leader cannot inspect task", admitted)
+			}
+			force := map[string]any{"action": "force_end", "taskId": "main", "report": "Available findings", "reason": "Worker unavailable, C unfinished, report missing"}
+			w, begun := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": force})
+			if begun["mode"] != "execute" {
+				t.Fatal(w.Body.String())
+			}
+			w = callForceEnd(h, caller)
+			var receipt map[string]any
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &receipt) != nil {
+				t.Fatal(w.Body.String())
+			}
+			_, retry := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": force})
+			if retry["mode"] != "execute" || retry["operationId"] != begun["operationId"] {
+				t.Fatal("lost response", retry)
+			}
+			w, done := callNativeOperation(h, caller, map[string]any{"mode": "finish", "arguments": force, "operationId": begun["operationId"], "result": receipt})
+			if done["mode"] != "verified" {
+				t.Fatal(w.Body.String())
+			}
+			_, prior := callNativeOperation(h, caller, map[string]any{"mode": "unknown", "arguments": args, "operationId": original["operationId"]})
+			if prior["mode"] != "unknown" {
+				t.Fatal("prior ledger overwritten", prior)
+			}
+		})
+	}
+}
+
+func TestNativeForceEndCanCorrectMissingArtifactBeforeCommit(t *testing.T) {
+	h, _, caller := nativeOperationFixture(t)
+	args := map[string]any{"action": "force_end", "taskId": "main", "report": "Available findings", "reason": "Missing report", "artifacts": []string{"bad-id"}}
+	_, start := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": args})
+	if w := callForceEnd(h, caller, "bad-id"); w.Code != 404 {
+		t.Fatal(w.Body.String())
+	}
+	_, _ = callNativeOperation(h, caller, map[string]any{"mode": "unknown", "arguments": args, "operationId": start["operationId"]})
+	delete(args, "artifacts")
+	_, retry := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": args})
+	if retry["mode"] != "execute" {
+		t.Fatal(retry)
+	}
+}

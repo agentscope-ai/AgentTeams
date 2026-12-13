@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -260,7 +261,7 @@ func (h *ProjectHandler) BeginTask(w http.ResponseWriter, r *http.Request) {
 // New submissions freeze output identities. Catalog heads also include published
 // intermediates and may reference a different version, so never use them as the
 // accepted dependency snapshot. Legacy tasks retain their declared-output view.
-func (h *ProjectHandler) acceptedTaskFileResources(r *http.Request, key, id string, raw map[string]json.RawMessage) ([]taskFileResource, error) {
+func (h *ProjectHandler) acceptedTaskFileResources(r *http.Request, key, id string, raw map[string]json.RawMessage, selected ...string) ([]taskFileResource, error) {
 	if len(raw["task_submission"]) == 0 {
 		return h.taskFileResources(r.Context(), key, id, raw)
 	}
@@ -276,6 +277,9 @@ func (h *ProjectHandler) acceptedTaskFileResources(r *http.Request, key, id stri
 	}
 	heads := map[string]string{}
 	for _, identity := range submission.Request.Artifacts {
+		if len(selected) > 0 && !slices.Contains(selected, identity) {
+			continue
+		}
 		file, exists := index.Artifacts[identity]
 		if !exists || file.Kind != "output" || heads[file.Name] != "" {
 			return nil, errors.New("accepted artifact reference unavailable or ambiguous")

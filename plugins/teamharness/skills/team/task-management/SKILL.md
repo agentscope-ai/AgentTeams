@@ -303,6 +303,21 @@ temporary paths, storage credentials or guessed object keys. The report preview
 loads this authorized image directly; only publish the report itself as output
 when the user does not want separate screenshot cards.
 
+## End abnormal work as Leader
+
+You can call `force_end` with your assigned main `taskId`, `report` and `reason` in any
+phase, including a Task room follow-up without a readiness notification.
+First inspect the latest state and decide whether the Task is actually abnormal.
+A delay, an expired notification or a request to finish is insufficient.
+If you can recover by reviewing a submission, adjusting nodes, requesting
+rework or completing verified work, do that instead. If recovery is impractical,
+explain the abnormality and list unfinished steps and missing outputs in
+`reason`. Prepare the same final report and optional accepted artifact IDs
+as for `complete`. The task system records success, adds a forced-end note and
+returns the report and selected files to the original conversation. State
+only verified outcomes. Do not imply unfinished checks passed or tools stopped.
+Use `cancel` when the requester withdraws the work.
+
 ## Complete as Leader
 
 On `main_task_ready` or when asked to finish in the original Task room, verify

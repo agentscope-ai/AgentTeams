@@ -35,6 +35,7 @@ type taskResource struct {
 	Summary                string                            `json:"summary,omitempty"`
 	SubmissionID           string                            `json:"submissionId,omitempty"`
 	Candidate              *taskCandidateResource            `json:"candidate,omitempty"`
+	ForceEndReason         string                            `json:"forceEndReason,omitempty"`
 	CompletionID           string                            `json:"completionId,omitempty"`
 	Review                 *taskReview                       `json:"review,omitempty"`
 	Handoff                *taskHandoff                      `json:"handoff,omitempty"`
@@ -134,12 +135,19 @@ func (h *ProjectHandler) GetTaskResource(w http.ResponseWriter, r *http.Request)
 			data, err := h.oss.GetObject(r.Context(), path.Join(path.Dir(path.Dir(key)), node.TaskID, "meta.json"))
 			var child map[string]any
 			if err != nil || json.Unmarshal(data, &child) != nil || coordinationString(child, "task_id") != node.TaskID || coordinationString(child, "main_task_id") != id || coordinationString(child, "project_id") != resource.ProjectID || coordinationString(child, "assigned_to") != node.AssignedTo || coordinationString(child, "task_kind") != "execution" || coordinationString(child, "status") != "completed" {
+				if resource.ForceEndReason != "" {
+					// Preserve the final report without presenting unverifiable evidence.
+					continue
+				}
 				writeError(w, 503, "accepted result snapshot unavailable or changed")
 				return
 			}
 			accepted := publicTaskResource(node.TaskID, team, child)
 			projection, _ := storedNodes[i].(map[string]any)
 			if accepted.Candidate == nil || !taskResultCompleted(child) || (accepted.Handoff == nil && (accepted.Review == nil || accepted.Review.ID != coordinationString(projection, "review_id"))) || accepted.Candidate.ID != accepted.SubmissionID || accepted.SubmissionID != coordinationString(projection, "submission_id") {
+				if resource.ForceEndReason != "" {
+					continue
+				}
 				writeError(w, 503, "accepted candidate or review identity unavailable")
 				return
 			}
@@ -219,7 +227,7 @@ func publicTaskResource(id, team string, record map[string]any) taskResource {
 		PlanID: plan.ID, Nodes: nodes,
 		Review: review, Handoff: taskHandoffOf(record), ResultStatus: coordinationString(record, "result_status"),
 		OriginEventID: origin.EventID, Notifications: notices,
-		CompletionID: completion.ID, Artifacts: completion.Artifacts,
+		CompletionID: completion.ID, ForceEndReason: completion.ForceEndReason, Artifacts: completion.Artifacts,
 		ID: id, Team: team,
 		Kind: coordinationString(record, "task_kind"), Title: coordinationString(record, "title"),
 		Status: coordinationString(record, "status"), AssignedTo: coordinationString(record, "assigned_to"),

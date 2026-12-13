@@ -31,8 +31,8 @@ class RecoveryRPCTest(unittest.TestCase):
         patch('worker_matrix_state.WorkerMatrix').start()
         with patch('group_matrix.GroupRun.start', return_value=Mock(scope=scope)) as start:
             self.assertEqual(rpc.execute({'action': 'matrix.group.start', 'runtime': 'openhuman',
-                'room_id': scope['room'], 'sender': '@leader:d', 'message_run': 'run', 'task': identity}), scope)
-        start.assert_called_once_with('openhuman', '!task:d', '@leader:d', 'run', task=identity)
+                'room_id': scope['room'], 'sender': '@leader:d', 'message_run': 'run', 'task': identity, 'steer_media': True}), scope)
+        start.assert_called_once_with('openhuman', '!task:d', '@leader:d', 'run', task=identity, steer_media=True)
         common = ROOT / 'plugins/teamharness/mcp/common'
         with patch.dict('os.environ', {'AGENTTEAMS_PLUGIN_DIR': str(common.parent.parent)}):
             sys.path.insert(0, str(common))

@@ -146,7 +146,7 @@ def list_tools() -> list[dict[str, Any]]:
     return [_tool_schema(name) for name in _visible_tool_names()]
 
 def call_tool(name: str, arguments: dict[str, Any] | None = None, *,
-              room_reply: tuple[str, str] | None = None) -> dict[str, Any]:
+              room_reply: tuple[str, str] | None = None, outbox: Path | None = None) -> dict[str, Any]:
     args = arguments or {}
     if name not in TOOL_NAMES:
         payload = {"ok": False, "error": "unknown_tool", "tool": name}
@@ -176,7 +176,9 @@ def call_tool(name: str, arguments: dict[str, Any] | None = None, *,
     elif name == "filesync":
         payload = _filesync(args)
     elif name == "artifact":
-        payload = _artifact(args)
+        if outbox and not args.get("workspaceDir"):
+            args = {**args, "workspaceDir": str(outbox.parent)}
+        payload = _artifact(args, room_reply=room_reply, outbox=outbox)
     elif name == "projectflow":
         payload = _projectflow(args)
     elif name == "taskflow":
@@ -268,7 +270,8 @@ def _role(arguments: dict[str, Any]) -> str:
 
 refs.define("_role", _role)
 
-def handle_request(request: dict[str, Any], *, room_reply: tuple[str, str] | None = None) -> dict[str, Any] | None:
+def handle_request(request: dict[str, Any], *, room_reply: tuple[str, str] | None = None,
+                   outbox: Path | None = None) -> dict[str, Any] | None:
     method = request.get("method")
     request_id = request.get("id")
     if request_id is None and isinstance(method, str) and method.startswith("notifications/"):
@@ -293,6 +296,8 @@ def handle_request(request: dict[str, Any], *, room_reply: tuple[str, str] | Non
                 scope = mcp_request(params.get("_meta", {}), str(params.get("name", "")))
         with scope as span:
             options = {"room_reply": room_reply} if room_reply else {}
+            if outbox:
+                options["outbox"] = outbox
             result = call_tool(str(params.get("name", "")), params.get("arguments", {}) or {}, **options)
             if span is not None:
                 from at_telemetry import set_io, outcome
@@ -314,9 +319,17 @@ def main() -> int:
         source = json.loads(os.environ.get("TEAMHARNESS_LEADER_REPLY", "null"))
     except ValueError:
         source = None
+    try:
+        artifact = json.loads(os.environ.get("TEAMHARNESS_ARTIFACT_CONTEXT", "null"))
+    except ValueError:
+        artifact = None
     room_reply = tuple(source) if (isinstance(source, list) and len(source) == 2
         and all(isinstance(part, str) for part in source) and source[0].startswith("!")
         and source[1].startswith("$")) else None
+    artifact_context = (isinstance(artifact, list) and len(artifact) == 3
+                        and all(isinstance(part, str) for part in artifact)
+                        and artifact[0].startswith("!") and artifact[1].startswith("$")
+                        and Path(artifact[2]).is_absolute())
     for line in sys.stdin:
         line = line.strip()
         if not line:
@@ -331,7 +344,10 @@ def main() -> int:
             }
             print(json.dumps(response, ensure_ascii=False), flush=True)
             continue
-        response = handle_request(request, room_reply=room_reply)
+        if artifact_context and request.get("params", {}).get("name") == "artifact":
+            response = handle_request(request, room_reply=(artifact[0], artifact[1]), outbox=Path(artifact[2]))
+        else:
+            response = handle_request(request, room_reply=room_reply)
         if response is not None:
             print(json.dumps(response, ensure_ascii=False), flush=True)
     return 0

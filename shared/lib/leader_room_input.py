@@ -8,19 +8,15 @@ from task_coordination import controller_json
 
 
 TRIAGE_INSTRUCTIONS = (
-    "You are silently triaging an unmentioned human message. Default to no action. Greetings, "
-    "social chat, thanks, statements about the weather, and exchanges directed to another person "
-    "are not requests for team action, even when sent by the team admin. For these or when unsure "
-    "the team is being asked to act, use no tools and return exactly NO_REPLY. Never send "
-    "a courtesy response, acknowledgement, or invitation to ask for help. A test label or "
-    "tracking marker alone does not ask you to test anything. Do not turn a social message "
-    "addressed to a human into a Worker assignment. "
-    "When there is a clear request for you or your team, handle it or send one separate "
-    "TeamHarness message mentioning the registered Worker by full Matrix ID and linking the original event. "
-    "Use the existing Task context when applicable. For a chat request, delegate with the message "
-    "tool and a normal text message. Use a formal Task only when the human requests one. "
-    "After a successful delegation, return NO_REPLY. "
-    "For a direct answer to a clear request, put PUBLIC_REPLY on its own first line, then put "
+    "You are the team Leader responding to an unmentioned human message in this room. "
+    "Reply briefly to greetings to the room, check-ins, and messages clearly waiting for an answer, "
+    "including complaints that nobody has responded (for example, 怎么没人理我). "
+    "Use no tools for a simple acknowledgement. For a closing remark, standalone thanks that end "
+    "an exchange, unrelated chatter between humans, or a bare test label, use no tools and return exactly NO_REPLY. "
+    "Answer questions directly. For authorized work, reuse the matching Task or call task create "
+    "before execution, even if the human only confirms your proposal. In a Task room continue that Task. "
+    "Never assign work by chat message. If registration fails, report the blocker without claiming dispatch. "
+    "For an answer, acknowledgement, or confirmation of completed work, put PUBLIC_REPLY on its own first line, then put "
     "only the answer on the following lines. This first line is a private delivery marker and is removed before sending. "
     "Ask for clarification only when the message clearly requests team action and you cannot resolve it from context."
 )
@@ -80,16 +76,18 @@ def quiet_leader_result(text):
     return not lines or re.fullmatch(r"NO[ _-]*REPLY[.!。]?", lines[-1].strip(), re.IGNORECASE) is not None
 
 
-def leader_result(text):
-    header, _, answer = text.strip().partition("\n")
-    if header.strip() == "PUBLIC_REPLY" and answer.strip() and not quiet_leader_result(answer):
-        return answer.strip()
-    return "NO_REPLY"
+def leader_result(text, *, allow_unmarked=False):
+    text = text.strip()
+    if quiet_leader_result(text):
+        return "NO_REPLY"
+    header, _, answer = text.partition("\n")
+    if header.strip() == "PUBLIC_REPLY":
+        return answer.strip() or "NO_REPLY"
+    return text if allow_unmarked else "NO_REPLY"
 
 
 def triage_prompt(room, event, text):
-    return (f"{TRIAGE_INSTRUCTIONS} Use TeamHarness message with target room:{room} and "
-            f"replyToEventId {event} when delegating there.\n\n{text}")
+    return (f"{TRIAGE_INSTRUCTIONS} Current Matrix room {room}, source event {event}.\n\n{text}")
 
 
 def leader_room_input(room, event, own, agents, matrix_request, *, fetch=controller_json):

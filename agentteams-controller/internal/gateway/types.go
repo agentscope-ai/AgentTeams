@@ -11,6 +11,8 @@ type Config struct {
 	CanRecoverDefaultAdmin    func() bool
 	AllowDefaultAdminFallback bool   // embedded bootstrap only: recover from all-in-one default admin/admin
 	DataPlaneURL              string // gateway data plane URL, e.g. http://aigw-local.agentteams.io:8080
+	// ModelTurnActive lets an in-flight turn finish on its existing route during a provider switch.
+	ModelTurnActive func(context.Context, string) bool
 }
 
 // ConsumerRequest describes a gateway consumer to create.

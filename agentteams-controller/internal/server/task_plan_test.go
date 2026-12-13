@@ -390,7 +390,7 @@ func TestTaskPlanSubmissionAutomaticallyDispatchesDependenciesAndCompletes(t *te
 		t.Fatalf("missing final Leader notification: %+v", ready)
 	}
 
-	completed := callTaskComplete(h, leader, "Accepted final results attached")
+	completed := callTaskCompleteWithOutputs(t, h, leader, "Accepted final results attached")
 	var final struct {
 		Task         taskResource           `json:"task"`
 		Notification taskNotificationStatus `json:"notification"`

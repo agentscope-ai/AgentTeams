@@ -27,6 +27,7 @@ type taskFileResource struct {
 	Version    string `json:"version"`
 	Size       int64  `json:"size"`
 	SHA256     string `json:"sha256,omitempty"`
+	Sensitive  bool   `json:"sensitive,omitempty"`
 }
 
 // GetTaskFiles exposes declared task outputs by task-local name. Legacy storage
@@ -184,6 +185,8 @@ func (h *ProjectHandler) GetTaskFiles(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		next := start + int64(len(data))
+		// Older artifacts have no stored flag. Check the preview bytes already read.
+		sensitive := catalog.published[name].Sensitive || artifactSensitive(name, artifactMediaType(name), data)
 		httputil.WriteJSON(w, http.StatusOK, struct {
 			TaskID     string `json:"taskId"`
 			Name       string `json:"name"`
@@ -191,7 +194,8 @@ func (h *ProjectHandler) GetTaskFiles(w http.ResponseWriter, r *http.Request) {
 			Text       string `json:"text"`
 			Truncated  bool   `json:"truncated"`
 			NextOffset int64  `json:"nextOffset"`
-		}{id, name, version, string(data), next < meta.Size, next})
+			Sensitive  bool   `json:"sensitive,omitempty"`
+		}{id, name, version, string(data), next < meta.Size, next, sensitive})
 		return
 	}
 	digest := sha256.Sum256(data)

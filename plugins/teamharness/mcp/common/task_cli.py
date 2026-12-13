@@ -37,10 +37,11 @@ TASK_SCHEMA = {
     "description": (
         "Operate on tasks through the common task-system CLI/API. Interpret Human intent before choosing an operation. "
         "Manager/Leader: create only when current Human intent authorizes dispatch; honor explicit confirmation boundaries and do not invent preparation Tasks. Manager/Leader: cancel the intended existing main task; "
-        "Leader: use amend on an unfinished execution to update its requirements, or on a planned main Task with replacementNodes to add missing correction steps. Use local node IDs, with dependsOn=[] on entry nodes. The task system dispatches the supplement; verify all required work before completion. "
+        "Leader: use amend on an unfinished execution to update its requirements, or on a planned main Task with replacementNodes to add missing correction steps. Use local node IDs, with dependsOn=[] on entry nodes. Verify all required work before completion. "
         "Worker: begin and submit truthful outputs; write all generated files under the prepared outputDirectory and temporary files under scratchDirectory; keep inputs read-only. Normal planned SUCCESS hands off directly to ready downstream Workers. Use REVISION_NEEDED for failed checks, not SUCCESS. Use task IDs and artifact IDs, not Project or storage paths. "
-        "The task system prepares rooms, dispatches dependencies and returns accepted reports/artifacts "
-        "to the original conversation automatically. Do not send duplicate notifications. "
+        "The task system prepares rooms and dispatches dependencies. For amendments, the task system persists and delivers the supplement. "
+        "Do not send a separate @ notification or post stage files to the room. The system sends one acceptance report "
+        "to the original conversation with only explicitly selected final files. "
         "files_read returns bounded text; files_get returns a verified local path. "
         "This tool has no arbitrary shell execution."
     ),
@@ -65,7 +66,7 @@ TASK_SCHEMA = {
             "report": {"type": "string", "description": "For submit: optional detailed report; for complete: verified final human report."},
             "status": {"type": "string", "enum": ["SUCCESS", "SUCCESS_WITH_NOTES", "REVISION_NEEDED", "BLOCKED", "INTERRUPTED"]},
             "files": {"type": "array", "items": {"type": "string"}, "description": "For submit: JSON array of filenames relative to this task's prepared output directory, even for one file."},
-            "artifacts": {"type": "array", "items": {"type": "string"}, "description": "For complete: final deliverable set, using accepted artifactId values. Exclude superseded intermediate versions and repeated filenames for the same project. Omit to include all accepted outputs; pass [] to return only the final report, for example when code is delivered by a PR."},
+            "artifacts": {"type": "array", "items": {"type": "string"}, "description": "For complete, omit artifacts or pass [] to send only the final acceptance report. Only for files requested in chat, select their accepted artifactId values. Keep internal evidence in task storage."},
             "submissionId": {"type": "string", "description": "For accept/reject: exact candidate ID. For rework: exact accepted submission ID of the selected execution."},
             "replacementSpec": {"type": "string", "description": "For reject only: optional explicit corrections to dispatch a new execution of the same step, preserving the rejected attempt."},
             "note": {"type": "string", "description": "For amend: required explanation of the requirements change. For accept/reject: your independent business validation evidence or rejection reason."},
@@ -106,8 +107,8 @@ def schema(role: str) -> dict:
         )
     elif role == "leader":
         result["description"] = (
-            "Use create only for a direct registered Team Admin work request in your private conversation; "
-            "set leader to your own registered identity and use the supplied Human input reference. "
+            "Use create for authorized work from your registered Team Admin in any non-Task conversation. "
+            "Set leader to your own registered identity and use the supplied Human input reference. "
             "Preserve its receipt and wait for the admitted handoff before plan. "
             "Use plan/review/completion only for the framework-prepared Task phase. With plan, include the room overview alongside nodes. "
             "Use amend on an unfinished execution in your registered Team: use its execution ID, updated spec and note. To add omitted work such as an independent review, use amend with the main Task ID, spec, note and replacementNodes. This is available in ordinary task-room follow-ups and at final acceptance, including after completion. Entry nodes inherit accepted outputs; the main Task waits for the new steps. Resume a withdrawn Task only on a fresh Human instruction. "

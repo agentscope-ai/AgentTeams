@@ -81,7 +81,7 @@ func TestTaskReplacementPreservesRejectedAttemptAndReleasesOnlyCorrectedInput(t 
 		t.Fatal("rejected execution changed during replacement")
 	}
 	submitPlannedCandidate(t, h, store, consumerID, "second-cr", "Verified integration")
-	completed := callTaskComplete(h, leader, "Corrected outputs accepted")
+	completed := callTaskCompleteWithOutputs(t, h, leader, "Corrected outputs accepted")
 	var final struct {
 		Task taskResource `json:"task"`
 	}

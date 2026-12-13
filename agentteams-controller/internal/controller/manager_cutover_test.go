@@ -12,6 +12,42 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/test/testutil/mocks"
 )
 
+func TestCodexManagerModelSwitchKeepsRunningContainer(t *testing.T) {
+	for _, runtime := range []string{"codex", ""} {
+		t.Run("runtime="+runtime, func(t *testing.T) {
+			b := mocks.NewMockWorkerBackend()
+			b.NameOverride = "docker"
+			b.StatusFn = func(context.Context, string) (*backend.WorkerResult, error) {
+				return &backend.WorkerResult{Status: backend.StatusRunning}, nil
+			}
+			r := &ManagerReconciler{
+				Backend:        backend.NewRegistry([]backend.WorkerBackend{b}),
+				DefaultRuntime: "codex", EmbeddedConfig: &ManagerEmbeddedConfig{},
+			}
+			m := &v1beta1.Manager{Spec: v1beta1.ManagerSpec{Runtime: runtime, Model: "a", ModelProvider: "first"}}
+			m.Status.Ready = true
+			m.Status.SpecHash = hashAppliedManagerSpec(m.Spec) + "-controller-credentials"
+			s := &managerScope{manager: m}
+			for _, model := range []string{"a", "b", "c"} {
+				m.Spec.Model = model
+				if model == "c" {
+					m.Spec.ModelProvider = "second"
+				}
+				m.Generation++
+				res, err := r.ensureManagerContainerPresent(t.Context(), s)
+				if err != nil || res.RequeueAfter != 0 || !m.Status.Ready || len(b.Calls.Delete) != 0 ||
+					len(b.Calls.Create) != 0 || m.Status.SpecHash != r.managerContainerHash(m, b) {
+					t.Fatalf("model %s disrupted running Manager: result=%+v err=%v", model, res, err)
+				}
+			}
+			m.Spec.Image = "changed"
+			if _, err := r.ensureManagerContainerPresent(t.Context(), s); err != nil || len(b.Calls.Delete) != 1 {
+				t.Fatalf("image change did not replace Manager: %v", err)
+			}
+		})
+	}
+}
+
 func TestEmbeddedManagerMigratesContainerOnce(t *testing.T) {
 	b := mocks.NewMockWorkerBackend()
 	b.NameOverride = "docker"

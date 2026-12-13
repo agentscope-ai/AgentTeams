@@ -33,4 +33,8 @@ export CONDUWUIT_FORGET_FORCED_UPON_LEAVE="${CONDUWUIT_FORGET_FORCED_UPON_LEAVE:
 # User creation is handled by start-manager-agent.sh via Registration API
 # (single-step registration, no UIAA flow needed)
 
+if [ -f /data/tuwunel.toml ] && [ -z "${TUWUNEL_CONFIG:-}${CONDUWUIT_CONFIG:-}${CONDUIT_CONFIG:-}" ]; then
+    export TUWUNEL_CONFIG=/data/tuwunel.toml
+fi
+
 exec tuwunel

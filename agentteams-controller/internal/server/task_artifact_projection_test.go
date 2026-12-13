@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,7 +17,7 @@ import (
 
 func TestFinalArtifactUsesOriginalManagerMediaAndAttachmentRelation(t *testing.T) {
 	h, store, leader := taskCompleteFixture(t)
-	w := callTaskComplete(h, leader, "Final report")
+	w := callTaskCompleteWithOutputs(t, h, leader, "Final report")
 	if w.Code != 200 {
 		t.Fatalf("complete: %d %s", w.Code, w.Body.String())
 	}
@@ -29,7 +30,7 @@ func TestFinalArtifactUsesOriginalManagerMediaAndAttachmentRelation(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	uploads, sends := 0, 0
+	uploads, sends, warnings := 0, 0, 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer original-manager-token" {
 			t.Error("file not sent as original Manager")
@@ -50,6 +51,17 @@ func TestFinalArtifactUsesOriginalManagerMediaAndAttachmentRelation(t *testing.T
 				t.Errorf("invalid native attachment event: %+v", content)
 			}
 			_, _ = w.Write([]byte(`{"event_id":"$artifact"}`))
+		case strings.Contains(r.URL.Path, "/rooms/!source:test/send/m.room.message/warning-txn"):
+			warnings++
+			var content map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&content)
+			file := coordinationMap(content, "org.agentteams.task_artifact")
+			if content["msgtype"] != "m.notice" || content["url"] != nil || file["sensitive"] != true ||
+				file["artifactId"] != main.Completion.Artifacts[0].ArtifactID || file["taskId"] != "t1" || file["team"] != "alpha" ||
+				file["version"] != main.Completion.Artifacts[0].Version || coordinationString(coordinationMap(content, "m.relates_to"), "event_id") != "$report" {
+				t.Errorf("invalid warning: %+v", content)
+			}
+			_, _ = w.Write([]byte(`{"event_id":"$warning"}`))
 		default:
 			t.Errorf("unexpected file route: %s", r.URL)
 			w.WriteHeader(404)
@@ -66,11 +78,17 @@ func TestFinalArtifactUsesOriginalManagerMediaAndAttachmentRelation(t *testing.T
 	if err != nil || id != "$artifact" || uploads != 1 || sends != 1 {
 		t.Fatalf("native artifact not projected: id=%s err=%v uploads=%d sends=%d", id, err, uploads, sends)
 	}
+	flagged := main.Completion.Artifacts[0]
+	flagged.Name = "credentials.json"
+	id, err = h.coordination.projectTaskArtifact(t.Context(), event, flagged, "$report", "warning-txn")
+	if err != nil || id != "$warning" || warnings != 1 || uploads != 1 {
+		t.Fatalf("expected warning without uploading the flagged file: id=%s err=%v uploads=%d warnings=%d", id, err, uploads, warnings)
+	}
 }
 
 func TestFinalArtifactsResumePartialProgressAndDoNotRepeatReport(t *testing.T) {
 	h, store, leader := taskCompleteFixture(t)
-	w := callTaskComplete(h, leader, "Final report")
+	w := callTaskCompleteWithOutputs(t, h, leader, "Final report")
 	var result struct {
 		Notification taskNotificationStatus `json:"notification"`
 	}
@@ -130,82 +148,74 @@ func TestFinalArtifactsResumePartialProgressAndDoNotRepeatReport(t *testing.T) {
 	}
 }
 
-func TestStageArtifactIsARealFileInTheTaskRoomAndResumesWithoutDuplication(t *testing.T) {
-	h, store, _ := taskCompleteFixture(t)
-	stage, err := h.coordination.read(t.Context(), "teams/alpha/shared/tasks/t1/meta.json")
+func TestLeaderAcceptanceDoesNotPublishStageFiles(t *testing.T) {
+	h, store, leader := taskCompleteFixture(t)
+	key := "teams/alpha/shared/tasks/main/meta.json"
+	main, _ := h.coordination.read(t.Context(), key)
+	main["task_plan"] = map[string]any{"id": "plan", "request": map[string]any{"overview": "Published plan"}}
+	putTask(store, key, main)
+	key = "teams/alpha/shared/tasks/t1/meta.json"
+	stage, _ := h.coordination.read(t.Context(), key)
+	stage["execution"] = map[string]any{"checkpoint": map[string]any{"delivery": "delivered", "reply_event": "$result"}}
+	files := coordinationMap(coordinationMap(stage, "task_files"), "artifacts")
+	request := coordinationMap(coordinationMap(stage, "task_submission"), "request")
+	ref := request["artifacts"].([]any)[0].(string)
+	refs := make([]string, 1000)
+	file := coordinationMap(files, ref)
+	for i := range refs {
+		id := fmt.Sprintf("%064x", i)
+		files[id] = map[string]any{"artifactId": id, "name": fmt.Sprintf("file-%d.txt", i), "kind": "output", "version": file["version"], "sha256": file["sha256"], "size": file["size"]}
+		refs[i] = id
+	}
+	request["artifacts"] = refs
+	putTask(store, key, stage)
+	e, err := h.coordination.resolve(t.Context(), coordinationEvent{Kind: "main_task_ready", MainTaskID: "main"}, leader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	stage["execution"] = map[string]any{"checkpoint": map[string]any{"delivery": "delivered", "reply_event": "$stage-result"}}
-	putTask(store, "teams/alpha/shared/tasks/t1/meta.json", stage)
-	main := map[string]any{"task_plan": map[string]any{"request": map[string]any{"overview": "Published task overview"}}, "tasks": []any{map[string]any{"task_id": "t1", "status": "completed"}}}
-	e := coordinationEvent{Kind: "main_task_ready", MainTaskID: "main", StorageTeam: "alpha", RoomID: "!task:test", ID: "outgoing-one"}
-	uploads, sends := 0, 0
+	notices, reports := 0, 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer stage-worker-token" {
-			t.Error("stage artifact was not sent by its actual owner")
+		var body map[string]any
+		if json.NewDecoder(r.Body).Decode(&body) != nil || body["msgtype"] == "m.file" || body["org.agentteams.task_artifact"] != nil {
+			t.Errorf("unexpected file or upload: %s", r.URL)
 		}
-		if r.URL.Path == "/_matrix/media/v3/upload" {
-			uploads++
-			bytes, _ := io.ReadAll(r.Body)
-			if string(bytes) != "Verified report\n" {
-				t.Errorf("wrong artifact bytes: %q", bytes)
-			}
-			_, _ = w.Write([]byte(`{"content_uri":"mxc://test/stage-file"}`))
-			return
+		switch {
+		case strings.Contains(r.URL.Path, "/rooms/!task:test/send/m.room.message/"):
+			notices++
+			_, _ = w.Write([]byte(`{"event_id":"$ready"}`))
+		case strings.Contains(r.URL.Path, "/rooms/!source:test/send/m.room.message/") && body["msgtype"] == "m.text" && body["body"] == "All checks passed":
+			reports++
+			_, _ = w.Write([]byte(`{"event_id":"$final"}`))
+		default:
+			t.Errorf("unexpected Matrix request: %s", r.URL)
+			w.WriteHeader(http.StatusBadRequest)
 		}
-		if !strings.Contains(r.URL.Path, "/rooms/!task:test/send/m.room.message/") {
-			t.Errorf("stage file did not reach task room: %s", r.URL.Path)
-		}
-		sends++
-		var content map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&content)
-		if content["msgtype"] != "m.file" || content["body"] != "report.md" || content["filename"] != "report.md" || content["url"] != "mxc://test/stage-file" || coordinationString(coordinationMap(content, "m.relates_to"), "event_id") != "$stage-result" {
-			t.Errorf("not a real clickable stage attachment: %v", content)
-		}
-		_, _ = w.Write([]byte(`{"event_id":"$stage-file"}`))
 	}))
 	defer server.Close()
 	creds := &service.FileCredentialStore{Dir: t.TempDir()}
-	if err := creds.Save(t.Context(), "worker-cr", &service.WorkerCredentials{MatrixToken: "stage-worker-token"}); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"lead-cr", "default"} {
+		if err := creds.Save(t.Context(), name, &service.WorkerCredentials{MatrixToken: "test-token"}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	h.coordination.deps.Provisioner = service.NewProvisioner(service.ProvisionerConfig{Creds: creds})
 	h.coordination.deps.MatrixConfig = matrix.Config{ServerURL: server.URL}
-	delivery := coordinationDelivery{}
-	snapshots := 0
-	persist := func() error { snapshots++; return nil }
-	for i := 0; i < 2; i++ {
-		if err := h.coordination.projectStageArtifacts(t.Context(), e, main, &delivery, persist); err != nil {
-			t.Fatal(err)
-		}
+	d := coordinationDelivery{Event: e, Transport: "matrix", Status: "queued"}
+	h.coordination.advance(t.Context(), &d, func() error { return nil })
+	if d.NativeID != "matrix:$ready" || len(d.ArtifactEvents) != 0 {
+		t.Fatalf("acceptance failed: status=%s error=%s", d.Status, d.Error)
 	}
-	if uploads != 1 || sends != 1 || snapshots != 1 {
-		t.Fatalf("stage retry duplicated attachment or did not persist receipt: uploads=%d sends=%d snapshots=%d", uploads, sends, snapshots)
+	w := callTaskComplete(h, leader, "All checks passed")
+	var result struct {
+		Notification taskNotificationStatus `json:"notification"`
 	}
-}
-
-func TestStageFileTransactionIsStableAcrossFanoutNotifications(t *testing.T) {
-	h, store, _ := taskCompleteFixture(t)
-	stage, err := h.coordination.read(t.Context(), "teams/alpha/shared/tasks/t1/meta.json")
-	if err != nil {
-		t.Fatal(err)
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil {
+		t.Fatalf("complete: %d %s", w.Code, w.Body.String())
 	}
-	stage["execution"] = map[string]any{"checkpoint": map[string]any{"delivery": "delivered", "reply_event": "$result"}}
-	putTask(store, "teams/alpha/shared/tasks/t1/meta.json", stage)
-	main := map[string]any{"task_plan": map[string]any{"request": map[string]any{"overview": "Planned"}}, "tasks": []any{map[string]any{"task_id": "a", "depends_on": []string{"t1"}}, map[string]any{"task_id": "b", "depends_on": []string{"t1"}}}}
-	transactions := map[string]int{}
-	h.coordination.projectArtifact = func(_ context.Context, e coordinationEvent, f taskFinalArtifact, parent, txn string) (string, error) {
-		transactions[txn]++
-		return "$same-file", nil
+	for range 2 {
+		h.coordination.step(t.Context(), coordinationPending+result.Notification.EventID+".json")
 	}
-	for _, target := range []string{"a", "b"} {
-		e := coordinationEvent{Kind: "task_assigned", MainTaskID: "main", StorageTeam: "alpha", RoomID: "!task:test", TaskID: target, ID: target}
-		if err := h.coordination.projectStageArtifacts(t.Context(), e, main, &coordinationDelivery{}, func() error { return nil }); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if len(transactions) != 1 {
-		t.Fatalf("parallel handoffs would duplicate the same room attachment: %v", transactions)
+	if notices != 1 || reports != 1 {
+		t.Fatalf("expected one acceptance notice and one final report, got %d and %d", notices, reports)
 	}
 }

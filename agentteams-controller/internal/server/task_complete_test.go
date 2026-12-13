@@ -34,8 +34,31 @@ func taskCompleteFixture(t *testing.T) (*ProjectHandler, *ossfake.Memory, *authp
 	return h, store, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"}
 }
 
-func callTaskComplete(h *ProjectHandler, caller *authpkg.CallerIdentity, report string) *httptest.ResponseRecorder {
-	body, _ := json.Marshal(map[string]string{"report": report})
+func callTaskCompleteWithOutputs(t *testing.T, h *ProjectHandler, caller *authpkg.CallerIdentity, report string) *httptest.ResponseRecorder {
+	t.Helper()
+	main, err := h.coordination.read(t.Context(), "teams/alpha/shared/tasks/main/meta.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, node := range main["tasks"].([]any) {
+		child, err := h.coordination.read(t.Context(), "teams/alpha/shared/tasks/"+node.(map[string]any)["task_id"].(string)+"/meta.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, file := range publicTaskCandidate(child).Artifacts {
+			ids = append(ids, file.ArtifactID)
+		}
+	}
+	return callTaskComplete(h, caller, report, ids...)
+}
+
+func callTaskComplete(h *ProjectHandler, caller *authpkg.CallerIdentity, report string, ids ...string) *httptest.ResponseRecorder {
+	input := map[string]any{"report": report}
+	if ids != nil {
+		input["artifacts"] = ids
+	}
+	body, _ := json.Marshal(input)
 	r := httptest.NewRequest(http.MethodPost, "/api/v1/tasks/main/complete", strings.NewReader(string(body)))
 	r.SetPathValue("id", "main")
 	w := httptest.NewRecorder()
@@ -45,7 +68,7 @@ func callTaskComplete(h *ProjectHandler, caller *authpkg.CallerIdentity, report 
 
 func TestTaskCompleteSavesImmutableReportAndQueuesOriginalConversation(t *testing.T) {
 	h, store, leader := taskCompleteFixture(t)
-	a, b := callTaskComplete(h, leader, "Verified final result."), callTaskComplete(h, leader, "Verified final result.")
+	a, b := callTaskCompleteWithOutputs(t, h, leader, "Verified final result."), callTaskCompleteWithOutputs(t, h, leader, "Verified final result.")
 	if a.Code != 200 || b.Code != 200 {
 		t.Fatalf("complete/retry: %d %s / %d %s", a.Code, a.Body.String(), b.Code, b.Body.String())
 	}
@@ -174,7 +197,7 @@ func TestTaskCompleteRecoversOriginalReplyIntentAfterInterruption(t *testing.T) 
 
 func TestTaskCompleteFreezesOnlyAcceptedArtifactReferences(t *testing.T) {
 	h, store, leader := taskCompleteFixture(t)
-	w := callTaskComplete(h, leader, "Final report")
+	w := callTaskCompleteWithOutputs(t, h, leader, "Final report")
 	if w.Code != 200 {
 		t.Fatalf("complete: %d %s", w.Code, w.Body.String())
 	}
@@ -203,7 +226,7 @@ func TestTaskCompleteRefusesUnacceptedFinalArtifactSelection(t *testing.T) {
 	}
 }
 
-func TestTaskCompleteChecksPublicationBeforeFreezingFinalDelivery(t *testing.T) {
+func TestTaskCompleteKeepsFlaggedArtifactsForDelivery(t *testing.T) {
 	h, store, leader := taskCompleteFixture(t)
 	key := "teams/alpha/shared/tasks/t1/meta.json"
 	data, _ := store.GetObject(t.Context(), key)
@@ -219,13 +242,18 @@ func TestTaskCompleteChecksPublicationBeforeFreezingFinalDelivery(t *testing.T) 
 	}
 	child["task_files"] = index
 	putTask(store, key, child)
-	w := callTaskComplete(h, leader, "Final report")
-	if w.Code != 409 || !strings.Contains(w.Body.String(), "publication checks") {
-		t.Fatalf("final delivery froze before publication checks: %d %s", w.Code, w.Body.String())
+	w := callTaskCompleteWithOutputs(t, h, leader, "Final report")
+	if w.Code != 200 {
+		t.Fatalf("warning blocked completion: %d %s", w.Code, w.Body.String())
 	}
-	data, _ = store.GetObject(t.Context(), "teams/alpha/shared/tasks/main/meta.json")
-	if strings.Contains(string(data), `"task_completion"`) {
-		t.Fatalf("failed publication irreversibly completed task: %s", data)
+	var result struct {
+		Notification taskNotificationStatus `json:"notification"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &result)
+	data, err := store.GetObject(t.Context(), coordinationPending+result.Notification.EventID+".json")
+	var delivery coordinationDelivery
+	if err != nil || json.Unmarshal(data, &delivery) != nil || len(delivery.Event.Artifacts) != 1 || delivery.Event.Artifacts[0].Name != "credentials.json" {
+		t.Fatalf("flagged artifact missing from delivery: %s %v", data, err)
 	}
 }
 
@@ -267,6 +295,22 @@ func TestTaskCompleteExplicitEmptyFilesDoNotRepublishAcceptedFiles(t *testing.T)
 	}
 	changed := callTaskComplete(h, leader, "Code is delivered in the PR.")
 	if changed.Code != 409 {
-		t.Fatalf("inherited and explicit-empty selections must have distinct identity: %d %s", changed.Code, changed.Body.String())
+		t.Fatalf("omitted and explicit-empty requests must retain their original receipt identity: %d %s", changed.Code, changed.Body.String())
+	}
+}
+
+func TestTaskCompleteDefaultsToOnlyTheAcceptanceReport(t *testing.T) {
+	h, store, leader := taskCompleteFixture(t)
+	w := callTaskComplete(h, leader, "All checks passed")
+	var result struct {
+		Notification taskNotificationStatus `json:"notification"`
+	}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil {
+		t.Fatal(w.Body.String())
+	}
+	data, err := store.GetObject(t.Context(), coordinationPending+result.Notification.EventID+".json")
+	var delivery coordinationDelivery
+	if err != nil || json.Unmarshal(data, &delivery) != nil || len(delivery.Event.Artifacts) != 0 || delivery.Event.FinalReport != "All checks passed" {
+		t.Fatalf("expected report only, got %d attachments, err=%v", len(delivery.Event.Artifacts), err)
 	}
 }

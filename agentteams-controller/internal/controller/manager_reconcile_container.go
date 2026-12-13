@@ -61,7 +61,7 @@ func (r *ManagerReconciler) ensureManagerContainerPresent(ctx context.Context, s
 	}
 
 	desiredHash := r.managerContainerHash(m, wb)
-	specChanged := managerSpecChanged(m, desiredHash)
+	specChanged := r.managerSpecChanged(m, wb, desiredHash)
 	removeForReplacement := func() error {
 		runtime := resolveManagerRuntime(m.Spec.Runtime, r.DefaultRuntime)
 		if _, err := backend.WorkspacePromptTargetImage(ctx, wb, m, runtime, m.Spec.Image); err != nil {
@@ -305,16 +305,26 @@ func (r *ManagerReconciler) applyEmbeddedConfig(req *backend.CreateRequest, wb b
 // Include the startup configuration scheme so an upgrade replaces a legacy
 // Manager once to remove its bootstrap admin password. Rotations keep this hash.
 func (r *ManagerReconciler) managerContainerHash(m *v1beta1.Manager, wb backend.WorkerBackend) string {
-	hash := hashAppliedManagerSpec(m.Spec)
+	spec := m.Spec
+	// Codex pins the model and gateway from runtime.yaml for each turn.
+	if resolveManagerRuntime(spec.Runtime, r.DefaultRuntime) == backend.RuntimeCodex {
+		spec.Model, spec.ModelProvider = "", ""
+	}
+	return r.managerStartupHash(spec, wb)
+}
+
+func (r *ManagerReconciler) managerStartupHash(spec v1beta1.ManagerSpec, wb backend.WorkerBackend) string {
+	hash := hashAppliedManagerSpec(spec)
 	if wb.Name() == "docker" && r.EmbeddedConfig != nil {
 		hash += "-controller-credentials"
 	}
 	return hash
 }
 
-func managerSpecChanged(m *v1beta1.Manager, desiredHash string) bool {
+func (r *ManagerReconciler) managerSpecChanged(m *v1beta1.Manager, wb backend.WorkerBackend, desiredHash string) bool {
 	if m.Status.SpecHash != "" {
-		return m.Status.SpecHash != desiredHash
+		// Adopt an exact pre-upgrade hash in place, including its credential scheme.
+		return m.Status.SpecHash != desiredHash && m.Status.SpecHash != r.managerStartupHash(m.Spec, wb)
 	}
 	return m.Status.ObservedGeneration > 0 && m.Generation != m.Status.ObservedGeneration
 }
@@ -326,23 +336,7 @@ func managerRuntimeStale(currentHash string, specChanged bool, missingHashMeansS
 	return specChanged || missingHashMeansStale
 }
 
-// hashAppliedManagerSpec computes a fnv64a hash of the ManagerSpec with State
-// zeroed out. This captures all spec fields that should trigger sandbox
-// recreation when changed.
-//
-// Current coverage (fnv64a over json.Marshal with State=nil):
-//
-//	Model, Runtime, Image, Soul, Agents, Skills, McpServers, Package, Config,
-//	AccessEntries, Labels, Env.
-//
-// Consumed by ensureManagerContainerPresent / createManagerContainer to update
-// Manager.status.specHash. Sandbox backend annotations are no longer written;
-// old annotation values are only read as a migration fallback while
-// status.specHash is empty.
-//
-// TODO: When Agent-side hot-reload lands, narrow to pod-affecting fields
-// only (Image, Runtime, Model, Env, Labels, AccessEntries) and handle
-// config-only changes via the reload channel.
+// Keep the original encoding for comparison with existing status.specHash values.
 func hashAppliedManagerSpec(spec v1beta1.ManagerSpec) string {
 	spec.State = nil // exclude lifecycle state from hash
 	buf, err := json.Marshal(spec)

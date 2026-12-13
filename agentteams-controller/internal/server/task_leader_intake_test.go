@@ -1,7 +1,9 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,14 +17,36 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
+type leaderIntakeMatrix struct{ *planTestMatrix }
+
+func (m *leaderIntakeMatrix) GetRoomState(ctx context.Context, room, kind, key, token string) (map[string]any, error) {
+	if room == "!planned:test" {
+		return m.planTestMatrix.GetRoomState(ctx, room, kind, key, token)
+	}
+	if token != "leader-intake-token" || kind != "room.meta" || room == "!unavailable:test" {
+		return nil, errors.New("room metadata unavailable")
+	}
+	if room == "!task:test" || room == "!foreign:test" {
+		return map[string]any{"roomKind": "task_room"}, nil
+	}
+	return nil, nil
+}
+
 func leaderIntakeFixture(t *testing.T) *ProjectHandler {
 	t.Helper()
-	h, _ := taskCreateFixture(t)
+	return leaderIntakeInRoom(t, "!leader-dm:test")
+}
+
+func leaderIntakeInRoom(t *testing.T, room string) *ProjectHandler {
+	t.Helper()
+	h, store := taskCreateFixture(t)
+	h.oss = &mcLikeOSS{Memory: store}
 	var team v1.Team
 	if err := h.client.Get(t.Context(), client.ObjectKey{Namespace: "default", Name: "alpha"}, &team); err != nil {
 		t.Fatal(err)
 	}
 	team.Spec.Admin = &v1.TeamAdminSpec{Name: "human", MatrixUserID: "@human:test"}
+	team.Status.TeamRoomID = "!team:test"
 	team.Status.AssistantRecipient = service.TeamAssistantRecipient("@human:test", "")
 	if err := h.client.Update(t.Context(), &team); err != nil {
 		t.Fatal(err)
@@ -35,13 +59,13 @@ func leaderIntakeFixture(t *testing.T) *ProjectHandler {
 		if r.Header.Get("Authorization") != "Bearer leader-intake-token" {
 			t.Errorf("source read used another actor's credential")
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"event_id": "$confirmation", "room_id": "!leader-dm:test", "sender": "@human:test", "type": "m.room.message", "content": map[string]any{"msgtype": "m.text", "body": "Confirm analysis and a Draft PR for repository Issue #1."}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"event_id": "$confirmation", "room_id": room, "sender": "@human:test", "type": "m.room.message", "content": map[string]any{"msgtype": "m.text", "body": "Confirm analysis and a Draft PR for repository Issue #1."}})
 	})
 	creds := &service.FileCredentialStore{Dir: t.TempDir()}
 	if err := creds.Save(t.Context(), "lead-cr", &service.WorkerCredentials{MatrixToken: "leader-intake-token"}); err != nil {
 		t.Fatal(err)
 	}
-	mx := &planTestMatrix{rooms: map[string]matrix.CreateRoomRequest{}}
+	mx := &leaderIntakeMatrix{&planTestMatrix{rooms: map[string]matrix.CreateRoomRequest{}}}
 	h.coordination.deps.MatrixClient = mx
 	h.coordination.deps.Provisioner = service.NewProvisioner(service.ProvisionerConfig{Matrix: mx, Creds: creds, MatrixDomain: "test"})
 	return h
@@ -60,8 +84,17 @@ func leaderCreate(t *testing.T, h *ProjectHandler, role, actor, user, room, lead
 }
 
 func TestLeaderRegistersOwnAdminConfirmationAndReusesItsReceipt(t *testing.T) {
-	h := leaderIntakeFixture(t)
-	first := leaderCreate(t, h, authpkg.RoleTeamLeader, "lead-cr", "@human:test", "!leader-dm:test", "lead-cr")
+	for _, room := range []string{"!leader-dm:test", "!team:test", "!invited:test"} {
+		t.Run(room, func(t *testing.T) {
+			checkLeaderIntake(t, room)
+		})
+	}
+}
+
+func checkLeaderIntake(t *testing.T, room string) {
+	t.Helper()
+	h := leaderIntakeInRoom(t, room)
+	first := leaderCreate(t, h, authpkg.RoleTeamLeader, "lead-cr", "@human:test", room, "lead-cr")
 	if first.Code != 201 {
 		t.Fatalf("Leader intake: %d %s", first.Code, first.Body.String())
 	}
@@ -81,14 +114,14 @@ func TestLeaderRegistersOwnAdminConfirmationAndReusesItsReceipt(t *testing.T) {
 	if err != nil || json.Unmarshal(data, &delivery) != nil || delivery.Event.RoomID != result.Task.RoomID {
 		t.Fatalf("planning was not handed to the durable task room: %s %v", data, err)
 	}
-	if coordinationString(coordinationMap(meta, "reply_route"), "target_session") != "!leader-dm:test" {
+	if coordinationString(coordinationMap(meta, "reply_route"), "target_session") != room {
 		t.Fatal("moving planning changed the original reply route")
 	}
 	content := coordinationMatrixNotification(delivery.Event, coordinationPayload(delivery.Event))
 	if content["msgtype"] != "m.notice" || strings.Contains(content["body"].(string), "@lead") {
 		t.Fatalf("internal planning wake-up became a self mention: %v", content)
 	}
-	again := leaderCreate(t, h, authpkg.RoleTeamLeader, "lead-cr", "@human:test", "!leader-dm:test", "lead-cr")
+	again := leaderCreate(t, h, authpkg.RoleTeamLeader, "lead-cr", "@human:test", room, "lead-cr")
 	if again.Code != 200 || !strings.Contains(again.Body.String(), result.Task.ID) {
 		t.Fatalf("duplicate confirmation: %d %s", again.Code, again.Body.String())
 	}
@@ -98,12 +131,14 @@ func TestLeaderIntakeRejectsOtherSendersRoomsRolesAndDispatchTargets(t *testing.
 	for _, tc := range []struct{ name, role, actor, user, room, target string }{
 		{"another Human", authpkg.RoleTeamLeader, "lead-cr", "@other:test", "!leader-dm:test", "lead-cr"},
 		{"Agent digest", authpkg.RoleTeamLeader, "lead-cr", "@lead:test", "!leader-dm:test", "lead-cr"},
-		{"another room", authpkg.RoleTeamLeader, "lead-cr", "@human:test", "!source:test", "lead-cr"},
+		{"other team member", authpkg.RoleTeamLeader, "lead-cr", "@other:test", "!team:test", "lead-cr"},
+		{"task room", authpkg.RoleTeamLeader, "lead-cr", "@human:test", "!task:test", "lead-cr"},
+		{"unknown room state", authpkg.RoleTeamLeader, "lead-cr", "@human:test", "!unavailable:test", "lead-cr"},
 		{"another target", authpkg.RoleTeamLeader, "lead-cr", "@human:test", "!leader-dm:test", "worker-cr"},
 		{"Worker", authpkg.RoleWorker, "worker-cr", "@human:test", "!leader-dm:test", "lead-cr"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := leaderIntakeFixture(t)
+			h := leaderIntakeInRoom(t, tc.room)
 			response := leaderCreate(t, h, tc.role, tc.actor, tc.user, tc.room, tc.target)
 			if response.Code != 403 {
 				t.Fatalf("unexpected authority: %d %s", response.Code, response.Body.String())
@@ -113,7 +148,7 @@ func TestLeaderIntakeRejectsOtherSendersRoomsRolesAndDispatchTargets(t *testing.
 }
 
 func TestNativeLeaderCreateUsesSourceFenceAndRejectsReplacedProcess(t *testing.T) {
-	h := leaderIntakeFixture(t)
+	h := leaderIntakeInRoom(t, "!invited:test")
 	worker, err := h.coordination.worker(t.Context(), "lead-cr")
 	if err != nil {
 		t.Fatal(err)
@@ -123,7 +158,7 @@ func TestNativeLeaderCreateUsesSourceFenceAndRejectsReplacedProcess(t *testing.T
 		t.Fatal(err)
 	}
 	caller := &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"}
-	args := map[string]any{"action": "create", "leader": "lead-cr", "title": "Issue #1", "_nativeSource": map[string]any{"eventId": "$confirmation", "roomId": "!leader-dm:test", "userId": "@human:test"}}
+	args := map[string]any{"action": "create", "leader": "lead-cr", "title": "Issue #1", "_nativeSource": map[string]any{"eventId": "$confirmation", "roomId": "!invited:test", "userId": "@human:test"}}
 	w, first := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": args})
 	if w.Code != 200 || first["mode"] != "execute" {
 		t.Fatalf("native Leader intake: %d %s", w.Code, w.Body.String())
@@ -227,7 +262,7 @@ func TestLeaderIntakeCompletionReturnsThroughItsOwnDispatchIdentity(t *testing.T
 
 func TestLeaderPlanningRoomRetriesAfterLostResponseWithoutDuplicate(t *testing.T) {
 	h := leaderIntakeFixture(t)
-	mx := h.coordination.deps.MatrixClient.(*planTestMatrix)
+	mx := h.coordination.deps.MatrixClient.(*leaderIntakeMatrix)
 	mx.lostResponse = true
 	first := leaderCreate(t, h, authpkg.RoleTeamLeader, "lead-cr", "@human:test", "!leader-dm:test", "lead-cr")
 	if first.Code != 201 || !strings.Contains(first.Body.String(), `"status":"pending"`) {
@@ -253,5 +288,29 @@ func TestLeaderCannotRedirectPlanningToAnotherRoom(t *testing.T) {
 	delivery.Event.RoomID = "!foreign:test"
 	if _, err := h.coordination.resolve(t.Context(), delivery.Event, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"}); err == nil {
 		t.Fatal("arbitrary room redirect admitted")
+	}
+}
+
+func TestLeaderReceivesAdminRequestInInvitedConversation(t *testing.T) {
+	h := leaderIntakeFixture(t)
+	handler := NewTaskRecoveryHandler(h, h.coordination.deps)
+	for _, room := range []string{"!invited:test", "!foreign:test"} {
+		r := httptest.NewRequest("GET", "/api/v1/runtime/leader-room-input?roomId="+room+"&sender=@human:test", nil)
+		w := httptest.NewRecorder()
+		handler.LeaderRoomInput(w, withCaller(r, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"}))
+		if w.Code != 200 || strings.Contains(w.Body.String(), `"eligible":true`) != (room == "!invited:test") {
+			t.Fatalf("%s: %d %s", room, w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestLeaderCannotCreateAnotherTaskInBoundRoomWithoutMetadata(t *testing.T) {
+	h := leaderIntakeInRoom(t, "!bound:test")
+	putTask(h.oss.(*mcLikeOSS).Memory, "teams/alpha/shared/tasks/main/meta.json", taskMeta(map[string]any{
+		"task_id": "main", "task_kind": "main", "room_id": "!bound:test",
+	}))
+	w := leaderCreate(t, h, authpkg.RoleTeamLeader, "lead-cr", "@human:test", "!bound:test", "lead-cr")
+	if w.Code != 403 {
+		t.Fatalf("bound room: %d %s", w.Code, w.Body.String())
 	}
 }

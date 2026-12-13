@@ -55,7 +55,7 @@ func TestTaskFilePublishIsIdempotentAndPreservesTaskState(t *testing.T) {
 	if err != nil || !strings.Contains(string(data), `"status":"in_progress"`) {
 		t.Fatalf("publication changed task state: %s %v", data, err)
 	}
-	contents = "id,value\na,2\n"
+	contents = "Authorization: Bearer $(cat file)\n"
 	newer := publish("process-1")
 	if newer.Code != http.StatusOK {
 		t.Fatalf("new version: %d %s", newer.Code, newer.Body.String())
@@ -65,6 +65,15 @@ func TestTaskFilePublishIsIdempotentAndPreservesTaskState(t *testing.T) {
 	}
 	if err := json.Unmarshal(newer.Body.Bytes(), &next); err != nil || next.ArtifactID == a.ArtifactID {
 		t.Fatalf("new identity: %s %v", newer.Body.String(), err)
+	}
+	for _, query := range []string{"", "&name=analysis.csv&view=text"} {
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/tasks/t1/files?team=alpha-team"+query, nil)
+		r.SetPathValue("id", "t1")
+		w := httptest.NewRecorder()
+		h.GetTaskFiles(w, withCaller(r, caller))
+		if w.Code != 200 || !strings.Contains(w.Body.String(), `"sensitive":true`) {
+			t.Fatalf("warning missing: %d %s", w.Code, w.Body.String())
+		}
 	}
 	for _, tc := range []struct{ query, expected string }{
 		{"&artifactId=" + a.ArtifactID, "id,value\na,1\n"},

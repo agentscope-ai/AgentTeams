@@ -85,7 +85,7 @@ def execute(request):
         if action == 'matrix.group.start':
             from group_matrix import GroupRun
             group = GroupRun.start(request['runtime'], request['room_id'], request['sender'], request['message_run'],
-                                   task=request.get('task'))
+                                   task=request.get('task'), steer_media=request.get('steer_media') is True)
             return group.scope if group else None
         if action == 'matrix.group.task_stop':
             scope = request['scope']

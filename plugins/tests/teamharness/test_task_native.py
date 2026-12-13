@@ -720,3 +720,71 @@ def test_invalid_node_page_does_not_call_cli(bridge, page):
                             "arguments": {"action": "get", "taskId": "main", **page}},
                            call=lambda args: pytest.fail("unexpected CLI call"))
     assert result["result"]["ok"] is False and result["result"]["effect"] == "none"
+
+
+def ready_room_task():
+    return {"id": "main", "roomId": "!task:test", "kind": "main", "status": "in_progress",
+            "nodes": [{"taskId": "leaf", "status": "completed"}],
+            "acceptedResults": [{"id": "leaf", "kind": "execution", "mainTaskId": "main",
+                                 "status": "completed", "resultStatus": "SUCCESS", "submissionId": "s",
+                                 "candidate": {"id": "s", "artifacts": []},
+                                 "handoff": {"actorRole": "worker", "actorName": "dev", "submissionId": "s"}}]}
+
+
+@pytest.mark.parametrize("room", [{"sourceRoom": "!task:test"}, {"sources": [
+    {"roomId": "!task:test", "userId": "@admin:test", "eventId": "$request"}]}])
+def test_leader_can_finish_in_task_room_after_notification_turn(bridge, room):
+    calls = []
+    def call(args):
+        calls.append(args)
+        if args["action"] == "get":
+            return {"task": ready_room_task()}
+        return {"task": {"id": "main", "status": "completed", "completionId": "c"},
+                "notification": {"status": "queued", "recipient": "manager", "eventId": "notice"}}
+
+    args = {"action": "complete", "taskId": "main", "report": "Verified"}
+    outcome = bridge.invoke({"operation": "task", "context": {"role": "team_leader", **room},
+                             "arguments": args}, call=call)
+    assert calls == [{"action": "get", "taskId": "main"}, args]
+    assert outcome["phaseComplete"] and outcome["receiptId"] and outcome["displayText"] == "Verified"
+
+
+@pytest.mark.parametrize("case", ["foreign", "changed", "unfinished", "closed", "worker", "planning", "other"])
+def test_room_completion_requires_current_verified_evidence_and_scope(bridge, case):
+    task = ready_room_task()
+    context = {"role": "leader", "sourceRoom": "!task:test"}
+    if case == "foreign": task["roomId"] = "!foreign:test"
+    if case == "changed": task["acceptedResults"][0]["candidate"]["id"] = "changed"
+    if case == "unfinished": task["nodes"][0]["status"] = "assigned"
+    if case == "closed": task["status"] = "completed"
+    if case == "worker": context["role"] = "worker"
+    if case == "planning": context["planning"] = ["main"]
+    if case == "other": context["completion"] = "other"
+
+    def read(args):
+        assert args["action"] == "get"
+        return {"task": task}
+
+    with pytest.raises(bridge.NativeTaskValidationError):
+        bridge.invoke({"operation": "task", "context": context,
+                       "arguments": {"action": "complete", "taskId": "main", "report": "done"}}, call=read)
+
+
+@pytest.mark.parametrize("action", ["accept", "reject"])
+def test_room_review_requires_exact_current_submission(bridge, action):
+    task = {"id": "leaf", "mainTaskId": "main", "kind": "execution", "roomId": "!task:test",
+            "status": "submitted", "submissionId": "s", "candidate": {"id": "s", "artifacts": [],
+            "reportFile": {"artifactId": "report-s"}}}
+    calls = []
+    def call(args):
+        calls.append(args["action"])
+        return {"task": task} if args["action"] == "get" else {"ok": False, "effect": "none"}
+
+    payload = {"operation": "task", "context": {"role": "leader", "sourceRoom": "!task:test"},
+               "arguments": {"action": action, "taskId": "leaf", "note": "Reviewed", "submissionId": "s"}}
+    bridge.invoke(payload, call=call)
+    assert calls == ["get", action]
+    payload["arguments"]["submissionId"] = "stale"
+    with pytest.raises(bridge.NativeTaskValidationError):
+        bridge.invoke(payload, call=call)
+    assert calls[-1] == "get"

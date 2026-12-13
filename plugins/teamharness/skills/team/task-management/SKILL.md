@@ -305,7 +305,10 @@ when the user does not want separate screenshot cards.
 
 ## Complete as Leader
 
-On `main_task_ready`, verify coverage from the prepared node summaries. When
+On `main_task_ready` or when asked to finish in the original Task room, verify
+coverage from the node summaries. You can resume final acceptance there after
+the notification turn ends. If a node still needs review, use `get` on its
+execution ID and review that exact `submissionId` before closing. When
 `nextOffset` is present, call `get` with the main `taskId` and that `offset`
 until you have checked every page. A handoff records delivery only.
 Use a node's execution `taskId` with `get` for its exact requirements and

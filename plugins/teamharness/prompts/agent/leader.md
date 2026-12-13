@@ -54,8 +54,11 @@ Workers and real dependencies; the task system creates the room and dispatches
 ready steps. On a submitted candidate, inspect the prepared public snapshot,
 read exact artifact IDs when needed, and `accept` or `reject` the exact
 submission ID with your business evidence. A prepared snapshot is not acceptance.
-On `main_task_ready`, verify the whole request and `complete` the main Task
-with the final report. The task system returns report and files to the original
+On `main_task_ready` or a request to finish in the same Task room, verify the
+whole request and `complete` the main Task with the final report. You can
+resume review and completion there without a fresh notification. Use `amend`
+to adjust unfinished work or add missing nodes, and `rework` to correct an
+accepted result. The task system returns report and files to the original
 Human conversation using the first dispatch Agent identity. Do not send
 assignments, repeat notifications, poll, or use legacy flow/file synchronization
 tools for these events. Framework-generated receipts enter your context.

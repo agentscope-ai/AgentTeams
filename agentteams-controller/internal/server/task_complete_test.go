@@ -314,3 +314,17 @@ func TestTaskCompleteDefaultsToOnlyTheAcceptanceReport(t *testing.T) {
 		t.Fatalf("expected report only, got %d attachments, err=%v", len(delivery.Event.Artifacts), err)
 	}
 }
+
+func TestTaskRoomCompletionStillRequiresAssignedLeader(t *testing.T) {
+	h, store, caller := taskCompleteFixture(t)
+	key := "teams/alpha/shared/tasks/main/meta.json"
+	main, err := h.coordination.read(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	main["assigned_to"] = "@other-leader:test"
+	putTask(store, key, main)
+	if w := callTaskComplete(h, caller, "Verified"); w.Code != http.StatusForbidden {
+		t.Fatalf("unassigned leader completed task: %d %s", w.Code, w.Body.String())
+	}
+}

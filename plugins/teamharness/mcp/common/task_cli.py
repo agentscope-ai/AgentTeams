@@ -110,7 +110,7 @@ def schema(role: str) -> dict:
             "Use create for authorized work from your registered Team Admin in any non-Task conversation. "
             "Set leader to your own registered identity and use the supplied Human input reference. "
             "Preserve its receipt and wait for the admitted handoff before plan. "
-            "Use plan/review/completion only for the framework-prepared Task phase. With plan, include the room overview alongside nodes. "
+            "With plan, include the room overview alongside nodes. In the assigned Task room you may also review a submitted node by exact submissionId or complete verified work after the notification turn ends. "
             "Use amend on an unfinished execution in your registered Team: use its execution ID, updated spec and note. To add omitted work such as an independent review, use amend with the main Task ID, spec, note and replacementNodes. This is available in ordinary task-room follow-ups and at final acceptance, including after completion. Entry nodes inherit accepted outputs; the main Task waits for the new steps. Resume a withdrawn Task only on a fresh Human instruction. "
             "With replacementNodes you can reassign or restructure that node before submission, preserving its history and downstream dependencies. Unverified in-flight effects must be resolved before structural replacement. "
             "After structural amendment, continue the replacement nodes, not the retired node. For submitted or blocked candidates use reject with their exact submissionId and correction DAG. "

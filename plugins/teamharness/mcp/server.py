@@ -59,6 +59,7 @@ refs.bind(globals())
 from mcp.common.config import _load_runtime_config, _protocol_enforce_enabled, _section
 from mcp.common.constants import MESSAGE_TOOL_BLOCKED_ROLES, TOOL_NAMES
 from mcp.common.tool_schemas import TOOL_SCHEMAS
+from mcp.common.task_context import model_get
 from mcp.common.task_cli import run as _task, schema as _task_schema
 from mcp.lifecycle.transitions import _append_transition_history, _assert_transition, _transition_actor
 from mcp.artifact.publish import _artifact
@@ -184,7 +185,7 @@ def call_tool(name: str, arguments: dict[str, Any] | None = None, *,
     elif name == "taskflow":
         payload = _taskflow(args)
     elif name == "task":
-        payload = _task(args)
+        payload = model_get(args, _task) if args.get("action") == "get" else _task(args)
     elif name == "build_review_context":
         payload = build_review_context(args)
     else:

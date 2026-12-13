@@ -305,12 +305,13 @@ when the user does not want separate screenshot cards.
 
 ## Complete as Leader
 
-On `main_task_ready`, use the prepared `acceptedResults` from `get` to verify
-whole-request coverage. Each result includes its actual execution `id`, exact
-candidate, report and artifact versions, plus either a frozen handoff or a
-saved review. A handoff is a completed delivery, not a prior Leader review. Do not reread unchanged
-accepted files or rerun checks. For a concrete evidence gap, use the result's
-execution ID; a plan step alias and main Task ID do not own child files.
+On `main_task_ready`, verify coverage from the prepared node summaries. When
+`nextOffset` is present, call `get` with the main `taskId` and that `offset`
+until you have checked every page. A handoff records delivery only.
+Use a node's execution `taskId` with `get` for its exact requirements and
+submission. Read missing evidence with `files_read` using that `taskId` and
+the report or artifact's `artifactId` and `version`. Do not reread unchanged
+files or rerun checks.
 Call `complete` with the main `taskId` and one concise acceptance report.
 State the verdict, essential checks, open limitations and result link if available.
 Omit `artifacts` or pass `[]` to send just this report. Only if the Human

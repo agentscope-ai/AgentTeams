@@ -300,6 +300,8 @@ def _invoke(payload, *, call=None, get_json=None, notify=None):
         return admission
     if action in {"plan", "accept", "reject"} and context.get("runId"):
         arguments["_nativeRunId"] = context["runId"]
+    if action == "get":
+        return {"result": task_context.model_get(arguments, call), "phaseComplete": False}
     result = call(arguments)
     response = {"result": result, "phaseComplete": False}
     if action == "create":

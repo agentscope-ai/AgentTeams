@@ -124,12 +124,52 @@ def prepare(kind, event, result):
                     or not (delivered or reviewed)):
                 raise ValueError("accepted result identity or saved review changed")
             remaining.remove(child["id"])
-        return {"fact": "All execution steps have completed. Use acceptedResults below: each id is the actual execution Task ID, with its summary, exact candidate identity and versioned report/artifact references, plus a frozen handoff or saved review. A handoff records delivery, not a prior Leader acceptance. Verify whole-request coverage from this evidence. Read a referenced report or artifact when needed to judge a requirement; do not reread unchanged evidence or rerun checks. Use files_read with its artifactId for a referenced report, using that result's id, never a local step alias or the main Task ID for child files. Call task complete with your final report, distinguishing recorded tests from your own review. By default omit artifacts to return only the acceptance report. Include the outcome, essential checks, limitations and a link when available. If the Human specifically requested files in chat, select the final deliverable set by exact artifactId from acceptedResults. Exclude superseded intermediate versions, logs and test evidence unless requested. The task system returns the report and any selected files to the original Human conversation using the first dispatch identity. Do not send another message or poll.",
+        return {"fact": "All execution steps have completed. Verify coverage from the node summaries. Follow nextOffset with get on the main task until you have checked every page. A handoff records delivery, not prior Leader acceptance. For missing evidence, get the node's taskId for its requirements and detailed result, or use files_read with that taskId, artifactId and version. Do not reread unchanged evidence or rerun checks. Call task complete with your final report, distinguishing recorded tests from your own review. By default omit artifacts to return only the acceptance report. Include the outcome, essential checks, limitations and a link when available. If the Human specifically requested files in chat, select the final deliverable set by exact artifactId from the nodes. Exclude superseded intermediate versions, logs and test evidence unless requested. The task system returns the report and any selected files to the original Human conversation using the first dispatch identity. Do not send another message or poll.",
                 "context": task, "completion": task_id}
     raise ValueError("unsupported task preparation event")
 
 
-def model_context(value):
+NODE_PAGE_SIZE = 6
+
+
+def model_get(arguments, call):
+    """Page the model view only. Internal callers verify the entire snapshot."""
+    args = dict(arguments)
+    offset = args.pop("offset", 0)
+    limit = args.pop("limit", NODE_PAGE_SIZE)
+    if type(offset) is not int or offset < 0 or type(limit) is not int or limit < 1:
+        return {"ok": False, "effect": "none", "error": "invalid_node_page",
+                "message": "Use a nonnegative integer offset and a positive integer limit for get."}
+    return model_context(call(args), offset=offset, limit=min(limit, NODE_PAGE_SIZE))
+
+
+def _node_index(task, offset, limit):
+    nodes = task["nodes"]
+    accepted = {child["id"]: child for child in task.pop("acceptedResults", [])}
+    task["nodeCount"] = len(nodes)
+    if offset + limit < len(nodes):
+        task["nextOffset"] = offset + limit
+    task["nodes"] = nodes[offset:offset + limit]
+    for node in task["nodes"]:
+        node.pop("spec", None)
+        node.pop("revisionSpec", None)
+        child = accepted.get(node["taskId"])
+        if not child:
+            continue
+        candidate = child["candidate"]
+        node["submissionId"] = child["submissionId"]
+        node["resultStatus"] = child.get("resultStatus")
+        node["delivery"] = "reviewed" if child.get("review") else "handoff"
+        node["summary"] = candidate.get("summary", "")
+        if candidate.get("reportFile"):
+            report = candidate["reportFile"]
+            node["reportFile"] = {k: report[k] for k in ("artifactId", "version") if k in report}
+        if candidate.get("artifacts"):
+            node["artifacts"] = [{k: f[k] for k in ("name", "artifactId", "version") if k in f}
+                                 for f in candidate["artifacts"]]
+
+
+def model_context(value, *, offset=0, limit=NODE_PAGE_SIZE):
     """Project prepared evidence as references; preserve the canonical snapshot."""
     projected = copy.deepcopy(value)
     projected.pop("checkpoint", None)
@@ -140,15 +180,9 @@ def model_context(value):
             # Its entire preview is not an instruction for the next Worker.
             file.pop("preview", None)
     task = projected.get("task", projected)
-    specs = {node.get("taskId"): node.get("spec") for node in task.get("nodes", [])}
-    prefix = "# Original request\n" + task.get("spec", "") + "\n\n# Your assignment\n"
-    for child in task.get("acceptedResults", []):
-        if child.get("spec") == prefix + (specs.get(child.get("id")) or ""):
-            child.pop("spec", None)  # The original and node contract are above.
-        candidate = child.get("candidate") or {}
-        if candidate.get("reportFile"):
-            candidate.pop("report", None)
-            candidate.pop("reportTruncated", None)
+    for main in (task, projected.get("mainTask") or {}):
+        if main.get("kind") == "main" and main.get("nodes") and "nodeCount" not in main:
+            _node_index(main, offset, limit)
     candidate = task.get("candidate") or {}
     if candidate.get("reportFile"):
         candidate.pop("report", None)

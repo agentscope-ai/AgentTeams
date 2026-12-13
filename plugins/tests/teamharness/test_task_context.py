@@ -140,20 +140,20 @@ def test_closure_rejects_missing_or_mismatched_accepted_evidence(change):
     with pytest.raises(ValueError): context.prepare("main_task_ready", event, result)
 
 
-def test_model_context_deduplicates_only_exact_original_and_node_spec_without_mutation():
-    original = "Keep all original requirements, including keyboard access."
-    node = {"taskId": "t1", "spec": "Independently verify the published HTML."}
-    value = {"id": "main", "spec": original, "nodes": [node], "acceptedResults": [
-        {"id": "t1", "spec": "# Original request\n" + original + "\n\n# Your assignment\n" + node["spec"],
-         "candidate": {"report": "Measured evidence", "artifacts": [{"artifactId": "f1", "sha256": "abc"}]}},
-        {"id": "t2", "spec": "Unique correction requirements"}]}
-    before = copy.deepcopy(value)
-    result = context.model_context(value)
-    assert result["spec"] == original
-    assert "spec" not in result["acceptedResults"][0]
-    assert result["acceptedResults"][0]["candidate"] == value["acceptedResults"][0]["candidate"]
-    assert result["acceptedResults"][1]["spec"] == "Unique correction requirements"
-    assert value == before
+def test_index_preserves_original_and_leaves_full_requirements_on_execution():
+    event, result = closure()
+    task = result["task"]
+    task["spec"] = "Keep all original requirements, including keyboard access."
+    task["nodes"][0]["revisionOf"] = "old-id"
+    before = copy.deepcopy(task)
+    index = context.model_context(context.prepare("main_task_ready", event, result)["context"])
+    assert index["spec"] == task["spec"] and "acceptedResults" not in index
+    node = index["nodes"][0]
+    assert node["delivery"] == "reviewed" and node["revisionOf"] == "old-id"
+    assert node["summary"] == "Verified result" and node["reportFile"]["artifactId"] == "report-s1"
+    assert task == before
+    execution = {"kind": "execution", "id": "t1", "spec": "Unique correction requirements"}
+    assert context.model_get({"taskId": node["taskId"]}, lambda args: {"task": execution})["task"] == execution
 
 
 def test_prepared_inputs_carry_manifest_not_whole_file_previews():

@@ -38,7 +38,7 @@ func taskCompleteCmd() *cobra.Command {
 		}
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(result)
 	}}
-	cmd.Flags().StringArrayVar(&artifacts, "artifact", nil, "Accepted artifact ID to deliver; repeat to select final outputs (default: all accepted outputs)")
+	cmd.Flags().StringArrayVar(&artifacts, "artifact", nil, "Accepted artifact ID to deliver; repeat to select final outputs (default: report only)")
 	cmd.Flags().BoolVar(&noArtifacts, "no-artifacts", false, "Return the final report without attaching accepted files")
 	cmd.MarkFlagsMutuallyExclusive("artifact", "no-artifacts")
 	cmd.Flags().StringVar(&report, "report", "", "Verified final user report")

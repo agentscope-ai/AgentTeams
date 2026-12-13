@@ -2,12 +2,17 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/accessresolver"
@@ -35,6 +40,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -385,6 +391,9 @@ func (a *App) initInfraClients(_ context.Context) error {
 		a.gateway = cli
 		logger.Info("gateway provider: ai-gateway (APIG)", "region", cfg.Region, "gatewayId", cfg.GWGatewayID)
 	} else {
+		if cfg.KubeMode == "embedded" {
+			higressConfig.ModelTurnActive = a.modelTurnActive
+		}
 		a.gateway = gateway.NewHigressClient(higressConfig, nil)
 		logger.Info("gateway provider: higress", "url", cfg.HigressBaseURL)
 	}
@@ -452,6 +461,36 @@ func (s *ossControllerCredSource) Resolve(ctx context.Context) (oss.Credentials,
 		AccessKeySecret: t.AccessKeySecret,
 		SecurityToken:   t.SecurityToken,
 	}, nil
+}
+
+// Only embedded agents are addressable by container name. A missing signal
+// must not keep a stale grant alive for a stopped or unsupported Harness.
+func (a *App) modelTurnActive(ctx context.Context, consumer string) bool {
+	var host string
+	if consumer == "manager" {
+		host = authpkg.ResourcePrefix(a.cfg.ResourcePrefix).ManagerDefaultName()
+	} else if worker, ok := strings.CutPrefix(consumer, "worker-"); ok && worker != "" {
+		host = a.cfg.ContainerPrefix + worker
+	}
+	if len(validation.IsDNS1123Label(host)) != 0 {
+		return false
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+host+":"+service.WorkerConsolePortDefault+"/healthz", nil)
+	if err != nil {
+		return false
+	}
+	client := http.Client{Timeout: time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	var health struct {
+		Runtime string `json:"runtime"`
+		Active  bool   `json:"active"`
+	}
+	return resp.StatusCode == http.StatusOK && json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&health) == nil &&
+		health.Runtime == backend.RuntimeCodex && health.Active
 }
 
 func (a *App) initBackends(_ context.Context) error {

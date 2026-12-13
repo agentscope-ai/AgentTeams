@@ -227,7 +227,14 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 		if caller.Role == authpkg.RoleTeamLeader {
 			route, err := NewAssistantHandler(h.deps).routeFor(ctx, caller, tm.Name)
 			room, user := coordinationString(e.SourceRoute, "target_session"), coordinationString(e.SourceRoute, "target_user")
-			if err != nil || caller.Team != tm.Name || route.name != recipient.Name || route.room != room || route.user != user || len(e.Tasks) > 1 {
+			if err != nil || caller.Team != tm.Name || route.name != recipient.Name || route.user != user || len(e.Tasks) > 1 {
+				return reject()
+			}
+			taskRoom, err := h.isTaskRoom(ctx, recipient.Name, room)
+			if err != nil {
+				return e, err
+			}
+			if taskRoom {
 				return reject()
 			}
 			e.Actor, e.ActorName = recipient.Status.MatrixUserID, recipient.Name

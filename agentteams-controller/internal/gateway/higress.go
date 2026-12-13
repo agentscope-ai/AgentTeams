@@ -259,7 +259,7 @@ func (c *HigressClient) DeauthorizeAIRoutes(ctx context.Context, consumerName st
 
 // modifyAIRoutes adds or removes the consumer from AI routes' allowedConsumers.
 // When providerFilter is non-empty, AuthorizeAIRoutes keeps the consumer only
-// on matching routes and removes it from non-matching routes; DeauthorizeAIRoutes
+// on matching routes and prunes stale grants once the consumer is idle. DeauthorizeAIRoutes
 // removes it only from matching routes. Empty providerFilter keeps the legacy
 // all-route behavior.
 func (c *HigressClient) modifyAIRoutes(ctx context.Context, consumerName string, providerFilter string, add bool) error {
@@ -282,6 +282,9 @@ func (c *HigressClient) modifyAIRoutes(ctx context.Context, consumerName string,
 	}
 
 	const maxRetries = 5
+	turnActive := sync.OnceValue(func() bool {
+		return c.config.ModelTurnActive != nil && c.config.ModelTurnActive(ctx, consumerName)
+	})
 
 	var firstErr error
 	recordErr := func(e error) {
@@ -361,6 +364,11 @@ func (c *HigressClient) modifyAIRoutes(ctx context.Context, consumerName string,
 				// so WASM needs to reload credentials even if the name was
 				// already in allowedConsumers.
 			} else {
+				// A tool result can trigger another inference on the original route.
+				// Defer only pruning on rebind, never an explicit revocation.
+				if add && containsString(consumers, consumerName) && turnActive() {
+					break
+				}
 				before := len(consumers)
 				consumers = removeString(consumers, consumerName)
 				changed = before != len(consumers)

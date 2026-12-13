@@ -216,6 +216,128 @@ def test_room_context_uses_only_prior_authorized_inputs_and_confirmed_worker_rep
         raw_room_history(client,matrix,worker,room,"$now",allow)
 
 
+def test_room_history_counts_verified_messages_not_stream_edits_across_pages():
+    from worker_matrix_raw import raw_room_history
+    from worker_matrix_state import matrix_event_key
+
+    room, worker = "!group:hs", "@agent:hs"
+    records = {}
+
+    def message(key, text, sender="@human:hs", **extra):
+        item = {"type": "m.room.message", "sender": sender, "event_id": key,
+                "content": {"msgtype": "m.text", "body": text, **extra}}
+        records[matrix_event_key(room, key)] = {
+            "room_id": room, "intent": "message", "event_id": key, "input": item}
+        return item
+
+    def edit(key, text, sender="@human:hs"):
+        return message(key, "* " + text, sender, **{
+            "m.relates_to": {"rel_type": "m.replace", "event_id": "$ask"},
+            "m.new_content": {"msgtype": "m.text", "body": text}})
+
+    original = message("$ask", "original")
+    records[matrix_event_key(room, "$ask")]["execution"] = {"checkpoint": {
+        "delivery": "delivered", "reply_event": "$answer",
+        "result": {"sha256": hashlib.sha256(b"final").hexdigest()}}}
+    reply = message("$answer", "final", worker, **{"m.relates_to": {"m.in_reply_to": {"event_id": "$ask"}}})
+    progress = [message(f"$p{i}", "preview", worker, **{
+        "org.agentteams.progress_only": True, "m.relates_to": {"rel_type": "m.replace", "event_id": "$preview"}
+    }) for i in range(42)]
+    deleted = {**edit("$deleted", "deleted"), "unsigned": {"redacted_because": {}}}
+    invalid = edit("$unverified", "unverified")
+    records.pop(matrix_event_key(room, "$unverified"))
+    older = [message(f"$old{i}", str(i)) for i in range(12)]
+    client, matrix = Mock(), Mock()
+    matrix.input.side_effect = records.get
+    client.request.side_effect = [
+        {"event": {"event_id": "$now"}, "events_before": [reply, *progress[:9]], "start": "a+b"},
+        {"start": "a+b", "chunk": [*progress[9:], deleted, invalid, edit("$bad", "forged", "@other:hs"),
+                                    edit("$new", "latest"), edit("$previous", "previous")], "end": "older"},
+        {"start": "older", "chunk": [original, *older], "end": "not-needed"},
+    ]
+    history = raw_room_history(client, matrix, worker, room, "$now", lambda *_: True)
+    assert [r["text"] for r in history] == ["7", "6", "5", "4", "3", "2", "1", "0", "latest", "final"]
+    assert history[-2]["event_id"] == history[-1]["reply_to"] == "$ask"
+    assert client.request.call_count == 3
+    query = parse_qs(urlsplit(client.request.call_args_list[1].args[1]).query)
+    assert query["from"] == ["a+b"] and query["dir"] == ["b"]
+    assert query["filter"] == ['{"types":["m.room.message"]}']
+    for call in client.request.call_args_list:
+        assert parse_qs(urlsplit(call.args[1]).query)["org.agentteams.history_before"] == ["$now"]
+
+
+def test_room_history_uses_only_verified_bundled_edits_before_the_input():
+    import json
+    from worker_matrix_raw import raw_room_history
+    from worker_matrix_state import matrix_event_key
+
+    room, source = "!r:hs", "$now+1:hs"
+    original = {"event_id": "$o", "sender": "@u:hs", "type": "m.room.message",
+                "content": {"msgtype": "m.text", "body": "original"}}
+    edit = {**original, "event_id": "$e", "origin_server_ts": 2, "content": {
+        "msgtype": "m.text", "body": "* changed", "m.new_content": {"msgtype": "m.text", "body": "changed"},
+        "m.relates_to": {"rel_type": "m.replace", "event_id": "$o"}}}
+    digest = hashlib.sha256(json.dumps(edit["content"], sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    client, matrix = Mock(), Mock()
+    records = {
+        matrix_event_key(room, "$o"): {"room_id": room, "intent": "message", "event_id": "$o", "input": original},
+        matrix_event_key(room, "$e"): {"room_id": room, "intent": "message", "event_id": "$e",
+            "input": {**edit, "content": None}, "retired_content_sha256": digest},
+    }
+    matrix.input.side_effect = records.get
+
+    def history(replacement):
+        client.request.return_value = {"event": {"event_id": source, "origin_server_ts": 3},
+            "events_before": [{**original, "unsigned": {"m.relations": {"m.replace": replacement}}}]}
+        return raw_room_history(client, matrix, "@worker:hs", room, source, lambda *_: True)[0]["text"]
+
+    assert history(edit) == "changed"
+    client.request.assert_called_once()
+    assert parse_qs(urlsplit(client.request.call_args.args[1]).query)["org.agentteams.history_before"] == [source]
+    assert history({**edit, "content": {**edit["content"], "body": "forged"}}) == "original"
+    assert history({**edit, "room_id": "!other:hs"}) == "original"
+    records[matrix_event_key(room, "$e")]["input"]["origin_server_ts"] = 4
+    assert history({**edit, "origin_server_ts": 4}) == "original"
+
+
+def test_room_history_looks_past_hundreds_of_progress_events():
+    from worker_matrix_raw import raw_room_history
+
+    room = "!r:hs"
+    progress = {"type": "m.room.message", "sender": "@w:hs", "content": {
+        "msgtype": "m.notice", "body": "partial", "org.agentteams.progress_only": True}}
+    question = {"type": "m.room.message", "event_id": "$ask", "sender": "@u:hs",
+                "content": {"msgtype": "m.text", "body": "question"}}
+    events = [{**progress, "event_id": f"$p{i}"} for i in range(445)] + [question]
+
+    def request(method, path, **kwargs):
+        if "/context/" in path:
+            return {"event": {"event_id": "$now"}, "events_before": events[:10], "start": "10"}
+        query = parse_qs(urlsplit(path).query)
+        start = int(query["from"][0])
+        end = start + int(query["limit"][0])
+        return {"start": str(start), "chunk": events[start:end], "end": str(end) if end < len(events) else None}
+
+    client, matrix = Mock(), Mock()
+    client.request.side_effect = request
+    matrix.input.return_value = {"room_id": room, "intent": "message", "event_id": "$ask", "input": question}
+    rows = raw_room_history(client, matrix, "@w:hs", room, "$now", lambda *_: True)
+    assert [r["event_id"] for r in rows] == ["$ask"]
+    matrix.input.assert_called_once()
+
+
+def test_room_history_stops_on_repeated_cursor_and_rejects_wrong_boundary():
+    from worker_matrix_raw import raw_room_history
+
+    client = Mock()
+    page = {"event": {"event_id": "$now"}, "events_before": [], "start": "a"}
+    client.request.side_effect = [page, {"start": "a", "end": "a", "chunk": []}]
+    assert raw_room_history(client, Mock(), "@w:hs", "!r:hs", "$now", Mock()) == []
+    client.request.side_effect = [page, {"start": "other", "chunk": []}]
+    with pytest.raises(RecoveryConflict):
+        raw_room_history(client, Mock(), "@w:hs", "!r:hs", "$now", Mock())
+
+
 @pytest.mark.parametrize("compacted_content", [None, {}])
 def test_room_context_skips_compacted_input_and_its_reply_without_stalling_neighbors(compacted_content):
     from worker_matrix_raw import raw_room_history
@@ -250,7 +372,8 @@ def test_room_context_skips_compacted_input_and_its_reply_without_stalling_neigh
     # passed to the decoder even when their outgoing reply was confirmed.
     admit = Mock(side_effect=lambda _, item: bool(item["content"]["body"]))
     assert [row["event_id"] for row in raw_room_history(client, matrix, worker, room, "$now", admit)] == ["$older", "$latest"]
-    assert [call.args[1]["event_id"] for call in admit.call_args_list] == ["$older", "$latest"]
+    # Check newest first so paging can stop as soon as enough messages are admitted.
+    assert [call.args[1]["event_id"] for call in admit.call_args_list] == ["$latest", "$older"]
 
 
 @pytest.mark.parametrize("error", [None, RecoveryConflict("durable record unavailable")])
@@ -337,3 +460,61 @@ def test_native_classifier_can_persist_its_leader_work_decision():
              "content": {"msgtype": "m.text", "body": "Please check"}}
     assert len(consumer.inputs("!room:hs", [event])) == 1
     assert matrix.prepare_input.call_args.kwargs == {"task_id": None, "leader_intake": True}
+
+
+def test_retired_room_turn_requires_matching_original_content_and_current_admission():
+    from worker_matrix_raw import raw_room_history
+    from worker_matrix_state import matrix_event_key
+
+    room, worker = "!team:hs", "@leader:hs"
+    user = {"type": "m.room.message", "event_id": "$ask", "sender": "@admin:hs", "origin_server_ts": 1,
+            "content": {"msgtype": "m.text", "body": "有新issue吗 <&>"}}
+    reply = {"type": "m.room.message", "event_id": "$reply", "sender": worker,
+             "content": {"msgtype": "m.text", "body": "安排 #185 吗？",
+                         "m.relates_to": {"m.in_reply_to": {"event_id": "$ask"}}}}
+    # The Controller hashes Go json.Marshal(content) before dropping the body.
+    digest = hashlib.sha256(r'{"body":"有新issue吗 \u003c\u0026\u003e","msgtype":"m.text"}'.encode()).hexdigest()
+    prior = {"intent": "message", "room_id": room, "event_id": "$ask", "retired_content_sha256": digest,
+             "input": {"sender": user["sender"], "type": user["type"], "content": None, "origin_server_ts": 1},
+             "execution": {"checkpoint": {"delivery": "delivered", "reply_event": "$reply",
+                 "result": {"sha256": hashlib.sha256(reply["content"]["body"].encode()).hexdigest()}}}}
+    client, matrix = Mock(), Mock()
+    matrix.input.side_effect = {matrix_event_key(room, "$ask"): prior}.get
+    page = {"event": {"event_id": "$next", "room_id": room}, "events_before": [reply, user]}
+    client.request.return_value = page
+
+    def history(allow=True):
+        return raw_room_history(client, matrix, worker, room, "$next", lambda _, event: allow and event == {
+            **user, "room_id": room})
+
+    assert [r["text"] for r in history()] == ["有新issue吗 <&>", "安排 #185 吗？"]
+    assert prior["input"]["content"] is None
+    assert history(False) == []
+    for change in ({"sender": "@other:hs"}, {"room_id": "!other:hs"}, {"unsigned": {"redacted_because": {}}},
+                   {"origin_server_ts": 2}, {"content": {**user["content"], "body": "替换过的内容"}}):
+        page["events_before"] = [reply, {**user, **change}]
+        assert history() == []
+    page["events_before"] = [reply]
+    assert history() == []
+
+    # Progress events can push the request outside /context while its reply is still visible.
+    path = "/_matrix/client/v3/rooms/%21team%3Ahs/event/%24ask"
+    client.request.side_effect = [page, user]
+    assert [r["event_id"] for r in history()] == ["$ask", "$reply"]
+    client.request.assert_called_with("GET", path)
+    # The same verified original found by ID and later by pagination is still one turn.
+    client.request.side_effect = [{**page, "start": "prev"}, user,
+                                  {"start": "prev", "chunk": [user]}]
+    assert [r["event_id"] for r in history()] == ["$ask", "$reply"]
+    client.request.side_effect = [page, user]
+    assert history(False) == []
+    for change in ({"event_id": "$other"}, {"room_id": "!other:hs"}, {"sender": "@other:hs"},
+                   {"unsigned": {"redacted_because": {}}}, {"content": {**user["content"], "body": "edited"}}):
+        client.request.side_effect = [page, {**user, **change}]
+        assert history() == []
+    for code in (403, 404):
+        client.request.side_effect = [page, HTTPError(path, code, "", {}, None)]
+        assert history() == []
+    page["events_before"] = [{**reply, "event_id": "$unconfirmed"}]
+    client.request.side_effect = [page]
+    assert history() == []

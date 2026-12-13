@@ -43,8 +43,9 @@ def group_control_target(raw, agent_id):
         if action != "steer" or not isinstance(url, str) or not re.fullmatch(r"mxc://[^/\s]+/[^/\s]+", url):
             return None
         info = content.get("info")
+        filename = content.get("filename")
         selected.update(kind="image" if content["msgtype"] == "m.image" else "file",
-                        mxc_url=url, filename=body,
+                        mxc_url=url, filename=filename if isinstance(filename, str) and filename else body,
                         mimetype=str(info.get("mimetype") or "") if isinstance(info, dict) else "")
     return selected
 

@@ -186,20 +186,16 @@ func (h *ProjectHandler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		finalFiles := []taskFinalArtifact{}
-		if input.Artifacts == nil {
-			for _, file := range available {
-				finalFiles = append(finalFiles, file)
+		// Accepted outputs remain available in the task. Only explicitly selected
+		// deliverables travel with the report to the original conversation.
+		finalFiles := make([]taskFinalArtifact, 0, len(selectedArtifacts))
+		for _, ref := range selectedArtifacts {
+			file, exists := available[ref]
+			if !exists {
+				writeError(w, 404, "final artifact is not part of an accepted submission of this main task")
+				return
 			}
-		} else {
-			for _, ref := range selectedArtifacts {
-				file, exists := available[ref]
-				if !exists {
-					writeError(w, 404, "final artifact is not part of an accepted submission of this main task")
-					return
-				}
-				finalFiles = append(finalFiles, file)
-			}
+			finalFiles = append(finalFiles, file)
 		}
 		sort.Slice(finalFiles, func(i, j int) bool {
 			if finalFiles[i].TaskID != finalFiles[j].TaskID {
@@ -207,17 +203,6 @@ func (h *ProjectHandler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 			}
 			return finalFiles[i].Name < finalFiles[j].Name
 		})
-		for _, file := range finalFiles {
-			data, err := h.oss.GetObject(r.Context(), path.Join(path.Dir(path.Dir(key)), file.TaskID, "artifacts", file.SHA256))
-			if err != nil {
-				writeError(w, 503, "final artifact publication check unavailable")
-				return
-			}
-			if artifactSensitive("shared/tasks/"+file.TaskID+"/"+file.Name, artifactMediaType(file.Name), data) {
-				writeError(w, 409, "final artifact did not pass publication checks; select appropriate outputs before completing")
-				return
-			}
-		}
 		strict, canCommit := h.oss.(conditionalWriter)
 		create, canCreate := h.oss.(createIfAbsentWriter)
 		if !canCommit || !canCreate {
@@ -244,7 +229,8 @@ func (h *ProjectHandler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 503, "invalid main task file registry")
 			return
 		}
-		index.Artifacts[artifactID] = publishedTaskFile{ArtifactID: artifactID, Name: "result.md", Kind: "output", Version: digest, SHA256: digest, Size: int64(len(input.Report))}
+		index.Artifacts[artifactID] = publishedTaskFile{ArtifactID: artifactID, Name: "result.md", Kind: "output", Version: digest, SHA256: digest, Size: int64(len(input.Report)),
+			Sensitive: artifactSensitive("result.md", "text/markdown", []byte(input.Report))}
 		index.Heads["result.md"] = artifactID
 		task["task_files"] = index
 		identityParts := []string{team, id, requestDigest}

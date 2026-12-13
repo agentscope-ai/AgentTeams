@@ -222,6 +222,14 @@ func (h *ProjectHandler) resolveTaskHandoff(ctx context.Context, caller *authpkg
 	}
 	event := coordinationEvent{Kind: "handoff", Recipient: leader.Name, OriginEventID: source, RoomID: leader.Status.RoomID, Text: spec, SourceRoute: map[string]any{"channel": "matrix", "target_session": room, "target_user": user}}
 	if caller.Role == authpkg.RoleTeamLeader {
+		// A persisted binding is authoritative even if Matrix room metadata was removed.
+		binding, err := NewTaskRecoveryHandler(h, h.coordination.deps).roomTaskBinding(ctx, room)
+		if err != nil {
+			return coordinationEvent{}, 503, "task room binding unavailable"
+		}
+		if binding != nil {
+			return coordinationEvent{}, 403, "continue the existing Task in its room"
+		}
 		event.RoomID = room
 	}
 	resolved, err := h.coordination.resolve(ctx, event, caller)

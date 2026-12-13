@@ -1,6 +1,8 @@
 package server
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -10,9 +12,22 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// LeaderRoomInput checks whether the authenticated Leader owns this room and
-// the sender is a registered Human. The Harness still enforces Matrix room
-// membership and its existing sender policy before considering the input.
+// Read room metadata as the Leader. An ordinary Matrix conversation may have
+// no room.meta event. A failed lookup must not authorize a new Task.
+func (h *CoordinationHandler) isTaskRoom(ctx context.Context, leader, room string) (bool, error) {
+	if h.deps.Provisioner == nil || h.deps.MatrixClient == nil {
+		return false, errors.New("room metadata unavailable")
+	}
+	token, err := h.deps.Provisioner.AgentMatrixToken(ctx, "worker", leader)
+	if err != nil {
+		return false, err
+	}
+	meta, err := h.deps.MatrixClient.GetRoomState(ctx, room, "room.meta", "", token)
+	return coordinationString(meta, "roomKind") == "task_room", err
+}
+
+// LeaderRoomInput checks unmentioned requests after the Harness validates
+// Matrix membership and sender policy.
 func (h *TaskRecoveryHandler) LeaderRoomInput(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	caller := authpkg.CallerFromContext(ctx)
@@ -53,11 +68,9 @@ func (h *TaskRecoveryHandler) LeaderRoomInput(w http.ResponseWriter, r *http.Req
 			writeError(w, http.StatusServiceUnavailable, "task room binding unavailable")
 			return
 		}
-		if binding == nil {
-			httputil.WriteJSON(w, http.StatusOK, result)
-			return
+		if binding != nil {
+			result.TaskID = binding.TaskID
 		}
-		result.TaskID = binding.TaskID
 	}
 	var humans v1beta1.HumanList
 	if err := h.deps.Client.List(ctx, &humans, client.InNamespace(h.deps.Namespace)); err != nil {
@@ -66,6 +79,19 @@ func (h *TaskRecoveryHandler) LeaderRoomInput(w http.ResponseWriter, r *http.Req
 	}
 	for _, human := range humans.Items {
 		if human.Status.MatrixUserID == sender && human.DeletionTimestamp.IsZero() {
+			if room != team.Status.TeamRoomID && result.TaskID == "" {
+				if !teamAdminHuman(team, &human) {
+					break
+				}
+				taskRoom, err := coordination.isTaskRoom(ctx, actor.Name, room)
+				if err != nil {
+					writeError(w, http.StatusServiceUnavailable, "room metadata unavailable")
+					return
+				}
+				if taskRoom {
+					break
+				}
+			}
 			result.Eligible = true
 			break
 		}

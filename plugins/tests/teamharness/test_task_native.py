@@ -136,7 +136,7 @@ def test_phase_admission_reuses_the_public_lifecycle_without_model(bridge):
     assert len(calls) == 1
 
 
-def test_completion_requires_explicit_selection_for_competing_output_names(bridge, monkeypatch):
+def test_report_only_completion_ignores_competing_output_names(bridge, monkeypatch):
     import task_canonical
     monkeypatch.setattr(task_canonical, 'admit', lambda _: {'ok': True})
     context = {'role': 'leader', 'completion': 'main', 'context': {'acceptedResults': [
@@ -147,12 +147,10 @@ def test_completion_requires_explicit_selection_for_competing_output_names(bridg
     def call(args):
         calls.append(args)
         return {'ok': False, 'effect': 'none'}
-    result = bridge.invoke({'operation': 'task', 'arguments': arguments, 'context': context}, call=call)
-    assert calls == []
-    assert result['result']['error'] == 'final_artifact_selection_required'
-    assert result['result']['effect'] == 'none' and result['phaseComplete'] is False
+    bridge.invoke({'operation': 'task', 'arguments': arguments, 'context': context}, call=call)
+    assert calls == [arguments]
     bridge.invoke({'operation': 'task', 'arguments': {**arguments, 'artifacts': ['final']}, 'context': context}, call=call)
-    assert calls == [{**arguments, 'artifacts': ['final']}]
+    assert calls[-1] == {**arguments, 'artifacts': ['final']}
     bridge.invoke({'operation': 'task', 'arguments': {**arguments, 'artifacts': []}, 'context': context}, call=call)
     assert calls[-1] == {**arguments, 'artifacts': []}
 

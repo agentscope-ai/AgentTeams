@@ -469,6 +469,7 @@ def _matrix_send_file_event(
     summary: str = "",
     mentions: list[str] | None = None,
     txn_id: str = "",
+    reply_to: str = "",
 ) -> str:
     """Send an ``m.file`` event, optionally followed by a summary event.
 
@@ -502,6 +503,8 @@ def _matrix_send_file_event(
             "rel_type": MATRIX_ATTACHMENT_REL_TYPE,
             "event_id": parent_event_id,
         }
+    elif reply_to:
+        content["m.relates_to"] = {"m.in_reply_to": {"event_id": reply_to}}
     canonical_room_id = _canonical_room_id(room_id)
     if not txn_id:
         if summary:
@@ -611,6 +614,8 @@ def _publish_workspace_artifact(
     summary: str | None = None,
     mentions: list[str] | None = None,
     task_id: str = "",
+    room_reply: tuple[str, str] | None = None,
+    outbox: Path | None = None,
 ) -> dict[str, Any]:
     parent_event_id = str(parent_event_id or "").strip()
     result = _artifact_publish_result(str(source_path), filename, parent_event_id)
@@ -667,6 +672,22 @@ def _publish_workspace_artifact(
         result["error"] = str(exc)
         return result
 
+    publish_id = str(arguments.get("publishId") or arguments.get("publish_id") or "").strip()
+    reply_to = ""
+    stable_txn = ""
+    resolved = path.resolve()
+    if (room_reply and outbox and canonical_room_id == room_reply[0] and not publish_id
+            and filename == path.name and resolved.is_relative_to(outbox)):
+        from matrix_channel import matrix_transaction_id, outbox_transaction_key
+
+        reply_to = room_reply[1]
+        sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
+        stable_txn = matrix_transaction_id(outbox_transaction_key(
+            canonical_room_id, reply_to, resolved.relative_to(outbox).as_posix(), sha256,
+        ))
+        if not (arguments.get("mentions") or arguments.get("mentionIds") or arguments.get("mention_ids")):
+            summary = ""
+
     # summary=None → the default publish summary; summary="" → no summary
     # event (the caller's other notification already covers this file).
     summary_text = (
@@ -694,9 +715,7 @@ def _publish_workspace_artifact(
     # single event pair; a deliberate re-publish of unchanged content
     # passes a fresh publishId to mint a new identity. Without a summary
     # and without a publishId the legacy random txn behavior is kept.
-    publish_id = str(arguments.get("publishId") or arguments.get("publish_id") or "").strip()
-    stable_txn = ""
-    if summary_text or publish_id:
+    if not stable_txn and (summary_text or publish_id):
         content_sha = hashlib.sha256(path.read_bytes()).hexdigest()
         stable_txn = _artifact_publish_txn(canonical_room_id, filename, content_sha, publish_id)
 
@@ -714,6 +733,7 @@ def _publish_workspace_artifact(
             summary=summary_text,
             mentions=summary_mentions,
             txn_id=stable_txn,
+            reply_to=reply_to,
         )
     except urllib.error.HTTPError as exc:
         result["status"] = "failed"
@@ -730,7 +750,7 @@ def _publish_workspace_artifact(
     return result
 
 
-def _artifact_room_id(arguments: dict[str, Any]) -> str:
+def _artifact_room_id(arguments: dict[str, Any], current_room: str = "") -> str:
     route = _reply_route(arguments)
     target = (
         arguments.get("target")
@@ -743,7 +763,7 @@ def _artifact_room_id(arguments: dict[str, Any]) -> str:
         or route.get("target_room")
         or route.get("targetSession")
         or route.get("target_session")
-        or ""
+        or current_room
     )
     target_kind, target_id = _matrix_target(str(target))
     if target_kind != "room":
@@ -751,7 +771,8 @@ def _artifact_room_id(arguments: dict[str, Any]) -> str:
     return target_id
 
 
-def _artifact(arguments: dict[str, Any]) -> dict[str, Any]:
+def _artifact(arguments: dict[str, Any], *,
+              room_reply: tuple[str, str] | None = None, outbox: Path | None = None) -> dict[str, Any]:
     action = str(arguments.get("action") or "publish_file").strip()
     if action != "publish_file":
         return {"ok": False, "tool": "artifact", "action": action, "error": f"unsupported action: {action}"}
@@ -768,7 +789,7 @@ def _artifact(arguments: dict[str, Any]) -> dict[str, Any]:
     if not filename:
         filename = Path(source_path.rstrip("/")).name or "artifact"
     try:
-        room_id = _artifact_room_id(arguments)
+        room_id = _artifact_room_id(arguments, room_reply[0] if room_reply else "")
     except ValueError as exc:
         return {"ok": False, "tool": "artifact", "action": action, "error": str(exc)}
     parent_event_id = (
@@ -783,6 +804,8 @@ def _artifact(arguments: dict[str, Any]) -> dict[str, Any]:
         expected_prefix="",
         parent_event_id=parent_event_id,
         task_id=str(arguments.get("taskId") or arguments.get("task_id") or "").strip(),
+        room_reply=room_reply,
+        outbox=outbox,
     )
     return {
         "ok": artifact.get("status") == "published",

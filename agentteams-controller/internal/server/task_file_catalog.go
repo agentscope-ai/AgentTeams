@@ -100,6 +100,7 @@ func (h *ProjectHandler) taskFileResources(ctx context.Context, metaKey, id stri
 			}
 			file.ArtifactID, file.Kind, file.Version, file.SHA256 = artifact.ArtifactID, artifact.Kind, artifact.Version, artifact.SHA256
 		}
+		file.Sensitive = catalog.published[name].Sensitive || artifactSensitiveName.MatchString(name)
 		files = append(files, file)
 	}
 	return files, nil

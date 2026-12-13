@@ -23,6 +23,7 @@ type publishedTaskFile struct {
 	Version    string `json:"version"`
 	SHA256     string `json:"sha256"`
 	Size       int64  `json:"size"`
+	Sensitive  bool   `json:"sensitive,omitempty"`
 }
 
 // The current file backend keeps this index in the Task's conditional record.
@@ -134,6 +135,8 @@ func (h *ProjectHandler) PublishTaskFile(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		previous, exists := index.Artifacts[artifact.ArtifactID]
+		// A warning is metadata, not part of the immutable file identity.
+		artifact.Sensitive = previous.Sensitive
 		if exists && previous != artifact {
 			writeError(w, 409, "artifact identity conflict")
 			return
@@ -183,6 +186,7 @@ func (h *ProjectHandler) PublishTaskFile(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		if !exists {
+			artifact.Sensitive = artifactSensitive(name, artifactMediaType(name), data)
 			create, createOK := h.oss.(createIfAbsentWriter)
 			if !createOK {
 				writeError(w, 503, "conditional artifact storage required")

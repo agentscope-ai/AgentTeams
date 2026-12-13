@@ -270,16 +270,6 @@ def _invoke(payload, *, call=None, get_json=None, notify=None):
         if not any(child.get("id") == identity and child.get("submissionId") == arguments.get("submissionId")
                    and child.get("status") == "completed" for child in matches):
             raise ValueError("rework must point to an accepted result in the current main Task")
-    if action == "complete" and arguments.get("artifacts") is None:
-        names = set()
-        for accepted in (context.get("context") or {}).get("acceptedResults", []):
-            for artifact in (accepted.get("candidate") or {}).get("artifacts", []):
-                name = artifact.get("name")
-                if name in names:
-                    return {"result": {"ok": False, "effect": "none", "error": "final_artifact_selection_required",
-                            "message": "Accepted results contain repeated output filenames. Select the final deliverable set explicitly with artifactId values from acceptedResults; exclude superseded intermediate versions."},
-                            "phaseComplete": False}
-                names.add(name)
     resume_blocked = action == "reject" and not review and bool(arguments.get("replacementSpec")) and bool(identity)
     if resume_blocked:
         lookup = {"action": "get", "taskId": identity}

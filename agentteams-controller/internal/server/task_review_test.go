@@ -284,7 +284,7 @@ func TestTaskReviewAcceptedCandidateCanCompleteWithOriginalArtifacts(t *testing.
 	if accepted.Code != 200 {
 		t.Fatalf("acceptance: %d %s", accepted.Code, accepted.Body.String())
 	}
-	completed := callTaskComplete(h, caller, "Accepted output attached.")
+	completed := callTaskCompleteWithOutputs(t, h, caller, "Accepted output attached.")
 	var response struct {
 		Task         taskResource           `json:"task"`
 		Notification taskNotificationStatus `json:"notification"`

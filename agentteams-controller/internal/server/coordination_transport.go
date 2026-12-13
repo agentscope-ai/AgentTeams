@@ -353,10 +353,6 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 				d.Error = ""
 				return
 			}
-			if err := h.projectStageArtifacts(ctx, e, p, d, persist); err != nil {
-				d.Error = "stage artifact projection unavailable"
-				return
-			}
 			if coordinationCompleted(e.Kind) {
 				// The canonical completed state/report was re-read by resolve above.
 				// Relay as the registered Manager without opening another Agent turn.
@@ -818,7 +814,7 @@ func (h *CoordinationHandler) projectApprovals(ctx context.Context, e coordinati
 	}
 }
 
-// The overview contract opts into result and file publication before handoff.
+// Wait for the stage summary before handoff. Files stay in task storage.
 func taskRoomStageIDs(e coordinationEvent, main map[string]any) []string {
 	if e.MainTaskID == "" {
 		return nil
@@ -832,15 +828,11 @@ func taskRoomStageIDs(e coordinationEvent, main map[string]any) []string {
 	switch e.Kind {
 	case "task_submitted":
 		ids = append(ids, e.TaskID)
-	case "task_assigned", "main_task_ready":
+	case "task_assigned":
 		nodes, _ := main["tasks"].([]any)
 		for _, raw := range nodes {
 			node, _ := raw.(map[string]any)
-			if e.Kind == "main_task_ready" {
-				if node["status"] == "completed" {
-					ids = append(ids, coordinationString(node, "task_id"))
-				}
-			} else if node["task_id"] == e.TaskID {
+			if node["task_id"] == e.TaskID {
 				data, _ := json.Marshal(node["depends_on"])
 				_ = json.Unmarshal(data, &ids)
 				break

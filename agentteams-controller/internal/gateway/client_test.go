@@ -650,6 +650,30 @@ func TestAuthorizeAIRoutes_ProviderFilter(t *testing.T) {
 		t.Fatalf("openai-route allowedConsumers=%v, want worker-alice removed", openAIConsumers)
 	}
 
+	// While Codex finishes a tool round-trip the original grant is still in use.
+	putRoutes = map[string]map[string]interface{}{}
+	c.config.ModelTurnActive = func(_ context.Context, consumer string) bool { return consumer == "worker-alice" }
+	if err := c.AuthorizeAIRoutes(context.Background(), "worker-alice", "qwen"); err != nil {
+		t.Fatal(err)
+	}
+	if len(putRoutes) != 1 || putRoutes["qwen-route"] == nil {
+		t.Fatalf("active switch must grant the new route and leave the old one intact: %v", putRoutes)
+	}
+	if err := c.DeauthorizeAIRoutes(context.Background(), "worker-alice", "openai"); err != nil {
+		t.Fatal(err)
+	}
+	if putRoutes["openai-route"] == nil {
+		t.Fatal("explicit revocation must still apply during an active turn")
+	}
+	putRoutes = map[string]map[string]interface{}{}
+	c.config.ModelTurnActive = func(context.Context, string) bool { return false }
+	if err := c.AuthorizeAIRoutes(context.Background(), "worker-alice", "qwen"); err != nil {
+		t.Fatal(err)
+	}
+	if putRoutes["openai-route"] == nil {
+		t.Fatal("idle reconcile did not prune the previous route")
+	}
+
 	// Without provider filter, both routes should be PUT
 	putRoutes = map[string]map[string]interface{}{}
 	if err := c.AuthorizeAIRoutes(context.Background(), "worker-bob", ""); err != nil {

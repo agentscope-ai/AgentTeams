@@ -48,7 +48,7 @@ def include_task_rooms(rooms, joined, *, fetch=None):
 
 
 def requires_room_history(entry, own, *, fetch=None):
-    """Verified Task lifecycle inputs obtain context from Task state, not chat replay.
+    """Verified Task and reminder inputs have their own context.
 
     Ordinary chat keeps its ordered history recovery. An unavailable authority
     lookup stays pending; an unverified packet cannot bypass that boundary.
@@ -67,7 +67,7 @@ def requires_room_history(entry, own, *, fetch=None):
             raise NotificationUnavailable("Task room context unavailable") from exc
         return not bool(binding.get("taskId"))
     return packet["meta"]["teamharness_coordination"]["kind"] not in {
-        "handoff", "task_assigned", "task_submitted", "main_task_ready"}
+        "handoff", "task_assigned", "task_submitted", "main_task_ready", "assistant_digest"}
 
 
 def notification(content, room, sender, own, *, fetch=controller_json, event_id=None):

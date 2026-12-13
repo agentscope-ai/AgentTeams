@@ -39,6 +39,10 @@ def test_reminder_uses_canonical_teams_input_without_a_business_task(assistant_p
     assert result["text"] == "Canonical reminder instructions"
     assert result["session_id"].startswith("coordination-assistant:")
     assert not result["meta"]["teamharness_coordination"].get("task_id")
+    assistant_packet[1]["native_id"] = "matrix:$wake"
+    entry = {"room_id": "!assistant:test", "event_id": "$wake",
+             "input": {"sender": "@leader:test", "content": assistant_packet[0]}}
+    assert not protocol.requires_room_history(entry, "@leader:test", fetch=assistant_packet[3])
 
 
 @pytest.mark.parametrize("field,value", [("owner", "former-instance"), ("roomId", "!other:test")])

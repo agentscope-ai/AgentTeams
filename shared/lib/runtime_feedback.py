@@ -20,7 +20,7 @@ INSTRUCTIONS = (
 )
 
 
-def supplement_feedback(configuration, context):
+def supplement_feedback(configuration, context, *, instructions=INSTRUCTIONS):
     base, key, model, wire = configuration
     address = urlsplit(base)
     if address.scheme not in {"http", "https"} or not address.hostname or address.username or address.query or address.fragment or not key or not model:
@@ -34,16 +34,16 @@ def supplement_feedback(configuration, context):
     if wire == "responses":
         endpoint = "/responses"
         payload = {"model": model, "stream": True, "store": False, "reasoning": {"effort": "none"},
-                   "instructions": INSTRUCTIONS, "input": [{"role": "user", "content": [
+                   "instructions": instructions, "input": [{"role": "user", "content": [
                        {"type": "input_text", "text": prompt}]}]}
         headers["Accept"] = "text/event-stream"
     elif wire == "messages":
         endpoint = "/messages"
         headers["anthropic-version"] = "2023-06-01"
-        payload.update(system=INSTRUCTIONS, thinking={"type": "disabled"}, messages=[{"role": "user", "content": prompt}])
+        payload.update(system=instructions, thinking={"type": "disabled"}, messages=[{"role": "user", "content": prompt}])
     elif wire == "chat":
         endpoint = "/chat/completions"
-        payload["messages"] = [{"role": "system", "content": INSTRUCTIONS}, {"role": "user", "content": prompt}]
+        payload["messages"] = [{"role": "system", "content": instructions}, {"role": "user", "content": prompt}]
         model_name = model.rsplit("/", 1)[-1].lower()
         if model_name.startswith("qwen"):
             payload["enable_thinking"] = False

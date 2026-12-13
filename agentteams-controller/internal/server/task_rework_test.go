@@ -107,7 +107,7 @@ func TestTaskReworkPreservesStepsAndReplaysTransitiveConsumers(t *testing.T) {
 	assertPlannedTaskWaiting(t, store, taskKey(d2))
 	submitPlannedCandidate(t, h, store, c2, "worker-cr", "Corrected integration")
 	submitPlannedCandidate(t, h, store, d2, "second-cr", "Verified new integration")
-	if w := callTaskComplete(h, leader, "Corrected outputs accepted"); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || len(result.Task.Artifacts) != 4 {
+	if w := callTaskCompleteWithOutputs(t, h, leader, "Corrected outputs accepted"); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || len(result.Task.Artifacts) != 4 {
 		t.Fatalf("old outputs leaked into final delivery: %d %s", w.Code, w.Body.String())
 	}
 	for _, artifact := range result.Task.Artifacts {

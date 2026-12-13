@@ -25,7 +25,7 @@ func (r *ManagerReconciler) reconcileManagerPromptMigration(ctx context.Context,
 		}
 		return true, fmt.Errorf("Manager prompt migration requires its original Docker backend")
 	}
-	if !pending && m.Status.SpecHash != "" && !managerSpecChanged(m, r.managerContainerHash(m, wb)) {
+	if !pending && m.Status.SpecHash != "" && !r.managerSpecChanged(m, wb, r.managerContainerHash(m, wb)) {
 		return false, nil
 	}
 	writers, ok := r.Deployer.(legacyPromptWriters)

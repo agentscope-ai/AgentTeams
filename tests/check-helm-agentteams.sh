@@ -658,3 +658,20 @@ if ! grep -qF "fsGroup: 10001" <<<"${rustfs_enum_sts}"; then
     exit 1
 fi
 echo "PASS: engine=rustfs + mode=managed still renders the RustFS three-piece set (fsGroup 10001)"
+
+# 14. Managed RustFS API port must stay consistent across the Service, the
+#     StatefulSet and the controller endpoint (RUSTFS_ADDRESS binds the pod).
+rustfs_port_render="$(mktemp)"
+trap 'rm -f "${rustfs_port_render}"' EXIT
+if ! helm template agentteams "${CHART}" "${RUSTFS_ARGS[@]}" \
+    --set storage.rustfs.service.apiPort=19000 > "${rustfs_port_render}"; then
+    echo "FAIL: helm template (engine=rustfs, apiPort=19000) failed"
+    exit 1
+fi
+rustfs_port_sts="$(awk 'BEGIN{RS="---"} /kind: StatefulSet/ && /-rustfs/ {print}' "${rustfs_port_render}")"
+rustfs_port_svc="$(awk 'BEGIN{RS="---"} /kind: Service/ && /-rustfs/ {print}' "${rustfs_port_render}")"
+grep -qF 'containerPort: 19000' <<<"${rustfs_port_sts}" || { echo "FAIL: RustFS StatefulSet containerPort does not follow storage.rustfs.service.apiPort"; exit 1; }
+grep -qF 'value: ":19000"' <<<"${rustfs_port_sts}" || { echo "FAIL: RustFS RUSTFS_ADDRESS does not follow storage.rustfs.service.apiPort"; exit 1; }
+grep -qF 'port: 19000' <<<"${rustfs_port_svc}" || { echo "FAIL: RustFS Service port does not follow storage.rustfs.service.apiPort"; exit 1; }
+grep -qF 'value: "http://agentteams-rustfs:19000"' "${rustfs_port_render}" || { echo "FAIL: Controller FS endpoint does not follow storage.rustfs.service.apiPort"; exit 1; }
+echo "PASS: managed RustFS apiPort stays consistent across Service, StatefulSet and controller endpoint"

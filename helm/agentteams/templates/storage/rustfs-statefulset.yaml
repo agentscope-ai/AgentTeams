@@ -38,10 +38,15 @@ spec:
             - /data
           ports:
             - name: api
-              containerPort: 9000
+              containerPort: {{ .Values.storage.rustfs.service.apiPort | int }}
           env:
             - name: RUSTFS_VOLUMES
               value: "/data"
+            # Bind the API to the configured port so the headless Service and
+            # the controller endpoint (both .Values.storage.rustfs.service.apiPort)
+            # can never disagree with the pod. RustFS defaults to 9000.
+            - name: RUSTFS_ADDRESS
+              value: ":{{ .Values.storage.rustfs.service.apiPort | int }}"
             - name: RUSTFS_DURABILITY_MODE
               value: "strict"
             - name: RUSTFS_ACCESS_KEY

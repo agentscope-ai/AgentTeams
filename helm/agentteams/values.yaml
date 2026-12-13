@@ -189,6 +189,8 @@ storage:
     resources: {}
     service:
       type: ClusterIP
+      # RustFS binds this port (RUSTFS_ADDRESS); the headless Service and the
+      # controller endpoint both follow it, so a non-default port stays consistent.
       apiPort: 9000
     persistence:
       enabled: true

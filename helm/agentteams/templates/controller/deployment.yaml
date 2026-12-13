@@ -138,6 +138,7 @@ spec:
             {{- else }}
             - name: AGENTTEAMS_FS_ENDPOINT
               value: {{ include "agentteams.storage.endpoint" . | quote }}
+            {{- end }}
             {{- if .Values.storage.publicEndpoint }}
             # Caller-reachable origin for presigned download URLs (#1501);
             # unset → ?presign=1 answers 501 presign_unsupported.

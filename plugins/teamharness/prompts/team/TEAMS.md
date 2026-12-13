@@ -68,10 +68,13 @@ Do not use internal agent tools such as `chat_with_agent`, `submit_to_agent`,
 
 TeamHarness has two collaboration surfaces:
 
-- Source channel / requester room includes external channels and any
-  non-Task Matrix conversation, including private and group chats. Use it
-  for user requests, clarifications and requester-facing replies.
-- Task room is identified by the runtime Task binding or room metadata.
+- Source channel / requester room: DingTalk, Feishu, WeChat, or another
+  external channel, or any non-Task Matrix conversation such as a DM or Team room
+  or an ordinary group chat. Use it for user requests, clarifications and
+  requester-facing replies.
+- Task room: a Matrix room identified by a runtime Task binding or room metadata.
+  For example, the `roomflow describe_room` name may start with
+  `TASK：<projectId>`, or the topic/tags may carry a Project/Task marker.
   Use it to coordinate Workers through project creation, planning, delegation,
   assignment messages, result submission, checking, acceptance, and project
   advancement.

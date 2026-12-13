@@ -358,3 +358,23 @@ func TestTaskReviewRecoveryRespectsFreezeBeforeProjectingAcceptedDecision(t *tes
 		t.Fatalf("unfrozen accepted decision did not recover: %+v", main)
 	}
 }
+
+func TestTaskReviewCardFollowsOnlyItsOwnRevisionChain(t *testing.T) {
+	main := map[string]any{"project_id": "project", "task_attempts": map[string]any{
+		"a": map[string]any{}, "b": map[string]any{"revision_of": "a"}, "unrelated": map[string]any{},
+	}}
+	node := map[string]any{"task_id": "c", "revision_of": "b"}
+	review := taskReview{ID: "review-c", Note: "Missing access", Status: "blocked"}
+	content := taskReviewContent(main, node, review)
+	run := coordinationMap(content, "org.agentteams.run")
+	report := run["blocks"].([]any)[0].(map[string]any)
+	issue := report["issues"].([]any)[0].(map[string]any)
+	if report["round"] != 3 || report["verdict"] != "blocked" || report["project_id"] != "project" ||
+		issue["owner_node"] != "c" || issue["id"] != review.ID || issue["anchor"] != review.Note {
+		t.Fatalf("incorrect blocked review: %v", report)
+	}
+	review.Accepted, review.Status, review.Note = true, "completed", "Accepted"
+	if msg := taskReviewContent(main, node, review); msg["body"] != review.Note || msg["org.agentteams.run"] != nil {
+		t.Fatalf("unexpected issue on successful review: %v", msg)
+	}
+}

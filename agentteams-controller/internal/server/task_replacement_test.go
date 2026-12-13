@@ -247,6 +247,19 @@ func TestTaskReviewPublishesDecisionBeforeRework(t *testing.T) {
 			if content["body"] != "实测结果不符合要求，需要返工。" || coordinationMap(content, "org.agentteams.run")["run_id"] != "review-run" {
 				t.Errorf("unexpected review message: %v", content)
 			}
+			run := coordinationMap(content, "org.agentteams.run")
+			blocks, _ := run["blocks"].([]any)
+			if run["version"] != "1" || len(blocks) != 1 {
+				t.Errorf("missing review envelope: %v", run)
+			} else {
+				report := blocks[0].(map[string]any)
+				issues, _ := report["issues"].([]any)
+				if report["type"] != "review.report" || report["round"] != float64(1) || report["verdict"] != "revision_needed" || len(issues) != 1 {
+					t.Errorf("unexpected review report: %v", report)
+				} else if issue := issues[0].(map[string]any); issue["severity"] != "blocker" || issue["anchor"] != content["body"] || issue["id"] == "" {
+					t.Errorf("unexpected issue: %v", issue)
+				}
+			}
 			reviewTxns = append(reviewTxns, r.URL.Path)
 			if len(reviewTxns) == 1 {
 				w.WriteHeader(503)

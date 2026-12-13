@@ -863,6 +863,7 @@ func TestLifecycleSkillHotReloadFollowsRunningWorkerSpec(t *testing.T) {
 	ready("", false)
 	ready(`{"skillHotReload":true}`, true)
 	ready(`{"skillHotReload":false}`, false)
+}
 
 func TestLifecycleEnsureReadyRecreatesMissingBackend(t *testing.T) {
 	scheme := newLifecycleTestScheme(t)
@@ -895,4 +896,5 @@ func TestLifecycleEnsureReadyRecreatesMissingBackend(t *testing.T) {
 	}
 	if backendStub.startCalls != 2 {
 		t.Fatalf("expected a retried start, got %d calls", backendStub.startCalls)
-	}}
+	}
+}

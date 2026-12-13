@@ -145,7 +145,7 @@ func (h *ProjectHandler) reconcileTaskCancellation(ctx context.Context, key stri
 		if main["status"] == "completed" {
 			// Only unfinished children are cancelled on forced completion.
 			saved := coordinationMap(main, "task_completion")
-			cancellation = mainTaskCancellation{ID: coordinationString(saved, "id"), Reason: coordinationString(saved, "forceEndReason"),
+			cancellation = mainTaskCancellation{ID: coordinationString(saved, "id"), Reason: coordinationString(saved, "forceFinishReason"),
 				Actor: coordinationString(saved, "forcedBy"), CancelledAt: coordinationString(main, "completed_at")}
 		} else if main["status"] != "cancelled" || json.Unmarshal(encoded, &cancellation) != nil {
 			return fmt.Errorf("invalid main cancellation")

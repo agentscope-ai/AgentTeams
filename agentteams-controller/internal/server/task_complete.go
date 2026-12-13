@@ -23,12 +23,12 @@ type taskFinalArtifact struct {
 }
 
 type taskCompletion struct {
-	ForceEndReason string              `json:"forceEndReason,omitempty"`
-	ForcedBy       string              `json:"forcedBy,omitempty"`
-	RequestDigest  string              `json:"request_digest"`
-	Artifacts      []taskFinalArtifact `json:"artifacts,omitempty"`
-	ID             string              `json:"id"`
-	ReportSHA256   string              `json:"report_sha256"`
+	ForceFinishReason string              `json:"forceFinishReason,omitempty"`
+	ForcedBy          string              `json:"forcedBy,omitempty"`
+	RequestDigest     string              `json:"request_digest"`
+	Artifacts         []taskFinalArtifact `json:"artifacts,omitempty"`
+	ID                string              `json:"id"`
+	ReportSHA256      string              `json:"report_sha256"`
 }
 
 func (h *ProjectHandler) ownsMainTask(w http.ResponseWriter, r *http.Request, task map[string]any) bool {
@@ -65,9 +65,9 @@ func (h *ProjectHandler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input struct {
-		Report         string    `json:"report"`
-		Artifacts      *[]string `json:"artifacts,omitempty"`
-		ForceEndReason string    `json:"forceEndReason,omitempty"`
+		Report            string    `json:"report"`
+		Artifacts         *[]string `json:"artifacts,omitempty"`
+		ForceFinishReason string    `json:"forceFinishReason,omitempty"`
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, taskMetaCommitMaxBytes))
 	decoder.DisallowUnknownFields()
@@ -85,14 +85,14 @@ func (h *ProjectHandler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "verified final report required")
 		return
 	}
-	forced := input.ForceEndReason != ""
+	forced := input.ForceFinishReason != ""
 	if forced {
-		input.ForceEndReason = strings.TrimSpace(input.ForceEndReason)
-		if input.ForceEndReason == "" {
-			writeError(w, 400, "force-end reason required")
+		input.ForceFinishReason = strings.TrimSpace(input.ForceFinishReason)
+		if input.ForceFinishReason == "" {
+			writeError(w, 400, "force-finish reason required")
 			return
 		}
-		input.Report += "\n\n**强制结束** · " + input.ForceEndReason
+		input.Report += "\n\n**强制完结** · " + input.ForceFinishReason
 	}
 	var selectedArtifacts []string
 	if input.Artifacts != nil {
@@ -281,8 +281,8 @@ func (h *ProjectHandler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 		completion := taskCompletion{ID: completionID, ReportSHA256: digest, RequestDigest: requestDigest, Artifacts: finalFiles}
 		action := "complete_task"
 		if forced {
-			action = "force_end"
-			completion.ForceEndReason, completion.ForcedBy = input.ForceEndReason, authzActor(caller)
+			action = "force_finish"
+			completion.ForceFinishReason, completion.ForcedBy = input.ForceFinishReason, authzActor(caller)
 			task["task_cancellation_applied"] = false
 		}
 		task["task_completion"] = completion

@@ -546,7 +546,7 @@ func TestRecoveredWorkerCanReportBlockedAfterUnknownSubmission(t *testing.T) {
 	}
 }
 
-func TestNativeForceEndIndependentOfUncertainMainOperation(t *testing.T) {
+func TestNativeForceFinishIndependentOfUncertainMainOperation(t *testing.T) {
 	for _, action := range []string{"plan", "amend", "complete", "cancel"} {
 		t.Run(action, func(t *testing.T) {
 			h, _, caller := nativeOperationFixture(t)
@@ -562,12 +562,12 @@ func TestNativeForceEndIndependentOfUncertainMainOperation(t *testing.T) {
 			if admitted["mode"] != "admitted" {
 				t.Fatal("Leader cannot inspect task", admitted)
 			}
-			force := map[string]any{"action": "force_end", "taskId": "main", "report": "Available findings", "reason": "Worker unavailable, C unfinished, report missing"}
+			force := map[string]any{"action": "force_finish", "taskId": "main", "report": "Available findings", "reason": "Worker unavailable, C unfinished, report missing"}
 			w, begun := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": force})
 			if begun["mode"] != "execute" {
 				t.Fatal(w.Body.String())
 			}
-			w = callForceEnd(h, caller)
+			w = callForceFinish(h, caller)
 			var receipt map[string]any
 			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &receipt) != nil {
 				t.Fatal(w.Body.String())
@@ -588,11 +588,11 @@ func TestNativeForceEndIndependentOfUncertainMainOperation(t *testing.T) {
 	}
 }
 
-func TestNativeForceEndCanCorrectMissingArtifactBeforeCommit(t *testing.T) {
+func TestNativeForceFinishCanCorrectMissingArtifactBeforeCommit(t *testing.T) {
 	h, _, caller := nativeOperationFixture(t)
-	args := map[string]any{"action": "force_end", "taskId": "main", "report": "Available findings", "reason": "Missing report", "artifacts": []string{"bad-id"}}
+	args := map[string]any{"action": "force_finish", "taskId": "main", "report": "Available findings", "reason": "Missing report", "artifacts": []string{"bad-id"}}
 	_, start := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": args})
-	if w := callForceEnd(h, caller, "bad-id"); w.Code != 404 {
+	if w := callForceFinish(h, caller, "bad-id"); w.Code != 404 {
 		t.Fatal(w.Body.String())
 	}
 	_, _ = callNativeOperation(h, caller, map[string]any{"mode": "unknown", "arguments": args, "operationId": start["operationId"]})

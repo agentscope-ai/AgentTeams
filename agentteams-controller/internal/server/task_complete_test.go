@@ -329,8 +329,8 @@ func TestTaskRoomCompletionStillRequiresAssignedLeader(t *testing.T) {
 	}
 }
 
-func callForceEnd(h *ProjectHandler, caller *authpkg.CallerIdentity, artifacts ...string) *httptest.ResponseRecorder {
-	body, _ := json.Marshal(map[string]any{"report": "Available findings", "forceEndReason": "Worker unavailable, C unfinished, report missing", "artifacts": artifacts})
+func callForceFinish(h *ProjectHandler, caller *authpkg.CallerIdentity, artifacts ...string) *httptest.ResponseRecorder {
+	body, _ := json.Marshal(map[string]any{"report": "Available findings", "forceFinishReason": "Worker unavailable, C unfinished, report missing", "artifacts": artifacts})
 	r := httptest.NewRequest(http.MethodPost, "/api/v1/tasks/main/complete", strings.NewReader(string(body)))
 	r.SetPathValue("id", "main")
 	w := httptest.NewRecorder()
@@ -338,7 +338,7 @@ func callForceEnd(h *ProjectHandler, caller *authpkg.CallerIdentity, artifacts .
 	return w
 }
 
-func TestForceEndAssignedLeaderAndPreservedNodes(t *testing.T) {
+func TestForceFinishAssignedLeaderAndPreservedNodes(t *testing.T) {
 	h, store, caller, _ := taskPlanFixture(t)
 	if w := callPlan(h, caller, planRequest()); w.Code != 200 {
 		t.Fatal(w.Body.String())
@@ -346,7 +346,7 @@ func TestForceEndAssignedLeaderAndPreservedNodes(t *testing.T) {
 	for _, role := range []string{authpkg.RoleWorker, authpkg.RoleManager, authpkg.RoleTeamLeader} {
 		other := *caller
 		other.Username, other.Role = "worker-cr", role
-		if w := callForceEnd(h, &other); w.Code != 403 {
+		if w := callForceFinish(h, &other); w.Code != 403 {
 			t.Fatalf("unauthorized actor %s: %d", role, w.Code)
 		}
 	}
@@ -357,7 +357,7 @@ func TestForceEndAssignedLeaderAndPreservedNodes(t *testing.T) {
 			task, _ := h.coordination.read(t.Context(), key)
 			task["status"] = status
 			putTask(store, key, task)
-			w := callForceEnd(h, caller)
+			w := callForceFinish(h, caller)
 			if status == "completed" || status == "cancelled" {
 				if w.Code != 409 {
 					t.Fatal("successful completion was overwritten")
@@ -369,21 +369,21 @@ func TestForceEndAssignedLeaderAndPreservedNodes(t *testing.T) {
 			}
 			saved, _ := h.coordination.read(t.Context(), key)
 			if saved["status"] != "completed" || saved["result_status"] != "SUCCESS" ||
-				coordinationMap(saved, "task_completion")["forceEndReason"] != "Worker unavailable, C unfinished, report missing" || !strings.Contains(saved["summary"].(string), "强制结束") {
+				coordinationMap(saved, "task_completion")["forceFinishReason"] != "Worker unavailable, C unfinished, report missing" || !strings.Contains(saved["summary"].(string), "强制完结") {
 				t.Fatal(saved)
 			}
 		})
 	}
-	if w := callForceEnd(h, caller); w.Code != 200 {
+	if w := callForceFinish(h, caller); w.Code != 200 {
 		t.Fatal(w.Body.String())
 	}
 	first, _ := store.GetObject(t.Context(), key)
-	if w := callForceEnd(h, caller); w.Code != 200 {
+	if w := callForceFinish(h, caller); w.Code != 200 {
 		t.Fatal(w.Body.String())
 	}
 	second, _ := store.GetObject(t.Context(), key)
 	if string(first) != string(second) {
-		t.Fatal("duplicate force end changed history")
+		t.Fatal("duplicate force finish changed history")
 	}
 	task, _ := h.coordination.read(t.Context(), key)
 	nodes := task["tasks"].([]any)
@@ -397,7 +397,7 @@ func TestForceEndAssignedLeaderAndPreservedNodes(t *testing.T) {
 	}
 }
 
-func TestForceEndReturnsReportAndOnlySelectedAcceptedOutputs(t *testing.T) {
+func TestForceFinishReturnsReportAndOnlySelectedAcceptedOutputs(t *testing.T) {
 	h, store, leader := taskCompleteFixture(t)
 	key := "teams/alpha/shared/tasks/main/meta.json"
 	main, _ := h.coordination.read(t.Context(), key)
@@ -409,10 +409,10 @@ func TestForceEndReturnsReportAndOnlySelectedAcceptedOutputs(t *testing.T) {
 	if w := callTaskComplete(h, leader, "Available findings"); w.Code != 409 {
 		t.Fatal("normal completion accepted missing work")
 	}
-	if w := callForceEnd(h, leader, "foreign"); w.Code != 404 {
+	if w := callForceFinish(h, leader, "foreign"); w.Code != 404 {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	w := callForceEnd(h, leader, artifact)
+	w := callForceFinish(h, leader, artifact)
 	var result struct {
 		Task         taskResource
 		Notification taskNotificationStatus
@@ -423,7 +423,7 @@ func TestForceEndReturnsReportAndOnlySelectedAcceptedOutputs(t *testing.T) {
 	sends, files := 0, 0
 	h.coordination.projectEvent = func(_ context.Context, event coordinationEvent, role, name, room, txn, text string) (string, error) {
 		sends++
-		if room != "!source:test" || !strings.Contains(text, "Available findings") || !strings.Contains(text, "强制结束") || !strings.Contains(text, "report missing") {
+		if room != "!source:test" || !strings.Contains(text, "Available findings") || !strings.Contains(text, "强制完结") || !strings.Contains(text, "report missing") {
 			t.Error(room, text)
 		}
 		return "$report", nil
@@ -444,7 +444,7 @@ func TestForceEndReturnsReportAndOnlySelectedAcceptedOutputs(t *testing.T) {
 	}
 }
 
-func TestForceEndKeepsReportReadableWhenNodeRecordsAreMissing(t *testing.T) {
+func TestForceFinishKeepsReportReadableWhenNodeRecordsAreMissing(t *testing.T) {
 	h, store, caller, _ := taskPlanFixture(t)
 	if w := callPlan(h, caller, planRequest()); w.Code != 200 {
 		t.Fatal(w.Body.String())
@@ -462,7 +462,7 @@ func TestForceEndKeepsReportReadableWhenNodeRecordsAreMissing(t *testing.T) {
 		}
 	}
 	putTask(store, key, main)
-	if w := callForceEnd(h, caller); w.Code != 200 {
+	if w := callForceFinish(h, caller); w.Code != 200 {
 		t.Fatal(w.Body.String())
 	}
 	r := httptest.NewRequest("GET", "/api/v1/tasks/main", nil)
@@ -470,7 +470,7 @@ func TestForceEndKeepsReportReadableWhenNodeRecordsAreMissing(t *testing.T) {
 	w := httptest.NewRecorder()
 	h.GetTaskResource(w, withCaller(r, caller))
 	var result struct{ Task taskResource }
-	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Task.ForceEndReason == "" || len(result.Task.AcceptedResults) != 0 || len(result.Task.Nodes) != 3 || result.Task.Nodes[2].Status != "cancelled" {
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Task.ForceFinishReason == "" || len(result.Task.AcceptedResults) != 0 || len(result.Task.Nodes) != 3 || result.Task.Nodes[2].Status != "cancelled" {
 		t.Fatal(w.Code, w.Body.String())
 	}
 }

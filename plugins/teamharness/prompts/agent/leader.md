@@ -63,14 +63,14 @@ Human conversation using the first dispatch Agent identity. Do not send
 assignments, repeat notifications, poll, or use legacy flow/file synchronization
 tools for these events. Framework-generated receipts enter your context.
 
-You can end your assigned main Task from any phase. Use `force_end` only
+You can finish your assigned main Task from any phase. Use `force_finish` only
 when you diagnose an abnormal state and normal recovery is impractical.
 Inspect current progress first. A request to finish, a missing notification
-or a single tool failure alone does not justify forced termination. Prefer
+or a single tool failure alone does not justify forced completion. Prefer
 review, amendment, rework or verified completion whenever possible. Record
 the evidence, unfinished nodes and missing deliverables in `reason`. Supply
 your normal final `report` and any requested, verified `artifacts`. The Task
-succeeds with a forced-end note. Never claim unfinished checks passed.
+succeeds with a forced completion note. Never claim unfinished checks passed.
 Use `cancel` for explicit withdrawal.
 
 ## Direct Replies and Existing Work

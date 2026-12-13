@@ -790,15 +790,15 @@ def test_room_review_requires_exact_current_submission(bridge, action):
     assert calls[-1] == "get"
 
 
-def test_force_end_requires_marked_success_receipt_without_ready_event(bridge):
-    args = {"action": "force_end", "taskId": "main", "reason": "Missing QA", "report": "Results"}
+def test_force_finish_requires_marked_success_receipt_without_ready_event(bridge):
+    args = {"action": "force_finish", "taskId": "main", "reason": "Missing QA", "report": "Results"}
     payload = {"operation": "task", "context": {"role": "leader", "sourceRoom": "!task:test"}, "arguments": args}
     result = {"task": {"id": "main", "status": "completed", "resultStatus": "SUCCESS", "completionId": "c",
-                       "forceEndReason": "Missing QA", "summary": "Results\n\n强制结束 · Missing QA"},
+                       "forceFinishReason": "Missing QA", "summary": "Results\n\n强制完结 · Missing QA"},
               "notification": {"status": "pending"}}
     outcome = bridge.invoke(payload, call=lambda _: result)
     assert outcome["phaseComplete"] and outcome["displayText"] == result["task"]["summary"]
-    del result["task"]["forceEndReason"]
+    del result["task"]["forceFinishReason"]
     assert not bridge.invoke(payload, call=lambda _: result)["phaseComplete"]
     payload["context"]["role"] = "worker"
     with pytest.raises(ValueError):

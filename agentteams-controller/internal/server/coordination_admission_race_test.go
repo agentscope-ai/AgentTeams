@@ -130,7 +130,7 @@ func TestConvergencePathConflictsOnDifferentConcurrentWinner(t *testing.T) {
 		t.Fatal("different concurrent winner must conflict, got success")
 	}
 	// The winner's object must be untouched.
-	if got, err := store.GetObject(context.Background(), coordinationPending + resolved.ID + ".json"); err != nil {
+	if got, err := store.GetObject(context.Background(), coordinationPending+resolved.ID+".json"); err != nil {
 		t.Fatalf("winner's queue object missing: %v", err)
 	} else if !bytesContains(got, "A different requirement.") {
 		t.Fatalf("winner's queue object was modified by the conflicted admission")

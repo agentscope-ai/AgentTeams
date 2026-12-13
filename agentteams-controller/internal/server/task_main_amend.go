@@ -55,7 +55,7 @@ func (h *ProjectHandler) amendMainTask(w http.ResponseWriter, r *http.Request, k
 			if !h.taskExecutionAdmission(w, r, key, main) || !h.validatePlanAssignees(w, r, input.ReplacementNodes, plan.ActorName) {
 				return
 			}
-			if status == "cancelled" && main["task_cancellation_applied"] != true {
+			if (status == "cancelled" && main["task_cancellation_applied"] != true) || main["task_cancellation_applied"] == false {
 				if err := h.reconcileTaskCancellation(r.Context(), key); err != nil {
 					writeError(w, 409, "previous cancellation is still being reconciled")
 					return

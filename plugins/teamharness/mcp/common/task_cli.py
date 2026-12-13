@@ -24,6 +24,7 @@ _ACTIONS = {
     "reject": (("submissionId", "note"), ("team", "replacementSpec", "replacementNodes"), {}),
     "complete": (("report",), ("team",), {"artifacts": "artifact"}),
     "cancel": (("reason",), ("team",), {}),
+    "force_finish": (("report", "reason"), ("team",), {"artifacts": "artifact"}),
     "files_list": ((), ("team",), {}),
     "files_read": ((), ("team", "name", "artifactId", "version", "offset", "limit"), {}),
     "files_get": ((), ("team", "name", "artifactId", "version"), {}),
@@ -63,19 +64,19 @@ TASK_SCHEMA = {
                                                "dependsOn": {"type": "array", "items": {"type": "string"}, "description": "Required on every node. List all upstream local node IDs whose completed outputs this node needs; use [] only for independent work."}}}},
             "summary": {"type": "string", "description": "For submit: actual result and validation summary."},
             "handoff": {"type": "string", "description": "For submit: optional business-specific note for the next stage or Leader, based on actual results and downstream work. Do not include @ recipients; the task system selects them. Omit when no note is needed; the default notification remains available."},
-            "report": {"type": "string", "description": "For submit: optional detailed report; for complete: verified final human report."},
+            "report": {"type": "string", "description": "For submit: optional detailed report. For complete or force_finish: final report of verified findings."},
             "status": {"type": "string", "enum": ["SUCCESS", "SUCCESS_WITH_NOTES", "REVISION_NEEDED", "BLOCKED", "INTERRUPTED"]},
             "files": {"type": "array", "items": {"type": "string"}, "description": "For submit: JSON array of filenames relative to this task's prepared output directory, even for one file."},
-            "artifacts": {"type": "array", "items": {"type": "string"}, "description": "For complete, omit artifacts or pass [] to send only the final acceptance report. Only for files requested in chat, select their accepted artifactId values. Keep internal evidence in task storage."},
+            "artifacts": {"type": "array", "items": {"type": "string"}, "description": "For complete or force_finish, omit artifacts or pass [] to send only the final acceptance report. Only for files requested in chat, select their accepted artifactId values. Keep internal evidence in task storage."},
             "submissionId": {"type": "string", "description": "For accept/reject: exact candidate ID. For rework: exact accepted submission ID of the selected execution."},
             "replacementSpec": {"type": "string", "description": "For reject only: optional explicit corrections to dispatch a new execution of the same step, preserving the rejected attempt."},
             "note": {"type": "string", "description": "For amend: required explanation of the requirements change. For accept/reject: your independent business validation evidence or rejection reason."},
-            "reason": {"type": "string", "description": "For cancel: explicit reason for cancelling this exact main Task. Saved results are retained; cancellation does not confirm a running tool has stopped."},
+            "reason": {"type": "string", "description": "For force_finish: explain the abnormality and unresolved items. For cancel: explicit reason for cancelling this exact main Task. Saved results are retained; cancellation does not confirm a running tool has stopped."},
             "team": {"type": "string", "description": "Only when the task system reports an ambiguous task ID."},
             "name": {"type": "string", "description": "For files_put: task-local artifact name, defaulting to the source filename. With artifactId, this is an optional consistency check and must match that artifact."},
             "artifactId": {"type": "string"}, "version": {"type": "string"},
-            "offset": {"type": "integer", "description": "For files_read: nonnegative byte offset."},
-            "limit": {"type": "integer", "description": "For files_read: maximum number of bytes, from 4 to 32768."},
+            "offset": {"type": "integer", "description": "For get: zero-based node offset. Follow nextOffset until absent. For files_read: nonnegative byte offset."},
+            "limit": {"type": "integer", "description": "For get: nodes per page (up to 6). For files_read: maximum number of bytes, from 4 to 32768."},
             "source": {"type": "string", "description": "For files_put: file relative to your prepared task output directory, including scratch intermediates."},
             "kind": {"type": "string", "enum": ["output", "intermediate"]},
         },
@@ -93,7 +94,7 @@ def schema(role: str) -> dict:
     """Present each runtime role's operations; API authorization remains final."""
     allowed = {
         "manager": {"create", "get", "cancel", "files_list", "files_read", "files_get"},
-        "leader": {"amend", "rework", "create", "plan", "get", "accept", "reject", "complete", "cancel", "files_list", "files_read", "files_get"},
+        "leader": {"amend", "rework", "create", "plan", "get", "accept", "reject", "complete", "cancel", "force_finish", "files_list", "files_read", "files_get"},
         "worker": {"begin", "get", "submit", "files_list", "files_read", "files_get", "files_put"},
         "remote-member": {"begin", "get", "submit", "files_list", "files_read", "files_get", "files_put"},
     }.get(role, set(_ACTIONS))
@@ -110,7 +111,8 @@ def schema(role: str) -> dict:
             "Use create for authorized work from your registered Team Admin in any non-Task conversation. "
             "Set leader to your own registered identity and use the supplied Human input reference. "
             "Preserve its receipt and wait for the admitted handoff before plan. "
-            "Use plan/review/completion only for the framework-prepared Task phase. With plan, include the room overview alongside nodes. "
+            "Use force_finish on your main Task only after you diagnose an abnormal state that cannot reasonably be corrected. Include the evidence, unfinished steps and missing outputs in reason. Use the normal final report and optional accepted artifacts. The Task succeeds with a forced completion note. Use complete for verified delivery and cancel for explicit withdrawal. "
+            "With plan, include the room overview alongside nodes. In the assigned Task room you may also review a submitted node by exact submissionId or complete verified work after the notification turn ends. "
             "Use amend on an unfinished execution in your registered Team: use its execution ID, updated spec and note. To add omitted work such as an independent review, use amend with the main Task ID, spec, note and replacementNodes. This is available in ordinary task-room follow-ups and at final acceptance, including after completion. Entry nodes inherit accepted outputs; the main Task waits for the new steps. Resume a withdrawn Task only on a fresh Human instruction. "
             "With replacementNodes you can reassign or restructure that node before submission, preserving its history and downstream dependencies. Unverified in-flight effects must be resolved before structural replacement. "
             "After structural amendment, continue the replacement nodes, not the retired node. For submitted or blocked candidates use reject with their exact submissionId and correction DAG. "
@@ -149,7 +151,10 @@ def command(arguments: dict) -> tuple[list[str], dict[str, str]]:
     if not binary:
         raise ValueError("task CLI unavailable in this runtime")
     argv = [binary, "task"]
-    argv += ["files", action[6:]] if action.startswith("files_") else [action]
+    if action == "force_finish":
+        argv.append("complete")
+    else:
+        argv += ["files", action[6:]] if action.startswith("files_") else [action]
     if action != "create":
         task_id = arguments.get("taskId")
         if not isinstance(task_id, str) or not _ID.fullmatch(task_id):
@@ -206,14 +211,15 @@ def command(arguments: dict) -> tuple[list[str], dict[str, str]]:
                 if root.resolve() != root or not source.is_relative_to(root):
                     raise ValueError("source escapes the prepared task output directory")
                 value = str(source)
-            argv += ["--" + _FLAGS.get(field, field), value]
+            flag = "force-finish-reason" if action == "force_finish" and field == "reason" else _FLAGS.get(field, field)
+            argv += ["--" + flag, value]
     for field, flag in repeated.items():
         values = arguments.get(field, [])
         if not isinstance(values, list) or any(not isinstance(value, str) or not value for value in values):
             raise ValueError(field + " must be an array of nonempty strings")
         for value in values:
             argv += ["--" + flag, value]
-    if action == "complete" and arguments.get("artifacts") == []:
+    if action in {"complete", "force_finish"} and arguments.get("artifacts") == []:
         argv.append("--no-artifacts")
     if action in {"files_read", "files_get"} and not (arguments.get("name") or arguments.get("artifactId")):
         raise ValueError("name or artifactId required")

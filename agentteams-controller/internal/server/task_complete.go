@@ -23,10 +23,12 @@ type taskFinalArtifact struct {
 }
 
 type taskCompletion struct {
-	RequestDigest string              `json:"request_digest"`
-	Artifacts     []taskFinalArtifact `json:"artifacts,omitempty"`
-	ID            string              `json:"id"`
-	ReportSHA256  string              `json:"report_sha256"`
+	ForceFinishReason string              `json:"forceFinishReason,omitempty"`
+	ForcedBy          string              `json:"forcedBy,omitempty"`
+	RequestDigest     string              `json:"request_digest"`
+	Artifacts         []taskFinalArtifact `json:"artifacts,omitempty"`
+	ID                string              `json:"id"`
+	ReportSHA256      string              `json:"report_sha256"`
 }
 
 func (h *ProjectHandler) ownsMainTask(w http.ResponseWriter, r *http.Request, task map[string]any) bool {
@@ -63,8 +65,9 @@ func (h *ProjectHandler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input struct {
-		Report    string    `json:"report"`
-		Artifacts *[]string `json:"artifacts,omitempty"`
+		Report            string    `json:"report"`
+		Artifacts         *[]string `json:"artifacts,omitempty"`
+		ForceFinishReason string    `json:"forceFinishReason,omitempty"`
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, taskMetaCommitMaxBytes))
 	decoder.DisallowUnknownFields()
@@ -81,6 +84,15 @@ func (h *ProjectHandler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 	if input.Report == "" {
 		writeError(w, 400, "verified final report required")
 		return
+	}
+	forced := input.ForceFinishReason != ""
+	if forced {
+		input.ForceFinishReason = strings.TrimSpace(input.ForceFinishReason)
+		if input.ForceFinishReason == "" {
+			writeError(w, 400, "force-finish reason required")
+			return
+		}
+		input.Report += "\n\n**强制完结** · " + input.ForceFinishReason
 	}
 	var selectedArtifacts []string
 	if input.Artifacts != nil {
@@ -130,18 +142,31 @@ func (h *ProjectHandler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 			h.writeTaskCompletion(w, r, key, id, team, task)
 			return
 		}
-		if !coordinationReady(task) {
+		if forced && (task["status"] == "completed" || task["status"] == "cancelled" || task["task_cancellation"] != nil) {
+			writeError(w, 409, "cannot overwrite a completed or withdrawn task")
+			return
+		}
+		if !forced && !coordinationReady(task) {
 			writeError(w, 409, "every execution subtask must be accepted before completion")
 			return
 		}
-		if !h.taskExecutionAdmission(w, r, key, task) {
+		if !forced && !h.taskExecutionAdmission(w, r, key, task) {
 			return
 		}
 		available := map[string]taskFinalArtifact{}
+		var only []string
+		if forced {
+			only = selectedArtifacts
+		}
 		nodes, _ := task["tasks"].([]any)
 		for _, item := range nodes {
 			node, _ := item.(map[string]any)
 			childID := coordinationString(node, "task_id")
+			// Forced reports may omit missing evidence. Only explicitly selected
+			// files from verified completed children can leave task storage.
+			if forced && (len(selectedArtifacts) == 0 || node["status"] != "completed") {
+				continue
+			}
 			if !isSafeTaskID(childID) || coordinationString(node, "status") != "completed" {
 				writeError(w, 409, "every task node must be accepted before completion")
 				return
@@ -151,15 +176,24 @@ func (h *ProjectHandler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 			var child map[string]any
 			var childRaw map[string]json.RawMessage
 			if err != nil || json.Unmarshal(data, &child) != nil || json.Unmarshal(data, &childRaw) != nil || coordinationString(child, "task_id") != childID || coordinationString(child, "main_task_id") != id || coordinationString(child, "project_id") != coordinationString(task, "project_id") || coordinationString(child, "status") != "completed" || coordinationString(child, "assigned_to") != coordinationString(node, "assigned_to") {
+				if forced {
+					continue
+				}
 				writeError(w, 409, "accepted child snapshot unavailable or changed")
 				return
 			}
 			if len(childRaw["task_submission"]) == 0 {
+				if forced {
+					continue
+				}
 				writeError(w, 409, "child requires a registered immutable submission")
 				return
 			}
-			files, err := h.acceptedTaskFileResources(r, childKey, childID, childRaw)
+			files, err := h.acceptedTaskFileResources(r, childKey, childID, childRaw, only...)
 			if err != nil {
+				if forced {
+					continue
+				}
 				writeError(w, 409, err.Error())
 				return
 			}
@@ -171,6 +205,9 @@ func (h *ProjectHandler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 					writeError(w, 409, "accepted child artifact unavailable or changed")
 					return
 				}
+			}
+			if forced {
+				continue
 			}
 			reportPath := coordinationString(child, "result_path")
 			prefix := "shared/tasks/" + childID + "/artifacts/"
@@ -240,13 +277,20 @@ func (h *ProjectHandler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 		completionIdentity, _ := json.Marshal(identityParts)
 		completionHash := sha256.Sum256(completionIdentity)
 		completionID := hex.EncodeToString(completionHash[:])
-		task["task_completion"] = taskCompletion{ID: completionID, ReportSHA256: digest, RequestDigest: requestDigest, Artifacts: finalFiles}
+		caller := authpkg.CallerFromContext(r.Context())
+		completion := taskCompletion{ID: completionID, ReportSHA256: digest, RequestDigest: requestDigest, Artifacts: finalFiles}
+		action := "complete_task"
+		if forced {
+			action = "force_finish"
+			completion.ForceFinishReason, completion.ForcedBy = input.ForceFinishReason, authzActor(caller)
+			task["task_cancellation_applied"] = false
+		}
+		task["task_completion"] = completion
 		task["status"], task["summary"], task["result_status"] = "completed", input.Report, "SUCCESS"
 		task["result_path"] = "shared/tasks/" + id + "/artifacts/" + digest
 		task["deliverables"] = []string{"shared/tasks/" + id + "/artifacts/" + digest}
 		task["deliverable_refs"] = []string{artifactID}
 		task["completed_at"] = time.Now().UTC().Format(time.RFC3339)
-		caller := authpkg.CallerFromContext(r.Context())
 		event := coordinationEvent{Kind: "main_task_completed", MainTaskID: id, ProjectID: coordinationString(task, "project_id")}
 		if coordinationString(task, "task_correction_id") != "" {
 			event.DeliveryID = completionID
@@ -260,7 +304,7 @@ func (h *ProjectHandler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 		task["task_notifications"] = intents
 		var previousStatus string
 		_ = json.Unmarshal(raw["status"], &previousStatus)
-		appendTaskOperationHistory(task, previousStatus, "completed", "complete_task", authzActor(caller))
+		appendTaskOperationHistory(task, previousStatus, "completed", action, authzActor(caller))
 		next, err := json.Marshal(task)
 		if err != nil || len(next) > taskMetaCommitMaxBytes {
 			writeError(w, 413, "completion exceeds task record limit")
@@ -280,6 +324,11 @@ func (h *ProjectHandler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *ProjectHandler) writeTaskCompletion(w http.ResponseWriter, r *http.Request, key, id, team string, task map[string]any) {
+	if task["task_cancellation_applied"] == false {
+		// The committed main record fences new work. The notification scan
+		// retries unfinished child updates independently of report delivery.
+		_ = h.reconcileTaskCancellation(r.Context(), key)
+	}
 	notification := h.flushTaskNotification(r.Context(), key, "completed")
 	httputil.WriteJSON(w, 200, struct {
 		Task         taskResource           `json:"task"`

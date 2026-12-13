@@ -235,6 +235,19 @@ func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Req
 			scope.CompletionRound = task.CorrectionID
 		}
 		actor = append(actor, "task", team, id)
+		if scope.Action == "force_finish" {
+			var main map[string]any
+			if task.Kind != "main" || json.Unmarshal(raw, &main) != nil {
+				writeError(w, 409, "force_finish requires a main task")
+				return "", scope, false
+			}
+			if !h.ownsMainTask(w, r, main) {
+				return "", scope, false
+			}
+			// A lost plan or completion receipt must not block forced completion. Keep
+			// that ledger intact and isolate each reopened task round.
+			actor = append(actor, "force_finish", task.CorrectionID)
+		}
 	}
 	return canonicalNativeLedgerKey(actor), scope, true
 }
@@ -282,7 +295,7 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 	}
 	if input.Mode != "admit" {
 		switch coordinationString(input.Arguments, "action") {
-		case "create", "plan", "begin", "submit", "accept", "reject", "complete", "cancel", "amend", "rework", "files_put":
+		case "create", "plan", "begin", "submit", "accept", "reject", "complete", "cancel", "force_finish", "amend", "rework", "files_put":
 		default:
 			writeError(w, 400, "canonical mutation required")
 			return
@@ -353,6 +366,12 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 				httputil.WriteJSON(w, 200, map[string]any{"mode": "execute", "operationId": saved.ID})
 				return
 			}
+			// Both completion paths check the immutable report and selected artifacts.
+			if input.Mode == "begin" && saved.Intent == intent &&
+				(scope.Action == "force_finish" || scope.Action == "complete" && saved.State == "unknown") {
+				httputil.WriteJSON(w, 200, map[string]any{"mode": "execute", "operationId": saved.ID})
+				return
+			}
 			// PlanTask commits the plan and every node in one conditional write
 			// before dispatch. Only a finished, uncertain first plan can reopen.
 			retryPlan := saved.State == "unknown" && saved.Action == "plan" &&
@@ -371,8 +390,20 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 					task["status"] == "planned" && task["task_plan"] == nil &&
 					(task["tasks"] == nil || valid && len(nodes) == 0)
 			}
-			// Legacy spec-only main amendments are rejected before mutation.
 			authoritativeTask, _ := authority["task"].(taskResource)
+			// Allow the Leader to inspect an uncertain main task. Every write
+			// still goes through begin, including an independent force_finish.
+			if input.Mode == "admit" && scope.Action == "get" && authoritativeTask.Kind == "main" &&
+				saved.TaskKey == scope.TaskKey && authpkg.CallerFromContext(r.Context()).Role == authpkg.RoleTeamLeader {
+				httputil.WriteJSON(w, 200, map[string]any{"mode": "admitted"})
+				return
+			}
+			// A rejected file selection can be corrected before a final report
+			// exists. The main task CAS still permits only one immutable report.
+			retryForceFinish := input.Mode == "begin" && scope.Action == "force_finish" &&
+				saved.Action == "force_finish" && saved.State == "unknown" && authoritativeTask.CompletionID == "" &&
+				authoritativeTask.Status != "completed" && authoritativeTask.Status != "cancelled"
+			// Legacy spec-only main amendments are rejected before mutation.
 			rejectedAmend := saved.State == "unknown" && saved.Action == "amend" && saved.CorrectionID == "" &&
 				saved.TaskKey == scope.TaskKey && saved.TaskID == scope.TaskID &&
 				authoritativeTask.Kind == "main"
@@ -414,7 +445,7 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 					return
 				}
 			}
-			if !retryPlan && !rejectedAmend && !rejectedAccept && !retrySubmit {
+			if !retryForceFinish && !retryPlan && !rejectedAmend && !rejectedAccept && !retrySubmit {
 				httputil.WriteJSON(w, 200, map[string]any{"mode": "verify", "operationId": saved.ID, "authority": authority})
 				return
 			}
@@ -520,7 +551,7 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 				writeError(w, 409, "correction receipt not durably present")
 				return
 			}
-			field := map[string]string{"plan": "planId", "submit": "submissionId", "complete": "completionId", "begin": "assignmentId"}[saved.Action]
+			field := map[string]string{"plan": "planId", "submit": "submissionId", "complete": "completionId", "force_finish": "completionId", "begin": "assignmentId"}[saved.Action]
 			if field != "" && (coordinationString(task, field) == "" || coordinationString(task, field) != coordinationString(actual, field)) {
 				writeError(w, 409, "canonical receipt identity changed")
 				return
@@ -530,6 +561,14 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 				current := coordinationMap(actual, "review")
 				if coordinationString(review, "id") == "" || coordinationString(review, "id") != coordinationString(current, "id") || coordinationString(review, "submissionId") != saved.SubmissionID {
 					writeError(w, 409, "candidate decision authority changed")
+					return
+				}
+			}
+			if saved.Action == "force_finish" {
+				reason := strings.TrimSpace(coordinationString(input.Arguments, "reason"))
+				if actual["status"] != "completed" || actual["resultStatus"] != "SUCCESS" || reason == "" ||
+					actual["forceFinishReason"] != reason || task["forceFinishReason"] != reason {
+					writeError(w, 409, "forced completion is not durable")
 					return
 				}
 			}

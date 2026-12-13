@@ -35,6 +35,7 @@ type taskResource struct {
 	Summary                string                            `json:"summary,omitempty"`
 	SubmissionID           string                            `json:"submissionId,omitempty"`
 	Candidate              *taskCandidateResource            `json:"candidate,omitempty"`
+	ForceFinishReason      string                            `json:"forceFinishReason,omitempty"`
 	CompletionID           string                            `json:"completionId,omitempty"`
 	Review                 *taskReview                       `json:"review,omitempty"`
 	Handoff                *taskHandoff                      `json:"handoff,omitempty"`
@@ -48,8 +49,8 @@ type taskCandidateResource struct {
 	ID              string             `json:"id"`
 	Summary         string             `json:"summary"`
 	Status          string             `json:"status"`
-	Report          string             `json:"report"`
-	ReportTruncated bool               `json:"reportTruncated"`
+	Report          string             `json:"report,omitempty"`
+	ReportTruncated bool               `json:"reportTruncated,omitempty"`
 	ReportFile      taskFileResource   `json:"reportFile"`
 	Artifacts       []taskFileResource `json:"artifacts"`
 }
@@ -86,16 +87,14 @@ func publicTaskCandidate(record map[string]any) *taskCandidateResource {
 }
 
 type taskPlanNodeResource struct {
-	ReworkOf     string   `json:"reworkOf,omitempty"`
-	RevisionOf   string   `json:"revisionOf,omitempty"`
-	RevisionSpec string   `json:"revisionSpec,omitempty"`
-	ID           string   `json:"id"`
-	TaskID       string   `json:"taskId"`
-	Title        string   `json:"title"`
-	AssignedTo   string   `json:"assignedTo"`
-	Status       string   `json:"status"`
-	Spec         string   `json:"spec,omitempty"`
-	DependsOn    []string `json:"dependsOn"`
+	ReworkOf   string   `json:"reworkOf,omitempty"`
+	RevisionOf string   `json:"revisionOf,omitempty"`
+	ID         string   `json:"id"`
+	TaskID     string   `json:"taskId"`
+	Title      string   `json:"title"`
+	AssignedTo string   `json:"assignedTo"`
+	Status     string   `json:"status"`
+	DependsOn  []string `json:"dependsOn"`
 }
 
 // GetTaskResource returns the storage-independent view used by `agt task get`.
@@ -126,13 +125,6 @@ func (h *ProjectHandler) GetTaskResource(w http.ResponseWriter, r *http.Request)
 		// Closure consumes saved accepted evidence, never guessed task identities.
 		storedNodes, _ := record["tasks"].([]any)
 		for i, node := range resource.Nodes {
-			if isSafeTaskID(node.TaskID) && node.TaskID != id {
-				data, err := h.oss.GetObject(r.Context(), path.Join(path.Dir(path.Dir(key)), node.TaskID, "meta.json"))
-				var current map[string]any
-				if err == nil && json.Unmarshal(data, &current) == nil && current["main_task_id"] == id && current["task_id"] == node.TaskID {
-					resource.Nodes[i].Spec = coordinationString(current, "spec")
-				}
-			}
 			if node.Status != "completed" {
 				continue
 			}
@@ -143,15 +135,27 @@ func (h *ProjectHandler) GetTaskResource(w http.ResponseWriter, r *http.Request)
 			data, err := h.oss.GetObject(r.Context(), path.Join(path.Dir(path.Dir(key)), node.TaskID, "meta.json"))
 			var child map[string]any
 			if err != nil || json.Unmarshal(data, &child) != nil || coordinationString(child, "task_id") != node.TaskID || coordinationString(child, "main_task_id") != id || coordinationString(child, "project_id") != resource.ProjectID || coordinationString(child, "assigned_to") != node.AssignedTo || coordinationString(child, "task_kind") != "execution" || coordinationString(child, "status") != "completed" {
+				if resource.ForceFinishReason != "" {
+					// Preserve the final report without presenting unverifiable evidence.
+					continue
+				}
 				writeError(w, 503, "accepted result snapshot unavailable or changed")
 				return
 			}
 			accepted := publicTaskResource(node.TaskID, team, child)
 			projection, _ := storedNodes[i].(map[string]any)
 			if accepted.Candidate == nil || !taskResultCompleted(child) || (accepted.Handoff == nil && (accepted.Review == nil || accepted.Review.ID != coordinationString(projection, "review_id"))) || accepted.Candidate.ID != accepted.SubmissionID || accepted.SubmissionID != coordinationString(projection, "submission_id") {
+				if resource.ForceFinishReason != "" {
+					continue
+				}
 				writeError(w, 503, "accepted candidate or review identity unavailable")
 				return
 			}
+			// Keep the verified submission and file identities. The execution
+			// resource owns its instructions and full report.
+			accepted.Spec, accepted.Summary = "", ""
+			accepted.Candidate.Report, accepted.Candidate.ReportTruncated = "", false
+			accepted.Candidate.Summary = coordinationClip(accepted.Candidate.Summary, 200)
 			resource.AcceptedResults = append(resource.AcceptedResults, accepted)
 		}
 		data, _ := json.Marshal(resource)
@@ -170,21 +174,18 @@ func publicTaskResource(id, team string, record map[string]any) taskResource {
 	_ = json.Unmarshal(encodedPlan, &plan)
 	var nodes []taskPlanNodeResource
 	if plan.ID != "" {
-		byStep := map[string]string{}
-		for _, node := range plan.Request.Nodes {
-			byStep[node.ID] = node.Spec
-		}
 		items, _ := record["tasks"].([]any)
 		for _, item := range items {
 			node, _ := item.(map[string]any)
 			var dependencies []string
 			data, _ := json.Marshal(node["depends_on"])
 			_ = json.Unmarshal(data, &dependencies)
-			step := coordinationString(node, "step_id")
-			nodes = append(nodes, taskPlanNodeResource{ReworkOf: coordinationString(node, "rework_of"), RevisionOf: coordinationString(node, "revision_of"), RevisionSpec: coordinationString(node, "revision_spec"), ID: step, TaskID: coordinationString(node, "task_id"), Title: coordinationString(node, "title"), AssignedTo: coordinationString(node, "assigned_to"), Status: coordinationString(node, "status"), Spec: byStep[step], DependsOn: dependencies})
-			if nodes[len(nodes)-1].Spec == "" {
-				nodes[len(nodes)-1].Spec = coordinationString(node, "spec")
-			}
+			nodes = append(nodes, taskPlanNodeResource{
+				ReworkOf: coordinationString(node, "rework_of"), RevisionOf: coordinationString(node, "revision_of"),
+				ID: coordinationString(node, "step_id"), TaskID: coordinationString(node, "task_id"),
+				Title: coordinationString(node, "title"), AssignedTo: coordinationString(node, "assigned_to"),
+				Status: coordinationString(node, "status"), DependsOn: dependencies,
+			})
 		}
 	}
 	var review *taskReview
@@ -226,7 +227,7 @@ func publicTaskResource(id, team string, record map[string]any) taskResource {
 		PlanID: plan.ID, Nodes: nodes,
 		Review: review, Handoff: taskHandoffOf(record), ResultStatus: coordinationString(record, "result_status"),
 		OriginEventID: origin.EventID, Notifications: notices,
-		CompletionID: completion.ID, Artifacts: completion.Artifacts,
+		CompletionID: completion.ID, ForceFinishReason: completion.ForceFinishReason, Artifacts: completion.Artifacts,
 		ID: id, Team: team,
 		Kind: coordinationString(record, "task_kind"), Title: coordinationString(record, "title"),
 		Status: coordinationString(record, "status"), AssignedTo: coordinationString(record, "assigned_to"),

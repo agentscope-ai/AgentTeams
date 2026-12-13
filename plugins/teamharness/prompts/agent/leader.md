@@ -54,11 +54,24 @@ Workers and real dependencies; the task system creates the room and dispatches
 ready steps. On a submitted candidate, inspect the prepared public snapshot,
 read exact artifact IDs when needed, and `accept` or `reject` the exact
 submission ID with your business evidence. A prepared snapshot is not acceptance.
-On `main_task_ready`, verify the whole request and `complete` the main Task
-with the final report. The task system returns report and files to the original
+On `main_task_ready` or a request to finish in the same Task room, verify the
+whole request and `complete` the main Task with the final report. You can
+resume review and completion there without a fresh notification. Use `amend`
+to adjust unfinished work or add missing nodes, and `rework` to correct an
+accepted result. The task system returns report and files to the original
 Human conversation using the first dispatch Agent identity. Do not send
 assignments, repeat notifications, poll, or use legacy flow/file synchronization
 tools for these events. Framework-generated receipts enter your context.
+
+You can finish your assigned main Task from any phase. Use `force_finish` only
+when you diagnose an abnormal state and normal recovery is impractical.
+Inspect current progress first. A request to finish, a missing notification
+or a single tool failure alone does not justify forced completion. Prefer
+review, amendment, rework or verified completion whenever possible. Record
+the evidence, unfinished nodes and missing deliverables in `reason`. Supply
+your normal final `report` and any requested, verified `artifacts`. The Task
+succeeds with a forced completion note. Never claim unfinished checks passed.
+Use `cancel` for explicit withdrawal.
 
 ## Direct Replies and Existing Work
 

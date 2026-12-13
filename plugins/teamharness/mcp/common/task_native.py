@@ -107,6 +107,8 @@ def terminal_display(action, arguments, result):
     if action == "create" and task.get("roomId"):
         link = "#workbench/tasks/" + quote(task["id"], safe="") + "/collaboration?room=" + quote(task["roomId"], safe="")
         return "已受理「" + task.get("title", task["id"]) + "」，接下来在任务房间规划和执行。[查看任务](" + link + ")"
+    if action == "force_finish":
+        return task["summary"]
     if action == "complete":
         return arguments.get("report") or task.get("report") or result.get("report")
     if action == "submit":
@@ -114,6 +116,46 @@ def terminal_display(action, arguments, result):
         summary = candidate.get("summary")
         if candidate.get("id") == task.get("submissionId") and isinstance(summary, str) and summary.strip():
             return summary.strip()
+
+
+def _source_room(context):
+    if context.get("sourceRoom"):
+        return context["sourceRoom"]
+    rooms = {source.get("roomId") for source in context.get("sources") or []}
+    return rooms.pop() if len(rooms) == 1 else None
+
+
+def _resume_leader_decision(context, arguments, call):
+    """A room follow-up has no notification scope. Revalidate before any write."""
+    room = _source_room(context)
+    identity = arguments.get("taskId")
+    if not room or not identity or any(context.get(k) for k in ("planning", "execution", "review", "completion")):
+        return context
+    lookup = {"action": "get", "taskId": identity}
+    if arguments.get("team"):
+        lookup["team"] = arguments["team"]
+    result = call(lookup)
+    if result.get("ok") is False:
+        raise NativeTaskValidationError(result.get("message") or "Could not refresh the Task for review")
+    task = result.get("task") or {}
+    if task.get("id") != identity or task.get("roomId") != room:
+        raise NativeTaskValidationError("Leader decisions require the current Task room")
+    try:
+        if arguments["action"] == "complete":
+            prepared = task_context.prepare("main_task_ready", {"main_task_id": identity}, result)
+        else:
+            if task.get("kind") != "execution" or not task.get("mainTaskId"):
+                raise ValueError("review requires an execution in this Task room")
+            if task.get("status") == "blocked" and arguments["action"] == "reject" and arguments.get("replacementSpec"):
+                prepared = {"review": [identity, task.get("submissionId")]}
+            else:
+                prepared = task_context.prepare("task_submitted", {
+                    "task_id": identity, "main_task_id": task["mainTaskId"], "project_id": task.get("projectId"),
+                    "submission_id": arguments.get("submissionId"),
+                }, result)
+    except ValueError as error:
+        raise NativeTaskValidationError(str(error)) from error
+    return {**context, **prepared}
 
 
 def _invoke(payload, *, call=None, get_json=None, notify=None):
@@ -166,6 +208,12 @@ def _invoke(payload, *, call=None, get_json=None, notify=None):
         if not binding.get("taskId"):
             return {}
         result = call({"action": "get", "taskId": binding["taskId"]})
+        if (result.get("ok") is False and result.get("httpStatus") == 503
+                and binding.get("teamId") and not binding.get("executionTaskId")):
+            # Keep the trusted room binding usable even when a child snapshot is
+            # unavailable. Never turn it into prepared acceptance evidence.
+            return {"context": {"task": {"id": binding["taskId"], "team": binding["teamId"], "roomId": room}},
+                    "fact": "Task evidence is unavailable. Inspect the current state before deciding how to proceed."}
         if result.get("ok") is False or (result.get("task") or {}).get("roomId") != room:
             raise ValueError("Task room context unavailable")
         if binding.get("executionTaskId"):
@@ -191,7 +239,7 @@ def _invoke(payload, *, call=None, get_json=None, notify=None):
             prepared["fact"] += "This continuation is in the current Task room. Use Task state, not Matrix chat history."
             return json.loads(json.dumps(prepared, default=str))
         return {"context": result, "fact": "This is the current Task room. Use the authoritative Task specification, "
-                "node state, upstream deliveries and accepted reports below. This snapshot is context, not a new assignment "
+                "node summaries and versioned references below. This snapshot is context, not a new assignment "
                 "or permission to repeat completed work. Do not reconstruct Task requirements from Matrix chat history."}
     if operation == "prepare_event":
         # Paths and tuples remain native in prepare(); JSON is this bridge's IO.
@@ -234,6 +282,8 @@ def _invoke(payload, *, call=None, get_json=None, notify=None):
                 owners.add(child["id"])
         if len(owners) == 1:
             arguments["taskId"] = owners.pop()
+    if action in {"complete", "accept", "reject"}:
+        context = _resume_leader_decision(context, arguments, call)
     review = context.get("review")
     if action in {"begin", "submit"} and not context.get("execution") and context.get("sourceRoom") and identity:
         snapshot = call({"action": "get", "taskId": identity}).get("task") or {}
@@ -262,23 +312,14 @@ def _invoke(payload, *, call=None, get_json=None, notify=None):
         if context.get("completion"):
             candidates = (context.get("context") or {}).get("acceptedResults", [])
             matches = [child for child in candidates if child.get("mainTaskId") == context["completion"]]
-        elif context.get("sourceRoom") and identity:
+        elif identity and (room := _source_room(context)):
             child = call({"action": "get", "taskId": identity, **({"team": arguments["team"]} if arguments.get("team") else {})}).get("task") or {}
-            matches = [child] if child.get("kind") == "execution" and child.get("roomId") == context["sourceRoom"] else []
+            matches = [child] if child.get("kind") == "execution" and child.get("roomId") == room else []
         else:
             matches = []
         if not any(child.get("id") == identity and child.get("submissionId") == arguments.get("submissionId")
                    and child.get("status") == "completed" for child in matches):
             raise ValueError("rework must point to an accepted result in the current main Task")
-    resume_blocked = action == "reject" and not review and bool(arguments.get("replacementSpec")) and bool(identity)
-    if resume_blocked:
-        lookup = {"action": "get", "taskId": identity}
-        if arguments.get("team"):
-            lookup["team"] = arguments["team"]
-        task = call(lookup).get("task") or {}
-        if task.get("id") != identity or task.get("status") != "blocked":
-            raise ValueError("continuation requires a reviewed blocked execution")
-        review = [identity, task.get("submissionId")]
     if action in {"accept", "reject"}:
         arguments["submissionId"] = receipts.prepared_submission_id(arguments, review)
     source = ""
@@ -300,6 +341,8 @@ def _invoke(payload, *, call=None, get_json=None, notify=None):
         return admission
     if action in {"plan", "accept", "reject"} and context.get("runId"):
         arguments["_nativeRunId"] = context["runId"]
+    if action == "get":
+        return {"result": task_context.model_get(arguments, call), "phaseComplete": False}
     result = call(arguments)
     response = {"result": result, "phaseComplete": False}
     if action == "create":

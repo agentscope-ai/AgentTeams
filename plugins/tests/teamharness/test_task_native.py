@@ -498,12 +498,12 @@ def test_dispatch_receipts_confirm_actual_sender_event_without_a_model_turn(brid
 def test_model_context_bridge_uses_public_projection_and_rejects_unprepared_values(bridge):
     value={"spec":"Your node", "originalInputs":[{"body":"Original requirement"}],
            "inputs":[{"summary":"Reviewed", "files":[{"localPath":"/tmp/versioned/result.json", "preview":"large file body"}]}],
-           "acceptedResults":[{"candidate":{"report":"large report body", "reportFile":{"artifactId":"report-id"}}}]}
+           "candidate":{"report":"large report body", "reportFile":{"artifactId":"report-id"}}}
     result=bridge.invoke({"operation":"model_context","context":value})
     assert result==bridge.task_context.model_context(value)
     assert "large file body" not in json.dumps(result)
     assert "large report body" not in json.dumps(result)
-    assert value["acceptedResults"][0]["candidate"]["report"]=="large report body"
+    assert value["candidate"]["report"]=="large report body"
     with pytest.raises(ValueError,match="prepared Task context"):
         bridge.invoke({"operation":"model_context","context":[]})
 
@@ -674,3 +674,140 @@ def test_personal_room_does_not_invent_a_task_and_foreign_task_room_is_rejected(
     with pytest.raises(ValueError, match="Task room context unavailable"):
         bridge.invoke({"operation": "room_context", "room": "!task:test"}, get_json=lambda path: {"taskId": "main"},
                       call=lambda args: {"task": {"id": "main", "roomId": "!foreign:test"}})
+
+
+def test_main_get_pages_match_prepared_context_and_keep_references(bridge):
+    nodes = [{"id": str(i), "taskId": f"exec-{i}", "status": "completed",
+              "spec": "repeated instructions"} for i in range(7)]
+    accepted = [{"id": node["taskId"], "submissionId": "s" + node["id"], "resultStatus": "SUCCESS",
+                 "candidate": {"summary": "论点" + node["id"], "report": "full report",
+                               "reportFile": {"artifactId": "report-" + node["id"], "version": "rv"},
+                               "artifacts": [{"name": "辩论.md", "artifactId": node["id"], "version": "v", "sha256": "v"}]}}
+                for node in reversed(nodes)]
+    task = {"id": "main", "kind": "main", "spec": "original", "nodes": nodes, "acceptedResults": accepted}
+    snapshot = {"version": "v1", "task": task}
+
+    def get(**page):
+        calls = []
+        response = bridge.invoke({"operation": "task", "context": {"role": "leader"},
+                                  "arguments": {"action": "get", "taskId": "main", **page}},
+                                 call=lambda args: calls.append(args) or snapshot)
+        assert calls == [{"action": "get", "taskId": "main"}]
+        assert bridge.model_result(response) == response["result"]
+        assert response["result"]["version"] == "v1"
+        return response["result"]["task"]
+
+    first = get(limit=6, offset=0)
+    assert first == bridge.task_context.model_context(task)
+    assert first == bridge.task_context.model_context({"mainTask": task})["mainTask"]
+    assert first["nodeCount"] == 7 and first["nextOffset"] == 6
+    assert len(first["nodes"]) == 6 and first["spec"] == "original"
+    assert "repeated instructions" not in str(first) and "full report" not in str(first)
+    last = get(offset=first["nextOffset"])
+    assert "nextOffset" not in last
+    assert [n["taskId"] for n in first["nodes"] + last["nodes"]] == [n["taskId"] for n in nodes]
+    node = last["nodes"][0]
+    assert node["summary"] == "论点6" and node["submissionId"] == "s6"
+    assert node["reportFile"] == {"artifactId": "report-6", "version": "rv"}
+    assert node["artifacts"] == [{"name": "辩论.md", "artifactId": "6", "version": "v"}]
+    assert task["acceptedResults"][0]["candidate"]["report"] == "full report"
+    assert len(task["nodes"]) == 7 and get(offset=2, limit=1)["nextOffset"] == 3
+
+
+@pytest.mark.parametrize("page", [{"limit": 0}, {"offset": -1}, {"offset": True}, {"limit": "6"}])
+def test_invalid_node_page_does_not_call_cli(bridge, page):
+    result = bridge.invoke({"operation": "task", "context": {"role": "leader"},
+                            "arguments": {"action": "get", "taskId": "main", **page}},
+                           call=lambda args: pytest.fail("unexpected CLI call"))
+    assert result["result"]["ok"] is False and result["result"]["effect"] == "none"
+
+
+def ready_room_task():
+    return {"id": "main", "roomId": "!task:test", "kind": "main", "status": "in_progress",
+            "nodes": [{"taskId": "leaf", "status": "completed"}],
+            "acceptedResults": [{"id": "leaf", "kind": "execution", "mainTaskId": "main",
+                                 "status": "completed", "resultStatus": "SUCCESS", "submissionId": "s",
+                                 "candidate": {"id": "s", "artifacts": []},
+                                 "handoff": {"actorRole": "worker", "actorName": "dev", "submissionId": "s"}}]}
+
+
+@pytest.mark.parametrize("room", [{"sourceRoom": "!task:test"}, {"sources": [
+    {"roomId": "!task:test", "userId": "@admin:test", "eventId": "$request"}]}])
+def test_leader_can_finish_in_task_room_after_notification_turn(bridge, room):
+    calls = []
+    def call(args):
+        calls.append(args)
+        if args["action"] == "get":
+            return {"task": ready_room_task()}
+        return {"task": {"id": "main", "status": "completed", "completionId": "c"},
+                "notification": {"status": "queued", "recipient": "manager", "eventId": "notice"}}
+
+    args = {"action": "complete", "taskId": "main", "report": "Verified"}
+    outcome = bridge.invoke({"operation": "task", "context": {"role": "team_leader", **room},
+                             "arguments": args}, call=call)
+    assert calls == [{"action": "get", "taskId": "main"}, args]
+    assert outcome["phaseComplete"] and outcome["receiptId"] and outcome["displayText"] == "Verified"
+
+
+@pytest.mark.parametrize("case", ["foreign", "changed", "unfinished", "closed", "worker", "planning", "other"])
+def test_room_completion_requires_current_verified_evidence_and_scope(bridge, case):
+    task = ready_room_task()
+    context = {"role": "leader", "sourceRoom": "!task:test"}
+    if case == "foreign": task["roomId"] = "!foreign:test"
+    if case == "changed": task["acceptedResults"][0]["candidate"]["id"] = "changed"
+    if case == "unfinished": task["nodes"][0]["status"] = "assigned"
+    if case == "closed": task["status"] = "completed"
+    if case == "worker": context["role"] = "worker"
+    if case == "planning": context["planning"] = ["main"]
+    if case == "other": context["completion"] = "other"
+
+    def read(args):
+        assert args["action"] == "get"
+        return {"task": task}
+
+    with pytest.raises(bridge.NativeTaskValidationError):
+        bridge.invoke({"operation": "task", "context": context,
+                       "arguments": {"action": "complete", "taskId": "main", "report": "done"}}, call=read)
+
+
+@pytest.mark.parametrize("action", ["accept", "reject"])
+def test_room_review_requires_exact_current_submission(bridge, action):
+    task = {"id": "leaf", "mainTaskId": "main", "kind": "execution", "roomId": "!task:test",
+            "status": "submitted", "submissionId": "s", "candidate": {"id": "s", "artifacts": [],
+            "reportFile": {"artifactId": "report-s"}}}
+    calls = []
+    def call(args):
+        calls.append(args["action"])
+        return {"task": task} if args["action"] == "get" else {"ok": False, "effect": "none"}
+
+    payload = {"operation": "task", "context": {"role": "leader", "sourceRoom": "!task:test"},
+               "arguments": {"action": action, "taskId": "leaf", "note": "Reviewed", "submissionId": "s"}}
+    bridge.invoke(payload, call=call)
+    assert calls == ["get", action]
+    payload["arguments"]["submissionId"] = "stale"
+    with pytest.raises(bridge.NativeTaskValidationError):
+        bridge.invoke(payload, call=call)
+    assert calls[-1] == "get"
+
+
+def test_force_finish_requires_marked_success_receipt_without_ready_event(bridge):
+    args = {"action": "force_finish", "taskId": "main", "reason": "Missing QA", "report": "Results"}
+    payload = {"operation": "task", "context": {"role": "leader", "sourceRoom": "!task:test"}, "arguments": args}
+    result = {"task": {"id": "main", "status": "completed", "resultStatus": "SUCCESS", "completionId": "c",
+                       "forceFinishReason": "Missing QA", "summary": "Results\n\n强制完结 · Missing QA"},
+              "notification": {"status": "pending"}}
+    outcome = bridge.invoke(payload, call=lambda _: result)
+    assert outcome["phaseComplete"] and outcome["displayText"] == result["task"]["summary"]
+    del result["task"]["forceFinishReason"]
+    assert not bridge.invoke(payload, call=lambda _: result)["phaseComplete"]
+    payload["context"]["role"] = "worker"
+    with pytest.raises(ValueError):
+        bridge.invoke(payload, call=lambda _: pytest.fail("worker attempted forced closure"))
+
+
+def test_unavailable_evidence_preserves_bound_room_for_diagnosis(bridge):
+    result = bridge.invoke({"operation": "room_context", "room": "!task:test"},
+                           get_json=lambda _: {"taskId": "main", "teamId": "alpha"},
+                           call=lambda _: {"ok": False, "httpStatus": 503})
+    assert result["context"]["task"]["id"] == "main"
+    assert "unavailable" in result["fact"] and "completion" not in result

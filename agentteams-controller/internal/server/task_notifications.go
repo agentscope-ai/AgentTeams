@@ -189,7 +189,7 @@ func (h *ProjectHandler) recoverTaskNotifications(ctx context.Context) {
 				if json.Unmarshal(body, &task) != nil {
 					continue
 				}
-				if len(task["task_cancellation"]) > 0 {
+				if len(task["task_cancellation"]) > 0 || string(task["task_cancellation_applied"]) == "false" {
 					_ = h.reconcileTaskCancellation(ctx, key)
 				}
 				if len(task["task_plan"]) > 0 {

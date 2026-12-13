@@ -118,15 +118,19 @@ func TestMainTaskResourceIncludesAcceptedCandidateAndReviewForClosure(t *testing
 	var result struct {
 		Version string `json:"version"`
 		Task    struct {
-			Accepted []taskResource `json:"acceptedResults"`
+			Accepted []taskResource   `json:"acceptedResults"`
+			Nodes    []map[string]any `json:"nodes"`
 		} `json:"task"`
 	}
 	if first.Code != 200 || json.Unmarshal(first.Body.Bytes(), &result) != nil || len(result.Task.Accepted) != 1 {
 		t.Fatalf("missing closure evidence: %d %s", first.Code, first.Body.String())
 	}
 	child := result.Task.Accepted[0]
-	if child.ID != "t1" || child.MainTaskID != "main" || child.Status != "completed" || child.Candidate == nil || child.Candidate.ID != submission || child.Candidate.Report != "Verified candidate" || len(child.Candidate.Artifacts) != 1 || child.Review == nil || !child.Review.Accepted || child.Review.SubmissionID != submission || child.Review.Note != "Read published report and verified business evidence" {
+	if child.ID != "t1" || child.MainTaskID != "main" || child.Status != "completed" || child.Candidate == nil || child.Candidate.ID != submission || child.Candidate.Report != "" || child.Candidate.Summary != "Verified candidate" || child.Candidate.ReportFile.ArtifactID != "report-"+submission || child.Candidate.ReportFile.Version == "" || len(child.Candidate.Artifacts) != 1 || child.Review == nil || !child.Review.Accepted || child.Review.SubmissionID != submission || child.Review.Note != "Read published report and verified business evidence" {
 		t.Fatalf("incomplete accepted result: %+v", child)
+	}
+	if len(result.Task.Nodes) != 1 || result.Task.Nodes[0]["spec"] != nil || child.Spec != "" || strings.Count(first.Body.String(), "Verified candidate") != 1 {
+		t.Fatalf("main task repeated node details: %s", first.Body.String())
 	}
 	for _, hidden := range []string{"shared/tasks/", "meta.json", "!source:test", "!private:test"} {
 		if strings.Contains(first.Body.String(), hidden) {

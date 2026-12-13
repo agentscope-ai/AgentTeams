@@ -1390,7 +1390,7 @@ _delivered_result() {
 SOURCE_ROOM=$(matrix_find_dm_room "${ADMIN_TOKEN}" "@manager:${TEST_MATRIX_DOMAIN}" 2>/dev/null || true)
 assert_not_empty "${SOURCE_ROOM}" "Original human/Manager conversation found"
 DELIVERABLE_NAME="readiness-${TEST_RUN_ID}.txt"
-TASK_PROMPT="CI input fixture: the test driver will register this request through the public Task CLI; wait for that handoff instead of registering it again. Requirement: ask the registered Team Leader ${TEST_LEADER} to delegate one readiness note to ${TEST_WORKER}. Pass the following literal readiness marker to the Worker unchanged: ${MARKER}. The Worker must write only that marker to ${DELIVERABLE_NAME}, using printf to copy it verbatim. The Leader must independently verify the frozen file against that marker, then complete the main Task with the file and include the same marker in the final report. Use the public Task tool and the directories from begin. No Project is required."
+TASK_PROMPT="CI input fixture: the test driver will register this request through the public Task CLI; wait for that handoff instead of registering it again. Requirement: ask the registered Team Leader ${TEST_LEADER} to delegate one readiness note to ${TEST_WORKER}. Pass the following literal readiness marker to the Worker unchanged: ${MARKER}. The Worker must write only that marker to ${DELIVERABLE_NAME}, using printf to copy it verbatim. The Leader must independently verify the frozen file against that marker, then complete the main Task. Send me ${DELIVERABLE_NAME} as a file attachment in this original chat together with the final report containing the same marker. Use the public Task tool and the directories from begin. No Project is required."
 SOURCE_EVENT=$(matrix_send_message "${ADMIN_TOKEN}" "${SOURCE_ROOM}" "${TASK_PROMPT}" | jq -r '.event_id // empty')
 assert_not_empty "${SOURCE_EVENT}" "Real human request persisted in the original conversation"
 
@@ -1427,6 +1427,11 @@ if echo "${TASK_CHECK}" | _task_check_succeeded; then
     log_pass "Leader verified the frozen Worker result and completed the public Task"
 else
     log_fail "Public Task did not reach verified acceptance and completion (task=${TASK_ID})"
+    printf '%s\n' "${TASK_CHECK}" | jq -c '.task | {
+        status, nodes: [.nodes[]?.status], accepted: (.acceptedResults | length),
+        artifacts: (.artifacts | length),
+        notifications: ((.notifications // {}) | map_values(.status))
+    }' || true
     _dump_debug_snapshot
     test_teardown "26-qwenpaw-teamharness-plugin-mode"
     test_summary

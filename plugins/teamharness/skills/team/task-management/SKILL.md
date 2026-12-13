@@ -303,14 +303,33 @@ temporary paths, storage credentials or guessed object keys. The report preview
 loads this authorized image directly; only publish the report itself as output
 when the user does not want separate screenshot cards.
 
+## Force completion as Leader
+
+You can call `force_finish` with your assigned main `taskId`, `report` and `reason` in any
+phase, including a Task room follow-up without a readiness notification.
+First inspect the latest state and decide whether the Task is actually abnormal.
+A delay, an expired notification or a request to finish is insufficient.
+If you can recover by reviewing a submission, adjusting nodes, requesting
+rework or completing verified work, do that instead. If recovery is impractical,
+explain the abnormality and list unfinished steps and missing outputs in
+`reason`. Prepare the same final report and optional accepted artifact IDs
+as for `complete`. The task system records success, adds a forced completion note and
+returns the report and selected files to the original conversation. State
+only verified outcomes. Do not imply unfinished checks passed or tools stopped.
+Use `cancel` when the requester withdraws the work.
+
 ## Complete as Leader
 
-On `main_task_ready`, use the prepared `acceptedResults` from `get` to verify
-whole-request coverage. Each result includes its actual execution `id`, exact
-candidate, report and artifact versions, plus either a frozen handoff or a
-saved review. A handoff is a completed delivery, not a prior Leader review. Do not reread unchanged
-accepted files or rerun checks. For a concrete evidence gap, use the result's
-execution ID; a plan step alias and main Task ID do not own child files.
+On `main_task_ready` or when asked to finish in the original Task room, verify
+coverage from the node summaries. You can resume final acceptance there after
+the notification turn ends. If a node still needs review, use `get` on its
+execution ID and review that exact `submissionId` before closing. When
+`nextOffset` is present, call `get` with the main `taskId` and that `offset`
+until you have checked every page. A handoff records delivery only.
+Use a node's execution `taskId` with `get` for its exact requirements and
+submission. Read missing evidence with `files_read` using that `taskId` and
+the report or artifact's `artifactId` and `version`. Do not reread unchanged
+files or rerun checks.
 Call `complete` with the main `taskId` and one concise acceptance report.
 State the verdict, essential checks, open limitations and result link if available.
 Omit `artifacts` or pass `[]` to send just this report. Only if the Human

@@ -360,3 +360,14 @@ def test_empty_final_selection_survives_cli_transport(monkeypatch):
     selected, _ = tool.command({**arguments, "artifacts": []})
     assert "--no-artifacts" not in inherited
     assert selected == [*inherited, "--no-artifacts"]
+
+
+def test_force_finish_is_a_leader_only_report_operation(monkeypatch):
+    tool = load(monkeypatch)
+    for role in ("manager", "leader", "worker", "remote-member"):
+        actions = tool.schema(role)["inputSchema"]["properties"]["action"]["enum"]
+        assert ("force_finish" in actions) == (role == "leader")
+    argv, _ = tool.command({"action": "force_finish", "taskId": "main", "report": "Results", "reason": "Missing QA", "artifacts": ["file"]})
+    assert argv == ["/usr/local/bin/agt", "task", "complete", "main", "--report", "Results", "--force-finish-reason", "Missing QA", "--artifact", "file"]
+    with pytest.raises(ValueError):
+        tool.command({"action": "force_finish", "taskId": "main", "report": "Results", "reason": " "})

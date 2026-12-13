@@ -257,7 +257,9 @@ def task_receipt(result: object, task_id: str, action: str) -> tuple[str, str] |
                           "End this execution. Do not notify the Leader, repeat assignments, or poll.")
     if not isinstance(notification, dict):
         return None
-    if action not in {"submit", "complete"}:
+    if action == "force_finish" and (task.get("resultStatus") != "SUCCESS" or not task.get("forceFinishReason") or not task.get("summary")):
+        return None
+    if action not in {"submit", "complete", "force_finish"}:
         return None
     operation = task.get("submissionId" if action == "submit" else "completionId")
     if (task.get("id") != task_id or task.get("status") != ("submitted" if action == "submit" else "completed")
@@ -277,6 +279,8 @@ def task_receipt(result: object, task_id: str, action: str) -> tuple[str, str] |
         return None
     identity = json.dumps([action, task_id, operation, status, event, recipient], separators=(",", ":"))
     state = "result is submitted for review" if action == "submit" else "is completed"
+    if action == "force_finish":
+        state = "was finished successfully by Leader override with an exception note"
     next_action = ("Do not resend the notification; wait for acceptance or revision." if action == "submit"
                    else "Do not send another completion message.")
     return identity, f"[Task system receipt]\nTask {task_id} {state}. {fact} {next_action}"

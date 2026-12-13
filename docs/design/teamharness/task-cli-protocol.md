@@ -190,9 +190,13 @@ INTERRUPTED 候选按已有规则落到 blocked，均保持终态，不重开旧
 公共通知队列。当前公共 get 返回 resultStatus 和 review；QwenPaw 对精确当前候选的
 最终 CLI 工具回执生成上下文事实，不把状态同步 pending 写成已通知或已交付。
 
-主任务 `get` 在同一公共快照中返回 `acceptedResults`：每项保留实际执行 Task ID、
-确定候选及报告、产物版本、原验收决定与证据。计划中的逻辑步骤别名不是执行 Task ID。
-收尾直接核对这些已验收结果与原始需求；仅在具体证据缺失或截断时额外读取。
+主任务 `get` 返回任务要求、节点拓扑和 `acceptedResults`，每个已完成节点保留
+执行 Task ID、提交标识、简短摘要、报告与产物版本引用、交接或验收凭据。
+TeamHarness 校验完整快照后，按执行 Task ID 将结果合入模型可见的 `nodes`。
+自动上下文和工具查询每页最多 6 个节点，`nodeCount` 为节点总数。存在 `nextOffset`
+时用它作为下一次主任务 `get` 的 `offset`，`limit` 可调小每页节点数。
+用节点的 `taskId` 调用 `get` 读取详细要求和提交，用该 ID 和 `artifactId`、`version`
+调用 `files_read` 读取正文。文件操作的 `offset`、`limit` 仍以字节为单位。
 已完成节点与其候选、验收或作用域不匹配时拒绝返回不完整证据；快照版本覆盖相关
 子任务的公开结果，不只反映父记录。该读契约不暴露存储布局，未来数据库实现保留同一结构。
 

@@ -389,7 +389,7 @@ func (h *ProjectHandler) projectTaskOutcome(ctx context.Context, key string, chi
 				// A later reconciliation retries this same Matrix transaction before
 				// exposing the decision to the scheduler.
 				_, leader := parseActor(review.Actor)
-				_, err := h.coordination.sendMatrixContent(ctx, authpkg.RoleTeamLeader, leader, coordinationString(main, "room_id"), "task-review:"+review.ID, taskBusinessText(review.Note, review.RunID), true)
+				_, err := h.coordination.sendMatrixContent(ctx, authpkg.RoleTeamLeader, leader, coordinationString(main, "room_id"), "task-review:"+review.ID, taskReviewContent(main, node, *review), true)
 				if err != nil {
 					return nil, err
 				}
@@ -434,6 +434,47 @@ func (h *ProjectHandler) projectTaskOutcome(ctx context.Context, key string, chi
 		return main, nil
 	}
 	return nil, oss.ErrPreconditionFailed
+}
+
+// A rejected candidate is one actionable finding. Keep successful reviews
+// as text when there are no issues to select in the review card.
+func taskReviewContent(main, node map[string]any, review taskReview) map[string]any {
+	content := taskBusinessText(review.Note, review.RunID)
+	if review.Accepted {
+		return content
+	}
+	verdict := "revision_needed"
+	if review.Status == "blocked" {
+		verdict = "blocked"
+	}
+	attempts := coordinationMap(main, "task_attempts")
+	round := 1
+	for previous := coordinationString(node, "revision_of"); previous != "" && round <= len(attempts); {
+		ancestor := coordinationMap(attempts, previous)
+		if ancestor == nil {
+			break
+		}
+		round++
+		previous = coordinationString(ancestor, "revision_of")
+	}
+	issue := map[string]any{
+		"id": review.ID, "severity": "blocker", "anchor": review.Note,
+		"owner_node": node["task_id"],
+	}
+	report := map[string]any{
+		"type": "review.report", "round": round, "verdict": verdict,
+		"issues": []any{issue},
+	}
+	if project := coordinationString(main, "project_id"); project != "" {
+		report["project_id"] = project
+	}
+	run := coordinationMap(content, "org.agentteams.run")
+	if run == nil {
+		run = map[string]any{"version": "1"}
+		content["org.agentteams.run"] = run
+	}
+	run["blocks"] = []any{report}
+	return content
 }
 
 func (h *ProjectHandler) writeTaskReview(w http.ResponseWriter, r *http.Request, key, id, team string, child map[string]any, review taskReview) {

@@ -52,6 +52,13 @@ func (e *CREnricher) EnrichIdentity(ctx context.Context, identity *CallerIdentit
 	if identity.Role == RoleHuman {
 		return nil
 	}
+	// External-agent identities already carry their owner-derived delegated
+	// team set and their own agent name. They must never fall through to the
+	// Worker CR lookup: a name collision with a Worker CR could otherwise
+	// enrich the identity into RoleTeamLeader and borrow worker authority.
+	if identity.Role == RoleExternalAgent {
+		return nil
+	}
 
 	// Every Worker identity is backed by a Worker CR.
 	var worker v1beta1.Worker

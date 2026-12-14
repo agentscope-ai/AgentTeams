@@ -150,9 +150,15 @@ type RuntimeMatrixAllowLists struct {
 // RuntimeConfigTeamMember is a non-secret roster entry projected into
 // runtime.yaml for worker runtimes that need live team facts.
 type RuntimeConfigTeamMember struct {
-	Name           string `json:"name,omitempty"`
-	RuntimeName    string `json:"runtimeName,omitempty"`
-	Role           string `json:"role,omitempty"`
+	Name        string `json:"name,omitempty"`
+	RuntimeName string `json:"runtimeName,omitempty"`
+	Role        string `json:"role,omitempty"`
+	// Kind is "external" for an externally managed, container-less team
+	// member. Empty means a platform worker (backwards-compatible default).
+	Kind string `json:"kind,omitempty"`
+	// OwnerHuman names the Human CR that owns an external member. Empty for
+	// platform workers.
+	OwnerHuman     string `json:"ownerHuman,omitempty"`
 	MatrixUserID   string `json:"matrixUserId,omitempty"`
 	PersonalRoomID string `json:"personalRoomId,omitempty"`
 }

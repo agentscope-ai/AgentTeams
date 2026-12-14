@@ -49,6 +49,7 @@ const (
 	RuntimeDSHChatGPT        = "deepseek-harness-chatgpt"
 	RuntimeChatGPT           = "codex-chatgpt"
 	RuntimeAntigravity       = "antigravity"
+	RuntimePI               = "pi"
 )
 
 const (
@@ -106,7 +107,7 @@ func SupportsWorkerDataVolume(runtime string) bool {
 // UsesMemberRuntimeConfig reports whether a runtime consumes the
 // controller-projected agents/<runtimeName>/runtime/runtime.yaml contract.
 func UsesMemberRuntimeConfig(runtime string) bool {
-	return runtime == RuntimeQwenPaw || runtime == RuntimeDeepSeekHarness || runtime == RuntimeCodex || runtime == RuntimeOpenCode || runtime == RuntimeQoder || runtime == RuntimeClaudeCode || IsSubscription(runtime)
+	return runtime == RuntimeQwenPaw || runtime == RuntimeDeepSeekHarness || runtime == RuntimeCodex || runtime == RuntimeOpenCode || runtime == RuntimeQoder || runtime == RuntimeClaudeCode || runtime == RuntimePI || IsSubscription(runtime)
 }
 
 // SupportsWorkspacePrompt reports which Harnesses load the saved prompt per turn.

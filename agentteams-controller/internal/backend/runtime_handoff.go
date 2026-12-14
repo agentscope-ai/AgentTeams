@@ -245,7 +245,7 @@ func (d *DockerBackend) HandoffTargetImage(runtime string) string {
 		image, _ := d.subscriptionImage(runtime)
 		return image
 	}
-	return map[string]string{RuntimeOpenClaw: d.config.WorkerImage, RuntimeHermes: d.config.HermesWorkerImage, RuntimeCodex: d.config.CodexWorkerImage, RuntimeOpenCode: d.config.OpenCodeWorkerImage, RuntimeClaudeCode: d.config.ClaudeCodeWorkerImage, RuntimeQwenPaw: d.config.QwenPawWorkerImage, RuntimeDeepSeekHarness: d.config.DeepSeekHarnessWorkerImage, RuntimeOpenHuman: d.config.OpenHumanWorkerImage}[runtime]
+	return map[string]string{RuntimeOpenClaw: d.config.WorkerImage, RuntimeHermes: d.config.HermesWorkerImage, RuntimeCodex: d.config.CodexWorkerImage, RuntimeOpenCode: d.config.OpenCodeWorkerImage, RuntimeClaudeCode: d.config.ClaudeCodeWorkerImage, RuntimeQwenPaw: d.config.QwenPawWorkerImage, RuntimeDeepSeekHarness: d.config.DeepSeekHarnessWorkerImage, RuntimeOpenHuman: d.config.OpenHumanWorkerImage, RuntimePI: d.config.PIWorkerImage}[runtime]
 }
 func (k *K8sBackend) HandoffTargetImage(runtime string) string {
 	if IsSubscription(runtime) && k.validateAccountImage(runtime, "") == nil {

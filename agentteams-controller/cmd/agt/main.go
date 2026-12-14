@@ -58,5 +58,7 @@ Environment variables:
 		}
 	}
 	rootCmd.AddCommand(rotateCmd())
+	rootCmd.AddCommand(modulesCmd())
+	rootCmd.AddCommand(operationsCmd())
 	return rootCmd
 }

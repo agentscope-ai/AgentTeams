@@ -54,7 +54,7 @@ type WorkerConfigRequest struct {
 	ChannelPolicy       *ChannelPolicy   // optional communication policy overrides
 	Heartbeat           *HeartbeatConfig // optional: team leader heartbeat settings
 	LlmHeartbeatEnabled *bool            // explicit Worker override for OpenClaw autonomous checks
-	Runtime             string           // agent runtime (openclaw | copaw | hermes | qwenpaw | deepseek-harness)
+	Runtime             string           // agent runtime (openclaw | copaw | hermes | qwenpaw | deepseek-harness | pi)
 }
 
 // ChannelPolicy describes additive/subtractive communication rules.

@@ -24,6 +24,7 @@ const coordinationDone = "control/coordination/completed/"
 type coordinationDelivery struct {
 	Inbox             *progressWindow      `json:"inbox_window,omitempty"`
 	DeliveredAt       time.Time            `json:"delivered_at,omitempty"`
+	SentAt            time.Time            `json:"sent_at,omitempty"`
 	ReportSnapshot    string               `json:"report_snapshot,omitempty"`
 	ArtifactEvents    map[string]string    `json:"artifact_events,omitempty"`
 	Transport         string               `json:"transport,omitempty"`

@@ -1205,13 +1205,16 @@ def _projectflow(arguments: dict[str, Any]) -> dict[str, Any]:
                 rec["next_action"] = next_action
                 rec["revision"] = _non_negative_int(rec.get("revision") or 0, "revision") + 1
                 rec["updated_at"] = _utc_timestamp()
-            loop["status"] = {
-                "continue": "running",
-                "replan": "running",
-                "ask_user": "waiting_user",
-                "stop_success": "completed",
-                "stop_blocked": "blocked",
-            }[decision]
+            # Revising an older decision updates its record, but only the
+            # current iteration controls whether downstream work can run.
+            if iteration >= current_iteration:
+                loop["status"] = {
+                    "continue": "running",
+                    "replan": "running",
+                    "ask_user": "waiting_user",
+                    "stop_success": "completed",
+                    "stop_blocked": "blocked",
+                }[decision]
             # Budget ledger: iterations_used is a view of the distinct
             # iteration ledger, recomputed on every write. No budget
             # (iteration_budget None): usage still accumulates and

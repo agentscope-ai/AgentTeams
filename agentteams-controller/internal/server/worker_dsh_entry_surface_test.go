@@ -224,6 +224,16 @@ func (f *dshPatchLayerExec) Exec(_ context.Context, _ string, cmd []string, _ ti
 		f.entries = entries
 		f.mu.Unlock()
 		return "", "", 0, nil
+	case strings.Contains(joined, `cordis.patch.yml.tmp`):
+		// togglePluginLayer's atomic tmp+rename write.
+		var entries []map[string]any
+		if err := yaml.Unmarshal([]byte(cmd[len(cmd)-1]), &entries); err != nil {
+			return "", err.Error(), 1, err
+		}
+		f.mu.Lock()
+		f.entries = entries
+		f.mu.Unlock()
+		return "", "", 0, nil
 	default:
 		return "", "", 1, fmt.Errorf("unexpected exec command: %s", joined)
 	}
@@ -285,6 +295,60 @@ func TestDshPatchConfigWritesSerializePerWorker(t *testing.T) {
 		if !got[id] {
 			t.Fatalf("concurrent writes lost %s: %s", id, raw)
 		}
+	}
+}
+
+// TestDshPatchWritesShareLockAcrossConfigAndToggle mixes an enable/disable
+// patch-layer write with a config PUT. Both write the whole patch document
+// and must hold the same per-worker lock, otherwise the toggle and the PUT
+// drop each other's entry (the read lag makes an unlocked implementation
+// observe the same old document).
+func TestDshPatchWritesShareLockAcrossConfigAndToggle(t *testing.T) {
+	exec := &dshPatchLayerExec{entries: []map[string]any{}, readLag: 100 * time.Millisecond}
+	store := ossfake.NewMemory()
+	h, _ := newTestDshPluginsHandler(t, "embedded", exec, nil, dshTestWorker("dsh-a"))
+	h.store = store
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	errs := make(chan string, 2)
+	go func() {
+		defer wg.Done()
+		msg, changed, exit := h.togglePluginLayer(context.Background(), "dsh-a", exec, "disable", "toggle-plugin")
+		if exit != 0 || !changed {
+			errs <- fmt.Sprintf("togglePluginLayer: msg=%q changed=%v exit=%d", msg, changed, exit)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		if err := h.upsertDshPatchEntry(context.Background(), exec, "dsh-a", "config-plugin", map[string]any{"maxTitleBytes": 60}); err != nil {
+			errs <- fmt.Sprintf("upsertDshPatchEntry: %v", err)
+		}
+	}()
+	wg.Wait()
+	close(errs)
+	for msg := range errs {
+		t.Fatal(msg)
+	}
+
+	raw, err := store.GetObject(context.Background(), "agents/dsh-a/runtime/dsh/profile-patch.yml")
+	if err != nil {
+		t.Fatalf("read persisted patch layer: %v", err)
+	}
+	var entries []map[string]any
+	if err := yaml.Unmarshal(raw, &entries); err != nil {
+		t.Fatalf("decode persisted patch layer: %v", err)
+	}
+	got := map[string]map[string]any{}
+	for _, entry := range entries {
+		id, _ := entry["id"].(string)
+		got[id] = entry
+	}
+	if got["toggle-plugin"] == nil || got["toggle-plugin"]["disabled"] != true {
+		t.Fatalf("concurrent toggle lost: %s", raw)
+	}
+	if got["config-plugin"] == nil {
+		t.Fatalf("concurrent config write lost: %s", raw)
 	}
 }
 

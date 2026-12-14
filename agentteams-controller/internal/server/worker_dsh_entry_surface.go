@@ -370,6 +370,11 @@ func (h *dshPluginHandler) PutEntryConfig(w http.ResponseWriter, r *http.Request
 		httputil.WriteError(w, http.StatusBadRequest, "invalid entry id")
 		return
 	}
+	if !h.beginPatchWrite(name) {
+		httputil.WriteError(w, http.StatusConflict, "a DSH plugin operation is already running for this worker")
+		return
+	}
+	defer h.endPatchWrite(name)
 	inv, err := dshReadEntryInventory(r.Context(), eb, name)
 	if err != nil {
 		httputil.WriteError(w, http.StatusBadGateway, err.Error())

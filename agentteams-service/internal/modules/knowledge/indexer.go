@@ -25,7 +25,7 @@ import (
 //     through the service own internal proxy face (PCProbe).
 
 // The rebuild is a synchronous, idempotent drop-and-rebuild of the scope
-// rows in one mem-schema transaction (Reindex). Honesty rules: a backing
+// rows in one ops-schema transaction (Reindex). Honesty rules: a backing
 // source that is configured but fails to read or probe aborts the build
 // with an error before rewriteScope, so the previously indexed rows are
 // preserved; a backing source that is not configured at all fails Reindex
@@ -62,9 +62,9 @@ type objectStore interface {
 }
 
 // Indexer builds one scope KB projection and rewrites the scope rows in
-// the mem schema.
+// the ops schema.
 type Indexer struct {
-	// DB is the mem-pool handle: rebuild transaction plus pc_anchors reads.
+	// DB is the ops-pool handle: rebuild transaction plus pc_anchors reads.
 	DB *sql.DB
 	// Objects is the ReMe agent file store (nil = agent projection
 	// unavailable).

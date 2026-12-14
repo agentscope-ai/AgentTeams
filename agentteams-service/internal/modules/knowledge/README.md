@@ -5,7 +5,7 @@ The six frozen routes are served behind the Entry/api identity middleware.
 Two source implementations exist: the reference in-memory source (fixture
 JSON, used by acceptance harnesses) and the production DB projection
 (`db_source.go` + `indexer.go`) that reads `knowledge_nodes`/
-`knowledge_edges` from the mem schema and rebuilds them from ReMe object
+`knowledge_edges` from the ops schema and rebuilds them from ReMe object
 storage (agent scopes) and the PowerContext proxy (human/team/project
 scopes). When neither is configured the routes answer the honest
 503 "not wired" instead of faking data.
@@ -46,7 +46,7 @@ indexed,origin_agent}`; edges `{source,target,kind}`.
 1. `AGENTTEAMS_SERVICE_KNOWLEDGE_FIXTURE=<path>` — reference projection JSON
    (`testdata/fixture.json`); load failure falls back to not-wired.
 2. `AGENTTEAMS_SERVICE_KNOWLEDGE_BACKEND=fixture` — empty reference catalog.
-3. mem pool available (`AGENTTEAMS_SERVICE_MEM_DSN`) — **the production
+3. ops pool available (`AGENTTEAMS_SERVICE_OPS_DSN`) — **the production
    path**: `DBSource` over `knowledge_nodes`/`knowledge_edges` plus the
    `Indexer` for `reindex`. Seams:
    - ReMe object storage (agent scopes):
@@ -184,11 +184,8 @@ embedding support lands.
   agent-home mirror layout, which the directory-segment selection rule
   covers (layout-alias question: resolved by design).
 - Team-scope membership (which agents' content belongs to a `team:`
-  projection) is not derivable from the mem schema alone; team content
+  projection) is not derivable from the ops schema alone; team content
   arrives via the PC probe per scope.
 - `res.project_members` ACL lookup is not wired (documented approximation).
 - Nightly rebuild / TTL cache of §5.5 awaits a scheduler; reindex is
   manual (L1) in v1.
-- The seekdb `mem` schema carries three junk rows (anchor `itest-*`) in
-  `knowledge_nodes`/`knowledge_edges` from an earlier meta integration
-  test; they are not deleted here.

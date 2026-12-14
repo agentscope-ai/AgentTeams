@@ -251,8 +251,8 @@ func TestWritePromptOverlay(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Write: %v", err)
 	}
-	if len(res.PendingRestart) != 1 || res.PendingRestart[0] != KeyPromptIdentity {
-		t.Fatalf("pendingRestart=%v, want [%s]", res.PendingRestart, KeyPromptIdentity)
+	if len(res.PendingRestart) != 0 {
+		t.Fatalf("pendingRestart=%v, want empty: prompt is next-turn", res.PendingRestart)
 	}
 	st, err := m.Read(context.Background(), "dsh-lab-lead")
 	if err != nil {
@@ -261,6 +261,35 @@ func TestWritePromptOverlay(t *testing.T) {
 	prompt, _ := st.Values["prompt"].(map[string]any)
 	if prompt["identity"] != "identity text" {
 		t.Fatalf("values.prompt=%v, want the written identity", st.Values["prompt"])
+	}
+}
+
+func TestSurfaceFieldsApplyNextTurn(t *testing.T) {
+	surface := (&Adapter{}).Surface()
+	for _, key := range []string{
+		KeyModelBaseURL,
+		KeyPromptIdentity, KeyPromptSoul, KeyPromptAgents,
+		KeyMCPServers, KeySkills,
+	} {
+		field, ok := surface.Field(key)
+		if !ok {
+			t.Fatalf("surface is missing %s", key)
+		}
+		if field.Applies != rc.AppliesNextTurn {
+			t.Fatalf("%s applies=%q, want %q", key, field.Applies, rc.AppliesNextTurn)
+		}
+	}
+}
+
+func TestPendingRestartKeysOnlyRestartFields(t *testing.T) {
+	surface := rc.Surface{Faces: []rc.Face{{ID: "x", Fields: []rc.Field{
+		{Key: "hot", Applies: rc.AppliesHot},
+		{Key: "next", Applies: rc.AppliesNextTurn},
+		{Key: "restart", Applies: rc.AppliesRestart},
+	}}}}
+	got := pendingRestartKeys(surface, []string{"hot", "next", "restart", "unknown"})
+	if len(got) != 1 || got[0] != "restart" {
+		t.Fatalf("pendingRestartKeys=%v, want [restart]", got)
 	}
 }
 

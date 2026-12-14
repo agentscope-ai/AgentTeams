@@ -23,6 +23,13 @@
 // effect at the apply-restart that follows (headless bundles disable
 // HMR by design).
 //
+// Entry-config writes (the dsh-config-surface PUT and PutPluginConfig) only
+// rewrite the same loader patch layer. Each new DSH process reads that layer
+// at process start and the DSH bridge spawns a fresh process per turn, so
+// those writes report applies=next-turn/restartRequired=false and do not
+// restart the worker. Plugin install/remove and profile enable/disable
+// operations above still perform the apply-restart.
+//
 // The CLI runs against the RUNNING container: docker exec requires a
 // running container, and a headless profile is startup-only — a running
 // DSH process never mutates its profile files, so the CLI's file lock has
@@ -534,7 +541,8 @@ func (h *dshPluginHandler) Detail(w http.ResponseWriter, r *http.Request) {
 
 // PutPluginConfig serves PUT /api/v1/workers/{name}/dsh-plugins/config.
 // It updates the plugin's loader patch entry (the controller-visible
-// configuration) and reports that the worker must restart to load it.
+// configuration). The next DSH process reads the profile patch layer, so the
+// write reports applies=next-turn and restartRequired=false.
 func (h *dshPluginHandler) PutPluginConfig(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	eb, _, ok := h.dshPluginScope(w, r, name)
@@ -578,7 +586,9 @@ func (h *dshPluginHandler) PutPluginConfig(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	httputil.WriteJSON(w, http.StatusOK, map[string]interface{}{
-		"ok": true, "plugin": req.Plugin, "restartRequired": true,
+		"ok": true, "plugin": req.Plugin,
+		"applies":         string(dshEntryConfigApplies()),
+		"restartRequired": dshEntryConfigRequiresRestart(),
 	})
 }
 

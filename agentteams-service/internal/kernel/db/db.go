@@ -32,6 +32,7 @@ type Pools struct {
 	Work *sql.DB
 	Cfg  *sql.DB
 	Mem  *sql.DB
+	Sess *sql.DB
 }
 
 // Open opens one schema pool: validate the DSN, apply pool parameters, then
@@ -85,6 +86,12 @@ func OpenAll(ctx context.Context, resDSN, opsDSN, workDSN, cfgDSN string) (*Pool
 // OpenAllWithMem also opens the optional mem schema (PowerContext anchor
 // registry) when memDSN is set.
 func OpenAllWithMem(ctx context.Context, resDSN, opsDSN, workDSN, cfgDSN, memDSN string) (*Pools, error) {
+	return OpenAllWithSess(ctx, resDSN, opsDSN, workDSN, cfgDSN, memDSN, "")
+}
+
+// OpenAllWithSess opens every optional schema pool, including the session
+// module's sess schema when sessDSN is set.
+func OpenAllWithSess(ctx context.Context, resDSN, opsDSN, workDSN, cfgDSN, memDSN, sessDSN string) (*Pools, error) {
 	res, err := Open(ctx, resDSN)
 	if err != nil {
 		return nil, fmt.Errorf("res: %w", err)
@@ -115,6 +122,12 @@ func OpenAllWithMem(ctx context.Context, resDSN, opsDSN, workDSN, cfgDSN, memDSN
 			return nil, fmt.Errorf("mem: %w", err)
 		}
 	}
+	if sessDSN != "" {
+		if pools.Sess, err = Open(ctx, sessDSN); err != nil {
+			closeAll()
+			return nil, fmt.Errorf("sess: %w", err)
+		}
+	}
 	return pools, nil
 }
 
@@ -142,6 +155,11 @@ func (ps *Pools) Health(ctx context.Context) error {
 			errs = append(errs, fmt.Errorf("cfg: %w", err))
 		}
 	}
+	if ps.Sess != nil {
+		if err := ps.Sess.PingContext(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("sess: %w", err))
+		}
+	}
 	return errors.Join(errs...)
 }
 
@@ -159,6 +177,9 @@ func (ps *Pools) Close() error {
 	}
 	if ps.Cfg != nil {
 		errs = append(errs, ps.Cfg.Close())
+	}
+	if ps.Sess != nil {
+		errs = append(errs, ps.Sess.Close())
 	}
 	return errors.Join(errs...)
 }

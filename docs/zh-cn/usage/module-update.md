@@ -9,7 +9,7 @@ AgentTeams 把部分运行时构件作为**模块**发布（TeamHarness、Matrix
 ## 适用范围与前提
 
 * controller 需带模块更新构建（`GET /api/v1/millforge/index` + 三个安装路由）。**容器（docker）部署支持安装；Kubernetes 部署的安装路由返回 503**。
-* 需要出网访问 `raw.githubusercontent.com`（GitHub）或 `raw.gitcode.com`（GitCode）——controller **只**从这两个主机拉索引与产物。
+* 索引通道需要出网访问 `raw.githubusercontent.com`（GitHub）或 `raw.gitcode.com`（GitCode）——controller **只**从这两个主机拉索引与产物。内网/气隙部署可改用下文的本地制品源（`source: "local"` + `AGENTTEAMS_PLUGIN_ARTIFACT_DIR`）。
 * 目标 QwenPaw worker 的工作目录必须可写；插件安装到 `<工作目录>/plugins/<plugin-id>`。
 
 ## 为什么要有分发仓
@@ -152,7 +152,7 @@ controller 侧强制的取数规则：仅允许上述两个 raw 主机、**禁�
 }
 ```
 
-`version`、`artifact` 可选（缺省用索引 `latest` / 第一个 `.zip`）。`sha256` 可选；一旦提供必须与索引一致，否则 `409`。
+`version`、`artifact` 可选（缺省用索引 `latest` / 第一个 `.zip`）。`sha256` 可选；一旦提供必须与索引一致，否则 `409`。`pluginId` 仅离线 `source: "local"` 请求可选（见下文）；在线安装从索引取得。
 
 响应：
 
@@ -175,6 +175,42 @@ controller 侧强制的取数规则：仅允许上述两个 raw 主机、**禁�
 * kube 模式：安装路由返回 `503`（镜像式部署靠重建更新）。
 * manager 平面：仅 QwenPaw manager 可安装，其它运行时返回 `400`。
 * `runner` 模块在这些路由上返回 `400`。
+
+## 离线 / 气隙安装（`source: "local"`）
+
+> 本改动合入后的构建可用；v1.2.9 发布版早于该改动。在旧部署上，可用的离线路径是 QwenPaw 自己的 `POST /api/plugins/upload?force=true`（zip），但仍受下文“持久化”说明约束。
+
+安装路由可以从一个**部署级目录**读取产物，而不是访问公网 Millforge：
+
+1. 在 controller 环境变量中设置 `AGENTTEAMS_PLUGIN_ARTIFACT_DIR`，并让 controller 进程可读该目录（例如内嵌模式把目录 bind-mount 进 controller 容器；安装路由仍只支持内嵌模式）。这是**一个全局设置**，请求本身不能指定路径或 URL。
+2. 把发布 zip 放到 `<root>/<module>/<version>/<artifact>`，模块/版本/产物名沿用通道索引的命名。桥的示例：
+
+   ```text
+   <root>/qwenpaw-qwencode-bridge/0.4.0/qwenpaw-qwencode-bridge-0.4.0.zip
+   ```
+
+3. 用 `source: "local"` 安装，不填 `repo`/`ref`/`channel`：
+
+   ```bash
+   curl -s -X POST "http://<controller>/api/v1/workers/worker-a/plugins/install" \
+     -H 'Content-Type: application/json' \
+     -d '{"module":"qwenpaw-qwencode-bridge",
+          "pluginId":"qwen-code-bridge",
+          "source":"local","version":"0.4.0",
+          "artifact":"qwenpaw-qwencode-bridge-0.4.0.zip",
+          "sha256":"<zip 的 sha256>"}'
+   ```
+
+本地请求规则：
+
+* 必须提供 `version`。`artifact` 缺省为 `<module>-qwenpaw-<version>.zip`，所以文件使用索引命名（如桥示例）时要显式传入。
+* 支持可选的 `pluginId`，用于安装到 QwenPaw 的插件 id 与模块键不同的 plugin/bundle 模块——桥是 `qwenpaw-qwencode-bridge` → `qwen-code-bridge`；缺省 = 模块名。zip 内唯一 `plugin.json` 的 id/version 必须与请求的 `pluginId`/`version` 一致，否则在上传前返回 `502`。不传 `pluginId` 的旧请求保持“模块名 = 插件 id”的兼容行为。
+* 沿用在线安装的校验：只接受 `.zip`、唯一且限大小的 `plugin.json`、64 MiB 上限、拒绝路径穿越、可选的 `sha256` 必须匹配。controller 只读取配置目录内的文件。
+* 之后走与在线模块更新相同的 worker 上传/热加载路径。
+
+持久化：QwenPaw 把插件装在 `<worker-home>/.qwenpaw/plugins/<plugin-id>`，该目录属于 worker home 的对象存储同步范围，安装结果在容器重启/重建后仍然保留。worker 镜像内置的插件只是**基线**：带版本感知 builtin sync 的 worker 构建会保留版本高于镜像的已安装插件，用镜像修复更旧/不完整的副本，并对同版本但内容不同的副本按镜像刷新（同版本刷新，保留镜像标记）。旧 worker 镜像会在启动和 runtime 配置重放时重新拷贝镜像插件并覆盖更新；依赖离线热更新前需要先升级一次 worker 镜像。
+
+QwenPaw 自己的 `POST /api/plugins/upload?force=true`（只接受 zip）就是 controller 内部调用的同一个端点；它是按 worker 提供的，AgentTeams controller 并没有代理它。只有在操作者能直连 worker、且 controller 本地制品源不可用时才使用该路径。
 
 ## 读取已安装状态
 
@@ -212,6 +248,9 @@ curl -s "http://<controller>/api/v1/workers/worker-a/plugins" \
 | `502 millforge index: upstream unavailable` | raw 主机不可达 / 索引路径错 | 核对 `repo`/`ref`/`channel` 与网络 |
 | `400 bundle modules require an adapter artifact with a distinct pluginId` | `kind: bundle` 条目缺 `pluginId` | 由发布方修 `channels.json` |
 | `400 runner modules are not installed as qwenpaw plugins` | 试图安装 `looprunner` | runner 走独立部署路径 |
+| `400 local source requires AGENTTEAMS_PLUGIN_ARTIFACT_DIR` | 在未配置本地制品源的 controller 上请求 `source: "local"` | 设置环境变量并挂载制品目录 |
+| `404 artifact not found in local artifact dir` | `<module>/<version>/<artifact>` 路径不对 | 核对 `$AGENTTEAMS_PLUGIN_ARTIFACT_DIR` 下的文件 |
+| `502` 且提示插件身份/版本不匹配 | `pluginId`/`version` 与 zip 内 `plugin.json` 不一致 | 桥需要传 `pluginId: "qwen-code-bridge"`；显式传 `version` |
 | `503` | Kubernetes 模式 | 改为重建镜像 |
 
 ## 认证与授权

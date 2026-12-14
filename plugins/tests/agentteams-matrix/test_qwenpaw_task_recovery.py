@@ -360,7 +360,9 @@ def test_unavailable_authority_is_not_a_cancellation_or_new_execution(adapter):
 def native_channel(monkeypatch):
     pytest.importorskip("qwenpaw.app.channels.base")
     path = ROOT / "qwenpaw/adapters/matrix/agentteams_matrix/channel.py"
-    spec = importlib.util.spec_from_file_location("_native_task_channel", path)
+    spec = importlib.util.spec_from_file_location(
+        "_native_task_channel", path, submodule_search_locations=[str(path.parent)]
+    )
     module = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, spec.name, module)
     spec.loader.exec_module(module)

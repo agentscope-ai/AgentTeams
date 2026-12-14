@@ -21,13 +21,19 @@ func TestNewRuntimeRegistry_RegistersEveryCompiledRuntime(t *testing.T) {
 	if _, ok := reg.Lookup("hermes"); !ok {
 		t.Fatalf("Lookup(hermes) = not found; the hermes adapter is not registered")
 	}
+	if _, ok := reg.Lookup("pi"); !ok {
+		t.Fatalf("Lookup(pi) = not found; the pi adapter is not registered")
+	}
+	if _, ok := reg.Lookup("deepseek-harness"); !ok {
+		t.Fatalf("Lookup(deepseek-harness) = not found; the deepseek adapter is not registered")
+	}
 	if _, ok := reg.Lookup("unknown-runtime"); ok {
 		t.Fatalf("Lookup(unknown-runtime) = found; the registry must hold only compiled-in runtimes")
 	}
 
 	// Runtimes() is the registry's stable (alphabetical) order, so the
 	// exact expected list is [hermes openclaw].
-	want := []string{"hermes", "openclaw"}
+	want := []string{"deepseek-harness", "hermes", "openclaw", "pi"}
 	if got := reg.Runtimes(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Runtimes() = %v, want exactly %v", got, want)
 	}

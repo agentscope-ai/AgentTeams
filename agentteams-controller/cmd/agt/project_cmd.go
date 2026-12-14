@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 )
@@ -89,7 +91,9 @@ func projectCreateCmd() *cobra.Command {
 		requester    string
 		teamID       string
 		projectID    string
+		projectRoom  string
 		sourceRoomID string
+		standalone   bool
 	)
 	cmd := &cobra.Command{
 		Use:   "create",
@@ -98,8 +102,27 @@ func projectCreateCmd() *cobra.Command {
 			if title == "" {
 				return fmt.Errorf("--title is required")
 			}
+			key := projectID
+			if key == "" {
+				key = fmt.Sprintf("proj-%d", time.Now().Unix())
+			}
+			if !standalone && strings.TrimSpace(projectRoom) == "" {
+				return fmt.Errorf("--project-room is required (create the project-owned room first), or pass --standalone for a team-less task container")
+			}
 			body := map[string]any{
-				"title": title,
+				"title": title, "name": title, "project_key": key,
+				"owner_scope": "team", "owner_team_id": teamID,
+				"project_room_id": projectRoom, "project_room_kind": "project_room",
+				"standalone": standalone,
+			}
+			if standalone || teamID == "" {
+				body["standalone"] = true
+				body["owner_scope"] = "global"
+				delete(body, "owner_team_id")
+				delete(body, "project_room_id")
+			}
+			if len(key) <= 26 {
+				body["project_uid"] = key
 			}
 			if source != "" {
 				body["source"] = source
@@ -109,9 +132,6 @@ func projectCreateCmd() *cobra.Command {
 			}
 			if teamID != "" {
 				body["team_id"] = teamID
-			}
-			if projectID != "" {
-				body["project_id"] = projectID
 			}
 			if sourceRoomID != "" {
 				body["source_room_id"] = sourceRoomID
@@ -124,7 +144,9 @@ func projectCreateCmd() *cobra.Command {
 	cmd.Flags().StringVar(&requester, "requester", "", "human-readable requester id")
 	cmd.Flags().StringVar(&teamID, "team", "", "owning team id (required for L2 humans / team leaders)")
 	cmd.Flags().StringVar(&projectID, "id", "", "optional custom project id (plain token)")
-	cmd.Flags().StringVar(&sourceRoomID, "room", "", "source Matrix room id for intervention notifications")
+	cmd.Flags().StringVar(&projectRoom, "project-room", "", "project-owned Matrix room id (created with room.meta roomKind=project_room)")
+	cmd.Flags().StringVar(&sourceRoomID, "room", "", "source/intake Matrix room id (provenance only)")
+	cmd.Flags().BoolVar(&standalone, "standalone", false, "create an explicit standalone project (owner_scope=global, no room)")
 	return cmd
 }
 
@@ -167,7 +189,7 @@ func projectCancelCmd() *cobra.Command {
 func projectCompleteCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "complete <project-id>",
-		Short: "Accept/complete a project (all tasks must be terminal)",
+		Short: "Accept/complete a project (refused with 409 while any task is non-terminal or the project is settled)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return projectWrite("POST", "/api/v1/projects/"+args[0]+"/complete", nil)

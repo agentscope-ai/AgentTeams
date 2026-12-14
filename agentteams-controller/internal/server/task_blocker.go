@@ -47,7 +47,7 @@ func (h *ProjectHandler) reportExecutionBlocker(w http.ResponseWriter, r *http.R
 		return
 	}
 	mainKey := path.Join(path.Dir(path.Dir(key)), mainID, "meta.json")
-	main, plan, _, err := h.readTaskPlan(ctx, mainKey, planID)
+	main, plan, _, _, err := h.readTaskPlan(ctx, mainKey, planID)
 	if err != nil || main["task_id"] != mainID || main["team_id"] != team || main["task_cancellation"] != nil ||
 		main["task_completion"] != nil || !taskReviewMembership(main, task) || plan.RoomID == "" || task["room_id"] != plan.RoomID ||
 		coordinationMap(coordinationMap(main, "task_attempts"), id) != nil ||

@@ -10,7 +10,7 @@ import (
 func TestSurfaceDeclaresHeartbeatField(t *testing.T) {
 	surface := New().Surface()
 	if surface.SurfaceVersion != "2026-12-13-v12" {
-		t.Fatalf("surfaceVersion = %q, want 2026-12-13-v11", surface.SurfaceVersion)
+		t.Fatalf("surfaceVersion = %q, want 2026-12-13-v12", surface.SurfaceVersion)
 	}
 	found := false
 	for _, face := range surface.Faces {

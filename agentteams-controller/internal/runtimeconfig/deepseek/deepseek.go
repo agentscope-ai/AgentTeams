@@ -11,33 +11,38 @@ func New() *Adapter { return &Adapter{} }
 
 // Surface implements runtimeconfig.Adapter.
 //
-// SurfaceVersion "2026-12-12" is v3 of the headless configuration plane and
-// declares ONLY the keys the managed DSH worker image actually consumes:
+// SurfaceVersion "2026-12-13-v12" is the current headless configuration
+// plane. It declares the keys the managed DSH worker image consumes:
 //
-//   - model.model   -> desired.model.model
-//   - model.baseUrl -> desired.model.gatewayUrl
+//   - model:     model.baseUrl   -> desired.model.gatewayUrl
+//     model.maxTokens -> desired.model.maxTokens
+//     model.wire      -> desired.model.wire
+//   - runtime:   runtime.turnTimeoutSeconds -> desired.runtime.turnTimeoutSeconds
+//   - prompt:    prompt.identity/soul/agents -> desired.inlineConfig.*
+//   - heartbeat: heartbeat.enabled -> desired.heartbeat.enabled and
+//     desired.autonomousChecks.enabled
+//   - mcp:       mcp.servers -> desired.mcpServers
+//   - skills:    skills -> desired.skills
 //
-// Both are read by the worker image (scripts/runtime_env.py) from the
-// controller-projected runtime.yaml. The worker mirrors that object from
-// shared storage ONCE, in its entrypoint (mc mirror of agents/<worker>/runtime/),
-// and the Matrix bridge then re-reads the LOCAL file per turn — so a
-// controller write only reaches the running worker after the container is
-// restarted. Every field therefore declares Applies: restart, and the write
-// plane reports the written keys as pendingRestart.
+// The model binding itself (model.model) is a Worker spec field, not a
+// runtime.yaml surface key (v4 decision). The worker image mirrors
+// agents/<worker>/runtime/ from shared storage ONCE, in its entrypoint
+// (mc mirror of agents/<worker>/runtime/), and the Matrix bridge then re-reads
+// the LOCAL file per turn — so most fields declare Applies: restart and the
+// write plane reports the written keys as pendingRestart. heartbeat.enabled is
+// the exception: it declares AppliesNextTurn and is mirrored onto the Worker
+// spec (member_config.go), so it applies on the next reconcile.
 //
 // v2 (2026-12-11) additionally declared model.provider, runtime.profile,
 // runtime.permissionMode, runtime.maxTokens, plugins.profileDir,
-// plugins.packages, mcp.servers and sessions.retentionDays. None of them is
-// read by the worker image: model.provider is fixed by the gateway route,
-// the DSH profile patch layer hard-codes llm maxTokens (16384), the profile
-// plugin channel owns plugins.*, MCP servers are installed by the adapter's
-// configured-mcp.js from desired.mcpServers at startup (so the lever is the
-// Worker spec mcpServers, not a scalar runtime.yaml field), and permission
-// mode is a container-env lever (DSH_PERMISSION_MODE, re-applied by the
-// adapter runner every turn), not a runtime.yaml field. Declaring
-// them produced editable controls that silently did nothing, so they are
-// removed; the values already stored in existing documents are left
-// untouched.
+// plugins.packages and sessions.retentionDays. None of them is read by the
+// worker image: model.provider is fixed by the gateway route, the DSH profile
+// patch layer hard-codes llm maxTokens (16384), the profile plugin channel
+// owns plugins.*, and permission mode is a container-env lever
+// (DSH_PERMISSION_MODE, re-applied by the adapter runner every turn), not a
+// runtime.yaml field. Declaring them produced editable controls that silently
+// did nothing, so they are removed; the values already stored in existing
+// documents are left untouched.
 func (*Adapter) Surface() runtimeconfig.Surface {
 	return runtimeconfig.Surface{
 		Runtime:        "deepseek-harness",

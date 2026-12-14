@@ -10,10 +10,20 @@
 // ConfigManager reads and writes that object in shared storage, with sha256
 // revision locking, pre-write snapshots and rollback.
 //
-// Writable keys (the whole declared surface):
+// Writable keys (the whole declared surface, SurfaceVersion "2026-12-13-v12"):
 //
-//	model.model   -> desired.model.model       (effective after a worker restart)
-//	model.baseUrl -> desired.model.gatewayUrl  (effective after a worker restart)
+//	model.baseUrl                 -> desired.model.gatewayUrl
+//	model.maxTokens               -> desired.model.maxTokens
+//	model.wire                    -> desired.model.wire
+//	runtime.turnTimeoutSeconds    -> desired.runtime.turnTimeoutSeconds
+//	prompt.identity/soul/agents   -> desired.inlineConfig.identity/soul/agents
+//	heartbeat.enabled             -> desired.heartbeat.enabled and
+//	                                 desired.autonomousChecks.enabled
+//	mcp.servers                   -> desired.mcpServers
+//	skills                        -> desired.skills
+//
+// model.model is the Worker spec model binding, not a runtime.yaml surface key
+// (v4 decision); applyKey still knows the document path for legacy merges.
 //
 // The worker image mirrors agents/<worker>/runtime/ from shared storage once,
 // in its entrypoint, and the Matrix bridge then re-reads the LOCAL file per
@@ -21,9 +31,11 @@
 // container restarts, so every write reports its keys as pendingRestart.
 //
 // Keys that earlier surface versions declared but the worker image never
-// reads (model.provider, runtime.*, plugins.*, mcp.servers, sessions.*) are
-// no longer declared: they are rejected as unknown fields instead of being
-// offered as controls that silently do nothing.
+// reads (model.provider, runtime.profile, runtime.permissionMode,
+// runtime.maxTokens, plugins.profileDir, plugins.packages,
+// sessions.retentionDays) are no longer declared: they are rejected as
+// unknown fields instead of being offered as controls that silently do
+// nothing.
 //
 // Credentials never enter this plane: the document carries only the env
 // variable name (credentials.gatewayKeyEnv), never a key value.
@@ -52,7 +64,7 @@ import (
 
 const runtimeID = "deepseek-harness"
 
-// Writable and declared surface keys.
+// Declared surface keys, plus the legacy document key model.model.
 const (
 	KeyModelModel     = "model.model"
 	KeyModelBaseURL   = "model.baseUrl"

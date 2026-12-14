@@ -43,9 +43,18 @@ fi
 waitForService "MinIO" "${_MINIO_HOST}" "${_MINIO_PORT}"
 
 # Configure mc alias (direct S3, not Higress HTTP)
-mc alias set agentteams "${MINIO_S3_URL}" \
-    "${AGENTTEAMS_MINIO_USER:-${AGENTTEAMS_ADMIN_USER:-admin}}" \
-    "${AGENTTEAMS_MINIO_PASSWORD:-${AGENTTEAMS_ADMIN_PASSWORD:-admin}}"
+# S3-provider mode: the FS endpoint is an external S3 store that carries its
+# own credentials (AGENTTEAMS_FS_ACCESS_KEY/SECRET_KEY); the legacy MINIO/ADMIN
+# credentials belong to the embedded MinIO only and fail signature checks
+# against the external store.
+_MC_USER="${AGENTTEAMS_MINIO_USER:-${AGENTTEAMS_ADMIN_USER:-admin}}"
+_MC_PASS="${AGENTTEAMS_MINIO_PASSWORD:-${AGENTTEAMS_ADMIN_PASSWORD:-admin}}"
+if [ "${AGENTTEAMS_STORAGE_PROVIDER}" = "s3" ] \
+   && [ -n "${AGENTTEAMS_FS_ACCESS_KEY}" ] && [ -n "${AGENTTEAMS_FS_SECRET_KEY}" ]; then
+    _MC_USER="${AGENTTEAMS_FS_ACCESS_KEY}"
+    _MC_PASS="${AGENTTEAMS_FS_SECRET_KEY}"
+fi
+mc alias set agentteams "${MINIO_S3_URL}" "${_MC_USER}" "${_MC_PASS}"
 
 # Create default bucket
 mc mb "${AGENTTEAMS_STORAGE_PREFIX}" --ignore-existing

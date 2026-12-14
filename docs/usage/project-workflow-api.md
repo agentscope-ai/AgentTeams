@@ -886,7 +886,11 @@ Tasks with a persisted cancellation decision keep that decision when retained
 in a replan. They cannot be reopened or removed and then re-added under the
 same task id; create a new task id for replacement work.
 
-### `POST /api/v1/projects/{id}/tasks/{taskId}/cancel`
+### `POST /api/v1/tasks/{taskId}/cancel`
+
+> Note (2026-11-30 R227 docs-route-audit write-back): the cancel route is the
+> global task form `POST /api/v1/tasks/{id}/cancel`; no
+> project-scope-prefixed form exists in the route tables
 
 Cancel a single task:
 

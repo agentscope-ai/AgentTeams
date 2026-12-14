@@ -73,6 +73,11 @@ var signalEmitters = map[string]signalEmitter{
 	// complete without a background writer. The contract row owns the
 	// emitter (replacing the #1394:S2 placeholder) and pins level=error.
 	"AttentionOverdueSweep": {SourceEvent: "attention_overdue", EventType: "SIG-ATTENTION", Origin: "attention_overdue", Level: "error", OutboxKind: "task.attention_overdue"},
+	// TH-4 dashboard resolve (#1515): a human answer closes the pending
+	// attention record, so the attention stream must carry the resolved
+	// half of the pair. The outbox mirror is left to the task module's own
+	// resolve path (the file-backed event below is this endpoint's signal).
+	"ResolveAttention": {SourceEvent: "attention_resolved", EventType: "SIG-ATTENTION", Origin: "attention_resolved", Level: "info"},
 }
 
 // signalEventID = "ev_" + first 16 hex of sha256(teamID|projectID|taskID|

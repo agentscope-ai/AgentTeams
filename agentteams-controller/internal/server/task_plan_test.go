@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/matrix"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss/ossfake"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskforge"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -197,7 +199,7 @@ func TestTaskPlanStoresWholeDAGAndDispatchesOnlyReadyNodes(t *testing.T) {
 		t.Fatalf("retry duplicated room or plan: %d %s rooms=%d", retry.Code, retry.Body.String(), mx.creates)
 	}
 	for _, room := range mx.rooms {
-		if room.Name != "TASK：main" {
+		if room.Name != "任务：Original title · main" {
 			t.Fatalf("task room lost its visible task identity: %s", room.Name)
 		}
 	}
@@ -898,6 +900,39 @@ func TestOverviewRecoveryRunsOncePerMainTask(t *testing.T) {
 	entries, _, err := store.ListObjectsRecursive(t.Context(), coordinationPending, "", 100)
 	if err != nil || len(entries) != 3 {
 		t.Fatalf("expected one assignment per node, got %d: %v", len(entries), err)
+	}
+}
+
+func TestEnsureTaskPlanRoomRegistersProjectBinding(t *testing.T) {
+	h, store, _, _ := taskPlanFixture(t)
+	body, _ := store.GetObject(t.Context(), "teams/alpha/shared/tasks/main/meta.json")
+	var main map[string]any
+	_ = json.Unmarshal(body, &main)
+	main["project_id"] = "proj-1"
+	var gotPath, gotBody string
+	svc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		buf, _ := io.ReadAll(r.Body)
+		gotBody = string(buf)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"project_uid":"proj-1","room_id":"!x:test","role":"task"}`))
+	}))
+	defer svc.Close()
+	client, err := taskforge.NewClient(svc.URL, "0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.coordination.deps.TaskForgeClient = client
+	h.coordination.deps.TaskForgeClaimsAudience = "agentteams-service"
+	if _, err := h.coordination.ensureTaskPlanRoom(t.Context(), main, taskPlan{ActorName: "lead-cr"}); err != nil {
+		t.Fatal(err)
+	}
+	if gotPath != "/internal/v1/projects/proj-1/rooms" {
+		t.Fatalf("binding path = %q", gotPath)
+	}
+	if !strings.Contains(gotBody, `"role":"task"`) || !strings.Contains(gotBody, `"room_kind":"task_room"`) {
+		t.Fatalf("binding body = %s", gotBody)
 	}
 }
 

@@ -178,7 +178,12 @@ func (h *TaskHandler) nativeOperationScope(w http.ResponseWriter, r *http.Reques
 			return "", scope, false
 		}
 		scope.TaskID, scope.Team, scope.TaskKey = id, team, key
-		raw, err := h.oss.GetObject(r.Context(), key)
+		// Read the execution generation through the state backend seam
+		// (task/v1 design, the recovery cutover pattern): the file backend reads the same
+		// OSS object as before; the R1 backend reconstructs the document
+		// from the service row, where task documents live on cutover
+		// stacks and the OSS object never exists.
+		raw, _, err := h.taskState.ReadTask(r.Context(), key)
 		var task struct {
 			Kind         string      `json:"task_kind"`
 			MainTaskID   string      `json:"main_task_id"`
@@ -298,7 +303,7 @@ func (h *TaskHandler) nativeOperationScope(w http.ResponseWriter, r *http.Reques
 			}
 			replay := task.Status == "revision" && task.Revision != nil && scope.RevisionID != "" && task.Revision.ID == scope.RevisionID && caller.Role == authpkg.RoleTeamLeader
 			if task.Kind == "execution" && !replay && task.PlanID != "" && isSafeTaskID(task.MainTaskID) {
-				main, _, _, err := h.readTaskPlan(r.Context(), path.Join(path.Dir(path.Dir(key)), task.MainTaskID, "meta.json"), task.PlanID)
+				main, _, _, _, err := h.readTaskPlan(r.Context(), path.Join(path.Dir(path.Dir(key)), task.MainTaskID, "meta.json"), task.PlanID)
 				var child map[string]any
 				if err != nil || json.Unmarshal(raw, &child) != nil {
 					writeError(w, 503, "current plan unavailable")
@@ -383,7 +388,15 @@ func (h *TaskHandler) nativeOperationAuthority(r *http.Request, operation canoni
 	if operation.TaskKey == "" {
 		return map[string]any{"task": nil}, nil
 	}
-	data, err := h.oss.GetObject(r.Context(), operation.TaskKey)
+	// Read through the state backend seam (task/v1 design, the recovery cutover
+	// pattern): the file backend reads the same OSS object as before; the
+	// R1 backend reconstructs the document from the service row, where
+	// task documents live on cutover stacks and the OSS object never
+	// exists. Without the seam the fence could never verify a committed
+	// effect on an R1 stack — the create receipt dead-ended at "Task
+	// receipt not durably present" and the ledger stayed poisoned
+	// .
+	data, _, err := h.taskState.ReadTask(r.Context(), operation.TaskKey)
 	if errors.Is(err, os.ErrNotExist) {
 		return map[string]any{"task": nil}, nil
 	}
@@ -397,7 +410,7 @@ func (h *TaskHandler) nativeOperationAuthority(r *http.Request, operation canoni
 			return nil, errors.New("main task identity unavailable")
 		}
 		mainKey := path.Join(path.Dir(path.Dir(operation.TaskKey)), mainID, "meta.json")
-		main, _, _, err := h.readTaskPlan(r.Context(), mainKey, "")
+		main, _, _, _, err := h.readTaskPlan(r.Context(), mainKey, "")
 		if err != nil {
 			return nil, err
 		}
@@ -532,15 +545,24 @@ func (h *TaskHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Request
 				return
 			}
 			// PlanTask commits the plan and every node in one conditional write
-			// before dispatch. Only a finished, uncertain first plan can reopen.
+			// before dispatch. A first plan whose finish never arrived is exactly as
+			// uncertain as a finished-but-unverified one, so both reopen once the
+			// authoritative task proves no plan was applied.
+			// A "started" plan may still be applying right now: reopening it on a
+			// concurrent begin would dispatch the same plan twice. Only an explicit
+			// "unknown" (finish never acknowledged) may be reopened after the
+			// authoritative Task proves nothing was applied.
 			retryPlan := saved.State == "unknown" && saved.Action == "plan" &&
 				saved.TaskKey == scope.TaskKey && saved.TaskID == scope.TaskID &&
 				authpkg.CallerFromContext(r.Context()).Role == authpkg.RoleTeamLeader &&
 				input.Mode == "begin" && scope.Action == "plan"
 			if retryPlan {
-				raw, err := h.oss.GetObject(r.Context(), saved.TaskKey)
+				// Task documents live in the state backend (service rows on cutover
+				// stacks; the OSS object never exists there), so verify through the
+				// backend seam instead of reading OSS directly.
+				raw, _, rerr := h.taskState.ReadTask(r.Context(), saved.TaskKey)
 				var task map[string]any
-				if err != nil || json.Unmarshal(raw, &task) != nil {
+				if rerr != nil || json.Unmarshal(raw, &task) != nil {
 					writeError(w, 503, "Task plan authority unavailable")
 					return
 				}
@@ -701,7 +723,10 @@ func (h *TaskHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Request
 		}
 		saved.State, saved.Result = "verified", input.Result
 	} else {
-		task := coordinationMap(input.Result, "task")
+		// The legacy controller receipt wraps the task envelope as result.task;
+		// under the R1 cutover the CLI result is the flat service task view. The
+		// same authoritative identity is read from either spelling.
+		task := canonicalResultTask(input.Result)
 		if input.Result == nil || input.Result["ok"] == false {
 			writeError(w, 409, "verified canonical receipt required")
 			return
@@ -761,14 +786,33 @@ func (h *TaskHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Request
 				return
 			}
 			field := map[string]string{"plan": "planId", "submit": "submissionId", "complete": "completionId", "force_finish": "completionId", "begin": "assignmentId"}[saved.Action]
-			if field != "" && (coordinationString(task, field) == "" || coordinationString(task, field) != coordinationString(actual, field)) {
-				writeError(w, 409, "canonical receipt identity changed")
-				return
+			if field != "" {
+				receiptID, actualID := coordinationString(task, field), coordinationString(actual, field)
+				if actualID == "" && saved.Action == "complete" && coordinationString(actual, "status") == "completed" {
+					// The R1 service row carries no protocol completionId residual:
+					// a completed authoritative main Task is the completion receipt,
+					// so the derived canonical receipt identity is accepted here.
+				} else if receiptID == "" || receiptID != actualID {
+					writeError(w, 409, "canonical receipt identity changed")
+					return
+				}
 			}
 			if saved.Action == "accept" || saved.Action == "reject" {
 				review := coordinationMap(input.Result, "review")
 				current := coordinationMap(actual, "review")
-				if coordinationString(review, "id") == "" || coordinationString(review, "id") != coordinationString(current, "id") || coordinationString(review, "submissionId") != saved.SubmissionID {
+				legacyReceipt := coordinationString(review, "id") != "" &&
+					coordinationString(review, "id") == coordinationString(current, "id") &&
+					coordinationString(review, "submissionId") == saved.SubmissionID
+				switch {
+				case legacyReceipt:
+					// The durable protocol review residual is the legacy receipt.
+				case canonicalServiceDecisionReceipt(saved.Action, saved.SubmissionID, review, actual):
+					// The R1 gateway synthesizes review.id
+					// "service-<action>:<submission>"; the authoritative decided
+					// service row is the proof for that exact candidate.
+				case len(review) == 0 && canonicalServiceDecisionApplied(saved.Action, saved.SubmissionID, task, actual):
+					// Flat service view without the legacy envelope.
+				default:
 					writeError(w, 409, "candidate decision authority changed")
 					return
 				}

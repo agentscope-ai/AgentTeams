@@ -74,7 +74,7 @@ func (h *TaskHandler) syncTaskDispatch(ctx context.Context, key string) taskDisp
 	if err := h.reconcileTaskPlan(ctx, key); err != nil {
 		d.status = "pending"
 	}
-	main, plan, _, err := h.readTaskPlan(ctx, key, "")
+	main, plan, _, _, err := h.readTaskPlan(ctx, key, "")
 	if err != nil {
 		d.status = "pending"
 		return d
@@ -248,7 +248,7 @@ func (h *TaskHandler) PlanTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for attempt := 0; attempt < 3; attempt++ {
-		body, err := h.oss.GetObject(r.Context(), key)
+		body, bodyVersion, err := h.taskState.ReadTask(r.Context(), key)
 		var main map[string]any
 		if err != nil || json.Unmarshal(body, &main) != nil {
 			writeError(w, 503, "main task snapshot unavailable")
@@ -315,13 +315,8 @@ func (h *TaskHandler) PlanTask(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 413, "plan exceeds task record limit")
 			return
 		}
-		strict, supported := h.oss.(conditionalWriter)
-		if !supported {
-			writeError(w, 503, "conditional task storage required")
-			return
-		}
-		if err := strict.PutObjectIfMatchStrict(r.Context(), key, next, contentETag(body)); err != nil {
-			if errors.Is(err, oss.ErrPreconditionFailed) {
+		if _, err := h.taskState.CommitTaskMeta(r.Context(), key, next, bodyVersion); err != nil {
+			if errors.Is(err, ErrTaskVersionConflict) {
 				continue
 			}
 			writeError(w, 503, "plan commit uncertain; retry unchanged plan")

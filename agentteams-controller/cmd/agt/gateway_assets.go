@@ -13,6 +13,7 @@ import (
 
 func gatewayCmd() *cobra.Command {
 	root := &cobra.Command{Use: "gateway", Short: "Manage gateway model and MCP assets before assigning them to Agents"}
+	root.AddCommand(secureInputCmd())
 	for _, kind := range []string{"models", "mcps"} {
 		kind := kind
 		group := &cobra.Command{Use: kind, Short: "Manage " + kind + " through Controller"}
@@ -112,4 +113,31 @@ func gatewayCmd() *cobra.Command {
 		root.AddCommand(group)
 	}
 	return root
+}
+
+func secureInputCmd() *cobra.Command {
+	var recipient, model string
+	cmd := &cobra.Command{
+		Use:   "secure-input <bailian|openai|github> <connection-name>",
+		Short: "Request a private Dashboard credential card for a Matrix administrator",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			spec := map[string]string{"recipient": recipient, "provider": args[0], "name": args[1], "model": model}
+			var result struct {
+				ID string `json:"id"`
+			}
+			if err := NewAPIClient().DoJSON("POST", "/api/v1/secure-inputs", spec, &result); err != nil {
+				return err
+			}
+			if len(result.ID) != 32 {
+				return fmt.Errorf("invalid secure input response")
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "[secure_input:%s]\n", result.ID)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&recipient, "recipient", "", "Verified Matrix ID of requesting administrator")
+	cmd.Flags().StringVar(&model, "model", "", "Required upstream model ID for model connections")
+	_ = cmd.MarkFlagRequired("recipient")
+	return cmd
 }

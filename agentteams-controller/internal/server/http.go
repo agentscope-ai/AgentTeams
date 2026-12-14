@@ -611,6 +611,10 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("GET /api/v1/gateway/manager-mcp/mcpServer/consumers", managerMCPHandler)
 	mux.Handle("PUT /api/v1/gateway/manager-mcp/mcpServer/consumers", managerMCPHandler)
 	assets := &gatewayAssets{gateway: deps.Gateway, resources: rh, gatewayURL: deps.GatewayURL, workerKey: probe.key}
+	secure := newSecureInputs(assets)
+	mux.Handle("POST /api/v1/secure-inputs", mw.RequireAuthz(authpkg.ActionUpdate, "gateway", nil)(secure))
+	mux.Handle("GET /api/v1/secure-inputs/{id}", mw.RequireAuthz(authpkg.ActionGet, "gateway", nil)(secure))
+	mux.Handle("POST /api/v1/secure-inputs/{id}/{action}", mw.RequireAuthz(authpkg.ActionUpdate, "gateway", nil)(secure))
 	mux.Handle("GET /api/v1/gateway/assets/{asset}", mw.RequireAuthz(authpkg.ActionGet, "gateway", nil)(assets))
 	mux.Handle("POST /api/v1/gateway/assets/{asset}", mw.RequireAuthz(authpkg.ActionUpdate, "gateway", nil)(assets))
 	mux.Handle("GET /api/v1/gateway/consumers", mw.RequireAuthz(authpkg.ActionList, "gateway", nil)(http.HandlerFunc(gh.ListConsumers)))

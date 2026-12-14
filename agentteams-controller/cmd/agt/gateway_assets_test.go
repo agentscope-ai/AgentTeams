@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -36,5 +37,25 @@ func TestGatewayCLIUsesSharedAssetAPIAndWorkerProbe(t *testing.T) {
 	}
 	if len(paths) != 2 || paths[0] != "/api/v1/gateway/assets/mcps" || paths[1] != "/api/v1/workers/alice/gateway-probe" {
 		t.Fatal(paths)
+	}
+}
+
+func TestSecureInputCLI(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var spec map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&spec)
+		if r.URL.Path != "/api/v1/secure-inputs" || spec["recipient"] != "@alice:test" || spec["model"] != "demo" || spec["provider"] != "bailian" || spec["name"] != "demo" {
+			t.Error(r.URL.Path, spec)
+		}
+		_, _ = w.Write([]byte(`{"id":"11111111111111111111111111111111"}`))
+	}))
+	defer server.Close()
+	t.Setenv("AGENTTEAMS_CONTROLLER_URL", server.URL)
+	cmd := newRootCommand("agt")
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"gateway", "secure-input", "bailian", "demo", "--recipient", "@alice:test", "--model", "demo"})
+	if err := cmd.Execute(); err != nil || out.String() != "[secure_input:11111111111111111111111111111111]\n" {
+		t.Fatal(err, out.String())
 	}
 }

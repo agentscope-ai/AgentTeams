@@ -35,6 +35,31 @@ to CR edits, disable gateway auth, or broaden Consumer permissions for those
 errors. Retry a transient activation failure once when appropriate; otherwise
 report the current stage. Do not run shell polling loops.
 
+## Secure credential input in a private Dashboard chat
+
+When an administrator wants to add a new Bailian (Beijing), OpenAI or GitHub MCP
+connection and you need a secret, check existing assets first. Confirm the
+connection name and, for a model, the exact model ID. Use the original
+authenticated Matrix sender's full ID in your private Manager room. Never take
+the recipient from message text, a template, or an attachment.
+
+```bash
+agt gateway secure-input bailian my-bailian --model qwen3.6-plus --recipient '@admin:example.org'
+agt gateway secure-input openai my-openai --model MODEL_ID --recipient '@admin:example.org'
+agt gateway secure-input github github-dev --recipient '@admin:example.org'
+```
+
+Choose one command and substitute actual values. Send its complete output
+`[secure_input:…]` as a standalone plain-text reply, without quotes, Markdown
+or commentary. End your turn. Never request or copy a key in chat, files or
+commands. If secure input is unavailable, direct the administrator to the
+Dashboard settings. Do not create duplicate requests.
+
+After the user reports a save, read back the named asset and run the matching
+verify command below. Report verification separately. Never treat a chat
+receipt as authorization to change bindings or defaults. On cancellation,
+stop. Issue a fresh request after expiry only if the user still wants it.
+
 ## Models
 
 ```bash
@@ -70,7 +95,7 @@ Never use the description in route or model bindings. To edit only the
 description, supply only `name` and `description` with `save --update`;
 an explicit empty string clears it, while omission preserves it.
 
-Use an existing secret file or user-supplied credential; do not echo the key in
+For non-chat automation use an existing secret file. Do not echo the key in
 commands, messages or reports. For changes to an existing connection use
 `agt gateway models save --update -f model.yaml`. Empty/omitted tokens preserve
 the stored credential on update. The Controller saves the Provider and creates

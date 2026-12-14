@@ -10,22 +10,34 @@
 // ConfigManager reads and writes that object in shared storage, with sha256
 // revision locking, pre-write snapshots and rollback.
 //
-// Writable keys (the whole declared surface):
+// Writable keys (the whole declared surface, SurfaceVersion "2026-12-16-v13"):
 //
-//	model.model   -> desired.model.model       (worker model field)
-//	model.baseUrl -> desired.model.gatewayUrl  (next-turn)
+//	model.baseUrl                 -> desired.model.gatewayUrl   (next-turn)
+//	model.maxTokens               -> desired.model.maxTokens     (restart)
+//	model.wire                    -> desired.model.wire          (restart)
+//	runtime.turnTimeoutSeconds    -> desired.runtime.turnTimeoutSeconds (restart)
+//	prompt.identity/soul/agents   -> desired.inlineConfig.identity/soul/agents (next-turn)
+//	heartbeat.enabled             -> desired.heartbeat.enabled and
+//	                                 desired.autonomousChecks.enabled (next-turn)
+//	mcp.servers                   -> desired.mcpServers          (next-turn)
+//	skills                        -> desired.skills              (next-turn)
+//
+// model.model is the Worker spec model binding, not a runtime.yaml surface key
+// (v4 decision); applyKey still knows the document path for legacy merges.
 //
 // The worker image mirrors agents/<worker>/runtime/ from shared storage once,
 // in its entrypoint, and the Matrix bridge then re-pulls runtime.yaml from
 // shared storage per turn (refresh_runtime_config) and spawns a fresh DSH
-// process per turn. The declared v9 surface fields are therefore consumed on
+// process per turn. The declared v13 surface fields are therefore consumed on
 // the next turn; only fields declared with Applies: restart are reported as
 // pendingRestart by the write plane.
 //
 // Keys that earlier surface versions declared but the worker image never
-// reads (model.provider, runtime.*, plugins.*, mcp.servers, sessions.*) are
-// no longer declared: they are rejected as unknown fields instead of being
-// offered as controls that silently do nothing.
+// reads (model.provider, runtime.profile, runtime.permissionMode,
+// runtime.maxTokens, plugins.profileDir, plugins.packages,
+// sessions.retentionDays) are no longer declared: they are rejected as
+// unknown fields instead of being offered as controls that silently do
+// nothing.
 //
 // Credentials never enter this plane: the document carries only the env
 // variable name (credentials.gatewayKeyEnv), never a key value.
@@ -54,7 +66,7 @@ import (
 
 const runtimeID = "deepseek-harness"
 
-// Writable and declared surface keys.
+// Declared surface keys, plus the legacy document key model.model.
 const (
 	KeyModelModel     = "model.model"
 	KeyModelBaseURL   = "model.baseUrl"

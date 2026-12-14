@@ -32,11 +32,12 @@ import urllib.request
 from mcp.common import refs
 from mcp.common.identity import _canonical_room_id
 from mcp.common.io import _read_json
-from mcp.common.paths import _task_state_path, _workspace_dir
+from mcp.common.paths import _default_shared_prefix, _storage_root_prefix, _task_state_path, _workspace_dir, _task_result_path
 from mcp.common.payload import _string_list
 from mcp.room.matrix import _matrix_env, _team_leader_matrix_id
 from mcp.room.mention import MATRIX_MENTION_MXID_RE, MATRIX_ROOM_RE, _matrix_content, _matrix_target
 from mcp.transport.route import _reply_route
+from .filesync import _normalize_shared_path
 
 SENSITIVE_ARTIFACT_NAME_RE = re.compile(
     r"(secret|token|cookie|authorization|private[_-]?key|credential|client[_-]?secret)",
@@ -292,8 +293,34 @@ def _resolve_workspace_artifact_path(arguments: dict[str, Any], source_path: str
     return normalized, local_path
 
 
+# Suffix fallback for hosts without a system mime database: slim
+# container images (and the QwenPaw harness image) ship without
+# /etc/mime.types, so mimetypes.guess_type alone would classify .md and
+# friends as application/octet-stream, which also changes the Matrix
+# upload Content-Type. Keep this list aligned with _artifact_is_text.
+_MIME_FALLBACK_BY_SUFFIX = {
+    ".md": "text/markdown",
+    ".markdown": "text/markdown",
+    ".rst": "text/x-rst",
+    ".txt": "text/plain",
+    ".text": "text/plain",
+    ".csv": "text/csv",
+    ".html": "text/html",
+    ".htm": "text/html",
+    ".json": "application/json",
+    ".yaml": "application/yaml",
+    ".yml": "application/yaml",
+    ".xml": "application/xml",
+    ".toml": "application/toml",
+    ".js": "application/javascript",
+}
+
+
 def _artifact_mimetype(path: Path) -> str:
-    return mimetypes.guess_type(str(path))[0] or "application/octet-stream"
+    guessed = mimetypes.guess_type(str(path))[0]
+    if guessed:
+        return guessed
+    return _MIME_FALLBACK_BY_SUFFIX.get(path.suffix.lower()) or "application/octet-stream"
 
 
 def _artifact_is_text(path: Path, mimetype: str) -> bool:
@@ -536,7 +563,9 @@ def _resolve_artifact_mentions(
             return [sender]
     task_id = str(task_id or "").strip()
     if task_id:
-        from mcp.task_records import _load_task
+        # Lazy import: mcp.lifecycle.taskflow imports this module at top
+        # level, so a top-level import back would be a cycle.
+        from mcp.lifecycle.taskflow import _load_task
 
         try:
             task = _load_task(arguments, task_id)
@@ -549,6 +578,108 @@ def _resolve_artifact_mentions(
         if leader:
             return [leader]
     return []
+
+
+def _task_artifact_registration(
+    arguments: dict[str, Any],
+    *,
+    task_id: str,
+    normalized: str,
+    path: Path,
+    filename: str,
+    size: int,
+    content_type: str,
+) -> dict[str, Any] | None:
+    """Best-effort storage-ref registration of a published task artifact.
+
+    Called only after the Matrix publish succeeded, and only for files
+    under ``shared/tasks/<task_id>/`` — the object the shared-storage
+    sync layer places in the bucket. The bytes stay in object storage;
+    this records their storage identity (provider, bucket, object key,
+    sha256, size) in the task service's ``task_artifacts`` table via
+    ``POST /api/v1/tasks/<id>/artifacts``.
+
+    Defensive line (sync/publish style): a registration failure must
+    never fail the publish — the file is already where it needs to be —
+    so failures degrade to a stderr warning plus a
+    ``registrationError`` field on the result. A 409 (idempotent
+    conflict) counts as success: the artifact was already registered.
+    Returns None when there is nothing to register (no task id, the
+    file is outside the task's shared directory, or the kernel adapter
+    is off), otherwise a dict with ``registered`` (+ ``artifact_id``
+    on success).
+    """
+    task_id = str(task_id or "").strip()
+    if not task_id or not _path_is_under(normalized, f"shared/tasks/{task_id}"):
+        return None
+    # Lazy import: the lifecycle group resolves this module's functions
+    # through refs at call time, so a top-level import back would be a
+    # cycle (same pattern as _resolve_artifact_mentions).
+    from mcp.lifecycle import kernel_adapter
+    from mcp.lifecycle.taskforge_client import TaskForgeConflict, TaskForgeError, task_sub
+
+    if not kernel_adapter.enabled():
+        return None
+    try:
+        client = kernel_adapter._client()
+    except TaskForgeError as exc:
+        print(f"teamharness: task artifact registration unavailable for {task_id}/{filename}: {exc}", file=sys.stderr)
+        return {"registered": False, "registrationError": str(exc)}
+
+    try:
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError as exc:
+        print(f"teamharness: task artifact registration failed for {task_id}/{filename}: {exc}", file=sys.stderr)
+        return {"registered": False, "registrationError": f"artifact file unreadable: {exc}"}
+
+    # The object key under the bucket is what the filesync push computes
+    # (shared prefix + the path below shared/): default deployments land
+    # at shared/tasks/<task_id>/<file>.
+    storage = arguments.get("storage") if isinstance(arguments.get("storage"), dict) else {}
+    shared_prefix = str(storage.get("sharedPrefix") or "").strip() or _default_shared_prefix()
+    # Defensive: the register contract stores the in-bucket key (what the
+    # filesync layer actually writes).  Explicit storage.sharedPrefix values
+    # can carry the mc alias root (AGENTTEAMS_STORAGE_PREFIX, e.g.
+    # "alias/bucket") because skills document mc targets — strip the root so
+    # the stored key exists in the bucket (live row postmortem).
+    storage_root = _storage_root_prefix()
+    if storage_root and shared_prefix.startswith(f"{storage_root}/"):
+        stripped = shared_prefix[len(storage_root) + 1:]
+        if stripped:
+            shared_prefix = stripped
+    object_key = f"{shared_prefix.rstrip('/')}/{normalized[len('shared/'):]}"
+    payload = {
+        "name": filename,
+        "object_key": object_key,
+        "provider": str(os.getenv("AGENTTEAMS_STORAGE_PROVIDER", "")).strip() or "minio",
+        "bucket": str(os.getenv("AGENTTEAMS_FS_BUCKET", "")).strip(),
+        # The bytes reach the bucket through the shared-storage sync
+        # layer; its mc response does not surface the ETag or version at
+        # publish time, and the contract allows empty identity fields.
+        "version_id": "",
+        "etag": "",
+        "snapshot_id": "",
+        "content_type": content_type,
+        "sha256": digest,
+        "size": size,
+    }
+    # Deterministic per (task, object, content): a re-publish of the same
+    # content replays the first registration response instead of
+    # inserting a duplicate row (21 §3.2 idempotency).
+    idempotency_seed = f"{task_id}|{object_key}|{digest}".encode("utf-8")
+    idempotency_key = f"teamharness-artifact-{hashlib.sha256(idempotency_seed).hexdigest()[:24]}"
+    try:
+        data = client.post(task_sub(task_id, "artifacts"), payload, idempotency_key=idempotency_key)
+    except TaskForgeConflict as exc:
+        # 409: already registered (idempotent conflict) — success.
+        conflict: dict[str, Any] = {"registered": True, "artifact_id": ""}
+        if exc.code:
+            conflict["registrationConflict"] = exc.code
+        return conflict
+    except (TaskForgeError, OSError, ValueError) as exc:
+        print(f"teamharness: task artifact registration failed for {task_id}/{filename}: {exc}", file=sys.stderr)
+        return {"registered": False, "registrationError": str(exc)}
+    return {"registered": True, "artifact_id": str(data.get("artifact_id") or "").strip()}
 
 
 def _publish_workspace_artifact(
@@ -695,6 +826,20 @@ def _publish_workspace_artifact(
     result["mxcUri"] = mxc_uri
     result["eventId"] = event_id
     result["status"] = "published"
+    # Storage-ref registration (best-effort): the file already left the
+    # workspace, so a failed task-service registration must not fail the
+    # publish — it degrades to a warning + registrationError on the result.
+    registration = _task_artifact_registration(
+        arguments,
+        task_id=task_id,
+        normalized=normalized,
+        path=path,
+        filename=filename,
+        size=size,
+        content_type=mimetype,
+    )
+    if registration is not None:
+        result.update(registration)
     return result
 
 
@@ -826,3 +971,112 @@ def _artifact(arguments: dict[str, Any], *,
         "artifact": artifact,
         "error": artifact.get("error") or "",
     }
+
+
+def _task_artifact_filename(task_id: str, source_path: str, result_artifact: bool = False) -> str:
+    if result_artifact:
+        suffix = Path(source_path).suffix or ".md"
+        return f"{task_id}-result{suffix}"
+    name = Path(str(source_path).rstrip("/")).name or "artifact"
+    return f"{task_id}-{name}"
+
+
+def _publish_task_artifacts(
+    arguments: dict[str, Any],
+    task: dict[str, Any],
+    task_id: str,
+    deliverables: list[Any],
+    parent_event_id: str = "",
+) -> list[dict[str, Any]]:
+    room_id = str(task.get("room_id") or "")
+    expected_prefix = f"shared/tasks/{task_id}"
+    result_source = task.get("result_path") or f"{expected_prefix}/result.md"
+    # (source, filename, is_result) — the result.md summary is withheld
+    # because the submit_task action sends the completion notification for
+    # it in the same action (its Result line names the file and mentions
+    # the leader); a second @-summary would double-notify the room.
+    artifacts: list[tuple[str, str, bool]] = []
+    try:
+        result_source, result_path = _task_result_path(arguments, task_id, result_source)
+        if result_path.is_file():
+            artifacts.append((result_source, _task_artifact_filename(task_id, result_source,
+                result_artifact=result_source == f"{expected_prefix}/result.md"), True))
+    except ValueError:
+        pass
+    seen = {source for source, _filename, _is_result in artifacts}
+    for item in deliverables:
+        source = str(item or "").strip()
+        if not source:
+            continue
+        try:
+            normalized, is_directory = _normalize_shared_path(source, "stat")
+            seen_key = normalized.rstrip("/") + ("/" if is_directory else "")
+        except ValueError:
+            seen_key = source
+        if seen_key in seen:
+            continue
+        seen.add(seen_key)
+        artifacts.append((source, _task_artifact_filename(task_id, source), False))
+    return [
+        _publish_workspace_artifact(
+            arguments,
+            room_id=room_id,
+            source_path=source,
+            filename=filename,
+            expected_prefix=expected_prefix,
+            parent_event_id=parent_event_id,
+            summary="" if is_result else None,
+            task_id=task_id,
+        )
+        for source, filename, is_result in artifacts
+    ]
+
+
+refs.define("_publish_task_artifacts", _publish_task_artifacts)
+
+
+def _project_artifact_room(project: dict[str, Any], task: dict[str, Any]) -> str:
+    reply_route = project.get("reply_route") if isinstance(project.get("reply_route"), dict) else {}
+    if str(reply_route.get("channel") or "").strip().lower() == "matrix":
+        target_session = str(reply_route.get("target_session") or "").strip()
+        if target_session:
+            return target_session
+    room_id = str(task.get("room_id") or "").strip()
+    if room_id:
+        return room_id
+    source_room_id = str(project.get("source_room_id") or "").strip()
+    if MATRIX_ROOM_RE.fullmatch(_canonical_room_id(source_room_id)):
+        return source_room_id
+    return ""
+
+
+def _publish_project_artifacts(
+    arguments: dict[str, Any],
+    project: dict[str, Any],
+    project_id: str,
+    task_id: str,
+    parent_event_id: str = "",
+    completion_event_id: str = "",
+) -> list[dict[str, Any]]:
+    task = _read_json(_task_state_path(arguments, task_id)) if task_id else {}
+    source_path = f"shared/projects/{project_id}/result.md"
+    return [
+        _publish_workspace_artifact(
+            arguments,
+            room_id=_project_artifact_room(project, task),
+            source_path=source_path,
+            filename=f"{project_id}-project-result.md",
+            expected_prefix=f"shared/projects/{project_id}",
+            parent_event_id=parent_event_id,
+            # A completion notification already emitted for this action
+            # (its event id is recorded) names the result file and
+            # mentions the leader; a second @-summary would double-notify.
+            summary="" if completion_event_id else None,
+            task_id=task_id,
+        )
+    ]
+
+
+refs.define("_publish_project_artifacts", _publish_project_artifacts)
+
+

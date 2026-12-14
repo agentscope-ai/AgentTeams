@@ -23,6 +23,11 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             "Send a TeamHarness message only when the output must leave the "
             "current runtime conversation: Matrix cross-room sends, external "
             "cross-channel sends, or requester replyRoute/cross-session reports. "
+            "For same-agent Project Work handoff from any requester/source "
+            "session into a Matrix task room, use the PROJECT_REQUESTED "
+            "self-trigger payload with sender.session and target.session; the "
+            "tool sends a Matrix event with a TeamHarness trigger marker so "
+            "the target task room receives it as the current event. "
             "Do not use this tool for normal replies in the current room/session; "
             "answer directly instead."
         ),
@@ -36,13 +41,43 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 },
                 "channel": {
                     "type": "string",
-                    "description": "Delivery target channel: matrix for Matrix room sends, or an external channel such as dingtalk for external sends.",
+                    "description": "Delivery target channel: matrix for Matrix room sends and PROJECT_REQUESTED task-room triggers, or an external channel such as dingtalk for external sends.",
+                },
+                "sender": {
+                    "type": "object",
+                    "description": (
+                        "Source Matrix account and requester/source session for "
+                        "same-agent self-trigger handoff. For PROJECT_REQUESTED, "
+                        "sender.agent must be the current runtime Matrix user id "
+                        "such as @leader:matrix.local, not a role name like "
+                        "leader or a workspace name like default."
+                    ),
+                    "additionalProperties": True,
+                    "properties": {
+                        "agent": {
+                            "type": "string",
+                            "description": (
+                                "Current runtime Matrix user id for the sender, "
+                                "for example @leader:matrix.local. Must match "
+                                "agentId for PROJECT_REQUESTED self-trigger."
+                            ),
+                        },
+                        "session": {
+                            "type": "object",
+                            "additionalProperties": True,
+                            "properties": {
+                                "channel": {"type": "string"},
+                                "id": {"type": "string"},
+                            },
+                        },
+                    },
                 },
                 "target": {
                     "type": "string",
                     "description": (
                         "Matrix room or user target for cross-room sends, for example user:@leader:domain or "
-                        "room:!room:domain."
+                        "room:!room:domain. For PROJECT_REQUESTED self-trigger, "
+                        "pass the target task room as a room:!room:domain string."
                     ),
                 },
                 "taskId": {
@@ -53,6 +88,8 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                     "type": "object",
                     "description": (
                         "Structured requester route for cross-session reports. "
+                        "Required for PROJECT_REQUESTED; do not put the route "
+                        "only in message text."
                     ),
                     "additionalProperties": True,
                     "properties": {
@@ -74,10 +111,44 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 "agentId": {
                     "type": "string",
                     "description": (
-                        "Current runtime Matrix user id."
+                        "Current runtime Matrix user id, for example "
+                        "@leader:matrix.local. For PROJECT_REQUESTED, this "
+                        "must match sender.agent; do not pass role names such "
+                        "as leader or workspace names such as default."
                     ),
                 },
-                "message": {"oneOf": [{"type": "string"}, {"type": "object"}]},
+                "type": {
+                    "type": "string",
+                    "enum": ["PROJECT_REQUESTED", "REVISION_REQUEST"],
+                    "description": "Top-level message type alias. PROJECT_REQUESTED is the v1 allowlisted self-trigger type. REVISION_REQUEST is the wake-semantic type used to ask a worker to rework a rejected submission: in API coordination mode it is delivered without the progress_only projection flag so the target worker wakes on it.",
+                },
+                "message": {
+                    "oneOf": [
+                        {
+                            "type": "object",
+                            "required": ["type", "text"],
+                            "additionalProperties": True,
+                            "properties": {
+                                "type": {
+                                    "type": "string",
+                                    "enum": ["PROJECT_REQUESTED"],
+                                    "description": "Trigger type. v1 only allows PROJECT_REQUESTED.",
+                                },
+                                "text": {
+                                    "type": "string",
+                                    "description": "Synthetic current-event body to enqueue in the target Matrix task room.",
+                                },
+                            },
+                        },
+                        {"type": "string"},
+                    ],
+                    "description": (
+                        "Message body. For PROJECT_REQUESTED handoff, pass a "
+                        "JSON object with type and text, not a serialized JSON "
+                        "string. Serialized JSON object strings are accepted "
+                        "only for compatibility."
+                    ),
+                },
                 "text": {
                     "type": "string",
                     "description": "Plain message text for ordinary cross-room or external sends. message and body aliases are also accepted.",
@@ -115,7 +186,7 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
     "roomflow": {
         "description": (
             "Manage Matrix task rooms for TeamHarness execution-channel "
-            "isolation: create a dedicated room for a task, "
+            "isolation: create a dedicated room for a project or quick task, "
             "list joined rooms, describe one Matrix room by room name/topic/tags, "
             "or archive a task room. Task rooms are internal Leader/Worker "
             "execution channels, not requester reply channels."
@@ -130,11 +201,15 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 },
                 "taskId": {
                     "type": "string",
-                    "description": "Stable task id for task room reuse.",
+                    "description": "Safe task id or compatibility project id used when projectId is omitted.",
+                },
+                "projectId": {
+                    "type": "string",
+                    "description": "Safe project id. Project task rooms are named from the human title plus a short project id (localized) and reused only by this id.",
                 },
                 "name": {
                     "type": "string",
-                    "description": "Human-readable title for create_task_room. When taskId is present, Matrix room name uses TASK：<taskId>.",
+                    "description": "Human-readable title for create_task_room. When projectId is present, the Matrix room name uses the localized title plus a short project id.",
                 },
                 "source": {
                     "type": "string",
@@ -142,7 +217,7 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 },
                 "sourceRoomId": {
                     "type": "string",
-                    "description": "Optional original requester room/conversation id kept as metadata for task/requester routing.",
+                    "description": "Optional original requester room/conversation id kept as metadata for project/requester routing.",
                 },
                 "sender": {
                     "type": "string",
@@ -305,6 +380,373 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                     "description": "Optional caller-chosen id for this publish. Retries of a failed or lost publish must reuse the same value (or omit it) so the homeserver deduplicates the same room+filename+content; pass a fresh value to deliberately re-notify on unchanged content.",
                 },
             },
+            "additionalProperties": True,
+        },
+    },
+    "projectflow": {
+        "description": (
+            "Manage explicitly requested Project Work, never ordinary direct replies. "
+            "For ordinary task requests use task create/plan, including multiple workers "
+            "or dependencies. Manage existing projects, including DAG and Loop "
+            "plans, query ready nodes, and record loop iterations. "
+            "start_project combines task-room creation, "
+            "initial DAG storage and first ready assignments; supply create_project "
+            "fields plus tasks with specs for initially ready nodes. complete_project persists the "
+            "terminal state locally and syncs it to shared storage before "
+            "the PROJECT_COMPLETED event is emitted; if that sync fails the "
+            "action returns a retryable failure with the event withheld, so "
+            "retry it once storage recovers."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": [
+                        "start_project",
+                        "advance_project",
+                        "create_project",
+                        "create_quick_project",
+                        "resolve_project",
+                        "plan_dag",
+                        "plan_loop",
+                        "ready_nodes",
+                        "ready_loop_nodes",
+                        "record_loop_iteration",
+                        "accept_task_result",
+                        "mark_requester_report_sent",
+                        "pause_project",
+                        "resume_project",
+                        "complete_project",
+                        "list_events",
+                    ],
+                    "description": "Project operation to perform.",
+                },
+                "team": {
+                    "type": "string",
+                    "description": "For list_events: team whose S2 event stream to read (default: the current runtime team).",
+                },
+                "since": {
+                    "type": "string",
+                    "description": "For list_events: RFC3339 timestamp; only events with occurred_at >= since.",
+                },
+                "types": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "For list_events: filter by event_type (the closed SIG-* markers).",
+                },
+                "taskId": {
+                    "type": "string",
+                    "description": "For list_events: only events for this task_id.",
+                },
+                "cursor": {
+                    "type": "string",
+                    "description": "For list_events: opaque pagination cursor from a previous next_cursor.",
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "For list_events: page size (default 50, max 200).",
+                },
+                "recent": {
+                    "type": "boolean",
+                    "description": (
+                        "For list_events: opt into the mtime-sorted "
+                        "recent-window fast path (#1702) — read only the "
+                        "most-recently-written max(20, 4 x limit) live "
+                        "event files and serve pages newest-first; "
+                        "'approximate' is true when the window does not "
+                        "cover every live file (see "
+                        "contracts/signal-mapping.json 'retention')."
+                    ),
+                },
+                "projectId": {
+                    "type": "string",
+                    "description": "Safe project id used under shared/projects/{projectId}.",
+                },
+                "payload": {
+                    "type": "object",
+                    "description": "Project payload; flat arguments are also accepted.",
+                    "additionalProperties": True,
+                },
+                "tasks": {
+                    "type": "array",
+                    "description": "DAG or Loop task nodes. Each node needs taskId (or task_id), not id; use parentTaskId for a subtask's parent, assignedTo for its Worker and dependsOn for execution prerequisites. A coordinating parent is not delegated to a Worker.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "taskId": {"type": "string", "description": "Required safe task identifier (task_id is also accepted)."},
+                            "title": {"type": "string"},
+                            "assignedTo": {"type": "string"},
+                            "dependsOn": {"type": "array", "items": {"type": "string"}},
+                            "parentTaskId": {"type": "string"},
+                        },
+                        "additionalProperties": True,
+                    },
+                },
+                "taskId": {
+                    "type": "string",
+                    "description": "For plan_loop, the task the loop iterates; recorded in the loop dict as task_id and checked against the task meta.",
+                },
+                "loopId": {
+                    "type": "string",
+                    "description": "For plan_loop, the Loop CRD identity recorded as the consistency anchor in the loop dict; the CRD itself is not read by plan_loop. When omitted, the anchor of the existing loop is preserved on re-plans.",
+                },
+                "replyRoute": {
+                    "type": "object",
+                    "description": "Requester route for accepted outcome reports from external or cross-session requests.",
+                    "additionalProperties": True,
+                },
+                "sourceRoomId": {
+                    "type": "string",
+                    "description": "Stable external requester room/conversation id to persist with external project and task state.",
+                },
+                "spec": {
+                    "type": "string",
+                    "description": "For start_project, the shared original contract materialized into each execution leaf's spec; leaf specs still define their own assignments.",
+                },
+                "report": {
+                    "type": "string",
+                    "description": "Verified final user report for complete_project; saved before terminal state and delivery.",
+                },
+                "accepted": {
+                    "type": "boolean",
+                    "description": (
+                        "For accept_task_result, false records revision for a "
+                        "SUCCESS result. REVISION_NEEDED remains revision, while "
+                        "BLOCKED and INTERRUPTED remain blocked."
+                    ),
+                },
+                "submissionId": {
+                    "type": "string",
+                    "description": (
+                        "Current submit_task identity required by normal "
+                        "accept_task_result requests. Only migration of a "
+                        "persisted legacy submission without an identity may omit it."
+                    ),
+                },
+                "publishArtifacts": {
+                    "type": "boolean",
+                    "description": "For accept_task_result or complete_project, true explicitly publishes project artifacts immediately. Default is false so callers can publish after the requester report message exists.",
+                },
+                "workspaceDir": {
+                    "type": "string",
+                    "description": "Runtime workspace containing shared/projects.",
+                },
+            },
+            "additionalProperties": True,
+        },
+    },
+    "taskflow": {
+        "description": (
+            "Compatibility operations for existing legacy tasks and attention governance. For new main-task collaboration use the task tool or agt task CLI. Project is optional existing membership, never created implicitly. "
+            "For advance_task pass mainTaskId; for accept_task_result pass payload {mainTaskId, taskId, submissionId, resultStatus, accepted}. "
+            "leader delegates and checks tasks; worker or remote-member "
+            "acknowledges and submits results; a leader can also ACK and submit its own assigned subtasks. worker or leader raises in-flight "
+            "attention (approval / decision / escalation) with request_attention. "
+            "Do not use for direct questions, readiness checks, or ordinary "
+            "conversation."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "role": {
+                    "type": "string",
+                    "enum": ["leader", "worker", "remote-member"],
+                    "description": "Caller TeamHarness role; inferred from runtime config when omitted.",
+                },
+                "action": {
+                    "type": "string",
+                    "enum": [
+                        "start_task",
+                        "advance_task",
+                        "accept_task_result",
+                        "complete_task",
+                        "delegate_task",
+                        "ack_task",
+                        "submit_task",
+                        "check_task",
+                        "cancel_task",
+                        "report_progress",
+                        "checkpoint_task",
+                        "request_attention",
+                        "review_task",
+                    ],
+                    "description": (
+                        "Task lifecycle operation. checkpoint_task saves payload.checkpoint with the next version, completed_steps, remaining_steps, operation (id/state/evidence), persisted artifacts (key/sha256/size), and optional saved result and pending delivery. Persist artifacts first; this action verifies their digests. "
+                        "Use before/after an external side effect and at step boundaries. submit_task saves its own canonical "
+                        "result. Call it directly after prior operations are verified. report_progress records a "
+                        "non-terminal progress note on an in-flight task (state "
+                        "unchanged, no leader notification). request_attention "
+                        "pulls a human decision (kind: approval / decision / "
+                        "escalation / other) out of the group chat while the task "
+                        "is still in flight. Pass payload.resolved=true to close "
+                        "the open record of that kind (no new ping); the call is "
+                        "rejected when no record of that kind exists. "
+                        "review_task records a critic/leader review (verdict: "
+                        "pass / fail, optional note and scorecard) on a "
+                        "submitted task; the reviewer must differ from the "
+                        "submitting identity. With the protocol.enforce switch "
+                        "on, delegate_task requires payload.decisionClass "
+                        "(r1..r6) and unanswered attention re-requests stall "
+                        "the task (2 -> decision_status blocked, 3 -> frozen; "
+                        "only a resolved approval record unfreezes a frozen "
+                        "task). Operator contract: closing a kind=approval "
+                        "record (and unfreezing a frozen task) requires a "
+                        "trusted human runtime role (AGENTTEAMS_AGENT_ROLE=human "
+                        "or member.role=human in the runtime config); a caller "
+                        "without a trusted role is denied by design — payload "
+                        "role / channel / decider / evidence strings are "
+                        "provenance, never authority."
+                    ),
+                },
+                "projectId": {
+                    "type": "string",
+                    "description": "Safe project id associated with a delegated task.",
+                },
+                "taskId": {
+                    "type": "string",
+                    "description": "Safe task id used under shared/tasks/{taskId}.",
+                },
+                "submissionId": {
+                    "type": "string",
+                    "description": (
+                        "Current submit_task identity required when cancel_task "
+                        "resolves a normal submitted result."
+                    ),
+                },
+                "payload": {
+                    "type": "object",
+                    "description": (
+                        "Task payload; flat arguments are also accepted. "
+                        "advance_task requires mainTaskId. accept_task_result "
+                        "requires mainTaskId (the coordinating main), taskId "
+                        "(the execution subtask), submissionId, resultStatus "
+                        "and accepted. request_attention additionally accepts "
+                        "nmh {kind:'nmh_question', node, index, total, phase, "
+                        "options?, suggested?, expires_at?, options_echo?} — the "
+                        "optional NMH structured envelope that lands on the "
+                        "record; and, on the terminal answer (nmh.phase='lock' "
+                        "or nmh.index==nmh.total), nmhLock {nodes:[{id,status,"
+                        "answer}], spec_ref?} to persist task.nmhLock."
+                    ),
+                    "additionalProperties": True,
+                },
+                "mainTaskId": {
+                    "type": "string",
+                    "description": "Coordinating main Task ID, required for advance_task and accept_task_result; distinct from the execution taskId.",
+                },
+                "spec": {
+                    "type": "string",
+                    "description": "Original request for start_task; execution contract for delegate_task.",
+                },
+                "summary": {
+                    "type": "string",
+                    "description": "Required non-blank result summary for submit_task, including when resultMarkdown is supplied.",
+                },
+                "report": {
+                    "type": "string",
+                    "description": "Required verified final report text for complete_task; saves the main Task result and notifies the requester.",
+                },
+                "resultMarkdown": {
+                    "type": "string",
+                    "description": (
+                        "Optional complete result.md body saved with submit_task. "
+                        "Omit to preserve an existing report; retries require identical text."
+                    ),
+                },
+                "deliverables": {
+                    "type": "array",
+                    "description": "Shared deliverable paths included in submit_task.",
+                    "items": {"type": "string"},
+                },
+                "conclusions": {
+                    "type": "array",
+                    "description": (
+                        "Completion-report conclusions for submit_task: 3-5 "
+                        "short one-line strings (what was done, verified, or "
+                        "left open). Fewer than 3 warns by default and is "
+                        "rejected when AGENTTEAMS_TASK_CONCLUSIONS_STRICT is "
+                        "on; more than 5 are all recorded on the task meta, "
+                        "but the completion event shows the first 5 with a "
+                        "pointer to shared/tasks/{taskId}/meta.json."
+                    ),
+                    "items": {"type": "string"},
+                },
+                "reason": {
+                    "type": "string",
+                    "description": "Required cancellation reason for cancel_task.",
+                },
+                "replacementTaskId": {
+                    "type": "string",
+                    "description": "Optional replacement task id for cancel_task.",
+                },
+                "assignedTo": {
+                    "type": "string",
+                    "description": "Worker Matrix id or stable member name assigned to delegate_task.",
+                },
+                "roomId": {
+                    "type": "string",
+                    "description": "Required for delegate_task: Matrix task room id. Can also be passed as payload.roomId.",
+                },
+                "decisionClass": {
+                    "type": "string",
+                    "description": "Use r3 for delegate_task, including first assignment. Other classes: r1 result acceptance, r2 cancellation, r4 loop review, r5 project lifecycle, r6 attention escalation. Required while protocol.enforce is on.",
+                },
+                "workspaceDir": {
+                    "type": "string",
+                    "description": "Runtime workspace containing shared/tasks.",
+                },
+            },
+            "additionalProperties": True,
+        },
+    },
+    "checklist": {
+        "description": (
+            "Task checklist — the service-policy gate. 'get' reads the "
+            "entries with the done/total counters and the current task "
+            "version; 'write' replaces the whole list (max 50 entries, "
+            "each text max 500 characters; an empty list clears the "
+            "checklist). A non-empty checklist blocks task.accept until "
+            "done == total (the accept fails with checklist_incomplete). "
+            "Pass baseVersion from a fresh 'get' for the CAS gate; a "
+            "stale baseVersion fails with conflict_version."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["write", "get"],
+                    "description": "write replaces the checklist; get reads it.",
+                },
+                "taskId": {
+                    "type": "string",
+                    "description": "Safe task id.",
+                },
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "text": {
+                                "type": "string",
+                                "description": "Entry text (max 500 characters).",
+                            },
+                            "done": {
+                                "type": "boolean",
+                                "description": "Whether the entry is finished.",
+                            },
+                        },
+                        "required": ["text"],
+                    },
+                    "description": "write only: full replacement list; [] clears the checklist.",
+                },
+                "baseVersion": {
+                    "type": "integer",
+                    "description": "write only: CAS gate (If-Match task version from a fresh get); omit to write unconditionally.",
+                },
+            },
+            "required": ["action", "taskId"],
             "additionalProperties": True,
         },
     },

@@ -44,15 +44,17 @@ from mcp.transport.route import _reply_route_from_requester
 _write_json = refs.proxy("_write_json")
 
 
-def _roomflow_room_meta() -> dict[str, Any]:
+def _roomflow_room_meta(room_kind: str = "task_room", project_id: str = "") -> dict[str, Any]:
     config = _load_runtime_config()
     team = _section(config, "team")
     meta: dict[str, Any] = {
         "schemaVersion": 1,
-        "roomKind": "task_room",
-        "lifecycle": "ephemeral",
+        "roomKind": room_kind,
+        "lifecycle": "persistent" if room_kind == "project_room" else "ephemeral",
         "createdBy": "teamharness",
     }
+    if room_kind == "project_room" and project_id:
+        meta["projectId"] = project_id
     team_name = str(team.get("name") or "").strip()
     if team_name:
         meta["teamName"] = team_name
@@ -140,15 +142,48 @@ def _roomflow(arguments: dict[str, Any]) -> dict[str, Any]:
     return {"ok": False, "tool": "roomflow", "action": action, "error": f"unsupported action: {action}"}
 
 
-def _task_room_name(value: Any) -> str:
-    name = str(value or "").strip()
-    lowered = name.lower()
-    for prefix in ("task:", "task\uff1a"):
-        if lowered.startswith(prefix):
-            name = name[len(prefix) :].strip()
-            break
-    return f"TASK\uff1a{name}" if name else ""
+def _task_room_name(value: Any, display_name: Any = "") -> str:
+    """Visible task-room name: human label plus a short id, localized.
 
+    The room alias/meta keeps the full project id for identity; this helper
+    only controls what humans and Agents see in Matrix, so the opaque id
+    alone ("TASK:task-…") no longer becomes the room name.
+    """
+    raw = str(value or "").strip()
+    lowered = raw.lower()
+    for prefix in ("task:", "task：", "project:", "project："):
+        if lowered.startswith(prefix):
+            raw = raw[len(prefix) :].strip()
+            break
+    if raw.lower().startswith("task-"):
+        raw = raw[5:]
+    short = raw[:8]
+    label = str(display_name or "").strip()
+    if len(label) > 28:
+        label = label[:28] + "…"
+    language = (os.getenv("AGENTTEAMS_LANGUAGE") or os.getenv("LANG") or "zh").lower()
+    english = language.startswith("en")
+    if not label:
+        return f"TASK: {short}" if english else f"任务：{short}"
+    return f"TASK: {label} · {short}" if english else f"任务：{label} · {short}"
+
+
+def _project_room_name(value: Any, display_name: Any = "") -> str:
+    """Visible project-room name for the project-owned Matrix room."""
+    raw = str(value or "").strip()
+    lowered = raw.lower()
+    for prefix in ("project:", "project：", "task:", "task："):
+        if lowered.startswith(prefix):
+            raw = raw[len(prefix):].strip()
+            break
+    short = raw[:8]
+    label = str(display_name or "").strip()
+    if len(label) > 28:
+        label = label[:28] + "…"
+    language = (os.getenv("AGENTTEAMS_LANGUAGE") or os.getenv("LANG") or "zh").lower()
+    if language.startswith("en"):
+        return f"PROJECT: {label} · {short}" if label else f"PROJECT: {short}"
+    return f"项目：{label} · {short}" if label else f"项目：{short}"
 
 def _accountable_user_ids(creator: str = "") -> list[str]:
     """Accountable users (TH-10): the team leader first, then the human
@@ -180,18 +215,31 @@ def _verify_accountable_in_room(room_id: str, accountable: list[str]) -> dict[st
 
 def _create_task_room(arguments: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
     try:
-        raw_task_id = payload.get("taskId")
-        task_id = _safe_id(raw_task_id, "taskId")
+        raw_project_id = payload.get("projectId") or payload.get("project_id") or payload.get("taskId")
+        project_id = _safe_id(raw_project_id, "projectId")
     except ValueError as exc:
         return {"ok": False, "tool": "roomflow", "action": "create_task_room", "error": str(exc)}
-    name = _task_room_name(task_id)
+    task_id = project_id
+    display_name = str(payload.get("name") or arguments.get("name") or "").strip()
+    room_kind = str(payload.get("roomKind") or payload.get("room_kind") or "task_room").strip()
+    if room_kind not in {"task_room", "project_room"}:
+        return {"ok": False, "tool": "roomflow", "action": "create_task_room", "error": "roomKind must be task_room or project_room"}
+    name = _project_room_name(project_id, display_name) if room_kind == "project_room" else _task_room_name(project_id, display_name)
     if not name:
-        return {"ok": False, "tool": "roomflow", "action": "create_task_room", "error": "taskId is required"}
+        return {"ok": False, "tool": "roomflow", "action": "create_task_room", "error": "projectId is required"}
     source = str(payload.get("source") or "").strip()
     topic = str(payload.get("topic") or "").strip()
     if not topic:
         suffix = f" [source: {source}]" if source else ""
-        topic = f"Task room for {task_id}{suffix}"
+        language = (os.getenv("AGENTTEAMS_LANGUAGE") or os.getenv("LANG") or "zh").lower()
+        topic_label = display_name or task_id
+        label = "Project room" if room_kind == "project_room" else "Task room"
+        label_zh = "项目房间" if room_kind == "project_room" else "任务房间"
+        topic = (
+            f"{label}: {topic_label}{suffix}"
+            if language.startswith("en")
+            else f"{label_zh}：{topic_label}{suffix}"
+        )
     invite = _string_list(payload.get("invite") if "invite" in payload else arguments.get("invite"))
     admin = str(payload.get("admin") or payload.get("adminUser") or payload.get("admin_user") or _runtime_team_admin_user_id()).strip()
     if admin and admin not in invite:
@@ -219,24 +267,26 @@ def _create_task_room(arguments: dict[str, Any], payload: dict[str, Any]) -> dic
     }
     if power_users:
         body["power_level_content_override"] = {"users": power_users}
-    binding = _roomflow_task_room_binding(arguments, payload, task_id)
+    binding = _roomflow_project_room_binding(arguments, payload, project_id)
     if binding.get("error"):
         return {"ok": False, "tool": "roomflow", "action": "create_task_room", "error": binding["error"]}
-    room_meta = _roomflow_room_meta()
+    room_meta = _roomflow_room_meta(room_kind, project_id)
 
     base: dict[str, Any] = {
         "ok": True,
         "tool": "roomflow",
         "action": "create_task_room",
+        "projectId": project_id,
         "taskId": task_id,
+        "roomKind": room_kind,
         "name": name,
         "source": source,
         "topic": topic,
         "invite": invite,
         "content": body,
     }
-    if binding.get("taskRoomKey"):
-        base["taskRoomKey"] = binding["taskRoomKey"]
+    if binding.get("projectRoomKey"):
+        base["projectRoomKey"] = binding["projectRoomKey"]
     if binding.get("sourceRoomId"):
         base["sourceRoomId"] = binding["sourceRoomId"]
     if binding.get("sender"):
@@ -303,7 +353,7 @@ def _create_task_room(arguments: dict[str, Any], payload: dict[str, Any]) -> dic
     # TH-10: the room binding is written before the accountable check,
     # so a failed check is retryable through the reuse path instead of
     # creating a second room.
-    _write_roomflow_task_room_binding(binding, room_id, base)
+    _write_roomflow_project_room_binding(binding, room_id, base)
     try:
         base["accountable"] = _verify_accountable_in_room(room_id, accountable)
         base["membership"] = _auto_join_task_humans(room_id, str(room_meta.get("teamName") or ""))
@@ -315,23 +365,23 @@ def _create_task_room(arguments: dict[str, Any], payload: dict[str, Any]) -> dic
     return base
 
 
-def _roomflow_task_room_binding(arguments: dict[str, Any], payload: dict[str, Any], task_id: str) -> dict[str, Any]:
+def _roomflow_project_room_binding(arguments: dict[str, Any], payload: dict[str, Any], project_id: str) -> dict[str, Any]:
     source, source_room_id = _external_source_room_ref(payload)
     sender = _external_sender_ref(payload)
-    task_room_key = f"task:{task_id}"
+    project_room_key = f"project:{project_id}"
     binding: dict[str, Any] = {
-        "taskId": task_id,
+        "projectId": project_id,
         "source": source,
         "sourceRoomId": source_room_id,
-        "taskRoomKey": task_room_key,
+        "projectRoomKey": project_room_key,
     }
     if sender:
         binding["sender"] = sender
     workspace_dir = _optional_workspace_dir(arguments)
     if not workspace_dir:
         return binding
-    digest = hashlib.sha256(task_room_key.encode("utf-8")).hexdigest()[:16]
-    path = workspace_dir / "shared" / "roomflow" / "task-rooms" / f"{task_id}-{digest}.json"
+    digest = hashlib.sha256(project_room_key.encode("utf-8")).hexdigest()[:16]
+    path = workspace_dir / "shared" / "roomflow" / "project-rooms" / f"{project_id}-{digest}.json"
     record = _read_json(path)
     binding["path"] = path
     binding["record"] = record
@@ -377,17 +427,17 @@ def _bound_room_id(binding: dict[str, Any]) -> str:
     return str(record.get("roomId") or record.get("room_id") or "").strip()
 
 
-def _write_roomflow_task_room_binding(binding: dict[str, Any], room_id: str, base: dict[str, Any]) -> None:
+def _write_roomflow_project_room_binding(binding: dict[str, Any], room_id: str, base: dict[str, Any]) -> None:
     path = binding.get("path")
     if not isinstance(path, Path):
         return
     record = dict(binding.get("record") if isinstance(binding.get("record"), dict) else {})
     record.update(
         {
-            "taskId": binding.get("taskId"),
+            "projectId": binding.get("projectId"),
             "source": binding.get("source"),
             "sourceRoomId": binding.get("sourceRoomId"),
-            "taskRoomKey": binding.get("taskRoomKey"),
+            "projectRoomKey": binding.get("projectRoomKey"),
             "roomId": room_id,
             "target": f"room:{room_id}",
             "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -472,5 +522,4 @@ def _archive_room(arguments: dict[str, Any], payload: dict[str, Any]) -> dict[st
 def _runtime_team_room_id() -> str:
     team = _section(_load_runtime_config(), "team")
     return str(team.get("teamRoomId") or team.get("team_room_id") or "").strip()
-
 

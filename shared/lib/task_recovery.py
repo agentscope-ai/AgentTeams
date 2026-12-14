@@ -242,7 +242,16 @@ class Recovery:
         final_report = entry["task"]["status"] in {"submitted", "completed"} and entry["task"].get("result_path")
         if execution.get("state") == "active" and not (execution.get("checkpoint") or {}).get("result") and not final_report:
             return self.save_reply(task_id, team, text), text
-        claimed = self.claim(snapshot, entry)
+        try:
+            claimed = self.claim(snapshot, entry)
+        except MetadataConflict:
+            # A concurrent metadata write may advance the ETag without changing
+            # the submitted task. Never carry a callback across a new execution.
+            fresh = self.discover(include_waiting=True)
+            current = next((e for e in fresh["tasks"] if e["task"]["task_id"] == task_id and e["team_id"] == team), None)
+            if not current or fresh["instance_id"] != snapshot["instance_id"] or current["task"] != entry["task"]:
+                raise
+            claimed = self.claim(fresh, current)
         cp = claimed["execution"].get("checkpoint") or {}
         if cp.get("delivery") == "pending":
             return claimed, claimed["saved_result"]

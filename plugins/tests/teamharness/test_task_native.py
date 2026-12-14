@@ -811,3 +811,35 @@ def test_unavailable_evidence_preserves_bound_room_for_diagnosis(bridge):
                            call=lambda _: {"ok": False, "httpStatus": 503})
     assert result["context"]["task"]["id"] == "main"
     assert "unavailable" in result["fact"] and "completion" not in result
+
+
+def test_plan_node_id_error_before_dispatch(bridge, monkeypatch):
+    monkeypatch.setattr(bridge.task_cli.shutil, "which", lambda _: "/bin/agt")
+    node = {"id": "核算节点", "assignedTo": "worker", "spec": "compute", "dependsOn": []}
+    args = {"action": "plan", "taskId": "main", "nodes": [node]}
+    with pytest.raises(ValueError, match=r"nodes\[0\].id.*title"):
+        bridge.task_cli.command(args)
+    node.update(id="compute", title="核算节点")
+    bridge.task_cli.command(args)
+
+
+@pytest.mark.parametrize("change", [{}, {"roomId": "!elsewhere"}, {"kind": "execution"},
+                                    {"status": "completed"}, {"planId": "existing"}, {"id": "other"}])
+def test_room_leader_can_resume_only_missing_initial_plan(bridge, change):
+    task = {"id": "main", "kind": "main", "status": "planned", "roomId": "!room", **change}
+    payload = {"operation": "task", "context": {"role": "leader", "sources": [{"roomId": "!room", "eventId": "$input"}]},
+               "arguments": {"action": "plan", "taskId": "main", "nodes": [], "overview": "Compute"}}
+    def call(args):
+        if args["action"] == "get":
+            return {"task": task}
+        assert not change and args["action"] == "plan"
+        return {"task": {**task, "planId": "saved"}, "progress": "ready", "assignments": []}
+
+    if change:
+        with pytest.raises(ValueError):
+            bridge.invoke(payload, call=call)
+    else:
+        assert bridge.invoke(payload, call=call)["contextUpdate"]["planned"] == ["main"]
+    payload["context"]["role"] = "worker"
+    with pytest.raises(ValueError):
+        bridge.invoke(payload, call=lambda _: pytest.fail("worker cannot plan"))

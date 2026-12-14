@@ -17,7 +17,11 @@ const (
 	ActorWorker  ActorType = "worker"
 	ActorManager ActorType = "manager"
 	ActorLeader  ActorType = "leader"
-	ActorSystem  ActorType = "system"
+	// ActorExternal is an externally managed, owner-bound assistant agent
+	// (RoleExternalAgent). Its OnBehalfOf carries the human owner for audit;
+	// Human stays false so human-only approval gates remain closed.
+	ActorExternal ActorType = "external"
+	ActorSystem   ActorType = "system"
 )
 
 type Claims struct {

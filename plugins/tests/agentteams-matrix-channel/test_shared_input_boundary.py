@@ -34,7 +34,7 @@ def channel(module):
     ch._send_read_receipt = AsyncMock()
     ch._send_typing = AsyncMock()
     ch._enqueue = Mock()
-    ch._task_execution = SimpleNamespace(accept_input=AsyncMock())
+    ch._task_execution = SimpleNamespace(accept_input=AsyncMock(), supplement=AsyncMock(return_value=False))
     ch._persist_sync_state = Mock(return_value=True)
     return ch
 

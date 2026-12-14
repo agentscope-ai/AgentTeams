@@ -3,12 +3,17 @@ package server
 
 import (
 	"context"
+	"encoding/base64"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss/ossfake"
+	"gopkg.in/yaml.v3"
 )
 
 // dshEntryTestSchema is a trimmed dump-config-schema document: two schemaful
@@ -175,5 +180,106 @@ func TestDshConfigSurface_PutWritesPatchLayerAndOSS(t *testing.T) {
 	}
 	if !strings.Contains(string(raw), "agent-loop") || !strings.Contains(string(raw), "maxParallelToolCalls: 4") {
 		t.Fatalf("persisted patch layer=%s", raw)
+	}
+}
+
+// dshPatchLayerExec simulates the worker's cordis.patch.yml as one in-memory
+// document. Reads hold the captured snapshot briefly before returning, so two
+// read-modify-write saves that do not share a lock both observe the old
+// document and the later write drops the earlier entry.
+type dshPatchLayerExec struct {
+	mu      sync.Mutex
+	entries []map[string]any
+	readLag time.Duration
+}
+
+func (f *dshPatchLayerExec) Exec(_ context.Context, _ string, cmd []string, _ time.Duration) (string, string, int, error) {
+	joined := strings.Join(cmd, " ")
+	switch {
+	case strings.Contains(joined, "dump-config-schema"):
+		return dshEntryTestSchema, "", 0, nil
+	case strings.Contains(joined, `cat "$D/cordis.patch.yml"`):
+		f.mu.Lock()
+		raw, err := yaml.Marshal(f.entries)
+		f.mu.Unlock()
+		if err != nil {
+			return "", err.Error(), 1, err
+		}
+		time.Sleep(f.readLag)
+		return string(raw), "", 0, nil
+	case strings.Contains(joined, `base64 -d > "$D/cordis.patch.yml"`):
+		decoded, err := base64.StdEncoding.DecodeString(cmd[len(cmd)-1])
+		if err != nil {
+			return "", err.Error(), 1, err
+		}
+		var entries []map[string]any
+		if err := yaml.Unmarshal(decoded, &entries); err != nil {
+			return "", err.Error(), 1, err
+		}
+		f.mu.Lock()
+		f.entries = entries
+		f.mu.Unlock()
+		return "", "", 0, nil
+	default:
+		return "", "", 1, fmt.Errorf("unexpected exec command: %s", joined)
+	}
+}
+
+func TestDshPatchConfigWritesSerializePerWorker(t *testing.T) {
+	exec := &dshPatchLayerExec{entries: []map[string]any{}, readLag: 100 * time.Millisecond}
+	store := ossfake.NewMemory()
+	h, _ := newTestDshPluginsHandler(t, "embedded", exec, nil, dshTestWorker("dsh-a"))
+	h.store = store
+
+	start := make(chan struct{})
+	type result struct {
+		code int
+		body string
+	}
+	results := make(chan result, 2)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		rec := httptest.NewRecorder()
+		h.PutEntryConfig(rec, adminCaller(codingCliRequest(http.MethodPut, "/api/v1/workers/dsh-a/dsh-config-surface",
+			`{"id":"agent-loop","config":{"maxParallelToolCalls":4}}`, "name", "dsh-a")))
+		results <- result{rec.Code, rec.Body.String()}
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		rec := httptest.NewRecorder()
+		h.PutPluginConfig(rec, adminCaller(codingCliRequest(http.MethodPut, "/api/v1/workers/dsh-a/dsh-plugins/config",
+			`{"plugin":"session-title","config":{"maxTitleBytes":60}}`, "name", "dsh-a")))
+		results <- result{rec.Code, rec.Body.String()}
+	}()
+	close(start)
+	wg.Wait()
+	close(results)
+	for res := range results {
+		if res.code != http.StatusOK {
+			t.Fatalf("concurrent config save: status=%d body=%s", res.code, res.body)
+		}
+	}
+
+	raw, err := store.GetObject(context.Background(), "agents/dsh-a/runtime/dsh/profile-patch.yml")
+	if err != nil {
+		t.Fatalf("read persisted patch layer: %v", err)
+	}
+	var entries []map[string]any
+	if err := yaml.Unmarshal(raw, &entries); err != nil {
+		t.Fatalf("decode persisted patch layer: %v", err)
+	}
+	got := map[string]bool{}
+	for _, entry := range entries {
+		id, _ := entry["id"].(string)
+		got[id] = true
+	}
+	for _, id := range []string{"agent-loop", "session-title"} {
+		if !got[id] {
+			t.Fatalf("concurrent writes lost %s: %s", id, raw)
+		}
 	}
 }

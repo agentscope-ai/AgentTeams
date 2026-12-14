@@ -158,6 +158,13 @@ type dshPluginHandler struct {
 	tasksMu   sync.Mutex
 	tasks     map[string]*dshPluginTask
 	lastPrune time.Time
+
+	// patchLocks holds one *sync.Mutex per worker name. Both config write
+	// endpoints (plugin config and entry config) rewrite the whole
+	// cordis.patch.yml file, so their read-modify-write must be serialized
+	// per worker or concurrent saves clobber each other's entries. The zero
+	// value is ready to use.
+	patchLocks sync.Map
 }
 
 type dshPluginTask struct {
@@ -547,52 +554,87 @@ func (h *dshPluginHandler) PutPluginConfig(w http.ResponseWriter, r *http.Reques
 		httputil.WriteError(w, http.StatusBadRequest, "invalid plugin name")
 		return
 	}
-	read := []string{"sh", "-c", dshProfileDirShell + `; cat "$D/cordis.patch.yml" 2>/dev/null; exit 0`}
-	out, _, _, err := eb.Exec(r.Context(), name, read, dshPluginsExecTimeout)
-	if err != nil {
-		httputil.WriteError(w, http.StatusBadGateway, "worker exec failed: "+err.Error())
-		return
-	}
-	entries := []map[string]interface{}{}
-	if strings.TrimSpace(out) != "" {
-		if err := yaml.Unmarshal([]byte(out), &entries); err != nil {
-			httputil.WriteError(w, http.StatusBadGateway, "unparseable patch layer: "+err.Error())
-			return
+	if err := h.upsertDshPatchEntry(r.Context(), eb, name, req.Plugin, req.Config); err != nil {
+		status := http.StatusBadGateway
+		switch {
+		case errors.Is(err, errDshPatchEncode):
+			status = http.StatusInternalServerError
+		case errors.Is(err, errDshPatchStoreUnavailable):
+			status = http.StatusServiceUnavailable
 		}
-	}
-	found := false
-	for _, entry := range entries {
-		if entry["id"] == req.Plugin {
-			entry["config"] = req.Config
-			found = true
-			break
-		}
-	}
-	if !found {
-		entries = append(entries, map[string]interface{}{"id": req.Plugin, "config": req.Config})
-	}
-	encoded, err := yaml.Marshal(entries)
-	if err != nil {
-		httputil.WriteError(w, http.StatusInternalServerError, "encode patch layer failed")
-		return
-	}
-	payload := base64.StdEncoding.EncodeToString(encoded)
-	write := []string{"sh", "-c", dshProfileDirShell + `; printf %s "$1" | base64 -d > "$D/cordis.patch.yml"`, "--", payload}
-	if _, stderr, exit, err := eb.Exec(r.Context(), name, write, dshPluginsExecTimeout); err != nil || exit != 0 {
-		httputil.WriteError(w, http.StatusBadGateway, "write patch layer failed: "+stderr)
-		return
-	}
-	if h.store == nil {
-		httputil.WriteError(w, http.StatusServiceUnavailable, "config store unavailable")
-		return
-	}
-	if err := h.store.PutObject(r.Context(), "agents/"+name+"/runtime/dsh/profile-patch.yml", encoded); err != nil {
-		httputil.WriteError(w, http.StatusBadGateway, "persist patch layer failed: "+err.Error())
+		httputil.WriteError(w, status, err.Error())
 		return
 	}
 	httputil.WriteJSON(w, http.StatusOK, map[string]interface{}{
 		"ok": true, "plugin": req.Plugin, "restartRequired": true,
 	})
+}
+
+// Errors whose HTTP status differs between the two config write endpoints;
+// every other upsert failure is reported as Bad Gateway by both.
+var (
+	errDshPatchEncode           = errors.New("encode patch layer failed")
+	errDshPatchStoreUnavailable = errors.New("config store unavailable")
+)
+
+// upsertDshPatchEntry replaces (or appends) one {id, config} loader patch
+// entry in the worker's cordis.patch.yml and persists the same document to
+// OSS. It is the single write path shared by PutPluginConfig and
+// PutEntryConfig. The per-worker lock spans the whole read-modify-write so a
+// concurrent save cannot overwrite an entry it has not seen. The container
+// file and the OSS copy are still written in sequence (not transactionally):
+// an OSS failure leaves the container file updated and returns an error.
+func (h *dshPluginHandler) upsertDshPatchEntry(ctx context.Context, eb dshPluginExecer, name, entryID string, cfg map[string]any) error {
+	lock := h.patchWriteLock(name)
+	lock.Lock()
+	defer lock.Unlock()
+
+	read := []string{"sh", "-c", dshProfileDirShell + `; cat "$D/cordis.patch.yml" 2>/dev/null; exit 0`}
+	out, _, _, err := eb.Exec(ctx, name, read, dshPluginsExecTimeout)
+	if err != nil {
+		return fmt.Errorf("worker exec failed: %w", err)
+	}
+	entries := []map[string]any{}
+	if strings.TrimSpace(out) != "" {
+		if err := yaml.Unmarshal([]byte(out), &entries); err != nil {
+			return fmt.Errorf("unparseable patch layer: %w", err)
+		}
+	}
+	found := false
+	for i := range entries {
+		if entries[i]["id"] == entryID {
+			entries[i]["config"] = cfg
+			found = true
+			break
+		}
+	}
+	if !found {
+		entries = append(entries, map[string]any{"id": entryID, "config": cfg})
+	}
+	encoded, err := yaml.Marshal(entries)
+	if err != nil {
+		return errDshPatchEncode
+	}
+	payload := base64.StdEncoding.EncodeToString(encoded)
+	write := []string{"sh", "-c", dshProfileDirShell + `; printf %s "$1" | base64 -d > "$D/cordis.patch.yml"`, "--", payload}
+	if _, stderr, exit, err := eb.Exec(ctx, name, write, dshPluginsExecTimeout); err != nil || exit != 0 {
+		return fmt.Errorf("write patch layer failed: %s", stderr)
+	}
+	if h.store == nil {
+		return errDshPatchStoreUnavailable
+	}
+	if err := h.store.PutObject(ctx, "agents/"+name+"/runtime/dsh/profile-patch.yml", encoded); err != nil {
+		return fmt.Errorf("persist patch layer failed: %v", err)
+	}
+	return nil
+}
+
+// patchWriteLock returns the mutex serializing patch-layer writes for one
+// worker. Entries are never removed; the map is bounded by the number of
+// workers the controller has served in this process.
+func (h *dshPluginHandler) patchWriteLock(name string) *sync.Mutex {
+	value, _ := h.patchLocks.LoadOrStore(name, &sync.Mutex{})
+	return value.(*sync.Mutex)
 }
 
 // StartOperation serves POST /api/v1/workers/{name}/dsh-plugins/operations.

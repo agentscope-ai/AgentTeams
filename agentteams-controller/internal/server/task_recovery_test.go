@@ -475,6 +475,10 @@ func TestSubmittedTaskRecoversPersistedReportWithoutReexecuting(t *testing.T) {
 			if result.SavedResult != want || cp == nil || cp.Version != 4 || len(cp.CompletedSteps) != 3 || cp.Delivery != "pending" || cp.ReplyTxn == "" || cp.Result == nil {
 				t.Fatalf("saved submission lost delivery: %s", w.Body)
 			}
+			digest := sha256.Sum256([]byte(want))
+			if cp.Result.Size != int64(len(want)) || cp.Result.SHA256 != hex.EncodeToString(digest[:]) {
+				t.Fatal("Matrix reply differs from the saved result bytes")
+			}
 			repeated := claim()
 			var retry struct {
 				SavedResult string        `json:"saved_result"`

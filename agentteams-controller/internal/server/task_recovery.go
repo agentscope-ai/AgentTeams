@@ -581,6 +581,34 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 			writeError(w, 409, "persisted submitted result is unavailable; verification required")
 			return
 		}
+		// Store the exact room text before deriving its delivery digest and transaction.
+		// Legacy submissions without a candidate still recover the original report.
+		if raw := task["task_submission"]; len(raw) != 0 {
+			var submission taskSubmission
+			if json.Unmarshal(raw, &submission) != nil || submission.ID != submissionID || strings.TrimSpace(submission.Request.Summary) == "" {
+				writeError(w, 409, "submitted summary is unavailable or changed")
+				return
+			}
+			_, report := taskSubmissionReport(submission)
+			if string(result) != report {
+				writeError(w, 409, "submitted report differs from the committed candidate")
+				return
+			}
+			if summary := strings.TrimSpace(submission.Request.Summary); summary != report {
+				result = []byte(summary)
+				resultKey = path.Dir(key) + "/artifacts/" + fmt.Sprintf("%x", sha256.Sum256(result))
+				create, ok := h.project.oss.(createIfAbsentWriter)
+				if !ok {
+					writeError(w, 503, "conditional task storage required")
+					return
+				}
+				// validateCheckpoint verifies the stored bytes even when another claim created them.
+				if err := create.PutObjectIfNoneMatchStrict(r.Context(), resultKey, result); err != nil && !errors.Is(err, oss.ErrPreconditionFailed) {
+					writeError(w, 503, "submission summary unavailable")
+					return
+				}
+			}
+		}
 		cp := taskCheckpoint{Version: 1}
 		if old != nil {
 			cp = *old
@@ -600,16 +628,6 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 		}
 		execution.Checkpoint = &cp
 		savedResult = string(result)
-	}
-	// Keep the verified report and its delivery identity intact. Native submissions
-	// publish only the committed summary in the room, including on a repeated claim.
-	if savedResult != "" && submissionID != "" && len(task["task_submission"]) != 0 {
-		var submission taskSubmission
-		if json.Unmarshal(task["task_submission"], &submission) != nil || submission.ID != submissionID || strings.TrimSpace(submission.Request.Summary) == "" {
-			writeError(w, 409, "submitted summary is unavailable or changed")
-			return
-		}
-		savedResult = strings.TrimSpace(submission.Request.Summary)
 	}
 	task["execution"], _ = json.Marshal(execution)
 	body, _ := json.Marshal(task)

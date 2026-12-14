@@ -10,9 +10,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -46,38 +43,6 @@ desired:
     input:
     - text
 `
-
-func newHeadlessConfigRig(t *testing.T) (*MemberConfigHandler, *ossfake.Memory) {
-	t.Helper()
-	store := ossfake.NewMemory()
-	if err := store.PutObject(context.Background(), "agents/pi-lab-w1/runtime/runtime.yaml", []byte(headlessRuntimeYAML)); err != nil {
-		t.Fatal(err)
-	}
-	worker := &v1beta1.Worker{
-		ObjectMeta: metav1.ObjectMeta{Name: "pi-lab-w1", Namespace: "default"},
-		Spec:       v1beta1.WorkerSpec{Runtime: "pi", Model: "qwen3.6-27b-fp8"},
-	}
-	k8s := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithRuntimeObjects(worker).Build()
-	reg := runtimeconfig.NewRegistry()
-	reg.Register(pi.New())
-	h := NewMemberConfigHandler(k8s, "default", "embedded", nil, nil, store, reg, "openclaw")
-	h.execBackend = func(context.Context, string) (runtimeconfig.ExecBackend, error) { return newMemberExec(), nil }
-	return h, store
-}
-
-func memberConfigRev(t *testing.T, h *MemberConfigHandler) string {
-	t.Helper()
-	rec := httptest.NewRecorder()
-	h.getConfig(rec, adminCaller(codingCliRequest(http.MethodGet, "/api/members/pi-lab-w1/config", "", "name", "pi-lab-w1")))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET config status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	var st runtimeconfig.ConfigState
-	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
-		t.Fatalf("decode config: %v", err)
-	}
-	return st.Rev
-}
 
 const dshTurnTimeoutYAML = `apiVersion: agentteams.io/v1beta1
 kind: MemberRuntimeConfig
@@ -145,7 +110,7 @@ func TestMirrorDSHTurnTimeoutEnv(t *testing.T) {
 
 // piMirrorRig builds the headless Pi handler plus its write-plane manager with
 // either the fixture document or a caller-supplied document.
-func piMirrorRig(t *testing.T, document string) (*MemberConfigHandler, *v1beta1.Worker, *pi.ConfigManager, *runtimeconfig.Registry) {
+func piMirrorRig(t *testing.T, document string) (*MemberConfigHandler, *v1beta1.Worker, *pi.ConfigManager) {
 	t.Helper()
 	store := ossfake.NewMemory()
 	if err := store.PutObject(context.Background(), "agents/pi-lab-w1/runtime/runtime.yaml", []byte(document)); err != nil {
@@ -165,7 +130,7 @@ func piMirrorRig(t *testing.T, document string) (*MemberConfigHandler, *v1beta1.
 	if err := k8s.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "pi-lab-w1"}, live); err != nil {
 		t.Fatal(err)
 	}
-	return h, live, mgr, reg
+	return h, live, mgr
 }
 
 // TestMirrorPiUnrelatedWriteDoesNotPinGateway guards the B1 correctness fix:
@@ -173,7 +138,7 @@ func piMirrorRig(t *testing.T, document string) (*MemberConfigHandler, *v1beta1.
 // the agentteams.io/model-gateway-url annotation, which would shadow later
 // provider changes from the unified model selector.
 func TestMirrorPiUnrelatedWriteDoesNotPinGateway(t *testing.T) {
-	h, worker, mgr, _ := piMirrorRig(t, headlessRuntimeYAML)
+	h, worker, mgr := piMirrorRig(t, headlessRuntimeYAML)
 	if err := h.mirrorHeadlessRuntimeConfig(context.Background(), worker, backend.RuntimePI, mgr, []string{"settings.defaultTools"},
 		map[string]any{"settings": map[string]any{"defaultTools": []any{"read"}}}); err != nil {
 		t.Fatalf("mirror: %v", err)
@@ -203,7 +168,7 @@ func TestMirrorPiUnrelatedWriteDoesNotPinGateway(t *testing.T) {
 // desired.mcpServers, and the reconcile renders that projection from the
 // Worker spec, so mcp.servers must be mirrored there durably.
 func TestMirrorPiMCPToWorkerSpec(t *testing.T) {
-	h, worker, mgr, _ := piMirrorRig(t, headlessRuntimeYAML)
+	h, worker, mgr := piMirrorRig(t, headlessRuntimeYAML)
 	err := h.mirrorHeadlessRuntimeConfig(context.Background(), worker, backend.RuntimePI, mgr, []string{"mcp.servers"},
 		map[string]any{"mcp": map[string]any{"servers": map[string]any{
 			"docs": map[string]any{"url": "https://mcp.example:8443", "transport": "streamable-http"},
@@ -224,7 +189,7 @@ func TestMirrorPiModelCapabilityEnv(t *testing.T) {
 		"    gatewayUrl: https://gateway.example:7113\n",
 		"    gatewayUrl: https://gateway.example:7113\n    wire: openai-responses\n    maxTokens: 8192\n", 1)
 	document += "  pi:\n    packageOpTimeoutSeconds: 900\n"
-	h, worker, mgr, _ := piMirrorRig(t, document)
+	h, worker, mgr := piMirrorRig(t, document)
 	if err := h.mirrorHeadlessRuntimeConfig(context.Background(), worker, backend.RuntimePI, mgr, nil, map[string]any{}); err != nil {
 		t.Fatalf("mirror: %v", err)
 	}

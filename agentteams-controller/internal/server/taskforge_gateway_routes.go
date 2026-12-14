@@ -24,6 +24,8 @@ func taskForgeClaims(c *authpkg.CallerIdentity, r *http.Request, audience string
 		actorType = taskforge.ActorLeader
 	case authpkg.RoleWorker:
 		actorType = taskforge.ActorWorker
+	case authpkg.RoleExternalAgent:
+		actorType = taskforge.ActorExternal
 	}
 	actorID := c.WorkerName
 	if actorID == "" {
@@ -40,6 +42,8 @@ func taskForgeClaims(c *authpkg.CallerIdentity, r *http.Request, audience string
 	teamID := c.Team
 	if teamID == "" && c.Role == authpkg.RoleHuman && len(c.Teams) > 0 {
 		teamID = strings.Join(c.Teams, ",")
+	} else if teamID == "" && c.Role == authpkg.RoleExternalAgent && len(c.Teams) == 1 {
+		teamID = c.Teams[0]
 	}
 	projectUID := r.URL.Query().Get("project_uid")
 	if projectUID == "" {
@@ -47,6 +51,7 @@ func taskForgeClaims(c *authpkg.CallerIdentity, r *http.Request, audience string
 	}
 	return taskforge.Claims{
 		ActorType: actorType, ActorID: actorID, TeamID: teamID,
+		OnBehalfOf: c.OnBehalfOf,
 		ProjectUID: projectUID, Audience: audience,
 		RequestID: r.Header.Get("X-Request-Id"), TraceID: r.Header.Get("X-Trace-Id"),
 		IssuedAt: time.Now().Unix(),
@@ -97,15 +102,15 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 	if ownsLegacy {
 		reg("GET /api/v1/tasks/{id}", authpkg.ActionGet, "task", id)
 		regReceipt("POST /api/v1/tasks/{id}/submit", authpkg.ActionUpdate, id, "submit")
-		regReceipt("POST /api/v1/tasks/{id}/complete", authpkg.ActionUpdate, id, "complete")
-		regReceipt("POST /api/v1/tasks/{id}/accept", authpkg.ActionUpdate, id, "accept")
-		regReceipt("POST /api/v1/tasks/{id}/reject", authpkg.ActionUpdate, id, "reject")
-		reg("POST /api/v1/tasks/{id}/cancel", authpkg.ActionUpdate, "task", id)
+		regReceipt("POST /api/v1/tasks/{id}/complete", authpkg.ActionTaskApprove, id, "complete")
+		regReceipt("POST /api/v1/tasks/{id}/accept", authpkg.ActionTaskApprove, id, "accept")
+		regReceipt("POST /api/v1/tasks/{id}/reject", authpkg.ActionTaskApprove, id, "reject")
+		reg("POST /api/v1/tasks/{id}/cancel", authpkg.ActionTaskApprove, "task", id)
 	}
 	reg("POST /api/v1/tasks/{id}/claim", authpkg.ActionUpdate, "task", id)
 	reg("POST /api/v1/tasks/{id}/block", authpkg.ActionUpdate, "task", id)
-	reg("POST /api/v1/tasks/{id}/unblock", authpkg.ActionUpdate, "task", id)
-	reg("POST /api/v1/tasks/{id}/approvals", authpkg.ActionUpdate, "task", id)
+	reg("POST /api/v1/tasks/{id}/unblock", authpkg.ActionTaskApprove, "task", id)
+	reg("POST /api/v1/tasks/{id}/approvals", authpkg.ActionTaskApprove, "task", id)
 	reg("POST /api/v1/tasks/{id}/checkpoints", authpkg.ActionUpdate, "checkpoint", id)
 	reg("GET /api/v1/tasks/{id}/checkpoints/{cid}", authpkg.ActionGet, "checkpoint", id)
 	reg("POST /api/v1/tasks/{id}/checkpoints/{cid}", authpkg.ActionUpdate, "checkpoint", id)
@@ -117,8 +122,8 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 	// The gateway forward (taskforge.Gateway handler) targets the service
 	// internal resolve endpoint and preserves the caller claims, so the
 	// service-side human-actor requirement is enforced end to end.
-	reg("POST /api/v1/tasks/{id}/attention/resolve", authpkg.ActionUpdate, "task", id)
-	reg("POST /api/v1/tasks/{id}/reviews", authpkg.ActionUpdate, "task", id)
+	reg("POST /api/v1/tasks/{id}/attention/resolve", authpkg.ActionTaskApprove, "task", id)
+	reg("POST /api/v1/tasks/{id}/reviews", authpkg.ActionTaskApprove, "task", id)
 	reg("GET /api/v1/tasks/{id}/reviews", authpkg.ActionGet, "task", id)
 	// restore is a sensitive action gated by the approvals surface; the
 	// controller-side gate therefore maps it to the delete action so only
@@ -275,14 +280,14 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 		// task checklist + review-gate + reopen (/ parity).
 		reg("POST /api/v1/tasks/{id}/checklist", authpkg.ActionUpdate, "task", id)
 		reg("GET /api/v1/tasks/{id}/checklist", authpkg.ActionGet, "task", id)
-		reg("PUT /api/v1/tasks/{id}/review-gate", authpkg.ActionUpdate, "task", id)
-		reg("POST /api/v1/tasks/{id}/review-gate/start", authpkg.ActionUpdate, "task", id)
-		reg("POST /api/v1/tasks/{id}/review-gate/votes", authpkg.ActionUpdate, "task", id)
-		reg("POST /api/v1/tasks/{id}/review-gate/decide", authpkg.ActionUpdate, "task", id)
+		reg("PUT /api/v1/tasks/{id}/review-gate", authpkg.ActionTaskApprove, "task", id)
+		reg("POST /api/v1/tasks/{id}/review-gate/start", authpkg.ActionTaskApprove, "task", id)
+		reg("POST /api/v1/tasks/{id}/review-gate/votes", authpkg.ActionTaskApprove, "task", id)
+		reg("POST /api/v1/tasks/{id}/review-gate/decide", authpkg.ActionTaskApprove, "task", id)
 		reg("GET /api/v1/tasks/{id}/review-gate", authpkg.ActionGet, "task", id)
 		reg("POST /api/v1/tasks/{id}/reopen", authpkg.ActionUpdate, "task", id)
 	}
-	reg("POST /api/v1/approvals/{id}", authpkg.ActionUpdate, "task", id)
+	reg("POST /api/v1/approvals/{id}", authpkg.ActionTaskApprove, "task", id)
 	reg("GET /api/v1/runner-modules/taskforge/status", authpkg.ActionGet, "runner-module", nil)
 	reg("POST /api/v1/runner-modules/taskforge/update", authpkg.ActionUpdate, "runner-module", nil)
 	reg("GET /api/v1/config/providers", authpkg.ActionList, "config", nil)

@@ -259,7 +259,7 @@ func (h *ProjectHandler) GetTaskTraces(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if caller.Role != authpkg.RoleManager && caller.Role != authpkg.RoleAdmin && caller.Role != authpkg.RoleTeamLeader &&
-		caller.Role != authpkg.RoleHuman && caller.Role != authpkg.RoleWorker {
+		caller.Role != authpkg.RoleHuman && caller.Role != authpkg.RoleWorker && caller.Role != authpkg.RoleExternalAgent {
 		httputil.WriteError(w, 403, "role cannot read task traces")
 		return
 	}

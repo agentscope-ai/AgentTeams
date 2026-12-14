@@ -598,18 +598,11 @@ func (c *HigressClient) EnsureAIProvider(ctx context.Context, req AIProviderRequ
 	if req.Raw != nil {
 		body["rawConfigs"] = req.Raw
 	}
-	if req.Raw != nil && req.Raw["openaiCustomServiceName"] != nil {
-		return c.ensureCustomEndpointResource(ctx, "/v1/ai/providers", req.Name, body)
-	}
-
-	_, sc, err := c.doJSON(ctx, http.MethodPost, "/v1/ai/providers", body)
-	if err != nil {
-		return fmt.Errorf("ensure AI provider %s: %w", req.Name, err)
-	}
-	if sc == 200 || sc == 201 || sc == 409 {
-		return nil
-	}
-	return fmt.Errorf("ensure AI provider %s: HTTP %d", req.Name, sc)
+	// Console 2.2.6+ makes POST /v1/ai/providers create-only (409 when the
+	// provider already exists). Route every provider through the upsert path so
+	// bootstrap/restart still repairs an existing provider with the current
+	// tokens and rawConfigs, as the pre-2.2.6 POST-as-upsert behavior did.
+	return c.ensureCustomEndpointResource(ctx, "/v1/ai/providers", req.Name, body)
 }
 
 func (c *HigressClient) EnsureStreamIdleTimeout(ctx context.Context, seconds int) error {

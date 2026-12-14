@@ -22,6 +22,6 @@ maintainers:
 
 dependencies:
   - name: higress
-    version: "2.2.5"
+    version: "2.2.8"
     repository: "https://higress.io/helm-charts"
     condition: gateway.higress.enabled

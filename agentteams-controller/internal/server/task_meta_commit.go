@@ -244,7 +244,7 @@ func (h *ProjectHandler) resolveTaskMetaCommitKey(
 				writeError(w, http.StatusForbidden, "worker can only commit the meta of a task in its own team")
 				return "", "", false
 			}
-		case authpkg.RoleTeamLeader, authpkg.RoleHuman:
+		case authpkg.RoleTeamLeader, authpkg.RoleHuman, authpkg.RoleExternalAgent:
 			if err := h.checkProjectAccess(caller, team, crToEffective); err != nil {
 				if _, denied := err.(*accessDeniedError); denied {
 					writeError(w, http.StatusNotFound, "task not found")

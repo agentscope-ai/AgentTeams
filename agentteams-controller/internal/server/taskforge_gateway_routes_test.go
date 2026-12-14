@@ -197,6 +197,8 @@ func TestTaskForgeClaimsDerivation(t *testing.T) {
 		{"L1 human admin attested", &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "h1", HumanPermissionLevel: 1}, taskforge.ActorSystem, "h1", "", true},
 		{"L2 human NOT attested", &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "l2t", HumanPermissionLevel: 2, Teams: []string{"deepteam"}}, taskforge.ActorHuman, "l2t", "deepteam", false},
 		{"L3 human NOT attested", &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "l3t", HumanPermissionLevel: 3, AccessibleWorkers: []string{"w9"}}, taskforge.ActorHuman, "l3t", "", false},
+		{"external single-team assistant", &authpkg.CallerIdentity{Role: authpkg.RoleExternalAgent, Username: "assistant", Teams: []string{"team-a"}, OwnerHuman: "alice", OnBehalfOf: "alice"}, taskforge.ActorExternal, "assistant", "team-a", false},
+		{"external multi-team assistant unscoped", &authpkg.CallerIdentity{Role: authpkg.RoleExternalAgent, Username: "assistant", Teams: []string{"team-a", "team-b"}, OwnerHuman: "alice", OnBehalfOf: "alice"}, taskforge.ActorExternal, "assistant", "", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -212,6 +214,12 @@ func TestTaskForgeClaimsDerivation(t *testing.T) {
 			}
 			if got.RequestID != "req-1" || got.TraceID != "trace-1" {
 				t.Fatalf("request/trace = %q/%q", got.RequestID, got.TraceID)
+			}
+			if got.OnBehalfOf != tc.caller.OnBehalfOf {
+				t.Fatalf("on_behalf_of = %q, want %q", got.OnBehalfOf, tc.caller.OnBehalfOf)
+			}
+			if tc.caller.Role == authpkg.RoleExternalAgent && got.Human {
+				t.Fatalf("external assistant claims must not carry Human=true")
 			}
 		})
 	}

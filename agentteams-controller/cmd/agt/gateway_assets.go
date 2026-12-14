@@ -97,6 +97,10 @@ func gatewayCmd() *cobra.Command {
 				}
 				fmt.Fprintln(cmd.OutOrStdout(), string(data))
 				if result, ok := result.(map[string]any); ok && result["success"] == false {
+					if action == "verify" && kind == "models" && worker == "" {
+						cmd.SilenceUsage = true
+						return fmt.Errorf("model connection verification failed at the gateway. Report the failed check and stop. Do not infer a cause, change the connection, or request credentials in chat")
+					}
 					return fmt.Errorf("gateway operation did not succeed; inspect the result and retry, do not bypass permissions via Agent CR")
 				}
 				return nil

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -66,5 +67,25 @@ func TestSecureInputCLI(t *testing.T) {
 	}
 	if !bytes.Contains(hint.Bytes(), []byte("not delivered")) {
 		t.Fatal("missing delivery instructions")
+	}
+}
+
+func TestFailedModelVerificationDoesNotSuggestRetry(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"success":false}`))
+	}))
+	defer server.Close()
+	t.Setenv("AGENTTEAMS_CONTROLLER_URL", server.URL)
+	cmd := newRootCommand("agt")
+	cmd.SetArgs([]string{"gateway", "models", "verify", "demo", "--model", "test-model"})
+	var output bytes.Buffer
+	cmd.SetOut(&output)
+	cmd.SetErr(&output)
+	err := cmd.Execute()
+	if strings.Contains(output.String(), "Usage:") {
+		t.Fatal("a failed probe must not be reported as a CLI usage error")
+	}
+	if err == nil || !strings.Contains(err.Error(), "verification failed") || strings.Contains(err.Error(), "retry") {
+		t.Fatalf("expected a terminal verification failure, got %v", err)
 	}
 }

@@ -20,7 +20,7 @@ spec:
           properties:
             spec:
               type: object
-              required: [name]
+              required: [name, ownerHuman]
               properties:
                 name:
                   type: string
@@ -35,10 +35,20 @@ spec:
                 team:
                   type: string
                   description: Target team whose shared room the agent joins on exchange.
+                ownerHuman:
+                  type: string
+                  minLength: 1
+                  description: Human CR this external agent is bound to. The agent keeps its own Matrix identity and receives only a delegated subset of the owner's team scope.
+                delegatedTeams:
+                  type: array
+                  maxItems: 64
+                  description: Optional subset of the owner's accessible teams delegated to this agent. Empty delegates all of the owner's accessible teams; effective scope is always intersected with the owner's current teams.
+                  items:
+                    type: string
                 role:
                   type: string
                   enum: [worker, assistant]
-                  description: worker is the Phase 1 effective role; assistant is a reserved slot.
+                  description: worker or assistant; both receive the least-privilege external-agent platform identity. Assistant is the owner-bound voice.
                 matrixHandle:
                   type: string
                   description: Matrix user localpart registered at exchange time.

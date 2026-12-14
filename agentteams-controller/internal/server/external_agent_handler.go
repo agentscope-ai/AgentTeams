@@ -125,12 +125,14 @@ func writeExternalAgentError(w http.ResponseWriter, code int, msg string) {
 func (h *ExternalAgentHandler) CreateExternalAgent(w http.ResponseWriter, r *http.Request) {
 	logger := log.FromContext(r.Context())
 	var req struct {
-		Name         string `json:"name"`
-		Runtime      string `json:"runtime,omitempty"`
-		Team         string `json:"team,omitempty"`
-		Role         string `json:"role,omitempty"`
-		MatrixHandle string `json:"matrixHandle,omitempty"`
-		DisplayName  string `json:"displayName,omitempty"`
+		Name           string   `json:"name"`
+		Runtime        string   `json:"runtime,omitempty"`
+		Team           string   `json:"team,omitempty"`
+		Role           string   `json:"role,omitempty"`
+		OwnerHuman     string   `json:"ownerHuman"`
+		DelegatedTeams []string `json:"delegatedTeams,omitempty"`
+		MatrixHandle   string   `json:"matrixHandle,omitempty"`
+		DisplayName    string   `json:"displayName,omitempty"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, externalAgentRequestBodyLimit)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -144,7 +146,9 @@ func (h *ExternalAgentHandler) CreateExternalAgent(w http.ResponseWriter, r *htt
 		return
 	}
 	if req.Role == "" {
-		req.Role = v1beta1.ExternalAgentRoleWorker
+		// The decided identity model for externally managed agents is an
+		// owner-bound assistant voice; worker remains an accepted slot.
+		req.Role = v1beta1.ExternalAgentRoleAssistant
 	}
 	if req.Role != v1beta1.ExternalAgentRoleWorker && req.Role != v1beta1.ExternalAgentRoleAssistant {
 		writeExternalAgentError(w, http.StatusBadRequest, "role must be worker or assistant")
@@ -158,17 +162,74 @@ func (h *ExternalAgentHandler) CreateExternalAgent(w http.ResponseWriter, r *htt
 		writeExternalAgentError(w, http.StatusBadRequest, "matrixHandle must be 1-64 chars of [a-z0-9._-] starting with [a-z0-9]")
 		return
 	}
+	req.OwnerHuman = strings.TrimSpace(req.OwnerHuman)
+	if req.OwnerHuman == "" {
+		writeExternalAgentError(w, http.StatusBadRequest, "ownerHuman is required")
+		return
+	}
+	var owner v1beta1.Human
+	if err := h.client.Get(r.Context(), types.NamespacedName{Name: req.OwnerHuman, Namespace: h.namespace}, &owner); err != nil {
+		if apierrors.IsNotFound(err) {
+			writeExternalAgentError(w, http.StatusBadRequest, "ownerHuman must reference an existing Human")
+			return
+		}
+		logger.Error(err, "get external agent owner human", "owner", req.OwnerHuman)
+		writeExternalAgentError(w, http.StatusInternalServerError, "owner validation failed")
+		return
+	}
+	if !owner.DeletionTimestamp.IsZero() {
+		writeExternalAgentError(w, http.StatusBadRequest, "ownerHuman is being deleted")
+		return
+	}
+	if owner.Spec.PermissionLevel != 1 && owner.Spec.PermissionLevel != 2 {
+		writeExternalAgentError(w, http.StatusBadRequest, "ownerHuman must be an L1 admin or L2 team human")
+		return
+	}
+	if len(req.DelegatedTeams) > 64 {
+		writeExternalAgentError(w, http.StatusBadRequest, "delegatedTeams must contain at most 64 teams")
+		return
+	}
+	ownerTeams, err := authpkg.HumanAccessibleTeams(r.Context(), h.client, h.namespace, &owner)
+	if err != nil {
+		logger.Error(err, "resolve external agent owner team scope", "owner", req.OwnerHuman)
+		writeExternalAgentError(w, http.StatusInternalServerError, "owner scope validation failed")
+		return
+	}
+	ownerTeamSet := make(map[string]struct{}, len(ownerTeams))
+	for _, team := range ownerTeams {
+		ownerTeamSet[team] = struct{}{}
+	}
+	delegated := make([]string, 0, len(req.DelegatedTeams))
+	seenDelegated := make(map[string]struct{}, len(req.DelegatedTeams))
+	for _, team := range req.DelegatedTeams {
+		team = strings.TrimSpace(team)
+		if team == "" {
+			writeExternalAgentError(w, http.StatusBadRequest, "delegatedTeams entries must not be empty")
+			return
+		}
+		if _, ok := ownerTeamSet[team]; !ok {
+			writeExternalAgentError(w, http.StatusBadRequest, "delegatedTeams must be a subset of the owner's accessible teams")
+			return
+		}
+		if _, ok := seenDelegated[team]; ok {
+			continue
+		}
+		seenDelegated[team] = struct{}{}
+		delegated = append(delegated, team)
+	}
 
 	obj := &v1beta1.ExternalAgent{
 		ObjectMeta: metav1.ObjectMeta{Name: req.Name, Namespace: h.namespace},
 		Spec: v1beta1.ExternalAgentSpec{
-			Name:         req.Name,
-			Type:         v1beta1.ExternalAgentTypeExternal,
-			Runtime:      req.Runtime,
-			Team:         req.Team,
-			Role:         req.Role,
-			MatrixHandle: req.MatrixHandle,
-			DisplayName:  req.DisplayName,
+			Name:           req.Name,
+			Type:           v1beta1.ExternalAgentTypeExternal,
+			Runtime:        req.Runtime,
+			Team:           req.Team,
+			Role:           req.Role,
+			OwnerHuman:     req.OwnerHuman,
+			DelegatedTeams: delegated,
+			MatrixHandle:   req.MatrixHandle,
+			DisplayName:    req.DisplayName,
 		},
 		Status: v1beta1.ExternalAgentStatus{Status: v1beta1.ExternalAgentStatusUnbound},
 	}
@@ -739,6 +800,7 @@ func (h *ExternalAgentHandler) RevokeJoin(w http.ResponseWriter, r *http.Request
 	h.recordAudit(r.Context(), audit.Event{
 		Who:        agent.Name,
 		Role:       "external",
+		OnBehalfOf: agent.Spec.OwnerHuman,
 		Target:     agent.Name,
 		TargetTeam: agent.Spec.Team,
 		Action:     "external_agent_revoke",
@@ -1209,26 +1271,29 @@ func stateIndex(agent *v1beta1.ExternalAgent, codeHash string) int {
 
 func externalAgentResponse(obj *v1beta1.ExternalAgent) map[string]interface{} {
 	return map[string]interface{}{
-		"id":           obj.Name,
-		"name":         obj.Spec.Name,
-		"type":         obj.Spec.Type,
-		"runtime":      obj.Spec.Runtime,
-		"team":         obj.Spec.Team,
-		"role":         obj.Spec.Role,
-		"matrixHandle": obj.Spec.MatrixHandle,
-		"displayName":  obj.Spec.DisplayName,
-		"status":       obj.Status.Status,
-		"matrixUserId": obj.Status.MatrixUserID,
-		"createdAt":    obj.CreationTimestamp.UTC().Format(time.RFC3339),
+		"id":             obj.Name,
+		"name":           obj.Spec.Name,
+		"type":           obj.Spec.Type,
+		"runtime":        obj.Spec.Runtime,
+		"team":           obj.Spec.Team,
+		"role":           obj.Spec.Role,
+		"ownerHuman":     obj.Spec.OwnerHuman,
+		"delegatedTeams": obj.Spec.DelegatedTeams,
+		"matrixHandle":   obj.Spec.MatrixHandle,
+		"displayName":    obj.Spec.DisplayName,
+		"status":         obj.Status.Status,
+		"matrixUserId":   obj.Status.MatrixUserID,
+		"createdAt":      obj.CreationTimestamp.UTC().Format(time.RFC3339),
 	}
 }
 
 func externalAgentSummary(spec v1beta1.ExternalAgentSpec) map[string]string {
 	return map[string]string{
-		"id":   spec.Name,
-		"name": spec.Name,
-		"team": spec.Team,
-		"role": spec.Role,
+		"id":         spec.Name,
+		"name":       spec.Name,
+		"team":       spec.Team,
+		"role":       spec.Role,
+		"ownerHuman": spec.OwnerHuman,
 	}
 }
 

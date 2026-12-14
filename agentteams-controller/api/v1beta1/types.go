@@ -565,6 +565,15 @@ type TeamSpec struct {
 	// +kubebuilder:validation:MaxItems=128
 	WorkerMembers []TeamWorkerRef `json:"workerMembers,omitempty"`
 
+	// ExternalAgentMembers references existing ExternalAgent CRs as
+	// externally managed team members. They have no platform container;
+	// the TeamReconciler reconciles their room membership and status from
+	// the ExternalAgent binding lifecycle. Names must not collide with
+	// workerMembers (assigned_to is one namespace) and each referenced
+	// ExternalAgent must declare this Team in spec.team.
+	// +kubebuilder:validation:MaxItems=128
+	ExternalAgentMembers []TeamExternalAgentRef `json:"externalAgentMembers,omitempty"`
+
 	// AllowLeaderPromptEdit permits authorized human requests to the current
 	// Team Leader to edit its own prompt or a Worker prompt in this Team.
 	// Default false.
@@ -617,6 +626,18 @@ type TeamWorkerRef struct {
 	// Role is this member's role within the team: "team_leader" or "worker".
 	// +kubebuilder:validation:Enum=team_leader;worker
 	Role string `json:"role"`
+}
+
+// TeamExternalAgentRef references an existing ExternalAgent CR as a
+// container-less team member. Role mirrors the agent's voice slot ("worker"
+// or the owner-bound "assistant"); it does not grant platform-admin rights.
+type TeamExternalAgentRef struct {
+	// Name is the metadata.name of the referenced ExternalAgent CR.
+	// +kubebuilder:validation:MaxLength=253
+	Name string `json:"name"`
+	// Role is this member's role within the team: "worker" or "assistant".
+	// +kubebuilder:validation:Enum=worker;assistant
+	Role string `json:"role,omitempty"`
 }
 
 // AllowsLeaderPromptEdit checks current declarative membership for a request
@@ -703,12 +724,21 @@ type TeamMemberStatus struct {
 	// Team.Spec.WorkerMembers. Uniquely identifies the entry within
 	// Team.Status.Members.
 	Name string `json:"name"`
+	// Kind distinguishes platform workers from externally managed agents.
+	// Empty is treated as "worker" for backwards compatibility.
+	Kind string `json:"kind,omitempty"`
 	// RuntimeName is the member's runtime identity key (Matrix localpart,
 	// OSS path key, room alias key). Empty falls back to Name.
 	RuntimeName string `json:"runtimeName,omitempty"`
 	// Role is "team_leader" or "worker". Mirrors MemberContext.Role and the
 	// synthesized WorkerResponse.Role exposed via /api/v1/workers/<name>.
 	Role string `json:"role,omitempty"`
+	// OwnerHuman is the Human CR that owns an external agent member. Empty
+	// for platform workers.
+	OwnerHuman string `json:"ownerHuman,omitempty"`
+	// BindingStatus mirrors an external agent's binding lifecycle
+	// (unbound/bound/revoked). Empty for platform workers.
+	BindingStatus string `json:"bindingStatus,omitempty"`
 	// RoomID is the member's personal communication room with the Manager —
 	// same semantic as Worker.Status.RoomID for standalone workers. Distinct
 	// from Team.Status.TeamRoomID (shared team room) and

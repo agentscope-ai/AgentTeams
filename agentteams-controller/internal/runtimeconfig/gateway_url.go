@@ -39,6 +39,32 @@ func ParseGatewayURL(raw string) (*url.URL, error) {
 	return parsed, nil
 }
 
+// ValidateGatewayOverride validates a submitted gateway base URL override and
+// enforces the invariant that an override may change the path but never the
+// origin of the gateway the Controller resolved for the member.
+//
+// currentRaw is the stored desired.model.gatewayUrl (empty when no override is
+// set). A non-empty current value that does not parse is rejected instead of
+// skipping the origin comparison: an unparseable current value cannot be
+// proven to share the submitted origin, so the write fails closed.
+func ValidateGatewayOverride(currentRaw, submitted string) (*url.URL, error) {
+	parsed, err := ParseGatewayURL(submitted)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(currentRaw) == "" {
+		return parsed, nil
+	}
+	current, err := ParseGatewayURL(currentRaw)
+	if err != nil {
+		return nil, fmt.Errorf("stored gateway URL is malformed (%v); refusing to change the gateway origin", err)
+	}
+	if !SameGatewayOrigin(current, parsed) {
+		return nil, fmt.Errorf("must share the current gateway origin %s; change the model provider in the unified model selector to change gateways", GatewayOrigin(current))
+	}
+	return parsed, nil
+}
+
 // SameGatewayOrigin reports whether two absolute gateway URLs address the same
 // scheme, host and port (default ports included). The override may change the
 // path, never where the gateway key is sent.

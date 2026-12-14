@@ -420,7 +420,7 @@ func applyRuntimeLimit(doc map[string]any, path string, value any, minimum, maxi
 	if number < minimum || number > maximum {
 		return false, "", fmt.Errorf("must be between %d and %d", minimum, maximum)
 	}
-	setPath(doc, path, number)
+	runtimeconfig.SetPath(doc, path, number)
 	return true, "", nil
 }
 
@@ -428,14 +428,14 @@ func applyRuntimeLimit(doc map[string]any, path string, value any, minimum, maxi
 // the runtime falls back to its own default.
 func applyOptionalBool(doc map[string]any, path string, value any) (bool, string, error) {
 	if value == nil {
-		deletePath(doc, path)
+		runtimeconfig.DeletePath(doc, path)
 		return true, "", nil
 	}
 	enabled, ok := value.(bool)
 	if !ok {
 		return false, "", fmt.Errorf("must be a boolean")
 	}
-	setPath(doc, path, enabled)
+	runtimeconfig.SetPath(doc, path, enabled)
 	return true, "", nil
 }
 
@@ -444,7 +444,7 @@ func applyOptionalBool(doc map[string]any, path string, value any) (bool, string
 // removed by a caller-specific rule.
 func applyOptionalInt(doc map[string]any, path string, value any, minimum, maximum int) (bool, string, error) {
 	if value == nil {
-		deletePath(doc, path)
+		runtimeconfig.DeletePath(doc, path)
 		return true, "", nil
 	}
 	number, ok := numericValue(value)
@@ -454,7 +454,7 @@ func applyOptionalInt(doc map[string]any, path string, value any, minimum, maxim
 	if number < minimum || number > maximum {
 		return false, "", fmt.Errorf("must be between %d and %d", minimum, maximum)
 	}
-	setPath(doc, path, number)
+	runtimeconfig.SetPath(doc, path, number)
 	return true, "", nil
 }
 
@@ -525,7 +525,7 @@ func applyKey(doc map[string]any, key string, value any) (bool, string, error) {
 		if !ok || strings.TrimSpace(s) == "" {
 			return false, "", fmt.Errorf("must be a non-empty string")
 		}
-		setPath(doc, "desired.model.model", s)
+		runtimeconfig.SetPath(doc, "desired.model.model", s)
 		return true, "", nil
 	case KeyModelBaseURL:
 		s, ok := value.(string)
@@ -534,23 +534,18 @@ func applyKey(doc map[string]any, key string, value any) (bool, string, error) {
 		}
 		s = strings.TrimSpace(s)
 		if s == "" {
-			deletePath(doc, "desired.model.gatewayUrl")
+			runtimeconfig.DeletePath(doc, "desired.model.gatewayUrl")
 			return true, "", nil
-		}
-		parsed, err := runtimeconfig.ParseGatewayURL(s)
-		if err != nil {
-			return false, "", err
 		}
 		// The worker sends its Controller-issued gateway key to this endpoint,
 		// so the escape hatch may change the path, never the origin of the
 		// gateway the Controller resolved for the member. Moving to another
 		// gateway host is a provider-route change (unified model selector).
-		if current, ok := stringAt(doc, "desired", "model", "gatewayUrl"); ok && strings.TrimSpace(current) != "" {
-			if cur, curErr := runtimeconfig.ParseGatewayURL(current); curErr == nil && !runtimeconfig.SameGatewayOrigin(cur, parsed) {
-				return false, "", fmt.Errorf("must share the current gateway origin %s; change the model provider in the unified model selector to change gateways", runtimeconfig.GatewayOrigin(cur))
-			}
+		current, _ := runtimeconfig.StringAt(doc, "desired", "model", "gatewayUrl")
+		if _, err := runtimeconfig.ValidateGatewayOverride(current, s); err != nil {
+			return false, "", err
 		}
-		setPath(doc, "desired.model.gatewayUrl", s)
+		runtimeconfig.SetPath(doc, "desired.model.gatewayUrl", s)
 		return true, "", nil
 	case KeyModelWire:
 		s, ok := value.(string)
@@ -561,17 +556,17 @@ func applyKey(doc map[string]any, key string, value any) (bool, string, error) {
 		if s != "openai-completions" && s != "openai-responses" {
 			return false, "", fmt.Errorf("must be one of openai-completions, openai-responses")
 		}
-		setPath(doc, "desired.model.wire", s)
+		runtimeconfig.SetPath(doc, "desired.model.wire", s)
 		return true, "", nil
 	case KeyModelMaxTokens:
 		if value == nil {
-			deletePath(doc, "desired.model.maxTokens")
+			runtimeconfig.DeletePath(doc, "desired.model.maxTokens")
 			return true, "", nil
 		}
 		return applyRuntimeLimit(doc, "desired.model.maxTokens", value, 1, 131072)
 	case KeyModelContextWindow:
 		if value == nil {
-			deletePath(doc, "desired.model.contextWindow")
+			runtimeconfig.DeletePath(doc, "desired.model.contextWindow")
 			return true, "", nil
 		}
 		number, ok := numericValue(value)
@@ -582,36 +577,36 @@ func applyKey(doc map[string]any, key string, value any) (bool, string, error) {
 			return false, "", fmt.Errorf("must be between 0 and 10000000")
 		}
 		if number == 0 {
-			deletePath(doc, "desired.model.contextWindow")
+			runtimeconfig.DeletePath(doc, "desired.model.contextWindow")
 			return true, "", nil
 		}
-		setPath(doc, "desired.model.contextWindow", number)
+		runtimeconfig.SetPath(doc, "desired.model.contextWindow", number)
 		return true, "", nil
 	case KeyModelReasoning:
 		if value == nil {
-			deletePath(doc, "desired.model.reasoning")
+			runtimeconfig.DeletePath(doc, "desired.model.reasoning")
 			return true, "", nil
 		}
 		enabled, ok := value.(bool)
 		if !ok {
 			return false, "", fmt.Errorf("must be a boolean")
 		}
-		setPath(doc, "desired.model.reasoning", enabled)
+		runtimeconfig.SetPath(doc, "desired.model.reasoning", enabled)
 		return true, "", nil
 	case KeySettingsDefaultTools:
 		if value == nil {
-			deletePath(doc, "desired.pi.settings.defaultTools")
+			runtimeconfig.DeletePath(doc, "desired.pi.settings.defaultTools")
 			return true, "", nil
 		}
 		tools, err := toolListFromValue(value)
 		if err != nil {
 			return false, "", err
 		}
-		setPath(doc, "desired.pi.settings.defaultTools", tools)
+		runtimeconfig.SetPath(doc, "desired.pi.settings.defaultTools", tools)
 		return true, "", nil
 	case KeySettingsDefaultThinkingLevel:
 		if value == nil {
-			deletePath(doc, "desired.pi.settings.defaultThinkingLevel")
+			runtimeconfig.DeletePath(doc, "desired.pi.settings.defaultThinkingLevel")
 			return true, "", nil
 		}
 		s, ok := value.(string)
@@ -620,13 +615,13 @@ func applyKey(doc map[string]any, key string, value any) (bool, string, error) {
 		}
 		s = strings.TrimSpace(s)
 		if s == "" {
-			deletePath(doc, "desired.pi.settings.defaultThinkingLevel")
+			runtimeconfig.DeletePath(doc, "desired.pi.settings.defaultThinkingLevel")
 			return true, "", nil
 		}
 		if !validThinkingLevel(s) {
 			return false, "", fmt.Errorf("must be one of off, minimal, low, medium, high, xhigh, max")
 		}
-		setPath(doc, "desired.pi.settings.defaultThinkingLevel", s)
+		runtimeconfig.SetPath(doc, "desired.pi.settings.defaultThinkingLevel", s)
 		return true, "", nil
 	case KeySettingsCompactionEnabled:
 		return applyOptionalBool(doc, "desired.pi.settings.compaction.enabled", value)
@@ -645,7 +640,7 @@ func applyKey(doc map[string]any, key string, value any) (bool, string, error) {
 		if err != nil {
 			return false, "", err
 		}
-		setPath(doc, "desired.mcpServers", servers)
+		runtimeconfig.SetPath(doc, "desired.mcpServers", servers)
 		return true, "", nil
 	case KeyRuntimeMaxRoomProcesses:
 		return applyRuntimeLimit(doc, "desired.pi.maxRoomProcesses", value, 1, 64)
@@ -657,7 +652,7 @@ func applyKey(doc map[string]any, key string, value any) (bool, string, error) {
 		return applyRuntimeLimit(doc, "desired.pi.mirrorIntervalSeconds", value, 5, 3600)
 	case KeyRuntimePackageOpTimeoutSeconds:
 		if value == nil {
-			deletePath(doc, "desired.pi.packageOpTimeoutSeconds")
+			runtimeconfig.DeletePath(doc, "desired.pi.packageOpTimeoutSeconds")
 			return true, "", nil
 		}
 		return applyRuntimeLimit(doc, "desired.pi.packageOpTimeoutSeconds", value, 60, 86400)
@@ -875,54 +870,6 @@ func mcpServersFromValue(value any) ([]any, error) {
 		out = append(out, srv)
 	}
 	return out, nil
-}
-
-// setPath assigns value at the dot-separated path inside doc, creating
-// intermediate maps as needed.
-func setPath(doc map[string]any, path string, value any) {
-	segs := strings.Split(path, ".")
-	cur := doc
-	for _, seg := range segs[:len(segs)-1] {
-		next, ok := cur[seg].(map[string]any)
-		if !ok {
-			next = map[string]any{}
-			cur[seg] = next
-		}
-		cur = next
-	}
-	cur[segs[len(segs)-1]] = value
-}
-
-// deletePath removes the value at the dot-separated path. Missing
-// intermediate maps are ignored (the field is already absent).
-func deletePath(doc map[string]any, path string) {
-	segs := strings.Split(path, ".")
-	cur := doc
-	for _, seg := range segs[:len(segs)-1] {
-		next, ok := cur[seg].(map[string]any)
-		if !ok {
-			return
-		}
-		cur = next
-	}
-	delete(cur, segs[len(segs)-1])
-}
-
-// stringAt resolves a string at a path inside the raw document.
-func stringAt(doc map[string]any, path ...string) (string, bool) {
-	var cur any = doc
-	for _, seg := range path {
-		m, ok := cur.(map[string]any)
-		if !ok {
-			return "", false
-		}
-		cur, ok = m[seg]
-		if !ok {
-			return "", false
-		}
-	}
-	value, ok := cur.(string)
-	return value, ok
 }
 
 // refreshGeneration bumps metadata.generation only when the effective

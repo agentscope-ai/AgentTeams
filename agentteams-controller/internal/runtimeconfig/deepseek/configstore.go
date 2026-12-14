@@ -404,7 +404,7 @@ func applyKey(doc map[string]any, key string, value any) (bool, string, error) {
 		if !ok || strings.TrimSpace(s) == "" {
 			return false, "", fmt.Errorf("must be a non-empty string")
 		}
-		setPath(doc, "desired.model.model", s)
+		runtimeconfig.SetPath(doc, "desired.model.model", s)
 		return true, "", nil
 	case KeyModelBaseURL:
 		s, ok := value.(string)
@@ -413,23 +413,18 @@ func applyKey(doc map[string]any, key string, value any) (bool, string, error) {
 		}
 		s = strings.TrimSpace(s)
 		if s == "" {
-			deletePath(doc, "desired.model.gatewayUrl")
+			runtimeconfig.DeletePath(doc, "desired.model.gatewayUrl")
 			return true, "", nil
-		}
-		parsed, err := runtimeconfig.ParseGatewayURL(s)
-		if err != nil {
-			return false, "", err
 		}
 		// The worker sends its Controller-issued gateway key to this endpoint,
 		// so the escape hatch may change the path, never the origin of the
 		// gateway the Controller resolved for the member. Moving to another
 		// gateway host is a provider-route change (unified model selector).
-		if current, ok := stringAt(doc, "desired", "model", "gatewayUrl"); ok && strings.TrimSpace(current) != "" {
-			if cur, curErr := runtimeconfig.ParseGatewayURL(current); curErr == nil && !runtimeconfig.SameGatewayOrigin(cur, parsed) {
-				return false, "", fmt.Errorf("must share the current gateway origin %s; change the model provider in the unified model selector to change gateways", runtimeconfig.GatewayOrigin(cur))
-			}
+		current, _ := runtimeconfig.StringAt(doc, "desired", "model", "gatewayUrl")
+		if _, err := runtimeconfig.ValidateGatewayOverride(current, s); err != nil {
+			return false, "", err
 		}
-		setPath(doc, "desired.model.gatewayUrl", s)
+		runtimeconfig.SetPath(doc, "desired.model.gatewayUrl", s)
 		return true, "", nil
 	case KeyModelMaxTokens:
 		return applyRuntimeLimit(doc, "desired.model.maxTokens", value, 1, 131072)
@@ -439,36 +434,36 @@ func applyKey(doc map[string]any, key string, value any) (bool, string, error) {
 			return false, "", fmt.Errorf("must be a string")
 		}
 		s = normalizeModelWire(s)
-		setPath(doc, "desired.model.wire", s)
+		runtimeconfig.SetPath(doc, "desired.model.wire", s)
 		return true, "", nil
 	case KeyPromptIdentity, KeyPromptSoul, KeyPromptAgents:
 		s, ok := value.(string)
 		if !ok {
 			return false, "", fmt.Errorf("must be a string (empty clears the overlay entry)")
 		}
-		setPath(doc, "desired.inlineConfig."+strings.TrimPrefix(key, "prompt."), strings.TrimSpace(s))
+		runtimeconfig.SetPath(doc, "desired.inlineConfig."+strings.TrimPrefix(key, "prompt."), strings.TrimSpace(s))
 		return true, "", nil
 	case KeyHeartbeatEnabled:
 		b, ok := value.(bool)
 		if !ok {
 			return false, "", fmt.Errorf("must be a boolean")
 		}
-		setPath(doc, "desired.heartbeat.enabled", b)
-		setPath(doc, "desired.autonomousChecks.enabled", b)
+		runtimeconfig.SetPath(doc, "desired.heartbeat.enabled", b)
+		runtimeconfig.SetPath(doc, "desired.autonomousChecks.enabled", b)
 		return true, "", nil
 	case KeyMCPServers:
 		servers, err := mcpServersFromValue(value)
 		if err != nil {
 			return false, "", err
 		}
-		setPath(doc, "desired.mcpServers", servers)
+		runtimeconfig.SetPath(doc, "desired.mcpServers", servers)
 		return true, "", nil
 	case KeySkills:
 		names, err := skillNamesFromValue(value)
 		if err != nil {
 			return false, "", err
 		}
-		setPath(doc, "desired.skills", names)
+		runtimeconfig.SetPath(doc, "desired.skills", names)
 		return true, "", nil
 	case KeyRuntimeTurnTimeoutSeconds:
 		return applyRuntimeLimit(doc, "desired.runtime.turnTimeoutSeconds", value, 60, 86400)
@@ -676,7 +671,7 @@ func applyRuntimeLimit(doc map[string]any, path string, value any, minimum, maxi
 	if number < minimum || number > maximum {
 		return false, "", fmt.Errorf("must be between %d and %d", minimum, maximum)
 	}
-	setPath(doc, path, number)
+	runtimeconfig.SetPath(doc, path, number)
 	return true, "", nil
 }
 
@@ -695,54 +690,6 @@ func numericValue(value any) (int, bool) {
 	default:
 		return 0, false
 	}
-}
-
-// setPath assigns value at the dot-separated path inside doc, creating
-// intermediate maps as needed.
-func setPath(doc map[string]any, path string, value any) {
-	segs := strings.Split(path, ".")
-	cur := doc
-	for _, seg := range segs[:len(segs)-1] {
-		next, ok := cur[seg].(map[string]any)
-		if !ok {
-			next = map[string]any{}
-			cur[seg] = next
-		}
-		cur = next
-	}
-	cur[segs[len(segs)-1]] = value
-}
-
-// deletePath removes the value at the dot-separated path. Missing
-// intermediate maps are ignored (the field is already absent).
-func deletePath(doc map[string]any, path string) {
-	segs := strings.Split(path, ".")
-	cur := doc
-	for _, seg := range segs[:len(segs)-1] {
-		next, ok := cur[seg].(map[string]any)
-		if !ok {
-			return
-		}
-		cur = next
-	}
-	delete(cur, segs[len(segs)-1])
-}
-
-// stringAt resolves a string at a path inside the raw document.
-func stringAt(doc map[string]any, path ...string) (string, bool) {
-	var cur any = doc
-	for _, seg := range path {
-		m, ok := cur.(map[string]any)
-		if !ok {
-			return "", false
-		}
-		cur, ok = m[seg]
-		if !ok {
-			return "", false
-		}
-	}
-	value, ok := cur.(string)
-	return value, ok
 }
 
 // refreshGeneration bumps metadata.generation only when the effective

@@ -381,3 +381,24 @@ func TestWriteBaseURLValidationAndClear(t *testing.T) {
 		t.Fatalf("cleared baseUrl still projected: %#v", st.Values["model"])
 	}
 }
+
+func TestWriteBaseURLFailsClosedOnMalformedCurrent(t *testing.T) {
+	doc := strings.Replace(fixtureDocument,
+		"    gatewayUrl: https://higress.sat.cctechstudio.com:7113\n",
+		"    gatewayUrl: \"://bad\"\n", 1)
+	store := &fakeStore{objects: map[string][]byte{"agents/dsh-lab-lead/runtime/runtime.yaml": []byte(doc)}}
+	m := newManager(store)
+	for _, value := range []string{
+		"https://higress.sat.cctechstudio.com:7113/v1", // same origin, still rejected
+		"https://evil.example/v1",
+	} {
+		_, err := m.Write(context.Background(), "dsh-lab-lead", map[string]any{"model.baseUrl": value}, "")
+		var verr *rc.ValidationError
+		if !errors.As(err, &verr) {
+			t.Fatalf("expected ValidationError for %q with malformed current gateway, got %v", value, err)
+		}
+		if !strings.Contains(err.Error(), "stored gateway URL is malformed") {
+			t.Fatalf("unexpected error %v", err)
+		}
+	}
+}

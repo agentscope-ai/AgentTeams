@@ -1,6 +1,9 @@
 package runtimeconfig
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestParseGatewayURL(t *testing.T) {
 	valid := []string{
@@ -57,5 +60,26 @@ func TestSameGatewayOrigin(t *testing.T) {
 	}
 	if GatewayOrigin(a) != "https://gateway.example:443" {
 		t.Fatalf("GatewayOrigin = %q", GatewayOrigin(a))
+	}
+}
+
+func TestValidateGatewayOverride(t *testing.T) {
+	if _, err := ValidateGatewayOverride("", "https://gateway.example/v1"); err != nil {
+		t.Fatalf("no current override: %v", err)
+	}
+	if _, err := ValidateGatewayOverride("https://gateway.example:443/old", "https://gateway.example/new"); err != nil {
+		t.Fatalf("same-origin path change: %v", err)
+	}
+	if _, err := ValidateGatewayOverride("https://gateway.example", "https://evil.example/v1"); err == nil {
+		t.Fatal("cross-origin override must be rejected")
+	}
+	// A non-empty current value that no longer parses must fail closed instead
+	// of skipping the origin comparison.
+	if _, err := ValidateGatewayOverride("://bad", "https://gateway.example/v1"); err == nil ||
+		!strings.Contains(err.Error(), "stored gateway URL is malformed") {
+		t.Fatalf("malformed current override must be rejected, got %v", err)
+	}
+	if _, err := ValidateGatewayOverride("", "://bad"); err == nil {
+		t.Fatal("malformed submitted override must be rejected")
 	}
 }

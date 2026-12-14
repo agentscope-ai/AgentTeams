@@ -24,6 +24,10 @@ const dshEntryTestSchema = `{
       }},
       {"$ref": "#/$defs/loaderExpression"}
     ], "default": {}},
+    "config5": {"anyOf": [
+      {"type": ["object", "null"], "properties": {"maxTitleBytes": {"type": "integer", "default": 80}}},
+      {"$ref": "#/$defs/loaderExpression"}
+    ]},
     "config0": {"anyOf": [
       {"type": ["object", "null"], "properties": {
         "apiKey": {"type": "string"},
@@ -36,6 +40,7 @@ const dshEntryTestSchema = `{
     "entries": [
       {"id": "plugin-manager", "name": "@deepseek-ai/dsh-plugin-manager", "status": "schema", "configRef": "#/$defs/config0"},
       {"id": "agent-loop", "name": "@deepseek-ai/dsh-agent-loop", "status": "schema", "configRef": "#/$defs/config70"},
+      {"id": "session-title", "name": "@deepseek-ai/dsh-session-title", "status": "schema", "configRef": "#/$defs/config5"},
       {"id": "timer", "name": "@deepseek-ai/cordis-plugin-timer", "status": "absent", "configRef": "#/$defs/unknownConfig"}
     ],
     "patchSchema": "#/$defs/patchList"
@@ -68,7 +73,7 @@ func TestDshConfigSurface_ListsAllowlistedEntries(t *testing.T) {
 	}
 	body := rec.Body.String()
 	for _, want := range []string{
-		`"entry_count":3`, `"schemaful_count":2`, `"agent-loop"`, `"writable":true`,
+		`"entry_count":4`, `"schemaful_count":3`, `"agent-loop"`, `"session-title"`, `"writable":true`,
 		`"maxParallelToolCalls"`, `"inventory_hash"`, `"schema_sha256"`,
 	} {
 		if !strings.Contains(body, want) {
@@ -114,6 +119,38 @@ func TestDshConfigSurface_WriteValidatesAllowlistAndFields(t *testing.T) {
 		if strings.Contains(strings.Join(cmd, " "), "base64 -d > \"$D/cordis.patch.yml\"") {
 			t.Fatalf("rejected write reached the patch layer: %v", cmd)
 		}
+	}
+}
+
+func TestDshConfigSurface_SchemaDrivenWritable(t *testing.T) {
+	exec := dshEntryFakeExec()
+	store := ossfake.NewMemory()
+	h, _ := newTestDshPluginsHandler(t, "embedded", exec, nil, dshTestWorker("dsh-a"))
+	h.store = store
+
+	// session-title is not in any hard-coded list but is schemaful and
+	// unprotected -> writable; plugin-manager is protected.
+	rec := httptest.NewRecorder()
+	h.EntrySurface(rec, adminCaller(codingCliRequest(http.MethodGet, "/api/v1/workers/dsh-a/dsh-config-surface", "", "name", "dsh-a")))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"session-title"`) {
+		t.Fatalf("schemaful entry missing from surface: %s", rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	h.PutEntryConfig(rec, adminCaller(codingCliRequest(http.MethodPut, "/api/v1/workers/dsh-a/dsh-config-surface",
+		`{"id":"session-title","config":{"maxTitleBytes":60}}`, "name", "dsh-a")))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("dynamic entry write failed: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	h.PutEntryConfig(rec, adminCaller(codingCliRequest(http.MethodPut, "/api/v1/workers/dsh-a/dsh-config-surface",
+		`{"id":"plugin-manager","config":{"enabled":false}}`, "name", "dsh-a")))
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("protected entry should be rejected: status=%d body=%s", rec.Code, rec.Body.String())
 	}
 }
 

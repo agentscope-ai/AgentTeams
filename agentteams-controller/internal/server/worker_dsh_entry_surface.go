@@ -38,24 +38,30 @@ import (
 // entry schema and consumer were reviewed. The read-only raw schema channel
 // remains GET /api/v1/workers/{name}/dsh-schema.
 
-// dshEntryAllowlist is the set of entry ids writable via the dynamic surface.
-// An entry's fields still come from the worker's own dump schema, never from
-// this table.
-var dshEntryAllowlist = []string{
-	"agent-loop",
-	"subagent",
-	"bash-sandbox",
-	"web",
-	"web-fetch-http",
-	"compaction-basic",
-	"system-prompt",
-	// Session/instruction/tool-output tuning entries (schemaful, no
-	// credentials, no model/approval lever overlap with Worker fields).
-	"session-title",
-	"agent-instructions",
-	"tool-result-pruner",
-	"working-directory",
-	"skill",
+// dshEntryProtectedIDs / dshEntryProtectedNameParts keep infrastructure and
+// credential-bearing entries out of the dynamic surface. Everything else
+// follows the worker's own dump schema: a schemaful entry with at least one
+// plain-typed, non-credential field is writable, so installing or removing a
+// plugin changes the writable set with the inventory (plugin-is-everything).
+var dshEntryProtectedIDs = map[string]bool{
+	"plugin-manager": true, "hmr": true, "typert-loader": true, "typert-gateway": true,
+}
+
+var dshEntryProtectedNameParts = []string{
+	"llm", "account", "credential", "api-key", "gateway", "plugin-manager", "hmr", "loader",
+}
+
+func dshEntryProtected(id, name string) bool {
+	if dshEntryProtectedIDs[id] {
+		return true
+	}
+	lower := strings.ToLower(name)
+	for _, part := range dshEntryProtectedNameParts {
+		if strings.Contains(lower, part) {
+			return true
+		}
+	}
+	return false
 }
 
 // dshEntryCredentialFields never appear on the dynamic surface and are
@@ -63,15 +69,6 @@ var dshEntryAllowlist = []string{
 var dshEntryCredentialFields = map[string]bool{
 	"apiKey": true, "apiKeyEnv": true, "password": true, "secret": true,
 	"token": true, "accessToken": true, "credentials": true,
-}
-
-func dshEntryAllowlisted(id string) bool {
-	for _, allowed := range dshEntryAllowlist {
-		if id == allowed {
-			return true
-		}
-	}
-	return false
 }
 
 // dshEntryFieldTypes maps an entry's schema field name to its JSON type
@@ -265,6 +262,7 @@ func (h *dshPluginHandler) EntrySurface(w http.ResponseWriter, r *http.Request) 
 	}
 	schemaful := 0
 	out := make([]dshEntrySurfaceEntry, 0, len(inv.Entries))
+	writableIDs := []string{}
 	for _, rec := range inv.Entries {
 		if rec.Status == "schema" {
 			schemaful++
@@ -272,29 +270,33 @@ func (h *dshPluginHandler) EntrySurface(w http.ResponseWriter, r *http.Request) 
 		row := dshEntrySurfaceEntry{
 			ID: rec.ID, Name: rec.Name, Status: rec.Status, ConfigRef: rec.ConfigRef,
 		}
-		if dshEntryAllowlisted(rec.ID) && rec.Status == "schema" {
-			row.Writable = true
+		if rec.Status == "schema" && !dshEntryProtected(rec.ID, rec.Name) {
 			if props := dshEntrySchemaProperties(inv.defFor(rec.ConfigRef)); props != nil {
 				fields, types := dshEntrySchemaFields(inv.defFor(rec.ConfigRef))
-				row.Fields = fields
-				if len(types) > 0 {
-					row.Types = types
-				}
-				defaults := map[string]any{}
-				for _, field := range fields {
-					if node, ok := props[field].(map[string]any); ok {
-						if def, ok := dshSchemaFieldDefault(node); ok {
-							defaults[field] = def
+				if len(fields) > 0 {
+					row.Writable = true
+					row.Fields = fields
+					if len(types) > 0 {
+						row.Types = types
+					}
+					defaults := map[string]any{}
+					for _, field := range fields {
+						if node, ok := props[field].(map[string]any); ok {
+							if def, ok := dshSchemaFieldDefault(node); ok {
+								defaults[field] = def
+							}
 						}
 					}
-				}
-				if len(defaults) > 0 {
-					row.Defaults = defaults
+					if len(defaults) > 0 {
+						row.Defaults = defaults
+					}
+					writableIDs = append(writableIDs, rec.ID)
 				}
 			}
 		}
 		out = append(out, row)
 	}
+	sort.Strings(writableIDs)
 	sum := sha256.Sum256([]byte(inv.Schema))
 	writeDshPluginsJSON(w, http.StatusOK, map[string]any{
 		"worker":          name,
@@ -303,18 +305,18 @@ func (h *dshPluginHandler) EntrySurface(w http.ResponseWriter, r *http.Request) 
 		"schema_sha256":   hex.EncodeToString(sum[:]),
 		"entry_count":     len(inv.Entries),
 		"schemaful_count": schemaful,
-		"allowlist":       dshEntryAllowlist,
+		"allowlist":       writableIDs,
 		"entries":         out,
 	})
 }
 
 // PutEntryConfig serves PUT /api/v1/workers/{name}/dsh-config-surface.
-// Body: {"id": "<entry id>", "config": {...}}. The entry id must be in the
-// curated allowlist; every config key must be a declared, non-credential
-// field of that entry's own schema; the value type must match a plain JSON
-// type declared for the field. The config replaces the entry's patch-layer
-// config (merge is not supported: DSH's loader patch replaces the whole
-// entry config).
+// Body: {"id": "<entry id>", "config": {...}}. The entry must be schemaful
+// and not a protected entry; every config key must be a declared,
+// non-credential field of that entry's own schema; the value type must match
+// a plain JSON type declared for the field. The config replaces the entry's
+// patch-layer config (merge is not supported: DSH's loader patch replaces the
+// whole entry config).
 func (h *dshPluginHandler) PutEntryConfig(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	eb, _, ok := h.dshPluginScope(w, r, name)
@@ -341,10 +343,6 @@ func (h *dshPluginHandler) PutEntryConfig(w http.ResponseWriter, r *http.Request
 		httputil.WriteError(w, http.StatusBadRequest, "invalid entry id")
 		return
 	}
-	if !dshEntryAllowlisted(req.ID) {
-		httputil.WriteError(w, http.StatusUnprocessableEntity, "entry is not in the dynamic config allowlist")
-		return
-	}
 	inv, err := dshReadEntryInventory(r.Context(), eb, name)
 	if err != nil {
 		httputil.WriteError(w, http.StatusBadGateway, err.Error())
@@ -359,6 +357,10 @@ func (h *dshPluginHandler) PutEntryConfig(w http.ResponseWriter, r *http.Request
 	}
 	if rec == nil || rec.Status != "schema" {
 		httputil.WriteError(w, http.StatusUnprocessableEntity, "entry has no config schema on this worker")
+		return
+	}
+	if dshEntryProtected(rec.ID, rec.Name) {
+		httputil.WriteError(w, http.StatusUnprocessableEntity, "entry is protected on the dynamic config surface")
 		return
 	}
 	props := dshEntrySchemaProperties(inv.defFor(rec.ConfigRef))

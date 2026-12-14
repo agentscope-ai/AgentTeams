@@ -1,0 +1,130 @@
+package taskforge
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+)
+
+func u43Claims() Claims {
+	return Claims{ActorType: ActorHuman, ActorID: "h-1", IssuedAt: time.Now().Unix()}
+}
+
+func TestClientGetProjectMetaReadsServiceRow(t *testing.T) {
+	const secret = "0123456789abcdef"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/internal/v1/projects/p1" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("{\"project_uid\":\"p1\",\"name\":\"demo\"}"))
+	}))
+	defer srv.Close()
+	client, err := NewClient(srv.URL, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := client.GetProjectMeta(context.Background(), u43Claims(), "p1")
+	if err != nil {
+		t.Fatalf("GetProjectMeta: %v", err)
+	}
+	if string(body) != "{\"project_uid\":\"p1\",\"name\":\"demo\"}" {
+		t.Fatalf("body = %s", body)
+	}
+}
+
+func TestClientGetProjectMetaNotFoundIsErrNotFound(t *testing.T) {
+	const secret = "0123456789abcdef"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "not found", http.StatusNotFound)
+	}))
+	defer srv.Close()
+	client, err := NewClient(srv.URL, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.GetProjectMeta(context.Background(), u43Claims(), "missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestClientGetProjectMetaServerErrorIsNotNotFound(t *testing.T) {
+	const secret = "0123456789abcdef"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	client, err := NewClient(srv.URL, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.GetProjectMeta(context.Background(), u43Claims(), "p1"); errors.Is(err, ErrNotFound) || err == nil {
+		t.Fatalf("err = %v, want non-nil non-ErrNotFound", err)
+	}
+}
+
+func TestClientGetTaskMetaRoutesToTaskPath(t *testing.T) {
+	const secret = "0123456789abcdef"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/internal/v1/tasks/t-42" {
+			t.Errorf("path = %s", r.URL.Path)
+		}
+		_, _ = w.Write([]byte("{\"task_id\":\"t-42\"}"))
+	}))
+	defer srv.Close()
+	client, err := NewClient(srv.URL, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := client.GetTaskMeta(context.Background(), u43Claims(), "t-42")
+	if err != nil {
+		t.Fatalf("GetTaskMeta: %v", err)
+	}
+	if string(body) != "{\"task_id\":\"t-42\"}" {
+		t.Fatalf("body = %s", body)
+	}
+}
+
+func TestClientListProjectTasksSendsProjectFilter(t *testing.T) {
+	const secret = "0123456789abcdef"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/internal/v1/tasks" {
+			t.Errorf("path = %s", r.URL.Path)
+		}
+		if got := r.URL.Query().Get("project_uid"); got != "p1" {
+			t.Errorf("project_uid = %q, want p1", got)
+		}
+		_, _ = w.Write([]byte("[{\"task_id\":\"t1\"},{\"task_id\":\"t2\"}]"))
+	}))
+	defer srv.Close()
+	client, err := NewClient(srv.URL, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := client.ListProjectTasks(context.Background(), u43Claims(), "p1")
+	if err != nil {
+		t.Fatalf("ListProjectTasks: %v", err)
+	}
+	if string(body) != "[{\"task_id\":\"t1\"},{\"task_id\":\"t2\"}]" {
+		t.Fatalf("body = %s", body)
+	}
+}
+
+func TestClientReadMethodsRejectEmptyID(t *testing.T) {
+	client, err := NewClient("http://taskforge:8099", "0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.GetProjectMeta(context.Background(), u43Claims(), " "); err == nil {
+		t.Fatal("empty project uid accepted")
+	}
+	if _, err := client.GetTaskMeta(context.Background(), u43Claims(), ""); err == nil {
+		t.Fatal("empty task id accepted")
+	}
+	if _, err := client.ListProjectTasks(context.Background(), u43Claims(), "  "); err == nil {
+		t.Fatal("empty project uid accepted for list")
+	}
+}

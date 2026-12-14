@@ -15,7 +15,6 @@ import (
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
-	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 )
 
 type taskSubmitRequest struct {
@@ -87,7 +86,7 @@ func (h *ProjectHandler) SubmitTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for attempt := 0; attempt < 3; attempt++ {
-		current, err := h.oss.GetObject(r.Context(), key)
+		current, currentVersion, err := h.taskState.ReadTask(r.Context(), key)
 		var task map[string]any
 		var raw map[string]json.RawMessage
 		if err != nil || json.Unmarshal(current, &task) != nil || json.Unmarshal(current, &raw) != nil {
@@ -156,12 +155,6 @@ func (h *ProjectHandler) SubmitTask(w http.ResponseWriter, r *http.Request) {
 
 			deliverables = append(deliverables, "shared/tasks/"+id+"/artifacts/"+file.SHA256)
 		}
-		strict, supported := h.oss.(conditionalWriter)
-		create, canCreate := h.oss.(createIfAbsentWriter)
-		if !supported || !canCreate {
-			writeError(w, 503, "conditional task storage required")
-			return
-		}
 		report := input.Report
 		if report == "" {
 			report = input.Summary
@@ -169,12 +162,13 @@ func (h *ProjectHandler) SubmitTask(w http.ResponseWriter, r *http.Request) {
 		reportHash := sha256.Sum256([]byte(report))
 		reportDigest := hex.EncodeToString(reportHash[:])
 		blob := path.Dir(key) + "/artifacts/" + reportDigest
-		if err := create.PutObjectIfNoneMatchStrict(r.Context(), blob, []byte(report)); err != nil {
-			if !errors.Is(err, oss.ErrPreconditionFailed) {
-				writeError(w, 503, "submission report unavailable")
-				return
-			}
-			saved, readErr := h.oss.GetObject(r.Context(), blob)
+		created, _, err := h.taskState.StoreCandidateBlob(r.Context(), blob, []byte(report))
+		if err != nil {
+			writeError(w, 503, "submission report unavailable")
+			return
+		}
+		if !created {
+			saved, readErr := h.taskState.ReadBlob(r.Context(), blob)
 			if readErr != nil || sha256.Sum256(saved) != reportHash {
 				writeError(w, 503, "submission report verification failed")
 				return
@@ -207,8 +201,8 @@ func (h *ProjectHandler) SubmitTask(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 413, "submission exceeds task record limit")
 			return
 		}
-		if err := strict.PutObjectIfMatchStrict(r.Context(), key, next, contentETag(current)); err != nil {
-			if errors.Is(err, oss.ErrPreconditionFailed) {
+		if _, err := h.taskState.CommitTaskMeta(r.Context(), key, next, currentVersion); err != nil {
+			if errors.Is(err, ErrTaskVersionConflict) {
 				continue
 			}
 			writeError(w, 503, "submission commit uncertain; retry unchanged submission")

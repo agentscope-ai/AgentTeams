@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"path"
 
@@ -80,6 +81,7 @@ func (h *ProjectHandler) amendTaskPlan(w http.ResponseWriter, r *http.Request, k
 	if err != nil {
 		projection, dispatch = "pending", "pending"
 	} else if err := h.reconcileTaskPlan(r.Context(), path.Join(path.Dir(path.Dir(key)), coordinationString(main, "task_id"), "meta.json")); err != nil {
+		log.Printf("task amend plan reconcile failed: %v", err)
 		dispatch = "pending"
 	}
 	httputil.WriteJSON(w, 200, map[string]any{"task": publicTaskResource(coordinationString(task, "task_id"), team, task),

@@ -12,6 +12,8 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -319,8 +321,11 @@ func (m *moduleInstaller) previousVersion(ctx context.Context, base, module stri
 // verified artifact bytes once per install operation (a team install
 // downloads once and pushes the same bytes to every member).
 func (m *moduleInstaller) prepareArtifact(ctx context.Context, module string, body moduleInstallRequest) (version, name, pluginID string, data []byte, status int, msg string) {
+	if body.Source == "local" {
+		return m.prepareLocalArtifact(ctx, module, body)
+	}
 	if body.Source != "github" && body.Source != "gitcode" {
-		return "", "", "", nil, http.StatusBadRequest, "source must be github or gitcode"
+		return "", "", "", nil, http.StatusBadRequest, "source must be github, gitcode or local"
 	}
 	repo := body.Repo
 	if repo == "" {
@@ -420,6 +425,64 @@ func decodeInstallBody(r *http.Request) (moduleInstallRequest, int, string) {
 		return body, http.StatusBadRequest, "source is required"
 	}
 	return body, http.StatusOK, ""
+}
+
+// prepareLocalArtifact serves the same download/verify pipeline from a local
+// artifact directory instead of a raw GitHub/gitcode URL. It exists so the
+// module-update channel can be exercised offline (CI, air-gapped installs):
+// the operator drops the release zip under
+// $AGENTTEAMS_PLUGIN_ARTIFACT_DIR/<module>/<version>/<artifact>, and the
+// request uses source="local" with no repo/ref/channel. The zip is validated
+// exactly like a downloaded one (sha256 when supplied, single plugin.json with
+// matching id/version), then the regular previousVersion/uploadPlugin path
+// pushes it to the qwenpaw app.
+func (m *moduleInstaller) prepareLocalArtifact(ctx context.Context, module string, body moduleInstallRequest) (version, name, pluginID string, data []byte, status int, msg string) {
+	root := strings.TrimSpace(os.Getenv("AGENTTEAMS_PLUGIN_ARTIFACT_DIR"))
+	if root == "" {
+		return "", "", "", nil, http.StatusBadRequest, "local source requires AGENTTEAMS_PLUGIN_ARTIFACT_DIR"
+	}
+	version = strings.TrimSpace(body.Version)
+	if version == "" {
+		return "", "", "", nil, http.StatusBadRequest, "local source requires an explicit version"
+	}
+	if !validModuleToken(version) || !validModuleToken(module) {
+		return "", "", "", nil, http.StatusBadRequest, "invalid module/version token"
+	}
+	name = strings.TrimSpace(body.Artifact)
+	if name == "" {
+		name = module + "-qwenpaw-" + version + ".zip"
+	}
+	if !validModuleToken(name) || !strings.HasSuffix(name, ".zip") {
+		return "", "", "", nil, http.StatusBadRequest, "invalid artifact token"
+	}
+	path := filepath.Join(root, module, version, name)
+	if rel, err := filepath.Rel(root, path); err != nil || strings.HasPrefix(rel, "..") {
+		return "", "", "", nil, http.StatusBadRequest, "artifact path escapes the local artifact dir"
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() {
+		return "", "", "", nil, http.StatusNotFound, "artifact not found in local artifact dir"
+	}
+	if info.Size() > moduleArtifactMaxBody {
+		return "", "", "", nil, http.StatusBadGateway, "artifact too large"
+	}
+	data, err = os.ReadFile(path)
+	if err != nil {
+		return "", "", "", nil, http.StatusBadGateway, "artifact read failed"
+	}
+	if body.SHA256 != "" {
+		sum := sha256.Sum256(data)
+		if !equalHex(body.SHA256, hex.EncodeToString(sum[:])) {
+			return "", "", "", nil, http.StatusBadGateway, "artifact checksum mismatch"
+		}
+	}
+	pluginID = module
+	// The qwenpaw manifest inside the zip is authoritative for identity; keep
+	// naming the module after it only when the caller did not pass pluginId.
+	if err := validateModuleArtifact(data, pluginID, version); err != nil {
+		return "", "", "", nil, http.StatusBadGateway, err.Error()
+	}
+	return version, name, pluginID, data, http.StatusOK, ""
 }
 
 // InstallWorkerPlugin handles POST /api/v1/workers/{name}/plugins/install.

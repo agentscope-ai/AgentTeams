@@ -713,6 +713,10 @@ func (r *TeamReconciler) deployTeamRuntimeConfigs(
 		if err != nil {
 			return err
 		}
+		// Per-worker gateway override from the member config surface (model.baseUrl).
+		if override := strings.TrimSpace(member.worker.Annotations[v1beta1.AnnotationModelGatewayURL]); override != "" {
+			aiGatewayURL = override
+		}
 		spec := member.worker.Spec
 		if backend.UsesMemberRuntimeConfig(runtime) {
 			spec.ChannelPolicy = mergeChannelPolicy(t.Spec.ChannelPolicy, member.worker.Spec.ChannelPolicy)

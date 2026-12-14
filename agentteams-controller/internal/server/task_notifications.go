@@ -10,7 +10,6 @@ import (
 	"time"
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
-	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 )
 
 type taskNotificationIntent struct {
@@ -61,7 +60,14 @@ func (h *ProjectHandler) flushTaskNotification(ctx context.Context, key, kind st
 		return taskNotificationStatus{Status: "pending", Error: "automatic notification is pending; the task system will retry"}
 	}
 	for attempt := 0; attempt < 3; attempt++ {
-		body, err := h.oss.GetObject(ctx, key)
+		// The CAS precondition is the version token ReadTask returned for
+		// this attempt's document state: the file backend renders the
+		// stored object's content ETag, the R1 backend renders the
+		// base-10 tasks.version row token the service's meta commit
+		// compares against (task/v1 designsection 2.2 CAS alignment;
+		// — re-deriving the digest from the document bytes
+		// never matched an R1 commit).
+		body, version, err := h.taskState.ReadTask(ctx, key)
 		var task map[string]json.RawMessage
 		var intents map[string]taskNotificationIntent
 		if err != nil || json.Unmarshal(body, &task) != nil || json.Unmarshal(task["task_notifications"], &intents) != nil {
@@ -85,11 +91,7 @@ func (h *ProjectHandler) flushTaskNotification(ctx context.Context, key, kind st
 			intents[kind] = intent
 			task["task_notifications"], _ = json.Marshal(intents)
 			next, _ := json.Marshal(task)
-			strict, ok := h.oss.(conditionalWriter)
-			if !ok {
-				return &taskNotificationStatus{Status: "pending", Error: "conditional task storage required"}
-			}
-			if err := strict.PutObjectIfMatchStrict(ctx, key, next, contentETag(body)); err != nil && !errors.Is(err, oss.ErrPreconditionFailed) {
+			if _, err := h.taskState.CommitTaskMeta(ctx, key, next, version); err != nil && !errors.Is(err, ErrTaskVersionConflict) {
 				return &taskNotificationStatus{Status: "pending", Error: err.Error()}
 			}
 			return nil
@@ -117,7 +119,7 @@ func (h *ProjectHandler) flushTaskNotification(ctx context.Context, key, kind st
 				return taskNotificationStatus{Status: "pending", Error: "assignment task snapshot unavailable"}
 			}
 			mainKey := path.Join(path.Dir(path.Dir(key)), intent.Event.MainTaskID, "meta.json")
-			main, plan, _, err := h.readTaskPlan(ctx, mainKey, coordinationString(execution, "task_plan_id"))
+			main, plan, _, _, err := h.readTaskPlan(ctx, mainKey, coordinationString(execution, "task_plan_id"))
 			if err != nil || execution["room_id"] != plan.RoomID || taskStatusIsTerminal(coordinationString(main, "status")) {
 				return taskNotificationStatus{Status: "pending", Error: "assignment task room unavailable"}
 			}
@@ -145,11 +147,7 @@ func (h *ProjectHandler) flushTaskNotification(ctx context.Context, key, kind st
 				task["room_id"], _ = json.Marshal(room)
 				task["task_notifications"], _ = json.Marshal(intents)
 				next, _ := json.Marshal(task)
-				strict, ok := h.oss.(conditionalWriter)
-				if !ok {
-					return taskNotificationStatus{Status: "pending", Error: "conditional task storage required"}
-				}
-				if err := strict.PutObjectIfMatchStrict(ctx, key, next, contentETag(body)); err != nil && !errors.Is(err, oss.ErrPreconditionFailed) {
+				if _, err := h.taskState.CommitTaskMeta(ctx, key, next, version); err != nil && !errors.Is(err, ErrTaskVersionConflict) {
 					return taskNotificationStatus{Status: "pending", Error: err.Error()}
 				}
 				continue
@@ -204,12 +202,8 @@ func (h *ProjectHandler) flushTaskNotification(ctx context.Context, key, kind st
 		intents[kind] = intent
 		task["task_notifications"], _ = json.Marshal(intents)
 		next, _ := json.Marshal(task)
-		strict, ok := h.oss.(conditionalWriter)
-		if !ok {
-			return result
-		}
-		if err := strict.PutObjectIfMatchStrict(ctx, key, next, contentETag(body)); err != nil {
-			if errors.Is(err, oss.ErrPreconditionFailed) {
+		if _, err := h.taskState.CommitTaskMeta(ctx, key, next, version); err != nil {
+			if errors.Is(err, ErrTaskVersionConflict) {
 				continue
 			}
 			return result // Queue admission is durable even if this marker lags.
@@ -323,7 +317,7 @@ func (h *ProjectHandler) recoverTaskNotifications(ctx context.Context) {
 					}
 					continue
 				}
-				body, err := h.oss.GetObject(ctx, key)
+				body, _, err := h.taskState.ReadTask(ctx, key)
 				if err != nil {
 					continue
 				}

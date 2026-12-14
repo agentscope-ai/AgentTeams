@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -1040,6 +1041,23 @@ func (p *Provisioner) ProvisionTeamRooms(ctx context.Context, req TeamRoomReques
 	}
 	logger.Info("leader DM room ready", "roomID", leaderDMRoom.RoomID, "created", leaderDMRoom.Created)
 
+	// Register the leader DM room in the global admin's m.direct using
+	// the standard Matrix format ({"@counterparty:server":
+	// ["!room:server"]}) so clients that discover DM rooms from that
+	// account data (e.g. the workbench create_dm fallback) find the
+	// registered room instead of creating an ad-hoc DM. Merge semantics
+	// preserve existing entries; the failure is non-fatal because room
+	// provisioning above already succeeded and the workbench
+	// registered-room lookup covers this path.
+	// Registering the leader DM in the admin m.direct account data is a
+	// later-layer feature; it stays off unless explicitly enabled so the
+	// kernel layer keeps the pre-existing room-provisioning behavior.
+	if adminDirectRoomEnabled() {
+		if err := p.ensureAdminDirectRoom(ctx, leaderDMRoom.RoomID, leaderMatrixID); err != nil {
+			logger.Error(err, "register leader DM room in admin m.direct (non-fatal)")
+		}
+	}
+
 	if hasTeamAdmin {
 		if err := p.ensureTeamAdminJoinedRoom(ctx, leaderDMRoom.RoomID, teamAdminID, req.TeamAdminActorToken, req.LeaderCredentialName, req.LeaderName, req.TeamName, leaderDMRoom.Created); err != nil {
 			return nil, err
@@ -1086,6 +1104,43 @@ func (p *Provisioner) ProvisionTeamRooms(ctx context.Context, req TeamRoomReques
 		TeamRoomID:     teamRoom.RoomID,
 		LeaderDMRoomID: leaderDMRoom.RoomID,
 	}, nil
+}
+
+// adminDirectRoomEnabled gates the leader-DM m.direct registration.
+func adminDirectRoomEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("AGENTTEAMS_MATRIX_REGISTER_MDIRECT"))) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
+}
+
+// ensureAdminDirectRoom registers roomID in the global admin user's
+// m.direct account data using the standard Matrix format
+// ({"@counterparty:server": ["!room:server", ...]}), preserving
+// existing entries of any shape. It returns nil without writing when
+// the room is already registered under the counterparty.
+func (p *Provisioner) ensureAdminDirectRoom(ctx context.Context, roomID, counterpartyMatrixID string) error {
+	adminMatrixID := p.matrix.UserID(p.adminUser)
+	existing, err := p.matrix.GetAccountData(ctx, adminMatrixID, "m.direct", "")
+	if err != nil {
+		return fmt.Errorf("read admin m.direct: %w", err)
+	}
+	direct := make(map[string]interface{}, len(existing)+1)
+	for k, v := range existing {
+		direct[k] = v
+	}
+	rooms, _ := direct[counterpartyMatrixID].([]interface{})
+	for _, r := range rooms {
+		if r == roomID {
+			return nil
+		}
+	}
+	direct[counterpartyMatrixID] = append(rooms, roomID)
+	if err := p.matrix.SetAccountData(ctx, adminMatrixID, "m.direct", direct, ""); err != nil {
+		return fmt.Errorf("write admin m.direct: %w", err)
+	}
+	return nil
 }
 
 // Alias resolution does not apply CreateRoom's power-level overrides to an

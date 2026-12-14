@@ -96,7 +96,7 @@ func (h *ProjectHandler) PublishTaskFile(w http.ResponseWriter, r *http.Request)
 	}
 	var data *taskblob.Snapshot
 	for attempt := 0; attempt < 3; attempt++ {
-		current, err := h.oss.GetObject(r.Context(), key)
+		current, currentVersion, err := h.taskState.ReadTask(r.Context(), key)
 		var task map[string]json.RawMessage
 		if err != nil || json.Unmarshal(current, &task) != nil {
 			writeError(w, 503, "task snapshot unavailable")
@@ -195,11 +195,6 @@ func (h *ProjectHandler) PublishTaskFile(w http.ResponseWriter, r *http.Request)
 			return
 		}
 
-		commit, commitOK := h.oss.(conditionalWriter)
-		if !commitOK {
-			writeError(w, 503, "conditional artifact storage required")
-			return
-		}
 		if !exists {
 			artifact.Sensitive = artifactSensitive(name, artifactMediaType(name), data.Sample)
 			create, createOK := h.oss.(createIfAbsentWriter)
@@ -245,8 +240,8 @@ func (h *ProjectHandler) PublishTaskFile(w http.ResponseWriter, r *http.Request)
 			writeError(w, 413, "task file index exceeds task record limit")
 			return
 		}
-		if err := commit.PutObjectIfMatchStrict(r.Context(), key, next, contentETag(current)); err != nil {
-			if errors.Is(err, oss.ErrPreconditionFailed) {
+		if _, err := h.taskState.CommitTaskMeta(r.Context(), key, next, currentVersion); err != nil {
+			if errors.Is(err, ErrTaskVersionConflict) {
 				continue
 			}
 			writeError(w, 503, "artifact registration unavailable; retry the same upload")

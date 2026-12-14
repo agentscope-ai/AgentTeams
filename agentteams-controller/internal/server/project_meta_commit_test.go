@@ -21,12 +21,6 @@ import (
 // roleAuthenticator is a fake Authenticator returning a fixed identity —
 // the full-HTTP-chain tests need worker identities the way alwaysAdminAuth
 // (project_handler_test.go) provides admin.
-type roleAuthenticator struct{ identity *authpkg.CallerIdentity }
-
-func (a *roleAuthenticator) Authenticate(_ context.Context, _ string) (*authpkg.CallerIdentity, error) {
-	return a.identity, nil
-}
-
 // noStrictConditionalStore promotes only the StorageClient methods of the
 // embedded client: PutObjectIfMatchStrict is NOT in the promoted set, so it
 // stands in for a backend without a strict conditional write (the 503
@@ -34,13 +28,6 @@ func (a *roleAuthenticator) Authenticate(_ context.Context, _ string) (*authpkg.
 // the strict write but always returns precondition-failed).
 type noStrictConditionalStore struct {
 	oss.StorageClient
-}
-
-func metaCommitKey(teamID, projectID string) string {
-	if teamID == "" {
-		return "shared/projects/" + projectID + "/meta.json"
-	}
-	return "teams/" + teamID + "/shared/projects/" + projectID + "/meta.json"
 }
 
 func TestPutProjectMeta_MissingIfMatch428(t *testing.T) {

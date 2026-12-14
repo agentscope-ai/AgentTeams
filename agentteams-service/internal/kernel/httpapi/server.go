@@ -28,6 +28,10 @@ type Server struct {
 	log    *slog.Logger
 	mux    *http.ServeMux
 	checks []namedCheck
+	// bodyLimitExempt optionally reports requests whose body is metered by a
+	// mounted module proxy with an explicit (larger) cap. Nil keeps the
+	// process-wide default cap on every request.
+	bodyLimitExempt func(*http.Request) bool
 }
 
 type namedCheck struct {
@@ -75,19 +79,26 @@ func (s *Server) HealthHandler() http.Handler {
 	return s.requestID(s.recoverPanic(s.accessLog(s.limitBody(m))))
 }
 
+// SetBodyLimitExempt installs a predicate that reports requests whose body is
+// governed by a mounted module proxy with an explicitly configured cap (the
+// module proxy still enforces that cap itself). It must be configured during
+// wiring, before the server starts serving; nil restores the default guard.
+// This is what lets an upload route that opted into a 1 GiB cap reach the
+// proxy, while every route without such an override keeps the process-wide
+// 1 MiB cap unchanged.
+func (s *Server) SetBodyLimitExempt(fn func(*http.Request) bool) { s.bodyLimitExempt = fn }
+
 // limitBody wraps the body in http.MaxBytesReader. Handlers surface the
 // read error as their normal 400 invalid_request; the connection is closed
 // by the server after the response (MaxBytesReader's contract).
 func (s *Server) limitBody(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Body != nil {
+		if r.Body != nil && (s.bodyLimitExempt == nil || !s.bodyLimitExempt(r)) {
 			r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
 		}
 		next.ServeHTTP(w, r)
 	})
 }
-
-// --- routes ---
 
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
@@ -139,8 +150,6 @@ func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 	}
 	httputil.WriteJSON(w, status, readyOut{Status: string(module.StatusDegraded), Checks: checks})
 }
-
-// --- middleware ---
 
 type requestIDKey struct{}
 
@@ -207,6 +216,12 @@ func (sr *statusRecorder) Write(b []byte) (int, error) {
 	}
 	return sr.ResponseWriter.Write(b)
 }
+
+// Unwrap exposes the underlying writer so http.ResponseController can reach
+// the connection. Module proxy routes with an explicit timeout extend the
+// request's read/write deadlines through it; without Unwrap the recorder would
+// hide the connection and the extension would silently not apply.
+func (sr *statusRecorder) Unwrap() http.ResponseWriter { return sr.ResponseWriter }
 
 func (s *Server) accessLog(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

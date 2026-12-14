@@ -1,0 +1,12 @@
+{
+  "project_id": "proj-badroom",
+  "title": "BadRoom",
+  "room_id": "not-a-room",
+  "tasks": [
+    {
+      "task_id": "b1",
+      "title": "B1",
+      "status": "weird"
+    }
+  ]
+}

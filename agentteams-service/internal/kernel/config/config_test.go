@@ -11,9 +11,13 @@ import (
 func clearServiceEnv(t *testing.T) {
 	t.Helper()
 	for _, k := range []string{
-		EnvListenAddr, EnvUDS, EnvEnabled, EnvServiceID, EnvResDSN, EnvOpsDSN,
+		EnvListenAddr, EnvUDS, EnvEnabled, EnvServiceID, EnvResDSN, EnvOpsDSN, EnvMemDSN,
 		EnvControllerURL, EnvInternalToken, EnvDefaultWorkerRuntime, EnvDefaultModel,
 		EnvOutboxInterval, EnvLogLevel, EnvShutdownTimeout,
+		EnvPowerContextEnabled, EnvPowerContextProxy, EnvPowerContextActor, EnvPowerContextDir, EnvPowerContextPython, EnvPowerContextSocket,
+		EnvMFGraphEnabled, EnvMFGraphPublisherEnabled, EnvMFGraphDSN, EnvMFGraphOpsDSN, EnvMFGraphDataDir,
+		EnvMFGraphTenantID, EnvMFGraphSocket, EnvMFGraphInternalToken, EnvMFGraphPublishInterval, EnvMFGraphReadyInterval,
+		EnvTaskForgeSupervised, EnvTaskForgeBin, EnvModuleSocketDir,
 	} {
 		t.Setenv(k, "")
 	}
@@ -38,8 +42,60 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.UDS != "" {
 		t.Errorf("UDS = %q, want empty (disabled)", cfg.UDS)
 	}
+	if !cfg.ReadThrough {
+		t.Error("ReadThrough = false, want true by default")
+	}
 	if cfg.ResDSN != "" || cfg.OpsDSN != "" {
 		t.Errorf("DSNs must have no default, got res=%q ops=%q", cfg.ResDSN, cfg.OpsDSN)
+	}
+}
+
+func TestLoadPowerContextConfig(t *testing.T) {
+	clearServiceEnv(t)
+	t.Setenv(EnvPowerContextEnabled, "true")
+	t.Setenv(EnvPowerContextDir, "/opt/agentteams/powercontext")
+	t.Setenv(EnvPowerContextPython, "/opt/agentteams/powercontext/venv/bin/python")
+	t.Setenv(EnvPowerContextSocket, "/run/agentteams/modules/powercontext/powercontext.sock")
+	cfg, err := Load(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.PowerContextEnabled || cfg.PowerContextDir != "/opt/agentteams/powercontext" {
+		t.Fatalf("powercontext config = %+v", cfg)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	t.Setenv(EnvPowerContextEnabled, "true")
+	t.Setenv(EnvPowerContextProxy, "false")
+	t.Setenv(EnvPowerContextActor, "true")
+	cfg, err = Load(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("require-actor without proxy accepted")
+	}
+	t.Setenv(EnvPowerContextEnabled, "false")
+	t.Setenv(EnvPowerContextProxy, "true")
+	t.Setenv(EnvPowerContextActor, "false")
+	cfg, err = Load(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("PowerContext proxy without module accepted")
+	}
+	t.Setenv(EnvPowerContextActor, "")
+	t.Setenv(EnvPowerContextProxy, "")
+	t.Setenv(EnvPowerContextEnabled, "true")
+	t.Setenv(EnvPowerContextPython, "")
+	cfg, err = Load(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("PowerContext without python accepted")
 	}
 }
 
@@ -53,6 +109,7 @@ func TestLoadEnvOverride(t *testing.T) {
 	t.Setenv(EnvInternalToken, "tok")
 	t.Setenv(EnvLogLevel, "debug")
 	t.Setenv(EnvShutdownTimeout, "30s")
+	t.Setenv(EnvReadThrough, "false")
 
 	cfg, err := Load(nil)
 	if err != nil {
@@ -81,6 +138,9 @@ func TestLoadEnvOverride(t *testing.T) {
 	}
 	if cfg.ShutdownTimeout != 30*time.Second {
 		t.Errorf("ShutdownTimeout = %v, want 30s", cfg.ShutdownTimeout)
+	}
+	if cfg.ReadThrough {
+		t.Error("ReadThrough = true, want env override false")
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Errorf("Validate with both DSNs set: %v", err)
@@ -245,5 +305,53 @@ func TestValidateNonPositiveTimeout(t *testing.T) {
 	}
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("Validate with zero ShutdownTimeout: want error, got nil")
+	}
+}
+
+// U5-2: the supervised task module knobs parse from env; supervised stays
+// off by default so production behavior is unchanged.
+func TestLoadTaskForgeEnv(t *testing.T) {
+	clearServiceEnv(t)
+
+	cfg, err := Load(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.TaskForgeSupervised {
+		t.Error("TaskForgeSupervised must default to false")
+	}
+	if cfg.TaskForgeBin != "taskforge" {
+		t.Errorf("TaskForgeBin = %q, want taskforge (PATH lookup)", cfg.TaskForgeBin)
+	}
+	if cfg.ModuleSocketDir != "/run/agentteams/modules" {
+		t.Errorf("ModuleSocketDir = %q, want /run/agentteams/modules", cfg.ModuleSocketDir)
+	}
+
+	t.Setenv(EnvTaskForgeSupervised, "1")
+	t.Setenv(EnvTaskForgeBin, "/usr/local/bin/taskforge")
+	t.Setenv(EnvModuleSocketDir, "/sock")
+	cfg, err = Load(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.TaskForgeSupervised {
+		t.Error("TaskForgeSupervised = false, want true from env")
+	}
+	if cfg.TaskForgeBin != "/usr/local/bin/taskforge" || cfg.ModuleSocketDir != "/sock" {
+		t.Errorf("taskforge env override = %q/%q", cfg.TaskForgeBin, cfg.ModuleSocketDir)
+	}
+
+	t.Setenv(EnvTaskForgeSupervised, "0")
+	cfg, err = Load(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.TaskForgeSupervised {
+		t.Error("TaskForgeSupervised = true after env 0")
+	}
+
+	t.Setenv(EnvTaskForgeSupervised, "not-a-bool")
+	if _, err := Load(nil); err == nil {
+		t.Fatal("Load with invalid " + EnvTaskForgeSupervised + ": want error, got nil")
 	}
 }

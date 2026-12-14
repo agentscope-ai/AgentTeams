@@ -245,14 +245,15 @@ func (d *DockerBackend) HandoffTargetImage(runtime string) string {
 		image, _ := d.subscriptionImage(runtime)
 		return image
 	}
-	return map[string]string{RuntimeOpenClaw: d.config.WorkerImage, RuntimeHermes: d.config.HermesWorkerImage, RuntimeCodex: d.config.CodexWorkerImage, RuntimeOpenCode: d.config.OpenCodeWorkerImage, RuntimeClaudeCode: d.config.ClaudeCodeWorkerImage, RuntimeQwenPaw: d.config.QwenPawWorkerImage, RuntimeDeepSeekHarness: d.config.DeepSeekHarnessWorkerImage, RuntimeOpenHuman: d.config.OpenHumanWorkerImage}[runtime]
+	return map[string]string{RuntimeOpenClaw: d.config.WorkerImage, RuntimeHermes: d.config.HermesWorkerImage, RuntimeCodex: d.config.CodexWorkerImage, RuntimeOpenCode: d.config.OpenCodeWorkerImage, RuntimeClaudeCode: d.config.ClaudeCodeWorkerImage, RuntimeQwenPaw: d.config.QwenPawWorkerImage, RuntimeDeepSeekHarness: d.config.DeepSeekHarnessWorkerImage, RuntimeOpenHuman: d.config.OpenHumanWorkerImage, RuntimePI: d.config.PIWorkerImage}[runtime]
 }
+
 func (k *K8sBackend) HandoffTargetImage(runtime string) string {
 	if IsSubscription(runtime) && k.validateAccountImage(runtime, "") == nil {
 		harness, _ := v1beta1.RuntimeFields(runtime)
 		return k.accountImage(harness)
 	}
-	return map[string]string{RuntimeOpenClaw: k.config.WorkerImage, RuntimeHermes: k.config.HermesWorkerImage, RuntimeCodex: k.config.CodexWorkerImage, RuntimeOpenCode: k.config.OpenCodeWorkerImage, RuntimeClaudeCode: k.config.ClaudeCodeWorkerImage, RuntimeQwenPaw: k.config.QwenPawWorkerImage, RuntimeDeepSeekHarness: k.config.DeepSeekHarnessWorkerImage, RuntimeOpenHuman: k.config.OpenHumanWorkerImage}[runtime]
+	return map[string]string{RuntimeOpenClaw: k.config.WorkerImage, RuntimeHermes: k.config.HermesWorkerImage, RuntimeCodex: k.config.CodexWorkerImage, RuntimeOpenCode: k.config.OpenCodeWorkerImage, RuntimeClaudeCode: k.config.ClaudeCodeWorkerImage, RuntimeQwenPaw: k.config.QwenPawWorkerImage, RuntimeDeepSeekHarness: k.config.DeepSeekHarnessWorkerImage, RuntimeOpenHuman: k.config.OpenHumanWorkerImage, RuntimePI: k.config.PIWorkerImage}[runtime]
 }
 
 // Compare both fields so switching authentication on the same Harness

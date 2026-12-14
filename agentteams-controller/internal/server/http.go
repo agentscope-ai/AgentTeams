@@ -21,10 +21,13 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/proxy"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/runtimeconfig"
+	dshreg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/runtimeconfig/deepseek"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/runtimeconfig/hermes"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/runtimeconfig/openclaw"
+	pireg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/runtimeconfig/pi"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/skillscan"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskforge"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
@@ -77,8 +80,62 @@ type ServerDeps struct {
 	TaskForgeURL     string
 	TaskForgeToken   string
 	TaskForgeEnabled bool
-	WorkerAgentDir   string // source of builtin agent templates (skill catalog)
-	PluginDir        string // bundled plugin packages (skill catalog plugin source); empty = no plugin entries
+	// TaskForgeGateway is nil unless both TaskForgeURL and the claims secret
+	// are configured. Nil leaves every new TaskForge route unregistered.
+	TaskForgeGateway *taskforge.Gateway
+	// TaskForgeClient is the signed service client shared with the gateway and
+	// the state backend. When set together with TaskForgeEnabled it lets the
+	// controller install/refresh its own service notification route, so
+	// service-side task.submit/task.accept signals reach the internal webhook
+	// instead of dead-lettering on the queue channel.
+	TaskForgeClient *taskforge.Client
+	// ControllerURL is the service-reachable controller base URL
+	// (AGENTTEAMS_CONTROLLER_URL) used as the notification webhook origin.
+	// Empty disables route registration (deployments without a service).
+	ControllerURL string
+	// TaskForgeTaskListCutover moves GET /api/v1/tasks to the gateway. The
+	// legacy registration is skipped when this flag or TaskForgeRoutesCutover
+	// is enabled together with the gateway: with RoutesCutover alone the
+	// authoritative list moves to GET /api/v1/taskforge/tasks (always
+	// registered by registerTaskForgeGateway) and the legacy path is retired
+	// for the duration of the staged cutover — callers such as `agt trace`
+	// must use the taskforge path. Route ownership is centralized in
+	// taskForgeOwnsTaskList (route_ownership.go).
+	TaskForgeTaskListCutover bool
+	// TaskForgeClaimsAudience scopes v1 claims (empty = legacy v0).
+	TaskForgeClaimsAudience string
+	// TaskStateBackend is the task/v1 protocol state backend (task/v1 design
+	// §2.2), constructed by the app wiring from
+	// AGENTTEAMS_TASKFORGE_TASK_V1_BACKEND. Nil keeps the ProjectHandler
+	// default (file backend).
+	TaskStateBackend TaskStateBackend
+	// TaskStateBackendIsR1 is true when TaskStateBackend is the R1 backend
+	// (AGENTTEAMS_TASKFORGE_TASK_V1_BACKEND=r1): task state documents live
+	// in service rows, not OSS objects. Gates the create-route
+	// switchover — the protocol CreateTask handler owns POST /api/v1/tasks
+	// and writes through the backend — and retires the gateway's bare
+	// create forward on the same stacks (task/v1 design, ;
+	// the bare forward dropped provenance headers and
+	// assigned opaque service-side ids, which failed receipt confirmation
+	// and poisoned the native-operation fence).
+	TaskStateBackendIsR1 bool
+	// TaskForgeMetaReader, when set, serves /projects/{id}/meta and
+	// /tasks/{id}/meta from service rows (detail cutover) with the
+	// legacy meta object as fallback. Nil keeps the legacy behavior.
+	TaskForgeMetaReader TaskForgeReader
+	// TaskForgeDualWriteRequired makes the mirror a write precondition .
+	TaskForgeDualWriteRequired bool
+	// TaskForgeStopMetaWrites freezes project and task meta writes .
+	TaskForgeStopMetaWrites bool
+	// TaskForgeRoutesCutover moves project/task business routes to the task
+	// module (cutover).
+	TaskForgeRoutesCutover bool
+	// TaskForgeRecoveryCutover switches the Worker recovery endpoints
+	// (task discovery + execution commit) onto the task/v1 state backend seam.
+	// Effective only when TaskStateBackend is wired; off by default.
+	TaskForgeRecoveryCutover bool
+	WorkerAgentDir           string // source of builtin agent templates (skill catalog)
+	PluginDir                string // bundled plugin packages (skill catalog plugin source); empty = no plugin entries
 }
 
 // HTTPServer serves the unified controller REST API.
@@ -92,6 +149,7 @@ type HTTPServer struct {
 	archives           *TaskRoomArchiveHandler
 	coordinationCtx    context.Context
 	coordinationCancel context.CancelFunc
+	notifyRoute        *NotificationRouteRegistrar
 }
 
 // newRuntimeRegistry builds the registry of runtime adapters compiled into
@@ -102,6 +160,8 @@ func newRuntimeRegistry() *runtimeconfig.Registry {
 	reg := runtimeconfig.NewRegistry()
 	reg.Register(openclaw.New())
 	reg.Register(hermes.New())
+	reg.Register(pireg.New())
+	reg.Register(dshreg.New())
 	return reg
 }
 
@@ -445,13 +505,24 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.HandleFunc("POST /api/v1/room-files", roomFiles)
 	mux.HandleFunc("GET /api/v1/room-files/{scope}/{id}", roomFiles)
 	taskHandler.archives = archives
+	if deps.TaskStateBackend != nil {
+		taskHandler.taskState = deps.TaskStateBackend
+	}
+	taskHandler.SetTaskForgeReader(deps.TaskForgeMetaReader, deps.TaskForgeClaimsAudience)
+	taskHandler.SetStopMetaWrites(deps.TaskForgeStopMetaWrites)
 	taskHandler.coordination = s.coordination
 	s.coordination.taskNotifications = taskHandler
 	recovery := NewTaskRecoveryHandler(taskHandler, deps)
 	taskHandler.recovery = recovery
 	mux.Handle("GET /api/v1/task-deliveries", mw.Authenticate(http.HandlerFunc(s.coordination.ListTaskDeliveries)))
 	mux.Handle("POST /api/v1/tasks/native-operations", mw.Authenticate(http.HandlerFunc(taskHandler.NativeTaskOperation)))
-	mux.Handle("POST /api/v1/tasks", mw.Authenticate(http.HandlerFunc(taskHandler.CreateTask)))
+	// With a constructed taskforge gateway and ROUTES_CUTOVER (and a non-R1
+	// backend) the gateway owns POST /api/v1/tasks; registering both panics
+	// the mux. The R1 backend keeps the protocol handler (provenance/receipt
+	// semantics) — see taskForgeOwnsTaskCreate.
+	if !taskForgeOwnsTaskCreate(deps) {
+		mux.Handle("POST /api/v1/tasks", mw.Authenticate(http.HandlerFunc(taskHandler.CreateTask)))
+	}
 	mux.Handle("POST /api/v1/tasks/submission-check", mw.Authenticate(http.HandlerFunc(recovery.RequestSubmissionCheck)))
 	mux.Handle("GET /api/v1/tasks/recoverable", mw.Authenticate(http.HandlerFunc(recovery.ListRecoverableTasks)))
 	mux.Handle("GET /api/v1/tasks/room-context", mw.Authenticate(http.HandlerFunc(recovery.GetRoomContext)))
@@ -488,7 +559,9 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	for _, action := range []string{"archive", "unarchive", "delete"} {
 		mux.Handle("POST /api/v1/tasks/{id}/"+action, mw.Authenticate(taskHandler.unboundTaskAction(action)))
 	}
-	mux.Handle("GET /api/v1/tasks", mw.RequireAuthz(authpkg.ActionList, "task", nil)(http.HandlerFunc(taskHandler.ListTasks)))
+	if !taskForgeOwnsTaskList(deps) {
+		mux.Handle("GET /api/v1/tasks", mw.RequireAuthz(authpkg.ActionList, "task", nil)(http.HandlerFunc(taskHandler.ListTasks)))
+	}
 	mux.Handle("GET /api/v1/teams/{name}/attention", mw.RequireAuthz(authpkg.ActionGet, "team", nameFn)(http.HandlerFunc(taskHandler.GetTeamAttention)))
 
 	// --- Coding runs (read-only coding-CLI transcript visibility, 路 A;
@@ -627,6 +700,52 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 		mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(
 			http.HandlerFunc(rh.WorkerPlugins(deps.KubeMode, deps.ContainerPrefix))))
 
+	// --- Worker package management (Pi runtime only; the worker's own
+	// bridge-bypass package executor, design). The read side follows
+	// the plugin registry boundary (ActionGet on "worker", team scope
+	// in the handler); the write side is a deployment operation on the
+	// "module" resource kind, same as plugins/install (only admin/manager
+	// pass; unknown kinds are denied for humans, team leaders and
+	// workers by the authorizer). The worker's own management surface
+	// authenticates against the worker gateway key the controller
+	// persisted (zero new credential surface). ---
+	pkgKeyLoader := func(ctx context.Context, workerName string) (string, error) {
+		if deps.Provisioner == nil {
+			return "", errors.New("provisioner unavailable")
+		}
+		return deps.Provisioner.WorkerGatewayKey(ctx, workerName)
+	}
+	mux.Handle("GET /api/v1/workers/{name}/packages",
+		mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(
+			http.HandlerFunc(rh.WorkerPackages(deps.KubeMode, deps.ContainerPrefix, "", pkgKeyLoader))))
+	mux.Handle("POST /api/v1/workers/{name}/packages/install",
+		mw.RequireAuthz(authpkg.ActionUpdate, "module", nameFn)(
+			http.HandlerFunc(rh.WorkerPackages(deps.KubeMode, deps.ContainerPrefix, "install", pkgKeyLoader))))
+	mux.Handle("POST /api/v1/workers/{name}/packages/remove",
+		mw.RequireAuthz(authpkg.ActionUpdate, "module", nameFn)(
+			http.HandlerFunc(rh.WorkerPackages(deps.KubeMode, deps.ContainerPrefix, "remove", pkgKeyLoader))))
+	mux.Handle("POST /api/v1/workers/{name}/packages/update",
+		mw.RequireAuthz(authpkg.ActionUpdate, "module", nameFn)(
+			http.HandlerFunc(rh.WorkerPackages(deps.KubeMode, deps.ContainerPrefix, "update", pkgKeyLoader))))
+	mux.Handle("POST /api/v1/workers/{name}/packages/enable",
+		mw.RequireAuthz(authpkg.ActionUpdate, "module", nameFn)(
+			http.HandlerFunc(rh.WorkerPackages(deps.KubeMode, deps.ContainerPrefix, "enable", pkgKeyLoader))))
+	mux.Handle("POST /api/v1/workers/{name}/packages/disable",
+		mw.RequireAuthz(authpkg.ActionUpdate, "module", nameFn)(
+			http.HandlerFunc(rh.WorkerPackages(deps.KubeMode, deps.ContainerPrefix, "disable", pkgKeyLoader))))
+
+	// --- DSH profile plugins (deepseek-harness workers only; controller-side
+	// management through the dsh plugin CLI via container exec — the headless
+	// profile has no worker-side management surface; see
+	// worker_dsh_plugins.go). Same boundary discipline as coding-cli: fixed
+	// routes only, embedded mode, team scope, team leaders read-only.
+	dshp := NewDshPluginsHandler(deps.Client, deps.Namespace, deps.KubeMode, auditClient, deps.OSS, deps.Backend)
+	mux.Handle("GET /api/v1/workers/{name}/dsh-plugins", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(http.HandlerFunc(dshp.List)))
+	mux.Handle("GET /api/v1/workers/{name}/dsh-plugins/{plugin...}", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(http.HandlerFunc(dshp.Detail)))
+	mux.Handle("PUT /api/v1/workers/{name}/dsh-plugins/config", mw.RequireAuthz(authpkg.ActionUpdate, "worker", nameFn)(http.HandlerFunc(dshp.PutPluginConfig)))
+	mux.Handle("POST /api/v1/workers/{name}/dsh-plugins/operations", mw.RequireAuthz(authpkg.ActionUpdate, "worker", nameFn)(http.HandlerFunc(dshp.StartOperation)))
+	mux.Handle("GET /api/v1/workers/{name}/dsh-plugins/operations/{task_id}", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(http.HandlerFunc(dshp.GetOperation)))
+
 	// --- Worker coding CLIs (qwen-code / opencode / qoder; controller-side
 	// management via container exec — runtime-agnostic, works for any
 	// current runtime without worker-side cooperation or a QwenPaw
@@ -656,29 +775,40 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("POST /api/members/{name}/config/rollback", mw.RequireAuthz(authpkg.ActionUpdate, "worker", nameFn)(http.HandlerFunc(mch.rollbackConfig)))
 
 	taskNameFn := func(r *http.Request) string { return r.PathValue("id") }
-	mux.Handle("GET /api/v1/tasks/{id}", mw.RequireAuthz(authpkg.ActionGet, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.GetTaskResource)))
+	// The six legacy-named task routes (GET {id} + submit/accept/reject/
+	// cancel/complete) are owned by the legacy protocol handlers unless
+	// ROUTES_CUTOVER is on AND a TaskForge gateway was constructed
+	// (route_ownership.go); the gateway registers the same paths then.
+	if !taskForgeOwnsLegacyRoutes(deps) {
+		mux.Handle("GET /api/v1/tasks/{id}", mw.RequireAuthz(authpkg.ActionGet, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.GetTaskResource)))
+		mux.Handle("POST /api/v1/tasks/{id}/cancel", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.CancelMainTask)))
+		mux.Handle("POST /api/v1/tasks/{id}/accept", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(taskHandler.ReviewTask(true)))
+		mux.Handle("POST /api/v1/tasks/{id}/reject", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(taskHandler.ReviewTask(false)))
+		mux.Handle("POST /api/v1/tasks/{id}/submit", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.SubmitTask)))
+		mux.Handle("POST /api/v1/tasks/{id}/complete", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.CompleteTask)))
+		mux.Handle("POST /api/v1/tasks/{id}/retry-handoff", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.RetryTaskHandoff)))
+	}
 	mux.Handle("GET /api/v1/tasks/{id}/files", mw.RequireAuthz(authpkg.ActionGet, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.GetTaskFiles)))
 	mux.Handle("GET /api/v1/tasks/{id}/traces", mw.RequireAuthz(authpkg.ActionGet, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.GetMainTaskTraces)))
 	mux.Handle("POST /api/v1/tasks/{id}/files", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.PublishTaskFile)))
-	mux.Handle("POST /api/v1/tasks/{id}/complete", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.CompleteTask)))
 	mux.Handle("GET /api/v1/tasks/persist/active", mw.RequireAuthz(authpkg.ActionList, "task", nil)(http.HandlerFunc(taskHandler.ActivePersist)))
 	mux.Handle("POST /api/v1/tasks/{id}/persist", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.SetPersist)))
-	mux.Handle("POST /api/v1/tasks/{id}/cancel", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.CancelMainTask)))
 	mux.Handle("POST /api/v1/tasks/{id}/recover-review", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(taskHandler.ReviewIntervention("recover-review")))
 	mux.Handle("POST /api/v1/tasks/{id}/approve", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(taskHandler.ReviewIntervention("approve")))
 	mux.Handle("POST /api/v1/tasks/{id}/review-decision", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(taskHandler.ReviewIntervention("review-decision")))
-	mux.Handle("POST /api/v1/tasks/{id}/accept", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(taskHandler.ReviewTask(true)))
-	mux.Handle("POST /api/v1/tasks/{id}/retry-handoff", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.RetryTaskHandoff)))
 	mux.Handle("POST /api/v1/tasks/{id}/retry-execution", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.RetryTaskExecution)))
 	mux.Handle("POST /api/v1/tasks/{id}/plan", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.PlanTask)))
-	mux.Handle("POST /api/v1/tasks/{id}/reject", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(taskHandler.ReviewTask(false)))
-	mux.Handle("POST /api/v1/tasks/{id}/submit", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.SubmitTask)))
 	mux.Handle("POST /api/v1/tasks/{id}/begin", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.BeginTask)))
 	mux.Handle("POST /api/v1/tasks/{id}/branch", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.ReportTaskBranch)))
 	mux.Handle("POST /api/v1/tasks/{id}/amend", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.AmendTask)))
 	mux.Handle("POST /api/v1/tasks/{id}/rework", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.ReworkTask)))
 	mux.Handle("GET /api/v1/tasks/{id}/meta", mw.RequireAuthz(authpkg.ActionGet, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.GetTaskMeta)))
-	mux.Handle("PUT /api/v1/tasks/{id}/meta", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.PutTaskMeta)))
+	// Under routes cutover the task meta WRITE surface moves to the task
+	// service (registerTaskForgeGateway registers the same external path);
+	// registering both would panic the mux.
+	if !taskForgeOwnsLegacyRoutes(deps) {
+		mux.Handle("PUT /api/v1/tasks/{id}/meta", mw.RequireAuthz(authpkg.ActionUpdate, "task-meta", taskNameFn)(http.HandlerFunc(taskHandler.PutTaskMeta)))
+	}
 
 	// --- Gateway ---
 	mux.Handle("GET /api/v1/gateway/model-probe-policy", mw.RequireAuthz(authpkg.ActionGet, "gateway", nil)(http.HandlerFunc(rh.GetModelProbePolicy)))
@@ -748,7 +878,25 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// Registered after the public surface; never routed by Higress. The
 	// guard is the shared bearer + replay window, not the public claims
 	// chain.
-	registerInternalRoutes(mux, deps)
+	registerTaskForgeGateway(mux, mw, deps.TaskForgeGateway, taskForgeOwnsTaskList(deps), taskForgeOwnsLegacyRoutes(deps), taskForgeOwnsTaskCreate(deps), deps.TaskForgeClaimsAudience, taskHandler)
+	registerInternalRoutes(mux, deps, taskHandler)
+	// The controller owns the service notification route that feeds its internal
+	// webhook. Without it the service publisher falls back to its queue channel
+	// and service-side accept never projects into the main Task plan (dependents
+	// stay undispatched). Registration is idempotent and disabled when the
+	// deployment does not expose a service-reachable controller URL.
+	if deps.TaskForgeClient != nil && deps.TaskForgeEnabled && deps.ControllerURL != "" {
+		token := deps.InternalToken
+		if token == "" {
+			token = deps.TaskForgeToken
+		}
+		s.notifyRoute = &NotificationRouteRegistrar{
+			Client:        deps.TaskForgeClient,
+			Audience:      deps.TaskForgeClaimsAudience,
+			ControllerURL: deps.ControllerURL,
+			Token:         token,
+		}
+	}
 
 	return s
 }
@@ -769,6 +917,9 @@ func (s *HTTPServer) Start() error {
 		if tasks := s.coordination.taskNotifications; tasks != nil && tasks.oss != nil {
 			go tasks.importTaskHistory(s.coordinationCtx)
 		}
+	}
+	if s.notifyRoute != nil && s.coordinationCtx != nil {
+		go s.notifyRoute.Run(s.coordinationCtx)
 	}
 	logger := log.Log.WithName("http-server")
 	if s.entry != nil {

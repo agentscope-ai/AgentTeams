@@ -149,7 +149,7 @@ func (h *TaskHandler) RetryTaskExecution(w http.ResponseWriter, r *http.Request)
 			writeError(w, 409, "verify tool effects or resolve saved results before retrying")
 			return
 		}
-		main, plan, _, err := h.readTaskPlan(r.Context(), mainKey, coordinationString(task, "task_plan_id"))
+		main, plan, _, _, err := h.readTaskPlan(r.Context(), mainKey, coordinationString(task, "task_plan_id"))
 		if err != nil {
 			writeError(w, 503, "main plan unavailable or changed")
 			return

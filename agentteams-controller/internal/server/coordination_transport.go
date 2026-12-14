@@ -464,6 +464,7 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 			d.PDUBytes = pduBytes
 			d.HTTPStatus = http.StatusOK
 			d.FailureKind, d.LastErrorDetail = "", ""
+			d.SentAt = time.Now().UTC()
 			d.NativeID, d.MatrixEventID = "matrix:"+id, id
 			if e.Protocol == "task/v1" && (e.Kind == "handoff" || e.Kind == "main_task_ready" || e.Kind == "task_submitted") {
 				d.HandoffCheckAt = time.Now().UTC().Add(handoffReceiptTimeout)
@@ -513,6 +514,9 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 				if status != "in_progress" {
 					d.Status = "completed"
 				}
+			}
+			if !matrixAssignmentAcknowledged(t) && d.requeueUnackedMatrix(time.Now().UTC()) {
+				return
 			}
 		case "main_task_ready":
 			h.recoverUnfinishedPhase(ctx, d, e)
@@ -928,4 +932,48 @@ func (h *CoordinationHandler) continuationAnnounced(ctx context.Context, e coord
 	text := "已安排续派「" + coordinationTaskTitle(e, main) + "」，由 " + e.RecipientName + " 继续处理。"
 	_, err := h.sendMatrixContent(ctx, e.ActorRole, e.ActorName, e.RoomID, "continuation-"+e.ID, taskBusinessText(text, ""), true)
 	return err == nil
+}
+
+// matrixTaskAssignmentAckTimeout bounds how long a Matrix task assignment
+// notification may stay "running" without the runtime claiming the task.
+// Without it a send API success would be treated as delivery forever.
+const matrixTaskAssignmentAckTimeout = 2 * time.Minute
+
+// matrixAssignmentAcknowledged reports the runtime-side claim of an assigned
+// task. The execution claim is written by POST /api/v1/tasks/{id}/execution
+// before the runtime starts its model turn, so it is a stronger signal than
+// the task status (which stays assigned until the first result).
+func matrixAssignmentAcknowledged(task map[string]any) bool {
+	if execution := coordinationMap(task, "execution"); len(execution) > 0 && coordinationString(execution, "process_id") != "" {
+		return true
+	}
+	switch coordinationString(task, "status") {
+	case "in_progress", "submitted", "completed", "revision", "cancelled", "blocked":
+		return true
+	}
+	return false
+}
+
+// requeueUnackedMatrix resets a matrix delivery whose notification was sent
+// but never acknowledged by the runtime, so the outbox re-sends it with a
+// bounded attempt budget. It returns false while the delivery is still fresh.
+func (d *coordinationDelivery) requeueUnackedMatrix(now time.Time) bool {
+	if d.Status != "running" || d.NativeID == "" || d.SentAt.IsZero() || now.Sub(d.SentAt) < matrixTaskAssignmentAckTimeout {
+		return false
+	}
+	if d.Attempts >= maxMatrixExecutionRetries {
+		d.Status = "failed"
+		d.Error = "task assignment was never acknowledged after repeated sends; operator recovery required"
+		d.NativeStart = nil
+		d.NextAttempt = time.Time{}
+		return true
+	}
+	d.Attempts++
+	d.Status = "queued"
+	d.NativeID = ""
+	d.MatrixEventID = ""
+	d.SentAt = time.Time{}
+	d.Error = ""
+	d.NextAttempt = now.Add(time.Duration(d.Attempts) * 15 * time.Second)
+	return true
 }

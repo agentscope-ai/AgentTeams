@@ -104,7 +104,7 @@ func (h *timezoneHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		// Scope to the installation and full MXID. Keep the ConfigMap name
 		// DNS-safe and under the single-label limit.
-		digest := sha256.Sum256([]byte(h.deps.ControllerName+"\x00"+user))
+		digest := sha256.Sum256([]byte(h.deps.ControllerName + "\x00" + user))
 		key := fmt.Sprintf("chat-tz-%x", digest[:24])
 		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: h.deps.Namespace, Name: key}}
 		reader := h.deps.APIReader

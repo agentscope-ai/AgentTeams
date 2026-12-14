@@ -1,0 +1,204 @@
+package gateway
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/DATA-DOG/go-sqlmock"
+
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/memory"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/memory/meta"
+)
+
+// fakeOutbox is the test-only OutboxStore: Tx runs the callback and
+// EnqueueEvent records the event, so handler tests can assert emission
+// without a database. Production uses meta.NewMySQL through NewOutboxStore.
+type fakeOutbox struct {
+	events []meta.Event
+	err    error
+}
+
+func (f *fakeOutbox) Tx(_ context.Context, fn func(OutboxTx) error) error { return fn(f) }
+
+func (f *fakeOutbox) EnqueueEvent(_ context.Context, e meta.Event) (int64, error) {
+	if f.err != nil {
+		return 0, f.err
+	}
+	f.events = append(f.events, e)
+	return int64(len(f.events)), nil
+}
+
+// TestWriteEmitsOneEventPerSuccessfulWrite is the table-driven emission gate:
+// every successful content write appends exactly one event with the frozen
+// aggregate/event fields and a compact payload that carries no content.
+func TestWriteEmitsOneEventPerSuccessfulWrite(t *testing.T) {
+	cases := []struct {
+		name       string
+		method     string
+		path       string
+		body       string
+		ifMatch    string
+		wantStatus int
+		wantType   string
+		wantRev    uint64
+	}{
+		{"create", http.MethodPost, Prefix + "/anchors/" + agentAnchor + "/entries", `{"content_type":"fact","text":"hello world"}`, "", http.StatusCreated, EventEntryCreated, 1},
+		{"replace", http.MethodPut, Prefix + "/anchors/" + agentAnchor + "/entries/e1", `{"text":"v2"}`, "1", http.StatusOK, EventEntryUpdated, 2},
+		{"forget", http.MethodDelete, Prefix + "/anchors/" + agentAnchor + "/entries/e1", "", "2", http.StatusNoContent, EventEntryDeleted, 3},
+		{"restore", http.MethodPost, Prefix + "/anchors/" + agentAnchor + "/entries/e1/restore", "", "3", http.StatusOK, EventEntryUpdated, 3},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := &stubBackend{}
+			reg := newStubRegistry(map[string]string{agentAnchor: "scp_agent_worker_1"})
+			out := &fakeOutbox{}
+			gw, err := New(Config{Backend: backend, Registry: reg, Meta: out, BearerToken: testBearer, ClaimsSecret: testSecret, Now: func() time.Time { return testNow }})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			mux := http.NewServeMux()
+			gw.Mount(testMounter{mux})
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+			req.Header.Set("Authorization", "Bearer "+testBearer)
+			if tc.ifMatch != "" {
+				req.Header.Set("If-Match", tc.ifMatch)
+			}
+			setActorHeaders(req, workerActor())
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, req)
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d (%s)", rec.Code, tc.wantStatus, rec.Body.String())
+			}
+			if len(out.events) != 1 {
+				t.Fatalf("events = %d, want 1", len(out.events))
+			}
+			e := out.events[0]
+			if e.AggregateType != "entry" || e.EventType != tc.wantType || e.Anchor != (memory.Anchor{Kind: memory.KindAgent, ID: "worker-1"}) {
+				t.Fatalf("event = %+v", e)
+			}
+			var payload struct {
+				EventType string `json:"event_type"`
+				EntryID   string `json:"entry_id"`
+				Revision  uint64 `json:"revision"`
+				ETag      string `json:"etag"`
+				Timestamp string `json:"timestamp"`
+				ScopeID   string `json:"scope_id"`
+			}
+			if err := json.Unmarshal([]byte(e.Payload), &payload); err != nil {
+				t.Fatalf("payload decode: %v (%s)", err, e.Payload)
+			}
+			if payload.EntryID == "" || payload.EventType != tc.wantType || payload.Revision != tc.wantRev || payload.Timestamp == "" || payload.ScopeID == "" {
+				t.Fatalf("payload = %+v", payload)
+			}
+			if strings.Contains(e.Payload, "hello world") {
+				t.Fatalf("payload leaks entry content: %s", e.Payload)
+			}
+		})
+	}
+}
+
+// TestOutboxTxCommitsWithWrite pins the same-transaction rule with sqlmock:
+// the event INSERT is inside the meta transaction and commits after the PC
+// write succeeds; a PC failure rolls back and inserts nothing.
+func TestOutboxTxCommitsWithWrite(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock: %v", err)
+	}
+	defer db.Close()
+	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO memory_outbox")).
+		WithArgs("entry", "e1", "agent", "worker-1", EventEntryCreated, sqlmock.AnyArg(), sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+	gw, err := New(Config{
+		Backend: &stubBackend{}, Registry: newStubRegistry(map[string]string{agentAnchor: "scp_a"}),
+		Meta: NewOutboxStore(meta.NewMySQL(db)), BearerToken: testBearer, ClaimsSecret: testSecret,
+		Now: func() time.Time { return testNow },
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	rec := doSigned(t, gw, http.MethodPost, Prefix+"/anchors/"+agentAnchor+"/entries", `{"content_type":"fact","text":"x"}`, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d (%s)", rec.Code, rec.Body.String())
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("expectations: %v", err)
+	}
+}
+
+func TestOutboxNoEventWhenPCWriteFails(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock: %v", err)
+	}
+	defer db.Close()
+	mock.ExpectBegin()
+	mock.ExpectRollback()
+	gw, err := New(Config{
+		Backend:  &stubBackend{createErr: ErrUpstreamUnavailable},
+		Registry: newStubRegistry(map[string]string{agentAnchor: "scp_a"}),
+		Meta:     NewOutboxStore(meta.NewMySQL(db)), BearerToken: testBearer, ClaimsSecret: testSecret,
+		Now: func() time.Time { return testNow },
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	rec := doSigned(t, gw, http.MethodPost, Prefix+"/anchors/"+agentAnchor+"/entries", `{"content_type":"fact","text":"x"}`, nil)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503 (%s)", rec.Code, rec.Body.String())
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("expectations: %v", err)
+	}
+}
+
+func TestOutboxEventAppendFailureRollsBack(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock: %v", err)
+	}
+	defer db.Close()
+	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO memory_outbox")).WillReturnError(errors.New("db down"))
+	mock.ExpectRollback()
+	gw, err := New(Config{
+		Backend: &stubBackend{}, Registry: newStubRegistry(map[string]string{agentAnchor: "scp_a"}),
+		Meta: NewOutboxStore(meta.NewMySQL(db)), BearerToken: testBearer, ClaimsSecret: testSecret,
+		Now: func() time.Time { return testNow },
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	rec := doSigned(t, gw, http.MethodPost, Prefix+"/anchors/"+agentAnchor+"/entries", `{"content_type":"fact","text":"x"}`, nil)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500 (%s)", rec.Code, rec.Body.String())
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("expectations: %v", err)
+	}
+}
+
+// doSigned issues one authenticated internal request against the gateway.
+func doSigned(t *testing.T, gw *Server, method, path, body string, headers map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	mux := http.NewServeMux()
+	gw.Mount(testMounter{mux})
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+testBearer)
+	setActorHeaders(req, workerActor())
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	return rec
+}

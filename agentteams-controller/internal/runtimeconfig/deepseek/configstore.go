@@ -826,9 +826,9 @@ func normalizeModelWire(raw string) string {
 	switch strings.TrimSpace(raw) {
 	case "openai-responses":
 		return "openai-responses"
-	case "", "openai-completions", "agentteams-gateway", "deepseek-official":
-		return "openai-completions"
+	case "", runtimeconfig.DefaultModelWire, "agentteams-gateway", "deepseek-official":
+		return runtimeconfig.DefaultModelWire
 	default:
-		return "openai-completions"
+		return runtimeconfig.DefaultModelWire
 	}
 }

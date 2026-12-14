@@ -40,8 +40,8 @@ func (*Adapter) Surface() runtimeconfig.Surface {
 				// gateway route already resolved for the member (see
 				// runtimeconfig.ParseGatewayURL / SameGatewayOrigin).
 				{Key: KeyModelBaseURL, Label: "Gateway base URL (optional override)", Type: "string", Applies: runtimeconfig.AppliesRestart, Class: runtimeconfig.ClassDefinition},
-				{Key: KeyModelWire, Label: "Model API wire", Type: "enum", Default: "openai-completions", Enum: []string{"openai-completions", "openai-responses"}, Applies: runtimeconfig.AppliesRestart},
-				{Key: KeyModelMaxTokens, Label: "Max output tokens", Type: "int", Default: 16384, Unit: "tokens", Applies: runtimeconfig.AppliesRestart},
+				{Key: KeyModelWire, Label: "Model API wire", Type: "enum", Default: runtimeconfig.DefaultModelWire, Enum: []string{"openai-completions", "openai-responses"}, Applies: runtimeconfig.AppliesRestart},
+				{Key: KeyModelMaxTokens, Label: "Max output tokens", Type: "int", Default: runtimeconfig.DefaultModelMaxTokens, Unit: "tokens", Applies: runtimeconfig.AppliesRestart},
 				// contextWindow defaults to the controller model catalog; setting
 				// it here overrides that per worker. 0 clears the override.
 				{Key: KeyModelContextWindow, Label: "Context window", Type: "int", Unit: "tokens", Applies: runtimeconfig.AppliesRestart},
@@ -54,7 +54,7 @@ func (*Adapter) Surface() runtimeconfig.Surface {
 				{Key: KeySettingsDefaultTools, Label: "Default tools", Type: "string-list", Default: []string{"read", "bash", "edit", "write"}, Applies: runtimeconfig.AppliesRestart},
 				{Key: KeySettingsDefaultThinkingLevel, Label: "Default thinking level", Type: "enum", Default: "medium", Enum: []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"}, Applies: runtimeconfig.AppliesRestart},
 				{Key: KeySettingsCompactionEnabled, Label: "Compaction enabled", Type: "bool", Default: true, Applies: runtimeconfig.AppliesRestart},
-				{Key: KeySettingsCompactionReserveTokens, Label: "Compaction reserve tokens", Type: "int", Default: 16384, Unit: "tokens", Applies: runtimeconfig.AppliesRestart},
+				{Key: KeySettingsCompactionReserveTokens, Label: "Compaction reserve tokens", Type: "int", Default: runtimeconfig.DefaultPiCompactionReserveTokens, Unit: "tokens", Applies: runtimeconfig.AppliesRestart},
 				{Key: KeySettingsCompactionKeepRecentTokens, Label: "Compaction keep recent tokens", Type: "int", Default: 20000, Unit: "tokens", Applies: runtimeconfig.AppliesRestart},
 				{Key: KeySettingsRetryEnabled, Label: "Retry enabled", Type: "bool", Default: true, Applies: runtimeconfig.AppliesRestart},
 				{Key: KeySettingsRetryMaxRetries, Label: "Retry max attempts", Type: "int", Default: 3, Applies: runtimeconfig.AppliesRestart},
@@ -68,7 +68,7 @@ func (*Adapter) Surface() runtimeconfig.Surface {
 				{Key: KeyRuntimeIdleReapMinutes, Label: "Idle reap minutes", Type: "int", Default: 30, Unit: "min", Applies: runtimeconfig.AppliesRestart},
 				{Key: KeyRuntimeTurnTimeoutSeconds, Label: "Turn timeout seconds", Type: "int", Default: 1800, Unit: "s", Applies: runtimeconfig.AppliesRestart},
 				{Key: KeyRuntimeMirrorIntervalSeconds, Label: "Mirror interval seconds", Type: "int", Default: 60, Unit: "s", Applies: runtimeconfig.AppliesRestart},
-				{Key: KeyRuntimePackageOpTimeoutSeconds, Label: "Package operation timeout", Type: "int", Default: 600, Unit: "s", Applies: runtimeconfig.AppliesRestart},
+				{Key: KeyRuntimePackageOpTimeoutSeconds, Label: "Package operation timeout", Type: "int", Default: runtimeconfig.DefaultPiPackageOpTimeoutSeconds, Unit: "s", Applies: runtimeconfig.AppliesRestart},
 			}},
 		},
 	}

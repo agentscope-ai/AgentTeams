@@ -141,7 +141,11 @@ def _resume_leader_decision(context, arguments, call):
     if task.get("id") != identity or task.get("roomId") != room:
         raise NativeTaskValidationError("Leader decisions require the current Task room")
     try:
-        if arguments["action"] == "complete":
+        if arguments["action"] == "plan":
+            if task.get("kind") != "main" or task.get("status") != "planned" or task.get("planId"):
+                raise ValueError("Only an unplanned main Task can receive its first plan in this room")
+            prepared = {"planning": [identity]}
+        elif arguments["action"] == "complete":
             prepared = task_context.prepare("main_task_ready", {"main_task_id": identity}, result)
         else:
             if task.get("kind") != "execution" or not task.get("mainTaskId"):
@@ -282,7 +286,7 @@ def _invoke(payload, *, call=None, get_json=None, notify=None):
                 owners.add(child["id"])
         if len(owners) == 1:
             arguments["taskId"] = owners.pop()
-    if action in {"complete", "accept", "reject"}:
+    if action in {"plan", "complete", "accept", "reject"}:
         context = _resume_leader_decision(context, arguments, call)
     review = context.get("review")
     if action in {"begin", "submit"} and not context.get("execution") and context.get("sourceRoom") and identity:

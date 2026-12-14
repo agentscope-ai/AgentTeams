@@ -59,7 +59,7 @@ TASK_SCHEMA = {
             "overview": {"type": "string", "description": "For plan: concise room message with the task goal, requirements, acceptance criteria, planned responsibilities and final deliverables. Publish once after planning, before assigning the first node. Never repeat the full original request or embed tool/control receipts."},
             "nodes": {"type": "array", "description": "For plan: complete execution DAG; no source routes or execution Task IDs.",
                       "items": {"type": "object", "additionalProperties": False, "required": ["id", "assignedTo", "spec", "dependsOn"],
-                                "properties": {"id": {"type": "string"}, "title": {"type": "string"},
+                                "properties": {"id": {"type": "string", "description": "Use a short ASCII ID like compute. Put localized names in title."}, "title": {"type": "string"},
                                                "assignedTo": {"type": "string"}, "spec": {"type": "string", "description": "Only this node responsibility, inputs, outputs and acceptance checks. The original Human request is attached automatically; do not copy it or other nodes into each spec."},
                                                "dependsOn": {"type": "array", "items": {"type": "string"}, "description": "Required on every node. List all upstream local node IDs whose completed outputs this node needs; use [] only for independent work."}}}},
             "summary": {"type": "string", "description": "For submit: actual result and validation summary."},
@@ -112,7 +112,7 @@ def schema(role: str) -> dict:
             "Set leader to your own registered identity and use the supplied Human input reference. "
             "Preserve its receipt and wait for the admitted handoff before plan. "
             "Use force_finish on your main Task only after you diagnose an abnormal state that cannot reasonably be corrected. Include the evidence, unfinished steps and missing outputs in reason. Use the normal final report and optional accepted artifacts. The Task succeeds with a forced completion note. Use complete for verified delivery and cancel for explicit withdrawal. "
-            "With plan, include the room overview alongside nodes. In the assigned Task room you may also review a submitted node by exact submissionId or complete verified work after the notification turn ends. "
+            "With plan, include the room overview alongside nodes. In the assigned Task room you may supply the first plan if none was saved, review a submitted node by exact submissionId or complete verified work after the notification turn ends. "
             "Use amend on an unfinished execution in your registered Team: use its execution ID, updated spec and note. To add omitted work such as an independent review, use amend with the main Task ID, spec, note and replacementNodes. This is available in ordinary task-room follow-ups and at final acceptance, including after completion. Entry nodes inherit accepted outputs; the main Task waits for the new steps. Resume a withdrawn Task only on a fresh Human instruction. "
             "With replacementNodes you can reassign or restructure that node before submission, preserving its history and downstream dependencies. Unverified in-flight effects must be resolved before structural replacement. "
             "After structural amendment, continue the replacement nodes, not the retired node. For submitted or blocked candidates use reject with their exact submissionId and correction DAG. "
@@ -170,6 +170,12 @@ def command(arguments: dict) -> tuple[list[str], dict[str, str]]:
         if field in {"nodes", "replacementNodes"}:
             if not isinstance(value, list):
                 raise ValueError("nodes must be an array")
+            if field == "nodes":
+                for index, node in enumerate(value):
+                    identity = node.get("id") if isinstance(node, dict) else None
+                    if not isinstance(identity, str) or not _ID.fullmatch(identity) or len(identity) > 64:
+                        raise ValueError(f"nodes[{index}].id must match [A-Za-z0-9][A-Za-z0-9._-]{{0,63}}. "
+                                         "Use an ID like compute and put the display name in title. Update dependsOn to match.")
             if field == "replacementNodes":
                 requirements = arguments.get("spec" if action == "amend" else "replacementSpec", "")
                 if not requirements.strip() or not 0 < len(value) <= 50:

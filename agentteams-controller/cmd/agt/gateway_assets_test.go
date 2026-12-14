@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -36,5 +38,54 @@ func TestGatewayCLIUsesSharedAssetAPIAndWorkerProbe(t *testing.T) {
 	}
 	if len(paths) != 2 || paths[0] != "/api/v1/gateway/assets/mcps" || paths[1] != "/api/v1/workers/alice/gateway-probe" {
 		t.Fatal(paths)
+	}
+}
+
+func TestSecureInputCLI(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var spec map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&spec)
+		display, _ := spec["display"].(map[string]any)
+		if display["title"] != "团队授权" || display["label"] != "访问令牌" {
+			t.Error(display)
+		}
+		if r.URL.Path != "/api/v1/secure-inputs" || spec["recipient"] != "@alice:test" || spec["model"] != "demo" || spec["provider"] != "bailian" || spec["name"] != "demo" {
+			t.Error(r.URL.Path, spec)
+		}
+		_, _ = w.Write([]byte(`{"id":"11111111111111111111111111111111"}`))
+	}))
+	defer server.Close()
+	t.Setenv("AGENTTEAMS_CONTROLLER_URL", server.URL)
+	cmd := newRootCommand("agt")
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	var hint bytes.Buffer
+	cmd.SetErr(&hint)
+	cmd.SetArgs([]string{"gateway", "secure-input", "bailian", "demo", "--recipient", "@alice:test", "--model", "demo", "--title", "团队授权", "--label", "访问令牌"})
+	if err := cmd.Execute(); err != nil || out.String() != "[secure_input:11111111111111111111111111111111]\n" {
+		t.Fatal(err, out.String())
+	}
+	if !bytes.Contains(hint.Bytes(), []byte("not delivered")) {
+		t.Fatal("missing delivery instructions")
+	}
+}
+
+func TestFailedModelVerificationDoesNotSuggestRetry(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"success":false}`))
+	}))
+	defer server.Close()
+	t.Setenv("AGENTTEAMS_CONTROLLER_URL", server.URL)
+	cmd := newRootCommand("agt")
+	cmd.SetArgs([]string{"gateway", "models", "verify", "demo", "--model", "test-model"})
+	var output bytes.Buffer
+	cmd.SetOut(&output)
+	cmd.SetErr(&output)
+	err := cmd.Execute()
+	if strings.Contains(output.String(), "Usage:") {
+		t.Fatal("a failed probe must not be reported as a CLI usage error")
+	}
+	if err == nil || !strings.Contains(err.Error(), "verification failed") || strings.Contains(err.Error(), "retry") {
+		t.Fatalf("expected a terminal verification failure, got %v", err)
 	}
 }

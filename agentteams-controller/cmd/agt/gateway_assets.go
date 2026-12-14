@@ -13,6 +13,7 @@ import (
 
 func gatewayCmd() *cobra.Command {
 	root := &cobra.Command{Use: "gateway", Short: "Manage gateway model and MCP assets before assigning them to Agents"}
+	root.AddCommand(secureInputCmd())
 	for _, kind := range []string{"models", "mcps"} {
 		kind := kind
 		group := &cobra.Command{Use: kind, Short: "Manage " + kind + " through Controller"}
@@ -96,6 +97,10 @@ func gatewayCmd() *cobra.Command {
 				}
 				fmt.Fprintln(cmd.OutOrStdout(), string(data))
 				if result, ok := result.(map[string]any); ok && result["success"] == false {
+					if action == "verify" && kind == "models" && worker == "" {
+						cmd.SilenceUsage = true
+						return fmt.Errorf("model connection verification failed at the gateway. Report the failed check and stop. Do not infer a cause, change the connection, or request credentials in chat")
+					}
 					return fmt.Errorf("gateway operation did not succeed; inspect the result and retry, do not bypass permissions via Agent CR")
 				}
 				return nil
@@ -112,4 +117,42 @@ func gatewayCmd() *cobra.Command {
 		root.AddCommand(group)
 	}
 	return root
+}
+
+func secureInputCmd() *cobra.Command {
+	var recipient, model, title, description, label, placeholder, submitLabel string
+	cmd := &cobra.Command{
+		Use:   "secure-input <bailian|openai|github> <connection-name>",
+		Short: "Request a private Dashboard credential card for a Matrix administrator",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			spec := map[string]any{
+				"recipient": recipient, "provider": args[0], "name": args[1], "model": model,
+				"display": map[string]string{
+					"title": title, "description": description, "label": label, "placeholder": placeholder, "submitLabel": submitLabel,
+				},
+			}
+			var result struct {
+				ID string `json:"id"`
+			}
+			if err := NewAPIClient().DoJSON("POST", "/api/v1/secure-inputs", spec, &result); err != nil {
+				return err
+			}
+			if len(result.ID) != 32 {
+				return fmt.Errorf("invalid secure input response")
+			}
+			fmt.Fprintln(cmd.ErrOrStderr(), "Request created but not delivered. To display the card, reply with ONLY the next line in this private Manager chat, without Markdown or explanation:")
+			fmt.Fprintf(cmd.OutOrStdout(), "[secure_input:%s]\n", result.ID)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&recipient, "recipient", "", "Verified Matrix ID of requesting administrator")
+	cmd.Flags().StringVar(&model, "model", "", "Required upstream model ID for model connections")
+	cmd.Flags().StringVar(&title, "title", "", "Card title")
+	cmd.Flags().StringVar(&description, "description", "", "Explain what the credential is for")
+	cmd.Flags().StringVar(&label, "label", "", "Secret field label")
+	cmd.Flags().StringVar(&placeholder, "placeholder", "", "Hint for the empty secret field")
+	cmd.Flags().StringVar(&submitLabel, "submit-label", "", "Submit button text")
+	_ = cmd.MarkFlagRequired("recipient")
+	return cmd
 }

@@ -22,6 +22,9 @@ skills:
     - id: resource-management
       path: skills/manager/resource-management
       roles: [manager]
+    - id: gateway-management
+      path: skills/manager/gateway-management
+      roles: [manager]
   agent:
     - id: task-diagnosis
       path: skills/agent/task-diagnosis

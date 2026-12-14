@@ -1,0 +1,283 @@
+package server
+
+import (
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
+)
+
+// Manager-authored copy is plain text, never a destination, input type or default value.
+type secureInputDisplay struct {
+	Title       string `json:"title,omitempty"`
+	Description string `json:"description,omitempty"`
+	Label       string `json:"label,omitempty"`
+	Placeholder string `json:"placeholder,omitempty"`
+	SubmitLabel string `json:"submitLabel,omitempty"`
+}
+
+func (d *secureInputDisplay) valid() bool {
+	if d == nil {
+		return true
+	}
+	for _, field := range []struct {
+		text  *string
+		limit int
+	}{
+		{&d.Title, 64}, {&d.Description, 160}, {&d.Label, 32}, {&d.Placeholder, 80}, {&d.SubmitLabel, 16},
+	} {
+		for _, r := range *field.text {
+			if !unicode.IsPrint(r) {
+				return false
+			}
+		}
+		*field.text = strings.TrimSpace(*field.text)
+		if utf8.RuneCountInString(*field.text) > field.limit {
+			return false
+		}
+	}
+	return true
+}
+
+// Only the authenticated recipient receives a key. No credential, even
+// encrypted, belongs in the request registry or in a Matrix message.
+type secureInputSpec struct {
+	Recipient string              `json:"recipient"`
+	Name      string              `json:"name"`
+	Provider  string              `json:"provider"`
+	Model     string              `json:"model,omitempty"`
+	Display   *secureInputDisplay `json:"display,omitempty"`
+}
+
+type secureInput struct {
+	secureInputSpec
+	ID        string    `json:"id"`
+	Target    string    `json:"target"`
+	Endpoint  string    `json:"endpoint"`
+	Status    string    `json:"status"`
+	ExpiresAt time.Time `json:"expiresAt"`
+	PublicKey []byte    `json:"publicKey,omitempty"`
+	key       *rsa.PrivateKey
+}
+
+type secureInputs struct {
+	assets  *gatewayAssets
+	mu      sync.Mutex
+	entries map[string]*secureInput
+}
+
+func newSecureInputs(assets *gatewayAssets) *secureInputs {
+	return &secureInputs{assets: assets, entries: make(map[string]*secureInput)}
+}
+
+var inputModel = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$`)
+var inputRecipient = regexp.MustCompile(`^@[^:\s]+:[^\s]+$`)
+
+// Bind each provider to a trusted destination. Never accept an Agent-supplied
+// URL, field schema, token or arbitrary gateway payload.
+func (s *secureInputs) create(w http.ResponseWriter, r *http.Request) {
+	var spec secureInputSpec
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&spec) != nil || !spec.Display.valid() || !inputRecipient.MatchString(spec.Recipient) || !assetName.MatchString(spec.Name) {
+		httputil.WriteError(w, 400, "invalid secure input request")
+		return
+	}
+	var endpoint string
+	switch spec.Provider {
+	case "github":
+		endpoint = "https://api.githubcopilot.com/mcp/"
+	case "bailian":
+		endpoint = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+	case "openai":
+		endpoint = "https://api.openai.com/v1"
+	}
+	if endpoint == "" || (spec.Provider == "github" && spec.Model != "") || (spec.Provider != "github" && !inputModel.MatchString(spec.Model)) {
+		httputil.WriteError(w, 400, "unsupported provider or model")
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.entries) >= 128 {
+		httputil.WriteError(w, 429, "too many secure input requests")
+		return
+	}
+	id, err := randomHex(16)
+	if err != nil {
+		httputil.WriteError(w, 500, "cannot create request")
+		return
+	}
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		httputil.WriteError(w, 500, "cannot generate key")
+		return
+	}
+	const ttl = 10 * time.Minute
+	req := &secureInput{secureInputSpec: spec, ID: id, Endpoint: endpoint, Status: "pending", ExpiresAt: time.Now().Add(ttl), key: key}
+	req.Target = spec.Name
+	if spec.Model != "" {
+		req.Target += " · " + spec.Model
+	}
+	s.entries[id] = req
+	time.AfterFunc(ttl, func() { s.mu.Lock(); delete(s.entries, id); s.mu.Unlock() })
+	httputil.WriteJSON(w, http.StatusCreated, req)
+}
+
+type sealedInput struct {
+	WrappedKey []byte `json:"wrappedKey"`
+	IV         []byte `json:"iv"`
+	Ciphertext []byte `json:"ciphertext"`
+}
+
+func (in sealedInput) open(key *rsa.PrivateKey, id string) (string, error) {
+	invalid := errors.New("invalid encrypted input")
+	dek, err := rsa.DecryptOAEP(sha256.New(), rand.Reader, key, in.WrappedKey, nil)
+	if err != nil || len(dek) != 32 {
+		return "", invalid
+	}
+	block, err := aes.NewCipher(dek)
+	if err != nil {
+		return "", invalid
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil || len(in.IV) != gcm.NonceSize() {
+		return "", invalid
+	}
+	plain, err := gcm.Open(nil, in.IV, in.Ciphertext, []byte(id))
+	if err != nil || len(plain) == 0 || len(plain) > 4096 || strings.IndexFunc(string(plain), func(r rune) bool { return r < 33 || r > 126 }) >= 0 {
+		return "", invalid
+	}
+	return string(plain), nil
+}
+
+func (s *secureInputs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	caller := auth.CallerFromContext(r.Context())
+	if caller == nil {
+		httputil.WriteError(w, 401, "login required")
+		return
+	}
+	id, action := r.PathValue("id"), r.PathValue("action")
+	if id == "" {
+		if caller.Role != auth.RoleManager {
+			httputil.WriteError(w, 403, "manager required")
+			return
+		}
+		s.create(w, r)
+		return
+	}
+	var envelope sealedInput
+	if action == "submit" && caller.Role == auth.RoleAdmin {
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 12<<10)).Decode(&envelope) != nil {
+			httputil.WriteError(w, 400, "invalid input")
+			return
+		}
+	}
+	s.mu.Lock()
+	req := s.entries[id]
+	if req == nil || !time.Now().Before(req.ExpiresAt) {
+		s.mu.Unlock()
+		httputil.WriteError(w, 410, "request expired")
+		return
+	}
+	recipient := caller.Role == auth.RoleAdmin && caller.MatrixUserID == req.Recipient
+	if !recipient && !(caller.Role == auth.RoleManager && r.Method == "GET") {
+		s.mu.Unlock()
+		httputil.WriteError(w, 403, "wrong recipient")
+		return
+	}
+	if r.Method == "GET" {
+		view := *req
+		s.mu.Unlock()
+		if recipient && view.key != nil {
+			view.PublicKey, _ = x509.MarshalPKIXPublicKey(&view.key.PublicKey)
+		}
+		httputil.WriteJSON(w, 200, view)
+		return
+	}
+	if req.Status != "pending" {
+		s.mu.Unlock()
+		httputil.WriteError(w, 409, "request already handled")
+		return
+	}
+	switch action {
+	case "cancel":
+		req.Status, req.key = "cancelled", nil
+	case "submit":
+		secret, err := envelope.open(req.key, id)
+		if err != nil {
+			s.mu.Unlock()
+			httputil.WriteError(w, 400, "invalid encrypted input")
+			return
+		}
+		req.Status, req.key = "processing", nil
+		s.mu.Unlock()
+		// A disconnected browser must not cause a second save on retry.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 60*time.Second)
+		defer cancel()
+		status := s.save(ctx, req, secret)
+		s.mu.Lock()
+		req.Status = status
+	default:
+		s.mu.Unlock()
+		httputil.WriteError(w, 404, "unknown action")
+		return
+	}
+	result := *req
+	s.mu.Unlock()
+	httputil.WriteJSON(w, 200, result)
+}
+
+// The existing gateway handlers own persistence. Do not echo their response
+// bodies or upstream errors, which may contain credential material.
+func (s *secureInputs) save(ctx context.Context, req *secureInput, secret string) string {
+	h := s.assets
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if req.Provider == "github" {
+		old, err := h.readMCP(ctx, req.Name)
+		if err != nil {
+			return "failed"
+		}
+		if old != nil {
+			return "conflict"
+		}
+		raw, _ := json.Marshal(managedMCP{Name: req.Name, Connection: mcpConnection{
+			Kind: "proxy", BackendURL: req.Endpoint, Transport: "streaminghttp", Timeout: 15000,
+			Auth:    mcpAuth{Type: "bearer", Secret: secret},
+			Headers: []mcpParameter{{Name: "X-MCP-Toolsets", Value: "repos,issues,pull_requests"}},
+		}})
+		if _, err := h.saveMCP(ctx, raw); err != nil {
+			return "failed"
+		}
+	} else {
+		old, err := h.ai(ctx, "GET", "providers", req.Name, nil)
+		if err != nil {
+			return "failed"
+		}
+		if old != nil {
+			return "conflict"
+		}
+		raw, _ := json.Marshal(map[string]any{"name": req.Name, "type": "openai", "protocol": "openai/v1", "tokens": []string{secret},
+			"rawConfigs": map[string]any{"openaiCustomUrl": req.Endpoint, "modelMapping": map[string]string{req.Model: req.Model}}})
+		if _, err := h.models(ctx, gatewayAssetRequest{Action: "save", Input: raw}); err != nil {
+			return "failed"
+		}
+	}
+	return "saved"
+}

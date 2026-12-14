@@ -4,6 +4,7 @@ package server
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -16,15 +17,18 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// dshEntryTestSchema is a trimmed dump-config-schema document: two schemaful
-// entries (one allowlisted, one not), one absent entry, plus a credential
-// field and a nullable field to exercise filtering.
+// dshEntryTestSchema is a trimmed dump-config-schema document: three
+// schemaful entries (plugin-manager is protected, agent-loop carries the
+// nullable/enum fields, session-title is schemaful), one absent entry, plus a
+// credential field and null-only/untyped fields to exercise filtering.
 const dshEntryTestSchema = `{
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
     "config70": {"anyOf": [
       {"type": ["object", "null"], "properties": {
         "maxParallelToolCalls": {"anyOf": [{"minimum": 1, "type": ["integer", "null"]}, {"$ref": "#/$defs/loaderExpression"}], "default": 10},
+        "approvalPolicy": {"anyOf": [{"anyOf": [{"anyOf": [{"const": "ask", "not": {"type": "null"}}, {"const": "never", "not": {"type": "null"}}]}, {"type": "null"}]}, {"$ref": "#/$defs/loaderExpression"}], "default": "ask"},
+        "thinking": {"anyOf": [{"enum": ["enabled", "disabled"]}, {"type": "null"}], "default": "enabled"},
         "agents": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/loaderExpression"}], "description": "Removed."}
       }},
       {"$ref": "#/$defs/loaderExpression"}
@@ -281,5 +285,123 @@ func TestDshPatchConfigWritesSerializePerWorker(t *testing.T) {
 		if !got[id] {
 			t.Fatalf("concurrent writes lost %s: %s", id, raw)
 		}
+	}
+}
+
+func TestDshSchemaPlainTypeResolvesNullableAndEnumBranches(t *testing.T) {
+	cases := []struct {
+		name string
+		node map[string]any
+		want string
+	}{
+		{
+			name: "nullable const enum",
+			node: map[string]any{"anyOf": []any{
+				map[string]any{"anyOf": []any{
+					map[string]any{"const": "ask"},
+					map[string]any{"const": "never"},
+				}},
+				map[string]any{"type": "null"},
+			}},
+			want: "string",
+		},
+		{
+			name: "nullable enum list",
+			node: map[string]any{"anyOf": []any{
+				map[string]any{"enum": []any{"enabled", "disabled"}},
+				map[string]any{"type": "null"},
+			}},
+			want: "string",
+		},
+		{
+			name: "nullable typed branch",
+			node: map[string]any{"anyOf": []any{
+				map[string]any{"type": "null"},
+				map[string]any{"type": "string"},
+			}},
+			want: "string",
+		},
+		{
+			name: "null-only branch",
+			node: map[string]any{"anyOf": []any{
+				map[string]any{"type": "null"},
+				map[string]any{"$ref": "#/$defs/loaderExpression"},
+			}},
+			want: "",
+		},
+		{
+			name: "untyped deprecated slot",
+			node: map[string]any{"anyOf": []any{
+				map[string]any{},
+				map[string]any{"$ref": "#/$defs/loaderExpression"},
+			}},
+			want: "",
+		},
+	}
+	for _, tc := range cases {
+		if got := dshSchemaPlainType(tc.node); got != tc.want {
+			t.Errorf("%s: dshSchemaPlainType = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestDshConfigSurface_ExposesNullableEnumFields(t *testing.T) {
+	exec := dshEntryFakeExec()
+	h, _ := newTestDshPluginsHandler(t, "embedded", exec, nil, dshTestWorker("dsh-a"))
+	h.store = ossfake.NewMemory()
+
+	rec := httptest.NewRecorder()
+	h.EntrySurface(rec, adminCaller(codingCliRequest(http.MethodGet, "/api/v1/workers/dsh-a/dsh-config-surface", "", "name", "dsh-a")))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var surface struct {
+		Entries []struct {
+			ID       string            `json:"id"`
+			Writable bool              `json:"writable"`
+			Fields   []string          `json:"fields"`
+			Types    map[string]string `json:"types"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &surface); err != nil {
+		t.Fatalf("decode surface: %v", err)
+	}
+	foundAgentLoop := false
+	for _, entry := range surface.Entries {
+		if entry.ID != "agent-loop" {
+			continue
+		}
+		foundAgentLoop = true
+		if !entry.Writable {
+			t.Fatal("agent-loop should be writable")
+		}
+		has := map[string]bool{}
+		for _, field := range entry.Fields {
+			has[field] = true
+		}
+		for _, want := range []string{"approvalPolicy", "thinking", "maxParallelToolCalls"} {
+			if !has[want] {
+				t.Fatalf("agent-loop missing nullable/enum field %q: %+v", want, entry)
+			}
+		}
+		if has["agents"] {
+			t.Fatalf("untyped deprecated agents field must stay hidden: %+v", entry)
+		}
+		for _, want := range []string{"approvalPolicy", "thinking"} {
+			if entry.Types[want] != "string" {
+				t.Fatalf("agent-loop %s type = %q, want string", want, entry.Types[want])
+			}
+		}
+		break
+	}
+	if !foundAgentLoop {
+		t.Fatal("agent-loop entry missing from surface")
+	}
+
+	rec = httptest.NewRecorder()
+	h.PutEntryConfig(rec, adminCaller(codingCliRequest(http.MethodPut, "/api/v1/workers/dsh-a/dsh-config-surface",
+		`{"id":"agent-loop","config":{"approvalPolicy":"never","thinking":"disabled"}}`, "name", "dsh-a")))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("nullable enum write rejected: status=%d body=%s", rec.Code, rec.Body.String())
 	}
 }

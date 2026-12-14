@@ -1,0 +1,22 @@
+{
+  "project_id": "proj-cycle",
+  "title": "Cycle",
+  "tasks": [
+    {
+      "task_id": "cy1",
+      "title": "C1",
+      "status": "pending",
+      "depends_on": [
+        "cy2"
+      ]
+    },
+    {
+      "task_id": "cy2",
+      "title": "C2",
+      "status": "pending",
+      "depends_on": [
+        "cy1"
+      ]
+    }
+  ]
+}

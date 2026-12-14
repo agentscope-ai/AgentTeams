@@ -1,0 +1,16 @@
+{
+  "prefixes": [
+    "/internal/v1/mem/scopes",
+    "/internal/v1/mem/search",
+    "/internal/v1/mem/memory/",
+    "/internal/v1/mem/candidates/",
+    "/internal/v1/mem/context/",
+    "/internal/v1/mem/capabilities",
+    "/internal/v1/mem/handoff/",
+    "/internal/v1/mem/work/handoffs/"
+  ],
+  "exact": [
+    "/health/ready"
+  ],
+  "routes": "see proxyRoutes in proxy.go (exact method+shape match)"
+}

@@ -1,0 +1,16 @@
+{
+  "project_id": "proj-badtime",
+  "title": "BadTime",
+  "tasks": [
+    {
+      "task_id": "bt1",
+      "title": "BT1",
+      "status": "pending",
+      "created_at": "not-a-time",
+      "artifacts": [
+        "../secret.txt",
+        "/etc/passwd"
+      ]
+    }
+  ]
+}

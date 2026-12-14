@@ -329,7 +329,7 @@ func TestIdempotencyStore(t *testing.T) {
 		!strings.Contains(err.Error(), resources.ErrIdemMiss.Error()) {
 		t.Fatalf("get missing = %v, want ErrIdemMiss", err)
 	}
-	if err := h.idem.Put(ctx, "alice", "k1", "hash-k1", "w1", 201, []byte(`{"ok":true}`), 24*time.Hour); err != nil {
+	if err := h.idem.Put(ctx, "alice", "k1", resources.IdemPut{RequestHash: "hash-k1", WorkerName: "w1", Status: 201, Body: []byte(`{"ok":true}`), Replayable: true, TTL: 24 * time.Hour}); err != nil {
 		t.Fatalf("put: %v", err)
 	}
 	rec, err := h.idem.Get(ctx, "alice", "k1")
@@ -344,7 +344,7 @@ func TestIdempotencyStore(t *testing.T) {
 		t.Fatalf("cross-principal key was served")
 	}
 	// Negative TTL stores a row that is already expired.
-	if err := h.idem.Put(ctx, "alice", "k2", "hash-k2", "w2", 409, []byte("{}"), -time.Hour); err != nil {
+	if err := h.idem.Put(ctx, "alice", "k2", resources.IdemPut{RequestHash: "hash-k2", WorkerName: "w2", Status: 409, Body: []byte("{}"), Replayable: true, TTL: -time.Hour}); err != nil {
 		t.Fatalf("put expired: %v", err)
 	}
 	if _, err := h.idem.Get(ctx, "alice", "k2"); err == nil {

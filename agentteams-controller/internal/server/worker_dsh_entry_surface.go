@@ -70,17 +70,17 @@ var dshEntryCredentialFields = map[string]bool{
 	"token": true, "accessToken": true, "credentials": true,
 }
 
-// dshEntryFieldTypes maps an entry's schema field name to its JSON type
-// ("integer", "number", "string", "boolean", "array", "object", or "" when
-// the schema carries no plain type for the field).
+// dshEntryFieldTypes maps an entry's schema field name to its non-null JSON
+// type ("integer", "number", "string", "boolean", "array", or "object").
 type dshEntryFieldTypes map[string]string
 
-// dshEntrySchemaFields reads the field names (and plain JSON types) from a
-// configN definition. The DSH dump wraps the object branch in anyOf (the
-// other branch is the loader expression escape); a field may itself be anyOf
-// with a nullable type. A field with no plain type (including a nullable-only
-// or deprecated anyOf slot) is skipped entirely: it cannot be rendered or
-// validated.
+// dshEntrySchemaFields reads the field names (and JSON types) from a configN
+// definition. The DSH dump wraps the object branch in anyOf (the other branch
+// is the loader expression escape); a field may itself be anyOf with a
+// nullable branch or an enum encoded as const branches. dshSchemaPlainType
+// resolves those to the non-null type, so nullable enum fields are writable.
+// Only a field with no plain type anywhere (e.g. deprecated anyOf [{}, $ref])
+// is skipped: it cannot be rendered or validated.
 func dshEntrySchemaFields(def map[string]any) ([]string, dshEntryFieldTypes) {
 	props := dshEntrySchemaProperties(def)
 	fields := make([]string, 0, len(props))
@@ -93,16 +93,11 @@ func dshEntrySchemaFields(def map[string]any) ([]string, dshEntryFieldTypes) {
 		if prop, ok := raw.(map[string]any); ok {
 			t = dshSchemaPlainType(prop)
 		}
-		// A field with no plain type (e.g. rc.2 agent-loop.agents: anyOf
-		// [{}, {$ref expression}], deprecated/ignored) or only null is a
-		// dead slot: never offer it as writable.
-		if t == "" || t == "null" {
+		if t == "" {
 			continue
 		}
 		fields = append(fields, name)
-		if t != "" {
-			types[name] = t
-		}
+		types[name] = t
 	}
 	sort.Strings(fields)
 	return fields, types
@@ -127,14 +122,32 @@ func dshEntrySchemaProperties(def map[string]any) map[string]any {
 	return nil
 }
 
+// dshSchemaPlainType returns the first non-null plain JSON type a schema node
+// accepts. Nullable unions (anyOf with a null branch, or type arrays) resolve
+// to their non-null branch; const/enum unions (which DSH emits without an
+// explicit "type", e.g. approval.policy / sandbox-policy.mode /
+// llm-deepseek.thinking) resolve to the JSON type of their values. A node with
+// no plain type at all returns "".
 func dshSchemaPlainType(node map[string]any) string {
-	if t, ok := node["type"].(string); ok && t != "" {
+	if t, ok := node["type"].(string); ok && t != "" && t != "null" {
 		return t
 	}
 	if list, ok := node["type"].([]any); ok {
 		for _, item := range list {
 			if s, ok := item.(string); ok && s != "" && s != "null" {
 				return s
+			}
+		}
+	}
+	if value, ok := node["const"]; ok {
+		if t := dshSchemaValueType(value); t != "" {
+			return t
+		}
+	}
+	if list, ok := node["enum"].([]any); ok {
+		for _, value := range list {
+			if t := dshSchemaValueType(value); t != "" {
+				return t
 			}
 		}
 	}
@@ -154,6 +167,20 @@ func dshSchemaPlainType(node map[string]any) string {
 	}
 	if props, ok := node["properties"].(map[string]any); ok && len(props) > 0 {
 		return "object"
+	}
+	return ""
+}
+
+// dshSchemaValueType maps a JSON Schema const/enum value (decoded through
+// encoding/json) to the surface's plain JSON type. null carries no type.
+func dshSchemaValueType(value any) string {
+	switch value.(type) {
+	case string:
+		return "string"
+	case bool:
+		return "boolean"
+	case float64, float32, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
+		return "number"
 	}
 	return ""
 }

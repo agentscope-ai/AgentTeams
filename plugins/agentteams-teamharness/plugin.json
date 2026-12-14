@@ -1,7 +1,7 @@
 {
   "id": "agentteams-teamharness",
   "name": "AgentTeams TeamHarness Bundle",
-  "version": "0.1.0",
+  "version": "0.1.2-alpha.5",
   "type": "bundle",
   "description": "Portable runtime-adapter bundle for the AgentTeams TeamHarness runtime plugin.",
   "author": "AgentTeams",

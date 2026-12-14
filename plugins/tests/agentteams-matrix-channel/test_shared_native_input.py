@@ -100,7 +100,7 @@ def test_managed_fact_failure_prevents_receipt_and_reasoning(modules):
 def test_task_callback_uses_authoritative_team_and_never_fabricates_cursor(modules):
     async def run():
         task, _ = modules
-        authority = SimpleNamespace(process="actual-process", discover=lambda: {"tasks": [
+        authority = SimpleNamespace(process="actual-process", discover=lambda **_kw: {"tasks": [
             {"team_id": "stable-team", "task": {"task_id": "T", "room_id": "!room:test"}}]})
         channel = SimpleNamespace(_workspace=SimpleNamespace(task_tracker=SimpleNamespace()))
         execution = task.TaskExecution(channel, authority)
@@ -117,7 +117,7 @@ def test_task_callback_uses_authoritative_team_and_never_fabricates_cursor(modul
         with pytest.raises(RecoveryConflict):
             await execution.accept_input("!other:test", event, "task_notification", task_id="T")
         assert execution.matrix.ingest.call_count == 1
-        authority.discover = lambda: {"tasks": [
+        authority.discover = lambda **_kw: {"tasks": [
             {"team_id": team, "task": {"task_id": "T", "room_id": "!room:test"}}
             for team in ["team-one", "team-two"]]}
         with pytest.raises(RecoveryConflict):

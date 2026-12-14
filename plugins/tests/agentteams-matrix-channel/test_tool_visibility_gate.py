@@ -28,15 +28,11 @@ CHANNEL_MODULE_PATH = (
     / "channel.py"
 )
 
-_spec = importlib.util.spec_from_file_location(
-    "agentteams_matrix_channel", CHANNEL_MODULE_PATH
-)
-assert _spec is not None and _spec.loader is not None
-channel_module = importlib.util.module_from_spec(_spec)
-# Register before exec: channel.py uses @dataclass with string annotations,
-# which resolve the owning module via sys.modules.
-sys.modules["agentteams_matrix_channel"] = channel_module
-_spec.loader.exec_module(channel_module)
+# Import channel.py as its real package member so its runtime sibling
+# imports (e.g. ``from .progress import MatrixProgress``) resolve; a
+# standalone module name leaves relative imports without a parent package.
+sys.path.insert(0, str(CHANNEL_MODULE_PATH.parent.parent))
+from agentteams_matrix import channel as channel_module
 
 AgentTeamsMatrixChannel = channel_module.AgentTeamsMatrixChannel
 
@@ -95,22 +91,27 @@ def test_tool_call_gated_off_drops_before_any_thread_action():
 
 
 def test_tool_call_default_on_regression():
-    """show_tool_calls default True: a completed tool call still routes."""
+    """show_tool_calls default True: a completed tool call still routes.
+
+    Since fe3b9bb (show native tool results) the tool branch renders through
+    the native progress display (m.notice) instead of thread parts, so the
+    routing assertion targets the progress send."""
     channel = _make_channel()
-    event = SimpleNamespace(type=_enum("FUNCTION_CALL"))
-    parts = [object()]
-    meta: dict = {}
+    part = SimpleNamespace(data={"call_id": "call-1", "name": "search", "arguments": "{}"})
+    event = SimpleNamespace(type=_enum("FUNCTION_CALL"), content=[part])
+    # Production enqueues stamp org.agentteams.run_id into the turn meta;
+    # the native progress display created on the tool branch reads it.
+    meta: dict = {"org.agentteams.run_id": "run-visibility"}
     with patch.object(channel, "_ensure_thread_root", AsyncMock()) as root, patch.object(
         channel, "_flush_pending_final_message_to_thread", AsyncMock()
     ) as flush, patch.object(
-        channel, "_message_to_content_parts", return_value=parts
-    ), patch.object(
-        channel, "_send_or_queue_thread_parts", AsyncMock()
-    ) as send:
+        channel, "_room_send_with_retry",
+        AsyncMock(return_value=SimpleNamespace(event_id="progress-1")),
+    ) as room_send:
         asyncio.run(channel.on_event_message_completed(None, ROOM, event, meta))
     root.assert_awaited_once()
     flush.assert_awaited_once()
-    send.assert_awaited_once_with(ROOM, parts, meta)
+    assert room_send.await_count >= 1
     assert meta.get(ACTIVITY_KEY) is True
 
 
@@ -134,7 +135,9 @@ def test_tool_output_default_on_sends_media_parts_regression():
     channel = _make_channel()
     event = SimpleNamespace(type=_enum("FUNCTION_CALL_OUTPUT"))
     parts = [object()]
-    meta: dict = {}
+    # Production enqueues stamp org.agentteams.run_id into the turn meta;
+    # the native progress display created on the tool branch reads it.
+    meta: dict = {"org.agentteams.run_id": "run-visibility"}
     with patch.object(
         channel, "_tool_output_media_parts", return_value=parts
     ), patch.object(channel, "send_content_parts", AsyncMock()) as send, patch.object(
@@ -179,20 +182,24 @@ def test_thread_content_parts_defaults_tool_visibility_on():
 
 
 def test_tool_call_still_routes_when_only_show_thinking_off():
-    """Regression guard: the show_thinking gate must not swallow tool events."""
+    """Regression guard: the show_thinking gate must not swallow tool events.
+
+    fe3b9bb renders tool events through the native progress display, so the
+    routing assertion targets the progress send."""
     channel = _make_channel(show_thinking=False)
-    event = SimpleNamespace(type=_enum("FUNCTION_CALL"))
-    parts = [object()]
-    meta: dict = {}
+    part = SimpleNamespace(data={"call_id": "call-2", "name": "search", "arguments": "{}"})
+    event = SimpleNamespace(type=_enum("FUNCTION_CALL"), content=[part])
+    # Production enqueues stamp org.agentteams.run_id into the turn meta;
+    # the native progress display created on the tool branch reads it.
+    meta: dict = {"org.agentteams.run_id": "run-visibility"}
     with patch.object(channel, "_ensure_thread_root", AsyncMock()) as root, patch.object(
         channel, "_flush_pending_final_message_to_thread", AsyncMock()
     ) as flush, patch.object(
-        channel, "_message_to_content_parts", return_value=parts
-    ), patch.object(
-        channel, "_send_or_queue_thread_parts", AsyncMock()
-    ) as send:
+        channel, "_room_send_with_retry",
+        AsyncMock(return_value=SimpleNamespace(event_id="progress-2")),
+    ) as room_send:
         asyncio.run(channel.on_event_message_completed(None, ROOM, event, meta))
     root.assert_awaited_once()
     flush.assert_awaited_once()
-    send.assert_awaited_once_with(ROOM, parts, meta)
+    assert room_send.await_count >= 1
     assert meta.get(ACTIVITY_KEY) is True

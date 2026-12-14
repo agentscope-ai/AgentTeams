@@ -289,14 +289,6 @@ func (h *dshPluginHandler) dshPluginScope(w http.ResponseWriter, r *http.Request
 // /root/agentteams-fs/agents/<worker-name>).
 const dshProfileDirShell = `W=${AGENTTEAMS_WORKER_NAME:-}; D="${AGENTTEAMS_WORKER_HOME:-/root/agentteams-fs/agents/$W}/.dsh/profiles/headless"`
 
-// List serves GET /api/v1/workers/{name}/dsh-plugins: the profile
-// inventory read from the container (package.json dependencies + the
-// active bundle list + the patch layer).
-// Schema returns the read-only DSH profile config schema for one worker.
-// It runs `dsh --dump-config-schema` inside the worker and returns the raw
-// JSON Schema plus a content hash. It never returns composed config values
-// (those can carry secrets); this is the B-stage inventory surface from
-// DSH-DYNAMIC-SCHEMA-GAP-20261214.
 // dshEntryCount counts the composed profile entries via --dump-config
 // without returning any composed value. It is best-effort: a failed count
 // leaves entry_count absent rather than failing the schema read.
@@ -313,6 +305,10 @@ func dshEntryCount(ctx context.Context, eb dshPluginExecer, name, home string) i
 	return n
 }
 
+// Schema returns the read-only DSH profile config schema for one worker.
+// It runs `dsh --dump-config-schema` inside the worker and returns the raw
+// JSON Schema plus a content hash. It never returns composed config values
+// (those can carry secrets).
 func (h *dshPluginHandler) Schema(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	eb, _, ok := h.dshPluginScope(w, r, name)
@@ -346,6 +342,9 @@ func (h *dshPluginHandler) Schema(w http.ResponseWriter, r *http.Request) {
 	httputil.WriteJSON(w, http.StatusOK, body)
 }
 
+// List serves GET /api/v1/workers/{name}/dsh-plugins: the profile
+// inventory read from the container (package.json dependencies + the
+// active bundle list + the patch layer).
 func (h *dshPluginHandler) List(w http.ResponseWriter, r *http.Request) {
 	eb, _, ok := h.dshPluginScope(w, r, r.PathValue("name"))
 	if !ok {

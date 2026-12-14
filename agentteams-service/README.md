@@ -33,12 +33,13 @@ internal/kernel/
   httputil/   {code,message} envelope + spec-view ETag
 internal/modules/resources/ R1 slice: types, store, spec_hash, handlers, views, authz, validate, proxy
 internal/modules/knowledge/ W4 Knowledge API: 6 frozen /api/v1/knowledge routes (read-only; projection backend not wired yet)
+internal/modules/memory/  internal memory gateway (/internal/v1/mem), PowerContext content mapping, outbox/events cursor
 internal/modules/task/      task module (TaskForge): /internal/v1 task API; owns the work schema (D81)
 migrations/res                  forward-only DDL (0001 frozen; 0002+ R2 additions)
 migrations/ops                  forward-only DDL (0001-0005, 0024-0029)
 migrations/work                 forward-only DDL (0001-0055; task module line, incl. folded workflow DDL)
 migrations/cfg                  forward-only DDL (0001-0012; config models namespace)
-migrations/mem                  forward-only DDL (0001; PowerContext anchor registry)
+migrations/mem                  forward-only DDL (0001-0008; anchor registry, memory domain, derived knowledge tables)
 operations/workers.json          operation manifest (CLI/Skill generator input)
 deploy/higress/routes.yaml       five-route split (never public: /internal/v1)
 test/integration                 real-DB tests (build tag integration)
@@ -64,6 +65,8 @@ YAML file. No DSN default and no sample credential exists in code.
 | `OUTBOX_INTERVAL` | `5s` | dispatcher poll |
 | `LOG_LEVEL` | `info` | debug / info / warn / error |
 | `SHUTDOWN_TIMEOUT` | `15s` | bounds HTTP drain + module stop |
+| `MEM_DSN` | empty | optional mem-schema DSN; required for the memory gateway and DB-backed knowledge |
+| `MEMORY_GATEWAY_ENABLED` | `false` | mount the internal memory gateway under `/internal/v1/mem`; requires `MEM_DSN` and a non-empty `CLAIMS_SECRET` (boot validation fails otherwise). Content operations use the PowerContext module proxy when `POWERCONTEXT_ENABLED` and `POWERCONTEXT_PROXY_ENABLED` are set; without it they answer an honest 503. |
 
 > **Deployment prerequisite**: the store runs `workers` + `ops.outbox` +
 > `ops.audit_events` in **one** transaction on the res pool (a `*sql.Tx` is

@@ -569,8 +569,15 @@ func cloneScopeInfo(in ScopeInfo) ScopeInfo {
 
 // versionOf is the projection content hash: rebuild-stable across processes
 // (sorted nodes by id, sorted edges) so reindex idempotency is observable.
+// Node.UpdatedAt is the rebuild/index stamp, not projection content: it is
+// normalized before hashing so a rebuild over unchanged data reproduces the
+// same version (PC nodes carry the probe-time stamp, which would otherwise
+// make every reindex report changed=true).
 func versionOf(scopeID string, nodes []Node, edges []Edge) string {
 	sortedNodes := append([]Node(nil), nodes...)
+	for i := range sortedNodes {
+		sortedNodes[i].UpdatedAt = time.Time{}
+	}
 	sort.Slice(sortedNodes, func(i, j int) bool { return sortedNodes[i].ID < sortedNodes[j].ID })
 	sortedEdges := append([]Edge(nil), edges...)
 	sort.Slice(sortedEdges, func(i, j int) bool {

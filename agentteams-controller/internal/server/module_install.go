@@ -39,6 +39,7 @@ func validModuleToken(token string) bool {
 // moduleInstallRequest is the install body shared by the three planes.
 type moduleInstallRequest struct {
 	Module   string `json:"module"`
+	PluginID string `json:"pluginId"`
 	Source   string `json:"source"`
 	Repo     string `json:"repo"`
 	Ref      string `json:"ref"`
@@ -476,9 +477,17 @@ func (m *moduleInstaller) prepareLocalArtifact(ctx context.Context, module strin
 			return "", "", "", nil, http.StatusBadGateway, "artifact checksum mismatch"
 		}
 	}
-	pluginID = module
-	// The qwenpaw manifest inside the zip is authoritative for identity; keep
-	// naming the module after it only when the caller did not pass pluginId.
+	pluginID = strings.TrimSpace(body.PluginID)
+	if pluginID == "" {
+		pluginID = module
+	}
+	if !validModuleToken(pluginID) {
+		return "", "", "", nil, http.StatusBadRequest, "invalid pluginId"
+	}
+	// The module key and the installed QwenPaw plugin id are distinct for
+	// bundle/plugin modules (for example qwenpaw-qwencode-bridge ->
+	// qwen-code-bridge). The manifest must still agree with the requested
+	// identity, so a caller-provided pluginId cannot redirect the upload.
 	if err := validateModuleArtifact(data, pluginID, version); err != nil {
 		return "", "", "", nil, http.StatusBadGateway, err.Error()
 	}

@@ -50,6 +50,21 @@ agt worker wait-ready --name frontend-worker --timeout 45s -o json
 
 This waiter reads status; it does not wake, delete or recreate the Worker.
 
+## Check model access before assembling a squad
+
+- Read back each Worker's `model` and `modelProvider`. A unique mapped alias
+  should have its connection. An unmapped model may use the default AI route
+  with no named provider. Never infer access from the Running phase.
+- If you resume a deployment with the same requested model and a missing
+  binding, check `agt gateway models list` for the exact alias in
+  `rawConfigs.modelMapping`. Only for a single match, repair it with
+  `agt gateway models bind --worker NAME --provider CONNECTION --model ALIAS`.
+  Keep conflicting settings and report them. Do not expand access to all routes.
+- Once each Worker is ready, run `agt gateway models verify --worker NAME`.
+  The CLI waits for the matching Harness report. Require `status=ok` for each
+  member, including the Leader, before creating the Team. Report failures,
+  timeouts or pending checks and keep already created resources for resumption.
+
 ## Batch creation and communication
 
 For several Workers, use one foreground `agt create worker ... --no-wait -o json`

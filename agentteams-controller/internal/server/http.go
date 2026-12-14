@@ -97,6 +97,10 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 
 	mw := deps.AuthMw
 	assistant := NewAssistantHandler(deps)
+	chatContext := mw.Authenticate(newChatContextHandler(deps))
+	mux.Handle("GET "+chatContextPath, chatContext)
+	mux.Handle("POST "+chatContextPath+"/compact", chatContext)
+	mux.Handle("POST "+chatContextPath+"/cancel", chatContext)
 	mux.Handle("GET /api/v1/assistant/context", mw.Authenticate(http.HandlerFunc(assistant.Context)))
 	mux.Handle("GET /api/v1/assistant/conversation", mw.Authenticate(http.HandlerFunc(assistant.Conversation)))
 	mux.Handle("PUT /api/v1/assistant/context", mw.Authenticate(http.HandlerFunc(assistant.Context)))

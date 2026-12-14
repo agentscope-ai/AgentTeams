@@ -105,9 +105,9 @@ func NewSkillsHandler(workerAgentDir, pluginDir string, o oss.StorageClient, c c
 
 // ListSkills handles GET /api/v1/skills.
 //
-// No-param (the L1 deployment-level catalog): admin (L1) only — builtin +
+// No-param (deployment-level catalog): admin or platform Manager — builtin +
 // agents/global/skills/ (the "individual" layer, managed by the admin).
-// Non-admin callers are rejected with a self-explanatory 400.
+// Other callers must specify a team.
 //
 // ?team=T (the team-scoped catalog): builtin + teams/T/skills/.
 //   - admin: any team (Team CR existence checked);
@@ -179,7 +179,7 @@ func (h *SkillsHandler) ListSkills(w http.ResponseWriter, r *http.Request) {
 	caller := auth.CallerFromContext(r.Context())
 	team := r.URL.Query().Get("team")
 	if team == "" {
-		if caller == nil || caller.Role != auth.RoleAdmin {
+		if caller == nil || (caller.Role != auth.RoleAdmin && caller.Role != auth.RoleManager) {
 			httputil.WriteError(w, http.StatusBadRequest, "team scope required")
 			return
 		}

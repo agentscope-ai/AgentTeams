@@ -225,6 +225,9 @@ func (w *FileWatcher) upsertTeam(ctx context.Context, name string, data []byte) 
 	existing := &v1beta1.Team{}
 	err := w.Client.Get(ctx, client.ObjectKeyFromObject(&team), existing)
 	if err != nil {
+		if team.Spec.Admin == nil || strings.TrimSpace(team.Spec.Admin.Name) == "" {
+			return fmt.Errorf("spec.admin.name is required to create a Team")
+		}
 		return w.Client.Create(ctx, &team)
 	}
 	existing.Spec = team.Spec

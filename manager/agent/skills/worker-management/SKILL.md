@@ -21,6 +21,13 @@ existing choices; ask only for missing information that prevents creation.
 - **Resources/MCP:** use `agt apply -f` for these structured settings; do not
   invent unsupported create flags.
 
+When you create Workers with `agt create worker` or `agt apply -f`, the Manager
+CLI resolves a unique gateway connection for the model alias, including the
+configured default. If several connections match, ask which to use and pass
+`--model-provider NAME` or YAML `spec.modelProvider`. Do not guess or change
+the cluster default. For squad deployments, follow the connection checks in
+`references/create-worker.md` for every member, including the Leader.
+
 For one Worker, make one foreground call:
 
 ```bash

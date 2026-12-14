@@ -38,6 +38,21 @@ func TestTaskProtocolIsResolvedFromManagedPlanNotCallerClaim(t *testing.T) {
 	}
 }
 
+func TestReadyAfterReworkRequiresFreshAcceptance(t *testing.T) {
+	e := coordinationEvent{Protocol: "task/v1", Kind: "main_task_ready", MainTaskID: "main", DeliveryID: "revision-two"}
+	payload, _ := json.Marshal(coordinationPayload(e)["input"])
+	for _, marker := range []string{"reopened", "action get", "nextOffset", "action complete"} {
+		if !strings.Contains(string(payload), marker) {
+			t.Fatalf("missing %s in rework instructions: %s", marker, payload)
+		}
+	}
+	e.DeliveryID = ""
+	payload, _ = json.Marshal(coordinationPayload(e)["input"])
+	if strings.Contains(string(payload), "reopened") {
+		t.Fatal("first acceptance was marked as rework")
+	}
+}
+
 func TestTaskProtocolNotificationsHaveNoLegacyOperationInstructions(t *testing.T) {
 	for _, kind := range []string{"handoff", "task_assigned", "task_submitted", "main_task_ready"} {
 		payload := coordinationPayload(coordinationEvent{Protocol: "task/v1", Kind: kind, TaskID: "exec", MainTaskID: "main", Tasks: []mainTaskRequest{{TaskID: "main", Spec: "Original"}}})

@@ -125,6 +125,8 @@ def model_alerts(config, facts):
     elif wire == "messages":
         endpoint = "/messages"
         headers["anthropic-version"] = "2023-06-01"
+    elif wire == "chat" and model.rsplit("/", 1)[-1].lower().startswith("gpt-"):
+        payload["max_completion_tokens"] = payload.pop("max_tokens")
     elif wire != "chat":
         raise ValueError("unsupported model protocol")
     result = read_json(urllib.request.Request(base + endpoint, json.dumps(payload).encode(), headers))

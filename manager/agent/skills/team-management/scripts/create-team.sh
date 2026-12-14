@@ -26,8 +26,8 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-if [ -z "${TEAM_NAME}" ] || [ -z "${LEADER_NAME}" ]; then
-    echo "Usage: $0 --name TEAM --leader WORKER [--workers w1,w2] [--team-admin HUMAN] [--peer-mentions true|false]" >&2
+if [ -z "${TEAM_NAME}" ] || [ -z "${LEADER_NAME}" ] || [ -z "${TEAM_ADMIN//[[:space:]]/}" ]; then
+    echo "Usage: $0 --name TEAM --leader WORKER [--workers w1,w2] --team-admin HUMAN [--peer-mentions true|false]" >&2
     exit 2
 fi
 
@@ -37,11 +37,10 @@ for worker in "${workers[@]}"; do
     [ -n "${worker}" ] || continue
     agt get workers "${worker}" -o json >/dev/null
 done
-[ -z "${TEAM_ADMIN}" ] || agt get humans "${TEAM_ADMIN}" -o json >/dev/null
+agt get humans "${TEAM_ADMIN}" -o json >/dev/null
 
-args=(create team --name "${TEAM_NAME}" --leader-name "${LEADER_NAME}" --peer-mentions="${PEER_MENTIONS}")
+args=(create team --name "${TEAM_NAME}" --leader-name "${LEADER_NAME}" --admin "${TEAM_ADMIN}" --peer-mentions="${PEER_MENTIONS}")
 [ -z "${WORKERS_CSV}" ] || args+=(--workers "${WORKERS_CSV}")
-[ -z "${TEAM_ADMIN}" ] || args+=(--admin "${TEAM_ADMIN}")
 [ -z "${TEAM_ADMIN_MATRIX_ID}" ] || args+=(--admin-matrix-id "${TEAM_ADMIN_MATRIX_ID}")
 [ -z "${HEARTBEAT_EVERY}" ] || args+=(--leader-heartbeat-every "${HEARTBEAT_EVERY}")
 [ -z "${DESCRIPTION}" ] || args+=(--description "${DESCRIPTION}")

@@ -122,7 +122,7 @@ func (h *ProjectHandler) SubmitTask(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 409, "submission requires a registered parent task or project")
 			return
 		}
-		if _, err := h.taskBeginInputs(r, key, task); err != nil {
+		if _, _, err := h.taskBeginInputs(r, key, task); err != nil {
 			writeError(w, 409, err.Error())
 			return
 		}

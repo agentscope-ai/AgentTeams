@@ -45,7 +45,9 @@ def supplement_feedback(configuration, context, *, instructions=INSTRUCTIONS):
         endpoint = "/chat/completions"
         payload["messages"] = [{"role": "system", "content": instructions}, {"role": "user", "content": prompt}]
         model_name = model.rsplit("/", 1)[-1].lower()
-        if model_name.startswith("qwen"):
+        if model_name.startswith("gpt-"):
+            payload["max_completion_tokens"] = payload.pop("max_tokens")
+        elif model_name.startswith("qwen"):
             payload["enable_thinking"] = False
         elif model_name.startswith("deepseek"):
             payload["thinking"] = {"type": "disabled"}

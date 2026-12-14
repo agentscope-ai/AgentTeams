@@ -949,23 +949,28 @@ func (d *Deployer) PushOnDemandSkills(ctx context.Context, workerName, teamName 
 		return remoteWarning
 	}
 
-	// Team layer first (priority: team > builtin): a skill whose SKILL.md
-	// exists under teams/<teamName>/skills/ is materialized by the
-	// controller from the team layer (scan ② mandatory — a blocked or
-	// unavailable scan is NOT copied, surfaced as a warning); everything
-	// else goes through the builtin recovery path below.
-	teamSkills, builtinSkills, err := d.partitionTeamSkills(ctx, teamName, skills)
-	if err != nil {
-		return combineSkillAssignmentErrors(remoteWarning, err)
+	// Team packages take precedence. A deployment package seeds a missing
+	// Worker copy even before the Worker belongs to a Team. Preserve local edits.
+	var builtin []string
+	warning := remoteWarning
+	for _, skill := range skills {
+		src, err := d.skillSource(ctx, teamName, skill)
+		if err != nil {
+			warning = combineSkillAssignmentErrors(warning, err)
+			continue
+		}
+		if src == "" {
+			builtin = append(builtin, skill)
+			continue
+		}
+		if err := d.materializeSkill(ctx, workerName, src, skill); err != nil {
+			warning = combineSkillAssignmentErrors(warning, err)
+		}
 	}
-	teamWarning := d.materializeTeamSkills(ctx, workerName, teamName, teamSkills)
-	if len(builtinSkills) == 0 {
-		return combineSkillAssignmentErrors(remoteWarning, teamWarning)
+	if len(builtin) == 0 {
+		return warning
 	}
-	if err := d.recoverDeclaredBuiltinSkills(ctx, workerName, builtinSkills, remoteWarning); err != nil {
-		return combineSkillAssignmentErrors(teamWarning, err)
-	}
-	return combineSkillAssignmentErrors(remoteWarning, teamWarning)
+	return d.recoverDeclaredBuiltinSkills(ctx, workerName, builtin, warning)
 }
 
 // recoverDeclaredBuiltinSkills runs the builtin-skill recovery flow (the
@@ -1021,40 +1026,29 @@ func (d *Deployer) recoverDeclaredBuiltinSkills(ctx context.Context, workerName 
 	return remoteWarning
 }
 
-// partitionTeamSkills splits declared skills into the team-layer set (a
-// SKILL.md exists under teams/<teamName>/skills/<s>/) and the builtin set.
-// teamName "" (standalone worker / manager) → everything is builtin. A
-// storage error beyond a plain absence is surfaced — a listing outage must
-// not be read as "all builtin".
-func (d *Deployer) partitionTeamSkills(ctx context.Context, teamName string, skills []string) (teamSkills, builtinSkills []string, err error) {
-	if teamName == "" || d.oss == nil {
-		return nil, skills, nil
+func (d *Deployer) skillSource(ctx context.Context, teamName, skill string) (string, error) {
+	if d.oss == nil {
+		return "", nil
 	}
-	for _, skill := range skills {
-		key := "teams/" + teamName + "/skills/" + skill + "/SKILL.md"
-		if err := d.oss.Stat(ctx, key); err == nil {
-			teamSkills = append(teamSkills, skill)
-			continue
-		} else if !os.IsNotExist(err) {
-			return nil, nil, fmt.Errorf("check team skill %q in team %q: %w", skill, teamName, err)
-		}
-		builtinSkills = append(builtinSkills, skill)
+	if skill == "" || skill == "." || skill == ".." || strings.ContainsAny(skill, "/\\") {
+		return "", fmt.Errorf("invalid skill name %q", skill)
 	}
-	return teamSkills, builtinSkills, nil
-}
-
-// materializeTeamSkills copies each team-layer skill into the worker's
-// agent directory (the assign-time materialization, scan ②). A failed
-// skill accumulates into the returned warning without stopping the others:
-// one bad skill must not break the worker's remaining assignments.
-func (d *Deployer) materializeTeamSkills(ctx context.Context, workerName, teamName string, skills []string) error {
-	var warning error
-	for _, skill := range skills {
-		if err := d.materializeTeamSkill(ctx, workerName, teamName, skill); err != nil {
-			warning = combineSkillAssignmentErrors(warning, err)
+	if teamName != "" {
+		prefix := "teams/" + teamName + "/skills/" + skill + "/"
+		if err := d.oss.Stat(ctx, prefix+"SKILL.md"); err == nil {
+			return prefix, nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("check team skill %q in team %q: %w", skill, teamName, err)
 		}
 	}
-	return warning
+	prefix := "agents/global/skills/" + skill + "/"
+	if err := d.oss.Stat(ctx, prefix+"SKILL.md"); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", nil
+		}
+		return "", fmt.Errorf("check shared skill %q: %w", skill, err)
+	}
+	return prefix, nil
 }
 
 // listAllObjects enumerates every object under prefix, returning FULL keys.
@@ -1108,31 +1102,33 @@ func listAllObjects(ctx context.Context, client interface {
 	return out, nil
 }
 
-// materializeTeamSkill materializes one team skill: download
-// teams/<teamName>/skills/<s>/ → scan ② (MANDATORY — block or unavailable
-// means the skill is NOT copied; the gate does not default open) →
-// exact-copy mirror (Overwrite + Remove) into agents/<worker>/skills/<s>/.
+// materializeSkill scans the complete team or shared package before mirroring it.
 // Listing follows the production `mc ls` contract (relative names,
 // non-recursive): nested skill files (e.g. scripts/) are enumerated by
 // recursing into first-level directory entries, and every GetObject call
 // gets the full key with the skill prefix re-attached.
-func (d *Deployer) materializeTeamSkill(ctx context.Context, workerName, teamName, skill string) error {
+func (d *Deployer) materializeSkill(ctx context.Context, workerName, srcPrefix, skill string) error {
 	logger := log.FromContext(ctx)
-	srcPrefix := "teams/" + teamName + "/skills/" + skill + "/"
 	dstPrefix := fmt.Sprintf("agents/%s/skills/%s/", workerName, skill)
 
+	if strings.HasPrefix(srcPrefix, "agents/global/skills/") {
+		missing, err := d.missingWorkerSkills(ctx, workerName, []string{skill})
+		if err != nil || len(missing) == 0 {
+			return err
+		}
+	}
 	keys, err := listAllObjects(ctx, d.oss, srcPrefix)
 	if err != nil {
-		return fmt.Errorf("team skill %q (%s): list: %w", skill, teamName, err)
+		return fmt.Errorf("skill %q (%s): list: %w", skill, srcPrefix, err)
 	}
 	if len(keys) == 0 {
-		return fmt.Errorf("team skill %q (%s): no files found", skill, teamName)
+		return fmt.Errorf("skill %q (%s): no files found", skill, srcPrefix)
 	}
 
 	// Stage the payload locally (the scan input and the mirror source).
 	stage, err := os.MkdirTemp("", "team-skill-")
 	if err != nil {
-		return fmt.Errorf("team skill %q (%s): stage: %w", skill, teamName, err)
+		return fmt.Errorf("skill %q (%s): stage: %w", skill, srcPrefix, err)
 	}
 	defer os.RemoveAll(stage)
 	files := make(map[string][]byte, len(keys))
@@ -1141,41 +1137,44 @@ func (d *Deployer) materializeTeamSkill(ctx context.Context, workerName, teamNam
 		if rel == "" || rel == "." {
 			continue
 		}
+		if !filepath.IsLocal(filepath.FromSlash(rel)) {
+			return fmt.Errorf("skill %q: invalid package path", skill)
+		}
 		// listAllObjects already returns full keys; this stays the single
 		// place that pairs a relative path with its storage key.
 		data, err := d.oss.GetObject(ctx, key)
 		if err != nil {
-			return fmt.Errorf("team skill %q (%s): get %q: %w", skill, teamName, rel, err)
+			return fmt.Errorf("skill %q (%s): get %q: %w", skill, srcPrefix, rel, err)
 		}
 		full := filepath.Join(stage, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			return fmt.Errorf("team skill %q (%s): stage: %w", skill, teamName, err)
+			return fmt.Errorf("skill %q (%s): stage: %w", skill, srcPrefix, err)
 		}
 		if err := os.WriteFile(full, data, 0o644); err != nil {
-			return fmt.Errorf("team skill %q (%s): stage: %w", skill, teamName, err)
+			return fmt.Errorf("skill %q (%s): stage: %w", skill, srcPrefix, err)
 		}
 		files[rel] = data
 	}
 
 	// Scan ② — mandatory.
 	if d.skillScanner == nil {
-		return fmt.Errorf("team skill %q (%s) not materialized: content scan unavailable (no scan backend)", skill, teamName)
+		return fmt.Errorf("skill %q (%s) not materialized: content scan unavailable (no scan backend)", skill, srcPrefix)
 	}
 	verdict, err := d.skillScanner.ScanSkill(ctx, skill, files)
 	if err != nil {
-		return fmt.Errorf("team skill %q (%s) not materialized: content scan unavailable: %v", skill, teamName, err)
+		return fmt.Errorf("skill %q (%s) not materialized: content scan unavailable: %v", skill, srcPrefix, err)
 	}
 	if verdict.Status == "block" {
-		return fmt.Errorf("team skill %q (%s) not materialized: content scan blocked: %s", skill, teamName, skillFindingSummary(verdict.Findings))
+		return fmt.Errorf("skill %q (%s) not materialized: content scan blocked: %s", skill, srcPrefix, skillFindingSummary(verdict.Findings))
 	}
 
 	if err := d.oss.Mirror(ctx, stage, dstPrefix, oss.MirrorOptions{Overwrite: true, Remove: true}); err != nil {
-		return fmt.Errorf("team skill %q (%s): mirror: %w", skill, teamName, err)
+		return fmt.Errorf("skill %q (%s): mirror: %w", skill, srcPrefix, err)
 	}
 	// Audit seam (PR-A parallel form: structured log line; switches to
 	// audit.Record once the capability foundation lands): what/where/how.
-	logger.Info("team skill materialized at assign",
-		"worker", workerName, "team", teamName, "skill", skill,
+	logger.Info("skill materialized at assign",
+		"worker", workerName, "source", srcPrefix, "skill", skill,
 		"scan", verdict.Status, "files", len(files))
 	return nil
 }

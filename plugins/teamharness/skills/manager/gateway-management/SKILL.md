@@ -114,7 +114,14 @@ An existing manually managed route remains authoritative.
 `verify connection-name --model ALIAS` checks the upstream connection and may
 make one short generation request. `verify --worker NAME` checks the saved
 model with that Worker's gateway credential. These are different proofs.
-Model selection uses the alias, not necessarily the upstream model ID.
+Use the model alias for selection. On creation, the Manager CLI matches it
+against connection mappings. Use `--model-provider NAME` or YAML
+`spec.modelProvider` to disambiguate only when the connection is known.
+For an existing Worker, read back the saved model and connection. If the
+requested binding already matches, skip binding and verify it directly.
+`verify --worker NAME` waits for the matching Harness request ID. Require
+`status=ok` and `success=true` before reporting access. A queued request,
+a saved binding and a healthy container do not prove access.
 
 ## MCP servers
 

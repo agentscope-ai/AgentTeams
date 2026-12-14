@@ -426,12 +426,18 @@ func TestTaskRecoveryPendingReplyCannotBeReplacedOrDropped(t *testing.T) {
 }
 
 func TestSubmittedTaskRecoversPersistedReportWithoutReexecuting(t *testing.T) {
-	for _, reportPath := range []string{"result.md", "reports/final.md"} {
+	for _, reportPath := range []string{"result.md", "reports/final.md", "artifacts/detailed"} {
 		t.Run(reportPath, func(t *testing.T) {
 			store := ossfake.NewMemory()
-			putTask(store, taskMetaKey, taskMeta(map[string]any{"assigned_to": "alpha-dev", "status": "submitted", "submission_id": "submission-one", "result_path": "shared/tasks/t1/" + reportPath,
+			meta := map[string]any{"assigned_to": "alpha-dev", "status": "submitted", "submission_id": "submission-one", "result_path": "shared/tasks/t1/" + reportPath,
 				"execution": taskExecution{Generation: 1, InstanceID: "old-instance", ProcessID: "old-process", Runtime: "codex", State: "released",
-					Checkpoint: &taskCheckpoint{Version: 3, CompletedSteps: []string{"one", "two", "three"}, RemainingSteps: []string{}}}}))
+					Checkpoint: &taskCheckpoint{Version: 3, CompletedSteps: []string{"one", "two", "three"}, RemainingSteps: []string{}}}}
+			const summary = "反方结辩"
+			if reportPath == "artifacts/detailed" {
+				meta["status"] = "completed"
+				meta["task_submission"] = taskSubmission{ID: "submission-one", Request: taskSubmitRequest{Summary: summary, Report: "DOCX verification and full report"}}
+			}
+			putTask(store, taskMetaKey, taskMeta(meta))
 			project := newProjectTestHandler(t, store, teamWithRoster("alpha-team"))
 			h := NewTaskRecoveryHandler(project, ServerDeps{})
 			h.instance = func(context.Context, *authpkg.CallerIdentity) (string, string, error) {
@@ -449,6 +455,11 @@ func TestSubmittedTaskRecoversPersistedReportWithoutReexecuting(t *testing.T) {
 				t.Fatalf("missing report must fail closed: %d %s", missing.Code, missing.Body)
 			}
 			report := []byte("All steps completed once. Saved before the Worker stopped.")
+			want := string(report)
+			if reportPath == "artifacts/detailed" {
+				report = []byte("DOCX verification and full report")
+				want = summary
+			}
 			if err := store.PutObject(t.Context(), "teams/alpha-team/shared/tasks/t1/"+reportPath, report); err != nil {
 				t.Fatal(err)
 			}
@@ -461,14 +472,19 @@ func TestSubmittedTaskRecoversPersistedReportWithoutReexecuting(t *testing.T) {
 				t.Fatalf("recover saved report: %d %s", w.Code, w.Body)
 			}
 			cp := result.Execution.Checkpoint
-			if result.SavedResult != string(report) || cp == nil || cp.Version != 4 || len(cp.CompletedSteps) != 3 || cp.Delivery != "pending" || cp.ReplyTxn == "" || cp.Result == nil {
+			if result.SavedResult != want || cp == nil || cp.Version != 4 || len(cp.CompletedSteps) != 3 || cp.Delivery != "pending" || cp.ReplyTxn == "" || cp.Result == nil {
 				t.Fatalf("saved submission lost delivery: %s", w.Body)
+			}
+			digest := sha256.Sum256([]byte(want))
+			if cp.Result.Size != int64(len(want)) || cp.Result.SHA256 != hex.EncodeToString(digest[:]) {
+				t.Fatal("Matrix reply differs from the saved result bytes")
 			}
 			repeated := claim()
 			var retry struct {
-				Execution taskExecution `json:"execution"`
+				SavedResult string        `json:"saved_result"`
+				Execution   taskExecution `json:"execution"`
 			}
-			if repeated.Code != 200 || json.Unmarshal(repeated.Body.Bytes(), &retry) != nil || retry.Execution.Checkpoint.ReplyTxn != cp.ReplyTxn || retry.Execution.Checkpoint.Version != cp.Version {
+			if repeated.Code != 200 || json.Unmarshal(repeated.Body.Bytes(), &retry) != nil || retry.SavedResult != want || retry.Execution.Checkpoint.ReplyTxn != cp.ReplyTxn || retry.Execution.Checkpoint.Version != cp.Version {
 				t.Fatalf("delivery retry changed its identity: %d %s", repeated.Code, repeated.Body)
 			}
 			if err := store.PutObject(t.Context(), cp.Result.Key, []byte("changed after submission")); err != nil {

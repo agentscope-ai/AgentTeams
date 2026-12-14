@@ -120,6 +120,8 @@ kind: Team
 metadata:
   name: ${TEST_TEAM}
 spec:
+  admin:
+    name: admin
   channelPolicy:
     groupAllowExtra:
       - test-external-bot

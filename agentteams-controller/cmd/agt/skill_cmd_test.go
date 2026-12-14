@@ -65,3 +65,22 @@ func TestSkillPublishReportsControllerRejection(t *testing.T) {
 		t.Fatalf("expected rejection, got %v", err)
 	}
 }
+
+func TestSkillListReadsDeploymentMetadata(t *testing.T) {
+	const body = `{"skills":[{"name":"demo","source":"shared"}],"total":1}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.RequestURI() != "/api/v1/skills" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+		}
+		io.WriteString(w, body)
+	}))
+	defer server.Close()
+	t.Setenv("AGENTTEAMS_CONTROLLER_URL", server.URL)
+	cmd := newRootCommand("agt")
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"skill", "list"})
+	if err := cmd.Execute(); err != nil || strings.TrimSpace(out.String()) != body {
+		t.Fatalf("list: %v %q", err, out.String())
+	}
+}

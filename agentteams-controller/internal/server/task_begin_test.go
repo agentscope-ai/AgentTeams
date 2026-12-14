@@ -200,7 +200,7 @@ func TestTaskBeginInputsBindExactSubmittedOutputsNotCatalogHeads(t *testing.T) {
 			}
 			putTask(store, root+"upstream/meta.json", map[string]any{"task_id": "upstream", "main_task_id": "main", "project_id": "", "status": "completed", "submission_id": "s1", "task_submission": taskSubmission{ID: "s1", Request: taskSubmitRequest{Artifacts: []string{"accepted"}}}, "task_files": taskFileIndex{Artifacts: files, Heads: map[string]string{"report.md": "newer", "debug.txt": "debug"}}})
 			r := httptest.NewRequest(http.MethodPost, "/api/v1/tasks/t1/begin", nil)
-			inputs, err := h.taskBeginInputs(r, root+"t1/meta.json", map[string]any{"task_id": "t1", "assigned_to": "dev", "main_task_id": "main", "project_id": ""})
+			inputs, _, err := h.taskBeginInputs(r, root+"t1/meta.json", map[string]any{"task_id": "t1", "assigned_to": "dev", "main_task_id": "main", "project_id": ""})
 			if missing {
 				if err == nil {
 					t.Fatalf("missing accepted reference silently fell back to newer head: %+v", inputs)
@@ -295,7 +295,7 @@ func TestTaskBeginPreparesExactRejectedRevisionBase(t *testing.T) {
 			putTask(store, root+"old/meta.json", old)
 			putTask(store, root+"main/meta.json", map[string]any{"task_id": "main", "task_kind": "main", "status": "in_progress", "tasks": []any{node}, "task_attempts": attempts})
 			request := httptest.NewRequest(http.MethodPost, "/api/v1/tasks/replacement/begin", nil)
-			inputs, err := h.taskBeginInputs(request, root+"replacement/meta.json", map[string]any{"task_id": "replacement", "main_task_id": "main", "project_id": "", "assigned_to": "dev", "revision_of": "old"})
+			inputs, _, err := h.taskBeginInputs(request, root+"replacement/meta.json", map[string]any{"task_id": "replacement", "main_task_id": "main", "project_id": "", "assigned_to": "dev", "revision_of": "old"})
 			if invalid != "" && invalid != "blocked-base" {
 				if err == nil {
 					t.Fatalf("invalid revision base accepted: %+v", inputs)

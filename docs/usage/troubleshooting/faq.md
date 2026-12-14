@@ -152,7 +152,7 @@ agt create worker --name diana --soul-file /path/to/SOUL.md
 agt create worker --name eve --no-wait
 
 # Create a team
-agt create team --name dev-team --goal "Full-stack web development"
+agt create team --name dev-team --leader-name dev-lead --admin admin
 
 # Create a human
 agt create human --name john --level 1

@@ -210,10 +210,10 @@ Keep the detailed evidence and files in task storage. Do not list or send
 each file to the room. The runtime shows your summary with the folded tool
 process without another model turn.
 
-When submitting, you can also provide `handoff`: a recipient-facing note adapted
-to this task's actual business outcome and the next stage. Explain what is ready,
-what the next stage should do or verify, and any relevant limitation or report/PR
-reference. Keep the stage conclusion substantive; do not repeat the whole report.
+When you submit a successful result, include a short `handoff` in the same call.
+Use one concrete finding to invite the next action in the conversation's language.
+Use `nextTaskTitles` as a hint. If several steps may follow, keep the note useful
+to all of them. Avoid reciting previous tasks or repeating your summary.
 Do not choose or write @ recipients: the Task system resolves them from the plan
 and sends this note with its normal handoff, without another model call. If you
 omit the note, it uses the default notification. A missing note or delayed @ never

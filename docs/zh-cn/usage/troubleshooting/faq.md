@@ -151,7 +151,7 @@ agt create worker --name diana --soul-file /path/to/SOUL.md
 agt create worker --name eve --no-wait
 
 # 创建团队
-agt create team --name dev-team --goal "全栈 Web 开发"
+agt create team --name dev-team --leader-name dev-lead --admin admin
 
 # 创建 Human
 agt create human --name john --level 1

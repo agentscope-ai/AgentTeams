@@ -65,7 +65,7 @@ func TestL1AdminRegression(t *testing.T) {
 			{"humans", "target", `{"name":"target","permissionLevel":2}`, `{"permissionLevel":3,"accessibleWorkers":["lead-b"],"displayName":"Updated"}`},
 			{"workers", "new-worker", `{"name":"new-worker","model":"test-model","containerManaged":false}`, `{"model":"updated-model","state":"Sleeping"}`},
 			{"managers", "new-manager", `{"name":"new-manager","model":"test-model","runtime":"qwenpaw"}`, `{"model":"updated-model","state":"Sleeping"}`},
-			{"teams", "new-team", `{"name":"new-team","workerMembers":[{"name":"new-lead","role":"team_leader"}]}`, `{"heartbeatEvery":"10m"}`},
+			{"teams", "new-team", `{"name":"new-team","admin":{"name":"alice"},"workerMembers":[{"name":"new-lead","role":"team_leader"}]}`, `{"heartbeatEvery":"10m"}`},
 		}
 		for _, tc := range cases {
 			t.Run(tc.kind, func(t *testing.T) {

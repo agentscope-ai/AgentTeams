@@ -62,16 +62,37 @@ func (h *ProjectHandler) ownedTaskExecution(w http.ResponseWriter, r *http.Reque
 	return execution, true
 }
 
+// Give the submitter only the work this delivery could unlock. This snapshot
+// is writing guidance, never a routing or authorization decision.
+func nextTaskTitles(nodes []projectTaskMeta, current string) []string {
+	ready := map[string]bool{current: true}
+	for _, node := range nodes {
+		if node.Status == "completed" {
+			ready[node.TaskID] = true
+		}
+	}
+	var titles []string
+	for _, node := range nodes {
+		if node.Status != "planned" || node.Title == "" || !slices.Contains(node.DependsOn, current) {
+			continue
+		}
+		if !slices.ContainsFunc(node.DependsOn, func(id string) bool { return !ready[id] }) {
+			titles = append(titles, node.Title)
+		}
+	}
+	return titles
+}
+
 // taskBeginInputs reads accepted prerequisites and the exact rejected revision
 // base from this main task. It never searches other teams or infers a Project.
-func (h *ProjectHandler) taskBeginInputs(r *http.Request, key string, task map[string]any) ([]taskInputContext, error) {
+func (h *ProjectHandler) taskBeginInputs(r *http.Request, key string, task map[string]any) ([]taskInputContext, []string, error) {
 	inputs := []taskInputContext{}
 	mainID := coordinationString(task, "main_task_id")
 	if mainID == "" {
-		return inputs, nil
+		return inputs, nil, nil
 	}
 	if !isSafeTaskID(mainID) {
-		return nil, errors.New("invalid main task identity")
+		return nil, nil, errors.New("invalid main task identity")
 	}
 	mainKey := path.Join(path.Dir(path.Dir(key)), mainID, "meta.json")
 	body, err := h.oss.GetObject(r.Context(), mainKey)
@@ -88,10 +109,10 @@ func (h *ProjectHandler) taskBeginInputs(r *http.Request, key string, task map[s
 		} `json:"task_attempts"`
 	}
 	if err != nil || json.Unmarshal(body, &main) != nil {
-		return nil, errors.New("main task unavailable")
+		return nil, nil, errors.New("main task unavailable")
 	}
 	if main.ID != mainID || main.Kind != "main" || (main.Status != "assigned" && main.Status != "in_progress") {
-		return nil, errors.New("main task is not active")
+		return nil, nil, errors.New("main task is not active")
 	}
 	var node *projectTaskMeta
 	for i := range main.Tasks {
@@ -101,11 +122,11 @@ func (h *ProjectHandler) taskBeginInputs(r *http.Request, key string, task map[s
 		}
 	}
 	if node == nil || node.AssignedTo != coordinationString(task, "assigned_to") {
-		return nil, errors.New("assignment does not match the main task")
+		return nil, nil, errors.New("assignment does not match the main task")
 	}
 	for _, dependency := range node.DependsOn {
 		if !isSafeTaskID(dependency) {
-			return nil, errors.New("invalid prerequisite identity")
+			return nil, nil, errors.New("invalid prerequisite identity")
 		}
 		accepted := false
 		for _, candidate := range main.Tasks {
@@ -115,43 +136,43 @@ func (h *ProjectHandler) taskBeginInputs(r *http.Request, key string, task map[s
 			}
 		}
 		if !accepted {
-			return nil, fmt.Errorf("prerequisite %s is not accepted in the main task", dependency)
+			return nil, nil, fmt.Errorf("prerequisite %s is not accepted in the main task", dependency)
 		}
 		upstreamKey := path.Join(path.Dir(path.Dir(key)), dependency, "meta.json")
 		body, err := h.oss.GetObject(r.Context(), upstreamKey)
 		var upstream map[string]any
 		var raw map[string]json.RawMessage
 		if err != nil || json.Unmarshal(body, &upstream) != nil || json.Unmarshal(body, &raw) != nil {
-			return nil, fmt.Errorf("prerequisite %s unavailable", dependency)
+			return nil, nil, fmt.Errorf("prerequisite %s unavailable", dependency)
 		}
 		if coordinationString(upstream, "task_id") != dependency || coordinationString(upstream, "main_task_id") != mainID || coordinationString(upstream, "project_id") != coordinationString(task, "project_id") || coordinationString(upstream, "status") != "completed" {
-			return nil, fmt.Errorf("prerequisite %s is not accepted", dependency)
+			return nil, nil, fmt.Errorf("prerequisite %s is not accepted", dependency)
 		}
 		files, err := h.acceptedTaskFileResources(r, upstreamKey, dependency, raw)
 		if err != nil {
-			return nil, fmt.Errorf("prerequisite %s files unavailable: %w", dependency, err)
+			return nil, nil, fmt.Errorf("prerequisite %s files unavailable: %w", dependency, err)
 		}
 		inputs = append(inputs, taskInputContext{TaskID: dependency, SubmissionID: coordinationString(upstream, "submission_id"), Summary: coordinationString(upstream, "summary"), ReadOnly: true, Files: files})
 	}
 	if previous := coordinationString(task, "revision_of"); previous != "" {
 		attempt, exists := main.Attempts[previous]
 		if !isSafeTaskID(previous) || previous == node.TaskID || node.RevisionOf != previous || !exists || attempt.TaskID != previous || (attempt.Status != "revision" && attempt.Status != "blocked") || attempt.SubmissionID == "" || attempt.ReviewID == "" {
-			return nil, errors.New("revision base does not match the main task's rejected attempt")
+			return nil, nil, errors.New("revision base does not match the main task's rejected attempt")
 		}
 		body, err := h.oss.GetObject(r.Context(), path.Join(path.Dir(path.Dir(key)), previous, "meta.json"))
 		var base map[string]any
 		if err != nil || json.Unmarshal(body, &base) != nil || coordinationString(base, "task_id") != previous || coordinationString(base, "task_kind") != "execution" || coordinationString(base, "main_task_id") != mainID || coordinationString(base, "project_id") != coordinationString(task, "project_id") || coordinationString(base, "status") != attempt.Status {
-			return nil, errors.New("rejected revision base unavailable in this task scope")
+			return nil, nil, errors.New("rejected revision base unavailable in this task scope")
 		}
 		var review taskReview
 		encoded, _ := json.Marshal(base["task_review"])
 		candidate := publicTaskCandidate(base)
 		if json.Unmarshal(encoded, &review) != nil || review.ID != attempt.ReviewID || review.Accepted || review.Status != attempt.Status || review.ReplacementSpec == "" || review.SubmissionID != attempt.SubmissionID || candidate == nil || candidate.ID != review.SubmissionID {
-			return nil, errors.New("rejected revision candidate or review identity changed")
+			return nil, nil, errors.New("rejected revision candidate or review identity changed")
 		}
 		inputs = append(inputs, taskInputContext{TaskID: previous, SubmissionID: candidate.ID, Summary: candidate.Summary, Purpose: "revisionBase", Review: &review, ReadOnly: true, Files: candidate.Artifacts})
 	}
-	return inputs, nil
+	return inputs, nextTaskTitles(main.Tasks, node.TaskID), nil
 }
 
 // BeginTask acknowledges a registered execution and returns its complete public
@@ -199,7 +220,7 @@ func (h *ProjectHandler) BeginTask(w http.ResponseWriter, r *http.Request) {
 			}
 			spec = string(body)
 		}
-		inputs, err := h.taskBeginInputs(r, key, task)
+		inputs, nextTitles, err := h.taskBeginInputs(r, key, task)
 		if err != nil {
 			writeError(w, 409, err.Error())
 			return
@@ -247,12 +268,13 @@ func (h *ProjectHandler) BeginTask(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("ETag", version)
 		httputil.WriteJSON(w, 200, struct {
-			Version    string             `json:"version"`
-			Task       taskResource       `json:"task"`
-			Inputs     []taskInputContext `json:"inputs"`
-			Generation uint64             `json:"generation"`
-			Checkpoint *taskResumeContext `json:"checkpoint,omitempty"`
-		}{version, view, inputs, execution.Generation, checkpoint})
+			Version        string             `json:"version"`
+			Task           taskResource       `json:"task"`
+			Inputs         []taskInputContext `json:"inputs"`
+			NextTaskTitles []string           `json:"nextTaskTitles,omitempty"`
+			Generation     uint64             `json:"generation"`
+			Checkpoint     *taskResumeContext `json:"checkpoint,omitempty"`
+		}{version, view, inputs, nextTitles, execution.Generation, checkpoint})
 		return
 	}
 	writeError(w, 409, "task changed during acknowledgement; retry begin")

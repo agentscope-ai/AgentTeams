@@ -805,14 +805,14 @@ func TestSkillsCatalogNoTemplateDir(t *testing.T) {
 	}
 }
 
-// TestSkills_NonAdminNoTeam_400 locks the two-layer skill model contract:
-// the deployment-level catalog is admin (L1) only. L2 humans, team leaders,
-// workers, and the manager are meant to use the team-scoped catalog
-// (?team=), which is not available yet — so a team-less request from a
-// non-admin is rejected with a self-explanatory 400 (the positive admin
-// 200 path is covered by TestSkillsCatalogGolden; per the #1214 discipline
-// both sides are asserted).
-func TestSkills_NonAdminNoTeam_400(t *testing.T) {
+func TestSkillsManagerCanListDeploymentCatalog(t *testing.T) {
+	h, _, _ := newSkillsRig(t, nil)
+	if rec := getSkillsAs(t, h, skManager, ""); rec.Code != http.StatusOK {
+		t.Fatalf("manager list: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSkills_TeamScopedCallerNoTeam_400(t *testing.T) {
 	cases := []struct {
 		name   string
 		caller *authpkg.CallerIdentity
@@ -820,7 +820,6 @@ func TestSkills_NonAdminNoTeam_400(t *testing.T) {
 		{"l2-human", &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "alice", Teams: []string{"market-team"}}},
 		{"team-leader", &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "alpha-lead", Team: "alpha-team"}},
 		{"worker", &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "alpha-worker-1"}},
-		{"manager", &authpkg.CallerIdentity{Role: authpkg.RoleManager, Username: "manager"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

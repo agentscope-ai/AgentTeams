@@ -84,7 +84,12 @@ def prepare(kind, event, result):
                         "Prefer native file tools for simple reads and writes. Use shell or patch tools when the assignment needs them. "
                         "Write each deliverable using the exact absolute outputDirectory below plus its filename. "
                         + TASK_FILE_RULE + "Pass files as a JSON array of paths relative to outputDirectory. "
-                        "Once you have produced and checked your deliverables, use the native Task tool to submit before ending your turn. For failed review or validation, submit REVISION_NEEDED; do not report SUCCESS merely because checking finished. Normal SUCCESS freezes this delivery and directly notifies ready downstream Workers; only exceptions or explicit approval gates go to the Leader.",
+                        "Once you have produced and checked your deliverables, use the native Task tool to submit before ending your turn. For failed review or validation, submit REVISION_NEEDED; do not report SUCCESS merely because checking finished. Normal SUCCESS freezes this delivery and directly notifies ready downstream Workers; only exceptions or explicit approval gates go to the Leader. "
+                        "On success include handoff in the same submit: write one natural sentence in the conversation's language, "
+                        "using one concrete finding to invite the next action. If nextTaskTitles names one step, tailor it to that work. "
+                        "For parallel or uncertain steps, share a useful result without assuming who goes next. "
+                        "If this concludes the work, invite the Leader to review the outcome. "
+                        "Do not list past steps, repeat the summary, name or @ recipients, or send another message.",
                 "context": result, "execution": task_id,
                 "ack": (task_id, root.resolve(), task["assignedTo"], task["assignmentId"])}
     if kind == "task_submitted":

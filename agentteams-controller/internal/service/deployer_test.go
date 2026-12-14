@@ -1987,3 +1987,57 @@ func TestDeployWorkerConfigSkipsIdenticalOpenclawPush(t *testing.T) {
 		t.Fatalf("changed spec must rewrite storage: %d puts, want 2", store.puts[key])
 	}
 }
+
+func TestSharedSkillBeforeTeamCreation(t *testing.T) {
+	for _, status := range []string{"pass", "block"} {
+		t.Run(status, func(t *testing.T) {
+			ctx := t.Context()
+			store := ossfake.NewMemory()
+			for _, f := range []string{"SKILL.md", "scripts/run.sh"} {
+				if err := store.PutObject(ctx, "agents/global/skills/debate-host/"+f, []byte("shared")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			scanner := &scanStub{verdict: skillscan.SkillScanVerdict{Status: status}}
+			d := NewDeployer(DeployerConfig{OSS: store, SkillScanner: scanner})
+			err := d.PushOnDemandSkills(ctx, "alice", "", []string{"debate-host"}, nil)
+			if scanner.calls != 1 || (err == nil) != (status == "pass") {
+				t.Fatalf("scan calls=%d error=%v", scanner.calls, err)
+			}
+			for _, f := range []string{"SKILL.md", "scripts/run.sh"} {
+				content, err := store.GetObject(ctx, "agents/alice/skills/debate-host/"+f)
+				if status == "block" && err == nil || status == "pass" && string(content) != "shared" {
+					t.Fatalf("%s: %s %v", f, content, err)
+				}
+			}
+		})
+	}
+}
+
+func TestSharedSkillPreservesWorkerEditsAndYieldsToTeam(t *testing.T) {
+	ctx := t.Context()
+	store := ossfake.NewMemory()
+	const key = "agents/alice/skills/demo/SKILL.md"
+	for k, v := range map[string]string{key: "local", "agents/global/skills/demo/SKILL.md": "shared"} {
+		if err := store.PutObject(ctx, k, []byte(v)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scanner := &scanStub{verdict: skillscan.SkillScanVerdict{Status: "pass"}}
+	d := NewDeployer(DeployerConfig{OSS: store, SkillScanner: scanner})
+	if err := d.PushOnDemandSkills(ctx, "alice", "", []string{"demo"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := store.GetObject(ctx, key); err != nil || string(data) != "local" || scanner.calls != 0 {
+		t.Fatalf("existing worker copy: %q, err=%v", data, err)
+	}
+	if err := store.PutObject(ctx, "teams/alpha/skills/demo/SKILL.md", []byte("team")); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.PushOnDemandSkills(ctx, "alice", "alpha", []string{"demo"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := store.GetObject(ctx, key); err != nil || string(data) != "team" || scanner.calls != 1 {
+		t.Fatalf("team override: %q, err=%v", data, err)
+	}
+}

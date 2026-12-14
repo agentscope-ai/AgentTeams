@@ -36,7 +36,7 @@ If admin asks for CPU or memory requests/limits, update `Worker.spec.resources`.
 - **Team Room includes Team Admin** — it's Leader + Team Admin + all team workers (no Global Admin unless they are Team Admin)
 - **Leader Room is standard 3-party** — Manager + Global Admin + Leader (same as regular worker room)
 - **Leader DM is Team Admin ↔ Leader** — for team-level management
-- **Choose Team Admin explicitly** — use `agt create team --admin <HUMAN_RESOURCE_NAME>`; the wrapper uses `--team-admin`. Global Admin is only the legacy API fallback, not your choice on the requester's behalf.
+- **Choose Team Admin explicitly** — use `agt create team --admin <HUMAN_RESOURCE_NAME>`; the wrapper uses `--team-admin`. You must supply an existing Human. Never assume Global Admin.
 - **Delegated tasks use `--delegated-to-team`** — so heartbeat knows to check with Leader, not workers
 - **Team never owns Worker runtime configuration or lifecycle** — update the referenced Worker CR directly
 

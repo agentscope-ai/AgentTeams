@@ -99,9 +99,9 @@ func TestTeamPromptDelegationSettingCRUD(t *testing.T) {
 	const name = "demo-team"
 	leader := &v1beta1.Worker{ObjectMeta: metav1.ObjectMeta{Name: "leader-a", Namespace: "default"}}
 	worker := &v1beta1.Worker{ObjectMeta: metav1.ObjectMeta{Name: "worker-a", Namespace: "default"}}
-	k8s := fake.NewClientBuilder().WithScheme(newServerTestScheme(t)).WithObjects(leader, worker).Build()
+	k8s := fake.NewClientBuilder().WithScheme(newServerTestScheme(t)).WithObjects(leader, worker, createTeamTestAdmin()).Build()
 	h := NewResourceHandler(k8s, "default", nil, "", nil)
-	rec := postTeam(t, h, `{"name":"demo-team","workerMembers":[{"name":"leader-a","role":"team_leader"},{"name":"worker-a","role":"worker"}]}`)
+	rec := postTeam(t, h, `{"name":"demo-team","admin":{"name":"alice"},"workerMembers":[{"name":"leader-a","role":"team_leader"},{"name":"worker-a","role":"worker"}]}`)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create: %d %s", rec.Code, rec.Body.String())
 	}

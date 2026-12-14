@@ -84,11 +84,8 @@ func (b *dockerBackend) Run(ctx context.Context, name string, files map[string][
 	return verdict, nil
 }
 
-// selectScanTarget resolves the scan container from the Manager CRs:
-// v1 scans only in the default-manager container when its runtime is
-// qwenpaw (production managers run qwenpaw). Any other situation (no
-// Manager CR, non-qwenpaw runtime, API failure) is "unavailable" — the
-// caller fails closed. A worker-container fallback is a follow-up.
+// The default QwenPaw and Codex Manager images bundle the QwenPaw scanner.
+// Missing modules or an unreadable verdict still fail closed at assignment.
 func (b *dockerBackend) selectScanTarget(ctx context.Context) (*scanTarget, error) {
 	if b.k8s == nil {
 		return nil, errors.New("no k8s client: cannot resolve the scan container")
@@ -110,7 +107,7 @@ func (b *dockerBackend) selectScanTarget(ctx context.Context) (*scanTarget, erro
 	if manager == nil {
 		return nil, errors.New("no Manager CR found")
 	}
-	if manager.Spec.Runtime != "qwenpaw" {
+	if manager.Spec.Runtime != "qwenpaw" && manager.Spec.Runtime != "codex" {
 		return nil, fmt.Errorf("manager runtime %q cannot run the qwenpaw skill scanner", manager.Spec.Runtime)
 	}
 

@@ -566,13 +566,20 @@ func (a *App) initAuth(ctx context.Context) error {
 	// authorization denials land in the controller dual-layer audit trail.
 	// A denied request never reaches the service; the service records its own
 	// 403 rows at its registration-layer guard.
-	auditClient := audit.NewClient(a.oss)
-	denyHook := func(ctx context.Context, caller *authpkg.CallerIdentity, req authpkg.AuthzRequest, err error) {
-		auditClient.Record(ctx, audit.Event{
-			Who: caller.Username, Role: caller.Role, // Role is a string field
-			Target: req.ResourceName, TargetTeam: req.ResourceTeam,
-			Action: "authz_deny", Detail: err.Error(),
-		})
+	//
+	// This is an opt-in feature (AGENTTEAMS_AUDIT_DENY_ENABLED, default off).
+	// When off, no hook is installed and 403 responses are byte-for-byte the
+	// pre-existing behavior (no synchronous audit read/write on the deny path).
+	var denyHook authpkg.DenyHook
+	if a.cfg.AuditDenyEnabled {
+		auditClient := audit.NewClient(a.oss)
+		denyHook = func(ctx context.Context, caller *authpkg.CallerIdentity, req authpkg.AuthzRequest, err error) {
+			auditClient.Record(ctx, audit.Event{
+				Who: caller.Username, Role: caller.Role, // Role is a string field
+				Target: req.ResourceName, TargetTeam: req.ResourceTeam,
+				Action: "authz_deny", Detail: err.Error(),
+			})
+		}
 	}
 
 	if a.restCfg != nil {

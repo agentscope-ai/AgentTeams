@@ -57,7 +57,7 @@ func dshTestWorker(name string) *v1beta1.Worker {
 func newTestDshPluginsHandler(t *testing.T, kubeMode string, exec dshPluginExecer, store *ossfake.Memory, objs ...runtime.Object) (*dshPluginHandler, *dshStopStartFake) {
 	t.Helper()
 	k8s := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithRuntimeObjects(objs...).Build()
-	h := NewDshPluginsHandler(k8s, "default", kubeMode, nil, nil, nil)
+	h := NewDshPluginsHandler(k8s, "default", kubeMode, nil, store, nil)
 	if store != nil {
 		h.audit = audit.NewClient(store)
 	}
@@ -393,6 +393,60 @@ func TestDshPlugins_Busy_409(t *testing.T) {
 	}
 }
 
+// TestDshConfigPut_RejectedWhileOperationRunning: config PUTs share the
+// operation busy gate so a save cannot interleave with an install/remove or
+// enable/disable operation on the same worker.
+func TestDshConfigPut_RejectedWhileOperationRunning(t *testing.T) {
+	exec := &fakeExecBackend{fileWrites: map[string]string{}}
+	exec.respond = func(cmd []string) (string, string, int, error) { return "", "", 0, nil }
+	h, _ := newTestDshPluginsHandler(t, "embedded", exec, nil,
+		checkpointTeam("team-a", "daily-carol"), dshTestWorker("daily-carol"))
+	h.tasksMu.Lock()
+	h.tasks["existing"] = &dshPluginTask{worker: "daily-carol", action: "disable", state: "running"}
+	h.tasksMu.Unlock()
+	cases := []struct {
+		name string
+		put  func(http.ResponseWriter, *http.Request)
+		body string
+	}{
+		{"plugin config", h.PutPluginConfig, `{"plugin":"session-title","config":{"maxTitleBytes":60}}`},
+		{"entry config", h.PutEntryConfig, `{"id":"agent-loop","config":{"approvalPolicy":"never"}}`},
+	}
+	for _, tc := range cases {
+		rec := httptest.NewRecorder()
+		tc.put(rec, adminCaller(codingCliRequest(http.MethodPut, "/api/v1/workers/daily-carol/dsh-config-surface", tc.body, "name", "daily-carol")))
+		if rec.Code != http.StatusConflict {
+			t.Errorf("%s: status=%d want 409 body=%s", tc.name, rec.Code, rec.Body.String())
+		}
+	}
+	if len(exec.commands) != 0 {
+		t.Fatalf("config PUT while an operation runs must not reach exec, commands=%v", exec.commands)
+	}
+}
+
+// TestDshOperation_RejectedWhileConfigWriteInFlight covers the other half
+// of the busy gate: StartOperation rejects while a config PUT holds the
+// patch-write gate, so a config save and an operation cannot overlap even
+// if the operation arrived after the PUT's gate check.
+func TestDshOperation_RejectedWhileConfigWriteInFlight(t *testing.T) {
+	exec := &fakeExecBackend{fileWrites: map[string]string{}}
+	exec.respond = func(cmd []string) (string, string, int, error) { return "", "", 0, nil }
+	h, _ := newTestDshPluginsHandler(t, "embedded", exec, nil,
+		checkpointTeam("team-a", "daily-carol"), dshTestWorker("daily-carol"))
+	h.tasksMu.Lock()
+	h.patchWrites["daily-carol"] = 1
+	h.tasksMu.Unlock()
+	rec := httptest.NewRecorder()
+	h.StartOperation(rec, adminCaller(codingCliRequest(http.MethodPost, "/api/v1/workers/daily-carol/dsh-plugins/operations",
+		`{"action":"install","spec":"x@1.0.0"}`, "name", "daily-carol")))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status=%d want 409 body=%s", rec.Code, rec.Body.String())
+	}
+	if len(exec.commands) != 0 {
+		t.Fatalf("rejected operation must not reach exec, commands=%v", exec.commands)
+	}
+}
+
 func TestDshPlugins_RestartFailure_FailedWithRestartTail(t *testing.T) {
 	exec := &fakeExecBackend{fileWrites: map[string]string{}}
 	exec.respond = func(cmd []string) (string, string, int, error) { return "added 1 package", "", 0, nil }
@@ -514,6 +568,13 @@ func TestDshPlugins_Disable_AppendsOverride(t *testing.T) {
 	if !strings.Contains(writeYAML, "my-plugin") || !strings.Contains(writeYAML, "disabled: true") {
 		t.Fatalf("written YAML missing the disable override entry: %q", writeYAML)
 	}
+	persisted, err := store.GetObject(context.Background(), "agents/daily-carol/runtime/dsh/profile-patch.yml")
+	if err != nil {
+		t.Fatalf("toggle did not persist the patch layer to OSS: %v", err)
+	}
+	if !strings.Contains(string(persisted), "my-plugin") || !strings.Contains(string(persisted), "disabled: true") {
+		t.Fatalf("persisted patch layer missing the disable override: %s", persisted)
+	}
 	if !auditActionPresent(t, store, "dsh_plugin_disable") {
 		t.Errorf("audit line for dsh_plugin_disable missing")
 	}
@@ -556,6 +617,13 @@ func TestDshPlugins_Enable_RemovesDisableOverride(t *testing.T) {
 	}
 	if !strings.Contains(writeYAML, "keep-plugin") {
 		t.Fatalf("enable must leave unrelated overrides alone: %q", writeYAML)
+	}
+	persisted, err := store.GetObject(context.Background(), "agents/daily-carol/runtime/dsh/profile-patch.yml")
+	if err != nil {
+		t.Fatalf("enable did not persist the patch layer to OSS: %v", err)
+	}
+	if strings.Contains(string(persisted), "my-plugin") || !strings.Contains(string(persisted), "keep-plugin") {
+		t.Fatalf("persisted patch layer does not match the enable result: %s", persisted)
 	}
 	if !auditActionPresent(t, store, "dsh_plugin_enable") {
 		t.Errorf("audit line for dsh_plugin_enable missing")

@@ -40,6 +40,7 @@ type JoinCode struct {
 	CreatedAt  string `json:"createdAt"`
 	ExpiresAt  string `json:"expiresAt"`
 	ConsumedAt string `json:"consumedAt,omitempty"`
+	RevokedAt  string `json:"revokedAt,omitempty"`
 	// ConsumedBy records the Matrix user ID that redeemed the code.
 	ConsumedBy string `json:"consumedBy,omitempty"`
 }
@@ -74,6 +75,12 @@ type ExternalAgentStatus struct {
 	BindingExpiresAt string `json:"bindingExpiresAt,omitempty"`
 	// RoomIDs are the Matrix rooms the agent was joined into at exchange.
 	RoomIDs []string `json:"roomIds,omitempty"`
+	// ExchangeCodeID and ExchangeStartedAt mark an in-flight join exchange.
+	// They are cleared when the exchange succeeds or rolls back; a stale
+	// claim expires after a bounded window so a crashed request cannot block
+	// the agent forever.
+	ExchangeCodeID    string `json:"exchangeCodeId,omitempty"`
+	ExchangeStartedAt string `json:"exchangeStartedAt,omitempty"`
 }
 
 // ExternalAgent is a locally hosted agent identity managed through join

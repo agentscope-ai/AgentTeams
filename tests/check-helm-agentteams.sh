@@ -133,6 +133,14 @@ controller_role="$(awk '/^# Source: agentteams\/templates\/controller\/rbac.yaml
 grep -F -B1 -A1 'resources: ["loops"]' <<< "${controller_role}" | grep -Fq 'apiGroups: ["agentteams.io"]'
 grep -F -A1 'resources: ["loops"]' <<< "${controller_role}" | grep -Fq 'verbs: ["get", "list", "watch"]'
 echo "PASS: controller Role allows read-only Loop cache access"
+# ExternalAgent CRs are served by the controller API (#1681): the controller
+# Role must grant the whole resource family, and uninstall must clean the CRs
+# up alongside Manager/Worker/Team/Human.
+grep -qF 'resources: ["workers", "teams", "humans", "managers", "modelaccesstables", "externalagents"]' "${render}"
+grep -qF 'resources: ["workers/status", "teams/status", "humans/status", "managers/status", "externalagents/status"]' "${render}"
+grep -qF 'kubectl delete externalagents.agentteams.io --all -n "${NS}"' "${render}"
+grep -qF 'resources: ["managers", "workers", "teams", "humans", "externalagents"]' "${render}"
+echo "PASS: controller RBAC and uninstall cleanup include ExternalAgent CRs"
 
 grep -qF '# Source: agentteams/templates/matrix/tuwunel-statefulset.yaml' "${render}"
 grep -qF '# Source: agentteams/templates/matrix/tuwunel-service.yaml' "${render}"

@@ -70,12 +70,12 @@ func CanRead(c *identity.Identity, w *Worker) bool {
 	case identity.RoleWorker:
 		return c.WorkerName == w.Name
 	case identity.RoleTeamLeader:
-		return c.TeamMatches(w.TeamSlug)
+		return c.TeamMatches(w.EffectiveTeam())
 	case identity.RoleHuman:
 		if c.IsWorkerScoped() {
 			return containsWorkerName(c.AccessibleWorkers, w.Name)
 		}
-		return c.WorkerReadable(w.TeamSlug, w.Name)
+		return c.WorkerReadable(w.EffectiveTeam(), w.Name)
 	default:
 		return false
 	}

@@ -1,0 +1,340 @@
+{
+  "version": "1.2.11",
+  "module": "resources",
+  "operations": [
+    {
+      "name": "worker.create",
+      "group": "workers",
+      "method": "POST",
+      "path": "/api/v1/workers",
+      "action": "create",
+      "kind": "worker",
+      "audit": true,
+      "description": "Create a worker (service R1 slice; container is started by the controller)",
+      "params": [
+        {
+          "name": "name",
+          "in": "body",
+          "required": true,
+          "description": "Worker name"
+        },
+        {
+          "name": "team",
+          "in": "body",
+          "required": false,
+          "description": "Owning team"
+        },
+        {
+          "name": "runtime",
+          "in": "body",
+          "required": false,
+          "description": "Worker runtime (qwenpaw/openclaw/hermes)"
+        },
+        {
+          "name": "image",
+          "in": "body",
+          "required": false,
+          "description": "Worker image override"
+        }
+      ]
+    },
+    {
+      "name": "worker.list",
+      "group": "workers",
+      "method": "GET",
+      "path": "/api/v1/workers",
+      "action": "list",
+      "kind": "worker",
+      "audit": false,
+      "description": "List workers",
+      "params": [
+        {
+          "name": "team",
+          "in": "query",
+          "required": false,
+          "description": "Filter by team"
+        },
+        {
+          "name": "limit",
+          "in": "query",
+          "required": false,
+          "description": "Page size"
+        },
+        {
+          "name": "cursor",
+          "in": "query",
+          "required": false,
+          "description": "Page cursor"
+        }
+      ]
+    },
+    {
+      "name": "worker.get",
+      "group": "workers",
+      "method": "GET",
+      "path": "/api/v1/workers/{name}",
+      "action": "get",
+      "kind": "worker",
+      "audit": false,
+      "description": "Get one worker by name",
+      "params": [
+        {
+          "name": "name",
+          "in": "path",
+          "required": true,
+          "description": "Worker name"
+        }
+      ]
+    },
+    {
+      "name": "worker.update",
+      "group": "workers",
+      "method": "PUT",
+      "path": "/api/v1/workers/{name}",
+      "action": "update",
+      "kind": "worker",
+      "audit": true,
+      "description": "Update the worker spec (proxied to the controller; on 2xx the response spec is mirrored into res.workers)",
+      "params": [
+        {
+          "name": "name",
+          "in": "path",
+          "required": true,
+          "description": "Worker name"
+        },
+        {
+          "name": "spec",
+          "in": "body",
+          "required": true,
+          "description": "Worker spec (controller envelope; If-Match / Idempotency-Key honored end to end)"
+        }
+      ]
+    },
+    {
+      "name": "worker.delete",
+      "group": "workers",
+      "method": "DELETE",
+      "path": "/api/v1/workers/{name}",
+      "action": "delete",
+      "kind": "worker",
+      "audit": true,
+      "description": "Delete a worker (proxied to the controller; on 204/404 the local row is soft-deleted)",
+      "params": [
+        {
+          "name": "name",
+          "in": "path",
+          "required": true,
+          "description": "Worker name"
+        }
+      ]
+    },
+    {
+      "name": "worker.status",
+      "group": "workers",
+      "method": "POST",
+      "path": "/internal/v1/workers/status",
+      "action": "receive",
+      "kind": "worker",
+      "audit": true,
+      "description": "Controller -> service observation writeback: upsert observed worker status rows (shared bearer + RFC3339 timestamp replay window)",
+      "params": [
+        {
+          "name": "workers",
+          "in": "body",
+          "required": true,
+          "description": "Array of {name, generation, phase, containerState?, matrixUserID?, roomID?, message?, lastActiveAt?, agentStatus?, runningTaskCount?, lastRunAt?, lastFinishAt?}"
+        }
+      ]
+    },
+    {
+      "name": "team.list",
+      "group": "teams",
+      "method": "GET",
+      "path": "/api/v1/teams",
+      "action": "list",
+      "kind": "team",
+      "audit": false,
+      "description": "List teams",
+      "params": []
+    },
+    {
+      "name": "team.get",
+      "group": "teams",
+      "method": "GET",
+      "path": "/api/v1/teams/{name}",
+      "action": "get",
+      "kind": "team",
+      "audit": false,
+      "description": "Get one team by name",
+      "params": [
+        {
+          "name": "name",
+          "in": "path",
+          "required": true,
+          "description": "Team name"
+        }
+      ]
+    },
+    {
+      "name": "team.create",
+      "group": "teams",
+      "method": "POST",
+      "path": "/api/v1/teams",
+      "action": "create",
+      "kind": "team",
+      "audit": true,
+      "description": "Create a team (proxied to the controller)",
+      "params": [
+        {
+          "name": "name",
+          "in": "body",
+          "required": true,
+          "description": "Team name"
+        },
+        {
+          "name": "spec",
+          "in": "body",
+          "required": false,
+          "description": "Team spec (description, admin, members, leaderName, heartbeatEvery)"
+        }
+      ]
+    },
+    {
+      "name": "team.update",
+      "group": "teams",
+      "method": "PUT",
+      "path": "/api/v1/teams/{name}",
+      "action": "update",
+      "kind": "team",
+      "audit": true,
+      "description": "Update a team (proxied to the controller)",
+      "params": [
+        {
+          "name": "name",
+          "in": "path",
+          "required": true,
+          "description": "Team name"
+        },
+        {
+          "name": "spec",
+          "in": "body",
+          "required": true,
+          "description": "Team spec (controller envelope)"
+        }
+      ]
+    },
+    {
+      "name": "team.delete",
+      "group": "teams",
+      "method": "DELETE",
+      "path": "/api/v1/teams/{name}",
+      "action": "delete",
+      "kind": "team",
+      "audit": true,
+      "description": "Delete a team (proxied to the controller)",
+      "params": [
+        {
+          "name": "name",
+          "in": "path",
+          "required": true,
+          "description": "Team name"
+        }
+      ]
+    },
+    {
+      "name": "human.list",
+      "group": "humans",
+      "method": "GET",
+      "path": "/api/v1/humans",
+      "action": "list",
+      "kind": "human",
+      "audit": false,
+      "description": "List humans",
+      "params": []
+    },
+    {
+      "name": "human.get",
+      "group": "humans",
+      "method": "GET",
+      "path": "/api/v1/humans/{name}",
+      "action": "get",
+      "kind": "human",
+      "audit": false,
+      "description": "Get one human by name",
+      "params": [
+        {
+          "name": "name",
+          "in": "path",
+          "required": true,
+          "description": "Human name"
+        }
+      ]
+    },
+    {
+      "name": "human.create",
+      "group": "humans",
+      "method": "POST",
+      "path": "/api/v1/humans",
+      "action": "create",
+      "kind": "human",
+      "audit": true,
+      "description": "Create a human account (proxied to the controller)",
+      "params": [
+        {
+          "name": "name",
+          "in": "body",
+          "required": true,
+          "description": "Human name"
+        },
+        {
+          "name": "spec",
+          "in": "body",
+          "required": false,
+          "description": "Human spec (displayName, email, permissionLevel, accessibleTeams, capabilities, modelAccess)"
+        }
+      ]
+    },
+    {
+      "name": "human.update",
+      "group": "humans",
+      "method": "PUT",
+      "path": "/api/v1/humans/{name}",
+      "action": "update",
+      "kind": "human",
+      "audit": true,
+      "description": "Update a human account (proxied to the controller)",
+      "params": [
+        {
+          "name": "name",
+          "in": "path",
+          "required": true,
+          "description": "Human name"
+        },
+        {
+          "name": "spec",
+          "in": "body",
+          "required": true,
+          "description": "Human spec (controller envelope)"
+        }
+      ]
+    },
+    {
+      "name": "human.delete",
+      "group": "humans",
+      "method": "DELETE",
+      "path": "/api/v1/humans/{name}",
+      "action": "delete",
+      "kind": "human",
+      "audit": true,
+      "description": "Delete a human account (proxied to the controller)",
+      "params": [
+        {
+          "name": "name",
+          "in": "path",
+          "required": true,
+          "description": "Human name"
+        }
+      ]
+    }
+  ]
+}

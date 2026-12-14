@@ -201,6 +201,24 @@ func TestResponseProjectionRules(t *testing.T) {
 	}
 }
 
+// TestResponseMembershipEnrichment: an imported Team membership wins over
+// the (unused) workers.team_slug column for both team and role.
+func TestResponseMembershipEnrichment(t *testing.T) {
+	w := &Worker{Name: "member-w", Runtime: "qwenpaw", MemberTeamSlug: "team-x", MemberRole: "team_leader"}
+	resp := w.Response(&identity.Identity{Role: identity.RoleAdmin})
+	if resp.Team != "team-x" || resp.Role != "team_leader" {
+		t.Fatalf("team/role = %q/%q, want team-x/team_leader", resp.Team, resp.Role)
+	}
+	spec := resp.SpecView()
+	if spec.Team != "team-x" || spec.Role != "team_leader" {
+		t.Fatalf("spec team/role = %q/%q", spec.Team, spec.Role)
+	}
+	standalone := (&Worker{Name: "plain", Runtime: "qwenpaw"}).Response(&identity.Identity{Role: identity.RoleAdmin})
+	if standalone.Team != "" || standalone.Role != "" {
+		t.Fatalf("standalone = %q/%q, want empty", standalone.Team, standalone.Role)
+	}
+}
+
 func TestResponseBytesTrailingNewline(t *testing.T) {
 	w := &Worker{Name: "w1", Runtime: "qwenpaw"}
 	got, err := w.ResponseBytes(&identity.Identity{Role: identity.RoleManager})

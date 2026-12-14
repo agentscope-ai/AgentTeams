@@ -1,0 +1,11 @@
+{
+  "project_id": "proj-dual",
+  "title": "Dual",
+  "tasks": [
+    {
+      "task_id": "d1",
+      "title": "D1",
+      "status": "completed"
+    }
+  ]
+}

@@ -14,8 +14,6 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/httputil"
 )
 
-// --- fake store ---
-
 // statusStore records UpdateStatus calls and reports the configured
 // updated/discarded outcome. A status callback must never touch any other
 // Store method, so the rest fail the test.
@@ -71,8 +69,6 @@ func (s *statusStore) SoftDelete(context.Context, string, int64, *AuditMeta) err
 	return errStatusFakeUnused
 }
 
-// --- helpers ---
-
 func newTestStatusHandler(store Store) *StatusHandler {
 	return &StatusHandler{
 		Store: store,
@@ -88,8 +84,6 @@ func statusServe(h *StatusHandler, body string) *httptest.ResponseRecorder {
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/internal/v1/workers/status", strings.NewReader(body)))
 	return rec
 }
-
-// --- tests ---
 
 func TestStatusHandlerBatch(t *testing.T) {
 	store := newStatusStore(map[string]bool{"w1": true, "w2": false})

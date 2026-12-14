@@ -1,0 +1,25 @@
+-- work.workflow_events: append-only workflow event log (seq per instance).
+CREATE TABLE IF NOT EXISTS workflow_events (
+  id            BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  event_id      VARCHAR(64) NOT NULL,
+  project_uid   CHAR(26) NOT NULL,
+  team_uid      CHAR(26) NULL,
+  instance_id   CHAR(26) NOT NULL,
+  seq           BIGINT NOT NULL,
+  event_type    VARCHAR(64) NOT NULL,
+  node_key      VARCHAR(128) NULL,
+  from_status   VARCHAR(32) NULL,
+  to_status     VARCHAR(32) NULL,
+  actor_type    VARCHAR(16) NULL,
+  actor_id      VARCHAR(128) NULL,
+  on_behalf_of_type VARCHAR(16) NULL,
+  on_behalf_of_id VARCHAR(128) NULL,
+  task_event_id BIGINT NULL,
+  payload_json  JSON NULL,
+  request_id    VARCHAR(64) NULL,
+  source        VARCHAR(32) NOT NULL DEFAULT 'live',
+  created_at    DATETIME(6) NOT NULL,
+  UNIQUE KEY uk_workflow_events_event (event_id),
+  UNIQUE KEY uk_workflow_events_seq (instance_id, seq),
+  KEY idx_workflow_events_project (project_uid, created_at)
+)

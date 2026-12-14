@@ -40,6 +40,10 @@
 # identity, so the display spelling can no longer decide.
 from __future__ import annotations
 
+import json
+import os
+import urllib.parse
+import urllib.request
 from typing import Any
 
 from mcp.common import refs
@@ -50,9 +54,40 @@ from mcp.common.io import _utc_timestamp
 from mcp.common.payload import _first_text, _safe_id
 from mcp.artifact.sync import (
     _TASK_COMMIT_ATTEMPTS,
+    _controller_base_url,
+    _controller_bearer_token,
     _commit_task_guarded,
     _load_authoritative_task,
 )
+
+
+def _record_controller_review(task_id: str, review: dict[str, Any]) -> None:
+    """Mirror the TeamHarness review verdict into the Controller review record.
+
+    Controller accept/reject authority is the controller review receipt; the
+    shared-meta review alone is not enough. Best-effort so file-mode and
+    unconfigured workers keep working; a failed sync is reported by the
+    subsequent accept/reject response rather than silently weakening review.
+    """
+    base = _controller_base_url()
+    token = _controller_bearer_token()
+    if not base or not token:
+        return
+    body = json.dumps({
+        "verdict": review.get("verdict"),
+        "note": review.get("note") or "",
+    }).encode("utf-8")
+    request = urllib.request.Request(
+        base + "/api/v1/tasks/" + urllib.parse.quote(task_id, safe="") + "/reviews",
+        data=body,
+        headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            response.read()
+    except Exception:
+        return
 from .transitions import (
     _reject_task_transition,
     _require_task_mutable,
@@ -139,6 +174,10 @@ def _has_approval_record(task: dict[str, Any], submitter_account: str = "") -> b
         if str(record.get("kind") or "") != "approval":
             continue
         if not record.get("resolved"):
+            continue
+        # A structured answer closes the prompt even when the human declines.
+        # Legacy IM closes have no resolution field and retain their contract.
+        if "resolution" in record and record["resolution"] != "approve":
             continue
         if record.get("resolvedRole") != "human":
             continue
@@ -481,6 +520,7 @@ def _review_task_attempt(
     )
     if not committed:
         raise ValueError("review_task: task sync failed (retry)")
+    _record_controller_review(task_id, review)
     return {
         "ok": True,
         "tool": "taskflow",

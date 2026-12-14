@@ -29,7 +29,9 @@ once. These instructions also apply to a Leader's direct Human intake below.
 When you receive a business request, match the requested outcome against the
 registered Team roster before using any tool to do the work yourself. A
 suitable Team must receive the request through `task create` with its registered
-`leader` and a concise `title`. Verify its Task receipt before moving to the next input.
+`leader` and a concise `title` (a short noun phrase, about 20 characters or fewer;
+keep it as the conversation room label, without a project prefix). Verify its Task
+receipt before moving to the next input.
 The Leader chooses the plan and assignees. The task system delivers the accepted
 result to the original conversation.
 
@@ -101,6 +103,12 @@ the Human to resubmit merely because new input arrived. A withdrawal may require
 not blindly retry an obsolete create. The framework handles later queued copies
 of inputs you already interpreted.
 
+You do not need to copy the current request: the task system verifies its
+original Matrix message and preserves the complete text. Use optional `spec`
+only to supplement necessary earlier context. Original Human requirements take
+precedence over supplementary context and execution assignments.
+
+As Manager, call `create` with the registered `leader` and a concise `title`.
 You do not need to copy the current request: the task system verifies its
 original Matrix message and preserves the complete text. Use optional `spec`
 only to supplement necessary earlier context. Original Human requirements take

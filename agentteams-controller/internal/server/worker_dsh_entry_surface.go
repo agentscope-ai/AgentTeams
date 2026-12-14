@@ -48,7 +48,7 @@ var dshEntryProtectedIDs = map[string]bool{
 }
 
 var dshEntryProtectedNameParts = []string{
-	"llm", "account", "credential", "api-key", "gateway", "plugin-manager", "hmr", "loader",
+	"account", "credential", "gateway", "plugin-manager", "hmr", "loader",
 }
 
 func dshEntryProtected(id, name string) bool {

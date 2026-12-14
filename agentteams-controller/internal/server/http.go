@@ -199,7 +199,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 			// synchronous provisioning. Bound headers and idle connections only.
 			ReadHeaderTimeout: 10 * time.Second,
 			IdleTimeout:       5 * time.Minute,
-			Handler:           withControllerHTTPMetrics(mux),
+			Handler: withCORS(corsAllowedOrigins(os.Getenv("AGENTTEAMS_CORS_ALLOWED_ORIGINS")), withControllerHTTPMetrics(mux)),
 		},
 	}
 

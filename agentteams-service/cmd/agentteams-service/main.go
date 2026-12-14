@@ -577,10 +577,10 @@ func run(args []string) int {
 	// Knowledge API: the six frozen /api/v1/knowledge routes behind the same
 	// Entry/api identity middleware as every other public route. Source
 	// selection is the deployment seam (see knowledgeSourceFromEnv): fixture
-	// JSON, the mem-schema DB projection (PC/ReMe indexer) when the mem pool
+	// JSON, the ops-schema DB projection (PC/ReMe indexer) when the ops pool
 	// is configured, or the honest 503 "not wired" otherwise.
 	knowledgeHandler := &knowledge.Handler{
-		Source: knowledgeSourceFromEnv(lg, cfg, pools.Mem),
+		Source: knowledgeSourceFromEnv(lg, cfg, pools.Ops),
 		Log:    lg.With("component", "knowledge"),
 	}
 	api.Mount("GET /api/v1/knowledge/scopes", authed(knowledgeHandler.ScopesHTTP()))
@@ -1149,7 +1149,7 @@ func (u memoryExportUploader) DeleteObject(ctx context.Context, key string) erro
 //
 //	AGENTTEAMS_SERVICE_KNOWLEDGE_FIXTURE=<path>     → reference projection JSON
 //	AGENTTEAMS_SERVICE_KNOWLEDGE_BACKEND=fixture    → empty reference catalog
-//	mem pool available (AGENTTEAMS_SERVICE_MEM_DSN) → DB projection source:
+//	ops pool available (AGENTTEAMS_SERVICE_OPS_DSN) → DB projection source:
 //	    the six routes are served from knowledge_nodes/knowledge_edges, which
 //	    the knowledge.Indexer fills from ReMe object storage (agent scopes)
 //	    and the PowerContext proxy (human/team/project scopes). Object
@@ -1168,9 +1168,9 @@ func (u memoryExportUploader) DeleteObject(ctx context.Context, key string) erro
 //
 // The fixture branches keep byte-for-byte current behavior for the
 // reference/acceptance harnesses; the DB branch is the production path. The
-// default is deliberately the not-wired source: with no mem DSN the routes
+// default is deliberately the not-wired source: with no ops DSN the routes
 // must say so, never serve a fake "successful" empty projection.
-func knowledgeSourceFromEnv(lg *slog.Logger, cfg *config.Config, memPool *sql.DB) knowledge.Source {
+func knowledgeSourceFromEnv(lg *slog.Logger, cfg *config.Config, opsPool *sql.DB) knowledge.Source {
 	if fixture := os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_FIXTURE"); fixture != "" {
 		source := knowledge.NewMemorySource()
 		if err := source.LoadFile(fixture); err != nil {
@@ -1183,21 +1183,21 @@ func knowledgeSourceFromEnv(lg *slog.Logger, cfg *config.Config, memPool *sql.DB
 	if os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_BACKEND") == "fixture" {
 		return knowledge.NewMemorySource()
 	}
-	if memPool != nil {
-		return knowledgeDBSourceFromEnv(lg, cfg, memPool)
+	if opsPool != nil {
+		return knowledgeDBSourceFromEnv(lg, cfg, opsPool)
 	}
-	lg.Warn("knowledge backend unwired; the six routes answer 503 (no mem DSN)")
+	lg.Warn("knowledge backend unwired; the six routes answer 503 (no ops DSN)")
 	return knowledge.NewUnwiredSource("")
 }
 
-// knowledgeDBSourceFromEnv assembles the DB projection source over the mem
+// knowledgeDBSourceFromEnv assembles the DB projection source over the ops
 // pool plus its two backing-store seams (ReMe object storage, PowerContext
 // probe). A seam that is not configured simply leaves the corresponding
 // scopes empty (honestly); the routes themselves never 503 on the read path
 // because of a missing seam — only Reindex does (ErrBackendNotWired).
-func knowledgeDBSourceFromEnv(lg *slog.Logger, cfg *config.Config, memPool *sql.DB) knowledge.Source {
+func knowledgeDBSourceFromEnv(lg *slog.Logger, cfg *config.Config, opsPool *sql.DB) knowledge.Source {
 	ix := &knowledge.Indexer{
-		DB:            memPool,
+		DB:            opsPool,
 		StoragePrefix: os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_STORAGE_PREFIX"),
 		Log:           lg,
 	}
@@ -1233,7 +1233,7 @@ func knowledgeDBSourceFromEnv(lg *slog.Logger, cfg *config.Config, memPool *sql.
 		}
 	}
 	lg.Info("knowledge DB projection source enabled", "object_storage", ix.Objects != nil, "pc_probe", ix.PC != nil)
-	return knowledge.NewDBSource(memPool, ix, lg.With("component", "knowledge"))
+	return knowledge.NewDBSource(opsPool, ix, lg.With("component", "knowledge"))
 }
 
 // effectiveMFGraphOpsDSN returns the module's outbox-write connection: the

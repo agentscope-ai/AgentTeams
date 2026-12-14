@@ -25,7 +25,7 @@ func TestKnowledgeSourceFromEnv(t *testing.T) {
 		name        string
 		fixturePath string
 		backend     string
-		memPool     bool
+		opsPool     bool
 		wantName    string
 		wantScopes  int
 	}{
@@ -33,7 +33,7 @@ func TestKnowledgeSourceFromEnv(t *testing.T) {
 		{name: "fixture env loads the reference projection", fixturePath: fixture, wantName: "memory", wantScopes: 8},
 		{name: "backend=fixture serves the empty reference catalog", backend: "fixture", wantName: "memory", wantScopes: 0},
 		{name: "unreadable fixture falls back to not-wired", fixturePath: "/nonexistent/knowledge-fixture.json", wantName: "unwired"},
-		{name: "mem pool available selects the DB projection source", memPool: true, wantName: "db"},
+		{name: "ops pool available selects the DB projection source", opsPool: true, wantName: "db"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -43,11 +43,11 @@ func TestKnowledgeSourceFromEnv(t *testing.T) {
 			if tc.backend != "" {
 				t.Setenv("AGENTTEAMS_SERVICE_KNOWLEDGE_BACKEND", tc.backend)
 			}
-			var memPool *sql.DB
-			if tc.memPool {
-				memPool = mockPool(t)
+			var opsPool *sql.DB
+			if tc.opsPool {
+				opsPool = mockPool(t)
 			}
-			source := knowledgeSourceFromEnv(discardLogger(), nil, memPool)
+			source := knowledgeSourceFromEnv(discardLogger(), nil, opsPool)
 			if source.Name() != tc.wantName {
 				t.Fatalf("source = %q, want %q", source.Name(), tc.wantName)
 			}

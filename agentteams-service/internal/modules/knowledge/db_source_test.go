@@ -11,7 +11,7 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 )
 
-// db_source_test.go covers the mem-schema read path: scope catalog,
+// db_source_test.go covers the ops-schema read path: scope catalog,
 // tree pagination/group filter, graph BFS depth + kind filter + team
 // invariant, live content fetch (agent object storage / PC artifact
 // detail), keyword search scoring, and Reindex delegation.
@@ -598,7 +598,7 @@ func TestDBSourceReindexDelegates(t *testing.T) {
 
 // TestDBSourceTreeNullTitleAndVersion guards the d41 baseline rows:
 // knowledge_nodes.title and .version are nullable in the schema
-// (migrations/mem/0004) and legacy rows carry NULL in both. Scanning
+// (migrations/ops/0033) and legacy rows carry NULL in both. Scanning
 // them into plain string/int64 fails with "converting NULL to
 // string is unsupported" and every read route of that scope 500s.
 func TestDBSourceTreeNullTitleAndVersion(t *testing.T) {

@@ -2,7 +2,7 @@
 // MySQL/seekdb instance. It is skipped unless the test DSN env vars are
 // set; CI runs it without them. Two modes:
 //
-//	AGENTTEAMS_TEST_KNOWLEDGE_DSN                 → real DB, fake object
+//	AGENTTEAMS_TEST_OPS_DSN                 → real DB, fake object
 //	store (no network needed beyond the DB);
 //	AGENTTEAMS_TEST_KB_S3_ENDPOINT + _ACCESS_KEY +
 //	AGENTTEAMS_TEST_KB_AGENTS=a,b,c               → real DB + real S3/RustFS
@@ -25,7 +25,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/migrations"
 )
 
-func openLiveMemDB(t *testing.T, dsn string) *sql.DB {
+func openLivePlatformDB(t *testing.T, dsn string) *sql.DB {
 	t.Helper()
 	db, err := sql.Open("mysql", dsn)
 	if err != nil {
@@ -33,12 +33,15 @@ func openLiveMemDB(t *testing.T, dsn string) *sql.DB {
 	}
 	t.Cleanup(func() { db.Close() })
 	ctx := context.Background()
-	names, err := migrations.SQLFiles(migrations.MemSQL, "mem")
+	names, err := migrations.SQLFiles(migrations.OpsSQL, "ops")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, n := range names {
-		raw, err := migrations.SQL(migrations.MemSQL, "mem", n)
+		if migrations.Version(n) < "0030" {
+			continue
+		}
+		raw, err := migrations.SQL(migrations.OpsSQL, "ops", n)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -53,11 +56,11 @@ func openLiveMemDB(t *testing.T, dsn string) *sql.DB {
 // database using an in-memory object store, then verifies the rows and
 // the Scopes listing.
 func TestLiveReindexIntegration(t *testing.T) {
-	dsn := os.Getenv("AGENTTEAMS_TEST_KNOWLEDGE_DSN")
+	dsn := os.Getenv("AGENTTEAMS_TEST_OPS_DSN")
 	if dsn == "" {
-		t.Skip("AGENTTEAMS_TEST_KNOWLEDGE_DSN not set")
+		t.Skip("AGENTTEAMS_TEST_OPS_DSN not set")
 	}
-	db := openLiveMemDB(t, dsn)
+	db := openLivePlatformDB(t, dsn)
 	ctx := context.Background()
 	stamp := time.Now().UTC().Format("20060102150405.000000")
 	owner := "kbtest-" + stamp
@@ -142,16 +145,16 @@ func TestLiveReindexIntegration(t *testing.T) {
 }
 
 // TestLiveReindexAgainstRustFS runs the d41 acceptance path: reindex the
-// named agent scopes from the live object store into the live mem schema
+// named agent scopes from the live object store into the live ops schema
 // and report the node counts. Skipped unless all three env vars are set.
 func TestLiveReindexAgainstRustFS(t *testing.T) {
-	dsn := os.Getenv("AGENTTEAMS_TEST_KNOWLEDGE_DSN")
+	dsn := os.Getenv("AGENTTEAMS_TEST_OPS_DSN")
 	endpoint := os.Getenv("AGENTTEAMS_TEST_KB_S3_ENDPOINT")
 	agents := os.Getenv("AGENTTEAMS_TEST_KB_AGENTS")
 	if dsn == "" || endpoint == "" || agents == "" {
-		t.Skip("AGENTTEAMS_TEST_KNOWLEDGE_DSN / AGENTTEAMS_TEST_KB_S3_ENDPOINT / AGENTTEAMS_TEST_KB_AGENTS not all set")
+		t.Skip("AGENTTEAMS_TEST_OPS_DSN / AGENTTEAMS_TEST_KB_S3_ENDPOINT / AGENTTEAMS_TEST_KB_AGENTS not all set")
 	}
-	db := openLiveMemDB(t, dsn)
+	db := openLivePlatformDB(t, dsn)
 	ctx := context.Background()
 	store, err := NewS3Store(S3Config{
 		Endpoint:  endpoint,

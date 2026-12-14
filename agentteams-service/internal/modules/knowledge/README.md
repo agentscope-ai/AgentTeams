@@ -103,8 +103,9 @@ indexed,origin_agent}`; edges `{source,target,kind}`.
 - A scope is indexable only when a `pc_anchors` row registers it.
 - Seven PC families are probed per scope: `profile`, `handoff`, `experience`,
   `skill`, `prompt`, `atomic-memory`, `topic-memory` (page loop, 100-page
-  cap per family; a page error logs and stops that family at zero nodes,
-  never fabricates data).
+  cap per family). A page error aborts the projection with an error before
+  the rebuild transaction, so a transient probe failure never deletes the
+  previously indexed rows or fabricates a zero-node family.
 - Node id = `<family>/<artifact_id>`; `content_ref.kind = "pc"` with
   scope/family/artifact/revision. JSON-object artifacts are served
   compacted as `application/json`; JSON-string artifacts as `text/plain`.

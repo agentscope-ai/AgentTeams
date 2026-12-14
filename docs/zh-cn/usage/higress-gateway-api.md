@@ -12,7 +12,7 @@ Console API（**控制面**）。
 > **版本锚点。** 本文档描述 AgentTeams 锁定的 Higress **2.2.8** 版本行为
 > （见 `agentteams-controller/Dockerfile.embedded`、`helm/agentteams/Chart.yaml`）。
 > 2.2.5 → 2.2.8 升级已对照 AgentTeams 全部触点对齐审计（controller 与 Manager 侧脚本
-> 使用的全部 Console API 端点、CRD schema、key-auth / mcp-server WASM 插件、
+> 使用的全部 Console API 端点、CRD schema、key-auth / basic-auth / mcp-server WASM 插件、
 > all-in-one 镜像内部结构）：无破坏性变更。2.2.6 将 Envoy 升级到 1.36.12，并加入
 > MCP 安全加固（REST 路径转义、与 Consumer 绑定的访问控制、移除客户端配置头）以及
 > ACME 证书续期保护；2.2.7 将默认 C++ 插件（含 key-auth）升至 2.0.1 并加入托管插件

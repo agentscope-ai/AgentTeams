@@ -15,8 +15,9 @@ gateway (the **control plane**).
 > version pinned by AgentTeams (`agentteams-controller/Dockerfile.embedded`,
 > `helm/agentteams/Chart.yaml`). The 2.2.5 → 2.2.8 upgrade was audited against every
 > AgentTeams touchpoint (every Console API endpoint used by the controller and
-> Manager-side scripts, CRD schemas, key-auth / mcp-server WASM plugins, and the
-> all-in-one image internals): no breaking changes. 2.2.6 upgrades Envoy to 1.36.12
+> Manager-side scripts, CRD schemas, key-auth / basic-auth / mcp-server WASM
+> plugins, and the all-in-one image internals): no breaking changes. 2.2.6 upgrades
+> Envoy to 1.36.12
 > and adds MCP security hardening (REST path escaping, consumer-bound access control,
 > config-header stripping) plus ACME renewal safeguards; 2.2.7 moves the default C++
 > plugins, including key-auth, to 2.0.1 and adds the managed plugin catalog; 2.2.8

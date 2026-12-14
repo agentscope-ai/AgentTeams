@@ -490,6 +490,18 @@ func (g *Generator) ResolveModelInput(modelName string) []string {
 	return g.resolveModelSpec(modelName).Input
 }
 
+// ResolveModelSpec returns the full capability metadata (input modalities,
+// contextWindow, maxTokens, reasoning) for a model with the same config
+// overrides as resolveModelSpec. The runtime-config projector uses it to
+// materialise models.json capability fields instead of hard-coding Pi's
+// defaults.
+func (g *Generator) ResolveModelSpec(modelName string) ModelSpec {
+	if g == nil {
+		return ModelSpec{}
+	}
+	return g.resolveModelSpec(modelName)
+}
+
 // resolveModelSpec returns model parameters, applying config overrides.
 func (g *Generator) resolveModelSpec(modelName string) ModelSpec {
 	spec := defaultModelSpec(modelName)

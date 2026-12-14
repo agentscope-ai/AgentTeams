@@ -31,9 +31,9 @@ from mcp.artifact import filesync, publish, sync
 
 from mcp.common import config, constants, errors, identity, io, payload, paths, refs, tool_schemas
 
-from mcp.lifecycle import review, review_context, signal_events, transitions
+from mcp.lifecycle import review, review_context, signal_events, taskflow, transitions
 
-from mcp import task_records
+from mcp.project import flow, state
 
 from mcp.room import matrix, mention, notify, rooms
 
@@ -45,7 +45,7 @@ from mcp import roomflow_tool
 
 refs.register_modules((
     constants, tool_schemas, paths, config, io, payload, errors, identity,
-    transitions, signal_events, review, review_context, task_records,
+    transitions, signal_events, review, review_context, taskflow, state, flow,
     filesync, publish, sync, mention, matrix, rooms, notify, route,
     message, message_tool, roomflow_tool,
 ))
@@ -56,20 +56,58 @@ refs.register_modules((
 # instance stay visible at every proxy call site.
 refs.bind(globals())
 
-from mcp.common.config import _load_runtime_config, _section
-from mcp.common.constants import TOOL_NAMES
+from mcp.common.config import _load_runtime_config, _protocol_enforce_enabled, _section
+from mcp.common.constants import MESSAGE_TOOL_BLOCKED_ROLES, TOOL_NAMES
 from mcp.common.tool_schemas import TOOL_SCHEMAS
-from mcp.common.task_context import model_get, model_json
-from mcp.common.task_cli import run as _task, schema as _task_schema, role_actions
+from mcp.common.task_context import model_get
+from mcp.common.task_cli import run as _task, schema as _task_schema
+from mcp.lifecycle.transitions import _append_transition_history, _assert_transition, _transition_actor
 from mcp.artifact.publish import _artifact
 from mcp.lifecycle.review_context import build_review_context
+from mcp.lifecycle.taskflow import _taskflow
+from mcp.project.flow import _projectflow
 from mcp.room.rooms import _roomflow
 from mcp.transport.message import _message
 
 # Monkeypatch-sensitive (15-name set): resolved at call time via refs so a
 # test patch of this module's attribute stays visible at the call site.
 _filesync = refs.proxy("_filesync")
+_write_task = refs.proxy("_write_task")
 from mcp.message_tool import _message_type
+
+
+# Pinned in server.py: test_transition_validation.py statically audits this
+# file's source (together with project/flow.py) and requires the single task
+# status-write entry point (_transition_task) to be physically present here,
+# with every status write inside the whitelisted functions.
+def _transition_task(
+    arguments: dict[str, Any],
+    task: dict[str, Any],
+    task_id: str,
+    new_status: str,
+    action: str,
+    note: str = "",
+    from_status: str | None = None,
+    **extra: Any,
+) -> str:
+    """Single entry point for task status changes: table validation ->
+    history append -> status + extra fields merged -> ``_write_task``.
+
+    Project-node mirroring and shared-storage sync stay at the call site
+    (each site has a different sync shape: exclude / result_paths).
+    Returns the previous task-meta status.
+    """
+    old_status = from_status if from_status is not None else str(task.get("status") or "")
+    _assert_transition(old_status, new_status, action, arguments=arguments, task_id=task_id)
+    if extra:
+        task.update(extra)
+    _append_transition_history(task, old_status, new_status, action, _transition_actor(arguments), note)
+    task["status"] = new_status
+    _write_task(arguments, task)
+    return old_status
+
+
+refs.define("_transition_task", _transition_task)
 
 
 def _tool_schema(name: str) -> dict[str, Any]:
@@ -113,15 +151,22 @@ def call_tool(name: str, arguments: dict[str, Any] | None = None, *,
     args = arguments or {}
     if name not in TOOL_NAMES:
         payload = {"ok": False, "error": "unknown_tool", "tool": name}
-    elif name not in _visible_tool_names():
+    elif _runtime_role() == "manager" and name not in _visible_tool_names():
         payload = {
             "ok": False, "error": "forbidden_tool", "tool": name,
-            "message": "tool is not available to the current runtime role",
+            "message": "team workflow tools are not available to the Manager role",
         }
-    elif name == "message" and _message_type(args) == "PROJECT_REQUESTED":
+    elif name == "message" and _runtime_role() == "manager" and _message_type(args) == "PROJECT_REQUESTED":
         payload = {
             "ok": False, "error": "forbidden_action", "tool": name,
-            "message": "Use task create for work requests.",
+            "message": "Manager handoffs must be ordinary cross-agent messages. Omit type, sender, and agentId; mention the Leader's full Matrix ID in message.",
+        }
+    elif name == "message" and _message_tool_blocked_for_runtime_role():
+        payload = {
+            "ok": False,
+            "error": "forbidden_tool",
+            "tool": name,
+            "message": "message tool is not available to worker roles",
         }
     elif name == "health":
         payload = {"ok": True, "tool": name, "status": "ok"}
@@ -135,13 +180,15 @@ def call_tool(name: str, arguments: dict[str, Any] | None = None, *,
         if outbox and not args.get("workspaceDir"):
             args = {**args, "workspaceDir": str(outbox.parent)}
         payload = _artifact(args, room_reply=room_reply, outbox=outbox)
+    elif name == "projectflow":
+        payload = _projectflow(args)
+    elif name == "taskflow":
+        payload = _taskflow(args)
     elif name == "task":
-        actions = role_actions(_runtime_role())
-        if args.get("action") not in actions:
-            payload = {"ok": False, "error": "forbidden_action", "tool": name,
-                       "message": "Task action is unavailable to this role"}
-        else:
-            payload = model_get(args, _task) if args.get("action") == "get" else _task(args)
+        source = _native_source_from_environment()
+        if source and not any(key in args for key in ("_nativeSource", "_nativeRunId")):
+            args = dict(args, _nativeSource=source)
+        payload = model_get(args, _task) if args.get("action") == "get" else _task(args)
     elif name == "build_review_context":
         payload = build_review_context(args)
     else:
@@ -156,7 +203,7 @@ def call_tool(name: str, arguments: dict[str, Any] | None = None, *,
         "content": [
             {
                 "type": "text",
-                "text": model_json(payload) if name == "task" else json.dumps(payload, ensure_ascii=False),
+                "text": json.dumps(payload, ensure_ascii=False),
             }
         ]
     }
@@ -164,10 +211,23 @@ def call_tool(name: str, arguments: dict[str, Any] | None = None, *,
         result["isError"] = True
     return result
 
+
+def _native_source_from_environment():
+    """Bind a managed runtime turn to its authenticated Matrix input.
+
+    Harness adapters that cannot inject the native source into model arguments
+    publish the trusted event identity through the environment instead. A
+    partial binding is ignored so the canonical receipt still fails closed.
+    """
+    event = os.getenv("TEAMHARNESS_MATRIX_EVENT_ID", "").strip()
+    room = os.getenv("TEAMHARNESS_MATRIX_ROOM_ID", "").strip()
+    user = os.getenv("TEAMHARNESS_MATRIX_SENDER", "").strip()
+    if not event.startswith("$") or not room.startswith("!") or not user.startswith("@"):
+        return None
+    return {"eventId": event, "roomId": room, "userId": user}
 def _normalize_role(role: str) -> str:
     value = (role or "").strip().replace("_", "-").lower()
     return {
-        "standalone": "worker",
         "team-leader": "leader",
         "teamleader": "leader",
         "team-leader-agent": "leader",
@@ -211,12 +271,43 @@ def _runtime_identity() -> str:
     return identity.lower()
 
 def _visible_tool_names() -> list[str]:
-    role = _runtime_role()
-    if role == "manager":
+    if _runtime_role() == "manager":
         return [name for name in TOOL_NAMES if name in {"health", "message", "filesync", "artifact", "task"}]
-    if role in {"worker", "remote-member"}:
-        return [name for name in TOOL_NAMES if name in {"health", "filesync", "artifact", "task"}]
+    if _message_tool_blocked_for_runtime_role():
+        return [name for name in TOOL_NAMES if name != "message"]
     return list(TOOL_NAMES)
+
+def _plugin_version() -> str:
+    """Version advertised in MCP initialize, read from the installed manifest.
+
+    The bundle root carries plugin.yaml; the QwenPaw adapter zip root carries
+    plugin.json. Keep this in sync with the bump checklist instead of
+    hard-coding the version in the server entry point.
+    """
+    root = Path(__file__).resolve().parents[1]
+    plugin_json = root / "plugin.json"
+    try:
+        data = json.loads(plugin_json.read_text(encoding="utf-8"))
+        version = str(data.get("version") or "").strip()
+        if version:
+            return version
+    except (OSError, ValueError, TypeError):
+        pass
+    plugin_yaml = root / "plugin.yaml"
+    try:
+        for line in plugin_yaml.read_text(encoding="utf-8").splitlines():
+            stripped = line.strip()
+            if stripped.startswith("version:"):
+                version = stripped.split(":", 1)[1].strip()
+                if version:
+                    return version
+    except OSError:
+        pass
+    return "0.1.0"
+
+
+def _message_tool_blocked_for_runtime_role() -> bool:
+    return _runtime_role() in MESSAGE_TOOL_BLOCKED_ROLES
 
 def _role(arguments: dict[str, Any]) -> str:
     runtime_role = _runtime_role()
@@ -235,7 +326,7 @@ def handle_request(request: dict[str, Any], *, room_reply: tuple[str, str] | Non
     if method == "initialize":
         result = {
             "protocolVersion": "2024-11-05",
-            "serverInfo": {"name": "teamharness", "version": "0.1.0"},
+            "serverInfo": {"name": "teamharness", "version": _plugin_version()},
             "capabilities": {"tools": {}},
         }
     elif method == "tools/list":

@@ -193,7 +193,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 			// synchronous provisioning. Bound headers and idle connections only.
 			ReadHeaderTimeout: 10 * time.Second,
 			IdleTimeout:       5 * time.Minute,
-			Handler: withCORS(corsAllowedOrigins(os.Getenv("AGENTTEAMS_CORS_ALLOWED_ORIGINS")), withControllerHTTPMetrics(mux)),
+			Handler:           withControllerHTTPMetrics(mux),
 		},
 	}
 
@@ -320,11 +320,12 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// identities onboarded through one-time join codes. The admin
 	// management surface is standard authz; the /api/v1/join exchange path
 	// carries no pre-auth by design — the join code is the credential.
-	eah := NewExternalAgentHandler(deps.Client, deps.Namespace, deps.MatrixClient, deps.MatrixConfig.ServerURL, deps.MatrixConfig.AppServiceEnabled)
+	eah := NewExternalAgentHandler(deps.Client, deps.Namespace, deps.MatrixClient, deps.MatrixConfig.ServerURL, deps.MatrixConfig.AppServiceEnabled, deps.MatrixConfig.AdminUser, auditClient)
 	mux.Handle("POST /api/v1/agents", mw.RequireAuthz(authpkg.ActionCreate, "externalagent", nil)(http.HandlerFunc(eah.CreateExternalAgent)))
 	mux.Handle("GET /api/v1/agents/{id}", mw.RequireAuthz(authpkg.ActionGet, "externalagent", nameFn)(http.HandlerFunc(eah.GetExternalAgent)))
 	mux.Handle("POST /api/v1/agents/{id}/join-codes", mw.RequireAuthz(authpkg.ActionCreate, "externalagent", nameFn)(http.HandlerFunc(eah.CreateJoinCode)))
 	mux.Handle("GET /api/v1/agents/{id}/join-codes", mw.RequireAuthz(authpkg.ActionGet, "externalagent", nameFn)(http.HandlerFunc(eah.ListJoinCodes)))
+	mux.Handle("POST /api/v1/agents/{id}/join-codes/{codeId}/revoke", mw.RequireAuthz(authpkg.ActionUpdate, "externalagent", nameFn)(http.HandlerFunc(eah.RevokeJoinCode)))
 	mux.Handle("POST /api/v1/agents/{id}/unbind", mw.RequireAuthz(authpkg.ActionUpdate, "externalagent", nameFn)(http.HandlerFunc(eah.UnbindAgent)))
 	mux.Handle("POST /api/v1/join", http.HandlerFunc(eah.ExchangeJoin))
 	mux.Handle("GET /api/v1/join/status", http.HandlerFunc(eah.JoinStatus))
@@ -762,16 +763,6 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("POST /api/v1/workers/{name}/packages/disable",
 		mw.RequireAuthz(authpkg.ActionUpdate, "module", nameFn)(
 			http.HandlerFunc(rh.WorkerPackages(deps.KubeMode, deps.ContainerPrefix, "disable", pkgKeyLoader))))
-
-	// --- Pi extension detail (Pi runtime only; read-only inventory of the
-	// worker's .pi agent state through one container exec — baked template
-	// extensions, agent extensions with their MCP server declarations, and
-	// the model provider config with redacted credentials; see
-	// worker_pi_detail.go). Same boundary discipline as the package read
-	// side: ActionGet on "worker", team scope in the handler, embedded
-	// only, uniform 503 in kube mode. ---
-	pidh := NewPiDetailHandler(deps.Client, deps.Namespace, deps.KubeMode, deps.Backend)
-	mux.Handle("GET /api/v1/workers/{name}/pi-detail", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(http.HandlerFunc(pidh.List)))
 
 	// --- DSH profile plugins (deepseek-harness workers only; controller-side
 	// management through the dsh plugin CLI via container exec — the headless

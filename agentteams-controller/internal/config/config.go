@@ -364,13 +364,6 @@ func LoadConfig() *Config {
 	}
 
 	dataDir := envOrDefault("AGENTTEAMS_DATA_DIR", "/data/agentteams-controller")
-	// The embedded stack serves Matrix from the bundled Tuwunel on loopback;
-	// the historical matrix-local.agentteams.io name only resolves through the
-	// installer-provided hosts entry/gateway and must not be the zero-env default.
-	matrixURLDefault := "http://matrix-local.agentteams.io:8080"
-	if kubeMode == "embedded" {
-		matrixURLDefault = "http://127.0.0.1:6167"
-	}
 	if !filepath.IsAbs(dataDir) {
 		if wd, err := os.Getwd(); err == nil {
 			dataDir = filepath.Join(wd, dataDir)
@@ -539,7 +532,7 @@ func LoadConfig() *Config {
 		ManagerPassword:     os.Getenv("AGENTTEAMS_MANAGER_PASSWORD"),
 		ManagerGatewayKey:   os.Getenv("AGENTTEAMS_MANAGER_GATEWAY_KEY"),
 
-		MatrixServerURL:         envOrDefault("AGENTTEAMS_MATRIX_URL", matrixURLDefault),
+		MatrixServerURL:         envOrDefault("AGENTTEAMS_MATRIX_URL", "http://matrix-local.agentteams.io:8080"),
 		MatrixDomain:            envOrDefault("AGENTTEAMS_MATRIX_DOMAIN", "matrix-local.agentteams.io:8080"),
 		MatrixRegistrationToken: envOrDefault("AGENTTEAMS_MATRIX_REGISTRATION_TOKEN", os.Getenv("AGENTTEAMS_REGISTRATION_TOKEN")),
 		MatrixAdminUser:         os.Getenv("AGENTTEAMS_ADMIN_USER"),
@@ -590,7 +583,7 @@ func LoadConfig() *Config {
 			StorageProvider:      envOrDefault("AGENTTEAMS_STORAGE_PROVIDER", "minio"),
 			ControllerURL:        os.Getenv("AGENTTEAMS_CONTROLLER_URL"),
 			AIGatewayURL:         envOrDefault("AGENTTEAMS_AI_GATEWAY_URL", "http://aigw-local.agentteams.io:8080"),
-			MatrixURL:            envOrDefault("AGENTTEAMS_MATRIX_URL", matrixURLDefault),
+			MatrixURL:            envOrDefault("AGENTTEAMS_MATRIX_URL", "http://matrix-local.agentteams.io:8080"),
 			AdminUser:            os.Getenv("AGENTTEAMS_ADMIN_USER"),
 			DefaultWorkerRuntime: envOrDefault("AGENTTEAMS_DEFAULT_WORKER_RUNTIME", "codex"),
 			YoloMode:             envBool("AGENTTEAMS_YOLO"),
@@ -617,17 +610,6 @@ func LoadConfig() *Config {
 	// aigw-local.agentteams.io network alias, and the gateway route may be exposed
 	// through a different hostname from the controller container.
 	if cfg.KubeMode == "embedded" {
-		provider := strings.ToLower(strings.TrimSpace(cfg.WorkerEnv.StorageProvider))
-		if cfg.usesMinIOStorage() {
-			// The bundled MinIO sidecar listens on loopback; an empty endpoint
-			// previously made cluster-init wait five minutes for a value the
-			// installer was expected to supply.
-			if cfg.WorkerEnv.FSEndpoint == "" {
-				cfg.WorkerEnv.FSEndpoint = "http://127.0.0.1:9000"
-			}
-		} else if cfg.WorkerEnv.FSEndpoint == "" {
-			panic(fmt.Sprintf("AGENTTEAMS_FS_ENDPOINT is required when AGENTTEAMS_STORAGE_PROVIDER=%s; external S3/RustFS deployments must not fall back to the embedded MinIO sidecar", provider))
-		}
 		if ctrlHost := extractHost(cfg.WorkerEnv.ControllerURL); ctrlHost != "" {
 			cfg.WorkerEnv.MatrixURL = replaceHost(cfg.WorkerEnv.MatrixURL, ctrlHost)
 			// The controller-host rewrite is only valid for the embedded

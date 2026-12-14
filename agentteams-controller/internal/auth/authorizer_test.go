@@ -607,6 +607,38 @@ func TestAuthorizer_CodingRunsScoped(t *testing.T) {
 	}
 }
 
+// TestAuthorizer_KnowledgeScoped pins the unified knowledge route guard
+// (GET /api/v1/knowledge/*): L1 (Admin/Manager) bypasses this switch, while
+// L2/L3 humans, team leaders and workers may READ scopes and the service
+// knowledge ACL filters the result (out-of-scope answers 404, anti-probing).
+// Reindex (ActionUpdate) stays L1-only for every other role.
+func TestAuthorizer_KnowledgeScoped(t *testing.T) {
+	az := NewAuthorizer()
+	readers := []*CallerIdentity{
+		{Role: RoleHuman, Username: "alice", Teams: []string{"market-team"}},
+		{Role: RoleTeamLeader, Username: "lead", Team: "market-team"},
+		{Role: RoleWorker, Username: "w", WorkerName: "w"},
+	}
+	for _, caller := range readers {
+		for _, a := range []Action{ActionGet, ActionList} {
+			if err := az.Authorize(caller, AuthzRequest{Action: a, ResourceKind: "knowledge"}); err != nil {
+				t.Errorf("%s %s knowledge should be allowed, got: %v", caller.Role, a, err)
+			}
+		}
+		if err := az.Authorize(caller, AuthzRequest{Action: ActionUpdate, ResourceKind: "knowledge"}); err == nil {
+			t.Errorf("%s should NOT be allowed to reindex knowledge", caller.Role)
+		}
+	}
+	for _, caller := range []*CallerIdentity{
+		{Role: RoleAdmin, Username: "admin"},
+		{Role: RoleManager, Username: "manager"},
+	} {
+		if err := az.Authorize(caller, AuthzRequest{Action: ActionUpdate, ResourceKind: "knowledge"}); err != nil {
+			t.Errorf("L1 %s should be allowed to reindex knowledge, got: %v", caller.Role, err)
+		}
+	}
+}
+
 // TestAuthorizer_ProjectMetaCommit guards the #1402 conditional commit
 // boundary (PUT /api/v1/projects/{id}/meta, kind "project-meta"):
 // admin/manager always; human and team leader under the same criteria as

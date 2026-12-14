@@ -179,7 +179,6 @@ func TestSanitizeMCPForL3(t *testing.T) {
 		t.Fatalf("malformed MCP JSON = %s, want nil", bad.McpServers)
 	}
 
-	// Defensive nil handling.
 	SanitizeMCPForL3(nil)
 	empty := &WorkerResponse{}
 	SanitizeMCPForL3(empty)

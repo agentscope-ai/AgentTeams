@@ -202,6 +202,9 @@ func TestWriteUndeclaredKeyRejected(t *testing.T) {
 func TestWriteMCPServers(t *testing.T) {
 	store := &fakeStore{objects: map[string][]byte{"agents/dsh-lab-lead/runtime/runtime.yaml": []byte(fixtureDocument)}}
 	m := newManager(store)
+	// The v8 surface declares assigned streamable-HTTP MCP servers: a valid
+	// entry is stored under desired.mcpServers, and an entry the image adapter
+	// would reject (reserved name) fails at write time.
 	if _, err := m.Write(context.Background(), "dsh-lab-lead", map[string]any{
 		"mcp": map[string]any{"servers": map[string]any{"mytools": map[string]any{"url": "https://mcp.example:8443/mcp"}}},
 	}, ""); err != nil {
@@ -225,8 +228,9 @@ func TestWriteProviderRejected(t *testing.T) {
 }
 
 func TestSurfaceCarriesOnlyGatewayEndpoint(t *testing.T) {
-	// v6: the model id stays a Worker field, but the gateway endpoint is a real
-	// runtime.yaml lever consumed by the worker bridge.
+	// v11: the model id binding stays a Worker field; the gateway endpoint,
+	// the output-token budget and the wire family are real levers consumed by
+	// the worker image, so the surface declares exactly those model.* keys.
 	surface := (&Adapter{}).Surface()
 	var modelKeys []string
 	for _, key := range surface.Keys() {
@@ -234,8 +238,14 @@ func TestSurfaceCarriesOnlyGatewayEndpoint(t *testing.T) {
 			modelKeys = append(modelKeys, key)
 		}
 	}
-	if len(modelKeys) != 1 || modelKeys[0] != KeyModelBaseURL {
-		t.Fatalf("model.* surface keys = %v; want only %s", modelKeys, KeyModelBaseURL)
+	wantModelKeys := map[string]bool{KeyModelBaseURL: true, KeyModelMaxTokens: true, KeyModelWire: true}
+	if len(modelKeys) != len(wantModelKeys) {
+		t.Fatalf("model.* surface keys = %v; want %v", modelKeys, wantModelKeys)
+	}
+	for _, key := range modelKeys {
+		if !wantModelKeys[key] {
+			t.Fatalf("unexpected model.* surface key %q (keys=%v)", key, modelKeys)
+		}
 	}
 	for _, want := range []string{KeyPromptIdentity, KeyPromptSoul, KeyPromptAgents} {
 		if _, ok := surface.Field(want); !ok {
@@ -315,13 +325,19 @@ func TestApplyMCPServers(t *testing.T) {
 	if len(servers) != 1 {
 		t.Fatalf("desired.mcpServers = %v; want one entry", servers)
 	}
-	for name, entry := range map[string]map[string]any{
-		"teamharness": {"url": "http://127.0.0.1:9001/mcp"},
-		"no-scheme":   {"url": "127.0.0.1:9001/mcp"},
-		"creds":       {"url": "http://user:pass@127.0.0.1/mcp"},
-		"unknown":     {"url": "http://127.0.0.1/mcp", "command": "x"},
-	} {
-		if _, _, err := applyKey(map[string]any{}, KeyMCPServers, map[string]any{name: entry}); err == nil {
+	entry, _ := servers[0].(map[string]any)
+	if entry["name"] != "probe" || entry["url"] != "http://127.0.0.1:9001/mcp" {
+		t.Fatalf("mcp entry = %v", entry)
+	}
+	bad := map[string]any{
+		"teamharness": map[string]any{"url": "http://127.0.0.1:9001/mcp"},
+		"no-scheme":   map[string]any{"url": "127.0.0.1:9001/mcp"},
+		"creds":       map[string]any{"url": "http://user:pass@127.0.0.1/mcp"},
+		"unknown":     map[string]any{"url": "http://127.0.0.1/mcp", "command": "x"},
+		"empty-url":   map[string]any{},
+	}
+	for name, value := range bad {
+		if _, _, err := applyKey(map[string]any{}, KeyMCPServers, map[string]any{name: value}); err == nil {
 			t.Fatalf("mcp entry %q should be rejected", name)
 		}
 	}
@@ -367,5 +383,30 @@ func TestProjectSkills(t *testing.T) {
 	names, _ := values["skills"].([]any)
 	if len(names) != 2 || names[0] != "alpha" {
 		t.Fatalf("projected skills = %v", values)
+	}
+}
+
+func TestWriteBaseURLValidationAndClear(t *testing.T) {
+	store := &fakeStore{objects: map[string][]byte{"agents/dsh-lab-lead/runtime/runtime.yaml": []byte(fixtureDocument)}}
+	m := newManager(store)
+	for _, value := range []string{"https://evil.example/v1", "https://user:pass@higress.sat.cctechstudio.com:7113", "ftp://higress.sat.cctechstudio.com:7113"} {
+		_, err := m.Write(context.Background(), "dsh-lab-lead", map[string]any{"model.baseUrl": value}, "")
+		var verr *rc.ValidationError
+		if !errors.As(err, &verr) {
+			t.Fatalf("expected ValidationError for %q, got %v", value, err)
+		}
+	}
+	if _, err := m.Write(context.Background(), "dsh-lab-lead", map[string]any{"model.baseUrl": "https://higress.sat.cctechstudio.com:7113/v1"}, ""); err != nil {
+		t.Fatalf("same-origin override rejected: %v", err)
+	}
+	if _, err := m.Write(context.Background(), "dsh-lab-lead", map[string]any{"model.baseUrl": ""}, ""); err != nil {
+		t.Fatalf("clear model.baseUrl: %v", err)
+	}
+	st, err := m.Read(context.Background(), "dsh-lab-lead")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, present := st.Values["model"].(map[string]any)["baseUrl"]; present {
+		t.Fatalf("cleared baseUrl still projected: %#v", st.Values["model"])
 	}
 }

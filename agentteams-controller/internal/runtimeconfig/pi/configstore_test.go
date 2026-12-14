@@ -198,17 +198,40 @@ func TestWriteUndeclaredKeyRejected(t *testing.T) {
 	}
 }
 
-func TestWriteMCPServersRejected(t *testing.T) {
+func TestWriteMCPServersAccepted(t *testing.T) {
 	store := &fakeStore{objects: map[string][]byte{"agents/pi-lab-w1/runtime/runtime.yaml": []byte(fixtureDocument)}}
 	m := newManager(store)
-	// The Pi bridge launches a constant --no-approve RPC process and never
-	// reads desired.mcpServers, so mcp.servers is not declared for this runtime.
 	_, err := m.Write(context.Background(), "pi-lab-w1", map[string]any{
-		"mcp": map[string]any{"servers": map[string]any{"mytools": map[string]any{"url": "https://mcp.example:8443"}}},
+		"mcp": map[string]any{"servers": map[string]any{
+			"mytools": map[string]any{"url": "https://mcp.example:8443", "transport": "streamable-http"},
+		}},
 	}, "")
-	var unknown *rc.UnknownFieldsError
-	if !errors.As(err, &unknown) || len(unknown.Fields) == 0 || !strings.HasPrefix(unknown.Fields[0], "mcp.servers") {
-		t.Fatalf("expected UnknownFieldsError on mcp.servers, got %v", err)
+	if err != nil {
+		t.Fatalf("Write mcp.servers: %v", err)
+	}
+	st, err := m.Read(context.Background(), "pi-lab-w1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	servers, ok := st.Values["mcp"].(map[string]any)["servers"].(map[string]any)
+	if !ok {
+		t.Fatalf("values.mcp.servers = %#v", st.Values["mcp"])
+	}
+	entry, ok := servers["mytools"].(map[string]any)
+	if !ok || entry["url"] != "https://mcp.example:8443" || entry["transport"] != "streamable-http" {
+		t.Fatalf("projected MCP server = %#v", servers)
+	}
+}
+
+func TestWriteMCPServerNameRejected(t *testing.T) {
+	store := &fakeStore{objects: map[string][]byte{"agents/pi-lab-w1/runtime/runtime.yaml": []byte(fixtureDocument)}}
+	m := newManager(store)
+	_, err := m.Write(context.Background(), "pi-lab-w1", map[string]any{
+		"mcp": map[string]any{"servers": map[string]any{"bad.name": map[string]any{"url": "https://mcp.example:8443"}}},
+	}, "")
+	var verr *rc.ValidationError
+	if !errors.As(err, &verr) {
+		t.Fatalf("expected ValidationError for invalid Pi MCP server name, got %v", err)
 	}
 }
 
@@ -223,15 +246,32 @@ func TestWriteProviderRejected(t *testing.T) {
 }
 
 func TestSurfaceDeclaresRuntimeConfig(t *testing.T) {
-	// v6: the model id stays a Worker field; the gateway endpoint and the four
-	// runtime limits are runtime.yaml levers consumed by the image at start.
+	// v8: Pi-native settings/mcp/model capabilities plus the v7 gateway and
+	// runtime limits. Every field is consumed at container start.
 	surface := (&Adapter{}).Surface()
+	if surface.SurfaceVersion != "2026-12-14-v8" {
+		t.Fatalf("surfaceVersion = %q", surface.SurfaceVersion)
+	}
 	want := []string{
 		KeyModelBaseURL,
+		KeyModelWire,
+		KeyModelMaxTokens,
+		KeyModelContextWindow,
+		KeyModelReasoning,
+		KeySettingsDefaultTools,
+		KeySettingsDefaultThinkingLevel,
+		KeySettingsCompactionEnabled,
+		KeySettingsCompactionReserveTokens,
+		KeySettingsCompactionKeepRecentTokens,
+		KeySettingsRetryEnabled,
+		KeySettingsRetryMaxRetries,
+		KeySettingsRetryBaseDelayMs,
+		KeyMCPServers,
 		KeyRuntimeMaxRoomProcesses,
 		KeyRuntimeIdleReapMinutes,
 		KeyRuntimeTurnTimeoutSeconds,
 		KeyRuntimeMirrorIntervalSeconds,
+		KeyRuntimePackageOpTimeoutSeconds,
 	}
 	keys := surface.Keys()
 	if len(keys) != len(want) {
@@ -245,6 +285,163 @@ func TestSurfaceDeclaresRuntimeConfig(t *testing.T) {
 		if field.Applies != rc.AppliesRestart {
 			t.Fatalf("%s applies = %q; want restart", key, field.Applies)
 		}
+	}
+}
+
+func TestWritePISettingsAndCapabilities(t *testing.T) {
+	store := &fakeStore{objects: map[string][]byte{"agents/pi-lab-w1/runtime/runtime.yaml": []byte(fixtureDocument)}}
+	m := newManager(store)
+	_, err := m.Write(context.Background(), "pi-lab-w1", map[string]any{
+		"settings": map[string]any{
+			"defaultTools":         []any{"read", "+codemode"},
+			"defaultThinkingLevel": "high",
+			"compaction":           map[string]any{"enabled": false, "reserveTokens": 8192, "keepRecentTokens": 12000},
+			"retry":                map[string]any{"enabled": true, "maxRetries": 5, "baseDelayMs": 1500},
+		},
+		"model": map[string]any{
+			"maxTokens":     4096,
+			"contextWindow": 200000,
+			"reasoning":     true,
+		},
+		"runtime": map[string]any{"packageOpTimeoutSeconds": 900},
+	}, "")
+	if err != nil {
+		t.Fatalf("Write v8 surface: %v", err)
+	}
+	st, err := m.Read(context.Background(), "pi-lab-w1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := st.Values["settings"].(map[string]any)
+	if got := settings["defaultThinkingLevel"]; got != "high" {
+		t.Fatalf("settings.defaultThinkingLevel = %v", got)
+	}
+	tools := settings["defaultTools"].([]any)
+	if len(tools) != 2 || tools[1] != "+codemode" {
+		t.Fatalf("settings.defaultTools = %#v", tools)
+	}
+	compaction := settings["compaction"].(map[string]any)
+	if compaction["enabled"] != false || compaction["reserveTokens"] != 8192 || compaction["keepRecentTokens"] != 12000 {
+		t.Fatalf("settings.compaction = %#v", compaction)
+	}
+	retry := settings["retry"].(map[string]any)
+	if retry["enabled"] != true || retry["maxRetries"] != 5 || retry["baseDelayMs"] != 1500 {
+		t.Fatalf("settings.retry = %#v", retry)
+	}
+	model := st.Values["model"].(map[string]any)
+	if model["maxTokens"] != 4096 || model["contextWindow"] != 200000 || model["reasoning"] != true {
+		t.Fatalf("model capabilities = %#v", model)
+	}
+	runtime := st.Values["runtime"].(map[string]any)
+	if runtime["packageOpTimeoutSeconds"] != 900 {
+		t.Fatalf("runtime.packageOpTimeoutSeconds = %v", runtime["packageOpTimeoutSeconds"])
+	}
+
+	// A nil value clears one managed setting; explicit false/zero remain
+	// distinguishable in the stored document.
+	if _, err := m.Write(context.Background(), "pi-lab-w1", map[string]any{
+		"settings.compaction.enabled": nil,
+		"settings.retry.maxRetries":   0,
+	}, ""); err != nil {
+		t.Fatalf("clear compaction.enabled: %v", err)
+	}
+	st, err = m.Read(context.Background(), "pi-lab-w1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	compaction = st.Values["settings"].(map[string]any)["compaction"].(map[string]any)
+	if _, present := compaction["enabled"]; present {
+		t.Fatalf("cleared compaction.enabled still projected: %#v", compaction)
+	}
+	retry = st.Values["settings"].(map[string]any)["retry"].(map[string]any)
+	if retry["maxRetries"] != 0 {
+		t.Fatalf("explicit retry.maxRetries=0 lost: %#v", retry)
+	}
+}
+
+func TestWriteSettingsValidation(t *testing.T) {
+	store := &fakeStore{objects: map[string][]byte{"agents/pi-lab-w1/runtime/runtime.yaml": []byte(fixtureDocument)}}
+	m := newManager(store)
+	for name, patch := range map[string]map[string]any{
+		"bad thinking level":  {"settings.defaultThinkingLevel": "turbo"},
+		"empty tool name":     {"settings.defaultTools": []any{"read", " "}},
+		"bad max retries":     {"settings.retry.maxRetries": 101},
+		"bad package timeout": {"runtime.packageOpTimeoutSeconds": 30},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := m.Write(context.Background(), "pi-lab-w1", patch, "")
+			var verr *rc.ValidationError
+			if !errors.As(err, &verr) {
+				t.Fatalf("expected ValidationError, got %v", err)
+			}
+		})
+	}
+}
+
+func TestContextWindowSurfaceFallsBackToCatalog(t *testing.T) {
+	doc := strings.Replace(fixtureDocument, "    gatewayUrl: https://higress.sat.cctechstudio.com:7113\n",
+		"    gatewayUrl: https://higress.sat.cctechstudio.com:7113\n    catalogContextWindow: 150000\n", 1)
+	store := &fakeStore{objects: map[string][]byte{"agents/pi-lab-w1/runtime/runtime.yaml": []byte(doc)}}
+	m := newManager(store)
+	st, err := m.Read(context.Background(), "pi-lab-w1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := st.Values["model"].(map[string]any)
+	if model["contextWindow"] != 150000 {
+		t.Fatalf("catalog contextWindow not projected: %#v", model)
+	}
+	// An explicit override wins and clearing it returns to the catalog value.
+	if _, err := m.Write(context.Background(), "pi-lab-w1", map[string]any{"model.contextWindow": 200000}, ""); err != nil {
+		t.Fatal(err)
+	}
+	st, _ = m.Read(context.Background(), "pi-lab-w1")
+	if got := st.Values["model"].(map[string]any)["contextWindow"]; got != 200000 {
+		t.Fatalf("override contextWindow = %v", got)
+	}
+	if _, err := m.Write(context.Background(), "pi-lab-w1", map[string]any{"model.contextWindow": 0}, ""); err != nil {
+		t.Fatal(err)
+	}
+	st, _ = m.Read(context.Background(), "pi-lab-w1")
+	if got := st.Values["model"].(map[string]any)["contextWindow"]; got != 150000 {
+		t.Fatalf("cleared contextWindow = %v, want catalog 150000", got)
+	}
+}
+
+func TestWriteBaseURLValidationAndClear(t *testing.T) {
+	store := &fakeStore{objects: map[string][]byte{"agents/pi-lab-w1/runtime/runtime.yaml": []byte(fixtureDocument)}}
+	m := newManager(store)
+
+	for name, value := range map[string]string{
+		"not a url":         "://bad",
+		"wrong scheme":      "ftp://higress.sat.cctechstudio.com:7113",
+		"embedded userinfo": "https://user:pass@higress.sat.cctechstudio.com:7113",
+		"query string":      "https://higress.sat.cctechstudio.com:7113/v1?x=1",
+		"other host":        "https://evil.example/v1",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := m.Write(context.Background(), "pi-lab-w1", map[string]any{"model.baseUrl": value}, "")
+			var verr *rc.ValidationError
+			if !errors.As(err, &verr) {
+				t.Fatalf("expected ValidationError for %q, got %v", value, err)
+			}
+		})
+	}
+	// Same origin, different path is the escape hatch that remains available.
+	if _, err := m.Write(context.Background(), "pi-lab-w1", map[string]any{"model.baseUrl": "https://higress.sat.cctechstudio.com:7113/v1"}, ""); err != nil {
+		t.Fatalf("same-origin override rejected: %v", err)
+	}
+	st, _ := m.Read(context.Background(), "pi-lab-w1")
+	if got := st.Values["model"].(map[string]any)["baseUrl"]; got != "https://higress.sat.cctechstudio.com:7113/v1" {
+		t.Fatalf("baseUrl = %v", got)
+	}
+	// Empty string clears the override.
+	if _, err := m.Write(context.Background(), "pi-lab-w1", map[string]any{"model.baseUrl": ""}, ""); err != nil {
+		t.Fatalf("clear model.baseUrl: %v", err)
+	}
+	st, _ = m.Read(context.Background(), "pi-lab-w1")
+	if _, present := st.Values["model"].(map[string]any)["baseUrl"]; present {
+		t.Fatalf("cleared baseUrl still projected: %#v", st.Values["model"])
 	}
 }
 
@@ -262,6 +459,9 @@ func TestApplyRuntimeLimits(t *testing.T) {
 	}
 	if _, _, err := applyKey(doc, KeyRuntimeMirrorIntervalSeconds, "30"); err == nil {
 		t.Fatal("non-integer mirrorIntervalSeconds must be rejected")
+	}
+	if _, _, err := applyKey(doc, KeyRuntimePackageOpTimeoutSeconds, 30); err == nil {
+		t.Fatal("packageOpTimeoutSeconds below the minimum must be rejected")
 	}
 }
 

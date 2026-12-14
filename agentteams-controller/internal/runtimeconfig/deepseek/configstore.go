@@ -12,13 +12,15 @@
 //
 // Writable keys (the whole declared surface):
 //
-//	model.model   -> desired.model.model       (effective after a worker restart)
-//	model.baseUrl -> desired.model.gatewayUrl  (effective after a worker restart)
+//	model.model   -> desired.model.model       (worker model field)
+//	model.baseUrl -> desired.model.gatewayUrl  (next-turn)
 //
 // The worker image mirrors agents/<worker>/runtime/ from shared storage once,
-// in its entrypoint, and the Matrix bridge then re-reads the LOCAL file per
-// turn. A controller write therefore reaches the running worker only after the
-// container restarts, so every write reports its keys as pendingRestart.
+// in its entrypoint, and the Matrix bridge then re-pulls runtime.yaml from
+// shared storage per turn (refresh_runtime_config) and spawns a fresh DSH
+// process per turn. The declared v9 surface fields are therefore consumed on
+// the next turn; only fields declared with Applies: restart are reported as
+// pendingRestart by the write plane.
 //
 // Keys that earlier surface versions declared but the worker image never
 // reads (model.provider, runtime.*, plugins.*, mcp.servers, sessions.*) are
@@ -287,7 +289,7 @@ func (m *ConfigManager) Write(ctx context.Context, worker string, patch map[stri
 		Applied:        runtimeconfig.StateApplied,
 		Snapshot:       snapKey,
 		Unsupported:    unsupported,
-		PendingRestart: restartKeys(writtenKeys),
+		PendingRestart: pendingRestartKeys(surface, writtenKeys),
 	}, nil
 }
 
@@ -345,7 +347,7 @@ func (m *ConfigManager) Rollback(ctx context.Context, worker, rev string) (runti
 		Rev:            revOf(payload),
 		Applied:        runtimeconfig.StateApplied,
 		Snapshot:       newSnapKey,
-		PendingRestart: changedKeys(m.adapter.Surface(), currentDoc, restored),
+		PendingRestart: pendingRestartKeys(m.adapter.Surface(), changedKeys(m.adapter.Surface(), currentDoc, restored)),
 	}, nil
 }
 
@@ -681,6 +683,20 @@ func restartKeys(keys []string) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// pendingRestartKeys keeps only written/changed keys whose declared apply
+// kind is restart. A next-turn field is consumed by the bridge's next turn
+// (or the next DSH process), so reporting it as pendingRestart would ask the
+// user to restart for no reason.
+func pendingRestartKeys(surface runtimeconfig.Surface, keys []string) []string {
+	out := make([]string, 0, len(keys))
+	for _, key := range keys {
+		if field, ok := surface.Field(key); ok && field.Applies == runtimeconfig.AppliesRestart {
+			out = append(out, key)
+		}
+	}
+	return restartKeys(out)
 }
 
 // changedKeys lists the declared surface keys whose projected value differs

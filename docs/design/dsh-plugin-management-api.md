@@ -16,9 +16,11 @@ Two mechanisms, one endpoint family:
 `enable`/`disable` have no CLI verb, and the profile patch file is the only
 place the loader reads disable overrides from. The Controller writes it the
 same way DSH's `writePluginEnabled` does, so both management paths converge on
-the same state. Every action takes effect at the apply-restart that follows;
-headless bundles disable HMR by design, so a restart is the only activation
-point.
+the same state. Plugin install/remove and profile enable/disable operations
+take effect at the apply-restart that follows; headless bundles disable HMR
+by design, so a restart is the activation point for plugin inventory changes.
+Entry-config writes are different: they only rewrite the loader patch layer,
+which each new DSH process reads at start (see the next section).
 
 ## Routes
 
@@ -86,6 +88,72 @@ them.
 - Busy gate: one DSH plugin operation per worker at a time; a busy worker
   refuses to start a second operation.
 
+## Entry configuration surface
+
+`GET /api/v1/workers/{name}/dsh-config-surface` reads the profile's own
+`dsh --profile headless --dump-config-schema` output and returns the schemaful,
+non-protected entries. Each writable entry keeps the legacy fields and adds:
+
+| Field | Meaning |
+|---|---|
+| `fields` / `types` / `defaults` | existing field name, plain non-null JSON type and schema default maps |
+| `required` | required fields of the entry's object schema (sorted) |
+| `applies` | apply kind for entry config: `next-turn` |
+| `field_meta` | per-field schema metadata keyed by field name |
+
+`field_meta` is copied from the dump schema (nothing is hand-maintained per
+field):
+
+- `type`, `nullable`, `required`, `description`, `pattern`;
+- `enum` for const/enum unions (`approval.policy`, `sandbox-policy.mode`,
+  `llm-deepseek.thinking`, `llm-deepseek.reasoningEffort`, and similar);
+- `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`;
+- `union` when a field accepts multiple forms; each branch is itself a
+  metadata object (for example `tool-subagent.maxDepth` is an integer branch
+  with `minimum: 0` plus a branch with `const: "provider-managed"`);
+- `properties`, `items` and `additionalProperties` for nested objects/arrays
+  (for example `llm-pi-ai.providers.*.api` and `.transport` enums);
+- `default` (also mirrored in the legacy `defaults` map).
+
+A field that is plain `string` in the dump (such as
+`agent-default-model.reasoningEffort`) has no `enum` or `union`; the surface
+does not invent choices the worker schema does not declare.
+
+`PUT /api/v1/workers/{name}/dsh-config-surface` with
+`{"id":"<entry>","config":{...}}` replaces the entry's loader-patch config.
+The Controller validates the payload against the same schema-derived metadata:
+key allow-list/credential exclusion, required fields, types, enum membership,
+numeric bounds, nullability, union branches, and nested object/array
+constraints. Credential-named keys are rejected at any depth (and hidden from
+nested metadata). A rejection is `422` with a JSON body whose `message` names the
+field path and reason (`field <path>: <reason>`); a rejected write never
+touches `cordis.patch.yml` or its OSS copy.
+
+### Apply contract for entry writes
+
+The controller write updates the profile `cordis.patch.yml` in the worker
+container and the OSS copy (`agents/<worker>/runtime/dsh/profile-patch.yml`).
+The DSH Matrix bridge re-pulls `runtime.yaml` from shared storage per turn and
+spawns a fresh `dsh --profile headless` process for every turn; the profile
+loader reads `cordis.patch.yml` at process start. An entry-config write is
+therefore consumed by the next DSH process: the PUT response reports
+`applies: "next-turn"` and `restartRequired: false`, and the surface entry
+carries `applies: "next-turn"`. No container restart is performed or needed.
+
+Plugin package operations (`install`/`remove` and the profile
+`enable`/`disable` toggle) remain apply-restart. Settings bound to the Worker
+container environment (`model.maxTokens`, `model.wire`, and
+`runtime.turnTimeoutSeconds` where a runtime surface declares them) remain
+restart-bound; this entry surface does not write those. Pi is unchanged: its
+config plane still declares restart for its fields until a separate bridge
+materializer exists.
+
+Unit proof: `TestDshEntryConfig_NextTurnVisibleToNextProcess` writes the patch
+layer with no restart command, keeps the running process's loaded config
+unchanged, and shows a fresh profile load observing the written value.
+Remaining live proof: a real worker round trip (write an entry, do not restart
+the container, make the next turn observe the value).
+
 ## Failure modes
 
 | Status | Body | Meaning |
@@ -107,6 +175,11 @@ successful read + compute, so a failure leaves the profile state unchanged.
   route discipline, embedded-only gate, leader read-only, busy gate, task
   lifecycle, and the four toggle cases (override append, override removal with
   unrelated entries preserved, no-op enable without restart, validation).
+- Controller unit tests (`worker_dsh_entry_surface_test.go`): schema metadata
+  extraction against a trimmed fixture and the checked-in 111-entry dump
+  snapshot, plus the accept/reject validation table for enum, bounds,
+  required, nullable, union and nested-object rules, and the next-turn
+  writer/next-process proof.
 - Live stack: a Controller-managed `deepseek-harness` worker runs a full
   disable → apply-restart → inventory round trip (the override survives the
   restart), then enable → inventory, with the no-op paths reporting

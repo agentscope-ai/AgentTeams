@@ -7,7 +7,7 @@ package main
 //	MFGRAPH_IT_RELEASE_DIR=/release //	MFGRAPH_IT_DB_DSN='root:@tcp(d41-it-seekdb:2881)/?parseTime=true' //	go test -run TestMFGraphHostIntegration -v ./cmd/agentteams-service/
 //
 // /release must contain unpack/ + sha256sums.txt + BUILDINFO.txt + the
-// linux-amd64 tar.zst of the module-v0.1.0 release. Every schema this test
+// linux-amd64 tar.zst of any module release. Every schema this test
 // creates is dropped again (isolated per-run names).
 
 import (
@@ -266,7 +266,11 @@ func TestMFGraphHostIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = mfPool.Close() })
-	assertSchemaMigrations(t, mfPool, inst.Path, 7)
+	mfMigrations, err := filepath.Glob(filepath.Join(inst.Path, "migrations", "*.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSchemaMigrations(t, mfPool, inst.Path, len(mfMigrations))
 	// No kernel tables in the module schema.
 	var kernelTables int
 	if err := mfPool.QueryRowContext(ctx, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = ? AND table_name IN ('projects','principals')", mfDB).Scan(&kernelTables); err != nil {
@@ -275,7 +279,7 @@ func TestMFGraphHostIntegration(t *testing.T) {
 	if kernelTables != 0 {
 		t.Fatalf("W2 module schema has kernel tables: %d", kernelTables)
 	}
-	t.Logf("W2 PASS: migrate x2 with only MFGRAPH_DSN; 7 schema_migrations rows for component mfgraph; no kernel tables; manager marker idempotent")
+	t.Logf("W2 PASS: migrate x2 with only MFGRAPH_DSN; %d schema_migrations rows for component mfgraph; no kernel tables; manager marker idempotent", len(mfMigrations))
 
 	// ---- : activate, start, readyz, crash restart, SIGTERM ----
 	if err := mgr.Activate(ctx, "mfgraph", inst.Version, nil); err != nil {
@@ -304,7 +308,7 @@ func TestMFGraphHostIntegration(t *testing.T) {
 		t.Fatalf("W3 socket mode = %v (%v)", info, err)
 	}
 	st, _ := rt.Status()
-	if st.PID == 0 || st.Version != "0.1.0" {
+	if st.PID == 0 || st.Version != conv.Manifest.Version {
 		t.Fatalf("W3 status = %+v", st)
 	}
 	// crash restart
@@ -581,7 +585,7 @@ func runInstalledMigration(t *testing.T, installedDir string, env []string) stri
 	return text
 }
 
-// assertSchemaMigrations checks the module recorded the 7 bundle migrations
+// assertSchemaMigrations checks the module recorded all bundle migrations
 // with the bundle file checksums.
 func assertSchemaMigrations(t *testing.T, db *sql.DB, installedDir string, want int) {
 	t.Helper()

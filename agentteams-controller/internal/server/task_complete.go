@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"path"
 	"sort"
@@ -337,6 +338,14 @@ func (h *TaskHandler) writeTaskCompletion(w http.ResponseWriter, r *http.Request
 		_ = h.reconcileTaskCancellation(r.Context(), key)
 	}
 	notification := h.flushTaskNotification(r.Context(), key, "completed")
+	if projectID := coordinationString(task, "project_id"); projectID != "" && h.coordination != nil {
+		if caller := authpkg.CallerFromContext(r.Context()); caller != nil && callerDisplayName(caller) != "" {
+			leader := callerDisplayName(caller)
+			if err := h.coordination.queueExplicitProjectClosure(r.Context(), team, projectID, leader); err != nil {
+				log.Printf("H7B closure project=%s leader=%s: %v", projectID, leader, err)
+			}
+		}
+	}
 	httputil.WriteJSON(w, 200, struct {
 		Task         taskResource           `json:"task"`
 		Notification taskNotificationStatus `json:"notification"`

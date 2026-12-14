@@ -56,3 +56,14 @@ func TestLoadConfigTaskForgeTaskListCutover(t *testing.T) {
 		t.Fatalf("enabled/cutover = %v/%v, want true/true", cfg.TaskForgeEnabled, cfg.TaskForgeTaskListCutover)
 	}
 }
+
+func TestLoadConfigAuditDenyEnabledDefaultOff(t *testing.T) {
+	cfg := LoadConfig()
+	if cfg.AuditDenyEnabled {
+		t.Fatal("AGENTTEAMS_AUDIT_DENY_ENABLED must default to false")
+	}
+	t.Setenv("AGENTTEAMS_AUDIT_DENY_ENABLED", "true")
+	if !LoadConfig().AuditDenyEnabled {
+		t.Fatal("AGENTTEAMS_AUDIT_DENY_ENABLED=true did not enable the deny-audit hook")
+	}
+}

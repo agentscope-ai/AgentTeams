@@ -126,6 +126,10 @@ type Config struct {
 	TaskForgeDualWriteRequired bool
 	// TaskForgeStopMetaWrites freezes task meta commits (stop window,).
 	TaskForgeStopMetaWrites bool
+	// AuditDenyEnabled installs the controller authorization-deny audit hook
+	// (audit action "authz_deny"). Off by default: denials keep their existing
+	// 403 response and no audit write happens unless explicitly enabled.
+	AuditDenyEnabled bool
 
 	// Provider selection (driven by Helm values)
 	GatewayProvider string // "higress"     | "ai-gateway"
@@ -442,6 +446,7 @@ func LoadConfig() *Config {
 		TaskForgeTaskV1Backend:     envOrDefault("AGENTTEAMS_TASKFORGE_TASK_V1_BACKEND", "file"),
 		TaskForgeDualWriteRequired: envBoolDefault("AGENTTEAMS_TASKFORGE_DUAL_WRITE_REQUIRED", false),
 		TaskForgeStopMetaWrites:    envBoolDefault("AGENTTEAMS_TASKFORGE_STOP_META_WRITES", false),
+		AuditDenyEnabled:           envBoolDefault("AGENTTEAMS_AUDIT_DENY_ENABLED", false),
 		TaskForgeRecoveryCutover:   envBoolDefault("AGENTTEAMS_TASKFORGE_RECOVERY_CUTOVER", false),
 
 		GatewayProvider: envOrDefault("AGENTTEAMS_GATEWAY_PROVIDER", "higress"),

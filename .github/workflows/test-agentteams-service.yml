@@ -65,8 +65,8 @@ jobs:
             sleep 2
           done
           mysql --protocol=TCP -h127.0.0.1 -P2881 -uroot -e 'SELECT VERSION()'
-      - name: create res/ops schema
-        run: mysql --protocol=TCP -h127.0.0.1 -P2881 -uroot -e 'CREATE DATABASE IF NOT EXISTS res; CREATE DATABASE IF NOT EXISTS ops;'
+      - name: create res/ops/work schema
+        run: mysql --protocol=TCP -h127.0.0.1 -P2881 -uroot -e 'CREATE DATABASE IF NOT EXISTS res; CREATE DATABASE IF NOT EXISTS ops; CREATE DATABASE IF NOT EXISTS work;'
       - name: integration tests
         env:
           AGENTTEAMS_TEST_RES_DSN: 'root:@tcp(127.0.0.1:2881)/res?parseTime=true&loc=UTC'

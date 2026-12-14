@@ -12,7 +12,37 @@
     "frozen": 3
   },
   "attention_record_fields": {
-    "stall_count": "integer; written 0 on record creation (switch on), +1 per unanswered re-request of the open same-kind record (the idempotent reuse path), 0 again when the record is resolved; never written with the switch off"
+    "stall_count": "integer; written 0 on record creation (switch on), +1 per unanswered re-request of the open same-kind record (the idempotent reuse path), 0 again when the record is resolved; never written with the switch off",
+    "resolution": "optional string (<=500 chars) written by the closing call; for kind=decision with options it must be one of the option ids unless the close declares resolveEvidence.freeform=true (the dashboard resolve endpoint writes the same field)"
+  },
+  "nmh": {
+    "description": "Optional machine-readable NMH envelope transported by request_attention (NMH stays a prompt protocol; this is its structured carrier, so every field is optional and a record written without nmh keeps its legacy shape).",
+    "payload_field": "nmh",
+    "record_field": "attention[].nmh",
+    "kind": "nmh_question",
+    "fields": {
+      "kind": "'nmh_question' when provided (the attention kind itself stays approval|decision|escalation|other; NMH questions should use kind=decision and provide options)",
+      "node": "decision-tree node id, at most 64 chars without whitespace/brackets/slashes (rendered as [D3] in the notification first line)",
+      "index": "1-based position of this question in the node's sequence",
+      "total": "total questions in the sequence (index <= total)",
+      "phase": "explore | lock",
+      "options_echo": "optional boolean or list of option ids the question echoes",
+      "options": "nested alias for payload.options when the caller keeps the whole NMH question inside the envelope; must equal the top-level options when both are provided",
+      "suggested": "nested alias for payload.suggested; must equal the top-level value when both are provided",
+      "expires_at": "nested alias for payload.expiresAt / timeoutAt; must equal the top-level deadline when both are provided"
+    },
+    "notification_prefix": "the attention notification's first line carries [node/Qindex/total] before the question when the record has an nmh envelope ([D3/Q2/5] full, [Q2/5] node-less, [D3] node-only); no nmh -> byte-identical legacy line",
+    "terminal": "nmh.phase='lock' or nmh.index==nmh.total"
+  },
+  "nmh_lock": {
+    "field": "nmhLock",
+    "task_field": "task.nmhLock (task meta top level, not per record)",
+    "written": "only by the terminal explicit resolve (an unresolved record whose nmh.phase='lock' or nmh.index==nmh.total closes); a retry of the same close never rewrites locked_at; a close of a non-terminal record cannot write it",
+    "shape": {
+      "locked_at": "server-written UTC timestamp of the terminal answer",
+      "nodes": "[{id, status: answered|pending, answer?}] derived from the resolved attention records, or the caller's validated override",
+      "spec_ref": "optional decomposition (spec) reference supplied in payload.nmhLock.spec_ref/specRef"
+    }
   },
   "decision_status": {
     "field": "decision_status",

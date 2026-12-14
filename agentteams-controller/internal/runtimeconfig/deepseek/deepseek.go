@@ -53,8 +53,8 @@ func (*Adapter) Surface() runtimeconfig.Surface {
 		Faces: []runtimeconfig.Face{
 			{ID: "model", Label: "Model gateway", Fields: []runtimeconfig.Field{
 				{Key: KeyModelBaseURL, Label: "Gateway base URL", Type: "string", Applies: runtimeconfig.AppliesRestart, Class: runtimeconfig.ClassDefinition},
-				{Key: KeyModelMaxTokens, Label: "Max output tokens", Type: "int", Default: 16384, Unit: "tokens", Applies: runtimeconfig.AppliesRestart},
-				{Key: KeyModelWire, Label: "Model API wire", Type: "enum", Default: "openai-completions", Enum: []string{"openai-completions", "openai-responses"}, Applies: runtimeconfig.AppliesRestart},
+				{Key: KeyModelMaxTokens, Label: "Max output tokens", Type: "int", Default: runtimeconfig.DefaultModelMaxTokens, Unit: "tokens", Applies: runtimeconfig.AppliesRestart},
+				{Key: KeyModelWire, Label: "Model API wire", Type: "enum", Default: runtimeconfig.DefaultModelWire, Enum: []string{"openai-completions", "openai-responses"}, Applies: runtimeconfig.AppliesRestart},
 			}},
 			// v10: the bridge kills a hung agent turn after this timeout. The value
 			// travels as Worker env AGENTTEAMS_DSH_TASK_TIMEOUT_SECONDS; the bridge

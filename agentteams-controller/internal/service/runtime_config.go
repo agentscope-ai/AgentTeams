@@ -16,6 +16,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/backend"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/observability"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/runtimeconfig"
 	"sigs.k8s.io/yaml"
 )
 
@@ -58,10 +59,10 @@ func normalizeDSHWire(raw string) string {
 	switch strings.TrimSpace(raw) {
 	case "openai-responses":
 		return "openai-responses"
-	case "", "agentteams-gateway", "deepseek-official", "openai-completions":
-		return "openai-completions"
+	case "", "agentteams-gateway", "deepseek-official", runtimeconfig.DefaultModelWire:
+		return runtimeconfig.DefaultModelWire
 	default:
-		return "openai-completions"
+		return runtimeconfig.DefaultModelWire
 	}
 }
 
@@ -740,12 +741,12 @@ func (d *Deployer) memberRuntimeConfigDocument(req MemberRuntimeConfigDeployRequ
 				desired.Model.CatalogContextWindow = spec.ContextWindow
 			}
 			if desired.Model.MaxTokens == 0 {
-				desired.Model.MaxTokens = 16384
+				desired.Model.MaxTokens = runtimeconfig.DefaultModelMaxTokens
 			}
 			if rawWire := strings.TrimSpace(req.Spec.Env["AGENTTEAMS_PI_MODEL_WIRE"]); rawWire != "" {
 				desired.Model.Wire = normalizeDSHWire(rawWire)
 			} else {
-				desired.Model.Wire = "openai-completions"
+				desired.Model.Wire = runtimeconfig.DefaultModelWire
 			}
 		}
 	}

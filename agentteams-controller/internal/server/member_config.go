@@ -753,7 +753,7 @@ func (h *MemberConfigHandler) mirrorHeadlessRuntimeConfig(ctx context.Context, w
 		// v11: output budget and wire family are consumed by the adapter patch
 		// layer from the container env; mirror the written values so a reconcile
 		// cannot drop them.
-		maxTokens := 16384
+		maxTokens := runtimeconfig.DefaultModelMaxTokens
 		if v, ok := nestedConfigNumber(st.Values, "model", "maxTokens"); ok {
 			maxTokens = v
 		}
@@ -808,7 +808,7 @@ func (h *MemberConfigHandler) mirrorHeadlessRuntimeConfig(ctx context.Context, w
 		// reconcile can rebuild desired.model without relying on the previous
 		// document. The model catalog carries the context-window default, and
 		// the surface override/reasoning flag survive through the document.
-		wire := "openai-completions"
+		wire := runtimeconfig.DefaultModelWire
 		if raw := nestedConfigString(st.Values, "model", "wire"); raw == "openai-responses" {
 			wire = raw
 		}
@@ -816,7 +816,7 @@ func (h *MemberConfigHandler) mirrorHeadlessRuntimeConfig(ctx context.Context, w
 			env["AGENTTEAMS_PI_MODEL_WIRE"] = wire
 			changed = true
 		}
-		maxTokens := 16384
+		maxTokens := runtimeconfig.DefaultModelMaxTokens
 		if number, ok := nestedConfigNumber(st.Values, "model", "maxTokens"); ok && number > 0 {
 			maxTokens = number
 		}
@@ -1190,6 +1190,6 @@ func normalizeDSHModelWire(raw string) string {
 	case "openai-responses":
 		return "openai-responses"
 	default:
-		return "openai-completions"
+		return runtimeconfig.DefaultModelWire
 	}
 }

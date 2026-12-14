@@ -50,9 +50,11 @@ const (
 	millforgeIndexMaxBody = 1 << 20
 
 	// Defaults for the module-update UI's own channel feed.
-	millforgeIndexDefaultRepo    = "LUOSENGWA/millforge"
-	millforgeIndexDefaultRef     = "main"
-	millforgeIndexDefaultChannel = "beta"
+	millforgeIndexDefaultRepo = "LUOSENGWA/millforge"
+	millforgeIndexDefaultRef  = "main"
+	// Production default: stable. Pre-release channels (alpha/beta) are
+	// opt-in via the explicit channel query/body field.
+	millforgeIndexDefaultChannel = "stable"
 )
 
 var (

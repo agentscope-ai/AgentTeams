@@ -10,41 +10,59 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/migrations"
 )
 
-// TestMemMigrationVersionsContiguous is the ledger discipline for the mem
-// schema: versions must be 0001..NNNN with no gaps or duplicates (the 1054
-// trap class: DDL and code drifting apart silently).
-func TestMemMigrationVersionsContiguous(t *testing.T) {
-	names, err := migrations.SQLFiles(migrations.MemSQL, "mem")
+// platformMigrationNames returns the ops migrations that own the platform
+// memory/knowledge metadata (D127: starts at 0030).
+func platformMigrationNames(t *testing.T) []string {
+	t.Helper()
+	names, err := migrations.SQLFiles(migrations.OpsSQL, "ops")
 	if err != nil {
 		t.Fatalf("SQLFiles: %v", err)
+	}
+	var out []string
+	for _, n := range names {
+		v, err := strconv.Atoi(migrations.Version(n))
+		if err != nil {
+			continue
+		}
+		if v >= 30 {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// TestPlatformMigrationVersionsContiguous is the ledger discipline for the
+// platform metadata block in ops: versions must be 0030..NNNN with no gaps
+// or duplicates (the 1054 trap class: DDL and code drifting apart silently).
+func TestPlatformMigrationVersionsContiguous(t *testing.T) {
+	names := platformMigrationNames(t)
+	if len(names) == 0 {
+		t.Fatal("no platform migrations found in ops")
 	}
 	for i, n := range names {
 		v, err := strconv.Atoi(migrations.Version(n))
 		if err != nil {
 			t.Fatalf("version of %q: %v", n, err)
 		}
-		if v != i+1 {
-			t.Fatalf("gap or duplicate at index %d: got %s, want %04d", i, n, i+1)
+		if v != 30+i {
+			t.Fatalf("gap or duplicate at index %d: got %s, want %04d", i, n, 30+i)
 		}
 	}
 }
 
-type memColumn struct {
+type platformColumn struct {
 	line string
 }
 
-// parseMemDDL maps table -> column -> normalized column definition line.
-func parseMemDDL(t *testing.T) map[string]map[string]memColumn {
+// parsePlatformDDL maps table -> column -> normalized column definition line.
+func parsePlatformDDL(t *testing.T) map[string]map[string]platformColumn {
 	t.Helper()
-	names, err := migrations.SQLFiles(migrations.MemSQL, "mem")
-	if err != nil {
-		t.Fatalf("SQLFiles: %v", err)
-	}
+	names := platformMigrationNames(t)
 	createRe := regexp.MustCompile(`(?i)CREATE TABLE IF NOT EXISTS (\w+) \(`)
 	colNameRe := regexp.MustCompile(`^([a-z][a-z0-9_]*) `)
-	out := map[string]map[string]memColumn{}
+	out := map[string]map[string]platformColumn{}
 	for _, n := range names {
-		raw, err := migrations.SQL(migrations.MemSQL, "mem", n)
+		raw, err := migrations.SQL(migrations.OpsSQL, "ops", n)
 		if err != nil {
 			t.Fatalf("SQL %s: %v", n, err)
 		}
@@ -55,7 +73,7 @@ func parseMemDDL(t *testing.T) map[string]map[string]memColumn {
 		}
 		table := src[loc[2]:loc[3]]
 		body := src[loc[1]:]
-		cols := map[string]memColumn{}
+		cols := map[string]platformColumn{}
 		for _, ln := range strings.Split(body, "\n") {
 			trimmed := strings.TrimSpace(ln)
 			if trimmed == "" {
@@ -79,26 +97,26 @@ func parseMemDDL(t *testing.T) map[string]map[string]memColumn {
 			if i := strings.Index(def, "--"); i >= 0 {
 				def = strings.TrimSpace(def[:i])
 			}
-			cols[m[1]] = memColumn{line: def}
+			cols[m[1]] = platformColumn{line: def}
 		}
 		out[table] = cols
 	}
 	if len(out) == 0 {
-		t.Fatal("no CREATE TABLE found in mem migrations")
+		t.Fatal("no CREATE TABLE found in platform ops migrations")
 	}
 	return out
 }
 
-// TestMemSchemaIsTheSkeleton pins the mem schema tables and the placement
-// reconciliation: the anchor registry stays pc_anchors, and the memory
-// domain never adds a second one (memory_anchors).
-func TestMemSchemaIsTheSkeleton(t *testing.T) {
-	ddl := parseMemDDL(t)
+// TestPlatformSchemaIsTheSkeleton pins the platform metadata tables in ops
+// (D127): the anchor registry stays pc_anchors, and the memory domain never
+// adds a second one (memory_anchors).
+func TestPlatformSchemaIsTheSkeleton(t *testing.T) {
+	ddl := parsePlatformDDL(t)
 	want := []string{"pc_anchors", "memory_promotions", "memory_exports", "knowledge_nodes", "knowledge_edges",
 		"memory_outbox", "storage_refs", "memory_export_jobs"}
 	for _, table := range want {
 		if _, ok := ddl[table]; !ok {
-			t.Errorf("missing mem table %q", table)
+			t.Errorf("missing platform table %q", table)
 		}
 	}
 	if _, dup := ddl["memory_anchors"]; dup {
@@ -138,11 +156,11 @@ var (
 )
 
 // TestMetaStoreMatchesDDL is the drift gate: every table and column the
-// MySQL store references must exist in the embedded mem DDL. A mismatch is
+// MySQL store references must exist in the embedded ops DDL (0030..0037). A mismatch is
 // the 1054 "unknown column" / 1146 "no such table" class that only shows up
 // at migration time.
 func TestMetaStoreMatchesDDL(t *testing.T) {
-	ddl := parseMemDDL(t)
+	ddl := parsePlatformDDL(t)
 	raw, err := os.ReadFile("mysql.go")
 	if err != nil {
 		t.Fatalf("read mysql.go: %v", err)
@@ -160,7 +178,7 @@ func TestMetaStoreMatchesDDL(t *testing.T) {
 		table := m[1]
 		cols, ok := ddl[table]
 		if !ok {
-			t.Errorf("INSERT into unknown mem table %q", table)
+			t.Errorf("INSERT into unknown platform table %q", table)
 			continue
 		}
 		for _, c := range strings.Split(m[2], ",") {
@@ -172,7 +190,7 @@ func TestMetaStoreMatchesDDL(t *testing.T) {
 	}
 	for _, m := range memFromRe.FindAllStringSubmatch(src, -1) {
 		if _, ok := ddl[m[1]]; !ok {
-			t.Errorf("FROM unknown mem table %q", m[1])
+			t.Errorf("FROM unknown platform table %q", m[1])
 		}
 	}
 	for _, m := range memUpdateRe.FindAllStringSubmatch(src, -1) {

@@ -1,4 +1,4 @@
--- 0004: knowledge_nodes - the derived index (drop/rebuild allowed, never
+-- 0033: knowledge_nodes - the derived index (drop/rebuild allowed, never
 -- the source of truth; the knowledge indexer rebuilds it). Anchor identity
 -- references pc_anchors; node ids are the Knowledge API ids.
 CREATE TABLE IF NOT EXISTS knowledge_nodes (

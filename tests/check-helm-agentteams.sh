@@ -34,6 +34,13 @@ grep -qF 'kubectl delete externalagents.agentteams.io --all -n "${NS}"' "${rende
 grep -qF 'resources: ["managers", "workers", "teams", "humans", "externalagents"]' "${render}"
 echo "PASS: controller RBAC and uninstall cleanup include ExternalAgent CRs"
 
+# The external-agent owner binding and Team membership fields are mirrored
+# into the chart CRDs (same bytes as agentteams-controller/config/crd).
+grep -qF 'ownerHuman:' "${CHART}/crds/externalagents.agentteams.io.yaml"
+grep -qF 'delegatedTeams:' "${CHART}/crds/externalagents.agentteams.io.yaml"
+grep -qF 'externalAgentMembers:' "${CHART}/crds/teams.agentteams.io.yaml"
+echo "PASS: chart CRDs mirror external-agent owner binding and Team membership"
+
 grep -qF '# Source: agentteams/templates/matrix/tuwunel-statefulset.yaml' "${render}"
 grep -qF '# Source: agentteams/templates/matrix/tuwunel-service.yaml' "${render}"
 

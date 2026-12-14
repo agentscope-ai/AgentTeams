@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
@@ -33,8 +34,11 @@ import (
 // consumers — approval_level changes, channel credential writes,
 // external source adds/updates).
 type Event struct {
-	Who        string    `json:"who"`
-	Role       string    `json:"role"` // admin | manager | team-leader | worker | human
+	Who  string `json:"who"`
+	Role string `json:"role"` // admin | manager | team-leader | worker | human
+	// OnBehalfOf records the human owner a delegated external-agent actor
+	// is acting for. It is audit attribution only and never grants authority.
+	OnBehalfOf string    `json:"onBehalfOf,omitempty"`
 	When       time.Time `json:"when"`
 	Target     string    `json:"target,omitempty"`
 	TargetTeam string    `json:"targetTeam,omitempty"`
@@ -75,11 +79,17 @@ func (c *Client) Record(ctx context.Context, ev Event) {
 	if ev.When.IsZero() {
 		ev.When = time.Now().UTC()
 	}
+	if ev.OnBehalfOf == "" {
+		if caller := authpkg.CallerFromContext(ctx); caller != nil {
+			ev.OnBehalfOf = caller.OnBehalfOf
+		}
+	}
 	logger := log.FromContext(ctx)
 	logger.Info("audit",
 		"action", ev.Action,
 		"who", ev.Who,
 		"role", ev.Role,
+		"onBehalfOf", ev.OnBehalfOf,
 		"target", ev.Target,
 		"targetTeam", ev.TargetTeam,
 		"capability", ev.Capability,

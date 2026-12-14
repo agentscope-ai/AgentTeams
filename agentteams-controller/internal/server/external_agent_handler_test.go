@@ -140,6 +140,19 @@ func (f *fakeExternalMatrix) commands() []string {
 
 func newExternalAgentTestKit(t *testing.T, ac *audit.Client, objs ...client.Object) (*ExternalAgentHandler, client.Client, *fakeExternalMatrix, *httptest.Server) {
 	t.Helper()
+	hasOwner := false
+	for _, obj := range objs {
+		if human, ok := obj.(*v1beta1.Human); ok && human.Name == "owner" {
+			hasOwner = true
+			break
+		}
+	}
+	if !hasOwner {
+		objs = append(objs, &v1beta1.Human{
+			ObjectMeta: metav1.ObjectMeta{Name: "owner", Namespace: "ns"},
+			Spec:       v1beta1.HumanSpec{DisplayName: "Owner", Username: "owner", PermissionLevel: 2},
+		})
+	}
 	scheme := newServerTestScheme(t)
 	k8s := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()
 	mx := &fakeExternalMatrix{}
@@ -166,7 +179,7 @@ func extRequest(method, target, body string) *http.Request {
 
 func extCreateAgent(t *testing.T, h *ExternalAgentHandler, name, team, handle string) *httptest.ResponseRecorder {
 	t.Helper()
-	payload := map[string]string{"name": name, "team": team, "runtime": "qwenpaw", "role": "worker"}
+	payload := map[string]string{"name": name, "team": team, "runtime": "qwenpaw", "role": "worker", "ownerHuman": "owner"}
 	if handle != "" {
 		payload["matrixHandle"] = handle
 	}
@@ -283,6 +296,54 @@ func TestExternalAgentCreateValidatesHandleAndUniqueness(t *testing.T) {
 	}
 	if rec := extCreateAgent(t, h, "ext-a", "", "otherhandle"); rec.Code != http.StatusConflict {
 		t.Fatalf("duplicate agent name status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestExternalAgentCreateRequiresOwnerAndDelegatedSubset(t *testing.T) {
+	owner := &v1beta1.Human{
+		ObjectMeta: metav1.ObjectMeta{Name: "owner", Namespace: "ns"},
+		Spec:       v1beta1.HumanSpec{DisplayName: "Owner", Username: "owner", PermissionLevel: 2, AccessibleTeams: []string{"alpha"}},
+	}
+	l3 := &v1beta1.Human{
+		ObjectMeta: metav1.ObjectMeta{Name: "viewer", Namespace: "ns"},
+		Spec:       v1beta1.HumanSpec{DisplayName: "Viewer", Username: "viewer", PermissionLevel: 3},
+	}
+	h, _, _, _ := newExternalAgentTestKit(t, nil, owner, l3)
+	create := func(payload map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		body, _ := json.Marshal(payload)
+		rec := httptest.NewRecorder()
+		h.CreateExternalAgent(rec, extRequest(http.MethodPost, "/api/v1/agents", string(body)))
+		return rec
+	}
+	if rec := create(map[string]any{"name": "ext-a", "team": "alpha"}); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "ownerHuman is required") {
+		t.Fatalf("missing owner status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := create(map[string]any{"name": "ext-a", "ownerHuman": "ghost"}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("unknown owner status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := create(map[string]any{"name": "ext-a", "ownerHuman": "viewer"}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("L3 owner status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := create(map[string]any{"name": "ext-a", "ownerHuman": "owner", "delegatedTeams": []string{"beta"}}); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "subset of the owner's accessible teams") {
+		t.Fatalf("non-subset delegation status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec := create(map[string]any{
+		"name":           "ext-a",
+		"team":           "alpha",
+		"ownerHuman":     "owner",
+		"delegatedTeams": []string{"alpha"},
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("valid create status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	out := extDecode(t, rec)
+	if out["ownerHuman"] != "owner" || out["role"] != v1beta1.ExternalAgentRoleAssistant {
+		t.Fatalf("create response = %v, want ownerHuman=owner and default assistant role", out)
+	}
+	delegated, _ := out["delegatedTeams"].([]any)
+	if len(delegated) != 1 || delegated[0] != "alpha" {
+		t.Fatalf("delegatedTeams = %v, want [alpha]", out["delegatedTeams"])
 	}
 }
 
@@ -861,7 +922,10 @@ func TestExternalAgentUnbindFallsBackToForceLeave(t *testing.T) {
 
 func TestExternalAgentAppServiceExchange(t *testing.T) {
 	scheme := newServerTestScheme(t)
-	k8s := fake.NewClientBuilder().WithScheme(scheme).Build()
+	k8s := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&v1beta1.Human{
+		ObjectMeta: metav1.ObjectMeta{Name: "owner", Namespace: "ns"},
+		Spec:       v1beta1.HumanSpec{DisplayName: "Owner", Username: "owner", PermissionLevel: 2},
+	}).Build()
 	mx := &fakeExternalMatrix{}
 	home := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)

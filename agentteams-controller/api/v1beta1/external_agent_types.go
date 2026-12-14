@@ -13,7 +13,7 @@ const (
 	ExternalAgentTypeExternal = "external"
 
 	ExternalAgentRoleWorker    = "worker"
-	ExternalAgentRoleAssistant = "assistant" // reserved slot, not enforced in Phase 1
+	ExternalAgentRoleAssistant = "assistant" // owner-bound assistant voice (decided model)
 
 	JoinCodeStateIssued   = "ISSUED"
 	JoinCodeStateConsumed = "CONSUMED"
@@ -55,8 +55,23 @@ type ExternalAgentSpec struct {
 	Runtime string `json:"runtime,omitempty"`
 	// Team is the target team whose shared room the agent joins on exchange.
 	Team string `json:"team,omitempty"`
-	// Role is worker (Phase 1 effective) or assistant (reserved slot).
+	// Role is worker or assistant. Both roles get the same least-privilege
+	// RoleExternalAgent platform identity; assistant is the owner-bound
+	// assistant voice of the decided model (#1681).
 	Role string `json:"role,omitempty"`
+	// OwnerHuman is the Human CR this external agent is bound to. The agent
+	// is an independent identity (its own Matrix user) acting for the owner
+	// with a delegated subset of the owner's team scope; it is never the
+	// owner itself. Owner/admin/approval authority stays with the human.
+	// +kubebuilder:validation:MinLength=1
+	OwnerHuman string `json:"ownerHuman"`
+	// DelegatedTeams optionally narrows the team scope inherited from the
+	// owner. Every entry must be one of the owner's accessible teams. Empty
+	// delegates the owner's full accessible team set; effective scope is
+	// always intersected with the owner's current accessible teams at
+	// authentication time (fail closed when the owner loses a team).
+	// +kubebuilder:validation:MaxItems=64
+	DelegatedTeams []string `json:"delegatedTeams,omitempty"`
 	// MatrixHandle is the Matrix user localpart registered at exchange time
 	// (defaults to Name when empty).
 	MatrixHandle string     `json:"matrixHandle,omitempty"`
@@ -118,6 +133,11 @@ func (in *JoinCode) DeepCopy() *JoinCode {
 // DeepCopyInto copies ExternalAgentSpec including the JoinCodes slice.
 func (in *ExternalAgentSpec) DeepCopyInto(out *ExternalAgentSpec) {
 	*out = *in
+	if in.DelegatedTeams != nil {
+		in, out := &in.DelegatedTeams, &out.DelegatedTeams
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	if in.JoinCodes != nil {
 		in, out := &in.JoinCodes, &out.JoinCodes
 		*out = make([]JoinCode, len(*in))

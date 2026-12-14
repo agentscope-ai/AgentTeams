@@ -41,6 +41,11 @@ const (
 	// Manager (deployment), and L2 human (own team).
 	ActionSkillPublish       Action = "skill-publish"
 	ActionWorkerSkillPreload Action = "worker-skill-preload"
+	// ActionTaskApprove guards approval/review decision surfaces. It is kept
+	// separate from ActionUpdate so a delegated external assistant, which may
+	// create/update its own tasks and report progress/submit, cannot close or
+	// vote on approvals — those remain human decisions.
+	ActionTaskApprove Action = "task-approve"
 )
 
 // AuthzRequest describes the resource being accessed.
@@ -96,11 +101,20 @@ func (a *Authorizer) authorizeTaskForge(caller *CallerIdentity, req AuthzRequest
 			}
 		case RoleHuman, RoleTeamLeader:
 			switch req.Action {
-			case ActionGet, ActionList, ActionCreate, ActionUpdate:
+			case ActionGet, ActionList, ActionCreate, ActionUpdate, ActionTaskApprove:
 				return a.requireSameTeam(caller, req)
 			}
 		case RoleWorker:
-			if req.Action == ActionGet || req.Action == ActionList || req.Action == ActionUpdate {
+			if req.Action == ActionGet || req.Action == ActionList || req.Action == ActionUpdate || req.Action == ActionTaskApprove {
+				return a.requireSameTeam(caller, req)
+			}
+		case RoleExternalAgent:
+			// Delegated assistant: read its owner's task scope, create tasks
+			// and report progress/submit via the same Team/Task protocol. It
+			// deliberately cannot approve/review (ActionTaskApprove), delete
+			// (restore), or touch checkpoints beyond read.
+			switch req.Action {
+			case ActionGet, ActionList, ActionCreate, ActionUpdate:
 				return a.requireSameTeam(caller, req)
 			}
 		}
@@ -157,9 +171,75 @@ func (a *Authorizer) Authorize(caller *CallerIdentity, req AuthzRequest) error {
 	case RoleWorker:
 		return a.authorizeWorker(caller, req)
 
+	case RoleExternalAgent:
+		return a.authorizeExternalAgent(caller, req)
+
 	default:
 		return fmt.Errorf("authorization denied: unknown role %q", caller.Role)
 	}
+}
+
+// authorizeExternalAgent is the explicit least-privilege matrix for an
+// owner-bound assistant agent. It may READ the owner's teams/projects/tasks
+// (handlers filter each list/get by caller.Teams, exactly like L2 humans) and
+// use TaskForge's task actions (handled in authorizeTaskForge). Everything
+// else — owner/admin actions, member and credential management, approvals,
+// team admin, and every other team — is denied by default.
+func (a *Authorizer) authorizeExternalAgent(caller *CallerIdentity, req AuthzRequest) error {
+	switch req.ResourceKind {
+	case "status":
+		if req.Action == ActionGet || req.Action == ActionList {
+			return nil
+		}
+
+	case "team":
+		// Handler filters GetTeam/ListTeams by caller.Teams; no team writes.
+		if req.Action == ActionGet || req.Action == ActionList {
+			return nil
+		}
+
+	case "worker":
+		// Read-only team roster visibility; handlers hide out-of-scope
+		// workers as 404 and scrub MCP endpoint credentials.
+		if req.Action == ActionGet || req.Action == ActionList {
+			return nil
+		}
+
+	case "project":
+		if req.Action == ActionGet || req.Action == ActionList {
+			return nil
+		}
+
+	case "project-meta":
+		if req.Action == ActionGet {
+			return nil
+		}
+
+	case "task-meta":
+		// Task detail reads (legacy path); handler resolves task -> team and
+		// hides cross-team tasks. Metadata commits are not delegated.
+		if req.Action == ActionGet {
+			return a.requireSameTeam(caller, req)
+		}
+
+	case "mcp-server":
+		if req.Action == ActionGet || req.Action == ActionList {
+			return nil
+		}
+
+	case "skills":
+		// Read the team skill catalog only; publishing is denied.
+		if req.Action == ActionList {
+			return nil
+		}
+
+	case "coding-runs":
+		// Read-only transcript visibility, handler hides out-of-scope runs.
+		if req.Action == ActionGet || req.Action == ActionList {
+			return nil
+		}
+	}
+	return deny(caller, req)
 }
 
 // authorizeHuman is the permission matrix for L2 humans (Human CR

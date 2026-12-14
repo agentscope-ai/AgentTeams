@@ -43,6 +43,7 @@ type DockerConfig struct {
 	CodexWorkerImage           string
 	OpenCodeWorkerImage        string
 	ClaudeCodeWorkerImage      string
+	PIWorkerImage              string // default Pi worker image (AGENTTEAMS_PI_WORKER_IMAGE)
 	DefaultNetwork             string // default Docker network (default "agentteams-net")
 	EventRecorder              record.EventRecorder
 }
@@ -137,6 +138,8 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 			image = d.config.QwenPawWorkerImage
 		case req.Runtime == RuntimeDeepSeekHarness:
 			image = d.config.DeepSeekHarnessWorkerImage
+		case req.Runtime == RuntimePI:
+			image = d.config.PIWorkerImage
 		case req.Runtime == RuntimeOpenCode:
 			image = d.config.OpenCodeWorkerImage
 			if image == "" {

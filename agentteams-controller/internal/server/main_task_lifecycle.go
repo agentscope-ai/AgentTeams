@@ -8,8 +8,6 @@ import (
 	"os"
 	"path"
 	"time"
-
-	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 )
 
 type mainTaskRequest struct {
@@ -19,6 +17,9 @@ type mainTaskRequest struct {
 }
 
 // The Manager assigns the request before the Leader has an execution plan.
+// /: the create-if-absent write rides the TaskStateBackend seam so the
+// handoff main-task record uses the same storage path as the task/v1
+// protocol handlers (file backend: byte-identical to the pre- OSS path).
 func (h *CoordinationHandler) registerHandoffTasks(ctx context.Context, e coordinationEvent) error {
 	if len(e.Tasks) == 0 {
 		return nil
@@ -33,6 +34,12 @@ func (h *CoordinationHandler) registerHandoffTasks(ctx context.Context, e coordi
 		}
 		seen[request.TaskID] = true
 	}
+	tsb := h.deps.TaskStateBackend
+	if tsb == nil {
+		// Test-seam fallback for harnesses that build ServerDeps without a
+		// backend: the file backend on deps.OSS is the pre- behavior.
+		tsb = newFileTaskStateBackend(h.deps.OSS)
+	}
 	for _, request := range e.Tasks {
 		key := path.Join("teams", e.StorageTeam, "shared/tasks", request.TaskID, "meta.json")
 		task := map[string]any{
@@ -45,18 +52,28 @@ func (h *CoordinationHandler) registerHandoffTasks(ctx context.Context, e coordi
 			"created_at":         time.Now().UTC().Format(time.RFC3339),
 			"task_notifications": map[string]taskNotificationIntent{"handoff": {Event: e, ActorRole: e.ActorRole, ActorName: e.ActorName, Team: e.Team, Status: "pending"}},
 		}
+		if e.ProjectID != "" {
+			task["project_id"] = e.ProjectID
+		}
 		body, _ := json.Marshal(task)
-		err := h.deps.OSS.PutObjectIfAbsent(ctx, key, body)
-		if errors.Is(err, oss.ErrPreconditionFailed) {
-			existing, readErr := h.read(ctx, key)
+		if _, err := tsb.CreateTaskMeta(ctx, key, body); err != nil {
+			if !errors.Is(err, ErrTaskVersionConflict) {
+				return err
+			}
+			// Object exists: same field-compare convergence as before — the
+			// existing record must carry this exact handoff, otherwise the ID
+			// belongs to another request (callers surface 409).
+			raw, _, readErr := tsb.ReadTask(ctx, key)
 			if readErr != nil {
 				return readErr
 			}
-			if existing["handoff_id"] != e.ID || existing["spec"] != request.Spec || existing["title"] != request.Title || existing["assigned_to"] != e.Recipient || existing["source_room_id"] != coordinationString(e.SourceRoute, "target_session") || existing["requester"] != coordinationString(e.SourceRoute, "target_user") {
-				return oss.ErrPreconditionFailed
+			var existing map[string]any
+			if uerr := json.Unmarshal(raw, &existing); uerr != nil {
+				return uerr
 			}
-		} else if err != nil {
-			return err
+			if existing["handoff_id"] != e.ID || existing["spec"] != request.Spec || existing["title"] != request.Title || existing["assigned_to"] != e.Recipient || existing["source_room_id"] != coordinationString(e.SourceRoute, "target_session") || existing["requester"] != coordinationString(e.SourceRoute, "target_user") {
+				return ErrTaskVersionConflict
+			}
 		}
 	}
 	return nil
@@ -64,6 +81,10 @@ func (h *CoordinationHandler) registerHandoffTasks(ctx context.Context, e coordi
 
 // Only a durable child assignment/ACK advances the parent's execution phase.
 // Workers keep writing their own task; the Controller owns this parent update.
+// /: the read-modify-CAS-write loop rides the TaskStateBackend seam
+// (file backend: byte-identical to the pre- GetObject +
+// PutObjectIfMatchStrict(path); R1 backend: tasks.version optimistic lock
+// with the same conflict-retry shape).
 func (h *ProjectHandler) advanceMainTaskExecution(ctx context.Context, childKey string, body []byte) error {
 	var child map[string]any
 	if err := json.Unmarshal(body, &child); err != nil {
@@ -79,7 +100,7 @@ func (h *ProjectHandler) advanceMainTaskExecution(ctx context.Context, childKey 
 	}
 	key := path.Join(path.Dir(path.Dir(childKey)), id, "meta.json")
 	for attempt := 0; attempt < 3; attempt++ {
-		raw, err := h.oss.GetObject(ctx, key)
+		raw, version, err := h.taskState.ReadTask(ctx, key)
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		} // Legacy tasks may lack a coordinating record.
@@ -137,17 +158,13 @@ func (h *ProjectHandler) advanceMainTaskExecution(ctx context.Context, childKey 
 				"action": "execution_" + nextStatus, "actor": "controller", "ts": time.Now().UTC().Format(time.RFC3339)})
 		}
 		updated, _ := json.Marshal(main)
-		strict, ok := h.oss.(conditionalWriter)
-		if !ok {
-			return oss.ErrConditionalUnsupported
+		if _, err := h.taskState.CommitTaskMeta(ctx, key, updated, version); err != nil {
+			if !errors.Is(err, ErrTaskVersionConflict) {
+				return err
+			}
+			continue
 		}
-		err = strict.PutObjectIfMatchStrict(ctx, key, updated, contentETag(raw))
-		if err == nil {
-			return nil
-		}
-		if !errors.Is(err, oss.ErrPreconditionFailed) {
-			return err
-		}
+		return nil
 	}
-	return oss.ErrPreconditionFailed
+	return ErrTaskVersionConflict
 }

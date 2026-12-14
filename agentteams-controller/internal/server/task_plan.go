@@ -16,7 +16,6 @@ import (
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
-	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 )
 
 type taskPlanNode struct {
@@ -60,7 +59,7 @@ func (h *ProjectHandler) syncTaskDispatch(ctx context.Context, key string) taskD
 	if err := h.reconcileTaskPlan(ctx, key); err != nil {
 		d.status = "pending"
 	}
-	main, plan, _, err := h.readTaskPlan(ctx, key, "")
+	main, plan, _, _, err := h.readTaskPlan(ctx, key, "")
 	if err != nil {
 		d.status = "pending"
 		return d
@@ -90,7 +89,7 @@ func (h *ProjectHandler) syncTaskDispatch(ctx context.Context, key string) taskD
 }
 
 func (h *ProjectHandler) assignmentReceipt(ctx context.Context, key string, main map[string]any, plan taskPlan, id string) taskNotificationStatus {
-	body, err := h.oss.GetObject(ctx, key)
+	body, _, err := h.taskState.ReadTask(ctx, key)
 	if errors.Is(err, os.ErrNotExist) {
 		return taskNotificationStatus{}
 	}
@@ -209,7 +208,7 @@ func (h *ProjectHandler) PlanTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for attempt := 0; attempt < 3; attempt++ {
-		body, err := h.oss.GetObject(r.Context(), key)
+		body, bodyVersion, err := h.taskState.ReadTask(r.Context(), key)
 		var main map[string]any
 		if err != nil || json.Unmarshal(body, &main) != nil {
 			writeError(w, 503, "main task snapshot unavailable")
@@ -275,13 +274,8 @@ func (h *ProjectHandler) PlanTask(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 413, "plan exceeds task record limit")
 			return
 		}
-		strict, supported := h.oss.(conditionalWriter)
-		if !supported {
-			writeError(w, 503, "conditional task storage required")
-			return
-		}
-		if err := strict.PutObjectIfMatchStrict(r.Context(), key, next, contentETag(body)); err != nil {
-			if errors.Is(err, oss.ErrPreconditionFailed) {
+		if _, err := h.taskState.CommitTaskMeta(r.Context(), key, next, bodyVersion); err != nil {
+			if errors.Is(err, ErrTaskVersionConflict) {
 				continue
 			}
 			writeError(w, 503, "plan commit uncertain; retry unchanged plan")

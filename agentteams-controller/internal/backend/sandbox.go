@@ -44,6 +44,7 @@ type SandboxConfig struct {
 	CodexWorkerImage             string
 	OpenCodeWorkerImage          string
 	ClaudeCodeWorkerImage        string
+	PIWorkerImage                string
 	WorkerCPU                    string
 	WorkerMemory                 string
 	SandboxPrewarmSize           int
@@ -160,6 +161,8 @@ func (s *SandboxBackend) Create(ctx context.Context, req CreateRequest) (*Worker
 			workerImage = s.config.QwenPawWorkerImage
 		case req.Runtime == RuntimeDeepSeekHarness:
 			workerImage = s.config.DeepSeekHarnessWorkerImage
+		case req.Runtime == RuntimePI:
+			workerImage = s.config.PIWorkerImage
 		case req.Runtime == RuntimeOpenCode:
 			workerImage = s.config.OpenCodeWorkerImage
 			if workerImage == "" {

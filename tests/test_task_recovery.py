@@ -430,6 +430,26 @@ class RecoveryTests(unittest.TestCase):
             self.recovery.prepare_reply("stable-task", "team", "Stale answer")
         claim.assert_not_called()
 
+    def test_reply_reclaims_after_metadata_only_conflict(self):
+        self.task.update(status="submitted", result_path="report.md")
+        fresh = copy.deepcopy(self.snapshot)
+        fresh["tasks"][0]["etag"] = "fresh"
+        claimed = {"execution": {"checkpoint": {"delivery": "pending"}}, "saved_result": "saved"}
+        self.request.side_effect = [self.snapshot, fresh]
+        with patch.object(self.recovery, "claim", side_effect=[MetadataConflict("race"), claimed]) as claim:
+            self.assertEqual(self.recovery.prepare_reply("stable-task", "team", "local"), (claimed, "saved"))
+            self.assertEqual(claim.call_args.args[1]["etag"], "fresh")
+
+    def test_reply_does_not_reclaim_replaced_execution_after_metadata_conflict(self):
+        self.task.update(status="submitted", result_path="report.md")
+        fresh = copy.deepcopy(self.snapshot)
+        fresh["tasks"][0]["task"]["execution"]["generation"] += 1
+        self.request.side_effect = [self.snapshot, fresh]
+        with patch.object(self.recovery, "claim", side_effect=MetadataConflict("race")) as claim:
+            with self.assertRaises(RecoveryConflict):
+                self.recovery.prepare_reply("stable-task", "team", "local")
+            claim.assert_called_once()
+
     def test_interruption_after_durable_submission_keeps_delivery_recoverable(self):
         self.task.update(status="submitted", result_path="shared/tasks/stable-task/result.md")
         before = copy.deepcopy(self.task)

@@ -56,6 +56,7 @@ YAML file. No DSN default and no sample credential exists in code.
 | `LISTEN_ADDR` | `:8080` | public HTTP face |
 | `UDS` | empty | unix-socket health face, 0600 |
 | `RES_DSN` / `OPS_DSN` | required when enabled | seekdb / OceanBase (MySQL-compatible protocol) |
+| `SESS_ENABLED` / `SESS_DSN` | `false` / empty | optional session-plane `sess` schema; enabling requires `SESS_DSN` |
 | `CONTROLLER_URL` | required when enabled | controller internal API root |
 | `INTERNAL_TOKEN` | required when enabled | shared service↔controller bearer |
 | `SERVICE_ID` | `agentteams-service` | upgrade-lease holder / audit correlation |

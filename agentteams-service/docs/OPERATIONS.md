@@ -12,6 +12,8 @@ env wins over defaults).
 |---|---|---|---|
 | AGENTTEAMS_SERVICE_RES_DSN | yes | - | res schema DSN. The pool opens every transaction here; ops tables are referenced schema-qualified, so this user must also have ops privileges. |
 | AGENTTEAMS_SERVICE_OPS_DSN | yes | - | ops schema DSN (migrations/health use it). |
+| AGENTTEAMS_SERVICE_SESS_ENABLED | no | false | Opt in to the session-plane `sess` pool and migrations; requires `AGENTTEAMS_SERVICE_SESS_DSN`. |
+| AGENTTEAMS_SERVICE_SESS_DSN | when SESS_ENABLED=true | - | `sess` schema DSN (same DB instance, separate schema/pool/migration line). |
 | AGENTTEAMS_SERVICE_LISTEN_ADDR | no | :8080 | TCP listen address (binds all interfaces; put the service behind a gateway in real deployments). |
 | AGENTTEAMS_SERVICE_UDS | no | empty | Optional Unix-socket health face (0600). |
 | AGENTTEAMS_SERVICE_CONTROLLER_URL | required when enabled | - | Controller internal API base URL (Validate rejects enabled-without-URL). |

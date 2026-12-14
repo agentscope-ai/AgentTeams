@@ -224,13 +224,14 @@ func (inv *dshEntryInventory) defFor(configRef string) map[string]any {
 }
 
 type dshEntrySurfaceEntry struct {
-	ID        string         `json:"id"`
-	Name      string         `json:"name"`
-	Status    string         `json:"status"`
-	ConfigRef string         `json:"config_ref,omitempty"`
-	Writable  bool           `json:"writable"`
-	Fields    []string       `json:"fields,omitempty"`
-	Defaults  map[string]any `json:"defaults,omitempty"`
+	ID        string             `json:"id"`
+	Name      string             `json:"name"`
+	Status    string             `json:"status"`
+	ConfigRef string             `json:"config_ref,omitempty"`
+	Writable  bool               `json:"writable"`
+	Fields    []string           `json:"fields,omitempty"`
+	Defaults  map[string]any     `json:"defaults,omitempty"`
+	Types     dshEntryFieldTypes `json:"types,omitempty"`
 }
 
 // EntrySurface serves GET /api/v1/workers/{name}/dsh-config-surface.
@@ -257,8 +258,11 @@ func (h *dshPluginHandler) EntrySurface(w http.ResponseWriter, r *http.Request) 
 		if dshEntryAllowlisted(rec.ID) && rec.Status == "schema" {
 			row.Writable = true
 			if props := dshEntrySchemaProperties(inv.defFor(rec.ConfigRef)); props != nil {
-				fields, _ := dshEntrySchemaFields(inv.defFor(rec.ConfigRef))
+				fields, types := dshEntrySchemaFields(inv.defFor(rec.ConfigRef))
 				row.Fields = fields
+				if len(types) > 0 {
+					row.Types = types
+				}
 				defaults := map[string]any{}
 				for _, field := range fields {
 					if node, ok := props[field].(map[string]any); ok {

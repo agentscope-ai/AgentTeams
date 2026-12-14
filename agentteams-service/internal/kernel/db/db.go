@@ -24,15 +24,16 @@ const (
 	PingTimeout     = 5 * time.Second
 )
 
-// Pools holds one *sql.DB per schema. Work and Cfg are optional: nil when
-// the task/config module is disabled. There is no mem pool: D127 gives the
-// mem schema to PowerContext, which opens it with its own SQLAlchemy URL
+// Pools holds one *sql.DB per schema. Work, Cfg and Sess are optional: nil
+// when the module is disabled. There is no mem pool: D127 gives the mem
+// schema to PowerContext, which opens it with its own SQLAlchemy URL
 // (POWERCONTEXT_SERVER_DATABASE_*), not with a kernel DSN.
 type Pools struct {
 	Res  *sql.DB
 	Ops  *sql.DB
 	Work *sql.DB
 	Cfg  *sql.DB
+	Sess *sql.DB
 }
 
 // Open opens one schema pool: validate the DSN, apply pool parameters, then
@@ -80,6 +81,12 @@ func SchemaOf(dsn string) (string, error) {
 }
 
 func OpenAll(ctx context.Context, resDSN, opsDSN, workDSN, cfgDSN string) (*Pools, error) {
+	return OpenAllWithSess(ctx, resDSN, opsDSN, workDSN, cfgDSN, "")
+}
+
+// OpenAllWithSess also opens the optional sess schema (session module) when
+// sessDSN is set.
+func OpenAllWithSess(ctx context.Context, resDSN, opsDSN, workDSN, cfgDSN, sessDSN string) (*Pools, error) {
 	res, err := Open(ctx, resDSN)
 	if err != nil {
 		return nil, fmt.Errorf("res: %w", err)
@@ -102,6 +109,12 @@ func OpenAll(ctx context.Context, resDSN, opsDSN, workDSN, cfgDSN string) (*Pool
 		if pools.Cfg, err = Open(ctx, cfgDSN); err != nil {
 			closeAll()
 			return nil, fmt.Errorf("cfg: %w", err)
+		}
+	}
+	if sessDSN != "" {
+		if pools.Sess, err = Open(ctx, sessDSN); err != nil {
+			closeAll()
+			return nil, fmt.Errorf("sess: %w", err)
 		}
 	}
 	return pools, nil
@@ -131,6 +144,11 @@ func (ps *Pools) Health(ctx context.Context) error {
 			errs = append(errs, fmt.Errorf("cfg: %w", err))
 		}
 	}
+	if ps.Sess != nil {
+		if err := ps.Sess.PingContext(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("sess: %w", err))
+		}
+	}
 	return errors.Join(errs...)
 }
 
@@ -148,6 +166,9 @@ func (ps *Pools) Close() error {
 	}
 	if ps.Cfg != nil {
 		errs = append(errs, ps.Cfg.Close())
+	}
+	if ps.Sess != nil {
+		errs = append(errs, ps.Sess.Close())
 	}
 	return errors.Join(errs...)
 }

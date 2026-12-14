@@ -101,15 +101,16 @@ const bookkeepingUpgradeDDL = `ALTER TABLE schema_migrations ADD COLUMN checksum
 // whose file is still embedded (one statement per row, at boot).
 const backfillChecksumSQL = `UPDATE schema_migrations SET checksum_sha256 = ? WHERE version = ? AND checksum_sha256 IS NULL`
 
-// Runner applies the forward-only migrations for the res, ops, work and cfg
-// schemas. Work and Cfg are optional: nil means the module is disabled and
-// its schema is left untouched. mem is deliberately not a runner schema:
-// D127 assigns it to PowerContext's own Alembic migrations.
+// Runner applies the forward-only migrations for the res, ops, work, cfg
+// and sess schemas. Work, Cfg and Sess are optional: nil means the module is
+// disabled and its schema is left untouched. mem is deliberately not a
+// runner schema: D127 assigns it to PowerContext's own Alembic migrations.
 type Runner struct {
 	Res    *sql.DB
 	Ops    *sql.DB
 	Work   *sql.DB
 	Cfg    *sql.DB
+	Sess   *sql.DB
 	Holder string // lease holder identity (service instance)
 	Now    func() time.Time
 	Log    *slog.Logger
@@ -125,6 +126,12 @@ func Migrate(ctx context.Context, resDSN, opsDSN string, holder string, lg *slog
 // MigrateAll runs the migration flow for res, ops and (when set) the task
 // module's work schema and the config module's cfg schema.
 func MigrateAll(ctx context.Context, resDSN, opsDSN, workDSN, cfgDSN, holder string, lg *slog.Logger) error {
+	return MigrateAllWithSess(ctx, resDSN, opsDSN, workDSN, cfgDSN, "", holder, lg)
+}
+
+// MigrateAllWithSess also migrates the optional sess schema (session module)
+// when sessDSN is set.
+func MigrateAllWithSess(ctx context.Context, resDSN, opsDSN, workDSN, cfgDSN, sessDSN, holder string, lg *slog.Logger) error {
 	resDB, err := Open(ctx, resDSN)
 	if err != nil {
 		return fmt.Errorf("migrate: %w", err)
@@ -150,7 +157,15 @@ func MigrateAll(ctx context.Context, resDSN, opsDSN, workDSN, cfgDSN, holder str
 		}
 		defer cfgDB.Close()
 	}
-	return (&Runner{Res: resDB, Ops: opsDB, Work: workDB, Cfg: cfgDB, Holder: holder, Now: time.Now, Log: lg}).Migrate(ctx)
+	var sessDB *sql.DB
+	if sessDSN != "" {
+		sessDB, err = Open(ctx, sessDSN)
+		if err != nil {
+			return fmt.Errorf("migrate: %w", err)
+		}
+		defer sessDB.Close()
+	}
+	return (&Runner{Res: resDB, Ops: opsDB, Work: workDB, Cfg: cfgDB, Sess: sessDB, Holder: holder, Now: time.Now, Log: lg}).Migrate(ctx)
 }
 
 // Migrate runs the whole flow. It is safe to call on every boot: already
@@ -190,6 +205,11 @@ func (r *Runner) Migrate(ctx context.Context) error {
 	if r.Cfg != nil {
 		if err := r.applySchema(ctx, "cfg", r.Cfg, migrations.CfgSQL); err != nil {
 			return fmt.Errorf("migrate: cfg: %w", err)
+		}
+	}
+	if r.Sess != nil {
+		if err := r.applySchema(ctx, "sess", r.Sess, migrations.SessSQL); err != nil {
+			return fmt.Errorf("migrate: sess: %w", err)
 		}
 	}
 	return nil

@@ -6,16 +6,20 @@ writeback). Independent Go module, binary and release channel inside the
 AgentTeams repository.
 
 The API surface and boot contract are documented in this directory; the
-runbook is [docs/OPERATIONS.md](docs/OPERATIONS.md).
+runbook is [docs/OPERATIONS.md](docs/OPERATIONS.md). The unified migration
+line and the module contract (D42/D81) are documented in
+[docs/design/migration-and-module-contract.md](../docs/design/migration-and-module-contract.md).
 
 ## Layout
 
 ```
 cmd/agentteams-service/     process entrypoint (boot order, exit codes, graceful shutdown)
+cmd/taskforge/            task module binary (UDS-only listener, kernel-supervised)
 internal/kernel/
   config/     flag > env > default; dual DSN; no credentials in code
   log/        log/slog JSON
-  db/         res + ops pools; forward-only migration runner with ops.upgrade_leases
+  db/         five-schema pools (res/ops/work/cfg/mem); forward-only migration runner
+              (per-schema bookkeeping + boot-time checksum verification, ops.upgrade_leases)
   module/     kernel module lifecycle (Init → Start, reverse Stop, worst-of health)
   httpapi/    /healthz, /readyz, kernel middleware, route mount, internal-token auth
   uds/        unix-socket health face (0600, stale-socket cleanup)
@@ -26,7 +30,13 @@ internal/kernel/
   idem/       ops.idempotency_keys (24h, byte-exact replay)
   httputil/   {code,message} envelope + spec-view ETag
 internal/modules/resources/ R1 slice: types, store, spec_hash, handlers, views, authz, validate, proxy
-migrations/res, migrations/ops   forward-only DDL (0001-0004 frozen; 0024 idempotency scope correction)
+internal/modules/knowledge/ W4 Knowledge API: 6 frozen /api/v1/knowledge routes (read-only; projection backend not wired yet)
+internal/modules/task/      task module (TaskForge): /internal/v1 task API; owns the work schema (D81)
+migrations/res                  forward-only DDL (0001 frozen; 0002+ R2 additions)
+migrations/ops                  forward-only DDL (0001-0005, 0024-0029)
+migrations/work                 forward-only DDL (0001-0055; task module line, incl. folded workflow DDL)
+migrations/cfg                  forward-only DDL (0001-0012; config models namespace)
+migrations/mem                  forward-only DDL (0001; PowerContext anchor registry)
 operations/workers.json          operation manifest (CLI/Skill generator input)
 deploy/higress/routes.yaml       five-route split (never public: /internal/v1)
 test/integration                 real-DB tests (build tag integration)
@@ -69,8 +79,9 @@ make test-e2e           # same DSNs; runs the binary against a fake controller
 make image IMAGE=agentteams-service:dev   # multi-stage, non-root, static binary
 ```
 
-Integration tests run against seekdb / OceanBase (MySQL-compatible protocol)
-(5.7.25-OceanBase); both are green as of 2026-11-13. Without the DSNs the
+Integration tests run against **standalone seekdb** and **OceanBase 4.4.2**
+— the v1 deployment/acceptance engines (design 63) — with MySQL 8 kept as a
+SQL-dialect pre-check only (not a deployment target). Without the DSNs the
 tests skip, so `go test ./...` stays green on a bare machine.
 
 ## Idempotency-Key is scoped to the authenticated principal and bound to the

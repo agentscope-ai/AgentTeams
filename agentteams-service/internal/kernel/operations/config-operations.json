@@ -1,0 +1,536 @@
+{
+  "version": "1.2.11",
+  "module": "config",
+  "operations": [
+    {
+      "name": "provider.list",
+      "group": "providers",
+      "method": "GET",
+      "path": "/internal/v1/config/providers",
+      "action": "list",
+      "kind": "provider",
+      "audit": false,
+      "description": "List model providers (cfg schema; internal face behind shared bearer + HMAC claims guard)"
+    },
+    {
+      "name": "provider.upsert",
+      "group": "providers",
+      "method": "POST",
+      "path": "/internal/v1/config/providers",
+      "action": "upsert",
+      "kind": "provider",
+      "audit": true,
+      "description": "Create or update a model provider (version-stamped)",
+      "params": [
+        {
+          "name": "provider_id",
+          "in": "body",
+          "required": true,
+          "description": "Provider id (key)"
+        },
+        {
+          "name": "name",
+          "in": "body",
+          "required": false,
+          "description": "Display name"
+        },
+        {
+          "name": "kind",
+          "in": "body",
+          "required": false,
+          "description": "Provider kind"
+        },
+        {
+          "name": "base_url",
+          "in": "body",
+          "required": false,
+          "description": "Provider base URL"
+        },
+        {
+          "name": "api_style",
+          "in": "body",
+          "required": false,
+          "description": "API style (openai/anthropic/...)"
+        },
+        {
+          "name": "enabled",
+          "in": "body",
+          "required": false,
+          "description": "Enabled flag"
+        }
+      ]
+    },
+    {
+      "name": "route.list",
+      "group": "routes",
+      "method": "GET",
+      "path": "/internal/v1/config/routes",
+      "action": "list",
+      "kind": "route",
+      "audit": false,
+      "description": "List model routes",
+      "params": [
+        {
+          "name": "provider_id",
+          "in": "query",
+          "required": false,
+          "description": "Filter by provider"
+        }
+      ]
+    },
+    {
+      "name": "route.upsert",
+      "group": "routes",
+      "method": "POST",
+      "path": "/internal/v1/config/routes",
+      "action": "upsert",
+      "kind": "route",
+      "audit": true,
+      "description": "Create or update a model route (model alias priority routing)",
+      "params": [
+        {
+          "name": "route_id",
+          "in": "body",
+          "required": true,
+          "description": "Route id (key)"
+        },
+        {
+          "name": "provider_id",
+          "in": "body",
+          "required": false,
+          "description": "Owning provider"
+        },
+        {
+          "name": "model",
+          "in": "body",
+          "required": false,
+          "description": "Model id"
+        },
+        {
+          "name": "alias",
+          "in": "body",
+          "required": false,
+          "description": "Model alias"
+        },
+        {
+          "name": "priority",
+          "in": "body",
+          "required": false,
+          "description": "Routing priority"
+        },
+        {
+          "name": "enabled",
+          "in": "body",
+          "required": false,
+          "description": "Enabled flag"
+        }
+      ]
+    },
+    {
+      "name": "grant.list",
+      "group": "grants",
+      "method": "GET",
+      "path": "/internal/v1/config/grants",
+      "action": "list",
+      "kind": "grant",
+      "audit": false,
+      "description": "List route grants",
+      "params": [
+        {
+          "name": "subject_type",
+          "in": "query",
+          "required": false,
+          "description": "Filter by subject type"
+        },
+        {
+          "name": "subject_id",
+          "in": "query",
+          "required": false,
+          "description": "Filter by subject id"
+        }
+      ]
+    },
+    {
+      "name": "grant.upsert",
+      "group": "grants",
+      "method": "POST",
+      "path": "/internal/v1/config/grants",
+      "action": "upsert",
+      "kind": "grant",
+      "audit": true,
+      "description": "Create or update a subject-to-route grant",
+      "params": [
+        {
+          "name": "grant_id",
+          "in": "body",
+          "required": true,
+          "description": "Grant id (key)"
+        },
+        {
+          "name": "subject_type",
+          "in": "body",
+          "required": false,
+          "description": "Subject type (worker/team/human)"
+        },
+        {
+          "name": "subject_id",
+          "in": "body",
+          "required": false,
+          "description": "Subject id"
+        },
+        {
+          "name": "route_id",
+          "in": "body",
+          "required": false,
+          "description": "Granted route"
+        },
+        {
+          "name": "enabled",
+          "in": "body",
+          "required": false,
+          "description": "Enabled flag"
+        }
+      ]
+    },
+    {
+      "name": "mcp_server.list",
+      "group": "mcp-servers",
+      "method": "GET",
+      "path": "/internal/v1/config/mcp-servers",
+      "action": "list",
+      "kind": "mcp_server",
+      "audit": false,
+      "description": "List MCP servers"
+    },
+    {
+      "name": "mcp_server.upsert",
+      "group": "mcp-servers",
+      "method": "POST",
+      "path": "/internal/v1/config/mcp-servers",
+      "action": "upsert",
+      "kind": "mcp_server",
+      "audit": true,
+      "description": "Create or update an MCP server entry",
+      "params": [
+        {
+          "name": "server_id",
+          "in": "body",
+          "required": true,
+          "description": "Server id (key)"
+        },
+        {
+          "name": "name",
+          "in": "body",
+          "required": false,
+          "description": "Display name"
+        },
+        {
+          "name": "endpoint",
+          "in": "body",
+          "required": false,
+          "description": "MCP endpoint URL"
+        },
+        {
+          "name": "transport",
+          "in": "body",
+          "required": false,
+          "description": "Transport (stdio/sse/http)"
+        },
+        {
+          "name": "enabled",
+          "in": "body",
+          "required": false,
+          "description": "Enabled flag"
+        }
+      ]
+    },
+    {
+      "name": "module_pin.list",
+      "group": "module-pins",
+      "method": "GET",
+      "path": "/internal/v1/config/module-pins",
+      "action": "list",
+      "kind": "module_pin",
+      "audit": false,
+      "description": "List module version pins"
+    },
+    {
+      "name": "module_pin.upsert",
+      "group": "module-pins",
+      "method": "POST",
+      "path": "/internal/v1/config/module-pins",
+      "action": "upsert",
+      "kind": "module_pin",
+      "audit": true,
+      "description": "Create or update a module version pin",
+      "params": [
+        {
+          "name": "module",
+          "in": "body",
+          "required": true,
+          "description": "Module name (key)"
+        },
+        {
+          "name": "version",
+          "in": "body",
+          "required": false,
+          "description": "Pinned version"
+        },
+        {
+          "name": "channel",
+          "in": "body",
+          "required": false,
+          "description": "Channel (stable/beta)"
+        },
+        {
+          "name": "enabled",
+          "in": "body",
+          "required": false,
+          "description": "Enabled flag"
+        }
+      ]
+    },
+    {
+      "name": "runtime_surface.list",
+      "group": "runtime",
+      "method": "GET",
+      "path": "/internal/v1/config/runtime/surfaces",
+      "action": "list",
+      "kind": "runtime_surface",
+      "audit": false,
+      "description": "List runtime surfaces",
+      "params": [
+        {
+          "name": "runtime",
+          "in": "query",
+          "required": false,
+          "description": "Filter by runtime"
+        }
+      ]
+    },
+    {
+      "name": "runtime_surface.upsert",
+      "group": "runtime",
+      "method": "POST",
+      "path": "/internal/v1/config/runtime/surfaces",
+      "action": "upsert",
+      "kind": "runtime_surface",
+      "audit": true,
+      "description": "Create or update a runtime surface definition",
+      "params": [
+        {
+          "name": "runtime",
+          "in": "body",
+          "required": true,
+          "description": "Runtime name (key)"
+        },
+        {
+          "name": "name",
+          "in": "body",
+          "required": true,
+          "description": "Surface name (key)"
+        },
+        {
+          "name": "definition",
+          "in": "body",
+          "required": true,
+          "description": "Surface definition (JSON object)"
+        }
+      ]
+    },
+    {
+      "name": "runtime_default.list",
+      "group": "runtime",
+      "method": "GET",
+      "path": "/internal/v1/config/runtime/defaults",
+      "action": "list",
+      "kind": "runtime_default",
+      "audit": false,
+      "description": "List runtime defaults"
+    },
+    {
+      "name": "runtime_default.upsert",
+      "group": "runtime",
+      "method": "POST",
+      "path": "/internal/v1/config/runtime/defaults",
+      "action": "upsert",
+      "kind": "runtime_default",
+      "audit": true,
+      "description": "Create or update a runtime default value",
+      "params": [
+        {
+          "name": "name",
+          "in": "body",
+          "required": true,
+          "description": "Default name (key)"
+        },
+        {
+          "name": "value",
+          "in": "body",
+          "required": true,
+          "description": "Default value (JSON)"
+        }
+      ]
+    },
+    {
+      "name": "policy.list",
+      "group": "policies",
+      "method": "GET",
+      "path": "/internal/v1/config/policies",
+      "action": "list",
+      "kind": "policy",
+      "audit": false,
+      "description": "List policies",
+      "params": [
+        {
+          "name": "kind",
+          "in": "query",
+          "required": false,
+          "description": "Filter by kind"
+        },
+        {
+          "name": "scope",
+          "in": "query",
+          "required": false,
+          "description": "Filter by scope"
+        }
+      ]
+    },
+    {
+      "name": "policy.upsert",
+      "group": "policies",
+      "method": "POST",
+      "path": "/internal/v1/config/policies",
+      "action": "upsert",
+      "kind": "policy",
+      "audit": true,
+      "description": "Create or update a policy (quota/approval/allowlist enforced on task routes)",
+      "params": [
+        {
+          "name": "policy_id",
+          "in": "body",
+          "required": true,
+          "description": "Policy id (key)"
+        },
+        {
+          "name": "kind",
+          "in": "body",
+          "required": false,
+          "description": "Policy kind"
+        },
+        {
+          "name": "scope",
+          "in": "body",
+          "required": false,
+          "description": "Policy scope"
+        },
+        {
+          "name": "definition",
+          "in": "body",
+          "required": true,
+          "description": "Policy definition (JSON object)"
+        }
+      ]
+    },
+    {
+      "name": "channel.list",
+      "group": "channels",
+      "method": "GET",
+      "path": "/internal/v1/config/channels",
+      "action": "list",
+      "kind": "channel",
+      "audit": false,
+      "description": "List channels",
+      "params": [
+        {
+          "name": "kind",
+          "in": "query",
+          "required": false,
+          "description": "Filter by kind"
+        }
+      ]
+    },
+    {
+      "name": "channel.upsert",
+      "group": "channels",
+      "method": "POST",
+      "path": "/internal/v1/config/channels",
+      "action": "upsert",
+      "kind": "channel",
+      "audit": true,
+      "description": "Create or update a channel",
+      "params": [
+        {
+          "name": "channel_id",
+          "in": "body",
+          "required": true,
+          "description": "Channel id (key)"
+        },
+        {
+          "name": "kind",
+          "in": "body",
+          "required": false,
+          "description": "Channel kind"
+        },
+        {
+          "name": "name",
+          "in": "body",
+          "required": false,
+          "description": "Display name"
+        },
+        {
+          "name": "definition",
+          "in": "body",
+          "required": true,
+          "description": "Channel definition (JSON object)"
+        },
+        {
+          "name": "enabled",
+          "in": "body",
+          "required": false,
+          "description": "Enabled flag"
+        }
+      ]
+    },
+    {
+      "name": "feature.list",
+      "group": "features",
+      "method": "GET",
+      "path": "/internal/v1/config/features",
+      "action": "list",
+      "kind": "feature",
+      "audit": false,
+      "description": "List feature flags"
+    },
+    {
+      "name": "feature.upsert",
+      "group": "features",
+      "method": "POST",
+      "path": "/internal/v1/config/features",
+      "action": "upsert",
+      "kind": "feature",
+      "audit": true,
+      "description": "Create or update a feature flag",
+      "params": [
+        {
+          "name": "name",
+          "in": "body",
+          "required": true,
+          "description": "Feature name (key)"
+        },
+        {
+          "name": "enabled",
+          "in": "body",
+          "required": false,
+          "description": "Enabled flag"
+        },
+        {
+          "name": "value",
+          "in": "body",
+          "required": false,
+          "description": "Feature value (JSON)"
+        }
+      ]
+    }
+  ]
+}

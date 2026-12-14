@@ -319,6 +319,18 @@ func (a *Authorizer) authorizeHuman(caller *CallerIdentity, req AuthzRequest) er
 		}
 		return deny(caller, req)
 
+	case "knowledge":
+		// Unified knowledge scopes (GET /api/v1/knowledge/*): the service
+		// knowledge module owns the scope ACL and answers out-of-scope reads
+		// as 404 (it filters L2/L3 human scopes). The controller must not
+		// pre-deny these reads or L2 callers never reach that check. Reindex
+		// (ActionUpdate) is maintenance and stays L1 (Admin/Manager only, who
+		// bypass this switch), so every other role is denied here.
+		if req.Action == ActionGet || req.Action == ActionList {
+			return nil
+		}
+		return deny(caller, req)
+
 	default:
 		return deny(caller, req)
 	}
@@ -411,6 +423,15 @@ func (a *Authorizer) authorizeTeamLeader(caller *CallerIdentity, req AuthzReques
 		}
 		return deny(caller, req)
 
+	case "knowledge":
+		// Unified knowledge scopes: team leaders read their team's scopes.
+		// The service knowledge ACL filters (hides out-of-scope as 404);
+		// reindex remains L1-only.
+		if req.Action == ActionGet || req.Action == ActionList {
+			return nil
+		}
+		return deny(caller, req)
+
 	default:
 		return deny(caller, req)
 	}
@@ -455,6 +476,15 @@ func (a *Authorizer) authorizeWorker(caller *CallerIdentity, req AuthzRequest) e
 		// calling worker, and these routes never embed a target ResourceName
 		// (the handler uses caller.Username), so no requireSelf check is needed.
 		if req.Action == ActionSTS || req.Action == ActionRefreshMatrixToken {
+			return nil
+		}
+		return deny(caller, req)
+
+	case "knowledge":
+		// Unified knowledge scopes: a worker reads its own agent scope (the
+		// service knowledge ACL enforces ownership and hides other scopes as
+		// 404); reindex remains L1-only.
+		if req.Action == ActionGet || req.Action == ActionList {
 			return nil
 		}
 		return deny(caller, req)

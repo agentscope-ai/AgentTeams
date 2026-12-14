@@ -43,6 +43,9 @@ func TestMigrateReappliesMissingRecord(t *testing.T) {
 		t.Fatalf("insert future version: %v", err)
 	}
 
+	t.Cleanup(func() {
+		_, _ = h.res.ExecContext(context.Background(), "DELETE FROM schema_migrations WHERE version = '9999'")
+	})
 	lg := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	if err := db.Migrate(ctx, resDSN, opsDSN, "it-reapply", lg); err != nil {
 		t.Fatalf("Migrate after a lost record: %v", err)

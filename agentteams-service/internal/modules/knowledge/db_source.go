@@ -12,7 +12,7 @@ import (
 )
 
 // db_source.go is the production Source: it serves the six Knowledge
-// routes from the mem-schema projection tables (knowledge_nodes/
+// routes from the ops-schema projection tables (knowledge_nodes/
 // knowledge_edges) the Indexer fills from ReMe object storage (agent
 // scopes) and the PowerContext proxy (human/team/project scopes).
 
@@ -22,7 +22,7 @@ import (
 // detail route. The meta JSON column carries the origin facts needed for
 // that fetch plus the search snippet and the tree group.
 
-// DBSource reads the mem-schema projection tables.
+// DBSource reads the ops-schema projection tables.
 type DBSource struct {
 	DB      *sql.DB
 	Indexer *Indexer // owns Reindex plus the backing-store access for Content
@@ -30,7 +30,7 @@ type DBSource struct {
 	Now     func() time.Time
 }
 
-// NewDBSource builds the source over the mem pool.
+// NewDBSource builds the source over the ops pool.
 func NewDBSource(db *sql.DB, ix *Indexer, lg *slog.Logger) *DBSource {
 	if lg == nil {
 		lg = slog.Default()

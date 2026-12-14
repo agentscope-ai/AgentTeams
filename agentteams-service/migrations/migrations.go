@@ -3,10 +3,29 @@
 //
 // Layout:
 //
-//	res/  → res schema (owned by the resources module): 0001-workers.sql
+//	res/  → res schema (owned by the resources module):
+//	      0001-workers.sql, 0002-teams.sql, 0003-project-teams.sql,
+//	      0004-project-members.sql, 0005-project-acl-view.sql,
+//	      0006-project-acl-audit.sql, 0007-project-rooms.sql,
+//	      0008-team-rooms.sql (R2 schema slice; APIs arrive separately)
 //	ops/  → ops schema (owned by the kernel):
 //	      0001-outbox.sql, 0002-audit-events.sql,
 //	      0003-idempotency-keys.sql, 0004-upgrade-leases.sql
+//	work/ → work schema (owned by the task module): task, loop, workflow
+//	      and project membership/ACL tables (T1)
+//	cfg/  → cfg schema (owned by the config module): models, integrations,
+//	      runtime, policy, channels, features (namespace by table prefix)
+//
+// Enum-like columns in work/ are VARCHAR(16), not MySQL ENUM: seekdb
+// cannot compare an ENUM column to a string literal (error 1210), and the
+// value set is enforced in Go anyway.
+//
+//	      0003-idempotency-keys.sql, 0004-upgrade-leases.sql,
+//	      0005-projects.sql, 0006-project-nodes.sql,
+//	      0007-project-members.sql, 0008-project-teams.sql,
+//	      0009-project-rooms.sql, 0010-project-acl-audit.sql
+//	mem/  → mem schema (PowerContext anchor registry):
+//	      0001-pc-anchors.sql
 //
 // Files are forward-only, numbered NNN-<slug>.sql, applied in lexical
 // order, and each file is a single DDL statement (R1 set). The runner
@@ -31,6 +50,15 @@ var ResSQL embed.FS
 
 //go:embed ops/*.sql
 var OpsSQL embed.FS
+
+//go:embed work/*.sql
+var WorkSQL embed.FS
+
+//go:embed cfg/*.sql
+var CfgSQL embed.FS
+
+//go:embed mem/*.sql
+var MemSQL embed.FS
 
 // SQLFiles returns the migration file names in apply order (lexical = NNN
 // order) for the given schema root ("res" or "ops") inside fsys.

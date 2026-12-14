@@ -62,8 +62,10 @@ package server
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base32"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -290,6 +292,39 @@ const dshProfileDirShell = `W=${AGENTTEAMS_WORKER_NAME:-}; D="${AGENTTEAMS_WORKE
 // List serves GET /api/v1/workers/{name}/dsh-plugins: the profile
 // inventory read from the container (package.json dependencies + the
 // active bundle list + the patch layer).
+// Schema returns the read-only DSH profile config schema for one worker.
+// It runs `dsh --dump-config-schema` inside the worker and returns the raw
+// JSON Schema plus a content hash. It never returns composed config values
+// (those can carry secrets); this is the B-stage inventory surface from
+// DSH-DYNAMIC-SCHEMA-GAP-20261214.
+func (h *dshPluginHandler) Schema(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	eb, _, ok := h.dshPluginScope(w, r, name)
+	if !ok {
+		return
+	}
+	home := "/root/agentteams-fs/agents/" + name + "/.dsh"
+	cmd := []string{"sh", "-c", "DSH_HOME=" + home + " dsh --profile headless --dump-config-schema | head -c 4000000"}
+	out, stderr, exit, err := eb.Exec(r.Context(), name, cmd, dshPluginsExecTimeout)
+	if err != nil || exit != 0 {
+		httputil.WriteError(w, http.StatusBadGateway, "dsh schema dump failed: "+strings.TrimSpace(stderr))
+		return
+	}
+	var schema any
+	if err := json.Unmarshal([]byte(out), &schema); err != nil {
+		httputil.WriteError(w, http.StatusBadGateway, "dsh schema dump is not valid JSON")
+		return
+	}
+	sum := sha256.Sum256([]byte(out))
+	httputil.WriteJSON(w, http.StatusOK, map[string]any{
+		"worker":        name,
+		"read_only":     true,
+		"source":        "dsh --profile headless --dump-config-schema",
+		"schema_sha256": hex.EncodeToString(sum[:]),
+		"schema":        schema,
+	})
+}
+
 func (h *dshPluginHandler) List(w http.ResponseWriter, r *http.Request) {
 	eb, _, ok := h.dshPluginScope(w, r, r.PathValue("name"))
 	if !ok {

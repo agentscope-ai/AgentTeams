@@ -131,3 +131,25 @@ returned it.
   workbench wants real-time.
 - `secret_reveal` (reserved in #1220 §8) will appear as its own kind once
   wired on the write side; no reader change needed.
+
+## Authorization-deny audit (opt-in)
+
+The controller can additionally record every `RequireAuthz` denial as an
+`authz_deny` event in this same durable audit store (actor, role, target,
+team, action and the denial detail; no secrets). This is **not** part of the
+default audit surface and is disabled by default:
+
+```
+AGENTTEAMS_AUDIT_DENY_ENABLED=true   # default: false
+```
+
+- When the flag is false the deny hook is not installed at all; authorization
+  denials keep the pre-existing 403 response with no audit read/write on the
+  request path.
+- When the flag is true the hook runs before the 403 is written and a failed
+  audit write is swallowed, so the HTTP status/body never change.
+- The append is synchronous and serialized on the audit object writer; enable
+  it only where the extra deny-path latency/OSS write volume is acceptable.
+- The service process keeps recording its own 403 rows at its registration
+  layer when the service is enabled; the controller flag gates only the
+  controller-side hook.

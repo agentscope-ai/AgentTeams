@@ -29,6 +29,10 @@ func CallerKeyForTest() contextKey {
 	return callerKey
 }
 
+// DenyHook receives every authorization denial before the 403 is written.
+// It must return quickly and must not change the response.
+type DenyHook func(ctx context.Context, caller *CallerIdentity, req AuthzRequest, err error)
+
 // Middleware provides HTTP authentication and authorization middleware.
 type Middleware struct {
 	authenticator Authenticator
@@ -36,6 +40,7 @@ type Middleware struct {
 	authorizer    *Authorizer
 	k8s           client.Client
 	namespace     string
+	denyHook      DenyHook
 }
 
 // NewMiddleware creates an auth Middleware with the full auth chain.
@@ -47,6 +52,12 @@ func NewMiddleware(auth Authenticator, enricher IdentityEnricher, authz *Authori
 		k8s:           k8s,
 		namespace:     namespace,
 	}
+}
+
+// WithDenyHook installs the deny-audit sink (nil clears).
+func (m *Middleware) WithDenyHook(h DenyHook) *Middleware {
+	m.denyHook = h
+	return m
 }
 
 // Authenticate returns middleware that authenticates the caller and places
@@ -108,6 +119,9 @@ func (m *Middleware) RequireAuthz(action Action, kind string, nameFn ResourceNam
 			}
 
 			if err := m.authorizer.Authorize(identity, authzReq); err != nil {
+				if m.denyHook != nil {
+					m.denyHook(r.Context(), identity, authzReq, err)
+				}
 				httputil.WriteError(w, http.StatusForbidden, err.Error())
 				return
 			}

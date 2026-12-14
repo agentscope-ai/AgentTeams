@@ -98,7 +98,7 @@ func TestEnqueue(t *testing.T) {
 	defer db.Close()
 
 	mock.ExpectBegin()
-	mock.ExpectExec(regexp.QuoteMeta(insertSQL)).WithArgs(
+	mock.ExpectExec(regexp.QuoteMeta(insertSQL())).WithArgs(
 		sqlmock.AnyArg(),
 		IdemKey("worker-a", 2, "update", ""),
 		"worker-a",
@@ -142,7 +142,7 @@ func TestEnqueueCustomDestination(t *testing.T) {
 	defer db.Close()
 
 	mock.ExpectBegin()
-	mock.ExpectExec(regexp.QuoteMeta(insertSQL)).WithArgs(
+	mock.ExpectExec(regexp.QuoteMeta(insertSQL())).WithArgs(
 		sqlmock.AnyArg(),
 		IdemKey("worker-a", 1, "provision", ""),
 		"worker-a",
@@ -224,7 +224,7 @@ func TestEnqueueExecError(t *testing.T) {
 	defer db.Close()
 
 	mock.ExpectBegin()
-	mock.ExpectExec(regexp.QuoteMeta(insertSQL)).
+	mock.ExpectExec(regexp.QuoteMeta(insertSQL())).
 		WillReturnError(errors.New("insert failed"))
 	mock.ExpectRollback()
 

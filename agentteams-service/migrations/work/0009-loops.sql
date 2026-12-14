@@ -1,0 +1,25 @@
+-- work.loops: recurring iteration spec (trigger config + budgets + status).
+CREATE TABLE IF NOT EXISTS loops (
+  id            VARCHAR(64) NOT NULL PRIMARY KEY,
+  team_uid      CHAR(26) NOT NULL,
+  project_uid   CHAR(26) NOT NULL,
+  name          VARCHAR(512) NOT NULL,
+  goal          TEXT NULL,
+  stop_condition_json JSON NULL,
+  trigger_json  JSON NOT NULL,
+  status        VARCHAR(32) NOT NULL DEFAULT 'active',
+  pause_sources_json JSON NULL,
+  max_iterations INT NULL,
+  current_iteration INT NOT NULL DEFAULT 0,
+  max_human_touch INT NULL,
+  human_touch_used INT NOT NULL DEFAULT 0,
+  min_interval_seconds INT NOT NULL DEFAULT 60,
+  max_interval_seconds INT NOT NULL DEFAULT 3600,
+  version       BIGINT NOT NULL DEFAULT 1,
+  created_by_type VARCHAR(16) NULL,
+  created_by_id VARCHAR(128) NULL,
+  created_at    DATETIME(6) NOT NULL,
+  updated_at    DATETIME(6) NOT NULL,
+  KEY idx_loops_project (project_uid, status, updated_at),
+  KEY idx_loops_team (team_uid, status, updated_at)
+)

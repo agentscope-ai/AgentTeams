@@ -11,7 +11,7 @@ import (
 )
 
 func taskCreateCmd() *cobra.Command {
-	var title, spec, leader, inputID string
+	var title, spec, leader, inputID, projectID string
 	var relatedInputs []string
 	cmd := &cobra.Command{Use: "create", Short: "Register the original request and hand it to a Team Leader", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		if strings.TrimSpace(title) == "" || leader == "" {
@@ -25,6 +25,9 @@ func taskCreateCmd() *cobra.Command {
 			return fmt.Errorf("original conversation context unavailable; use the native task tool")
 		}
 		payload := map[string]any{"title": title, "spec": spec, "leader": leader}
+		if strings.TrimSpace(projectID) != "" {
+			payload["projectId"] = strings.TrimSpace(projectID)
+		}
 		if len(relatedInputs) > 0 {
 			var bound map[string]string
 			if json.Unmarshal([]byte(os.Getenv("AGENTTEAMS_RELATED_INPUTS")), &bound) != nil {
@@ -56,6 +59,7 @@ func taskCreateCmd() *cobra.Command {
 	cmd.Flags().StringVar(&spec, "spec", "", "Optional supplementary context; the task system preserves the original request")
 	cmd.Flags().StringVar(&leader, "leader", "", "Registered Team Leader")
 	cmd.Flags().StringVar(&inputID, "input-id", "", "Original input reference supplied and bound by your framework")
+	cmd.Flags().StringVar(&projectID, "project-id", "", "Project uid supplied by a direct Team Admin intake")
 	cmd.Flags().StringArrayVar(&relatedInputs, "related-input-id", nil, "Related correction input reference supplied and bound by your framework (repeatable)")
 	for _, name := range []string{"title", "leader"} {
 		_ = cmd.MarkFlagRequired(name)

@@ -7,7 +7,6 @@ import (
 	"time"
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
-	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 )
 
 // Room updates are presentation only. The saved overview and the current
@@ -20,7 +19,7 @@ type taskRoomUpdate struct {
 }
 
 func (h *TaskHandler) publishTaskRoomUpdate(ctx context.Context, key string, main map[string]any, update taskRoomUpdate) bool {
-	strict, ok := h.oss.(conditionalWriter)
+	_, ok := h.oss.(conditionalWriter)
 	if !ok || h.coordination == nil || main["status"] == "cancelled" {
 		return false
 	}
@@ -39,7 +38,7 @@ func (h *TaskHandler) publishTaskRoomUpdate(ctx context.Context, key string, mai
 		return false
 	}
 	for attempt := 0; attempt < 3; attempt++ {
-		latest, _, body, err := h.readTaskPlan(ctx, key, coordinationString(plan, "id"))
+		latest, _, version, _, err := h.readTaskPlan(ctx, key, coordinationString(plan, "id"))
 		if err != nil || latest["room_id"] != room {
 			return false
 		}
@@ -51,8 +50,8 @@ func (h *TaskHandler) publishTaskRoomUpdate(ctx context.Context, key string, mai
 		if len(next) > taskMetaCommitMaxBytes {
 			return false
 		}
-		err = strict.PutObjectIfMatchStrict(ctx, key, next, contentETag(body))
-		if errors.Is(err, oss.ErrPreconditionFailed) {
+		_, err = h.taskState.CommitTaskMeta(ctx, key, next, version)
+		if errors.Is(err, ErrTaskVersionConflict) {
 			continue
 		}
 		return err == nil

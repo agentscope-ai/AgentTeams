@@ -36,15 +36,52 @@ type TaskHandler struct {
 	settledTaskScan     uint64
 	persistKeys         map[string]bool
 	settledTaskVersions map[string]string
+
+	// Meta cutover (nil reader = legacy behavior).
+	taskForgeReader         TaskForgeReader
+	taskForgeClaimsAudience string
+
+	// stopMetaWrites is the stop window: while the task module is
+	// the write authority, PutTaskMeta refuses every commit with
+	// 409/meta_writes_stopped.
+	stopMetaWrites bool
+
+	// taskState is the task/v1 protocol state backend (task/v1 design).
+	// NewTaskHandler defaults it to the file backend (the existing OSS
+	// meta.json ETag/If-Match CAS logic); NewServer reselects it from
+	// AGENTTEAMS_TASKFORGE_TASK_V1_BACKEND at startup.
+	taskState TaskStateBackend
 }
 
 func NewTaskHandler(c client.Client, namespace string, o oss.StorageClient, m ...matrix.Client) *TaskHandler {
 	h := &TaskHandler{runFailures: lru.New(appserviceDedupMaxEntries), client: c, configReader: c, namespace: namespace, oss: o}
+	// The file backend resolves its storage client at call time (h.oss) so
+	// the task-state path and the handler's direct h.oss surface always
+	// address the same store — including fault-injection tests that swap
+	// h.oss after construction. In production h.oss never changes.
+	h.taskState = newLiveFileTaskStateBackend(func() oss.StorageClient { return h.oss })
 	if len(m) > 0 {
 		h.matrix = m[0]
 	}
 	return h
 }
+
+// TaskForgeReader serves task meta reads from the taskforge service
+// (meta cutover; nil reader = legacy behavior).
+type TaskForgeReader interface {
+	GetTaskMeta(ctx context.Context, taskID string) ([]byte, error)
+}
+
+// SetTaskForgeReader installs the taskforge meta reader and its claims
+// audience (nil reader = legacy behavior).
+func (h *TaskHandler) SetTaskForgeReader(r TaskForgeReader, claimsAudience string) {
+	h.taskForgeReader = r
+	h.taskForgeClaimsAudience = claimsAudience
+}
+
+// SetStopMetaWrites freezes the legacy task-meta write path while the
+// task module is the write authority.
+func (h *TaskHandler) SetStopMetaWrites(stop bool) { h.stopMetaWrites = stop }
 
 type taskIndexNode struct {
 	StepID       string                    `json:"step_id,omitempty"`
@@ -239,4 +276,12 @@ func isSafeTaskID(s string) bool {
 
 type conditionalWriter interface {
 	PutObjectIfMatchStrict(context.Context, string, []byte, string) error
+}
+
+// SetMetaWritePolicy is the policy setter kept for compatibility with the
+// test surface. This line has no dual-write mirror, so
+// dualWriteRequired is accepted and ignored.
+func (h *TaskHandler) SetMetaWritePolicy(dualWriteRequired, stopMetaWrites bool) {
+	_ = dualWriteRequired
+	h.stopMetaWrites = stopMetaWrites
 }

@@ -66,6 +66,18 @@ const AnnotationWorkerTeamName = "agentteams.io/team-name"
 // (read-time merge — the Team never writes Worker specs).
 const AnnotationSubagentModelApplied = "agentteams.io/subagent-model-applied"
 
+// AnnotationModelGatewayURL pins the AI gateway endpoint projected into a
+// headless member's runtime.yaml (deepseek-harness, pi). The config surface
+// writes it when model.baseUrl is saved so the next member/team reconcile
+// keeps the override instead of re-rendering the cluster-wide gateway URL.
+const AnnotationModelGatewayURL = "agentteams.io/model-gateway-url"
+
+// AnnotationConfigPendingRestart records the member-config write whose
+// applies=restart keys the running container has not consumed yet. The
+// config surface reports them as pendingRestart until a restart clears the
+// marker (the runtime re-reads runtime.yaml at container start).
+const AnnotationConfigPendingRestart = "agentteams.io/config-pending-restart"
+
 // AccessEntry declares one cloud-permission grant under a logical
 // service. v1 supported services: "object-storage", "ai-gateway", "ai-registry", "schedulerx3".
 //
@@ -250,7 +262,7 @@ type WorkerSpec struct {
 	LlmRateLimitPause  string                     `json:"llmRateLimitPause,omitempty"`
 	LlmRateLimitJitter string                     `json:"llmRateLimitJitter,omitempty"`
 	LlmAcquireTimeout  string                     `json:"llmAcquireTimeout,omitempty"`
-	Runtime            string                     `json:"runtime,omitempty"`      // Harness identity
+	Runtime            string                     `json:"runtime,omitempty"`      // openclaw | copaw | hermes | qwenpaw | deepseek-harness | codex | opencode | qoder | claudecode | pi (default: codex)
 	Subscription       string                     `json:"subscription,omitempty"` // Account service, empty for gateway connections
 	Image              string                     `json:"image,omitempty"`        // custom Docker image
 	WorkerName         string                     `json:"workerName,omitempty"`   // business/runtime identity (Matrix localpart, OSS path key)

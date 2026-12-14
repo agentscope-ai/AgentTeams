@@ -49,6 +49,13 @@ var dshEntryAllowlist = []string{
 	"web-fetch-http",
 	"compaction-basic",
 	"system-prompt",
+	// Session/instruction/tool-output tuning entries (schemaful, no
+	// credentials, no model/approval lever overlap with Worker fields).
+	"session-title",
+	"agent-instructions",
+	"tool-result-pruner",
+	"working-directory",
+	"skill",
 }
 
 // dshEntryCredentialFields never appear on the dynamic surface and are

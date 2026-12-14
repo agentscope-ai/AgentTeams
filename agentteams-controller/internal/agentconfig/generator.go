@@ -492,9 +492,10 @@ func (g *Generator) ResolveModelInput(modelName string) []string {
 
 // ResolveModelSpec returns the full capability metadata (input modalities,
 // contextWindow, maxTokens, reasoning) for a model with the same config
-// overrides as resolveModelSpec. The runtime-config projector uses it to
-// materialise models.json capability fields instead of hard-coding Pi's
-// defaults.
+// overrides as resolveModelSpec. The runtime-config projector currently reads
+// only ContextWindow from it (projected as catalogContextWindow); input comes
+// from ResolveModelInput, and the Pi surface owns the maxTokens/reasoning
+// defaults, so those catalog fields are not materialised into models.json.
 func (g *Generator) ResolveModelSpec(modelName string) ModelSpec {
 	if g == nil {
 		return ModelSpec{}

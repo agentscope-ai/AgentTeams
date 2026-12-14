@@ -325,19 +325,20 @@ func TestAgentProjectionStoreErrors(t *testing.T) {
 	}
 
 	key := "agents/w1/memory/a.md"
+	readErr := errors.New("forbidden")
 	x2 := &Indexer{
 		Objects: &fakeObjectStore{
 			objects: []S3Object{{Key: key, Size: 5}},
-			getErr:  errors.New("forbidden"),
+			getErr:  readErr,
 		},
 		Bucket: "bkt", Log: testLog(), Now: func() time.Time { return testNow },
 	}
 	built, edges, err := x2.agentProjection(ctx, "w1")
-	if err != nil {
-		t.Fatalf("agentProjection with unreadable file: %v (want skip, no error)", err)
+	if err == nil || !strings.Contains(err.Error(), "read agent file") || !errors.Is(err, readErr) {
+		t.Fatalf("agentProjection with unreadable file = %v, want wrapped read error", err)
 	}
 	if len(built) != 0 || len(edges) != 0 {
-		t.Fatalf("skipped file must project nothing: nodes=%d edges=%d", len(built), len(edges))
+		t.Fatalf("failed projection must return no partial nodes: nodes=%d edges=%d", len(built), len(edges))
 	}
 }
 
@@ -377,8 +378,7 @@ func TestPCProjection(t *testing.T) {
 			"handoff": {{itemH1}},
 			"prompt":  {{itemD1}},
 		},
-		pageErrs: map[string]error{"skill": errors.New("probe down")},
-		items:    map[string]*pcArtifactItem{"profile/p-1": &itemP1},
+		items: map[string]*pcArtifactItem{"profile/p-1": &itemP1},
 	}
 	x := &Indexer{DB: db, PC: probe, Log: testLog(), Now: func() time.Time { return testNow }}
 
@@ -446,11 +446,11 @@ func TestPCProjectionProbeUnreachable(t *testing.T) {
 	}}
 	x := &Indexer{DB: db, PC: probe, Log: testLog(), Now: func() time.Time { return testNow }}
 	built, edges, err := x.pcProjection(ctx, ScopeTeam, "t1")
-	if err != nil {
-		t.Fatalf("probe-down pcProjection = %v, want no error (empty projection)", err)
+	if err == nil || !strings.Contains(err.Error(), "probe powercontext family") {
+		t.Fatalf("probe-down pcProjection = %v, want wrapped probe error", err)
 	}
 	if len(built) != 0 || len(edges) != 0 {
-		t.Fatalf("probe-down must project nothing: nodes=%d edges=%d", len(built), len(edges))
+		t.Fatalf("failed probe must return no partial nodes: nodes=%d edges=%d", len(built), len(edges))
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("expectations: %v", err)
@@ -676,6 +676,59 @@ func TestIndexerReindexNewScope(t *testing.T) {
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("expectations: %v", err)
+	}
+}
+
+// TestIndexerReindexAgentReadFailurePreservesRows injects a transient
+// object-read failure after the old projection is loaded. Reindex must return
+// the read error before rewriteScope, so no DELETE/INSERT transaction runs and
+// the previously indexed rows remain authoritative.
+func TestIndexerReindexAgentReadFailurePreservesRows(t *testing.T) {
+	x, mock, built, _, lastMod := reindexAgentFixture(t)
+	store, ok := x.Objects.(*fakeObjectStore)
+	if !ok {
+		t.Fatal("fixture store is not a fakeObjectStore")
+	}
+	store.getErr = errors.New("transient s3 read failure")
+
+	nodeRows := sqlmock.NewRows([]string{"node_id", "kind", "path", "title", "version", "meta", "updated_at"})
+	nodeRows.AddRow(built[0].node.ID, built[0].node.Kind, built[0].node.Path, built[0].node.Label, int64(0), built[0].meta, lastMod)
+	edgeRows := sqlmock.NewRows([]string{"src_id", "dst_id", "kind"})
+	mock.ExpectQuery(selNodesIdx).WithArgs("agent", "w1").WillReturnRows(nodeRows)
+	mock.ExpectQuery(selEdges).WithArgs("agent", "w1").WillReturnRows(edgeRows)
+
+	_, err := x.Reindex(context.Background(), "agent:w1")
+	if err == nil || !strings.Contains(err.Error(), "read agent file") || !strings.Contains(err.Error(), "transient s3 read failure") {
+		t.Fatalf("Reindex error = %v, want wrapped transient read failure", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("Reindex must abort before rewriteScope: unmet/unexpected SQL: %v", err)
+	}
+}
+
+// TestIndexerReindexProbeFailurePreservesRows is the PowerContext twin: a
+// failing family probe aborts Reindex before rewriteScope instead of letting
+// the family contribute zero nodes and deleting the old projection.
+func TestIndexerReindexProbeFailurePreservesRows(t *testing.T) {
+	db, mock := newMockDB(t)
+	oldMeta := `{"pc_scope_id":"pc-p1","family":"profile","artifact_id":"p-1","node_scope":"project:p1","group":"profile"}`
+	nodeRows := sqlmock.NewRows([]string{"node_id", "kind", "path", "title", "version", "meta", "updated_at"})
+	nodeRows.AddRow("profile/p-1", "profile", "profile/p-1", "Old Profile", int64(0), oldMeta, testNow)
+	edgeRows := sqlmock.NewRows([]string{"src_id", "dst_id", "kind"}).
+		AddRow("profile/p-1", "handoff/h-1", "reference")
+	mock.ExpectQuery(selNodesIdx).WithArgs("project", "p1").WillReturnRows(nodeRows)
+	mock.ExpectQuery(selEdges).WithArgs("project", "p1").WillReturnRows(edgeRows)
+	mock.ExpectQuery(selPCAnchors).WithArgs("project", "p1").
+		WillReturnRows(sqlmock.NewRows([]string{"pc_scope_id"}).AddRow("pc-p1"))
+	probe := &fakePCProbe{pageErrs: map[string]error{"skill": errors.New("pc transient outage")}}
+	x := &Indexer{DB: db, PC: probe, Log: testLog(), Now: func() time.Time { return testNow }}
+
+	_, err := x.Reindex(context.Background(), "project:p1")
+	if err == nil || !strings.Contains(err.Error(), "probe powercontext family skill") || !strings.Contains(err.Error(), "pc transient outage") {
+		t.Fatalf("Reindex error = %v, want wrapped probe failure", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("Reindex must abort before rewriteScope: unmet/unexpected SQL: %v", err)
 	}
 }
 

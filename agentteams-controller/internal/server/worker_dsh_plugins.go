@@ -159,12 +159,18 @@ type dshPluginHandler struct {
 	tasks     map[string]*dshPluginTask
 	lastPrune time.Time
 
-	// patchLocks holds one *sync.Mutex per worker name. Both config write
-	// endpoints (plugin config and entry config) rewrite the whole
-	// cordis.patch.yml file, so their read-modify-write must be serialized
-	// per worker or concurrent saves clobber each other's entries. The zero
-	// value is ready to use.
+	// patchLocks holds one *sync.Mutex per worker name. Every writer that
+	// rewrites the whole cordis.patch.yml file (the two config PUT
+	// endpoints and the enable/disable operation) must hold this lock
+	// across its read-modify-write, or concurrent saves clobber each
+	// other's entries. The zero value is ready to use.
 	patchLocks sync.Map
+
+	// patchWrites counts in-flight config PUTs per worker. It is guarded
+	// by tasksMu and read by the operation busy gate, so a config save and
+	// an install/remove/enable/disable operation cannot interleave their
+	// container and OSS writes. The map is bounded by in-flight writes.
+	patchWrites map[string]int
 }
 
 type dshPluginTask struct {
@@ -183,12 +189,13 @@ type dshPluginTask struct {
 // in embedded mode — matching how lifecycle_handler resolves its backend).
 func NewDshPluginsHandler(c client.Client, namespace, kubeMode string, ac *audit.Client, store dshPluginStore, reg *backend.Registry) *dshPluginHandler {
 	h := &dshPluginHandler{
-		client:    c,
-		namespace: namespace,
-		kubeMode:  kubeMode,
-		audit:     ac,
-		store:     store,
-		tasks:     map[string]*dshPluginTask{},
+		client:      c,
+		namespace:   namespace,
+		kubeMode:    kubeMode,
+		audit:       ac,
+		store:       store,
+		tasks:       map[string]*dshPluginTask{},
+		patchWrites: map[string]int{},
 	}
 	h.execBackend = func(ctx context.Context, _ string) (dshPluginExecer, error) {
 		if reg == nil {
@@ -554,6 +561,11 @@ func (h *dshPluginHandler) PutPluginConfig(w http.ResponseWriter, r *http.Reques
 		httputil.WriteError(w, http.StatusBadRequest, "invalid plugin name")
 		return
 	}
+	if !h.beginPatchWrite(name) {
+		httputil.WriteError(w, http.StatusConflict, "a DSH plugin operation is already running for this worker")
+		return
+	}
+	defer h.endPatchWrite(name)
 	if err := h.upsertDshPatchEntry(r.Context(), eb, name, req.Plugin, req.Config); err != nil {
 		status := http.StatusBadGateway
 		switch {
@@ -637,6 +649,35 @@ func (h *dshPluginHandler) patchWriteLock(name string) *sync.Mutex {
 	return value.(*sync.Mutex)
 }
 
+// beginPatchWrite reserves the worker's config-write gate. It checks the
+// operation busy gate under tasksMu, so an operation cannot start between
+// the check and the reservation (StartOperation checks patchWrites under the
+// same mutex). On success the caller must call endPatchWrite.
+func (h *dshPluginHandler) beginPatchWrite(name string) bool {
+	h.tasksMu.Lock()
+	defer h.tasksMu.Unlock()
+	for _, t := range h.tasks {
+		if (t.state == "running" || t.state == "restarting") && t.worker == name {
+			return false
+		}
+	}
+	if h.patchWrites == nil {
+		h.patchWrites = map[string]int{}
+	}
+	h.patchWrites[name]++
+	return true
+}
+
+func (h *dshPluginHandler) endPatchWrite(name string) {
+	h.tasksMu.Lock()
+	defer h.tasksMu.Unlock()
+	if h.patchWrites[name] <= 1 {
+		delete(h.patchWrites, name)
+		return
+	}
+	h.patchWrites[name]--
+}
+
 // StartOperation serves POST /api/v1/workers/{name}/dsh-plugins/operations.
 func (h *dshPluginHandler) StartOperation(w http.ResponseWriter, r *http.Request) {
 	eb, _, ok := h.dshPluginScope(w, r, r.PathValue("name"))
@@ -709,6 +750,11 @@ func (h *dshPluginHandler) StartOperation(w http.ResponseWriter, r *http.Request
 			httputil.WriteError(w, http.StatusConflict, "a DSH plugin operation is already running for this worker")
 			return
 		}
+	}
+	if h.patchWrites[name] > 0 {
+		h.tasksMu.Unlock()
+		httputil.WriteError(w, http.StatusConflict, "a DSH configuration write is in progress for this worker")
+		return
 	}
 	h.pruneTasksLocked()
 	taskID := newDshPluginTaskID()
@@ -835,10 +881,11 @@ func (h *dshPluginHandler) runOperation(name string, eb dshPluginExecer, taskID,
 // of the profile's cordis.patch.yml — the loader patch/disable layer
 // DSH's own plugin-manager tool writes through writePluginEnabled. There
 // is no CLI verb for the operation (dsh plugin forwards to pnpm), so the
-// controller writes the file directly; the busy gate is the
-// serialization layer, because a running headless DSH process never
-// mutates profile files (the same reasoning that lets the CLI operations
-// run without a DSH-side lock competitor).
+// controller writes the file directly. The per-worker patch lock
+// serializes the write with the config PUTs, while the operation busy
+// gate keeps an install/remove operation from interleaving with a save.
+// A running headless DSH process never mutates profile files, so there
+// is no DSH-side lock competitor.
 //
 // Semantics mirror the DSH implementation, restricted to id-addressed
 // overrides:
@@ -858,6 +905,12 @@ func (h *dshPluginHandler) runOperation(name string, eb dshPluginExecer, taskID,
 // do not survive a round-trip; the file is machine-managed by design and
 // the inventory endpoint exposes patchLayerRaw for inspection.
 func (h *dshPluginHandler) togglePluginLayer(ctx context.Context, name string, eb dshPluginExecer, action, id string) (string, bool, int) {
+	// Serialize with the config PUTs: all patch-layer writers do the same
+	// read-modify-write of cordis.patch.yml, so they share this lock.
+	lock := h.patchWriteLock(name)
+	lock.Lock()
+	defer lock.Unlock()
+
 	// Read the current patch layer. The worker name must be set inside
 	// the container (dshProfileDirShell's empty default would yield a
 	// bogus path) and the profile directory must exist — a worker that
@@ -949,6 +1002,17 @@ func (h *dshPluginHandler) togglePluginLayer(ctx context.Context, name string, e
 	}
 	if exit != 0 {
 		return "write patch layer failed (exit " + strconv.Itoa(exit) + "): " + combined, false, exit
+	}
+	// Persist the same document to OSS, the copy the worker entrypoint
+	// restores at start; config PUTs use the same key and contract. The
+	// container and OSS writes are sequential, not transactional: an OSS
+	// failure leaves the container file changed and fails the operation
+	// before the apply-restart.
+	if h.store == nil {
+		return "config store unavailable", false, -1
+	}
+	if err := h.store.PutObject(ctx, "agents/"+name+"/runtime/dsh/profile-patch.yml", newYAML); err != nil {
+		return "persist patch layer failed: " + err.Error(), false, -1
 	}
 	return "cordis.patch.yml " + action + " applied for " + id + " (effective at the apply-restart)", true, 0
 }

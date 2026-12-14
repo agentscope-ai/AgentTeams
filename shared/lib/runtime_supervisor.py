@@ -40,6 +40,12 @@ def main():
         os.environ['AGENTTEAMS_LOG_NATIVE_EVENTS'] = '1'
         os.environ['AGENTTEAMS_OTEL_RUNTIME'] = runtime
     os.environ['AGENTTEAMS_LOG_AGENT_NAME'] = name
+    # Standalone workers have no controller to project the TeamHarness runtime
+    # config; point the runtime at the file the init scripts materialize when
+    # present so team-scoped endpoints resolve without a restart.
+    _rh_cfg = '/root/agentteams-fs/agents/' + name + '/.teamharness/runtime.json'
+    if os.path.exists(_rh_cfg):
+        os.environ['TEAMHARNESS_RUNTIME_CONFIG'] = _rh_cfg
     os.environ['AGENTTEAMS_BOOT_ID'] = uuid.uuid4().hex
     # The supervisor owns the entire native process tree for this start.
     # Every tool child inherits this fence; it is unrelated to outbox leases.
@@ -61,6 +67,10 @@ def main():
         ready_dir = tempfile.TemporaryDirectory(prefix="agentteams-supervisor-")
         ready_path = Path(ready_dir.name) / "recovery-scanned"
         os.environ["AGENTTEAMS_SUPERVISOR_READY_FILE"] = str(ready_path)
+        # Per-process marker written by the native Matrix channel as soon as its
+        # sync consumer is live. A fixed Controller path would survive a restart
+        # and read as a stale ready; this path cannot.
+        os.environ["AGENTTEAMS_MATRIX_CHANNEL_READY_FILE"] = str(Path(ready_dir.name) / "matrix-channel-ready")
     event('startup.begin')
     started = time.monotonic()
     try:
@@ -74,6 +84,11 @@ def main():
         from worker_handoff import SupervisorHandoff
         handoff = SupervisorHandoff(runtime, child, ready_path)
         threading.Thread(target=handoff.monitor, daemon=True).start()
+        # Report Matrix sync readiness once the Harness has scanned its recovery
+        # backlog; the Controller gates task handoff on it (#1819 R1/R2).
+        from matrix_sync_ready import monitor as monitor_matrix_sync_ready
+        threading.Thread(target=monitor_matrix_sync_ready,
+                         args=(child, ready_path, name), daemon=True).start()
     def monitor():
         runtime = os.environ['AGENTTEAMS_LOG_RUNTIME']
         from harness_health import readiness

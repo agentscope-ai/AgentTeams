@@ -168,14 +168,18 @@ type WorkerResponse struct {
 	LastActiveAt      string                     `json:"lastActiveAt,omitempty"`
 	// AgentStatus is the runtime task-level state reported by the worker
 	// heartbeat: "idle" / "running" / "disabled"; empty = not reported.
-	AgentStatus      string            `json:"agentStatus,omitempty"`
-	RunningTaskCount *int              `json:"runningTaskCount,omitempty"`
-	LastRunAt        string            `json:"lastRunAt,omitempty"`
-	LastFinishAt     string            `json:"lastFinishAt,omitempty"`
-	SkillWarnings    []string          `json:"skillWarnings,omitempty"`
-	ExposedPorts     []ExposedPortInfo `json:"exposedPorts,omitempty"`
-	Team             string            `json:"team,omitempty"`
-	Role             string            `json:"role,omitempty"`
+	AgentStatus      string   `json:"agentStatus,omitempty"`
+	RunningTaskCount *int     `json:"runningTaskCount,omitempty"`
+	LastRunAt        string   `json:"lastRunAt,omitempty"`
+	LastFinishAt     string   `json:"lastFinishAt,omitempty"`
+	SkillWarnings    []string `json:"skillWarnings,omitempty"`
+	// MatrixSyncReady reports that the Harness's Matrix sync consumer is live
+	// for the current runtime start; legacy runtimes never set it.
+	MatrixSyncReady   bool              `json:"matrixSyncReady,omitempty"`
+	MatrixSyncReadyAt string            `json:"matrixSyncReadyAt,omitempty"`
+	ExposedPorts      []ExposedPortInfo `json:"exposedPorts,omitempty"`
+	Team              string            `json:"team,omitempty"`
+	Role              string            `json:"role,omitempty"`
 }
 
 type ExposedPortInfo struct {
@@ -271,6 +275,8 @@ type WorkerStatusView struct {
 	SkillHotReload            bool     `json:"skillHotReload,omitempty"`
 	AutonomousChecksAvailable *bool    `json:"autonomousChecksAvailable,omitempty"`
 	SkillWarnings             []string `json:"skillWarnings,omitempty"`
+	MatrixSyncReady           bool     `json:"matrixSyncReady,omitempty"`
+	MatrixSyncReadyAt         string   `json:"matrixSyncReadyAt,omitempty"`
 	Name                      string   `json:"name"`
 	WorkerName                string   `json:"workerName,omitempty"`
 	Phase                     string   `json:"phase"`
@@ -292,6 +298,8 @@ type WorkerStatusView struct {
 type WorkerSpecStatusView struct {
 	SkillHotReload               bool              `json:"skillHotReload,omitempty"`
 	SkillWarnings                []string          `json:"skillWarnings,omitempty"`
+	MatrixSyncReady              bool              `json:"matrixSyncReady,omitempty"`
+	MatrixSyncReadyAt            string            `json:"matrixSyncReadyAt,omitempty"`
 	AutonomousChecksAvailable    *bool             `json:"autonomousChecksAvailable,omitempty"`
 	AutonomousChecksEvery        string            `json:"autonomousChecksEvery,omitempty"`
 	AutonomousChecksEnabled      *bool             `json:"autonomousChecksEnabled,omitempty"`
@@ -404,6 +412,8 @@ func (r WorkerResponse) StatusView() WorkerStatusView {
 		LastRunAt:                 r.LastRunAt,
 		LastFinishAt:              r.LastFinishAt,
 		SkillWarnings:             r.SkillWarnings,
+		MatrixSyncReady:           r.MatrixSyncReady,
+		MatrixSyncReadyAt:         r.MatrixSyncReadyAt,
 		Team:                      r.Team,
 		Role:                      r.Role,
 	}
@@ -458,6 +468,8 @@ func (r WorkerResponse) SpecStatusView() WorkerSpecStatusView {
 		LastRunAt:                    r.LastRunAt,
 		LastFinishAt:                 r.LastFinishAt,
 		SkillWarnings:                r.SkillWarnings,
+		MatrixSyncReady:              r.MatrixSyncReady,
+		MatrixSyncReadyAt:            r.MatrixSyncReadyAt,
 		ExposedPorts:                 r.ExposedPorts,
 		Team:                         r.Team,
 		Role:                         r.Role,

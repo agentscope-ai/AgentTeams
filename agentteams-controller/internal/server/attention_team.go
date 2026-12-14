@@ -68,8 +68,14 @@ type teamAttentionRow struct {
 	Resolution  *string                `json:"resolution"`
 	Freeform    bool                   `json:"freeform"`
 	Notified    *teamAttentionNotified `json:"notified"`
-	RoomID      string                 `json:"roomId"`
-	URL         string                 `json:"url"`
+	// NMH is the optional machine-readable NMH envelope stored on the
+	// record (TeamHarness request_attention nmh); NMHLock is the task-level
+	// terminal lock marker (task meta nmhLock) on every row of that task.
+	// Both are passed through verbatim — the writer owns them.
+	NMH     map[string]any `json:"nmh,omitempty"`
+	NMHLock map[string]any `json:"nmhLock,omitempty"`
+	RoomID  string         `json:"roomId"`
+	URL     string         `json:"url"`
 }
 
 // GetTeamAttention reads questions directly from tasks in the authorized team.
@@ -192,6 +198,12 @@ func taskAttentionRows(raw map[string]any, team, taskID string, now time.Time) [
 	if roomID == "" {
 		roomID = str(raw["roomId"])
 	}
+	// The NMH terminal lock is task-level (written by the terminal
+	// request_attention close), so every row of this task reports it.
+	nmhLock := attentionNMH(raw["nmhLock"])
+	if nmhLock == nil {
+		nmhLock = attentionNMH(raw["nmh_lock"])
+	}
 
 	rows := make([]teamAttentionRow, 0, len(list))
 	for _, entry := range list {
@@ -223,6 +235,8 @@ func taskAttentionRows(raw map[string]any, team, taskID string, now time.Time) [
 			Resolution:  optionalString(m["resolution"]),
 			Freeform:    m["freeform"] == true,
 			Notified:    teamAttentionNotifiedFrom(m["notification_log"]),
+			NMH:         attentionNMH(m["nmh"]),
+			NMHLock:     nmhLock,
 			RoomID:      roomID,
 			URL:         "/tasks/" + taskID,
 		}

@@ -181,3 +181,29 @@ func TestSecureInputPreservesExistingConnectionAndHidesFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestSecureInputDisplay(t *testing.T) {
+	s := newSecureInputs(&gatewayAssets{})
+	spec := map[string]any{"recipient": siAdmin.MatrixUserID, "name": "fresh", "provider": "github"}
+	for _, bad := range []map[string]string{
+		{"title": strings.Repeat("密", 65)}, {"label": "a\nb"}, {"description": "hidden\u202etext"},
+		{"endpoint": "https://elsewhere.invalid"}, {"type": "text"}, {"value": "prefilled"},
+	} {
+		spec["display"] = bad
+		if w := siCall(s, siManager, "POST", "", "", spec); w.Code != 400 {
+			t.Errorf("accepted %v: %d", bad, w.Code)
+		}
+	}
+	spec["display"] = map[string]string{"title": "  开启团队协作  ", "description": "用于团队授权", "label": "访问令牌", "placeholder": "粘贴令牌", "submitLabel": "保存授权"}
+	w := siCall(s, siManager, "POST", "", "", spec)
+	if w.Code != 201 {
+		t.Fatal(w.Code, w.Body)
+	}
+	id := textField(decodeObject(w.Body.Bytes())["id"])
+	w = siCall(s, siAdmin, "GET", id, "", nil)
+	view := decodeObject(w.Body.Bytes())
+	display := object(view["display"])
+	if display["title"] != "开启团队协作" || display["label"] != "访问令牌" || display["placeholder"] != "粘贴令牌" || display["submitLabel"] != "保存授权" || display["description"] != "用于团队授权" || view["endpoint"] != "https://api.githubcopilot.com/mcp/" {
+		t.Fatal(display)
+	}
+}

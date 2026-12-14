@@ -116,13 +116,18 @@ func gatewayCmd() *cobra.Command {
 }
 
 func secureInputCmd() *cobra.Command {
-	var recipient, model string
+	var recipient, model, title, description, label, placeholder, submitLabel string
 	cmd := &cobra.Command{
 		Use:   "secure-input <bailian|openai|github> <connection-name>",
 		Short: "Request a private Dashboard credential card for a Matrix administrator",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			spec := map[string]string{"recipient": recipient, "provider": args[0], "name": args[1], "model": model}
+			spec := map[string]any{
+				"recipient": recipient, "provider": args[0], "name": args[1], "model": model,
+				"display": map[string]string{
+					"title": title, "description": description, "label": label, "placeholder": placeholder, "submitLabel": submitLabel,
+				},
+			}
 			var result struct {
 				ID string `json:"id"`
 			}
@@ -138,6 +143,11 @@ func secureInputCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&recipient, "recipient", "", "Verified Matrix ID of requesting administrator")
 	cmd.Flags().StringVar(&model, "model", "", "Required upstream model ID for model connections")
+	cmd.Flags().StringVar(&title, "title", "", "Card title")
+	cmd.Flags().StringVar(&description, "description", "", "Explain what the credential is for")
+	cmd.Flags().StringVar(&label, "label", "", "Secret field label")
+	cmd.Flags().StringVar(&placeholder, "placeholder", "", "Hint for the empty secret field")
+	cmd.Flags().StringVar(&submitLabel, "submit-label", "", "Submit button text")
 	_ = cmd.MarkFlagRequired("recipient")
 	return cmd
 }

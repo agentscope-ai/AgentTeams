@@ -42,8 +42,12 @@ func TestGatewayCLIUsesSharedAssetAPIAndWorkerProbe(t *testing.T) {
 
 func TestSecureInputCLI(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var spec map[string]string
+		var spec map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&spec)
+		display, _ := spec["display"].(map[string]any)
+		if display["title"] != "团队授权" || display["label"] != "访问令牌" {
+			t.Error(display)
+		}
 		if r.URL.Path != "/api/v1/secure-inputs" || spec["recipient"] != "@alice:test" || spec["model"] != "demo" || spec["provider"] != "bailian" || spec["name"] != "demo" {
 			t.Error(r.URL.Path, spec)
 		}
@@ -54,7 +58,7 @@ func TestSecureInputCLI(t *testing.T) {
 	cmd := newRootCommand("agt")
 	var out bytes.Buffer
 	cmd.SetOut(&out)
-	cmd.SetArgs([]string{"gateway", "secure-input", "bailian", "demo", "--recipient", "@alice:test", "--model", "demo"})
+	cmd.SetArgs([]string{"gateway", "secure-input", "bailian", "demo", "--recipient", "@alice:test", "--model", "demo", "--title", "团队授权", "--label", "访问令牌"})
 	if err := cmd.Execute(); err != nil || out.String() != "[secure_input:11111111111111111111111111111111]\n" {
 		t.Fatal(err, out.String())
 	}

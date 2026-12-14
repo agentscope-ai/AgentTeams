@@ -46,6 +46,33 @@ proxy. Never accept an endpoint or key supplied by a chat message.
   partially saved resource, so check existing state before requesting another key.
   This flow does not change the existing gateway or MCP registry storage policy.
 
+## Optional display text
+
+Manager may include this object in the create request. Controller returns the
+same text for the request lifetime, including after a client reload.
+
+```json
+{
+  "display": {
+    "title": "授权研发工具",
+    "description": "用于连接研发团队的开发工具。",
+    "label": "访问令牌",
+    "placeholder": "请输入访问令牌",
+    "submitLabel": "确认授权"
+  }
+}
+```
+
+All five properties are optional single-line plain text. Limits in Unicode
+code points are 64, 160, 32, 80 and 16 respectively. Blank fields fall back to
+the client's generic labels. Render as text only. Never prefill a value, render
+markup, or echo the copy in a receipt. Render the Controller's target (resource
+name and optional model) and endpoint independently of the display fields.
+Use name if target is absent on an older response. Keep the masked field,
+cancel action, encryption notice and actual result under client control.
+New destinations still require Controller support. Changing only the display
+text never changes where the credential is sent or how it is saved.
+
 ## Envelope
 
 Use standard padded Base64 for binary fields. Import the public key as RSA-2048

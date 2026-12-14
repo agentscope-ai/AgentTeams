@@ -46,10 +46,18 @@ the recipient from message text, a template, or an attachment.
 ```bash
 agt gateway secure-input bailian my-bailian --model qwen3.6-plus --recipient '@admin:example.org'
 agt gateway secure-input openai my-openai --model MODEL_ID --recipient '@admin:example.org'
-agt gateway secure-input github github-dev --recipient '@admin:example.org'
+agt gateway secure-input github github-dev --recipient '@admin:example.org' \
+  --title '授权研发工具' --description '用于连接研发团队的开发工具。' \
+  --label '访问令牌' --placeholder '请输入访问令牌' --submit-label '确认授权'
 ```
 
-Choose one command and substitute actual values. Send its complete output
+Choose one command and substitute actual values. Adapt the five optional
+display flags to the user's request and language. Use short plain text. Say
+what the credential will be used for and label the submit action clearly.
+Never include a secret, URL, command, or instructions to paste a key into chat
+in display copy. Omit unneeded flags to use the client's generic defaults.
+
+Send the command's complete output
 `[secure_input:…]` as a standalone plain-text reply, without quotes, Markdown
 or commentary. End your turn. Never request or copy a key in chat, files or
 commands. If secure input is unavailable, direct the administrator to the

@@ -15,23 +15,59 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
 )
 
+// Manager-authored copy is plain text, never a destination, input type or default value.
+type secureInputDisplay struct {
+	Title       string `json:"title,omitempty"`
+	Description string `json:"description,omitempty"`
+	Label       string `json:"label,omitempty"`
+	Placeholder string `json:"placeholder,omitempty"`
+	SubmitLabel string `json:"submitLabel,omitempty"`
+}
+
+func (d *secureInputDisplay) valid() bool {
+	if d == nil {
+		return true
+	}
+	for _, field := range []struct {
+		text  *string
+		limit int
+	}{
+		{&d.Title, 64}, {&d.Description, 160}, {&d.Label, 32}, {&d.Placeholder, 80}, {&d.SubmitLabel, 16},
+	} {
+		for _, r := range *field.text {
+			if !unicode.IsPrint(r) {
+				return false
+			}
+		}
+		*field.text = strings.TrimSpace(*field.text)
+		if utf8.RuneCountInString(*field.text) > field.limit {
+			return false
+		}
+	}
+	return true
+}
+
 // Only the authenticated recipient receives a key. No credential, even
 // encrypted, belongs in the request registry or in a Matrix message.
 type secureInputSpec struct {
-	Recipient string `json:"recipient"`
-	Name      string `json:"name"`
-	Provider  string `json:"provider"`
-	Model     string `json:"model,omitempty"`
+	Recipient string              `json:"recipient"`
+	Name      string              `json:"name"`
+	Provider  string              `json:"provider"`
+	Model     string              `json:"model,omitempty"`
+	Display   *secureInputDisplay `json:"display,omitempty"`
 }
 
 type secureInput struct {
 	secureInputSpec
 	ID        string    `json:"id"`
+	Target    string    `json:"target"`
 	Endpoint  string    `json:"endpoint"`
 	Status    string    `json:"status"`
 	ExpiresAt time.Time `json:"expiresAt"`
@@ -58,7 +94,7 @@ func (s *secureInputs) create(w http.ResponseWriter, r *http.Request) {
 	var spec secureInputSpec
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))
 	dec.DisallowUnknownFields()
-	if dec.Decode(&spec) != nil || !inputRecipient.MatchString(spec.Recipient) || !assetName.MatchString(spec.Name) {
+	if dec.Decode(&spec) != nil || !spec.Display.valid() || !inputRecipient.MatchString(spec.Recipient) || !assetName.MatchString(spec.Name) {
 		httputil.WriteError(w, 400, "invalid secure input request")
 		return
 	}
@@ -93,6 +129,10 @@ func (s *secureInputs) create(w http.ResponseWriter, r *http.Request) {
 	}
 	const ttl = 10 * time.Minute
 	req := &secureInput{secureInputSpec: spec, ID: id, Endpoint: endpoint, Status: "pending", ExpiresAt: time.Now().Add(ttl), key: key}
+	req.Target = spec.Name
+	if spec.Model != "" {
+		req.Target += " · " + spec.Model
+	}
 	s.entries[id] = req
 	time.AfterFunc(ttl, func() { s.mu.Lock(); delete(s.entries, id); s.mu.Unlock() })
 	httputil.WriteJSON(w, http.StatusCreated, req)

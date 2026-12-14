@@ -1,4 +1,4 @@
--- 0005: knowledge_edges - the derived index (drop/rebuild allowed).
+-- 0034: knowledge_edges - the derived index (drop/rebuild allowed).
 -- Anchor identity references pc_anchors; both endpoints live in the same
 -- anchor (scope-local graph).
 CREATE TABLE IF NOT EXISTS knowledge_edges (

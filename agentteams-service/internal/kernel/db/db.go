@@ -25,13 +25,14 @@ const (
 )
 
 // Pools holds one *sql.DB per schema. Work and Cfg are optional: nil when
-// the task/config module is disabled.
+// the task/config module is disabled. There is no mem pool: D127 gives the
+// mem schema to PowerContext, which opens it with its own SQLAlchemy URL
+// (POWERCONTEXT_SERVER_DATABASE_*), not with a kernel DSN.
 type Pools struct {
 	Res  *sql.DB
 	Ops  *sql.DB
 	Work *sql.DB
 	Cfg  *sql.DB
-	Mem  *sql.DB
 }
 
 // Open opens one schema pool: validate the DSN, apply pool parameters, then
@@ -79,12 +80,6 @@ func SchemaOf(dsn string) (string, error) {
 }
 
 func OpenAll(ctx context.Context, resDSN, opsDSN, workDSN, cfgDSN string) (*Pools, error) {
-	return OpenAllWithMem(ctx, resDSN, opsDSN, workDSN, cfgDSN, "")
-}
-
-// OpenAllWithMem also opens the optional mem schema (PowerContext anchor
-// registry) when memDSN is set.
-func OpenAllWithMem(ctx context.Context, resDSN, opsDSN, workDSN, cfgDSN, memDSN string) (*Pools, error) {
 	res, err := Open(ctx, resDSN)
 	if err != nil {
 		return nil, fmt.Errorf("res: %w", err)
@@ -107,12 +102,6 @@ func OpenAllWithMem(ctx context.Context, resDSN, opsDSN, workDSN, cfgDSN, memDSN
 		if pools.Cfg, err = Open(ctx, cfgDSN); err != nil {
 			closeAll()
 			return nil, fmt.Errorf("cfg: %w", err)
-		}
-	}
-	if memDSN != "" {
-		if pools.Mem, err = Open(ctx, memDSN); err != nil {
-			closeAll()
-			return nil, fmt.Errorf("mem: %w", err)
 		}
 	}
 	return pools, nil

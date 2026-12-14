@@ -16,7 +16,7 @@ import (
 //
 // Read-only cursor over memory_outbox.seq ascending. The consumer tracks its
 // own cursor; this handler never mutates state (published_at/attempts are
-// reported verbatim). Mounted only when the mem pool is wired.
+// reported verbatim). Mounted only when the ops pool is wired.
 const (
 	DefaultEventsLimit = 20
 	MaxEventsLimit     = 200
@@ -44,7 +44,7 @@ type EventsResponse struct {
 	NextAfterSeq int64             `json:"next_after_seq"`
 }
 
-// EventsHandler serves the memory outbox cursor. DB is the mem-schema pool.
+// EventsHandler serves the memory outbox cursor. DB is the ops-schema pool.
 type EventsHandler struct {
 	DB *sql.DB
 }

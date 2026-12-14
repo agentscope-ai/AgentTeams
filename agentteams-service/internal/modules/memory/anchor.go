@@ -6,8 +6,8 @@
 // is a service module). This package owns no server routes and no boot
 // wiring; the HTTP face lives in internal/modules/memory/gateway and content
 // operations are mapped onto the powercontext module proxy there. The platform
-// (meta) tables this domain owns live in the service `mem` schema and are
-// applied by the service migration runner (migrations/mem), never by a
+// (meta) tables this domain owns live in the service `ops` schema (D127)
+// and are applied by the service migration runner (migrations/ops), never by a
 // package-local migration line.
 //
 // The anchor registry stays in internal/modules/anchors (table pc_anchors):

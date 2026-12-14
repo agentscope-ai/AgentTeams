@@ -36,10 +36,9 @@ internal/modules/knowledge/ W4 Knowledge API: 6 frozen /api/v1/knowledge routes 
 internal/modules/memory/  internal memory gateway (/internal/v1/mem), PowerContext content mapping, outbox/events cursor
 internal/modules/task/      task module (TaskForge): /internal/v1 task API; owns the work schema (D81)
 migrations/res                  forward-only DDL (0001 frozen; 0002+ R2 additions)
-migrations/ops                  forward-only DDL (0001-0005, 0024-0029)
+migrations/ops                  forward-only DDL (0001-0005, 0024-0029, 0030-0037 platform memory/KG metadata per D127)
 migrations/work                 forward-only DDL (0001-0055; task module line, incl. folded workflow DDL)
 migrations/cfg                  forward-only DDL (0001-0012; config models namespace)
-migrations/mem                  forward-only DDL (0001-0008; anchor registry, memory domain, derived knowledge tables)
 operations/workers.json          operation manifest (CLI/Skill generator input)
 deploy/higress/routes.yaml       five-route split (never public: /internal/v1)
 test/integration                 real-DB tests (build tag integration)
@@ -65,8 +64,22 @@ YAML file. No DSN default and no sample credential exists in code.
 | `OUTBOX_INTERVAL` | `5s` | dispatcher poll |
 | `LOG_LEVEL` | `info` | debug / info / warn / error |
 | `SHUTDOWN_TIMEOUT` | `15s` | bounds HTTP drain + module stop |
-| `MEM_DSN` | empty | optional mem-schema DSN; required for the memory gateway and DB-backed knowledge |
-| `MEMORY_GATEWAY_ENABLED` | `false` | mount the internal memory gateway under `/internal/v1/mem`; requires `MEM_DSN` and a non-empty `CLAIMS_SECRET` (boot validation fails otherwise). Content operations use the PowerContext module proxy when `POWERCONTEXT_ENABLED` and `POWERCONTEXT_PROXY_ENABLED` are set; without it they answer an honest 503. |
+| `POWERCONTEXT_ENABLED` | `true` | start the PowerContext module; PC is the default memory service (D8) |
+| `POWERCONTEXT_PROXY_ENABLED` | `true` | mount the exact internal PC proxy; requires `POWERCONTEXT_ENABLED` |
+| `POWERCONTEXT_REQUIRE_ACTOR` | `false` | require `X-AT-Actor-*` and anchor-scope match |
+| `POWERCONTEXT_DIR` | `/opt/agentteams/powercontext` | adapter.py directory shipped in the image |
+| `POWERCONTEXT_PYTHON` | `/usr/local/bin/python3` | absolute Python for the pinned PC runtime |
+| `POWERCONTEXT_SOCKET` | `/run/agentteams/modules/powercontext/powercontext.sock` | PC UDS path |
+| `MEMORY_GATEWAY_ENABLED` | `false` | mount the internal memory gateway under `/internal/v1/mem`; requires `OPS_DSN` and a non-empty `CLAIMS_SECRET` (boot validation fails otherwise). Content operations use the PowerContext module proxy when `POWERCONTEXT_ENABLED` and `POWERCONTEXT_PROXY_ENABLED` are set; without it they answer an honest 503. The `mem` schema is PowerContext's own database (D127); the service never opens a `MEM_DSN`. |
+
+The PC database uses PowerContext's own env, not a service DSN:
+`POWERCONTEXT_SERVER_DATABASE_KIND` (the image sets `oceanbase`; `sqlite` is
+rejected when the service is enabled) and `POWERCONTEXT_SERVER_DATABASE_URL`
+(`mysql+aoceanbase://.../mem?charset=utf8mb4`, same seekdb/OceanBase instance
+as the service; D52/D127). `POWERCONTEXT_HOME` (image: `/data/powercontext`)
+must be writable local disk/PVC for PC's cursor key and plugin state. See
+`docs/POWERCONTEXT-MODULE.md` for the deployment matrix and the offline PC
+`db-migrate` path.
 
 > **Deployment prerequisite**: the store runs `workers` + `ops.outbox` +
 > `ops.audit_events` in **one** transaction on the res pool (a `*sql.Tx` is

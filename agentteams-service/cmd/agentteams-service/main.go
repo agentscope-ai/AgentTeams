@@ -148,7 +148,7 @@ func run(args []string) int {
 		lg.Info("ops schema", "schema", opsSchema)
 	}
 
-	pools, err := db.OpenAllWithMem(ctx, cfg.ResDSN, cfg.OpsDSN, cfg.WorkDSN, cfg.CfgDSN, cfg.MemDSN)
+	pools, err := db.OpenAll(ctx, cfg.ResDSN, cfg.OpsDSN, cfg.WorkDSN, cfg.CfgDSN)
 	if err != nil {
 		lg.Error("open database pools", "err", err)
 		return 1
@@ -185,7 +185,7 @@ func run(args []string) int {
 		}
 	}()
 
-	if err := db.MigrateAllWithMem(ctx, cfg.ResDSN, cfg.OpsDSN, cfg.WorkDSN, cfg.CfgDSN, cfg.MemDSN, cfg.ServiceID, lg); err != nil {
+	if err := db.MigrateAll(ctx, cfg.ResDSN, cfg.OpsDSN, cfg.WorkDSN, cfg.CfgDSN, cfg.ServiceID, lg); err != nil {
 		lg.Error("run migrations", "err", err)
 		return 1
 	}
@@ -404,8 +404,8 @@ func run(args []string) int {
 		})
 	}
 	var anchorStore *anchors.Store
-	if pools.Mem != nil {
-		anchorStore = &anchors.Store{DB: pools.Mem}
+	if pools.Ops != nil {
+		anchorStore = &anchors.Store{DB: pools.Ops}
 		anchorHandler := &anchors.Handler{Store: anchorStore}
 		api.Mount("POST /internal/v1/mem/anchors", internalAuth(http.HandlerFunc(anchorHandler.UpsertHTTP)))
 		api.Mount("GET /internal/v1/mem/anchors-by-scope/{pc_scope_id}", internalAuth(http.HandlerFunc(anchorHandler.ByScopeHTTP)))
@@ -414,7 +414,7 @@ func run(args []string) int {
 		// The content backend is the PowerContext module proxy when that proxy
 		// is mounted; otherwise operations answer an honest 503 from the
 		// unwired backend. Disabled by default; config validation requires the
-		// mem DSN and a non-empty claims secret when it is enabled.
+		// ops DSN and a non-empty claims secret when it is enabled.
 		if cfg.MemoryGatewayEnabled {
 			if cfg.ClaimsSecret == "" {
 				lg.Warn("refusing to mount memory gateway", "reason", "claims secret is empty")
@@ -430,7 +430,7 @@ func run(args []string) int {
 					}
 				}
 				gw, err := gateway.New(gateway.Config{
-					Backend: backend, Registry: anchorStore, Meta: gateway.NewOutboxStore(meta.NewMySQL(pools.Mem)),
+					Backend: backend, Registry: anchorStore, Meta: gateway.NewOutboxStore(meta.NewMySQL(pools.Ops)),
 					BearerToken: cfg.InternalToken, ClaimsAudience: cfg.ClaimsAudience,
 					ClaimsSecret: cfg.ClaimsSecret, ClaimsSecretPrevious: cfg.ClaimsSecretPrevious,
 				})
@@ -445,7 +445,7 @@ func run(args []string) int {
 	}
 	if cfg.PowerContextProxyEnabled {
 		if anchorStore == nil {
-			lg.Warn("refusing to mount PowerContext proxy", "reason", "proxy enabled but mem schema/anchor registry unavailable")
+			lg.Warn("refusing to mount PowerContext proxy", "reason", "proxy enabled but the anchor registry (ops schema) is unavailable")
 		} else {
 			pcProxy := &powercontext.Proxy{
 				Socket: cfg.PowerContextSocket, ScopeGuard: anchorStore,
@@ -529,7 +529,7 @@ func run(args []string) int {
 	// The internal mux also exists for the MFGraph proxy when neither the task
 	// nor the config module is configured: the proxy still needs the bearer +
 	// claims guards and the subtree mount.
-	if pools.Work != nil || pools.Cfg != nil || cfg.MFGraphEnabled || pools.Mem != nil {
+	if pools.Work != nil || pools.Cfg != nil || cfg.MFGraphEnabled || pools.Ops != nil {
 		internalMux := http.NewServeMux()
 		// Controller-gateway knowledge face: same handlers as the public API,
 		// mounted behind the internal bearer + HMAC claims guard. The patterns are
@@ -683,10 +683,10 @@ func run(args []string) int {
 			lg.Info("mfgraph module events endpoint mounted", "path", "GET /internal/v1/modules/mfgraph/events")
 		}
 		// Memory outbox cursor: same internal-mux gating as the mfgraph events
-		// endpoint. Mounted only when the mem pool is wired; no mem DSN means
-		// the route is absent (no pool access, no goroutine).
-		if pools.Mem != nil {
-			internalMux.HandleFunc("GET /internal/v1/modules/memory/events", (&gateway.EventsHandler{DB: pools.Mem}).ServeHTTP)
+		// endpoint. Platform memory metadata lives in ops (D127); the mem
+		// schema belongs to PowerContext.
+		if pools.Ops != nil {
+			internalMux.HandleFunc("GET /internal/v1/modules/memory/events", (&gateway.EventsHandler{DB: pools.Ops}).ServeHTTP)
 			lg.Info("memory events endpoint mounted", "path", "GET /internal/v1/modules/memory/events")
 		}
 		if pools.Cfg != nil {

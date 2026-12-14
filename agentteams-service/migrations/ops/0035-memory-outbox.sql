@@ -1,4 +1,4 @@
--- 0006: memory_outbox - the memory domain event log, written in the same
+-- 0035: memory_outbox - the memory domain event log, written in the same
 -- transaction as the business write (meta.Store.Tx). Readers cursor on seq;
 -- published_at IS NULL means pending. Domain-unique table per module
 -- convention (task_outbox / module_outbox live in their own schemas).

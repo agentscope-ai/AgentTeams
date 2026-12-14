@@ -1,4 +1,4 @@
--- 0008: memory_export_jobs - async export job state; the blob goes to the
+-- 0037: memory_export_jobs - async export job state; the blob goes to the
 -- object store, never into the database.
 CREATE TABLE IF NOT EXISTS memory_export_jobs (
   id BIGINT AUTO_INCREMENT PRIMARY KEY,

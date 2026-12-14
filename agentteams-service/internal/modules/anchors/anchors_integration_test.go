@@ -13,16 +13,16 @@ import (
 )
 
 func TestStoreIntegration(t *testing.T) {
-	dsn := os.Getenv("AGENTTEAMS_TEST_MEM_DSN")
+	dsn := os.Getenv("AGENTTEAMS_TEST_OPS_DSN")
 	if dsn == "" {
-		t.Skip("AGENTTEAMS_TEST_MEM_DSN not set")
+		t.Skip("AGENTTEAMS_TEST_OPS_DSN not set")
 	}
 	db, err := sql.Open("mysql", dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	raw, err := migrations.SQL(migrations.MemSQL, "mem", "0001-pc-anchors.sql")
+	raw, err := migrations.SQL(migrations.OpsSQL, "ops", "0030-pc-anchors.sql")
 	if err != nil {
 		t.Fatal(err)
 	}

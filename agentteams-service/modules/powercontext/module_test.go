@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -47,5 +48,15 @@ func TestModuleInitValidation(t *testing.T) {
 	m = &Module{Dir: ".", Python: "python3", Socket: "/tmp/x.sock"}
 	if err := m.Init(context.Background()); err == nil {
 		t.Fatal("relative python accepted")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "adapter.py"), []byte("pass\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	m = &Module{Dir: dir, Python: filepath.Join(dir, "missing-python"), Socket: filepath.Join(dir, "pc.sock")}
+	if err := m.Init(context.Background()); err == nil {
+		t.Fatal("missing python accepted")
+	} else if !strings.Contains(err.Error(), "python") {
+		t.Fatalf("missing python error = %v", err)
 	}
 }

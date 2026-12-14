@@ -200,6 +200,14 @@ func (b *WorkerEnvBuilder) applyClusterDefaults(env map[string]string) {
 	if b.defaults.NacosAuthType != "" {
 		env["NACOS_AUTH_TYPE"] = b.defaults.NacosAuthType
 	}
+	// Coding CLIs are installed at runtime with npm, after the entrypoint
+	// has moved HOME. The image build-time NPM_REGISTRY arg is therefore
+	// invisible to those installs; a deployment-level registry reaches
+	// both controller-exec installs and the in-worker bridge through the
+	// container environment.
+	if b.defaults.NPMRegistry != "" {
+		env["NPM_CONFIG_REGISTRY"] = b.defaults.NPMRegistry
+	}
 }
 
 // valueOrPlaceholder returns v if non-empty, otherwise a harmless placeholder.

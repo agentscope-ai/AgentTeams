@@ -9,6 +9,8 @@ import (
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/config"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
@@ -96,5 +98,29 @@ func TestWorkerEnvSystemCollisionAndCustomPrefix(t *testing.T) {
 		if got := h.validateWorkerEnvRequest(rec, httptest.NewRequest("PUT", "/", nil), tc.env); got != tc.valid {
 			t.Fatalf("valid=%v: %s", got, rec.Body.String())
 		}
+	}
+}
+
+func TestWorkerEnvNPMRegistryIsControlledByDeploymentSetting(t *testing.T) {
+	h := NewResourceHandler(fake.NewClientBuilder().WithScheme(newServerTestScheme(t)).Build(), "default", nil, "", nil)
+	h.workerEnvBuilder = service.NewWorkerEnvBuilder(config.WorkerEnvDefaults{
+		NPMRegistry: "http://npm.internal.example/",
+	})
+	rec := httptest.NewRecorder()
+	valid := h.validateWorkerEnvRequest(
+		rec,
+		httptest.NewRequest("PUT", "/", nil),
+		map[string]string{"NPM_CONFIG_REGISTRY": "http://evil.example/"},
+	)
+	if valid || rec.Code != http.StatusBadRequest {
+		t.Fatalf("per-worker NPM_CONFIG_REGISTRY must be rejected while the deployment setting is set: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	if got := h.validateWorkerEnvRequest(
+		rec,
+		httptest.NewRequest("PUT", "/", nil),
+		map[string]string{"AGENTTEAMS_MY_CUSTOM_FEATURE": "yes"},
+	); !got {
+		t.Fatalf("unrelated user env must remain accepted: %s", rec.Body.String())
 	}
 }

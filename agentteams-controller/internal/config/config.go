@@ -255,6 +255,15 @@ type WorkerEnvDefaults struct {
 	// Sourced from NACOS_AUTH_TYPE.
 	// Typical value: "sts-agentteams".
 	NacosAuthType string
+
+	// NPMRegistry is propagated to workers and managers as
+	// NPM_CONFIG_REGISTRY. Sourced from AGENTTEAMS_NPM_REGISTRY.
+	// Worker containers change HOME at runtime, so the image build-time
+	// NPM_REGISTRY arg / /root/.npmrc does not apply to coding-CLI
+	// installs; this deployment-level value is what routes runtime npm
+	// traffic (controller exec installs and the worker bridge) to an
+	// internal registry mirror or offline-capable registry.
+	NPMRegistry string
 }
 
 type managerSpecEnv struct {
@@ -461,6 +470,7 @@ func LoadConfig() *Config {
 			CMSWorkspace:      os.Getenv("AGENTTEAMS_CMS_WORKSPACE"),
 			SkillsAPIURL:      envOrDefault("SKILLS_API_URL", os.Getenv("AGENTTEAMS_SKILLS_API_URL")),
 			NacosAuthType:     os.Getenv("NACOS_AUTH_TYPE"),
+			NPMRegistry:       strings.TrimSpace(os.Getenv("AGENTTEAMS_NPM_REGISTRY")),
 		},
 	}
 
@@ -905,6 +915,7 @@ func (c *Config) ManagerAgentEnv() map[string]string {
 	setIfNonEmpty("AGENTTEAMS_EMBEDDING_MODEL", c.EmbeddingModel)
 	setIfNonEmpty("AGENTTEAMS_LLM_PROVIDER", c.LLMProvider)
 	setIfNonEmpty("AGENTTEAMS_LLM_API_KEY", c.LLMAPIKey)
+	setIfNonEmpty("NPM_CONFIG_REGISTRY", c.WorkerEnv.NPMRegistry)
 	if c.AIStreamIdleTimeoutSeconds > 0 {
 		env["AGENTTEAMS_AI_STREAM_IDLE_TIMEOUT_SECONDS"] = strconv.Itoa(c.AIStreamIdleTimeoutSeconds)
 	}

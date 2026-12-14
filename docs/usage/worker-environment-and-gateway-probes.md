@@ -12,6 +12,23 @@ Environment values are administrator-level configuration, not a secret vault. Wo
 
 Environment changes reuse the existing container specification reconciliation: a managed Docker container is recreated and may interrupt current tasks. Persistent workspace data is retained. An accepted API update does not prove the replacement container is ready. Remote, unmanaged workers require their operator to update the process environment separately.
 
+## Internal npm registry for coding CLIs
+
+Qwen Code, OpenCode, and Qoder are installed inside workers at runtime with `npm install -g`. The worker entrypoint changes `HOME`, so the image build-time `NPM_REGISTRY` argument (which only writes `/root/.npmrc`) does not apply to those runtime installs. Configure one deployment-level mirror on the controller instead:
+
+```bash
+AGENTTEAMS_NPM_REGISTRY=http://npm.internal.example/
+```
+
+For Helm, put it under the controller env map, for example
+`controller.env.AGENTTEAMS_NPM_REGISTRY=http://npm.internal.example/`.
+
+The controller injects `NPM_CONFIG_REGISTRY` into every Worker and Manager container environment. It is a system key: while this deployment-level value is set, Worker create/update requests cannot override it per worker. Both the controller Coding CLI install path and the worker-side QwenPaw qwen-code-bridge install path inherit it. Before offering a CLI version in the UI, mirror that exact version plus its dependency and platform packages (for example the OpenCode platform package and Qoder dependency closure); npm still resolves versions and optional platform packages from the mirror. Recreate the worker container after changing the value.
+
+For a fully offline worker without an npm mirror, the qwen-code-bridge plugin additionally supports per-CLI offline bundles (a `.zip` containing a verified npm cache for the target platform, built by `qwenpaw/plugins/qwen-code-bridge/scripts/build-offline-bundle.py`) installed through its upload endpoint. This is a secondary path; the registry mirror is the primary, recommended deployment model.
+
+Preinstalling a fixed CLI version while building a custom worker image remains a baseline alternative. It needs no runtime registry but ties CLI versions to the image; the Coding CLI probe also falls back to `PATH` for such image-global binaries.
+
 ## Gateway probes
 
 `POST /api/v1/workers/{name}/gateway-probe` accepts one of:

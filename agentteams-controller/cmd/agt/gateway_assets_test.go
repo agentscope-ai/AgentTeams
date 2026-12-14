@@ -58,8 +58,13 @@ func TestSecureInputCLI(t *testing.T) {
 	cmd := newRootCommand("agt")
 	var out bytes.Buffer
 	cmd.SetOut(&out)
+	var hint bytes.Buffer
+	cmd.SetErr(&hint)
 	cmd.SetArgs([]string{"gateway", "secure-input", "bailian", "demo", "--recipient", "@alice:test", "--model", "demo", "--title", "团队授权", "--label", "访问令牌"})
 	if err := cmd.Execute(); err != nil || out.String() != "[secure_input:11111111111111111111111111111111]\n" {
 		t.Fatal(err, out.String())
+	}
+	if !bytes.Contains(hint.Bytes(), []byte("not delivered")) {
+		t.Fatal("missing delivery instructions")
 	}
 }

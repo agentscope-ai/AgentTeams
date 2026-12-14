@@ -137,6 +137,7 @@ func secureInputCmd() *cobra.Command {
 			if len(result.ID) != 32 {
 				return fmt.Errorf("invalid secure input response")
 			}
+			fmt.Fprintln(cmd.ErrOrStderr(), "Request created but not delivered. To display the card, reply with ONLY the next line in this private Manager chat, without Markdown or explanation:")
 			fmt.Fprintf(cmd.OutOrStdout(), "[secure_input:%s]\n", result.ID)
 			return nil
 		},

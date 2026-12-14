@@ -194,7 +194,8 @@ assert(manager_prompt.include?("control-plane"), "manager prompt must state the 
 skills = manifest.fetch("skills")
 expected_skills = {
   "manager" => {
-    "resource-management" => %w[manager]
+    "resource-management" => %w[manager],
+    "gateway-management" => %w[manager]
   },
   "agent" => {
     "task-diagnosis" => %w[leader manager],

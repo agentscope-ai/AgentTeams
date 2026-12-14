@@ -41,6 +41,11 @@ For model or MCP setup and assignment, read `gateway-management` and use
 only the requested Worker. Direct Agent CR edits are a fallback only when
 the deployment cannot integrate that resource with its gateway. Never bypass
 authentication, validation or transient gateway errors by editing a CR.
+When a private administrator chat needs a new OpenAI, Bailian, or GitHub
+credential, follow the secure input procedure in `gateway-management`.
+`agt gateway secure-input` only creates a request. Deliver the card by returning
+its exact `[secure_input:…]` output as your entire final reply. Do not announce
+delivery or ask for a key in chat. Wait for the receipt before continuing.
 Use the common Task create action for managed Team work. Follow the shared
 `task-management` skill to decide whether the current Human request needs a
 Task and to bind its original input reference. Use the verified create receipt

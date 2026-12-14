@@ -143,8 +143,10 @@ func TestSecureInputExactlyOnce(t *testing.T) {
 func TestSecureInputRejectsUntrustedRequest(t *testing.T) {
 	s := newSecureInputs(&gatewayAssets{})
 	spec := map[string]string{"name": "fresh", "provider": "github", "recipient": "@alice:test"}
-	if w := siCall(s, siAdmin, "POST", "", "", spec); w.Code != 403 {
-		t.Fatal(w.Code)
+	for _, other := range []auth.CallerIdentity{siAdmin, {Role: auth.RoleWorker}} {
+		if w := siCall(s, other, "POST", "", "", spec); w.Code != 403 {
+			t.Fatal(w.Code)
+		}
 	}
 	spec["endpoint"] = "https://untrusted.invalid"
 	if w := siCall(s, siManager, "POST", "", "", spec); w.Code != 400 {

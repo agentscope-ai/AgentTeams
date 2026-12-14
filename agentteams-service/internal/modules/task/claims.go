@@ -1,0 +1,129 @@
+package task
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Claims is the controller -> service caller identity carried on the wire.
+// The header names and canonical string match the controller taskforge
+// client so both sides sign the same bytes.
+type Claims struct {
+	ActorType  string
+	ActorID    string
+	OnBehalfOf string
+	TeamID     string
+	RequestID  string
+	TraceID    string
+	TokenJTI   string
+	IssuedAt   int64
+	// Human mirrors the controller's X-Atf-Human attestation (privileged
+	// human caller: Human CR permissionLevel 1). Signed in the v2
+	// canonical; false keeps the legacy canonical byte-identical so
+	// mixed-version rollouts keep validating.
+	Human bool
+}
+
+// Canonical is the signed byte string (v1 line format; v2 when the
+// privileged-human attestation is present).
+func (c Claims) Canonical() string {
+	if c.Human {
+		return fmt.Sprintf("v2\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%d\ntrue",
+			c.ActorType, c.ActorID, c.OnBehalfOf, c.TeamID, c.RequestID, c.TraceID, c.TokenJTI, c.IssuedAt)
+	}
+	return fmt.Sprintf("v1\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%d",
+		c.ActorType, c.ActorID, c.OnBehalfOf, c.TeamID, c.RequestID, c.TraceID, c.TokenJTI, c.IssuedAt)
+}
+
+// Sign returns the lowercase hex HMAC-SHA256 of the canonical claims.
+func Sign(secret string, c Claims) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = mac.Write([]byte(c.Canonical()))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+var (
+	// ErrClaims marks a missing or invalid claims header set.
+	ErrClaims = errors.New("task: invalid caller claims")
+	// ErrClaimsExpired marks claims outside the clock window.
+	ErrClaimsExpired = errors.New("task: claims expired")
+)
+
+// ClaimsFromHeader parses and verifies the X-Atf-* headers.
+func ClaimsFromHeader(secret string, now time.Time, h http.Header) (Claims, error) {
+	issued, err := strconv.ParseInt(h.Get("X-Atf-Issued-At"), 10, 64)
+	if err != nil {
+		return Claims{}, fmt.Errorf("%w: bad issued-at", ErrClaims)
+	}
+	c := Claims{
+		ActorType:  h.Get("X-Atf-Actor-Type"),
+		ActorID:    h.Get("X-Atf-Actor"),
+		OnBehalfOf: h.Get("X-Atf-On-Behalf-Of"),
+		TeamID:     h.Get("X-Atf-Team"),
+		RequestID:  h.Get("X-Request-Id"),
+		TraceID:    h.Get("X-Trace-Id"),
+		TokenJTI:   h.Get("X-Atf-Token-Jti"),
+		IssuedAt:   issued,
+		Human:      h.Get("X-Atf-Human") == "1",
+	}
+	if strings.ContainsAny(c.ActorType+c.ActorID+c.OnBehalfOf+c.TeamID+c.RequestID+c.TraceID+c.TokenJTI, "\r\n") {
+		return Claims{}, fmt.Errorf("%w: newline in claims", ErrClaims)
+	}
+	if c.ActorID == "" {
+		return Claims{}, fmt.Errorf("%w: missing actor", ErrClaims)
+	}
+	got := h.Get("X-Atf-Signature")
+	if !hmac.Equal([]byte(Sign(secret, c)), []byte(got)) {
+		return Claims{}, fmt.Errorf("%w: bad signature", ErrClaims)
+	}
+	delta := now.Unix() - c.IssuedAt
+	if delta > 60 || delta < -60 {
+		return Claims{}, ErrClaimsExpired
+	}
+	return c, nil
+}
+
+// BearerGuard requires the shared bearer token (constant time), the auth
+// shape the controller gateway uses when it forwards task calls.
+func BearerGuard(token string, next http.Handler) http.Handler {
+	want := "Bearer " + token
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if token == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte(want)) != 1 {
+			writeTaskError(w, errUnauthenticated)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// errUnauthenticated maps to 401 in writeTaskError.
+var errUnauthenticated = errors.New("task: unauthenticated")
+
+// ClaimsGuard verifies the caller claims and then serves next. A nil now
+// uses time.Now.
+func ClaimsGuard(secret string, now func() time.Time, next http.Handler) http.Handler {
+	if now == nil {
+		now = time.Now
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := ClaimsFromHeader(secret, now(), r.Header); err != nil {
+			status := http.StatusUnauthorized
+			if errors.Is(err, ErrClaimsExpired) {
+				status = http.StatusUnauthorized
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(`{"error":{"code":"unauthenticated","message":"invalid caller claims"}}`))
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}

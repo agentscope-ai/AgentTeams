@@ -346,8 +346,6 @@ func (p *Proxy) softDelete(r *http.Request, name string) {
 		"worker", name, "request_id", requestID(r))
 }
 
-// --- transport helpers ---
-
 // target builds ControllerURL + /api/v1/workers/{name} + the original query.
 func (p *Proxy) target(name, rawQuery string) string {
 	u := strings.TrimRight(p.ControllerURL, "/") + "/api/v1/workers/" + url.PathEscape(name)
@@ -394,8 +392,6 @@ func writeUpstream(w http.ResponseWriter, up *upstreamResponse) {
 func writeUpstreamUnavailable(w http.ResponseWriter, message string) {
 	httputil.WriteError(w, http.StatusBadGateway, httputil.CodeUpstreamUnavailable, message)
 }
-
-// --- audit / identity helpers ---
 
 // proxyAuditMeta builds the ops.audit_events context for a proxied write.
 // The actor is the token-review identity on the request context; when the

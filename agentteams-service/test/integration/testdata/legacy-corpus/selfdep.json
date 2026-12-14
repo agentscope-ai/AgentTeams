@@ -1,0 +1,14 @@
+{
+  "project_id": "proj-self",
+  "title": "Self",
+  "tasks": [
+    {
+      "task_id": "s1",
+      "title": "S1",
+      "status": "pending",
+      "depends_on": [
+        "s1"
+      ]
+    }
+  ]
+}

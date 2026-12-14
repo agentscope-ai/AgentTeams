@@ -9,12 +9,19 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" \
     -o /out/agentteams-service ./cmd/agentteams-service
+# U5-2: the supervised task module binary. The kernel supervisor spawns it
+# when AGENTTEAMS_SERVICE_TASKFORGE_SUPERVISED=true; the default
+# AGENTTEAMS_SERVICE_TASKFORGE_BIN=taskforge resolves to this image path
+# via PATH.
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" \
+    -o /out/taskforge ./cmd/taskforge
 
 # Runtime stage: static binary, non-root, no shell tooling.
 FROM alpine:3.20
 RUN apk add --no-cache ca-certificates \
     && adduser -D -u 10001 -h /nonexistent -s /sbin/nologin app
 COPY --from=build /out/agentteams-service /usr/local/bin/agentteams-service
+COPY --from=build /out/taskforge /usr/local/bin/taskforge
 USER app
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/agentteams-service"]

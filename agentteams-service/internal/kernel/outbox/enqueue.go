@@ -14,6 +14,8 @@ import (
 	"fmt"
 	"strconv"
 	"time"
+
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/opsqual"
 )
 
 // Event is one pending controller instruction.
@@ -60,7 +62,15 @@ func IdemKey(workerName string, generation int64, eventType, incarnation string)
 // insertSQL inserts the outbox row with the column set the dispatcher
 // consumes. status/attempts start at pending/0; next_attempt_at,
 // last_error and published_at stay NULL.
-const insertSQL = "INSERT INTO ops.outbox (event_id, idem_key, worker_name, generation, event_type, destination, payload_json, status, attempts, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+//
+// The table is qualified through opsqual (the OPS_DSN schema) so the row
+// lands in the schema the dispatcher polls (dispatcher.go). A hardcoded
+// schema literal would strand rows where the dispatcher never looks
+// whenever the ops schema is not named "ops" (BUG-2, found by the
+// fresh-schema e2e: provision stuck pending).
+func insertSQL() string {
+	return "INSERT INTO " + opsqual.Table("outbox") + " (event_id, idem_key, worker_name, generation, event_type, destination, payload_json, status, attempts, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+}
 
 // Enqueue inserts one outbox row through tx. The caller owns the
 // transaction: a business row and its outbox event commit or roll back
@@ -82,7 +92,7 @@ func Enqueue(ctx context.Context, tx *sql.Tx, ev Event, now time.Time) error {
 		destination = "controller"
 	}
 	ts := now.UTC()
-	if _, err := tx.ExecContext(ctx, insertSQL,
+	if _, err := tx.ExecContext(ctx, insertSQL(),
 		eventID,
 		IdemKey(ev.WorkerName, ev.Generation, ev.EventType, ev.Incarnation),
 		ev.WorkerName,

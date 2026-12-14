@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/opsqual"
 )
 
 // Event is one service audit record. Empty optional fields are stored as
@@ -38,7 +40,11 @@ const sourceService = "service"
 
 // insertSQL names every column. trace_id is inserted as NULL: the service
 // audit model does not carry a trace id yet (the column stays nullable).
-const insertSQL = "INSERT INTO ops.audit_events (request_id, trace_id, actor_type, actor_id, on_behalf_of_type, on_behalf_of_id, team_uid, project_uid, task_id, action, resource_version, decision, deny_reason, before_digest, after_digest, source, token_jti, client, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+// The schema qualifier follows the configured OPS_DSN schema (opsqual),
+// never a hardcoded literal.
+func insertSQL() string {
+	return "INSERT INTO " + opsqual.Table("audit_events") + " (request_id, trace_id, actor_type, actor_id, on_behalf_of_type, on_behalf_of_id, team_uid, project_uid, task_id, action, resource_version, decision, deny_reason, before_digest, after_digest, source, token_jti, client, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+}
 
 // Record inserts one audit row through tx so it commits or rolls back with
 // the mutation it describes.
@@ -54,7 +60,7 @@ func Record(ctx context.Context, tx *sql.Tx, e Event, now time.Time) error {
 	// bytes). These values include client-controlled input (X-Request-Id,
 	// User-Agent); without the cut a long header would make the business
 	// transaction fail with 1406 and turn a create into a 500.
-	if _, err := tx.ExecContext(ctx, insertSQL,
+	if _, err := tx.ExecContext(ctx, insertSQL(),
 		cut(e.RequestID, 128),
 		nil, // trace_id
 		cut(e.ActorType, 16),

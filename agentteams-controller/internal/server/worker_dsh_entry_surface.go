@@ -92,9 +92,18 @@ func dshEntrySchemaFields(def map[string]any) ([]string, dshEntryFieldTypes) {
 		if name == "" || dshEntryCredentialFields[name] {
 			continue
 		}
-		fields = append(fields, name)
+		t := ""
 		if prop, ok := raw.(map[string]any); ok {
-			types[name] = dshSchemaPlainType(prop)
+			t = dshSchemaPlainType(prop)
+		}
+		// A field whose only declared type is null is a dead/removed slot
+		// (e.g. agent-loop.agents): never offer it as writable.
+		if t == "null" {
+			continue
+		}
+		fields = append(fields, name)
+		if t != "" {
+			types[name] = t
 		}
 	}
 	sort.Strings(fields)

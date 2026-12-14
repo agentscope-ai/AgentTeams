@@ -295,6 +295,18 @@ func (a *Authorizer) authorizeHuman(caller *CallerIdentity, req AuthzRequest) er
 		}
 		return deny(caller, req)
 
+	case "knowledge":
+		// Unified knowledge scopes (GET /api/v1/knowledge/*): the service
+		// knowledge module owns the scope ACL and answers out-of-scope reads
+		// as 404 (it filters L2/L3 human scopes). The controller must not
+		// pre-deny these reads or L2 callers never reach that check. Reindex
+		// (ActionUpdate) is maintenance and stays L1 (Admin/Manager only, who
+		// bypass this switch), so every other role is denied here.
+		if req.Action == ActionGet || req.Action == ActionList {
+			return nil
+		}
+		return deny(caller, req)
+
 	default:
 		return deny(caller, req)
 	}
@@ -374,6 +386,15 @@ func (a *Authorizer) authorizeTeamLeader(caller *CallerIdentity, req AuthzReques
 		}
 		return deny(caller, req)
 
+	case "knowledge":
+		// Unified knowledge scopes: team leaders read their team's scopes.
+		// The service knowledge ACL filters (hides out-of-scope as 404);
+		// reindex remains L1-only.
+		if req.Action == ActionGet || req.Action == ActionList {
+			return nil
+		}
+		return deny(caller, req)
+
 	default:
 		return deny(caller, req)
 	}
@@ -422,7 +443,23 @@ func (a *Authorizer) authorizeWorker(caller *CallerIdentity, req AuthzRequest) e
 		}
 		return deny(caller, req)
 
-	case "task-meta":
+	case "knowledge":
+		// Unified knowledge scopes: a worker reads its own agent scope (the
+		// service knowledge ACL enforces ownership and hides other scopes as
+		// 404); reindex remains L1-only.
+		if req.Action == ActionGet || req.Action == ActionList {
+			return nil
+		}
+		return deny(caller, req)
+
+	case "project-meta", "task-meta":
+		// The two record writes opened to workers (#1402 project meta,
+		// #1471 task meta): committing through the controller's strict
+		// conditional endpoints (PUT /api/v1/projects/{id}/meta,
+		// PUT /api/v1/tasks/{id}/meta). requireSameTeam rejects team-less
+		// workers here; team EQUALITY is enforced in the handler — the
+		// middleware cannot resolve record -> team, so ResourceTeam is empty
+		// and the check would otherwise short-circuit.
 		//
 		if req.Action == ActionUpdate || req.Action == ActionGet {
 			return a.requireSameTeam(caller, req)

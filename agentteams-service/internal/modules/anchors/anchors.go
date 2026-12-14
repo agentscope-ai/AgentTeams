@@ -15,6 +15,15 @@ import (
 
 type Type string
 
+// Valid reports whether t is one of the four AgentTeams anchor types.
+func (t Type) Valid() bool {
+	switch t {
+	case Human, Team, Agent, Project:
+		return true
+	}
+	return false
+}
+
 const (
 	Human   Type = "human"
 	Team    Type = "team"
@@ -33,9 +42,7 @@ type Anchor struct {
 }
 
 func (a Anchor) Validate() error {
-	switch a.Type {
-	case Human, Team, Agent, Project:
-	default:
+	if !a.Type.Valid() {
 		return fmt.Errorf("invalid anchor_type %q", a.Type)
 	}
 	if strings.TrimSpace(a.ID) == "" || len(a.ID) > 191 {
@@ -126,6 +133,30 @@ FROM pc_anchors WHERE anchor_type=? AND anchor_id=?`, string(t), id).
 	}
 	a.Capabilities = caps.String
 	return a, nil
+}
+
+// List returns every registered anchor ordered by (type, id). It backs the
+// L1 inventory read path of the memory gateway; the rows are the single
+// pc_anchors registry, not a second source.
+func (s *Store) List(ctx context.Context) ([]Anchor, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+SELECT anchor_type, anchor_id, pc_scope_id, backend_kind, capabilities_json, created_at, updated_at
+FROM pc_anchors ORDER BY anchor_type, anchor_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Anchor
+	for rows.Next() {
+		var a Anchor
+		var caps sql.NullString
+		if err := rows.Scan(&a.Type, &a.ID, &a.PCScopeID, &a.BackendKind, &caps, &a.CreatedAt, &a.UpdatedAt); err != nil {
+			return nil, err
+		}
+		a.Capabilities = caps.String
+		out = append(out, a)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) ScopeFor(ctx context.Context, t Type, id string) (string, error) {

@@ -50,6 +50,8 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/anchors"
 	cfgmod "github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/config"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/knowledge"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/memory/gateway"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/memory/meta"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/resources"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/selfupdate"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/task"
@@ -403,8 +405,40 @@ func run(args []string) int {
 		anchorStore = &anchors.Store{DB: pools.Mem}
 		anchorHandler := &anchors.Handler{Store: anchorStore}
 		api.Mount("POST /internal/v1/mem/anchors", internalAuth(http.HandlerFunc(anchorHandler.UpsertHTTP)))
-		api.Mount("GET /internal/v1/mem/anchors/by-scope/{pc_scope_id}", internalAuth(http.HandlerFunc(anchorHandler.ByScopeHTTP)))
+		api.Mount("GET /internal/v1/mem/anchors-by-scope/{pc_scope_id}", internalAuth(http.HandlerFunc(anchorHandler.ByScopeHTTP)))
 		api.Mount("GET /internal/v1/mem/anchors/{anchor_type}/{anchor_id}", internalAuth(http.HandlerFunc(anchorHandler.GetHTTP)))
+		// Memory gateway: internal face only, with actor claims authorization.
+		// The content backend is the PowerContext module proxy when that proxy
+		// is mounted; otherwise operations answer an honest 503 from the
+		// unwired backend. Disabled by default; config validation requires the
+		// mem DSN and a non-empty claims secret when it is enabled.
+		if cfg.MemoryGatewayEnabled {
+			if cfg.ClaimsSecret == "" {
+				lg.Warn("refusing to mount memory gateway", "reason", "claims secret is empty")
+			} else {
+				backend := gateway.Backend(gateway.NewUnwiredBackend("powercontext proxy is disabled"))
+				if cfg.PowerContextProxyEnabled {
+					if base, err := gateway.LoopbackBaseURL(cfg.ListenAddr, gateway.Prefix); err != nil {
+						lg.Warn("memory gateway content backend stays unwired", "reason", err.Error())
+					} else {
+						backend = gateway.NewPCProxyBackend(gateway.PCProxyConfig{
+							BaseURL: base, Token: cfg.InternalToken, Scopes: anchorStore,
+						})
+					}
+				}
+				gw, err := gateway.New(gateway.Config{
+					Backend: backend, Registry: anchorStore, Meta: gateway.NewOutboxStore(meta.NewMySQL(pools.Mem)),
+					BearerToken: cfg.InternalToken, ClaimsAudience: cfg.ClaimsAudience,
+					ClaimsSecret: cfg.ClaimsSecret, ClaimsSecretPrevious: cfg.ClaimsSecretPrevious,
+				})
+				if err != nil {
+					lg.Warn("refusing to mount memory gateway", "reason", err.Error())
+				} else {
+					gw.Mount(api)
+					lg.Info("memory gateway mounted", "prefix", gateway.Prefix)
+				}
+			}
+		}
 	}
 	if cfg.PowerContextProxyEnabled {
 		if anchorStore == nil {
@@ -492,7 +526,7 @@ func run(args []string) int {
 	// The internal mux also exists for the MFGraph proxy when neither the task
 	// nor the config module is configured: the proxy still needs the bearer +
 	// claims guards and the subtree mount.
-	if pools.Work != nil || pools.Cfg != nil || cfg.MFGraphEnabled {
+	if pools.Work != nil || pools.Cfg != nil || cfg.MFGraphEnabled || pools.Mem != nil {
 		internalMux := http.NewServeMux()
 		// Controller-gateway knowledge face: same handlers as the public API,
 		// mounted behind the internal bearer + HMAC claims guard. The patterns are
@@ -644,6 +678,13 @@ func run(args []string) int {
 		if mfgraphRuntime != nil && pools.Ops != nil {
 			internalMux.HandleFunc("GET /internal/v1/modules/mfgraph/events", (&mfgraphEventsHandler{db: pools.Ops}).ServeHTTP)
 			lg.Info("mfgraph module events endpoint mounted", "path", "GET /internal/v1/modules/mfgraph/events")
+		}
+		// Memory outbox cursor: same internal-mux gating as the mfgraph events
+		// endpoint. Mounted only when the mem pool is wired; no mem DSN means
+		// the route is absent (no pool access, no goroutine).
+		if pools.Mem != nil {
+			internalMux.HandleFunc("GET /internal/v1/modules/memory/events", (&gateway.EventsHandler{DB: pools.Mem}).ServeHTTP)
+			lg.Info("memory events endpoint mounted", "path", "GET /internal/v1/modules/memory/events")
 		}
 		if pools.Cfg != nil {
 			cfgHandler := &cfgmod.Handler{Store: cfgmod.NewStore(pools.Cfg)}

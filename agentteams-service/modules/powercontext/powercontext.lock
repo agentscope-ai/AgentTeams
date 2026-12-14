@@ -1,9 +1,13 @@
 # Pinned PowerContext upstream for the service adapter bundle.
 # Update only with a wheel/sha256 rebuild and a smoke run.
-# 2026-11-17: PowerContext v1.5.2 released (PyPI, contains #2585) — pin switched
-# from the master commit 1cb0e75d to the official release wheel (D116: 正式
-# release 后把依赖从 git 切到 PyPI wheel；adapter/契约不变).
-source = "pypi:powercontext==1.5.2"
-version = "1.5.2"
+# 2026-12-14: PowerContext v1.6.3 released (PyPI, tag ae0c2418) — first-enable
+# pin. v1.6.3 managed DB schema is v1_6_3; an existing v1_6_0 DB needs the
+# offline `powercontext server db-migrate plan/apply/verify` path (the current
+# service stack has no PC DB yet, so the first mem database is created at v1_6_3).
+# The service adapter/allowlist contract was revalidated against the 1.6.3
+# OpenAPI (memory/handoff/context routes unchanged; Atomic Memory replace now
+# documents 409 invalid_memory_state for non-active artifacts).
+source = "pypi:powercontext==1.6.3"
+version = "1.6.3"
 requires_python = ">=3.11,<4.0"
-artifact_sha256 = "091abe721cba7e7bc3a7304b934e166370aa9f8ed2428102d60791f877838875"
+artifact_sha256 = "d12235e49f0c023a8f202f10301115d8eef37cb7c3d7c113b93a75277086ce86"

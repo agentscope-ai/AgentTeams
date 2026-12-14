@@ -7,7 +7,7 @@
 // actor -> anchor authorization, the anchor first-write registration and the
 // same-transaction outbox event; it never persists content itself.
 //
-// Content mapping (verified against the pinned PowerContext 1.5.2 wheel): one
+// Content mapping (verified against the pinned PowerContext 1.6.3 wheel): one
 // platform memory entry is one PowerContext Atomic Memory artifact of family
 // "atomic-memory".
 //
@@ -498,6 +498,20 @@ func (b *PCProxyBackend) Replace(ctx context.Context, a memory.Anchor, id string
 	scope, err := b.scope(ctx, a)
 	if err != nil {
 		return memory.Entry{}, err
+	}
+	// PowerContext 1.6.3 allows a raw PUT on a forgotten artifact and
+	// documents 409 invalid_memory_state for merged/retired ones. The platform
+	// contract says forgotten entries do not exist for Replace, and the state
+	// read is the only way to distinguish a forgotten tombstone (platform
+	// revision N+1, PC content revision N) from a stale content revision:
+	// return ErrNotFound before the revision check rather than leaking a CAS
+	// conflict.
+	st, err := b.getState(ctx, scope, id)
+	if err != nil {
+		return memory.Entry{}, err
+	}
+	if st.State != "active" {
+		return memory.Entry{}, memory.ErrNotFound
 	}
 	head, _, err := b.getArtifact(ctx, scope, id)
 	if err != nil {

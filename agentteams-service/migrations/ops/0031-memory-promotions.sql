@@ -1,6 +1,6 @@
--- 0002: memory_promotions - promotion audit trail (reserved; no writer yet).
+-- 0031: memory_promotions - promotion audit trail (reserved; no writer yet).
 -- The anchor identity reuses the pc_anchors registry (anchor_type +
--- anchor_id, 0001-pc-anchors.sql): memory keeps no second anchor table
+-- anchor_id, 0030-pc-anchors.sql): memory keeps no second anchor table
 -- and no cross-schema/cross-table FK (D52). Forward-only.
 CREATE TABLE IF NOT EXISTS memory_promotions (
   id BIGINT AUTO_INCREMENT PRIMARY KEY,

@@ -10,7 +10,10 @@
 //	      0008-team-rooms.sql (R2 schema slice; APIs arrive separately)
 //	ops/  → ops schema (owned by the kernel):
 //	      0001-outbox.sql, 0002-audit-events.sql,
-//	      0003-idempotency-keys.sql, 0004-upgrade-leases.sql
+//	      0003-idempotency-keys.sql, 0004-upgrade-leases.sql, ...
+//	      0030..0037 platform memory/knowledge metadata (D127):
+//	      pc_anchors, memory_promotions, memory_exports, knowledge_nodes,
+//	      knowledge_edges, memory_outbox, storage_refs, memory_export_jobs.
 //	work/ → work schema (owned by the task module): task, loop, workflow
 //	      and project membership/ACL tables (T1)
 //	cfg/  → cfg schema (owned by the config module): models, integrations,
@@ -20,16 +23,14 @@
 // cannot compare an ENUM column to a string literal (error 1210), and the
 // value set is enforced in Go anyway.
 //
-//	      0003-idempotency-keys.sql, 0004-upgrade-leases.sql,
-//	      0005-projects.sql, 0006-project-nodes.sql,
-//	      0007-project-members.sql, 0008-project-teams.sql,
-//	      0009-project-rooms.sql, 0010-project-acl-audit.sql
-//	mem/  → mem schema (memory domain; service placement):
-//	      0001-pc-anchors.sql (PowerContext anchor registry, modules/anchors),
-//	      0002..0008 memory domain skeleton (promotions, exports, derived
-//	      knowledge_nodes/knowledge_edges, memory_outbox, storage_refs,
-//	      memory_export_jobs). The anchor registry is pc_anchors only —
-//	      there is no second memory_anchors table.
+//	0003-idempotency-keys.sql, 0004-upgrade-leases.sql,
+//	0005-projects.sql, 0006-project-nodes.sql,
+//	0007-project-members.sql, 0008-project-teams.sql,
+//	0009-project-rooms.sql, 0010-project-acl-audit.sql
+//
+// mem/ is intentionally absent: D127 gives the mem schema to PowerContext
+// (its own Alembic migrations). Platform memory anchors, bindings, KB/KG
+// projections, storage refs and outbox live in ops (0030..0037).
 //
 // Files are forward-only, numbered NNN-<slug>.sql, applied in lexical
 // order, and each file is a single DDL statement (R1 set). The runner
@@ -60,9 +61,6 @@ var WorkSQL embed.FS
 
 //go:embed cfg/*.sql
 var CfgSQL embed.FS
-
-//go:embed mem/*.sql
-var MemSQL embed.FS
 
 // SQLFiles returns the migration file names in apply order (lexical = NNN
 // order) for the given schema root ("res" or "ops") inside fsys.

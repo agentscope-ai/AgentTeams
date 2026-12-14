@@ -32,6 +32,8 @@ func TestMFGraphDefaultsOff(t *testing.T) {
 // TestMFGraphLoadEnv resolves the M1.0a deployment env.
 func TestMFGraphLoadEnv(t *testing.T) {
 	clearServiceEnv(t)
+	t.Setenv(EnvPowerContextEnabled, "false")
+	t.Setenv(EnvPowerContextProxy, "false")
 	t.Setenv(EnvEnabled, "true")
 	t.Setenv(EnvResDSN, "root:@tcp(db:2881)/res?parseTime=true")
 	t.Setenv(EnvOpsDSN, "root:@tcp(db:2881)/ops?parseTime=true")

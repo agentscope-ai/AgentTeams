@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -17,6 +18,8 @@ import (
 	"time"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
+	audit "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/audit"
+	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/matrix"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -24,6 +27,22 @@ import (
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+)
+
+const (
+	// A claimed exchange is held for at most this long before another
+	// exchange may supersede it. The window covers Matrix provisioning and
+	// the team-room join; a controller crash leaves the claim stale rather
+	// than blocking the agent forever.
+	externalAgentExchangeStaleAfter = 5 * time.Minute
+	externalAgentBindingTTL         = 720 * time.Hour
+	externalAgentDefaultCodeTTL     = 24
+	externalAgentMaxCodeTTL         = 168
+	externalAgentRateLimitWindow    = time.Minute
+	externalAgentRateLimitMax       = 10
+	externalAgentRequestBodyLimit   = 1 << 20
+	externalAgentJoinTimeout        = 10 * time.Second
+	externalAgentMaxMatrixHandleLen = 64
 )
 
 // ExternalAgentHandler implements the externally managed agent join-code
@@ -37,7 +56,16 @@ type ExternalAgentHandler struct {
 	matrix         matrix.Client
 	homeserverURL  string
 	appServiceMode bool
+	adminUser      string
+	auditClient    *audit.Client
 	now            func() time.Time
+	httpClient     *http.Client
+
+	// handleMu serializes the handle-uniqueness check with CR creation.
+	// The controller is a single-replica process in both supported
+	// deployment modes, and the Matrix provisioning path additionally
+	// refuses to reset an existing account it does not already own.
+	handleMu sync.Mutex
 
 	rlMu     sync.Mutex
 	rlWindow time.Duration
@@ -47,18 +75,44 @@ type ExternalAgentHandler struct {
 
 // NewExternalAgentHandler creates the handler. matrixURL is the Matrix
 // homeserver base URL (for user-initiated room joins at exchange time).
-func NewExternalAgentHandler(c client.Client, namespace string, m matrix.Client, matrixURL string, appServiceMode bool) *ExternalAgentHandler {
+// adminUser is the homeserver administrator localpart (reserved against
+// external-agent handle reuse).
+func NewExternalAgentHandler(c client.Client, namespace string, m matrix.Client, matrixURL string, appServiceMode bool, adminUser string, ac *audit.Client) *ExternalAgentHandler {
 	return &ExternalAgentHandler{
 		client:         c,
 		namespace:      namespace,
 		matrix:         m,
 		homeserverURL:  strings.TrimRight(matrixURL, "/"),
 		appServiceMode: appServiceMode,
+		adminUser:      strings.ToLower(strings.TrimSpace(adminUser)),
+		auditClient:    ac,
 		now:            time.Now,
-		rlWindow:       time.Minute,
-		rlLimit:        10,
+		httpClient:     &http.Client{Timeout: externalAgentJoinTimeout},
+		rlWindow:       externalAgentRateLimitWindow,
+		rlLimit:        externalAgentRateLimitMax,
 		rlHits:         make(map[string][]time.Time),
 	}
+}
+
+// externalAgentHTTPError carries an API status and client-facing message
+// across the optimistic-concurrency retry loops.
+type externalAgentHTTPError struct {
+	status  int
+	message string
+}
+
+func (e *externalAgentHTTPError) Error() string { return e.message }
+
+func newExternalAgentHTTPError(status int, message string) error {
+	return &externalAgentHTTPError{status: status, message: message}
+}
+
+func externalAgentErrorStatus(err error) (int, string, bool) {
+	var httpErr *externalAgentHTTPError
+	if errors.As(err, &httpErr) {
+		return httpErr.status, httpErr.message, true
+	}
+	return 0, "", false
 }
 
 func writeExternalAgentError(w http.ResponseWriter, code int, msg string) {
@@ -78,11 +132,13 @@ func (h *ExternalAgentHandler) CreateExternalAgent(w http.ResponseWriter, r *htt
 		MatrixHandle string `json:"matrixHandle,omitempty"`
 		DisplayName  string `json:"displayName,omitempty"`
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, externalAgentRequestBodyLimit)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeExternalAgentError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
 	req.Name = strings.ToLower(strings.TrimSpace(req.Name))
+	req.Team = strings.TrimSpace(req.Team)
 	if req.Name == "" || len(req.Name) > 32 || !isValidExternalAgentName(req.Name) {
 		writeExternalAgentError(w, http.StatusBadRequest, "name must be 1-32 chars of [a-z0-9-]")
 		return
@@ -94,8 +150,13 @@ func (h *ExternalAgentHandler) CreateExternalAgent(w http.ResponseWriter, r *htt
 		writeExternalAgentError(w, http.StatusBadRequest, "role must be worker or assistant")
 		return
 	}
+	req.MatrixHandle = strings.ToLower(strings.TrimSpace(req.MatrixHandle))
 	if req.MatrixHandle == "" {
 		req.MatrixHandle = req.Name
+	}
+	if !isValidMatrixHandle(req.MatrixHandle) {
+		writeExternalAgentError(w, http.StatusBadRequest, "matrixHandle must be 1-64 chars of [a-z0-9._-] starting with [a-z0-9]")
+		return
 	}
 
 	obj := &v1beta1.ExternalAgent{
@@ -112,13 +173,30 @@ func (h *ExternalAgentHandler) CreateExternalAgent(w http.ResponseWriter, r *htt
 		Status: v1beta1.ExternalAgentStatus{Status: v1beta1.ExternalAgentStatusUnbound},
 	}
 
-	if err := h.client.Create(r.Context(), obj); err != nil {
-		if apierrors.IsAlreadyExists(err) {
+	h.handleMu.Lock()
+	conflict, conflictErr := h.matrixHandleConflict(r.Context(), req.MatrixHandle, "")
+	var createErr error
+	if conflictErr == nil && conflict == "" {
+		createErr = h.client.Create(r.Context(), obj)
+	}
+	h.handleMu.Unlock()
+
+	if conflictErr != nil {
+		logger.Error(conflictErr, "check external agent matrix handle", "name", req.Name)
+		writeExternalAgentError(w, http.StatusInternalServerError, "matrix handle validation failed")
+		return
+	}
+	if conflict != "" {
+		writeExternalAgentError(w, http.StatusConflict, "matrix handle is already in use")
+		return
+	}
+	if createErr != nil {
+		if apierrors.IsAlreadyExists(createErr) {
 			writeExternalAgentError(w, http.StatusConflict, "external agent "+req.Name+" already exists")
 			return
 		}
-		logger.Error(err, "create external agent", "name", req.Name)
-		writeExternalAgentError(w, http.StatusInternalServerError, "create failed: "+err.Error())
+		logger.Error(createErr, "create external agent", "name", req.Name)
+		writeExternalAgentError(w, http.StatusInternalServerError, "create failed")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -144,133 +222,277 @@ func (h *ExternalAgentHandler) CreateJoinCode(w http.ResponseWriter, r *http.Req
 	var req struct {
 		TTLHours int `json:"ttlHours"`
 	}
-	json.NewDecoder(r.Body).Decode(&req)
+	r.Body = http.MaxBytesReader(w, r.Body, externalAgentRequestBodyLimit)
+	_ = json.NewDecoder(r.Body).Decode(&req)
 	ttlHours := req.TTLHours
 	if ttlHours <= 0 {
-		ttlHours = 24
+		ttlHours = externalAgentDefaultCodeTTL
 	}
-	if ttlHours > 168 {
-		ttlHours = 168
+	if ttlHours > externalAgentMaxCodeTTL {
+		ttlHours = externalAgentMaxCodeTTL
 	}
 
-	var issuedCode, issuedCodeID string
+	var issuedCode, issuedCodeID, issuedExpiresAt string
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		obj := h.getAgent(r.Context(), name)
 		if obj == nil {
-			return apierrors.NewNotFound(v1beta1.Resource("externalagents"), name)
+			return newExternalAgentHTTPError(http.StatusNotFound, "external agent not found")
 		}
-		valid := 0
 		now := h.now()
-		for _, jc := range obj.Spec.JoinCodes {
+		valid := 0
+		for i := range obj.Spec.JoinCodes {
+			jc := &obj.Spec.JoinCodes[i]
+			if jc.State == v1beta1.JoinCodeStateIssued && !now.Before(parseExternalAgentTime(jc.ExpiresAt)) {
+				jc.State = v1beta1.JoinCodeStateExpired
+			}
 			if jc.State == v1beta1.JoinCodeStateIssued && now.Before(parseExternalAgentTime(jc.ExpiresAt)) {
 				valid++
 			}
 		}
 		if valid >= v1beta1.ExternalAgentMaxJoinCodes {
-			return fmt.Errorf("max join codes reached")
+			return newExternalAgentHTTPError(http.StatusConflict, "agent already has the maximum valid join codes")
 		}
 
 		codeID, codeHash, code, mintErr := newJoinCode()
 		if mintErr != nil {
 			return mintErr
 		}
+		expiresAt := now.Add(time.Duration(ttlHours) * time.Hour).UTC().Format(time.RFC3339)
 		issuedCode = code
 		issuedCodeID = codeID
+		issuedExpiresAt = expiresAt
 		obj.Spec.JoinCodes = append(obj.Spec.JoinCodes, v1beta1.JoinCode{
 			CodeID:    codeID,
 			CodeHash:  codeHash,
 			State:     v1beta1.JoinCodeStateIssued,
 			TTLHours:  ttlHours,
 			CreatedAt: now.UTC().Format(time.RFC3339),
-			ExpiresAt: now.Add(time.Duration(ttlHours) * time.Hour).UTC().Format(time.RFC3339),
+			ExpiresAt: expiresAt,
 		})
 		return h.client.Update(r.Context(), obj)
 	})
 	if err != nil {
-		if strings.Contains(err.Error(), "max join codes") {
-			writeExternalAgentError(w, http.StatusConflict, "agent already has the maximum valid join codes")
+		if status, msg, ok := externalAgentErrorStatus(err); ok {
+			writeExternalAgentError(w, status, msg)
 			return
 		}
 		logger.Error(err, "create join code", "agent", name)
-		writeExternalAgentError(w, http.StatusInternalServerError, "create join code failed: "+err.Error())
+		writeExternalAgentError(w, http.StatusInternalServerError, "create join code failed")
 		return
 	}
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	json.NewEncoder(w).Encode(map[string]string{
-		"code":    issuedCode,
-		"codeId":  issuedCodeID,
-		"agentId": name,
-		"state":   v1beta1.JoinCodeStateIssued,
+		"code":      issuedCode,
+		"codeId":    issuedCodeID,
+		"agentId":   name,
+		"state":     v1beta1.JoinCodeStateIssued,
+		"expiresAt": issuedExpiresAt,
 	})
 }
 
 // ListJoinCodes handles GET /api/v1/agents/{id}/join-codes. Plaintext codes
 // are never returned; only state and timing.
 func (h *ExternalAgentHandler) ListJoinCodes(w http.ResponseWriter, r *http.Request) {
-	obj := h.getAgent(r.Context(), r.PathValue("id"))
+	name := r.PathValue("id")
+	obj := h.getAgent(r.Context(), name)
 	if obj == nil {
 		writeExternalAgentError(w, http.StatusNotFound, "external agent not found")
 		return
 	}
+	if err := h.expireJoinCodes(r.Context(), name); err != nil {
+		if status, msg, ok := externalAgentErrorStatus(err); ok {
+			writeExternalAgentError(w, status, msg)
+			return
+		}
+		log.FromContext(r.Context()).Error(err, "mark expired join codes", "agent", name)
+	} else if refreshed := h.getAgent(r.Context(), name); refreshed != nil {
+		obj = refreshed
+	}
+	now := h.now()
 	items := make([]map[string]string, 0, len(obj.Spec.JoinCodes))
 	for _, jc := range obj.Spec.JoinCodes {
-		items = append(items, map[string]string{
+		state := jc.State
+		if state == v1beta1.JoinCodeStateIssued && !now.Before(parseExternalAgentTime(jc.ExpiresAt)) {
+			state = v1beta1.JoinCodeStateExpired
+		}
+		item := map[string]string{
 			"codeId":     jc.CodeID,
-			"state":      jc.State,
+			"state":      state,
 			"createdAt":  jc.CreatedAt,
 			"expiresAt":  jc.ExpiresAt,
 			"consumedAt": jc.ConsumedAt,
 			"consumedBy": jc.ConsumedBy,
-		})
+		}
+		if jc.RevokedAt != "" {
+			item["revokedAt"] = jc.RevokedAt
+		}
+		items = append(items, item)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{"items": items})
 }
 
-// UnbindAgent handles POST /api/v1/agents/{id}/unbind (admin side of
-// revocation; the identity is kept and may mint new codes).
-func (h *ExternalAgentHandler) UnbindAgent(w http.ResponseWriter, r *http.Request) {
+// RevokeJoinCode handles POST /api/v1/agents/{id}/join-codes/{codeId}/revoke.
+// It invalidates one outstanding join code without touching consumed or
+// expired codes; repeating the revoke of an already-revoked code is a no-op.
+func (h *ExternalAgentHandler) RevokeJoinCode(w http.ResponseWriter, r *http.Request) {
+	logger := log.FromContext(r.Context())
 	name := r.PathValue("id")
+	codeID := r.PathValue("codeId")
+	if codeID == "" {
+		writeExternalAgentError(w, http.StatusBadRequest, "codeId is required")
+		return
+	}
+	var revokedAt string
+	alreadyRevoked := false
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		obj := h.getAgent(r.Context(), name)
 		if obj == nil {
-			return apierrors.NewNotFound(v1beta1.Resource("externalagents"), name)
+			return newExternalAgentHTTPError(http.StatusNotFound, "external agent not found")
 		}
-		obj.Status.Status = v1beta1.ExternalAgentStatusUnbound
-		obj.Status.BindingTokenHash = ""
-		obj.Status.MatrixUserID = ""
-		obj.Status.RoomIDs = nil
-		obj.Status.BindingExpiresAt = ""
+		idx := joinCodeIndexByID(obj, codeID)
+		if idx < 0 {
+			return newExternalAgentHTTPError(http.StatusNotFound, "join code not found")
+		}
+		jc := &obj.Spec.JoinCodes[idx]
+		switch jc.State {
+		case v1beta1.JoinCodeStateRevoked:
+			revokedAt = jc.RevokedAt
+			alreadyRevoked = true
+			return nil
+		case v1beta1.JoinCodeStateIssued:
+			if !h.now().Before(parseExternalAgentTime(jc.ExpiresAt)) {
+				jc.State = v1beta1.JoinCodeStateExpired
+				if err := h.client.Update(r.Context(), obj); err != nil {
+					return err
+				}
+				return newExternalAgentHTTPError(http.StatusGone, "join code expired")
+			}
+			jc.State = v1beta1.JoinCodeStateRevoked
+			jc.RevokedAt = h.now().UTC().Format(time.RFC3339)
+			revokedAt = jc.RevokedAt
+		default:
+			return newExternalAgentHTTPError(http.StatusConflict, "join code is not active")
+		}
 		return h.client.Update(r.Context(), obj)
 	})
 	if err != nil {
-		writeExternalAgentError(w, http.StatusInternalServerError, "unbind failed: "+err.Error())
+		if status, msg, ok := externalAgentErrorStatus(err); ok {
+			writeExternalAgentError(w, status, msg)
+			return
+		}
+		logger.Error(err, "revoke join code", "agent", name, "codeId", codeID)
+		writeExternalAgentError(w, http.StatusInternalServerError, "revoke join code failed")
 		return
 	}
+	if !alreadyRevoked {
+		who, role := externalAgentAuditCaller(r.Context())
+		h.recordAudit(r.Context(), audit.Event{
+			Who:    who,
+			Role:   role,
+			Target: name,
+			Action: "external_agent_join_code_revoke",
+			After:  []string{v1beta1.JoinCodeStateRevoked},
+			Detail: "result=revoked",
+		})
+	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{"state": "UNBOUND", "agentId": name})
+	json.NewEncoder(w).Encode(map[string]string{
+		"state":     v1beta1.JoinCodeStateRevoked,
+		"agentId":   name,
+		"codeId":    codeID,
+		"revokedAt": revokedAt,
+	})
+}
+
+// UnbindAgent handles POST /api/v1/agents/{id}/unbind (admin side of
+// revocation; the identity is kept and may mint new codes). It revokes the
+// Matrix credentials and room memberships of the current binding and
+// invalidates every outstanding join code.
+func (h *ExternalAgentHandler) UnbindAgent(w http.ResponseWriter, r *http.Request) {
+	logger := log.FromContext(r.Context())
+	name := r.PathValue("id")
+	obj := h.getAgent(r.Context(), name)
+	if obj == nil {
+		writeExternalAgentError(w, http.StatusNotFound, "external agent not found")
+		return
+	}
+	beforeState := obj.Status.Status
+	revokedRooms, warnings := h.revokeMatrixIdentity(r.Context(), obj, "external agent unbound")
+	for _, warning := range warnings {
+		logger.Info("matrix revocation warning", "agent", name, "warning", warning)
+	}
+
+	revokedCodes := 0
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		cur := h.getAgent(r.Context(), name)
+		if cur == nil {
+			return newExternalAgentHTTPError(http.StatusNotFound, "external agent not found")
+		}
+		now := h.now()
+		revokedCodes = 0
+		for i := range cur.Spec.JoinCodes {
+			jc := &cur.Spec.JoinCodes[i]
+			if jc.State != v1beta1.JoinCodeStateIssued {
+				continue
+			}
+			if !now.Before(parseExternalAgentTime(jc.ExpiresAt)) {
+				jc.State = v1beta1.JoinCodeStateExpired
+				continue
+			}
+			jc.State = v1beta1.JoinCodeStateRevoked
+			jc.RevokedAt = now.UTC().Format(time.RFC3339)
+			revokedCodes++
+		}
+		clearExternalAgentExchangeClaim(cur)
+		cur.Status.Status = v1beta1.ExternalAgentStatusUnbound
+		cur.Status.BindingTokenHash = ""
+		cur.Status.RoomIDs = nil
+		cur.Status.BindingExpiresAt = ""
+		cur.Status.BoundAt = ""
+		return h.client.Update(r.Context(), cur)
+	})
+	if err != nil {
+		if status, msg, ok := externalAgentErrorStatus(err); ok {
+			writeExternalAgentError(w, status, msg)
+			return
+		}
+		logger.Error(err, "unbind external agent", "agent", name)
+		writeExternalAgentError(w, http.StatusInternalServerError, "unbind failed")
+		return
+	}
+	who, role := externalAgentAuditCaller(r.Context())
+	h.recordAudit(r.Context(), audit.Event{
+		Who:        who,
+		Role:       role,
+		Target:     name,
+		TargetTeam: obj.Spec.Team,
+		Action:     "external_agent_unbind",
+		Before:     []string{beforeState},
+		After:      []string{v1beta1.ExternalAgentStatusUnbound},
+		Detail: fmt.Sprintf("revokedJoinCodes=%d revokedRooms=%d matrixWarnings=%d",
+			revokedCodes, revokedRooms, len(warnings)),
+	})
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"state":              "UNBOUND",
+		"agentId":            name,
+		"revokedJoinCodes":   revokedCodes,
+		"matrixRevokedRooms": revokedRooms,
+		"warnings":           len(warnings),
+	})
 }
 
 // ExchangeJoin handles POST /api/v1/join. The join code itself is the
 // credential (no pre-auth); a per-IP rate limit bounds enumeration.
 func (h *ExternalAgentHandler) ExchangeJoin(w http.ResponseWriter, r *http.Request) {
 	logger := log.FromContext(r.Context())
+	ctx := r.Context()
 
-	ip := clientIP(r)
-	h.rlMu.Lock()
-	now := h.now()
-	var recent []time.Time
-	for _, ts := range h.rlHits[ip] {
-		if now.Sub(ts) < h.rlWindow {
-			recent = append(recent, ts)
-		}
-	}
-	h.rlHits[ip] = append(recent, now)
-	exceeded := len(h.rlHits[ip]) > h.rlLimit
-	h.rlMu.Unlock()
-	if exceeded {
+	if !h.allowJoinAttempt(clientIP(r), h.now()) {
+		h.auditExchangeDenied(ctx, "", "", "", "rate_limited")
 		writeExternalAgentError(w, http.StatusTooManyRequests, "too many join attempts, retry later")
 		return
 	}
@@ -278,85 +500,89 @@ func (h *ExternalAgentHandler) ExchangeJoin(w http.ResponseWriter, r *http.Reque
 	var req struct {
 		Code string `json:"code"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Code == "" {
+	r.Body = http.MaxBytesReader(w, r.Body, externalAgentRequestBodyLimit)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Code) == "" {
 		writeExternalAgentError(w, http.StatusBadRequest, "field code is required")
 		return
 	}
-	codeHash := sha256Hex(req.Code)
+	code := strings.TrimSpace(req.Code)
+	codeHash := sha256Hex(code)
+	hashPrefix := shortHash(codeHash)
 
 	list := &v1beta1.ExternalAgentList{}
-	if err := h.client.List(r.Context(), list, client.InNamespace(h.namespace)); err != nil {
+	if err := h.client.List(ctx, list, client.InNamespace(h.namespace)); err != nil {
 		logger.Error(err, "list external agents for join")
 		writeExternalAgentError(w, http.StatusInternalServerError, "lookup failed")
 		return
 	}
-	var targetIdx int = -1
-outer:
+	var target *v1beta1.ExternalAgent
 	for i := range list.Items {
-		for j := range list.Items[i].Spec.JoinCodes {
-			if list.Items[i].Spec.JoinCodes[j].CodeHash == codeHash && list.Items[i].Spec.JoinCodes[j].State == v1beta1.JoinCodeStateIssued {
-				targetIdx = i
-				break outer
-			}
+		if stateIndex(&list.Items[i], codeHash) >= 0 {
+			target = &list.Items[i]
+			break
 		}
 	}
-	if targetIdx < 0 {
+	if target == nil {
+		h.auditExchangeDenied(ctx, "", "", hashPrefix, "code_not_found")
 		writeExternalAgentError(w, http.StatusNotFound, "join code not found or already used")
 		return
 	}
-	agent := list.Items[targetIdx].DeepCopy()
-	codeIdx := stateIndex(agent, codeHash)
 
-	if h.now().After(parseExternalAgentTime(agent.Spec.JoinCodes[codeIdx].ExpiresAt)) {
-		if err := h.setJoinCodeState(r.Context(), agent.Name, codeHash, v1beta1.JoinCodeStateExpired); err != nil {
-			logger.Error(err, "mark join code expired", "agent", agent.Name)
+	// Re-check handle ownership before consuming the code. A handle that
+	// now belongs to another identity must not be provisioned/recovered
+	// through this agent (a collision in the Matrix namespace).
+	h.handleMu.Lock()
+	conflict, conflictErr := h.matrixHandleConflict(ctx, target.Spec.MatrixHandle, target.Name)
+	h.handleMu.Unlock()
+	if conflictErr != nil {
+		logger.Error(conflictErr, "check external agent matrix handle at exchange", "agent", target.Name)
+		h.auditExchangeDenied(ctx, target.Name, target.Spec.Team, hashPrefix, "handle_check_failed")
+		writeExternalAgentError(w, http.StatusInternalServerError, "join failed")
+		return
+	}
+	if conflict != "" {
+		h.auditExchangeDenied(ctx, target.Name, target.Spec.Team, hashPrefix, "handle_conflict")
+		writeExternalAgentError(w, http.StatusConflict, "matrix handle is already in use")
+		return
+	}
+
+	claimed, err := h.claimExchange(ctx, target.Name, codeHash)
+	if err != nil {
+		status, msg, ok := externalAgentErrorStatus(err)
+		if !ok {
+			logger.Error(err, "claim join code", "agent", target.Name)
+			status, msg = http.StatusInternalServerError, "join failed"
 		}
-		writeExternalAgentError(w, http.StatusGone, "join code expired")
+		h.auditExchangeDenied(ctx, target.Name, target.Spec.Team, hashPrefix, exchangeFailureResult(status))
+		writeExternalAgentError(w, status, msg)
 		return
 	}
+	claimCodeID := claimed.Status.ExchangeCodeID
 
-	var creds *matrix.UserCredentials
-	var err error
-	if h.appServiceMode {
-		// In AppService mode the controller owns the whole user namespace
-		// via as_token; the registration-token path is rejected with
-		// M_EXCLUSIVE, so accounts must be created through the AS API.
-		creds, err = h.matrix.EnsureAppServiceUser(r.Context(), agent.Spec.MatrixHandle)
-	} else {
-		creds, err = h.matrix.EnsureUser(r.Context(), matrix.EnsureUserRequest{
-			Username: agent.Spec.MatrixHandle,
-		})
-	}
+	creds, err := h.provisionMatrixUser(ctx, claimed)
 	if err != nil {
-		logger.Error(err, "ensure matrix user", "agent", agent.Name)
-		writeExternalAgentError(w, http.StatusInternalServerError, "matrix account provisioning failed: "+err.Error())
-		return
-	}
-
-	flipped, err := h.consumeJoinCode(r.Context(), agent.Name, codeHash, creds.UserID)
-	if err != nil {
-		logger.Error(err, "consume join code", "agent", agent.Name)
-		writeExternalAgentError(w, http.StatusInternalServerError, "join code update failed")
-		return
-	}
-	if !flipped {
-		writeExternalAgentError(w, http.StatusConflict, "join code already consumed")
+		logger.Error(err, "ensure matrix user", "agent", claimed.Name)
+		if rollbackErr := h.rollbackExchange(ctx, claimed.Name, claimCodeID, ""); rollbackErr != nil {
+			logger.Error(rollbackErr, "rollback join claim", "agent", claimed.Name)
+		}
+		h.auditExchangeDenied(ctx, claimed.Name, claimed.Spec.Team, hashPrefix, "provisioning_failed")
+		writeExternalAgentError(w, http.StatusInternalServerError, "matrix account provisioning failed")
 		return
 	}
 
 	rooms := []string{}
-	if agent.Spec.Team != "" {
+	if claimed.Spec.Team != "" {
 		team := &v1beta1.Team{}
-		if gerr := h.client.Get(r.Context(), types.NamespacedName{Namespace: h.namespace, Name: agent.Spec.Team}, team); gerr != nil {
-			logger.Info("team not found for external agent; skipping room join", "agent", agent.Name, "team", agent.Spec.Team)
+		if gerr := h.client.Get(ctx, types.NamespacedName{Namespace: h.namespace, Name: claimed.Spec.Team}, team); gerr != nil {
+			logger.Info("team not found for external agent; skipping room join", "agent", claimed.Name, "team", claimed.Spec.Team)
 		} else if team.Status.TeamRoomID != "" {
 			// Team rooms are invite-only: invite the agent first, then let
 			// it join with its own access token.
-			if ierr := h.matrix.InviteToRoom(r.Context(), team.Status.TeamRoomID, creds.UserID); ierr != nil {
-				logger.Error(ierr, "invite external agent to team room", "agent", agent.Name, "room", team.Status.TeamRoomID)
+			if ierr := h.matrix.InviteToRoom(ctx, team.Status.TeamRoomID, creds.UserID); ierr != nil {
+				logger.Error(ierr, "invite external agent to team room", "agent", claimed.Name, "room", team.Status.TeamRoomID)
 			}
-			if jerr := h.joinRoomAsUser(r.Context(), creds.AccessToken, team.Status.TeamRoomID); jerr != nil {
-				logger.Error(jerr, "join team room as external agent", "agent", agent.Name, "room", team.Status.TeamRoomID)
+			if jerr := h.joinRoomAsUser(ctx, creds.AccessToken, team.Status.TeamRoomID); jerr != nil {
+				logger.Error(jerr, "join team room as external agent", "agent", claimed.Name, "room", team.Status.TeamRoomID)
 			} else {
 				rooms = append(rooms, team.Status.TeamRoomID)
 			}
@@ -365,33 +591,48 @@ outer:
 
 	token, err := newBindingToken()
 	if err != nil {
+		if rollbackErr := h.rollbackExchange(ctx, claimed.Name, claimCodeID, creds.UserID); rollbackErr != nil {
+			logger.Error(rollbackErr, "rollback join claim", "agent", claimed.Name)
+		}
+		h.auditExchangeDenied(ctx, claimed.Name, claimed.Spec.Team, hashPrefix, "binding_token_failed")
 		writeExternalAgentError(w, http.StatusInternalServerError, "binding token generation failed")
 		return
 	}
-	bindingExpiry := h.now().Add(720 * time.Hour).UTC().Format(time.RFC3339)
-	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		obj := h.getAgent(r.Context(), agent.Name)
-		if obj == nil {
-			return apierrors.NewNotFound(v1beta1.Resource("externalagents"), agent.Name)
-		}
-		obj.Status.Status = v1beta1.ExternalAgentStatusBound
-		obj.Status.MatrixUserID = creds.UserID
-		obj.Status.BindingTokenHash = sha256Hex(token)
-		obj.Status.BoundAt = h.now().UTC().Format(time.RFC3339)
-		obj.Status.BindingExpiresAt = bindingExpiry
-		obj.Status.RoomIDs = rooms
-		return h.client.Update(r.Context(), obj)
-	})
+	bindingExpiry := h.now().Add(externalAgentBindingTTL).UTC().Format(time.RFC3339)
+	err = h.persistBinding(ctx, claimed.Name, claimCodeID, creds.UserID, token, bindingExpiry, rooms)
 	if err != nil {
-		logger.Error(err, "store binding state", "agent", agent.Name)
+		if errors.Is(err, errExchangeSuperseded) {
+			if _, warnings := h.revokeMatrixUser(ctx, creds.UserID, rooms, "exchange superseded"); len(warnings) > 0 {
+				logger.Info("revocation warnings for superseded exchange", "agent", claimed.Name, "warnings", warnings)
+			}
+			h.auditExchangeDenied(ctx, claimed.Name, claimed.Spec.Team, hashPrefix, "superseded")
+			writeExternalAgentError(w, http.StatusConflict, "exchange superseded; request a new join code")
+			return
+		}
+		logger.Error(err, "store binding state", "agent", claimed.Name)
+		if rollbackErr := h.rollbackExchange(ctx, claimed.Name, claimCodeID, creds.UserID); rollbackErr != nil {
+			logger.Error(rollbackErr, "rollback join claim", "agent", claimed.Name)
+		}
+		h.auditExchangeDenied(ctx, claimed.Name, claimed.Spec.Team, hashPrefix, "persistence_failed")
 		writeExternalAgentError(w, http.StatusInternalServerError, "binding persistence failed")
 		return
 	}
 
+	h.recordAudit(ctx, audit.Event{
+		Who:        "join-code",
+		Role:       "anonymous",
+		Target:     claimed.Name,
+		TargetTeam: claimed.Spec.Team,
+		Action:     "external_agent_exchange",
+		Before:     []string{v1beta1.JoinCodeStateIssued},
+		After:      []string{v1beta1.JoinCodeStateConsumed, v1beta1.ExternalAgentStatusBound},
+		Detail:     fmt.Sprintf("codeHashPrefix=%s result=bound rooms=%d", hashPrefix, len(rooms)),
+	})
+
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"bindingToken": token,
-		"agent":        externalAgentSummary(agent.Spec),
+		"agent":        externalAgentSummary(claimed.Spec),
 		"matrix": map[string]string{
 			"userId":        creds.UserID,
 			"accessToken":   creds.AccessToken,
@@ -433,37 +674,126 @@ func (h *ExternalAgentHandler) JoinStatus(w http.ResponseWriter, r *http.Request
 }
 
 // RevokeJoin handles POST /api/v1/join/revoke with the binding token of the
-// agent revoking itself.
+// agent revoking itself. The identity is preserved and may be re-bound with
+// a new join code.
 func (h *ExternalAgentHandler) RevokeJoin(w http.ResponseWriter, r *http.Request) {
+	logger := log.FromContext(r.Context())
 	token := bearerToken(r)
 	if token == "" {
 		writeExternalAgentError(w, http.StatusUnauthorized, "missing binding token")
 		return
 	}
-	agent := h.findAgentByBindingToken(r.Context(), sha256Hex(token))
+	tokenHash := sha256Hex(token)
+	agent := h.findAgentByBindingToken(r.Context(), tokenHash)
 	if agent == nil {
 		writeExternalAgentError(w, http.StatusUnauthorized, "binding token invalid")
 		return
 	}
+	beforeState := agent.Status.Status
+	revokedRooms, warnings := h.revokeMatrixIdentity(r.Context(), agent, "external agent revoked")
+	for _, warning := range warnings {
+		logger.Info("matrix revocation warning", "agent", agent.Name, "warning", warning)
+	}
 	revokedAt := h.now().UTC().Format(time.RFC3339)
+	revokedCodes := 0
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		obj := h.getAgent(r.Context(), agent.Name)
-		if obj == nil {
-			return apierrors.NewNotFound(v1beta1.Resource("externalagents"), agent.Name)
+		cur := h.getAgent(r.Context(), agent.Name)
+		if cur == nil {
+			return newExternalAgentHTTPError(http.StatusNotFound, "external agent not found")
 		}
-		obj.Status.Status = v1beta1.ExternalAgentStatusRevoked
-		obj.Status.BindingTokenHash = ""
-		return h.client.Update(r.Context(), obj)
+		if cur.Status.BindingTokenHash != tokenHash || cur.Status.Status != v1beta1.ExternalAgentStatusBound {
+			return newExternalAgentHTTPError(http.StatusUnauthorized, "binding token invalid")
+		}
+		now := h.now()
+		revokedCodes = 0
+		for i := range cur.Spec.JoinCodes {
+			jc := &cur.Spec.JoinCodes[i]
+			if jc.State != v1beta1.JoinCodeStateIssued {
+				continue
+			}
+			if !now.Before(parseExternalAgentTime(jc.ExpiresAt)) {
+				jc.State = v1beta1.JoinCodeStateExpired
+				continue
+			}
+			jc.State = v1beta1.JoinCodeStateRevoked
+			jc.RevokedAt = now.UTC().Format(time.RFC3339)
+			revokedCodes++
+		}
+		clearExternalAgentExchangeClaim(cur)
+		cur.Status.Status = v1beta1.ExternalAgentStatusRevoked
+		cur.Status.BindingTokenHash = ""
+		cur.Status.RoomIDs = nil
+		cur.Status.BindingExpiresAt = ""
+		cur.Status.BoundAt = ""
+		return h.client.Update(r.Context(), cur)
 	})
 	if err != nil {
-		writeExternalAgentError(w, http.StatusInternalServerError, "revoke failed: "+err.Error())
+		if status, msg, ok := externalAgentErrorStatus(err); ok {
+			writeExternalAgentError(w, status, msg)
+			return
+		}
+		logger.Error(err, "revoke binding", "agent", agent.Name)
+		writeExternalAgentError(w, http.StatusInternalServerError, "revoke failed")
 		return
 	}
+	h.recordAudit(r.Context(), audit.Event{
+		Who:        agent.Name,
+		Role:       "external",
+		Target:     agent.Name,
+		TargetTeam: agent.Spec.Team,
+		Action:     "external_agent_revoke",
+		Before:     []string{beforeState},
+		After:      []string{v1beta1.ExternalAgentStatusRevoked},
+		Detail: fmt.Sprintf("revokedJoinCodes=%d revokedRooms=%d matrixWarnings=%d",
+			revokedCodes, revokedRooms, len(warnings)),
+	})
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{"state": "REVOKED", "revokedAt": revokedAt})
 }
 
 // --- helpers ---
+
+var errExchangeSuperseded = errors.New("exchange superseded")
+
+func (h *ExternalAgentHandler) recordAudit(ctx context.Context, ev audit.Event) {
+	if h.auditClient == nil {
+		return
+	}
+	h.auditClient.Record(ctx, ev)
+}
+
+func externalAgentAuditCaller(ctx context.Context) (string, string) {
+	if caller := authpkg.CallerFromContext(ctx); caller != nil {
+		return caller.Username, caller.Role
+	}
+	return "unknown", "unknown"
+}
+
+func (h *ExternalAgentHandler) auditExchangeDenied(ctx context.Context, agent, team, hashPrefix, result string) {
+	h.recordAudit(ctx, audit.Event{
+		Who:        "join-code",
+		Role:       "anonymous",
+		Target:     agent,
+		TargetTeam: team,
+		Action:     "external_agent_exchange_denied",
+		Detail:     fmt.Sprintf("codeHashPrefix=%s result=%s", hashPrefix, result),
+	})
+}
+
+func exchangeFailureResult(status int) string {
+	switch status {
+	case http.StatusNotFound:
+		return "code_not_found_or_used"
+	case http.StatusGone:
+		return "code_expired"
+	case http.StatusLocked:
+		return "code_revoked"
+	case http.StatusConflict:
+		return "exchange_conflict"
+	default:
+		return "claim_failed"
+	}
+}
 
 func (h *ExternalAgentHandler) getAgent(ctx context.Context, name string) *v1beta1.ExternalAgent {
 	obj := &v1beta1.ExternalAgent{}
@@ -486,39 +816,284 @@ func (h *ExternalAgentHandler) findAgentByBindingToken(ctx context.Context, hash
 	return nil
 }
 
-func (h *ExternalAgentHandler) consumeJoinCode(ctx context.Context, name, codeHash, consumedBy string) (bool, error) {
-	var flipped bool
-	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		obj := h.getAgent(ctx, name)
-		if obj == nil {
-			return apierrors.NewNotFound(v1beta1.Resource("externalagents"), name)
+// matrixHandleConflict reports which controller-managed identity already
+// owns a Matrix localpart, or "" when the handle is free. self is the
+// ExternalAgent being created/checked (excluded from the scan).
+func (h *ExternalAgentHandler) matrixHandleConflict(ctx context.Context, handle, self string) (string, error) {
+	handle = strings.ToLower(strings.TrimSpace(handle))
+	if handle == "manager" {
+		return "manager", nil
+	}
+	if h.adminUser != "" && handle == h.adminUser {
+		return h.adminUser, nil
+	}
+	agents := &v1beta1.ExternalAgentList{}
+	if err := h.client.List(ctx, agents, client.InNamespace(h.namespace)); err != nil {
+		return "", err
+	}
+	for i := range agents.Items {
+		a := &agents.Items[i]
+		if a.Name == self {
+			continue
 		}
-		idx := stateIndex(obj, codeHash)
-		if idx < 0 || obj.Spec.JoinCodes[idx].State != v1beta1.JoinCodeStateIssued {
-			return nil // already consumed or revoked: report via flipped=false
+		if strings.EqualFold(a.Spec.MatrixHandle, handle) || matrixLocalpartFromUserID(a.Status.MatrixUserID) == handle {
+			return "external agent " + a.Name, nil
 		}
-		obj.Spec.JoinCodes[idx].State = v1beta1.JoinCodeStateConsumed
-		obj.Spec.JoinCodes[idx].ConsumedAt = h.now().UTC().Format(time.RFC3339)
-		obj.Spec.JoinCodes[idx].ConsumedBy = consumedBy
-		flipped = true
-		return h.client.Update(ctx, obj)
-	})
-	return flipped, err
+	}
+	humans := &v1beta1.HumanList{}
+	if err := h.client.List(ctx, humans, client.InNamespace(h.namespace)); err != nil {
+		return "", err
+	}
+	for i := range humans.Items {
+		human := &humans.Items[i]
+		if strings.EqualFold(human.Spec.EffectiveUsername(human.Name), handle) || matrixLocalpartFromUserID(human.Status.MatrixUserID) == handle {
+			return "human " + human.Name, nil
+		}
+	}
+	workers := &v1beta1.WorkerList{}
+	if err := h.client.List(ctx, workers, client.InNamespace(h.namespace)); err != nil {
+		return "", err
+	}
+	for i := range workers.Items {
+		worker := &workers.Items[i]
+		if strings.EqualFold(worker.Spec.EffectiveWorkerName(worker.Name), handle) || matrixLocalpartFromUserID(worker.Status.MatrixUserID) == handle {
+			return "worker " + worker.Name, nil
+		}
+	}
+	return "", nil
 }
 
-func (h *ExternalAgentHandler) setJoinCodeState(ctx context.Context, name, codeHash, state string) error {
+func (h *ExternalAgentHandler) expireJoinCodes(ctx context.Context, name string) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		obj := h.getAgent(ctx, name)
 		if obj == nil {
+			return newExternalAgentHTTPError(http.StatusNotFound, "external agent not found")
+		}
+		now := h.now()
+		changed := false
+		for i := range obj.Spec.JoinCodes {
+			jc := &obj.Spec.JoinCodes[i]
+			if jc.State == v1beta1.JoinCodeStateIssued && !now.Before(parseExternalAgentTime(jc.ExpiresAt)) {
+				jc.State = v1beta1.JoinCodeStateExpired
+				changed = true
+			}
+		}
+		if !changed {
 			return nil
+		}
+		return h.client.Update(ctx, obj)
+	})
+}
+
+// claimExchange atomically consumes the join code and records an in-flight
+// exchange claim on the agent. It runs before Matrix provisioning so two
+// concurrent exchanges can never both provision/bind the same identity: one
+// code only wins once, and the pending marker blocks a second code for the
+// same agent until the attempt finishes or goes stale.
+func (h *ExternalAgentHandler) claimExchange(ctx context.Context, agentName, codeHash string) (*v1beta1.ExternalAgent, error) {
+	var claimed *v1beta1.ExternalAgent
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		obj := h.getAgent(ctx, agentName)
+		if obj == nil {
+			return newExternalAgentHTTPError(http.StatusNotFound, "external agent not found")
 		}
 		idx := stateIndex(obj, codeHash)
 		if idx < 0 {
-			return nil
+			return newExternalAgentHTTPError(http.StatusNotFound, "join code not found or already used")
 		}
-		obj.Spec.JoinCodes[idx].State = state
+		now := h.now()
+		jc := &obj.Spec.JoinCodes[idx]
+		switch jc.State {
+		case v1beta1.JoinCodeStateIssued:
+			if !now.Before(parseExternalAgentTime(jc.ExpiresAt)) {
+				jc.State = v1beta1.JoinCodeStateExpired
+				if err := h.client.Update(ctx, obj); err != nil {
+					return err
+				}
+				return newExternalAgentHTTPError(http.StatusGone, "join code expired")
+			}
+		case v1beta1.JoinCodeStateExpired:
+			return newExternalAgentHTTPError(http.StatusGone, "join code expired")
+		case v1beta1.JoinCodeStateRevoked:
+			return newExternalAgentHTTPError(http.StatusLocked, "join code revoked")
+		case v1beta1.JoinCodeStateConsumed:
+			return newExternalAgentHTTPError(http.StatusNotFound, "join code not found or already used")
+		default:
+			return newExternalAgentHTTPError(http.StatusNotFound, "join code not found or already used")
+		}
+		if obj.Status.ExchangeCodeID != "" {
+			started := parseExternalAgentTime(obj.Status.ExchangeStartedAt)
+			if started.IsZero() || now.Before(started.Add(externalAgentExchangeStaleAfter)) {
+				return newExternalAgentHTTPError(http.StatusConflict, "an exchange is already in progress for this agent")
+			}
+		}
+		if bindingActive(obj, now) {
+			return newExternalAgentHTTPError(http.StatusConflict, "agent is already bound; unbind or revoke before re-binding")
+		}
+
+		jc.State = v1beta1.JoinCodeStateConsumed
+		jc.ConsumedAt = now.UTC().Format(time.RFC3339)
+		jc.ConsumedBy = h.expectedMatrixUserID(obj.Spec.MatrixHandle)
+		obj.Status.ExchangeCodeID = jc.CodeID
+		obj.Status.ExchangeStartedAt = now.UTC().Format(time.RFC3339)
+		if err := h.client.Update(ctx, obj); err != nil {
+			return err
+		}
+		claimed = obj.DeepCopy()
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return claimed, nil
+}
+
+// persistBinding writes the final binding state, but only while this
+// exchange still owns the pending claim. If an admin unbound/revoked the
+// agent (or another exchange superseded it) mid-flight, the write is
+// refused so a stale provisioning attempt can never re-bind the identity.
+func (h *ExternalAgentHandler) persistBinding(ctx context.Context, agentName, codeID, userID, token, bindingExpiry string, rooms []string) error {
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		obj := h.getAgent(ctx, agentName)
+		if obj == nil {
+			return newExternalAgentHTTPError(http.StatusNotFound, "external agent not found")
+		}
+		if obj.Status.ExchangeCodeID != codeID {
+			return errExchangeSuperseded
+		}
+		idx := joinCodeIndexByID(obj, codeID)
+		if idx < 0 || obj.Spec.JoinCodes[idx].State != v1beta1.JoinCodeStateConsumed {
+			return errExchangeSuperseded
+		}
+		obj.Status.Status = v1beta1.ExternalAgentStatusBound
+		obj.Status.MatrixUserID = userID
+		obj.Status.BindingTokenHash = sha256Hex(token)
+		obj.Status.BoundAt = h.now().UTC().Format(time.RFC3339)
+		obj.Status.BindingExpiresAt = bindingExpiry
+		obj.Status.RoomIDs = rooms
+		clearExternalAgentExchangeClaim(obj)
 		return h.client.Update(ctx, obj)
 	})
+}
+
+// rollbackExchange returns a claimed code to ISSUED after a failed attempt
+// so the operator can retry the same code (unless the attempt actually
+// started a Matrix account: then let the retry reuse that owned account).
+// If another exchange superseded the claim, the rollback is a no-op.
+func (h *ExternalAgentHandler) rollbackExchange(ctx context.Context, agentName, codeID, userID string) error {
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		obj := h.getAgent(ctx, agentName)
+		if obj == nil || obj.Status.ExchangeCodeID != codeID {
+			return nil
+		}
+		idx := joinCodeIndexByID(obj, codeID)
+		if idx >= 0 && obj.Spec.JoinCodes[idx].State == v1beta1.JoinCodeStateConsumed {
+			if h.now().Before(parseExternalAgentTime(obj.Spec.JoinCodes[idx].ExpiresAt)) {
+				obj.Spec.JoinCodes[idx].State = v1beta1.JoinCodeStateIssued
+				obj.Spec.JoinCodes[idx].ConsumedAt = ""
+				obj.Spec.JoinCodes[idx].ConsumedBy = ""
+			} else {
+				obj.Spec.JoinCodes[idx].State = v1beta1.JoinCodeStateExpired
+			}
+		}
+		clearExternalAgentExchangeClaim(obj)
+		if userID != "" {
+			obj.Status.MatrixUserID = userID
+		}
+		return h.client.Update(ctx, obj)
+	})
+}
+
+func (h *ExternalAgentHandler) provisionMatrixUser(ctx context.Context, agent *v1beta1.ExternalAgent) (*matrix.UserCredentials, error) {
+	if h.matrix == nil {
+		return nil, fmt.Errorf("matrix client is not configured")
+	}
+	handle := strings.ToLower(strings.TrimSpace(agent.Spec.MatrixHandle))
+	if handle == "" {
+		handle = agent.Name
+	}
+	var creds *matrix.UserCredentials
+	var err error
+	if h.appServiceMode {
+		creds, err = h.matrix.EnsureAppServiceUser(ctx, handle)
+	} else {
+		// An ExternalAgent that already owned a Matrix account (re-bind after
+		// unbind/revoke, or retry after a failed exchange) may reset its own
+		// account. A first-time bind must never reset an account it does not
+		// prove ownership of: that closes the handle-collision takeover path.
+		creds, err = h.matrix.EnsureUser(ctx, matrix.EnsureUserRequest{
+			Username:             handle,
+			PreventPasswordReset: agent.Status.MatrixUserID == "",
+		})
+	}
+	if err != nil {
+		return nil, err
+	}
+	if creds == nil {
+		return nil, fmt.Errorf("matrix provisioning returned no credentials")
+	}
+	if creds.UserID == "" {
+		creds.UserID = h.matrix.UserID(handle)
+	}
+	return creds, nil
+}
+
+// revokeMatrixIdentity revokes the Matrix credentials of the agent's
+// current binding and removes it from the rooms recorded on the status.
+// The identity/account is kept (re-bind reuses it); unbinding/revoking an
+// agent that has never bound is a no-op.
+func (h *ExternalAgentHandler) revokeMatrixIdentity(ctx context.Context, agent *v1beta1.ExternalAgent, reason string) (int, []string) {
+	if agent == nil || agent.Status.MatrixUserID == "" {
+		return 0, nil
+	}
+	return h.revokeMatrixUser(ctx, agent.Status.MatrixUserID, agent.Status.RoomIDs, reason)
+}
+
+func (h *ExternalAgentHandler) revokeMatrixUser(ctx context.Context, userID string, roomIDs []string, reason string) (int, []string) {
+	if h.matrix == nil || userID == "" {
+		return 0, nil
+	}
+	logger := log.FromContext(ctx)
+	revokedRooms := 0
+	var warnings []string
+	for _, roomID := range roomIDs {
+		if roomID == "" {
+			continue
+		}
+		if err := h.matrix.KickFromRoom(ctx, roomID, userID, reason); err != nil {
+			// The admin account may not be in TeamAdmin-owned rooms; the
+			// Tuwunel admin bot's force-leave is the fallback.
+			cmd := fmt.Sprintf("!admin users force-leave-room %s %s", userID, roomID)
+			if forceErr := h.matrix.AdminCommand(ctx, cmd); forceErr != nil {
+				logger.Error(forceErr, "force-leave failed during external-agent revocation", "user", userID, "room", roomID)
+				warnings = append(warnings, "room membership revocation failed")
+				continue
+			}
+		}
+		revokedRooms++
+	}
+	password, err := newRandomSecret(24)
+	if err != nil {
+		warnings = append(warnings, "credential rotation skipped")
+	} else {
+		// reset-password without --no-logout-devices rotates the password
+		// and logs out all devices, so the previously issued access token
+		// stops working as well (Tuwunel logs out by default).
+		cmd := fmt.Sprintf("!admin users reset-password %s %s", userID, password)
+		if err := h.matrix.AdminCommand(ctx, cmd); err != nil {
+			logger.Error(err, "credential rotation failed during external-agent revocation", "user", userID)
+			warnings = append(warnings, "credential rotation failed")
+		}
+	}
+	h.matrix.InvalidateUserToken(userID)
+	return revokedRooms, warnings
+}
+
+func (h *ExternalAgentHandler) expectedMatrixUserID(handle string) string {
+	if h.matrix == nil {
+		return ""
+	}
+	return h.matrix.UserID(handle)
 }
 
 func (h *ExternalAgentHandler) touchLastSeen(ctx context.Context, name string) {
@@ -545,7 +1120,11 @@ func (h *ExternalAgentHandler) joinRoomAsUser(ctx context.Context, accessToken, 
 	}
 	httpReq.Header.Set("Authorization", "Bearer "+accessToken)
 	httpReq.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(httpReq)
+	httpClient := h.httpClient
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: externalAgentJoinTimeout}
+	}
+	resp, err := httpClient.Do(httpReq)
 	if err != nil {
 		return err
 	}
@@ -554,6 +1133,69 @@ func (h *ExternalAgentHandler) joinRoomAsUser(ctx context.Context, accessToken, 
 		return fmt.Errorf("matrix join %s returned %d", roomID, resp.StatusCode)
 	}
 	return nil
+}
+
+// allowJoinAttempt is the per-IP join rate limiter. Entries older than the
+// window are dropped on every call, and stale buckets are pruned when the
+// map grows, so the in-memory state stays bounded.
+func (h *ExternalAgentHandler) allowJoinAttempt(ip string, now time.Time) bool {
+	h.rlMu.Lock()
+	defer h.rlMu.Unlock()
+	cutoff := now.Add(-h.rlWindow)
+	recent := make([]time.Time, 0, len(h.rlHits[ip])+1)
+	for _, ts := range h.rlHits[ip] {
+		if ts.After(cutoff) {
+			recent = append(recent, ts)
+		}
+	}
+	if len(recent) >= h.rlLimit {
+		h.rlHits[ip] = recent
+		return false
+	}
+	h.rlHits[ip] = append(recent, now)
+	if len(h.rlHits) > 1024 {
+		for key, hits := range h.rlHits {
+			alive := false
+			for _, ts := range hits {
+				if ts.After(cutoff) {
+					alive = true
+					break
+				}
+			}
+			if !alive {
+				delete(h.rlHits, key)
+			}
+		}
+	}
+	return true
+}
+
+func bindingActive(agent *v1beta1.ExternalAgent, now time.Time) bool {
+	if agent.Status.Status != v1beta1.ExternalAgentStatusBound {
+		return false
+	}
+	if agent.Status.BindingExpiresAt == "" {
+		return true
+	}
+	expires := parseExternalAgentTime(agent.Status.BindingExpiresAt)
+	if expires.IsZero() {
+		return true
+	}
+	return now.Before(expires)
+}
+
+func clearExternalAgentExchangeClaim(agent *v1beta1.ExternalAgent) {
+	agent.Status.ExchangeCodeID = ""
+	agent.Status.ExchangeStartedAt = ""
+}
+
+func joinCodeIndexByID(agent *v1beta1.ExternalAgent, codeID string) int {
+	for i := range agent.Spec.JoinCodes {
+		if agent.Spec.JoinCodes[i].CodeID == codeID {
+			return i
+		}
+	}
+	return -1
 }
 
 func stateIndex(agent *v1beta1.ExternalAgent, codeHash string) int {
@@ -616,9 +1258,24 @@ func newBindingToken() (string, error) {
 	return "bt-" + hex.EncodeToString(b), nil
 }
 
+func newRandomSecret(bytesLen int) (string, error) {
+	b := make([]byte, bytesLen)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
 func sha256Hex(s string) string {
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:])
+}
+
+func shortHash(hash string) string {
+	if len(hash) <= 8 {
+		return hash
+	}
+	return hash[:8]
 }
 
 func isValidExternalAgentName(name string) bool {
@@ -628,6 +1285,33 @@ func isValidExternalAgentName(name string) bool {
 		}
 	}
 	return true
+}
+
+func isValidMatrixHandle(handle string) bool {
+	if handle == "" || len(handle) > externalAgentMaxMatrixHandleLen {
+		return false
+	}
+	for i, c := range handle {
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+			continue
+		}
+		if i > 0 && (c == '.' || c == '_' || c == '-') {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func matrixLocalpartFromUserID(userID string) string {
+	if !strings.HasPrefix(userID, "@") {
+		return ""
+	}
+	rest := userID[1:]
+	if i := strings.IndexByte(rest, ':'); i > 0 {
+		return strings.ToLower(rest[:i])
+	}
+	return ""
 }
 
 func parseExternalAgentTime(s string) time.Time {

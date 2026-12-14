@@ -67,6 +67,8 @@ spec:
                         type: string
                       consumedAt:
                         type: string
+                      revokedAt:
+                        type: string
                       consumedBy:
                         type: string
             status:
@@ -90,3 +92,9 @@ spec:
                   type: array
                   items:
                     type: string
+                exchangeCodeId:
+                  type: string
+                  description: Join code id of an in-flight exchange claim.
+                exchangeStartedAt:
+                  type: string
+                  description: RFC3339 start time of the in-flight exchange claim.

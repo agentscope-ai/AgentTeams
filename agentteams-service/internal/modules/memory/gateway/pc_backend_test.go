@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -31,7 +32,7 @@ type noRowsErr struct{}
 
 func (*noRowsErr) Error() string { return "no rows" }
 
-// fakePC speaks the REAL PowerContext 1.5.2 Atomic Memory wire contract:
+// fakePC speaks the REAL PowerContext 1.6.3 Atomic Memory wire contract:
 // server-assigned artifact ids,
 // "revision:N" ETags, 428/412 CAS, state/state_version, lifecycle and
 // restoration routes, search and list. It proves the SERVICE-SIDE path only;
@@ -169,6 +170,13 @@ func (f *fakePC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if im != pcETag(a.Revision) {
 			f.writeError(w, http.StatusPreconditionFailed, "precondition_failed", "stale revision")
+			return
+		}
+		if a.State == "merged" || a.State == "retired" {
+			// 1.6.3 documents 409 invalid_memory_state for merged/retired
+			// Atomic Memory replacement (a raw replace of a forgotten entry is
+			// still accepted by PC; the gateway rejects it via the state read).
+			f.writeError(w, http.StatusConflict, "invalid_memory_state", "merged and retired Artifacts cannot be edited")
 			return
 		}
 		var body struct {
@@ -358,6 +366,12 @@ func TestArtifactMappingRoundTrip(t *testing.T) {
 	}
 	if err := b.Forget(ctx, anchor, created.ID, 2); err != nil {
 		t.Fatalf("Forget: %v", err)
+	}
+	// Platform contract: replacing a forgotten Atomic Memory must be
+	// ErrNotFound, not a 409/CAS conflict (the state read happens before the
+	// revision check; PC itself accepts a raw PUT on a forgotten artifact).
+	if _, err := b.Replace(ctx, anchor, created.ID, 3, memory.Patch{Text: &text}); !errors.Is(err, memory.ErrNotFound) {
+		t.Fatalf("replace forgotten err = %v, want ErrNotFound", err)
 	}
 	if len(pc.lifecycle) != 1 {
 		t.Fatalf("lifecycle calls = %+v", pc.lifecycle)

@@ -14,14 +14,15 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/migrations"
 )
 
-// TestStoreIntegration exercises the mem-schema contract against a real
-// MySQL/seekdb instance. It is skipped unless AGENTTEAMS_TEST_MEM_DSN points
-// at a disposable `mem` schema; the service's own runner owns the DDL in
-// production, so the test applies the embedded files itself.
+// TestStoreIntegration exercises the ops-schema platform metadata contract
+// against a real MySQL/seekdb instance. It is skipped unless
+// AGENTTEAMS_TEST_OPS_DSN points at a disposable `ops` schema; the service's
+// own runner owns the DDL in production, so the test applies the embedded
+// platform files itself.
 func TestStoreIntegration(t *testing.T) {
-	dsn := os.Getenv("AGENTTEAMS_TEST_MEM_DSN")
+	dsn := os.Getenv("AGENTTEAMS_TEST_OPS_DSN")
 	if dsn == "" {
-		t.Skip("AGENTTEAMS_TEST_MEM_DSN not set")
+		t.Skip("AGENTTEAMS_TEST_OPS_DSN not set")
 	}
 	db, err := sql.Open("mysql", dsn)
 	if err != nil {
@@ -29,12 +30,15 @@ func TestStoreIntegration(t *testing.T) {
 	}
 	defer db.Close()
 	ctx := context.Background()
-	names, err := migrations.SQLFiles(migrations.MemSQL, "mem")
+	names, err := migrations.SQLFiles(migrations.OpsSQL, "ops")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, n := range names {
-		raw, err := migrations.SQL(migrations.MemSQL, "mem", n)
+		if migrations.Version(n) < "0030" {
+			continue
+		}
+		raw, err := migrations.SQL(migrations.OpsSQL, "ops", n)
 		if err != nil {
 			t.Fatal(err)
 		}

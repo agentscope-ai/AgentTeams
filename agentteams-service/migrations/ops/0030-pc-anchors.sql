@@ -1,4 +1,6 @@
--- R2 mem schema: PowerContext anchor registry (58 §6). Forward-only.
+-- D127 (ops owns platform metadata): PowerContext anchor registry
+-- (ScopeBinding anchor -> PC scope). Platform-owned; mem belongs to PC
+-- Alembic only. Forward-only.
 -- MySQL 8 / seekdb compatible. No cross-schema FK (D52).
 CREATE TABLE IF NOT EXISTS pc_anchors (
   anchor_type VARCHAR(16) NOT NULL,

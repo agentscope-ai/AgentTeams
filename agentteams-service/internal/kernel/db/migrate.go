@@ -101,24 +101,18 @@ const bookkeepingUpgradeDDL = `ALTER TABLE schema_migrations ADD COLUMN checksum
 // whose file is still embedded (one statement per row, at boot).
 const backfillChecksumSQL = `UPDATE schema_migrations SET checksum_sha256 = ? WHERE version = ? AND checksum_sha256 IS NULL`
 
-// Runner applies the forward-only migrations for the res, ops and work
-// schemas. Work is optional: nil means the task module is disabled and the
-// work schema is left untouched.
+// Runner applies the forward-only migrations for the res, ops, work and cfg
+// schemas. Work and Cfg are optional: nil means the module is disabled and
+// its schema is left untouched. mem is deliberately not a runner schema:
+// D127 assigns it to PowerContext's own Alembic migrations.
 type Runner struct {
 	Res    *sql.DB
 	Ops    *sql.DB
 	Work   *sql.DB
 	Cfg    *sql.DB
-	Mem    *sql.DB
 	Holder string // lease holder identity (service instance)
 	Now    func() time.Time
 	Log    *slog.Logger
-}
-
-// MigrateWithMem runs res, ops and the optional mem schema migrations
-// (compatibility wrapper used by the PowerContext mem-schema tests).
-func MigrateWithMem(ctx context.Context, resDSN, opsDSN, memDSN string, holder string, lg *slog.Logger) error {
-	return MigrateAllWithMem(ctx, resDSN, opsDSN, "", "", memDSN, holder, lg)
 }
 
 // Migrate opens its own connections (the long-lived service pools are not
@@ -131,12 +125,6 @@ func Migrate(ctx context.Context, resDSN, opsDSN string, holder string, lg *slog
 // MigrateAll runs the migration flow for res, ops and (when set) the task
 // module's work schema and the config module's cfg schema.
 func MigrateAll(ctx context.Context, resDSN, opsDSN, workDSN, cfgDSN, holder string, lg *slog.Logger) error {
-	return MigrateAllWithMem(ctx, resDSN, opsDSN, workDSN, cfgDSN, "", holder, lg)
-}
-
-// MigrateAllWithMem also migrates the optional mem schema (PowerContext
-// anchor registry) when memDSN is set.
-func MigrateAllWithMem(ctx context.Context, resDSN, opsDSN, workDSN, cfgDSN, memDSN, holder string, lg *slog.Logger) error {
 	resDB, err := Open(ctx, resDSN)
 	if err != nil {
 		return fmt.Errorf("migrate: %w", err)
@@ -162,15 +150,7 @@ func MigrateAllWithMem(ctx context.Context, resDSN, opsDSN, workDSN, cfgDSN, mem
 		}
 		defer cfgDB.Close()
 	}
-	var memDB *sql.DB
-	if memDSN != "" {
-		memDB, err = Open(ctx, memDSN)
-		if err != nil {
-			return fmt.Errorf("migrate: %w", err)
-		}
-		defer memDB.Close()
-	}
-	return (&Runner{Res: resDB, Ops: opsDB, Work: workDB, Cfg: cfgDB, Mem: memDB, Holder: holder, Now: time.Now, Log: lg}).Migrate(ctx)
+	return (&Runner{Res: resDB, Ops: opsDB, Work: workDB, Cfg: cfgDB, Holder: holder, Now: time.Now, Log: lg}).Migrate(ctx)
 }
 
 // Migrate runs the whole flow. It is safe to call on every boot: already
@@ -210,11 +190,6 @@ func (r *Runner) Migrate(ctx context.Context) error {
 	if r.Cfg != nil {
 		if err := r.applySchema(ctx, "cfg", r.Cfg, migrations.CfgSQL); err != nil {
 			return fmt.Errorf("migrate: cfg: %w", err)
-		}
-	}
-	if r.Mem != nil {
-		if err := r.applySchema(ctx, "mem", r.Mem, migrations.MemSQL); err != nil {
-			return fmt.Errorf("migrate: mem: %w", err)
 		}
 	}
 	return nil

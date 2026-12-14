@@ -1,4 +1,4 @@
--- 0007: storage_refs - the single reference source for object-store GC: a
+-- 0036: storage_refs - the single reference source for object-store GC: a
 -- blob is deleted only at refcount 0 (no GC yet). MySQL primary keys cannot carry
 -- a 1024-char prefix, so the row id is the primary key and the logical
 -- (object_key, owner_type, owner_id) identity is a unique prefix index;

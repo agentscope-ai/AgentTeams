@@ -9,16 +9,16 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/memory"
 )
 
-// MySQL is the mem-schema implementation of Store. It runs on the service's
-// mem pool (unqualified table names against the connection's default schema);
-// the migrations/mem files own the DDL. This package implements CRUD only - no outbox
+// MySQL is the ops-schema implementation of Store. It runs on the service's
+// ops pool (unqualified table names against the connection's default schema);
+// the migrations/ops 0030..0037 files own the DDL. This package implements CRUD only - no outbox
 // publisher, no index builder and no GC run here.
 type MySQL struct {
 	DB  *sql.DB
 	Now func() time.Time
 }
 
-// NewMySQL returns a Store over the mem schema pool.
+// NewMySQL returns a Store over the ops schema pool.
 func NewMySQL(db *sql.DB) *MySQL { return &MySQL{DB: db} }
 
 var (
@@ -41,7 +41,7 @@ type dbtx interface {
 
 const eventColumns = `seq, aggregate_type, aggregate_id, anchor_type, anchor_id, event_type, payload, created_at, published_at, attempts, last_error`
 
-// Tx runs fn in one mem transaction; an error from fn rolls it back.
+// Tx runs fn in one ops transaction; an error from fn rolls it back.
 func (s *MySQL) Tx(ctx context.Context, fn func(h TxHandle) error) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {

@@ -14,7 +14,9 @@ def matrix_channel(monkeypatch):
     pytest.importorskip("qwenpaw.app.channels.base")
     root = Path(__file__).resolve().parents[3]
     path = root / "qwenpaw/adapters/matrix/agentteams_matrix/channel.py"
-    spec = importlib.util.spec_from_file_location("_reload_delivery_channel", path)
+    spec = importlib.util.spec_from_file_location(
+        "_reload_delivery_channel", path, submodule_search_locations=[str(path.parent)]
+    )
     module = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, spec.name, module)
     spec.loader.exec_module(module)

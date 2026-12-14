@@ -3,15 +3,12 @@ package server
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"sort"
 	"strings"
-
-	"gopkg.in/yaml.v3"
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
@@ -385,7 +382,7 @@ func (h *dshPluginHandler) PutEntryConfig(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
-	if err := h.writeDshPatchEntry(r.Context(), eb, name, req.ID, req.Config); err != nil {
+	if err := h.upsertDshPatchEntry(r.Context(), eb, name, req.ID, req.Config); err != nil {
 		httputil.WriteError(w, http.StatusBadGateway, err.Error())
 		return
 	}
@@ -420,48 +417,4 @@ func dshValueMatchesType(value any, want string) bool {
 	default:
 		return true
 	}
-}
-
-// writeDshPatchEntry writes {id, config} into the profile patch layer in the
-// container and persists the same document to OSS (the copy the entrypoint
-// restores at worker start). It mirrors PutPluginConfig's storage contract.
-func (h *dshPluginHandler) writeDshPatchEntry(ctx context.Context, eb dshPluginExecer, name, entryID string, cfg map[string]any) error {
-	read := []string{"sh", "-c", dshProfileDirShell + `; cat "$D/cordis.patch.yml" 2>/dev/null; exit 0`}
-	out, _, _, err := eb.Exec(ctx, name, read, dshPluginsExecTimeout)
-	if err != nil {
-		return fmt.Errorf("worker exec failed: %w", err)
-	}
-	entries := []map[string]any{}
-	if strings.TrimSpace(out) != "" {
-		if err := yaml.Unmarshal([]byte(out), &entries); err != nil {
-			return fmt.Errorf("unparseable patch layer: %w", err)
-		}
-	}
-	found := false
-	for i := range entries {
-		if entries[i]["id"] == entryID {
-			entries[i]["config"] = cfg
-			found = true
-			break
-		}
-	}
-	if !found {
-		entries = append(entries, map[string]any{"id": entryID, "config": cfg})
-	}
-	encoded, err := yaml.Marshal(entries)
-	if err != nil {
-		return fmt.Errorf("encode patch layer failed")
-	}
-	payload := base64.StdEncoding.EncodeToString(encoded)
-	write := []string{"sh", "-c", dshProfileDirShell + `; printf %s "$1" | base64 -d > "$D/cordis.patch.yml"`, "--", payload}
-	if _, stderr, exit, err := eb.Exec(ctx, name, write, dshPluginsExecTimeout); err != nil || exit != 0 {
-		return fmt.Errorf("write patch layer failed: %s", stderr)
-	}
-	if h.store == nil {
-		return fmt.Errorf("config store unavailable")
-	}
-	if err := h.store.PutObject(ctx, "agents/"+name+"/runtime/dsh/profile-patch.yml", encoded); err != nil {
-		return fmt.Errorf("persist patch layer failed: %v", err)
-	}
-	return nil
 }

@@ -26,10 +26,12 @@ import (
 
 // The rebuild is a synchronous, idempotent drop-and-rebuild of the scope
 // rows in one mem-schema transaction (Reindex). Honesty rules: a backing
-// source that is configured-but-unreachable projects nothing (an empty
-// scope, logged) and is never faked; a backing source that is not
-// configured at all fails Reindex with ErrBackendNotWired (503), because
-// rebuilding to zero would delete previously indexed rows.
+// source that is configured but fails to read or probe aborts the build
+// with an error before rewriteScope, so the previously indexed rows are
+// preserved; a backing source that is not configured at all fails Reindex
+// with ErrBackendNotWired (503), because rebuilding to zero would delete
+// previously indexed rows. A partial projection is never treated as
+// authoritative.
 
 // pcFamilyKind maps PowerContext artifact families onto KB node kinds.
 // Families without a mapping are not projected (honest gap, documented in
@@ -206,8 +208,8 @@ func (ix *Indexer) agentProjection(ctx context.Context, owner string) ([]builtNo
 		}
 		body, err := ix.Objects.GetObject(ctx, obj.Key)
 		if err != nil {
-			ix.logf("skip unreadable agent file", "owner", owner, "key", obj.Key, "err", err)
-			continue
+			ix.logf("agent file read failed; aborting projection", "owner", owner, "key", obj.Key, "err", err)
+			return nil, nil, fmt.Errorf("knowledge/indexer: read agent file %s: %w", obj.Key, err)
 		}
 		text := string(body)
 		bodies[rel] = text
@@ -414,10 +416,10 @@ func (ix *Indexer) agentEdges(built []builtNode, bodies map[string]string) []Edg
 
 // pcProjection reads the scope registered PowerContext artifact collections
 // through the probe. Honesty rules: no pc_anchors row = no backing, empty
-// projection; a configured probe that fails (unreachable/HTTP error) = the
-// affected family contributes nothing (logged, not faked); the probe not
-// configured at all = ErrBackendNotWired (a rebuild to zero would delete
-// previously indexed rows).
+// projection; a configured probe that fails (unreachable/HTTP error) aborts
+// the projection with an error so Reindex leaves the previously indexed rows
+// untouched; the probe not configured at all = ErrBackendNotWired (a rebuild
+// to zero would delete previously indexed rows).
 func (ix *Indexer) pcProjection(ctx context.Context, kind ScopeKind, owner string) ([]builtNode, []Edge, error) {
 	scopeID := MakeScope(kind, owner)
 	pcScopeID, ok, err := ix.lookupPCScopeID(ctx, kind, owner)
@@ -452,9 +454,9 @@ func (ix *Indexer) pcProjection(ctx context.Context, kind ScopeKind, owner strin
 		for page := 0; page < maxPCPagesPerFamily; page++ {
 			pageItems, next, err := ix.PC.ArtifactPage(ctx, pcScopeID, family, cursor)
 			if err != nil {
-				ix.logf("powercontext probe failed; family contributes nothing",
+				ix.logf("powercontext probe failed; aborting projection",
 					"scope", scopeID, "family", family, "err", err)
-				break // honest: the family projects zero nodes
+				return nil, nil, fmt.Errorf("knowledge/indexer: probe powercontext family %s: %w", family, err)
 			}
 			for _, item := range pageItems {
 				if item.ArtifactID == "" {

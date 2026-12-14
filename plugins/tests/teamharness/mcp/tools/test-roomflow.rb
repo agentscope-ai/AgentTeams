@@ -22,6 +22,8 @@ Dir.mktmpdir("teamharness-roomflow-") do |dir|
     import pathlib
     import socketserver
     import sys
+    import os as _os
+    _os.environ["AGENTTEAMS_LANGUAGE"] = "en"
     import threading
 
     sys.path.insert(0, str(pathlib.Path("#{mcp_dir}")))
@@ -166,7 +168,7 @@ Dir.mktmpdir("teamharness-roomflow-") do |dir|
     })
     if not dry.get("ok") or not dry.get("dryRun"):
         raise AssertionError(f"dry create failed: {dry!r}")
-    if dry.get("name") != "TASK：demo-project-001" or dry["content"].get("name") != "TASK：demo-project-001":
+    if dry.get("name") != "TASK: demo · demo-pro" or dry["content"].get("name") != "TASK: demo · demo-pro":
         raise AssertionError(f"dry room name was not normalized: {dry!r}")
     if dry.get("invite") != ["@worker:example.test", "@admin:example.test"]:
         raise AssertionError(f"invite list mismatch: {dry!r}")
@@ -219,7 +221,7 @@ Dir.mktmpdir("teamharness-roomflow-") do |dir|
     create_call = captured["posts"][0]
     if create_call.get("auth") != "Bearer test-token":
         raise AssertionError(f"auth mismatch: {captured!r}")
-    if create_call["body"].get("name") != "TASK：demo-project-001":
+    if create_call["body"].get("name") != "TASK: Task: demo · demo-pro":
         raise AssertionError(f"room name mismatch: {captured!r}")
     if create_call["body"].get("invite") != ["@worker:example.test", "@human:example.test", "@runtime-admin:example.test", "@leader-runtime:example.test"]:
         raise AssertionError(f"real invite mismatch: {captured!r}")

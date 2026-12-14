@@ -74,6 +74,7 @@ const (
 	EnvPowerContextDir      = EnvPrefix + "_POWERCONTEXT_DIR"
 	EnvPowerContextPython   = EnvPrefix + "_POWERCONTEXT_PYTHON"
 	EnvPowerContextSocket   = EnvPrefix + "_POWERCONTEXT_SOCKET"
+	EnvMemoryGateway        = EnvPrefix + "_MEMORY_GATEWAY_ENABLED"
 	// MFGraph module wiring (M1.0a). All default off: without
 	// MFGRAPH_ENABLED the boot path is byte-for-byte the previous one.
 	EnvMFGraphEnabled          = EnvPrefix + "_MFGRAPH_ENABLED"
@@ -230,6 +231,13 @@ type Config struct {
 	PowerContextPython string
 	// PowerContextSocket is the absolute UDS path for the PC server.
 	PowerContextSocket string
+	// MemoryGatewayEnabled mounts the memory gateway routes under
+	// /internal/v1/mem/* (internal face only; actor authz via claims).
+	// Requires a mem DSN and a non-empty claims secret (validated at boot).
+	// Content operations use the PowerContext module proxy when
+	// PowerContextProxyEnabled is set and answer an honest 503 otherwise.
+	// Default false.
+	MemoryGatewayEnabled bool
 	// MFGraphEnabled wires the MFGraph module (MFGraph M1.0a -): its
 	// migration env, supervised process, /internal/v1/mfgraph/ proxy and
 	// readiness monitor. Default false = previous boot path unchanged.
@@ -322,6 +330,7 @@ func Load(args []string) (*Config, error) {
 	fs.StringVar(&cfg.PowerContextDir, "powercontext-dir", cfg.PowerContextDir, "PowerContext module directory (env "+EnvPowerContextDir+")")
 	fs.StringVar(&cfg.PowerContextPython, "powercontext-python", cfg.PowerContextPython, "absolute PowerContext Python (env "+EnvPowerContextPython+")")
 	fs.StringVar(&cfg.PowerContextSocket, "powercontext-socket", cfg.PowerContextSocket, "absolute PowerContext UDS (env "+EnvPowerContextSocket+")")
+	fs.BoolVar(&cfg.MemoryGatewayEnabled, "memory-gateway-enabled", cfg.MemoryGatewayEnabled, "mount the internal memory gateway under /internal/v1/mem (env "+EnvMemoryGateway+")")
 	fs.BoolVar(&cfg.MFGraphEnabled, "mfgraph-enabled", cfg.MFGraphEnabled, "wire the supervised MFGraph module (env "+EnvMFGraphEnabled+")")
 	fs.BoolVar(&cfg.MFGraphPublisherEnabled, "mfgraph-publisher-enabled", cfg.MFGraphPublisherEnabled, "run the ops.module_outbox publisher (env "+EnvMFGraphPublisherEnabled+")")
 	fs.StringVar(&cfg.MFGraphDSN, "mfgraph-dsn", cfg.MFGraphDSN, "MFGraph module DSN (env "+EnvMFGraphDSN+")")
@@ -515,6 +524,16 @@ func Load(args []string) (*Config, error) {
 			return nil, fmt.Errorf("%s=%q: must be a boolean (true|false|1|0)", EnvPowerContextProxy, v)
 		}
 	}
+	if v, ok := envIfNotSet(explicit, "memory-gateway-enabled", EnvMemoryGateway); ok {
+		switch strings.ToLower(v) {
+		case "1", "true", "yes", "on":
+			cfg.MemoryGatewayEnabled = true
+		case "0", "false", "no", "off":
+			cfg.MemoryGatewayEnabled = false
+		default:
+			return nil, fmt.Errorf("%s=%q: must be a boolean (true|false|1|0)", EnvMemoryGateway, v)
+		}
+	}
 	if v, ok := envIfNotSet(explicit, "powercontext-require-actor", EnvPowerContextActor); ok {
 		switch strings.ToLower(v) {
 		case "1", "true", "yes", "on":
@@ -645,6 +664,18 @@ func (c *Config) Validate() error {
 	if c.PowerContextEnabled {
 		if c.PowerContextDir == "" || c.PowerContextPython == "" || c.PowerContextSocket == "" {
 			return fmt.Errorf("PowerContext requires %s, %s and %s", EnvPowerContextDir, EnvPowerContextPython, EnvPowerContextSocket)
+		}
+	}
+	if c.MemoryGatewayEnabled {
+		var missing []string
+		if c.MemDSN == "" {
+			missing = append(missing, EnvMemDSN)
+		}
+		if c.ClaimsSecret == "" {
+			missing = append(missing, EnvClaimsSecret)
+		}
+		if len(missing) > 0 {
+			return fmt.Errorf("%s requires %s", EnvMemoryGateway, strings.Join(missing, ", "))
 		}
 	}
 	if c.MFGraphPublisherEnabled && !c.MFGraphEnabled {

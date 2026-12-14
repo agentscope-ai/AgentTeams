@@ -24,8 +24,12 @@
 //	      0005-projects.sql, 0006-project-nodes.sql,
 //	      0007-project-members.sql, 0008-project-teams.sql,
 //	      0009-project-rooms.sql, 0010-project-acl-audit.sql
-//	mem/  → mem schema (PowerContext anchor registry):
-//	      0001-pc-anchors.sql
+//	mem/  → mem schema (memory domain; service placement):
+//	      0001-pc-anchors.sql (PowerContext anchor registry, modules/anchors),
+//	      0002..0008 memory domain skeleton (promotions, exports, derived
+//	      knowledge_nodes/knowledge_edges, memory_outbox, storage_refs,
+//	      memory_export_jobs). The anchor registry is pc_anchors only —
+//	      there is no second memory_anchors table.
 //
 // Files are forward-only, numbered NNN-<slug>.sql, applied in lexical
 // order, and each file is a single DDL statement (R1 set). The runner

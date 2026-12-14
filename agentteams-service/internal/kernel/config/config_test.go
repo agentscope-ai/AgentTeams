@@ -15,6 +15,7 @@ func clearServiceEnv(t *testing.T) {
 		EnvControllerURL, EnvInternalToken, EnvDefaultWorkerRuntime, EnvDefaultModel,
 		EnvOutboxInterval, EnvLogLevel, EnvShutdownTimeout,
 		EnvPowerContextEnabled, EnvPowerContextProxy, EnvPowerContextActor, EnvPowerContextDir, EnvPowerContextPython, EnvPowerContextSocket,
+		EnvMemoryGateway,
 		EnvMFGraphEnabled, EnvMFGraphPublisherEnabled, EnvMFGraphDSN, EnvMFGraphOpsDSN, EnvMFGraphDataDir,
 		EnvMFGraphTenantID, EnvMFGraphSocket, EnvMFGraphInternalToken, EnvMFGraphPublishInterval, EnvMFGraphReadyInterval,
 		EnvTaskForgeSupervised, EnvTaskForgeBin, EnvModuleSocketDir,
@@ -144,6 +145,67 @@ func TestLoadEnvOverride(t *testing.T) {
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Errorf("Validate with both DSNs set: %v", err)
+	}
+}
+
+func TestLoadMemoryGatewayConfig(t *testing.T) {
+	clearServiceEnv(t)
+	cfg, err := Load(nil)
+	if err != nil {
+		t.Fatalf("Load error: %v", err)
+	}
+	if cfg.MemoryGatewayEnabled {
+		t.Fatal("MemoryGatewayEnabled must default to false")
+	}
+
+	t.Setenv(EnvMemoryGateway, "true")
+	t.Setenv(EnvMemDSN, "u:p@tcp(127.0.0.1:3306)/mem")
+	t.Setenv(EnvClaimsSecret, "claims-secret")
+	cfg, err = Load(nil)
+	if err != nil {
+		t.Fatalf("Load error: %v", err)
+	}
+	if !cfg.MemoryGatewayEnabled {
+		t.Fatal("MemoryGatewayEnabled = false, want env true")
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate with mem DSN and claims secret: %v", err)
+	}
+}
+
+func TestMemoryGatewayRequiresMemDSNAndClaimsSecret(t *testing.T) {
+	clearServiceEnv(t)
+	cfg, err := Load(nil)
+	if err != nil {
+		t.Fatalf("Load error: %v", err)
+	}
+	cfg.MemoryGatewayEnabled = true
+	cfg.LogLevel = DefaultLogLevel
+	cfg.ShutdownTimeout = DefaultShutdownTimeout
+
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("Validate memory gateway without mem DSN or claims secret: want error, got nil")
+	} else if !strings.Contains(err.Error(), EnvMemDSN) || !strings.Contains(err.Error(), EnvClaimsSecret) {
+		t.Errorf("error %q must name %s and %s", err.Error(), EnvMemDSN, EnvClaimsSecret)
+	}
+
+	cfg.MemDSN = "u:p@tcp(127.0.0.1:3306)/mem"
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), EnvClaimsSecret) {
+		t.Errorf("memory gateway without claims secret: want error naming %s, got %v", EnvClaimsSecret, err)
+	}
+
+	cfg.MemDSN = ""
+	cfg.ClaimsSecret = "claims-secret"
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), EnvMemDSN) {
+		t.Errorf("memory gateway without mem DSN: want error naming %s, got %v", EnvMemDSN, err)
+	}
+}
+
+func TestLoadMemoryGatewayBadBoolean(t *testing.T) {
+	clearServiceEnv(t)
+	t.Setenv(EnvMemoryGateway, "maybe")
+	if _, err := Load(nil); err == nil || !strings.Contains(err.Error(), EnvMemoryGateway) {
+		t.Fatalf("Load with bad %s: want error naming it, got %v", EnvMemoryGateway, err)
 	}
 }
 

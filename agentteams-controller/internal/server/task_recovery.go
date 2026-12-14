@@ -437,6 +437,8 @@ func (h *TaskRecoveryHandler) discoverTasks(ctx context.Context, caller *authpkg
 			}
 			log.Log.WithName("task-recovery").Info("recovery cutover: backend listing failed, falling back to object scan", "team", team, "error", lerr.Error())
 		}
+		// A native hook already knows its task. Resolve only inside trusted
+		// prefixes and share all recovery, ownership and plan checks below.
 		var children []string
 		if targetID != "" {
 			if team != targetTeam {
@@ -444,7 +446,6 @@ func (h *TaskRecoveryHandler) discoverTasks(ctx context.Context, caller *authpkg
 			}
 			children = []string{targetID + "/"}
 		} else {
-			var err error
 			children, err = h.tasks.oss.ListObjects(ctx, prefix)
 			if err != nil {
 				return nil, errors.New("task discovery unavailable")
@@ -1022,7 +1023,7 @@ func (h *TaskRecoveryHandler) RequestSubmissionCheck(w http.ResponseWriter, r *h
 		writeError(w, 503, "leader unavailable")
 		return
 	}
-	data, version, err := h.tasks.taskState.ReadTask(ctx, key)
+	data, err := h.tasks.oss.GetObject(ctx, key)
 	var task map[string]json.RawMessage
 	if err != nil || json.Unmarshal(data, &task) != nil {
 		writeError(w, 503, "task unavailable")
@@ -1031,7 +1032,7 @@ func (h *TaskRecoveryHandler) RequestSubmissionCheck(w http.ResponseWriter, r *h
 	if !taskAssignedTo(task, owners...) {
 		if current := h.leaderCheck(ctx, key, task, owners); current != nil && *current == expected {
 			var intents map[string]taskNotificationIntent
-			if json.Unmarshal(task["task_notifications"], &intents) != nil || !h.tasks.checkPendingSubmission(ctx, key, data, version, task, intents, current) {
+			if json.Unmarshal(task["task_notifications"], &intents) != nil || !h.tasks.checkPendingSubmission(ctx, key, data, task, intents, current) {
 				writeError(w, 409, "task changed or check unavailable")
 				return
 			}

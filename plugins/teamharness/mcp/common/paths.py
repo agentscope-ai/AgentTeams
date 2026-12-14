@@ -39,14 +39,25 @@ def _default_workspace_dir() -> str:
 
 
 def _default_shared_prefix() -> str:
-    """Derive storage shared prefix from environment or runtime.yaml."""
+    """Derive the in-bucket shared prefix from environment or runtime.yaml.
+
+    The result must match the object key the filesync layer actually writes:
+    ``qwenpaw_worker.sync`` mirrors the shared dir under the worker's
+    ``shared_prefix`` (the controller's runtime.yaml
+    ``storage.sharedPrefix`` / ``storage.globalSharedPrefix``) with no
+    storage-root prefix.  Runtime-derived prefixes are in-bucket paths as
+    written; on agent containers ``AGENTTEAMS_STORAGE_PREFIX`` is an mc
+    alias path (``alias/bucket``), not an in-bucket prefix, so it must only
+    be a last resort for standalone deployments without a runtime.yaml.
+    """
     configured = os.getenv("AGENTTEAMS_SHARED_STORAGE_PREFIX", "").strip()
     if configured:
         return _with_storage_root(configured)
     storage = _section(_load_runtime_config(), "storage")
-    prefix = str(storage.get("sharedPrefix") or "").strip()
-    if prefix:
-        return _with_storage_root(prefix)
+    for key in ("sharedPrefix", "globalSharedPrefix"):
+        value = str(storage.get(key) or "").strip()
+        if value:
+            return value.strip("/")
     storage_prefix = _storage_root_prefix()
     if storage_prefix:
         return f"{storage_prefix}/shared"

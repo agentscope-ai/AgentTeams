@@ -203,12 +203,14 @@ skills = manifest.fetch("skills")
 expected_skills = {
   "manager" => {
     "resource-management" => %w[manager],
-    "gateway-management" => %w[manager]
+    "gateway-management" => %w[manager],
+    "nmh-interrogation" => %w[manager]
   },
   "agent" => {
     "task-diagnosis" => %w[leader manager],
     "mcporter" => %w[leader worker manager remote-member],
-    "find-skills" => %w[leader worker manager remote-member]
+    "find-skills" => %w[leader worker manager remote-member],
+    "nmh-decision-questions" => %w[leader worker remote-member]
   },
   "team" => {
     "communication" => %w[leader worker manager remote-member],

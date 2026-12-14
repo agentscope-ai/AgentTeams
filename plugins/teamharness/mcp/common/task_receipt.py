@@ -242,7 +242,7 @@ def task_receipt(result: object, task_id: str, action: str) -> tuple[str, str] |
     if action == "submit" and task.get("status") == "completed":
         handoff = task.get("handoff")
         submission = task.get("submissionId")
-        assignments = assignment_facts(result.get("assignments"))
+        assignments = assignment_facts(result.get("assignments") or [])
         if (task.get("id") != task_id or not isinstance(submission, str) or not submission
                 or not isinstance(handoff, dict) or handoff.get("submissionId") != submission
                 or handoff.get("actorRole") not in {"worker", "team_leader"} or not handoff.get("actorName")

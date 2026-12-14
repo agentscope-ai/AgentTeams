@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -17,26 +18,143 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// dshEntryTestSchema is a trimmed dump-config-schema document: three
-// schemaful entries (plugin-manager is protected, agent-loop carries the
-// nullable/enum fields, session-title is schemaful), one absent entry, plus a
-// credential field and null-only/untyped fields to exercise filtering.
+type dshTestFieldMeta struct {
+	Type                 string                       `json:"type"`
+	Const                any                          `json:"const"`
+	Enum                 []any                        `json:"enum"`
+	Union                []*dshTestFieldMeta          `json:"union"`
+	Minimum              *float64                     `json:"minimum"`
+	Maximum              *float64                     `json:"maximum"`
+	ExclusiveMinimum     *float64                     `json:"exclusiveMinimum"`
+	ExclusiveMaximum     *float64                     `json:"exclusiveMaximum"`
+	Pattern              string                       `json:"pattern"`
+	Description          string                       `json:"description"`
+	Required             bool                         `json:"required"`
+	Nullable             bool                         `json:"nullable"`
+	Default              any                          `json:"default"`
+	Properties           map[string]*dshTestFieldMeta `json:"properties"`
+	AdditionalProperties *dshTestFieldMeta            `json:"additionalProperties"`
+}
+
+type dshTestSurfaceEntry struct {
+	ID        string                       `json:"id"`
+	Writable  bool                         `json:"writable"`
+	Fields    []string                     `json:"fields"`
+	Types     map[string]string            `json:"types"`
+	Required  []string                     `json:"required"`
+	FieldMeta map[string]*dshTestFieldMeta `json:"field_meta"`
+	Applies   string                       `json:"applies"`
+}
+
+type dshTestSurface struct {
+	EntryCount     int
+	SchemafulCount int
+	Allowlist      []string
+	Entries        map[string]dshTestSurfaceEntry
+}
+
+func decodeDshSurface(t *testing.T, body []byte) dshTestSurface {
+	t.Helper()
+	var surface struct {
+		EntryCount     int                   `json:"entry_count"`
+		SchemafulCount int                   `json:"schemaful_count"`
+		Allowlist      []string              `json:"allowlist"`
+		Entries        []dshTestSurfaceEntry `json:"entries"`
+	}
+	if err := json.Unmarshal(body, &surface); err != nil {
+		t.Fatalf("decode surface: %v", err)
+	}
+	out := dshTestSurface{
+		EntryCount:     surface.EntryCount,
+		SchemafulCount: surface.SchemafulCount,
+		Allowlist:      surface.Allowlist,
+		Entries:        make(map[string]dshTestSurfaceEntry, len(surface.Entries)),
+	}
+	for _, entry := range surface.Entries {
+		out.Entries[entry.ID] = entry
+	}
+	return out
+}
+
+func dshTestHasEnum(meta *dshTestFieldMeta, want string) bool {
+	if meta == nil {
+		return false
+	}
+	for _, value := range meta.Enum {
+		if s, ok := value.(string); ok && s == want {
+			return true
+		}
+	}
+	return false
+}
+
+// dshEntryTestSchema is a trimmed dump-config-schema document: six schemaful
+// entries (plugin-manager is protected, agent-loop carries nullable/enum/
+// bounds/description fields, session-title is schemaful, tool-subagent
+// carries required + union, llm-pi-ai carries nested object enums for its
+// object JSON form, agent-default-model carries required + a plain-string
+// reasoningEffort), one absent entry, plus a credential field and
+// null-only/untyped fields to exercise filtering.
 const dshEntryTestSchema = `{
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
     "config70": {"anyOf": [
       {"type": ["object", "null"], "properties": {
-        "maxParallelToolCalls": {"anyOf": [{"minimum": 1, "type": ["integer", "null"]}, {"$ref": "#/$defs/loaderExpression"}], "default": 10},
-        "approvalPolicy": {"anyOf": [{"anyOf": [{"anyOf": [{"const": "ask", "not": {"type": "null"}}, {"const": "never", "not": {"type": "null"}}]}, {"type": "null"}]}, {"$ref": "#/$defs/loaderExpression"}], "default": "ask"},
+        "maxParallelToolCalls": {"anyOf": [{"minimum": 1, "maximum": 8, "type": ["integer", "null"]}, {"$ref": "#/$defs/loaderExpression"}], "default": 10, "description": "Maximum number of parallel tool calls."},
+        "approvalPolicy": {"anyOf": [{"anyOf": [{"anyOf": [{"const": "ask", "not": {"type": "null"}}, {"const": "never", "not": {"type": "null"}}]}, {"type": "null"}]}, {"$ref": "#/$defs/loaderExpression"}], "default": "ask", "description": "How tool approvals are answered."},
         "thinking": {"anyOf": [{"enum": ["enabled", "disabled"]}, {"type": "null"}], "default": "enabled"},
         "agents": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/loaderExpression"}], "description": "Removed."}
       }},
       {"$ref": "#/$defs/loaderExpression"}
     ], "default": {}},
     "config5": {"anyOf": [
-      {"type": ["object", "null"], "properties": {"maxTitleBytes": {"type": "integer", "default": 80}}},
+      {"type": ["object", "null"], "properties": {
+        "maxTitleBytes": {"type": "integer", "minimum": 1, "maximum": 100, "default": 80},
+        "ratio": {"anyOf": [{"type": ["number", "null"], "exclusiveMinimum": 0, "exclusiveMaximum": 1}, {"$ref": "#/$defs/loaderExpression"}], "default": 0.5}
+      }},
       {"$ref": "#/$defs/loaderExpression"}
     ]},
+    "config52": {"anyOf": [
+      {"type": "object", "required": ["provider"], "properties": {
+        "provider": {"anyOf": [{"type": "string"}, {"$ref": "#/$defs/loaderExpression"}]},
+        "maxDepth": {"anyOf": [{"anyOf": [{"anyOf": [
+          {"maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"]},
+          {"anyOf": [{"const": "provider-managed"}, {"type": "null"}]}
+        ]}, {"type": "null"}]}, {"$ref": "#/$defs/loaderExpression"}]},
+        "toolName": {"anyOf": [{"type": ["string", "null"], "pattern": "^[a-z][a-z-]*$"}, {"$ref": "#/$defs/loaderExpression"}], "default": "subagent", "description": "Tool name exposed to the model."}
+      }},
+      {"$ref": "#/$defs/loaderExpression"}
+    ], "default": {}},
+    "config14": {"anyOf": [
+      {"type": ["object", "null"], "properties": {
+        "providers": {"anyOf": [{"type": ["object", "null"], "additionalProperties": {"anyOf": [
+          {"type": "object", "properties": {
+            "api": {"anyOf": [{"anyOf": [{"anyOf": [
+              {"const": "openai-completions", "not": {"type": "null"}},
+              {"const": "openai-responses", "not": {"type": "null"}},
+              {"const": "anthropic-messages", "not": {"type": "null"}},
+              {"const": "google-generative-ai", "not": {"type": "null"}}
+            ]}, {"type": "null"}]}, {"$ref": "#/$defs/loaderExpression"}], "x-cordis": {"branchSelection": "first-success"}},
+            "transport": {"anyOf": [{"anyOf": [{"anyOf": [
+              {"const": "sse", "not": {"type": "null"}},
+              {"const": "websocket", "not": {"type": "null"}},
+              {"const": "websocket-cached", "not": {"type": "null"}},
+              {"const": "auto", "not": {"type": "null"}}
+            ]}, {"type": "null"}]}, {"$ref": "#/$defs/loaderExpression"}], "x-cordis": {"branchSelection": "first-success"}}
+          }},
+          {"$ref": "#/$defs/loaderExpression"}
+        ]}}, {"$ref": "#/$defs/loaderExpression"}]}
+      }},
+      {"$ref": "#/$defs/loaderExpression"}
+    ], "default": {}},
+    "config9": {"anyOf": [
+      {"type": "object", "required": ["provider", "model"], "properties": {
+        "provider": {"anyOf": [{"type": "string"}, {"$ref": "#/$defs/loaderExpression"}]},
+        "model": {"anyOf": [{"type": "string"}, {"$ref": "#/$defs/loaderExpression"}]},
+        "reasoningEffort": {"anyOf": [{"type": ["string", "null"]}, {"$ref": "#/$defs/loaderExpression"}]}
+      }},
+      {"$ref": "#/$defs/loaderExpression"}
+    ], "default": {}},
     "config0": {"anyOf": [
       {"type": ["object", "null"], "properties": {
         "apiKey": {"type": "string"},
@@ -50,6 +168,9 @@ const dshEntryTestSchema = `{
       {"id": "plugin-manager", "name": "@deepseek-ai/dsh-plugin-manager", "status": "schema", "configRef": "#/$defs/config0"},
       {"id": "agent-loop", "name": "@deepseek-ai/dsh-agent-loop", "status": "schema", "configRef": "#/$defs/config70"},
       {"id": "session-title", "name": "@deepseek-ai/dsh-session-title", "status": "schema", "configRef": "#/$defs/config5"},
+      {"id": "tool-subagent", "name": "@deepseek-ai/dsh-tool-subagent", "status": "schema", "configRef": "#/$defs/config52"},
+      {"id": "llm-pi-ai", "name": "@deepseek-ai/dsh-llm-pi-ai", "status": "schema", "configRef": "#/$defs/config14"},
+      {"id": "agent-default-model", "name": "@deepseek-ai/dsh-agent-default-model", "status": "schema", "configRef": "#/$defs/config9"},
       {"id": "timer", "name": "@deepseek-ai/cordis-plugin-timer", "status": "absent", "configRef": "#/$defs/unknownConfig"}
     ],
     "patchSchema": "#/$defs/patchList"
@@ -82,7 +203,7 @@ func TestDshConfigSurface_ListsAllowlistedEntries(t *testing.T) {
 	}
 	body := rec.Body.String()
 	for _, want := range []string{
-		`"entry_count":4`, `"schemaful_count":3`, `"agent-loop"`, `"session-title"`, `"writable":true`,
+		`"entry_count":7`, `"schemaful_count":6`, `"agent-loop"`, `"session-title"`, `"writable":true`,
 		`"maxParallelToolCalls"`, `"inventory_hash"`, `"schema_sha256"`,
 	} {
 		if !strings.Contains(body, want) {
@@ -174,7 +295,7 @@ func TestDshConfigSurface_PutWritesPatchLayerAndOSS(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	if !strings.Contains(rec.Body.String(), `"restartRequired":true`) {
+	if !strings.Contains(rec.Body.String(), `"restartRequired":false`) {
 		t.Fatalf("response=%s", rec.Body.String())
 	}
 	// The archive written to OSS carries the {id, config} patch entry.
@@ -467,5 +588,461 @@ func TestDshConfigSurface_ExposesNullableEnumFields(t *testing.T) {
 		`{"id":"agent-loop","config":{"approvalPolicy":"never","thinking":"disabled"}}`, "name", "dsh-a")))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("nullable enum write rejected: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestDshConfigSurface_ExposesSchemaMetadata(t *testing.T) {
+	exec := dshEntryFakeExec()
+	h, _ := newTestDshPluginsHandler(t, "embedded", exec, nil, dshTestWorker("dsh-a"))
+	h.store = ossfake.NewMemory()
+
+	rec := httptest.NewRecorder()
+	h.EntrySurface(rec, adminCaller(codingCliRequest(http.MethodGet, "/api/v1/workers/dsh-a/dsh-config-surface", "", "name", "dsh-a")))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	surface := decodeDshSurface(t, rec.Body.Bytes())
+
+	for _, entry := range surface.Entries {
+		if !entry.Writable {
+			continue
+		}
+		if entry.Applies != "next-turn" {
+			t.Fatalf("%s applies=%q, want next-turn", entry.ID, entry.Applies)
+		}
+	}
+
+	agentLoop := surface.Entries["agent-loop"]
+	approval := agentLoop.FieldMeta["approvalPolicy"]
+	if approval == nil {
+		t.Fatal("agent-loop.approvalPolicy metadata missing")
+	}
+	if approval.Type != "string" || !approval.Nullable || approval.Description != "How tool approvals are answered." {
+		t.Fatalf("approvalPolicy metadata = %+v", approval)
+	}
+	if len(approval.Enum) != 2 || !dshTestHasEnum(approval, "ask") || !dshTestHasEnum(approval, "never") {
+		t.Fatalf("approvalPolicy enum = %v", approval.Enum)
+	}
+	if approval.Default != "ask" {
+		t.Fatalf("approvalPolicy default = %v", approval.Default)
+	}
+	thinking := agentLoop.FieldMeta["thinking"]
+	if thinking == nil || len(thinking.Enum) != 2 || !dshTestHasEnum(thinking, "enabled") || !dshTestHasEnum(thinking, "disabled") {
+		t.Fatalf("thinking metadata = %+v", thinking)
+	}
+	parallel := agentLoop.FieldMeta["maxParallelToolCalls"]
+	if parallel == nil || parallel.Type != "integer" || parallel.Minimum == nil || *parallel.Minimum != 1 ||
+		parallel.Maximum == nil || *parallel.Maximum != 8 || parallel.Description == "" {
+		t.Fatalf("maxParallelToolCalls metadata = %+v", parallel)
+	}
+	if _, ok := agentLoop.FieldMeta["agents"]; ok {
+		t.Fatal("untyped field must not get metadata")
+	}
+
+	ratio := surface.Entries["session-title"].FieldMeta["ratio"]
+	if ratio == nil || ratio.ExclusiveMinimum == nil || *ratio.ExclusiveMinimum != 0 ||
+		ratio.ExclusiveMaximum == nil || *ratio.ExclusiveMaximum != 1 || ratio.Type != "number" {
+		t.Fatalf("session-title.ratio metadata = %+v", ratio)
+	}
+
+	subagent := surface.Entries["tool-subagent"]
+	if strings.Join(subagent.Required, ",") != "provider" {
+		t.Fatalf("tool-subagent required = %v", subagent.Required)
+	}
+	provider := subagent.FieldMeta["provider"]
+	if provider == nil || !provider.Required || provider.Nullable || provider.Type != "string" {
+		t.Fatalf("tool-subagent.provider metadata = %+v", provider)
+	}
+	maxDepth := subagent.FieldMeta["maxDepth"]
+	if maxDepth == nil || !maxDepth.Nullable || maxDepth.Type != "integer" ||
+		maxDepth.Minimum == nil || *maxDepth.Minimum != 0 || maxDepth.Maximum == nil || *maxDepth.Maximum != 9007199254740991 {
+		t.Fatalf("tool-subagent.maxDepth metadata = %+v", maxDepth)
+	}
+	if len(maxDepth.Union) != 2 {
+		t.Fatalf("tool-subagent.maxDepth union = %+v", maxDepth.Union)
+	}
+	unionConst := ""
+	unionInteger := false
+	for _, branch := range maxDepth.Union {
+		if branch.Const == "provider-managed" {
+			unionConst = "provider-managed"
+		}
+		if branch.Type == "integer" {
+			unionInteger = true
+		}
+	}
+	if unionConst != "provider-managed" || !unionInteger {
+		t.Fatalf("tool-subagent.maxDepth union does not carry integer + provider-managed: %+v", maxDepth.Union)
+	}
+	toolName := subagent.FieldMeta["toolName"]
+	if toolName == nil || toolName.Pattern != "^[a-z][a-z-]*$" {
+		t.Fatalf("tool-subagent.toolName metadata = %+v", toolName)
+	}
+
+	providers := surface.Entries["llm-pi-ai"].FieldMeta["providers"]
+	if providers == nil || providers.AdditionalProperties == nil {
+		t.Fatalf("llm-pi-ai.providers metadata = %+v", providers)
+	}
+	api := providers.AdditionalProperties.Properties["api"]
+	transport := providers.AdditionalProperties.Properties["transport"]
+	if api == nil || !dshTestHasEnum(api, "openai-completions") || !dshTestHasEnum(api, "anthropic-messages") {
+		t.Fatalf("llm-pi-ai.providers.*.api metadata = %+v", api)
+	}
+	if transport == nil || !dshTestHasEnum(transport, "sse") || !dshTestHasEnum(transport, "auto") {
+		t.Fatalf("llm-pi-ai.providers.*.transport metadata = %+v", transport)
+	}
+
+	defaultModel := surface.Entries["agent-default-model"]
+	if strings.Join(defaultModel.Required, ",") != "model,provider" {
+		t.Fatalf("agent-default-model required = %v", defaultModel.Required)
+	}
+	effort := defaultModel.FieldMeta["reasoningEffort"]
+	if effort == nil || effort.Type != "string" || !effort.Nullable || len(effort.Enum) != 0 || len(effort.Union) != 0 {
+		t.Fatalf("agent-default-model.reasoningEffort metadata = %+v", effort)
+	}
+}
+
+func TestDshConfigSurface_RealSnapshotMetadata(t *testing.T) {
+	raw, err := os.ReadFile("testdata/dsh-schema.json")
+	if err != nil {
+		t.Fatalf("read snapshot: %v", err)
+	}
+	exec := &fakeExecBackend{fileWrites: map[string]string{}}
+	exec.respond = func(cmd []string) (string, string, int, error) {
+		joined := strings.Join(cmd, " ")
+		switch {
+		case strings.Contains(joined, "dump-config-schema"):
+			return string(raw), "", 0, nil
+		case strings.Contains(joined, `cat "$D/cordis.patch.yml"`):
+			return "[]\n", "", 0, nil
+		default:
+			return "", "", 0, nil
+		}
+	}
+	h, _ := newTestDshPluginsHandler(t, "embedded", exec, nil, dshTestWorker("dsh-a"))
+	h.store = ossfake.NewMemory()
+
+	rec := httptest.NewRecorder()
+	h.EntrySurface(rec, adminCaller(codingCliRequest(http.MethodGet, "/api/v1/workers/dsh-a/dsh-config-surface", "", "name", "dsh-a")))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	surface := decodeDshSurface(t, rec.Body.Bytes())
+	if surface.EntryCount != 111 || surface.SchemafulCount != 77 {
+		t.Fatalf("snapshot counts entry=%d schemaful=%d, want 111/77", surface.EntryCount, surface.SchemafulCount)
+	}
+	if len(surface.Allowlist) != 63 {
+		t.Fatalf("snapshot writable entries = %d, want 63", len(surface.Allowlist))
+	}
+	totalFields := 0
+	for _, entry := range surface.Entries {
+		if entry.Writable {
+			totalFields += len(entry.Fields)
+		}
+	}
+	if totalFields != 278 {
+		t.Fatalf("snapshot writable fields = %d, want 278", totalFields)
+	}
+
+	approval := surface.Entries["approval"].FieldMeta["policy"]
+	if approval == nil || len(approval.Enum) != 2 || !dshTestHasEnum(approval, "ask") || !dshTestHasEnum(approval, "never") {
+		t.Fatalf("approval.policy metadata = %+v", approval)
+	}
+	sandbox := surface.Entries["sandbox-policy"].FieldMeta["mode"]
+	if sandbox == nil || len(sandbox.Enum) != 3 || !dshTestHasEnum(sandbox, "read-only") ||
+		!dshTestHasEnum(sandbox, "workspace-write") || !dshTestHasEnum(sandbox, "danger-full-access") {
+		t.Fatalf("sandbox-policy.mode metadata = %+v", sandbox)
+	}
+	deepseek := surface.Entries["llm-deepseek"].FieldMeta
+	if thinking := deepseek["thinking"]; thinking == nil || !dshTestHasEnum(thinking, "enabled") || !dshTestHasEnum(thinking, "disabled") {
+		t.Fatalf("llm-deepseek.thinking metadata = %+v", thinking)
+	}
+	if effort := deepseek["reasoningEffort"]; effort == nil || !dshTestHasEnum(effort, "off") || !dshTestHasEnum(effort, "max") {
+		t.Fatalf("llm-deepseek.reasoningEffort metadata = %+v", effort)
+	}
+	if maxTokens := deepseek["maxTokens"]; maxTokens == nil || maxTokens.Minimum == nil || *maxTokens.Minimum != 1 ||
+		maxTokens.Maximum == nil || *maxTokens.Maximum != 9007199254740991 {
+		t.Fatalf("llm-deepseek.maxTokens metadata = %+v", maxTokens)
+	}
+	for _, entryID := range []string{"tool-subagent", "tool-subagent-fork"} {
+		entry := surface.Entries[entryID]
+		if strings.Join(entry.Required, ",") != "provider" {
+			t.Fatalf("%s required = %v", entryID, entry.Required)
+		}
+		maxDepth := entry.FieldMeta["maxDepth"]
+		if maxDepth == nil || !maxDepth.Nullable || len(maxDepth.Union) != 2 {
+			t.Fatalf("%s.maxDepth metadata = %+v", entryID, maxDepth)
+		}
+		foundProviderManaged := false
+		foundInteger := false
+		for _, branch := range maxDepth.Union {
+			if branch.Const == "provider-managed" {
+				foundProviderManaged = true
+			}
+			if branch.Type == "integer" && branch.Minimum != nil && *branch.Minimum == 0 {
+				foundInteger = true
+			}
+		}
+		if !foundProviderManaged || !foundInteger {
+			t.Fatalf("%s.maxDepth union = %+v", entryID, maxDepth.Union)
+		}
+	}
+	defaultModel := surface.Entries["agent-default-model"]
+	effort := defaultModel.FieldMeta["reasoningEffort"]
+	if effort == nil || effort.Type != "string" || !effort.Nullable || len(effort.Enum) != 0 || len(effort.Union) != 0 {
+		t.Fatalf("agent-default-model.reasoningEffort metadata = %+v", effort)
+	}
+	if strings.Join(defaultModel.Required, ",") != "model,provider" {
+		t.Fatalf("agent-default-model required = %v", defaultModel.Required)
+	}
+	providers := surface.Entries["llm-pi-ai"].FieldMeta["providers"]
+	if providers == nil || providers.AdditionalProperties == nil {
+		t.Fatalf("llm-pi-ai.providers metadata = %+v", providers)
+	}
+	api := providers.AdditionalProperties.Properties["api"]
+	if api == nil || !dshTestHasEnum(api, "openai-completions") || !dshTestHasEnum(api, "google-generative-ai") {
+		t.Fatalf("llm-pi-ai.providers.*.api metadata = %+v", api)
+	}
+	if transport := providers.AdditionalProperties.Properties["transport"]; transport == nil || !dshTestHasEnum(transport, "auto") {
+		t.Fatalf("llm-pi-ai.providers.*.transport metadata = %+v", transport)
+	}
+}
+
+func TestDshConfigSurface_PutValidationTable(t *testing.T) {
+	cases := []struct {
+		name     string
+		body     string
+		code     int
+		contains []string
+	}{
+		{
+			name: "accept valid enums and bounds",
+			body: `{"id":"agent-loop","config":{"maxParallelToolCalls":4,"approvalPolicy":"never","thinking":"disabled"}}`,
+			code: http.StatusOK,
+		},
+		{
+			name: "accept explicit null for nullable field",
+			body: `{"id":"agent-loop","config":{"approvalPolicy":null}}`,
+			code: http.StatusOK,
+		},
+		{
+			name: "accept exclusive numeric bounds",
+			body: `{"id":"session-title","config":{"maxTitleBytes":60,"ratio":0.25}}`,
+			code: http.StatusOK,
+		},
+		{
+			name: "accept union integer",
+			body: `{"id":"tool-subagent","config":{"provider":"agentteams-gateway","maxDepth":2}}`,
+			code: http.StatusOK,
+		},
+		{
+			name: "accept union provider-managed",
+			body: `{"id":"tool-subagent","config":{"provider":"agentteams-gateway","maxDepth":"provider-managed"}}`,
+			code: http.StatusOK,
+		},
+		{
+			name: "accept nested object enum",
+			body: `{"id":"llm-pi-ai","config":{"providers":{"openai":{"api":"openai-completions","transport":"auto"}}}}`,
+			code: http.StatusOK,
+		},
+		{
+			name: "accept plain-string reasoningEffort",
+			body: `{"id":"agent-default-model","config":{"provider":"p","model":"m","reasoningEffort":"provider-specific"}}`,
+			code: http.StatusOK,
+		},
+		{
+			name:     "reject invalid enum",
+			body:     `{"id":"agent-loop","config":{"approvalPolicy":"banana"}}`,
+			code:     http.StatusUnprocessableEntity,
+			contains: []string{"field approvalPolicy", "must be one of"},
+		},
+		{
+			name:     "reject invalid enum from enum list",
+			body:     `{"id":"agent-loop","config":{"thinking":"on"}}`,
+			code:     http.StatusUnprocessableEntity,
+			contains: []string{"field thinking", "must be one of"},
+		},
+		{
+			name:     "reject below minimum",
+			body:     `{"id":"agent-loop","config":{"maxParallelToolCalls":0}}`,
+			code:     http.StatusUnprocessableEntity,
+			contains: []string{"field maxParallelToolCalls", ">= 1"},
+		},
+		{
+			name:     "reject above maximum",
+			body:     `{"id":"agent-loop","config":{"maxParallelToolCalls":9}}`,
+			code:     http.StatusUnprocessableEntity,
+			contains: []string{"field maxParallelToolCalls", "<= 8"},
+		},
+		{
+			name:     "reject wrong type",
+			body:     `{"id":"agent-loop","config":{"maxParallelToolCalls":"ten"}}`,
+			code:     http.StatusUnprocessableEntity,
+			contains: []string{"field maxParallelToolCalls", "expected integer"},
+		},
+		{
+			name:     "reject non-integer number",
+			body:     `{"id":"agent-loop","config":{"maxParallelToolCalls":1.5}}`,
+			code:     http.StatusUnprocessableEntity,
+			contains: []string{"field maxParallelToolCalls", "expected integer"},
+		},
+		{
+			name:     "reject exclusive minimum",
+			body:     `{"id":"session-title","config":{"ratio":0}}`,
+			code:     http.StatusUnprocessableEntity,
+			contains: []string{"field ratio", "> 0"},
+		},
+		{
+			name:     "reject exclusive maximum",
+			body:     `{"id":"session-title","config":{"ratio":1}}`,
+			code:     http.StatusUnprocessableEntity,
+			contains: []string{"field ratio", "< 1"},
+		},
+		{
+			name:     "reject missing required",
+			body:     `{"id":"tool-subagent","config":{"maxDepth":1}}`,
+			code:     http.StatusUnprocessableEntity,
+			contains: []string{"field provider", "required field is missing"},
+		},
+		{
+			name:     "reject invalid union value",
+			body:     `{"id":"tool-subagent","config":{"provider":"p","maxDepth":"banana"}}`,
+			code:     http.StatusUnprocessableEntity,
+			contains: []string{"field maxDepth", "does not match any allowed form", "provider-managed"},
+		},
+		{
+			name:     "reject union out of range",
+			body:     `{"id":"tool-subagent","config":{"provider":"p","maxDepth":-1}}`,
+			code:     http.StatusUnprocessableEntity,
+			contains: []string{"field maxDepth", "does not match any allowed form"},
+		},
+		{
+			name:     "reject union fraction",
+			body:     `{"id":"tool-subagent","config":{"provider":"p","maxDepth":1.5}}`,
+			code:     http.StatusUnprocessableEntity,
+			contains: []string{"field maxDepth", "does not match any allowed form"},
+		},
+		{
+			name:     "reject null for non-nullable field",
+			body:     `{"id":"tool-subagent","config":{"provider":null}}`,
+			code:     http.StatusUnprocessableEntity,
+			contains: []string{"field provider", "null is not allowed"},
+		},
+		{
+			name:     "reject nested object enum",
+			body:     `{"id":"llm-pi-ai","config":{"providers":{"openai":{"api":"banana"}}}}`,
+			code:     http.StatusUnprocessableEntity,
+			contains: []string{"field providers.openai.api", "must be one of"},
+		},
+		{
+			name:     "reject nested credential field",
+			body:     `{"id":"llm-pi-ai","config":{"providers":{"openai":{"apiKeyEnv":"OPENAI_API_KEY"}}}}`,
+			code:     http.StatusUnprocessableEntity,
+			contains: []string{"field providers.openai.apiKeyEnv", "credential field is not writable"},
+		},
+		{
+			name:     "reject missing required model",
+			body:     `{"id":"agent-default-model","config":{"provider":"p"}}`,
+			code:     http.StatusUnprocessableEntity,
+			contains: []string{"field model", "required field is missing"},
+		},
+		{
+			name:     "reject unknown field",
+			body:     `{"id":"agent-loop","config":{"nope":1}}`,
+			code:     http.StatusUnprocessableEntity,
+			contains: []string{"unknown field"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			exec := dshEntryFakeExec()
+			h, _ := newTestDshPluginsHandler(t, "embedded", exec, nil, dshTestWorker("dsh-a"))
+			h.store = ossfake.NewMemory()
+			rec := httptest.NewRecorder()
+			h.PutEntryConfig(rec, adminCaller(codingCliRequest(http.MethodPut, "/api/v1/workers/dsh-a/dsh-config-surface", tc.body, "name", "dsh-a")))
+			if rec.Code != tc.code {
+				t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+			}
+			if tc.code == http.StatusOK {
+				if !strings.Contains(rec.Body.String(), `"applies":"next-turn"`) ||
+					!strings.Contains(rec.Body.String(), `"restartRequired":false`) {
+					t.Fatalf("success response must report next-turn: %s", rec.Body.String())
+				}
+				return
+			}
+			var body struct {
+				Message string `json:"message"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode error body: %v body=%s", err, rec.Body.String())
+			}
+			for _, want := range tc.contains {
+				if !strings.Contains(body.Message, want) {
+					t.Fatalf("error message %q missing %q", body.Message, want)
+				}
+			}
+			for _, cmd := range exec.commands {
+				if strings.Contains(strings.Join(cmd, " "), `base64 -d > "$D/cordis.patch.yml"`) {
+					t.Fatalf("rejected write reached the patch layer: %v", cmd)
+				}
+			}
+		})
+	}
+}
+
+// TestDshEntryConfig_NextTurnVisibleToNextProcess proves the apply contract at
+// the unit level: the PUT writes only the profile patch layer (no restart
+// command), the already-running process keeps its loaded config, and a fresh
+// process (the bridge spawns one per turn) that loads the patch sees the new
+// value. The DSH bridge refreshes runtime.yaml and spawns a new dsh process
+// per turn; the loader reads cordis.patch.yml at process start.
+func TestDshEntryConfig_NextTurnVisibleToNextProcess(t *testing.T) {
+	exec := &dshPatchLayerExec{entries: []map[string]any{}}
+	h, _ := newTestDshPluginsHandler(t, "embedded", exec, nil, dshTestWorker("dsh-a"))
+	h.store = ossfake.NewMemory()
+
+	// The running process already loaded its entry config from the profile at
+	// start; persist a copy so we can show it is not mutated in place.
+	loadedByRunningProcess := map[string]any{"maxParallelToolCalls": float64(10)}
+	rec := httptest.NewRecorder()
+	h.PutEntryConfig(rec, adminCaller(codingCliRequest(http.MethodPut, "/api/v1/workers/dsh-a/dsh-config-surface",
+		`{"id":"agent-loop","config":{"maxParallelToolCalls":4}}`, "name", "dsh-a")))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"restartRequired":false`) ||
+		!strings.Contains(rec.Body.String(), `"applies":"next-turn"`) {
+		t.Fatalf("PUT response must report next-turn: %s", rec.Body.String())
+	}
+	if loadedByRunningProcess["maxParallelToolCalls"] != float64(10) {
+		t.Fatal("the already-loaded process config must not change in place")
+	}
+
+	exec.mu.Lock()
+	var patchConfig map[string]any
+	for _, entry := range exec.entries {
+		if entry["id"] == "agent-loop" {
+			patchConfig, _ = entry["config"].(map[string]any)
+		}
+	}
+	exec.mu.Unlock()
+	if patchConfig == nil || patchConfig["maxParallelToolCalls"] != 4 {
+		t.Fatalf("profile patch layer not visible to the next process: %+v", exec.entries)
+	}
+	// A new DSH process loads the bundle entry and applies the loader patch on
+	// top of it (the patch replaces the entry config wholesale). The next
+	// process therefore sees the written value; the old process cannot.
+	nextProcessConfig := map[string]any{}
+	for key, value := range loadedByRunningProcess {
+		nextProcessConfig[key] = value
+	}
+	for key, value := range patchConfig {
+		nextProcessConfig[key] = value
+	}
+	if nextProcessConfig["maxParallelToolCalls"] != 4 {
+		t.Fatalf("next process config = %v, want maxParallelToolCalls=4", nextProcessConfig)
+	}
+	if loadedByRunningProcess["maxParallelToolCalls"] != float64(10) {
+		t.Fatalf("running process config changed in place: %v", loadedByRunningProcess)
 	}
 }

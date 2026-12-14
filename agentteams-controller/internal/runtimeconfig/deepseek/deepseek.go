@@ -11,19 +11,27 @@ func New() *Adapter { return &Adapter{} }
 
 // Surface implements runtimeconfig.Adapter.
 //
-// SurfaceVersion "2026-12-12" is v3 of the headless configuration plane and
-// declares ONLY the keys the managed DSH worker image actually consumes:
+// SurfaceVersion "2026-12-14-v9" is the current headless configuration plane
+// and declares ONLY the keys the managed DSH worker image actually consumes:
 //
 //   - model.model   -> desired.model.model
 //   - model.baseUrl -> desired.model.gatewayUrl
 //
-// Both are read by the worker image (scripts/runtime_env.py) from the
-// controller-projected runtime.yaml. The worker mirrors that object from
-// shared storage ONCE, in its entrypoint (mc mirror of agents/<worker>/runtime/),
-// and the Matrix bridge then re-reads the LOCAL file per turn — so a
-// controller write only reaches the running worker after the container is
-// restarted. Every field therefore declares Applies: restart, and the write
-// plane reports the written keys as pendingRestart.
+// The worker image consumes these from the controller-projected runtime.yaml.
+// The entrypoint mirrors that object from shared storage once, and the Matrix
+// bridge then re-pulls it per turn (refresh_runtime_config in
+// deepseek-harness/scripts/matrix_bridge.py) and spawns a fresh
+// `dsh --profile headless` process for every turn. The gateway endpoint, the
+// prompt overlay (context.js), the MCP server list (runner.js) and the skill
+// list (prepare-skills) are all read from that refreshed document, so v9
+// declares AppliesNextTurn for every field this surface exposes. The write
+// plane therefore reports no pendingRestart for these keys.
+//
+// Container-env bound settings are the only restart-bound class: model.maxTokens
+// and model.wire are baked into cordis.patch.yml from the Worker env, and the
+// bridge reads runtime.turnTimeoutSeconds once at start. Those keys are not
+// declared by this surface version; a surface that declares them must keep
+// AppliesRestart.
 //
 // v2 (2026-12-11) additionally declared model.provider, runtime.profile,
 // runtime.permissionMode, runtime.maxTokens, plugins.profileDir,
@@ -45,26 +53,28 @@ func (*Adapter) Surface() runtimeconfig.Surface {
 		// read from desired.inlineConfig by the adapter context (context.js) and
 		// rendered by the reconcile from the Worker spec identity/soul/agents, so
 		// the write path mirrors the values onto the Worker (member_config.go) and
-		// the next reconcile keeps them. runtime.yaml is materialised only at
-		// container start, hence applies=restart for every field. The model
-		// binding stays the Worker model field (v4 decision).
+		// the next reconcile keeps them. The bridge re-pulls runtime.yaml each
+		// turn, so these fields are next-turn (v9). The model binding stays the
+		// Worker model field (v4 decision).
 		// v6 (2026-12-13): the gateway endpoint is a runtime.yaml lever consumed
-		// by the worker bridge; the model id stays a Worker field.
-		SurfaceVersion: "2026-12-13-v8",
+		// by the worker bridge per turn; the model id stays a Worker field.
+		// v9 (2026-12-14): correct the apply contract — the per-turn bridge
+		// refresh makes prompt/mcp/skills/gateway next-turn, not restart.
+		SurfaceVersion: "2026-12-14-v9",
 		Faces: []runtimeconfig.Face{
 			{ID: "model", Label: "Model gateway", Fields: []runtimeconfig.Field{
-				{Key: KeyModelBaseURL, Label: "Gateway base URL", Type: "string", Applies: runtimeconfig.AppliesRestart, Class: runtimeconfig.ClassDefinition},
+				{Key: KeyModelBaseURL, Label: "Gateway base URL", Type: "string", Applies: runtimeconfig.AppliesNextTurn, Class: runtimeconfig.ClassDefinition},
 			}},
 			{ID: "prompt", Label: "Prompt", Fields: []runtimeconfig.Field{
-				{Key: KeyPromptIdentity, Type: "string", Applies: runtimeconfig.AppliesRestart, Class: runtimeconfig.ClassDefinition},
-				{Key: KeyPromptSoul, Type: "string", Applies: runtimeconfig.AppliesRestart, Class: runtimeconfig.ClassDefinition},
-				{Key: KeyPromptAgents, Type: "string", Applies: runtimeconfig.AppliesRestart, Class: runtimeconfig.ClassDefinition},
+				{Key: KeyPromptIdentity, Type: "string", Applies: runtimeconfig.AppliesNextTurn, Class: runtimeconfig.ClassDefinition},
+				{Key: KeyPromptSoul, Type: "string", Applies: runtimeconfig.AppliesNextTurn, Class: runtimeconfig.ClassDefinition},
+				{Key: KeyPromptAgents, Type: "string", Applies: runtimeconfig.AppliesNextTurn, Class: runtimeconfig.ClassDefinition},
 			}},
 			{ID: "mcp", Label: "MCP servers", Fields: []runtimeconfig.Field{
-				{Key: KeyMCPServers, Label: "MCP servers", Type: "object", Applies: runtimeconfig.AppliesRestart},
+				{Key: KeyMCPServers, Label: "MCP servers", Type: "object", Applies: runtimeconfig.AppliesNextTurn},
 			}},
 			{ID: "skills", Label: "Skills", Fields: []runtimeconfig.Field{
-				{Key: KeySkills, Label: "Enabled skills", Type: "string-list", Applies: runtimeconfig.AppliesRestart},
+				{Key: KeySkills, Label: "Enabled skills", Type: "string-list", Applies: runtimeconfig.AppliesNextTurn},
 			}},
 		},
 	}

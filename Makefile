@@ -154,6 +154,10 @@ qwenpaw/adapters/teamharness/plugin.py:
 stage-agent-assets: ## Assemble shared role prompts and skills for Controller images
 	@rm -rf ./agentteams-controller/agent ./agentteams-controller/plugins && cp -r ./manager/agent ./agentteams-controller/agent && cp -RP ./plugins ./agentteams-controller/plugins
 	@rm -rf ./agentteams-controller/plugins/agentteams-teamharness ./agentteams-controller/plugins/tests
+	# QwenPaw adapter code ships from the pinned Harness checkout (#1693); the
+	# bundle-side adapters/qwenpaw dir (team_context.py remnant) is build-source
+	# only and must not land in Controller images.
+	@rm -rf ./agentteams-controller/plugins/teamharness/adapters/qwenpaw
 	@mkdir -p ./agentteams-controller/agent/manager-agent
 	@cp ./plugins/teamharness/prompts/manager/*.md ./agentteams-controller/agent/manager-agent/
 	@cp -r ./plugins/teamharness/skills/manager ./agentteams-controller/agent/manager-agent/skills
@@ -168,7 +172,13 @@ stage-agent-assets: ## Assemble shared role prompts and skills for Controller im
 	@for skill in task-diagnosis mcporter find-skills; do cp -r ./plugins/teamharness/skills/agent/$$skill ./agentteams-controller/agent/team-leader-agent/skills/; done
 	@for template in team-leader-agent worker-agent hermes-worker-agent copaw-worker-agent openhuman-worker-agent; do \
 		cp -r ./plugins/teamharness/skills/team/repository-changes ./agentteams-controller/agent/$$template/skills/; \
-	done
+	done	# The AGENTS.md prompt and the skills/{communication,file-sharing,
+	# task-execution,mcporter,find-skills} copies under the three worker
+	# templates below are build-time mirrors of plugins/teamharness
+	# (prompts/agent/worker.md + skills/{team,agent}/*): the teamharness dirs
+	# are the source of truth and this loop re-asserts them at staging time.
+	# openhuman-worker-agent keeps runtime-specific variants (its own skill
+	# home layout) and is deliberately NOT in this loop.
 	@for template in worker-agent hermes-worker-agent copaw-worker-agent; do \
 		cp ./plugins/teamharness/prompts/agent/worker.md ./agentteams-controller/agent/$$template/AGENTS.md; \
 		for skill in communication file-sharing task-management; do cp -r ./plugins/teamharness/skills/team/$$skill ./agentteams-controller/agent/$$template/skills/; done; \
@@ -344,6 +354,7 @@ push-openclaw-base-manifest: ## Publish the completed OpenClaw base architecture
 	docker buildx imagetools create -t $(OPENCLAW_BASE_TAG) \
 		$(if $(PUSH_LATEST),-t $(OPENCLAW_BASE_IMAGE):latest) \
 		$(OPENCLAW_BASE_TAG)-amd64 $(OPENCLAW_BASE_TAG)-arm64
+
 
 push-agentteams-service: buildx-setup ## Build + push multi-arch agentteams-service image
 	@echo "==> Building + pushing multi-arch agentteams-service: $(SERVICE_TAG) [$(MULTIARCH_PLATFORMS)]"

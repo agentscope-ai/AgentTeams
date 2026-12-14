@@ -54,5 +54,47 @@ if ! command -v qwenpaw >/dev/null 2>&1; then
   exit 1
 fi
 
-qwenpaw plugin install --force "$ARTIFACT"
+install_source="$ARTIFACT"
+tmp_dir=""
+cleanup() {
+  if [ -n "$tmp_dir" ]; then
+    rm -rf "$tmp_dir"
+  fi
+}
+trap cleanup EXIT
+
+case "$ARTIFACT" in
+  *.zip)
+    command -v python3 >/dev/null 2>&1 || { echo "ERROR: python3 is required to extract a zip artifact" >&2; exit 1; }
+    tmp_dir="$(mktemp -d)"
+    install_source="$(python3 - "$ARTIFACT" "$tmp_dir" <<"PY"
+import sys
+import zipfile
+from pathlib import Path
+
+archive = Path(sys.argv[1])
+target = Path(sys.argv[2])
+with zipfile.ZipFile(archive) as zf:
+    zf.extractall(target)
+
+root = target
+if (root / "plugin.json").is_file():
+    print(root)
+elif len([p for p in root.iterdir() if p.is_dir()]) == 1:
+    candidate = next(p for p in root.iterdir() if p.is_dir())
+    if not (candidate / "plugin.json").is_file():
+        raise SystemExit("ERROR: plugin.json not found in the zip top-level directory")
+    print(candidate)
+else:
+    raise SystemExit("ERROR: zip must contain exactly one plugin directory or plugin.json at root")
+PY
+    )"
+    ;;
+  *.tar.gz|*.tgz)
+    echo "ERROR: local tarball install is not supported by the QwenPaw CLI; use the qwenpaw zip" >&2
+    exit 1
+    ;;
+esac
+
+qwenpaw plugin install --force "$install_source"
 echo "ok: installed $ARTIFACT"

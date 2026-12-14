@@ -370,3 +370,26 @@ def test_legacy_teamharness_workflow_removed() -> None:
     assert not LEGACY_WORKFLOW_PATH.exists(), (
         f"{LEGACY_WORKFLOW_PATH.name} must be gone in favor of build-plugin.yml"
     )
+
+
+TEAMHARNESS_MANIFESTS = (
+    TEAMHARNESS_MANIFEST,
+    PLUGINS_ROOT / "agentteams-teamharness" / "plugin.yaml",
+)
+
+
+def test_taskforge_dependency_slot_is_reserved() -> None:
+    """Pin the reserved TaskForge slot in both TeamHarness manifests: the
+    schemas do not model ``requires``, so without this a rename or a dropped
+    line would pass every other check."""
+    for path in TEAMHARNESS_MANIFESTS:
+        requires = _load(path).get("requires")
+        assert isinstance(requires, dict), f"{path}: requires must be a mapping"
+        assert requires.get("taskforge") == ">=0.1.0 <1.0.0", (
+            f"{path}: taskforge slot drifted: {requires.get('taskforge')!r}"
+        )
+        assert requires.get("taskforge_protocol") == "1", (
+            f"{path}: taskforge_protocol drifted: "
+            f"{requires.get('taskforge_protocol')!r}"
+        )
+

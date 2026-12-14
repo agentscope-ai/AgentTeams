@@ -174,14 +174,87 @@ separate (write) concern via `PUT /workers`.
 
 - Registry-side listing (querying a registry for skills no worker references
   yet) — needs registry read credentials; separate requirement.
-- Skill content download / upload (Dashboard Skill Center territory).
-- Per-worker availability (`GET /workers/{name}/skills/available`) — the
-  catalog is global metadata; per-worker truth (MinIO object existence) is a
-  follow-up.
+
+Note: skill content download and upload have since shipped as increments
+beyond v1 (see "Download endpoint" below and [team-skills.md](team-skills.md)
+for upload); this list describes the original v1 scope only.
+- Per-worker **availability metadata** was the original v1 follow-up;
+  the shipped per-worker surface is the runtime skill list + preload proxy
+  (see "Worker runtime skill list" below), which reports live state of the
+  worker app rather than catalog-derived availability.
 - Plugin skills remain read-only and non-assignable: they are not
   distributed via `spec.skills` (their lifecycle belongs to the plugin
-  package), so the per-worker availability view above — when it ships —
-  must derive them from the worker's plugin set, not from assignments.
+  package), so any future per-worker availability-metadata view must
+  derive them from the worker's plugin set, not from assignments.
+
+## Download endpoint (shipped increment, `GET /api/v1/skills/{name}/download`)
+
+Shipped after v1 (tracked here so the contract stays complete):
+
+- Streams the skill package as a zip (`Content-Disposition: attachment`).
+  Files are read from object storage — **not** from the template/plugin
+  sources, so a skill is downloadable iff its package objects exist in
+  storage. Builtin skills therefore 404 by design (their files live in
+  agent-template directories, never under the storage prefixes below).
+- Scope rules mirror the catalog:
+  - `?team=T` → `teams/T/skills/<name>/` (admin any team; L2 human own
+    teams; leader own team; others denied by the team-scope check)
+  - no team param → `agents/global/skills/<name>/` (admin only, same as
+    the no-param catalog)
+- Storage semantics: prefix absent (real-backend listing error) → `404`
+  with the reason. Prefix present but a file/subtree is unreadable or the
+  depth limit is exceeded → `500` "incomplete skill package" — never a
+  silent partial zip.
+- Live verification (2026-12-03, embedded stack r262-w1e1b-local): builtin
+  `file-sync` → `404 skill "file-sync" not found under
+  agents/global/skills/file-sync/` = the documented by-design behaviour.
+
+## Worker runtime skill list + preload (shipped increment)
+
+`GET /api/v1/workers/{name}/skills` and
+`PUT /api/v1/workers/{name}/skills/{skill_name}/preload` proxy the
+worker's qwenpaw app runtime skill API — the per-skill rows the
+workbench Skill Center renders in its expanded worker editor (enabled
+dot, preload switch). This is the **runtime/materialized layer**,
+distinct from the **assignment layer** (`spec.skills`, written via
+`PUT /workers`), which is unaffected by runtime reachability:
+
+- Fixed two-route forwarding only (never a generic reverse proxy); the
+  upstream is the worker's qwenpaw app console port
+  (`http://{containerPrefix}{workerName}:{consolePort}/api/skills/...`,
+  effective port default 8088). A 5 s dial timeout and a 64 KiB body cap
+  bound each call.
+- Status contract: upstream `200` body passes through verbatim; upstream
+  `400` / `404` / `409` / `422` pass through verbatim (the upstream
+  detail is the contract) — `404` = unknown skill **or** a QwenPaw
+  < 2.2.1 worker without the preload router (the version gate; clients
+  render a placeholder). Any other upstream status → `502` "worker skill
+  API error (status N): …". A dial failure (connection refused, DNS,
+  timeout — e.g. a worker whose container no longer exists while its
+  registry row still reports Running) → `502` "worker skill API
+  unreachable". The assignment layer is never touched by a 502.
+- Preload write contract: the body `{"preload": bool}` is strictly
+  validated before the dial (non-boolean → `400`). The worker itself
+  validates, persists the policy into its skill manifest and
+  hot-reloads the agent — no worker restart, and the controller never
+  touches worker-side qwenpaw-owned state files (all operations go
+  through the worker's own API). Preload is a deliberate always-on
+  capability (full skill text injected into the system prompt for every
+  session) with a per-session token cost; preload writes are
+  audit-logged.
+- Authorization: L1 admin/manager may read any worker and set preload on
+  any worker; an L2 human may act on workers of their own teams
+  (`requireSameTeam`; cross-team targets hide as `404` so worker
+  existence cannot be probed); team leaders are read-only (`403` on
+  writes).
+
+Live verification (2026-12-07, embedded stack r358-legacyroom-local,
+workbench beta9.196): workers whose containers were removed while their
+registry rows still report phase "Running" →
+`GET /workers/{name}/skills` = `502` "worker skill API unreachable" =
+the documented environmental degradation path (registry data hygiene,
+not a product defect); the workbench renders the degraded state without
+an error toast and leaves the assignment layer intact.
 
 ## Follow-up: the team skill layer
 

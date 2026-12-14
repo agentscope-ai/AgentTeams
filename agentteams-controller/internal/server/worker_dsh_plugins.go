@@ -297,6 +297,22 @@ const dshProfileDirShell = `W=${AGENTTEAMS_WORKER_NAME:-}; D="${AGENTTEAMS_WORKE
 // JSON Schema plus a content hash. It never returns composed config values
 // (those can carry secrets); this is the B-stage inventory surface from
 // DSH-DYNAMIC-SCHEMA-GAP-20261214.
+// dshEntryCount counts the composed profile entries via --dump-config
+// without returning any composed value. It is best-effort: a failed count
+// leaves entry_count absent rather than failing the schema read.
+func dshEntryCount(ctx context.Context, eb dshPluginExecer, name, home string) int {
+	cmd := []string{"sh", "-c", "DSH_HOME=" + home + " dsh --profile headless --dump-config | grep -c '^- id:'"}
+	out, _, exit, err := eb.Exec(ctx, name, cmd, dshPluginsExecTimeout)
+	if err != nil || exit != 0 {
+		return 0
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(out))
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}
+
 func (h *dshPluginHandler) Schema(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	eb, _, ok := h.dshPluginScope(w, r, name)
@@ -316,13 +332,18 @@ func (h *dshPluginHandler) Schema(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sum := sha256.Sum256([]byte(out))
-	httputil.WriteJSON(w, http.StatusOK, map[string]any{
+	entryCount := dshEntryCount(r.Context(), eb, name, home)
+	body := map[string]any{
 		"worker":        name,
 		"read_only":     true,
 		"source":        "dsh --profile headless --dump-config-schema",
 		"schema_sha256": hex.EncodeToString(sum[:]),
 		"schema":        schema,
-	})
+	}
+	if entryCount > 0 {
+		body["entry_count"] = entryCount
+	}
+	httputil.WriteJSON(w, http.StatusOK, body)
 }
 
 func (h *dshPluginHandler) List(w http.ResponseWriter, r *http.Request) {

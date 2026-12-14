@@ -30,10 +30,11 @@ func New() *Adapter { return &Adapter{} }
 // plugins.packages, mcp.servers and sessions.retentionDays. None of them is
 // read by the worker image: model.provider is fixed by the gateway route,
 // the DSH profile patch layer hard-codes llm maxTokens (16384), the profile
-// plugin channel owns plugins.*, the adapter wires exactly one hard-coded
-// stdio TeamHarness MCP server (desired.mcpServers is never read), and
-// permission mode is a container-env lever (DSH_PERMISSION_MODE, re-applied
-// by the adapter runner every turn), not a runtime.yaml field. Declaring
+// plugin channel owns plugins.*, MCP servers are installed by the adapter's
+// configured-mcp.js from desired.mcpServers at startup (so the lever is the
+// Worker spec mcpServers, not a scalar runtime.yaml field), and permission
+// mode is a container-env lever (DSH_PERMISSION_MODE, re-applied by the
+// adapter runner every turn), not a runtime.yaml field. Declaring
 // them produced editable controls that silently did nothing, so they are
 // removed; the values already stored in existing documents are left
 // untouched.
@@ -48,17 +49,26 @@ func (*Adapter) Surface() runtimeconfig.Surface {
 		// the next reconcile keeps them. runtime.yaml is materialised only at
 		// container start, hence applies=restart for every field. The model
 		// binding stays the Worker model field (v4 decision).
-		// v6 (2026-12-13): the gateway endpoint is a runtime.yaml lever consumed
-		// by the worker bridge; the model id stays a Worker field.
-		SurfaceVersion: "2026-12-13-v8",
+		SurfaceVersion: "2026-12-13-v12",
 		Faces: []runtimeconfig.Face{
 			{ID: "model", Label: "Model gateway", Fields: []runtimeconfig.Field{
 				{Key: KeyModelBaseURL, Label: "Gateway base URL", Type: "string", Applies: runtimeconfig.AppliesRestart, Class: runtimeconfig.ClassDefinition},
+				{Key: KeyModelMaxTokens, Label: "Max output tokens", Type: "int", Default: 16384, Unit: "tokens", Applies: runtimeconfig.AppliesRestart},
+				{Key: KeyModelWire, Label: "Model API wire", Type: "enum", Default: "openai-completions", Enum: []string{"openai-completions", "openai-responses"}, Applies: runtimeconfig.AppliesRestart},
+			}},
+			// v10: the bridge kills a hung agent turn after this timeout. The value
+			// travels as Worker env AGENTTEAMS_DSH_TASK_TIMEOUT_SECONDS; the bridge
+			// re-reads it only at start, so the write reports pendingRestart.
+			{ID: "runtime", Label: "Runtime limits", Fields: []runtimeconfig.Field{
+				{Key: KeyRuntimeTurnTimeoutSeconds, Label: "Turn timeout seconds", Type: "int", Default: 1800, Unit: "s", Applies: runtimeconfig.AppliesRestart},
 			}},
 			{ID: "prompt", Label: "Prompt", Fields: []runtimeconfig.Field{
 				{Key: KeyPromptIdentity, Type: "string", Applies: runtimeconfig.AppliesRestart, Class: runtimeconfig.ClassDefinition},
 				{Key: KeyPromptSoul, Type: "string", Applies: runtimeconfig.AppliesRestart, Class: runtimeconfig.ClassDefinition},
 				{Key: KeyPromptAgents, Type: "string", Applies: runtimeconfig.AppliesRestart, Class: runtimeconfig.ClassDefinition},
+			}},
+			{ID: "heartbeat", Label: "Autonomous checks", Fields: []runtimeconfig.Field{
+				{Key: KeyHeartbeatEnabled, Type: "bool", Applies: runtimeconfig.AppliesNextTurn, Class: runtimeconfig.ClassDefinition},
 			}},
 			{ID: "mcp", Label: "MCP servers", Fields: []runtimeconfig.Field{
 				{Key: KeyMCPServers, Label: "MCP servers", Type: "object", Applies: runtimeconfig.AppliesRestart},

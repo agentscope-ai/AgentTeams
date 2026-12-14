@@ -5,16 +5,21 @@
 // ("QwenPaw-style configuration plane"), a Pi headless worker exposes no
 // console and no worker-side config API: the controller's MemberRuntimeConfig
 // projection (agents/<worker>/runtime/runtime.yaml) is the single
-// configuration authority, and the harness re-reads it every turn. The
-// controller therefore never dials the worker (no exec, no RPC): the
-// ConfigManager reads and writes that object in shared storage, with sha256
-// revision locking, pre-write snapshots and rollback.
+// configuration authority; the worker entrypoint reads it once per container
+// start and materialises the Pi files. The controller therefore never dials
+// the worker (no exec, no RPC): the ConfigManager reads and writes that object
+// in shared storage, with sha256 revision locking, pre-write snapshots and
+// rollback.
 //
-// Writable keys (fields of the controller projection):
+// Writable keys (fields of the controller projection, surface v8):
 //
-//	model.model   -> desired.model.model       (effective from the next turn)
-//	model.baseUrl -> desired.model.gatewayUrl  (effective from the next turn)
-//	mcp.servers   -> desired.mcpServers        (effective from the next turn)
+//	model.baseUrl, model.wire, model.maxTokens, model.contextWindow, model.reasoning
+//	settings.*    -> desired.pi.settings (Pi 1.7.0 settings.json native keys)
+//	mcp.servers   -> desired.mcpServers  (Pi 1.7.0 mcp.json)
+//	runtime.*     -> desired.pi limits / package operation timeout
+//
+// Every field is materialised by the worker entrypoint at container start
+// (scripts/pi_agent_config.py) and therefore applies on restart.
 //
 // Declared but not writable by contract (reported as UnsupportedKey, never
 // guessed):
@@ -22,8 +27,8 @@
 //	model.provider — managed members are always projected with the gateway
 //	provider id agentteams-gateway; the AI route resolves the provider
 //	separately (Worker spec.modelProvider).
-//	runtime.* / sessions.* — worker-internal concerns that are not part of
-//	the controller's runtime.yaml projection.
+//	sessions.* — worker-internal concerns that are not part of the
+//	controller's runtime.yaml projection.
 //	plugins.* — owned by the headless plugin-management plane (the
 //	package.json file plane), not by runtime.yaml.
 //
@@ -58,13 +63,36 @@ const (
 	KeyModelProvider = "model.provider"
 	KeyModelModel    = "model.model"
 	KeyModelBaseURL  = "model.baseUrl"
-	KeyMCPServers    = "mcp.servers"
+	KeyModelWire     = "model.wire"
+
+	// v8 model capability metadata written into models.json. input and the
+	// default contextWindow come from the controller model catalog; the
+	// surface may override the output budget, context window and the
+	// reasoning capability advertised to Pi.
+	KeyModelMaxTokens     = "model.maxTokens"
+	KeyModelContextWindow = "model.contextWindow"
+	KeyModelReasoning     = "model.reasoning"
+
+	// v8 user-level settings.json (Pi 1.7.0 native key names).
+	KeySettingsDefaultTools               = "settings.defaultTools"
+	KeySettingsDefaultThinkingLevel       = "settings.defaultThinkingLevel"
+	KeySettingsCompactionEnabled          = "settings.compaction.enabled"
+	KeySettingsCompactionReserveTokens    = "settings.compaction.reserveTokens"
+	KeySettingsCompactionKeepRecentTokens = "settings.compaction.keepRecentTokens"
+	KeySettingsRetryEnabled               = "settings.retry.enabled"
+	KeySettingsRetryMaxRetries            = "settings.retry.maxRetries"
+	KeySettingsRetryBaseDelayMs           = "settings.retry.baseDelayMs"
+
+	// v8 assigned MCP servers (desired.mcpServers -> .pi/mcp.json).
+	KeyMCPServers = "mcp.servers"
 
 	// v6 runtime limits consumed by the Matrix bridge at worker start.
 	KeyRuntimeMaxRoomProcesses      = "runtime.maxRoomProcesses"
 	KeyRuntimeIdleReapMinutes       = "runtime.idleReapMinutes"
 	KeyRuntimeTurnTimeoutSeconds    = "runtime.turnTimeoutSeconds"
 	KeyRuntimeMirrorIntervalSeconds = "runtime.mirrorIntervalSeconds"
+	// v8 package operation timeout consumed by the bridge from its env.
+	KeyRuntimePackageOpTimeoutSeconds = "runtime.packageOpTimeoutSeconds"
 )
 
 // ConfigManager reads and writes a Pi worker's runtime.yaml projection in
@@ -145,6 +173,10 @@ func revOf(raw []byte) string {
 }
 
 var revPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// Pi mcp.json accepts server names containing only letters, digits, "_" and
+// "-" (names differing only by "-" vs "_" collide at runtime).
+var mcpServerNamePattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
 // ValidRev reports whether rev is a well-formed optimistic-lock token
 // (64-char lowercase sha256 hex).
@@ -392,6 +424,80 @@ func applyRuntimeLimit(doc map[string]any, path string, value any, minimum, maxi
 	return true, "", nil
 }
 
+// applyOptionalBool stores a bool at path; a nil value removes the field so
+// the runtime falls back to its own default.
+func applyOptionalBool(doc map[string]any, path string, value any) (bool, string, error) {
+	if value == nil {
+		deletePath(doc, path)
+		return true, "", nil
+	}
+	enabled, ok := value.(bool)
+	if !ok {
+		return false, "", fmt.Errorf("must be a boolean")
+	}
+	setPath(doc, path, enabled)
+	return true, "", nil
+}
+
+// applyOptionalInt stores a bounded integer at path; a nil value removes the
+// field. Zero is a meaningful Pi setting value and is kept unless it is
+// removed by a caller-specific rule.
+func applyOptionalInt(doc map[string]any, path string, value any, minimum, maximum int) (bool, string, error) {
+	if value == nil {
+		deletePath(doc, path)
+		return true, "", nil
+	}
+	number, ok := numericValue(value)
+	if !ok {
+		return false, "", fmt.Errorf("must be an integer")
+	}
+	if number < minimum || number > maximum {
+		return false, "", fmt.Errorf("must be between %d and %d", minimum, maximum)
+	}
+	setPath(doc, path, number)
+	return true, "", nil
+}
+
+// toolListFromValue validates the Pi defaultTools list. Plain names replace
+// the built-in defaults; +name/-name add or remove one (Pi 1.7.0 syntax).
+func toolListFromValue(value any) ([]any, error) {
+	var items []any
+	switch v := value.(type) {
+	case []any:
+		items = v
+	case []string:
+		for _, item := range v {
+			items = append(items, item)
+		}
+	default:
+		return nil, errors.New("must be a list of tool names")
+	}
+	out := make([]any, 0, len(items))
+	for _, item := range items {
+		name, ok := item.(string)
+		if !ok {
+			return nil, errors.New("tool names must be strings")
+		}
+		name = strings.TrimSpace(name)
+		if name == "" || strings.ContainsAny(name, " \t\r\n") {
+			return nil, fmt.Errorf("invalid tool name %q", name)
+		}
+		if len(name) > 128 {
+			return nil, fmt.Errorf("tool name %q is too long", name)
+		}
+		out = append(out, name)
+	}
+	return out, nil
+}
+
+func validThinkingLevel(level string) bool {
+	switch level {
+	case "off", "minimal", "low", "medium", "high", "xhigh", "max":
+		return true
+	}
+	return false
+}
+
 // numericValue accepts the JSON decoder's float64 and the YAML reader's int.
 func numericValue(value any) (int, bool) {
 	switch v := value.(type) {
@@ -423,11 +529,117 @@ func applyKey(doc map[string]any, key string, value any) (bool, string, error) {
 		return true, "", nil
 	case KeyModelBaseURL:
 		s, ok := value.(string)
-		if !ok || strings.TrimSpace(s) == "" {
-			return false, "", fmt.Errorf("must be a non-empty string")
+		if !ok {
+			return false, "", fmt.Errorf("must be a string (an empty string clears the override)")
+		}
+		s = strings.TrimSpace(s)
+		if s == "" {
+			deletePath(doc, "desired.model.gatewayUrl")
+			return true, "", nil
+		}
+		parsed, err := runtimeconfig.ParseGatewayURL(s)
+		if err != nil {
+			return false, "", err
+		}
+		// The worker sends its Controller-issued gateway key to this endpoint,
+		// so the escape hatch may change the path, never the origin of the
+		// gateway the Controller resolved for the member. Moving to another
+		// gateway host is a provider-route change (unified model selector).
+		if current, ok := stringAt(doc, "desired", "model", "gatewayUrl"); ok && strings.TrimSpace(current) != "" {
+			if cur, curErr := runtimeconfig.ParseGatewayURL(current); curErr == nil && !runtimeconfig.SameGatewayOrigin(cur, parsed) {
+				return false, "", fmt.Errorf("must share the current gateway origin %s; change the model provider in the unified model selector to change gateways", runtimeconfig.GatewayOrigin(cur))
+			}
 		}
 		setPath(doc, "desired.model.gatewayUrl", s)
 		return true, "", nil
+	case KeyModelWire:
+		s, ok := value.(string)
+		if !ok {
+			return false, "", fmt.Errorf("must be a string")
+		}
+		s = strings.TrimSpace(s)
+		if s != "openai-completions" && s != "openai-responses" {
+			return false, "", fmt.Errorf("must be one of openai-completions, openai-responses")
+		}
+		setPath(doc, "desired.model.wire", s)
+		return true, "", nil
+	case KeyModelMaxTokens:
+		if value == nil {
+			deletePath(doc, "desired.model.maxTokens")
+			return true, "", nil
+		}
+		return applyRuntimeLimit(doc, "desired.model.maxTokens", value, 1, 131072)
+	case KeyModelContextWindow:
+		if value == nil {
+			deletePath(doc, "desired.model.contextWindow")
+			return true, "", nil
+		}
+		number, ok := numericValue(value)
+		if !ok {
+			return false, "", fmt.Errorf("must be an integer")
+		}
+		if number < 0 || number > 10000000 {
+			return false, "", fmt.Errorf("must be between 0 and 10000000")
+		}
+		if number == 0 {
+			deletePath(doc, "desired.model.contextWindow")
+			return true, "", nil
+		}
+		setPath(doc, "desired.model.contextWindow", number)
+		return true, "", nil
+	case KeyModelReasoning:
+		if value == nil {
+			deletePath(doc, "desired.model.reasoning")
+			return true, "", nil
+		}
+		enabled, ok := value.(bool)
+		if !ok {
+			return false, "", fmt.Errorf("must be a boolean")
+		}
+		setPath(doc, "desired.model.reasoning", enabled)
+		return true, "", nil
+	case KeySettingsDefaultTools:
+		if value == nil {
+			deletePath(doc, "desired.pi.settings.defaultTools")
+			return true, "", nil
+		}
+		tools, err := toolListFromValue(value)
+		if err != nil {
+			return false, "", err
+		}
+		setPath(doc, "desired.pi.settings.defaultTools", tools)
+		return true, "", nil
+	case KeySettingsDefaultThinkingLevel:
+		if value == nil {
+			deletePath(doc, "desired.pi.settings.defaultThinkingLevel")
+			return true, "", nil
+		}
+		s, ok := value.(string)
+		if !ok {
+			return false, "", fmt.Errorf("must be a string")
+		}
+		s = strings.TrimSpace(s)
+		if s == "" {
+			deletePath(doc, "desired.pi.settings.defaultThinkingLevel")
+			return true, "", nil
+		}
+		if !validThinkingLevel(s) {
+			return false, "", fmt.Errorf("must be one of off, minimal, low, medium, high, xhigh, max")
+		}
+		setPath(doc, "desired.pi.settings.defaultThinkingLevel", s)
+		return true, "", nil
+	case KeySettingsCompactionEnabled:
+		return applyOptionalBool(doc, "desired.pi.settings.compaction.enabled", value)
+	case KeySettingsCompactionReserveTokens:
+		return applyOptionalInt(doc, "desired.pi.settings.compaction.reserveTokens", value, 0, 10000000)
+	case KeySettingsCompactionKeepRecentTokens:
+		return applyOptionalInt(doc, "desired.pi.settings.compaction.keepRecentTokens", value, 0, 10000000)
+	case KeySettingsRetryEnabled:
+		return applyOptionalBool(doc, "desired.pi.settings.retry.enabled", value)
+	case KeySettingsRetryMaxRetries:
+		return applyOptionalInt(doc, "desired.pi.settings.retry.maxRetries", value, 0, 100)
+	case KeySettingsRetryBaseDelayMs:
+		return applyOptionalInt(doc, "desired.pi.settings.retry.baseDelayMs", value, 0, 600000)
 	case KeyMCPServers:
 		servers, err := mcpServersFromValue(value)
 		if err != nil {
@@ -443,6 +655,12 @@ func applyKey(doc map[string]any, key string, value any) (bool, string, error) {
 		return applyRuntimeLimit(doc, "desired.pi.turnTimeoutSeconds", value, 60, 86400)
 	case KeyRuntimeMirrorIntervalSeconds:
 		return applyRuntimeLimit(doc, "desired.pi.mirrorIntervalSeconds", value, 5, 3600)
+	case KeyRuntimePackageOpTimeoutSeconds:
+		if value == nil {
+			deletePath(doc, "desired.pi.packageOpTimeoutSeconds")
+			return true, "", nil
+		}
+		return applyRuntimeLimit(doc, "desired.pi.packageOpTimeoutSeconds", value, 60, 86400)
 	case KeyModelProvider:
 		return false, "managed members are always projected with the gateway provider id agentteams-gateway; the AI route resolves the provider from the Worker spec", nil
 	default:
@@ -469,19 +687,99 @@ func projectValues(doc map[string]any) map[string]any {
 		if v, ok := m["gatewayUrl"].(string); ok && v != "" {
 			model["baseUrl"] = v
 		}
+		if v, ok := m["wire"].(string); ok && v != "" {
+			model["wire"] = v
+		}
+		if v, ok := m["maxTokens"]; ok {
+			if number, ok := numericValue(v); ok {
+				model["maxTokens"] = number
+			}
+		}
+		if v, ok := m["contextWindow"]; ok {
+			if number, ok := numericValue(v); ok && number > 0 {
+				model["contextWindow"] = number
+			}
+		}
+		// The surface shows the effective context window: an explicit override
+		// wins, otherwise the controller model-catalog default projected into
+		// catalogContextWindow.
+		if _, ok := model["contextWindow"]; !ok {
+			if v, ok := m["catalogContextWindow"]; ok {
+				if number, ok := numericValue(v); ok && number > 0 {
+					model["contextWindow"] = number
+				}
+			}
+		}
+		if v, ok := m["reasoning"].(bool); ok {
+			model["reasoning"] = v
+		}
 	}
 	if len(model) > 0 {
 		values["model"] = model
 	}
+	// v8 assigned MCP servers, keyed by name for the object editor. Entries
+	// that cannot be materialised are skipped, matching the surface shape.
+	if servers, ok := desired["mcpServers"].([]any); ok {
+		mcpServers := map[string]any{}
+		for _, item := range servers {
+			entry, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			name, _ := entry["name"].(string)
+			rawURL, _ := entry["url"].(string)
+			if strings.TrimSpace(name) == "" || strings.TrimSpace(rawURL) == "" {
+				continue
+			}
+			server := map[string]any{"url": rawURL}
+			if transport, ok := entry["transport"].(string); ok && strings.TrimSpace(transport) != "" {
+				server["transport"] = transport
+			}
+			mcpServers[name] = server
+		}
+		values["mcp"] = map[string]any{"servers": mcpServers}
+	}
 	if pi, ok := desired["pi"].(map[string]any); ok {
 		runtime := map[string]any{}
-		for _, key := range []string{"maxRoomProcesses", "idleReapMinutes", "turnTimeoutSeconds", "mirrorIntervalSeconds"} {
+		for _, key := range []string{"maxRoomProcesses", "idleReapMinutes", "turnTimeoutSeconds", "mirrorIntervalSeconds", "packageOpTimeoutSeconds"} {
 			if number, ok := numericValue(pi[key]); ok {
 				runtime[key] = number
 			}
 		}
 		if len(runtime) > 0 {
 			values["runtime"] = runtime
+		}
+		if settings, ok := pi["settings"].(map[string]any); ok {
+			projected := map[string]any{}
+			if tools, ok := settings["defaultTools"]; ok {
+				projected["defaultTools"] = tools
+			}
+			if level, ok := settings["defaultThinkingLevel"].(string); ok && level != "" {
+				projected["defaultThinkingLevel"] = level
+			}
+			for _, section := range []string{"compaction", "retry"} {
+				if raw, ok := settings[section].(map[string]any); ok {
+					field := map[string]any{}
+					for k, v := range raw {
+						switch k {
+						case "enabled":
+							if _, ok := v.(bool); ok {
+								field[k] = v
+							}
+						case "reserveTokens", "keepRecentTokens", "maxRetries", "baseDelayMs":
+							if number, ok := numericValue(v); ok {
+								field[k] = number
+							}
+						}
+					}
+					if len(field) > 0 {
+						projected[section] = field
+					}
+				}
+			}
+			if len(projected) > 0 {
+				values["settings"] = projected
+			}
 		}
 	}
 	return values
@@ -507,6 +805,9 @@ func mcpServersFromValue(value any) ([]any, error) {
 			if strings.TrimSpace(name) == "" {
 				return nil, errors.New("MCP server names must be non-empty")
 			}
+			if !mcpServerNamePattern.MatchString(name) {
+				return nil, fmt.Errorf("MCP server name %q may contain only letters, digits, _ and -", name)
+			}
 			entry, ok := v[name].(map[string]any)
 			if !ok {
 				return nil, fmt.Errorf("MCP server %q must be an object", name)
@@ -522,6 +823,9 @@ func mcpServersFromValue(value any) ([]any, error) {
 			name, _ := entry["name"].(string)
 			if strings.TrimSpace(name) == "" {
 				return nil, errors.New("MCP server entries require a name")
+			}
+			if !mcpServerNamePattern.MatchString(name) {
+				return nil, fmt.Errorf("MCP server name %q may contain only letters, digits, _ and -", name)
 			}
 			pairs = append(pairs, [2]any{name, entry})
 		}
@@ -587,6 +891,38 @@ func setPath(doc map[string]any, path string, value any) {
 		cur = next
 	}
 	cur[segs[len(segs)-1]] = value
+}
+
+// deletePath removes the value at the dot-separated path. Missing
+// intermediate maps are ignored (the field is already absent).
+func deletePath(doc map[string]any, path string) {
+	segs := strings.Split(path, ".")
+	cur := doc
+	for _, seg := range segs[:len(segs)-1] {
+		next, ok := cur[seg].(map[string]any)
+		if !ok {
+			return
+		}
+		cur = next
+	}
+	delete(cur, segs[len(segs)-1])
+}
+
+// stringAt resolves a string at a path inside the raw document.
+func stringAt(doc map[string]any, path ...string) (string, bool) {
+	var cur any = doc
+	for _, seg := range path {
+		m, ok := cur.(map[string]any)
+		if !ok {
+			return "", false
+		}
+		cur, ok = m[seg]
+		if !ok {
+			return "", false
+		}
+	}
+	value, ok := cur.(string)
+	return value, ok
 }
 
 // refreshGeneration bumps metadata.generation only when the effective

@@ -1,4 +1,4 @@
--- 0003: memory_exports - completed exports (also written to storage_refs).
+-- 0032: memory_exports - completed exports (also written to storage_refs).
 -- Anchor identity references pc_anchors (anchor_type + anchor_id).
 CREATE TABLE IF NOT EXISTS memory_exports (
   id BIGINT AUTO_INCREMENT PRIMARY KEY,

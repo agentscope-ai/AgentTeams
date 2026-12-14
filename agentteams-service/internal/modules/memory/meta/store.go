@@ -1,11 +1,11 @@
 // Package meta is the MemoryMetaStore contract for the platform memory meta
-// database in the service `mem` schema: the outbox, the object-store refs and
+// database in the service `ops` schema (D127): the outbox, the object-store refs and
 // the derived knowledge tables.
 //
-// Placement: the service owns the mem schema and the single forward-only
-// migration runner (internal/kernel/db, files under migrations/mem). This
+// Placement: the service owns these platform tables in ops and the single
+// forward-only migration runner (internal/kernel/db, files under migrations/ops). This
 // package therefore has no migration runner and no EnsureSchema: the runner
-// applies 0002-0008 at boot, and the schema drift gate (schema_test.go) pins
+// applies 0030-0037 at boot, and the schema drift gate (schema_test.go) pins
 // the store SQL to that DDL.
 //
 // The anchor registry is NOT duplicated here: anchors live in

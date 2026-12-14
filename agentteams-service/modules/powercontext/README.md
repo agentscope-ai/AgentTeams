@@ -1,20 +1,23 @@
-# PowerContext module (scaffold)
+# PowerContext module
 
-This directory reserves the service-side PowerContext module. It does **not**
-vendor the upstream PowerContext source.
+This directory carries the service-side PowerContext module. It does **not**
+vendor the upstream PowerContext source; the default service image installs
+the pinned wheel (1.6.3) and copies `adapter.py`/the manifest here.
 
 - manifest: module id/schema/socket/capabilities;
 - allowlist: kernel-proxied routes;
 - adapter.py: launcher that starts the pinned PC bundle on a UDS.
 
-The kernel supervisor, claims/ACL adapter, anchor registry and bundle build are
-separate work. Until they land this module is not registered by the service.
+The kernel supervisor, claims/ACL adapter, anchor registry and bundle build
+are separate work; the module itself (adapter + proxy) ships in the default
+service image.
 
 ## Smoke status
 
 - adapter launcher starts the pinned PC bundle on a private UDS directory;
 - PC health is `/health/ready` (not `/healthz`);
-- verified with the local PC master venv + SQLite: UDS socket + health 200;
+- verified with the pinned PC 1.6.3 wheel against the shared seekdb/OceanBase
+  `mem` database (UDS socket + health 200; see docs/POWERCONTEXT-MODULE.md);
 - socket directory is 0700, owned by the adapter user; shared dirs fail closed;
 - the child runs in its own process group; SIGTERM/SIGINT are forwarded and
   the child is reaped;
@@ -30,13 +33,14 @@ separate work. Until they land this module is not registered by the service.
 - Stop sends SIGTERM to the process group and reaps it;
 - Health checks the UDS `/health/ready`.
 
-The module is registered by the service kernel when
-`AGENTTEAMS_SERVICE_POWERCONTEXT_ENABLED=true`.
+The module is registered by the service kernel by default
+(`AGENTTEAMS_SERVICE_POWERCONTEXT_ENABLED=true`); set it to false only when
+running an image that does not ship the PC runtime.
 
-`AGENTTEAMS_SERVICE_POWERCONTEXT_PROXY_ENABLED=true` mounts the exact proxy at
-`/internal/v1/mem/` behind the service internal token. This does **not** yet
-resolve actor ACL or anchor scopes; callers are trusted controller-side. Do
-not expose it to agents or the browser.
+`AGENTTEAMS_SERVICE_POWERCONTEXT_PROXY_ENABLED=true` (default) mounts the
+exact proxy at `/internal/v1/mem/` behind the service internal token. This
+does **not** yet resolve actor ACL or anchor scopes; callers are trusted
+controller-side. Do not expose it to agents or the browser.
 
 ## Proxy routes
 
@@ -55,7 +59,7 @@ The Go proxy is exact-match, not prefix-based:
 Unknown paths, traversal and unlisted methods return 404. Inbound bodies are
 capped at 1 MiB (kernel limitBody; the proxy re-checks and answers 413) and
 upstream responses are truncated beyond 8 MiB (502). Timeout is bounded. The
-proxy is mounted fail-closed: without the anchor registry (no mem pool) the
+proxy is mounted fail-closed: without the anchor registry (ops schema) the
 route is not mounted at all. Non-2xx upstream bodies are replaced with the
 unified error envelope (58 §2) so PC tracebacks never cross the service face.
 Artifacts and other PC operations are not proxied yet.

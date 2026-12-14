@@ -9,7 +9,8 @@ Four AgentTeams anchors map to a PowerContext scope:
 | `agent` | a worker/manager agent |
 | `project` | a project or project_node subproject |
 
-The mapping lives in the `mem` schema:
+The platform mapping lives in the `ops` schema (D127; the `mem` database is
+owned by PowerContext's Alembic migrations):
 
 ```sql
 pc_anchors (
@@ -49,8 +50,9 @@ Upsert body:
 
 ## Enabling
 
-Set `AGENTTEAMS_SERVICE_MEM_DSN` to the `mem` schema DSN. The migration
-runner applies `mem/0001-pc-anchors.sql` and the anchor routes are mounted.
+Set `AGENTTEAMS_SERVICE_OPS_DSN` to the `ops` schema DSN. The migration
+runner applies `ops/0030-pc-anchors.sql` and the anchor routes are mounted.
+The anchor registry is platform metadata; it does not use the `mem` database.
 Without it, anchors and the PC proxy are not available.
 
 The service does not create PC scopes; the controller/root supplies an existing

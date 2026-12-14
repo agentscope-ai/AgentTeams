@@ -1,14 +1,14 @@
 {
   "schema": 1,
   "id": "powercontext",
-  "version": "1.5.2",
+  "version": "1.6.3",
   "source": {
     "repo": "https://github.com/oceanbase/powercontext",
-    "commit": "ad0d0206",
-    "ref": "powercontext-v1.5.2",
+    "commit": "ae0c2418e850b984b5dda388965ab7a5180d15fc",
+    "ref": "powercontext-v1.6.3",
     "registry": "pypi",
     "kind": "wheel",
-    "artifact_sha256": "091abe721cba7e7bc3a7304b934e166370aa9f8ed2428102d60791f877838875"
+    "artifact_sha256": "d12235e49f0c023a8f202f10301115d8eef37cb7c3d7c113b93a75277086ce86"
   },
   "protocol_version": "1",
   "db_schema": "mem",

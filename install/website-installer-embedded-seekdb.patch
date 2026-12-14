@@ -75,6 +75,61 @@ index e3a9b5d2e..59f22ab23 100755
 +    return 0
 +}
 +
++# Run PowerContext's offline schema migration in the service image. PC owns
++# the mem database (D127); the service never migrates it. Run before the
++# service container starts so no PC writer is active.
++_migrate_powercontext() {
++    if [ "${AGENTTEAMS_SERVICE_ENABLED:-1}" != "1" ]; then
++        return 0
++    fi
++    local image="${AGENTTEAMS_SERVICE_IMAGE}"
++    local plan plan_id
++    local -a pc_env=(
++        -e "POWERCONTEXT_HOME=/data/powercontext"
++        -e "POWERCONTEXT_SERVER_DATABASE_KIND=oceanbase"
++        -e "POWERCONTEXT_SERVER_DATABASE_URL=mysql+aoceanbase://root@agentteams-seekdb:2881/mem?charset=utf8mb4"
++    )
++    log "Checking PowerContext database schema (mem)"
++    plan=$($DOCKER_CMD run --rm --network agentteams-net \
++        --entrypoint /usr/local/bin/powercontext \
++        -v "agentteams-powercontext-home:/data/powercontext" \
++        "${pc_env[@]}" \
++        "$image" server db-migrate plan --backup skip \
++        --evidence-dir /data/powercontext/migrations \
++        --lock-coordination single-host) || {
++        log "ERROR: PowerContext db-migrate plan failed"
++        return 1
++    }
++    plan_id=$(printf '%s' "$plan" | sed -n 's/.*"plan_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
++    if [ -z "$plan_id" ]; then
++        log "ERROR: PowerContext db-migrate plan did not return a plan_id"
++        return 1
++    fi
++    $DOCKER_CMD run --rm --network agentteams-net \
++        --entrypoint /usr/local/bin/powercontext \
++        -v "agentteams-powercontext-home:/data/powercontext" \
++        "${pc_env[@]}" \
++        "$image" server db-migrate apply --backup skip --yes --plan-id "$plan_id" \
++        --maintenance-confirmed --accept-no-backup \
++        --evidence-dir /data/powercontext/migrations \
++        --lock-coordination single-host >/dev/null || {
++        log "ERROR: PowerContext db-migrate apply failed"
++        return 1
++    }
++    $DOCKER_CMD run --rm --network agentteams-net \
++        --entrypoint /usr/local/bin/powercontext \
++        -v "agentteams-powercontext-home:/data/powercontext" \
++        "${pc_env[@]}" \
++        "$image" server db-migrate verify \
++        --evidence-dir /data/powercontext/migrations \
++        --lock-coordination single-host >/dev/null || {
++        log "ERROR: PowerContext db-migrate verify failed"
++        return 1
++    }
++    log "PowerContext database ready (mem)"
++    return 0
++}
++
 +# Start the embedded data-plane service after seekdb and the controller are up.
 +_start_agentteams_service() {
 +    if [ "${AGENTTEAMS_SERVICE_ENABLED:-1}" != "1" ]; then
@@ -107,12 +162,21 @@ index e3a9b5d2e..59f22ab23 100755
 +            -e "AGENTTEAMS_SERVICE_TASKFORGE_SUPERVISED=${AGENTTEAMS_SERVICE_TASKFORGE_SUPERVISED:-0}" \
 +            -e "AGENTTEAMS_SERVICE_TASKFORGE_BIN=${AGENTTEAMS_SERVICE_TASKFORGE_BIN:-/usr/local/bin/taskforge}" \
 +            -e "AGENTTEAMS_SERVICE_MODULE_SOCKET_DIR=${AGENTTEAMS_SERVICE_MODULE_SOCKET_DIR:-/tmp/agentteams-modules}" \
++            -e "AGENTTEAMS_SERVICE_POWERCONTEXT_ENABLED=true" \
++            -e "AGENTTEAMS_SERVICE_POWERCONTEXT_PROXY_ENABLED=true" \
++            -e "AGENTTEAMS_SERVICE_POWERCONTEXT_DIR=/opt/agentteams/powercontext" \
++            -e "AGENTTEAMS_SERVICE_POWERCONTEXT_PYTHON=/usr/local/bin/python3" \
++            -e "AGENTTEAMS_SERVICE_POWERCONTEXT_SOCKET=/run/agentteams/modules/powercontext/powercontext.sock" \
++            -e "POWERCONTEXT_HOME=/data/powercontext" \
++            -e "POWERCONTEXT_SERVER_DATABASE_KIND=oceanbase" \
++            -e "POWERCONTEXT_SERVER_DATABASE_URL=mysql+aoceanbase://root@agentteams-seekdb:2881/mem?charset=utf8mb4" \
++            -v "agentteams-powercontext-home:/data/powercontext" \
 +            --restart unless-stopped \
 +            "$image" >/dev/null || return 1
 +    fi
 +    local waited=0
 +    while [ "$waited" -lt 90 ]; do
-+        if $DOCKER_CMD exec "$name" wget -qO- http://127.0.0.1:8080/healthz >/dev/null 2>&1; then
++        if $DOCKER_CMD exec "$name" wget -qO- http://127.0.0.1:8080/readyz >/dev/null 2>&1; then
 +            log "agentteams-service ready"
 +            return 0
 +        fi
@@ -193,6 +257,11 @@ index e3a9b5d2e..59f22ab23 100755
          _wait_for_url "http://127.0.0.1:9000/minio/health/live" agentteams-controller 60 "MinIO" || exit 1
          _wait_for_url "http://127.0.0.1:8080/status" agentteams-controller 120 "Higress Gateway" || exit 1
  
++        if ! _migrate_powercontext; then
++            error "PowerContext database migration failed; install aborted."
++            exit 1
++        fi
++
 +        if ! _start_agentteams_service; then
 +            error "agentteams-service failed to start; install aborted."
 +            exit 1

@@ -5,11 +5,12 @@ mounted only on the internal face (`/internal/v1/mem/*`, shared bearer plus
 signed claims); there is no public `/api/v1/mem` or controller route.
 
 Placement: memory is an `agentteams-service` domain. The content authority is
-the PowerContext module (Python, `mem` namespace); the platform metadata
-database is the service `mem` schema, applied by the single service migration
-runner (`internal/kernel/db`, files under `migrations/mem`). The anchor
-registry is the service `pc_anchors` table (`internal/modules/anchors`); memory
-never keeps a second registry.
+the PowerContext module (Python, its own `mem` database with PC Alembic
+migrations); the platform metadata lives in the service `ops` schema (D127),
+applied by the single service migration runner (`internal/kernel/db`, files
+under `migrations/ops` 0030-0037). The anchor registry is the service
+`pc_anchors` table (`internal/modules/anchors`); memory never keeps a second
+registry.
 
 ## Packages
 
@@ -17,22 +18,22 @@ never keeps a second registry.
 |---|---|
 | `memory` (root) | Four anchor kinds (`human/team/agent/project`, aliasing `anchors.Type`), `Anchor` parse/JSON, entries/provenance/patch, the revision-CAS `Store` contract, typed conflicts, anchor-scoped idempotency keys. |
 | `memory/gateway` | The internal HTTP gateway: bearer + claims authentication, actor-to-anchor authorization, anchor first-write registration, PowerContext content mapping, same-transaction outbox writes, and the outbox cursor handler. |
-| `memory/meta` | `MemoryMetaStore` contract over the `mem` schema: outbox (same-transaction writes via `Tx`), object-store refs, derived knowledge tables. MySQL implementation with sqlmock tests and a DDL drift gate; a real-DB integration test is gated by `AGENTTEAMS_TEST_MEM_DSN`. |
+| `memory/meta` | `MemoryMetaStore` contract over the `ops` schema: outbox (same-transaction writes via `Tx`), object-store refs, derived knowledge tables. MySQL implementation with sqlmock tests and a DDL drift gate; a real-DB integration test is gated by `AGENTTEAMS_TEST_OPS_DSN`. |
 
-## Schema (migrations/mem)
+## Schema (migrations/ops 0030-0037, D127)
 
 | File | Table |
 |---|---|
-| `0001-pc-anchors.sql` (pre-existing) | `pc_anchors` — the one anchor registry; memory tables reference `(anchor_type, anchor_id)`, never a second registry |
-| `0002-memory-promotions.sql` | promotion audit trail (reserved: no writer yet) |
-| `0003-memory-exports.sql` | completed exports (reserved: no runner yet) |
-| `0004-knowledge-nodes.sql` | derived KB nodes (drop/rebuild; filled by the knowledge indexer when wired) |
-| `0005-knowledge-edges.sql` | derived KG edges (drop/rebuild; filled by the knowledge indexer when wired) |
-| `0006-memory-outbox.sql` | memory domain event log, written in the same transaction as content writes |
-| `0007-storage-refs.sql` | object-store GC reference source (reserved: no GC yet) |
-| `0008-memory-export-jobs.sql` | async export job state (reserved: no runner yet) |
+| `0030-pc-anchors.sql` | `pc_anchors` — the one anchor registry; memory tables reference `(anchor_type, anchor_id)`, never a second registry |
+| `0031-memory-promotions.sql` | promotion audit trail (reserved: no writer yet) |
+| `0032-memory-exports.sql` | completed exports (reserved: no runner yet) |
+| `0033-knowledge-nodes.sql` | derived KB nodes (drop/rebuild; filled by the knowledge indexer when wired) |
+| `0034-knowledge-edges.sql` | derived KG edges (drop/rebuild; filled by the knowledge indexer when wired) |
+| `0035-memory-outbox.sql` | memory domain event log, written in the same transaction as content writes |
+| `0036-storage-refs.sql` | object-store GC reference source (reserved: no GC yet) |
+| `0037-memory-export-jobs.sql` | async export job state (reserved: no runner yet) |
 
-`0002`, `0003`, `0007` and `0008` are schema-only reservations: no code in
+`0031`, `0032`, `0036` and `0037` are schema-only reservations: no code in
 this module writes them beyond the meta CRUD surface, and no GC/export job
 runner exists.
 
@@ -70,7 +71,7 @@ wired/unreachable → 503 `upstream_unavailable`.
 
 ## Content backend
 
-`gateway.PCProxyBackend` maps one platform entry to one PowerContext 1.5.2
+`gateway.PCProxyBackend` maps one platform entry to one PowerContext 1.6.3
 Atomic Memory artifact of family `atomic-memory`:
 
 | Platform | PowerContext |
@@ -120,13 +121,13 @@ content, no secrets.
 same shared-bearer + claims gating as the mfgraph events endpoint) is a
 read-only cursor over `memory_outbox.seq` ascending: default limit 20, cap 200,
 `next_after_seq` = last returned seq (unchanged cursor on an empty page). It is
-mounted only when the mem pool is wired. The handler never mutates state — the
+mounted only when the ops pool is wired. The handler never mutates state — the
 consumer owns its cursor.
 
 ## Configuration
 
 - `AGENTTEAMS_SERVICE_MEMORY_GATEWAY_ENABLED` (default `false`) mounts the
-  gateway. Boot validation requires `AGENTTEAMS_SERVICE_MEM_DSN` and a
+  gateway. Boot validation requires `AGENTTEAMS_SERVICE_OPS_DSN` and a
   non-empty `AGENTTEAMS_SERVICE_CLAIMS_SECRET`.
 - Content operations are served by the PowerContext module proxy only when
   `AGENTTEAMS_SERVICE_POWERCONTEXT_ENABLED=true` and

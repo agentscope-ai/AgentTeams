@@ -20,12 +20,12 @@ import (
 )
 
 // TestOutboxIntegration is the real-DB outbox end-to-end gate (skipped without
-// AGENTTEAMS_TEST_MEM_DSN): gateway write -> memory_outbox row -> GET events
-// cursor replay, against the live mem schema.
+// AGENTTEAMS_TEST_OPS_DSN): gateway write -> memory_outbox row -> GET events
+// cursor replay, against the live ops schema (platform metadata).
 func TestOutboxIntegration(t *testing.T) {
-	dsn := os.Getenv("AGENTTEAMS_TEST_MEM_DSN")
+	dsn := os.Getenv("AGENTTEAMS_TEST_OPS_DSN")
 	if dsn == "" {
-		t.Skip("AGENTTEAMS_TEST_MEM_DSN not set")
+		t.Skip("AGENTTEAMS_TEST_OPS_DSN not set")
 	}
 	db, err := sql.Open("mysql", dsn)
 	if err != nil {
@@ -33,12 +33,15 @@ func TestOutboxIntegration(t *testing.T) {
 	}
 	defer db.Close()
 	ctx := context.Background()
-	names, err := migrations.SQLFiles(migrations.MemSQL, "mem")
+	names, err := migrations.SQLFiles(migrations.OpsSQL, "ops")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, n := range names {
-		raw, err := migrations.SQL(migrations.MemSQL, "mem", n)
+		if migrations.Version(n) < "0030" {
+			continue
+		}
+		raw, err := migrations.SQL(migrations.OpsSQL, "ops", n)
 		if err != nil {
 			t.Fatal(err)
 		}

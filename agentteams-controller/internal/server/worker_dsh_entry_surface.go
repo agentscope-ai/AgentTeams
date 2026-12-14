@@ -21,22 +21,24 @@ import (
 //
 // The DSH headless profile composes its configuration from loader entries
 // (live dump: dsh --profile headless --dump-config-schema -> 111 entries, 77
-// with a schema). This surface exposes a small curated allowlist of those
-// entries as a per-worker, schema-backed config surface:
+// with a schema). This surface exposes every schemaful, non-protected entry
+// (credential and infrastructure entries stay protected) as a per-worker,
+// schema-backed config surface; installing or removing a plugin changes the
+// writable set with the inventory (plugin-is-everything):
 //
 //   - GET  /api/v1/workers/{name}/dsh-config-surface returns the inventory
-//     (id/name/status), the curated writable entries with their schema field
+//     (id/name/status), the schemaful writable entries with their schema field
 //     names and defaults, and the inventory hash the surface identity carries.
 //   - PUT  /api/v1/workers/{name}/dsh-config-surface {id, config} validates
-//     the entry is allowlisted, the config keys are declared fields of the
-//     entry schema (credential fields excluded), and writes the loader patch
+//     the entry is schemaful and not protected, the config keys are declared
+//     fields of the entry schema (credential fields excluded), and writes the loader patch
 //     entry {id, config} into the profile cordis.patch.yml plus its OSS copy
 //     (agents/<worker>/runtime/dsh/profile-patch.yml). The worker restart (or
 //     the next container start) applies the profile.
 //
-// The curated allowlist stays deliberately small; widening it means the
-// entry schema and consumer were reviewed. The read-only raw schema channel
-// remains GET /api/v1/workers/{name}/dsh-schema.
+// Credentials are never exposed or writable; account/credential/gateway and
+// loader-infrastructure entries stay protected. The read-only raw schema
+// channel remains GET /api/v1/workers/{name}/dsh-schema.
 
 // dshEntryProtectedIDs / dshEntryProtectedNameParts keep infrastructure and
 // credential-bearing entries out of the dynamic surface. Everything else
@@ -79,8 +81,9 @@ type dshEntryFieldTypes map[string]string
 // dshEntrySchemaFields reads the field names (and plain JSON types) from a
 // configN definition. The DSH dump wraps the object branch in anyOf (the
 // other branch is the loader expression escape); a field may itself be anyOf
-// with a nullable type. Anything not understood yields no type and the field
-// stays declared-but-untyped.
+// with a nullable type. A field with no plain type (including a nullable-only
+// or deprecated anyOf slot) is skipped entirely: it cannot be rendered or
+// validated.
 func dshEntrySchemaFields(def map[string]any) ([]string, dshEntryFieldTypes) {
 	props := dshEntrySchemaProperties(def)
 	fields := make([]string, 0, len(props))
@@ -363,7 +366,6 @@ func (h *dshPluginHandler) PutEntryConfig(w http.ResponseWriter, r *http.Request
 		httputil.WriteError(w, http.StatusUnprocessableEntity, "entry is protected on the dynamic config surface")
 		return
 	}
-	props := dshEntrySchemaProperties(inv.defFor(rec.ConfigRef))
 	fields, types := dshEntrySchemaFields(inv.defFor(rec.ConfigRef))
 	allowed := map[string]bool{}
 	for _, field := range fields {
@@ -383,7 +385,6 @@ func (h *dshPluginHandler) PutEntryConfig(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
-	_ = props
 	if err := h.writeDshPatchEntry(r.Context(), eb, name, req.ID, req.Config); err != nil {
 		httputil.WriteError(w, http.StatusBadGateway, err.Error())
 		return

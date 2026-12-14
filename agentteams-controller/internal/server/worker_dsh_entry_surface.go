@@ -96,9 +96,10 @@ func dshEntrySchemaFields(def map[string]any) ([]string, dshEntryFieldTypes) {
 		if prop, ok := raw.(map[string]any); ok {
 			t = dshSchemaPlainType(prop)
 		}
-		// A field whose only declared type is null is a dead/removed slot
-		// (e.g. agent-loop.agents): never offer it as writable.
-		if t == "null" {
+		// A field with no plain type (e.g. rc.2 agent-loop.agents: anyOf
+		// [{}, {$ref expression}], deprecated/ignored) or only null is a
+		// dead slot: never offer it as writable.
+		if t == "" || t == "null" {
 			continue
 		}
 		fields = append(fields, name)

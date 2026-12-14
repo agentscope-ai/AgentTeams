@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
@@ -373,7 +374,7 @@ func TestTaskPlanSubmissionAutomaticallyDispatchesDependenciesAndCompletes(t *te
 		t.Fatalf("C was not automatically assigned: %+v %v", child, err)
 	}
 	request := httptest.NewRequest(http.MethodGet, "/inputs", nil)
-	inputs, err := h.taskBeginInputs(request, "teams/alpha/shared/tasks/"+c+"/meta.json", child)
+	inputs, _, err := h.taskBeginInputs(request, "teams/alpha/shared/tasks/"+c+"/meta.json", child)
 	if err != nil || len(inputs) != 2 {
 		t.Fatalf("accepted input context: %+v %v", inputs, err)
 	}
@@ -664,11 +665,11 @@ func TestTaskHandoffPublicationAndAcceptedMainTaskClosure(t *testing.T) {
 				e.TaskID = "dev"
 			}
 			putTask(store, "teams/alpha/shared/tasks/dev/meta.json", map[string]any{"execution": map[string]any{"checkpoint": map[string]any{"delivery": "pending"}}})
-			if pending, err := h.coordination.taskResultPublicationPending(t.Context(), e, main, nil); err != nil || pending != (kind != "main_task_ready") {
-				t.Fatalf("wrong publication dependency (accepted main closure must not wait for chat): %v %v", pending, err)
+			if pending, err := h.coordination.taskResultPublicationPending(t.Context(), e, main, nil, time.Now()); err != nil || pending != (kind != "main_task_ready") {
+				t.Fatalf("wrong publication dependency (legacy closure has no direct handoff): %v %v", pending, err)
 			}
 			putTask(store, "teams/alpha/shared/tasks/dev/meta.json", map[string]any{"execution": map[string]any{"checkpoint": map[string]any{"delivery": "delivered", "reply_event": "$real-result"}}})
-			if pending, err := h.coordination.taskResultPublicationPending(t.Context(), e, main, nil); err != nil || pending {
+			if pending, err := h.coordination.taskResultPublicationPending(t.Context(), e, main, nil, time.Now()); err != nil || pending {
 				t.Fatalf("confirmed result did not release handoff: %v %v", pending, err)
 			}
 		})

@@ -35,6 +35,7 @@ class RuntimeFeedbackTests(unittest.TestCase):
         for wire, model, expected in (
             ("chat", "qwen3.6-plus", {"enable_thinking": False}),
             ("chat", "route/deepseek-v4", {"thinking": {"type": "disabled"}}),
+            ("chat", "route/gpt-6.3-astra", {}),
             ("chat", "other-model", {}),
             ("messages", "qwen3.6-plus", {"thinking": {"type": "disabled"}}),
         ):
@@ -45,7 +46,11 @@ class RuntimeFeedbackTests(unittest.TestCase):
                 self.assertEqual(supplement_feedback(("https://gateway.test", "key", model, wire), {}), "I will check.")
                 payload = json.loads(opener.return_value.open.call_args.args[0].data)
                 self.assertEqual({key: payload[key] for key in ("enable_thinking", "thinking") if key in payload}, expected)
-                self.assertEqual(payload["max_tokens"], 160)
+                if model == "route/gpt-6.3-astra":
+                    self.assertEqual(payload["max_completion_tokens"], 160)
+                    self.assertNotIn("max_tokens", payload)
+                else:
+                    self.assertEqual(payload["max_tokens"], 160)
 
     def test_public_text_is_linked_to_the_supplement_without_finishing_the_run(self):
         content = continuation_content("existing-run", "$supplement", "I will check the current directory.")

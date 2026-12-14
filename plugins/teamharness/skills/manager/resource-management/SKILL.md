@@ -24,7 +24,12 @@ fails, report the error rather than claiming the Skill was published.
 
 Copying a Skill into `shared/skills/`, your own workspace, or a Worker's package
 does not publish it to this catalog. Publishing also does not assign the Skill
-to a Worker; preserve existing assignments unless asked to change them.
+to a Worker. For a squad deployment, check `agt skill list` for each shared
+name before publishing. Use `agt create worker --skills NAME` or include
+`spec.skills` in Worker YAML. Preserve other assignments when updating.
+The Controller scans and copies the shared package. Check `skills` and
+`skillWarnings` on the Running Worker. Never access object storage or
+run a push script to distribute shared packages.
 
 ## Task room archive
 
@@ -65,6 +70,11 @@ Use the request's name, runtime, role and skills. Omit `--model` to use the
 configured default. If the request specifies a model, pass its model ID as
 `--model`. Gateway provider names from `agt gateway models list` identify
 providers. Do not scan your environment or image files for the default.
+When you create a Worker, the Manager CLI resolves unique model aliases for
+both CLI and YAML creates. If ambiguous, ask for the connection and supply
+`--model-provider NAME` or `spec.modelProvider`. Before assembling a squad,
+check each member's saved model and connection and require a successful
+`agt gateway models verify --worker NAME` for every member including the Leader.
 
 For one Worker, run the create command once. The CLI owns readiness polling;
 you do not need a shell polling loop or another model turn per status check.
@@ -109,13 +119,17 @@ CRD schema when a field is unfamiliar; do not invent flags or fields.
 Create Workers before referencing them in a Team. The Team's `workerMembers`
 list assigns exactly one `team_leader`; other members use `worker`. A Worker's
 `spec.runtime` selects its Harness independently of its team role.
-Check that the Team Admin has a Human CR before creating the Team. A Matrix
+You must pass `--admin <Human resource name>` to `agt create team` or set
+`spec.admin.name` in new Team YAML. For manual creation, ask the requester
+to choose an existing Human if they have not specified one. A Matrix
 login account alone is not a Human CR. Use `agt create human --help` for required
 fields; permission levels are 1, 2, or 3 and must follow the admin's request.
 
-## One-click GitHub development squad
+## One-click squad deployment
 
-When you deploy a GitHub development squad, use the authenticated Matrix sender of the original deployment request as its Team Admin. Match the full Matrix ID to one registered Human with `agt get humans -o json`. If the match is missing or ambiguous, report the blocker. Pass the Human resource name to `agt create team --admin`. When resuming the same deployment, fill an empty admin and stop on a conflicting owner. Before reporting success, read back the Team and verify its admin name, team room and Leader DM.
+When you deploy any squad from a manifest, use the authenticated Matrix sender of the original deployment request as its Team Admin. Match the full Matrix ID to one registered Human with `agt get humans -o json`. If the match is missing or ambiguous, report the blocker. Pass the Human resource name to `agt create team --admin`. When resuming the same deployment, fill an empty admin and stop on a conflicting owner. Before reporting success, read back the Team and verify its admin name, team room and Leader DM.
+
+### GitHub development squad
 
 Use the repository named by the requester. If it is missing, ask for owner/repository. Verify the requested or default Worker model before provisioning. For GitHub access, reuse a configured tool or guide the requester in the current conversation. Ask for the repository first. For a new credential, guide the user to select a fine-grained token for just that repository, with Contents, Issues, and Pull requests set to Read-only for the initial scan. For a new GitHub MCP, follow the private Dashboard secure input procedure in gateway-management. After a save receipt, read back and verify the named tool before resuming the same request. Never ask for a token in chat. After the Workers exist, bind the tool to each designated Worker and verify repository, Issue and PR reads using each Worker’s own authorization. If a binding needs user action, identify the affected Worker and resume the same deployment after authorization. Report the actual results before enabling Issue checks.
 

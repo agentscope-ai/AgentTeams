@@ -107,7 +107,7 @@ func updateWorkerCmd() *cobra.Command {
 	cmd.Flags().StringVar(&image, "image", "", "Container image override")
 	cmd.Flags().StringVar(&identity, "identity", "", "Worker identity description")
 	cmd.Flags().StringVar(&soul, "soul", "", "Worker SOUL.md content")
-	cmd.Flags().StringVar(&skills, "skills", "", "Comma-separated built-in skills")
+	cmd.Flags().StringVar(&skills, "skills", "", "Comma-separated skill names (team, shared or built-in)")
 	cmd.Flags().StringVar(&packageURI, "package", "", "Package URI")
 	cmd.Flags().StringVar(&expose, "expose", "", "Comma-separated ports to expose")
 	cmd.Flags().StringVar(&state, "state", "", "Desired lifecycle state (Running|Sleeping|Stopped)")

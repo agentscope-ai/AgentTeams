@@ -117,8 +117,8 @@ func (b *WorkerEnvBuilder) BuildManager(managerName string, prov *ManagerProvisi
 	env["AGENTTEAMS_WORKER_MATRIX_TOKEN"] = prov.MatrixToken
 	env["AGENTTEAMS_WORKER_GATEWAY_KEY"] = prov.GatewayKey
 	env["AGENTTEAMS_WORKER_ROOM_ID"] = prov.RoomID
-	if spec.Runtime == "qwenpaw" || spec.Runtime == "copaw" {
-		env[WorkerConsolePortEnv] = "18799"
+	if port := ManagerConsolePort(spec.Runtime); port != WorkerConsolePortDefault {
+		env[WorkerConsolePortEnv] = port
 	}
 	if b.defaults.DefaultWorkerRuntime != "" {
 		env["AGENTTEAMS_DEFAULT_WORKER_RUNTIME"] = b.defaults.DefaultWorkerRuntime
@@ -209,4 +209,12 @@ func valueOrPlaceholder(v string) string {
 		return v
 	}
 	return "as-mode-not-used"
+}
+
+// ManagerConsolePort returns the internal console port selected for a Manager runtime.
+func ManagerConsolePort(runtime string) string {
+	if runtime == "qwenpaw" || runtime == "copaw" {
+		return "18799"
+	}
+	return WorkerConsolePortDefault
 }

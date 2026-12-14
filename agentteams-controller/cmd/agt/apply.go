@@ -107,7 +107,12 @@ func applyOneResource(client *APIClient, res yamlResource) error {
 		fmt.Printf("  %s/%s configured\n", kind, name)
 	} else {
 		body := buildApplyBody(res, true)
-		if err := client.DoJSON("POST", endpoint, body, &resp); err != nil {
+		if kind == "worker" {
+			err = client.createWorker(body, &resp)
+		} else {
+			err = client.DoJSON("POST", endpoint, body, &resp)
+		}
+		if err != nil {
 			return fmt.Errorf("create %s/%s: %w", kind, name, err)
 		}
 		fmt.Printf("  %s/%s created\n", kind, name)
@@ -259,7 +264,7 @@ func applyWorkerZip(name, zipPath, runtimeOverride string) error {
 			"package": pkgResp.PackageUri,
 		}
 		setIfNotEmpty(createBody, "runtime", runtime)
-		if err := client.DoJSON("POST", "/api/v1/workers", createBody, &resp); err != nil {
+		if err := client.createWorker(createBody, &resp); err != nil {
 			return fmt.Errorf("create worker/%s: %w", name, err)
 		}
 		fmt.Printf("  worker/%s created\n", name)
@@ -328,7 +333,7 @@ func applyWorkerParams(name, model, runtime, image, identity, soul, soulFile,
 		fmt.Printf("  worker/%s configured\n", name)
 	} else {
 		req["name"] = name
-		if err := client.DoJSON("POST", "/api/v1/workers", req, &resp); err != nil {
+		if err := client.createWorker(req, &resp); err != nil {
 			return fmt.Errorf("create worker/%s: %w", name, err)
 		}
 		fmt.Printf("  worker/%s created\n", name)

@@ -95,7 +95,7 @@ done
 
 CREATE_OUTPUT=$(exec_in_agent agt create team \
     --name "${TEST_TEAM}" \
-    --leader-name "${TEST_LEADER}" \
+    --admin admin --leader-name "${TEST_LEADER}" \
     --workers "${TEST_W1},${TEST_W2}" 2>&1)
 
 if echo "${CREATE_OUTPUT}" | grep -q "team/${TEST_TEAM} created"; then

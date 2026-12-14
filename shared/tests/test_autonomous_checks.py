@@ -32,9 +32,12 @@ class AutonomousChecksTests(unittest.TestCase):
             ("messages", "/messages", {"content": [{"type": "text", "text": response}]}),
         ]:
             with self.subTest(wire=wire), patch.object(checks, "read_json", return_value=data) as request:
-                result = checks.model_alerts(("https://example.test", "secret", "m", wire), facts)
+                result = checks.model_alerts(("https://example.test", "secret", "gpt-6.3-astra", wire), facts)
                 self.assertEqual(result, [{"id": "task-a", "reason": "waiting_user"}])
                 self.assertTrue(request.call_args.args[0].full_url.endswith(endpoint))
+                if wire == "chat":
+                    self.assertIn(b'"max_completion_tokens"', request.call_args.args[0].data)
+                    self.assertNotIn(b'"max_tokens"', request.call_args.args[0].data)
                 self.assertNotIn(b"private", request.call_args.args[0].data)
                 self.assertNotIn(b"task-b", request.call_args.args[0].data)
 

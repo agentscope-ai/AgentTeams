@@ -27,10 +27,10 @@ agt create team \
 ```
 
 Notes:
-- `--name` and `--leader-name` are required
+- `--name`, `--leader-name`, and `--admin` are required
 - `--leader-name` and `--workers` must name existing Worker CRs
 - `--workers` is a comma-separated list of existing Worker names
-- Always pass the confirmed Team Admin with `--admin`; only legacy API callers fall back to Global Admin
+- Use the confirmed Human resource name for `--admin` or `spec.admin.name` in Team YAML
 - Configure each Worker's model, runtime, image, resources, identity, skills, MCP, channel policy, and lifecycle on that Worker CR before creating the Team
 
 ## CPU and memory resources

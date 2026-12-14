@@ -376,7 +376,16 @@ func TestSelectContainerMatrix(t *testing.T) {
 			t.Fatalf("scan: %v", err)
 		}
 	})
-	t.Run("manager non-qwenpaw unavailable", func(t *testing.T) {
+	t.Run("codex manager with packaged scanner", func(t *testing.T) {
+		m := qwenpawManager()
+		m.Spec.Runtime = "codex"
+		fd := &fakeDocker{verdictBody: passJSON}
+		c := newEmbeddedTestClient(t, fd, m)
+		if _, err := c.ScanSkill(context.Background(), "s", map[string][]byte{"SKILL.md": []byte("x")}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("manager without scanner unavailable", func(t *testing.T) {
 		m := qwenpawManager()
 		m.Spec.Runtime = "openclaw"
 		fd := &fakeDocker{verdictBody: passJSON}

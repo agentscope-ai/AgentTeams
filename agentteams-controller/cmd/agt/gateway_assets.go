@@ -91,6 +91,19 @@ func gatewayCmd() *cobra.Command {
 				if err := api.DoJSON("POST", path, body, &result); err != nil {
 					return err
 				}
+				if action == "verify" && kind == "models" && worker != "" {
+					cmd.SilenceUsage = true
+					receipt, _ := result.(map[string]any)
+					if receipt["status"] == "pending" {
+						report, err := api.waitWorkerModel(cmd.Context(), worker, receipt)
+						if err != nil {
+							return err
+						}
+						result = report
+					} else if _, ok := receipt["success"].(bool); !ok {
+						return fmt.Errorf("worker/%s model verification returned no result", worker)
+					}
+				}
 				data, err := json.MarshalIndent(result, "", "  ")
 				if err != nil {
 					return err

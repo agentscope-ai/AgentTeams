@@ -166,3 +166,12 @@ def test_prepared_inputs_carry_manifest_not_whole_file_previews():
     assert result['inputs'][0]['summary']=='PASS, head abc'
     assert result['inputs'][0]['files'][0]=={'name':'page.html','localPath':'/inputs/page.html','sha256':'sha','version':'sha'}
     assert 'preview' in value['inputs'][0]['files'][0]
+
+
+def test_assignment_guides_a_single_natural_handoff_without_sending_an_extra_message():
+    event, result = assignment()
+    result["nextTaskTitles"] = ["反方结辩"]
+    prepared = context.prepare("task_assigned", event, result)
+    assert context.model_context(prepared["context"])["nextTaskTitles"] == ["反方结辩"]
+    assert "handoff" in prepared["fact"] and "nextTaskTitles" in prepared["fact"]
+    assert "one natural sentence" in prepared["fact"]

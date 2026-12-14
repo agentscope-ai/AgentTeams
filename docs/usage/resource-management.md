@@ -256,6 +256,8 @@ kind: Team
 metadata:
   name: alpha-team
 spec:
+  admin:
+    name: admin
   description: Full-stack development team
   heartbeatEvery: 30m
   workerMembers:
@@ -279,7 +281,7 @@ Create `alpha-lead`, `alpha-dev`, and `alpha-qa` as Worker resources first. Mode
 | `spec.description` | string | No | Team description |
 | `spec.peerMentions` | bool | No | If `true` (default), team Workers may @mention each other in group rooms |
 | `spec.channelPolicy` | object | No | Team-wide overrides for group/DM allow-deny lists (same shape as Worker `channelPolicy`) |
-| `spec.admin` | object | No | Team-specific human admin (`name` required; `matrixUserId` optional). Defaults to global Admin when omitted |
+| `spec.admin` | object | Yes on creation | Use an existing Human resource name in `name`. `matrixUserId` is optional. |
 | `spec.humanMembers` | []object | No | Additional human Team members. `coordinator` can assign work; `member` joins the Team Room as an ordinary member |
 | `spec.workerMembers` | []object | Yes | References to existing Worker resources; exactly one entry must have `role: team_leader` |
 | `spec.workerMembers[].name` | string | Yes | Referenced Worker resource name |
@@ -380,7 +382,7 @@ spec:
     matrixUserId: "@pm-zhang:domain"
 ```
 
-If not specified, the global Admin is used by default. The Team Admin is invited to the Team Room and Leader DM, and can communicate directly with the Leader on team matters.
+Pass `--admin <human-name>` to `agt create team`. The examples use the existing Human named `admin`. The Team Admin is invited to the Team Room and Leader DM, and can communicate directly with the Leader on team matters.
 
 ### Team Members
 
@@ -897,6 +899,8 @@ kind: Team
 metadata:
   name: product-team
 spec:
+  admin:
+    name: admin
   description: Product development team
   workerMembers:
     - name: product-lead
@@ -913,6 +917,8 @@ kind: Team
 metadata:
   name: ops-team
 spec:
+  admin:
+    name: admin
   description: Operations team
   workerMembers:
     - name: ops-lead
@@ -1060,6 +1066,8 @@ kind: Team
 metadata:
   name: dev-team
 spec:
+  admin:
+    name: admin
   workerMembers:
     - name: lead
       role: team_leader

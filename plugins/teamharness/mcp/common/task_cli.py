@@ -63,7 +63,7 @@ TASK_SCHEMA = {
                                                "assignedTo": {"type": "string"}, "spec": {"type": "string", "description": "Only this node responsibility, inputs, outputs and acceptance checks. The original Human request is attached automatically; do not copy it or other nodes into each spec."},
                                                "dependsOn": {"type": "array", "items": {"type": "string"}, "description": "Required on every node. List all upstream local node IDs whose completed outputs this node needs; use [] only for independent work."}}}},
             "summary": {"type": "string", "description": "For submit: actual result and validation summary."},
-            "handoff": {"type": "string", "description": "For submit: optional business-specific note for the next stage or Leader, based on actual results and downstream work. Do not include @ recipients; the task system selects them. Omit when no note is needed; the default notification remains available."},
+            "handoff": {"type": "string", "description": "On successful submit write one short, natural transition from your result to the next action or final review. No @ recipients or list of earlier tasks. The system handles delivery."},
             "report": {"type": "string", "description": "For submit: optional detailed report. For complete or force_finish: final report of verified findings."},
             "status": {"type": "string", "enum": ["SUCCESS", "SUCCESS_WITH_NOTES", "REVISION_NEEDED", "BLOCKED", "INTERRUPTED"]},
             "files": {"type": "array", "items": {"type": "string"}, "description": "For submit: JSON array of filenames relative to this task's prepared output directory, even for one file."},
@@ -109,7 +109,7 @@ def schema(role: str) -> dict:
     elif role == "leader":
         result["description"] = (
             "Use create for authorized work from your registered Team Admin in any non-Task conversation. "
-            "Set leader to your own registered identity and use the supplied Human input reference. "
+            "Set leader to your own registered identity. Omit inputId for one input; for multiple inputs select only a current reference. "
             "Preserve its receipt and wait for the admitted handoff before plan. "
             "Use force_finish on your main Task only after you diagnose an abnormal state that cannot reasonably be corrected. Include the evidence, unfinished steps and missing outputs in reason. Use the normal final report and optional accepted artifacts. The Task succeeds with a forced completion note. Use complete for verified delivery and cancel for explicit withdrawal. "
             "With plan, include the room overview alongside nodes. In the assigned Task room you may supply the first plan if none was saved, review a submitted node by exact submissionId or complete verified work after the notification turn ends. "

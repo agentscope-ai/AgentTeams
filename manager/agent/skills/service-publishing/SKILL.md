@@ -84,6 +84,8 @@ kind: Team
 metadata:
   name: dev-team
 spec:
+  admin:
+    name: <HUMAN_RESOURCE_NAME>
   workerMembers:
     - name: lead
       role: team_leader

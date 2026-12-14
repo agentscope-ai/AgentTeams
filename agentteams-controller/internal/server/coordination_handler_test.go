@@ -66,12 +66,12 @@ func TestMainTaskSessionUsesItsTeamScopedReceipt(t *testing.T) {
 	}
 }
 
-func TestMatrixAssignmentCarriesMentionsAndCanonicalPrerequisites(t *testing.T) {
+func TestMatrixAssignmentCarriesMentionsAndNextTask(t *testing.T) {
 	e := coordinationEvent{Kind: "task_assigned", TaskID: "dev", DeliveryID: "d1", Recipient: "@worker:test", Actor: "@lead:test", RoomID: "!task:test"}
 	p := map[string]any{"tasks": []any{map[string]any{"task_id": "analysis", "title": "需求分析"}, map[string]any{"task_id": "dev", "title": "开发 <CSV>", "depends_on": []any{"analysis"}}}}
 	content := coordinationMatrixAssignment(e, p)
-	if !strings.Contains(content["body"].(string), "前置的「需求分析」环节已验收通过") || !strings.Contains(content["formatted_body"].(string), "&lt;CSV&gt;") {
-		t.Fatal("missing prerequisite context or unsafe HTML")
+	if strings.Contains(content["body"].(string), "需求分析") || !strings.Contains(content["body"].(string), "开发 <CSV>") || !strings.Contains(content["formatted_body"].(string), "&lt;CSV&gt;") {
+		t.Fatal("unexpected assignment text or unsafe HTML")
 	}
 	if content["m.mentions"].(map[string]any)["user_ids"].([]string)[0] != "@worker:test" {
 		t.Fatal("assignment did not mention its registered Worker")

@@ -47,6 +47,8 @@ kind: Team
 metadata:
   name: alpha-team
 spec:
+  admin:
+    name: admin
   description: 全栈开发团队
   workerMembers:
     - name: alpha-lead
@@ -113,6 +115,8 @@ kind: Team
 metadata:
   name: alpha-team
 spec:
+  admin:
+    name: admin
   workerMembers:
     - name: alpha-lead
       role: team_leader

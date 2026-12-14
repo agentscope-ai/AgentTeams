@@ -601,6 +601,16 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 		execution.Checkpoint = &cp
 		savedResult = string(result)
 	}
+	// Keep the verified report and its delivery identity intact. Native submissions
+	// publish only the committed summary in the room, including on a repeated claim.
+	if savedResult != "" && submissionID != "" && len(task["task_submission"]) != 0 {
+		var submission taskSubmission
+		if json.Unmarshal(task["task_submission"], &submission) != nil || submission.ID != submissionID || strings.TrimSpace(submission.Request.Summary) == "" {
+			writeError(w, 409, "submitted summary is unavailable or changed")
+			return
+		}
+		savedResult = strings.TrimSpace(submission.Request.Summary)
+	}
 	task["execution"], _ = json.Marshal(execution)
 	body, _ := json.Marshal(task)
 	strict, ok := h.project.oss.(conditionalWriter)

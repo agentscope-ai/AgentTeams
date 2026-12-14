@@ -11,7 +11,19 @@ import (
 )
 
 func skillCmd() *cobra.Command {
-	root := &cobra.Command{Use: "skill", Short: "Publish Skills to the asset center"}
+	root := &cobra.Command{Use: "skill", Short: "List and publish Skills in the asset center"}
+	root.AddCommand(&cobra.Command{
+		Use:   "list",
+		Short: "List deployment skill metadata in JSON",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			var result json.RawMessage
+			if err := NewAPIClient().DoJSON("GET", "/api/v1/skills", nil, &result); err != nil {
+				return err
+			}
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(result)
+		},
+	})
 	var file string
 	publish := &cobra.Command{
 		Use:   "publish -f SKILL.zip",

@@ -161,7 +161,11 @@ func coordinationPayload(e coordinationEvent) map[string]any {
 		case "task_submitted":
 			text = "TASK_SUBMITTED: " + e.TaskID + "\nReview the exact candidate and its artifacts using the common task tool. Accept or reject this submission ID with independent business evidence; the task system advances dependencies. End after review; do not dispatch or poll.\n" + e.Text
 		case "main_task_ready":
-			text = "MAIN_TASK_READY_TO_CLOSE: " + e.MainTaskID + "\nVerify the whole original request against accepted results and use the common task tool action complete with your final report. The task system returns the report and accepted artifacts to the original Human conversation using the first dispatch Agent identity. Do not send another notification. The framework prepares the authoritative main Task and result references; inspect additional evidence only as needed."
+			text = "MAIN_TASK_READY_TO_CLOSE: " + e.MainTaskID + "\n"
+			if e.DeliveryID != "" {
+				text += "This task was reopened. Earlier acceptance does not cover the updated work. Use task action get on the main task now and follow nextOffset through every page to review the current results.\n"
+			}
+			text += "Verify the whole original request against accepted results and use the common task tool action complete with your final report. The task system returns the report and accepted artifacts to the original Human conversation using the first dispatch Agent identity. Do not send another notification or return NO_REPLY in place of completing the task."
 		}
 	}
 	user := coordinationString(original, "target_user")
@@ -344,7 +348,7 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 			return
 		}
 		if d.Transport == "matrix" {
-			pending, err := h.taskResultPublicationPending(ctx, e, p, t)
+			pending, err := h.taskResultPublicationPending(ctx, e, p, t, d.Created)
 			if err != nil {
 				d.Error = "upstream stage publication state unavailable"
 				return
@@ -621,37 +625,24 @@ func coordinationTaskTitle(e coordinationEvent, p map[string]any) string {
 
 func coordinationMatrixAssignment(e coordinationEvent, p map[string]any) map[string]any {
 	nodes, _ := p["tasks"].([]any)
-	titles := map[string]string{}
-	var dependencies []any
-	var correction bool
+	title := coordinationTaskTitle(e, p)
+	caption := "请开始「" + title + "」。"
 	for _, item := range nodes {
 		n, _ := item.(map[string]any)
-		titles[coordinationString(n, "task_id")] = coordinationString(n, "title")
-		if coordinationString(n, "task_id") == e.TaskID {
-			dependencies, _ = n["depends_on"].([]any)
-			correction = coordinationString(n, "revision_of") != ""
+		if coordinationString(n, "task_id") != e.TaskID {
+			continue
 		}
-	}
-	var prior []string
-	for _, dependency := range dependencies {
-		id, _ := dependency.(string)
-		if titles[id] != "" {
-			prior = append(prior, "「"+titles[id]+"」")
+		if coordinationString(n, "revision_of") != "" && e.ActorRole == authpkg.RoleTeamLeader {
+			caption = "请按审核意见修改「" + title + "」。"
+		} else if lenAny(n["depends_on"]) > 0 {
+			caption = "接下来请你负责「" + title + "」。"
 		}
+		break
 	}
-	prefix := "任务已分配。"
-	if correction && e.ActorRole == authpkg.RoleTeamLeader {
-		prefix = "请按审核意见返工。"
-	} else if len(prior) > 0 {
-		prefix = "前置的" + strings.Join(prior, "、") + "环节已验收通过。"
-		if e.ActorRole == authpkg.RoleWorker {
-			prefix = "前置的" + strings.Join(prior, "、") + "环节已完成交付。"
-		}
-	}
-	body := e.Recipient + " " + prefix + "请开始「" + coordinationTaskTitle(e, p) + "」任务，按任务要求完成并提交结果。"
 	if e.Protocol == "task/v1" && strings.TrimSpace(e.Handoff) != "" {
-		body = e.Recipient + " " + strings.TrimSpace(e.Handoff)
+		caption = strings.TrimSpace(e.Handoff)
 	}
+	body := e.Recipient + " " + caption
 	formatted := strings.ReplaceAll(html.EscapeString(body), html.EscapeString(e.Recipient), `<a href="https://matrix.to/#/`+url.PathEscape(e.Recipient)+`">`+html.EscapeString(strings.Split(e.Recipient, ":")[0])+`</a>`)
 	return map[string]any{"msgtype": "m.text", "body": body, "format": "org.matrix.custom.html", "formatted_body": formatted, "m.mentions": map[string]any{"user_ids": []string{e.Recipient}}, "org.agentteams.coordination": coordinationPayload(e)}
 }
@@ -673,7 +664,7 @@ func coordinationMatrixNotification(e coordinationEvent, p map[string]any) map[s
 	case "task_submitted":
 		caption = "「" + coordinationTaskTitle(e, p) + "」已提交结果，请检查本次提交并验收。"
 	case "project_ready", "main_task_ready":
-		caption = "所有执行环节已完成，请核对最终交付并验收本次任务。"
+		caption = "各项结果都已提交，请核对最终交付。"
 		if e.Protocol == "task/v1" && strings.TrimSpace(e.Handoff) != "" {
 			caption = strings.TrimSpace(e.Handoff)
 		}
@@ -844,11 +835,16 @@ func taskRoomStageIDs(e coordinationEvent, main map[string]any) []string {
 	return ids
 }
 
-func (h *CoordinationHandler) taskResultPublicationPending(ctx context.Context, e coordinationEvent, main, child map[string]any) (bool, error) {
-	// Main-task closure reads accepted immutable reports. A chat projection
-	// receipt is presentation state, not another business acceptance condition.
+func taskStageReplyPublished(stage map[string]any) bool {
+	checkpoint := coordinationMap(coordinationMap(stage, "execution"), "checkpoint")
+	return checkpoint["delivery"] == "delivered" && coordinationString(checkpoint, "reply_event") != ""
+}
+
+func (h *CoordinationHandler) taskResultPublicationPending(ctx context.Context, e coordinationEvent, main, child map[string]any, queuedAt time.Time) (bool, error) {
 	if e.Kind == "main_task_ready" {
-		return false, nil
+		// Resolve rechecks the stage receipts on each attempt. Bound the wait
+		// from durable admission so a lost reply cannot strand accepted work.
+		return e.stageReplyPending && time.Since(queuedAt) < 30*time.Second, nil
 	}
 	if e.Kind == "task_submitted" && e.Protocol == "task/v1" && coordinationString(child, "submission_id") == e.SubmissionID {
 		// Recovery can report a blocker even when the interrupted turn cannot
@@ -869,9 +865,7 @@ func (h *CoordinationHandler) taskResultPublicationPending(ctx context.Context, 
 		if err != nil {
 			return true, err
 		}
-		execution := coordinationMap(stage, "execution")
-		checkpoint := coordinationMap(execution, "checkpoint")
-		if checkpoint["delivery"] != "delivered" || coordinationString(checkpoint, "reply_event") == "" {
+		if !taskStageReplyPublished(stage) {
 			return true, nil
 		}
 	}

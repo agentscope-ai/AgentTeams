@@ -133,10 +133,11 @@ func TestCreateTeamDoesNotOwnWorkerRuntimeConfig(t *testing.T) {
 			},
 		},
 	}
-	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(leader, worker).Build()
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(leader, worker, createTeamTestAdmin()).Build()
 	handler := NewResourceHandler(k8sClient, "default", nil, "", nil)
 
 	body := []byte(`{
+		"admin":{"name":"alice"},
 		"name":"resource-team",
 		"workerMembers":[
 			{"name":"resource-lead","role":"team_leader"},
@@ -178,10 +179,11 @@ func TestCreateTeamReferencesExistingWorkerCRs(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "alpha-dev", Namespace: "default"},
 		Spec:       v1beta1.WorkerSpec{Model: "qwen3.5-plus"},
 	}
-	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(leader, worker).Build()
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(leader, worker, createTeamTestAdmin()).Build()
 	handler := NewResourceHandler(k8sClient, "default", nil, "", nil)
 
 	body := []byte(`{
+		"admin":{"name":"alice"},
 		"name":"alpha-team",
 		"heartbeatEvery":"30m",
 		"workerMembers":[
@@ -222,6 +224,7 @@ func TestCreateTeamRejectsMissingWorkerReference(t *testing.T) {
 	handler := NewResourceHandler(k8sClient, "default", nil, "", nil)
 
 	body := []byte(`{
+		"admin":{"name":"alice"},
 		"name":"alpha-team",
 		"workerMembers":[
 			{"name":"alpha-lead","role":"team_leader"},
@@ -252,6 +255,7 @@ func TestCreateTeamRejectsEmptyWorkerRole(t *testing.T) {
 	handler := NewResourceHandler(k8sClient, "default", nil, "", nil)
 
 	body := []byte(`{
+		"admin":{"name":"alice"},
 		"name":"alpha-team",
 		"workerMembers":[
 			{"name":"alpha-lead","role":"team_leader"},
@@ -663,10 +667,11 @@ func TestCreateTeamResponseDerivesNamesFromWorkerReferences(t *testing.T) {
 	scheme := newServerTestScheme(t)
 	leader := &v1beta1.Worker{ObjectMeta: metav1.ObjectMeta{Name: "lead-cr", Namespace: "default"}}
 	worker := &v1beta1.Worker{ObjectMeta: metav1.ObjectMeta{Name: "dev-cr", Namespace: "default"}}
-	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(leader, worker).Build()
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(leader, worker, createTeamTestAdmin()).Build()
 	handler := NewResourceHandler(k8sClient, "default", nil, "", nil)
 
 	body := []byte(`{
+		"admin":{"name":"alice"},
 		"name":"alpha-team",
 		"teamName":"alpha",
 		"workerMembers":[
@@ -779,6 +784,7 @@ func TestCreateTeamRequiresExactlyOneLeaderReference(t *testing.T) {
 	handler := NewResourceHandler(k8sClient, "default", nil, "", nil)
 
 	body := []byte(`{
+		"admin":{"name":"alice"},
 		"name":"invalid-team",
 		"workerMembers":[
 			{"name":"lead-one","role":"team_leader"},
@@ -1077,10 +1083,10 @@ func TestWorkerResponseFlagsLegacyCopawRuntime(t *testing.T) {
 func TestCreateTeam_StampsControllerLabel(t *testing.T) {
 	scheme := newServerTestScheme(t)
 	leader := &v1beta1.Worker{ObjectMeta: metav1.ObjectMeta{Name: "l1", Namespace: "default"}}
-	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(leader).Build()
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(leader, createTeamTestAdmin()).Build()
 	handler := NewResourceHandler(k8sClient, "default", nil, "ctrl-a", nil)
 
-	body := []byte(`{"name":"t1","workerMembers":[{"name":"l1","role":"team_leader"}]}`)
+	body := []byte(`{"admin":{"name":"alice"},"name":"t1","workerMembers":[{"name":"l1","role":"team_leader"}]}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/teams", bytes.NewReader(body))
 	rec := httptest.NewRecorder()
 	handler.CreateTeam(rec, req)
@@ -1091,6 +1097,9 @@ func TestCreateTeam_StampsControllerLabel(t *testing.T) {
 	var team v1beta1.Team
 	if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: "t1", Namespace: "default"}, &team); err != nil {
 		t.Fatalf("get team: %v", err)
+	}
+	if team.Spec.Admin == nil || team.Spec.Admin.Name != "alice" {
+		t.Fatalf("persisted admin = %#v", team.Spec.Admin)
 	}
 	if got := team.Labels[v1beta1.LabelController]; got != "ctrl-a" {
 		t.Fatalf("expected controller label ctrl-a, got %q", got)
@@ -1835,7 +1844,7 @@ func workerWithController(name, controller string) *v1beta1.Worker {
 	}
 }
 
-const twoMemberTeamBody = `{"name":"alpha-team","workerMembers":[` +
+const twoMemberTeamBody = `{"name":"alpha-team","admin":{"name":"alice"},"workerMembers":[` +
 	`{"name":"alpha-lead","role":"team_leader"},{"name":"alpha-dev","role":"worker"}]}`
 
 func postTeam(t *testing.T, handler *ResourceHandler, body string) *httptest.ResponseRecorder {
@@ -1852,7 +1861,7 @@ func TestCreateTeamSeesWorkerTheCacheHasNotObservedYet(t *testing.T) {
 	cached := fake.NewClientBuilder().WithScheme(scheme).Build()
 	// …while the API server, which answered 201 to that create, already has it.
 	direct := fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(
-		workerWithController("alpha-lead", ""), workerWithController("alpha-dev", ""),
+		workerWithController("alpha-lead", ""), workerWithController("alpha-dev", ""), createTeamTestAdmin(),
 	).Build()
 	handler := NewResourceHandler(cached, "default", nil, "", nil).WithAPIReader(direct)
 
@@ -1895,5 +1904,24 @@ func TestCreateTeamRejectsAWorkerOwnedByAnotherControllerInstance(t *testing.T) 
 	rec := postTeam(t, handler, twoMemberTeamBody)
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "referenced Worker alpha-dev does not exist") {
 		t.Fatalf("Team create = %d %s, want 400 for the out-of-scope Worker", rec.Code, rec.Body.String())
+	}
+}
+
+func createTeamTestAdmin() *v1beta1.Human {
+	return &v1beta1.Human{ObjectMeta: metav1.ObjectMeta{Name: "alice", Namespace: "default"}}
+}
+
+func TestCreateTeamRequiresAdmin(t *testing.T) {
+	for _, admin := range []string{"", `"admin":null,`, `"admin":{},`, `"admin":{"name":"  "},`, `"admin":{"name":"unknown"},`} {
+		t.Run(admin, func(t *testing.T) {
+			c := fake.NewClientBuilder().WithScheme(newServerTestScheme(t)).WithObjects(workerWithController("lead", "")).Build()
+			rec := postTeam(t, NewResourceHandler(c, "default", nil, "", nil), `{`+admin+`"name":"alpha","workerMembers":[{"name":"lead","role":"team_leader"}]}`)
+			if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "admin.name") {
+				t.Fatalf("want admin error, got %d %s", rec.Code, rec.Body.String())
+			}
+			if err := c.Get(context.Background(), client.ObjectKey{Name: "alpha", Namespace: "default"}, &v1beta1.Team{}); !apierrors.IsNotFound(err) {
+				t.Fatalf("unexpected team lookup: %v", err)
+			}
+		})
 	}
 }

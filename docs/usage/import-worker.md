@@ -47,6 +47,8 @@ kind: Team
 metadata:
   name: alpha-team
 spec:
+  admin:
+    name: admin
   description: Full-stack development team
   workerMembers:
     - name: alpha-lead
@@ -113,6 +115,8 @@ kind: Team
 metadata:
   name: alpha-team
 spec:
+  admin:
+    name: admin
   workerMembers:
     - name: alpha-lead
       role: team_leader

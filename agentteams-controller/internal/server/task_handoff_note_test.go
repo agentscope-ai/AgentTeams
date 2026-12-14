@@ -2,9 +2,11 @@ package server
 
 import (
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 )
@@ -57,6 +59,15 @@ func TestSubmittedHandoffFlowsToDependenciesAndLeader(t *testing.T) {
 			w := httptest.NewRecorder()
 			if action == "begin" {
 				h.BeginTask(w, withCaller(r, caller))
+				var result struct {
+					Next []string `json:"nextTaskTitles"`
+				}
+				if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+					t.Fatal(err)
+				}
+				if (node == "B" && strings.Join(result.Next, ",") != "Integrate") || (node != "B" && len(result.Next) != 0) {
+					t.Fatalf("%s: unexpected handoff context %v", node, result.Next)
+				}
 			} else {
 				h.SubmitTask(w, withCaller(r, caller))
 			}
@@ -93,5 +104,68 @@ func TestSubmittedHandoffFlowsToDependenciesAndLeader(t *testing.T) {
 	resolved, err = h.coordination.resolve(t.Context(), notices["ready"].Event, &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "worker-cr", Team: "alpha"})
 	if err != nil || resolved.Handoff != "Integration passed; please review the final delivery." || resolved.Text == resolved.Handoff {
 		t.Fatalf("Leader note lost or mixed with internal context: %v %v", resolved, err)
+	}
+
+	matrix := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"event_id":"$leader-handoff"}`))
+	}))
+	defer matrix.Close()
+	h.coordination.deps.MatrixConfig.ServerURL = matrix.URL
+	publish := func(node string) {
+		key := "teams/alpha/shared/tasks/" + taskPlanExecutionID("alpha", "main", node) + "/meta.json"
+		stage, err := h.coordination.read(t.Context(), key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		coordinationMap(stage, "execution")["checkpoint"] = map[string]any{"delivery": "delivered", "reply_event": "$result-" + node}
+		putTask(store, key, stage)
+	}
+	publish("A")
+	publish("B")
+	d := coordinationDelivery{Event: resolved, Transport: "matrix", Status: "queued", Created: time.Now()}
+	advance := func(d *coordinationDelivery) {
+		h.coordination.advance(t.Context(), d, func() error { return nil })
+	}
+	advance(&d)
+	if d.Status != "queued" || d.Error != "" || d.MatrixEventID != "" {
+		t.Fatalf("Leader notified before C published its result: %+v", d)
+	}
+	expired := d
+	expired.Created = time.Now().Add(-31 * time.Second)
+	advance(&expired)
+	if expired.MatrixEventID != "$leader-handoff" {
+		t.Fatalf("missing chat receipt stalled acceptance: %+v", expired)
+	}
+	publish("C")
+	advance(&d)
+	if d.MatrixEventID != "$leader-handoff" {
+		t.Fatalf("published result did not release Leader handoff: %+v", d)
+	}
+}
+
+func TestHandoffOnlyNamesNextWork(t *testing.T) {
+	nodes := []projectTaskMeta{
+		{TaskID: "a", Title: "立论", Status: "completed"},
+		{TaskID: "b", Title: "反驳", Status: "in_progress"},
+		{TaskID: "c", Title: "结辩", Status: "planned", DependsOn: []string{"a", "b"}},
+		{TaskID: "d", Title: "评分", Status: "planned", DependsOn: []string{"a", "b", "c"}},
+		{TaskID: "e", Title: "其他", Status: "planned", DependsOn: []string{"a"}},
+	}
+	if titles := nextTaskTitles(nodes, "b"); len(titles) != 1 || titles[0] != "结辩" {
+		t.Fatalf("expected only the next unlocked step, got %v", titles)
+	}
+	nodes[3].DependsOn = []string{"b"}
+	if titles := nextTaskTitles(nodes, "b"); len(titles) != 2 {
+		t.Fatalf("lost a parallel branch: %v", titles)
+	}
+	p := map[string]any{"tasks": []any{
+		map[string]any{"task_id": "a", "title": "立论"},
+		map[string]any{"task_id": "b", "title": "反驳"},
+		map[string]any{"task_id": "c", "title": "结辩", "depends_on": []any{"a", "b"}},
+	}}
+	e := coordinationEvent{Protocol: "task/v1", Kind: "task_assigned", TaskID: "c", Recipient: "@pro:test", ActorRole: authpkg.RoleWorker}
+	body := coordinationMatrixNotification(e, p)["body"].(string)
+	if strings.Contains(body, "立论") || strings.Contains(body, "反驳") || !strings.Contains(body, "结辩") {
+		t.Fatalf("unexpected fallback: %s", body)
 	}
 }

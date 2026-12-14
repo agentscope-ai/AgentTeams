@@ -32,6 +32,7 @@ func createWorkerCmd() *cobra.Command {
 	var (
 		name                    string
 		model                   string
+		modelProvider           string
 		runtime                 string
 		image                   string
 		identity                string
@@ -86,6 +87,7 @@ func createWorkerCmd() *cobra.Command {
 				"name":  name,
 				"model": model,
 			}
+			setIfNotEmpty(req, "modelProvider", modelProvider)
 			setIfNotEmpty(req, "runtime", runtime)
 			setIfNotEmpty(req, "image", image)
 			setIfNotEmpty(req, "identity", identity)
@@ -110,7 +112,7 @@ func createWorkerCmd() *cobra.Command {
 
 			client := NewAPIClient()
 			var createResp map[string]interface{}
-			if err := client.DoJSON("POST", "/api/v1/workers", req, &createResp); err != nil {
+			if err := client.createWorker(req, &createResp); err != nil {
 				return fmt.Errorf("create worker: %w", err)
 			}
 
@@ -138,13 +140,14 @@ func createWorkerCmd() *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&name, "name", "", "Worker name (required)")
+	cmd.Flags().StringVar(&modelProvider, "model-provider", "", "Gateway connection for this model (Manager resolves unique aliases automatically)")
 	cmd.Flags().StringVar(&model, "model", "", "LLM model ID (default: $AGENTTEAMS_DEFAULT_MODEL, else qwen3.6-plus)")
 	cmd.Flags().StringVar(&runtime, "runtime", "", "Agent runtime (qwenpaw|codex|claudecode|hermes|deepseek-harness|openhuman|copaw|openclaw); OpenClaw is legacy and not recommended")
 	cmd.Flags().StringVar(&image, "image", "", "Container image override")
 	cmd.Flags().StringVar(&identity, "identity", "", "Worker identity description")
 	cmd.Flags().StringVar(&soul, "soul", "", "Worker SOUL.md content (inline)")
 	cmd.Flags().StringVar(&soulFile, "soul-file", "", "Path to SOUL.md file (overrides --soul)")
-	cmd.Flags().StringVar(&skills, "skills", "", "Comma-separated built-in skills")
+	cmd.Flags().StringVar(&skills, "skills", "", "Comma-separated skill names (team, shared or built-in)")
 	cmd.Flags().StringVar(&packageURI, "package", "", "Package URI (nacos://[?authType=...], http://, oss://) or shorthand")
 	cmd.Flags().StringVar(&expose, "expose", "", "Comma-separated ports to expose (e.g. 8080,3000)")
 	cmd.Flags().StringVarP(&outputFmt, "output", "o", "", "Output format (json)")
@@ -243,8 +246,8 @@ func createTeamCmd() *cobra.Command {
 		Short: "Create a Team",
 		Long: `Create a new Team resource that references existing Worker resources.
 
-  agt create team --name alpha --leader-name alpha-lead
-  agt create team --name alpha --leader-name alpha-lead --workers alice,bob
+  agt create team --name alpha --admin alice-admin --leader-name alpha-lead
+  agt create team --name alpha --admin alice-admin --leader-name alpha-lead --workers alice,bob
 
 Create or update each Worker separately to configure its model, runtime, image,
 resources, skills, and lifecycle state.`,
@@ -254,6 +257,11 @@ resources, skills, and lifecycle state.`,
 			}
 			if leaderName == "" {
 				return fmt.Errorf("--leader-name is required")
+			}
+
+			adminName = strings.TrimSpace(adminName)
+			if adminName == "" {
+				return fmt.Errorf("--admin is required (existing Human resource name)")
 			}
 
 			workerMembers := []interface{}{
@@ -272,9 +280,7 @@ resources, skills, and lifecycle state.`,
 			setIfNotEmpty(req, "teamName", teamName)
 			setIfNotEmpty(req, "description", description)
 			setIfNotEmpty(req, "heartbeatEvery", leaderHeartbeatEvery)
-			if adminName != "" {
-				req["admin"] = map[string]interface{}{"name": adminName, "matrixUserId": adminMatrixID}
-			}
+			req["admin"] = map[string]interface{}{"name": adminName, "matrixUserId": adminMatrixID}
 			req["peerMentions"] = peerMentions
 			if cmd.Flags().Changed("allow-leader-prompt-edit") {
 				req["allowLeaderPromptEdit"] = allowLeaderPromptEdit
@@ -296,7 +302,7 @@ resources, skills, and lifecycle state.`,
 	cmd.Flags().StringVar(&leaderHeartbeatEvery, "leader-heartbeat-every", "", "Leader heartbeat interval (e.g. 30m)")
 	cmd.Flags().StringVar(&workers, "workers", "", "Comma-separated existing Worker resource names")
 	cmd.Flags().StringVar(&description, "description", "", "Team description")
-	cmd.Flags().StringVar(&adminName, "admin", "", "Existing Human resource used as Team Admin")
+	cmd.Flags().StringVar(&adminName, "admin", "", "Existing Human resource used as Team Admin (required)")
 	cmd.Flags().StringVar(&adminMatrixID, "admin-matrix-id", "", "Expected Matrix user ID for the Team Admin")
 	cmd.Flags().BoolVar(&peerMentions, "peer-mentions", true, "Allow Team Workers to mention peers")
 	cmd.Flags().BoolVar(&allowLeaderPromptEdit, "allow-leader-prompt-edit", false, "Allow authorized requests for the Leader to edit its own or a team Worker's prompt")

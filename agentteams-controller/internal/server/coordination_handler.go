@@ -67,6 +67,7 @@ type coordinationEvent struct {
 	FinalReport       string              `json:"final_report,omitempty"`
 	PlanType          string              `json:"-"`
 	DispatchMode      string              `json:"-"`
+	stageReplyPending bool
 }
 
 var coordinationSafeID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
@@ -419,6 +420,7 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 			fence = e.TaskID + "\x00" + e.SubmissionID
 
 		case "project_ready", "main_task_ready":
+			e.stageReplyPending = false
 			e.Handoff = ""
 			var notices map[string]taskNotificationIntent
 			data, _ := json.Marshal(project["task_notifications"])
@@ -470,6 +472,9 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 						continue // Coordinating parents have no execution record.
 					}
 					return e, readErr
+				}
+				if e.Kind == "main_task_ready" && e.Protocol == "task/v1" && taskHandoffOf(result) != nil && !taskStageReplyPublished(result) {
+					e.stageReplyPending = true
 				}
 				context = append(context, map[string]any{"task_id": id, "title": node["title"], "assigned_to": node["assigned_to"], "status": node["status"], "spec": coordinationClip(coordinationString(node, "spec"), 2048), "summary": coordinationClip(coordinationString(result, "summary"), 1024), "deliverables": result["deliverables"]})
 			}

@@ -240,6 +240,8 @@ kind: Team
 metadata:
   name: alpha-team
 spec:
+  admin:
+    name: admin
   description: 全栈开发团队
   heartbeatEvery: 30m
   workerMembers:
@@ -263,7 +265,7 @@ spec:
 | `spec.description` | string | 否 | 团队描述 |
 | `spec.peerMentions` | bool | 否 | 为 `true`（默认）时，团队 Worker 可在群房间中互相 @mention |
 | `spec.channelPolicy` | object | 否 | 团队级群聊/DM 允许与拒绝列表覆盖（字段形状与 Worker 的 `channelPolicy` 相同） |
-| `spec.admin` | object | 否 | 团队专属人类管理员（须含 `name`；可选 `matrixUserId`）。省略则使用全局 Admin |
+| `spec.admin` | object | 新建时必填 | `name` 填已有 Human 资源名，`matrixUserId` 可选。 |
 | `spec.humanMembers` | []object | 否 | 额外的 Team 真人成员。`coordinator` 可分派任务，`member` 作为普通成员加入 Team Room |
 | `spec.workerMembers` | []object | 是 | 引用已存在的 Worker CR；必须且只能有一项的 `role` 为 `team_leader` |
 | `spec.workerMembers[].name` | string | 是 | 被引用的 Worker 资源名 |
@@ -363,7 +365,7 @@ spec:
     matrixUserId: "@pm-zhang:domain"
 ```
 
-如果不指定，默认使用全局 Admin。Team Admin 会被邀请到 Team Room 和 Leader DM，可以直接与 Leader 沟通团队事务。
+使用 `agt create team` 时必须传入 `--admin <Human 资源名>`。示例中的 `admin` 是已有用户的资源名。Team Admin 会被邀请到 Team Room 和 Leader DM，可以直接与 Leader 沟通团队事务。
 
 ### Team Members
 
@@ -876,6 +878,8 @@ kind: Team
 metadata:
   name: product-team
 spec:
+  admin:
+    name: admin
   description: 产品研发组
   workerMembers:
     - name: product-lead
@@ -892,6 +896,8 @@ kind: Team
 metadata:
   name: ops-team
 spec:
+  admin:
+    name: admin
   description: 运维组
   workerMembers:
     - name: ops-lead
@@ -1039,6 +1045,8 @@ kind: Team
 metadata:
   name: dev-team
 spec:
+  admin:
+    name: admin
   workerMembers:
     - name: lead
       role: team_leader

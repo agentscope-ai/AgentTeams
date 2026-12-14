@@ -827,8 +827,24 @@ func (h *ResourceHandler) CreateTeam(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, http.StatusBadRequest, "workerMembers is required")
 		return
 	}
+	if req.Admin == nil || strings.TrimSpace(req.Admin.Name) == "" {
+		httputil.WriteError(w, http.StatusBadRequest, "admin.name is required (existing Human resource name)")
+		return
+	}
+	req.Admin.Name = strings.TrimSpace(req.Admin.Name)
 	if err := h.validateTeamWorkerMembers(r.Context(), req.Name, req.WorkerMembers); err != nil {
 		httputil.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	var admin v1beta1.Human
+	err := h.referenceReader().Get(r.Context(), client.ObjectKey{Name: req.Admin.Name, Namespace: h.namespace}, &admin)
+	if err != nil && !apierrors.IsNotFound(err) {
+		httputil.WriteError(w, http.StatusInternalServerError, "failed to look up Team Admin")
+		return
+	}
+	if apierrors.IsNotFound(err) || h.referenceOutOfScope(admin.Labels) || !admin.DeletionTimestamp.IsZero() {
+		httputil.WriteError(w, http.StatusBadRequest, "admin.name must reference an existing Human")
 		return
 	}
 

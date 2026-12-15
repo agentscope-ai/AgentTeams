@@ -154,13 +154,23 @@ func (h *ProjectHandler) GetProjectSignalEvents(w http.ResponseWriter, r *http.R
 	}
 	caller := authpkg.CallerFromContext(r.Context())
 	teamFilter := r.URL.Query().Get("team")
+	human := caller != nil && caller.Role == authpkg.RoleHuman
+	var serviceProjectDoc []byte
+	if human {
+		doc, herr := h.serviceHumanProjectRead(r, caller, projectID)
+		if herr != nil {
+			httputil.WriteError(w, http.StatusNotFound, "project not found")
+			return
+		}
+		serviceProjectDoc = doc
+	}
 
 	prefixes, crToEffective, err := h.teamProjectPrefixes(r.Context())
 	if err != nil {
 		writeK8sError(w, "get signal events: resolve prefixes", err)
 		return
 	}
-	matches, err := h.resolveProjectMeta(r.Context(), projectID, prefixes, teamFilter, caller, crToEffective)
+	matches, err := h.resolveProjectMeta(r.Context(), projectID, prefixes, teamFilter, projectReadResolutionCaller(caller), crToEffective)
 	if err != nil {
 		writeK8sError(w, "get signal events", err)
 		return
@@ -171,7 +181,16 @@ func (h *ProjectHandler) GetProjectSignalEvents(w http.ResponseWriter, r *http.R
 	// 解析项目身份后返回该团队事件前缀下的 signal 事件（无事件=空列表），
 	// 而不是把已存在项目误报 404。身份/团队仍以 service 行为准。
 	if len(matches) == 0 {
-		if body, ferr := h.readProjectMetaDocument(r.Context(), projectID, ""); ferr == nil {
+		var body []byte
+		var ferr error
+		if human {
+			// The human already passed the service project ACL gate above;
+			// reuse that row instead of re-reading it with a system claim.
+			body = serviceProjectDoc
+		} else {
+			body, ferr = h.readProjectMetaDocument(r.Context(), projectID, "")
+		}
+		if ferr == nil && len(body) > 0 {
 			var raw map[string]any
 			if json.Unmarshal(body, &raw) == nil {
 				pick := func(keys ...string) string {
@@ -194,13 +213,15 @@ func (h *ProjectHandler) GetProjectSignalEvents(w http.ResponseWriter, r *http.R
 	if !ok {
 		return
 	}
-	if err := h.checkProjectAccess(caller, match.team, crToEffective); err != nil {
-		if _, ok := err.(*accessDeniedError); ok {
-			httputil.WriteError(w, http.StatusNotFound, "project not found")
+	if !human {
+		if err := h.checkProjectAccess(caller, match.team, crToEffective); err != nil {
+			if _, ok := err.(*accessDeniedError); ok {
+				httputil.WriteError(w, http.StatusNotFound, "project not found")
+				return
+			}
+			httputil.WriteError(w, http.StatusForbidden, err.Error())
 			return
 		}
-		httputil.WriteError(w, http.StatusForbidden, err.Error())
-		return
 	}
 
 	limit := signalEventsDefaultLimit

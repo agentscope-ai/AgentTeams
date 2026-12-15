@@ -2015,6 +2015,7 @@ func TestGetTaskArtifact_L2Scoped(t *testing.T) {
 	// L2 human with alpha-team accessible.
 	l2 := &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "dave", Teams: []string{"alpha-team"}}
 	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h.SetTaskForgeReader(&stubTaskForgeReader{project: []byte(`{"project_uid":"p1"}`)}, "agentteams-service")
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/p1/tasks/t1/artifact", nil)
 	req.SetPathValue("id", "p1")
@@ -2045,6 +2046,7 @@ func TestGetTaskArtifact_L2CrossTeam404(t *testing.T) {
 	// L2 human controlling only beta-team cannot read alpha-team artifact.
 	l2 := &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "eve", Teams: []string{"beta-team"}}
 	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h.SetTaskForgeReader(&stubTaskForgeReader{projectErr: taskforge.ErrACLHidden}, "agentteams-service")
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/p1/tasks/t1/artifact", nil)
 	req.SetPathValue("id", "p1")
@@ -2351,6 +2353,7 @@ func TestGetProjectSpawns_AggregatesWorkerSpawns(t *testing.T) {
 	h := newSpawnTestHandler(t, store, teamCR,
 		workerCR("alpha-lead-cr", "alpha-lead"),
 		workerCR("alpha-dev-cr", "alpha-dev"))
+	h.SetTaskForgeReader(&stubTaskForgeReader{project: []byte(`{"project_uid":"p1"}`)}, "agentteams-service")
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/p1/spawns", nil)
 	req.SetPathValue("id", "p1")
@@ -2419,6 +2422,7 @@ func TestGetProjectSpawns_LegacySpawnOmitted(t *testing.T) {
 	})
 	teamCR := teamWithWorkers("alpha-team", v1beta1.TeamWorkerRef{Name: "alpha-lead-cr", Role: "team_leader"})
 	h := newSpawnTestHandler(t, store, teamCR, workerCR("alpha-lead-cr", "alpha-lead"))
+	h.SetTaskForgeReader(&stubTaskForgeReader{project: []byte(`{"project_uid":"p1"}`)}, "agentteams-service")
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/p1/spawns", nil)
 	req.SetPathValue("id", "p1")
@@ -2447,6 +2451,7 @@ func TestGetProjectSpawns_NoSpawnsEmptyArray(t *testing.T) {
 	})
 	teamCR := teamWithWorkers("alpha-team", v1beta1.TeamWorkerRef{Name: "alpha-lead-cr", Role: "team_leader"})
 	h := newSpawnTestHandler(t, store, teamCR, workerCR("alpha-lead-cr", "alpha-lead"))
+	h.SetTaskForgeReader(&stubTaskForgeReader{project: []byte(`{"project_uid":"p1"}`)}, "agentteams-service")
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/p1/spawns", nil)
 	req.SetPathValue("id", "p1")
@@ -2546,6 +2551,7 @@ func TestGetProjectSpawns_TwoProjectsSameTeamIsolated(t *testing.T) {
 	})
 	teamCR := teamWithWorkers("alpha-team", v1beta1.TeamWorkerRef{Name: "alpha-lead-cr", Role: "team_leader"})
 	h := newSpawnTestHandler(t, store, teamCR, workerCR("alpha-lead-cr", "alpha-lead"))
+	h.SetTaskForgeReader(&stubTaskForgeReader{project: []byte(`{"project_uid":"p1"}`)}, "agentteams-service")
 
 	// p1 sees only its own room's spawn.
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/p1/spawns", nil)
@@ -2886,6 +2892,7 @@ func spawnMsgEnv(t *testing.T, history []byte) (*ProjectHandler, *ossfake.Memory
 	}
 	teamCR := teamWithWorkers("alpha-team", v1beta1.TeamWorkerRef{Name: "alpha-lead-cr", Role: "team_leader"})
 	h := newSpawnTestHandler(t, store, teamCR, workerCR("alpha-lead-cr", "alpha-lead"))
+	h.SetTaskForgeReader(&stubTaskForgeReader{project: []byte(`{"project_uid":"p1"}`)}, "agentteams-service")
 	return h, store
 }
 
@@ -3055,6 +3062,9 @@ func TestGetProjectSpawnMessages_CrossTeamDenied(t *testing.T) {
 	h, _ := spawnMsgEnv(t, makeHistoryDBBytes(t, []historyRow{
 		{kind: "context_msg", role: "user", content: "task", sessionID: "sub-3f2a9b1c"},
 	}))
+	// The service project ACL is authoritative for humans: the legacy team
+	// check no longer grants a team member access to the project.
+	h.SetTaskForgeReader(&stubTaskForgeReader{projectErr: taskforge.ErrACLHidden}, "agentteams-service")
 	// A human scoped to another team sees 404, not 403 (existence hidden).
 	rec := spawnMessagesRequest(h, &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "mallory", Teams: []string{"beta-team"}}, "p1", "sub-3f2a9b1c", "")
 	if rec.Code != http.StatusNotFound {

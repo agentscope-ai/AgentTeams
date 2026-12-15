@@ -77,13 +77,17 @@ func (h *ProjectHandler) GetProjectAttention(w http.ResponseWriter, r *http.Requ
 	}
 	caller := authpkg.CallerFromContext(r.Context())
 	teamFilter := r.URL.Query().Get("team")
+	human := caller != nil && caller.Role == authpkg.RoleHuman
+	if !h.authorizeHumanProjectRead(w, r, caller, projectID) {
+		return
+	}
 
 	prefixes, crToEffective, err := h.teamProjectPrefixes(r.Context())
 	if err != nil {
 		writeK8sError(w, "get attention: resolve prefixes", err)
 		return
 	}
-	matches, err := h.resolveProjectMeta(r.Context(), projectID, prefixes, teamFilter, caller, crToEffective)
+	matches, err := h.resolveProjectMeta(r.Context(), projectID, prefixes, teamFilter, projectReadResolutionCaller(caller), crToEffective)
 	if err != nil {
 		writeK8sError(w, "get attention", err)
 		return
@@ -92,13 +96,15 @@ func (h *ProjectHandler) GetProjectAttention(w http.ResponseWriter, r *http.Requ
 	if !ok {
 		return
 	}
-	if err := h.checkProjectAccess(caller, match.team, crToEffective); err != nil {
-		if _, ok := err.(*accessDeniedError); ok {
-			httputil.WriteError(w, http.StatusNotFound, "project not found")
+	if !human {
+		if err := h.checkProjectAccess(caller, match.team, crToEffective); err != nil {
+			if _, ok := err.(*accessDeniedError); ok {
+				httputil.WriteError(w, http.StatusNotFound, "project not found")
+				return
+			}
+			httputil.WriteError(w, http.StatusForbidden, err.Error())
 			return
 		}
-		httputil.WriteError(w, http.StatusForbidden, err.Error())
-		return
 	}
 
 	limit := attentionDefaultLimit

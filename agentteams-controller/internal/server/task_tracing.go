@@ -277,6 +277,10 @@ func (h *ProjectHandler) GetTaskTraces(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, 400, "includeRelated must be true or false")
 		return
 	}
+	human := caller.Role == authpkg.RoleHuman
+	if !h.authorizeHumanProjectRead(w, r, caller, projectID) {
+		return
+	}
 	prefixes, names, err := h.teamProjectPrefixes(r.Context())
 	if err != nil {
 		writeK8sError(w, "resolve trace project", err)
@@ -286,7 +290,7 @@ func (h *ProjectHandler) GetTaskTraces(w http.ResponseWriter, r *http.Request) {
 	if effective := names[teamFilter]; effective != "" {
 		teamFilter = effective
 	}
-	matches, err := h.resolveProjectMeta(r.Context(), projectID, prefixes, teamFilter, caller, names)
+	matches, err := h.resolveProjectMeta(r.Context(), projectID, prefixes, teamFilter, projectReadResolutionCaller(caller), names)
 	if err != nil {
 		writeK8sError(w, "resolve trace project", err)
 		return
@@ -295,9 +299,11 @@ func (h *ProjectHandler) GetTaskTraces(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if h.checkProjectAccess(caller, team, names) != nil {
-		httputil.WriteError(w, 404, "project not found")
-		return
+	if !human {
+		if h.checkProjectAccess(caller, team, names) != nil {
+			httputil.WriteError(w, 404, "project not found")
+			return
+		}
 	}
 	tasks := projectTraceTasks(meta)
 	found := false

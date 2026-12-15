@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/audit"
 )
@@ -246,8 +247,14 @@ func (s *Store) CreateProject(ctx context.Context, p *Project, a Actor) (*Projec
 // same transaction appends a project_acl_audit(acl.create) row with the
 // before/after snapshot.
 func (s *Store) seedProjectACLTx(ctx context.Context, tx *sql.Tx, p *Project, a Actor, ownerHuman, creatorHuman string, now time.Time) error {
+	if err := validateProjectSeedPrincipal("owner", ownerHuman); err != nil {
+		return err
+	}
+	if err := validateProjectSeedPrincipal("creator", creatorHuman); err != nil {
+		return err
+	}
 	var members []ACLMember
-	if ownerHuman != "" && len(ownerHuman) <= 26 {
+	if ownerHuman != "" {
 		if _, err := tx.ExecContext(ctx,
 			"INSERT IGNORE INTO project_members (project_uid, principal_uid, role, version, created_at, updated_at) VALUES (?, ?, 'owner', 1, ?, ?)",
 			p.UID, ownerHuman, now, now); err != nil {
@@ -255,7 +262,7 @@ func (s *Store) seedProjectACLTx(ctx context.Context, tx *sql.Tx, p *Project, a 
 		}
 		members = append(members, ACLMember{PrincipalUID: ownerHuman, Role: "owner"})
 	}
-	if creatorHuman != "" && creatorHuman != ownerHuman && len(creatorHuman) <= 26 {
+	if creatorHuman != "" && creatorHuman != ownerHuman {
 		if _, err := tx.ExecContext(ctx,
 			"INSERT IGNORE INTO project_members (project_uid, principal_uid, role, version, created_at, updated_at) VALUES (?, ?, 'admin', 1, ?, ?)",
 			p.UID, creatorHuman, now, now); err != nil {
@@ -284,6 +291,28 @@ func (s *Store) seedProjectACLTx(ctx context.Context, tx *sql.Tx, p *Project, a 
 		after.OwnerType, after.OwnerID = "", ""
 	}
 	return insertProjectACLAuditRowTx(ctx, tx, p.UID, a, "acl.create", "project", p.UID, before, after, now)
+}
+
+// projectMemberPrincipalMaxLen mirrors work.project_members.principal_uid
+// after the actor-ref widening migration. Principal refs are human names or
+// Matrix ids rather than fixed-width ULIDs, so the seed must accept them
+// instead of silently dropping every id longer than 26 bytes.
+const projectMemberPrincipalMaxLen = 191
+
+// validateProjectSeedPrincipal rejects an overlong seed principal before any
+// row is written. A human name or Matrix id within the column limit is kept
+// as-is; exceeding the limit is an invalid request, not a silent skip.
+func validateProjectSeedPrincipal(role, principal string) error {
+	if principal == "" {
+		return nil
+	}
+	if !utf8.ValidString(principal) {
+		return invalidRequest(fmt.Sprintf("task: project create: %s principal must be valid UTF-8", role))
+	}
+	if utf8.RuneCountInString(principal) > projectMemberPrincipalMaxLen {
+		return invalidRequest(fmt.Sprintf("task: project create: %s principal must be at most %d characters", role, projectMemberPrincipalMaxLen))
+	}
+	return nil
 }
 
 // resolveTeamUIDFromRes resolves a team ref through the resources pool when

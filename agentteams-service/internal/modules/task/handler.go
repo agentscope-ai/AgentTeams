@@ -367,18 +367,13 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 		teamID := r.URL.Query().Get("team_id")
 		if projectUID == "" {
 			// A1: a non-admin may list the scope tasks of its own team only;
-			// an unfiltered task listing stays admin-only. Delegated external
-			// workers carry their signed effective team set (Teams): they may
-			// filter by any of those teams, or list across their own teams
-			// with every row still filtered through the project/task ACL.
+			// an unfiltered task listing stays admin-only. The sole exception
+			// is a delegated external worker: it carries its signed effective
+			// team set (Teams) and may list across those teams, with every row
+			// still filtered through the project/task ACL.
 			if !caller.IsAdmin() {
 				if teamID == "" {
-					if workerList {
-						// D11: an unfiltered Worker list keeps A1's 403.
-						writeTaskError(w, ErrForbidden)
-						return
-					}
-					if caller.TeamUID == "" && len(caller.Teams) == 0 {
+					if workerList || !caller.IsExternal() || (caller.TeamUID == "" && len(caller.Teams) == 0) {
 						writeTaskError(w, ErrForbidden)
 						return
 					}

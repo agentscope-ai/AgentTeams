@@ -3,14 +3,16 @@ import asyncio
 from datetime import datetime, timezone
 import logging
 import time
+import urllib.error
 from itertools import zip_longest
 
-from task_recovery import RecoveryConflict
+from task_recovery import RecoveryConflict, RecoveryUnavailable
 
 MAX_HISTORY_EVENTS = 50
 HISTORY_PAGE_TIMEOUT_SECONDS = 8
 HISTORY_ROUND_TIMEOUT_SECONDS = 10
 MAX_HISTORY_PAGES_PER_ROUND = 8
+HISTORY_COMMIT_ATTEMPTS = 2
 log = logging.getLogger(__name__)
 
 
@@ -47,6 +49,66 @@ def _expired(gap):
     return bool(deadline and datetime.fromisoformat(deadline.replace("Z", "+00:00")) <= datetime.now(timezone.utc))
 
 
+def _same_start(snapshot, start):
+    return (snapshot["state"]["active_start"] == start and snapshot["instance_id"] == start["instance_id"]
+            and snapshot["runtime"] == start["runtime"])
+
+
+def _page_applied(room, gap, page):
+    """Match the progress or terminal state written by WorkerMatrixStore.Backfill."""
+    if room is None:
+        return False
+    gap_id = page["gap_id"]
+    stored = room.get("backfill", {}).get(gap_id)
+    if gap_id not in room.get("gaps", ()):
+        # Core removes the gap at the known anchor or the end of an initial scan.
+        reached = (any(item.get("event_id") == gap["until"] for item in page["inputs"])
+                   if gap["until"] else not page["next_token"])
+        return stored is None and not page.get("degraded") and reached
+    if not stored or stored["until"] != gap["until"]:
+        return False
+    if page.get("degraded"):
+        return stored == {**gap, "degraded": page["degraded"]}
+    if stored.get("scanned", 0) != gap.get("scanned", 0) + page["scanned"]:
+        return False
+    if page["next_token"]:
+        return stored["from_token"] == page["next_token"]
+    # A visibility boundary preserves the old cursor and the incomplete gap.
+    return (stored["from_token"] == gap["from_token"] and stored.get("boundary")
+            and stored.get("degraded") == "boundary")
+
+
+async def _commit_page(matrix, snapshot, gap, round_deadline, page):
+    """Retry only a conditional conflict on an unchanged gap and Worker start."""
+    start = snapshot["state"]["active_start"]
+    for attempt in range(HISTORY_COMMIT_ATTEMPTS):
+        try:
+            return await asyncio.to_thread(matrix.backfill, snapshot, page)
+        except (RecoveryConflict, RecoveryUnavailable) as error:
+            cause = error.__cause__
+            if isinstance(cause, urllib.error.HTTPError) and cause.code in (403, 404):
+                raise
+            uncertain = isinstance(error, RecoveryUnavailable)
+            if not uncertain and (attempt + 1 >= HISTORY_COMMIT_ATTEMPTS or time.monotonic() >= round_deadline):
+                raise
+            fresh = await asyncio.to_thread(matrix.load)
+            if not _same_start(fresh, start):
+                raise RecoveryConflict("Worker changed during Matrix history recovery") from error
+            if fresh["etag"] == snapshot["etag"]:
+                raise
+            room = fresh["state"]["rooms"].get(page["room_id"])
+            if uncertain:
+                # Never replay a write with an unknown outcome.
+                if not _page_applied(room, gap, page):
+                    raise
+                return fresh
+            if (not room or page["gap_id"] not in room.get("gaps", ())
+                    or room.get("backfill", {}).get(page["gap_id"]) != gap
+                    or (_expired(gap) and not page.get("degraded")) or time.monotonic() >= round_deadline):
+                raise RecoveryConflict("Matrix history gap changed or expired while fetching its page") from error
+            snapshot = fresh
+
+
 async def backfill_round(matrix, fetch_page, prepare_inputs):
     """Use native decoding and policy with the Controller's pagination bounds.
 
@@ -56,8 +118,8 @@ async def backfill_round(matrix, fetch_page, prepare_inputs):
     """
     snapshot = await asyncio.to_thread(matrix.load)
     start = snapshot["state"]["active_start"]
-    if (start["instance_id"] != snapshot["instance_id"] or start["runtime"] != matrix.runtime
-            or snapshot["runtime"] != matrix.runtime or start["process_id"] != matrix.recovery.process):
+    if (not _same_start(snapshot, start) or start["runtime"] != matrix.runtime
+            or start["process_id"] != matrix.recovery.process):
         raise RecoveryConflict("Matrix history requires the registered Worker start")
     batches = [[(room_id, gap_id) for gap_id in room.get("gaps", ())]
                for room_id, room in snapshot["state"]["rooms"].items() if room.get("gaps")]
@@ -89,7 +151,7 @@ async def backfill_round(matrix, fetch_page, prepare_inputs):
             token = gap["from_token"]
             page = {"room_id": room_id, "gap_id": gap_id, "from_token": token}
             if _expired(gap):
-                snapshot = await asyncio.to_thread(matrix.backfill, snapshot,
+                snapshot = await _commit_page(matrix, snapshot, gap, deadline,
                     {**page, "next_token": "", "inputs": [], "scanned": 0, "degraded": "timeout"})
                 log.warning("Matrix history incomplete in %s: recovery deadline reached", room_id)
                 continue
@@ -106,7 +168,7 @@ async def backfill_round(matrix, fetch_page, prepare_inputs):
                 raise RecoveryConflict("Matrix history pagination repeated its token")
             inputs = await asyncio.wait_for(prepare_inputs(room_id, events, gap["until"]),
                 timeout=max(0.001, deadline - time.monotonic()))
-            snapshot = await asyncio.to_thread(matrix.backfill, snapshot,
+            snapshot = await _commit_page(matrix, snapshot, gap, deadline,
                 {**page, "next_token": next_token or "", "inputs": inputs, "scanned": len(events)})
             updated = snapshot["state"]["rooms"].get(room_id, {}).get("backfill", {}).get(gap_id) or {}
             if updated.get("degraded") or updated.get("boundary"):
@@ -117,7 +179,6 @@ async def backfill_round(matrix, fetch_page, prepare_inputs):
             # A stale ETag in one room must not stop subsequent rooms.
             # Recheck actual identity before making more native requests.
             snapshot = await asyncio.to_thread(matrix.load)
-            if (snapshot["state"]["active_start"] != start or snapshot["instance_id"] != start["instance_id"]
-                    or snapshot["runtime"] != matrix.runtime):
+            if not _same_start(snapshot, start):
                 raise RecoveryConflict("Worker changed during Matrix history recovery") from error
     return failures

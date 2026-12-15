@@ -30,6 +30,9 @@ FROM ${HIGRESS_REGISTRY}/higress/element-web:20260216 AS element-web
 # ============ Stage 5: agentteams-controller (pre-built image) ============
 FROM ${AGENTTEAMS_CONTROLLER_IMAGE} AS agentteams-controller
 
+# AgentTeams 1.2.9 persists versioned localhost URLs for Higress Wasm plugins.
+FROM ${HIGRESS_REGISTRY}/higress/all-in-one:2.2.5 AS higress-v129
+
 # ============ Final Image: Based on Higress all-in-one ============
 FROM ${HIGRESS_REGISTRY}/higress/all-in-one:2.2.8
 
@@ -102,6 +105,11 @@ COPY --from=agentteams-controller /opt/agentteams/agent/manager-agent/ /opt/agen
 # 8090: agentteams-controller HTTP API
 # 9001: MinIO Console
 EXPOSE 8080 8001 8090 9001
+
+# Fill missing URLs (including ai-proxy/2.0.3) before Envoy loads saved routes.
+# Keep the current image's files whenever both releases ship the same path.
+RUN --mount=type=bind,from=higress-v129,source=/usr/share/nginx/html/plugins,target=/legacy-plugins \
+    cp -an /legacy-plugins/. /usr/share/nginx/html/plugins/
 
 # ---- Persistent data ----
 # /data: MinIO object storage, kine SQLite, worker credentials

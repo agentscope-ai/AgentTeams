@@ -299,20 +299,22 @@ func writeProjectStorageError(w http.ResponseWriter, err error, status int, mess
 }
 
 // serviceReadMayFallBack reports whether a failed authoritative service read
-// may fall through to the legacy object store. Only a service 404 ("the
+// may fall through to the legacy object store. Only a plain service 404 ("the
 // project/task is not in the service", including an undeployed route) keeps
-// the legacy fallback. A service denial (403) or fault (5xx / transport) must
-// fail closed: the legacy team-prefix checks are not an ACL authority and
-// must never turn a refused service read into success.
+// the legacy fallback. A service ACL-hidden 404 (ErrACLHidden), a denial
+// (403) or a fault (5xx / transport) must fail closed: the legacy
+// team-prefix checks are not an ACL authority and must never turn a refused
+// service read into success.
 func serviceReadMayFallBack(err error) bool {
 	return errors.Is(err, taskforge.ErrNotFound)
 }
 
 // writeServiceReadFailure answers a failed authoritative service read without
-// consulting legacy storage. A forbidden read is hidden as 404 (the same
-// anti-enumeration shape as a missing project); every other failure is 503.
+// consulting legacy storage. An ACL-hidden service 404 and a forbidden read
+// are hidden as 404 (the same anti-enumeration shape as a missing project);
+// every other failure is 503.
 func writeServiceReadFailure(w http.ResponseWriter, err error, hidden string) {
-	if taskforge.HTTPStatus(err) == http.StatusForbidden {
+	if errors.Is(err, taskforge.ErrACLHidden) || taskforge.HTTPStatus(err) == http.StatusForbidden {
 		httputil.WriteError(w, http.StatusNotFound, hidden)
 		return
 	}

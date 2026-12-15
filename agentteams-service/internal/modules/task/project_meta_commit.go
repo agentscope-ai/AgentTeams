@@ -245,7 +245,7 @@ func (h *Handler) putProjectMeta(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	uid := r.PathValue("uid")
-	if err := h.authorizeProject(r.Context(), r, uid, true); err != nil {
+	if err := h.authorizeProjectAdmin(r.Context(), uid, CallerFromRequest(r)); err != nil {
 		writeTaskError(w, err)
 		return
 	}

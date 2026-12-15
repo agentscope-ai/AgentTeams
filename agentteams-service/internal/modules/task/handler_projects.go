@@ -649,11 +649,20 @@ func (h *Handler) projectAction(w http.ResponseWriter, r *http.Request, action s
 		writeTaskError(w, err)
 		return
 	}
-	if err := h.authorizeProject(r.Context(), r, r.PathValue("uid"), true); err != nil {
+	uid := r.PathValue("uid")
+	switch action {
+	case "pause", "resume", "complete", "cancel":
+		// Project-level lifecycle transitions are owner/admin only; generic
+		// project write (reviewer/contributor/team rw) is not sufficient.
+		err = h.authorizeProjectAdmin(r.Context(), uid, CallerFromRequest(r))
+	default:
+		err = h.authorizeProject(r.Context(), r, uid, true)
+	}
+	if err != nil {
 		writeTaskError(w, err)
 		return
 	}
-	p, err := h.Store.ProjectAction(r.Context(), r.PathValue("uid"), action, strings.TrimSpace(body.Source), or, actorOf(r))
+	p, err := h.Store.ProjectAction(r.Context(), uid, action, strings.TrimSpace(body.Source), or, actorOf(r))
 	if err != nil {
 		writeTaskError(w, err)
 		return

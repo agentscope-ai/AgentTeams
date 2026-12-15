@@ -563,6 +563,9 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	s.coordination.taskNotifications = projh
 	recovery := NewTaskRecoveryHandler(projh, deps)
 	projh.recovery = recovery
+	// Unbind/revoke cleans task-room access and flags in-flight assignments
+	// through the same task-state backend the task protocol uses.
+	eah.taskState = projh.taskState
 	mux.Handle("GET /api/v1/task-deliveries", mw.Authenticate(http.HandlerFunc(s.coordination.ListTaskDeliveries)))
 	mux.Handle("POST /api/v1/tasks/native-operations", mw.Authenticate(http.HandlerFunc(projh.NativeTaskOperation)))
 	// codex/task-protocol-129, S2 2026-11-21). The pre-task-protocol int

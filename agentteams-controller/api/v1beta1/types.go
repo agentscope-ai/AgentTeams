@@ -581,12 +581,14 @@ type TeamSpec struct {
 	// +kubebuilder:validation:MaxItems=128
 	WorkerMembers []TeamWorkerRef `json:"workerMembers,omitempty"`
 
-	// ExternalAgentMembers references existing ExternalAgent CRs as
-	// externally managed team members. They have no platform container;
-	// the TeamReconciler reconciles their room membership and status from
-	// the ExternalAgent binding lifecycle. Names must not collide with
-	// workerMembers (assigned_to is one namespace) and each referenced
-	// ExternalAgent must declare this Team in spec.team.
+	// ExternalAgentMembers is an OPTIONAL roster/display list of
+	// ExternalAgent CRs. It is never the authority source: an external
+	// agent's teams come from its owner Human's current accessible teams
+	// (narrowed by ExternalAgent.spec.delegatedTeams), and its rooms/roster
+	// visibility are reconciled from that relationship even when this list
+	// is empty. Names must not collide with workerMembers (assigned_to is
+	// one namespace). Explicit entries are valid only when the owner Human
+	// currently belongs to this Team; they create no platform container.
 	// +kubebuilder:validation:MaxItems=128
 	ExternalAgentMembers []TeamExternalAgentRef `json:"externalAgentMembers,omitempty"`
 
@@ -644,9 +646,11 @@ type TeamWorkerRef struct {
 	Role string `json:"role"`
 }
 
-// TeamExternalAgentRef references an existing ExternalAgent CR as a
-// container-less team member. Role mirrors the agent's voice slot ("worker"
-// or the owner-bound "assistant"); it does not grant platform-admin rights.
+// TeamExternalAgentRef references an existing ExternalAgent CR as an
+// optional container-less roster/display entry. Role mirrors the agent's
+// voice slot ("worker" or the owner-bound "assistant"); both are
+// worker-capable execution identities and never grant platform-admin or
+// approval rights. This list does not gate assignment or room access.
 type TeamExternalAgentRef struct {
 	// Name is the metadata.name of the referenced ExternalAgent CR.
 	// +kubebuilder:validation:MaxLength=253

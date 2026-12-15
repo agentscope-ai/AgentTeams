@@ -216,9 +216,12 @@ func (a *Authorizer) authorizeExternalAgent(caller *CallerIdentity, req AuthzReq
 		}
 
 	case "task-meta":
-		// Task detail reads (legacy path); handler resolves task -> team and
-		// hides cross-team tasks. Metadata commits are not delegated.
-		if req.Action == ActionGet {
+		// Legacy task read/execute path. The external worker identity may
+		// update task meta for assigned executions (begin/progress/submit
+		// under a non-cutover deployment); the handlers enforce the exact
+		// assignee identity and deny decision/approval lanes. Team scope is
+		// enforced here and again in the handler's task -> team resolution.
+		if req.Action == ActionGet || req.Action == ActionUpdate {
 			return a.requireSameTeam(caller, req)
 		}
 

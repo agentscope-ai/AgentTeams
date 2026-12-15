@@ -34,7 +34,7 @@ spec:
                   description: Agent harness the operator runs locally (e.g. qwenpaw).
                 team:
                   type: string
-                  description: Target team whose shared room the agent joins on exchange.
+                  description: Optional legacy room-join hint; not an authority source or team membership. Teams come from the owner Human's current accessible teams (narrowed by delegatedTeams).
                 ownerHuman:
                   type: string
                   minLength: 1
@@ -48,7 +48,7 @@ spec:
                 role:
                   type: string
                   enum: [worker, assistant]
-                  description: worker or assistant; both receive the least-privilege external-agent platform identity. Assistant is the owner-bound voice.
+                  description: Voice slot worker (default) or assistant (owner-bound secretary). Both are worker-capable execution identities with the least-privilege external-agent platform identity; owner/admin/approval authority stays human.
                 matrixHandle:
                   type: string
                   description: Matrix user localpart registered at exchange time.

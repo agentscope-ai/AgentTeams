@@ -1066,6 +1066,9 @@ func (s *Store) projectActionWorkflowCascade(ctx context.Context, tx *sql.Tx, pr
 
 // ReassignTask updates the assignee with version CAS; the state does not change.
 func (s *Store) ReassignTask(ctx context.Context, id, assigneeType, assigneeID string, expectedVersion int64, a Actor) (*Task, error) {
+	if externalActor(a) {
+		return nil, ErrForbidden
+	}
 	if assigneeType == "" || assigneeID == "" {
 		return nil, invalidRequest("task: reassign requires assignee_type and assignee_id")
 	}

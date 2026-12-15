@@ -12,6 +12,9 @@ import (
 )
 
 func (h *Handler) setReviewGate(w http.ResponseWriter, r *http.Request) {
+	if rejectExternalActor(w, r) {
+		return
+	}
 	taskID := r.PathValue("id")
 	if err := h.authorizeTask(r.Context(), r, taskID, true); err != nil {
 		writeTaskError(w, err)
@@ -37,6 +40,9 @@ func (h *Handler) setReviewGate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) startReviewGate(w http.ResponseWriter, r *http.Request) {
+	if rejectExternalActor(w, r) {
+		return
+	}
 	taskID := r.PathValue("id")
 	if err := h.authorizeTask(r.Context(), r, taskID, true); err != nil {
 		writeTaskError(w, err)
@@ -51,6 +57,9 @@ func (h *Handler) startReviewGate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) voteReviewGate(w http.ResponseWriter, r *http.Request) {
+	if rejectExternalActor(w, r) {
+		return
+	}
 	taskID := r.PathValue("id")
 	c := CallerFromRequest(r)
 	// The task must at least be readable (scope denial -> 404); the vote
@@ -76,6 +85,9 @@ func (h *Handler) voteReviewGate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) decideReviewGate(w http.ResponseWriter, r *http.Request) {
+	if rejectExternalActor(w, r) {
+		return
+	}
 	taskID := r.PathValue("id")
 	if !CallerFromRequest(r).IsAdmin() {
 		writeTaskError(w, ErrForbidden)

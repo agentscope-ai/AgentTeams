@@ -55,10 +55,13 @@ spec:
                 externalAgentMembers:
                   type: array
                   description: >
-                    References to existing ExternalAgent CRs as container-less
-                    team members. The TeamReconciler reconciles their room
-                    membership and binding status; referenced ExternalAgents
-                    must declare this Team in spec.team.
+                    Optional roster/display list of existing ExternalAgent CRs
+                    (container-less members). It is not the authority source:
+                    an external agent's teams come from its owner Human's
+                    current accessible teams (narrowed by delegatedTeams) and
+                    room/roster visibility is reconciled from that relationship
+                    even when this list is empty. Explicit entries are valid
+                    only when the owner Human currently belongs to this Team.
                   maxItems: 128
                   items:
                     type: object
@@ -70,7 +73,7 @@ spec:
                       role:
                         type: string
                         enum: [worker, assistant]
-                        description: "Voice slot of the external member (worker or owner-bound assistant)."
+                        description: "Voice slot of the external member (worker or owner-bound assistant); both are worker-capable execution identities, never admin/approval authority."
                 peerMentions:
                   type: boolean
                   description: "Whether team workers can @mention each other in group rooms (default: true)"

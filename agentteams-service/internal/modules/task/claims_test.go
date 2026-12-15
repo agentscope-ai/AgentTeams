@@ -3,6 +3,7 @@ package task
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -13,6 +14,9 @@ func signedHeaders(secret string, c Claims) http.Header {
 	h.Set("X-Atf-Actor", c.ActorID)
 	h.Set("X-Atf-On-Behalf-Of", c.OnBehalfOf)
 	h.Set("X-Atf-Team", c.TeamID)
+	if len(c.Teams) > 0 {
+		h.Set("X-Atf-Teams", strings.Join(c.Teams, ","))
+	}
 	h.Set("X-Request-Id", c.RequestID)
 	h.Set("X-Trace-Id", c.TraceID)
 	h.Set("X-Atf-Token-Jti", c.TokenJTI)
@@ -101,5 +105,48 @@ func TestClaimsGuard(t *testing.T) {
 	ok.ServeHTTP(rec, r4)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("missing claims status = %d", rec.Code)
+	}
+}
+
+// TestClaimsSignedExternalTeams pins the signed delegated team set: it is
+// signature-bound, parsed back into Caller.Teams, and cannot be forged by
+// adding/changing the header.
+func TestClaimsSignedExternalTeams(t *testing.T) {
+	secret := "s3cret"
+	now := time.Unix(1700000000, 0)
+	c := Claims{
+		ActorType: "external", ActorID: "assistant", OnBehalfOf: "alice",
+		Teams: []string{"team-a", "team-b"}, RequestID: "req-1", IssuedAt: 1700000000,
+	}
+	h := signedHeaders(secret, c)
+	got, err := ClaimsFromHeader(secret, now, h)
+	if err != nil {
+		t.Fatalf("teams claims rejected: %v", err)
+	}
+	if len(got.Teams) != 2 || got.Teams[0] != "team-a" || got.Teams[1] != "team-b" {
+		t.Fatalf("parsed Teams = %v", got.Teams)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header = h
+	caller := CallerFromRequest(req)
+	if !caller.IsExternal() || !caller.HasTeam("team-b") || caller.HasTeam("team-c") {
+		t.Fatalf("caller = %+v", caller)
+	}
+	// Tampering with the team list breaks the signature.
+	h2 := h.Clone()
+	h2.Set("X-Atf-Teams", "team-a,team-c")
+	if _, err := ClaimsFromHeader(secret, now, h2); err == nil {
+		t.Fatal("tampered Teams header accepted")
+	}
+	// Dropping the list also breaks the signature (canonical differs).
+	h3 := h.Clone()
+	h3.Del("X-Atf-Teams")
+	if _, err := ClaimsFromHeader(secret, now, h3); err == nil {
+		t.Fatal("dropped Teams header accepted")
+	}
+	// Existing claims without Teams stay byte-identical.
+	legacy := Claims{ActorType: "worker", ActorID: "w1", TeamID: "team-a", RequestID: "req-1", IssuedAt: 1700000000}
+	if got, want := legacy.Canonical(), "v1\nworker\nw1\n\nteam-a\nreq-1\n\n\n1700000000"; got != want {
+		t.Fatalf("legacy canonical changed: %q, want %q", got, want)
 	}
 }

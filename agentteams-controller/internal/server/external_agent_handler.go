@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -60,6 +61,9 @@ type ExternalAgentHandler struct {
 	auditClient    *audit.Client
 	now            func() time.Time
 	httpClient     *http.Client
+	// taskState is wired by the HTTP server so unbind/revoke can remove task
+	// room access and flag in-flight assignments (nil in narrow unit tests).
+	taskState TaskStateBackend
 
 	// handleMu serializes the handle-uniqueness check with CR creation.
 	// The controller is a single-replica process in both supported
@@ -146,9 +150,11 @@ func (h *ExternalAgentHandler) CreateExternalAgent(w http.ResponseWriter, r *htt
 		return
 	}
 	if req.Role == "" {
-		// The decided identity model for externally managed agents is an
-		// owner-bound assistant voice; worker remains an accepted slot.
-		req.Role = v1beta1.ExternalAgentRoleAssistant
+		// Default to the worker-capable slot so the ordinary local QwenPaw
+		// flow can be assigned and execute tasks immediately. "assistant"
+		// remains the owner's secretary voice with the same worker-capable
+		// identity; it is never an approval/admin authority.
+		req.Role = v1beta1.ExternalAgentRoleWorker
 	}
 	if req.Role != v1beta1.ExternalAgentRoleWorker && req.Role != v1beta1.ExternalAgentRoleAssistant {
 		writeExternalAgentError(w, http.StatusBadRequest, "role must be worker or assistant")
@@ -524,6 +530,7 @@ func (h *ExternalAgentHandler) UnbindAgent(w http.ResponseWriter, r *http.Reques
 		writeExternalAgentError(w, http.StatusInternalServerError, "unbind failed")
 		return
 	}
+	flaggedTasks := h.flagAssignedTasks(r.Context(), obj, "unbound")
 	who, role := externalAgentAuditCaller(r.Context())
 	h.recordAudit(r.Context(), audit.Event{
 		Who:        who,
@@ -533,8 +540,8 @@ func (h *ExternalAgentHandler) UnbindAgent(w http.ResponseWriter, r *http.Reques
 		Action:     "external_agent_unbind",
 		Before:     []string{beforeState},
 		After:      []string{v1beta1.ExternalAgentStatusUnbound},
-		Detail: fmt.Sprintf("revokedJoinCodes=%d revokedRooms=%d matrixWarnings=%d",
-			revokedCodes, revokedRooms, len(warnings)),
+		Detail: fmt.Sprintf("revokedJoinCodes=%d revokedRooms=%d matrixWarnings=%d flaggedTasks=%d",
+			revokedCodes, revokedRooms, len(warnings), flaggedTasks),
 	})
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
@@ -542,6 +549,7 @@ func (h *ExternalAgentHandler) UnbindAgent(w http.ResponseWriter, r *http.Reques
 		"agentId":            name,
 		"revokedJoinCodes":   revokedCodes,
 		"matrixRevokedRooms": revokedRooms,
+		"flaggedTasks":       flaggedTasks,
 		"warnings":           len(warnings),
 	})
 }
@@ -632,23 +640,37 @@ func (h *ExternalAgentHandler) ExchangeJoin(w http.ResponseWriter, r *http.Reque
 	}
 
 	rooms := []string{}
-	if claimed.Spec.Team != "" {
+	// Team membership is optional and spec.team is only a legacy display
+	// hint. The authoritative room set is every team the owner Human
+	// currently belongs to, narrowed by delegatedTeams. Invite the agent,
+	// then join with its own access token (team rooms are invite-only).
+	teamNames, scopeErr := authpkg.ExternalAgentTeamScope(ctx, h.client, h.namespace, claimed)
+	if scopeErr != nil {
+		logger.Info("external agent owner team scope unavailable; no team rooms joined", "agent", claimed.Name, "err", scopeErr)
+		teamNames = nil
+	}
+	seenRooms := map[string]bool{}
+	for _, teamName := range teamNames {
 		team := &v1beta1.Team{}
-		if gerr := h.client.Get(ctx, types.NamespacedName{Namespace: h.namespace, Name: claimed.Spec.Team}, team); gerr != nil {
-			logger.Info("team not found for external agent; skipping room join", "agent", claimed.Name, "team", claimed.Spec.Team)
-		} else if team.Status.TeamRoomID != "" {
-			// Team rooms are invite-only: invite the agent first, then let
-			// it join with its own access token.
-			if ierr := h.matrix.InviteToRoom(ctx, team.Status.TeamRoomID, creds.UserID); ierr != nil {
-				logger.Error(ierr, "invite external agent to team room", "agent", claimed.Name, "room", team.Status.TeamRoomID)
-			}
-			if jerr := h.joinRoomAsUser(ctx, creds.AccessToken, team.Status.TeamRoomID); jerr != nil {
-				logger.Error(jerr, "join team room as external agent", "agent", claimed.Name, "room", team.Status.TeamRoomID)
-			} else {
-				rooms = append(rooms, team.Status.TeamRoomID)
-			}
+		if gerr := h.client.Get(ctx, types.NamespacedName{Namespace: h.namespace, Name: teamName}, team); gerr != nil {
+			logger.Info("team not found for external agent; skipping room join", "agent", claimed.Name, "team", teamName)
+			continue
+		}
+		roomID := team.Status.TeamRoomID
+		if roomID == "" || seenRooms[roomID] {
+			continue
+		}
+		seenRooms[roomID] = true
+		if ierr := h.matrix.InviteToRoom(ctx, roomID, creds.UserID); ierr != nil {
+			logger.Error(ierr, "invite external agent to team room", "agent", claimed.Name, "room", roomID)
+		}
+		if jerr := h.joinRoomAsUser(ctx, creds.AccessToken, roomID); jerr != nil {
+			logger.Error(jerr, "join team room as external agent", "agent", claimed.Name, "room", roomID)
+		} else {
+			rooms = append(rooms, roomID)
 		}
 	}
+	sort.Strings(rooms)
 
 	token, err := newBindingToken()
 	if err != nil {
@@ -723,11 +745,16 @@ func (h *ExternalAgentHandler) JoinStatus(w http.ResponseWriter, r *http.Request
 		return
 	}
 	h.touchLastSeen(r.Context(), agent.Name)
+	teams, _ := authpkg.ExternalAgentTeamScope(r.Context(), h.client, h.namespace, agent)
+	if teams == nil {
+		teams = []string{}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"agent":      externalAgentSummary(agent.Spec),
 		"team":       agent.Spec.Team,
-		"role":       agent.Spec.Role,
+		"teams":      teams,
+		"role":       agent.Spec.EffectiveRole(),
 		"boundAt":    agent.Status.BoundAt,
 		"lastSeenAt": agent.Status.LastSeenAt,
 		"expiresAt":  agent.Status.BindingExpiresAt,
@@ -797,6 +824,7 @@ func (h *ExternalAgentHandler) RevokeJoin(w http.ResponseWriter, r *http.Request
 		writeExternalAgentError(w, http.StatusInternalServerError, "revoke failed")
 		return
 	}
+	flaggedTasks := h.flagAssignedTasks(r.Context(), agent, "revoked")
 	h.recordAudit(r.Context(), audit.Event{
 		Who:        agent.Name,
 		Role:       "external",
@@ -806,11 +834,11 @@ func (h *ExternalAgentHandler) RevokeJoin(w http.ResponseWriter, r *http.Request
 		Action:     "external_agent_revoke",
 		Before:     []string{beforeState},
 		After:      []string{v1beta1.ExternalAgentStatusRevoked},
-		Detail: fmt.Sprintf("revokedJoinCodes=%d revokedRooms=%d matrixWarnings=%d",
-			revokedCodes, revokedRooms, len(warnings)),
+		Detail: fmt.Sprintf("revokedJoinCodes=%d revokedRooms=%d matrixWarnings=%d flaggedTasks=%d",
+			revokedCodes, revokedRooms, len(warnings), flaggedTasks),
 	})
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{"state": "REVOKED", "revokedAt": revokedAt})
+	json.NewEncoder(w).Encode(map[string]interface{}{"state": "REVOKED", "revokedAt": revokedAt, "flaggedTasks": flaggedTasks})
 }
 
 // --- helpers ---
@@ -1108,7 +1136,11 @@ func (h *ExternalAgentHandler) revokeMatrixIdentity(ctx context.Context, agent *
 	if agent == nil || agent.Status.MatrixUserID == "" {
 		return 0, nil
 	}
-	return h.revokeMatrixUser(ctx, agent.Status.MatrixUserID, agent.Status.RoomIDs, reason)
+	rooms := append([]string(nil), agent.Status.RoomIDs...)
+	if extra := h.assignedTaskRooms(ctx, agent); len(extra) > 0 {
+		rooms = append(rooms, extra...)
+	}
+	return h.revokeMatrixUser(ctx, agent.Status.MatrixUserID, rooms, reason)
 }
 
 func (h *ExternalAgentHandler) revokeMatrixUser(ctx context.Context, userID string, roomIDs []string, reason string) (int, []string) {

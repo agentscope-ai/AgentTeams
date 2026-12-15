@@ -68,7 +68,9 @@ func TestLegacyACLBackfillIntegration(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newTaskStore(t)
 	teamUID := task.NewID()
-	teamSlug := "acl-backfill-" + teamUID
+	// projects.owner_team_id is CHAR(26): the slug-resolved legacy row must
+	// fit the column (the team's stable uid is stored in the grant).
+	teamSlug := "acl-backfill-" + teamUID[:8]
 	now := s.Now()
 	if _, err := s.Res.ExecContext(ctx, "INSERT INTO teams (team_uid, team_slug, display_name, status, created_at, updated_at) VALUES (?, ?, ?, 'active', ?, ?)", teamUID, teamSlug, teamSlug, now, now); err != nil {
 		t.Fatalf("insert res team: %v", err)

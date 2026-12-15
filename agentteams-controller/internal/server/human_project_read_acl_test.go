@@ -102,8 +102,8 @@ func TestHumanProjectReadGateClaimsAndRoles(t *testing.T) {
 		req.Header.Set("X-Request-Id", "req-1")
 		req.Header.Set("X-Trace-Id", "trace-1")
 
-		if _, err := h.serviceHumanProjectRead(req, caller, "p1"); err != nil {
-			t.Fatalf("serviceHumanProjectRead: %v", err)
+		if _, err := h.serviceProjectRead(req, caller, "p1"); err != nil {
+			t.Fatalf("serviceProjectRead: %v", err)
 		}
 		if reader.projectCalls != 1 {
 			t.Fatalf("project reads=%d, want 1", reader.projectCalls)
@@ -125,31 +125,27 @@ func TestHumanProjectReadGateClaimsAndRoles(t *testing.T) {
 		h.SetTaskForgeReader(reader, "agentteams-service")
 		caller := &authpkg.CallerIdentity{Role: authpkg.RoleHuman, MatrixUserID: "@alice:matrix.local"}
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/p1/attention", nil)
-		if _, err := h.serviceHumanProjectRead(req, caller, "p1"); err != nil {
-			t.Fatalf("serviceHumanProjectRead: %v", err)
+		if _, err := h.serviceProjectRead(req, caller, "p1"); err != nil {
+			t.Fatalf("serviceProjectRead: %v", err)
 		}
 		if got := reader.projectClaims.ActorID; got != "@alice:matrix.local" {
 			t.Fatalf("actor=%q, want Matrix fallback", got)
 		}
 	})
 
-	t.Run("non-human roles keep existing behavior and skip the service", func(t *testing.T) {
-		for _, role := range []string{authpkg.RoleAdmin, authpkg.RoleManager, authpkg.RoleTeamLeader, authpkg.RoleWorker} {
-			t.Run(role, func(t *testing.T) {
-				h := newProjectTestHandler(t, ossfake.NewMemory())
-				reader := newHumanACLReader()
-				reader.projectErr = taskforge.ErrACLHidden
-				h.SetTaskForgeReader(reader, "agentteams-service")
-				req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/p1/attention", nil)
-				rec := httptest.NewRecorder()
-				caller := &authpkg.CallerIdentity{Role: role, Username: "someone", Team: "alpha-team"}
-				if !h.authorizeHumanProjectRead(rec, req, caller, "p1") {
-					t.Fatalf("role %s was gated by the human helper", role)
-				}
-				if reader.projectCalls != 0 {
-					t.Fatalf("role %s called the human project gate %d times", role, reader.projectCalls)
-				}
-			})
+	t.Run("admin keeps existing behavior and skips the service", func(t *testing.T) {
+		h := newProjectTestHandler(t, ossfake.NewMemory())
+		reader := newHumanACLReader()
+		reader.projectErr = taskforge.ErrACLHidden
+		h.SetTaskForgeReader(reader, "agentteams-service")
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/p1/attention", nil)
+		rec := httptest.NewRecorder()
+		caller := &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"}
+		if !h.authorizeProjectRead(rec, req, caller, "p1") {
+			t.Fatal("admin was gated by the project ACL helper")
+		}
+		if reader.projectCalls != 0 {
+			t.Fatalf("admin called the project gate %d times", reader.projectCalls)
 		}
 	})
 }
@@ -196,7 +192,7 @@ func TestHumanProjectReadGateFailsClosed(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/p1/attention", nil)
 			rec := httptest.NewRecorder()
 			caller := &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "alice", Teams: []string{"alpha-team"}}
-			if h.authorizeHumanProjectRead(rec, req, caller, "p1") {
+			if h.authorizeProjectRead(rec, req, caller, "p1") {
 				t.Fatal("human read was allowed")
 			}
 			if rec.Code != http.StatusNotFound {
@@ -520,49 +516,23 @@ func TestHumanReadChecksProjectBeforeTaskAndRoomScope(t *testing.T) {
 	})
 }
 
-func TestLegacyProjectReadNonHumanBehaviorUnchanged(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		role string
-	}{
-		{name: "admin", role: authpkg.RoleAdmin},
-		{name: "manager", role: authpkg.RoleManager},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newProjectTestHandler(t, seedHumanReadFixture(t), team("alpha-team"))
-			reader := newHumanACLReader()
-			reader.projectErr = taskforge.ErrACLHidden
-			h.SetTaskForgeReader(reader, "agentteams-service")
-			caller := &authpkg.CallerIdentity{Role: tc.role, Username: "operator"}
-			req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/p1/attention", nil)
-			req.SetPathValue("id", "p1")
-			req = withCaller(req, caller)
-			rec := httptest.NewRecorder()
-			h.GetProjectAttention(rec, req)
-			if rec.Code != http.StatusOK {
-				t.Fatalf("status=%d, want 200; body=%s", rec.Code, rec.Body.String())
-			}
-			if reader.projectCalls != 0 {
-				t.Fatalf("non-human read called the human service gate %d times", reader.projectCalls)
-			}
-		})
-	}
-
-	t.Run("team leader keeps legacy team scope", func(t *testing.T) {
+func TestLegacyProjectReadAdminBehaviorUnchanged(t *testing.T) {
+	t.Run("admin", func(t *testing.T) {
 		h := newProjectTestHandler(t, seedHumanReadFixture(t), team("alpha-team"))
 		reader := newHumanACLReader()
+		reader.projectErr = taskforge.ErrACLHidden
 		h.SetTaskForgeReader(reader, "agentteams-service")
-		caller := &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "leader", Team: "beta-team"}
+		caller := &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "operator"}
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/p1/attention", nil)
 		req.SetPathValue("id", "p1")
 		req = withCaller(req, caller)
 		rec := httptest.NewRecorder()
 		h.GetProjectAttention(rec, req)
-		if rec.Code != http.StatusNotFound {
-			t.Fatalf("status=%d, want 404 for cross-team team leader; body=%s", rec.Code, rec.Body.String())
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status=%d, want 200; body=%s", rec.Code, rec.Body.String())
 		}
 		if reader.projectCalls != 0 {
-			t.Fatalf("team leader called the human service gate %d times", reader.projectCalls)
+			t.Fatalf("admin read called the service project gate %d times", reader.projectCalls)
 		}
 	})
 }

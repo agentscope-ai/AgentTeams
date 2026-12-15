@@ -56,3 +56,24 @@ func TestExpandMemberAliases(t *testing.T) {
 		})
 	}
 }
+
+func TestExpandHumanAliases(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT human_uid, username FROM humans WHERE human_uid = ? OR username = ? LIMIT 1")).
+		WithArgs("alice", "alice").
+		WillReturnRows(sqlmock.NewRows([]string{"human_uid", "username"}).AddRow("01HUM", "alice"))
+	got := (&Store{Res: db}).expandHumanAliases(context.Background(), []string{"alice"})
+	if len(got) != 2 || got[0] != "alice" || got[1] != "01HUM" {
+		t.Fatalf("aliases = %v, want [alice 01HUM]", got)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+	if got := (&Store{}).expandHumanAliases(context.Background(), []string{"alice"}); len(got) != 1 || got[0] != "alice" {
+		t.Fatalf("no-res aliases = %v", got)
+	}
+}

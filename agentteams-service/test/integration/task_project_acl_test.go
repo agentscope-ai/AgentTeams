@@ -92,6 +92,11 @@ func TestProjectACLReplaceSyncsProjectOwner(t *testing.T) {
 	}
 
 	const project = "01ARZ3NDEKTSV4RRFFQ69G5FAW"
+	for i, owner := range []string{"owner-a", "owner-b"} {
+		if _, err := s.Res.ExecContext(ctx, "INSERT IGNORE INTO humans (human_uid, username, human_json, updated_at) VALUES (?, ?, '{}', NOW(6))", "01ARZ3NDEKTSV4RRFFQ69G5FA"+string(rune('A'+i)), owner); err != nil {
+			t.Fatalf("seed human %s: %v", owner, err)
+		}
+	}
 	if _, err := s.CreateProject(ctx, &task.Project{UID: project, Key: "aclowner", Name: "ACLOwner", OwnerScope: "team", OwnerTeamID: "team-owner"}, task.Actor{Type: "system", ID: "admin"}); err != nil {
 		t.Fatal(err)
 	}

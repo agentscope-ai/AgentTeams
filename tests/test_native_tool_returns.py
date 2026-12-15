@@ -32,7 +32,8 @@ class NativeReturnsTest(unittest.TestCase):
             stage(self.identity, self.operation, [{'id':'call','content':'changed'}], artifacts=[])
         self.assertEqual(load(self.identity, self.operation), record)
         path = next(Path(self.directory.name).rglob('*.json'))
-        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        if os.name == 'posix':
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
     def test_current_owner_can_use_prior_return_only_for_the_same_scope_operation(self):
         stage(self.identity, self.operation, self.results, artifacts=[])

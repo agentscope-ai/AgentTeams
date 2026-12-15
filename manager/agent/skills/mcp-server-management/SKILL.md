@@ -5,7 +5,9 @@ description: Use when admin asks to configure an MCP tool server (e.g., GitHub, 
 
 # MCP Server Management
 
-MCP Servers expose REST APIs as tools on the Higress AI Gateway, or proxy existing MCP servers (SSE/StreamableHTTP). Use `setup-mcp-server.sh` to create/update from YAML templates, or `setup-mcp-proxy.sh` to proxy existing MCP servers. Built-in templates are at `references/mcp-*.yaml`.
+**Use `gateway-management` first when available.** For a new GitHub MCP connection in private Dashboard chat, check existing assets and follow the `agt gateway secure-input github` flow. If the card is unavailable, direct your admin to Dashboard settings. Never fall back to the scripts below for that flow. They may authorize all Workers.
+
+For legacy self-hosted deployments, MCP Servers expose REST APIs as tools on the Higress AI Gateway, or proxy existing MCP servers (SSE/StreamableHTTP). Use `setup-mcp-server.sh` to create/update from YAML templates, or `setup-mcp-proxy.sh` to proxy existing MCP servers. Built-in templates are at `references/mcp-*.yaml`.
 
 ## Gotchas
 
@@ -13,7 +15,7 @@ MCP Servers expose REST APIs as tools on the Higress AI Gateway, or proxy existi
 - **Cloud mode (`AGENTTEAMS_RUNTIME=aliyun`) does not support script-based MCP management** — direct admin to the Alibaba Cloud AI Gateway console instead
 - **Auth plugin takes ~10s to activate** after server creation/update — always wait and verify with mcporter before notifying Workers
 - **Always verify end-to-end before notifying Workers** — call at least one tool via mcporter to confirm connectivity. Do not push broken tools
-- **Never echo credentials in chat messages** or ask for their values. Ask your admin for a private file path only. Pass the path to `--credential-file` without reading its contents into your context or logs.
+- **Never echo credentials in chat messages** or ask for their values. For legacy setup, pass only a pre-provisioned private file path to `--credential-file` without reading its contents into your context or logs.
 - **Consumer authorization is a REPLACE operation** — when calling the API manually, include ALL consumers (manager + all workers), not just the new one
 - **All YAML configs must use `accessToken: ""` as the credential key** — the setup script substitutes the real value
 - **Only notify relevant Workers** — do not broadcast to all Workers, only those whose role/task needs the new tool

@@ -2,9 +2,13 @@
 
 > **Deployment note:** You can use `setup-mcp-server.sh` with self-hosted Higress, including a separate Console container. Set `HIGRESS_CONSOLE_URL` to its reachable address and supply an existing `HIGRESS_COOKIE_FILE` or your Console admin credentials. In cloud mode (`AGENTTEAMS_RUNTIME=aliyun`), direct admin to the Alibaba Cloud AI Gateway console.
 
-## Setup Script
+## Private Dashboard chat
 
-Ask your admin to mount a private credential file in your container outside shared storage. Ask only for its path. Verify the approved service, template and upstream before using the file. Never request, inspect, paste or log the token. If a secret appears in chat, ask your admin to rotate it and supply the replacement through the file.
+Follow `gateway-management` first. For a new GitHub MCP connection, check existing assets and use `agt gateway secure-input github` with the authenticated admin's Matrix ID. Relay only the returned marker in your private room. After a save, read back and verify the connection. If secure input is unavailable, direct your admin to Dashboard settings. Never use the legacy script as a fallback.
+
+## Legacy self-hosted setup
+
+For approved legacy automation, use a private file mounted by your admin outside shared storage. Use only its path. Verify the approved service, template and upstream before using the file. Never request, inspect, paste or log the token. If a secret appears in chat, ask your admin to rotate it and supply the replacement through the file.
 
 ```bash
 bash /opt/agentteams/agent/skills/mcp-server-management/scripts/setup-mcp-server.sh \
@@ -71,7 +75,7 @@ Fully idempotent — safe to re-run for credential rotation or updates.
 2. Built-in template at `references/mcp-<server-name>.yaml`
 3. Error with list of available templates
 
-### When to use
+### When to use legacy automation
 
 - Your admin provides the path to a private credential file
 - User asks to enable a new integration or rotate a credential

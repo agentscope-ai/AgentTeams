@@ -52,6 +52,14 @@ fi
             body = (root / "body").read_text() if (root / "body").exists() else None
             return result, body
 
+    def test_chat_prefers_secure_input_and_bootstrap_uses_stdin(self):
+        for doc in ("SKILL.md", "references/create-update-server.md"):
+            text = (SKILL / doc).read_text()
+            self.assertIn("agt gateway secure-input github", text)
+            self.assertNotIn("credential via chat", text)
+        startup = (ROOT / "scripts/init/start-manager-agent.sh").read_text()
+        self.assertIn('github --credential-file - <<<"${AGENTTEAMS_GITHUB_TOKEN}"', startup)
+
     def test_file_and_stdin_preserve_special_characters(self):
         for source in ("token", "-"):
             with self.subTest(source=source):

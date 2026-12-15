@@ -441,6 +441,28 @@ func TestTaskForgeGatewayE2E_ProjectACL(t *testing.T) {
 	if path != "/internal/v1/projects/p1/acl" {
 		t.Fatalf("put acl path = %q", path)
 	}
+	for _, tc := range []struct {
+		method   string
+		path     string
+		upstream string
+	}{
+		{http.MethodPost, "/api/v1/projects/p1/acl", "/internal/v1/projects/p1/acl"},
+		{http.MethodPatch, "/api/v1/projects/p1/acl/human/h1", "/internal/v1/projects/p1/acl/human/h1"},
+		{http.MethodDelete, "/api/v1/projects/p1/acl/team/t1", "/internal/v1/projects/p1/acl/team/t1"},
+		{http.MethodPost, "/api/v1/projects/p1/acl/transfer-owner", "/internal/v1/projects/p1/acl/transfer-owner"},
+		{http.MethodPost, "/api/v1/projects/p1/acl/leave", "/internal/v1/projects/p1/acl/leave"},
+	} {
+		resp, body = e2eDo(t, ts, tc.method, tc.path, strings.NewReader(`{"principal_type":"human","principal_uid":"h1","role":"reader"}`), map[string]string{"token": "1"})
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("%s %s = %d %s", tc.method, tc.path, resp.StatusCode, body)
+		}
+		stub.mu.Lock()
+		path, gotMethod := stub.path, stub.method
+		stub.mu.Unlock()
+		if path != tc.upstream || gotMethod != tc.method {
+			t.Fatalf("%s %s upstream = %s %s, want %s %s", tc.method, tc.path, gotMethod, path, tc.method, tc.upstream)
+		}
+	}
 }
 
 // TestTaskForgeGatewayE2E_HumanL1Claims pins the privileged-human attestation:

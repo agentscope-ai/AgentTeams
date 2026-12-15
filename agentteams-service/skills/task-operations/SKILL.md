@@ -32,6 +32,11 @@ Regenerate with: go run ./cmd/gen-operations -module task
 | `occurrence.get` | GET | `/api/v1/occurrences/{id}` | get/occurrence | no | Get one loop occurrence |
 | `operation.catalog` | GET | `/api/v1/operations` | list/operation | no | The operation catalog itself |
 | `project.acl.get` | GET | `/api/v1/projects/{id}/acl` | get/project | no | Get the project ACL (members, teams, acl_version) |
+| `project.acl.invite` | POST | `/api/v1/projects/{id}/acl` | create/project | yes | Invite one human or team to the project ACL (owner/admin) |
+| `project.acl.leave` | POST | `/api/v1/projects/{id}/acl/leave` | delete/project | yes | Leave the project by removing the caller's direct role (owner must transfer first) |
+| `project.acl.patch` | PATCH | `/api/v1/projects/{id}/acl/{principal_type}/{principal_uid}` | update/project | yes | Change one human role or one team access_mode/workspace_scope (owner/admin) |
+| `project.acl.remove` | DELETE | `/api/v1/projects/{id}/acl/{principal_type}/{principal_uid}` | delete/project | yes | Remove one human or team grant from the project ACL (owner/admin) |
+| `project.acl.transfer_owner` | POST | `/api/v1/projects/{id}/acl/transfer-owner` | update/project | yes | Transfer project ownership to an existing direct member (owner only) |
 | `project.acl.update` | PUT | `/api/v1/projects/{id}/acl` | update/project | yes | Replace project ACL members/teams (admin) |
 | `project.bindRoom` | PUT | `/api/v1/projects/{id}/rooms` | update/project | yes | Bind one Matrix room to a project (res.project_rooms; room_id strict - an already-bound room or a second primary room answers 409) |
 | `project.cancel` | POST | `/api/v1/projects/{id}/cancel` | update/project | yes | Cancel a project |
@@ -175,6 +180,32 @@ Regenerate with: go run ./cmd/gen-operations -module task
 ### occurrence.get
 
 - `id` (path) (required) — Occurrence id
+
+### project.acl.invite
+
+- `principal_type` (body) (required) — human|team
+- `principal_uid` (body) (required) — Human principal or team uid
+- `role` (body) — Human role: owner/admin/reviewer/contributor/reader
+- `access_mode` (body) — Team mode rw|ro (default ro)
+- `workspace_scope` (body) — Team workspace scope
+- `member_roles` (body) — Team member direct-role exceptions (human_uid + role)
+
+### project.acl.patch
+
+- `principal_type` (path) (required) — human|team
+- `principal_uid` (path) (required) — Human principal or team uid
+- `role` (body) — New human role
+- `access_mode` (body) — New team access_mode rw|ro
+- `workspace_scope` (body) — New team workspace_scope
+
+### project.acl.remove
+
+- `principal_type` (path) (required) — human|team
+- `principal_uid` (path) (required) — Human principal or team uid
+
+### project.acl.transfer_owner
+
+- `principal_uid` (body) (required) — New owner principal uid
 
 ### project.acl.update
 

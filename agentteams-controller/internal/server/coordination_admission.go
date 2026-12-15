@@ -48,26 +48,32 @@ func (h *CoordinationHandler) enqueue(ctx context.Context, event coordinationEve
 	if resolved.External {
 		return coordinationAdmission{External: true}, nil
 	}
-	for _, prefix := range []string{coordinationDone, coordinationPending} {
-		data, err := h.deps.OSS.GetObject(ctx, prefix+resolved.ID+".json")
-		if err == nil {
-			var old coordinationDelivery
-			if json.Unmarshal(data, &old) != nil {
-				return fail(503, "invalid coordination record")
+	lookup := func(prefixes ...string) (coordinationAdmission, error) {
+		for _, prefix := range prefixes {
+			data, err := h.deps.OSS.GetObject(ctx, prefix+resolved.ID+".json")
+			if err == nil {
+				var old coordinationDelivery
+				if json.Unmarshal(data, &old) != nil {
+					return fail(503, "invalid coordination record")
+				}
+				previous, _ := json.Marshal(old.Event)
+				current, _ := json.Marshal(resolved)
+				if !bytes.Equal(previous, current) {
+					return fail(409, "coordination identity already has a different payload")
+				}
+				if prefix == coordinationPending {
+					h.wakeRunner()
+				}
+				return coordinationAdmission{Accepted: true, EventID: resolved.ID, Recipient: resolved.RecipientName, Reused: true}, nil
 			}
-			previous, _ := json.Marshal(old.Event)
-			current, _ := json.Marshal(resolved)
-			if !bytes.Equal(previous, current) {
-				return fail(409, "coordination identity already has a different payload")
+			if !errors.Is(err, os.ErrNotExist) {
+				return fail(503, "coordination storage unavailable")
 			}
-			if prefix == coordinationPending {
-				h.wakeRunner()
-			}
-			return coordinationAdmission{Accepted: true, EventID: resolved.ID, Recipient: resolved.RecipientName, Reused: true}, nil
 		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return fail(503, "coordination storage unavailable")
-		}
+		return coordinationAdmission{}, nil
+	}
+	if receipt, err := lookup(coordinationDone, coordinationPending); err != nil || receipt.Accepted {
+		return receipt, err
 	}
 	if err := h.registerHandoffTasks(ctx, resolved); err != nil {
 		if errors.Is(err, errCoordinationRejected) {
@@ -82,6 +88,11 @@ func (h *CoordinationHandler) enqueue(ctx context.Context, event coordinationEve
 	data, _ := json.Marshal(delivery)
 	if err := h.deps.OSS.PutObjectIfAbsent(ctx, coordinationPending+resolved.ID+".json", data); err != nil {
 		if errors.Is(err, oss.ErrPreconditionFailed) {
+			// A retry or recovery pass won the write. Check the pending record
+			// first in case it moves to the archive while we read it.
+			if receipt, err := lookup(coordinationPending, coordinationDone); err != nil || receipt.Accepted {
+				return receipt, err
+			}
 			return fail(409, "coordination admission raced; retry unchanged event")
 		}
 		return fail(503, "coordination queue unavailable")

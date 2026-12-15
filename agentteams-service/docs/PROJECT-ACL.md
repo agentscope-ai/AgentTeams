@@ -125,10 +125,51 @@ member or team row:
 | `owner_scope = global` | no team grant (stays L1-only); human requester may still become direct owner |
 | owner team not resolvable | `team.unresolved` report entry; no grant fabricated |
 
-Report counters: `projects`, `owner_inserted`, `team_inserted`,
+Report counters: `projects`, `excluded`, `owner_inserted`, `team_inserted`,
 `already_owner`, `already_team`, `needs_owner`, `needs_team`,
-`existing_member_conflicts`, plus the per-project `actions` and
-`needs_owner_projects` lists. A second run reports zero inserted rows.
+`existing_member_conflicts`, plus the per-project `actions`,
+`needs_owner_projects`, `excluded_projects` and `unmatched_exclusions` lists.
+A second run reports zero inserted rows.
+
+### Excluding projects
+
+Use `-exclude-projects` to skip specific `work.projects` rows, for example
+test, probe, or fixture projects that must not receive backfilled ACL grants.
+Values match `project_uid` or `project_key`; values may be comma-separated or
+the flag may be repeated:
+
+```sh
+# comma-separated project_uid / project_key values
+go run ./cmd/project-acl-migrate \
+  -work-dsn "$AGENTTEAMS_SERVICE_WORK_DSN" \
+  -res-dsn  "$AGENTTEAMS_SERVICE_RES_DSN" \
+  -exclude-projects "01EXAMPLEPROJECTUID0000000,probe-project-key" \
+  -report state/r1-2/PROJECT-ACL-MIGRATION-<date>.json
+
+# equivalent: repeat the flag once per value
+go run ./cmd/project-acl-migrate \
+  -work-dsn "$AGENTTEAMS_SERVICE_WORK_DSN" \
+  -res-dsn  "$AGENTTEAMS_SERVICE_RES_DSN" \
+  -exclude-projects 01EXAMPLEPROJECTUID0000000 \
+  -exclude-projects probe-project-key \
+  -report state/r1-2/PROJECT-ACL-MIGRATION-<date>.json
+```
+
+Excluded rows are removed immediately after `work.projects` is read, before
+any ACL row is planned or written. In both dry-run and apply they contribute no
+owner/team insert, audit row, conflict, or `needs_owner` marker. Without the
+flag the tool scans every project exactly as before. `project_key` is unique
+only within an owner scope (`owner_scope`, owner team), so a key excludes every
+row with that key; prefer `project_uid` when it is known and review the
+dry-run.
+
+The report adds `excluded` (count), `excluded_projects` (matched
+`project_uid`s) and `unmatched_exclusions` (requested values that matched no
+project). Non-zero `unmatched_exclusions` is printed as a warning; fix typos or
+stale values before applying. Apply with the same `-exclude-projects` values as
+the reviewed dry-run. Excluding a project is not an ACL grant: the project
+stays without backfilled rows and remains hidden under the new rules until an
+owner or team grant is set explicitly.
 
 `needs_owner` projects are queryable:
 

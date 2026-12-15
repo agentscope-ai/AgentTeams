@@ -596,7 +596,11 @@ func skipForwardHeader(k string) bool {
 	switch k {
 	case "Connection", "Keep-Alive", "Transfer-Encoding", "Upgrade", "Trailer", "Te",
 		"Content-Length", "Set-Cookie", "Location", "P3p", "Www-Authenticate", "Cache-Control",
-		"Content-Security-Policy", "X-Frame-Options":
+		"Content-Security-Policy", "X-Frame-Options",
+		// Internal controller-only marker: the service uses it to tell an
+		// ACL-hidden 404 from an unimported project. It must never reach a
+		// public caller (the body stays identical to a plain not-found).
+		"X-Atf-Acl-Hidden":
 		return true
 	}
 	return strings.HasPrefix(k, "Proxy-") || strings.HasPrefix(k, "Access-Control-") ||

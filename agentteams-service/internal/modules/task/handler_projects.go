@@ -358,7 +358,9 @@ func (h *Handler) createProject(w http.ResponseWriter, r *http.Request) {
 		writeTaskError(w, invalidRequest("task: project create: owner must be a human principal, not the calling agent"))
 		return
 	}
-	if ownerHuman != "" && h.Store != nil {
+	// A caller authenticated as a Human is itself the authoritative proof
+	// for self-ownership; avoid a projection-lag false rejection on create.
+	if ownerHuman != "" && h.Store != nil && !(caller.ActorType == "human" && caller.ActorID == ownerHuman) {
 		if err := h.Store.validateHumanPrincipal(r.Context(), ownerHuman); err != nil {
 			writeTaskError(w, err)
 			return

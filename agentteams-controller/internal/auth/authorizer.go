@@ -177,7 +177,21 @@ func (a *Authorizer) authorizeHuman(caller *CallerIdentity, req AuthzRequest) er
 		} // Handler filters the accessible storage prefixes.
 		return deny(caller, req)
 
-	case "task-meta":
+	case "project-read":
+		// Legacy project-scoped read routes: the handler asks the service
+		// project ACL with the caller's real claims. This layer only carries
+		// the read action; project writes stay on the "project" matrix above.
+		if req.Action == ActionGet {
+			return nil
+		}
+		return deny(caller, req)
+
+	case "project-meta", "task-meta":
+		// Conditional commit endpoints (#1402 project, #1471 task): same
+		// criteria as the "project" Update — L2 humans commit meta only
+		// within their accessibleTeams scope. The middleware cannot resolve
+		// project/task -> team (empty ResourceTeam short-circuits
+		// requireSameTeam); the handler is the real team boundary.
 		if req.Action == ActionGet {
 			return nil // record handlers filter scoped reads, by team
 		}
@@ -367,7 +381,21 @@ func (a *Authorizer) authorizeTeamLeader(caller *CallerIdentity, req AuthzReques
 		} // Handler filters the accessible storage prefixes.
 		return deny(caller, req)
 
-	case "task-meta":
+	case "project-read":
+		// Legacy project-scoped read routes: the handler's service project ACL
+		// gate is authoritative. Keep the controller-side role/team boundary
+		// (a team-less leader cannot pass requireSameTeam).
+		if req.Action == ActionGet {
+			return a.requireSameTeam(caller, req)
+		}
+		return deny(caller, req)
+
+	case "project-meta", "task-meta":
+		// Conditional commit endpoints (#1402 project, #1471 task): same
+		// criteria as the "project" Update — own team only. The middleware
+		// cannot resolve project/task -> team (empty ResourceTeam
+		// short-circuits requireSameTeam); the handler enforces team
+		// equality after resolving the record.
 		if req.Action == ActionGet || req.Action == ActionUpdate {
 			return a.requireSameTeam(caller, req)
 		}
@@ -469,6 +497,16 @@ func (a *Authorizer) authorizeWorker(caller *CallerIdentity, req AuthzRequest) e
 		// and the check would otherwise short-circuit.
 		//
 		if req.Action == ActionUpdate || req.Action == ActionGet {
+			return a.requireSameTeam(caller, req)
+		}
+		return deny(caller, req)
+
+	case "project-read":
+		// Legacy project-scoped read routes: the handler's service project ACL
+		// gate is authoritative (including the D11 worker self-read exception
+		// on task routes). Only a same-team read reaches that gate; the legacy
+		// "project" kind stays closed so lifecycle writes remain unavailable.
+		if req.Action == ActionGet {
 			return a.requireSameTeam(caller, req)
 		}
 		return deny(caller, req)

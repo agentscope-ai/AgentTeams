@@ -17,6 +17,7 @@ import (
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss/ossfake"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskforge"
 )
 
 func TestLangfuseQueryAllowsSlowSuccessfulPage(t *testing.T) {
@@ -129,8 +130,13 @@ func saveTraceBackend(t *testing.T, h *TaskHandler, base string) {
 	}
 }
 
+
 func TestTaskTracesRejectScopeBeforeBackend(t *testing.T) {
 	h := tracingFixture(t)
+	// Non-admin project reads now authorize through the service project ACL,
+	// not the legacy team prefix. A service denial must still stop the read
+	// before any trace backend call.
+	h.SetTaskForgeReader(&stubTaskForgeReader{projectErr: taskforge.ErrACLHidden}, "agentteams-service")
 	for _, name := range []string{"other", "missing"} {
 		rec := httptest.NewRecorder()
 		h.GetMainTaskTraces(rec, taskTraceRequest(name))
@@ -145,6 +151,7 @@ func TestTaskTracesBackendFailureNeverLooksComplete(t *testing.T) {
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "secret backend failure", 500) }))
 	defer backend.Close()
 	saveTraceBackend(t, h, backend.URL)
+	h.SetTaskForgeReader(&stubTaskForgeReader{project: []byte(`{"project_uid":"p"}`)}, "agentteams-service")
 	rec := httptest.NewRecorder()
 	h.GetMainTaskTraces(rec, taskTraceRequest("alpha"))
 	if rec.Code != 502 || strings.Contains(rec.Body.String(), "secret") {

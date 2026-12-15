@@ -239,15 +239,8 @@ func (h *LifecycleHandler) RestartManager(w http.ResponseWriter, r *http.Request
 
 // EnsureReady handles POST /api/v1/workers/{name}/ensure-ready.
 //
-// Failure contract: when the worker needs a start and the backend's Start
-// call fails, the endpoint answers 502 Bad Gateway with the sanitized start
-// error (the same status Restart/RestartManager use for backend start
-// failures) and does NOT write Status.Phase="Running" -- the container's
-// state is unknown and the declarative spec update leaves recreation to the
-// reconciler. Callers that see 502 should treat the worker as not running
-// and re-check status (the agt CLI surfaces non-2xx as a command failure;
-// the Manager's lifecycle-worker.sh ensure-ready path is declarative and
-// does not read this response at all).
+// Missing containers return Pending while the reconciler rebuilds them with
+// the complete Worker configuration. Other start failures return 502.
 func (h *LifecycleHandler) EnsureReady(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if name == "" {
@@ -262,6 +255,7 @@ func (h *LifecycleHandler) EnsureReady(w http.ResponseWriter, r *http.Request) {
 	}
 
 	b := h.registry.DetectWorkerBackend(r.Context())
+	missing := false
 	needsStart := worker.Status.Phase == "Stopped" || worker.Status.Phase == "Sleeping"
 	// backendRunning gates the "Ready" answer. The CR phase is written asynchronously
 	// and the ready map only records the last self-report, so neither notices a
@@ -281,7 +275,10 @@ func (h *LifecycleHandler) EnsureReady(w http.ResponseWriter, r *http.Request) {
 			log.Printf("[WARN] ensure-ready status worker %s: %v", name, err)
 		case result.Status == backend.StatusRunning:
 			backendRunning = true
-		case result.Status == backend.StatusStopped || result.Status == backend.StatusNotFound:
+		case result.Status == backend.StatusNotFound:
+			missing = true
+			needsStart = true
+		case result.Status == backend.StatusStopped:
 			log.Printf("[INFO] ensure-ready worker %s: phase Running but backend reports %s, starting", name, result.Status)
 			needsStart = true
 		}
@@ -296,36 +293,28 @@ func (h *LifecycleHandler) EnsureReady(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		// Directly operate on backend for immediate response
-		if b != nil {
-			startErr := b.Start(r.Context(), name)
-			if startErr != nil && errors.Is(startErr, backend.ErrNotFound) {
-				// The CR row exists but the backend resource was removed out-of-band.
-				// Re-materialize the container from the worker spec, then start it so
-				// ensure-ready can recover an orphaned row instead of answering 502
-				// indefinitely (issue #1803).
-				createReq := backend.CreateRequest{Name: name, Runtime: worker.Spec.Runtime, Image: worker.Spec.Image}
-				if _, cerr := b.Create(r.Context(), createReq); cerr != nil && !errors.Is(cerr, backend.ErrConflict) {
-					log.Printf("[WARN] ensure-ready recreate worker %s: %v", name, cerr)
-				} else {
-					startErr = b.Start(r.Context(), name)
-				}
-			}
-			if startErr != nil {
-				// A failed start means the container's state is unknown (it may
-				// have been removed, or the daemon rejected the start). Do NOT
-				// claim Phase "Running" and do NOT answer 200: the declarative
-				// spec update above is still in place, so the reconciler will
-				// (re)create the container and report the true phase. Same
-				// contract as Restart (502 on a backend start failure).
-				log.Printf("[ERROR] ensure-ready start worker %s: %v (reconciler will retry)", name, startErr)
-				h.setReady(name, false)
-				httputil.WriteError(w, http.StatusBadGateway, "ensure-ready: start worker failed: "+startErr.Error())
+		h.setReady(name, false)
+		if b != nil && !missing {
+			err := b.Start(r.Context(), name)
+			if errors.Is(err, backend.ErrNotFound) {
+				missing = true
+			} else if err != nil {
+				log.Printf("[ERROR] ensure-ready start worker %s: %v (reconciler will retry)", name, err)
+				httputil.WriteError(w, http.StatusBadGateway, "ensure-ready: start worker failed: "+err.Error())
 				return
 			}
 		}
-
-		h.setReady(name, false)
+		if missing {
+			// The Worker watch also sees status changes when spec.state was already Running.
+			worker.Status.Phase = "Pending"
+			worker.Status.ContainerState = string(backend.StatusNotFound)
+			if err := h.k8s.Status().Update(r.Context(), &worker); err != nil {
+				writeK8sError(w, "record missing worker container", err)
+				return
+			}
+			httputil.WriteJSON(w, http.StatusOK, WorkerLifecycleResponse{Name: name, Phase: "Pending"})
+			return
+		}
 
 		// Refresh and update status
 		_ = h.k8s.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &worker)

@@ -380,7 +380,7 @@ func TestLifecycleEnsureReadyProbesBackendWhenRunning(t *testing.T) {
 	}{
 		{name: "running backend stays ready", status: backend.StatusRunning, wantPhase: "Ready", wantReadyFlag: true},
 		{name: "stopped backend is started", status: backend.StatusStopped, wantPhase: "Running", wantStarts: 1},
-		{name: "missing backend is started", status: backend.StatusNotFound, wantPhase: "Running", wantStarts: 1},
+		{name: "missing backend awaits reconciliation", status: backend.StatusNotFound, wantPhase: "Pending"},
 		{name: "starting backend is not ready yet", status: backend.StatusStarting, wantPhase: "Running", wantReadyFlag: true},
 		{name: "failed backend is not ready", status: backend.StatusFailed, wantPhase: "Running", wantReadyFlag: true},
 		{name: "status error fails closed", statusErr: errors.New("docker unreachable"), wantPhase: "Running", wantReadyFlag: true},
@@ -429,6 +429,12 @@ func TestLifecycleEnsureReadyProbesBackendWhenRunning(t *testing.T) {
 			var updated v1beta1.Worker
 			if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: "alpha-dev", Namespace: "default"}, &updated); err != nil {
 				t.Fatalf("get worker: %v", err)
+			}
+			if tt.status == backend.StatusNotFound {
+				if updated.Status.Phase != "Pending" || updated.Status.ContainerState != "not_found" || backendStub.createCalls != 0 {
+					t.Errorf("expected pending reconciliation, got %+v, creates=%d", updated.Status, backendStub.createCalls)
+				}
+				return
 			}
 			if updated.Status.Phase != "Running" {
 				t.Errorf("expected phase Running, got %q", updated.Status.Phase)
@@ -584,7 +590,6 @@ type stubWorkerBackend struct {
 	statusErr   error
 	stopErr     error
 	startErr    error
-	startSeq    []error
 	message     string
 	createCalls int
 	startCalls  int
@@ -604,11 +609,6 @@ func (s *stubWorkerBackend) Create(context.Context, backend.CreateRequest) (*bac
 func (s *stubWorkerBackend) Delete(context.Context, string) error { return nil }
 func (s *stubWorkerBackend) Start(context.Context, string) error {
 	s.startCalls++
-	if len(s.startSeq) > 0 {
-		err := s.startSeq[0]
-		s.startSeq = s.startSeq[1:]
-		return err
-	}
 	return s.startErr
 }
 func (s *stubWorkerBackend) Stop(_ context.Context, _ string) error {
@@ -865,7 +865,7 @@ func TestLifecycleSkillHotReloadFollowsRunningWorkerSpec(t *testing.T) {
 	ready(`{"skillHotReload":false}`, false)
 }
 
-func TestLifecycleEnsureReadyRecreatesMissingBackend(t *testing.T) {
+func TestLifecycleEnsureReadyDefersMissingStartToReconciler(t *testing.T) {
 	scheme := newLifecycleTestScheme(t)
 	worker := &v1beta1.Worker{
 		ObjectMeta: metav1.ObjectMeta{Name: "alpha-dev", Namespace: "default"},
@@ -877,9 +877,7 @@ func TestLifecycleEnsureReadyRecreatesMissingBackend(t *testing.T) {
 		WithStatusSubresource(&v1beta1.Worker{}).
 		WithObjects(worker).
 		Build()
-	// First start reports the resource as missing (orphaned row); after the
-	// handler re-creates it the retried start succeeds (issue #1803).
-	backendStub := &stubWorkerBackend{status: backend.StatusNotFound, startSeq: []error{fmt.Errorf("%w: worker %q", backend.ErrNotFound, "alpha-dev")}}
+	backendStub := &stubWorkerBackend{startErr: fmt.Errorf("%w: worker %q", backend.ErrNotFound, "alpha-dev")}
 	handler := NewLifecycleHandler(k8sClient, backend.NewRegistry([]backend.WorkerBackend{backendStub}), "default")
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/workers/alpha-dev/ensure-ready", nil)
@@ -891,10 +889,11 @@ func TestLifecycleEnsureReadyRecreatesMissingBackend(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected status %d, got %d: %s", http.StatusOK, rec.Code, rec.Body.String())
 	}
-	if backendStub.createCalls != 1 {
-		t.Fatalf("expected one recreate call, got %d", backendStub.createCalls)
+	var resp WorkerLifecycleResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || resp.Phase != "Pending" {
+		t.Fatalf("expected pending response, got %s", rec.Body.String())
 	}
-	if backendStub.startCalls != 2 {
-		t.Fatalf("expected a retried start, got %d calls", backendStub.startCalls)
+	if backendStub.createCalls != 0 || backendStub.startCalls != 1 {
+		t.Fatalf("unexpected creates=%d starts=%d", backendStub.createCalls, backendStub.startCalls)
 	}
 }

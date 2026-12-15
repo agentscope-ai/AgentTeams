@@ -163,6 +163,62 @@ The preflight also detects the storage backend (embedded MinIO vs external S3/Ru
 > **Gateway note:** if the controller embeds the Higress gateway, a controller upgrade can leave `healthz` green while the data plane is down (Wasm plugin version mismatch). Verify `http://127.0.0.1:8080/v1/models` after the controller step; plugin files are container-layer and may need a backfill after each rebuild.
 > If plugin files were added to the running container at runtime, a fresh container from the same image fails the default 8080 gate and the controller step rolls back (live-validated on a single-node aarch64 host: same image, no backfill → rollback; with `--higress-backfill-dir` → `8080/v1/models=401`, `state=done`). Pass `--higress-backfill-dir <dir>` on upgrade in that case.
 
+### Legacy project / room / ACL migration (explicit mode)
+
+Normal upgrades and the existing `preflight` / `plan` / `backup` / `controller` /
+`status` commands never run legacy data migration. The separate, explicit
+`install/agentteams-upgrade.sh migrate` command orchestrates the 1.2.8 ->
+1.2.9+ project-room and ACL backfill inside a maintenance window:
+
+```bash
+# read-only preflight + project-room-migrate dry-run + project-acl-migrate dry-run
+./install/agentteams-upgrade.sh migrate --report-dir /var/backups/at-migration-preview
+
+# skip Matrix/rooms when the service container has no Matrix URL/token env
+./install/agentteams-upgrade.sh migrate --skip-rooms
+
+# after reviewing the reports, taking backups and freezing writers:
+./install/agentteams-upgrade.sh migrate --apply --yes \
+  --maintenance-ack --backup-ack --backup-path /var/backups/at-20261215 \
+  --report-dir /var/backups/at-migration-preview
+```
+
+The command execs `project-room-migrate` / `project-acl-migrate` from the running
+service image (default container `agentteams-service`) so the DSNs and Matrix
+settings come from that container's environment; no env value is printed or
+stored in the host reports. `--service-container`, `--controller-name`,
+`--owner-map`, `--exclude-projects`, `--create-rooms`, `--accept-needs-owner`
+and `--allow-cutover` are documented by `migrate --help`.
+
+Preflight fails closed unless the service image contains the required migration
+binaries, the service env has `AGENTTEAMS_SERVICE_WORK_DSN` /
+`AGENTTEAMS_SERVICE_RES_DSN` (plus `AGENTTEAMS_MATRIX_URL` /
+`AGENTTEAMS_MATRIX_ADMIN_TOKEN` unless `--skip-rooms`), the service and
+controller point at each other via `AGENTTEAMS_SERVICE_CONTROLLER_URL` /
+`AGENTTEAMS_SERVICE_URL`, and `AGENTTEAMS_TASKFORGE_ROUTES_CUTOVER` is off on
+both. `--allow-cutover` is only for a documented emergency. Apply additionally
+requires `--apply --yes --maintenance-ack --backup-ack --backup-path DIR`;
+`--create-rooms` is never implied.
+
+Apply order is room dry-run -> room apply -> ACL dry-run -> ACL apply. ACL apply
+requires `needs_team=0`; `needs_owner` must be resolved with `--owner-map` or
+explicitly accepted with `--accept-needs-owner`. Reports (`preflight.json`,
+`room-dryrun.json`, `room-apply.json`, `acl-dryrun.json`, `acl-apply.json`) and
+`state.json` (phase status, report SHA-256, run/attempt ids, summary counts) are
+written to the host `--report-dir` (default
+`$HOME/agentteams-migration-runs/<UTC>-<pid>`). Reruns with the same inputs are
+add-only/idempotent and update the state; changed inputs or a dry-run after an
+apply in the same directory are refused. `--json` prints the final state JSON.
+
+Limitations: the command does **not** create S3, Controller, Matrix or Service-DB
+backups and does **not** run `legacy-corpus-merge` (that import remains a
+manual runbook step; it has no dry-run). Because it uses `docker exec` against
+the running service, the service process is not stopped — the operator must
+freeze Manager/Workers/legacy writers and acknowledge the maintenance window.
+For a fully quiesced offline run, follow the manual runbook. There is no
+automatic rollback; ACL/room writes are add-only. The upstream room report
+records created-room counts, not the new Matrix room ids.
+
 ### Boundary preservation
 
 A controller rebuilt from the image would silently lose any security or

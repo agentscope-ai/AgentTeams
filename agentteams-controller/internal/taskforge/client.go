@@ -207,6 +207,34 @@ func (c *Client) GetWorkflow(ctx context.Context, cl Claims, projectUID string) 
 // is an import-coverage signal, not an availability fault.
 var ErrNotFound = errors.New("taskforge: not found")
 
+// StatusError is a non-2xx response from the service other than 404. It
+// preserves the HTTP status so the caller can fail closed with the right
+// response (for example a denied read hidden as 404) instead of treating
+// every failure as a legacy fallback.
+type StatusError struct {
+	StatusCode int
+	Path       string
+	Body       string
+}
+
+func (e *StatusError) Error() string {
+	msg := fmt.Sprintf("taskforge: GET %s: HTTP %d", e.Path, e.StatusCode)
+	if e.Body != "" {
+		msg += ": " + e.Body
+	}
+	return msg
+}
+
+// HTTPStatus returns the service HTTP status carried by err, or 0 when err
+// did not come from a service HTTP response.
+func HTTPStatus(err error) int {
+	var se *StatusError
+	if errors.As(err, &se) {
+		return se.StatusCode
+	}
+	return 0
+}
+
 // metaReadLimit bounds the passthrough bodies of the service-backed
 // reads (project/task detail, project task list).
 const metaReadLimit = 8 << 20
@@ -225,7 +253,7 @@ func (c *Client) readJSON(ctx context.Context, cl Claims, path string, query url
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("taskforge: GET %s: HTTP %d: %s", path, resp.StatusCode, strings.TrimSpace(string(raw)))
+		return nil, &StatusError{StatusCode: resp.StatusCode, Path: path, Body: strings.TrimSpace(string(raw))}
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, metaReadLimit))
 }

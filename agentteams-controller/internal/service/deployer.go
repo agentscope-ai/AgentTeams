@@ -963,7 +963,7 @@ func (d *Deployer) PushOnDemandSkills(ctx context.Context, workerName, teamName 
 			builtin = append(builtin, skill)
 			continue
 		}
-		if err := d.materializeSkill(ctx, workerName, src, skill); err != nil {
+		if err := d.materializeSkill(ctx, workerName, src, skill, ""); err != nil {
 			warning = combineSkillAssignmentErrors(warning, err)
 		}
 	}
@@ -1107,14 +1107,44 @@ func listAllObjects(ctx context.Context, client interface {
 // non-recursive): nested skill files (e.g. scripts/) are enumerated by
 // recursing into first-level directory entries, and every GetObject call
 // gets the full key with the skill prefix re-attached.
-func (d *Deployer) materializeSkill(ctx context.Context, workerName, srcPrefix, skill string) error {
+func (d *Deployer) materializeSkill(ctx context.Context, workerName, srcPrefix, skill, previous string) error {
 	logger := log.FromContext(ctx)
 	dstPrefix := fmt.Sprintf("agents/%s/skills/%s/", workerName, skill)
 
+	// Keep ownership metadata out of the executable Skill directory.
+	var baselineKey, source string
 	if strings.HasPrefix(srcPrefix, "agents/global/skills/") {
-		missing, err := d.missingWorkerSkills(ctx, workerName, []string{skill})
-		if err != nil || len(missing) == 0 {
-			return err
+		baselineKey = fmt.Sprintf("agents/%s/runtime/shared-skills/%s.sha256", workerName, skill)
+		var err error
+		source, err = SkillFingerprint(ctx, d.oss, srcPrefix)
+		if err != nil {
+			return fmt.Errorf("skill %q: list source: %w", skill, err)
+		}
+		current, err := SkillFingerprint(ctx, d.oss, dstPrefix)
+		if err != nil {
+			return fmt.Errorf("skill %q: list Worker copy: %w", skill, err)
+		}
+		if current != "" {
+			baseline, err := d.oss.GetObject(ctx, baselineKey)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("skill %q: read baseline: %w", skill, err)
+			}
+			if string(baseline) == source+":"+current {
+				return nil
+			}
+			if current == source {
+				return d.oss.PutObject(ctx, baselineKey, []byte(source+":"+current))
+			}
+			expected := previous
+			if len(baseline) > 0 {
+				_, expected, _ = strings.Cut(string(baseline), ":")
+			} else if previous == "" {
+				// An untracked pre-upgrade copy may be maintained by the Worker.
+				return nil
+			}
+			if current != expected {
+				return fmt.Errorf("skill %q: Worker copy modified independently; keeping local edits", skill)
+			}
 		}
 	}
 	keys, err := listAllObjects(ctx, d.oss, srcPrefix)
@@ -1170,6 +1200,18 @@ func (d *Deployer) materializeSkill(ctx context.Context, workerName, srcPrefix, 
 
 	if err := d.oss.Mirror(ctx, stage, dstPrefix, oss.MirrorOptions{Overwrite: true, Remove: true}); err != nil {
 		return fmt.Errorf("skill %q (%s): mirror: %w", skill, srcPrefix, err)
+	}
+	if baselineKey != "" {
+		current, err := SkillFingerprint(ctx, d.oss, dstPrefix)
+		if err != nil {
+			return fmt.Errorf("skill %q: verify Worker copy: %w", skill, err)
+		}
+		if current == "" {
+			return fmt.Errorf("skill %q: empty Worker copy", skill)
+		}
+		if err := d.oss.PutObject(ctx, baselineKey, []byte(source+":"+current)); err != nil {
+			return fmt.Errorf("skill %q: record baseline: %w", skill, err)
+		}
 	}
 	// Audit seam (PR-A parallel form: structured log line; switches to
 	// audit.Record once the capability foundation lands): what/where/how.

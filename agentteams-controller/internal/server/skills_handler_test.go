@@ -1415,3 +1415,56 @@ func TestSkills_DownloadScopeRules(t *testing.T) {
 		}
 	}
 }
+
+func TestRepublishSharedSkillRefreshesOnlyBoundWorkers(t *testing.T) {
+	h, store, _ := newSkillsRig(t, passScanner)
+	ctx := t.Context()
+	publish := func(v string) {
+		t.Helper()
+		rec := postSkill(t, h, skAdmin, "deployment", "", skillZip("demo", map[string]string{"ref/doc": v}))
+		if rec.Code != 200 {
+			t.Fatalf("%d %s", rec.Code, rec.Body)
+		}
+		if v == "v2" {
+			var reply SkillUploadResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &reply); err != nil || len(reply.Warnings) != 1 || !strings.Contains(reply.Warnings[0], "eve") {
+				t.Fatalf("expected only the independently edited copy to warn: %s", rec.Body)
+			}
+		}
+	}
+	publish("v1")
+	for _, n := range []string{"alice", "bob", "eve", "other"} {
+		w := &v1beta1.Worker{ObjectMeta: metav1.ObjectMeta{Name: n, Namespace: "default"}}
+		if n != "bob" {
+			w.Spec.Skills = []string{"demo"}
+		}
+		if n == "other" {
+			w.Annotations = map[string]string{v1beta1.AnnotationWorkerTeamName: "market-team"}
+		}
+		if err := h.client.Create(ctx, w); err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range []string{"SKILL.md", "ref/doc"} {
+			b, err := store.GetObject(ctx, globalSkillsPrefix+"demo/"+f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n == "eve" && f == "ref/doc" {
+				b = []byte("local")
+			}
+			if err := store.PutObject(ctx, "agents/"+n+"/skills/demo/"+f, b); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := store.PutObject(ctx, "teams/market-team/skills/demo/SKILL.md", []byte("team")); err != nil {
+		t.Fatal(err)
+	}
+	publish("v2")
+	for n, want := range map[string]string{"alice": "v2", "bob": "v1", "eve": "local", "other": "v1"} {
+		got, err := store.GetObject(ctx, "agents/"+n+"/skills/demo/ref/doc")
+		if err != nil || string(got) != want {
+			t.Errorf("%s: got %s want %s err=%v", n, got, want, err)
+		}
+	}
+}

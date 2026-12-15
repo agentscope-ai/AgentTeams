@@ -172,7 +172,7 @@ func TestModelAccessWorkerResolution(t *testing.T) {
 	if got.Worker != "w1" || got.Role != "worker" || got.Team != "alpha" || got.Runtime != "openclaw" {
 		t.Fatalf("header = %s/%s/%s/%s", got.Worker, got.Role, got.Team, got.Runtime)
 	}
-	if got.Locked || !got.CatalogUnavailable {
+	if got.Locked || got.CatalogUnavailable {
 		t.Fatalf("locked=%v catalogUnavailable=%v", got.Locked, got.CatalogUnavailable)
 	}
 
@@ -305,8 +305,11 @@ func TestModelAccessNoOwnerLockedView(t *testing.T) {
 	if got.Current.Model != "qwen3.6-27b" || got.Current.SubagentModel != "sub-m" {
 		t.Errorf("current = %+v", got.Current)
 	}
-	if !got.CatalogUnavailable {
-		t.Errorf("catalogUnavailable = false, want true")
+	if got.CatalogUnavailable {
+		t.Errorf("catalogUnavailable = true, want false with current-usage catalog")
+	}
+	if len(got.Catalog) == 0 {
+		t.Errorf("catalog = empty, want at least the worker's current model")
 	}
 	// No granted CLI rows: the codingCli surface map is empty.
 	if len(got.Surfaces.CodingCli) != 0 || len(got.Surfaces.Main.Entries) != 0 {

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"slices"
 	"sort"
+	"strings"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
@@ -71,6 +72,7 @@ type modelAccessWorkerResponse struct {
 	Capabilities       modelAccessCapabilities `json:"capabilities"`
 	Surfaces           modelAccessSurfaces     `json:"surfaces"`
 	Current            modelAccessCurrent      `json:"current"`
+	Catalog            []string                `json:"catalog,omitempty"`
 	CatalogUnavailable bool                    `json:"catalogUnavailable"`
 }
 
@@ -380,7 +382,16 @@ func (h *ResourceHandler) writeWorkerModelAccess(ctx context.Context, w http.Res
 			ModelProvider: worker.Spec.ModelProvider,
 			SubagentModel: worker.Spec.SubagentModel,
 		},
+		Catalog:            h.workerManagerModelCatalog(ctx, worker.Spec.Model),
 		CatalogUnavailable: true,
+	}
+	// The model selector needs at least the models this deployment currently
+	// uses. Enumerating Worker/Manager specs is a real, bounded catalog (and
+	// never invents a gateway provider); gateway aliases remain a later A2
+	// extension. If enumeration fails entirely, stay honest and keep
+	// catalogUnavailable=true.
+	if len(resp.Catalog) > 0 {
+		resp.CatalogUnavailable = false
 	}
 	for cli, acc := range eff.CLI {
 		resp.Capabilities.CodingCli[cli] = modelAccessCLICapabilities{
@@ -466,4 +477,39 @@ func entriesOrEmpty(e []v1beta1.ModelAccessEntry) []v1beta1.ModelAccessEntry {
 		return []v1beta1.ModelAccessEntry{}
 	}
 	return e
+}
+
+// workerManagerModelCatalog returns the distinct model ids currently named by
+// the Worker and Manager specs (including the target worker's own value). It
+// is the minimal selector catalog available without a Higress Console session;
+// callers still see their normal grant/capability boundaries, and no provider
+// is fabricated.
+func (h *ResourceHandler) workerManagerModelCatalog(ctx context.Context, current string) []string {
+	seen := map[string]bool{}
+	add := func(value string) {
+		value = strings.TrimSpace(value)
+		if value == "" || strings.HasPrefix(value, "/") || strings.Contains(value, "://") || strings.ContainsAny(value, " \t\r\n") {
+			return
+		}
+		seen[value] = true
+	}
+	add(current)
+	var workers v1beta1.WorkerList
+	if err := h.client.List(ctx, &workers, client.InNamespace(h.namespace)); err == nil {
+		for i := range workers.Items {
+			add(workers.Items[i].Spec.Model)
+		}
+	}
+	var managers v1beta1.ManagerList
+	if err := h.client.List(ctx, &managers, client.InNamespace(h.namespace)); err == nil {
+		for i := range managers.Items {
+			add(managers.Items[i].Spec.Model)
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for model := range seen {
+		out = append(out, model)
+	}
+	sort.Strings(out)
+	return out
 }

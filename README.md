@@ -1,5 +1,5 @@
 <h1 align="center">
-    <img src="https://img.alicdn.com/imgextra/i3/O1CN01hRhtys1Y3svmSnfhX_!!6000000003004-2-tps-478-472.png" alt="AgentTeams"  width="290" height="290">
+    <img src="./docs/assets/agentteams-logo.svg" alt="AgentTeams" width="290" height="290">
   <br>
 </h1>
 

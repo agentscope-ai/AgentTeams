@@ -24,6 +24,9 @@ var (
 	ErrWorkerStateConflict = errors.New("worker runtime state changed")
 	ErrWorkerStateInvalid  = errors.New("invalid worker runtime state")
 	workerStateName        = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+	// Task recovery returns the team's storage name, which can be a localized
+	// display name. Worker and Task IDs still use the ASCII resource format.
+	workerTeamStorageName = regexp.MustCompile(`^[\p{L}\p{N}][\p{L}\p{N}\p{M}._-]*( [\p{L}\p{N}\p{M}._-]+)*$`)
 )
 
 // WorkerStart is supplied by the Controller after verifying the actual backend
@@ -423,7 +426,7 @@ func (s *WorkerMatrixStore) persistInputs(ctx context.Context, name string, stat
 		if (input.MemberPrefix != "" && input.MemberPrefix != state.MemberPrefix) || (input.SchemaVersion != 0 && input.SchemaVersion != 1) || (input.InputState != "" && input.InputState != "received") || input.NativeCommit != nil || input.Execution != nil || input.PromotedFor != "" || input.ContentDigest != "" || input.BodyDigest != "" {
 			return nil, fmt.Errorf("%w: input scope/version or forged native receipt", ErrWorkerStateInvalid)
 		}
-		if input.Work != nil && ((input.Work.Kind != "task" && input.Work.Kind != "message") || (input.Work.Kind == "task" && (!workerStateName.MatchString(input.Work.TeamID) || !workerStateName.MatchString(input.Work.TaskID)))) {
+		if input.Work != nil && ((input.Work.Kind != "task" && input.Work.Kind != "message") || (input.Work.Kind == "task" && (!workerTeamStorageName.MatchString(input.Work.TeamID) || !workerStateName.MatchString(input.Work.TaskID)))) {
 			return nil, fmt.Errorf("%w: work identity", ErrWorkerStateInvalid)
 		}
 		if input.Work != nil && input.Work.LeaderIntake && (input.Work.Kind != "message" || input.Intent != "message" || input.Input.Type != "m.room.message") {

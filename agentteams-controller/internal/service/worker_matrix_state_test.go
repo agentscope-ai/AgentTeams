@@ -282,6 +282,30 @@ func TestWorkerMatrixNativeInputCanPersistBeforeItsBatchCursor(t *testing.T) {
 	}
 }
 
+func TestWorkerMatrixTaskTeamStorageName(t *testing.T) {
+	for _, tc := range []struct {
+		team, task string
+		valid      bool
+	}{
+		{"名册校验组", "exec-1", true},
+		{"QA 团队", "exec-2", true},
+		{"../team", "exec-1", false},
+		{"team/sub", "exec-1", false},
+		{"team\\sub", "exec-1", false},
+		{"", "exec-1", false},
+		{"team", "任务", false},
+	} {
+		store, start, etag := startMatrixStore(t, ossfake.NewMemory())
+		input := matrixInput("$notice")
+		input.Intent = "task_notification"
+		input.Work = &WorkerMatrixWork{Kind: "task", TeamID: tc.team, TaskID: tc.task}
+		_, _, err := store.Ingest(t.Context(), "worker", start, etag, WorkerMatrixConsumer{}, []WorkerMatrixInput{input}, nil)
+		if (tc.valid && err != nil) || (!tc.valid && !errors.Is(err, ErrWorkerStateInvalid)) {
+			t.Errorf("team %q task %q: valid=%v, got %v", tc.team, tc.task, tc.valid, err)
+		}
+	}
+}
+
 func TestWorkerMatrixOverlapRespectsDurableWorkState(t *testing.T) {
 	cases := []struct {
 		event     string
@@ -299,6 +323,7 @@ func TestWorkerMatrixOverlapRespectsDurableWorkState(t *testing.T) {
 		{"$context", "context", nil, false, "", true},
 		{"$control", "control", nil, true, "", true},
 		{"$task", "task_notification", &WorkerMatrixWork{Kind: "task", TeamID: "team", TaskID: "T"}, true, "", true},
+		{"$localized", "task_notification", &WorkerMatrixWork{Kind: "task", TeamID: "名册校验组", TaskID: "T2"}, true, "", true},
 		{"$handled-context", "context", nil, true, "", false},
 	}
 	for _, mode := range []string{"sync", "backfill"} {

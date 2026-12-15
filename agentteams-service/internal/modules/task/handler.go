@@ -1253,11 +1253,9 @@ func (h *Handler) publishTemplate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) instantiateWorkflow(w http.ResponseWriter, r *http.Request) {
-	if h.ACL != nil {
-		if err := h.ACL.Authorize(r.Context(), r.PathValue("uid"), CallerFromRequest(r), true); err != nil {
-			writeTaskError(w, err)
-			return
-		}
+	if err := h.authorizeProjectAdmin(r.Context(), r.PathValue("uid"), CallerFromRequest(r)); err != nil {
+		writeTaskError(w, err)
+		return
 	}
 	var body struct {
 		TemplateID string `json:"template_id"`
@@ -1286,11 +1284,9 @@ func (h *Handler) instantiateWorkflow(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) upgradeTemplate(w http.ResponseWriter, r *http.Request) {
-	if h.ACL != nil {
-		if err := h.ACL.Authorize(r.Context(), r.PathValue("uid"), CallerFromRequest(r), true); err != nil {
-			writeTaskError(w, err)
-			return
-		}
+	if err := h.authorizeProjectAdmin(r.Context(), r.PathValue("uid"), CallerFromRequest(r)); err != nil {
+		writeTaskError(w, err)
+		return
 	}
 	var body struct {
 		TemplateID string `json:"template_id"`

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/supervisor"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/resources"
 )
 
 func TestModuleProxyLimitsEnv(t *testing.T) {
@@ -108,4 +109,15 @@ func TestModuleProxyBodyExemptOnlyForOptedInRoutes(t *testing.T) {
 	}
 	// The predicate is only intended for requests; it must not depend on them.
 	_ = &http.Request{}
+}
+
+func TestResourceImportBodyExempt(t *testing.T) {
+	if !resourceImportBodyExempt(resources.ProjectionImportPath) {
+		t.Fatal("resource projection import must bypass the general body cap")
+	}
+	for _, path := range []string{"/api/v1/workers", "/internal/v1/workers/status", "/internal/v1/resources/import/extra"} {
+		if resourceImportBodyExempt(path) {
+			t.Fatalf("path %q must not be exempt", path)
+		}
+	}
 }

@@ -237,7 +237,10 @@ func TestWorkstreamLifecycle(t *testing.T) {
 	if rep2.WorkstreamCreated {
 		t.Fatalf("re-import created a second workstream: %+v", rep2)
 	}
-	list, err := s.ListProjectWorkstreams(ctx, proj, "f2-team")
+	// The owner team alone is no longer implicitly all-seeing (project ACL):
+	// read the project-wide list with the owner/admin all-access flag so the
+	// idempotency check still asserts that the total stays at two.
+	list, err := s.ListProjectWorkstreams(ctx, proj, "f2-team", true)
 	if err != nil {
 		t.Fatalf("final list: %v", err)
 	}

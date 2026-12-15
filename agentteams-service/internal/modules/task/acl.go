@@ -213,6 +213,40 @@ func (s *Store) expandTeamAliases(ctx context.Context, acl *ProjectACL) {
 	}
 }
 
+// expandHumanAliases returns each identity plus its resources Human
+// username/human_uid counterpart. Controller claims carry the Human CR name
+// while direct ACL rows may carry the stable human_uid; project list queries
+// need the same alias expansion as ACL loads.
+func (s *Store) expandHumanAliases(ctx context.Context, ids []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(ids))
+	add := func(id string) {
+		id = strings.TrimSpace(id)
+		if id != "" && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	for _, id := range ids {
+		add(id)
+	}
+	if s.Res == nil {
+		return out
+	}
+	for _, id := range append([]string{}, out...) {
+		var uid, username sql.NullString
+		err := s.Res.QueryRowContext(ctx,
+			"SELECT human_uid, username FROM humans WHERE human_uid = ? OR username = ? LIMIT 1",
+			id, id).Scan(&uid, &username)
+		if err != nil {
+			continue
+		}
+		add(uid.String)
+		add(username.String)
+	}
+	return out
+}
+
 // expandMemberAliases adds the username/human_uid counterpart of each direct
 // human member from the resources projection. Controller claims carry the
 // Human CR name while legacy rows may carry the stable human_uid; the

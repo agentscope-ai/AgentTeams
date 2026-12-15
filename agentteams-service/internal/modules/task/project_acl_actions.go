@@ -106,6 +106,9 @@ func (s *Store) mutateProjectACL(ctx context.Context, projectUID string, a Actor
 		if err := normalizeACLUpdate(upd); err != nil {
 			return err
 		}
+		if err := s.validateACLOwnerHuman(ctx, *upd); err != nil {
+			return err
+		}
 		guard := m.guard
 		if guard == nil {
 			guard = guardProjectACLReplacement

@@ -312,6 +312,23 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 			return
 		}
 	}
+	if d.Transport == "matrix" && e.Kind == "handoff" && e.Protocol == "task/v1" && (d.NativeID != "" || d.Replays > 0) {
+		// Delivery alone is not a plan. Check again before sending a queued retry.
+		pending, err := h.handoffNeedsPlan(ctx, e)
+		if err != nil {
+			d.Error = "handoff task state unavailable"
+			return
+		}
+		if !pending {
+			d.Status, d.Error = "completed", ""
+			return
+		}
+		if d.NativeID != "" {
+			d.Error = ""
+			h.recoverMissingHandoff(ctx, d, e)
+			return
+		}
+	}
 	if d.NativeID == "" {
 		status := coordinationString(p, "status")
 		if status == "paused" || len(coordinationMap(p, "loop")) > 0 && lenAny(coordinationMap(p, "loop")["pause_sources"]) > 0 {
@@ -398,6 +415,9 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 				return
 			}
 			d.NativeID, d.MatrixEventID = "matrix:"+id, id
+			if e.Kind == "handoff" && e.Protocol == "task/v1" {
+				d.HandoffCheckAt = time.Now().UTC().Add(handoffReceiptTimeout)
+			}
 			d.Status, d.Error = "running", ""
 			return
 		}
@@ -439,17 +459,6 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 				}
 			}
 		case "handoff":
-			if e.Protocol == "task/v1" {
-				pending, err := h.handoffNeedsPlan(ctx, e)
-				if err != nil {
-					d.Error = "handoff task state unavailable"
-					return
-				}
-				if pending {
-					return
-				}
-			}
-			// Delivery alone is not a durable Task protocol plan.
 			d.Status, d.Error = "completed", ""
 		case "task_submitted":
 			if coordinationString(t, "status") == "submitted" {

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss/ossfake"
@@ -288,5 +289,132 @@ func TestRetryWakesNativeRecipientWithoutRepeatingPublicMessage(t *testing.T) {
 		if internal != (runtime != "openclaw") {
 			t.Fatalf("%s retry internal=%t", runtime, internal)
 		}
+	}
+}
+
+func pendingHandoff(t *testing.T) (*CoordinationHandler, *ossfake.Memory, coordinationDelivery) {
+	t.Helper()
+	h, store := coordinationFixture(t)
+	event, err := h.resolve(t.Context(), coordinationEvent{Kind: "handoff", Recipient: "@lead:test",
+		OriginEventID: "source", SourceRoute: map[string]any{"target_session": "!source:test", "target_user": "@human:test"},
+		Tasks: []mainTaskRequest{{TaskID: "main"}}},
+		&authpkg.CallerIdentity{Role: authpkg.RoleManager, Username: "default"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	putProject(store, "teams/alpha/shared/tasks/main/meta.json", map[string]any{
+		"task_id": "main", "task_kind": "main", "status": "planned",
+	})
+	return h, store, coordinationDelivery{Event: event, Transport: "matrix", Status: "running", NativeID: "matrix:$first", MatrixEventID: "$first", HandoffCheckAt: time.Now().Add(-time.Second)}
+}
+
+func TestLostHandoffRetriesThroughOutbox(t *testing.T) {
+	h, store, d := pendingHandoff(t)
+	key := coordinationPending + d.Event.ID + ".json"
+	write := func() {
+		data, _ := json.Marshal(d)
+		if err := store.PutObject(t.Context(), key, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	step := func() coordinationDelivery {
+		h.step(t.Context(), key)
+		data, err := store.GetObject(t.Context(), key)
+		var result coordinationDelivery
+		if err != nil || json.Unmarshal(data, &result) != nil {
+			t.Fatalf("missing receipt: %s %v", data, err)
+		}
+		return result
+	}
+	write()
+	d = step()
+	if d.Status != "queued" || d.NativeID != "" || d.Replays != 1 || len(d.PreviousNativeIDs) != 1 || d.PreviousNativeIDs[0] != "matrix:$first" {
+		t.Fatalf("missed handoff remained %s, replays=%d, error=%s", d.Status, d.Replays, d.Error)
+	}
+	p := &ProjectHandler{coordination: h}
+	taskCreateSourceServer(t, p, func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/send/org.agentteams.coordination/"+d.Event.ID+"-retry-1") {
+			t.Errorf("expected an internal wake with a stable retry ID: %s", r.URL.Path)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"event_id": "$retry"})
+	})
+	d.NextAttempt = time.Time{}
+	write()
+	retry := step()
+	if retry.NativeID != "matrix:$retry" || retry.Event.ID != d.Event.ID || retry.Event.Tasks[0].TaskID != "main" || !retry.HandoffCheckAt.After(time.Now()) {
+		t.Fatalf("incorrect retry: %s %s %s", retry.NativeID, retry.Status, retry.Error)
+	}
+	// A late sync can deliver both events. Only the new one may start planning.
+	matrixStore := service.WorkerMatrixStore{Storage: store}
+	start := service.WorkerStart{InstanceID: "instance", ProcessID: "process", Runtime: "qwenpaw"}
+	if _, _, err := matrixStore.Start(t.Context(), "lead-runtime", start, ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, native := range []string{"$first", "$retry"} {
+		body, _ := json.Marshal(map[string]string{"action": "begin", "native_event_id": native, "process_id": start.ProcessID})
+		r := httptest.NewRequest(http.MethodPost, "/phase", strings.NewReader(string(body)))
+		r.SetPathValue("id", retry.Event.ID)
+		r.Header.Set("X-AgentTeams-Process-ID", start.ProcessID)
+		w := httptest.NewRecorder()
+		h.NativePhase(w, withCaller(r, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"}))
+		var result struct {
+			Active bool     `json:"active"`
+			Tasks  []string `json:"pending_task_ids"`
+		}
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Active != (native == "$retry") ||
+			(result.Active && (len(result.Tasks) != 1 || result.Tasks[0] != "main")) {
+			t.Fatalf("begin %s: %d %s", native, w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestLostHandoffRespectsReceiptAndRetryLimit(t *testing.T) {
+	for _, scenario := range []string{"legacy", "recent", "started", "inbox", "context", "unreadable", "plan", "plan-during-retry", "exhausted"} {
+		t.Run(scenario, func(t *testing.T) {
+			h, store, d := pendingHandoff(t)
+			want := "running"
+			start := service.WorkerStart{InstanceID: "instance", ProcessID: "process", Runtime: "qwenpaw"}
+			switch scenario {
+			case "legacy":
+				d.HandoffCheckAt = time.Time{}
+			case "recent":
+				d.HandoffCheckAt = time.Now().Add(time.Minute)
+			case "started":
+				s := service.WorkerMatrixStore{Storage: store}
+				if _, _, err := s.Start(t.Context(), "lead-runtime", start, ""); err != nil {
+					t.Fatal(err)
+				}
+				d.NativeStart = &start
+			case "inbox", "context", "unreadable":
+				key := "agents/lead-runtime/runtime/matrix/events/" + service.WorkerMatrixEventKey(d.Event.RoomID, d.MatrixEventID) + ".json"
+				if scenario != "unreadable" {
+					intent := "control"
+					if scenario == "context" {
+						intent = "context"
+						want = "queued"
+					}
+					putProject(store, key, map[string]any{"schema_version": 1, "kind": "WorkerMatrixEvent", "member_prefix": "agents/lead-runtime", "room_id": d.Event.RoomID, "event_id": d.MatrixEventID, "intent": intent})
+				} else {
+					putProject(store, key, map[string]any{"invalid": true})
+				}
+			case "plan", "plan-during-retry":
+				want = "completed"
+				if scenario == "plan-during-retry" {
+					d.NativeID, d.MatrixEventID, d.Status, d.Replays = "", "", "queued", 1
+				}
+				putProject(store, "teams/alpha/shared/tasks/main/meta.json", map[string]any{"task_id": "main", "task_plan": map[string]any{"id": "p"}})
+			case "exhausted":
+				d.Replays = maxMatrixExecutionRetries
+				want = "failed"
+			}
+			native, replays := d.NativeID, d.Replays
+			if scenario == "context" {
+				native, replays = "", 1
+			}
+			h.advance(t.Context(), &d, func() error { return nil })
+			if d.Status != want || d.NativeID != native || d.Replays != replays || (scenario == "legacy" && d.HandoffCheckAt.IsZero()) || (scenario == "unreadable" && d.Error == "") {
+				t.Fatalf("status=%s native=%q replays=%d error=%q", d.Status, d.NativeID, d.Replays, d.Error)
+			}
+		})
 	}
 }

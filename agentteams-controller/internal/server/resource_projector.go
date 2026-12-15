@@ -46,7 +46,9 @@ type ResourceProjector struct {
 	HTTP      *http.Client
 	Now       func() time.Time
 
-	lastHash string
+	lastHash   string
+	lastHumans map[string]bool
+	lastTeams  map[string]bool
 }
 
 // NewResourceProjector builds a projector with the same 5s interval and 10s
@@ -92,8 +94,10 @@ func (p *ResourceProjector) Start(ctx context.Context) error {
 }
 
 type resourceProjectionBatch struct {
-	Humans []json.RawMessage `json:"humans"`
-	Teams  []json.RawMessage `json:"teams"`
+	Humans        []json.RawMessage `json:"humans"`
+	Teams         []json.RawMessage `json:"teams"`
+	DeletedHumans []string          `json:"deleted_humans,omitempty"`
+	DeletedTeams  []string          `json:"deleted_teams,omitempty"`
 }
 
 type resourceProjectionReport struct {
@@ -122,9 +126,22 @@ func (p *ResourceProjector) SyncOnce(ctx context.Context) error {
 	sort.Slice(humans.Items, func(i, j int) bool { return humans.Items[i].Name < humans.Items[j].Name })
 	sort.Slice(teams.Items, func(i, j int) bool { return teams.Items[i].Name < teams.Items[j].Name })
 
+	currentHumans := make(map[string]bool, len(humans.Items))
+	for i := range humans.Items {
+		currentHumans[humans.Items[i].Name] = true
+	}
+	currentTeams := make(map[string]bool, len(teams.Items))
+	for i := range teams.Items {
+		currentTeams[teams.Items[i].Name] = true
+	}
+	deletedHumans := absentNames(p.lastHumans, currentHumans)
+	deletedTeams := absentNames(p.lastTeams, currentTeams)
+
 	batch := resourceProjectionBatch{
-		Humans: make([]json.RawMessage, 0, len(humans.Items)),
-		Teams:  make([]json.RawMessage, 0, len(teams.Items)),
+		Humans:        make([]json.RawMessage, 0, len(humans.Items)),
+		Teams:         make([]json.RawMessage, 0, len(teams.Items)),
+		DeletedHumans: deletedHumans,
+		DeletedTeams:  deletedTeams,
 	}
 	for i := range humans.Items {
 		raw, err := json.Marshal(&humans.Items[i])
@@ -149,9 +166,11 @@ func (p *ResourceProjector) SyncOnce(ctx context.Context) error {
 	if hash == p.lastHash {
 		return nil
 	}
-	if len(batch.Humans) == 0 && len(batch.Teams) == 0 {
+	if len(batch.Humans) == 0 && len(batch.Teams) == 0 && len(batch.DeletedHumans) == 0 && len(batch.DeletedTeams) == 0 {
 		// Nothing to import; remember the empty set so appearing CRs push.
 		p.lastHash = hash
+		p.lastHumans = currentHumans
+		p.lastTeams = currentTeams
 		return nil
 	}
 
@@ -190,7 +209,27 @@ func (p *ResourceProjector) SyncOnce(ctx context.Context) error {
 		return fmt.Errorf("resource projection reported %d document error(s)", n)
 	}
 	p.lastHash = hash
+	p.lastHumans = currentHumans
+	p.lastTeams = currentTeams
 	return nil
+}
+
+// absentNames returns the previous keys that disappeared from current,
+// sorted for deterministic payloads. A nil previous set means the controller
+// has not completed a first projection yet, so it never invents deletions for
+// pre-existing rows.
+func absentNames(previous, current map[string]bool) []string {
+	if previous == nil {
+		return nil
+	}
+	var out []string
+	for name := range previous {
+		if !current[name] {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 func (p *ResourceProjector) httpClient() *http.Client {

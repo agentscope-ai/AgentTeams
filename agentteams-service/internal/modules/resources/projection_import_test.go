@@ -17,12 +17,16 @@ import (
 )
 
 type fakeProjectionImporter struct {
-	humanBatches [][]json.RawMessage
-	teamBatches  [][]json.RawMessage
-	humanResult  HumanImportResult
-	teamResult   TeamImportResult
-	humanErr     error
-	teamErr      error
+	humanBatches   [][]json.RawMessage
+	teamBatches    [][]json.RawMessage
+	humanResult    HumanImportResult
+	teamResult     TeamImportResult
+	humanErr       error
+	teamErr        error
+	deletedHumans  []string
+	deletedTeams   []string
+	humanDeleteErr error
+	teamDeleteErr  error
 }
 
 func (f *fakeProjectionImporter) ImportHumans(_ context.Context, docs []json.RawMessage) (HumanImportResult, error) {
@@ -33,6 +37,16 @@ func (f *fakeProjectionImporter) ImportHumans(_ context.Context, docs []json.Raw
 func (f *fakeProjectionImporter) ImportTeams(_ context.Context, docs []json.RawMessage) (TeamImportResult, error) {
 	f.teamBatches = append(f.teamBatches, docs)
 	return f.teamResult, f.teamErr
+}
+
+func (f *fakeProjectionImporter) MarkHumanDeleted(_ context.Context, username string) error {
+	f.deletedHumans = append(f.deletedHumans, username)
+	return f.humanDeleteErr
+}
+
+func (f *fakeProjectionImporter) MarkTeamDeleted(_ context.Context, slug string) error {
+	f.deletedTeams = append(f.deletedTeams, slug)
+	return f.teamDeleteErr
 }
 
 func newProjectionImportHandler(store ProjectionImporter) *ProjectionImportHandler {
@@ -163,5 +177,41 @@ func TestProjectionImportInternalAuth(t *testing.T) {
 	}
 	if rec := send("Bearer "+token, now, "r1", empty); rec.Code != http.StatusOK {
 		t.Fatalf("valid request = %d, body = %q", rec.Code, rec.Body.String())
+	}
+}
+
+func TestProjectionImportDeletesRemovedResources(t *testing.T) {
+	store := &fakeProjectionImporter{}
+	h := newProjectionImportHandler(store)
+	body := `{"deleted_humans":["alice"," "],"deleted_teams":["team-a"]}`
+	rec := serveProjectionImport(h, body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %q", rec.Code, rec.Body.String())
+	}
+	var got ImportResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if got.Humans.Deleted != 1 || got.Teams.Deleted != 1 {
+		t.Fatalf("deleted counts = humans %d teams %d", got.Humans.Deleted, got.Teams.Deleted)
+	}
+	if len(store.deletedHumans) != 1 || store.deletedHumans[0] != "alice" || len(store.deletedTeams) != 1 || store.deletedTeams[0] != "team-a" {
+		t.Fatalf("delete calls = humans %v teams %v", store.deletedHumans, store.deletedTeams)
+	}
+}
+
+func TestProjectionImportDeletionErrorIsReported(t *testing.T) {
+	store := &fakeProjectionImporter{humanDeleteErr: errors.New("tombstone failed")}
+	h := newProjectionImportHandler(store)
+	rec := serveProjectionImport(h, `{"deleted_humans":["alice"]}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %q", rec.Code, rec.Body.String())
+	}
+	var got ImportResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if got.Humans.Deleted != 0 || len(got.Humans.Errors) != 1 || !strings.Contains(got.Humans.Errors[0], "tombstone failed") {
+		t.Fatalf("human result = %+v", got.Humans)
 	}
 }

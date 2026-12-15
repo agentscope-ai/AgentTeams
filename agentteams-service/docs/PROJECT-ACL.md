@@ -82,6 +82,39 @@ workstream team or project owner/admin; other teams get 404. Global
 L2 humans and team leaders are team-scoped and ACL-filtered, workers are
 denied). Global approvals are filtered through each task's ACL.
 
+### Task action role gates (A5 narrow slice)
+
+- Review actions `POST /tasks/{id}/reviews`, `/accept` and `/reject` require
+  an effective project role `owner`, `admin` or `reviewer`, the system actor,
+  or a Team Leader actor (`leader` / `team-leader` / `team_leader`) that
+  already holds a project write grant (the design's "lead"). Contributors
+  and readers get 403; non-members get the hidden 404. Existing
+  self-review, review-missing and dependency gates still run after this
+  authorization step.
+- Dispatch `POST /tasks/{id}/reassign` requires `owner` or `admin`, the
+  system actor, or a Team Leader actor with a project write grant. Reviewer,
+  contributor and reader roles get 403; non-members are hidden as 404. The
+  Worker denial for reassign is unchanged.
+- Worker `POST /tasks/{id}/claim` binds the lease holder to the
+  authenticated Worker (`holder_type=worker`, `holder_id=<actor>`); a
+  request naming another holder or holder type is rejected with 403. A
+  Worker may omit the holder fields and the authenticated identity is used.
+  Non-Worker callers keep the existing caller-supplied holder contract.
+- Worker `POST /tasks/{id}/submit` requires the caller to be the task's
+  current lease holder or assignee (actor types are matched when set);
+  other Workers get 403. Exact idempotent resubmissions keep their existing
+  replay behavior. Human and leader submit behavior is unchanged.
+- Scope/standalone tasks whose access follows the task scope rather than a
+  project ACL keep that scope authorization.
+
+Remaining A5 gaps intentionally left for follow-up slices: complete, cancel
+and assign still use the generic transition project-write gate; task meta
+commit (`PUT /tasks/{id}/meta`) is still project-write with only the Worker
+guard; checkpoint creation remains project-write; review-gate configuration,
+start and vote keep their existing authorization; `POST /tasks/{id}/renew`
+still accepts the caller-supplied holder; and other human-contributor task
+mutations keep their prior semantics.
+
 ## ACL control plane
 
 The service exposes the project ACL control plane under both its public and

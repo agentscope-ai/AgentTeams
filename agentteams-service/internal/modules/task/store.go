@@ -184,6 +184,11 @@ type TransitionOpts struct {
 	// ProtocolEnforce toggles the upstream review/decision gates and
 	// submission-identity fences on cancellation.
 	ProtocolEnforce bool
+	// EnforceWorkerSubmitOwnership makes the HTTP submit route require a
+	// Worker actor to be the task's current lease holder or assignee. The
+	// direct store path leaves it off so internal/system transitions keep
+	// their existing contract.
+	EnforceWorkerSubmitOwnership bool
 	// UnblockKind/UnblockRef/UnblockAt are recorded when a task is blocked
 	// with an L1 unblock condition (dependency|approval|attention|time).
 	UnblockKind string
@@ -455,6 +460,13 @@ func (s *Store) Transition(ctx context.Context, id string, action Action, a Acto
 		if submittedDuplicate {
 			return ErrSubmissionConflict
 		}
+		// Worker ownership: a Worker submit is only valid while it holds
+		// the current lease or is the task assignee. Exact idempotent
+		// resubmissions were already handled above; any new submission from
+		// another holder/assignee is refused before it can record a result.
+		if action == ActionSubmit && o.EnforceWorkerSubmitOwnership && a.Type == "worker" && !workerSubmitAllowed(t, a) {
+			return fmt.Errorf("task: transition %q: %w", id, ErrForbidden)
+		}
 		if err := guardTaskTransitionTx(ctx, tx, t, action); err != nil {
 			return err
 		}
@@ -667,6 +679,24 @@ func (s *Store) Transition(ctx context.Context, id string, action Action, a Acto
 		return nil, err
 	}
 	return result, nil
+}
+
+// workerSubmitAllowed reports whether the Worker actor is the current lease
+// holder or assignee. Task-side actor types are matched when set (legacy rows
+// with an empty type stay compatible) so a human/worker id collision cannot
+// authorize a submit.
+func workerSubmitAllowed(t *Task, a Actor) bool {
+	if t == nil || a.ID == "" {
+		return false
+	}
+	typeMatches := func(got string) bool { return got == "" || got == a.Type }
+	if t.LeaseHolderID == a.ID && typeMatches(t.LeaseHolderType) {
+		return true
+	}
+	if t.AssigneeID == a.ID && typeMatches(t.AssigneeType) {
+		return true
+	}
+	return false
 }
 
 // withTx runs fn in a transaction and commits on success.
@@ -1065,6 +1095,12 @@ var ErrInvalidLeaseTTL = errors.New("task: claim ttl must be between 60 and 3600
 func (s *Store) Claim(ctx context.Context, id, holderType, holderID string, ttl time.Duration, expectedVersion int64, a Actor) (*Task, error) {
 	if ttl < MinClaimTTL || ttl > MaxClaimTTL {
 		return nil, ErrInvalidLeaseTTL
+	}
+	// A Worker may only take the lease for itself. The HTTP handler already
+	// derives the holder from signed claims; this store guard keeps every
+	// other caller on the same invariant.
+	if a.Type == "worker" && (a.ID == "" || holderType != "worker" || holderID != a.ID) {
+		return nil, ErrForbidden
 	}
 	var result *Task
 	err := s.withTx(ctx, func(tx *sql.Tx) error {

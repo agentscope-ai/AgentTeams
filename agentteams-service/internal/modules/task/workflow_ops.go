@@ -13,23 +13,45 @@ import (
 
 // WorkflowTemplate is one template header plus the current version body.
 type WorkflowTemplate struct {
-	ID         string
-	Key        string
-	Name       string
-	Scope      string
-	Version    int
-	Definition json.RawMessage
+	ID              string
+	Key             string
+	Name            string
+	Scope           string
+	OwnerTeamUID    string
+	OwnerProjectUID string
+	Version         int
+	Definition      json.RawMessage
 }
 
 // UpsertWorkflowTemplate creates a template or appends a new version. The
 // definition is immutable per version; re-upserting identical bytes is a
-// no-op.
+// no-op. This legacy form leaves the owner columns empty; callers that need
+// an owner-scoped template use UpsertWorkflowTemplateScoped.
 func (s *Store) UpsertWorkflowTemplate(ctx context.Context, id, key, name, scope string, definition []byte, a Actor) (*WorkflowTemplate, error) {
+	return s.upsertWorkflowTemplate(ctx, id, key, name, scope, "", "", definition, a, false)
+}
+
+// UpsertWorkflowTemplateScoped creates or versions a template owned by a team
+// or project. global templates carry no owner; team templates require
+// ownerTeamUID and project templates require ownerProjectUID. Existing rows
+// keep their original scope and owner (only the definition and name change).
+func (s *Store) UpsertWorkflowTemplateScoped(ctx context.Context, id, key, name, scope, ownerTeamUID, ownerProjectUID string, definition []byte, a Actor) (*WorkflowTemplate, error) {
+	return s.upsertWorkflowTemplate(ctx, id, key, name, scope, ownerTeamUID, ownerProjectUID, definition, a, true)
+}
+
+func (s *Store) upsertWorkflowTemplate(ctx context.Context, id, key, name, scope, ownerTeamUID, ownerProjectUID string, definition []byte, a Actor, validateScope bool) (*WorkflowTemplate, error) {
 	if key == "" || name == "" {
 		return nil, invalidRequest("task: workflow template key and name are required")
 	}
 	if scope == "" {
 		scope = "global"
+	}
+	if validateScope {
+		switch scope {
+		case "global", "team", "project":
+		default:
+			return nil, invalidRequest("task: workflow template scope must be global, team, or project")
+		}
 	}
 	if len(definition) == 0 {
 		// Read path treats a missing definition as '{}' (COALESCE); mirror
@@ -49,12 +71,28 @@ func (s *Store) UpsertWorkflowTemplate(ctx context.Context, id, key, name, scope
 		err := tx.QueryRowContext(ctx, "SELECT current_version FROM workflow_templates WHERE template_id = ?", id).Scan(&current)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
+			if validateScope {
+				switch scope {
+				case "team":
+					if ownerTeamUID == "" {
+						return invalidRequest("task: team workflow template requires team_uid")
+					}
+					ownerProjectUID = ""
+				case "project":
+					if ownerProjectUID == "" {
+						return invalidRequest("task: project workflow template requires project_uid")
+					}
+					ownerTeamUID = ""
+				default:
+					ownerTeamUID, ownerProjectUID = "", ""
+				}
+			}
 			principal := a.ID
 			if principal == "" {
 				principal = NewID()
 			}
-			if _, err := tx.ExecContext(ctx, "INSERT INTO workflow_templates (template_id, template_key, name, scope, status, current_version, created_by_type, created_by_principal_uid, created_at, updated_at) VALUES (?, ?, ?, ?, 'draft', 1, 'system', ?, ?, ?)",
-				id, key, name, scope, principal, now, now); err != nil {
+			if _, err := tx.ExecContext(ctx, "INSERT INTO workflow_templates (template_id, template_key, name, scope, owner_team_uid, owner_project_uid, status, current_version, created_by_type, created_by_principal_uid, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'draft', 1, 'system', ?, ?, ?)",
+				id, key, name, scope, nullStr(ownerTeamUID), nullStr(ownerProjectUID), principal, now, now); err != nil {
 				return fmt.Errorf("task: insert workflow template: %w", err)
 			}
 			if err := insertTemplateVersion(ctx, tx, id, 1, definition, hash, a, now); err != nil {
@@ -88,6 +126,20 @@ func (s *Store) UpsertWorkflowTemplate(ctx context.Context, id, key, name, scope
 		return nil, err
 	}
 	return s.GetWorkflowTemplate(ctx, id, ver)
+}
+
+// GetWorkflowTemplateHeader reads one template header including its scope
+// owner, without loading a version definition.
+func (s *Store) GetWorkflowTemplateHeader(ctx context.Context, id string) (*WorkflowTemplate, error) {
+	var t WorkflowTemplate
+	if err := s.DB.QueryRowContext(ctx, "SELECT template_id, template_key, name, scope, current_version, COALESCE(owner_team_uid, ''), COALESCE(owner_project_uid, '') FROM workflow_templates WHERE template_id = ?", id).
+		Scan(&t.ID, &t.Key, &t.Name, &t.Scope, &t.Version, &t.OwnerTeamUID, &t.OwnerProjectUID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("task: get workflow template header: %w", err)
+	}
+	return &t, nil
 }
 
 func insertTemplateVersion(ctx context.Context, tx *sql.Tx, id string, version int, definition []byte, hash string, a Actor, now time.Time) error {

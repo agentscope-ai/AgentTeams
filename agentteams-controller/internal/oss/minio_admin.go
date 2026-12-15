@@ -3,14 +3,18 @@ package oss
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"strings"
 	"sync"
+	"time"
 
+	"k8s.io/apimachinery/pkg/util/cache"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/utils/keymutex"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
@@ -19,7 +23,9 @@ import (
 type MinIOAdminClient struct {
 	config     Config
 	aliasReady bool
-	policyMu   sync.Mutex
+	aliasMu    sync.Mutex
+	locks      keymutex.KeyMutex
+	recent     *cache.LRUExpireCache
 }
 
 // NewMinIOAdminClient creates a StorageAdminClient for managing MinIO users.
@@ -30,10 +36,39 @@ func NewMinIOAdminClient(cfg Config) *MinIOAdminClient {
 	if cfg.Alias == "" {
 		cfg.Alias = "agentteams"
 	}
-	return &MinIOAdminClient{config: cfg}
+	return &MinIOAdminClient{
+		config: cfg,
+		locks:  keymutex.NewHashed(32),
+		recent: cache.NewLRUExpireCache(4096),
+	}
+}
+
+type storageRefreshKey struct{}
+
+// WithStorageRefresh lets routine reconciliation reuse a recent successful
+// write. Explicit provisioning and repairs always contact storage.
+func WithStorageRefresh(ctx context.Context) context.Context {
+	return context.WithValue(ctx, storageRefreshKey{}, true)
+}
+
+// A hit never extends the window. Reapply on the next refresh after expiry
+// to repair missing users, detached policies and other out-of-band changes.
+const refreshWindow = 30 * time.Second
+
+func (c *MinIOAdminClient) unchanged(ctx context.Context, key string, digest [sha256.Size]byte) bool {
+	if ctx.Value(storageRefreshKey{}) == true {
+		if previous, ok := c.recent.Get(key); ok && previous == digest {
+			return true
+		}
+	}
+	// A failed or partially applied update makes the prior result uncertain.
+	c.recent.Remove(key)
+	return false
 }
 
 func (c *MinIOAdminClient) ensureAlias(ctx context.Context) error {
+	c.aliasMu.Lock()
+	defer c.aliasMu.Unlock()
 	if c.aliasReady || c.config.Endpoint == "" {
 		return nil
 	}
@@ -48,6 +83,13 @@ func (c *MinIOAdminClient) ensureAlias(ctx context.Context) error {
 }
 
 func (c *MinIOAdminClient) EnsureUser(ctx context.Context, username, password string) error {
+	c.locks.LockKey(username)
+	defer c.locks.UnlockKey(username)
+	digest := sha256.Sum256([]byte(password))
+	if c.unchanged(ctx, "user/"+username, digest) {
+		return nil
+	}
+	c.recent.Remove("policy/" + username)
 	if err := c.ensureAlias(ctx); err != nil {
 		return err
 	}
@@ -58,13 +100,16 @@ func (c *MinIOAdminClient) EnsureUser(ctx context.Context, username, password st
 	if err != nil && !strings.Contains(err.Error(), "already") {
 		return fmt.Errorf("ensure minio user %s: %w", username, err)
 	}
+	if err == nil {
+		c.recent.Add("user/"+username, digest, refreshWindow)
+	}
 	logger.Info("MinIO user ensured", "user", username, "alias", c.config.Alias)
 	return nil
 }
 
 func (c *MinIOAdminClient) EnsurePolicy(ctx context.Context, req PolicyRequest) error {
-	c.policyMu.Lock()
-	defer c.policyMu.Unlock()
+	c.locks.LockKey(req.WorkerName)
+	defer c.locks.UnlockKey(req.WorkerName)
 
 	if err := c.ensureAlias(ctx); err != nil {
 		return err
@@ -96,6 +141,16 @@ func (c *MinIOAdminClient) EnsurePolicy(ctx context.Context, req PolicyRequest) 
 			Resource: resources,
 		})
 	}
+	policyJSON, err := json.MarshalIndent(policy, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal policy: %w", err)
+	}
+
+	key := "policy/" + req.WorkerName
+	digest := sha256.Sum256(policyJSON)
+	if c.unchanged(ctx, key, digest) {
+		return nil
+	}
 	logger := log.FromContext(ctx)
 	logger.Info("ensuring MinIO worker policy",
 		"worker", req.WorkerName,
@@ -106,11 +161,6 @@ func (c *MinIOAdminClient) EnsurePolicy(ctx context.Context, req PolicyRequest) 
 		"listPrefixes", policyListPrefixes(policy),
 		"objectResources", policyObjectResources(policy),
 	)
-	policyJSON, err := json.MarshalIndent(policy, "", "  ")
-	if err != nil {
-		return fmt.Errorf("marshal policy: %w", err)
-	}
-
 	policyFile, err := os.CreateTemp("", "agentteams-policy-*.json")
 	if err != nil {
 		return fmt.Errorf("create policy temp file: %w", err)
@@ -131,9 +181,12 @@ func (c *MinIOAdminClient) EnsurePolicy(ctx context.Context, req PolicyRequest) 
 	logger.Info("MinIO worker policy created", "worker", req.WorkerName, "policy", policyName, "bucket", bucket)
 	if _, err := c.runMCAdmin(ctx, "policy", "attach", c.config.Alias, policyName, "--user", req.WorkerName); err != nil {
 		if !strings.Contains(strings.ToLower(err.Error()), "already attached") {
+			// A missing user can also cause an attachment failure.
+			c.recent.Remove("user/" + req.WorkerName)
 			return fmt.Errorf("attach policy %s to user %s: %w", policyName, req.WorkerName, err)
 		}
 	}
+	c.recent.Add(key, digest, refreshWindow)
 	logger.Info("MinIO worker policy attached", "worker", req.WorkerName, "policy", policyName, "bucket", bucket)
 	return nil
 }
@@ -161,6 +214,10 @@ func policyObjectResources(policy s3Policy) []string {
 }
 
 func (c *MinIOAdminClient) DeleteUser(ctx context.Context, username string) error {
+	c.locks.LockKey(username)
+	defer c.locks.UnlockKey(username)
+	c.recent.Remove("user/" + username)
+	c.recent.Remove("policy/" + username)
 	if err := c.ensureAlias(ctx); err != nil {
 		return err
 	}

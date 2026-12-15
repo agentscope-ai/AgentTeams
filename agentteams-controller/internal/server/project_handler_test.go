@@ -7077,3 +7077,118 @@ func TestGetProjectWorkflow_CutoverFallsBackOnNotFound(t *testing.T) {
 		t.Fatalf("fallback body %s != pre-change legacy body %s (volatile fields excluded)", string(aj), string(bj))
 	}
 }
+
+// TestProjectReadCutover_FailsClosedOnServiceFailure guards the ACL
+// authority contract for every service-first project read: only a service 404
+// may fall through to legacy storage. A denial is hidden as 404 and a service
+// fault is 503, and neither may be answered from the legacy team-prefix read.
+func TestProjectReadCutover_FailsClosedOnServiceFailure(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want int
+	}{
+		{name: "forbidden", err: &taskforge.StatusError{StatusCode: http.StatusForbidden}, want: http.StatusNotFound},
+		{name: "server error", err: &taskforge.StatusError{StatusCode: http.StatusInternalServerError}, want: http.StatusServiceUnavailable},
+		{name: "transport", err: errors.New("dial tcp: connection refused"), want: http.StatusServiceUnavailable},
+	}
+	for _, tc := range cases {
+		t.Run("workflow/"+tc.name, func(t *testing.T) {
+			store := ossfake.NewMemory()
+			putProject(store, "teams/alpha-team/shared/projects/w1/meta.json", map[string]any{
+				"project_id": "w1", "title": "LEGACY WORKFLOW", "status": "active", "plan_type": "dag", "team_id": "alpha-team",
+			})
+			r := &stubTaskForgeReader{projectErr: tc.err}
+			h := newProjectTestHandler(t, store, team("alpha-team"))
+			h.SetTaskForgeReader(r, "agentteams-service")
+
+			rec := httptest.NewRecorder()
+			h.GetProjectWorkflow(rec, d1WfReq("w1"))
+			if rec.Code != tc.want {
+				t.Fatalf("status=%d, want %d; body=%s", rec.Code, tc.want, rec.Body.String())
+			}
+			if strings.Contains(rec.Body.String(), "LEGACY WORKFLOW") {
+				t.Fatalf("legacy workflow leaked after service failure: %s", rec.Body.String())
+			}
+			if r.projectCalls != 1 {
+				t.Fatalf("reader calls=%d, want 1", r.projectCalls)
+			}
+			if got := rec.Header().Get("X-Workflow-Source"); got != "" {
+				t.Fatalf("X-Workflow-Source = %q, want unset", got)
+			}
+		})
+		t.Run("rooms/"+tc.name, func(t *testing.T) {
+			store := seedProjectRoomsStore(t)
+			r := &stubTaskForgeReader{roomsErr: tc.err}
+			h := newProjectTestHandler(t, store, team("alpha-team"))
+			h.SetTaskForgeReader(r, "agentteams-service")
+
+			rec := httptest.NewRecorder()
+			h.GetProjectRooms(rec, d1RoomsReq("p1"))
+			if rec.Code != tc.want {
+				t.Fatalf("status=%d, want %d; body=%s", rec.Code, tc.want, rec.Body.String())
+			}
+			if strings.Contains(rec.Body.String(), "!proj:matrix.local") {
+				t.Fatalf("legacy rooms leaked after service failure: %s", rec.Body.String())
+			}
+			if r.roomsCalls != 1 {
+				t.Fatalf("reader calls=%d, want 1", r.roomsCalls)
+			}
+		})
+		t.Run("events/"+tc.name, func(t *testing.T) {
+			store := ossfake.NewMemory()
+			putEventsProject(t, store)
+			r := &stubTaskForgeReader{eventsErr: tc.err}
+			h := newProjectTestHandler(t, store)
+			h.SetTaskForgeReader(r, "agentteams-service")
+
+			rec := doGetProjectEvents(t, h, "/api/v1/projects/p1/events")
+			if rec.Code != tc.want {
+				t.Fatalf("status=%d, want %d; body=%s", rec.Code, tc.want, rec.Body.String())
+			}
+			if strings.Contains(rec.Body.String(), "delegate_task") {
+				t.Fatalf("legacy events leaked after service failure: %s", rec.Body.String())
+			}
+			if r.eventsCalls != 1 {
+				t.Fatalf("reader calls=%d, want 1", r.eventsCalls)
+			}
+		})
+	}
+}
+
+// TestProjectReadCutover_NonMemberDeniedIsHidden pins the anti-probing
+// contract: a non-member still gets 404 whether the service hides the project
+// (403 mapped to 404) or the service does not know it (404 falls back to the
+// legacy team check, which hides the cross-team project as 404).
+func TestProjectReadCutover_NonMemberDeniedIsHidden(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{name: "service forbidden", err: &taskforge.StatusError{StatusCode: http.StatusForbidden}},
+		{name: "service not found", err: taskforge.ErrNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := ossfake.NewMemory()
+			putProject(store, "teams/beta-team/shared/projects/p2/meta.json", map[string]any{
+				"project_id": "p2", "title": "Beta", "status": "active", "plan_type": "dag", "team_id": "beta-team",
+			})
+			r := &stubTaskForgeReader{projectErr: tc.err}
+			h := newProjectTestHandler(t, store, team("beta-team"))
+			h.SetTaskForgeReader(r, "agentteams-service")
+
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/p2/workflow", nil)
+			req.SetPathValue("id", "p2")
+			req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "l2-alpha", Team: "alpha-team"})
+			rec := httptest.NewRecorder()
+			h.GetProjectWorkflow(rec, req)
+
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("status=%d, want 404 (non-member must not learn the project exists); body=%s", rec.Code, rec.Body.String())
+			}
+			if strings.Contains(rec.Body.String(), "Beta") {
+				t.Fatalf("project data leaked to non-member: %s", rec.Body.String())
+			}
+		})
+	}
+}

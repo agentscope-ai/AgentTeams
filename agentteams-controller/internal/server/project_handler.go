@@ -231,9 +231,10 @@ func (h *ProjectHandler) SetWorkflowRead(fn WorkflowReadFunc) { h.workflowRead =
 
 // TaskForgeReader serves the service-backed reads (detail cutover)
 // and the L1 room bindings (rooms cutover). The handler injects the
-// request's claims into ctx before calling; any error (including
-// ErrNotFound) means the service did not answer authoritatively and the
-// caller falls back to the legacy meta object.
+// request's claims into ctx before calling. ErrNotFound means the service
+// does not know the project/task, so the caller may fall back to the legacy
+// meta object; any other error (denial, 5xx, transport) is authoritative and
+// fails closed.
 type TaskForgeReader interface {
 	GetProjectMeta(ctx context.Context, projectUID string) ([]byte, error)
 	GetTaskMeta(ctx context.Context, taskID string) ([]byte, error)
@@ -243,8 +244,8 @@ type TaskForgeReader interface {
 	GetProjectEvents(ctx context.Context, projectUID string, limit int, cursor string) ([]byte, error)
 	// GetProjectHistory reads the service-plane lifecycle history (C①
 	// new feature). A 200 (including an honest empty list) is authoritative;
-	// any error means the service did not answer and the caller falls back to
-	// the legacy OSS history/ directory.
+	// only ErrNotFound falls back to the legacy OSS history/ directory; other
+	// errors fail closed.
 	GetProjectHistory(ctx context.Context, projectUID string) ([]byte, error)
 }
 
@@ -297,6 +298,27 @@ func writeProjectStorageError(w http.ResponseWriter, err error, status int, mess
 		return
 	}
 	httputil.WriteError(w, status, message)
+}
+
+// serviceReadMayFallBack reports whether a failed authoritative service read
+// may fall through to the legacy object store. Only a service 404 ("the
+// project/task is not in the service", including an undeployed route) keeps
+// the legacy fallback. A service denial (403) or fault (5xx / transport) must
+// fail closed: the legacy team-prefix checks are not an ACL authority and
+// must never turn a refused service read into success.
+func serviceReadMayFallBack(err error) bool {
+	return errors.Is(err, taskforge.ErrNotFound)
+}
+
+// writeServiceReadFailure answers a failed authoritative service read without
+// consulting legacy storage. A forbidden read is hidden as 404 (the same
+// anti-enumeration shape as a missing project); every other failure is 503.
+func writeServiceReadFailure(w http.ResponseWriter, err error, hidden string) {
+	if taskforge.HTTPStatus(err) == http.StatusForbidden {
+		httputil.WriteError(w, http.StatusNotFound, hidden)
+		return
+	}
+	httputil.WriteError(w, http.StatusServiceUnavailable, "service read unavailable")
 }
 
 // --- internal model (mirrors meta.json, tolerant to extra fields) ---
@@ -1212,8 +1234,9 @@ func (h *ProjectHandler) GetProjectWorkflow(w http.ResponseWriter, r *http.Reque
 	// (tasks/loop/room_id/source_room_id/plan_type/status) unmarshal onto
 	// the legacy projectMeta shape and buildWorkflow renders them exactly
 	// like the legacy snapshot path. X-Workflow-Source: service marks a
-	// service-row response; on ErrNotFound the request falls through to
-	// the legacy chain below, byte-identical to the pre-change behavior.
+	// service-row response. Only a service 404 falls through to the legacy
+	// chain below; a denial or service fault fails closed so the legacy
+	// team-prefix check cannot override the service ACL.
 	if h.taskForgeReader != nil && caller != nil {
 		ctx := taskforge.WithClaims(r.Context(), taskForgeClaims(caller, r, h.taskForgeClaimsAudience))
 		svc, rerr := h.taskForgeReader.GetProjectMeta(ctx, projectID)
@@ -1231,7 +1254,9 @@ func (h *ProjectHandler) GetProjectWorkflow(w http.ResponseWriter, r *http.Reque
 				Loop         *loopMeta         `json:"loop"`
 			}
 			if json.Unmarshal(svc, &doc) != nil {
-				slog.Warn("D1 L1 workflow cutover: undecodable service row; falling back to legacy workflow", "project", projectID)
+				slog.Warn("D1 L1 workflow cutover: undecodable service row", "project", projectID)
+				httputil.WriteError(w, http.StatusServiceUnavailable, "service read unavailable")
+				return
 			} else {
 				meta := projectMeta{
 					ProjectID:    doc.ProjectUID,
@@ -1274,8 +1299,10 @@ func (h *ProjectHandler) GetProjectWorkflow(w http.ResponseWriter, r *http.Reque
 				return
 			}
 		}
-		if !errors.Is(rerr, taskforge.ErrNotFound) {
-			slog.Warn("D1 L1 workflow cutover: service read failed; falling back to legacy workflow", "project", projectID, "err", rerr)
+		if !serviceReadMayFallBack(rerr) {
+			slog.Warn("D1 L1 workflow cutover: service read failed; failing closed", "project", projectID, "err", rerr)
+			writeServiceReadFailure(w, rerr, "project not found")
+			return
 		}
 	}
 
@@ -2614,10 +2641,10 @@ func (h *ProjectHandler) GetProjectRooms(w http.ResponseWriter, r *http.Request)
 	// L1 rooms cutover: service-first, 404-fallback-legacy (same shape
 	// as the Meta cutover). The path segment may be the project UID
 	// or the project key; the service resolves both. A service hit serves
-	// the service row body verbatim with X-Workflow-Source: service; on
-	// ErrNotFound the request falls through to the legacy chain below,
-	// which stays byte-identical to the pre-change behavior (the legacy
-	// rooms response carries no source header).
+	// the service row body verbatim with X-Workflow-Source: service. Only
+	// a service 404 falls through to the legacy chain below, which stays
+	// byte-identical to the pre-change behavior (the legacy rooms response
+	// carries no source header); a denial or service fault fails closed.
 	if h.taskForgeReader != nil && caller != nil {
 		ctx := taskforge.WithClaims(r.Context(), taskForgeClaims(caller, r, h.taskForgeClaimsAudience))
 		svc, rerr := h.taskForgeReader.GetProjectRooms(ctx, projectID)
@@ -2630,8 +2657,10 @@ func (h *ProjectHandler) GetProjectRooms(w http.ResponseWriter, r *http.Request)
 			_, _ = w.Write(svc)
 			return
 		}
-		if !errors.Is(rerr, taskforge.ErrNotFound) {
-			slog.Warn("D1 L1 rooms cutover: service read failed; falling back to legacy rooms", "project", projectID, "err", rerr)
+		if !serviceReadMayFallBack(rerr) {
+			slog.Warn("D1 L1 rooms cutover: service read failed; failing closed", "project", projectID, "err", rerr)
+			writeServiceReadFailure(w, rerr, "project not found")
+			return
 		}
 	}
 
@@ -3171,9 +3200,10 @@ func (h *ProjectHandler) GetProjectHistory(w http.ResponseWriter, r *http.Reques
 	// Service-plane history cutover (C① new feature): when configured and the
 	// caller is authenticated, the service is authoritative. A 200 response —
 	// including the honest empty list a pre-feature project answers — is served
-	// verbatim. A transport error or non-2xx status falls through to the legacy
-	// OSS history/ directory below (byte-identical pre-change behavior), so a
-	// service outage never turns a readable project into a failure.
+	// verbatim. Only a service 404 falls through to the legacy OSS history/
+	// directory below (byte-identical pre-change behavior); a denial or
+	// service fault fails closed so legacy storage cannot override the
+	// service ACL.
 	if h.taskForgeReader != nil && caller != nil {
 		ctx := taskforge.WithClaims(r.Context(), taskForgeClaims(caller, r, h.taskForgeClaimsAudience))
 		svc, rerr := h.taskForgeReader.GetProjectHistory(ctx, projectID)
@@ -3184,8 +3214,11 @@ func (h *ProjectHandler) GetProjectHistory(w http.ResponseWriter, r *http.Reques
 			_, _ = w.Write(svc)
 			return
 		}
-		slog.Warn("project history cutover: service did not answer authoritatively; falling back to OSS",
-			"project", projectID, "err", rerr)
+		if !serviceReadMayFallBack(rerr) {
+			slog.Warn("project history cutover: service read failed; failing closed", "project", projectID, "err", rerr)
+			writeServiceReadFailure(w, rerr, "project not found")
+			return
+		}
 	}
 
 	historyPrefix := strings.TrimSuffix(match.key, "meta.json") + "history/"
@@ -3479,11 +3512,12 @@ func (h *ProjectHandler) GetProjectEvents(w http.ResponseWriter, r *http.Request
 	// shape as the L1 rooms cutover in GetProjectRooms). A
 	// service-plane project (uid unknown to the local plane) is served
 	// from the service's task_events ledger in this endpoint's
-	// response shape, with X-Workflow-Source: service; on ErrNotFound
-	// the legacy chain below stays byte-identical to pre-change
-	// behavior. Only the default task-transition family is cut over:
-	// the control_action family is local-plane semantics (derived from
-	// the project meta) and has no service-plane equivalent.
+	// response shape, with X-Workflow-Source: service. Only a service 404
+	// falls through to the legacy chain below; a denial or service fault
+	// fails closed instead of reopening the legacy team-prefix read. Only
+	// the default task-transition family is cut over: the control_action
+	// family is local-plane semantics (derived from the project meta) and
+	// has no service-plane equivalent.
 	if h.taskForgeReader == nil {
 		slog.Warn("D1 L1 events: taskForge reader is nil; serving legacy events", "project", projectID)
 	}
@@ -3510,7 +3544,11 @@ func (h *ProjectHandler) GetProjectEvents(w http.ResponseWriter, r *http.Request
 			_, _ = w.Write(svc)
 			return
 		}
-		slog.Warn("D1 L1 events: service read returned error; falling back to legacy events", "project", projectID, "err", rerr, "notFound", errors.Is(rerr, taskforge.ErrNotFound))
+		if !serviceReadMayFallBack(rerr) {
+			slog.Warn("D1 L1 events: service read failed; failing closed", "project", projectID, "err", rerr)
+			writeServiceReadFailure(w, rerr, "project not found")
+			return
+		}
 	}
 
 	prefixes, crToEffective, err := h.teamProjectPrefixes(r.Context())
@@ -4073,10 +4111,10 @@ func (h *ProjectHandler) GetProjectMeta(w http.ResponseWriter, r *http.Request) 
 	}
 	// Meta cutover: the service row is authoritative when the reader is
 	// installed and the caller is authenticated. The service enforces its own
-	// project read gate on the claims (denied reads of existing projects stay
-	// 403; hidden ones 404), so trying it first does not bypass hiding.
-	// A 404/5xx falls back to the legacy OSS meta below, where the legacy
-	// access checks re-apply. X-Workflow-Source reports which source served.
+	// project read gate on the claims, so trying it first does not bypass
+	// hiding. Only a service 404 falls back to the legacy OSS meta below,
+	// where the legacy access checks re-apply; a denial or service fault
+	// fails closed instead. X-Workflow-Source reports which source served.
 	metaSource := false
 	if h.taskForgeReader != nil {
 		if caller := authpkg.CallerFromContext(r.Context()); caller != nil {
@@ -4091,8 +4129,10 @@ func (h *ProjectHandler) GetProjectMeta(w http.ResponseWriter, r *http.Request) 
 				_, _ = w.Write(svc)
 				return
 			}
-			if !errors.Is(rerr, taskforge.ErrNotFound) {
-				slog.Warn("U4-3 meta cutover: service read failed; falling back to OSS meta", "project", projectID, "err", rerr)
+			if !serviceReadMayFallBack(rerr) {
+				slog.Warn("U4-3 meta cutover: service read failed; failing closed", "project", projectID, "err", rerr)
+				writeServiceReadFailure(w, rerr, "project not found")
+				return
 			}
 			metaSource = true
 		}

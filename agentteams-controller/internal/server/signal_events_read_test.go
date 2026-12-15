@@ -14,6 +14,7 @@ import (
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss/ossfake"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskforge"
 )
 
 func putSignalEvent(t *testing.T, store *ossfake.Memory, key string, ev signalEvent) {
@@ -301,5 +302,38 @@ func TestSignalEventOccurredAtNormalized(t *testing.T) {
 		if times[i-1].After(times[i]) {
 			t.Fatalf("string order %v disagrees with chronological order", sorted)
 		}
+	}
+}
+
+func TestGetProjectSignalEvents_ServiceFailureFailsClosed(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want int
+	}{
+		{name: "forbidden hides as 404", err: &taskforge.StatusError{StatusCode: http.StatusForbidden}, want: http.StatusNotFound},
+		{name: "server error is 503", err: &taskforge.StatusError{StatusCode: http.StatusInternalServerError}, want: http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, h := seedSignalProject(t)
+			dir := "teams/alpha-team/shared/events/alpha-team/"
+			putSignalEvent(t, store, dir+"ev_p1.json", signalTrackerEvent(
+				"ev_p1", "", "teams/alpha-team/shared/projects/p1/meta.json",
+				"SIG-DECISION", "2026-10-24T10:00:00Z",
+			))
+			r := &stubTaskForgeReader{eventsErr: tc.err}
+			h.SetTaskForgeReader(r, "agentteams-service")
+
+			rec := getSignalEvents(t, h, "p1", "")
+			if rec.Code != tc.want {
+				t.Fatalf("status=%d, want %d; body=%s", rec.Code, tc.want, rec.Body.String())
+			}
+			if strings.Contains(rec.Body.String(), "ev_p1") {
+				t.Fatalf("legacy signal events leaked after service failure: %s", rec.Body.String())
+			}
+			if r.eventsCalls != 1 {
+				t.Fatalf("reader calls=%d, want 1", r.eventsCalls)
+			}
+		})
 	}
 }

@@ -14,6 +14,7 @@ import (
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss/ossfake"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskforge"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
@@ -213,5 +214,43 @@ func TestGetProjectHistory_TeamLeaderCrossTeamDenied(t *testing.T) {
 
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status=%d, want 404 for cross-team access", rec.Code)
+	}
+}
+
+func TestGetProjectHistory_ServiceFailureFailsClosed(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want int
+	}{
+		{name: "forbidden hides as 404", err: &taskforge.StatusError{StatusCode: http.StatusForbidden}, want: http.StatusNotFound},
+		{name: "server error is 503", err: &taskforge.StatusError{StatusCode: http.StatusInternalServerError}, want: http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := ossfake.NewMemory()
+			putProject(store, "teams/alpha-team/shared/projects/p1/meta.json", map[string]any{
+				"project_id": "p1", "title": "Alpha", "status": "active", "plan_type": "dag", "team_id": "alpha-team",
+			})
+			putHistorySnapshot(store, "teams/alpha-team/shared/projects/p1/", "1723785123456789010", `{"status":"active"}`)
+			h := newHistoryTestHandler(t, store, team("alpha-team"))
+			r := &stubTaskForgeReader{historyErr: tc.err}
+			h.SetTaskForgeReader(r, "agentteams-service")
+
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/p1/history", nil)
+			req.SetPathValue("id", "p1")
+			req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
+			rec := httptest.NewRecorder()
+			h.GetProjectHistory(rec, req)
+
+			if rec.Code != tc.want {
+				t.Fatalf("status=%d, want %d; body=%s", rec.Code, tc.want, rec.Body.String())
+			}
+			if strings.Contains(rec.Body.String(), "1723785123456789010") {
+				t.Fatalf("legacy history leaked after service failure: %s", rec.Body.String())
+			}
+			if r.historyCalls != 1 {
+				t.Fatalf("reader calls=%d, want 1", r.historyCalls)
+			}
+		})
 	}
 }

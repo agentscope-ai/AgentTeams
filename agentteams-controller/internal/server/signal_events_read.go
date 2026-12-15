@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"regexp"
@@ -94,11 +95,11 @@ func decodeSignalCursor(raw string) (string, string, bool) {
 // response shape as SIG-TASK rows (source origin service_task_events). The
 // mapping is a read-side projection of authoritative rows, not a synthetic
 // write path.
-func (h *ProjectHandler) serviceSignalEvents(r *http.Request, caller *authpkg.CallerIdentity, projectID string, limit int, typeFilter map[string]bool, taskFilter string, since string, sinceTime time.Time) []signalEvent {
+func (h *ProjectHandler) serviceSignalEvents(r *http.Request, caller *authpkg.CallerIdentity, projectID string, limit int, typeFilter map[string]bool, taskFilter string, since string, sinceTime time.Time) ([]signalEvent, error) {
 	ctx := taskforge.WithClaims(r.Context(), taskForgeClaims(caller, r, h.taskForgeClaimsAudience))
 	raw, rerr := h.taskForgeReader.GetProjectEvents(ctx, projectID, 199, "")
 	if rerr != nil {
-		return nil
+		return nil, rerr
 	}
 	var feed struct {
 		Events []struct {
@@ -112,10 +113,10 @@ func (h *ProjectHandler) serviceSignalEvents(r *http.Request, caller *authpkg.Ca
 		} `json:"events"`
 	}
 	if json.Unmarshal(raw, &feed) != nil {
-		return nil
+		return nil, fmt.Errorf("service signal events: invalid feed")
 	}
 	if typeFilter != nil && len(typeFilter) > 0 && !typeFilter["SIG-TASK"] {
-		return nil
+		return nil, nil
 	}
 	out := make([]signalEvent, 0, len(feed.Events))
 	for _, row := range feed.Events {
@@ -142,7 +143,7 @@ func (h *ProjectHandler) serviceSignalEvents(r *http.Request, caller *authpkg.Ca
 		})
 	}
 	_ = limit
-	return out
+	return out, nil
 }
 
 func (h *ProjectHandler) GetProjectSignalEvents(w http.ResponseWriter, r *http.Request) {
@@ -308,7 +309,13 @@ func (h *ProjectHandler) GetProjectSignalEvents(w http.ResponseWriter, r *http.R
 	// service task_events feed; expose them as SIG-TASK rows so the signal
 	// surface is not silently empty on cutover projects.
 	if h.taskForgeReader != nil && caller != nil {
-		events = append(events, h.serviceSignalEvents(r, caller, projectID, limit, typeFilter, taskFilter, since, sinceTime)...)
+		svcEvents, serr := h.serviceSignalEvents(r, caller, projectID, limit, typeFilter, taskFilter, since, sinceTime)
+		if serr != nil && !serviceReadMayFallBack(serr) {
+			slog.Warn("signal events: service read failed; failing closed", "project", projectID, "err", serr)
+			writeServiceReadFailure(w, serr, "project not found")
+			return
+		}
+		events = append(events, svcEvents...)
 	}
 
 	// Lexicographic order is chronological on purpose: both emitters

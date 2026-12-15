@@ -190,7 +190,14 @@ func aclRequestMatches(before *ProjectACLDetail, upd ACLUpdate) bool {
 // effective role is re-derived from the locked ACL rows: non-members are
 // hidden, members below admin are refused, an admin cannot change existing
 // owner/admin rows or add an owner, and a project that already has an owner
-// must keep one.
+// must keep one. A resulting ACL owner is mirrored into
+// projects.owner_type/owner_id in the same transaction; an ownerless legacy
+// project keeps its existing project-row values.
+//
+// Owner-human validation is intentionally not enforced here: ACLMember has no
+// principal_type, and the service's Human projection does not yet map
+// controller Human identities to principal_uid. Enforce owner_must_be_human
+// once that mapping is available.
 func (s *Store) ReplaceProjectACL(ctx context.Context, projectUID string, upd ACLUpdate, a Actor, c Caller, expectedETag string) (*ProjectACLDetail, error) {
 	owners := 0
 	for i := range upd.Members {
@@ -265,10 +272,19 @@ func (s *Store) ReplaceProjectACL(ctx context.Context, projectUID string, upd AC
 				return fmt.Errorf("task: acl team %q: %w", tm.TeamUID, err)
 			}
 		}
+		newOwner := aclOwnerUID(upd.Members)
+		if newOwner != "" {
+			if _, err := tx.ExecContext(ctx, "UPDATE projects SET owner_type = 'human', owner_id = ?, updated_at = ? WHERE project_uid = ?", newOwner, now, projectUID); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.ExecContext(ctx, "UPDATE projects SET acl_version = acl_version + 1, updated_at = ? WHERE project_uid = ?", now, projectUID); err != nil {
 			return err
 		}
 		after := ProjectACLDetail{ProjectUID: projectUID, OwnerType: before.OwnerType, OwnerID: before.OwnerID, OwnerTeamID: before.OwnerTeamID, ACLVersion: before.ACLVersion + 1}
+		if newOwner != "" {
+			after.OwnerType, after.OwnerID = "human", newOwner
+		}
 		if upd.OwnerTeamID != nil {
 			after.OwnerTeamID = *upd.OwnerTeamID
 		}
@@ -314,6 +330,15 @@ func aclOwnerCount(members []ACLMember) int {
 		}
 	}
 	return n
+}
+
+func aclOwnerUID(members []ACLMember) string {
+	for _, m := range members {
+		if canonicalRole(m.Role) == "owner" {
+			return m.PrincipalUID
+		}
+	}
+	return ""
 }
 
 // guardProjectACLReplacement enforces the owner/admin invariants against the

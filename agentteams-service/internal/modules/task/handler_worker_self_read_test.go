@@ -341,7 +341,10 @@ func TestTaskListWorkerTeamFilterWithoutACLReturnsOwn(t *testing.T) {
 	}
 }
 
-func TestTaskListWorkerTeamFilterMismatchStillForbidden(t *testing.T) {
+// TestTaskListWorkerCrossTeamFilterHidden pins D11/21 decision 3: a Worker
+// filtering the task list to a team it does not belong to gets the same
+// hidden 404 as a missing team, so team existence is not probeable.
+func TestTaskListWorkerCrossTeamFilterHidden(t *testing.T) {
 	db, _, err := sqlmock.New()
 	if err != nil {
 		t.Fatal(err)
@@ -353,8 +356,11 @@ func TestTaskListWorkerTeamFilterMismatchStillForbidden(t *testing.T) {
 
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, taskListRequest("?team_id=team-other", "worker", "w1", "team-1"))
-	if w.Code != http.StatusForbidden {
+	if w.Code != http.StatusNotFound {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if w.Header().Get("X-Atf-ACL-Hidden") != "1" {
+		t.Fatalf("missing ACL-hidden marker: headers=%v", w.Header())
 	}
 }
 

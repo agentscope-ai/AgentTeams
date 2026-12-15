@@ -177,6 +177,34 @@ var actionRoutes = map[Action]bool{
 	ActionComplete: true,
 }
 
+// workerDeniedTaskCommands are the task commands the 13/21 §4.2 action
+// permission table reserves for humans and leaders. A Worker may still
+// prepare, claim, submit and block its work; assignment changes, accept,
+// reject, complete and cancel are not Worker actions.
+var workerDeniedTaskCommands = map[string]bool{
+	"assign":   true,
+	"reassign": true,
+	"accept":   true,
+	"reject":   true,
+	"complete": true,
+	"cancel":   true,
+}
+
+// workerTaskCommandAllowed applies the action-role boundary: only a Worker
+// is barred from the human/leader commands, and all other actor types keep
+// their existing project-ACL authorization.
+func workerTaskCommandAllowed(actorType, command string) bool {
+	return actorType != "worker" || !workerDeniedTaskCommands[command]
+}
+
+// workerTaskCreateAllowed applies 13/21 §4.2's task:create requirement. The
+// capability is not represented in the service claims or the project ACL,
+// so Worker creation fails closed rather than treating project write as an
+// implicit task:create grant.
+func workerTaskCreateAllowed(actorType string) bool {
+	return actorType != "worker"
+}
+
 type taskView struct {
 	ID                string          `json:"id"`
 	ProjectUID        string          `json:"project_uid"`
@@ -279,10 +307,22 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 			// an unfiltered task listing stays admin-only.
 			if !caller.IsAdmin() {
 				if teamID == "" || caller.TeamUID == "" {
+					// D11 Worker cross-team visibility: a filtered list for
+					// a team the Worker does not belong to is hidden like a
+					// missing resource, while an unfiltered Worker list
+					// keeps A1's 403.
+					if workerList && teamID != "" {
+						writeTaskError(w, ErrACLHidden)
+						return
+					}
 					writeTaskError(w, ErrForbidden)
 					return
 				}
 				if !h.Store.TeamRefsEquivalent(r.Context(), caller.TeamUID, teamID) {
+					if workerList {
+						writeTaskError(w, ErrACLHidden)
+						return
+					}
 					writeTaskError(w, ErrForbidden)
 					return
 				}
@@ -495,7 +535,8 @@ func (h *Handler) transition(w http.ResponseWriter, r *http.Request, action Acti
 		writeTaskError(w, err)
 		return
 	}
-	if action == ActionCancel && actorOf(r).Type == "worker" {
+	actor := actorOf(r)
+	if !workerTaskCommandAllowed(actor.Type, string(action)) {
 		writeTaskError(w, ErrForbidden)
 		return
 	}
@@ -521,7 +562,7 @@ func (h *Handler) transition(w http.ResponseWriter, r *http.Request, action Acti
 	if body.Unblock != nil {
 		ops.UnblockKind, ops.UnblockRef, ops.UnblockAt = body.Unblock.Kind, body.Unblock.RefID, body.Unblock.ReadyAt
 	}
-	t, err := h.Store.Transition(r.Context(), r.PathValue("id"), action, actorOf(r), ops)
+	t, err := h.Store.Transition(r.Context(), r.PathValue("id"), action, actor, ops)
 	if err != nil {
 		writeTaskError(w, err)
 		return

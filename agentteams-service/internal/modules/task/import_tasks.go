@@ -57,6 +57,10 @@ func (s *Store) importProjectTasks(ctx context.Context, projectUID string, legac
 	}
 	tasks := legacyTasks(legacy)
 	rep := &TaskImportReport{}
+	var attr legacyProjectAttribution
+	if ensure {
+		attr = s.legacyProjectAttribution(ctx, legacy)
+	}
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
 		now := s.now()
 		projectKey := legacyProjectKey(legacy)
@@ -70,7 +74,7 @@ func (s *Store) importProjectTasks(ctx context.Context, projectUID string, legac
 			// global images, hence the COALESCE in projectColumns).
 			ownerScope, ownerTeamID := legacyOwnerScope(legacy)
 			var err error
-			uid, err = s.ensureProjectRow(ctx, tx, projectUID, projectKey, fallback(metaString(legacy, "title"), projectKey), ownerScope, ownerTeamID, batchID, now)
+			uid, err = s.ensureProjectRow(ctx, tx, projectUID, projectKey, fallback(metaString(legacy, "title"), projectKey), ownerScope, ownerTeamID, batchID, attr, now)
 			if err != nil {
 				return err
 			}
@@ -86,10 +90,19 @@ func (s *Store) importProjectTasks(ctx context.Context, projectUID string, legac
 			seen[id] = true
 			rep.Tasks++
 			status := MapLegacyStatus(metaString(lt, "status"))
-			meta, _ := json.Marshal(map[string]any{
+			taskMeta := map[string]any{
 				"legacy_status": metaString(lt, "status"),
 				"legacy_source": "imported",
-			})
+			}
+			roomRaw := metaString(lt, "room_id")
+			if roomRaw == "" {
+				roomRaw = metaString(lt, "roomId")
+			}
+			if roomRaw != "" {
+				taskMeta["legacy_room_id"] = roomRaw
+			}
+			meta, _ := json.Marshal(taskMeta)
+			originRoomID := normalizeLegacyRoomID(roomRaw)
 			// #1640 hierarchy: a converted legacy image (see
 			// scripts/migrate-task-hierarchy.py) carries parent_task_id on the
 			// subtasks; keep it so the DB copy matches the file-backed tree.
@@ -97,8 +110,8 @@ func (s *Store) importProjectTasks(ctx context.Context, projectUID string, legac
 			if parentTaskID == "" {
 				parentTaskID = metaString(lt, "parentTaskId")
 			}
-			res, err := tx.ExecContext(ctx, "INSERT IGNORE INTO tasks (id, project_uid, parent_task_id, title, status, priority, assignee_type, assignee_id, creator_type, version, metadata_json, workflow_instance_id, workflow_node_key, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 3, 'worker', ?, 'imported', 1, ?, ?, ?, ?, ?)",
-				id, uid, nullStr(parentTaskID), fallback(metaString(lt, "title"), id), string(status), nullStr(metaString(lt, "assigned_to")), meta, nullStr(workflowInstanceID), id, now, now)
+			res, err := tx.ExecContext(ctx, "INSERT IGNORE INTO tasks (id, project_uid, parent_task_id, title, status, priority, assignee_type, assignee_id, creator_type, origin_room_id, version, metadata_json, workflow_instance_id, workflow_node_key, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 3, 'worker', ?, 'imported', ?, 1, ?, ?, ?, ?, ?)",
+				id, uid, nullStr(parentTaskID), fallback(metaString(lt, "title"), id), string(status), nullStr(metaString(lt, "assigned_to")), nullStr(originRoomID), meta, nullStr(workflowInstanceID), id, now, now)
 			if err != nil {
 				return fmt.Errorf("task: import task %q: %w", id, err)
 			}

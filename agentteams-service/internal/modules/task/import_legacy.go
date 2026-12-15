@@ -715,15 +715,15 @@ func (s *Store) lookupProjectRow(ctx context.Context, tx *sql.Tx, ownerScope, ow
 // that made SeekDB return 1062 for corpus dual-write pairs is gone. A
 // plain INSERT is used when the row is absent; a concurrent 1062 race is
 // re-read and treated as the existing-row case.
-func (s *Store) ensureProjectRow(ctx context.Context, tx *sql.Tx, projectUID, projectKey, title, ownerScope, ownerTeamID, batchID string, now time.Time) (string, error) {
+func (s *Store) ensureProjectRow(ctx context.Context, tx *sql.Tx, projectUID, projectKey, title, ownerScope, ownerTeamID, batchID string, attr legacyProjectAttribution, now time.Time) (string, error) {
 	uid, _, _, found, err := s.lookupProjectRow(ctx, tx, ownerScope, ownerTeamID, projectKey)
 	if err != nil {
 		return "", fmt.Errorf("task: ensure project %q lookup: %w", projectKey, err)
 	}
 	if !found {
 		_, err := tx.ExecContext(ctx,
-			"INSERT INTO projects (project_uid, project_key, owner_scope, owner_team_id, name, status, version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'active', 1, ?, ?)",
-			projectUID, projectKey, ownerScope, nullStr(ownerTeamID), title, now, now)
+			"INSERT INTO projects (project_uid, project_key, owner_scope, owner_team_id, name, status, owner_type, owner_id, created_by_type, created_by_id, version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, 1, ?, ?)",
+			projectUID, projectKey, ownerScope, nullStr(ownerTeamID), title, nullStr(attr.OwnerType), nullStr(attr.OwnerID), nullStr(attr.CreatedByType), nullStr(attr.CreatedByID), now, now)
 		if err == nil {
 			uid = projectUID
 		} else if !isDuplicateKey(err) {
@@ -756,6 +756,23 @@ func (s *Store) ensureProjectRow(ctx context.Context, tx *sql.Tx, projectUID, pr
 	}
 	if _, err := tx.ExecContext(ctx, "UPDATE projects SET name = ?, updated_at = ? WHERE project_uid = ?", title, now, uid); err != nil {
 		return "", fmt.Errorf("task: ensure project %q refresh: %w", projectKey, err)
+	}
+	// Attribution is fill-only: a live row's existing owner/creator wins.
+	// The one repair allowed is an earlier import that could not resolve the
+	// requester ("unknown") now resolving to a confirmed Human.
+	if attr.OwnerType != "" {
+		if _, err := tx.ExecContext(ctx,
+			"UPDATE projects SET owner_type = ?, owner_id = ? WHERE project_uid = ? AND (owner_type IS NULL OR owner_type = '' OR (owner_type = 'unknown' AND ? = 'human'))",
+			attr.OwnerType, attr.OwnerID, uid, attr.OwnerType); err != nil {
+			return "", fmt.Errorf("task: ensure project %q owner attribution: %w", projectKey, err)
+		}
+	}
+	if attr.CreatedByType != "" {
+		if _, err := tx.ExecContext(ctx,
+			"UPDATE projects SET created_by_type = ?, created_by_id = ? WHERE project_uid = ? AND (created_by_type IS NULL OR created_by_type = '')",
+			attr.CreatedByType, attr.CreatedByID, uid); err != nil {
+			return "", fmt.Errorf("task: ensure project %q created_by attribution: %w", projectKey, err)
+		}
 	}
 	// The alias always points at the converged (live) uid — a second writer
 	// never redirects the key to its own fresh uid (the dangling-alias bug

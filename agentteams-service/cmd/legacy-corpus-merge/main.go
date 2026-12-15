@@ -25,15 +25,18 @@ import (
 )
 
 type importResult struct {
-	ProjectID string   `json:"project_id"`
-	OK        bool     `json:"ok"`
-	Error     string   `json:"error,omitempty"`
-	Tasks     int      `json:"tasks"`
-	Inserted  int      `json:"inserted"`
-	Existing  int      `json:"existing"`
-	Skipped   int      `json:"skipped"`
-	Conflicts int      `json:"conflicts"`
-	Codes     []string `json:"validation_codes,omitempty"`
+	ProjectID     string   `json:"project_id"`
+	OK            bool     `json:"ok"`
+	Error         string   `json:"error,omitempty"`
+	Tasks         int      `json:"tasks"`
+	Inserted      int      `json:"inserted"`
+	Existing      int      `json:"existing"`
+	Skipped       int      `json:"skipped"`
+	Conflicts     int      `json:"conflicts"`
+	RoomsBound    int      `json:"rooms_bound,omitempty"`
+	RoomConflicts int      `json:"room_conflicts,omitempty"`
+	RoomsSkipped  int      `json:"rooms_skipped,omitempty"`
+	Codes         []string `json:"validation_codes,omitempty"`
 }
 
 func main() {
@@ -46,17 +49,18 @@ func main() {
 		os.Exit(2)
 	}
 	opsDSN, workDSN := os.Getenv("AGENTTEAMS_SERVICE_OPS_DSN"), os.Getenv("AGENTTEAMS_SERVICE_WORK_DSN")
+	resDSN := os.Getenv("AGENTTEAMS_SERVICE_RES_DSN")
 	if workDSN == "" || opsDSN == "" {
 		fmt.Fprintln(os.Stderr, "legacy-corpus-merge: AGENTTEAMS_SERVICE_WORK_DSN and AGENTTEAMS_SERVICE_OPS_DSN are required")
 		os.Exit(2)
 	}
+	if resDSN == "" {
+		fmt.Fprintln(os.Stderr, "legacy-corpus-merge: AGENTTEAMS_SERVICE_RES_DSN is required (project_rooms bindings and human requester resolution)")
+		os.Exit(2)
+	}
 	ctx := context.Background()
 	if *migrate {
-		resDSN, cfgDSN := os.Getenv("AGENTTEAMS_SERVICE_RES_DSN"), os.Getenv("AGENTTEAMS_SERVICE_CFG_DSN")
-		if resDSN == "" {
-			fmt.Fprintln(os.Stderr, "legacy-corpus-merge: -migrate needs AGENTTEAMS_SERVICE_RES_DSN")
-			os.Exit(2)
-		}
+		cfgDSN := os.Getenv("AGENTTEAMS_SERVICE_CFG_DSN")
 		lg, err := klog.New("error", io.Discard)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "legacy-corpus-merge: logger: ", err)
@@ -80,6 +84,12 @@ func main() {
 		os.Exit(1)
 	}
 	defer ops.Close()
+	res, err := db.Open(ctx, resDSN)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "legacy-corpus-merge: open res: ", err)
+		os.Exit(1)
+	}
+	defer res.Close()
 
 	discovery, images, err := task.LoadLegacyCorpus(*corpus)
 	if err != nil {
@@ -92,10 +102,18 @@ func main() {
 
 	s := task.NewStore(work)
 	s.Ops = ops
+	// 12-13 §5/13-28 §7.6: import projects and project/task room bindings in
+	// the same run. Without Res the room projection is silently skipped, so
+	// the offline path must open it exactly like the HTTP import path.
+	s.Res = res
+	if schema, err := db.SchemaOf(resDSN); err == nil {
+		s.ResSchema = schema
+	}
 	s.Now = time.Now
 	actor := task.Actor{Type: "system", ID: "legacy-corpus-merge"}
 	results := make([]importResult, 0, len(images))
 	imported, failed, inserted, skipped, conflicts := 0, 0, 0, 0, 0
+	roomsBound, roomConflicts, roomsSkipped := 0, 0, 0
 	for _, img := range images {
 		uid := task.NewID()
 		rep, err := s.ImportLegacyProject(ctx, task.LegacyImportRequest{Path: img.ProjectID, ProjectUID: uid, Meta: img.Merged}, actor)
@@ -120,11 +138,18 @@ func main() {
 				res.Codes = append(res.Codes, ve.Code)
 			}
 		}
+		if rep.Rooms != nil {
+			res.RoomsBound, res.RoomConflicts, res.RoomsSkipped = rep.Rooms.Bound, rep.Rooms.Conflicts, rep.Rooms.Skipped
+			roomsBound += rep.Rooms.Bound
+			roomConflicts += rep.Rooms.Conflicts
+			roomsSkipped += rep.Rooms.Skipped
+		}
 		results = append(results, res)
 	}
 	summary := map[string]any{
 		"corpus": *corpus, "discovery": discovery, "imported": imported, "failed": failed,
 		"tasks_inserted": inserted, "tasks_skipped": skipped, "conflicts": conflicts, "results": results,
+		"rooms_bound": roomsBound, "room_conflicts": roomConflicts, "rooms_skipped": roomsSkipped,
 	}
 	fmt.Printf("imported=%d/%d failed=%d tasks_inserted=%d skipped=%d conflicts=%d\n", imported, len(images), failed, inserted, skipped, conflicts)
 	if *report != "" {

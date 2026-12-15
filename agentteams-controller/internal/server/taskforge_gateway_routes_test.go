@@ -141,7 +141,7 @@ func TestTaskForgeClaimsDerivation(t *testing.T) {
 		{"worker username fallback", &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "u1"}, taskforge.ActorWorker, "u1", ""},
 		{"human matrix fallback", &authpkg.CallerIdentity{Role: authpkg.RoleHuman, MatrixUserID: "@h:matrix"}, taskforge.ActorHuman, "@h:matrix", ""},
 		{"L2 single-team human scoped", &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "l2", Teams: []string{"team-a"}}, taskforge.ActorHuman, "l2", "team-a"},
-		{"L2 multi-team human unscoped", &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "l2m", Teams: []string{"team-a", "team-b"}}, taskforge.ActorHuman, "l2m", ""},
+		{"L2 multi-team human scoped", &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "l2m", Teams: []string{"team-a", "team-b"}}, taskforge.ActorHuman, "l2m", "team-a,team-b"},
 		{"L2 pre-filled Team wins", &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "l2x", Team: "explicit", Teams: []string{"other"}}, taskforge.ActorHuman, "l2x", "explicit"},
 	}
 	for _, tc := range cases {

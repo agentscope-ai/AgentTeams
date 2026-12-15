@@ -30,9 +30,21 @@ func (h *Handler) publishEvent(w http.ResponseWriter, r *http.Request) {
 		writeTaskError(w, err)
 		return
 	}
-	if tid := strings.TrimSpace(body.TaskID); tid != "" {
-		if _, err := h.Store.Get(r.Context(), tid); err != nil {
+	caller := CallerFromRequest(r)
+	if h.ACL != nil && !caller.IsAdmin() {
+		if err := h.ACL.Authorize(r.Context(), body.ProjectUID, caller, true); err != nil {
 			writeTaskError(w, err)
+			return
+		}
+	}
+	if tid := strings.TrimSpace(body.TaskID); tid != "" {
+		task, err := h.Store.Get(r.Context(), tid)
+		if err != nil {
+			writeTaskError(w, err)
+			return
+		}
+		if task.ProjectUID != body.ProjectUID {
+			writeTaskError(w, ErrNotFound)
 			return
 		}
 	}

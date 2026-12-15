@@ -106,6 +106,14 @@ func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// 13/21 §4.2 allows a Worker to create a task only with the project
+	// task:create capability. That capability has no service claims or ACL
+	// representation, so Worker creation is refused before it can create a
+	// standalone project or attach a task to a project.
+	if !workerTaskCreateAllowed(CallerFromRequest(r).ActorType) {
+		writeTaskError(w, ErrForbidden)
+		return
+	}
 	// rooms: resolve the task origin room from the explicit field or
 	// the legacy protocol meta.json residual shapes.
 	roomID := resolveTaskOriginRoom(body.RoomID, body.MetadataJSON)
@@ -255,6 +263,10 @@ func (h *Handler) reassign(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := h.authorizeTask(r.Context(), r, r.PathValue("id"), true); err != nil {
 		writeTaskError(w, err)
+		return
+	}
+	if !workerTaskCommandAllowed(CallerFromRequest(r).ActorType, "reassign") {
+		writeTaskError(w, ErrForbidden)
 		return
 	}
 	t, err := h.Store.ReassignTask(r.Context(), r.PathValue("id"), body.AssigneeType, body.AssigneeID, or, actorOf(r))

@@ -757,6 +757,12 @@ func writeTaskError(w http.ResponseWriter, err error) {
 		status, code = http.StatusBadRequest, "invalid_acl"
 	case errors.Is(err, ErrACLPreconditionFailed):
 		status, code = http.StatusPreconditionFailed, "acl_precondition_failed"
+	case errors.Is(err, ErrACLNotAdmin):
+		status, code = http.StatusForbidden, "not_project_admin"
+	case errors.Is(err, ErrACLCannotManagePeerAdmin):
+		status, code = http.StatusForbidden, "cannot_manage_peer_admin"
+	case errors.Is(err, ErrACLLastOwner):
+		status, code = http.StatusConflict, "last_owner"
 	case errors.Is(err, ErrSelfReview):
 		status, code = http.StatusForbidden, "self_review_forbidden"
 	case errors.Is(err, ErrReviewMissing):

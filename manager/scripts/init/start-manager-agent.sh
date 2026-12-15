@@ -1130,7 +1130,7 @@ if [ -n "${AGENTTEAMS_GITHUB_TOKEN}" ] && [ "${AGENTTEAMS_RUNTIME}" != "aliyun" 
     if [ ! -f "${HOME}/config/mcporter.json" ]; then
         log "Auto-generating Manager mcporter config for GitHub MCP (AGENTTEAMS_GITHUB_TOKEN set)..."
         bash /opt/agentteams/agent/skills/mcp-server-management/scripts/setup-mcp-server.sh \
-            github "${AGENTTEAMS_GITHUB_TOKEN}" 2>&1 | while IFS= read -r line; do log "  [setup-mcp] ${line}"; done || \
+            github --credential-file - <<<"${AGENTTEAMS_GITHUB_TOKEN}" 2>&1 | while IFS= read -r line; do log "  [setup-mcp] ${line}"; done || \
             log "WARNING: setup-mcp-server.sh failed — Agent may need to configure GitHub MCP manually"
     else
         log "Manager mcporter config already exists, skipping auto-generate"

@@ -11,6 +11,7 @@
 #     These reflect current env config and must be updated on every boot so that
 #     upgrades (e.g. switching LLM provider) take effect without a clean reinstall.
 
+set +x
 source /opt/agentteams/scripts/lib/base.sh
 
 MATRIX_DOMAIN="${AGENTTEAMS_MATRIX_DOMAIN:-matrix-local.agentteams.io:8080}"
@@ -50,7 +51,7 @@ higress_api() {
     http_code=$(curl -s -o "${tmpfile}" -w '%{http_code}' -X "${method}" "${CONSOLE_URL}${path}" \
         -b "${HIGRESS_COOKIE_FILE}" \
         -H 'Content-Type: application/json' \
-        -d "${body}" 2>/dev/null) || true
+        --data-binary @- <<<"${body}" 2>/dev/null) || true
     local response
     response=$(cat "${tmpfile}" 2>/dev/null)
     rm -f "${tmpfile}"
@@ -68,11 +69,11 @@ higress_api() {
     elif [ "${http_code}" = "409" ]; then
         log "${desc} ... already exists, skipping"
     elif echo "${response}" | grep -q '"success":false' 2>/dev/null; then
-        log "WARNING: ${desc} ... FAILED (HTTP ${http_code}): ${response}"
+        log "WARNING: ${desc} ... FAILED (HTTP ${http_code})"
     elif [ "${http_code}" = "200" ] || [ "${http_code}" = "201" ] || [ "${http_code}" = "204" ]; then
         log "${desc} ... OK (HTTP ${http_code})"
     else
-        log "WARNING: ${desc} ... unexpected (HTTP ${http_code}): ${response}"
+        log "WARNING: ${desc} ... unexpected (HTTP ${http_code})"
     fi
 }
 
@@ -309,8 +310,8 @@ if [ -n "${AGENTTEAMS_GITHUB_TOKEN}" ]; then
 
     MCP_YAML_FILE="/opt/agentteams/agent/skills/mcp-server-management/references/mcp-github.yaml"
     if [ -f "${MCP_YAML_FILE}" ]; then
-        MCP_YAML=$(sed "s|accessToken: \"\"|accessToken: \"${AGENTTEAMS_GITHUB_TOKEN}\"|" "${MCP_YAML_FILE}")
-        RAW_CONFIG=$(printf '%s' "${MCP_YAML}" | jq -Rs .)
+        RAW_CONFIG=$(printf '%s' "${AGENTTEAMS_GITHUB_TOKEN}" | jq -Rs --rawfile template "${MCP_YAML_FILE}" \
+            '. as $token | $template | sub("accessToken: \"\""; "accessToken: " + ($token | tojson))')
         MCP_BODY=$(cat <<MCPEOF
 {"name":"mcp-github","description":"GitHub MCP Server","type":"OPEN_API","rawConfigurations":${RAW_CONFIG},"mcpServerName":"mcp-github","domains":["${AI_GATEWAY_DOMAIN}"],"services":[{"name":"github-api.dns","port":443,"weight":100}],"consumerAuthInfo":{"type":"key-auth","enable":true,"allowedConsumers":["manager"]}}
 MCPEOF

@@ -7,7 +7,7 @@ When a user describes an HTTP API they want to add, generate the YAML config and
 1. User describes the API (endpoints, auth, parameters)
 2. Generate YAML following the format below
 3. Write to `/tmp/mcp-<name>.yaml`
-4. Run `setup-mcp-server.sh` with `--yaml-file`
+4. Run `setup-mcp-server.sh` with `--credential-file` and `--yaml-file`
 
 ## YAML Structure
 
@@ -112,5 +112,5 @@ tools:
       value: "{{.config.accessToken}}"
 YAML
 
-bash .../setup-mcp-server.sh weather "<key>" --yaml-file /tmp/mcp-weather.yaml
+bash .../setup-mcp-server.sh weather --credential-file /run/secrets/weather --yaml-file /tmp/mcp-weather.yaml
 ```

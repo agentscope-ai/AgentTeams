@@ -56,9 +56,9 @@ if '-c' in args:
             )
             source += '\nprintf "CONSOLE=%s\\n" "$CONSOLE_URL"\n'
             args = ['tool', 'http://tool.example.local:8080/mcp', 'http'] if 'proxy' in script else [
-                'tool', 'test-key', '--yaml-file', str(yaml)
+                'tool', '--credential-file', '-', '--yaml-file', str(yaml)
             ]
-            result = subprocess.run(['bash', '-c', source, script, *args], env=env,
+            result = subprocess.run(['bash', '-c', source, script, *args], env=env, input="test-key\n",
                                     capture_output=True, text=True)
             requests = [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
             return result, requests

@@ -21,8 +21,6 @@ No environment variables needed — `mcporter` reads its config from the default
 | Comment on PR/Issue | ✅ | |
 | Create/update/close Issue | ✅ | |
 | Clone repository | | ✅ |
-| Pull/fetch changes | | ✅ |
-| Read/write files | | ✅ |
 | Create remote branches | ✅ | |
 | Commit/push remote code | ✅ | |
 
@@ -397,7 +395,7 @@ mcporter \
 ## Typical Workflow
 
 1. **Clone & modify** → Use `git-delegation` skill
-2. **Push changes** → Use `git-delegation` skill
+2. **Push changes** → Use your assigned GitHub MCP
 3. **Create PR** → Use `create_pull_request` (this skill)
 4. **Review PR** → Use `add_issue_comment`, `create_pull_request_review_comment` (this skill)
 5. **Merge PR** → Use `merge_pull_request` (this skill)

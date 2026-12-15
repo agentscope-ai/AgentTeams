@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 
@@ -89,15 +88,16 @@ func (a *ExternalAgentTokenAuthenticator) Authenticate(ctx context.Context, toke
 	if err != nil {
 		return nil, err
 	}
-	teams := delegatedTeamScope(ownerTeams, agent.Spec.DelegatedTeams)
+	teams := DelegatedTeamScope(ownerTeams, agent.Spec.DelegatedTeams)
 	return &CallerIdentity{
-		Role:         RoleExternalAgent,
-		Username:     agent.Name,
-		WorkerName:   agent.Name,
-		MatrixUserID: agent.Status.MatrixUserID,
-		Teams:        teams,
-		OwnerHuman:   owner.Name,
-		OnBehalfOf:   owner.Name,
+		Role:              RoleExternalAgent,
+		Username:          agent.Name,
+		WorkerName:        agent.Name,
+		MatrixUserID:      agent.Status.MatrixUserID,
+		Teams:             teams,
+		OwnerHuman:        owner.Name,
+		OnBehalfOf:        owner.Name,
+		ExternalAgentRole: agent.Spec.EffectiveRole(),
 	}, nil
 }
 
@@ -140,38 +140,4 @@ func (a *ExternalAgentTokenAuthenticator) resolveOwner(ctx context.Context, name
 		return nil, fmt.Errorf("external agent owner human %q has unsupported permissionLevel %d (1=admin, 2=team)", name, owner.Spec.PermissionLevel)
 	}
 	return &owner, nil
-}
-
-// delegatedTeamScope intersects the owner's current teams with the optional
-// explicit delegation. Empty delegation inherits the owner's full set; an
-// explicit list can only narrow it (never expand beyond the owner).
-func delegatedTeamScope(ownerTeams, delegated []string) []string {
-	if len(delegated) == 0 {
-		out := make([]string, len(ownerTeams))
-		copy(out, ownerTeams)
-		sort.Strings(out)
-		return out
-	}
-	allowed := make(map[string]struct{}, len(ownerTeams))
-	for _, team := range ownerTeams {
-		allowed[team] = struct{}{}
-	}
-	seen := make(map[string]struct{}, len(delegated))
-	out := make([]string, 0, len(delegated))
-	for _, team := range delegated {
-		team = strings.TrimSpace(team)
-		if team == "" {
-			continue
-		}
-		if _, ok := allowed[team]; !ok {
-			continue
-		}
-		if _, ok := seen[team]; ok {
-			continue
-		}
-		seen[team] = struct{}{}
-		out = append(out, team)
-	}
-	sort.Strings(out)
-	return out
 }

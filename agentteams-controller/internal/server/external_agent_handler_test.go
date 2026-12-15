@@ -150,7 +150,9 @@ func newExternalAgentTestKit(t *testing.T, ac *audit.Client, objs ...client.Obje
 	if !hasOwner {
 		objs = append(objs, &v1beta1.Human{
 			ObjectMeta: metav1.ObjectMeta{Name: "owner", Namespace: "ns"},
-			Spec:       v1beta1.HumanSpec{DisplayName: "Owner", Username: "owner", PermissionLevel: 2},
+			// The default test owner belongs to the fixture teams used by the
+			// exchange/room tests; effective external scope is owner-derived.
+			Spec: v1beta1.HumanSpec{DisplayName: "Owner", Username: "owner", PermissionLevel: 2, AccessibleTeams: []string{"team1", "alpha"}},
 		})
 	}
 	scheme := newServerTestScheme(t)
@@ -338,8 +340,8 @@ func TestExternalAgentCreateRequiresOwnerAndDelegatedSubset(t *testing.T) {
 		t.Fatalf("valid create status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	out := extDecode(t, rec)
-	if out["ownerHuman"] != "owner" || out["role"] != v1beta1.ExternalAgentRoleAssistant {
-		t.Fatalf("create response = %v, want ownerHuman=owner and default assistant role", out)
+	if out["ownerHuman"] != "owner" || out["role"] != v1beta1.ExternalAgentRoleWorker {
+		t.Fatalf("create response = %v, want ownerHuman=owner and default worker-capable role", out)
 	}
 	delegated, _ := out["delegatedTeams"].([]any)
 	if len(delegated) != 1 || delegated[0] != "alpha" {

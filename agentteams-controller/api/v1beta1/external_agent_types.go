@@ -13,7 +13,7 @@ const (
 	ExternalAgentTypeExternal = "external"
 
 	ExternalAgentRoleWorker    = "worker"
-	ExternalAgentRoleAssistant = "assistant" // owner-bound assistant voice (decided model)
+	ExternalAgentRoleAssistant = "assistant" // owner-bound secretary voice; same worker-capable identity as worker
 
 	JoinCodeStateIssued   = "ISSUED"
 	JoinCodeStateConsumed = "CONSUMED"
@@ -53,18 +53,17 @@ type ExternalAgentSpec struct {
 	Type string `json:"type"`
 	// Runtime is the agent harness the operator runs locally (e.g. qwenpaw).
 	Runtime string `json:"runtime,omitempty"`
-	// Team is the target team whose shared room the agent joins on exchange.
+	// Team is an optional legacy room-join hint. It is not an authority
+	// source and does not grant team membership: the agent's teams are
+	// always the owner Human's current accessible teams (narrowed by
+	// delegatedTeams). Kept for API compatibility only.
 	Team string `json:"team,omitempty"`
-	// Role is worker or assistant. Both roles get the same least-privilege
-	// RoleExternalAgent platform identity; assistant is the owner-bound
-	// assistant voice of the decided model (#1681).
+	// Role is the voice slot: "worker" (default) or "assistant" (the
+	// owner's secretary). Both are worker-capable: the authenticator emits
+	// the same RoleExternalAgent platform identity, which may be assigned
+	// and execute tasks like an external worker. Owner/admin/approval
+	// authority stays with the human owner.
 	Role string `json:"role,omitempty"`
-	// OwnerHuman is the Human CR this external agent is bound to. The agent
-	// is an independent identity (its own Matrix user) acting for the owner
-	// with a delegated subset of the owner's team scope; it is never the
-	// owner itself. Owner/admin/approval authority stays with the human.
-	// +kubebuilder:validation:MinLength=1
-	OwnerHuman string `json:"ownerHuman"`
 	// DelegatedTeams optionally narrows the team scope inherited from the
 	// owner. Every entry must be one of the owner's accessible teams. Empty
 	// delegates the owner's full accessible team set; effective scope is
@@ -72,6 +71,12 @@ type ExternalAgentSpec struct {
 	// authentication time (fail closed when the owner loses a team).
 	// +kubebuilder:validation:MaxItems=64
 	DelegatedTeams []string `json:"delegatedTeams,omitempty"`
+	// OwnerHuman is the Human CR this external agent is bound to. The agent
+	// is an independent identity (its own Matrix user) acting for the owner
+	// with a delegated subset of the owner's team scope; it is never the
+	// owner itself. Owner/admin/approval authority stays with the human.
+	// +kubebuilder:validation:MinLength=1
+	OwnerHuman string `json:"ownerHuman"`
 	// MatrixHandle is the Matrix user localpart registered at exchange time
 	// (defaults to Name when empty).
 	MatrixHandle string     `json:"matrixHandle,omitempty"`
@@ -113,6 +118,24 @@ type ExternalAgentList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
 	Items           []ExternalAgent `json:"items"`
+}
+
+// EffectiveRole returns the normalized voice slot. "assistant" is the
+// owner's secretary; everything else (including unset legacy CRs) defaults
+// to "worker". Both slots are worker-capable execution identities.
+func (s ExternalAgentSpec) EffectiveRole() string {
+	if s.Role == ExternalAgentRoleAssistant {
+		return ExternalAgentRoleAssistant
+	}
+	return ExternalAgentRoleWorker
+}
+
+// IsWorkerCapable reports whether this voice slot can execute tasks. Both
+// worker and assistant do: the assistant/secretary is an external worker
+// with owner attribution, never an approval authority.
+func (s ExternalAgentSpec) IsWorkerCapable() bool {
+	r := s.EffectiveRole()
+	return r == ExternalAgentRoleWorker || r == ExternalAgentRoleAssistant
 }
 
 // DeepCopyInto copies JoinCode fields (all value types).

@@ -191,6 +191,9 @@ func applyTaskReplacementPlan(main, child map[string]any, review taskReview) err
 			}
 			replacement["task_id"], replacement["step_id"], replacement["status"] = ids[correction.ID], "revision-"+review.ID[:8]+"-"+correction.ID, "planned"
 			replacement["title"], replacement["assigned_to"], replacement["depends_on"] = correction.Title, correction.AssignedTo, dependencies
+			if correction.AssigneeType != "" {
+				replacement["assignee_type"] = correction.AssigneeType
+			}
 			replacement["revision_of"], replacement["revision_spec"] = oldID, review.ReplacementSpec
 			replacement["spec"] = coordinationString(main, "spec") + "\n\n# Correction requirements\n" + review.ReplacementSpec + "\n\n# Your assignment\n" + correction.Spec
 			if class := coordinationString(child, "decision_class"); class != "" {

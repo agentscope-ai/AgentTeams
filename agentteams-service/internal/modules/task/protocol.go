@@ -97,6 +97,9 @@ type TaskReview struct {
 // review_task): only submitted tasks, verdict pass|fail, reviewer must differ
 // from the submitter.
 func (s *Store) SetReview(ctx context.Context, taskID, verdict, note string, a Actor) (*TaskReview, error) {
+	if externalActor(a) {
+		return nil, ErrForbidden
+	}
 	verdict = strings.ToLower(strings.TrimSpace(verdict))
 	if verdict != "pass" && verdict != "fail" {
 		return nil, invalidRequest("task: verdict must be pass|fail")

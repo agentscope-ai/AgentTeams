@@ -51,18 +51,21 @@ type Caller struct {
 	ActorID      string
 	OnBehalfOfID string
 	TeamUID      string
+	// Teams is the signed effective team set of the authenticated caller
+	// (multi-team humans and delegated external workers). It is never
+	// derived from on_behalf_of (audit only).
 	Teams        []string
 	ProjectUID   string
 }
 
 // CallerFromRequest extracts the caller from the verified claims headers.
 func CallerFromRequest(r *http.Request) Caller {
-	raw := r.Header.Get("X-Atf-Team")
-	teams := splitTeamRefs(raw)
-	teamUID := strings.TrimSpace(raw)
-	if len(teams) > 0 {
-		teamUID = teams[0]
+	rawTeam := strings.TrimSpace(r.Header.Get("X-Atf-Team"))
+	teamUID := rawTeam
+	if parsed := splitTeamRefs(rawTeam); len(parsed) > 0 {
+		teamUID = parsed[0]
 	}
+	teams := splitTeamRefs(rawTeam + "," + r.Header.Get("X-Atf-Teams"))
 	return Caller{
 		ActorType:    r.Header.Get("X-Atf-Actor-Type"),
 		ActorID:      r.Header.Get("X-Atf-Actor"),
@@ -93,10 +96,59 @@ func splitTeamRefs(raw string) []string {
 // teamRefs returns the caller's team identities, accepting both the parsed
 // multi-team claim and callers constructed with a single TeamUID in tests.
 func (c Caller) teamRefs() []string {
-	if len(c.Teams) > 0 {
-		return c.Teams
+	out := []string{}
+	seen := map[string]bool{}
+	add := func(values []string) {
+		for _, value := range values {
+			value = strings.TrimSpace(value)
+			if value == "" || seen[value] {
+				continue
+			}
+			seen[value] = true
+			out = append(out, value)
+		}
 	}
-	return splitTeamRefs(c.TeamUID)
+	add(c.Teams)
+	add(splitTeamRefs(c.TeamUID))
+	return out
+}
+
+// IsExternalActor reports whether the caller is an externally managed,
+// owner-bound worker-capable identity. Both controller spellings accepted
+// during rollout: "external" (current claims) and "external-agent".
+func IsExternalActor(actorType string) bool {
+	return actorType == "external" || actorType == "external-agent"
+}
+
+// IsExternal reports whether this caller is an external worker identity.
+func (c Caller) IsExternal() bool { return IsExternalActor(c.ActorType) }
+
+// HasTeam reports whether team is in the caller's signed team set (legacy
+// single TeamUID or the explicit Teams list of an external worker).
+func (c Caller) HasTeam(team string) bool {
+	team = strings.TrimSpace(team)
+	if team == "" {
+		return false
+	}
+	if c.TeamUID == team {
+		return true
+	}
+	for _, t := range c.Teams {
+		if t == team {
+			return true
+		}
+	}
+	return false
+}
+
+// externalMaxAccess caps an external worker's project access at write: it is
+// an execution identity, never an owner/admin/approval authority even if a
+// legacy project_members row names it.
+func externalMaxAccess(a Access) Access {
+	if a > AccessWrite {
+		return AccessWrite
+	}
+	return a
 }
 
 // IsAdmin reports the controller's system actor (admin) or an internal
@@ -396,20 +448,29 @@ func Evaluate(acl *ProjectACL, c Caller) Access {
 	if c.IsAdmin() {
 		return AccessAdmin
 	}
+	// A direct project_members row overrides any team-derived grant (it can
+	// raise or lower it; it is not a max) — preserve that existing rule.
 	if c.ActorID != "" {
 		if role, ok := acl.Members[c.ActorID]; ok {
-			return roleAccess(role)
+			access := roleAccess(role)
+			if c.IsExternal() {
+				return externalMaxAccess(access)
+			}
+			return access
 		}
 	}
-	best := AccessNone
+	access := AccessNone
 	for _, team := range c.teamRefs() {
 		if mode, ok := acl.Teams[team]; ok {
-			if access := teamAccess(mode); access > best {
-				best = access
+			if next := teamAccess(mode); next > access {
+				access = next
 			}
 		}
 	}
-	return best
+	if c.IsExternal() {
+		return externalMaxAccess(access)
+	}
+	return access
 }
 
 // EffectiveRole returns the canonical effective project role of a caller
@@ -420,29 +481,41 @@ func EffectiveRole(acl *ProjectACL, c Caller) string {
 	if c.IsAdmin() {
 		return "system"
 	}
+	role := ""
 	if c.ActorID != "" {
-		if role, ok := acl.Members[c.ActorID]; ok {
-			if canonical := canonicalRole(role); canonical != "" {
-				return canonical
+		if explicit, ok := acl.Members[c.ActorID]; ok {
+			if canonical := canonicalRole(explicit); canonical != "" {
+				role = canonical
 			}
 		}
 	}
-	best := "none"
-	for _, team := range c.teamRefs() {
-		if mode, ok := acl.Teams[team]; ok {
-			switch strings.ToLower(strings.TrimSpace(mode)) {
-			case "rw", "write":
-				if best != "contributor" {
-					best = "contributor"
-				}
-			case "ro", "read":
-				if best == "none" {
-					best = "reader"
+	if role == "" {
+		role = "none"
+		for _, team := range c.teamRefs() {
+			if mode, ok := acl.Teams[team]; ok {
+				switch strings.ToLower(strings.TrimSpace(mode)) {
+				case "rw", "write":
+					if role != "contributor" {
+						role = "contributor"
+					}
+				case "ro", "read":
+					if role == "none" {
+						role = "reader"
+					}
 				}
 			}
 		}
 	}
-	return best
+	if role == "none" {
+		return "none"
+	}
+	if c.IsExternal() {
+		switch role {
+		case "owner", "admin":
+			return "contributor"
+		}
+	}
+	return role
 }
 
 // isTeamLeaderActor reports whether the authenticated caller carries the Team
@@ -583,13 +656,13 @@ func EvaluateScope(t *Task, c Caller) Access {
 		if teamID == "" {
 			teamID = t.ScopeID
 		}
-		if teamID != "" && c.TeamUID == teamID {
+		if teamID != "" && c.HasTeam(teamID) {
 			return AccessWrite
 		}
 	case ScopePrincipal:
 		// System-materialized row: the scope_id is the system actor, so the
 		// dispatch team is the effective access boundary for team members.
-		if t.TeamID != "" && c.TeamUID != "" && c.TeamUID == t.TeamID {
+		if t.TeamID != "" && c.HasTeam(t.TeamID) {
 			return AccessWrite
 		}
 	}
@@ -633,7 +706,7 @@ func (e *ACLEvaluator) AuthorizeCreateProject(c Caller, ownerTeamID string) erro
 		return nil
 	}
 	// Compatibility: any actor may create for the team they belong to.
-	if ownerTeamID != "" && c.TeamUID != "" && ownerTeamID == c.TeamUID {
+	if ownerTeamID != "" && c.HasTeam(ownerTeamID) {
 		return nil
 	}
 	return ErrForbidden

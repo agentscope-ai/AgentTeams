@@ -255,3 +255,36 @@ func TestCREnricherSkipsExternalAgentIdentity(t *testing.T) {
 		t.Fatalf("enriched external identity = %+v, must stay external-agent", identity)
 	}
 }
+
+func TestExternalAgentBothVoiceSlotsAreWorkerCapable(t *testing.T) {
+	for _, role := range []string{v1beta1.ExternalAgentRoleWorker, v1beta1.ExternalAgentRoleAssistant} {
+		t.Run(role, func(t *testing.T) {
+			owner := externalAuthHuman("alice", 2, "team-a")
+			agent := externalAuthAgent("assistant", "alice", nil)
+			agent.Spec.Role = role
+			a, _ := newExternalAuthTest(t, owner, agent)
+			id, err := a.Authenticate(context.Background(), extTestBindingToken)
+			if err != nil {
+				t.Fatalf("authenticate: %v", err)
+			}
+			if id.Role != RoleExternalAgent || id.ExternalAgentRole != role {
+				t.Fatalf("identity role = %q/%q, want external-agent/%s", id.Role, id.ExternalAgentRole, role)
+			}
+			if !id.IsWorkerCapable() {
+				t.Fatalf("role %q must be worker-capable", role)
+			}
+			if id.HumanPermissionLevel != 0 {
+				t.Fatalf("external identity must not carry human authority")
+			}
+		})
+	}
+	// Legacy CR without a role defaults to the worker-capable slot.
+	owner := externalAuthHuman("alice", 2, "team-a")
+	agent := externalAuthAgent("assistant", "alice", nil)
+	agent.Spec.Role = ""
+	a, _ := newExternalAuthTest(t, owner, agent)
+	id, err := a.Authenticate(context.Background(), extTestBindingToken)
+	if err != nil || id.ExternalAgentRole != v1beta1.ExternalAgentRoleWorker || !id.IsWorkerCapable() {
+		t.Fatalf("default role identity = %+v err=%v", id, err)
+	}
+}

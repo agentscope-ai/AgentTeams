@@ -34,12 +34,16 @@ func (s *Store) AppendProgress(ctx context.Context, taskID string, in ProgressIn
 	var out map[string]any
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
 		var status State
-		var projectUID string
-		if err := tx.QueryRowContext(ctx, "SELECT status, project_uid FROM tasks WHERE id = ? FOR UPDATE", taskID).Scan(&status, &projectUID); err != nil {
+		var projectUID, assigneeID, creatorType, creatorID string
+		if err := tx.QueryRowContext(ctx, "SELECT status, project_uid, COALESCE(assignee_id,''), COALESCE(creator_type,''), COALESCE(creator_id,'') FROM tasks WHERE id = ? FOR UPDATE", taskID).
+			Scan(&status, &projectUID, &assigneeID, &creatorType, &creatorID); err != nil {
 			if err == sql.ErrNoRows {
 				return fmt.Errorf("task: progress %q: %w", taskID, ErrNotFound)
 			}
 			return fmt.Errorf("task: progress %q: %w", taskID, err)
+		}
+		if externalActor(a) && !externalCanExecuteTask(&Task{AssigneeID: assigneeID, CreatorType: creatorType, CreatorID: creatorID}, a) {
+			return ErrForbidden
 		}
 		if status != StateAssigned && status != StateInProgress {
 			return fmt.Errorf("task: progress %q: %w (status %s)", taskID, ErrProgressInvalid, status)

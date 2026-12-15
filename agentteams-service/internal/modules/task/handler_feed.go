@@ -277,6 +277,9 @@ func (h *Handler) getApprovalHTTP(w http.ResponseWriter, r *http.Request) {
 // decideApprovalPath serves POST /approvals/{id} where the gateway appends
 // the ":decide" suffix to the id (canonical path per 21/26).
 func (h *Handler) decideApprovalPath(w http.ResponseWriter, r *http.Request) {
+	if rejectExternalActor(w, r) {
+		return
+	}
 	id := strings.TrimSuffix(r.PathValue("id"), ":decide")
 	h.decideApprovalByID(w, r, id)
 }

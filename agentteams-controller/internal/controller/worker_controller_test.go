@@ -2545,6 +2545,9 @@ func TestWorkerReconcileQwenPawPodAffectingUpdateRecreatesWorker(t *testing.T) {
 	if res.RequeueAfter != reconcileRetryDelay {
 		t.Fatalf("first update RequeueAfter=%v, want %v", res.RequeueAfter, reconcileRetryDelay)
 	}
+	if out.Status.ObservedGeneration != 1 {
+		t.Fatalf("observed generation advanced before replacement create: %d", out.Status.ObservedGeneration)
+	}
 	if out.Status.SpecHash != initialPodHash {
 		t.Fatalf("specHash advanced before replacement create: got %q, want %q", out.Status.SpecHash, initialPodHash)
 	}

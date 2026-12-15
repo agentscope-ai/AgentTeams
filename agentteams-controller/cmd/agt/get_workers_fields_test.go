@@ -42,7 +42,7 @@ func workerFieldsCLIFixture() *v1beta1.Worker {
 // newWorkerFieldsCLIServer starts the REAL controller handler (the
 // regression must go CLI -> handler, not a stub) backed by a fake client
 // holding the fixture worker, and points AGENTTEAMS_CONTROLLER_URL at it.
-func newWorkerFieldsCLIServer(t *testing.T) {
+func newWorkerFieldsCLIServer(t *testing.T, worker *v1beta1.Worker) {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	if err := v1beta1.AddToScheme(scheme); err != nil {
@@ -50,7 +50,7 @@ func newWorkerFieldsCLIServer(t *testing.T) {
 	}
 	k8sClient := fake.NewClientBuilder().
 		WithScheme(scheme).
-		WithObjects(workerFieldsCLIFixture()).
+		WithObjects(worker).
 		Build()
 	h := server.NewResourceHandler(k8sClient, "default", nil, "", nil)
 
@@ -111,7 +111,7 @@ func decodeListBody(t *testing.T, out string) []map[string]any {
 // agentStatus/runningTaskCount/lastActiveAt and invents
 // containerManaged / phase:"".
 func TestGetWorkersJSONPassesViewThrough(t *testing.T) {
-	newWorkerFieldsCLIServer(t)
+	newWorkerFieldsCLIServer(t, workerFieldsCLIFixture())
 
 	t.Run("status view keeps the runtime fields", func(t *testing.T) {
 		out := runGetWorkers(t, "--fields=status", "-o", "json")
@@ -199,7 +199,7 @@ func TestGetWorkersJSONPassesViewThrough(t *testing.T) {
 // renders "-" — not the assumed "openclaw" — and a missing phase renders
 // "-" — not the assumed "Pending".
 func TestGetWorkersTableShowsDashForMissingFields(t *testing.T) {
-	newWorkerFieldsCLIServer(t)
+	newWorkerFieldsCLIServer(t, workerFieldsCLIFixture())
 
 	out := runGetWorkers(t, "--fields=status")
 	if strings.Contains(out, "openclaw") {
@@ -220,7 +220,7 @@ func TestGetWorkersTableShowsDashForMissingFields(t *testing.T) {
 // single-worker form: the detail endpoint response is re-emitted verbatim,
 // so the runtime-reported fields survive the CLI.
 func TestGetWorkerJSONPassesDetailThrough(t *testing.T) {
-	newWorkerFieldsCLIServer(t)
+	newWorkerFieldsCLIServer(t, workerFieldsCLIFixture())
 
 	out := runGetWorkers(t, "alice", "-o", "json")
 	var row map[string]any
@@ -247,5 +247,36 @@ func TestGetWorkerJSONPassesDetailThrough(t *testing.T) {
 		if _, ok := row[key]; !ok {
 			t.Errorf("detail missing %q: %s", key, out)
 		}
+	}
+}
+
+func TestGetWorkersPullFailure(t *testing.T) {
+	const pull = "docker image pull example/worker:v2 failed (status 404)"
+	for _, tc := range []struct {
+		phase           string
+		observed, retry int64
+		want            string
+	}{
+		{"Failed", 0, 2, "Start failed, retrying: " + pull},
+		{"Running", 1, 2, "Update failed, retrying: " + pull},
+		{"Failed", 1, 2, "Update failed, retrying: " + pull},
+		{"Running", 1, 1, "Updating"},
+		{"Running", 2, 0, ""},
+	} {
+		t.Run(tc.phase+tc.want, func(t *testing.T) {
+			w := workerFieldsCLIFixture()
+			w.Generation = 2
+			w.Status.Phase = tc.phase
+			w.Status.ObservedGeneration = tc.observed
+			w.Status.RetryingGeneration = tc.retry
+			w.Status.Message = "create container: " + pull + " TOKEN=private"
+			newWorkerFieldsCLIServer(t, w)
+			for _, args := range [][]string{nil, {"--fields=status"}, {"--fields=spec,status"}} {
+				out := runGetWorkers(t, args...)
+				if !strings.Contains(out, tc.phase) || !strings.Contains(out, tc.want) || strings.Contains(out, "private") || (tc.retry != 2 && strings.Contains(out, "pull")) {
+					t.Fatalf("expected phase %s and %q without stale or sensitive details, got:\n%s", tc.phase, tc.want, out)
+				}
+			}
+		})
 	}
 }

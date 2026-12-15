@@ -160,7 +160,11 @@ func (r *WorkerReconciler) Reconcile(ctx context.Context, req reconcile.Request)
 		}
 		if reterr == nil {
 			worker.Status.RetryingGeneration = 0
-			worker.Status.ObservedGeneration = worker.Generation
+			// Deleting the previous container is only the first half of a
+			// replacement. A failed create on the next pass is still an update.
+			if state.ContainerState != "stopping" || worker.Spec.DesiredState() != "Running" {
+				worker.Status.ObservedGeneration = worker.Generation
+			}
 			worker.Status.Message = state.statusMessage()
 		} else {
 			worker.Status.RetryingGeneration = worker.Generation

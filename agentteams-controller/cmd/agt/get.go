@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -107,7 +108,7 @@ full detail, regardless of --fields.`,
 				fmt.Println("No workers found.")
 				return nil
 			}
-			headers := []string{"NAME", "PHASE", "MODEL", "TEAM", "RUNTIME"}
+			headers := []string{"NAME", "PHASE", "MODEL", "TEAM", "RUNTIME", "STATUS"}
 			var rows [][]string
 			for _, w := range resp.Workers {
 				// Fields the selected view does not carry render as "-"
@@ -118,6 +119,7 @@ full detail, regardless of --fields.`,
 					w.Model,
 					or(w.Team, "-"),
 					or(w.Runtime, "-"),
+					or(w.changeStatus(), "-"),
 				})
 			}
 			printTable(headers, rows)
@@ -554,6 +556,8 @@ func getManagersCmd() *cobra.Command {
 // ---------------------------------------------------------------------------
 
 type workerResp struct {
+	Updating                  bool                     `json:"updating,omitempty"`
+	Retrying                  bool                     `json:"retrying,omitempty"`
 	AutonomousChecksEnabled   *bool                    `json:"autonomousChecksEnabled,omitempty"`
 	AutonomousChecksAvailable *bool                    `json:"autonomousChecksAvailable,omitempty"`
 	AutonomousChecksEvery     string                   `json:"autonomousChecksEvery,omitempty"`
@@ -663,6 +667,29 @@ type managerListResp struct {
 // ---------------------------------------------------------------------------
 // Detail formatters
 // ---------------------------------------------------------------------------
+
+// Only include the known image reference and HTTP status in list output.
+// Arbitrary reconcile errors can include credentials or environment values.
+var workerPullFailure = regexp.MustCompile(`((?:docker image pull|failed to pull image) [\w./:-]+(?: failed \(status \d{3}\))?)(?: |$)`)
+
+func (w workerResp) changeStatus() string {
+	if !w.Retrying {
+		if w.Updating {
+			return "Updating"
+		}
+		return ""
+	}
+	status := "Retrying"
+	if w.Updating {
+		status = "Update failed, retrying"
+	} else if w.Phase == "Failed" || w.ContainerState == "create_failed" {
+		status = "Start failed, retrying"
+	}
+	if pull := workerPullFailure.FindStringSubmatch(w.Message); pull != nil {
+		status += ": " + pull[1]
+	}
+	return status
+}
 
 func workerDetail(w workerResp) []KeyValue {
 	return []KeyValue{

@@ -942,3 +942,34 @@ func TestLifecycleEnsureReadyDefersMissingStartToReconciler(t *testing.T) {
 		t.Fatalf("unexpected creates=%d starts=%d", backendStub.createCalls, backendStub.startCalls)
 	}
 }
+
+func TestWorkerRuntimeStatusKeepsCurrentRetryReason(t *testing.T) {
+	const pull = "create container: docker image pull example/worker:v2 failed (status 404)"
+	for _, tc := range []struct {
+		state backend.WorkerStatus
+		retry int64
+		want  string
+	}{
+		{backend.StatusNotFound, 2, pull},
+		{backend.StatusRunning, 2, pull},
+		{backend.StatusRunning, 1, "backend=stub status=running"},
+	} {
+		worker := &v1beta1.Worker{
+			ObjectMeta: metav1.ObjectMeta{Name: "alice", Namespace: "default", Generation: 2},
+			Status:     v1beta1.WorkerStatus{RetryingGeneration: tc.retry, Message: pull},
+		}
+		c := fake.NewClientBuilder().WithScheme(newLifecycleTestScheme(t)).WithObjects(worker).Build()
+		h := NewLifecycleHandler(c, backend.NewRegistry([]backend.WorkerBackend{&stubWorkerBackend{status: tc.state}}), "default")
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/workers/alice/status", nil)
+		req.SetPathValue("name", "alice")
+		rec := httptest.NewRecorder()
+		h.GetWorkerRuntimeStatus(rec, req)
+		var resp WorkerResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if resp.ContainerState != string(tc.state) || resp.Message != tc.want {
+			t.Errorf("state %s, retry %d: got %q, %q", tc.state, tc.retry, resp.ContainerState, resp.Message)
+		}
+	}
+}

@@ -799,6 +799,8 @@ func writeTaskError(w http.ResponseWriter, err error) {
 		status, code = http.StatusUnauthorized, "unauthenticated"
 	case errors.Is(err, ErrForbidden):
 		status, code = http.StatusForbidden, "forbidden"
+	case errors.Is(err, ErrOwnerMustBeHuman):
+		status, code = http.StatusBadRequest, "owner_must_be_human"
 	case errors.Is(err, ErrInvalidACL):
 		status, code = http.StatusBadRequest, "invalid_acl"
 	case errors.Is(err, ErrACLPreconditionFailed):

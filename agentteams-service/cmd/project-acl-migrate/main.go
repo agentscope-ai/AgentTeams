@@ -63,7 +63,7 @@ func main() {
 	}
 	raw, _ := json.MarshalIndent(rep, "", "  ")
 	if *reportPath == "" {
-		*reportPath = fmt.Sprintf("state/r1-2/PROJECT-ACL-MIGRATION-%s.json", time.Now().UTC().Format("20060102-150405"))
+		*reportPath = fmt.Sprintf("project-acl-migration-%s.json", time.Now().UTC().Format("20060102-150405"))
 	}
 	if dir := reportsDir(*reportPath); dir != "" {
 		if err := os.MkdirAll(dir, 0o755); err != nil {

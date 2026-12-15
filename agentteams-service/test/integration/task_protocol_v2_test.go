@@ -26,20 +26,21 @@ func TestProtocolV2ReviewAndResultFences(t *testing.T) {
 	hdr := func(actor string) map[string]string {
 		return map[string]string{"X-Atf-Actor-Type": "worker", "X-Atf-Actor": actor, "Content-Type": "application/json"}
 	}
+	critic := map[string]string{"X-Atf-Actor-Type": "human", "X-Atf-Actor": "critic1", "Content-Type": "application/json"}
 	code, body := httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks", `{"project_uid":"`+project+`","title":"PV2 task","decision_class":"r1"}`, nil)
 	if code != http.StatusCreated {
 		t.Fatalf("create = %d %v", code, body)
 	}
 	id, _ := body["id"].(string)
-	if code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/start", "", hdr("w1")); code != http.StatusOK {
-		t.Fatalf("start = %d %v", code, body)
+	if code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/claim", `{"holder_id":"w1"}`, hdr("w1")); code != http.StatusOK {
+		t.Fatalf("claim = %d %v", code, body)
 	}
 	submit := `{"submission_id":"sub1","result_status":"SUCCESS","result":{"status":"SUCCESS","summary":"done"}}`
 	if code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/submit", submit, hdr("w1")); code != http.StatusOK {
 		t.Fatalf("submit = %d %v", code, body)
 	}
 	accept := `{"submission_id":"sub1","result_status":"SUCCESS"}`
-	if code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/accept", accept, hdr("critic1")); code != http.StatusConflict {
+	if code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/accept", accept, critic); code != http.StatusConflict {
 		t.Fatalf("accept without review = %d %v", code, body)
 	}
 	if e, _ := body["error"].(map[string]any); e["code"] != "review_missing" {
@@ -48,23 +49,23 @@ func TestProtocolV2ReviewAndResultFences(t *testing.T) {
 	if code, _ = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/reviews", `{"verdict":"pass"}`, hdr("w1")); code != http.StatusForbidden {
 		t.Fatalf("self review = %d", code)
 	}
-	if code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/reviews", `{"verdict":"pass"}`, hdr("critic1")); code != http.StatusOK {
+	if code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/reviews", `{"verdict":"pass"}`, critic); code != http.StatusOK {
 		t.Fatalf("review = %d %v", code, body)
 	}
-	if code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/accept", accept, hdr("critic1")); code != http.StatusConflict {
+	if code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/accept", accept, critic); code != http.StatusConflict {
 		t.Fatalf("r1 approval gate = %d %v", code, body)
 	}
 	if e, _ := body["error"].(map[string]any); e["code"] != "approval_required" {
 		t.Fatalf("approval gate code = %v", body)
 	}
 	// result status fence
-	if code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/accept", `{"submission_id":"sub1","result_status":"BLOCKED"}`, hdr("critic1")); code != http.StatusConflict {
+	if code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/accept", `{"submission_id":"sub1","result_status":"BLOCKED"}`, critic); code != http.StatusConflict {
 		t.Fatalf("status fence = %d %v", code, body)
 	}
 	if _, err := s.DB.ExecContext(ctx, "INSERT INTO approvals (approval_id, subject_type, subject_id, action, requested_by_uid, approver_uid, status, resolved_role, version, created_at) VALUES ('appr1', 'task', ?, 'accept', 'leader1', 'h1', 'approved', 'human', 1, NOW(6))", id); err != nil {
 		t.Fatal(err)
 	}
-	if code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/accept", accept, hdr("critic1")); code != http.StatusOK {
+	if code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id+"/accept", accept, critic); code != http.StatusOK {
 		t.Fatalf("accept = %d %v", code, body)
 	}
 }

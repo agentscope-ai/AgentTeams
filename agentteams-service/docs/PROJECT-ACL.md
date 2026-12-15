@@ -82,6 +82,30 @@ workstream team or project owner/admin; other teams get 404. Global
 L2 humans and team leaders are team-scoped and ACL-filtered, workers are
 denied). Global approvals are filtered through each task's ACL.
 
+## ACL control plane
+
+The service exposes the project ACL control plane under both its public and
+internal prefixes:
+
+| Method | Path | Semantics |
+|---|---|---|
+| GET | `/projects/{uid}/acl` | detail + `ETag: acl-<version>` |
+| PUT | `/projects/{uid}/acl` | whole-list replacement (owner/admin guards) |
+| POST | `/projects/{uid}/acl` | invite/update one human or team grant |
+| PATCH | `/projects/{uid}/acl/{type}/{principal}` | update role/access mode/workspace scope |
+| DELETE | `/projects/{uid}/acl/{type}/{principal}` | remove one grant |
+| POST | `/projects/{uid}/acl/transfer-owner` | owner-only transfer; previous owner becomes admin |
+| POST | `/projects/{uid}/acl/leave` | member self-remove; owner must transfer first |
+
+All ACL mutations—PUT and the POST/PATCH/DELETE/transfer/leave actions—accept
+an optional `If-Match` carrying the ETag from GET. A stale value fails with
+`412 acl_precondition_failed` and commits no grant/audit change. The action
+handlers set the new ETag on their responses. The owner/admin, peer-admin and
+last-owner guards run before the mutation; ownerless projects can be given a
+first owner by an admin through invite/replacement. `invite_to_room=true` is
+rejected (room membership sync is a separate controller flow), and
+`idempotency_key` is accepted but not persisted on the invite body.
+
 ### Hidden 404 marker and controller fallback
 
 An ACL-hidden project/task read has the same public `404 not_found` body as

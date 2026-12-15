@@ -1,0 +1,159 @@
+# Project ACL authority and legacy backfill
+
+Status: 1.2.9 service. The work schema is the single project ACL authority
+(D141). `res.project_teams` / `res.project_members` are legacy and are no
+longer read or written for project authorization; `res.project_rooms` stays
+in res because it is the room-binding projection (12-13).
+
+## ACL authority
+
+- `work.project_members(project_uid, principal_uid, role)` — human direct
+  roles. Canonical roles: `owner`, `admin`, `reviewer`, `contributor`,
+  `reader`.
+- `work.project_teams(project_uid, team_uid, workspace_scope, access_mode)` —
+  team grants. `rw` derives contributor, `ro` derives reader. Teams never
+  derive admin/reviewer.
+- `work.project_acl_audit` — append-only before/after snapshots for ACL
+  create, replace, and legacy backfill.
+
+Legacy 1.2.8 rows with `member` / `viewer` (or `write` / `read`) are read
+with the same semantics; the ACL API normalizes them to
+`contributor` / `reader` on the next write.
+
+## Effective role
+
+```
+system (actor type system)                -> admin bypass
+direct project_members role               -> overrides team grant (raise or lower)
+project_teams access_mode rw              -> contributor
+project_teams access_mode ro              -> reader
+otherwise                                 -> none
+```
+
+- The project owner is the human `project_members` row with role `owner`.
+  `projects.owner_id` is not a grant by itself.
+- The owner team (`projects.owner_team_id` / `project_teams` rw seed) is a
+  governance and memory owner. It is **not** an implicit admin; members get
+  contributor via the explicit rw grant.
+- `on_behalf_of` is audit-only. The actor's own identity is evaluated; an
+  agent does not inherit the represented human's project role.
+- A direct role overrides the team-derived role in both directions.
+- Non-members read as 404 (hidden existence); a known member whose role is
+  too weak for a write gets 403.
+
+Team identity is accepted in either form: the stable `team_uid` or the
+`team_slug`. The service expands `work.project_teams` keys with the
+`res.teams` alias on read, compares team references equivalently, and
+canonicalizes new project owner teams to `team_uid` when resources is
+reachable.
+
+## Project creation seeds
+
+`POST /api/v1/projects` (non-standalone) requires a human owner:
+
+- human caller: `owner_human_uid` defaults to the caller;
+- agent/manager caller: `owner_human_uid` (or the verified `on_behalf_of`
+  human) is required; the calling agent is never owner/admin;
+- creator (human) becomes `admin` unless the creator is the owner, in which
+  case the owner row is written;
+- the owner team gets `work.project_teams` row with
+  `workspace_scope=workstreams/<team_uid>/` and `access_mode=rw`;
+- project row, creator/owner members, owner-team grant, `res.project_rooms`
+  binding, ops audit/history and `project_acl_audit(acl.create)` commit in
+  one transaction.
+
+Callers that omit an owner for a non-standalone project get
+`400 invalid_request`. Standalone (`owner_scope=global`) task containers
+have no team grant; their task access follows task scope.
+
+## Read/write surfaces
+
+Project list/detail/rooms/nodes/history/events and task list/detail/create/
+assign/update follow the work ACL. Project lists are no longer filtered by
+`owner_team_id`; they are derived from explicit member/team grants. The
+default project list hides `cancelled` rows. `GET /tasks?team_id=` filters
+through each task's project/task ACL and cannot bypass it.
+
+Workflow project instances require project reader+; workflow/checkpoint/
+approval writes require the project write level, and approval decisions
+require owner/admin/reviewer. Workstream instances additionally require the
+workstream team or project owner/admin; other teams get 404. Global
+`GET /events` keeps the 26-T4a task-resource team scope (admin/manager pass,
+L2 humans and team leaders are team-scoped and ACL-filtered, workers are
+denied). Global approvals are filtered through each task's ACL.
+
+### Hidden 404 marker and controller fallback
+
+An ACL-hidden project/task read has the same public `404 not_found` body as
+a missing resource, but the service adds the internal response header
+`X-Atf-ACL-Hidden: 1`. The controller client maps that header to
+`taskforge.ErrACLHidden` and answers a hidden 404 without consulting legacy
+storage. Only a plain service `ErrNotFound` (no marker) is allowed to fall
+back to legacy metadata for a project that has not been imported yet.
+Without the marker, the documented "service 404 -> legacy fallback" rule
+would re-expose an ACL-hidden project through the legacy S3/meta path.
+
+## Legacy 1.2.8 ACL backfill
+
+The upgrade changes effective visibility: the old implicit owner-team admin
+is gone, and 1.2.8 projects may have no `work.project_members` /
+`work.project_teams` rows. Run the add-only backfill as part of the upgrade,
+before serving the new ACL rules to legacy traffic.
+
+```sh
+# default: dry-run, writes only the report
+go run ./cmd/project-acl-migrate \
+  -work-dsn "$AGENTTEAMS_SERVICE_WORK_DSN" \
+  -res-dsn  "$AGENTTEAMS_SERVICE_RES_DSN" \
+  -report state/r1-2/PROJECT-ACL-MIGRATION-<date>.json
+
+# review the report, then apply
+go run ./cmd/project-acl-migrate \
+  -work-dsn "$AGENTTEAMS_SERVICE_WORK_DSN" \
+  -res-dsn  "$AGENTTEAMS_SERVICE_RES_DSN" \
+  -apply -report state/r1-2/PROJECT-ACL-MIGRATION-<date>.json
+```
+
+The step is idempotent, add-only, and never deletes a project, task, room,
+member or team row:
+
+| legacy shape | action |
+|---|---|
+| `created_by_type=human` requester (or `owner_type=human` fallback) | insert `project_members(role=owner)` if the principal has no row; existing rows are kept and reported as `owner.conflict` |
+| non-human/absent requester | insert `project_acl_audit(action=acl.backfill.needs_owner)` marker; no owner is fabricated |
+| `owner_scope != global` + owner team reference | resolve `res.teams` uid/slug to the stable `team_uid`, insert `work.project_teams(team_uid, rw, workstreams/<team_uid>/)` with `access_mode=rw`; existing rows are counted, not rewritten |
+| `owner_scope = global` | no team grant (stays L1-only); human requester may still become direct owner |
+| owner team not resolvable | `team.unresolved` report entry; no grant fabricated |
+
+Report counters: `projects`, `owner_inserted`, `team_inserted`,
+`already_owner`, `already_team`, `needs_owner`, `needs_team`,
+`existing_member_conflicts`, plus the per-project `actions` and
+`needs_owner_projects` lists. A second run reports zero inserted rows.
+
+`needs_owner` projects are queryable:
+
+```sql
+SELECT project_uid FROM work.project_acl_audit
+WHERE action = 'acl.backfill.needs_owner' ORDER BY project_uid;
+```
+
+Rollback is per inserted row from the report (nothing else was changed):
+
+```sql
+-- for every owner.insert action in the report
+DELETE FROM work.project_members
+ WHERE project_uid = ? AND principal_uid = ? AND role = 'owner';
+-- for every team.insert action in the report
+DELETE FROM work.project_teams
+ WHERE project_uid = ? AND team_uid = ?;
+-- for every needs_owner.mark action in the report
+DELETE FROM work.project_acl_audit
+ WHERE project_uid = ? AND action = 'acl.backfill.needs_owner';
+```
+
+Run in the same maintenance window, or restore the pre-upgrade backup if
+rows were changed after the backfill. Legacy filesystem prefixes
+(`teams/<team_slug>/shared/projects`, `shared/projects`) stay read-only;
+the new project root is `projects/<project_uid>/` (ACL model §8). Also run
+the backfill after any legacy meta import so imported projects enter the
+work ACL with the same rules.

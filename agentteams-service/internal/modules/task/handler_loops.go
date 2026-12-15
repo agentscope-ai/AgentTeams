@@ -28,7 +28,7 @@ func (h *Handler) authorizeLoop(ctx context.Context, r *http.Request, l *Loop, w
 		}
 		return ErrLoopNotFound
 	}
-	if l.OwnerID != "" && (l.OwnerID == c.ActorID || l.OwnerID == c.OnBehalfOfID) {
+	if l.OwnerID != "" && l.OwnerID == c.ActorID {
 		return nil
 	}
 	if write {

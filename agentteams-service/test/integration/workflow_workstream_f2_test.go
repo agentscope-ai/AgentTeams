@@ -108,8 +108,15 @@ func TestWorkstreamLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("owner list: %v", err)
 	}
-	if len(ownerList) != 2 {
-		t.Fatalf("owner list = %+v, want 2", ownerList)
+	if len(ownerList) != 1 || ownerList[0].TeamID != "f2-team" {
+		t.Fatalf("owner-team caller without all-access = %+v, want only f2-team", ownerList)
+	}
+	allList, err := s.ListProjectWorkstreams(ctx, proj, "f2-team", true)
+	if err != nil {
+		t.Fatalf("all-access list: %v", err)
+	}
+	if len(allList) != 2 {
+		t.Fatalf("all-access list = %+v, want 2", allList)
 	}
 	memberList, err := s.ListProjectWorkstreams(ctx, proj, "f2-team2")
 	if err != nil {
@@ -121,9 +128,13 @@ func TestWorkstreamLifecycle(t *testing.T) {
 	if _, err := s.ListProjectWorkstreams(ctx, proj, ""); !errors.Is(err, task.ErrNotFound) {
 		t.Fatalf("empty-caller list err = %v, want ErrNotFound", err)
 	}
-	// The owner team reads the other team's workstream too.
-	if _, err := s.GetWorkstreamInstance(ctx, proj, "f2-team2", "f2-team"); err != nil {
-		t.Fatalf("owner reads team2: %v", err)
+	// The owner team is not implicitly all-seeing: only the project
+	// owner/admin (allAccess) reads the other team's workstream.
+	if _, err := s.GetWorkstreamInstance(ctx, proj, "f2-team2", "f2-team"); !errors.Is(err, task.ErrNotFound) {
+		t.Fatalf("owner team read team2 err = %v, want ErrNotFound", err)
+	}
+	if _, err := s.GetWorkstreamInstance(ctx, proj, "f2-team2", "f2-team", true); err != nil {
+		t.Fatalf("project admin reads team2: %v", err)
 	}
 	if _, err := s.GetWorkstreamInstance(ctx, proj, "f2-team2", "f2-team2"); err != nil {
 		t.Fatalf("team2 reads own: %v", err)

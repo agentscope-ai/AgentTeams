@@ -48,6 +48,15 @@ type Project struct {
 	// ProjectType is an optional domain label (D70). Standalone projects
 	// persist project_type=standalone in metadata.
 	ProjectType string
+	// OwnerHumanUID is the human project owner seed. CreateProject writes
+	// it to projects.owner_id and project_members(role=owner). Non-human
+	// callers must pass it explicitly (or through on_behalf_of); a non-human
+	// actor id is never promoted to owner.
+	OwnerHumanUID string
+	// CreatorHumanUID is the human creator principal seeded as admin when
+	// it differs from the owner (the represented human for an agent
+	// on_behalf_of call). Empty falls back to the human actor.
+	CreatorHumanUID string
 }
 
 // unmarshalMetadata loads a metadata_json column value into a map, skipping
@@ -146,6 +155,23 @@ func (s *Store) CreateProject(ctx context.Context, p *Project, a Actor) (*Projec
 	now := s.now()
 	p.CreatedAt, p.UpdatedAt = now, now
 	p.CreatedByType, p.CreatedByID = a.Type, a.ID
+	// The owner is a human principal. A human caller defaults to itself;
+	// a non-human caller falls back to an explicit OwnerHumanUID (the HTTP
+	// layer requires it for normal projects) or the represented human on
+	// an on_behalf_of call. The actor id itself is never used as an owner.
+	ownerHuman := strings.TrimSpace(p.OwnerHumanUID)
+	if ownerHuman == "" && a.Type == "human" {
+		ownerHuman = a.ID
+	}
+	p.OwnerHumanUID = ownerHuman
+	creatorHuman := strings.TrimSpace(p.CreatorHumanUID)
+	if creatorHuman == "" {
+		if a.Type == "human" {
+			creatorHuman = a.ID
+		} else if a.OnBehalfOfID != "" {
+			creatorHuman = a.OnBehalfOfID
+		}
+	}
 	// The room binding is part of the create transaction on the shared v1
 	// database instance (res and work are separate schemas, one DSN server).
 	// Keeping it inside the work transaction makes "project row + primary
@@ -165,22 +191,32 @@ func (s *Store) CreateProject(ctx context.Context, p *Project, a Actor) (*Projec
 			}
 			metaArg = string(raw)
 		}
+		// Canonicalize the owner team reference to the stable team_uid when
+		// the resources projection is available. The project row and the
+		// work.project_teams grant then use the same identity the controller
+		// can resolve from its slug claim; an unresolvable reference is kept
+		// verbatim (legacy single-schema fallback) and the ACL lookup also
+		// accepts the slug form.
+		if p.OwnerScope != "global" && strings.TrimSpace(p.OwnerTeamID) != "" {
+			resolved := s.resolveTeamUIDTx(ctx, tx, p.OwnerTeamID)
+			if resolved == "" {
+				resolved = s.resolveTeamUIDFromRes(ctx, p.OwnerTeamID)
+			}
+			if resolved != "" {
+				p.OwnerTeamID = resolved
+			}
+		}
+		var ownerTypeArg, ownerIDArg any
+		if ownerHuman != "" {
+			ownerTypeArg, ownerIDArg = "human", ownerHuman
+		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO projects (project_uid, project_key, owner_scope, owner_team_id, name, status, owner_type, owner_id, created_by_type, created_by_id, pause_sources_json, version, created_at, updated_at, origin_room_id, metadata_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
-			p.UID, p.Key, p.OwnerScope, nullStr(p.OwnerTeamID), p.Name, p.Status, nullStr(a.Type), nullStr(a.ID), nullStr(p.CreatedByType), nullStr(p.CreatedByID), nil, now, now, nullStr(p.OriginRoomID), metaArg)
+			p.UID, p.Key, p.OwnerScope, nullStr(p.OwnerTeamID), p.Name, p.Status, ownerTypeArg, ownerIDArg, nullStr(p.CreatedByType), nullStr(p.CreatedByID), nil, now, now, nullStr(p.OriginRoomID), metaArg)
 		if err != nil {
 			return fmt.Errorf("task: create project %q: %w", p.UID, err)
 		}
-		if err := s.insertProjectCreatorMemberTx(ctx, tx, p.UID, a, now); err != nil {
+		if err := s.seedProjectACLTx(ctx, tx, p, a, ownerHuman, creatorHuman, now); err != nil {
 			return err
-		}
-		if p.OwnerScope != "global" {
-			if teamUID := s.resolveTeamUIDTx(ctx, tx, p.OwnerTeamID); teamUID != "" {
-				_, terr := tx.ExecContext(ctx, "INSERT IGNORE INTO "+s.resTable("project_teams")+" (project_uid, team_uid, role, workspace_scope, access_mode, granted_by_type, granted_by_uid, granted_at) VALUES (?, ?, 'owner', ?, 'rw', 'system', '', ?)",
-					p.UID, teamUID, "workstreams/"+teamUID+"/", now)
-				if terr != nil {
-					return fmt.Errorf("task: create project %q: owner team: %w", p.UID, terr)
-				}
-			}
 		}
 		if roomInTx {
 			if err := s.bindProjectRoomTx(ctx, tx, p, now); err != nil {
@@ -203,22 +239,66 @@ func (s *Store) CreateProject(ctx context.Context, p *Project, a Actor) (*Projec
 	return p, nil
 }
 
-// insertProjectCreatorMemberTx writes the human creator's direct
-// work.project_members row (the ACL authority: project_uid, principal_uid,
-// role, version). v1 only admits human creators; non-human/system creators
-// and ids longer than CHAR(26) are skipped — the owner_team/owner_id ACL
-// path still grants those callers access.
-func (s *Store) insertProjectCreatorMemberTx(ctx context.Context, tx *sql.Tx, projectUID string, a Actor, now time.Time) error {
-	if a.Type != "human" || a.ID == "" || len(a.ID) > 26 {
+// seedProjectACLTx writes the creation ACL seeds into the work schema in
+// the project-create transaction: the human owner row, the creator admin row
+// (when the creator is a different human), and the owner team rw grant with
+// its workspace scope. Non-human actor ids never become owner or admin. The
+// same transaction appends a project_acl_audit(acl.create) row with the
+// before/after snapshot.
+func (s *Store) seedProjectACLTx(ctx context.Context, tx *sql.Tx, p *Project, a Actor, ownerHuman, creatorHuman string, now time.Time) error {
+	var members []ACLMember
+	if ownerHuman != "" && len(ownerHuman) <= 26 {
+		if _, err := tx.ExecContext(ctx,
+			"INSERT IGNORE INTO project_members (project_uid, principal_uid, role, version, created_at, updated_at) VALUES (?, ?, 'owner', 1, ?, ?)",
+			p.UID, ownerHuman, now, now); err != nil {
+			return fmt.Errorf("task: create project %q: owner member: %w", p.UID, err)
+		}
+		members = append(members, ACLMember{PrincipalUID: ownerHuman, Role: "owner"})
+	}
+	if creatorHuman != "" && creatorHuman != ownerHuman && len(creatorHuman) <= 26 {
+		if _, err := tx.ExecContext(ctx,
+			"INSERT IGNORE INTO project_members (project_uid, principal_uid, role, version, created_at, updated_at) VALUES (?, ?, 'admin', 1, ?, ?)",
+			p.UID, creatorHuman, now, now); err != nil {
+			return fmt.Errorf("task: create project %q: creator admin: %w", p.UID, err)
+		}
+		members = append(members, ACLMember{PrincipalUID: creatorHuman, Role: "admin"})
+	}
+	var teams []ACLTeam
+	if p.OwnerScope != "global" {
+		if teamUID := strings.TrimSpace(p.OwnerTeamID); teamUID != "" {
+			scope := "workstreams/" + teamUID + "/"
+			if _, err := tx.ExecContext(ctx,
+				"INSERT IGNORE INTO project_teams (project_uid, team_uid, workspace_scope, access_mode, version, created_at, updated_at) VALUES (?, ?, ?, 'rw', 1, ?, ?)",
+				p.UID, teamUID, scope, now, now); err != nil {
+				return fmt.Errorf("task: create project %q: owner team grant: %w", p.UID, err)
+			}
+			teams = append(teams, ACLTeam{TeamUID: teamUID, AccessMode: "rw", WorkspaceScope: scope})
+		}
+	}
+	if len(members) == 0 && len(teams) == 0 {
 		return nil
 	}
-	_, err := tx.ExecContext(ctx,
-		"INSERT IGNORE INTO project_members (project_uid, principal_uid, role, version, created_at, updated_at) VALUES (?, ?, 'owner', 1, ?, ?)",
-		projectUID, a.ID, now, now)
-	if err != nil {
-		return fmt.Errorf("task: create project %q: creator member: %w", projectUID, err)
+	before := ProjectACLDetail{ProjectUID: p.UID, ACLVersion: 1}
+	after := ProjectACLDetail{ProjectUID: p.UID, OwnerType: "human", OwnerID: ownerHuman, OwnerTeamID: p.OwnerTeamID, ACLVersion: 1, Members: members, Teams: teams}
+	if ownerHuman == "" {
+		after.OwnerType, after.OwnerID = "", ""
 	}
-	return nil
+	return insertProjectACLAuditRowTx(ctx, tx, p.UID, a, "acl.create", "project", p.UID, before, after, now)
+}
+
+// resolveTeamUIDFromRes resolves a team ref through the resources pool when
+// the work transaction cannot address the res schema directly (single-schema
+// test stores or split deployments). A miss returns "".
+func (s *Store) resolveTeamUIDFromRes(ctx context.Context, teamRef string) string {
+	teamRef = strings.TrimSpace(teamRef)
+	if teamRef == "" || s.Res == nil {
+		return ""
+	}
+	var uid string
+	if err := s.Res.QueryRowContext(ctx, "SELECT team_uid FROM teams WHERE team_uid = ? OR team_slug = ? LIMIT 1", teamRef, teamRef).Scan(&uid); err != nil {
+		return ""
+	}
+	return uid
 }
 
 // resTable returns a schema-qualified resources table name. The schema is
@@ -577,6 +657,9 @@ func (s *Store) ListProjects(ctx context.Context, ownerScope, ownerTeamID, statu
 	if status != "" {
 		q += " AND status = ?"
 		args = append(args, status)
+	} else {
+		// 12-13 §3.3: cancelled projects are hidden from the default list.
+		q += " AND status <> 'cancelled'"
 	}
 	q += " ORDER BY updated_at DESC"
 	if limit <= 0 || limit > 200 {
@@ -605,6 +688,91 @@ func (s *Store) ListProjects(ctx context.Context, ownerScope, ownerTeamID, statu
 		out = append(out, &p)
 	}
 	return out, rows.Err()
+}
+
+// ListProjectsForCaller lists projects visible to a caller through the
+// work-schema ACL: direct project_members rows plus project_teams grants
+// whose team identity matches the caller's team (uid or slug alias). The
+// owner team is not an implicit filter or grant. System/admin callers keep
+// the unfiltered list.
+func (s *Store) ListProjectsForCaller(ctx context.Context, c Caller, ownerScope, ownerTeamID, status string, limit int) ([]*Project, error) {
+	if c.IsAdmin() {
+		return s.ListProjects(ctx, ownerScope, ownerTeamID, status, limit)
+	}
+	if c.ActorID == "" && strings.TrimSpace(c.TeamUID) == "" {
+		return []*Project{}, nil
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 100
+	}
+	teams := s.expandTeamRefs(ctx, c.TeamUID)
+	q := "SELECT " + projectColumns + " FROM projects WHERE ("
+	args := []any{}
+	if c.ActorID != "" {
+		q += "EXISTS (SELECT 1 FROM project_members m WHERE m.project_uid = projects.project_uid AND m.principal_uid = ?)"
+		args = append(args, c.ActorID)
+	}
+	if len(teams) > 0 {
+		if len(args) > 0 {
+			q += " OR "
+		}
+		q += "EXISTS (SELECT 1 FROM project_teams t WHERE t.project_uid = projects.project_uid AND t.team_uid IN (" + sqlPlaceholders(len(teams)) + "))"
+		for _, t := range teams {
+			args = append(args, t)
+		}
+	}
+	q += ")"
+	if ownerScope != "" {
+		q += " AND owner_scope = ?"
+		args = append(args, ownerScope)
+	}
+	if ownerTeamID != "" {
+		refs := s.expandTeamRefs(ctx, ownerTeamID)
+		if len(refs) == 0 {
+			refs = []string{ownerTeamID}
+		}
+		q += " AND owner_team_id IN (" + sqlPlaceholders(len(refs)) + ")"
+		for _, t := range refs {
+			args = append(args, t)
+		}
+	}
+	if status != "" {
+		q += " AND status = ?"
+		args = append(args, status)
+	} else {
+		q += " AND status <> 'cancelled'"
+	}
+	q += " ORDER BY updated_at DESC LIMIT ?"
+	args = append(args, limit)
+	rows, err := s.DB.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("task: list projects: %w", err)
+	}
+	defer rows.Close()
+	out := []*Project{}
+	for rows.Next() {
+		var p Project
+		var raw, metaRaw []byte
+		var cbType, cbID sql.NullString
+		if err := rows.Scan(&p.UID, &p.Key, &p.OwnerScope, &p.OwnerTeamID, &p.Name, &p.Status, &cbType, &cbID, &raw, &p.Version, &p.CreatedAt, &p.UpdatedAt, &metaRaw); err != nil {
+			return nil, err
+		}
+		p.CreatedByType, p.CreatedByID = cbType.String, cbID.String
+		if len(raw) > 0 {
+			_ = json.Unmarshal(raw, &p.PauseSources)
+		}
+		unmarshalMetadata(metaRaw, &p.Metadata)
+		out = append(out, &p)
+	}
+	return out, rows.Err()
+}
+
+// sqlPlaceholders returns "?,?,..." for an IN list.
+func sqlPlaceholders(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	return strings.Repeat("?,", n-1) + "?"
 }
 
 // ProjectAction applies pause/resume/complete/cancel with version CAS.

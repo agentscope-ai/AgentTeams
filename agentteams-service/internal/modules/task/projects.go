@@ -755,9 +755,15 @@ func (s *Store) ListProjectsForCaller(ctx context.Context, c Caller, ownerScope,
 	}
 	q := "SELECT " + projectColumns + " FROM projects WHERE ("
 	args := []any{}
-	if c.ActorID != "" {
-		q += "EXISTS (SELECT 1 FROM project_members m WHERE m.project_uid = projects.project_uid AND m.principal_uid = ?)"
-		args = append(args, c.ActorID)
+	if ids := s.expandHumanAliases(ctx, []string{c.ActorID}); len(ids) > 0 {
+		if len(ids) == 1 {
+			q += "EXISTS (SELECT 1 FROM project_members m WHERE m.project_uid = projects.project_uid AND m.principal_uid = ?)"
+		} else {
+			q += "EXISTS (SELECT 1 FROM project_members m WHERE m.project_uid = projects.project_uid AND m.principal_uid IN (" + sqlPlaceholders(len(ids)) + "))"
+		}
+		for _, id := range ids {
+			args = append(args, id)
+		}
 	}
 	if len(teams) > 0 {
 		if len(args) > 0 {

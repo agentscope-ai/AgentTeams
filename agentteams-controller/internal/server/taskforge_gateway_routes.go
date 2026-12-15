@@ -33,16 +33,13 @@ func taskForgeClaims(c *authpkg.CallerIdentity, r *http.Request, audience string
 		actorID = c.MatrixUserID
 	}
 	// L2 humans authenticate via Matrix with the multi-team set from the Human
-	// CR (accessibleTeams); the single Team field is never filled for them, so a
-	// team-less claim would make the service deny every team-scoped list call
-	// (403 on GET /projects for a team-scoped L2 account). The claim wire
-	// format carries one team per call (X-Atf-Team), so a single-team L2 human
-	// is scoped to that team (the union of a one-element set). Multi-team L2
-	// humans stay unscoped: picking any single team would hide the others, and
-	// team-less non-admin list denial is the pre-existing baseline.
+	// CR (accessibleTeams). The claim carries the set in the existing team
+	// field (comma-separated) so the service can evaluate the highest project
+	// grant across all memberships; single-team humans keep the same one-team
+	// value they had before.
 	teamID := c.Team
-	if teamID == "" && c.Role == authpkg.RoleHuman && len(c.Teams) == 1 {
-		teamID = c.Teams[0]
+	if teamID == "" && c.Role == authpkg.RoleHuman && len(c.Teams) > 0 {
+		teamID = strings.Join(c.Teams, ",")
 	}
 	projectUID := r.URL.Query().Get("project_uid")
 	if projectUID == "" {

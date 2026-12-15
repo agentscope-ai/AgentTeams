@@ -27,6 +27,28 @@ func doACLRequest(t *testing.T, mux http.Handler, method, path, actorType, actor
 	return w, out
 }
 
+func doACLRequestIfMatch(t *testing.T, mux http.Handler, method, path, actorType, actorID, team, body, ifMatch string) (*httptest.ResponseRecorder, map[string]any) {
+	t.Helper()
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("X-Atf-Actor-Type", actorType)
+	req.Header.Set("X-Atf-Actor", actorID)
+	if team != "" {
+		req.Header.Set("X-Atf-Team", team)
+	}
+	if ifMatch != "" {
+		req.Header.Set("If-Match", ifMatch)
+	}
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, req)
+	var out map[string]any
+	if w.Body.Len() > 0 {
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatalf("response json: %v (%s)", err, w.Body.String())
+		}
+	}
+	return w, out
+}
+
 func aclPath(st aclHTTPState, suffix string) string {
 	return "/internal/v1/projects/" + st.uid + "/acl" + suffix
 }
@@ -721,4 +743,72 @@ func TestLeaveProjectACL(t *testing.T) {
 			t.Fatalf("unmet expectations: %v", err)
 		}
 	})
+}
+
+func TestACLActionIfMatchStaleRejectsAllActions(t *testing.T) {
+	base := aclHTTPState{
+		uid: "proj-acl", ownerScope: "team", ownerType: "human", ownerID: "owner", version: 1,
+		members: membersOf(
+			ACLMember{PrincipalUID: "owner", Role: "owner"},
+			ACLMember{PrincipalUID: "admin", Role: "admin"},
+			ACLMember{PrincipalUID: "leaver", Role: "contributor"},
+		),
+	}
+	cases := []struct {
+		name    string
+		method  string
+		path    string
+		caller  string
+		body    string
+		preauth bool
+	}{
+		{name: "post invite", method: http.MethodPost, path: aclPath(base, ""), caller: "owner", body: `{"principal_type":"human","principal_uid":"rev","role":"reviewer"}`, preauth: true},
+		{name: "patch role", method: http.MethodPatch, path: aclPath(base, "/human/admin"), caller: "owner", body: `{"role":"reviewer"}`, preauth: true},
+		{name: "delete member", method: http.MethodDelete, path: aclPath(base, "/human/admin"), caller: "owner", body: "", preauth: true},
+		{name: "transfer owner", method: http.MethodPost, path: aclPath(base, "/transfer-owner"), caller: "owner", body: `{"principal_uid":"admin"}`, preauth: true},
+		{name: "leave", method: http.MethodPost, path: aclPath(base, "/leave"), caller: "leaver", body: "", preauth: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mux, mock, closeDB := newACLHTTPHandler(t)
+			defer closeDB()
+			if tc.preauth {
+				expectACLLoadForManager(mock, base)
+			}
+			expectACLReplaceLock(mock, base)
+			mock.ExpectRollback()
+			w, body := doACLRequestIfMatch(t, mux, tc.method, tc.path, "human", tc.caller, "", tc.body, "acl-999")
+			if w.Code != http.StatusPreconditionFailed {
+				t.Fatalf("status = %d, want 412, body=%v", w.Code, body)
+			}
+			if code := aclErrorCode(body); code != "acl_precondition_failed" {
+				t.Fatalf("code = %q, want precondition_failed", code)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatalf("unmet expectations: %v", err)
+			}
+		})
+	}
+}
+
+func TestACLActionIfMatchCurrentAllowsInvite(t *testing.T) {
+	before := aclHTTPState{
+		uid: "proj-acl", ownerScope: "team", ownerType: "human", ownerID: "owner", version: 1,
+		members: membersOf(ACLMember{PrincipalUID: "owner", Role: "owner"}),
+	}
+	after := aclHTTPState{
+		uid: "proj-acl", ownerScope: "team", ownerType: "human", ownerID: "owner", version: 2,
+		members: membersOf(ACLMember{PrincipalUID: "owner", Role: "owner"}, ACLMember{PrincipalUID: "rev", Role: "reviewer"}),
+	}
+	mux, mock, closeDB := newACLHTTPHandler(t)
+	defer closeDB()
+	expectACLLoadForManager(mock, before)
+	expectACLReplaceSuccessAction(mock, before, after, "human", "owner", "acl.invite")
+	w, body := doACLRequestIfMatch(t, mux, http.MethodPost, aclPath(before, ""), "human", "owner", "", `{"principal_type":"human","principal_uid":"rev","role":"reviewer"}`, "acl-1")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%v", w.Code, body)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet expectations: %v", err)
+	}
 }

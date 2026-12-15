@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -214,11 +215,12 @@ type SkillUploadScan struct {
 
 // SkillUploadResponse is the successful upload response.
 type SkillUploadResponse struct {
-	Name  string           `json:"name"`
-	Scope string           `json:"scope"` // "team" | "deployment"
-	Team  string           `json:"team,omitempty"`
-	Files int              `json:"files"`
-	Scan  *SkillUploadScan `json:"scan"`
+	Warnings []string         `json:"warnings,omitempty"`
+	Name     string           `json:"name"`
+	Scope    string           `json:"scope"` // "team" | "deployment"
+	Team     string           `json:"team,omitempty"`
+	Files    int              `json:"files"`
+	Scan     *SkillUploadScan `json:"scan"`
 }
 
 // maxSkillUploadBytes bounds both the raw zip and the uncompressed payload
@@ -482,11 +484,23 @@ func (h *SkillsHandler) UploadSkill(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var previous string
+	if scope == "deployment" && h.client != nil {
+		previous, err = service.SkillFingerprint(r.Context(), h.oss, targetPrefix)
+		if err != nil {
+			httputil.WriteError(w, http.StatusInternalServerError, "read previous shared skill: "+err.Error())
+			return
+		}
+	}
 	if err := h.oss.Mirror(r.Context(), stage, targetPrefix, oss.MirrorOptions{Overwrite: true, Remove: true}); err != nil {
 		httputil.WriteError(w, http.StatusInternalServerError, "mirror skill into storage: "+err.Error())
 		return
 	}
 
+	var warnings []string
+	if scope == "deployment" && h.client != nil {
+		warnings = h.refreshAssignedSkill(r.Context(), name, previous)
+	}
 	// Audit seam (PR-A parallel form: structured log line; switches to
 	// audit.Record once the capability foundation lands): who/what/where/how.
 	logger.Info("skill uploaded",
@@ -495,12 +509,53 @@ func (h *SkillsHandler) UploadSkill(w http.ResponseWriter, r *http.Request) {
 		"files", len(files), "scan", scan.Status)
 
 	httputil.WriteJSON(w, http.StatusOK, SkillUploadResponse{
-		Name:  name,
-		Scope: scope,
-		Team:  team,
-		Files: len(files),
-		Scan:  &scan,
+		Name:     name,
+		Scope:    scope,
+		Team:     team,
+		Files:    len(files),
+		Scan:     &scan,
+		Warnings: warnings,
 	})
+}
+
+// Refresh only explicitly assigned Workers. Publishing a catalog entry
+// never grants a new assignment or changes the Worker spec.
+func (h *SkillsHandler) refreshAssignedSkill(ctx context.Context, name, previous string) []string {
+	var workers v1beta1.WorkerList
+	if err := h.client.List(ctx, &workers, client.InNamespace(h.namespace)); err != nil {
+		return []string{"list assigned Workers: " + err.Error()}
+	}
+	var assigned []v1beta1.Worker
+	for _, w := range workers.Items {
+		if w.DeletionTimestamp.IsZero() && slices.Contains(w.Spec.Skills, name) {
+			assigned = append(assigned, w)
+		}
+	}
+	if len(assigned) == 0 {
+		return nil
+	}
+	var teams v1beta1.TeamList
+	if err := h.client.List(ctx, &teams, client.InNamespace(h.namespace)); err != nil {
+		return []string{"list Worker teams: " + err.Error()}
+	}
+	owners := map[string]string{}
+	for _, team := range teams.Items {
+		for _, m := range team.Spec.WorkerMembers {
+			owners[m.Name] = team.Spec.EffectiveTeamName(team.Name)
+		}
+	}
+	deployer := service.NewDeployer(service.DeployerConfig{OSS: h.oss, SkillScanner: h.scanner})
+	var warnings []string
+	for _, w := range assigned {
+		team := w.Annotations[v1beta1.AnnotationWorkerTeamName]
+		if team == "" {
+			team = owners[w.Name]
+		}
+		if err := deployer.RefreshSharedSkill(ctx, w.Spec.EffectiveWorkerName(w.Name), team, name, previous); err != nil {
+			warnings = append(warnings, fmt.Sprintf("%s: %v", w.Name, err))
+		}
+	}
+	return warnings
 }
 
 // DownloadSkill handles GET /api/v1/skills/{name}/download.

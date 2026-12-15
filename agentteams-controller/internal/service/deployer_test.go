@@ -2041,3 +2041,42 @@ func TestSharedSkillPreservesWorkerEditsAndYieldsToTeam(t *testing.T) {
 		t.Fatalf("team override: %q, err=%v", data, err)
 	}
 }
+
+func TestSharedSkillRefreshTracksContentAndProtectsEdits(t *testing.T) {
+	ctx := t.Context()
+	store := ossfake.NewMemory()
+	scanner := &scanStub{verdict: skillscan.SkillScanVerdict{Status: "pass"}}
+	d := NewDeployer(DeployerConfig{OSS: store, SkillScanner: scanner})
+	const src = "agents/global/skills/demo/"
+	const dst = "agents/alice/skills/demo/"
+	put := func(k, v string) {
+		t.Helper()
+		if err := store.PutObject(ctx, k, []byte(v)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	push := func() error { return d.PushOnDemandSkills(ctx, "alice", "", []string{"demo"}, nil) }
+	put(src+"SKILL.md", "same")
+	put(src+"scripts/run", "v1")
+	if err := push(); err != nil {
+		t.Fatal(err)
+	}
+	if err := push(); err != nil || scanner.calls != 1 {
+		t.Fatalf("unchanged: %v scans=%d", err, scanner.calls)
+	}
+	put(src+"scripts/run", "v2")
+	if err := push(); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := store.GetObject(ctx, dst+"scripts/run"); string(got) != "v2" {
+		t.Fatalf("stale %q", got)
+	}
+	put(dst+"scripts/run", "local")
+	put(src+"scripts/run", "v3")
+	if err := push(); err == nil {
+		t.Fatal("expected local edit conflict")
+	}
+	if got, _ := store.GetObject(ctx, dst+"scripts/run"); string(got) != "local" {
+		t.Fatalf("overwrote %q", got)
+	}
+}

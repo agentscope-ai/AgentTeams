@@ -4,15 +4,17 @@
 
 ## Setup Script
 
+Ask your admin to mount a private credential file in your container outside shared storage. Ask only for its path. Verify the approved service, template and upstream before using the file. Never request, inspect, paste or log the token. If a secret appears in chat, ask your admin to rotate it and supply the replacement through the file.
+
 ```bash
 bash /opt/agentteams/agent/skills/mcp-server-management/scripts/setup-mcp-server.sh \
-  <server-name> <credential-value> [--yaml-file <path>] [--api-domain <domain>]
+  <server-name> --credential-file <path> [--yaml-file <path>] [--api-domain <domain>]
 ```
 
 | Argument | Required | Description |
 |---|---|---|
 | `server-name` | yes | Without `mcp-` prefix (e.g., `github`, `weather`) |
-| `credential-value` | yes | The credential (GitHub PAT, API key, etc.) |
+| `--credential-file` | yes | Private file containing a single token, or `-` for redirected stdin |
 | `--yaml-file` | no | User-provided YAML config. Required when no built-in template exists |
 | `--api-domain` | no | Use `[http://\|https://]host[:port]`. Required when your YAML URLs use variables instead of literal domains |
 
@@ -20,10 +22,10 @@ bash /opt/agentteams/agent/skills/mcp-server-management/scripts/setup-mcp-server
 
 ```bash
 # Built-in template: GitHub — domain auto-extracted
-bash .../setup-mcp-server.sh github "ghp_xxxxxxxxxxxx"
+bash .../setup-mcp-server.sh github --credential-file /run/secrets/github
 
 # User-provided YAML: custom service
-bash .../setup-mcp-server.sh weather "my-key" \
+bash .../setup-mcp-server.sh weather --credential-file /run/secrets/weather \
     --yaml-file /tmp/mcp-weather.yaml --api-domain "api.weather.com"
 ```
 
@@ -32,7 +34,7 @@ bash .../setup-mcp-server.sh weather "my-key" \
 Use an explicit HTTP scheme and your service's listening port:
 
 ```bash
-bash .../setup-mcp-server.sh security-tool "your-key" \
+bash .../setup-mcp-server.sh security-tool --credential-file /run/secrets/security-tool \
     --yaml-file /tmp/mcp-security-tool.yaml \
     --api-domain "http://security-tool.example.local:8080"
 ```
@@ -71,10 +73,10 @@ Fully idempotent — safe to re-run for credential rotation or updates.
 
 ### When to use
 
-- User provides a credential via chat
+- Your admin provides the path to a private credential file
 - User asks to enable a new integration or rotate a credential
 - User provides a custom YAML config
-- `AGENTTEAMS_GITHUB_TOKEN` was empty during install and user provides it later
+- `AGENTTEAMS_GITHUB_TOKEN` was empty during install and your admin later provides a credential file
 
 ## After running
 

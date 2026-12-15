@@ -9,13 +9,13 @@
 #   5. Worker consumer authorization + config/mcporter.json update/creation
 #
 # Usage:
-#   bash setup-mcp-server.sh <server-name> <credential-value> [--yaml-file <path>] [--api-domain <domain>]
+#   bash setup-mcp-server.sh <server-name> --credential-file <path|-> [--yaml-file <path>] [--api-domain <domain>]
 #
 # Arguments:
 #   server-name       MCP server name (e.g., "github", "weather").
 #                     For built-in templates, looks up references/mcp-<server-name>.yaml.
 #                     For custom services, use --yaml-file to provide the YAML config.
-#   credential-value  The credential value (e.g., GitHub PAT, API key)
+#   --credential-file  Read your credential from a private file or - for stdin.
 #
 # Options:
 #   --yaml-file <path>      Path to a user-provided YAML config file. Required when no
@@ -31,14 +31,15 @@
 # The script substitutes accessToken: "" with the real credential value.
 #
 # Examples:
-#   bash setup-mcp-server.sh github "ghp_xxxxxxxxxxxx"
-#   bash setup-mcp-server.sh weather "my-key" --yaml-file /tmp/mcp-weather.yaml
+#   bash setup-mcp-server.sh github --credential-file /run/secrets/github
+#   bash setup-mcp-server.sh weather --credential-file /run/secrets/weather --yaml-file /tmp/mcp-weather.yaml
 #
 # Prerequisites:
 #   - Higress admin credentials, or an existing HIGRESS_COOKIE_FILE session
 #   - AGENTTEAMS_AI_GATEWAY_DOMAIN env var
 #   - HIGRESS_CONSOLE_URL (defaults to http://127.0.0.1:8001)
 
+set +x
 set -euo pipefail
 source /opt/agentteams/scripts/lib/agentteams-env.sh
 source /opt/agentteams/scripts/lib/gateway-api.sh
@@ -47,7 +48,7 @@ source /opt/agentteams/scripts/lib/gateway-api.sh
 # Parse arguments
 # ============================================================
 SERVER_NAME=""
-CREDENTIAL_VALUE=""
+CREDENTIAL_FILE=""
 EXPLICIT_API_DOMAIN=""
 EXPLICIT_YAML_FILE=""
 
@@ -55,6 +56,10 @@ EXPLICIT_YAML_FILE=""
 POSITIONAL=()
 while [ $# -gt 0 ]; do
     case "$1" in
+        --credential-file)
+            CREDENTIAL_FILE="${2:-}"
+            shift 2
+            ;;
         --api-domain)
             EXPLICIT_API_DOMAIN="${2:-}"
             shift 2
@@ -71,15 +76,21 @@ while [ $# -gt 0 ]; do
 done
 
 SERVER_NAME="${POSITIONAL[0]:-}"
-CREDENTIAL_VALUE="${POSITIONAL[1]:-}"
+if [ "${#POSITIONAL[@]}" -ne 1 ] || [ -z "${SERVER_NAME}" ] || [ -z "${CREDENTIAL_FILE}" ]; then
+    echo "Usage: $0 <server-name> --credential-file <path|-> [--yaml-file <path>] [--api-domain <domain>]" >&2
+    exit 1
+fi
 
-if [ -z "${SERVER_NAME}" ] || [ -z "${CREDENTIAL_VALUE}" ]; then
-    echo "Usage: $0 <server-name> <credential-value> [--yaml-file <path>] [--api-domain <domain>]"
-    echo ""
-    echo "  server-name       e.g., github, weather"
-    echo "  credential-value  e.g., ghp_xxx, your-api-key"
-    echo "  --yaml-file       Path to user-provided YAML config (required if no built-in template)"
-    echo "  --api-domain      API address (e.g., http://tools.example.local:8080)"
+if [ "${CREDENTIAL_FILE}" = "-" ]; then
+    CREDENTIAL_VALUE=$(cat)
+elif [ -f "${CREDENTIAL_FILE}" ] && [ -r "${CREDENTIAL_FILE}" ]; then
+    CREDENTIAL_VALUE=$(<"${CREDENTIAL_FILE}")
+else
+    echo "ERROR: You must provide a readable credential file." >&2
+    exit 1
+fi
+if [[ -z "${CREDENTIAL_VALUE}" || "${CREDENTIAL_VALUE}" == *$'\n'* ]]; then
+    echo "ERROR: Your credential must be a single non-empty line." >&2
     exit 1
 fi
 
@@ -113,7 +124,7 @@ else
     log "ERROR: No built-in template found for '${SERVER_NAME}' (looked for ${BUILTIN_YAML})"
     log "For custom MCP services, provide the YAML config via --yaml-file:"
     log ""
-    log "  bash $0 ${SERVER_NAME} <credential> --yaml-file <path> [--api-domain <domain>]"
+    log "  bash $0 ${SERVER_NAME} --credential-file <path> --yaml-file <path> [--api-domain <domain>]"
     log ""
     log "Available built-in templates:"
     ls "${REFERENCES_DIR}"/mcp-*.yaml 2>/dev/null | sed 's|.*/mcp-||;s|\.yaml||;s|^|  |' || echo "  (none)"
@@ -122,9 +133,6 @@ fi
 
 AI_GATEWAY_DOMAIN="${AGENTTEAMS_AI_GATEWAY_DOMAIN:-aigw-local.agentteams.io}"
 CONSOLE_URL="${_HIGRESS_CONSOLE_URL}"
-
-# Unified credential key — all YAML configs use accessToken in server.config
-CREDENTIAL_KEY="accessToken"
 
 # ============================================================
 # Helper functions (same as setup-higress.sh)
@@ -141,7 +149,7 @@ higress_api() {
     local http_code
     http_code=$(gateway_mcp_request "${path}" -s -o "${tmpfile}" -w '%{http_code}' -X "${method}" \
         -H 'Content-Type: application/json' \
-        -d "${body}" 2>/dev/null) || true
+        --data-binary @- <<<"${body}" 2>/dev/null) || true
     local response
     response=$(cat "${tmpfile}" 2>/dev/null)
     rm -f "${tmpfile}"
@@ -159,11 +167,11 @@ higress_api() {
     elif [ "${http_code}" = "409" ]; then
         log "${desc} ... already exists, skipping"
     elif echo "${response}" | grep -q '"success":false' 2>/dev/null; then
-        log "WARNING: ${desc} ... FAILED (HTTP ${http_code}): ${response}"
+        log "WARNING: ${desc} ... FAILED (HTTP ${http_code})"
     elif [ "${http_code}" = "200" ] || [ "${http_code}" = "201" ] || [ "${http_code}" = "204" ]; then
         log "${desc} ... OK (HTTP ${http_code})"
     else
-        log "WARNING: ${desc} ... unexpected (HTTP ${http_code}): ${response}"
+        log "WARNING: ${desc} ... unexpected (HTTP ${http_code})"
     fi
 }
 
@@ -298,9 +306,9 @@ if [ -z "${API_DOMAIN}" ]; then
     log "The YAML template URLs may use variables instead of literal domains."
     log "Please re-run with --api-domain to specify the domain explicitly:"
     log ""
-    log "  bash $0 ${SERVER_NAME} <credential> --api-domain <domain>"
+    log "  bash $0 ${SERVER_NAME} --credential-file <path> --api-domain <domain>"
     log ""
-    log "  Example: bash $0 ${SERVER_NAME} \"your-key\" --api-domain \"api.example.com\""
+    log "  Example: bash $0 ${SERVER_NAME} --credential-file /run/secrets/api --api-domain \"api.example.com\""
     exit 1
 fi
 
@@ -313,20 +321,18 @@ SERVICE_REF='[{"name":"'"${SVC_SOURCE_NAME}"'.dns","port":'"${URL_PORT}"',"weigh
 # Step 2: Read template, substitute credential, create/update MCP Server
 # ============================================================
 log "Step 2: Configuring ${MCP_SERVER_NAME}..."
-MCP_YAML=$(sed "s|${CREDENTIAL_KEY}: \"\"|${CREDENTIAL_KEY}: \"${CREDENTIAL_VALUE}\"|" "${MCP_YAML_FILE}")
-RAW_CONFIG=$(printf '%s' "${MCP_YAML}" | jq -Rs .)
-
-MCP_BODY=$(jq -n \
+# Pass the token through stdin and quote it as a YAML-compatible JSON string.
+MCP_BODY=$(printf '%s' "${CREDENTIAL_VALUE}" | jq -Rs \
+    --rawfile template "${MCP_YAML_FILE}" \
     --arg name "${MCP_SERVER_NAME}" \
     --arg desc "${MCP_SERVER_NAME} MCP Server" \
-    --argjson raw "${RAW_CONFIG}" \
     --arg domain "${AI_GATEWAY_DOMAIN}" \
     --argjson services "${SERVICE_REF}" \
-    '{
+    '. as $token | {
         name: $name,
         description: $desc,
         type: "OPEN_API",
-        rawConfigurations: $raw,
+        rawConfigurations: ($template | sub("accessToken: \"\""; "accessToken: " + ($token | tojson))),
         mcpServerName: $name,
         domains: [$domain],
         services: $services,

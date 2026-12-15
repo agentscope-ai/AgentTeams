@@ -13,7 +13,7 @@ MCP Servers expose REST APIs as tools on the Higress AI Gateway, or proxy existi
 - **Cloud mode (`AGENTTEAMS_RUNTIME=aliyun`) does not support script-based MCP management** — direct admin to the Alibaba Cloud AI Gateway console instead
 - **Auth plugin takes ~10s to activate** after server creation/update — always wait and verify with mcporter before notifying Workers
 - **Always verify end-to-end before notifying Workers** — call at least one tool via mcporter to confirm connectivity. Do not push broken tools
-- **Never echo credentials in chat messages** — credentials are stored only in Higress config, Workers access via gateway proxy
+- **Never echo credentials in chat messages** or ask for their values. Ask your admin for a private file path only. Pass the path to `--credential-file` without reading its contents into your context or logs.
 - **Consumer authorization is a REPLACE operation** — when calling the API manually, include ALL consumers (manager + all workers), not just the new one
 - **All YAML configs must use `accessToken: ""` as the credential key** — the setup script substitutes the real value
 - **Only notify relevant Workers** — do not broadcast to all Workers, only those whose role/task needs the new tool

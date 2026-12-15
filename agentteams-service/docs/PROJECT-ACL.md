@@ -106,6 +106,26 @@ first owner by an admin through invite/replacement. `invite_to_room=true` is
 rejected (room membership sync is a separate controller flow), and
 `idempotency_key` is accepted but not persisted on the invite body.
 
+### Controller legacy project-read gate
+
+The controller's legacy project-scoped read routes (`/signal-events`,
+`/attention`, `/tasks/{taskId}` with traces/artifact, `/spawns`, `/history`,
+`/events`) consult the service project ACL through the same signed TaskForge
+claims for non-admin callers:
+
+- `RoleManager` / `RoleTeamLeader`: any ACL-hidden, plain 404, 403, transport or
+  config failure is returned as hidden 404; an ACL allow also bypasses the old
+  legacy team-prefix check.
+- `RoleWorker`: project-level routes require a service project ACL grant.
+  Task-specific routes may additionally pass the D11 read-only self-read after
+  the service task row confirms the project and a created-by/assignee/lease
+  relation to that worker. Unrelated tasks and other project-level data stay
+  hidden.
+- `RoleAdmin`: unchanged service-first/legacy fallback behavior.
+
+The project room bind/unbind routes and project replan require owner/admin;
+project pause/resume/complete/cancel already require owner/admin.
+
 ### Hidden 404 marker and controller fallback
 
 An ACL-hidden project/task read has the same public `404 not_found` body as

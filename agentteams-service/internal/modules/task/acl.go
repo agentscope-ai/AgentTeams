@@ -51,18 +51,52 @@ type Caller struct {
 	ActorID      string
 	OnBehalfOfID string
 	TeamUID      string
+	Teams        []string
 	ProjectUID   string
 }
 
 // CallerFromRequest extracts the caller from the verified claims headers.
 func CallerFromRequest(r *http.Request) Caller {
+	raw := r.Header.Get("X-Atf-Team")
+	teams := splitTeamRefs(raw)
+	teamUID := strings.TrimSpace(raw)
+	if len(teams) > 0 {
+		teamUID = teams[0]
+	}
 	return Caller{
 		ActorType:    r.Header.Get("X-Atf-Actor-Type"),
 		ActorID:      r.Header.Get("X-Atf-Actor"),
 		OnBehalfOfID: r.Header.Get("X-Atf-On-Behalf-Of"),
-		TeamUID:      r.Header.Get("X-Atf-Team"),
+		TeamUID:      teamUID,
+		Teams:        teams,
 		ProjectUID:   r.Header.Get("X-Atf-Project"),
 	}
+}
+
+// splitTeamRefs parses the gateway's comma-separated team claim. A single
+// team remains the common case; multi-team L2 humans carry their full
+// accessibleTeams set so project ACLs can take the highest team mode.
+func splitTeamRefs(raw string) []string {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" || seen[part] {
+			continue
+		}
+		seen[part] = true
+		out = append(out, part)
+	}
+	return out
+}
+
+// teamRefs returns the caller's team identities, accepting both the parsed
+// multi-team claim and callers constructed with a single TeamUID in tests.
+func (c Caller) teamRefs() []string {
+	if len(c.Teams) > 0 {
+		return c.Teams
+	}
+	return splitTeamRefs(c.TeamUID)
 }
 
 // IsAdmin reports the controller's system actor (admin) or an internal
@@ -333,12 +367,15 @@ func Evaluate(acl *ProjectACL, c Caller) Access {
 			return roleAccess(role)
 		}
 	}
-	if c.TeamUID != "" {
-		if mode, ok := acl.Teams[c.TeamUID]; ok {
-			return teamAccess(mode)
+	best := AccessNone
+	for _, team := range c.teamRefs() {
+		if mode, ok := acl.Teams[team]; ok {
+			if access := teamAccess(mode); access > best {
+				best = access
+			}
 		}
 	}
-	return AccessNone
+	return best
 }
 
 // EffectiveRole returns the canonical effective project role of a caller
@@ -356,17 +393,22 @@ func EffectiveRole(acl *ProjectACL, c Caller) string {
 			}
 		}
 	}
-	if c.TeamUID != "" {
-		if mode, ok := acl.Teams[c.TeamUID]; ok {
+	best := "none"
+	for _, team := range c.teamRefs() {
+		if mode, ok := acl.Teams[team]; ok {
 			switch strings.ToLower(strings.TrimSpace(mode)) {
 			case "rw", "write":
-				return "contributor"
+				if best != "contributor" {
+					best = "contributor"
+				}
 			case "ro", "read":
-				return "reader"
+				if best == "none" {
+					best = "reader"
+				}
 			}
 		}
 	}
-	return "none"
+	return best
 }
 
 // AuthorizeTask resolves access to a task: project tasks go through the

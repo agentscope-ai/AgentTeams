@@ -112,6 +112,12 @@ func TestACLEnforcementHTTP(t *testing.T) {
 	if code != http.StatusForbidden {
 		t.Fatalf("unscoped list = %d", code)
 	}
+	extHeaders := aclHeaders("external", "ext-worker", "")
+	extHeaders["X-Atf-Teams"] = "team-owner,team-rw"
+	code, _ = httpJSON(t, http.MethodGet, ts.URL+"/api/v1/tasks", "", extHeaders)
+	if code != http.StatusOK {
+		t.Fatalf("external unscoped list = %d", code)
+	}
 	code, _ = httpJSON(t, http.MethodGet, ts.URL+"/api/v1/tasks?project_uid="+project, "", aclHeaders("worker", "w1", "team-owner"))
 	if code != http.StatusOK {
 		t.Fatalf("scoped list = %d", code)

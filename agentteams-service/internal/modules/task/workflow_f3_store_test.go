@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"testing"
 	"time"
 
@@ -106,7 +107,7 @@ func TestListWorkflowTemplatesVisible(t *testing.T) {
 	}
 	t.Cleanup(func() { db.Close() })
 	s := &Store{DB: db}
-	mock.ExpectQuery("owner_team_uid = ?").
+	mock.ExpectQuery(regexp.QuoteMeta("owner_team_uid IN (?)")).
 		WithArgs("team-a", "p1", "team").
 		WillReturnRows(sqlmock.NewRows([]string{"template_id", "template_key", "name", "scope", "current_version"}).AddRow("t1", "k", "T", "team", 2))
 	list, err := s.ListWorkflowTemplatesVisible(context.Background(), "team", "team-a", "p1")

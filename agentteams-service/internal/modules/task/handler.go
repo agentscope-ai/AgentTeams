@@ -1098,17 +1098,70 @@ func (h *Handler) syncWorkflow(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) upsertTemplate(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		TemplateID string          `json:"template_id"`
-		Key        string          `json:"key"`
-		Name       string          `json:"name"`
-		Scope      string          `json:"scope"`
-		Definition json.RawMessage `json:"definition"`
+		TemplateID      string          `json:"template_id"`
+		Key             string          `json:"key"`
+		Name            string          `json:"name"`
+		Scope           string          `json:"scope"`
+		TeamUID         string          `json:"team_uid"`
+		ProjectUID      string          `json:"project_uid"`
+		OwnerTeamUID    string          `json:"owner_team_uid"`
+		OwnerProjectUID string          `json:"owner_project_uid"`
+		Definition      json.RawMessage `json:"definition"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		writeTaskError(w, err)
 		return
 	}
-	t, err := h.Store.UpsertWorkflowTemplate(r.Context(), body.TemplateID, body.Key, body.Name, body.Scope, body.Definition, actorOf(r))
+	caller := CallerFromRequest(r)
+	scope := normalizeTemplateScope(body.Scope)
+	if scope == "" {
+		writeTaskError(w, invalidRequest("task: workflow template scope must be global, team, or project"))
+		return
+	}
+	ownerTeam := strings.TrimSpace(body.TeamUID)
+	if ownerTeam == "" {
+		ownerTeam = strings.TrimSpace(body.OwnerTeamUID)
+	}
+	ownerProject := strings.TrimSpace(body.ProjectUID)
+	if ownerProject == "" {
+		ownerProject = strings.TrimSpace(body.OwnerProjectUID)
+	}
+	if scope == "team" && ownerTeam == "" {
+		if teams := caller.teamRefs(); len(teams) == 1 {
+			ownerTeam = teams[0]
+		}
+	}
+	if scope == "team" && ownerTeam != "" {
+		if uid := h.Store.resolveTeamUIDFromRes(r.Context(), ownerTeam); uid != "" {
+			ownerTeam = uid
+		}
+	}
+	if scope == "project" && ownerProject == "" {
+		ownerProject = caller.ProjectUID
+	}
+	authorizeScope, authorizeTeam, authorizeProject := scope, ownerTeam, ownerProject
+	if !caller.IsAdmin() && body.TemplateID != "" {
+		hdr, err := h.Store.GetWorkflowTemplateHeader(r.Context(), body.TemplateID)
+		switch {
+		case err == nil:
+			// An existing template keeps its stored scope and owner; the
+			// request body cannot move it to another project or team.
+			authorizeScope = normalizeTemplateScope(hdr.Scope)
+			authorizeTeam = hdr.OwnerTeamUID
+			authorizeProject = hdr.OwnerProjectUID
+			scope, ownerTeam, ownerProject = authorizeScope, authorizeTeam, authorizeProject
+		case errors.Is(err, ErrNotFound):
+			// New template: authorize the requested scope.
+		default:
+			writeTaskError(w, err)
+			return
+		}
+	}
+	if err := h.authorizeTemplateWrite(r.Context(), caller, authorizeScope, authorizeTeam, authorizeProject); err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	t, err := h.Store.UpsertWorkflowTemplateScoped(r.Context(), body.TemplateID, body.Key, body.Name, scope, ownerTeam, ownerProject, body.Definition, actorOf(r))
 	if err != nil {
 		writeTaskError(w, err)
 		return
@@ -1118,7 +1171,16 @@ func (h *Handler) upsertTemplate(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) listTemplates(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	list, err := h.Store.ListWorkflowTemplatesVisible(r.Context(), q.Get("scope"), q.Get("team_uid"), q.Get("project_uid"))
+	caller := CallerFromRequest(r)
+	teamUID := strings.TrimSpace(q.Get("team_uid"))
+	if teamUID != "" && !h.templateTeamReadable(r.Context(), caller, teamUID) {
+		teamUID = ""
+	}
+	projectUID := strings.TrimSpace(q.Get("project_uid"))
+	if projectUID != "" && !h.templateProjectReadable(r.Context(), caller, projectUID) {
+		projectUID = ""
+	}
+	list, err := h.Store.ListWorkflowTemplatesVisible(r.Context(), q.Get("scope"), teamUID, projectUID)
 	if err != nil {
 		writeTaskError(w, err)
 		return
@@ -1141,6 +1203,18 @@ func (h *Handler) getTemplateVersion(w http.ResponseWriter, r *http.Request) {
 		}
 		v = n
 	}
+	caller := CallerFromRequest(r)
+	if !caller.IsAdmin() {
+		hdr, err := h.Store.GetWorkflowTemplateHeader(r.Context(), tid)
+		if err != nil {
+			writeTaskError(w, err)
+			return
+		}
+		if err := h.authorizeTemplateRead(r.Context(), caller, hdr.Scope, hdr.OwnerTeamUID, hdr.OwnerProjectUID); err != nil {
+			writeTaskError(w, err)
+			return
+		}
+	}
 	t, err := h.Store.GetWorkflowTemplate(r.Context(), tid, v)
 	if err != nil {
 		writeTaskError(w, err)
@@ -1157,7 +1231,20 @@ func (h *Handler) publishTemplate(w http.ResponseWriter, r *http.Request) {
 		writeTaskError(w, err)
 		return
 	}
-	t, err := h.Store.PublishWorkflowTemplate(r.Context(), r.PathValue("tid"), body.Version, actorOf(r))
+	tid := r.PathValue("tid")
+	caller := CallerFromRequest(r)
+	if !caller.IsAdmin() {
+		hdr, err := h.Store.GetWorkflowTemplateHeader(r.Context(), tid)
+		if err != nil {
+			writeTaskError(w, err)
+			return
+		}
+		if err := h.authorizeTemplateWrite(r.Context(), caller, hdr.Scope, hdr.OwnerTeamUID, hdr.OwnerProjectUID); err != nil {
+			writeTaskError(w, err)
+			return
+		}
+	}
+	t, err := h.Store.PublishWorkflowTemplate(r.Context(), tid, body.Version, actorOf(r))
 	if err != nil {
 		writeTaskError(w, err)
 		return

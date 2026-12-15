@@ -216,6 +216,7 @@ func run(args []string) int {
 		Log:           lg.With("component", "proxy"),
 	}
 	status := &resources.StatusHandler{Store: store, Log: lg.With("component", "status")}
+	resourceImport := &resources.ProjectionImportHandler{Store: store, Log: lg.With("component", "resource-import")}
 	dispatcher := &outbox.Dispatcher{
 		DB:       pools.Ops,
 		Client:   reviewClient,
@@ -346,7 +347,8 @@ func run(args []string) int {
 	moduleLimits := moduleProxyLimits()
 	var moduleProxyMounts []string
 	api.SetBodyLimitExempt(func(r *http.Request) bool {
-		return moduleProxyBodyExempt(moduleLimits, moduleProxyMounts, r.URL.Path)
+		return resourceImportBodyExempt(r.URL.Path) ||
+			moduleProxyBodyExempt(moduleLimits, moduleProxyMounts, r.URL.Path)
 	})
 	// Module-update freeze: module routes answer 503 while an activation runs.
 	writeGate := gate.New()
@@ -476,6 +478,11 @@ func run(args []string) int {
 	// RFC3339 timestamp inside the ±5min replay window + request id.
 	api.Mount("POST /internal/v1/workers/status",
 		httpapi.InternalAuth(cfg.InternalToken, config.ReplayWindow, nil, status.ReceiveHTTP()))
+	// Controller → service resource projection: shared bearer + RFC3339
+	// timestamp inside the replay window + request id. The handler enforces
+	// its own 4 MiB batch cap, so the kernel exempts this exact path above.
+	api.Mount("POST "+resources.ProjectionImportPath,
+		httpapi.InternalAuth(cfg.InternalToken, config.ReplayWindow, nil, resourceImport.ReceiveHTTP()))
 
 	// Module internal faces: the controller gateway forwards task calls
 	// with the shared bearer and HMAC claims; config namespaces share the
@@ -1092,6 +1099,14 @@ func moduleProxyBodyExempt(limits supervisor.ProxyLimits, mounts []string, path 
 		}
 	}
 	return false
+}
+
+// resourceImportBodyExempt is the route-specific body-cap override for the
+// controller's resource projection import. The handler enforces the actual
+// 4 MiB batch limit itself; this only lets the request past the kernel's
+// general 1 MiB guard.
+func resourceImportBodyExempt(path string) bool {
+	return path == resources.ProjectionImportPath
 }
 
 // mountMFGraphInternal mounts the supervised MFGraph proxy on the internal

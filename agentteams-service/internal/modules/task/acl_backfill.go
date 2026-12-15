@@ -18,12 +18,15 @@ type LegacyACLBackfillAction struct {
 	Role           string `json:"role,omitempty"`
 	AccessMode     string `json:"access_mode,omitempty"`
 	WorkspaceScope string `json:"workspace_scope,omitempty"`
+	Source         string `json:"source,omitempty"`
 	Reason         string `json:"reason,omitempty"`
 }
 
 // LegacyACLBackfillReport is the dry-run/apply result of the 1.2.8 -> work
-// ACL backfill. Every write it describes is an INSERT (or an audit INSERT);
-// nothing is deleted or rewritten.
+// ACL backfill. Every ACL write it describes is an INSERT (or an audit
+// INSERT); nothing is deleted or overwritten. An owner.insert also
+// synchronizes projects.owner_type/owner_id when the row is not already
+// synchronized.
 type LegacyACLBackfillReport struct {
 	GeneratedAt             string                    `json:"generated_at"`
 	DryRun                  bool                      `json:"dry_run"`
@@ -40,6 +43,11 @@ type LegacyACLBackfillReport struct {
 	NeedsOwnerProjects      []string                  `json:"needs_owner_projects"`
 	ExcludedProjects        []string                  `json:"excluded_projects"`
 	UnmatchedExclusions     []string                  `json:"unmatched_exclusions"`
+	OwnerMapEntries         int                       `json:"owner_map_entries,omitempty"`
+	OwnerMapProjects        int                       `json:"owner_map_projects,omitempty"`
+	OwnerMapInserted        int                       `json:"owner_map_inserted,omitempty"`
+	OwnerMapConflicts       int                       `json:"owner_map_conflicts,omitempty"`
+	OwnerMapIgnoredProjects []string                  `json:"owner_map_ignored_projects,omitempty"`
 }
 
 // LegacyACLBackfillOptions filters which work.projects rows the backfill
@@ -51,6 +59,15 @@ type LegacyACLBackfillOptions struct {
 	// every row with a matching key is excluded; prefer project_uid when the
 	// value is known.
 	ExcludeProjects []string
+	// OwnerMap maps a project identifier to a human principal (username or
+	// human_uid). Prefer project_uid; project_key is accepted only when it
+	// identifies exactly one work.projects row. Every effective entry must
+	// resolve to a live res.humans row (excluding human_deletions); unknown,
+	// unmatched or ambiguous entries return an error before planning or
+	// writing. Entries for projects named by ExcludeProjects are ignored.
+	// An explicit mapping takes precedence over the legacy requester for
+	// owner selection, but an existing owner member is never overwritten.
+	OwnerMap map[string]string
 }
 
 type legacyACLProject struct {
@@ -59,9 +76,145 @@ type legacyACLProject struct {
 	CreatedByType, CreatedByID        string
 }
 
+type legacyOwnerMapEntry struct {
+	Key        string
+	ProjectUID string
+	HumanRef   string
+}
+
+// resolveLegacyOwnerMapProjects maps operator-supplied project identifiers to
+// work.projects rows. A project_uid match wins over a project_key match. A
+// project_key is accepted only when it identifies exactly one project, and a
+// project may be named by at most one mapping entry.
+func resolveLegacyOwnerMapProjects(projects []legacyACLProject, ownerMap map[string]string) ([]legacyOwnerMapEntry, error) {
+	if len(ownerMap) == 0 {
+		return nil, nil
+	}
+	byUID := make(map[string]bool, len(projects))
+	byKey := make(map[string][]string, len(projects))
+	for _, p := range projects {
+		byUID[p.UID] = true
+		if p.Key != "" {
+			byKey[p.Key] = append(byKey[p.Key], p.UID)
+		}
+	}
+	rawKeys := make([]string, 0, len(ownerMap))
+	for rawKey := range ownerMap {
+		rawKeys = append(rawKeys, rawKey)
+	}
+	sort.Strings(rawKeys)
+	entries := make([]legacyOwnerMapEntry, 0, len(ownerMap))
+	seenKey := map[string]bool{}
+	seenTarget := map[string]string{}
+	for _, rawKey := range rawKeys {
+		key := strings.TrimSpace(rawKey)
+		if key == "" {
+			return nil, fmt.Errorf("task: acl backfill owner map: project identifier must not be empty")
+		}
+		if seenKey[key] {
+			return nil, fmt.Errorf("task: acl backfill owner map: duplicate project identifier %q", key)
+		}
+		seenKey[key] = true
+		human := strings.TrimSpace(ownerMap[rawKey])
+		if human == "" {
+			return nil, fmt.Errorf("task: acl backfill owner map: owner for project %q must not be empty", key)
+		}
+		var uid string
+		if byUID[key] {
+			uid = key
+		} else {
+			matches := byKey[key]
+			switch len(matches) {
+			case 0:
+				return nil, fmt.Errorf("task: acl backfill owner map: project %q did not match any work.projects row", key)
+			case 1:
+				uid = matches[0]
+			default:
+				return nil, fmt.Errorf("task: acl backfill owner map: project_key %q matches %d work.projects rows; use project_uid", key, len(matches))
+			}
+		}
+		if previous, ok := seenTarget[uid]; ok {
+			return nil, fmt.Errorf("task: acl backfill owner map: project %q is mapped more than once (also by %q)", uid, previous)
+		}
+		seenTarget[uid] = key
+		entries = append(entries, legacyOwnerMapEntry{Key: key, ProjectUID: uid, HumanRef: human})
+	}
+	return entries, nil
+}
+
+// loadLegacyHumanUIDIndex returns every live human keyed by both human_uid
+// and username. Tombstoned humans are excluded, matching the resources read
+// face. A reference can map to more than one uid when a username collides
+// with another human's human_uid; callers must treat that as ambiguous.
+func (s *Store) loadLegacyHumanUIDIndex(ctx context.Context) (map[string][]string, error) {
+	if s.Res == nil {
+		return nil, fmt.Errorf("task: acl backfill owner map: resources schema pool is required to resolve humans")
+	}
+	rows, err := s.Res.QueryContext(ctx,
+		`SELECT h.human_uid, h.username FROM humans h LEFT JOIN human_deletions d ON d.human_uid = h.human_uid WHERE d.human_uid IS NULL`)
+	if err != nil {
+		return nil, fmt.Errorf("task: acl backfill owner map human lookup: %w", err)
+	}
+	defer rows.Close()
+	index := map[string][]string{}
+	for rows.Next() {
+		var uid, username string
+		if err := rows.Scan(&uid, &username); err != nil {
+			return nil, err
+		}
+		uid = strings.TrimSpace(uid)
+		username = strings.TrimSpace(username)
+		if uid == "" {
+			continue
+		}
+		for _, ref := range []string{uid, username} {
+			if ref == "" {
+				continue
+			}
+			duplicate := false
+			for _, existing := range index[ref] {
+				if existing == uid {
+					duplicate = true
+					break
+				}
+			}
+			if !duplicate {
+				index[ref] = append(index[ref], uid)
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return index, nil
+}
+
+func resolveLegacyOwnerMapHumans(entries []legacyOwnerMapEntry, index map[string][]string) (map[string]string, error) {
+	out := make(map[string]string, len(entries))
+	for _, e := range entries {
+		human := strings.TrimSpace(e.HumanRef)
+		uids := index[human]
+		switch len(uids) {
+		case 0:
+			return nil, fmt.Errorf("task: acl backfill owner map: human %q for project %q did not resolve to a live res.humans row", human, e.ProjectUID)
+		case 1:
+			out[e.ProjectUID] = uids[0]
+		default:
+			return nil, fmt.Errorf("task: acl backfill owner map: human %q for project %q is ambiguous in res.humans", human, e.ProjectUID)
+		}
+	}
+	return out, nil
+}
+
 // planLegacyACLBackfill is the pure decision function: inputs are the
 // already-loaded work ACL rows plus the resources team_ref -> team_uid map.
 func planLegacyACLBackfill(projects []legacyACLProject, members map[string]map[string]string, teams map[string]map[string]bool, teamRefs map[string]string, needsOwnerMarked map[string]bool, dryRun bool) *LegacyACLBackfillReport {
+	return planLegacyACLBackfillWithOwnerMap(projects, members, teams, teamRefs, needsOwnerMarked, nil, dryRun)
+}
+
+// planLegacyACLBackfillWithOwnerMap is planLegacyACLBackfill with an optional
+// resolved owner map (project_uid -> live human_uid).
+func planLegacyACLBackfillWithOwnerMap(projects []legacyACLProject, members map[string]map[string]string, teams map[string]map[string]bool, teamRefs map[string]string, needsOwnerMarked map[string]bool, ownerMap map[string]string, dryRun bool) *LegacyACLBackfillReport {
 	rep := &LegacyACLBackfillReport{
 		DryRun:             dryRun,
 		Projects:           len(projects),
@@ -88,12 +241,51 @@ func planLegacyACLBackfill(projects []legacyACLProject, members map[string]map[s
 		if requester == "" && strings.EqualFold(strings.TrimSpace(p.OwnerType), "human") {
 			requester = strings.TrimSpace(p.OwnerID)
 		}
+		mappedOwner, mapped := ownerMap[p.UID]
+		mappedOwner = strings.TrimSpace(mappedOwner)
+		if mappedOwner == "" {
+			mapped = false
+		}
+		if mapped {
+			rep.OwnerMapProjects++
+		}
 
 		needOwner := false
 		needOwnerReason := ""
-		if hasOwner {
+		switch {
+		case hasOwner:
 			rep.AlreadyOwner++
-		} else if requester != "" {
+			if mapped && canonicalRole(pm[mappedOwner]) != "owner" {
+				rep.ExistingMemberConflicts++
+				rep.OwnerMapConflicts++
+				add(LegacyACLBackfillAction{
+					Action: "owner.conflict", ProjectUID: p.UID, PrincipalUID: mappedOwner,
+					Source: "owner_map",
+					Reason: "explicit owner map target differs from the project's existing owner; add-only kept the existing owner",
+				})
+			}
+		case mapped:
+			if role, exists := pm[mappedOwner]; exists {
+				// Add-only: never overwrite an existing direct role row to
+				// fabricate ownership. Report the conflict and mark the
+				// project for an operator decision.
+				rep.ExistingMemberConflicts++
+				rep.OwnerMapConflicts++
+				needOwner = true
+				needOwnerReason = "explicit owner map target already has a non-owner project_members row (" + role + "); add-only kept it"
+				add(LegacyACLBackfillAction{
+					Action: "owner.conflict", ProjectUID: p.UID, PrincipalUID: mappedOwner,
+					Source: "owner_map", Reason: needOwnerReason,
+				})
+			} else {
+				rep.OwnerInserted++
+				rep.OwnerMapInserted++
+				add(LegacyACLBackfillAction{
+					Action: "owner.insert", ProjectUID: p.UID, PrincipalUID: mappedOwner, Role: "owner",
+					Source: "owner_map", Reason: "explicit owner map selects owner",
+				})
+			}
+		case requester != "":
 			if role, exists := pm[requester]; exists {
 				// Add-only: never overwrite an existing direct role row to
 				// fabricate ownership. Report the conflict and mark the
@@ -112,7 +304,7 @@ func planLegacyACLBackfill(projects []legacyACLProject, members map[string]map[s
 					Reason: "human requester becomes owner",
 				})
 			}
-		} else {
+		default:
 			needOwner = true
 			needOwnerReason = "no human requester recorded; owner must be supplied by an operator"
 		}
@@ -176,7 +368,36 @@ func (s *Store) BackfillLegacyProjectACLWithOptions(ctx context.Context, apply b
 	if err != nil {
 		return nil, err
 	}
+	entries, err := resolveLegacyOwnerMapProjects(projects, opts.OwnerMap)
+	if err != nil {
+		return nil, err
+	}
 	projects, excludedProjects, unmatched := excludeLegacyACLProjects(projects, opts.ExcludeProjects)
+	excludedSet := make(map[string]bool, len(excludedProjects))
+	for _, uid := range excludedProjects {
+		excludedSet[uid] = true
+	}
+	effectiveEntries := make([]legacyOwnerMapEntry, 0, len(entries))
+	ignoredProjects := []string{}
+	for _, e := range entries {
+		if excludedSet[e.ProjectUID] {
+			ignoredProjects = append(ignoredProjects, e.ProjectUID)
+			continue
+		}
+		effectiveEntries = append(effectiveEntries, e)
+	}
+	sort.Strings(ignoredProjects)
+	var ownerMap map[string]string
+	if len(effectiveEntries) > 0 {
+		index, err := s.loadLegacyHumanUIDIndex(ctx)
+		if err != nil {
+			return nil, err
+		}
+		ownerMap, err = resolveLegacyOwnerMapHumans(effectiveEntries, index)
+		if err != nil {
+			return nil, err
+		}
+	}
 	members, err := s.loadAllProjectMembers(ctx)
 	if err != nil {
 		return nil, err
@@ -193,10 +414,12 @@ func (s *Store) BackfillLegacyProjectACLWithOptions(ctx context.Context, apply b
 	if err != nil {
 		return nil, err
 	}
-	rep := planLegacyACLBackfill(projects, members, teams, teamRefs, marked, !apply)
+	rep := planLegacyACLBackfillWithOwnerMap(projects, members, teams, teamRefs, marked, ownerMap, !apply)
 	rep.Excluded = len(excludedProjects)
 	rep.ExcludedProjects = excludedProjects
 	rep.UnmatchedExclusions = unmatched
+	rep.OwnerMapEntries = len(entries)
+	rep.OwnerMapIgnoredProjects = ignoredProjects
 	rep.GeneratedAt = s.now().UTC().Format(time.RFC3339)
 	if !apply {
 		return rep, nil
@@ -372,6 +595,13 @@ func (s *Store) applyLegacyACLBackfill(ctx context.Context, rep *LegacyACLBackfi
 				}
 				if n, _ := res.RowsAffected(); n == 0 {
 					continue
+				}
+				// Keep the project-row attribution aligned with the inserted
+				// owner without rewriting an already synchronized row.
+				if _, err := tx.ExecContext(ctx,
+					"UPDATE projects SET owner_type = 'human', owner_id = ?, updated_at = ? WHERE project_uid = ? AND NOT (COALESCE(owner_type,'') = 'human' AND COALESCE(owner_id,'') = ?)",
+					a.PrincipalUID, now, a.ProjectUID, a.PrincipalUID); err != nil {
+					return fmt.Errorf("task: acl backfill project owner %s/%s: %w", a.ProjectUID, a.PrincipalUID, err)
 				}
 				after := map[string]any{"project_uid": a.ProjectUID, "member": ACLMember{PrincipalUID: a.PrincipalUID, Role: "owner"}}
 				if err := insertProjectACLAuditRowTx(ctx, tx, a.ProjectUID, subject, "acl.backfill.owner", "project", a.ProjectUID, map[string]any{"project_uid": a.ProjectUID}, after, now); err != nil {

@@ -77,8 +77,7 @@ func (h *ProjectHandler) GetProjectAttention(w http.ResponseWriter, r *http.Requ
 	}
 	caller := authpkg.CallerFromContext(r.Context())
 	teamFilter := r.URL.Query().Get("team")
-	human := caller != nil && caller.Role == authpkg.RoleHuman
-	if !h.authorizeHumanProjectRead(w, r, caller, projectID) {
+	if !h.authorizeProjectRead(w, r, caller, projectID) {
 		return
 	}
 
@@ -95,16 +94,6 @@ func (h *ProjectHandler) GetProjectAttention(w http.ResponseWriter, r *http.Requ
 	match, ok := h.resolveSingleProjectMatch(w, matches)
 	if !ok {
 		return
-	}
-	if !human {
-		if err := h.checkProjectAccess(caller, match.team, crToEffective); err != nil {
-			if _, ok := err.(*accessDeniedError); ok {
-				httputil.WriteError(w, http.StatusNotFound, "project not found")
-				return
-			}
-			httputil.WriteError(w, http.StatusForbidden, err.Error())
-			return
-		}
 	}
 
 	limit := attentionDefaultLimit

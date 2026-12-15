@@ -271,6 +271,10 @@ func expectACLReplaceSuccess(mock sqlmock.Sqlmock, before, after aclHTTPState, a
 			WithArgs(before.uid, tm.TeamUID, sqlmock.AnyArg(), tm.AccessMode, sqlmock.AnyArg(), sqlmock.AnyArg()).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 	}
+	if owner := aclOwnerUID(after.members); owner != "" {
+		mock.ExpectExec(regexp.QuoteMeta("UPDATE projects SET owner_type = 'human', owner_id = ?, updated_at = ? WHERE project_uid = ?")).
+			WithArgs(owner, sqlmock.AnyArg(), before.uid).WillReturnResult(sqlmock.NewResult(0, 1))
+	}
 	mock.ExpectExec(regexp.QuoteMeta("UPDATE projects SET acl_version = acl_version + 1, updated_at = ? WHERE project_uid = ?")).
 		WithArgs(sqlmock.AnyArg(), before.uid).WillReturnResult(sqlmock.NewResult(0, 1))
 	expectACLLoadLists(mock, after, "SELECT principal_uid, role FROM project_members WHERE project_uid = ?", "SELECT team_uid, access_mode, COALESCE(workspace_scope,'') FROM project_teams WHERE project_uid = ?")
@@ -544,6 +548,7 @@ func TestPutProjectACLValidOwnerAndAdminUpdates(t *testing.T) {
 		caller    string
 		body      string
 		wantCount float64
+		wantOwner string
 	}{
 		{
 			name: "owner adds reader",
@@ -558,6 +563,7 @@ func TestPutProjectACLValidOwnerAndAdminUpdates(t *testing.T) {
 			caller:    "owner",
 			body:      `{"members":[{"principal_uid":"owner","role":"owner"},{"principal_uid":"reader","role":"reader"}],"teams":[]}`,
 			wantCount: 2,
+			wantOwner: "owner",
 		},
 		{
 			name: "admin adds reader",
@@ -572,6 +578,7 @@ func TestPutProjectACLValidOwnerAndAdminUpdates(t *testing.T) {
 			caller:    "admin",
 			body:      `{"members":[{"principal_uid":"owner","role":"owner"},{"principal_uid":"admin","role":"admin"},{"principal_uid":"reader","role":"reader"}],"teams":[]}`,
 			wantCount: 3,
+			wantOwner: "owner",
 		},
 		{
 			name: "admin adds new admin",
@@ -586,6 +593,22 @@ func TestPutProjectACLValidOwnerAndAdminUpdates(t *testing.T) {
 			caller:    "admin",
 			body:      `{"members":[{"principal_uid":"owner","role":"owner"},{"principal_uid":"admin","role":"admin"},{"principal_uid":"newadmin","role":"admin"}],"teams":[]}`,
 			wantCount: 3,
+			wantOwner: "owner",
+		},
+		{
+			name: "owner transfers to replacement",
+			before: aclHTTPState{
+				uid: "proj-acl", ownerScope: "team", ownerType: "human", ownerID: "owner", version: 1,
+				members: membersOf(ACLMember{PrincipalUID: "owner", Role: "owner"}),
+			},
+			after: aclHTTPState{
+				uid: "proj-acl", ownerScope: "team", ownerType: "human", ownerID: "owner2", version: 2,
+				members: membersOf(ACLMember{PrincipalUID: "owner2", Role: "owner"}, ACLMember{PrincipalUID: "owner", Role: "admin"}),
+			},
+			caller:    "owner",
+			body:      `{"members":[{"principal_uid":"owner2","role":"owner"},{"principal_uid":"owner","role":"admin"}],"teams":[]}`,
+			wantCount: 2,
+			wantOwner: "owner2",
 		},
 	}
 	for _, tc := range cases {
@@ -603,6 +626,9 @@ func TestPutProjectACLValidOwnerAndAdminUpdates(t *testing.T) {
 			}
 			if ms, _ := body["members"].([]any); float64(len(ms)) != tc.wantCount {
 				t.Fatalf("members = %v, want %d", body["members"], int(tc.wantCount))
+			}
+			if got, _ := body["owner_id"].(string); got != tc.wantOwner {
+				t.Fatalf("owner_id = %q, want %q", got, tc.wantOwner)
 			}
 			if err := mock.ExpectationsWereMet(); err != nil {
 				t.Fatalf("unmet expectations: %v", err)
@@ -628,7 +654,7 @@ func TestPutProjectACLOwnerlessLegacyAllowed(t *testing.T) {
 		{
 			name: "gains an owner",
 			after: aclHTTPState{
-				uid: "proj-acl", ownerScope: "team", version: 2,
+				uid: "proj-acl", ownerScope: "team", ownerType: "human", ownerID: "owner", version: 2,
 				members: membersOf(ACLMember{PrincipalUID: "admin", Role: "admin"}, ACLMember{PrincipalUID: "owner", Role: "owner"}),
 			},
 			body: `{"members":[{"principal_uid":"admin","role":"admin"},{"principal_uid":"owner","role":"owner"}],"teams":[]}`,
@@ -651,6 +677,61 @@ func TestPutProjectACLOwnerlessLegacyAllowed(t *testing.T) {
 				t.Fatalf("unmet expectations: %v", err)
 			}
 		})
+	}
+}
+
+func TestPutProjectACLReplacementSyncsProjectOwner(t *testing.T) {
+	before := aclHTTPState{
+		uid: "proj-acl", ownerScope: "team", version: 1,
+		members: membersOf(ACLMember{PrincipalUID: "admin", Role: "admin"}),
+	}
+	after := aclHTTPState{
+		uid: "proj-acl", ownerScope: "team", ownerType: "human", ownerID: "new-owner", version: 2,
+		members: membersOf(ACLMember{PrincipalUID: "admin", Role: "admin"}, ACLMember{PrincipalUID: "new-owner", Role: "owner"}),
+	}
+	mux, mock, closeDB := newACLHTTPHandler(t)
+	defer closeDB()
+	expectACLReplaceSuccess(mock, before, after, "system", "controller")
+	w, body := putACLRequest(t, mux, before, "system", "controller", "", "",
+		`{"members":[{"principal_uid":"admin","role":"admin"},{"principal_uid":"new-owner","role":"owner"}],"teams":[]}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%v", w.Code, body)
+	}
+	if got, _ := body["owner_id"].(string); got != "new-owner" {
+		t.Fatalf("owner_id = %q, want %q", got, "new-owner")
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet expectations: %v", err)
+	}
+}
+
+// TestPutProjectACLOwnerHumanValidationGap pins the intentional current
+// limitation: ACLMember carries no principal_type and the service has no
+// stable Human projection mapping, so any non-empty principal string can be
+// stored as owner. Once that projection is available this test must become an
+// owner_must_be_human rejection test.
+func TestPutProjectACLOwnerHumanValidationGap(t *testing.T) {
+	before := aclHTTPState{
+		uid: "proj-acl", ownerScope: "team", version: 1,
+		members: membersOf(ACLMember{PrincipalUID: "admin", Role: "admin"}),
+	}
+	after := aclHTTPState{
+		uid: "proj-acl", ownerScope: "team", ownerType: "human", ownerID: "worker-principal", version: 2,
+		members: membersOf(ACLMember{PrincipalUID: "admin", Role: "admin"}, ACLMember{PrincipalUID: "worker-principal", Role: "owner"}),
+	}
+	mux, mock, closeDB := newACLHTTPHandler(t)
+	defer closeDB()
+	expectACLReplaceSuccess(mock, before, after, "system", "controller")
+	w, body := putACLRequest(t, mux, before, "system", "controller", "", "",
+		`{"members":[{"principal_uid":"admin","role":"admin"},{"principal_uid":"worker-principal","role":"owner"}],"teams":[]}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("owner-human validation is still intentionally absent; status = %d body=%v", w.Code, body)
+	}
+	if got, _ := body["owner_id"].(string); got != "worker-principal" {
+		t.Fatalf("owner_id = %q, want %q", got, "worker-principal")
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet expectations: %v", err)
 	}
 }
 

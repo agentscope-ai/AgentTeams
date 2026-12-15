@@ -11,9 +11,9 @@ package server
 // tick. Only after a successful import (HTTP 2xx and no per-document errors)
 // does the hash advance.
 //
-// Deletion is intentionally out of scope for this pass: the service importers
-// are upsert-only, so stale rows remain until a later deletion/tombstone
-// contract lands.
+// Removed CR names are propagated to the service tombstones after a successful
+// baseline projection. Stale rows that predate the first projection (or the
+// controller's in-memory name set) are not pruned.
 
 import (
 	"bytes"

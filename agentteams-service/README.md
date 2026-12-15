@@ -98,6 +98,12 @@ canonical create request; reusing a key with a different body returns 409
   response (write-through) and soft-deletes on 204/404.
 - Status writeback: `POST /internal/v1/workers/status`
   (shared bearer + `X-AT-Timestamp` ±5 min + `X-AT-Request-Id`).
+- Resource projection import: `POST /internal/v1/resources/import` accepts
+  `{"humans":[...],"teams":[...]}` raw CR documents, upserts them through the
+  same `ImportHumans`/`ImportTeams` path as `agentteams-import`, and reports
+  per-kind created/updated/unchanged/errors. The controller's resource
+  projector posts the full CR set on change (5s poll, content-hash skip; 4 MiB
+  batch cap; shared internal bearer + timestamp + request id).
 - `team`/`role`/`exposedPorts`: R1 returns `team=team_slug` (no writer yet),
   `role=""` and omits `exposedPorts` — the DB has no role or observed-port
   column.

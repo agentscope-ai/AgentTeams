@@ -1000,7 +1000,40 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		ctrl.Log.WithName("app").Info("service writeback disabled: AGENTTEAMS_SERVICE_URL and AGENTTEAMS_INTERNAL_TOKEN must both be set",
 			"service_url_set", a.cfg.ServiceURL != "", "internal_token_set", a.cfg.InternalToken != "")
 	}
+
+	// Optional controller → service Human/Team projection. The isolated and
+	// embedded stacks run with the TaskForge pair only, so fall back to it
+	// when the dedicated ServiceURL/InternalToken pair is unset.
+	projectionURL, projectionToken := resourceProjectionTarget(a.cfg)
+	if projectionURL != "" && projectionToken != "" {
+		projector := server.NewResourceProjector(a.mgr.GetClient(), a.namespace, projectionURL, projectionToken)
+		if err := a.mgr.Add(projector); err != nil {
+			return fmt.Errorf("setup resource projector: %w", err)
+		}
+	} else if projectionURL != "" || projectionToken != "" {
+		ctrl.Log.WithName("app").Info("resource projection disabled: service URL and internal token must both be available",
+			"url_set", projectionURL != "", "token_set", projectionToken != "")
+	}
 	return nil
+}
+
+// resourceProjectionTarget resolves the service endpoint and shared bearer
+// the resource projector should use. The TaskForge pair is the same service
+// internal face in the embedded/isolated stacks; no new credential source is
+// introduced.
+func resourceProjectionTarget(cfg *config.Config) (baseURL, token string) {
+	if cfg == nil {
+		return "", ""
+	}
+	baseURL = strings.TrimSpace(cfg.ServiceURL)
+	if baseURL == "" {
+		baseURL = strings.TrimSpace(cfg.TaskForgeURL)
+	}
+	token = cfg.InternalToken
+	if token == "" {
+		token = cfg.TaskForgeToken
+	}
+	return baseURL, token
 }
 
 // =========================================================================

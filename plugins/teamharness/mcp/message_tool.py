@@ -15,7 +15,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from mcp.common.paths import _default_global_shared_prefix, _default_shared_prefix, _optional_workspace_dir
+from mcp.common.paths import _default_global_shared_prefix, _default_shared_prefix, _optional_workspace_dir, _with_storage_root
 from mcp.room.matrix import _matrix_user_id
 from mcp.transport.coordination import deliver_event
 from mcp.common import refs
@@ -452,6 +452,11 @@ def _self_trigger_intent(
     }
 
 
+def _matches_report_workspace(team: str | None, shared_prefix: str) -> bool:
+    expected = f"teams/{team}/shared" if team else "shared"
+    return _with_storage_root(shared_prefix) == _with_storage_root(expected)
+
+
 def _report_directory(arguments: dict[str, Any], room: str, shared_prefix: str) -> str:
     requested = arguments.get("taskId")
     safe_id = r"[A-Za-z0-9][A-Za-z0-9._-]*"
@@ -459,9 +464,7 @@ def _report_directory(arguments: dict[str, Any], room: str, shared_prefix: str) 
         if not isinstance(requested, str) or not re.fullmatch(safe_id, requested):
             raise ValueError("invalid report taskId")
         task = controller_json("tasks/" + urllib.parse.quote(requested, safe=""), timeout=5).get("task", {})
-        team = task.get("team")
-        expected = f"teams/{team}/shared" if team else "shared"
-        if task.get("id") != requested or shared_prefix != expected:
+        if task.get("id") != requested or not _matches_report_workspace(task.get("team"), shared_prefix):
             raise ValueError("report taskId does not belong to the shared workspace")
         return f"shared/tasks/{requested}/reports"
 
@@ -471,9 +474,8 @@ def _report_directory(arguments: dict[str, Any], room: str, shared_prefix: str) 
         except (OSError, ValueError, KeyError):
             binding = {}
         task_id = binding.get("executionTaskId") or binding.get("taskId")
-        team = binding.get("teamId")
-        expected = f"teams/{team}/shared" if team else "shared"
-        if isinstance(task_id, str) and re.fullmatch(safe_id, task_id) and shared_prefix == expected:
+        if (isinstance(task_id, str) and re.fullmatch(safe_id, task_id)
+                and _matches_report_workspace(binding.get("teamId"), shared_prefix)):
             return f"shared/tasks/{task_id}/reports"
     return "shared/reports"
 

@@ -387,14 +387,17 @@ def test_global_report_pointer_resolves_from_a_team_workspace(tmp_path, monkeypa
     assert not (tmp_path / "shared/reports").exists()
 
 
-def test_report_in_task_room_is_stored_under_the_assigned_execution(tmp_path, monkeypatch):
+@pytest.mark.parametrize("root", ["", "local/bucket"])
+def test_report_in_task_room_is_stored_under_the_assigned_execution(tmp_path, monkeypatch, root):
     capture = _prepare(tmp_path, monkeypatch)
+    monkeypatch.setenv("AGENTTEAMS_STORAGE_PREFIX", root)
+    monkeypatch.setenv("AGENTTEAMS_SHARED_STORAGE_PREFIX", "teams/release-team/shared")
     monkeypatch.setenv("AGENTTEAMS_CONTROLLER_URL", "http://controller")
     monkeypatch.setattr(sys.modules["mcp.message_tool"], "controller_json", lambda route, **kw: {
         "taskId": "main-id", "executionTaskId": "exec-id", "teamId": "release-team",
     })
     text = "\n".join(f"line {i}" for i in range(6))
-    result = _send(tmp_path, text, storage={"sharedPrefix": "teams/release-team/shared"})
+    result = _send(tmp_path, text)
     assert result["ok"], result
     assert result["fullReportPath"].startswith("shared/tasks/exec-id/reports/")
     assert (tmp_path / result["fullReportPath"]).read_text() == text + "\n"
@@ -402,8 +405,11 @@ def test_report_in_task_room_is_stored_under_the_assigned_execution(tmp_path, mo
     assert result["fullReportPath"].removeprefix("shared/") in capture.requests[-1][1]["body"]
     assert "org.agentteams.report" not in capture.requests[-1][1]
 
-def test_cross_room_report_checks_the_explicit_task_and_uses_its_directory(tmp_path, monkeypatch):
+@pytest.mark.parametrize("root", ["", "local/bucket"])
+def test_cross_room_report_checks_the_explicit_task_and_uses_its_directory(tmp_path, monkeypatch, root):
     capture = _prepare(tmp_path, monkeypatch)
+    monkeypatch.setenv("AGENTTEAMS_STORAGE_PREFIX", root)
+    monkeypatch.setenv("AGENTTEAMS_SHARED_STORAGE_PREFIX", "teams/own-team/shared")
     monkeypatch.setattr(sys.modules["mcp.message_tool"], "controller_json", lambda route, **kw: {
         "task": {"id": route.removeprefix("tasks/"), "team": "own-team"},
     })
@@ -411,7 +417,7 @@ def test_cross_room_report_checks_the_explicit_task_and_uses_its_directory(tmp_p
     denied = _send(tmp_path, text, taskId="main-id", storage={"sharedPrefix": "teams/other-team/shared"})
     assert not denied["ok"]
     assert not capture.requests
-    sent = _send(tmp_path, text, taskId="main-id", storage={"sharedPrefix": "teams/own-team/shared"})
+    sent = _send(tmp_path, text, taskId="main-id")
     assert sent["ok"], sent
     assert sent["fullReportPath"].startswith("shared/tasks/main-id/reports/")
     assert not capture.artifacts

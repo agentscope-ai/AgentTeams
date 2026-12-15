@@ -3,6 +3,7 @@
 # agentteams-upgrade.sh — safe, layered AgentTeams upgrade (P1)
 #
 # P1 scope: preflight / plan / backup / controller / status / --dry-run.
+# Explicit legacy data migration: migrate (never runs as part of an upgrade).
 # Workers, manager, dashboard and memory are P2/P3.
 #
 # Safety:
@@ -16,6 +17,10 @@
 #     container for rollback;
 #   - --dry-run prints every command without mutating;
 #   - --yes is required for backup/controller; without it only the plan prints.
+#   - migrate is an explicit, opt-in command: it reads only container env/DSNs,
+#     defaults to read-only preflight + dry-run, never prints env values, and
+#     requires --apply --yes --maintenance-ack --backup-ack --backup-path for
+#     add-only writes. It does not create backups or run legacy-corpus-merge.
 #
 # Exit codes: 0 ok / 2 usage / 3 gate fail / 4 rollback failed.
 # ============================================================================
@@ -52,6 +57,79 @@ HIGRESS_BACKFILL_DIR=""
 EFFECTIVE_ENV_FILE=""
 ENV_SOURCE="file"
 OLD_IMAGE=""
+
+# Explicit migration mode (command: migrate). None of these affect the normal
+# upgrade commands.
+MIGRATE_APPLY=0
+MIGRATE_REPORT_DIR=""
+MIGRATE_STATE_FILE=""
+MIGRATE_SERVICE_CONTAINER="agentteams-service"
+MIGRATE_SKIP_ROOMS=0
+MIGRATE_CREATE_ROOMS=0
+MIGRATE_OWNER_MAP=""
+MIGRATE_OWNER_MAP_SHA=""
+MIGRATE_EXCLUDE_PROJECTS=""
+MIGRATE_ACCEPT_NEEDS_OWNER=0
+MIGRATE_ALLOW_CUTOVER=0
+MIGRATE_BACKUP_ACK=0
+MIGRATE_BACKUP_PATH=""
+MIGRATE_MAINTENANCE_ACK=0
+MIGRATE_RUN_ID=""
+MIGRATE_ATTEMPT=1
+MIGRATE_INPUT_FINGERPRINT=""
+MIGRATE_STARTED_AT=""
+MIGRATE_FIRST_STARTED_AT=""
+MIGRATE_UPDATED_AT=""
+MIGRATE_STATUS="pending"
+MIGRATE_PHASE="init"
+MIGRATE_DETAIL=""
+MIGRATE_MODE="dry-run"
+MIGRATE_SERVICE_IMAGE=""
+MIGRATE_SERVICE_IMAGE_ID=""
+MIGRATE_CONTROLLER_IMAGE=""
+MIGRATE_SERVICE_RUNNING="false"
+MIGRATE_CONTROLLER_RUNNING="false"
+MIGRATE_BIN_ROOM="false"
+MIGRATE_BIN_ACL="false"
+MIGRATE_BIN_LEGACY="false"
+MIGRATE_BIN_IMPORT="false"
+MIGRATE_ENV_WORK="false"
+MIGRATE_ENV_RES="false"
+MIGRATE_ENV_MATRIX_URL="false"
+MIGRATE_ENV_MATRIX_TOKEN="false"
+MIGRATE_CUTOVER="false"
+MIGRATE_CONTROLLER_URL_HOST=""
+MIGRATE_SERVICE_URL_HOST=""
+MIGRATE_PREFLIGHT_STATUS="pending"
+MIGRATE_PREFLIGHT_REPORT=""
+MIGRATE_PREFLIGHT_SHA=""
+MIGRATE_ROOM_DRYRUN_STATUS="pending"
+MIGRATE_ROOM_DRYRUN_REPORT=""
+MIGRATE_ROOM_DRYRUN_SHA=""
+MIGRATE_ROOM_APPLY_STATUS="pending"
+MIGRATE_ROOM_APPLY_REPORT=""
+MIGRATE_ROOM_APPLY_SHA=""
+MIGRATE_ACL_DRYRUN_STATUS="pending"
+MIGRATE_ACL_DRYRUN_REPORT=""
+MIGRATE_ACL_DRYRUN_SHA=""
+MIGRATE_ACL_APPLY_STATUS="pending"
+MIGRATE_ACL_APPLY_REPORT=""
+MIGRATE_ACL_APPLY_SHA=""
+MIGRATE_ROOM_DRYRUN_PROJECTS=0
+MIGRATE_ROOM_DRYRUN_TASKS=0
+MIGRATE_ROOM_DRYRUN_BINDINGS=0
+MIGRATE_ROOM_DRYRUN_ORPHANS=0
+MIGRATE_ROOM_DRYRUN_ACTIONS=0
+MIGRATE_ROOM_APPLY_CREATED=0
+MIGRATE_ACL_DRYRUN_PROJECTS=0
+MIGRATE_ACL_DRYRUN_ACTIONS=0
+MIGRATE_ACL_DRYRUN_NEEDS_OWNER=0
+MIGRATE_ACL_DRYRUN_NEEDS_TEAM=0
+MIGRATE_ACL_APPLY_NEEDS_OWNER=0
+MIGRATE_ACL_APPLY_NEEDS_TEAM=0
+MIGRATE_OWNER_MAP_CONTAINER=""
+MIGRATE_TOOL_STDIN_FILE=""
+MIGRATE_CONTAINER_TMP=""
 
 WARN_LIST=()
 ERR_LIST=()
@@ -114,6 +192,7 @@ Commands:
   backup        cold kine backup + env + image record + state
   controller    upgrade the controller only (rename/create/verify + health gate + rollback)
   status        show the last state (JSON with --json)
+  migrate       explicit legacy room/ACL migration (read-only dry-run by default)
   help          show this help
 
 Options:
@@ -140,7 +219,81 @@ Options:
   --log-file PATH          default: <backup-dir>/upgrade.log
   -h, --help               show this help
 
+Migration options (only with the migrate command; see 'migrate --help'):
+  --service-container NAME service container to exec migration binaries in (default: agentteams-service)
+  --report-dir DIR         host dir for JSON reports + run state
+                           (default: \$HOME/agentteams-migration-runs/<UTC>-<pid>)
+  --owner-map PATH         host JSON project -> live human owner map for project-acl-migrate
+  --exclude-projects CSV   project_uid/project_key values skipped by project-acl-migrate
+  --skip-rooms             do not run project-room-migrate (no Matrix env needed)
+  --create-rooms           explicitly let room apply create missing Matrix project rooms
+  --accept-needs-owner     allow apply with unresolved needs_owner projects
+  --allow-cutover          emergency override when TASKFORGE_ROUTES_CUTOVER is enabled
+  --apply                  perform add-only writes (requires --yes and the ack flags below)
+  --maintenance-ack        confirm Manager/Workers/legacy writers are frozen
+  --backup-ack             confirm S3/Controller/Matrix/Service-DB backups are complete
+  --backup-path DIR        existing host backup directory recorded in the run state
+
 Exit codes: 0 ok / 2 usage / 3 gate fail / 4 rollback failed.
+EOF
+}
+
+usage_migrate() {
+    cat <<EOF
+Usage: ${PROG} migrate [options]
+
+Explicit legacy 1.2.8 -> work-schema migration orchestration. This command is
+never called by preflight/plan/backup/controller/status or by the normal
+installer upgrade. It uses the running service container's own environment
+(DSNs, Matrix URL/token) and never prints env values.
+
+Default: read-only preflight + project-room-migrate dry-run + project-acl-migrate
+dry-run. Reports and a JSON run state are written to the host --report-dir.
+
+Apply: add-only writes, in runbook order (room dry-run, room apply, ACL dry-run,
+ACL apply). Requires --apply --yes --maintenance-ack --backup-ack
+--backup-path DIR. The command does NOT create S3/DB/Matrix backups and does
+NOT run legacy-corpus-merge.
+
+Gates (fail closed):
+  - service image has project-room-migrate (unless --skip-rooms) and
+    project-acl-migrate, and the service/controller URLs point at each other;
+  - TASKFORGE_ROUTES_CUTOVER is off for controller and service (override only
+    with --allow-cutover for a documented emergency);
+  - ACL apply requires needs_team=0 and needs_owner=0 unless
+    --accept-needs-owner; --create-rooms is off unless explicitly passed.
+
+Options:
+  --service-container NAME  default: agentteams-service
+  --controller-name NAME    default: agentteams-controller
+  --report-dir DIR          default: \$HOME/agentteams-migration-runs/<UTC>-<pid>
+  --owner-map PATH          host JSON map streamed to project-acl-migrate on stdin
+  --exclude-projects CSV    forwarded to project-acl-migrate
+  --skip-rooms              skip project-room-migrate (requires no Matrix env)
+  --create-rooms            explicitly allow create_room actions on room apply
+  --accept-needs-owner      allow ACL apply while needs_owner is non-zero
+  --allow-cutover           emergency override for enabled routes cutover
+  --apply                   write add-only changes (requires --yes)
+  --yes                     confirm writes for --apply
+  --maintenance-ack         confirm Manager/Workers/legacy writers are frozen
+  --backup-ack              confirm all backups are complete
+  --backup-path DIR         existing backup directory to record
+  --dry-run                 explicitly keep read-only mode (cannot combine with --apply)
+  --json                    print the final state JSON to stdout (logs go to stderr)
+  --log-file PATH           default: <report-dir>/migrate.log
+  -h, --help                show this help
+
+Examples:
+  # read-only preview
+  ./install/agentteams-upgrade.sh migrate --report-dir /var/backups/at-migration-preview
+  # preview without Matrix/rooms
+  ./install/agentteams-upgrade.sh migrate --skip-rooms
+  # apply after review, backups and the maintenance freeze
+  ./install/agentteams-upgrade.sh migrate --apply --yes \\
+    --maintenance-ack --backup-ack --backup-path /var/backups/at-20261215 \\
+    --report-dir /var/backups/at-migration-preview
+
+Exit codes: 0 ok / 2 usage / 3 preflight, tool or gate failure.
 EOF
 }
 
@@ -1482,6 +1635,779 @@ cmd_controller() {
 }
 
 # ---------------------------------------------------------------------------
+# explicit migration mode (command: migrate)
+#
+# Read-only preflight + report hashes + JSON run state. Tools run inside the
+# service container so its environment supplies the DSNs/Matrix settings; no
+# env value is ever printed or written to the host reports. Nothing here is
+# called by the normal upgrade commands.
+# ---------------------------------------------------------------------------
+migrate_now() {
+    date -u +%Y-%m-%dT%H:%M:%SZ
+}
+
+migrate_sha256_file() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" 2>/dev/null | awk '{print $1}'
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$1" 2>/dev/null | awk '{print $1}'
+    elif command -v openssl >/dev/null 2>&1; then
+        openssl dgst -sha256 "$1" 2>/dev/null | sed 's/^.*= //'
+    else
+        return 1
+    fi
+}
+
+migrate_sha256_text() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        printf '%s' "$1" | sha256sum | awk '{print $1}'
+    elif command -v shasum >/dev/null 2>&1; then
+        printf '%s' "$1" | shasum -a 256 | awk '{print $1}'
+    elif command -v openssl >/dev/null 2>&1; then
+        printf '%s' "$1" | openssl dgst -sha256 | sed 's/^.*= //'
+    else
+        return 1
+    fi
+}
+
+migrate_json_int() {
+    sed -n 's/.*"'"$2"'": *\([0-9][0-9]*\).*/\1/p' "$1" 2>/dev/null | head -n 1
+}
+
+migrate_json_bool() {
+    sed -n 's/.*"'"$2"'": *\(true\|false\).*/\1/p' "$1" 2>/dev/null | head -n 1
+}
+
+migrate_state_str() {
+    sed -n 's/.*"'"$2"'": *"\([^"]*\)".*/\1/p' "$1" 2>/dev/null | head -n 1
+}
+
+migrate_state_int() {
+    sed -n 's/.*"'"$2"'": *\([0-9][0-9]*\).*/\1/p' "$1" 2>/dev/null | head -n 1
+}
+
+migrate_container_running() {
+    [ "$(inspect_fmt '{{.State.Running}}' "$1")" = "true" ]
+}
+
+# Read one container environment value. The caller must only use this for
+# non-secret values (URLs and boolean switches); DSN/token presence is checked
+# with migrate_env_nonempty, which never stores the value.
+migrate_container_env_value() {
+    inspect_fmt '{{range .Config.Env}}{{println .}}{{end}}' "$1" \
+        | grep "^$2=" 2>/dev/null | head -n 1 | cut -d= -f2-
+}
+
+migrate_env_nonempty() {
+    inspect_fmt '{{range .Config.Env}}{{println .}}{{end}}' "$1" \
+        | grep -q "^$2=." 2>/dev/null
+}
+
+migrate_url_host() {
+    local u="$1"
+    u="${u#*://}"
+    u="${u%%/*}"
+    u="${u##*@}"
+    case "${u}" in
+        \[*\]:*) u="${u%%]:*}"; u="${u#[}" ;;
+        \[*\]) u="${u#[}"; u="${u%]}" ;;
+        *:*) u="${u%%:*}" ;;
+    esac
+    printf '%s' "${u}"
+}
+
+migrate_is_truthy() {
+    case "$(printf '%s' "$1" | tr 'A-Z' 'a-z')" in
+        1|true|yes|on) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+migrate_valid_name() {
+    case "$1" in
+        ''|-*|.*|*[!A-Za-z0-9_.-]*) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+
+migrate_binary_present() {
+    "${DOCKER_CMD}" exec "$1" test -x "/usr/local/bin/$2" >/dev/null 2>&1
+}
+
+migrate_add_tmp() {
+    case " ${MIGRATE_CONTAINER_TMP} " in
+        *" $1 "*) ;;
+        *) MIGRATE_CONTAINER_TMP="${MIGRATE_CONTAINER_TMP}${MIGRATE_CONTAINER_TMP:+ }$1" ;;
+    esac
+}
+
+migrate_cleanup_container_temps() {
+    [ -n "${MIGRATE_CONTAINER_TMP:-}" ] || return 0
+    [ -n "${DOCKER_CMD:-}" ] || return 0
+    local p
+    for p in ${MIGRATE_CONTAINER_TMP}; do
+        "${DOCKER_CMD}" exec "${MIGRATE_SERVICE_CONTAINER}" rm -f "$p" >/dev/null 2>&1 || true
+    done
+    MIGRATE_CONTAINER_TMP=""
+}
+
+migrate_write_state() {
+    [ -n "${MIGRATE_STATE_FILE}" ] || return 0
+    MIGRATE_UPDATED_AT="$(migrate_now)"
+    local tmp="${MIGRATE_STATE_FILE}.tmp.$$"
+    local skip_b="false" create_b="false" accept_b="false"
+    local allow_b="false" maint_b="false" backup_b="false"
+    if [ "${MIGRATE_SKIP_ROOMS}" = "1" ]; then skip_b="true"; fi
+    if [ "${MIGRATE_CREATE_ROOMS}" = "1" ]; then create_b="true"; fi
+    if [ "${MIGRATE_ACCEPT_NEEDS_OWNER}" = "1" ]; then accept_b="true"; fi
+    if [ "${MIGRATE_ALLOW_CUTOVER}" = "1" ]; then allow_b="true"; fi
+    if [ "${MIGRATE_MAINTENANCE_ACK}" = "1" ]; then maint_b="true"; fi
+    if [ "${MIGRATE_BACKUP_ACK}" = "1" ]; then backup_b="true"; fi
+    {
+        printf '{\n'
+        printf '  "schema": 1,\n'
+        printf '  "run_id": "%s",\n' "$(json_escape "${MIGRATE_RUN_ID}")"
+        printf '  "command": "migrate",\n'
+        printf '  "attempt": %s,\n' "${MIGRATE_ATTEMPT}"
+        printf '  "mode": "%s",\n' "$(json_escape "${MIGRATE_MODE}")"
+        printf '  "status": "%s",\n' "$(json_escape "${MIGRATE_STATUS}")"
+        printf '  "phase": "%s",\n' "$(json_escape "${MIGRATE_PHASE}")"
+        printf '  "detail": "%s",\n' "$(json_escape "${MIGRATE_DETAIL}")"
+        printf '  "input_fingerprint": "%s",\n' "$(json_escape "${MIGRATE_INPUT_FINGERPRINT}")"
+        printf '  "service_container": "%s",\n' "$(json_escape "${MIGRATE_SERVICE_CONTAINER}")"
+        printf '  "controller_container": "%s",\n' "$(json_escape "${CONTROLLER_NAME}")"
+        printf '  "service_image": "%s",\n' "$(json_escape "${MIGRATE_SERVICE_IMAGE}")"
+        printf '  "service_image_id": "%s",\n' "$(json_escape "${MIGRATE_SERVICE_IMAGE_ID}")"
+        printf '  "controller_image": "%s",\n' "$(json_escape "${MIGRATE_CONTROLLER_IMAGE}")"
+        printf '  "service_running": %s,\n' "${MIGRATE_SERVICE_RUNNING}"
+        printf '  "controller_running": %s,\n' "${MIGRATE_CONTROLLER_RUNNING}"
+        printf '  "started_at": "%s",\n' "$(json_escape "${MIGRATE_STARTED_AT}")"
+        printf '  "first_started_at": "%s",\n' "$(json_escape "${MIGRATE_FIRST_STARTED_AT}")"
+        printf '  "updated_at": "%s",\n' "$(json_escape "${MIGRATE_UPDATED_AT}")"
+        printf '  "backup_path": "%s",\n' "$(json_escape "${MIGRATE_BACKUP_PATH}")"
+        printf '  "maintenance_ack": %s,\n' "${maint_b}"
+        printf '  "backup_ack": %s,\n' "${backup_b}"
+        printf '  "allow_cutover": %s,\n' "${allow_b}"
+        printf '  "skip_rooms": %s,\n' "${skip_b}"
+        printf '  "create_rooms": %s,\n' "${create_b}"
+        printf '  "accept_needs_owner": %s,\n' "${accept_b}"
+        printf '  "cutover_enabled": %s,\n' "${MIGRATE_CUTOVER}"
+        printf '  "owner_map": "%s",\n' "$(json_escape "${MIGRATE_OWNER_MAP}")"
+        printf '  "owner_map_sha256": "%s",\n' "$(json_escape "${MIGRATE_OWNER_MAP_SHA}")"
+        printf '  "exclude_projects": "%s",\n' "$(json_escape "${MIGRATE_EXCLUDE_PROJECTS}")"
+        printf '  "phases": {\n'
+        printf '    "preflight": {"status": "%s", "report": "%s", "sha256": "%s"},\n' \
+            "$(json_escape "${MIGRATE_PREFLIGHT_STATUS}")" "$(json_escape "${MIGRATE_PREFLIGHT_REPORT}")" "$(json_escape "${MIGRATE_PREFLIGHT_SHA}")"
+        printf '    "room_dryrun": {"status": "%s", "report": "%s", "sha256": "%s"},\n' \
+            "$(json_escape "${MIGRATE_ROOM_DRYRUN_STATUS}")" "$(json_escape "${MIGRATE_ROOM_DRYRUN_REPORT}")" "$(json_escape "${MIGRATE_ROOM_DRYRUN_SHA}")"
+        printf '    "room_apply": {"status": "%s", "report": "%s", "sha256": "%s"},\n' \
+            "$(json_escape "${MIGRATE_ROOM_APPLY_STATUS}")" "$(json_escape "${MIGRATE_ROOM_APPLY_REPORT}")" "$(json_escape "${MIGRATE_ROOM_APPLY_SHA}")"
+        printf '    "acl_dryrun": {"status": "%s", "report": "%s", "sha256": "%s"},\n' \
+            "$(json_escape "${MIGRATE_ACL_DRYRUN_STATUS}")" "$(json_escape "${MIGRATE_ACL_DRYRUN_REPORT}")" "$(json_escape "${MIGRATE_ACL_DRYRUN_SHA}")"
+        printf '    "acl_apply": {"status": "%s", "report": "%s", "sha256": "%s"}\n' \
+            "$(json_escape "${MIGRATE_ACL_APPLY_STATUS}")" "$(json_escape "${MIGRATE_ACL_APPLY_REPORT}")" "$(json_escape "${MIGRATE_ACL_APPLY_SHA}")"
+        printf '  },\n'
+        printf '  "summary": {\n'
+        printf '    "room": {"dryrun_projects": %s, "dryrun_tasks": %s, "dryrun_bindings": %s, "dryrun_orphan_tasks": %s, "dryrun_actions": %s, "apply_created_rooms": %s},\n' \
+            "${MIGRATE_ROOM_DRYRUN_PROJECTS}" "${MIGRATE_ROOM_DRYRUN_TASKS}" "${MIGRATE_ROOM_DRYRUN_BINDINGS}" \
+            "${MIGRATE_ROOM_DRYRUN_ORPHANS}" "${MIGRATE_ROOM_DRYRUN_ACTIONS}" "${MIGRATE_ROOM_APPLY_CREATED}"
+        printf '    "acl": {"dryrun_projects": %s, "dryrun_actions": %s, "dryrun_needs_owner": %s, "dryrun_needs_team": %s, "apply_needs_owner": %s, "apply_needs_team": %s}\n' \
+            "${MIGRATE_ACL_DRYRUN_PROJECTS}" "${MIGRATE_ACL_DRYRUN_ACTIONS}" "${MIGRATE_ACL_DRYRUN_NEEDS_OWNER}" \
+            "${MIGRATE_ACL_DRYRUN_NEEDS_TEAM}" "${MIGRATE_ACL_APPLY_NEEDS_OWNER}" "${MIGRATE_ACL_APPLY_NEEDS_TEAM}"
+        printf '  }\n'
+        printf '}\n'
+    } > "${tmp}" || return 1
+    chmod 600 "${tmp}" 2>/dev/null || true
+    mv -f "${tmp}" "${MIGRATE_STATE_FILE}" || return 1
+}
+
+migrate_finish_fail() {
+    local status="$1" detail="$2" code="${3:-$EXIT_GATE}"
+    MIGRATE_STATUS="${status}"
+    MIGRATE_DETAIL="${detail}"
+    migrate_write_state || true
+    log "ERROR: ${detail}"
+    if [ "${JSON}" = "1" ] && [ -f "${MIGRATE_STATE_FILE}" ]; then
+        cat "${MIGRATE_STATE_FILE}"
+    fi
+    exit "${code}"
+}
+
+migrate_fail() {
+    migrate_finish_fail "failed" "$1" "${2:-$EXIT_GATE}"
+}
+
+migrate_gate_fail() {
+    migrate_finish_fail "blocked" "$1" "${2:-$EXIT_GATE}"
+}
+
+migrate_validate_flags() {
+    if [ "${MIGRATE_APPLY}" = "1" ]; then
+        if [ "${DRY_RUN}" = "1" ]; then
+            die "usage: --apply and --dry-run are mutually exclusive" "${EXIT_USAGE}"
+        fi
+        if [ "${YES}" != "1" ]; then
+            die "usage: --apply requires explicit --yes" "${EXIT_USAGE}"
+        fi
+        if [ "${MIGRATE_MAINTENANCE_ACK}" != "1" ]; then
+            die "usage: --apply requires --maintenance-ack (Manager/Workers/legacy writers frozen)" "${EXIT_USAGE}"
+        fi
+        if [ "${MIGRATE_BACKUP_ACK}" != "1" ]; then
+            die "usage: --apply requires --backup-ack (S3/Controller/Matrix/Service-DB backups complete)" "${EXIT_USAGE}"
+        fi
+        if [ -z "${MIGRATE_BACKUP_PATH}" ]; then
+            die "usage: --apply requires --backup-path DIR" "${EXIT_USAGE}"
+        fi
+    fi
+    if [ "${MIGRATE_SKIP_ROOMS}" = "1" ] && [ "${MIGRATE_CREATE_ROOMS}" = "1" ]; then
+        die "usage: --skip-rooms cannot be combined with --create-rooms" "${EXIT_USAGE}"
+    fi
+    if ! migrate_valid_name "${MIGRATE_SERVICE_CONTAINER}"; then
+        die "usage: invalid --service-container name" "${EXIT_USAGE}"
+    fi
+    if ! migrate_valid_name "${CONTROLLER_NAME}"; then
+        die "usage: invalid --controller-name" "${EXIT_USAGE}"
+    fi
+    if [ -n "${MIGRATE_OWNER_MAP}" ]; then
+        if [ ! -f "${MIGRATE_OWNER_MAP}" ] || [ ! -r "${MIGRATE_OWNER_MAP}" ]; then
+            die "usage: --owner-map file not found or unreadable: ${MIGRATE_OWNER_MAP}" "${EXIT_USAGE}"
+        fi
+        local mapdir mapbase
+        mapdir="$(dirname "${MIGRATE_OWNER_MAP}")"
+        mapbase="$(basename "${MIGRATE_OWNER_MAP}")"
+        if ! MIGRATE_OWNER_MAP="$(cd "${mapdir}" 2>/dev/null && pwd)/${mapbase}"; then
+            die "usage: cannot resolve --owner-map path: ${MIGRATE_OWNER_MAP}" "${EXIT_USAGE}"
+        fi
+    fi
+    if [ -n "${MIGRATE_EXCLUDE_PROJECTS}" ]; then
+        case "${MIGRATE_EXCLUDE_PROJECTS}" in
+            *$'\n'*) die "usage: --exclude-projects must be a single comma-separated value" "${EXIT_USAGE}" ;;
+        esac
+    fi
+    if [ -n "${MIGRATE_BACKUP_PATH}" ]; then
+        if [ ! -d "${MIGRATE_BACKUP_PATH}" ]; then
+            die "usage: --backup-path is not an existing directory: ${MIGRATE_BACKUP_PATH}" "${EXIT_USAGE}"
+        fi
+    fi
+}
+
+migrate_prepare_paths() {
+    umask 077
+    if [ -z "${MIGRATE_REPORT_DIR}" ]; then
+        MIGRATE_REPORT_DIR="${HOME:-${TMPDIR:-/tmp}}/agentteams-migration-runs/$(date -u +%Y%m%dT%H%M%SZ)-$$"
+    fi
+    mkdir -p "${MIGRATE_REPORT_DIR}" || die "cannot create report dir: ${MIGRATE_REPORT_DIR}" "${EXIT_GATE}"
+    chmod 700 "${MIGRATE_REPORT_DIR}" 2>/dev/null || true
+    if ! MIGRATE_REPORT_DIR="$(cd "${MIGRATE_REPORT_DIR}" && pwd)"; then
+        die "cannot resolve report dir: ${MIGRATE_REPORT_DIR}" "${EXIT_GATE}"
+    fi
+    MIGRATE_STATE_FILE="${MIGRATE_REPORT_DIR}/state.json"
+    if [ -z "${LOG_FILE}" ]; then
+        LOG_FILE="${MIGRATE_REPORT_DIR}/migrate.log"
+    fi
+    if [ -n "${MIGRATE_BACKUP_PATH}" ]; then
+        if ! MIGRATE_BACKUP_PATH="$(cd "${MIGRATE_BACKUP_PATH}" && pwd)"; then
+            die "cannot resolve --backup-path: ${MIGRATE_BACKUP_PATH}" "${EXIT_USAGE}"
+        fi
+    fi
+}
+
+migrate_compute_fingerprint() {
+    local owner_hash=""
+    if [ -n "${MIGRATE_OWNER_MAP}" ]; then
+        owner_hash="$(migrate_sha256_file "${MIGRATE_OWNER_MAP}")" || die "cannot hash --owner-map" "${EXIT_GATE}"
+    fi
+    MIGRATE_OWNER_MAP_SHA="${owner_hash}"
+    local text="schema=1|service=${MIGRATE_SERVICE_CONTAINER}|controller=${CONTROLLER_NAME}|skip_rooms=${MIGRATE_SKIP_ROOMS}|create_rooms=${MIGRATE_CREATE_ROOMS}|owner_map_sha=${owner_hash}|exclude_projects=${MIGRATE_EXCLUDE_PROJECTS}"
+    MIGRATE_INPUT_FINGERPRINT="$(migrate_sha256_text "${text}")" || die "cannot compute input fingerprint" "${EXIT_GATE}"
+}
+
+migrate_check_existing_state() {
+    [ -f "${MIGRATE_STATE_FILE}" ] || return 0
+    local prev_fp prev_mode prev_attempt prev_run prev_started
+    prev_fp="$(migrate_state_str "${MIGRATE_STATE_FILE}" input_fingerprint)"
+    case "${prev_fp}" in
+        ''|*[!0-9a-f]*) die "refusing to reuse ${MIGRATE_STATE_FILE}: not a migration run state; use a new --report-dir" "${EXIT_GATE}" ;;
+    esac
+    if [ "${prev_fp}" != "${MIGRATE_INPUT_FINGERPRINT}" ]; then
+        die "refusing to reuse ${MIGRATE_STATE_FILE}: migration inputs changed; use a new --report-dir" "${EXIT_GATE}"
+    fi
+    prev_mode="$(migrate_state_str "${MIGRATE_STATE_FILE}" mode)"
+    case "${prev_mode}" in
+        dry-run|apply) ;;
+        *) die "refusing to reuse ${MIGRATE_STATE_FILE}: missing run mode; use a new --report-dir" "${EXIT_GATE}" ;;
+    esac
+    if [ "${prev_mode}" = "apply" ] && [ "${MIGRATE_APPLY}" != "1" ]; then
+        die "report dir already contains an apply run: ${MIGRATE_REPORT_DIR}; use a new --report-dir for read-only review" "${EXIT_GATE}"
+    fi
+    prev_attempt="$(migrate_state_int "${MIGRATE_STATE_FILE}" attempt)"
+    case "${prev_attempt}" in ''|*[!0-9]*) prev_attempt=1 ;; esac
+    MIGRATE_ATTEMPT=$((prev_attempt + 1))
+    prev_run="$(migrate_state_str "${MIGRATE_STATE_FILE}" run_id)"
+    [ -n "${prev_run}" ] && MIGRATE_RUN_ID="${prev_run}"
+    prev_started="$(migrate_state_str "${MIGRATE_STATE_FILE}" started_at)"
+    [ -n "${prev_started}" ] && MIGRATE_FIRST_STARTED_AT="${prev_started}"
+}
+
+migrate_init_state() {
+    local now
+    now="$(migrate_now)"
+    MIGRATE_STARTED_AT="${now}"
+    [ -n "${MIGRATE_FIRST_STARTED_AT}" ] || MIGRATE_FIRST_STARTED_AT="${now}"
+    if [ -z "${MIGRATE_RUN_ID}" ]; then
+        MIGRATE_RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-$$"
+    fi
+    if [ "${MIGRATE_APPLY}" = "1" ]; then MIGRATE_MODE="apply"; else MIGRATE_MODE="dry-run"; fi
+    MIGRATE_STATUS="running"
+    MIGRATE_PHASE="init"
+    MIGRATE_DETAIL=""
+    if [ "${MIGRATE_APPLY}" != "1" ]; then
+        MIGRATE_ROOM_APPLY_STATUS="skipped"
+        MIGRATE_ACL_APPLY_STATUS="skipped"
+    fi
+    if [ "${MIGRATE_SKIP_ROOMS}" = "1" ]; then
+        MIGRATE_ROOM_DRYRUN_STATUS="skipped"
+        MIGRATE_ROOM_APPLY_STATUS="skipped"
+    fi
+    migrate_write_state || die "cannot write migration run state: ${MIGRATE_STATE_FILE}" "${EXIT_GATE}"
+}
+
+migrate_detect_runtime() {
+    if [ -n "${AGENTTEAMS_CONTAINER_CMD:-}" ]; then
+        if ! command -v "${AGENTTEAMS_CONTAINER_CMD}" >/dev/null 2>&1; then
+            migrate_fail "AGENTTEAMS_CONTAINER_CMD not found: ${AGENTTEAMS_CONTAINER_CMD}"
+        fi
+        DOCKER_CMD="${AGENTTEAMS_CONTAINER_CMD}"
+    elif command -v docker >/dev/null 2>&1; then
+        DOCKER_CMD="docker"
+    elif command -v podman >/dev/null 2>&1; then
+        DOCKER_CMD="podman"
+    else
+        migrate_fail "neither docker nor podman found"
+    fi
+    if ! "${DOCKER_CMD}" info >/dev/null 2>&1; then
+        migrate_fail "container runtime is not running: ${DOCKER_CMD}"
+    fi
+}
+
+migrate_write_preflight_report() {
+    local report="${MIGRATE_REPORT_DIR}/preflight.json"
+    local tmp="${report}.tmp.$$"
+    {
+        printf '{\n'
+        printf '  "generated_at": "%s",\n' "$(migrate_now)"
+        printf '  "mode": "%s",\n' "$(json_escape "${MIGRATE_MODE}")"
+        printf '  "service_container": "%s",\n' "$(json_escape "${MIGRATE_SERVICE_CONTAINER}")"
+        printf '  "controller_container": "%s",\n' "$(json_escape "${CONTROLLER_NAME}")"
+        printf '  "service_image": "%s",\n' "$(json_escape "${MIGRATE_SERVICE_IMAGE}")"
+        printf '  "service_image_id": "%s",\n' "$(json_escape "${MIGRATE_SERVICE_IMAGE_ID}")"
+        printf '  "controller_image": "%s",\n' "$(json_escape "${MIGRATE_CONTROLLER_IMAGE}")"
+        printf '  "service_running": %s,\n' "${MIGRATE_SERVICE_RUNNING}"
+        printf '  "controller_running": %s,\n' "${MIGRATE_CONTROLLER_RUNNING}"
+        printf '  "binaries": {"project_room_migrate": %s, "project_acl_migrate": %s, "legacy_corpus_merge": %s, "agentteams_import": %s},\n' \
+            "${MIGRATE_BIN_ROOM}" "${MIGRATE_BIN_ACL}" "${MIGRATE_BIN_LEGACY}" "${MIGRATE_BIN_IMPORT}"
+        printf '  "env_present": {"work_dsn": %s, "res_dsn": %s, "matrix_url": %s, "matrix_admin_token": %s},\n' \
+            "${MIGRATE_ENV_WORK}" "${MIGRATE_ENV_RES}" "${MIGRATE_ENV_MATRIX_URL}" "${MIGRATE_ENV_MATRIX_TOKEN}"
+        printf '  "service_controller_url_host": "%s",\n' "$(json_escape "${MIGRATE_CONTROLLER_URL_HOST}")"
+        printf '  "controller_service_url_host": "%s",\n' "$(json_escape "${MIGRATE_SERVICE_URL_HOST}")"
+        printf '  "cutover_enabled": %s,\n' "${MIGRATE_CUTOVER}"
+        printf '  "allow_cutover": %s,\n' "$([ "${MIGRATE_ALLOW_CUTOVER}" = "1" ] && printf true || printf false)"
+        printf '  "skip_rooms": %s,\n' "$([ "${MIGRATE_SKIP_ROOMS}" = "1" ] && printf true || printf false)"
+        printf '  "create_rooms": %s,\n' "$([ "${MIGRATE_CREATE_ROOMS}" = "1" ] && printf true || printf false)"
+        printf '  "accept_needs_owner": %s,\n' "$([ "${MIGRATE_ACCEPT_NEEDS_OWNER}" = "1" ] && printf true || printf false)"
+        printf '  "maintenance_ack": %s,\n' "$([ "${MIGRATE_MAINTENANCE_ACK}" = "1" ] && printf true || printf false)"
+        printf '  "backup_ack": %s,\n' "$([ "${MIGRATE_BACKUP_ACK}" = "1" ] && printf true || printf false)"
+        printf '  "backup_path": "%s",\n' "$(json_escape "${MIGRATE_BACKUP_PATH}")"
+        printf '  "owner_map": "%s",\n' "$(json_escape "${MIGRATE_OWNER_MAP}")"
+        printf '  "owner_map_sha256": "%s",\n' "$(json_escape "${MIGRATE_OWNER_MAP_SHA}")"
+        printf '  "exclude_projects": "%s"\n' "$(json_escape "${MIGRATE_EXCLUDE_PROJECTS}")"
+        printf '}\n'
+    } > "${tmp}" || return 1
+    chmod 600 "${tmp}" 2>/dev/null || true
+    mv -f "${tmp}" "${report}" || return 1
+    MIGRATE_PREFLIGHT_REPORT="preflight.json"
+    MIGRATE_PREFLIGHT_SHA="$(migrate_sha256_file "${report}")" || return 1
+    case "${MIGRATE_PREFLIGHT_SHA}" in ''|*[!0-9a-f]*) return 1 ;; esac
+}
+
+migrate_preflight() {
+    MIGRATE_PHASE="preflight"
+    local svc="${MIGRATE_SERVICE_CONTAINER}" ctrl="${CONTROLLER_NAME}"
+    if ! container_exists "${svc}"; then
+        migrate_fail "service container not found: ${svc}"
+    fi
+    if ! container_exists "${ctrl}"; then
+        migrate_fail "controller container not found: ${ctrl}"
+    fi
+    if migrate_container_running "${svc}"; then
+        MIGRATE_SERVICE_RUNNING="true"
+    else
+        migrate_fail "service container is not running: ${svc}"
+    fi
+    if migrate_container_running "${ctrl}"; then
+        MIGRATE_CONTROLLER_RUNNING="true"
+    else
+        MIGRATE_CONTROLLER_RUNNING="false"
+    fi
+    MIGRATE_SERVICE_IMAGE="$(inspect_fmt '{{.Config.Image}}' "${svc}")"
+    MIGRATE_SERVICE_IMAGE_ID="$(inspect_fmt '{{.Image}}' "${svc}")"
+    MIGRATE_CONTROLLER_IMAGE="$(inspect_fmt '{{.Config.Image}}' "${ctrl}")"
+    if [ -z "${MIGRATE_SERVICE_IMAGE}" ]; then
+        migrate_fail "cannot read the service image from ${svc}"
+    fi
+
+    if migrate_binary_present "${svc}" project-room-migrate; then
+        MIGRATE_BIN_ROOM="true"
+    fi
+    if migrate_binary_present "${svc}" project-acl-migrate; then
+        MIGRATE_BIN_ACL="true"
+    fi
+    if migrate_binary_present "${svc}" legacy-corpus-merge; then
+        MIGRATE_BIN_LEGACY="true"
+    fi
+    if migrate_binary_present "${svc}" agentteams-import; then
+        MIGRATE_BIN_IMPORT="true"
+    fi
+    if [ "${MIGRATE_SKIP_ROOMS}" != "1" ] && [ "${MIGRATE_BIN_ROOM}" != "true" ]; then
+        migrate_fail "service image is missing /usr/local/bin/project-room-migrate (use a release image with migration tools)"
+    fi
+    if [ "${MIGRATE_BIN_ACL}" != "true" ]; then
+        migrate_fail "service image is missing /usr/local/bin/project-acl-migrate (use a release image with migration tools)"
+    fi
+
+    local missing=""
+    if migrate_env_nonempty "${svc}" AGENTTEAMS_SERVICE_WORK_DSN; then
+        MIGRATE_ENV_WORK="true"
+    else
+        missing="${missing:+${missing}, }AGENTTEAMS_SERVICE_WORK_DSN"
+    fi
+    if migrate_env_nonempty "${svc}" AGENTTEAMS_SERVICE_RES_DSN; then
+        MIGRATE_ENV_RES="true"
+    else
+        missing="${missing:+${missing}, }AGENTTEAMS_SERVICE_RES_DSN"
+    fi
+    if [ "${MIGRATE_SKIP_ROOMS}" != "1" ]; then
+        if migrate_env_nonempty "${svc}" AGENTTEAMS_MATRIX_URL; then
+            MIGRATE_ENV_MATRIX_URL="true"
+        else
+            missing="${missing:+${missing}, }AGENTTEAMS_MATRIX_URL"
+        fi
+        if migrate_env_nonempty "${svc}" AGENTTEAMS_MATRIX_ADMIN_TOKEN; then
+            MIGRATE_ENV_MATRIX_TOKEN="true"
+        else
+            missing="${missing:+${missing}, }AGENTTEAMS_MATRIX_ADMIN_TOKEN"
+        fi
+    fi
+    if [ -n "${missing}" ]; then
+        migrate_fail "service container is missing required environment: ${missing}"
+    fi
+
+    local svc_ctrl_url ctrl_svc_url
+    svc_ctrl_url="$(migrate_container_env_value "${svc}" AGENTTEAMS_SERVICE_CONTROLLER_URL)"
+    ctrl_svc_url="$(migrate_container_env_value "${ctrl}" AGENTTEAMS_SERVICE_URL)"
+    if [ -z "${svc_ctrl_url}" ] || [ -z "${ctrl_svc_url}" ]; then
+        migrate_fail "service/controller relationship is not configured: need AGENTTEAMS_SERVICE_CONTROLLER_URL on the service and AGENTTEAMS_SERVICE_URL on the controller"
+    fi
+    MIGRATE_CONTROLLER_URL_HOST="$(migrate_url_host "${svc_ctrl_url}")"
+    MIGRATE_SERVICE_URL_HOST="$(migrate_url_host "${ctrl_svc_url}")"
+    if [ "${MIGRATE_CONTROLLER_URL_HOST}" != "${ctrl}" ]; then
+        migrate_fail "service/controller relationship mismatch: AGENTTEAMS_SERVICE_CONTROLLER_URL host does not match controller container ${ctrl}"
+    fi
+    if [ "${MIGRATE_SERVICE_URL_HOST}" != "${svc}" ]; then
+        migrate_fail "service/controller relationship mismatch: AGENTTEAMS_SERVICE_URL host does not match service container ${svc}"
+    fi
+
+    local cutover_ctrl cutover_svc
+    cutover_ctrl="$(migrate_container_env_value "${ctrl}" AGENTTEAMS_TASKFORGE_ROUTES_CUTOVER)"
+    cutover_svc="$(migrate_container_env_value "${svc}" AGENTTEAMS_TASKFORGE_ROUTES_CUTOVER)"
+    if migrate_is_truthy "${cutover_ctrl}" || migrate_is_truthy "${cutover_svc}"; then
+        MIGRATE_CUTOVER="true"
+    else
+        MIGRATE_CUTOVER="false"
+    fi
+    if [ "${MIGRATE_CUTOVER}" = "true" ]; then
+        if [ "${MIGRATE_ALLOW_CUTOVER}" = "1" ]; then
+            warn "routes cutover is enabled; continuing because --allow-cutover was explicitly passed (emergency path)"
+        else
+            migrate_gate_fail "refusing migration while AGENTTEAMS_TASKFORGE_ROUTES_CUTOVER is enabled (use --allow-cutover only for a documented emergency)"
+        fi
+    fi
+
+    if [ "${MIGRATE_APPLY}" = "1" ]; then
+        log "migration apply preconditions acknowledged: maintenance freeze, backups and backup path recorded"
+    else
+        log "migration preflight: read-only mode (no writes)"
+    fi
+    if [ "${MIGRATE_BIN_LEGACY}" != "true" ] || [ "${MIGRATE_BIN_IMPORT}" != "true" ]; then
+        warn "service image does not contain all auxiliary tools (legacy-corpus-merge/agentteams-import); not used by this command"
+    fi
+    migrate_write_preflight_report || migrate_fail "cannot write preflight report"
+    MIGRATE_PREFLIGHT_STATUS="done"
+    migrate_write_state || migrate_fail "cannot write migration run state"
+    log "migration preflight passed: service=${svc} image=${MIGRATE_SERVICE_IMAGE} controller=${ctrl} cutover=${MIGRATE_CUTOVER}"
+}
+
+migrate_exec_tool() {
+    local phase="$1" bin="$2"
+    shift 2
+    local cpath="/tmp/agentteams-migration-${MIGRATE_RUN_ID}-${phase}.json"
+    local hpath="${MIGRATE_REPORT_DIR}/${phase}.json"
+    local htmp="${hpath}.tmp.$$"
+    migrate_add_tmp "${cpath}"
+    rm -f "${hpath}" "${htmp}" 2>/dev/null || true
+    if [ -n "${MIGRATE_TOOL_STDIN_FILE:-}" ]; then
+        "${DOCKER_CMD}" exec -i "${MIGRATE_SERVICE_CONTAINER}" "${bin}" "$@" -report "${cpath}" < "${MIGRATE_TOOL_STDIN_FILE}" >/dev/null 2>&1
+    else
+        "${DOCKER_CMD}" exec "${MIGRATE_SERVICE_CONTAINER}" "${bin}" "$@" -report "${cpath}" >/dev/null 2>&1
+    fi
+    MIGRATE_STEP_RC=$?
+    if [ "${MIGRATE_STEP_RC}" -ne 0 ]; then
+        rm -f "${htmp}" 2>/dev/null || true
+        return 1
+    fi
+    if ! "${DOCKER_CMD}" cp "${MIGRATE_SERVICE_CONTAINER}:${cpath}" "${htmp}" >/dev/null 2>&1; then
+        rm -f "${htmp}" 2>/dev/null || true
+        MIGRATE_STEP_RC=1
+        return 1
+    fi
+    chmod 600 "${htmp}" 2>/dev/null || true
+    if ! mv -f "${htmp}" "${hpath}"; then
+        rm -f "${htmp}" 2>/dev/null || true
+        MIGRATE_STEP_RC=1
+        return 1
+    fi
+    if [ ! -s "${hpath}" ]; then
+        MIGRATE_STEP_RC=1
+        return 1
+    fi
+    "${DOCKER_CMD}" exec "${MIGRATE_SERVICE_CONTAINER}" rm -f "${cpath}" >/dev/null 2>&1 || true
+    return 0
+}
+
+migrate_prepare_owner_map() {
+    [ -n "${MIGRATE_OWNER_MAP}" ] || return 0
+    [ -n "${MIGRATE_OWNER_MAP_CONTAINER}" ] && return 0
+    # Stream the map through docker exec stdin. This avoids leaving an
+    # owner-controlled file with unknown container ownership on disk.
+    MIGRATE_OWNER_MAP_CONTAINER="/proc/self/fd/0"
+}
+
+migrate_run_room() {
+    local phase="$1" apply_flag="$2"
+    MIGRATE_TOOL_STDIN_FILE=""
+    set --
+    if [ "${apply_flag}" = "1" ]; then set -- -apply; fi
+    if [ "${MIGRATE_CREATE_ROOMS}" = "1" ]; then set -- "$@" -create-rooms; fi
+    migrate_exec_tool "${phase}" project-room-migrate "$@"
+}
+
+migrate_run_acl() {
+    local phase="$1" apply_flag="$2"
+    set --
+    if [ "${apply_flag}" = "1" ]; then set -- -apply; fi
+    if [ -n "${MIGRATE_OWNER_MAP_CONTAINER}" ]; then
+        MIGRATE_TOOL_STDIN_FILE="${MIGRATE_OWNER_MAP}"
+        set -- "$@" -owner-map "${MIGRATE_OWNER_MAP_CONTAINER}"
+    else
+        MIGRATE_TOOL_STDIN_FILE=""
+    fi
+    if [ -n "${MIGRATE_EXCLUDE_PROJECTS}" ]; then
+        set -- "$@" -exclude-projects "${MIGRATE_EXCLUDE_PROJECTS}"
+    fi
+    migrate_exec_tool "${phase}" project-acl-migrate "$@"
+}
+
+migrate_room_dryrun() {
+    [ "${MIGRATE_SKIP_ROOMS}" = "1" ] && return 0
+    MIGRATE_PHASE="room_dryrun"
+    local report="${MIGRATE_REPORT_DIR}/room-dryrun.json"
+    if ! migrate_run_room "room-dryrun" 0; then
+        migrate_fail "project-room-migrate dry-run failed (exit ${MIGRATE_STEP_RC:-?}); inspect the service container environment and rerun the tool manually"
+    fi
+    local dry projects tasks bindings orphans actions
+    dry="$(migrate_json_bool "${report}" dry_run)"
+    projects="$(migrate_json_int "${report}" projects)"
+    tasks="$(migrate_json_int "${report}" tasks)"
+    bindings="$(migrate_json_int "${report}" bindings)"
+    orphans="$(migrate_json_int "${report}" orphan_tasks)"
+    if [ "${dry}" != "true" ]; then
+        migrate_fail "project-room-migrate dry-run report is missing or not a dry-run: ${report}"
+    fi
+    case "${projects}" in ''|*[!0-9]*) migrate_fail "project-room-migrate dry-run report has no numeric projects field" ;; esac
+    case "${tasks}" in ''|*[!0-9]*) migrate_fail "project-room-migrate dry-run report has no numeric tasks field" ;; esac
+    case "${bindings}" in ''|*[!0-9]*) migrate_fail "project-room-migrate dry-run report has no numeric bindings field" ;; esac
+    case "${orphans}" in ''|*[!0-9]*) migrate_fail "project-room-migrate dry-run report has no numeric orphan_tasks field" ;; esac
+    actions="$(grep -c '"action"[[:space:]]*:' "${report}" 2>/dev/null || true)"
+    case "${actions}" in ''|*[!0-9]*) actions=0 ;; esac
+    MIGRATE_ROOM_DRYRUN_PROJECTS="${projects}"
+    MIGRATE_ROOM_DRYRUN_TASKS="${tasks}"
+    MIGRATE_ROOM_DRYRUN_BINDINGS="${bindings}"
+    MIGRATE_ROOM_DRYRUN_ORPHANS="${orphans}"
+    MIGRATE_ROOM_DRYRUN_ACTIONS="${actions}"
+    MIGRATE_ROOM_DRYRUN_STATUS="done"
+    MIGRATE_ROOM_DRYRUN_REPORT="room-dryrun.json"
+    MIGRATE_ROOM_DRYRUN_SHA="$(migrate_sha256_file "${report}")"
+    case "${MIGRATE_ROOM_DRYRUN_SHA}" in ''|*[!0-9a-f]*) migrate_fail "cannot hash room dry-run report" ;; esac
+    migrate_write_state || migrate_fail "cannot write migration run state"
+    log "room dry-run: projects=${projects} tasks=${tasks} bindings=${bindings} orphan_tasks=${orphans} actions=${actions} report=room-dryrun.json sha256=${MIGRATE_ROOM_DRYRUN_SHA}"
+}
+
+migrate_room_apply() {
+    MIGRATE_PHASE="room_apply"
+    local report="${MIGRATE_REPORT_DIR}/room-apply.json"
+    if ! migrate_run_room "room-apply" 1; then
+        migrate_fail "project-room-migrate apply failed (exit ${MIGRATE_STEP_RC:-?}); room bindings may be partially applied (add-only)"
+    fi
+    local dry projects created
+    dry="$(migrate_json_bool "${report}" dry_run)"
+    projects="$(migrate_json_int "${report}" projects)"
+    created="$(migrate_json_int "${report}" created_rooms)"
+    if [ "${dry}" != "false" ]; then
+        migrate_fail "project-room-migrate apply report is missing or not an apply: ${report}"
+    fi
+    case "${projects}" in ''|*[!0-9]*) migrate_fail "project-room-migrate apply report has no numeric projects field" ;; esac
+    case "${created}" in ''|*[!0-9]*) migrate_fail "project-room-migrate apply report has no numeric created_rooms field" ;; esac
+    if [ "${MIGRATE_CREATE_ROOMS}" != "1" ] && [ "${created}" != "0" ]; then
+        migrate_gate_fail "project-room-migrate created ${created} room(s) without an explicit --create-rooms"
+    fi
+    MIGRATE_ROOM_APPLY_CREATED="${created}"
+    MIGRATE_ROOM_APPLY_STATUS="done"
+    MIGRATE_ROOM_APPLY_REPORT="room-apply.json"
+    MIGRATE_ROOM_APPLY_SHA="$(migrate_sha256_file "${report}")"
+    case "${MIGRATE_ROOM_APPLY_SHA}" in ''|*[!0-9a-f]*) migrate_fail "cannot hash room apply report" ;; esac
+    migrate_write_state || migrate_fail "cannot write migration run state"
+    log "room apply: projects=${projects} created_rooms=${created} report=room-apply.json sha256=${MIGRATE_ROOM_APPLY_SHA}"
+}
+
+migrate_acl_dryrun() {
+    MIGRATE_PHASE="acl_dryrun"
+    migrate_prepare_owner_map
+    local report="${MIGRATE_REPORT_DIR}/acl-dryrun.json"
+    if ! migrate_run_acl "acl-dryrun" 0; then
+        migrate_fail "project-acl-migrate dry-run failed (exit ${MIGRATE_STEP_RC:-?}); inspect --owner-map and the service container environment"
+    fi
+    local dry projects inserted team_inserted needs_owner needs_team actions
+    dry="$(migrate_json_bool "${report}" dry_run)"
+    projects="$(migrate_json_int "${report}" projects)"
+    inserted="$(migrate_json_int "${report}" owner_inserted)"
+    team_inserted="$(migrate_json_int "${report}" team_inserted)"
+    needs_owner="$(migrate_json_int "${report}" needs_owner)"
+    needs_team="$(migrate_json_int "${report}" needs_team)"
+    if [ "${dry}" != "true" ]; then
+        migrate_fail "project-acl-migrate dry-run report is missing or not a dry-run: ${report}"
+    fi
+    case "${projects}" in ''|*[!0-9]*) migrate_fail "project-acl-migrate dry-run report has no numeric projects field" ;; esac
+    case "${inserted}" in ''|*[!0-9]*) migrate_fail "project-acl-migrate dry-run report has no numeric owner_inserted field" ;; esac
+    case "${team_inserted}" in ''|*[!0-9]*) migrate_fail "project-acl-migrate dry-run report has no numeric team_inserted field" ;; esac
+    case "${needs_owner}" in ''|*[!0-9]*) migrate_fail "project-acl-migrate dry-run report has no numeric needs_owner field" ;; esac
+    case "${needs_team}" in ''|*[!0-9]*) migrate_fail "project-acl-migrate dry-run report has no numeric needs_team field" ;; esac
+    actions="$(grep -c '"action"[[:space:]]*:' "${report}" 2>/dev/null || true)"
+    case "${actions}" in ''|*[!0-9]*) actions=0 ;; esac
+    MIGRATE_ACL_DRYRUN_PROJECTS="${projects}"
+    MIGRATE_ACL_DRYRUN_ACTIONS="${actions}"
+    MIGRATE_ACL_DRYRUN_NEEDS_OWNER="${needs_owner}"
+    MIGRATE_ACL_DRYRUN_NEEDS_TEAM="${needs_team}"
+    MIGRATE_ACL_DRYRUN_STATUS="done"
+    MIGRATE_ACL_DRYRUN_REPORT="acl-dryrun.json"
+    MIGRATE_ACL_DRYRUN_SHA="$(migrate_sha256_file "${report}")"
+    case "${MIGRATE_ACL_DRYRUN_SHA}" in ''|*[!0-9a-f]*) migrate_fail "cannot hash ACL dry-run report" ;; esac
+    migrate_write_state || migrate_fail "cannot write migration run state"
+    log "acl dry-run: projects=${projects} needs_owner=${needs_owner} needs_team=${needs_team} owner_inserted=${inserted} team_inserted=${team_inserted} actions=${actions} report=acl-dryrun.json sha256=${MIGRATE_ACL_DRYRUN_SHA}"
+    if [ "${needs_team}" != "0" ]; then
+        warn "ACL gate: needs_team=${needs_team}; apply will be blocked until team references resolve"
+    fi
+    if [ "${needs_owner}" != "0" ]; then
+        warn "ACL gate: needs_owner=${needs_owner}; supply --owner-map or explicitly accept with --accept-needs-owner before apply"
+    fi
+}
+
+migrate_acl_gate() {
+    MIGRATE_PHASE="acl_gate"
+    if [ "${MIGRATE_ACL_DRYRUN_NEEDS_TEAM}" != "0" ]; then
+        migrate_gate_fail "ACL gate: needs_team=${MIGRATE_ACL_DRYRUN_NEEDS_TEAM} (must be 0 before ACL apply; resolve res.teams and rerun dry-run)"
+    fi
+    if [ "${MIGRATE_ACL_DRYRUN_NEEDS_OWNER}" != "0" ] && [ "${MIGRATE_ACCEPT_NEEDS_OWNER}" != "1" ]; then
+        migrate_gate_fail "ACL gate: needs_owner=${MIGRATE_ACL_DRYRUN_NEEDS_OWNER} (supply --owner-map or explicitly --accept-needs-owner)"
+    fi
+    if [ "${MIGRATE_ACL_DRYRUN_NEEDS_OWNER}" != "0" ]; then
+        warn "ACL gate: continuing with needs_owner=${MIGRATE_ACL_DRYRUN_NEEDS_OWNER} because --accept-needs-owner was passed"
+    fi
+    migrate_write_state || migrate_fail "cannot write migration run state"
+}
+
+migrate_acl_apply() {
+    MIGRATE_PHASE="acl_apply"
+    local report="${MIGRATE_REPORT_DIR}/acl-apply.json"
+    if ! migrate_run_acl "acl-apply" 1; then
+        migrate_fail "project-acl-migrate apply failed (exit ${MIGRATE_STEP_RC:-?}); ACL writes are add-only and may be partially applied"
+    fi
+    local dry projects needs_owner needs_team
+    dry="$(migrate_json_bool "${report}" dry_run)"
+    projects="$(migrate_json_int "${report}" projects)"
+    needs_owner="$(migrate_json_int "${report}" needs_owner)"
+    needs_team="$(migrate_json_int "${report}" needs_team)"
+    if [ "${dry}" != "false" ]; then
+        migrate_fail "project-acl-migrate apply report is missing or not an apply: ${report}"
+    fi
+    case "${projects}" in ''|*[!0-9]*) migrate_fail "project-acl-migrate apply report has no numeric projects field" ;; esac
+    case "${needs_owner}" in ''|*[!0-9]*) migrate_fail "project-acl-migrate apply report has no numeric needs_owner field" ;; esac
+    case "${needs_team}" in ''|*[!0-9]*) migrate_fail "project-acl-migrate apply report has no numeric needs_team field" ;; esac
+    if [ "${needs_team}" != "0" ]; then
+        migrate_gate_fail "ACL apply report still reports needs_team=${needs_team}"
+    fi
+    if [ "${needs_owner}" != "0" ] && [ "${MIGRATE_ACCEPT_NEEDS_OWNER}" != "1" ]; then
+        migrate_gate_fail "ACL apply report still reports needs_owner=${needs_owner} without --accept-needs-owner"
+    fi
+    MIGRATE_ACL_APPLY_NEEDS_OWNER="${needs_owner}"
+    MIGRATE_ACL_APPLY_NEEDS_TEAM="${needs_team}"
+    MIGRATE_ACL_APPLY_STATUS="done"
+    MIGRATE_ACL_APPLY_REPORT="acl-apply.json"
+    MIGRATE_ACL_APPLY_SHA="$(migrate_sha256_file "${report}")"
+    case "${MIGRATE_ACL_APPLY_SHA}" in ''|*[!0-9a-f]*) migrate_fail "cannot hash ACL apply report" ;; esac
+    migrate_write_state || migrate_fail "cannot write migration run state"
+    log "acl apply: projects=${projects} needs_owner=${needs_owner} needs_team=${needs_team} report=acl-apply.json sha256=${MIGRATE_ACL_APPLY_SHA}"
+}
+
+migrate_complete() {
+    migrate_cleanup_container_temps
+    MIGRATE_PHASE="complete"
+    MIGRATE_STATUS="done"
+    MIGRATE_DETAIL="migration complete"
+    migrate_write_state || die "cannot write migration run state: ${MIGRATE_STATE_FILE}" "${EXIT_GATE}"
+    log "migration complete: report_dir=${MIGRATE_REPORT_DIR} state=${MIGRATE_STATE_FILE} room_dryrun=${MIGRATE_ROOM_DRYRUN_STATUS} room_apply=${MIGRATE_ROOM_APPLY_STATUS} acl_dryrun=${MIGRATE_ACL_DRYRUN_STATUS} acl_apply=${MIGRATE_ACL_APPLY_STATUS} needs_owner=${MIGRATE_ACL_DRYRUN_NEEDS_OWNER} needs_team=${MIGRATE_ACL_DRYRUN_NEEDS_TEAM}"
+    if [ "${JSON}" = "1" ]; then
+        cat "${MIGRATE_STATE_FILE}"
+    fi
+}
+
+cmd_migrate() {
+    migrate_validate_flags
+    migrate_prepare_paths
+    migrate_compute_fingerprint
+    migrate_check_existing_state
+    migrate_init_state
+    migrate_detect_runtime
+    trap 'migrate_cleanup_container_temps' EXIT
+    log "migration run ${MIGRATE_RUN_ID} attempt ${MIGRATE_ATTEMPT}: mode=${MIGRATE_MODE} report_dir=${MIGRATE_REPORT_DIR}"
+    if [ "${YES}" = "1" ] && [ "${MIGRATE_APPLY}" != "1" ]; then
+        log "note: --yes has no effect without --apply; staying read-only"
+    fi
+    migrate_preflight
+    if [ "${MIGRATE_SKIP_ROOMS}" != "1" ]; then
+        migrate_room_dryrun
+        if [ "${MIGRATE_APPLY}" = "1" ]; then
+            migrate_room_apply
+        fi
+    fi
+    migrate_acl_dryrun
+    if [ "${MIGRATE_APPLY}" = "1" ]; then
+        migrate_acl_gate
+        migrate_acl_apply
+    fi
+    migrate_complete
+}
+
+# ---------------------------------------------------------------------------
 # status
 # ---------------------------------------------------------------------------
 cmd_status() {
@@ -1522,7 +2448,45 @@ while [ $# -gt 0 ]; do
         --dry-run) DRY_RUN=1; shift ;;
         --yes) YES=1; shift ;;
         --json) JSON=1; shift ;;
-        -h|--help) usage; exit "${EXIT_OK}" ;;
+        --apply)
+            [ "${COMMAND}" = "migrate" ] || die "unknown option: $1" "${EXIT_USAGE}"
+            MIGRATE_APPLY=1; shift ;;
+        --service-container)
+            [ "${COMMAND}" = "migrate" ] || die "unknown option: $1" "${EXIT_USAGE}"
+            MIGRATE_SERVICE_CONTAINER="$2"; shift 2 ;;
+        --report-dir)
+            [ "${COMMAND}" = "migrate" ] || die "unknown option: $1" "${EXIT_USAGE}"
+            MIGRATE_REPORT_DIR="$2"; shift 2 ;;
+        --owner-map)
+            [ "${COMMAND}" = "migrate" ] || die "unknown option: $1" "${EXIT_USAGE}"
+            MIGRATE_OWNER_MAP="$2"; shift 2 ;;
+        --exclude-projects)
+            [ "${COMMAND}" = "migrate" ] || die "unknown option: $1" "${EXIT_USAGE}"
+            MIGRATE_EXCLUDE_PROJECTS="$2"; shift 2 ;;
+        --skip-rooms)
+            [ "${COMMAND}" = "migrate" ] || die "unknown option: $1" "${EXIT_USAGE}"
+            MIGRATE_SKIP_ROOMS=1; shift ;;
+        --create-rooms)
+            [ "${COMMAND}" = "migrate" ] || die "unknown option: $1" "${EXIT_USAGE}"
+            MIGRATE_CREATE_ROOMS=1; shift ;;
+        --accept-needs-owner)
+            [ "${COMMAND}" = "migrate" ] || die "unknown option: $1" "${EXIT_USAGE}"
+            MIGRATE_ACCEPT_NEEDS_OWNER=1; shift ;;
+        --allow-cutover)
+            [ "${COMMAND}" = "migrate" ] || die "unknown option: $1" "${EXIT_USAGE}"
+            MIGRATE_ALLOW_CUTOVER=1; shift ;;
+        --maintenance-ack)
+            [ "${COMMAND}" = "migrate" ] || die "unknown option: $1" "${EXIT_USAGE}"
+            MIGRATE_MAINTENANCE_ACK=1; shift ;;
+        --backup-ack)
+            [ "${COMMAND}" = "migrate" ] || die "unknown option: $1" "${EXIT_USAGE}"
+            MIGRATE_BACKUP_ACK=1; shift ;;
+        --backup-path)
+            [ "${COMMAND}" = "migrate" ] || die "unknown option: $1" "${EXIT_USAGE}"
+            MIGRATE_BACKUP_PATH="$2"; shift 2 ;;
+        -h|--help)
+            if [ "${COMMAND}" = "migrate" ]; then usage_migrate; else usage; fi
+            exit "${EXIT_OK}" ;;
         *) die "unknown option: $1" "${EXIT_USAGE}" ;;
     esac
 done
@@ -1539,6 +2503,7 @@ case "${COMMAND}" in
     backup) cmd_backup ;;
     controller) cmd_controller ;;
     status) cmd_status ;;
+    migrate) cmd_migrate ;;
     help|-h|--help) usage ;;
     *) usage; exit "${EXIT_USAGE}" ;;
 esac

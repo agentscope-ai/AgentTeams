@@ -934,6 +934,9 @@ jobs:
       - name: Run the upgrade CLI regression suite (stubbed docker/agt)
         run: bash install/tests/test-upgrade-cli.sh
 
+      - name: Run the explicit migration-mode regression suite (stubbed docker)
+        run: bash install/tests/test-upgrade-migrate.sh
+
       - name: Run the console-approval hint literal-print regression (stubbed docker)
         # #1460: the upgrade's device-approval hint must print its command
         # examples literally - backticks in the double-quoted log line would

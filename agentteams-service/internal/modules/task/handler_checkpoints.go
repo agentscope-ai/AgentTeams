@@ -29,6 +29,10 @@ func (h *Handler) createTaskCheckpoint(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) getTaskCheckpoint(w http.ResponseWriter, r *http.Request) {
+	if err := h.authorizeTask(r.Context(), r, r.PathValue("id"), false); err != nil {
+		writeTaskError(w, err)
+		return
+	}
 	cp, err := h.Store.GetCheckpoint(r.Context(), r.PathValue("id"), r.PathValue("cid"))
 	if err != nil {
 		writeTaskError(w, err)

@@ -112,7 +112,14 @@ func (a *Authorizer) authorizeTaskForge(caller *CallerIdentity, req AuthzRequest
 				return nil
 			}
 		case RoleHuman, RoleTeamLeader:
-			if req.Action == ActionGet || req.Action == ActionList {
+			// Manual checkpoint create/restore is an H/L action. The
+			// controller only knows the caller role and team, not the
+			// project ACL, so it must not reject legitimate human project
+			// roles (owner/admin/reviewer/contributor) before the service
+			// evaluates the task's project ACL. Non-members are hidden by
+			// the service's ACL-hidden response.
+			switch req.Action {
+			case ActionGet, ActionList, ActionCreate, ActionUpdate:
 				return a.requireSameTeam(caller, req)
 			}
 		case RoleWorker:

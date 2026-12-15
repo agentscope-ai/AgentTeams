@@ -70,7 +70,40 @@ func TestGetTaskMeta_CutoverServesServiceRowAndFallsBack(t *testing.T) {
 	}
 }
 
-// Service-only regression: a task that exists only in the service
+func TestGetTaskMeta_CutoverFailsClosedOnServiceFailure(t *testing.T) {
+	store := ossfake.NewMemory()
+	key := "teams/alpha-team/shared/tasks/t1/meta.json"
+	legacy := "{\"task_id\":\"t1\",\"status\":\"running\",\"title\":\"LEGACY\"}"
+	if err := store.PutObject(context.Background(), key, []byte(legacy)); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		err  error
+		want int
+	}{
+		{name: "service 403 hides as 404", err: &taskforge.StatusError{StatusCode: http.StatusForbidden}, want: http.StatusNotFound},
+		{name: "service 5xx fails closed", err: &taskforge.StatusError{StatusCode: http.StatusInternalServerError}, want: http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &stubTaskForgeReader{taskErr: tc.err}
+			h := newTaskTestHandler(t, store, team("alpha-team"))
+			h.SetTaskForgeReader(r, "agentteams-service")
+			rec := httptest.NewRecorder()
+			h.GetTaskMeta(rec, u43TaskMetaReq("t1"))
+			if rec.Code != tc.want {
+				t.Fatalf("status=%d body=%s, want %d", rec.Code, rec.Body.String(), tc.want)
+			}
+			if rec.Body.String() == legacy {
+				t.Fatal("legacy task meta leaked after a service failure")
+			}
+			if r.taskCalls != 1 {
+				t.Fatalf("reader calls=%d, want 1", r.taskCalls)
+			}
+		})
+	}
+}
+
 // (no legacy OSS meta) must be served from the service row, not 404'd by
 // the legacy resolver. The cutover branch therefore runs before the legacy
 // resolution; the legacy access checks still apply on the fallback path.

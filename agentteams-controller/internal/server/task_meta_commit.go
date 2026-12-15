@@ -310,6 +310,27 @@ func candidateTeam(prefix string) string {
 // (PutTaskMeta requires that ETag as If-Match, or If-None-Match:* to create).
 // Task ids are project-scoped in the runtime and stored per team, so an id
 // present in two teams is 409 with the ?team= hint (same rule as the commit).
+// serviceReadMayFallBack reports whether a failed authoritative service read
+// may fall through to the legacy object store. Only a service 404 ("the
+// task is not in the service", including an undeployed route) keeps the
+// legacy fallback. A service denial (403) or fault (5xx / transport) must
+// fail closed: the legacy team-prefix checks are not an ACL authority and
+// must never turn a refused service read into success.
+func serviceReadMayFallBack(err error) bool {
+	return errors.Is(err, taskforge.ErrNotFound)
+}
+
+// writeServiceReadFailure answers a failed authoritative service read without
+// consulting legacy storage. A forbidden read is hidden as 404 (the same
+// anti-enumeration shape as a missing task); every other failure is 503.
+func writeServiceReadFailure(w http.ResponseWriter, err error, hidden string) {
+	if taskforge.HTTPStatus(err) == http.StatusForbidden {
+		httputil.WriteError(w, http.StatusNotFound, hidden)
+		return
+	}
+	httputil.WriteError(w, http.StatusServiceUnavailable, "service read unavailable")
+}
+
 func (h *TaskHandler) GetTaskMeta(w http.ResponseWriter, r *http.Request) {
 	taskID := strings.TrimSpace(r.PathValue("id"))
 	if taskID == "" {
@@ -318,9 +339,10 @@ func (h *TaskHandler) GetTaskMeta(w http.ResponseWriter, r *http.Request) {
 	}
 	// Meta cutover (task detail): the service row is authoritative when
 	// the reader is installed; the service gates the read on the caller's
-	// claims (denied reads stay 403; hidden 404), so trying it first does not
-	// bypass the team-scoped 404 hiding. A 404/5xx falls back to the legacy
-	// meta.json, whose resolver re-applies the access boundary below.
+	// claims, so trying it first does not bypass the team-scoped 404 hiding.
+	// Only a service 404 falls back to the legacy meta.json, whose resolver
+	// re-applies the access boundary below; a denial or service fault fails
+	// closed instead.
 	metaSource := false
 	if h.taskForgeReader != nil {
 		if caller := authpkg.CallerFromContext(r.Context()); caller != nil {
@@ -335,8 +357,10 @@ func (h *TaskHandler) GetTaskMeta(w http.ResponseWriter, r *http.Request) {
 				_, _ = w.Write(svc)
 				return
 			}
-			if !errors.Is(rerr, taskforge.ErrNotFound) {
-				slog.Warn("U4-3 meta cutover: task service read failed; falling back to OSS meta", "task", taskID, "err", rerr)
+			if !serviceReadMayFallBack(rerr) {
+				slog.Warn("U4-3 meta cutover: task service read failed; failing closed", "task", taskID, "err", rerr)
+				writeServiceReadFailure(w, rerr, "task not found")
+				return
 			}
 			metaSource = true
 		}

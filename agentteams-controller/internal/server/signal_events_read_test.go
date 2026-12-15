@@ -312,6 +312,7 @@ func TestGetProjectSignalEvents_ServiceFailureFailsClosed(t *testing.T) {
 		want int
 	}{
 		{name: "forbidden hides as 404", err: &taskforge.StatusError{StatusCode: http.StatusForbidden}, want: http.StatusNotFound},
+		{name: "acl-hidden 404 hides as 404", err: taskforge.ErrACLHidden, want: http.StatusNotFound},
 		{name: "server error is 503", err: &taskforge.StatusError{StatusCode: http.StatusInternalServerError}, want: http.StatusServiceUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

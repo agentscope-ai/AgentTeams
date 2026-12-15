@@ -117,7 +117,7 @@ func (c *Catalog) Validate() error {
 		}
 		seen[op.Name] = true
 		switch op.Method {
-		case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete:
+		case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
 		default:
 			return fmt.Errorf("operations: %s has invalid method %q", op.Name, op.Method)
 		}

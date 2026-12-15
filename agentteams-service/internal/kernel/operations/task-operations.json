@@ -1048,6 +1048,149 @@
    ]
   },
   {
+   "name": "project.acl.invite",
+   "group": "projects",
+   "method": "POST",
+   "path": "/api/v1/projects/{id}/acl",
+   "action": "create",
+   "kind": "project",
+   "audit": true,
+   "description": "Invite one human or team to the project ACL (owner/admin)",
+   "params": [
+    {
+     "name": "principal_type",
+     "in": "body",
+     "required": true,
+     "description": "human|team"
+    },
+    {
+     "name": "principal_uid",
+     "in": "body",
+     "required": true,
+     "description": "Human principal or team uid"
+    },
+    {
+     "name": "role",
+     "in": "body",
+     "required": false,
+     "description": "Human role: owner/admin/reviewer/contributor/reader"
+    },
+    {
+     "name": "access_mode",
+     "in": "body",
+     "required": false,
+     "description": "Team mode rw|ro (default ro)"
+    },
+    {
+     "name": "workspace_scope",
+     "in": "body",
+     "required": false,
+     "description": "Team workspace scope"
+    },
+    {
+     "name": "member_roles",
+     "in": "body",
+     "required": false,
+     "description": "Team member direct-role exceptions (human_uid + role)"
+    }
+   ]
+  },
+  {
+   "name": "project.acl.patch",
+   "group": "projects",
+   "method": "PATCH",
+   "path": "/api/v1/projects/{id}/acl/{principal_type}/{principal_uid}",
+   "action": "update",
+   "kind": "project",
+   "audit": true,
+   "description": "Change one human role or one team access_mode/workspace_scope (owner/admin)",
+   "params": [
+    {
+     "name": "principal_type",
+     "in": "path",
+     "required": true,
+     "description": "human|team"
+    },
+    {
+     "name": "principal_uid",
+     "in": "path",
+     "required": true,
+     "description": "Human principal or team uid"
+    },
+    {
+     "name": "role",
+     "in": "body",
+     "required": false,
+     "description": "New human role"
+    },
+    {
+     "name": "access_mode",
+     "in": "body",
+     "required": false,
+     "description": "New team access_mode rw|ro"
+    },
+    {
+     "name": "workspace_scope",
+     "in": "body",
+     "required": false,
+     "description": "New team workspace_scope"
+    }
+   ]
+  },
+  {
+   "name": "project.acl.remove",
+   "group": "projects",
+   "method": "DELETE",
+   "path": "/api/v1/projects/{id}/acl/{principal_type}/{principal_uid}",
+   "action": "delete",
+   "kind": "project",
+   "audit": true,
+   "description": "Remove one human or team grant from the project ACL (owner/admin)",
+   "params": [
+    {
+     "name": "principal_type",
+     "in": "path",
+     "required": true,
+     "description": "human|team"
+    },
+    {
+     "name": "principal_uid",
+     "in": "path",
+     "required": true,
+     "description": "Human principal or team uid"
+    }
+   ]
+  },
+  {
+   "name": "project.acl.transfer_owner",
+   "group": "projects",
+   "method": "POST",
+   "path": "/api/v1/projects/{id}/acl/transfer-owner",
+   "action": "update",
+   "kind": "project",
+   "audit": true,
+   "description": "Transfer project ownership to an existing direct member (owner only)",
+   "params": [
+    {
+     "name": "principal_uid",
+     "in": "body",
+     "required": true,
+     "description": "New owner principal uid"
+    }
+   ]
+  },
+  {
+   "name": "project.acl.leave",
+   "group": "projects",
+   "method": "POST",
+   "path": "/api/v1/projects/{id}/acl/leave",
+   "action": "delete",
+   "kind": "project",
+   "audit": true,
+   "description": "Leave the project by removing the caller's direct role (owner must transfer first)",
+   "params": []
+  },
+  {
    "name": "notification.route.upsert",
    "group": "notifications",
    "method": "POST",

@@ -94,6 +94,11 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	add("GET "+prefix+"/tasks/{id}/review-gate", h.getReviewGate)
 	add("GET "+prefix+"/projects/{uid}/acl", h.getProjectACL)
 	add("PUT "+prefix+"/projects/{uid}/acl", h.putProjectACL)
+	add("POST "+prefix+"/projects/{uid}/acl", h.postProjectACL)
+	add("PATCH "+prefix+"/projects/{uid}/acl/{principal_type}/{principal_uid}", h.patchProjectACL)
+	add("DELETE "+prefix+"/projects/{uid}/acl/{principal_type}/{principal_uid}", h.deleteProjectACL)
+	add("POST "+prefix+"/projects/{uid}/acl/transfer-owner", h.postTransferProjectOwner)
+	add("POST "+prefix+"/projects/{uid}/acl/leave", h.postLeaveProjectACL)
 	add("POST "+prefix+"/projects", h.createProject)
 	add("GET "+prefix+"/projects", h.listProjects)
 	add("GET "+prefix+"/projects/{uid}", h.getProject)
@@ -804,6 +809,10 @@ func writeTaskError(w http.ResponseWriter, err error) {
 		status, code = http.StatusForbidden, "cannot_manage_peer_admin"
 	case errors.Is(err, ErrACLLastOwner):
 		status, code = http.StatusConflict, "last_owner"
+	case errors.Is(err, ErrOwnerTransferRequired):
+		status, code = http.StatusConflict, "owner_transfer_required"
+	case errors.Is(err, ErrTeamRoleForbidden):
+		status, code = http.StatusUnprocessableEntity, "team_role_forbidden"
 	case errors.Is(err, ErrSelfReview):
 		status, code = http.StatusForbidden, "self_review_forbidden"
 	case errors.Is(err, ErrReviewMissing):

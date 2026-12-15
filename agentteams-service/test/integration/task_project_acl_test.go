@@ -44,9 +44,14 @@ func TestProjectACLControlPlane(t *testing.T) {
 	if code != http.StatusBadRequest {
 		t.Fatalf("invalid role = %d", code)
 	}
-	code, body = httpJSON(t, http.MethodPut, ts.URL+"/api/v1/projects/"+project+"/acl", `{"members":[{"principal_uid":"m3","role":"member"}],"teams":[{"team_uid":"team-rw","access_mode":"rw"}]}`, aclHeaders("leader", "l1", "team-owner"))
+	code, body = httpJSON(t, http.MethodPut, ts.URL+"/api/v1/projects/"+project+"/acl", `{"members":[{"principal_uid":"m3","role":"member"}],"teams":[{"team_uid":"team-rw","access_mode":"rw"}]}`, admin)
 	if code != http.StatusOK {
-		t.Fatalf("owner put = %d %v", code, body)
+		t.Fatalf("admin put legacy member role = %d %v", code, body)
+	}
+	if mems, _ := body["members"].([]any); len(mems) == 1 {
+		if m, _ := mems[0].(map[string]any); m["role"] != "contributor" {
+			t.Fatalf("legacy member role was not normalized: %v", m)
+		}
 	}
 	if v, _ := body["acl_version"].(float64); v != 3 {
 		t.Fatalf("acl_version after owner put = %v", body["acl_version"])

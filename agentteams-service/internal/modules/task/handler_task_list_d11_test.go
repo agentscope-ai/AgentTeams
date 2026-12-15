@@ -24,6 +24,8 @@ type taskListMockSpec struct {
 	assigneeID         string
 	leaseHolderType    string
 	leaseHolderID      string
+	submittedByType    string
+	submittedByID      string
 	status             string
 }
 
@@ -58,7 +60,7 @@ func taskListMockRows(specs ...taskListMockSpec) *sqlmock.Rows {
 		rows.AddRow(
 			s.id, s.projectUID, nil, nil, s.title, "desc", s.status, 2,
 			s.assigneeType, s.assigneeID, s.creatorType, s.creatorID, nil, nil, 1, 1,
-			"", "", "", nil, "", []byte("null"), "", nil, nil, nil, "", metaNow, metaNow,
+			"", s.submittedByType, s.submittedByID, nil, "", []byte("null"), "", nil, nil, nil, "", metaNow, metaNow,
 			nil, s.leaseHolderType, s.leaseHolderID, nil, nil, 0, 0,
 			"main", s.teamID, "", "team", s.teamID,
 			[]byte("[]"), 3, "none", 0,

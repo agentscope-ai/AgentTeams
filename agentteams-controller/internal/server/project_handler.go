@@ -47,14 +47,16 @@ import (
 // Response schema is aligned with LangGraph Graph.to_json() / StateSnapshot
 // (MIT License, © LangChain, Inc.) — see the workflow API design doc.
 type ProjectHandler struct {
-	client       client.Client
-	configReader client.Reader
-	namespace    string
-	oss          oss.StorageClient
-	matrix       matrix.Client // for intervention notifications; nil to skip
-	taskAssigned func()        // local queue hint after a durable assignment commit
-	recovery     *TaskRecoveryHandler
-	coordination *CoordinationHandler
+	client              client.Client
+	configReader        client.Reader
+	namespace           string
+	oss                 oss.StorageClient
+	matrix              matrix.Client // for intervention notifications; nil to skip
+	taskAssigned        func()        // local queue hint after a durable assignment commit
+	recovery            *TaskRecoveryHandler
+	coordination        *CoordinationHandler
+	settledTaskMu       sync.Mutex
+	settledTaskVersions map[string]string
 }
 
 // NewProjectHandler creates a handler reading project state from object storage.

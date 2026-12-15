@@ -131,6 +131,13 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 	reg("GET /api/v1/events", authpkg.ActionList, "task", nil)
 	reg("GET /api/v1/approvals", authpkg.ActionList, "task", nil)
 	reg("GET /api/v1/approvals/{id}", authpkg.ActionGet, "task", id)
+	// Legacy import is an upgrade/migration tool, not a project business
+	// route: it must be reachable in the pre-cutover window (the migration
+	// order is import -> room/ACL backfill -> routes cutover). The design
+	// contract is global admin only (docs/design/task-contract-extensions.md
+	// §5), so the controller gate is stricter than the generic project
+	// create permission used by the old cutover-only registration.
+	mux.Handle("POST /api/v1/imports/legacy", mw.RequireAuthz(authpkg.ActionCreate, "project", nil)(legacyImportAdminOnly(h)))
 	if ownsLegacy {
 		reg("GET /api/v1/projects", authpkg.ActionList, "project", nil)
 		// Project create must not register a runtime room (DM/team/worker)
@@ -210,9 +217,9 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 		reg("POST /api/v1/loops/{name}/occurrences/{oid}/status", authpkg.ActionUpdate, "loop", name)
 		reg("GET /api/v1/loops/{name}/iterations", authpkg.ActionList, "loop", name)
 		reg("GET /api/v1/occurrences/{oid}", authpkg.ActionGet, "loop", nil)
-		// event publish + legacy import surface.
+		// event publish surface. Legacy import is registered above (pre-cutover)
+		// with an admin-only gate; registering it here too would panic the mux.
 		reg("POST /api/v1/events", authpkg.ActionUpdate, "task", nil)
-		reg("POST /api/v1/imports/legacy", authpkg.ActionCreate, "project", nil)
 		reg("GET /api/v1/imports", authpkg.ActionList, "project", nil)
 		reg("GET /api/v1/imports/{id}", authpkg.ActionGet, "project", id)
 		reg("POST /api/v1/imports/{id}/rollback", authpkg.ActionDelete, "project", id)
@@ -257,6 +264,20 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 	reg("GET /api/v1/operations", authpkg.ActionList, "task", nil)
 	reg("GET /api/v1/runner-modules/{name}/modules", authpkg.ActionGet, "runner-module", name)
 	reg("POST /api/v1/runner-modules/{name}/rollback", authpkg.ActionUpdate, "runner-module", name)
+}
+
+// legacyImportAdminOnly enforces the documented global-admin contract for
+// legacy imports. RequireAuthz has already authenticated and set the caller
+// context; manager/team/human callers are denied before the gateway forward.
+func legacyImportAdminOnly(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		caller := authpkg.CallerFromContext(r.Context())
+		if caller == nil || caller.Role != authpkg.RoleAdmin {
+			httputil.WriteError(w, http.StatusForbidden, "legacy import requires an admin")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // projectCreateRoomGuard verifies a project-create request's room against the

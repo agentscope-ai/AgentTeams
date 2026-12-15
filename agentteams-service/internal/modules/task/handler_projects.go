@@ -261,7 +261,7 @@ func (h *Handler) reassign(w http.ResponseWriter, r *http.Request) {
 		writeTaskError(w, err)
 		return
 	}
-	if err := h.authorizeTask(r.Context(), r, r.PathValue("id"), true); err != nil {
+	if err := h.authorizeTaskActionRole(r.Context(), r, r.PathValue("id"), "owner", "admin"); err != nil {
 		writeTaskError(w, err)
 		return
 	}

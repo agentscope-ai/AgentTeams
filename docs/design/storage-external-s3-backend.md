@@ -15,13 +15,8 @@ against **RustFS 1.0.3** (see [compatibility matrix](#verified-compatibility)).
 | Worker users/policies | controller via `mc admin` | external | **controller via `mc admin`** |
 | Credential sidecar | no | yes | no |
 
-The deployment uses **one bucket with in-bucket prefixes**, never one bucket per
-tree (see [Bucket and prefix model](#bucket-and-prefix-model)). This document
-covers the **object plane only**: the relational data plane
-(`agentteams-service`: `res`/`ops`/`work`/`cfg`/`mem` schemas), the MFGraph
-module blobs/schema and the Controller embedded `/data` state have their own
-backup and migration procedure. The full layer map and failure implications are
-in [state-and-storage-layers.md](state-and-storage-layers.md).
+AgentTeams uses [one bucket with multiple prefixes](#bucket-and-prefix-model).
+For state outside the bucket, see [State and storage layers](state-and-storage-layers.md).
 
 The backend must speak **S3** and the **MinIO-compatible admin API**
 (`mc admin user/policy`): the controller manages per-worker credentials
@@ -39,9 +34,9 @@ prefix inside that bucket, never a separate bucket:
 | Prefix | Written by |
 |---|---|
 | `agents/<name>/…` | Controller projection (config, runtime, credentials) and the Worker home mirror |
-| `shared/…` (`tasks/`, `projects/`, `knowledge/`, `workers/`) | TeamHarness task/project sync; `global-shared/` is read-only |
+| `shared/…` (`tasks/`, `projects/`, `knowledge/`, `workers/`) | TeamHarness task and project sync. The `global-shared/` alias is read-only. |
 | `teams/<team>/…` | team-scoped shared trees, skills and task state |
-| `manager/…` | Manager boot-time pull only |
+| `manager/…` | Manager workspace sync in Kubernetes and Aliyun modes |
 | `agentteams-config/…` | declarative CRD YAML and package artifacts |
 | `humans/<name>/…` | human file area plus controller-owned `.control/` state |
 | `control/coordination/…`, `control/task-native/…` | durable Matrix delivery queue and native-operation idempotency ledger |
@@ -119,7 +114,7 @@ Two reproducible layers:
 ### Phase overview
 
 ```
-0. freeze window         stop worker writes (scale down workers / maintenance mode)
+0. freeze window         stop all bucket writers, including Workers, Manager and Controller
 1. bulk copy             copy all objects source → target (mc mirror); capture the baseline manifest
 2. IAM replay            recreate users/policies on target (mc admin)
 3. shadow                re-enable workers pointed at target; source stays read-only
@@ -135,23 +130,17 @@ object a worker wrote to the target back to the stale source content.
 Correctness is therefore measured against the **baseline manifest**
 captured right after the bulk copy, not against "source equals target".
 
-This procedure migrates the **object plane only**. The deployment also holds the
-`agentteams-service` relational schemas, the `mfgraph` module blobs
-(`MFGRAPH_DATA_DIR`, default `/data/mfgraph`) and the Controller's embedded
-`/data` state (kine SQLite + MinIO objects + CLI token). Back up or migrate
-those with their own procedure before cutover; the object-plane RPO below does
-not cover them.
+This procedure migrates objects only. Back up the Controller database, Matrix
+data and local workspaces separately before cutover.
 
 ### 1. Bulk copy
 
+Use a dedicated, empty destination bucket. Copy the full source bucket before
+shadow writes start. A prefix list can miss new or deployment-specific keys,
+including task receipts under `control/` and user files under `humans/`.
+
 ```sh
-mc mirror --overwrite --remove "src/<bucket>/agents"  "dst/<bucket>/agents"
-mc mirror --overwrite --remove "src/<bucket>/shared"  "dst/<bucket>/shared"
-# ... one command per top-level prefix: agents/, shared/, teams/, humans/,
-# manager/, agentteams-config/, control/coordination/, control/task-native/.
-# All of them share the same bucket name on both sides. agents/ and shared/
-# alone are not a complete copy: they miss the human file area and the
-# durable delivery/idempotency records under control/.
+mc mirror --overwrite "src/<bucket>" "dst/<bucket>"
 ```
 
 ### 2. IAM replay

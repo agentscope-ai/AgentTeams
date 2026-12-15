@@ -127,18 +127,7 @@ flowchart TB
 ### Object storage (MinIO, S3-compatible, or OSS)
 
 - **One bucket with in-bucket prefixes**: worker/member trees (`agents/<name>/…`), shared task/project/knowledge trees (`shared/tasks/…`, `shared/projects/…`, `shared/knowledge/…`), team-scoped trees (`teams/<team>/…`), manager paths (`manager/…`), controller-declared config and packages (`agentteams-config/…`), human file areas and controller state (`humans/…`), and controller control records (`control/coordination/…`, `control/task-native/…`). The Manager and Workers address it with **`mc`**; the engine is `storage.provider=minio|oss|s3` (the `s3` provider covers self-hosted engines such as RustFS).
-- **Workers are replaceable for file-shaped state only.** Durable state is not in the bucket alone: task/workflow/ACL/config state lives in the **agentteams-service** database, and several layers are deliberately local-only (see below). The authoritative map, including failure and rollback implications, is [State and storage layers](state-and-storage-layers.md); the external-engine cutover is [External S3-compatible storage backend](storage-external-s3-backend.md).
-
-### agentteams-service (data plane)
-
-- The **agentteams-service** process owns the relational data plane while the Controller keeps the control plane (CRs, lifecycle, REST surface). The service has its own public HTTP face (G1 dual mode) and a Controller-facing internal API guarded by a shared token; supervised module processes are never public — they run on private UDSes and are reached only through the service's `/internal/v1` proxy.
-- Schemas: `res` (platform registry, ACL, rooms, humans), `ops` (outbox, audit, idempotency, leases, module outbox), `work` (tasks, workflows, project nodes, artifact refs), `cfg` (model/MCP/policy/channel config) and `mem` (PowerContext anchors). Artifact **bytes** stay in object storage; the `work.task_artifacts` row records provider/bucket/object key/sha256/size.
-- The service never talks object storage directly: S3-compatible storage is owned by the Controller/`mc` path. See the service stack's ``migration-and-module-contract.md`` for the schema/migration rules.
-
-### MFGraph (file-version module)
-
-- **mfgraph** is a separately versioned, signed module bundle run as a supervised child process on a private UDS and reached only through the service's internal proxy. It owns file version/snapshot blobs under `MFGRAPH_DATA_DIR` (default `/data/mfgraph`), its own `mfgraph` database schema, and publishes structure events (`mfgraph.workspace_created`, `branch_created`, `commit_created`, `branch_updated`) through `ops.module_outbox`.
-- Its blob directory and schema are outside the Controller's object-storage backup path; back them up with the service DB. See [State and storage layers](state-and-storage-layers.md).
+- **Recovery also depends on local and cluster state.** The bucket does not contain the embedded Controller database, Kubernetes resources, or a complete copy of each Agent home. See [State and storage layers](state-and-storage-layers.md) for recovery boundaries and [External S3-compatible storage backend](storage-external-s3-backend.md) for object migration.
 
 ### Higress — AI Gateway and API Gateway
 
@@ -254,7 +243,7 @@ The older compatibility aliases `team-project-management`, `team-task-coordinati
 
 - **[`docs/quickstart.md`](../quickstart.md)** — end-to-end setup.
 - **[`AGENTS.md`](../../AGENTS.md)** — repository map for developers and agents.
-- **[State and storage layers](state-and-storage-layers.md)** — one map of local disk, the one-bucket prefix model, the service DB schemas, and MFGraph blobs/events, with failure and rollback implications.
+- **[State and storage layers](state-and-storage-layers.md)** — Agent homes, bucket prefixes, Controller state, and what to restore after a failure.
 - **[Sessions and agent activity](session-and-agent-activity.md)** — native runtime sessions versus the Controller session cache and Matrix room mapping.
 - **[External S3-compatible storage backend](storage-external-s3-backend.md)** — `storage.provider=s3` (RustFS) and the object-plane cutover/rollback procedure.
 - **the service stack's ``migration-and-module-contract.md``** — service schema/migration rules and the module process contract.

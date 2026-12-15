@@ -154,7 +154,7 @@ func TestGetProjectMeta_CutoverFallsBackOnNotFound(t *testing.T) {
 	}
 }
 
-func TestGetProjectMeta_CutoverFallsBackOnServiceError(t *testing.T) {
+func TestGetProjectMeta_CutoverFailsClosedOnServiceError(t *testing.T) {
 	store, _ := u43PutLegacyProjectMeta(t)
 	r := &stubTaskForgeReader{projectErr: errors.New("boom")}
 	h := newProjectTestHandler(t, store, team("alpha-team"))
@@ -163,11 +163,34 @@ func TestGetProjectMeta_CutoverFallsBackOnServiceError(t *testing.T) {
 	rec := httptest.NewRecorder()
 	h.GetProjectMeta(rec, u43MetaReq("pm1"))
 
-	if rec.Code != http.StatusOK || rec.Body.String() != u43LegacyProject {
-		t.Fatalf("status=%d body=%s, want legacy object", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status=%d body=%s, want 503 (fail closed)", rec.Code, rec.Body.String())
 	}
-	if got := rec.Header().Get("X-Workflow-Source"); got != "meta" {
-		t.Fatalf("X-Workflow-Source = %q, want meta", got)
+	if rec.Body.String() == u43LegacyProject {
+		t.Fatal("legacy project meta leaked after a service failure")
+	}
+	if got := rec.Header().Get("X-Workflow-Source"); got != "" {
+		t.Fatalf("X-Workflow-Source = %q, want unset on a failed service read", got)
+	}
+}
+
+func TestGetProjectMeta_CutoverForbiddenIsHiddenAndDoesNotFallBack(t *testing.T) {
+	store, _ := u43PutLegacyProjectMeta(t)
+	r := &stubTaskForgeReader{projectErr: &taskforge.StatusError{StatusCode: http.StatusForbidden}}
+	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h.SetTaskForgeReader(r, "agentteams-service")
+
+	rec := httptest.NewRecorder()
+	h.GetProjectMeta(rec, u43MetaReq("pm1"))
+
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status=%d body=%s, want 404 (hidden denial)", rec.Code, rec.Body.String())
+	}
+	if rec.Body.String() == u43LegacyProject {
+		t.Fatal("legacy project meta leaked after a service denial")
+	}
+	if r.projectCalls != 1 {
+		t.Fatalf("reader calls=%d, want 1", r.projectCalls)
 	}
 }
 
@@ -219,6 +242,40 @@ func TestGetTaskMeta_CutoverServesServiceRowAndFallsBack(t *testing.T) {
 	}
 	if got := rec2.Header().Get("X-Workflow-Source"); got != "meta" {
 		t.Fatalf("X-Workflow-Source = %q, want meta", got)
+	}
+}
+
+func TestGetTaskMeta_CutoverFailsClosedOnServiceFailure(t *testing.T) {
+	store := ossfake.NewMemory()
+	key := "teams/alpha-team/shared/tasks/t1/meta.json"
+	legacy := "{\"task_id\":\"t1\",\"status\":\"running\",\"title\":\"LEGACY\"}"
+	if err := store.PutObject(context.Background(), key, []byte(legacy)); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		err  error
+		want int
+	}{
+		{name: "service 403 hides as 404", err: &taskforge.StatusError{StatusCode: http.StatusForbidden}, want: http.StatusNotFound},
+		{name: "service 5xx fails closed", err: &taskforge.StatusError{StatusCode: http.StatusInternalServerError}, want: http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &stubTaskForgeReader{taskErr: tc.err}
+			h := newProjectTestHandler(t, store, team("alpha-team"))
+			h.SetTaskForgeReader(r, "agentteams-service")
+			rec := httptest.NewRecorder()
+			h.GetTaskMeta(rec, u43TaskMetaReq("t1"))
+			if rec.Code != tc.want {
+				t.Fatalf("status=%d body=%s, want %d", rec.Code, rec.Body.String(), tc.want)
+			}
+			if rec.Body.String() == legacy {
+				t.Fatal("legacy task meta leaked after a service failure")
+			}
+			if r.taskCalls != 1 {
+				t.Fatalf("reader calls=%d, want 1", r.taskCalls)
+			}
+		})
 	}
 }
 

@@ -148,8 +148,8 @@ func TestReassignAllowedForHumanAndLeader(t *testing.T) {
 		teams     [][3]string
 	}{
 		{
-			name: "human contributor", actorType: "human", actorID: "h1", teamID: "team-1",
-			members: [][2]string{{"h1", "contributor"}},
+			name: "human owner", actorType: "human", actorID: "h1", teamID: "team-1",
+			members: [][2]string{{"h1", "owner"}},
 		},
 		{
 			name: "team leader", actorType: "leader", actorID: "l1", teamID: "team-1",

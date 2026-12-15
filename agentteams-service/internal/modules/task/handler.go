@@ -479,12 +479,12 @@ func (h *Handler) claim(w http.ResponseWriter, r *http.Request) {
 		writeTaskError(w, err)
 		return
 	}
-	if body.HolderID == "" {
-		writeTaskError(w, ErrMissingHolder)
-		return
-	}
 	if body.HolderType == "" {
 		body.HolderType = "worker"
+	}
+	if body.HolderID == "" && CallerFromRequest(r).ActorType != "worker" {
+		writeTaskError(w, ErrMissingHolder)
+		return
 	}
 	ttl := time.Duration(body.TTLSeconds) * time.Second
 	if ttl <= 0 {
@@ -496,6 +496,11 @@ func (h *Handler) claim(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.authorizeTask(r.Context(), r, r.PathValue("id"), true); err != nil {
+		writeTaskError(w, err)
+		return
+	}
+	body.HolderType, body.HolderID, err = bindWorkerClaimHolder(CallerFromRequest(r), body.HolderType, body.HolderID)
+	if err != nil {
 		writeTaskError(w, err)
 		return
 	}
@@ -536,7 +541,7 @@ func (h *Handler) transition(w http.ResponseWriter, r *http.Request, action Acti
 		writeTaskError(w, err)
 		return
 	}
-	if err := h.authorizeTask(r.Context(), r, r.PathValue("id"), true); err != nil {
+	if err := h.authorizeTaskAction(r.Context(), r, r.PathValue("id"), action); err != nil {
 		writeTaskError(w, err)
 		return
 	}
@@ -563,7 +568,7 @@ func (h *Handler) transition(w http.ResponseWriter, r *http.Request, action Acti
 			body.SubmissionID = hex.EncodeToString(sum[:])
 		}
 	}
-	ops := TransitionOpts{ExpectedVersion: or, SubmissionID: body.SubmissionID, Reason: body.Reason, ApprovalID: body.ApprovalID, ResultStatus: body.ResultStatus, ResultJSON: body.Result, AcceptanceRef: body.AcceptanceRef, ReplacementTaskID: body.ReplacementTaskID, ProtocolEnforce: h.ProtocolEnforce, Report: body.Report, Artifacts: body.Artifacts}
+	ops := TransitionOpts{ExpectedVersion: or, SubmissionID: body.SubmissionID, Reason: body.Reason, ApprovalID: body.ApprovalID, ResultStatus: body.ResultStatus, ResultJSON: body.Result, AcceptanceRef: body.AcceptanceRef, ReplacementTaskID: body.ReplacementTaskID, ProtocolEnforce: h.ProtocolEnforce, Report: body.Report, Artifacts: body.Artifacts, EnforceWorkerSubmitOwnership: true}
 	if body.Unblock != nil {
 		ops.UnblockKind, ops.UnblockRef, ops.UnblockAt = body.Unblock.Kind, body.Unblock.RefID, body.Unblock.ReadyAt
 	}
@@ -577,6 +582,32 @@ func (h *Handler) transition(w http.ResponseWriter, r *http.Request, action Acti
 
 // ErrMissingHolder marks a claim without a holder id.
 var ErrMissingHolder = errors.New("task: claim requires holder_id")
+
+// bindWorkerClaimHolder binds a Worker claim's lease holder to the
+// authenticated Worker. A Worker may omit the body holder fields (they are
+// derived from the signed claims) but may not claim the lease for another
+// holder or holder type; humans and leaders keep the existing caller-supplied
+// holder contract.
+func bindWorkerClaimHolder(c Caller, holderType, holderID string) (string, string, error) {
+	holderType = strings.TrimSpace(holderType)
+	if holderType == "" {
+		holderType = "worker"
+	}
+	holderID = strings.TrimSpace(holderID)
+	if c.ActorType != "worker" {
+		if holderID == "" {
+			return "", "", ErrMissingHolder
+		}
+		return holderType, holderID, nil
+	}
+	if c.ActorID == "" || holderType != "worker" {
+		return "", "", ErrForbidden
+	}
+	if holderID != "" && holderID != c.ActorID {
+		return "", "", ErrForbidden
+	}
+	return "worker", c.ActorID, nil
+}
 
 func parseIfMatch(r *http.Request) (int64, error) {
 	v := strings.TrimSpace(r.Header.Get("If-Match"))
@@ -1668,7 +1699,7 @@ func (h *Handler) registerArtifact(w http.ResponseWriter, r *http.Request) {
 // reviewTask serves POST /tasks/{id}/reviews (upstream review_task).
 func (h *Handler) reviewTask(w http.ResponseWriter, r *http.Request) {
 	taskID := r.PathValue("id")
-	if err := h.authorizeTask(r.Context(), r, taskID, true); err != nil {
+	if err := h.authorizeTaskActionRole(r.Context(), r, taskID, "owner", "admin", "reviewer"); err != nil {
 		writeTaskError(w, err)
 		return
 	}

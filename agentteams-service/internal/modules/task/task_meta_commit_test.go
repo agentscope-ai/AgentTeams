@@ -93,6 +93,90 @@ func TestCommitTaskMetaHappyPath(t *testing.T) {
 	}
 }
 
+func TestCommitTaskMetaWorkerSubmitAllowed(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	s := metaStore(t, db)
+	body := map[string]any{
+		"id": "task-1", "project_uid": "proj-1", "status": "submitted",
+		"title": "live title", "description": "live desc", "task_kind": "main",
+		"team_id": "team-1", "priority": float64(2),
+	}
+	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT id, project_uid, parent_task_id, .* FROM tasks WHERE id").
+		WillReturnRows(taskRow("in_progress", 5))
+	mock.ExpectExec(regexp.QuoteMeta("UPDATE tasks SET status = ?, title = ?, description = ?, task_kind = ?, team_id = ?, main_task_id = ?, assignee_type = ?, assignee_id = ?, submission_id = ?, priority = ?, metadata_json = ?, version = version + 1, updated_at = ? WHERE id = ? AND version = ?")).
+		WithArgs("submitted", "live title", "live desc", "main", "team-1", nil, nil, nil, nil, 2, nil, metaNow, "task-1", int64(5)).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT COALESCE(MAX(seq), 0) + 1 FROM task_events WHERE task_id = ?")).
+		WillReturnRows(sqlmock.NewRows([]string{"seq"}).AddRow(1))
+	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO task_events")).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectExec("INSERT INTO .*audit_events").
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO task_outbox")).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+	tk, _, err := s.CommitTaskMeta(context.Background(), "task-1", body, 5, Actor{Type: "worker", ID: "w1"})
+	if err != nil {
+		t.Fatalf("worker submit commit: %v", err)
+	}
+	if tk.Status != StateSubmitted {
+		t.Fatalf("status = %q, want submitted", tk.Status)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet expectations: %v", err)
+	}
+}
+
+func TestCommitTaskMetaWorkerCannotAssignOrComplete(t *testing.T) {
+	cases := []struct {
+		name string
+		body map[string]any
+		from string
+	}{
+		{
+			name: "assignee change",
+			body: map[string]any{
+				"id": "task-1", "project_uid": "proj-1", "status": "in_progress",
+				"assignee_type": "worker", "assignee_id": "w2",
+			},
+			from: "in_progress",
+		},
+		{
+			name: "self complete",
+			body: map[string]any{
+				"id": "task-1", "project_uid": "proj-1", "status": "completed",
+			},
+			from: "submitted",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			s := metaStore(t, db)
+			mock.ExpectBegin()
+			mock.ExpectQuery("SELECT id, project_uid, parent_task_id, .* FROM tasks WHERE id").
+				WillReturnRows(taskRow(tc.from, 5))
+			mock.ExpectRollback()
+			_, _, err = s.CommitTaskMeta(context.Background(), "task-1", tc.body, 5, Actor{Type: "worker", ID: "w1"})
+			if !errors.Is(err, ErrForbidden) {
+				t.Fatalf("err = %v, want ErrForbidden", err)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatalf("unmet expectations: %v", err)
+			}
+		})
+	}
+}
+
 func TestCommitTaskMetaNoOp(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	if err != nil {

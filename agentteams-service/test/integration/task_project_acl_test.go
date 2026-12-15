@@ -75,3 +75,54 @@ func TestProjectACLControlPlane(t *testing.T) {
 		t.Fatalf("audit snapshot = %v", snap)
 	}
 }
+
+func TestProjectACLReplaceSyncsProjectOwner(t *testing.T) {
+	ctx := context.Background()
+	ts, s := newACLTaskHTTP(t)
+	admin := aclHeaders("system", "controller", "")
+	ownerOf := func(project string) (string, string) {
+		t.Helper()
+		var ownerType, ownerID string
+		if err := s.DB.QueryRowContext(ctx,
+			"SELECT COALESCE(owner_type,''), COALESCE(owner_id,'') FROM projects WHERE project_uid = ?", project).
+			Scan(&ownerType, &ownerID); err != nil {
+			t.Fatal(err)
+		}
+		return ownerType, ownerID
+	}
+
+	const project = "01ARZ3NDEKTSV4RRFFQ69G5FAW"
+	if _, err := s.CreateProject(ctx, &task.Project{UID: project, Key: "aclowner", Name: "ACLOwner", OwnerScope: "team", OwnerTeamID: "team-owner"}, task.Actor{Type: "system", ID: "admin"}); err != nil {
+		t.Fatal(err)
+	}
+	code, body := httpJSON(t, http.MethodPut, ts.URL+"/api/v1/projects/"+project+"/acl",
+		`{"members":[{"principal_uid":"owner-a","role":"owner"}],"teams":[]}`, admin)
+	if code != http.StatusOK {
+		t.Fatalf("add owner = %d %v", code, body)
+	}
+	if ownerType, ownerID := ownerOf(project); ownerType != "human" || ownerID != "owner-a" {
+		t.Fatalf("projects owner after add = (%q, %q), want (human, owner-a)", ownerType, ownerID)
+	}
+
+	code, body = httpJSON(t, http.MethodPut, ts.URL+"/api/v1/projects/"+project+"/acl",
+		`{"members":[{"principal_uid":"owner-b","role":"owner"},{"principal_uid":"owner-a","role":"admin"}],"teams":[]}`, admin)
+	if code != http.StatusOK {
+		t.Fatalf("replace owner = %d %v", code, body)
+	}
+	if ownerType, ownerID := ownerOf(project); ownerType != "human" || ownerID != "owner-b" {
+		t.Fatalf("projects owner after replacement = (%q, %q), want (human, owner-b)", ownerType, ownerID)
+	}
+
+	const ownerless = "01ARZ3NDEKTSV4RRFFQ69G5FAX"
+	if _, err := s.CreateProject(ctx, &task.Project{UID: ownerless, Key: "aclnoowner", Name: "ACLNoOwner", OwnerScope: "team", OwnerTeamID: "team-owner"}, task.Actor{Type: "system", ID: "admin"}); err != nil {
+		t.Fatal(err)
+	}
+	code, body = httpJSON(t, http.MethodPut, ts.URL+"/api/v1/projects/"+ownerless+"/acl",
+		`{"members":[{"principal_uid":"m1","role":"admin"}],"teams":[]}`, admin)
+	if code != http.StatusOK {
+		t.Fatalf("ownerless replacement = %d %v", code, body)
+	}
+	if ownerType, ownerID := ownerOf(ownerless); ownerType != "" || ownerID != "" {
+		t.Fatalf("ownerless projects owner = (%q, %q), want empty", ownerType, ownerID)
+	}
+}

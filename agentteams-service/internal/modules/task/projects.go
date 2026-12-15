@@ -173,6 +173,15 @@ func (s *Store) CreateProject(ctx context.Context, p *Project, a Actor) (*Projec
 			creatorHuman = a.OnBehalfOfID
 		}
 	}
+	if err := validateProjectSeedPrincipal("owner", ownerHuman); err != nil {
+		return nil, err
+	}
+	if err := validateProjectSeedPrincipal("creator", creatorHuman); err != nil {
+		return nil, err
+	}
+	if err := validateProjectSeedPrincipal("actor", a.ID); err != nil {
+		return nil, err
+	}
 	// The room binding is part of the create transaction on the shared v1
 	// database instance (res and work are separate schemas, one DSN server).
 	// Keeping it inside the work transaction makes "project row + primary

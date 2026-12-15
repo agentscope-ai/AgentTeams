@@ -141,6 +141,7 @@ func (s *Store) LoadProjectACL(ctx context.Context, projectUID string) (*Project
 		return nil, err
 	}
 	s.expandTeamAliases(ctx, acl)
+	s.expandMemberAliases(ctx, acl)
 	return acl, nil
 }
 
@@ -173,6 +174,41 @@ func (s *Store) expandTeamAliases(ctx context.Context, acl *ProjectACL) {
 		if slug.String != "" {
 			if _, ok := acl.Teams[slug.String]; !ok {
 				acl.Teams[slug.String] = acl.Teams[key]
+			}
+		}
+	}
+}
+
+// expandMemberAliases adds the username/human_uid counterpart of each direct
+// human member from the resources projection. Controller claims carry the
+// Human CR name while legacy rows may carry the stable human_uid; the
+// projection is the link between the two. A missing rows pool or an
+// unresolvable member leaves the stored identity untouched.
+func (s *Store) expandMemberAliases(ctx context.Context, acl *ProjectACL) {
+	if s.Res == nil || len(acl.Members) == 0 {
+		return
+	}
+	keys := make([]string, 0, len(acl.Members))
+	for key := range acl.Members {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		var uid, username sql.NullString
+		err := s.Res.QueryRowContext(ctx,
+			"SELECT human_uid, username FROM humans WHERE human_uid = ? OR username = ? LIMIT 1",
+			key, key).Scan(&uid, &username)
+		if err != nil {
+			continue
+		}
+		if uid.String != "" {
+			if _, ok := acl.Members[uid.String]; !ok {
+				acl.Members[uid.String] = acl.Members[key]
+			}
+		}
+		if username.String != "" {
+			if _, ok := acl.Members[username.String]; !ok {
+				acl.Members[username.String] = acl.Members[key]
 			}
 		}
 	}

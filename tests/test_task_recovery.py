@@ -75,6 +75,69 @@ class RecoveryTests(unittest.TestCase):
                 Recovery()._request("POST", "tasks/task-one/execution", {"action": "checkpoint"})
             self.assertEqual(request.call_count, 1)
 
+    def test_native_return_cache_retains_receipt_and_cleans_temporary_files(self):
+        import json
+        import tempfile
+        from native_tool_returns import cache
+        record = {'identity': {'generation': 1}, 'results': [{'id': 'one'}]}
+        data = json.dumps(record).encode()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'return.json'
+            cache(path, data)
+            cache(path, data)
+            self.assertEqual(path.read_bytes(), data)
+            changed = {**record, 'results': [{'id': 'different'}]}
+            with self.assertRaises(RecoveryConflict):
+                cache(path, json.dumps(changed).encode())
+            self.assertEqual(path.read_bytes(), data)
+            self.assertEqual(list(Path(directory).iterdir()), [path])
+
+    def test_native_return_cache_flushes_file_and_supported_directory(self):
+        import stat
+        import tempfile
+        from native_tool_returns import cache
+        synced_directories = []
+        fsync = os.fsync
+
+        def sync(descriptor):
+            synced_directories.append(stat.S_ISDIR(os.fstat(descriptor).st_mode))
+            fsync(descriptor)
+
+        with tempfile.TemporaryDirectory() as directory, \
+                patch('native_tool_returns.os.fsync', side_effect=sync):
+            cache(Path(directory) / 'return.json', b'{}')
+        self.assertEqual(synced_directories, [False] if os.name == 'nt' else [False, True])
+
+    def test_native_return_cache_cleanup_preserves_write_failure(self):
+        import tempfile
+        from native_tool_returns import cache
+        with tempfile.TemporaryDirectory() as directory, \
+                patch('native_tool_returns.os.fsync', side_effect=OSError('file sync failed')):
+            path = Path(directory) / 'return.json'
+            with self.assertRaisesRegex(OSError, 'file sync failed'):
+                cache(path, b'{}')
+            self.assertEqual(list(Path(directory).iterdir()), [])
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX directory fsync')
+    def test_native_return_cache_does_not_swallow_directory_sync_failure(self):
+        import stat
+        import tempfile
+        from native_tool_returns import cache
+        fsync = os.fsync
+
+        def sync(descriptor):
+            if stat.S_ISDIR(os.fstat(descriptor).st_mode):
+                raise OSError('directory sync failed')
+            fsync(descriptor)
+
+        with tempfile.TemporaryDirectory() as directory, \
+                patch('native_tool_returns.os.fsync', side_effect=sync):
+            path = Path(directory) / 'return.json'
+            with self.assertRaisesRegex(OSError, 'directory sync failed'):
+                cache(path, b'{}')
+            self.assertEqual(path.read_bytes(), b'{}')
+            self.assertEqual(list(Path(directory).iterdir()), [path])
+
     def test_unavailable_admission_keeps_a_receipt_before_any_tool_can_be_dispatched(self):
         import tempfile
         from native_tool_returns import load

@@ -94,25 +94,29 @@ def storage(arguments, *, data=None):
 
 def cache(path, data):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
-        temporary = Path(stream.name)
-        try:
+    stream = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    temporary = Path(stream.name)
+    try:
+        with stream:
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-            try:
-                os.link(temporary, path)
-            except FileExistsError:
-                existing, record = json.loads(path.read_bytes()), json.loads(data)
-                for value in (existing, record):
-                    value.pop('identity')
-                    value.setdefault('deliver_result', False)
-                if existing != record:
-                    raise RecoveryConflict('Native operation already has a different return')
+        try:
+            os.link(temporary, path)
+        except FileExistsError:
+            existing, record = json.loads(path.read_bytes()), json.loads(data)
+            for value in (existing, record):
+                value.pop('identity')
+                value.setdefault('deliver_result', False)
+            if existing != record:
+                raise RecoveryConflict('Native operation already has a different return')
+        # Windows does not support opening a directory with os.open for fsync.
+        # The file itself is flushed before publishing on every platform.
+        if os.name != 'nt':
             directory = os.open(path.parent, os.O_RDONLY)
             try:
                 os.fsync(directory)
             finally:
                 os.close(directory)
-        finally:
-            temporary.unlink()
+    finally:
+        temporary.unlink()

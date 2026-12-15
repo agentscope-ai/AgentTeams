@@ -297,8 +297,15 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 				filterByTaskACL = true
 			}
 		} else if err := h.authorizeProject(r.Context(), r, projectUID, false); err != nil {
-			writeTaskError(w, err)
-			return
+			// D11 Worker self-read: a Worker may list its self-related tasks
+			// in a known project without a project ACL grant. Only the
+			// ACL-hidden denial is bypassed; unknown projects and storage
+			// errors still fail closed. The query below remains narrowed to
+			// self-related rows, so unrelated task titles are never exposed.
+			if !(workerList && errors.Is(err, ErrACLHidden)) {
+				writeTaskError(w, err)
+				return
+			}
 		}
 	}
 	rootsOnly := false

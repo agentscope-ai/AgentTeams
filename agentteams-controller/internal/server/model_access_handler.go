@@ -290,7 +290,17 @@ func (h *ResourceHandler) writeWorkerModelAccess(ctx context.Context, w http.Res
 	// this caller is not editable, whatever the grant says. The grant view
 	// itself is still rendered — for a human it is their OWN table, so
 	// rendering it leaks nothing.
-	if !writeAccess {
+	if caller.Role == authpkg.RoleAdmin || caller.Role == authpkg.RoleManager {
+		// L1 is not grant-bound (same as the parameterless endpoint), even
+		// when the worker has no owner or the owner carries no grant table.
+		// The owner's grant rows still render as a preview, but they must not
+		// lock the unified model selector for an admin.
+		eff.Locked = false
+		eff.Main.CanEdit = true
+		eff.Main.Reason = ""
+		eff.Spawn.CanEdit = true
+		eff.Spawn.Reason = ""
+	} else if !writeAccess {
 		eff.Main.CanEdit = false
 		eff.Main.Reason = reasonNoWriteAccess
 		eff.Spawn.CanEdit = false

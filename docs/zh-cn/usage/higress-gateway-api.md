@@ -9,15 +9,19 @@ Console API（**控制面**）。
 - **控制面** —— 用于配置路由与 Consumer 的 Higress Console REST API（由
   `agentteams-controller` 与 Manager 侧脚本使用）；MCP Server 仅由 Manager 侧脚本注册。
 
-> **版本锚点。** 本文档描述 AgentTeams 锁定的 Higress **2.2.5** 版本行为
+> **版本锚点。** 本文档描述 AgentTeams 锁定的 Higress **2.2.8** 版本行为
 > （见 `agentteams-controller/Dockerfile.embedded`、`helm/agentteams/Chart.yaml`）。
-> 2.2.1 → 2.2.5 升级已对照 AgentTeams 全部触点对齐审计（controller 与 Manager 侧脚本
-> 使用的全部 27 个 Console API 端点、CRD schema、key-auth / mcp-server WASM 插件、
-> all-in-one 镜像内部结构）：无破坏性变更。2.2.5 新增 MCP 2026-07-28 协议标准
-> （2.2.3；旧版 2024-11-05 / 2025-03-26 / 2025-06-18 客户端保持原路径不变）以及
-> 2.2.4 的 56 项 bug 修复；MCP 行为由 CI 的 MCP 测试（test-08 / test-12）重新验证。
-> 一处行为差异已中和：2.2.5 all-in-one 镜像默认开启 ACME automatic-HTTPS，
-> embedded 部署通过 `agentteams-controller/supervisord.embedded.conf` 中的
+> 2.2.5 → 2.2.8 升级已对照 AgentTeams 全部触点对齐审计（controller 与 Manager 侧脚本
+> 使用的全部 Console API 端点、CRD schema、key-auth / basic-auth / mcp-server WASM 插件、
+> all-in-one 镜像内部结构）：无破坏性变更。2.2.6 将 Envoy 升级到 1.36.12，并加入
+> MCP 安全加固（REST 路径转义、与 Consumer 绑定的访问控制、移除客户端配置头）以及
+> ACME 证书续期保护；2.2.7 将默认 C++ 插件（含 key-auth）升至 2.0.1 并加入托管插件
+> 目录；2.2.8 修复 hmac-auth 2.0.2 的 Consumer 身份传递。随镜像发布的 `mcp-server`
+> 插件仍为 2.0.3。Console 2.2.6+ 将 provider/consumer 凭据改为只写、POST 创建接口对
+> 重名返回 409（AgentTeams 已按“已存在”处理），并引入服务端会话超时；AgentTeams 在
+> 401/403 时清空会话缓存，并在 LLM Provider 已存在（409）时改用 PUT 更新。all-in-one
+> 镜像仍默认开启 ACME automatic-HTTPS，embedded 部署继续通过
+> `agentteams-controller/supervisord.embedded.conf` 中的
 > `GATEWAY_AUTO_HTTPS_ENABLED="false"` 显式关闭。
 
 ## 默认域名与端口

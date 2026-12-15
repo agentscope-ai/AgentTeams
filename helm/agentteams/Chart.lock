@@ -1,6 +1,6 @@
 dependencies:
 - name: higress
   repository: https://higress.io/helm-charts
-  version: 2.2.5
-digest: sha256:6ee23ecfeeb5a58c26946d5553ffdb9109c0ab47c81ba8c48b7ab6726378eb16
-generated: "2026-10-06T00:00:14.5730496Z"
+  version: 2.2.8
+digest: sha256:ab3bda60bced2eca1237edfdd497f95f24fe346d2fd095d633294ae008e2eb38
+generated: "2026-12-14T15:56:43.566299162Z"

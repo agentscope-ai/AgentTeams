@@ -11,17 +11,23 @@ gateway (the **control plane**).
   consumers (by the `agentteams-controller` and Manager-side scripts); MCP servers
   are registered by the Manager-side scripts only.
 
-> **Version anchor.** This reference documents the behavior of Higress **2.2.5**, the
+> **Version anchor.** This reference documents the behavior of Higress **2.2.8**, the
 > version pinned by AgentTeams (`agentteams-controller/Dockerfile.embedded`,
-> `helm/agentteams/Chart.yaml`). The 2.2.1 → 2.2.5 upgrade was audited against every
-> AgentTeams touchpoint (all 27 Console API endpoints used by the controller and
-> Manager-side scripts, CRD schemas, key-auth / mcp-server WASM plugins, and the
-> all-in-one image internals): no breaking changes. 2.2.5 adds the MCP 2026-07-28
-> protocol standard (2.2.3; legacy 2024-11-05 / 2025-03-26 / 2025-06-18 clients keep
-> their original paths) plus the 2.2.4 batch of 56 bug fixes; MCP behavior is
-> re-validated by the CI MCP tests (test-08 / test-12). One behavior difference is
-> neutralized: 2.2.5's all-in-one image enables ACME automatic-HTTPS by default, which
-> the embedded deployment pins off via `GATEWAY_AUTO_HTTPS_ENABLED="false"` in
+> `helm/agentteams/Chart.yaml`). The 2.2.5 → 2.2.8 upgrade was audited against every
+> AgentTeams touchpoint (every Console API endpoint used by the controller and
+> Manager-side scripts, CRD schemas, key-auth / basic-auth / mcp-server WASM
+> plugins, and the all-in-one image internals): no breaking changes. 2.2.6 upgrades
+> Envoy to 1.36.12
+> and adds MCP security hardening (REST path escaping, consumer-bound access control,
+> config-header stripping) plus ACME renewal safeguards; 2.2.7 moves the default C++
+> plugins, including key-auth, to 2.0.1 and adds the managed plugin catalog; 2.2.8
+> restores hmac-auth 2.0.2 consumer identity propagation. The shipped `mcp-server`
+> plugin remains 2.0.3. Console 2.2.6+ makes provider/consumer credentials write-only,
+> makes POST create-only (409 on duplicates, which AgentTeams treats as "exists"), and
+> adds server-side session timeouts; AgentTeams invalidates its session on 401/403 and
+> now upserts an existing LLM provider over PUT after a 409. ACME automatic-HTTPS
+> remains enabled by default in the all-in-one image and is still pinned off in the
+> embedded deployment via `GATEWAY_AUTO_HTTPS_ENABLED="false"` in
 > `agentteams-controller/supervisord.embedded.conf`.
 
 ## Default domains and ports

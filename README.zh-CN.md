@@ -313,9 +313,12 @@ TLS 和 `gateway.publicURL` 的要求不变。
 
 **升级**
 
+在源码根目录执行，先将 `VERSION` 设为已发布的 Chart 版本号（不带 `v`）。请先[检查依赖并备份数据](docs/zh-cn/usage/deployment/kubernetes.md#12-升级)，暂停派单，等任务结束并确认预览结果后再执行最后一行。
+
 ```bash
 helm repo update
-helm upgrade agentteams higress.io/agentteams -n agentteams-system --reuse-values
+python3 install/k8s_upgrade.py --version "$VERSION"
+python3 install/k8s_upgrade.py --version "$VERSION" --apply
 ```
 
 **卸载**

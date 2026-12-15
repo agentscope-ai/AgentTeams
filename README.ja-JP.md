@@ -237,9 +237,12 @@ kubectl port-forward -n agentteams-system svc/higress-gateway 18080:80
 
 **アップグレード**
 
+ソースのルートで `VERSION` に公開済みの Chart バージョン（先頭の `v` を除く）を設定します。[前提条件とバックアップ](docs/usage/deployment/kubernetes.md#12-upgrade)を確認し、タスクの終了を待ち、プレビューを確認してから最後の行を実行してください。
+
 ```bash
 helm repo update
-helm upgrade agentteams higress.io/agentteams -n agentteams-system --reuse-values
+python3 install/k8s_upgrade.py --version "$VERSION"
+python3 install/k8s_upgrade.py --version "$VERSION" --apply
 ```
 
 **アンインストール**

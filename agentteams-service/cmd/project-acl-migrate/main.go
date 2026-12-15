@@ -1,8 +1,9 @@
 // Command project-acl-migrate is the non-destructive legacy-project ACL
 // backfill for 1.2.8 -> work-schema ACL authority.
 //
-// For every existing work.projects row it reports (default dry-run) the
-// add-only actions that restore legacy visibility under the new ACL rules:
+// For every existing work.projects row (unless named by -exclude-projects) it
+// reports (default dry-run) the add-only actions that restore legacy
+// visibility under the new ACL rules:
 //   - created_by human requester -> project_members(role=owner);
 //   - non-human/absent requester -> an acl.backfill.needs_owner audit marker
 //     (no owner is fabricated);
@@ -21,6 +22,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	_ "github.com/go-sql-driver/mysql"
@@ -34,6 +36,8 @@ func main() {
 	resDSN := flag.String("res-dsn", os.Getenv("AGENTTEAMS_SERVICE_RES_DSN"), "res schema DSN")
 	apply := flag.Bool("apply", false, "write add-only rows (default: dry-run)")
 	reportPath := flag.String("report", "", "report output path (.json)")
+	var excludeProjects stringListFlag
+	flag.Var(&excludeProjects, "exclude-projects", "project_uid or project_key values to skip before planning/writes; repeat the flag or pass comma-separated values (default: none)")
 	flag.Parse()
 	if *workDSN == "" || *resDSN == "" {
 		fmt.Fprintln(os.Stderr, "project-acl-migrate: -work-dsn and -res-dsn are required")
@@ -51,7 +55,9 @@ func main() {
 	}
 	defer res.Close()
 	store := &task.Store{DB: work, Res: res}
-	rep, err := store.BackfillLegacyProjectACL(ctx, *apply)
+	rep, err := store.BackfillLegacyProjectACLWithOptions(ctx, *apply, task.LegacyACLBackfillOptions{
+		ExcludeProjects: excludeProjects,
+	})
 	if err != nil {
 		fatal("backfill", err)
 	}
@@ -67,8 +73,32 @@ func main() {
 	if err := os.WriteFile(*reportPath, raw, 0o644); err != nil {
 		fatal("write report", err)
 	}
-	fmt.Printf("project-acl-migrate: projects=%d owner_inserted=%d team_inserted=%d needs_owner=%d needs_team=%d actions=%d dry_run=%v report=%s\n",
-		rep.Projects, rep.OwnerInserted, rep.TeamInserted, rep.NeedsOwner, rep.NeedsTeam, len(rep.Actions), rep.DryRun, *reportPath)
+	fmt.Printf("project-acl-migrate: projects=%d excluded=%d owner_inserted=%d team_inserted=%d needs_owner=%d needs_team=%d actions=%d dry_run=%v report=%s\n",
+		rep.Projects, rep.Excluded, rep.OwnerInserted, rep.TeamInserted, rep.NeedsOwner, rep.NeedsTeam, len(rep.Actions), rep.DryRun, *reportPath)
+	if len(rep.UnmatchedExclusions) > 0 {
+		fmt.Fprintf(os.Stderr, "project-acl-migrate: warning: -exclude-projects values matched no project: %s\n", strings.Join(rep.UnmatchedExclusions, ", "))
+	}
+}
+
+// stringListFlag accepts either repeated flags or comma-separated values.
+type stringListFlag []string
+
+func (f *stringListFlag) String() string { return strings.Join(*f, ",") }
+
+func (f *stringListFlag) Set(raw string) error {
+	seen := map[string]bool{}
+	for _, item := range *f {
+		seen[item] = true
+	}
+	for _, item := range strings.Split(raw, ",") {
+		item = strings.TrimSpace(item)
+		if item == "" || seen[item] {
+			continue
+		}
+		seen[item] = true
+		*f = append(*f, item)
+	}
+	return nil
 }
 
 func fatal(what string, err error) {

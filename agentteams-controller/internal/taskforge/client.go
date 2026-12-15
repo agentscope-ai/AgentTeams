@@ -188,6 +188,9 @@ func (c *Client) GetWorkflow(ctx context.Context, cl Claims, projectUID string) 
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		if resp.Header.Get("X-Atf-ACL-Hidden") == "1" {
+			return nil, ErrACLHidden
+		}
 		return nil, ErrUnavailable
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -202,10 +205,17 @@ func (c *Client) GetWorkflow(ctx context.Context, cl Claims, projectUID string) 
 }
 
 // ErrNotFound signals that the resource does not exist in the service (HTTP
-// 404). callers treat it like ErrUnavailable for fallback purposes
-// (serve the legacy meta object) but log it distinctly: "not in the service"
-// is an import-coverage signal, not an availability fault.
+// 404). It is an import-coverage signal, not an availability fault: callers
+// may fall back to the legacy object for an unimported project, never for an
+// ACL-hidden one (see ErrACLHidden).
 var ErrNotFound = errors.New("taskforge: not found")
+
+// ErrACLHidden is a service 404 that carries the internal
+// X-Atf-ACL-Hidden: 1 marker: the resource exists but the caller is not a
+// member/has no scope. It must NEVER fall back to legacy storage, otherwise
+// the legacy read would re-expose an ACL-hidden project. External handlers
+// answer the same hidden 404 as ErrNotFound.
+var ErrACLHidden = errors.New("taskforge: acl hidden")
 
 // StatusError is a non-2xx response from the service other than 404. It
 // preserves the HTTP status so the caller can fail closed with the right
@@ -240,7 +250,8 @@ func HTTPStatus(err error) int {
 const metaReadLimit = 8 << 20
 
 // readJSON is the thin fetcher: fixed GET, bounded body, 404 mapped to
-// ErrNotFound, non-2xx mapped to a descriptive error.
+// ErrNotFound (or ErrACLHidden when the internal marker is set), non-2xx
+// mapped to a typed StatusError.
 func (c *Client) readJSON(ctx context.Context, cl Claims, path string, query url.Values) ([]byte, error) {
 	resp, err := c.Do(ctx, cl, http.MethodGet, path, query, nil)
 	if err != nil {
@@ -249,6 +260,9 @@ func (c *Client) readJSON(ctx context.Context, cl Claims, path string, query url
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		if resp.Header.Get("X-Atf-ACL-Hidden") == "1" {
+			return nil, ErrACLHidden
+		}
 		return nil, ErrNotFound
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {

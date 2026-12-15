@@ -528,3 +528,74 @@ func TestTaskCreateFreshnessReadFailureDoesNotRegister(t *testing.T) {
 		t.Fatalf("unavailable freshness admitted creation: %d %s", w.Code, w.Body.String())
 	}
 }
+
+// Interleave a second admission after task registration but before the
+// first caller's conditional queue write, without relying on scheduler timing.
+type competingTaskAdmission struct {
+	*ossfake.Memory
+	beforeQueue func(string, []byte)
+}
+
+func (s *competingTaskAdmission) PutObjectIfAbsent(ctx context.Context, key string, data []byte) error {
+	if run := s.beforeQueue; run != nil && strings.HasPrefix(key, coordinationPending) {
+		s.beforeQueue = nil
+		run(key, data)
+	}
+	return s.Memory.PutObjectIfAbsent(ctx, key, data)
+}
+
+func TestTaskCreateConcurrentRetryReturnsOriginalReceipt(t *testing.T) {
+	h, store := taskCreateFixture(t)
+	caller := &authpkg.CallerIdentity{Role: authpkg.RoleManager, Username: "default"}
+	create := func() *httptest.ResponseRecorder {
+		return callTaskCreate(h, caller, "$same", `{"title":"CSV","leader":"lead-cr"}`)
+	}
+	var winner *httptest.ResponseRecorder
+	race := &competingTaskAdmission{Memory: store, beforeQueue: func(string, []byte) { winner = create() }}
+	h.oss = race
+	h.coordination.deps.OSS = race
+	original := create()
+	if winner == nil {
+		t.Fatal("no competing queue write")
+	}
+	var id, event string
+	for _, response := range []*httptest.ResponseRecorder{winner, original} {
+		var result struct {
+			Task         taskResource
+			Notification taskNotificationStatus
+		}
+		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &result) != nil || result.Task.ID == "" || result.Notification.EventID == "" {
+			t.Fatalf("expected existing task receipt, got %d %s", response.Code, response.Body)
+		}
+		if id != "" && (id != result.Task.ID || event != result.Notification.EventID) {
+			t.Fatal("different receipts for the same request")
+		}
+		id, event = result.Task.ID, result.Notification.EventID
+	}
+	entries, _, err := store.ListObjectsRecursive(t.Context(), coordinationPending, "", 100)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("expected one handoff, got %d, err=%v", len(entries), err)
+	}
+}
+
+func TestTaskCreateRacingDifferentPayloadIsStillRejected(t *testing.T) {
+	h, store := taskCreateFixture(t)
+	caller := &authpkg.CallerIdentity{Role: authpkg.RoleManager, Username: "default"}
+	race := &competingTaskAdmission{Memory: store, beforeQueue: func(key string, data []byte) {
+		var delivery coordinationDelivery
+		if err := json.Unmarshal(data, &delivery); err != nil {
+			t.Fatal(err)
+		}
+		delivery.Event.Text = "different payload"
+		data, _ = json.Marshal(delivery)
+		if err := store.PutObject(t.Context(), key, data); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	h.oss = race
+	h.coordination.deps.OSS = race
+	response := callTaskCreate(h, caller, "$same", `{"title":"CSV","leader":"lead-cr"}`)
+	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "different payload") {
+		t.Fatalf("got %d %s", response.Code, response.Body)
+	}
+}

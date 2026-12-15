@@ -205,10 +205,10 @@ func TestTaskListRoleMatrixKeepsLeaderAdminHumanFull(t *testing.T) {
 	}
 }
 
-// TestTaskListWorkerTeamFilterNarrowsAndKeepsACL pins the team-filter path:
-// self-related rows are kept only after their project/task ACL allows the
-// read, and unrelated rows are dropped before any ACL lookup.
-func TestTaskListWorkerTeamFilterNarrowsAndKeepsACL(t *testing.T) {
+// TestTaskListWorkerTeamFilterNarrowsToSelfRelated pins the team-filter path:
+// self-related rows are kept and unrelated rows are dropped. The D11 read
+// exception means the self-related row needs no project ACL load here.
+func TestTaskListWorkerTeamFilterNarrowsToSelfRelated(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	if err != nil {
 		t.Fatal(err)
@@ -224,9 +224,6 @@ func TestTaskListWorkerTeamFilterNarrowsAndKeepsACL(t *testing.T) {
 			taskListMockSpec{id: "t-self", title: "self-visible", leaseHolderType: "worker", leaseHolderID: "w1"},
 			taskListMockSpec{id: "t-other", title: "SECRET-OTHER", creatorType: "human", creatorID: "h-other", assigneeType: "human", assigneeID: "h-other"},
 		))
-	// Only the self-related row reaches AuthorizeTask.
-	expectACLLoad(mock, "p1", "team", nil, [][3]string{{"team-1", "rw"}})
-
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, taskListRequest("?team_id=team-1", "worker", "w1", "team-1"))
 	if w.Code != http.StatusOK {
@@ -282,10 +279,10 @@ func TestTaskListWorkerNarrowingWithoutACLEvaluator(t *testing.T) {
 	}
 }
 
-// TestTaskListWorkerProjectFilterNonMemberHides keeps the project ACL gate in
-// front of the D11 projection: a Worker with no grant for the project gets the
+// TestTaskListHumanProjectFilterNonMemberHides pins the non-Worker side of the
+// project ACL gate: a Human with no grant for the project still gets the
 // hidden 404 and no task rows at all.
-func TestTaskListWorkerProjectFilterNonMemberHides(t *testing.T) {
+func TestTaskListHumanProjectFilterNonMemberHides(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	if err != nil {
 		t.Fatal(err)
@@ -299,7 +296,7 @@ func TestTaskListWorkerProjectFilterNonMemberHides(t *testing.T) {
 	expectACLLoad(mock, "p1", "team", nil, nil)
 
 	w := httptest.NewRecorder()
-	mux.ServeHTTP(w, taskListRequest("?project_uid=p1", "worker", "w1", "team-other"))
+	mux.ServeHTTP(w, taskListRequest("?project_uid=p1", "human", "h-outsider", "team-other"))
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}

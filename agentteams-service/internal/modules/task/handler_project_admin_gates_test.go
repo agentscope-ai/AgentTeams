@@ -67,7 +67,7 @@ func TestAuthorizeProjectAdminRoles(t *testing.T) {
 // contributor, reader and team-derived rw callers are forbidden, and a
 // non-member sees the hidden 404 before any lifecycle store write.
 func TestProjectLifecycleRequiresOwnerAdmin(t *testing.T) {
-	actions := []string{"pause", "resume", "complete", "cancel"}
+	actions := []string{"pause", "resume", "complete", "cancel", "replan"}
 	roles := []struct {
 		name    string
 		role    string
@@ -270,6 +270,47 @@ func TestPutProjectMetaAllowsOwnerAdmin(t *testing.T) {
 			}
 			if w.Header().Get("ETag") == "" {
 				t.Fatal("missing ETag header")
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// TestProjectRoomMutationsRequireAdmin pins that room bind/unbind are admin
+// mutations, not generic project writes: a reviewer is refused before any
+// res.project_rooms change.
+func TestProjectRoomMutationsRequireAdmin(t *testing.T) {
+	cases := []struct {
+		name   string
+		method string
+		path   string
+		body   string
+	}{
+		{name: "bind", method: http.MethodPut, path: "/internal/v1/projects/prj1/rooms", body: `{"room_id":"!room-1:matrix.local"}`},
+		{name: "unbind", method: http.MethodDelete, path: "/internal/v1/projects/prj1/rooms/%21room-1%3Amatrix.local"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			h := &Handler{Store: NewStore(db), ACL: NewACLEvaluator(NewStore(db))}
+			mux := http.NewServeMux()
+			h.RegisterAt(mux, "/internal/v1")
+			expectProjectRow(mock, "prj1")
+			expectACLLoad(mock, "prj1", "team", [][2]string{{"alice", "reviewer"}}, nil)
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-Atf-Actor-Type", "human")
+			req.Header.Set("X-Atf-Actor", "alice")
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, req)
+			if w.Code != http.StatusForbidden {
+				t.Fatalf("status=%d want=403 body=%s", w.Code, w.Body.String())
 			}
 			if err := mock.ExpectationsWereMet(); err != nil {
 				t.Fatal(err)

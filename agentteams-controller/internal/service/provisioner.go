@@ -527,8 +527,12 @@ func (p *Provisioner) ProvisionWorker(ctx context.Context, req WorkerProvisionRe
 		return nil, fmt.Errorf("gateway consumer creation failed: %w", err)
 	}
 	if consumerResult.APIKey != "" && consumerResult.APIKey != creds.GatewayKey {
-		creds.GatewayKey = consumerResult.APIKey
-		_ = p.creds.Save(ctx, credentialName, creds)
+		rotated := *creds
+		rotated.GatewayKey = consumerResult.APIKey
+		if err := p.creds.Save(ctx, credentialName, &rotated); err != nil {
+			return nil, fmt.Errorf("persist rotated gateway key for %s: %w", consumerName, err)
+		}
+		creds = &rotated
 	}
 
 	if err := p.gateway.AuthorizeAIRoutes(ctx, consumerName, ""); err != nil {
@@ -1682,8 +1686,12 @@ func (p *Provisioner) ProvisionManager(ctx context.Context, req ManagerProvision
 		return nil, fmt.Errorf("gateway consumer creation failed: %w", err)
 	}
 	if consumerResult.APIKey != "" && consumerResult.APIKey != creds.GatewayKey {
-		creds.GatewayKey = consumerResult.APIKey
-		_ = p.creds.Save(ctx, managerName, creds)
+		rotated := *creds
+		rotated.GatewayKey = consumerResult.APIKey
+		if err := p.creds.Save(ctx, managerName, &rotated); err != nil {
+			return nil, fmt.Errorf("persist rotated gateway key for %s: %w", consumerName, err)
+		}
+		creds = &rotated
 	}
 
 	if err := p.gateway.AuthorizeAIRoutes(ctx, consumerName, ""); err != nil {

@@ -1576,3 +1576,57 @@ func TestIsUserInRoom_MembershipGuard(t *testing.T) {
 		}
 	})
 }
+
+type rotatingGateway struct{ fakeGateway }
+
+func (rotatingGateway) EnsureConsumer(context.Context, gateway.ConsumerRequest) (*gateway.ConsumerResult, error) {
+	return &gateway.ConsumerResult{Status: "exists", APIKey: "rotated"}, nil
+}
+
+type rotationStore struct {
+	*FileCredentialStore
+	saveErr error
+}
+
+func (s *rotationStore) Save(ctx context.Context, name string, creds *WorkerCredentials) error {
+	if creds.GatewayKey == "rotated" && s.saveErr != nil {
+		return s.saveErr
+	}
+	return s.FileCredentialStore.Save(ctx, name, creds)
+}
+
+func TestProvisionRetriesRotatedKeyPersistence(t *testing.T) {
+	for _, role := range []string{"worker", "manager"} {
+		t.Run(role, func(t *testing.T) {
+			store := &rotationStore{&FileCredentialStore{Dir: t.TempDir()}, errors.New("storage unavailable")}
+			cfg := ProvisionerConfig{Matrix: newFakeTeamMatrix(), Gateway: rotatingGateway{}, Creds: store, AdminUser: "admin", MatrixDomain: "localhost"}
+			provision := func() error {
+				p := NewProvisioner(cfg)
+				if role == "worker" {
+					_, err := p.ProvisionWorker(t.Context(), WorkerProvisionRequest{Name: "alice", CredentialName: "account"})
+					return err
+				}
+				_, err := p.ProvisionManager(t.Context(), ManagerProvisionRequest{Name: "account"})
+				return err
+			}
+			if err := provision(); !errors.Is(err, store.saveErr) {
+				t.Fatalf("expected retryable save error, got %v", err)
+			}
+			if old, err := store.Load(t.Context(), "account"); err != nil || old == nil || old.GatewayKey == "rotated" {
+				t.Fatal("failed save mutated stored credentials")
+			}
+			store.saveErr = nil
+			if err := provision(); err != nil {
+				t.Fatal(err)
+			}
+			restarted := NewProvisioner(ProvisionerConfig{Creds: &FileCredentialStore{Dir: store.Dir}})
+			read := restarted.WorkerGatewayKey
+			if role == "manager" {
+				read = restarted.ManagerGatewayKey
+			}
+			if key, err := read(t.Context(), "account"); err != nil || key != "rotated" {
+				t.Fatalf("rotated key unavailable after restart: %v", err)
+			}
+		})
+	}
+}

@@ -3,7 +3,10 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"runtime/debug"
+	"time"
 
 	audit "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/audit"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
@@ -90,8 +93,12 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 		coordinationCtx:    coordinationCtx,
 		coordinationCancel: coordinationCancel,
 		server: &http.Server{
-			Addr:    addr,
-			Handler: withControllerHTTPMetrics(mux),
+			Addr: addr,
+			// Absolute body and write deadlines also cap large transfers and
+			// synchronous provisioning. Bound headers and idle connections only.
+			ReadHeaderTimeout: 10 * time.Second,
+			IdleTimeout:       5 * time.Minute,
+			Handler:           withControllerHTTPMetrics(mux),
 		},
 	}
 
@@ -685,6 +692,27 @@ func (s *HTTPServer) Shutdown(ctx context.Context) error {
 		s.coordinationCancel()
 	}
 	return s.server.Shutdown(ctx)
+}
+
+// net/http already recovers handler panics. Log them with request context
+// and send a 500 only while we can still replace the response.
+func recoverHandlerPanic(w *statusRecorder, r *http.Request) {
+	rec := recover()
+	if rec == nil {
+		return
+	}
+	if rec == http.ErrAbortHandler {
+		panic(rec)
+	}
+	log.Log.WithName("http-server").Error(
+		fmt.Errorf("panic of type %T", rec), "request handler panicked",
+		"method", r.Method, "route", routePattern(r), "stack", string(debug.Stack()),
+	)
+	if w.committed {
+		panic(http.ErrAbortHandler)
+	}
+	clear(w.Header())
+	http.Error(w, "internal server error", http.StatusInternalServerError)
 }
 
 // specViewETag applies the ETag/304 middleware to a worker list handler

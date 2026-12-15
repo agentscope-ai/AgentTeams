@@ -148,6 +148,8 @@ type WorkerResponse struct {
 	MatrixUserID      string                     `json:"matrixUserID,omitempty"`
 	RoomID            string                     `json:"roomID,omitempty"`
 	Message           string                     `json:"message,omitempty"`
+	Updating          bool                       `json:"updating,omitempty"`
+	Retrying          bool                       `json:"retrying,omitempty"`
 	LastActiveAt      string                     `json:"lastActiveAt,omitempty"`
 	// AgentStatus is the runtime task-level state reported by the worker
 	// heartbeat: "idle" / "running" / "disabled"; empty = not reported.
@@ -254,6 +256,8 @@ type WorkerStatusView struct {
 	Phase                     string   `json:"phase"`
 	ContainerState            string   `json:"containerState,omitempty"`
 	Message                   string   `json:"message,omitempty"`
+	Updating                  bool     `json:"updating,omitempty"`
+	Retrying                  bool     `json:"retrying,omitempty"`
 	LastActiveAt              string   `json:"lastActiveAt,omitempty"`
 	AgentStatus               string   `json:"agentStatus,omitempty"`
 	RunningTaskCount          *int     `json:"runningTaskCount,omitempty"`
@@ -299,6 +303,8 @@ type WorkerSpecStatusView struct {
 	MatrixUserID                 string            `json:"matrixUserID,omitempty"`
 	RoomID                       string            `json:"roomID,omitempty"`
 	Message                      string            `json:"message,omitempty"`
+	Updating                     bool              `json:"updating,omitempty"`
+	Retrying                     bool              `json:"retrying,omitempty"`
 	LastActiveAt                 string            `json:"lastActiveAt,omitempty"`
 	AgentStatus                  string            `json:"agentStatus,omitempty"`
 	RunningTaskCount             *int              `json:"runningTaskCount,omitempty"`
@@ -360,6 +366,8 @@ func (r WorkerResponse) StatusView() WorkerStatusView {
 		Phase:                     r.Phase,
 		ContainerState:            r.ContainerState,
 		Message:                   r.Message,
+		Updating:                  r.Updating,
+		Retrying:                  r.Retrying,
 		LastActiveAt:              r.LastActiveAt,
 		AgentStatus:               r.AgentStatus,
 		RunningTaskCount:          r.RunningTaskCount,
@@ -407,6 +415,8 @@ func (r WorkerResponse) SpecStatusView() WorkerSpecStatusView {
 		MatrixUserID:                 r.MatrixUserID,
 		RoomID:                       r.RoomID,
 		Message:                      r.Message,
+		Updating:                     r.Updating,
+		Retrying:                     r.Retrying,
 		LastActiveAt:                 r.LastActiveAt,
 		AgentStatus:                  r.AgentStatus,
 		RunningTaskCount:             r.RunningTaskCount,

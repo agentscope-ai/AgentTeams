@@ -1174,36 +1174,27 @@ func TestDockerSelectsBubblewrapByImage(t *testing.T) {
 	}
 }
 
-func TestLocalImageFallback(t *testing.T) {
+func TestDockerCreateKeepsConfiguredTagOnPullFailure(t *testing.T) {
+	const image = "registry.example:5000/worker:v2"
 	mux := http.NewServeMux()
-	mux.HandleFunc("/images/json", func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode([]dockerImageListEntry{
-			{RepoTags: []string{"agentteams/agentteams-harness-pi:r357-roleplus-local"}, Created: 200},
-			{RepoTags: []string{"agentteams/agentteams-harness-pi:r352-handoff-local"}, Created: 100},
-			{RepoTags: []string{"other/image:latest"}, Created: 300},
-		})
+	mux.HandleFunc("GET /images/json", func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("must not choose a different local tag")
+		_, _ = io.WriteString(w, `[{"RepoTags":["registry.example:5000/worker:v1"]}]`)
 	})
-	mux.HandleFunc("/images/agentteams/agentteams-harness-pi:r357-roleplus-local/json", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"Id":"sha256:1111"}`))
+	mux.HandleFunc("POST /images/create", func(w http.ResponseWriter, r *http.Request) {
+		if got := r.URL.Query().Get("fromImage"); got != image {
+			t.Errorf("pulled %q, want %q", got, image)
+		}
+		http.Error(w, "private registry details", http.StatusNotFound)
 	})
-	mux.HandleFunc("/images/", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) })
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 	b := newTestDockerBackend(t, srv.URL)
-
-	// A missing tag falls back to the newest local tag of the same repository.
-	got, ok := b.localImageFallback(t.Context(), "agentteams/agentteams-harness-pi:r352-handoff-local")
-	if !ok || got != "agentteams/agentteams-harness-pi:r357-roleplus-local" {
-		t.Fatalf("fallback = %q, %v; want r357-roleplus-local, true", got, ok)
-	}
-
-	// An already-present tag has no fallback.
-	if got, ok := b.localImageFallback(t.Context(), "agentteams/agentteams-harness-pi:r357-roleplus-local"); ok {
-		t.Fatalf("present image must not fall back, got %q", got)
-	}
-
-	// A repository with no local tags has no fallback.
-	if got, ok := b.localImageFallback(t.Context(), "nowhere/image:tag"); ok {
-		t.Fatalf("unrelated repository must not fall back, got %q", got)
+	b.config.CodexWorkerImage = image
+	for _, override := range []string{"", image} {
+		_, err := b.Create(t.Context(), CreateRequest{Name: "worker", Runtime: RuntimeCodex, Image: override})
+		if err == nil || !strings.Contains(err.Error(), image) || !strings.Contains(err.Error(), "404") || strings.Contains(err.Error(), "private registry details") {
+			t.Fatalf("expected sanitized pull failure for %s, got %v", image, err)
+		}
 	}
 }

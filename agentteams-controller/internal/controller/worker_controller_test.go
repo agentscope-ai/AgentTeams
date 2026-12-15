@@ -2880,3 +2880,24 @@ func TestWorkerRegisteredCollaborationIdentityConverges(t *testing.T) {
 		t.Fatal("leaving Team did not restore standalone identity hash")
 	}
 }
+
+func TestWorkerCreateFailureAndRetry(t *testing.T) {
+	w := newWorker("worker-pull", v1beta1.WorkerSpec{Runtime: "codex", Image: "worker:v2"})
+	w.Generation = 2
+	w.Status.Phase = "Running"
+	w.Status.ObservedGeneration = 1
+	rig := newWorkerRig(t, w)
+	rig.backend.CreateFn = func(context.Context, backend.CreateRequest) (*backend.WorkerResult, error) {
+		return nil, fmt.Errorf("docker image pull worker:v2 failed (status 404)")
+	}
+	failed, _, err := rig.reconcile(w.Name)
+	if err == nil || failed.Status.Phase != "Failed" || failed.Status.ContainerState != "create_failed" ||
+		failed.Status.RetryingGeneration != 2 || !strings.Contains(failed.Status.Message, "worker:v2") {
+		t.Fatalf("missing failed create status: %+v, err=%v", failed.Status, err)
+	}
+	rig.backend.CreateFn = nil
+	recovered, _, err := rig.reconcile(w.Name)
+	if err != nil || recovered.Status.RetryingGeneration != 0 || recovered.Status.ObservedGeneration != 2 || recovered.Status.Phase != "Starting" {
+		t.Fatalf("retry did not clear failure: %+v, err=%v", recovered.Status, err)
+	}
+}

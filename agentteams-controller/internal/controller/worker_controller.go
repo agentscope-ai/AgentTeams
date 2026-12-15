@@ -153,9 +153,11 @@ func (r *WorkerReconciler) Reconcile(ctx context.Context, req reconcile.Request)
 			worker.Status.SkillHotReloadSpecHash = ""
 		}
 		if reterr == nil {
+			worker.Status.RetryingGeneration = 0
 			worker.Status.ObservedGeneration = worker.Generation
 			worker.Status.Message = state.statusMessage()
 		} else {
+			worker.Status.RetryingGeneration = worker.Generation
 			worker.Status.Message = reterr.Error()
 		}
 		if err := r.Status().Patch(ctx, &worker, patchBase); err != nil {

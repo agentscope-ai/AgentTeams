@@ -454,6 +454,8 @@ type DingTalkChannelSpec struct {
 }
 
 type WorkerStatus struct {
+	// RetryingGeneration identifies the last failed reconcile that will be retried.
+	RetryingGeneration         int64  `json:"retryingGeneration,omitempty"`
 	ObservedGeneration         int64  `json:"observedGeneration,omitempty"`
 	SpecHash                   string `json:"specHash,omitempty"`
 	Phase                      string `json:"phase,omitempty"` // Pending/Running/Sleeping/Failed

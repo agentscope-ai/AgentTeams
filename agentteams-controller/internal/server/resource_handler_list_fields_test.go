@@ -492,3 +492,23 @@ func TestListWorkersIdentitySurvivesAddRemoveReorder(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkerStatusProjectionsReportCurrentChange(t *testing.T) {
+	worker, _, _ := listFieldsFixtures()
+	worker.Generation = 3
+	worker.Status.ObservedGeneration = 2
+	worker.Status.RetryingGeneration = 3
+	resp := workerToResponse(worker)
+	if !resp.Updating || !resp.Retrying || !resp.StatusView().Updating || !resp.StatusView().Retrying ||
+		!resp.SpecStatusView().Updating || !resp.SpecStatusView().Retrying || resp.Phase != "Running" {
+		t.Fatal("all status views should show an update retry alongside the running instance")
+	}
+	worker.Generation++
+	if workerToResponse(worker).Retrying {
+		t.Fatal("a new spec must not inherit the previous retry")
+	}
+	worker.Status.ObservedGeneration = worker.Generation
+	if workerToResponse(worker).Updating {
+		t.Fatal("a reconciled worker should not show an update in progress")
+	}
+}

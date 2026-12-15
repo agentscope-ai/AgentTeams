@@ -231,9 +231,17 @@ func expectACLLoadLists(mock sqlmock.Sqlmock, st aclHTTPState, memberQuery, team
 		mrows.AddRow(m.PrincipalUID, m.Role)
 	}
 	mock.ExpectQuery(regexp.QuoteMeta(memberQuery)).WithArgs(st.uid).WillReturnRows(mrows)
-	trows := sqlmock.NewRows([]string{"team_uid", "access_mode"})
-	for _, tm := range st.teams {
-		trows.AddRow(tm.TeamUID, tm.AccessMode)
+	var trows *sqlmock.Rows
+	if strings.Contains(teamQuery, "workspace_scope") {
+		trows = sqlmock.NewRows([]string{"team_uid", "access_mode", "workspace_scope"})
+		for _, tm := range st.teams {
+			trows.AddRow(tm.TeamUID, tm.AccessMode, tm.WorkspaceScope)
+		}
+	} else {
+		trows = sqlmock.NewRows([]string{"team_uid", "access_mode"})
+		for _, tm := range st.teams {
+			trows.AddRow(tm.TeamUID, tm.AccessMode)
+		}
 	}
 	mock.ExpectQuery(regexp.QuoteMeta(teamQuery)).WithArgs(st.uid).WillReturnRows(trows)
 }
@@ -256,6 +264,10 @@ func expectACLDetailRead(mock sqlmock.Sqlmock, st aclHTTPState) {
 }
 
 func expectACLReplaceSuccess(mock sqlmock.Sqlmock, before, after aclHTTPState, actorType, actorID string) {
+	expectACLReplaceSuccessAction(mock, before, after, actorType, actorID, "acl.update")
+}
+
+func expectACLReplaceSuccessAction(mock sqlmock.Sqlmock, before, after aclHTTPState, actorType, actorID, action string) {
 	expectACLReplaceLock(mock, before)
 	mock.ExpectExec(regexp.QuoteMeta("DELETE FROM project_members WHERE project_uid = ?")).
 		WithArgs(before.uid).WillReturnResult(sqlmock.NewResult(0, 1))
@@ -279,7 +291,7 @@ func expectACLReplaceSuccess(mock sqlmock.Sqlmock, before, after aclHTTPState, a
 		WithArgs(sqlmock.AnyArg(), before.uid).WillReturnResult(sqlmock.NewResult(0, 1))
 	expectACLLoadLists(mock, after, "SELECT principal_uid, role FROM project_members WHERE project_uid = ?", "SELECT team_uid, access_mode, COALESCE(workspace_scope,'') FROM project_teams WHERE project_uid = ?")
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO project_acl_audit (project_uid, actor_type, actor_id, action, target_type, target_id, before_json, after_json, request_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")).
-		WithArgs(before.uid, actorType, actorID, "acl.update", "project", before.uid, sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).
+		WithArgs(before.uid, actorType, actorID, action, "project", before.uid, sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 	expectACLDetailRead(mock, after)

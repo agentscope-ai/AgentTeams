@@ -121,15 +121,15 @@ func TestTaskListTeamFilterCannotBypassProjectACL(t *testing.T) {
 	h := &Handler{Store: NewStore(db), ACL: NewACLEvaluator(NewStore(db))}
 	mux := http.NewServeMux()
 	h.RegisterAt(mux, "/internal/v1")
-	mock.ExpectQuery(regexp.QuoteMeta("FROM tasks WHERE 1=1 AND team_id = ?"+taskListSelfRelationSQL+" ORDER BY updated_at DESC, id DESC LIMIT ?")).
-		WithArgs("team-1", "w1", "worker", "w1", "worker", "w1", "worker", 50).
+	mock.ExpectQuery(regexp.QuoteMeta("FROM tasks WHERE 1=1 AND team_id = ? ORDER BY updated_at DESC, id DESC LIMIT ?")).
+		WithArgs("team-1", 50).
 		WillReturnRows(taskListMockRows(taskListMockSpec{
 			id: "task-1", title: "live title", projectUID: "proj-1", assigneeType: "worker", assigneeID: "w1",
 		}))
 	expectACLLoad(mock, "proj-1", "team", nil, nil)
 	req := httptest.NewRequest(http.MethodGet, "/internal/v1/tasks?team_id=team-1", nil)
-	req.Header.Set("X-Atf-Actor-Type", "worker")
-	req.Header.Set("X-Atf-Actor", "w1")
+	req.Header.Set("X-Atf-Actor-Type", "human")
+	req.Header.Set("X-Atf-Actor", "h1")
 	req.Header.Set("X-Atf-Team", "team-1")
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, req)
@@ -150,15 +150,15 @@ func TestTaskListTeamFilterIncludesACLGrantedTask(t *testing.T) {
 	h := &Handler{Store: NewStore(db), ACL: NewACLEvaluator(NewStore(db))}
 	mux := http.NewServeMux()
 	h.RegisterAt(mux, "/internal/v1")
-	mock.ExpectQuery(regexp.QuoteMeta("FROM tasks WHERE 1=1 AND team_id = ?"+taskListSelfRelationSQL+" ORDER BY updated_at DESC, id DESC LIMIT ?")).
-		WithArgs("team-1", "w1", "worker", "w1", "worker", "w1", "worker", 50).
+	mock.ExpectQuery(regexp.QuoteMeta("FROM tasks WHERE 1=1 AND team_id = ? ORDER BY updated_at DESC, id DESC LIMIT ?")).
+		WithArgs("team-1", 50).
 		WillReturnRows(taskListMockRows(taskListMockSpec{
 			id: "task-1", title: "live title", projectUID: "proj-1", assigneeType: "worker", assigneeID: "w1",
 		}))
 	expectACLLoad(mock, "proj-1", "team", nil, [][3]string{{"team-1", "rw", ""}})
 	req := httptest.NewRequest(http.MethodGet, "/internal/v1/tasks?team_id=team-1", nil)
-	req.Header.Set("X-Atf-Actor-Type", "worker")
-	req.Header.Set("X-Atf-Actor", "w1")
+	req.Header.Set("X-Atf-Actor-Type", "human")
+	req.Header.Set("X-Atf-Actor", "h1")
 	req.Header.Set("X-Atf-Team", "team-1")
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, req)

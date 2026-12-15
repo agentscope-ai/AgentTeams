@@ -343,6 +343,13 @@ func EffectiveRole(acl *ProjectACL, c Caller) string {
 // storage detail of the create contract - so their access follows the
 // task's own scope fields (A1 semantics); a denial hides the task (404).
 func (e *ACLEvaluator) AuthorizeTask(ctx context.Context, t *Task, c Caller, write bool) error {
+	// D11 (15:188, TaskForge Worker detail): a Worker may read its own
+	// self-related tasks (created by, assigned to, or leased by the Worker)
+	// even without a project ACL grant. This exception is read-only; writes
+	// still go through the project ACL below, and unrelated tasks stay hidden.
+	if !write && c.ActorType == "worker" && taskRelatedToActor(t, c.ActorType, c.ActorID) {
+		return nil
+	}
 	if t.ProjectUID != "" {
 		acl, err := e.Store.LoadProjectACL(ctx, t.ProjectUID)
 		if err != nil {

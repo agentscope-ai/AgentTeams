@@ -310,6 +310,30 @@ def test_distinct_iterations_count_toward_budget(tmp_path: Path, monkeypatch: An
     assert loop["current_iteration"] == 2
 
 
+def test_historical_revision_does_not_resume_a_loop_waiting_for_user(tmp_path: Path, monkeypatch: Any) -> None:
+    server = _fresh_server(monkeypatch)
+    workspace = tmp_path / "agent"
+    _write_project(workspace, "p1", {"project_id": "p1", "title": "P1", "status": "active", "tasks": []})
+    _plan_loop(server, workspace, "p1", tasks=[{"taskId": "review"}])
+    _record(server, workspace, "p1", 1, "continue", "First pass")
+    waiting = _record(server, workspace, "p1", 2, "ask_user", "Choose a scope")
+    assert waiting["loop"]["status"] == "waiting_user"
+    assert waiting["readyLoopNodes"] == []
+
+    revised = _record(server, workspace, "p1", 1, "continue", "Corrected first pass")
+    assert revised["ok"] is True
+    loop = _loop_of(server, workspace, "p1")
+    assert loop["iterations"]["1"]["revision"] == 1
+    assert loop["budget"]["iterations_used"] == 2
+    assert loop["current_iteration"] == 2
+    assert loop["status"] == "waiting_user"
+    assert revised["readyLoopNodes"] == []
+
+    resumed = _record(server, workspace, "p1", 2, "continue", "User confirmed the scope")
+    assert resumed["loop"]["status"] == "running"
+    assert [node["task_id"] for node in resumed["readyLoopNodes"]] == ["review"]
+
+
 def test_out_of_order_unrecorded_iteration_rejected(tmp_path: Path, monkeypatch: Any) -> None:
     """Recording iteration 2 first advances current_iteration; a later
     unrecorded iteration 1 is rejected (a *recorded* id below current

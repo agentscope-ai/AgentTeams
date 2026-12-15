@@ -516,9 +516,13 @@ func (h *LifecycleHandler) GetWorkerRuntimeStatus(w http.ResponseWriter, r *http
 	if b != nil {
 		result, err := b.Status(r.Context(), name)
 		if err == nil && result != nil {
-			resp.Message = "backend=" + result.Backend + " status=" + string(result.Status)
-			if result.Message != "" {
-				resp.Message += " message=" + result.Message
+			// A live backend observation (e.g. not_found) cannot explain why
+			// the current generation is being retried.
+			if !resp.Retrying || resp.Message == "" {
+				resp.Message = "backend=" + result.Backend + " status=" + string(result.Status)
+				if result.Message != "" {
+					resp.Message += " message=" + result.Message
+				}
 			}
 			resp.ContainerState = string(result.Status)
 			if result.Status == backend.StatusRunning && h.isReady(name) {

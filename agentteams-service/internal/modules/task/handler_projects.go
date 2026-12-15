@@ -358,6 +358,12 @@ func (h *Handler) createProject(w http.ResponseWriter, r *http.Request) {
 		writeTaskError(w, invalidRequest("task: project create: owner must be a human principal, not the calling agent"))
 		return
 	}
+	if ownerHuman != "" && h.Store != nil {
+		if err := h.Store.validateHumanPrincipal(r.Context(), ownerHuman); err != nil {
+			writeTaskError(w, err)
+			return
+		}
+	}
 	if h.ACL != nil {
 		if err := h.ACL.AuthorizeCreateProject(caller, body.OwnerTeamID); err != nil {
 			writeTaskError(w, err)

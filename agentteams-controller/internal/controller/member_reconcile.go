@@ -2166,7 +2166,8 @@ func minPositiveDuration(a, b time.Duration) time.Duration {
 // for both Worker and Team member paths.
 func computeMemberPhase(currentPhase, matrixUserID, desiredState, containerState string, reconcileErr error) string {
 	if reconcileErr != nil {
-		if matrixUserID == "" {
+		// A failed create after StatusNotFound proves no old instance is running.
+		if containerState == "create_failed" || matrixUserID == "" {
 			return "Failed"
 		}
 		if currentPhase == "" {

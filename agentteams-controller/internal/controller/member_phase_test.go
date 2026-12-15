@@ -94,6 +94,20 @@ func TestComputeMemberPhase(t *testing.T) {
 		},
 		// Error path
 		{
+			name:         "missing container failed to start after provisioning",
+			matrixUserID: "@bot:example.com", currentPhase: "Pending", desiredState: "Running",
+			containerState: "create_failed", reconcileErr: errors.New("image pull failed"), want: "Failed",
+		},
+		{
+			name:         "missing container could not be recreated",
+			matrixUserID: "@bot:example.com", currentPhase: "Running", desiredState: "Running",
+			containerState: "create_failed", reconcileErr: errors.New("image pull failed"), want: "Failed",
+		},
+		{
+			name:         "successful retry clears creation failure",
+			currentPhase: "Failed", desiredState: "Running", containerState: string(backend.StatusRunning), want: "Running",
+		},
+		{
 			name:         "Error + no matrixUserID = Failed",
 			matrixUserID: "",
 			desiredState: "Running",

@@ -2043,6 +2043,8 @@ func workerToResponse(w *v1beta1.Worker) WorkerResponse {
 		ContainerState:               w.Status.ContainerState,
 		MatrixUserID:                 w.Status.MatrixUserID,
 		RoomID:                       w.Status.RoomID,
+		Updating:                     w.Status.ObservedGeneration > 0 && w.Status.ObservedGeneration < w.Generation,
+		Retrying:                     w.Generation > 0 && w.Status.RetryingGeneration == w.Generation,
 		Message:                      w.Status.Message,
 		LastActiveAt:                 w.Status.LastActiveAt,
 		AgentStatus:                  w.Status.AgentStatus,

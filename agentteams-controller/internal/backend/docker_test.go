@@ -1173,3 +1173,28 @@ func TestDockerSelectsBubblewrapByImage(t *testing.T) {
 		})
 	}
 }
+
+func TestDockerCreateKeepsConfiguredTagOnPullFailure(t *testing.T) {
+	const image = "registry.example:5000/worker:v2"
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /images/json", func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("must not choose a different local tag")
+		_, _ = io.WriteString(w, `[{"RepoTags":["registry.example:5000/worker:v1"]}]`)
+	})
+	mux.HandleFunc("POST /images/create", func(w http.ResponseWriter, r *http.Request) {
+		if got := r.URL.Query().Get("fromImage"); got != image {
+			t.Errorf("pulled %q, want %q", got, image)
+		}
+		http.Error(w, "private registry details", http.StatusNotFound)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	b := newTestDockerBackend(t, srv.URL)
+	b.config.CodexWorkerImage = image
+	for _, override := range []string{"", image} {
+		_, err := b.Create(t.Context(), CreateRequest{Name: "worker", Runtime: RuntimeCodex, Image: override})
+		if err == nil || !strings.Contains(err.Error(), image) || !strings.Contains(err.Error(), "404") || strings.Contains(err.Error(), "private registry details") {
+			t.Fatalf("expected sanitized pull failure for %s, got %v", image, err)
+		}
+	}
+}

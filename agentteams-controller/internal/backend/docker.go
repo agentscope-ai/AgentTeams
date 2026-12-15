@@ -1046,9 +1046,16 @@ func (d *DockerBackend) ensureImage(ctx context.Context, image string) (*dockerI
 	if err != nil {
 		return nil, fmt.Errorf("docker image pull: %w", err)
 	}
-	// Read full body to wait for pull completion (Docker streams progress JSON)
-	io.Copy(io.Discard, pullResp.Body)
-	pullResp.Body.Close()
+	defer pullResp.Body.Close()
+	// Daemon responses can include sensitive registry details. Only expose the
+	// image reference and HTTP status in the Worker status message.
+	if pullResp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("docker image pull %s failed (status %d)", image, pullResp.StatusCode)
+	}
+	// Wait for the progress stream to finish, then verify the requested tag.
+	if _, err := io.Copy(io.Discard, pullResp.Body); err != nil {
+		return nil, fmt.Errorf("docker image pull %s interrupted: %w", image, err)
+	}
 
 	info, err = d.inspectImage(ctx, image)
 	if err != nil {

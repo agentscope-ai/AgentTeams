@@ -29,6 +29,43 @@ type taskNotificationStatus struct {
 	Error     string `json:"error,omitempty"`
 }
 
+const maxSettledTaskVersions = 4096
+
+func (h *ProjectHandler) isSettledTaskVersion(key, etag string) bool {
+	if etag == "" {
+		return false
+	}
+	h.settledTaskMu.Lock()
+	defer h.settledTaskMu.Unlock()
+	return h.settledTaskVersions[key] == etag
+}
+
+func (h *ProjectHandler) rememberSettledTaskVersion(key, etag string) {
+	h.settledTaskMu.Lock()
+	defer h.settledTaskMu.Unlock()
+	if h.settledTaskVersions == nil {
+		h.settledTaskVersions = make(map[string]string)
+	}
+	if _, exists := h.settledTaskVersions[key]; !exists && len(h.settledTaskVersions) >= maxSettledTaskVersions {
+		return
+	}
+	h.settledTaskVersions[key] = etag
+}
+
+func taskHasNoRecoveryWork(task map[string]json.RawMessage, intents map[string]taskNotificationIntent) bool {
+	for _, field := range []string{"task_cancellation", "task_cancellation_applied", "task_plan", "task_handoff", "task_review", "task_revision"} {
+		if len(task[field]) > 0 {
+			return false
+		}
+	}
+	for _, intent := range intents {
+		if intent.Status == "pending" {
+			return false
+		}
+	}
+	return true
+}
+
 // flushTaskNotification can be retried after either queue admission or the Task
 // receipt update becomes uncertain. The existing outbox deduplicates admission.
 func (h *ProjectHandler) flushTaskNotification(ctx context.Context, key, kind string) taskNotificationStatus {
@@ -180,6 +217,10 @@ func (h *ProjectHandler) recoverTaskNotifications(ctx context.Context) {
 					continue
 				}
 				key := path.Join(prefix, entry.Name)
+				etag := strings.Trim(entry.ETag, `"`)
+				if h.isSettledTaskVersion(key, etag) {
+					continue
+				}
 				body, err := h.oss.GetObject(ctx, key)
 				if err != nil {
 					continue
@@ -217,8 +258,11 @@ func (h *ProjectHandler) recoverTaskNotifications(ctx context.Context) {
 						}
 					}
 				}
-				if json.Unmarshal(task["task_notifications"], &intents) != nil {
+				if raw, exists := task["task_notifications"]; exists && (json.Unmarshal(raw, &intents) != nil || intents == nil) {
 					continue
+				}
+				if etag != "" && strings.EqualFold(etag, contentETag(body)) && taskHasNoRecoveryWork(task, intents) {
+					h.rememberSettledTaskVersion(key, etag)
 				}
 				for kind, intent := range intents {
 					if intent.Status == "pending" {

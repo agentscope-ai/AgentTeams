@@ -95,4 +95,4 @@ curl -s https://api.atlascloud.ai/v1/chat/completions \
 
 未验证：使用这些配置对 AgentTeams 进行 Helm 安装或本地安装、Higress 路由、任何 Manager/Worker 任务（第 3 级）。
 
-参数支持因模型而异（参见 [Atlas Cloud 协议文档](https://www.atlascloud.ai/docs/llm-protocols)）。2026-11-11 复测时，`deepseek-ai/deepseek-v4.1-flash` 对带 `logprobs: true` 的请求返回 HTTP 400，对 `reasoning_effort: "low"` 返回 HTTP 200。该结果仅适用于该模型和该日期，不代表整个网关的限制。请针对准备使用的模型检查任何可选参数。
+参数支持因模型而异（参见 [Atlas Cloud 协议文档](https://www.atlascloud.ai/docs/llm-protocols?utm_source=github&utm_medium=link&utm_campaign=AgentTeams)）。2026-11-11 复测时，`deepseek-ai/deepseek-v4.1-flash` 对带 `logprobs: true` 的请求返回 HTTP 400，对 `reasoning_effort: "low"` 返回 HTTP 200。该结果仅适用于该模型和该日期，不代表整个网关的限制。请针对准备使用的模型检查任何可选参数。

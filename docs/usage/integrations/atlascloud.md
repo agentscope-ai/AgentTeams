@@ -95,4 +95,4 @@ On 2026-11-02, the Level 1 and Level 2 requests above were run directly against 
 
 Not verified: a Helm install or local install of AgentTeams with these values, the Higress route, or any Manager/Worker task (Level 3).
 
-Parameter support is model-specific (see the [Atlas Cloud protocol guide](https://www.atlascloud.ai/docs/llm-protocols)). When re-checked on 2026-11-11, `deepseek-ai/deepseek-v4.1-flash` returned HTTP 400 for a request with `logprobs: true`, and accepted `reasoning_effort: "low"` (HTTP 200). This applies only to that model on that date and is not a gateway-wide rule. Check any optional parameter against the model you intend to use.
+Parameter support is model-specific (see the [Atlas Cloud protocol guide](https://www.atlascloud.ai/docs/llm-protocols?utm_source=github&utm_medium=link&utm_campaign=AgentTeams)). When re-checked on 2026-11-11, `deepseek-ai/deepseek-v4.1-flash` returned HTTP 400 for a request with `logprobs: true`, and accepted `reasoning_effort: "low"` (HTTP 200). This applies only to that model on that date and is not a gateway-wide rule. Check any optional parameter against the model you intend to use.

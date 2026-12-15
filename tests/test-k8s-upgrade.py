@@ -5,6 +5,7 @@ import io
 import json
 import shutil
 import sys
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -74,13 +75,12 @@ class UpgradeTest(unittest.TestCase):
     def command(self, binary, *cmd, stdin=None):
         if cmd == ("config", "current-context"):
             return "test"
-        if cmd[:2] == ("show", "crds"):
-            docs = [p.read_text() for p in (CHART / "crds").glob("*.yaml")]
-            docs.append("kind: CustomResourceDefinition\nspec: {group: other.io}\n")
-            return "\n---\n".join(docs)
         self.assertEqual(cmd[1:4], ("test", "-n", NS))
         action, *rest = cmd[4:]
         if action == "pull":
+            with tarfile.open(self.work / f"agentteams-{self.args.version}.tgz", "w:gz") as package:
+                package.add(CHART / "crds", "agentteams/crds")
+                package.add(CHART / "crds", "agentteams/charts/other/crds")
             return ""
         if action == "template":
             self.assertEqual(json.loads((self.work / "values.json").read_text()), {"key": "private"})
@@ -103,6 +103,7 @@ class UpgradeTest(unittest.TestCase):
         self.writes.append(action)
         if action == "apply":
             docs = list(yaml.safe_load_all(stdin))
+            self.assertEqual(len(docs), len(list((CHART / "crds").glob("*.yaml"))))
             self.assertTrue(all(d["spec"]["group"] == "agentteams.io" for d in docs))
             self.assertIn("--server-side", rest)
             if len(self.writes) == 1:
@@ -211,7 +212,9 @@ class UpgradeTest(unittest.TestCase):
         self.assertTrue(config["manager"].endswith(":v9.9.9"))
         for runtime in ("codex", "qwenpaw", "deepseek-harness", "hermes", "claudecode", "openhuman"):
             self.assertTrue(upgrade.worker_image(config, runtime).endswith(":v9.9.9"))
-        self.assertIn("workers.agentteams.io", upgrade.crds(CHART)[1])
+        upgrade.run("helm", "package", CHART, "--destination", self.work, "--version", "9.9.9")
+        names = upgrade.crds(self.work / "agentteams-9.9.9.tgz")[1]
+        self.assertEqual(names, sorted(p.stem for p in (CHART / "crds").glob("*.yaml")))
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@ import json
 import re
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 from pathlib import Path
@@ -141,10 +142,17 @@ def rollout(kube, namespace, controller, agent, image, timeout, default_runtime)
 
 
 def crds(chart):
-    # helm show crds also includes subcharts. Never apply Higress CRDs here.
-    docs = yaml.safe_load_all(run("helm", "show", "crds", chart))
-    selected = [doc for doc in docs if doc and doc.get("kind") == "CustomResourceDefinition"
-                and doc["spec"]["group"] == "agentteams.io"]
+    # Helm 3.14 "show crds" concatenates files without document separators.
+    # Parse the parent chart's files individually, excluding nested subcharts.
+    selected = []
+    with tarfile.open(chart, "r:gz") as package:
+        for member in package:
+            if member.isfile() and re.fullmatch(r"agentteams/crds/[^/]+\.ya?ml", member.name):
+                with package.extractfile(member) as stream:
+                    for doc in yaml.safe_load_all(stream):
+                        if (doc and doc.get("kind") == "CustomResourceDefinition"
+                                and doc["spec"]["group"] == "agentteams.io"):
+                            selected.append(doc)
     names = {doc["metadata"]["name"] for doc in selected}
     if not {"workers.agentteams.io", "managers.agentteams.io", "teams.agentteams.io"} <= names:
         raise ValueError("Incomplete AgentTeams CRDs")
@@ -254,5 +262,5 @@ if __name__ == "__main__":
         main()
     except yaml.YAMLError:
         sys.exit("Upgrade stopped: invalid chart YAML")
-    except (OSError, ValueError, KeyError, StopIteration, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, KeyError, StopIteration, tarfile.TarError, subprocess.CalledProcessError) as error:
         sys.exit(f"Upgrade stopped: {error}")

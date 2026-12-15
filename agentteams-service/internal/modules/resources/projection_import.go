@@ -17,6 +17,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/httputil"
 )
@@ -36,6 +37,8 @@ const maxProjectionImportBytes = 4 << 20
 type ProjectionImporter interface {
 	ImportHumans(ctx context.Context, docs []json.RawMessage) (HumanImportResult, error)
 	ImportTeams(ctx context.Context, docs []json.RawMessage) (TeamImportResult, error)
+	MarkHumanDeleted(ctx context.Context, username string) error
+	MarkTeamDeleted(ctx context.Context, slug string) error
 }
 
 // ProjectionImportHandler serves the controller resource-projection batch.
@@ -47,8 +50,10 @@ type ProjectionImportHandler struct {
 // ImportRequest is the batch body: raw Human and Team CR documents. Either
 // array may be absent; both are processed when present.
 type ImportRequest struct {
-	Humans []json.RawMessage `json:"humans"`
-	Teams  []json.RawMessage `json:"teams"`
+	Humans        []json.RawMessage `json:"humans"`
+	Teams         []json.RawMessage `json:"teams"`
+	DeletedHumans []string          `json:"deleted_humans,omitempty"`
+	DeletedTeams  []string          `json:"deleted_teams,omitempty"`
 }
 
 // KindImportResult is the per-kind outcome of one batch.
@@ -56,6 +61,7 @@ type KindImportResult struct {
 	Created   int      `json:"created"`
 	Updated   int      `json:"updated"`
 	Unchanged int      `json:"unchanged"`
+	Deleted   int      `json:"deleted"`
 	Errors    []string `json:"errors"`
 }
 
@@ -121,6 +127,26 @@ func (h *ProjectionImportHandler) receive(w http.ResponseWriter, r *http.Request
 				Errors: appendNonNil(result.Errors),
 			}
 		}
+	}
+	for _, username := range req.DeletedHumans {
+		if username = strings.TrimSpace(username); username == "" {
+			continue
+		}
+		if err := h.Store.MarkHumanDeleted(r.Context(), username); err != nil {
+			out.Humans.Errors = append(out.Humans.Errors, "delete human "+username+": "+err.Error())
+			continue
+		}
+		out.Humans.Deleted++
+	}
+	for _, slug := range req.DeletedTeams {
+		if slug = strings.TrimSpace(slug); slug == "" {
+			continue
+		}
+		if err := h.Store.MarkTeamDeleted(r.Context(), slug); err != nil {
+			out.Teams.Errors = append(out.Teams.Errors, "delete team "+slug+": "+err.Error())
+			continue
+		}
+		out.Teams.Deleted++
 	}
 	if fatal {
 		httputil.WriteError(w, http.StatusInternalServerError, httputil.CodeInternal, "resource import: internal error")

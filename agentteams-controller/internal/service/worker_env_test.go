@@ -236,3 +236,17 @@ func TestWorkerEnvBuilderBuild_ConsolePortIsSharedConstant(t *testing.T) {
 		t.Fatalf("builder port %q != shared constant %q — proxy would diverge", env[WorkerConsolePortEnv], WorkerConsolePortDefault)
 	}
 }
+
+func TestMergeUserEnvNPMRegistry(t *testing.T) {
+	for _, key := range []string{"NPM_CONFIG_REGISTRY", "npm_config_registry", "Npm_Config_Registry"} {
+		env := map[string]string{"NPM_CONFIG_REGISTRY": "https://mirror.example/"}
+		user := map[string]string{key: "https://worker.example/"}
+		if ignored := MergeUserEnv(env, user); len(ignored) != 1 || ignored[0] != key || len(env) != 1 || env["NPM_CONFIG_REGISTRY"] != "https://mirror.example/" {
+			t.Errorf("%s must not override the deployment registry: env=%v ignored=%v", key, env, ignored)
+		}
+		env = map[string]string{}
+		if ignored := MergeUserEnv(env, user); len(ignored) != 0 || env[key] != user[key] {
+			t.Errorf("without a deployment registry %s should be preserved", key)
+		}
+	}
+}

@@ -23,9 +23,7 @@ AGENTTEAMS_NPM_REGISTRY=http://npm.internal.example/
 使用 Helm 时，把它放到 controller 的环境变量 map 中，例如
 `controller.env.AGENTTEAMS_NPM_REGISTRY=http://npm.internal.example/`。
 
-Controller 会把 `NPM_CONFIG_REGISTRY` 注入所有 Worker 与 Manager 容器的环境。它属于系统键：该部署级值生效时，Worker 的 create/update 请求不能按 Worker 覆盖它。Controller 的 Coding CLI 安装路径和 Worker 侧的 QwenPaw qwen-code-bridge 安装路径都会继承该值。在 UI 中提供某个 CLI 版本之前，需要先把该精确版本及其依赖包、平台包同步到镜像（例如 OpenCode 的平台包、Qoder 的依赖闭包）；npm 仍会从镜像解析版本和可选平台包。修改该值后需要重建 Worker 容器。
-
-对于没有 npm 镜像的完全离线 Worker，qwen-code-bridge 插件还支持按 CLI 制作的离线包（`.zip`，内含针对目标平台校验过的 npm cache，由 `qwenpaw/plugins/qwen-code-bridge/scripts/build-offline-bundle.py` 生成），通过其上传接口安装。这是次要方式；首选的部署模型仍是内部 npm 镜像。
+Controller 会把 `NPM_CONFIG_REGISTRY` 注入所有 Worker 与 Manager 容器的环境。它属于系统键：该部署级值生效时，创建或更新 Worker 和 Manager 时不允许单独设置此键，大小写变体也会被拒绝。重建容器时会忽略已有的同名配置。Controller 的 Coding CLI 安装路径和 Worker 侧的 QwenPaw qwen-code-bridge 安装路径都会继承该值。在 UI 中提供某个 CLI 版本之前，需要先把该精确版本及其依赖包、平台包同步到镜像（例如 OpenCode 的平台包、Qoder 的依赖闭包）；npm 仍会从镜像解析版本和可选平台包。修改该值后需要重建 Worker 容器。
 
 在构建自定义 Worker 镜像时预装固定版本的 CLI 仍是基线方案：运行时不需要 registry，但 CLI 版本绑定到镜像；Coding CLI 探针也会对这类镜像级二进制回退到 `PATH`。
 

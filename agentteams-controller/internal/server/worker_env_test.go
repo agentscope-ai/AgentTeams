@@ -106,21 +106,27 @@ func TestWorkerEnvNPMRegistryIsControlledByDeploymentSetting(t *testing.T) {
 	h.workerEnvBuilder = service.NewWorkerEnvBuilder(config.WorkerEnvDefaults{
 		NPMRegistry: "http://npm.internal.example/",
 	})
-	rec := httptest.NewRecorder()
-	valid := h.validateWorkerEnvRequest(
-		rec,
-		httptest.NewRequest("PUT", "/", nil),
-		map[string]string{"NPM_CONFIG_REGISTRY": "http://evil.example/"},
-	)
-	if valid || rec.Code != http.StatusBadRequest {
-		t.Fatalf("per-worker NPM_CONFIG_REGISTRY must be rejected while the deployment setting is set: %d %s", rec.Code, rec.Body.String())
+	for _, key := range []string{"NPM_CONFIG_REGISTRY", "npm_config_registry", "Npm_Config_Registry"} {
+		env := map[string]string{key: "https://worker.example/"}
+		rec := httptest.NewRecorder()
+		if h.validateWorkerEnvRequest(rec, httptest.NewRequest("PUT", "/", nil), env) || rec.Code != http.StatusBadRequest {
+			t.Errorf("worker must reject %s with a deployment registry", key)
+		}
+		rec = httptest.NewRecorder()
+		if h.validateManagerEnvRequest(rec, httptest.NewRequest("PUT", "/", nil), env) || rec.Code != http.StatusBadRequest {
+			t.Errorf("manager must reject %s with a deployment registry", key)
+		}
 	}
-	rec = httptest.NewRecorder()
+	rec := httptest.NewRecorder()
 	if got := h.validateWorkerEnvRequest(
 		rec,
 		httptest.NewRequest("PUT", "/", nil),
 		map[string]string{"AGENTTEAMS_MY_CUSTOM_FEATURE": "yes"},
 	); !got {
 		t.Fatalf("unrelated user env must remain accepted: %s", rec.Body.String())
+	}
+	h.workerEnvBuilder = service.NewWorkerEnvBuilder(config.WorkerEnvDefaults{})
+	if !h.validateWorkerEnvRequest(httptest.NewRecorder(), httptest.NewRequest("PUT", "/", nil), map[string]string{"npm_config_registry": "https://worker.example/"}) {
+		t.Fatal("worker registry must remain accepted without a deployment registry")
 	}
 }

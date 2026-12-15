@@ -1,6 +1,8 @@
 package service
 
 import (
+	"strings"
+
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/config"
 )
@@ -47,6 +49,12 @@ func (b *WorkerEnvBuilder) Build(workerName string, prov *WorkerProvisionResult)
 	return env
 }
 
+// OverridesNPMRegistry checks only the deployment registry, since npm reads
+// its configuration keys case-insensitively even on case-sensitive systems.
+func OverridesNPMRegistry(key, deploymentRegistry string) bool {
+	return deploymentRegistry != "" && strings.EqualFold(key, "NPM_CONFIG_REGISTRY")
+}
+
 // MergeUserEnv applies system-wins merge of user-declared env vars into
 // sysEnv: any key already present in sysEnv keeps the system value and the
 // user's value is discarded (returned in the result). sysEnv is mutated in
@@ -55,8 +63,9 @@ func (b *WorkerEnvBuilder) Build(workerName string, prov *WorkerProvisionResult)
 // server-side address resolution (via EffectiveWorkerConsolePort) must use
 // the same semantics or proxy and container diverge.
 func MergeUserEnv(sysEnv, userEnv map[string]string) (ignored []string) {
+	registry := sysEnv["NPM_CONFIG_REGISTRY"]
 	for k, v := range userEnv {
-		if _, taken := sysEnv[k]; taken {
+		if _, taken := sysEnv[k]; taken || OverridesNPMRegistry(k, registry) {
 			ignored = append(ignored, k)
 			continue
 		}

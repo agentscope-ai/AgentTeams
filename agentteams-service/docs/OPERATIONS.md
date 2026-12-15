@@ -167,8 +167,8 @@ return 503 while the rest of the service keeps serving.
 1. Rebuild the service image; the Dockerfile builds both binaries:
        docker build -t agentteams/agentteams-service:u52 ./agentteams-service/
        docker run --rm agentteams/agentteams-service:u52 sh -c 'ls -l /usr/local/bin/taskforge /usr/local/bin/agentteams-service'
-2. Bring up the stack with supervised ON. Staging generator:
-       python3 state/r1-2/tmp/alpha10-build/gen-stg-run-args.py --bringup --phase 0 --tag u52
+2. Bring up the stack with supervised ON. Use the deployment's staging generator:
+       python3 <staging-generator>/gen-stg-run-args.py --bringup --phase 0 --tag u52
    (default --supervised 1; binds $STG_HOST/bins/taskforge as an override
    only when that file exists, otherwise uses the image-baked binary).
    Manual docker run: add

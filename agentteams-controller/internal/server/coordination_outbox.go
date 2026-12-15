@@ -30,6 +30,7 @@ type coordinationDelivery struct {
 	NativeID          string               `json:"native_id,omitempty"`
 	PreviousNativeIDs []string             `json:"previous_native_ids,omitempty"`
 	Replays           int                  `json:"replays,omitempty"`
+	HandoffCheckAt    time.Time            `json:"handoff_check_at,omitzero"`
 	NativeStart       *service.WorkerStart `json:"native_start,omitempty"`
 	Created           time.Time            `json:"created"`
 	NextAttempt       time.Time            `json:"next_attempt"`

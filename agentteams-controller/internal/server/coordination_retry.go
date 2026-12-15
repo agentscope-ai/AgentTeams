@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"slices"
+	"strings"
 	"time"
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
@@ -49,20 +50,66 @@ func (h *CoordinationHandler) retryAfterNativeFailure(ctx context.Context, d *co
 	if err != nil || !pending {
 		return false, err
 	}
+	return d.queueNativeRetry(), nil
+}
+
+func (d *coordinationDelivery) queueNativeRetry() bool {
 	if d.Replays >= maxMatrixExecutionRetries {
 		d.Status = "failed"
 		d.Error = "处理失败：多次尝试后仍未完成，已停止重试。"
 		d.NativeStart = nil
 		d.NextAttempt = time.Time{}
-		return false, nil
+		return false
 	}
-	d.PreviousNativeIDs = append(d.PreviousNativeIDs, nativeID)
+	d.PreviousNativeIDs = append(d.PreviousNativeIDs, d.NativeID)
 	d.NativeID, d.MatrixEventID, d.Error = "", "", ""
 	d.NativeStart = nil
 	d.Status = "queued"
+	d.HandoffCheckAt = time.Time{}
 	d.Replays++
 	d.NextAttempt = time.Now().UTC().Add(2 * time.Second)
-	return true, nil
+	return true
+}
+
+// Allow a cold consumer to finish its initial sync. This is a receipt
+// deadline, never a deadline on a Leader's planning turn.
+const handoffReceiptTimeout = 2 * time.Minute
+
+func (h *CoordinationHandler) recoverMissingHandoff(ctx context.Context, d *coordinationDelivery, e coordinationEvent) {
+	if d.NativeStart != nil || !supportsInternalTaskWake(e.RecipientRuntime) {
+		return
+	}
+	now := time.Now().UTC()
+	if d.HandoffCheckAt.IsZero() {
+		// Older receipts have no send timestamp. Give them a full interval.
+		d.HandoffCheckAt = now.Add(handoffReceiptTimeout)
+		return
+	}
+	if now.Before(d.HandoffCheckAt) {
+		return
+	}
+	eventID, ok := strings.CutPrefix(d.NativeID, "matrix:")
+	if !ok || !strings.HasPrefix(eventID, "$") {
+		return
+	}
+	worker, err := h.worker(ctx, e.RecipientName)
+	if err != nil {
+		d.Error = "handoff recipient unavailable"
+		return
+	}
+	store := service.WorkerMatrixStore{Storage: h.deps.OSS}
+	input, err := store.Input(ctx, worker.Spec.EffectiveWorkerName(worker.Name), service.WorkerMatrixEventKey(e.RoomID, eventID))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		d.Error = "handoff inbox unavailable"
+		return
+	}
+	if input != nil && input.Intent != "context" {
+		// A durable input can still be waiting behind another turn.
+		d.HandoffCheckAt = now.Add(handoffReceiptTimeout)
+		return
+	}
+	// The outbox CAS fences a concurrent NativePhase begin on this receipt.
+	d.queueNativeRetry()
 }
 
 func (h *CoordinationHandler) coordinationPhasePending(ctx context.Context, event coordinationEvent) (bool, error) {

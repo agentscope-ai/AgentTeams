@@ -186,6 +186,15 @@ func (a *Authorizer) authorizeHuman(caller *CallerIdentity, req AuthzRequest) er
 		}
 		return deny(caller, req)
 
+	case "project-read":
+		// Legacy project-scoped read routes: the handler asks the service
+		// project ACL with the caller's real claims. This layer only carries
+		// the read action; project writes stay on the "project" matrix above.
+		if req.Action == ActionGet {
+			return nil
+		}
+		return deny(caller, req)
+
 	case "project-meta", "task-meta":
 		// Conditional commit endpoints (#1402 project, #1471 task): same
 		// criteria as the "project" Update — L2 humans commit meta only
@@ -385,6 +394,15 @@ func (a *Authorizer) authorizeTeamLeader(caller *CallerIdentity, req AuthzReques
 		if req.Action == ActionList {
 			return nil
 		} // Handler filters the accessible storage prefixes.
+		return deny(caller, req)
+
+	case "project-read":
+		// Legacy project-scoped read routes: the handler's service project ACL
+		// gate is authoritative. Keep the controller-side role/team boundary
+		// (a team-less leader cannot pass requireSameTeam).
+		if req.Action == ActionGet {
+			return a.requireSameTeam(caller, req)
+		}
 		return deny(caller, req)
 
 	case "project-read":

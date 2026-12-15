@@ -105,13 +105,13 @@ before serving the new ACL rules to legacy traffic.
 go run ./cmd/project-acl-migrate \
   -work-dsn "$AGENTTEAMS_SERVICE_WORK_DSN" \
   -res-dsn  "$AGENTTEAMS_SERVICE_RES_DSN" \
-  -report state/r1-2/PROJECT-ACL-MIGRATION-<date>.json
+  -report ./project-acl-migration-<date>.json
 
 # review the report, then apply
 go run ./cmd/project-acl-migrate \
   -work-dsn "$AGENTTEAMS_SERVICE_WORK_DSN" \
   -res-dsn  "$AGENTTEAMS_SERVICE_RES_DSN" \
-  -apply -report state/r1-2/PROJECT-ACL-MIGRATION-<date>.json
+  -apply -report ./project-acl-migration-<date>.json
 ```
 
 The step is idempotent, add-only, and never deletes a project, task, room,
@@ -144,7 +144,7 @@ go run ./cmd/project-acl-migrate \
   -work-dsn "$AGENTTEAMS_SERVICE_WORK_DSN" \
   -res-dsn  "$AGENTTEAMS_SERVICE_RES_DSN" \
   -exclude-projects "01EXAMPLEPROJECTUID0000000,probe-project-key" \
-  -report state/r1-2/PROJECT-ACL-MIGRATION-<date>.json
+  -report ./project-acl-migration-<date>.json
 
 # equivalent: repeat the flag once per value
 go run ./cmd/project-acl-migrate \
@@ -152,7 +152,7 @@ go run ./cmd/project-acl-migrate \
   -res-dsn  "$AGENTTEAMS_SERVICE_RES_DSN" \
   -exclude-projects 01EXAMPLEPROJECTUID0000000 \
   -exclude-projects probe-project-key \
-  -report state/r1-2/PROJECT-ACL-MIGRATION-<date>.json
+  -report ./project-acl-migration-<date>.json
 ```
 
 Excluded rows are removed immediately after `work.projects` is read, before

@@ -1,12 +1,10 @@
 package task
 
-// (, DECISION-BATCH-20261121-NIGHT + lead coordination 2026-11-21):
-// the service-side generic CAS commit of the task meta document. The
-// controller's r1Backend (-controller) implements its CommitTaskMeta on
-// this endpoint, the service-side twin of the pre- controller
-// PutTaskMeta (state/r1-2/tmp/task_meta_commit_orig.go).
+// Service-side generic CAS commit of the task meta document. The controller's
+// r1Backend implements CommitTaskMeta on this endpoint, the service-side
+// counterpart of the typed task-meta commit.
 //
-// Contract (lead-aligned):
+// Contract:
 //   - body = the FULL protocol meta.json document (raw JSON object);
 //   - If-Match = the expected tasks.version as a decimal string (the
 //     service version-CAS idiom, mirroring parseIfMatch on every typed

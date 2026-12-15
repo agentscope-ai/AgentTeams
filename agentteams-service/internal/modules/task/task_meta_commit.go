@@ -312,6 +312,9 @@ func (s *Store) CommitTaskMeta(ctx context.Context, id string, body map[string]a
 		if err != nil {
 			return err
 		}
+		if err := guardWorkerTaskMeta(t, a, nextStatus, nextKind, nextTeam, nextMain, nextAssigneeType, nextAssigneeID, nextPriority); err != nil {
+			return err
+		}
 		// Residual = every key not backed by a tasks column, stored
 		// verbatim. It REPLACES tasks.metadata_json (the body is the full
 		// document).
@@ -400,6 +403,32 @@ func (s *Store) CommitTaskMeta(ctx context.Context, id string, body map[string]a
 		return nil, "", err
 	}
 	return out, newETag, nil
+}
+
+// guardWorkerTaskMeta keeps the whole-document commit from bypassing the
+// Worker action boundary. Workers may still persist their own progress
+// (prepare/start/submit/block) and non-ownership metadata, but they cannot
+// assign, retarget, reprioritise or accept/complete a task through this path.
+func guardWorkerTaskMeta(t *Task, a Actor, nextStatus State, nextKind, nextTeam, nextMain, nextAssigneeType, nextAssigneeID string, nextPriority int) error {
+	if a.Type != "worker" {
+		return nil
+	}
+	if nextKind != t.TaskKind || nextTeam != t.TeamID || nextMain != t.MainTaskID ||
+		nextAssigneeType != t.AssigneeType || nextAssigneeID != t.AssigneeID || nextPriority != t.Priority {
+		return ErrForbidden
+	}
+	if nextStatus == t.Status {
+		return nil
+	}
+	allowed := map[Action]bool{
+		ActionPrepare: true, ActionStart: true, ActionSubmit: true, ActionBlock: true,
+	}
+	for action, next := range transitions[t.Status] {
+		if allowed[action] && next == nextStatus {
+			return nil
+		}
+	}
+	return ErrForbidden
 }
 
 // putTaskMeta serves PUT /tasks/{id}/meta .

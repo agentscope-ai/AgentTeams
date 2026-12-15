@@ -425,7 +425,7 @@ func TestLifecycleEnsureReadyProbesBackendWhenRunning(t *testing.T) {
 	}{
 		{name: "running backend stays ready", status: backend.StatusRunning, wantPhase: "Ready", wantReadyFlag: true},
 		{name: "stopped backend is started", status: backend.StatusStopped, wantPhase: "Running", wantStarts: 1},
-		{name: "missing backend is started", status: backend.StatusNotFound, wantPhase: "Running", wantStarts: 1},
+		{name: "missing backend awaits reconciliation", status: backend.StatusNotFound, wantPhase: "Pending"},
 		{name: "starting backend is not ready yet", status: backend.StatusStarting, wantPhase: "Running", wantReadyFlag: true},
 		{name: "failed backend is not ready", status: backend.StatusFailed, wantPhase: "Running", wantReadyFlag: true},
 		{name: "status error fails closed", statusErr: errors.New("docker unreachable"), wantPhase: "Running", wantReadyFlag: true},
@@ -474,6 +474,12 @@ func TestLifecycleEnsureReadyProbesBackendWhenRunning(t *testing.T) {
 			var updated v1beta1.Worker
 			if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: "alpha-dev", Namespace: "default"}, &updated); err != nil {
 				t.Fatalf("get worker: %v", err)
+			}
+			if tt.status == backend.StatusNotFound {
+				if updated.Status.Phase != "Pending" || updated.Status.ContainerState != "not_found" || backendStub.createCalls != 0 {
+					t.Errorf("expected pending reconciliation, got %+v, creates=%d", updated.Status, backendStub.createCalls)
+				}
+				return
 			}
 			if updated.Status.Phase != "Running" {
 				t.Errorf("expected phase Running, got %q", updated.Status.Phase)
@@ -630,6 +636,7 @@ type stubWorkerBackend struct {
 	stopErr     error
 	startErr    error
 	message     string
+	createCalls int
 	startCalls  int
 	stopCalls   int
 	unavailable bool
@@ -641,10 +648,11 @@ func (s *stubWorkerBackend) DeploymentMode() string         { return backend.Dep
 func (s *stubWorkerBackend) Available(context.Context) bool { return !s.unavailable }
 func (s *stubWorkerBackend) NeedsCredentialInjection() bool { return false }
 func (s *stubWorkerBackend) Create(context.Context, backend.CreateRequest) (*backend.WorkerResult, error) {
+	s.createCalls++
 	return nil, nil
 }
 func (s *stubWorkerBackend) Delete(context.Context, string) error { return nil }
-func (s *stubWorkerBackend) Start(_ context.Context, _ string) error {
+func (s *stubWorkerBackend) Start(context.Context, string) error {
 	s.startCalls++
 	return s.startErr
 }
@@ -900,4 +908,37 @@ func TestLifecycleSkillHotReloadFollowsRunningWorkerSpec(t *testing.T) {
 	ready("", false)
 	ready(`{"skillHotReload":true}`, true)
 	ready(`{"skillHotReload":false}`, false)
+}
+
+func TestLifecycleEnsureReadyDefersMissingStartToReconciler(t *testing.T) {
+	scheme := newLifecycleTestScheme(t)
+	worker := &v1beta1.Worker{
+		ObjectMeta: metav1.ObjectMeta{Name: "alpha-dev", Namespace: "default"},
+		Spec:       v1beta1.WorkerSpec{Runtime: "pi", Image: "agentteams/agentteams-harness-pi:r357-roleplus-local"},
+		Status:     v1beta1.WorkerStatus{Phase: "Sleeping"},
+	}
+	k8sClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&v1beta1.Worker{}).
+		WithObjects(worker).
+		Build()
+	backendStub := &stubWorkerBackend{startErr: fmt.Errorf("%w: worker %q", backend.ErrNotFound, "alpha-dev")}
+	handler := NewLifecycleHandler(k8sClient, backend.NewRegistry([]backend.WorkerBackend{backendStub}), "default")
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/workers/alpha-dev/ensure-ready", nil)
+	req.SetPathValue("name", "alpha-dev")
+	rec := httptest.NewRecorder()
+
+	handler.EnsureReady(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected status %d, got %d: %s", http.StatusOK, rec.Code, rec.Body.String())
+	}
+	var resp WorkerLifecycleResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || resp.Phase != "Pending" {
+		t.Fatalf("expected pending response, got %s", rec.Body.String())
+	}
+	if backendStub.createCalls != 0 || backendStub.startCalls != 1 {
+		t.Fatalf("unexpected creates=%d starts=%d", backendStub.createCalls, backendStub.startCalls)
+	}
 }

@@ -37,6 +37,12 @@ const (
 	edgeReconcileInterval = 1 * time.Minute
 	edgeHeartbeatTimeout  = 2 * time.Minute
 	reconcileRetryDelay   = 30 * time.Second
+	// dockerWorkerPresenceRecheck bounds how long a running Docker-managed
+	// Worker can stay "Running" after its container disappears. The periodic
+	// reconcileInterval is the safety net; this shorter bound lets the
+	// StatusNotFound branch rebuild an out-of-band deleted container sooner
+	// than the token refresh cadence.
+	dockerWorkerPresenceRecheck = 90 * time.Second
 	// appServiceNotReadyRequeue is the short backoff used while the
 	// controller's Matrix AppService token has not been registered/verified
 	// with the homeserver yet (transient startup race, M_UNKNOWN_TOKEN).

@@ -59,6 +59,9 @@ func registeredRoutes() map[string]bool {
 	for _, r := range task.Routes {
 		out[r.Method+" "+normalize(r.Pattern)] = true
 	}
+	for _, r := range task.InternalRoutes {
+		out[r.Method+" "+normalize(r.Pattern)] = true
+	}
 	for _, r := range notify.Routes {
 		out[r.Method+" "+normalize(r.Pattern)] = true
 	}
@@ -118,6 +121,9 @@ func TestRegisteredRoutesAreCataloguedOrExempt(t *testing.T) {
 		}
 	}
 	for _, r := range task.Routes {
+		check(r.Method, r.Pattern)
+	}
+	for _, r := range task.InternalRoutes {
 		check(r.Method, r.Pattern)
 	}
 	for _, r := range notify.Routes {

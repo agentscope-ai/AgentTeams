@@ -592,6 +592,17 @@
    "params": []
   },
   {
+   "name": "project.room_invites",
+   "group": "projects",
+   "method": "GET",
+   "path": "/internal/v1/projects/room-invites",
+   "action": "get",
+   "kind": "project",
+   "audit": false,
+   "description": "List direct-human project-room invitation targets for active primary project rooms (controller sync)",
+   "params": []
+  },
+  {
    "name": "project.bindRoom",
    "group": "projects",
    "method": "PUT",

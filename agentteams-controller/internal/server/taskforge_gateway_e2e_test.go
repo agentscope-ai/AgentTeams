@@ -499,6 +499,73 @@ func TestTaskForgeGatewayE2E_HumanL1Claims(t *testing.T) {
 	}
 }
 
+// TestTaskForgeGatewayE2E_LegacyImportPreCutover pins the pre-cutover
+// migration entry: POST /api/v1/imports/legacy must be reachable when the
+// routes cutover flag is off (import -> room/ACL backfill -> cutover), while
+// still being registered exactly once after cutover and gated to admins.
+func TestTaskForgeGatewayE2E_LegacyImportPreCutover(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		routesCutover bool
+	}{
+		{"pre-cutover", false},
+		{"post-cutover", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub, ts := newTaskForgeE2E(t, true, tc.routesCutover)
+			resp, body := e2eDo(t, ts, http.MethodPost, "/api/v1/imports/legacy",
+				strings.NewReader(`{"path":"shared/projects/p1/meta.json","dir_name":"p1","project_uid":"01ARZ3NDEKTSV4RRFFQ69G5FAV","meta":{"project_id":"p1"}}`),
+				map[string]string{"token": "1"})
+			if resp.StatusCode != http.StatusCreated {
+				t.Fatalf("status = %d body=%s", resp.StatusCode, body)
+			}
+			stub.mu.Lock()
+			path, method := stub.path, stub.method
+			stub.mu.Unlock()
+			if method != http.MethodPost || path != "/internal/v1/imports/legacy" {
+				t.Fatalf("upstream = %s %s, want POST /internal/v1/imports/legacy", method, path)
+			}
+		})
+	}
+}
+
+// TestTaskForgeGatewayE2E_LegacyImportAdminOnly pins the documented
+// global-admin contract: a manager (or any non-admin) must not reach the
+// import forward even in the pre-cutover window.
+func TestTaskForgeGatewayE2E_LegacyImportAdminOnly(t *testing.T) {
+	stub, up := newStubTaskForge(t)
+	client, err := taskforge.NewClient(up.URL, e2eClaimsSecret)
+	if err != nil {
+		t.Fatalf("client: %v", err)
+	}
+	client.Token = "tf-token"
+	gw := taskforge.NewGateway(client)
+	k8s := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).Build()
+	mw := authpkg.NewMiddleware(&internalStaticAuth{
+		token: "public-token",
+		id: &authpkg.CallerIdentity{
+			MatrixUserID: "@manager:matrix.local", Role: authpkg.RoleManager,
+			Username: "manager", Teams: []string{"team-a"}, Team: "team-a",
+		},
+	}, nil, authpkg.NewAuthorizer(), k8s, "default")
+	srv := NewHTTPServer(":0", ServerDeps{
+		Client: k8s, Namespace: "default", KubeMode: "embedded",
+		AuthMw: mw, TaskForgeGateway: gw, TaskForgeTaskListCutover: true,
+		TaskForgeRoutesCutover:  false,
+		TaskForgeClaimsAudience: "agentteams-service",
+	})
+	ts := httptest.NewServer(srv.Mux)
+	defer ts.Close()
+	resp, body := e2eDo(t, ts, http.MethodPost, "/api/v1/imports/legacy",
+		strings.NewReader(`{"meta":{"project_id":"p1"}}`), map[string]string{"token": "1"})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("status = %d body=%s, want 403", resp.StatusCode, body)
+	}
+	if got := stub.calls.Load(); got != 0 {
+		t.Fatalf("non-admin reached the gateway %d times", got)
+	}
+}
+
 // TestTaskForgeGatewayE2E_TaskMetaWriteCutover pins the BUG-② fix surface:
 // under routes cutover, PUT /api/v1/tasks/{id}/meta is owned by the task
 // service through the gateway forward — the legacy PutTaskMeta registration

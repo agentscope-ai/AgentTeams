@@ -131,6 +131,45 @@ Report counters: `projects`, `excluded`, `owner_inserted`, `team_inserted`,
 `needs_owner_projects`, `excluded_projects` and `unmatched_exclusions` lists.
 A second run reports zero inserted rows.
 
+### Owner mapping (`-owner-map`)
+
+When legacy requester attribution is missing or does not identify the right
+owner, pass an explicit operator mapping. The file is one JSON object from a
+project identifier to a human username or `human_uid`:
+
+```json
+{
+  "01EXAMPLEPROJECTUID0000000": "alice",
+  "legacy-unique-project-key": "01EXAMPLEHUMANUID00000000"
+}
+```
+
+`project_uid` is preferred and wins if the token could also be another
+project's `project_key`. A `project_key` is accepted only when it identifies
+exactly one `work.projects` row; mapping the same project twice is also an
+error. Every effective target must resolve to exactly one live `res.humans`
+row (tombstoned humans in `human_deletions` are excluded); an unknown or
+ambiguous human, an unmatched project identifier, an ambiguous `project_key`,
+or a malformed/duplicate-key owner-map file fails the whole run with a
+non-zero exit before any ACL or project-owner write. Entries for projects
+named by `-exclude-projects` are ignored and reported in
+`owner_map_ignored_projects`.
+
+An explicit mapping takes precedence over the legacy requester for owner
+selection, but the backfill remains add-only: an existing owner member is
+kept and reported as `owner.conflict` (with `source: "owner_map"`) when the
+mapped human differs. A mapped human that already has a non-owner member row
+is likewise a conflict plus `needs_owner`, never an overwrite. On apply, each
+`owner.insert` also synchronizes `work.projects.owner_type='human'` and
+`owner_id=<human_uid>` when the row is not already synchronized, and writes
+the existing `acl.backfill.owner` audit row.
+
+The report adds `owner_map_entries`, `owner_map_projects`,
+`owner_map_inserted`, `owner_map_conflicts`, and
+`owner_map_ignored_projects`; mapped `owner.insert` / `owner.conflict`
+actions carry `source: "owner_map"`. Owner selection and team-grant behavior
+without `-owner-map` are unchanged.
+
 ### Excluding projects
 
 Use `-exclude-projects` to skip specific `work.projects` rows, for example
@@ -193,7 +232,9 @@ DELETE FROM work.project_acl_audit
 ```
 
 Run in the same maintenance window, or restore the pre-upgrade backup if
-rows were changed after the backfill. Legacy filesystem prefixes
+rows were changed after the backfill. Every `owner.insert` also updates
+`work.projects.owner_type/owner_id`; rollback of that attribution requires
+the pre-upgrade backup or an explicit operator update. Legacy filesystem prefixes
 (`teams/<team_slug>/shared/projects`, `shared/projects`) stay read-only;
 the new project root is `projects/<project_uid>/` (ACL model §8). Also run
 the backfill after any legacy meta import so imported projects enter the

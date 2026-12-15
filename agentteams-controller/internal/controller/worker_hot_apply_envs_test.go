@@ -205,7 +205,7 @@ func TestApplyLlmStreamTimeoutsHotPatchesOnlySetKeys(t *testing.T) {
 	}
 }
 
-// clearing a previously applied pair (resolved now empty) resets each
+// T4: clearing a previously applied pair (resolved now empty) resets each
 // applied key (POST /api/envs/{key}/reset — known registry keys reject
 // DELETE) and drops the annotation.
 func TestApplyLlmStreamTimeoutsHotClears(t *testing.T) {

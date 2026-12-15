@@ -3,6 +3,7 @@ package task
 import (
 	"context"
 	"regexp"
+	"slices"
 	"testing"
 	"time"
 
@@ -143,7 +144,148 @@ func TestBackfillLegacyProjectACLDryRunAndApply(t *testing.T) {
 	if rep.DryRun || rep.OwnerInserted != 1 {
 		t.Fatalf("apply report = %+v", rep)
 	}
+	if rep.Excluded != 0 || rep.ExcludedProjects == nil || len(rep.ExcludedProjects) != 0 ||
+		len(rep.UnmatchedExclusions) != 0 {
+		t.Fatalf("default report exclusions = %+v", rep)
+	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("apply expectations: %v", err)
+	}
+}
+
+func newExclusionBackfillStore(t *testing.T) (*Store, sqlmock.Sqlmock, sqlmock.Sqlmock) {
+	t.Helper()
+	now := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	work, workMock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { work.Close() })
+	res, resMock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { res.Close() })
+	s := NewStore(work)
+	s.Res = res
+	s.Now = func() time.Time { return now }
+	return s, workMock, resMock
+}
+
+func expectExclusionBackfillLoads(workMock, resMock sqlmock.Sqlmock, members, teams, markers *sqlmock.Rows) {
+	projects := sqlmock.NewRows([]string{
+		"project_uid", "project_key", "owner_scope", "owner_team_id",
+		"owner_type", "owner_id", "created_by_type", "created_by_id",
+	}).
+		AddRow("p-probe-a", "key-probe-a", "team", "team-a", "human", "h-probe-a", "human", "h-probe-a").
+		AddRow("p-probe-b", "key-probe-b", "team", "team-a", "human", "h-probe-b", "human", "h-probe-b").
+		AddRow("p-keep", "key-keep", "team", "team-a", "human", "h-keep", "human", "h-keep")
+	workMock.ExpectQuery(regexp.QuoteMeta("FROM projects ORDER BY project_uid")).WillReturnRows(projects)
+	workMock.ExpectQuery(regexp.QuoteMeta("SELECT project_uid, principal_uid, role FROM project_members")).WillReturnRows(members)
+	workMock.ExpectQuery(regexp.QuoteMeta("SELECT project_uid, team_uid FROM project_teams")).WillReturnRows(teams)
+	workMock.ExpectQuery(regexp.QuoteMeta("SELECT project_uid FROM project_acl_audit WHERE action = 'acl.backfill.needs_owner'")).WillReturnRows(markers)
+	resMock.ExpectQuery(regexp.QuoteMeta("SELECT team_uid, team_slug FROM teams")).
+		WillReturnRows(sqlmock.NewRows([]string{"team_uid", "team_slug"}).AddRow("01TEAM", "team-a"))
+}
+
+func TestBackfillLegacyProjectACLExcludesProjects(t *testing.T) {
+	s, workMock, resMock := newExclusionBackfillStore(t)
+	members := sqlmock.NewRows([]string{"project_uid", "principal_uid", "role"})
+	teams := sqlmock.NewRows([]string{"project_uid", "team_uid"})
+	markers := sqlmock.NewRows([]string{"project_uid"})
+	expectExclusionBackfillLoads(workMock, resMock, members, teams, markers)
+
+	rep, err := s.BackfillLegacyProjectACLWithOptions(context.Background(), false, LegacyACLBackfillOptions{
+		// UID, padded project_key, and a value matching no project.
+		ExcludeProjects: []string{"p-probe-a", " key-probe-b ", "missing-key"},
+	})
+	if err != nil {
+		t.Fatalf("dry-run with exclusions: %v", err)
+	}
+	if !rep.DryRun || rep.Projects != 1 || rep.Excluded != 2 || rep.OwnerInserted != 1 || rep.TeamInserted != 1 {
+		t.Fatalf("dry-run report = %+v", rep)
+	}
+	if want := []string{"p-probe-a", "p-probe-b"}; !slices.Equal(rep.ExcludedProjects, want) {
+		t.Fatalf("excluded_projects = %v, want %v", rep.ExcludedProjects, want)
+	}
+	if want := []string{"missing-key"}; !slices.Equal(rep.UnmatchedExclusions, want) {
+		t.Fatalf("unmatched_exclusions = %v, want %v", rep.UnmatchedExclusions, want)
+	}
+	if len(rep.Actions) != 2 {
+		t.Fatalf("actions = %+v", rep.Actions)
+	}
+	for _, a := range rep.Actions {
+		if a.ProjectUID != "p-keep" {
+			t.Fatalf("excluded project received action: %+v", a)
+		}
+	}
+	if err := workMock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("work dry-run wrote unexpectedly: %v", err)
+	}
+	if err := resMock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("res dry-run expectations: %v", err)
+	}
+}
+
+func TestBackfillLegacyProjectACLExcludeApplyIdempotent(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	opts := LegacyACLBackfillOptions{ExcludeProjects: []string{"p-probe-a", "key-probe-b"}}
+
+	// First apply: only the non-excluded project may receive owner/team rows.
+	s, workMock, resMock := newExclusionBackfillStore(t)
+	expectExclusionBackfillLoads(workMock, resMock,
+		sqlmock.NewRows([]string{"project_uid", "principal_uid", "role"}),
+		sqlmock.NewRows([]string{"project_uid", "team_uid"}),
+		sqlmock.NewRows([]string{"project_uid"}))
+	workMock.ExpectBegin()
+	workMock.ExpectExec(regexp.QuoteMeta("INSERT IGNORE INTO project_members (project_uid, principal_uid, role, version, created_at, updated_at) VALUES (?, ?, 'owner', 1, ?, ?)")).
+		WithArgs("p-keep", "h-keep", now, now).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	workMock.ExpectExec(regexp.QuoteMeta("INSERT INTO project_acl_audit")).
+		WithArgs("p-keep", "system", "acl-backfill", "acl.backfill.owner", "project", "p-keep", sqlmock.AnyArg(), sqlmock.AnyArg(), nil, now).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	workMock.ExpectExec(regexp.QuoteMeta("INSERT IGNORE INTO project_teams (project_uid, team_uid, workspace_scope, access_mode, version, created_at, updated_at) VALUES (?, ?, ?, ?, 1, ?, ?)")).
+		WithArgs("p-keep", "01TEAM", "workstreams/01TEAM/", "rw", now, now).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	workMock.ExpectExec(regexp.QuoteMeta("INSERT INTO project_acl_audit")).
+		WithArgs("p-keep", "system", "acl-backfill", "acl.backfill.team", "project", "p-keep", sqlmock.AnyArg(), sqlmock.AnyArg(), nil, now).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	workMock.ExpectCommit()
+
+	rep, err := s.BackfillLegacyProjectACLWithOptions(ctx, true, opts)
+	if err != nil {
+		t.Fatalf("first apply: %v", err)
+	}
+	if rep.DryRun || rep.Projects != 1 || rep.Excluded != 2 || rep.OwnerInserted != 1 || rep.TeamInserted != 1 {
+		t.Fatalf("first apply report = %+v", rep)
+	}
+	if err := workMock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("first apply expectations: %v", err)
+	}
+
+	// Second apply: the kept project already has owner/team rows; no writes at
+	// all are allowed, including for the still-excluded probe projects.
+	s, workMock, resMock = newExclusionBackfillStore(t)
+	expectExclusionBackfillLoads(workMock, resMock,
+		sqlmock.NewRows([]string{"project_uid", "principal_uid", "role"}).AddRow("p-keep", "h-keep", "owner"),
+		sqlmock.NewRows([]string{"project_uid", "team_uid"}).AddRow("p-keep", "01TEAM"),
+		sqlmock.NewRows([]string{"project_uid"}))
+	workMock.ExpectBegin()
+	workMock.ExpectCommit()
+
+	rep, err = s.BackfillLegacyProjectACLWithOptions(ctx, true, opts)
+	if err != nil {
+		t.Fatalf("second apply: %v", err)
+	}
+	if rep.Projects != 1 || rep.Excluded != 2 || rep.OwnerInserted != 0 || rep.TeamInserted != 0 ||
+		rep.AlreadyOwner != 1 || rep.AlreadyTeam != 1 || len(rep.Actions) != 0 {
+		t.Fatalf("second apply report = %+v", rep)
+	}
+	if err := workMock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("second apply wrote unexpectedly: %v", err)
+	}
+	if err := resMock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("second apply res expectations: %v", err)
 	}
 }

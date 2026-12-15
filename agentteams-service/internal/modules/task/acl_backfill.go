@@ -28,6 +28,7 @@ type LegacyACLBackfillReport struct {
 	GeneratedAt             string                    `json:"generated_at"`
 	DryRun                  bool                      `json:"dry_run"`
 	Projects                int                       `json:"projects"`
+	Excluded                int                       `json:"excluded"`
 	OwnerInserted           int                       `json:"owner_inserted"`
 	TeamInserted            int                       `json:"team_inserted"`
 	AlreadyOwner            int                       `json:"already_owner"`
@@ -37,6 +38,19 @@ type LegacyACLBackfillReport struct {
 	ExistingMemberConflicts int                       `json:"existing_member_conflicts"`
 	Actions                 []LegacyACLBackfillAction `json:"actions"`
 	NeedsOwnerProjects      []string                  `json:"needs_owner_projects"`
+	ExcludedProjects        []string                  `json:"excluded_projects"`
+	UnmatchedExclusions     []string                  `json:"unmatched_exclusions"`
+}
+
+// LegacyACLBackfillOptions filters which work.projects rows the backfill
+// examines. Empty options preserve the original scan-all behavior.
+type LegacyACLBackfillOptions struct {
+	// ExcludeProjects lists project_uid or project_key values to skip. A
+	// project matched by either identifier is removed before any ACL rows are
+	// planned or written. project_key is only unique within an owner scope, so
+	// every row with a matching key is excluded; prefer project_uid when the
+	// value is known.
+	ExcludeProjects []string
 }
 
 type legacyACLProject struct {
@@ -149,10 +163,20 @@ func planLegacyACLBackfill(projects []legacyACLProject, members map[string]map[s
 // Re-running with apply is safe: rows that already exist are counted and
 // never re-inserted.
 func (s *Store) BackfillLegacyProjectACL(ctx context.Context, apply bool) (*LegacyACLBackfillReport, error) {
+	return s.BackfillLegacyProjectACLWithOptions(ctx, apply, LegacyACLBackfillOptions{})
+}
+
+// BackfillLegacyProjectACLWithOptions is BackfillLegacyProjectACL with
+// optional project exclusions. Excluded rows are filtered out immediately
+// after work.projects is read, before the ACL-row reads, plan, or writes; the
+// report keeps the excluded project_uids and any exclusion values that matched
+// no row.
+func (s *Store) BackfillLegacyProjectACLWithOptions(ctx context.Context, apply bool, opts LegacyACLBackfillOptions) (*LegacyACLBackfillReport, error) {
 	projects, err := s.loadLegacyACLProjects(ctx)
 	if err != nil {
 		return nil, err
 	}
+	projects, excludedProjects, unmatched := excludeLegacyACLProjects(projects, opts.ExcludeProjects)
 	members, err := s.loadAllProjectMembers(ctx)
 	if err != nil {
 		return nil, err
@@ -170,6 +194,9 @@ func (s *Store) BackfillLegacyProjectACL(ctx context.Context, apply bool) (*Lega
 		return nil, err
 	}
 	rep := planLegacyACLBackfill(projects, members, teams, teamRefs, marked, !apply)
+	rep.Excluded = len(excludedProjects)
+	rep.ExcludedProjects = excludedProjects
+	rep.UnmatchedExclusions = unmatched
 	rep.GeneratedAt = s.now().UTC().Format(time.RFC3339)
 	if !apply {
 		return rep, nil
@@ -178,6 +205,55 @@ func (s *Store) BackfillLegacyProjectACL(ctx context.Context, apply bool) (*Lega
 		return nil, err
 	}
 	return rep, nil
+}
+
+// excludeLegacyACLProjects splits projects into kept rows and excluded
+// project_uids. Exclusions match project_uid or project_key; duplicate and
+// blank values are ignored. Unmatched values are returned separately so the
+// report can show typo-like exclusions.
+func excludeLegacyACLProjects(projects []legacyACLProject, exclusions []string) (kept []legacyACLProject, excludedUIDs, unmatched []string) {
+	kept = []legacyACLProject{}
+	excludedUIDs = []string{}
+	unmatched = []string{}
+	tokens := make([]string, 0, len(exclusions))
+	seen := map[string]bool{}
+	for _, raw := range exclusions {
+		token := strings.TrimSpace(raw)
+		if token == "" || seen[token] {
+			continue
+		}
+		seen[token] = true
+		tokens = append(tokens, token)
+	}
+	if len(tokens) == 0 {
+		return projects, excludedUIDs, unmatched
+	}
+	matched := map[string]bool{}
+	excludedSet := map[string]bool{}
+	for _, p := range projects {
+		uidMatch := seen[p.UID]
+		keyMatch := p.Key != "" && seen[p.Key]
+		if !uidMatch && !keyMatch {
+			kept = append(kept, p)
+			continue
+		}
+		if uidMatch {
+			matched[p.UID] = true
+		}
+		if keyMatch {
+			matched[p.Key] = true
+		}
+		if !excludedSet[p.UID] {
+			excludedSet[p.UID] = true
+			excludedUIDs = append(excludedUIDs, p.UID)
+		}
+	}
+	for _, token := range tokens {
+		if !matched[token] {
+			unmatched = append(unmatched, token)
+		}
+	}
+	return kept, excludedUIDs, unmatched
 }
 
 func (s *Store) loadLegacyACLProjects(ctx context.Context) ([]legacyACLProject, error) {

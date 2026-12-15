@@ -743,7 +743,16 @@ func (s *Store) ListProjectsForCaller(ctx context.Context, c Caller, ownerScope,
 	if limit <= 0 || limit > 200 {
 		limit = 100
 	}
-	teams := s.expandTeamRefs(ctx, c.TeamUID)
+	teams := []string{}
+	seenTeams := map[string]bool{}
+	for _, ref := range c.teamRefs() {
+		for _, team := range s.expandTeamRefs(ctx, ref) {
+			if !seenTeams[team] {
+				seenTeams[team] = true
+				teams = append(teams, team)
+			}
+		}
+	}
 	q := "SELECT " + projectColumns + " FROM projects WHERE ("
 	args := []any{}
 	if c.ActorID != "" {

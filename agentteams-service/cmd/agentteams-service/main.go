@@ -562,6 +562,12 @@ func run(args []string) int {
 				taskHandler := &task.Handler{Store: taskStore, Log: lg.With("component", "task"), ACL: task.NewACLEvaluator(taskStore), ProtocolEnforce: cfg.ProtocolEnforce}
 				taskHandler.RegisterAt(internalMux, "/internal/v1")
 			}
+			// Controller-facing direct-human project-room invite targets use
+			// the kernel's InternalAuth mount instead of the claims-guarded
+			// module internal mux (the controller projector carries the
+			// shared bearer, timestamp and request id, not HMAC claims).
+			api.Mount("GET "+task.ProjectRoomInvitesPath,
+				internalAuth((&task.ProjectRoomInvitesHandler{Store: taskStore}).ListHTTP()))
 			if pools.Ops != nil {
 				notifyHandler := &notify.Handler{Store: &notify.Store{DB: pools.Ops}, Log: lg.With("component", "notify")}
 				notifyHandler.RegisterAt(internalMux, "/internal/v1")

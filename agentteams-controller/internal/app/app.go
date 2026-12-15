@@ -1008,6 +1008,17 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		ctrl.Log.WithName("app").Info("resource projection disabled: service URL and internal token must both be available",
 			"url_set", projectionURL != "", "token_set", projectionToken != "")
 	}
+
+	// Optional controller → service → Matrix project-room invitation sync for
+	// direct human project ACL members. It shares the resource projector's
+	// service endpoint/token resolution and the controller's existing Matrix
+	// client, and is skipped when either side is unavailable.
+	if projectionURL != "" && projectionToken != "" && a.matrix != nil {
+		inviteSync := server.NewProjectRoomInviteSyncer(a.matrix, projectionURL, projectionToken)
+		if err := a.mgr.Add(inviteSync); err != nil {
+			return fmt.Errorf("setup project room invite sync: %w", err)
+		}
+	}
 	return nil
 }
 

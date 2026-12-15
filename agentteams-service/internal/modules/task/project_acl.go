@@ -241,20 +241,27 @@ func (s *Store) ReplaceProjectACL(ctx context.Context, projectUID string, upd AC
 // between a Human CR, its username and its stable human_uid. Stores without a
 // resources pool (single-schema unit tests) keep the historical behavior.
 func (s *Store) validateACLOwnerHuman(ctx context.Context, upd ACLUpdate) error {
-	owner := strings.TrimSpace(aclOwnerUID(upd.Members))
-	if owner == "" || s.Res == nil {
+	return s.validateHumanPrincipal(ctx, strings.TrimSpace(aclOwnerUID(upd.Members)))
+}
+
+// validateHumanPrincipal reports whether id resolves to a live Human in the
+// resources projection. A nil resources pool (DB-free unit tests) keeps the
+// historical no-op behavior; production handlers always have one.
+func (s *Store) validateHumanPrincipal(ctx context.Context, id string) error {
+	id = strings.TrimSpace(id)
+	if id == "" || s.Res == nil {
 		return nil
 	}
 	var uid, username sql.NullString
 	err := s.Res.QueryRowContext(ctx,
 		`SELECT h.human_uid, h.username FROM humans h LEFT JOIN human_deletions d ON d.human_uid = h.human_uid
 		  WHERE d.human_uid IS NULL AND (h.username = ? OR h.human_uid = ?) LIMIT 1`,
-		owner, owner).Scan(&uid, &username)
+		id, id).Scan(&uid, &username)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrOwnerMustBeHuman
 	}
 	if err != nil {
-		return fmt.Errorf("task: validate acl owner %q: %w", owner, err)
+		return fmt.Errorf("task: validate human principal %q: %w", id, err)
 	}
 	return nil
 }

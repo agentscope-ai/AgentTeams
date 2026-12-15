@@ -11,35 +11,15 @@ func aclFixture() *ProjectACLDetail {
 	}
 }
 
-func TestACLETagDeterministicAndOrderIndependent(t *testing.T) {
+func TestACLETagUsesVersion(t *testing.T) {
 	a := aclFixture()
-	b := aclFixture()
-	b.Members = []ACLMember{{PrincipalUID: "bob", Role: "viewer"}, {PrincipalUID: "alice", Role: "admin"}}
-	b.Teams = []ACLTeam{{TeamUID: "team-b", AccessMode: "ro", WorkspaceScope: "shared"}, {TeamUID: "team-a", AccessMode: "rw"}}
-	if a.ACLETag() != b.ACLETag() {
-		t.Fatalf("ACLETag must not depend on list order: %s != %s", a.ACLETag(), b.ACLETag())
+	if got, want := a.ACLETag(), "acl-3"; got != want {
+		t.Fatalf("ACLETag = %q, want %q", got, want)
 	}
-	if tag := a.ACLETag(); len(tag) != 2+64 || tag[0] != '"' || tag[len(tag)-1] != '"' {
-		t.Fatalf("ACLETag must be a quoted sha256 hex string: %s", tag)
-	}
-}
-
-func TestACLETagChangesWithContent(t *testing.T) {
-	base := aclFixture()
-	other := aclFixture()
-	other.Members[0].Role = "owner"
-	if base.ACLETag() == other.ACLETag() {
-		t.Fatal("ACLETag must change when a member role changes")
-	}
-	other = aclFixture()
-	other.OwnerTeamID = "team-other"
-	if base.ACLETag() == other.ACLETag() {
-		t.Fatal("ACLETag must change when the owner team changes")
-	}
-	other = aclFixture()
-	other.Teams = append(other.Teams, ACLTeam{TeamUID: "team-c", AccessMode: "rw"})
-	if base.ACLETag() == other.ACLETag() {
-		t.Fatal("ACLETag must change when a team is added")
+	next := aclFixture()
+	next.ACLVersion = 4
+	if a.ACLETag() == next.ACLETag() {
+		t.Fatal("ACLETag must change when acl_version changes")
 	}
 }
 
@@ -74,8 +54,8 @@ func TestACLETagMatches(t *testing.T) {
 	if !aclETagMatches("*", tag) {
 		t.Fatal("If-Match * must match an existing ACL")
 	}
-	if !aclETagMatches(tag[1:len(tag)-1], tag) {
-		t.Fatal("unquoted ETag must be accepted for lenient clients")
+	if !aclETagMatches(`"`+tag+`"`, tag) {
+		t.Fatal("quoted ETag must be accepted for lenient clients")
 	}
 	if aclETagMatches(`"deadbeef"`, tag) {
 		t.Fatal("stale ETag must not match")

@@ -2,14 +2,13 @@ package task
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -160,12 +159,10 @@ func aclCanonicalView(ownerType, ownerID, ownerTeamID string, members []ACLMembe
 	return string(raw)
 }
 
-// ACLETag returns the strong content validator for a project ACL. It is
-// derived, not stored: a no-op replace keeps the same value and no migration
-// is needed for the CAS surface.
+// ACLETag returns the design ACL validator: acl-<acl_version>. The version
+// bumps on every accepted ACL replacement, while a no-op leaves it unchanged.
 func (d *ProjectACLDetail) ACLETag() string {
-	sum := sha256.Sum256([]byte(aclCanonicalView(d.OwnerType, d.OwnerID, d.OwnerTeamID, d.Members, d.Teams)))
-	return `"` + hex.EncodeToString(sum[:]) + `"`
+	return "acl-" + strconv.FormatInt(d.ACLVersion, 10)
 }
 
 func normalizeACLETag(v string) string {

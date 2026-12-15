@@ -315,7 +315,7 @@ func (m *ConfigManager) Write(ctx context.Context, worker string, patch map[stri
 		Applied:        runtimeconfig.StateApplied,
 		Snapshot:       snapKey,
 		Unsupported:    unsupported,
-		PendingRestart: restartKeys(writtenKeys),
+		PendingRestart: pendingRestartKeys(surface, writtenKeys),
 	}, nil
 }
 
@@ -373,7 +373,7 @@ func (m *ConfigManager) Rollback(ctx context.Context, worker, rev string) (runti
 		Rev:            revOf(payload),
 		Applied:        runtimeconfig.StateApplied,
 		Snapshot:       newSnapKey,
-		PendingRestart: changedKeys(m.adapter.Surface(), currentDoc, restored),
+		PendingRestart: pendingRestartKeys(m.adapter.Surface(), changedKeys(m.adapter.Surface(), currentDoc, restored)),
 	}, nil
 }
 
@@ -935,6 +935,19 @@ func cloneValue(v any) any {
 	default:
 		return v
 	}
+}
+
+// pendingRestartKeys keeps only written/changed keys whose declared apply
+// kind is restart. Pi next-turn fields are consumed by the bridge's renderer
+// and idle room recycle, so reporting them as pendingRestart would be wrong.
+func pendingRestartKeys(surface runtimeconfig.Surface, keys []string) []string {
+	out := make([]string, 0, len(keys))
+	for _, key := range keys {
+		if field, ok := surface.Field(key); ok && field.Applies == runtimeconfig.AppliesRestart {
+			out = append(out, key)
+		}
+	}
+	return restartKeys(out)
 }
 
 // restartKeys normalizes a written-key list into the pendingRestart contract.

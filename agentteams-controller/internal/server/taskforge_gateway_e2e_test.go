@@ -499,6 +499,103 @@ func TestTaskForgeGatewayE2E_HumanL1Claims(t *testing.T) {
 	}
 }
 
+// TestTaskForgeGatewayE2E_CheckpointWrites pins the controller checkpoint
+// role gate: L2 humans (owner/admin/reviewer/contributor) and team leaders
+// may create/restore checkpoints and reach the service, where the task's
+// project ACL decides membership; workers stay denied at the controller.
+func TestTaskForgeGatewayE2E_CheckpointWrites(t *testing.T) {
+	cases := []struct {
+		name      string
+		id        *authpkg.CallerIdentity
+		allow     bool
+		wantActor taskforge.ActorType
+	}{
+		{
+			name: "human L2",
+			id: &authpkg.CallerIdentity{
+				MatrixUserID: "@pf-own:matrix.local", Username: "pf-own",
+				Role: authpkg.RoleHuman, Teams: []string{"team-a"},
+			},
+			allow: true, wantActor: taskforge.ActorHuman,
+		},
+		{
+			name: "team leader",
+			id: &authpkg.CallerIdentity{
+				Username: "pf-lead", Role: authpkg.RoleTeamLeader, Team: "team-a",
+			},
+			allow: true, wantActor: taskforge.ActorLeader,
+		},
+		{
+			name: "worker",
+			id: &authpkg.CallerIdentity{
+				Username: "pf-work", Role: authpkg.RoleWorker, Team: "team-a",
+			},
+			allow: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stub, up := newStubTaskForge(t)
+			client, err := taskforge.NewClient(up.URL, e2eClaimsSecret)
+			if err != nil {
+				t.Fatalf("client: %v", err)
+			}
+			client.Token = "tf-token"
+			gw := taskforge.NewGateway(client)
+			k8s := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).Build()
+			mw := authpkg.NewMiddleware(&internalStaticAuth{token: "public-token", id: tc.id}, nil, authpkg.NewAuthorizer(), k8s, "default")
+			srv := NewHTTPServer(":0", ServerDeps{
+				Client: k8s, Namespace: "default", KubeMode: "embedded",
+				AuthMw: mw, TaskForgeGateway: gw, TaskForgeTaskListCutover: true,
+				TaskForgeRoutesCutover:  true,
+				TaskForgeClaimsAudience: "agentteams-service",
+			})
+			ts := httptest.NewServer(srv.Mux)
+			defer ts.Close()
+
+			if !tc.allow {
+				before := stub.calls.Load()
+				resp, body := e2eDo(t, ts, http.MethodPost, "/api/v1/tasks/t1/checkpoints", strings.NewReader(`{"kind":"manual","name":"cp"}`), map[string]string{"token": "1"})
+				if resp.StatusCode != http.StatusForbidden {
+					t.Fatalf("status = %d body=%s", resp.StatusCode, body)
+				}
+				if stub.calls.Load() != before {
+					t.Fatal("denied checkpoint write reached upstream")
+				}
+				return
+			}
+
+			resp, body := e2eDo(t, ts, http.MethodPost, "/api/v1/tasks/t1/checkpoints", strings.NewReader(`{"kind":"manual","name":"cp"}`), map[string]string{"token": "1"})
+			if resp.StatusCode != http.StatusCreated {
+				t.Fatalf("create status = %d body=%s", resp.StatusCode, body)
+			}
+			stub.mu.Lock()
+			path, hdr, sigOK := stub.path, stub.headers.Clone(), stub.sigOK
+			stub.mu.Unlock()
+			if path != "/internal/v1/tasks/t1/checkpoints" {
+				t.Fatalf("create upstream path = %q", path)
+			}
+			if got := hdr.Get("X-Atf-Actor-Type"); got != string(tc.wantActor) {
+				t.Fatalf("actor type = %q, want %s", got, tc.wantActor)
+			}
+			if !sigOK {
+				t.Fatal("claims signature not verified")
+			}
+
+			resp, body = e2eDo(t, ts, http.MethodPost, "/api/v1/tasks/t1/checkpoints/cp-1:restore", strings.NewReader(`{"dry_run":true}`), map[string]string{"token": "1"})
+			if resp.StatusCode != http.StatusCreated {
+				t.Fatalf("restore status = %d body=%s", resp.StatusCode, body)
+			}
+			stub.mu.Lock()
+			path = stub.path
+			stub.mu.Unlock()
+			if path != "/internal/v1/tasks/t1/checkpoints/cp-1:restore" {
+				t.Fatalf("restore upstream path = %q", path)
+			}
+		})
+	}
+}
+
 // TestTaskForgeGatewayE2E_LegacyImportPreCutover pins the pre-cutover
 // migration entry: POST /api/v1/imports/legacy must be reachable when the
 // routes cutover flag is off (import -> room/ACL backfill -> cutover), while

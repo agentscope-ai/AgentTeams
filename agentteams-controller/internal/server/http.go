@@ -94,22 +94,11 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 		coordinationCancel: coordinationCancel,
 		server: &http.Server{
 			Addr: addr,
-			// Bound the request lifecycle: this mux serves no server-sent
-			// streams (verified: text/event-stream appears only in the
-			// outbound gateway probes), so plain timeouts are safe. The
-			// generous read/write values leave room for the file upload
-			// endpoints (/api/v1/packages, /api/v1/skills) and the
-			// synchronous provisioning steps that wait on gateway key-auth
-			// propagation.
+			// Absolute body and write deadlines also cap large transfers and
+			// synchronous provisioning. Bound headers and idle connections only.
 			ReadHeaderTimeout: 10 * time.Second,
-			ReadTimeout:       2 * time.Minute,
-			WriteTimeout:      2 * time.Minute,
 			IdleTimeout:       5 * time.Minute,
-			// The recovery middleware wraps the metrics wrapper so a panic
-			// anywhere in the request chain becomes a 500 instead of killing
-			// the whole controller process (REST API + every reconciler +
-			// the embedded kine endpoint die together otherwise).
-			Handler: withPanicRecovery(withControllerHTTPMetrics(mux)),
+			Handler:           withControllerHTTPMetrics(mux),
 		},
 	}
 
@@ -697,25 +686,25 @@ func (s *HTTPServer) Shutdown(ctx context.Context) error {
 	return s.server.Shutdown(ctx)
 }
 
-// withPanicRecovery converts a handler panic into a 500 response instead of
-// letting it escape and take down the process. Without it, any single
-// panicking request kills the entire controller (the REST API, every
-// reconciler, and the embedded kine/etcd endpoint) at once, dropping every
-// managed Worker until the next restart.
-func withPanicRecovery(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer func() {
-			if rec := recover(); rec != nil {
-				log.Log.WithName("http-server").Error(
-					fmt.Errorf("recovered from panic in request handler: %v", rec),
-					"method", r.Method, "path", r.URL.Path,
-					"stack", string(debug.Stack()),
-				)
-				http.Error(w, "internal server error", http.StatusInternalServerError)
-			}
-		}()
-		next.ServeHTTP(w, r)
-	})
+// net/http already recovers handler panics. Log them with request context
+// and send a 500 only while we can still replace the response.
+func recoverHandlerPanic(w *statusRecorder, r *http.Request) {
+	rec := recover()
+	if rec == nil {
+		return
+	}
+	if rec == http.ErrAbortHandler {
+		panic(rec)
+	}
+	log.Log.WithName("http-server").Error(
+		fmt.Errorf("panic of type %T", rec), "request handler panicked",
+		"method", r.Method, "route", routePattern(r), "stack", string(debug.Stack()),
+	)
+	if w.committed {
+		panic(http.ErrAbortHandler)
+	}
+	clear(w.Header())
+	http.Error(w, "internal server error", http.StatusInternalServerError)
 }
 
 // specViewETag applies the ETag/304 middleware to a worker list handler

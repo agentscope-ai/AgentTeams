@@ -527,14 +527,12 @@ func (p *Provisioner) ProvisionWorker(ctx context.Context, req WorkerProvisionRe
 		return nil, fmt.Errorf("gateway consumer creation failed: %w", err)
 	}
 	if consumerResult.APIKey != "" && consumerResult.APIKey != creds.GatewayKey {
-		creds.GatewayKey = consumerResult.APIKey
-		if err := p.creds.Save(ctx, credentialName, creds); err != nil {
-			// A silent failure here would leave the on-disk credential with the
-			// pre-rotation gateway key: the next reconcile or container restart
-			// hands the Worker the stale key and its LLM calls 401 until a
-			// human intervenes.
-			logger.Error(err, "failed to persist rotated gateway key (non-fatal); Worker may present the stale key until the next successful reconcile", "name", workerName, "consumer", consumerName)
+		rotated := *creds
+		rotated.GatewayKey = consumerResult.APIKey
+		if err := p.creds.Save(ctx, credentialName, &rotated); err != nil {
+			return nil, fmt.Errorf("persist rotated gateway key for %s: %w", consumerName, err)
 		}
+		creds = &rotated
 	}
 
 	if err := p.gateway.AuthorizeAIRoutes(ctx, consumerName, ""); err != nil {
@@ -1686,12 +1684,12 @@ func (p *Provisioner) ProvisionManager(ctx context.Context, req ManagerProvision
 		return nil, fmt.Errorf("gateway consumer creation failed: %w", err)
 	}
 	if consumerResult.APIKey != "" && consumerResult.APIKey != creds.GatewayKey {
-		creds.GatewayKey = consumerResult.APIKey
-		if err := p.creds.Save(ctx, managerName, creds); err != nil {
-			// See the Worker-side twin above: persisting the rotated key must
-			// not fail silently or the Manager keeps presenting the stale key.
-			logger.Error(err, "failed to persist rotated gateway key (non-fatal); Manager may present the stale key until the next successful reconcile", "name", managerName, "consumer", consumerName)
+		rotated := *creds
+		rotated.GatewayKey = consumerResult.APIKey
+		if err := p.creds.Save(ctx, managerName, &rotated); err != nil {
+			return nil, fmt.Errorf("persist rotated gateway key for %s: %w", consumerName, err)
 		}
+		creds = &rotated
 	}
 
 	if err := p.gateway.AuthorizeAIRoutes(ctx, consumerName, ""); err != nil {

@@ -20,6 +20,7 @@ var Routes = []Route{
 	{Method: "PUT", Pattern: "/api/v1/workers/{name}"},
 	{Method: "DELETE", Pattern: "/api/v1/workers/{name}"},
 	{Method: "POST", Pattern: "/internal/v1/workers/status"},
+	{Method: "POST", Pattern: "/internal/v1/resources/import"},
 	{Method: "GET", Pattern: "/api/v1/teams"},
 	{Method: "GET", Pattern: "/api/v1/teams/{name}"},
 	{Method: "POST", Pattern: "/api/v1/teams"},

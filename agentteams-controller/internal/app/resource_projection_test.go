@@ -14,10 +14,16 @@ func TestResourceProjectionTarget(t *testing.T) {
 		wantToken string
 	}{
 		{
-			name:      "dedicated service pair wins",
-			cfg:       &config.Config{ServiceURL: " http://service:8080 ", InternalToken: "internal", TaskForgeURL: "http://taskforge:8099", TaskForgeToken: "tf"},
+			name:      "service URL with taskforge service token",
+			cfg:       &config.Config{ServiceURL: " http://service:8080 ", InternalToken: "controller-inbound", TaskForgeURL: "http://taskforge:8099", TaskForgeToken: "service-internal"},
 			wantURL:   "http://service:8080",
-			wantToken: "internal",
+			wantToken: "service-internal",
+		},
+		{
+			name:      "dedicated service fallback uses inbound token",
+			cfg:       &config.Config{ServiceURL: "http://service:8080", InternalToken: "controller-inbound"},
+			wantURL:   "http://service:8080",
+			wantToken: "controller-inbound",
 		},
 		{
 			name:      "taskforge fallback when service pair unset",

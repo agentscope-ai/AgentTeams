@@ -154,9 +154,16 @@ type ListQuery struct {
 	// only tasks without a parent (the board's main-task view).
 	ParentTaskID string
 	// TeamID filters tasks by dispatch team (A1 scope tasks).
-	TeamID    string
-	RootsOnly bool
-	Limit     int
+	TeamID string
+	// SelfActorID/SelfActorType narrow the list to tasks "related to" that
+	// actor (D11, TaskForge Worker list): created by, assigned to, or leased
+	// by the actor. Actor types are matched when the task has one, so a
+	// human/worker id collision cannot widen the list; an empty task actor
+	// type stays compatible with legacy rows.
+	SelfActorID   string
+	SelfActorType string
+	RootsOnly     bool
+	Limit         int
 }
 
 // TransitionOpts are the action-specific inputs of Transition.
@@ -366,6 +373,14 @@ func (s *Store) List(ctx context.Context, q ListQuery) ([]*Task, error) {
 	if q.TeamID != "" {
 		sqlStr += " AND team_id = ?"
 		args = append(args, q.TeamID)
+	}
+	if q.SelfActorID != "" {
+		actorType := strings.TrimSpace(q.SelfActorType)
+		if actorType == "" {
+			actorType = "worker"
+		}
+		sqlStr += " AND ((creator_id = ? AND COALESCE(creator_type,'') IN ('', ?)) OR (assignee_id = ? AND COALESCE(assignee_type,'') IN ('', ?)) OR (lease_holder_id = ? AND COALESCE(lease_holder_type,'') IN ('', ?)))"
+		args = append(args, q.SelfActorID, actorType, q.SelfActorID, actorType, q.SelfActorID, actorType)
 	}
 	if q.RootsOnly {
 		sqlStr += " AND parent_task_id IS NULL"

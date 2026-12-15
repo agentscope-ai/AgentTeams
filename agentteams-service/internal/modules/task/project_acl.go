@@ -54,6 +54,10 @@ var ErrACLPreconditionFailed = errors.New("task: acl precondition failed")
 // effective role is below admin.
 var ErrACLNotAdmin = errors.New("task: not project admin")
 
+// ErrOwnerMustBeHuman marks an ACL owner principal that is absent from the
+// resources Human projection.
+var ErrOwnerMustBeHuman = errors.New("task: project owner must be a human")
+
 // ErrACLCannotManagePeerAdmin marks an admin attempt to change or remove an
 // existing owner/admin row, or to add an owner.
 var ErrACLCannotManagePeerAdmin = errors.New("task: cannot manage peer admin")
@@ -202,6 +206,9 @@ func (s *Store) ReplaceProjectACL(ctx context.Context, projectUID string, upd AC
 	if err := normalizeACLUpdate(&upd); err != nil {
 		return nil, err
 	}
+	if err := s.validateACLOwnerHuman(ctx, upd); err != nil {
+		return nil, err
+	}
 	now := s.now()
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
 		before, err := loadLockedProjectACL(ctx, tx, projectUID)
@@ -227,6 +234,29 @@ func (s *Store) ReplaceProjectACL(ctx context.Context, projectUID string, upd AC
 		return nil, err
 	}
 	return s.GetProjectACLDetail(ctx, projectUID)
+}
+
+// validateACLOwnerHuman enforces the design rule that a project owner is a
+// Human principal. The resources projection is the only authoritative link
+// between a Human CR, its username and its stable human_uid. Stores without a
+// resources pool (single-schema unit tests) keep the historical behavior.
+func (s *Store) validateACLOwnerHuman(ctx context.Context, upd ACLUpdate) error {
+	owner := strings.TrimSpace(aclOwnerUID(upd.Members))
+	if owner == "" || s.Res == nil {
+		return nil
+	}
+	var uid, username sql.NullString
+	err := s.Res.QueryRowContext(ctx,
+		`SELECT h.human_uid, h.username FROM humans h LEFT JOIN human_deletions d ON d.human_uid = h.human_uid
+		  WHERE d.human_uid IS NULL AND (h.username = ? OR h.human_uid = ?) LIMIT 1`,
+		owner, owner).Scan(&uid, &username)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrOwnerMustBeHuman
+	}
+	if err != nil {
+		return fmt.Errorf("task: validate acl owner %q: %w", owner, err)
+	}
+	return nil
 }
 
 // normalizeACLUpdate canonicalizes member roles and validates both ACL lists.

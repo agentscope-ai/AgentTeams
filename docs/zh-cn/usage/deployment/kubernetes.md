@@ -631,22 +631,23 @@ credentialProvider:
 
 使用 Higress 的部署可在 Dashboard 的管理员头像菜单中修改密码。新密码由 Controller 保存至本次部署的 Kubernetes Secret，后续 Helm 升级会沿用已完成的改密结果。迁移部署时，请随 Matrix 和 Higress 数据一起迁移该凭据 Secret。
 
-先查看差异并继续使用同一份 values 文件：
+已通过 Helm 安装的实例可在源码根目录运行[升级脚本](../../../../install/k8s_upgrade.py)。仅执行 `helm upgrade` 会遗漏已有 CRD 和部分 Agent 镜像。脚本适用于稳定版 Chart、集群内 K8s 后端及组件与 Release 位于同一命名空间的部署。
+
+1. 用 `kubectl config current-context` 确认目标集群，检查 `higress.io` 仓库和权限。需要能更新集群级 CRD、读取 Agent、修改默认 Manager、驱逐 Pod。多个实例共享 CRD 时，先确认各实例兼容。
+2. 备份 Matrix 和对象存储，暂停派单并等待任务结束。脚本检测到 Worker 上报运行中任务时会停止，部分运行时不提供此状态。
+3. 准备 Python 3.9+、PyYAML 6、Helm 3 和 kubectl。将 `VERSION` 设为已发布的 Chart 版本号（不带 `v`）。先预览，确认集群、CRD 和目标镜像后再执行最后一行。
 
 ```bash
 helm repo update
-helm get values agentteams -n agentteams-system
-helm upgrade agentteams higress.io/agentteams \
-  --namespace agentteams-system \
-  --values agentteams-values.yaml \
-  --render-subchart-notes \
-  --wait \
-  --timeout 15m
+python3 install/k8s_upgrade.py --version "$VERSION"
+python3 install/k8s_upgrade.py --version "$VERSION" --apply
 ```
 
-不要只依赖临时的 `--set` 历史。升级前备份 Matrix 和对象存储数据，并确认新版本的 Chart values、CRD 和镜像兼容性。
+非默认部署可加 `-n 命名空间 --release 实例名`。脚本在新版 Chart 默认值上合并原 Release 保存的用户配置，再应用可选的 `-f overrides.yaml`。注意检查 `global.imageTag` 和各组件固定的 tag。如果希望恢复跟随 Chart 版本，可在覆盖文件中将相应 tag 设为空字符串。
 
-修改 `manager.runtime`、`manager.image` 或关键 Manager 配置可能重建 Manager Pod。应在没有进行中任务时操作。
+加上 `--apply` 后，脚本将配置备份到仅当前用户可访问的 `~/agentteams-backup-*` 目录（含敏感信息），校验并更新 AgentTeams 自身的 CRD，然后用同一个包升级 Helm。仅当默认 Manager 的运行时不变且镜像与原 Helm 默认值一致时才会更新它。脚本逐个驱逐镜像过期的本地 Worker Pod，等待目标镜像就绪后继续。已指定镜像、休眠、停止及外部托管的 Worker 会跳过。未指定镜像的休眠 Worker 下次启动时使用新的默认镜像。
+
+失败后请暂停派单，检查 Release 和 Pod。使用相同目标版本及覆盖文件，加 `--previous 原备份目录` 可重试部分完成的升级。Helm 回滚无法恢复 CRD 或 Manager 的修改，恢复前请核对备份。恢复派单前验证 Matrix 消息收发和一次任务执行。
 
 ## 13. 卸载
 

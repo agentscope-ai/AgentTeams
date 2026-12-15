@@ -641,22 +641,23 @@ There is no generic default `credentialProvider` image. It must implement the te
 
 ## 12. Upgrade
 
-Review the current values and continue using the same values file:
+For an existing Helm release, use [the upgrade script](../../../install/k8s_upgrade.py) from the source checkout. A plain `helm upgrade` leaves existing CRDs and agent images behind. This path targets stable chart releases with the in-cluster Kubernetes backend and a single release namespace.
+
+1. Check `kubectl config current-context`, the `higress.io` Helm repository and your permissions to apply cluster-wide CRDs, read agents, patch the default Manager and create Pod evictions. Coordinate schema changes with all releases sharing the cluster.
+2. Back up Matrix and object storage. Pause dispatch and wait for active tasks to finish. The script blocks on reported Worker activity. Some runtimes do not report it.
+3. Use Python 3.9+ with PyYAML 6, Helm 3 and kubectl. Set `VERSION` to the published chart version without `v`. Run the preview, then run the last line only after checking the context, CRDs and target images.
 
 ```bash
 helm repo update
-helm get values agentteams -n agentteams-system
-helm upgrade agentteams higress.io/agentteams \
-  --namespace agentteams-system \
-  --values agentteams-values.yaml \
-  --render-subchart-notes \
-  --wait \
-  --timeout 15m
+python3 install/k8s_upgrade.py --version "$VERSION"
+python3 install/k8s_upgrade.py --version "$VERSION" --apply
 ```
 
-Do not rely only on temporary `--set` history. Back up Matrix and object storage data before upgrading, and review compatibility for new chart values, CRDs, and images.
+Use `-n NAMESPACE --release NAME` for other releases. The script layers the release's saved user values over new chart defaults. Supply `-f overrides.yaml` to override them. Check for pinned tags, including `global.imageTag` and component tags. To resume tracking chart versions, clear the relevant tag with an empty string.
 
-Changing `manager.runtime`, `manager.image`, or other critical Manager configuration can recreate the Manager Pod. Make these changes only when no tasks are running.
+With `--apply`, the script saves configuration under a private `~/agentteams-backup-*` directory (contains secrets), validates and applies only AgentTeams CRDs, then upgrades Helm from the same package. It updates the default Manager only if its runtime is unchanged and its image matches the previous Helm default. It evicts outdated local Worker Pods one by one, waiting for the expected image and readiness. Workers with explicit images, sleeping or stopped Workers, and external agents are skipped. Unpinned sleeping Workers use the new defaults on next start.
+
+On failure, stop dispatch until you inspect the release and Pods. To retry a partial upgrade, pass `--previous /path/to/original-backup` with the same target and overrides. Helm rollback alone cannot revert CRDs or Manager edits. Review the saved configuration before restoring anything. Verify a Matrix exchange and a task before resuming dispatch.
 
 ## 13. Uninstall
 

@@ -309,9 +309,12 @@ and `gateway.publicURL` requirements remain the same.
 
 **Upgrade**
 
+From the source checkout, set `VERSION` to the published chart version without `v`. [Check prerequisites and backups](docs/usage/deployment/kubernetes.md#12-upgrade), drain tasks and review the preview before running the last command.
+
 ```bash
 helm repo update
-helm upgrade agentteams higress.io/agentteams -n agentteams-system --reuse-values
+python3 install/k8s_upgrade.py --version "$VERSION"
+python3 install/k8s_upgrade.py --version "$VERSION" --apply
 ```
 
 **Uninstall**

@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - 'helm/**'
+      - 'install/k8s_upgrade.py'
+      - 'tests/test-k8s-upgrade.py'
       - 'install/agentteams-dashboard-tests.sh'
       - 'install/test*install*'
       - 'install/agentteams-apply.sh'
@@ -248,6 +250,9 @@ jobs:
 
       - name: Lint
         run: helm lint helm/agentteams/
+
+      - name: Check Kubernetes upgrade and rendered image defaults
+        run: python3 tests/test-k8s-upgrade.py -v
 
       - name: Template dry-run
         run: |

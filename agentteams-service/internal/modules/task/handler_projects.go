@@ -607,7 +607,7 @@ func (h *Handler) putProjectRoom(w http.ResponseWriter, r *http.Request) {
 		writeTaskError(w, err)
 		return
 	}
-	if err := h.authorizeProject(r.Context(), r, p.UID, true); err != nil {
+	if err := h.authorizeProjectAdmin(r.Context(), p.UID, CallerFromRequest(r)); err != nil {
 		writeTaskError(w, err)
 		return
 	}
@@ -638,7 +638,7 @@ func (h *Handler) deleteProjectRoom(w http.ResponseWriter, r *http.Request) {
 		writeTaskError(w, err)
 		return
 	}
-	if err := h.authorizeProject(r.Context(), r, p.UID, true); err != nil {
+	if err := h.authorizeProjectAdmin(r.Context(), p.UID, CallerFromRequest(r)); err != nil {
 		writeTaskError(w, err)
 		return
 	}
@@ -671,7 +671,7 @@ func (h *Handler) projectAction(w http.ResponseWriter, r *http.Request, action s
 	}
 	uid := r.PathValue("uid")
 	switch action {
-	case "pause", "resume", "complete", "cancel":
+	case "pause", "resume", "complete", "cancel", "replan":
 		// Project-level lifecycle transitions are owner/admin only; generic
 		// project write (reviewer/contributor/team rw) is not sufficient.
 		err = h.authorizeProjectAdmin(r.Context(), uid, CallerFromRequest(r))

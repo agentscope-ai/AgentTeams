@@ -260,6 +260,16 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	caller := CallerFromRequest(r)
+	// D11 (TaskForge Worker read range): a Worker's task list is only "自己
+	// 相关" tasks, even with a project/team filter. The design also asks for
+	// project summary counts, but fixes no response shape for them; this
+	// list narrows the rows only and leaves the summary contract as a
+	// tracked design gap rather than inventing field names.
+	workerList := caller.ActorType == "worker"
+	if workerList && caller.ActorID == "" {
+		writeTaskError(w, ErrForbidden)
+		return
+	}
 	filterByTaskACL := false
 	if h.ACL != nil {
 		projectUID := projectFilter
@@ -295,7 +305,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	if v := r.URL.Query().Get("roots_only"); v == "1" || v == "true" {
 		rootsOnly = true
 	}
-	list, err := h.Store.List(r.Context(), ListQuery{
+	query := ListQuery{
 		ProjectUID:   projectFilter,
 		Status:       State(r.URL.Query().Get("status")),
 		AssigneeID:   r.URL.Query().Get("assignee_id"),
@@ -303,10 +313,24 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 		TeamID:       r.URL.Query().Get("team_id"),
 		RootsOnly:    rootsOnly,
 		Limit:        limit,
-	})
+	}
+	if workerList {
+		query.SelfActorID = caller.ActorID
+		query.SelfActorType = caller.ActorType
+	}
+	list, err := h.Store.List(r.Context(), query)
 	if err != nil {
 		writeTaskError(w, err)
 		return
+	}
+	if workerList {
+		filtered := make([]*Task, 0, len(list))
+		for _, t := range list {
+			if taskRelatedToActor(t, caller.ActorType, caller.ActorID) {
+				filtered = append(filtered, t)
+			}
+		}
+		list = filtered
 	}
 	if filterByTaskACL && h.ACL != nil {
 		filtered := make([]*Task, 0, len(list))
@@ -322,6 +346,22 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 		out = append(out, toView(t))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"tasks": out})
+}
+
+// taskRelatedToActor reports whether the task is "self-related" for the D11
+// Worker list: the principal created it, is its assignee, or currently holds
+// its lease. Actor types are matched when the task has one (legacy rows with
+// an empty type stay visible) so a human/worker id collision cannot widen the
+// list. on_behalf_of is audit-only (D130) and tasks have no such column, so
+// it is not part of the relation.
+func taskRelatedToActor(t *Task, actorType, actorID string) bool {
+	if t == nil || actorID == "" {
+		return false
+	}
+	typeMatches := func(got string) bool { return got == "" || got == actorType }
+	return (t.CreatorID == actorID && typeMatches(t.CreatorType)) ||
+		(t.AssigneeID == actorID && typeMatches(t.AssigneeType)) ||
+		(t.LeaseHolderID == actorID && typeMatches(t.LeaseHolderType))
 }
 
 func (h *Handler) get(w http.ResponseWriter, r *http.Request) {

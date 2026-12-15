@@ -445,6 +445,19 @@ func EffectiveRole(acl *ProjectACL, c Caller) string {
 	return best
 }
 
+// isTeamLeaderActor reports whether the authenticated caller carries the Team
+// Leader actor role. The controller's signed claims use "leader"; legacy and
+// test claim shapes use the hyphen/underscore spellings. All three name the
+// design's "lead" capability, which is distinct from a project ACL role.
+func isTeamLeaderActor(c Caller) bool {
+	switch strings.ToLower(strings.TrimSpace(c.ActorType)) {
+	case "leader", "team-leader", "team_leader":
+		return true
+	default:
+		return false
+	}
+}
+
 // AuthorizeTask resolves access to a task: project tasks go through the
 // project ACL; project-less (scope) tasks resolve on their own scope
 // (A1, 13/30 §3). A denied scope task is hidden (ErrNotFound → 404) so
@@ -455,11 +468,15 @@ func EffectiveRole(acl *ProjectACL, c Caller) string {
 // storage detail of the create contract - so their access follows the
 // task's own scope fields (A1 semantics); a denial hides the task (404).
 func (e *ACLEvaluator) AuthorizeTask(ctx context.Context, t *Task, c Caller, write bool) error {
+	if write {
+		_, err := e.authorizeTaskWriteRole(ctx, t, c)
+		return err
+	}
 	// D11 (15:188, TaskForge Worker detail): a Worker may read its own
 	// self-related tasks (created by, assigned to, or leased by the Worker)
 	// even without a project ACL grant. This exception is read-only; writes
 	// still go through the project ACL below, and unrelated tasks stay hidden.
-	if !write && c.ActorType == "worker" && taskRelatedToActor(t, c.ActorType, c.ActorID) {
+	if c.ActorType == "worker" && taskRelatedToActor(t, c.ActorType, c.ActorID) {
 		return nil
 	}
 	if t.ProjectUID != "" {
@@ -484,6 +501,46 @@ func (e *ACLEvaluator) AuthorizeTask(ctx context.Context, t *Task, c Caller, wri
 		return ErrACLHidden
 	}
 	return ErrForbidden
+}
+
+// authorizeTaskWriteRole applies the task write gate used by the task action
+// routes and returns the caller's canonical effective project role from the
+// same ACL snapshot. A scope/global task has no project ACL role and reports
+// "scope"; the system actor reports "system". Hidden/forbidden errors match
+// AuthorizeTask.
+func (e *ACLEvaluator) authorizeTaskWriteRole(ctx context.Context, t *Task, c Caller) (string, error) {
+	if t.ProjectUID != "" {
+		acl, err := e.Store.LoadProjectACL(ctx, t.ProjectUID)
+		if err != nil {
+			return "", err
+		}
+		if acl.OwnerScope != "global" {
+			if err := e.authorizeACL(acl, c, true); err != nil {
+				return "", err
+			}
+			if c.IsAdmin() {
+				return "system", nil
+			}
+			return EffectiveRole(acl, c), nil
+		}
+		// Global-scope container: fall through to the scope decision below.
+	}
+	if got := EvaluateScope(t, c); got >= AccessWrite {
+		if c.IsAdmin() {
+			return "system", nil
+		}
+		return "scope", nil
+	} else if got == AccessNone {
+		return "", ErrACLHidden
+	}
+	return "", ErrForbidden
+}
+
+// AuthorizeTaskRole is the action-role companion of AuthorizeTask: it applies
+// the same write gate and returns the canonical effective project role
+// ("owner"/"admin"/"reviewer"/"contributor"/"reader", "system", or "scope").
+func (e *ACLEvaluator) AuthorizeTaskRole(ctx context.Context, t *Task, c Caller) (string, error) {
+	return e.authorizeTaskWriteRole(ctx, t, c)
 }
 
 // authorizeACL applies the loaded project ACL rows to the caller.
@@ -662,5 +719,51 @@ func (h *Handler) authorizeProjectAdmin(ctx context.Context, projectUID string, 
 		return ErrACLHidden
 	default:
 		return ErrForbidden
+	}
+}
+
+// authorizeTaskActionRole enforces the A5 task-action role matrix on top of
+// the task write gate. AuthorizeTaskRole keeps the existing hidden-404 /
+// forbidden semantics (non-members hidden, read-only or weak members 403)
+// and returns the canonical project role; this helper then accepts the
+// action's explicit project roles, the system actor, a Team Leader actor
+// whose write grant was already established, and scope/global tasks whose
+// access is resolved by the task scope instead of a project ACL.
+func (h *Handler) authorizeTaskActionRole(ctx context.Context, r *http.Request, taskID string, roles ...string) error {
+	if h.ACL == nil {
+		return nil
+	}
+	c := CallerFromRequest(r)
+	t, err := h.Store.Get(ctx, taskID)
+	if err != nil {
+		return err
+	}
+	role, err := h.ACL.AuthorizeTaskRole(ctx, t, c)
+	if err != nil {
+		return err
+	}
+	if role == "system" || role == "scope" {
+		return nil
+	}
+	for _, allowed := range roles {
+		if role == allowed {
+			return nil
+		}
+	}
+	if isTeamLeaderActor(c) {
+		return nil
+	}
+	return ErrForbidden
+}
+
+// authorizeTaskAction applies the action-role gate to transition routes:
+// accept/reject are review actions and require a review role, while every
+// other task action keeps the existing project write gate unchanged.
+func (h *Handler) authorizeTaskAction(ctx context.Context, r *http.Request, taskID string, action Action) error {
+	switch action {
+	case ActionAccept, ActionReject:
+		return h.authorizeTaskActionRole(ctx, r, taskID, "owner", "admin", "reviewer")
+	default:
+		return h.authorizeTask(ctx, r, taskID, true)
 	}
 }

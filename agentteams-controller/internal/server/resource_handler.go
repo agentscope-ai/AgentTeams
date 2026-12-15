@@ -996,30 +996,30 @@ func (h *ResourceHandler) GetTeam(w http.ResponseWriter, r *http.Request) {
 		}
 		response.Members = append(response.Members, view)
 	}
-	var externalAgents v1beta1.ExternalAgentList
-	if err := h.client.List(r.Context(), &externalAgents, client.InNamespace(h.namespace)); err != nil {
+	// Roster visibility follows the owner Human's current team membership
+	// (delegated scope applied), not Team.spec.externalAgentMembers: the
+	// optional list is only a display hint and never gates assignment or
+	// visibility. Other teams' users only see their own team's roster.
+	explicitRoles := map[string]string{}
+	for _, member := range team.Spec.ExternalAgentMembers {
+		explicitRoles[member.Name] = member.Role
+	}
+	teamAgents, err := externalAgentsForTeam(r.Context(), h.referenceReader(), h.namespace, team.Name)
+	if err != nil {
 		writeK8sError(w, "get team external members", err)
 		return
 	}
-	externalByName := make(map[string]*v1beta1.ExternalAgent, len(externalAgents.Items))
-	for i := range externalAgents.Items {
-		externalByName[externalAgents.Items[i].Name] = &externalAgents.Items[i]
-	}
-	for _, member := range team.Spec.ExternalAgentMembers {
-		role := member.Role
-		if role == "" {
-			role = v1beta1.ExternalAgentRoleAssistant
+	for i := range teamAgents {
+		agent := &teamAgents[i]
+		role := effectiveExternalMemberRole(agent, explicitRoles[agent.Name])
+		view := TeamMemberView{Name: agent.Name, Role: role, Kind: "external", Phase: "Pending", BindingStatus: v1beta1.ExternalAgentStatusUnbound}
+		view.MatrixUserID = agent.Status.MatrixUserID
+		view.OwnerHuman = agent.Spec.OwnerHuman
+		if agent.Status.Status != "" {
+			view.BindingStatus = agent.Status.Status
 		}
-		view := TeamMemberView{Name: member.Name, Role: role, Kind: "external", Phase: "Pending", BindingStatus: v1beta1.ExternalAgentStatusUnbound}
-		if agent := externalByName[member.Name]; agent != nil {
-			view.MatrixUserID = agent.Status.MatrixUserID
-			view.OwnerHuman = agent.Spec.OwnerHuman
-			if agent.Status.Status != "" {
-				view.BindingStatus = agent.Status.Status
-			}
-			if agent.Status.Status == v1beta1.ExternalAgentStatusBound {
-				view.Phase = "Running"
-			}
+		if agent.Status.Status == v1beta1.ExternalAgentStatusBound {
+			view.Phase = "Running"
 		}
 		response.Members = append(response.Members, view)
 	}
@@ -2589,11 +2589,12 @@ func (h *ResourceHandler) validateTeamWorkerMembers(ctx context.Context, teamNam
 	return nil
 }
 
-// validateTeamExternalAgentMembers validates Team.Spec.ExternalAgentMembers
-// references at the API edge (the TeamReconciler repeats the checks for
-// out-of-band CR edits): names are unique, do not collide with workers, and
-// the referenced ExternalAgent exists, is not deleting, and declares this
-// Team in spec.team.
+// validateTeamExternalAgentMembers validates the optional
+// Team.Spec.ExternalAgentMembers roster at the API edge (the TeamReconciler
+// repeats the checks for out-of-band CR edits): names are unique, do not
+// collide with workers, and the referenced ExternalAgent exists, is not
+// deleting, and its owner Human currently belongs to this Team. This list is
+// display/roster metadata only; it does not gate assignment or room access.
 func (h *ResourceHandler) validateTeamExternalAgentMembers(ctx context.Context, teamName string, members []v1beta1.TeamExternalAgentRef, workers []v1beta1.TeamWorkerRef) error {
 	workerNames := make(map[string]struct{}, len(workers))
 	for _, ref := range workers {
@@ -2629,11 +2630,25 @@ func (h *ResourceHandler) validateTeamExternalAgentMembers(ctx context.Context, 
 		if !agent.DeletionTimestamp.IsZero() {
 			return fmt.Errorf("referenced ExternalAgent %s is being deleted", ref.Name)
 		}
-		if agent.Spec.Team != teamName {
-			return fmt.Errorf("referenced ExternalAgent %s belongs to team %q, not %q", ref.Name, agent.Spec.Team, teamName)
-		}
 		if strings.TrimSpace(agent.Spec.OwnerHuman) == "" {
 			return fmt.Errorf("referenced ExternalAgent %s has no ownerHuman binding", ref.Name)
+		}
+		// Team CR membership is optional. Explicit roster entries are only
+		// valid when the owner Human currently belongs to this team (with
+		// delegatedTeams applied); spec.team is a legacy hint, not authority.
+		teams, err := authpkg.ExternalAgentTeamScope(ctx, h.referenceReader(), h.namespace, &agent)
+		if err != nil {
+			return fmt.Errorf("referenced ExternalAgent %s owner team scope: %w", ref.Name, err)
+		}
+		ownerMember := false
+		for _, team := range teams {
+			if team == teamName {
+				ownerMember = true
+				break
+			}
+		}
+		if !ownerMember {
+			return fmt.Errorf("referenced ExternalAgent %s owner Human %q is not a member of team %q", ref.Name, agent.Spec.OwnerHuman, teamName)
 		}
 	}
 	return nil

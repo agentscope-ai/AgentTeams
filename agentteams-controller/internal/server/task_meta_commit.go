@@ -360,6 +360,85 @@ func (h *ProjectHandler) GetTaskMeta(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(data)
 }
 
+// validateExternalAgentAssignmentCommit enforces the assignment-authority
+// and external-execution boundaries on a task meta commit. Only the owner H
+// or a Leader of one of H's teams may assign/instruct an ExternalAgent; an
+// external agent itself may only update the meta of a task assigned to it
+// and may never change the assignment. Non-external targets keep the
+// existing rules unchanged.
+func (h *ProjectHandler) validateExternalAgentAssignmentCommit(
+	w http.ResponseWriter,
+	r *http.Request,
+	team string,
+	current map[string]json.RawMessage,
+	next map[string]json.RawMessage,
+) bool {
+	caller := authpkg.CallerFromContext(r.Context())
+	oldTarget := assignmentTargetFromMap(current)
+	newTarget := assignmentTargetFromMap(next)
+	if canonicalAccount(oldTarget) == canonicalAccount(newTarget) {
+		if caller != nil && caller.Role == authpkg.RoleExternalAgent && !externalTaskAssignedTo(oldTarget, caller) {
+			writeError(w, http.StatusForbidden, "external agent may only update a task assigned to it")
+			return false
+		}
+		return true
+	}
+	// Any assignment change is an instruct/assign action. External workers
+	// are execution identities only.
+	if caller != nil && caller.Role == authpkg.RoleExternalAgent {
+		writeError(w, http.StatusForbidden, "external agent may not assign or reassign tasks")
+		return false
+	}
+	reader := client.Reader(h.configReader)
+	if reader == nil {
+		reader = h.client
+	}
+	for _, target := range []string{oldTarget, newTarget} {
+		if strings.TrimSpace(target) == "" {
+			continue
+		}
+		agent, err := externalAgentByRef(r.Context(), reader, h.namespace, target)
+		if err != nil || agent == nil {
+			continue
+		}
+		if !externalAgentAssignableBy(r.Context(), reader, h.namespace, caller, team, agent) {
+			writeError(w, http.StatusForbidden, "only the owner or a Leader of the owner's team may assign this external agent")
+			return false
+		}
+	}
+	return true
+}
+
+func assignmentTargetFromMap(m map[string]json.RawMessage) string {
+	if m == nil {
+		return ""
+	}
+	for _, key := range []string{"assigned_to", "assigned_to_name", "assignee", "assignee_id"} {
+		raw, ok := m[key]
+		if !ok {
+			continue
+		}
+		var target string
+		if json.Unmarshal(raw, &target) == nil && strings.TrimSpace(target) != "" {
+			return strings.TrimSpace(target)
+		}
+	}
+	return ""
+}
+
+func externalTaskAssignedTo(assigned string, caller *authpkg.CallerIdentity) bool {
+	if caller == nil || strings.TrimSpace(assigned) == "" {
+		return false
+	}
+	want := canonicalAccount(assigned)
+	for _, alias := range []string{caller.Username, caller.WorkerName, caller.MatrixUserID} {
+		if alias != "" && canonicalAccount(alias) == want {
+			return true
+		}
+	}
+	return false
+}
+
 // PutTaskMeta conditionally commits a task's full meta.json against the
 // version the caller read (#1471) — or creates it on the first creation
 // (create-if-absent, If-None-Match: *). See the file header for why.
@@ -427,6 +506,9 @@ func (h *ProjectHandler) PutTaskMeta(w http.ResponseWriter, r *http.Request) {
 		if !validateTaskFileIndexCommit(w, nil, body) {
 			return
 		}
+		if !h.validateExternalAgentAssignmentCommit(w, r, strings.TrimSpace(r.URL.Query().Get("team")), nil, asObject) {
+			return
+		}
 		h.putTaskMetaCreateIfAbsent(w, r, taskID, body)
 		return
 	}
@@ -464,6 +546,14 @@ func (h *ProjectHandler) PutTaskMeta(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !h.validateExecutionCommit(w, r, current, body) {
+		return
+	}
+	var currentObj map[string]json.RawMessage
+	if json.Unmarshal(current, &currentObj) != nil {
+		writeError(w, http.StatusForbidden, "task meta is not a readable object")
+		return
+	}
+	if !h.validateExternalAgentAssignmentCommit(w, r, team, currentObj, asObject) {
 		return
 	}
 	// The commit must not drop the status: a task meta without one is not a

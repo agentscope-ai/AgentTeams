@@ -11,6 +11,7 @@ import (
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskforge"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 func taskForgeClaims(c *authpkg.CallerIdentity, r *http.Request, audience string) taskforge.Claims {
@@ -49,8 +50,12 @@ func taskForgeClaims(c *authpkg.CallerIdentity, r *http.Request, audience string
 	if projectUID == "" {
 		projectUID = r.Header.Get("X-Atf-Project")
 	}
+	var teams []string
+	if c.Role == authpkg.RoleExternalAgent && len(c.Teams) > 0 {
+		teams = append([]string(nil), c.Teams...)
+	}
 	return taskforge.Claims{
-		ActorType: actorType, ActorID: actorID, TeamID: teamID,
+		ActorType: actorType, ActorID: actorID, TeamID: teamID, Teams: teams,
 		OnBehalfOf: c.OnBehalfOf,
 		ProjectUID: projectUID, Audience: audience,
 		RequestID: r.Header.Get("X-Request-Id"), TraceID: r.Header.Get("X-Trace-Id"),
@@ -77,11 +82,70 @@ func withTaskForgeClaims(next http.Handler, audience string) http.Handler {
 	})
 }
 
+// guardExternalAgentAssignment wraps TaskForge assignment surfaces
+// (create/assign/reassign/meta commit) so only the owner Human or a Leader
+// of one of the owner's teams can assign or instruct an ExternalAgent. An
+// external caller is forwarded to the service, which independently enforces
+// that it may only execute its own assigned task and can never change the
+// assignment. This is the controller-side half of the authority boundary;
+// Team CR membership is not consulted (room/team scope is derived from the
+// owner Human's live team access).
+func guardExternalAgentAssignment(project *ProjectHandler, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if project == nil || r.Body == nil {
+			next.ServeHTTP(w, r)
+			return
+		}
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+		if err != nil {
+			httputil.WriteError(w, http.StatusRequestEntityTooLarge, "request body too large")
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		var doc map[string]json.RawMessage
+		if len(body) == 0 || json.Unmarshal(body, &doc) != nil {
+			next.ServeHTTP(w, r)
+			return
+		}
+		target := assignmentTargetFromMap(doc)
+		if target == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		reader := client.Reader(project.configReader)
+		if reader == nil {
+			reader = project.client
+		}
+		agent, aerr := externalAgentByRef(r.Context(), reader, project.namespace, target)
+		if aerr != nil || agent == nil {
+			next.ServeHTTP(w, r)
+			return
+		}
+		caller := authpkg.CallerFromContext(r.Context())
+		if caller == nil {
+			httputil.WriteError(w, http.StatusUnauthorized, "invalid or missing bearer token")
+			return
+		}
+		if caller.Role == authpkg.RoleExternalAgent {
+			// Service-side checks reject assignment changes and foreign-task
+			// execution; never treat this controller check as the only gate.
+			next.ServeHTTP(w, r)
+			return
+		}
+		if !externalAgentAssignableBy(r.Context(), reader, project.namespace, caller, caller.Team, agent) {
+			httputil.WriteError(w, http.StatusForbidden, "only the owner or a Leader of the owner's team may assign this external agent")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *taskforge.Gateway, ownsTaskList, ownsLegacy, ownsCreate bool, claimsAudience string, project *ProjectHandler) {
 	if gw == nil {
 		return
 	}
 	h := withTaskForgeClaims(gw.Handler(), claimsAudience)
+	hGuarded := guardExternalAgentAssignment(project, h)
 	id := func(r *http.Request) string { return r.PathValue("id") }
 	name := func(r *http.Request) string { return r.PathValue("name") }
 	reg := func(pattern string, action authpkg.Action, kind string, nameFn authpkg.ResourceNameFunc) {
@@ -221,19 +285,19 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 		// cutover (mirror of the project meta forward above). The legacy
 		// PutTaskMeta registration in http.go is skipped under cutover
 		// (pattern) so the mux never sees both owners of the route.
-		reg("PUT /api/v1/tasks/{id}/meta", authpkg.ActionUpdate, "task", id)
+		mux.Handle("PUT /api/v1/tasks/{id}/meta", mw.RequireAuthz(authpkg.ActionUpdate, "task", id)(hGuarded))
 		// switchover (task/v1 design,): on R1-backend
 		// stacks the protocol CreateTask handler (http.go) owns
 		// POST /api/v1/tasks and writes through the state backend; the
 		// bare service forward below it would assign an opaque id, drop
 		// the provenance headers, and panic the mux if registered twice.
 		if ownsCreate {
-			reg("POST /api/v1/tasks", authpkg.ActionCreate, "task", nil)
+			mux.Handle("POST /api/v1/tasks", mw.RequireAuthz(authpkg.ActionCreate, "task", nil)(hGuarded))
 		}
 		reg("POST /api/v1/tasks/{id}/prepare", authpkg.ActionUpdate, "task", id)
-		reg("POST /api/v1/tasks/{id}/assign", authpkg.ActionUpdate, "task", id)
+		mux.Handle("POST /api/v1/tasks/{id}/assign", mw.RequireAuthz(authpkg.ActionUpdate, "task", id)(hGuarded))
 		reg("POST /api/v1/tasks/{id}/start", authpkg.ActionUpdate, "task", id)
-		reg("POST /api/v1/tasks/{id}/reassign", authpkg.ActionUpdate, "task", id)
+		mux.Handle("POST /api/v1/tasks/{id}/reassign", mw.RequireAuthz(authpkg.ActionUpdate, "task", id)(hGuarded))
 		// workflow/workstream surface (89-op catalog parity). The service
 		// enforces the project ACL and team partition end to end; the
 		// controller gate stays team-level (no controller-side resource lookup

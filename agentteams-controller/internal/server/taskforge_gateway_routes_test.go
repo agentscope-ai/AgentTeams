@@ -176,6 +176,18 @@ func TestTaskForgeClaimsDerivation(t *testing.T) {
 			if tc.caller.Role == authpkg.RoleExternalAgent && got.Human {
 				t.Fatalf("external assistant claims must not carry Human=true")
 			}
+			if tc.caller.Role == authpkg.RoleExternalAgent {
+				if len(got.Teams) != len(tc.caller.Teams) {
+					t.Fatalf("external claims Teams = %v, want %v", got.Teams, tc.caller.Teams)
+				}
+				for i := range got.Teams {
+					if got.Teams[i] != tc.caller.Teams[i] {
+						t.Fatalf("external claims Teams = %v, want %v", got.Teams, tc.caller.Teams)
+					}
+				}
+			} else if len(got.Teams) != 0 {
+				t.Fatalf("non-external claims must not carry Teams: %v", got.Teams)
+			}
 		})
 	}
 }

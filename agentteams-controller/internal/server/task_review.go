@@ -15,6 +15,7 @@ import (
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 type taskReviewRequest struct {
@@ -172,13 +173,36 @@ func (h *ProjectHandler) ReviewTask(accepted bool) http.HandlerFunc {
 					return
 				}
 				routing := NewCoordinationHandler(ServerDeps{Client: h.client, APIReader: h.configReader, Namespace: h.namespace})
-				assignee, err := routing.worker(r.Context(), coordinationString(task, "assigned_to"))
+				assignedRef := coordinationString(task, "assigned_to")
+				assignee, err := routing.worker(r.Context(), assignedRef)
+				var assigneeAliases []string
+				if err == nil {
+					assigneeAliases = []string{assignee.Name, assignee.Spec.EffectiveWorkerName(assignee.Name), assignee.Status.MatrixUserID}
+				} else {
+					// An external worker-capable assignee is not a Worker CR.
+					// The assigning Team Leader remains the independent
+					// reviewer; identity lookup does not require current
+					// binding so submitted in-flight work can still be
+					// accepted after an unbind/revoke.
+					reader := client.Reader(h.configReader)
+					if reader == nil {
+						reader = h.client
+					}
+					agent, aerr := externalAgentByRef(r.Context(), reader, h.namespace, assignedRef)
+					if aerr != nil || agent == nil {
+						writeError(w, 403, "a registered independent Leader must review this candidate")
+						return
+					}
+					assigneeAliases = []string{agent.Name, agent.Status.MatrixUserID}
+				}
 				leader, leaderErr := routing.worker(r.Context(), caller.Username)
-				if err != nil || leaderErr != nil || assignee.Name == leader.Name {
+				if leaderErr != nil || (err == nil && assignee.Name == leader.Name) {
 					writeError(w, 403, "a registered independent Leader must review this candidate")
 					return
 				}
-				if !taskReviewApproval(raw, []string{assignee.Name, assignee.Spec.EffectiveWorkerName(assignee.Name), assignee.Status.MatrixUserID}) {
+				// Never self-approval: the external assignee identity and all
+				// its aliases are excluded from naming the human approver.
+				if !taskReviewApproval(raw, assigneeAliases) {
 					writeError(w, 409, "r1 acceptance requires an independently resolved human approval")
 					return
 				}

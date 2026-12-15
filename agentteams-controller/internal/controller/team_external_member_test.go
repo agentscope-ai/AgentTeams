@@ -158,13 +158,6 @@ func TestResolveExternalAgentMembersValidation(t *testing.T) {
 		substr string
 	}{
 		{
-			name: "agent belongs to another team",
-			mutate: func(a *v1beta1.ExternalAgent, _ *v1beta1.Human, _ *v1beta1.Team) {
-				a.Spec.Team = "other-team"
-			},
-			substr: "belongs to team",
-		},
-		{
 			name: "missing owner human",
 			mutate: func(a *v1beta1.ExternalAgent, _ *v1beta1.Human, _ *v1beta1.Team) {
 				a.Spec.OwnerHuman = "ghost"
@@ -223,5 +216,69 @@ func TestExternalAgentToTeamRequests(t *testing.T) {
 	reqs := r.externalAgentToTeamRequests(context.Background(), agent)
 	if len(reqs) != 1 || reqs[0].Name != "team-a" || reqs[0].Namespace != "default" {
 		t.Fatalf("requests = %+v, want only team-a", reqs)
+	}
+}
+
+func TestReconcileTeam_OwnerDerivedExternalMemberWithoutTeamCRMembership(t *testing.T) {
+	ctx := context.Background()
+	owner, agent, leader, team := externalTeamFixture()
+	team.Spec.ExternalAgentMembers = nil // optional roster/display list is empty
+	rig := newTeamReconcileRig(t, owner, agent, leader, team)
+	patchBase := client.MergeFrom(team.DeepCopy())
+	team.Status.Phase = "Pending"
+	if err := rig.client.Status().Patch(ctx, team, patchBase); err != nil {
+		t.Fatalf("init team status: %v", err)
+	}
+	patchBase = client.MergeFrom(team.DeepCopy())
+	if _, err := rig.r.reconcileTeam(ctx, team, patchBase); err != nil {
+		t.Fatalf("reconcile owner-derived external member: %v", err)
+	}
+	var got v1beta1.Team
+	if err := rig.client.Get(ctx, types.NamespacedName{Name: "team-a", Namespace: "default"}, &got); err != nil {
+		t.Fatalf("get team: %v", err)
+	}
+	if ms := got.Status.MemberByName("assist"); ms == nil || ms.Kind != "external" || ms.OwnerHuman != "owner" {
+		t.Fatalf("owner-derived external member missing from status: %+v", got.Status.Members)
+	}
+	invited := false
+	for _, call := range rig.provisioner.Calls.InviteToRoom {
+		if call.RoomID == "!team-team-a:localhost" && call.UserID == "@assist:matrix.local" {
+			invited = true
+		}
+	}
+	if !invited {
+		t.Fatalf("owner-derived external member was not invited to team room: %+v", rig.provisioner.Calls.InviteToRoom)
+	}
+	// Removing the owner from the team revokes room/roster eligibility even
+	// though Team.spec.externalAgentMembers never listed the agent.
+	var updatedOwner v1beta1.Human
+	if err := rig.client.Get(ctx, types.NamespacedName{Name: "owner", Namespace: "default"}, &updatedOwner); err != nil {
+		t.Fatal(err)
+	}
+	updatedOwner.Spec.AccessibleTeams = nil
+	if err := rig.client.Update(ctx, &updatedOwner); err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.client.Get(ctx, types.NamespacedName{Name: "team-a", Namespace: "default"}, &got); err != nil {
+		t.Fatal(err)
+	}
+	patchBase = client.MergeFrom(got.DeepCopy())
+	if _, err := rig.r.reconcileTeam(ctx, &got, patchBase); err != nil {
+		t.Fatalf("reconcile after owner loses team: %v", err)
+	}
+	if err := rig.client.Get(ctx, types.NamespacedName{Name: "team-a", Namespace: "default"}, &got); err != nil {
+		t.Fatal(err)
+	}
+	if ms := got.Status.MemberByName("assist"); ms != nil {
+		t.Fatalf("external member remained after owner lost team: %+v", ms)
+	}
+	kicked := false
+	for _, call := range rig.provisioner.Calls.KickFromRoom {
+		if call.RoomID == "!team-team-a:localhost" && call.UserID == "@assist:matrix.local" {
+			kicked = true
+		}
+	}
+	if !kicked {
+		t.Fatalf("external member was not kicked after owner lost team: %+v", rig.provisioner.Calls.KickFromRoom)
 	}
 }

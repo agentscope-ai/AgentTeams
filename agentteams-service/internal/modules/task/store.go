@@ -288,6 +288,11 @@ func (s *Store) Create(ctx context.Context, t *Task, a Actor) (*Task, error) {
 		if err := s.checkAllowlist(ctx, t.ProjectUID, t.ExecutingTeamID, t.AssigneeID); err != nil {
 			return err
 		}
+		if externalActor(a) && strings.EqualFold(strings.TrimSpace(t.AssigneeType), "external") {
+			// External workers are execution identities; they may not assign
+			// work (including to themselves or other external workers).
+			return ErrForbidden
+		}
 		// (c)/(b)): the retry lineage pointer and the four
 		// origin-family columns are written ONLY here — the create path is
 		// the only write authority for them (app-level immutability).
@@ -428,6 +433,17 @@ func (s *Store) Transition(ctx context.Context, id string, action Action, a Acto
 		// it (upstream attention.json); every other transition is refused.
 		if t.DecisionStatus == "frozen" {
 			return fmt.Errorf("task: transition %q: %w", id, ErrTaskFrozen)
+		}
+		if externalActor(a) {
+			if !externalTaskActionAllowed(action) {
+				return ErrForbidden
+			}
+			if !externalCanExecuteTask(t, a) {
+				return ErrForbidden
+			}
+		}
+		if err := externalAssigneeAcceptance(t, action, a); err != nil {
+			return err
 		}
 		// Submission fence: an exact resubmission (same id + same canonical
 		// result digest) returns the original result; anything else conflicts
@@ -1112,6 +1128,9 @@ func (s *Store) Claim(ctx context.Context, id, holderType, holderID string, ttl 
 		}
 		if err != nil {
 			return fmt.Errorf("task: claim %q: %w", id, err)
+		}
+		if externalActor(a) && !externalCanExecuteTask(t, a) {
+			return ErrForbidden
 		}
 		if total, _, err := childStatsTx(ctx, tx, id); err != nil {
 			return err

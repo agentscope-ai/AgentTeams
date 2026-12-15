@@ -10,6 +10,7 @@ import (
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/agentconfig"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/backend"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/controller/humanidentity"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/gateway"
@@ -33,8 +34,9 @@ import (
 // without enumerating every Team.
 const (
 	TeamWorkerMembersField = "spec.workerMembers.name"
-	// TeamExternalAgentMembersField indexes external-agent team membership
-	// so ExternalAgent status changes can enqueue the owning Team.
+	// TeamExternalAgentMembersField indexes the optional explicit
+	// external-agent roster/display references. Assignment/room authority
+	// comes from the owner Human's team membership, not this field.
 	TeamExternalAgentMembersField = "spec.externalAgentMembers.name"
 )
 
@@ -659,9 +661,6 @@ func (r *TeamReconciler) resolveTeamMembers(ctx context.Context, t *v1beta1.Team
 // with workerMembers (assigned_to is one identity namespace).
 func (r *TeamReconciler) resolveExternalAgentMembers(ctx context.Context, t *v1beta1.Team) ([]teamExternalAgentMember, error) {
 	refs := t.Spec.ExternalAgentMembers
-	if len(refs) == 0 {
-		return nil, nil
-	}
 	workerNames := make(map[string]struct{}, len(t.Spec.WorkerMembers))
 	for _, ref := range t.Spec.WorkerMembers {
 		workerNames[ref.Name] = struct{}{}
@@ -692,9 +691,6 @@ func (r *TeamReconciler) resolveExternalAgentMembers(ctx context.Context, t *v1b
 		if !agent.DeletionTimestamp.IsZero() {
 			return nil, fmt.Errorf("ExternalAgent %q is being deleted", name)
 		}
-		if agent.Spec.Team != t.Name {
-			return nil, fmt.Errorf("ExternalAgent %q belongs to team %q, not %q", name, agent.Spec.Team, t.Name)
-		}
 		if agent.Status.Status == v1beta1.ExternalAgentStatusRevoked {
 			return nil, fmt.Errorf("ExternalAgent %q is revoked", name)
 		}
@@ -716,13 +712,32 @@ func (r *TeamReconciler) resolveExternalAgentMembers(ctx context.Context, t *v1b
 		if human.Spec.PermissionLevel != 1 && human.Spec.PermissionLevel != 2 {
 			return nil, fmt.Errorf("ExternalAgent %q owner Human %q has unsupported permissionLevel %d", name, owner, human.Spec.PermissionLevel)
 		}
+		// Team membership is optional, but explicit roster entries are only
+		// valid for an owner team: the owner Human must currently belong to
+		// this team (with delegatedTeams applied). spec.team is only a
+		// legacy display hint and never the authority source.
+		ownerTeams, err := auth.ExternalAgentTeamScope(ctx, r.Client, t.Namespace, &agent)
+		if err != nil {
+			return nil, fmt.Errorf("ExternalAgent %q owner team scope: %w", name, err)
+		}
+		ownerMember := false
+		for _, team := range ownerTeams {
+			if team == t.Name {
+				ownerMember = true
+				break
+			}
+		}
+		if !ownerMember {
+			// The optional roster entry is no longer backed by owner-team
+			// membership (owner lost the team or delegation narrowed). Skip
+			// it rather than failing the whole Team reconcile so the room
+			// reconciler below can kick the stale member (fail closed).
+			continue
+		}
 
 		role := strings.TrimSpace(ref.Role)
 		if role == "" {
-			role = agent.Spec.Role
-		}
-		if role == "" {
-			role = v1beta1.ExternalAgentRoleAssistant
+			role = agent.Spec.EffectiveRole()
 		}
 		if role != v1beta1.ExternalAgentRoleWorker && role != v1beta1.ExternalAgentRoleAssistant {
 			return nil, fmt.Errorf("ExternalAgent %q has invalid team role %q", name, role)
@@ -744,6 +759,60 @@ func (r *TeamReconciler) resolveExternalAgentMembers(ctx context.Context, t *v1b
 			ref:           ref,
 			agent:         agent,
 			role:          role,
+			bound:         bound,
+			bindingStatus: bindingStatus,
+		})
+	}
+
+	// Owner-derived membership: every bound/unbound ExternalAgent whose owner
+	// Human belongs to this Team is visible/invited even when the optional
+	// Team.spec.externalAgentMembers roster does not list it. A removed
+	// owner-team entry disappears here and is kicked by the room reconciler
+	// below (fail closed).
+	var agents v1beta1.ExternalAgentList
+	if err := r.List(ctx, &agents, client.InNamespace(t.Namespace)); err != nil {
+		return nil, fmt.Errorf("list ExternalAgents for team %q: %w", t.Name, err)
+	}
+	for i := range agents.Items {
+		agent := agents.Items[i]
+		name := agent.Name
+		if _, exists := seen[name]; exists {
+			continue
+		}
+		if !agent.DeletionTimestamp.IsZero() || agent.Status.Status == v1beta1.ExternalAgentStatusRevoked {
+			continue
+		}
+		teams, err := auth.ExternalAgentTeamScope(ctx, r.Client, t.Namespace, &agent)
+		if err != nil {
+			continue
+		}
+		member := false
+		for _, team := range teams {
+			if team == t.Name {
+				member = true
+				break
+			}
+		}
+		if !member {
+			continue
+		}
+		seen[name] = struct{}{}
+		status := agent.Status.Status
+		if status == "" {
+			status = v1beta1.ExternalAgentStatusUnbound
+		}
+		bindingStatus := status
+		bound := status == v1beta1.ExternalAgentStatusBound
+		if bound && agent.Status.BindingExpiresAt != "" {
+			if expires, perr := time.Parse(time.RFC3339, agent.Status.BindingExpiresAt); perr != nil || !now.Before(expires) {
+				bound = false
+				bindingStatus = "expired"
+			}
+		}
+		out = append(out, teamExternalAgentMember{
+			ref:           v1beta1.TeamExternalAgentRef{Name: name, Role: agent.Spec.EffectiveRole()},
+			agent:         agent,
+			role:          agent.Spec.EffectiveRole(),
 			bound:         bound,
 			bindingStatus: bindingStatus,
 		})
@@ -1211,9 +1280,11 @@ func aggregateTeamStatus(t *v1beta1.Team, members []teamWorkerMember, leaderName
 	for _, ref := range t.Spec.WorkerMembers {
 		desiredNames[ref.Name] = struct{}{}
 	}
-	for _, ref := range t.Spec.ExternalAgentMembers {
-		if ref.Name != "" {
-			desiredNames[ref.Name] = struct{}{}
+	// Only resolved owner-team external members are desired; a stale optional
+	// roster entry whose owner lost the team must be pruned with the rest.
+	for _, member := range externalMembers {
+		if member.ref.Name != "" {
+			desiredNames[member.ref.Name] = struct{}{}
 		}
 	}
 	pruneMembers(&t.Status, desiredNames)
@@ -1705,23 +1776,35 @@ func (r *TeamReconciler) humanToTeamRequests(ctx context.Context, obj client.Obj
 	return reqs
 }
 
-// externalAgentToTeamRequests maps an ExternalAgent event to the Team(s) that
-// reference it via spec.externalAgentMembers[*].name.
+// externalAgentToTeamRequests maps an ExternalAgent event to the Teams whose
+// room/roster it affects: every team in the owner Human's current accessible
+// teams (delegated scope applied) plus any explicit Team that still lists it.
+// This makes unbind/revoke and owner team loss converge room membership even
+// when Team.spec.externalAgentMembers is empty.
 func (r *TeamReconciler) externalAgentToTeamRequests(ctx context.Context, obj client.Object) []reconcile.Request {
-	var teamList v1beta1.TeamList
-	err := r.List(ctx, &teamList, client.InNamespace(obj.GetNamespace()),
-		client.MatchingFields{TeamExternalAgentMembersField: obj.GetName()})
-	if err != nil {
-		if listErr := r.List(ctx, &teamList, client.InNamespace(obj.GetNamespace())); listErr != nil {
-			return nil
+	agent, ok := obj.(*v1beta1.ExternalAgent)
+	if !ok {
+		return nil
+	}
+	scope := map[string]struct{}{}
+	if teams, err := auth.ExternalAgentTeamScope(ctx, r.Client, agent.Namespace, agent); err == nil {
+		for _, team := range teams {
+			scope[team] = struct{}{}
 		}
+	}
+	var teamList v1beta1.TeamList
+	if err := r.List(ctx, &teamList, client.InNamespace(agent.Namespace)); err != nil {
+		return nil
 	}
 	reqs := make([]reconcile.Request, 0, len(teamList.Items))
 	for i := range teamList.Items {
 		team := &teamList.Items[i]
 		found := false
+		if _, ok := scope[team.Name]; ok {
+			found = true
+		}
 		for _, ref := range team.Spec.ExternalAgentMembers {
-			if ref.Name == obj.GetName() {
+			if ref.Name == agent.Name {
 				found = true
 				break
 			}

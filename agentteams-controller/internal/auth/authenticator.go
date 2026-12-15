@@ -78,6 +78,10 @@ type CallerIdentity struct {
 	// OnBehalfOf is the owner identity recorded in audit/attestation for a
 	// delegated caller. Empty for every non-delegated role.
 	OnBehalfOf string
+	// ExternalAgentRole is the ExternalAgent voice slot ("worker" or
+	// "assistant"). Both slots are worker-capable execution identities; the
+	// field is informational (display) and never grants human authority.
+	ExternalAgentRole string
 }
 
 // IsExternalAgent reports whether the caller is a delegated external
@@ -85,6 +89,17 @@ type CallerIdentity struct {
 // as human/L3 identities without granting any human/admin authority.
 func (c *CallerIdentity) IsExternalAgent() bool {
 	return c != nil && c.Role == RoleExternalAgent
+}
+
+// IsWorkerCapable reports whether the caller may be assigned execution work
+// and execute it through TaskForge. External agents are worker-capable in
+// both voice slots (worker and owner-bound assistant/secretary); approval
+// and management authority remain separate and human-owned.
+func (c *CallerIdentity) IsWorkerCapable() bool {
+	if c == nil {
+		return false
+	}
+	return c.Role == RoleWorker || c.Role == RoleExternalAgent
 }
 
 // TeamMatches reports whether the caller can access the given team. For L2

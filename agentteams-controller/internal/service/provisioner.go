@@ -692,6 +692,7 @@ func (p *Provisioner) RefreshWorkerCredentials(ctx context.Context, credentialNa
 		}
 	}
 	if p.ossAdmin != nil {
+		ctx = oss.WithStorageRefresh(ctx)
 		if err := p.ossAdmin.EnsureUser(ctx, workerName, creds.MinIOPassword); err != nil {
 			return nil, fmt.Errorf("MinIO user refresh failed: %w", err)
 		}
@@ -808,6 +809,7 @@ func (p *Provisioner) RefreshManagerCredentials(ctx context.Context, managerName
 		}
 	}
 	if p.ossAdmin != nil {
+		ctx = oss.WithStorageRefresh(ctx)
 		if err := p.ossAdmin.EnsureUser(ctx, managerName, creds.MinIOPassword); err != nil {
 			return nil, fmt.Errorf("MinIO Manager user refresh failed: %w", err)
 		}

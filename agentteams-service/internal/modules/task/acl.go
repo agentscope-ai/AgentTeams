@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
+	"strings"
 )
 
 // Access is the resolved project access level for one caller.
@@ -31,8 +33,17 @@ func (a Access) String() string {
 	}
 }
 
-// ErrForbidden marks a denied project ACL decision.
+// ErrForbidden marks a denied project ACL decision for a known member whose
+// role is too weak for the requested write.
 var ErrForbidden = errors.New("task: forbidden")
+
+// ErrACLHidden marks a read/write denied because the caller is not a
+// member (or the task is outside its scope): the public response is the
+// same 404 as a missing resource, but the internal service adds
+// X-Atf-ACL-Hidden: 1 so the controller never treats an ACL-hidden project
+// as "not yet imported" and falls back to legacy storage (which would
+// re-expose it).
+var ErrACLHidden = errors.New("task: acl hidden")
 
 // Caller is the authenticated principal carried by the internal claims.
 type Caller struct {
@@ -76,8 +87,13 @@ type ProjectACL struct {
 	OwnerType   string
 	OwnerID     string
 	OwnerTeamID string
-	Members     map[string]string // principal -> role
-	Teams       map[string]string // team_uid -> access_mode
+	Members     map[string]string // human principal -> canonical role
+	// Teams is keyed by the stored team_uid and, when resources is
+	// reachable, also by its team_slug alias. Controller claims carry the
+	// CR name/slug while the ACL authority stores the immutable team_uid;
+	// expanding both keys is what makes the grant lookup work for either
+	// identity form.
+	Teams map[string]string // team_uid or team_slug -> access_mode
 }
 
 // LoadProjectACL reads the project ACL tables.
@@ -121,16 +137,104 @@ func (s *Store) LoadProjectACL(ctx context.Context, projectUID string) (*Project
 		}
 		acl.Teams[t] = mode
 	}
-	return acl, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	s.expandTeamAliases(ctx, acl)
+	return acl, nil
+}
+
+// expandTeamAliases adds the team_slug aliases of every stored team_uid
+// (and the uid aliases of any legacy slug-keyed row) from the resources
+// projection. A missing resources pool or an unknown team leaves the
+// stored key untouched; ACL evaluation never invents a grant.
+func (s *Store) expandTeamAliases(ctx context.Context, acl *ProjectACL) {
+	if s.Res == nil || len(acl.Teams) == 0 {
+		return
+	}
+	keys := make([]string, 0, len(acl.Teams))
+	for k := range acl.Teams {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		var uid, slug sql.NullString
+		err := s.Res.QueryRowContext(ctx,
+			"SELECT team_uid, team_slug FROM teams WHERE team_uid = ? OR team_slug = ? LIMIT 1",
+			key, key).Scan(&uid, &slug)
+		if err != nil {
+			continue
+		}
+		if uid.String != "" {
+			if _, ok := acl.Teams[uid.String]; !ok {
+				acl.Teams[uid.String] = acl.Teams[key]
+			}
+		}
+		if slug.String != "" {
+			if _, ok := acl.Teams[slug.String]; !ok {
+				acl.Teams[slug.String] = acl.Teams[key]
+			}
+		}
+	}
+}
+
+// expandTeamRefs resolves a team reference (uid or slug) to the stored
+// identity plus both aliases. It is used by list filters and the legacy
+// ACL backfill so a slug claim and a uid grant compare equal.
+func (s *Store) expandTeamRefs(ctx context.Context, ref string) []string {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return nil
+	}
+	set := map[string]bool{ref: true}
+	if s.Res != nil {
+		var uid, slug sql.NullString
+		if err := s.Res.QueryRowContext(ctx,
+			"SELECT team_uid, team_slug FROM teams WHERE team_uid = ? OR team_slug = ? LIMIT 1",
+			ref, ref).Scan(&uid, &slug); err == nil {
+			if uid.String != "" {
+				set[uid.String] = true
+			}
+			if slug.String != "" {
+				set[slug.String] = true
+			}
+		}
+	}
+	out := make([]string, 0, len(set))
+	for v := range set {
+		out = append(out, v)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// canonicalRole maps the canonical project role vocabulary and the legacy
+// 1.2.8 aliases to owner/admin/reviewer/contributor/reader. The API write
+// path stores the canonical name; reads accept old rows unchanged.
+func canonicalRole(role string) string {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "owner":
+		return "owner"
+	case "admin":
+		return "admin"
+	case "reviewer":
+		return "reviewer"
+	case "contributor", "member", "write":
+		return "contributor"
+	case "reader", "viewer", "read":
+		return "reader"
+	default:
+		return ""
+	}
 }
 
 func roleAccess(role string) Access {
-	switch role {
+	switch canonicalRole(role) {
 	case "owner", "admin":
 		return AccessAdmin
-	case "reviewer", "member":
+	case "reviewer", "contributor":
 		return AccessWrite
-	case "viewer", "read":
+	case "reader":
 		return AccessRead
 	default:
 		return AccessNone
@@ -148,39 +252,85 @@ func teamAccess(mode string) Access {
 	}
 }
 
-func maxAccess(a, b Access) Access {
-	if b > a {
-		return b
+// TeamRefsEquivalent reports whether two team references name the same
+// team, accepting either the stable team_uid or the display slug when the
+// resources projection can resolve them. Without resources it degrades to
+// exact string equality.
+func (s *Store) TeamRefsEquivalent(ctx context.Context, a, b string) bool {
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+	if a == "" || b == "" {
+		return false
 	}
-	return a
+	if a == b {
+		return true
+	}
+	as, bs := s.expandTeamRefs(ctx, a), s.expandTeamRefs(ctx, b)
+	for _, x := range as {
+		for _, y := range bs {
+			if x == y {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Evaluate resolves the caller's access to the given ACL.
+//
+// The work.project_members / work.project_teams rows are the only grant
+// source:
+//   - system/admin actors bypass;
+//   - a direct project_members row overrides any team-derived role and can
+//     raise or lower it (it is not a max());
+//   - a project_teams row gives its access_mode rw->contributor /
+//     ro->reader;
+//   - the owner team is governance/memory metadata only — it is NOT an
+//     implicit admin, and projects.owner_id is not a grant either;
+//   - on_behalf_of is audit-only (D130): the actor's own identity is
+//     evaluated, never the represented human.
 func Evaluate(acl *ProjectACL, c Caller) Access {
 	if c.IsAdmin() {
 		return AccessAdmin
 	}
-	best := AccessNone
-	if c.TeamUID != "" && acl.OwnerTeamID != "" && c.TeamUID == acl.OwnerTeamID {
-		best = maxAccess(best, AccessAdmin)
-	}
-	if acl.OwnerID != "" && (acl.OwnerID == c.ActorID || acl.OwnerID == c.OnBehalfOfID) {
-		best = maxAccess(best, AccessAdmin)
-	}
-	for _, principal := range []string{c.ActorID, c.OnBehalfOfID} {
-		if principal == "" {
-			continue
-		}
-		if role, ok := acl.Members[principal]; ok {
-			best = maxAccess(best, roleAccess(role))
+	if c.ActorID != "" {
+		if role, ok := acl.Members[c.ActorID]; ok {
+			return roleAccess(role)
 		}
 	}
 	if c.TeamUID != "" {
 		if mode, ok := acl.Teams[c.TeamUID]; ok {
-			best = maxAccess(best, teamAccess(mode))
+			return teamAccess(mode)
 		}
 	}
-	return best
+	return AccessNone
+}
+
+// EffectiveRole returns the canonical effective project role of a caller
+// (owner/admin/reviewer/contributor/reader, or "none"/"system"). It is the
+// role-level companion to Evaluate for gates that distinguish reviewer
+// from contributor (workflow approvals).
+func EffectiveRole(acl *ProjectACL, c Caller) string {
+	if c.IsAdmin() {
+		return "system"
+	}
+	if c.ActorID != "" {
+		if role, ok := acl.Members[c.ActorID]; ok {
+			if canonical := canonicalRole(role); canonical != "" {
+				return canonical
+			}
+		}
+	}
+	if c.TeamUID != "" {
+		if mode, ok := acl.Teams[c.TeamUID]; ok {
+			switch strings.ToLower(strings.TrimSpace(mode)) {
+			case "rw", "write":
+				return "contributor"
+			case "ro", "read":
+				return "reader"
+			}
+		}
+	}
+	return "none"
 }
 
 // AuthorizeTask resolves access to a task: project tasks go through the
@@ -207,10 +357,14 @@ func (e *ACLEvaluator) AuthorizeTask(ctx context.Context, t *Task, c Caller, wri
 	if write {
 		need = AccessWrite
 	}
-	if EvaluateScope(t, c) < need {
-		return ErrNotFound
+	got := EvaluateScope(t, c)
+	if got >= need {
+		return nil
 	}
-	return nil
+	if got == AccessNone {
+		return ErrACLHidden
+	}
+	return ErrForbidden
 }
 
 // authorizeACL applies the loaded project ACL rows to the caller.
@@ -220,10 +374,15 @@ func (e *ACLEvaluator) authorizeACL(acl *ProjectACL, c Caller, write bool) error
 	if write {
 		need = AccessWrite
 	}
-	if got < need {
-		return ErrForbidden
+	if got >= need {
+		return nil
 	}
-	return nil
+	if got == AccessNone {
+		// Non-members get the hiding answer (404): existence is not leaked.
+		return ErrACLHidden
+	}
+	// A known member whose role is too weak for the write is 403.
+	return ErrForbidden
 }
 
 // EvaluateScope resolves the caller's access level on a project-less task.
@@ -235,12 +394,12 @@ func EvaluateScope(t *Task, c Caller) Access {
 	if c.IsAdmin() {
 		return AccessAdmin
 	}
-	if t.CreatorID != "" && (t.CreatorID == c.ActorID || t.CreatorID == c.OnBehalfOfID) {
+	if t.CreatorID != "" && t.CreatorID == c.ActorID {
 		return AccessAdmin
 	}
 	switch t.ScopeType {
 	case ScopeAgent:
-		if t.ScopeID != "" && (t.ScopeID == c.ActorID || t.ScopeID == c.OnBehalfOfID) {
+		if t.ScopeID != "" && t.ScopeID == c.ActorID {
 			return AccessAdmin
 		}
 	case ScopeTeam:
@@ -268,9 +427,6 @@ func (e *ACLEvaluator) Authorize(ctx context.Context, projectUID string, c Calle
 	}
 	acl, err := e.Store.LoadProjectACL(ctx, projectUID)
 	if errors.Is(err, ErrProjectNotFound) {
-		// Unknown project: authorization stays closed, and the handlers
-		// surface 404 not_found (writeTaskError maps ErrProjectNotFound);
-		// a denied read of an existing project stays 403 forbidden.
 		return ErrProjectNotFound
 	}
 	if err != nil {
@@ -325,4 +481,45 @@ func (h *Handler) authorizeProject(ctx context.Context, r *http.Request, project
 		return nil
 	}
 	return h.ACL.Authorize(ctx, projectUID, CallerFromRequest(r), write)
+}
+
+// projectRole loads the project ACL and returns the caller's canonical
+// effective role (or "system" for the admin bypass). It is used by
+// route-level gates that distinguish reviewer from contributor.
+func (h *Handler) projectRole(ctx context.Context, projectUID string, c Caller) (string, error) {
+	if h.ACL == nil {
+		return "system", nil
+	}
+	if c.IsAdmin() {
+		return "system", nil
+	}
+	acl, err := h.Store.LoadProjectACL(ctx, projectUID)
+	if errors.Is(err, ErrProjectNotFound) {
+		return "none", err
+	}
+	if err != nil {
+		return "none", err
+	}
+	return EffectiveRole(acl, c), nil
+}
+
+// authorizeProjectReview allows owner/admin/reviewer (and the system
+// actor) on the project; a non-member is hidden as not-found and a member
+// with a weaker role is forbidden.
+func (h *Handler) authorizeProjectReview(ctx context.Context, projectUID string, c Caller) error {
+	if h.ACL == nil {
+		return nil
+	}
+	role, err := h.projectRole(ctx, projectUID, c)
+	if err != nil {
+		return err
+	}
+	switch role {
+	case "system", "owner", "admin", "reviewer":
+		return nil
+	case "none":
+		return ErrACLHidden
+	default:
+		return ErrForbidden
+	}
 }

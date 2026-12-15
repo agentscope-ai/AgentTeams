@@ -290,11 +290,11 @@ func TestModelAccessNoOwnerLockedView(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if !got.Locked {
-		t.Fatalf("locked = false, want true")
+	if got.Locked {
+		t.Fatalf("locked = true, want false for admin (L1 not grant-bound)")
 	}
-	if got.Capabilities.Main.CanEdit || got.Capabilities.Main.Reason != "not_granted" {
-		t.Errorf("main = %+v", got.Capabilities.Main)
+	if !got.Capabilities.Main.CanEdit || got.Capabilities.Main.Reason != "" {
+		t.Errorf("main = %+v, want admin-editable", got.Capabilities.Main)
 	}
 	if len(got.Capabilities.Main.WriteVia) != 1 || got.Capabilities.Main.WriteVia[0] != "direct" {
 		t.Errorf("admin writeVia = %v, want [direct]", got.Capabilities.Main.WriteVia)

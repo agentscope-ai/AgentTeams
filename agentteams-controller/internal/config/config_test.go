@@ -482,6 +482,7 @@ func TestManagerAgentEnvForwardsAbstractInfraEnv(t *testing.T) {
 	t.Setenv("AGENTTEAMS_STORAGE_PREFIX", "teams/demo")
 	t.Setenv("AGENTTEAMS_AI_GATEWAY_URL", "http://aigw.example.com:8080")
 	t.Setenv("AGENTTEAMS_MATRIX_URL", "http://matrix.example.com:8080")
+	t.Setenv("AGENTTEAMS_NPM_REGISTRY", "http://npm.internal.example/")
 
 	cfg := LoadConfig()
 	env := cfg.ManagerAgentEnv()
@@ -495,6 +496,7 @@ func TestManagerAgentEnvForwardsAbstractInfraEnv(t *testing.T) {
 		"AGENTTEAMS_STORAGE_PREFIX":       "teams/demo",
 		"AGENTTEAMS_FS_ACCESS_KEY":        "root",
 		"AGENTTEAMS_FS_SECRET_KEY":        "secret",
+		"NPM_CONFIG_REGISTRY":             "http://npm.internal.example/",
 	} {
 		if got := env[key]; got != want {
 			t.Fatalf("%s = %q, want %q", key, got, want)
@@ -510,6 +512,19 @@ func TestManagerAgentEnvForwardsAbstractInfraEnv(t *testing.T) {
 		if _, ok := env[legacyKey]; ok {
 			t.Fatalf("unexpected legacy env %s in ManagerAgentEnv", legacyKey)
 		}
+	}
+}
+
+func TestLoadConfigNPMRegistryIsTrimmedAndForwarded(t *testing.T) {
+	t.Setenv("AGENTTEAMS_KUBE_MODE", "incluster")
+	t.Setenv("AGENTTEAMS_NPM_REGISTRY", "  http://npm.internal.example/  ")
+
+	cfg := LoadConfig()
+	if got, want := cfg.WorkerEnv.NPMRegistry, "http://npm.internal.example/"; got != want {
+		t.Fatalf("WorkerEnv.NPMRegistry = %q, want %q", got, want)
+	}
+	if got, want := cfg.ManagerAgentEnv()["NPM_CONFIG_REGISTRY"], "http://npm.internal.example/"; got != want {
+		t.Fatalf("ManagerAgentEnv NPM_CONFIG_REGISTRY = %q, want %q", got, want)
 	}
 }
 

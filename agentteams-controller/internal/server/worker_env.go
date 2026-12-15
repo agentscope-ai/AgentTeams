@@ -36,7 +36,7 @@ func (h *ResourceHandler) validateWorkerEnvRequest(w http.ResponseWriter, r *htt
 		system[key] = ""
 	}
 	for key, value := range env {
-		if _, reserved := system[key]; reserved {
+		if _, reserved := system[key]; reserved || service.OverridesNPMRegistry(key, system["NPM_CONFIG_REGISTRY"]) {
 			httputil.WriteError(w, http.StatusBadRequest, "environment variable is controlled by the system: "+key)
 			return false
 		}

@@ -57,6 +57,7 @@ func TestWorkerEnvBuilderBuildIncludesFinalRuntimeEnv(t *testing.T) {
 		Runtime:         "docker",
 		SkillsAPIURL:    "nacos://skills.example.com:8848/public",
 		NacosAuthType:   "sts-agentteams",
+		NPMRegistry:     "http://npm.internal.example/",
 	})
 
 	env := builder.Build("alice", &WorkerProvisionResult{
@@ -87,6 +88,7 @@ func TestWorkerEnvBuilderBuildIncludesFinalRuntimeEnv(t *testing.T) {
 		"AGENTTEAMS_WORKER_ROOM_ID":      "!room123:matrix.example.com",
 		"SKILLS_API_URL":                 "nacos://skills.example.com:8848/public",
 		"NACOS_AUTH_TYPE":                "sts-agentteams",
+		"NPM_CONFIG_REGISTRY":            "http://npm.internal.example/",
 	} {
 		if got := env[key]; got != want {
 			t.Fatalf("%s = %q, want %q", key, got, want)
@@ -113,6 +115,7 @@ func TestWorkerEnvBuilderBuildManagerUsesConfiguredRuntimeAndBucket(t *testing.T
 		Runtime:              "docker",
 		DefaultWorkerRuntime: "copaw",
 		SkillsAPIURL:         "nacos://skills.example.com:8848/public",
+		NPMRegistry:          "http://npm.internal.example/",
 	})
 
 	env := builder.BuildManager("manager", &ManagerProvisionResult{
@@ -133,6 +136,7 @@ func TestWorkerEnvBuilderBuildManagerUsesConfiguredRuntimeAndBucket(t *testing.T
 		"AGENTTEAMS_DEFAULT_WORKER_RUNTIME": "copaw",
 		"AGENTTEAMS_ADMIN_USER":             "admin",
 		"SKILLS_API_URL":                    "nacos://skills.example.com:8848/public",
+		"NPM_CONFIG_REGISTRY":               "http://npm.internal.example/",
 	} {
 		if got := env[key]; got != want {
 			t.Fatalf("%s = %q, want %q", key, got, want)
@@ -142,6 +146,40 @@ func TestWorkerEnvBuilderBuildManagerUsesConfiguredRuntimeAndBucket(t *testing.T
 		if _, ok := env[legacyKey]; ok {
 			t.Fatalf("unexpected legacy env %s in manager env", legacyKey)
 		}
+	}
+}
+
+func TestWorkerEnvBuilderNPMRegistryIsDeploymentLevel(t *testing.T) {
+	builder := NewWorkerEnvBuilder(config.WorkerEnvDefaults{
+		MatrixDomain: "matrix.example.com",
+		Runtime:      "docker",
+	})
+	provision := &WorkerProvisionResult{
+		GatewayKey:    "gateway-key",
+		MatrixToken:   "matrix-token",
+		RoomID:        "!room123:matrix.example.com",
+		MinIOPassword: "secret",
+	}
+	if _, ok := builder.Build("w1", provision)["NPM_CONFIG_REGISTRY"]; ok {
+		t.Fatal("NPM_CONFIG_REGISTRY must be absent when AGENTTEAMS_NPM_REGISTRY is unset")
+	}
+
+	builder = NewWorkerEnvBuilder(config.WorkerEnvDefaults{
+		MatrixDomain: "matrix.example.com",
+		Runtime:      "docker",
+		NPMRegistry:  "https://registry.internal.example/",
+	})
+	workerEnv := builder.Build("w1", provision)
+	if got, want := workerEnv["NPM_CONFIG_REGISTRY"], "https://registry.internal.example/"; got != want {
+		t.Fatalf("worker NPM_CONFIG_REGISTRY = %q, want %q", got, want)
+	}
+	managerEnv := builder.BuildManager("manager", &ManagerProvisionResult{
+		GatewayKey:     "gateway-key",
+		MatrixPassword: "matrix-password",
+		MinIOPassword:  "secret",
+	}, v1beta1.ManagerSpec{})
+	if got, want := managerEnv["NPM_CONFIG_REGISTRY"], "https://registry.internal.example/"; got != want {
+		t.Fatalf("manager NPM_CONFIG_REGISTRY = %q, want %q", got, want)
 	}
 }
 
@@ -196,5 +234,19 @@ func TestWorkerEnvBuilderBuild_ConsolePortIsSharedConstant(t *testing.T) {
 	env := builder.Build("w1", &WorkerProvisionResult{})
 	if env[WorkerConsolePortEnv] != WorkerConsolePortDefault {
 		t.Fatalf("builder port %q != shared constant %q — proxy would diverge", env[WorkerConsolePortEnv], WorkerConsolePortDefault)
+	}
+}
+
+func TestMergeUserEnvNPMRegistry(t *testing.T) {
+	for _, key := range []string{"NPM_CONFIG_REGISTRY", "npm_config_registry", "Npm_Config_Registry"} {
+		env := map[string]string{"NPM_CONFIG_REGISTRY": "https://mirror.example/"}
+		user := map[string]string{key: "https://worker.example/"}
+		if ignored := MergeUserEnv(env, user); len(ignored) != 1 || ignored[0] != key || len(env) != 1 || env["NPM_CONFIG_REGISTRY"] != "https://mirror.example/" {
+			t.Errorf("%s must not override the deployment registry: env=%v ignored=%v", key, env, ignored)
+		}
+		env = map[string]string{}
+		if ignored := MergeUserEnv(env, user); len(ignored) != 0 || env[key] != user[key] {
+			t.Errorf("without a deployment registry %s should be preserved", key)
+		}
 	}
 }

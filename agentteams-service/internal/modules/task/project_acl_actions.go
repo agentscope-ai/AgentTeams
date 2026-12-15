@@ -83,7 +83,10 @@ func findACLTeam(teams []ACLTeam, teamUID string) int {
 
 // mutateProjectACL runs one authorized, transactional ACL mutation. The
 // replacement is validated and guarded with the same policy as PUT.
-func (s *Store) mutateProjectACL(ctx context.Context, projectUID string, a Actor, c Caller, m aclMutation) (*ProjectACLDetail, error) {
+// mutateProjectACL runs one ACL action transaction. An optional If-Match
+// expectedETag is checked against the locked ACL version before the mutation;
+// stale values fail with ErrACLPreconditionFailed (412) and no audit/write.
+func (s *Store) mutateProjectACL(ctx context.Context, projectUID string, a Actor, c Caller, m aclMutation, expectedETag string) (*ProjectACLDetail, error) {
 	now := s.now()
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
 		before, err := loadLockedProjectACL(ctx, tx, projectUID)
@@ -95,6 +98,9 @@ func (s *Store) mutateProjectACL(ctx context.Context, projectUID string, a Actor
 			if err := m.authorize(role); err != nil {
 				return err
 			}
+		}
+		if strings.TrimSpace(expectedETag) != "" && !aclETagMatches(expectedETag, before.ACLETag()) {
+			return ErrACLPreconditionFailed
 		}
 		upd, err := m.mutate(before, role)
 		if err != nil {
@@ -139,7 +145,7 @@ func (r ACLInvite) inviteToRoom() bool {
 // invite is an immediate grant; there is no pending invitation state. The
 // invite_to_room request is rejected when true because room membership sync is
 // not implemented, and idempotency_key is accepted but not persisted.
-func (s *Store) InviteProjectACL(ctx context.Context, projectUID string, req ACLInvite, a Actor, c Caller) (*ProjectACLDetail, error) {
+func (s *Store) InviteProjectACL(ctx context.Context, projectUID string, req ACLInvite, a Actor, c Caller, expectedETag string) (*ProjectACLDetail, error) {
 	if req.inviteToRoom() {
 		return nil, invalidRequest("task: acl invite: invite_to_room is not supported")
 	}
@@ -169,7 +175,7 @@ func (s *Store) InviteProjectACL(ctx context.Context, projectUID string, req ACL
 				}
 				return &upd, nil
 			},
-		})
+		}, expectedETag)
 	case "team":
 		if strings.TrimSpace(req.Role) != "" {
 			return nil, ErrTeamRoleForbidden
@@ -220,14 +226,14 @@ func (s *Store) InviteProjectACL(ctx context.Context, projectUID string, req ACL
 				}
 				return &upd, nil
 			},
-		})
+		}, expectedETag)
 	default:
 		return nil, fmt.Errorf("%w: principal_type %q", ErrInvalidACL, req.PrincipalType)
 	}
 }
 
 // UpdateProjectACLPrincipal changes one human role or one team grant.
-func (s *Store) UpdateProjectACLPrincipal(ctx context.Context, projectUID, principalType, principalUID string, req ACLPatch, a Actor, c Caller) (*ProjectACLDetail, error) {
+func (s *Store) UpdateProjectACLPrincipal(ctx context.Context, projectUID, principalType, principalUID string, req ACLPatch, a Actor, c Caller, expectedETag string) (*ProjectACLDetail, error) {
 	principalType = strings.ToLower(strings.TrimSpace(principalType))
 	principalUID = strings.TrimSpace(principalUID)
 	if principalUID == "" {
@@ -254,7 +260,7 @@ func (s *Store) UpdateProjectACLPrincipal(ctx context.Context, projectUID, princ
 				upd.Members[idx].Role = role
 				return &upd, nil
 			},
-		})
+		}, expectedETag)
 	case "team":
 		if strings.TrimSpace(req.Role) != "" {
 			return nil, ErrTeamRoleForbidden
@@ -283,14 +289,14 @@ func (s *Store) UpdateProjectACLPrincipal(ctx context.Context, projectUID, princ
 				}
 				return &upd, nil
 			},
-		})
+		}, expectedETag)
 	default:
 		return nil, fmt.Errorf("%w: principal_type %q", ErrInvalidACL, principalType)
 	}
 }
 
 // RemoveProjectACLPrincipal removes one human or team grant.
-func (s *Store) RemoveProjectACLPrincipal(ctx context.Context, projectUID, principalType, principalUID string, a Actor, c Caller) (*ProjectACLDetail, error) {
+func (s *Store) RemoveProjectACLPrincipal(ctx context.Context, projectUID, principalType, principalUID string, a Actor, c Caller, expectedETag string) (*ProjectACLDetail, error) {
 	principalType = strings.ToLower(strings.TrimSpace(principalType))
 	principalUID = strings.TrimSpace(principalUID)
 	if principalUID == "" {
@@ -310,7 +316,7 @@ func (s *Store) RemoveProjectACLPrincipal(ctx context.Context, projectUID, princ
 				upd.Members = append(upd.Members[:idx], upd.Members[idx+1:]...)
 				return &upd, nil
 			},
-		})
+		}, expectedETag)
 	case "team":
 		return s.mutateProjectACL(ctx, projectUID, a, c, aclMutation{
 			action:    "acl.remove",
@@ -324,7 +330,7 @@ func (s *Store) RemoveProjectACLPrincipal(ctx context.Context, projectUID, princ
 				upd.Teams = append(upd.Teams[:idx], upd.Teams[idx+1:]...)
 				return &upd, nil
 			},
-		})
+		}, expectedETag)
 	default:
 		return nil, fmt.Errorf("%w: principal_type %q", ErrInvalidACL, principalType)
 	}
@@ -341,7 +347,7 @@ func (r ACLTransferOwnerRequest) newOwnerUID() string {
 
 // TransferProjectOwner transfers the ACL owner to an existing direct member,
 // demoting the previous owner to admin (design 16 §10).
-func (s *Store) TransferProjectOwner(ctx context.Context, projectUID string, req ACLTransferOwnerRequest, a Actor, c Caller) (*ProjectACLDetail, error) {
+func (s *Store) TransferProjectOwner(ctx context.Context, projectUID string, req ACLTransferOwnerRequest, a Actor, c Caller, expectedETag string) (*ProjectACLDetail, error) {
 	if pt := strings.ToLower(strings.TrimSpace(req.PrincipalType)); pt != "" && pt != "human" {
 		return nil, fmt.Errorf("%w: principal_type %q", ErrInvalidACL, req.PrincipalType)
 	}
@@ -383,14 +389,14 @@ func (s *Store) TransferProjectOwner(ctx context.Context, projectUID string, req
 			}
 			return &upd, nil
 		},
-	})
+	}, expectedETag)
 }
 
 // LeaveProjectACL removes the caller's direct project role. An owner must
 // transfer first; a team-derived caller with no direct row gets a successful
 // no-op because the team grant (not a direct member row) is the source of
 // access and cannot be removed by this endpoint.
-func (s *Store) LeaveProjectACL(ctx context.Context, projectUID string, a Actor, c Caller) (*ProjectACLDetail, error) {
+func (s *Store) LeaveProjectACL(ctx context.Context, projectUID string, a Actor, c Caller, expectedETag string) (*ProjectACLDetail, error) {
 	return s.mutateProjectACL(ctx, projectUID, a, c, aclMutation{
 		action: "acl.leave",
 		authorize: func(role string) error {
@@ -420,7 +426,7 @@ func (s *Store) LeaveProjectACL(ctx context.Context, projectUID string, a Actor,
 		guard: func(before *ProjectACLDetail, upd ACLUpdate, role string) error {
 			return guardProjectACLReplacementWithSelfLeave(before, upd, role, c.ActorID)
 		},
-	})
+	}, expectedETag)
 }
 
 // AuthorizeOwner requires the caller to be the project ACL owner. The system
@@ -464,7 +470,7 @@ func (h *Handler) postProjectACL(w http.ResponseWriter, r *http.Request) {
 		writeTaskError(w, err)
 		return
 	}
-	d, err := h.Store.InviteProjectACL(r.Context(), uid, body, actorOf(r), CallerFromRequest(r))
+	d, err := h.Store.InviteProjectACL(r.Context(), uid, body, actorOf(r), CallerFromRequest(r), strings.TrimSpace(r.Header.Get("If-Match")))
 	if err != nil {
 		writeTaskError(w, err)
 		return
@@ -485,7 +491,7 @@ func (h *Handler) patchProjectACL(w http.ResponseWriter, r *http.Request) {
 		writeTaskError(w, err)
 		return
 	}
-	d, err := h.Store.UpdateProjectACLPrincipal(r.Context(), uid, r.PathValue("principal_type"), r.PathValue("principal_uid"), body, actorOf(r), CallerFromRequest(r))
+	d, err := h.Store.UpdateProjectACLPrincipal(r.Context(), uid, r.PathValue("principal_type"), r.PathValue("principal_uid"), body, actorOf(r), CallerFromRequest(r), strings.TrimSpace(r.Header.Get("If-Match")))
 	if err != nil {
 		writeTaskError(w, err)
 		return
@@ -501,7 +507,7 @@ func (h *Handler) deleteProjectACL(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	d, err := h.Store.RemoveProjectACLPrincipal(r.Context(), uid, r.PathValue("principal_type"), r.PathValue("principal_uid"), actorOf(r), CallerFromRequest(r))
+	d, err := h.Store.RemoveProjectACLPrincipal(r.Context(), uid, r.PathValue("principal_type"), r.PathValue("principal_uid"), actorOf(r), CallerFromRequest(r), strings.TrimSpace(r.Header.Get("If-Match")))
 	if err != nil {
 		writeTaskError(w, err)
 		return
@@ -522,7 +528,7 @@ func (h *Handler) postTransferProjectOwner(w http.ResponseWriter, r *http.Reques
 		writeTaskError(w, err)
 		return
 	}
-	d, err := h.Store.TransferProjectOwner(r.Context(), uid, body, actorOf(r), CallerFromRequest(r))
+	d, err := h.Store.TransferProjectOwner(r.Context(), uid, body, actorOf(r), CallerFromRequest(r), strings.TrimSpace(r.Header.Get("If-Match")))
 	if err != nil {
 		writeTaskError(w, err)
 		return
@@ -532,7 +538,7 @@ func (h *Handler) postTransferProjectOwner(w http.ResponseWriter, r *http.Reques
 
 func (h *Handler) postLeaveProjectACL(w http.ResponseWriter, r *http.Request) {
 	uid := r.PathValue("uid")
-	d, err := h.Store.LeaveProjectACL(r.Context(), uid, actorOf(r), CallerFromRequest(r))
+	d, err := h.Store.LeaveProjectACL(r.Context(), uid, actorOf(r), CallerFromRequest(r), strings.TrimSpace(r.Header.Get("If-Match")))
 	if err != nil {
 		writeTaskError(w, err)
 		return

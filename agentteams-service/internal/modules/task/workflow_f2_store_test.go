@@ -140,7 +140,22 @@ func TestGetWorkstreamInstance(t *testing.T) {
 			t.Fatalf("expectations: %v", err)
 		}
 	})
-	t.Run("project owner team", func(t *testing.T) {
+	t.Run("owner team without all-access is 404", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatalf("sqlmock.New: %v", err)
+		}
+		t.Cleanup(func() { db.Close() })
+		s := &Store{DB: db}
+		lookup(mock)
+		if _, err := s.GetWorkstreamInstance(context.Background(), "p1", "team-b", "team-a"); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("err = %v, want ErrNotFound", err)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("expectations: %v", err)
+		}
+	})
+	t.Run("explicit all-access allows project owner/admin", func(t *testing.T) {
 		db, mock, err := sqlmock.New()
 		if err != nil {
 			t.Fatalf("sqlmock.New: %v", err)
@@ -152,7 +167,7 @@ func TestGetWorkstreamInstance(t *testing.T) {
 			WillReturnRows(sqlmock.NewRows([]string{"node_key", "title", "status", "task_id"}))
 		mock.ExpectQuery("SELECT from_node, to_node FROM workflow_edges").
 			WillReturnRows(sqlmock.NewRows([]string{"from_node", "to_node"}))
-		if _, err := s.GetWorkstreamInstance(context.Background(), "p1", "team-b", "team-a"); err != nil {
+		if _, err := s.GetWorkstreamInstance(context.Background(), "p1", "team-b", "team-a", true); err != nil {
 			t.Fatalf("Get: %v", err)
 		}
 		if err := mock.ExpectationsWereMet(); err != nil {
@@ -209,7 +224,7 @@ func TestGetWorkstreamInstance(t *testing.T) {
 }
 
 func TestListProjectWorkstreams(t *testing.T) {
-	t.Run("owner team sees all", func(t *testing.T) {
+	t.Run("owner team without all-access sees only own", func(t *testing.T) {
 		db, mock, err := sqlmock.New()
 		if err != nil {
 			t.Fatalf("sqlmock.New: %v", err)
@@ -224,6 +239,31 @@ func TestListProjectWorkstreams(t *testing.T) {
 				AddRow("ws1", "team-a", "active", 1, 2).
 				AddRow("ws2", "team-b", "active", 1, 5))
 		out, err := s.ListProjectWorkstreams(context.Background(), "p1", "team-a")
+		if err != nil {
+			t.Fatalf("List: %v", err)
+		}
+		if len(out) != 1 || out[0].TeamID != "team-a" {
+			t.Fatalf("out = %+v, want only team-a", out)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("expectations: %v", err)
+		}
+	})
+	t.Run("explicit all-access sees all", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatalf("sqlmock.New: %v", err)
+		}
+		t.Cleanup(func() { db.Close() })
+		s := &Store{DB: db}
+		mock.ExpectQuery("FROM projects WHERE project_uid").
+			WithArgs("p1").
+			WillReturnRows(sqlmock.NewRows([]string{"owner"}).AddRow("team-a"))
+		mock.ExpectQuery("SELECT wi\\.instance_id, wi\\.team_uid").
+			WillReturnRows(sqlmock.NewRows([]string{"instance_id", "team_uid", "status", "version", "node_count"}).
+				AddRow("ws1", "team-a", "active", 1, 2).
+				AddRow("ws2", "team-b", "active", 1, 5))
+		out, err := s.ListProjectWorkstreams(context.Background(), "p1", "team-a", true)
 		if err != nil {
 			t.Fatalf("List: %v", err)
 		}

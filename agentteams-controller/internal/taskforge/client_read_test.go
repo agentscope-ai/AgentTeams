@@ -153,3 +153,29 @@ func TestClientReadMethodsRejectEmptyID(t *testing.T) {
 		t.Fatal("empty project uid accepted for list")
 	}
 }
+
+// TestClientACLHiddenMarkerIsDistinctFromNotFound pins the internal marker
+// translation: a service 404 with X-Atf-ACL-Hidden is ErrACLHidden, not
+// ErrNotFound, so callers cannot mistake an ACL-hidden project for an
+// unimported one and fall back to legacy storage.
+func TestClientACLHiddenMarkerIsDistinctFromNotFound(t *testing.T) {
+	const secret = "0123456789abcdef"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Atf-ACL-Hidden", "1")
+		http.Error(w, "not found", http.StatusNotFound)
+	}))
+	defer srv.Close()
+	client, err := NewClient(srv.URL, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.GetProjectMeta(context.Background(), u43Claims(), "hidden"); !errors.Is(err, ErrACLHidden) {
+		t.Fatalf("err = %v, want ErrACLHidden", err)
+	}
+	if errors.Is(func() error { _, e := client.GetProjectMeta(context.Background(), u43Claims(), "hidden"); return e }(), ErrNotFound) {
+		t.Fatal("ACL-hidden must not be reported as ErrNotFound")
+	}
+	if _, err := client.GetProjectRooms(context.Background(), u43Claims(), "hidden"); !errors.Is(err, ErrACLHidden) {
+		t.Fatalf("rooms err = %v, want ErrACLHidden", err)
+	}
+}

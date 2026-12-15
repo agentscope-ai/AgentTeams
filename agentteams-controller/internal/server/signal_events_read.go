@@ -154,10 +154,10 @@ func (h *ProjectHandler) GetProjectSignalEvents(w http.ResponseWriter, r *http.R
 	}
 	caller := authpkg.CallerFromContext(r.Context())
 	teamFilter := r.URL.Query().Get("team")
-	human := caller != nil && caller.Role == authpkg.RoleHuman
+	gated := projectReadGateApplies(caller)
 	var serviceProjectDoc []byte
-	if human {
-		doc, herr := h.serviceHumanProjectRead(r, caller, projectID)
+	if gated {
+		doc, herr := h.serviceProjectRead(r, caller, projectID)
 		if herr != nil {
 			httputil.WriteError(w, http.StatusNotFound, "project not found")
 			return
@@ -183,8 +183,8 @@ func (h *ProjectHandler) GetProjectSignalEvents(w http.ResponseWriter, r *http.R
 	if len(matches) == 0 {
 		var body []byte
 		var ferr error
-		if human {
-			// The human already passed the service project ACL gate above;
+		if gated {
+			// The caller already passed the service project ACL gate above;
 			// reuse that row instead of re-reading it with a system claim.
 			body = serviceProjectDoc
 		} else {
@@ -212,16 +212,6 @@ func (h *ProjectHandler) GetProjectSignalEvents(w http.ResponseWriter, r *http.R
 	match, ok := h.resolveSingleProjectMatch(w, matches)
 	if !ok {
 		return
-	}
-	if !human {
-		if err := h.checkProjectAccess(caller, match.team, crToEffective); err != nil {
-			if _, ok := err.(*accessDeniedError); ok {
-				httputil.WriteError(w, http.StatusNotFound, "project not found")
-				return
-			}
-			httputil.WriteError(w, http.StatusForbidden, err.Error())
-			return
-		}
 	}
 
 	limit := signalEventsDefaultLimit

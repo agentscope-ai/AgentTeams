@@ -258,7 +258,8 @@ func (h *ProjectHandler) GetTaskTraces(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, 401, "authentication required")
 		return
 	}
-	if caller.Role != authpkg.RoleManager && caller.Role != authpkg.RoleAdmin && caller.Role != authpkg.RoleTeamLeader && caller.Role != authpkg.RoleHuman {
+	if caller.Role != authpkg.RoleManager && caller.Role != authpkg.RoleAdmin && caller.Role != authpkg.RoleTeamLeader &&
+		caller.Role != authpkg.RoleHuman && caller.Role != authpkg.RoleWorker {
 		httputil.WriteError(w, 403, "role cannot read task traces")
 		return
 	}
@@ -272,8 +273,8 @@ func (h *ProjectHandler) GetTaskTraces(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, 400, "includeRelated must be true or false")
 		return
 	}
-	human := caller.Role == authpkg.RoleHuman
-	if !h.authorizeHumanProjectRead(w, r, caller, projectID) {
+	access, ok := h.authorizeProjectTaskRead(w, r, caller, projectID, taskID)
+	if !ok {
 		return
 	}
 	prefixes, names, err := h.teamProjectPrefixes(r.Context())
@@ -294,12 +295,6 @@ func (h *ProjectHandler) GetTaskTraces(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !human {
-		if h.checkProjectAccess(caller, team, names) != nil {
-			httputil.WriteError(w, 404, "project not found")
-			return
-		}
-	}
 	tasks := projectTraceTasks(meta)
 	found := false
 	for _, task := range tasks {
@@ -310,6 +305,18 @@ func (h *ProjectHandler) GetTaskTraces(w http.ResponseWriter, r *http.Request) {
 	if !found {
 		httputil.WriteError(w, 404, "task not found")
 		return
+	}
+	if access == projectReadWorkerSelf {
+		// D11 self-read covers the requested task only. Do not expand graph
+		// related tasks (their metadata/titles are unrelated project data) on
+		// this path.
+		related = "false"
+		for _, task := range tasks {
+			if task.TaskID == taskID {
+				tasks = []projectTaskMeta{task}
+				break
+			}
+		}
 	}
 	h.writeTaskTraces(w, r, projectID, taskID, team, names, tasks, related == "true", "project", projectID, "", "")
 }

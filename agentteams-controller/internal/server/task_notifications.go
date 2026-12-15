@@ -258,7 +258,7 @@ func (h *ProjectHandler) recoverTaskNotifications(ctx context.Context) {
 						}
 					}
 				}
-				if json.Unmarshal(task["task_notifications"], &intents) != nil {
+				if raw, exists := task["task_notifications"]; exists && (json.Unmarshal(raw, &intents) != nil || intents == nil) {
 					continue
 				}
 				if etag != "" && strings.EqualFold(etag, contentETag(body)) && taskHasNoRecoveryWork(task, intents) {

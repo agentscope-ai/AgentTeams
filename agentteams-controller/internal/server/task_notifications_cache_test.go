@@ -116,3 +116,28 @@ func TestRecoveryReadsWhenListingVersionIsUnverifiable(t *testing.T) {
 		})
 	}
 }
+
+func TestRecoverySkipsMissingNotificationsButRechecksMalformedValues(t *testing.T) {
+	ctx := t.Context()
+	store := ossfake.NewMemory()
+	counted := &getCountingOSS{Memory: store}
+	h := newProjectTestHandler(t, store)
+	h.oss = counted
+	for i := 0; i < 256; i++ {
+		key := fmt.Sprintf("shared/tasks/%04d/meta.json", i)
+		if err := store.PutObject(ctx, key, []byte(`{"status":"completed"}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.PutObject(ctx, "shared/tasks/broken/meta.json", []byte(`{"task_notifications":[]}`)); err != nil {
+		t.Fatal(err)
+	}
+	h.recoverTaskNotifications(ctx)
+	if got := counted.gets.Swap(0); got != 257 {
+		t.Fatalf("first scan read %d objects, want 257", got)
+	}
+	h.recoverTaskNotifications(ctx)
+	if got := counted.gets.Load(); got != 1 {
+		t.Fatalf("second scan read %d objects, want only the malformed record", got)
+	}
+}

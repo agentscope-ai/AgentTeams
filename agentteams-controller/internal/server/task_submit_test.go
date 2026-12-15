@@ -132,6 +132,12 @@ func TestTaskSubmitRefusesUnregisteredArtifacts(t *testing.T) {
 
 func TestTaskSubmitNotificationRecoversAfterCommitWithoutCoordinator(t *testing.T) {
 	h, store, caller, artifact := taskSubmitFixture(t)
+	// Prime the cache before the first notification exists.
+	h.recoverTaskNotifications(t.Context())
+	key := "teams/alpha/shared/tasks/t1/meta.json"
+	if h.settledTaskVersions[key] == "" {
+		t.Fatal("expected task without notifications to be cached")
+	}
 	coordinator := h.coordination
 	h.coordination = nil // Model the gap between Task commit and queue admission.
 	body, _ := json.Marshal(map[string]any{"summary": "Done", "artifacts": []string{artifact}})
@@ -150,9 +156,12 @@ func TestTaskSubmitNotificationRecoversAfterCommitWithoutCoordinator(t *testing.
 	}
 	h.coordination = coordinator
 	h.recoverTaskNotifications(t.Context())
-	first := h.flushTaskNotification(t.Context(), "teams/alpha/shared/tasks/t1/meta.json", "submitted")
+	if entries, _, err := store.ListObjectsRecursive(t.Context(), coordinationPending, "", 100); err != nil || len(entries) != 1 {
+		t.Fatalf("scan missed new pending notification: %v %v", entries, err)
+	}
+	first := h.flushTaskNotification(t.Context(), key, "submitted")
 	h.recoverTaskNotifications(t.Context())
-	second := h.flushTaskNotification(t.Context(), "teams/alpha/shared/tasks/t1/meta.json", "submitted")
+	second := h.flushTaskNotification(t.Context(), key, "submitted")
 	if first.Status != "queued" || first.EventID == "" || first != second {
 		t.Fatalf("recovery not idempotent: %+v / %+v", first, second)
 	}

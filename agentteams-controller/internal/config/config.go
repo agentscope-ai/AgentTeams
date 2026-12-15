@@ -105,8 +105,8 @@ type Config struct {
 	TaskForgeReadCutover bool
 	// TaskForgeMetaCutover (detail) serves GET /projects/{id}/meta and
 	// GET /tasks/{id}/meta from service rows. Service primary, legacy meta
-	// object fallback on 404/unavailable; X-Workflow-Source reports the
-	// source. Off by default.
+	// object fallback only on a service 404 (denials and service faults fail
+	// closed); X-Workflow-Source reports the source. Off by default.
 	TaskForgeMetaCutover bool
 	// TaskForgeRecoveryCutover switches the Worker recovery endpoints
 	// (GET /api/v1/tasks/recoverable + POST /api/v1/tasks/{id}/execution) onto

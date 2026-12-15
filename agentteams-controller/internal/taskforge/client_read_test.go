@@ -66,6 +66,31 @@ func TestClientGetProjectMetaServerErrorIsNotNotFound(t *testing.T) {
 	}
 }
 
+func TestClientReadPreservesServiceStatus(t *testing.T) {
+	const secret = "0123456789abcdef"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+	}))
+	defer srv.Close()
+	client, err := NewClient(srv.URL, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.GetProjectMeta(context.Background(), u43Claims(), "p1")
+	if err == nil {
+		t.Fatal("expected a forbidden read to fail")
+	}
+	if errors.Is(err, ErrNotFound) {
+		t.Fatalf("err = %v, forbidden must not be ErrNotFound", err)
+	}
+	if got := HTTPStatus(err); got != http.StatusForbidden {
+		t.Fatalf("HTTPStatus = %d, want 403 (%v)", got, err)
+	}
+	if got := HTTPStatus(errors.New("plain")); got != 0 {
+		t.Fatalf("HTTPStatus(plain) = %d, want 0", got)
+	}
+}
+
 func TestClientGetTaskMetaRoutesToTaskPath(t *testing.T) {
 	const secret = "0123456789abcdef"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

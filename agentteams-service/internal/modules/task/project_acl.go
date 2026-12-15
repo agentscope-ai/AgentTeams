@@ -63,6 +63,14 @@ var ErrACLCannotManagePeerAdmin = errors.New("task: cannot manage peer admin")
 // owner.
 var ErrACLLastOwner = errors.New("task: last owner")
 
+// ErrOwnerTransferRequired marks an owner attempting to leave without first
+// transferring ownership.
+var ErrOwnerTransferRequired = errors.New("task: owner transfer required")
+
+// ErrTeamRoleForbidden marks an attempt to give a team a project role; teams
+// only carry workspace_scope and access_mode.
+var ErrTeamRoleForbidden = errors.New("task: team role forbidden")
+
 func validACLRole(role string) bool { return canonicalRole(role) != "" }
 
 func validAccessMode(mode string) bool { return mode == "rw" || mode == "ro" }
@@ -194,11 +202,43 @@ func aclRequestMatches(before *ProjectACLDetail, upd ACLUpdate) bool {
 // projects.owner_type/owner_id in the same transaction; an ownerless legacy
 // project keeps its existing project-row values.
 func (s *Store) ReplaceProjectACL(ctx context.Context, projectUID string, upd ACLUpdate, a Actor, c Caller, expectedETag string) (*ProjectACLDetail, error) {
+	if err := normalizeACLUpdate(&upd); err != nil {
+		return nil, err
+	}
+	now := s.now()
+	err := s.withTx(ctx, func(tx *sql.Tx) error {
+		before, err := loadLockedProjectACL(ctx, tx, projectUID)
+		if err != nil {
+			return err
+		}
+		role := aclRoleForDetail(before, c)
+		if err := authorizeACLManager(role); err != nil {
+			return err
+		}
+		if err := guardProjectACLReplacement(before, upd, role); err != nil {
+			return err
+		}
+		if strings.TrimSpace(expectedETag) != "" && !aclETagMatches(expectedETag, before.ACLETag()) {
+			return ErrACLPreconditionFailed
+		}
+		if aclRequestMatches(before, upd) {
+			return nil
+		}
+		return applyProjectACLUpdateTx(ctx, tx, projectUID, upd, before, a, "acl.update", now)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.GetProjectACLDetail(ctx, projectUID)
+}
+
+// normalizeACLUpdate canonicalizes member roles and validates both ACL lists.
+func normalizeACLUpdate(upd *ACLUpdate) error {
 	owners := 0
 	for i := range upd.Members {
 		role := canonicalRole(upd.Members[i].Role)
 		if strings.TrimSpace(upd.Members[i].PrincipalUID) == "" || role == "" {
-			return nil, fmt.Errorf("%w: member role %q", ErrInvalidACL, upd.Members[i].Role)
+			return fmt.Errorf("%w: member role %q", ErrInvalidACL, upd.Members[i].Role)
 		}
 		upd.Members[i].Role = role
 		if role == "owner" {
@@ -206,95 +246,91 @@ func (s *Store) ReplaceProjectACL(ctx context.Context, projectUID string, upd AC
 		}
 	}
 	if owners > 1 {
-		return nil, fmt.Errorf("%w: at most one owner is allowed", ErrInvalidACL)
+		return fmt.Errorf("%w: at most one owner is allowed", ErrInvalidACL)
 	}
 	for _, tm := range upd.Teams {
 		if strings.TrimSpace(tm.TeamUID) == "" || !validAccessMode(tm.AccessMode) {
-			return nil, fmt.Errorf("%w: team access mode %q", ErrInvalidACL, tm.AccessMode)
+			return fmt.Errorf("%w: team access mode %q", ErrInvalidACL, tm.AccessMode)
 		}
 	}
-	now := s.now()
-	err := s.withTx(ctx, func(tx *sql.Tx) error {
-		var before ProjectACLDetail
-		var ownerType, ownerID, ownerTeam sql.NullString
-		if err := tx.QueryRowContext(ctx, "SELECT COALESCE(owner_type,''), COALESCE(owner_id,''), COALESCE(owner_team_id,''), acl_version FROM projects WHERE project_uid = ? FOR UPDATE", projectUID).
-			Scan(&ownerType, &ownerID, &ownerTeam, &before.ACLVersion); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return ErrProjectNotFound
-			}
-			return err
+	return nil
+}
+
+// loadLockedProjectACL locks the project row and loads its current ACL lists.
+func loadLockedProjectACL(ctx context.Context, tx *sql.Tx, projectUID string) (*ProjectACLDetail, error) {
+	var before ProjectACLDetail
+	var ownerType, ownerID, ownerTeam sql.NullString
+	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(owner_type,''), COALESCE(owner_id,''), COALESCE(owner_team_id,''), acl_version FROM projects WHERE project_uid = ? FOR UPDATE", projectUID).
+		Scan(&ownerType, &ownerID, &ownerTeam, &before.ACLVersion); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrProjectNotFound
 		}
-		before.ProjectUID = projectUID
-		before.OwnerType, before.OwnerID, before.OwnerTeamID = ownerType.String, ownerID.String, ownerTeam.String
-		if err := loadACLLists(ctx, tx, projectUID, &before); err != nil {
-			return err
-		}
-		role := aclRoleForDetail(&before, c)
-		switch role {
-		case "system", "owner", "admin":
-		case "none":
-			return ErrACLHidden
-		default:
-			return ErrACLNotAdmin
-		}
-		if err := guardProjectACLReplacement(&before, upd, role); err != nil {
-			return err
-		}
-		if strings.TrimSpace(expectedETag) != "" && !aclETagMatches(expectedETag, before.ACLETag()) {
-			return ErrACLPreconditionFailed
-		}
-		if aclRequestMatches(&before, upd) {
-			return nil
-		}
-		if upd.OwnerTeamID != nil {
-			if _, err := tx.ExecContext(ctx, "UPDATE projects SET owner_team_id = ?, updated_at = ? WHERE project_uid = ?", nullStr(*upd.OwnerTeamID), now, projectUID); err != nil {
-				return err
-			}
-		}
-		if _, err := tx.ExecContext(ctx, "DELETE FROM project_members WHERE project_uid = ?", projectUID); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, "DELETE FROM project_teams WHERE project_uid = ?", projectUID); err != nil {
-			return err
-		}
-		for _, m := range upd.Members {
-			if _, err := tx.ExecContext(ctx, "INSERT INTO project_members (project_uid, principal_uid, role, version, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?)", projectUID, m.PrincipalUID, m.Role, now, now); err != nil {
-				return fmt.Errorf("task: acl member %q: %w", m.PrincipalUID, err)
-			}
-		}
-		for _, tm := range upd.Teams {
-			if _, err := tx.ExecContext(ctx, "INSERT INTO project_teams (project_uid, team_uid, workspace_scope, access_mode, version, created_at, updated_at) VALUES (?, ?, ?, ?, 1, ?, ?)", projectUID, tm.TeamUID, nullStr(tm.WorkspaceScope), tm.AccessMode, now, now); err != nil {
-				return fmt.Errorf("task: acl team %q: %w", tm.TeamUID, err)
-			}
-		}
-		newOwner := aclOwnerUID(upd.Members)
-		if newOwner != "" {
-			if _, err := tx.ExecContext(ctx, "UPDATE projects SET owner_type = 'human', owner_id = ?, updated_at = ? WHERE project_uid = ?", newOwner, now, projectUID); err != nil {
-				return err
-			}
-		}
-		if _, err := tx.ExecContext(ctx, "UPDATE projects SET acl_version = acl_version + 1, updated_at = ? WHERE project_uid = ?", now, projectUID); err != nil {
-			return err
-		}
-		after := ProjectACLDetail{ProjectUID: projectUID, OwnerType: before.OwnerType, OwnerID: before.OwnerID, OwnerTeamID: before.OwnerTeamID, ACLVersion: before.ACLVersion + 1}
-		if newOwner != "" {
-			after.OwnerType, after.OwnerID = "human", newOwner
-		}
-		if upd.OwnerTeamID != nil {
-			after.OwnerTeamID = *upd.OwnerTeamID
-		}
-		if err := loadACLLists(ctx, tx, projectUID, &after); err != nil {
-			return err
-		}
-		if err := insertProjectACLAuditRowTx(ctx, tx, projectUID, a, "acl.update", "project", projectUID, before, after, now); err != nil {
-			return err
-		}
-		return nil
-	})
-	if err != nil {
 		return nil, err
 	}
-	return s.GetProjectACLDetail(ctx, projectUID)
+	before.ProjectUID = projectUID
+	before.OwnerType, before.OwnerID, before.OwnerTeamID = ownerType.String, ownerID.String, ownerTeam.String
+	if err := loadACLLists(ctx, tx, projectUID, &before); err != nil {
+		return nil, err
+	}
+	return &before, nil
+}
+
+func authorizeACLManager(role string) error {
+	switch role {
+	case "system", "owner", "admin":
+		return nil
+	case "none":
+		return ErrACLHidden
+	default:
+		return ErrACLNotAdmin
+	}
+}
+
+// applyProjectACLUpdateTx writes a normalized replacement, mirrors the owner
+// into projects.owner_type/owner_id, bumps acl_version and appends the audit
+// snapshot.
+func applyProjectACLUpdateTx(ctx context.Context, tx *sql.Tx, projectUID string, upd ACLUpdate, before *ProjectACLDetail, a Actor, auditAction string, now time.Time) error {
+	if upd.OwnerTeamID != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE projects SET owner_team_id = ?, updated_at = ? WHERE project_uid = ?", nullStr(*upd.OwnerTeamID), now, projectUID); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM project_members WHERE project_uid = ?", projectUID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM project_teams WHERE project_uid = ?", projectUID); err != nil {
+		return err
+	}
+	for _, m := range upd.Members {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO project_members (project_uid, principal_uid, role, version, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?)", projectUID, m.PrincipalUID, m.Role, now, now); err != nil {
+			return fmt.Errorf("task: acl member %q: %w", m.PrincipalUID, err)
+		}
+	}
+	for _, tm := range upd.Teams {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO project_teams (project_uid, team_uid, workspace_scope, access_mode, version, created_at, updated_at) VALUES (?, ?, ?, ?, 1, ?, ?)", projectUID, tm.TeamUID, nullStr(tm.WorkspaceScope), tm.AccessMode, now, now); err != nil {
+			return fmt.Errorf("task: acl team %q: %w", tm.TeamUID, err)
+		}
+	}
+	newOwner := aclOwnerUID(upd.Members)
+	if newOwner != "" {
+		if _, err := tx.ExecContext(ctx, "UPDATE projects SET owner_type = 'human', owner_id = ?, updated_at = ? WHERE project_uid = ?", newOwner, now, projectUID); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE projects SET acl_version = acl_version + 1, updated_at = ? WHERE project_uid = ?", now, projectUID); err != nil {
+		return err
+	}
+	after := ProjectACLDetail{ProjectUID: projectUID, OwnerType: before.OwnerType, OwnerID: before.OwnerID, OwnerTeamID: before.OwnerTeamID, ACLVersion: before.ACLVersion + 1}
+	if newOwner != "" {
+		after.OwnerType, after.OwnerID = "human", newOwner
+	}
+	if upd.OwnerTeamID != nil {
+		after.OwnerTeamID = *upd.OwnerTeamID
+	}
+	if err := loadACLLists(ctx, tx, projectUID, &after); err != nil {
+		return err
+	}
+	return insertProjectACLAuditRowTx(ctx, tx, projectUID, a, auditAction, "project", projectUID, before, after, now)
 }
 
 // aclRoleForDetail resolves the caller's effective role from an ACL snapshot
@@ -339,6 +375,12 @@ func aclOwnerUID(members []ACLMember) string {
 // guardProjectACLReplacement enforces the owner/admin invariants against the
 // locked pre-change rows.
 func guardProjectACLReplacement(before *ProjectACLDetail, upd ACLUpdate, callerRole string) error {
+	return guardProjectACLReplacementWithSelfLeave(before, upd, callerRole, "")
+}
+
+// guardProjectACLReplacementWithSelfLeave is the replacement guard with an
+// explicit exception for a direct admin removing their own row via /leave.
+func guardProjectACLReplacementWithSelfLeave(before *ProjectACLDetail, upd ACLUpdate, callerRole, selfLeave string) error {
 	if callerRole == "admin" {
 		oldRoles := make(map[string]string, len(before.Members))
 		for _, m := range before.Members {
@@ -355,6 +397,9 @@ func guardProjectACLReplacement(before *ProjectACLDetail, upd ACLUpdate, callerR
 		for _, m := range before.Members {
 			role := canonicalRole(m.Role)
 			if role != "owner" && role != "admin" {
+				continue
+			}
+			if role == "admin" && selfLeave != "" && m.PrincipalUID == selfLeave {
 				continue
 			}
 			if newRoles[m.PrincipalUID] != role {

@@ -1,6 +1,6 @@
 package task
 
-// Route is one internal HTTP route registered by Handler.RegisterAt.
+// Route is one internal HTTP route declared by the task module.
 type Route struct {
 	Method  string
 	Pattern string
@@ -112,4 +112,11 @@ var Routes = []Route{
 	{Method: "GET", Pattern: "/internal/v1/workflows/{uid}/approvals"},
 	{Method: "POST", Pattern: "/internal/v1/workflows/{uid}/checkpoints"},
 	{Method: "GET", Pattern: "/internal/v1/workflows/{uid}/checkpoints"},
+}
+
+// InternalRoutes are controller-facing routes mounted directly on the service
+// with httpapi.InternalAuth, outside Handler.RegisterAt (the claims-guarded
+// module internal mux).
+var InternalRoutes = []Route{
+	{Method: "GET", Pattern: ProjectRoomInvitesPath},
 }

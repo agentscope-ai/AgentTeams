@@ -11,12 +11,13 @@ func New() *Adapter { return &Adapter{} }
 
 // Surface implements runtimeconfig.Adapter.
 //
-// The Pi worker has no console and no worker-side config API: the worker
-// entrypoint materialises the controller-projected runtime.yaml into
-// $PI_CODING_AGENT_DIR/{models.json,settings.json,mcp.json} once per container
-// start (scripts/pi_agent_config.py). Every declared field is therefore
-// applies=restart and the write plane reports it in pendingRestart. The Worker
-// model id/provider stay on the unified model selector (PUT /workers/{name}).
+// The Pi worker has no console and no worker-side config API: the entrypoint
+// materialises runtime.yaml into $PI_CODING_AGENT_DIR/{models.json,settings.json,mcp.json}
+// once at start, and the bridge re-runs the same renderer when it refreshes
+// runtime.yaml (scripts/pi_matrix_bridge.py). It then recycles idle room
+// processes, so model/settings/MCP fields are applies=next-turn. Runtime
+// limits are read by the bridge at start and remain applies=restart. The
+// Worker model id/provider stay on the unified model selector (PUT /workers).
 //
 // Surface history: v4 declared only the model binding; v5/v6 added the gateway
 // endpoint and the four bridge limits; v7 kept those while claiming nothing
@@ -31,7 +32,7 @@ func (*Adapter) Surface() runtimeconfig.Surface {
 	return runtimeconfig.Surface{
 		Runtime:        "pi",
 		RuntimeVersion: "0.1",
-		SurfaceVersion: "2026-12-14-v8",
+		SurfaceVersion: "2026-12-15-v9",
 		Faces: []runtimeconfig.Face{
 			{ID: "model", Label: "Model gateway", Fields: []runtimeconfig.Field{
 				// The override is optional and can be cleared with an empty
@@ -39,29 +40,29 @@ func (*Adapter) Surface() runtimeconfig.Surface {
 				// models.json. A non-empty value must share the origin of the
 				// gateway route already resolved for the member (see
 				// runtimeconfig.ParseGatewayURL / SameGatewayOrigin).
-				{Key: KeyModelBaseURL, Label: "Gateway base URL (optional override)", Type: "string", Applies: runtimeconfig.AppliesRestart, Class: runtimeconfig.ClassDefinition},
-				{Key: KeyModelWire, Label: "Model API wire", Type: "enum", Default: runtimeconfig.DefaultModelWire, Enum: []string{"openai-completions", "openai-responses"}, Applies: runtimeconfig.AppliesRestart},
-				{Key: KeyModelMaxTokens, Label: "Max output tokens", Type: "int", Default: runtimeconfig.DefaultModelMaxTokens, Unit: "tokens", Applies: runtimeconfig.AppliesRestart},
+				{Key: KeyModelBaseURL, Label: "Gateway base URL (optional override)", Type: "string", Applies: runtimeconfig.AppliesNextTurn, Class: runtimeconfig.ClassDefinition},
+				{Key: KeyModelWire, Label: "Model API wire", Type: "enum", Default: runtimeconfig.DefaultModelWire, Enum: []string{"openai-completions", "openai-responses"}, Applies: runtimeconfig.AppliesNextTurn},
+				{Key: KeyModelMaxTokens, Label: "Max output tokens", Type: "int", Default: runtimeconfig.DefaultModelMaxTokens, Unit: "tokens", Applies: runtimeconfig.AppliesNextTurn},
 				// contextWindow defaults to the controller model catalog; setting
 				// it here overrides that per worker. 0 clears the override.
-				{Key: KeyModelContextWindow, Label: "Context window", Type: "int", Unit: "tokens", Applies: runtimeconfig.AppliesRestart},
+				{Key: KeyModelContextWindow, Label: "Context window", Type: "int", Unit: "tokens", Applies: runtimeconfig.AppliesNextTurn},
 				// Pi marks a model as reasoning-capable from this flag. It stays
 				// off unless the gateway/model is verified to accept thinking
 				// parameters; enabling it is an explicit choice.
-				{Key: KeyModelReasoning, Label: "Model supports reasoning", Type: "bool", Default: false, Applies: runtimeconfig.AppliesRestart},
+				{Key: KeyModelReasoning, Label: "Model supports reasoning", Type: "bool", Default: false, Applies: runtimeconfig.AppliesNextTurn},
 			}},
 			{ID: "settings", Label: "Pi settings", Fields: []runtimeconfig.Field{
-				{Key: KeySettingsDefaultTools, Label: "Default tools", Type: "string-list", Default: []string{"read", "bash", "edit", "write"}, Applies: runtimeconfig.AppliesRestart},
-				{Key: KeySettingsDefaultThinkingLevel, Label: "Default thinking level", Type: "enum", Default: "medium", Enum: []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"}, Applies: runtimeconfig.AppliesRestart},
-				{Key: KeySettingsCompactionEnabled, Label: "Compaction enabled", Type: "bool", Default: true, Applies: runtimeconfig.AppliesRestart},
-				{Key: KeySettingsCompactionReserveTokens, Label: "Compaction reserve tokens", Type: "int", Default: runtimeconfig.DefaultPiCompactionReserveTokens, Unit: "tokens", Applies: runtimeconfig.AppliesRestart},
-				{Key: KeySettingsCompactionKeepRecentTokens, Label: "Compaction keep recent tokens", Type: "int", Default: 20000, Unit: "tokens", Applies: runtimeconfig.AppliesRestart},
-				{Key: KeySettingsRetryEnabled, Label: "Retry enabled", Type: "bool", Default: true, Applies: runtimeconfig.AppliesRestart},
-				{Key: KeySettingsRetryMaxRetries, Label: "Retry max attempts", Type: "int", Default: 3, Applies: runtimeconfig.AppliesRestart},
-				{Key: KeySettingsRetryBaseDelayMs, Label: "Retry base delay", Type: "int", Default: 2000, Unit: "ms", Applies: runtimeconfig.AppliesRestart},
+				{Key: KeySettingsDefaultTools, Label: "Default tools", Type: "string-list", Default: []string{"read", "bash", "edit", "write"}, Applies: runtimeconfig.AppliesNextTurn},
+				{Key: KeySettingsDefaultThinkingLevel, Label: "Default thinking level", Type: "enum", Default: "medium", Enum: []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"}, Applies: runtimeconfig.AppliesNextTurn},
+				{Key: KeySettingsCompactionEnabled, Label: "Compaction enabled", Type: "bool", Default: true, Applies: runtimeconfig.AppliesNextTurn},
+				{Key: KeySettingsCompactionReserveTokens, Label: "Compaction reserve tokens", Type: "int", Default: runtimeconfig.DefaultPiCompactionReserveTokens, Unit: "tokens", Applies: runtimeconfig.AppliesNextTurn},
+				{Key: KeySettingsCompactionKeepRecentTokens, Label: "Compaction keep recent tokens", Type: "int", Default: 20000, Unit: "tokens", Applies: runtimeconfig.AppliesNextTurn},
+				{Key: KeySettingsRetryEnabled, Label: "Retry enabled", Type: "bool", Default: true, Applies: runtimeconfig.AppliesNextTurn},
+				{Key: KeySettingsRetryMaxRetries, Label: "Retry max attempts", Type: "int", Default: 3, Applies: runtimeconfig.AppliesNextTurn},
+				{Key: KeySettingsRetryBaseDelayMs, Label: "Retry base delay", Type: "int", Default: 2000, Unit: "ms", Applies: runtimeconfig.AppliesNextTurn},
 			}},
 			{ID: "mcp", Label: "MCP servers", Fields: []runtimeconfig.Field{
-				{Key: KeyMCPServers, Label: "MCP servers", Type: "object", Applies: runtimeconfig.AppliesRestart},
+				{Key: KeyMCPServers, Label: "MCP servers", Type: "object", Applies: runtimeconfig.AppliesNextTurn},
 			}},
 			{ID: "runtime", Label: "Runtime limits", Fields: []runtimeconfig.Field{
 				{Key: KeyRuntimeMaxRoomProcesses, Label: "Max room processes", Type: "int", Default: 16, Unit: "processes", Applies: runtimeconfig.AppliesRestart},

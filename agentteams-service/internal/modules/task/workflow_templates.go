@@ -119,9 +119,11 @@ func (s *Store) PublishWorkflowTemplate(ctx context.Context, templateID string, 
 }
 
 // ListWorkflowTemplatesVisible lists templates visible to a caller with the
-// given visibility : global templates are readable by all projects;
-// team/project scopes resolve against the caller's team/project uids). An
-// empty scope returns all visible scopes; a concrete scope filters on it.
+// given visibility: global templates are readable by all projects;
+// team/project scopes resolve against the caller's team/project uids, with
+// team references expanded through the resources projection. An empty scope
+// returns all visible scopes; a concrete scope is applied as an additional
+// filter, never as an extra visibility branch.
 func (s *Store) ListWorkflowTemplatesVisible(ctx context.Context, scope, teamUID, projectUID string) ([]WorkflowTemplate, error) {
 	// Global templates are always visible; team/project rows only match a
 	// concrete, non-empty caller scope (an empty caller uid must not see
@@ -129,19 +131,26 @@ func (s *Store) ListWorkflowTemplatesVisible(ctx context.Context, scope, teamUID
 	clauses := []string{"scope = 'global'"}
 	args := []any{}
 	if teamUID != "" {
-		clauses = append(clauses, "(scope = 'team' AND owner_team_uid = ?)")
-		args = append(args, teamUID)
+		refs := s.expandTeamRefs(ctx, teamUID)
+		if len(refs) == 0 {
+			refs = []string{teamUID}
+		}
+		clauses = append(clauses, "(scope = 'team' AND owner_team_uid IN ("+sqlPlaceholders(len(refs))+"))")
+		for _, ref := range refs {
+			args = append(args, ref)
+		}
 	}
 	if projectUID != "" {
 		clauses = append(clauses, "(scope = 'project' AND owner_project_uid = ?)")
 		args = append(args, projectUID)
 	}
+	where := "(" + strings.Join(clauses, " OR ") + ")"
 	if scope != "" {
-		clauses = append(clauses, "scope = ?")
+		where += " AND scope = ?"
 		args = append(args, scope)
 	}
 	base := "SELECT template_id, template_key, name, scope, current_version FROM workflow_templates WHERE " +
-		strings.Join(clauses, " OR ") + " ORDER BY updated_at DESC"
+		where + " ORDER BY updated_at DESC"
 	rows, err := s.DB.QueryContext(ctx, base, args...)
 	if err != nil {
 		return nil, fmt.Errorf("task: list workflow templates: %w", err)

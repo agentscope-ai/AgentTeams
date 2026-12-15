@@ -530,3 +530,25 @@ func (h *Handler) authorizeProjectReview(ctx context.Context, projectUID string,
 		return ErrForbidden
 	}
 }
+
+// authorizeProjectAdmin allows owner/admin (and the system actor) on the
+// project; a non-member is hidden as not-found and a member with a weaker
+// role is forbidden. Project settings and project-level lifecycle actions
+// use this stricter gate instead of the generic project write check.
+func (h *Handler) authorizeProjectAdmin(ctx context.Context, projectUID string, c Caller) error {
+	if h.ACL == nil {
+		return nil
+	}
+	role, err := h.projectRole(ctx, projectUID, c)
+	if err != nil {
+		return err
+	}
+	switch role {
+	case "system", "owner", "admin":
+		return nil
+	case "none":
+		return ErrACLHidden
+	default:
+		return ErrForbidden
+	}
+}

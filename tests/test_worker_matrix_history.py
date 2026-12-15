@@ -2,6 +2,7 @@ import asyncio
 import copy
 from pathlib import Path
 import sys
+import urllib.error
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -9,7 +10,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "shared/lib"))
 from task_recovery import RecoveryConflict, RecoveryUnavailable
-from worker_matrix_history import (HISTORY_COMMIT_ATTEMPTS, backfill_round, history_blocking,
+from worker_matrix_history import (HISTORY_COMMIT_ATTEMPTS, backfill_round, history_blocking, history_incomplete,
                                    history_scan_blocking)
 
 
@@ -129,6 +130,21 @@ def test_cursor_only_conflict_is_revalidated_and_commits_the_same_page():
     assert history_blocking(snapshot, key)
 
 
+@pytest.mark.parametrize("status", [403, 404])
+def test_cursor_change_cannot_turn_access_errors_into_retries(status):
+    key = "!main:test"
+    matrix, snapshot = fixture({key: room("first")})
+
+    def denied(previous, page):
+        snapshot["etag"] += 1
+        raise RecoveryConflict("denied") from urllib.error.HTTPError("url", status, "denied", {}, None)
+
+    matrix.backfill.side_effect = denied
+    failures = asyncio.run(backfill_round(matrix, AsyncMock(return_value=([], "next")), AsyncMock(return_value=[])))
+    assert isinstance(failures[key], RecoveryConflict)
+    matrix.backfill.assert_called_once()
+
+
 def test_repeated_conflicts_stay_bounded_and_never_repaginate():
     key, gap_id = "!main:test", "first"
     matrix, snapshot = fixture({key: room(gap_id)})
@@ -175,6 +191,73 @@ def test_lost_commit_response_is_confirmed_without_replaying_the_page():
     assert matrix.backfill.call_count == 1
     gap = snapshot["state"]["rooms"][key]["backfill"][gap_id]
     assert gap["from_token"] == "next" and gap["scanned"] == 1
+
+
+@pytest.mark.parametrize("outcome", ["anchor", "initial", "boundary", "unrelated", "missing_room"])
+def test_lost_final_response_requires_matching_room_and_terminal_state(outcome):
+    key, gap_id = "!main:test", "first"
+    matrix, snapshot = fixture({key: room(gap_id)})
+    current = snapshot["state"]["rooms"][key]
+    gap = current["backfill"][gap_id]
+    if outcome == "initial":
+        gap["until"] = ""
+
+    def lose_response(previous, page):
+        snapshot["etag"] += 1
+        if outcome == "missing_room":
+            del snapshot["state"]["rooms"][key]
+        elif outcome == "boundary":
+            gap.update(boundary=True, degraded="boundary", scanned=1)
+        else:
+            # Core omits empty gaps and backfill maps when the last gap closes.
+            current.clear()
+        raise RecoveryUnavailable("lost response")
+
+    matrix.backfill.side_effect = lose_response
+    event = "$known" if outcome in ("anchor", "missing_room") else "$visible"
+    fetch = AsyncMock(return_value=([event], "older" if outcome == "anchor" else None))
+    failures = asyncio.run(backfill_round(matrix, fetch, AsyncMock(return_value=[{"event_id": event}])))
+    if outcome in ("missing_room", "unrelated"):
+        assert isinstance(failures[key], RecoveryUnavailable)
+    else:
+        assert failures == {}
+        assert not history_blocking(snapshot, key)
+        assert history_incomplete(snapshot, key) == (outcome == "boundary")
+    matrix.backfill.assert_called_once()
+
+
+@pytest.mark.parametrize("failure", [RecoveryConflict, RecoveryUnavailable])
+def test_replacement_instance_with_same_process_cannot_inherit_page(failure):
+    key, gap_id = "!main:test", "first"
+    matrix, snapshot = fixture({key: room(gap_id)})
+
+    def replace(previous, page):
+        snapshot["etag"] += 1
+        snapshot["instance_id"] = snapshot["state"]["active_start"]["instance_id"] = "replacement"
+        if failure is RecoveryUnavailable:
+            snapshot["state"]["rooms"][key]["backfill"][gap_id].update(from_token="next", scanned=1)
+        raise failure("worker replaced")
+
+    matrix.backfill.side_effect = replace
+    with pytest.raises(RecoveryConflict):
+        asyncio.run(backfill_round(matrix, AsyncMock(return_value=(["$a"], "next")), AsyncMock(return_value=[])))
+    matrix.backfill.assert_called_once()
+
+
+@pytest.mark.parametrize("change", [{"scanned": 1}, {"before": "other"}, {"until": "$other"}])
+def test_changed_gap_cannot_reuse_prepared_inputs(change):
+    key, gap_id = "!main:test", "first"
+    matrix, snapshot = fixture({key: room(gap_id)})
+
+    def conflict(previous, page):
+        snapshot["etag"] += 1
+        snapshot["state"]["rooms"][key]["backfill"][gap_id].update(change)
+        raise RecoveryConflict("gap changed")
+
+    matrix.backfill.side_effect = conflict
+    failures = asyncio.run(backfill_round(matrix, AsyncMock(return_value=(["$a"], "next")), AsyncMock(return_value=[])))
+    assert isinstance(failures[key], RecoveryConflict)
+    matrix.backfill.assert_called_once()
 
 
 def test_gap_expiring_during_pagination_is_reported_degraded_not_committed():

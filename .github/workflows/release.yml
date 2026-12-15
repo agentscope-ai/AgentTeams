@@ -22,6 +22,8 @@ env:
 jobs:
   release:
     runs-on: ubuntu-latest
+    outputs:
+      prerelease: ${{ steps.version.outputs.prerelease }}
     permissions:
       contents: write
 
@@ -37,11 +39,10 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           # Validate stable or pre-release SemVer format.
-          if ! echo "${VERSION}" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+          if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "ERROR: invalid version format: ${VERSION}"
             exit 1
           fi
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           if [[ "${VERSION}" == *-* ]]; then
             echo "prerelease=true" >> "$GITHUB_OUTPUT"
           else
@@ -50,7 +51,7 @@ jobs:
 
       - name: Verify versioned multi-architecture images
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ inputs.version }}
         run: |
           # Keep this list aligned with the release targets in build.yml.
           images=(
@@ -75,20 +76,83 @@ jobs:
             }
           done
 
+      - name: Verify and smoke-test DeepSeek Harness runtime image
+        run: |
+          IMAGE="${{ env.REGISTRY }}/${{ env.REPO }}/agentteams-harness-deepseek:${{ env.DEEPSEEK_HARNESS_WORKER_VERSION }}"
+          AVAILABLE=false
+          for attempt in 1 2 3 4 5; do
+            if docker buildx imagetools inspect "${IMAGE}" >/dev/null 2>&1; then
+              AVAILABLE=true
+              break
+            fi
+            if [ "${attempt}" -lt 5 ]; then sleep 15; fi
+          done
+          if [ "${AVAILABLE}" != "true" ]; then
+            echo "ERROR: required DeepSeek Harness runtime image is not pullable: ${IMAGE}"
+            exit 1
+          fi
+          docker pull --platform linux/amd64 "${IMAGE}"
+          docker run --rm --platform linux/amd64 --entrypoint sh "${IMAGE}" -ec '
+            command -v dsh >/dev/null
+            test -x /opt/agentteams/scripts/deepseek-harness-worker-entrypoint.sh
+            test -f /opt/agentteams/plugins/teamharness/plugin.yaml
+            python3 -m py_compile \
+              /opt/agentteams/scripts/runtime_env.py \
+              /opt/agentteams/scripts/matrix_channel.py \
+              /opt/agentteams/scripts/matrix_bridge.py
+          '
+
+      - name: Verify and smoke-test Codex runtime image
+        env:
+          IMAGE: ${{ env.CODEX_WORKER_IMAGE }}
+        run: |
+          MANIFEST="$(docker buildx imagetools inspect --raw "${IMAGE}")"
+          test -n "${MANIFEST}"
+          for PLATFORM in linux/amd64 linux/arm64; do
+            jq -e --arg platform "${PLATFORM}" \
+              'any(.manifests[]?; ((.platform.os // "") + "/" + (.platform.architecture // "")) == $platform)' \
+              <<<"${MANIFEST}" >/dev/null
+          done
+          docker pull --platform linux/amd64 "${IMAGE}"
+          docker run --rm --platform linux/amd64 --entrypoint sh "${IMAGE}" -ec '
+            codex --version
+            test -x /opt/agentteams/entrypoint.sh
+            test -f /opt/agentteams/plugins/teamharness/plugin.yaml
+            /opt/venv/bin/python -c "import agentteams_codex.bridge"
+          '
+
       - name: Create tag (workflow_dispatch only)
         if: github.event_name == 'workflow_dispatch'
+        env:
+          VERSION: ${{ inputs.version }}
         run: |
-          VERSION="${{ steps.version.outputs.version }}"
-          git config user.name  "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git tag "${VERSION}" || echo "Tag already exists, skipping"
-          git push origin "${VERSION}" || echo "Tag already pushed, skipping"
+          if git ls-remote --exit-code --tags origin "refs/tags/$VERSION" >/dev/null; then
+            git fetch origin "refs/tags/$VERSION"
+            test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$GITHUB_SHA"
+          else
+            git push origin "HEAD:refs/tags/$VERSION"
+          fi
 
+  helm:
+    needs: release
+    uses: ./.github/workflows/deploy-helm-to-oss.yml
+    with:
+      version: ${{ inputs.version }}
+    secrets:
+      ACCESS_KEYID: ${{ secrets.ACCESS_KEYID }}
+      ACCESS_KEYSECRET: ${{ secrets.ACCESS_KEYSECRET }}
+
+  publish:
+    needs: [release, helm]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
       - name: Build release body
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          VERSION="${{ steps.version.outputs.version }}"
+          VERSION="${{ inputs.version }}"
           REGISTRY="${{ env.REGISTRY }}"
           REPO="${{ env.REPO }}"
           REPOSITORY="${{ github.repository }}"
@@ -185,54 +249,9 @@ jobs:
           For more details, see the [installation guide](https://github.com/${REPOSITORY}/blob/main/install/README.md).
           EOF
 
-      - name: Verify and smoke-test DeepSeek Harness runtime image
-        run: |
-          IMAGE="${{ env.REGISTRY }}/${{ env.REPO }}/agentteams-harness-deepseek:${{ env.DEEPSEEK_HARNESS_WORKER_VERSION }}"
-          AVAILABLE=false
-          for attempt in 1 2 3 4 5; do
-            if docker buildx imagetools inspect "${IMAGE}" >/dev/null 2>&1; then
-              AVAILABLE=true
-              break
-            fi
-            if [ "${attempt}" -lt 5 ]; then sleep 15; fi
-          done
-          if [ "${AVAILABLE}" != "true" ]; then
-            echo "ERROR: required DeepSeek Harness runtime image is not pullable: ${IMAGE}"
-            exit 1
-          fi
-          docker pull --platform linux/amd64 "${IMAGE}"
-          docker run --rm --platform linux/amd64 --entrypoint sh "${IMAGE}" -ec '
-            command -v dsh >/dev/null
-            test -x /opt/agentteams/scripts/deepseek-harness-worker-entrypoint.sh
-            test -f /opt/agentteams/plugins/teamharness/plugin.yaml
-            python3 -m py_compile \
-              /opt/agentteams/scripts/runtime_env.py \
-              /opt/agentteams/scripts/matrix_channel.py \
-              /opt/agentteams/scripts/matrix_bridge.py
-          '
-
-      - name: Verify and smoke-test Codex runtime image
-        env:
-          IMAGE: ${{ env.CODEX_WORKER_IMAGE }}
-        run: |
-          MANIFEST="$(docker buildx imagetools inspect --raw "${IMAGE}")"
-          test -n "${MANIFEST}"
-          for PLATFORM in linux/amd64 linux/arm64; do
-            jq -e --arg platform "${PLATFORM}" \
-              'any(.manifests[]?; ((.platform.os // "") + "/" + (.platform.architecture // "")) == $platform)' \
-              <<<"${MANIFEST}" >/dev/null
-          done
-          docker pull --platform linux/amd64 "${IMAGE}"
-          docker run --rm --platform linux/amd64 --entrypoint sh "${IMAGE}" -ec '
-            codex --version
-            test -x /opt/agentteams/entrypoint.sh
-            test -f /opt/agentteams/plugins/teamharness/plugin.yaml
-            /opt/venv/bin/python -c "import agentteams_codex.bridge"
-          '
-
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.version.outputs.version }}
+          tag_name: ${{ inputs.version }}
           body_path: /tmp/release-body.md
-          prerelease: ${{ steps.version.outputs.prerelease }}
+          prerelease: ${{ needs.release.outputs.prerelease }}

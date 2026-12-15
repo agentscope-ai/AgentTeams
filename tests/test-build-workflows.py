@@ -100,6 +100,43 @@ class BuildWorkflowTests(unittest.TestCase):
         rc = workflow('build-rc.yml')['jobs']['build-rc']['steps']
         self.assertIn('openhuman-worker', next(s['run'] for s in rc if s.get('name') == 'Build and push multi-arch images'))
 
+    def test_release_waits_for_public_chart(self):
+        helm = workflow('deploy-helm-to-oss.yml')
+        self.assertEqual(set(helm[True]), {'workflow_call', 'workflow_dispatch'})
+        jobs = RELEASE['jobs']
+        self.assertEqual(jobs['helm']['needs'], 'release')
+        self.assertEqual(jobs['helm']['uses'], './.github/workflows/deploy-helm-to-oss.yml')
+        self.assertEqual(jobs['helm']['with']['version'], '${{ inputs.version }}')
+        self.assertIn('helm', jobs['publish']['needs'])
+        self.assertTrue(jobs['publish']['steps'][-1]['uses'].startswith('softprops/action-gh-release@'))
+        steps = helm['jobs']['deploy-helm-to-oss']['steps']
+        self.assertEqual(steps[-2]['name'], 'Upload to OSS')
+        self.assertEqual(steps[-1]['name'], 'Verify public chart')
+
+    def test_public_chart_must_match_index_and_build(self):
+        import hashlib
+        steps = workflow('deploy-helm-to-oss.yml')['jobs']['deploy-helm-to-oss']['steps']
+        script = steps[-1]['run']
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'artifact').mkdir()
+            package = 'agentteams-1.3.0-beta.1.tgz'
+            (root / 'artifact' / package).write_bytes(b'chart')
+            digest = hashlib.sha256(b'chart').hexdigest()
+            for version, checksum, data, success in [
+                ('1.3.0-beta.1', digest, b'chart', True),
+                ('1.2.9', digest, b'chart', False),
+                ('1.3.0-beta.1', '0' * 64, b'chart', False),
+                ('1.3.0-beta.1', digest, b'stale', False),
+            ]:
+                entry = {'version': version, 'digest': checksum, 'urls': ['https://higress.io/helm-charts/' + package]}
+                (root / 'index.yaml').write_text(yaml.safe_dump({'entries': {'agentteams': [entry]}}))
+                (root / package).write_bytes(data)
+                result = subprocess.run(['bash', '-e', '-c', 'curl() { local url=${!#}; cat "${url##*/}"; }\nsleep() { :; }\n' + script],
+                                        cwd=root, capture_output=True, text=True,
+                                        env={**os.environ, 'VERSION': '1.3.0-beta.1'})
+                self.assertEqual(result.returncode == 0, success, result.stderr)
+
     def test_manual_default_version(self):
         result, values = self.resolve(version='')
         self.assertEqual(result.returncode, 0)

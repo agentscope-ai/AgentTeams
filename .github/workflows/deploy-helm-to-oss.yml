@@ -1,9 +1,16 @@
 name: Deploy Helm Chart to OSS
 
 on:
-  push:
-    tags:
-      - 'v*.*.*'
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+    secrets:
+      ACCESS_KEYID:
+        required: true
+      ACCESS_KEYSECRET:
+        required: true
   workflow_dispatch:
     inputs:
       version:
@@ -15,26 +22,22 @@ jobs:
   deploy-helm-to-oss:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
       - id: calc-version
         name: Resolve version
+        env:
+          RAW_VERSION: ${{ inputs.version }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            RAW_VERSION="${{ github.event.inputs.version }}"
-          else
-            RAW_VERSION="${{ github.ref_name }}"
-          fi
-          # Validate format: vX.Y.Z optionally followed by a pre-release suffix (e.g. -rc1, -beta.2)
-          if ! echo "${RAW_VERSION}" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
-            echo "ERROR: invalid version format: ${RAW_VERSION} (expected vX.Y.Z or vX.Y.Z-suffix)"
+          if [[ ! "$RAW_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "ERROR: invalid version format: ${RAW_VERSION}"
             exit 1
           fi
-          # Helm chart version must not have the leading 'v'
-          VERSION="${RAW_VERSION#v}"
-          echo "Version=${VERSION}"
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "version=${RAW_VERSION#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.version }}
+          persist-credentials: false
 
       - name: Download Helm Charts Index
         uses: go-choppy/ossutil-github-action@master
@@ -56,6 +59,9 @@ jobs:
             cp ./artifact/index.yaml ./artifact/cn-index.yaml
             sed -i 's/higress\.io/higress\.cn/g' ./artifact/cn-index.yaml
 
+      - name: Install index parser
+        run: python3 -m pip install PyYAML==6.0.3
+
       - name: Upload to OSS
         uses: go-choppy/ossutil-github-action@master
         with:
@@ -63,3 +69,29 @@ jobs:
           accessKey: ${{ secrets.ACCESS_KEYID }}
           accessSecret: ${{ secrets.ACCESS_KEYSECRET }}
           endpoint: oss-cn-hongkong.aliyuncs.com
+
+      - name: Verify public chart
+        env:
+          VERSION: ${{ steps.calc-version.outputs.version }}
+        run: |
+          base=https://higress.io/helm-charts
+          package="agentteams-$VERSION.tgz"
+          digest=$(shasum -a 256 "artifact/$package" | cut -d ' ' -f1)
+          # Allow the public index and package to propagate independently.
+          for delay in 0 5 10 20 40 60; do
+            sleep "$delay"
+            if curl -fsSL --max-time 30 "$base/index.yaml" > public-index.yaml &&
+              python3 -c '
+          import sys, yaml
+          version, url, digest = sys.argv[1:]
+          entries = yaml.safe_load(open("public-index.yaml"))["entries"]["agentteams"]
+          chart = next(c for c in entries if c["version"] == version)
+          sys.exit(0 if chart["digest"] == digest and chart["urls"][0] == url else 1)
+          ' "$VERSION" "$base/$package" "$digest" &&
+              curl -fsSL --max-time 60 "$base/$package" > public.tgz &&
+              cmp "artifact/$package" public.tgz; then
+              exit 0
+            fi
+          done
+          echo "ERROR: public Helm repository does not serve the expected $package"
+          exit 1

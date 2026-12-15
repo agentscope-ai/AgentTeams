@@ -250,3 +250,50 @@ func TestResourceProjectorStartDisabledWithoutEndpoint(t *testing.T) {
 		}
 	}
 }
+
+func TestResourceProjectorSendsDeletionsForRemovedCRs(t *testing.T) {
+	k8s := newProjectionTestClient(t)
+	var bodies [][]byte
+	svc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, raw)
+		_, _ = w.Write([]byte(okProjectionResponse))
+	}))
+	defer svc.Close()
+
+	p := NewResourceProjector(k8s, "default", svc.URL, "tok")
+	ctx := context.Background()
+	if err := p.SyncOnce(ctx); err != nil {
+		t.Fatalf("initial SyncOnce: %v", err)
+	}
+	var human v1beta1.Human
+	if err := k8s.Get(ctx, types.NamespacedName{Name: "alice", Namespace: "default"}, &human); err != nil {
+		t.Fatalf("get human: %v", err)
+	}
+	if err := k8s.Delete(ctx, &human); err != nil {
+		t.Fatalf("delete human: %v", err)
+	}
+	var team v1beta1.Team
+	if err := k8s.Get(ctx, types.NamespacedName{Name: "team-a", Namespace: "default"}, &team); err != nil {
+		t.Fatalf("get team: %v", err)
+	}
+	if err := k8s.Delete(ctx, &team); err != nil {
+		t.Fatalf("delete team: %v", err)
+	}
+	if err := p.SyncOnce(ctx); err != nil {
+		t.Fatalf("deletion SyncOnce: %v", err)
+	}
+	if len(bodies) != 2 {
+		t.Fatalf("requests = %d, want 2", len(bodies))
+	}
+	var batch resourceProjectionBatch
+	if err := json.Unmarshal(bodies[1], &batch); err != nil {
+		t.Fatalf("decode deletion batch: %v", err)
+	}
+	if len(batch.DeletedHumans) != 1 || batch.DeletedHumans[0] != "alice" {
+		t.Fatalf("deleted humans = %v, want [alice]", batch.DeletedHumans)
+	}
+	if len(batch.DeletedTeams) != 1 || batch.DeletedTeams[0] != "team-a" {
+		t.Fatalf("deleted teams = %v, want [team-a]", batch.DeletedTeams)
+	}
+}

@@ -284,6 +284,14 @@ func (h *Handler) createProject(w http.ResponseWriter, r *http.Request) {
 		RoomKind      string `json:"project_room_kind"`
 		Standalone    bool   `json:"standalone"`
 		ProjectType   string `json:"project_type"`
+		// OwnerHumanUID names the human project owner. A human caller may
+		// omit it (defaults to the caller); an agent/manager call must carry
+		// it explicitly (or a verified on_behalf_of header). The calling
+		// agent is never promoted to owner/admin.
+		OwnerHumanUID string `json:"owner_human_uid"`
+		// OnBehalfOf is the optional body form of the represented human for
+		// callers whose gateway does not forward the claims header.
+		OnBehalfOf string `json:"on_behalf_of"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		writeTaskError(w, err)
@@ -312,8 +320,34 @@ func (h *Handler) createProject(w http.ResponseWriter, r *http.Request) {
 		writeTaskError(w, invalidRequest("task: project create: project_room_kind must be project_room; team/worker/direct rooms cannot be project rooms"))
 		return
 	}
+	caller := CallerFromRequest(r)
+	onBehalf := strings.TrimSpace(caller.OnBehalfOfID)
+	if onBehalf == "" {
+		onBehalf = strings.TrimSpace(body.OnBehalfOf)
+	}
+	ownerHuman := strings.TrimSpace(body.OwnerHumanUID)
+	creatorHuman := ""
+	if caller.ActorType == "human" {
+		creatorHuman = caller.ActorID
+		if ownerHuman == "" {
+			ownerHuman = caller.ActorID
+		}
+	} else if onBehalf != "" {
+		creatorHuman = onBehalf
+		if ownerHuman == "" {
+			ownerHuman = onBehalf
+		}
+	}
+	if h.ACL != nil && !body.Standalone && ownerHuman == "" {
+		writeTaskError(w, invalidRequest("task: project create: owner_human_uid is required; a non-human caller must name a human owner (or provide on_behalf_of)"))
+		return
+	}
+	if h.ACL != nil && ownerHuman != "" && onBehalf == "" && caller.ActorType != "human" && caller.ActorType != "system" && ownerHuman == caller.ActorID {
+		writeTaskError(w, invalidRequest("task: project create: owner must be a human principal, not the calling agent"))
+		return
+	}
 	if h.ACL != nil {
-		if err := h.ACL.AuthorizeCreateProject(CallerFromRequest(r), body.OwnerTeamID); err != nil {
+		if err := h.ACL.AuthorizeCreateProject(caller, body.OwnerTeamID); err != nil {
 			writeTaskError(w, err)
 			return
 		}
@@ -322,6 +356,7 @@ func (h *Handler) createProject(w http.ResponseWriter, r *http.Request) {
 		UID: body.UID, Key: body.Key, OwnerScope: body.OwnerScope, OwnerTeamID: body.OwnerTeamID, Name: body.Name,
 		OriginRoomID: strings.TrimSpace(body.SourceRoomID), ProjectRoomID: strings.TrimSpace(body.ProjectRoomID),
 		RoomKind: body.RoomKind, Standalone: body.Standalone, ProjectType: strings.TrimSpace(body.ProjectType),
+		OwnerHumanUID: ownerHuman, CreatorHumanUID: creatorHuman,
 	}, actorOf(r))
 	if err != nil {
 		writeTaskError(w, err)
@@ -334,18 +369,17 @@ func (h *Handler) listProjects(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	caller := CallerFromRequest(r)
 	ownerTeam := r.URL.Query().Get("owner_team_id")
-	if h.ACL != nil && !caller.IsAdmin() {
-		if caller.TeamUID == "" {
-			writeTaskError(w, ErrForbidden)
-			return
-		}
-		if ownerTeam != "" && ownerTeam != caller.TeamUID {
-			writeTaskError(w, ErrForbidden)
-			return
-		}
-		ownerTeam = caller.TeamUID
+	var list []*Project
+	var err error
+	if h.ACL != nil {
+		// Every project list is derived from the work ACL rows: direct
+		// project_members plus project_teams grants carrying the caller's
+		// team identity (uid or slug alias). The owner_team_id column is
+		// no longer a visibility filter.
+		list, err = h.Store.ListProjectsForCaller(r.Context(), caller, r.URL.Query().Get("owner_scope"), ownerTeam, r.URL.Query().Get("status"), limit)
+	} else {
+		list, err = h.Store.ListProjects(r.Context(), r.URL.Query().Get("owner_scope"), ownerTeam, r.URL.Query().Get("status"), limit)
 	}
-	list, err := h.Store.ListProjects(r.Context(), r.URL.Query().Get("owner_scope"), ownerTeam, r.URL.Query().Get("status"), limit)
 	if err != nil {
 		writeTaskError(w, err)
 		return
@@ -635,6 +669,12 @@ func (h *Handler) getProjectHistory(w http.ResponseWriter, r *http.Request) {
 	if uid == "" {
 		writeTaskError(w, invalidRequest("task: history: uid is required"))
 		return
+	}
+	if h.ACL != nil {
+		if err := h.ACL.Authorize(r.Context(), uid, CallerFromRequest(r), false); err != nil {
+			writeTaskError(w, err)
+			return
+		}
 	}
 	snapshots, err := h.Store.ListProjectHistory(r.Context(), uid)
 	if err != nil {

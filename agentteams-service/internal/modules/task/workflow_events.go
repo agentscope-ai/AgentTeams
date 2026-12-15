@@ -82,7 +82,7 @@ func (s *Store) listInstanceEvents(ctx context.Context, instanceID string, curso
 // team-partition ACL of GetWorkstreamInstance (16 section 10: cross-team
 // reads are 404, hiding existence): the caller must be the workstream's own
 // team or the project owner team; an empty caller is fail-closed.
-func (s *Store) workstreamInstanceForRead(ctx context.Context, projectUID, teamID, callerTeamID string) (string, error) {
+func (s *Store) workstreamInstanceForRead(ctx context.Context, projectUID, teamID, callerTeamID string, allAccess ...bool) (string, error) {
 	var instanceID, ownerTeam string
 	err := s.DB.QueryRowContext(ctx,
 		"SELECT wi.instance_id, COALESCE(p.owner_team_id, '') FROM workflow_instances wi JOIN projects p ON p.project_uid = wi.project_uid WHERE wi.project_uid = ? AND wi.scope = ? AND wi.team_uid = ? AND wi.instance_key = ?",
@@ -93,8 +93,14 @@ func (s *Store) workstreamInstanceForRead(ctx context.Context, projectUID, teamI
 	if err != nil {
 		return "", fmt.Errorf("task: resolve workstream instance: %w", err)
 	}
-	if callerTeamID == "" || (callerTeamID != teamID && callerTeamID != ownerTeam) {
-		return "", ErrNotFound
+	all := len(allAccess) > 0 && allAccess[0]
+	if !all {
+		if callerTeamID == "" {
+			return "", ErrNotFound
+		}
+		if !s.TeamRefsEquivalent(ctx, callerTeamID, teamID) {
+			return "", ErrNotFound
+		}
 	}
 	return instanceID, nil
 }
@@ -102,14 +108,14 @@ func (s *Store) workstreamInstanceForRead(ctx context.Context, projectUID, teamI
 // ListWorkstreamEvents returns one workstream instance's event timeline,
 // keyset-paginated like ListWorkflowEvents (16 section 6), with the same
 // team-partition ACL as GetWorkstreamInstance (16 section 10).
-func (s *Store) ListWorkstreamEvents(ctx context.Context, projectUID, teamID, callerTeamID string, cursorSeq int64, limit int) ([]WorkflowEvent, error) {
+func (s *Store) ListWorkstreamEvents(ctx context.Context, projectUID, teamID, callerTeamID string, cursorSeq int64, limit int, allAccess ...bool) ([]WorkflowEvent, error) {
 	if limit <= 0 {
 		limit = defaultWorkflowEventLimit
 	}
 	if limit > maxWorkflowEventLimit {
 		limit = maxWorkflowEventLimit
 	}
-	instanceID, err := s.workstreamInstanceForRead(ctx, projectUID, teamID, callerTeamID)
+	instanceID, err := s.workstreamInstanceForRead(ctx, projectUID, teamID, callerTeamID, allAccess...)
 	if err != nil {
 		return nil, err
 	}

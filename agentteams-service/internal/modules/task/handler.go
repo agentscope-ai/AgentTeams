@@ -252,25 +252,39 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	// endpoint resolves both); resolve the filter before the ACL check and
 	// the query so a project-key filter does not 404 an existing project.
 	projectFilter := r.URL.Query().Get("project_uid")
+	var filterProject *Project
 	if projectFilter != "" {
 		if p, err := h.Store.GetProjectByRef(r.Context(), projectFilter); err == nil && p != nil {
 			projectFilter = p.UID
+			filterProject = p
 		}
 	}
+	caller := CallerFromRequest(r)
+	filterByTaskACL := false
 	if h.ACL != nil {
 		projectUID := projectFilter
 		teamID := r.URL.Query().Get("team_id")
 		if projectUID == "" {
 			// A1: a non-admin may list the scope tasks of its own team only;
 			// an unfiltered task listing stays admin-only.
-			c := CallerFromRequest(r)
-			if teamID == "" && !c.IsAdmin() {
-				writeTaskError(w, ErrForbidden)
-				return
+			if !caller.IsAdmin() {
+				if teamID == "" || caller.TeamUID == "" {
+					writeTaskError(w, ErrForbidden)
+					return
+				}
+				if !h.Store.TeamRefsEquivalent(r.Context(), caller.TeamUID, teamID) {
+					writeTaskError(w, ErrForbidden)
+					return
+				}
+				// team_id alone is not an ACL: every returned task is still
+				// filtered through its project/task ACL after the query.
+				filterByTaskACL = true
 			}
-			if teamID != "" && !c.IsAdmin() && c.TeamUID != teamID {
-				writeTaskError(w, ErrForbidden)
-				return
+		} else if filterProject != nil && filterProject.OwnerScope == "global" {
+			// Standalone container: tasks follow their own scope fields, so
+			// the project row cannot authorize the whole cartesian list.
+			if !caller.IsAdmin() {
+				filterByTaskACL = true
 			}
 		} else if err := h.authorizeProject(r.Context(), r, projectUID, false); err != nil {
 			writeTaskError(w, err)
@@ -293,6 +307,15 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeTaskError(w, err)
 		return
+	}
+	if filterByTaskACL && h.ACL != nil {
+		filtered := make([]*Task, 0, len(list))
+		for _, t := range list {
+			if err := h.ACL.AuthorizeTask(r.Context(), t, caller, false); err == nil {
+				filtered = append(filtered, t)
+			}
+		}
+		list = filtered
 	}
 	out := make([]taskView, 0, len(list))
 	for _, t := range list {
@@ -668,6 +691,7 @@ func auditSubject(pattern string, r *http.Request) (projectUID, taskID string) {
 
 func writeTaskError(w http.ResponseWriter, err error) {
 	status, code := http.StatusInternalServerError, "internal"
+	hidden := errors.Is(err, ErrACLHidden)
 	if errors.Is(err, ErrRequestTooLarge) {
 		var tle *requestTooLargeError
 		var limit int64
@@ -790,6 +814,9 @@ func writeTaskError(w http.ResponseWriter, err error) {
 		status, code = http.StatusConflict, "condition_not_manual"
 	case errors.Is(err, ErrNotBlocked), errors.Is(err, ErrConditionNotMet):
 		status, code = http.StatusConflict, "not_unblockable"
+	case errors.Is(err, ErrACLHidden):
+		w.Header().Set("X-Atf-ACL-Hidden", "1")
+		status, code = http.StatusNotFound, "not_found"
 	case errors.Is(err, ErrNotFound), errors.Is(err, ErrProjectNotFound), errors.Is(err, ErrLoopNotFound), errors.Is(err, ErrCheckpointNotFound), errors.Is(err, ErrOccurrenceNotFound), errors.Is(err, ErrIterationNotFound), errors.Is(err, ErrConditionNotFound):
 		status, code = http.StatusNotFound, "not_found"
 	case errors.Is(err, ErrVersionConflict):
@@ -823,22 +850,30 @@ func writeTaskError(w http.ResponseWriter, err error) {
 			status, code = http.StatusConflict, "invalid_transition"
 		}
 	}
-	if status >= 400 {
-		slog.Warn("task api error", "status", status, "code", code, "message", err.Error())
+	msg := err.Error()
+	if hidden {
+		// The public body stays byte-compatible with a missing resource;
+		// only the internal header distinguishes the ACL-hidden case.
+		msg = "task: not found"
 	}
-	writeJSON(w, status, map[string]any{"error": map[string]string{"code": code, "message": err.Error()}})
+	if status >= 400 {
+		slog.Warn("task api error", "status", status, "code", code, "message", msg)
+	}
+	writeJSON(w, status, map[string]any{"error": map[string]string{"code": code, "message": msg}})
 }
 
 func (h *Handler) getWorkflow(w http.ResponseWriter, r *http.Request) {
-	// ?team_uid= applies the team partition (16 section 6: cross-team read
-	// is a 404). Absent = the controller's unscoped read.
-	var view *WorkflowView
-	var err error
-	if team := r.URL.Query().Get("team_uid"); team != "" {
-		view, err = h.Store.GetProjectWorkflowForTeam(r.Context(), r.PathValue("uid"), team)
-	} else {
-		view, err = h.Store.GetProjectWorkflow(r.Context(), r.PathValue("uid"))
+	// Project-instance read requires project ACL reader+ (16 工作流分区).
+	// The per-team workstream instances are read through the workstream
+	// routes, which enforce the team partition; the project instance is a
+	// project-level summary visible to every project reader.
+	if h.ACL != nil {
+		if err := h.ACL.Authorize(r.Context(), r.PathValue("uid"), CallerFromRequest(r), false); err != nil {
+			writeTaskError(w, err)
+			return
+		}
 	}
+	view, err := h.Store.GetProjectWorkflow(r.Context(), r.PathValue("uid"))
 	if err != nil {
 		writeTaskError(w, err)
 		return
@@ -882,6 +917,12 @@ func (h *Handler) getWorkflow(w http.ResponseWriter, r *http.Request) {
 // GET /workflows/{uid}/events?cursor=<seq>&limit=<n>&team_uid=<team>. Keyset
 // pagination on the instance seq; next_cursor is the last row's seq.
 func (h *Handler) getWorkflowEvents(w http.ResponseWriter, r *http.Request) {
+	if h.ACL != nil {
+		if err := h.ACL.Authorize(r.Context(), r.PathValue("uid"), CallerFromRequest(r), false); err != nil {
+			writeTaskError(w, err)
+			return
+		}
+	}
 	q := r.URL.Query()
 	cursor := int64(0)
 	if v := q.Get("cursor"); v != "" {
@@ -901,7 +942,7 @@ func (h *Handler) getWorkflowEvents(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = n
 	}
-	events, err := h.Store.ListWorkflowEvents(r.Context(), r.PathValue("uid"), q.Get("team_uid"), cursor, limit)
+	events, err := h.Store.ListWorkflowEvents(r.Context(), r.PathValue("uid"), "", cursor, limit)
 	if err != nil {
 		writeTaskError(w, err)
 		return
@@ -914,6 +955,12 @@ func (h *Handler) getWorkflowEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) syncWorkflow(w http.ResponseWriter, r *http.Request) {
+	if h.ACL != nil {
+		if err := h.ACL.Authorize(r.Context(), r.PathValue("uid"), CallerFromRequest(r), true); err != nil {
+			writeTaskError(w, err)
+			return
+		}
+	}
 	var legacy map[string]any
 	if err := decodeBodyLimit(r, &legacy, syncWorkflowBodyLimit); err != nil {
 		writeTaskError(w, err)
@@ -1014,6 +1061,12 @@ func (h *Handler) publishTemplate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) instantiateWorkflow(w http.ResponseWriter, r *http.Request) {
+	if h.ACL != nil {
+		if err := h.ACL.Authorize(r.Context(), r.PathValue("uid"), CallerFromRequest(r), true); err != nil {
+			writeTaskError(w, err)
+			return
+		}
+	}
 	var body struct {
 		TemplateID string `json:"template_id"`
 		Version    int    `json:"version"`
@@ -1041,6 +1094,12 @@ func (h *Handler) instantiateWorkflow(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) upgradeTemplate(w http.ResponseWriter, r *http.Request) {
+	if h.ACL != nil {
+		if err := h.ACL.Authorize(r.Context(), r.PathValue("uid"), CallerFromRequest(r), true); err != nil {
+			writeTaskError(w, err)
+			return
+		}
+	}
 	var body struct {
 		TemplateID string `json:"template_id"`
 		Version    int    `json:"version"`
@@ -1068,7 +1127,25 @@ func (h *Handler) upgradeTemplate(w http.ResponseWriter, r *http.Request) {
 // by the caller_team_uid query (16 section 10: the owner team sees all,
 // a member team sees only its own).
 func (h *Handler) listWorkstreams(w http.ResponseWriter, r *http.Request) {
-	out, err := h.Store.ListProjectWorkstreams(r.Context(), r.PathValue("uid"), r.URL.Query().Get("caller_team_uid"))
+	caller := CallerFromRequest(r)
+	callerTeam := r.URL.Query().Get("caller_team_uid")
+	all := false
+	if h.ACL != nil {
+		if err := h.ACL.Authorize(r.Context(), r.PathValue("uid"), caller, false); err != nil {
+			writeTaskError(w, err)
+			return
+		}
+		role, rerr := h.projectRole(r.Context(), r.PathValue("uid"), caller)
+		if rerr != nil {
+			writeTaskError(w, rerr)
+			return
+		}
+		all = role == "system" || role == "owner" || role == "admin"
+		if !all {
+			callerTeam = caller.TeamUID
+		}
+	}
+	out, err := h.Store.ListProjectWorkstreams(r.Context(), r.PathValue("uid"), callerTeam, all)
 	if err != nil {
 		writeTaskError(w, err)
 		return
@@ -1079,7 +1156,28 @@ func (h *Handler) listWorkstreams(w http.ResponseWriter, r *http.Request) {
 // getWorkstream reads one workstream instance, team-partitioned by the
 // caller_team_uid query (16 section 10: cross-team reads are 404).
 func (h *Handler) getWorkstream(w http.ResponseWriter, r *http.Request) {
-	v, err := h.Store.GetWorkstreamInstance(r.Context(), r.PathValue("uid"), r.PathValue("team"), r.URL.Query().Get("caller_team_uid"))
+	callerTeam := r.URL.Query().Get("caller_team_uid")
+	all := false
+	if h.ACL != nil {
+		caller := CallerFromRequest(r)
+		if err := h.ACL.Authorize(r.Context(), r.PathValue("uid"), caller, false); err != nil {
+			writeTaskError(w, err)
+			return
+		}
+		role, rerr := h.projectRole(r.Context(), r.PathValue("uid"), caller)
+		if rerr != nil {
+			writeTaskError(w, rerr)
+			return
+		}
+		all = role == "system" || role == "owner" || role == "admin"
+		if !all && !h.Store.TeamRefsEquivalent(r.Context(), caller.TeamUID, r.PathValue("team")) {
+			writeTaskError(w, ErrNotFound)
+			return
+		}
+		callerTeam = caller.TeamUID
+		all = true // the handler already applied the team partition above
+	}
+	v, err := h.Store.GetWorkstreamInstance(r.Context(), r.PathValue("uid"), r.PathValue("team"), callerTeam, all)
 	if err != nil {
 		writeTaskError(w, err)
 		return
@@ -1091,6 +1189,27 @@ func (h *Handler) getWorkstream(w http.ResponseWriter, r *http.Request) {
 // paginated like getWorkflowEvents (16 section 6) and team-partitioned like
 // getWorkstream (16 section 10: cross-team reads are 404).
 func (h *Handler) getWorkstreamEvents(w http.ResponseWriter, r *http.Request) {
+	callerTeam := r.URL.Query().Get("caller_team_uid")
+	all := false
+	if h.ACL != nil {
+		caller := CallerFromRequest(r)
+		if err := h.ACL.Authorize(r.Context(), r.PathValue("uid"), caller, false); err != nil {
+			writeTaskError(w, err)
+			return
+		}
+		role, rerr := h.projectRole(r.Context(), r.PathValue("uid"), caller)
+		if rerr != nil {
+			writeTaskError(w, rerr)
+			return
+		}
+		all = role == "system" || role == "owner" || role == "admin"
+		if !all && !h.Store.TeamRefsEquivalent(r.Context(), caller.TeamUID, r.PathValue("team")) {
+			writeTaskError(w, ErrNotFound)
+			return
+		}
+		callerTeam = caller.TeamUID
+		all = true
+	}
 	q := r.URL.Query()
 	cursor := int64(0)
 	if v := q.Get("cursor"); v != "" {
@@ -1110,7 +1229,7 @@ func (h *Handler) getWorkstreamEvents(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = n
 	}
-	events, err := h.Store.ListWorkstreamEvents(r.Context(), r.PathValue("uid"), r.PathValue("team"), q.Get("caller_team_uid"), cursor, limit)
+	events, err := h.Store.ListWorkstreamEvents(r.Context(), r.PathValue("uid"), r.PathValue("team"), callerTeam, cursor, limit, all)
 	if err != nil {
 		writeTaskError(w, err)
 		return
@@ -1132,6 +1251,12 @@ func (h *Handler) workflowInstance(w http.ResponseWriter, r *http.Request) (stri
 }
 
 func (h *Handler) decideApproval(w http.ResponseWriter, r *http.Request) {
+	if h.ACL != nil {
+		if err := h.authorizeProjectReview(r.Context(), r.PathValue("uid"), CallerFromRequest(r)); err != nil {
+			writeTaskError(w, err)
+			return
+		}
+	}
 	var body struct {
 		NodeKey  string `json:"node_key"`
 		Decision string `json:"decision"`
@@ -1162,6 +1287,12 @@ func (h *Handler) decideApproval(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) listApprovals(w http.ResponseWriter, r *http.Request) {
+	if h.ACL != nil {
+		if err := h.ACL.Authorize(r.Context(), r.PathValue("uid"), CallerFromRequest(r), false); err != nil {
+			writeTaskError(w, err)
+			return
+		}
+	}
 	instanceID, ok := h.workflowInstance(w, r)
 	if !ok {
 		return
@@ -1179,6 +1310,12 @@ func (h *Handler) listApprovals(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) createCheckpoint(w http.ResponseWriter, r *http.Request) {
+	if h.ACL != nil {
+		if err := h.ACL.Authorize(r.Context(), r.PathValue("uid"), CallerFromRequest(r), true); err != nil {
+			writeTaskError(w, err)
+			return
+		}
+	}
 	var body struct {
 		Kind  string          `json:"kind"`
 		Name  string          `json:"name"`
@@ -1201,6 +1338,12 @@ func (h *Handler) createCheckpoint(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) listCheckpoints(w http.ResponseWriter, r *http.Request) {
+	if h.ACL != nil {
+		if err := h.ACL.Authorize(r.Context(), r.PathValue("uid"), CallerFromRequest(r), false); err != nil {
+			writeTaskError(w, err)
+			return
+		}
+	}
 	instanceID, ok := h.workflowInstance(w, r)
 	if !ok {
 		return
@@ -1241,6 +1384,17 @@ func (h *Handler) decideApprovalHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) decideApprovalByID(w http.ResponseWriter, r *http.Request, id string) {
+	if h.ACL != nil {
+		a, aerr := h.Store.GetApproval(r.Context(), id)
+		if aerr != nil {
+			writeTaskError(w, aerr)
+			return
+		}
+		if err := h.approvalVisible(r.Context(), a, CallerFromRequest(r), true); err != nil {
+			writeTaskError(w, err)
+			return
+		}
+	}
 	var body struct {
 		Decision string `json:"decision"`
 		Comment  string `json:"comment"`

@@ -209,7 +209,7 @@ type WorkstreamSummary struct {
 // The caller team must be the workstream's own team or the project owner
 // team; any other caller — including an empty one (fail-closed) — gets
 // ErrNotFound.
-func (s *Store) GetWorkstreamInstance(ctx context.Context, projectUID, teamID, callerTeamID string) (*WorkstreamView, error) {
+func (s *Store) GetWorkstreamInstance(ctx context.Context, projectUID, teamID, callerTeamID string, allAccess ...bool) (*WorkstreamView, error) {
 	view := &WorkstreamView{}
 	var ownerTeam string
 	err := s.DB.QueryRowContext(ctx, "SELECT wi.instance_id, wi.project_uid, wi.team_uid, COALESCE(wi.parent_instance_id, ''), wi.status, wi.version, COALESCE(p.owner_team_id, '') FROM workflow_instances wi JOIN projects p ON p.project_uid = wi.project_uid WHERE wi.project_uid = ? AND wi.scope = ? AND wi.team_uid = ? AND wi.instance_key = ?",
@@ -220,8 +220,14 @@ func (s *Store) GetWorkstreamInstance(ctx context.Context, projectUID, teamID, c
 	if err != nil {
 		return nil, fmt.Errorf("task: get workstream instance: %w", err)
 	}
-	if callerTeamID == "" || (callerTeamID != teamID && callerTeamID != ownerTeam) {
-		return nil, ErrNotFound
+	all := len(allAccess) > 0 && allAccess[0]
+	if !all {
+		if callerTeamID == "" {
+			return nil, ErrNotFound
+		}
+		if !s.TeamRefsEquivalent(ctx, callerTeamID, teamID) {
+			return nil, ErrNotFound
+		}
 	}
 	return s.readWorkstreamGraph(ctx, view)
 }
@@ -229,7 +235,7 @@ func (s *Store) GetWorkstreamInstance(ctx context.Context, projectUID, teamID, c
 // ListProjectWorkstreams lists the workstream instances of one project,
 // team-partitioned: the project owner team sees all, any other team sees
 // only its own; an empty caller sees nothing (fail-closed).
-func (s *Store) ListProjectWorkstreams(ctx context.Context, projectUID, callerTeamID string) ([]WorkstreamSummary, error) {
+func (s *Store) ListProjectWorkstreams(ctx context.Context, projectUID, callerTeamID string, allAccess ...bool) ([]WorkstreamSummary, error) {
 	var ownerTeam string
 	err := s.DB.QueryRowContext(ctx, "SELECT COALESCE(owner_team_id, '') FROM projects WHERE project_uid = ?", projectUID).Scan(&ownerTeam)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -238,7 +244,8 @@ func (s *Store) ListProjectWorkstreams(ctx context.Context, projectUID, callerTe
 	if err != nil {
 		return nil, fmt.Errorf("task: list workstreams owner: %w", err)
 	}
-	if callerTeamID == "" {
+	all := len(allAccess) > 0 && allAccess[0]
+	if callerTeamID == "" && !all {
 		return nil, ErrNotFound
 	}
 	rows, err := s.DB.QueryContext(ctx, "SELECT wi.instance_id, wi.team_uid, wi.status, wi.version, (SELECT COUNT(*) FROM workflow_nodes n WHERE n.instance_id = wi.instance_id) FROM workflow_instances wi WHERE wi.project_uid = ? AND wi.scope = ? ORDER BY wi.team_uid",
@@ -253,7 +260,7 @@ func (s *Store) ListProjectWorkstreams(ctx context.Context, projectUID, callerTe
 		if err := rows.Scan(&w.InstanceID, &w.TeamID, &w.Status, &w.Version, &w.NodeCount); err != nil {
 			return nil, fmt.Errorf("task: scan workstream: %w", err)
 		}
-		if callerTeamID != ownerTeam && callerTeamID != w.TeamID {
+		if !all && !s.TeamRefsEquivalent(ctx, callerTeamID, w.TeamID) {
 			continue
 		}
 		out = append(out, w)

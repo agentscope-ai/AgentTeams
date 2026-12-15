@@ -29,18 +29,22 @@ var projectRowCols = []string{
 func TestGetProjectEnforcesReadACL(t *testing.T) {
 	const uid = "prj-t"
 	cases := []struct {
-		name  string
-		ctype string
-		cid   string
-		team  string
-		role  string // member row role for cid; "" = no membership
-		want  int
+		name     string
+		ctype    string
+		cid      string
+		team     string
+		role     string // member row role for cid; "" = no membership
+		teamMode string // project_teams access_mode for team; "" = no grant
+		want     int
 	}{
 		{name: "system actor reads", ctype: "system", cid: "svc-x", want: http.StatusOK},
-		{name: "member reads", ctype: "human", cid: "h-m", role: "member", want: http.StatusOK},
-		{name: "viewer reads", ctype: "human", cid: "h-v", role: "viewer", want: http.StatusOK},
-		{name: "owner team reads", ctype: "human", cid: "h-t", team: "team-1", want: http.StatusOK},
-		{name: "outsider denied", ctype: "human", cid: "h-o", want: http.StatusForbidden},
+		{name: "legacy member reads", ctype: "human", cid: "h-m", role: "member", want: http.StatusOK},
+		{name: "legacy viewer reads", ctype: "human", cid: "h-v", role: "viewer", want: http.StatusOK},
+		{name: "owner team without grant is hidden", ctype: "human", cid: "h-t", team: "team-1", want: http.StatusNotFound},
+		{name: "team rw grant contributes read", ctype: "human", cid: "h-rw", team: "team-rw", teamMode: "rw", want: http.StatusOK},
+		{name: "team ro grant reads", ctype: "human", cid: "h-ro", team: "team-ro", teamMode: "ro", want: http.StatusOK},
+		{name: "foreign team grant is hidden", ctype: "human", cid: "h-o", team: "team-other", want: http.StatusNotFound},
+		{name: "outsider denied", ctype: "human", cid: "h-o", want: http.StatusNotFound},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -73,9 +77,13 @@ func TestGetProjectEnforcesReadACL(t *testing.T) {
 			mock.ExpectQuery(regexp.QuoteMeta("SELECT principal_uid, role FROM project_members WHERE project_uid = ?")).
 				WithArgs(uid).
 				WillReturnRows(mrows)
+			trows := sqlmock.NewRows([]string{"team_uid", "access_mode"})
+			if tc.teamMode != "" {
+				trows.AddRow(tc.team, tc.teamMode)
+			}
 			mock.ExpectQuery(regexp.QuoteMeta("SELECT team_uid, access_mode FROM project_teams WHERE project_uid = ?")).
 				WithArgs(uid).
-				WillReturnRows(sqlmock.NewRows([]string{"team_uid", "access_mode"}))
+				WillReturnRows(trows)
 
 			req := httptest.NewRequest(http.MethodGet, "/internal/v1/projects/"+uid, nil)
 			req.Header.Set("X-Atf-Actor-Type", tc.ctype)

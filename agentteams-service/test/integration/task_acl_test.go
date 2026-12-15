@@ -14,7 +14,7 @@ import (
 func TestEvaluateProjectACL(t *testing.T) {
 	acl := &task.ProjectACL{
 		OwnerType: "team", OwnerTeamID: "team-owner", OwnerID: "h-owner",
-		Members: map[string]string{"m-view": "viewer", "m-write": "member", "m-rev": "reviewer"},
+		Members: map[string]string{"h-owner": "owner", "m-view": "viewer", "m-write": "member", "m-rev": "reviewer"},
 		Teams:   map[string]string{"team-rw": "rw", "team-ro": "ro"},
 	}
 	cases := []struct {
@@ -23,7 +23,7 @@ func TestEvaluateProjectACL(t *testing.T) {
 		want task.Access
 	}{
 		{"system", task.Caller{ActorType: "system", ActorID: "admin"}, task.AccessAdmin},
-		{"owner team", task.Caller{ActorType: "leader", ActorID: "l", TeamUID: "team-owner"}, task.AccessAdmin},
+		{"owner team without grant is not admin", task.Caller{ActorType: "leader", ActorID: "l", TeamUID: "team-owner"}, task.AccessNone},
 		{"owner human", task.Caller{ActorType: "human", ActorID: "h-owner"}, task.AccessAdmin},
 		{"viewer", task.Caller{ActorType: "human", ActorID: "m-view", TeamUID: "other"}, task.AccessRead},
 		{"member", task.Caller{ActorType: "human", ActorID: "m-write"}, task.AccessWrite},
@@ -31,7 +31,7 @@ func TestEvaluateProjectACL(t *testing.T) {
 		{"rw team", task.Caller{ActorType: "worker", ActorID: "w", TeamUID: "team-rw"}, task.AccessWrite},
 		{"ro team", task.Caller{ActorType: "worker", ActorID: "w", TeamUID: "team-ro"}, task.AccessRead},
 		{"stranger", task.Caller{ActorType: "worker", ActorID: "w", TeamUID: "nope"}, task.AccessNone},
-		{"on behalf of owner", task.Caller{ActorType: "manager", ActorID: "mgr", OnBehalfOfID: "h-owner"}, task.AccessAdmin},
+		{"on behalf of owner is audit-only", task.Caller{ActorType: "manager", ActorID: "mgr", OnBehalfOfID: "h-owner"}, task.AccessNone},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -92,7 +92,7 @@ func TestACLEnforcementHTTP(t *testing.T) {
 		t.Fatalf("ro write = %d", code)
 	}
 	code, _ = httpJSON(t, http.MethodGet, ts.URL+"/api/v1/tasks/t2", "", aclHeaders("worker", "w3", "team-x"))
-	if code != http.StatusForbidden {
+	if code != http.StatusNotFound {
 		t.Fatalf("stranger read = %d", code)
 	}
 	code, _ = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/t3/start", "", aclHeaders("worker", "w4", "team-rw"))
@@ -119,11 +119,17 @@ func TestACLEnforcementHTTP(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("rw pause = %d", code)
 	}
-	code, _ = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/projects", `{"project_key":"acl2","name":"ACL2","owner_team_id":"team-rw","project_room_id":"!acl2-room:seekdb.test","project_room_kind":"project_room"}`, aclHeaders("worker", "w1", "team-rw"))
+	// The owner team's rw grant is contributor (write), never admin: an
+	// ACL replacement is still refused for its worker.
+	code, _ = httpJSON(t, http.MethodPut, ts.URL+"/api/v1/projects/"+project+"/acl", `{"members":[],"teams":[]}`, aclHeaders("worker", "w1", "team-owner"))
+	if code != http.StatusForbidden {
+		t.Fatalf("owner-team contributor acl put = %d", code)
+	}
+	code, _ = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/projects", `{"project_key":"acl2","name":"ACL2","owner_team_id":"team-rw","owner_human_uid":"h-owner","project_room_id":"!acl2-room:seekdb.test","project_room_kind":"project_room"}`, aclHeaders("worker", "w1", "team-rw"))
 	if code != http.StatusCreated {
 		t.Fatalf("own-team create = %d", code)
 	}
-	code, _ = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/projects", `{"project_key":"acl3","name":"ACL3","owner_team_id":"team-ro","project_room_id":"!acl3-room:seekdb.test","project_room_kind":"project_room"}`, aclHeaders("worker", "w1", "team-rw"))
+	code, _ = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/projects", `{"project_key":"acl3","name":"ACL3","owner_team_id":"team-ro","owner_human_uid":"h-owner","project_room_id":"!acl3-room:seekdb.test","project_room_kind":"project_room"}`, aclHeaders("worker", "w1", "team-rw"))
 	if code != http.StatusForbidden {
 		t.Fatalf("cross-team create = %d", code)
 	}

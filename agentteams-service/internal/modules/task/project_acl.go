@@ -51,6 +51,18 @@ var ErrInvalidACL = errors.New("task: invalid project acl")
 // ErrACLPreconditionFailed marks a stale If-Match on an ACL replacement.
 var ErrACLPreconditionFailed = errors.New("task: acl precondition failed")
 
+// ErrACLNotAdmin marks an ACL replacement by a project member whose
+// effective role is below admin.
+var ErrACLNotAdmin = errors.New("task: not project admin")
+
+// ErrACLCannotManagePeerAdmin marks an admin attempt to change or remove an
+// existing owner/admin row, or to add an owner.
+var ErrACLCannotManagePeerAdmin = errors.New("task: cannot manage peer admin")
+
+// ErrACLLastOwner marks a replacement that would remove the project's only
+// owner.
+var ErrACLLastOwner = errors.New("task: last owner")
+
 func validACLRole(role string) bool { return canonicalRole(role) != "" }
 
 func validAccessMode(mode string) bool { return mode == "rw" || mode == "ro" }
@@ -174,8 +186,12 @@ func aclRequestMatches(before *ProjectACLDetail, upd ACLUpdate) bool {
 }
 
 // ReplaceProjectACL replaces members/teams atomically, bumps acl_version and
-// appends project_acl_audit rows with before/after snapshots.
-func (s *Store) ReplaceProjectACL(ctx context.Context, projectUID string, upd ACLUpdate, a Actor, expectedETag string) (*ProjectACLDetail, error) {
+// appends project_acl_audit rows with before/after snapshots. The caller's
+// effective role is re-derived from the locked ACL rows: non-members are
+// hidden, members below admin are refused, an admin cannot change existing
+// owner/admin rows or add an owner, and a project that already has an owner
+// must keep one.
+func (s *Store) ReplaceProjectACL(ctx context.Context, projectUID string, upd ACLUpdate, a Actor, c Caller, expectedETag string) (*ProjectACLDetail, error) {
 	owners := 0
 	for i := range upd.Members {
 		role := canonicalRole(upd.Members[i].Role)
@@ -209,6 +225,17 @@ func (s *Store) ReplaceProjectACL(ctx context.Context, projectUID string, upd AC
 		before.ProjectUID = projectUID
 		before.OwnerType, before.OwnerID, before.OwnerTeamID = ownerType.String, ownerID.String, ownerTeam.String
 		if err := loadACLLists(ctx, tx, projectUID, &before); err != nil {
+			return err
+		}
+		role := aclRoleForDetail(&before, c)
+		switch role {
+		case "system", "owner", "admin":
+		case "none":
+			return ErrACLHidden
+		default:
+			return ErrACLNotAdmin
+		}
+		if err := guardProjectACLReplacement(&before, upd, role); err != nil {
 			return err
 		}
 		if strings.TrimSpace(expectedETag) != "" && !aclETagMatches(expectedETag, before.ACLETag()) {
@@ -257,6 +284,68 @@ func (s *Store) ReplaceProjectACL(ctx context.Context, projectUID string, upd AC
 		return nil, err
 	}
 	return s.GetProjectACLDetail(ctx, projectUID)
+}
+
+// aclRoleForDetail resolves the caller's effective role from an ACL snapshot
+// loaded under the replacement transaction lock.
+func aclRoleForDetail(d *ProjectACLDetail, c Caller) string {
+	acl := &ProjectACL{
+		ProjectUID:  d.ProjectUID,
+		OwnerType:   d.OwnerType,
+		OwnerID:     d.OwnerID,
+		OwnerTeamID: d.OwnerTeamID,
+		Members:     make(map[string]string, len(d.Members)),
+		Teams:       make(map[string]string, len(d.Teams)),
+	}
+	for _, m := range d.Members {
+		acl.Members[m.PrincipalUID] = m.Role
+	}
+	for _, t := range d.Teams {
+		acl.Teams[t.TeamUID] = t.AccessMode
+	}
+	return EffectiveRole(acl, c)
+}
+
+func aclOwnerCount(members []ACLMember) int {
+	n := 0
+	for _, m := range members {
+		if canonicalRole(m.Role) == "owner" {
+			n++
+		}
+	}
+	return n
+}
+
+// guardProjectACLReplacement enforces the owner/admin invariants against the
+// locked pre-change rows.
+func guardProjectACLReplacement(before *ProjectACLDetail, upd ACLUpdate, callerRole string) error {
+	if callerRole == "admin" {
+		oldRoles := make(map[string]string, len(before.Members))
+		for _, m := range before.Members {
+			oldRoles[m.PrincipalUID] = canonicalRole(m.Role)
+		}
+		newRoles := make(map[string]string, len(upd.Members))
+		for _, m := range upd.Members {
+			role := canonicalRole(m.Role)
+			newRoles[m.PrincipalUID] = role
+			if role == "owner" && oldRoles[m.PrincipalUID] != "owner" {
+				return fmt.Errorf("%w: admin cannot add or promote an owner", ErrACLCannotManagePeerAdmin)
+			}
+		}
+		for _, m := range before.Members {
+			role := canonicalRole(m.Role)
+			if role != "owner" && role != "admin" {
+				continue
+			}
+			if newRoles[m.PrincipalUID] != role {
+				return fmt.Errorf("%w: admin cannot change an existing %s", ErrACLCannotManagePeerAdmin, role)
+			}
+		}
+	}
+	if aclOwnerCount(before.Members) > 0 && aclOwnerCount(upd.Members) == 0 {
+		return fmt.Errorf("%w: an existing project must keep one owner", ErrACLLastOwner)
+	}
+	return nil
 }
 
 // insertProjectACLAuditRowTx appends one project_acl_audit row with the
@@ -313,19 +402,27 @@ func (a Actor) ActorTypeOrSystem() string {
 	return "system"
 }
 
-// AuthorizeAdmin requires project-admin access (owner/admin/system).
+// AuthorizeAdmin requires project-admin access (owner/admin/system). A
+// non-member is hidden; a weaker member is refused with ErrACLNotAdmin.
 func (e *ACLEvaluator) AuthorizeAdmin(ctx context.Context, projectUID string, c Caller) error {
 	if c.IsAdmin() {
 		return nil
 	}
 	acl, err := e.Store.LoadProjectACL(ctx, projectUID)
+	if errors.Is(err, ErrProjectNotFound) {
+		return ErrProjectNotFound
+	}
 	if err != nil {
-		return ErrForbidden
+		return err
 	}
-	if Evaluate(acl, c) < AccessAdmin {
-		return ErrForbidden
+	switch EffectiveRole(acl, c) {
+	case "owner", "admin":
+		return nil
+	case "none":
+		return ErrACLHidden
+	default:
+		return ErrACLNotAdmin
 	}
-	return nil
 }
 
 func (h *Handler) getProjectACL(w http.ResponseWriter, r *http.Request) {
@@ -356,7 +453,7 @@ func (h *Handler) putProjectACL(w http.ResponseWriter, r *http.Request) {
 		writeTaskError(w, err)
 		return
 	}
-	d, err := h.Store.ReplaceProjectACL(r.Context(), uid, body, actorOf(r), strings.TrimSpace(r.Header.Get("If-Match")))
+	d, err := h.Store.ReplaceProjectACL(r.Context(), uid, body, actorOf(r), CallerFromRequest(r), strings.TrimSpace(r.Header.Get("If-Match")))
 	if err != nil {
 		writeTaskError(w, err)
 		return

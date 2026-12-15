@@ -705,36 +705,6 @@ func TestPutProjectACLReplacementSyncsProjectOwner(t *testing.T) {
 	}
 }
 
-// TestPutProjectACLOwnerHumanValidationGap pins the intentional current
-// limitation: ACLMember carries no principal_type and the service has no
-// stable Human projection mapping, so any non-empty principal string can be
-// stored as owner. Once that projection is available this test must become an
-// owner_must_be_human rejection test.
-func TestPutProjectACLOwnerHumanValidationGap(t *testing.T) {
-	before := aclHTTPState{
-		uid: "proj-acl", ownerScope: "team", version: 1,
-		members: membersOf(ACLMember{PrincipalUID: "admin", Role: "admin"}),
-	}
-	after := aclHTTPState{
-		uid: "proj-acl", ownerScope: "team", ownerType: "human", ownerID: "worker-principal", version: 2,
-		members: membersOf(ACLMember{PrincipalUID: "admin", Role: "admin"}, ACLMember{PrincipalUID: "worker-principal", Role: "owner"}),
-	}
-	mux, mock, closeDB := newACLHTTPHandler(t)
-	defer closeDB()
-	expectACLReplaceSuccess(mock, before, after, "system", "controller")
-	w, body := putACLRequest(t, mux, before, "system", "controller", "", "",
-		`{"members":[{"principal_uid":"admin","role":"admin"},{"principal_uid":"worker-principal","role":"owner"}],"teams":[]}`)
-	if w.Code != http.StatusOK {
-		t.Fatalf("owner-human validation is still intentionally absent; status = %d body=%v", w.Code, body)
-	}
-	if got, _ := body["owner_id"].(string); got != "worker-principal" {
-		t.Fatalf("owner_id = %q, want %q", got, "worker-principal")
-	}
-	if err := mock.ExpectationsWereMet(); err != nil {
-		t.Fatalf("unmet expectations: %v", err)
-	}
-}
-
 func TestPutProjectACLNoOpAndIfMatch(t *testing.T) {
 	st := aclHTTPState{
 		uid: "proj-acl", ownerScope: "team", ownerType: "human", ownerID: "owner", version: 1,

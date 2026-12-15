@@ -246,10 +246,11 @@ func TestWriteProviderRejected(t *testing.T) {
 }
 
 func TestSurfaceDeclaresRuntimeConfig(t *testing.T) {
-	// v8: Pi-native settings/mcp/model capabilities plus the v7 gateway and
-	// runtime limits. Every field is consumed at container start.
+	// v9: Pi-native settings/mcp/model capabilities plus the v7 gateway.
+	// Runtime limits are read at container start; the rest are next-turn via
+	// the bridge renderer + idle process recycle.
 	surface := (&Adapter{}).Surface()
-	if surface.SurfaceVersion != "2026-12-14-v8" {
+	if surface.SurfaceVersion != "2026-12-15-v9" {
 		t.Fatalf("surfaceVersion = %q", surface.SurfaceVersion)
 	}
 	want := []string{
@@ -282,8 +283,12 @@ func TestSurfaceDeclaresRuntimeConfig(t *testing.T) {
 		if !ok {
 			t.Fatalf("surface is missing %s (keys=%v)", key, keys)
 		}
-		if field.Applies != rc.AppliesRestart {
-			t.Fatalf("%s applies = %q; want restart", key, field.Applies)
+		wantApply := rc.AppliesNextTurn
+		if strings.HasPrefix(key, "runtime.") {
+			wantApply = rc.AppliesRestart
+		}
+		if field.Applies != wantApply {
+			t.Fatalf("%s applies = %q; want %q", key, field.Applies, wantApply)
 		}
 	}
 }

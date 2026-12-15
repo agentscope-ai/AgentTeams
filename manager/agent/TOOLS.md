@@ -27,7 +27,7 @@ These workflows span multiple skills. Load them together when you hit these scen
 
 | Scenario | Skill chain | Why |
 |----------|-------------|-----|
-| Worker sends `git-request:` | `git-delegation` → `task-coordination` → `file-sync` | Must create `.processing` marker before git ops, remove after, then sync to MinIO |
+| Worker sends `git-request:` | `git-delegation-management` → `task-coordination` → `file-sync` | Verify your assignment and use the scoped helper with a `.processing` marker. Never run Worker commands directly. |
 | Admin gives a task | `task-management` → `worker-management` (check status) → `file-sync` (push spec) | If Worker is stopped, wake it first; after writing spec, push to MinIO and notify |
 | Admin starts a multi-worker project | `project-management` → `task-management` → `worker-management` | Create project room, then assign tasks — check each Worker's status before assigning |
 | Switch a Worker's model | `worker-model-switch` → `worker-management` (recreate container) | Script updates config, but container must be recreated to apply |

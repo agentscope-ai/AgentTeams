@@ -90,7 +90,7 @@ func TestTaskForgeModuleUDSEndToEnd(t *testing.T) {
 		t.Fatalf("no token = %d", resp.StatusCode)
 	}
 	project := task.NewID()
-	create, _ := http.NewRequest(http.MethodPost, "http://module/internal/v1/projects", strings.NewReader(`{"project_uid":"`+project+`","project_key":"e2e-`+project+`","owner_scope":"team","owner_team_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","project_room_id":"!e2e-room:seekdb.test","project_room_kind":"project_room","name":"E2E module"}`))
+	create, _ := http.NewRequest(http.MethodPost, "http://module/internal/v1/projects", strings.NewReader(`{"project_uid":"`+project+`","project_key":"e2e-`+project+`","owner_scope":"team","owner_team_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","owner_human_uid":"e2e-owner","project_room_id":"!e2e-room:seekdb.test","project_room_kind":"project_room","name":"E2E module"}`))
 	create.Header.Set("X-Atf-Internal-Token", "e2e-module-token")
 	create.Header.Set("X-Atf-Actor-Type", "system")
 	create.Header.Set("X-Atf-Actor", "e2e")

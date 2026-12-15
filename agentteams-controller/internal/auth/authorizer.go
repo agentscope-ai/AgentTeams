@@ -100,7 +100,7 @@ func (a *Authorizer) authorizeTaskForge(caller *CallerIdentity, req AuthzRequest
 				return a.requireSameTeam(caller, req)
 			}
 		case RoleWorker:
-			if req.Action == ActionGet || req.Action == ActionUpdate {
+			if req.Action == ActionGet || req.Action == ActionList || req.Action == ActionUpdate {
 				return a.requireSameTeam(caller, req)
 			}
 		}

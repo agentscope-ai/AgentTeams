@@ -21,6 +21,7 @@ func TestAuthorizeTaskForgeMatrix(t *testing.T) {
 		{"leader task delete (restore)", RoleTeamLeader, "task", ActionDelete, false},
 		{"leader task update", RoleTeamLeader, "task", ActionUpdate, true},
 		{"worker task update", RoleWorker, "task", ActionUpdate, true},
+		{"worker task list", RoleWorker, "task", ActionList, true},
 		{"worker task create", RoleWorker, "task", ActionCreate, false},
 		{"human checkpoint get", RoleHuman, "checkpoint", ActionGet, true},
 		{"worker checkpoint update", RoleWorker, "checkpoint", ActionUpdate, false},

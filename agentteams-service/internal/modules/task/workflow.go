@@ -297,7 +297,7 @@ func (s *Store) workflowInstanceForRead(ctx context.Context, projectUID, teamUID
 	if err != nil {
 		return "", fmt.Errorf("task: resolve workflow instance: %w", err)
 	}
-	if teamUID != "" && ownerTeam != "" && ownerTeam != teamUID {
+	if teamUID != "" && ownerTeam != "" && !s.TeamRefsEquivalent(ctx, ownerTeam, teamUID) {
 		return "", ErrNotFound
 	}
 	return instanceID, nil

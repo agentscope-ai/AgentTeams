@@ -183,18 +183,17 @@ func (g *approvalNodeGate) normalize() {
 // the owner-team shortcut never satisfy the role gate (C5, :
 // 「团队访问不计入角色门」).
 func callerRoleQualifies(members map[string]string, c Caller, roles []string) bool {
-	for _, principal := range []string{c.ActorID, c.OnBehalfOfID} {
-		if principal == "" {
-			continue
-		}
-		role, ok := members[principal]
-		if !ok {
-			continue
-		}
-		for _, want := range roles {
-			if role == want {
-				return true
-			}
+	if c.ActorID == "" {
+		return false
+	}
+	role, ok := members[c.ActorID]
+	if !ok {
+		return false
+	}
+	got := canonicalRole(role)
+	for _, want := range roles {
+		if got == canonicalRole(want) {
+			return true
 		}
 	}
 	return false
@@ -247,9 +246,6 @@ func (s *Store) DecideWorkflowApproval(ctx context.Context, projectUID, instance
 		instanceID = id
 	}
 	reviewerID := c.ActorID
-	if c.OnBehalfOfID != "" {
-		reviewerID = c.OnBehalfOfID
-	}
 	if reviewerID == "" {
 		reviewerID = NewID()
 	}

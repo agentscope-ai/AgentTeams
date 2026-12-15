@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 )
 
 // ACLMember is one project-scoped principal.
@@ -50,13 +51,7 @@ var ErrInvalidACL = errors.New("task: invalid project acl")
 // ErrACLPreconditionFailed marks a stale If-Match on an ACL replacement.
 var ErrACLPreconditionFailed = errors.New("task: acl precondition failed")
 
-func validACLRole(role string) bool {
-	switch role {
-	case "owner", "admin", "reviewer", "member", "viewer":
-		return true
-	}
-	return false
-}
+func validACLRole(role string) bool { return canonicalRole(role) != "" }
 
 func validAccessMode(mode string) bool { return mode == "rw" || mode == "ro" }
 
@@ -83,9 +78,22 @@ func (s *Store) GetProjectACLDetail(ctx context.Context, projectUID string) (*Pr
 			rows.Close()
 			return nil, err
 		}
+		if canonical := canonicalRole(m.Role); canonical != "" {
+			m.Role = canonical
+		}
 		d.Members = append(d.Members, m)
 	}
 	rows.Close()
+	// The work.project_members owner row is the ACL authority; the legacy
+	// projects.owner_* columns are only a fallback when no owner row exists
+	// yet (pre-backfill). Deriving the view from the authority keeps the
+	// control plane honest after a legacy backfill.
+	for _, m := range d.Members {
+		if m.Role == "owner" {
+			d.OwnerType, d.OwnerID = "human", m.PrincipalUID
+			break
+		}
+	}
 	rows, err = s.DB.QueryContext(ctx, "SELECT team_uid, access_mode, COALESCE(workspace_scope,'') FROM project_teams WHERE project_uid = ? ORDER BY team_uid", projectUID)
 	if err != nil {
 		return nil, err
@@ -168,10 +176,19 @@ func aclRequestMatches(before *ProjectACLDetail, upd ACLUpdate) bool {
 // ReplaceProjectACL replaces members/teams atomically, bumps acl_version and
 // appends project_acl_audit rows with before/after snapshots.
 func (s *Store) ReplaceProjectACL(ctx context.Context, projectUID string, upd ACLUpdate, a Actor, expectedETag string) (*ProjectACLDetail, error) {
-	for _, m := range upd.Members {
-		if strings.TrimSpace(m.PrincipalUID) == "" || !validACLRole(m.Role) {
-			return nil, fmt.Errorf("%w: member role %q", ErrInvalidACL, m.Role)
+	owners := 0
+	for i := range upd.Members {
+		role := canonicalRole(upd.Members[i].Role)
+		if strings.TrimSpace(upd.Members[i].PrincipalUID) == "" || role == "" {
+			return nil, fmt.Errorf("%w: member role %q", ErrInvalidACL, upd.Members[i].Role)
 		}
+		upd.Members[i].Role = role
+		if role == "owner" {
+			owners++
+		}
+	}
+	if owners > 1 {
+		return nil, fmt.Errorf("%w: at most one owner is allowed", ErrInvalidACL)
 	}
 	for _, tm := range upd.Teams {
 		if strings.TrimSpace(tm.TeamUID) == "" || !validAccessMode(tm.AccessMode) {
@@ -231,11 +248,8 @@ func (s *Store) ReplaceProjectACL(ctx context.Context, projectUID string, upd AC
 		if err := loadACLLists(ctx, tx, projectUID, &after); err != nil {
 			return err
 		}
-		beforeRaw, _ := json.Marshal(before)
-		afterRaw, _ := json.Marshal(after)
-		if _, err := tx.ExecContext(ctx, "INSERT INTO project_acl_audit (project_uid, actor_type, actor_id, action, target_type, target_id, before_json, after_json, request_id, created_at) VALUES (?, ?, ?, 'acl.update', 'project', ?, ?, ?, ?, ?)",
-			projectUID, a.ActorTypeOrSystem(), a.ID, projectUID, string(beforeRaw), string(afterRaw), nullStr(a.RequestID), now); err != nil {
-			return fmt.Errorf("task: acl audit: %w", err)
+		if err := insertProjectACLAuditRowTx(ctx, tx, projectUID, a, "acl.update", "project", projectUID, before, after, now); err != nil {
+			return err
 		}
 		return nil
 	})
@@ -243,6 +257,20 @@ func (s *Store) ReplaceProjectACL(ctx context.Context, projectUID string, upd AC
 		return nil, err
 	}
 	return s.GetProjectACLDetail(ctx, projectUID)
+}
+
+// insertProjectACLAuditRowTx appends one project_acl_audit row with the
+// canonical before/after JSON snapshots. Every ACL write (create seed,
+// replace, legacy backfill) goes through this one visitor.
+func insertProjectACLAuditRowTx(ctx context.Context, tx *sql.Tx, projectUID string, a Actor, action, targetType, targetID string, before, after any, now time.Time) error {
+	beforeRaw, _ := json.Marshal(before)
+	afterRaw, _ := json.Marshal(after)
+	_, err := tx.ExecContext(ctx, "INSERT INTO project_acl_audit (project_uid, actor_type, actor_id, action, target_type, target_id, before_json, after_json, request_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		projectUID, a.ActorTypeOrSystem(), a.ID, action, targetType, targetID, string(beforeRaw), string(afterRaw), nullStr(a.RequestID), now)
+	if err != nil {
+		return fmt.Errorf("task: acl audit: %w", err)
+	}
+	return nil
 }
 
 func loadACLLists(ctx context.Context, tx *sql.Tx, projectUID string, d *ProjectACLDetail) error {
@@ -255,6 +283,9 @@ func loadACLLists(ctx context.Context, tx *sql.Tx, projectUID string, d *Project
 		if err := rows.Scan(&m.PrincipalUID, &m.Role); err != nil {
 			rows.Close()
 			return err
+		}
+		if canonical := canonicalRole(m.Role); canonical != "" {
+			m.Role = canonical
 		}
 		d.Members = append(d.Members, m)
 	}

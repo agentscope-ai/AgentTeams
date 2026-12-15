@@ -193,11 +193,6 @@ func aclRequestMatches(before *ProjectACLDetail, upd ACLUpdate) bool {
 // must keep one. A resulting ACL owner is mirrored into
 // projects.owner_type/owner_id in the same transaction; an ownerless legacy
 // project keeps its existing project-row values.
-//
-// Owner-human validation is intentionally not enforced here: ACLMember has no
-// principal_type, and the service's Human projection does not yet map
-// controller Human identities to principal_uid. Enforce owner_must_be_human
-// once that mapping is available.
 func (s *Store) ReplaceProjectACL(ctx context.Context, projectUID string, upd ACLUpdate, a Actor, c Caller, expectedETag string) (*ProjectACLDetail, error) {
 	owners := 0
 	for i := range upd.Members {

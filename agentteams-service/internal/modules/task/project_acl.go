@@ -47,7 +47,7 @@ type ACLUpdate struct {
 // ErrInvalidACL marks an invalid role or access mode.
 var ErrInvalidACL = errors.New("task: invalid project acl")
 
-// ErrACLPreconditionFailed marks a stale If-Match on an ACL replacement.
+// ErrACLPreconditionFailed marks a stale If-Match on an ACL replacement or action.
 var ErrACLPreconditionFailed = errors.New("task: acl precondition failed")
 
 // ErrACLNotAdmin marks an ACL replacement by a project member whose

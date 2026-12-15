@@ -69,6 +69,9 @@ func (h *LifecycleHandler) Wake(w http.ResponseWriter, r *http.Request) {
 		writeK8sError(w, "get worker", err)
 		return
 	}
+	if rejectExternalWorker(w, &worker) {
+		return
+	}
 
 	// Set desired state in spec (declarative, triggers reconciler)
 	running := "Running"

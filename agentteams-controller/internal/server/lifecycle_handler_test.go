@@ -23,6 +23,7 @@ func TestLifecycleRejectsExternallyManagedWorker(t *testing.T) {
 		name   string
 		handle func(*LifecycleHandler, http.ResponseWriter, *http.Request)
 	}{
+		{"wake", (*LifecycleHandler).Wake},
 		{"sleep", (*LifecycleHandler).Sleep},
 		{"restart", (*LifecycleHandler).Restart},
 		{"ensure-ready", (*LifecycleHandler).EnsureReady},

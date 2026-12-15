@@ -59,6 +59,9 @@ func (s *secondProjectReadFault) GetObject(ctx context.Context, key string) ([]b
 
 func TestProjectStorageFaultGetProjectMetaSecondRead(t *testing.T) {
 	h, store := spawnMsgEnv(t, nil)
+	// This test exercises the legacy OSS meta path; keep the service reader
+	// out of it (GetProjectMeta is not part of the human legacy-read guard).
+	h.SetTaskForgeReader(nil, "agentteams-service")
 	h.oss = &secondProjectReadFault{mcLikeOSS: &mcLikeOSS{Memory: store}, key: "teams/alpha-team/shared/projects/p1/meta.json"}
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/p1/meta", nil)
 	req.SetPathValue("id", "p1")

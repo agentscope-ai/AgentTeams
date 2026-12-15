@@ -53,6 +53,7 @@ Regenerate with: go run ./cmd/gen-operations -module task
 | `project.pause` | POST | `/api/v1/projects/{id}/pause` | update/project | yes | Pause a project |
 | `project.replan` | POST | `/api/v1/projects/{id}/replan` | update/project | yes | Emit a project replan intent event (no lifecycle state change) |
 | `project.resume` | POST | `/api/v1/projects/{id}/resume` | update/project | yes | Resume a project |
+| `project.room_invites` | GET | `/internal/v1/projects/room-invites` | get/project | no | List direct-human project-room invitation targets for active primary project rooms (controller sync) |
 | `project.rooms` | GET | `/api/v1/projects/{id}/rooms` | get/project | no | List a project room bindings (uid or key addressed) |
 | `project.unbindRoom` | DELETE | `/api/v1/projects/{id}/rooms/{roomId}` | delete/project | yes | Unbind one Matrix room from the project (idempotent 404 when not bound) |
 | `task.accept` | POST | `/api/v1/tasks/{id}/accept` | update/task | yes | Accept submitted work |

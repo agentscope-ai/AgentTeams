@@ -1018,9 +1018,11 @@ func (a *App) initHTTPServer(_ context.Context) error {
 }
 
 // resourceProjectionTarget resolves the service endpoint and shared bearer
-// the resource projector should use. The TaskForge pair is the same service
-// internal face in the embedded/isolated stacks; no new credential source is
-// introduced.
+// the resource projector should use. InternalToken is the controller's
+// inbound service->controller bearer; the service's internal API uses the
+// TaskForge internal token. Prefer the TaskForge token, and only fall back
+// to InternalToken when a dedicated ServiceURL deployment has no TaskForge
+// credential configured.
 func resourceProjectionTarget(cfg *config.Config) (baseURL, token string) {
 	if cfg == nil {
 		return "", ""
@@ -1029,9 +1031,9 @@ func resourceProjectionTarget(cfg *config.Config) (baseURL, token string) {
 	if baseURL == "" {
 		baseURL = strings.TrimSpace(cfg.TaskForgeURL)
 	}
-	token = cfg.InternalToken
-	if token == "" {
-		token = cfg.TaskForgeToken
+	token = cfg.TaskForgeToken
+	if token == "" && strings.TrimSpace(cfg.ServiceURL) != "" {
+		token = cfg.InternalToken
 	}
 	return baseURL, token
 }

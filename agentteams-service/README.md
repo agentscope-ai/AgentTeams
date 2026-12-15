@@ -6,7 +6,9 @@ writeback). Independent Go module, binary and release channel inside the
 AgentTeams repository.
 
 The API surface and boot contract are documented in this directory; the
-runbook is [docs/OPERATIONS.md](docs/OPERATIONS.md). The unified migration
+runbook is [docs/OPERATIONS.md](docs/OPERATIONS.md); project ACL authority
+and the 1.2.8 legacy backfill are documented in
+[docs/PROJECT-ACL.md](docs/PROJECT-ACL.md). The unified migration
 line and the module contract (D42/D81) are documented in
 [docs/design/migration-and-module-contract.md](../docs/design/migration-and-module-contract.md).
 

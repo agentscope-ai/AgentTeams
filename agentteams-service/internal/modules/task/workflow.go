@@ -70,6 +70,7 @@ func (s *Store) importProjectWorkflow(ctx context.Context, projectUID string, le
 		return nil, invalidRequest("task: import workflow: project_uid is required")
 	}
 	rep := &WorkflowImportReport{}
+	attr := s.legacyProjectAttribution(ctx, legacy)
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
 		now := s.now()
 		projectKey := legacyProjectKey(legacy)
@@ -78,7 +79,7 @@ func (s *Store) importProjectWorkflow(ctx context.Context, projectUID string, le
 		}
 		title := fallback(metaString(legacy, "title"), projectKey)
 		ownerScope, ownerTeamID := legacyOwnerScope(legacy)
-		uid, err := s.ensureProjectRow(ctx, tx, projectUID, projectKey, title, ownerScope, ownerTeamID, batchID, now)
+		uid, err := s.ensureProjectRow(ctx, tx, projectUID, projectKey, title, ownerScope, ownerTeamID, batchID, attr, now)
 		if err != nil {
 			return err
 		}
@@ -541,6 +542,26 @@ func (s *Store) syncLegacyProjectFields(ctx context.Context, tx *sql.Tx, project
 				meta[key] = v
 				changed = true
 			}
+		}
+	}
+	// 13/28 §4.1/§7.6: keep the raw legacy requester and the legacy project
+	// room id in metadata_json. The latter lets project-room-migrate recover
+	// a binding from the work row even when Res was unavailable at import
+	// time; the binding itself is still projected by importLegacyProjectRooms.
+	if v := strings.TrimSpace(metaString(legacy, "requester")); v != "" {
+		if fmt.Sprint(meta["legacy_requester"]) != v {
+			meta["legacy_requester"] = v
+			changed = true
+		}
+	}
+	if raw := strings.TrimSpace(metaString(legacy, "project_room_id")); raw != "" {
+		if fmt.Sprint(meta["legacy_project_room_id"]) != raw {
+			meta["legacy_project_room_id"] = raw
+			changed = true
+		}
+		if room := normalizeLegacyRoomID(raw); room != "" && fmt.Sprint(meta["project_room_id"]) != room {
+			meta["project_room_id"] = room
+			changed = true
 		}
 	}
 	newStatus := currentStatus

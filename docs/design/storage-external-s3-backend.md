@@ -15,12 +15,31 @@ against **RustFS 1.0.3** (see [compatibility matrix](#verified-compatibility)).
 | Worker users/policies | controller via `mc admin` | external | **controller via `mc admin`** |
 | Credential sidecar | no | yes | no |
 
+AgentTeams uses [one bucket with multiple prefixes](#bucket-and-prefix-model).
+For state outside the bucket, see [State and storage layers](state-and-storage-layers.md).
+
 The backend must speak **S3** and the **MinIO-compatible admin API**
 (`mc admin user/policy`): the controller manages per-worker credentials
 with the `mc` binary bundled in the controller image. RustFS implements
 both (verified; note RustFS duplicate operations are idempotent no-ops
 rather than errors, which the controller's idempotent admin client
 handles in both styles).
+
+## Bucket and prefix model
+
+A deployment uses exactly **one** bucket (`AGENTTEAMS_FS_BUCKET`, default
+`agentteams-storage`) and addresses it as `<mc alias>/<bucket>`; every tree is a
+prefix inside that bucket, never a separate bucket:
+
+| Prefix | Written by |
+|---|---|
+| `agents/<name>/…` | Controller projection (config, runtime, credentials) and the Worker home mirror |
+| `shared/…` (`tasks/`, `projects/`, `knowledge/`, `workers/`) | TeamHarness task and project sync. The `global-shared/` alias is read-only. |
+| `teams/<team>/…` | team-scoped shared trees, skills and task state |
+| `manager/…` | Manager workspace sync in Kubernetes and Aliyun modes |
+| `agentteams-config/…` | declarative CRD YAML and package artifacts |
+| `humans/<name>/…` | human file area plus controller-owned `.control/` state |
+| `control/coordination/…`, `control/task-native/…` | durable Matrix delivery queue and native-operation idempotency ledger |
 
 ## Verified compatibility
 
@@ -95,7 +114,7 @@ Two reproducible layers:
 ### Phase overview
 
 ```
-0. freeze window         stop worker writes (scale down workers / maintenance mode)
+0. freeze window         stop all bucket writers, including Workers, Manager and Controller
 1. bulk copy             copy all objects source → target (mc mirror); capture the baseline manifest
 2. IAM replay            recreate users/policies on target (mc admin)
 3. shadow                re-enable workers pointed at target; source stays read-only
@@ -111,13 +130,17 @@ object a worker wrote to the target back to the stale source content.
 Correctness is therefore measured against the **baseline manifest**
 captured right after the bulk copy, not against "source equals target".
 
+This procedure migrates objects only. Back up the Controller database, Matrix
+data and local workspaces separately before cutover.
+
 ### 1. Bulk copy
 
+Use a dedicated, empty destination bucket. Copy the full source bucket before
+shadow writes start. A prefix list can miss new or deployment-specific keys,
+including task receipts under `control/` and user files under `humans/`.
+
 ```sh
-mc mirror --overwrite --remove "src/agents"  "dst/agents"
-mc mirror --overwrite --remove "src/shared"  "dst/shared"
-# ... one per bucket (agents / shared / teams / agentteams-config, or the
-# bucket list of your deployment)
+mc mirror --overwrite "src/<bucket>" "dst/<bucket>"
 ```
 
 ### 2. IAM replay

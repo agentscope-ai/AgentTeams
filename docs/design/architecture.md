@@ -111,7 +111,7 @@ flowchart TB
 
 ### 2. Kubernetes — `helm/agentteams`
 
-- **`helm/agentteams/values.yaml`** defines **matrix** (managed Tuwunel), **gateway** (managed Higress or external Alibaba **ai-gateway**), **storage** (managed MinIO or external OSS), optional **credentialProvider**, **controller**, **manager** (bootstrap **Manager** CR), **elementWeb**, **worker** defaults (images for the six current Harnesses and explicitly configured legacy CoPaw).
+- **`helm/agentteams/values.yaml`** defines **matrix** (managed Tuwunel), **gateway** (managed Higress or external Alibaba **ai-gateway**), **storage** (managed MinIO, external OSS, or external S3-compatible storage such as **RustFS** via `storage.provider=s3`), optional **credentialProvider**, **controller**, **manager** (bootstrap **Manager** CR), **elementWeb**, **worker** defaults (images for the six current Harnesses and explicitly configured legacy CoPaw).
 - The **controller** Pod reconciles CRs against **in-cluster** Matrix, Higress, and MinIO endpoints; **Manager** runs with `AGENTTEAMS_RUNTIME=k8s`, syncing workspace from cluster MinIO via `mc` and consuming credentials injected by the operator.
 
 ---
@@ -124,10 +124,10 @@ flowchart TB
 - Rooms provide **human-in-the-loop** visibility: assignments, progress, and interventions share the same timeline.
 - Tuwunel is a **conduwuit**-family homeserver; configuration uses the **`CONDUWUIT_`** environment prefix.
 
-### MinIO (or compatible S3 / OSS)
+### Object storage (MinIO, S3-compatible, or OSS)
 
-- **Shared object storage** for worker workspaces (`agents/<name>/…`), **shared** task trees (`shared/tasks/…`), manager paths (`manager/…`), and team-scoped prefixes when using Teams.
-- **Manager** and **Workers** use the **`mc`** client (and sync scripts) to mirror or push objects; Workers are designed to be **replaceable** because durable state lives in the bucket.
+- **One bucket with in-bucket prefixes**: worker/member trees (`agents/<name>/…`), shared task/project/knowledge trees (`shared/tasks/…`, `shared/projects/…`, `shared/knowledge/…`), team-scoped trees (`teams/<team>/…`), manager paths (`manager/…`), controller-declared config and packages (`agentteams-config/…`), human file areas and controller state (`humans/…`), and controller control records (`control/coordination/…`, `control/task-native/…`). The Manager and Workers address it with **`mc`**; the engine is `storage.provider=minio|oss|s3` (the `s3` provider covers self-hosted engines such as RustFS).
+- **Recovery also depends on local and cluster state.** The bucket does not contain the embedded Controller database, Kubernetes resources, or a complete copy of each Agent home. See [State and storage layers](state-and-storage-layers.md) for recovery boundaries and [External S3-compatible storage backend](storage-external-s3-backend.md) for object migration.
 
 ### Higress — AI Gateway and API Gateway
 
@@ -243,3 +243,7 @@ The older compatibility aliases `team-project-management`, `team-task-coordinati
 
 - **[`docs/quickstart.md`](../quickstart.md)** — end-to-end setup.
 - **[`AGENTS.md`](../../AGENTS.md)** — repository map for developers and agents.
+- **[State and storage layers](state-and-storage-layers.md)** — Agent homes, bucket prefixes, Controller state, and what to restore after a failure.
+- **[Sessions and agent activity](session-and-agent-activity.md)** — native runtime sessions versus the Controller session cache and Matrix room mapping.
+- **[External S3-compatible storage backend](storage-external-s3-backend.md)** — `storage.provider=s3` (RustFS) and the object-plane cutover/rollback procedure.
+- **the service stack's ``migration-and-module-contract.md``** — service schema/migration rules and the module process contract.

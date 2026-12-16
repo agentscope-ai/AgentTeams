@@ -2,9 +2,11 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"runtime/debug"
 	"time"
 
@@ -68,6 +70,8 @@ type HTTPServer struct {
 	Addr               string
 	Mux                *http.ServeMux
 	server             *http.Server
+	entry              *http.Server
+	entryConfig        *entryTLS
 	coordination       *CoordinationHandler
 	coordinationCtx    context.Context
 	coordinationCancel context.CancelFunc
@@ -103,6 +107,17 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	}
 
 	mw := deps.AuthMw
+	if port := os.Getenv("AGENTTEAMS_PORT_HTTPS"); port != "" && os.Getenv("AGENTTEAMS_UNIFIED_ENTRY_ENABLED") == "true" {
+		entry := &entryTLS{path: "/data/entry-tls/certificate.json", port: port}
+		s.entryConfig = entry
+		if err := entry.load(); err != nil && !os.IsNotExist(err) {
+			log.Log.Error(err, "Cannot restore HTTPS entry certificate")
+		}
+		mux.Handle("GET /api/v1/admin/entry-tls", mw.RequireAuthz(authpkg.ActionGet, "gateway", nil)(entry))
+		mux.Handle("POST /api/v1/admin/entry-tls", mw.RequireAuthz(authpkg.ActionUpdate, "gateway", nil)(entry))
+		s.entry = &http.Server{Addr: ":19443", ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 5 * time.Minute,
+			Handler: entry.proxy("http://127.0.0.1:8080"), TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: entry.getCertificate}}
+	}
 	assistant := NewAssistantHandler(deps)
 	chatContext := mw.Authenticate(newChatContextHandler(deps))
 	mux.Handle("GET "+chatContextPath, chatContext)
@@ -679,6 +694,14 @@ func (s *HTTPServer) Start() error {
 		go s.coordination.Run(s.coordinationCtx)
 	}
 	logger := log.Log.WithName("http-server")
+	if s.entry != nil {
+		go func() {
+			if err := s.entry.ListenAndServeTLS("", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				s.entryConfig.failed.Store(true)
+				logger.Error(err, "HTTPS listener unavailable")
+			}
+		}()
+	}
 	logger.Info("starting unified REST API server", "addr", s.Addr)
 	if err := s.server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
@@ -691,6 +714,9 @@ func (s *HTTPServer) Start() error {
 func (s *HTTPServer) Shutdown(ctx context.Context) error {
 	if s.coordinationCancel != nil {
 		s.coordinationCancel()
+	}
+	if s.entry != nil {
+		defer s.entry.Close()
 	}
 	return s.server.Shutdown(ctx)
 }

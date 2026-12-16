@@ -366,6 +366,16 @@ func (a *Authorizer) authorizeHuman(caller *CallerIdentity, req AuthzRequest) er
 		}
 		return deny(caller, req)
 
+	case "model-catalog":
+		// The platform model catalog is a read-only, global capability
+		// directory; the service answers only registered catalog/template
+		// data (no per-caller model data). Every authenticated role may read
+		// it; writes remain L1 (admin/manager bypass this switch).
+		if req.Action == ActionGet || req.Action == ActionList {
+			return nil
+		}
+		return deny(caller, req)
+
 	default:
 		return deny(caller, req)
 	}
@@ -463,6 +473,14 @@ func (a *Authorizer) authorizeTeamLeader(caller *CallerIdentity, req AuthzReques
 		}
 		return deny(caller, req)
 
+	case "model-catalog":
+		// Read-only platform model catalog; every authenticated role reads
+		// the same capability directory. Writes stay L1.
+		if req.Action == ActionGet || req.Action == ActionList {
+			return nil
+		}
+		return deny(caller, req)
+
 	default:
 		return deny(caller, req)
 	}
@@ -533,6 +551,19 @@ func (a *Authorizer) authorizeWorker(caller *CallerIdentity, req AuthzRequest) e
 		// The task meta record write opened to workers (#1471): committing
 		// through the controller's strict conditional endpoint
 		// (PUT /api/v1/tasks/{id}/meta). requireSameTeam rejects team-less
+	case "model-catalog":
+		// Read-only platform model catalog; the service returns shared
+		// capability metadata only. Writes stay L1.
+		if req.Action == ActionGet || req.Action == ActionList {
+			return nil
+		}
+		return deny(caller, req)
+
+	case "project-meta", "task-meta":
+		// The two record writes opened to workers (#1402 project meta,
+		// #1471 task meta): committing through the controller's strict
+		// conditional endpoints (PUT /api/v1/projects/{id}/meta,
+		// PUT /api/v1/tasks/{id}/meta). requireSameTeam rejects team-less
 		// workers here; team EQUALITY is enforced in the handler — the
 		// middleware cannot resolve record -> team, so ResourceTeam is empty
 		// and the check would otherwise short-circuit.

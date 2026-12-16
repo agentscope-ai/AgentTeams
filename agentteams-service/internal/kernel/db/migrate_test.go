@@ -157,8 +157,8 @@ func TestMigrationsEmbedded(t *testing.T) {
 			t.Errorf("res[%d] = %q, want %q", i, res[i], wantRes[i])
 		}
 	}
-	if len(ops) != 20 {
-		t.Errorf("ops files = %v, want 20", ops)
+	if len(ops) != 21 {
+		t.Errorf("ops files = %v, want 21", ops)
 	}
 
 	if _, err := migrations.SQL(migrations.ResSQL, "res", "0001-workers.sql"); err != nil {
@@ -228,6 +228,18 @@ func freshOpsNamespace(mock sqlmock.Sqlmock) {
 		"knowledge_edges", "memory_outbox", "storage_refs", "memory_export_jobs")
 	// 0038-memory-idempotency adds the W1 create-idempotency table.
 	applyCycles(mock, "memory_idempotency")
+	// 0039-model-catalog.sql has three CREATE TABLE statements in one file:
+	// the runner applies them sequentially in one transaction.
+	mock.ExpectBegin()
+	mock.ExpectExec(`(?i)CREATE TABLE IF NOT EXISTS model_template_catalog`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`(?i)CREATE TABLE IF NOT EXISTS model_template`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`(?i)CREATE TABLE IF NOT EXISTS model_catalog`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta(recordSQL)).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
 }
 
 func newTestRunner(resDB, opsDB *sql.DB) *Runner {

@@ -27,6 +27,7 @@ const (
 	CodeNotFound            = "not_found"            // 404
 	CodeAlreadyExists       = "already_exists"       // 409
 	CodeIdempotencyConflict = "idempotency_conflict" // 409
+	CodeGone                = "gone"                 // 410
 	CodeInternal            = "internal"             // 500
 	CodeUpstreamUnavailable = "upstream_unavailable" // 502
 )

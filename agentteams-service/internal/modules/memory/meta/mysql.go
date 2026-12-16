@@ -121,6 +121,80 @@ func (s *MySQL) PendingEvents(ctx context.Context, limit int) ([]Event, error) {
 		return nil, fmt.Errorf("memory/meta: pending events: %w", err)
 	}
 	defer rows.Close()
+	return scanEvents(rows)
+}
+
+// EventsSince returns events with seq > since in ascending seq order, up to
+// limit rows (limit 0 = no limit). allowed==nil returns events for every
+// anchor; a non-nil allowed restricts the result to those anchors (an empty
+// list yields no rows).
+func (s *MySQL) EventsSince(ctx context.Context, since int64, limit int, allowed []memory.Anchor) ([]Event, error) {
+	if allowed != nil && len(allowed) == 0 {
+		return nil, nil
+	}
+	q := `SELECT ` + eventColumns + ` FROM memory_outbox WHERE seq > ?`
+	args := []any{since}
+	if len(allowed) > 0 {
+		q += ` AND (`
+		for i, a := range allowed {
+			if i > 0 {
+				q += ` OR `
+			}
+			q += `(anchor_type = ? AND anchor_id = ?)`
+			args = append(args, string(a.Kind), a.ID)
+		}
+		q += `)`
+	}
+	q += ` ORDER BY seq ASC`
+	if limit > 0 {
+		q += ` LIMIT ?`
+		args = append(args, limit)
+	}
+	rows, err := s.DB.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("memory/meta: events since: %w", err)
+	}
+	defer rows.Close()
+	return scanEvents(rows)
+}
+
+// MaxSeq returns the highest outbox seq (0 when the outbox is empty).
+func (s *MySQL) MaxSeq(ctx context.Context) (int64, error) {
+	var n int64
+	err := s.DB.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) FROM memory_outbox`).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("memory/meta: max seq: %w", err)
+	}
+	return n, nil
+}
+
+// MarkPublished stamps published_at on a still-pending row only.
+func (s *MySQL) MarkPublished(ctx context.Context, seq int64, at time.Time) error {
+	if at.IsZero() {
+		at = s.now()
+	}
+	_, err := s.DB.ExecContext(ctx,
+		`UPDATE memory_outbox SET published_at = ? WHERE seq = ? AND published_at IS NULL`,
+		at.UTC(), seq)
+	if err != nil {
+		return fmt.Errorf("memory/meta: mark published: %w", err)
+	}
+	return nil
+}
+
+// RecordDeliveryFailure records one failed delivery on a still-pending row.
+func (s *MySQL) RecordDeliveryFailure(ctx context.Context, seq int64, lastError string) error {
+	_, err := s.DB.ExecContext(ctx,
+		`UPDATE memory_outbox SET attempts = attempts + 1, last_error = ? WHERE seq = ? AND published_at IS NULL`,
+		lastError, seq)
+	if err != nil {
+		return fmt.Errorf("memory/meta: record delivery failure: %w", err)
+	}
+	return nil
+}
+
+// scanEvents drains an eventColumns row set into Event values.
+func scanEvents(rows *sql.Rows) ([]Event, error) {
 	var out []Event
 	for rows.Next() {
 		var (

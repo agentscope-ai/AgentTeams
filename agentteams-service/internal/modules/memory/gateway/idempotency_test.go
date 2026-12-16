@@ -86,6 +86,20 @@ func (s *fakeIdemStore) PromotionBySource(context.Context, memory.Anchor, string
 func (s *fakeIdemStore) ListPromotions(context.Context, memory.Anchor, int) ([]meta.Promotion, error) {
 	return nil, nil
 }
+func (s *fakeIdemStore) EventsSince(context.Context, int64, int, []memory.Anchor) ([]meta.Event, error) {
+	return nil, nil
+}
+
+func (s *fakeIdemStore) MaxSeq(context.Context) (int64, error) { return 0, nil }
+
+func (s *fakeIdemStore) MarkPublished(context.Context, int64, time.Time) error {
+	return nil
+}
+
+func (s *fakeIdemStore) RecordDeliveryFailure(context.Context, int64, string) error {
+	return nil
+}
+
 func (s *fakeIdemStore) ListKnowledgeNodes(context.Context, memory.Anchor) ([]meta.KnowledgeNode, error) {
 	return nil, nil
 }

@@ -147,6 +147,11 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/v1/memory/anchors/{anchor}/entries/{id}", g.forwardMemoryAnchor("DELETE", "/internal/v1/mem/anchors/%s/entries/%s"))
 	mux.HandleFunc("POST /api/v1/memory/anchors/{anchor}/entries/{id}/restore", g.forwardMemoryAnchor("POST", "/internal/v1/mem/anchors/%s/entries/%s/restore"))
 	mux.HandleFunc("GET /api/v1/memory/anchors/{anchor}/export", g.forwardMemoryAnchor("GET", "/internal/v1/mem/anchors/%s/export"))
+	// 1412 §5.3 contribution + promotion face (round-728): immutable PC
+	// source capture and the explicit promote act (source → team fact +
+	// memory_promotions row + memory.promotion.created event).
+	mux.HandleFunc("POST /api/v1/memory/anchors/{anchor}/contributions", g.forwardMemoryAnchor("POST", "/internal/v1/mem/anchors/%s/contributions"))
+	mux.HandleFunc("POST /api/v1/memory/anchors/{anchor}/promote", g.forwardMemoryAnchor("POST", "/internal/v1/mem/anchors/%s/promote"))
 	mux.HandleFunc("GET /api/v1/projects/{id}/nodes", g.forward("GET", "/internal/v1/projects/%s/nodes"))
 	mux.HandleFunc("POST /api/v1/projects/{id}/nodes", g.forward("POST", "/internal/v1/projects/%s/nodes"))
 	mux.HandleFunc("DELETE /api/v1/projects/{id}/nodes/{nodeId}", g.forward("DELETE", "/internal/v1/projects/%s/nodes/%s"))

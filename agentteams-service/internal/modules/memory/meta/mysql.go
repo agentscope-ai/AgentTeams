@@ -79,6 +79,10 @@ func (h *txHandle) UpsertKnowledgeEdge(ctx context.Context, e KnowledgeEdge) err
 	return upsertKnowledgeEdge(ctx, h.tx, e)
 }
 
+func (h *txHandle) RecordPromotion(ctx context.Context, p Promotion) (int64, error) {
+	return recordPromotion(ctx, h.tx, p)
+}
+
 func (s *MySQL) EnqueueEvent(ctx context.Context, e Event) (int64, error) {
 	return enqueueEvent(ctx, s.DB, e)
 }
@@ -349,6 +353,98 @@ func (s *MySQL) DeleteIdempotency(ctx context.Context, anchor memory.Anchor, ent
 		return fmt.Errorf("memory/meta: delete idempotency: %w", err)
 	}
 	return nil
+}
+
+const promotionColumns = `id, anchor_type, anchor_id, source_ref, entry_ref, actor, rationale, created_at`
+
+// RecordPromotion appends one memory_promotions row (0002): the explicit
+// promotion act, written only on promote, never by ordinary writes.
+func (s *MySQL) RecordPromotion(ctx context.Context, p Promotion) (int64, error) {
+	return recordPromotion(ctx, s.DB, p)
+}
+
+func recordPromotion(ctx context.Context, db dbtx, p Promotion) (int64, error) {
+	if !p.Anchor.Valid() {
+		return 0, memory.ErrInvalidAnchor
+	}
+	if p.SourceRef == "" {
+		return 0, errors.New("memory/meta: promotion needs a source_ref")
+	}
+	if p.CreatedAt.IsZero() {
+		p.CreatedAt = time.Now().UTC()
+	}
+	res, err := db.ExecContext(ctx, `INSERT INTO memory_promotions
+  (anchor_type, anchor_id, source_ref, entry_ref, actor, rationale, created_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		string(p.Anchor.Kind), p.Anchor.ID, p.SourceRef, p.EntryRef, p.Actor, p.Rationale, p.CreatedAt)
+	if err != nil {
+		return 0, fmt.Errorf("memory/meta: record promotion: %w", err)
+	}
+	return res.LastInsertId()
+}
+
+// PromotionBySource returns the newest promotion recorded for
+// (anchor, sourceRef); ok is false when no row exists.
+func (s *MySQL) PromotionBySource(ctx context.Context, a memory.Anchor, sourceRef string) (Promotion, bool, error) {
+	if !a.Valid() || sourceRef == "" {
+		return Promotion{}, false, errors.New("memory/meta: promotion lookup needs a valid anchor and source ref")
+	}
+	p, err := scanPromotion(s.DB.QueryRowContext(ctx, `SELECT `+promotionColumns+`
+  FROM memory_promotions WHERE anchor_type = ? AND anchor_id = ? AND source_ref = ?
+  ORDER BY id DESC LIMIT 1`, string(a.Kind), a.ID, sourceRef))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Promotion{}, false, nil
+	}
+	if err != nil {
+		return Promotion{}, false, err
+	}
+	return p, true, nil
+}
+
+// ListPromotions returns the anchor's promotion rows newest first.
+func (s *MySQL) ListPromotions(ctx context.Context, a memory.Anchor, limit int) ([]Promotion, error) {
+	if !a.Valid() {
+		return nil, memory.ErrInvalidAnchor
+	}
+	q := `SELECT ` + promotionColumns + ` FROM memory_promotions
+  WHERE anchor_type = ? AND anchor_id = ? ORDER BY id DESC`
+	args := []any{string(a.Kind), a.ID}
+	if limit > 0 {
+		q += ` LIMIT ?`
+		args = append(args, limit)
+	}
+	rows, err := s.DB.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("memory/meta: list promotions: %w", err)
+	}
+	defer rows.Close()
+	var out []Promotion
+	for rows.Next() {
+		p, err := scanPromotion(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// promotionScanner is the scan surface shared by *sql.Row and *sql.Rows.
+type promotionScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanPromotion(row promotionScanner) (Promotion, error) {
+	var (
+		p          Promotion
+		anchorType string
+	)
+	if err := row.Scan(&p.ID, &anchorType, &p.Anchor.ID, &p.SourceRef, &p.EntryRef,
+		&p.Actor, &p.Rationale, &p.CreatedAt); err != nil {
+		return Promotion{}, fmt.Errorf("memory/meta: scan promotion: %w", err)
+	}
+	p.Anchor = memory.Anchor{Kind: memory.Kind(anchorType), ID: p.Anchor.ID}
+	return p, nil
 }
 
 // isMySQLDuplicateKey reports MySQL error 1062 (duplicate entry).

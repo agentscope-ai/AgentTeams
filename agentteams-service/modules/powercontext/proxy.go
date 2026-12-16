@@ -64,6 +64,11 @@ var proxyRoutes = []route{
 	{http.MethodDelete, seg("/internal/v1/mem/scopes/{scope_id}/artifacts/{family}/{artifact_id}"), seg("/v1/scopes/{scope_id}/artifacts/{family}/{artifact_id}")},
 	{http.MethodGet, seg("/internal/v1/mem/scopes/{scope_id}/artifacts/{family}/{artifact_id}/revisions"), seg("/v1/scopes/{scope_id}/artifacts/{family}/{artifact_id}/revisions")},
 	{http.MethodGet, seg("/internal/v1/mem/scopes/{scope_id}/artifacts/{family}/{artifact_id}/tags"), seg("/v1/scopes/{scope_id}/artifacts/{family}/{artifact_id}/tags")},
+	// 1412 §5.3 contribution face (memory promotion flow): capture an
+	// immutable content source, list a scope's sources, read one source.
+	{http.MethodPost, seg("/internal/v1/mem/sources/content"), seg("/v1/sources/content")},
+	{http.MethodGet, seg("/internal/v1/mem/scopes/{scope_id}/sources"), seg("/v1/scopes/{scope_id}/sources")},
+	{http.MethodGet, seg("/internal/v1/mem/scopes/{scope_id}/sources/{source_type}/{source_id}"), seg("/v1/scopes/{scope_id}/sources/{source_type}/{source_id}")},
 	{http.MethodPost, seg("/internal/v1/mem/search"), seg("/v1/atomic-memory/search")},
 	{http.MethodPost, seg("/internal/v1/mem/memory/search"), seg("/v1/memory/search")},
 	{http.MethodPost, seg("/internal/v1/mem/memory/remember"), seg("/v1/memory/remember")},

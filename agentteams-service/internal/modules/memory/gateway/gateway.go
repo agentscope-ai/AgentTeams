@@ -2,16 +2,21 @@ package gateway
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/httputil"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/anchors"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/memory"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/memory/meta"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/task"
 )
 
@@ -98,6 +103,9 @@ func (s *Server) Mount(m Mounter) {
 	m.Mount("DELETE "+Prefix+"/anchors/{anchor}/entries/{id}", s.guard(http.HandlerFunc(s.handleForget)))
 	m.Mount("POST "+Prefix+"/anchors/{anchor}/entries/{id}/restore", s.guard(http.HandlerFunc(s.handleRestore)))
 	m.Mount("GET "+Prefix+"/anchors/{anchor}/export", s.guard(http.HandlerFunc(s.handleExport)))
+	// 1412 §5.3 contribution + promotion face (round-728):
+	m.Mount("POST "+Prefix+"/anchors/{anchor}/contributions", s.guard(http.HandlerFunc(s.handleContribute)))
+	m.Mount("POST "+Prefix+"/anchors/{anchor}/promote", s.guard(http.HandlerFunc(s.handlePromote)))
 }
 
 // --- wire shapes ----------------------------------------------------
@@ -128,6 +136,48 @@ type entriesEnvelope struct {
 type anchorsEnvelope struct {
 	All     bool     `json:"all"`
 	Anchors []string `json:"anchors"`
+}
+
+// --- 1412 §5.3 contribution + promotion wire shapes -------------------
+
+// MaxContributionContentBytes mirrors the PC capture limit (content
+// ≤ 200000 bytes).
+const MaxContributionContentBytes = 200000
+
+// MaxPromotionRationaleBytes bounds the caller-supplied rationale text.
+const MaxPromotionRationaleBytes = 4096
+
+type contributeBody struct {
+	Content string `json:"content"`
+}
+
+type promoteBody struct {
+	SourceRef string `json:"source_ref"`
+	Rationale string `json:"rationale"`
+}
+
+type contributionResponse struct {
+	SourceID string `json:"source_id"`
+	ScopeID  string `json:"scope_id"`
+	Anchor   string `json:"anchor"`
+	Author   string `json:"author"`
+	Position int    `json:"position,omitempty"`
+	// Replayed is true when the capture converged on the already-stored
+	// source with this identity (Idempotency-Key replay).
+	Replayed bool `json:"replayed"`
+}
+
+type promotionResponse struct {
+	Entry     memory.Entry `json:"entry"`
+	SourceRef string       `json:"source_ref"`
+	Actor     string       `json:"actor"`
+	Rationale string       `json:"rationale"`
+}
+
+type promotionConflictBody struct {
+	Code     string         `json:"code"`
+	Message  string         `json:"message"`
+	Existing meta.Promotion `json:"existing"`
 }
 
 // --- plumbing --------------------------------------------------------
@@ -430,4 +480,204 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("ETag", entry.ETag)
 	httputil.WriteJSON(w, http.StatusOK, entry)
+}
+
+// actorString renders the signed-claims actor in the form used by the
+// promotion audit record and the source metadata.
+func actorString(a Actor) string {
+	return a.Type + ":" + a.ID
+}
+
+// contributionSourceID derives the stable PC source identity. With an
+// Idempotency-Key the id is deterministic per (anchor, key) — replaying
+// the same key converges on the one PC source (stable-identity replay).
+// Without a key the service assigns a fresh identity.
+func contributionSourceID(a memory.Anchor, key memory.IdempotencyKey) string {
+	var seed string
+	if key.IsSet() {
+		seed = a.String() + "\x00" + string(key)
+	} else {
+		seed = a.String() + "\x00" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	}
+	sum := sha256.Sum256([]byte(seed))
+	return "contrib-" + hex.EncodeToString(sum[:6])
+}
+
+// handleContribute captures one immutable content source in the anchor's
+// PowerContext scope (1412 §5.3 step 1: "POST /contributions → PC Source
+// (immutable), with author/source_ref/content hash"). The actor -> anchor
+// policy applies exactly as on entry create; author and anchor are
+// service-set from the signed claims, never from the body. Contributions
+// emit NO outbox event (the design event list has no contribution type).
+func (s *Server) handleContribute(w http.ResponseWriter, r *http.Request) {
+	anchor, ok := parseAnchorAndAuthorize(w, r)
+	if !ok {
+		return
+	}
+	var body contributeBody
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	if body.Content == "" {
+		writeBadRequest(w, "content is required")
+		return
+	}
+	if len(body.Content) > MaxContributionContentBytes {
+		writeBadRequest(w, "content exceeds the 200000-byte limit")
+		return
+	}
+	scope, ok := s.ensureAnchor(w, r, anchor)
+	if !ok {
+		return
+	}
+	actor := ActorFromContext(r.Context())
+	key, err := memory.ParseIdempotencyKey(r.Header.Get("Idempotency-Key"))
+	if err != nil {
+		writeBadRequest(w, "invalid Idempotency-Key")
+		return
+	}
+	sourceID := contributionSourceID(anchor, key)
+	fact, err := s.cfg.Backend.Contribute(r.Context(), memory.Contribution{
+		ScopeID:  scope,
+		SourceID: sourceID,
+		Content:  body.Content,
+		Metadata: map[string]any{"anchor": anchor.String(), "author": actorString(actor)},
+	})
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	httputil.WriteJSON(w, http.StatusAccepted, contributionResponse{
+		SourceID: fact.SourceID, ScopeID: scope, Anchor: anchor.String(),
+		Author: actorString(actor), Position: fact.Position, Replayed: fact.Replayed,
+	})
+}
+
+// promotedFactText renders the team-fact entry created by a promotion.
+// The fact carries the audit pointer, never a content copy (1412 §5.3
+// step 3: "读者沿 fact→source→原始消息/文件；不复制内容"): readers follow
+// fact → source → original message/file through the memory_promotions
+// row, so the source stays the single content authority.
+func promotedFactText(src memory.Source, actor, rationale string) string {
+	const maxTotal = 8192 // PC atomic-memory text limit
+	prefix := fmt.Sprintf("Promoted fact — source %s (content_digest %s, position %d), promoted by %s.",
+		src.SourceID, src.ContentDigest, src.Position, actor)
+	if rationale == "" {
+		if len(prefix) <= maxTotal {
+			return prefix
+		}
+		return prefix[:maxTotal]
+	}
+	budget := maxTotal - len(prefix) - len("Rationale: ")
+	if budget > MaxPromotionRationaleBytes {
+		budget = MaxPromotionRationaleBytes
+	}
+	if len(rationale) > budget {
+		rationale = rationale[:budget]
+	}
+	return prefix + " Rationale: " + rationale
+}
+
+// handlePromote performs the 1412 §5.3 explicit promotion act: read the
+// Source, create the team fact (with source_refs), write memory_promotions
+// (actor/rationale) and emit memory.promotion.created — the promotion row
+// and the outbox event commit in one meta transaction.
+//
+// v1 scope rule: the source must live in the TARGET anchor's own PC scope
+// (same-anchor promotion). Cross-anchor promotion is a documented
+// follow-up, not a silent capability. Conflict rule (2026-10-30 contract
+// "never silently overwrite a conflicting target"): a source promotes
+// once per anchor — re-promoting the same (anchor, source_ref) is a 409
+// naming the existing promotion, never a silent overwrite.
+func (s *Server) handlePromote(w http.ResponseWriter, r *http.Request) {
+	anchor, ok := parseAnchorAndAuthorize(w, r)
+	if !ok {
+		return
+	}
+	var body promoteBody
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	if body.SourceRef == "" {
+		writeBadRequest(w, "source_ref is required")
+		return
+	}
+	if len(body.Rationale) > MaxPromotionRationaleBytes {
+		writeBadRequest(w, "rationale exceeds the 4096-byte limit")
+		return
+	}
+	scope, ok := s.ensureAnchor(w, r, anchor)
+	if !ok {
+		return
+	}
+	actor := ActorFromContext(r.Context())
+
+	// Step 1: read the Source from this anchor's own scope.
+	src, err := s.cfg.Backend.ReadSource(r.Context(), scope, body.SourceRef)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+
+	// Step 2: "promoted once" business rule on (anchor, source_ref).
+	if existing, found, perr := s.cfg.Meta.PromotionBySource(r.Context(), anchor, body.SourceRef); perr != nil {
+		writeError(w, http.StatusInternalServerError, httputil.CodeInternal, "promotion lookup failed")
+		return
+	} else if found {
+		httputil.WriteJSON(w, http.StatusConflict, promotionConflictBody{
+			Code:     httputil.CodeAlreadyExists,
+			Message:  fmt.Sprintf("source %s was already promoted to this anchor", body.SourceRef),
+			Existing: existing,
+		})
+		return
+	}
+
+	// Steps 3-5: team fact + promotion row + outbox event, one meta Tx.
+	now := s.cfg.Now().UTC()
+	var entry memory.Entry
+	err = s.cfg.Meta.Tx(r.Context(), func(tx OutboxTx) error {
+		var createErr error
+		entry, createErr = s.cfg.Backend.Create(r.Context(), memory.NewEntry{
+			Anchor:      anchor,
+			ContentType: "fact",
+			Text:        promotedFactText(src, actorString(actor), body.Rationale),
+			Provenance: memory.Provenance{
+				Actor:   actorString(actor),
+				EventID: src.SourceID,
+				Tool:    "memory.promote",
+			},
+		})
+		if createErr != nil {
+			return createErr
+		}
+		if _, recErr := tx.RecordPromotion(r.Context(), meta.Promotion{
+			Anchor: anchor, SourceRef: src.SourceID, EntryRef: entry.ID,
+			Actor: actorString(actor), Rationale: body.Rationale, CreatedAt: now,
+		}); recErr != nil {
+			return recErr
+		}
+		payload, jerr := json.Marshal(promotionEventPayload{
+			EventType: EventPromotionCreated, Anchor: anchor.String(),
+			SourceRef: src.SourceID, EntryID: entry.ID,
+			Revision: entry.Revision, ETag: entry.ETag,
+			Actor: actorString(actor), Timestamp: now, ScopeID: scope,
+		})
+		if jerr != nil {
+			return jerr
+		}
+		_, evErr := tx.EnqueueEvent(r.Context(), meta.Event{
+			AggregateType: "promotion", AggregateID: entry.ID, Anchor: anchor,
+			EventType: EventPromotionCreated, Payload: string(payload), CreatedAt: now,
+		})
+		return evErr
+	})
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	w.Header().Set("ETag", entry.ETag)
+	httputil.WriteJSON(w, http.StatusCreated, promotionResponse{
+		Entry: entry, SourceRef: src.SourceID,
+		Actor: actorString(actor), Rationale: body.Rationale,
+	})
 }

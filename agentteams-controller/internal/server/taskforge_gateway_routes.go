@@ -167,6 +167,11 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 		reg("DELETE /api/v1/memory/anchors/{anchor}/entries/{id}", authpkg.ActionDelete, "memory", nil)
 		reg("POST /api/v1/memory/anchors/{anchor}/entries/{id}/restore", authpkg.ActionUpdate, "memory", nil)
 		reg("GET /api/v1/memory/anchors/{anchor}/export", authpkg.ActionGet, "memory", nil)
+		// 1412 §5.3 contribution + promotion face (round-728). Contribute is
+		// a create of an immutable PC source; promote is an explicit
+		// update act (team fact + memory_promotions row + event).
+		reg("POST /api/v1/memory/anchors/{anchor}/contributions", authpkg.ActionCreate, "memory", nil)
+		reg("POST /api/v1/memory/anchors/{anchor}/promote", authpkg.ActionUpdate, "memory", nil)
 		reg("GET /api/v1/projects/{id}/nodes", authpkg.ActionGet, "project", id)
 		reg("POST /api/v1/projects/{id}/nodes", authpkg.ActionUpdate, "project", id)
 		reg("DELETE /api/v1/projects/{id}/nodes/{nodeId}", authpkg.ActionUpdate, "project", id)

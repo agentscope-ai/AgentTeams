@@ -1,6 +1,7 @@
 {
   "prefixes": [
     "/internal/v1/mem/scopes",
+    "/internal/v1/mem/sources",
     "/internal/v1/mem/search",
     "/internal/v1/mem/memory/",
     "/internal/v1/mem/candidates/",

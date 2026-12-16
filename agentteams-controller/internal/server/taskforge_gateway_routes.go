@@ -275,23 +275,23 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 		reg("DELETE /api/v1/memory/anchors/{anchor}/entries/{id}", authpkg.ActionDelete, "memory", nil)
 		reg("POST /api/v1/memory/anchors/{anchor}/entries/{id}/restore", authpkg.ActionUpdate, "memory", nil)
 		reg("GET /api/v1/memory/anchors/{anchor}/export", authpkg.ActionGet, "memory", nil)
-		// 1412 §5.3 contribution + promotion face (round-728). Contribute is
+		// 1412 §5.3 contribution + promotion face. Contribute is
 		// a create of an immutable PC source; promote is an explicit
 		// update act (team fact + memory_promotions row + event).
 		reg("POST /api/v1/memory/anchors/{anchor}/contributions", authpkg.ActionCreate, "memory", nil)
 		reg("POST /api/v1/memory/anchors/{anchor}/promote", authpkg.ActionUpdate, "memory", nil)
-		// 1412 §4.4 outbox cursor (round-729): read-only event stream.
+		// 1412 §4.4 outbox cursor: read-only event stream.
 		reg("GET /api/v1/memory/events", authpkg.ActionList, "memory", nil)
-		// 1412 §4.1 L196 + §4.4 L227 async export job face (round-730):
+		// 1412 §4.1 L196 + §4.4 L227 async export job face:
 		// POST creates a pending export job (202 + job_id); GET reads the
 		// job state (pending|running|done|failed + object_key/sha256).
 		reg("POST /api/v1/memory/anchors/{anchor}/export", authpkg.ActionCreate, "memory", nil)
 		reg("GET /api/v1/memory/exports/{job_id}", authpkg.ActionGet, "memory", nil)
-		// 1412 §4.1 single-entry read + dedicated search face (round-731):
+		// 1412 §4.1 single-entry read + dedicated search face:
 		// both read-only; the service enforces actor→anchor policy.
 		reg("GET /api/v1/memory/anchors/{anchor}/entries/{id}", authpkg.ActionGet, "memory", nil)
 		reg("GET /api/v1/memory/anchors/{anchor}/search", authpkg.ActionList, "memory", nil)
-		// 1412 §4.3 Ops face (round-732): L1-only deployment/status routes
+		// 1412 §4.3 Ops face: L1-only deployment/status routes
 		// (backend version/capabilities/health + per-anchor last export and
 		// stale). The controller gate is the generic memory Get/List; the
 		// SERVICE enforces L1-only (non-L1 -> 403 forbidden), same

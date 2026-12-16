@@ -1,6 +1,6 @@
 package gateway
 
-// Ops face tests (design 1412-02 §4.3, round-732). The two v1 routes are
+// Ops face tests (design 1412-02 §4.3). The two v1 routes are
 // L1-only: GET /internal/v1/mem/ops/backends (backend status + PC module
 // manifest facts + live PC capabilities) and GET /internal/v1/mem/ops/
 // anchors/{anchor} (registered row + newest done export job + stale).

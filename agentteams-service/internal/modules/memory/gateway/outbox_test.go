@@ -55,6 +55,90 @@ func (f *fakeOutbox) PromotionBySource(_ context.Context, a memory.Anchor, sourc
 	return meta.Promotion{}, false, nil
 }
 
+// EventsSince filters stored events by seq > since and the anchor
+// allow-list (nil = every anchor; non-nil = only those, empty = none).
+func (f *fakeOutbox) EventsSince(_ context.Context, since int64, limit int, allowed []memory.Anchor) ([]meta.Event, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	var out []meta.Event
+	for _, e := range f.events {
+		if e.Seq <= since {
+			continue
+		}
+		if allowed != nil {
+			match := false
+			for _, a := range allowed {
+				if e.Anchor == a {
+					match = true
+					break
+				}
+			}
+			if !match {
+				continue
+			}
+		}
+		out = append(out, e)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeOutbox) MaxSeq(_ context.Context) (int64, error) {
+	if len(f.events) == 0 {
+		return 0, nil
+	}
+	return f.events[len(f.events)-1].Seq, nil
+}
+
+// PendingEvents returns unpublished rows in stored (seq) order.
+func (f *fakeOutbox) PendingEvents(_ context.Context, limit int) ([]meta.Event, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	var out []meta.Event
+	for _, e := range f.events {
+		if e.PublishedAt != nil {
+			continue
+		}
+		out = append(out, e)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeOutbox) MarkPublished(_ context.Context, seq int64, at time.Time) error {
+	if f.err != nil {
+		return f.err
+	}
+	for i := range f.events {
+		if f.events[i].Seq == seq && f.events[i].PublishedAt == nil {
+			t := at.UTC()
+			f.events[i].PublishedAt = &t
+			return nil
+		}
+	}
+	return nil
+}
+
+func (f *fakeOutbox) RecordDeliveryFailure(_ context.Context, seq int64, lastError string) error {
+	if f.err != nil {
+		return f.err
+	}
+	for i := range f.events {
+		if f.events[i].Seq == seq && f.events[i].PublishedAt == nil {
+			f.events[i].Attempts++
+			f.events[i].LastError = lastError
+			return nil
+		}
+	}
+	return nil
+}
+
 // TestWriteEmitsOneEventPerSuccessfulWrite is the table-driven emission gate:
 // every successful content write appends exactly one event with the frozen
 // aggregate/event fields and a compact payload that carries no content.

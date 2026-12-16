@@ -170,4 +170,20 @@ type Store interface {
 	// ListPromotions returns the anchor's promotion rows newest first;
 	// limit 0 means no limit.
 	ListPromotions(ctx context.Context, a memory.Anchor, limit int) ([]Promotion, error)
+
+	// outbox read/delivery (design 1412-02 §4.4 + L157: the worker delivers
+	// rows with published_at IS NULL; failure -> attempts++/last_error).
+	// EventsSince returns events with seq > since in ascending seq order, up
+	// to limit rows (limit 0 = all). allowed==nil returns events for every
+	// anchor (privileged caller); a non-nil allowed restricts the result to
+	// those anchors (an empty list yields no rows).
+	EventsSince(ctx context.Context, since int64, limit int, allowed []memory.Anchor) ([]Event, error)
+	// MaxSeq returns the highest outbox seq (0 when the outbox is empty).
+	MaxSeq(ctx context.Context) (int64, error)
+	// MarkPublished stamps published_at on a still-pending row only
+	// (published_at IS NULL), so a second pass never double-stamps.
+	MarkPublished(ctx context.Context, seq int64, at time.Time) error
+	// RecordDeliveryFailure records one failed delivery on a still-pending
+	// row: attempts+1 and last_error. The row stays pending.
+	RecordDeliveryFailure(ctx context.Context, seq int64, lastError string) error
 }

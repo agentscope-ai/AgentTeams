@@ -32,7 +32,8 @@ type OutboxTx interface {
 	RecordPromotion(ctx context.Context, p meta.Promotion) (int64, error)
 }
 
-// OutboxStore is the transaction seam for same-transaction outbox emission.
+// OutboxStore is the transaction seam for same-transaction outbox emission
+// plus the cursor/publisher read surface (design 1412-02 §4.4).
 // NewOutboxStore adapts meta.Store: its Tx callback receives the concrete
 // meta.TxHandle, which satisfies OutboxTx, so the event insert commits or
 // rolls back together with the rest of the transaction.
@@ -42,6 +43,21 @@ type OutboxStore interface {
 	// (anchor, sourceRef); ok is false when none exists. It is the
 	// gateway's "promoted once" business-rule lookup.
 	PromotionBySource(ctx context.Context, anchor memory.Anchor, sourceRef string) (meta.Promotion, bool, error)
+	// PendingEvents returns the unpublished events in seq order; limit 0
+	// means no limit. The publisher consumes it.
+	PendingEvents(ctx context.Context, limit int) ([]meta.Event, error)
+	// EventsSince returns events with seq > since in ascending seq order,
+	// up to limit rows (limit 0 = all). allowed==nil returns events for
+	// every anchor (privileged caller); a non-nil allowed restricts the
+	// result to those anchors (an empty list yields no rows).
+	EventsSince(ctx context.Context, since int64, limit int, allowed []memory.Anchor) ([]meta.Event, error)
+	// MaxSeq returns the highest outbox seq (0 when the outbox is empty).
+	MaxSeq(ctx context.Context) (int64, error)
+	// MarkPublished stamps published_at on a still-pending row only.
+	MarkPublished(ctx context.Context, seq int64, at time.Time) error
+	// RecordDeliveryFailure records one failed delivery on a still-pending
+	// row: attempts+1 and last_error.
+	RecordDeliveryFailure(ctx context.Context, seq int64, lastError string) error
 }
 
 type outboxAdapter struct{ store meta.Store }
@@ -55,6 +71,26 @@ func (ad *outboxAdapter) Tx(ctx context.Context, fn func(tx OutboxTx) error) err
 
 func (ad *outboxAdapter) PromotionBySource(ctx context.Context, anchor memory.Anchor, sourceRef string) (meta.Promotion, bool, error) {
 	return ad.store.PromotionBySource(ctx, anchor, sourceRef)
+}
+
+func (ad *outboxAdapter) PendingEvents(ctx context.Context, limit int) ([]meta.Event, error) {
+	return ad.store.PendingEvents(ctx, limit)
+}
+
+func (ad *outboxAdapter) EventsSince(ctx context.Context, since int64, limit int, allowed []memory.Anchor) ([]meta.Event, error) {
+	return ad.store.EventsSince(ctx, since, limit, allowed)
+}
+
+func (ad *outboxAdapter) MaxSeq(ctx context.Context) (int64, error) {
+	return ad.store.MaxSeq(ctx)
+}
+
+func (ad *outboxAdapter) MarkPublished(ctx context.Context, seq int64, at time.Time) error {
+	return ad.store.MarkPublished(ctx, seq, at)
+}
+
+func (ad *outboxAdapter) RecordDeliveryFailure(ctx context.Context, seq int64, lastError string) error {
+	return ad.store.RecordDeliveryFailure(ctx, seq, lastError)
 }
 
 // promotionEventPayload is the compact change fact carried by a

@@ -179,6 +179,10 @@ func (g *Gateway) Handler() http.Handler {
 	// hybrid to PC "hybrid"; unknown modes are 400 from the service).
 	mux.HandleFunc("GET /api/v1/memory/anchors/{anchor}/entries/{id}", g.forwardMemoryAnchor("GET", "/internal/v1/mem/anchors/%s/entries/%s"))
 	mux.HandleFunc("GET /api/v1/memory/anchors/{anchor}/search", g.forwardMemoryAnchor("GET", "/internal/v1/mem/anchors/%s/search"))
+	// 1412 §4.3 Ops face (round-732): L1-only deployment/status routes;
+	// the service enforces the L1 requirement (non-L1 -> 403 forbidden).
+	mux.HandleFunc("GET /api/v1/ops/memory/backends", g.forward("GET", "/internal/v1/mem/ops/backends"))
+	mux.HandleFunc("GET /api/v1/ops/memory/anchors/{anchor}", g.forwardMemoryAnchor("GET", "/internal/v1/mem/ops/anchors/%s"))
 	mux.HandleFunc("GET /api/v1/projects/{id}/nodes", g.forward("GET", "/internal/v1/projects/%s/nodes"))
 	mux.HandleFunc("POST /api/v1/projects/{id}/nodes", g.forward("POST", "/internal/v1/projects/%s/nodes"))
 	mux.HandleFunc("DELETE /api/v1/projects/{id}/nodes/{nodeId}", g.forward("DELETE", "/internal/v1/projects/%s/nodes/%s"))

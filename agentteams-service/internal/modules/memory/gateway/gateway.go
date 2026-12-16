@@ -131,6 +131,12 @@ func (s *Server) Mount(m Mounter) {
 	// machine (pending|running|done|failed + object_key/sha256).
 	m.Mount("POST "+Prefix+"/anchors/{anchor}/export", s.guard(http.HandlerFunc(s.handleCreateExport)))
 	m.Mount("GET "+Prefix+"/exports/{job_id}", s.guard(http.HandlerFunc(s.handleGetExportJob)))
+	// 1412 §4.3 Ops face (round-732): L1-only deployment/status routes.
+	// GET backends = backend status + PC module facts + PC capabilities;
+	// GET anchors/{anchor} = registered row + last done export + stale.
+	// Non-L1 callers get 403 forbidden inside the handlers.
+	m.Mount("GET "+Prefix+"/ops/backends", s.guard(http.HandlerFunc(s.handleOpsBackends)))
+	m.Mount("GET "+Prefix+"/ops/anchors/{anchor}", s.guard(http.HandlerFunc(s.handleOpsAnchor)))
 }
 
 // --- wire shapes ----------------------------------------------------

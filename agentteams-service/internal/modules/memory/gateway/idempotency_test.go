@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"database/sql"
 	"net/http/httptest"
 	"sync"
 	"testing"
@@ -117,6 +118,10 @@ func (s *fakeIdemStore) GetExportJob(context.Context, int64) (meta.ExportJob, er
 
 func (s *fakeIdemStore) PendingExportJobs(context.Context, int) ([]meta.ExportJob, error) {
 	return nil, nil
+}
+
+func (s *fakeIdemStore) LatestDoneExportJob(context.Context, memory.Anchor) (meta.ExportJob, error) {
+	return meta.ExportJob{}, sql.ErrNoRows
 }
 
 func (s *fakeIdemStore) ClaimExportJob(context.Context, int64, time.Time) (bool, error) {

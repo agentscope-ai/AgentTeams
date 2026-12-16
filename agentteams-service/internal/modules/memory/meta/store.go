@@ -244,6 +244,10 @@ type Store interface {
 	// when another worker won the claim (the row left pending state);
 	// sql.ErrNoRows when the id is unknown.
 	ClaimExportJob(ctx context.Context, id int64, at time.Time) (claimed bool, err error)
+	// LatestDoneExportJob returns the newest status=done job for the
+	// anchor (highest id first); sql.ErrNoRows when the anchor has never
+	// completed an export.
+	LatestDoneExportJob(ctx context.Context, a memory.Anchor) (ExportJob, error)
 	// memory_exports_*
 	// RecordExport appends one completed-export row and returns its id.
 	RecordExport(ctx context.Context, e Export) (int64, error)

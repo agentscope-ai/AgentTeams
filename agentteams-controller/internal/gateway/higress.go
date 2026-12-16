@@ -572,6 +572,10 @@ func (c *HigressClient) EnsureRoute(ctx context.Context, name string, domains []
 // Leave the create-only semantics of EnsureRoute unchanged for other callers.
 func (c *HigressClient) EnsureManagedRoute(ctx context.Context, name, serviceName string, port int, pathPrefix string) error {
 	body := routeBody(name, nil, serviceName, port, pathPrefix)
+	// A prefix of "/" would swallow the console and other gateway paths.
+	if pathPrefix == "/" {
+		body["path"].(map[string]interface{})["matchType"] = "EXACT"
+	}
 	// Host restrictions added by operators aren't part of the managed backend.
 	delete(body, "domains")
 	return c.ensureCustomEndpointResource(ctx, "/v1/routes", name, body)

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"runtime/debug"
+	"strconv"
 	"time"
 
 	audit "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/audit"
@@ -107,6 +108,15 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	}
 
 	mw := deps.AuthMw
+	if enabled, _ := strconv.ParseBool(os.Getenv("AGENTTEAMS_UNIFIED_ENTRY_ENABLED")); enabled && os.Getenv("AGENTTEAMS_DASHBOARD_URL") != "" {
+		mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+			target := "/dashboard/"
+			if r.URL.RawQuery != "" {
+				target += "?" + r.URL.RawQuery
+			}
+			http.Redirect(w, r, target, http.StatusFound)
+		})
+	}
 	if port := os.Getenv("AGENTTEAMS_PORT_HTTPS"); port != "" && os.Getenv("AGENTTEAMS_UNIFIED_ENTRY_ENABLED") == "true" {
 		entry := &entryTLS{path: "/data/entry-tls/certificate.json", port: port}
 		s.entryConfig = entry

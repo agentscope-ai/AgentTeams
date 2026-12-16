@@ -116,7 +116,7 @@ func TestHumanProjectReadGateClaimsAndRoles(t *testing.T) {
 		// The attestation is L1-only (permissionLevel 1) and the service-side
 		// memory actor policy treats `Human=true` as L1-equivalent (every
 		// anchor). Carrying it on an L2 claim leaked cross-human memory
-		// access (round-725 live probe). An L2 claim keeps the human actor
+		// access. An L2 claim keeps the human actor
 		// type so the task attention gate (Type=="human") still passes.
 		if got.ActorType != taskforge.ActorHuman || got.ActorID != "alice" ||
 			got.TeamID != "alpha-team,beta-team" || got.Human ||

@@ -459,6 +459,67 @@ func (s *DBSource) Reindex(ctx context.Context, scopeID string) (ReindexResult, 
 	return s.Indexer.Reindex(ctx, scopeID)
 }
 
+// RunAgentIndexer periodically discovers ReMe/QwenPaw agent memory in object
+// storage and rebuilds only the agent-scope knowledge projection. It is the
+// missing automatic path that lets completed tasks (which already write
+// memory/*.md through each runtime) appear in the KB/KG without an operator
+// manually registering pc_anchors and calling Reindex. It is read-only with
+// respect to business state and never touches human/team/project scopes.
+func (s *DBSource) RunAgentIndexer(ctx context.Context, interval time.Duration, log *slog.Logger) {
+	if s == nil || s.Indexer == nil || s.Indexer.Objects == nil {
+		return
+	}
+	if interval <= 0 {
+		interval = 2 * time.Minute
+	}
+	if log == nil {
+		log = slog.Default()
+	}
+	run := func() {
+		owners, err := s.Indexer.DiscoverAgentOwners(ctx)
+		if err != nil {
+			log.Warn("knowledge agent discovery failed", "err", err)
+			return
+		}
+		// Include agent scopes that already have rows so a deleted memory set
+		// is re-projected to an honest empty scope rather than left stale.
+		rows, err := s.DB.QueryContext(ctx, `SELECT DISTINCT anchor_id FROM knowledge_nodes WHERE anchor_type = 'agent'`)
+		if err == nil {
+			for rows.Next() {
+				var owner string
+				if rows.Scan(&owner) == nil && owner != "" {
+					owners = append(owners, owner)
+				}
+			}
+			rows.Close()
+		}
+		seen := map[string]bool{}
+		for _, owner := range owners {
+			if seen[owner] {
+				continue
+			}
+			seen[owner] = true
+			if _, err := s.Indexer.Reindex(ctx, MakeScope(ScopeAgent, owner)); err != nil {
+				log.Warn("knowledge agent reindex failed", "owner", owner, "err", err)
+			}
+		}
+		if len(seen) > 0 {
+			log.Info("knowledge agent index refreshed", "agents", len(seen))
+		}
+	}
+	run()
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			run()
+		}
+	}
+}
+
 // scopeForRead validates and loads the scope for a read route.
 func (s *DBSource) scopeForRead(ctx context.Context, scopeID string) (ScopeInfo, bool, error) {
 	info, ok, err := s.Scope(ctx, scopeID)

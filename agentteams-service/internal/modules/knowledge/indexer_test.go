@@ -133,6 +133,36 @@ func idsOfBuilt(built []builtNode) []string {
 	return out
 }
 
+func TestDiscoverAgentOwnersAndGroup(t *testing.T) {
+	ix := &Indexer{
+		Objects: &fakeObjectStore{objects: []S3Object{
+			{Key: "agents/w1/memory/a.md"},
+			{Key: "agents/w1/.qwenpaw/workspaces/default/memory/2026-12-01.md"},
+			{Key: "agents/w2/.qwenpaw/workspaces/default/memory/notes.md"},
+			{Key: "agents/w3/.qwenpaw/workspaces/default/digest/d.md"},
+			{Key: "agents/w4/runtime/x.md"},
+			{Key: "agents/w5/.qwenpaw/workspaces/default/memory/"},
+		}},
+	}
+	owners, err := ix.DiscoverAgentOwners(context.Background())
+	if err != nil {
+		t.Fatalf("DiscoverAgentOwners: %v", err)
+	}
+	want := []string{"w1", "w2", "w3"}
+	if strings.Join(owners, ",") != strings.Join(want, ",") {
+		t.Fatalf("owners = %v, want %v", owners, want)
+	}
+	for rel, expected := range map[string]string{
+		"memory/a.md": "memory",
+		".qwenpaw/workspaces/default/memory/notes.md": "memory",
+		".qwenpaw/workspaces/default/digest/d.md":     "digest",
+	} {
+		if got := agentGroupOf(rel); got != expected {
+			t.Errorf("agentGroupOf(%q) = %q, want %q", rel, got, expected)
+		}
+	}
+}
+
 func TestAgentKindOf(t *testing.T) {
 	cases := []struct{ path, want string }{
 		{"memory/2026-11-17.md", KindDaily},
@@ -284,7 +314,7 @@ func TestAgentProjection(t *testing.T) {
 	}
 
 	qw := byID[".qwenpaw/workspaces/default/memory/2026-11-18.md"].node
-	if qw.Kind != KindDaily || qw.Group != ".qwenpaw" || qw.ContentType != "text/markdown" {
+	if qw.Kind != KindDaily || qw.Group != "memory" || qw.ContentType != "text/markdown" {
 		t.Errorf("qwenpaw-layout node fields wrong: %+v", qw)
 	}
 	if !qw.UpdatedAt.Equal(t2) {

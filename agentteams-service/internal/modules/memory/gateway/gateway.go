@@ -137,6 +137,7 @@ func (s *Server) Mount(m Mounter) {
 	// Non-L1 callers get 403 forbidden inside the handlers.
 	m.Mount("GET "+Prefix+"/ops/backends", s.guard(http.HandlerFunc(s.handleOpsBackends)))
 	m.Mount("GET "+Prefix+"/ops/anchors/{anchor}", s.guard(http.HandlerFunc(s.handleOpsAnchor)))
+	m.Mount("POST "+Prefix+"/ops/upgrade-check", s.guard(http.HandlerFunc(s.handleOpsUpgradeCheck)))
 }
 
 // --- wire shapes ----------------------------------------------------

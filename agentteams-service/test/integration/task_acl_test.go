@@ -64,6 +64,11 @@ func aclHeaders(actorType, actor, team string) map[string]string {
 func TestACLEnforcementHTTP(t *testing.T) {
 	ctx := context.Background()
 	ts, s := newACLTaskHTTP(t)
+	if _, err := s.Res.ExecContext(ctx,
+		"INSERT IGNORE INTO humans (human_uid, username, human_json, updated_at) VALUES (?, ?, '{}', NOW(6))",
+		"01ARZ3NDEKTSV4RRFFQ69G5FAY", "h-owner"); err != nil {
+		t.Fatalf("seed human: %v", err)
+	}
 	const project = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
 	if _, err := s.CreateProject(ctx, &task.Project{UID: project, Key: "acl", Name: "ACL", OwnerScope: "team", OwnerTeamID: "team-owner"}, task.Actor{Type: "system", ID: "admin"}); err != nil {
 		t.Fatalf("project: %v", err)
@@ -115,9 +120,11 @@ func TestACLEnforcementHTTP(t *testing.T) {
 	if code != http.StatusForbidden {
 		t.Fatalf("ro pause = %d", code)
 	}
+	// Project-level lifecycle transitions are owner/admin only; the owner
+	// team's rw grant is contributor (write), never admin.
 	code, _ = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/projects/"+project+"/pause", `{"source":"user"}`, aclHeaders("worker", "w1", "team-rw"))
-	if code != http.StatusOK {
-		t.Fatalf("rw pause = %d", code)
+	if code != http.StatusForbidden {
+		t.Fatalf("rw pause = %d, want 403", code)
 	}
 	// The owner team's rw grant is contributor (write), never admin: an
 	// ACL replacement is still refused for its worker.

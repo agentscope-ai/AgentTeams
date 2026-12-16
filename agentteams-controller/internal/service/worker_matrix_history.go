@@ -81,6 +81,18 @@ func (s *WorkerMatrixStore) reclaimMatrixPayload(ctx context.Context, eventKey s
 		return nil
 	}
 	if input.Intent == "message" {
+		// A failed delivery is terminal for scheduling, not proof of receipt.
+		var execution struct {
+			State string `json:"state"`
+		}
+		if len(input.Execution) > 0 {
+			if err := json.Unmarshal(input.Execution, &execution); err != nil {
+				return err
+			}
+			if execution.State == "failed" {
+				return nil
+			}
+		}
 		// Legacy flat result objects can still serve other in-flight messages.
 		if err := s.Storage.DeletePrefix(ctx, input.ResultPrefix()); err != nil {
 			return err

@@ -75,7 +75,7 @@ func savedReplyUpdateOnly(old, next *taskCheckpoint) bool {
 }
 
 func matrixRecoveryMode(execution taskExecution) string {
-	if (execution.State == "cancelled" || execution.State == "completed") || (execution.Checkpoint != nil && execution.Checkpoint.Delivery == "delivered") {
+	if (execution.State == "cancelled" || execution.State == "completed" || execution.State == "failed") || (execution.Checkpoint != nil && execution.Checkpoint.Delivery == "delivered") {
 		return "done"
 	}
 	if unresolvedOperation(execution.Checkpoint) {
@@ -209,6 +209,18 @@ func (h *WorkerMatrixHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 		return
 	}
 	switch request.Action {
+	case "recovery_failed":
+		// Count actual dispatch errors only. Polls, unavailable history and
+		// unknown tool outcomes must not spend the recovery budget.
+		mode := matrixRoomRecoveryMode(state, input, execution)
+		if (mode != "resume" && mode != "deliver") || request.Generation != execution.Generation || request.Checkpoint != nil {
+			writeError(w, 409, "message recovery changed or requires verification")
+			return
+		}
+		execution.RecoveryFailures++
+		if execution.RecoveryFailures > maxMatrixExecutionRetries {
+			execution.State = "failed"
+		}
 	case "claim":
 		mode, err := h.messageRecoveryMode(r.Context(), account, state, input, execution)
 		if err != nil {
@@ -327,7 +339,7 @@ func (h *WorkerMatrixHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 		return
 	}
 	var savedResult string
-	if matrixRecoveryMode(execution) == "deliver" {
+	if request.Action != "recovery_failed" && matrixRecoveryMode(execution) == "deliver" {
 		artifact := execution.Checkpoint.Result
 		if artifact == nil {
 			writeError(w, 409, "saved message result reference unavailable; verification required")

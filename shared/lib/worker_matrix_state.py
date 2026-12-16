@@ -337,12 +337,13 @@ class WorkerMatrix:
         source["origin_server_ts"] = raw.get("origin_server_ts", 0)
         return self.prepare_input(room, raw["event_id"], source, "control")
 
-    def group_control(self, key, action, *, status="", reason="", run_id=""):
+    def group_control(self, key, action, *, status="", reason="", run_id="", task_id="", team_id=""):
         snapshot = self.start()
         return self.recovery.request("POST", f"runtime/matrix/events/{key}/group-control", {
             "action": action, "instance_id": snapshot["instance_id"], "process_id": self.recovery.process,
             "status": status, "reason": reason,
             **({"run_id": run_id} if run_id else {}),
+            **({"task_id": task_id, "team_id": team_id} if task_id and team_id else {}),
         })
 
     def backfill(self, snapshot, page):
@@ -406,6 +407,19 @@ class WorkerMatrix:
                         and Recovery.checkpoint_committed(actual.get("checkpoint"), checkpoint)):
                     return confirmed
             raise
+
+    def message_recovery_failed(self, key):
+        """Report one dispatch failure without aborting the rest of the inbox."""
+        try:
+            view = self.message(key)
+            if view["recovery"] not in {"resume", "deliver"}:
+                return
+            result = self._message_update(key, view, "recovery_failed")
+            if result["recovery"] == "done":
+                logging.error("Matrix message %s stopped after three recovery retries", key)
+        except Exception as exc:
+            # Failure reporting must never interrupt the rest of the scan.
+            logging.warning("Cannot record Matrix recovery failure for %s (%s)", key, type(exc).__name__)
 
     def message_claim(self, key):
         claimed = self._message_update(key, self.message(key), "claim")

@@ -235,6 +235,9 @@ def execute(request):
             return None
         if action == 'matrix.message.get':
             return matrix.message(request['event_key'])
+        if action == 'matrix.message.recovery_failed':
+            matrix.message_recovery_failed(request['event_key'])
+            return {}
         if action == 'matrix.message.claim':
             return matrix.message_claim(request['event_key'])
         if action == 'matrix.message.current':

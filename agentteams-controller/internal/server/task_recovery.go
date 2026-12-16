@@ -41,8 +41,9 @@ type taskExecution struct {
 	HandoffID   string           `json:"handoff_id,omitempty"`
 	// The process generation that saved the current reply. Only its own
 	// acknowledged final callback can seal its native turn.
-	ReplyGeneration uint64 `json:"reply_generation,omitempty"`
-	MessageAttempts int    `json:"message_attempts,omitempty"`
+	ReplyGeneration  uint64 `json:"reply_generation,omitempty"`
+	MessageAttempts  int    `json:"message_attempts,omitempty"`
+	RecoveryFailures int    `json:"recovery_failures,omitempty"`
 }
 
 type taskArtifact struct {

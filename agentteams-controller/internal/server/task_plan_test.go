@@ -374,7 +374,7 @@ func TestTaskPlanSubmissionAutomaticallyDispatchesDependenciesAndCompletes(t *te
 		t.Fatalf("C was not automatically assigned: %+v %v", child, err)
 	}
 	request := httptest.NewRequest(http.MethodGet, "/inputs", nil)
-	inputs, _, err := h.taskBeginInputs(request, "teams/alpha/shared/tasks/"+c+"/meta.json", child)
+	inputs, _, err := h.taskBeginInputs(request, "teams/alpha/shared/tasks/"+c+"/meta.json", child, nil)
 	if err != nil || len(inputs) != 2 {
 		t.Fatalf("accepted input context: %+v %v", inputs, err)
 	}

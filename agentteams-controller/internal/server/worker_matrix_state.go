@@ -118,7 +118,7 @@ func (h *WorkerMatrixHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("ETag", etag)
-	httputil.WriteJSON(w, 200, map[string]any{"state": state, "etag": etag, "instance_id": instance, "runtime": runtime, "group_control_version": 1, "group_control_recovery": true, "intake_quarantine": 1, "input_batch": true})
+	httputil.WriteJSON(w, 200, map[string]any{"state": state, "etag": etag, "instance_id": instance, "runtime": runtime, "group_control_version": 1, "group_control_recovery": true, "intake_quarantine": 1, "input_batch": true, "task_supplements": true})
 }
 
 // GetInputs resolves the storage name once for up to ten immutable event keys.

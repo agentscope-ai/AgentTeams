@@ -74,6 +74,8 @@ class GroupRun:
                 return None
             if snapshot.get("group_control_recovery"):
                 run.scope["recover_controls"] = True
+            if snapshot.get("task_supplements"):
+                run.scope["task_supplements"] = True
             if run.request("GET", "/_matrix/client/v3/account/whoami").get("user_id") != own:
                 return None
             try:
@@ -223,7 +225,11 @@ class GroupRun:
         with self.result_lock:
             for key, (control, status, reason) in list(self.results.items()):
                 try:
-                    saved = self.ledger.group_control(key, "finish", status=status, reason=reason)
+                    task = self.scope.get("task")
+                    fields = {}
+                    if task and status == "accepted" and self.scope.get("task_supplements"):
+                        fields = {"task_id": task["task_id"], "team_id": task["team_id"]}
+                    saved = self.ledger.group_control(key, "finish", status=status, reason=reason, **fields)
                     self._ack(control, saved)
                     self.results.pop(key, None)
                 except _errors:

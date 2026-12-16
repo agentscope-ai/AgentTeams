@@ -85,7 +85,7 @@ func nextTaskTitles(nodes []projectTaskMeta, current string) []string {
 
 // taskBeginInputs reads accepted prerequisites and the exact rejected revision
 // base from this main task. It never searches other teams or infers a Project.
-func (h *ProjectHandler) taskBeginInputs(r *http.Request, key string, task map[string]any) ([]taskInputContext, []string, error) {
+func (h *ProjectHandler) taskBeginInputs(r *http.Request, key string, task map[string]any, spec *string) ([]taskInputContext, []string, error) {
 	inputs := []taskInputContext{}
 	mainID := coordinationString(task, "main_task_id")
 	if mainID == "" {
@@ -97,16 +97,12 @@ func (h *ProjectHandler) taskBeginInputs(r *http.Request, key string, task map[s
 	mainKey := path.Join(path.Dir(path.Dir(key)), mainID, "meta.json")
 	body, err := h.oss.GetObject(r.Context(), mainKey)
 	var main struct {
-		ID       string            `json:"task_id"`
-		Kind     string            `json:"task_kind"`
-		Status   string            `json:"status"`
-		Tasks    []projectTaskMeta `json:"tasks"`
-		Attempts map[string]struct {
-			TaskID       string `json:"task_id"`
-			Status       string `json:"status"`
-			SubmissionID string `json:"submission_id"`
-			ReviewID     string `json:"review_id"`
-		} `json:"task_attempts"`
+		ID       string                      `json:"task_id"`
+		Kind     string                      `json:"task_kind"`
+		Status   string                      `json:"status"`
+		Tasks    []projectTaskMeta           `json:"tasks"`
+		RoomID   string                      `json:"room_id"`
+		Attempts map[string]taskBeginAttempt `json:"task_attempts"`
 	}
 	if err != nil || json.Unmarshal(body, &main) != nil {
 		return nil, nil, errors.New("main task unavailable")
@@ -172,6 +168,20 @@ func (h *ProjectHandler) taskBeginInputs(r *http.Request, key string, task map[s
 		}
 		inputs = append(inputs, taskInputContext{TaskID: previous, SubmissionID: candidate.ID, Summary: candidate.Summary, Purpose: "revisionBase", Review: &review, ReadOnly: true, Files: candidate.Artifacts})
 	}
+	if spec != nil && len(main.Attempts) > 0 && main.RoomID != "" && main.RoomID == coordinationString(task, "room_id") {
+		caller := authpkg.CallerFromContext(r.Context())
+		worker := caller.WorkerName
+		if worker == "" {
+			worker = caller.Username
+		}
+		text, err := revisionSupplements(r.Context(), h.oss, worker, candidateTeam(key), main.RoomID, *node, main.Attempts)
+		if err != nil {
+			return nil, nil, errors.New("confirmed task supplements unavailable")
+		}
+		if text != "" {
+			*spec += "\n\n# Confirmed user supplements from previous attempts of this step\n" + text
+		}
+	}
 	return inputs, nextTaskTitles(main.Tasks, node.TaskID), nil
 }
 
@@ -220,7 +230,7 @@ func (h *ProjectHandler) BeginTask(w http.ResponseWriter, r *http.Request) {
 			}
 			spec = string(body)
 		}
-		inputs, nextTitles, err := h.taskBeginInputs(r, key, task)
+		inputs, nextTitles, err := h.taskBeginInputs(r, key, task, &spec)
 		if err != nil {
 			writeError(w, 409, err.Error())
 			return

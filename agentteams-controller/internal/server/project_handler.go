@@ -131,6 +131,8 @@ type projectMeta struct {
 }
 
 type projectTaskMeta struct {
+	StepID       string                    `json:"step_id,omitempty"`
+	ReworkOf     string                    `json:"rework_of,omitempty"`
 	TaskID       string                    `json:"task_id"`
 	RevisionOf   string                    `json:"revision_of,omitempty"`
 	ParentTaskID string                    `json:"parent_task_id,omitempty"`

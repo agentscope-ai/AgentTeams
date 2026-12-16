@@ -81,6 +81,8 @@ func (h *WorkerMatrixHandler) UpdateGroupControl(w http.ResponseWriter, r *http.
 		Action     string `json:"action"`
 		Status     string `json:"status,omitempty"`
 		Reason     string `json:"reason,omitempty"`
+		TaskID     string `json:"task_id,omitempty"`
+		TeamID     string `json:"team_id,omitempty"`
 		RunID      string `json:"run_id,omitempty"`
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, taskMetaCommitMaxBytes))
@@ -150,6 +152,9 @@ func (h *WorkerMatrixHandler) UpdateGroupControl(w http.ResponseWriter, r *http.
 			writeError(w, 409, "group control result does not match its claim")
 			return
 		}
+		if control.Status == "started" && request.Status == "accepted" && request.TeamID != "" && isSafeTaskID(request.TaskID) {
+			control.TaskID, control.TeamID = request.TaskID, request.TeamID
+		}
 		control.Status, control.Reason = request.Status, request.Reason
 	case "queue_ended", "reject_ended":
 		record, _, err := h.store.GroupRun(ctx, name, request.RunID)
@@ -196,6 +201,20 @@ func (h *WorkerMatrixHandler) UpdateGroupControl(w http.ResponseWriter, r *http.
 		writeError(w, 400, "unknown group control action")
 		return
 	}
+	// Only project a committed acceptance. If finish was interrupted after
+	// its conditional write, backfill the projection before retiring on ack.
+	saveAccepted := func() bool {
+		if control.Status == "accepted" && control.TaskID != "" && !before.Acked {
+			if err := saveTaskSupplement(ctx, h.deps.OSS, name, control.TeamID, control.TaskID, *input); err != nil {
+				writeError(w, 503, "task supplement unavailable")
+				return false
+			}
+		}
+		return true
+	}
+	if request.Action == "ack" && !saveAccepted() {
+		return
+	}
 	if control != before {
 		input.Execution, _ = json.Marshal(control)
 	}
@@ -214,6 +233,9 @@ func (h *WorkerMatrixHandler) UpdateGroupControl(w http.ResponseWriter, r *http.
 			}
 			return
 		}
+	}
+	if request.Action == "finish" && !saveAccepted() {
+		return
 	}
 	if queued {
 		httputil.WriteJSON(w, 200, map[string]any{"apply": false, "status": "queued"})

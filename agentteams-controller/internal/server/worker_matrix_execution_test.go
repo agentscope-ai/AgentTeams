@@ -511,3 +511,52 @@ func TestMatrixTaskSupplementClaimBeforeNativeCommitCanRetire(t *testing.T) {
 	f.expect("cancel", nil, 200)
 	f.expect("claim", nil, 200)
 }
+
+func TestMatrixRecoveryErrorBudget(t *testing.T) {
+	for _, stage := range []string{"before_claim", "saved_reply"} {
+		t.Run(stage, func(t *testing.T) {
+			f := newMatrixExecutionFixture(t, nil)
+			var result taskArtifact
+			if stage == "saved_reply" {
+				f.expect("claim", nil, 200)
+				result = f.artifact("saved.txt", "saved answer")
+				f.expect("checkpoint", &taskCheckpoint{Version: 1, Result: &result, Delivery: "pending", ReplyTxn: "stable"}, 200)
+			}
+			for i := 0; i <= maxMatrixExecutionRetries; i++ {
+				if i == 2 {
+					f.replace()
+				}
+				response := f.expect("recovery_failed", nil, 200)
+				var execution taskExecution
+				if err := json.Unmarshal(response["execution"], &execution); err != nil {
+					t.Fatal(err)
+				}
+				if execution.RecoveryFailures != i+1 || (execution.State == "failed") != (i == maxMatrixExecutionRetries) {
+					t.Fatalf("attempt %d: %s", i+1, response)
+				}
+			}
+			if got := f.expect("claim", nil, 200); string(got["recovery"]) != `"done"` {
+				t.Fatalf("failed message reopened: %s", got)
+			}
+			state, _, err := f.h.store.Load(t.Context(), "runtime-alice")
+			if err != nil || len(state.Pending) != 0 {
+				t.Fatalf("blocked pending queue: %+v %v", state, err)
+			}
+			if stage == "saved_reply" {
+				if b, err := f.storage.GetObject(t.Context(), result.Key); err != nil || string(b) != "saved answer" {
+					t.Fatal("lost undelivered answer")
+				}
+			}
+		})
+	}
+}
+
+func TestMatrixRecoveryFailureCannotConsumeUnknownTool(t *testing.T) {
+	f := newMatrixExecutionFixture(t, nil)
+	f.expect("claim", nil, 200)
+	f.expect("checkpoint", &taskCheckpoint{Version: 1, Operation: &taskOperation{ID: "side-effect", State: "started"}}, 200)
+	f.expect("recovery_failed", nil, 409)
+	if got := f.expect("claim", nil, 200); string(got["recovery"]) != `"verify"` {
+		t.Fatalf("unknown action replayed: %s", got)
+	}
+}

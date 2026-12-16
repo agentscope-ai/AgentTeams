@@ -164,6 +164,8 @@ type WorkerMatrixInput struct {
 const GroupControlEvent = "com.agentteams.group_control"
 
 type WorkerMatrixGroupControl struct {
+	TaskID string      `json:"task_id,omitempty"`
+	TeamID string      `json:"team_id,omitempty"`
 	Owner  WorkerStart `json:"owner"`
 	Status string      `json:"status"`
 	Reason string      `json:"reason,omitempty"`
@@ -411,7 +413,7 @@ func (input *WorkerMatrixInput) needsPending() (bool, error) {
 	if err := json.Unmarshal(input.Execution, &execution); err != nil {
 		return false, fmt.Errorf("%w: unreadable Matrix execution: %v", ErrWorkerStateInvalid, err)
 	}
-	return execution.State != "cancelled" && execution.State != "completed" && execution.Checkpoint.Delivery != "delivered", nil
+	return execution.State != "cancelled" && execution.State != "completed" && execution.State != "failed" && execution.Checkpoint.Delivery != "delivered", nil
 }
 
 // persistInputs is shared by incremental sync and backwards pagination. Both

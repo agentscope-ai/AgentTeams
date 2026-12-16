@@ -114,24 +114,24 @@ func (s *Server) Mount(m Mounter) {
 	m.Mount("PUT "+Prefix+"/anchors/{anchor}/entries/{id}", s.guard(http.HandlerFunc(s.handleReplace)))
 	m.Mount("DELETE "+Prefix+"/anchors/{anchor}/entries/{id}", s.guard(http.HandlerFunc(s.handleForget)))
 	m.Mount("POST "+Prefix+"/anchors/{anchor}/entries/{id}/restore", s.guard(http.HandlerFunc(s.handleRestore)))
-	// 1412 §4.1 single-entry read + dedicated search face (round-731):
+	// 1412 §4.1 single-entry read + dedicated search face:
 	// GET entries/{id} reads one live entry by platform id; GET search is
 	// the design's q + mode=keyword|hybrid route (GET entries keeps its
 	// list-of-live-entries semantics and stays q-only).
 	m.Mount("GET "+Prefix+"/anchors/{anchor}/entries/{id}", s.guard(http.HandlerFunc(s.handleReadEntry)))
 	m.Mount("GET "+Prefix+"/anchors/{anchor}/search", s.guard(http.HandlerFunc(s.handleSearchFace)))
 	m.Mount("GET "+Prefix+"/anchors/{anchor}/export", s.guard(http.HandlerFunc(s.handleExport)))
-	// 1412 §5.3 contribution + promotion face (round-728):
+	// 1412 §5.3 contribution + promotion face:
 	m.Mount("POST "+Prefix+"/anchors/{anchor}/contributions", s.guard(http.HandlerFunc(s.handleContribute)))
 	m.Mount("POST "+Prefix+"/anchors/{anchor}/promote", s.guard(http.HandlerFunc(s.handlePromote)))
-	// 1412 §4.4 outbox cursor face (round-729): actor-scoped event stream.
+	// 1412 §4.4 outbox cursor face: actor-scoped event stream.
 	m.Mount("GET "+Prefix+"/events", s.guard(http.HandlerFunc(s.handleEvents)))
 	// Async export job face (design §4.1 L196 + §4.4 L227/L231): POST
 	// creates a pending job (202 + job_id); GET reads the job's state
 	// machine (pending|running|done|failed + object_key/sha256).
 	m.Mount("POST "+Prefix+"/anchors/{anchor}/export", s.guard(http.HandlerFunc(s.handleCreateExport)))
 	m.Mount("GET "+Prefix+"/exports/{job_id}", s.guard(http.HandlerFunc(s.handleGetExportJob)))
-	// 1412 §4.3 Ops face (round-732): L1-only deployment/status routes.
+	// 1412 §4.3 Ops face: L1-only deployment/status routes.
 	// GET backends = backend status + PC module facts + PC capabilities;
 	// GET anchors/{anchor} = registered row + last done export + stale.
 	// Non-L1 callers get 403 forbidden inside the handlers.

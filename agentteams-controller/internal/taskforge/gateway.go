@@ -54,7 +54,7 @@ var queryWhitelist = map[string]bool{
 	"roots_only": true, "task_id": true, "team_uid": true, "recursive": true,
 	"group": true, "depth": true, "kinds": true, "path": true, "q": true, "mode": true,
 	"tasks": true, "caller_team_uid": true, "cursor": true,
-	// 1412 §4.4 outbox cursor face (round-729): since resumes the memory
+	// 1412 §4.4 outbox cursor face: since resumes the memory
 	// event stream at the caller's last consumed seq.
 	"since": true,
 }
@@ -150,16 +150,16 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/v1/memory/anchors/{anchor}/entries/{id}", g.forwardMemoryAnchor("DELETE", "/internal/v1/mem/anchors/%s/entries/%s"))
 	mux.HandleFunc("POST /api/v1/memory/anchors/{anchor}/entries/{id}/restore", g.forwardMemoryAnchor("POST", "/internal/v1/mem/anchors/%s/entries/%s/restore"))
 	mux.HandleFunc("GET /api/v1/memory/anchors/{anchor}/export", g.forwardMemoryAnchor("GET", "/internal/v1/mem/anchors/%s/export"))
-	// 1412 §5.3 contribution + promotion face (round-728): immutable PC
+	// 1412 §5.3 contribution + promotion face: immutable PC
 	// source capture and the explicit promote act (source → team fact +
 	// memory_promotions row + memory.promotion.created event).
 	mux.HandleFunc("POST /api/v1/memory/anchors/{anchor}/contributions", g.forwardMemoryAnchor("POST", "/internal/v1/mem/anchors/%s/contributions"))
 	mux.HandleFunc("POST /api/v1/memory/anchors/{anchor}/promote", g.forwardMemoryAnchor("POST", "/internal/v1/mem/anchors/%s/promote"))
-	// 1412 §4.4 outbox cursor face (round-729): since=last consumed seq,
+	// 1412 §4.4 outbox cursor face: since=last consumed seq,
 	// limit caps the page; the service scopes rows by actor claims and
 	// answers 410 once the cursor leaves the retention window.
 	mux.HandleFunc("GET /api/v1/memory/events", g.forward("GET", "/internal/v1/mem/events"))
-	// 1412 §4.1 L196 + §4.4 L227/L231 async export job face (round-730):
+	// 1412 §4.1 L196 + §4.4 L227/L231 async export job face:
 	// POST creates a pending export job (202 + job_id, optional
 	// {"format":"json"|"markdown"} body); GET reads the job's state
 	// machine (pending|running|done|failed + object_key/sha256). The
@@ -167,14 +167,14 @@ func (g *Gateway) Handler() http.Handler {
 	// isolation: a job on an anchor the caller may not name answers 404).
 	mux.HandleFunc("POST /api/v1/memory/anchors/{anchor}/export", g.forwardMemoryAnchor("POST", "/internal/v1/mem/anchors/%s/export"))
 	mux.HandleFunc("GET /api/v1/memory/exports/{job_id}", g.forward("GET", "/internal/v1/mem/exports/%s"))
-	// 1412 §4.1 single-entry read + dedicated search face (round-731):
+	// 1412 §4.1 single-entry read + dedicated search face:
 	// GET entries/{id} reads one live entry by platform id (404 when
 	// forgotten or under another anchor); GET search is the design's
 	// q + mode=keyword|hybrid route (keyword maps to PC FTS "text",
 	// hybrid to PC "hybrid"; unknown modes are 400 from the service).
 	mux.HandleFunc("GET /api/v1/memory/anchors/{anchor}/entries/{id}", g.forwardMemoryAnchor("GET", "/internal/v1/mem/anchors/%s/entries/%s"))
 	mux.HandleFunc("GET /api/v1/memory/anchors/{anchor}/search", g.forwardMemoryAnchor("GET", "/internal/v1/mem/anchors/%s/search"))
-	// 1412 §4.3 Ops face (round-732): L1-only deployment/status routes;
+	// 1412 §4.3 Ops face: L1-only deployment/status routes;
 	// the service enforces the L1 requirement (non-L1 -> 403 forbidden).
 	mux.HandleFunc("GET /api/v1/ops/memory/backends", g.forward("GET", "/internal/v1/mem/ops/backends"))
 	mux.HandleFunc("GET /api/v1/ops/memory/anchors/{anchor}", g.forwardMemoryAnchor("GET", "/internal/v1/mem/ops/anchors/%s"))

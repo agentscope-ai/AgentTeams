@@ -65,6 +65,30 @@ func TestOpsBackendsL1(t *testing.T) {
 	}
 }
 
+func TestOpsUpgradeCheckL1(t *testing.T) {
+	gw := newExportTestServer(t, &stubBackend{}, allowedRegistry(), newFakeExportJobs(), newFakeUploader())
+	rec := serve(t, gw, http.MethodPost, Prefix+"/ops/upgrade-check", "", managerActor(), true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	env := decodeEnvelope(t, rec)
+	checks, _ := env["checks"].([]any)
+	if len(checks) == 0 {
+		t.Fatalf("checks missing: %v", env)
+	}
+	if _, ok := env["ok"].(bool); !ok {
+		t.Fatalf("ok missing or not bool: %v", env["ok"])
+	}
+}
+
+func TestOpsUpgradeCheckForbiddenNonL1(t *testing.T) {
+	gw := newExportTestServer(t, &stubBackend{}, allowedRegistry(), newFakeExportJobs(), newFakeUploader())
+	rec := serve(t, gw, http.MethodPost, Prefix+"/ops/upgrade-check", "", workerActor(), true)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403: %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestOpsBackendsL1WithProviders(t *testing.T) {
 	caps := json.RawMessage(`{"search_modes":["auto","fts"],"artifact_families":["memory"]}`)
 	b := &opsStubBackend{

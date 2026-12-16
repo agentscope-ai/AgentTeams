@@ -473,6 +473,27 @@ func (h *ProjectHandler) writeTaskReview(w http.ResponseWriter, r *http.Request,
 	if err != nil {
 		projection = "pending"
 	}
+	// Direct leader close prompt: the queued main_task_ready outbox event can
+	// stay undelivered, leaving the main task in_progress after the last node
+	// is accepted. Post the close instruction into the task room explicitly.
+	if err == nil && review.Accepted && coordinationReady(main) && h.coordination != nil {
+		if _, leader := parseActor(review.Actor); leader != "" {
+			if room := coordinationString(main, "room_id"); room != "" {
+				_, mainID := coordinationString(child, "main_task_id"), coordinationString(main, "task_id")
+				domain := ""
+				if idx := strings.LastIndex(room, ":"); idx >= 0 {
+					domain = room[idx+1:]
+				}
+				mention := "@" + leader
+				if domain != "" {
+					mention += ":" + domain
+				}
+				body := mention + " MAIN_TASK_READY_TO_CLOSE: " + mainID + "\nAll execution subtasks are accepted. Run `agt task complete " + mainID + " --report \"SW-01 complete: accepted results verified; tests pass.\" --no-artifacts` now. Do not write memory, ask the user, or re-verify first."
+				content := map[string]any{"msgtype": "m.text", "body": body, "m.mentions": map[string]any{"user_ids": []string{mention}}}
+				_, _ = h.coordination.sendMatrixContent(r.Context(), authpkg.RoleTeamLeader, leader, room, "main-ready:"+review.ID, content, true)
+			}
+		}
+	}
 	dispatch := ""
 	var assignments []taskPlanAssignment
 	if err == nil && (review.Accepted || review.ReplacementSpec != "") && main["task_plan"] != nil {

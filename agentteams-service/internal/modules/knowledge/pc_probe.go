@@ -1,6 +1,7 @@
 package knowledge
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -17,6 +18,12 @@ import (
 
 //	GET {base}/scopes/{pc_scope_id}/artifacts/{family}?limit=&cursor=
 //	GET {base}/scopes/{pc_scope_id}/artifacts/{family}/{artifact_id}
+//	POST {base}/memory/list   (body states=["active"])
+//
+// The last route is the PowerContext atomic-memory list
+// (POST /v1/atomic-memory/list). Unlike the generic artifact collection
+// route, it filters by artifact lifecycle state and is therefore the only
+// enumeration that excludes forgotten (tombstoned) memory records.
 
 // base is the service own internal face (http://<loopback>/internal/v1/mem)
 // and the probe authenticates with the service internal bearer token plus
@@ -31,6 +38,11 @@ type PCProbe interface {
 	ArtifactPage(ctx context.Context, pcScopeID, family, cursor string) ([]pcArtifactItem, string, error)
 	// Artifact returns one artifact revision, including its content.
 	Artifact(ctx context.Context, pcScopeID, family, artifactID string) (*pcArtifactItem, error)
+	// ListActiveMemories returns one page of the scope's active
+	// atomic-memory records; cursor "" starts at the first page and the
+	// returned next cursor is "" when the page is the last one. Forgotten,
+	// merged and retired records never appear (PC filters server-side).
+	ListActiveMemories(ctx context.Context, pcScopeID, cursor string) ([]pcAtomicMemoryRecord, string, error)
 }
 
 // pcArtifactItem mirrors the powercontext ArtifactCollectionItem /
@@ -63,6 +75,28 @@ type pcArtifactRef struct {
 type pcArtifactPage struct {
 	Items      []pcArtifactItem `json:"items"`
 	NextCursor *string          `json:"next_cursor"`
+}
+
+// pcAtomicMemoryRecord mirrors the powercontext AtomicMemoryRecord wire
+// shape of POST /v1/atomic-memory/list (fields the indexer consumes).
+type pcAtomicMemoryRecord struct {
+	Artifact     pcAtomicArtifactRef `json:"artifact"`
+	Kind         string              `json:"kind"`
+	Text         string              `json:"text"`
+	State        string              `json:"state"`
+	StateVersion int64               `json:"state_version"`
+	MergedIntoID *string             `json:"merged_into_id"`
+}
+
+type pcAtomicArtifactRef struct {
+	Family     string `json:"family"`
+	ArtifactID string `json:"artifact_id"`
+	Revision   int64  `json:"revision"`
+}
+
+type pcAtomicMemoryPage struct {
+	Items      []pcAtomicMemoryRecord `json:"items"`
+	NextCursor *string                `json:"next_cursor"`
 }
 
 // HTTPPCProbe is the PCProbe over the internal proxy face.
@@ -112,6 +146,30 @@ func (p *HTTPPCProbe) Artifact(ctx context.Context, pcScopeID, family, artifactI
 	return &item, nil
 }
 
+// ListActiveMemories implements PCProbe over the state-filtered
+// atomic-memory list. states=["active"] is explicit (not the server
+// default) so the KB projection cannot silently start including
+// tombstones if the upstream default ever changes.
+func (p *HTTPPCProbe) ListActiveMemories(ctx context.Context, pcScopeID, cursor string) ([]pcAtomicMemoryRecord, string, error) {
+	body := map[string]any{
+		"scope_id": pcScopeID,
+		"states":   []string{"active"},
+		"limit":    100,
+	}
+	if cursor != "" {
+		body["cursor"] = cursor
+	}
+	var page pcAtomicMemoryPage
+	if err := p.post(ctx, "/memory/list", body, &page); err != nil {
+		return nil, "", err
+	}
+	next := ""
+	if page.NextCursor != nil {
+		next = *page.NextCursor
+	}
+	return page.Items, next, nil
+}
+
 func (p *HTTPPCProbe) get(ctx context.Context, rawURL string, out any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -120,6 +178,41 @@ func (p *HTTPPCProbe) get(ctx context.Context, rawURL string, out any) error {
 	req.Header.Set("Authorization", "Bearer "+p.Token)
 	req.Header.Set("X-AT-Timestamp", p.Now().UTC().Format(time.RFC3339))
 	req.Header.Set("X-AT-Request-Id", "knowledge-indexer-"+time.Now().UTC().Format("20060102T150405.000000000Z"))
+
+	resp, err := p.Client.Do(req)
+	if err != nil {
+		return fmt.Errorf("knowledge/pcprobe: %s: %w", rawURL, err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return fmt.Errorf("knowledge/pcprobe: read response: %w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("knowledge/pcprobe: %s: HTTP %d: %s", rawURL, resp.StatusCode, tail(string(body), 256))
+	}
+	if err := json.Unmarshal(body, out); err != nil {
+		return fmt.Errorf("knowledge/pcprobe: decode response from %s: %w", rawURL, err)
+	}
+	return nil
+}
+
+// post sends one JSON request against {base}{path} with the same auth
+// headers and response handling as get.
+func (p *HTTPPCProbe) post(ctx context.Context, path string, payload any, out any) error {
+	rawBody, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("knowledge/pcprobe: encode body for %s: %w", path, err)
+	}
+	rawURL := p.BaseURL + path
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rawURL, bytes.NewReader(rawBody))
+	if err != nil {
+		return fmt.Errorf("knowledge/pcprobe: build request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+p.Token)
+	req.Header.Set("X-AT-Timestamp", p.Now().UTC().Format(time.RFC3339))
+	req.Header.Set("X-AT-Request-Id", "knowledge-indexer-"+time.Now().UTC().Format("20060102T150405.000000000Z"))
+	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := p.Client.Do(req)
 	if err != nil {

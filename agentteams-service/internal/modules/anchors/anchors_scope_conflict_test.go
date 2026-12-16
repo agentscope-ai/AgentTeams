@@ -23,9 +23,11 @@ func TestUpsertScopeTakenPrecheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	mock.ExpectBegin()
 	mock.ExpectQuery("SELECT anchor_type, anchor_id FROM pc_anchors").
 		WithArgs("scp_1").
 		WillReturnRows(sqlmock.NewRows([]string{"anchor_type", "anchor_id"}).AddRow("human", "someone-else"))
+	mock.ExpectRollback()
 	s := &Store{DB: db, Now: func() time.Time { return time.Unix(1700000000, 0).UTC() }}
 	_, err = s.Upsert(context.Background(), Anchor{Type: Project, ID: "prj_1", PCScopeID: "scp_1"})
 	if !errors.Is(err, ErrScopeTaken) {
@@ -44,15 +46,58 @@ func TestUpsertScopeTaken1062Backstop(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	mock.ExpectBegin()
 	mock.ExpectQuery("SELECT anchor_type, anchor_id FROM pc_anchors").
 		WithArgs("scp_1").
 		WillReturnError(sql.ErrNoRows)
 	mock.ExpectExec("INSERT INTO pc_anchors").
 		WillReturnError(&mysql.MySQLError{Number: 1062, Message: "Duplicate entry for key uk_pc_anchors_scope"})
+	mock.ExpectRollback()
 	s := &Store{DB: db, Now: func() time.Time { return time.Unix(1700000000, 0).UTC() }}
 	_, err = s.Upsert(context.Background(), Anchor{Type: Project, ID: "prj_1", PCScopeID: "scp_1"})
 	if !errors.Is(err, ErrScopeTaken) {
 		t.Fatalf("err = %v, want ErrScopeTaken", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestUpsertEventSameTransaction: a successful upsert commits the
+// pc_anchors row and the memory.anchor.upserted outbox row in one
+// transaction (design §4.4 event list; outbox same-tx contract). The
+// payload carries ids and backend kind only.
+func TestUpsertEventSameTransaction(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	now := time.Unix(1700000000, 0).UTC()
+	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT anchor_type, anchor_id FROM pc_anchors").
+		WithArgs("scp_1").
+		WillReturnError(sql.ErrNoRows)
+	mock.ExpectExec("INSERT INTO pc_anchors").
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectExec("INSERT INTO memory_outbox").
+		WithArgs("anchor", "project:prj_1", "project", "prj_1",
+			"memory.anchor.upserted", sqlmock.AnyArg(), now).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+	mock.ExpectQuery("SELECT anchor_type, anchor_id, pc_scope_id, backend_kind").
+		WithArgs("project", "prj_1").
+		WillReturnRows(sqlmock.NewRows([]string{
+			"anchor_type", "anchor_id", "pc_scope_id", "backend_kind",
+			"capabilities_json", "created_at", "updated_at",
+		}).AddRow("project", "prj_1", "scp_1", "powercontext", nil, now, now))
+	s := &Store{DB: db, Now: func() time.Time { return now }}
+	got, err := s.Upsert(context.Background(), Anchor{Type: Project, ID: "prj_1", PCScopeID: "scp_1"})
+	if err != nil {
+		t.Fatalf("upsert = %v", err)
+	}
+	if got.Type != Project || got.ID != "prj_1" || got.PCScopeID != "scp_1" {
+		t.Fatalf("upsert = %+v", got)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)
@@ -74,9 +119,11 @@ func TestUpsertHTTPErrorMapping(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	mock.ExpectBegin()
 	mock.ExpectQuery("SELECT anchor_type, anchor_id FROM pc_anchors").
 		WithArgs("scp_1").
 		WillReturnRows(sqlmock.NewRows([]string{"anchor_type", "anchor_id"}).AddRow("human", "someone-else"))
+	mock.ExpectRollback()
 	h := &Handler{Store: &Store{DB: db}}
 	rec := httptest.NewRecorder()
 	h.UpsertHTTP(rec, httptest.NewRequest(http.MethodPost, "/internal/v1/mem/anchors", strings.NewReader(body)))
@@ -93,8 +140,10 @@ func TestUpsertHTTPErrorMapping(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db2.Close()
+	mock2.ExpectBegin()
 	mock2.ExpectQuery("SELECT anchor_type, anchor_id FROM pc_anchors").
 		WillReturnError(errors.New("boom: sql: no rows in result"))
+	mock2.ExpectRollback()
 	h2 := &Handler{Store: &Store{DB: db2}}
 	rec2 := httptest.NewRecorder()
 	h2.UpsertHTTP(rec2, httptest.NewRequest(http.MethodPost, "/internal/v1/mem/anchors", strings.NewReader(body)))

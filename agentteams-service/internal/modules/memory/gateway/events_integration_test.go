@@ -94,6 +94,9 @@ func TestOutboxIntegration(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		db.ExecContext(context.Background(), "DELETE FROM memory_outbox WHERE aggregate_id=?", entry.ID)
+		// The anchor registration above emits one memory.anchor.upserted
+		// outbox row (aggregate_id = "agent:<id>"); clean it with the row.
+		db.ExecContext(context.Background(), "DELETE FROM memory_outbox WHERE aggregate_id=?", "agent:"+anchorID)
 		db.ExecContext(context.Background(), "DELETE FROM pc_anchors WHERE anchor_id=?", anchorID)
 	})
 	replaceRec := call(http.MethodPut, Prefix+"/anchors/agent:"+anchorID+"/entries/"+entry.ID, `{"text":"live2"}`, map[string]string{"If-Match": memory.ETagForRevision(1)})

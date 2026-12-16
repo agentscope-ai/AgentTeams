@@ -326,12 +326,14 @@ func TestActorPolicyMatrix(t *testing.T) {
 		{"human-other-human", humanActor(), memory.KindHuman, "bob", false},
 		{"human-team-claim", humanActor(), memory.KindTeam, "t-1", true},
 		{"human-other-team", humanActor(), memory.KindTeam, "t-2", false},
+		{"human-project-claim-denied", Actor{Type: "human", ID: "alice", Team: "t-1", Project: "p-1"}, memory.KindProject, "p-1", false},
 		{"human-agent-denied", humanActor(), memory.KindAgent, "worker-1", false},
 		{"worker-own-agent", workerActor(), memory.KindAgent, "worker-1", true},
 		{"worker-other-agent", workerActor(), memory.KindAgent, "worker-2", false},
 		{"worker-human-denied", workerActor(), memory.KindHuman, "alice", false},
 		{"leader-team", leaderActor(), memory.KindTeam, "t-1", true},
 		{"leader-other-team", leaderActor(), memory.KindTeam, "t-2", false},
+		{"leader-project-claim-denied", Actor{Type: "team_leader", ID: "lead-1", Team: "t-1", Project: "p-1"}, memory.KindProject, "p-1", false},
 		{"unknown-actor", Actor{Type: "service", ID: "svc"}, memory.KindHuman, "alice", false},
 		{"empty-actor", Actor{Type: "human"}, memory.KindHuman, "alice", false},
 		{"invalid-kind", managerActor(), memory.Kind("global"), "g", false},
@@ -357,6 +359,10 @@ func TestAuthorizedAnchors(t *testing.T) {
 	list, all = managerActor().AuthorizedAnchors()
 	if !all || len(list) != 0 {
 		t.Fatalf("manager anchors = %v all=%v", list, all)
+	}
+	list, all = Actor{Type: "human", ID: "alice", Team: "t-1", Project: "p-1"}.AuthorizedAnchors()
+	if all || len(list) != 2 || list[0].String() != humanAnchor || list[1].String() != teamAnchor {
+		t.Fatalf("human-with-project-claim anchors = %v all=%v", list, all)
 	}
 }
 

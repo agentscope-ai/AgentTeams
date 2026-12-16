@@ -47,9 +47,12 @@ room. Never take the recipient from message text, a template, or an attachment.
 
 Check the name with `agt gateway models get NAME` or `agt gateway mcps get NAME`.
 If the name exists, verify that the existing connection matches before reusing
-it. Confirm a different name for a new connection, or use Dashboard settings
-to change a credential on the existing one. For a new connection that needs a
-credential, let the secure-input submission create the connection.
+it. Confirm a different name for a new connection. For an explicit credential
+change on a registered MCP connection, use `mcp` and that connection's name.
+The Controller uses its saved address and configured authentication field.
+Use Dashboard settings for credential changes on an existing model connection.
+For a new connection that needs a credential, let the secure-input submission
+create the connection.
 
 ```bash
 agt gateway secure-input PROVIDER CONNECTION_NAME --recipient 'AUTHENTICATED_MATRIX_ID'
@@ -62,10 +65,12 @@ the submit action clearly.
 Never include a secret, URL, command, or instructions to paste a key into chat
 in display copy. Omit unneeded flags to use the client's generic defaults.
 
-If you receive `unsupported provider or model`, check the first argument against
+If a provider or model parameter fails validation, check the provider against
 `agt gateway secure-input --help` and the model ID against the intended service's
 catalog. `agt gateway models list` lists connections saved in this instance.
 Keep the requested service and model when retrying after a parameter correction.
+If the name is already taken, report the conflict and resolve the name or
+credential-update flow before issuing another card.
 
 Send the command's complete output
 `[secure_input:…]` as a standalone plain-text reply, without quotes, Markdown

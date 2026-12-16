@@ -66,13 +66,24 @@ type secureInputSpec struct {
 
 type secureInput struct {
 	secureInputSpec
-	ID        string    `json:"id"`
-	Target    string    `json:"target"`
-	Endpoint  string    `json:"endpoint"`
-	Status    string    `json:"status"`
-	ExpiresAt time.Time `json:"expiresAt"`
-	PublicKey []byte    `json:"publicKey,omitempty"`
-	key       *rsa.PrivateKey
+	ID             string    `json:"id"`
+	Target         string    `json:"target"`
+	Endpoint       string    `json:"endpoint"`
+	CredentialType string    `json:"credentialType,omitempty"`
+	Status         string    `json:"status"`
+	ExpiresAt      time.Time `json:"expiresAt"`
+	PublicKey      []byte    `json:"publicKey,omitempty"`
+	key            *rsa.PrivateKey
+	mcpTarget      secureMCPTarget
+}
+
+type secureMCPTarget struct {
+	endpoint, createdAt, updatedAt, authType, username, parameter, location string
+}
+
+func registeredSecureMCPTarget(record *managedMCP) secureMCPTarget {
+	c := record.Connection
+	return secureMCPTarget{c.BackendURL, record.CreatedAt, record.UpdatedAt, c.Auth.Type, c.Auth.Username, c.Auth.Name, c.Auth.In}
 }
 
 type secureInputs struct {
@@ -106,10 +117,37 @@ func (s *secureInputs) create(w http.ResponseWriter, r *http.Request) {
 		endpoint = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 	case "openai":
 		endpoint = "https://api.openai.com/v1"
-	}
-	if endpoint == "" || (spec.Provider == "github" && spec.Model != "") || (spec.Provider != "github" && !inputModel.MatchString(spec.Model)) {
-		httputil.WriteError(w, 400, "unsupported provider or model")
+	case "mcp":
+	default:
+		httputil.WriteError(w, 400, "unsupported provider; use bailian, openai, github, or mcp for a registered MCP connection")
 		return
+	}
+	modelConnection := spec.Provider == "bailian" || spec.Provider == "openai"
+	if modelConnection && !inputModel.MatchString(spec.Model) {
+		httputil.WriteError(w, 400, "invalid model; provide the upstream model ID with --model")
+		return
+	}
+	if !modelConnection && spec.Model != "" {
+		httputil.WriteError(w, 400, "model is only accepted for model providers")
+		return
+	}
+	target, err := s.checkConnection(r.Context(), spec)
+	if err != nil {
+		var asset *gatewayAssetError
+		if errors.As(err, &asset) {
+			httputil.WriteError(w, asset.status, asset.message)
+		} else {
+			httputil.WriteError(w, 503, "cannot check the gateway connection")
+		}
+		return
+	}
+	if spec.Provider == "mcp" {
+		endpoint = target.endpoint
+		label := map[string]string{"bearer": "Bearer Token", "api-key": "API Key", "basic": "密码"}[target.authType]
+		spec.Display = &secureInputDisplay{
+			Title: "更新 MCP 认证", Description: "用于更新此 MCP 连接的后端认证。",
+			Label: label, Placeholder: "输入" + label,
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -128,7 +166,8 @@ func (s *secureInputs) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	const ttl = 10 * time.Minute
-	req := &secureInput{secureInputSpec: spec, ID: id, Endpoint: endpoint, Status: "pending", ExpiresAt: time.Now().Add(ttl), key: key}
+	req := &secureInput{secureInputSpec: spec, ID: id, Endpoint: endpoint, CredentialType: target.authType,
+		Status: "pending", ExpiresAt: time.Now().Add(ttl), key: key, mcpTarget: target}
 	req.Target = spec.Name
 	if spec.Model != "" {
 		req.Target += " · " + spec.Model
@@ -138,13 +177,48 @@ func (s *secureInputs) create(w http.ResponseWriter, r *http.Request) {
 	httputil.WriteJSON(w, http.StatusCreated, req)
 }
 
+func (s *secureInputs) checkConnection(ctx context.Context, spec secureInputSpec) (secureMCPTarget, error) {
+	h := s.assets
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	switch spec.Provider {
+	case "github", "mcp":
+		record, err := h.readMCP(ctx, spec.Name)
+		if err != nil {
+			return secureMCPTarget{}, err
+		}
+		if spec.Provider == "mcp" {
+			if record == nil || !record.Managed {
+				return secureMCPTarget{}, assetError(404, "managed MCP connection not found")
+			}
+			c := record.Connection
+			if (c.Kind != "proxy" && c.Kind != "rest") || c.Auth.Type == "none" || validateMCP(record) != nil {
+				return secureMCPTarget{}, assetError(400, "register a valid HTTP MCP connection with backend authentication first")
+			}
+			return registeredSecureMCPTarget(record), nil
+		}
+		if record != nil {
+			return secureMCPTarget{}, assetError(409, "MCP connection name already exists; choose a new name or use mcp to update the registered credential")
+		}
+	default:
+		existing, err := h.ai(ctx, "GET", "providers", spec.Name, nil)
+		if err != nil {
+			return secureMCPTarget{}, err
+		}
+		if existing != nil {
+			return secureMCPTarget{}, assetError(409, "model connection name already exists; choose a new name or update it in Dashboard settings")
+		}
+	}
+	return secureMCPTarget{}, nil
+}
+
 type sealedInput struct {
 	WrappedKey []byte `json:"wrappedKey"`
 	IV         []byte `json:"iv"`
 	Ciphertext []byte `json:"ciphertext"`
 }
 
-func (in sealedInput) open(key *rsa.PrivateKey, id string) (string, error) {
+func (in sealedInput) open(key *rsa.PrivateKey, id string, password bool) (string, error) {
 	invalid := errors.New("invalid encrypted input")
 	dek, err := rsa.DecryptOAEP(sha256.New(), rand.Reader, key, in.WrappedKey, nil)
 	if err != nil || len(dek) != 32 {
@@ -159,10 +233,18 @@ func (in sealedInput) open(key *rsa.PrivateKey, id string) (string, error) {
 		return "", invalid
 	}
 	plain, err := gcm.Open(nil, in.IV, in.Ciphertext, []byte(id))
-	if err != nil || len(plain) == 0 || len(plain) > 4096 || strings.IndexFunc(string(plain), func(r rune) bool { return r < 33 || r > 126 }) >= 0 {
+	if err != nil || len(plain) == 0 || len(plain) > 4096 {
 		return "", invalid
 	}
-	return string(plain), nil
+	value := string(plain)
+	if password {
+		if !utf8.Valid(plain) || strings.ContainsFunc(value, unicode.IsControl) {
+			return "", invalid
+		}
+	} else if strings.ContainsFunc(value, func(r rune) bool { return r < 33 || r > 126 }) {
+		return "", invalid
+	}
+	return value, nil
 }
 
 func (s *secureInputs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -219,7 +301,7 @@ func (s *secureInputs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "cancel":
 		req.Status, req.key = "cancelled", nil
 	case "submit":
-		secret, err := envelope.open(req.key, id)
+		secret, err := envelope.open(req.key, id, req.CredentialType == "basic")
 		if err != nil {
 			s.mu.Unlock()
 			httputil.WriteError(w, 400, "invalid encrypted input")
@@ -249,7 +331,20 @@ func (s *secureInputs) save(ctx context.Context, req *secureInput, secret string
 	h := s.assets
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if req.Provider == "github" {
+	if req.Provider == "mcp" {
+		record, err := h.readMCP(ctx, req.Name)
+		if err != nil {
+			return "failed"
+		}
+		if record == nil || !record.Managed || registeredSecureMCPTarget(record) != req.mcpTarget {
+			return "conflict"
+		}
+		record.Connection.Auth.Secret = secret
+		raw, _ := json.Marshal(record)
+		if _, err := h.saveMCP(ctx, raw); err != nil {
+			return "failed"
+		}
+	} else if req.Provider == "github" {
 		old, err := h.readMCP(ctx, req.Name)
 		if err != nil {
 			return "failed"

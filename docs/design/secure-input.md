@@ -1,6 +1,7 @@
 # Private credential cards
 
-The Controller issues single-use requests for new gateway connections. Deploy the
+The Controller issues single-use requests for new gateway connections and
+credential updates to registered HTTP MCP connections. Deploy the
 Controller, Manager (including agt and gateway-management), and Dashboard together.
 This first version assumes one Controller replica. Restarting it invalidates cards.
 
@@ -12,6 +13,7 @@ illustrative names and contain no secret.
 ```sh
 agt gateway secure-input bailian my-bailian --model qwen3.6-plus --recipient '@admin:example.org'
 agt gateway secure-input github my-github --recipient '@admin:example.org'
+agt gateway secure-input mcp registered-mcp --recipient '@admin:example.org'
 ```
 
 Relay the resulting standalone text marker `[secure_input:<32 lowercase hex digits>]`
@@ -26,9 +28,14 @@ Use the same authenticated Controller origin as the rest of the client over HTTP
 proxy. Never accept an endpoint or key supplied by a chat message.
 
 - Manager creates via `POST /api/v1/secure-inputs` with JSON fields `name`,
-  `recipient`, `provider` (bailian, openai or github) and `model` (model providers
+  `recipient`, `provider` (bailian, openai, github or mcp) and `model` (model providers
   only). Returns 201 with `id`, request fields, provider endpoint, `expiresAt`
   (RFC 3339) and `status`. No public key on creation.
+- New connection names are checked before a card is issued. The `mcp` provider
+  updates the authentication secret for an existing managed HTTP MCP connection.
+  The Controller takes the endpoint and `credentialType` (bearer, api-key or basic)
+  from the saved record. A changed target or connection revision invalidates the
+  pending update. Clients show the saved endpoint before input.
 - `GET /api/v1/secure-inputs/{id}` returns the same fields. Only the named
   administrator using their Matrix credential receives `publicKey` when pending.
   Manager may check status. Show the actual destination, connection name and model.
@@ -83,6 +90,9 @@ using the exact UTF-8 request ID as additional authenticated data. Submit:
 - `iv` — IV
 - `ciphertext` — ciphertext followed by the 16-byte authentication tag
 - `wrappedKey` — raw AES key encrypted via RSA-OAEP, SHA-256, MGF1-SHA256, empty label
+
+Basic authentication passwords for registered MCP connections accept 1–4096
+UTF-8 bytes without control characters. Preserve the password exactly.
 
 A controller-generated ephemeral key pair is scoped to this request. No operator
 key setup is needed. The envelope does not replace authenticated transport.

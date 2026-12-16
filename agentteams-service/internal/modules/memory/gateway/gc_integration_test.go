@@ -14,15 +14,15 @@ import (
 )
 
 // TestExportGCIntegration is the real-DB gate for the GC worker's
-// reference-count path (skipped without AGENTTEAMS_TEST_MEM_DSN): real
+// reference-count path (skipped without AGENTTEAMS_TEST_OPS_DSN): real
 // storage_refs rows through the meta store, the fake object store at the
 // wire seam. Sweep must delete exactly the zero-ref old object, keep the
 // referenced one, and the store's own RefCountForObjectKey must agree
 // (2 distinct owners for the referenced key = COUNT of 2).
 func TestExportGCIntegration(t *testing.T) {
-	dsn := os.Getenv("AGENTTEAMS_TEST_MEM_DSN")
+	dsn := os.Getenv("AGENTTEAMS_TEST_OPS_DSN")
 	if dsn == "" {
-		t.Skip("AGENTTEAMS_TEST_MEM_DSN not set")
+		t.Skip("AGENTTEAMS_TEST_OPS_DSN not set")
 	}
 	db, err := sql.Open("mysql", dsn)
 	if err != nil {
@@ -30,12 +30,12 @@ func TestExportGCIntegration(t *testing.T) {
 	}
 	defer db.Close()
 	ctx := context.Background()
-	names, err := migrations.SQLFiles(migrations.MemSQL, "mem")
+	names, err := migrations.SQLFiles(migrations.OpsSQL, "ops")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, n := range names {
-		raw, err := migrations.SQL(migrations.MemSQL, "mem", n)
+		raw, err := migrations.SQL(migrations.OpsSQL, "ops", n)
 		if err != nil {
 			t.Fatal(err)
 		}

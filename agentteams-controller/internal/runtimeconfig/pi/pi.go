@@ -32,7 +32,7 @@ func (*Adapter) Surface() runtimeconfig.Surface {
 	return runtimeconfig.Surface{
 		Runtime:        "pi",
 		RuntimeVersion: "0.1",
-		SurfaceVersion: "2026-12-15-v9",
+		SurfaceVersion: "2026-12-15-v10",
 		Faces: []runtimeconfig.Face{
 			{ID: "model", Label: "Model gateway", Fields: []runtimeconfig.Field{
 				// The override is optional and can be cleared with an empty
@@ -60,6 +60,15 @@ func (*Adapter) Surface() runtimeconfig.Surface {
 				{Key: KeySettingsRetryEnabled, Label: "Retry enabled", Type: "bool", Default: true, Applies: runtimeconfig.AppliesNextTurn},
 				{Key: KeySettingsRetryMaxRetries, Label: "Retry max attempts", Type: "int", Default: 3, Applies: runtimeconfig.AppliesNextTurn},
 				{Key: KeySettingsRetryBaseDelayMs, Label: "Retry base delay", Type: "int", Default: 2000, Unit: "ms", Applies: runtimeconfig.AppliesNextTurn},
+				{Key: KeySettingsRetryMaxAgentDelayMs, Label: "Retry max agent delay", Type: "int", Default: 60000, Unit: "ms", Applies: runtimeconfig.AppliesNextTurn},
+				{Key: KeySettingsRetryProviderMaxRetryDelayMs, Label: "Retry provider max delay", Type: "int", Default: 60000, Unit: "ms", Applies: runtimeconfig.AppliesNextTurn},
+				{Key: KeySettingsBranchSummaryReserveTokens, Label: "Branch summary reserve tokens", Type: "int", Default: 16384, Unit: "tokens", Applies: runtimeconfig.AppliesNextTurn},
+				{Key: KeySettingsBranchSummarySkipPrompt, Label: "Branch summary skip prompt", Type: "bool", Default: false, Applies: runtimeconfig.AppliesNextTurn},
+				{Key: KeySettingsCodemodeMode, Label: "Codemode mode", Type: "enum", Default: "on", Enum: []string{"on", "only"}, Applies: runtimeconfig.AppliesNextTurn},
+				{Key: KeySettingsCodemodeInlineBudget, Label: "Codemode inline budget", Type: "int", Default: 3000, Unit: "tokens", Applies: runtimeconfig.AppliesNextTurn},
+				{Key: KeySettingsEnableSkillCommands, Label: "Enable skill commands", Type: "bool", Default: true, Applies: runtimeconfig.AppliesNextTurn},
+				{Key: KeySettingsSteeringMode, Label: "Steering mode", Type: "enum", Default: "one-at-a-time", Enum: []string{"all", "one-at-a-time"}, Applies: runtimeconfig.AppliesNextTurn},
+				{Key: KeySettingsFollowUpMode, Label: "Follow-up mode", Type: "enum", Default: "one-at-a-time", Enum: []string{"all", "one-at-a-time"}, Applies: runtimeconfig.AppliesNextTurn},
 			}},
 			{ID: "mcp", Label: "MCP servers", Fields: []runtimeconfig.Field{
 				{Key: KeyMCPServers, Label: "MCP servers", Type: "object", Applies: runtimeconfig.AppliesNextTurn},

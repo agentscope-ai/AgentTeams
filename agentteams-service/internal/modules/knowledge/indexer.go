@@ -550,7 +550,6 @@ func (ix *Indexer) pcProjection(ctx context.Context, kind ScopeKind, owner strin
 					return nil, nil, fmt.Errorf("knowledge/indexer: probe powercontext family %s: %w", family, err)
 				}
 			}
-			}
 			for _, item := range pageItems {
 				if item.ArtifactID == "" {
 					continue

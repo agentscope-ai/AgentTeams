@@ -6,7 +6,7 @@ func TestNormalizeLegacyRequester(t *testing.T) {
 	cases := []struct {
 		raw, typ, id string
 	}{
-		{"@manager:matrix-local.hiclaw.io:6867", legacyRequesterPrincipal, "manager"},
+		{"@manager:matrix.example.invalid:6867", legacyRequesterPrincipal, "manager"},
 		{"matrix:@luo:matrix.local", legacyRequesterPrincipal, "luo"},
 		{"room:!proj:matrix.local", legacyRequesterRoom, "!proj:matrix.local"},
 		{"matrix:!room:matrix.local", legacyRequesterRoom, "!room:matrix.local"},

@@ -227,7 +227,7 @@ def retired_task_runs(team, task, process):
         endings.append({'room_id': task['room_id'], 'transaction': transaction,
             'content': {'msgtype': 'm.notice', 'body': title, 'org.agentteams.progress_only': True,
                 'm.mentions': {'user_ids': []}, 'org.agentteams.run': {'version': '1', 'run_id': run,
-                    'blocks': [{'type': 'error', 'kind': kind, 'title': title}]}}})
+                    'blocks': [{'type': 'end', 'kind': kind, 'title': title}]}}})
     return endings
 
 

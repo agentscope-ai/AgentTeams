@@ -153,6 +153,10 @@ def test_retired_runs_survive_a_lost_send_and_do_not_resolve_unknown_effects():
     assert retired_task_runs('alpha', task, 'old-process') == []
     pending = retired_task_runs('alpha', task, 'replacement-process')
     assert len(pending) == 2
+    assert [item['content']['org.agentteams.run']['blocks'][0] for item in pending] == [
+        {'type': 'end', 'kind': 'quiet', 'title': '原执行已结束'},
+        {'type': 'end', 'kind': 'failed', 'title': '原执行已中断，正在恢复'},
+    ]
     assert pending[1]['content']['org.agentteams.run']['run_id'] == 'task:alpha:retirement-fixture:2'
     assert retired_task_runs('alpha', task, 'replacement-process') == pending
     with pytest.raises(ValueError, match='has not acknowledged'):

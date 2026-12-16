@@ -70,10 +70,21 @@ form is what the shipped parser tests exercise.
 | `thinking` | `content: string`; `isStreaming?` | reasoning fragment (rendered as a collapsible card) |
 | `tool_call` | `tool_name: string` (required, non-empty); `arguments: object` (absent → `{}`); `status: 'pending' \| 'running' \| 'succeeded' \| 'failed'` (absent or other → `running`); optional `tool_call_id: string` (non-empty), `started_at` / `finished_at` (epoch ms), `result` (any value) | tool-call card; `tool_call_id` is the stable id for deduplication across revisions/replays |
 | `confirmation` | `tool_name: string` (required, non-empty); `confirmation_id: string` (required, non-empty); optional `parameters: string`, `external_files: string`, `expires_at` (epoch ms), `question` / `questions`, `options`, `multi_select`, `requested_of`, `reply_format`, `status` | Ask User card and receipt; historical tool-guard cards remain readable |
-| `error` | `kind: 'cancelled' \| 'failed' \| 'quiet'` (required); `title: string` (required) | run-closing sentinel; any other `kind` value rejects the block (§4.2) |
+| `end` | `kind` (required, one of `completed`, `quiet`, `cancelled`, `failed`) and `title: string` (required) | closes the display run |
+
+Send one flat block such as `{"type":"end","kind":"completed","title":"已完成"}`
+with the same `run_id` and `org.agentteams.progress_only: true`. Use `completed`
+for a turn with an answer and `quiet` for silent completion. Neither adds a
+second chat bubble. Keep existing progress, replies and individual tool results.
+Use `cancelled` for a stop and `failed` for a failed run. The display event
+does not acknowledge delivery, unlock a queue or settle the Task.
+
+Readers must also accept historical `error` endings with `kind` set to
+`quiet`, `cancelled` or `failed`, including Codex's `payload.kind` and
+`message` variant. Other errors retain their own semantics.
 
 **Normalized output shape** (what downstream consumers see — not wire
-input): only `tool_call`, `confirmation`, and `error` blocks are wrapped as
+input): only `tool_call`, `confirmation`, `end`, and legacy `error` blocks are wrapped as
 `{ type, payload }` with the normalized object in `payload`; a `text` block
 keeps its top-level `text` (plus `isStreaming`) and a `thinking` block keeps
 top-level `content` (plus `isStreaming`). For example, the flat v1 wire
@@ -105,8 +116,7 @@ wire input.
 2. v1 normalization: absent optional fields get safe defaults (e.g. `status`
    defaults to `running`); unknown fields are stripped so the payload stays
    serializable. A block missing a required field (a `confirmation` without a
-   non-empty `confirmation_id`, an `error` with a `kind` outside
-   `cancelled` / `failed` / `quiet`, a `tool_call` without a non-empty
+   non-empty `confirmation_id`, an `end` with an unknown `kind`, a `tool_call` without a non-empty
    `tool_name`) is **skipped, not repaired** — there is no per-block fallback
    to the body text. If any valid blocks remain, the caller renders exactly
    those and does **not** re-parse the body: e.g. a valid `text` block plus a

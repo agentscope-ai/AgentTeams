@@ -520,6 +520,69 @@ func (s *DBSource) RunAgentIndexer(ctx context.Context, interval time.Duration, 
 	}
 }
 
+// RunPCIndexer periodically rebuilds the knowledge projection for registered
+// PowerContext anchors (human/team/project). It is the PC counterpart of
+// RunAgentIndexer: a memory/gateway write registers its anchor and PC
+// artifact, and the KB sees it without an operator manually reindexing.
+// It never touches agent scopes (those come from ReMe object storage).
+func (s *DBSource) RunPCIndexer(ctx context.Context, interval time.Duration, log *slog.Logger) {
+	if s == nil || s.Indexer == nil || s.Indexer.PC == nil {
+		return
+	}
+	if interval <= 0 {
+		interval = 2 * time.Minute
+	}
+	if log == nil {
+		log = slog.Default()
+	}
+	run := func() {
+		rows, err := s.DB.QueryContext(ctx,
+			`SELECT anchor_type, anchor_id FROM pc_anchors WHERE anchor_type IN ('human','team','project')`)
+		if err != nil {
+			log.Warn("knowledge PC anchor discovery failed", "err", err)
+			return
+		}
+		type scopeRef struct {
+			kind  ScopeKind
+			owner string
+		}
+		var refs []scopeRef
+		for rows.Next() {
+			var kind, owner string
+			if rows.Scan(&kind, &owner) != nil || owner == "" {
+				continue
+			}
+			refs = append(refs, scopeRef{kind: ScopeKind(kind), owner: owner})
+		}
+		rows.Close()
+		seen := map[string]bool{}
+		for _, ref := range refs {
+			id := MakeScope(ref.kind, ref.owner)
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			if _, err := s.Indexer.Reindex(ctx, id); err != nil {
+				log.Warn("knowledge PC reindex failed", "scope", id, "err", err)
+			}
+		}
+		if len(seen) > 0 {
+			log.Info("knowledge PC index refreshed", "scopes", len(seen))
+		}
+	}
+	run()
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			run()
+		}
+	}
+}
+
 // scopeForRead validates and loads the scope for a read route.
 func (s *DBSource) scopeForRead(ctx context.Context, scopeID string) (ScopeInfo, bool, error) {
 	info, ok, err := s.Scope(ctx, scopeID)

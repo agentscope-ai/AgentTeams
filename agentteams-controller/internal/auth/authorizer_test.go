@@ -765,3 +765,29 @@ func TestAuthorizer_WorkerReadsCoordinationStateWithinTeam(t *testing.T) {
 		}
 	}
 }
+
+func TestAuthorizer_KnowledgeReadAllowedForScopedRoles(t *testing.T) {
+	az := NewAuthorizer()
+	cases := []*CallerIdentity{
+		{Role: RoleHuman, Username: "l2", Teams: []string{"deepteam"}},
+		{Role: RoleTeamLeader, Username: "leader", Team: "deepteam"},
+		{Role: RoleWorker, Username: "worker", WorkerName: "w1", Team: "deepteam"},
+	}
+	for _, caller := range cases {
+		for _, action := range []Action{ActionList, ActionGet} {
+			if err := az.Authorize(caller, AuthzRequest{Action: action, ResourceKind: "knowledge"}); err != nil {
+				t.Errorf("%s knowledge %s denied: %v", caller.Role, action, err)
+			}
+		}
+		if err := az.Authorize(caller, AuthzRequest{Action: ActionUpdate, ResourceKind: "knowledge"}); err == nil {
+			t.Errorf("%s knowledge update must remain L1-only", caller.Role)
+		}
+		// Memory policy lives in the service Actor gate: the controller admits
+		// the authenticated role, including scoped writes, and forwards claims.
+		for _, action := range []Action{ActionList, ActionGet, ActionCreate, ActionUpdate, ActionDelete} {
+			if err := az.Authorize(caller, AuthzRequest{Action: action, ResourceKind: "memory"}); err != nil {
+				t.Errorf("%s memory %s denied: %v", caller.Role, action, err)
+			}
+		}
+	}
+}

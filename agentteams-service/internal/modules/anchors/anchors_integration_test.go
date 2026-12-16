@@ -30,9 +30,9 @@ func TestStoreIntegration(t *testing.T) {
 	if _, err := db.ExecContext(context.Background(), string(raw)); err != nil {
 		t.Fatal(err)
 	}
-	// The upsert now writes memory.anchor.upserted into the same mem schema
+	// The upsert now writes memory.anchor.upserted into the ops schema
 	// outbox, so the fixture applies the outbox DDL too.
-	raw2, err := migrations.SQL(migrations.MemSQL, "mem", "0006-memory-outbox.sql")
+	raw2, err := migrations.SQL(migrations.OpsSQL, "ops", "0035-memory-outbox.sql")
 	if err != nil {
 		t.Fatal(err)
 	}

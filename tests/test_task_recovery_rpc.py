@@ -72,6 +72,7 @@ class RecoveryRPCTest(unittest.TestCase):
     def test_native_sync_verifies_receipts_and_preserves_accepted_input_classification(self):
         from task_coordination import IgnoredNotification, NotificationUnavailable
         matrix = Mock()
+        matrix.read_batch.return_value = {}
         matrix.input.side_effect = [None, {'intent': 'context'}, None, None]
         matrix.prepare_input.side_effect = lambda room, event, source, intent, task_id=None: (event, intent, task_id)
         patch('worker_matrix_state.WorkerMatrix', return_value=matrix).start()

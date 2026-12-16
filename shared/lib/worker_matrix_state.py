@@ -12,7 +12,7 @@ import sqlite3
 import subprocess
 import tempfile
 import urllib.error
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from runtime_control import GROUP_CONTROL_EVENT
 from task_recovery import Recovery, RecoveryConflict, RecoveryUnavailable
@@ -45,11 +45,14 @@ def dispatch_input(record):
 
 class WorkerMatrix:
     def __init__(self, runtime, *, recovery=None, device_delivery=False):
+        self.batch_enabled = False
         self.runtime = runtime
         self.recovery = recovery or Recovery(device_delivery=device_delivery)
 
     def load(self):
-        return self.recovery.request("GET", "runtime/matrix")
+        snapshot = self.recovery.request("GET", "runtime/matrix")
+        self.batch_enabled = snapshot.get("input_batch") is True
+        return snapshot
 
     def start(self):
         snapshot = self.load()
@@ -124,7 +127,7 @@ class WorkerMatrix:
         self.ingest(snapshot, None, [item])
         return matrix_event_key(room, event_id)
 
-    def prepare_input(self, room, event_id, source, intent, *, task_id=None, leader_intake=False):
+    def prepare_input(self, room, event_id, source, intent, *, task_id=None, leader_intake=False, cached=None):
         """Prepare one accepted input for an atomic batch or history-page commit."""
         from runtime_hitl import consume_attention
         decision = consume_attention(room, event_id, source)
@@ -132,7 +135,8 @@ class WorkerMatrix:
             # The durable Task becomes recoverable after a valid decision.
             # Do not start independent Matrix work for the same answer.
             intent = "context"
-        previous = self.input(matrix_event_key(room, event_id))
+        key = matrix_event_key(room, event_id)
+        previous = cached[key] if cached is not None and key in cached else self.input(key)
         input_ = {"room_id": room, "event_id": event_id, "intent": intent, "input": source}
         if previous:
             # Reassignment/mention policy changes cannot reclassify an input
@@ -215,6 +219,27 @@ class WorkerMatrix:
         saved = self.ingest(snapshot, cursor, inputs, rooms, **({"quarantine": quarantine} if quarantine else {}))
         return self.recover_group_controls(saved)
 
+    def read_batch(self, keys, *, enabled=False):
+        """Prefetch one scan only. Unavailable batches retain per-event error handling."""
+        if not (enabled or self.batch_enabled):
+            return {}
+        keys = list(dict.fromkeys(keys))
+        rows = {}
+        for start in range(0, len(keys), 10):
+            batch = keys[start:start + 10]
+            try:
+                page = self.recovery.request("GET", "runtime/matrix/events?" + urlencode({"key": batch}, doseq=True))
+            except RecoveryUnavailable:
+                continue
+            except RecoveryConflict as error:
+                if isinstance(error.__cause__, urllib.error.HTTPError) and error.__cause__.code == 404:
+                    break  # Controller was downgraded during this scan.
+                raise
+            if not isinstance(page, dict) or set(page) != set(batch):
+                raise RecoveryConflict("Incomplete Matrix input batch")
+            rows.update(page)
+        return rows
+
     def pending(self, snapshot, *, on_unavailable=None):
         """Read pending work in index order, strictly unless a callback is supplied.
 
@@ -225,9 +250,10 @@ class WorkerMatrix:
         # The server resolves the Worker prefix from authenticated identity.
         # Native adapters cannot supply another Worker's storage path.
         rows = []
+        cached = self.read_batch(snapshot["state"]["pending"], enabled=snapshot.get("input_batch") is True)
         for key in snapshot["state"]["pending"]:
             try:
-                record = self.recovery.request("GET", "runtime/matrix/events/" + key)
+                record = cached.get(key) or self.recovery.request("GET", "runtime/matrix/events/" + key)
             except (RecoveryConflict, RecoveryUnavailable) as error:
                 cause = error.__cause__
                 if (on_unavailable is None or

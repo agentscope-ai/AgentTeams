@@ -144,6 +144,9 @@ class GroupRun:
 
     def recover_receipts(self, snapshot):
         try:
+            if snapshot.get("group_control_recovery"):
+                state = snapshot["state"]
+                snapshot = {**snapshot, "state": {**state, "pending": state.get("group_controls", [])}}
             for record in self.ledger.pending(snapshot):
                 saved = record.get("execution") or {}
                 source = record["input"]

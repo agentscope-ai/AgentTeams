@@ -269,6 +269,10 @@ class RawWorkerSync:
         from worker_matrix_state import matrix_event_key
 
         inputs = []
+        cached = {}
+        if getattr(self.matrix, "batch_enabled", False) is True:
+            cached = self.matrix.read_batch(matrix_event_key(room, e["event_id"]) for e in events
+                                            if e.get("event_id") and e.get("type") in self.event_types)
         for event in events:
             if event.get("room_id", room) != room:
                 raise RecoveryConflict("Matrix returned an event for a different room")
@@ -306,7 +310,8 @@ class RawWorkerSync:
                 if event_id == until:
                     break
                 continue
-            previous = self.matrix.input(matrix_event_key(room, event_id))
+            key = matrix_event_key(room, event_id)
+            previous = cached[key] if key in cached else self.matrix.input(key)
             if not previous and is_automatic_delegation_return(room, event, self.sender):
                 if event_id == until:
                     break
@@ -323,6 +328,8 @@ class RawWorkerSync:
                 source = {k: event[k] for k in ("sender", "type", "content")}
                 source["origin_server_ts"] = event.get("origin_server_ts", 0)
                 options = {"leader_intake": True} if leader_intake else {}
+                if cached:
+                    options["cached"] = cached
                 inputs.append(self.matrix.prepare_input(room, event_id, source, intent, task_id=task_id, **options))
             if event_id == until:
                 break
@@ -382,7 +389,8 @@ class RawWorkerSync:
         async def fetch(room, token, limit):
             if room not in rooms:
                 raise RecoveryConflict("Cannot recover history outside current room membership")
-            query = urlencode({"dir": "b", "from": token, "limit": limit})
+            query = urlencode({"dir": "b", "from": token, "limit": limit,
+                               "filter": json.dumps({"not_types": ["com.agentteams.session_receipt"]})})
             page = await asyncio.to_thread(self.client.request, "GET",
                 "/_matrix/client/v3/rooms/" + quote(room, safe="") + "/messages?" + query, timeout=8)
             if page.get("start") != token or not isinstance(page.get("chunk"), list):

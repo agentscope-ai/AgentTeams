@@ -367,6 +367,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("PUT /api/v1/runtime/sessions", mw.Authenticate(http.HandlerFunc(workerMatrix.RememberSession)))
 	mux.Handle("GET /api/v1/runtime/matrix", mw.Authenticate(http.HandlerFunc(workerMatrix.Get)))
 	mux.Handle("POST /api/v1/runtime/matrix", mw.Authenticate(http.HandlerFunc(workerMatrix.Update)))
+	mux.Handle("GET /api/v1/runtime/matrix/events", mw.Authenticate(http.HandlerFunc(workerMatrix.GetInputs)))
 	mux.Handle("GET /api/v1/runtime/matrix/events/{key}", mw.Authenticate(http.HandlerFunc(workerMatrix.GetInput)))
 	mux.Handle("GET /api/v1/runtime/matrix/events/{key}/native", mw.Authenticate(http.HandlerFunc(workerMatrix.GetNativeInput)))
 	mux.Handle("POST /api/v1/runtime/matrix/events/{key}/native", mw.Authenticate(http.HandlerFunc(workerMatrix.CommitNativeInput)))

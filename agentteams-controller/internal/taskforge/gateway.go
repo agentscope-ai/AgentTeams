@@ -159,6 +159,14 @@ func (g *Gateway) Handler() http.Handler {
 	// limit caps the page; the service scopes rows by actor claims and
 	// answers 410 once the cursor leaves the retention window.
 	mux.HandleFunc("GET /api/v1/memory/events", g.forward("GET", "/internal/v1/mem/events"))
+	// 1412 §4.1 L196 + §4.4 L227/L231 async export job face (round-730):
+	// POST creates a pending export job (202 + job_id, optional
+	// {"format":"json"|"markdown"} body); GET reads the job's state
+	// machine (pending|running|done|failed + object_key/sha256). The
+	// service enforces the actor -> anchor policy end to end (W1
+	// isolation: a job on an anchor the caller may not name answers 404).
+	mux.HandleFunc("POST /api/v1/memory/anchors/{anchor}/export", g.forwardMemoryAnchor("POST", "/internal/v1/mem/anchors/%s/export"))
+	mux.HandleFunc("GET /api/v1/memory/exports/{job_id}", g.forward("GET", "/internal/v1/mem/exports/%s"))
 	mux.HandleFunc("GET /api/v1/projects/{id}/nodes", g.forward("GET", "/internal/v1/projects/%s/nodes"))
 	mux.HandleFunc("POST /api/v1/projects/{id}/nodes", g.forward("POST", "/internal/v1/projects/%s/nodes"))
 	mux.HandleFunc("DELETE /api/v1/projects/{id}/nodes/{nodeId}", g.forward("DELETE", "/internal/v1/projects/%s/nodes/%s"))

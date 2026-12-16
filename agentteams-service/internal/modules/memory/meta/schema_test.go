@@ -59,7 +59,10 @@ func parsePlatformDDL(t *testing.T) map[string]map[string]platformColumn {
 	t.Helper()
 	names := platformMigrationNames(t)
 	createRe := regexp.MustCompile(`(?i)CREATE TABLE IF NOT EXISTS (\w+) \(`)
-	colNameRe := regexp.MustCompile(`^([a-z][a-z0-9_]*) `)
+	// Column lines may carry backtick-quoted names (`format`) or bare
+	// names (format); both register the same unquoted column key
+	// (RE2 has no backreferences, so the two forms are alternatives).
+	colNameRe := regexp.MustCompile("^(?:`([a-z][a-z0-9_]*)`|([a-z][a-z0-9_]*)) ")
 	out := map[string]map[string]platformColumn{}
 	for _, n := range names {
 		raw, err := migrations.SQL(migrations.OpsSQL, "ops", n)
@@ -97,7 +100,11 @@ func parsePlatformDDL(t *testing.T) map[string]map[string]platformColumn {
 			if i := strings.Index(def, "--"); i >= 0 {
 				def = strings.TrimSpace(def[:i])
 			}
-			cols[m[1]] = platformColumn{line: def}
+			name := m[1]
+			if name == "" {
+				name = m[2]
+			}
+			cols[name] = platformColumn{line: def}
 		}
 		out[table] = cols
 	}

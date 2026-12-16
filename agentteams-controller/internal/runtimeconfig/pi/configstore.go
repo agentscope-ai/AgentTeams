@@ -74,14 +74,23 @@ const (
 	KeyModelReasoning     = "model.reasoning"
 
 	// v8 user-level settings.json (Pi 1.7.0 native key names).
-	KeySettingsDefaultTools               = "settings.defaultTools"
-	KeySettingsDefaultThinkingLevel       = "settings.defaultThinkingLevel"
-	KeySettingsCompactionEnabled          = "settings.compaction.enabled"
-	KeySettingsCompactionReserveTokens    = "settings.compaction.reserveTokens"
-	KeySettingsCompactionKeepRecentTokens = "settings.compaction.keepRecentTokens"
-	KeySettingsRetryEnabled               = "settings.retry.enabled"
-	KeySettingsRetryMaxRetries            = "settings.retry.maxRetries"
-	KeySettingsRetryBaseDelayMs           = "settings.retry.baseDelayMs"
+	KeySettingsDefaultTools                 = "settings.defaultTools"
+	KeySettingsDefaultThinkingLevel         = "settings.defaultThinkingLevel"
+	KeySettingsCompactionEnabled            = "settings.compaction.enabled"
+	KeySettingsCompactionReserveTokens      = "settings.compaction.reserveTokens"
+	KeySettingsCompactionKeepRecentTokens   = "settings.compaction.keepRecentTokens"
+	KeySettingsRetryEnabled                 = "settings.retry.enabled"
+	KeySettingsRetryMaxRetries              = "settings.retry.maxRetries"
+	KeySettingsRetryBaseDelayMs             = "settings.retry.baseDelayMs"
+	KeySettingsRetryMaxAgentDelayMs         = "settings.retry.maxAgentDelayMs"
+	KeySettingsRetryProviderMaxRetryDelayMs = "settings.retry.provider.maxRetryDelayMs"
+	KeySettingsBranchSummaryReserveTokens   = "settings.branchSummary.reserveTokens"
+	KeySettingsBranchSummarySkipPrompt      = "settings.branchSummary.skipPrompt"
+	KeySettingsCodemodeMode                 = "settings.codemode.mode"
+	KeySettingsCodemodeInlineBudget         = "settings.codemode.inlineBudget"
+	KeySettingsEnableSkillCommands          = "settings.enableSkillCommands"
+	KeySettingsSteeringMode                 = "settings.steeringMode"
+	KeySettingsFollowUpMode                 = "settings.followUpMode"
 
 	// v8 assigned MCP servers (desired.mcpServers -> .pi/mcp.json).
 	KeyMCPServers = "mcp.servers"
@@ -635,6 +644,60 @@ func applyKey(doc map[string]any, key string, value any) (bool, string, error) {
 		return applyOptionalInt(doc, "desired.pi.settings.retry.maxRetries", value, 0, 100)
 	case KeySettingsRetryBaseDelayMs:
 		return applyOptionalInt(doc, "desired.pi.settings.retry.baseDelayMs", value, 0, 600000)
+	case KeySettingsRetryMaxAgentDelayMs:
+		return applyOptionalInt(doc, "desired.pi.settings.retry.maxAgentDelayMs", value, 0, 3600000)
+	case KeySettingsRetryProviderMaxRetryDelayMs:
+		return applyOptionalInt(doc, "desired.pi.settings.retry.provider.maxRetryDelayMs", value, 0, 3600000)
+	case KeySettingsBranchSummaryReserveTokens:
+		return applyOptionalInt(doc, "desired.pi.settings.branchSummary.reserveTokens", value, 0, 10000000)
+	case KeySettingsBranchSummarySkipPrompt:
+		return applyOptionalBool(doc, "desired.pi.settings.branchSummary.skipPrompt", value)
+	case KeySettingsCodemodeMode:
+		if value == nil {
+			deletePath(doc, "desired.pi.settings.codemode.mode")
+			return true, "", nil
+		}
+		mode, ok := value.(string)
+		if !ok {
+			return false, "", fmt.Errorf("must be a string")
+		}
+		if mode != "on" && mode != "only" {
+			return false, "", fmt.Errorf("must be one of on, only")
+		}
+		setPath(doc, "desired.pi.settings.codemode.mode", mode)
+		return true, "", nil
+	case KeySettingsCodemodeInlineBudget:
+		return applyOptionalInt(doc, "desired.pi.settings.codemode.inlineBudget", value, 0, 100000)
+	case KeySettingsEnableSkillCommands:
+		return applyOptionalBool(doc, "desired.pi.settings.enableSkillCommands", value)
+	case KeySettingsSteeringMode:
+		if value == nil {
+			deletePath(doc, "desired.pi.settings.steeringMode")
+			return true, "", nil
+		}
+		mode, ok := value.(string)
+		if !ok {
+			return false, "", fmt.Errorf("must be a string")
+		}
+		if mode != "all" && mode != "one-at-a-time" {
+			return false, "", fmt.Errorf("must be one of all, one-at-a-time")
+		}
+		setPath(doc, "desired.pi.settings.steeringMode", mode)
+		return true, "", nil
+	case KeySettingsFollowUpMode:
+		if value == nil {
+			deletePath(doc, "desired.pi.settings.followUpMode")
+			return true, "", nil
+		}
+		mode, ok := value.(string)
+		if !ok {
+			return false, "", fmt.Errorf("must be a string")
+		}
+		if mode != "all" && mode != "one-at-a-time" {
+			return false, "", fmt.Errorf("must be one of all, one-at-a-time")
+		}
+		setPath(doc, "desired.pi.settings.followUpMode", mode)
+		return true, "", nil
 	case KeyMCPServers:
 		servers, err := mcpServersFromValue(value)
 		if err != nil {

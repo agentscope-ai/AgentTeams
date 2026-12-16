@@ -6,6 +6,7 @@ import (
 	"errors"
 	"regexp"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 
@@ -255,5 +256,57 @@ func TestTxHandleFailExportJobAlreadyTerminal(t *testing.T) {
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestLatestDoneExportJobDoneRow verifies the ops-face accessor: newest
+// status=done job per anchor, id descending (design 1412-02 §4.3 last
+// export).
+func TestLatestDoneExportJobDoneRow(t *testing.T) {
+	store, mock := testStore(t)
+	now := fixedTime()
+	rows := sqlmock.NewRows([]string{"id", "anchor_type", "anchor_id", "format", "status",
+		"object_key", "sha256", "error", "created_at", "updated_at"}).
+		AddRow(int64(7), "human", "alice", "markdown", ExportJobStatusDone,
+			"memory-exports/human/alice/k", "f317f3e5", nil, now.Add(-time.Hour), now)
+	query := `SELECT ` + exportJobColumns + ` FROM memory_export_jobs
+		 WHERE anchor_type = ? AND anchor_id = ? AND status = ?
+		 ORDER BY id DESC LIMIT 1`
+	mock.ExpectQuery(regexp.QuoteMeta(query)).
+		WithArgs("human", "alice", ExportJobStatusDone).
+		WillReturnRows(rows)
+	j, err := store.LatestDoneExportJob(context.Background(),
+		memory.Anchor{Kind: memory.KindHuman, ID: "alice"})
+	if err != nil {
+		t.Fatalf("latest: %v", err)
+	}
+	if j.ID != 7 || j.Status != ExportJobStatusDone || j.Format != "markdown" ||
+		j.ObjectKey != "memory-exports/human/alice/k" || j.Anchor.ID != "alice" {
+		t.Fatalf("job = %+v", j)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLatestDoneExportJobNoRows(t *testing.T) {
+	store, mock := testStore(t)
+	query := `SELECT ` + exportJobColumns + ` FROM memory_export_jobs
+		 WHERE anchor_type = ? AND anchor_id = ? AND status = ?
+		 ORDER BY id DESC LIMIT 1`
+	mock.ExpectQuery(regexp.QuoteMeta(query)).
+		WithArgs("team", "t1", ExportJobStatusDone).
+		WillReturnError(sql.ErrNoRows)
+	if _, err := store.LatestDoneExportJob(context.Background(),
+		memory.Anchor{Kind: memory.KindTeam, ID: "t1"}); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("err = %v, want sql.ErrNoRows", err)
+	}
+}
+
+func TestLatestDoneExportJobRejectsBadInput(t *testing.T) {
+	store, _ := testStore(t)
+	if _, err := store.LatestDoneExportJob(context.Background(),
+		memory.Anchor{Kind: memory.KindTeam, ID: ""}); !errors.Is(err, memory.ErrInvalidAnchor) {
+		t.Fatalf("err = %v, want ErrInvalidAnchor", err)
 	}
 }

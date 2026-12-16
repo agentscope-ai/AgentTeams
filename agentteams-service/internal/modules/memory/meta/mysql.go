@@ -3,8 +3,11 @@ package meta
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
+
+	"github.com/go-sql-driver/mysql"
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/memory"
 )
@@ -276,4 +279,80 @@ func (s *MySQL) ListKnowledgeEdges(ctx context.Context, anchor memory.Anchor) ([
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+// LookupIdempotency returns the memory_idempotency record stored under
+// scopedKey (memory.NewEntry.ScopedKey form).
+func (s *MySQL) LookupIdempotency(ctx context.Context, scopedKey string) (IdempotencyRecord, bool, error) {
+	if scopedKey == "" {
+		return IdempotencyRecord{}, false, nil
+	}
+	var rec IdempotencyRecord
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT entry_id, payload_hash FROM memory_idempotency WHERE idem_key = ?`, scopedKey).
+		Scan(&rec.EntryID, &rec.PayloadHash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return IdempotencyRecord{}, false, nil
+	}
+	if err != nil {
+		return IdempotencyRecord{}, false, fmt.Errorf("memory/meta: lookup idempotency: %w", err)
+	}
+	return rec, true, nil
+}
+
+// RecordIdempotency stores the first-created entry record for scopedKey.
+// An identical existing row is a no-op; any other existing row (the
+// concurrent-create race) returns ErrIdempotencyExists.
+func (s *MySQL) RecordIdempotency(ctx context.Context, scopedKey string, anchor memory.Anchor, entryID, payloadHash string) error {
+	if scopedKey == "" || !anchor.Valid() || entryID == "" || payloadHash == "" {
+		return fmt.Errorf("memory/meta: record idempotency needs a scoped key, valid anchor, entry id and payload hash")
+	}
+	var exHash, exEntry string
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT payload_hash, entry_id FROM memory_idempotency WHERE idem_key = ?`, scopedKey).
+		Scan(&exHash, &exEntry)
+	switch {
+	case err == nil:
+		if exHash == payloadHash && exEntry == entryID {
+			return nil
+		}
+		return ErrIdempotencyExists
+	case errors.Is(err, sql.ErrNoRows):
+	default:
+		return fmt.Errorf("memory/meta: lookup idempotency: %w", err)
+	}
+	_, err = s.DB.ExecContext(ctx,
+		`INSERT INTO memory_idempotency (idem_key, anchor_type, anchor_id, entry_id, payload_hash, created_at)
+   VALUES (?, ?, ?, ?, ?, ?)`,
+		scopedKey, string(anchor.Kind), anchor.ID, entryID, payloadHash, s.now())
+	if err != nil {
+		if isMySQLDuplicateKey(err) {
+			// Backstop for the pre-check race: another writer inserted
+			// between the SELECT and the INSERT; the engine surfaced 1062.
+			return ErrIdempotencyExists
+		}
+		return fmt.Errorf("memory/meta: record idempotency: %w", err)
+	}
+	return nil
+}
+
+// DeleteIdempotency removes the record(s) pointing at (anchor, entryID)
+// so a forgotten entry's key is unknown again (Store contract).
+func (s *MySQL) DeleteIdempotency(ctx context.Context, anchor memory.Anchor, entryID string) error {
+	if !anchor.Valid() || entryID == "" {
+		return fmt.Errorf("memory/meta: delete idempotency needs a valid anchor and entry id")
+	}
+	_, err := s.DB.ExecContext(ctx,
+		`DELETE FROM memory_idempotency WHERE anchor_type = ? AND anchor_id = ? AND entry_id = ?`,
+		string(anchor.Kind), anchor.ID, entryID)
+	if err != nil {
+		return fmt.Errorf("memory/meta: delete idempotency: %w", err)
+	}
+	return nil
+}
+
+// isMySQLDuplicateKey reports MySQL error 1062 (duplicate entry).
+func isMySQLDuplicateKey(err error) bool {
+	var mysqlErr *mysql.MySQLError
+	return errors.As(err, &mysqlErr) && mysqlErr.Number == 1062
 }

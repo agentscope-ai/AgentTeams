@@ -113,7 +113,7 @@ func parsePlatformDDL(t *testing.T) map[string]map[string]platformColumn {
 func TestPlatformSchemaIsTheSkeleton(t *testing.T) {
 	ddl := parsePlatformDDL(t)
 	want := []string{"pc_anchors", "memory_promotions", "memory_exports", "knowledge_nodes", "knowledge_edges",
-		"memory_outbox", "storage_refs", "memory_export_jobs"}
+		"memory_outbox", "storage_refs", "memory_export_jobs", "memory_idempotency"}
 	for _, table := range want {
 		if _, ok := ddl[table]; !ok {
 			t.Errorf("missing platform table %q", table)
@@ -129,7 +129,7 @@ func TestPlatformSchemaIsTheSkeleton(t *testing.T) {
 	// Every anchor-scoped table keys its rows by the same (anchor_type,
 	// anchor_id) pair as pc_anchors. storage_refs is owner-scoped (it is the
 	// GC reference table for any owner kind), so it is not part of this set.
-	anchorScoped := []string{"memory_promotions", "memory_exports", "knowledge_nodes", "knowledge_edges", "memory_outbox", "memory_export_jobs"}
+	anchorScoped := []string{"memory_promotions", "memory_exports", "knowledge_nodes", "knowledge_edges", "memory_outbox", "memory_export_jobs", "memory_idempotency"}
 	for _, table := range anchorScoped {
 		cols, ok := ddl[table]
 		if !ok {

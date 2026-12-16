@@ -305,3 +305,107 @@ func TestS3StorePutObjectEmptyKey(t *testing.T) {
 		t.Fatal("empty key accepted")
 	}
 }
+
+// TestS3StoreDeleteObjectRequestShape pins the wire shape of one
+// DeleteObject (the memory export GC worker's orphan reclamation): DELETE
+// path-style URL, empty payload hash in x-amz-content-sha256, SigV4
+// signature recomputed with the fixed clock, HTTP 204 = success.
+func TestS3StoreDeleteObjectRequestShape(t *testing.T) {
+	var gotMethod, gotPath, gotAuth, gotSHA string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod = r.Method
+		gotPath = r.URL.EscapedPath()
+		gotAuth = r.Header.Get("Authorization")
+		gotSHA = r.Header.Get("X-Amz-Content-Sha256")
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	store, err := NewS3Store(S3Config{
+		Endpoint:  server.URL,
+		AccessKey: tstAccessKey,
+		SecretKey: tstSecretKey,
+		Bucket:    "agentteams-storage",
+		Region:    tstRegion,
+		Now:       func() time.Time { return fixedNow },
+	})
+	if err != nil {
+		t.Fatalf("NewS3Store: %v", err)
+	}
+	if err := store.DeleteObject(context.Background(), "memory-exports/human/h1/old.json"); err != nil {
+		t.Fatalf("DeleteObject: %v", err)
+	}
+	if gotMethod != http.MethodDelete {
+		t.Fatalf("method = %q, want DELETE", gotMethod)
+	}
+	if gotPath != "/agentteams-storage/memory-exports/human/h1/old.json" {
+		t.Fatalf("path = %q", gotPath)
+	}
+	if gotSHA != emptyHash {
+		t.Fatalf("x-amz-content-sha256 = %q, want empty payload hash", gotSHA)
+	}
+	u, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatalf("parse server url: %v", err)
+	}
+	sign := sigFor(t, tstSecretKey, tstRegion, fixedNow, http.MethodDelete, "/agentteams-storage/memory-exports/human/h1/old.json", "", u.Host, emptyHash)
+	want := "AWS4-HMAC-SHA256 Credential=" + tstAccessKey + "/20261209/" + tstRegion + "/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=" + sign
+	if gotAuth != want {
+		t.Fatalf("authorization =\n got %q\nwant %q", gotAuth, want)
+	}
+}
+
+// TestS3StoreDeleteObjectError surfaces the store's error code on a failed
+// delete (e.g. credentials without delete permission).
+func TestS3StoreDeleteObjectError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`<?xml version="1.0"?><Error><Code>AccessDenied</Code><Message>Access denied.</Message></Error>`))
+	}))
+	defer server.Close()
+	store, err := NewS3Store(S3Config{Endpoint: server.URL, AccessKey: tstAccessKey, SecretKey: tstSecretKey, Bucket: "b", Region: tstRegion, Now: func() time.Time { return fixedNow }})
+	if err != nil {
+		t.Fatalf("NewS3Store: %v", err)
+	}
+	err = store.DeleteObject(context.Background(), "k.json")
+	if err == nil {
+		t.Fatal("want error, got nil")
+	}
+	if !strings.Contains(err.Error(), "AccessDenied") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+// TestS3StoreDeleteObjectMissingKeyIsSuccess documents S3 semantics:
+// deleting a key the store does not hold still answers 204 (idempotent
+// delete), so a GC pass that re-issues a raced delete succeeds.
+func TestS3StoreDeleteObjectMissingKeyIsSuccess(t *testing.T) {
+	var gotPath string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.EscapedPath()
+		w.WriteHeader(http.StatusNoContent) // S3: missing key deletes fine
+	}))
+	defer server.Close()
+	store, err := NewS3Store(S3Config{Endpoint: server.URL, AccessKey: tstAccessKey, SecretKey: tstSecretKey, Bucket: "b", Region: tstRegion, Now: func() time.Time { return fixedNow }})
+	if err != nil {
+		t.Fatalf("NewS3Store: %v", err)
+	}
+	if err := store.DeleteObject(context.Background(), "never-uploaded.json"); err != nil {
+		t.Fatalf("DeleteObject of missing key: %v", err)
+	}
+	if gotPath != "/b/never-uploaded.json" {
+		t.Fatalf("path = %q", gotPath)
+	}
+}
+
+// TestS3StoreDeleteObjectEmptyKey rejects an empty key without touching
+// the wire.
+func TestS3StoreDeleteObjectEmptyKey(t *testing.T) {
+	store, err := NewS3Store(S3Config{Endpoint: "http://ep:9000", AccessKey: "a", SecretKey: "s", Bucket: "b"})
+	if err != nil {
+		t.Fatalf("NewS3Store: %v", err)
+	}
+	if err := store.DeleteObject(context.Background(), ""); err == nil {
+		t.Fatal("empty key accepted")
+	}
+}

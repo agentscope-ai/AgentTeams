@@ -563,3 +563,20 @@ func TestRecordDeliveryFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRefCountForObjectKey(t *testing.T) {
+	store, mock := testStore(t)
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(*) FROM storage_refs WHERE object_key=?")).
+		WithArgs("memory-exports/human/h1/x.json").
+		WillReturnRows(sqlmock.NewRows([]string{"COUNT(*)"}).AddRow(2))
+	n, err := store.RefCountForObjectKey(context.Background(), "memory-exports/human/h1/x.json")
+	if err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if n != 2 {
+		t.Fatalf("n = %d, want 2", n)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}

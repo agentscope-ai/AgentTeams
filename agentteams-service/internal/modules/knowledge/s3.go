@@ -16,11 +16,13 @@ import (
 	"time"
 )
 
-// s3.go is the minimal S3-compatible object-store client the ReMe agent
-// projection reads from: ListObjectsV2 (continuation-token paginated) plus
-// GetObject, signed with AWS Signature Version 4. It is deliberately
-// stdlib-only (no SDK dependency in the service go.mod) and speaks only the
-// two request shapes the indexer needs, against path-style endpoints
+// s3.go is the minimal S3-compatible object-store client the service speaks
+// to its object store with: ListObjectsV2 (continuation-token paginated),
+// GetObject, PutObject (the memory export worker's blob write) and
+// DeleteObject (the memory export GC worker's orphan reclamation), all
+// signed with AWS Signature Version 4. It is deliberately stdlib-only (no
+// SDK dependency in the service go.mod) and speaks only the request shapes
+// the indexer/export/GC paths need, against path-style endpoints
 // (endpoint/<bucket>/<key>) as used by the embedded MinIO/RustFS storage.
 
 // S3Config is the endpoint and credential configuration.
@@ -176,6 +178,26 @@ func (s *S3Store) PutObject(ctx context.Context, key string, content []byte) err
 	}
 	if status != http.StatusOK {
 		return s.errorFrom(status, body, "PutObject "+key)
+	}
+	return nil
+}
+
+// DeleteObject removes one object by key (the memory export GC worker
+// reclaims orphaned blobs through this; design 1412-02 L158). S3 semantics:
+// the store answers HTTP 204 on success and treats deleting a missing key
+// as a success too (idempotent delete), so a GC pass that re-issues a
+// raced-or-failed delete needs no existence check first.
+func (s *S3Store) DeleteObject(ctx context.Context, key string) error {
+	if key == "" {
+		return fmt.Errorf("knowledge/s3: empty object key")
+	}
+	path := "/" + s.cfg.Bucket + "/" + escapedKeyPath(key)
+	status, body, err := s.do(ctx, http.MethodDelete, path, nil, nil)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusNoContent {
+		return s.errorFrom(status, body, "DeleteObject "+key)
 	}
 	return nil
 }

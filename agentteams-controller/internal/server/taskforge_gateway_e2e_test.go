@@ -725,7 +725,7 @@ func TestTaskForgeGatewayE2E_TaskMetaLegacySurface(t *testing.T) {
 	}
 }
 
-// TestTaskForgeGatewayE2E_MemoryPromotionRoutes pins the round-728
+// TestTaskForgeGatewayE2E_MemoryPromotionRoutes pins the
 // contribution + promotion face on the cutover path: both routes forward to
 // the service's internal memory gateway with the signed claims, exactly like
 // the W1 entry routes.

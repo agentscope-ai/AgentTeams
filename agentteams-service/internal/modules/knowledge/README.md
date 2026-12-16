@@ -98,6 +98,59 @@ indexed,origin_agent}`; edges `{source,target,kind}`.
   from S3 at `<prefix>agents/<w>/<path>` (500 when the node exists but the
   body is gone — honest).
 
+### Agent graph authority (ReMe `graph_snapshot`)
+
+The KB tree/content/search stay S3-Markdown-backed, but the agent **graph**
+is ingested from ReMe's native `graph_snapshot` when a graph client is
+configured. This is the single agent-graph authority; the old S3
+`[[wikilink]]`/`sources[]` extraction is only the fallback.
+
+- **Endpoints** (both return the version-1 snapshot shape; the direct
+  QwenPaw response and the ReMe `Response` envelope `{answer, success,
+  metadata}` are both parsed):
+  - QwenPaw embedded remelight:
+    `GET /api/agents/{agentID}/memory/graph` (worker console, default agent
+    id `default`, no auth in the embedded worker context);
+  - ReMe HTTP service: `POST /graph_snapshot` (body `{}`).
+- **Configuration** (all env vars, empty = feature off = old S3 fallback):
+  `AGENTTEAMS_SERVICE_KNOWLEDGE_REME_GRAPH_URL_TEMPLATE` (required to enable;
+  must contain `{owner}`, may contain `{agent_id}`; e.g.
+  `http://worker-{owner}:8088/api/agents/{agent_id}/memory/graph`),
+  `..._REME_GRAPH_METHOD` (`GET` default, `POST` for ReMe HTTP),
+  `..._REME_GRAPH_AGENT_ID` (default `default`),
+  `..._REME_GRAPH_BEARER_TOKEN` (optional),
+  `..._REME_GRAPH_TIMEOUT` (default 5s). The URL template must include
+  `{owner}` so one static endpoint cannot silently serve every agent.
+- **Mapping**:
+  - snapshot file paths are matched to existing S3 nodes (exact path or
+    shortest suffix, so QwenPaw's `.qwenpaw/workspaces/default/` mirror maps
+    to `memory/...`/`digest/...` snapshot paths);
+  - virtual category nodes (`virtual:wiki|personal|procedure`) are stored as
+    `knowledge_nodes` with `kind=digest`, `group=digest`, `virtual=true`,
+    `indexed=false`; they are graph-only (`tree`/`search` omit them and
+    `content` refuses them);
+  - edges from virtual category roots use `kind=contains`; other snapshot
+    edges use `kind=wikilink`; `target_anchor` is dropped (the frozen AT edge
+    schema has no anchor field and duplicate source/target/kind edges
+    collapse);
+  - file nodes omitted by the snapshot stay in the S3 tree/content/search
+    projection but carry `meta.graph_exclude=true` and never appear in
+    `/graph` (graph_snapshot is digest-rooted and intentionally omits daily
+    notes with no digest link);
+  - snapshot file nodes with no S3 match are still graph nodes
+    (`resolved=false`) so a mirror lag does not silently break parity.
+- **Provenance**: node meta records `graph_source` =
+  `reme-graph-snapshot` or `s3-wikilink`; `graph_exclude`, `virtual`,
+  `unresolved` and `not_indexed` survive the DB round-trip. The public graph
+  schema is unchanged.
+- **Refresh**: no per-request ReMe call; the graph is refreshed by the
+  existing projection freshness (60s active / 300s idle TTL, dirty,
+  single-flight, nightly rebuild) and the 2-minute agent indexer.
+- **Failure**: transport/HTTP/parse failure logs a warning and uses the
+  existing S3 wikilink extraction; it never deletes an agent scope.
+  QwenPaw with a non-remelight memory backend answers 400 and therefore uses
+  the fallback.
+
 ### human/team/project scopes (PowerContext)
 
 - A scope is indexable only when a `pc_anchors` row registers it.

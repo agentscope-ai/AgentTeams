@@ -250,7 +250,7 @@ func TestSurfaceDeclaresRuntimeConfig(t *testing.T) {
 	// Runtime limits are read at container start; the rest are next-turn via
 	// the bridge renderer + idle process recycle.
 	surface := (&Adapter{}).Surface()
-	if surface.SurfaceVersion != "2026-12-15-v9" {
+	if surface.SurfaceVersion != "2026-12-15-v10" {
 		t.Fatalf("surfaceVersion = %q", surface.SurfaceVersion)
 	}
 	want := []string{
@@ -267,6 +267,15 @@ func TestSurfaceDeclaresRuntimeConfig(t *testing.T) {
 		KeySettingsRetryEnabled,
 		KeySettingsRetryMaxRetries,
 		KeySettingsRetryBaseDelayMs,
+		KeySettingsRetryMaxAgentDelayMs,
+		KeySettingsRetryProviderMaxRetryDelayMs,
+		KeySettingsBranchSummaryReserveTokens,
+		KeySettingsBranchSummarySkipPrompt,
+		KeySettingsCodemodeMode,
+		KeySettingsCodemodeInlineBudget,
+		KeySettingsEnableSkillCommands,
+		KeySettingsSteeringMode,
+		KeySettingsFollowUpMode,
 		KeyMCPServers,
 		KeyRuntimeMaxRoomProcesses,
 		KeyRuntimeIdleReapMinutes,

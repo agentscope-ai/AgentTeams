@@ -236,6 +236,8 @@ Manager runtime 决定 Manager 镜像和运行方式。修改已有 Manager runt
 
 ### 8. 访问范围
 
+从手机访问时，参见[局域网 IP、Cloudflare Tunnel 和独立网关的配置与验证](mobile-access.md)。
+
 | 选项 | `AGENTTEAMS_LOCAL_ONLY` | 行为 |
 |---|---:|---|
 | 仅本机访问 | `1` | 服务绑定到本机地址，适合个人体验。 |

@@ -12,30 +12,31 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
-	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 type entryConfig struct {
-	Domain   string `json:"domain"`
-	Generate bool   `json:"generate,omitempty"`
-	Cert     string `json:"certificate"`
-	Key      string `json:"privateKey"`
+	IP        string `json:"ip"`
+	Generate  bool   `json:"generate,omitempty"`
+	Generated bool   `json:"generated,omitempty"`
+	Cert      string `json:"certificate"`
+	Key       string `json:"privateKey"`
 }
 
 type entryIdentity struct {
-	cert   tls.Certificate
-	domain string
+	cert      tls.Certificate
+	ip        string
+	generated bool
 }
 
 type entryTLS struct {
@@ -52,9 +53,10 @@ func (c *entryConfig) generate() error {
 		return err
 	}
 	now := time.Now()
-	leaf := &x509.Certificate{Subject: pkix.Name{CommonName: c.Domain}, DNSNames: []string{c.Domain},
+	leaf := &x509.Certificate{Subject: pkix.Name{CommonName: c.IP},
 		NotBefore: now.Add(-5 * time.Minute), NotAfter: now.AddDate(0, 3, 0),
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	leaf.IPAddresses = []net.IP{net.ParseIP(c.IP)}
 	der, err := x509.CreateCertificate(rand.Reader, leaf, leaf, &key.PublicKey, key)
 	if err != nil {
 		return err
@@ -70,6 +72,9 @@ func (c *entryConfig) generate() error {
 }
 
 func (c entryConfig) identity() (*entryIdentity, error) {
+	if net.ParseIP(c.IP) == nil {
+		return nil, errors.New("invalid IP")
+	}
 	pair, err := tls.X509KeyPair([]byte(c.Cert), []byte(c.Key))
 	if err != nil {
 		return nil, err
@@ -79,7 +84,7 @@ func (c entryConfig) identity() (*entryIdentity, error) {
 		return nil, err
 	}
 	pair.Leaf = leaf
-	if err = leaf.VerifyHostname(c.Domain); err != nil {
+	if err = leaf.VerifyHostname(c.IP); err != nil {
 		return nil, err
 	}
 	if leaf.IsCA || time.Now().Before(leaf.NotBefore) || !time.Now().Before(leaf.NotAfter) {
@@ -96,7 +101,7 @@ func (c entryConfig) identity() (*entryIdentity, error) {
 			return nil, errors.New("missing server usage")
 		}
 	}
-	return &entryIdentity{cert: pair, domain: c.Domain}, nil
+	return &entryIdentity{cert: pair, ip: c.IP, generated: c.Generated}, nil
 }
 
 func (e *entryTLS) load() error {
@@ -157,10 +162,11 @@ func (e *entryTLS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var c entryConfig
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 128<<10))
 		dec.DisallowUnknownFields()
-		if dec.Decode(&c) != nil || len(validation.IsDNS1123Subdomain(c.Domain)) != 0 || !strings.Contains(c.Domain, ".") || (c.Generate && (c.Cert != "" || c.Key != "")) {
-			writeError(w, 400, "invalid domain or certificate request")
+		if dec.Decode(&c) != nil || net.ParseIP(c.IP) == nil || (c.Generate && (c.Cert != "" || c.Key != "")) {
+			writeError(w, 400, "invalid IP or certificate request")
 			return
 		}
+		c.Generated = c.Generate
 		if c.Generate {
 			if err := c.generate(); err != nil {
 				writeError(w, 500, "generation failed")
@@ -169,7 +175,7 @@ func (e *entryTLS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		id, err := c.identity()
 		if err != nil {
-			writeError(w, 400, "certificate, validity, hostname or private key mismatch")
+			writeError(w, 400, "certificate, validity, IP or private key mismatch")
 			return
 		}
 		if err = e.save(c, id); err != nil {
@@ -179,7 +185,13 @@ func (e *entryTLS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	result := map[string]any{"port": e.port}
 	if id := e.current.Load(); id != nil {
-		result["domain"] = id.domain
+		result["ip"] = id.ip
+		result["generated"] = id.generated
+		ips := make([]string, 0, len(id.cert.Leaf.IPAddresses))
+		for _, ip := range id.cert.Leaf.IPAddresses {
+			ips = append(ips, ip.String())
+		}
+		result["ips"] = ips
 		result["expires"] = id.cert.Leaf.NotAfter
 		result["fingerprint"] = fmt.Sprintf("%X", sha256.Sum256(id.cert.Leaf.Raw))
 		result["certificate"] = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: id.cert.Leaf.Raw}))
@@ -190,7 +202,8 @@ func (e *entryTLS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (e *entryTLS) getCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 	id := e.current.Load()
-	if id == nil || !strings.EqualFold(hello.ServerName, id.domain) {
+	// IP-literal clients normally omit SNI. Do not serve a named host.
+	if id == nil || (hello.ServerName != "" && hello.ServerName != id.ip) {
 		return nil, errors.New("no certificate for this host")
 	}
 	return &id.cert, nil

@@ -16,6 +16,12 @@ import (
 )
 
 func TestEntryTLSRotation(t *testing.T) {
+	for _, host := range []string{"192.168.1.20", "fd00::1234"} {
+		t.Run(host, func(t *testing.T) { testEntryTLSRotation(t, host) })
+	}
+}
+
+func testEntryTLSRotation(t *testing.T, host string) {
 	path := filepath.Join(t.TempDir(), "entry.json")
 	e := &entryTLS{path: path}
 	post := func(role string, in entryConfig, code int) {
@@ -23,16 +29,28 @@ func TestEntryTLSRotation(t *testing.T) {
 		req := httptest.NewRequest("POST", "/", bytes.NewReader(b))
 		w := httptest.NewRecorder()
 		e.ServeHTTP(w, req.WithContext(context.WithValue(req.Context(), auth.CallerKeyForTest(), &auth.CallerIdentity{Role: role})))
+		if code == 200 {
+			var meta struct {
+				Generated bool     `json:"generated"`
+				IPs       []string `json:"ips"`
+			}
+			if json.Unmarshal(w.Body.Bytes(), &meta) != nil || meta.Generated != in.Generate || len(meta.IPs) != 1 || meta.IPs[0] != host {
+				t.Fatal("incorrect certificate origin or IPs")
+			}
+		}
 		if w.Code != code || bytes.Contains(w.Body.Bytes(), []byte("PRIVATE KEY")) {
 			t.Fatalf("status %d expected %d", w.Code, code)
 		}
 	}
-	cfg := entryConfig{Domain: "teams.example.test", Generate: true}
+	cfg := entryConfig{IP: host, Generate: true}
 	post(auth.RoleWorker, cfg, 403)
-	post(auth.RoleAdmin, entryConfig{Domain: "http://example.com", Generate: true}, 400)
+	post(auth.RoleAdmin, entryConfig{IP: "http://example.com", Generate: true}, 400)
+	post(auth.RoleAdmin, entryConfig{IP: "192.168.1.255:443", Generate: true}, 400)
+	post(auth.RoleAdmin, entryConfig{IP: "192.168.1.300", Generate: true}, 400)
+	post(auth.RoleAdmin, entryConfig{IP: "teams.example.test", Generate: true}, 400)
 	post(auth.RoleAdmin, cfg, 200)
 	before := e.current.Load()
-	if before == nil || before.cert.Leaf.VerifyHostname(cfg.Domain) != nil {
+	if before == nil || before.cert.Leaf.VerifyHostname(cfg.IP) != nil {
 		t.Fatal("invalid generated identity")
 	}
 	data, err := os.ReadFile(path)
@@ -47,8 +65,12 @@ func TestEntryTLSRotation(t *testing.T) {
 	if json.Unmarshal(data, &upload) != nil || upload.Generate {
 		t.Fatal("cannot reuse saved identity")
 	}
-	post(auth.RoleAdmin, entryConfig{Domain: "other.test", Cert: upload.Cert, Key: upload.Key}, 400)
-	post(auth.RoleAdmin, entryConfig{Domain: cfg.Domain, Cert: upload.Cert, Key: "invalid"}, 400)
+	post(auth.RoleAdmin, entryConfig{IP: "192.168.1.21", Cert: upload.Cert, Key: upload.Key}, 400)
+	if _, err := e.getCertificate(&tls.ClientHelloInfo{ServerName: "other.test"}); err == nil {
+		t.Fatal("unexpected SNI accepted")
+	}
+	post(auth.RoleAdmin, entryConfig{IP: "other.test", Cert: upload.Cert, Key: upload.Key}, 400)
+	post(auth.RoleAdmin, entryConfig{IP: cfg.IP, Cert: upload.Cert, Key: "invalid"}, 400)
 	if e.current.Load() != before {
 		t.Fatal("failed replacement changed live certificate")
 	}
@@ -72,7 +94,7 @@ func TestEntryTLSRotation(t *testing.T) {
 	server.Start()
 	roots := x509.NewCertPool()
 	roots.AddCert(before.cert.Leaf)
-	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: cfg.Domain, MinVersion: tls.VersionTLS12}}}
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: cfg.IP, MinVersion: tls.VersionTLS12}}}
 	resp, err := client.Get("https://" + server.Listener.Addr().String() + "/dashboard/")
 	if err != nil {
 		t.Fatal(err)

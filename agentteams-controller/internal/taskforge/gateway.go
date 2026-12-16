@@ -54,6 +54,9 @@ var queryWhitelist = map[string]bool{
 	"roots_only": true, "task_id": true, "team_uid": true, "recursive": true,
 	"group": true, "depth": true, "kinds": true, "path": true, "q": true, "mode": true,
 	"tasks": true, "caller_team_uid": true, "cursor": true,
+	// 1412 §4.4 outbox cursor face (round-729): since resumes the memory
+	// event stream at the caller's last consumed seq.
+	"since": true,
 }
 
 func (g *Gateway) Handler() http.Handler {
@@ -157,6 +160,10 @@ func (g *Gateway) Handler() http.Handler {
 	// memory_promotions row + memory.promotion.created event).
 	mux.HandleFunc("POST /api/v1/memory/anchors/{anchor}/contributions", g.forwardMemoryAnchor("POST", "/internal/v1/mem/anchors/%s/contributions"))
 	mux.HandleFunc("POST /api/v1/memory/anchors/{anchor}/promote", g.forwardMemoryAnchor("POST", "/internal/v1/mem/anchors/%s/promote"))
+	// 1412 §4.4 outbox cursor face (round-729): since=last consumed seq,
+	// limit caps the page; the service scopes rows by actor claims and
+	// answers 410 once the cursor leaves the retention window.
+	mux.HandleFunc("GET /api/v1/memory/events", g.forward("GET", "/internal/v1/mem/events"))
 	mux.HandleFunc("GET /api/v1/projects/{id}/nodes", g.forward("GET", "/internal/v1/projects/%s/nodes"))
 	mux.HandleFunc("POST /api/v1/projects/{id}/nodes", g.forward("POST", "/internal/v1/projects/%s/nodes"))
 	mux.HandleFunc("DELETE /api/v1/projects/{id}/nodes/{nodeId}", g.forward("DELETE", "/internal/v1/projects/%s/nodes/%s"))

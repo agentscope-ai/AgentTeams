@@ -175,6 +175,17 @@ func (a *Authorizer) authorizeHuman(caller *CallerIdentity, req AuthzRequest) er
 	case "status":
 		return nil // read-only cluster info
 
+	case "memory":
+		// Memory content authorization is the service Actor policy
+		// (own human + claimed team/project; never another human/agent).
+		// The controller admits the authenticated role; it must not hide
+		// anchors by resolving actor claims itself.
+		switch req.Action {
+		case ActionGet, ActionList, ActionCreate, ActionUpdate, ActionDelete:
+			return nil
+		}
+		return deny(caller, req)
+
 	case "project":
 		switch req.Action {
 		case ActionList, ActionGet:
@@ -357,6 +368,15 @@ func (a *Authorizer) authorizeTeamLeader(caller *CallerIdentity, req AuthzReques
 	case "status":
 		return nil // read-only cluster info
 
+	case "memory":
+		// Memory content authorization is the service Actor policy; the
+		// controller admits the authenticated role and forwards its claims.
+		switch req.Action {
+		case ActionGet, ActionList, ActionCreate, ActionUpdate, ActionDelete:
+			return nil
+		}
+		return deny(caller, req)
+
 	case "worker":
 		return a.authorizeTeamLeaderWorkerAction(caller, req)
 
@@ -491,6 +511,15 @@ func (a *Authorizer) authorizeWorker(caller *CallerIdentity, req AuthzRequest) e
 	switch req.ResourceKind {
 	case "status":
 		return nil
+
+	case "memory":
+		// Memory content authorization is the service Actor policy; the
+		// controller admits the authenticated role and forwards its claims.
+		switch req.Action {
+		case ActionGet, ActionList, ActionCreate, ActionUpdate, ActionDelete:
+			return nil
+		}
+		return deny(caller, req)
 
 	case "worker":
 		return a.authorizeWorkerSelfAction(caller, req)

@@ -136,6 +136,17 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/knowledge/{scope}/content", g.forward("GET", "/internal/v1/knowledge/%s/content"))
 	mux.HandleFunc("GET /api/v1/knowledge/{scope}/search", g.forward("GET", "/internal/v1/knowledge/%s/search"))
 	mux.HandleFunc("POST /api/v1/knowledge/{scope}/reindex", g.forward("POST", "/internal/v1/knowledge/%s/reindex"))
+	// Memory API (W1 public face over the service's internal memory gateway).
+	// The anchor id is a unified scope id (human:/team:/agent:/project:), so it
+	// needs the same colon-tolerant validation as knowledge scopes.
+	mux.HandleFunc("GET /api/v1/memory/anchors", g.forward("GET", "/internal/v1/mem/anchors"))
+	mux.HandleFunc("GET /api/v1/memory/backend", g.forward("GET", "/internal/v1/mem/backend"))
+	mux.HandleFunc("POST /api/v1/memory/anchors/{anchor}/entries", g.forwardMemoryAnchor("POST", "/internal/v1/mem/anchors/%s/entries"))
+	mux.HandleFunc("GET /api/v1/memory/anchors/{anchor}/entries", g.forwardMemoryAnchor("GET", "/internal/v1/mem/anchors/%s/entries"))
+	mux.HandleFunc("PUT /api/v1/memory/anchors/{anchor}/entries/{id}", g.forwardMemoryAnchor("PUT", "/internal/v1/mem/anchors/%s/entries/%s"))
+	mux.HandleFunc("DELETE /api/v1/memory/anchors/{anchor}/entries/{id}", g.forwardMemoryAnchor("DELETE", "/internal/v1/mem/anchors/%s/entries/%s"))
+	mux.HandleFunc("POST /api/v1/memory/anchors/{anchor}/entries/{id}/restore", g.forwardMemoryAnchor("POST", "/internal/v1/mem/anchors/%s/entries/%s/restore"))
+	mux.HandleFunc("GET /api/v1/memory/anchors/{anchor}/export", g.forwardMemoryAnchor("GET", "/internal/v1/mem/anchors/%s/export"))
 	mux.HandleFunc("GET /api/v1/projects/{id}/nodes", g.forward("GET", "/internal/v1/projects/%s/nodes"))
 	mux.HandleFunc("POST /api/v1/projects/{id}/nodes", g.forward("POST", "/internal/v1/projects/%s/nodes"))
 	mux.HandleFunc("DELETE /api/v1/projects/{id}/nodes/{nodeId}", g.forward("DELETE", "/internal/v1/projects/%s/nodes/%s"))
@@ -404,6 +415,31 @@ func (g *Gateway) forward(method, pattern string) http.HandlerFunc {
 // forwardBody is forward with a compatibility rewrite applied to the caller's
 // JSON body before it is proxied. The body is rewritten, never re-signed: the
 // caller claims travel in headers and are untouched.
+// memoryAnchorID accepts the four unified memory anchor ids. Entry ids are
+// ordinary resource ids and are validated by forwardMemoryAnchor separately.
+var memoryAnchorID = regexp.MustCompile(`^(agent|human|team|project):[^/?#]+$`)
+
+// forwardMemoryAnchor forwards a memory route whose {anchor} is a unified
+// anchor id and whose optional {id} is a platform entry id.
+func (g *Gateway) forwardMemoryAnchor(method, pattern string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		anchor := r.PathValue("anchor")
+		if !memoryAnchorID.MatchString(anchor) {
+			writeGatewayError(w, http.StatusBadRequest, "invalid_resource_id", "invalid resource id")
+			return
+		}
+		args := []any{anchor}
+		if id := r.PathValue("id"); id != "" {
+			if !resourceID.MatchString(id) {
+				writeGatewayError(w, http.StatusBadRequest, "invalid_resource_id", "invalid resource id")
+				return
+			}
+			args = append(args, id)
+		}
+		g.proxy(w, r, method, fmt.Sprintf(pattern, args...))
+	}
+}
+
 func (g *Gateway) forwardBody(method, pattern string, normalize func([]byte) []byte) http.HandlerFunc {
 	handler := g.forward(method, pattern)
 	return func(w http.ResponseWriter, r *http.Request) {

@@ -4,10 +4,11 @@ package gateway
 // (version/capabilities/health) and GET /internal/v1/mem/ops/anchors/{anchor}
 // (backend_version, last export, stale).
 //
-// v1 semantics decisions (documented; the two POST routes of design §4.3 —
-// upgrade-check and backup — are deliberately NOT implemented: the design
-// fixes no effect semantics for them and backup has data-semantics risk, so
-// they stay candidates until the design specifies them):
+// v1 semantics decisions (documented): the design fixes no effect semantics
+// for the two POST routes of §4.3, so upgrade-check is implemented as a
+// read-only preflight (no writes, no migration: it reports the same
+// deployment facts as backends), while backup stays a candidate because a
+// write/data-moving effect would need an explicit design decision:
 //
 //   - L1 ONLY (both routes). The ops face reports deployment facts and
 //     per-anchor export state; L2/L3 callers get 403 forbidden even for
@@ -117,6 +118,65 @@ func (s *Server) handleOpsBackends(w http.ResponseWriter, r *http.Request) {
 	if p, ok := s.cfg.Backend.(pcCapabilitiesProvider); ok {
 		if caps, err := p.PCCapabilities(ctx); err == nil {
 			env.Capabilities = caps
+		}
+	}
+	httputil.WriteJSON(w, http.StatusOK, env)
+}
+
+// opsUpgradeCheckEnvelope is the response of POST /ops/upgrade-check.
+type opsUpgradeCheckEnvelope struct {
+	OK     bool       `json:"ok"`
+	Checks []opsCheck `json:"checks"`
+}
+
+// opsCheck is one read-only deployment fact evaluated by upgrade-check.
+type opsCheck struct {
+	Name   string `json:"name"`
+	OK     bool   `json:"ok"`
+	Detail string `json:"detail,omitempty"`
+}
+
+// handleOpsUpgradeCheck serves POST {Prefix}/ops/upgrade-check (design
+// 1412-02 §4.3). v1 is a read-only preflight for upgrades: it evaluates the
+// deployment facts the ops face already exposes (backend reachability and
+// writability, the PC module manifest, live PC capabilities) and never
+// writes, so repeated calls are safe. L1 only, like the other ops routes.
+func (s *Server) handleOpsUpgradeCheck(w http.ResponseWriter, r *http.Request) {
+	actor := ActorFromContext(r.Context())
+	if !actor.IsL1() {
+		writeError(w, http.StatusForbidden, httputil.CodeForbidden,
+			"ops face requires an L1 actor")
+		return
+	}
+	ctx := r.Context()
+	status := s.cfg.Backend.Status(ctx)
+	env := opsUpgradeCheckEnvelope{}
+	add := func(name string, ok bool, detail string) {
+		env.Checks = append(env.Checks, opsCheck{Name: name, OK: ok, Detail: detail})
+	}
+	add("backend_reachable", status.Reachable, status.Kind)
+	add("backend_writable", status.Writable, status.Detail)
+	moduleOK := false
+	if p, ok := s.cfg.Backend.(moduleInfoProvider); ok {
+		if mi, ok := p.ModuleInfo(); ok && mi.Version != "" {
+			moduleOK = true
+			add("module_version", true, mi.Version)
+		}
+	}
+	if !moduleOK {
+		add("module_version", false, "module manifest unavailable")
+	}
+	if p, ok := s.cfg.Backend.(pcCapabilitiesProvider); ok {
+		if caps, err := p.PCCapabilities(ctx); err == nil && len(caps) > 0 {
+			add("pc_capabilities", true, "")
+		} else {
+			add("pc_capabilities", false, "PowerContext capabilities unavailable")
+		}
+	}
+	env.OK = len(env.Checks) > 0
+	for _, c := range env.Checks {
+		if !c.OK {
+			env.OK = false
 		}
 	}
 	httputil.WriteJSON(w, http.StatusOK, env)

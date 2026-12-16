@@ -22,7 +22,7 @@ func newTestServerWithOutbox(t *testing.T, b Backend, r AnchorStore, out *fakeOu
 	return gw
 }
 
-func serveWithHeaders(t *testing.T, gw *Server, method, path, body string, actor Actor, headers map[string]string) *httptest.ResponseRecorder {
+func serveRejectWithHeaders(t *testing.T, gw *Server, method, path, body string, actor Actor, headers map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
 	mux := http.NewServeMux()
 	gw.Mount(testMounter{mux})
@@ -47,7 +47,7 @@ func TestCreateRejectsIdempotencyKey(t *testing.T) {
 	out := &fakeOutbox{}
 	gw := newTestServerWithOutbox(t, backend, reg, out)
 
-	rec := serveWithHeaders(t, gw, http.MethodPost, Prefix+"/anchors/agent:worker-1/entries",
+	rec := serveRejectWithHeaders(t, gw, http.MethodPost, Prefix+"/anchors/agent:worker-1/entries",
 		`{"content_type":"fact","text":"hello"}`, managerActor(), map[string]string{"Idempotency-Key": "retry-1"})
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400 (%s)", rec.Code, rec.Body.String())
@@ -74,7 +74,7 @@ func TestCreateRejectsProvenance(t *testing.T) {
 	out := &fakeOutbox{}
 	gw := newTestServerWithOutbox(t, backend, allowedRegistry(), out)
 
-	rec := serveWithHeaders(t, gw, http.MethodPost, Prefix+"/anchors/agent:worker-1/entries",
+	rec := serveRejectWithHeaders(t, gw, http.MethodPost, Prefix+"/anchors/agent:worker-1/entries",
 		`{"content_type":"fact","text":"hello","provenance":{"actor":"worker-1"}}`, workerActor(), nil)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400 (%s)", rec.Code, rec.Body.String())
@@ -106,7 +106,7 @@ func TestReplaceRejectsProvenance(t *testing.T) {
 			backend := &stubBackend{}
 			out := &fakeOutbox{}
 			gw := newTestServerWithOutbox(t, backend, allowedRegistry(), out)
-			rec := serveWithHeaders(t, gw, http.MethodPut, Prefix+"/anchors/"+agentAnchor+"/entries/e1",
+			rec := serveRejectWithHeaders(t, gw, http.MethodPut, Prefix+"/anchors/"+agentAnchor+"/entries/e1",
 				tc.body, workerActor(), map[string]string{"If-Match": "1"})
 			if rec.Code != http.StatusBadRequest {
 				t.Fatalf("status = %d, want 400 (%s)", rec.Code, rec.Body.String())
@@ -127,7 +127,7 @@ func TestReplaceRejectsProvenance(t *testing.T) {
 func TestReplaceWithoutPatchContentRejected(t *testing.T) {
 	backend := &stubBackend{}
 	gw := newTestServerWithOutbox(t, backend, allowedRegistry(), &fakeOutbox{})
-	rec := serveWithHeaders(t, gw, http.MethodPut, Prefix+"/anchors/"+agentAnchor+"/entries/e1",
+	rec := serveRejectWithHeaders(t, gw, http.MethodPut, Prefix+"/anchors/"+agentAnchor+"/entries/e1",
 		`{"provenance":{}}`, workerActor(), map[string]string{"If-Match": "1"})
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400 (%s)", rec.Code, rec.Body.String())

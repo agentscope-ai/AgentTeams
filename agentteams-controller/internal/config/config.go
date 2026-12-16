@@ -309,6 +309,13 @@ type Config struct {
 	HostShareDir        string // e.g. ~/ — mounted as /host-share
 	ManagerConsolePort  string // host port for manager console (default: 18888)
 
+	// Docker worker console host ports (embedded mode). The controller picks a
+	// random host port in this inclusive range for each worker console binding
+	// (AGENTTEAMS_CONSOLE_PORT). Defaults: 10000..20000. Sourced from
+	// AGENTTEAMS_CONSOLE_HOST_PORT_MIN / AGENTTEAMS_CONSOLE_HOST_PORT_MAX.
+	ConsoleHostPortMin int
+	ConsoleHostPortMax int
+
 	// Pre-generated Manager secrets (from install script env)
 	ManagerPassword   string // Matrix password for manager user
 	ManagerGatewayKey string // Gateway API key for manager consumer
@@ -489,6 +496,11 @@ func LoadConfig() *Config {
 	storageBucket := envOrDefault("AGENTTEAMS_FS_BUCKET", "agentteams-storage")
 	defaultStoragePrefix := "agentteams/" + storageBucket
 
+	consoleHostPortMin, consoleHostPortMax, rangeErr := consoleHostPortRange()
+	if rangeErr != nil {
+		panic(fmt.Sprintf("invalid worker console host port range: %v", rangeErr))
+	}
+
 	taskForgeURL := strings.TrimRight(strings.TrimSpace(os.Getenv("AGENTTEAMS_TASKFORGE_URL")), "/")
 	taskForgeSecret := os.Getenv("AGENTTEAMS_TASKFORGE_CLAIMS_SECRET")
 	taskForgeAudience := "agentteams-service"
@@ -526,8 +538,10 @@ func LoadConfig() *Config {
 		ResourcePrefix:     resourcePrefix,
 		ResourceAutoPrefix: resourceAutoPrefix,
 
-		SocketPath:      envOrDefault("AGENTTEAMS_PROXY_SOCKET", "/var/run/docker.sock"),
-		ContainerPrefix: containerPrefix,
+		SocketPath:         envOrDefault("AGENTTEAMS_PROXY_SOCKET", "/var/run/docker.sock"),
+		ContainerPrefix:    containerPrefix,
+		ConsoleHostPortMin: consoleHostPortMin,
+		ConsoleHostPortMax: consoleHostPortMax,
 
 		AuthAudience: firstNonEmpty(
 			os.Getenv("AGENTTEAMS_AUTH_AUDIENCE"),
@@ -853,6 +867,8 @@ func (c *Config) DockerConfig() backend.DockerConfig {
 		OpenCodeWorkerImage:        envOrDefault("AGENTTEAMS_OPENCODE_WORKER_IMAGE", ""),
 		ClaudeCodeWorkerImage:      os.Getenv("AGENTTEAMS_CLAUDECODE_WORKER_IMAGE"),
 		DefaultNetwork:             envOrDefault("AGENTTEAMS_DOCKER_NETWORK", "agentteams-net"),
+		ConsoleHostPortMin:         c.ConsoleHostPortMin,
+		ConsoleHostPortMax:         c.ConsoleHostPortMax,
 	}
 }
 

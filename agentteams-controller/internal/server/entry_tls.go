@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -47,17 +48,78 @@ type entryTLS struct {
 	current atomic.Pointer[entryIdentity]
 }
 
-func (c *entryConfig) generate() error {
+// localRoot is called under the rotation lock. Keep the signing key separate
+// from the active server key so uploading a certificate does not replace it.
+func (e *entryTLS) localRoot(now time.Time) (*tls.Certificate, error) {
+	path := filepath.Join(filepath.Dir(e.path), "ca.json")
+	var root entryConfig
+	data, err := os.ReadFile(path)
+	switch {
+	case err == nil:
+		if err := json.Unmarshal(data, &root); err != nil {
+			return nil, err
+		}
+	case os.IsNotExist(err):
+		if id := e.current.Load(); id != nil && id.generated && len(id.cert.Certificate) > 1 {
+			return nil, errors.New("local CA key missing")
+		}
+		ca := &x509.Certificate{
+			Subject:   pkix.Name{CommonName: "AgentTeams Local Root CA"},
+			NotBefore: now.Add(-5 * time.Minute), NotAfter: now.AddDate(10, 0, 0),
+			IsCA: true, BasicConstraintsValid: true, MaxPathLenZero: true,
+			KeyUsage: x509.KeyUsageCertSign, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		}
+		if err := root.issue(ca, nil); err != nil {
+			return nil, err
+		}
+		if err := saveEntryConfig(path, root); err != nil {
+			return nil, err
+		}
+	default:
+		return nil, err
+	}
+	pair, err := tls.X509KeyPair([]byte(root.Cert), []byte(root.Key))
+	if err != nil {
+		return nil, err
+	}
+	ca, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil || ca.CheckSignatureFrom(ca) != nil || now.Before(ca.NotBefore) || !now.Before(ca.NotAfter) {
+		return nil, errors.New("invalid local CA")
+	}
+	if id := e.current.Load(); id != nil && id.generated && len(id.cert.Certificate) > 1 && !bytes.Equal(id.cert.Certificate[1], ca.Raw) {
+		return nil, errors.New("local CA does not match the active certificate")
+	}
+	pair.Leaf = ca
+	return &pair, nil
+}
+
+func (e *entryTLS) generate(c *entryConfig) error {
+	now := time.Now()
+	root, err := e.localRoot(now)
+	if err != nil {
+		return err
+	}
+	leaf := &x509.Certificate{
+		Subject: pkix.Name{CommonName: c.IP}, IPAddresses: []net.IP{net.ParseIP(c.IP)},
+		NotBefore: now.Add(-5 * time.Minute), NotAfter: now.AddDate(0, 3, 0),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	if leaf.NotAfter.After(root.Leaf.NotAfter) {
+		leaf.NotAfter = root.Leaf.NotAfter
+	}
+	return c.issue(leaf, root)
+}
+
+func (c *entryConfig) issue(cert *x509.Certificate, root *tls.Certificate) error {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return err
 	}
-	now := time.Now()
-	leaf := &x509.Certificate{Subject: pkix.Name{CommonName: c.IP},
-		NotBefore: now.Add(-5 * time.Minute), NotAfter: now.AddDate(0, 3, 0),
-		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
-	leaf.IPAddresses = []net.IP{net.ParseIP(c.IP)}
-	der, err := x509.CreateCertificate(rand.Reader, leaf, leaf, &key.PublicKey, key)
+	parent, signer := cert, any(key)
+	if root != nil {
+		parent, signer = root.Leaf, root.PrivateKey
+	}
+	der, err := x509.CreateCertificate(rand.Reader, cert, parent, &key.PublicKey, signer)
 	if err != nil {
 		return err
 	}
@@ -66,6 +128,9 @@ func (c *entryConfig) generate() error {
 		return err
 	}
 	c.Cert = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	if root != nil {
+		c.Cert += string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: parent.Raw}))
+	}
 	c.Key = string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pk}))
 	c.Generate = false
 	return nil
@@ -121,10 +186,8 @@ func (e *entryTLS) load() error {
 	return nil
 }
 
-func (e *entryTLS) save(c entryConfig, id *entryIdentity) error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	dir := filepath.Dir(e.path)
+func saveEntryConfig(path string, c entryConfig) error {
+	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
@@ -140,11 +203,7 @@ func (e *entryTLS) save(c entryConfig, id *entryIdentity) error {
 	if err != nil {
 		return err
 	}
-	if err = os.Rename(f.Name(), e.path); err != nil {
-		return err
-	}
-	e.current.Store(id)
-	return nil
+	return os.Rename(f.Name(), path)
 }
 
 func (e *entryTLS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -166,9 +225,11 @@ func (e *entryTLS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 400, "invalid IP or certificate request")
 			return
 		}
+		e.mu.Lock()
+		defer e.mu.Unlock()
 		c.Generated = c.Generate
 		if c.Generate {
-			if err := c.generate(); err != nil {
+			if err := e.generate(&c); err != nil {
 				writeError(w, 500, "generation failed")
 				return
 			}
@@ -178,10 +239,11 @@ func (e *entryTLS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 400, "certificate, validity, IP or private key mismatch")
 			return
 		}
-		if err = e.save(c, id); err != nil {
+		if err = saveEntryConfig(e.path, c); err != nil {
 			writeError(w, 500, "cannot save certificate")
 			return
 		}
+		e.current.Store(id)
 	}
 	result := map[string]any{"port": e.port}
 	if id := e.current.Load(); id != nil {
@@ -195,6 +257,11 @@ func (e *entryTLS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		result["expires"] = id.cert.Leaf.NotAfter
 		result["fingerprint"] = fmt.Sprintf("%X", sha256.Sum256(id.cert.Leaf.Raw))
 		result["certificate"] = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: id.cert.Leaf.Raw}))
+		if id.generated && len(id.cert.Certificate) > 1 {
+			root := id.cert.Certificate[1]
+			result["rootCertificate"] = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root}))
+			result["rootFingerprint"] = fmt.Sprintf("%X", sha256.Sum256(root))
+		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(result)

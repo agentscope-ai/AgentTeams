@@ -128,27 +128,39 @@ func TestTaskForgeClaimsDerivation(t *testing.T) {
 	req.Header.Set("X-Request-Id", "req-1")
 	req.Header.Set("X-Trace-Id", "trace-1")
 	cases := []struct {
-		name     string
-		caller   *authpkg.CallerIdentity
-		wantType taskforge.ActorType
-		wantID   string
-		wantTeam string
+		name      string
+		caller    *authpkg.CallerIdentity
+		wantType  taskforge.ActorType
+		wantID    string
+		wantTeam  string
+		wantHuman bool
 	}{
-		{"admin", &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"}, taskforge.ActorSystem, "admin", ""},
-		{"manager", &authpkg.CallerIdentity{Role: authpkg.RoleManager, Username: "manager"}, taskforge.ActorManager, "manager", ""},
-		{"leader", &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead", Team: "team-a"}, taskforge.ActorLeader, "lead", "team-a"},
-		{"worker", &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "w1", WorkerName: "w1", Team: "team-a"}, taskforge.ActorWorker, "w1", "team-a"},
-		{"worker username fallback", &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "u1"}, taskforge.ActorWorker, "u1", ""},
-		{"human matrix fallback", &authpkg.CallerIdentity{Role: authpkg.RoleHuman, MatrixUserID: "@h:matrix"}, taskforge.ActorHuman, "@h:matrix", ""},
-		{"L2 single-team human scoped", &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "l2", Teams: []string{"team-a"}}, taskforge.ActorHuman, "l2", "team-a"},
-		{"L2 multi-team human scoped", &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "l2m", Teams: []string{"team-a", "team-b"}}, taskforge.ActorHuman, "l2m", "team-a,team-b"},
-		{"L2 pre-filled Team wins", &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "l2x", Team: "explicit", Teams: []string{"other"}}, taskforge.ActorHuman, "l2x", "explicit"},
+		{"admin", &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"}, taskforge.ActorSystem, "admin", "", false},
+		{"manager", &authpkg.CallerIdentity{Role: authpkg.RoleManager, Username: "manager"}, taskforge.ActorManager, "manager", "", false},
+		{"leader", &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead", Team: "team-a"}, taskforge.ActorLeader, "lead", "team-a", false},
+		{"worker", &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "w1", WorkerName: "w1", Team: "team-a"}, taskforge.ActorWorker, "w1", "team-a", false},
+		{"worker username fallback", &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "u1"}, taskforge.ActorWorker, "u1", "", false},
+		{"human matrix fallback", &authpkg.CallerIdentity{Role: authpkg.RoleHuman, MatrixUserID: "@h:matrix"}, taskforge.ActorHuman, "@h:matrix", "", false},
+		{"L2 single-team human scoped", &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "l2", Teams: []string{"team-a"}}, taskforge.ActorHuman, "l2", "team-a", false},
+		{"L2 multi-team human scoped", &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "l2m", Teams: []string{"team-a", "team-b"}}, taskforge.ActorHuman, "l2m", "team-a,team-b", false},
+		{"L2 pre-filled Team wins", &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "l2x", Team: "explicit", Teams: []string{"other"}}, taskforge.ActorHuman, "l2x", "explicit", false},
+		// Privileged-human attestation (X-Atf-Human: 1) is L1-only: the
+		// service-side memory actor policy treats it as L1-equivalent
+		// (every anchor). L2 (level 2) / L3 (level 3) humans must NOT
+		// carry it (round-725 live probe: HumanPermissionLevel > 0 gave
+		// L2 full anchor access incl. cross-human write).
+		{"L1 human admin attested", &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "h1", HumanPermissionLevel: 1}, taskforge.ActorSystem, "h1", "", true},
+		{"L2 human NOT attested", &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "l2t", HumanPermissionLevel: 2, Teams: []string{"deepteam"}}, taskforge.ActorHuman, "l2t", "deepteam", false},
+		{"L3 human NOT attested", &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "l3t", HumanPermissionLevel: 3, AccessibleWorkers: []string{"w9"}}, taskforge.ActorHuman, "l3t", "", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got := taskForgeClaims(tc.caller, req, "agentteams-service")
 			if got.ActorType != tc.wantType || got.ActorID != tc.wantID || got.TeamID != tc.wantTeam {
 				t.Fatalf("claims = %+v, want type=%s id=%q team=%q", got, tc.wantType, tc.wantID, tc.wantTeam)
+			}
+			if got.Human != tc.wantHuman {
+				t.Fatalf("claims.Human = %v, want %v (privileged-human attestation is L1-only)", got.Human, tc.wantHuman)
 			}
 			if got.Audience != "agentteams-service" {
 				t.Fatalf("audience = %q", got.Audience)

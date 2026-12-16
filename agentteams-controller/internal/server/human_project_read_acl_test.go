@@ -112,10 +112,16 @@ func TestHumanProjectReadGateClaimsAndRoles(t *testing.T) {
 			t.Fatal("service project read carried no claims")
 		}
 		got := reader.projectClaims
+		// L2 (permissionLevel 2) humans are NOT privileged-human attested.
+		// The attestation is L1-only (permissionLevel 1) and the service-side
+		// memory actor policy treats `Human=true` as L1-equivalent (every
+		// anchor). Carrying it on an L2 claim leaked cross-human memory
+		// access (round-725 live probe). An L2 claim keeps the human actor
+		// type so the task attention gate (Type=="human") still passes.
 		if got.ActorType != taskforge.ActorHuman || got.ActorID != "alice" ||
-			got.TeamID != "alpha-team,beta-team" || !got.Human ||
+			got.TeamID != "alpha-team,beta-team" || got.Human ||
 			got.Audience != "agentteams-service" || got.RequestID != "req-1" || got.TraceID != "trace-1" {
-			t.Fatalf("human claims=%+v, want human/alice/multi-team/audience/request ids", got)
+			t.Fatalf("human claims=%+v, want human/alice/multi-team/NOT-attested/audience/request ids", got)
 		}
 	})
 

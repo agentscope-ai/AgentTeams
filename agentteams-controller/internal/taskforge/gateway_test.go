@@ -155,6 +155,19 @@ func TestGatewayRejectsTraversalID(t *testing.T) {
 	}
 }
 
+func TestKnowledgeScopeIDAllowsUnifiedScopeKinds(t *testing.T) {
+	for _, id := range []string{"agent:w1", "human:alice", "team:01M9", "project:proj-1"} {
+		if !knowledgeScopeID.MatchString(id) {
+			t.Fatalf("knowledgeScopeID rejected %q", id)
+		}
+	}
+	for _, id := range []string{"w1", "agent:", "unknown:x", "agent:w/1", "agent:w?x"} {
+		if knowledgeScopeID.MatchString(id) {
+			t.Fatalf("knowledgeScopeID accepted %q", id)
+		}
+	}
+}
+
 func TestGatewayMissingClaimsAndUnhealthy(t *testing.T) {
 	g, upstream := newTestGateway(t, false)
 	defer upstream.Close()

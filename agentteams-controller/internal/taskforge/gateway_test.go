@@ -363,6 +363,9 @@ func TestGatewayForwardsMemoryAnchorRoutes(t *testing.T) {
 		{http.MethodPost, "/api/v1/memory/anchors/agent:w1/entries", "/internal/v1/mem/anchors/agent:w1/entries"},
 		{http.MethodPut, "/api/v1/memory/anchors/team:t1/entries/ent-1", "/internal/v1/mem/anchors/team:t1/entries/ent-1"},
 		{http.MethodDelete, "/api/v1/memory/anchors/project:p1/entries/ent-1", "/internal/v1/mem/anchors/project:p1/entries/ent-1"},
+		// 1412 §5.3 contribution + promotion face (round-728).
+		{http.MethodPost, "/api/v1/memory/anchors/team:t1/contributions", "/internal/v1/mem/anchors/team:t1/contributions"},
+		{http.MethodPost, "/api/v1/memory/anchors/team:t1/promote", "/internal/v1/mem/anchors/team:t1/promote"},
 	} {
 		req := httptest.NewRequest(tc.method, tc.path, nil)
 		req = req.WithContext(WithClaims(req.Context(), Claims{ActorType: ActorHuman, ActorID: "alice", IssuedAt: time.Now().Unix()}))

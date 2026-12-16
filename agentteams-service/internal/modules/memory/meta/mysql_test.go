@@ -326,3 +326,139 @@ func TestDeleteIdempotency(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestRecordPromotion pins the memory_promotions INSERT column set against
+// the migration-0002 DDL (the schema gate below cross-checks it too).
+func TestRecordPromotion(t *testing.T) {
+	store, mock := testStore(t)
+	now := fixedTime()
+	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO memory_promotions")).
+		WithArgs("team", "t-1", "contrib-abc", "art_f1", "manager:mgr-1", "verified in review", now).
+		WillReturnResult(sqlmock.NewResult(3, 1))
+	id, err := store.RecordPromotion(context.Background(), Promotion{
+		Anchor:    memory.Anchor{Kind: memory.KindTeam, ID: "t-1"},
+		SourceRef: "contrib-abc", EntryRef: "art_f1",
+		Actor: "manager:mgr-1", Rationale: "verified in review", CreatedAt: now,
+	})
+	if err != nil {
+		t.Fatalf("record: %v", err)
+	}
+	if id != 3 {
+		t.Fatalf("id = %d, want 3", id)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRecordPromotionRejectsMissingSourceRef(t *testing.T) {
+	store, _ := testStore(t)
+	_, err := store.RecordPromotion(context.Background(), Promotion{
+		Anchor: memory.Anchor{Kind: memory.KindTeam, ID: "t-1"},
+	})
+	if err == nil {
+		t.Fatal("expected an error for a promotion without source_ref")
+	}
+}
+
+func TestPromotionBySource(t *testing.T) {
+	store, mock := testStore(t)
+	now := fixedTime()
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT id, anchor_type, anchor_id, source_ref, entry_ref, actor, rationale, created_at FROM memory_promotions")).
+		WithArgs("team", "t-1", "contrib-abc").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "anchor_type", "anchor_id", "source_ref", "entry_ref",
+			"actor", "rationale", "created_at"}).
+			AddRow(int64(3), "team", "t-1", "contrib-abc", "art_f1", "manager:mgr-1", "ok", now))
+	p, ok, err := store.PromotionBySource(context.Background(),
+		memory.Anchor{Kind: memory.KindTeam, ID: "t-1"}, "contrib-abc")
+	if err != nil || !ok {
+		t.Fatalf("got ok=%v err=%v", ok, err)
+	}
+	if p.ID != 3 || p.EntryRef != "art_f1" ||
+		p.Anchor != (memory.Anchor{Kind: memory.KindTeam, ID: "t-1"}) {
+		t.Fatalf("promotion = %+v", p)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPromotionBySourceNotFound(t *testing.T) {
+	store, mock := testStore(t)
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT id, anchor_type, anchor_id, source_ref, entry_ref, actor, rationale, created_at FROM memory_promotions")).
+		WithArgs("team", "t-1", "missing").
+		WillReturnError(sql.ErrNoRows)
+	_, ok, err := store.PromotionBySource(context.Background(),
+		memory.Anchor{Kind: memory.KindTeam, ID: "t-1"}, "missing")
+	if err != nil || ok {
+		t.Fatalf("got ok=%v err=%v, want not-found", ok, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestListPromotions(t *testing.T) {
+	store, mock := testStore(t)
+	now := fixedTime()
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT id, anchor_type, anchor_id, source_ref, entry_ref, actor, rationale, created_at FROM memory_promotions")).
+		WithArgs("team", "t-1", 2).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "anchor_type", "anchor_id", "source_ref", "entry_ref",
+			"actor", "rationale", "created_at"}).
+			AddRow(int64(2), "team", "t-1", "src-b", "art_b", "worker:w-1", "second", now).
+			AddRow(int64(1), "team", "t-1", "src-a", "art_a", "manager:mgr-1", "first", now))
+	out, err := store.ListPromotions(context.Background(),
+		memory.Anchor{Kind: memory.KindTeam, ID: "t-1"}, 2)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(out) != 2 || out[0].ID != 2 || out[1].ID != 1 {
+		t.Fatalf("rows = %+v", out)
+	}
+	if out[0].Anchor != (memory.Anchor{Kind: memory.KindTeam, ID: "t-1"}) {
+		t.Fatalf("anchor = %+v", out[0].Anchor)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTxHandleRecordPromotionSameTransaction(t *testing.T) {
+	store, mock := testStore(t)
+	now := fixedTime()
+	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO memory_promotions")).
+		WithArgs("team", "t-1", "contrib-abc", "art_f1", "manager:mgr-1", "why", now).
+		WillReturnResult(sqlmock.NewResult(5, 1))
+	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO memory_outbox")).
+		WithArgs("promotion", "art_f1", "team", "t-1", "memory.promotion.created", `{}`, now).
+		WillReturnResult(sqlmock.NewResult(9, 1))
+	mock.ExpectCommit()
+	var recID, seq int64
+	err := store.Tx(context.Background(), func(h TxHandle) error {
+		var err error
+		recID, err = h.RecordPromotion(context.Background(), Promotion{
+			Anchor:    memory.Anchor{Kind: memory.KindTeam, ID: "t-1"},
+			SourceRef: "contrib-abc", EntryRef: "art_f1",
+			Actor: "manager:mgr-1", Rationale: "why", CreatedAt: now,
+		})
+		if err != nil {
+			return err
+		}
+		seq, err = h.EnqueueEvent(context.Background(), Event{
+			AggregateType: "promotion", AggregateID: "art_f1",
+			Anchor:    memory.Anchor{Kind: memory.KindTeam, ID: "t-1"},
+			EventType: "memory.promotion.created", Payload: `{}`, CreatedAt: now,
+		})
+		return err
+	})
+	if err != nil {
+		t.Fatalf("tx: %v", err)
+	}
+	if recID != 5 || seq != 9 {
+		t.Fatalf("ids = %d / %d", recID, seq)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}

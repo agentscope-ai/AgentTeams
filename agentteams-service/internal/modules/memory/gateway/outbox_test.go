@@ -21,8 +21,9 @@ import (
 // EnqueueEvent records the event, so handler tests can assert emission
 // without a database. Production uses meta.NewMySQL through NewOutboxStore.
 type fakeOutbox struct {
-	events []meta.Event
-	err    error
+	events     []meta.Event
+	promotions []meta.Promotion
+	err        error
 }
 
 func (f *fakeOutbox) Tx(_ context.Context, fn func(OutboxTx) error) error { return fn(f) }
@@ -33,6 +34,25 @@ func (f *fakeOutbox) EnqueueEvent(_ context.Context, e meta.Event) (int64, error
 	}
 	f.events = append(f.events, e)
 	return int64(len(f.events)), nil
+}
+
+func (f *fakeOutbox) RecordPromotion(_ context.Context, p meta.Promotion) (int64, error) {
+	if f.err != nil {
+		return 0, f.err
+	}
+	p.ID = int64(len(f.promotions) + 1)
+	f.promotions = append(f.promotions, p)
+	return p.ID, nil
+}
+
+func (f *fakeOutbox) PromotionBySource(_ context.Context, a memory.Anchor, sourceRef string) (meta.Promotion, bool, error) {
+	for i := len(f.promotions) - 1; i >= 0; i-- {
+		p := f.promotions[i]
+		if p.Anchor == a && p.SourceRef == sourceRef {
+			return p, true, nil
+		}
+	}
+	return meta.Promotion{}, false, nil
 }
 
 // TestWriteEmitsOneEventPerSuccessfulWrite is the table-driven emission gate:

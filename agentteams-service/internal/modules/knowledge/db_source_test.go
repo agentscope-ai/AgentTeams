@@ -395,6 +395,9 @@ func TestDBSourceContentPC(t *testing.T) {
 	}}
 	ix := &Indexer{DB: db, PC: probe, Log: testLog()}
 	src := NewDBSource(db, ix, testLog())
+	// Reads on a stale scope schedule a background reindex; mark the test
+	// scope fresh so the sqlmock expectations remain owned by the test.
+	src.recordIndexed("project:p1")
 	ctx := context.Background()
 
 	n1, err := src.Content(ctx, "project:p1", "profile/p-1")
@@ -439,6 +442,8 @@ func TestDBSourceContentPCUnwired(t *testing.T) {
 	mock.ExpectQuery(selNodesDB).WithArgs("project", "p1").WillReturnRows(nodes)
 	ix := &Indexer{DB: db, Log: testLog()} // PC nil
 	src := NewDBSource(db, ix, testLog())
+	// See TestDBSourceContentPC: keep the sqlmock usage single-goroutine.
+	src.recordIndexed("project:p1")
 
 	if _, err := src.Content(context.Background(), "project:p1", "profile/p-1"); !errors.Is(err, ErrBackendNotWired) {
 		t.Fatalf("Content = %v, want ErrBackendNotWired", err)

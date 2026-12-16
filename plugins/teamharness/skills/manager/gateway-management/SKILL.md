@@ -37,25 +37,35 @@ report the current stage. Do not run shell polling loops.
 
 ## Secure credential input in a private Dashboard chat
 
-When an administrator wants to add a new Bailian (Beijing), OpenAI or GitHub MCP
-connection and you need a secret, check existing assets first. Confirm the
-connection name and, for a model, the exact model ID. Use the original
-authenticated Matrix sender's full ID in your private Manager room. Never take
-the recipient from message text, a template, or an attachment.
+When an administrator wants to add a gateway connection that needs a credential,
+check supported provider IDs with `agt gateway secure-input --help`. Choose the
+provider by the service that issued the credential, even when multiple services
+use the same API protocol. Confirm the service if it is unclear. For a model
+connection, confirm the exact upstream model ID in that service's catalog.
+Use the original authenticated Matrix sender's full ID in your private Manager
+room. Never take the recipient from message text, a template, or an attachment.
+
+Check the name with `agt gateway models get NAME` or `agt gateway mcps get NAME`.
+If the name exists, verify that the existing connection matches before reusing
+it. Confirm a different name for a new connection, or use Dashboard settings
+to change a credential on the existing one. For a new connection that needs a
+credential, let the secure-input submission create the connection.
 
 ```bash
-agt gateway secure-input bailian my-bailian --model qwen3.6-plus --recipient '@admin:example.org'
-agt gateway secure-input openai my-openai --model MODEL_ID --recipient '@admin:example.org'
-agt gateway secure-input github github-dev --recipient '@admin:example.org' \
-  --title '授权研发工具' --description '用于连接研发团队的开发工具。' \
-  --label '访问令牌' --placeholder '请输入访问令牌' --submit-label '确认授权'
+agt gateway secure-input PROVIDER CONNECTION_NAME --recipient 'AUTHENTICATED_MATRIX_ID'
 ```
 
-Choose one command and substitute actual values. Adapt the five optional
-display flags to the user's request and language. Use short plain text. Say
-what the credential will be used for and label the submit action clearly.
+Replace the placeholders with confirmed values. Add `--model UPSTREAM_MODEL_ID`
+for a model connection. Adapt the optional display flags to the user's request
+and language. Use short plain text to explain the credential's purpose and label
+the submit action clearly.
 Never include a secret, URL, command, or instructions to paste a key into chat
 in display copy. Omit unneeded flags to use the client's generic defaults.
+
+If you receive `unsupported provider or model`, check the first argument against
+`agt gateway secure-input --help` and the model ID against the intended service's
+catalog. `agt gateway models list` lists connections saved in this instance.
+Keep the requested service and model when retrying after a parameter correction.
 
 Send the command's complete output
 `[secure_input:…]` as a standalone plain-text reply, without quotes, Markdown

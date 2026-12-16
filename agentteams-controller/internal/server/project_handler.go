@@ -2536,7 +2536,11 @@ func (h *ProjectHandler) PutProjectRoom(w http.ResponseWriter, r *http.Request) 
 		// the admin can read it. A read failure is not a rejection (older rooms
 		// may predate room.meta); a known runtime kind is.
 		if h.matrix != nil {
-			if meta, merr := h.matrix.GetRoomState(r.Context(), strings.TrimSpace(input.RoomID), "room.meta", "", ""); merr == nil && meta != nil {
+			token := ""
+			if caller != nil && (caller.Role == authpkg.RoleHuman || caller.Role == authpkg.RoleAdmin) {
+				token = requestMatrixAccessToken(r)
+			}
+			if meta, merr := h.matrix.GetRoomState(r.Context(), strings.TrimSpace(input.RoomID), "room.meta", "", token); merr == nil && meta != nil {
 				if actual := strings.TrimSpace(coordinationString(meta, "roomKind")); actual != "" && actual != expected {
 					httputil.WriteError(w, http.StatusConflict, "room.meta roomKind="+actual+" cannot be bound as "+expected)
 					return
@@ -2555,6 +2559,17 @@ func (h *ProjectHandler) PutProjectRoom(w http.ResponseWriter, r *http.Request) 
 	w.Header().Set("X-Workflow-Source", "service")
 	w.WriteHeader(status)
 	_, _ = w.Write(respBody)
+}
+
+// requestMatrixAccessToken returns the Matrix bearer token supplied by the
+// caller, or "" for service-account callers whose bearer is not a Matrix
+// token. It is used only to read room.meta for the bind-time kind check.
+func requestMatrixAccessToken(r *http.Request) string {
+	auth := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(auth) > 7 && strings.EqualFold(auth[:7], "bearer ") {
+		return strings.TrimSpace(auth[7:])
+	}
+	return ""
 }
 
 // DeleteProjectRoom removes one room binding of the project (SPEC-PROJECT-

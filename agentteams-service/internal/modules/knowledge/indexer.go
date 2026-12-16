@@ -230,7 +230,7 @@ func (ix *Indexer) agentProjection(ctx context.Context, owner string) ([]builtNo
 			LastModified: updatedAt.Format(time.RFC3339),
 			Snippet:      snippetOf(Node{Content: text, Label: title}),
 			NodeScope:    scopeID,
-			Group:        topSegment(rel),
+			Group:        agentGroupOf(rel),
 			OriginAgent:  owner,
 		}
 		metaJSON, _ := json.Marshal(m)
@@ -257,6 +257,59 @@ func (ix *Indexer) agentProjection(ctx context.Context, owner string) ([]builtNo
 	sort.Slice(built, func(i, j int) bool { return built[i].node.ID < built[j].node.ID })
 	sortNodesAndEdges(scopeID, nodesOf(built), edges)
 	return built, edges, nil
+}
+
+// agentGroupOf chooses the stable KB group for an agent markdown path. The
+// live QwenPaw layout is agents/<w>/.qwenpaw/workspaces/default/memory/...;
+// its top segment ".qwenpaw" is an internal directory, not a useful KB group.
+// Prefer the first memory/digest segment, otherwise the first path segment.
+func agentGroupOf(rel string) string {
+	segs := strings.Split(rel, "/")
+	for _, seg := range segs {
+		if seg == "memory" || seg == "digest" {
+			return seg
+		}
+	}
+	if len(segs) > 1 {
+		return segs[0]
+	}
+	return ""
+}
+
+// DiscoverAgentOwners lists the agent scope owners that currently have
+// memory/digest markdown in the shared object store. It is used by the
+// service-side background indexer so agent KB scopes do not require a
+// manual, pre-registered pc_anchors row (QwenPaw/ReMe memory is file-based).
+func (ix *Indexer) DiscoverAgentOwners(ctx context.Context) ([]string, error) {
+	if ix.Objects == nil {
+		return nil, fmt.Errorf("%w: ReMe object storage is not configured (AGENTTEAMS_SERVICE_KNOWLEDGE_S3_*)", ErrBackendNotWired)
+	}
+	prefix := ix.StoragePrefix + "agents/"
+	objects, err := ix.Objects.ListObjects(ctx, prefix)
+	if err != nil {
+		return nil, fmt.Errorf("knowledge/indexer: list agent roots: %w", err)
+	}
+	owners := map[string]bool{}
+	for _, obj := range objects {
+		rel, ok := strings.CutPrefix(obj.Key, prefix)
+		if !ok || !strings.HasSuffix(rel, ".md") {
+			continue
+		}
+		owner, path, ok := strings.Cut(rel, "/")
+		if !ok || owner == "" || path == "" {
+			continue
+		}
+		if agentPathExcluded(path) || !agentPathSelected(path) {
+			continue
+		}
+		owners[owner] = true
+	}
+	out := make([]string, 0, len(owners))
+	for owner := range owners {
+		out = append(out, owner)
+	}
+	sort.Strings(out)
+	return out, nil
 }
 
 func (ix *Indexer) collectAgentObjects(ctx context.Context, scopeRoot string) ([]S3Object, error) {

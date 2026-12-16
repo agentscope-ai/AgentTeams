@@ -579,9 +579,15 @@ func run(args []string) int {
 	// selection is the deployment seam (see knowledgeSourceFromEnv): fixture
 	// JSON, the ops-schema DB projection (PC/ReMe indexer) when the ops pool
 	// is configured, or the honest 503 "not wired" otherwise.
+	knowledgeSource := knowledgeSourceFromEnv(lg, cfg, pools.Ops)
 	knowledgeHandler := &knowledge.Handler{
-		Source: knowledgeSourceFromEnv(lg, cfg, pools.Ops),
+		Source: knowledgeSource,
 		Log:    lg.With("component", "knowledge"),
+	}
+	if dbSource, ok := knowledgeSource.(*knowledge.DBSource); ok {
+		// Agent memory writes (QwenPaw/ReMe) already land in object storage;
+		// this background projection makes them visible as KB/KG scopes.
+		go dbSource.RunAgentIndexer(context.Background(), 2*time.Minute, lg.With("component", "knowledge"))
 	}
 	api.Mount("GET /api/v1/knowledge/scopes", authed(knowledgeHandler.ScopesHTTP()))
 	api.Mount("GET /api/v1/knowledge/{scope}/tree", authed(knowledgeHandler.TreeHTTP()))

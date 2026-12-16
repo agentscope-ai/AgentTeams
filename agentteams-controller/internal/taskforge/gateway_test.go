@@ -91,6 +91,41 @@ func TestGatewayForwardsServiceListParams(t *testing.T) {
 	}
 }
 
+// The model-catalog read face forwards its ATHP-MODEL query filters only.
+func TestGatewayModelCatalogQuery(t *testing.T) {
+	g, upstream := newTestGateway(t, true)
+	defer upstream.Close()
+	req := httptest.NewRequest(http.MethodGet,
+		"/api/v1/model-catalog?provider=higress&model=qwen3.8-max&templateId=qwen%2Fqwen3.8-max&evil=1", nil)
+	req = req.WithContext(WithClaims(req.Context(), Claims{ActorType: ActorHuman, ActorID: "h1", IssuedAt: time.Now().Unix()}))
+	rec := httptest.NewRecorder()
+	g.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d %s", rec.Code, rec.Body.String())
+	}
+	var out map[string]string
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	if out["path"] != "/internal/v1/model-catalog" {
+		t.Fatalf("upstream path = %q", out["path"])
+	}
+	uq, err := url.ParseQuery(out["query"])
+	if err != nil {
+		t.Fatalf("upstream query %q: %v", out["query"], err)
+	}
+	for key, want := range map[string]string{
+		"provider":   "higress",
+		"model":      "qwen3.8-max",
+		"templateId": "qwen/qwen3.8-max",
+	} {
+		if uq.Get(key) != want {
+			t.Fatalf("upstream did not receive %s=%q; query=%q", key, want, out["query"])
+		}
+	}
+	if uq.Has("evil") {
+		t.Fatalf("non-whitelisted model-catalog param leaked upstream: %q", out["query"])
+	}
+}
+
 // regression: /api/v1/occurrences/{oid} declares the
 // path variable as {oid}; the old fixed-name read in forward() never saw
 // it, so the upstream path became the literal "%!s(MISSING)" and the

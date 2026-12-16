@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
@@ -48,6 +49,50 @@ func TestTaskForgeGatewayRouteRegistration(t *testing.T) {
 	srv.Mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || gotPath != "/internal/v1/tasks" {
 		t.Fatalf("task list route = %d path=%q", rec.Code, gotPath)
+	}
+}
+
+func TestTaskForgeGatewayModelCatalogRoute(t *testing.T) {
+	var gotPath, gotQuery string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/internal/v1/healthz" {
+			_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+			return
+		}
+		gotPath, gotQuery = r.URL.Path, r.URL.RawQuery
+		_ = json.NewEncoder(w).Encode(map[string]any{"templates": []any{}, "entries": []any{}})
+	}))
+	defer upstream.Close()
+	client, err := taskforge.NewClient(upstream.URL, "0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	k8s := fake.NewClientBuilder().WithScheme(newServerTestScheme(t)).Build()
+	mw := authpkg.NewMiddleware(&alwaysAdminAuth{}, authpkg.NewCREnricher(k8s, "default"), authpkg.NewAuthorizer(), k8s, "default")
+	srv := NewHTTPServer(":0", ServerDeps{
+		Client:           k8s,
+		Namespace:        "default",
+		AuthMw:           mw,
+		TaskForgeGateway: taskforge.NewGateway(client),
+	})
+	req := httptest.NewRequest(http.MethodGet,
+		"/api/v1/model-catalog?provider=higress&model=qwen3.8-max&templateId=qwen%2Fqwen3.8-max", nil)
+	req.Header.Set("Authorization", "Bearer sa-token")
+	rec := httptest.NewRecorder()
+	srv.Mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("model catalog route = %d %s", rec.Code, rec.Body.String())
+	}
+	if gotPath != "/internal/v1/model-catalog" {
+		t.Fatalf("upstream path = %q", gotPath)
+	}
+	uq, err := url.ParseQuery(gotQuery)
+	if err != nil {
+		t.Fatalf("upstream query %q: %v", gotQuery, err)
+	}
+	if uq.Get("provider") != "higress" || uq.Get("model") != "qwen3.8-max" ||
+		uq.Get("templateId") != "qwen/qwen3.8-max" {
+		t.Fatalf("upstream query = %q", gotQuery)
 	}
 }
 

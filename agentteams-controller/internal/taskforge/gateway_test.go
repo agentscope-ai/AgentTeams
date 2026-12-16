@@ -369,6 +369,11 @@ func TestGatewayForwardsMemoryAnchorRoutes(t *testing.T) {
 		// 1412 §4.4 outbox cursor face (round-729): plain forward, no anchor
 		// validation (the query carries since/limit only).
 		{http.MethodGet, "/api/v1/memory/events?since=3&limit=200", "/internal/v1/mem/events"},
+		// 1412 §4.1 L196 + §4.4 L227 async export job face (round-730):
+		// POST export goes through the anchor validator; GET exports/{job_id}
+		// is a plain resource-id forward (digits pass resourceID).
+		{http.MethodPost, "/api/v1/memory/anchors/human:alice/export", "/internal/v1/mem/anchors/human:alice/export"},
+		{http.MethodGet, "/api/v1/memory/exports/42", "/internal/v1/mem/exports/42"},
 	} {
 		req := httptest.NewRequest(tc.method, tc.path, nil)
 		req = req.WithContext(WithClaims(req.Context(), Claims{ActorType: ActorHuman, ActorID: "alice", IssuedAt: time.Now().Unix()}))

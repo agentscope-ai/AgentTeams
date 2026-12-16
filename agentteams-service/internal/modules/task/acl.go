@@ -54,8 +54,8 @@ type Caller struct {
 	// Teams is the signed effective team set of the authenticated caller
 	// (multi-team humans and delegated external workers). It is never
 	// derived from on_behalf_of (audit only).
-	Teams        []string
-	ProjectUID   string
+	Teams      []string
+	ProjectUID string
 }
 
 // CallerFromRequest extracts the caller from the verified claims headers.

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -28,6 +29,11 @@ type DBSource struct {
 	Indexer *Indexer // owns Reindex plus the backing-store access for Content
 	Log     *slog.Logger
 	Now     func() time.Time
+
+	// freshness state (see freshness.go): per-scope TTL/single-flight/dirty
+	// tracking for the projection reads.
+	freshMu sync.Mutex
+	fresh   map[string]*scopeFreshness
 }
 
 // NewDBSource builds the source over the ops pool.
@@ -95,6 +101,7 @@ func (s *DBSource) Scopes(ctx context.Context) ([]ScopeInfo, error) {
 		if maxAt.Valid {
 			info.IndexedAt = maxAt.Time.UTC()
 		}
+		info.Stale = s.ScopeStale(info.ID)
 	}
 
 	out := make([]ScopeInfo, 0, len(known))
@@ -142,6 +149,7 @@ func (s *DBSource) scopeInfo(ctx context.Context, kind ScopeKind, owner string) 
 	if maxAt.Valid {
 		info.IndexedAt = maxAt.Time.UTC()
 	}
+	info.Stale = s.ScopeStale(info.ID)
 	return info, true, nil
 }
 
@@ -449,14 +457,18 @@ func (s *DBSource) Reindex(ctx context.Context, scopeID string) (ReindexResult, 
 	if s.Indexer == nil {
 		return ReindexResult{}, fmt.Errorf("%w: knowledge indexer is not configured", ErrBackendNotWired)
 	}
-	_, ok, err := s.scopeForRead(ctx, scopeID)
+	_, ok, err := s.Scope(ctx, scopeID)
 	if err != nil {
 		return ReindexResult{}, err
 	}
 	if !ok {
 		return ReindexResult{}, ErrScopeNotFound
 	}
-	return s.Indexer.Reindex(ctx, scopeID)
+	res, err := s.Indexer.Reindex(ctx, scopeID)
+	if err == nil {
+		s.recordIndexed(scopeID)
+	}
+	return res, err
 }
 
 // RunAgentIndexer periodically discovers ReMe/QwenPaw agent memory in object
@@ -494,17 +506,27 @@ func (s *DBSource) RunAgentIndexer(ctx context.Context, interval time.Duration, 
 			rows.Close()
 		}
 		seen := map[string]bool{}
+		refreshed := 0
 		for _, owner := range owners {
 			if seen[owner] {
 				continue
 			}
 			seen[owner] = true
-			if _, err := s.Indexer.Reindex(ctx, MakeScope(ScopeAgent, owner)); err != nil {
+			id := MakeScope(ScopeAgent, owner)
+			if !s.ScopeStale(id) {
+				continue
+			}
+			did, err := s.refreshScopeSync(ctx, id)
+			if err != nil {
 				log.Warn("knowledge agent reindex failed", "owner", owner, "err", err)
+				continue
+			}
+			if did {
+				refreshed++
 			}
 		}
-		if len(seen) > 0 {
-			log.Info("knowledge agent index refreshed", "agents", len(seen))
+		if refreshed > 0 {
+			log.Info("knowledge agent index refreshed", "agents", refreshed)
 		}
 	}
 	run()
@@ -556,18 +578,27 @@ func (s *DBSource) RunPCIndexer(ctx context.Context, interval time.Duration, log
 		}
 		rows.Close()
 		seen := map[string]bool{}
+		refreshed := 0
 		for _, ref := range refs {
 			id := MakeScope(ref.kind, ref.owner)
 			if seen[id] {
 				continue
 			}
 			seen[id] = true
-			if _, err := s.Indexer.Reindex(ctx, id); err != nil {
+			if !s.ScopeStale(id) {
+				continue
+			}
+			did, err := s.refreshScopeSync(ctx, id)
+			if err != nil {
 				log.Warn("knowledge PC reindex failed", "scope", id, "err", err)
+				continue
+			}
+			if did {
+				refreshed++
 			}
 		}
-		if len(seen) > 0 {
-			log.Info("knowledge PC index refreshed", "scopes", len(seen))
+		if refreshed > 0 {
+			log.Info("knowledge PC index refreshed", "scopes", refreshed)
 		}
 	}
 	// The service starts the PC module in the same process; give its UDS a
@@ -595,6 +626,12 @@ func (s *DBSource) scopeForRead(ctx context.Context, scopeID string) (ScopeInfo,
 	info, ok, err := s.Scope(ctx, scopeID)
 	if err != nil {
 		return ScopeInfo{}, false, err
+	}
+	if ok {
+		s.noteAccess(scopeID)
+		if s.ScopeStale(scopeID) {
+			s.refreshScopeAsync(scopeID)
+		}
 	}
 	return info, ok, nil
 }

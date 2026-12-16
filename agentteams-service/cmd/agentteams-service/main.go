@@ -50,6 +50,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/anchors"
 	cfgmod "github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/config"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/knowledge"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/memory"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/memory/gateway"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/memory/meta"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/resources"
@@ -403,6 +404,11 @@ func run(args []string) int {
 			h.ServeHTTP(w, r)
 		})
 	}
+	// Derived KB freshness (design 1412-02 §5.5): memory gateway writes mark
+	// the anchor's knowledge scope dirty via this callback so the projection
+	// reports stale immediately; the knowledge source is created later in
+	// this function and installs the real implementation.
+	var markKnowledgeScopeDirty func(scopeID string)
 	var anchorStore *anchors.Store
 	if pools.Ops != nil {
 		anchorStore = &anchors.Store{DB: pools.Ops}
@@ -477,6 +483,11 @@ func run(args []string) int {
 					BearerToken: cfg.InternalToken, ClaimsAudience: cfg.ClaimsAudience,
 					ClaimsSecret: cfg.ClaimsSecret, ClaimsSecretPrevious: cfg.ClaimsSecretPrevious,
 					ExportJobs: exportJobs, Uploader: exportUp,
+					OnWrite: func(a memory.Anchor) {
+						if markKnowledgeScopeDirty != nil {
+							markKnowledgeScopeDirty(a.String())
+						}
+					},
 				})
 				if err != nil {
 					lg.Warn("refusing to mount memory gateway", "reason", err.Error())
@@ -585,12 +596,16 @@ func run(args []string) int {
 		Log:    lg.With("component", "knowledge"),
 	}
 	if dbSource, ok := knowledgeSource.(*knowledge.DBSource); ok {
+		markKnowledgeScopeDirty = dbSource.MarkScopeDirty
 		// Agent memory writes (QwenPaw/ReMe) already land in object storage;
 		// this background projection makes them visible as KB/KG scopes.
 		go dbSource.RunAgentIndexer(context.Background(), 2*time.Minute, lg.With("component", "knowledge"))
 		// PowerContext memory writes register human/team/project anchors and
 		// artifacts; project them without a manual reindex.
 		go dbSource.RunPCIndexer(context.Background(), 2*time.Minute, lg.With("component", "knowledge"))
+		// Nightly full rebuild (design 1412-02 §5.5): the TTL read path keeps
+		// active scopes fresh; this catches up every scope once a day.
+		go dbSource.RunNightlyRebuild(context.Background(), 3, lg.With("component", "knowledge"))
 	}
 	api.Mount("GET /api/v1/knowledge/scopes", authed(knowledgeHandler.ScopesHTTP()))
 	api.Mount("GET /api/v1/knowledge/{scope}/tree", authed(knowledgeHandler.TreeHTTP()))

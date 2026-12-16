@@ -14,10 +14,11 @@ func TestTaskReviewGateA5(t *testing.T) {
 	ts, _ := newACLTaskHTTP(t)
 	const myTeam, otherTeam = "01ARZ3NDEKTSV4RRFFQ69G5FAW", "01ARZ3NDEKTSV4RRFFQ69G5FAZ"
 	admin := aclHeaders("system", "controller", "")
+	creator := aclHeaders("leader", "lead", myTeam)
 	jm := func(v any) string { b, _ := json.Marshal(v); return string(b) }
 
 	code, body := httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks",
-		jm(map[string]any{"title": "gate task", "team_id": myTeam, "standalone": true}), aclHeaders("worker", "w1", myTeam))
+		jm(map[string]any{"title": "gate task", "team_id": myTeam, "standalone": true}), creator)
 	if code != http.StatusCreated {
 		t.Fatalf("create = %d %v", code, body)
 	}
@@ -79,7 +80,7 @@ func TestTaskReviewGateA5(t *testing.T) {
 	}
 
 	code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks",
-		jm(map[string]any{"title": "gate task 2", "team_id": myTeam, "standalone": true}), aclHeaders("worker", "w1", myTeam))
+		jm(map[string]any{"title": "gate task 2", "team_id": myTeam, "standalone": true}), creator)
 	id2, _ := body["id"].(string)
 	code, _ = httpJSON(t, http.MethodPut, ts.URL+"/api/v1/tasks/"+id2+"/review-gate",
 		jm(map[string]any{"reviewers": []any{map[string]any{"type": "human", "id": "u1"}, map[string]any{"type": "human", "id": "u2"}}, "max_review_rounds": 2}), admin)
@@ -117,7 +118,7 @@ func TestTaskReviewGateA5(t *testing.T) {
 
 	// 8. admin bypass vote on a fresh gate (not on the list).
 	code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks",
-		jm(map[string]any{"title": "gate task 3", "team_id": myTeam, "standalone": true}), aclHeaders("worker", "w1", myTeam))
+		jm(map[string]any{"title": "gate task 3", "team_id": myTeam, "standalone": true}), creator)
 	id3, _ := body["id"].(string)
 	code, _ = httpJSON(t, http.MethodPut, ts.URL+"/api/v1/tasks/"+id3+"/review-gate",
 		jm(map[string]any{"reviewers": []any{map[string]any{"type": "human", "id": "u1"}}, "max_review_rounds": 1}), admin)
@@ -135,7 +136,7 @@ func TestTaskReviewGateA5(t *testing.T) {
 	}
 
 	code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks",
-		jm(map[string]any{"title": "no gate", "team_id": myTeam, "standalone": true}), aclHeaders("worker", "w1", myTeam))
+		jm(map[string]any{"title": "no gate", "team_id": myTeam, "standalone": true}), creator)
 	id4, _ := body["id"].(string)
 	if code, _ = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks/"+id4+"/review-gate/start", "", aclHeaders("worker", "w1", myTeam)); code != http.StatusConflict {
 		t.Fatalf("start unconfigured = %d, want 409 %v", code, body)

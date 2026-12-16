@@ -88,11 +88,12 @@ func TestWorkflowOpsHTTP(t *testing.T) {
 		t.Fatalf("bad decision = %d", code)
 	}
 
-	code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/workflows/templates", `{"template_id":"tpl1","key":"k1","name":"T","scope":"global","definition":{"nodes":[]}}`, nil)
+	admin := aclHeaders("system", "controller", "")
+	code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/workflows/templates", `{"template_id":"tpl1","key":"k1","name":"T","scope":"global","definition":{"nodes":[]}}`, admin)
 	if code != http.StatusOK || body["version"].(float64) != 1 {
 		t.Fatalf("template v1 = %d %v", code, body)
 	}
-	code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/workflows/templates", `{"template_id":"tpl1","key":"k1","name":"T","scope":"global","definition":{"nodes":[1]}}`, nil)
+	code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/workflows/templates", `{"template_id":"tpl1","key":"k1","name":"T","scope":"global","definition":{"nodes":[1]}}`, admin)
 	if code != http.StatusOK || body["version"].(float64) != 2 {
 		t.Fatalf("template v2 = %d %v", code, body)
 	}

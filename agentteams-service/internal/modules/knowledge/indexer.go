@@ -512,11 +512,44 @@ func (ix *Indexer) pcProjection(ctx context.Context, kind ScopeKind, owner strin
 		}
 		cursor := ""
 		for page := 0; page < maxPCPagesPerFamily; page++ {
-			pageItems, next, err := ix.PC.ArtifactPage(ctx, pcScopeID, family, cursor)
-			if err != nil {
-				ix.logf("powercontext probe failed; aborting projection",
-					"scope", scopeID, "family", family, "err", err)
-				return nil, nil, fmt.Errorf("knowledge/indexer: probe powercontext family %s: %w", family, err)
+			var pageItems []pcArtifactItem
+			var next string
+			var err error
+			if family == "atomic-memory" {
+				// The generic artifact collection route has no lifecycle
+				// state filter and lists forgotten (tombstoned) records,
+				// which would stay visible in the KB forever after a
+				// forget. The atomic-memory list with states=["active"]
+				// is the same enumeration the memory face uses for its
+				// entries endpoint, so the KB projection shows exactly
+				// the entries a caller of that face would see.
+				recs, nc, err := ix.PC.ListActiveMemories(ctx, pcScopeID, cursor)
+				if err != nil {
+					ix.logf("powercontext atomic-memory list failed; aborting projection",
+						"scope", scopeID, "family", family, "err", err)
+					return nil, nil, fmt.Errorf("knowledge/indexer: probe powercontext family %s: %w", family, err)
+				}
+				for _, rec := range recs {
+					// Defense in depth: PC already filters server-side,
+					// but a record in a non-active state must never be
+					// projected.
+					if rec.State != "" && rec.State != "active" {
+						continue
+					}
+					pageItems = append(pageItems, pcArtifactItem{
+						ArtifactID: rec.Artifact.ArtifactID,
+						Revision:   rec.Artifact.Revision,
+					})
+				}
+				next = nc
+			} else {
+				pageItems, next, err = ix.PC.ArtifactPage(ctx, pcScopeID, family, cursor)
+				if err != nil {
+					ix.logf("powercontext probe failed; aborting projection",
+						"scope", scopeID, "family", family, "err", err)
+					return nil, nil, fmt.Errorf("knowledge/indexer: probe powercontext family %s: %w", family, err)
+				}
+			}
 			}
 			for _, item := range pageItems {
 				if item.ArtifactID == "" {

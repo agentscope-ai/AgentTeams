@@ -134,10 +134,18 @@ func (h *ProjectHandler) reconcileTaskPlanNode(ctx context.Context, key string, 
 	if len(data) > taskMetaCommitMaxBytes {
 		return fmt.Errorf("execution record limit exceeded")
 	}
-	if _, err := h.taskState.CreateTaskMeta(ctx, path.Join(path.Dir(path.Dir(key)), id, "meta.json"), data); err != nil && !errors.Is(err, ErrTaskVersionConflict) {
+	childKey := path.Join(path.Dir(path.Dir(key)), id, "meta.json")
+	if _, err := h.taskState.CreateTaskMeta(ctx, childKey, data); err != nil && !errors.Is(err, ErrTaskVersionConflict) {
 		return err
 	}
-	h.mirrorSharedTaskMeta(ctx, path.Join(path.Dir(path.Dir(key)), id, "meta.json"), data)
+	// Mirror the authoritative record rather than the plan snapshot: the
+	// Leader may already have amended the planned execution, and mirroring
+	// the node snapshot would roll that amendment back on file backends.
+	mirror := data
+	if current, _, readErr := h.taskState.ReadTask(ctx, childKey); readErr == nil && len(current) > 0 {
+		mirror = current
+	}
+	h.mirrorSharedTaskMeta(ctx, childKey, mirror)
 	encoded, _ := json.Marshal(node["depends_on"])
 	var dependencies []string
 	if json.Unmarshal(encoded, &dependencies) != nil {

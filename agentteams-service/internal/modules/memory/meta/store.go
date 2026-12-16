@@ -82,6 +82,7 @@ type TxHandle interface {
 	UpsertStorageRef(ctx context.Context, r StorageRef) error
 	UpsertKnowledgeNode(ctx context.Context, n KnowledgeNode) error
 	UpsertKnowledgeEdge(ctx context.Context, e KnowledgeEdge) error
+	RecordPromotion(ctx context.Context, p Promotion) (int64, error)
 }
 
 // IdempotencyRecord is one memory_idempotency row: the first entry created
@@ -98,6 +99,26 @@ type IdempotencyRecord struct {
 // key already has a row (the concurrent-create race loser); the stored
 // row is the winner's and is left untouched.
 var ErrIdempotencyExists = errors.New("memory/meta: idempotency record already exists")
+
+// Promotion is one memory_promotions row (0002-memory-promotions.sql):
+// an explicit promotion act — a source captured under an anchor was
+// promoted into that anchor's team fact. The row is written ONLY on
+// promote, never by ordinary writes (1412 §5.2 step 5), and is the audit
+// record linking fact → source → original message/file.
+// The struct is also marshaled into API bodies (the 409 promotion-conflict
+// response names the existing row), so field tags render the snake_case API
+// shape everywhere.
+type Promotion struct {
+	ID        int64         `json:"id"`
+	Anchor    memory.Anchor `json:"anchor"`
+	SourceRef string        `json:"source_ref"`
+	// EntryRef is the team-fact entry the promotion created under the
+	// anchor (empty only for rows written before the fact entry existed).
+	EntryRef  string    `json:"entry_ref"`
+	Actor     string    `json:"actor"`
+	Rationale string    `json:"rationale"`
+	CreatedAt time.Time `json:"created_at"`
+}
 
 // Store is the MemoryMetaStore contract: transaction / outbox_* /
 // storage_ref_* / knowledge_*. The plain (non-Tx) methods each run on the
@@ -137,4 +158,16 @@ type Store interface {
 	// DeleteIdempotency removes the record(s) pointing at (anchor, entryID)
 	// so a forgotten entry's key is unknown again (Store contract).
 	DeleteIdempotency(ctx context.Context, anchor memory.Anchor, entryID string) error
+
+	// memory_promotions_*
+	// RecordPromotion appends one promotion row and returns its id. The
+	// (anchor, source_ref) pair is not unique in the schema; uniqueness
+	// is the gateway's business rule (a source promotes once per anchor).
+	RecordPromotion(ctx context.Context, p Promotion) (int64, error)
+	// PromotionBySource returns the newest promotion recorded for
+	// (anchor, sourceRef); ok is false when none exists.
+	PromotionBySource(ctx context.Context, a memory.Anchor, sourceRef string) (Promotion, bool, error)
+	// ListPromotions returns the anchor's promotion rows newest first;
+	// limit 0 means no limit.
+	ListPromotions(ctx context.Context, a memory.Anchor, limit int) ([]Promotion, error)
 }

@@ -45,6 +45,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -78,11 +79,22 @@ type BackendStatus struct {
 // Backend is the content seam of the gateway. Content authority is the
 // PowerContext module; implementations report their honest state through
 // Status, register the anchor's PC scope on first write (EnsureScope) and
-// serve the memory.Store operations.
+// serve the memory.Store operations plus the 1412 §5.3 contribution and
+// source-read primitives used by the promotion flow.
 type Backend interface {
 	memory.Store
 	Status(ctx context.Context) BackendStatus
 	EnsureScope(ctx context.Context, a memory.Anchor) (string, error)
+	// Contribute captures one immutable content source in the named PC
+	// scope (PC POST /v1/sources/content). SourceID is stable: a replayed
+	// capture with the same identity converges on the stored source and
+	// reports Replayed=true instead of duplicating it.
+	Contribute(ctx context.Context, c memory.Contribution) (memory.SourceFact, error)
+	// ReadSource returns one exact source record from the named PC scope.
+	// The PC exact route needs the source type, so the seam first tries
+	// the built-in "content" type and falls back to a bounded scan of the
+	// scope's source listing when the type is not known.
+	ReadSource(ctx context.Context, scope, sourceID string) (memory.Source, error)
 }
 
 // UnwiredBackend is the fail-closed backend used when the PowerContext proxy
@@ -123,6 +135,14 @@ func (b *UnwiredBackend) Search(context.Context, memory.SearchQuery) ([]memory.E
 
 func (b *UnwiredBackend) Export(context.Context, memory.Anchor) ([]memory.Entry, error) {
 	return nil, ErrBackendUnwired
+}
+
+func (b *UnwiredBackend) Contribute(context.Context, memory.Contribution) (memory.SourceFact, error) {
+	return memory.SourceFact{}, ErrBackendUnwired
+}
+
+func (b *UnwiredBackend) ReadSource(context.Context, string, string) (memory.Source, error) {
+	return memory.Source{}, ErrBackendUnwired
 }
 
 // AnchorScopes resolves an anchor to its PowerContext scope id (the
@@ -466,6 +486,179 @@ func (b *PCProxyBackend) statusError(ctx context.Context, a memory.Anchor, scope
 		return memory.ErrNotFound
 	case status == http.StatusConflict || status == http.StatusPreconditionFailed || status == http.StatusPreconditionRequired:
 		return b.conflictCurrent(ctx, a, scope, id)
+	default:
+		return fmt.Errorf("%w: %s returned %d", ErrUpstreamUnavailable, op, status)
+	}
+}
+
+// --- contribution + source read (1412 §5.3) --------------------------
+
+// pcSourceRecord is the real PC SourceRecord wire shape
+// (powercontext/http/_generated/models.py: SourceRecord). Content is the
+// persisted canonical JSON: a JSON-encoded string for string captures,
+// so the seam unquotes it back to plain text when it decodes as a string.
+type pcSourceRecord struct {
+	ScopeID       string `json:"scope_id"`
+	SourceType    string `json:"source_type"`
+	SourceID      string `json:"source_id"`
+	Content       any    `json:"content"`
+	Position      int    `json:"position"`
+	ContentDigest string `json:"content_digest"`
+}
+
+func (r pcSourceRecord) toPlatform() memory.Source {
+	content := ""
+	switch v := r.Content.(type) {
+	case string:
+		var s string
+		if err := json.Unmarshal([]byte(v), &s); err == nil {
+			content = s
+		} else {
+			content = v
+		}
+	case nil:
+	default:
+		// Canonical JSON that is not a bare string (structured captures):
+		// keep the canonical form, it is still the stored content.
+		if raw, err := json.Marshal(v); err == nil {
+			content = string(raw)
+		}
+	}
+	return memory.Source{
+		ScopeID: r.ScopeID, SourceType: r.SourceType, SourceID: r.SourceID,
+		Content: content, Position: r.Position, ContentDigest: r.ContentDigest,
+	}
+}
+
+type pcCaptureResponse struct {
+	Status   string `json:"status"`
+	Position int    `json:"position"`
+	Source   struct {
+		Name     string `json:"name"`
+		SourceID string `json:"source_id"`
+	} `json:"source"`
+}
+
+type pcSourcePage struct {
+	Items      []pcSourceRecord `json:"items"`
+	NextCursor string           `json:"next_cursor"`
+}
+
+// Contribute captures one immutable content source in the named PC scope
+// (PC POST /v1/sources/content, success_status 202). The stable source
+// identity makes an uncertain or replayed commit converge on one source
+// (PC _source_capture: "Stable identities also make an uncertain commit
+// replayable"): a 409 conflict from the upstream is treated as the
+// existing source and reported with Replayed=true, never as a duplicate.
+func (b *PCProxyBackend) Contribute(ctx context.Context, c memory.Contribution) (memory.SourceFact, error) {
+	if b.cfg.BaseURL == "" || b.cfg.Token == "" {
+		return memory.SourceFact{}, ErrBackendUnwired
+	}
+	payload := map[string]any{"scope_id": c.ScopeID, "source_id": c.SourceID, "content": c.Content}
+	if c.Metadata != nil {
+		payload["metadata"] = c.Metadata
+	}
+	status, _, raw, err := b.do(ctx, http.MethodPost, "/sources/content", payload, nil)
+	if err != nil {
+		return memory.SourceFact{}, err
+	}
+	switch {
+	case status == http.StatusAccepted || status == http.StatusCreated || status == http.StatusOK:
+		var out pcCaptureResponse
+		if err := json.Unmarshal(raw, &out); err != nil || out.Source.SourceID == "" {
+			return memory.SourceFact{}, fmt.Errorf("%w: capture response missing source identity", ErrUpstreamUnavailable)
+		}
+		return memory.SourceFact{SourceID: out.Source.SourceID, Position: out.Position}, nil
+	case status == http.StatusConflict:
+		src, rerr := b.ReadSource(ctx, c.ScopeID, c.SourceID)
+		if rerr != nil {
+			return memory.SourceFact{}, rerr
+		}
+		return memory.SourceFact{SourceID: src.SourceID, ContentDigest: src.ContentDigest,
+			Position: src.Position, Replayed: true}, nil
+	case status == http.StatusBadRequest || status == http.StatusUnprocessableEntity:
+		return memory.SourceFact{}, fmt.Errorf("%w: source capture returned %d", ErrInvalidRequest, status)
+	default:
+		return memory.SourceFact{}, fmt.Errorf("%w: source capture returned %d", ErrUpstreamUnavailable, status)
+	}
+}
+
+// sourcePageLimit and sourceScanPages bound the listing fallback of
+// ReadSource: scope source sets are small (contributions per anchor), so
+// five pages of one hundred is far beyond any realistic scope.
+const (
+	sourcePageLimit = 100
+	sourceScanPages = 5
+)
+
+// ReadSource returns one exact source record from the named PC scope. It
+// first tries the built-in "content" source type on the exact route and
+// falls back to a bounded scan of the scope's source listing when the
+// source was registered under a different type.
+func (b *PCProxyBackend) ReadSource(ctx context.Context, scope, sourceID string) (memory.Source, error) {
+	if b.cfg.BaseURL == "" || b.cfg.Token == "" {
+		return memory.Source{}, ErrBackendUnwired
+	}
+	path := "/scopes/" + url.PathEscape(scope) + "/sources/content/" + url.PathEscape(sourceID)
+	status, _, raw, err := b.do(ctx, http.MethodGet, path, nil, nil)
+	if err != nil {
+		return memory.Source{}, err
+	}
+	if status >= 200 && status < 300 {
+		var rec pcSourceRecord
+		if err := json.Unmarshal(raw, &rec); err != nil {
+			return memory.Source{}, fmt.Errorf("%w: source body", ErrUpstreamUnavailable)
+		}
+		return rec.toPlatform(), nil
+	}
+	if status != http.StatusNotFound {
+		return memory.Source{}, b.mapSourceStatus(status, "source read")
+	}
+	// The exact route with source_type "content" missed: scan the scope's
+	// sources for the id (the capture may have registered another type).
+	cursor := ""
+	for page := 0; page < sourceScanPages; page++ {
+		listPath := "/scopes/" + url.PathEscape(scope) + "/sources?limit=" +
+			strconv.Itoa(sourcePageLimit)
+		if cursor != "" {
+			listPath += "&cursor=" + url.QueryEscape(cursor)
+		}
+		lstatus, _, lraw, lerr := b.do(ctx, http.MethodGet, listPath, nil, nil)
+		if lerr != nil {
+			return memory.Source{}, lerr
+		}
+		if lstatus != http.StatusOK {
+			return memory.Source{}, b.mapSourceStatus(lstatus, "source listing")
+		}
+		var pageOut pcSourcePage
+		if err := json.Unmarshal(lraw, &pageOut); err != nil {
+			return memory.Source{}, fmt.Errorf("%w: source page body", ErrUpstreamUnavailable)
+		}
+		for _, rec := range pageOut.Items {
+			if rec.SourceID == sourceID {
+				return rec.toPlatform(), nil
+			}
+		}
+		if pageOut.NextCursor == "" {
+			break
+		}
+		cursor = pageOut.NextCursor
+	}
+	return memory.Source{}, memory.ErrNotFound
+}
+
+// mapSourceStatus maps a non-2xx source-route response onto the platform
+// error vocabulary (static: the upstream body never leaks).
+func (b *PCProxyBackend) mapSourceStatus(status int, op string) error {
+	switch {
+	case status == http.StatusBadRequest || status == http.StatusUnprocessableEntity:
+		return fmt.Errorf("%w: %s returned %d", ErrInvalidRequest, op, status)
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		return memory.ErrForbidden
+	case status == http.StatusNotFound:
+		return memory.ErrNotFound
+	case status >= 500:
+		return fmt.Errorf("%w: %s returned %d", ErrUpstreamUnavailable, op, status)
 	default:
 		return fmt.Errorf("%w: %s returned %d", ErrUpstreamUnavailable, op, status)
 	}

@@ -77,6 +77,15 @@ func (s *fakeIdemStore) GetStorageRef(context.Context, string, string, string) (
 func (s *fakeIdemStore) DeleteStorageRef(context.Context, string, string, string) error { return nil }
 func (s *fakeIdemStore) UpsertKnowledgeNode(context.Context, meta.KnowledgeNode) error  { return nil }
 func (s *fakeIdemStore) UpsertKnowledgeEdge(context.Context, meta.KnowledgeEdge) error  { return nil }
+func (s *fakeIdemStore) RecordPromotion(context.Context, meta.Promotion) (int64, error) {
+	return 0, nil
+}
+func (s *fakeIdemStore) PromotionBySource(context.Context, memory.Anchor, string) (meta.Promotion, bool, error) {
+	return meta.Promotion{}, false, nil
+}
+func (s *fakeIdemStore) ListPromotions(context.Context, memory.Anchor, int) ([]meta.Promotion, error) {
+	return nil, nil
+}
 func (s *fakeIdemStore) ListKnowledgeNodes(context.Context, memory.Anchor) ([]meta.KnowledgeNode, error) {
 	return nil, nil
 }

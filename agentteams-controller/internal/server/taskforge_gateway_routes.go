@@ -54,9 +54,8 @@ func taskForgeClaims(c *authpkg.CallerIdentity, r *http.Request, audience string
 		// permissionLevel 1 = admin). The service-side memory actor policy
 		// treats `X-Atf-Human: 1` as L1-equivalent (every anchor); an L2
 		// (level 2) or L3 (level 3) human carrying the attestation would
-		// bypass the own-human/team/project anchor policy entirely
-		// (round-725 live probe: L2 read + cross-human write on
-		// human:pc-test). Levels 2/3 flow as ordinary human actors.
+		// bypass the own-human/team/project anchor policy entirely.
+		// Levels 2/3 flow as ordinary human actors.
 		Human: c.HumanPermissionLevel == 1,
 	}
 }

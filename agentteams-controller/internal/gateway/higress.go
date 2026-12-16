@@ -574,7 +574,7 @@ func (c *HigressClient) EnsureManagedRoute(ctx context.Context, name, serviceNam
 	body := routeBody(name, nil, serviceName, port, pathPrefix)
 	// A prefix of "/" would swallow the console and other gateway paths.
 	if pathPrefix == "/" {
-		body["path"].(map[string]interface{})["matchType"] = "EXACT"
+		body["path"].(map[string]interface{})["matchType"] = "EQUAL"
 	}
 	// Host restrictions added by operators aren't part of the managed backend.
 	delete(body, "domains")

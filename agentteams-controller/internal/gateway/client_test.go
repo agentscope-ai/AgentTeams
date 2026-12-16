@@ -825,7 +825,7 @@ func TestManagedRootMatchesOnlySlash(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Fatal(err)
 		}
-		if body.Path.MatchType != "EXACT" || body.Path.MatchValue != "/" {
+		if body.Path.MatchType != "EQUAL" || body.Path.MatchValue != "/" {
 			t.Fatalf("root would capture other routes: %+v", body.Path)
 		}
 		w.WriteHeader(http.StatusCreated)

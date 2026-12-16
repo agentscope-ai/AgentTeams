@@ -57,6 +57,8 @@ var queryWhitelist = map[string]bool{
 	// 1412 §4.4 outbox cursor face: since resumes the memory
 	// event stream at the caller's last consumed seq.
 	"since": true,
+	// ATHP-MODEL model-catalog read filters (service-side exact matches).
+	"provider": true, "model": true, "templateId": true,
 }
 
 func (g *Gateway) Handler() http.Handler {
@@ -184,6 +186,7 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/ops/memory/backends", g.forward("GET", "/internal/v1/mem/ops/backends"))
 	mux.HandleFunc("GET /api/v1/ops/memory/anchors/{anchor}", g.forwardMemoryAnchor("GET", "/internal/v1/mem/ops/anchors/%s"))
 	mux.HandleFunc("POST /api/v1/ops/memory/upgrade-check", g.forward("POST", "/internal/v1/mem/ops/upgrade-check"))
+	mux.HandleFunc("GET /api/v1/model-catalog", g.forward("GET", "/internal/v1/model-catalog"))
 	mux.HandleFunc("GET /api/v1/projects/{id}/nodes", g.forward("GET", "/internal/v1/projects/%s/nodes"))
 	mux.HandleFunc("POST /api/v1/projects/{id}/nodes", g.forward("POST", "/internal/v1/projects/%s/nodes"))
 	mux.HandleFunc("DELETE /api/v1/projects/{id}/nodes/{nodeId}", g.forward("DELETE", "/internal/v1/projects/%s/nodes/%s"))

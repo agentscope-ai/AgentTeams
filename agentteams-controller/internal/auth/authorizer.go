@@ -358,6 +358,16 @@ func (a *Authorizer) authorizeHuman(caller *CallerIdentity, req AuthzRequest) er
 		}
 		return deny(caller, req)
 
+	case "model-catalog":
+		// The platform model catalog is a read-only, global capability
+		// directory; the service answers only registered catalog/template
+		// data (no per-caller model data). Every authenticated role may read
+		// it; writes remain L1 (admin/manager bypass this switch).
+		if req.Action == ActionGet || req.Action == ActionList {
+			return nil
+		}
+		return deny(caller, req)
+
 	default:
 		return deny(caller, req)
 	}
@@ -477,6 +487,14 @@ func (a *Authorizer) authorizeTeamLeader(caller *CallerIdentity, req AuthzReques
 		}
 		return deny(caller, req)
 
+	case "model-catalog":
+		// Read-only platform model catalog; every authenticated role reads
+		// the same capability directory. Writes stay L1.
+		if req.Action == ActionGet || req.Action == ActionList {
+			return nil
+		}
+		return deny(caller, req)
+
 	default:
 		return deny(caller, req)
 	}
@@ -538,6 +556,14 @@ func (a *Authorizer) authorizeWorker(caller *CallerIdentity, req AuthzRequest) e
 		// Unified knowledge scopes: a worker reads its own agent scope (the
 		// service knowledge ACL enforces ownership and hides other scopes as
 		// 404); reindex remains L1-only.
+		if req.Action == ActionGet || req.Action == ActionList {
+			return nil
+		}
+		return deny(caller, req)
+
+	case "model-catalog":
+		// Read-only platform model catalog; the service returns shared
+		// capability metadata only. Writes stay L1.
 		if req.Action == ActionGet || req.Action == ActionList {
 			return nil
 		}

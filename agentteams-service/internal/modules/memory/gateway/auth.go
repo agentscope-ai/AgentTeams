@@ -53,10 +53,13 @@ func (a Actor) IsL1() bool {
 // Allowed evaluates the actor -> anchor policy:
 //
 //   - L1 (system / manager / privileged human): every anchor;
-//   - team_leader / leader: its own team anchor and its project claim;
+//   - team_leader / leader: its own team anchor (project scope is L1-only
+//     until project membership facts are wired: the project claim is derived
+//     from the caller-supplied project_uid, so accepting it here would let
+//     any caller name a foreign project anchor);
 //   - worker: its own agent anchor only;
-//   - human: its own human anchor, and team/project anchors named by its
-//     claims (deeper membership ACL is a separate layer);
+//   - human: its own human anchor and its team claim (from the Human CR
+//     accessibleTeams); project scope is L1-only for the same reason;
 //   - anything else: denied.
 //
 // Unknown kinds and empty ids are denied. The policy is a pure function so
@@ -76,8 +79,6 @@ func (a Actor) Allowed(kind memory.Kind, id string) bool {
 		switch kind {
 		case memory.KindTeam:
 			return a.Team != "" && id == a.Team
-		case memory.KindProject:
-			return a.Project != "" && id == a.Project
 		}
 		return false
 	case "worker":
@@ -88,8 +89,6 @@ func (a Actor) Allowed(kind memory.Kind, id string) bool {
 			return id == a.ID
 		case memory.KindTeam:
 			return a.Team != "" && id == a.Team
-		case memory.KindProject:
-			return a.Project != "" && id == a.Project
 		}
 		return false
 	default:
@@ -112,13 +111,11 @@ func (a Actor) AuthorizedAnchors() (anchors []memory.Anchor, all bool) {
 	switch a.Type {
 	case "team_leader", "leader":
 		add(memory.KindTeam, a.Team)
-		add(memory.KindProject, a.Project)
 	case "worker":
 		add(memory.KindAgent, a.ID)
 	case "human":
 		add(memory.KindHuman, a.ID)
 		add(memory.KindTeam, a.Team)
-		add(memory.KindProject, a.Project)
 	}
 	return anchors, false
 }

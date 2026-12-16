@@ -107,6 +107,26 @@ func (s *fakeIdemStore) ListKnowledgeEdges(context.Context, memory.Anchor) ([]me
 	return nil, nil
 }
 
+func (s *fakeIdemStore) CreateExportJob(context.Context, memory.Anchor, string, time.Time) (int64, error) {
+	return 0, nil
+}
+
+func (s *fakeIdemStore) GetExportJob(context.Context, int64) (meta.ExportJob, error) {
+	return meta.ExportJob{}, nil
+}
+
+func (s *fakeIdemStore) PendingExportJobs(context.Context, int) ([]meta.ExportJob, error) {
+	return nil, nil
+}
+
+func (s *fakeIdemStore) ClaimExportJob(context.Context, int64, time.Time) (bool, error) {
+	return false, nil
+}
+
+func (s *fakeIdemStore) RecordExport(context.Context, meta.Export) (int64, error) {
+	return 0, nil
+}
+
 func newIdemSeamBackend(t *testing.T) (*PCProxyBackend, *fakePC, *fakeIdemStore) {
 	t.Helper()
 	pc := newFakePC()

@@ -3,8 +3,10 @@ package meta
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
@@ -501,6 +503,268 @@ func (s *MySQL) ListPromotions(ctx context.Context, a memory.Anchor, limit int) 
 		out = append(out, p)
 	}
 	return out, rows.Err()
+}
+
+// --- memory_export_jobs / memory_exports (design 1412-02 L158 + §4.1) ----
+
+const exportJobColumns = `id, anchor_type, anchor_id, format, status, object_key, sha256, error, created_at, updated_at`
+
+// CreateExportJob appends one pending job and returns its id.
+func (s *MySQL) CreateExportJob(ctx context.Context, a memory.Anchor, format string, at time.Time) (int64, error) {
+	if !a.Valid() {
+		return 0, memory.ErrInvalidAnchor
+	}
+	if format == "" {
+		return 0, errors.New("memory/meta: export job needs a format")
+	}
+	if at.IsZero() {
+		at = s.now()
+	}
+	res, err := s.DB.ExecContext(ctx, `INSERT INTO memory_export_jobs
+  (anchor_type, anchor_id, format, status, created_at, updated_at)
+  VALUES (?, ?, ?, ?, ?, ?)`,
+		string(a.Kind), a.ID, format, ExportJobStatusPending, at.UTC(), at.UTC())
+	if err != nil {
+		return 0, fmt.Errorf("memory/meta: create export job: %w", err)
+	}
+	return res.LastInsertId()
+}
+
+// GetExportJob returns the job row; sql.ErrNoRows when unknown.
+func (s *MySQL) GetExportJob(ctx context.Context, id int64) (ExportJob, error) {
+	j, err := scanExportJob(s.DB.QueryRowContext(ctx,
+		`SELECT `+exportJobColumns+` FROM memory_export_jobs WHERE id = ?`, id))
+	if err != nil {
+		return ExportJob{}, err
+	}
+	return j, nil
+}
+
+// PendingExportJobs returns the jobs still waiting for a worker, oldest
+// first (the worker processes them in id order, so jobs are FIFO per
+// insertion).
+func (s *MySQL) PendingExportJobs(ctx context.Context, limit int) ([]ExportJob, error) {
+	q := `SELECT ` + exportJobColumns + ` FROM memory_export_jobs WHERE status = ? ORDER BY id`
+	args := []any{ExportJobStatusPending}
+	if limit > 0 {
+		q += ` LIMIT ?`
+		args = append(args, limit)
+	}
+	rows, err := s.DB.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("memory/meta: pending export jobs: %w", err)
+	}
+	defer rows.Close()
+	var out []ExportJob
+	for rows.Next() {
+		j, err := scanExportJob(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, j)
+	}
+	return out, rows.Err()
+}
+
+// ClaimExportJob moves one pending job to running. claimed is false when
+// the row left the pending state first (another worker won the claim);
+// sql.ErrNoRows when the id is unknown.
+func (s *MySQL) ClaimExportJob(ctx context.Context, id int64, at time.Time) (bool, error) {
+	if at.IsZero() {
+		at = s.now()
+	}
+	res, err := s.DB.ExecContext(ctx,
+		`UPDATE memory_export_jobs SET status = ?, updated_at = ? WHERE id = ? AND status = ?`,
+		ExportJobStatusRunning, at.UTC(), id, ExportJobStatusPending)
+	if err != nil {
+		return false, fmt.Errorf("memory/meta: claim export job: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("memory/meta: claim export job: %w", err)
+	}
+	return n == 1, nil
+}
+
+// RecordExport appends one completed-export row and returns its id.
+func (s *MySQL) RecordExport(ctx context.Context, e Export) (int64, error) {
+	return recordExport(ctx, s.DB, e)
+}
+
+func recordExport(ctx context.Context, db dbtx, e Export) (int64, error) {
+	if !e.Anchor.Valid() {
+		return 0, memory.ErrInvalidAnchor
+	}
+	if e.ObjectKey == "" || e.SHA256 == "" {
+		return 0, errors.New("memory/meta: export record needs an object key and a sha256")
+	}
+	if e.CreatedAt.IsZero() {
+		e.CreatedAt = time.Now().UTC()
+	}
+	res, err := db.ExecContext(ctx, `INSERT INTO memory_exports
+  (anchor_type, anchor_id, format, object_key, sha256, created_at)
+  VALUES (?, ?, ?, ?, ?, ?)`,
+		string(e.Anchor.Kind), e.Anchor.ID, e.Format, e.ObjectKey, e.SHA256, e.CreatedAt)
+	if err != nil {
+		return 0, fmt.Errorf("memory/meta: record export: %w", err)
+	}
+	return res.LastInsertId()
+}
+
+// CompleteExportJob finishes one export job on this transaction handle:
+// the job row moves running -> done, one memory_exports row is appended,
+// the blob's storage_refs row is upserted and the memory.export.done
+// outbox event is enqueued (design L231). The update affecting zero rows
+// means the job left the running state first: ErrExportJobState, and the
+// caller rolls the whole transaction back.
+func (h *txHandle) CompleteExportJob(ctx context.Context, jobID int64, objectKey, sha256 string, sizeBytes int64, a memory.Anchor, format string, at time.Time) error {
+	if at.IsZero() {
+		at = time.Now().UTC()
+	}
+	res, err := h.tx.ExecContext(ctx, `UPDATE memory_export_jobs
+  SET status = ?, object_key = ?, sha256 = ?, updated_at = ?
+  WHERE id = ? AND status = ?`,
+		ExportJobStatusDone, objectKey, sha256, at.UTC(), jobID, ExportJobStatusRunning)
+	if err != nil {
+		return fmt.Errorf("memory/meta: complete export job: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("memory/meta: complete export job: %w", err)
+	}
+	if n == 0 {
+		return ErrExportJobState
+	}
+	if _, err := recordExport(ctx, h.tx, Export{
+		Anchor: a, Format: format, ObjectKey: objectKey, SHA256: sha256, CreatedAt: at,
+	}); err != nil {
+		return err
+	}
+	if err := upsertStorageRef(ctx, h.tx, StorageRef{
+		ObjectKey: objectKey, SHA256: sha256, SizeBytes: sizeBytes,
+		OwnerType: "export", OwnerID: strconv.FormatInt(jobID, 10), CreatedAt: at,
+	}); err != nil {
+		return err
+	}
+	_, err = enqueueEvent(ctx, h.tx, Event{
+		AggregateType: "export",
+		AggregateID:   strconv.FormatInt(jobID, 10),
+		Anchor:        a,
+		EventType:     "memory.export.done",
+		Payload:       exportDoneEventPayload(jobID, a, format, objectKey, sha256, sizeBytes, at),
+		CreatedAt:     at,
+	})
+	return err
+}
+
+// FailExportJob marks one job failed on this transaction handle (from any
+// non-terminal state) and enqueues the memory.export.failed event.
+func (h *txHandle) FailExportJob(ctx context.Context, jobID int64, errMsg string, a memory.Anchor, at time.Time) error {
+	if at.IsZero() {
+		at = time.Now().UTC()
+	}
+	res, err := h.tx.ExecContext(ctx, `UPDATE memory_export_jobs
+  SET status = ?, error = ?, updated_at = ?
+  WHERE id = ? AND status IN (?, ?)`,
+		ExportJobStatusFailed, errMsg, at.UTC(), jobID,
+		ExportJobStatusPending, ExportJobStatusRunning)
+	if err != nil {
+		return fmt.Errorf("memory/meta: fail export job: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("memory/meta: fail export job: %w", err)
+	}
+	if n == 0 {
+		// The job already reached a terminal state: nothing to record.
+		return nil
+	}
+	_, err = enqueueEvent(ctx, h.tx, Event{
+		AggregateType: "export",
+		AggregateID:   strconv.FormatInt(jobID, 10),
+		Anchor:        a,
+		EventType:     "memory.export.failed",
+		Payload:       exportFailedEventPayload(jobID, a, errMsg, at),
+		CreatedAt:     at,
+	})
+	return err
+}
+
+// exportDoneEventPayload is the compact change fact of a
+// memory.export.done event: ids, format, object pointer and content hash
+// only — never full text, never credentials (design §4.4).
+// exportDoneEventPayloadShape pins the field order (struct marshaling keeps
+// it deterministic — a map would sort keys and drift between writers).
+type exportDoneEventPayloadShape struct {
+	EventType string    `json:"event_type"`
+	JobID     int64     `json:"job_id"`
+	Anchor    string    `json:"anchor"`
+	Format    string    `json:"format"`
+	ObjectKey string    `json:"object_key"`
+	SHA256    string    `json:"sha256"`
+	SizeBytes int64     `json:"size_bytes"`
+	Timestamp time.Time `json:"timestamp"`
+}
+
+func exportDoneEventPayload(jobID int64, a memory.Anchor, format, objectKey, sha256 string, sizeBytes int64, at time.Time) string {
+	b, err := json.Marshal(exportDoneEventPayloadShape{
+		EventType: "memory.export.done", JobID: jobID, Anchor: a.String(),
+		Format: format, ObjectKey: objectKey, SHA256: sha256,
+		SizeBytes: sizeBytes, Timestamp: at,
+	})
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
+}
+
+// exportFailedEventPayload is the compact change fact of a
+// memory.export.failed event. The error text is bounded by the caller
+// (the worker passes its own error summary, never request material).
+type exportFailedEventPayloadShape struct {
+	EventType string    `json:"event_type"`
+	JobID     int64     `json:"job_id"`
+	Anchor    string    `json:"anchor"`
+	Error     string    `json:"error"`
+	Timestamp time.Time `json:"timestamp"`
+}
+
+func exportFailedEventPayload(jobID int64, a memory.Anchor, errMsg string, at time.Time) string {
+	b, err := json.Marshal(exportFailedEventPayloadShape{
+		EventType: "memory.export.failed", JobID: jobID, Anchor: a.String(),
+		Error: errMsg, Timestamp: at,
+	})
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
+}
+
+// exportJobScanner is the scan surface shared by *sql.Row and *sql.Rows.
+type exportJobScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanExportJob(row exportJobScanner) (ExportJob, error) {
+	var (
+		j          ExportJob
+		anchorType string
+		// object_key / sha256 / error are nullable in the DDL (empty for
+		// pending/failed jobs) — scanning NULL into a plain string errors,
+		// so the NULLable columns go through sql.NullString.
+		objectKey sql.NullString
+		sha       sql.NullString
+		errText   sql.NullString
+	)
+	if err := row.Scan(&j.ID, &anchorType, &j.Anchor.ID, &j.Format, &j.Status,
+		&objectKey, &sha, &errText, &j.CreatedAt, &j.UpdatedAt); err != nil {
+		return ExportJob{}, err
+	}
+	j.Anchor = memory.Anchor{Kind: memory.Kind(anchorType), ID: j.Anchor.ID}
+	j.ObjectKey = objectKey.String
+	j.SHA256 = sha.String
+	j.Error = errText.String
+	return j, nil
 }
 
 // promotionScanner is the scan surface shared by *sql.Row and *sql.Rows.

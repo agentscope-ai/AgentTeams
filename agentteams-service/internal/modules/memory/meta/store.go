@@ -83,6 +83,21 @@ type TxHandle interface {
 	UpsertKnowledgeNode(ctx context.Context, n KnowledgeNode) error
 	UpsertKnowledgeEdge(ctx context.Context, e KnowledgeEdge) error
 	RecordPromotion(ctx context.Context, p Promotion) (int64, error)
+	// CompleteExportJob finishes one export job in this transaction: the
+	// job row moves running -> done with its object key + sha256, one
+	// memory_exports row is appended, the blob's storage_refs row is
+	// upserted (owner_type=export, owner_id=job id) and the
+	// memory.export.done outbox event is enqueued. Everything commits or
+	// rolls back together (design 1412-02 L231). The update affects one
+	// row only when the job is still running; a job that already left
+	// the running state loses the race and the transaction returns
+	// ErrExportJobState so the caller can abort.
+	CompleteExportJob(ctx context.Context, jobID int64, objectKey, sha256 string, sizeBytes int64, a memory.Anchor, format string, at time.Time) error
+	// FailExportJob marks one job failed (from any non-terminal state)
+	// with its error text and enqueues the memory.export.failed event in
+	// this transaction. The job row is the failure record; the event is
+	// the delivery fact (design §4.4 event list).
+	FailExportJob(ctx context.Context, jobID int64, errMsg string, a memory.Anchor, at time.Time) error
 }
 
 // IdempotencyRecord is one memory_idempotency row: the first entry created
@@ -119,6 +134,50 @@ type Promotion struct {
 	Rationale string    `json:"rationale"`
 	CreatedAt time.Time `json:"created_at"`
 }
+
+// Export is one memory_exports row (0003-memory-exports.sql): a completed
+// export — the blob lives in the object store, this row is the audit
+// record (anchor + format + object key + content hash). It is also
+// marshaled into API bodies, so field tags render the snake_case API
+// shape.
+type Export struct {
+	ID        int64         `json:"id"`
+	Anchor    memory.Anchor `json:"anchor"`
+	Format    string        `json:"format"`
+	ObjectKey string        `json:"object_key"`
+	SHA256    string        `json:"sha256"`
+	CreatedAt time.Time     `json:"created_at"`
+}
+
+// ExportJob is one memory_export_jobs row (0008-memory-export-jobs.sql):
+// the async export state machine pending -> running -> done|failed. The
+// blob goes to the object store, never into the database (design L158);
+// when done, ObjectKey + SHA256 point at it.
+type ExportJob struct {
+	ID        int64         `json:"id"`
+	Anchor    memory.Anchor `json:"anchor"`
+	Format    string        `json:"format"`
+	Status    string        `json:"status"` // pending|running|done|failed
+	ObjectKey string        `json:"object_key"`
+	SHA256    string        `json:"sha256"`
+	Error     string        `json:"error"`
+	CreatedAt time.Time     `json:"created_at"`
+	UpdatedAt time.Time     `json:"updated_at"`
+}
+
+// ExportJobStatus constants (the status column vocabulary, 0008 DDL).
+const (
+	ExportJobStatusPending = "pending"
+	ExportJobStatusRunning = "running"
+	ExportJobStatusDone    = "done"
+	ExportJobStatusFailed  = "failed"
+)
+
+// ErrExportJobState is returned by CompleteExportJob when the job is no
+// longer running (someone else finished or failed it first): the caller
+// must roll the transaction back — the export rows for this job must not
+// commit without the job row.
+var ErrExportJobState = errors.New("memory/meta: export job is not in the running state")
 
 // Store is the MemoryMetaStore contract: transaction / outbox_* /
 // storage_ref_* / knowledge_*. The plain (non-Tx) methods each run on the
@@ -170,6 +229,24 @@ type Store interface {
 	// ListPromotions returns the anchor's promotion rows newest first;
 	// limit 0 means no limit.
 	ListPromotions(ctx context.Context, a memory.Anchor, limit int) ([]Promotion, error)
+
+	// memory_export_jobs_* (design 1412-02 L158: the job table carries the
+	// async export state; the blob itself goes to the object store, never
+	// into the database).
+	// CreateExportJob appends one pending job and returns its id.
+	CreateExportJob(ctx context.Context, a memory.Anchor, format string, at time.Time) (int64, error)
+	// GetExportJob returns the job row; sql.ErrNoRows when unknown.
+	GetExportJob(ctx context.Context, id int64) (ExportJob, error)
+	// PendingExportJobs returns the jobs still waiting for a worker,
+	// oldest first; limit 0 means no limit.
+	PendingExportJobs(ctx context.Context, limit int) ([]ExportJob, error)
+	// ClaimExportJob moves one pending job to running. claimed is false
+	// when another worker won the claim (the row left pending state);
+	// sql.ErrNoRows when the id is unknown.
+	ClaimExportJob(ctx context.Context, id int64, at time.Time) (claimed bool, err error)
+	// memory_exports_*
+	// RecordExport appends one completed-export row and returns its id.
+	RecordExport(ctx context.Context, e Export) (int64, error)
 
 	// outbox read/delivery (design 1412-02 §4.4 + L157: the worker delivers
 	// rows with published_at IS NULL; failure -> attempts++/last_error).

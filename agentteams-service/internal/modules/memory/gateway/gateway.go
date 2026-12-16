@@ -52,6 +52,13 @@ type Config struct {
 	// the events cursor (design §4.4: beyond the window -> 410, re-list).
 	// <= 0 means DefaultEventsRetentionWindow.
 	EventsRetentionWindow int64
+	// ExportJobs is the async export-job store seam (design §4.1 L196 +
+	// §4.4 L227). Nil disables the export face: POST export answers an
+	// honest 503 instead of creating jobs that can never run.
+	ExportJobs ExportJobStore
+	// Uploader writes export blobs to the object store (see export.go).
+	// Nil disables the export face the same way ExportJobs does.
+	Uploader ObjectUploader
 }
 
 // Server is the internal memory gateway.
@@ -112,6 +119,11 @@ func (s *Server) Mount(m Mounter) {
 	m.Mount("POST "+Prefix+"/anchors/{anchor}/promote", s.guard(http.HandlerFunc(s.handlePromote)))
 	// 1412 §4.4 outbox cursor face (round-729): actor-scoped event stream.
 	m.Mount("GET "+Prefix+"/events", s.guard(http.HandlerFunc(s.handleEvents)))
+	// Async export job face (design §4.1 L196 + §4.4 L227/L231): POST
+	// creates a pending job (202 + job_id); GET reads the job's state
+	// machine (pending|running|done|failed + object_key/sha256).
+	m.Mount("POST "+Prefix+"/anchors/{anchor}/export", s.guard(http.HandlerFunc(s.handleCreateExport)))
+	m.Mount("GET "+Prefix+"/exports/{job_id}", s.guard(http.HandlerFunc(s.handleGetExportJob)))
 }
 
 // --- wire shapes ----------------------------------------------------

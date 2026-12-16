@@ -282,6 +282,11 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 		reg("POST /api/v1/memory/anchors/{anchor}/promote", authpkg.ActionUpdate, "memory", nil)
 		// 1412 §4.4 outbox cursor (round-729): read-only event stream.
 		reg("GET /api/v1/memory/events", authpkg.ActionList, "memory", nil)
+		// 1412 §4.1 L196 + §4.4 L227 async export job face (round-730):
+		// POST creates a pending export job (202 + job_id); GET reads the
+		// job state (pending|running|done|failed + object_key/sha256).
+		reg("POST /api/v1/memory/anchors/{anchor}/export", authpkg.ActionCreate, "memory", nil)
+		reg("GET /api/v1/memory/exports/{job_id}", authpkg.ActionGet, "memory", nil)
 		reg("GET /api/v1/projects/{id}/nodes", authpkg.ActionGet, "project", id)
 		reg("POST /api/v1/projects/{id}/nodes", authpkg.ActionUpdate, "project", id)
 		reg("DELETE /api/v1/projects/{id}/nodes/{nodeId}", authpkg.ActionUpdate, "project", id)

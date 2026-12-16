@@ -243,6 +243,30 @@ Manager runtime 决定 Manager 镜像和运行方式。修改已有 Manager runt
 
 允许外部访问不会自动完成公网 DNS、TLS、反向代理或防火墙配置。多人或公网使用时必须配置 HTTPS，并限制 Higress Console、controller API 和存储管理接口的访问。
 
+#### 用自己的域名访问统一入口
+
+以下示例假设 AgentTeams 已启用统一入口，Caddy 与 Docker 运行在同一台主机，网关仍只绑定本机的 18080 端口。请将示例域名换成你管理的域名，先确认本机能够打开 `http://127.0.0.1:18080/dashboard/`。不要将管理端口直接开放到公网。
+
+1. 将域名解析到反向代理。允许用户通过 HTTPS 访问 443 端口。公网部署时，按 [Caddy 自动 HTTPS](https://caddyserver.com/docs/automatic-https) 的要求允许证书验证流量并持久化证书数据。只在内网使用时，可选择 [DNS-01](https://letsencrypt.org/docs/challenge-types/#dns-01-challenge) 验证并使用内网 DNS，需另配 DNS 提供商插件或使用已有证书。
+2. 将以下站点加入 Caddyfile，检查配置后重载。保留完整路径，让 Dashboard、Matrix 和 Controller 共用入口。已有证书可在站点内添加 `tls /path/fullchain.pem /path/private.key`。只允许服务账号读取私钥，不要将私钥放入聊天或仓库。
+
+```caddyfile
+teams.example.com {
+    reverse_proxy 127.0.0.1:18080
+}
+```
+
+3. 在客户端网络执行下列检查。首条应返回 Dashboard 页面，第二条应返回 Matrix 版本列表。不要跳过证书校验。若失败，核对 DNS、证书有效期、域名匹配和中间证书链。
+
+```bash
+curl -fsSL https://teams.example.com/dashboard/ -o /dev/null
+curl -fsS https://teams.example.com/_matrix/client/versions
+```
+
+4. 用浏览器访问 `https://teams.example.com/dashboard/`，原生客户端填写 `https://teams.example.com`，确认能登录、收发消息并打开安全输入卡片。需要安装器展示外部地址时，在外部入口可从主机访问后设置 `AGENTTEAMS_ENTRY_EXTERNAL_URL=https://teams.example.com`。该变量不会代办 DNS 或签发证书，也无需修改已有 Matrix 用户域。
+
+非本机 HTTP 不支持安全输入。公钥加密仍需验证公钥来源。自签证书需要客户端信任签发方，iOS 手动安装根证书后需[启用完全信任](https://support.apple.com/zh-cn/102390)，当前 Android 客户端仅信任系统证书。跨端使用建议选用系统信任的证书。
+
 ### 9. 端口和域名
 
 手动模式可以修改默认端口，还可以配置：

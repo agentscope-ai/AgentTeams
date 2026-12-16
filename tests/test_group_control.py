@@ -229,3 +229,25 @@ def test_recover_receipts_scans_only_indexed_controls():
     group.recover_receipts({"state": state, "group_control_recovery": True})
     assert ledger.pending.call_args.args[0]["state"]["pending"] == ["control"]
     assert state["pending"] == ["earlier", "control"]
+
+
+@pytest.mark.parametrize("action", ["steer", "stop"])
+def test_restarted_worker_settles_interrupted_claim_without_replaying(action):
+    agent, room, run = "@worker:test", "!room:test", "a"*32
+    start = {"process_id": "old", "runtime": "codex", "instance_id": "instance"}
+    record = {"intent": "control", "room_id": room, "event_id": "$request",
+              "execution": {"owner": start, "status": "started"},
+              "input": {"type": "com.agentteams.group_control", "sender": "@human:test",
+                        "content": {"version": 1, "action": action, "body": "supplement",
+                                    "targets": [{"agent_id": agent, "run_id": run}]}}}
+    ledger = Mock(runtime="codex")
+    ledger.group_control.return_value = {"status": "rejected", "reason": "worker_restarted"}
+    with patch("group_matrix._config", return_value={"member": {"matrixUserId": agent}}), \
+            patch.object(GroupRun, "_matrix_request", return_value={"user_id": agent}), \
+            patch("worker_matrix_raw.require_unencrypted_room"), patch.object(GroupRun, "_send") as send:
+        GroupRun.recover_pending(ledger, start, record)
+        ledger.group_control.assert_not_called()
+        assert GroupRun.recover_pending(ledger, {**start, "process_id": "new"}, record)
+        assert [c.args[1] for c in ledger.group_control.call_args_list] == ["finish", "ack"]
+        assert send.call_args.args[2]["reason"] == "worker_restarted"
+        assert send.call_args.args[2]["status"] == "rejected"

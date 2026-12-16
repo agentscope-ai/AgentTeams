@@ -16,7 +16,7 @@ ARG HIGRESS_REGISTRY=higress-registry.cn-hangzhou.cr.aliyuncs.com
 ARG AGENTTEAMS_CONTROLLER_IMAGE=agentteams/agentteams-controller:latest
 
 # ============ Stage 1: Tuwunel Matrix Server ============
-ARG TUWUNEL_IMAGE=higress-registry.cn-hangzhou.cr.aliyuncs.com/higress/tuwunel:2.0.0-agentteams
+ARG TUWUNEL_IMAGE=higress-registry.cn-hangzhou.cr.aliyuncs.com/higress/tuwunel:2.0.0-agentteams.1
 FROM ${TUWUNEL_IMAGE} AS tuwunel
 
 # ============ Stage 2: MinIO Object Storage ============

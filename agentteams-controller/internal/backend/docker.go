@@ -1029,6 +1029,20 @@ func (d *DockerBackend) inspectImage(ctx context.Context, image string) (*docker
 	return &info, nil
 }
 
+// DefaultWorkerImageID resolves the configured image before replacing a
+// container. An explicitly pinned Worker never uses this fallback.
+func (d *DockerBackend) DefaultWorkerImageID(ctx context.Context, runtime string) (string, error) {
+	image := d.HandoffTargetImage(runtime)
+	if image == "" {
+		return "", nil
+	}
+	info, err := d.ensureImage(ctx, image)
+	if err != nil {
+		return "", err
+	}
+	return info.ID, nil
+}
+
 // ensureImage returns local image metadata, pulling a missing image first.
 func (d *DockerBackend) ensureImage(ctx context.Context, image string) (*dockerImageInfo, error) {
 	info, err := d.inspectImage(ctx, image)
@@ -1097,7 +1111,7 @@ func (d *DockerBackend) startContainer(ctx context.Context, nameOrID string) err
 type dockerCreatePayload struct {
 	Image            string                  `json:"Image"`
 	Entrypoint       []string                `json:"Entrypoint,omitempty"`
-	Healthcheck      *dockerHealthcheck     `json:"Healthcheck,omitempty"`
+	Healthcheck      *dockerHealthcheck      `json:"Healthcheck,omitempty"`
 	Env              []string                `json:"Env,omitempty"`
 	WorkingDir       string                  `json:"WorkingDir,omitempty"`
 	ExposedPorts     map[string]struct{}     `json:"ExposedPorts,omitempty"`

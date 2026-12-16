@@ -23,6 +23,17 @@ class RecoveryRPCTest(unittest.TestCase):
         patch.object(rpc, 'Recovery', return_value=self.recovery,
                      digest=rpc.Recovery.digest, resume_text=rpc.Recovery.resume_text).start()
 
+    def test_history_inputs_batch_preserves_misses_and_falls_back_only_on_unavailability(self):
+        from task_recovery import RecoveryUnavailable
+        request = {"action": "matrix.inputs", "runtime": "openhuman", "keys": ["a", "b", "a"]}
+        rows = {"a": {"intent": "message"}, "b": None}
+        self.recovery.request.return_value = rows
+        self.assertEqual(rpc.execute(request), rows)
+        self.recovery.request.assert_called_once_with("GET", "runtime/matrix/events?key=a&key=b")
+        self.recovery.request.side_effect = [RecoveryUnavailable("offline"), rows["a"], None]
+        self.assertEqual(rpc.execute(request), rows)
+        self.assertEqual(self.recovery.request.call_count, 4)
+
     def test_native_group_bridge_passes_current_task_scope_and_reports_only_in_that_room(self):
         identity = {**self.identity, 'process_id': 'boot'}
         scope = {'room': '!task:d', 'task': identity}
@@ -68,6 +79,31 @@ class RecoveryRPCTest(unittest.TestCase):
         self.recovery.current.return_value = None
         with self.assertRaises(rpc.RecoveryConflict):
             rpc.execute({'action': 'current', 'identity': self.identity})
+
+    def test_native_ensure_rechecks_source_before_committing_once(self):
+        matrix = Mock()
+        source = dict(room_id="!room", event_id="$e", input={"content": {"body": "hello"}})
+        matrix.native_input.return_value = dict(input=source)
+        request = dict(action="matrix.native.ensure", runtime="deepseek-harness", event_key="key",
+                       expected=source, native_ref="s/id", native_digest="digest")
+        with patch("worker_matrix_state.WorkerMatrix", return_value=matrix):
+            matrix.native_current.side_effect = [False, True]
+            rpc.execute(request)
+            rpc.execute(request)
+            for change in [dict(room_id="other"), dict(event_id="$other"), dict(input={"content": {}})]:
+                with self.assertRaises(rpc.RecoveryConflict):
+                    rpc.execute(dict(request, expected={**source, **change}))
+        matrix.native_committed.assert_called_once_with("key", {"input": source}, "s/id", "digest")
+
+    def test_native_sync_skips_display_only_progress_before_batch(self):
+        matrix = Mock()
+        event = {"input": {"type": "m.room.message", "content": {"org.agentteams.progress_only": True}}}
+        with patch("worker_matrix_state.WorkerMatrix", return_value=matrix):
+            result = rpc.execute(dict(action="matrix.prepare", runtime="openhuman", room_id="!room:d",
+                account="@worker:d", events=[dict(event, event_id="$1"), dict(event, event_id="$2")]))
+        self.assertEqual(result, [])
+        matrix.read_batch.assert_not_called()
+        matrix.input.assert_not_called()
 
     def test_native_sync_verifies_receipts_and_preserves_accepted_input_classification(self):
         from task_coordination import IgnoredNotification, NotificationUnavailable
@@ -136,3 +172,16 @@ class RecoveryRPCTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def test_matrix_rpc_stream_isolates_requests_and_survives_conflicts():
+    import io
+    import json
+    messages = ['matrix.load', 'matrix.input', 'matrix.pending']
+    source = io.StringIO(''.join(json.dumps({'action': name}) + '\n' for name in messages))
+    output = io.StringIO()
+    with patch.object(rpc, 'execute', side_effect=[{'n': 1}, rpc.RecoveryConflict('stale'), None]) as run:
+        rpc.serve_matrix(source, output)
+    assert [call.args[0]['action'] for call in run.call_args_list] == messages
+    assert [json.loads(line) for line in output.getvalue().splitlines()] == [
+        {'value': {'n': 1}}, {'error': 'conflict', 'message': 'stale'}, {'value': None}]

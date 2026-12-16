@@ -189,14 +189,7 @@ func (a *MatrixTokenAuthenticator) getFromCache(key [32]byte) *cachedIdentity {
 	a.cacheMu.Lock()
 	defer a.cacheMu.Unlock()
 	now := time.Now()
-	if a.cleanupInterval > 0 && len(a.cache) > 0 {
-		// Opportunistic sweep of expired entries to bound memory.
-		for k, v := range a.cache {
-			if now.After(v.expiry) {
-				delete(a.cache, k)
-			}
-		}
-	}
+	// Keep the hot lookup constant-time. Inserts sweep at capacity.
 	if v, ok := a.cache[key]; ok && now.Before(v.expiry) {
 		return &v
 	}
@@ -273,6 +266,16 @@ func NewCompositeAuthenticator(authenticators ...Authenticator) *CompositeAuthen
 
 // Authenticate tries each underlying authenticator until one succeeds.
 func (c *CompositeAuthenticator) Authenticate(ctx context.Context, token string) (*CallerIdentity, error) {
+	// Only a previously verified Matrix identity can skip the SA probe.
+	// Resolve current permissions even on a cache hit.
+	if len(c.authenticators) == 2 {
+		_, sa := c.authenticators[0].(*TokenReviewAuthenticator)
+		if matrix, ok := c.authenticators[1].(*MatrixTokenAuthenticator); sa && ok {
+			if cached := matrix.getFromCache(sha256.Sum256([]byte(token))); cached != nil {
+				return matrix.resolveHuman(ctx, cached.userID)
+			}
+		}
+	}
 	var lastErr error
 	for _, a := range c.authenticators {
 		if a == nil {

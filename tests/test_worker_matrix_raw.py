@@ -518,3 +518,48 @@ def test_retired_room_turn_requires_matching_original_content_and_current_admiss
     page["events_before"] = [{**reply, "event_id": "$unconfirmed"}]
     client.request.side_effect = [page]
     assert history() == []
+
+
+def test_batch_does_not_fetch_progress_or_rows_behind_anchor():
+    from worker_matrix_raw import RawWorkerSync
+    from worker_matrix_state import matrix_event_key
+
+    matrix = Mock(batch_enabled=True)
+    client = Mock()
+    client.request.side_effect = HTTPError("https://hs", 404, "missing", {}, io.BytesIO(b'{"errcode":"M_NOT_FOUND"}'))
+    consumer = RawWorkerSync(matrix, client, "@w:hs", Mock(return_value=None), Mock())
+    msg = {"type": "m.room.message", "sender": "@u:hs"}
+    progress = {"org.agentteams.progress_only": True}
+    rows = [{**msg, "event_id": "$step", "content": progress},
+            {**msg, "event_id": "$ctrl", "content": {**progress, "com.agentteams.control": {}}},
+            {**msg, "event_id": "$stop", "content": progress},
+            {**msg, "event_id": "$older", "content": {"body": "old"}}]
+    keys = []
+    matrix.read_batch.side_effect = lambda batch: keys.extend(batch) or dict.fromkeys(keys)
+    consumer.inputs("!r:hs", rows, until="$stop")
+    assert keys == [matrix_event_key("!r:hs", "$ctrl")]
+
+
+def test_room_history_batches_inputs_without_looking_past_ten_messages():
+    from worker_matrix_raw import raw_room_history
+    from worker_matrix_state import WorkerMatrix, matrix_event_key
+
+    room = "!team:hs"
+    events = [{"event_id": f"${i}", "sender": "@a:hs", "type": "m.room.message",
+               "content": {"msgtype": "m.text", "body": str(i)}} for i in range(13)]
+    records = {matrix_event_key(room, e["event_id"]): {
+        "intent": "message", "room_id": room, "event_id": e["event_id"], "input": e} for e in events}
+    events.insert(0, {**events[0], "event_id": "$progress",
+                      "content": {**events[0]["content"], "org.agentteams.progress_only": True}})
+    client = Mock()
+    client.request.return_value = {"event": {"event_id": "$now"}, "events_before": events, "start": "older"}
+    recovery = Mock()
+    def read(method, path):
+        keys = parse_qs(urlsplit(path).query)["key"]
+        return {k: records[k] for k in keys}
+    recovery.request.side_effect = read
+    matrix = WorkerMatrix("codex", recovery=recovery)
+    matrix.batch_enabled = True
+    history = raw_room_history(client, matrix, "@worker:hs", room, "$now", lambda *_: True)
+    assert [row["text"] for row in history] == [str(i) for i in reversed(range(10))]
+    assert recovery.request.call_count == client.request.call_count == 1

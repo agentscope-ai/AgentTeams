@@ -33,7 +33,7 @@ const (
 const DefaultAudience = "agentteams-controller"
 
 const (
-	defaultCacheTTL        = 5 * time.Minute
+	defaultCacheTTL        = time.Minute
 	defaultCacheMax        = 1000
 	defaultCleanupInterval = 1 * time.Minute
 )
@@ -58,7 +58,8 @@ type CallerIdentity struct {
 	// reads only: mutation paths keep the strict team-scope predicate,
 	// which L3 humans (no teams) fail — Q2: L3 is read-only.
 	AccessibleWorkers       []string
-	WorkerName              string // equals Username when Role is worker or team-leader
+	WorkerName              string // effective storage name after enrichment
+	WorkerResourceVersion   string `json:"-"` // populated only from the Worker informer
 	ServiceAccountNamespace string // namespace parsed from TokenReview username
 	ServiceAccountName      string // service account parsed from TokenReview username
 }

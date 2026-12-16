@@ -294,6 +294,7 @@ func resolvePreviousMemberBackend(ctx context.Context, registry *backend.Registr
 // invoke. Both WorkerReconciler and TeamReconciler build a MemberDeps once
 // and pass it through each phase.
 type MemberDeps struct {
+	RuntimeStore                *service.WorkerRuntimeStore
 	ObservabilityReader         client.Reader
 	Provisioner                 service.WorkerProvisioner
 	Deployer                    service.WorkerDeployer
@@ -682,6 +683,28 @@ func ensureMemberContainerPresent(ctx context.Context, d MemberDeps, m MemberCon
 	// adopt the desired hash while still dispatching tools with the old role.
 	if role := m.collaborationRole().String(); role != "" && result.AgentRole != "" {
 		specChanged = specChanged || result.AgentRole != role || result.TeamName != m.TeamName
+	}
+	// The installer changes Docker defaults without editing Worker.spec.
+	// Compare the running digest so pinned images and tag aliases are stable.
+	_, worker := m.Owner.(*v1beta1.Worker)
+	if resolver, ok := wb.(interface {
+		DefaultWorkerImageID(context.Context, string) (string, error)
+	}); ok && worker && m.Spec.Image == "" && result.ImageID != "" && result.Status != backend.StatusNotFound {
+		runtime := backend.ResolveRuntime(m.Spec.Runtime, d.DefaultRuntime)
+		id, err := resolver.DefaultWorkerImageID(ctx, runtime)
+		if err != nil {
+			return reconcile.Result{}, fmt.Errorf("prepare default Worker image: %w", err)
+		}
+		if id != "" && id != result.ImageID {
+			if d.RuntimeStore != nil && result.Status != backend.StatusStopped {
+				busy, err := workerImageUpgradeBusy(ctx, d.RuntimeStore, m.RuntimeName)
+				if err != nil || busy {
+					state.Message = "Waiting for pending Worker activity before image upgrade"
+					return reconcile.Result{RequeueAfter: reconcileRetryDelay}, err
+				}
+			}
+			specChanged = true
+		}
 	}
 	if specChanged && result.Status != backend.StatusNotFound {
 		if _, err := backend.WorkspacePromptTargetImage(ctx, wb, m.Owner, backend.ResolveRuntime(m.Spec.Runtime, d.DefaultRuntime), m.Spec.Image); err != nil {
@@ -2313,4 +2336,27 @@ func ReconcileMemberDelete(ctx context.Context, d MemberDeps, m MemberContext) e
 		}
 	}
 	return nil
+}
+
+// Only inspect pending inputs after detecting an actual image change.
+// Context retained for future turns does not mean a Worker is busy.
+func workerImageUpgradeBusy(ctx context.Context, store *service.WorkerRuntimeStore, name string) (bool, error) {
+	matrix := service.WorkerMatrixStore{Storage: store.Storage}
+	state, _, err := matrix.Load(ctx, name)
+	if err != nil {
+		return false, err
+	}
+	if len(state.GroupControls) > 0 {
+		return true, nil
+	}
+	for _, key := range state.Pending {
+		input, _, err := matrix.InputSnapshot(ctx, name, key)
+		if err != nil {
+			return false, err
+		}
+		if input.Intent == "message" || (input.Work != nil && input.NativeCommit == nil) {
+			return true, nil
+		}
+	}
+	return false, nil
 }

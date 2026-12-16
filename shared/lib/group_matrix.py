@@ -162,7 +162,10 @@ class GroupRun:
     @classmethod
     def recover_pending(cls, ledger, start, record, *, direct=False):
         source, saved = record["input"], record.get("execution") or {}
-        if record["intent"] != "control" or saved.get("status") == "started" or (direct and record.get("native_commit")):
+        interrupted = saved.get("status") == "started"
+        if record["intent"] != "control" or (direct and record.get("native_commit")):
+            return
+        if interrupted and (direct or not saved.get("owner") or saved["owner"] == start):
             return
         if not direct and source["type"] != GROUP_CONTROL_EVENT:
             return
@@ -201,6 +204,10 @@ class GroupRun:
                     return
                 action = "queue_ended" if queue else "reject_ended"
                 saved = ledger.group_control(key, action, run_id=target["run_id"])
+            if interrupted:
+                # No durable outcome survived. Never replay a possibly applied
+                # action against a replacement turn.
+                saved = ledger.group_control(key, "finish", status="rejected", reason="worker_restarted")
             if saved.get("status") == "queued":
                 return True
             return group._ack({**target, "key": key, "event_id": record["event_id"]}, saved)

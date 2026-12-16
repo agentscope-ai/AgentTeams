@@ -3,6 +3,7 @@ import asyncio
 import hashlib
 import json
 import logging
+from itertools import islice
 from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
 
@@ -107,12 +108,9 @@ def _history_events(client, room_path, room, source):
         events, token = page["chunk"], page.get("end")
 
 
-def raw_room_history(client, matrix, account, room, source, admit):
-    """Read earlier authorized room messages for a new native session without dispatching them."""
+def _history_candidates(client, room_path, account, room, source):
     from worker_matrix_state import matrix_event_key
 
-    room_path = "/_matrix/client/v3/rooms/" + quote(room, safe="")
-    earlier, history, edits = {}, {}, {}
     for event, originals in _history_events(client, room_path, room, source):
         content = event.get("content") or {}
         event_id, sender, text = event.get("event_id"), event.get("sender"), content.get("body")
@@ -122,10 +120,35 @@ def raw_room_history(client, matrix, account, room, source, admit):
                 or not isinstance(text, str) or not text.strip()):
             continue
         relation = content.get("m.relates_to") or {}
-        if not isinstance(relation, dict) or event_id in history:
+        if not isinstance(relation, dict):
             continue
         parent = relation.get("m.in_reply_to", {}).get("event_id") if sender == account else event_id
-        prior = matrix.input(matrix_event_key(room, parent)) if parent else None
+        if parent:
+            yield event, originals, parent, matrix_event_key(room, parent)
+
+
+def _history_inputs(matrix, candidates, history):
+    # Keep page retrieval lazy when the requested number of authorized rows is reached.
+    batch = getattr(matrix, "batch_enabled", False) is True
+    while len(history) < _ROOM_HISTORY_LIMIT:
+        rows = list(islice(candidates, _ROOM_HISTORY_LIMIT - len(history) if batch else 1))
+        if not rows:
+            return
+        cached = matrix.read_batch(key for _, _, _, key in rows) if batch else {}
+        for event, originals, parent, key in rows:
+            if event["event_id"] not in history:
+                yield event, originals, parent, cached[key] if key in cached else matrix.input(key)
+
+
+def raw_room_history(client, matrix, account, room, source, admit):
+    """Read earlier authorized room messages for a new native session without dispatching them."""
+    room_path = "/_matrix/client/v3/rooms/" + quote(room, safe="")
+    earlier, history, edits = {}, {}, {}
+    candidates = _history_candidates(client, room_path, account, room, source)
+    for event, originals, parent, prior in _history_inputs(matrix, candidates, history):
+        event_id, sender = event["event_id"], event["sender"]
+        content = event["content"]
+        text, relation = content["body"], content.get("m.relates_to") or {}
         if not prior or prior.get("intent") != "message" or prior.get("room_id") != room or prior.get("event_id") != parent:
             continue
         if sender == account:
@@ -266,13 +289,18 @@ class RawWorkerSync:
     def inputs(self, room, events, until=None, *, quarantine=None):
         from leader_room_input import is_automatic_delegation_return
         from runtime_control import GROUP_CONTROL_EVENT
-        from worker_matrix_state import matrix_event_key
+        from worker_matrix_state import display_only_progress, matrix_event_key
 
         inputs = []
         cached = {}
         if getattr(self.matrix, "batch_enabled", False) is True:
-            cached = self.matrix.read_batch(matrix_event_key(room, e["event_id"]) for e in events
-                                            if e.get("event_id") and e.get("type") in self.event_types)
+            keys = []
+            for event in events:
+                if event.get("event_id") and event.get("type") in self.event_types and not display_only_progress(event):
+                    keys.append(matrix_event_key(room, event["event_id"]))
+                if until and event.get("event_id") == until:
+                    break
+            cached = self.matrix.read_batch(keys)
         for event in events:
             if event.get("room_id", room) != room:
                 raise RecoveryConflict("Matrix returned an event for a different room")
@@ -290,9 +318,7 @@ class RawWorkerSync:
                     raise RecoveryConflict("Malformed Matrix input")
                 quarantine.append(intake_quarantine_entry(room, event, "malformed_message"))
                 continue
-            if (kind == "m.room.message" and content.get("org.agentteams.progress_only") is True
-                    and not {"org.agentteams.coordination", "com.agentteams.control",
-                             "com.agentteams.answer", "m.new_content"}.intersection(content)):
+            if display_only_progress(event):
                 if event_id == until:
                     break
                 continue

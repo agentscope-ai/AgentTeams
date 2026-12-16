@@ -43,6 +43,15 @@ def dispatch_input(record):
     return {**record, "input": {**source, "type": "m.room.message", "content": content}}
 
 
+def display_only_progress(event):
+    """Skip presentation events, never controls, coordination, answers or edits."""
+    content = event.get("content")
+    return (event.get("type") == "m.room.message" and isinstance(content, dict)
+            and content.get("org.agentteams.progress_only") is True
+            and not {"org.agentteams.coordination", "com.agentteams.control",
+                     "com.agentteams.answer", "m.new_content"}.intersection(content))
+
+
 class WorkerMatrix:
     def __init__(self, runtime, *, recovery=None, device_delivery=False):
         self.batch_enabled = False

@@ -14,7 +14,7 @@ import (
 )
 
 func (h *WorkerMatrixHandler) GetGroupRun(w http.ResponseWriter, r *http.Request) {
-	name, _, _, _, ok := h.identity(w, r)
+	name, ok := h.readName(w, r)
 	if !ok {
 		return
 	}
@@ -143,7 +143,9 @@ func (h *WorkerMatrixHandler) UpdateGroupControl(w http.ResponseWriter, r *http.
 		action, _ := input.Input.Content["action"].(string)
 		valid := request.Status == "rejected" || request.Status == "accepted" && action == "steer" ||
 			request.Status == "stopped" && action == "stop"
-		if control.Owner != start || !valid ||
+		// The registered replacement may settle a claim. A repeated claim
+		// still cannot apply the native action twice.
+		if !valid ||
 			(control.Status != "started" && (control.Status != request.Status || control.Reason != request.Reason)) {
 			writeError(w, 409, "group control result does not match its claim")
 			return

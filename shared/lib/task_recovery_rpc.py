@@ -128,15 +128,16 @@ def execute(request):
             return matrix.consumer(request['snapshot'], account=request['account'],
                                    device=request.get('device', ''), format=request['format'])
         if action == 'matrix.prepare':
-            from worker_matrix_state import matrix_event_key
+            from worker_matrix_state import display_only_progress, matrix_event_key
             from leader_room_input import is_automatic_delegation_return
             from task_coordination import IgnoredNotification, notification
             room = request['room_id']
             result = []
-            keys = [matrix_event_key(room, item['event_id']) for item in request['events']
+            events = [item for item in request['events'] if not display_only_progress(item['input'])]
+            keys = [matrix_event_key(room, item['event_id']) for item in events
                     if item['input']['type'] != 'com.agentteams.group_control']
             cached = matrix.read_batch(keys, enabled=True) if len(keys) > 1 else {}
-            for item in request['events']:
+            for item in events:
                 event_id, source = item['event_id'], item['input']
                 if source['type'] == 'com.agentteams.group_control':
                     prepared = matrix.prepare_group_input(room, request['account'], {**source, 'event_id': event_id})
@@ -180,6 +181,10 @@ def execute(request):
             return matrix.observe_sync(request['snapshot'], request['consumer'], request['timelines'])
         if action == 'matrix.pending':
             return matrix.pending({**request['snapshot'], 'input_batch': True})
+        if action == 'matrix.inputs':
+            keys = list(dict.fromkeys(request['keys']))
+            rows = matrix.read_batch(keys, enabled=True)
+            return {key: rows[key] if key in rows else matrix.input(key) for key in keys}
         if action == 'matrix.input':
             record = matrix.input(request['event_key'])
             if request.get('dispatch'):
@@ -190,6 +195,17 @@ def execute(request):
             return matrix.backfill(request['snapshot'], request['page'])
         if action == 'matrix.native.get':
             return matrix.native_input(request['event_key'])
+        if action == 'matrix.native.ensure':
+            key, expected = request['event_key'], request['expected']
+            snapshot = matrix.native_input(key)
+            source = snapshot['input']
+            if (source['room_id'] != expected['room_id'] or source['event_id'] != expected['event_id']
+                    or json.dumps(source['input'], sort_keys=True) != json.dumps(expected['input'], sort_keys=True)):
+                raise RecoveryConflict('Matrix source changed during native persistence')
+            ref, digest = request['native_ref'], request['native_digest']
+            if not matrix.native_current(snapshot, ref, digest):
+                matrix.native_committed(key, snapshot, ref, digest)
+            return True
         if action == 'matrix.native.commit':
             return matrix.native_committed(request['event_key'], request['snapshot'], request['native_ref'], request['native_digest'])
         if action == 'matrix.native.current':
@@ -287,15 +303,34 @@ def execute(request):
     raise ValueError('Unsupported recovery action')
 
 
-if __name__ == '__main__':
+def _response(data, *, matrix_only=False):
     try:
-        print(json.dumps({'value': execute(json.load(sys.stdin))}))
+        request = json.loads(data)
+        if matrix_only and not (isinstance(request, dict) and str(request.get('action')).startswith('matrix.')):
+            raise ValueError('Expected Matrix action')
+        return {'value': execute(request)}, 0
     except RecoveryConflict as error:
-        print(json.dumps({'error': 'conflict', 'message': str(error)}))
-        sys.exit(3)
+        return {'error': 'conflict', 'message': str(error)}, 3
     except RecoveryUnavailable as error:
-        print(json.dumps({'error': 'unavailable', 'message': str(error)}))
-        sys.exit(4)
+        return {'error': 'unavailable', 'message': str(error)}, 4
     except (KeyError, TypeError, ValueError):
-        print(json.dumps({'error': 'invalid_request'}))
-        sys.exit(2)
+        return {'error': 'invalid_request'}, 2
+
+
+def serve_matrix(source, output):
+    # Each frame constructs fresh Recovery and WorkerMatrix objects. Only
+    # imports and interpreter startup are shared between calls.
+    from contextlib import redirect_stdout
+    for line in source:
+        with redirect_stdout(sys.stderr):
+            result, _ = _response(line, matrix_only=True)
+        print(json.dumps(result), file=output, flush=True)
+
+
+if __name__ == '__main__':
+    if sys.argv[1:] == ['--matrix-stream']:
+        serve_matrix(sys.stdin, sys.stdout)
+    else:
+        result, code = _response(sys.stdin.read())
+        print(json.dumps(result))
+        sys.exit(code)

@@ -130,7 +130,7 @@ if [ "$SKIP_BUILD" = "0" ]; then
     PRELOAD_IMAGES=(
         "higress-registry.cn-hangzhou.cr.aliyuncs.com/higress/minio:20260216"
         "higress-registry.cn-hangzhou.cr.aliyuncs.com/higress/mc:20260216"
-        "higress-registry.cn-hangzhou.cr.aliyuncs.com/higress/tuwunel:20260216"
+        "higress-registry.cn-hangzhou.cr.aliyuncs.com/higress/tuwunel:2.0.0-agentteams.1"
         "higress-registry.cn-hangzhou.cr.aliyuncs.com/higress/element-web:20260216"
         "higress-registry.cn-hangzhou.cr.aliyuncs.com/higress/console:2.2.0"
         "higress-registry.cn-hangzhou.cr.aliyuncs.com/higress/higress:2.2.0"

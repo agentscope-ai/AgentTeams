@@ -61,6 +61,7 @@ func (e *CREnricher) EnrichIdentity(ctx context.Context, identity *CallerIdentit
 	case err == nil:
 		runtimeName := worker.Spec.EffectiveWorkerName(worker.Name)
 		identity.WorkerName = runtimeName
+		identity.WorkerResourceVersion = worker.ResourceVersion
 		team, role, ok, lerr := e.lookupTeamWorkerMember(ctx, identity.Username)
 		if lerr != nil {
 			return fmt.Errorf("enrich identity: lookup worker member %q: %w", identity.Username, lerr)

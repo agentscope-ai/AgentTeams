@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"testing"
+	"time"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -239,5 +240,63 @@ func TestWorkerReadable_NonL3Unchanged(t *testing.T) {
 	}
 	if leader.WorkerReadable("beta-team", "beta-dev") {
 		t.Fatal("leader cross-team worker: WorkerReadable = true, want false")
+	}
+}
+
+func TestTokenReviewCacheMinute(t *testing.T) {
+	client := fakeclient.NewSimpleClientset()
+	client.PrependReactor("create", "tokenreviews", func(action ktesting.Action) (bool, runtime.Object, error) {
+		review := action.(ktesting.CreateAction).GetObject().(*authenticationv1.TokenReview)
+		review.Status.Authenticated = true
+		review.Status.User.Username = "system:serviceaccount:agentteams:agentteams-worker-alice"
+		return true, review, nil
+	})
+	auth := NewTokenReviewAuthenticator(client, DefaultAudience, DefaultResourcePrefix)
+	if auth.cacheTTL != time.Minute {
+		t.Errorf("token cache TTL = %v, want one minute", auth.cacheTTL)
+	}
+	for _, token := range []string{"one", "one", "two"} {
+		if _, err := auth.Authenticate(t.Context(), token); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(client.Actions()) != 2 {
+		t.Fatal("expected one TokenReview per distinct token")
+	}
+	auth.InvalidateCache()
+	if _, err := auth.Authenticate(t.Context(), "one"); err != nil || len(client.Actions()) != 3 {
+		t.Fatalf("expected another TokenReview after invalidation, err=%v", err)
+	}
+}
+
+func TestCompositeReusesVerifiedMatrixTokenOnly(t *testing.T) {
+	client := fakeclient.NewSimpleClientset()
+	client.PrependReactor("create", "tokenreviews", func(ktesting.Action) (bool, runtime.Object, error) {
+		return true, &authenticationv1.TokenReview{}, nil
+	})
+	sa := NewTokenReviewAuthenticator(client, DefaultAudience, DefaultResourcePrefix)
+	human := newHuman("alice", "alice", 2, "market-team")
+	matrix, who := newMatrixAuthTest(t, human)
+	who.userID = "@alice:matrix.local"
+	auth := NewCompositeAuthenticator(sa, matrix)
+	if _, err := auth.Authenticate(t.Context(), "matrix"); err != nil {
+		t.Fatal(err)
+	}
+	if err := matrix.k8s.Delete(t.Context(), human); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := auth.Authenticate(t.Context(), "matrix"); err == nil {
+		t.Error("deleted human retained access")
+	}
+	if got := len(client.Actions()); got != 1 {
+		t.Errorf("verified Matrix token caused %d TokenReviews, want 1", got)
+	}
+	for range 2 {
+		if _, err := auth.Authenticate(t.Context(), "unknown"); err == nil {
+			t.Fatal("unexpected success")
+		}
+	}
+	if got := len(client.Actions()); got != 3 {
+		t.Errorf("failed authentication must be retried, got %d reviews", got)
 	}
 }

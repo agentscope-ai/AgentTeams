@@ -243,6 +243,30 @@ The administrator credentials sign in to Matrix/Element and may also be used for
 
 Allowing external access does not configure public DNS, TLS, a reverse proxy, or firewall rules. Use HTTPS for multi-user or public access, and restrict access to Higress Console, the controller API, and storage administration endpoints.
 
+#### Use your own domain for the unified entry
+
+Run Caddy on the Docker host with the unified gateway bound to loopback. Verify `http://127.0.0.1:18080/dashboard/` first. Replace the example domain with one you control and keep management ports private.
+
+1. Point DNS at the proxy and allow HTTPS on port 443. For public sites, enable validation traffic and persist certificate data as described in [Caddy automatic HTTPS](https://caddyserver.com/docs/automatic-https). Internal sites can use split DNS with [DNS-01](https://letsencrypt.org/docs/challenge-types/#dns-01-challenge) and a DNS provider plugin, or an existing certificate.
+2. Add this site to the Caddyfile, validate and reload. Preserve all paths for Dashboard, Matrix and Controller. To use an existing certificate add `tls /path/fullchain.pem /path/private.key` inside the site. Restrict private key access to the service account.
+
+```caddyfile
+teams.example.com {
+    reverse_proxy 127.0.0.1:18080
+}
+```
+
+3. From the client network, verify the page and Matrix versions without disabling certificate validation. Check DNS, expiration, hostname and intermediate certificates on failure.
+
+```bash
+curl -fsSL https://teams.example.com/dashboard/ -o /dev/null
+curl -fsS https://teams.example.com/_matrix/client/versions
+```
+
+4. Open `https://teams.example.com/dashboard/` or enter `https://teams.example.com` in native clients. Verify login, messaging and a secure input card. Once reachable from the host, set `AGENTTEAMS_ENTRY_EXTERNAL_URL=https://teams.example.com` if you want the installer to display it. This variable does not provision DNS or certificates. Keep your existing Matrix identity domain.
+
+Secure input requires HTTPS outside loopback because the encryption key source must be authenticated. Private certificates require trusted roots. [Enable trust on iOS](https://support.apple.com/en-us/102390) after manually installing a root. The Android client trusts only system roots. Use a system-trusted certificate for cross-platform access.
+
 ### 9. Ports and domains
 
 Manual Setup lets you change the default ports and configure:

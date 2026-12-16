@@ -150,6 +150,12 @@ func TestGroupControlSettlementDoesNotReplayTheNativeAction(t *testing.T) {
 	if call("claim", "")["apply"] != true || call("claim", "")["apply"] != false {
 		t.Fatal("repeated requests must claim the native operation once")
 	}
+	// A replacement can settle an existing claim without applying it twice.
+	_, etag, _ = f.h.store.Load(t.Context(), "runtime-alice")
+	f.start.InstanceID, f.start.ProcessID = "actual/replacement", "replacement"
+	if _, _, err := f.h.store.Start(t.Context(), "runtime-alice", f.start, etag); err != nil {
+		t.Fatal(err)
+	}
 	call("finish", "accepted")
 	if call("claim", "")["status"] != "accepted" {
 		t.Fatal("retry must recover the durable result")

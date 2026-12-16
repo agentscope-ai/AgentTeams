@@ -570,6 +570,13 @@ func (s *DBSource) RunPCIndexer(ctx context.Context, interval time.Duration, log
 			log.Info("knowledge PC index refreshed", "scopes", len(seen))
 		}
 	}
+	// The service starts the PC module in the same process; give its UDS a
+	// head start so the first projection does not race module readiness.
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(15 * time.Second):
+	}
 	run()
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()

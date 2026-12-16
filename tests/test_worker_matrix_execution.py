@@ -285,3 +285,21 @@ def test_three_confirmed_tool_failures_allow_an_alternative_without_task_escalat
             assert saved['execution']['state'] == 'active'
         matrix.message_begin_tools(identity(), [{'id':'alternative','name':'mcp__other__search','arguments':{}}])
     assert all('/submit' not in call.args[1] for call in recovery.request.call_args_list)
+
+@pytest.mark.parametrize("runtime", ["hermes", "qwenpaw", "claudecode", "codex", "deepseek-harness", "openhuman"])
+def test_recovery_failure_reports_only_actionable_message_errors(runtime):
+    recovery = Mock(process="current-process")
+    matrix = WorkerMatrix(runtime, recovery=recovery)
+    for mode in ("done","verify","backfill","deliver","resume"):
+        view = dict(entry(), runtime=runtime, recovery=mode)
+        recovery.request.reset_mock()
+        recovery.request.side_effect = [view, {"recovery":"done"}]
+        matrix.message_recovery_failed("event-key")
+        if mode in {"resume","deliver"}:
+            assert recovery.request.call_count == 2
+            method, path, body, etag = recovery.request.call_args.args
+            assert method == "POST" and body["action"] == "recovery_failed" and etag == "current-etag"
+        else:
+            assert recovery.request.call_count == 1
+    recovery.request.side_effect = RecoveryUnavailable("offline")
+    matrix.message_recovery_failed("event-key")

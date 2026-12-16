@@ -251,3 +251,14 @@ def test_restarted_worker_settles_interrupted_claim_without_replaying(action):
         assert [c.args[1] for c in ledger.group_control.call_args_list] == ["finish", "ack"]
         assert send.call_args.args[2]["reason"] == "worker_restarted"
         assert send.call_args.args[2]["status"] == "rejected"
+
+
+@pytest.mark.parametrize("status,version", [("accepted", True), ("rejected", True), ("accepted", False)])
+def test_only_confirmed_task_steer_carries_identity_to_supported_controller(status, version):
+    ledger = Mock()
+    ledger.group_control.return_value = {"status": status, "acked": True}
+    task = {"task_id": "exec-y", "team_id": "team", "spec": "private task content"}
+    run = GroupRun("codex", {"room": "!r", "task": task, "task_supplements": version}, ledger=ledger)
+    run.settle({"key": "event"}, status)
+    fields = {"task_id": "exec-y", "team_id": "team"} if version and status == "accepted" else {}
+    ledger.group_control.assert_called_once_with("event", "finish", status=status, reason="", **fields)

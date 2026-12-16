@@ -264,6 +264,17 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 		reg("GET /api/v1/knowledge/{scope}/content", authpkg.ActionGet, "knowledge", nil)
 		reg("GET /api/v1/knowledge/{scope}/search", authpkg.ActionGet, "knowledge", nil)
 		reg("POST /api/v1/knowledge/{scope}/reindex", authpkg.ActionUpdate, "knowledge", nil)
+		// Memory API (W1): the service memory gateway enforces actor→anchor
+		// policy; the controller gate admits the authenticated role and
+		// forwards the claims to the service unchanged.
+		reg("GET /api/v1/memory/anchors", authpkg.ActionList, "memory", nil)
+		reg("GET /api/v1/memory/backend", authpkg.ActionGet, "memory", nil)
+		reg("POST /api/v1/memory/anchors/{anchor}/entries", authpkg.ActionCreate, "memory", nil)
+		reg("GET /api/v1/memory/anchors/{anchor}/entries", authpkg.ActionList, "memory", nil)
+		reg("PUT /api/v1/memory/anchors/{anchor}/entries/{id}", authpkg.ActionUpdate, "memory", nil)
+		reg("DELETE /api/v1/memory/anchors/{anchor}/entries/{id}", authpkg.ActionDelete, "memory", nil)
+		reg("POST /api/v1/memory/anchors/{anchor}/entries/{id}/restore", authpkg.ActionUpdate, "memory", nil)
+		reg("GET /api/v1/memory/anchors/{anchor}/export", authpkg.ActionGet, "memory", nil)
 		reg("GET /api/v1/projects/{id}/nodes", authpkg.ActionGet, "project", id)
 		reg("POST /api/v1/projects/{id}/nodes", authpkg.ActionUpdate, "project", id)
 		reg("DELETE /api/v1/projects/{id}/nodes/{nodeId}", authpkg.ActionUpdate, "project", id)

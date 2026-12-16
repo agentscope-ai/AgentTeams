@@ -183,6 +183,13 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 		// both read-only; the service enforces actor→anchor policy.
 		reg("GET /api/v1/memory/anchors/{anchor}/entries/{id}", authpkg.ActionGet, "memory", nil)
 		reg("GET /api/v1/memory/anchors/{anchor}/search", authpkg.ActionList, "memory", nil)
+		// 1412 §4.3 Ops face (round-732): L1-only deployment/status routes
+		// (backend version/capabilities/health + per-anchor last export and
+		// stale). The controller gate is the generic memory Get/List; the
+		// SERVICE enforces L1-only (non-L1 -> 403 forbidden), same
+		// treatment as knowledge reindex.
+		reg("GET /api/v1/ops/memory/backends", authpkg.ActionGet, "memory", nil)
+		reg("GET /api/v1/ops/memory/anchors/{anchor}", authpkg.ActionGet, "memory", nil)
 		reg("GET /api/v1/projects/{id}/nodes", authpkg.ActionGet, "project", id)
 		reg("POST /api/v1/projects/{id}/nodes", authpkg.ActionUpdate, "project", id)
 		reg("DELETE /api/v1/projects/{id}/nodes/{nodeId}", authpkg.ActionUpdate, "project", id)

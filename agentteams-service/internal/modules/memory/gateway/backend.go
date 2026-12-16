@@ -44,6 +44,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -74,6 +76,34 @@ type BackendStatus struct {
 	Reachable  bool   `json:"reachable"`
 	Writable   bool   `json:"writable"`
 	Detail     string `json:"detail,omitempty"`
+}
+
+// ModuleInfo is the deployment fact set of the PowerContext module, read
+// from the module directory's manifest.json (schema 1: id/version/source/
+// protocol_version/db_schema/kind/transport/entrypoint/capabilities/
+// endpoints). It answers the design §4.3 "version" field of the ops
+// backends route: the version of the PC module this service talks to.
+// Fields stay raw strings — the service never interprets them.
+type ModuleInfo struct {
+	ID              string `json:"id"`
+	Version         string `json:"version"`
+	SourceCommit    string `json:"source_commit"`
+	ArtifactSHA256  string `json:"artifact_sha256"`
+	ProtocolVersion string `json:"protocol_version"`
+	Transport       string `json:"transport"`
+	DBSchema        string `json:"db_schema"`
+}
+
+type pcModuleManifest struct {
+	ID      string `json:"id"`
+	Version string `json:"version"`
+	Source  struct {
+		Commit         string `json:"commit"`
+		ArtifactSHA256 string `json:"artifact_sha256"`
+	} `json:"source"`
+	ProtocolVersion string `json:"protocol_version"`
+	Transport       string `json:"transport"`
+	DBSchema        string `json:"db_schema"`
 }
 
 // Backend is the content seam of the gateway. Content authority is the
@@ -175,6 +205,10 @@ type PCProxyConfig struct {
 	Client  *http.Client
 	Now     func() time.Time
 	Idem    meta.Store
+	// ModuleDir is the deployed PowerContext module directory (its
+	// manifest.json carries the module version/source facts). Empty means
+	// the module facts are unknown: the ops face reports module=null.
+	ModuleDir string
 }
 
 // artifactFamily and atomicMemorySchema are the real PowerContext Atomic
@@ -1041,6 +1075,51 @@ func (b *PCProxyBackend) Status(ctx context.Context) BackendStatus {
 	st.Writable = true
 	st.Detail = "atomic-memory artifact mapping enabled"
 	return st
+}
+
+// ModuleInfo reads the deployed PowerContext module's manifest.json from
+// the module directory. ok=false means the facts are unknown (no module
+// dir configured, no manifest, or a malformed one) — an honest absence,
+// never an error: the ops face is allowed to report module=null.
+func (b *PCProxyBackend) ModuleInfo() (ModuleInfo, bool) {
+	if b.cfg.ModuleDir == "" {
+		return ModuleInfo{}, false
+	}
+	raw, err := os.ReadFile(filepath.Join(b.cfg.ModuleDir, "manifest.json"))
+	if err != nil {
+		return ModuleInfo{}, false
+	}
+	var m pcModuleManifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return ModuleInfo{}, false
+	}
+	return ModuleInfo{
+		ID:              m.ID,
+		Version:         m.Version,
+		SourceCommit:    m.Source.Commit,
+		ArtifactSHA256:  m.Source.ArtifactSHA256,
+		ProtocolVersion: m.ProtocolVersion,
+		Transport:       m.Transport,
+		DBSchema:        m.DBSchema,
+	}, true
+}
+
+// PCCapabilities returns the live payload of PC's /v1/capabilities route
+// (search modes, artifact families, prompt statuses, ...). The payload is
+// passed through raw: the service never interprets PC vocabulary.
+func (b *PCProxyBackend) PCCapabilities(ctx context.Context) (json.RawMessage, error) {
+	status, _, raw, err := b.do(ctx, http.MethodGet, "/capabilities", nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	if status < 200 || status >= 300 {
+		return nil, fmt.Errorf("%w: capabilities probe status %d", ErrUpstreamUnavailable, status)
+	}
+	var v json.RawMessage
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return nil, fmt.Errorf("%w: capabilities body", ErrUpstreamUnavailable)
+	}
+	return v, nil
 }
 
 // LoopbackBaseURL turns a listen address into the in-process kernel base URL

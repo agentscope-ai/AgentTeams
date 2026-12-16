@@ -463,6 +463,10 @@ func run(args []string) int {
 					} else {
 						backend = gateway.NewPCProxyBackend(gateway.PCProxyConfig{
 							BaseURL: base, Token: cfg.InternalToken, Scopes: anchorStore, Idem: metaStore,
+							// The deployed module directory carries
+							// manifest.json (module version/source facts
+							// for the ops face, design §4.3).
+							ModuleDir: cfg.PowerContextDir,
 						})
 					}
 				}

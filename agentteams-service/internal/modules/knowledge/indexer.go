@@ -410,6 +410,13 @@ func (ix *Indexer) agentEdges(built []builtNode, bodies map[string]string) []Edg
 	byTitle := make(map[string]string, len(built))
 	for _, bn := range built {
 		byPath[bn.node.Path] = bn.node.ID
+		// QwenPaw's ReMe notes use links relative to the memory root
+		// (`[[memory/2026-12-14/note.md]]`) while the stored node path is
+		// under `.qwenpaw/workspaces/default/`. Register both spellings so
+		// those real notes produce KG edges instead of dangling links.
+		if rel, ok := strings.CutPrefix(bn.node.Path, ".qwenpaw/workspaces/default/"); ok {
+			byPath[rel] = bn.node.ID
+		}
 		base := strings.TrimSuffix(filepath.Base(bn.node.Path), ".md")
 		if byBasename[base] == "" {
 			byBasename[base] = bn.node.ID

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"path"
 	"strings"
@@ -35,6 +36,19 @@ func (h *ProjectHandler) readTaskPlan(ctx context.Context, key, planID string) (
 		return nil, plan, "", nil, fmt.Errorf("invalid planned main task")
 	}
 	return main, plan, version, body, nil
+}
+
+// mirrorSharedTaskMeta writes the planned execution document into the team
+// shared tree immediately. The R1 backend stores the row only; without this
+// mirror, TeamHarness workers receive task_assigned before shared/tasks/<id>/
+// meta.json exists and their native execution admission cannot engage.
+func (h *ProjectHandler) mirrorSharedTaskMeta(ctx context.Context, key string, data []byte) {
+	if h.oss == nil {
+		return
+	}
+	if err := h.oss.PutObject(ctx, key, data); err != nil {
+		log.Printf("mirror shared task meta %s: %v", key, err)
+	}
 }
 
 func (h *ProjectHandler) reconcileTaskPlan(ctx context.Context, key string) error {
@@ -146,6 +160,7 @@ func (h *ProjectHandler) reconcileTaskPlan(ctx context.Context, key string) erro
 		if _, err := h.taskState.CreateTaskMeta(ctx, path.Join(path.Dir(path.Dir(key)), id, "meta.json"), data); err != nil && !errors.Is(err, ErrTaskVersionConflict) {
 			return err
 		}
+		h.mirrorSharedTaskMeta(ctx, path.Join(path.Dir(path.Dir(key)), id, "meta.json"), data)
 		encoded, _ := json.Marshal(node["depends_on"])
 		var dependencies []string
 		if json.Unmarshal(encoded, &dependencies) != nil {
@@ -255,6 +270,7 @@ func (h *ProjectHandler) dispatchTaskPlanNode(ctx context.Context, mainKey strin
 	if _, err := h.taskState.CreateTaskMeta(ctx, key, encoded); err != nil && !errors.Is(err, ErrTaskVersionConflict) {
 		return err
 	}
+	h.mirrorSharedTaskMeta(ctx, key, encoded)
 	for attempt := 0; attempt < 3; attempt++ {
 		body, version, err := h.taskState.ReadTask(ctx, key)
 		child = nil
@@ -279,6 +295,7 @@ func (h *ProjectHandler) dispatchTaskPlanNode(ctx context.Context, mainKey strin
 				}
 				return err
 			}
+			h.mirrorSharedTaskMeta(ctx, key, next)
 			continue
 		}
 		if state == "in_progress" || state == "submitted" || state == "completed" || state == "revision" || state == "blocked" {
@@ -317,6 +334,7 @@ func (h *ProjectHandler) dispatchTaskPlanNode(ctx context.Context, mainKey strin
 			}
 			return err
 		}
+		h.mirrorSharedTaskMeta(ctx, key, next)
 		h.coordination.wakeRunner()
 		return nil
 	}

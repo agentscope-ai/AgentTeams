@@ -95,6 +95,13 @@ type Backend interface {
 	// the built-in "content" type and falls back to a bounded scan of the
 	// scope's source listing when the type is not known.
 	ReadSource(ctx context.Context, scope, sourceID string) (memory.Source, error)
+
+	// GetEntry reads one live entry named by (anchor, id) — the platform
+	// id shared by the replace/forget/restore faces. Only state "active"
+	// entries are visible on this path (forgotten entries are
+	// ErrNotFound, exactly as on Search/Export); an id that exists under
+	// a different anchor is ErrNotFound without leaking its content.
+	GetEntry(ctx context.Context, a memory.Anchor, id string) (memory.Entry, error)
 }
 
 // UnwiredBackend is the fail-closed backend used when the PowerContext proxy
@@ -143,6 +150,10 @@ func (b *UnwiredBackend) Contribute(context.Context, memory.Contribution) (memor
 
 func (b *UnwiredBackend) ReadSource(context.Context, string, string) (memory.Source, error) {
 	return memory.Source{}, ErrBackendUnwired
+}
+
+func (b *UnwiredBackend) GetEntry(context.Context, memory.Anchor, string) (memory.Entry, error) {
+	return memory.Entry{}, ErrBackendUnwired
 }
 
 // AnchorScopes resolves an anchor to its PowerContext scope id (the
@@ -464,6 +475,29 @@ func entryOf(a memory.Anchor, rev artifactRevision) memory.Entry {
 		ID: rev.ArtifactID, Anchor: a, ContentType: rev.Content.Kind, Text: rev.Content.Text,
 		Revision: rev.Revision, ETag: platformETag(rev.Revision), CreatedAt: created, UpdatedAt: created,
 	}
+}
+
+// GetEntry reads the entry named by (anchor, id) as the PC artifact head
+// plus its lifecycle state. The state gate keeps the single-read face
+// consistent with the list/search faces: a forgotten, merged or retired
+// artifact is ErrNotFound here, not a readable ghost.
+func (b *PCProxyBackend) GetEntry(ctx context.Context, a memory.Anchor, id string) (memory.Entry, error) {
+	scope, err := b.scope(ctx, a)
+	if err != nil {
+		return memory.Entry{}, err
+	}
+	rev, _, err := b.getArtifact(ctx, scope, id)
+	if err != nil {
+		return memory.Entry{}, err
+	}
+	st, err := b.getState(ctx, scope, id)
+	if err != nil {
+		return memory.Entry{}, err
+	}
+	if st.State != "active" {
+		return memory.Entry{}, memory.ErrNotFound
+	}
+	return entryOf(a, rev), nil
 }
 
 // conflictCurrent fetches the head and returns the typed conflict carrying it.
@@ -943,6 +977,15 @@ func (b *PCProxyBackend) Search(ctx context.Context, q memory.SearchQuery) ([]me
 		return entries, nil
 	}
 	body := map[string]any{"scope_id": scope, "query": q.Query, "limit": 100}
+	// 1412-02 §4.1 dedicated search route: the platform mode
+	// keyword|hybrid maps onto PC AtomicSearchMode text|hybrid (PC 1.5.2
+	// artifact search; "text" is the FTS channel, i.e. the design's
+	// keyword face). The gateway validates the mode before calling.
+	mode := "text"
+	if strings.TrimSpace(q.Mode) == "hybrid" {
+		mode = "hybrid"
+	}
+	body["mode"] = mode
 	status, _, raw, err := b.do(ctx, http.MethodPost, "/search", body, nil)
 	if err != nil {
 		return nil, err

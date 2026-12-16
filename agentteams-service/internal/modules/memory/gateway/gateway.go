@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/httputil"
@@ -113,6 +114,12 @@ func (s *Server) Mount(m Mounter) {
 	m.Mount("PUT "+Prefix+"/anchors/{anchor}/entries/{id}", s.guard(http.HandlerFunc(s.handleReplace)))
 	m.Mount("DELETE "+Prefix+"/anchors/{anchor}/entries/{id}", s.guard(http.HandlerFunc(s.handleForget)))
 	m.Mount("POST "+Prefix+"/anchors/{anchor}/entries/{id}/restore", s.guard(http.HandlerFunc(s.handleRestore)))
+	// 1412 §4.1 single-entry read + dedicated search face (round-731):
+	// GET entries/{id} reads one live entry by platform id; GET search is
+	// the design's q + mode=keyword|hybrid route (GET entries keeps its
+	// list-of-live-entries semantics and stays q-only).
+	m.Mount("GET "+Prefix+"/anchors/{anchor}/entries/{id}", s.guard(http.HandlerFunc(s.handleReadEntry)))
+	m.Mount("GET "+Prefix+"/anchors/{anchor}/search", s.guard(http.HandlerFunc(s.handleSearchFace)))
 	m.Mount("GET "+Prefix+"/anchors/{anchor}/export", s.guard(http.HandlerFunc(s.handleExport)))
 	// 1412 §5.3 contribution + promotion face (round-728):
 	m.Mount("POST "+Prefix+"/anchors/{anchor}/contributions", s.guard(http.HandlerFunc(s.handleContribute)))
@@ -374,6 +381,61 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	entries, err := s.cfg.Backend.Search(r.Context(), memory.SearchQuery{Anchor: anchor, Query: r.URL.Query().Get("q")})
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if entries == nil {
+		entries = []memory.Entry{}
+	}
+	httputil.WriteJSON(w, http.StatusOK, entriesEnvelope{Entries: entries})
+}
+
+// handleReadEntry is GET /anchors/{anchor}/entries/{id}: one live entry by
+// its platform id (1412-02 §4.1 single-entry read face). The id is the same
+// identifier the replace/forget/restore faces use; only state "active"
+// entries are readable here — forgotten entries are 404 on every face
+// except restore.
+func (s *Server) handleReadEntry(w http.ResponseWriter, r *http.Request) {
+	anchor, ok := parseAnchorAndAuthorize(w, r)
+	if !ok {
+		return
+	}
+	if !s.resolveAnchor(w, r, anchor) {
+		return
+	}
+	entry, err := s.cfg.Backend.GetEntry(r.Context(), anchor, r.PathValue("id"))
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	httputil.WriteJSON(w, http.StatusOK, entry)
+}
+
+// handleSearchFace is GET /anchors/{anchor}/search?q=&mode=keyword|hybrid:
+// the dedicated search route of 1412-02 §4.1. GET entries keeps its
+// list-of-live-entries semantics (q optional, no mode); this route exists
+// so the design contract's search face is addressable with an explicit
+// mode. Unknown modes are rejected with 400 before any backend call.
+func (s *Server) handleSearchFace(w http.ResponseWriter, r *http.Request) {
+	anchor, ok := parseAnchorAndAuthorize(w, r)
+	if !ok {
+		return
+	}
+	if !s.resolveAnchor(w, r, anchor) {
+		return
+	}
+	mode := strings.TrimSpace(r.URL.Query().Get("mode"))
+	switch mode {
+	case "", "keyword", "hybrid":
+	default:
+		writeError(w, http.StatusBadRequest, httputil.CodeInvalidRequest,
+			"mode must be one of: keyword, hybrid")
+		return
+	}
+	entries, err := s.cfg.Backend.Search(r.Context(), memory.SearchQuery{
+		Anchor: anchor, Query: r.URL.Query().Get("q"), Mode: mode,
+	})
 	if err != nil {
 		writeStoreError(w, err)
 		return

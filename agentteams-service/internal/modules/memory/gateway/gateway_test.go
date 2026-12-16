@@ -50,6 +50,11 @@ type stubBackend struct {
 	contributeFact    memory.SourceFact
 	source            memory.Source
 	sourceErr         error
+
+	// 1412 §4.1 single-entry read + dedicated search face
+	getErr        error
+	gotEntry      memory.Entry
+	searchQueries []memory.SearchQuery
 }
 
 func (b *stubBackend) Create(_ context.Context, in memory.NewEntry) (memory.Entry, error) {
@@ -87,10 +92,23 @@ func (b *stubBackend) Restore(_ context.Context, a memory.Anchor, id string, _ u
 
 func (b *stubBackend) Search(_ context.Context, q memory.SearchQuery) ([]memory.Entry, error) {
 	b.calls = append(b.calls, "search:"+q.Anchor.String())
+	b.searchQueries = append(b.searchQueries, q)
 	if b.searchErr != nil {
 		return nil, b.searchErr
 	}
 	return b.searched, nil
+}
+
+func (b *stubBackend) GetEntry(_ context.Context, a memory.Anchor, id string) (memory.Entry, error) {
+	b.calls = append(b.calls, "get:"+a.String()+":"+id)
+	if b.getErr != nil {
+		return memory.Entry{}, b.getErr
+	}
+	e := b.gotEntry
+	if e.ID == "" {
+		e = memory.Entry{ID: id, Anchor: a, ContentType: "text/markdown", Text: "entry text", Revision: 1, ETag: "etag-1"}
+	}
+	return e, nil
 }
 
 func (b *stubBackend) Export(_ context.Context, a memory.Anchor) ([]memory.Entry, error) {

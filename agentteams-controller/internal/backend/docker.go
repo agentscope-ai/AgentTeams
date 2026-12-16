@@ -28,6 +28,14 @@ import (
 	"k8s.io/client-go/tools/record"
 )
 
+const (
+	// DefaultConsoleHostPortMin and DefaultConsoleHostPortMax are the
+	// inclusive host-port range used for Docker worker console bindings when
+	// DockerConfig leaves the range unset.
+	DefaultConsoleHostPortMin = 10000
+	DefaultConsoleHostPortMax = 20000
+)
+
 // DockerConfig holds Docker backend configuration.
 type DockerConfig struct {
 	WorkspacePromptDev         bool // opt in to local DV images in migration fixtures
@@ -44,7 +52,12 @@ type DockerConfig struct {
 	OpenCodeWorkerImage        string
 	ClaudeCodeWorkerImage      string
 	DefaultNetwork             string // default Docker network (default "agentteams-net")
-	EventRecorder              record.EventRecorder
+	// ConsoleHostPortMin/Max bound the inclusive host-port range from which
+	// the Docker backend picks a port for a worker's console binding
+	// (AGENTTEAMS_CONSOLE_PORT). Zero keeps the deployment defaults.
+	ConsoleHostPortMin int
+	ConsoleHostPortMax int
+	EventRecorder      record.EventRecorder
 }
 
 // DockerBackend manages worker containers via the Docker Engine API over a Unix socket.
@@ -76,6 +89,49 @@ func (d *DockerBackend) WithPrefix(prefix string) *DockerBackend {
 	cp := *d
 	cp.containerPrefix = prefix
 	return &cp
+}
+
+// consoleHostPortRange resolves and validates the inclusive console host-port
+// range. Unset fields keep the historical 10000..20000 range so existing
+// deployments and tests are unchanged.
+func (c DockerConfig) consoleHostPortRange() (int, int, error) {
+	minPort, maxPort := c.ConsoleHostPortMin, c.ConsoleHostPortMax
+	if minPort == 0 {
+		minPort = DefaultConsoleHostPortMin
+	}
+	if maxPort == 0 {
+		maxPort = DefaultConsoleHostPortMax
+	}
+	if minPort < 1 || minPort > 65535 {
+		return 0, 0, fmt.Errorf("invalid console host port min %d: must be within 1..65535", minPort)
+	}
+	if maxPort < 1 || maxPort > 65535 {
+		return 0, 0, fmt.Errorf("invalid console host port max %d: must be within 1..65535", maxPort)
+	}
+	if minPort > maxPort {
+		return 0, 0, fmt.Errorf("invalid console host port range %d-%d: min must be <= max", minPort, maxPort)
+	}
+	return minPort, maxPort, nil
+}
+
+// pickConsoleHostPort selects the first console host-port candidate uniformly
+// from the inclusive range.
+func pickConsoleHostPort(minPort, maxPort int) int {
+	return minPort + rand.Intn(maxPort-minPort+1)
+}
+
+// nextConsoleHostPort returns the next untried port in the inclusive range,
+// wrapping around at the upper bound. It reports false once the whole range
+// has been attempted.
+func nextConsoleHostPort(current, minPort, maxPort int, attempted map[int]bool) (int, bool) {
+	span := maxPort - minPort + 1
+	for step := 1; step < span; step++ {
+		candidate := minPort + (current-minPort+step)%span
+		if !attempted[candidate] {
+			return candidate, true
+		}
+	}
+	return 0, false
 }
 
 func (d *DockerBackend) Name() string                   { return "docker" }
@@ -245,10 +301,20 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 		consolePort = firstNonEmptyTrimmed(req.Env["AGENTTEAMS_CONSOLE_PORT"])
 	}
 
-	// Pick a random host port for console binding
+	// Pick a random host port for console binding within the configured
+	// inclusive range. Zero-valued DockerConfig fields keep the historical
+	// 10000..20000 range.
 	hostPort := 0
+	portMin, portMax := 0, 0
+	attemptedPorts := map[int]bool{}
 	if consolePort != "" {
-		hostPort = 10000 + rand.Intn(10001)
+		var rangeErr error
+		portMin, portMax, rangeErr = d.config.consoleHostPortRange()
+		if rangeErr != nil {
+			return nil, rangeErr
+		}
+		hostPort = pickConsoleHostPort(portMin, portMax)
+		attemptedPorts[hostPort] = true
 	}
 
 	const maxPortRetries = 10
@@ -299,14 +365,33 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 			return result, nil
 		}
 
-		// Check if start failed due to port conflict — retry with different port
+		// Check if start failed due to port conflict — retry with a different
+		// port inside the configured range (wrapping at the upper bound).
 		errMsg := startErr.Error()
-		if consolePort != "" && attempt < maxPortRetries &&
+		if consolePort != "" &&
 			(strings.Contains(errMsg, "already allocated") ||
 				strings.Contains(errMsg, "address already in use") ||
 				strings.Contains(errMsg, "port is already")) {
-			log.Printf("[Docker] Host port %d in use, retrying with %d...", hostPort, hostPort+1)
-			hostPort++
+			if attempt >= maxPortRetries {
+				if req.Labels[RuntimeHandoffLabel] != "" {
+					_, _ = d.dockerInstanceRequest(ctx, http.MethodDelete, containerID, "?force=true")
+				} else {
+					_ = d.Delete(ctx, req.Name)
+				}
+				return nil, fmt.Errorf("start after create: %w (console host port retries exhausted after %d attempts in range %d-%d)", startErr, attempt+1, portMin, portMax)
+			}
+			nextPort, ok := nextConsoleHostPort(hostPort, portMin, portMax, attemptedPorts)
+			if !ok {
+				if req.Labels[RuntimeHandoffLabel] != "" {
+					_, _ = d.dockerInstanceRequest(ctx, http.MethodDelete, containerID, "?force=true")
+				} else {
+					_ = d.Delete(ctx, req.Name)
+				}
+				return nil, fmt.Errorf("start after create: %w (console host port range %d-%d exhausted after %d attempts)", startErr, portMin, portMax, attempt+1)
+			}
+			log.Printf("[Docker] Host port %d in use, retrying with %d...", hostPort, nextPort)
+			hostPort = nextPort
+			attemptedPorts[hostPort] = true
 			// Clean up the container we just created
 			if req.Labels[RuntimeHandoffLabel] != "" {
 				_, _ = d.dockerInstanceRequest(ctx, http.MethodDelete, containerID, "?force=true")

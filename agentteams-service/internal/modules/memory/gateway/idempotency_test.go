@@ -79,8 +79,8 @@ func (s *fakeIdemStore) DeleteStorageRef(context.Context, string, string, string
 func (s *fakeIdemStore) RefCountForObjectKey(context.Context, string) (int, error) {
 	return 0, nil
 }
-func (s *fakeIdemStore) UpsertKnowledgeNode(context.Context, meta.KnowledgeNode) error  { return nil }
-func (s *fakeIdemStore) UpsertKnowledgeEdge(context.Context, meta.KnowledgeEdge) error  { return nil }
+func (s *fakeIdemStore) UpsertKnowledgeNode(context.Context, meta.KnowledgeNode) error { return nil }
+func (s *fakeIdemStore) UpsertKnowledgeEdge(context.Context, meta.KnowledgeEdge) error { return nil }
 func (s *fakeIdemStore) RecordPromotion(context.Context, meta.Promotion) (int64, error) {
 	return 0, nil
 }

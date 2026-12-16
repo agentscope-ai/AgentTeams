@@ -11,6 +11,14 @@ import (
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 )
 
+func TestHandoffNotificationCarriesTaskIdentity(t *testing.T) {
+	event := coordinationEvent{Kind: "handoff", Recipient: "@lead:test", Actor: "@manager:test", Protocol: "task/v1", Tasks: []mainTaskRequest{{TaskID: "task-sw01", Title: "SW-01 smoke"}}}
+	body, _ := coordinationMatrixNotification(event, nil)["body"].(string)
+	if !strings.Contains(body, "task-sw01") || !strings.Contains(body, "SW-01 smoke") {
+		t.Fatalf("handoff body lacks task identity: %q", body)
+	}
+}
+
 func TestTaskHandoffNoteIsOptionalAndUsesTheCanonicalRecipient(t *testing.T) {
 	for _, kind := range []string{"task_assigned", "main_task_ready"} {
 		e := coordinationEvent{Protocol: "task/v1", Kind: kind, TaskID: "test", Recipient: "@tester:local", Handoff: "请独立验证 <button> 交互。"}

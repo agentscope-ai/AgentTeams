@@ -167,6 +167,13 @@ func (g *Gateway) Handler() http.Handler {
 	// isolation: a job on an anchor the caller may not name answers 404).
 	mux.HandleFunc("POST /api/v1/memory/anchors/{anchor}/export", g.forwardMemoryAnchor("POST", "/internal/v1/mem/anchors/%s/export"))
 	mux.HandleFunc("GET /api/v1/memory/exports/{job_id}", g.forward("GET", "/internal/v1/mem/exports/%s"))
+	// 1412 §4.1 single-entry read + dedicated search face (round-731):
+	// GET entries/{id} reads one live entry by platform id (404 when
+	// forgotten or under another anchor); GET search is the design's
+	// q + mode=keyword|hybrid route (keyword maps to PC FTS "text",
+	// hybrid to PC "hybrid"; unknown modes are 400 from the service).
+	mux.HandleFunc("GET /api/v1/memory/anchors/{anchor}/entries/{id}", g.forwardMemoryAnchor("GET", "/internal/v1/mem/anchors/%s/entries/%s"))
+	mux.HandleFunc("GET /api/v1/memory/anchors/{anchor}/search", g.forwardMemoryAnchor("GET", "/internal/v1/mem/anchors/%s/search"))
 	mux.HandleFunc("GET /api/v1/projects/{id}/nodes", g.forward("GET", "/internal/v1/projects/%s/nodes"))
 	mux.HandleFunc("POST /api/v1/projects/{id}/nodes", g.forward("POST", "/internal/v1/projects/%s/nodes"))
 	mux.HandleFunc("DELETE /api/v1/projects/{id}/nodes/{nodeId}", g.forward("DELETE", "/internal/v1/projects/%s/nodes/%s"))

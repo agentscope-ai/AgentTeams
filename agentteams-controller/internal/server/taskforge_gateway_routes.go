@@ -179,6 +179,10 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 		// job state (pending|running|done|failed + object_key/sha256).
 		reg("POST /api/v1/memory/anchors/{anchor}/export", authpkg.ActionCreate, "memory", nil)
 		reg("GET /api/v1/memory/exports/{job_id}", authpkg.ActionGet, "memory", nil)
+		// 1412 §4.1 single-entry read + dedicated search face (round-731):
+		// both read-only; the service enforces actor→anchor policy.
+		reg("GET /api/v1/memory/anchors/{anchor}/entries/{id}", authpkg.ActionGet, "memory", nil)
+		reg("GET /api/v1/memory/anchors/{anchor}/search", authpkg.ActionList, "memory", nil)
 		reg("GET /api/v1/projects/{id}/nodes", authpkg.ActionGet, "project", id)
 		reg("POST /api/v1/projects/{id}/nodes", authpkg.ActionUpdate, "project", id)
 		reg("DELETE /api/v1/projects/{id}/nodes/{nodeId}", authpkg.ActionUpdate, "project", id)

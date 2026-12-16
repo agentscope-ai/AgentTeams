@@ -57,6 +57,12 @@ type Patch struct {
 type SearchQuery struct {
 	Anchor Anchor
 	Query  string // case-insensitive substring match; empty matches all
+	// Mode selects the retrieval strategy of the dedicated search route
+	// (1412-02 §4.1 GET /anchors/{anchor}/search): "keyword" (the default;
+	// an empty value means keyword) or "hybrid". Backends map the platform
+	// vocabulary onto their own strategy names; the store never sees an
+	// unknown mode because the gateway rejects it with 400 first.
+	Mode string
 }
 
 // ETagForRevision renders the strong ETag for a revision, e.g. "1".

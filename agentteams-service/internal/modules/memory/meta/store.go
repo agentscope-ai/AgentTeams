@@ -19,6 +19,7 @@ package meta
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/memory"
@@ -83,6 +84,21 @@ type TxHandle interface {
 	UpsertKnowledgeEdge(ctx context.Context, e KnowledgeEdge) error
 }
 
+// IdempotencyRecord is one memory_idempotency row: the first entry created
+// under an (anchor, Idempotency-Key) pair. PayloadHash fingerprints
+// anchor + content_type + text (memory.PayloadHash). A replay with the
+// same payload returns the first entry; a different payload is an
+// idempotency conflict, never a second create.
+type IdempotencyRecord struct {
+	EntryID     string
+	PayloadHash string
+}
+
+// ErrIdempotencyExists is returned by RecordIdempotency when the scoped
+// key already has a row (the concurrent-create race loser); the stored
+// row is the winner's and is left untouched.
+var ErrIdempotencyExists = errors.New("memory/meta: idempotency record already exists")
+
 // Store is the MemoryMetaStore contract: transaction / outbox_* /
 // storage_ref_* / knowledge_*. The plain (non-Tx) methods each run on the
 // pool; Tx is for writes that must commit together (a row plus its outbox
@@ -108,4 +124,17 @@ type Store interface {
 	UpsertKnowledgeEdge(ctx context.Context, e KnowledgeEdge) error
 	ListKnowledgeNodes(ctx context.Context, anchor memory.Anchor) ([]KnowledgeNode, error)
 	ListKnowledgeEdges(ctx context.Context, anchor memory.Anchor) ([]KnowledgeEdge, error)
+
+	// memory_idempotency_*
+	// LookupIdempotency returns the record stored under scopedKey
+	// (memory.NewEntry.ScopedKey form); ok is false when no row exists.
+	LookupIdempotency(ctx context.Context, scopedKey string) (IdempotencyRecord, bool, error)
+	// RecordIdempotency stores the first-created entry record for
+	// scopedKey. An identical existing row is a no-op; any other
+	// existing row (the concurrent-create race) returns
+	// ErrIdempotencyExists.
+	RecordIdempotency(ctx context.Context, scopedKey string, anchor memory.Anchor, entryID, payloadHash string) error
+	// DeleteIdempotency removes the record(s) pointing at (anchor, entryID)
+	// so a forgotten entry's key is unknown again (Store contract).
+	DeleteIdempotency(ctx context.Context, anchor memory.Anchor, entryID string) error
 }

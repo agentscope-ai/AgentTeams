@@ -25,11 +25,11 @@
 // and POST /v1/atomic-memory/list (search/export).
 //
 // Known losses: PC atomic memory has no provenance, creation-time ordering
-// for export, or idempotency-key replay on create; the gateway rejects
-// non-empty provenance and Idempotency-Key values with 400 invalid_request
-// rather than accepting and dropping them. Forget keeps the content revision
-// (no platform +1 tombstone). The gateway keeps the honest-503 discipline and
-// never uses a local fallback store.
+// for export, or idempotency-key replay on create (the gateway owns that
+// contract: PCProxyBackend.Create keeps the (anchor, key) -> first entry
+// record in the service ops schema, memory_idempotency); forget keeps the
+// content revision (no platform +1 tombstone). The gateway keeps the
+// honest-503 discipline and never uses a local fallback store.
 package gateway
 
 import (
@@ -50,6 +50,7 @@ import (
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/anchors"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/memory"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/memory/meta"
 )
 
 // ErrBackendUnwired marks a content operation the PowerContext mapping does
@@ -133,13 +134,16 @@ type AnchorScopes interface {
 // PCProxyConfig configures the PowerContext module proxy seam. BaseURL is the
 // kernel-internal memory proxy base (http://<loopback>/internal/v1/mem),
 // Token the service internal bearer the proxy accepts and Scopes the anchor
-// registry used to resolve the PC scope.
+// registry used to resolve the PC scope. Idem (optional) is the
+// memory_idempotency record store that makes Create honor the Store
+// contract's Idempotency-Key semantics; nil keeps the plain create.
 type PCProxyConfig struct {
 	BaseURL string
 	Token   string
 	Scopes  AnchorScopes
 	Client  *http.Client
 	Now     func() time.Time
+	Idem    meta.Store
 }
 
 // artifactFamily and atomicMemorySchema are the real PowerContext Atomic
@@ -472,6 +476,38 @@ func (b *PCProxyBackend) Create(ctx context.Context, in memory.NewEntry) (memory
 	if err != nil {
 		return memory.Entry{}, err
 	}
+	// W1 idempotency (Store contract): the (anchor, key) record lives in
+	// the service mem schema, not in PC (PC has no entry-level idempotency
+	// on create). Same key + same payload returns the first created
+	// entry; same key + different payload is an idempotency conflict;
+	// an unset key (or an unwired record store) keeps the plain create.
+	scopedKey := in.ScopedKey()
+	if scopedKey != "" && b.cfg.Idem != nil {
+		rec, ok, lerr := b.cfg.Idem.LookupIdempotency(ctx, scopedKey)
+		switch {
+		case lerr != nil:
+			return memory.Entry{}, fmt.Errorf("%w: idempotency lookup: %v", ErrUpstreamUnavailable, lerr)
+		case ok && rec.PayloadHash == memory.PayloadHash(in):
+			rev, _, gerr := b.getArtifact(ctx, scope, rec.EntryID)
+			if gerr != nil {
+				if errors.Is(gerr, memory.ErrNotFound) {
+					// The first entry was forgotten: the key is unknown
+					// again (Store contract). Drop the stale record and
+					// fall through to a fresh create.
+					_ = b.cfg.Idem.DeleteIdempotency(ctx, in.Anchor, rec.EntryID)
+					break
+				}
+				return memory.Entry{}, gerr
+			}
+			return entryOf(in.Anchor, rev), nil
+		case ok:
+			rev, _, gerr := b.getArtifact(ctx, scope, rec.EntryID)
+			if gerr != nil && !errors.Is(gerr, memory.ErrNotFound) {
+				return memory.Entry{}, gerr
+			}
+			return memory.Entry{}, &memory.ErrIdempotencyConflict{Existing: entryOf(in.Anchor, rev)}
+		}
+	}
 	payload := map[string]any{
 		"family":  artifactFamily,
 		"content": writeContent{Schema: atomicMemorySchema, Kind: in.ContentType, Text: in.Text},
@@ -486,6 +522,29 @@ func (b *PCProxyBackend) Create(ctx context.Context, in memory.NewEntry) (memory
 	var created artifactCreated
 	if err := json.Unmarshal(raw, &created); err != nil || created.ArtifactID == "" {
 		return memory.Entry{}, fmt.Errorf("%w: artifact create body", ErrUpstreamUnavailable)
+	}
+	if scopedKey != "" && b.cfg.Idem != nil {
+		if rerr := b.cfg.Idem.RecordIdempotency(ctx, scopedKey, in.Anchor, created.ArtifactID, memory.PayloadHash(in)); rerr != nil {
+			if errors.Is(rerr, meta.ErrIdempotencyExists) {
+				// Lost the concurrent-create race: another writer won
+				// the record. Resolve against the winner, then discard
+				// our extra artifact so the replay converges on one entry.
+				wrec, wok, _ := b.cfg.Idem.LookupIdempotency(ctx, scopedKey)
+				_ = b.Forget(ctx, in.Anchor, created.ArtifactID, 1)
+				if wok && wrec.PayloadHash == memory.PayloadHash(in) {
+					if rev, _, gerr := b.getArtifact(ctx, scope, wrec.EntryID); gerr == nil {
+						return entryOf(in.Anchor, rev), nil
+					}
+				}
+				if wok {
+					if rev, _, gerr := b.getArtifact(ctx, scope, wrec.EntryID); gerr == nil {
+						return memory.Entry{}, &memory.ErrIdempotencyConflict{Existing: entryOf(in.Anchor, rev)}
+					}
+				}
+				return memory.Entry{}, fmt.Errorf("%w: idempotency race: %v", ErrUpstreamUnavailable, rerr)
+			}
+			return memory.Entry{}, fmt.Errorf("%w: idempotency record: %v", ErrUpstreamUnavailable, rerr)
+		}
 	}
 	rev, _, err := b.getArtifact(ctx, scope, created.ArtifactID)
 	if err != nil {
@@ -571,6 +630,12 @@ func (b *PCProxyBackend) Forget(ctx context.Context, a memory.Anchor, id string,
 	}
 	if status < 200 || status >= 300 {
 		return b.statusError(ctx, a, scope, id, status, "forget")
+	}
+	// Store contract: a key whose entry was forgotten is unknown again.
+	// Best-effort: if the record survives, the next replay heals it by
+	// dropping the stale row when the recorded entry is not found.
+	if b.cfg.Idem != nil {
+		_ = b.cfg.Idem.DeleteIdempotency(ctx, a, id)
 	}
 	return nil
 }

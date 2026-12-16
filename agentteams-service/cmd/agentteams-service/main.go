@@ -417,17 +417,22 @@ func run(args []string) int {
 				lg.Warn("refusing to mount memory gateway", "reason", "claims secret is empty")
 			} else {
 				backend := gateway.Backend(gateway.NewUnwiredBackend("powercontext proxy is disabled"))
+				// One meta store backs both the outbox (same-transaction
+				// events) and the memory_idempotency records that make
+				// PCProxyBackend.Create honor the Store contract's
+				// Idempotency-Key semantics.
+				metaStore := meta.NewMySQL(pools.Ops)
 				if cfg.PowerContextProxyEnabled {
 					if base, err := gateway.LoopbackBaseURL(cfg.ListenAddr, gateway.Prefix); err != nil {
 						lg.Warn("memory gateway content backend stays unwired", "reason", err.Error())
 					} else {
 						backend = gateway.NewPCProxyBackend(gateway.PCProxyConfig{
-							BaseURL: base, Token: cfg.InternalToken, Scopes: anchorStore,
+							BaseURL: base, Token: cfg.InternalToken, Scopes: anchorStore, Idem: metaStore,
 						})
 					}
 				}
 				gw, err := gateway.New(gateway.Config{
-					Backend: backend, Registry: anchorStore, Meta: gateway.NewOutboxStore(meta.NewMySQL(pools.Ops)),
+					Backend: backend, Registry: anchorStore, Meta: gateway.NewOutboxStore(metaStore),
 					BearerToken: cfg.InternalToken, ClaimsAudience: cfg.ClaimsAudience,
 					ClaimsSecret: cfg.ClaimsSecret, ClaimsSecretPrevious: cfg.ClaimsSecretPrevious,
 				})

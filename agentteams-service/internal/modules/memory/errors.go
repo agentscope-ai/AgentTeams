@@ -48,3 +48,39 @@ func ConflictOf(err error) *ErrConflict {
 	}
 	return nil
 }
+
+// ErrIdempotencyConflictType is the sentinel that every idempotency
+// conflict error wraps; use IsIdempotencyConflict to test for one.
+var ErrIdempotencyConflictType = errors.New("memory: idempotency conflict")
+
+// ErrIdempotencyConflict is a Store-contract idempotency failure: the
+// Idempotency-Key already created a different entry under the same
+// anchor. Existing holds the entry the key created so the caller can
+// read it and pick a fresh key. Like ErrConflict, Error() never
+// renders the entry text.
+type ErrIdempotencyConflict struct {
+	Existing Entry
+}
+
+func (e *ErrIdempotencyConflict) Error() string {
+	return fmt.Sprintf("%s: key already created entry %s at revision %d",
+		ErrIdempotencyConflictType.Error(), e.Existing.ID, e.Existing.Revision)
+}
+
+// Unwrap exposes ErrIdempotencyConflictType for errors.Is.
+func (e *ErrIdempotencyConflict) Unwrap() error { return ErrIdempotencyConflictType }
+
+// IsIdempotencyConflict reports whether err is an *ErrIdempotencyConflict.
+func IsIdempotencyConflict(err error) bool {
+	var c *ErrIdempotencyConflict
+	return errors.As(err, &c)
+}
+
+// IdempotencyConflictOf extracts the *ErrIdempotencyConflict from err, or nil.
+func IdempotencyConflictOf(err error) *ErrIdempotencyConflict {
+	var c *ErrIdempotencyConflict
+	if errors.As(err, &c) {
+		return c
+	}
+	return nil
+}

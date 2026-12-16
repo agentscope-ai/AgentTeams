@@ -15,9 +15,10 @@ import (
 func TestTaskScopeA1(t *testing.T) {
 	ts, s := newACLTaskHTTP(t)
 	const myTeam, otherTeam = "01ARZ3NDEKTSV4RRFFQ69G5FAW", "01ARZ3NDEKTSV4RRFFQ69G5FAZ"
+	creator := aclHeaders("leader", "lead", myTeam)
 
 	code, body := httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks",
-		`{"title":"team task","team_id":"`+myTeam+`","standalone":true}`, aclHeaders("worker", "w1", myTeam))
+		`{"title":"team task","team_id":"`+myTeam+`","standalone":true,"assignee_type":"worker","assignee_id":"w1"}`, creator)
 	if code != http.StatusCreated {
 		t.Fatalf("team create = %d %v", code, body)
 	}
@@ -56,9 +57,10 @@ func TestTaskScopeA1(t *testing.T) {
 		t.Fatalf("agent create = %d %v", code, body)
 	}
 
-	// 6. impersonation guard: a worker cannot scope a task to a foreign team.
+	// 6. impersonation guard: a non-admin caller cannot scope a task to a
+	// foreign team. Workers are already barred from task creation entirely.
 	code, _ = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks",
-		`{"title":"impersonation","team_id":"`+myTeam+`","standalone":true}`, aclHeaders("worker", "w3", otherTeam))
+		`{"title":"impersonation","team_id":"`+myTeam+`","standalone":true}`, aclHeaders("leader", "other-lead", otherTeam))
 	if code != http.StatusForbidden {
 		t.Fatalf("impersonation = %d, want 403", code)
 	}
@@ -73,8 +75,8 @@ func TestTaskScopeA1(t *testing.T) {
 	if tasks, _ := body["tasks"].([]any); len(tasks) != 1 {
 		t.Fatalf("list own team = %v", body["tasks"])
 	}
-	if code, _ = httpJSON(t, http.MethodGet, ts.URL+"/api/v1/tasks?team_id="+otherTeam, "", aclHeaders("worker", "w1", myTeam)); code != http.StatusForbidden {
-		t.Fatalf("list other team = %d, want 403", code)
+	if code, _ = httpJSON(t, http.MethodGet, ts.URL+"/api/v1/tasks?team_id="+otherTeam, "", aclHeaders("worker", "w1", myTeam)); code != http.StatusNotFound {
+		t.Fatalf("list other team = %d, want 404", code)
 	}
 
 	project := "01ARZ3NDEKTSV4RRFFQ69G5FAV"
@@ -82,7 +84,7 @@ func TestTaskScopeA1(t *testing.T) {
 		t.Fatalf("project: %v", err)
 	}
 	code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks",
-		`{"title":"project task","project_uid":"`+project+`"}`, aclHeaders("worker", "w1", myTeam))
+		`{"title":"project task","project_uid":"`+project+`"}`, creator)
 	if code != http.StatusCreated {
 		t.Fatalf("project task = %d %v", code, body)
 	}
@@ -91,17 +93,17 @@ func TestTaskScopeA1(t *testing.T) {
 	}
 
 	code, body = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks",
-		`{"title":"child","task_kind":"execution","main_task_id":"`+id+`","standalone":true}`, aclHeaders("worker", "w1", myTeam))
+		`{"title":"child","task_kind":"execution","main_task_id":"`+id+`","standalone":true}`, creator)
 	if code != http.StatusCreated || body["main_task_id"] != id {
 		t.Fatalf("execution create = %d %v", code, body)
 	}
 	code, _ = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks",
-		`{"title":"bad main","main_task_id":"nope"}`, aclHeaders("worker", "w1", myTeam))
+		`{"title":"bad main","main_task_id":"nope"}`, creator)
 	if code != http.StatusBadRequest {
 		t.Fatalf("unknown main = %d, want 400", code)
 	}
 	code, _ = httpJSON(t, http.MethodPost, ts.URL+"/api/v1/tasks",
-		`{"id":"selfmain","title":"self main","main_task_id":"selfmain"}`, aclHeaders("worker", "w1", myTeam))
+		`{"id":"selfmain","title":"self main","main_task_id":"selfmain"}`, creator)
 	if code != http.StatusBadRequest {
 		t.Fatalf("self main = %d, want 400", code)
 	}

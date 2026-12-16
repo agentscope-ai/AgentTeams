@@ -1,6 +1,6 @@
 package gateway
 
-// 1412-02 §4.1 single-entry read + dedicated search face (round-731):
+// 1412-02 §4.1 single-entry read + dedicated search face:
 //
 //   - GET /anchors/{anchor}/entries/{id} reads one live entry by its
 //     platform id (404 when forgotten or under another anchor).

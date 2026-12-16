@@ -132,7 +132,7 @@ type entryFact struct {
 // Tx callback, so a PC failure rolls the transaction back and appends
 // nothing. Only committed facts are emitted.
 func (s *Server) writeWithEvent(ctx context.Context, a memory.Anchor, scope, eventType string, op func() error, fact func() entryFact) error {
-	return s.cfg.Meta.Tx(ctx, func(tx OutboxTx) error {
+	err := s.cfg.Meta.Tx(ctx, func(tx OutboxTx) error {
 		if err := op(); err != nil {
 			return err
 		}
@@ -159,4 +159,8 @@ func (s *Server) writeWithEvent(ctx context.Context, a memory.Anchor, scope, eve
 		})
 		return err
 	})
+	if err == nil {
+		s.noteWrite(a)
+	}
+	return err
 }

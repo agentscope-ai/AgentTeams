@@ -60,6 +60,12 @@ type Config struct {
 	// Uploader writes export blobs to the object store (see export.go).
 	// Nil disables the export face the same way ExportJobs does.
 	Uploader ObjectUploader
+	// OnWrite is an optional hook invoked after a successful memory write
+	// (entry create/replace/forget/restore, contribution, promotion). The
+	// service wires it to the knowledge projection's MarkScopeDirty so the
+	// derived KB goes stale immediately instead of waiting for its TTL
+	// (design 1412-02 §5.5 dirty). Nil is a no-op.
+	OnWrite func(anchor memory.Anchor)
 }
 
 // Server is the internal memory gateway.
@@ -569,6 +575,14 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 	httputil.WriteJSON(w, http.StatusOK, entry)
 }
 
+// noteWrite runs the optional OnWrite hook after a successful write so the
+// derived knowledge projection can mark the anchor's scope dirty.
+func (s *Server) noteWrite(a memory.Anchor) {
+	if s.cfg.OnWrite != nil {
+		s.cfg.OnWrite(a)
+	}
+}
+
 // actorString renders the signed-claims actor in the form used by the
 // promotion audit record and the source metadata.
 func actorString(a Actor) string {
@@ -634,6 +648,7 @@ func (s *Server) handleContribute(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
+	s.noteWrite(anchor)
 	httputil.WriteJSON(w, http.StatusAccepted, contributionResponse{
 		SourceID: fact.SourceID, ScopeID: scope, Anchor: anchor.String(),
 		Author: actorString(actor), Position: fact.Position, Replayed: fact.Replayed,
@@ -762,6 +777,7 @@ func (s *Server) handlePromote(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
+	s.noteWrite(anchor)
 	w.Header().Set("ETag", entry.ETag)
 	httputil.WriteJSON(w, http.StatusCreated, promotionResponse{
 		Entry: entry, SourceRef: src.SourceID,

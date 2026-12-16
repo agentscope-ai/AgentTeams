@@ -130,20 +130,24 @@ type ScopeInfo struct {
 
 // Node is one projected KB node (graph / tree / content share the record).
 type Node struct {
-	ID          string
-	Kind        string
-	Path        string
-	Label       string
-	Scope       string // the anchor the node belongs to (human/team/agent/project)
-	Virtual     bool
-	Resolved    bool
-	Indexed     bool
-	OriginAgent string
-	Group       string
-	Content     string
-	ContentType string
-	ContentRef  *ContentRef
-	UpdatedAt   time.Time
+	ID       string
+	Kind     string
+	Path     string
+	Label    string
+	Scope    string // the anchor the node belongs to (human/team/agent/project)
+	Virtual  bool
+	Resolved bool
+	Indexed  bool
+	// GraphExclude marks a tree/content node that is not part of the
+	// authoritative graph (agent S3 files omitted by ReMe graph_snapshot).
+	// It is internal only and never serialized into the frozen API schema.
+	GraphExclude bool
+	OriginAgent  string
+	Group        string
+	Content      string
+	ContentType  string
+	ContentRef   *ContentRef
+	UpdatedAt    time.Time
 }
 
 // Edge is one directed KG edge. Kind is one of the frozen link kinds.

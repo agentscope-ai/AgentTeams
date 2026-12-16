@@ -171,6 +171,9 @@ func (s *DBSource) Tree(ctx context.Context, scopeID, group, cursor string) (Tre
 	}
 	projected := make([]Node, 0, len(nodes))
 	for _, in := range nodes {
+		if in.Node.Virtual {
+			continue // ReMe graph category roots are graph-only, not KB files
+		}
 		projected = append(projected, in.Node)
 	}
 	projected, _ = filterTeamInvariant(scopeID, projected, nil)
@@ -223,6 +226,29 @@ func (s *DBSource) Graph(ctx context.Context, scopeID string, depth int, kinds [
 		nodes = append(nodes, in.Node)
 	}
 	nodes, edges = filterTeamInvariant(scopeID, nodes, edges)
+
+	// ReMe graph_snapshot is the agent graph authority: S3 files omitted by
+	// the snapshot stay in /tree and /content (GraphExclude) but never appear
+	// in /graph. Drop edges touching them as well.
+	visibleNodes := make([]Node, 0, len(nodes))
+	for _, node := range nodes {
+		if node.GraphExclude {
+			continue
+		}
+		visibleNodes = append(visibleNodes, node)
+	}
+	nodes = visibleNodes
+	remainingNodes := make(map[string]bool, len(nodes))
+	for _, node := range nodes {
+		remainingNodes[node.ID] = true
+	}
+	visibleEdges := make([]Edge, 0, len(edges))
+	for _, edge := range edges {
+		if remainingNodes[edge.Source] && remainingNodes[edge.Target] {
+			visibleEdges = append(visibleEdges, edge)
+		}
+	}
+	edges = visibleEdges
 
 	if len(kinds) > 0 {
 		allowed := make(map[string]bool, len(kinds))
@@ -335,7 +361,7 @@ func (s *DBSource) Content(ctx context.Context, scopeID, path string) (*Node, er
 	}
 	projected, _ = filterTeamInvariant(scopeID, projected, nil)
 	for i := range projected {
-		if projected[i].Path != path {
+		if projected[i].Virtual || projected[i].Path != path {
 			continue
 		}
 		node := projected[i]
@@ -412,6 +438,9 @@ func (s *DBSource) Search(ctx context.Context, scopeID, query, mode string) (Sea
 	}
 	projected := make([]indexedNode, 0, len(nodes))
 	for _, in := range nodes {
+		if in.Node.Virtual {
+			continue // virtual category roots are graph-only
+		}
 		if kind, _, ok := ParseScope(in.Node.Scope); ok && kind == ScopeHuman && info.Kind == ScopeTeam {
 			continue // team-scope invariant on reads too
 		}

@@ -219,3 +219,13 @@ def test_group_attachment_retains_its_media_when_the_turn_ends():
     assert promoted["input"]["content"]["url"] == "mxc://matrix.test/diagram"
     source["content"]["url"] = "https://example.test/diagram"
     assert group_control_target(source, agent) is None
+
+
+def test_recover_receipts_scans_only_indexed_controls():
+    ledger = Mock()
+    ledger.pending.return_value = []
+    group = GroupRun("codex", {"room": "!room:test"}, ledger=ledger)
+    state = {"pending": ["earlier", "control"], "group_controls": ["control"]}
+    group.recover_receipts({"state": state, "group_control_recovery": True})
+    assert ledger.pending.call_args.args[0]["state"]["pending"] == ["control"]
+    assert state["pending"] == ["earlier", "control"]

@@ -286,3 +286,40 @@ def test_replay_of_legacy_control_with_missing_sdk_timestamp(changed_content):
     ):
         item = matrix.prepare_input("!room:test", "$wake", source, "control")
     assert item["input"] == (source if changed_content else stored)
+
+
+def test_pending_batches_preserve_order_and_split_at_ten():
+    keys = [matrix_event_key("!a:test", f"${n}") for n in range(23)]
+    current = snapshot()
+    current["state"]["pending"] = keys
+    current["input_batch"] = True
+    from urllib.parse import parse_qs, urlsplit
+    calls = []
+
+    def request(method, path):
+        assert method == "GET" and path.startswith("runtime/matrix/events?")
+        batch = parse_qs(urlsplit(path).query)["key"]
+        calls.append(len(batch))
+        return {key: {"event_id": key} for key in reversed(batch)}
+
+    matrix = WorkerMatrix("hermes", recovery=Mock(request=request))
+    assert matrix.pending(current) == [{"event_id": k} for k in keys]
+    assert calls == [10, 10, 3]
+
+
+def test_input_batch_preparation_reuses_miss_and_respects_older_controller():
+    room, event = "!room:test", "$new"
+    key = matrix_event_key(room, event)
+    recovery = Mock()
+    matrix = WorkerMatrix("codex", recovery=recovery)
+    assert matrix.read_batch([key]) == {}
+    recovery.request.assert_not_called()
+    recovery.request.return_value = {key: None}
+    cached = matrix.read_batch([key], enabled=True)
+    matrix.prepare_input(room, event, {"type": "m.room.message", "content": {"body": "hi"}}, "message", cached=cached)
+    recovery.request.assert_called_once()
+    recovery.request.side_effect = pending_http_error(403)
+    with pytest.raises(RecoveryConflict):
+        matrix.read_batch([key], enabled=True)
+    recovery.request.side_effect = pending_http_error(404)
+    assert matrix.read_batch([key], enabled=True) == {}

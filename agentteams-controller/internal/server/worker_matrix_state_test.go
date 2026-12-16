@@ -121,6 +121,28 @@ func TestWorkerMatrixHTTPUsesSelfScopeAndActualStart(t *testing.T) {
 	if r := call(workerCaller, http.MethodPost, string(encoded), response.ETag, "process-one"); r.Code != 409 {
 		t.Fatalf("stale snapshot accepted: %d %s", r.Code, r.Body)
 	}
+	readBatch := func(query string, caller *authpkg.CallerIdentity) *httptest.ResponseRecorder {
+		req := withCaller(httptest.NewRequest("GET", "/api/v1/runtime/matrix/events?"+query, nil), caller)
+		out := httptest.NewRecorder()
+		h.GetInputs(out, req)
+		return out
+	}
+	present := service.WorkerMatrixEventKey("!room:test", "$one")
+	missing := service.WorkerMatrixEventKey("!room:test", "$missing")
+	before := reader.gets
+	batch := readBatch("key="+present+"&key="+missing, workerCaller)
+	var rows map[string]*service.WorkerMatrixInput
+	if batch.Code != 200 || json.Unmarshal(batch.Body.Bytes(), &rows) != nil || len(rows) != 2 || rows[present] == nil || rows[present].EventID != "$one" || rows[missing] != nil || reader.gets != before+1 {
+		t.Fatalf("batch must resolve the worker once and distinguish misses: %d %s", batch.Code, batch.Body)
+	}
+	for _, query := range []string{"", "key=bad", strings.Repeat("key="+present+"&", 11)} {
+		if readBatch(query, workerCaller).Code != 400 {
+			t.Fatalf("accepted invalid batch %q", query)
+		}
+	}
+	if readBatch("key="+present, &authpkg.CallerIdentity{Role: authpkg.RoleHuman}).Code != 403 {
+		t.Fatal("human read worker batch")
+	}
 	key := service.WorkerMatrixEventKey("!room:test", "$bad")
 	if _, err := storage.GetObject(t.Context(), "agents/storage-worker/runtime/matrix/intake-quarantine/"+key+".json"); err != nil {
 		t.Fatalf("authenticated live ingest did not store its quarantine evidence: %v", err)

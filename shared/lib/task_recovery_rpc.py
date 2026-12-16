@@ -133,6 +133,9 @@ def execute(request):
             from task_coordination import IgnoredNotification, notification
             room = request['room_id']
             result = []
+            keys = [matrix_event_key(room, item['event_id']) for item in request['events']
+                    if item['input']['type'] != 'com.agentteams.group_control']
+            cached = matrix.read_batch(keys, enabled=True) if len(keys) > 1 else {}
             for item in request['events']:
                 event_id, source = item['event_id'], item['input']
                 if source['type'] == 'com.agentteams.group_control':
@@ -142,7 +145,8 @@ def execute(request):
                     continue
                 intent, task_id = item.get('intent'), None
                 leader_intake = False
-                previous = matrix.input(matrix_event_key(room, event_id))
+                key = matrix_event_key(room, event_id)
+                previous = cached[key] if key in cached else matrix.input(key)
                 if previous:
                     intent = previous['intent']
                 elif is_automatic_delegation_return(room, source, request['account']):
@@ -166,6 +170,8 @@ def execute(request):
                         intent = 'message'
                 if intent:
                     options = {"leader_intake": True} if leader_intake else {}
+                    if cached:
+                        options["cached"] = cached
                     result.append(matrix.prepare_input(room, event_id, source, intent, task_id=task_id, **options))
             return result
         if action == 'matrix.sync':
@@ -173,7 +179,7 @@ def execute(request):
         if action == 'matrix.sync.partial':
             return matrix.observe_sync(request['snapshot'], request['consumer'], request['timelines'])
         if action == 'matrix.pending':
-            return matrix.pending(request['snapshot'])
+            return matrix.pending({**request['snapshot'], 'input_batch': True})
         if action == 'matrix.input':
             record = matrix.input(request['event_key'])
             if request.get('dispatch'):

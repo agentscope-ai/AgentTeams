@@ -62,7 +62,34 @@ func (h *WorkerMatrixHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("ETag", etag)
-	httputil.WriteJSON(w, 200, map[string]any{"state": state, "etag": etag, "instance_id": instance, "runtime": runtime, "group_control_version": 1, "group_control_recovery": true, "intake_quarantine": 1})
+	httputil.WriteJSON(w, 200, map[string]any{"state": state, "etag": etag, "instance_id": instance, "runtime": runtime, "group_control_version": 1, "group_control_recovery": true, "intake_quarantine": 1, "input_batch": true})
+}
+
+// GetInputs resolves the live Worker once for up to ten immutable event keys.
+// Only a missing object is a cache miss. Never admit new work on storage failure.
+func (h *WorkerMatrixHandler) GetInputs(w http.ResponseWriter, r *http.Request) {
+	name, _, _, _, ok := h.identity(w, r)
+	if !ok {
+		return
+	}
+	keys := r.URL.Query()["key"]
+	if len(keys) == 0 || len(keys) > 10 {
+		writeError(w, http.StatusBadRequest, "expected 1 to 10 Matrix input keys")
+		return
+	}
+	rows := make(map[string]*service.WorkerMatrixInput, len(keys))
+	for _, key := range keys {
+		if _, found := rows[key]; found {
+			continue
+		}
+		input, err := h.store.Input(r.Context(), name, key)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			h.writeError(w, err)
+			return
+		}
+		rows[key] = input
+	}
+	httputil.WriteJSON(w, http.StatusOK, rows)
 }
 
 func (h *WorkerMatrixHandler) GetInput(w http.ResponseWriter, r *http.Request) {

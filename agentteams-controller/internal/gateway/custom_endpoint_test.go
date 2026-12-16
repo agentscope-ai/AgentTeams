@@ -140,7 +140,7 @@ func TestEnsureAIProviderRepairsExistingProvider(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/ai/providers/qwen":
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{"data": map[string]interface{}{
 				"name": "qwen", "type": "qwen", "protocol": "openai/v1", "tokenCount": 1,
-				"rawConfigs": map[string]interface{}{"agentteamsMode": true, "keep": "existing"},
+				"rawConfigs": map[string]interface{}{"agentteamsMode": true, "keep": "existing", "modelMapping": map[string]string{"alias": "custom"}},
 			}})
 		case r.Method == http.MethodPut && r.URL.Path == "/v1/ai/providers/qwen":
 			var body map[string]interface{}
@@ -152,6 +152,9 @@ func TestEnsureAIProviderRepairsExistingProvider(t *testing.T) {
 				t.Errorf("tokens = %#v, want [new-token]", body["tokens"])
 			}
 			rawConfigs, _ := body["rawConfigs"].(map[string]interface{})
+			if mappings, _ := rawConfigs["modelMapping"].(map[string]any); len(mappings) != 1 || mappings["alias"] != "custom" {
+				t.Errorf("existing model aliases replaced: %v", mappings)
+			}
 			if rawConfigs["keep"] != "existing" || rawConfigs["agentteamsMode"] != true || rawConfigs["qwenEnableSearch"] != false {
 				t.Errorf("rawConfigs = %#v, want existing keys preserved and qwen options merged", rawConfigs)
 			}
@@ -168,7 +171,7 @@ func TestEnsureAIProviderRepairsExistingProvider(t *testing.T) {
 		Type:     "qwen",
 		Tokens:   []string{"new-token"},
 		Protocol: "openai/v1",
-		Raw:      map[string]interface{}{"agentteamsMode": true, "qwenEnableSearch": false},
+		Raw:      map[string]interface{}{"agentteamsMode": true, "qwenEnableSearch": false, "modelMapping": map[string]string{"new": "new"}},
 	})
 	if err != nil {
 		t.Fatalf("EnsureAIProvider: %v", err)

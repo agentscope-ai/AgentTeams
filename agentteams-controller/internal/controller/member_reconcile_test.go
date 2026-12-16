@@ -863,3 +863,43 @@ func TestResolveSubagentModel(t *testing.T) {
 		t.Errorf("both empty: got %q, want empty", got)
 	}
 }
+
+type defaultImageBackend struct {
+	*mocks.MockWorkerBackend
+	target string
+	err    error
+}
+
+func (b *defaultImageBackend) DefaultWorkerImageID(context.Context, string) (string, error) {
+	return b.target, b.err
+}
+
+func TestDockerWorkerDefaultImageUpgrade(t *testing.T) {
+	for _, tc := range []struct {
+		name, explicit, target string
+		fail, replace          bool
+	}{
+		{"upgrade", "", "new", false, true},
+		{"same digest", "", "old", false, false},
+		{"explicit pin", "custom:v1", "new", false, false},
+		{"pull failed", "", "", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wb := &defaultImageBackend{MockWorkerBackend: mocks.NewMockWorkerBackend(), target: tc.target}
+			wb.NameOverride = "docker"
+			if tc.fail {
+				wb.err = errors.New("pull failed")
+			}
+			wb.StatusFn = func(context.Context, string) (*backend.WorkerResult, error) {
+				return &backend.WorkerResult{Status: backend.StatusRunning, ImageID: "old", Runtime: "codex"}, nil
+			}
+			deleted := false
+			wb.DeleteFn = func(context.Context, string) error { deleted = true; return nil }
+			member := MemberContext{Name: "alice", RuntimeName: "alice", Owner: &v1beta1.Worker{}, Spec: v1beta1.WorkerSpec{Image: tc.explicit, Runtime: "codex"}}
+			_, err := ReconcileMemberContainer(context.Background(), MemberDeps{Backend: backend.NewRegistry([]backend.WorkerBackend{wb})}, member, &MemberState{ProvResult: &service.WorkerProvisionResult{}})
+			if (err != nil) != tc.fail || deleted != tc.replace {
+				t.Fatalf("deleted=%v err=%v", deleted, err)
+			}
+		})
+	}
+}

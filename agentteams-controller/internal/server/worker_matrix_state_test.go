@@ -39,7 +39,9 @@ func TestWorkerMatrixHTTPUsesSelfScopeAndActualStart(t *testing.T) {
 	worker := &v1beta1.Worker{ObjectMeta: metav1.ObjectMeta{Name: "worker-cr", Namespace: "default"},
 		Spec: v1beta1.WorkerSpec{WorkerName: "storage-worker", Runtime: "qwenpaw"}, Status: v1beta1.WorkerStatus{MatrixUserID: "@worker:test"}}
 	b := mocks.NewMockWorkerBackend()
+	statusCalls := 0
 	b.StatusFn = func(context.Context, string) (*backend.WorkerResult, error) {
+		statusCalls++
 		return &backend.WorkerResult{Status: backend.StatusRunning, InstanceID: "source-start", Runtime: "hermes"}, nil
 	}
 	deps := ServerDeps{Namespace: "default", OSS: storage,
@@ -130,7 +132,11 @@ func TestWorkerMatrixHTTPUsesSelfScopeAndActualStart(t *testing.T) {
 	present := service.WorkerMatrixEventKey("!room:test", "$one")
 	missing := service.WorkerMatrixEventKey("!room:test", "$missing")
 	before := reader.gets
+	beforeStatus := statusCalls
 	batch := readBatch("key="+present+"&key="+missing, workerCaller)
+	if statusCalls != beforeStatus {
+		t.Fatal("history lookup queried the running container")
+	}
 	var rows map[string]*service.WorkerMatrixInput
 	if batch.Code != 200 || json.Unmarshal(batch.Body.Bytes(), &rows) != nil || len(rows) != 2 || rows[present] == nil || rows[present].EventID != "$one" || rows[missing] != nil || reader.gets != before+1 {
 		t.Fatalf("batch must resolve the worker once and distinguish misses: %d %s", batch.Code, batch.Body)
@@ -142,6 +148,25 @@ func TestWorkerMatrixHTTPUsesSelfScopeAndActualStart(t *testing.T) {
 	}
 	if readBatch("key="+present, &authpkg.CallerIdentity{Role: authpkg.RoleHuman}).Code != 403 {
 		t.Fatal("human read worker batch")
+	}
+	verified := *workerCaller
+	verified.WorkerName = "storage-worker"
+	verified.WorkerResourceVersion = worker.ResourceVersion
+	before, beforeStatus = reader.gets, statusCalls
+	if got := readBatch("key="+present, &verified); got.Code != 200 || !strings.Contains(got.Body.String(), "$one") || reader.gets != before || statusCalls != beforeStatus {
+		t.Fatalf("enriched self lookup must use the storage alias without external reads: %s", got.Body)
+	}
+	for _, pid := range []string{"first", "first", "next"} {
+		if got := call(&verified, http.MethodGet, "", "", pid); got.Code != 200 {
+			t.Fatal(got.Body.String())
+		}
+	}
+	if reader.gets != before+2 || statusCalls != beforeStatus+2 {
+		t.Fatalf("expected one verification per process, got %d reads and %d status calls", reader.gets-before, statusCalls-beforeStatus)
+	}
+	verified.WorkerResourceVersion = "changed"
+	if got := call(&verified, http.MethodGet, "", "", "next"); got.Code != 200 || reader.gets != before+3 || statusCalls != beforeStatus+3 {
+		t.Fatal("a changed Worker must force revalidation")
 	}
 	key := service.WorkerMatrixEventKey("!room:test", "$bad")
 	if _, err := storage.GetObject(t.Context(), "agents/storage-worker/runtime/matrix/intake-quarantine/"+key+".json"); err != nil {

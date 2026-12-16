@@ -9,6 +9,9 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
+
+	"k8s.io/apimachinery/pkg/util/cache"
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
@@ -22,21 +25,68 @@ type WorkerMatrixHandler struct {
 	recovery      *TaskRecoveryHandler
 	store         *service.WorkerMatrixStore
 	historySweeps sync.Map
+	starts        *cache.LRUExpireCache
 }
 
 func NewWorkerMatrixHandler(deps ServerDeps, recovery *TaskRecoveryHandler) *WorkerMatrixHandler {
-	return &WorkerMatrixHandler{deps: deps, recovery: recovery, store: &service.WorkerMatrixStore{Storage: deps.OSS}}
+	return &WorkerMatrixHandler{
+		deps: deps, recovery: recovery,
+		store:  &service.WorkerMatrixStore{Storage: deps.OSS},
+		starts: cache.NewLRUExpireCache(1000),
+	}
 }
 
-func (h *WorkerMatrixHandler) identity(w http.ResponseWriter, r *http.Request) (string, string, string, string, bool) {
+func (h *WorkerMatrixHandler) self(w http.ResponseWriter, r *http.Request) *authpkg.CallerIdentity {
 	caller := authpkg.CallerFromContext(r.Context())
 	if caller == nil || (caller.Role != authpkg.RoleWorker && caller.Role != authpkg.RoleTeamLeader) {
 		writeError(w, 403, "Worker self-state identity required")
-		return "", "", "", "", false
+		return nil
 	}
 	if caller.ServiceAccountNamespace != "" && caller.ServiceAccountNamespace != h.deps.Namespace {
 		writeError(w, 403, "Worker belongs to another Controller namespace")
+		return nil
+	}
+	return caller
+}
+
+// Immutable input and run lookups need the authenticated storage name only.
+func (h *WorkerMatrixHandler) readName(w http.ResponseWriter, r *http.Request) (string, bool) {
+	caller := h.self(w, r)
+	if caller == nil {
+		return "", false
+	}
+	if caller.WorkerResourceVersion != "" {
+		return caller.WorkerName, true
+	}
+	worker, err := h.recovery.worker(r.Context(), caller)
+	if err != nil {
+		writeError(w, 403, "Worker identity unavailable")
+		return "", false
+	}
+	return worker.Spec.EffectiveWorkerName(worker.Name), true
+}
+
+type verifiedWorkerStart struct {
+	start            service.WorkerStart
+	version, account string
+}
+
+func (h *WorkerMatrixHandler) identity(w http.ResponseWriter, r *http.Request) (string, string, string, string, bool) {
+	caller := h.self(w, r)
+	if caller == nil {
 		return "", "", "", "", false
+	}
+	// Cache one verified start per Worker. A new process or a changed
+	// informer version must resolve its actual backend again.
+	process := r.Header.Get("X-AgentTeams-Process-ID")
+	reuse := process != "" && len(process) <= 256 && caller.WorkerResourceVersion != ""
+	if reuse {
+		if value, ok := h.starts.Get(caller.Username); ok {
+			v := value.(verifiedWorkerStart)
+			if v.version == caller.WorkerResourceVersion && v.start.ProcessID == process {
+				return caller.WorkerName, v.start.InstanceID, v.start.Runtime, v.account, true
+			}
+		}
 	}
 	worker, err := h.recovery.worker(r.Context(), caller)
 	if err != nil {
@@ -47,6 +97,12 @@ func (h *WorkerMatrixHandler) identity(w http.ResponseWriter, r *http.Request) (
 	if err != nil {
 		writeError(w, 503, "actual Worker start unavailable")
 		return "", "", "", "", false
+	}
+	if reuse && worker.ResourceVersion == caller.WorkerResourceVersion {
+		h.starts.Add(caller.Username, verifiedWorkerStart{
+			start:   service.WorkerStart{InstanceID: instance, Runtime: runtime, ProcessID: process},
+			version: worker.ResourceVersion, account: worker.Status.MatrixUserID,
+		}, time.Minute)
 	}
 	return worker.Spec.EffectiveWorkerName(worker.Name), instance, runtime, worker.Status.MatrixUserID, true
 }
@@ -65,10 +121,10 @@ func (h *WorkerMatrixHandler) Get(w http.ResponseWriter, r *http.Request) {
 	httputil.WriteJSON(w, 200, map[string]any{"state": state, "etag": etag, "instance_id": instance, "runtime": runtime, "group_control_version": 1, "group_control_recovery": true, "intake_quarantine": 1, "input_batch": true})
 }
 
-// GetInputs resolves the live Worker once for up to ten immutable event keys.
+// GetInputs resolves the storage name once for up to ten immutable event keys.
 // Only a missing object is a cache miss. Never admit new work on storage failure.
 func (h *WorkerMatrixHandler) GetInputs(w http.ResponseWriter, r *http.Request) {
-	name, _, _, _, ok := h.identity(w, r)
+	name, ok := h.readName(w, r)
 	if !ok {
 		return
 	}
@@ -93,7 +149,7 @@ func (h *WorkerMatrixHandler) GetInputs(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *WorkerMatrixHandler) GetInput(w http.ResponseWriter, r *http.Request) {
-	name, _, _, _, ok := h.identity(w, r)
+	name, ok := h.readName(w, r)
 	if !ok {
 		return
 	}

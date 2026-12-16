@@ -97,11 +97,12 @@ func TestCustomEndpointInitializer(t *testing.T) {
 					var body map[string]interface{}
 					json.NewDecoder(r.Body).Decode(&body)
 					raw := body["rawConfigs"].(map[string]interface{})
-					seenProvider = body["name"] == provider && raw["openaiCustomServiceName"] == provider+".static" && raw["openaiCustomUrl"] == "https://192.0.2.10/v1" && raw["openaiCustomServicePort"] == float64(8443)
+					mapping, _ := raw["modelMapping"].(map[string]any)
+					seenProvider = mapping["my-model"] == "my-model" && body["name"] == provider && raw["openaiCustomServiceName"] == provider+".static" && raw["openaiCustomUrl"] == "https://192.0.2.10/v1" && raw["openaiCustomServicePort"] == float64(8443)
 				}
 			}))
 			defer server.Close()
-			i := Initializer{Config: Config{LLMProvider: provider, LLMAPIKey: "synthetic", OpenAIBaseURL: "https://192.0.2.10:8443/v1"}, Gateway: gateway.NewHigressClient(gateway.Config{ConsoleURL: server.URL}, server.Client())}
+			i := Initializer{Config: Config{ManagerModel: "my-model", LLMProvider: provider, LLMAPIKey: "synthetic", OpenAIBaseURL: "https://192.0.2.10:8443/v1"}, Gateway: gateway.NewHigressClient(gateway.Config{ConsoleURL: server.URL}, server.Client())}
 			if err := i.initGatewayRoutes(context.Background()); err != nil {
 				t.Fatal(err)
 			}

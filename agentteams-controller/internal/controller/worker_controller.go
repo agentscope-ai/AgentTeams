@@ -240,6 +240,7 @@ func (r *WorkerReconciler) reconcileNormal(ctx context.Context, w *v1beta1.Worke
 	}
 
 	deps := MemberDeps{
+		RuntimeStore:                r.RuntimeStore,
 		ObservabilityReader:         r.ObservabilityReader,
 		Provisioner:                 r.Provisioner,
 		Deployer:                    r.Deployer,

@@ -345,6 +345,14 @@ func (i *Initializer) initGatewayRoutes(ctx context.Context) error {
 			provider = "qwen"
 		}
 
+		// The provider's explicit aliases populate the Dashboard model picker.
+		ensureProvider := func(req gateway.AIProviderRequest) error {
+			if model := strings.TrimSpace(cfg.ManagerModel); model != "" {
+				req.Raw["modelMapping"] = map[string]string{model: model}
+			}
+			return i.Gateway.EnsureAIProvider(ctx, req)
+		}
+
 		switch provider {
 		case "qwen":
 			raw := map[string]interface{}{
@@ -353,7 +361,7 @@ func (i *Initializer) initGatewayRoutes(ctx context.Context) error {
 				"qwenEnableCompatible": true,
 				"qwenFileIds":          []interface{}{},
 			}
-			if err := i.Gateway.EnsureAIProvider(ctx, gateway.AIProviderRequest{
+			if err := ensureProvider(gateway.AIProviderRequest{
 				Name:     "qwen",
 				Type:     "qwen",
 				Tokens:   []string{cfg.LLMAPIKey},
@@ -368,7 +376,7 @@ func (i *Initializer) initGatewayRoutes(ctx context.Context) error {
 				// No custom base URL — fall back to official OpenAI endpoint
 				logger.Info("AGENTTEAMS_OPENAI_BASE_URL not set, using official OpenAI endpoint")
 				raw := map[string]interface{}{"agentteamsMode": true}
-				if err := i.Gateway.EnsureAIProvider(ctx, gateway.AIProviderRequest{
+				if err := ensureProvider(gateway.AIProviderRequest{
 					Name:     "openai-compat",
 					Type:     "openai",
 					Tokens:   []string{cfg.LLMAPIKey},
@@ -398,7 +406,7 @@ func (i *Initializer) initGatewayRoutes(ctx context.Context) error {
 						"openaiCustomServiceName": customServiceName("openai-compat", host),
 						"openaiCustomServicePort": port,
 					}
-					if err := i.Gateway.EnsureAIProvider(ctx, gateway.AIProviderRequest{
+					if err := ensureProvider(gateway.AIProviderRequest{
 						Name:     "openai-compat",
 						Type:     "openai",
 						Tokens:   []string{cfg.LLMAPIKey},
@@ -432,7 +440,7 @@ func (i *Initializer) initGatewayRoutes(ctx context.Context) error {
 						"openaiCustomServiceName": customServiceName(provider, host),
 						"openaiCustomServicePort": port,
 					}
-					if err := i.Gateway.EnsureAIProvider(ctx, gateway.AIProviderRequest{
+					if err := ensureProvider(gateway.AIProviderRequest{
 						Name:     provider,
 						Type:     "openai",
 						Tokens:   []string{cfg.LLMAPIKey},
@@ -444,7 +452,7 @@ func (i *Initializer) initGatewayRoutes(ctx context.Context) error {
 				}
 			} else {
 				raw := map[string]interface{}{"agentteamsMode": true}
-				if err := i.Gateway.EnsureAIProvider(ctx, gateway.AIProviderRequest{
+				if err := ensureProvider(gateway.AIProviderRequest{
 					Name:     provider,
 					Type:     "openai",
 					Tokens:   []string{cfg.LLMAPIKey},

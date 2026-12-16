@@ -905,6 +905,12 @@ func (c *HigressClient) ensureCustomEndpointResource(ctx context.Context, path, 
 		if key == "rawConfigs" {
 			if current, ok := response.Data[key].(map[string]interface{}); ok {
 				for field, updated := range value.(map[string]interface{}) {
+					// The installer's model is only a seed. Keep user-defined aliases on restart.
+					if field == "modelMapping" {
+						if existing, _ := current[field].(map[string]any); len(existing) > 0 {
+							continue
+						}
+					}
 					current[field] = updated
 				}
 				continue

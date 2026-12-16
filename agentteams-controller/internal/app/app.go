@@ -69,6 +69,7 @@ type App struct {
 	restCfg   *rest.Config
 	k8sClient kubernetes.Interface
 	authMw    *authpkg.Middleware
+	authCache interface{ InvalidateCache() }
 	namespace string
 
 	// Executors
@@ -564,6 +565,7 @@ func (a *App) initAuth(ctx context.Context) error {
 			return fmt.Errorf("create kubernetes client: %w", err)
 		}
 		authenticator := authpkg.NewTokenReviewAuthenticator(a.k8sClient, a.cfg.AuthAudience, authpkg.ResourcePrefix(a.cfg.ResourcePrefix))
+		a.authCache = authenticator
 		go authenticator.StartCleanup(ctx)
 		// A2: L2 human identities authenticate with their Matrix access token
 		// (whoami + Human CR accessibleTeams). The composite tries the SA path
@@ -694,6 +696,7 @@ func (a *App) initReconcilers(_ context.Context) error {
 		remoteDynamicClientProvider = a.remoteClientCache
 	}
 	if _, err := (&controller.WorkerReconciler{
+		AuthCache:                   a.authCache,
 		HandoffMatrix:               a.provisioner.HandoffMatrix(),
 		RuntimeStore:                &service.WorkerRuntimeStore{Storage: a.oss},
 		MigrateWorkspacePrompts:     a.cfg.KubeMode == "embedded" && a.ossAdmin != nil && !a.cfg.UsesExternalS3(),

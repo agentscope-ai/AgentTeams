@@ -586,6 +586,24 @@ func (s *MySQL) ClaimExportJob(ctx context.Context, id int64, at time.Time) (boo
 	return n == 1, nil
 }
 
+// LatestDoneExportJob returns the newest status=done job for the anchor
+// (highest id first; ids are monotonic because the worker claims jobs in
+// id order). sql.ErrNoRows when the anchor has never completed an export.
+func (s *MySQL) LatestDoneExportJob(ctx context.Context, a memory.Anchor) (ExportJob, error) {
+	if !a.Valid() {
+		return ExportJob{}, memory.ErrInvalidAnchor
+	}
+	j, err := scanExportJob(s.DB.QueryRowContext(ctx,
+		`SELECT `+exportJobColumns+` FROM memory_export_jobs
+		 WHERE anchor_type = ? AND anchor_id = ? AND status = ?
+		 ORDER BY id DESC LIMIT 1`,
+		string(a.Kind), a.ID, ExportJobStatusDone))
+	if err != nil {
+		return ExportJob{}, err
+	}
+	return j, nil
+}
+
 // RecordExport appends one completed-export row and returns its id.
 func (s *MySQL) RecordExport(ctx context.Context, e Export) (int64, error) {
 	return recordExport(ctx, s.DB, e)

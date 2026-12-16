@@ -377,6 +377,10 @@ func TestGatewayForwardsMemoryAnchorRoutes(t *testing.T) {
 		// 1412 §4.1 single-entry read + dedicated search face (round-731).
 		{http.MethodGet, "/api/v1/memory/anchors/human:alice/entries/ent-1", "/internal/v1/mem/anchors/human:alice/entries/ent-1"},
 		{http.MethodGet, "/api/v1/memory/anchors/team:t1/search?q=foo&mode=hybrid", "/internal/v1/mem/anchors/team:t1/search"},
+		// 1412 §4.3 Ops face (round-732): L1-only routes; the L1 gate is
+		// enforced service-side, the controller just forwards.
+		{http.MethodGet, "/api/v1/ops/memory/backends", "/internal/v1/mem/ops/backends"},
+		{http.MethodGet, "/api/v1/ops/memory/anchors/human:alice", "/internal/v1/mem/ops/anchors/human:alice"},
 	} {
 		req := httptest.NewRequest(tc.method, tc.path, nil)
 		req = req.WithContext(WithClaims(req.Context(), Claims{ActorType: ActorHuman, ActorID: "alice", IssuedAt: time.Now().Unix()}))

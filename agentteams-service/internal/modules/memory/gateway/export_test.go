@@ -121,6 +121,30 @@ func (f *fakeExportJobs) CompleteExportJobTx(_ context.Context, jobID int64, obj
 	return nil
 }
 
+// LatestDoneExportJob returns the highest-id status=done job for the
+// anchor, mirroring the meta.Store SQL (id DESC LIMIT 1).
+func (f *fakeExportJobs) LatestDoneExportJob(_ context.Context, a memory.Anchor) (meta.ExportJob, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var (
+		best   meta.ExportJob
+		found  bool
+		latest int64 = -1
+	)
+	for _, j := range f.jobs {
+		if j.Status != meta.ExportJobStatusDone || j.Anchor != a {
+			continue
+		}
+		if !found || j.ID > latest {
+			found, best, latest = true, j, j.ID
+		}
+	}
+	if !found {
+		return meta.ExportJob{}, sql.ErrNoRows
+	}
+	return best, nil
+}
+
 func (f *fakeExportJobs) FailExportJobTx(_ context.Context, jobID int64, msg string, a memory.Anchor, _ time.Time) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

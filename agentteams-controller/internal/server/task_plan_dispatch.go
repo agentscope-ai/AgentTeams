@@ -157,10 +157,18 @@ func (h *ProjectHandler) reconcileTaskPlan(ctx context.Context, key string) erro
 		// file mode performs the same strict create-if-absent object
 		// write, the R1 backend creates the service row (an existing
 		// record wins).
-		if _, err := h.taskState.CreateTaskMeta(ctx, path.Join(path.Dir(path.Dir(key)), id, "meta.json"), data); err != nil && !errors.Is(err, ErrTaskVersionConflict) {
+		childKey := path.Join(path.Dir(path.Dir(key)), id, "meta.json")
+		if _, err := h.taskState.CreateTaskMeta(ctx, childKey, data); err != nil && !errors.Is(err, ErrTaskVersionConflict) {
 			return err
 		}
-		h.mirrorSharedTaskMeta(ctx, path.Join(path.Dir(path.Dir(key)), id, "meta.json"), data)
+		// Mirror the authoritative record rather than the plan snapshot: the
+		// Leader may already have amended the planned execution, and mirroring
+		// the node snapshot would roll that amendment back on file backends.
+		mirror := data
+		if current, _, readErr := h.taskState.ReadTask(ctx, childKey); readErr == nil && len(current) > 0 {
+			mirror = current
+		}
+		h.mirrorSharedTaskMeta(ctx, childKey, mirror)
 		encoded, _ := json.Marshal(node["depends_on"])
 		var dependencies []string
 		if json.Unmarshal(encoded, &dependencies) != nil {
@@ -270,7 +278,13 @@ func (h *ProjectHandler) dispatchTaskPlanNode(ctx context.Context, mainKey strin
 	if _, err := h.taskState.CreateTaskMeta(ctx, key, encoded); err != nil && !errors.Is(err, ErrTaskVersionConflict) {
 		return err
 	}
-	h.mirrorSharedTaskMeta(ctx, key, encoded)
+	// A planned record may already exist (and be amended by the Leader):
+	// mirror the authoritative record, never the fresh prepare snapshot.
+	mirror := encoded
+	if current, _, readErr := h.taskState.ReadTask(ctx, key); readErr == nil && len(current) > 0 {
+		mirror = current
+	}
+	h.mirrorSharedTaskMeta(ctx, key, mirror)
 	for attempt := 0; attempt < 3; attempt++ {
 		body, version, err := h.taskState.ReadTask(ctx, key)
 		child = nil

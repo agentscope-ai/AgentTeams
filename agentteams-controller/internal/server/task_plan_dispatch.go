@@ -51,6 +51,28 @@ func (h *ProjectHandler) mirrorSharedTaskMeta(ctx context.Context, key string, d
 	}
 }
 
+// mirrorAuthoritativeTaskMeta mirrors the authoritative execution record at
+// key to the shared tree. The caller passes the snapshot it just tried to
+// create, but a planned execution may already have been amended by the Leader
+// (or be an existing record that won the create conflict), so a stored record
+// always wins over that snapshot. On a read error, skip the mirror instead of
+// falling back to the snapshot: the unreadable record may contain exactly the
+// Leader's amendment, and mirroring the old snapshot would roll it back.
+// Mirroring is a best-effort copy for workers; the task backend remains the
+// write authority, and dispatch re-reads it before acting on the record.
+func (h *ProjectHandler) mirrorAuthoritativeTaskMeta(ctx context.Context, key string, fallback []byte) {
+	current, _, err := h.taskState.ReadTask(ctx, key)
+	if err != nil {
+		log.Printf("mirror shared task meta %s: read authoritative record: %v (skipping mirror)", key, err)
+		return
+	}
+	mirror := fallback
+	if len(current) > 0 {
+		mirror = current
+	}
+	h.mirrorSharedTaskMeta(ctx, key, mirror)
+}
+
 func (h *ProjectHandler) reconcileTaskPlan(ctx context.Context, key string) error {
 	_, supported := h.oss.(conditionalWriter)
 	if !supported || h.coordination == nil {
@@ -164,11 +186,7 @@ func (h *ProjectHandler) reconcileTaskPlan(ctx context.Context, key string) erro
 		// Mirror the authoritative record rather than the plan snapshot: the
 		// Leader may already have amended the planned execution, and mirroring
 		// the node snapshot would roll that amendment back on file backends.
-		mirror := data
-		if current, _, readErr := h.taskState.ReadTask(ctx, childKey); readErr == nil && len(current) > 0 {
-			mirror = current
-		}
-		h.mirrorSharedTaskMeta(ctx, childKey, mirror)
+		h.mirrorAuthoritativeTaskMeta(ctx, childKey, data)
 		encoded, _ := json.Marshal(node["depends_on"])
 		var dependencies []string
 		if json.Unmarshal(encoded, &dependencies) != nil {
@@ -280,11 +298,7 @@ func (h *ProjectHandler) dispatchTaskPlanNode(ctx context.Context, mainKey strin
 	}
 	// A planned record may already exist (and be amended by the Leader):
 	// mirror the authoritative record, never the fresh prepare snapshot.
-	mirror := encoded
-	if current, _, readErr := h.taskState.ReadTask(ctx, key); readErr == nil && len(current) > 0 {
-		mirror = current
-	}
-	h.mirrorSharedTaskMeta(ctx, key, mirror)
+	h.mirrorAuthoritativeTaskMeta(ctx, key, encoded)
 	for attempt := 0; attempt < 3; attempt++ {
 		body, version, err := h.taskState.ReadTask(ctx, key)
 		child = nil

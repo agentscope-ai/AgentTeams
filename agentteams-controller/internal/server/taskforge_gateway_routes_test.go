@@ -147,8 +147,8 @@ func TestTaskForgeClaimsDerivation(t *testing.T) {
 		// Privileged-human attestation (X-Atf-Human: 1) is L1-only: the
 		// service-side memory actor policy treats it as L1-equivalent
 		// (every anchor). L2 (level 2) / L3 (level 3) humans must NOT
-		// carry it (round-725 live probe: HumanPermissionLevel > 0 gave
-		// L2 full anchor access incl. cross-human write).
+		// carry it: HumanPermissionLevel > 0 previously granted L2 full
+		// anchor access including cross-human writes.
 		{"L1 human admin attested", &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "h1", HumanPermissionLevel: 1}, taskforge.ActorSystem, "h1", "", true},
 		{"L2 human NOT attested", &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "l2t", HumanPermissionLevel: 2, Teams: []string{"deepteam"}}, taskforge.ActorHuman, "l2t", "deepteam", false},
 		{"L3 human NOT attested", &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "l3t", HumanPermissionLevel: 3, AccessibleWorkers: []string{"w9"}}, taskforge.ActorHuman, "l3t", "", false},

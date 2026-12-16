@@ -293,8 +293,8 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	caller := CallerFromRequest(r)
-	// D11 (TaskForge Worker read range): a Worker's task list is only "自己
-	// 相关" tasks, even with a project/team filter. The design also asks for
+	// D11 (TaskForge Worker read range): a Worker's task list is limited to
+	// self-related tasks, even with a project/team filter. The design also asks for
 	// project summary counts, but fixes no response shape for them; this
 	// list narrows the rows only and leaves the summary contract as a
 	// tracked design gap rather than inventing field names.

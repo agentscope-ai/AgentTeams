@@ -722,15 +722,16 @@ func (b *PCProxyBackend) Export(ctx context.Context, a memory.Anchor) ([]memory.
 	return entries, nil
 }
 
-// Status probes GET {BaseURL}/scopes through the same internal auth the
-// controller gateway uses (bearer + X-AT-Timestamp + X-AT-Request-Id).
+// Status probes the unscoped capabilities route through the same internal
+// auth the controller gateway uses (bearer + X-AT-Timestamp + X-AT-Request-Id).
+// GET /scopes requires a scope_id on the current PC and is not a health probe.
 func (b *PCProxyBackend) Status(ctx context.Context) BackendStatus {
 	st := BackendStatus{Kind: "powercontext-proxy", Configured: b.cfg.BaseURL != "" && b.cfg.Token != ""}
 	if !st.Configured {
 		st.Detail = "powercontext proxy is not configured"
 		return st
 	}
-	status, _, _, err := b.do(ctx, http.MethodGet, "/scopes", nil, nil)
+	status, _, _, err := b.do(ctx, http.MethodGet, "/capabilities", nil, nil)
 	if err != nil || status < 200 || status >= 300 {
 		st.Detail = "powercontext proxy unreachable"
 		return st

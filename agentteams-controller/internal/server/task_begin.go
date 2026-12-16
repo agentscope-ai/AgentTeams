@@ -243,7 +243,10 @@ func (h *ProjectHandler) BeginTask(w http.ResponseWriter, r *http.Request) {
 		// from the caller's native process/instance so submit can prove ownership.
 		var existingExecution taskExecution
 		if len(raw["execution"]) > 0 {
-			_ = json.Unmarshal(raw["execution"], &existingExecution)
+			if err := json.Unmarshal(raw["execution"], &existingExecution); err != nil {
+				writeError(w, 503, "task execution metadata unavailable")
+				return
+			}
 		}
 		if existingExecution.Generation == 0 {
 			caller := authpkg.CallerFromContext(r.Context())
@@ -256,7 +259,12 @@ func (h *ProjectHandler) BeginTask(w http.ResponseWriter, r *http.Request) {
 				}
 				execution := taskExecution{Generation: 1, InstanceID: instance, ProcessID: process, Runtime: runtime, State: "active"}
 				task["execution"] = execution
-				raw["execution"], _ = json.Marshal(execution)
+				encodedExecution, jerr := json.Marshal(execution)
+				if jerr != nil {
+					writeError(w, 503, "execution block unavailable")
+					return
+				}
+				raw["execution"] = encodedExecution
 				next, jerr := json.Marshal(task)
 				if jerr != nil {
 					writeError(w, 503, "execution block unavailable")

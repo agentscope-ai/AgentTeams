@@ -104,3 +104,64 @@ func testEntryTLSRotation(t *testing.T, host string) {
 		t.Fatal(resp.Status)
 	}
 }
+
+func TestEntryTLSLocalRoot(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "certificate.json")
+	e := &entryTLS{path: path}
+	request := func(method, body string, status int) map[string]string {
+		t.Helper()
+		r := httptest.NewRequest(method, "/", bytes.NewBufferString(body))
+		w := httptest.NewRecorder()
+		e.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), auth.CallerKeyForTest(), &auth.CallerIdentity{Role: auth.RoleAdmin})))
+		if w.Code != status || bytes.Contains(w.Body.Bytes(), []byte("PRIVATE KEY")) {
+			t.Fatalf("unsafe or unexpected response, status %d", w.Code)
+		}
+		var result map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		root, _ := result["rootCertificate"].(string)
+		fp, _ := result["rootFingerprint"].(string)
+		return map[string]string{"root": root, "fp": fp}
+	}
+	first := request("POST", `{"ip":"192.168.1.2","generate":true}`, 200)
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM([]byte(first["root"])) || len(first["fp"]) != 64 {
+		t.Fatal("missing root or fingerprint")
+	}
+	check := func(ip string) {
+		t.Helper()
+		leaf := e.current.Load().cert.Leaf
+		chain, err := leaf.Verify(x509.VerifyOptions{Roots: roots, DNSName: ip})
+		if err != nil || len(chain[0]) != 2 || leaf.IsCA {
+			t.Fatalf("bad chain for %v: %v", ip, err)
+		}
+	}
+	check("192.168.1.2")
+	e = &entryTLS{path: path}
+	if err := e.load(); err != nil {
+		t.Fatal(err)
+	}
+	if request("GET", "", 200)["root"] != first["root"] {
+		t.Fatal("root changed on restart")
+	}
+	next := request("POST", `{"ip":"192.168.1.3","generate":true}`, 200)
+	check("192.168.1.3")
+	if next["root"] != first["root"] || e.current.Load().cert.Leaf.VerifyHostname("192.168.1.2") == nil {
+		t.Fatal("incorrect IP rotation")
+	}
+	rootPath := filepath.Join(filepath.Dir(path), "ca.json")
+	if st, err := os.Stat(rootPath); err != nil || st.Mode().Perm() != 0600 {
+		t.Fatal("unprotected CA")
+	}
+	if err := os.Remove(rootPath); err != nil {
+		t.Fatal(err)
+	}
+	request("POST", `{"ip":"192.168.1.4","generate":true}`, 500)
+	check("192.168.1.3")
+	if err := os.WriteFile(rootPath, []byte("broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	request("POST", `{"ip":"192.168.1.4","generate":true}`, 500)
+	check("192.168.1.3")
+}

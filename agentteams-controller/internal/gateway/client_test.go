@@ -816,3 +816,22 @@ func TestListConsumersPaginatesAndOmitsCredentials(t *testing.T) {
 		t.Fatal("list exposed credentials")
 	}
 }
+
+func TestManagedRootMatchesOnlySlash(t *testing.T) {
+	c := NewHigressClient(Config{ConsoleURL: "http://higress.test"}, newGatewayTestClient(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Path struct{ MatchType, MatchValue string }
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		if body.Path.MatchType != "EQUAL" || body.Path.MatchValue != "/" {
+			t.Fatalf("root would capture other routes: %+v", body.Path)
+		}
+		w.WriteHeader(http.StatusCreated)
+	}))
+	c.cookies = []*http.Cookie{{Name: "session", Value: "test"}}
+	if err := c.EnsureManagedRoute(context.Background(), "unified-entry-root", "unified-entry-root.static", 8090, "/"); err != nil {
+		t.Fatal(err)
+	}
+}

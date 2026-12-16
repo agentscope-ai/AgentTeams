@@ -73,7 +73,8 @@ func siEncrypt(t *testing.T, id, der, value string) map[string][]byte {
 }
 
 func TestSecureInputLifecycle(t *testing.T) {
-	s := newSecureInputs(&gatewayAssets{})
+	g := &assetGateway{responses: map[string]any{"GET providers/fresh": nil}}
+	s := newSecureInputs(&gatewayAssets{gateway: g, resources: NewResourceHandler(nil, "default", nil, "", nil).WithOSS(ossfake.NewMemory())})
 	id, pub := siStart(t, s, "bailian")
 	for _, other := range []auth.CallerIdentity{siManager, {Role: auth.RoleAdmin, MatrixUserID: "@bob:test"}, {Role: auth.RoleWorker, MatrixUserID: siAdmin.MatrixUserID}} {
 		for _, action := range []string{"submit", "cancel"} {
@@ -169,23 +170,105 @@ func TestSecureInputPreservesExistingConnectionAndHidesFailure(t *testing.T) {
 		{"failed", nil, "POST providers/"},
 	} {
 		t.Run(tc.status, func(t *testing.T) {
-			g := &assetGateway{responses: map[string]any{"GET providers/fresh": tc.existing}, fail: tc.fail}
+			g := &assetGateway{responses: map[string]any{"GET providers/fresh": nil}, fail: tc.fail}
 			s := newSecureInputs(&gatewayAssets{gateway: g})
 			id, pub := siStart(t, s, "openai")
+			g.responses["GET providers/fresh"] = tc.existing
 			w := siCall(s, siAdmin, "POST", id, "submit", siEncrypt(t, id, pub, "never-in-response"))
 			if w.Code != 200 || textField(decodeObject(w.Body.Bytes())["status"]) != tc.status ||
 				strings.Contains(w.Body.String(), "never-in-response") || s.entries[id].key != nil {
 				t.Fatal(w.Code, w.Body)
 			}
-			if tc.status == "conflict" && len(g.calls) != 1 {
+			if tc.status == "conflict" && len(g.calls) != 2 {
 				t.Fatal(g.calls)
 			}
 		})
 	}
 }
 
+func TestSecureInputChecksModelConfigurationBeforeIssuingCard(t *testing.T) {
+	g := &assetGateway{responses: map[string]any{"GET providers/existing": map[string]string{"name": "existing"}}}
+	s := newSecureInputs(&gatewayAssets{gateway: g})
+	spec := map[string]string{"recipient": siAdmin.MatrixUserID, "name": "existing", "provider": "qwen", "model": "model-id"}
+	w := siCall(s, siManager, "POST", "", "", spec)
+	if w.Code != 400 || !strings.Contains(w.Body.String(), "unsupported provider") {
+		t.Fatal(w.Code, w.Body)
+	}
+	spec["provider"], spec["model"] = "bailian", "invalid model"
+	w = siCall(s, siManager, "POST", "", "", spec)
+	if w.Code != 400 || !strings.Contains(w.Body.String(), "upstream model ID") {
+		t.Fatal(w.Code, w.Body)
+	}
+	spec["model"] = "model-id"
+	w = siCall(s, siManager, "POST", "", "", spec)
+	if w.Code != 409 || !strings.Contains(w.Body.String(), "connection name already exists") || len(s.entries) != 0 {
+		t.Fatal(w.Code, w.Body)
+	}
+}
+
+func TestSecureInputUpdatesRegisteredMCPAuthentication(t *testing.T) {
+	for _, authType := range []string{"bearer", "api-key", "basic"} {
+		t.Run(authType, func(t *testing.T) {
+			ctx := context.Background()
+			assets := &gatewayAssets{gateway: &assetGateway{}, resources: NewResourceHandler(nil, "default", nil, "", nil).WithOSS(ossfake.NewMemory()), gatewayURL: "http://gateway.test"}
+			record := managedMCP{
+				Name: "internal-docs", Managed: true, UpdatedAt: "initial", Transport: "streaminghttp",
+				Connection: mcpConnection{
+					Kind: "proxy", BackendURL: "https://docs.example.test/mcp", Transport: "streaminghttp", Timeout: 5000,
+					Auth: mcpAuth{Type: authType, Username: "service-user", Name: "X-API-Key", In: "header", Secret: "previous-value"},
+				},
+				AuthorizedWorkers: []string{"reader"},
+			}
+			record.Probe.Name, record.Probe.Key = "probe", "probe-key"
+			if err := assets.writeMCP(ctx, &record); err != nil {
+				t.Fatal(err)
+			}
+			s := newSecureInputs(assets)
+			spec := map[string]string{"recipient": siAdmin.MatrixUserID, "name": record.Name, "provider": "mcp"}
+			start := func() (string, string) {
+				t.Helper()
+				w := siCall(s, siManager, "POST", "", "", spec)
+				if w.Code != 201 {
+					t.Fatalf("create request: %d %s", w.Code, w.Body)
+				}
+				view := decodeObject(w.Body.Bytes())
+				if view["endpoint"] != record.Connection.BackendURL || view["credentialType"] != authType || view["publicKey"] != nil {
+					t.Fatal("request did not use the stored MCP target")
+				}
+				id := textField(view["id"])
+				w = siCall(s, siAdmin, "GET", id, "", nil)
+				return id, textField(decodeObject(w.Body.Bytes())["publicKey"])
+			}
+			id, pub := start()
+			secret := "rotated-test-credential"
+			if authType == "basic" {
+				secret = " test 密码 with space "
+			}
+			staleID, staleKey := start()
+			w := siCall(s, siAdmin, "POST", id, "submit", siEncrypt(t, id, pub, secret))
+			if w.Code != 200 || decodeObject(w.Body.Bytes())["status"] != "saved" || strings.Contains(w.Body.String(), "rotated-test") {
+				t.Fatalf("submit request: %d %s", w.Code, w.Body)
+			}
+			got, err := assets.readMCP(ctx, record.Name)
+			if err != nil || got.Connection.Auth.Secret != secret || got.Connection.BackendURL != record.Connection.BackendURL ||
+				got.Connection.Auth.Type != authType || got.Connection.Auth.Username != record.Connection.Auth.Username ||
+				got.Connection.Auth.Name != record.Connection.Auth.Name || !contains(got.AuthorizedWorkers, "reader") {
+				t.Fatal("credential update changed the registered destination or bindings")
+			}
+			w = siCall(s, siAdmin, "POST", staleID, "submit", siEncrypt(t, staleID, staleKey, "would-overwrite"))
+			if w.Code != 200 || decodeObject(w.Body.Bytes())["status"] != "conflict" {
+				t.Fatalf("stale request: %d %s", w.Code, w.Body)
+			}
+			got, err = assets.readMCP(ctx, record.Name)
+			if err != nil || got.Connection.Auth.Secret != secret {
+				t.Fatal("stale request overwrote the current credential")
+			}
+		})
+	}
+}
+
 func TestSecureInputDisplay(t *testing.T) {
-	s := newSecureInputs(&gatewayAssets{})
+	s := newSecureInputs(&gatewayAssets{resources: NewResourceHandler(nil, "default", nil, "", nil).WithOSS(ossfake.NewMemory())})
 	spec := map[string]any{"recipient": siAdmin.MatrixUserID, "name": "fresh", "provider": "github"}
 	for _, bad := range []map[string]string{
 		{"title": strings.Repeat("密", 65)}, {"label": "a\nb"}, {"description": "hidden\u202etext"},

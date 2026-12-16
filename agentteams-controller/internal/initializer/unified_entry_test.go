@@ -72,7 +72,7 @@ func TestUnifiedEntryDisabledRemovesManagedRoutes(t *testing.T) {
 	if len(g.sources) != 0 || len(g.routes) != 0 {
 		t.Fatalf("disabled unified entry must not register routes or sources: sources=%v routes=%v", g.sources, g.routes)
 	}
-	if !slices.Equal(g.deleted, []string{unifiedAPIRoute, unifiedDashboardRoute}) {
+	if !slices.Equal(g.deleted, []string{unifiedAPIRoute, unifiedDashboardRoute, "unified-entry-root"}) {
 		t.Fatalf("expected only unified entry routes to be removed, got %v", g.deleted)
 	}
 }
@@ -87,8 +87,8 @@ func TestUnifiedEntryAPIRoutesController(t *testing.T) {
 	if err := runUnifiedEntryPass(i); err != nil {
 		t.Fatalf("unified entry: %v", err)
 	}
-	if len(g.sources) != 2 {
-		t.Fatalf("want 2 service sources (controller, dashboard), got %v", g.sources)
+	if len(g.sources) != 3 {
+		t.Fatalf("want 3 service sources (controller, dashboard, root), got %v", g.sources)
 	}
 	api := g.sources[0]
 	if api.name != "unified-entry-api" || !api.static || api.address != "127.0.0.1" || api.port != 8090 {
@@ -98,8 +98,11 @@ func TestUnifiedEntryAPIRoutesController(t *testing.T) {
 	if dash.name != "unified-entry-dashboard" || !dash.static || dash.port != 3000 {
 		t.Fatalf("unexpected /dashboard source: %+v", dash)
 	}
-	if len(g.routes) != 2 {
-		t.Fatalf("want 2 routes, got %v", g.routes)
+	if len(g.routes) != 3 {
+		t.Fatalf("want 3 routes, got %v", g.routes)
+	}
+	if root := g.routes[2]; root.name != "unified-entry-root" || root.path != "/" || root.port != 8090 || root.service != "unified-entry-root.static" {
+		t.Fatalf("expected the root to go to the controller, got %+v", root)
 	}
 	if g.routes[0].name != "unified-entry-api" || g.routes[0].path != "/api" ||
 		g.routes[0].service != "unified-entry-api.static" || g.routes[0].port != 8090 {
@@ -138,7 +141,7 @@ func TestUnifiedEntryInclusterUsesDNSSources(t *testing.T) {
 	if len(g.routes) != 1 || g.routes[0].service != "unified-entry-api.dns" {
 		t.Fatalf("want DNS route suffix, got %v", g.routes)
 	}
-	if !slices.Equal(g.deleted, []string{unifiedDashboardRoute}) {
+	if !slices.Equal(g.deleted, []string{unifiedDashboardRoute, "unified-entry-root"}) {
 		t.Fatalf("expected unset Dashboard route to be removed, got %v", g.deleted)
 	}
 }
@@ -152,10 +155,10 @@ func TestUnifiedEntryEmbeddedUsesDNSForFQDN(t *testing.T) {
 	if err := runUnifiedEntryPass(i); err != nil {
 		t.Fatal(err)
 	}
-	if len(g.sources) != 2 || g.sources[1].static || g.sources[1].address != "dashboard.agentteams.io" {
+	if len(g.sources) != 3 || g.sources[1].static || g.sources[1].address != "dashboard.agentteams.io" {
 		t.Fatalf("expected Dashboard DNS source, got %v", g.sources)
 	}
-	if len(g.routes) != 2 || g.routes[1].service != "unified-entry-dashboard.dns" {
+	if len(g.routes) != 3 || g.routes[1].service != "unified-entry-dashboard.dns" {
 		t.Fatalf("expected matching Dashboard DNS route, got %v", g.routes)
 	}
 }
@@ -202,7 +205,7 @@ func TestUnifiedEntryRetriesLateDashboardDNS(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	i.reconcileUnifiedEntryRoutes(ctx, time.Millisecond)
-	if lookups < 2 || len(g.routes) != 2 || g.routes[1].service != "unified-entry-dashboard.static" {
+	if lookups < 2 || len(g.routes) != 3 || g.routes[2].service != "unified-entry-dashboard.static" {
 		t.Fatalf("want late Dashboard route after retry: lookups=%d routes=%v", lookups, g.routes)
 	}
 }

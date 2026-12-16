@@ -135,8 +135,9 @@ func gatewayCmd() *cobra.Command {
 func secureInputCmd() *cobra.Command {
 	var recipient, model, title, description, label, placeholder, submitLabel string
 	cmd := &cobra.Command{
-		Use:   "secure-input <bailian|openai|github> <connection-name>",
+		Use:   "secure-input <bailian|openai|github|mcp> <connection-name>",
 		Short: "Request a private Dashboard credential card for a Matrix administrator",
+		Long:  "Request a private credential card. For mcp, use the name of an existing managed MCP connection with backend authentication.",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			spec := map[string]any{

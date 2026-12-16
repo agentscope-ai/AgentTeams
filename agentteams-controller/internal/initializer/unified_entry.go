@@ -20,6 +20,7 @@ const unifiedEntryDefaultControllerURL = "http://127.0.0.1:8090"
 const (
 	unifiedAPIRoute       = "unified-entry-api"
 	unifiedDashboardRoute = "unified-entry-dashboard"
+	unifiedRootRoute      = "unified-entry-root"
 )
 
 type unifiedEntryRoute struct {
@@ -71,16 +72,23 @@ func (i *Initializer) reconcileUnifiedEntryRoutes(ctx context.Context, interval 
 	}
 }
 
-// desiredUnifiedEntryRoutes includes only the two routes reserved for this feature.
+// desiredUnifiedEntryRoutes includes only the routes reserved for this feature.
 func (i *Initializer) desiredUnifiedEntryRoutes() []unifiedEntryRoute {
 	cfg := i.Config
 	apiURL := strings.TrimSpace(cfg.ControllerURL)
 	if apiURL == "" && cfg.IsEmbedded {
 		apiURL = unifiedEntryDefaultControllerURL
 	}
+	dashboardURL := strings.TrimSpace(cfg.DashboardURL)
+	// Only send the landing page to the Controller when Dashboard is installed.
+	var rootURL string
+	if dashboardURL != "" {
+		rootURL = apiURL
+	}
 	return []unifiedEntryRoute{
 		{name: unifiedAPIRoute, path: "/api", backend: apiURL},
-		{name: unifiedDashboardRoute, path: "/dashboard", backend: strings.TrimSpace(cfg.DashboardURL)},
+		{name: unifiedDashboardRoute, path: "/dashboard", backend: dashboardURL},
+		{name: unifiedRootRoute, path: "/", backend: rootURL},
 	}
 }
 

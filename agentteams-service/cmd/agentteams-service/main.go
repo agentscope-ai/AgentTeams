@@ -585,6 +585,9 @@ func run(args []string) int {
 		// Agent memory writes (QwenPaw/ReMe) already land in object storage;
 		// this background projection makes them visible as KB/KG scopes.
 		go dbSource.RunAgentIndexer(context.Background(), 2*time.Minute, lg.With("component", "knowledge"))
+		// PowerContext memory writes register human/team/project anchors and
+		// artifacts; project them without a manual reindex.
+		go dbSource.RunPCIndexer(context.Background(), 2*time.Minute, lg.With("component", "knowledge"))
 	}
 	api.Mount("GET /api/v1/knowledge/scopes", authed(knowledgeHandler.ScopesHTTP()))
 	api.Mount("GET /api/v1/knowledge/{scope}/tree", authed(knowledgeHandler.TreeHTTP()))

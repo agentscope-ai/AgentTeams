@@ -366,6 +366,9 @@ func TestGatewayForwardsMemoryAnchorRoutes(t *testing.T) {
 		// 1412 §5.3 contribution + promotion face (round-728).
 		{http.MethodPost, "/api/v1/memory/anchors/team:t1/contributions", "/internal/v1/mem/anchors/team:t1/contributions"},
 		{http.MethodPost, "/api/v1/memory/anchors/team:t1/promote", "/internal/v1/mem/anchors/team:t1/promote"},
+		// 1412 §4.4 outbox cursor face (round-729): plain forward, no anchor
+		// validation (the query carries since/limit only).
+		{http.MethodGet, "/api/v1/memory/events?since=3&limit=200", "/internal/v1/mem/events"},
 	} {
 		req := httptest.NewRequest(tc.method, tc.path, nil)
 		req = req.WithContext(WithClaims(req.Context(), Claims{ActorType: ActorHuman, ActorID: "alice", IssuedAt: time.Now().Unix()}))

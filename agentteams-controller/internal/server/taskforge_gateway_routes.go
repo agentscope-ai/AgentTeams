@@ -172,6 +172,8 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 		// update act (team fact + memory_promotions row + event).
 		reg("POST /api/v1/memory/anchors/{anchor}/contributions", authpkg.ActionCreate, "memory", nil)
 		reg("POST /api/v1/memory/anchors/{anchor}/promote", authpkg.ActionUpdate, "memory", nil)
+		// 1412 §4.4 outbox cursor (round-729): read-only event stream.
+		reg("GET /api/v1/memory/events", authpkg.ActionList, "memory", nil)
 		reg("GET /api/v1/projects/{id}/nodes", authpkg.ActionGet, "project", id)
 		reg("POST /api/v1/projects/{id}/nodes", authpkg.ActionUpdate, "project", id)
 		reg("DELETE /api/v1/projects/{id}/nodes/{nodeId}", authpkg.ActionUpdate, "project", id)

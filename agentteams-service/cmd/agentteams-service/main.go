@@ -434,8 +434,9 @@ func run(args []string) int {
 				// honestly disabled (POST export -> 503), never a job queue
 				// that can never drain.
 				var (
-					exportJobs gateway.ExportJobStore
-					exportUp   gateway.ObjectUploader
+					exportJobs  gateway.ExportJobStore
+					exportUp    gateway.ObjectUploader
+					exportStore *knowledge.S3Store
 				)
 				if ep := os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_S3_ENDPOINT"); ep != "" && os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_S3_ACCESS_KEY") != "" {
 					exportBucket := os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_S3_BUCKET")
@@ -451,6 +452,7 @@ func run(args []string) int {
 					}); err != nil {
 						lg.Warn("memory export object store not usable; export face stays disabled", "err", err.Error())
 					} else {
+						exportStore = st
 						exportJobs = gateway.NewExportJobStore(metaStore)
 						exportUp = memoryExportUploader{store: st}
 					}
@@ -504,6 +506,18 @@ func run(args []string) int {
 						}
 						go exportWorker.Run(ctx)
 						lg.Info("memory export worker started", "interval", gateway.DefaultExportInterval)
+						// Export-blob GC worker (design 1412-02 L158 + §5.5
+						// L270: storage_refs is the single reference source;
+						// a blob is deleted only at refcount 0). Sweeps the
+						// memory-exports/ prefix once at startup and every
+						// minute; young objects (under the grace window) and
+						// any pass with a list/count error delete nothing.
+						gcWorker := gateway.NewGCWorker(metaStore, memoryExportUploader{store: exportStore})
+						gcWorker.Log = func(event string, kv ...any) {
+							lg.Info("memory export GC worker", append([]any{"event", event}, kv...)...)
+						}
+						go gcWorker.Run(ctx)
+						lg.Info("memory export GC worker started", "interval", gateway.DefaultGCInterval)
 					}
 				}
 			}
@@ -1107,14 +1121,30 @@ func bootToken() string {
 }
 
 // memoryExportUploader adapts the knowledge S3Store to the memory gateway's
-// ObjectUploader seam (keeps the two modules decoupled at type level; the
-// memory package never imports knowledge).
+// ObjectUploader and GCObjectStore seams (keeps the two modules decoupled
+// at type level; the memory package never imports knowledge).
 type memoryExportUploader struct {
 	store *knowledge.S3Store
 }
 
 func (u memoryExportUploader) Upload(ctx context.Context, key string, content []byte) error {
 	return u.store.PutObject(ctx, key, content)
+}
+
+func (u memoryExportUploader) ListObjects(ctx context.Context, prefix string) ([]gateway.GCObject, error) {
+	objects, err := u.store.ListObjects(ctx, prefix)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]gateway.GCObject, 0, len(objects))
+	for _, o := range objects {
+		out = append(out, gateway.GCObject{Key: o.Key, LastModified: o.LastModified})
+	}
+	return out, nil
+}
+
+func (u memoryExportUploader) DeleteObject(ctx context.Context, key string) error {
+	return u.store.DeleteObject(ctx, key)
 }
 
 // knowledgeSourceFromEnv selects the Knowledge API projection source.

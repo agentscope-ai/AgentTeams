@@ -265,6 +265,17 @@ func (s *MySQL) DeleteStorageRef(ctx context.Context, objectKey, ownerType, owne
 	return nil
 }
 
+func (s *MySQL) RefCountForObjectKey(ctx context.Context, objectKey string) (int, error) {
+	var n int
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM storage_refs WHERE object_key=?`,
+		objectKey).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("memory/meta: count storage refs: %w", err)
+	}
+	return n, nil
+}
+
 func (s *MySQL) UpsertKnowledgeNode(ctx context.Context, n KnowledgeNode) error {
 	return upsertKnowledgeNode(ctx, s.DB, n)
 }

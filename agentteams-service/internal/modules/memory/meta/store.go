@@ -198,6 +198,14 @@ type Store interface {
 	UpsertStorageRef(ctx context.Context, r StorageRef) error
 	GetStorageRef(ctx context.Context, objectKey, ownerType, ownerID string) (StorageRef, error)
 	DeleteStorageRef(ctx context.Context, objectKey, ownerType, ownerID string) error
+	// RefCountForObjectKey returns the number of storage_refs rows that
+	// reference objectKey. storage_refs is the single reference source for
+	// object-store GC (design 1412-02 L158): because the primary key is
+	// (object_key, owner_type, owner_id), every row is one distinct owner
+	// of that object, so COUNT(*) is exactly the per-owner count the
+	// design's "count by owner_type/owner_id before blob deletion" rule
+	// requires. A blob may be deleted only at count 0.
+	RefCountForObjectKey(ctx context.Context, objectKey string) (int, error)
 
 	// knowledge_* (anchor-local)
 	UpsertKnowledgeNode(ctx context.Context, n KnowledgeNode) error

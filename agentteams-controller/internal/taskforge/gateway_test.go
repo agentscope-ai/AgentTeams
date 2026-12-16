@@ -374,6 +374,9 @@ func TestGatewayForwardsMemoryAnchorRoutes(t *testing.T) {
 		// is a plain resource-id forward (digits pass resourceID).
 		{http.MethodPost, "/api/v1/memory/anchors/human:alice/export", "/internal/v1/mem/anchors/human:alice/export"},
 		{http.MethodGet, "/api/v1/memory/exports/42", "/internal/v1/mem/exports/42"},
+		// 1412 §4.1 single-entry read + dedicated search face (round-731).
+		{http.MethodGet, "/api/v1/memory/anchors/human:alice/entries/ent-1", "/internal/v1/mem/anchors/human:alice/entries/ent-1"},
+		{http.MethodGet, "/api/v1/memory/anchors/team:t1/search?q=foo&mode=hybrid", "/internal/v1/mem/anchors/team:t1/search"},
 	} {
 		req := httptest.NewRequest(tc.method, tc.path, nil)
 		req = req.WithContext(WithClaims(req.Context(), Claims{ActorType: ActorHuman, ActorID: "alice", IssuedAt: time.Now().Unix()}))

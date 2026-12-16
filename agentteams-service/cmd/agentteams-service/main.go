@@ -444,6 +444,16 @@ func run(args []string) int {
 				} else {
 					gw.Mount(api)
 					lg.Info("memory gateway mounted", "prefix", gateway.Prefix)
+					// W4 outbox worker (design 1412-02 L157): delivers pending
+					// rows in seq order (v1 = validate + stamp published_at;
+					// failure -> attempts++/last_error). Never blocks writes;
+					// exits with the service shutdown context.
+					publisher := gateway.NewOutboxPublisher(gateway.NewOutboxStore(metaStore))
+					publisher.Log = func(event string, kv ...any) {
+						lg.Warn("memory outbox publisher", append([]any{"event", event}, kv...)...)
+					}
+					go publisher.Run(ctx)
+					lg.Info("memory outbox publisher started", "interval", gateway.DefaultPublishInterval)
 				}
 			}
 		}

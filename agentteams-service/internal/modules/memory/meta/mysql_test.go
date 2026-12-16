@@ -462,3 +462,104 @@ func TestTxHandleRecordPromotionSameTransaction(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestEventsSinceAllAnchors(t *testing.T) {
+	store, mock := testStore(t)
+	now := fixedTime()
+	rows := sqlmock.NewRows([]string{"seq", "aggregate_type", "aggregate_id", "anchor_type", "anchor_id",
+		"event_type", "payload", "created_at", "published_at", "attempts", "last_error"}).
+		AddRow(int64(3), "entry", "e1", "team", "t1", "memory.entry.created", `{}`, now, nil, 0, nil).
+		AddRow(int64(4), "entry", "e2", "human", "h1", "memory.entry.updated", `{}`, now, nil, 0, nil)
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT "+eventRowsCols+" FROM memory_outbox WHERE seq > ? ORDER BY seq ASC LIMIT ?")).
+		WithArgs(int64(2), 5).
+		WillReturnRows(rows)
+	events, err := store.EventsSince(context.Background(), 2, 5, nil)
+	if err != nil {
+		t.Fatalf("events since: %v", err)
+	}
+	if len(events) != 2 || events[0].Seq != 3 || events[1].Seq != 4 {
+		t.Fatalf("rows = %+v", events)
+	}
+	if events[0].Anchor != (memory.Anchor{Kind: memory.KindTeam, ID: "t1"}) {
+		t.Fatalf("anchor = %+v", events[0].Anchor)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEventsSinceAnchorFilter(t *testing.T) {
+	store, mock := testStore(t)
+	now := fixedTime()
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT "+eventRowsCols+
+		" FROM memory_outbox WHERE seq > ? AND ((anchor_type = ? AND anchor_id = ?) OR (anchor_type = ? AND anchor_id = ?)) ORDER BY seq ASC LIMIT ?")).
+		WithArgs(int64(0), "team", "t-1", "project", "p-1", 10).
+		WillReturnRows(sqlmock.NewRows([]string{"seq", "aggregate_type", "aggregate_id", "anchor_type", "anchor_id",
+			"event_type", "payload", "created_at", "published_at", "attempts", "last_error"}).
+			AddRow(int64(1), "entry", "e1", "team", "t-1", "memory.entry.created", `{}`, now, nil, 0, nil))
+	events, err := store.EventsSince(context.Background(), 0, 10, []memory.Anchor{
+		{Kind: memory.KindTeam, ID: "t-1"},
+		{Kind: memory.KindProject, ID: "p-1"},
+	})
+	if err != nil {
+		t.Fatalf("events since: %v", err)
+	}
+	if len(events) != 1 || events[0].Seq != 1 {
+		t.Fatalf("rows = %+v", events)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEventsSinceEmptyAllowListNoRows(t *testing.T) {
+	store, _ := testStore(t)
+	// A non-nil empty allow-list is "no anchors permitted": no query at all.
+	events, err := store.EventsSince(context.Background(), 0, 10, []memory.Anchor{})
+	if err != nil || events != nil {
+		t.Fatalf("events = %v, err = %v, want nothing", events, err)
+	}
+}
+
+func TestMaxSeq(t *testing.T) {
+	store, mock := testStore(t)
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT COALESCE(MAX(seq), 0) FROM memory_outbox")).
+		WillReturnRows(sqlmock.NewRows([]string{"max"}).AddRow(int64(10)))
+	n, err := store.MaxSeq(context.Background())
+	if err != nil {
+		t.Fatalf("max seq: %v", err)
+	}
+	if n != 10 {
+		t.Fatalf("max = %d, want 10", n)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMarkPublished(t *testing.T) {
+	store, mock := testStore(t)
+	now := fixedTime()
+	mock.ExpectExec(regexp.QuoteMeta("UPDATE memory_outbox SET published_at = ? WHERE seq = ? AND published_at IS NULL")).
+		WithArgs(now, int64(7)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	if err := store.MarkPublished(context.Background(), 7, now); err != nil {
+		t.Fatalf("mark published: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRecordDeliveryFailure(t *testing.T) {
+	store, mock := testStore(t)
+	mock.ExpectExec(regexp.QuoteMeta("UPDATE memory_outbox SET attempts = attempts + 1, last_error = ? WHERE seq = ? AND published_at IS NULL")).
+		WithArgs("boom", int64(7)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	if err := store.RecordDeliveryFailure(context.Background(), 7, "boom"); err != nil {
+		t.Fatalf("record failure: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}

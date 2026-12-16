@@ -48,6 +48,10 @@ type Config struct {
 	ClaimsSecret         string
 	ClaimsSecretPrevious string
 	Now                  func() time.Time
+	// EventsRetentionWindow is the number of outbox seqs kept readable by
+	// the events cursor (design §4.4: beyond the window -> 410, re-list).
+	// <= 0 means DefaultEventsRetentionWindow.
+	EventsRetentionWindow int64
 }
 
 // Server is the internal memory gateway.
@@ -106,6 +110,8 @@ func (s *Server) Mount(m Mounter) {
 	// 1412 §5.3 contribution + promotion face (round-728):
 	m.Mount("POST "+Prefix+"/anchors/{anchor}/contributions", s.guard(http.HandlerFunc(s.handleContribute)))
 	m.Mount("POST "+Prefix+"/anchors/{anchor}/promote", s.guard(http.HandlerFunc(s.handlePromote)))
+	// 1412 §4.4 outbox cursor face (round-729): actor-scoped event stream.
+	m.Mount("GET "+Prefix+"/events", s.guard(http.HandlerFunc(s.handleEvents)))
 }
 
 // --- wire shapes ----------------------------------------------------
@@ -680,4 +686,87 @@ func (s *Server) handlePromote(w http.ResponseWriter, r *http.Request) {
 		Entry: entry, SourceRef: src.SourceID,
 		Actor: actorString(actor), Rationale: body.Rationale,
 	})
+}
+
+// DefaultEventsRetentionWindow is the v1 outbox cursor retention: seqs more
+// than this many below max_seq answer 410 (design §4.4 "超出保留窗口返回
+// 410，重列"). The design fixes no value.
+const DefaultEventsRetentionWindow = 10000
+
+// handleEvents serves the design §4.4 outbox cursor face (SSE/轮询共用):
+//
+//	GET {Prefix}/events?since=<seq>&limit=<n>
+//
+// The caller resumes from its last consumed seq ("消费者从 since 恢复读取").
+// L1 callers read every row; L2 callers read only rows whose anchor their
+// claims authorize (W1 isolation: rows carry anchor_type/anchor_id, so an
+// unscoped stream would leak who wrote what). Payloads stay change facts —
+// ids/versions/summaries, never full text or credentials. A cursor that has
+// fallen out of the retention window returns 410 with a re-list hint.
+func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	since, ok := parseEventsInt(r.URL.Query().Get("since"), 0)
+	if !ok || since < 0 {
+		httputil.WriteError(w, http.StatusBadRequest, httputil.CodeInvalidRequest, "since must be a non-negative integer")
+		return
+	}
+	limit, ok := parseEventsInt(r.URL.Query().Get("limit"), DefaultEventsLimit)
+	if !ok || limit < 1 {
+		httputil.WriteError(w, http.StatusBadRequest, httputil.CodeInvalidRequest, "limit must be a positive integer")
+		return
+	}
+	if limit > MaxEventsLimit {
+		limit = MaxEventsLimit
+	}
+	window := s.cfg.EventsRetentionWindow
+	if window <= 0 {
+		window = DefaultEventsRetentionWindow
+	}
+	maxSeq, err := s.cfg.Meta.MaxSeq(ctx)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if maxSeq-since > window {
+		httputil.WriteError(w, http.StatusGone, httputil.CodeGone,
+			fmt.Sprintf("since=%d is beyond the retention window (max_seq=%d, window=%d); re-list from seq=%d",
+				since, maxSeq, window, maxSeq-window))
+		return
+	}
+	actor := ActorFromContext(ctx)
+	_, all := actor.AuthorizedAnchors()
+	var filter []memory.Anchor
+	if !all {
+		filter, _ = actor.AuthorizedAnchors()
+	}
+	// limit is capped at MaxEventsLimit (200), so the int narrowing is exact.
+	events, err := s.cfg.Meta.EventsSince(ctx, since, int(limit), filter)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	views := make([]OutboxEventView, 0, len(events))
+	next := since
+	for _, e := range events {
+		var published *time.Time
+		if e.PublishedAt != nil {
+			t := *e.PublishedAt
+			published = &t
+		}
+		views = append(views, OutboxEventView{
+			Seq:           e.Seq,
+			AggregateType: e.AggregateType,
+			AggregateID:   e.AggregateID,
+			AnchorType:    string(e.Anchor.Kind),
+			AnchorID:      e.Anchor.ID,
+			EventType:     e.EventType,
+			Payload:       json.RawMessage(e.Payload),
+			CreatedAt:     e.CreatedAt,
+			PublishedAt:   published,
+			Attempts:      e.Attempts,
+			LastError:     e.LastError,
+		})
+		next = e.Seq
+	}
+	httputil.WriteJSON(w, http.StatusOK, EventsResponse{Events: views, NextAfterSeq: next})
 }

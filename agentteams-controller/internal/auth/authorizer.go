@@ -173,6 +173,43 @@ func (a *Authorizer) authorizeHuman(caller *CallerIdentity, req AuthzRequest) er
 
 	case "task":
 		if req.Action == ActionList {
+	case "memory":
+		// Memory content authorization is the service Actor policy
+		// (own human + claimed team/project; never another human/agent).
+		// The controller admits the authenticated role; it must not hide
+		// anchors by resolving actor claims itself.
+		switch req.Action {
+		case ActionGet, ActionList, ActionCreate, ActionUpdate, ActionDelete:
+			return nil
+		}
+		return deny(caller, req)
+
+	case "project":
+		switch req.Action {
+		case ActionList, ActionGet:
+			return nil // handler filters by accessibleTeams
+		case ActionCreate:
+			// W-PR-2: L2 humans may create projects within their accessible
+			// teams. The handler resolves the requested team_id and calls
+			// checkProjectAccess (the middleware cannot resolve project ->
+			// team, so requireSameTeam short-circuits on an empty
+			// ResourceTeam; the handler-side check is the real boundary).
+			return a.requireSameTeam(caller, req)
+		case ActionUpdate:
+			// W-PR-2: L2 humans may write (pause/resume/replan/lifecycle)
+			// projects within their accessibleTeams scope. requireSameTeam
+			// rejects cross-team writes at the code level (the model cannot
+			// bypass it), matching the upstream MCP code-level role checks.
+			return a.requireSameTeam(caller, req)
+		default:
+			return deny(caller, req)
+		}
+
+	case "project-read":
+		// Legacy project-scoped read routes: the handler asks the service
+		// project ACL with the caller's real claims. This layer only carries
+		// the read action; project writes stay on the "project" matrix above.
+		if req.Action == ActionGet {
 			return nil
 		} // Handler filters the accessible storage prefixes.
 		return deny(caller, req)
@@ -324,6 +361,15 @@ func (a *Authorizer) authorizeTeamLeader(caller *CallerIdentity, req AuthzReques
 	case "status":
 		return nil // read-only cluster info
 
+	case "memory":
+		// Memory content authorization is the service Actor policy; the
+		// controller admits the authenticated role and forwards its claims.
+		switch req.Action {
+		case ActionGet, ActionList, ActionCreate, ActionUpdate, ActionDelete:
+			return nil
+		}
+		return deny(caller, req)
+
 	case "worker":
 		return a.authorizeTeamLeaderWorkerAction(caller, req)
 
@@ -436,6 +482,15 @@ func (a *Authorizer) authorizeWorker(caller *CallerIdentity, req AuthzRequest) e
 	switch req.ResourceKind {
 	case "status":
 		return nil
+
+	case "memory":
+		// Memory content authorization is the service Actor policy; the
+		// controller admits the authenticated role and forwards its claims.
+		switch req.Action {
+		case ActionGet, ActionList, ActionCreate, ActionUpdate, ActionDelete:
+			return nil
+		}
+		return deny(caller, req)
 
 	case "worker":
 		return a.authorizeWorkerSelfAction(caller, req)

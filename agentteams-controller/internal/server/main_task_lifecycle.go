@@ -92,8 +92,14 @@ func (h *ProjectHandler) advanceMainTaskExecution(ctx context.Context, childKey 
 	}
 	id := coordinationString(child, "main_task_id")
 	status := coordinationString(child, "status")
-	if id == "" || (status != "assigned" && status != "in_progress") {
+	if id == "" || (status != "assigned" && status != "in_progress" && status != "submitted") {
 		return nil
+	}
+	// A TeamHarness worker may commit its in_progress metadata directly to
+	// shared storage and reach the Controller only at submit time. Treat a
+	// submitted child as the acknowledgement that must advance the parent.
+	if status == "submitted" {
+		status = "in_progress"
 	}
 	if !isSafeTaskID(id) {
 		return fmt.Errorf("invalid parent task")

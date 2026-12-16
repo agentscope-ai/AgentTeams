@@ -552,9 +552,9 @@ func TestPCProjectionAtomicMemoryStateFilter(t *testing.T) {
 	}
 }
 
-// TestPCProjectionAtomicMemoryListFails pins the honesty rule for the new
-// enumeration: a failing atomic-memory list means the family contributes
-// nothing (logged, not faked) while the other families still project.
+// TestPCProjectionAtomicMemoryListFails pins the fail-closed contract on the
+// new enumeration: a failing atomic-memory list aborts the projection instead
+// of replacing the existing rows with a partial result.
 func TestPCProjectionAtomicMemoryListFails(t *testing.T) {
 	ctx := context.Background()
 	db, mock := newMockDB(t)
@@ -570,12 +570,11 @@ func TestPCProjectionAtomicMemoryListFails(t *testing.T) {
 	x := &Indexer{DB: db, PC: probe, Log: testLog(), Now: func() time.Time { return testNow }}
 
 	built, _, err := x.pcProjection(ctx, ScopeHuman, "h2")
-	if err != nil {
-		t.Fatalf("pcProjection with one failing family must not error: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "probe powercontext family") {
+		t.Fatalf("pcProjection with one failing family = %v, want wrapped probe error", err)
 	}
-	ids := idsOfBuilt(built)
-	if len(ids) != 1 || ids[0] != "profile/prof-2" {
-		t.Fatalf("nodes = %v, want only the healthy profile family", ids)
+	if len(built) != 0 {
+		t.Fatalf("failed projection returned partial nodes: %v", idsOfBuilt(built))
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("expectations: %v", err)

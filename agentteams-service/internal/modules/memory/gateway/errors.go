@@ -19,6 +19,7 @@ import (
 //	403 actor not allowed for the anchor                 -> forbidden
 //	404 unknown anchor or entry                          -> not_found
 //	409 revision conflict                                -> already_exists + current
+//	409 idempotency-key replay conflict                  -> idempotency_conflict + current
 //	428 missing/unparsable If-Match                      -> invalid_request (status 428)
 //	503 content backend not wired / upstream unavailable -> upstream_unavailable
 //	500 anything else                                    -> internal
@@ -56,6 +57,14 @@ func writePreconditionRequired(w http.ResponseWriter) {
 // material and are never echoed.
 func writeStoreError(w http.ResponseWriter, err error) {
 	switch {
+	case memory.IsIdempotencyConflict(err):
+		c := memory.IdempotencyConflictOf(err)
+		env := errorEnvelope{Code: httputil.CodeIdempotencyConflict,
+			Message: "Idempotency-Key already created a different entry"}
+		if c != nil {
+			env.Current = &currentView{Revision: c.Existing.Revision, ETag: c.Existing.ETag, Text: c.Existing.Text}
+		}
+		httputil.WriteJSON(w, http.StatusConflict, env)
 	case memory.IsConflict(err):
 		c := memory.ConflictOf(err)
 		env := errorEnvelope{Code: httputil.CodeAlreadyExists, Message: "revision conflict"}

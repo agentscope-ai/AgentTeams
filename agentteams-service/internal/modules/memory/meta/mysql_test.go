@@ -2,6 +2,7 @@ package meta
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"regexp"
 	"testing"
@@ -240,5 +241,88 @@ func TestListKnowledgeRejectsInvalidAnchor(t *testing.T) {
 	}
 	if _, err := store.ListKnowledgeEdges(context.Background(), memory.Anchor{}); !errors.Is(err, memory.ErrInvalidAnchor) {
 		t.Fatalf("edges err = %v, want ErrInvalidAnchor", err)
+	}
+}
+
+// --- memory_idempotency_* ----------------------------------------------
+
+func TestLookupIdempotencyHitAndMiss(t *testing.T) {
+	store, mock := testStore(t)
+	key := "human:alice\x00w1-key"
+
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT entry_id, payload_hash FROM memory_idempotency WHERE idem_key = ?")).
+		WithArgs(key).
+		WillReturnRows(sqlmock.NewRows([]string{"entry_id", "payload_hash"}).
+			AddRow("art_one", "hash-one"))
+	rec, ok, err := store.LookupIdempotency(context.Background(), key)
+	if err != nil {
+		t.Fatalf("lookup: %v", err)
+	}
+	if !ok || rec.EntryID != "art_one" || rec.PayloadHash != "hash-one" {
+		t.Fatalf("record = %+v ok=%v", rec, ok)
+	}
+
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT entry_id, payload_hash FROM memory_idempotency WHERE idem_key = ?")).
+		WithArgs("human:alice\x00other").
+		WillReturnError(sql.ErrNoRows)
+	if _, ok, err := store.LookupIdempotency(context.Background(), "human:alice\x00other"); err != nil || ok {
+		t.Fatalf("miss: ok=%v err=%v", ok, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRecordIdempotencyInsertAndRace(t *testing.T) {
+	store, mock := testStore(t)
+	store.Now = func() time.Time { return fixedTime() }
+	anchor := memory.Anchor{Kind: memory.KindHuman, ID: "alice"}
+	key := anchor.String() + "\x00w1-key"
+
+	// Fresh insert after a SELECT miss.
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT payload_hash, entry_id FROM memory_idempotency WHERE idem_key = ?")).
+		WithArgs(key).
+		WillReturnError(sql.ErrNoRows)
+	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO memory_idempotency")).
+		WithArgs(key, "human", "alice", "art_one", "hash-one", fixedTime()).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	if err := store.RecordIdempotency(context.Background(), key, anchor, "art_one", "hash-one"); err != nil {
+		t.Fatalf("record: %v", err)
+	}
+
+	// Identical existing row: no-op.
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT payload_hash, entry_id FROM memory_idempotency WHERE idem_key = ?")).
+		WithArgs(key).
+		WillReturnRows(sqlmock.NewRows([]string{"payload_hash", "entry_id"}).
+			AddRow("hash-one", "art_one"))
+	if err := store.RecordIdempotency(context.Background(), key, anchor, "art_one", "hash-one"); err != nil {
+		t.Fatalf("no-op re-record: %v", err)
+	}
+
+	// Different existing row: the concurrent-create race loser.
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT payload_hash, entry_id FROM memory_idempotency WHERE idem_key = ?")).
+		WithArgs(key).
+		WillReturnRows(sqlmock.NewRows([]string{"payload_hash", "entry_id"}).
+			AddRow("hash-other", "art_other"))
+	err := store.RecordIdempotency(context.Background(), key, anchor, "art_two", "hash-two")
+	if !errors.Is(err, ErrIdempotencyExists) {
+		t.Fatalf("err = %v, want ErrIdempotencyExists", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDeleteIdempotency(t *testing.T) {
+	store, mock := testStore(t)
+	anchor := memory.Anchor{Kind: memory.KindHuman, ID: "alice"}
+	mock.ExpectExec(regexp.QuoteMeta("DELETE FROM memory_idempotency WHERE anchor_type = ? AND anchor_id = ? AND entry_id = ?")).
+		WithArgs("human", "alice", "art_one").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	if err := store.DeleteIdempotency(context.Background(), anchor, "art_one"); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
 	}
 }

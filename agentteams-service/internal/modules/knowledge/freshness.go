@@ -13,7 +13,7 @@ import (
 // while the served rows may lag the backing store. A nightly full rebuild
 // catches up every scope.
 //
-// v1 semantics (documented in 04-验收记录 as well):
+// v1 semantics:
 //
 //   - A scope is "active" while it was read or marked dirty within
 //     projectionActiveWindow (5 minutes; the design fixes no window). It cools
@@ -195,7 +195,7 @@ func (s *DBSource) refreshScopeSync(ctx context.Context, scopeID string) (bool, 
 }
 
 // RunNightlyRebuild forces a full reindex of every known scope once a day at
-// hour:00 local time (design 1412-02 §5.5: 夜间全量 reindex). It complements
+// hour:00 local time (design 1412-02 §5.5: nightly full reindex). It complements
 // the TTL read path: scopes nobody reads and scopes whose freshness state was
 // lost in a restart are re-projected daily. Failures are logged per scope and
 // never stop the run.

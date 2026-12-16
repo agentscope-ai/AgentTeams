@@ -654,7 +654,7 @@ func applyKey(doc map[string]any, key string, value any) (bool, string, error) {
 		return applyOptionalBool(doc, "desired.pi.settings.branchSummary.skipPrompt", value)
 	case KeySettingsCodemodeMode:
 		if value == nil {
-			deletePath(doc, "desired.pi.settings.codemode.mode")
+			runtimeconfig.DeletePath(doc, "desired.pi.settings.codemode.mode")
 			return true, "", nil
 		}
 		mode, ok := value.(string)
@@ -664,7 +664,7 @@ func applyKey(doc map[string]any, key string, value any) (bool, string, error) {
 		if mode != "on" && mode != "only" {
 			return false, "", fmt.Errorf("must be one of on, only")
 		}
-		setPath(doc, "desired.pi.settings.codemode.mode", mode)
+		runtimeconfig.SetPath(doc, "desired.pi.settings.codemode.mode", mode)
 		return true, "", nil
 	case KeySettingsCodemodeInlineBudget:
 		return applyOptionalInt(doc, "desired.pi.settings.codemode.inlineBudget", value, 0, 100000)
@@ -672,7 +672,7 @@ func applyKey(doc map[string]any, key string, value any) (bool, string, error) {
 		return applyOptionalBool(doc, "desired.pi.settings.enableSkillCommands", value)
 	case KeySettingsSteeringMode:
 		if value == nil {
-			deletePath(doc, "desired.pi.settings.steeringMode")
+			runtimeconfig.DeletePath(doc, "desired.pi.settings.steeringMode")
 			return true, "", nil
 		}
 		mode, ok := value.(string)
@@ -682,11 +682,11 @@ func applyKey(doc map[string]any, key string, value any) (bool, string, error) {
 		if mode != "all" && mode != "one-at-a-time" {
 			return false, "", fmt.Errorf("must be one of all, one-at-a-time")
 		}
-		setPath(doc, "desired.pi.settings.steeringMode", mode)
+		runtimeconfig.SetPath(doc, "desired.pi.settings.steeringMode", mode)
 		return true, "", nil
 	case KeySettingsFollowUpMode:
 		if value == nil {
-			deletePath(doc, "desired.pi.settings.followUpMode")
+			runtimeconfig.DeletePath(doc, "desired.pi.settings.followUpMode")
 			return true, "", nil
 		}
 		mode, ok := value.(string)
@@ -696,7 +696,7 @@ func applyKey(doc map[string]any, key string, value any) (bool, string, error) {
 		if mode != "all" && mode != "one-at-a-time" {
 			return false, "", fmt.Errorf("must be one of all, one-at-a-time")
 		}
-		setPath(doc, "desired.pi.settings.followUpMode", mode)
+		runtimeconfig.SetPath(doc, "desired.pi.settings.followUpMode", mode)
 		return true, "", nil
 	case KeyMCPServers:
 		servers, err := mcpServersFromValue(value)

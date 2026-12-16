@@ -130,6 +130,11 @@ type ServerDeps struct {
 	// /tasks/{id}/meta from service rows (detail cutover) with the
 	// legacy meta object as fallback. Nil keeps the legacy behavior.
 	TaskForgeMetaReader TaskForgeReader
+	// ProjectNodesReader serves the service-owned project node tree to the
+	// knowledge-hierarchy endpoint. It is wired whenever the task service is
+	// configured, independent of the meta/route cutover flags, so the tree
+	// can carry project nodes without changing project-read behavior.
+	ProjectNodesReader ProjectNodesReader
 	// TaskForgeDualWriteRequired makes the mirror a write precondition .
 	TaskForgeDualWriteRequired bool
 	// TaskForgeStopMetaWrites freezes project and task meta writes .
@@ -469,6 +474,16 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	projh.SetWorkflowRead(deps.WorkflowRead)
 	projh.SetTaskForgeReader(deps.TaskForgeMetaReader, deps.TaskForgeClaimsAudience)
 	projh.SetStopMetaWrites(deps.TaskForgeStopMetaWrites)
+	// Knowledge navigation hierarchy (read-only relationship tree). This is a
+	// controller-owned endpoint (not part of the TaskForge gateway): it joins
+	// CR relations (Human/Team/Worker), project metadata and — when the task
+	// service is configured — service-owned project nodes. The route is
+	// always registered; the BFF merges the result with /knowledge/scopes.
+	hierarchy := NewKnowledgeHierarchyHandler(deps.Client, deps.Namespace, projh)
+	if deps.ProjectNodesReader != nil {
+		hierarchy.SetProjectNodesReader(deps.ProjectNodesReader, deps.TaskForgeClaimsAudience)
+	}
+	mux.Handle("GET /api/v1/knowledge/hierarchy", mw.RequireAuthz(authpkg.ActionList, "knowledge", nil)(http.HandlerFunc(hierarchy.GetHierarchy)))
 	projh.coordination = s.coordination
 	s.coordination.taskNotifications = projh
 	recovery := NewTaskRecoveryHandler(projh, deps)

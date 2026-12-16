@@ -384,6 +384,18 @@ func (c *Client) ListProjectTasks(ctx context.Context, cl Claims, projectUID str
 	return c.readJSON(ctx, cl, "/internal/v1/tasks", q)
 }
 
+// ListProjectNodes reads the service-owned project node tree (subproject /
+// phase / module display rows). The path segment may be the project UID or
+// the project key — the service resolves both. Authorization is the service
+// project ACL applied on the resolved project; a denied read is the same
+// (ACL-hidden) 404 as a missing project.
+func (c *Client) ListProjectNodes(ctx context.Context, cl Claims, projectUID string) ([]byte, error) {
+	if strings.TrimSpace(projectUID) == "" {
+		return nil, fmt.Errorf("taskforge: list project nodes requires a project uid")
+	}
+	return c.readJSON(ctx, cl, "/internal/v1/projects/"+url.PathEscape(projectUID)+"/nodes", nil)
+}
+
 // ListTeamTasks reads the service task rows attributed to one storage team
 // (the recovery cutover recovery cutover: the service-side equivalent of the classic OSS
 // scan of teams/{team}/shared/tasks/). An empty teamID omits the team

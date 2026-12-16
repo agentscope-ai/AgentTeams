@@ -54,6 +54,8 @@ var queryWhitelist = map[string]bool{
 	"roots_only": true, "task_id": true, "team_uid": true, "recursive": true,
 	"group": true, "depth": true, "kinds": true, "path": true, "q": true, "mode": true,
 	"tasks": true, "caller_team_uid": true, "cursor": true,
+	// ATHP-MODEL model-catalog read filters (service-side exact matches).
+	"provider": true, "model": true, "templateId": true,
 }
 
 func (g *Gateway) Handler() http.Handler {
@@ -136,6 +138,7 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/knowledge/{scope}/content", g.forward("GET", "/internal/v1/knowledge/%s/content"))
 	mux.HandleFunc("GET /api/v1/knowledge/{scope}/search", g.forward("GET", "/internal/v1/knowledge/%s/search"))
 	mux.HandleFunc("POST /api/v1/knowledge/{scope}/reindex", g.forward("POST", "/internal/v1/knowledge/%s/reindex"))
+	mux.HandleFunc("GET /api/v1/model-catalog", g.forward("GET", "/internal/v1/model-catalog"))
 	mux.HandleFunc("GET /api/v1/projects/{id}/nodes", g.forward("GET", "/internal/v1/projects/%s/nodes"))
 	mux.HandleFunc("POST /api/v1/projects/{id}/nodes", g.forward("POST", "/internal/v1/projects/%s/nodes"))
 	mux.HandleFunc("DELETE /api/v1/projects/{id}/nodes/{nodeId}", g.forward("DELETE", "/internal/v1/projects/%s/nodes/%s"))

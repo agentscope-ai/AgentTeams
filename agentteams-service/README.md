@@ -8,7 +8,9 @@ AgentTeams repository.
 The API surface and boot contract are documented in this directory; the
 runbook is [docs/OPERATIONS.md](docs/OPERATIONS.md); project ACL authority
 and the 1.2.8 legacy backfill are documented in
-[docs/PROJECT-ACL.md](docs/PROJECT-ACL.md). The unified migration
+[docs/PROJECT-ACL.md](docs/PROJECT-ACL.md); the ATHP-MODEL model catalog
+read face, seed and license attribution are documented in
+[docs/MODEL-CATALOG.md](docs/MODEL-CATALOG.md). The unified migration
 line and the module contract (D42/D81) are documented in
 [docs/design/migration-and-module-contract.md](../docs/design/migration-and-module-contract.md).
 
@@ -33,9 +35,10 @@ internal/kernel/
   httputil/   {code,message} envelope + spec-view ETag
 internal/modules/resources/ R1 slice: types, store, spec_hash, handlers, views, authz, validate, proxy
 internal/modules/knowledge/ W4 Knowledge API: 6 frozen /api/v1/knowledge routes (read-only; projection backend not wired yet)
+internal/modules/modelcatalog/ ATHP-MODEL read face: embedded 197-template library + (provider, model) descriptors with read-time template resolution
 internal/modules/task/      task module (TaskForge): /internal/v1 task API; owns the work schema (D81)
 migrations/res                  forward-only DDL (0001 frozen; 0002+ R2 additions)
-migrations/ops                  forward-only DDL (0001-0005, 0024-0029)
+migrations/ops                  forward-only DDL (0001-0005, 0024-0039)
 migrations/work                 forward-only DDL (0001-0055; task module line, incl. folded workflow DDL)
 migrations/cfg                  forward-only DDL (0001-0012; config models namespace)
 migrations/mem                  forward-only DDL (0001; PowerContext anchor registry)

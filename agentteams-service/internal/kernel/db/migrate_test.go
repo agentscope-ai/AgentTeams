@@ -157,8 +157,8 @@ func TestMigrationsEmbedded(t *testing.T) {
 			t.Errorf("res[%d] = %q, want %q", i, res[i], wantRes[i])
 		}
 	}
-	if len(ops) != 11 {
-		t.Errorf("ops files = %v, want 11", ops)
+	if len(ops) != 12 {
+		t.Errorf("ops files = %v, want 12", ops)
 	}
 
 	if _, err := migrations.SQL(migrations.ResSQL, "res", "0001-workers.sql"); err != nil {
@@ -219,6 +219,18 @@ func freshOpsNamespace(mock sqlmock.Sqlmock) {
 	mock.ExpectCommit()
 	mock.ExpectBegin()
 	mock.ExpectExec(`(?i)CREATE TABLE IF NOT EXISTS module_outbox`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta(recordSQL)).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+	// 0039-model-catalog.sql has three CREATE TABLE statements in one file:
+	// the runner applies them sequentially in one transaction.
+	mock.ExpectBegin()
+	mock.ExpectExec(`(?i)CREATE TABLE IF NOT EXISTS model_template_catalog`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`(?i)CREATE TABLE IF NOT EXISTS model_template`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`(?i)CREATE TABLE IF NOT EXISTS model_catalog`).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(regexp.QuoteMeta(recordSQL)).
 		WillReturnResult(sqlmock.NewResult(1, 1))

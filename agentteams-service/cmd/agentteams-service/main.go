@@ -50,6 +50,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/anchors"
 	cfgmod "github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/config"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/knowledge"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/modelcatalog"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/resources"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/selfupdate"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/task"
@@ -185,6 +186,13 @@ func run(args []string) int {
 
 	if err := db.MigrateAllWithMem(ctx, cfg.ResDSN, cfg.OpsDSN, cfg.WorkDSN, cfg.CfgDSN, cfg.MemDSN, cfg.ServiceID, lg); err != nil {
 		lg.Error("run migrations", "err", err)
+		return 1
+	}
+	// The platform model-template library is embedded in the binary and is
+	// idempotently installed after migrations; catalog reads never depend on
+	// a harness runtime or a live models.dev fetch.
+	if err := modelcatalog.Seed(ctx, pools.Ops, cfg.ServiceID, lg.With("component", "model-catalog")); err != nil {
+		lg.Error("seed model catalog", "err", err)
 		return 1
 	}
 
@@ -370,11 +378,12 @@ func run(args []string) int {
 	internalAuth := func(h http.Handler) http.Handler {
 		return httpapi.InternalAuth(cfg.InternalToken, config.ReplayWindow, nil, h)
 	}
-	// knowledgeIdentity projects the verified internal claims (task.Caller)
-	// onto the kernel identity context the public knowledge handlers read.
-	// Only controller-gateway callers reach these internal mounts; the mapping
-	// keeps the handlers' own policy checks intact.
-	knowledgeIdentity := func(h http.Handler) http.Handler {
+	// internalClaimsIdentity projects the verified internal claims
+	// (task.Caller) onto the kernel identity context the public-service
+	// handlers read (knowledge, model catalog). Only controller-gateway
+	// callers reach these internal mounts; the mapping keeps the handlers'
+	// own policy checks intact.
+	internalClaimsIdentity := func(h http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			c := task.CallerFromRequest(r)
 			id := &identity.Identity{Role: identity.RoleHuman, Username: c.ActorID, Team: c.TeamUID}
@@ -474,6 +483,15 @@ func run(args []string) int {
 	api.Mount("GET /api/v1/knowledge/{scope}/content", authed(knowledgeHandler.ContentHTTP()))
 	api.Mount("GET /api/v1/knowledge/{scope}/search", authed(knowledgeHandler.SearchHTTP()))
 	api.Mount("POST /api/v1/knowledge/{scope}/reindex", authed(knowledgeHandler.ReindexHTTP()))
+	// Model catalog (ATHP-MODEL): read-only platform templates plus registered
+	// (gateway provider, model) descriptors. The public face is authenticated
+	// by the same identity middleware; the controller forwards its internal
+	// face with signed claims.
+	modelCatalogHandler := &modelcatalog.Handler{
+		Store: modelcatalog.NewStore(pools.Ops),
+		Log:   lg.With("component", "model-catalog"),
+	}
+	api.Mount("GET "+modelcatalog.RoutePrefix, authed(modelCatalogHandler.ListHTTP()))
 	// Controller → service observation writeback: shared bearer +
 	// RFC3339 timestamp inside the ±5min replay window + request id.
 	api.Mount("POST /internal/v1/workers/status",
@@ -492,18 +510,24 @@ func run(args []string) int {
 	// The internal mux also exists for the MFGraph proxy when neither the task
 	// nor the config module is configured: the proxy still needs the bearer +
 	// claims guards and the subtree mount.
+	verifier := &task.ClaimsVerifier{Audience: cfg.ClaimsAudience, Secret: cfg.ClaimsSecret, Previous: cfg.ClaimsSecretPrevious, V0Disabled: cfg.ClaimsV0Disabled}
+	verifier.Deny = claimsDenyAuditor(pools.Res, lg.With("component", "audit"))
+	// The model-catalog controller face exists independently of the task/
+	// config/MFGraph subtree; it uses the same bearer + signed-claims guard.
+	api.Mount("GET "+modelcatalog.InternalRoutePrefix,
+		task.BearerGuard(cfg.InternalToken, writeGate.Middleware(verifier.Middleware(modelCatalogHandler.ListHTTP()))))
 	if pools.Work != nil || pools.Cfg != nil || cfg.MFGraphEnabled {
 		internalMux := http.NewServeMux()
 		// Controller-gateway knowledge face: same handlers as the public API,
 		// mounted behind the internal bearer + HMAC claims guard. The patterns are
 		// more specific than the module /internal/v1/ subtree and keep working in
 		// both in-process and supervised task-module modes.
-		internalMux.Handle("GET /internal/v1/knowledge/scopes", knowledgeIdentity(knowledgeHandler.ScopesHTTP()))
-		internalMux.Handle("GET /internal/v1/knowledge/{scope}/tree", knowledgeIdentity(knowledgeHandler.TreeHTTP()))
-		internalMux.Handle("GET /internal/v1/knowledge/{scope}/graph", knowledgeIdentity(knowledgeHandler.GraphHTTP()))
-		internalMux.Handle("GET /internal/v1/knowledge/{scope}/content", knowledgeIdentity(knowledgeHandler.ContentHTTP()))
-		internalMux.Handle("GET /internal/v1/knowledge/{scope}/search", knowledgeIdentity(knowledgeHandler.SearchHTTP()))
-		internalMux.Handle("POST /internal/v1/knowledge/{scope}/reindex", knowledgeIdentity(knowledgeHandler.ReindexHTTP()))
+		internalMux.Handle("GET /internal/v1/knowledge/scopes", internalClaimsIdentity(knowledgeHandler.ScopesHTTP()))
+		internalMux.Handle("GET /internal/v1/knowledge/{scope}/tree", internalClaimsIdentity(knowledgeHandler.TreeHTTP()))
+		internalMux.Handle("GET /internal/v1/knowledge/{scope}/graph", internalClaimsIdentity(knowledgeHandler.GraphHTTP()))
+		internalMux.Handle("GET /internal/v1/knowledge/{scope}/content", internalClaimsIdentity(knowledgeHandler.ContentHTTP()))
+		internalMux.Handle("GET /internal/v1/knowledge/{scope}/search", internalClaimsIdentity(knowledgeHandler.SearchHTTP()))
+		internalMux.Handle("POST /internal/v1/knowledge/{scope}/reindex", internalClaimsIdentity(knowledgeHandler.ReindexHTTP()))
 		if pools.Work != nil {
 			taskStore := task.NewStore(pools.Work)
 			taskStore.Ops = pools.Ops
@@ -649,8 +673,6 @@ func run(args []string) int {
 			cfgHandler := &cfgmod.Handler{Store: cfgmod.NewStore(pools.Cfg)}
 			cfgHandler.RegisterAt(internalMux, "/internal/v1/config")
 		}
-		verifier := &task.ClaimsVerifier{Audience: cfg.ClaimsAudience, Secret: cfg.ClaimsSecret, Previous: cfg.ClaimsSecretPrevious, V0Disabled: cfg.ClaimsV0Disabled}
-		verifier.Deny = claimsDenyAuditor(pools.Res, lg.With("component", "audit"))
 		guarded := task.BearerGuard(cfg.InternalToken, writeGate.Middleware(verifier.Middleware(internalMux)))
 		api.Mount("/internal/v1/", guarded)
 	}

@@ -269,6 +269,9 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 	reg("POST /api/v1/config/channels", authpkg.ActionUpdate, "config", nil)
 	reg("GET /api/v1/config/features", authpkg.ActionList, "config", nil)
 	reg("POST /api/v1/config/features", authpkg.ActionUpdate, "config", nil)
+	// ATHP-MODEL read-only model catalog: global capability metadata plus the
+	// embedded template library, served by the service and forwarded verbatim.
+	reg("GET /api/v1/model-catalog", authpkg.ActionList, "model-catalog", nil)
 	reg("GET /api/v1/operations", authpkg.ActionList, "task", nil)
 	reg("GET /api/v1/runner-modules/{name}/modules", authpkg.ActionGet, "runner-module", name)
 	reg("POST /api/v1/runner-modules/{name}/rollback", authpkg.ActionUpdate, "runner-module", name)

@@ -298,6 +298,7 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 		// treatment as knowledge reindex.
 		reg("GET /api/v1/ops/memory/backends", authpkg.ActionGet, "memory", nil)
 		reg("GET /api/v1/ops/memory/anchors/{anchor}", authpkg.ActionGet, "memory", nil)
+		reg("POST /api/v1/ops/memory/upgrade-check", authpkg.ActionGet, "memory", nil)
 		reg("GET /api/v1/projects/{id}/nodes", authpkg.ActionGet, "project", id)
 		reg("POST /api/v1/projects/{id}/nodes", authpkg.ActionUpdate, "project", id)
 		reg("DELETE /api/v1/projects/{id}/nodes/{nodeId}", authpkg.ActionUpdate, "project", id)

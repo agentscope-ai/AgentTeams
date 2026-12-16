@@ -568,7 +568,7 @@ func TestL1InventoryListsRegistry(t *testing.T) {
 func TestPCProxyBackendProbesAndStaysHonest(t *testing.T) {
 	var gotAuth, gotTS, gotReqID string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/internal/v1/mem/scopes" {
+		if r.Method != http.MethodGet || r.URL.Path != "/internal/v1/mem/capabilities" {
 			t.Errorf("unexpected probe %s %s", r.Method, r.URL.Path)
 		}
 		gotAuth = r.Header.Get("Authorization")

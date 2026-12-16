@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"net"
@@ -39,6 +40,19 @@ func TestTaskForgeModuleUDSEndToEnd(t *testing.T) {
 	if err := db.MigrateAll(ctx, resDSN, opsDSN, workDSN, "", "e2e-module", lg); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
+	// Project create enforces that the owner is a projected Human. Seed the
+	// fixture human in the resources schema before starting the module.
+	resDB, err := sql.Open("mysql", resDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resDB.ExecContext(ctx,
+		"INSERT IGNORE INTO humans (human_uid, username, human_json, updated_at) VALUES (?, ?, '{}', NOW(6))",
+		"01ARZ3NDEKTSV4RRFFQ69G5FAX", "e2e-owner"); err != nil {
+		_ = resDB.Close()
+		t.Fatalf("seed human: %v", err)
+	}
+	_ = resDB.Close()
 	bin := filepath.Join(t.TempDir(), "taskforge")
 	goBin := filepath.Join(runtime.GOROOT(), "bin", "go")
 	build := exec.Command(goBin, "build", "-o", bin, "./cmd/taskforge")

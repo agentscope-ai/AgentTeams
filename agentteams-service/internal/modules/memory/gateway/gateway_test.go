@@ -43,6 +43,13 @@ type stubBackend struct {
 
 	ensureCalls int
 	ensureErr   error
+
+	// 1412 §5.3 contribution/promotion face
+	contributionCalls []memory.Contribution
+	contributeErr     error
+	contributeFact    memory.SourceFact
+	source            memory.Source
+	sourceErr         error
 }
 
 func (b *stubBackend) Create(_ context.Context, in memory.NewEntry) (memory.Entry, error) {
@@ -107,6 +114,30 @@ func (b *stubBackend) EnsureScope(_ context.Context, a memory.Anchor) (string, e
 		return "", b.ensureErr
 	}
 	return "scp_stub_" + string(a.Kind) + "_" + a.ID, nil
+}
+
+func (b *stubBackend) Contribute(_ context.Context, c memory.Contribution) (memory.SourceFact, error) {
+	b.contributionCalls = append(b.contributionCalls, c)
+	b.calls = append(b.calls, "contribute:"+c.SourceID)
+	if b.contributeErr != nil {
+		return memory.SourceFact{}, b.contributeErr
+	}
+	if b.contributeFact.SourceID == "" {
+		return memory.SourceFact{SourceID: c.SourceID, Position: 1}, nil
+	}
+	return b.contributeFact, nil
+}
+
+func (b *stubBackend) ReadSource(_ context.Context, _, sourceID string) (memory.Source, error) {
+	b.calls = append(b.calls, "readsource:"+sourceID)
+	if b.sourceErr != nil {
+		return memory.Source{}, b.sourceErr
+	}
+	if b.source.SourceID == "" {
+		return memory.Source{SourceID: sourceID, Content: "stub source content",
+			Position: 1, ContentDigest: "sha256:" + strings.Repeat("0", 64)}, nil
+	}
+	return b.source, nil
 }
 
 type stubRegistry struct {

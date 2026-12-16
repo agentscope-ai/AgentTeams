@@ -91,6 +91,10 @@ type ExportJobStore interface {
 	// ClaimExportJob moves one pending job to running; claimed is false
 	// when another worker won the claim first.
 	ClaimExportJob(ctx context.Context, id int64, at time.Time) (bool, error)
+	// LatestDoneExportJob returns the newest status=done job for the
+	// anchor (highest id first); sql.ErrNoRows when the anchor has never
+	// completed an export (the ops anchor-status face reads this).
+	LatestDoneExportJob(ctx context.Context, a memory.Anchor) (meta.ExportJob, error)
 	// CompleteExportJobTx commits the whole success fact in one meta
 	// transaction. meta.ErrExportJobState means the job left the running
 	// state first (nothing was committed).
@@ -119,6 +123,10 @@ func (ad *exportJobAdapter) PendingExportJobs(ctx context.Context, limit int) ([
 
 func (ad *exportJobAdapter) ClaimExportJob(ctx context.Context, id int64, at time.Time) (bool, error) {
 	return ad.store.ClaimExportJob(ctx, id, at)
+}
+
+func (ad *exportJobAdapter) LatestDoneExportJob(ctx context.Context, a memory.Anchor) (meta.ExportJob, error) {
+	return ad.store.LatestDoneExportJob(ctx, a)
 }
 
 func (ad *exportJobAdapter) CompleteExportJobTx(ctx context.Context, jobID int64, objectKey, sha256 string, sizeBytes int64, a memory.Anchor, format string, at time.Time) error {

@@ -98,6 +98,9 @@ type fakePCProbe struct {
 	pages    map[string][][]pcArtifactItem
 	items    map[string]*pcArtifactItem
 	pageErrs map[string]error
+	// activeMemoryPages feeds ListActiveMemories (same cursor "1"
+	// convention as pages); pageErrs["atomic-memory"] applies to it too.
+	activeMemoryPages map[string][][]pcAtomicMemoryRecord
 }
 
 func (f *fakePCProbe) ArtifactPage(_ context.Context, _, family, cursor string) ([]pcArtifactItem, string, error) {
@@ -123,6 +126,30 @@ func (f *fakePCProbe) ArtifactPage(_ context.Context, _, family, cursor string) 
 
 func (f *fakePCProbe) Artifact(_ context.Context, _, family, artifactID string) (*pcArtifactItem, error) {
 	return f.items[family+"/"+artifactID], nil
+}
+
+// ListActiveMemories implements PCProbe. The fake mirrors the real PC
+// semantics that only active records are ever returned, so the state
+// field here is "active" unless a test sets it otherwise.
+func (f *fakePCProbe) ListActiveMemories(_ context.Context, _, cursor string) ([]pcAtomicMemoryRecord, string, error) {
+	if err := f.pageErrs["atomic-memory"]; err != nil {
+		return nil, "", err
+	}
+	pages := f.activeMemoryPages["atomic-memory"]
+	if len(pages) == 0 {
+		return nil, "", nil
+	}
+	var page []pcAtomicMemoryRecord
+	if cursor == "" {
+		page = pages[0]
+	} else if len(pages) > 1 {
+		page = pages[1]
+	}
+	next := ""
+	if cursor == "" && len(pages) > 1 {
+		next = "1"
+	}
+	return page, next, nil
 }
 
 func idsOfBuilt(built []builtNode) []string {
@@ -458,6 +485,97 @@ func TestPCProjection(t *testing.T) {
 	want := Edge{Source: "profile/p-1", Target: "handoff/h-1", Kind: EdgeReference}
 	if len(edges) != 1 || edges[0] != want {
 		t.Fatalf("edges = %v, want [%v]", edges, want)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("expectations: %v", err)
+	}
+}
+
+// TestPCProjectionAtomicMemoryStateFilter pins the W4 regression: PC's
+// generic artifact collection route lists forgotten (tombstoned) memory
+// records (verified live on 2026-12-16: human:pc-test returned 5 items,
+// 2 of them forgotten), so enumerating the family through that route
+// leaks tombstones into knowledge_nodes forever. The projection must
+// enumerate atomic-memory through the state-filtered list instead.
+func TestPCProjectionAtomicMemoryStateFilter(t *testing.T) {
+	ctx := context.Background()
+	db, mock := newMockDB(t)
+	mock.ExpectQuery(selPCAnchors).WithArgs("human", "h1").
+		WillReturnRows(sqlmock.NewRows([]string{"pc_scope_id"}).AddRow("pc-h1"))
+
+	live := pcAtomicMemoryRecord{
+		Artifact: pcAtomicArtifactRef{Family: "atomic-memory", ArtifactID: "art-live", Revision: 2},
+		Kind:     "fact", Text: "live entry", State: "active", StateVersion: 1,
+	}
+	// Simulates the real PC live behavior: the raw collection listing
+	// carries the forgotten record alongside live ones. The old
+	// (collection-route) enumeration would have projected both.
+	rawListPage := []pcArtifactItem{
+		{ScopeID: "pc-h1", Family: "atomic-memory", ArtifactID: "art-live", Revision: 2},
+		{ScopeID: "pc-h1", Family: "atomic-memory", ArtifactID: "art-forgotten", Revision: 1},
+	}
+	// And a record the upstream would only return in a non-active state
+	// if its own filter regressed: it must never be projected.
+	sneaky := pcAtomicMemoryRecord{
+		Artifact: pcAtomicArtifactRef{Family: "atomic-memory", ArtifactID: "art-should-not-show"},
+		Kind:     "fact", Text: "tombstone slipped upstream", State: "forgotten", StateVersion: 2,
+	}
+
+	probe := &fakePCProbe{
+		pages: map[string][][]pcArtifactItem{
+			"atomic-memory": {rawListPage}, // unused by the fixed code path
+			"profile":       {{pcArtifactItem{ScopeID: "pc-h1", Family: "profile", ArtifactID: "prof-1", Revision: 1}}},
+		},
+		activeMemoryPages: map[string][][]pcAtomicMemoryRecord{
+			"atomic-memory": {{live, sneaky}},
+		},
+	}
+	x := &Indexer{DB: db, PC: probe, Log: testLog(), Now: func() time.Time { return testNow }}
+
+	built, _, err := x.pcProjection(ctx, ScopeHuman, "h1")
+	if err != nil {
+		t.Fatalf("pcProjection: %v", err)
+	}
+	ids := idsOfBuilt(built)
+	if len(ids) != 2 {
+		t.Fatalf("nodes = %v, want exactly [atomic-memory/art-live profile/prof-1]", ids)
+	}
+	for _, id := range ids {
+		switch id {
+		case "atomic-memory/art-live", "profile/prof-1":
+		default:
+			t.Fatalf("unexpected node %q projected (tombstone leak?): %v", id, ids)
+		}
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("expectations: %v", err)
+	}
+}
+
+// TestPCProjectionAtomicMemoryListFails pins the honesty rule for the new
+// enumeration: a failing atomic-memory list means the family contributes
+// nothing (logged, not faked) while the other families still project.
+func TestPCProjectionAtomicMemoryListFails(t *testing.T) {
+	ctx := context.Background()
+	db, mock := newMockDB(t)
+	mock.ExpectQuery(selPCAnchors).WithArgs("human", "h2").
+		WillReturnRows(sqlmock.NewRows([]string{"pc_scope_id"}).AddRow("pc-h2"))
+
+	probe := &fakePCProbe{
+		pages: map[string][][]pcArtifactItem{
+			"profile": {{pcArtifactItem{ScopeID: "pc-h2", Family: "profile", ArtifactID: "prof-2", Revision: 1}}},
+		},
+		pageErrs: map[string]error{"atomic-memory": errors.New("list endpoint down")},
+	}
+	x := &Indexer{DB: db, PC: probe, Log: testLog(), Now: func() time.Time { return testNow }}
+
+	built, _, err := x.pcProjection(ctx, ScopeHuman, "h2")
+	if err != nil {
+		t.Fatalf("pcProjection with one failing family must not error: %v", err)
+	}
+	ids := idsOfBuilt(built)
+	if len(ids) != 1 || ids[0] != "profile/prof-2" {
+		t.Fatalf("nodes = %v, want only the healthy profile family", ids)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("expectations: %v", err)

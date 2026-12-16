@@ -70,6 +70,7 @@ Manager 和 Worker 不把持久状态只保存在容器内。Agent 配置、Matr
 | `18088` | Element Web 直接访问端口 | `AGENTTEAMS_PORT_ELEMENT_WEB` |
 | `18888` | Manager Console；仅在相应 runtime/架构暴露该控制台时使用 | `AGENTTEAMS_PORT_MANAGER_CONSOLE` |
 | `13000` | AgentTeams Dashboard | `AGENTTEAMS_PORT_DASHBOARD` |
+| `10000–20000` | Docker Worker Console 宿主机端口（每个启用 Console 的 Worker 随机分配） | `AGENTTEAMS_CONSOLE_HOST_PORT_MIN` / `AGENTTEAMS_CONSOLE_HOST_PORT_MAX` |
 
 安装前可以检查端口是否已被占用：
 
@@ -81,6 +82,21 @@ lsof -nP -iTCP:13000 -sTCP:LISTEN
 ```
 
 Linux 没有 `lsof` 时，可以使用 `ss -lnt`。
+
+### Worker Console 宿主机端口
+
+当 Docker 管理的 Worker 启用 Console（`AGENTTEAMS_CONSOLE_PORT`）时，
+Controller 会从包含两端的端口范围中随机选择一个宿主机端口并发布。默认范围是
+`10000`–`20000`；这是 Worker Console 绑定的端口范围，不是基于域名的暴露。
+端口被占用时会在该范围内重试。
+
+如果希望入站访问 Worker Console 时不必为每个 Worker 新增防火墙规则，可以收窄
+该范围，并只为整个范围放行一次。例如，在 Controller 容器环境中设置
+`AGENTTEAMS_CONSOLE_HOST_PORT_MIN=15000` 与
+`AGENTTEAMS_CONSOLE_HOST_PORT_MAX=15099`，然后在宿主机防火墙/入站白名单中
+放行 `15000–15099`。两个值都必须在 `1`–`65535` 之间，且最小值不得大于最大值；
+格式错误或范围非法会导致 Controller 启动失败。这些变量作用于嵌入式部署中
+Controller 的 Docker backend，不影响 Kubernetes Worker。
 
 ## 选择安装方式
 

@@ -385,6 +385,78 @@ func TestLoadConfigPanicsOnInvalidManagerSpec(t *testing.T) {
 	_ = LoadConfig()
 }
 
+func TestLoadConfigConsoleHostPortRangeDefaults(t *testing.T) {
+	t.Setenv("AGENTTEAMS_CONSOLE_HOST_PORT_MIN", "")
+	t.Setenv("AGENTTEAMS_CONSOLE_HOST_PORT_MAX", "")
+
+	cfg := LoadConfig()
+	if got, want := cfg.ConsoleHostPortMin, 10000; got != want {
+		t.Fatalf("ConsoleHostPortMin = %d, want %d", got, want)
+	}
+	if got, want := cfg.ConsoleHostPortMax, 20000; got != want {
+		t.Fatalf("ConsoleHostPortMax = %d, want %d", got, want)
+	}
+	dockerCfg := cfg.DockerConfig()
+	if dockerCfg.ConsoleHostPortMin != cfg.ConsoleHostPortMin || dockerCfg.ConsoleHostPortMax != cfg.ConsoleHostPortMax {
+		t.Fatalf("DockerConfig console range = %d-%d, want %d-%d",
+			dockerCfg.ConsoleHostPortMin, dockerCfg.ConsoleHostPortMax, cfg.ConsoleHostPortMin, cfg.ConsoleHostPortMax)
+	}
+}
+
+func TestLoadConfigConsoleHostPortRangeOverride(t *testing.T) {
+	t.Setenv("AGENTTEAMS_CONSOLE_HOST_PORT_MIN", " 15000 ")
+	t.Setenv("AGENTTEAMS_CONSOLE_HOST_PORT_MAX", "15099")
+
+	cfg := LoadConfig()
+	if got, want := cfg.ConsoleHostPortMin, 15000; got != want {
+		t.Fatalf("ConsoleHostPortMin = %d, want %d", got, want)
+	}
+	if got, want := cfg.ConsoleHostPortMax, 15099; got != want {
+		t.Fatalf("ConsoleHostPortMax = %d, want %d", got, want)
+	}
+	dockerCfg := cfg.DockerConfig()
+	if dockerCfg.ConsoleHostPortMin != 15000 || dockerCfg.ConsoleHostPortMax != 15099 {
+		t.Fatalf("DockerConfig console range = %d-%d, want 15000-15099",
+			dockerCfg.ConsoleHostPortMin, dockerCfg.ConsoleHostPortMax)
+	}
+}
+
+func TestLoadConfigConsoleHostPortRangeBoundaries(t *testing.T) {
+	t.Setenv("AGENTTEAMS_CONSOLE_HOST_PORT_MIN", "1")
+	t.Setenv("AGENTTEAMS_CONSOLE_HOST_PORT_MAX", "65535")
+
+	cfg := LoadConfig()
+	if cfg.ConsoleHostPortMin != 1 || cfg.ConsoleHostPortMax != 65535 {
+		t.Fatalf("console range = %d-%d, want 1-65535", cfg.ConsoleHostPortMin, cfg.ConsoleHostPortMax)
+	}
+}
+
+func TestLoadConfigPanicsOnInvalidConsoleHostPortRange(t *testing.T) {
+	cases := []struct {
+		name     string
+		min, max string
+	}{
+		{name: "min zero", min: "0", max: "20000"},
+		{name: "max out of range", min: "10000", max: "65536"},
+		{name: "non-integer", min: "abc", max: "20000"},
+		{name: "min greater than max", min: "20000", max: "10000"},
+		{name: "min only exceeds default max", min: "30000", max: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("AGENTTEAMS_CONSOLE_HOST_PORT_MIN", tc.min)
+			t.Setenv("AGENTTEAMS_CONSOLE_HOST_PORT_MAX", tc.max)
+
+			defer func() {
+				if recover() == nil {
+					t.Fatal("LoadConfig() did not panic on invalid console host port range")
+				}
+			}()
+			_ = LoadConfig()
+		})
+	}
+}
+
 func TestLoadConfigAIGatewayEndpointOverride(t *testing.T) {
 	t.Setenv("AGENTTEAMS_APIG_ENDPOINT", "apig-vpc.cn-hangzhou.aliyuncs.com")
 

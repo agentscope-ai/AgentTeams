@@ -1132,7 +1132,6 @@ def _projectflow(arguments: dict[str, Any]) -> dict[str, Any]:
             loop = project.get("loop") if isinstance(project.get("loop"), dict) else {}
             if not loop:
                 raise ValueError(f"project has no loop plan: {project_id}")
-            paused, pause_sources = _loop_pause_state(project)
             iteration = _positive_int(payload.get("iteration"), "iteration")
             max_iterations = _positive_int(loop.get("max_iterations"), "maxIterations")
             if iteration > max_iterations:
@@ -1250,7 +1249,18 @@ def _projectflow(arguments: dict[str, Any]) -> dict[str, Any]:
             project_dir = _project_dir(arguments, project_id)
             _write_json(_project_state_path(arguments, project_id), project)
             _write_project_plan(project_dir, project)
-            _sync_project(arguments, project_id)
+            if not _sync_project(arguments, project_id):
+                return _sync_failure_result({
+                    "tool": "projectflow",
+                    "action": action,
+                    "project": project,
+                    "readyLoopNodes": [],
+                }, action)
+            # A conditional commit can merge a Controller pause after the
+            # entry pull. Use the merged local snapshot for the release decision.
+            project = _read_json(_project_state_path(arguments, project_id))
+            loop = project["loop"]
+            paused, pause_sources = _loop_pause_state(project)
             # S2 signal emission (INT-3): after the main write succeeded.
             # loop events are project-level (task_id=""); loop_id is null on
             # the main baseline (no loop id field yet — schema allows null).

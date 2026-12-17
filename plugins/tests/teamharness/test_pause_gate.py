@@ -613,6 +613,64 @@ def test_plan_loop_rejected_when_paused(
     assert _read_project(workspace, "pg-4") == meta_before
 
 
+def test_iteration_waits_for_sync_before_signalling_or_releasing_work(
+    server: Any, tmp_path: Path, monkeypatch: Any
+) -> None:
+    key = "shared/projects/p/meta.json"
+    loop = _loop(tasks=[{"task_id": "next", "status": "planned"}])
+    storage = FakeProjectStorage(
+        {key: _project("p", status="active", loop=loop)},
+        fail_closed={"ok": False, "error": "503"},
+    )
+    _install_sync_fakes(monkeypatch, server, storage)
+    args = _arguments(
+        tmp_path, "record_loop_iteration", projectId="p", iteration=1,
+        decision="continue", verdict={"passed": True},
+    )
+    failed = server._projectflow(args)
+
+    assert failed["ok"] is False
+    assert failed["retryable"] and failed["statePersisted"] and not failed["synced"]
+    assert failed["readyLoopNodes"] == []
+    assert "notificationNeeded" not in failed
+    assert storage.remote[key]["loop"]["current_iteration"] == 0
+    assert not list((tmp_path / "shared/events").glob("*/*.json"))
+
+    storage.fail_closed = None
+    retried = server._projectflow(args)
+    assert retried["ok"] is True
+    assert [n["task_id"] for n in retried["readyLoopNodes"]] == ["next"]
+    assert server._projectflow(args)["idempotent"] is True
+    assert len(storage.remote[key]["loop"]["history"]) == 1
+    events = (tmp_path / "shared/events").glob("*/*.json")
+    assert sorted(json.loads(f.read_text())["event_type"] for f in events) == [
+        "SIG-DECISION", "SIG-VERDICT",
+    ]
+
+
+def test_iteration_returns_pause_merged_during_conditional_commit(
+    server: Any, tmp_path: Path, monkeypatch: Any
+) -> None:
+    key = "shared/projects/p/meta.json"
+    loop = _loop(tasks=[{"task_id": "next", "status": "planned"}])
+    storage = FakeProjectStorage(
+        {key: _project("p", status="active", loop=loop)},
+        window_mutation=lambda meta: {**meta, "loop": {**meta["loop"], "pause_sources": ["user"]}},
+    )
+    _install_sync_fakes(monkeypatch, server, storage)
+    result = server._projectflow(_arguments(
+        tmp_path, "record_loop_iteration", projectId="p", iteration=1, decision="continue",
+    ))
+
+    assert result["ok"] is True
+    assert storage.commit_calls == 2
+    assert storage.remote[key]["loop"]["current_iteration"] == 1
+    assert result["paused"] is True
+    assert result["pauseSources"] == ["user"]
+    assert result["loop"] == result["project"]["loop"] == storage.remote[key]["loop"]
+    assert result["readyLoopNodes"] == []
+
+
 def test_record_iteration_lands_but_releases_nothing_when_paused(
     server: Any, tmp_path: Path, monkeypatch: Any
 ) -> None:

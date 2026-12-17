@@ -99,6 +99,11 @@ func (h *Handler) ActivateHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.Manager.Activate(r.Context(), id); err != nil {
+		// The running cap is a capacity condition, not an internal fault.
+		if errors.Is(err, ErrAtCapacity) {
+			httputil.WriteError(w, http.StatusServiceUnavailable, httputil.CodeUpstreamUnavailable, err.Error())
+			return
+		}
 		// Spawn failures are internal processing errors (500); a not-running
 		// forward attempt is reported by the proxy with 503 instead.
 		httputil.WriteError(w, http.StatusInternalServerError, httputil.CodeInternal, err.Error())

@@ -24,11 +24,17 @@ type Claims struct {
 	// Teams is the delegated external-worker effective team set (signed as
 	// an extra canonical line only when present). Empty for every other
 	// identity; on_behalf_of is never used as an ACL grant.
-	Teams     []string
-	RequestID string
-	TraceID   string
-	TokenJTI  string
-	IssuedAt  int64
+	Teams []string
+	// OwnerHuman is the controller-signed owner identity of an assistant
+	// (secretary) external agent. It is distinct from OnBehalfOf (audit only)
+	// and drives the service's owner project-access inheritance, capped at
+	// write. Worker external agents never carry it. Signed as an extra
+	// canonical line only when present.
+	OwnerHuman string
+	RequestID  string
+	TraceID    string
+	TokenJTI   string
+	IssuedAt   int64
 	// Human mirrors the controller's X-Atf-Human attestation (privileged
 	// human caller: Human CR permissionLevel 1). Signed in the v2
 	// canonical; false keeps the legacy canonical byte-identical so
@@ -49,6 +55,9 @@ func (c Claims) Canonical() string {
 	}
 	if len(c.Teams) > 0 {
 		base += "\n" + strings.Join(c.Teams, ",")
+	}
+	if c.OwnerHuman != "" {
+		base += "\nowner:" + c.OwnerHuman
 	}
 	return base
 }
@@ -79,13 +88,14 @@ func ClaimsFromHeader(secret string, now time.Time, h http.Header) (Claims, erro
 		OnBehalfOf: h.Get("X-Atf-On-Behalf-Of"),
 		TeamID:     h.Get("X-Atf-Team"),
 		Teams:      splitTeamsHeader(h.Get("X-Atf-Teams")),
+		OwnerHuman: h.Get("X-Atf-Owner-Human"),
 		RequestID:  h.Get("X-Request-Id"),
 		TraceID:    h.Get("X-Trace-Id"),
 		TokenJTI:   h.Get("X-Atf-Token-Jti"),
 		IssuedAt:   issued,
 		Human:      h.Get("X-Atf-Human") == "1",
 	}
-	if strings.ContainsAny(c.ActorType+c.ActorID+c.OnBehalfOf+c.TeamID+c.RequestID+c.TraceID+c.TokenJTI, "\r\n") {
+	if strings.ContainsAny(c.ActorType+c.ActorID+c.OnBehalfOf+c.TeamID+c.RequestID+c.TraceID+c.TokenJTI+c.OwnerHuman, "\r\n") {
 		return Claims{}, fmt.Errorf("%w: newline in claims", ErrClaims)
 	}
 	if c.ActorID == "" {

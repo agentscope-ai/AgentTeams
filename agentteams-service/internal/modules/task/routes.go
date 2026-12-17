@@ -119,4 +119,5 @@ var Routes = []Route{
 // module internal mux).
 var InternalRoutes = []Route{
 	{Method: "GET", Pattern: ProjectRoomInvitesPath},
+	{Method: "GET", Pattern: ProjectRoomAccessPath},
 }

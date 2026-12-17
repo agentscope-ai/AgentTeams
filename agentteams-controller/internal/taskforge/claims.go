@@ -34,7 +34,14 @@ type Claims struct {
 	// appended to the signed canonical only when non-empty, so every
 	// existing claim stays byte-identical. Service-side project ACLs consult
 	// every entry (never on_behalf_of) to grant the owner's team scope.
-	Teams      []string
+	Teams []string
+	// OwnerHuman is the signed owner identity of an assistant (secretary)
+	// external agent. It is separate from OnBehalfOf (audit attribution) and
+	// is used only by the service's external project ACL inheritance: an
+	// assistant's effective project access is max(its own, the owner's),
+	// capped at write. Worker external agents never carry it. Appended to the
+	// canonical only when non-empty so existing claims stay byte-identical.
+	OwnerHuman string
 	ProjectUID string
 	// Audience scopes v1 claims to one module (e.g. agentteams-service).
 	// Empty keeps the legacy v0 canonical for rollout compatibility.
@@ -81,11 +88,14 @@ func (c Claims) Canonical() string {
 	if len(c.Teams) > 0 {
 		base += "\n" + strings.Join(c.Teams, ",")
 	}
+	if c.OwnerHuman != "" {
+		base += "\nowner:" + c.OwnerHuman
+	}
 	return base
 }
 
 func (c Claims) Validate() error {
-	for _, field := range append([]string{string(c.ActorType), c.ActorID, c.OnBehalfOf, c.TeamID, c.ProjectUID, c.Audience, c.RequestID, c.TraceID, c.TokenJTI}, c.Teams...) {
+	for _, field := range append([]string{string(c.ActorType), c.ActorID, c.OnBehalfOf, c.TeamID, c.ProjectUID, c.Audience, c.RequestID, c.TraceID, c.TokenJTI, c.OwnerHuman}, c.Teams...) {
 		if strings.ContainsAny(field, "\r\n,") {
 			return ErrInvalidClaims
 		}

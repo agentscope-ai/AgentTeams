@@ -23,7 +23,10 @@ type ClaimsV1 struct {
 	OnBehalfOf string
 	TeamID     string
 	// Teams is the delegated external-worker effective team set (see Claims).
-	Teams      []string
+	Teams []string
+	// OwnerHuman is the signed owner identity of an assistant external agent
+	// (see Claims).
+	OwnerHuman string
 	ProjectUID string
 	RequestID  string
 	TraceID    string
@@ -51,6 +54,9 @@ func (c ClaimsV1) Canonical() string {
 	}
 	if len(c.Teams) > 0 {
 		base += "\n" + strings.Join(c.Teams, ",")
+	}
+	if c.OwnerHuman != "" {
+		base += "\nowner:" + c.OwnerHuman
 	}
 	return base
 }
@@ -160,6 +166,7 @@ func (v *ClaimsVerifier) Verify(r *http.Request) error {
 			Audience: audience, ActorType: r.Header.Get("X-Atf-Actor-Type"), ActorID: r.Header.Get("X-Atf-Actor"),
 			OnBehalfOf: r.Header.Get("X-Atf-On-Behalf-Of"), TeamID: r.Header.Get("X-Atf-Team"),
 			Teams:      splitTeamsHeader(r.Header.Get("X-Atf-Teams")),
+			OwnerHuman: r.Header.Get("X-Atf-Owner-Human"),
 			ProjectUID: r.Header.Get("X-Atf-Project"), RequestID: r.Header.Get("X-Request-Id"),
 			TraceID: r.Header.Get("X-Trace-Id"), TokenJTI: r.Header.Get("X-Atf-Token-Jti"), IssuedAt: issued,
 			Human: r.Header.Get("X-Atf-Human") == "1",
@@ -205,7 +212,7 @@ type verifiedHeadersKey struct{}
 var canonicalIdentityHeaders = []string{
 	"X-Atf-Audience", "X-Atf-Actor-Type", "X-Atf-Actor", "X-Atf-On-Behalf-Of",
 	"X-Atf-Team", "X-Atf-Teams", "X-Atf-Project", "X-Request-Id", "X-Trace-Id", "X-Atf-Token-Jti", "X-Atf-Issued-At",
-	"X-Atf-Human",
+	"X-Atf-Human", "X-Atf-Owner-Human",
 }
 
 func withVerifiedHeaders(r *http.Request) *http.Request {

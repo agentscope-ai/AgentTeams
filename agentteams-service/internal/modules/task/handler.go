@@ -487,10 +487,28 @@ func taskRelatedToActor(t *Task, actorType, actorID string) bool {
 	if t == nil || actorID == "" {
 		return false
 	}
-	typeMatches := func(got string) bool { return got == "" || got == actorType }
-	if (t.CreatorID == actorID && typeMatches(t.CreatorType)) ||
-		(t.AssigneeID == actorID && typeMatches(t.AssigneeType)) ||
-		(t.LeaseHolderID == actorID && typeMatches(t.LeaseHolderType)) {
+	// Compare Matrix-qualified and bare account names as one identity:
+	// main tasks store the assignee as @worker:domain while the signed
+	// caller id is the bare worker name.
+	actorID = canonicalTaskAccount(actorID)
+	same := func(got string) bool {
+		return canonicalTaskAccount(got) == actorID
+	}
+	typeMatches := func(got string) bool {
+		if got == "" || got == actorType {
+			return true
+		}
+		// A team Leader is a Worker with leader authority; tasks assigned
+		// to the worker identity are the leader's own work.
+		switch strings.ToLower(strings.TrimSpace(actorType)) {
+		case "leader", "team-leader", "team_leader":
+			return strings.ToLower(strings.TrimSpace(got)) == "worker"
+		}
+		return false
+	}
+	if (same(t.CreatorID) && typeMatches(t.CreatorType)) ||
+		(same(t.AssigneeID) && typeMatches(t.AssigneeType)) ||
+		(same(t.LeaseHolderID) && typeMatches(t.LeaseHolderType)) {
 		return true
 	}
 	// The Leader that assigned a plan-dispatched execution task owns its

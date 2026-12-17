@@ -168,7 +168,7 @@ func (h *ProjectHandler) taskBeginInputs(r *http.Request, key string, task map[s
 		}
 		inputs = append(inputs, taskInputContext{TaskID: previous, SubmissionID: candidate.ID, Summary: candidate.Summary, Purpose: "revisionBase", Review: &review, ReadOnly: true, Files: candidate.Artifacts})
 	}
-	if spec != nil && len(main.Attempts) > 0 && main.RoomID != "" && main.RoomID == coordinationString(task, "room_id") {
+	if spec != nil && main.RoomID != "" && main.RoomID == coordinationString(task, "room_id") {
 		caller := authpkg.CallerFromContext(r.Context())
 		worker := caller.WorkerName
 		if worker == "" {
@@ -179,7 +179,7 @@ func (h *ProjectHandler) taskBeginInputs(r *http.Request, key string, task map[s
 			return nil, nil, errors.New("confirmed task supplements unavailable")
 		}
 		if text != "" {
-			*spec += "\n\n# Confirmed user supplements from previous attempts of this step\n" + text
+			*spec += "\n\n# Confirmed user supplements for this step\n" + text
 		}
 	}
 	return inputs, nextTaskTitles(main.Tasks, node.TaskID), nil

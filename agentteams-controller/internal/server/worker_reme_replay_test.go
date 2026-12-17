@@ -277,7 +277,6 @@ func TestEnsureWiringServiceError(t *testing.T) {
 	}
 }
 
-
 func TestEnsureWiringPiReturnsWiringWithoutPatch(t *testing.T) {
 	svc := &replayService{agent: &ReMeAgentView{
 		AgentID: "pi-lab-w1", Endpoint: "/internal/v1/reme/pi-lab-w1",

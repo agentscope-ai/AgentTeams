@@ -180,7 +180,7 @@ func TestProxyUnknownAgentIsIndistinguishableFromBadToken(t *testing.T) {
 func TestProxyValidBearerForwardsAndInjectsDurableToken(t *testing.T) {
 	fx := newProxyFixture(t, "durable-token-abc")
 	rec := fx.do(http.MethodPost, "/internal/v1/reme/agent-a/search", map[string]string{
-		"Authorization":   "Bearer durable-token-abc",
+		"Authorization":    "Bearer durable-token-abc",
 		"X-ReMe-API-Token": "client-spoofed",
 	})
 	if rec.Code != http.StatusOK {

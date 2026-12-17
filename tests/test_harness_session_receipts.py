@@ -28,6 +28,20 @@ class HarnessReceiptTests(unittest.TestCase):
         with self.receipts.connect() as db:
             return set(db.execute("SELECT event,status FROM receipts").fetchall())
 
+    def test_manager_interruption_survives_reopen_until_final_or_explicit_stop(self):
+        for event in ("$first", "$second", "$other"):
+            self.receipts.start_direct("@manager:hs", "!room:hs", event, "@user:hs")
+        self.receipts.start_direct("@manager:hs", "!room:hs", "$first", "@user:hs")
+        self.receipts.committed(["$first"])
+        self.receipts.finish_direct("@manager:hs", "!room:hs", "$other")
+        reopened = Receipts(self.root)
+        self.assertEqual(reopened.pending_direct("@another:hs"), [])
+        self.assertEqual(reopened.pending_direct("@manager:hs"), [
+            ("!room:hs", "$first", "@user:hs"), ("!room:hs", "$second", "@user:hs")])
+        reopened.enqueue("!room:hs", "$first", "completed")
+        reopened.start_direct("@manager:hs", "!room:hs", "$first", "@user:hs")
+        self.assertEqual(self.receipts.pending_direct("@manager:hs"), [("!room:hs", "$second", "@user:hs")])
+
     def test_native_runtime_switch_uses_only_terminal_room_scoped_receipts(self):
         self.receipts.committed(["$input"])
         self.assertFalse(self.receipts.was_completed("!room:hs", "$input"))

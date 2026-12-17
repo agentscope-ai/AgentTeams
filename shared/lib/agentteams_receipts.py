@@ -27,6 +27,9 @@ class Receipts:
                     room TEXT NOT NULL, event TEXT NOT NULL, status TEXT NOT NULL,
                     delivered INTEGER NOT NULL DEFAULT 0, trace_context TEXT,
                     PRIMARY KEY(room,event,status));
+                CREATE TABLE IF NOT EXISTS direct_runs (
+                    agent TEXT NOT NULL, room TEXT NOT NULL, event TEXT NOT NULL, sender TEXT NOT NULL,
+                    PRIMARY KEY(agent,room,event));
                 CREATE TABLE IF NOT EXISTS committed (event TEXT PRIMARY KEY);
                 CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT);
                 CREATE TABLE IF NOT EXISTS sources (
@@ -49,8 +52,28 @@ class Receipts:
             db.execute("""INSERT INTO receipts(room,event,status,trace_context) VALUES(?,?,?,?)
                 ON CONFLICT(room,event,status) DO UPDATE
                 SET trace_context=COALESCE(receipts.trace_context,excluded.trace_context)""", (room, event, status, encoded))
+            if status == "completed":
+                db.execute("DELETE FROM direct_runs WHERE room=? AND event=?", (room, event))
             if status == "received" and db.execute("SELECT 1 FROM committed WHERE event=?", (event,)).fetchone():
                 db.execute("INSERT OR IGNORE INTO receipts(room,event,status) VALUES(?,?,'read')", (room, event))
+
+    def start_direct(self, agent, room, event, sender):
+        """Journal only Matrix references. Re-read the source with current credentials on restart."""
+        with self.connect() as db:
+            db.execute("""INSERT OR IGNORE INTO direct_runs(agent,room,event,sender)
+                SELECT ?,?,?,? WHERE NOT EXISTS (
+                    SELECT 1 FROM receipts WHERE room=? AND event=? AND status='completed')""",
+                       (agent, room, event, sender, room, event))
+
+    def finish_direct(self, agent, room, event):
+        """A stopped or failed turn is terminal without a successful delivery receipt."""
+        with self.connect() as db:
+            db.execute("DELETE FROM direct_runs WHERE agent=? AND room=? AND event=?", (agent, room, event))
+
+    def pending_direct(self, agent):
+        with self.connect() as db:
+            return db.execute("SELECT room,event,sender FROM direct_runs WHERE agent=? ORDER BY rowid",
+                              (agent,)).fetchall()
 
     def acknowledge_inbox(self, room, event, *, wake=None):
         """Record a read after the caller has durably saved the input."""

@@ -578,10 +578,10 @@ func TestFreshRuntimeDefaultsKeepManagerAndWorkerIndependent(t *testing.T) {
 func TestLoadConfigReMeServiceURLIsSeparateFromServiceURL(t *testing.T) {
 	t.Setenv("AGENTTEAMS_KUBE_MODE", "embedded")
 	t.Setenv("AGENTTEAMS_SERVICE_URL", "")
-	t.Setenv("AGENTTEAMS_CONTROLLER_REME_SERVICE_URL", "http://r182-fm-service:18080")
+	t.Setenv("AGENTTEAMS_CONTROLLER_REME_SERVICE_URL", "http://reme.internal:18080")
 
 	cfg := LoadConfig()
-	if cfg.ReMeServiceURL != "http://r182-fm-service:18080" {
+	if cfg.ReMeServiceURL != "http://reme.internal:18080" {
 		t.Fatalf("ReMeServiceURL = %q", cfg.ReMeServiceURL)
 	}
 	if cfg.ServiceURL != "" {

@@ -602,8 +602,11 @@ func run(args []string) int {
 			api.Mount("POST /internal/v1/reme/agents/{agentID}/reclaim", internalAuth(http.HandlerFunc(remeHandler.ReclaimHTTP)))
 			api.Mount("GET /internal/v1/reme/agents", internalAuth(http.HandlerFunc(remeHandler.ListHTTP)))
 			// Transparent proxy for everything else under the prefix (jobs,
-			// /mcp streamable HTTP, static web).
-			api.Mount("/internal/v1/reme/", internalAuth(reme.NewProxy(remeMgr).Handler()))
+			// /mcp streamable HTTP, static web). Authenticated inside the
+			// proxy with the per-agent REME_API_TOKEN (the DSH reme-memory
+			// plugin sends it as a Bearer token), NOT the service internal
+			// token; the management routes above stay behind internalAuth.
+			api.Mount("/internal/v1/reme/", reme.NewProxy(remeMgr).Handler())
 			// Idle-reclaim sweep: every 60s stop running agents idle past the
 			// threshold (workspace + row stay; :activate restores).
 			go func() {

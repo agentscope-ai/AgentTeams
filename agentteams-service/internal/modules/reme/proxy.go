@@ -1,6 +1,7 @@
 package reme
 
 import (
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,10 +13,18 @@ import (
 )
 
 // Proxy is the manager-side reverse proxy in front of the per-agent ReMe
-// processes. Workers (and the controller) talk to /internal/v1/reme/<agentID>/...
-// and are transparently forwarded to the agent's loopback ReMe port with the
-// per-agent REME_API_TOKEN injected. The proxy observes every request for
-// idle-reclaim accounting.
+// processes. Workers (and internal tooling) talk to
+// /internal/v1/reme/<agentID>/... and are transparently forwarded to the
+// agent's loopback ReMe port with the per-agent REME_API_TOKEN injected. The
+// proxy observes every request for idle-reclaim accounting.
+//
+// Auth on this face is the per-agent token, not the service internal token:
+// the DSH reme-memory plugin (config `endpoint` + `authToken`) POSTs
+// `${endpoint}/${job}` with `Authorization: Bearer <authToken>` and sends no
+// internal-timestamp headers, so /internal/v1/reme/<agentID>/... accepts the
+// agent's durable token as Bearer (or X-ReMe-API-Token) and compares it in
+// constant time. The controller management routes (/internal/v1/reme/agents,
+// /agents/{id}, /activate, /reclaim) stay behind the internal auth.
 //
 // ReMe processes bind 127.0.0.1 inside the service container only (ReMe's
 // default host), so no per-agent port is reachable outside the service.
@@ -29,9 +38,34 @@ func NewProxy(mgr *Manager) *Proxy { return &Proxy{mgr: mgr} }
 const prefix = "/internal/v1/reme/"
 
 // Handler returns the http.Handler for the /internal/v1/reme/ subtree.
-// Mount under internalAuth (internal token) exactly like /internal/v1/mem/.
+// Mount directly (NOT under internalAuth): the handler authenticates each
+// request with the per-agent token (see Proxy doc).
 func (p *Proxy) Handler() http.Handler {
 	return http.HandlerFunc(p.ServeHTTP)
+}
+
+// authorized checks the caller's agent credential: X-ReMe-API-Token or
+// `Authorization: Bearer <token>` (the DSH reme-memory plugin's form). Either
+// matching the durable per-agent token authorizes; both are compared in
+// constant time and an empty durable token never matches (fail closed).
+func authorized(r *http.Request, want string) bool {
+	if tok := strings.TrimSpace(r.Header.Get("X-ReMe-API-Token")); tok != "" && tokenMatches(want, tok) {
+		return true
+	}
+	auth := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(auth) > 7 && strings.EqualFold(auth[:7], "Bearer ") {
+		return tokenMatches(want, strings.TrimSpace(auth[7:]))
+	}
+	return false
+}
+
+// tokenMatches compares the presented token with the durable per-agent one
+// in constant time. An empty expected token never matches (fail closed).
+func tokenMatches(want, got string) bool {
+	if want == "" || got == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(want), []byte(got)) == 1
 }
 
 // ServeHTTP dispatches /internal/v1/reme/<agentID>/<rest...> to the agent's
@@ -55,20 +89,25 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	p.mgr.TouchActive(agentID)
-
 	// Resolve the durable row for the port + token. A DB read per request is
 	// acceptable at this stage (agents are bounded by MaxAgents); the hot
-	// path is the forwarded request, not this lookup.
+	// path is the forwarded request, not this lookup. Unknown agent and bad
+	// token are indistinguishable on this face (both 401): worker callers
+	// only ever know their own agent id and token.
 	cfg, err := p.mgr.store.Get(r.Context(), agentID)
 	if errors.Is(err, ErrNotFound) {
-		httputil.WriteError(w, http.StatusNotFound, httputil.CodeNotFound, "reme agent not provisioned")
+		httputil.WriteError(w, http.StatusUnauthorized, httputil.CodeUnauthenticated, "reme agent token required")
 		return
 	}
 	if err != nil {
 		httputil.WriteError(w, http.StatusInternalServerError, httputil.CodeInternal, "reme agent lookup failed")
 		return
 	}
+	if !authorized(r, cfg.APIToken) {
+		httputil.WriteError(w, http.StatusUnauthorized, httputil.CodeUnauthenticated, "reme agent token required")
+		return
+	}
+	p.mgr.TouchActive(agentID)
 
 	// Fail closed unless the process is supervised here. The 11 frozen codes
 	// have no 503-specific member; upstream_unavailable is the closest label

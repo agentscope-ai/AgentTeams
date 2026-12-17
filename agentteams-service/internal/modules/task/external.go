@@ -28,6 +28,33 @@ func externalTaskActionAllowed(action Action) bool {
 // externalActor reports whether an actor is an external worker identity.
 func externalActor(a Actor) bool { return IsExternalActor(a.Type) }
 
+// taskAssignedByLeader reports whether the plan-dispatch assignment intent on
+// the execution task names actorID as the assigning Leader.
+func taskAssignedByLeader(t *Task, actorID string) bool {
+	if t == nil || actorID == "" || len(t.MetadataJSON) == 0 {
+		return false
+	}
+	var meta struct {
+		Notifications map[string]struct {
+			ActorRole string `json:"actor_role"`
+			ActorName string `json:"actor_name"`
+		} `json:"task_notifications"`
+	}
+	if json.Unmarshal(t.MetadataJSON, &meta) != nil {
+		return false
+	}
+	assigned, ok := meta.Notifications["assigned"]
+	if !ok {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(assigned.ActorRole)) {
+	case "leader", "team-leader", "team_leader":
+	default:
+		return false
+	}
+	return canonicalTaskAccount(assigned.ActorName) == canonicalTaskAccount(actorID)
+}
+
 // canonicalTaskAccount strips a Matrix domain and lowercases so an assignee
 // written as @agent:server and an actor name "agent" compare equal.
 func canonicalTaskAccount(v string) string {
@@ -104,21 +131,19 @@ func externalAssigneeAcceptance(t *Task, action Action, a Actor) error {
 	// A leader assignment carries the assigning actor in the task
 	// notification intent (controller plan dispatch writes it atomically
 	// with the execution record).
+	if actorLeader && taskAssignedByLeader(t, a.ID) {
+		return nil
+	}
 	if len(t.MetadataJSON) > 0 {
 		var meta struct {
 			Notifications map[string]struct {
 				ActorRole string `json:"actor_role"`
-				ActorName string `json:"actor_name"`
 			} `json:"task_notifications"`
 		}
 		if json.Unmarshal(t.MetadataJSON, &meta) == nil {
 			if assigned, ok := meta.Notifications["assigned"]; ok {
 				role := strings.TrimSpace(assigned.ActorRole)
-				name := strings.TrimSpace(assigned.ActorName)
 				if role == "team-leader" || role == "leader" {
-					if actorLeader && name != "" && canonicalTaskAccount(a.ID) == canonicalTaskAccount(name) {
-						return nil
-					}
 					return ErrForbidden
 				}
 			}

@@ -237,8 +237,9 @@ func (h *ExternalAgentHandler) CreateExternalAgent(w http.ResponseWriter, r *htt
 		}
 	} else {
 		// A worker belongs to a Team, not to ownerHuman. The Team must be a
-		// "team with a person" (admin or humanMembers) and must list the
-		// worker in its authoritative externalAgentMembers roster.
+		// "team with a person" (admin or humanMembers). The worker is added to
+		// the Team's authoritative externalAgentMembers roster after the agent
+		// record is created (joining the team is part of creating the worker).
 		if req.Team == "" {
 			writeExternalAgentError(w, http.StatusBadRequest, "team is required for role worker")
 			return
@@ -259,10 +260,6 @@ func (h *ExternalAgentHandler) CreateExternalAgent(w http.ResponseWriter, r *htt
 		}
 		if !authpkg.TeamHasHuman(&team) {
 			writeExternalAgentError(w, http.StatusBadRequest, "team must have a human admin or humanMembers")
-			return
-		}
-		if !authpkg.TeamHasExternalAgent(&team, req.Name) {
-			writeExternalAgentError(w, http.StatusBadRequest, "worker must be listed in the team's externalAgentMembers roster")
 			return
 		}
 		// ownerHuman is optional registrant metadata for a worker; delegatedTeams
@@ -314,9 +311,48 @@ func (h *ExternalAgentHandler) CreateExternalAgent(w http.ResponseWriter, r *htt
 		writeExternalAgentError(w, http.StatusInternalServerError, "create failed")
 		return
 	}
+	if req.Role == v1beta1.ExternalAgentRoleWorker {
+		if err := h.addWorkerToTeamRoster(r.Context(), req.Team, req.Name); err != nil {
+			// Do not leave an unbound worker without its authoritative team
+			// roster entry: roll the just-created record back and fail.
+			_ = h.client.Delete(r.Context(), obj)
+			logger.Error(err, "add external worker to team roster", "team", req.Team, "name", req.Name)
+			writeExternalAgentError(w, http.StatusInternalServerError, "add worker to team roster failed")
+			return
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	json.NewEncoder(w).Encode(externalAgentResponse(obj))
+}
+
+// addWorkerToTeamRoster appends a newly created worker to the Team's
+// authoritative externalAgentMembers roster. The Team was validated by the
+// caller (exists, not deleting, has a human anchor); the update is retried on
+// optimistic-concurrency conflicts.
+func (h *ExternalAgentHandler) addWorkerToTeamRoster(ctx context.Context, teamName, agentName string) error {
+	for attempt := 0; attempt < 5; attempt++ {
+		var team v1beta1.Team
+		if err := h.client.Get(ctx, types.NamespacedName{Name: teamName, Namespace: h.namespace}, &team); err != nil {
+			return err
+		}
+		for _, ref := range team.Spec.ExternalAgentMembers {
+			if ref.Name == agentName {
+				return nil
+			}
+		}
+		team.Spec.ExternalAgentMembers = append(team.Spec.ExternalAgentMembers, v1beta1.TeamExternalAgentRef{
+			Name: agentName, Role: v1beta1.ExternalAgentRoleWorker,
+		})
+		if err := h.client.Update(ctx, &team); err != nil {
+			if apierrors.IsConflict(err) {
+				continue
+			}
+			return err
+		}
+		return nil
+	}
+	return fmt.Errorf("update team %q roster: too many conflicts", teamName)
 }
 
 // GetExternalAgent handles GET /api/v1/agents/{id}.

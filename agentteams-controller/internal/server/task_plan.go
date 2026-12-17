@@ -20,11 +20,12 @@ import (
 )
 
 type taskPlanNode struct {
-	ID         string   `json:"id"`
-	Title      string   `json:"title"`
-	AssignedTo string   `json:"assignedTo"`
-	Spec       string   `json:"spec"`
-	DependsOn  []string `json:"dependsOn"`
+	ID                   string   `json:"id"`
+	Title                string   `json:"title"`
+	AssignedTo           string   `json:"assignedTo"`
+	Spec                 string   `json:"spec"`
+	DependsOn            []string `json:"dependsOn"`
+	RequireHumanApproval bool     `json:"requireHumanApproval,omitempty"`
 }
 
 type taskPlanRequest struct {
@@ -230,8 +231,12 @@ func (h *ProjectHandler) PlanTask(w http.ResponseWriter, r *http.Request) {
 			for _, dependency := range node.DependsOn {
 				dependencies = append(dependencies, taskPlanExecutionID(team, id, dependency))
 			}
-			nodes = append(nodes, map[string]any{"task_id": taskPlanExecutionID(team, id, node.ID), "step_id": node.ID, "title": node.Title, "assigned_to": node.AssignedTo, "depends_on": dependencies, "status": "planned", "task_kind": "execution", "parent_task_id": id,
-				"spec": "# Original request\n" + coordinationString(main, "spec") + "\n\n# Your assignment\n" + node.Spec})
+			assignment := map[string]any{"task_id": taskPlanExecutionID(team, id, node.ID), "step_id": node.ID, "title": node.Title, "assigned_to": node.AssignedTo, "depends_on": dependencies, "status": "planned", "task_kind": "execution", "parent_task_id": id,
+				"spec": "# Original request\n" + coordinationString(main, "spec") + "\n\n# Your assignment\n" + node.Spec}
+			if node.RequireHumanApproval {
+				assignment["decision_class"] = "r1"
+			}
+			nodes = append(nodes, assignment)
 		}
 		main["task_plan"], main["tasks"], main["plan_type"], main["dispatch_mode"] = plan, nodes, "dag", "automatic"
 		next, _ := json.Marshal(main)

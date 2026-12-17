@@ -302,11 +302,13 @@ def test_create_binds_related_corrections_in_a_private_process_environment(monke
 def test_rejection_sends_correction_graph_as_one_json_argument(monkeypatch):
     tool = load(monkeypatch)
     nodes = [{"id": "fix", "assignedTo": "developer", "spec": "Fix $(literal)", "dependsOn": []},
-             {"id": "review", "assignedTo": "reviewer", "spec": "Recheck", "dependsOn": ["fix"]}]
+             {"id": "review", "assignedTo": "reviewer", "spec": "Recheck", "dependsOn": ["fix"], "requireHumanApproval": True}]
     argv, _ = tool.command({"action": "reject", "taskId": "t1", "submissionId": "s1", "note": "Failed review",
                            "replacementSpec": "Correct then independently recheck", "replacementNodes": nodes})
     assert json.loads(argv[argv.index("--replacement-nodes") + 1]) == nodes
-    assert "replacementNodes" in tool.schema("leader")["inputSchema"]["properties"]
+    properties = tool.schema("leader")["inputSchema"]["properties"]
+    for field in ("nodes", "replacementNodes"):
+        assert properties[field]["items"]["properties"]["requireHumanApproval"]["type"] == "boolean"
 
 
 def test_invalid_correction_dependencies_are_rejected_before_native_ledger(monkeypatch):

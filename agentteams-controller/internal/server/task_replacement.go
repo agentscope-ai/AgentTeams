@@ -157,6 +157,9 @@ func applyTaskReplacementPlan(main, child map[string]any, review taskReview) err
 			if class := coordinationString(child, "decision_class"); class != "" {
 				replacement["decision_class"] = class
 			}
+			if correction.RequireHumanApproval {
+				replacement["decision_class"] = "r1"
+			}
 			delete(replacement, "review_id")
 			delete(replacement, "submission_id")
 			rebuilt = append(rebuilt, replacement)

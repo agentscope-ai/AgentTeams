@@ -571,9 +571,6 @@ func (h *ResourceHandler) UpdateWorker(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.IdleTimeout != nil && !validateWorkerIdleTimeout(w, r, *req.IdleTimeout) {
-		return
-	}
 	if !h.validateWorkerEnvRequest(w, r, req.Env) {
 		return
 	}
@@ -597,6 +594,9 @@ func (h *ResourceHandler) UpdateWorker(w http.ResponseWriter, r *http.Request) {
 			httputil.WriteError(w, status, msg)
 			return
 		}
+	}
+	if req.IdleTimeout != nil && !validateWorkerIdleTimeout(w, r, *req.IdleTimeout) {
+		return
 	}
 	for attempt := 0; attempt < k8sUpdateMaxRetries; attempt++ {
 		var worker v1beta1.Worker
@@ -2304,6 +2304,9 @@ func (h *ResourceHandler) checkScopedWorkerUpdate(ctx context.Context, caller *a
 		return http.StatusForbidden, "team leaders cannot update Worker resources; ask Manager or platform Admin"
 	}
 	var forbidden []string
+	if req.IdleTimeout != nil {
+		forbidden = append(forbidden, "idleTimeout")
+	}
 	if req.LlmHeartbeatEnabled != nil {
 		forbidden = append(forbidden, "autonomousChecksEnabled")
 	}

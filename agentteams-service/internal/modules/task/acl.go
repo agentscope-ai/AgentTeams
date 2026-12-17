@@ -574,7 +574,39 @@ func isTeamLeaderActor(c Caller) bool {
 // container) project are project-less by design - the container row is a
 // storage detail of the create contract - so their access follows the
 // task's own scope fields (A1 semantics); a denial hides the task (404).
+// withResolvedTeams expands team names/slugs carried by signed claims into the
+// resources team_uid used as project ACL team keys (ACL rows are keyed by
+// team_uid; worker and external identities carry the team name).
+func (e *ACLEvaluator) withResolvedTeams(ctx context.Context, c Caller) Caller {
+	if e == nil || e.Store == nil {
+		return c
+	}
+	refs := c.teamRefs()
+	if len(refs) == 0 {
+		return c
+	}
+	out := make([]string, 0, len(refs)*2)
+	seen := map[string]bool{}
+	add := func(v string) {
+		v = strings.TrimSpace(v)
+		if v == "" || seen[v] {
+			return
+		}
+		seen[v] = true
+		out = append(out, v)
+	}
+	for _, ref := range refs {
+		add(ref)
+		if uid := e.Store.resolveTeamUIDFromRes(ctx, ref); uid != "" {
+			add(uid)
+		}
+	}
+	c.Teams = out
+	return c
+}
+
 func (e *ACLEvaluator) AuthorizeTask(ctx context.Context, t *Task, c Caller, write bool) error {
+	c = e.withResolvedTeams(ctx, c)
 	if write {
 		_, err := e.authorizeTaskWriteRole(ctx, t, c)
 		return err
@@ -616,6 +648,7 @@ func (e *ACLEvaluator) AuthorizeTask(ctx context.Context, t *Task, c Caller, wri
 // "scope"; the system actor reports "system". Hidden/forbidden errors match
 // AuthorizeTask.
 func (e *ACLEvaluator) authorizeTaskWriteRole(ctx context.Context, t *Task, c Caller) (string, error) {
+	c = e.withResolvedTeams(ctx, c)
 	// A Leader may execute its own self-related task (start, submit, block,
 	// renew) without a project ACL grant; review/acceptance still goes
 	// through the role gate above.
@@ -714,6 +747,7 @@ func EvaluateScope(t *Task, c Caller) Access {
 
 // Authorize returns nil when the caller has at least the required access.
 func (e *ACLEvaluator) Authorize(ctx context.Context, projectUID string, c Caller, write bool) error {
+	c = e.withResolvedTeams(ctx, c)
 	if projectUID == "" {
 		return ErrForbidden
 	}

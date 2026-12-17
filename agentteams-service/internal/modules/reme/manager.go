@@ -232,6 +232,10 @@ func (m *Manager) Activate(ctx context.Context, agentID string) error {
 		}
 	}
 	m.log.Info("reme agent activated", "agent", agentID, "port", cfg.ReMePort, "pid", p.cmd.Process.Pid)
+	// An activation counts as activity: without this a re-activated agent
+	// whose durable last_active_at is still the old request time would be
+	// reclaimed again on the very next idle sweep.
+	m.TouchActive(agentID)
 	return nil
 }
 

@@ -589,6 +589,15 @@ func run(args []string) int {
 				MaxAgents:     remeMaxAgents,
 				IdleSeconds:   remeIdleSecs,
 			}, lg)
+			// Workspace ↔ object-store seam (doc 10 §7): the same syncer
+			// pushes memory/ + digest/ markdown to S3 for the KB agent indexer
+			// and restores an empty workspace from S3 before a process starts.
+			var wsSyncer *reme.WorkspaceSyncer
+			if s3, _, ok := knowledgeS3FromEnv(lg, "reme workspace store"); ok {
+				wsSyncer = reme.NewWorkspaceSyncer(remeStore, remeWorkspaceObjectStore{s3},
+					os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_STORAGE_PREFIX"), lg)
+				remeMgr.Hydrator = wsSyncer
+			}
 			// Restore durable running rows after a service restart (processes
 			// are not durable; rows are).
 			remeMgr.Recover(ctx)
@@ -626,14 +635,12 @@ func run(args []string) int {
 			// Workspace → object-store sync (doc 10 §7): mirror each agent's
 			// memory/ + digest/ markdown into the shared object store so the
 			// KB agent indexer can project it into the agent:<owner> scope.
-			if s3, _, ok := knowledgeS3FromEnv(lg, "reme workspace sync"); ok {
-				syncer := reme.NewWorkspaceSyncer(remeStore, remeWorkspaceObjectStore{s3},
-					os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_STORAGE_PREFIX"), lg)
+			if wsSyncer != nil {
 				go func() {
 					ticker := time.NewTicker(60 * time.Second)
 					defer ticker.Stop()
 					for {
-						if n, err := syncer.SyncOnce(ctx); err != nil {
+						if n, err := wsSyncer.SyncOnce(ctx); err != nil {
 							lg.Warn("reme workspace sync pass failed", "error", err)
 						} else if n > 0 {
 							lg.Info("reme workspace sync uploaded", "objects", n)
@@ -1277,6 +1284,10 @@ func (s remeWorkspaceObjectStore) ListObjects(ctx context.Context, prefix string
 		out = append(out, reme.WorkspaceObject{Key: o.Key, ETag: o.ETag})
 	}
 	return out, nil
+}
+
+func (s remeWorkspaceObjectStore) GetObject(ctx context.Context, key string) ([]byte, error) {
+	return s.store.GetObject(ctx, key)
 }
 
 func (s remeWorkspaceObjectStore) PutObject(ctx context.Context, key string, content []byte) error {

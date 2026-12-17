@@ -305,6 +305,7 @@ func (h *ResourceHandler) GetWorker(w http.ResponseWriter, r *http.Request) {
 		if !canManageWorkerEnv(r) {
 			resp.Env = nil
 			resp.EnvEditable = false
+			stripWorkerMCPHeaders(&resp)
 		}
 		if team, member, ok, terr := findTeamMember(r.Context(), h.client, h.namespace, name); terr != nil {
 			writeK8sError(w, "get worker", terr)
@@ -548,6 +549,7 @@ func (h *ResourceHandler) ListWorkers(w http.ResponseWriter, r *http.Request) {
 		if !canManageWorkerEnv(r) {
 			resp.Env = nil
 			resp.EnvEditable = false
+			stripWorkerMCPHeaders(&resp)
 		}
 		if hit, ok := teamIndex[list.Items[i].Name]; ok {
 			applyTeamMember(&resp, hit.team, hit.member, list.Items[i].Spec.LlmHeartbeatEnabled)
@@ -2152,6 +2154,16 @@ func workerToResponse(w *v1beta1.Worker) WorkerResponse {
 func sanitizeWorkerResponseForL3(resp *WorkerResponse) {
 	for i := range resp.McpServers {
 		resp.McpServers[i].URL = sanitizeMCPURLForL3(resp.McpServers[i].URL)
+		resp.McpServers[i].Headers = nil
+	}
+}
+
+// stripWorkerMCPHeaders removes per-server MCP headers (which may carry
+// credentials such as the per-agent ReMe bearer token) from a worker response
+// served to a caller that may not manage worker env (below admin/manager).
+func stripWorkerMCPHeaders(resp *WorkerResponse) {
+	for i := range resp.McpServers {
+		resp.McpServers[i].Headers = nil
 	}
 }
 

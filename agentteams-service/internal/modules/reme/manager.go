@@ -69,16 +69,28 @@ type Manager struct {
 
 	mu    sync.Mutex
 	procs map[string]*proc
-	// actMu serialises Activate so concurrent on-demand starts (the proxy's
-	// lazy start after idle reclaim) spawn the process exactly once.
-	actMu sync.Mutex
+	// activateLocks serialise Activate per agent: concurrent on-demand starts
+	// (the proxy's lazy start after idle reclaim) spawn that agent once, and
+	// activating one agent never blocks another agent's activation.
+	activateLocks sync.Map // agentID -> *sync.Mutex
+}
+
+// ErrAtCapacity is returned by Activate when REME_MAX_AGENTS agents are
+// already running; the route layer answers 503 (design doc 10 §6).
+var ErrAtCapacity = errors.New("reme: agent capacity reached")
+
+// activateLock returns the per-agent activation mutex, creating it on first
+// use (entries stay for the life of the process; bounded by the agent count).
+func (m *Manager) activateLock(agentID string) *sync.Mutex {
+	lock, _ := m.activateLocks.LoadOrStore(agentID, &sync.Mutex{})
+	return lock.(*sync.Mutex)
 }
 
 type proc struct {
 	cfg        *AgentConfig
 	cmd        *exec.Cmd
 	restarts   int
-	state      string // running | stopped | degraded
+	state      string        // running | stopped | degraded
 	done       chan struct{} // closed when the current process exits
 	stopping   bool
 	lastActive time.Time
@@ -184,34 +196,41 @@ func (m *Manager) allocatePort(ctx context.Context) (int, error) {
 }
 
 // Activate starts the agent's ReMe process (idempotent while running). The
-// store row must exist (Provision first).
+// store row must exist (Provision first). Concurrent activations of the same
+// agent are serialised; the row read is done outside the process-map lock so
+// a slow database never blocks other agents' state queries.
 func (m *Manager) Activate(ctx context.Context, agentID string) error {
-	m.actMu.Lock()
-	defer m.actMu.Unlock()
+	lock := m.activateLock(agentID)
+	lock.Lock()
+	defer lock.Unlock()
+
 	m.mu.Lock()
 	p, ok := m.procs[agentID]
-	if ok && p.state == "running" && p.cmd != nil && p.cmd.Process != nil {
-		m.mu.Unlock()
+	running := ok && p.state == "running" && p.cmd != nil && p.cmd.Process != nil
+	m.mu.Unlock()
+	if running {
 		return nil // already running
 	}
-	var cfg *AgentConfig
-	if m.store != nil {
-		var err error
-		cfg, err = m.store.Get(ctx, agentID)
-		if err != nil {
-			m.mu.Unlock()
-			if errors.Is(err, ErrNotFound) {
-				return fmt.Errorf("reme: %s not provisioned; call Provision first", agentID)
-			}
-			return err
-		}
-	} else {
-		m.mu.Unlock()
+	if m.store == nil {
 		return errors.New("reme: store not configured")
+	}
+	cfg, err := m.store.Get(ctx, agentID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return fmt.Errorf("reme: %s not provisioned; call Provision first", agentID)
+		}
+		return err
+	}
+	// The port pool bounds provisioned agents; a lowered REME_MAX_AGENTS can
+	// still leave more running than allowed, so enforce the cap here too
+	// (design doc 10 §6: fail closed instead of overcommitting).
+	if n := m.CountRunning(); n >= m.cfg.MaxAgents {
+		return fmt.Errorf("%w (%d/%d running)", ErrAtCapacity, n, m.cfg.MaxAgents)
 	}
 	// "starting" until the readiness probe passes: a concurrent request must
 	// not treat a half-started process as usable, and CountRunning only
 	// counts ready processes.
+	m.mu.Lock()
 	p = &proc{cfg: cfg, state: "starting"}
 	m.procs[agentID] = p
 	m.mu.Unlock()

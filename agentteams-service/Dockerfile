@@ -48,6 +48,27 @@ RUN set -eux; \
     echo "${POWERCONTEXT_WHEEL_SHA256}  /wheel/powercontext-${POWERCONTEXT_VERSION}-py3-none-any.whl" | sha256sum -c -; \
     pip install --no-cache-dir "powercontext[builtin,cli,server]==${POWERCONTEXT_VERSION}"; \
     rm -rf /wheel
+# Per-agent ReMe runtime for the platform-side memory service (design doc
+# 10). Pinned to ReMe main @ 0f2f6734 — the first revision exposing the
+# REME_API_TOKEN instance-token mechanism the manager's per-agent proxy
+# depends on; the PyPI release reme-ai==0.4.2.3 predates it. Content-hash
+# pinned like the PowerContext wheel above. Installed into an isolated
+# venv at /opt/reme-venv so its dependency tree (fastapi/uvicorn/fastmcp)
+# cannot collide with PowerContext's system-Python packages. The manager
+# is only active when AGENTTEAMS_SERVICE_REME_ENABLED=true at runtime.
+ARG REME_TARBALL_URL=https://codeload.github.com/agentscope-ai/ReMe/tar.gz/0f2f6734
+ARG REME_TARBALL_SHA256=f936af4d78e3469ddf86ad5c42b40c9fa6c978128a7db19178bff9a2db8769ab
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends curl; \
+    rm -rf /var/lib/apt/lists/*; \
+    curl -fL --retry 3 -o /tmp/reme.tar.gz "${REME_TARBALL_URL}"; \
+    echo "${REME_TARBALL_SHA256}  /tmp/reme.tar.gz" | sha256sum -c -; \
+    python3 -m venv /opt/reme-venv; \
+    /opt/reme-venv/bin/pip install --no-cache-dir --upgrade pip setuptools wheel; \
+    /opt/reme-venv/bin/pip install --no-cache-dir "/tmp/reme.tar.gz[as]" "openai-codex>=0.174.0"; \
+    rm -rf /tmp/reme.tar.gz; \
+    /opt/reme-venv/bin/python -c "import reme, openai_codex; assert reme.__version__ == '0.4.3', reme.__version__"
 COPY --from=build /out/agentteams-service /usr/local/bin/agentteams-service
 COPY --from=build /out/taskforge /usr/local/bin/taskforge
 COPY --from=build /out/legacy-corpus-merge /usr/local/bin/legacy-corpus-merge
@@ -59,16 +80,18 @@ COPY --chown=app:app modules/powercontext/adapter.py modules/powercontext/manife
 # local disk/PVC). POWERCONTEXT_SERVER_DATABASE_KIND=oceanbase refuses PC's
 # SQLite default; deployments must inject POWERCONTEXT_SERVER_DATABASE_URL
 # (embedded seekdb or k8s OceanBase, database `mem` per D52/D127).
-RUN mkdir -p /data/powercontext /run/agentteams/modules/powercontext \
+RUN mkdir -p /data/powercontext /data/reme /run/agentteams/modules/powercontext \
     && chmod 0700 /run/agentteams/modules/powercontext \
-    && chown -R app:app /data/powercontext /run/agentteams
+    && chown -R app:app /data/powercontext /data/reme /run/agentteams
 ENV POWERCONTEXT_HOME=/data/powercontext \
     POWERCONTEXT_SERVER_DATABASE_KIND=oceanbase \
     AGENTTEAMS_SERVICE_POWERCONTEXT_ENABLED=true \
     AGENTTEAMS_SERVICE_POWERCONTEXT_PROXY_ENABLED=true \
     AGENTTEAMS_SERVICE_POWERCONTEXT_DIR=/opt/agentteams/powercontext \
     AGENTTEAMS_SERVICE_POWERCONTEXT_PYTHON=/usr/local/bin/python3 \
-    AGENTTEAMS_SERVICE_POWERCONTEXT_SOCKET=/run/agentteams/modules/powercontext/powercontext.sock
+    AGENTTEAMS_SERVICE_POWERCONTEXT_SOCKET=/run/agentteams/modules/powercontext/powercontext.sock \
+    AGENTTEAMS_SERVICE_REME_VENV=/opt/reme-venv \
+    AGENTTEAMS_SERVICE_REME_WORKSPACE_ROOT=/data/reme
 USER app
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/agentteams-service"]

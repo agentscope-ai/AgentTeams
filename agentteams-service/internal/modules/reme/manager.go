@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -259,11 +261,15 @@ func (m *Manager) spawn(ctx context.Context, p *proc) error {
 	p.done = make(chan struct{})
 	m.mu.Unlock()
 
-	// Wait for the HTTP face to answer /version on the loopback port.
+	// Wait for the HTTP face to answer on the loopback port. ReMe main
+	// (0.4.3 @ 0f2f673) exposes no /version route; readiness is the same
+	// signal upstream's own find_reme uses: a 2xx on /openapi.json with the
+	// instance token, or a 401 carrying the "ReMe realm=\"ReMe\""
+	// challenge (proof a token-protected ReMe is listening).
 	deadline := time.Now().Add(m.cfg.ReadyTimeout)
 	ready := false
 	for time.Now().Before(deadline) {
-		if m.probe(p.cfg.ReMePort) {
+		if m.probe(p.cfg.ReMePort, p.cfg.APIToken) {
 			ready = true
 			break
 		}
@@ -487,15 +493,33 @@ func (m *Manager) GetProcessState(agentID string) (state string, pid int, restar
 	return p.state, pid, p.restarts
 }
 
-// probe checks whether the agent's ReMe HTTP face answers on its loopback port.
-func (m *Manager) probe(port int) bool {
+// probe checks whether the agent's ReMe HTTP face is up on its loopback
+// port, mirroring upstream find_reme's identification logic (ReMe main has
+// no /version route): a 2xx on /openapi.json with the instance token, or a
+// 401 carrying the ReMe challenge header (the token-protected instance
+// answers before routing). Anything else (connection refused, a foreign
+// listener's response) keeps probing until the ready timeout.
+func (m *Manager) probe(port int, token string) bool {
 	client := &http.Client{Timeout: 2 * time.Second}
-	resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/version", port))
+	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/openapi.json", port), nil)
 	if err != nil {
 		return false
 	}
+	if token != "" {
+		req.Header.Set("X-ReMe-API-Token", token)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	challenge := resp.Header.Get("WWW-Authenticate")
+	io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 	resp.Body.Close()
-	return resp.StatusCode >= 200 && resp.StatusCode < 400
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		return true
+	}
+	return resp.StatusCode == http.StatusUnauthorized &&
+		strings.Contains(challenge, `ReMe realm="ReMe"`)
 }
 
 // setStoreStatus best-effort CAS update used on failure paths (logs only).

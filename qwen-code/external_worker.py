@@ -59,8 +59,10 @@ def load_binding(path: str | os.PathLike[str]) -> Binding:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise BridgeError(f"cannot read binding {path}: {exc}") from None
-    agent = data.get("agent") if isinstance(data, dict) else None
-    matrix = data.get("matrix") if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        raise BridgeError("binding must be a JSON object")
+    agent = data.get("agent")
+    matrix = data.get("matrix")
     if not isinstance(agent, dict) or not isinstance(matrix, dict):
         raise BridgeError("binding must contain agent and matrix objects")
     name = str(agent.get("name") or "").strip()
@@ -460,6 +462,8 @@ def build_bridge(args: argparse.Namespace) -> ExternalWorkerBridge:
     binding = load_binding(args.binding)
     if binding_is_expired(binding):
         raise BridgeError("binding has expired")
+    if not 60 <= args.claim_ttl <= 3600:
+        raise BridgeError("claim TTL must be between 60 and 3600 seconds")
     api = AgentTeamsApi(args.api_base, binding.binding_token)
     runner = QwenCodeRunner(
         args.qwen_bin,
@@ -485,7 +489,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             bridge.poll_once()
             return 0
         while True:
-            bridge.poll_once()
+            try:
+                bridge.poll_once()
+            except BridgeError as exc:
+                print(f"qwen-code external worker: {exc}", file=sys.stderr)
             if args.poll_seconds > 0:
                 time.sleep(args.poll_seconds)
     except KeyboardInterrupt:

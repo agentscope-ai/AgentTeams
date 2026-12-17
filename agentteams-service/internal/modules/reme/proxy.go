@@ -1,6 +1,7 @@
 package reme
 
 import (
+	"context"
 	"crypto/subtle"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	stdproxy "net/http/httputil"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/httputil"
 )
@@ -109,14 +111,28 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	p.mgr.TouchActive(agentID)
 
-	// Fail closed unless the process is supervised here. The 11 frozen codes
-	// have no 503-specific member; upstream_unavailable is the closest label
-	// (the ReMe instance behind this proxy is the upstream).
+	// Lazy start (doc 10 §6): the idle sweep reclaims a worker's ReMe process
+	// while its agent row stays, so the next authenticated request brings the
+	// process back instead of failing the worker's memory call with 503.
+	// Activate is idempotent and serialised (actMu), so concurrent requests
+	// spawn once; a degraded process stays fail-closed until an explicit
+	// /activate. The spawn wait uses its own deadline: a disconnected client
+	// must not abort the wake.
 	state, _, _ := p.mgr.GetProcessState(agentID)
 	if state != "running" {
-		httputil.WriteError(w, http.StatusServiceUnavailable, httputil.CodeUpstreamUnavailable,
-			fmt.Sprintf("reme agent %s is not running (state=%s)", agentID, state))
-		return
+		if state == "degraded" {
+			httputil.WriteError(w, http.StatusServiceUnavailable, httputil.CodeUpstreamUnavailable,
+				fmt.Sprintf("reme agent %s is degraded", agentID))
+			return
+		}
+		actCtx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		activateErr := p.mgr.Activate(actCtx, agentID)
+		cancel()
+		if activateErr != nil {
+			httputil.WriteError(w, http.StatusServiceUnavailable, httputil.CodeUpstreamUnavailable,
+				fmt.Sprintf("reme agent %s is not running (wake failed: %v)", agentID, activateErr))
+			return
+		}
 	}
 
 	target, err := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", cfg.ReMePort))

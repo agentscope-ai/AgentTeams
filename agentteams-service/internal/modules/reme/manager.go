@@ -69,6 +69,9 @@ type Manager struct {
 
 	mu    sync.Mutex
 	procs map[string]*proc
+	// actMu serialises Activate so concurrent on-demand starts (the proxy's
+	// lazy start after idle reclaim) spawn the process exactly once.
+	actMu sync.Mutex
 }
 
 type proc struct {
@@ -183,6 +186,8 @@ func (m *Manager) allocatePort(ctx context.Context) (int, error) {
 // Activate starts the agent's ReMe process (idempotent while running). The
 // store row must exist (Provision first).
 func (m *Manager) Activate(ctx context.Context, agentID string) error {
+	m.actMu.Lock()
+	defer m.actMu.Unlock()
 	m.mu.Lock()
 	p, ok := m.procs[agentID]
 	if ok && p.state == "running" && p.cmd != nil && p.cmd.Process != nil {
@@ -204,7 +209,10 @@ func (m *Manager) Activate(ctx context.Context, agentID string) error {
 		m.mu.Unlock()
 		return errors.New("reme: store not configured")
 	}
-	p = &proc{cfg: cfg, state: "running"}
+	// "starting" until the readiness probe passes: a concurrent request must
+	// not treat a half-started process as usable, and CountRunning only
+	// counts ready processes.
+	p = &proc{cfg: cfg, state: "starting"}
 	m.procs[agentID] = p
 	m.mu.Unlock()
 
@@ -285,6 +293,7 @@ func (m *Manager) spawn(ctx context.Context, p *proc) error {
 		return fmt.Errorf("reme: %s not ready within %s (port %d)", p.cfg.AgentID, m.cfg.ReadyTimeout, p.cfg.ReMePort)
 	}
 	m.mu.Lock()
+	p.state = "running"
 	done := p.done
 	m.mu.Unlock()
 	go m.monitor(p, cmd, done)

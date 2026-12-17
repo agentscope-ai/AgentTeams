@@ -140,9 +140,10 @@ func TestListWorkersFieldsProjection(t *testing.T) {
 // channelPolicy) never appear in any projection.
 func TestListWorkersFieldsKeySets(t *testing.T) {
 	full, solo, alpha := listFieldsFixtures()
+	full.Spec.ApprovalMode = "ask"
 
 	specKeys := []string{
-		"name", "workerName", "model", "subagentModel",
+		"name", "workerName", "model", "subagentModel", "approvalMode",
 		"llmStreamFirstContentTimeout", "llmStreamIdleTimeout",
 		"llmMaxRetries", "llmBackoffBase", "llmBackoffCap",
 		"llmMaxConcurrent", "llmMaxQpm", "llmRateLimitPause",

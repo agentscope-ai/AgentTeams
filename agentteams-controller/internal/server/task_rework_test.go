@@ -125,11 +125,30 @@ func TestTaskReworkCreatesNewReadinessReceiptAndKeepsApprovalGate(t *testing.T) 
 	h, store, leader, _ := taskPlanFixture(t)
 	input := planRequest()
 	input.Nodes = input.Nodes[:1]
+	input.Nodes[0].RequireHumanApproval = true
 	if w := callPlan(h, leader, input); w.Code != 200 {
 		t.Fatal(w.Body.String())
 	}
 	id := taskPlanExecutionID("alpha", "main", "A")
 	submission := submitPlannedCandidate(t, h, store, id, "worker-cr", "Previous output")
+	h.oss = &mcLikeOSS{Memory: store}
+	approve := func(id string) {
+		t.Helper()
+		key := "teams/alpha/shared/tasks/" + id + "/meta.json"
+		child, err := h.coordination.read(t.Context(), key)
+		if err != nil || child["decision_class"] != "r1" {
+			t.Fatalf("missing approval requirement on %s: %v", id, err)
+		}
+		human := &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "alice", Teams: []string{"alpha"}}
+		child["attention"] = approvalTaskMetaOpen()["attention"]
+		for _, meta := range []map[string]any{child, closedApprovalBody(t, child, "human:alice", "dashboard")} {
+			if res := putTaskMetaRequest(t, h, id, taskMetaETag(t, store, key), taskMetaBody(meta), human); res.Code != 200 {
+				t.Fatalf("approve %s: %d %s", id, res.Code, res.Body.String())
+			}
+		}
+	}
+	approve(id)
+	acceptPlannedCandidate(t, h, leader, id, submission)
 	const mainKey = "teams/alpha/shared/tasks/main/meta.json"
 	main, _ := h.coordination.read(t.Context(), mainKey)
 	first := coordinationMap(coordinationMap(main, "task_notifications"), "ready")
@@ -145,16 +164,14 @@ func TestTaskReworkCreatesNewReadinessReceiptAndKeepsApprovalGate(t *testing.T) 
 	}
 	secondID := result.Task.Nodes[0].TaskID
 	newSubmission := submitPlannedCandidate(t, h, store, secondID, "worker-cr", "Corrected output")
+	approve(secondID)
+	acceptPlannedCandidate(t, h, leader, secondID, newSubmission)
 	main, _ = h.coordination.read(t.Context(), mainKey)
 	next := coordinationMap(coordinationMap(main, "task_notifications"), "ready")
 	newReadyID := coordinationString(next, "event_id")
 	if newReadyID == "" || newReadyID == firstID {
 		t.Fatalf("ready notification reused the old round: %+v", next)
 	}
-	key := "teams/alpha/shared/tasks/" + secondID + "/meta.json"
-	child, _ := h.coordination.read(t.Context(), key)
-	child["decision_class"] = "r1"
-	putTask(store, key, child)
 	if w := callTaskRework(h, leader, secondID, newSubmission); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil {
 		t.Fatalf("second rework: %d %s", w.Code, w.Body.String())
 	}
@@ -168,6 +185,8 @@ func TestTaskReworkCreatesNewReadinessReceiptAndKeepsApprovalGate(t *testing.T) 
 	if w.Code != 409 || !strings.Contains(w.Body.String(), "human approval") {
 		t.Fatalf("rework bypassed human approval: %d %s", w.Code, w.Body.String())
 	}
+	approve(thirdID)
+	acceptPlannedCandidate(t, h, leader, thirdID, latestSubmission)
 }
 
 func TestNativeReworkCanReadBackTheCommittedRoundAfterLosingTheResponse(t *testing.T) {

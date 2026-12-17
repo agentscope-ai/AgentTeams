@@ -617,12 +617,13 @@ def test_leader_can_rework_exact_accepted_result_in_ordinary_task_room(bridge, m
         calls.append(args['action'])
         if args['action'] == 'get':
             return {'task': task}
-        return {'ok': False, 'effect': 'none'}
+        return {'ok': False, 'effect': 'none', 'reworkId': 'round-id', 'reworkedTaskId': 'exec-one'}
 
     payload = {'operation': 'task', 'context': {'role': 'leader', 'sourceRoom': '!task:test'},
                'arguments': {'action': 'rework', 'taskId': 'exec-one', 'submissionId': 'accepted-one',
                              'spec': 'Fix the accepted result', 'note': 'QA found an error'}}
-    bridge.invoke(payload, call=call)
+    outcome = bridge.invoke(payload, call=call)
+    assert not outcome['phaseComplete'] and 'displayText' not in outcome
     assert calls == ['get', 'rework']
     payload['context']['sourceRoom'] = '!other-task:test'
     with pytest.raises(ValueError, match='current main Task'):

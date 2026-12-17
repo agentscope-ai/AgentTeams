@@ -126,10 +126,14 @@ func appendMainTaskCorrection(main map[string]any, id, status, round string, inp
 			}
 		}
 		executionID := reworkExecutionID(round, node.ID)
-		nodes = append(nodes, map[string]any{"task_id": executionID, "step_id": executionID,
+		assignment := map[string]any{"task_id": executionID, "step_id": executionID,
 			"title": node.Title, "assigned_to": node.AssignedTo, "depends_on": dependencies,
 			"status": "planned", "task_kind": "execution", "parent_task_id": id,
-			"spec": "# Original request\n" + coordinationString(main, "spec") + "\n\n# Correction\n" + input.Spec + "\n\n# Your assignment\n" + node.Spec})
+			"spec": "# Original request\n" + coordinationString(main, "spec") + "\n\n# Correction\n" + input.Spec + "\n\n# Your assignment\n" + node.Spec}
+		if node.RequireHumanApproval {
+			assignment["decision_class"] = "r1"
+		}
+		nodes = append(nodes, assignment)
 	}
 	if amendments == nil {
 		amendments = map[string]any{}

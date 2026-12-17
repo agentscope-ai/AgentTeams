@@ -416,7 +416,14 @@ func (h *gatewayAssets) applyMCP(ctx context.Context, record *managedMCP) error 
 		}
 	}
 	sourceName := "at-mcp-" + record.Name
-	source := map[string]any{"type": "dns", "name": sourceName, "domain": target.Hostname(), "port": port, "protocol": target.Scheme}
+	kind, domain := "dns", target.Hostname()
+	if ip := net.ParseIP(domain); ip != nil {
+		if strings.Contains(domain, ":") {
+			return assetError(400, "Higress static MCP backends do not support IPv6 addresses")
+		}
+		kind, domain = "static", net.JoinHostPort(domain, strconv.Itoa(port))
+	}
+	source := map[string]any{"type": kind, "name": sourceName, "domain": domain, "port": port, "protocol": target.Scheme}
 	existing, err := h.mcpGateway(ctx, "GET", "/v1/service-sources/"+sourceName, nil)
 	if err != nil {
 		return err
@@ -430,7 +437,7 @@ func (h *gatewayAssets) applyMCP(ctx context.Context, record *managedMCP) error 
 		if previous == nil {
 			return assetError(502, "invalid MCP service source")
 		}
-		if previous["domain"] != source["domain"] || fmt.Sprint(previous["port"]) != fmt.Sprint(port) || previous["protocol"] != source["protocol"] {
+		if previous["type"] != kind || previous["domain"] != domain || fmt.Sprint(previous["port"]) != fmt.Sprint(port) || previous["protocol"] != source["protocol"] {
 			for key, value := range source {
 				previous[key] = value
 			}
@@ -461,7 +468,7 @@ func (h *gatewayAssets) applyMCP(ctx context.Context, record *managedMCP) error 
 	}
 	// Use the gateway's default virtual host, as model routes do. The
 	// internal data-plane hostname need not be a configured Console domain.
-	payload := map[string]any{"name": record.Name, "description": record.Description, "domains": []string{}, "consumerAuthInfo": map[string]any{"type": "key-auth", "enable": true, "allowedConsumers": consumers}, "services": []any{map[string]any{"name": sourceName + ".dns", "port": port, "weight": 100}}}
+	payload := map[string]any{"name": record.Name, "description": record.Description, "domains": []string{}, "consumerAuthInfo": map[string]any{"type": "key-auth", "enable": true, "allowedConsumers": consumers}, "services": []any{map[string]any{"name": sourceName + "." + kind, "port": port, "weight": 100}}}
 	switch c.Kind {
 	case "database":
 		db := c.Database
@@ -474,11 +481,18 @@ func (h *gatewayAssets) applyMCP(ctx context.Context, record *managedMCP) error 
 		}
 		payload["type"], payload["rawConfigurations"] = "OPEN_API", raw
 	case "proxy":
-		transport := "streamable"
+		transport, prefix := "streamable", target.Path
 		if c.Transport == "sse" {
 			transport = "sse"
+		} else {
+			// Higress appends the incoming /mcp to the rewrite prefix.
+			// An empty prefix disables rewriting and forwards the public URL.
+			prefix = strings.TrimSuffix(strings.TrimSuffix(prefix, "/"), "/mcp")
+			if prefix == "" {
+				prefix = "/"
+			}
 		}
-		payload["type"], payload["directRouteConfig"] = "DIRECT_ROUTE", map[string]any{"path": target.Path, "transportType": transport}
+		payload["type"], payload["directRouteConfig"] = "DIRECT_ROUTE", map[string]any{"path": prefix, "transportType": transport}
 	}
 	if _, err = h.mcpGateway(ctx, "PUT", "/v1/mcpServer", payload); err != nil {
 		return err

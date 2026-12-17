@@ -181,7 +181,7 @@ func extRequest(method, target, body string) *http.Request {
 
 func extCreateAgent(t *testing.T, h *ExternalAgentHandler, name, team, handle string) *httptest.ResponseRecorder {
 	t.Helper()
-	payload := map[string]string{"name": name, "team": team, "runtime": "qwenpaw", "role": "worker", "ownerHuman": "owner"}
+	payload := map[string]string{"name": name, "team": team, "runtime": "qwenpaw", "role": "assistant", "ownerHuman": "owner"}
 	if handle != "" {
 		payload["matrixHandle"] = handle
 	}
@@ -318,20 +318,32 @@ func TestExternalAgentCreateRequiresOwnerAndDelegatedSubset(t *testing.T) {
 		h.CreateExternalAgent(rec, extRequest(http.MethodPost, "/api/v1/agents", string(body)))
 		return rec
 	}
-	if rec := create(map[string]any{"name": "ext-a", "team": "alpha"}); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "ownerHuman is required") {
+	if rec := create(map[string]any{"name": "ext-a", "team": "alpha", "ownerHuman": "owner"}); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "role is required") {
+		t.Fatalf("missing role status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := create(map[string]any{"name": "ext-a", "team": "alpha", "role": "assistant"}); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "ownerHuman is required") {
 		t.Fatalf("missing owner status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	if rec := create(map[string]any{"name": "ext-a", "ownerHuman": "ghost"}); rec.Code != http.StatusBadRequest {
+	if rec := create(map[string]any{"name": "ext-a", "ownerHuman": "ghost", "role": "assistant"}); rec.Code != http.StatusBadRequest {
 		t.Fatalf("unknown owner status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	if rec := create(map[string]any{"name": "ext-a", "ownerHuman": "viewer"}); rec.Code != http.StatusBadRequest {
+	if rec := create(map[string]any{"name": "ext-a", "ownerHuman": "viewer", "role": "assistant"}); rec.Code != http.StatusBadRequest {
 		t.Fatalf("L3 owner status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	if rec := create(map[string]any{"name": "ext-a", "ownerHuman": "owner", "delegatedTeams": []string{"beta"}}); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "subset of the owner's accessible teams") {
+	if rec := create(map[string]any{"name": "ext-a", "ownerHuman": "owner", "role": "assistant", "delegatedTeams": []string{"beta"}}); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "subset of the owner's accessible teams") {
 		t.Fatalf("non-subset delegation status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	// A worker belongs to a Team: the team must exist, have a human anchor
+	// and list the worker in its authoritative externalAgentMembers roster.
+	if rec := create(map[string]any{"name": "ext-a", "role": "worker", "ownerHuman": "owner"}); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "team is required for role worker") {
+		t.Fatalf("worker without team status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := create(map[string]any{"name": "ext-a", "role": "worker", "team": "missing"}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("worker missing team status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	rec := create(map[string]any{
 		"name":           "ext-a",
+		"role":           "assistant",
 		"team":           "alpha",
 		"ownerHuman":     "owner",
 		"delegatedTeams": []string{"alpha"},
@@ -340,8 +352,8 @@ func TestExternalAgentCreateRequiresOwnerAndDelegatedSubset(t *testing.T) {
 		t.Fatalf("valid create status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	out := extDecode(t, rec)
-	if out["ownerHuman"] != "owner" || out["role"] != v1beta1.ExternalAgentRoleWorker {
-		t.Fatalf("create response = %v, want ownerHuman=owner and default worker-capable role", out)
+	if out["ownerHuman"] != "owner" || out["role"] != v1beta1.ExternalAgentRoleAssistant {
+		t.Fatalf("create response = %v, want ownerHuman=owner and assistant role", out)
 	}
 	delegated, _ := out["delegatedTeams"].([]any)
 	if len(delegated) != 1 || delegated[0] != "alpha" {

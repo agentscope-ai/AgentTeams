@@ -18,6 +18,11 @@ const projectRoomInviteBatchSize = 500
 // internal mux.
 const ProjectRoomInvitesPath = "/internal/v1/projects/room-invites"
 
+// ProjectRoomAccessPath returns the project ACL principal aliases of active
+// primary project rooms so the controller can invite external agents whose
+// role-derived scope matches a room without reimplementing ACL storage.
+const ProjectRoomAccessPath = "/internal/v1/projects/room-access"
+
 // ProjectRoomInvite is one direct human project ACL grant paired with the
 // Matrix user id to invite to the project's active primary room.
 type ProjectRoomInvite struct {
@@ -32,6 +37,20 @@ type projectRoomInvitesResponse struct {
 type projectRoomInviteRoom struct {
 	roomID     string
 	projectUID string
+}
+
+// ProjectRoomAccess is one active primary project room paired with the
+// project's ACL grants: direct project_members principals and project_teams
+// team identities, each expanded to its username/slug aliases.
+type ProjectRoomAccess struct {
+	RoomID     string   `json:"room_id"`
+	ProjectUID string   `json:"project_uid"`
+	Members    []string `json:"members"`
+	Teams      []string `json:"teams"`
+}
+
+type projectRoomAccessResponse struct {
+	Rooms []ProjectRoomAccess `json:"rooms"`
 }
 
 // invitationHumanDocument is the subset of a Human CR projection needed to
@@ -144,6 +163,117 @@ func (s *Store) listActivePrimaryProjectRooms(ctx context.Context) ([]projectRoo
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("task: list project room invite rooms: %w", err)
 	}
+	return out, nil
+}
+
+// ListProjectRoomAccess returns the ACL principal sets for every active
+// primary project room. It is read-only and batch-sized; a missing resources
+// projection degrades to the stored identities without alias expansion.
+func (s *Store) ListProjectRoomAccess(ctx context.Context) ([]ProjectRoomAccess, error) {
+	out := make([]ProjectRoomAccess, 0)
+	if s.DB == nil || s.Res == nil {
+		return out, nil
+	}
+	rooms, err := s.listActivePrimaryProjectRooms(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(rooms) == 0 {
+		return out, nil
+	}
+	projectUIDs := make([]string, 0, len(rooms))
+	seenProject := make(map[string]bool, len(rooms))
+	for _, room := range rooms {
+		if room.projectUID == "" || seenProject[room.projectUID] {
+			continue
+		}
+		seenProject[room.projectUID] = true
+		projectUIDs = append(projectUIDs, room.projectUID)
+	}
+	sort.Strings(projectUIDs)
+
+	refsByProject, _, err := s.listDirectProjectMemberRefs(ctx, projectUIDs)
+	if err != nil {
+		return nil, err
+	}
+	teamsByProject := make(map[string][]string, len(projectUIDs))
+	for start := 0; start < len(projectUIDs); start += projectRoomInviteBatchSize {
+		end := start + projectRoomInviteBatchSize
+		if end > len(projectUIDs) {
+			end = len(projectUIDs)
+		}
+		chunk := projectUIDs[start:end]
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
+		args := make([]any, len(chunk))
+		for i := range chunk {
+			args[i] = chunk[i]
+		}
+		rows, err := s.DB.QueryContext(ctx,
+			"SELECT project_uid, team_uid FROM project_teams WHERE project_uid IN ("+placeholders+") ORDER BY project_uid, team_uid",
+			args...)
+		if err != nil {
+			return nil, fmt.Errorf("task: list project room access teams: %w", err)
+		}
+		for rows.Next() {
+			var projectUID, teamUID string
+			if err := rows.Scan(&projectUID, &teamUID); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("task: scan project room access team: %w", err)
+			}
+			projectUID = strings.TrimSpace(projectUID)
+			teamUID = strings.TrimSpace(teamUID)
+			if projectUID != "" && teamUID != "" {
+				teamsByProject[projectUID] = append(teamsByProject[projectUID], teamUID)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("task: list project room access teams: %w", err)
+		}
+		_ = rows.Close()
+	}
+
+	membersByProject := make(map[string][]string, len(projectUIDs))
+	for projectUID, refs := range refsByProject {
+		membersByProject[projectUID] = s.expandHumanAliases(ctx, refs)
+	}
+	for projectUID, refs := range teamsByProject {
+		expanded := make([]string, 0, len(refs))
+		seen := map[string]bool{}
+		for _, ref := range refs {
+			for _, alias := range s.expandTeamRefs(ctx, ref) {
+				if !seen[alias] {
+					seen[alias] = true
+					expanded = append(expanded, alias)
+				}
+			}
+		}
+		sort.Strings(expanded)
+		teamsByProject[projectUID] = expanded
+	}
+
+	for _, room := range rooms {
+		members := membersByProject[room.projectUID]
+		if members == nil {
+			members = []string{}
+		}
+		teams := teamsByProject[room.projectUID]
+		if teams == nil {
+			teams = []string{}
+		}
+		out = append(out, ProjectRoomAccess{
+			RoomID:     room.roomID,
+			ProjectUID: room.projectUID,
+			Members:    members,
+			Teams:      teams,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].RoomID != out[j].RoomID {
+			return out[i].RoomID < out[j].RoomID
+		}
+		return out[i].ProjectUID < out[j].ProjectUID
+	})
 	return out, nil
 }
 
@@ -287,5 +417,27 @@ func (h *ProjectRoomInvitesHandler) ListHTTP() http.HandlerFunc {
 			return
 		}
 		writeJSON(w, http.StatusOK, projectRoomInvitesResponse{Invites: invites})
+	}
+}
+
+// ProjectRoomAccessHandler serves the project-room ACL aliases endpoint; the
+// service mounts it with httpapi.InternalAuth.
+type ProjectRoomAccessHandler struct {
+	Store *Store
+}
+
+// ListHTTP serves GET /internal/v1/projects/room-access.
+func (h *ProjectRoomAccessHandler) ListHTTP() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if h.Store == nil {
+			writeTaskError(w, fmt.Errorf("task: project room access: store not configured"))
+			return
+		}
+		rooms, err := h.Store.ListProjectRoomAccess(r.Context())
+		if err != nil {
+			writeTaskError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, projectRoomAccessResponse{Rooms: rooms})
 	}
 }

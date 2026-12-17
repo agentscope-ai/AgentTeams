@@ -54,8 +54,14 @@ type Caller struct {
 	// Teams is the signed effective team set of the authenticated caller
 	// (multi-team humans and delegated external workers). It is never
 	// derived from on_behalf_of (audit only).
-	Teams      []string
-	ProjectUID string
+	Teams []string
+	// OwnerHumanID is the controller-signed owner identity of an assistant
+	// external agent (X-Atf-Owner-Human). It is never derived from
+	// OnBehalfOfID and is consulted only for the external assistant project
+	// ACL inheritance, capped at write. Empty for workers and all other
+	// identities.
+	OwnerHumanID string
+	ProjectUID   string
 }
 
 // CallerFromRequest extracts the caller from the verified claims headers.
@@ -72,6 +78,7 @@ func CallerFromRequest(r *http.Request) Caller {
 		OnBehalfOfID: r.Header.Get("X-Atf-On-Behalf-Of"),
 		TeamUID:      teamUID,
 		Teams:        teams,
+		OwnerHumanID: strings.TrimSpace(r.Header.Get("X-Atf-Owner-Human")),
 		ProjectUID:   r.Header.Get("X-Atf-Project"),
 	}
 }
@@ -443,8 +450,34 @@ func (s *Store) TeamRefsEquivalent(ctx context.Context, a, b string) bool {
 //   - the owner team is governance/memory metadata only — it is NOT an
 //     implicit admin, and projects.owner_id is not a grant either;
 //   - on_behalf_of is audit-only (D130): the actor's own identity is
-//     evaluated, never the represented human.
+//     evaluated, never the represented human;
+//   - an assistant external agent additionally inherits the signed owner's
+//     project access (direct project_members row and the owner's team
+//     project_teams grants), taking max(own, owner) and capping the result at
+//     write. The signed owner field is distinct from on_behalf_of. A worker
+//     external agent carries no signed owner and gets no inheritance.
 func Evaluate(acl *ProjectACL, c Caller) Access {
+	if c.IsAdmin() {
+		return AccessAdmin
+	}
+	access := evaluateOwnAccess(acl, c)
+	if c.IsExternal() {
+		if c.OwnerHumanID != "" {
+			owner := Caller{ActorType: "human", ActorID: c.OwnerHumanID, TeamUID: c.TeamUID, Teams: c.Teams}
+			if ownerAccess := evaluateOwnAccess(acl, owner); ownerAccess > access {
+				access = ownerAccess
+			}
+		}
+		return externalMaxAccess(access)
+	}
+	return access
+}
+
+// evaluateOwnAccess resolves the caller's own project access from the ACL
+// rows, without external-role capping or owner inheritance. A direct
+// project_members row overrides any team-derived grant (it can raise or lower
+// it; it is not a max) — preserve that existing rule.
+func evaluateOwnAccess(acl *ProjectACL, c Caller) Access {
 	if c.IsAdmin() {
 		return AccessAdmin
 	}
@@ -452,11 +485,7 @@ func Evaluate(acl *ProjectACL, c Caller) Access {
 	// raise or lower it; it is not a max) — preserve that existing rule.
 	if c.ActorID != "" {
 		if role, ok := acl.Members[c.ActorID]; ok {
-			access := roleAccess(role)
-			if c.IsExternal() {
-				return externalMaxAccess(access)
-			}
-			return access
+			return roleAccess(role)
 		}
 	}
 	access := AccessNone
@@ -466,9 +495,6 @@ func Evaluate(acl *ProjectACL, c Caller) Access {
 				access = next
 			}
 		}
-	}
-	if c.IsExternal() {
-		return externalMaxAccess(access)
 	}
 	return access
 }
@@ -480,6 +506,20 @@ func Evaluate(acl *ProjectACL, c Caller) Access {
 func EffectiveRole(acl *ProjectACL, c Caller) string {
 	if c.IsAdmin() {
 		return "system"
+	}
+	if c.IsExternal() {
+		// External identities are execution-only: owner/admin/reviewer all map
+		// to contributor (write, never review/approval), and the same owner
+		// inheritance as Evaluate applies (capped at write). A worker carries
+		// no signed owner and only gets its own grants.
+		switch Evaluate(acl, c) {
+		case AccessNone:
+			return "none"
+		case AccessRead:
+			return "reader"
+		default:
+			return "contributor"
+		}
 	}
 	role := ""
 	if c.ActorID != "" {
@@ -508,12 +548,6 @@ func EffectiveRole(acl *ProjectACL, c Caller) string {
 	}
 	if role == "none" {
 		return "none"
-	}
-	if c.IsExternal() {
-		switch role {
-		case "owner", "admin":
-			return "contributor"
-		}
 	}
 	return role
 }

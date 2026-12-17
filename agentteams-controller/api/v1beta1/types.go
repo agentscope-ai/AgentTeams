@@ -565,14 +565,16 @@ type TeamSpec struct {
 	// +kubebuilder:validation:MaxItems=128
 	WorkerMembers []TeamWorkerRef `json:"workerMembers,omitempty"`
 
-	// ExternalAgentMembers is an OPTIONAL roster/display list of
-	// ExternalAgent CRs. It is never the authority source: an external
-	// agent's teams come from its owner Human's current accessible teams
-	// (narrowed by ExternalAgent.spec.delegatedTeams), and its rooms/roster
-	// visibility are reconciled from that relationship even when this list
-	// is empty. Names must not collide with workerMembers (assigned_to is
-	// one namespace). Explicit entries are valid only when the owner Human
-	// currently belongs to this Team; they create no platform container.
+	// ExternalAgentMembers is the authoritative roster for worker-role
+	// ExternalAgents (worker.spec.team must point at this Team and the worker
+	// must be listed here). For assistant-role external agents it is an
+	// optional roster/display entry: their teams come from the owner Human's
+	// current accessible teams (narrowed by delegatedTeams), and their
+	// rooms/roster visibility is reconciled from that relationship even when
+	// this list does not include them. Names must not collide with
+	// workerMembers (assigned_to is one namespace). Explicit assistant entries
+	// are valid only when the owner Human currently belongs to this Team; no
+	// entry creates a platform container.
 	// +kubebuilder:validation:MaxItems=128
 	ExternalAgentMembers []TeamExternalAgentRef `json:"externalAgentMembers,omitempty"`
 
@@ -630,16 +632,17 @@ type TeamWorkerRef struct {
 	Role string `json:"role"`
 }
 
-// TeamExternalAgentRef references an existing ExternalAgent CR as an
-// optional container-less roster/display entry. Role mirrors the agent's
-// voice slot ("worker" or the owner-bound "assistant"); both are
+// TeamExternalAgentRef references an existing ExternalAgent CR as a
+// container-less Team member. Role mirrors the agent's role: for "worker" the
+// list is the authoritative membership roster; for "assistant" it is optional
+// display metadata (the owner relationship is authoritative). Both are
 // worker-capable execution identities and never grant platform-admin or
-// approval rights. This list does not gate assignment or room access.
+// approval rights.
 type TeamExternalAgentRef struct {
 	// Name is the metadata.name of the referenced ExternalAgent CR.
 	// +kubebuilder:validation:MaxLength=253
 	Name string `json:"name"`
-	// Role is this member's role within the team: "worker" or "assistant".
+	// Role mirrors the ExternalAgent role: "worker" or "assistant".
 	// +kubebuilder:validation:Enum=worker;assistant
 	Role string `json:"role,omitempty"`
 }

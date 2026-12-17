@@ -107,6 +107,8 @@ def terminal_display(action, arguments, result):
     if action == "create" and task.get("roomId"):
         link = "#workbench/tasks/" + quote(task["id"], safe="") + "/collaboration?room=" + quote(task["roomId"], safe="")
         return "已受理「" + task.get("title", task["id"]) + "」，接下来在任务房间规划和执行。[查看任务](" + link + ")"
+    if action == "rework":
+        return "已发起返工，相关步骤将按依赖顺序重新执行。"
     if action == "force_finish":
         return task["summary"]
     if action == "complete":

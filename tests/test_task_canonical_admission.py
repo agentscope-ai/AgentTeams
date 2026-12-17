@@ -69,3 +69,4 @@ def test_leader_rework_uses_the_current_accepted_submission_and_ends_acceptance(
     call.assert_called_once_with(arguments)
     assert result['phaseComplete'] is True
     assert result['receiptId'] == 'round-id'
+    assert result['displayText'] == '已发起返工，相关步骤将按依赖顺序重新执行。'

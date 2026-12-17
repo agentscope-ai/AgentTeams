@@ -12,8 +12,11 @@ import (
 const (
 	ExternalAgentTypeExternal = "external"
 
-	ExternalAgentRoleWorker    = "worker"
-	ExternalAgentRoleAssistant = "assistant" // owner-bound secretary voice; same worker-capable identity as worker
+	ExternalAgentRoleWorker = "worker"
+	// ExternalAgentRoleAssistant is the owner's secretary slot. Unlike a
+	// worker it is owned by a Human (not a Team) and its team scope follows
+	// the owner; see docs/design/external-agent-team-auth.md.
+	ExternalAgentRoleAssistant = "assistant"
 
 	JoinCodeStateIssued   = "ISSUED"
 	JoinCodeStateConsumed = "CONSUMED"
@@ -53,16 +56,18 @@ type ExternalAgentSpec struct {
 	Type string `json:"type"`
 	// Runtime is the agent harness the operator runs locally (e.g. qwenpaw).
 	Runtime string `json:"runtime,omitempty"`
-	// Team is an optional legacy room-join hint. It is not an authority
-	// source and does not grant team membership: the agent's teams are
-	// always the owner Human's current accessible teams (narrowed by
-	// delegatedTeams). Kept for API compatibility only.
+	// Team is the authoritative team binding for role=worker: the worker is
+	// a member of that Team (it must also be listed in the Team's
+	// spec.externalAgentMembers roster) and its team/task scope comes from
+	// the Team, not from ownerHuman. For role=assistant it is only an
+	// optional legacy room-join hint; an assistant's teams are the owner
+	// Human's current accessible teams (narrowed by delegatedTeams).
 	Team string `json:"team,omitempty"`
-	// Role is the voice slot: "worker" (default) or "assistant" (the
-	// owner's secretary). Both are worker-capable: the authenticator emits
-	// the same RoleExternalAgent platform identity, which may be assigned
-	// and execute tasks like an external worker. Owner/admin/approval
-	// authority stays with the human owner.
+	// Role is required when the agent is created through the controller API:
+	// "worker" (team-owned external worker) or "assistant" (the owner's
+	// secretary). There is no default. Both are worker-capable execution
+	// identities that never approve/review or manage members/credentials.
+	// Legacy CRs with an empty role keep the worker interpretation.
 	Role string `json:"role,omitempty"`
 	// DelegatedTeams optionally narrows the team scope inherited from the
 	// owner. Every entry must be one of the owner's accessible teams. Empty
@@ -71,12 +76,12 @@ type ExternalAgentSpec struct {
 	// authentication time (fail closed when the owner loses a team).
 	// +kubebuilder:validation:MaxItems=64
 	DelegatedTeams []string `json:"delegatedTeams,omitempty"`
-	// OwnerHuman is the Human CR this external agent is bound to. The agent
-	// is an independent identity (its own Matrix user) acting for the owner
-	// with a delegated subset of the owner's team scope; it is never the
-	// owner itself. Owner/admin/approval authority stays with the human.
+	// OwnerHuman is the Human CR that owns an assistant. It is required for
+	// role=assistant and is the source of the assistant's team scope. For
+	// role=worker it is optional (registrant/audit metadata only) and never
+	// grants the worker the owner's teams or projects.
 	// +kubebuilder:validation:MinLength=1
-	OwnerHuman string `json:"ownerHuman"`
+	OwnerHuman string `json:"ownerHuman,omitempty"`
 	// MatrixHandle is the Matrix user localpart registered at exchange time
 	// (defaults to Name when empty).
 	MatrixHandle string     `json:"matrixHandle,omitempty"`
@@ -121,8 +126,9 @@ type ExternalAgentList struct {
 }
 
 // EffectiveRole returns the normalized voice slot. "assistant" is the
-// owner's secretary; everything else (including unset legacy CRs) defaults
-// to "worker". Both slots are worker-capable execution identities.
+// owner's secretary; everything else (including unset legacy CRs) is the
+// worker interpretation. New objects must set a role at creation time; the
+// API validates that. Both slots are worker-capable execution identities.
 func (s ExternalAgentSpec) EffectiveRole() string {
 	if s.Role == ExternalAgentRoleAssistant {
 		return ExternalAgentRoleAssistant

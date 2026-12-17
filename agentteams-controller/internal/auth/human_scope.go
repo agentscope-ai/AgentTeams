@@ -67,20 +67,70 @@ func HumanAccessibleTeams(ctx context.Context, c client.Reader, namespace string
 	return out, nil
 }
 
-// ExternalAgentTeamScope resolves the effective team scope of an
-// ExternalAgent from live state: the owner Human's current accessible teams
-// intersected with spec.delegatedTeams (empty delegates all owner teams).
+// TeamHasHuman reports whether a Team has at least one human anchor: an
+// admin or a human member. An external worker may only belong to a team
+// that links back to a person (team -> human).
+func TeamHasHuman(team *v1beta1.Team) bool {
+	if team == nil {
+		return false
+	}
+	return team.Spec.Admin != nil || len(team.Spec.HumanMembers) > 0
+}
+
+// TeamHasExternalAgent reports whether the Team's externalAgentMembers roster
+// lists name.
+func TeamHasExternalAgent(team *v1beta1.Team, name string) bool {
+	if team == nil || name == "" {
+		return false
+	}
+	for _, ref := range team.Spec.ExternalAgentMembers {
+		if ref.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// ExternalAgentTeamScope resolves the authoritative team scope of an
+// ExternalAgent from live state:
+//   - assistant (the owner's secretary): the owner Human's current accessible
+//     teams intersected with spec.delegatedTeams (empty delegates all owner
+//     teams); spec.team is only a legacy hint;
+//   - worker: its spec.team, provided the Team exists, still lists the worker
+//     in spec.externalAgentMembers (the authoritative worker roster) and has
+//     a human anchor (admin or humanMembers). ownerHuman never contributes
+//     to a worker's scope.
+//
 // It is the single authority source for assignment eligibility, room
-// invites and TaskForge claims; spec.team is only a legacy display hint.
-// A deleted/revoked/unbound agent's scope is still resolved (the caller
-// decides whether execution eligibility requires bound state), but a
-// missing/deleted/unsupported owner fails closed.
+// invites and TaskForge claims. A deleted/revoked/unbound agent's scope is
+// still resolved (the caller decides whether execution eligibility requires
+// bound state), but invalid bindings fail closed.
 func ExternalAgentTeamScope(ctx context.Context, c client.Reader, namespace string, agent *v1beta1.ExternalAgent) ([]string, error) {
 	if agent == nil {
 		return nil, fmt.Errorf("external agent is required")
 	}
 	if !agent.DeletionTimestamp.IsZero() {
 		return nil, fmt.Errorf("external agent %q is being deleted", agent.Name)
+	}
+	if agent.Spec.EffectiveRole() == v1beta1.ExternalAgentRoleWorker {
+		teamName := strings.TrimSpace(agent.Spec.Team)
+		if teamName == "" {
+			return nil, fmt.Errorf("external worker %q has no team binding", agent.Name)
+		}
+		var team v1beta1.Team
+		if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: teamName}, &team); err != nil {
+			return nil, fmt.Errorf("get external worker team %q: %w", teamName, err)
+		}
+		if !team.DeletionTimestamp.IsZero() {
+			return nil, fmt.Errorf("external worker team %q is being deleted", teamName)
+		}
+		if !TeamHasHuman(&team) {
+			return nil, fmt.Errorf("external worker team %q has no human members", teamName)
+		}
+		if !TeamHasExternalAgent(&team, agent.Name) {
+			return nil, fmt.Errorf("external worker %q is not in team %q externalAgentMembers roster", agent.Name, teamName)
+		}
+		return []string{teamName}, nil
 	}
 	ownerName := strings.TrimSpace(agent.Spec.OwnerHuman)
 	if ownerName == "" {

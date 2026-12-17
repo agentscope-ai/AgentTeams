@@ -87,19 +87,36 @@ func TestExternalAgentAssignableByOwnerAndOwnerTeamLeaderOnly(t *testing.T) {
 	if !externalAgentAssignableBy(context.Background(), k2, "default", &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-b", Team: "beta"}, "beta", delegated) {
 		t.Fatal("delegated team leader should be allowed")
 	}
-	// Assistant and worker slots are both worker-capable and assignable.
-	for _, role := range []string{v1beta1.ExternalAgentRoleWorker, v1beta1.ExternalAgentRoleAssistant} {
-		roleAgent := externalAssignmentAgent(role)
-		k3 := externalAssignmentClient(t, owner, roleAgent)
-		if !externalAgentAssignableBy(context.Background(), k3, "default", cases[2].caller, "alpha", roleAgent) {
-			t.Fatalf("role %q must be assignable by the owner-team leader", role)
-		}
+	// The assistant (secretary) stays assignable by the owner-team leader.
+	assistant := externalAssignmentAgent(v1beta1.ExternalAgentRoleAssistant)
+	k3 := externalAssignmentClient(t, owner, assistant)
+	if !externalAgentAssignableBy(context.Background(), k3, "default", cases[2].caller, "alpha", assistant) {
+		t.Fatal("assistant must be assignable by the owner-team leader")
+	}
+	// A worker is team-owned: only the Leader of its own Team may assign it.
+	workerTeam := &v1beta1.Team{
+		ObjectMeta: metav1.ObjectMeta{Name: "alpha", Namespace: "default"},
+		Spec: v1beta1.TeamSpec{
+			TeamName:             "alpha",
+			HumanMembers:         []v1beta1.TeamMemberSpec{{Name: "alice", Role: "coordinator"}},
+			ExternalAgentMembers: []v1beta1.TeamExternalAgentRef{{Name: "assistant"}},
+		},
+	}
+	worker := externalAssignmentAgent(v1beta1.ExternalAgentRoleWorker)
+	worker.Spec.Team = "alpha"
+	worker.Spec.OwnerHuman = ""
+	k4 := externalAssignmentClient(t, owner, workerTeam, worker)
+	if externalAgentAssignableBy(context.Background(), k4, "default", cases[0].caller, "alpha", worker) {
+		t.Fatal("the owner must not assign another team's external worker")
+	}
+	if !externalAgentAssignableBy(context.Background(), k4, "default", cases[2].caller, "alpha", worker) {
+		t.Fatal("the worker's own team leader must be able to assign it")
 	}
 }
 
 func TestExternalAgentRosterVisibleOnlyInOwnerTeams(t *testing.T) {
 	owner := externalAssignmentOwner("alpha")
-	agent := externalAssignmentAgent(v1beta1.ExternalAgentRoleWorker)
+	agent := externalAssignmentAgent(v1beta1.ExternalAgentRoleAssistant)
 	k := externalAssignmentClient(t, owner, agent)
 	alpha, err := externalAgentsForTeam(context.Background(), k, "default", "alpha")
 	if err != nil || len(alpha) != 1 || alpha[0].Name != "assistant" {

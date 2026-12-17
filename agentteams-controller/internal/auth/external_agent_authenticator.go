@@ -49,7 +49,10 @@ func NewExternalAgentTokenAuthenticator(c client.Client, namespace string) *Exte
 }
 
 // Authenticate validates an ExternalAgent binding token and resolves the
-// owner-bound identity with its effective delegated team scope.
+// identity with its effective team scope. An assistant (secretary) is
+// owner-bound (ownerHuman required) and inherits a narrowed subset of the
+// owner's teams; a worker is team-bound (spec.team required) and its scope
+// comes from that Team's authoritative roster, never from ownerHuman.
 func (a *ExternalAgentTokenAuthenticator) Authenticate(ctx context.Context, token string) (*CallerIdentity, error) {
 	if token == "" || !strings.HasPrefix(token, ExternalAgentBindingTokenPrefix) {
 		return nil, fmt.Errorf("not an external-agent binding token")
@@ -80,6 +83,25 @@ func (a *ExternalAgentTokenAuthenticator) Authenticate(ctx context.Context, toke
 		}
 	}
 
+	role := agent.Spec.EffectiveRole()
+	identity := &CallerIdentity{
+		Role:              RoleExternalAgent,
+		Username:          agent.Name,
+		WorkerName:        agent.Name,
+		MatrixUserID:      agent.Status.MatrixUserID,
+		ExternalAgentRole: role,
+	}
+	if role == v1beta1.ExternalAgentRoleWorker {
+		teams, err := ExternalAgentTeamScope(ctx, a.k8s, a.namespace, agent)
+		if err != nil {
+			return nil, err
+		}
+		identity.Teams = teams
+		// ownerHuman is registrant/audit metadata for a worker and never a
+		// permission source. Audit attribution names the owning team.
+		identity.OnBehalfOf = strings.TrimSpace(agent.Spec.Team)
+		return identity, nil
+	}
 	owner, err := a.resolveOwner(ctx, agent.Spec.OwnerHuman)
 	if err != nil {
 		return nil, err
@@ -89,16 +111,10 @@ func (a *ExternalAgentTokenAuthenticator) Authenticate(ctx context.Context, toke
 		return nil, err
 	}
 	teams := DelegatedTeamScope(ownerTeams, agent.Spec.DelegatedTeams)
-	return &CallerIdentity{
-		Role:              RoleExternalAgent,
-		Username:          agent.Name,
-		WorkerName:        agent.Name,
-		MatrixUserID:      agent.Status.MatrixUserID,
-		Teams:             teams,
-		OwnerHuman:        owner.Name,
-		OnBehalfOf:        owner.Name,
-		ExternalAgentRole: agent.Spec.EffectiveRole(),
-	}, nil
+	identity.Teams = teams
+	identity.OwnerHuman = owner.Name
+	identity.OnBehalfOf = owner.Name
+	return identity, nil
 }
 
 func (a *ExternalAgentTokenAuthenticator) findAgentByBindingToken(ctx context.Context, hash string) (*v1beta1.ExternalAgent, error) {

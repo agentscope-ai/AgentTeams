@@ -20,7 +20,12 @@ spec:
           properties:
             spec:
               type: object
-              required: [name, ownerHuman]
+              required: [name]
+              x-kubernetes-validations:
+                - rule: "!has(self.role) || self.role != 'assistant' || (has(self.ownerHuman) && size(self.ownerHuman) > 0)"
+                  message: "role assistant requires ownerHuman"
+                - rule: "!has(self.role) || self.role != 'worker' || (has(self.team) && size(self.team) > 0)"
+                  message: "role worker requires team"
               properties:
                 name:
                   type: string
@@ -34,11 +39,11 @@ spec:
                   description: Agent harness the operator runs locally (e.g. qwenpaw).
                 team:
                   type: string
-                  description: Optional legacy room-join hint; not an authority source or team membership. Teams come from the owner Human's current accessible teams (narrowed by delegatedTeams).
+                  description: Authoritative team binding for role worker (the worker must also be listed in that Team's spec.externalAgentMembers roster). Optional legacy room hint for role assistant, whose teams come from the owner Human's accessible teams narrowed by delegatedTeams.
                 ownerHuman:
                   type: string
                   minLength: 1
-                  description: Human CR this external agent is bound to. The agent keeps its own Matrix identity and receives only a delegated subset of the owner's team scope.
+                  description: Owner Human CR for role assistant (required). For role worker it is optional registrant/audit metadata and never a permission source.
                 delegatedTeams:
                   type: array
                   maxItems: 64
@@ -48,7 +53,7 @@ spec:
                 role:
                   type: string
                   enum: [worker, assistant]
-                  description: Voice slot worker (default) or assistant (owner-bound secretary). Both are worker-capable execution identities with the least-privilege external-agent platform identity; owner/admin/approval authority stays human.
+                  description: Required at creation (no default). worker is a team-owned external worker; assistant is the owner's secretary. Both are worker-capable execution identities with the least-privilege external-agent platform identity; owner/admin/approval authority stays human. Legacy objects with an empty role keep the worker interpretation.
                 matrixHandle:
                   type: string
                   description: Matrix user localpart registered at exchange time.

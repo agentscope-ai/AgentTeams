@@ -262,7 +262,20 @@ func TestExternalAgentBothVoiceSlotsAreWorkerCapable(t *testing.T) {
 			owner := externalAuthHuman("alice", 2, "team-a")
 			agent := externalAuthAgent("assistant", "alice", nil)
 			agent.Spec.Role = role
-			a, _ := newExternalAuthTest(t, owner, agent)
+			objs := []client.Object{owner, agent}
+			if role == v1beta1.ExternalAgentRoleWorker {
+				objs = append(objs, &v1beta1.Team{
+					ObjectMeta: metav1.ObjectMeta{Name: "team-a", Namespace: "default"},
+					Spec: v1beta1.TeamSpec{
+						TeamName:     "team-a",
+						HumanMembers: []v1beta1.TeamMemberSpec{{Name: "alice", Role: "coordinator"}},
+						ExternalAgentMembers: []v1beta1.TeamExternalAgentRef{
+							{Name: "assistant", Role: v1beta1.ExternalAgentRoleWorker},
+						},
+					},
+				})
+			}
+			a, _ := newExternalAuthTest(t, objs...)
 			id, err := a.Authenticate(context.Background(), extTestBindingToken)
 			if err != nil {
 				t.Fatalf("authenticate: %v", err)
@@ -276,15 +289,36 @@ func TestExternalAgentBothVoiceSlotsAreWorkerCapable(t *testing.T) {
 			if id.HumanPermissionLevel != 0 {
 				t.Fatalf("external identity must not carry human authority")
 			}
+			if role == v1beta1.ExternalAgentRoleWorker {
+				if len(id.Teams) != 1 || id.Teams[0] != "team-a" {
+					t.Fatalf("worker teams = %v, want authoritative team [team-a]", id.Teams)
+				}
+				if id.OwnerHuman != "" || id.OnBehalfOf != "team-a" {
+					t.Fatalf("worker owner/on_behalf_of = %q/%q, want empty/team-a", id.OwnerHuman, id.OnBehalfOf)
+				}
+			}
 		})
 	}
-	// Legacy CR without a role defaults to the worker-capable slot.
+	// Legacy CR without a role keeps the worker interpretation.
 	owner := externalAuthHuman("alice", 2, "team-a")
 	agent := externalAuthAgent("assistant", "alice", nil)
 	agent.Spec.Role = ""
-	a, _ := newExternalAuthTest(t, owner, agent)
+	legacyTeam := &v1beta1.Team{
+		ObjectMeta: metav1.ObjectMeta{Name: "team-a", Namespace: "default"},
+		Spec: v1beta1.TeamSpec{
+			TeamName: "team-a",
+			Admin:    &v1beta1.TeamAdminSpec{Name: "alice"},
+			ExternalAgentMembers: []v1beta1.TeamExternalAgentRef{
+				{Name: "assistant", Role: v1beta1.ExternalAgentRoleWorker},
+			},
+		},
+	}
+	a, _ := newExternalAuthTest(t, owner, agent, legacyTeam)
 	id, err := a.Authenticate(context.Background(), extTestBindingToken)
 	if err != nil || id.ExternalAgentRole != v1beta1.ExternalAgentRoleWorker || !id.IsWorkerCapable() {
 		t.Fatalf("default role identity = %+v err=%v", id, err)
+	}
+	if len(id.Teams) != 1 || id.Teams[0] != "team-a" {
+		t.Fatalf("legacy worker teams = %v, want [team-a]", id.Teams)
 	}
 }

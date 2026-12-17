@@ -2608,12 +2608,13 @@ func (h *ResourceHandler) validateTeamWorkerMembers(ctx context.Context, teamNam
 	return nil
 }
 
-// validateTeamExternalAgentMembers validates the optional
-// Team.Spec.ExternalAgentMembers roster at the API edge (the TeamReconciler
-// repeats the checks for out-of-band CR edits): names are unique, do not
-// collide with workers, and the referenced ExternalAgent exists, is not
-// deleting, and its owner Human currently belongs to this Team. This list is
-// display/roster metadata only; it does not gate assignment or room access.
+// validateTeamExternalAgentMembers validates the Team.Spec.ExternalAgentMembers
+// roster at the API edge (the TeamReconciler repeats the checks for out-of-band
+// CR edits): names are unique and do not collide with workers; the referenced
+// ExternalAgent exists and is not deleting. For an assistant the roster is
+// optional metadata and its owner Human must currently belong to this Team.
+// For a worker the roster is authoritative: the worker's spec.team must name
+// this Team.
 func (h *ResourceHandler) validateTeamExternalAgentMembers(ctx context.Context, teamName string, members []v1beta1.TeamExternalAgentRef, workers []v1beta1.TeamWorkerRef) error {
 	workerNames := make(map[string]struct{}, len(workers))
 	for _, ref := range workers {
@@ -2649,12 +2650,23 @@ func (h *ResourceHandler) validateTeamExternalAgentMembers(ctx context.Context, 
 		if !agent.DeletionTimestamp.IsZero() {
 			return fmt.Errorf("referenced ExternalAgent %s is being deleted", ref.Name)
 		}
+		role := agent.Spec.EffectiveRole()
+		if ref.Role != "" && ref.Role != role {
+			return fmt.Errorf("referenced ExternalAgent %s role %q does not match roster role %q", ref.Name, role, ref.Role)
+		}
+		if role == v1beta1.ExternalAgentRoleWorker {
+			// A worker's authoritative team pointer must be this Team.
+			if strings.TrimSpace(agent.Spec.Team) != teamName {
+				return fmt.Errorf("referenced ExternalAgent %s is a worker whose team is %q, not %q", ref.Name, agent.Spec.Team, teamName)
+			}
+			continue
+		}
 		if strings.TrimSpace(agent.Spec.OwnerHuman) == "" {
 			return fmt.Errorf("referenced ExternalAgent %s has no ownerHuman binding", ref.Name)
 		}
-		// Team CR membership is optional. Explicit roster entries are only
-		// valid when the owner Human currently belongs to this team (with
-		// delegatedTeams applied); spec.team is a legacy hint, not authority.
+		// The assistant's roster entry is optional metadata; it is valid only
+		// when the owner Human currently belongs to this team (with
+		// delegatedTeams applied).
 		teams, err := authpkg.ExternalAgentTeamScope(ctx, h.referenceReader(), h.namespace, &agent)
 		if err != nil {
 			return fmt.Errorf("referenced ExternalAgent %s owner team scope: %w", ref.Name, err)

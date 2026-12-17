@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskforge"
@@ -54,9 +55,18 @@ func taskForgeClaims(c *authpkg.CallerIdentity, r *http.Request, audience string
 	if c.Role == authpkg.RoleExternalAgent && len(c.Teams) > 0 {
 		teams = append([]string(nil), c.Teams...)
 	}
+	// The signed owner identity is an authorization input only for the
+	// assistant (secretary): its project access follows the owner, capped at
+	// write by the service. A worker is team-authoritative and never inherits
+	// the owner's project access, so only audit attribution carries the
+	// registrant (if any).
+	ownerHuman := ""
+	if c.Role == authpkg.RoleExternalAgent && c.ExternalAgentRole == v1beta1.ExternalAgentRoleAssistant {
+		ownerHuman = c.OwnerHuman
+	}
 	return taskforge.Claims{
 		ActorType: actorType, ActorID: actorID, TeamID: teamID, Teams: teams,
-		OnBehalfOf: c.OnBehalfOf,
+		OnBehalfOf: c.OnBehalfOf, OwnerHuman: ownerHuman,
 		ProjectUID: projectUID, Audience: audience,
 		RequestID: r.Header.Get("X-Request-Id"), TraceID: r.Header.Get("X-Trace-Id"),
 		IssuedAt: time.Now().Unix(),

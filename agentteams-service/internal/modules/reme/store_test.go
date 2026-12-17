@@ -134,3 +134,16 @@ func TestAllocatePortSkipsUsed(t *testing.T) {
 		t.Fatal("allocatePort on full pool: want error, got nil")
 	}
 }
+
+func TestBumpGeneration(t *testing.T) {
+	store, mock := testStore(t)
+	mock.ExpectExec(regexp.QuoteMeta("UPDATE reme_agent_config SET s3_generation = s3_generation + 1")).
+		WithArgs(time.Unix(1700000000, 0).UTC(), "agent-x").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	if err := store.BumpGeneration(context.Background(), "agent-x"); err != nil {
+		t.Fatalf("bump generation: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}

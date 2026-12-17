@@ -623,6 +623,29 @@ func run(args []string) int {
 					}
 				}
 			}()
+			// Workspace → object-store sync (doc 10 §7): mirror each agent's
+			// memory/ + digest/ markdown into the shared object store so the
+			// KB agent indexer can project it into the agent:<owner> scope.
+			if s3, _, ok := knowledgeS3FromEnv(lg, "reme workspace sync"); ok {
+				syncer := reme.NewWorkspaceSyncer(remeStore, remeWorkspaceObjectStore{s3},
+					os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_STORAGE_PREFIX"), lg)
+				go func() {
+					ticker := time.NewTicker(60 * time.Second)
+					defer ticker.Stop()
+					for {
+						if n, err := syncer.SyncOnce(ctx); err != nil {
+							lg.Warn("reme workspace sync pass failed", "error", err)
+						} else if n > 0 {
+							lg.Info("reme workspace sync uploaded", "objects", n)
+						}
+						select {
+						case <-ctx.Done():
+							return
+						case <-ticker.C:
+						}
+					}
+				}()
+			}
 			lg.Info("reme service manager mounted", "venv", remeVenv, "workspace_root", remeWSRoot,
 				"base_port", remeBasePort, "max_agents", remeMaxAgents, "idle_seconds", remeIdleSecs)
 		}
@@ -1237,6 +1260,58 @@ func bootToken() string {
 	return hex.EncodeToString(b[:])
 }
 
+// remeWorkspaceObjectStore adapts the knowledge S3 store to the ReMe
+// workspace syncer's object seam (keeps the two modules decoupled at type
+// level; the reme package never imports knowledge).
+type remeWorkspaceObjectStore struct {
+	store *knowledge.S3Store
+}
+
+func (s remeWorkspaceObjectStore) ListObjects(ctx context.Context, prefix string) ([]reme.WorkspaceObject, error) {
+	objects, err := s.store.ListObjects(ctx, prefix)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]reme.WorkspaceObject, 0, len(objects))
+	for _, o := range objects {
+		out = append(out, reme.WorkspaceObject{Key: o.Key, ETag: o.ETag})
+	}
+	return out, nil
+}
+
+func (s remeWorkspaceObjectStore) PutObject(ctx context.Context, key string, content []byte) error {
+	return s.store.PutObject(ctx, key, content)
+}
+
+// knowledgeS3FromEnv builds the shared knowledge object store from the
+// AGENTTEAMS_SERVICE_KNOWLEDGE_S3_* variables. One store serves the KB agent
+// indexer, the memory export worker and the ReMe workspace sync; ok=false
+// (with a warning) means the caller's feature stays unwired.
+func knowledgeS3FromEnv(lg *slog.Logger, purpose string) (*knowledge.S3Store, string, bool) {
+	endpoint := os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_S3_ENDPOINT")
+	accessKey := os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_S3_ACCESS_KEY")
+	if endpoint == "" || accessKey == "" {
+		lg.Warn(purpose+": knowledge object store not configured", "hint", "set AGENTTEAMS_SERVICE_KNOWLEDGE_S3_ENDPOINT/_ACCESS_KEY")
+		return nil, "", false
+	}
+	bucket := os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_S3_BUCKET")
+	if bucket == "" {
+		bucket = "agentteams-storage"
+	}
+	store, err := knowledge.NewS3Store(knowledge.S3Config{
+		Endpoint:  endpoint,
+		AccessKey: accessKey,
+		SecretKey: os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_S3_SECRET_KEY"),
+		Bucket:    bucket,
+		Region:    os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_S3_REGION"),
+	})
+	if err != nil {
+		lg.Warn(purpose+": knowledge object store not usable", "err", err)
+		return nil, "", false
+	}
+	return store, bucket, true
+}
+
 // memoryExportUploader adapts the knowledge S3Store to the memory gateway's
 // ObjectUploader and GCObjectStore seams (keeps the two modules decoupled
 // at type level; the memory package never imports knowledge).
@@ -1329,28 +1404,9 @@ func knowledgeDBSourceFromEnv(lg *slog.Logger, cfg *config.Config, opsPool *sql.
 		StoragePrefix: os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_STORAGE_PREFIX"),
 		Log:           lg,
 	}
-	endpoint := os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_S3_ENDPOINT")
-	accessKey := os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_S3_ACCESS_KEY")
-	if endpoint != "" && accessKey != "" {
-		bucket := os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_S3_BUCKET")
-		if bucket == "" {
-			bucket = "agentteams-storage"
-		}
-		store, err := knowledge.NewS3Store(knowledge.S3Config{
-			Endpoint:  endpoint,
-			AccessKey: accessKey,
-			SecretKey: os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_S3_SECRET_KEY"),
-			Bucket:    bucket,
-			Region:    os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_S3_REGION"),
-		})
-		if err != nil {
-			lg.Warn("knowledge object store not usable; agent scopes stay empty", "err", err)
-		} else {
-			ix.Objects = store
-			ix.Bucket = bucket
-		}
-	} else {
-		lg.Warn("knowledge object store not configured; agent scopes stay empty", "hint", "set AGENTTEAMS_SERVICE_KNOWLEDGE_S3_ENDPOINT/_ACCESS_KEY")
+	if store, bucket, ok := knowledgeS3FromEnv(lg, "knowledge agent scopes"); ok {
+		ix.Objects = store
+		ix.Bucket = bucket
 	}
 	if template := strings.TrimSpace(os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_REME_GRAPH_URL_TEMPLATE")); template != "" {
 		timeout := 5 * time.Second

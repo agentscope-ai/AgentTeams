@@ -65,6 +65,15 @@ func (f *fakeStore) MarkActive(_ context.Context, agentID string, at time.Time) 
 	return nil
 }
 
+func (f *fakeStore) BumpGeneration(_ context.Context, agentID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if r, ok := f.rows[agentID]; ok {
+		r.S3Generation++
+	}
+	return nil
+}
+
 func (f *fakeStore) SetStatus(_ context.Context, agentID, status string, expectedVersion int64) (int64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

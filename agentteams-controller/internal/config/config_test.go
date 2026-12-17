@@ -590,6 +590,18 @@ func TestK8sManagerAccountConfig(t *testing.T) {
 	cfg := LoadConfig()
 	if cfg.ManagerModel != "" || cfg.ManagerImage != "" || cfg.ManagerSubscription != "chatgpt" || cfg.DefaultModel != "worker-default" {
 		t.Fatal("subscription inherited gateway defaults or changed Worker defaults")
+// The ReMe replay must not reuse AGENTTEAMS_SERVICE_URL: setting that field
+// makes the unified-entry initializer point the /api gateway route at the
+// service, which drops every API route the service does not serve itself
+// (memory / ops / version / ...). The replay keeps its own env.
+func TestLoadConfigReMeServiceURLIsSeparateFromServiceURL(t *testing.T) {
+	t.Setenv("AGENTTEAMS_KUBE_MODE", "embedded")
+	t.Setenv("AGENTTEAMS_SERVICE_URL", "")
+	t.Setenv("AGENTTEAMS_CONTROLLER_REME_SERVICE_URL", "http://reme.internal:18080")
+
+	cfg := LoadConfig()
+	if cfg.ReMeServiceURL != "http://reme.internal:18080" {
+		t.Fatalf("ReMeServiceURL = %q", cfg.ReMeServiceURL)
 	}
 	if k := cfg.K8sConfig(); k.AccountSize != "1Gi" || k.CodexWorkerImage != "trusted" || k.CodexWorkerImage != cfg.DockerConfig().CodexWorkerImage {
 		t.Fatal("wrong account storage or image")

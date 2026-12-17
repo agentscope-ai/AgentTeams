@@ -583,7 +583,7 @@ func (e *ACLEvaluator) AuthorizeTask(ctx context.Context, t *Task, c Caller, wri
 	// self-related tasks (created by, assigned to, or leased by the Worker)
 	// even without a project ACL grant. This exception is read-only; writes
 	// still go through the project ACL below, and unrelated tasks stay hidden.
-	if c.ActorType == "worker" && taskRelatedToActor(t, c.ActorType, c.ActorID) {
+	if (c.ActorType == "worker" || isTeamLeaderActor(c)) && taskRelatedToActor(t, c.ActorType, c.ActorID) {
 		return nil
 	}
 	if t.ProjectUID != "" {
@@ -844,6 +844,12 @@ func (h *Handler) authorizeTaskActionRole(ctx context.Context, r *http.Request, 
 	t, err := h.Store.Get(ctx, taskID)
 	if err != nil {
 		return err
+	}
+	// The assigning Leader owns acceptance of a plan-dispatched execution
+	// task (see externalAssigneeAcceptance); it passes the review gate even
+	// when the execution task is assigned to an external identity.
+	if isTeamLeaderActor(c) && taskAssignedByLeader(t, c.ActorID) {
+		return nil
 	}
 	role, err := h.ACL.AuthorizeTaskRole(ctx, t, c)
 	if err != nil {

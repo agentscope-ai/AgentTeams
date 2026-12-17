@@ -53,6 +53,31 @@ func TestExternalCanExecuteTask(t *testing.T) {
 	}
 }
 
+func TestTaskAssignedByLeaderRelation(t *testing.T) {
+	assigned := &Task{
+		AssigneeType: "external", AssigneeID: "assistant",
+		MetadataJSON: []byte(`{"task_notifications":{"assigned":{"actor_role":"team-leader","actor_name":"deepworker"}}}`),
+	}
+	if !taskAssignedByLeader(assigned, "deepworker") {
+		t.Fatal("assigning leader must be recognised")
+	}
+	if !taskAssignedByLeader(assigned, "@deepworker:matrix-local.agentteams.io:20080") {
+		t.Fatal("Matrix user id must match the bare leader name")
+	}
+	if taskAssignedByLeader(assigned, "other-leader") {
+		t.Fatal("another leader must not match")
+	}
+	if !taskRelatedToActor(assigned, "leader", "deepworker") {
+		t.Fatal("assigning leader must be related to the execution task")
+	}
+	if taskRelatedToActor(assigned, "leader", "other-leader") {
+		t.Fatal("unrelated leader must not be related")
+	}
+	if taskRelatedToActor(&Task{}, "leader", "deepworker") {
+		t.Fatal("task without an assignment intent must not relate")
+	}
+}
+
 func TestExternalAssigneeAcceptanceRules(t *testing.T) {
 	task := &Task{
 		AssigneeType: "external", AssigneeID: "assistant",

@@ -65,6 +65,15 @@ func (f *fakeStore) MarkActive(_ context.Context, agentID string, at time.Time) 
 	return nil
 }
 
+func (f *fakeStore) SetPullGeneration(_ context.Context, agentID string, generation int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if r, ok := f.rows[agentID]; ok {
+		r.S3PullGen = generation
+	}
+	return nil
+}
+
 func (f *fakeStore) BumpGeneration(_ context.Context, agentID string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

@@ -215,3 +215,49 @@ func TestProxyFailsClosedWhenNotRunning(t *testing.T) {
 		t.Fatalf("status = %d, want 503 (%s)", rec.Code, rec.Body.String())
 	}
 }
+
+// Lazy start (doc 10 §6): a reclaimed agent comes back on the next
+// authenticated request. Without a configured venv the wake fails and the
+// proxy must fail closed with 503 (not 200), while a running agent still
+// passes straight through.
+func TestProxyLazyStartsReclaimedAgent(t *testing.T) {
+	row := &AgentConfig{
+		AgentID: "agent-r", WorkspaceDir: "/data/reme/agent-r",
+		Endpoint: "/internal/v1/reme/agent-r", ReMePort: 1,
+		APIToken: "tok-r", Status: StatusReclaimed, Version: 3,
+	}
+	mgr := NewManager(newFakeStore(row), Config{}, nil)
+	h := NewProxy(mgr).Handler()
+	req := httptest.NewRequest(http.MethodPost, "/internal/v1/reme/agent-r/search", nil)
+	req.Header.Set("Authorization", "Bearer tok-r")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503 (%s)", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "wake failed") {
+		t.Fatalf("expected a wake attempt in the error: %s", rec.Body.String())
+	}
+}
+
+// A degraded agent is never auto-started: only an explicit /activate retries.
+func TestProxyDegradedAgentIsFailClosed(t *testing.T) {
+	row := &AgentConfig{
+		AgentID: "agent-d", WorkspaceDir: "/data/reme/agent-d",
+		Endpoint: "/internal/v1/reme/agent-d", ReMePort: 1,
+		APIToken: "tok-d", Status: StatusDegraded, Version: 4,
+	}
+	mgr := NewManager(newFakeStore(row), Config{}, nil)
+	mgr.procs["agent-d"] = &proc{cfg: row, state: "degraded"}
+	h := NewProxy(mgr).Handler()
+	req := httptest.NewRequest(http.MethodPost, "/internal/v1/reme/agent-d/search", nil)
+	req.Header.Set("Authorization", "Bearer tok-d")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503 (%s)", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "degraded") {
+		t.Fatalf("expected degraded in the error: %s", rec.Body.String())
+	}
+}

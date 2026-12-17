@@ -157,8 +157,8 @@ func TestMigrationsEmbedded(t *testing.T) {
 			t.Errorf("res[%d] = %q, want %q", i, res[i], wantRes[i])
 		}
 	}
-	if len(ops) != 20 {
-		t.Errorf("ops files = %v, want 20", ops)
+	if len(ops) != 21 {
+		t.Errorf("ops files = %v, want 21", ops)
 	}
 
 	if _, err := migrations.SQL(migrations.ResSQL, "res", "0001-workers.sql"); err != nil {
@@ -228,6 +228,9 @@ func freshOpsNamespace(mock sqlmock.Sqlmock) {
 		"knowledge_edges", "memory_outbox", "storage_refs", "memory_export_jobs")
 	// 0038-memory-idempotency adds the W1 create-idempotency table.
 	applyCycles(mock, "memory_idempotency")
+	// 0040-reme-agent-config adds the per-agent ReMe manager config table
+	// (the number leaves 0039 to the open model-catalog PR).
+	applyCycles(mock, "reme_agent_config")
 }
 
 func newTestRunner(resDB, opsDB *sql.DB) *Runner {

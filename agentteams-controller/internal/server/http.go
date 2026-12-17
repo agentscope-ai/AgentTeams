@@ -72,6 +72,14 @@ type ServerDeps struct {
 	// registered at all (no internal surface on deployments without the
 	// service).
 	InternalToken string
+	// ServiceURL + InternalToken together (plus a usable object store)
+	// enable the creation-time ReMe replay injection (doc 10 §5.3):
+	// CreateWorker merges the reme-memory loader entry into the worker's
+	// durable profile-patch object before the container starts.
+	ServiceURL string
+	// ReMeAutoProvision provisions a service-side ReMe row for a DSH
+	// worker that has none (default false).
+	ReMeAutoProvision bool
 	// TaskForge proxy (P0 foundation): /internal/v1/taskforge/* forwards to
 	// TaskForgeURL with Bearer TaskForgeToken (30s bound, 503 when disabled
 	// or unreachable). TaskForgeEnabled is derived at config load: URL set.
@@ -270,6 +278,9 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// changes) and approval OFF transitions append to the same durable trail.
 	auditClient := audit.NewClient(deps.OSS)
 	rh := NewResourceHandler(deps.Client, deps.Namespace, deps.Backend, deps.ControllerName, auditClient).WithOSS(deps.OSS).WithAPIReader(deps.APIReader)
+	if deps.ServiceURL != "" && deps.InternalToken != "" && deps.OSS != nil {
+		rh.remeReplayer = NewReMeReplayer(deps.ServiceURL, deps.InternalToken, deps.OSS, deps.ReMeAutoProvision, nil)
+	}
 	rh.workerEnvBuilder = deps.WorkerEnvBuilder
 	rh.defaultWorkerRuntime = deps.DefaultWorkerRuntime
 	rh.defaultManagerRuntime = deps.DefaultManagerRuntime

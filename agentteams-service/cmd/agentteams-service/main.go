@@ -53,6 +53,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/memory"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/memory/gateway"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/memory/meta"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/reme"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/resources"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/selfupdate"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/task"
@@ -540,6 +541,74 @@ func run(args []string) int {
 				ActorScopes: anchorStore, RequireActor: cfg.PowerContextRequireActor,
 			}
 			api.Mount("/internal/v1/mem/", internalAuth(pcProxy.Handler()))
+		}
+	}
+
+	// ReMe per-agent service manager (design 1412-02 §5 + doc 10): one ReMe
+	// process per agent, supervised inside the service. ReMe serves plain TCP
+	// HTTP (not the kernel supervisor's UDS-only module protocol), so this
+	// package owns the process loop with supervisor-like semantics (spawn,
+	// /version readiness probe, bounded crash restart, graceful stop). The
+	// manager-side proxy at /internal/v1/reme/<agentID>/... injects the
+	// per-agent REME_API_TOKEN; the durable per-agent wiring lives in
+	// ops.reme_agent_config (migrations/ops 0040) so the controller can
+	// replay it on worker (re)creation without manual re-injection.
+	if remeEnabled := os.Getenv("AGENTTEAMS_SERVICE_REME_ENABLED"); remeEnabled == "true" || remeEnabled == "1" {
+		if pools.Ops == nil {
+			lg.Warn("reme service manager disabled", "reason", "ops schema pool unavailable")
+		} else {
+			remeStore := reme.NewMySQL(pools.Ops)
+			remeVenv := os.Getenv("AGENTTEAMS_SERVICE_REME_VENV")
+			remeWSRoot := os.Getenv("AGENTTEAMS_SERVICE_REME_WORKSPACE_ROOT")
+			if remeWSRoot == "" {
+				remeWSRoot = "/data/reme"
+			}
+			remeBasePort, _ := strconv.Atoi(os.Getenv("AGENTTEAMS_SERVICE_REME_BASE_PORT"))
+			remeMaxAgents, _ := strconv.Atoi(os.Getenv("AGENTTEAMS_SERVICE_REME_MAX_AGENTS"))
+			remeIdleSecs, _ := strconv.Atoi(os.Getenv("AGENTTEAMS_SERVICE_REME_IDLE_SECONDS"))
+			if remeVenv == "" {
+				lg.Warn("reme service manager mounted but AGENTTEAMS_SERVICE_REME_VENV is unset; activation will fail until it is set")
+			}
+			remeMgr := reme.NewManager(remeStore, reme.Config{
+				VenvBin:       filepath.Join(remeVenv, "bin", "reme"),
+				WorkspaceRoot: remeWSRoot,
+				BasePort:      remeBasePort,
+				MaxAgents:     remeMaxAgents,
+				IdleSeconds:   remeIdleSecs,
+			}, lg)
+			// Restore durable running rows after a service restart (processes
+			// are not durable; rows are).
+			remeMgr.Recover(ctx)
+			remeHandler := &reme.Handler{Manager: remeMgr}
+			api.Mount("POST /internal/v1/reme/agents/{agentID}", internalAuth(http.HandlerFunc(remeHandler.ProvisionHTTP)))
+			api.Mount("GET /internal/v1/reme/agents/{agentID}", internalAuth(http.HandlerFunc(remeHandler.GetHTTP)))
+			// Note: Go 1.22+ ServeMux wildcard segments must end the path
+			// segment, so the verb lives in its own segment (/activate,
+			// /reclaim), not as a ":verb" suffix.
+			api.Mount("POST /internal/v1/reme/agents/{agentID}/activate", internalAuth(http.HandlerFunc(remeHandler.ActivateHTTP)))
+			api.Mount("POST /internal/v1/reme/agents/{agentID}/reclaim", internalAuth(http.HandlerFunc(remeHandler.ReclaimHTTP)))
+			api.Mount("GET /internal/v1/reme/agents", internalAuth(http.HandlerFunc(remeHandler.ListHTTP)))
+			// Transparent proxy for everything else under the prefix (jobs,
+			// /mcp streamable HTTP, static web).
+			api.Mount("/internal/v1/reme/", internalAuth(reme.NewProxy(remeMgr).Handler()))
+			// Idle-reclaim sweep: every 60s stop running agents idle past the
+			// threshold (workspace + row stay; :activate restores).
+			go func() {
+				ticker := time.NewTicker(60 * time.Second)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-ctx.Done():
+						return
+					case <-ticker.C:
+						if ids := remeMgr.ReclaimIdle(context.Background()); len(ids) > 0 {
+							lg.Info("reme idle reclaim", "agents", strings.Join(ids, ","))
+						}
+					}
+				}
+			}()
+			lg.Info("reme service manager mounted", "venv", remeVenv, "workspace_root", remeWSRoot,
+				"base_port", remeBasePort, "max_agents", remeMaxAgents, "idle_seconds", remeIdleSecs)
 		}
 	}
 

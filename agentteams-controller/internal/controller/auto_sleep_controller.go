@@ -67,13 +67,13 @@ func (c *AutoSleepController) canSleep(w *v1beta1.Worker) bool {
 	if !w.DeletionTimestamp.IsZero() || !w.Spec.DesiredContainerMan() || isEdgeWorker(w) {
 		return false
 	}
-	if w.Status.AgentStatus != "" && w.Status.AgentStatus != "idle" {
+	// A wake timestamp alone is not evidence that all sessions are idle.
+	if w.Status.AgentStatus != "idle" || w.Status.RunningTaskCount == nil || *w.Status.RunningTaskCount != 0 {
 		return false
 	}
-	if count := w.Status.RunningTaskCount; count != nil && *count != 0 {
-		return false
-	}
-	return shouldSleep(c.Now(), w.Spec.DesiredState(), w.Spec.IdleTimeout, w.Status.LastActiveAt)
+	now, state, timeout := c.Now(), w.Spec.DesiredState(), w.Spec.IdleTimeout
+	return shouldSleep(now, state, timeout, w.Status.LastActiveAt) &&
+		(w.Status.LastWakeAt == "" || shouldSleep(now, state, timeout, w.Status.LastWakeAt))
 }
 
 func shouldSleep(now time.Time, state, idleTimeout, lastActiveAt string) bool {

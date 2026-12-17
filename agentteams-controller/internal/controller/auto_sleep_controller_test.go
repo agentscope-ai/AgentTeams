@@ -20,7 +20,7 @@ func TestAutoSleepControllerSleepsIdleStandaloneWorker(t *testing.T) {
 			IdleTimeout: "15m",
 		},
 		Status: v1beta1.WorkerStatus{
-			LastActiveAt: "2026-05-12T10:00:00Z",
+			LastActiveAt: "2026-05-12T10:00:00Z", AgentStatus: "idle", RunningTaskCount: new(int),
 		},
 	}
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worker).Build()
@@ -49,7 +49,7 @@ func TestAutoSleepControllerSleepsIdleTeamWorker(t *testing.T) {
 			IdleTimeout: "15m",
 		},
 		Status: v1beta1.WorkerStatus{
-			LastActiveAt: "2026-05-12T10:00:00Z",
+			LastActiveAt: "2026-05-12T10:00:00Z", AgentStatus: "idle", RunningTaskCount: new(int),
 		},
 	}
 	team := &v1beta1.Team{
@@ -80,17 +80,21 @@ func TestAutoSleepSkipsBusyOrUnmanagedWorkers(t *testing.T) {
 	scheme := newControllerTestScheme(t)
 	one, managed, edge := 1, false, v1beta1.DeployModeEdge
 	for name, change := range map[string]func(*v1beta1.Worker){
-		"running":     func(w *v1beta1.Worker) { w.Status.AgentStatus = "running" },
-		"active-task": func(w *v1beta1.Worker) { w.Status.RunningTaskCount = &one },
-		"external":    func(w *v1beta1.Worker) { w.Spec.ContainerManaged = &managed },
-		"edge":        func(w *v1beta1.Worker) { w.Spec.DeployMode = &edge },
-		"no-policy":   func(w *v1beta1.Worker) { w.Spec.IdleTimeout = "" },
-		"recent":      func(w *v1beta1.Worker) { w.Status.LastActiveAt = "2026-05-12T10:15:00Z" },
+		"manual-wake":    func(w *v1beta1.Worker) { w.Status.LastWakeAt = "2026-05-12T10:15:00Z" },
+		"unknown-status": func(w *v1beta1.Worker) { w.Status.AgentStatus = "" },
+		"unknown-count":  func(w *v1beta1.Worker) { w.Status.RunningTaskCount = nil },
+		"running":        func(w *v1beta1.Worker) { w.Status.AgentStatus = "running" },
+		"active-task":    func(w *v1beta1.Worker) { w.Status.RunningTaskCount = &one },
+		"external":       func(w *v1beta1.Worker) { w.Spec.ContainerManaged = &managed },
+		"edge":           func(w *v1beta1.Worker) { w.Spec.DeployMode = &edge },
+		"no-policy":      func(w *v1beta1.Worker) { w.Spec.IdleTimeout = "" },
+		"recent":         func(w *v1beta1.Worker) { w.Status.LastActiveAt = "2026-05-12T10:15:00Z" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := &v1beta1.Worker{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}}
 			w.Spec.IdleTimeout = "15m"
 			w.Status.LastActiveAt = "2026-05-12T10:00:00Z"
+			w.Status.AgentStatus, w.Status.RunningTaskCount = "idle", new(int)
 			change(w)
 			c := AutoSleepController{
 				Client:    fake.NewClientBuilder().WithScheme(scheme).WithObjects(w).Build(),

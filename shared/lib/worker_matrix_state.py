@@ -15,6 +15,7 @@ import urllib.error
 from urllib.parse import quote, urlencode
 
 from runtime_control import GROUP_CONTROL_EVENT
+import worker_activity
 from task_recovery import Recovery, RecoveryConflict, RecoveryUnavailable
 
 
@@ -390,7 +391,7 @@ class WorkerMatrix:
         if snapshot["runtime"] != self.runtime:
             raise RecoveryConflict("Actual Worker Harness differs from this native adapter")
         try:
-            return self.recovery.request("POST", self._message_path(key), {
+            result = self.recovery.request("POST", self._message_path(key), {
                 "action": action, "instance_id": snapshot["instance_id"],
                 "process_id": self.recovery.process,
                 "generation": snapshot["execution"].get("generation", 0), "checkpoint": checkpoint,
@@ -405,8 +406,15 @@ class WorkerMatrix:
                         and all(actual.get(field) == snapshot["execution"].get(field)
                                 for field in ("generation", "instance_id", "process_id"))
                         and Recovery.checkpoint_committed(actual.get("checkpoint"), checkpoint)):
-                    return confirmed
-            raise
+                    result = confirmed
+                else:
+                    raise
+            else:
+                raise
+        done = action == "release" or result.get("recovery") == "done"
+        if action == "claim" or done:
+            worker_activity.record("message:" + key, not done)
+        return result
 
     def message_recovery_failed(self, key):
         """Report one dispatch failure without aborting the rest of the inbox."""

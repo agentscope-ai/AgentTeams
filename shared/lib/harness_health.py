@@ -150,7 +150,10 @@ if __name__ == "__main__":
     if os.getenv("AGENTTEAMS_AGENT_ROLE", os.getenv("AGENTTEAMS_WORKER_ROLE")) != "manager":
         import threading
         from autonomous_checks import AutonomousChecks, RUNTIMES
+        import worker_activity
+        checks = AutonomousChecks(args.runtime, args.member, parent, COMMAND, readiness)
+        if args.runtime in worker_activity.RUNTIMES:
+            threading.Thread(target=worker_activity.report, args=(checks,), daemon=True).start()
         if args.runtime in RUNTIMES:
-            checks = AutonomousChecks(args.runtime, args.member, parent, COMMAND, readiness)
             threading.Thread(target=checks.run, daemon=True).start()
     Reporter(args.runtime, args.member, parent).run()

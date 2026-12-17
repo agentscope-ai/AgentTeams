@@ -464,6 +464,7 @@ type WorkerStatus struct {
 	ContainerState             string `json:"containerState,omitempty"`
 	LastHeartbeat              string `json:"lastHeartbeat,omitempty"`
 	LastActiveAt               string `json:"lastActiveAt,omitempty"`
+	LastWakeAt                 string `json:"lastWakeAt,omitempty"` // Manual wake grace period, separate from session activity.
 	AutonomousChecksReportedAt string `json:"autonomousChecksReportedAt,omitempty"`
 	// AgentStatus is the worker runtime's task-level state self-reported by
 	// the worker heartbeat. Values: "idle" (no active tasks), "running"

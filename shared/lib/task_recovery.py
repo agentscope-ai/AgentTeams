@@ -16,6 +16,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import worker_activity
+
 
 class RecoveryConflict(ValueError):
     pass
@@ -86,6 +88,8 @@ class Recovery:
             {"action": "claim", "instance_id": snapshot["instance_id"], "process_id": self.process}, entry["etag"])
         task = claimed['task']
         execution = task.get('execution') or {}
+        if (execution.get('checkpoint') or {}).get("delivery") != "delivered":
+            worker_activity.record("task:" + entry["task"]["task_id"], True)
         operation = (execution.get('checkpoint') or {}).get('operation') or {}
         if execution.get('state') == 'needs_verification' and operation.get('state') == 'started':
             from native_tool_returns import load
@@ -115,7 +119,7 @@ class Recovery:
             if expected_digest is not None and self.digest(execution.get('checkpoint')) != expected_digest:
                 raise RecoveryConflict('Native tool checkpoint changed before commit')
             try:
-                return self.request("POST", self.task_path(task_id, team),
+                result = self.request("POST", self.task_path(task_id, team),
                     {"action": "release" if release else "checkpoint", "instance_id": snapshot["instance_id"],
                      "process_id": self.process, "checkpoint": checkpoint}, entry["etag"])
             except MetadataConflict:
@@ -123,6 +127,7 @@ class Recovery:
                     raise
                 # No tool is repeated. Merge only after rechecking the same
                 # generation, owner and unchanged original checkpoint.
+                continue
             except RecoveryUnavailable:
                 # The conditional write may have committed before its response
                 # was lost. Confirm that exact checkpoint without replaying it.
@@ -135,8 +140,14 @@ class Recovery:
                             and all(actual.get(key) == expected_identity.get(key)
                                     for key in ("generation", "instance_id", "process_id"))
                             and self.checkpoint_committed(actual.get("checkpoint"), checkpoint)):
-                        return {**saved, "execution": actual, "idempotent_hit": True}
-                raise
+                        result = {**saved, "execution": actual, "idempotent_hit": True}
+                    else:
+                        raise
+                else:
+                    raise
+            if release or checkpoint.get("delivery") == "delivered":
+                worker_activity.record("task:" + task_id, False)
+            return result
 
     @staticmethod
     def checkpoint_committed(actual, proposed):

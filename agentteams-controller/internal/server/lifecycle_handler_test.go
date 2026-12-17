@@ -146,7 +146,7 @@ func TestLifecycleWakeSetsRunningPhase(t *testing.T) {
 	if updated.Spec.DesiredState() != "Running" {
 		t.Fatalf("expected spec.state Running, got %q", updated.Spec.DesiredState())
 	}
-	if updated.Status.LastActiveAt == "" {
+	if updated.Status.LastActiveAt != "" || updated.Status.LastWakeAt == "" {
 		t.Fatal("manual wake must restart the idle timer")
 	}
 	if backendStub.startCalls != 0 {

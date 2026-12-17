@@ -504,6 +504,9 @@ spec:
                   format: date-time
                 autonomousChecksReportedAt:
                   type: string
+                lastWakeAt:
+                  type: string
+                  format: date-time
                 lastActiveAt:
                   type: string
                   format: date-time

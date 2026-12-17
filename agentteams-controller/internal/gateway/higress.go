@@ -143,7 +143,7 @@ func (c *HigressClient) ChangeAdminPassword(ctx context.Context, old, next strin
 	c.mu.Lock()
 	c.cookies = nil
 	c.mu.Unlock()
-	return nil
+	return c.VerifyAdminPassword(ctx, next)
 }
 
 func (c *HigressClient) loginForPasswordChange(ctx context.Context, password string) error {

@@ -178,10 +178,17 @@ func (r *AdminPasswordRotation) Rotate(ctx context.Context, old, next string) er
 		if state.Revision != "" && samePassword(state.Current, next) {
 			return nil
 		}
-		for _, provider := range []AdminPasswordProvider{r.Matrix, r.Higress} {
-			if err := provider.VerifyAdminPassword(ctx, old); err != nil {
+		// A persisted credential was verified at initialization. Matrix checks
+		// the old password again as part of the authenticated change itself.
+		if secret == nil {
+			if err := r.Matrix.VerifyAdminPassword(ctx, old); err != nil {
 				return err
 			}
+		} else if !samePassword(state.Current, old) {
+			return ErrInvalidAdminPassword
+		}
+		if err := r.Higress.VerifyAdminPassword(ctx, old); err != nil {
+			return err
 		}
 		state.Current, state.Pending = old, next
 	}
@@ -216,11 +223,16 @@ func (r *AdminPasswordRotation) Rotate(ctx context.Context, old, next string) er
 			continue
 		}
 		// A timed-out provider may already have applied the previous request.
-		if !retrying || step.provider.VerifyAdminPassword(ctx, next) != nil {
-			if err := step.provider.ChangeAdminPassword(ctx, old, next); err != nil {
+		needsChange := true
+		if retrying {
+			err := step.provider.VerifyAdminPassword(ctx, next)
+			if err != nil && !errors.Is(err, ErrInvalidAdminPassword) {
 				return fmt.Errorf("%s: %w", step.name, ErrAdminPasswordPending)
 			}
-			if err := step.provider.VerifyAdminPassword(ctx, next); err != nil {
+			needsChange = err != nil
+		}
+		if needsChange {
+			if err := step.provider.ChangeAdminPassword(ctx, old, next); err != nil {
 				return fmt.Errorf("%s: %w", step.name, ErrAdminPasswordPending)
 			}
 		}

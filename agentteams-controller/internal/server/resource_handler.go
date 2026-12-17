@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -49,6 +50,11 @@ type ResourceHandler struct {
 	// registry). Nil in embedded mode without MinIO: the affected endpoints
 	// then report the shared half as unavailable instead of failing.
 	oss oss.StorageClient
+
+	// remeReplayer wires new DSH workers to their platform ReMe agent
+	// endpoint at creation time (doc 10 §5.3); nil when the deployment
+	// has no service URL + internal token + object store.
+	remeReplayer *ReMeReplayer
 
 	defaultWorkerRuntime  string
 	defaultManagerRuntime string
@@ -263,6 +269,17 @@ func (h *ResourceHandler) CreateWorker(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.stampControllerLabel(&worker.ObjectMeta)
+
+	// ReMe replay injection (doc 10 §5.3): merge the reme-memory loader
+	// entry into the worker's durable profile-patch object BEFORE the
+	// container is created, so the DSH entrypoint hydration picks it up
+	// on first start and every later recreation replays it. Strictly
+	// best-effort: a ReMe/service outage never blocks worker creation.
+	if h.remeReplayer != nil {
+		if err := h.remeReplayer.EnsureWiring(r.Context(), req.Name, worker.Spec.Runtime); err != nil {
+			log.Printf("[reme-replay] worker %s: %v", req.Name, err)
+		}
+	}
 
 	if err := h.client.Create(r.Context(), worker); err != nil {
 		writeK8sError(w, "create worker", err)

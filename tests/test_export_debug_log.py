@@ -12,6 +12,31 @@ exporter = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(exporter)
 
 
+class RoomMessageExportTests(unittest.TestCase):
+    @patch.object(exporter, 'matrix_api')
+    def test_empty_page_with_end_continues_until_time_boundary(self, api):
+        recent = {'origin_server_ts': 2000}
+        boundary = {'origin_server_ts': 1000}
+        api.side_effect = [
+            {'chunk': [recent], 'end': 'first'},
+            {'chunk': [], 'end': 'second'},
+            {'chunk': [boundary, {'origin_server_ts': 999}], 'end': 'older'},
+        ]
+        messages = exporter.fetch_room_messages('host', 'token', '!room:hs', 1000)
+        self.assertEqual(messages, [boundary, recent])
+        self.assertEqual([call.args[3].get('from') for call in api.call_args_list],
+                         [None, 'first', 'second'])
+
+    @patch.object(exporter, 'matrix_api')
+    def test_empty_pages_stop_on_missing_or_repeated_token(self, api):
+        for last_page in [{'chunk': []}, {'chunk': [], 'end': 'same'}]:
+            with self.subTest(last_page=last_page):
+                api.reset_mock()
+                api.side_effect = [{'chunk': [], 'end': 'same'}, last_page]
+                self.assertEqual(exporter.fetch_room_messages('host', 'token', '!room:hs', 0), [])
+                self.assertEqual(api.call_count, 2)
+
+
 class SessionExportTests(unittest.TestCase):
     def test_detects_qwenpaw_worker_sessions(self):
         directory = '/root/agentteams-fs/agents/alice/.qwenpaw/workspaces/default/sessions'

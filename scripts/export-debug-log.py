@@ -291,11 +291,9 @@ def fetch_room_messages(homeserver: str, token: str, room_id: str, since_ts: int
         if from_token:
             params["from"] = from_token
         data = matrix_api(homeserver, token, f"rooms/{encoded}/messages", params)
-        chunk = data.get("chunk", [])
-        if not chunk:
-            break
+        # Matrix can return an empty page with an "end" token for more events.
         hit_boundary = False
-        for event in chunk:
+        for event in data.get("chunk") or []:
             if event.get("origin_server_ts", 0) < since_ts:
                 hit_boundary = True
                 break

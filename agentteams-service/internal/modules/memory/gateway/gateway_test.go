@@ -745,3 +745,45 @@ func setActorHeaders(req *http.Request, actor Actor) {
 	req.Header.Set("X-Atf-Issued-At", strconv.FormatInt(c.IssuedAt, 10))
 	req.Header.Set("X-Atf-Signature", task.Sign(testSecret, c))
 }
+
+func TestActorPolicyExternalAssistantOwnerAnchors(t *testing.T) {
+	ext := Actor{
+		Type: "external", ID: "e2e-secretary-qp002", OwnerHuman: "admin",
+		Team: "deepteam", Teams: []string{"deepteam", "dsh-lab"},
+	}
+	cases := []struct {
+		kind memory.Kind
+		id   string
+		want bool
+	}{
+		{memory.KindHuman, "admin", true},
+		{memory.KindHuman, "other", false},
+		{memory.KindTeam, "deepteam", true},
+		{memory.KindTeam, "dsh-lab", true},
+		{memory.KindTeam, "other", false},
+		{memory.KindAgent, "admin", false},
+		{memory.KindProject, "p1", false},
+	}
+	for _, tc := range cases {
+		if got := ext.Allowed(tc.kind, tc.id); got != tc.want {
+			t.Fatalf("Allowed(%s,%s) = %v, want %v", tc.kind, tc.id, got, tc.want)
+		}
+	}
+	anchors, all := ext.AuthorizedAnchors()
+	if all {
+		t.Fatal("external assistant must not get the L1 inventory")
+	}
+	found := map[string]bool{}
+	for _, a := range anchors {
+		found[string(a.Kind)+":"+a.ID] = true
+	}
+	for _, want := range []string{"human:admin", "team:deepteam", "team:dsh-lab"} {
+		if !found[want] {
+			t.Fatalf("authorized anchors missing %s (got %v)", want, found)
+		}
+	}
+	worker := Actor{Type: "external", ID: "e2e-worker-1217", Teams: []string{"deepteam"}}
+	if worker.Allowed(memory.KindTeam, "deepteam") {
+		t.Fatal("external worker without an owner must not inherit owner anchors")
+	}
+}

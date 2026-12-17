@@ -33,6 +33,7 @@ type WorkspaceObject struct {
 // WorkspaceObjectStore is the object-storage seam the syncer writes into.
 type WorkspaceObjectStore interface {
 	ListObjects(ctx context.Context, prefix string) ([]WorkspaceObject, error)
+	GetObject(ctx context.Context, key string) ([]byte, error)
 	PutObject(ctx context.Context, key string, content []byte) error
 }
 
@@ -151,4 +152,90 @@ func (s *WorkspaceSyncer) syncAgent(ctx context.Context, cfg *AgentConfig) (int,
 		s.Log.Info("reme: workspace synced", "agent", cfg.AgentID, "uploaded", uploaded)
 	}
 	return uploaded, nil
+}
+
+// Hydrate restores an EMPTY local workspace from the object store (doc 10 §7
+// pull): memory/ + digest/ markdown is downloaded only when the local
+// workspace holds no markdown at all. Existing local content always wins — a
+// pull must never overwrite a running agent's workspace. When objects were
+// restored, the pulled generation (the row's s3_generation) is recorded in
+// s3_pull_gen.
+func (s *WorkspaceSyncer) Hydrate(ctx context.Context, cfg *AgentConfig) (int, error) {
+	if s.Objects == nil {
+		return 0, errors.New("reme: workspace hydration not configured")
+	}
+	ws := strings.TrimSpace(cfg.WorkspaceDir)
+	if ws == "" {
+		return 0, errors.New("empty workspace dir")
+	}
+	if hasLocalAgentMarkdown(ws) {
+		return 0, nil
+	}
+	agentPrefix := s.KeyPrefix + "agents/" + cfg.AgentID + "/"
+	objects, err := s.Objects.ListObjects(ctx, agentPrefix)
+	if err != nil {
+		return 0, fmt.Errorf("list remote: %w", err)
+	}
+	root := filepath.Clean(ws)
+	restored := 0
+	for _, o := range objects {
+		rel, ok := strings.CutPrefix(o.Key, agentPrefix)
+		if !ok || !isAgentMarkdownPath(rel) {
+			continue
+		}
+		dest := filepath.Join(root, filepath.FromSlash(rel))
+		// Defense in depth: keys come from object storage; never write outside
+		// the workspace.
+		if !strings.HasPrefix(dest, root+string(os.PathSeparator)) {
+			continue
+		}
+		content, err := s.Objects.GetObject(ctx, o.Key)
+		if err != nil {
+			return restored, fmt.Errorf("get %s: %w", o.Key, err)
+		}
+		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+			return restored, err
+		}
+		if err := os.WriteFile(dest, content, 0o644); err != nil {
+			return restored, err
+		}
+		restored++
+	}
+	if restored > 0 && s.Store != nil {
+		if err := s.Store.SetPullGeneration(ctx, cfg.AgentID, cfg.S3Generation); err != nil {
+			s.Log.Warn("reme: workspace hydration generation update failed", "agent", cfg.AgentID, "error", err)
+		}
+	}
+	return restored, nil
+}
+
+// isAgentMarkdownPath reports whether an object-store-relative path is one of
+// the KB-visible agent memory files: memory/ or digest/ markdown.
+func isAgentMarkdownPath(rel string) bool {
+	if !strings.HasSuffix(strings.ToLower(rel), ".md") {
+		return false
+	}
+	return strings.HasPrefix(rel, "memory/") || strings.HasPrefix(rel, "digest/")
+}
+
+// hasLocalAgentMarkdown reports whether the workspace already holds any
+// memory/digest markdown (in which case hydration must not overwrite it).
+func hasLocalAgentMarkdown(ws string) bool {
+	for _, dir := range []string{"memory", "digest"} {
+		found := false
+		_ = filepath.WalkDir(filepath.Join(ws, dir), func(_ string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if !d.IsDir() && strings.HasSuffix(strings.ToLower(d.Name()), ".md") {
+				found = true
+				return fs.SkipAll
+			}
+			return nil
+		})
+		if found {
+			return true
+		}
+	}
+	return false
 }

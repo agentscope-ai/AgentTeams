@@ -61,6 +61,19 @@ func (Policy) CanRead(caller *identity.Identity, info ScopeInfo) bool {
 		}
 	case identity.RoleWorker:
 		return info.Kind == ScopeAgent && workerOwnsScope(caller, info)
+	case identity.RoleExternalAgent:
+		// Owner-bound external assistants read the owner's anchors online,
+		// read-only (Phase 1): own human scope + the owner's team/project
+		// scope membership. No agent scope, no writes, no reindex.
+		if caller.OwnerHuman == "" {
+			return false
+		}
+		owner := *caller
+		owner.Role = identity.RoleHuman
+		owner.Username = caller.OwnerHuman
+		owner.MatrixUserID = ""
+		owner.AccessibleWorkers = nil
+		return Policy{}.CanRead(&owner, info)
 	default:
 		return false
 	}

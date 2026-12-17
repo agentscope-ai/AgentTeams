@@ -12,9 +12,15 @@ type passwordProvider struct {
 	password string
 	fail     bool
 	changes  int
+	probes   int
+	probeErr error
 }
 
 func (p *passwordProvider) VerifyAdminPassword(_ context.Context, password string) error {
+	p.probes++
+	if p.probeErr != nil {
+		return p.probeErr
+	}
 	if password != p.password {
 		return ErrInvalidAdminPassword
 	}
@@ -28,6 +34,48 @@ func (p *passwordProvider) ChangeAdminPassword(_ context.Context, old, next stri
 	p.password = next
 	p.changes++
 	return nil
+}
+
+func TestRotationDoesNotOpenExtraMatrixSessions(t *testing.T) {
+	ctx := t.Context()
+	store := &AdminPasswordStore{Secrets: fake.NewSimpleClientset().CoreV1().Secrets("default"), Name: "admin-credentials", Initial: "old-password"}
+	matrix := &passwordProvider{password: "old-password"}
+	higress := &passwordProvider{password: "old-password"}
+	rotation := &AdminPasswordRotation{Store: store, Matrix: matrix, Higress: higress}
+	if err := rotation.Initialize(ctx); err != nil {
+		t.Fatal(err)
+	}
+	matrix.probes = 0
+	if err := rotation.Rotate(ctx, "old-password", "new-password"); err != nil {
+		t.Fatal(err)
+	}
+	if matrix.probes != 0 || matrix.changes != 1 || higress.password != "new-password" {
+		t.Fatalf("Matrix probes=%d changes=%d, expected a single authenticated change", matrix.probes, matrix.changes)
+	}
+}
+
+func TestRotationResumesAfterMatrixResponseLost(t *testing.T) {
+	ctx := t.Context()
+	store := &AdminPasswordStore{Secrets: fake.NewSimpleClientset().CoreV1().Secrets("default"), Name: "admin-credentials"}
+	if _, err := store.save(ctx, nil, adminPasswordState{Current: "old-password", Pending: "new-password"}); err != nil {
+		t.Fatal(err)
+	}
+	matrix := &passwordProvider{password: "new-password", probeErr: errors.New("HTTP 429")}
+	higress := &passwordProvider{password: "old-password"}
+	rotation := &AdminPasswordRotation{Store: store, Matrix: matrix, Higress: higress}
+	if err := rotation.Rotate(ctx, "old-password", "new-password"); !errors.Is(err, ErrAdminPasswordPending) {
+		t.Fatalf("expected recoverable rate limit, got %v", err)
+	}
+	if matrix.changes != 0 || higress.changes != 0 {
+		t.Fatal("a rate limit must not trigger another password change")
+	}
+	matrix.probeErr = nil
+	if err := rotation.Rotate(ctx, "old-password", "new-password"); err != nil {
+		t.Fatal(err)
+	}
+	if matrix.changes != 0 || higress.changes != 1 {
+		t.Fatal("retry should change only the outstanding Higress password")
+	}
 }
 
 func TestAdminPasswordRotationResumesAfterPartialFailure(t *testing.T) {

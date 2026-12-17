@@ -68,6 +68,11 @@ type Config struct {
 	// ServiceURL is the agentteams-service root used for observation
 	// writeback. Empty disables the status pusher.
 	ServiceURL string
+	// ReMeAutoProvision makes worker creation provision a platform ReMe
+	// agent row for DSH workers that have none (doc 10 §5.3). Default
+	// false: only agents explicitly declared "this agent uses central
+	// ReMe" (an existing row) get wired.
+	ReMeAutoProvision bool
 
 	// UnifiedEntryEnabled turns on the single-entry front door: the
 	// controller registers /api (data+execution plane) and /dashboard on the
@@ -431,6 +436,8 @@ func LoadConfig() *Config {
 
 		InternalToken: os.Getenv("AGENTTEAMS_INTERNAL_TOKEN"),
 		ServiceURL:    os.Getenv("AGENTTEAMS_SERVICE_URL"),
+
+		ReMeAutoProvision: envBoolDefault("AGENTTEAMS_CONTROLLER_REME_AUTO_PROVISION", false),
 
 		UnifiedEntryEnabled: envBool("AGENTTEAMS_UNIFIED_ENTRY_ENABLED"),
 		EntryInternalURL:    os.Getenv("AGENTTEAMS_ENTRY_INTERNAL_URL"),

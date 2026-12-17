@@ -616,6 +616,15 @@ func (e *ACLEvaluator) AuthorizeTask(ctx context.Context, t *Task, c Caller, wri
 // "scope"; the system actor reports "system". Hidden/forbidden errors match
 // AuthorizeTask.
 func (e *ACLEvaluator) authorizeTaskWriteRole(ctx context.Context, t *Task, c Caller) (string, error) {
+	// A Leader may execute its own self-related task (start, submit, block,
+	// renew) without a project ACL grant; review/acceptance still goes
+	// through the role gate above.
+	if isTeamLeaderActor(c) && taskRelatedToActor(t, c.ActorType, c.ActorID) {
+		if c.IsAdmin() {
+			return "system", nil
+		}
+		return "contributor", nil
+	}
 	if t.ProjectUID != "" {
 		acl, err := e.Store.LoadProjectACL(ctx, t.ProjectUID)
 		if err != nil {

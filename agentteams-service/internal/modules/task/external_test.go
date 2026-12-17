@@ -53,6 +53,16 @@ func TestExternalCanExecuteTask(t *testing.T) {
 	}
 }
 
+func TestTaskRelatedToLeaderAssignedMain(t *testing.T) {
+	main := &Task{AssigneeID: "@deepworker:matrix-local.agentteams.io:20080", AssigneeType: "worker"}
+	if !taskRelatedToActor(main, "leader", "deepworker") {
+		t.Fatal("leader must be related to a task assigned to its worker identity")
+	}
+	if taskRelatedToActor(main, "leader", "other-worker") {
+		t.Fatal("another leader must not be related")
+	}
+}
+
 func TestTaskAssignedByLeaderRelation(t *testing.T) {
 	assigned := &Task{
 		AssigneeType: "external", AssigneeID: "assistant",

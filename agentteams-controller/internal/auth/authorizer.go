@@ -109,10 +109,12 @@ func (a *Authorizer) authorizeTaskForge(caller *CallerIdentity, req AuthzRequest
 				return a.requireSameTeam(caller, req)
 			}
 		case RoleExternalAgent:
-			// Delegated assistant: read its owner's task scope, create tasks
-			// and report progress/submit via the same Team/Task protocol. It
-			// deliberately cannot approve/review (ActionTaskApprove), delete
-			// (restore), or touch checkpoints beyond read.
+			// Both external roles (owner-bound assistant and team-owned
+			// worker) share this execution matrix: read their effective team
+			// task scope, create tasks and report progress/submit via the same
+			// Team/Task protocol. Neither can approve/review
+			// (ActionTaskApprove), delete (restore), or touch checkpoints
+			// beyond read. The role-specific scope is in caller.Teams.
 			switch req.Action {
 			case ActionGet, ActionList, ActionCreate, ActionUpdate:
 				return a.requireSameTeam(caller, req)
@@ -179,12 +181,16 @@ func (a *Authorizer) Authorize(caller *CallerIdentity, req AuthzRequest) error {
 	}
 }
 
-// authorizeExternalAgent is the explicit least-privilege matrix for an
-// owner-bound assistant agent. It may READ the owner's teams/projects/tasks
-// (handlers filter each list/get by caller.Teams, exactly like L2 humans) and
-// use TaskForge's task actions (handled in authorizeTaskForge). Everything
-// else — owner/admin actions, member and credential management, approvals,
-// team admin, and every other team — is denied by default.
+// authorizeExternalAgent is the explicit least-privilege matrix shared by both
+// external roles (owner-bound assistant and team-owned worker). The roles
+// differ in how caller.Teams is resolved and who may assign them
+// (authenticator / externalAgentAssignableBy / TeamReconciler); their hard
+// limits are identical. An external agent may READ the teams/projects/tasks in
+// its effective scope (handlers filter each list/get by caller.Teams, exactly
+// like L2 humans) and use TaskForge's execution actions (handled in
+// authorizeTaskForge). Everything else — owner/admin actions, member and
+// credential management, approvals, team admin, and every other team — is
+// denied by default.
 func (a *Authorizer) authorizeExternalAgent(caller *CallerIdentity, req AuthzRequest) error {
 	switch req.ResourceKind {
 	case "status":

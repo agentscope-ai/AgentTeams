@@ -755,7 +755,14 @@ func (s *Store) ListProjectsForCaller(ctx context.Context, c Caller, ownerScope,
 	}
 	q := "SELECT " + projectColumns + " FROM projects WHERE ("
 	args := []any{}
-	if ids := s.expandHumanAliases(ctx, []string{c.ActorID}); len(ids) > 0 {
+	memberPrincipals := []string{c.ActorID}
+	if c.IsExternal() && c.OwnerHumanID != "" {
+		// An assistant external agent's project visibility follows the
+		// signed owner: include the owner's direct project_members rows too
+		// (the signed team set already carries the owner's team scope).
+		memberPrincipals = append(memberPrincipals, c.OwnerHumanID)
+	}
+	if ids := s.expandHumanAliases(ctx, memberPrincipals); len(ids) > 0 {
 		if len(ids) == 1 {
 			q += "EXISTS (SELECT 1 FROM project_members m WHERE m.project_uid = projects.project_uid AND m.principal_uid = ?)"
 		} else {

@@ -95,21 +95,19 @@ func teamHasExternalAgent(ctx context.Context, reader client.Reader, namespace s
 	return false, nil
 }
 
-// externalAgentAssignableBy enforces the decided assignment authority:
-// only the owner Human H (direct assignment) or a Team Leader of a team H
-// currently belongs to (within the delegated scope) may assign or instruct
-// this external agent. External agents themselves, other teams' leaders,
-// unrelated humans and other admins are denied. The agent must be bound and
-// the target team must be in its effective owner-team scope.
+// externalAgentAssignableBy enforces the role-specific assignment authority.
+// For an assistant (the owner's secretary) only the owner Human H (direct
+// assignment) or a Team Leader of a team H currently belongs to (within the
+// delegated scope) may assign or instruct it. A worker is assigned by the
+// Leader of its own Team under the normal team rules; ownerHuman never grants
+// assignment authority over a worker. External agents themselves, unrelated
+// humans/leaders and other admins are denied. The agent must be bound and the
+// target team must be in its effective team scope.
 func externalAgentAssignableBy(ctx context.Context, reader client.Reader, namespace string, caller *authpkg.CallerIdentity, team string, agent *v1beta1.ExternalAgent) bool {
 	if caller == nil || agent == nil || caller.Role == authpkg.RoleExternalAgent {
 		return false
 	}
 	if !externalAgentBound(agent, time.Now()) {
-		return false
-	}
-	owner := strings.TrimSpace(agent.Spec.OwnerHuman)
-	if owner == "" {
 		return false
 	}
 	effective, err := authpkg.ExternalAgentTeamScope(ctx, reader, namespace, agent)
@@ -126,6 +124,25 @@ func externalAgentAssignableBy(ctx context.Context, reader client.Reader, namesp
 				return true
 			}
 		}
+		return false
+	}
+	if agent.Spec.EffectiveRole() == v1beta1.ExternalAgentRoleWorker {
+		// A worker follows the team's normal assignment rules: only the
+		// Leader of the worker's own Team may assign it.
+		if caller.Role != authpkg.RoleTeamLeader {
+			return false
+		}
+		leaderTeam := strings.TrimSpace(caller.Team)
+		if leaderTeam == "" {
+			return false
+		}
+		if strings.TrimSpace(team) != "" && strings.TrimSpace(team) != leaderTeam {
+			return false
+		}
+		return teamAllowed(leaderTeam)
+	}
+	owner := strings.TrimSpace(agent.Spec.OwnerHuman)
+	if owner == "" {
 		return false
 	}
 	// The owner Human's direct assignment. L1 owners authenticate as admin
@@ -151,10 +168,12 @@ func externalAgentAssignableBy(ctx context.Context, reader client.Reader, namesp
 	return false
 }
 
-// externalAgentsForTeam returns every ExternalAgent whose owner Human
-// belongs to this team (intersected with delegatedTeams). Team.spec.
-// externalAgentMembers is only an optional display/roster hint and never
-// gates this result.
+// externalAgentsForTeam returns every ExternalAgent whose effective team
+// scope contains this team: assistants whose owner Human currently belongs
+// to it (intersected with delegatedTeams; the Team roster is optional for
+// them), plus workers whose authoritative spec.team is this Team and whose
+// roster entry is valid. Team.spec.externalAgentMembers is authoritative for
+// workers and optional/display-only for assistants.
 func externalAgentsForTeam(ctx context.Context, reader client.Reader, namespace, teamName string) ([]v1beta1.ExternalAgent, error) {
 	if reader == nil || strings.TrimSpace(teamName) == "" {
 		return nil, nil

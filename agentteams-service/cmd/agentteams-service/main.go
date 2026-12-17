@@ -834,6 +834,8 @@ func run(args []string) int {
 			// shared bearer, timestamp and request id, not HMAC claims).
 			api.Mount("GET "+task.ProjectRoomInvitesPath,
 				internalAuth((&task.ProjectRoomInvitesHandler{Store: taskStore}).ListHTTP()))
+			api.Mount("GET "+task.ProjectRoomAccessPath,
+				internalAuth((&task.ProjectRoomAccessHandler{Store: taskStore}).ListHTTP()))
 			if pools.Ops != nil {
 				notifyHandler := &notify.Handler{Store: &notify.Store{DB: pools.Ops}, Log: lg.With("component", "notify")}
 				notifyHandler.RegisterAt(internalMux, "/internal/v1")

@@ -695,52 +695,61 @@ func (r *TeamReconciler) resolveExternalAgentMembers(ctx context.Context, t *v1b
 			return nil, fmt.Errorf("ExternalAgent %q is revoked", name)
 		}
 
-		owner := strings.TrimSpace(agent.Spec.OwnerHuman)
-		if owner == "" {
-			return nil, fmt.Errorf("ExternalAgent %q has no ownerHuman binding", name)
+		role := agent.Spec.EffectiveRole()
+		if refRole := strings.TrimSpace(ref.Role); refRole != "" && refRole != role {
+			return nil, fmt.Errorf("ExternalAgent %q role %q does not match team roster role %q", name, role, refRole)
 		}
-		var human v1beta1.Human
-		if err := r.Get(ctx, client.ObjectKey{Name: owner, Namespace: t.Namespace}, &human); err != nil {
-			if client.IgnoreNotFound(err) == nil {
-				return nil, fmt.Errorf("ExternalAgent %q owner Human %q not found", name, owner)
+		switch role {
+		case v1beta1.ExternalAgentRoleWorker:
+			// A worker belongs to its authoritative Team (spec.team), must be
+			// listed in this Team's externalAgentMembers roster, and the Team
+			// must have a human anchor. Stale entries are skipped so the room
+			// reconciler below can kick the member (fail closed).
+			if strings.TrimSpace(agent.Spec.Team) != t.Name || !auth.TeamHasHuman(t) {
+				continue
 			}
-			return nil, fmt.Errorf("get ExternalAgent %q owner Human %q: %w", name, owner, err)
-		}
-		if !human.DeletionTimestamp.IsZero() {
-			return nil, fmt.Errorf("ExternalAgent %q owner Human %q is being deleted", name, owner)
-		}
-		if human.Spec.PermissionLevel != 1 && human.Spec.PermissionLevel != 2 {
-			return nil, fmt.Errorf("ExternalAgent %q owner Human %q has unsupported permissionLevel %d", name, owner, human.Spec.PermissionLevel)
-		}
-		// Team membership is optional, but explicit roster entries are only
-		// valid for an owner team: the owner Human must currently belong to
-		// this team (with delegatedTeams applied). spec.team is only a
-		// legacy display hint and never the authority source.
-		ownerTeams, err := auth.ExternalAgentTeamScope(ctx, r.Client, t.Namespace, &agent)
-		if err != nil {
-			return nil, fmt.Errorf("ExternalAgent %q owner team scope: %w", name, err)
-		}
-		ownerMember := false
-		for _, team := range ownerTeams {
-			if team == t.Name {
-				ownerMember = true
-				break
+		case v1beta1.ExternalAgentRoleAssistant:
+			owner := strings.TrimSpace(agent.Spec.OwnerHuman)
+			if owner == "" {
+				return nil, fmt.Errorf("ExternalAgent %q has no ownerHuman binding", name)
 			}
-		}
-		if !ownerMember {
-			// The optional roster entry is no longer backed by owner-team
-			// membership (owner lost the team or delegation narrowed). Skip
-			// it rather than failing the whole Team reconcile so the room
-			// reconciler below can kick the stale member (fail closed).
-			continue
-		}
-
-		role := strings.TrimSpace(ref.Role)
-		if role == "" {
-			role = agent.Spec.EffectiveRole()
-		}
-		if role != v1beta1.ExternalAgentRoleWorker && role != v1beta1.ExternalAgentRoleAssistant {
-			return nil, fmt.Errorf("ExternalAgent %q has invalid team role %q", name, role)
+			var human v1beta1.Human
+			if err := r.Get(ctx, client.ObjectKey{Name: owner, Namespace: t.Namespace}, &human); err != nil {
+				if client.IgnoreNotFound(err) == nil {
+					return nil, fmt.Errorf("ExternalAgent %q owner Human %q not found", name, owner)
+				}
+				return nil, fmt.Errorf("get ExternalAgent %q owner Human %q: %w", name, owner, err)
+			}
+			if !human.DeletionTimestamp.IsZero() {
+				return nil, fmt.Errorf("ExternalAgent %q owner Human %q is being deleted", name, owner)
+			}
+			if human.Spec.PermissionLevel != 1 && human.Spec.PermissionLevel != 2 {
+				return nil, fmt.Errorf("ExternalAgent %q owner Human %q has unsupported permissionLevel %d", name, owner, human.Spec.PermissionLevel)
+			}
+			// Team membership is optional for an assistant, but explicit
+			// roster entries are only valid for an owner team: the owner
+			// Human must currently belong to this team (with delegatedTeams
+			// applied). spec.team is only a legacy display hint.
+			ownerTeams, err := auth.ExternalAgentTeamScope(ctx, r.Client, t.Namespace, &agent)
+			if err != nil {
+				return nil, fmt.Errorf("ExternalAgent %q owner team scope: %w", name, err)
+			}
+			ownerMember := false
+			for _, team := range ownerTeams {
+				if team == t.Name {
+					ownerMember = true
+					break
+				}
+			}
+			if !ownerMember {
+				// The optional roster entry is no longer backed by owner-team
+				// membership (owner lost the team or delegation narrowed). Skip
+				// it rather than failing the whole Team reconcile so the room
+				// reconciler below can kick the stale member (fail closed).
+				continue
+			}
+		default:
+			return nil, fmt.Errorf("ExternalAgent %q has invalid role %q", name, role)
 		}
 
 		status := agent.Status.Status
@@ -764,9 +773,10 @@ func (r *TeamReconciler) resolveExternalAgentMembers(ctx context.Context, t *v1b
 		})
 	}
 
-	// Owner-derived membership: every bound/unbound ExternalAgent whose owner
+	// Owner-derived membership: every bound/unbound assistant whose owner
 	// Human belongs to this Team is visible/invited even when the optional
-	// Team.spec.externalAgentMembers roster does not list it. A removed
+	// Team.spec.externalAgentMembers roster does not list it. Workers are
+	// team-authoritative and only enter through the roster above. A removed
 	// owner-team entry disappears here and is kicked by the room reconciler
 	// below (fail closed).
 	var agents v1beta1.ExternalAgentList
@@ -780,6 +790,9 @@ func (r *TeamReconciler) resolveExternalAgentMembers(ctx context.Context, t *v1b
 			continue
 		}
 		if !agent.DeletionTimestamp.IsZero() || agent.Status.Status == v1beta1.ExternalAgentStatusRevoked {
+			continue
+		}
+		if agent.Spec.EffectiveRole() != v1beta1.ExternalAgentRoleAssistant {
 			continue
 		}
 		teams, err := auth.ExternalAgentTeamScope(ctx, r.Client, t.Namespace, &agent)
@@ -1777,19 +1790,26 @@ func (r *TeamReconciler) humanToTeamRequests(ctx context.Context, obj client.Obj
 }
 
 // externalAgentToTeamRequests maps an ExternalAgent event to the Teams whose
-// room/roster it affects: every team in the owner Human's current accessible
-// teams (delegated scope applied) plus any explicit Team that still lists it.
-// This makes unbind/revoke and owner team loss converge room membership even
-// when Team.spec.externalAgentMembers is empty.
+// room/roster it affects: for an assistant every team in the owner Human's
+// current accessible teams (delegated scope applied), for a worker its
+// authoritative spec.team, plus any Team that still lists it explicitly. This
+// makes unbind/revoke, team changes and owner team loss converge room
+// membership even when Team.spec.externalAgentMembers is empty.
 func (r *TeamReconciler) externalAgentToTeamRequests(ctx context.Context, obj client.Object) []reconcile.Request {
 	agent, ok := obj.(*v1beta1.ExternalAgent)
 	if !ok {
 		return nil
 	}
 	scope := map[string]struct{}{}
-	if teams, err := auth.ExternalAgentTeamScope(ctx, r.Client, agent.Namespace, agent); err == nil {
-		for _, team := range teams {
+	if agent.Spec.EffectiveRole() == v1beta1.ExternalAgentRoleWorker {
+		if team := strings.TrimSpace(agent.Spec.Team); team != "" {
 			scope[team] = struct{}{}
+		}
+	} else {
+		if teams, err := auth.ExternalAgentTeamScope(ctx, r.Client, agent.Namespace, agent); err == nil {
+			for _, team := range teams {
+				scope[team] = struct{}{}
+			}
 		}
 	}
 	var teamList v1beta1.TeamList

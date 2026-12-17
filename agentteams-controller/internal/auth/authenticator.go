@@ -70,17 +70,19 @@ type CallerIdentity struct {
 	ServiceAccountNamespace string // namespace parsed from TokenReview username
 	ServiceAccountName      string // service account parsed from TokenReview username
 
-	// OwnerHuman is the Human CR that owns an ExternalAgent identity. It is
-	// set only for RoleExternalAgent callers. Authority is never borrowed
-	// from the owner beyond the delegated team scope; on_behalf_of is for
-	// audit attribution only.
+	// OwnerHuman is the Human CR that owns an ExternalAgent secretary. It is
+	// set only for assistant external callers. Worker external callers have
+	// no owner-derived authority: their scope comes from their Team.
+	// Authority is never borrowed from the owner beyond the delegated team
+	// scope; on_behalf_of is for audit attribution only.
 	OwnerHuman string
 	// OnBehalfOf is the owner identity recorded in audit/attestation for a
 	// delegated caller. Empty for every non-delegated role.
 	OnBehalfOf string
-	// ExternalAgentRole is the ExternalAgent voice slot ("worker" or
-	// "assistant"). Both slots are worker-capable execution identities; the
-	// field is informational (display) and never grants human authority.
+	// ExternalAgentRole is the ExternalAgent role ("worker" or "assistant").
+	// Both roles are worker-capable execution identities; the role decides
+	// the authority source (assistant: owner, worker: team), never human
+	// authority.
 	ExternalAgentRole string
 }
 

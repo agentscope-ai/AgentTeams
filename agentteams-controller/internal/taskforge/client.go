@@ -84,6 +84,9 @@ func (c *Client) DoWithHeaders(ctx context.Context, cl Claims, method, path stri
 	if len(cl.Teams) > 0 {
 		req.Header.Set("X-Atf-Teams", strings.Join(cl.Teams, ","))
 	}
+	if cl.OwnerHuman != "" {
+		req.Header.Set("X-Atf-Owner-Human", cl.OwnerHuman)
+	}
 	if cl.Human {
 		req.Header.Set("X-Atf-Human", "1")
 	}

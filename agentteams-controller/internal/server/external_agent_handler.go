@@ -149,12 +149,10 @@ func (h *ExternalAgentHandler) CreateExternalAgent(w http.ResponseWriter, r *htt
 		writeExternalAgentError(w, http.StatusBadRequest, "name must be 1-32 chars of [a-z0-9-]")
 		return
 	}
+	req.Role = strings.TrimSpace(req.Role)
 	if req.Role == "" {
-		// Default to the worker-capable slot so the ordinary local QwenPaw
-		// flow can be assigned and execute tasks immediately. "assistant"
-		// remains the owner's secretary voice with the same worker-capable
-		// identity; it is never an approval/admin authority.
-		req.Role = v1beta1.ExternalAgentRoleWorker
+		writeExternalAgentError(w, http.StatusBadRequest, "role is required (worker or assistant)")
+		return
 	}
 	if req.Role != v1beta1.ExternalAgentRoleWorker && req.Role != v1beta1.ExternalAgentRoleAssistant {
 		writeExternalAgentError(w, http.StatusBadRequest, "role must be worker or assistant")
@@ -169,59 +167,109 @@ func (h *ExternalAgentHandler) CreateExternalAgent(w http.ResponseWriter, r *htt
 		return
 	}
 	req.OwnerHuman = strings.TrimSpace(req.OwnerHuman)
-	if req.OwnerHuman == "" {
-		writeExternalAgentError(w, http.StatusBadRequest, "ownerHuman is required")
-		return
-	}
-	var owner v1beta1.Human
-	if err := h.client.Get(r.Context(), types.NamespacedName{Name: req.OwnerHuman, Namespace: h.namespace}, &owner); err != nil {
-		if apierrors.IsNotFound(err) {
-			writeExternalAgentError(w, http.StatusBadRequest, "ownerHuman must reference an existing Human")
-			return
+	// validateOwner resolves and validates ownerHuman as an L1/L2 Human. It
+	// is required for an assistant and optional (registrant/audit metadata)
+	// for a worker.
+	validateOwner := func(required bool) (*v1beta1.Human, bool) {
+		if req.OwnerHuman == "" {
+			if required {
+				writeExternalAgentError(w, http.StatusBadRequest, "ownerHuman is required for role assistant")
+				return nil, false
+			}
+			return nil, true
 		}
-		logger.Error(err, "get external agent owner human", "owner", req.OwnerHuman)
-		writeExternalAgentError(w, http.StatusInternalServerError, "owner validation failed")
-		return
-	}
-	if !owner.DeletionTimestamp.IsZero() {
-		writeExternalAgentError(w, http.StatusBadRequest, "ownerHuman is being deleted")
-		return
-	}
-	if owner.Spec.PermissionLevel != 1 && owner.Spec.PermissionLevel != 2 {
-		writeExternalAgentError(w, http.StatusBadRequest, "ownerHuman must be an L1 admin or L2 team human")
-		return
-	}
-	if len(req.DelegatedTeams) > 64 {
-		writeExternalAgentError(w, http.StatusBadRequest, "delegatedTeams must contain at most 64 teams")
-		return
-	}
-	ownerTeams, err := authpkg.HumanAccessibleTeams(r.Context(), h.client, h.namespace, &owner)
-	if err != nil {
-		logger.Error(err, "resolve external agent owner team scope", "owner", req.OwnerHuman)
-		writeExternalAgentError(w, http.StatusInternalServerError, "owner scope validation failed")
-		return
-	}
-	ownerTeamSet := make(map[string]struct{}, len(ownerTeams))
-	for _, team := range ownerTeams {
-		ownerTeamSet[team] = struct{}{}
+		var owner v1beta1.Human
+		if err := h.client.Get(r.Context(), types.NamespacedName{Name: req.OwnerHuman, Namespace: h.namespace}, &owner); err != nil {
+			if apierrors.IsNotFound(err) {
+				writeExternalAgentError(w, http.StatusBadRequest, "ownerHuman must reference an existing Human")
+				return nil, false
+			}
+			logger.Error(err, "get external agent owner human", "owner", req.OwnerHuman)
+			writeExternalAgentError(w, http.StatusInternalServerError, "owner validation failed")
+			return nil, false
+		}
+		if !owner.DeletionTimestamp.IsZero() {
+			writeExternalAgentError(w, http.StatusBadRequest, "ownerHuman is being deleted")
+			return nil, false
+		}
+		if owner.Spec.PermissionLevel != 1 && owner.Spec.PermissionLevel != 2 {
+			writeExternalAgentError(w, http.StatusBadRequest, "ownerHuman must be an L1 admin or L2 team human")
+			return nil, false
+		}
+		return &owner, true
 	}
 	delegated := make([]string, 0, len(req.DelegatedTeams))
-	seenDelegated := make(map[string]struct{}, len(req.DelegatedTeams))
-	for _, team := range req.DelegatedTeams {
-		team = strings.TrimSpace(team)
-		if team == "" {
-			writeExternalAgentError(w, http.StatusBadRequest, "delegatedTeams entries must not be empty")
+	if req.Role == v1beta1.ExternalAgentRoleAssistant {
+		owner, ok := validateOwner(true)
+		if !ok {
 			return
 		}
-		if _, ok := ownerTeamSet[team]; !ok {
-			writeExternalAgentError(w, http.StatusBadRequest, "delegatedTeams must be a subset of the owner's accessible teams")
+		if len(req.DelegatedTeams) > 64 {
+			writeExternalAgentError(w, http.StatusBadRequest, "delegatedTeams must contain at most 64 teams")
 			return
 		}
-		if _, ok := seenDelegated[team]; ok {
-			continue
+		ownerTeams, err := authpkg.HumanAccessibleTeams(r.Context(), h.client, h.namespace, owner)
+		if err != nil {
+			logger.Error(err, "resolve external agent owner team scope", "owner", req.OwnerHuman)
+			writeExternalAgentError(w, http.StatusInternalServerError, "owner scope validation failed")
+			return
 		}
-		seenDelegated[team] = struct{}{}
-		delegated = append(delegated, team)
+		ownerTeamSet := make(map[string]struct{}, len(ownerTeams))
+		for _, team := range ownerTeams {
+			ownerTeamSet[team] = struct{}{}
+		}
+		seenDelegated := make(map[string]struct{}, len(req.DelegatedTeams))
+		for _, team := range req.DelegatedTeams {
+			team = strings.TrimSpace(team)
+			if team == "" {
+				writeExternalAgentError(w, http.StatusBadRequest, "delegatedTeams entries must not be empty")
+				return
+			}
+			if _, ok := ownerTeamSet[team]; !ok {
+				writeExternalAgentError(w, http.StatusBadRequest, "delegatedTeams must be a subset of the owner's accessible teams")
+				return
+			}
+			if _, ok := seenDelegated[team]; ok {
+				continue
+			}
+			seenDelegated[team] = struct{}{}
+			delegated = append(delegated, team)
+		}
+	} else {
+		// A worker belongs to a Team, not to ownerHuman. The Team must be a
+		// "team with a person" (admin or humanMembers) and must list the
+		// worker in its authoritative externalAgentMembers roster.
+		if req.Team == "" {
+			writeExternalAgentError(w, http.StatusBadRequest, "team is required for role worker")
+			return
+		}
+		var team v1beta1.Team
+		if err := h.client.Get(r.Context(), types.NamespacedName{Name: req.Team, Namespace: h.namespace}, &team); err != nil {
+			if apierrors.IsNotFound(err) {
+				writeExternalAgentError(w, http.StatusBadRequest, "team must reference an existing Team")
+				return
+			}
+			logger.Error(err, "get external worker team", "team", req.Team)
+			writeExternalAgentError(w, http.StatusInternalServerError, "team validation failed")
+			return
+		}
+		if !team.DeletionTimestamp.IsZero() {
+			writeExternalAgentError(w, http.StatusBadRequest, "team is being deleted")
+			return
+		}
+		if !authpkg.TeamHasHuman(&team) {
+			writeExternalAgentError(w, http.StatusBadRequest, "team must have a human admin or humanMembers")
+			return
+		}
+		if !authpkg.TeamHasExternalAgent(&team, req.Name) {
+			writeExternalAgentError(w, http.StatusBadRequest, "worker must be listed in the team's externalAgentMembers roster")
+			return
+		}
+		// ownerHuman is optional registrant metadata for a worker; delegatedTeams
+		// never narrows or expands a worker's team scope and is not stored.
+		if _, ok := validateOwner(false); !ok {
+			return
+		}
 	}
 
 	obj := &v1beta1.ExternalAgent{
@@ -640,10 +688,11 @@ func (h *ExternalAgentHandler) ExchangeJoin(w http.ResponseWriter, r *http.Reque
 	}
 
 	rooms := []string{}
-	// Team membership is optional and spec.team is only a legacy display
-	// hint. The authoritative room set is every team the owner Human
-	// currently belongs to, narrowed by delegatedTeams. Invite the agent,
-	// then join with its own access token (team rooms are invite-only).
+	// The authoritative room set is role-derived: for an assistant, every
+	// team the owner Human currently belongs to (narrowed by delegatedTeams);
+	// for a worker, its authoritative Team (roster and human anchor
+	// validated). Invite the agent, then join with its own access token
+	// (team rooms are invite-only).
 	teamNames, scopeErr := authpkg.ExternalAgentTeamScope(ctx, h.client, h.namespace, claimed)
 	if scopeErr != nil {
 		logger.Info("external agent owner team scope unavailable; no team rooms joined", "agent", claimed.Name, "err", scopeErr)

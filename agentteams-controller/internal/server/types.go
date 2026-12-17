@@ -220,6 +220,7 @@ type WorkerSpecView struct {
 	State                        string            `json:"state,omitempty"`
 	Model                        string            `json:"model,omitempty"`
 	SubagentModel                string            `json:"subagentModel,omitempty"`
+	ApprovalMode                 string            `json:"approvalMode,omitempty"`
 	LlmStreamFirstContentTimeout string            `json:"llmStreamFirstContentTimeout,omitempty"`
 	LlmStreamIdleTimeout         string            `json:"llmStreamIdleTimeout,omitempty"`
 	LlmMaxRetries                string            `json:"llmMaxRetries,omitempty"`
@@ -283,6 +284,7 @@ type WorkerSpecStatusView struct {
 	State                        string            `json:"state,omitempty"`
 	Model                        string            `json:"model,omitempty"`
 	SubagentModel                string            `json:"subagentModel,omitempty"`
+	ApprovalMode                 string            `json:"approvalMode,omitempty"`
 	LlmStreamFirstContentTimeout string            `json:"llmStreamFirstContentTimeout,omitempty"`
 	LlmStreamIdleTimeout         string            `json:"llmStreamIdleTimeout,omitempty"`
 	LlmMaxRetries                string            `json:"llmMaxRetries,omitempty"`
@@ -329,6 +331,7 @@ func (r WorkerResponse) SpecView() WorkerSpecView {
 		State:                        r.State,
 		Model:                        r.Model,
 		SubagentModel:                r.SubagentModel,
+		ApprovalMode:                 r.ApprovalMode,
 		LlmStreamFirstContentTimeout: r.LlmStreamFirstContentTimeout,
 		LlmStreamIdleTimeout:         r.LlmStreamIdleTimeout,
 		LlmMaxRetries:                r.LlmMaxRetries,
@@ -395,6 +398,7 @@ func (r WorkerResponse) SpecStatusView() WorkerSpecStatusView {
 		State:                        r.State,
 		Model:                        r.Model,
 		SubagentModel:                r.SubagentModel,
+		ApprovalMode:                 r.ApprovalMode,
 		LlmStreamFirstContentTimeout: r.LlmStreamFirstContentTimeout,
 		LlmStreamIdleTimeout:         r.LlmStreamIdleTimeout,
 		LlmMaxRetries:                r.LlmMaxRetries,

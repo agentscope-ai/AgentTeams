@@ -700,6 +700,14 @@ func ensureMemberContainerPresent(ctx context.Context, d MemberDeps, m MemberCon
 				busy, err := workerImageUpgradeBusy(ctx, d.RuntimeStore, m.RuntimeName)
 				if err != nil || busy {
 					state.Message = "Waiting for pending Worker activity before image upgrade"
+					// The old container still needs API access to finish pending work.
+					if wb.Name() == "docker" && (result.Status == backend.StatusRunning || result.Status == backend.StatusReady || result.Status == backend.StatusStarting) {
+						next, message, refreshErr := refreshDockerWorkerToken(ctx, d, m, wb)
+						if message != "" {
+							state.Message += "; " + message
+						}
+						return reconcile.Result{RequeueAfter: minPositiveDuration(reconcileRetryDelay, next)}, errors.Join(err, refreshErr)
+					}
 					return reconcile.Result{RequeueAfter: reconcileRetryDelay}, err
 				}
 			}
@@ -2354,9 +2362,41 @@ func workerImageUpgradeBusy(ctx context.Context, store *service.WorkerRuntimeSto
 		if err != nil {
 			return false, err
 		}
-		if input.Intent == "message" || (input.Work != nil && input.NativeCommit == nil) {
+		if input.Intent == "message" {
 			return true, nil
 		}
+		work := input.Work
+		if work == nil || input.NativeCommit != nil {
+			continue
+		}
+		// Some runtimes retain assignment notifications after the task has
+		// finished. Only a matching terminal task can clear this upgrade guard.
+		if input.Intent == "task_notification" && work.Kind == "task" {
+			data, err := store.Storage.GetObject(ctx, "teams/"+work.TeamID+"/shared/tasks/"+work.TaskID+"/meta.json")
+			if errors.Is(err, os.ErrNotExist) {
+				return true, nil
+			}
+			if err != nil {
+				return true, err
+			}
+			var task struct {
+				ID       string `json:"task_id"`
+				Team     string `json:"team_id"`
+				Room     string `json:"room_id"`
+				Assignee string `json:"assigned_to"`
+				Status   string `json:"status"`
+			}
+			if err := json.Unmarshal(data, &task); err != nil {
+				return true, err
+			}
+			if task.ID == work.TaskID && task.Team == work.TeamID && task.Room == input.RoomID && task.Assignee == name {
+				switch task.Status {
+				case "completed", "revision", "blocked", "cancelled":
+					continue
+				}
+			}
+		}
+		return true, nil
 	}
 	return false, nil
 }

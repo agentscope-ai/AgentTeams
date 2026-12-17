@@ -80,11 +80,19 @@ func TestBeginReworkedTaskIncludesConfirmedTextOnlyForTheOwner(t *testing.T) {
 	h.recovery.instance = func(context.Context, *authpkg.CallerIdentity) (string, string, error) {
 		return "instance-1", "qwenpaw", nil
 	}
-	for _, want := range []int{1, 1, 0} {
-		if want == 0 {
+	input.EventID = "$active"
+	input.Input.Content["body"] = "ACTIVE_MARKER"
+	if err := saveTaskSupplement(t.Context(), store, "dev", "alpha-team", "t1", input); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []int{1, 1, 0, 0} {
+		switch i {
+		case 2:
 			old["assigned_to"] = "other"
-			putTask(store, taskMetaKeys("main", "alpha-team")[0], main)
+		case 3:
+			delete(main, "task_attempts")
 		}
+		putTask(store, taskMetaKeys("main", "alpha-team")[0], main)
 		r := httptest.NewRequest("POST", "/api/v1/tasks/t1/begin?team=alpha-team", nil)
 		r.SetPathValue("id", "t1")
 		r.Header.Set("X-AgentTeams-Process-ID", "process-1")
@@ -94,8 +102,11 @@ func TestBeginReworkedTaskIncludesConfirmedTextOnlyForTheOwner(t *testing.T) {
 		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || strings.Count(result.Task.Spec, "PRIVATE_MARKER") != want {
 			t.Fatalf("begin: %d %s", w.Code, w.Body)
 		}
+		if strings.Count(result.Task.Spec, "ACTIVE_MARKER") != 1 {
+			t.Fatal("confirmed supplement missing or repeated on resume")
+		}
 		data, err := store.GetObject(t.Context(), taskMetaKey)
-		if err != nil || strings.Contains(string(data), "PRIVATE_MARKER") {
+		if err != nil || strings.Contains(string(data), "_MARKER") {
 			t.Fatal("private text persisted in shared metadata")
 		}
 	}

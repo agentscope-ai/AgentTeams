@@ -23,6 +23,8 @@ from mcp.common import refs
 from mcp.common.paths import (
     _default_global_shared_prefix,
     _default_shared_prefix,
+    _storage_root_prefix,
+    _with_storage_root,
     _workspace_dir,
 )
 
@@ -33,6 +35,8 @@ def _remote_root(value: str) -> str:
     text = (value or "").strip()
     if not text:
         raise ValueError("storage sharedPrefix is required")
+    if _storage_root_prefix():
+        text = _with_storage_root(text)
     return text.rstrip("/") + "/"
 
 

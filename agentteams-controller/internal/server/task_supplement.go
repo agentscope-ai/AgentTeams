@@ -76,7 +76,8 @@ type taskBeginAttempt struct {
 
 // Only follow a contiguous run of the same step and assignee in this plan.
 func revisionSupplements(ctx context.Context, store oss.StorageClient, worker, team, room string, node projectTaskMeta, attempts map[string]taskBeginAttempt) (string, error) {
-	var chain []string
+	// A resumed execution keeps its task ID and has no revision link.
+	chain := []string{node.TaskID}
 	for node.StepID != "" && node.AssignedTo != "" {
 		previous := node.RevisionOf
 		if previous == "" {
@@ -86,7 +87,7 @@ func revisionSupplements(ctx context.Context, store oss.StorageClient, worker, t
 		if previous == "" || !ok || old.TaskID != previous || old.StepID != node.StepID || old.AssignedTo != node.AssignedTo {
 			break
 		}
-		if len(chain) >= len(attempts) {
+		if len(chain) > len(attempts) {
 			return "", service.ErrWorkerStateInvalid
 		}
 		chain = append(chain, previous)

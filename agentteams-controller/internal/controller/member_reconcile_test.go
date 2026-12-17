@@ -12,9 +12,65 @@ import (
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/backend"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/gateway"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss/ossfake"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/test/testutil/mocks"
 )
+
+func TestWorkerImageUpgradeAfterTaskNotification(t *testing.T) {
+	ctx := t.Context()
+	storage := ossfake.NewMemory()
+	store := &service.WorkerRuntimeStore{Storage: storage}
+	matrix := service.WorkerMatrixStore{Storage: storage}
+	start := service.WorkerStart{Runtime: "claudecode", InstanceID: "instance", ProcessID: "process"}
+	_, etag, err := matrix.Start(ctx, "alice", start, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := service.WorkerMatrixInput{RoomID: "!room:test", EventID: "$assign", Intent: "task_notification",
+		Work:  &service.WorkerMatrixWork{Kind: "task", TeamID: "交付组", TaskID: "exec-one"},
+		Input: service.WorkerMatrixContent{Sender: "@leader:test", Type: "m.room.message", Content: map[string]any{"body": "start"}}}
+	_, etag, err = matrix.Ingest(ctx, "alice", start, etag, service.WorkerMatrixConsumer{}, []service.WorkerMatrixInput{input}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(want bool) {
+		t.Helper()
+		if busy, err := workerImageUpgradeBusy(ctx, store, "alice"); err != nil || busy != want {
+			t.Fatalf("busy = %v, want %v, err = %v", busy, want, err)
+		}
+	}
+	check(true)
+	const key = "teams/交付组/shared/tasks/exec-one/meta.json"
+	const meta = `{"task_id":"exec-one","team_id":"交付组","assigned_to":"alice","room_id":"!room:test","status":"completed"}`
+	for _, body := range []string{strings.Replace(meta, "completed", "in_progress", 1), strings.Replace(meta, "alice", "bob", 1), meta} {
+		if err := storage.PutObject(ctx, key, []byte(body)); err != nil {
+			t.Fatal(err)
+		}
+		check(body != meta)
+	}
+	input.EventID, input.Intent, input.Work = "$next", "message", nil
+	if _, _, err = matrix.Ingest(ctx, "alice", start, etag, service.WorkerMatrixConsumer{}, []service.WorkerMatrixInput{input}, nil); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+
+	// A deferred image upgrade must not starve the current Worker of credentials.
+	wb := &defaultImageBackend{MockWorkerBackend: mocks.NewMockWorkerBackend(), target: "new"}
+	wb.NameOverride = "docker"
+	wb.StatusFn = func(context.Context, string) (*backend.WorkerResult, error) {
+		return &backend.WorkerResult{Status: backend.StatusRunning, ImageID: "old"}, nil
+	}
+	member := MemberContext{Name: "alice", RuntimeName: "alice", Namespace: "deferred-upgrade", Owner: &v1beta1.Worker{}, Spec: v1beta1.WorkerSpec{Runtime: "claudecode"}}
+	defer dockerTokenProjections.Delete(sandboxSetTokenProjectionKey(member))
+	deps := MemberDeps{Backend: backend.NewRegistry([]backend.WorkerBackend{wb}), RuntimeStore: store, Provisioner: mocks.NewMockProvisioner()}
+	for i := 0; i < 2; i++ {
+		result, err := ReconcileMemberContainer(ctx, deps, member, &MemberState{ProvResult: &service.WorkerProvisionResult{}})
+		if err != nil || result.RequeueAfter <= 0 || len(wb.Calls.Delete) != 0 || len(wb.Calls.ProjectAuthToken) != 1 {
+			t.Fatalf("deferred upgrade: result=%v err=%v deletes=%d token projections=%d", result, err, len(wb.Calls.Delete), len(wb.Calls.ProjectAuthToken))
+		}
+	}
+}
 
 // mockBackend is a minimal WorkerBackend implementation used to test
 // resolveBackendForMember through a backend.Registry. It always reports

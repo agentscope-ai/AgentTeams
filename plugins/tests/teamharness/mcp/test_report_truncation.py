@@ -364,6 +364,21 @@ def test_self_trigger_type_keeps_exact_body(
     assert "fullReportPath" not in sent
 
 
+@pytest.mark.parametrize("prefix", ["", "agentteams/bucket/"])
+def test_explicit_report_prefix_uses_storage_root_once(tmp_path, monkeypatch, prefix):
+    from mcp.artifact.filesync import _resolve_filesync
+
+    monkeypatch.setenv("AGENTTEAMS_STORAGE_PREFIX", "agentteams/bucket")
+    storage = {"sharedPrefix": prefix + "teams/demo/shared", "globalSharedPrefix": prefix + "shared"}
+    for action, path, expected in [
+        ("push", "shared/tasks/exec-a/reports/a/report.md", "teams/demo/shared/tasks/exec-a/reports/a/report.md"),
+        ("stat", "shared/reports/b/report.md", "teams/demo/shared/reports/b/report.md"),
+        ("cat", "global-shared/reports/c/report.md", "shared/reports/c/report.md"),
+    ]:
+        resolved = _resolve_filesync({"action": action, "path": path, "workspaceDir": str(tmp_path), "storage": storage})
+        assert resolved[3] == "agentteams/bucket/" + expected
+
+
 @pytest.mark.parametrize("explicit_storage", [True, False])
 def test_global_report_pointer_resolves_from_a_team_workspace(tmp_path, monkeypatch, explicit_storage):
     _prepare(tmp_path, monkeypatch)

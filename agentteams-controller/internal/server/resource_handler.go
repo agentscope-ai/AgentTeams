@@ -276,8 +276,11 @@ func (h *ResourceHandler) CreateWorker(w http.ResponseWriter, r *http.Request) {
 	// on first start and every later recreation replays it. Strictly
 	// best-effort: a ReMe/service outage never blocks worker creation.
 	if h.remeReplayer != nil {
-		if err := h.remeReplayer.EnsureWiring(r.Context(), req.Name, worker.Spec.Runtime); err != nil {
+		wiring, err := h.remeReplayer.EnsureWiring(r.Context(), req.Name, worker.Spec.Runtime)
+		if err != nil {
 			log.Printf("[reme-replay] worker %s: %v", req.Name, err)
+		} else {
+			ApplyPiReMeWiring(worker, wiring)
 		}
 	}
 
@@ -809,8 +812,11 @@ func (h *ResourceHandler) UpdateWorker(w http.ResponseWriter, r *http.Request) {
 		// (profile-patch object) before it starts — same best-effort contract
 		// as CreateWorker. Idempotent, so a conflict retry is harmless.
 		if h.remeReplayer != nil {
-			if err := h.remeReplayer.EnsureWiring(r.Context(), name, worker.Spec.Runtime); err != nil {
+			wiring, err := h.remeReplayer.EnsureWiring(r.Context(), name, worker.Spec.Runtime)
+			if err != nil {
 				log.Printf("[reme-replay] worker %s: %v", name, err)
+			} else {
+				ApplyPiReMeWiring(&worker, wiring)
 			}
 		}
 		if err := h.client.Update(ctx, &worker); err != nil {

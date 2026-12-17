@@ -11,6 +11,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss/ossfake"
 )
 
@@ -96,7 +97,7 @@ func TestEnsureWiringRunningAgentWritesPatch(t *testing.T) {
 
 	store := ossfake.NewMemory()
 	r := newReplayer(svc, store, false)
-	if err := r.EnsureWiring(context.Background(), "QwenPaw002", "deepseek-harness"); err != nil {
+	if _, err := r.EnsureWiring(context.Background(), "QwenPaw002", "deepseek-harness"); err != nil {
 		t.Fatalf("EnsureWiring: %v", err)
 	}
 	entries := readPatchEntries(t, store, "QwenPaw002")
@@ -132,7 +133,7 @@ func TestEnsureWiringProvisionedAgentActivates(t *testing.T) {
 
 	store := ossfake.NewMemory()
 	r := newReplayer(svc, store, false)
-	if err := r.EnsureWiring(context.Background(), "QwenPaw002", "deepseek-harness"); err != nil {
+	if _, err := r.EnsureWiring(context.Background(), "QwenPaw002", "deepseek-harness"); err != nil {
 		t.Fatalf("EnsureWiring: %v", err)
 	}
 	posts := svc.postsCopy()
@@ -150,7 +151,7 @@ func TestEnsureWiringNotFoundWithoutAutoProvisionIsNoop(t *testing.T) {
 
 	store := ossfake.NewMemory()
 	r := newReplayer(svc, store, false)
-	if err := r.EnsureWiring(context.Background(), "QwenPaw002", "deepseek-harness"); err != nil {
+	if _, err := r.EnsureWiring(context.Background(), "QwenPaw002", "deepseek-harness"); err != nil {
 		t.Fatalf("EnsureWiring: %v", err)
 	}
 	if len(svc.postsCopy()) != 0 {
@@ -186,7 +187,7 @@ func TestEnsureWiringAutoProvision(t *testing.T) {
 
 	store := ossfake.NewMemory()
 	r := newReplayer(svc, store, true)
-	if err := r.EnsureWiring(context.Background(), "QwenPaw002", "deepseek-harness"); err != nil {
+	if _, err := r.EnsureWiring(context.Background(), "QwenPaw002", "deepseek-harness"); err != nil {
 		t.Fatalf("EnsureWiring: %v", err)
 	}
 	posts := svc.postsCopy()
@@ -222,7 +223,7 @@ func TestEnsureWiringMergesExistingEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := newReplayer(svc, store, false)
-	if err := r.EnsureWiring(context.Background(), "QwenPaw002", "deepseek-harness"); err != nil {
+	if _, err := r.EnsureWiring(context.Background(), "QwenPaw002", "deepseek-harness"); err != nil {
 		t.Fatalf("EnsureWiring: %v", err)
 	}
 	entries := readPatchEntries(t, store, "QwenPaw002")
@@ -249,8 +250,8 @@ func TestEnsureWiringNonDSHRuntimeSkips(t *testing.T) {
 
 	store := ossfake.NewMemory()
 	r := newReplayer(svc, store, true)
-	for _, runtime := range []string{"qwenpaw", "openclaw", "pi", ""} {
-		if err := r.EnsureWiring(context.Background(), "QwenPaw002", runtime); err != nil {
+	for _, runtime := range []string{"qwenpaw", "openclaw", ""} {
+		if _, err := r.EnsureWiring(context.Background(), "QwenPaw002", runtime); err != nil {
 			t.Fatalf("runtime %q: %v", runtime, err)
 		}
 	}
@@ -267,11 +268,62 @@ func TestEnsureWiringServiceError(t *testing.T) {
 
 	store := ossfake.NewMemory()
 	r := newReplayer(svc, store, false)
-	if err := r.EnsureWiring(context.Background(), "QwenPaw002", "deepseek-harness"); err == nil {
+	if _, err := r.EnsureWiring(context.Background(), "QwenPaw002", "deepseek-harness"); err == nil {
 		t.Fatal("want error on service 500, got nil")
 	}
 	raw, err := store.GetObject(context.Background(), "agents/QwenPaw002/runtime/dsh/profile-patch.yml")
 	if !os.IsNotExist(err) {
 		t.Fatalf("no write expected on failure: raw=%v", raw)
+	}
+}
+
+
+func TestEnsureWiringPiReturnsWiringWithoutPatch(t *testing.T) {
+	svc := &replayService{agent: &ReMeAgentView{
+		AgentID: "pi-lab-w1", Endpoint: "/internal/v1/reme/pi-lab-w1",
+		AuthToken: "tok-pi", Status: "running",
+	}}
+	base := httptest.NewServer(svc.handler())
+	defer base.Close()
+	svc.setURL(base.URL)
+
+	store := ossfake.NewMemory()
+	r := newReplayer(svc, store, false)
+	wiring, err := r.EnsureWiring(context.Background(), "pi-lab-w1", "pi")
+	if err != nil {
+		t.Fatalf("EnsureWiring: %v", err)
+	}
+	if wiring == nil || wiring.Endpoint != base.URL+"/internal/v1/reme/pi-lab-w1" || wiring.AuthToken != "tok-pi" {
+		t.Fatalf("wiring = %+v", wiring)
+	}
+	if _, err := store.GetObject(context.Background(), "agents/pi-lab-w1/runtime/dsh/profile-patch.yml"); !os.IsNotExist(err) {
+		t.Fatalf("Pi must not write a DSH profile-patch object (%v)", err)
+	}
+	if len(svc.postsCopy()) != 0 {
+		t.Fatalf("unexpected posts: %v", svc.postsCopy())
+	}
+}
+
+func TestApplyPiReMeWiringUpsertsMCPServer(t *testing.T) {
+	worker := &v1beta1.Worker{Spec: v1beta1.WorkerSpec{Runtime: "pi", McpServers: []v1beta1.MCPServer{
+		{Name: "docs", URL: "https://mcp.example.com/mcp"},
+		{Name: "reme", URL: "http://old-poc:2334/mcp", Transport: "http"},
+	}}}
+	wiring := &ReMeWiring{Endpoint: "http://svc:18080/internal/v1/reme/pi-lab-w1", AuthToken: "tok-pi"}
+	if !ApplyPiReMeWiring(worker, wiring) {
+		t.Fatal("ApplyPiReMeWiring returned false")
+	}
+	if len(worker.Spec.McpServers) != 2 {
+		t.Fatalf("servers = %+v", worker.Spec.McpServers)
+	}
+	reme := worker.Spec.McpServers[1]
+	if reme.URL != wiring.Endpoint+"/mcp" || reme.Transport != "http" ||
+		reme.Headers["Authorization"] != "Bearer tok-pi" {
+		t.Fatalf("reme entry = %+v", reme)
+	}
+	// A non-Pi worker is untouched.
+	qp := &v1beta1.Worker{Spec: v1beta1.WorkerSpec{Runtime: "qwenpaw"}}
+	if ApplyPiReMeWiring(qp, wiring) || len(qp.Spec.McpServers) != 0 {
+		t.Fatalf("non-Pi worker must stay untouched: %+v", qp.Spec.McpServers)
 	}
 }

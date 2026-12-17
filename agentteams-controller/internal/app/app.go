@@ -782,6 +782,13 @@ func (a *App) initReconcilers(_ context.Context) error {
 		ctrl.Log.WithName("app").Info("skipping ManagerReconciler because Manager provisioning is disabled")
 	}
 
+	if err := a.mgr.Add(&controller.AutoSleepController{
+		Client:    a.mgr.GetClient(),
+		Namespace: a.namespace,
+	}); err != nil {
+		return fmt.Errorf("setup worker auto-sleep: %w", err)
+	}
+
 	if err := a.mgr.Add(&agentteamsmetrics.CRCountCollector{
 		Client:       a.mgr.GetClient(),
 		Namespace:    a.namespace,

@@ -51,7 +51,7 @@ func (c *AutoSleepController) reconcile(ctx context.Context) {
 		return
 	}
 	for _, worker := range workers.Items {
-		if !shouldSleep(c.Now(), worker.Spec.DesiredState(), worker.Spec.IdleTimeout, worker.Status.LastActiveAt) {
+		if !c.canSleep(&worker) {
 			continue
 		}
 		if err := c.setWorkerState(ctx, worker.Name, "Sleeping"); err != nil {
@@ -61,6 +61,19 @@ func (c *AutoSleepController) reconcile(ctx context.Context) {
 
 	// Team members are Worker CRs referenced from spec.workerMembers, so the
 	// Worker loop above covers both standalone and team-bound workers.
+}
+
+func (c *AutoSleepController) canSleep(w *v1beta1.Worker) bool {
+	if !w.DeletionTimestamp.IsZero() || !w.Spec.DesiredContainerMan() || isEdgeWorker(w) {
+		return false
+	}
+	if w.Status.AgentStatus != "" && w.Status.AgentStatus != "idle" {
+		return false
+	}
+	if count := w.Status.RunningTaskCount; count != nil && *count != 0 {
+		return false
+	}
+	return shouldSleep(c.Now(), w.Spec.DesiredState(), w.Spec.IdleTimeout, w.Status.LastActiveAt)
 }
 
 func shouldSleep(now time.Time, state, idleTimeout, lastActiveAt string) bool {
@@ -84,7 +97,8 @@ func (c *AutoSleepController) setWorkerState(ctx context.Context, name, state st
 		if err := c.Get(ctx, types.NamespacedName{Name: name, Namespace: c.Namespace}, &worker); err != nil {
 			return client.IgnoreNotFound(err)
 		}
-		if worker.Spec.DesiredState() == state {
+		// Heartbeats and policy changes can race the scan or a conflict retry.
+		if !c.canSleep(&worker) {
 			return nil
 		}
 		worker.Spec.State = &state

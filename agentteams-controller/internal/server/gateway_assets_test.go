@@ -186,10 +186,12 @@ func TestGatewayModelRouteFailureIsNotSuccess(t *testing.T) {
 }
 
 func TestManagedMCPBackendServiceSource(t *testing.T) {
-	for _, tc := range []struct{ endpoint, kind, domain string }{
-		{"http://10.1.2.3:8765/mcp", "static", "10.1.2.3:8765"},
-		{"https://10.1.2.3/mcp", "static", "10.1.2.3:443"},
-		{"http://backend.test:8765/mcp", "dns", "backend.test"},
+	for _, tc := range []struct{ endpoint, kind, domain, prefix string }{
+		{"http://10.1.2.3:8765/mcp", "static", "10.1.2.3:8765", "/"},
+		{"https://10.1.2.3/team/mcp", "static", "10.1.2.3:443", "/team"},
+		{"http://backend.test:8765/mcp", "dns", "backend.test", "/"},
+		{"https://backend.test/team", "dns", "backend.test", "/team"},
+		{"http://10.1.2.3:8765", "static", "10.1.2.3:8765", "/"},
 	} {
 		t.Run(tc.endpoint, func(t *testing.T) {
 			g := &assetGateway{responses: map[string]any{}}
@@ -202,6 +204,10 @@ func TestManagedMCPBackendServiceSource(t *testing.T) {
 				source := g.payloads[op]
 				if source["type"] != tc.kind || source["domain"] != tc.domain {
 					t.Fatalf("unexpected service source for %s: %v", op, source)
+				}
+				prefix := g.payloads["PUT /v1/mcpServer"]["directRouteConfig"].(map[string]any)["path"]
+				if prefix != tc.prefix {
+					t.Fatalf("got route prefix %q, want %q", prefix, tc.prefix)
 				}
 				service := g.payloads["PUT /v1/mcpServer"]["services"].([]any)[0].(map[string]any)
 				if service["name"] != "at-mcp-docs."+tc.kind || service["port"] != source["port"] {

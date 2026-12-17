@@ -481,11 +481,18 @@ func (h *gatewayAssets) applyMCP(ctx context.Context, record *managedMCP) error 
 		}
 		payload["type"], payload["rawConfigurations"] = "OPEN_API", raw
 	case "proxy":
-		transport := "streamable"
+		transport, prefix := "streamable", target.Path
 		if c.Transport == "sse" {
 			transport = "sse"
+		} else {
+			// Higress appends the incoming /mcp to the rewrite prefix.
+			// An empty prefix disables rewriting and forwards the public URL.
+			prefix = strings.TrimSuffix(strings.TrimSuffix(prefix, "/"), "/mcp")
+			if prefix == "" {
+				prefix = "/"
+			}
 		}
-		payload["type"], payload["directRouteConfig"] = "DIRECT_ROUTE", map[string]any{"path": target.Path, "transportType": transport}
+		payload["type"], payload["directRouteConfig"] = "DIRECT_ROUTE", map[string]any{"path": prefix, "transportType": transport}
 	}
 	if _, err = h.mcpGateway(ctx, "PUT", "/v1/mcpServer", payload); err != nil {
 		return err

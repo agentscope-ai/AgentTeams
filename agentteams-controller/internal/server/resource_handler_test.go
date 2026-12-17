@@ -66,6 +66,40 @@ func TestCreateWorkerAllowsRepairingMissingTeamReference(t *testing.T) {
 	}
 }
 
+func TestWorkerIdleTimeout(t *testing.T) {
+	k8s := fake.NewClientBuilder().WithScheme(newServerTestScheme(t)).Build()
+	h := NewResourceHandler(k8s, "default", nil, "", nil)
+	for _, tc := range []struct {
+		method, body, want string
+		status             int
+	}{
+		{"POST", `{"name":"dev","idleTimeout":"bad"}`, "", 400},
+		{"POST", `{"name":"dev","model":"qwen3.5-plus","idleTimeout":"15m"}`, "15m", 201},
+		{"PUT", `{"idleTimeout":"-1m"}`, "15m", 400},
+		{"PUT", `{"idleTimeout":"1h"}`, "1h", 200},
+		{"PUT", `{}`, "1h", 200},
+		{"PUT", `{"idleTimeout":""}`, "", 200},
+	} {
+		req := httptest.NewRequest(tc.method, "/api/v1/workers", bytes.NewBufferString(tc.body))
+		rec := httptest.NewRecorder()
+		if tc.method == "POST" {
+			h.CreateWorker(rec, req)
+		} else {
+			req.SetPathValue("name", "dev")
+			h.UpdateWorker(rec, req)
+		}
+		if rec.Code != tc.status {
+			t.Fatalf("%s got %d: %s", tc.body, rec.Code, rec.Body.String())
+		}
+		if tc.status < 400 {
+			var got WorkerResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || got.IdleTimeout != tc.want {
+				t.Fatalf("%s idleTimeout=%q, want %q, err=%v", tc.body, got.IdleTimeout, tc.want, err)
+			}
+		}
+	}
+}
+
 func TestCreateWorkerPreservesResources(t *testing.T) {
 	scheme := newServerTestScheme(t)
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).Build()

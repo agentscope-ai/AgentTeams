@@ -154,6 +154,9 @@ func (h *ResourceHandler) CreateWorker(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.IdleTimeout != "" && !validateWorkerIdleTimeout(w, r, req.IdleTimeout) {
+		return
+	}
 	if !h.validateWorkerEnvRequest(w, r, req.Env) {
 		return
 	}
@@ -202,6 +205,7 @@ func (h *ResourceHandler) CreateWorker(w http.ResponseWriter, r *http.Request) {
 			SubagentModel:                req.SubagentModel,
 			LlmStreamFirstContentTimeout: req.LlmStreamFirstContentTimeout,
 			LlmStreamIdleTimeout:         req.LlmStreamIdleTimeout,
+			IdleTimeout:                  req.IdleTimeout,
 			LlmMaxRetries:                req.LlmMaxRetries,
 			LlmBackoffBase:               req.LlmBackoffBase,
 			LlmBackoffCap:                req.LlmBackoffCap,
@@ -567,6 +571,9 @@ func (h *ResourceHandler) UpdateWorker(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.IdleTimeout != nil && !validateWorkerIdleTimeout(w, r, *req.IdleTimeout) {
+		return
+	}
 	if !h.validateWorkerEnvRequest(w, r, req.Env) {
 		return
 	}
@@ -634,6 +641,9 @@ func (h *ResourceHandler) UpdateWorker(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.LlmStreamFirstContentTimeout != nil {
 			worker.Spec.LlmStreamFirstContentTimeout = *req.LlmStreamFirstContentTimeout
+		}
+		if req.IdleTimeout != nil {
+			worker.Spec.IdleTimeout = *req.IdleTimeout
 		}
 		if req.LlmStreamIdleTimeout != nil {
 			worker.Spec.LlmStreamIdleTimeout = *req.LlmStreamIdleTimeout
@@ -2019,6 +2029,7 @@ func workerToResponse(w *v1beta1.Worker) WorkerResponse {
 		SubagentModel:                w.Spec.SubagentModel,
 		LlmStreamFirstContentTimeout: w.Spec.LlmStreamFirstContentTimeout,
 		LlmStreamIdleTimeout:         w.Spec.LlmStreamIdleTimeout,
+		IdleTimeout:                  w.Spec.IdleTimeout,
 		LlmMaxRetries:                w.Spec.LlmMaxRetries,
 		LlmBackoffBase:               w.Spec.LlmBackoffBase,
 		LlmBackoffCap:                w.Spec.LlmBackoffCap,
@@ -2550,4 +2561,18 @@ func validateMCPApprovals(servers []v1beta1.MCPServer) error {
 
 func validApprovalMode(mode string) bool {
 	return mode == "" || mode == "ask" || mode == "allow"
+}
+
+func validateWorkerIdleTimeout(w http.ResponseWriter, r *http.Request, value string) bool {
+	if !canManageWorkerEnv(r) {
+		httputil.WriteError(w, http.StatusForbidden, "only Manager or platform Admin can change worker idle timeout")
+		return false
+	}
+	if value != "" {
+		if d, err := time.ParseDuration(value); err != nil || d <= 0 {
+			httputil.WriteError(w, http.StatusBadRequest, "idleTimeout must be a positive duration or empty to disable auto-sleep")
+			return false
+		}
+	}
+	return true
 }

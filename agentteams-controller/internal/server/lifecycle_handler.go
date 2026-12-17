@@ -90,6 +90,9 @@ func (h *LifecycleHandler) Wake(w http.ResponseWriter, r *http.Request) {
 	_ = h.k8s.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &worker)
 	worker.Status.Phase = "Running"
 	worker.Status.Message = ""
+	if worker.Spec.IdleTimeout != "" {
+		worker.Status.LastActiveAt = time.Now().UTC().Format(time.RFC3339)
+	}
 	_ = h.k8s.Status().Update(r.Context(), &worker)
 
 	httputil.WriteJSON(w, http.StatusOK, WorkerLifecycleResponse{Name: name, Phase: "Running"})

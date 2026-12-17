@@ -424,9 +424,18 @@ func taskRelatedToActor(t *Task, actorType, actorID string) bool {
 		return false
 	}
 	typeMatches := func(got string) bool { return got == "" || got == actorType }
-	return (t.CreatorID == actorID && typeMatches(t.CreatorType)) ||
+	if (t.CreatorID == actorID && typeMatches(t.CreatorType)) ||
 		(t.AssigneeID == actorID && typeMatches(t.AssigneeType)) ||
-		(t.LeaseHolderID == actorID && typeMatches(t.LeaseHolderType))
+		(t.LeaseHolderID == actorID && typeMatches(t.LeaseHolderType)) {
+		return true
+	}
+	// The Leader that assigned a plan-dispatched execution task owns its
+	// acceptance, so it is related to that task for read access.
+	switch strings.ToLower(strings.TrimSpace(actorType)) {
+	case "leader", "team-leader", "team_leader":
+		return taskAssignedByLeader(t, actorID)
+	}
+	return false
 }
 
 func (h *Handler) get(w http.ResponseWriter, r *http.Request) {

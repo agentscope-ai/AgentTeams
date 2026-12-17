@@ -530,15 +530,24 @@ func (c *TuwunelClient) VerifyAdminPassword(ctx context.Context, password string
 }
 
 func (c *TuwunelClient) ChangeAdminPassword(ctx context.Context, old, next string) error {
-	token, err := c.requestPasswordLogin(ctx, c.config.AdminUser, old)
+	// UIAA checks the current password without opening another login session.
+	token, err := c.ensureAdminToken(ctx)
 	if err != nil {
 		return err
 	}
-	defer c.logoutPasswordProbe(ctx, token)
-	userID := c.UserID(c.config.AdminUser)
 	status, _, err := c.doJSON(ctx, http.MethodPost,
-		"/_synapse/admin/v1/reset_password/"+url.PathEscape(userID), token,
-		map[string]any{"new_password": next, "logout_devices": false}, nil)
+		"/_matrix/client/v3/account/password", token, map[string]any{
+			"auth": map[string]any{
+				"type":       "m.login.password",
+				"identifier": map[string]string{"type": "m.id.user", "user": c.config.AdminUser},
+				"password":   old,
+			},
+			"new_password":   next,
+			"logout_devices": false,
+		}, nil)
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		c.InvalidateUserToken(c.UserID(c.config.AdminUser))
+	}
 	if err != nil || status != http.StatusOK {
 		return fmt.Errorf("Matrix administrator password change failed (HTTP %d)", status)
 	}

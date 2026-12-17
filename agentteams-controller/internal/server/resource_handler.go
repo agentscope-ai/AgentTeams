@@ -804,6 +804,15 @@ func (h *ResourceHandler) UpdateWorker(w http.ResponseWriter, r *http.Request) {
 			httputil.WriteError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		// ReMe replay on worker update: the CR update makes the reconciler
+		// re-create the container, so refresh the durable reme-memory wiring
+		// (profile-patch object) before it starts — same best-effort contract
+		// as CreateWorker. Idempotent, so a conflict retry is harmless.
+		if h.remeReplayer != nil {
+			if err := h.remeReplayer.EnsureWiring(r.Context(), name, worker.Spec.Runtime); err != nil {
+				log.Printf("[reme-replay] worker %s: %v", name, err)
+			}
+		}
 		if err := h.client.Update(ctx, &worker); err != nil {
 			if apierrors.IsConflict(err) && attempt+1 < k8sUpdateMaxRetries {
 				time.Sleep(time.Duration(attempt+1) * 100 * time.Millisecond)

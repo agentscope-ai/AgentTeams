@@ -15,6 +15,23 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
+// mainTaskCancelForRequest reports whether the request names a main task,
+// using the meta-cutover reader. It never writes an error response: unknown or
+// unavailable tasks stay on the service gateway path.
+func mainTaskCancelForRequest(project *ProjectHandler, r *http.Request) bool {
+	if project == nil || project.taskForgeReader == nil {
+		return false
+	}
+	body, err := project.taskForgeReader.GetTaskMeta(r.Context(), r.PathValue("id"))
+	if err != nil {
+		return false
+	}
+	var meta struct {
+		TaskKind string `json:"task_kind"`
+	}
+	return json.Unmarshal(body, &meta) == nil && meta.TaskKind == "main"
+}
+
 func taskForgeClaims(c *authpkg.CallerIdentity, r *http.Request, audience string) taskforge.Claims {
 	actorType := taskforge.ActorHuman
 	switch c.Role {
@@ -287,7 +304,22 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 		mux.Handle("POST /api/v1/tasks/{id}/complete", mw.RequireAuthz(authpkg.ActionTaskApprove, "task", id)(canonicalReceiptRoute(completeHandler, project, "complete")))
 		regReceipt("POST /api/v1/tasks/{id}/accept", authpkg.ActionTaskApprove, id, "accept")
 		regReceipt("POST /api/v1/tasks/{id}/reject", authpkg.ActionTaskApprove, id, "reject")
-		reg("POST /api/v1/tasks/{id}/cancel", authpkg.ActionTaskApprove, "task", id)
+		// Main-task cancellation keeps the controller fence: CancelMainTask
+		// writes the task_cancellation receipt and cancels every unfinished
+		// execution. Forwarding it to the generic service action would cancel
+		// only the main row and leave its child executions running. Other
+		// tasks stay on the service action.
+		cancel := h
+		if project != nil {
+			cancel = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if mainTaskCancelForRequest(project, r) {
+					project.CancelMainTask(w, r)
+					return
+				}
+				h.ServeHTTP(w, r)
+			})
+		}
+		mux.Handle("POST /api/v1/tasks/{id}/cancel", mw.RequireAuthz(authpkg.ActionTaskApprove, "task", id)(cancel))
 	}
 	reg("POST /api/v1/tasks/{id}/claim", authpkg.ActionUpdate, "task", id)
 	reg("POST /api/v1/tasks/{id}/block", authpkg.ActionUpdate, "task", id)

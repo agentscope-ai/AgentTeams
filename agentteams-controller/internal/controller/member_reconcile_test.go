@@ -54,6 +54,22 @@ func TestWorkerImageUpgradeAfterTaskNotification(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(true)
+
+	// A deferred image upgrade must not starve the current Worker of credentials.
+	wb := &defaultImageBackend{MockWorkerBackend: mocks.NewMockWorkerBackend(), target: "new"}
+	wb.NameOverride = "docker"
+	wb.StatusFn = func(context.Context, string) (*backend.WorkerResult, error) {
+		return &backend.WorkerResult{Status: backend.StatusRunning, ImageID: "old"}, nil
+	}
+	member := MemberContext{Name: "alice", RuntimeName: "alice", Namespace: "deferred-upgrade", Owner: &v1beta1.Worker{}, Spec: v1beta1.WorkerSpec{Runtime: "claudecode"}}
+	defer dockerTokenProjections.Delete(sandboxSetTokenProjectionKey(member))
+	deps := MemberDeps{Backend: backend.NewRegistry([]backend.WorkerBackend{wb}), RuntimeStore: store, Provisioner: mocks.NewMockProvisioner()}
+	for i := 0; i < 2; i++ {
+		result, err := ReconcileMemberContainer(ctx, deps, member, &MemberState{ProvResult: &service.WorkerProvisionResult{}})
+		if err != nil || result.RequeueAfter <= 0 || len(wb.Calls.Delete) != 0 || len(wb.Calls.ProjectAuthToken) != 1 {
+			t.Fatalf("deferred upgrade: result=%v err=%v deletes=%d token projections=%d", result, err, len(wb.Calls.Delete), len(wb.Calls.ProjectAuthToken))
+		}
+	}
 }
 
 // mockBackend is a minimal WorkerBackend implementation used to test

@@ -700,6 +700,14 @@ func ensureMemberContainerPresent(ctx context.Context, d MemberDeps, m MemberCon
 				busy, err := workerImageUpgradeBusy(ctx, d.RuntimeStore, m.RuntimeName)
 				if err != nil || busy {
 					state.Message = "Waiting for pending Worker activity before image upgrade"
+					// The old container still needs API access to finish pending work.
+					if wb.Name() == "docker" && (result.Status == backend.StatusRunning || result.Status == backend.StatusReady || result.Status == backend.StatusStarting) {
+						next, message, refreshErr := refreshDockerWorkerToken(ctx, d, m, wb)
+						if message != "" {
+							state.Message += "; " + message
+						}
+						return reconcile.Result{RequeueAfter: minPositiveDuration(reconcileRetryDelay, next)}, errors.Join(err, refreshErr)
+					}
 					return reconcile.Result{RequeueAfter: reconcileRetryDelay}, err
 				}
 			}

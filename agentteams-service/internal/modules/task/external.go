@@ -87,14 +87,17 @@ func externalAssigneeAcceptance(t *Task, action Action, a Actor) error {
 	if t == nil || !strings.EqualFold(strings.TrimSpace(t.AssigneeType), "external") {
 		return nil
 	}
-	assignee := canonicalTaskAccount(t.AssigneeID)
-	if assignee != "" && (canonicalTaskAccount(a.ID) == assignee || canonicalTaskAccount(a.OnBehalfOfID) == assignee) {
-		return ErrForbidden
-	}
 	switch action {
 	case ActionAccept, ActionReject, ActionComplete:
 	default:
+		// Acceptance/decision authority only constrains review actions;
+		// the assignee must still be able to start, submit and block its
+		// own work.
 		return nil
+	}
+	assignee := canonicalTaskAccount(t.AssigneeID)
+	if assignee != "" && (canonicalTaskAccount(a.ID) == assignee || canonicalTaskAccount(a.OnBehalfOfID) == assignee) {
+		return ErrForbidden
 	}
 	actorHuman := a.Type == "human" || (a.Type == "system" && a.Human)
 	actorLeader := a.Type == "leader" || a.Type == "team-leader"

@@ -82,6 +82,13 @@ func TestExternalAssigneeAcceptanceRules(t *testing.T) {
 	if err := externalAssigneeAcceptance(task, ActionAccept, onBehalfSelf); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("on_behalf_of assignee self approval err = %v, want forbidden", err)
 	}
+	// Execution actions are not acceptance decisions: the assignee must be
+	// able to start, submit and block its own external task.
+	for _, action := range []Action{ActionStart, ActionSubmit, ActionBlock} {
+		if err := externalAssigneeAcceptance(task, action, Actor{Type: "external", ID: "assistant"}); err != nil {
+			t.Fatalf("assignee %s denied: %v", action, err)
+		}
+	}
 
 	// Team task created by a Leader: only that Leader accepts.
 	leaderCreated := &Task{AssigneeType: "external", AssigneeID: "assistant", CreatorType: "leader", CreatorID: "lead-a"}

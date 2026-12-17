@@ -95,7 +95,10 @@ func guardTaskTransitionTx(ctx context.Context, tx *sql.Tx, t *Task, action Acti
 		if err != nil {
 			return err
 		}
-		if total > 0 {
+		// A main task coordinates its execution children; starting the main
+		// after dispatch is how it reaches in_progress. Only execution tasks
+		// with nested subtasks are coordinating parents.
+		if total > 0 && t.TaskKind != "main" {
 			return fmt.Errorf("%w: %s has %d subtask(s)", ErrCoordinatingParent, t.ID, total)
 		}
 		// Project-level terminal fence: no task may start inside a project

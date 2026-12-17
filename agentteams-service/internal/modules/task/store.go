@@ -1134,7 +1134,7 @@ func (s *Store) Claim(ctx context.Context, id, holderType, holderID string, ttl 
 		}
 		if total, _, err := childStatsTx(ctx, tx, id); err != nil {
 			return err
-		} else if total > 0 {
+		} else if total > 0 && t.TaskKind != "main" {
 			return fmt.Errorf("task: claim %q: %w (%d subtask(s))", id, ErrCoordinatingParent, total)
 		}
 		if err := projectTerminalGuardTx(ctx, tx, t.ProjectUID); err != nil {

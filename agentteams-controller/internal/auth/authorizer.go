@@ -247,6 +247,18 @@ func (a *Authorizer) authorizeExternalAgent(caller *CallerIdentity, req AuthzReq
 		if req.Action == ActionGet || req.Action == ActionList {
 			return nil
 		}
+
+	case "knowledge", "memory":
+		// Owner-bound external assistants follow the owner's anchors read-only
+		// (Phase 1). The service enforces the anchor/scope policy and rejects
+		// every write for external actors; the owner's team scope travels in
+		// the signed claims.
+		if caller.Role == RoleExternalAgent &&
+			caller.ExternalAgentRole == "assistant" &&
+			caller.OwnerHuman != "" &&
+			(req.Action == ActionGet || req.Action == ActionList) {
+			return nil
+		}
 	}
 	return deny(caller, req)
 }

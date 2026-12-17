@@ -175,15 +175,18 @@ func decodeInternal(w http.ResponseWriter, r *http.Request, v any) bool {
 // DTO: the auth struct has no json tags, and changing it would change the
 // public /api/v1/me shape.
 type internalIdentity struct {
-	MatrixUserID         string   `json:"matrixUserID,omitempty"`
-	HumanPermissionLevel int      `json:"humanPermissionLevel,omitempty"`
-	Role                 string   `json:"role"`
-	Username             string   `json:"username,omitempty"`
-	Team                 string   `json:"team,omitempty"`
-	Teams                []string `json:"teams,omitempty"`
-	Capabilities         []string `json:"capabilities,omitempty"`
-	AccessibleWorkers    []string `json:"accessibleWorkers,omitempty"`
-	WorkerName           string   `json:"workerName,omitempty"`
+	MatrixUserID              string   `json:"matrixUserID,omitempty"`
+	HumanPermissionLevel      int      `json:"humanPermissionLevel,omitempty"`
+	Role                      string   `json:"role"`
+	Username                  string   `json:"username,omitempty"`
+	Team                      string   `json:"team,omitempty"`
+	Teams                     []string `json:"teams,omitempty"`
+	Capabilities              []string `json:"capabilities,omitempty"`
+	AccessibleWorkers         []string `json:"accessibleWorkers,omitempty"`
+	WorkerName                string   `json:"workerName,omitempty"`
+	OwnerHuman                string   `json:"ownerHuman,omitempty"`
+	ExternalAgentRole         string   `json:"externalAgentRole,omitempty"`
+	OwnerHumanPermissionLevel int      `json:"ownerHumanPermissionLevel,omitempty"`
 }
 
 func wireIdentity(c *authpkg.CallerIdentity) internalIdentity {
@@ -200,6 +203,7 @@ func wireIdentity(c *authpkg.CallerIdentity) internalIdentity {
 		Capabilities:         c.Capabilities,
 		AccessibleWorkers:    c.AccessibleWorkers,
 		WorkerName:           c.WorkerName,
+		OwnerHuman:           c.OwnerHuman,
 	}
 }
 

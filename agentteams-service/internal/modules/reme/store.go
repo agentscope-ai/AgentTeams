@@ -6,7 +6,7 @@
 // the process loop here mirrors supervisor semantics: spawn, HTTP health
 // probe, bounded crash restart, graceful stop).
 //
-// The ops-schema reme_agent_config table (migrations/ops 0040) is the durable
+// The ops-schema reme_agent_config table (migrations/ops 0039) is the durable
 // source of the per-agent endpoint/token wiring; the controller replays it on
 // worker (re)creation so a rebuilt worker regains its ReMe wiring without
 // manual re-injection.
@@ -75,7 +75,7 @@ var ErrNotFound = errors.New("reme: agent not provisioned")
 var ErrCAS = errors.New("reme: stale version (cas conflict)")
 
 // MySQL implements Store on the service ops pool (unqualified table names
-// against the connection's default schema); migrations/ops 0040 owns the DDL.
+// against the connection's default schema); migrations/ops 0039 owns the DDL.
 type MySQL struct {
 	DB  *sql.DB
 	Now func() time.Time

@@ -228,8 +228,7 @@ func freshOpsNamespace(mock sqlmock.Sqlmock) {
 		"knowledge_edges", "memory_outbox", "storage_refs", "memory_export_jobs")
 	// 0038-memory-idempotency adds the W1 create-idempotency table.
 	applyCycles(mock, "memory_idempotency")
-	// 0040-reme-agent-config adds the per-agent ReMe manager config table
-	// (the number leaves 0039 to the open model-catalog PR).
+	// 0039-reme-agent-config adds the per-agent ReMe manager config table.
 	applyCycles(mock, "reme_agent_config")
 }
 

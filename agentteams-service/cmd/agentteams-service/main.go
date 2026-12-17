@@ -552,7 +552,7 @@ func run(args []string) int {
 	// /version route — bounded crash restart, graceful stop). The
 	// manager-side proxy at /internal/v1/reme/<agentID>/... injects the
 	// per-agent REME_API_TOKEN; the durable per-agent wiring lives in
-	// ops.reme_agent_config (migrations/ops 0040) so the controller can
+	// ops.reme_agent_config (migrations/ops 0039) so the controller can
 	// replay it on worker (re)creation without manual re-injection.
 	if remeEnabled := os.Getenv("AGENTTEAMS_SERVICE_REME_ENABLED"); remeEnabled == "true" || remeEnabled == "1" {
 		if pools.Ops == nil {

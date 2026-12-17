@@ -20,4 +20,8 @@ CREATE TABLE IF NOT EXISTS reme_agent_config (
     created_at     DATETIME(6)  NOT NULL,
     updated_at     DATETIME(6)  NOT NULL,
     PRIMARY KEY (agent_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+);
+-- Note: no ENGINE/CHARSET/COLLATE options — matches the other 39 ops
+-- migrations (plain DDL) so the file applies on seekdb/OceanBase as well
+-- as MySQL 5.7/8 (utf8mb4_0900_ai_ci is MySQL-8-only and unknown to
+-- OceanBase).

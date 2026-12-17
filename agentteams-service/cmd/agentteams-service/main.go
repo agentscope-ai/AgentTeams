@@ -560,7 +560,8 @@ func run(args []string) int {
 	// process per agent, supervised inside the service. ReMe serves plain TCP
 	// HTTP (not the kernel supervisor's UDS-only module protocol), so this
 	// package owns the process loop with supervisor-like semantics (spawn,
-	// /version readiness probe, bounded crash restart, graceful stop). The
+	// /openapi.json + ReMe-challenge readiness probe — main has no
+	// /version route — bounded crash restart, graceful stop). The
 	// manager-side proxy at /internal/v1/reme/<agentID>/... injects the
 	// per-agent REME_API_TOKEN; the durable per-agent wiring lives in
 	// ops.reme_agent_config (migrations/ops 0040) so the controller can

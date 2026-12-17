@@ -38,6 +38,16 @@ func (f *fakeWorkspaceStore) ListObjects(_ context.Context, prefix string) ([]Wo
 	return out, nil
 }
 
+func (f *fakeWorkspaceStore) GetObject(_ context.Context, key string) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	v, ok := f.remote[key]
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	return append([]byte(nil), v...), nil
+}
+
 func (f *fakeWorkspaceStore) PutObject(_ context.Context, key string, content []byte) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -159,5 +169,80 @@ func TestWorkspaceSyncHonoursKeyPrefix(t *testing.T) {
 	}
 	if len(objects.puts) != 1 || objects.puts[0] != "tenant/agents/agent-p/digest/d.md" {
 		t.Fatalf("puts = %v", objects.puts)
+	}
+}
+
+func TestHydrateRestoresEmptyWorkspaceFromStorage(t *testing.T) {
+	ws := t.TempDir()
+	row := &AgentConfig{AgentID: "agent-a", WorkspaceDir: ws, Status: StatusReclaimed, S3Generation: 4, Version: 1}
+	objects := newFakeWorkspaceStore()
+	objects.remote["agents/agent-a/memory/2026-12-17.md"] = []byte("# note")
+	objects.remote["agents/agent-a/digest/summary.md"] = []byte("summary")
+	objects.remote["agents/agent-a/metadata/state.md"] = []byte("runtime local")
+	objects.remote["agents/agent-a/memory/state.db"] = []byte("db")
+	objects.remote["agents/agent-b/memory/other.md"] = []byte("other")
+	s := NewWorkspaceSyncer(newFakeStore(row), objects, "", nil)
+
+	n, err := s.Hydrate(context.Background(), row)
+	if err != nil {
+		t.Fatalf("Hydrate: %v", err)
+	}
+	if n != 2 {
+		t.Fatalf("restored = %d, want 2", n)
+	}
+	for _, rel := range []string{"memory/2026-12-17.md", "digest/summary.md"} {
+		if _, err := os.Stat(filepath.Join(ws, rel)); err != nil {
+			t.Errorf("missing restored file %s: %v", rel, err)
+		}
+	}
+	for _, rel := range []string{"metadata/state.md", "memory/state.db"} {
+		if _, err := os.Stat(filepath.Join(ws, rel)); err == nil {
+			t.Errorf("%s must not be restored", rel)
+		}
+	}
+	if row.S3PullGen != 4 {
+		t.Fatalf("s3_pull_gen = %d, want 4", row.S3PullGen)
+	}
+}
+
+func TestHydrateDoesNotOverwriteExistingWorkspace(t *testing.T) {
+	ws := t.TempDir()
+	writeFile(t, filepath.Join(ws, "memory", "local.md"), "local")
+	row := &AgentConfig{AgentID: "agent-a", WorkspaceDir: ws, Status: StatusRunning, S3Generation: 7, Version: 1}
+	objects := newFakeWorkspaceStore()
+	objects.remote["agents/agent-a/memory/remote.md"] = []byte("remote")
+	s := NewWorkspaceSyncer(newFakeStore(row), objects, "", nil)
+
+	n, err := s.Hydrate(context.Background(), row)
+	if err != nil || n != 0 {
+		t.Fatalf("Hydrate = %d, %v; want 0, nil", n, err)
+	}
+	if _, err := os.Stat(filepath.Join(ws, "memory", "remote.md")); err == nil {
+		t.Fatal("hydrate wrote into a non-empty workspace")
+	}
+	if row.S3PullGen != 0 {
+		t.Fatalf("s3_pull_gen = %d, want 0", row.S3PullGen)
+	}
+	if got, _ := os.ReadFile(filepath.Join(ws, "memory", "local.md")); string(got) != "local" {
+		t.Fatalf("local file changed: %q", got)
+	}
+}
+
+func TestHydrateRejectsWorkspaceEscape(t *testing.T) {
+	ws := t.TempDir()
+	row := &AgentConfig{AgentID: "agent-a", WorkspaceDir: ws, S3Generation: 2, Version: 1}
+	objects := newFakeWorkspaceStore()
+	objects.remote["agents/agent-a/memory/../../escape.md"] = []byte("evil")
+	s := NewWorkspaceSyncer(newFakeStore(row), objects, "", nil)
+
+	n, err := s.Hydrate(context.Background(), row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("restored = %d, want 0", n)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(ws), "escape.md")); err == nil {
+		t.Fatal("hydrate escaped the workspace")
 	}
 }

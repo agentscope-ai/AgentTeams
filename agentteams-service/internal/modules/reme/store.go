@@ -62,6 +62,10 @@ type Store interface {
 	// BumpGeneration records one successful workspace→object-store sync round
 	// (s3_generation += 1). It leaves status/version untouched.
 	BumpGeneration(ctx context.Context, agentID string) error
+
+	// SetPullGeneration records the s3_generation a workspace hydration
+	// restored from (s3_pull_gen). It leaves status/version untouched.
+	SetPullGeneration(ctx context.Context, agentID string, generation int64) error
 }
 
 // ErrNotFound reports a missing reme_agent_config row.
@@ -176,6 +180,16 @@ func (s *MySQL) BumpGeneration(ctx context.Context, agentID string) error {
 		s.now(), agentID)
 	if err != nil {
 		return fmt.Errorf("reme: bump generation %s: %w", agentID, err)
+	}
+	return nil
+}
+
+func (s *MySQL) SetPullGeneration(ctx context.Context, agentID string, generation int64) error {
+	_, err := s.DB.ExecContext(ctx,
+		`UPDATE reme_agent_config SET s3_pull_gen = ?, updated_at = ? WHERE agent_id = ?`,
+		generation, s.now(), agentID)
+	if err != nil {
+		return fmt.Errorf("reme: set pull generation %s: %w", agentID, err)
 	}
 	return nil
 }

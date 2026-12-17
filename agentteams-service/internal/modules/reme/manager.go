@@ -62,10 +62,19 @@ func (c *Config) withDefaults() {
 // Manager owns the per-agent ReMe process lifecycle and the durable config
 // rows. Process state is in-memory; the store row is the durable source of
 // "which agents exist and how to reach them".
+// WorkspaceHydrator restores an empty agent workspace from durable storage
+// before its ReMe process starts (implemented by WorkspaceSyncer.Hydrate).
+type WorkspaceHydrator interface {
+	Hydrate(ctx context.Context, cfg *AgentConfig) (int, error)
+}
+
 type Manager struct {
 	store Store
 	cfg   Config
 	log   *slog.Logger
+	// Hydrator, when set, restores an empty workspace before the process
+	// spawns (doc 10 §7 pull). Nil = start with whatever is on disk.
+	Hydrator WorkspaceHydrator
 
 	mu    sync.Mutex
 	procs map[string]*proc
@@ -226,6 +235,18 @@ func (m *Manager) Activate(ctx context.Context, agentID string) error {
 	// (design doc 10 §6: fail closed instead of overcommitting).
 	if n := m.CountRunning(); n >= m.cfg.MaxAgents {
 		return fmt.Errorf("%w (%d/%d running)", ErrAtCapacity, n, m.cfg.MaxAgents)
+	}
+	// Hydrate an empty workspace from the object store before the process can
+	// read it (doc 10 §7 pull). A hydration failure aborts the activation; the
+	// row stays as it was so a later request retries.
+	if m.Hydrator != nil {
+		n, err := m.Hydrator.Hydrate(ctx, cfg)
+		if err != nil {
+			return fmt.Errorf("reme: hydrate %s: %w", agentID, err)
+		}
+		if n > 0 {
+			m.log.Info("reme workspace hydrated", "agent", agentID, "objects", n)
+		}
 	}
 	// "starting" until the readiness probe passes: a concurrent request must
 	// not treat a half-started process as usable, and CountRunning only

@@ -11,6 +11,7 @@ import (
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 func permTeam(name string, humans bool, roster ...string) *v1beta1.Team {
@@ -40,28 +41,43 @@ func permCreateAgent(t *testing.T, h *ExternalAgentHandler, payload map[string]a
 	return rec
 }
 
-func TestExternalAgentCreateWorkerNeedsRosterAndHumanTeam(t *testing.T) {
+func TestExternalAgentCreateWorkerJoinsTeamRoster(t *testing.T) {
 	humanTeam := permTeam("team-humans", true, "worker-ok")
 	humanMembersTeam := permTeam("team-members", false, "worker-member")
 	humanMembersTeam.Spec.HumanMembers = []v1beta1.TeamMemberSpec{{Name: "owner", Role: "coordinator"}}
 	emptyTeam := permTeam("team-empty", false, "worker-nohuman")
 	rosterlessTeam := permTeam("team-rosterless", true)
-	h, _, _, _ := newExternalAgentTestKit(t, nil, humanTeam, humanMembersTeam, emptyTeam, rosterlessTeam)
+	h, k, _, _ := newExternalAgentTestKit(t, nil, humanTeam, humanMembersTeam, emptyTeam, rosterlessTeam)
 
 	if rec := permCreateAgent(t, h, map[string]any{
 		"name": "worker-nohuman", "role": "worker", "team": "team-empty",
 	}); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "human admin or humanMembers") {
 		t.Fatalf("worker in team without humans status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	if rec := permCreateAgent(t, h, map[string]any{
-		"name": "worker-notlisted", "role": "worker", "team": "team-humans",
-	}); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "externalAgentMembers roster") {
-		t.Fatalf("worker not in roster status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	if rec := permCreateAgent(t, h, map[string]any{
-		"name": "worker-x", "role": "worker", "team": "team-rosterless",
-	}); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "externalAgentMembers roster") {
-		t.Fatalf("worker in rosterless team status=%d body=%s", rec.Code, rec.Body.String())
+	// Creating a worker joins the Team: its name is added to the
+	// authoritative externalAgentMembers roster.
+	for _, tc := range []struct{ name, team string }{
+		{"worker-notlisted", "team-humans"},
+		{"worker-x", "team-rosterless"},
+	} {
+		if rec := permCreateAgent(t, h, map[string]any{
+			"name": tc.name, "role": "worker", "team": tc.team,
+		}); rec.Code != http.StatusCreated {
+			t.Fatalf("worker %s in %s status=%d body=%s", tc.name, tc.team, rec.Code, rec.Body.String())
+		}
+		var team v1beta1.Team
+		if err := k.Get(context.Background(), client.ObjectKey{Name: tc.team, Namespace: "ns"}, &team); err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, ref := range team.Spec.ExternalAgentMembers {
+			if ref.Name == tc.name {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("worker %s not added to team %s roster: %+v", tc.name, tc.team, team.Spec.ExternalAgentMembers)
+		}
 	}
 	// ownerHuman is optional for a worker; it is not a permission source.
 	rec := permCreateAgent(t, h, map[string]any{

@@ -114,7 +114,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Lazy start (doc 10 §6): the idle sweep reclaims a worker's ReMe process
 	// while its agent row stays, so the next authenticated request brings the
 	// process back instead of failing the worker's memory call with 503.
-	// Activate is idempotent and serialised (actMu), so concurrent requests
+	// Activate is idempotent and serialised per agent, so concurrent requests
 	// spawn once; a degraded process stays fail-closed until an explicit
 	// /activate. The spawn wait uses its own deadline: a disconnected client
 	// must not abort the wake.

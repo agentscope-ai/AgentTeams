@@ -31,7 +31,7 @@ from mcp.artifact.publish import (
     _path_is_under,
 )
 from mcp.artifact.sync import _load_authoritative_task, _load_authoritative_task_optional
-from mcp.project.state import _loop_pause_state
+from mcp.project.state import _loop_allows_dispatch, _loop_pause_state
 from mcp.room.matrix import _assignee_matrix_id, _matrix_user_id, _team_human_matrix_ids, _team_leader_matrix_id
 from mcp.room.notify import _send_attention_notification, _task_completion_notification
 from .review import (
@@ -84,6 +84,16 @@ _transition_task = refs.proxy("_transition_task")
 # on (#1467 round 4).
 _runtime_role = refs.proxy("_runtime_role")
 _runtime_identity = refs.proxy("_runtime_identity")
+
+
+def _require_dispatch_allowed(project: dict[str, Any]) -> None:
+    paused, sources = _loop_pause_state(project)
+    if paused:
+        raise ValueError(f"project is paused (sources: {', '.join(sources)})")
+    # A loop decision can stop dispatch independently of a Controller pause.
+    loop = project.get("loop")
+    if project.get("plan_type") == "loop" and isinstance(loop, dict) and not _loop_allows_dispatch(loop):
+        raise ValueError(f"cannot delegate while loop is {loop['status']}")
 
 
 def _require_task_assignee(task: dict[str, Any]) -> None:
@@ -421,9 +431,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                     "retryable": False, "blockedBy": blocked_by,
                     "error": "dependencies are not accepted; wait for their completion event before delegating, do not poll",
                 }
-            paused, pause_sources = _loop_pause_state(project or {})
-            if paused:
-                raise ValueError(f"project is paused (sources: {', '.join(pause_sources)})")
+            _require_dispatch_allowed(project)
             if not assigned_to:
                 for item in project.get("tasks", []):
                     if isinstance(item, dict) and item.get("task_id") == task_id:
@@ -709,9 +717,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                     )
                 if not main_task_id:
                     project = _read_json(_project_state_path(arguments, project_id))
-                paused, pause_sources = _loop_pause_state(project or {})
-                if paused:
-                    raise ValueError(f"project is paused (sources: {', '.join(pause_sources)})")
+                _require_dispatch_allowed(project)
                 try:
                     notification = _send_delegate_notification(
                         arguments,

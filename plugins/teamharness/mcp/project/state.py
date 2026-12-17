@@ -263,6 +263,10 @@ def _loop_pause_state(project: dict[str, Any]) -> tuple[bool, list[str]]:
     return bool(sources), sorted(sources)
 
 
+def _loop_allows_dispatch(loop: dict[str, Any]) -> bool:
+    return str(loop.get("status") or "running") not in {"completed", "blocked", "waiting_user"}
+
+
 def _ready_loop_nodes(project: dict[str, Any]) -> list[dict[str, Any]]:
     if _loop_pause_state(project)[0]:
         return []
@@ -271,7 +275,7 @@ def _ready_loop_nodes(project: dict[str, Any]) -> list[dict[str, Any]]:
     loop = project.get("loop")
     if not isinstance(loop, dict):
         raise ValueError(f"project has no loop plan: {project.get('project_id')}")
-    if str(loop.get("status") or "running") in {"completed", "blocked", "waiting_user"}:
+    if not _loop_allows_dispatch(loop):
         return []
     tasks = loop.get("tasks", []) if isinstance(loop.get("tasks"), list) else []
     status_by_id = {task.get("task_id"): task.get("status") for task in tasks}

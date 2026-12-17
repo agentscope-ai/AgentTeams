@@ -28,6 +28,8 @@ type agentView struct {
 	PID          int    `json:"pid,omitempty"`
 	Restarts     int    `json:"restarts,omitempty"`
 	LastActiveAt any    `json:"last_active_at,omitempty"`
+	S3Generation int64  `json:"s3_generation"`
+	S3PullGen    int64  `json:"s3_pull_gen"`
 }
 
 func view(cfg *AgentConfig, state string, pid, restarts int) agentView {
@@ -39,6 +41,8 @@ func view(cfg *AgentConfig, state string, pid, restarts int) agentView {
 		AuthToken:    cfg.APIToken,
 		Status:       cfg.Status,
 		Version:      cfg.Version,
+		S3Generation: cfg.S3Generation,
+		S3PullGen:    cfg.S3PullGen,
 	}
 	if cfg.LastActiveAt != nil {
 		v.LastActiveAt = cfg.LastActiveAt.UTC().Format("2006-01-02T15:04:05Z")

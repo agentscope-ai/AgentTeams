@@ -302,6 +302,12 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	if deps.ReMeServiceURL != "" && deps.InternalToken != "" && deps.OSS != nil {
 		rh.remeReplayer = NewReMeReplayer(deps.ReMeServiceURL, deps.InternalToken, deps.OSS, deps.ReMeAutoProvision, nil)
 	}
+	if deps.ReMeServiceURL != "" && deps.InternalToken != "" {
+		// ReMe L1 ops face (doc 10 §5.2): the handler enforces L1-only and
+		// forwards to the service internal list (tokens stripped there).
+		opsReMe := newOpsReMeHandler(deps.ReMeServiceURL, deps.InternalToken)
+		mux.Handle("GET /api/v1/ops/reme/agents", mw.RequireAuthz(authpkg.ActionGet, "memory", nil)(http.HandlerFunc(opsReMe.Agents)))
+	}
 	rh.workerEnvBuilder = deps.WorkerEnvBuilder
 	rh.defaultWorkerRuntime = deps.DefaultWorkerRuntime
 	rh.defaultManagerRuntime = deps.DefaultManagerRuntime

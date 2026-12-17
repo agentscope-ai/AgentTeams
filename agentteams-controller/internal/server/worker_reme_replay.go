@@ -30,6 +30,8 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/backend"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 )
 
@@ -78,52 +80,95 @@ func (r *ReMeReplayer) enabled() bool {
 	return r != nil && r.ServiceBaseURL != "" && r.Token != "" && r.OSS != nil
 }
 
+// ReMeWiring is the per-agent ReMe connection resolved for a worker: the
+// worker-visible service-proxy endpoint (absolute URL base) and the per-agent
+// REME_API_TOKEN. The runtime-specific channel applies it (DSH: merged here
+// into the durable profile patch; Pi: the caller puts it on the Worker's
+// mcp.servers entry, from which the controller renders runtime.yaml).
+type ReMeWiring struct {
+	Endpoint  string
+	AuthToken string
+}
+
 // EnsureWiring wires workerName to its platform ReMe agent endpoint when the
 // agent exists (or is provisioned under AutoProvision). Best-effort: the
 // caller logs the returned error and proceeds with worker creation.
-func (r *ReMeReplayer) EnsureWiring(ctx context.Context, workerName, runtime string) error {
+//
+// DSH workers get the durable profile-patch entry merged here. Pi workers
+// return the wiring for the caller to apply to the Worker spec (mcp.servers);
+// other runtimes are out of scope and return nil.
+func (r *ReMeReplayer) EnsureWiring(ctx context.Context, workerName, runtime string) (*ReMeWiring, error) {
 	if !r.enabled() {
-		return nil
+		return nil, nil
 	}
-	// Phase 1 covers DSH workers (doc 10 §5.3); Pi workers (mcp.servers
-	// injection) and other runtimes are out of scope here.
-	if runtime != "deepseek-harness" {
-		return nil
+	if runtime != "deepseek-harness" && runtime != "pi" {
+		return nil, nil
 	}
 	view, status, err := r.fetchAgent(ctx, workerName)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if status == http.StatusNotFound {
 		if !r.AutoProvision {
-			return nil // no row, no auto-provision: nothing to wire
+			return nil, nil // no row, no auto-provision: nothing to wire
 		}
 		if err := r.post(ctx, "/internal/v1/reme/agents/"+workerName); err != nil {
-			return fmt.Errorf("reme provision %s: %w", workerName, err)
+			return nil, fmt.Errorf("reme provision %s: %w", workerName, err)
 		}
 		view, status, err = r.fetchAgent(ctx, workerName)
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if status != http.StatusOK {
-		return fmt.Errorf("reme agent %s lookup: HTTP %d", workerName, status)
+		return nil, fmt.Errorf("reme agent %s lookup: HTTP %d", workerName, status)
 	}
 	if view.Status != "running" {
 		if err := r.post(ctx, "/internal/v1/reme/agents/"+workerName+"/activate"); err != nil {
-			return fmt.Errorf("reme activate %s: %w", workerName, err)
+			return nil, fmt.Errorf("reme activate %s: %w", workerName, err)
 		}
 		view.Status = "running"
 	}
 	endpoint := r.ServiceBaseURL + view.Endpoint
-	if err := r.mergePatchEntry(ctx, workerName, "reme-memory", map[string]any{
-		"endpoint":  endpoint,
-		"authToken": view.AuthToken,
-	}); err != nil {
-		return err
+	if runtime == "deepseek-harness" {
+		if err := r.mergePatchEntry(ctx, workerName, "reme-memory", map[string]any{
+			"endpoint":  endpoint,
+			"authToken": view.AuthToken,
+		}); err != nil {
+			return nil, err
+		}
+		r.Logf("reme wiring replayed for worker %s (endpoint=%s)", workerName, endpoint)
 	}
-	r.Logf("reme wiring replayed for worker %s (endpoint=%s)", workerName, endpoint)
-	return nil
+	return &ReMeWiring{Endpoint: endpoint, AuthToken: view.AuthToken}, nil
+}
+
+// ReMeMCPServerName is the mcp.servers entry name the Pi wiring uses (the
+// existing name in the PoC-era Worker specs).
+const ReMeMCPServerName = "reme"
+
+// ApplyPiReMeWiring upserts the worker's "reme" MCP server entry (url =
+// <endpoint>/mcp, per-agent bearer header) when the worker runs Pi. The
+// controller derives the Pi runtime.yaml mcp.servers from the Worker spec and
+// the Pi entrypoint renders .pi/mcp.json from it. Returns true when the spec
+// was changed. Other runtimes are left untouched.
+func ApplyPiReMeWiring(worker *v1beta1.Worker, wiring *ReMeWiring) bool {
+	if worker == nil || wiring == nil || worker.Spec.Runtime != backend.RuntimePI {
+		return false
+	}
+	entry := v1beta1.MCPServer{
+		Name:      ReMeMCPServerName,
+		URL:       wiring.Endpoint + "/mcp",
+		Transport: "http",
+		Headers:   map[string]string{"Authorization": "Bearer " + wiring.AuthToken},
+	}
+	for i := range worker.Spec.McpServers {
+		if worker.Spec.McpServers[i].Name == entry.Name {
+			worker.Spec.McpServers[i] = entry
+			return true
+		}
+	}
+	worker.Spec.McpServers = append(worker.Spec.McpServers, entry)
+	return true
 }
 
 // fetchAgent calls GET /internal/v1/reme/agents/{id} on the service internal

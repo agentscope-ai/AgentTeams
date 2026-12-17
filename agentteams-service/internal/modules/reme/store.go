@@ -58,6 +58,10 @@ type Store interface {
 	// SetStatus is a CAS update on status: expectedVersion must match the
 	// current row version, otherwise ErrCAS is returned and no write happens.
 	SetStatus(ctx context.Context, agentID, status string, expectedVersion int64) (int64, error)
+
+	// BumpGeneration records one successful workspace→object-store sync round
+	// (s3_generation += 1). It leaves status/version untouched.
+	BumpGeneration(ctx context.Context, agentID string) error
 }
 
 // ErrNotFound reports a missing reme_agent_config row.
@@ -162,6 +166,16 @@ func (s *MySQL) MarkActive(ctx context.Context, agentID string, at time.Time) er
 		at, s.now(), agentID)
 	if err != nil {
 		return fmt.Errorf("reme: mark active %s: %w", agentID, err)
+	}
+	return nil
+}
+
+func (s *MySQL) BumpGeneration(ctx context.Context, agentID string) error {
+	_, err := s.DB.ExecContext(ctx,
+		`UPDATE reme_agent_config SET s3_generation = s3_generation + 1, updated_at = ? WHERE agent_id = ?`,
+		s.now(), agentID)
+	if err != nil {
+		return fmt.Errorf("reme: bump generation %s: %w", agentID, err)
 	}
 	return nil
 }

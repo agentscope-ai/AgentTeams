@@ -27,6 +27,48 @@ def test_parent_survives_replan_and_can_be_cleared():
     assert "parent_task_id" not in server._normalize_task({"taskId": "p-dev", "parentTaskId": ""}, child)
 
 
+@pytest.mark.parametrize("plan", ["plan_dag", "plan_loop"])
+@pytest.mark.parametrize("field", ["dependsOn", "depends_on"])
+def test_replan_can_remove_the_last_prerequisite(tmp_path, monkeypatch, plan, field):
+    server = load_server()
+    monkeypatch.setattr(server, "_pull_project", lambda *args: True)
+    monkeypatch.setattr(server, "_sync_project", lambda *args: True)
+    options = {"projectId": "p"}
+    if plan == "plan_loop":
+        options.update(goal="g", stopCondition="done", iterationTemplate="t", maxIterations=3)
+    ready_key = "readyLoopNodes" if plan == "plan_loop" else "readyNodes"
+
+    def replan(*tasks):
+        return server._projectflow({
+            "workspaceDir": str(tmp_path), "action": plan,
+            "payload": {**options, "tasks": list(tasks)},
+        })
+
+    first = {"taskId": "p-first"}
+    next_task = {"taskId": "p-next"}
+    initial = replan(first, {**next_task, field: ["p-first"]})
+    assert [t["task_id"] for t in initial[ready_key]] == ["p-first"]
+    # Updating another field leaves the prerequisite in force.
+    unchanged = replan(first, {**next_task, "title": "Updated"})
+    assert [t["task_id"] for t in unchanged[ready_key]] == ["p-first"]
+
+    # Drop the obsolete prerequisite and its edge in the same edit.
+    cleared = replan({**next_task, field: []})
+    assert cleared["ok"], cleared
+    assert [t["task_id"] for t in cleared[ready_key]] == ["p-next"]
+    persisted = replan(next_task)[ready_key][0]
+    assert persisted["depends_on"] == []
+    assert persisted["title"] == "Updated"
+
+
+def test_invalid_dependency_value_cannot_clear_prerequisites():
+    server = load_server()
+    previous = {"task_id": "p-next", "depends_on": ["p-first"]}
+    assert server._normalize_task({"taskId": "p-next", "dependsOn": None}, previous)["depends_on"] == ["p-first"]
+    with pytest.raises(ValueError, match="dependsOn must be a list"):
+        server._normalize_task({"taskId": "p-next", "dependsOn": ""}, previous)
+
+
 def test_parent_validation_and_ready_nodes():
     server = load_server()
     tasks = [

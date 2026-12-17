@@ -437,7 +437,7 @@ func LoadConfig() *Config {
 		AuthTokenExpirationSeconds: int64(envOrDefaultInt("AGENTTEAMS_AUTH_TOKEN_EXPIRATION_SECONDS", int(backend.DefaultAuthTokenExpirationSeconds))),
 		PromptOriginPublicKey:      os.Getenv("AGENTTEAMS_PROMPT_ORIGIN_PUBLIC_KEY"),
 
-		InternalToken: os.Getenv("AGENTTEAMS_INTERNAL_TOKEN"),
+		InternalToken:  os.Getenv("AGENTTEAMS_INTERNAL_TOKEN"),
 		ServiceURL:     os.Getenv("AGENTTEAMS_SERVICE_URL"),
 		ReMeServiceURL: os.Getenv("AGENTTEAMS_CONTROLLER_REME_SERVICE_URL"),
 

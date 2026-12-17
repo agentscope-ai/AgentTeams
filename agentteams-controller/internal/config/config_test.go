@@ -579,3 +579,21 @@ func TestNativeManagerOmitsGatewayDefault(t *testing.T) {
 		t.Fatalf("manager=%q default=%q", cfg.ManagerModel, cfg.DefaultModel)
 	}
 }
+
+// The ReMe replay must not reuse AGENTTEAMS_SERVICE_URL: setting that field
+// makes the unified-entry initializer point the /api gateway route at the
+// service, which drops every API route the service does not serve itself
+// (memory / ops / version / ...). The replay keeps its own env.
+func TestLoadConfigReMeServiceURLIsSeparateFromServiceURL(t *testing.T) {
+	t.Setenv("AGENTTEAMS_KUBE_MODE", "embedded")
+	t.Setenv("AGENTTEAMS_SERVICE_URL", "")
+	t.Setenv("AGENTTEAMS_CONTROLLER_REME_SERVICE_URL", "http://r182-fm-service:18080")
+
+	cfg := LoadConfig()
+	if cfg.ReMeServiceURL != "http://r182-fm-service:18080" {
+		t.Fatalf("ReMeServiceURL = %q", cfg.ReMeServiceURL)
+	}
+	if cfg.ServiceURL != "" {
+		t.Fatalf("ServiceURL = %q, want empty (unified-entry /api must stay on the controller)", cfg.ServiceURL)
+	}
+}

@@ -143,6 +143,22 @@ def test_was_mentioned_table(event, text, expected):
     assert was_mentioned(ME, event, text) is expected
 
 
+@pytest.mark.parametrize("suffix", [".example", "ity", "-dev", ":8448"])
+def test_full_mxid_requires_the_entire_server_name(suffix):
+    text = f"hello {ME}{suffix}"
+    assert not was_mentioned(ME, _event(), text)
+    assert not text_mentions_worker(ME, text, "alice")
+
+
+@pytest.mark.parametrize("suffix", [".", ":", ",", "，", "。", "!"])
+def test_full_mxid_allows_sentence_punctuation(suffix):
+    text = f"hello {ME}:8448{suffix} next"
+    assert was_mentioned(ME + ":8448", _event(), text)
+    assert text_mentions_worker(ME + ":8448", text, "alice")
+    assert not was_mentioned(ME + ":844", _event(), text)
+    assert not text_mentions_worker(ME + ":844", text, "alice")
+
+
 def test_was_mentioned_localpart_with_plus_and_slash():
     # Our own localpart may contain `+` / `/`; a bare mention of it must
     # still match (the token boundary compares like-for-like).

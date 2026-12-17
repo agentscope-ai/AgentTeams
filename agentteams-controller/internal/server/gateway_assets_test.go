@@ -25,6 +25,12 @@ type assetGateway struct {
 }
 
 func (g *assetGateway) ManageMCP(_ context.Context, method, path string, body any) (any, error) {
+	if payload, ok := body.(map[string]any); ok {
+		if g.payloads == nil {
+			g.payloads = map[string]map[string]any{}
+		}
+		g.payloads[method+" "+path] = payload
+	}
 	g.calls = append(g.calls, method+" "+path)
 	if method+" "+path == g.fail {
 		return nil, assetError(502, "gateway unavailable")
@@ -176,6 +182,34 @@ func TestGatewayModelRouteFailureIsNotSuccess(t *testing.T) {
 	w := assetRequest(t, &gatewayAssets{gateway: g}, "models", `{"action":"save","input":{"name":"example","type":"openai","tokens":["secret"],"rawConfigs":{"modelMapping":{"team-chat":"real-model"}}}}`)
 	if w.Code != 502 || !strings.Contains(w.Body.String(), "route") {
 		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestManagedMCPBackendServiceSource(t *testing.T) {
+	for _, tc := range []struct{ endpoint, kind, domain string }{
+		{"http://10.1.2.3:8765/mcp", "static", "10.1.2.3:8765"},
+		{"https://10.1.2.3/mcp", "static", "10.1.2.3:443"},
+		{"http://backend.test:8765/mcp", "dns", "backend.test"},
+	} {
+		t.Run(tc.endpoint, func(t *testing.T) {
+			g := &assetGateway{responses: map[string]any{}}
+			h := &gatewayAssets{gateway: g}
+			record := &managedMCP{Name: "docs", Connection: mcpConnection{Kind: "proxy", BackendURL: tc.endpoint}}
+			for _, op := range []string{"POST /v1/service-sources", "PUT /v1/service-sources/at-mcp-docs"} {
+				if err := h.applyMCP(t.Context(), record); err != nil {
+					t.Fatal(err)
+				}
+				source := g.payloads[op]
+				if source["type"] != tc.kind || source["domain"] != tc.domain {
+					t.Fatalf("unexpected service source for %s: %v", op, source)
+				}
+				service := g.payloads["PUT /v1/mcpServer"]["services"].([]any)[0].(map[string]any)
+				if service["name"] != "at-mcp-docs."+tc.kind || service["port"] != source["port"] {
+					t.Fatalf("unexpected route: %v", service)
+				}
+				g.responses["GET /v1/service-sources/at-mcp-docs"] = map[string]any{"type": "dns", "domain": "old.test"}
+			}
+		})
 	}
 }
 

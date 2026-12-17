@@ -31,6 +31,15 @@ _MATRIX_USER_ID_RE = re.compile(
 )
 
 
+def _matches_full_id(user_id: str, text: str) -> bool:
+    # A trailing period or colon can be punctuation, a DNS label or a port.
+    return bool(re.search(
+        re.escape(user_id) + r"(?![A-Za-z0-9-]|\.[A-Za-z0-9-]|:[0-9])",
+        text,
+        re.IGNORECASE,
+    ))
+
+
 def was_mentioned(user_id: str, event: Any, text: str) -> bool:
     """Whether *event* mentions *user_id* (structured or textual form).
 
@@ -65,11 +74,7 @@ def was_mentioned(user_id: str, event: Any, text: str) -> bool:
         ):
             return True
     # 3. Fallback: match full MXID in plain text
-    if user_id and re.search(
-        re.escape(user_id),
-        text,
-        re.IGNORECASE,
-    ):
+    if _matches_full_id(user_id, text):
         return True
     # 4. matrix.to localpart-only link (domain omitted by some clients)
     localpart = user_id.lstrip("@").split(":", 1)[0]
@@ -171,9 +176,7 @@ def text_mentions_worker(
     """
     if not text or not worker_localpart:
         return False
-    if user_id and re.search(
-        re.escape(user_id), text, re.IGNORECASE
-    ):
+    if user_id and _matches_full_id(user_id, text):
         return True
     token = re.compile(
         rf"(?<![\w@])@{re.escape(worker_localpart)}(?![A-Za-z0-9._=:/+-])"

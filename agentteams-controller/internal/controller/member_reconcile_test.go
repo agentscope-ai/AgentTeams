@@ -12,9 +12,49 @@ import (
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/backend"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/gateway"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss/ossfake"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/test/testutil/mocks"
 )
+
+func TestWorkerImageUpgradeAfterTaskNotification(t *testing.T) {
+	ctx := t.Context()
+	storage := ossfake.NewMemory()
+	store := &service.WorkerRuntimeStore{Storage: storage}
+	matrix := service.WorkerMatrixStore{Storage: storage}
+	start := service.WorkerStart{Runtime: "claudecode", InstanceID: "instance", ProcessID: "process"}
+	_, etag, err := matrix.Start(ctx, "alice", start, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := service.WorkerMatrixInput{RoomID: "!room:test", EventID: "$assign", Intent: "task_notification",
+		Work:  &service.WorkerMatrixWork{Kind: "task", TeamID: "交付组", TaskID: "exec-one"},
+		Input: service.WorkerMatrixContent{Sender: "@leader:test", Type: "m.room.message", Content: map[string]any{"body": "start"}}}
+	_, etag, err = matrix.Ingest(ctx, "alice", start, etag, service.WorkerMatrixConsumer{}, []service.WorkerMatrixInput{input}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(want bool) {
+		t.Helper()
+		if busy, err := workerImageUpgradeBusy(ctx, store, "alice"); err != nil || busy != want {
+			t.Fatalf("busy = %v, want %v, err = %v", busy, want, err)
+		}
+	}
+	check(true)
+	const key = "teams/交付组/shared/tasks/exec-one/meta.json"
+	const meta = `{"task_id":"exec-one","team_id":"交付组","assigned_to":"alice","room_id":"!room:test","status":"completed"}`
+	for _, body := range []string{strings.Replace(meta, "completed", "in_progress", 1), strings.Replace(meta, "alice", "bob", 1), meta} {
+		if err := storage.PutObject(ctx, key, []byte(body)); err != nil {
+			t.Fatal(err)
+		}
+		check(body != meta)
+	}
+	input.EventID, input.Intent, input.Work = "$next", "message", nil
+	if _, _, err = matrix.Ingest(ctx, "alice", start, etag, service.WorkerMatrixConsumer{}, []service.WorkerMatrixInput{input}, nil); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+}
 
 // mockBackend is a minimal WorkerBackend implementation used to test
 // resolveBackendForMember through a backend.Registry. It always reports

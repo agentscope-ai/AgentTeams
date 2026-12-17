@@ -7,9 +7,38 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import worker_activity as activity
+from task_recovery import Recovery, RecoveryConflict
+from worker_matrix_state import WorkerMatrix
 
 
 class WorkerActivityTest(unittest.TestCase):
+    def test_task_and_chat_share_one_busy_count(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+            "AGENTTEAMS_PROCESS_ID": "worker-1", "AGENTTEAMS_LOG_RUNTIME": "codex"
+        }), patch.object(activity, "ROOT", Path(tmp)):
+            execution = {"instance_id": "i", "process_id": "worker-1", "generation": 1}
+            task = {"team_id": "team", "etag": "v1", "task": {"task_id": "a", "execution": execution}}
+            snapshot = {"instance_id": "i", "tasks": [task]}
+            message = {"runtime": "codex", "instance_id": "i", "etag": "v1", "execution": execution}
+
+            def request(method, path, *args):
+                if method == "GET":
+                    return snapshot
+                return task if path.startswith("tasks/") else message
+
+            recovery = Recovery(request=request)
+            matrix = WorkerMatrix("codex", recovery=recovery)
+            matrix._message_update("a", message, "claim")
+            recovery.claim(snapshot, task)
+            self.assertEqual(activity.snapshot()["runningTaskCount"], 2)
+            matrix._message_update("a", message, "release")
+            self.assertEqual(activity.snapshot()["runningTaskCount"], 1)
+            with self.assertRaises(RecoveryConflict):
+                recovery.checkpoint("a", "team", {"delivery": "delivered"}, expected_digest="stale")
+            self.assertEqual(activity.snapshot()["agentStatus"], "running")
+            recovery.checkpoint("a", "team", {"delivery": "delivered"})
+            self.assertEqual(activity.snapshot()["agentStatus"], "idle")
+
     def test_overlapping_turns_and_duplicate_completion(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
             "AGENTTEAMS_PROCESS_ID": "worker-1", "AGENTTEAMS_LOG_RUNTIME": "hermes"

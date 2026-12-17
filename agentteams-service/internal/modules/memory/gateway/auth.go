@@ -127,9 +127,15 @@ func (a Actor) AuthorizedAnchors() (anchors []memory.Anchor, all bool) {
 		return nil, true
 	}
 	add := func(kind memory.Kind, id string) {
-		if id != "" {
-			anchors = append(anchors, memory.Anchor{Kind: kind, ID: id})
+		if id == "" {
+			return
 		}
+		for _, existing := range anchors {
+			if existing.Kind == kind && existing.ID == id {
+				return
+			}
+		}
+		anchors = append(anchors, memory.Anchor{Kind: kind, ID: id})
 	}
 	if a.Type == "external" && a.OwnerHuman != "" {
 		add(memory.KindHuman, a.OwnerHuman)

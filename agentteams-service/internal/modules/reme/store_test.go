@@ -147,3 +147,16 @@ func TestBumpGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSetPullGeneration(t *testing.T) {
+	store, mock := testStore(t)
+	mock.ExpectExec(regexp.QuoteMeta("UPDATE reme_agent_config SET s3_pull_gen = ?")).
+		WithArgs(int64(7), time.Unix(1700000000, 0).UTC(), "agent-x").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	if err := store.SetPullGeneration(context.Background(), "agent-x", 7); err != nil {
+		t.Fatalf("set pull generation: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}

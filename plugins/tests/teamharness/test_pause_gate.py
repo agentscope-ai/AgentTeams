@@ -940,6 +940,137 @@ def test_pause_between_pull_and_submit_survives_write_back(
     assert sources == ["project", "user"]
 
 
+@pytest.mark.parametrize("window", [
+    "healthy", "recover", "first_assignment", "unavailable", "peer_conflict", "cancel_conflict",
+    "new_owner", "advanced", "removed", "cancel_before_retry",
+])
+def test_assignment_project_retry(server, tmp_path, monkeypatch, window):
+    """A delivered assignment and its plan update can succeed independently."""
+    monkeypatch.setenv("AGENTTEAMS_AGENT_ROLE", "leader")
+    monkeypatch.setenv("AGENTTEAMS_MATRIX_URL", "http://matrix.example.test")
+    monkeypatch.setenv("AGENTTEAMS_WORKER_MATRIX_TOKEN", "synthetic")
+    monkeypatch.setattr(server.sync, "_SYNC_PROJECT_RETRY_BACKOFFS", (0, 0))
+    monkeypatch.setattr(server, "_validate_assignee_membership", lambda *a: {"ok": True})
+    sends = []
+    monkeypatch.setattr(server, "_send_delegate_notification",
+                        lambda *a, **kw: sends.append(kw) or {"sent": True, "eventId": "$new"})
+    project_path = "shared/projects/p1/meta.json"
+    task_path = "shared/tasks/t1/meta.json"
+    old = "@old:example.test"
+    task = {"task_id": "t1", "project_id": "p1", "status": "assigned",
+            "assigned_to": old, "eventId": "$old", "room_id": ROOM}
+    node = {"task_id": "t1", "status": "assigned", "assigned_to": old}
+    peer = {"task_id": "other", "status": "planned"}
+    if window == "first_assignment":
+        node.update(status="planned", assigned_to=WORKER)
+    project = {"project_id": "p1", "status": "active", "tasks": [dict(node), dict(peer)],
+               "source_room_id": "!source:example.test"}
+    storage = FakeProjectStorage({project_path: project, task_path: task})
+    _install_sync_fakes(monkeypatch, server, storage)
+
+    if window == "first_assignment":
+        del storage.remote[task_path]
+
+    def pull(args, task_id):
+        if task_path in storage.remote:
+            _write_task(Path(args["workspaceDir"]), task_id, storage.remote[task_path])
+        return True
+
+    monkeypatch.setattr(server, "_pull_task", pull)
+    if window != "healthy":
+        storage.fail_closed = {"ok": False, "error": "HTTP 503"}
+    first = server._taskflow(_delegate_args(tmp_path / "first", "p1", "t1"))
+    receipt = json.loads(json.dumps(storage.remote[task_path]))
+    assert receipt["assigned_to"] == WORKER and receipt["eventId"] == "$new"
+    assert receipt["status"] == "assigned"
+    if window == "healthy":
+        assert first["ok"] and first["synced"]
+    else:
+        assert not first["ok"] and not first["synced"] and first["retryable"]
+        assert first["notification"]["eventId"] == "$new"
+        assert "notificationNeeded" not in first
+        assert storage.remote[project_path] == project
+    if window != "unavailable":
+        storage.fail_closed = None
+
+    def intervene(meta):
+        meta["tasks"][1]["status"] = "completed"
+        if window == "cancel_conflict":
+            meta["tasks"][0].update(status="cancelled", cancellation={"reason": "stop"})
+        if window == "new_owner":
+            meta["tasks"][0]["assigned_to"] = "@newer:example.test"
+        if window == "advanced":
+            meta["tasks"][0]["status"] = "in_progress"
+        if window == "removed":
+            meta["tasks"].pop(0)
+        return meta
+
+    if window.endswith("_conflict") or window in {"new_owner", "advanced", "removed"}:
+        storage.window_mutation = intervene
+    if window == "cancel_before_retry":
+        storage.remote[task_path].update(status="cancelled", cancel_reason="stop")
+        receipt.update(status="cancelled", cancel_reason="stop")
+    retry = server._taskflow(_delegate_args(tmp_path / "retry", "p1", "t1"))
+    assert len(sends) == 1 and sends[0]["assignee"] == WORKER
+    assert storage.remote[task_path] == receipt
+    final = storage.remote[project_path]["tasks"]
+    if window in {"healthy", "recover", "first_assignment", "peer_conflict"}:
+        assert retry["ok"] and retry["synced"] and retry["notification"]["reused"]
+        assert final[0] == {**node, "status": "assigned", "assigned_to": WORKER,
+                            "source_room_id": "!source:example.test"}
+    else:
+        assert not retry["ok"]
+        if window == "unavailable":
+            assert retry["retryable"] and not retry["synced"]
+        if window == "cancel_conflict":
+            assert final[0] == {**node, "status": "cancelled", "cancellation": {"reason": "stop"}}
+        elif window == "advanced":
+            assert final[0] == {**node, "status": "in_progress"}
+        elif window == "new_owner":
+            assert final[0] == {**node, "assigned_to": "@newer:example.test"}
+        elif window == "removed":
+            assert len(final) == 1
+        else:
+            assert final[0] == node
+    progressed = window in {"peer_conflict", "cancel_conflict", "new_owner", "advanced", "removed"}
+    assert final[-1] == {"task_id": "other", "status": "completed" if progressed else "planned"}
+
+
+@pytest.mark.parametrize("outcome", ["cancelled", "in_progress", "assigned"])
+def test_late_assignment_receipt_preserves_newer_task(server, tmp_path, monkeypatch, outcome):
+    """The project write fails after the send and another writer wins the task CAS."""
+    monkeypatch.setenv("AGENTTEAMS_AGENT_ROLE", "leader")
+    monkeypatch.setenv("AGENTTEAMS_MATRIX_URL", "http://matrix.example.test")
+    monkeypatch.setenv("AGENTTEAMS_WORKER_MATRIX_TOKEN", "synthetic")
+    monkeypatch.setattr(server.sync, "_SYNC_TASK_RETRY_BACKOFFS", (0, 0))
+    monkeypatch.setattr(server, "_validate_assignee_membership", lambda *a: {"ok": True})
+    monkeypatch.setattr(server, "_send_delegate_notification",
+                        lambda *a, **kw: {"sent": True, "eventId": "$late"})
+    path = "shared/tasks/t1/meta.json"
+    project = {"project_id": "p1", "status": "active",
+               "tasks": [{"task_id": "t1", "status": "planned", "assigned_to": WORKER}]}
+    storage = FakeProjectStorage({"shared/projects/p1/meta.json": project},
+                                 fail_closed={"ok": False, "error": "HTTP 503"})
+    _install_sync_fakes(monkeypatch, server, storage)
+    latest = {"task_id": "t1", "project_id": "p1", "status": outcome,
+              "assigned_to": WORKER, "history": [{"action": "keep"}]}
+    if outcome == "cancelled":
+        latest.update(cancel_reason="operator stop", replacement_task_id="t2")
+    if outcome == "assigned":
+        latest.update(assigned_to="@newer:example.test", eventId="$new", notifyTxn="new")
+
+    def commit(task_id, meta, *args, **kwargs):
+        if meta["status"] == "assigned":
+            storage.remote[path] = dict(latest)
+        return storage.commit_task(task_id, meta, *args, **kwargs)
+
+    monkeypatch.setattr(server.sync, "_commit_task_meta", commit)
+    result = server._taskflow(_delegate_args(tmp_path, "p1", "t1"))
+    assert not result["ok"]
+    assert storage.remote[path] == latest == _read_task(tmp_path, "t1")
+    assert "notificationNeeded" not in result
+
+
 @pytest.mark.parametrize("concurrent", [False, True])
 def test_task_update_preserves_other_nodes_and_remote_plan(
     server: Any, tmp_path: Path, monkeypatch: Any, concurrent: bool

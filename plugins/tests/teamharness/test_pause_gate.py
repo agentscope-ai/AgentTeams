@@ -943,6 +943,9 @@ def test_pause_between_pull_and_submit_survives_write_back(
 @pytest.mark.parametrize("window", [
     "healthy", "recover", "first_assignment", "unavailable", "peer_conflict", "cancel_conflict",
     "new_owner", "advanced", "removed", "cancel_before_retry",
+    "ack_conflict", "receipt_conflict", "task_cancel_conflict", "audit_conflict",
+    "deleted_project", "different_project", "invalid_base", "legacy",
+    "txn_conflict", "event_conflict", "read_error", "local_only",
 ])
 def test_assignment_project_retry(server, tmp_path, monkeypatch, window):
     """A delivered assignment and its plan update can succeed independently."""
@@ -994,6 +997,20 @@ def test_assignment_project_retry(server, tmp_path, monkeypatch, window):
         storage.fail_closed = None
 
     def intervene(meta):
+        if window == "ack_conflict":
+            receipt.update(status="in_progress", history=[{"action": "ack_task"}])
+        if window == "receipt_conflict":
+            receipt.update(eventId="$newer", notifyTxn="other", assigned_to="@newer:example.test")
+        if window == "task_cancel_conflict":
+            receipt.update(status="cancelled", cancel_reason="stop", replacement_task_id="t2",
+                           history=[{"action": "cancel_task"}])
+        if window == "txn_conflict":
+            receipt.update(notifyTxn="other")
+        if window == "event_conflict":
+            receipt.update(eventId="$newer")
+        if window == "audit_conflict":
+            receipt.update(history=[{"action": "keep"}])
+        storage.remote[task_path] = json.loads(json.dumps(receipt))
         meta["tasks"][1]["status"] = "completed"
         if window == "cancel_conflict":
             meta["tasks"][0].update(status="cancelled", cancellation={"reason": "stop"})
@@ -1010,35 +1027,75 @@ def test_assignment_project_retry(server, tmp_path, monkeypatch, window):
     if window == "cancel_before_retry":
         storage.remote[task_path].update(status="cancelled", cancel_reason="stop")
         receipt.update(status="cancelled", cancel_reason="stop")
+    if window == "deleted_project":
+        # Pull the plan, then delete it before the repair's versioned read.
+        def delete_after_pull(args, task_id):
+            storage.remote.pop(project_path)
+            return pull(args, task_id)
+        monkeypatch.setattr(server, "_pull_task", delete_after_pull)
+    if window == "invalid_base":
+        receipt["project_assignment_base"] = None
+        storage.remote[task_path] = dict(receipt)
+        storage.remote[project_path]["tasks"][0]["assigned_to"] = "@newer:example.test"
+    if window == "legacy":
+        receipt.pop("project_assignment_base")
+        storage.remote[task_path] = dict(receipt)
+    if window == "different_project":
+        receipt["project_id"] = "p2"
+        storage.remote[task_path] = dict(receipt)
+    if window == "read_error":
+        def filesync(call):
+            if call["action"] == "cat" and call["path"] == task_path:
+                return {"ok": False, "error": "HTTP 503"}
+            return storage(call)
+        monkeypatch.setattr(server, "_filesync", filesync)
+    if window == "local_only":
+        _write_task(tmp_path / "retry", "t1", receipt)
+        del storage.remote[task_path]
+        monkeypatch.setattr(server, "_pull_task", lambda *args: False)
+        monkeypatch.setattr(server.sync, "_remote_task_absent", lambda *args: True)
     retry = server._taskflow(_delegate_args(tmp_path / "retry", "p1", "t1"))
-    if window != "healthy":
-        # A byte-identical rewrite can still race a Worker ACK. Only the
-        # prepare and the original receipt may touch task metadata.
-        assert [meta["status"] for key, meta in storage.commits if key == "t1"] == [
-            "prepared", "assigned",
-        ]
+    # A byte-identical rewrite can still race a Worker ACK. Only the
+    # prepare and the original receipt may touch task metadata.
+    assert [meta["status"] for key, meta in storage.commits if key == "t1"] == [
+        "prepared", "assigned",
+    ]
     assert len(sends) == 1 and sends[0]["assignee"] == WORKER
+    if window == "local_only":
+        assert not retry["ok"] and task_path not in storage.remote
+        assert storage.remote[project_path]["tasks"] == [node, peer]
+        return
     assert storage.remote[task_path] == receipt
+    if window == "deleted_project":
+        assert not retry["ok"] and project_path not in storage.remote
+        return
     final = storage.remote[project_path]["tasks"]
-    if window in {"healthy", "recover", "first_assignment", "peer_conflict"}:
+    if window == "legacy":
+        assert retry["ok"] and retry["notification"]["reused"]
+        assert final == [node, peer]
+        return
+    if window in {"healthy", "recover", "first_assignment", "peer_conflict", "audit_conflict"}:
         assert retry["ok"] and retry["synced"] and retry["notification"]["reused"]
         assert final[0] == {**node, "status": "assigned", "assigned_to": WORKER,
                             "source_room_id": "!source:example.test"}
     else:
         assert not retry["ok"]
-        if window == "unavailable":
+        if window in {"ack_conflict", "receipt_conflict", "task_cancel_conflict", "txn_conflict", "event_conflict"}:
+            assert _read_project(tmp_path / "retry", "p1") == storage.remote[project_path]
+            assert _read_task(tmp_path / "retry", "t1") == receipt
+        if window in {"unavailable", "read_error"}:
             assert retry["retryable"] and not retry["synced"]
         if window == "cancel_conflict":
             assert final[0] == {**node, "status": "cancelled", "cancellation": {"reason": "stop"}}
         elif window == "advanced":
             assert final[0] == {**node, "status": "in_progress"}
-        elif window == "new_owner":
+        elif window in {"new_owner", "invalid_base"}:
             assert final[0] == {**node, "assigned_to": "@newer:example.test"}
         elif window == "removed":
             assert len(final) == 1
         else:
             assert final[0] == node
-    progressed = window in {"peer_conflict", "cancel_conflict", "new_owner", "advanced", "removed"}
+    progressed = window.endswith("_conflict") or window in {"new_owner", "advanced", "removed"}
     assert final[-1] == {"task_id": "other", "status": "completed" if progressed else "planned"}
 
 

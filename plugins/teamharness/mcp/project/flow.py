@@ -10,6 +10,7 @@ import re
 
 import uuid
 
+from pathlib import Path
 from typing import Any
 
 # Cross-group imports are top-level absolutes (see lifecycle/transitions.py
@@ -28,7 +29,7 @@ from mcp.common.errors import (
     _uncommitted_state_failure_result,
 )
 from mcp.common.identity import _canonical_room_id
-from mcp.common.io import _read_json, _safe_read_bytes, _utc_timestamp
+from mcp.common.io import _atomic_write_text, _read_json, _safe_read_bytes, _utc_timestamp
 from mcp.common.payload import (
     _first_text,
     _non_negative_int,
@@ -800,6 +801,32 @@ def _start_project(arguments: dict[str, Any], payload: dict[str, Any]) -> dict[s
             "project": receipt, "assignments": assignments, "reused": bool(existing), "readyNodes": _ready_nodes(receipt)}
 
 
+def _check_completion_report(project: dict[str, Any], path: Path, report: str | None) -> None:
+    # Project pulls refresh only meta.json. Bind the report to the terminal
+    # write so a retry cannot reuse a delivery receipt for different text.
+    expected = project.get("completion_report_sha256")
+    prior = project.get("status") == "completed" or project.get("requesterCompletionEventId")
+    saved = ""
+    if report is None or (prior and expected is None):
+        try:
+            saved = path.read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            raise ValueError("cannot verify the saved project report") from exc
+    text = saved if report is None else report.strip()
+    if not text and project.get("dispatch_mode") == "automatic":
+        raise ValueError("automatic completion requires a final report; pass payload.report with your verified user report")
+    # Match the universal newlines used when reading result.md for delivery.
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    if prior:
+        # Older projects have only the local result file to compare against.
+        if (expected is None and text != saved) or (expected is not None and digest != expected):
+            raise ValueError("completed project report is immutable")
+    project["completion_report_sha256"] = digest
+
+
 def _projectflow(arguments: dict[str, Any]) -> dict[str, Any]:
     action = str(arguments.get("action") or "").strip()
     payload = _payload(arguments)
@@ -1323,14 +1350,13 @@ def _projectflow(arguments: dict[str, Any]) -> dict[str, Any]:
             project = _read_json(state_path)
             if not project:
                 raise ValueError("project not found")
-            if action == "complete_project" and project.get("dispatch_mode") == "automatic" and report is None:
-                saved_report = _project_dir(arguments, project_id) / "result.md"
-                if not saved_report.is_file() or not saved_report.read_text(encoding="utf-8").strip():
-                    raise ValueError("automatic completion requires a final report; pass payload.report with your verified user report")
-            if report is not None:
-                paused, _ = _loop_pause_state(project)
-                if paused or project.get("status") not in {"active", "running", "completed"}:
-                    raise ValueError("a final report requires an active, unpaused project")
+            if action == "complete_project":
+                report_path = _project_dir(arguments, project_id) / "result.md"
+                if report is not None:
+                    paused, _ = _loop_pause_state(project)
+                    if paused or project.get("status") not in {"active", "running", "completed"}:
+                        raise ValueError("a final report requires an active, unpaused project")
+                _check_completion_report(project, report_path, report)
             if action == "pause_project":
                 project["status"] = "paused"
             elif action == "resume_project":
@@ -1396,9 +1422,7 @@ def _projectflow(arguments: dict[str, Any]) -> dict[str, Any]:
                     project["loop"] = loop
             project_dir = _project_dir(arguments, project_id)
             if report is not None:
-                report_path = project_dir / "result.md"
-                report_path.parent.mkdir(parents=True, exist_ok=True)
-                report_path.write_text(report.strip() + "\n", encoding="utf-8")
+                _atomic_write_text(report_path, report.strip() + "\n")
             _write_json(state_path, project)
             _write_project_plan(project_dir, project)
             # P0 ordering (PR review 2026-09-14): the terminal state is

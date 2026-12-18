@@ -361,7 +361,7 @@ func TestGatewayModelUpdatePrefersManagedRouteOverOtherProviderRoute(t *testing.
 	for _, routes := range [][]any{{other, managed}, {managed, other}} {
 		g := &assetGateway{responses: map[string]any{"GET routes/": routes, "GET routes/agentteams-example": managed}}
 		h := &gatewayAssets{gateway: g}
-		name, err := h.ensureModelRoute(t.Context(), "example", map[string]any{"name": "example", "rawConfigs": map[string]any{"modelMapping": map[string]any{"new": "new"}}})
+		name, err := h.ensureModelRoute(t.Context(), "example", map[string]any{"name": "example", "rawConfigs": map[string]any{"modelMapping": map[string]any{"new": "new"}}}, false)
 		if err != nil || name != "agentteams-example" || g.payloads["PUT routes/agentteams-example"] == nil || g.payloads["PUT routes/example"] != nil {
 			t.Fatalf("name=%s calls=%v err=%v", name, g.calls, err)
 		}

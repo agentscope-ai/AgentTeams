@@ -128,7 +128,8 @@ func (h *gatewayAssets) ai(ctx context.Context, method, resource, name string, p
 	raw, status, err := g.ManageAI(ctx, method, resource, name, body)
 	if err != nil {
 		var conflict *gateway.ModelRouteConflict
-		if errors.As(err, &conflict) {
+		var binding *gateway.ModelBindingConflict
+		if errors.As(err, &conflict) || errors.As(err, &binding) {
 			return nil, conflict
 		}
 		return nil, assetError(502, "gateway model connection failed; retry without changing Agent CR")
@@ -232,11 +233,16 @@ func (h *gatewayAssets) models(ctx context.Context, req gatewayAssetRequest) (an
 		if req.Update {
 			method, target = "PUT", name
 		}
+		if _, ok := h.gateway.(*gateway.HigressClient); ok {
+			if _, err := h.ensureModelRoute(ctx, name, provider, true); err != nil {
+				return nil, err
+			}
+		}
 		_, err = h.ai(ctx, method, "providers", target, provider)
 		if err != nil {
 			return nil, err
 		}
-		route, err := h.ensureModelRoute(ctx, name, provider)
+		route, err := h.ensureModelRoute(ctx, name, provider, false)
 		if err != nil {
 			return nil, assetError(502, "model connection saved, but route synchronization failed; retry save with update=true")
 		}
@@ -270,9 +276,13 @@ func (h *gatewayAssets) models(ctx context.Context, req gatewayAssetRequest) (an
 		if err = h.resources.reader().Get(ctx, client.ObjectKey{Name: req.Worker, Namespace: h.resources.namespace}, &worker); err != nil {
 			return nil, assetError(404, "worker not found")
 		}
-		if err = h.gateway.AuthorizeAIRoutes(ctx, "worker-"+worker.Spec.EffectiveWorkerName(worker.Name), info.HttpApiID); err != nil {
-			return nil, assetError(502, "Worker model gateway authorization failed")
+		if validator, ok := h.gateway.(gateway.ModelBindingValidator); ok {
+			if err := validator.ValidateModelBinding(ctx, req.Provider, req.Model); err != nil {
+				return nil, err
+			}
 		}
+		// The reconciler owns route authorization after the new binding is saved.
+		// Authorizing here could prune the old grant before a failed spec update.
 		err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
 			if err := h.resources.reader().Get(ctx, client.ObjectKeyFromObject(&worker), &worker); err != nil {
 				return err
@@ -292,7 +302,7 @@ func (h *gatewayAssets) models(ctx context.Context, req gatewayAssetRequest) (an
 	}
 }
 
-func (h *gatewayAssets) ensureModelRoute(ctx context.Context, name string, provider map[string]any) (string, error) {
+func (h *gatewayAssets) ensureModelRoute(ctx context.Context, name string, provider map[string]any, validateOnly bool) (string, error) {
 	mappings := object(object(provider["rawConfigs"])["modelMapping"])
 	if len(mappings) == 0 {
 		return "", nil
@@ -363,6 +373,13 @@ func (h *gatewayAssets) ensureModelRoute(ctx context.Context, name string, provi
 	}
 	route["modelPredicates"] = predicates
 	route["upstreams"] = []any{map[string]any{"provider": provider["name"], "weight": 100, "modelMapping": mappings}}
+	if validateOnly {
+		payload, err := json.Marshal(route)
+		if err != nil {
+			return "", err
+		}
+		return name, h.gateway.(*gateway.HigressClient).CheckModelRouteOverlap(ctx, target, payload)
+	}
 	_, err = h.ai(ctx, method, "routes", target, route)
 	return name, err
 }

@@ -93,12 +93,12 @@ type providerRouteUpstream struct {
 }
 
 type providerRouteConfig struct {
+	Name            string
+	Domains         []string
+	PathPredicate   aiRoutePredicate
 	Upstreams       []providerRouteUpstream
 	FallbackConfig  struct{ Upstreams []providerRouteUpstream }
-	ModelPredicates []struct {
-		MatchType  string
-		MatchValue string
-	}
+	ModelPredicates []aiRoutePredicate
 }
 
 func (c *HigressClient) checkProviderRoutes(ctx context.Context, provider string, removed *providerModelRemoval) error {
@@ -176,15 +176,8 @@ func (route providerRouteConfig) matchesAlias(alias string) bool {
 		return true
 	}
 	for _, predicate := range route.ModelPredicates {
-		switch predicate.MatchType {
-		case "EQUAL", "EXACT":
-			if predicate.MatchValue == alias {
-				return true
-			}
-		case "PRE":
-			if strings.HasPrefix(alias, strings.TrimRight(predicate.MatchValue, "*")) {
-				return true
-			}
+		if predicate.matches(alias) {
+			return true
 		}
 	}
 	return false

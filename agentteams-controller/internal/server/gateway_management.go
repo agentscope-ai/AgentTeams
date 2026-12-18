@@ -109,6 +109,13 @@ func (h *GatewayHandler) ManageAI(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeModelRouteConflict(w http.ResponseWriter, err error) bool {
+	var binding *gateway.ModelBindingConflict
+	if errors.As(err, &binding) {
+		httputil.WriteJSON(w, http.StatusConflict, map[string]any{
+			"error": binding.Error(), "code": "model_route_binding_conflict", "fallbackAllowed": false,
+		})
+		return true
+	}
 	var conflict *gateway.ModelRouteConflict
 	if !errors.As(err, &conflict) {
 		return false

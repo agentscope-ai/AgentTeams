@@ -192,6 +192,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	rh.defaultWorkerRuntime = deps.DefaultWorkerRuntime
 	rh.defaultManagerRuntime = deps.DefaultManagerRuntime
 	rh.defaultWorkerModel = deps.DefaultModel
+	rh.modelBindingValidator, _ = deps.Gateway.(gateway.ModelBindingValidator)
 	if events, ok := deps.MatrixClient.(promptRoomEvents); ok && deps.Provisioner != nil {
 		rh.promptOrigin = newPromptOriginVerifier(deps.PromptOriginPublicKey, events, deps.Provisioner.AgentMatrixToken)
 	}

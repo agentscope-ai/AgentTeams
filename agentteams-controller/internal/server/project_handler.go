@@ -56,6 +56,7 @@ type ProjectHandler struct {
 	recovery            *TaskRecoveryHandler
 	coordination        *CoordinationHandler
 	settledTaskMu       sync.Mutex
+	settledTaskScan     uint64
 	settledTaskVersions map[string]string
 }
 

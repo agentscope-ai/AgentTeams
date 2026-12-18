@@ -122,7 +122,7 @@ class WorkerMatrix:
                 room, event_id = item["room_id"], item["event_id"]
                 if matrix_event_key(room, event_id) in pending:
                     outbox.enqueue(room, event_id, "read")
-            outbox.flush(GroupRun._matrix_request, read_only=True)
+            outbox.flush_inbox(GroupRun._matrix_request)
         except (OSError, ValueError, KeyError, TypeError, sqlite3.Error, YAMLError) as error:
             logger.warning("Worker inbox receipt deferred: %s", type(error).__name__)
 

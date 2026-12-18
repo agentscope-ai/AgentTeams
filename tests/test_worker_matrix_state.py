@@ -323,3 +323,56 @@ def test_input_batch_preparation_reuses_miss_and_respects_older_controller():
         matrix.read_batch([key], enabled=True)
     recovery.request.side_effect = pending_http_error(404)
     assert matrix.read_batch([key], enabled=True) == {}
+
+
+def test_slow_read_receipts_do_not_hold_up_new_inbox_commits(tmp_path, monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from agentteams_receipts import Receipts
+    from group_matrix import GroupRun
+
+    config = tmp_path / "runtime.yaml"
+    config.write_text("member:\n  matrixUserId: '@worker:test'\n")
+    monkeypatch.setenv("TEAMHARNESS_RUNTIME_CONFIG", str(config))
+    monkeypatch.setenv("AGENTTEAMS_WORKER_HOME", str(tmp_path))
+    room = "!room:test"
+    outbox = Receipts(tmp_path)
+    outbox.enqueue(room, "$old", "read")
+    outbox.enqueue(room, "$other", "received")
+    item = {"room_id": room, "event_id": "$new", "intent": "message",
+            "input": {"type": "m.room.message", "sender": "@human:test", "content": {}}}
+    saved = {"state": {"pending": [matrix_event_key(room, "$new")]}}
+    store = Mock(process="actual-process", request=Mock(return_value=saved))
+    consumer = {"runtime": "hermes", "account": "@worker:test"}
+    started, release, sent = threading.Event(), threading.Event(), threading.Event()
+    calls, senders = [], []
+
+    def send(method, path, body):
+        senders.append(threading.current_thread())
+        calls.append(body["m.relates_to"]["event_id"])
+        if calls[-1] == "$old":
+            started.set()
+            if not release.wait(5):
+                raise TimeoutError
+        else:
+            sent.set()
+
+    monkeypatch.setattr(GroupRun, "_matrix_request", staticmethod(send))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(WorkerMatrix("hermes", recovery=store).ingest, snapshot(), consumer, [])
+        try:
+            assert started.wait(2)
+            assert first.result(timeout=1)["state"] == saved["state"]
+            second = WorkerMatrix("hermes", recovery=store)
+            assert second.ingest(snapshot(), consumer, [item])["state"] == saved["state"]
+            assert calls == ["$old"]
+            with outbox.connect() as db:
+                assert db.execute("SELECT COUNT(*) FROM receipts WHERE status='read' AND delivered=0").fetchone() == (2,)
+        finally:
+            release.set()
+    assert sent.wait(2)
+    assert calls == ["$old", "$new"]
+    assert senders[0] is senders[1]
+    senders[0].join(timeout=2)
+    with outbox.connect() as db:
+        assert db.execute("SELECT status FROM receipts WHERE delivered=0").fetchall() == [("received",)]

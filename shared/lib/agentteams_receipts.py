@@ -5,6 +5,7 @@ import argparse
 from contextlib import closing, contextmanager, nullcontext
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import sqlite3
@@ -14,6 +15,10 @@ from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
 RECEIPT_TYPE = "com.agentteams.session_receipt"
+
+# RPC frames construct fresh Receipts objects for the same durable outbox.
+_inbox_lock = threading.Lock()
+_inbox_drains: dict[Path, bool] = {}  # True requests one more pass after the current snapshot.
 
 
 class Receipts:
@@ -103,6 +108,42 @@ class Receipts:
         with self.connect() as db:
             return db.execute("SELECT 1 FROM receipts WHERE room=? AND event=? AND status='completed'",
                               (room, event)).fetchone() is not None
+
+    def flush_inbox(self, request):
+        """Give fast read receipts a short head start without waiting for a backlog."""
+        with self.connect() as db:
+            if not db.execute("SELECT 1 FROM receipts WHERE delivered=0 AND status='read' LIMIT 1").fetchone():
+                return
+
+        def drain():
+            try:
+                while True:
+                    self.flush(request, read_only=True)
+                    with _inbox_lock:
+                        if not _inbox_drains[self.path]:
+                            del _inbox_drains[self.path]
+                            return
+                        # A commit arrived after the previous SQLite snapshot.
+                        _inbox_drains[self.path] = False
+            except Exception:
+                with _inbox_lock:
+                    del _inbox_drains[self.path]
+                logging.exception("Worker inbox read receipts deferred")
+
+        with _inbox_lock:
+            if self.path in _inbox_drains:
+                _inbox_drains[self.path] = True
+                return
+            worker = threading.Thread(target=drain, name="matrix-inbox-reads", daemon=True)
+            _inbox_drains[self.path] = False
+            try:
+                worker.start()
+            except RuntimeError:
+                del _inbox_drains[self.path]
+                return  # A later commit can retry the durable rows.
+        # Short-lived RPC clients can exit after this call. Unconfirmed rows
+        # retain their transaction IDs for the next process.
+        worker.join(timeout=0.05)
 
     def flush(self, request, *, read_only=False):
         query = "SELECT room,event,status,trace_context FROM receipts WHERE delivered=0"

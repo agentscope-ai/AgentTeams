@@ -393,7 +393,7 @@ def _complete_task(
         if (
             child.get("main_task_id") != main_id
             or child.get("status") != "completed"
-            or not _completion_artifact_registered(arguments, node["task_id"])
+            or not _completion_artifact_registered(arguments, node["task_id"], accepted_child=child)
         ):
             raise ValueError(
                 "complete_task requires accepted, artifact-registered subtasks of this main task"

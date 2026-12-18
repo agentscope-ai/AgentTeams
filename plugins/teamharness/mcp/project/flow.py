@@ -188,7 +188,9 @@ def _submission_result(task: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _completion_artifact_registered(arguments: dict[str, Any], task_id: str) -> bool:
+def _completion_artifact_registered(
+    arguments: dict[str, Any], task_id: str, *, accepted_child: dict[str, Any] | None = None
+) -> bool:
     """C-1: a completed task counts only if a real artifact was registered.
 
     "Registered" means the task's result artifact exists in the workspace
@@ -198,6 +200,15 @@ def _completion_artifact_registered(arguments: dict[str, Any], task_id: str) -> 
     loophole this gate removes.
     """
     task_meta = _load_authoritative_task_optional(arguments, task_id)
+    if accepted_child is not None:
+        # The artifact pull can observe a different submission or a rework.
+        # A leftover file alone cannot prove that this child is still accepted.
+        fields = ("task_id", "main_task_id", "status", "submission_id", "submissionId",
+                  "result_path", "result_status", "deliverables")
+        if not isinstance(task_meta, dict) or any(
+            task_meta.get(field) != accepted_child.get(field) for field in fields
+        ):
+            return False
     if not task_meta:
         return (_task_dir(arguments, task_id) / "result.md").is_file()
     if not isinstance(task_meta, dict) or task_meta.get("task_id") != task_id:

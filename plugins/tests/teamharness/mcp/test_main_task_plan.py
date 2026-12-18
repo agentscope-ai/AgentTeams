@@ -414,3 +414,53 @@ def test_main_completion_uses_shared_submit_then_accept_lifecycle(plan, monkeypa
     monkeypatch.setattr(sync, "_commit_task_meta", commit)
     assert _sync_main_plan(args, "main-a", completing=True)
     assert states == ["submitted", "completed"]
+
+
+@pytest.mark.parametrize("change", [
+    {"status": "revision"},
+    {"status": "cancelled"},
+    {"main_task_id": "another-main"},
+    {"submission_id": "replacement"},
+    {"result_path": "shared/tasks/build/result.md"},
+    None,
+    {"progress": "updated"},
+], ids=["rework", "cancel", "reparent", "resubmit", "report-path", "missing", "progress"])
+def test_completion_rechecks_the_child_that_supplies_the_artifact(plan, monkeypatch, change):
+    args, _ = plan
+    root = Path(args["workspaceDir"]) / "shared/tasks"
+    main = root / "main-a/meta.json"
+    child = root / "build/meta.json"
+    server._write_json(main, {
+        "task_id": "main-a", "task_kind": "main", "status": "in_progress",
+        "tasks": [{"task_id": "build", "status": "completed"}],
+        "reply_route": args["payload"]["replyRoute"],
+    })
+    accepted = {"task_id": "build", "main_task_id": "main-a", "status": "completed",
+                "submission_id": "accepted"}
+    server._write_json(child, accepted)
+    child.with_name("result.md").write_text("Accepted output")
+    before = main.read_bytes()
+    reads, sent, commits = [], [], []
+
+    def pull(arguments, task_id):
+        if task_id == "build":
+            reads.append(task_id)
+            if len(reads) == 2:
+                if change is None:
+                    child.unlink()
+                else:
+                    server._write_json(child, {**accepted, **change})
+        return True
+
+    monkeypatch.setattr(server, "_pull_task", pull)
+    monkeypatch.setattr(server, "_message", lambda a: sent.append(a) or {"ok": True, "messageId": "$final"})
+    monkeypatch.setattr(server, "_sync_task", lambda a, key: commits.append(key) or True)
+    result = invoke({**args, "action": "complete_task", "payload": {"taskId": "main-a", "report": "Ready"}})
+    assert len(reads) == 2
+    if change and "progress" in change:
+        assert result["ok"] and len(sent) == 1
+    else:
+        assert not result["ok"] and "accepted" in result["error"]
+        assert main.read_bytes() == before
+        assert not main.with_name("result.md").exists()
+        assert not commits and not sent

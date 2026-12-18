@@ -34,8 +34,8 @@ func (h *CoordinationHandler) completionOperationState(ctx context.Context, e co
 	return "", nil
 }
 
-// Only a delivered final reply for the current phase attempt can justify a wake.
-// Silence or the age of an ongoing review is never evidence of a missed close.
+// Use the exact attempt's durable execution record. Silence or elapsed time
+// alone cannot end an active phase or justify a retry.
 func (h *CoordinationHandler) recoverUnfinishedPhase(ctx context.Context, d *coordinationDelivery, e coordinationEvent) {
 	now := time.Now().UTC()
 	if e.Protocol != "task/v1" || !supportsInternalTaskWake(e.RecipientRuntime) || d.NativeStart == nil ||
@@ -53,11 +53,25 @@ func (h *CoordinationHandler) recoverUnfinishedPhase(ctx context.Context, d *coo
 		return
 	}
 	var run taskExecution
-	if json.Unmarshal(input.Execution, &run) != nil || (run.State != "active" && run.State != "completed") ||
+	if json.Unmarshal(input.Execution, &run) != nil ||
 		run.InstanceID != d.NativeStart.InstanceID || run.ProcessID != d.NativeStart.ProcessID || run.Runtime != d.NativeStart.Runtime {
 		return
 	}
 	cp := run.Checkpoint
+	if e.Kind == "handoff" && run.State == "failed" && run.RecoveryFailures > maxMatrixExecutionRetries {
+		d.Status = "failed"
+		d.Error = "队长启动任务失败，已耗尽执行重试。"
+		// A saved checkpoint may include a tool call with an unconfirmed
+		// outcome. Only reopen a single initial handoff with no checkpoint.
+		d.HandoffRetryable = len(e.Tasks) == 1 && cp == nil
+		if !d.HandoffRetryable {
+			d.Error += "请先核验已有的任务操作。"
+		}
+		return
+	}
+	if run.State != "active" && run.State != "completed" {
+		return
+	}
 	if cp == nil || cp.Delivery != "delivered" || cp.Result == nil || !strings.HasPrefix(cp.ReplyEvent, "$") || len(cp.RemainingSteps) > 0 || unresolvedOperation(cp) {
 		return
 	}
@@ -103,6 +117,11 @@ func (d *coordinationDelivery) queueNativeRetry() bool {
 		d.NextAttempt = time.Time{}
 		return false
 	}
+	d.queueNextNativeAttempt()
+	return true
+}
+
+func (d *coordinationDelivery) queueNextNativeAttempt() {
 	d.PreviousNativeIDs = append(d.PreviousNativeIDs, d.NativeID)
 	d.NativeID, d.MatrixEventID, d.Error = "", "", ""
 	d.NativeStart = nil
@@ -110,8 +129,8 @@ func (d *coordinationDelivery) queueNativeRetry() bool {
 	d.HandoffCheckAt = time.Time{}
 	d.CompletionCheckAt = time.Time{}
 	d.Replays++
+	d.HandoffRetryable = false
 	d.NextAttempt = time.Now().UTC().Add(2 * time.Second)
-	return true
 }
 
 // Allow a cold consumer to finish its initial sync. This is a receipt

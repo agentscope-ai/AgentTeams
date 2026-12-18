@@ -163,6 +163,10 @@ The preflight also detects the storage backend (embedded MinIO vs external S3/Ru
 > **Gateway note:** if the controller embeds the Higress gateway, a controller upgrade can leave `healthz` green while the data plane is down (Wasm plugin version mismatch). Verify `http://127.0.0.1:8080/v1/models` after the controller step; plugin files are container-layer and may need a backfill after each rebuild.
 > If plugin files were added to the running container at runtime, a fresh container from the same image fails the default 8080 gate and the controller step rolls back (live-validated on a single-node aarch64 host: same image, no backfill → rollback; with `--higress-backfill-dir` → `8080/v1/models=401`, `state=done`). Pass `--higress-backfill-dir <dir>` on upgrade in that case.
 
+The current upgrade script accepts 2xx, 401, or 403 from the gateway probe. It retries other responses until the health-gate timeout and then rolls back, logging the final HTTP code. Tag v1.3.0 accepts 404, so check for the expected response separately if running the script from that tag.
+
+With `--env-file`, preflight and the controller step report added, removed, and changed key names. The comparison includes defaults from the immutable image ID of the running container. Values stay out of the log. Use `--allow-env-drift` when the reported edits are intentional.
+
 ### Boundary preservation
 
 A controller rebuilt from the image would silently lose any security or
@@ -207,9 +211,9 @@ This is the same failure mode class as the gateway note above: the health
 gate would pass while the security posture silently regressed. `--dry-run`
 shows the exact `docker create` line including every preserved flag.
 
-Add `--dry-run` to any mutating command to print the exact steps first. P1
-covers `preflight`/`backup`/`controller`/`status`; workers (canary), manager,
-dashboard and memory are follow-ups. See the upgrade design issue for the full design.
+Add `--dry-run` to any mutating command to print the exact steps first. After
+the controller upgrade, follow the [embedded Docker rollout runbook](embedded-upgrade-runbook.md)
+for Workers, Manager, and Dashboard.
 
 ## Non-Interactive Mode (Automation)
 

@@ -80,6 +80,11 @@ case "$1" in
                 ;;
         esac
         case "$fmt" in
+            *Config.Env*)
+                if [ "${STUB_SCENARIO:-ok}" = "image_env_defaults" ]; then
+                    printf 'GATEWAY_CONCURRENCY=2\037JVM_ARGS=-Xms32m -Xmx256m\037'
+                fi
+                ;;
             *"{{.Id}}"*) echo "sha256:imageid" ;;
             *RepoDigests*)
                 [ "${STUB_SCENARIO:-ok}" = "image_no_digest" ] && exit 0
@@ -168,6 +173,12 @@ case "$1" in
             *NetworkMode*) echo "agentteams-net" ;;
             *RestartPolicy.Name*) echo "unless-stopped" ;;
             *"len .Config.Env"*) echo 2 ;;
+            *Config.Env*printf*)
+                printf 'AGENTTEAMS_DATA_DIR=agentteams-data\037AGENTTEAMS_VERSION=v1.2.5\037'
+                if [ "${STUB_SCENARIO:-ok}" = "image_env_defaults" ]; then
+                    printf 'GATEWAY_CONCURRENCY=2\037JVM_ARGS=-Xms32m -Xmx256m\037'
+                fi
+                ;;
             *Config.Env*) printf 'A=1\nB=2\n' ;;
             *HostConfig.ShmSize*) shm_value "$4" ;;
             *Config.Image*) echo "example/controller:old" ;;
@@ -209,7 +220,14 @@ case "$1" in
                     *) [ "${STUB_SCENARIO:-ok}" = "storage_embedded" ] && echo "" || echo "agentteams-storage" ;;
                 esac
                 ;;
-            *"8080/v1/models"*) [ "${STUB_SCENARIO:-ok}" = "gateway_down" ] && echo "000" || echo "200" ;;
+            *"8080/v1/models"*)
+                case "${STUB_SCENARIO:-ok}" in
+                    gateway_down) echo 000 ;;
+                    gateway_missing_route) echo 404 ;;
+                    gateway_auth) echo 401 ;;
+                    *) echo 200 ;;
+                esac
+                ;;
             *healthz*)
                 case "${STUB_SCENARIO:-ok}" in
                     health_fail|image_inspect_fail_health) exit 1 ;;
@@ -220,10 +238,10 @@ case "$1" in
                 [ "${STUB_SCENARIO:-ok}" = "storage_embedded" ] && echo '{"workers":[]}' || echo '{"workers":[{"name":"w1","soul":"full"}]}'
                 ;;
             *"agt get teams"*)
-                [ "${STUB_SCENARIO:-ok}" = "storage_embedded" ] && echo "No teams found." || echo "team-a"
+                [ "${STUB_SCENARIO:-ok}" = "storage_embedded" ] && echo "No teams found." || printf 'NAME  PHASE\nteam-a  Running\n'
                 ;;
             *"agt get workers"*)
-                [ "${STUB_SCENARIO:-ok}" = "storage_embedded" ] && echo "No workers found." || echo "worker-a"
+                [ "${STUB_SCENARIO:-ok}" = "storage_embedded" ] && echo "No workers found." || printf 'NAME  PHASE\nworker-a  Running\nworker-b  Running\n'
                 ;;
             *du*) echo "1024" ;;
             *) exit 0 ;;
@@ -346,6 +364,18 @@ assert_contains '"ok":true' "${OUT}" "preflight happy ok"
 assert_contains '"ports":4' "${OUT}" "preflight happy ports"
 assert_contains '"mounts":4' "${OUT}" "preflight happy mounts"
 assert_contains '"backend":"unknown"' "${OUT}" "preflight happy storage backend"
+assert_contains '"teams":1' "${OUT}" "preflight teams excludes the header"
+assert_contains '"workers":{"total":2' "${OUT}" "preflight workers excludes the header"
+
+run_case gateway_missing_route preflight --env-file "${ENV_FILE}" --backup-dir "${TMP}/gateway404" --json
+assert_eq "${RC}" "0" "preflight gateway 404 is advisory"
+assert_contains '"gateway":{"http_code":"404","ok":false' "${OUT}" "preflight gateway 404 status"
+
+run_case image_env_defaults preflight --env-file "${ENV_FILE}" --backup-dir "${TMP}/defaults" --json
+assert_eq "${RC}" "0" "preflight image defaults rc"
+assert_contains '"env_drift":false' "${OUT}" "preflight image defaults are implicit"
+run_case image_env_defaults controller --dry-run --env-file "${ENV_FILE}" --controller-image example/controller:new
+assert_eq "${RC}" "0" "controller accepts omitted image defaults"
 
 # 2. missing env
 run_case ok preflight --env-file "${TMP}/missing.env" --backup-dir "${TMP}/b2" --json
@@ -540,15 +570,21 @@ assert_contains '"controller_image":"example/controller:old"' "${TMP}/b7/state.j
 
 # 7.5 env drift: controller must fail closed without --env-from-container
 cat > "${TMP}/drift.env" <<'EOF'
-AGENTTEAMS_DATA_DIR=agentteams-data
-AGENTTEAMS_VERSION=v1.2.5
-AGENTTEAMS_EXTRA=1
+AGENTTEAMS_DATA_DIR=changed-test-value
+AGENTTEAMS_EXTRA=added-test-value
 EOF
 run_case ok controller --yes --controller-image example/controller:new --env-file "${TMP}/drift.env" --backup-dir "${TMP}/b75" --timeout 2
 assert_eq "${RC}" "3" "controller env drift rc"
 assert_contains 'env drift' "${OUT}" "controller env drift message"
+assert_contains 'added AGENTTEAMS_EXTRA' "${OUT}" "controller reports added key"
+assert_contains 'removed AGENTTEAMS_VERSION' "${OUT}" "controller reports removed key"
+assert_contains 'changed AGENTTEAMS_DATA_DIR' "${OUT}" "controller reports changed key"
+assert_not_contains 'test-value' "${OUT}" "controller does not print env values"
 assert_not_contains '^run ' "${REC}" "controller env drift no run"
 assert_not_contains '^rename ' "${REC}" "controller env drift no rename"
+run_case ok controller --dry-run --allow-env-drift --controller-image example/controller:new --env-file "${TMP}/drift.env"
+assert_eq "${RC}" "0" "controller allows drift with explicit override"
+assert_contains 'changed AGENTTEAMS_DATA_DIR' "${OUT}" "controller reports changes with override"
 
 # 7.6 --env-from-container dry-run: print controller.env, no values
 run_case ok controller --dry-run --env-from-container --controller-image example/controller:new --env-file "${TMP}/drift.env" --backup-dir "${TMP}/b76" --timeout 2
@@ -567,6 +603,15 @@ run_case gateway_down controller --yes --controller-image example/controller:new
 [ "${RC}" = "3" ] || [ "${RC}" = "4" ] || { echo "FAIL gateway down rc: ${RC}"; cat "${OUT}"; exit 1; }
 assert_contains 'gateway data plane' "${OUT}" "gateway down message"
 assert_contains '"status":"rolled_back"' "${TMP}/b78/state.json" "gateway down rolled back"
+
+run_case gateway_missing_route controller --yes --controller-image example/controller:new --env-file "${ENV_FILE}" --backup-dir "${TMP}/b404" --timeout 2
+assert_eq "${RC}" "3" "gateway 404 rc"
+assert_contains '8080/v1/models=404; rolling back' "${OUT}" "gateway 404 message"
+assert_contains '"status":"rolled_back"' "${TMP}/b404/state.json" "gateway 404 rolled back"
+
+run_case gateway_auth controller --yes --controller-image example/controller:new --env-file "${ENV_FILE}" --backup-dir "${TMP}/b401" --timeout 2
+assert_eq "${RC}" "0" "gateway 401 rc"
+assert_contains '"status":"done"' "${TMP}/b401/state.json" "gateway 401 accepted"
 
 # 7.9 gateway down + --allow-gateway-down: proceed with warning
 run_case gateway_down controller --yes --allow-gateway-down --controller-image example/controller:new --env-file "${ENV_FILE}" --backup-dir "${TMP}/b79" --state-file "${TMP}/b79/state.json" --timeout 4

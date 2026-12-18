@@ -3,7 +3,7 @@
 # agentteams-upgrade.sh — safe, layered AgentTeams upgrade (P1)
 #
 # P1 scope: preflight / plan / backup / controller / status / --dry-run.
-# Workers, manager, dashboard and memory are P2/P3.
+# See install/README.md for the worker, manager and dashboard runbook.
 #
 # Safety:
 #   - preflight is read-only and emits JSON;
@@ -119,9 +119,9 @@ Commands:
 Options:
   --env-file PATH          default: \${AGENTTEAMS_ENV_FILE:-\$HOME/agentteams-manager.env}
   --env-from-container     use the running controller's env for the new container (recommended)
-  --allow-env-drift        proceed even if the env-file key set differs from the container
+  --allow-env-drift        proceed with detected env-file differences
   --keep-failed            keep the failed new controller (stopped) for log inspection
-  --allow-gateway-down     continue even if 8080/v1/models is 000 (default: fail/rollback)
+  --allow-gateway-down     continue if 8080/v1/models returns neither 2xx, 401 nor 403
   --allow-storage-split    continue even if live components use different storage endpoints/providers
                            (migration-window override; default: fail closed)
   --higress-backfill-dir DIR  copy plugin files into the new controller and restart it (Wasm version backfill)
@@ -187,6 +187,53 @@ inspect_fmt() {
 read_env() {
     [ -f "${ENV_FILE}" ] || return 0
     grep "^$1=" "${ENV_FILE}" 2>/dev/null | head -n 1 | cut -d= -f2- | tr -d '\r'
+}
+
+env_diff() {
+    local format='{{range .Config.Env}}{{printf "%s%c" . 31}}{{end}}'
+    local live image_id defaults diff
+    live="$("${DOCKER_CMD}" inspect --format "${format}" "${CONTROLLER_NAME}" 2>/dev/null)" || return 1
+    image_id="$("${DOCKER_CMD}" inspect --format '{{.Image}}' "${CONTROLLER_NAME}" 2>/dev/null)" || return 1
+    defaults="$("${DOCKER_CMD}" image inspect --format "${format}" "${image_id}" 2>/dev/null)" || return 1
+
+    # Compare the env file as an overlay of the running image. Defaults from a
+    # new image take effect during create and are independent of env-file drift.
+    diff="$(awk '
+        function read_inspect(file, env,    entry, equals, status) {
+            while ((status = (getline entry < file)) > 0) {
+                equals = index(entry, "=")
+                if (equals) env[substr(entry, 1, equals - 1)] = substr(entry, equals + 1)
+            }
+            close(file)
+            if (status < 0) exit 1
+        }
+        BEGIN {
+            RS = sprintf("%c", 31)
+            read_inspect(ARGV[1], live)
+            read_inspect(ARGV[2], desired)
+            RS = "\n"
+            while ((status = (getline line < ARGV[3])) > 0) {
+                if (++line_number == 1) sub(/^\357\273\277/, "", line)
+                sub(/\r$/, "", line)
+                sub(/^[[:space:]]+/, "", line)
+                if (line == "" || line ~ /^#/) continue
+                equals = index(line, "=")
+                key = equals ? substr(line, 1, equals - 1) : line
+                if (key == "" || key ~ /[[:space:]]/) exit 1
+                if (equals) desired[key] = substr(line, equals + 1)
+                else if (key in ENVIRON) desired[key] = ENVIRON[key]
+            }
+            if (status < 0) exit 1
+            for (key in live) {
+                if (!(key in desired)) print "removed " key
+                else if ("x" live[key] != "x" desired[key]) print "changed " key
+            }
+            for (key in desired)
+                if (!(key in live)) print "added " key
+            exit
+        }
+    ' <(printf '%s' "${live}") <(printf '%s' "${defaults}") "${ENV_FILE}")" || return 1
+    printf '%s' "${diff}" | LC_ALL=C sort | paste -sd ',' -
 }
 
 data_mount() {
@@ -298,20 +345,27 @@ logs_ok() {
 
 gateway_http() {
     local code
-    code="$("${DOCKER_CMD}" exec "${CONTROLLER_NAME}" curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/v1/models 2>/dev/null || true)"
-    [ -n "${code}" ] || code="000"
-    printf '%s' "${code}"
+    code="$("${DOCKER_CMD}" exec "${CONTROLLER_NAME}" curl -s --max-time 2 -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/v1/models 2>/dev/null)" || code="000"
+    printf '%s' "${code:-000}"
+}
+
+gateway_healthy() {
+    case "$1" in
+        2[0-9][0-9]|401|403) return 0 ;;
+        *) return 1 ;;
+    esac
 }
 
 wait_gateway() {
-    local waited=0 code
+    local waited=0 code=000
     while [ "${waited}" -lt "${TIMEOUT}" ]; do
         code="$(gateway_http)"
-        [ "${code}" != "000" ] && return 0
+        gateway_healthy "${code}" && break
         sleep 2
         waited=$((waited + 2))
     done
-    return 1
+    printf '%s' "${code}"
+    gateway_healthy "${code}"
 }
 
 higress_plugin_check() {
@@ -758,15 +812,13 @@ cmd_preflight() {
         err "controller container not found: ${CONTROLLER_NAME}"
     fi
 
-    local old_env_count=0 file_env_count=0 env_drift="false"
-    if [ "${ctrl_exists}" = "true" ]; then
-        old_env_count="$(inspect_fmt '{{len .Config.Env}}' "${CONTROLLER_NAME}")"
-        case "${old_env_count}" in ''|*[!0-9]*) old_env_count=0 ;; esac
-        file_env_count="$(grep -c '^[A-Za-z_][A-Za-z0-9_]*=' "${ENV_FILE}" 2>/dev/null || true)"
-        case "${file_env_count}" in ''|*[!0-9]*) file_env_count=0 ;; esac
-        if [ "${old_env_count}" -gt 0 ] && [ "${file_env_count}" -gt 0 ] && [ "${old_env_count}" -ne "${file_env_count}" ]; then
+    local diff env_drift="false"
+    if [ "${ctrl_exists}" = "true" ] && [ -f "${ENV_FILE}" ]; then
+        if ! diff="$(env_diff)"; then
+            warn "cannot compare the env file with the controller and its image defaults"
+        elif [ -n "${diff}" ]; then
             env_drift="true"
-            warn "env drift: container=${old_env_count} env-file=${file_env_count}; use --env-from-container (recommended) or --allow-env-drift"
+            warn "env drift: ${diff}; use --env-from-container (recommended) or --allow-env-drift"
         fi
     fi
 
@@ -913,10 +965,10 @@ cmd_preflight() {
 
     local gw_code gw_ok="false"
     gw_code="$(gateway_http)"
-    if [ "${gw_code}" != "000" ]; then
+    if gateway_healthy "${gw_code}"; then
         gw_ok="true"
     else
-        warn "gateway data plane 8080/v1/models=000; Higress plugin/data-plane may be down"
+        warn "gateway data plane 8080/v1/models=${gw_code}; Higress plugin/data-plane may be down"
     fi
 
     local plugin_missing
@@ -957,21 +1009,8 @@ cmd_preflight() {
             err "agt get workers failed"
             workers_out=""
         fi
-        # A fresh install has no teams/workers yet; the CLI prints a
-        # human-readable sentinel instead of an empty list. Count real rows,
-        # and treat zero as a valid fresh-install state (warn, not fail).
-        if [ -z "${teams_out}" ] || printf '%s\n' "${teams_out}" | grep -qx 'No teams found\.'; then
-            teams=0
-        else
-            teams="$(printf '%s\n' "${teams_out}" | wc -l | tr -d ' ')"
-        fi
-        if [ -z "${workers_out}" ] || printf '%s\n' "${workers_out}" | grep -qx 'No workers found\.'; then
-            workers=0
-        else
-            workers="$(printf '%s\n' "${workers_out}" | wc -l | tr -d ' ')"
-        fi
-        case "${teams}" in ''|*[!0-9]*) teams=0 ;; esac
-        case "${workers}" in ''|*[!0-9]*) workers=0 ;; esac
+        teams="$(printf '%s\n' "${teams_out}" | awk 'NF && $1 != "NAME" && $0 != "No teams found." {n++} END {print n+0}')"
+        workers="$(printf '%s\n' "${workers_out}" | awk 'NF && $1 != "NAME" && $0 != "No workers found." {n++} END {print n+0}')"
         [ "${teams}" -gt 0 ] || warn "agt get teams returned no rows (fresh install?)"
         [ "${workers}" -gt 0 ] || warn "agt get workers returned no rows (fresh install?)"
     fi
@@ -1367,14 +1406,16 @@ cmd_controller() {
                 || die "cannot export the controller env" "${EXIT_GATE}"
             chmod 600 "${EFFECTIVE_ENV_FILE}"
         fi
-    elif [ "${ALLOW_ENV_DRIFT}" != "1" ]; then
-        local ck fk
-        ck="$(inspect_fmt '{{len .Config.Env}}' "${CONTROLLER_NAME}")"
-        case "${ck}" in ''|*[!0-9]*) ck=0 ;; esac
-        fk="$(grep -c '^[A-Za-z_][A-Za-z0-9_]*=' "${ENV_FILE}" 2>/dev/null || true)"
-        case "${fk}" in ''|*[!0-9]*) fk=0 ;; esac
-        if [ "${ck}" -gt 0 ] && [ "${fk}" -gt 0 ] && [ "${ck}" -ne "${fk}" ]; then
-            die "env drift: container=${ck} env-file=${fk}; use --env-from-container (recommended) or --allow-env-drift" "${EXIT_GATE}"
+    else
+        local diff message=""
+        if ! diff="$(env_diff)"; then
+            message="cannot compare the env file with the controller and its image defaults"
+        elif [ -n "${diff}" ]; then
+            message="env drift: ${diff}"
+        fi
+        if [ -n "${message}" ]; then
+            [ "${ALLOW_ENV_DRIFT}" = "1" ] || die "${message}; use --env-from-container (recommended) or --allow-env-drift" "${EXIT_GATE}"
+            warn "${message}; continuing because --allow-env-drift"
         fi
     fi
 
@@ -1408,7 +1449,7 @@ cmd_controller() {
             log "[dry-run] docker cp ${HIGRESS_BACKFILL_DIR}/. ${CONTROLLER_NAME}:/usr/share/nginx/html/plugins/"
             log "[dry-run] docker exec ${CONTROLLER_NAME} pkill envoy; docker restart ${CONTROLLER_NAME}"
         fi
-        log "[dry-run] health gate: healthz + agt get teams/workers + logs panic|fatal=0"
+        log "[dry-run] health gate: healthz + agt get teams/workers + gateway 8080/v1/models (2xx, 401 or 403)"
         log "[dry-run] on failure: stop/rm new, rename old back, start, health-gate old"
         return "${EXIT_OK}"
     fi
@@ -1458,25 +1499,19 @@ cmd_controller() {
         log "Higress plugin backfill applied from ${HIGRESS_BACKFILL_DIR}; controller restarted"
     fi
     if wait_health; then
+        local gw_code
         if [ "${ALLOW_GATEWAY_DOWN}" = "1" ]; then
-            local gw_code
             gw_code="$(gateway_http)"
-            [ "${gw_code}" = "000" ] && warn "gateway data plane 8080/v1/models=000; continuing because --allow-gateway-down"
-            write_state "controller" "done"
-            log "controller upgraded: ${CONTROLLER_IMAGE}; old container kept as ${OLD_NAME}"
-            log "after the upgrade, the first console open from a non-localhost entry may need a one-time device approval: run 'docker exec agentteams-manager openclaw devices list' to read the pending requestId, then 'docker exec agentteams-manager openclaw devices approve <requestId>' (--latest only previews and exits 1); the localhost entry is unaffected"
-            log "升级后首次从非 localhost 入口打开控制台可能需要一次性设备审批：先 'docker exec agentteams-manager openclaw devices list' 取得待批 requestId，再 'docker exec agentteams-manager openclaw devices approve <requestId>'（--latest 仅预览且退出 1）；localhost 入口不受影响"
-            return "${EXIT_OK}"
+            gateway_healthy "${gw_code}" || warn "gateway data plane 8080/v1/models=${gw_code}; continuing because --allow-gateway-down"
+        elif ! gw_code="$(wait_gateway)"; then
+            warn "gateway data plane 8080/v1/models=${gw_code}; rolling back (use --allow-gateway-down to override)"
+            rollback_controller
         fi
-        if wait_gateway; then
-            write_state "controller" "done"
-            log "controller upgraded: ${CONTROLLER_IMAGE}; old container kept as ${OLD_NAME}"
-            log "after the upgrade, the first console open from a non-localhost entry may need a one-time device approval: run 'docker exec agentteams-manager openclaw devices list' to read the pending requestId, then 'docker exec agentteams-manager openclaw devices approve <requestId>' (--latest only previews and exits 1); the localhost entry is unaffected"
-            log "升级后首次从非 localhost 入口打开控制台可能需要一次性设备审批：先 'docker exec agentteams-manager openclaw devices list' 取得待批 requestId，再 'docker exec agentteams-manager openclaw devices approve <requestId>'（--latest 仅预览且退出 1）；localhost 入口不受影响"
-            return "${EXIT_OK}"
-        fi
-        warn "gateway data plane 8080/v1/models=000; rolling back (use --allow-gateway-down to override)"
-        rollback_controller
+        write_state "controller" "done"
+        log "controller upgraded: ${CONTROLLER_IMAGE}; old container kept as ${OLD_NAME}"
+        log "after the upgrade, the first console open from a non-localhost entry may need a one-time device approval: run 'docker exec agentteams-manager openclaw devices list' to read the pending requestId, then 'docker exec agentteams-manager openclaw devices approve <requestId>' (--latest only previews and exits 1); the localhost entry is unaffected"
+        log "升级后首次从非 localhost 入口打开控制台可能需要一次性设备审批：先 'docker exec agentteams-manager openclaw devices list' 取得待批 requestId，再 'docker exec agentteams-manager openclaw devices approve <requestId>'（--latest 仅预览且退出 1）；localhost 入口不受影响"
+        return "${EXIT_OK}"
     fi
     rollback_controller
 }

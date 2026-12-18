@@ -51,6 +51,9 @@ DEFAULT_DECISION_STATUS = "open"
 ATTENTION_STALL_BLOCKED = 2
 ATTENTION_STALL_FROZEN = 3
 
+# Ready-node selection and direct delegation must honor the same loop decisions.
+LOOP_STATUSES_BLOCKING_DISPATCH = frozenset({"waiting_user", "blocked", "completed"})
+
 # TeamHarness loop budget ledger (project["loop"]["budget"]): the
 # tier->iteration-budget mapping (simple=3 / standard=5 / full=10). The
 # cost-model tiers only define human-touch budgets, so the mapping is

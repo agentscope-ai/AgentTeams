@@ -393,8 +393,11 @@ class RawWorkerSync:
                 timeline = joined.get("timeline", {})
                 before = len(quarantine or ())
                 inputs = self.inputs(room, timeline.get("events", []), quarantine=quarantine)
-                if not inputs and len(quarantine or ()) > before:
-                    continue  # Preserve existing coverage; unsupported rows are never history anchors.
+                # A limited window or a fresh consumer can still need a bridge
+                # to the prior anchor, even if every live row was quarantined.
+                if (not inputs and len(quarantine or ()) > before
+                        and consumer["token"] and not timeline.get("limited")):
+                    continue
                 timelines.append({"room_id": room, "inputs": inputs,
                     "limited": timeline.get("limited", False), "prev_batch": timeline.get("prev_batch")})
         if quarantine:

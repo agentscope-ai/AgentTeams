@@ -377,3 +377,67 @@ def test_final_report_does_not_override_cancelled_parent(tmp_path):
     assert not result["ok"]
     assert _persisted_project_status(tmp_path) == "active"
     assert not (tmp_path / "shared/projects" / PROJECT_ID / "result.md").exists()
+
+
+def test_project_retry_keeps_report_bound_to_requester_receipt(tmp_path, monkeypatch):
+    _write_project(tmp_path, [_task_node(TASK_IDS[0], "completed")])
+    _write_result(tmp_path, TASK_IDS[0])
+    path = tmp_path / "shared/projects" / PROJECT_ID / "meta.json"
+    report = path.with_name("result.md")
+    project = json.loads(path.read_text())
+    project["reply_route"] = {"channel": "matrix", "target_session": "!human:test"}
+    server._write_json(path, project)
+    sends, syncs = [], []
+    monkeypatch.setattr(server, "_message", lambda args: sends.append(args) or {"ok": True, "messageId": "$final"})
+    monkeypatch.setattr(server, "_sync_project", lambda *a, **kw: syncs.append(report.read_text()) or True)
+
+    def complete(text):
+        return _tool_payload("projectflow", {
+            "role": "leader", "action": "complete_project", "workspaceDir": str(tmp_path),
+            "payload": {"projectId": PROJECT_ID, "report": text},
+        })
+
+    assert complete("Report A")["requesterNotification"]["eventId"] == "$final"
+    assert complete("  Report A\n")["requesterNotification"]["reused"]
+    before, count = path.read_bytes(), len(syncs)
+    changed = complete("Report B")
+    assert not changed["ok"] and "report" in changed["error"]
+    assert report.read_text() == "Report A\n"
+    assert path.read_bytes() == before
+    assert len(syncs) == count
+    assert len(sends) == 1 and "Report A" in sends[0]["message"]
+
+    # A fresh workspace pulls only meta.json. The retry must still match.
+    report.unlink()
+    assert not complete("Report B")["ok"]
+    assert not report.exists()
+    assert complete("Report A")["requesterNotification"]["reused"]
+    assert report.read_text() == "Report A\n"
+    assert len(sends) == 1
+
+
+def test_project_retry_rejects_changed_preexisting_report(tmp_path):
+    _write_project(tmp_path, [_task_node(TASK_IDS[0], "completed")])
+    _write_result(tmp_path, TASK_IDS[0])
+    report = tmp_path / "shared/projects" / PROJECT_ID / "result.md"
+    report.write_text("Original")
+    assert _complete(tmp_path)["ok"]
+    report.write_text("Changed")
+    assert not _complete(tmp_path)["ok"]
+
+
+def test_legacy_project_compares_the_saved_report_before_reusing_a_receipt(tmp_path):
+    _write_project(tmp_path, [_task_node(TASK_IDS[0], "completed")])
+    _write_result(tmp_path, TASK_IDS[0])
+    path = tmp_path / "shared/projects" / PROJECT_ID / "meta.json"
+    project = json.loads(path.read_text())
+    project.update(status="completed", requesterCompletionEventId="$old")
+    server._write_json(path, project)
+    report = path.with_name("result.md")
+    report.write_text("Original\n")
+    args = {"role": "leader", "action": "complete_project", "workspaceDir": str(tmp_path),
+            "payload": {"projectId": PROJECT_ID, "report": "Changed"}}
+    assert not _tool_payload("projectflow", args)["ok"]
+    assert report.read_text() == "Original\n"
+    args["payload"]["report"] = "Original"
+    assert _tool_payload("projectflow", args)["ok"]

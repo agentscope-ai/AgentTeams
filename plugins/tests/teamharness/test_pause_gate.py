@@ -452,6 +452,51 @@ def _taskflow_module() -> Any:
     return importlib.import_module("mcp.lifecycle.taskflow")
 
 
+@pytest.mark.parametrize("status", ["waiting_user", "blocked", "completed"])
+@pytest.mark.parametrize("during_membership", [False, True])
+def test_delegate_honors_loop_decision_before_preparation_and_send(
+    server: Any, tmp_path: Path, monkeypatch: Any, status: str, during_membership: bool
+) -> None:
+    monkeypatch.setenv("AGENTTEAMS_AGENT_ROLE", "leader")
+    monkeypatch.setenv("AGENTTEAMS_MATRIX_URL", "http://matrix.example.test")
+    monkeypatch.setenv("AGENTTEAMS_WORKER_MATRIX_TOKEN", "test-token")
+    key = "shared/projects/p/meta.json"
+    loop = _loop(tasks=[{"task_id": "p-next", "status": "planned"}])
+    if not during_membership:
+        loop["status"] = status
+    storage = FakeProjectStorage({key: _project("p", status="active", loop=loop)})
+    _install_sync_fakes(monkeypatch, server, storage)
+    sent = []
+
+    def membership(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        if during_membership:
+            storage.remote[key]["loop"]["status"] = status
+        return {"ok": True}
+
+    monkeypatch.setattr(server, "_validate_assignee_membership", membership)
+    monkeypatch.setattr(
+        server, "_send_delegate_notification",
+        lambda *a, **kw: sent.append(kw["task_id"]) or {"sent": True, "eventId": "$dispatch"},
+    )
+    args = _delegate_args(tmp_path, "p", "p-next")
+    result = server._taskflow(args)
+
+    assert sent == []
+    assert result["ok"] is False
+    assert status in result["error"]
+    assert storage.remote[key]["loop"]["tasks"][0]["status"] == "planned"
+    if during_membership:
+        assert _read_task(tmp_path, "p-next")["status"] == "prepared"
+    else:
+        assert not (tmp_path / "shared/tasks/p-next").exists()
+
+    # A fresh decision to continue must allow a prepared assignment to resume.
+    storage.remote[key]["loop"]["status"] = "running"
+    monkeypatch.setattr(server, "_validate_assignee_membership", lambda *a, **kw: {"ok": True})
+    assert server._taskflow(args)["ok"] is True
+    assert sent == ["p-next"]
+
+
 def test_delegate_rejected_when_paused_via_sources(
     server: Any, tmp_path: Path, monkeypatch: Any
 ) -> None:

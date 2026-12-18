@@ -16,7 +16,7 @@ from urllib.parse import quote, urlencode
 
 from runtime_control import GROUP_CONTROL_EVENT
 import worker_activity
-from task_recovery import Recovery, RecoveryConflict, RecoveryUnavailable
+from task_recovery import MatrixBatchTooLarge, Recovery, RecoveryConflict, RecoveryUnavailable
 
 
 logger = logging.getLogger(__name__)
@@ -204,6 +204,7 @@ class WorkerMatrix:
                                 device=consumer.get("device", ""), format=consumer["format"])
         if consumer["runtime"] != self.runtime or consumer["token"] != current["token"]:
             raise RecoveryConflict("Sync response started from a different native cursor")
+        timelines = list(timelines)
         inputs, rooms = [], {}
         for timeline in timelines:
             room = timeline["room_id"]
@@ -226,7 +227,19 @@ class WorkerMatrix:
                     gaps.append(gap)
             rooms[room] = {"through": batch[-1]["event_id"] if batch else previous.get("through", ""), "gaps": gaps}
         cursor = None if next_batch is None else {**current, "from_token": current["token"], "token": next_batch}
-        saved = self.ingest(snapshot, cursor, inputs, rooms, **({"quarantine": quarantine} if quarantine else {}))
+        try:
+            saved = self.ingest(snapshot, cursor, inputs, rooms, **({"quarantine": quarantine} if quarantine else {}))
+        except MatrixBatchTooLarge:
+            # Only a local size rejection proves nothing was sent. Keep each
+            # room's ordered window and gap together. Filtered windows and
+            # quarantine markers need a device cursor on the final write.
+            populated = [t for t in timelines if t["inputs"]]
+            if len(populated) < 2:
+                raise
+            split = len(populated) // 2
+            partial = self.observe_sync(snapshot, consumer, populated[:split])
+            remaining = populated[split:] + [t for t in timelines if not t["inputs"]]
+            return self._commit_sync(partial, consumer, next_batch, remaining, quarantine=quarantine)
         return self.recover_group_controls(saved)
 
     def read_batch(self, keys, *, enabled=False):

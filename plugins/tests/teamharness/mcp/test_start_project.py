@@ -193,3 +193,43 @@ def test_shared_request_must_be_text_before_external_effects(stage):
     result = invoke(args)
     assert not result["ok"] and "spec" in result["error"]
     assert not calls
+
+
+@pytest.mark.parametrize("indirect", [False, True])
+def test_automatic_start_rejects_a_leaf_waiting_on_its_parent(stage, indirect):
+    args, calls = stage
+    tasks = [
+        {"taskId": "group"},
+        {"taskId": "build", "parentTaskId": "group", "assignedTo": "@dev:test",
+         "spec": "Build.", "dependsOn": ["review" if indirect else "group"]},
+    ]
+    if indirect:
+        tasks.append({"taskId": "review", "assignedTo": "@qa:test",
+                      "spec": "Review.", "dependsOn": ["group"]})
+    args["payload"].update(dispatchMode="automatic", tasks=tasks)
+    result = invoke(args)
+    assert not result["ok"] and "cycle" in result["error"]
+    assert "group" in result["error"] and "build" in result["error"]
+    assert not calls
+    assert not (Path(args["workspaceDir"]) / "shared/projects/stage/meta.json").exists()
+
+
+def test_valid_sibling_dependencies_survive_a_rejected_replan(stage):
+    args, calls = stage
+    tasks = args["payload"]["tasks"]
+    tasks[1]["spec"] = "Implement."
+    for task in tasks:
+        task["parentTaskId"] = "group"
+    tasks.append({"taskId": "group"})
+    args["payload"]["dispatchMode"] = "automatic"
+    assert invoke(args)["ok"]
+    assert [kind for kind, _ in calls] == ["room", "delegate"]
+    assert calls[-1][1]["payload"]["taskId"] == "stage-1"
+    path = Path(args["workspaceDir"]) / "shared/projects/stage/meta.json"
+    before = path.read_bytes()
+    assert [t["depends_on"] for t in json.loads(before)["tasks"]] == [[], ["stage-1"], []]
+
+    tasks[0]["dependsOn"] = ["group"]
+    result = invoke({**args, "action": "plan_dag"})
+    assert not result["ok"] and "cycle" in result["error"]
+    assert path.read_bytes() == before

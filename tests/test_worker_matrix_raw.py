@@ -422,6 +422,46 @@ def test_raw_live_sync_quarantines_only_deterministic_unsupported_inputs(error):
     assert "not retained" not in str(quarantine)
 
 
+@pytest.mark.parametrize("mode", ["limited", "reconnect", "incremental", "no-token"])
+def test_quarantine_keeps_the_previous_anchor_and_required_history(mode):
+    from worker_matrix_raw import RawWorkerSync
+    from worker_matrix_state import WorkerMatrix
+
+    room = "!room:hs"
+    recovery = Mock(process="p")
+    matrix = WorkerMatrix("codex", recovery=recovery)
+    start = {"process_id": "p", "runtime": "codex", "instance_id": "i"}
+    state = {"rooms": {room: {"through": "$old"}}, "consumers": {}, "active_start": start}
+    if mode != "reconnect":
+        state["consumers"]["raw"] = {"account": "@w:hs", "device": "d", "runtime": "codex",
+                                     "format": "matrix-raw/sync-v3", "token": "from"}
+    snapshot = {"intake_quarantine": 1, "state": state, "instance_id": "i", "runtime": "codex"}
+    matrix.load = Mock(return_value=snapshot)
+    matrix.ingest = Mock(return_value=snapshot)
+    event = {"type": "m.room.encrypted", "event_id": "$unsupported", "sender": "@u:hs", "content": {}}
+    timeline = {"events": [event], "limited": mode in {"limited", "no-token"}}
+    if mode != "no-token":
+        timeline["prev_batch"] = "back"
+
+    def request(method, path, **kwargs):
+        if path.endswith("/whoami"):
+            return {"user_id": "@w:hs", "device_id": "d"}
+        return {"next_batch": "new", "rooms": {"join": {room: {"timeline": timeline}}}}
+
+    receiver = RawWorkerSync(matrix, Mock(request=request), "@w:hs", Mock(), lambda _: {room})
+    receiver.ready = True
+    if mode == "no-token":
+        with pytest.raises(RecoveryConflict, match="backfill token"):
+            receiver.poll()
+        matrix.ingest.assert_not_called()
+        return
+    receiver.poll()
+    _, cursor, inputs, rooms = matrix.ingest.call_args.args
+    assert cursor["token"] == "new" and not inputs
+    assert matrix.ingest.call_args.kwargs["quarantine"][0]["event_id"] == "$unsupported"
+    assert rooms == ({} if mode == "incremental" else {room: {"through": "$old", "gaps": ["back"]}})
+
+
 def test_leader_fallback_preserves_the_original_event_and_explicit_route():
     from worker_matrix_raw import RawWorkerSync
 

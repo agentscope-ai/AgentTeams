@@ -7,7 +7,7 @@ from typing import Any
 
 from mcp.common import refs
 from mcp.common.config import _runtime_team_name
-from mcp.common.io import _read_json, _utc_timestamp
+from mcp.common.io import _atomic_write_text, _read_json, _utc_timestamp
 from mcp.common.paths import _task_dir, _task_state_path, _project_state_path
 from mcp.common.payload import _safe_id
 from mcp.project.state import _normalize_tasks, _validate_task_graph, _ready_nodes
@@ -24,7 +24,7 @@ def _load_main_plan(arguments: dict[str, Any], main_id: str) -> dict[str, Any]:
 
 
 def _sync_main_plan(
-    arguments: dict[str, Any], main_id: str, *, task_update=None, completing=False
+    arguments: dict[str, Any], main_id: str, *, task_update=None, completion: dict[str, Any] | None = None
 ) -> bool:
     """Merge only this node's change, using the existing conditional Task commit.
 
@@ -37,7 +37,11 @@ def _sync_main_plan(
         _push_task_files,
     )
 
-    local = _read_json(_task_state_path(arguments, main_id))
+    local = completion if completion is not None else _read_json(_task_state_path(arguments, main_id))
+
+    def write_report():
+        _atomic_write_text(_task_dir(arguments, main_id) / "result.md", local["summary"] + "\n")
+
     def advance_phase(main):
         states = {n.get("status") for n in main.get("tasks", [])}
         current = main.get("status")
@@ -64,22 +68,29 @@ def _sync_main_plan(
         }:
             return False
         _read_status = remote.get("status")
-        if completing:
-            if remote.get("status") == "completed":
-                return remote.get("summary") == local.get("summary")
-            if not remote.get("tasks") or any(
+        submitting = False
+        if completion is not None:
+            if _read_status == "completed":
+                if remote.get("summary") != local["summary"]:
+                    return False
+                local.update(remote)
+                write_report()
+                return True
+            if _read_status not in {"in_progress", "submitted"} or not remote.get("tasks") or any(
                 n.get("status") != "completed" for n in remote["tasks"]
             ):
                 return False
-            for field in (
-                "status",
-                "summary",
-                "result_path",
-                "result_status",
-                "deliverables",
-                "completed_at",
-            ):
-                remote[field] = local[field]
+            # Reserve the exact report with the existing submitted transition.
+            # A writer that loses this CAS must never upload its result.md.
+            submitting = _read_status == "in_progress" or not remote.get("summary")
+            if submitting:
+                remote.update(status="submitted", summary=local["summary"])
+            else:
+                if remote["summary"] != local["summary"]:
+                    return False
+                for field in ("status", "result_path", "result_status", "deliverables", "completed_at"):
+                    remote[field] = local[field]
+                write_report()
         elif task_update:
             task_id, updates = task_update
             node = next(
@@ -99,21 +110,12 @@ def _sync_main_plan(
                 if field in local:
                     remote[field] = local[field]
         refs.resolve("_write_task")(arguments, remote)
-        if not _push_task_files(
-            arguments,
-            main_id,
-            exclude=["spec.md", "base/"],
-            result_paths=None,
-            include_meta=False,
+        # Node updates and receipt writes must not republish cached reports.
+        if completion is not None and not submitting and not _push_task_files(
+            arguments, main_id, exclude=None, result_paths=[], include_meta=False,
         ):
             return False
-        # Keep the shared Task lifecycle: in_progress -> submitted -> completed.
-        # The final-report tool performs both durable steps, without another
-        # model turn or a special main-task transition lane.
-        submitting = completing and _read_status == "in_progress"
-        if submitting:
-            remote["status"] = "submitted"
-        if completing and _read_status != remote["status"]:
+        if completion is not None and _read_status != remote["status"]:
             from .transitions import _append_transition_history, _transition_actor
 
             _append_transition_history(
@@ -127,6 +129,8 @@ def _sync_main_plan(
         if commit.get("ok"):
             if submitting:
                 continue
+            if completion is not None:
+                completion.update(remote)
             return True
         if not commit.get("conflict"):
             return False
@@ -393,15 +397,21 @@ def _complete_task(
         if (
             child.get("main_task_id") != main_id
             or child.get("status") != "completed"
-            or not _completion_artifact_registered(arguments, node["task_id"])
+            or not _completion_artifact_registered(arguments, node["task_id"], accepted_child=child)
         ):
             raise ValueError(
                 "complete_task requires accepted, artifact-registered subtasks of this main task"
             )
     if main["status"] == "completed" and main.get("summary") != report.strip():
         raise ValueError("completed task report is immutable")
+    if main["status"] == "completed" and main.get("project_id") and main.get("requesterCompletionEventId"):
+        # The authoritative task already records delivery. Repair only its
+        # project entry, without rewriting the report or the task receipt.
+        notice = {"sent": True, "reused": True, "eventId": main["requesterCompletionEventId"]}
+        return _completion_result(arguments, main, notice, synced=True)
     report_path = _task_dir(arguments, main_id) / "result.md"
-    report_path.write_text(report.strip() + "\n", encoding="utf-8")
+    if main["status"] == "submitted" and main.get("summary") and main["summary"] != report.strip():
+        raise ValueError("retry complete_task with the submitted report")
     main.update(
         status="completed",
         summary=report.strip(),
@@ -410,8 +420,10 @@ def _complete_task(
         deliverables=[f"shared/tasks/{main_id}/result.md"],
         completed_at=main.get("completed_at") or _utc_timestamp(),
     )
-    refs.resolve("_write_task")(arguments, main)
-    if not _sync_main_plan(arguments, main_id, completing=True):
+    if not os.getenv("AGENTTEAMS_CONTROLLER_URL"):
+        _atomic_write_text(report_path, main["summary"] + "\n")
+        refs.resolve("_write_task")(arguments, main)
+    if not _sync_main_plan(arguments, main_id, completion=main):
         return {
             "ok": False,
             "retryable": True,
@@ -422,11 +434,13 @@ def _complete_task(
     notice = _send_requester_completion(arguments, main, main_id)
     refs.resolve("_write_task")(arguments, main)
     synced = _sync_main_plan(arguments, main_id)
-    if main.get("project_id"):
-        refs.resolve("_update_project_task")(
-            arguments, main["project_id"], main_id, status="completed"
-        )
-    return {
+    return _completion_result(arguments, main, notice, synced)
+
+
+def _completion_result(
+    arguments: dict[str, Any], main: dict[str, Any], notice: dict[str, Any], synced: bool
+) -> dict[str, Any]:
+    result = {
         "ok": bool(synced and (notice.get("sent") or notice.get("skipped"))),
         "tool": "taskflow",
         "action": "complete_task",
@@ -434,6 +448,29 @@ def _complete_task(
         "requesterNotification": notice,
         "synced": synced,
     }
+    project_id = main.get("project_id")
+    if not project_id:
+        return result
+
+    detail = ""
+    try:
+        # A retry can run in a fresh workspace with only the task cached.
+        available = _project_state_path(arguments, project_id).is_file()
+        if not available:
+            available = refs.resolve("_pull_project")(arguments, project_id)
+        result["projectSynced"] = available and refs.resolve("_update_project_task")(
+            arguments, project_id, main["task_id"], status="completed"
+        )
+    except OSError as exc:
+        result["projectSynced"] = False
+        detail = f" ({exc})"
+    if not result["projectSynced"]:
+        result.update(
+            ok=False, synced=False, retryable=True, statePersisted=True,
+            error="Main task completed but project status sync failed. "
+                  "Retry complete_task with the same report." + detail,
+        )
+    return result
 
 
 def _main_task_action(

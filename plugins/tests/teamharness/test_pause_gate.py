@@ -1640,3 +1640,95 @@ def test_project_creation_sync_failure_cannot_announce_success(server, tmp_path,
     assert "notificationNeeded" not in result
     assert task_sync == []
     assert not (workspace / "shared" / "tasks" / "create-sync-01" / "meta.json").exists()
+
+
+@pytest.mark.parametrize("replay", [False, True], ids=["first", "replay"])
+@pytest.mark.parametrize("window", [
+    "project_only", "project_conflict", "before_task_read", "task_conflict", "after_task_commit",
+    "unrelated_conflict", "exhausted",
+])
+def test_submit_cancellation_windows(server, tmp_path, monkeypatch, window, replay):
+    """Run the same submission through both metadata commits and the public result."""
+    project_path = "shared/projects/p1/meta.json"
+    task_path = "shared/tasks/t1/meta.json"
+    peer = {"task_id": "other", "status": "completed", "summary": "keep"}
+    task = {"task_id": "t1", "project_id": "p1", "status": "in_progress",
+            "assigned_to": WORKER, "room_id": ROOM}
+    if replay:
+        task.update(status="submitted", submission_id="existing", result_status="SUCCESS",
+                    summary="done", deliverables=[], continuation={"status": "pending"})
+    node = {"task_id": "t1", "status": task["status"]}
+    project = {"project_id": "p1", "status": "active", "tasks": [node, peer]}
+    storage = FakeProjectStorage({project_path: project, task_path: task})
+    _install_sync_fakes(monkeypatch, server, storage)
+    _write_task(tmp_path, "t1", task)
+    monkeypatch.setattr(server.sync, "_SYNC_TASK_RETRY_BACKOFFS", (0, 0))
+    monkeypatch.setattr(server.sync, "_SYNC_PROJECT_RETRY_BACKOFFS", (0, 0))
+    notifications = []
+    monkeypatch.setattr(_taskflow_module(), "_task_completion_notification",
+                        lambda *args: notifications.append(args) or {"sent": True})
+    cancelled = {}
+
+    def cancel():
+        current = storage.remote[task_path]
+        cancelled.update(current, status="cancelled", cancel_reason="operator stop",
+                         cancelled_at="2026-11-01T00:00:00Z", replacement_task_id="t2",
+                         history=[*current.get("history", []), {"action": "cancel_task"}])
+        if "continuation" in current:
+            cancelled["continuation"] = {"status": "resolved", "resolution": "cancelled"}
+        if window != "project_only":
+            storage.remote[task_path] = dict(cancelled)
+        storage.remote[project_path]["tasks"][0].update(
+            status="cancelled", cancellation={"reason": "operator stop"})
+
+    def commit_project(*args):
+        if window in {"project_only", "project_conflict"} and not cancelled:
+            cancel()
+        return storage.commit(*args)
+
+    attempts = []
+
+    def commit_task(*args, **kwargs):
+        attempts.append(args[2])
+        if window == "task_conflict" and len(attempts) == 1:
+            cancel()
+        if window == "exhausted" or (window == "unrelated_conflict" and len(attempts) == 1):
+            return {"ok": False, "conflict": True}
+        result = storage.commit_task(*args, **kwargs)
+        if window == "after_task_commit" and result["ok"] and not cancelled:
+            cancel()
+        return result
+
+    def sync_task(*args, **kwargs):
+        if window == "before_task_read":
+            cancel()
+        return server.sync._sync_task(*args, **kwargs)
+
+    monkeypatch.setattr(server.sync, "_commit_project_meta", commit_project)
+    monkeypatch.setattr(server.sync, "_commit_task_meta", commit_task)
+    monkeypatch.setattr(server, "_sync_task", sync_task)
+    args = _arguments(tmp_path, "submit_task", taskId="t1", status="SUCCESS", summary="done")
+    result = server._taskflow({**args, "role": "worker"})
+    signals = [v["event_type"] for k, v in storage.remote.items() if k.startswith("shared/events/")]
+    assert storage.remote[project_path]["tasks"][1] == peer
+    if window == "unrelated_conflict":
+        assert result["ok"] and result["synced"] and len(attempts) == 2
+        assert storage.remote[task_path]["status"] == "submitted"
+        assert notifications and signals == ["SIG-COMPLETE"]
+        if replay:
+            assert result["task"]["submission_id"] == "existing"
+        return
+    assert not result["ok"], result
+    assert not notifications and "SIG-COMPLETE" not in signals
+    assert "notificationNeeded" not in result
+    if window == "exhausted":
+        assert result["retryable"] and not result["synced"]
+        assert len(attempts) == 3 and storage.remote[task_path] == task
+        return
+    assert result["error"] == "illegal_transition" and result["from"] == "cancelled"
+    assert not result.get("retryable")
+    assert len(attempts) == int(window in {"task_conflict", "after_task_commit"})
+    expected = task if window == "project_only" else cancelled
+    assert storage.remote[task_path] == expected == _read_task(tmp_path, "t1")
+    assert storage.remote[project_path]["tasks"][0]["status"] == "cancelled"
+    assert storage.remote[project_path]["tasks"][0]["cancellation"] == {"reason": "operator stop"}

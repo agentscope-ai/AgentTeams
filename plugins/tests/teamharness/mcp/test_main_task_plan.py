@@ -220,6 +220,73 @@ def test_invalid_task_plan_has_no_effects(plan, mutation):
     assert not invoke(args)["ok"] and not rooms
 
 
+@pytest.mark.parametrize("scenario", ["race", "interrupted", "cancelled", "healthy"])
+def test_main_report_matches_the_winning_completion(plan, tmp_path, monkeypatch, scenario):
+    from copy import deepcopy
+    from mcp.artifact import sync
+
+    args, _ = plan
+    monkeypatch.setenv("AGENTTEAMS_CONTROLLER_URL", "http://controller")
+    main = {"task_kind": "main", "task_id": "main-a", "status": "in_progress",
+            "reply_route": args["payload"]["replyRoute"],
+            "tasks": [{"task_id": "build", "status": "completed"}]}
+    child = {"task_id": "build", "main_task_id": "main-a", "status": "completed"}
+    writes, notices, commits = [], [], []
+
+    def complete(name):
+        return invoke({**args, "workspaceDir": str(tmp_path / name), "action": "complete_task",
+                       "payload": {"taskId": "main-a", "report": name}})
+
+    def pull(arguments, key):
+        path = Path(arguments["workspaceDir"]) / "shared/tasks" / key / "meta.json"
+        server._write_json(path, main if key == "main-a" else child)
+        if key == "build":
+            path.with_name("result.md").write_text("Output")
+        return True
+
+    def read(arguments, key):
+        snapshot = deepcopy(main), str(len(commits)), None
+        if not commits and Path(arguments["workspaceDir"]).name == "first":
+            if scenario == "race":
+                assert complete("winner")["ok"]
+            if scenario == "cancelled":
+                main["status"] = "cancelled"
+                commits.append("cancelled")
+        return snapshot
+
+    def commit(key, body, etag, team):
+        if etag != str(len(commits)):
+            return {"conflict": True}
+        main.update(deepcopy(body))
+        commits.append(body["status"])
+        return {"ok": True}
+
+    def push(arguments, key, **kwargs):
+        path = Path(arguments["workspaceDir"]) / "shared/tasks" / key / "result.md"
+        writes.append(path.read_text().strip())
+        return scenario != "interrupted" or len(writes) > 1
+
+    monkeypatch.setattr(server, "_pull_task", pull)
+    monkeypatch.setattr(server, "_message", lambda a: notices.append(a["message"].strip().splitlines()[-1])
+                        or {"ok": True, "messageId": "$receipt"})
+    monkeypatch.setattr(sync, "_remote_meta_consistent_read", read)
+    monkeypatch.setattr(sync, "_commit_task_meta", commit)
+    monkeypatch.setattr(sync, "_push_task_files", push)
+    result = complete("first")
+    assert result["ok"] == (scenario == "healthy")
+    if scenario == "cancelled":
+        assert not writes and not notices
+        return
+    if scenario == "interrupted":
+        assert main["status"] == "submitted" and not notices
+        assert not complete("different")["ok"]
+        assert complete("first")["ok"]
+    expected = "winner" if scenario == "race" else "first"
+    assert main["status"] == "completed" and main["summary"] == expected
+    assert notices == [expected]
+    assert writes == [expected] * (2 if scenario == "interrupted" else 1)
+
+
 def test_full_main_task_acceptance_and_closure_without_project(plan, monkeypatch):
     args, _ = plan
     monkeypatch.setattr(
@@ -412,5 +479,5 @@ def test_main_completion_uses_shared_submit_then_accept_lifecycle(plan, monkeypa
         return {"ok": True}
 
     monkeypatch.setattr(sync, "_commit_task_meta", commit)
-    assert _sync_main_plan(args, "main-a", completing=True)
+    assert _sync_main_plan(args, "main-a", completion=local)
     assert states == ["submitted", "completed"]

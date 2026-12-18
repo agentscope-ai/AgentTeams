@@ -206,7 +206,7 @@ func TestOpenClawProvider_SubagentModelBuiltinNoDuplicate(t *testing.T) {
 
 // TestOpenClawProvider_SubagentModelUnset: with SubagentModelName empty the
 // output is unchanged — no subagents.model key, and catalog/aliases hold
-// exactly the 16 built-ins plus the (custom) primary model.
+// exactly the 17 built-ins plus the (custom) primary model.
 func TestOpenClawProvider_SubagentModelUnset(t *testing.T) {
 	config := generateTestConfig(t, Config{
 		MatrixDomain:    "d",
@@ -240,8 +240,8 @@ func TestOpenClawProvider_SubagentModelUnset(t *testing.T) {
 	if !ok {
 		t.Fatalf("models.providers[%s].models malformed: %v", gatewayProviderID, gw["models"])
 	}
-	if len(catalog) != 17 {
-		t.Errorf("catalog has %d models, want 17 (16 builtins + custom primary)", len(catalog))
+	if len(catalog) != 18 {
+		t.Errorf("catalog has %d models, want 18 (17 builtins + custom primary)", len(catalog))
 	}
 	primaryFound := false
 	for _, entry := range catalog {
@@ -257,7 +257,7 @@ func TestOpenClawProvider_SubagentModelUnset(t *testing.T) {
 	if !ok {
 		t.Fatalf("agents.defaults.models missing: %v", defaults["models"])
 	}
-	if len(aliases) != 17 {
-		t.Errorf("agents.defaults.models has %d aliases, want 17 (16 builtins + custom primary)", len(aliases))
+	if len(aliases) != 18 {
+		t.Errorf("agents.defaults.models has %d aliases, want 18 (17 builtins + custom primary)", len(aliases))
 	}
 }

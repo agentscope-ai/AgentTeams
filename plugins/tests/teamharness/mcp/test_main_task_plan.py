@@ -339,6 +339,59 @@ def test_main_plan_commit_merges_only_one_node_and_preserves_other_decisions(
     )
 
 
+@pytest.mark.parametrize("failure", ["child", "persistent", "parent", "none"])
+def test_assignment_retry_requires_a_durable_child_before_skipping(plan, monkeypatch, tmp_path, failure):
+    args, _ = plan
+    remote, notifications, failures = {}, [], []
+
+    def path(arguments, key):
+        return Path(arguments["workspaceDir"]) / "shared/tasks" / key / "meta.json"
+
+    def pull(arguments, key):
+        if key in remote:
+            server._write_json(path(arguments, key), remote[key])
+        return True
+
+    def sync(arguments, key, **kwargs):
+        row = json.loads(path(arguments, key).read_text())
+        target = "parent" if key == "main-a" else "child"
+        if row["status"] == "assigned" and (
+            (failure == target and not failures) or (failure == "persistent" and target == "child")
+        ):
+            failures.append(key)
+            return False
+        remote[key] = row
+        return True
+
+    def send(arguments, **kwargs):
+        notifications.append(kwargs["txn"])
+        return {"sent": True, "eventId": "$assignment"}
+
+    monkeypatch.setattr(server, "_pull_task", pull)
+    monkeypatch.setattr(server, "_sync_task", sync)
+    monkeypatch.setattr(server, "_send_delegate_notification", send)
+    first = invoke(args)
+    assert first["ok"] == (failure == "none")
+    if failure != "none":
+        assert first["dispatch"]["retryable"]
+        assert remote["main-a"]["tasks"][0]["status"] == "planned"
+    for attempt in range(3):
+        cold = {**args, "workspaceDir": str(tmp_path / f"retry-{attempt}")}
+        if attempt != 1:
+            cold.update(action="advance_task", payload={"mainTaskId": "main-a"})
+        retry = invoke(cold)
+        assert retry["ok"] == (failure != "persistent")
+    assert set(notifications) == {remote["analysis-a"]["notifyTxn"]}
+    if failure == "persistent":
+        assert remote["analysis-a"]["status"] == "prepared"
+        assert len(failures) == 4
+        return
+    assert len(notifications) == (2 if failure == "child" else 1)
+    assert remote["main-a"]["tasks"][0]["status"] == remote["analysis-a"]["status"] == "assigned"
+    ack = invoke({**args, "role": "worker", "action": "ack_task", "payload": {"taskId": "analysis-a"}})
+    assert ack["ok"], ack
+
+
 def test_assignment_retry_repairs_only_missing_parent_plan_projection(plan):
     args, _ = plan
     assert invoke(args)["ok"]

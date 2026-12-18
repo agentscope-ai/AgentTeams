@@ -843,13 +843,22 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
             node = by_id.get(task_id, {})
             # Ad hoc delegations without a plan node have no projection to repair.
             base = {key: node.get(key) for key in updates} if node and not main_task_id else None
-            plan_synced = _update_project_task(
+            # Automatic dispatch skips assigned nodes. Commit the child first
+            # so a failed write leaves a planned node and a reusable notifyTxn.
+            # A change of assignee still needs the new plan identity first.
+            child_first = bool(
+                main_task_id and node.get("status") == "planned"
+                and node.get("assigned_to") == task.get("assigned_to")
+            )
+            synced = not child_first or _sync_task(arguments, task_id)
+            plan_synced = synced and _update_project_task(
                 arguments, project_id, task_id, assignment_base=base, **updates,
             )
             if not plan_synced and base is not None:
                 task["project_assignment_base"] = base
                 _write_task(arguments, task)
-            synced = _sync_task(arguments, task_id)
+            if not child_first:
+                synced = _sync_task(arguments, task_id)
             if not plan_synced and synced and (main_task_id or base is not None):
                 if main_task_id:
                     return {"ok": False, "retryable": True, "error": "assignment committed; main task plan update needs retry", "task": task}
@@ -858,8 +867,8 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                 # The assignment was committed locally and the notification
                 # was sent, but the assigned state did not reach shared
                 # storage. Return a retryable failure instead of reporting
-                # success: the idempotent retry (assigned + eventId) finishes
-                # the sync without sending a duplicate notification.
+                # success. A retry reuses the receipt or the prepared
+                # transaction ID if only the preparation was persisted.
                 return {
                     "ok": False,
                     "tool": "taskflow",

@@ -215,6 +215,18 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 		rh.promptOrigin = newPromptOriginVerifier(deps.PromptOriginPublicKey, events, deps.Provisioner.AgentMatrixToken)
 	}
 	nameFn := authpkg.NameFromPath
+
+	// Shared Worker avatar storage (Controller OSS) + Matrix profile mirror.
+	// Reads follow the worker read scope; writes are restricted to Controller
+	// admin (L1) by the handler, matching the Dashboard avatar permission.
+	var avatarTokens avatarTokenProvider
+	if deps.Provisioner != nil {
+		avatarTokens = deps.Provisioner
+	}
+	avatar := newAvatarHandler(deps.Client, deps.Namespace, deps.OSS, deps.MatrixConfig.ServerURL, avatarTokens)
+	mux.Handle("GET /api/v1/workers/{name}/avatar", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(http.HandlerFunc(avatar.GetWorker)))
+	mux.Handle("PUT /api/v1/workers/{name}/avatar", mw.RequireAuthz(authpkg.ActionUpdate, "worker", nameFn)(http.HandlerFunc(avatar.PutWorker)))
+
 	for _, method := range []string{http.MethodGet, http.MethodPut} {
 		mux.Handle(method+" /api/v1/workers/{name}/prompt", mw.Authenticate(rh.agentPrompt(false)))
 		mux.Handle(method+" /api/v1/managers/{name}/prompt", mw.Authenticate(rh.agentPrompt(true)))

@@ -94,7 +94,10 @@ def _require_task_mutable(
         )
 
 
-def _update_project_task(arguments: dict[str, Any], project_id: str, task_id: str, **updates: Any) -> bool:
+def _update_project_task(
+    arguments: dict[str, Any], project_id: str, task_id: str, *,
+    assignment_base: dict[str, Any] | None = None, **updates: Any,
+) -> bool:
     record = _read_json(_task_state_path(arguments, task_id))
     main_id = record.get("main_task_id")
     if main_id:
@@ -128,7 +131,9 @@ def _update_project_task(arguments: dict[str, Any], project_id: str, task_id: st
     if changed:
         _write_json(path, project)
         _write_project_plan(_project_dir(arguments, project_id), project)
-    return _sync_project(arguments, project_id, task_update=(task_id, updates))
+    return _sync_project(
+        arguments, project_id, task_update=(task_id, updates), assignment_base=assignment_base,
+    )
 
 
 refs.define("_update_project_task", _update_project_task)

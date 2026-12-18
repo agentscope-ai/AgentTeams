@@ -7,7 +7,7 @@ from itertools import islice
 from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
 
-from task_recovery import RecoveryConflict, RecoveryUnavailable
+from task_recovery import RecoveryConflict, RecoveryUnavailable, recovery_read_budget, recovery_read_timeout
 from worker_matrix_delivery import publish_saved
 
 log = logging.getLogger(__name__)
@@ -302,6 +302,7 @@ class RawWorkerSync:
                     break
             cached = self.matrix.read_batch(keys)
         for event in events:
+            recovery_read_timeout()
             if event.get("room_id", room) != room:
                 raise RecoveryConflict("Matrix returned an event for a different room")
             kind = event.get("type")
@@ -430,7 +431,9 @@ class RawWorkerSync:
             return page["chunk"], page.get("end")
 
         async def prepare(room, events, until):
-            return self.inputs(room, events, until)
+            # wait_for cannot interrupt synchronous controller lookups.
+            with recovery_read_budget(lambda: history_page_timeout(deadline)):
+                return self.inputs(room, events, until)
 
         if any(room.get("gaps") for room in snapshot["state"]["rooms"].values()):
             deadline = history_round_deadline()

@@ -63,6 +63,15 @@ Human conversation using the first dispatch Agent identity. Do not send
 assignments, repeat notifications, poll, or use legacy flow/file synchronization
 tools for these events. Framework-generated receipts enter your context.
 
+If a Worker posts a finished result in the Task room but the next step has
+not started, check the exact execution with `task get`. Only if it is still
+`in_progress` with no submission ID, the same Worker owns it and no decision
+or approval is pending, send one reminder in that room. Start with the
+Worker's full Matrix user ID from the roster (including server and port, if
+present). Ask them to reuse the existing result, call `task submit` for the
+original execution ID and verify the receipt. Never submit on their behalf,
+repeat a delivered reminder, or dispatch the next step yourself.
+
 You can finish your assigned main Task from any phase. Use `force_finish` only
 when you diagnose an abnormal state and normal recovery is impractical.
 Inspect current progress first. A request to finish, a missing notification

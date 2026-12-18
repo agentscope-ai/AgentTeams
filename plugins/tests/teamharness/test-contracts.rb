@@ -188,6 +188,11 @@ assert(normalized(leader_prompt).include?("`accept` or `reject` the exact submis
        normalized(leader_prompt).include?("`complete` the main Task"), "leader prompt must fence subtask acceptance and explicit main completion")
 assert(normalized(leader_prompt).include?("without creating a Task, Project or assignment"), "leader prompt must avoid durable state for direct replies")
 assert(normalized(leader_prompt).include?("original Task ID, spec, requester and reply route"), "leader prompt must preserve existing requester routing")
+assert(normalized(leader_prompt).include?("no submission ID") &&
+       normalized(leader_prompt).include?("one reminder") &&
+       normalized(leader_prompt).include?("full Matrix user ID") &&
+       normalized(leader_prompt).include?("original execution ID"),
+       "leader must verify a missing submission and direct one reminder to the assigned Worker")
 manager_prompt = read(plugin_root / manager_prompts.fetch("agents"))
 assert(manager_prompt.include?("control-plane"), "manager prompt must state the control-plane boundary")
 

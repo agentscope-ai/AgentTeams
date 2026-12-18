@@ -261,7 +261,8 @@ func (h *ProjectHandler) recoverTaskNotifications(ctx context.Context) {
 				if raw, exists := task["task_notifications"]; exists && (json.Unmarshal(raw, &intents) != nil || intents == nil) {
 					continue
 				}
-				if etag != "" && strings.EqualFold(etag, contentETag(body)) && taskHasNoRecoveryWork(task, intents) {
+				checked := h.checkTaskSubmission(ctx, key, body, task, intents)
+				if checked && etag != "" && strings.EqualFold(etag, contentETag(body)) && taskHasNoRecoveryWork(task, intents) {
 					h.rememberSettledTaskVersion(key, etag)
 				}
 				for kind, intent := range intents {

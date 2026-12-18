@@ -10,6 +10,7 @@ from typing import Any
 # Cross-group imports are top-level absolutes (see lifecycle/transitions.py
 # note): mcp/ on sys.path keeps one module identity in both load modes.
 from mcp.common import refs
+from mcp.common.constants import LOOP_STATUSES_BLOCKING_DISPATCH
 from mcp.common.io import _atomic_write_text, _project_timestamp, _read_json
 from mcp.common.paths import _project_state_path, _task_state_path
 from mcp.common.payload import _safe_id, _slugify
@@ -263,10 +264,6 @@ def _loop_pause_state(project: dict[str, Any]) -> tuple[bool, list[str]]:
     return bool(sources), sorted(sources)
 
 
-def _loop_allows_dispatch(loop: dict[str, Any]) -> bool:
-    return str(loop.get("status") or "running") not in {"completed", "blocked", "waiting_user"}
-
-
 def _ready_loop_nodes(project: dict[str, Any]) -> list[dict[str, Any]]:
     if _loop_pause_state(project)[0]:
         return []
@@ -275,7 +272,7 @@ def _ready_loop_nodes(project: dict[str, Any]) -> list[dict[str, Any]]:
     loop = project.get("loop")
     if not isinstance(loop, dict):
         raise ValueError(f"project has no loop plan: {project.get('project_id')}")
-    if not _loop_allows_dispatch(loop):
+    if str(loop.get("status") or "running") in LOOP_STATUSES_BLOCKING_DISPATCH:
         return []
     tasks = loop.get("tasks", []) if isinstance(loop.get("tasks"), list) else []
     status_by_id = {task.get("task_id"): task.get("status") for task in tasks}

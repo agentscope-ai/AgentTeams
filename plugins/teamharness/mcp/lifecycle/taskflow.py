@@ -14,7 +14,7 @@ from typing import Any
 # `import server` and `import mcp.server` modes.
 from mcp.common import refs
 from mcp.common.config import _protocol_enforce_enabled
-from mcp.common.constants import ALLOWED_TASK_RESULT_STATUSES
+from mcp.common.constants import ALLOWED_TASK_RESULT_STATUSES, LOOP_STATUSES_BLOCKING_DISPATCH
 from mcp.common.errors import (
     _persisted_state_failure_result,
     _pull_failed_response,
@@ -31,7 +31,7 @@ from mcp.artifact.publish import (
     _path_is_under,
 )
 from mcp.artifact.sync import _load_authoritative_task, _load_authoritative_task_optional
-from mcp.project.state import _loop_allows_dispatch, _loop_pause_state
+from mcp.project.state import _loop_pause_state
 from mcp.room.matrix import _assignee_matrix_id, _matrix_user_id, _team_human_matrix_ids, _team_leader_matrix_id
 from mcp.room.notify import _send_attention_notification, _task_completion_notification
 from .review import (
@@ -92,8 +92,10 @@ def _require_dispatch_allowed(project: dict[str, Any]) -> None:
         raise ValueError(f"project is paused (sources: {', '.join(sources)})")
     # A loop decision can stop dispatch independently of a Controller pause.
     loop = project.get("loop")
-    if project.get("plan_type") == "loop" and isinstance(loop, dict) and not _loop_allows_dispatch(loop):
-        raise ValueError(f"cannot delegate while loop is {loop['status']}")
+    if project.get("plan_type") == "loop" and isinstance(loop, dict):
+        status = str(loop.get("status") or "running")
+        if status in LOOP_STATUSES_BLOCKING_DISPATCH:
+            raise ValueError(f"cannot delegate while loop is {status}")
 
 
 def _require_task_assignee(task: dict[str, Any]) -> None:

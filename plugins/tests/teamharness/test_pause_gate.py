@@ -1645,7 +1645,7 @@ def test_project_creation_sync_failure_cannot_announce_success(server, tmp_path,
 @pytest.mark.parametrize("replay", [False, True], ids=["first", "replay"])
 @pytest.mark.parametrize("window", [
     "project_only", "project_conflict", "before_task_read", "task_conflict", "after_task_commit",
-    "unrelated_conflict", "exhausted",
+    "last_verification", "unrelated_conflict", "exhausted",
 ])
 def test_submit_cancellation_windows(server, tmp_path, monkeypatch, window, replay):
     """Run the same submission through both metadata commits and the public result."""
@@ -1692,10 +1692,12 @@ def test_submit_cancellation_windows(server, tmp_path, monkeypatch, window, repl
         attempts.append(args[2])
         if window == "task_conflict" and len(attempts) == 1:
             cancel()
+        if window == "last_verification" and len(attempts) < 3:
+            return {"ok": False, "conflict": True}
         if window == "exhausted" or (window == "unrelated_conflict" and len(attempts) == 1):
             return {"ok": False, "conflict": True}
         result = storage.commit_task(*args, **kwargs)
-        if window == "after_task_commit" and result["ok"] and not cancelled:
+        if window in {"after_task_commit", "last_verification"} and result["ok"] and not cancelled:
             cancel()
         return result
 
@@ -1727,7 +1729,7 @@ def test_submit_cancellation_windows(server, tmp_path, monkeypatch, window, repl
         return
     assert result["error"] == "illegal_transition" and result["from"] == "cancelled"
     assert not result.get("retryable")
-    assert len(attempts) == int(window in {"task_conflict", "after_task_commit"})
+    assert len(attempts) == {"task_conflict": 1, "after_task_commit": 1, "last_verification": 3}.get(window, 0)
     expected = task if window == "project_only" else cancelled
     assert storage.remote[task_path] == expected == _read_task(tmp_path, "t1")
     assert storage.remote[project_path]["tasks"][0]["status"] == "cancelled"

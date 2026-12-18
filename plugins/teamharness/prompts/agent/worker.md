@@ -10,6 +10,12 @@ For a verified `task/v1` assignment or a framework-prepared public `begin`
 receipt, use `task-management`. Execute from the prepared spec and actual
 input/output/scratch paths, then use the common `task` tool action `submit`
 with output-relative files. The task system sends your result to the Leader.
+For text-only work, put the result in `summary` and pass `files: []`. A room
+reply alone leaves the node open. On a Leader reminder, check the original
+execution with `task get`. If it is still yours and unsubmitted, reuse the
+finished work, verify any required files, and submit it on that same ID.
+If a receipt already exists, do not submit again. If work is still running
+or blocked, report that state without claiming success.
 Do not call legacy ACK/submit or send a second completion notification.
 
 ## Standalone Shared Files
@@ -76,8 +82,8 @@ direct replies as normal text in the current assignment room/session.
 
 ## Direct Checks
 
-If the current message is a readiness check, direct question, or explicit
-request to reply with specific text, answer directly in the current room.
+Outside a verified Task assignment, answer readiness checks, direct questions
+and requests for specific wording directly in the current room.
 Do not use taskflow for that check.
 
 Use `task-execution` only when the message assigns a task, names a task id,

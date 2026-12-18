@@ -290,13 +290,20 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 		d.Error = "canonical state unavailable"
 		return
 	}
-	if e.Protocol == "task/v1" && e.Kind == "main_task_ready" && d.NativeID != "" && d.Transport == "matrix" {
-		pendingVerification, err := h.completionRequiresVerification(ctx, e)
+	if e.Protocol == "task/v1" && e.Kind == "main_task_ready" && (d.NativeID != "" || d.Replays > 0) && d.Transport == "matrix" {
+		if p["task_cancellation"] != nil || !coordinationReady(p) {
+			d.Status, d.Error = "ignored", ""
+			return
+		}
+		operation, err := h.completionOperationState(ctx, e)
 		if err != nil {
 			d.Error = "completion operation ledger unavailable"
 			return
 		}
-		if pendingVerification {
+		if operation == "started" {
+			return
+		}
+		if operation == "unknown" {
 			d.Status = "failed"
 			d.Error = "Task completion outcome requires verification before continuing"
 			return
@@ -417,6 +424,8 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 			d.NativeID, d.MatrixEventID = "matrix:"+id, id
 			if e.Kind == "handoff" && e.Protocol == "task/v1" {
 				d.HandoffCheckAt = time.Now().UTC().Add(handoffReceiptTimeout)
+			} else if e.Kind == "main_task_ready" && e.Protocol == "task/v1" {
+				d.CompletionCheckAt = time.Now().UTC().Add(time.Minute)
 			}
 			d.Status, d.Error = "running", ""
 			return
@@ -457,6 +466,11 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 				if status != "in_progress" {
 					d.Status = "completed"
 				}
+			}
+		case "main_task_ready":
+			if e.Protocol == "task/v1" && d.NativeStart != nil && d.Replays == 0 && supportsInternalTaskWake(e.RecipientRuntime) &&
+				!time.Now().Before(d.CompletionCheckAt) {
+				h.recoverMissingCompletion(ctx, d, e)
 			}
 		case "handoff":
 			d.Status, d.Error = "completed", ""

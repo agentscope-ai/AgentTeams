@@ -186,8 +186,16 @@ assert(remote_prompt.include?("must leave"), "remote prompt must scope message t
 leader_prompt = read(plugin_root / agent_prompts.fetch("leader"))
 assert(normalized(leader_prompt).include?("`accept` or `reject` the exact submission ID") &&
        normalized(leader_prompt).include?("`complete` the main Task"), "leader prompt must fence subtask acceptance and explicit main completion")
+assert(normalized(leader_prompt).include?("saved nodes") &&
+       normalized(leader_prompt).include?("completion receipt"), "leader must distinguish planning and completion from chat replies")
 assert(normalized(leader_prompt).include?("without creating a Task, Project or assignment"), "leader prompt must avoid durable state for direct replies")
 assert(normalized(leader_prompt).include?("original Task ID, spec, requester and reply route"), "leader prompt must preserve existing requester routing")
+assert(normalized(leader_prompt).include?("no submission ID") &&
+       normalized(leader_prompt).include?("one reminder") &&
+       normalized(leader_prompt).include?("does not prove that a tool or model is still running") &&
+       normalized(leader_prompt).include?("full Matrix user ID") &&
+       normalized(leader_prompt).include?("original execution ID"),
+       "leader must verify a missing submission and direct one reminder to the assigned Worker")
 manager_prompt = read(plugin_root / manager_prompts.fetch("agents"))
 assert(manager_prompt.include?("control-plane"), "manager prompt must state the control-plane boundary")
 

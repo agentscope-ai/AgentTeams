@@ -15,21 +15,57 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 )
 
-func (h *CoordinationHandler) completionRequiresVerification(ctx context.Context, e coordinationEvent) (bool, error) {
+func (h *CoordinationHandler) completionOperationState(ctx context.Context, e coordinationEvent) (string, error) {
 	key := canonicalNativeLedgerKey([]string{h.deps.Namespace, "worker", e.RecipientName, "task", e.StorageTeam, e.MainTaskID})
 	data, err := h.deps.OSS.GetObject(ctx, key)
 	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+		return "", nil
 	}
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	var operation canonicalNativeOperation
 	if err := json.Unmarshal(data, &operation); err != nil {
-		return false, err
+		return "", err
 	}
-	return operation.Action == "complete" && operation.State == "unknown" &&
-		operation.TaskID == e.MainTaskID && operation.Team == e.StorageTeam, nil
+	if operation.Action == "complete" && operation.TaskID == e.MainTaskID && operation.Team == e.StorageTeam {
+		return operation.State, nil
+	}
+	return "", nil
+}
+
+// The specific ready event must have a delivered final reply from this start.
+// Silence or the age of an ongoing review is never evidence of a missed close.
+func (h *CoordinationHandler) recoverMissingCompletion(ctx context.Context, d *coordinationDelivery, e coordinationEvent) {
+	now := time.Now().UTC()
+	d.CompletionCheckAt = now.Add(time.Minute)
+	worker, err := h.worker(ctx, e.RecipientName)
+	if err != nil {
+		return
+	}
+	store := service.WorkerMatrixStore{Storage: h.deps.OSS}
+	input, err := store.Input(ctx, worker.Spec.EffectiveWorkerName(worker.Name), service.WorkerMatrixEventKey(e.RoomID, d.MatrixEventID))
+	if err != nil {
+		return
+	}
+	var run taskExecution
+	if json.Unmarshal(input.Execution, &run) != nil || (run.State != "active" && run.State != "completed") ||
+		run.InstanceID != d.NativeStart.InstanceID || run.ProcessID != d.NativeStart.ProcessID || run.Runtime != d.NativeStart.Runtime {
+		return
+	}
+	cp := run.Checkpoint
+	if cp == nil || cp.Delivery != "delivered" || cp.Result == nil || !strings.HasPrefix(cp.ReplyEvent, "$") || len(cp.RemainingSteps) > 0 || unresolvedOperation(cp) {
+		return
+	}
+	saved, err := time.Parse(time.RFC3339Nano, cp.SavedAt)
+	if err != nil {
+		return
+	}
+	if due := saved.Add(time.Minute); now.Before(due) {
+		d.CompletionCheckAt = due
+		return
+	}
+	d.queueNativeRetry()
 }
 
 // retryAfterNativeFailure is called only after the framework has ended a turn

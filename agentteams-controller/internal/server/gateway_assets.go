@@ -307,6 +307,7 @@ func (h *gatewayAssets) ensureModelRoute(ctx context.Context, name string, provi
 	}
 	name = "agentteams-" + name
 	var route map[string]any
+	var otherRoute string
 	for _, v := range routes {
 		r := object(v)
 		upstreams, _ := r["upstreams"].([]any)
@@ -318,10 +319,16 @@ func (h *gatewayAssets) ensureModelRoute(ctx context.Context, name string, provi
 		} else {
 			for _, u := range upstreams {
 				if textField(object(u)["provider"]) == textField(provider["name"]) {
-					return textField(r["name"]), nil
+					if otherRoute == "" {
+						otherRoute = textField(r["name"])
+					}
 				}
 			}
 		}
+	}
+	// A Dashboard route can coexist with the managed route for the same provider.
+	if route == nil && otherRoute != "" {
+		return otherRoute, nil
 	}
 	method, target := "POST", ""
 	if route != nil {

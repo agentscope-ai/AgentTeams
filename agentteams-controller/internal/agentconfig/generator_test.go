@@ -804,3 +804,18 @@ func TestGenerateOpenClawConfigUsesGatewayProvider(t *testing.T) {
 		t.Errorf("alias key agentteams-gateway/qwen3.6-flash missing")
 	}
 }
+
+func TestNewQwenDefaultPreservesExplicitModel(t *testing.T) {
+	g := NewGenerator(Config{})
+	if g.config.DefaultModel != "qwen3.8-flash" {
+		t.Fatalf("default = %q", g.config.DefaultModel)
+	}
+	m := defaultModelSpec(g.config.DefaultModel)
+	if !m.Reasoning || m.ContextWindow != 1000000 || m.MaxTokens != 131072 || len(m.Input) != 2 || m.Input[1] != "image" {
+		t.Fatalf("Flash preset: %+v", m)
+	}
+	old := NewGenerator(Config{DefaultModel: "qwen3.6-plus"})
+	if old.config.DefaultModel != "qwen3.6-plus" {
+		t.Fatal("overrode the saved model")
+	}
+}

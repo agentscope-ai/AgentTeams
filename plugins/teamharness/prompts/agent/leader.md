@@ -48,20 +48,42 @@ acknowledgements that contain no new work or evidence.
 
 ## Common Task Protocol
 
-For a verified `task/v1` event, use `task-management` and the common `task`
+Keep independent requests separate. Match each title to its original input
+before creation. For a verified `task/v1` event, use `task-management` and the common `task`
 tool. Preserve Manager's registered main Task ID. Use `plan` with registered
 Workers and real dependencies; the task system creates the room and dispatches
-ready steps. On a submitted candidate, inspect the prepared public snapshot,
+ready steps. Check the saved nodes against the requested work. A `planned`
+status alone is not evidence of dispatch. Correct rejected arguments when
+the tool confirms no effect. For an uncertain plan, use `task get`. If the
+original task is still planned with no plan ID and no nodes, correct the
+arguments and retry `plan` on that same task. Reuse any existing plan.
+On a submitted candidate, inspect the prepared public snapshot,
 read exact artifact IDs when needed, and `accept` or `reject` the exact
 submission ID with your business evidence. A prepared snapshot is not acceptance.
 On `main_task_ready` or a request to finish in the same Task room, verify the
-whole request and `complete` the main Task with the final report. You can
+whole request and `complete` the main Task with the final report in this turn.
+Check the completion receipt before reporting success. A chat summary or a
+promise to finish leaves the Task open. You can
 resume review and completion there without a fresh notification. Use `amend`
 to adjust unfinished work or add missing nodes, and `rework` to correct an
 accepted result. The task system returns report and files to the original
 Human conversation using the first dispatch Agent identity. Do not send
 assignments, repeat notifications, poll, or use legacy flow/file synchronization
 tools for these events. Framework-generated receipts enter your context.
+
+When a Worker posts a finished result in the Task room or you receive a
+submission check, read the original reply and check the exact execution with
+`task get`. The task status `in_progress` means that the
+node is still open. It does not prove that a tool or model is still running.
+A delivered final reply ends a turn, but does not submit the result. Skip
+progress updates, running tools, pending inputs and incomplete deliverables.
+Check the room for an earlier reminder for this assignment. Only if it is still
+`in_progress` with no submission ID, the same Worker owns it and no decision
+or approval is pending, send one reminder in that room. Start with the
+Worker's full Matrix user ID from the roster (including server and port, if
+present). Ask them to reuse the result, verify artifacts, call `task submit` for the
+original execution ID and verify the receipt. Never submit on their behalf,
+repeat a delivered reminder, or dispatch the next step yourself.
 
 You can finish your assigned main Task from any phase. Use `force_finish` only
 when you diagnose an abnormal state and normal recovery is impractical.

@@ -418,3 +418,87 @@ func TestLostHandoffRespectsReceiptAndRetryLimit(t *testing.T) {
 		})
 	}
 }
+
+func TestLeaderCompletionRecoveryAfterFinalReply(t *testing.T) {
+	h, store := coordinationFixture(t)
+	ctx := t.Context()
+	mainKey := "teams/alpha/shared/tasks/main/meta.json"
+	main := map[string]any{
+		"task_id": "main", "task_kind": "main", "team_id": "alpha", "status": "in_progress", "room_id": "!task:test",
+		"task_plan": map[string]any{"id": "plan"},
+		"tasks":     []any{map[string]any{"task_id": "t1", "status": "completed"}},
+	}
+	putProject(store, mainKey, main)
+	caller := &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"}
+	event, err := h.resolve(ctx, coordinationEvent{Kind: "main_task_ready", MainTaskID: "main"}, caller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := service.WorkerStart{InstanceID: "instance", ProcessID: "process", Runtime: "qwenpaw"}
+	matrix := service.WorkerMatrixStore{Storage: store}
+	if _, _, err := matrix.Start(ctx, "lead-runtime", start, ""); err != nil {
+		t.Fatal(err)
+	}
+	original := coordinationDelivery{Event: event, Transport: "matrix", Status: "running", NativeID: "matrix:$ready", MatrixEventID: "$ready", NativeStart: &start}
+	cp := &taskCheckpoint{SavedAt: time.Now().Add(-time.Hour).Format(time.RFC3339Nano), Result: &taskArtifact{Key: "result"}, Delivery: "delivered", ReplyEvent: "$reply"}
+	run := taskExecution{State: "active", Generation: 1, InstanceID: start.InstanceID, ProcessID: start.ProcessID, Runtime: start.Runtime, Checkpoint: cp}
+	write := func() {
+		key := service.WorkerMatrixEventKey(event.RoomID, "$ready")
+		putProject(store, "agents/lead-runtime/runtime/matrix/events/"+key+".json", map[string]any{
+			"schema_version": 1, "kind": "WorkerMatrixEvent", "member_prefix": "agents/lead-runtime", "room_id": event.RoomID,
+			"event_id": "$ready", "execution": run,
+		})
+	}
+	check := func(d coordinationDelivery) coordinationDelivery {
+		h.advance(ctx, &d, func() error { return nil })
+		return d
+	}
+	wait := func() {
+		t.Helper()
+		write()
+		if d := check(original); d.Replays != 0 || d.Status != "running" {
+			t.Fatalf("premature recovery: %+v", d)
+		}
+	}
+	cp.Delivery = "pending"
+	wait()
+	cp.Delivery = "delivered"
+	cp.Operation = &taskOperation{State: "started"}
+	wait()
+	cp.Operation = nil
+	run.ProcessID = "old"
+	wait()
+	run.ProcessID = start.ProcessID
+	cp.SavedAt = time.Now().Format(time.RFC3339Nano)
+	wait()
+	cp.SavedAt = time.Now().Add(-2 * time.Minute).Format(time.RFC3339Nano)
+	write()
+	d := check(original)
+	if d.Status != "queued" || d.Replays != 1 || d.NativeID != "" || d.notificationEventType(event) != "org.agentteams.coordination" {
+		t.Fatalf("missing internal recovery: %+v", d)
+	}
+	delayed := original
+	delayed.CompletionCheckAt = time.Now().Add(time.Minute)
+	if check(delayed).Replays != 0 {
+		t.Fatal("inspected a reply before the next check")
+	}
+	main["task_cancellation"] = map[string]any{"id": "cancel"}
+	putProject(store, mainKey, main)
+	if check(d).Status != "ignored" {
+		t.Fatal("cancellation must preempt a queued wake")
+	}
+	delete(main, "task_cancellation")
+	putProject(store, mainKey, main)
+	d.Status, d.NativeID, d.NativeStart = "running", "matrix:$ready", &start
+	if check(d).Replays != 1 {
+		t.Fatal("repeat wake for the same acceptance")
+	}
+	operationKey := canonicalNativeLedgerKey([]string{"default", "worker", "lead-cr", "task", "alpha", "main"})
+	putProject(store, operationKey, map[string]any{"team": "alpha", "task_id": "main", "action": "complete", "state": "started"})
+	wait()
+	main["status"] = "completed"
+	putProject(store, mainKey, main)
+	if check(original).Status != "completed" {
+		t.Fatal("closure receipt must win")
+	}
+}

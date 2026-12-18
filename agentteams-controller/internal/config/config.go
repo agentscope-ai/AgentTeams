@@ -383,7 +383,7 @@ func LoadConfig() *Config {
 		SandboxPrewarmSizeConfigured: os.Getenv("AGENTTEAMS_SANDBOX_PREWARM_SIZE") != "",
 
 		ManagerEnabled:          envOrDefault("AGENTTEAMS_MANAGER_ENABLED", "true") == "true",
-		ManagerModel:            firstNonEmpty(os.Getenv("AGENTTEAMS_MANAGER_MODEL"), envOrDefault("AGENTTEAMS_DEFAULT_MODEL", "qwen3.6-plus")),
+		ManagerModel:            firstNonEmpty(os.Getenv("AGENTTEAMS_MANAGER_MODEL"), envOrDefault("AGENTTEAMS_DEFAULT_MODEL", "qwen3.8-flash")),
 		ManagerRuntime:          envOrDefault("AGENTTEAMS_MANAGER_RUNTIME", "qwenpaw"),
 		ManagerImage:            os.Getenv("AGENTTEAMS_MANAGER_IMAGE"),
 		DefaultWorkerRuntime:    envOrDefault("AGENTTEAMS_DEFAULT_WORKER_RUNTIME", "codex"),
@@ -422,7 +422,7 @@ func LoadConfig() *Config {
 
 		OSSStoragePrefix: envOrDefault("AGENTTEAMS_STORAGE_PREFIX", defaultStoragePrefix),
 
-		DefaultModel:       envOrDefault("AGENTTEAMS_DEFAULT_MODEL", "qwen3.6-plus"),
+		DefaultModel:       envOrDefault("AGENTTEAMS_DEFAULT_MODEL", "qwen3.8-flash"),
 		EmbeddingModel:     os.Getenv("AGENTTEAMS_EMBEDDING_MODEL"),
 		Runtime:            envOrDefault("AGENTTEAMS_RUNTIME", "docker"),
 		ModelContextWindow: envOrDefaultInt("AGENTTEAMS_MODEL_CONTEXT_WINDOW", 0),

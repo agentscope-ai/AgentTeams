@@ -140,7 +140,7 @@ type ProvisionerConfig struct {
 	// this model so a 200 response proves the entire path the manager
 	// will exercise (auth filter → route → upstream → model resolution)
 	// is live. Sourced from Config.ManagerModel which already resolves
-	// AGENTTEAMS_MANAGER_MODEL → AGENTTEAMS_DEFAULT_MODEL → "qwen3.6-plus".
+	// AGENTTEAMS_MANAGER_MODEL → AGENTTEAMS_DEFAULT_MODEL → "qwen3.8-flash".
 	ManagerModel string
 
 	// ManagerEnabled reflects AGENTTEAMS_MANAGER_ENABLED. When false, no Manager

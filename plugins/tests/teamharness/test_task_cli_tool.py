@@ -311,6 +311,16 @@ def test_rejection_sends_correction_graph_as_one_json_argument(monkeypatch):
         assert properties[field]["items"]["properties"]["requireHumanApproval"]["type"] == "boolean"
 
 
+def test_unknown_plan_node_fields_are_rejected_before_native_ledger(monkeypatch):
+    tool = load(monkeypatch)
+    monkeypatch.setenv("AGENTTEAMS_CONTROLLER_URL", "http://controller.test")
+    monkeypatch.setattr(tool.subprocess, "run", lambda *args, **kwargs: pytest.fail("invalid plan reached CLI"))
+    node = {"id": "first", "assignedTo": "dev", "spec": "Work", "dependsOn": [], "version": 1}
+    result = tool.run({"action": "plan", "taskId": "main", "nodes": [node]})
+    assert result["effect"] == "none" and result["error"] == "invalid_task_arguments"
+    assert "nodes[0]" in result["message"] and "version" in result["message"]
+
+
 def test_invalid_correction_dependencies_are_rejected_before_native_ledger(monkeypatch):
     tool = load(monkeypatch)
     monkeypatch.setenv("AGENTTEAMS_CONTROLLER_URL", "http://controller.test")

@@ -34,7 +34,7 @@ func NewGenerator(cfg Config) *Generator {
 		cfg.AdminUser = "admin"
 	}
 	if cfg.DefaultModel == "" {
-		cfg.DefaultModel = "qwen3.6-plus"
+		cfg.DefaultModel = "qwen3.8-flash"
 	}
 	return &Generator{config: cfg}
 }
@@ -530,6 +530,7 @@ func defaultModelSpec(modelName string) ModelSpec {
 		"claude-opus-4-6":        {1000000, 128000, true, true},
 		"claude-sonnet-4-6":      {1000000, 64000, true, true},
 		"claude-haiku-4-5":       {200000, 64000, true, true},
+		"qwen3.8-flash":          {1000000, 131072, true, true},
 		"qwen3.6-plus":           {200000, 64000, true, true},
 		"qwen3.5-plus":           {200000, 64000, true, true},
 		"deepseek-chat":          {256000, 128000, false, true},
@@ -596,7 +597,7 @@ func (g *Generator) allModelSpecs(selectedModel, subagentModel string) []ModelSp
 	allModels := []string{
 		"gpt-5.4", "gpt-5.3-codex", "gpt-5-mini", "gpt-5-nano",
 		"claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5",
-		"qwen3.6-plus", "qwen3.5-plus",
+		"qwen3.8-flash", "qwen3.6-plus", "qwen3.5-plus",
 		"deepseek-chat", "deepseek-reasoner",
 		"kimi-k2.5", "glm-5",
 		"MiniMax-M2.7", "MiniMax-M2.7-highspeed", "MiniMax-M2.5",
@@ -629,7 +630,7 @@ func (g *Generator) allModelAliases(pid, selectedModel, subagentModel string) ma
 	allModels := []string{
 		"gpt-5.4", "gpt-5.3-codex", "gpt-5-mini", "gpt-5-nano",
 		"claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5",
-		"qwen3.6-plus", "qwen3.5-plus",
+		"qwen3.8-flash", "qwen3.6-plus", "qwen3.5-plus",
 		"deepseek-chat", "deepseek-reasoner",
 		"kimi-k2.5", "glm-5",
 		"MiniMax-M2.7", "MiniMax-M2.7-highspeed", "MiniMax-M2.5",

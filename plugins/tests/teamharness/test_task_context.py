@@ -31,6 +31,9 @@ def test_prepared_assignment_uses_backend_canonical_identity():
     assert prepared["ack"][2:] == ("canonical-worker-cr", "d1")
     assert "exact absolute outputDirectory" in prepared["fact"]
     assert "submit before ending your turn" in prepared["fact"]
+    assert "text-only" in prepared["fact"]
+    assert "taskId=t1" in prepared["fact"]
+    assert "summary" in prepared["fact"] and "files=[]" in prepared["fact"]
     assert "native Task tool" in prepared["fact"]
     assert "JSON array" in prepared["fact"]
     assert "only the deliverables assigned to your node" in prepared["fact"]

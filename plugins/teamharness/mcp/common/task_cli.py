@@ -172,11 +172,16 @@ def command(arguments: dict) -> tuple[list[str], dict[str, str]]:
             if not isinstance(value, list):
                 raise ValueError("nodes must be an array")
             if field == "nodes":
+                fields = TASK_SCHEMA["inputSchema"]["properties"]["nodes"]["items"]["properties"]
                 for index, node in enumerate(value):
                     identity = node.get("id") if isinstance(node, dict) else None
                     if not isinstance(identity, str) or not _ID.fullmatch(identity) or len(identity) > 64:
                         raise ValueError(f"nodes[{index}].id must match [A-Za-z0-9][A-Za-z0-9._-]{{0,63}}. "
                                          "Use an ID like compute and put the display name in title. Update dependsOn to match.")
+                    unsupported = node.keys() - fields.keys()
+                    if unsupported:
+                        raise ValueError(f"unsupported fields in nodes[{index}]: {', '.join(sorted(unsupported))}. "
+                                         f"Allowed fields: {', '.join(sorted(fields))}")
             if field == "replacementNodes":
                 requirements = arguments.get("spec" if action == "amend" else "replacementSpec", "")
                 if not requirements.strip() or not 0 < len(value) <= 50:

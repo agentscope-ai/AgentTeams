@@ -34,10 +34,14 @@ func (h *CoordinationHandler) completionOperationState(ctx context.Context, e co
 	return "", nil
 }
 
-// The specific ready event must have a delivered final reply from this start.
+// Only a delivered final reply for the current phase attempt can justify a wake.
 // Silence or the age of an ongoing review is never evidence of a missed close.
-func (h *CoordinationHandler) recoverMissingCompletion(ctx context.Context, d *coordinationDelivery, e coordinationEvent) {
+func (h *CoordinationHandler) recoverUnfinishedPhase(ctx context.Context, d *coordinationDelivery, e coordinationEvent) {
 	now := time.Now().UTC()
+	if e.Protocol != "task/v1" || !supportsInternalTaskWake(e.RecipientRuntime) || d.NativeStart == nil ||
+		now.Before(d.CompletionCheckAt) || !strings.HasPrefix(d.MatrixEventID, "$") || d.NativeID != "matrix:"+d.MatrixEventID || slices.Contains(d.PreviousNativeIDs, d.NativeID) {
+		return
+	}
 	d.CompletionCheckAt = now.Add(time.Minute)
 	worker, err := h.worker(ctx, e.RecipientName)
 	if err != nil {
@@ -65,7 +69,9 @@ func (h *CoordinationHandler) recoverMissingCompletion(ctx context.Context, d *c
 		d.CompletionCheckAt = due
 		return
 	}
-	d.queueNativeRetry()
+	if pending, err := h.coordinationPhasePending(ctx, d.Event); err == nil && pending {
+		d.queueNativeRetry()
+	}
 }
 
 // retryAfterNativeFailure is called only after the framework has ended a turn
@@ -102,6 +108,7 @@ func (d *coordinationDelivery) queueNativeRetry() bool {
 	d.NativeStart = nil
 	d.Status = "queued"
 	d.HandoffCheckAt = time.Time{}
+	d.CompletionCheckAt = time.Time{}
 	d.Replays++
 	d.NextAttempt = time.Now().UTC().Add(2 * time.Second)
 	return true

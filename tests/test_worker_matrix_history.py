@@ -385,7 +385,7 @@ def test_round_limits_second_fetch_and_resumes_without_consuming_the_gap(monkeyp
     assert matrix.backfill.call_count == prepare.await_count == 1
     assert asyncio.run(backfill_round(matrix, fetch, prepare)) == {}
     pages = [call.args[1] for call in matrix.backfill.call_args_list]
-    assert [p["from_token"] for p in pages] == ["a", "c", "a-next", "b"]
+    assert [p["from_token"] for p in pages] == ["a", "b", "c", "a-next"]
     assert rooms["slow"]["backfill"]["b"] == {"from_token": "b-next", "until": "$known", "scanned": 1}
 
 
@@ -465,3 +465,34 @@ def test_round_gives_last_room_a_full_budget_after_a_short_timeout(monkeypatch):
     assert asyncio.run(backfill_round(matrix, fetch, prepare)) == {}
     assert calls == ["a", "b", "b", "a-next"]
     assert matrix.backfill.call_count == 3
+
+
+@pytest.mark.parametrize("count", [2, 3, 4, 6])
+def test_round_short_timeouts_do_not_strand_alternate_rooms(monkeypatch, count):
+    import worker_matrix_history as history
+
+    now = 0
+    monkeypatch.setattr(history, "time", SimpleNamespace(monotonic=lambda: now))
+    rooms = {f"!room{i}:test": room(f"gap{i}") for i in range(count)}
+    matrix, _ = fixture(rooms)
+
+    async def fetch(room_id, token, limit):
+        nonlocal now
+        # One six-second page fits. The next room gets only four seconds.
+        budget = history.history_page_timeout(deadline)
+        now += min(budget, 6)
+        if budget < 6:
+            raise asyncio.TimeoutError
+        return ["$event"], token + "-next"
+
+    prepare = AsyncMock(return_value=[])
+    for _ in range(count):
+        deadline = history.history_round_deadline()
+        failures = asyncio.run(backfill_round(matrix, fetch, prepare, deadline=deadline))
+        assert len(failures) == 1
+        assert isinstance(next(iter(failures.values())), asyncio.TimeoutError)
+        assert now == deadline
+
+    assert matrix.backfill.call_count == count
+    for i, state in enumerate(rooms.values()):
+        assert state["backfill"][f"gap{i}"]["from_token"] == f"gap{i}-next"

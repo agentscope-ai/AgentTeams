@@ -57,6 +57,13 @@ func TestTaskProtocolNotificationsHaveNoLegacyOperationInstructions(t *testing.T
 	for _, kind := range []string{"handoff", "task_assigned", "task_submitted", "main_task_ready"} {
 		payload := coordinationPayload(coordinationEvent{Protocol: "task/v1", Kind: kind, TaskID: "exec", MainTaskID: "main", Tasks: []mainTaskRequest{{TaskID: "main", Spec: "Original"}}})
 		data, _ := json.Marshal(payload)
+		if kind == "handoff" {
+			for _, field := range []string{"taskId", "overview", "nodes", "assignedTo", "spec", "dependsOn"} {
+				if !strings.Contains(string(data), field) {
+					t.Fatalf("planning guidance omits %s", field)
+				}
+			}
+		}
 		for _, old := range []string{"start_task", "ack_task", "check_task", "taskflow", "complete_task"} {
 			if strings.Contains(string(data), old) {
 				t.Fatalf("%s retains %s: %s", kind, old, data)

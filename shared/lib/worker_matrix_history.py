@@ -194,10 +194,10 @@ async def backfill_round(matrix, fetch_page, prepare_inputs, *, deadline=None):
                 log.warning("Matrix history incomplete in %s: %s", room_id,
                             updated.get("degraded") or "boundary")
         except Exception as error:
-            # If the last gap always gets a fraction of a page timeout,
-            # starting each round at the same room can starve it indefinitely.
-            if (isinstance(error, asyncio.TimeoutError) and index == len(scheduled) - 1
-                    and attempts > 1 and time.monotonic() >= deadline):
+            # A fixed stride can give the same rooms a short budget every
+            # round. Let the interrupted gap start next time, but always
+            # rotate past a gap that already had the first attempt.
+            if isinstance(error, asyncio.TimeoutError) and attempts > 1 and time.monotonic() >= deadline:
                 matrix.history_round_offset = offset
             failures.setdefault(room_id, error)
             # A stale ETag in one room must not stop subsequent rooms.

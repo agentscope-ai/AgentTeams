@@ -164,6 +164,66 @@ def test_main_task_cannot_close_with_unaccepted_children(plan):
     assert not result["ok"] and mainpath.read_bytes() == before
 
 
+@pytest.mark.parametrize("failure", ["sync", "io", "persistent", "cold"])
+def test_completed_main_retries_project_sync_without_resending(plan, monkeypatch, failure):
+    args, _ = plan
+    root = Path(args["workspaceDir"]) / "shared"
+    main = root / "tasks/main-a/meta.json"
+    child = root / "tasks/build/meta.json"
+    project = root / "projects/p/meta.json"
+    server._write_json(main, {
+        "task_kind": "main", "task_id": "main-a", "status": "in_progress",
+        "project_id": "p", "reply_route": args["payload"]["replyRoute"],
+        "tasks": [{"task_id": "build", "status": "completed"}],
+    })
+    server._write_json(child, {"task_id": "build", "main_task_id": "main-a", "status": "completed"})
+    child.with_name("result.md").write_text("Output")
+    remote = {"project_id": "p", "status": "active",
+              "tasks": [{"task_id": "main-a", "status": "in_progress"}]}
+    server._write_json(project, remote)
+    sends, writes, attempts = [], [], []
+
+    def pull(arguments, project_id):
+        server._write_json(project, remote)
+        return True
+
+    def sync(arguments, project_id, **kwargs):
+        attempts.append(kwargs["task_update"])
+        if failure == "persistent" or len(attempts) == 1:
+            if failure == "io":
+                raise OSError("project storage unavailable")
+            return False
+        remote.update(json.loads(project.read_text()))
+        return True
+
+    monkeypatch.setattr(server, "_pull_project", pull)
+    monkeypatch.setattr(server, "_sync_project", sync)
+    monkeypatch.setattr(server, "_sync_task", lambda a, key: writes.append(key) or True)
+    monkeypatch.setattr(server, "_message", lambda a: sends.append(a) or {"ok": True, "messageId": "$final"})
+    request = {**args, "action": "complete_task", "payload": {"taskId": "main-a", "report": "Ready"}}
+    first = invoke(request)
+    assert not first["ok"] and first["retryable"] and first["statePersisted"]
+    assert not first["synced"] and not first["projectSynced"]
+    assert first["requesterNotification"]["eventId"] == "$final"
+    assert json.loads(main.read_text())["status"] == "completed"
+    assert remote["tasks"][0]["status"] == "in_progress"
+    before = main.read_bytes(), len(writes)
+    if failure == "cold":
+        project.unlink()
+    assert not invoke({**request, "payload": {"taskId": "main-a", "report": "Changed"}})["ok"]
+    again = invoke(request)
+    assert again["requesterNotification"]["reused"]
+    if failure == "persistent":
+        assert not again["ok"] and again["retryable"]
+        assert remote["tasks"][0]["status"] == "in_progress"
+    else:
+        assert again["ok"] and again["projectSynced"]
+        assert remote["tasks"][0]["status"] == "completed"
+    assert (main.read_bytes(), len(writes)) == before
+    assert len(sends) == 1
+    assert attempts == [("main-a", {"status": "completed"})] * 2
+
+
 def test_two_main_tasks_in_one_project_have_separate_rooms_and_lifecycles(plan):
     args, rooms = plan
     project = Path(args["workspaceDir"]) / "shared/projects/p/meta.json"
@@ -218,6 +278,73 @@ def test_invalid_task_plan_has_no_effects(plan, mutation):
     if mutation == "worker":
         args["role"] = "worker"
     assert not invoke(args)["ok"] and not rooms
+
+
+@pytest.mark.parametrize("scenario", ["race", "interrupted", "cancelled", "healthy"])
+def test_main_report_matches_the_winning_completion(plan, tmp_path, monkeypatch, scenario):
+    from copy import deepcopy
+    from mcp.artifact import sync
+
+    args, _ = plan
+    monkeypatch.setenv("AGENTTEAMS_CONTROLLER_URL", "http://controller")
+    main = {"task_kind": "main", "task_id": "main-a", "status": "in_progress",
+            "reply_route": args["payload"]["replyRoute"],
+            "tasks": [{"task_id": "build", "status": "completed"}]}
+    child = {"task_id": "build", "main_task_id": "main-a", "status": "completed"}
+    writes, notices, commits = [], [], []
+
+    def complete(name):
+        return invoke({**args, "workspaceDir": str(tmp_path / name), "action": "complete_task",
+                       "payload": {"taskId": "main-a", "report": name}})
+
+    def pull(arguments, key):
+        path = Path(arguments["workspaceDir"]) / "shared/tasks" / key / "meta.json"
+        server._write_json(path, main if key == "main-a" else child)
+        if key == "build":
+            path.with_name("result.md").write_text("Output")
+        return True
+
+    def read(arguments, key):
+        snapshot = deepcopy(main), str(len(commits)), None
+        if not commits and Path(arguments["workspaceDir"]).name == "first":
+            if scenario == "race":
+                assert complete("winner")["ok"]
+            if scenario == "cancelled":
+                main["status"] = "cancelled"
+                commits.append("cancelled")
+        return snapshot
+
+    def commit(key, body, etag, team):
+        if etag != str(len(commits)):
+            return {"conflict": True}
+        main.update(deepcopy(body))
+        commits.append(body["status"])
+        return {"ok": True}
+
+    def push(arguments, key, **kwargs):
+        path = Path(arguments["workspaceDir"]) / "shared/tasks" / key / "result.md"
+        writes.append(path.read_text().strip())
+        return scenario != "interrupted" or len(writes) > 1
+
+    monkeypatch.setattr(server, "_pull_task", pull)
+    monkeypatch.setattr(server, "_message", lambda a: notices.append(a["message"].strip().splitlines()[-1])
+                        or {"ok": True, "messageId": "$receipt"})
+    monkeypatch.setattr(sync, "_remote_meta_consistent_read", read)
+    monkeypatch.setattr(sync, "_commit_task_meta", commit)
+    monkeypatch.setattr(sync, "_push_task_files", push)
+    result = complete("first")
+    assert result["ok"] == (scenario == "healthy")
+    if scenario == "cancelled":
+        assert not writes and not notices
+        return
+    if scenario == "interrupted":
+        assert main["status"] == "submitted" and not notices
+        assert not complete("different")["ok"]
+        assert complete("first")["ok"]
+    expected = "winner" if scenario == "race" else "first"
+    assert main["status"] == "completed" and main["summary"] == expected
+    assert notices == [expected]
+    assert writes == [expected] * (2 if scenario == "interrupted" else 1)
 
 
 def test_full_main_task_acceptance_and_closure_without_project(plan, monkeypatch):
@@ -339,6 +466,59 @@ def test_main_plan_commit_merges_only_one_node_and_preserves_other_decisions(
     )
 
 
+@pytest.mark.parametrize("failure", ["child", "persistent", "parent", "none"])
+def test_assignment_retry_requires_a_durable_child_before_skipping(plan, monkeypatch, tmp_path, failure):
+    args, _ = plan
+    remote, notifications, failures = {}, [], []
+
+    def path(arguments, key):
+        return Path(arguments["workspaceDir"]) / "shared/tasks" / key / "meta.json"
+
+    def pull(arguments, key):
+        if key in remote:
+            server._write_json(path(arguments, key), remote[key])
+        return True
+
+    def sync(arguments, key, **kwargs):
+        row = json.loads(path(arguments, key).read_text())
+        target = "parent" if key == "main-a" else "child"
+        if row["status"] == "assigned" and (
+            (failure == target and not failures) or (failure == "persistent" and target == "child")
+        ):
+            failures.append(key)
+            return False
+        remote[key] = row
+        return True
+
+    def send(arguments, **kwargs):
+        notifications.append(kwargs["txn"])
+        return {"sent": True, "eventId": "$assignment"}
+
+    monkeypatch.setattr(server, "_pull_task", pull)
+    monkeypatch.setattr(server, "_sync_task", sync)
+    monkeypatch.setattr(server, "_send_delegate_notification", send)
+    first = invoke(args)
+    assert first["ok"] == (failure == "none")
+    if failure != "none":
+        assert first["dispatch"]["retryable"]
+        assert remote["main-a"]["tasks"][0]["status"] == "planned"
+    for attempt in range(3):
+        cold = {**args, "workspaceDir": str(tmp_path / f"retry-{attempt}")}
+        if attempt != 1:
+            cold.update(action="advance_task", payload={"mainTaskId": "main-a"})
+        retry = invoke(cold)
+        assert retry["ok"] == (failure != "persistent")
+    assert set(notifications) == {remote["analysis-a"]["notifyTxn"]}
+    if failure == "persistent":
+        assert remote["analysis-a"]["status"] == "prepared"
+        assert len(failures) == 4
+        return
+    assert len(notifications) == (2 if failure == "child" else 1)
+    assert remote["main-a"]["tasks"][0]["status"] == remote["analysis-a"]["status"] == "assigned"
+    ack = invoke({**args, "role": "worker", "action": "ack_task", "payload": {"taskId": "analysis-a"}})
+    assert ack["ok"], ack
+
+
 def test_assignment_retry_repairs_only_missing_parent_plan_projection(plan):
     args, _ = plan
     assert invoke(args)["ok"]
@@ -412,5 +592,55 @@ def test_main_completion_uses_shared_submit_then_accept_lifecycle(plan, monkeypa
         return {"ok": True}
 
     monkeypatch.setattr(sync, "_commit_task_meta", commit)
-    assert _sync_main_plan(args, "main-a", completing=True)
+    assert _sync_main_plan(args, "main-a", completion=local)
     assert states == ["submitted", "completed"]
+
+
+@pytest.mark.parametrize("change", [
+    {"status": "revision"},
+    {"status": "cancelled"},
+    {"main_task_id": "another-main"},
+    {"submission_id": "replacement"},
+    {"result_path": "shared/tasks/build/result.md"},
+    None,
+    {"progress": "updated"},
+], ids=["rework", "cancel", "reparent", "resubmit", "report-path", "missing", "progress"])
+def test_completion_rechecks_the_child_that_supplies_the_artifact(plan, monkeypatch, change):
+    args, _ = plan
+    root = Path(args["workspaceDir"]) / "shared/tasks"
+    main = root / "main-a/meta.json"
+    child = root / "build/meta.json"
+    server._write_json(main, {
+        "task_id": "main-a", "task_kind": "main", "status": "in_progress",
+        "tasks": [{"task_id": "build", "status": "completed"}],
+        "reply_route": args["payload"]["replyRoute"],
+    })
+    accepted = {"task_id": "build", "main_task_id": "main-a", "status": "completed",
+                "submission_id": "accepted"}
+    server._write_json(child, accepted)
+    child.with_name("result.md").write_text("Accepted output")
+    before = main.read_bytes()
+    reads, sent, commits = [], [], []
+
+    def pull(arguments, task_id):
+        if task_id == "build":
+            reads.append(task_id)
+            if len(reads) == 2:
+                if change is None:
+                    child.unlink()
+                else:
+                    server._write_json(child, {**accepted, **change})
+        return True
+
+    monkeypatch.setattr(server, "_pull_task", pull)
+    monkeypatch.setattr(server, "_message", lambda a: sent.append(a) or {"ok": True, "messageId": "$final"})
+    monkeypatch.setattr(server, "_sync_task", lambda a, key: commits.append(key) or True)
+    result = invoke({**args, "action": "complete_task", "payload": {"taskId": "main-a", "report": "Ready"}})
+    assert len(reads) == 2
+    if change and "progress" in change:
+        assert result["ok"] and len(sent) == 1
+    else:
+        assert not result["ok"] and "accepted" in result["error"]
+        assert main.read_bytes() == before
+        assert not main.with_name("result.md").exists()
+        assert not commits and not sent

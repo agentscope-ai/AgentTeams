@@ -130,3 +130,68 @@ def test_native_rpc_uses_same_common_batch_preparation():
         execute({"action": "matrix.sync", "runtime": "hermes", "snapshot": snapshot,
             "consumer": consumer, "next_batch": "next", "timelines": []})
     assert recovery.request.call_args.args[2]["consumer"]["token"] == "next"
+
+
+@pytest.mark.parametrize("rooms,character,fail_last", [
+    (6, "中", False), (6, "a", False), (12, "中", False), (12, "中", True),
+])
+def test_native_sync_fits_controller_limit_without_early_cursor(tmp_path, monkeypatch, rooms, character, fail_last):
+    import io
+    import json
+    from urllib.error import HTTPError
+    from task_recovery import Recovery, RecoveryUnavailable
+
+    _, snapshot, _ = fixture()
+    token = tmp_path / "token"
+    token.write_text("fixture")
+    monkeypatch.setenv("AGENTTEAMS_PROCESS_ID", "actual-process")
+    monkeypatch.setenv("AGENTTEAMS_AUTH_TOKEN_FILE", str(token))
+    monkeypatch.setenv("AGENTTEAMS_CONTROLLER_URL", "http://controller.invalid")
+    matrix = WorkerMatrix("hermes", recovery=Recovery())
+    consumer = matrix.consumer(snapshot, account="@worker:test", format="native/v1", device="d")
+    windows = []
+    for i in range(rooms):
+        room = f"!{i}:test"
+        rows = [event(f"${i}-{j}", room) for j in range(10)]
+        for row in rows:
+            row["input"]["content"]["body"] = character * 3000
+        windows.append(dict(room_id=room, inputs=rows, limited=True, prev_batch=f"gap-{i}"))
+    marker = {"room_id": "!0:test", "event_id": "$bad", "reason": "malformed_message", "digest": "a" * 64}
+    requests = []
+
+    def request(req, timeout):
+        assert len(req.data) <= 1 << 20
+        assert req.get_header("If-match") == ("read-version" if not requests else f"v{len(requests)}")
+        body = json.loads(req.data)
+        requests.append(body)
+        if fail_last and body["consumer"]:
+            raise HTTPError(req.full_url, 503, "unavailable", {}, io.BytesIO())
+        return io.BytesIO(json.dumps({"state": snapshot["state"], "etag": f"v{len(requests)}"}).encode())
+
+    monkeypatch.setattr("urllib.request.urlopen", request)
+    if fail_last:
+        with pytest.raises(RecoveryUnavailable):
+            matrix.sync(snapshot, consumer, "next", windows, quarantine=[marker])
+    else:
+        matrix.sync(snapshot, consumer, "next", windows, quarantine=[marker])
+    assert len(requests) == (2 if rooms == 12 else 1)
+    assert all(not b["consumer"] and "quarantine" not in b for b in requests[:-1])
+    assert requests[-1]["consumer"]["token"] == "next" and requests[-1]["quarantine"] == [marker]
+    assert [r for b in requests for r in b["inputs"]] == [r for w in windows for r in w["inputs"]]
+    for body in requests:
+        for key, info in body["rooms"].items():
+            assert info["through"] == [r["event_id"] for r in body["inputs"] if r["room_id"] == key][-1]
+            assert len(info["gaps"]) == 1
+
+
+def test_failed_ingest_is_never_split_after_a_transport_error():
+    from task_recovery import RecoveryUnavailable
+
+    matrix, snapshot, recovery = fixture()
+    consumer = matrix.consumer(snapshot, account="@worker:test", format="native/v1")
+    recovery.request.side_effect = RecoveryUnavailable("response lost")
+    windows = [{"room_id": room, "inputs": [event(f"${i}", room)]}
+               for i, room in enumerate(("!a:test", "!b:test"))]
+    with pytest.raises(RecoveryUnavailable, match="response lost"):
+        matrix.sync(snapshot, consumer, "next", windows)
+    assert recovery.request.call_count == 1

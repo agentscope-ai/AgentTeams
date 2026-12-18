@@ -945,7 +945,7 @@ def test_pause_between_pull_and_submit_survives_write_back(
     "new_owner", "advanced", "removed", "cancel_before_retry",
     "ack_conflict", "receipt_conflict", "task_cancel_conflict", "audit_conflict",
     "deleted_project", "different_project", "invalid_base", "legacy",
-    "txn_conflict", "event_conflict", "read_error", "local_only",
+    "txn_conflict", "event_conflict", "read_error", "local_only", "cross_project_reassignment",
 ])
 def test_assignment_project_retry(server, tmp_path, monkeypatch, window):
     """A delivered assignment and its plan update can succeed independently."""
@@ -1040,7 +1040,7 @@ def test_assignment_project_retry(server, tmp_path, monkeypatch, window):
     if window == "legacy":
         receipt.pop("project_assignment_base")
         storage.remote[task_path] = dict(receipt)
-    if window == "different_project":
+    if window in {"different_project", "cross_project_reassignment"}:
         receipt["project_id"] = "p2"
         storage.remote[task_path] = dict(receipt)
     if window == "read_error":
@@ -1054,7 +1054,10 @@ def test_assignment_project_retry(server, tmp_path, monkeypatch, window):
         del storage.remote[task_path]
         monkeypatch.setattr(server, "_pull_task", lambda *args: False)
         monkeypatch.setattr(server.sync, "_remote_task_absent", lambda *args: True)
-    retry = server._taskflow(_delegate_args(tmp_path / "retry", "p1", "t1"))
+    args = _delegate_args(tmp_path / "retry", "p1", "t1")
+    if window == "cross_project_reassignment":
+        args["payload"]["assignedTo"] = "@other:example.test"
+    retry = server._taskflow(args)
     # A byte-identical rewrite can still race a Worker ACK. Only the
     # prepare and the original receipt may touch task metadata.
     assert [meta["status"] for key, meta in storage.commits if key == "t1"] == [

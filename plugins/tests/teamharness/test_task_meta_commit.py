@@ -592,3 +592,226 @@ def test_sync_task_fails_closed_when_the_version_read_fails(server: Any, tmp_pat
     assert server._sync_task(_arguments(tmp_path), "t1") is False
     assert storage.calls == [("etag", "shared/tasks/t1/meta.json")] * len(storage.calls)
     assert storage.remote == {}
+
+
+@pytest.fixture
+def progress(server, tmp_path, monkeypatch):
+    """Keep the task pull separate from the versioned read and conditional PUT."""
+    path = "shared/tasks/t1/meta.json"
+    storage = FakeTaskStorage()
+    commits = []
+    _install(monkeypatch, server, storage, commits)
+    monkeypatch.setattr(server, "_pull_project", lambda *args: True)
+    monkeypatch.setattr(server, "_pull_task", lambda *args: True)
+    monkeypatch.setattr(server, "_runtime_identity", lambda: "")
+    monkeypatch.setattr(server.sync, "_runtime_team_name", lambda: "team-a")
+
+    def report(pulled, note="A"):
+        _write_task(tmp_path, pulled)
+        return server._taskflow({
+            **_arguments(tmp_path), "role": "worker", "action": "report_progress",
+            "payload": {"taskId": "t1", "projectId": "p1", "note": note},
+        })
+
+    return storage, path, commits, report
+
+
+@pytest.mark.parametrize("window", ["before_read", "conflict", "two_conflicts"])
+@pytest.mark.parametrize("count", [0, 50])
+def test_progress_rebases_only_the_new_entry(progress, server, tmp_path, monkeypatch, window, count):
+    storage, path, commits, report = progress
+    original = _task_meta(history=[{"seq": i + 1, "note": str(i)} for i in range(count)], history_seq=count)
+    storage.put(path, original)
+    peer = {"seq": count + 1, "action": "progress", "note": "B"}
+    latest = dict(original, history=(original["history"] + [peer])[-50:], history_seq=count + 1,
+                  attention=[{"id": "keep"}], decision_status="frozen",
+                  execution={"checkpoint": {"step": 2}}, task_title="updated")
+    if window == "before_read":
+        storage.put(path, latest)
+    commit = server.sync._commit_task_meta
+
+    def put(*args, **kwargs):
+        if window != "before_read" and not commits:
+            storage.put(path, latest)
+        if window == "two_conflicts" and len(commits) == 1:
+            latest["task_title"] = "updated again"
+            storage.put(path, latest)
+        return commit(*args, **kwargs)
+
+    monkeypatch.setattr(server.sync, "_commit_task_meta", put)
+    result = report(original)
+    assert result["ok"] and result["synced"]
+    assert len(commits) == {"before_read": 1, "conflict": 2, "two_conflicts": 3}[window]
+    assert all(c["team"] == "team-a" and not c["if_none_match"] for c in commits)
+    final = storage.body(path)
+    assert final["history_seq"] == count + 2
+    entry = final["history"][-1]
+    assert entry["note"] == "A" and entry["action"] == "progress" and entry["seq"] == count + 2
+    assert entry["from"] == entry["to"] == "in_progress"
+    assert final == dict(latest, history=(latest["history"] + [entry])[-50:], history_seq=count + 2)
+    assert result["task"] == final == json.loads((tmp_path / path).read_text())
+    assert not any(action == "push" for action, _ in storage.calls)
+
+
+@pytest.mark.parametrize("change", [
+    {"status": "cancelled", "cancel_reason": "stop", "replacement_task_id": "t2",
+     "continuation": {"status": "resolved", "resolution": "cancelled"}},
+    {"status": "submitted", "submission_id": "s1"},
+    {"status": "completed"},
+    {"assigned_to": "worker:beta"},
+    {"project_id": "p2"},
+    {"notifyTxn": "new-assignment"},
+    {"main_task_id": "another-main"},
+    {"task_plan_id": "another-plan"},
+    {"task_id": "t2"},
+    {"team_id": "team-b"},
+], ids=["cancelled", "submitted", "completed", "owner", "project", "transaction", "main", "plan", "task", "team"])
+def test_progress_conflict_preserves_new_owner_or_state(progress, tmp_path, server, monkeypatch, change):
+    storage, path, commits, report = progress
+    original = _task_meta(notifyTxn="original")
+    storage.put(path, original)
+    latest = dict(original, **change, history_seq=1, history=[{"seq": 1, "note": "keep"}])
+    commit = server.sync._commit_task_meta
+
+    def put(*args, **kwargs):
+        if not commits:
+            storage.put(path, latest)
+        return commit(*args, **kwargs)
+
+    monkeypatch.setattr(server.sync, "_commit_task_meta", put)
+    result = report(original)
+    assert not result["ok"] and not result.get("synced")
+    if "status" in change:
+        assert result["error"] == "illegal_transition" and result["from"] == change["status"]
+    assert len(commits) == 1
+    assert storage.body(path) == latest == json.loads((tmp_path / path).read_text())
+
+
+@pytest.mark.parametrize("failure", ["deleted", "read_error", "exhausted", "refused", "lost_reply", "verify_error"])
+def test_progress_failure_does_not_replay_an_uncertain_append(progress, server, monkeypatch, failure):
+    storage, path, commits, report = progress
+    task = _task_meta()
+    if failure != "deleted":
+        storage.put(path, task)
+    if failure == "read_error":
+        storage.read_error = "unavailable"
+    commit = server.sync._commit_task_meta
+
+    def put(*args, **kwargs):
+        if failure in {"exhausted", "refused"}:
+            commits.append({})
+            return {"ok": False, "conflict": failure == "exhausted"}
+        result = commit(*args, **kwargs)
+        if failure == "lost_reply":
+            return {"ok": False, "error": "timeout"}
+        if failure == "verify_error":
+            def unavailable(call):
+                if call["action"] == "cat" and call["path"] == path:
+                    return {"ok": False, "error": "unavailable"}
+                return storage(call)
+            monkeypatch.setattr(server, "_filesync", unavailable)
+        return result
+
+    monkeypatch.setattr(server.sync, "_commit_task_meta", put)
+    result = report(task)
+    assert not result["ok"] and result["synced"] is False
+    assert len(commits) == {"deleted": 0, "read_error": 0, "exhausted": 3}.get(failure, 1)
+    if failure == "deleted":
+        assert path not in storage.remote
+    elif failure in {"lost_reply", "verify_error"}:
+        assert [row["note"] for row in storage.body(path)["history"]] == ["A"]
+    else:
+        assert storage.body(path) == task
+
+
+def test_progress_preserves_later_append_during_verification(progress, server, tmp_path, monkeypatch):
+    storage, path, commits, report = progress
+    task = _task_meta(history=[{"note": "legacy"}])
+    storage.put(path, task)
+    commit = server.sync._commit_task_meta
+
+    def put(*args, **kwargs):
+        result = commit(*args, **kwargs)
+        if len(commits) == 1:
+            current = storage.body(path)
+            current["history"].append({"seq": 3, "note": "A"})
+            current["history_seq"] = 3
+            storage.put(path, current)
+        return result
+
+    monkeypatch.setattr(server.sync, "_commit_task_meta", put)
+    result = report(task)
+    assert result["ok"] and result["synced"] and len(commits) == 1
+    final = storage.body(path)
+    assert [(e["seq"], e["note"]) for e in final["history"]] == [(1, "legacy"), (2, "A"), (3, "A")]
+    assert result["task"] == final == json.loads((tmp_path / path).read_text())
+
+
+def test_progress_uses_ack_status_and_preserves_truncation(progress):
+    storage, path, commits, report = progress
+    task = _task_meta(status="assigned")
+    storage.put(path, dict(task, status="in_progress", history_seq=1, history=[{"seq": 1, "action": "ack_task"}]))
+    result = report(task, "x" * 201)
+    assert result["ok"] and result["synced"] and result["truncated"]
+    assert len(commits) == 1
+    assert len(storage.body(path)["history"]) == 2
+    ack, entry = storage.body(path)["history"]
+    assert ack == {"seq": 1, "action": "ack_task"}
+    assert entry["from"] == entry["to"] == result["task"]["status"] == "in_progress"
+    assert entry["seq"] == 2 and entry["note"] == "x" * 200 + "…"
+
+
+@pytest.mark.parametrize("status", ["assigned", "in_progress"])
+def test_progress_identical_notes_are_distinct_calls(progress, status):
+    storage, path, commits, report = progress
+    task = _task_meta(status=status)
+    storage.put(path, task)
+    for seq in (1, 2):
+        result = report(storage.body(path), "same")
+        assert result["ok"] and result["synced"] and not result["truncated"]
+        assert result["task"]["history_seq"] == seq
+    final = storage.body(path)
+    assert final["status"] == status and len(commits) == 2
+    assert [(e["seq"], e["note"]) for e in final["history"]] == [(1, "same"), (2, "same")]
+
+
+def test_progress_verification_rejects_a_different_sequence(progress, server, tmp_path, monkeypatch):
+    storage, path, commits, report = progress
+    original = _task_meta()
+    storage.put(path, original)
+    commit = server.sync._commit_task_meta
+
+    def put(*args, **kwargs):
+        result = commit(*args, **kwargs)
+        current = storage.body(path)
+        current["history_seq"] += 1
+        current["history"][-1]["seq"] = current["history_seq"]
+        storage.put(path, current)
+        return result
+
+    monkeypatch.setattr(server.sync, "_commit_task_meta", put)
+    result = report(original)
+    assert not result["ok"] and result["synced"] is False
+    assert len(commits) == 1 and storage.body(path)["history_seq"] == 2
+    assert storage.body(path) == json.loads((tmp_path / path).read_text())
+
+
+def test_progress_verification_never_reopens_a_cancelled_task(progress, server, tmp_path, monkeypatch):
+    storage, path, commits, report = progress
+    original = _task_meta()
+    storage.put(path, original)
+    cancelled = dict(original, status="cancelled", cancel_reason="stop", replacement_task_id="t2",
+                     history_seq=1, history=[{"seq": 1, "action": "cancel_task"}])
+    commit = server.sync._commit_task_meta
+
+    def put(*args, **kwargs):
+        result = commit(*args, **kwargs)
+        if len(commits) == 1:
+            storage.put(path, cancelled)
+        return result
+
+    monkeypatch.setattr(server.sync, "_commit_task_meta", put)
+    result = report(original)
+    assert not result["ok"] and not result["synced"] and len(commits) == 1
+    assert storage.body(path) == cancelled == json.loads((tmp_path / path).read_text())
+    assert "continuation" not in storage.body(path)

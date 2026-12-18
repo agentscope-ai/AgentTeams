@@ -1470,13 +1470,18 @@ def _commit_task_guarded(
     mutate: Callable[[dict[str, Any]], Any],
     *,
     action: str,
+    metadata_only: bool = False,
     exclude: list[str] | None = None,
     result_paths: list[str] | None = None,
 ) -> tuple[dict[str, Any], Any, bool]:
     """Load → mutate → commit a task with a version guard (#1467 round 17,
     round 19: the commit itself is conditional).
 
-    The commit mirrors the WHOLE task directory, so writing on a base a
+    A metadata-only update reads just the versioned object and never
+    stages a directory mirror. Its caller verifies the intended change
+    before publishing the new local copy.
+
+    The default commit mirrors the WHOLE task directory, so writing on a base a
     peer has already replaced erases that peer's write — the reported case
     is a freeze committed between the authoritative pull and the mirror.
     Every attempt reloads the authoritative task (the stat -> pull -> stat
@@ -1496,26 +1501,40 @@ def _commit_task_guarded(
     team = str(_runtime_team_name() or "").strip()
     last_conflict = "the task changed concurrently"
     for _attempt in range(1, _TASK_COMMIT_ATTEMPTS + 1):
-        task, base_etag = _load_authoritative_task_versioned(arguments, task_id)
-        result = mutate(task)
-        current, error = _remote_task_meta_etag(arguments, task_id)
-        if error:
-            raise ValueError(
-                f"{action}: cannot verify the authoritative task version before "
-                "the commit; refusing to write (retry)"
+        if metadata_only:
+            # Keep the body paired with its own ETag. A 409 discards both.
+            snapshot, base_etag, error = _remote_meta_consistent_read(
+                arguments, f"shared/tasks/{task_id}/meta.json"
             )
-        if base_etag is not None and current != base_etag:
-            last_conflict = "a peer committed a newer task version during the commit window"
-            continue
-        _write_task(arguments, task)
-        if not _push_task_files(
-            arguments,
-            task_id,
-            exclude=exclude or [],
-            result_paths=result_paths,
-            include_meta=False,
-        ):
-            raise ValueError(f"{action}: task sync failed (retry)")
+            if error or not snapshot or not base_etag:
+                raise ValueError(f"{action}: cannot verify the existing task")
+            task = copy.deepcopy(snapshot)
+            try:
+                result = mutate(task)
+            except ValueError:
+                _write_json(_task_state_path(arguments, task_id), snapshot)
+                raise
+        else:
+            task, base_etag = _load_authoritative_task_versioned(arguments, task_id)
+            result = mutate(task)
+            current, error = _remote_task_meta_etag(arguments, task_id)
+            if error:
+                raise ValueError(
+                    f"{action}: cannot verify the authoritative task version before "
+                    "the commit; refusing to write (retry)"
+                )
+            if base_etag is not None and current != base_etag:
+                last_conflict = "a peer committed a newer task version during the commit window"
+                continue
+            _write_task(arguments, task)
+            if not _push_task_files(
+                arguments,
+                task_id,
+                exclude=exclude or [],
+                result_paths=result_paths,
+                include_meta=False,
+            ):
+                raise ValueError(f"{action}: task sync failed (retry)")
         commit = _commit_task_meta(task_id, task, base_etag, team)
         if not commit.get("ok"):
             if commit.get("conflict"):

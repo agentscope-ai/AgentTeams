@@ -126,12 +126,29 @@ def test_worker_can_write_only_the_assigned_task(tmp_path, monkeypatch, action, 
     server._write_json(task_path, {"task_id": "p1-01", "project_id": "p1",
                                  "status": "assigned", "assigned_to": assigned_to})
     before = task_path.read_bytes()
+    commits = []
+    if action == "report_progress":
+        # Progress commits metadata directly, without the directory sync.
+        def commit(task_id, task, etag, team):
+            assert task_id == "p1-01" and etag == "v1"
+            commits.append(task)
+            return {"ok": True}
+
+        monkeypatch.setattr(server.sync, "_remote_meta_consistent_read",
+                            lambda *args: (json.loads(before), "v1", None))
+        monkeypatch.setattr(server.sync, "_commit_task_meta", commit)
+        monkeypatch.setattr(server.sync, "_remote_meta_snapshot", lambda *args: (commits[-1], None))
 
     result = server.call_tool("taskflow", {"action": action, "workspaceDir": str(tmp_path),
         "payload": {"taskId": "p1-01", "summary": "Not my task", "note": "half"}})
     data = json.loads(result["content"][0]["text"])
 
     assert data["ok"] is allowed
+    if action == "report_progress":
+        assert len(commits) == int(allowed)
+        if allowed:
+            assert commits[0]["history"][-1]["note"] == "half"
+            assert commits[0]["assigned_to"] == assigned_to
     if not allowed:
         assert "assigned to" in data["error"]
         assert task_path.read_bytes() == before

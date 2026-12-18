@@ -394,7 +394,7 @@ func (c *HigressClient) modifyAIRoutes(ctx context.Context, consumerName string,
 				lastErr = nil
 				break
 			}
-			if sc == http.StatusBadRequest && add && providerFilter == "" &&
+			if sc == http.StatusBadRequest && add && (providerFilter == "" || !matchesProvider) &&
 				strings.HasPrefix(routeInfo.Name, "agentteams-") && c.hasDeletedRouteProvider(ctx, route) {
 				log.Printf("higress: skipping authorization restore for AI route %q with a deleted provider", routeInfo.Name)
 				break

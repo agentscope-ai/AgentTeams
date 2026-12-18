@@ -41,6 +41,15 @@ func (c *HigressClient) ManageAI(ctx context.Context, method, resource, name str
 	if name != "" {
 		path += "/" + url.PathEscape(name)
 	}
+	if method != http.MethodGet {
+		c.aiRouteMu.Lock()
+		defer c.aiRouteMu.Unlock()
+	}
+	if resource == "providers" && method == http.MethodDelete {
+		if err := c.checkProviderRoutes(ctx, name, nil); err != nil {
+			return nil, 0, err
+		}
+	}
 	var payload interface{}
 	if len(body) > 0 {
 		payload = body
@@ -53,6 +62,11 @@ func (c *HigressClient) ManageAI(ctx context.Context, method, resource, name str
 			return nil, 0, fmt.Errorf("invalid provider body")
 		}
 		raw, _ := provider["rawConfigs"].(map[string]interface{})
+		if method == http.MethodPut {
+			if err := c.checkProviderModelRemoval(ctx, name, providerModels(raw["modelMapping"])); err != nil {
+				return nil, 0, err
+			}
+		}
 		customURL, _ := raw["openaiCustomUrl"].(string)
 		if customURL != "" {
 			u, err := url.Parse(customURL)

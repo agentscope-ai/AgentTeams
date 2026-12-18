@@ -23,10 +23,11 @@ type taskNotificationIntent struct {
 }
 
 type taskNotificationStatus struct {
-	Status    string `json:"status"`
-	Recipient string `json:"recipient,omitempty"`
-	EventID   string `json:"eventId,omitempty"`
-	Error     string `json:"error,omitempty"`
+	Status        string `json:"status"`
+	Recipient     string `json:"recipient,omitempty"`
+	EventID       string `json:"eventId,omitempty"`
+	Error         string `json:"error,omitempty"`
+	RetryNativeID string `json:"retryNativeId,omitempty"`
 }
 
 const maxSettledTaskVersions = 4096

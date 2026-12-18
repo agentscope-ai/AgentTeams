@@ -121,6 +121,14 @@ func (h *ProjectHandler) GetTaskResource(w http.ResponseWriter, r *http.Request)
 	}
 	resource := publicTaskResource(id, team, record)
 	version := contentETag(body)
+	if notice, ok := h.taskHandoffDeliveryStatus(r.Context(), resource, record, r); ok {
+		if resource.Notifications == nil {
+			resource.Notifications = make(map[string]taskNotificationStatus)
+		}
+		resource.Notifications["handoff"] = notice
+		data, _ := json.Marshal(resource)
+		version = contentETag(data)
+	}
 	if resource.Kind == "main" && resource.PlanID != "" {
 		// Closure consumes saved accepted evidence, never guessed task identities.
 		storedNodes, _ := record["tasks"].([]any)

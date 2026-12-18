@@ -31,6 +31,7 @@ type coordinationDelivery struct {
 	PreviousNativeIDs []string             `json:"previous_native_ids,omitempty"`
 	Replays           int                  `json:"replays,omitempty"`
 	CompletionCheckAt time.Time            `json:"completion_check_at,omitzero"`
+	HandoffRetryable  bool                 `json:"handoff_retryable,omitempty"`
 	HandoffCheckAt    time.Time            `json:"handoff_check_at,omitzero"`
 	NativeStart       *service.WorkerStart `json:"native_start,omitempty"`
 	Created           time.Time            `json:"created"`
@@ -158,6 +159,11 @@ func (h *CoordinationHandler) step(ctx context.Context, key string) {
 	if json.Unmarshal(data, &d) != nil {
 		return
 	}
+	// A confirmed failed first turn stays addressable until an operator
+	// explicitly requeues it. No delivery lease or failure notice is needed.
+	if d.Status == "failed" && d.HandoffRetryable {
+		return
+	}
 	now := time.Now().UTC()
 	// Admission can precede the prepared -> assigned commit. Its local wake
 	// must recheck that queued intent immediately, while real delivery errors
@@ -192,7 +198,7 @@ func (h *CoordinationHandler) step(ctx context.Context, key string) {
 		d.DeliveredAt = time.Now().UTC()
 	}
 	d.LeaseUntil = time.Time{}
-	if d.Status == "failed" && d.FailureEventID == "" {
+	if d.Status == "failed" && !d.HandoffRetryable && d.FailureEventID == "" {
 		id, err := h.projectEvent(ctx, d.Event, d.Event.ActorRole, d.Event.ActorName, d.Event.RoomID,
 			d.Event.ID+"-failure", "协作通知未完成 · "+coordinationLabel(d.Event)+"\n"+d.Error+"\n回执："+d.Event.ID)
 		if err == nil {
@@ -209,8 +215,8 @@ func (h *CoordinationHandler) step(ctx context.Context, key string) {
 		return
 	}
 	if d.Status == "completed" || d.Status == "ignored" || d.Status == "failed" {
-		if d.Status == "failed" && d.FailureEventID == "" {
-			return // Retry the idempotent projection, never the Agent execution.
+		if d.Status == "failed" && (d.HandoffRetryable || d.FailureEventID == "") {
+			return
 		}
 		if err = h.deps.OSS.PutObjectIfAbsent(ctx, coordinationDone+d.Event.ID+".json", updated); err != nil && !errors.Is(err, oss.ErrPreconditionFailed) {
 			return

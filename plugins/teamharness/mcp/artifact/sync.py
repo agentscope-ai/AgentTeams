@@ -19,6 +19,7 @@ from mcp.common.config import _runtime_team_name
 from mcp.common.io import _read_json
 from mcp.common.payload import _first_text
 from mcp.common.paths import _project_dir, _project_state_path, _task_dir, _task_state_path, _task_result_path
+from mcp.lifecycle.transitions import _reject_task_transition
 
 # Call-time lookups (common.refs): monkeypatch-sensitive names resolve
 # against the bound mcp/server.py namespace at call time.
@@ -26,6 +27,21 @@ _filesync = refs.proxy("_filesync")
 _write_json = refs.proxy("_write_json")
 _write_project_plan = refs.proxy("_write_project_plan")
 _write_task = refs.proxy("_write_task")
+
+
+def _reject_cancelled_submission(
+    arguments: dict[str, Any], task_id: str, snapshot: dict[str, Any] | None,
+) -> None:
+    # A cancelled record may have no continuation at all. Merging the
+    # staged submission into it would recreate a pending continuation
+    # and replace the Controller's audit entry with the submitter's.
+    if snapshot:
+        _write_json(_task_state_path(arguments, task_id), snapshot)
+    _reject_task_transition(
+        "cancelled", "submitted", "submit_task",
+        "submit_task cannot update terminal task: cancelled",
+        arguments=arguments, task_id=task_id,
+    )
 
 
 def _sync_task(
@@ -102,6 +118,8 @@ def _sync_task(
     pushed earlier in the attempt carry no cancellation state, so they
     are not a clobber.
 
+    A submit_task that observes a cancellation rejects the transition
+    instead of treating convergence on cancelled as a successful submission.
     Returns True only when the meta commit is verified (or the task
     carries no local meta.json, in which case the file push is the whole
     commit). An exhausted retry, a fail-closed read, or an
@@ -110,6 +128,7 @@ def _sync_task(
     """
     meta_path = f"shared/tasks/{task_id}/meta.json"
     state_path = _task_state_path(arguments, task_id)
+    submitting = str(arguments.get("action") or "").strip() == "submit_task"
     has_local_meta = state_path.is_file()
     # Team-scoped workspaces store tasks under teams/<team>/shared/tasks/:
     # qualify the commit with ?team= so the id resolves in this
@@ -129,6 +148,8 @@ def _sync_task(
             # bound to a version it was not read under (or to a create
             # that races a version it did not observe).
             snapshot, etag, read_error = _remote_meta_consistent_read(arguments, meta_path)
+            if submitting and snapshot and snapshot.get("status") == "cancelled":
+                _reject_cancelled_submission(arguments, task_id, snapshot)
             if etag is None:
                 if read_error is not None:
                     # A probe or the body read failed, or the version
@@ -182,6 +203,8 @@ def _sync_task(
             return False
         expected = _task_cancellation_state(merged)
         verified, _verify_error = _remote_meta_snapshot(arguments, meta_path)
+        if submitting and verified and verified.get("status") == "cancelled":
+            _reject_cancelled_submission(arguments, task_id, verified)
         if _cancellation_state_missing(expected, verified):
             continue
         if not expected["cancelled"]:
@@ -1052,6 +1075,15 @@ def _sync_project(
                 for nodes in (local.get("tasks", []), loop.get("tasks", [])):
                     for node in nodes if isinstance(nodes, list) else []:
                         if isinstance(node, dict) and node.get("task_id") == task_id:
+                            if updates.get("status") == "submitted" and node.get("status") == "cancelled":
+                                # CancelTask writes the project first. Never rebase
+                                # a submission onto that decision after a 409.
+                                _write_json(state_path, snapshot)
+                                _write_project_plan(_project_dir(arguments, project_id), snapshot)
+                                task, _, _ = _remote_meta_consistent_read(
+                                    arguments, f"shared/tasks/{task_id}/meta.json"
+                                )
+                                _reject_cancelled_submission(arguments, task_id, task)
                             node.update(updates)
                             found = True
                 if not found:

@@ -953,6 +953,7 @@ def _sync_project(
     authored_status: str | None = None,
     task_update: tuple[str, dict[str, Any]] | None = None,
     assignment_base: dict[str, Any] | None = None,
+    assignment_receipt: dict[str, Any] | None = None,
 ) -> bool:
     """Push a project's derived files and its meta.json to shared storage,
     commit-safe against a concurrent Controller pause (#1402).
@@ -1044,6 +1045,9 @@ def _sync_project(
                     # could clobber a concurrent pause.  Fail closed — an
                     # unbound body is never committed.
                     return False
+                if assignment_receipt is not None:
+                    # A repair is never a first push. The plan was removed.
+                    return False
                 # The remote object is absent (the normal first push):
                 # nothing to match against, so the directory push
                 # INCLUDING meta.json is the commit — no conditional
@@ -1061,6 +1065,22 @@ def _sync_project(
                 local = copy.deepcopy(snapshot)
                 task_id, updates = task_update
                 loop = local.get("loop") if isinstance(local.get("loop"), dict) else {}
+                if assignment_receipt is not None:
+                    # A 409 on the plan can coincide with an ACK, cancellation
+                    # or reassignment on the task. Check before staging files.
+                    current, error = _remote_meta_snapshot(arguments, f"shared/tasks/{task_id}/meta.json")
+                    if error is not None:
+                        return False
+                    fields = (
+                        "task_id", "project_id", "status", "assigned_to", "source_room_id",
+                        "room_id", "eventId", "notifyTxn", "project_assignment_base",
+                    )
+                    if not current or any(current.get(k) != assignment_receipt.get(k) for k in fields):
+                        if current:
+                            _write_json(_task_state_path(arguments, task_id), current)
+                        _write_json(state_path, snapshot)
+                        _write_project_plan(_project_dir(arguments, project_id), snapshot)
+                        raise ValueError("assignment changed during project repair; check the current task")
                 if assignment_base is not None:
                     # Check the original assignment on every CAS attempt. A
                     # concurrent edit to another node can still be rebased.

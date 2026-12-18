@@ -70,6 +70,12 @@ Dir.mktmpdir("teamharness-transition-") do |dir|
 
     def _fake_snapshot(arguments, meta_path):
         entry = _VIRTUAL_META.get(meta_path)
+        # The first project push goes through the fake mc mirror, so
+        # the conditional endpoint has no entry for that project yet.
+        if entry is None and meta_path.startswith("shared/projects/"):
+            mirrored = pathlib.Path(arguments["workspaceDir"]) / meta_path
+            if mirrored.is_file():
+                return json.loads(mirrored.read_text(encoding="utf-8")), None
         return (entry[0] if entry else None), None
 
     def _fake_etag(arguments, meta_path):

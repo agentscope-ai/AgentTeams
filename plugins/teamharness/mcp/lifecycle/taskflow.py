@@ -25,12 +25,17 @@ from mcp.common.identity import _canonical_account, _canonical_assignee
 from mcp.common.io import _atomic_write_text, _read_json, _safe_read_bytes, _utc_timestamp
 from mcp.common.payload import _first_text, _payload, _safe_id
 from mcp.common.paths import _project_state_path, _task_dir, _task_state_path, _task_result_path
+from mcp.artifact import sync as artifact_sync
 from mcp.artifact.publish import (
     _attachment_parent_event_id,
     _normalize_workspace_artifact_path,
     _path_is_under,
 )
-from mcp.artifact.sync import _load_authoritative_task, _load_authoritative_task_optional
+from mcp.artifact.sync import (
+    _commit_task_guarded,
+    _load_authoritative_task,
+    _load_authoritative_task_optional,
+)
 from mcp.project.state import _loop_pause_state
 from mcp.room.matrix import _assignee_matrix_id, _matrix_user_id, _team_human_matrix_ids, _team_leader_matrix_id
 from mcp.room.notify import _send_attention_notification, _task_completion_notification
@@ -100,6 +105,40 @@ def _require_task_assignee(task: dict[str, Any]) -> None:
     )
     if not matches:
         raise ValueError(f"task is assigned to {assigned}, not runtime member {actor}")
+
+
+def _progress_assignment(task: dict[str, Any]) -> tuple[str, ...]:
+    # An ACK may advance status, but the report still belongs to the
+    # same task and assignment, including for legacy callers without a runtime ID.
+    return (
+        _first_text(task.get("task_id"), task.get("taskId")),
+        _first_text(task.get("project_id"), task.get("projectId")),
+        _first_text(task.get("assigned_to"), task.get("assignedTo")),
+        _first_text(task.get("team_id"), task.get("teamId")),
+        _first_text(task.get("main_task_id"), task.get("mainTaskId")),
+        _first_text(task.get("task_plan_id"), task.get("taskPlanId")),
+        _first_text(task.get("notifyTxn")),
+    )
+
+
+def _require_progress_target(arguments: dict[str, Any], task_id: str, task: dict[str, Any]) -> str:
+    _require_task_assignee(task)
+    _require_task_mutable(arguments, task, task_id, "report_progress")
+    # Progress notes only exist while the task is actually in flight.
+    status = str(task.get("status") or "")
+    if status not in ("assigned", "in_progress"):
+        _reject_task_transition(
+            status,
+            status,
+            "report_progress",
+            (
+                f"illegal_transition: report_progress: task is '{status}'; "
+                "ack_task it first"
+            ),
+            arguments=arguments,
+            task_id=task_id,
+        )
+    return status
 
 
 _TASKFLOW_MUTATING_ACTIONS = frozenset({
@@ -1309,49 +1348,58 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
             # previous pull ignored its own failure and fell back to the
             # stale local copy.
             task = _load_authoritative_task(arguments, task_id)
-            _require_task_assignee(task)
-            _require_task_mutable(arguments, task, task_id, action)
-            # Progress notes only exist while the task is actually in flight.
-            _progress_from = str(task.get("status") or "")
-            if _progress_from not in ("assigned", "in_progress"):
-                _reject_task_transition(
-                    _progress_from,
-                    _progress_from,
-                    "report_progress",
-                    (
-                        f"illegal_transition: report_progress: task is '{_progress_from}'; "
-                        "ack_task it first"
-                    ),
-                    arguments=arguments,
-                    task_id=task_id,
-                )
+            _require_progress_target(arguments, task_id, task)
             note = str(payload.get("note") or "").strip()
             if not note:
                 raise ValueError("note is required")
             truncated = len(note) > 200
             if truncated:
                 note = note[:200] + "…"
-            # from == to on purpose: progress is a no-op re-entry recorded in
-            # history (cap 50), with no state change and no notification.
-            _append_transition_history(
-                task,
-                _progress_from,
-                _progress_from,
-                "progress",
-                _transition_actor(arguments),
-                note,
-                record_noop=True,
+
+            assignment = _progress_assignment(task)
+
+            def append_progress(current: dict[str, Any]) -> dict[str, Any]:
+                status = _require_progress_target(arguments, task_id, current)
+                if _progress_assignment(current) != assignment:
+                    raise ValueError("task assignment changed while reporting progress")
+                _append_transition_history(
+                    current, status, status, "progress", _transition_actor(arguments),
+                    note, record_noop=True,
+                )
+                return current["history"][-1]
+
+            try:
+                _, entry, _ = _commit_task_guarded(
+                    arguments, task_id, append_progress, action=action, metadata_only=True,
+                )
+            except IllegalTransitionError:
+                raise
+            except ValueError as exc:
+                return {
+                    "ok": False, "tool": "taskflow", "action": action,
+                    "synced": False, "error": str(exc),
+                }
+
+            # A later append can advance the ETag before verification. Match
+            # the full entry including seq, and never replay a successful PUT.
+            verified, _ = artifact_sync._remote_meta_snapshot(
+                arguments, f"shared/tasks/{task_id}/meta.json"
             )
-            _write_task(arguments, task)
-            synced = _sync_task(arguments, task_id, exclude=["spec.md", "base/"])
-            return {
-                "ok": True,
+            if verified:
+                _write_json(_task_state_path(arguments, task_id), verified)
+            history = (verified or {}).get("history")
+            synced = isinstance(history, list) and entry in history
+            result = {
+                "ok": synced,
                 "tool": "taskflow",
                 "action": action,
-                "task": task,
+                "task": verified or task,
                 "synced": synced,
                 "truncated": truncated,
             }
+            if not synced:
+                result["error"] = "progress was not confirmed; check task history before retrying"
+            return result
 
         if action == "request_attention":
             # Human decision channel (#1467 round 3): with the protocol

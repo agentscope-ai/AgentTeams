@@ -127,9 +127,6 @@ def _validate_task_graph(tasks: list[dict[str, Any]]) -> None:
         visiting.remove(task_id)
         visited.add(task_id)
 
-    for task_id in deps_by_id:
-        visit(task_id, [])
-
     by_id = {task["task_id"]: task for task in tasks}
     for task in tasks:
         path = {task["task_id"]}
@@ -145,6 +142,13 @@ def _validate_task_graph(tasks: list[dict[str, Any]]) -> None:
         parent = task.get("parent_task_id")
         if parent and by_id[parent].get("status") == "completed" and task.get("status") != "completed":
             raise ValueError(f"task {parent} has unfinished subtasks")
+        if parent:
+            # A parent waits for its children to finish. Include that edge
+            # only in cycle detection, keeping the stored plan unchanged.
+            deps_by_id[parent].append(task["task_id"])
+
+    for task_id in deps_by_id:
+        visit(task_id, [])
 
 
 def _safe_loop_status(value: Any) -> str:

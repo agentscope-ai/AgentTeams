@@ -287,7 +287,7 @@ def _accept_task_result(arguments: dict[str, Any], payload: dict[str, Any], *, m
         plan_dir = _project_dir(arguments, project_id)
         report_path = f"shared/projects/{project_id}/result.md"
         def sync_plan():
-            return _sync_project(arguments, project_id)
+            return _sync_project(arguments, project_id, accepting_task_id=task_id)
         def write_plan():
             _write_project_plan(plan_dir, project)
     task_id = _safe_id(payload.get("taskId") or payload.get("task_id"), "taskId")

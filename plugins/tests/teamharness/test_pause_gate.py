@@ -1011,6 +1011,12 @@ def test_assignment_project_retry(server, tmp_path, monkeypatch, window):
         storage.remote[task_path].update(status="cancelled", cancel_reason="stop")
         receipt.update(status="cancelled", cancel_reason="stop")
     retry = server._taskflow(_delegate_args(tmp_path / "retry", "p1", "t1"))
+    if window != "healthy":
+        # A byte-identical rewrite can still race a Worker ACK. Only the
+        # prepare and the original receipt may touch task metadata.
+        assert [meta["status"] for key, meta in storage.commits if key == "t1"] == [
+            "prepared", "assigned",
+        ]
     assert len(sends) == 1 and sends[0]["assignee"] == WORKER
     assert storage.remote[task_path] == receipt
     final = storage.remote[project_path]["tasks"]

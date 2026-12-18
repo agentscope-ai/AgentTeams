@@ -46,9 +46,15 @@ def request(payload):
     return result
 
 
-def _failure(authority=None, *, stage=None, http_status=None):
+def _failure(authority=None, *, action=None, stage=None, http_status=None):
+    message = ("Outcome unconfirmed. Check the saved receipt with task get or the original request record. "
+               "Use an existing receipt if present. Retry only after confirming no effect.")
+    if action == 'plan':
+        message = ("Check the original main task with task get. If planId or saved nodes exist, use that plan. "
+                   "If it is still planned with no planId and no nodes, correct the arguments and retry plan "
+                   "on the same taskId. If verification fails, report the uncertainty.")
     result = {'ok': False, 'effect': 'unknown', 'error': 'canonical_operation_requires_verification',
-              'message': 'Canonical Task outcome requires authoritative verification; do not replay the call.'}
+              'message': message}
     if authority is not None:
         result['authority'] = authority
     if stage is not None:
@@ -113,20 +119,20 @@ def run(arguments, call, *, validate=None, rpc=None):
             validate(arguments)
         content = fingerprints(arguments)
     except (OSError, ValueError, KeyError) as error:
-        return {'ok': False, 'effect': 'none', 'error': 'invalid_task_arguments', 'message': str(error)}
+        return {'ok': False, 'effect': 'none', 'error': 'invalid_task_arguments', 'message': f'{error}. No change was made. Correct the arguments and retry the same operation.'}
     rpc = rpc or request
     payload = {'arguments': arguments, 'contentFingerprints': content}
     try:
         admission = rpc(dict(payload, mode='begin'))
     except (OSError, ValueError) as error:
-        return _failure(stage='begin', http_status=getattr(error, 'code', None))
+        return _failure(action=arguments['action'], stage='begin', http_status=getattr(error, 'code', None))
     if admission.get('effect') == 'none' and admission.get('ok') is False:
         return admission
     if admission.get('mode') == 'recovered':
         result = admission.get('result')
-        return result if confirmed(arguments, result) else _failure()
+        return result if confirmed(arguments, result) else _failure(action=arguments['action'])
     if admission.get('mode') != 'execute' or not admission.get('operationId'):
-        return _failure(admission.get('authority'))
+        return _failure(admission.get('authority'), action=arguments['action'])
     payload['operationId'] = admission['operationId']
     stage, http_status = 'cli', None
     try:
@@ -147,7 +153,7 @@ def run(arguments, call, *, validate=None, rpc=None):
         rpc(dict(payload, mode='unknown'))
     except (OSError, ValueError):
         pass
-    return _failure(stage=stage, http_status=http_status)
+    return _failure(action=arguments['action'], stage=stage, http_status=http_status)
 
 
 def admit(context, *, rpc=None):
@@ -173,7 +179,7 @@ def admit(context, *, rpc=None):
         except (OSError, ValueError):
             return _failure()
         if admission.get('mode') != 'admitted':
-            return _failure(admission.get('authority'))
+            return _failure(admission.get('authority'), action=arguments['action'])
         facts.extend(admission_receipts(admission, arguments.get('taskId')))
     return {'ok': True, 'receipts': facts}
 

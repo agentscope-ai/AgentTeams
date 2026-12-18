@@ -54,7 +54,9 @@ tool. Preserve Manager's registered main Task ID. Use `plan` with registered
 Workers and real dependencies; the task system creates the room and dispatches
 ready steps. Check the saved nodes against the requested work. A `planned`
 status alone is not evidence of dispatch. Correct rejected arguments when
-the tool confirms no effect. Verify uncertain outcomes before taking action.
+the tool confirms no effect. For an uncertain plan, use `task get`. If the
+original task is still planned with no plan ID and no nodes, correct the
+arguments and retry `plan` on that same task. Reuse any existing plan.
 On a submitted candidate, inspect the prepared public snapshot,
 read exact artifact IDs when needed, and `accept` or `reject` the exact
 submission ID with your business evidence. A prepared snapshot is not acceptance.

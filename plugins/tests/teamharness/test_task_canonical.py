@@ -73,6 +73,16 @@ def test_cli_nonzero_or_malformed_result_keeps_unknown_marker(monkeypatch):
         assert ledger.saved['state'] == 'unknown'
 
 
+def test_unconfirmed_plan_guides_verification_before_correction(monkeypatch):
+    monkeypatch.setenv('AGENTTEAMS_CONTROLLER_URL', 'http://own-fixture')
+    call = Mock(return_value={'ok': False, 'httpStatus': 400})
+    result = guard.run({'action': 'plan', 'taskId': 'main'}, call, rpc=Ledger())
+    assert result['effect'] == 'unknown'
+    assert 'task get' in result['message'] and 'planId' in result['message']
+    assert 'nodes' in result['message'] and 'retry' in result['message']
+    call.assert_called_once()
+
+
 def test_completion_rejects_version_hash_before_starting_a_mutation(monkeypatch):
     import task_cli
 
@@ -113,6 +123,7 @@ def test_unknown_complete_retains_cli_status_without_exposing_stderr(monkeypatch
     args = {'action': 'complete', 'taskId': 'main'}
     first = guard.run(args, call, rpc=ledger)
     assert first['effect'] == 'unknown' and first['failureStage'] == 'cli'
+    assert 'task get' in first['message'] and 'do not replay' not in first['message']
     assert first['httpStatus'] == 409 and 'private transport detail' not in str(first)
     assert guard.run(args, call, rpc=ledger)['effect'] == 'unknown'
     call.assert_called_once()

@@ -400,6 +400,11 @@ def _complete_task(
             )
     if main["status"] == "completed" and main.get("summary") != report.strip():
         raise ValueError("completed task report is immutable")
+    if main["status"] == "completed" and main.get("project_id") and main.get("requesterCompletionEventId"):
+        # The authoritative task already records delivery. Repair only its
+        # project entry, without rewriting the report or the task receipt.
+        notice = {"sent": True, "reused": True, "eventId": main["requesterCompletionEventId"]}
+        return _completion_result(arguments, main, notice, synced=True)
     report_path = _task_dir(arguments, main_id) / "result.md"
     report_path.write_text(report.strip() + "\n", encoding="utf-8")
     main.update(
@@ -422,11 +427,13 @@ def _complete_task(
     notice = _send_requester_completion(arguments, main, main_id)
     refs.resolve("_write_task")(arguments, main)
     synced = _sync_main_plan(arguments, main_id)
-    if main.get("project_id"):
-        refs.resolve("_update_project_task")(
-            arguments, main["project_id"], main_id, status="completed"
-        )
-    return {
+    return _completion_result(arguments, main, notice, synced)
+
+
+def _completion_result(
+    arguments: dict[str, Any], main: dict[str, Any], notice: dict[str, Any], synced: bool
+) -> dict[str, Any]:
+    result = {
         "ok": bool(synced and (notice.get("sent") or notice.get("skipped"))),
         "tool": "taskflow",
         "action": "complete_task",
@@ -434,6 +441,29 @@ def _complete_task(
         "requesterNotification": notice,
         "synced": synced,
     }
+    project_id = main.get("project_id")
+    if not project_id:
+        return result
+
+    detail = ""
+    try:
+        # A retry can run in a fresh workspace with only the task cached.
+        available = _project_state_path(arguments, project_id).is_file()
+        if not available:
+            available = refs.resolve("_pull_project")(arguments, project_id)
+        result["projectSynced"] = available and refs.resolve("_update_project_task")(
+            arguments, project_id, main["task_id"], status="completed"
+        )
+    except OSError as exc:
+        result["projectSynced"] = False
+        detail = f" ({exc})"
+    if not result["projectSynced"]:
+        result.update(
+            ok=False, synced=False, retryable=True, statePersisted=True,
+            error="Main task completed but project status sync failed. "
+                  "Retry complete_task with the same report." + detail,
+        )
+    return result
 
 
 def _main_task_action(

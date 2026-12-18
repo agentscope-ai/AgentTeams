@@ -414,3 +414,63 @@ def test_main_completion_uses_shared_submit_then_accept_lifecycle(plan, monkeypa
     monkeypatch.setattr(sync, "_commit_task_meta", commit)
     assert _sync_main_plan(args, "main-a", completing=True)
     assert states == ["submitted", "completed"]
+
+
+@pytest.mark.parametrize("failure", ["sync", "io", "persistent", "cold"])
+def test_completed_main_retries_project_sync_without_resending(plan, monkeypatch, failure):
+    args, _ = plan
+    root = Path(args["workspaceDir"]) / "shared"
+    main = root / "tasks/main-a/meta.json"
+    child = root / "tasks/build/meta.json"
+    project = root / "projects/p/meta.json"
+    server._write_json(main, {
+        "task_kind": "main", "task_id": "main-a", "status": "in_progress",
+        "project_id": "p", "reply_route": args["payload"]["replyRoute"],
+        "tasks": [{"task_id": "build", "status": "completed"}],
+    })
+    server._write_json(child, {"task_id": "build", "main_task_id": "main-a", "status": "completed"})
+    child.with_name("result.md").write_text("Output")
+    remote = {"project_id": "p", "status": "active",
+              "tasks": [{"task_id": "main-a", "status": "in_progress"}]}
+    server._write_json(project, remote)
+    sends, writes, attempts = [], [], []
+
+    def pull(arguments, project_id):
+        server._write_json(project, remote)
+        return True
+
+    def sync(arguments, project_id, **kwargs):
+        attempts.append(kwargs["task_update"])
+        if failure == "persistent" or len(attempts) == 1:
+            if failure == "io":
+                raise OSError("project storage unavailable")
+            return False
+        remote.update(json.loads(project.read_text()))
+        return True
+
+    monkeypatch.setattr(server, "_pull_project", pull)
+    monkeypatch.setattr(server, "_sync_project", sync)
+    monkeypatch.setattr(server, "_sync_task", lambda a, key: writes.append(key) or True)
+    monkeypatch.setattr(server, "_message", lambda a: sends.append(a) or {"ok": True, "messageId": "$final"})
+    request = {**args, "action": "complete_task", "payload": {"taskId": "main-a", "report": "Ready"}}
+    first = invoke(request)
+    assert not first["ok"] and first["retryable"] and first["statePersisted"]
+    assert not first["synced"] and not first["projectSynced"]
+    assert first["requesterNotification"]["eventId"] == "$final"
+    assert json.loads(main.read_text())["status"] == "completed"
+    assert remote["tasks"][0]["status"] == "in_progress"
+    before = main.read_bytes(), len(writes)
+    if failure == "cold":
+        project.unlink()
+    assert not invoke({**request, "payload": {"taskId": "main-a", "report": "Changed"}})["ok"]
+    again = invoke(request)
+    assert again["requesterNotification"]["reused"]
+    if failure == "persistent":
+        assert not again["ok"] and again["retryable"]
+        assert remote["tasks"][0]["status"] == "in_progress"
+    else:
+        assert again["ok"] and again["projectSynced"]
+        assert remote["tasks"][0]["status"] == "completed"
+    assert (main.read_bytes(), len(writes)) == before
+    assert len(sends) == 1
+    assert attempts == [("main-a", {"status": "completed"})] * 2

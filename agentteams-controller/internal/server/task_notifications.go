@@ -31,27 +31,6 @@ type taskNotificationStatus struct {
 
 const maxSettledTaskVersions = 4096
 
-func (h *ProjectHandler) isSettledTaskVersion(key, etag string) bool {
-	if etag == "" {
-		return false
-	}
-	h.settledTaskMu.Lock()
-	defer h.settledTaskMu.Unlock()
-	return h.settledTaskVersions[key] == etag
-}
-
-func (h *ProjectHandler) rememberSettledTaskVersion(key, etag string) {
-	h.settledTaskMu.Lock()
-	defer h.settledTaskMu.Unlock()
-	if h.settledTaskVersions == nil {
-		h.settledTaskVersions = make(map[string]string)
-	}
-	if _, exists := h.settledTaskVersions[key]; !exists && len(h.settledTaskVersions) >= maxSettledTaskVersions {
-		return
-	}
-	h.settledTaskVersions[key] = etag
-}
-
 func taskHasNoRecoveryWork(task map[string]json.RawMessage, intents map[string]taskNotificationIntent) bool {
 	for _, field := range []string{"task_cancellation", "task_cancellation_applied", "task_plan", "task_handoff", "task_review", "task_revision"} {
 		if len(task[field]) > 0 {
@@ -201,15 +180,26 @@ func (h *ProjectHandler) recoverTaskNotifications(ctx context.Context) {
 	if h.oss == nil || h.configReader == nil {
 		return
 	}
+	// Published maps are immutable. Build the next bounded set in listing
+	// order so deleted tasks free their slots without evicting a live entry
+	// on every miss when the listing is larger than the cache.
+	h.settledTaskMu.Lock()
+	h.settledTaskScan++
+	scan, previous := h.settledTaskScan, h.settledTaskVersions
+	h.settledTaskMu.Unlock()
+
 	prefixes, _, err := h.taskMetaPrefixes(ctx)
 	if err != nil {
 		return
 	}
+	settled := make(map[string]string, len(previous))
+	complete := true
 	for _, prefix := range prefixes {
 		cursor := ""
 		for ctx.Err() == nil {
 			entries, next, err := h.oss.ListObjectsRecursive(ctx, prefix, cursor, 200)
 			if err != nil {
+				complete = false
 				break
 			}
 			for _, entry := range entries {
@@ -218,7 +208,10 @@ func (h *ProjectHandler) recoverTaskNotifications(ctx context.Context) {
 				}
 				key := path.Join(prefix, entry.Name)
 				etag := strings.Trim(entry.ETag, `"`)
-				if h.isSettledTaskVersion(key, etag) {
+				if etag != "" && previous[key] == etag {
+					if len(settled) < maxSettledTaskVersions {
+						settled[key] = etag
+					}
 					continue
 				}
 				body, err := h.oss.GetObject(ctx, key)
@@ -262,8 +255,9 @@ func (h *ProjectHandler) recoverTaskNotifications(ctx context.Context) {
 					continue
 				}
 				checked := h.checkTaskSubmission(ctx, key, body, task, intents)
-				if checked && etag != "" && strings.EqualFold(etag, contentETag(body)) && taskHasNoRecoveryWork(task, intents) {
-					h.rememberSettledTaskVersion(key, etag)
+				if checked && len(settled) < maxSettledTaskVersions && etag != "" &&
+					strings.EqualFold(etag, contentETag(body)) && taskHasNoRecoveryWork(task, intents) {
+					settled[key] = etag
 				}
 				for kind, intent := range intents {
 					if intent.Status == "pending" {
@@ -276,6 +270,13 @@ func (h *ProjectHandler) recoverTaskNotifications(ctx context.Context) {
 			}
 			cursor = next
 		}
+	}
+	// A truncated listing cannot establish absence. A slower scan must
+	// also leave a newer scan's view intact.
+	h.settledTaskMu.Lock()
+	defer h.settledTaskMu.Unlock()
+	if complete && ctx.Err() == nil && scan == h.settledTaskScan {
+		h.settledTaskVersions = settled
 	}
 }
 

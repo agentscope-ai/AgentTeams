@@ -141,3 +141,134 @@ func TestRecoverySkipsMissingNotificationsButRechecksMalformedValues(t *testing.
 		t.Fatalf("second scan read %d objects, want only the malformed record", got)
 	}
 }
+
+func TestRecoveryReusesCapacityAfterDeletion(t *testing.T) {
+	ctx := t.Context()
+	store := ossfake.NewMemory()
+	counted := &getCountingOSS{Memory: store}
+	h := newProjectTestHandler(t, store)
+	h.oss = counted
+	key := func(i int) string { return fmt.Sprintf("shared/tasks/%04d/meta.json", i) }
+	put := func(i int, body string) {
+		t.Helper()
+		if err := store.PutObject(ctx, key(i), []byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scan := func(want int64) {
+		t.Helper()
+		h.recoverTaskNotifications(ctx)
+		if got := counted.gets.Swap(0); got != want {
+			t.Fatalf("scan read %d objects, want %d", got, want)
+		}
+		if len(h.settledTaskVersions) > maxSettledTaskVersions {
+			t.Fatal("settled version cache grew past its limit")
+		}
+	}
+	const settled = `{"status":"completed"}`
+	for i := 0; i < maxSettledTaskVersions; i++ {
+		put(i, settled)
+	}
+	scan(maxSettledTaskVersions)
+	scan(0)
+	// Keep a live prefix spanning multiple pages. Replace the rest.
+	for i := 500; i < maxSettledTaskVersions; i++ {
+		if err := store.DeleteObject(ctx, key(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 256; i++ {
+		put(maxSettledTaskVersions+i, settled)
+	}
+	scan(256)
+	scan(0)
+	if h.settledTaskVersions[key(500)] != "" || h.settledTaskVersions[key(0)] == "" {
+		t.Fatal("deleted task retained or live task evicted")
+	}
+	put(maxSettledTaskVersions, `{"task_notifications":{"done":{"status":"pending"}}}`)
+	scan(1)
+	scan(1)
+	if h.settledTaskVersions[key(maxSettledTaskVersions)] != "" {
+		t.Fatal("pending task occupied a settled slot")
+	}
+	put(maxSettledTaskVersions, settled)
+	scan(1)
+	scan(0)
+}
+
+type recoveryListHook struct {
+	*getCountingOSS
+	afterList func(string) error
+}
+
+func (s *recoveryListHook) ListObjectsRecursive(ctx context.Context, prefix, cursor string, limit int) ([]oss.ObjectInfo, string, error) {
+	entries, next, err := s.Memory.ListObjectsRecursive(ctx, prefix, cursor, limit)
+	if err == nil {
+		err = s.afterList(cursor)
+	}
+	return entries, next, err
+}
+
+func TestRecoveryKeepsCacheAcrossInterruptedScans(t *testing.T) {
+	for _, mode := range []string{"list error", "cancel", "overlap"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			store := ossfake.NewMemory()
+			counted := &getCountingOSS{Memory: store}
+			h := newProjectTestHandler(t, store)
+			h.oss = counted
+			for i := 0; i < 201; i++ {
+				if err := store.PutObject(ctx, fmt.Sprintf("shared/tasks/%03d/meta.json", i), []byte(`{}`)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h.recoverTaskNotifications(ctx)
+			// Remove a key on the first page, then interrupt the last page.
+			const key = "shared/tasks/000/meta.json"
+			if err := store.DeleteObject(ctx, key); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.PutObject(ctx, "shared/tasks/new/meta.json", []byte(`{}`)); err != nil {
+				t.Fatal(err)
+			}
+			scanCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			triggered := false
+			h.oss = &recoveryListHook{counted, func(cursor string) error {
+				if cursor == "" || triggered {
+					return nil
+				}
+				triggered = true
+				switch mode {
+				case "list error":
+					return fmt.Errorf("page unavailable")
+				case "cancel":
+					cancel()
+				case "overlap":
+					// A newer scan sees a recreated key before this scan finishes.
+					if err := store.PutObject(ctx, key, []byte(`{"status":"completed"}`)); err != nil {
+						t.Fatal(err)
+					}
+					h.recoverTaskNotifications(ctx)
+				}
+				return nil
+			}}
+			h.recoverTaskNotifications(scanCtx)
+			if !triggered || h.settledTaskVersions[key] == "" {
+				t.Fatal("partial or older scan dropped a known version")
+			}
+			counted.gets.Store(0)
+			h.recoverTaskNotifications(ctx)
+			want := int64(1)
+			if mode == "overlap" {
+				want = 0
+			}
+			if got := counted.gets.Load(); got != want {
+				t.Fatalf("next complete scan read %d objects, want %d", got, want)
+			}
+			if (h.settledTaskVersions[key] != "") != (mode == "overlap") {
+				t.Fatal("complete scan did not track the current task set")
+			}
+		})
+	}
+}

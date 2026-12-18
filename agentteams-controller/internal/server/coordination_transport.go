@@ -155,7 +155,7 @@ func coordinationPayload(e coordinationEvent) map[string]any {
 		case "handoff":
 			requests, _ := json.Marshal(e.Tasks)
 			roster, _ := json.Marshal(e.EligibleAssignees)
-			text = "These main tasks are already registered. Preserve their IDs and original requirements. Use the common task tool action plan with the complete execution DAG, selecting registered assignees; plan in the current Task room when one is supplied; the task system dispatches ready steps. End after planning; do not send assignments or poll. Tasks: " + string(requests) + "\nRegistered assignees: " + string(roster)
+			text = "These main tasks are already registered. Preserve their IDs and original requirements. Use the exact registered Task tool name including its namespace. For each pending taskId, call action=plan with that taskId, an overview of the goal, acceptance criteria, responsibilities and deliverables, and the full nodes JSON array. Each node needs id, assignedTo (registered assignee), spec and dependsOn (local IDs). Encode all required ordering in dependsOn. Plan in the current Task room when supplied. Verify the plan receipt before finishing. The system dispatches ready steps. Do not send assignments or poll. Tasks: " + string(requests) + "\nRegistered assignees: " + string(roster)
 		case "task_assigned":
 			text = "TASK_ASSIGNED: " + e.TaskID + "\nUse the framework-prepared task begin receipt. Execute only this task, keep inputs read-only, and submit files relative to its prepared output directory through the common task tool. Do not repeat begin when already prepared.\n" + e.Text
 		case "task_submitted":

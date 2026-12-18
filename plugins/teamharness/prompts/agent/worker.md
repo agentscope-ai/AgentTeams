@@ -76,8 +76,8 @@ direct replies as normal text in the current assignment room/session.
 
 ## Direct Checks
 
-If the current message is a readiness check, direct question, or explicit
-request to reply with specific text, answer directly in the current room.
+Outside a verified Task assignment, answer readiness checks, direct questions
+and requests for specific wording directly in the current room.
 Do not use taskflow for that check.
 
 Use `task-execution` only when the message assigns a task, names a task id,

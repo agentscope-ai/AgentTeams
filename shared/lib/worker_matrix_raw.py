@@ -362,7 +362,7 @@ class RawWorkerSync:
         return inputs
 
     def poll(self, timeout_ms=1000):
-        from worker_matrix_history import backfill_round
+        from worker_matrix_history import backfill_round, history_page_timeout, history_round_deadline
 
         self.checked_rooms.clear()
         self.encrypted_rooms.clear()
@@ -417,8 +417,14 @@ class RawWorkerSync:
                 raise RecoveryConflict("Cannot recover history outside current room membership")
             query = urlencode({"dir": "b", "from": token, "limit": limit,
                                "filter": json.dumps({"not_types": ["com.agentteams.session_receipt"]})})
-            page = await asyncio.to_thread(self.client.request, "GET",
-                "/_matrix/client/v3/rooms/" + quote(room, safe="") + "/messages?" + query, timeout=8)
+            path = "/_matrix/client/v3/rooms/" + quote(room, safe="") + "/messages?" + query
+
+            # asyncio.run waits for executor threads on exit. Bound the
+            # blocking request itself, including time spent waiting to run.
+            def request():
+                return self.client.request("GET", path, timeout=history_page_timeout(deadline))
+
+            page = await asyncio.to_thread(request)
             if page.get("start") != token or not isinstance(page.get("chunk"), list):
                 raise RecoveryConflict("Matrix history response has the wrong boundary")
             return page["chunk"], page.get("end")
@@ -427,7 +433,8 @@ class RawWorkerSync:
             return self.inputs(room, events, until)
 
         if any(room.get("gaps") for room in snapshot["state"]["rooms"].values()):
-            failures = asyncio.run(backfill_round(self.matrix, fetch, prepare))
+            deadline = history_round_deadline()
+            failures = asyncio.run(backfill_round(self.matrix, fetch, prepare, deadline=deadline))
             snapshot = self.matrix.load()
         else:
             failures = {}

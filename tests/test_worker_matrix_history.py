@@ -350,3 +350,118 @@ def test_history_round_budget_rotates_to_unvisited_rooms(monkeypatch):
     assert calls == ["!room0:test", "!room1:test"]
     assert asyncio.run(backfill_round(matrix, fetch, AsyncMock(return_value=[]))) == {}
     assert calls[2:] == ["!room2:test", "!room3:test"]
+
+
+def test_round_limits_second_fetch_and_resumes_without_consuming_the_gap(monkeypatch):
+    import worker_matrix_history as history
+    now = 0
+    timeouts = []
+    wait_for = asyncio.wait_for
+
+    async def timed(coro, timeout):
+        nonlocal now
+        timeouts.append(timeout)
+        # The second fetch takes six seconds. Only four remain in this round.
+        if len(timeouts) == 3 and timeout <= 4:
+            now += timeout
+            return await wait_for(coro, timeout=0)
+        return await wait_for(coro, timeout=timeout)
+
+    async def fetch(room_id, token, limit):
+        nonlocal now
+        now += 6 if now < 10 else 1
+        return ["$event"], token + "-next"
+
+    monkeypatch.setattr(history, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(asyncio, "wait_for", timed)
+    matrix, snapshot = fixture({"first": room("a"), "slow": room("b"), "last": room("c")})
+    rooms = snapshot["state"]["rooms"]
+    prepare = AsyncMock(return_value=[])
+    failures = asyncio.run(backfill_round(matrix, fetch, prepare))
+    assert timeouts == [8, 4, 4]
+    assert set(failures) == {"slow"} and isinstance(failures["slow"], asyncio.TimeoutError)
+    assert rooms["first"]["backfill"]["a"]["from_token"] == "a-next"
+    assert rooms["slow"] == room("b") and rooms["last"] == room("c")
+    assert matrix.backfill.call_count == prepare.await_count == 1
+    assert asyncio.run(backfill_round(matrix, fetch, prepare)) == {}
+    pages = [call.args[1] for call in matrix.backfill.call_args_list]
+    assert [p["from_token"] for p in pages] == ["a", "c", "a-next", "b"]
+    assert rooms["slow"]["backfill"]["b"] == {"from_token": "b-next", "until": "$known", "scanned": 1}
+
+
+@pytest.mark.parametrize("late", ["fetch", "prepare"])
+def test_round_rejects_late_results_before_starting_a_write(monkeypatch, late):
+    import worker_matrix_history as history
+    now = 0
+    monkeypatch.setattr(history, "time", SimpleNamespace(monotonic=lambda: now))
+    matrix, snapshot = fixture({"slow": room("a"), "other": room("b")})
+    before = copy.deepcopy(snapshot)
+
+    async def fetch(*args):
+        nonlocal now
+        if late == "fetch":
+            now = history.HISTORY_ROUND_TIMEOUT_SECONDS
+        return ["$event"], "next"
+
+    async def classify(*args):
+        nonlocal now
+        now = history.HISTORY_ROUND_TIMEOUT_SECONDS
+        return [{"event_id": "$event"}]
+
+    prepare = AsyncMock(side_effect=classify)
+    failures = asyncio.run(backfill_round(matrix, fetch, prepare))
+    assert set(failures) == {"slow"} and isinstance(failures["slow"], asyncio.TimeoutError)
+    assert prepare.await_count == int(late == "prepare")
+    matrix.backfill.assert_not_called()
+    assert snapshot == before
+
+
+def test_round_expiry_during_conflict_reload_prevents_retry(monkeypatch):
+    import worker_matrix_history as history
+    now = 0
+    monkeypatch.setattr(history, "time", SimpleNamespace(monotonic=lambda: now))
+    matrix, snapshot = fixture({"r": room("gap")})
+
+    def conflict(*args):
+        snapshot["etag"] += 1
+        snapshot["state"]["live"] = "new"
+        raise RecoveryConflict("cursor changed")
+
+    def load():
+        nonlocal now
+        if snapshot["etag"] == 2:
+            now = history.HISTORY_ROUND_TIMEOUT_SECONDS
+        return copy.deepcopy(snapshot)
+
+    matrix.backfill.side_effect = conflict
+    matrix.load.side_effect = load
+    fetch = AsyncMock(return_value=([], "next"))
+    failures = asyncio.run(backfill_round(matrix, fetch, AsyncMock(return_value=[])))
+    assert isinstance(failures["r"], RecoveryConflict)
+    assert matrix.backfill.call_count == fetch.await_count == 1
+    assert snapshot["state"]["rooms"]["r"] == room("gap")
+    assert snapshot["state"]["live"] == "new"
+
+
+def test_round_gives_last_room_a_full_budget_after_a_short_timeout(monkeypatch):
+    import worker_matrix_history as history
+    now = 0
+    monkeypatch.setattr(history, "time", SimpleNamespace(monotonic=lambda: now))
+    matrix, snapshot = fixture({"one": room("a"), "two": room("b")})
+    calls = []
+
+    async def fetch(room_id, token, limit):
+        nonlocal now
+        calls.append(token)
+        if len(calls) == 2:
+            now += 4
+            raise asyncio.TimeoutError
+        now += 6 if len(calls) == 1 else 1
+        return [], token + "-next"
+
+    prepare = AsyncMock(return_value=[])
+    assert set(asyncio.run(backfill_round(matrix, fetch, prepare))) == {"two"}
+    assert snapshot["state"]["rooms"]["two"] == room("b")
+    assert asyncio.run(backfill_round(matrix, fetch, prepare)) == {}
+    assert calls == ["a", "b", "b", "a-next"]
+    assert matrix.backfill.call_count == 3

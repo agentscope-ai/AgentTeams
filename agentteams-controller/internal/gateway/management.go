@@ -50,6 +50,11 @@ func (c *HigressClient) ManageAI(ctx context.Context, method, resource, name str
 			return nil, 0, err
 		}
 	}
+	if resource == "routes" && (method == http.MethodPost || method == http.MethodPut) {
+		if err := c.CheckModelRouteOverlap(ctx, name, body); err != nil {
+			return nil, 0, err
+		}
+	}
 	var payload interface{}
 	if len(body) > 0 {
 		payload = body

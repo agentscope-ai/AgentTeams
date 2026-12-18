@@ -16,6 +16,21 @@ HISTORY_COMMIT_ATTEMPTS = 2
 log = logging.getLogger(__name__)
 
 
+def history_round_deadline():
+    return time.monotonic() + HISTORY_ROUND_TIMEOUT_SECONDS
+
+
+def _remaining(deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise asyncio.TimeoutError("Matrix history round exhausted")
+    return remaining
+
+
+def history_page_timeout(deadline):
+    return min(HISTORY_PAGE_TIMEOUT_SECONDS, _remaining(deadline))
+
+
 def gap_blocks_history(room, gap_id):
     gap = room.get("backfill", {}).get(gap_id) or {}
     return bool(gap.get("from_token") and not (gap.get("boundary") or gap.get("degraded")))
@@ -81,6 +96,9 @@ def _page_applied(room, gap, page):
 async def _commit_page(matrix, snapshot, gap, round_deadline, page):
     """Retry only a conditional conflict on an unchanged gap and Worker start."""
     start = snapshot["state"]["active_start"]
+    # A decoder can finish late despite cancellation. Do not start a new
+    # write then, or cancel an in-flight conditional write with unknown outcome.
+    _remaining(round_deadline)
     for attempt in range(HISTORY_COMMIT_ATTEMPTS):
         try:
             return await asyncio.to_thread(matrix.backfill, snapshot, page)
@@ -109,7 +127,7 @@ async def _commit_page(matrix, snapshot, gap, round_deadline, page):
             snapshot = fresh
 
 
-async def backfill_round(matrix, fetch_page, prepare_inputs):
+async def backfill_round(matrix, fetch_page, prepare_inputs, *, deadline=None):
     """Use native decoding and policy with the Controller's pagination bounds.
 
     fetch_page(room, from_token, limit) returns (events, next_token) in reverse
@@ -132,7 +150,8 @@ async def backfill_round(matrix, fetch_page, prepare_inputs):
     if not scheduled:
         return failures
     start_at = getattr(matrix, "history_round_offset", 0) % len(scheduled)
-    deadline = time.monotonic() + HISTORY_ROUND_TIMEOUT_SECONDS
+    if deadline is None:
+        deadline = history_round_deadline()
     attempts = 0
     for index in range(len(scheduled)):
         if attempts >= MAX_HISTORY_PAGES_PER_ROUND or time.monotonic() >= deadline:
@@ -158,16 +177,16 @@ async def backfill_round(matrix, fetch_page, prepare_inputs):
             limit = MAX_HISTORY_EVENTS - gap.get("scanned", 0)
             if limit <= 0:
                 raise RecoveryConflict("Exhausted history gap must be marked degraded by the Controller")
-            events, next_token = await asyncio.wait_for(fetch_page(room_id, token, limit),
-                                                        timeout=HISTORY_PAGE_TIMEOUT_SECONDS)
+            timeout = history_page_timeout(deadline)
+            events, next_token = await asyncio.wait_for(fetch_page(room_id, token, limit), timeout=timeout)
             if len(events) > limit:
                 raise RecoveryConflict("Matrix history returned more rows than requested")
             if next_token is not None and not isinstance(next_token, str):
                 raise ValueError("Invalid Matrix history end token")
             if next_token and next_token in {token, gap_id}:
                 raise RecoveryConflict("Matrix history pagination repeated its token")
-            inputs = await asyncio.wait_for(prepare_inputs(room_id, events, gap["until"]),
-                timeout=max(0.001, deadline - time.monotonic()))
+            remaining = _remaining(deadline)
+            inputs = await asyncio.wait_for(prepare_inputs(room_id, events, gap["until"]), timeout=remaining)
             snapshot = await _commit_page(matrix, snapshot, gap, deadline,
                 {**page, "next_token": next_token or "", "inputs": inputs, "scanned": len(events)})
             updated = snapshot["state"]["rooms"].get(room_id, {}).get("backfill", {}).get(gap_id) or {}
@@ -175,6 +194,11 @@ async def backfill_round(matrix, fetch_page, prepare_inputs):
                 log.warning("Matrix history incomplete in %s: %s", room_id,
                             updated.get("degraded") or "boundary")
         except Exception as error:
+            # If the last gap always gets a fraction of a page timeout,
+            # starting each round at the same room can starve it indefinitely.
+            if (isinstance(error, asyncio.TimeoutError) and index == len(scheduled) - 1
+                    and attempts > 1 and time.monotonic() >= deadline):
+                matrix.history_round_offset = offset
             failures.setdefault(room_id, error)
             # A stale ETag in one room must not stop subsequent rooms.
             # Recheck actual identity before making more native requests.

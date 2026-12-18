@@ -31,6 +31,10 @@ class RecoveryUnavailable(ValueError):
     """A failed request is not proof that execution ownership was lost."""
 
 
+class MatrixBatchTooLarge(RecoveryUnavailable):
+    """The local encoder rejected an ingest before any network write."""
+
+
 class Recovery:
     def __init__(self, *, request=None, device_delivery=False):
         self.device_delivery = device_delivery
@@ -49,8 +53,15 @@ class Recovery:
             headers["If-None-Match"] = "*"
         elif etag:
             headers["If-Match"] = etag
+        if path == "runtime/matrix" and body is not None and body.get("action") == "ingest":
+            data = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            # WorkerMatrixHandler.Update caps the entire encoded request at 1 MiB.
+            if len(data) > 1 << 20:
+                raise MatrixBatchTooLarge("Matrix ingest exceeds the Controller's 1 MiB limit")
+        else:
+            data = json.dumps(body).encode() if body is not None else None
         request = urllib.request.Request(os.environ["AGENTTEAMS_CONTROLLER_URL"].rstrip("/") + "/api/v1/" + path,
-            data=json.dumps(body).encode() if body is not None else None, method=method, headers=headers)
+            data=data, method=method, headers=headers)
         for attempt in range(2):
             try:
                 with urllib.request.urlopen(request, timeout=15) as response:

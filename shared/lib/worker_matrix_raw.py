@@ -362,7 +362,7 @@ class RawWorkerSync:
         return inputs
 
     def poll(self, timeout_ms=1000):
-        from worker_matrix_history import backfill_round, history_page_timeout, history_round_deadline
+        from worker_matrix_history import backfill_for_dispatch, history_page_timeout, history_round_deadline
 
         self.checked_rooms.clear()
         self.encrypted_rooms.clear()
@@ -434,8 +434,7 @@ class RawWorkerSync:
 
         if any(room.get("gaps") for room in snapshot["state"]["rooms"].values()):
             deadline = history_round_deadline()
-            failures = asyncio.run(backfill_round(self.matrix, fetch, prepare, deadline=deadline))
-            snapshot = self.matrix.load()
+            snapshot, failures = asyncio.run(backfill_for_dispatch(self.matrix, fetch, prepare, deadline=deadline))
         else:
             failures = {}
         self.ready = True

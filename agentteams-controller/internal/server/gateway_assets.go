@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"regexp"
 	"sort"
@@ -186,6 +187,7 @@ func (h *gatewayAssets) models(ctx context.Context, req gatewayAssetRequest) (an
 		if req.Action == "save-with-description" && description == nil {
 			return nil, assetError(400, "description is required for this action")
 		}
+		var previousMappings map[string]any
 		if req.Update {
 			value, err := h.ai(ctx, "GET", "providers", name, nil)
 			if err != nil {
@@ -203,6 +205,7 @@ func (h *gatewayAssets) models(ctx context.Context, req gatewayAssetRequest) (an
 				maskProviderTokens(previous)
 				return previous, nil
 			}
+			previousMappings = object(object(previous["rawConfigs"])["modelMapping"])
 			tokens, _ := provider["tokens"].([]any)
 			if len(tokens) == 0 {
 				tokens, _ = previous["tokens"].([]any)
@@ -234,7 +237,7 @@ func (h *gatewayAssets) models(ctx context.Context, req gatewayAssetRequest) (an
 			method, target = "PUT", name
 		}
 		if _, ok := h.gateway.(*gateway.HigressClient); ok {
-			if _, err := h.ensureModelRoute(ctx, name, provider, true); err != nil {
+			if _, err := h.ensureModelRoute(ctx, name, provider, previousMappings, true); err != nil {
 				return nil, err
 			}
 		}
@@ -242,7 +245,7 @@ func (h *gatewayAssets) models(ctx context.Context, req gatewayAssetRequest) (an
 		if err != nil {
 			return nil, err
 		}
-		route, err := h.ensureModelRoute(ctx, name, provider, false)
+		route, err := h.ensureModelRoute(ctx, name, provider, previousMappings, false)
 		if err != nil {
 			return nil, assetError(502, "model connection saved, but route synchronization failed; retry save with update=true")
 		}
@@ -302,7 +305,7 @@ func (h *gatewayAssets) models(ctx context.Context, req gatewayAssetRequest) (an
 	}
 }
 
-func (h *gatewayAssets) ensureModelRoute(ctx context.Context, name string, provider map[string]any, validateOnly bool) (string, error) {
+func (h *gatewayAssets) ensureModelRoute(ctx context.Context, name string, provider, previousMappings map[string]any, validateOnly bool) (string, error) {
 	mappings := object(object(provider["rawConfigs"])["modelMapping"])
 	if len(mappings) == 0 {
 		return "", nil
@@ -367,12 +370,43 @@ func (h *gatewayAssets) ensureModelRoute(ctx context.Context, name string, provi
 	} else {
 		route = map[string]any{"name": name, "pathPredicate": map[string]any{"matchType": "PRE", "matchValue": "/v1"}, "authConfig": map[string]any{"enabled": true, "allowedCredentialTypes": []string{"key-auth"}, "allowedConsumers": []string{"manager"}}}
 	}
+	// Connection saves manage the predicates derived from its model catalog.
+	// Preserve route-specific aliases and overrides unless the caller changed
+	// the same mapping in the connection.
+	upstream := map[string]any{"provider": provider["name"], "weight": 100}
+	if existing, _ := route["upstreams"].([]any); len(existing) == 1 && object(existing[0]) != nil {
+		upstream = object(existing[0])
+	}
+	routeMappings := maps.Clone(mappings)
+	for alias, target := range object(upstream["modelMapping"]) {
+		previous, existed := previousMappings[alias]
+		next, specified := mappings[alias]
+		if (existed && textField(previous) == textField(target)) ||
+			(specified && (!existed || textField(previous) != textField(next))) {
+			continue
+		}
+		routeMappings[alias] = target
+	}
+	upstream["modelMapping"] = routeMappings
+	route["upstreams"] = []any{upstream}
 	predicates := []any{}
+	existingPredicates, _ := route["modelPredicates"].([]any)
+	for _, raw := range existingPredicates {
+		predicate := object(raw)
+		alias := textField(predicate["matchValue"])
+		match := textField(predicate["matchType"])
+		_, current := mappings[alias]
+		_, previous := previousMappings[alias]
+		_, retained := routeMappings[alias]
+		if (match == "EQUAL" || match == "EXACT") && (current || (previous && !retained)) {
+			continue
+		}
+		predicates = append(predicates, raw)
+	}
 	for _, alias := range aliases {
 		predicates = append(predicates, map[string]any{"matchType": "EQUAL", "matchValue": alias})
 	}
 	route["modelPredicates"] = predicates
-	route["upstreams"] = []any{map[string]any{"provider": provider["name"], "weight": 100, "modelMapping": mappings}}
 	if validateOnly {
 		payload, err := json.Marshal(route)
 		if err != nil {

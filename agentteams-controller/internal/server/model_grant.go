@@ -366,3 +366,16 @@ func writeGrantResolutionError(w http.ResponseWriter, op string, err error) {
 	}
 	writeK8sError(w, op, err)
 }
+
+func (h *ResourceHandler) checkModelBinding(w http.ResponseWriter, ctx context.Context, provider, model string) bool {
+	if h.modelBindingValidator == nil || provider == "" || model == "" {
+		return true
+	}
+	if err := h.modelBindingValidator.ValidateModelBinding(ctx, provider, model); err != nil {
+		if !writeModelRouteConflict(w, err) {
+			httputil.WriteError(w, http.StatusBadGateway, "Could not check the model route. Retry saving the Agent.")
+		}
+		return false
+	}
+	return true
+}

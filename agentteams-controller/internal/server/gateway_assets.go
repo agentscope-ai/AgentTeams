@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"regexp"
 	"sort"
@@ -83,6 +84,9 @@ func (h *gatewayAssets) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		result, err = h.mcps(r.Context(), input)
 	}
 	if err != nil {
+		if writeModelRouteConflict(w, err) {
+			return
+		}
 		status := 502
 		var typed *gatewayAssetError
 		body := map[string]any{"error": err.Error()}
@@ -124,6 +128,11 @@ func (h *gatewayAssets) ai(ctx context.Context, method, resource, name string, p
 	}
 	raw, status, err := g.ManageAI(ctx, method, resource, name, body)
 	if err != nil {
+		var conflict *gateway.ModelRouteConflict
+		var binding *gateway.ModelBindingConflict
+		if errors.As(err, &conflict) || errors.As(err, &binding) {
+			return nil, conflict
+		}
 		return nil, assetError(502, "gateway model connection failed; retry without changing Agent CR")
 	}
 	if status == 404 && method == "GET" {
@@ -178,6 +187,7 @@ func (h *gatewayAssets) models(ctx context.Context, req gatewayAssetRequest) (an
 		if req.Action == "save-with-description" && description == nil {
 			return nil, assetError(400, "description is required for this action")
 		}
+		var previousMappings map[string]any
 		if req.Update {
 			value, err := h.ai(ctx, "GET", "providers", name, nil)
 			if err != nil {
@@ -195,6 +205,7 @@ func (h *gatewayAssets) models(ctx context.Context, req gatewayAssetRequest) (an
 				maskProviderTokens(previous)
 				return previous, nil
 			}
+			previousMappings = object(object(previous["rawConfigs"])["modelMapping"])
 			tokens, _ := provider["tokens"].([]any)
 			if len(tokens) == 0 {
 				tokens, _ = previous["tokens"].([]any)
@@ -225,11 +236,16 @@ func (h *gatewayAssets) models(ctx context.Context, req gatewayAssetRequest) (an
 		if req.Update {
 			method, target = "PUT", name
 		}
+		if _, ok := h.gateway.(*gateway.HigressClient); ok {
+			if _, err := h.ensureModelRoute(ctx, name, provider, previousMappings, true); err != nil {
+				return nil, err
+			}
+		}
 		_, err = h.ai(ctx, method, "providers", target, provider)
 		if err != nil {
 			return nil, err
 		}
-		route, err := h.ensureModelRoute(ctx, name, provider)
+		route, err := h.ensureModelRoute(ctx, name, provider, previousMappings, false)
 		if err != nil {
 			return nil, assetError(502, "model connection saved, but route synchronization failed; retry save with update=true")
 		}
@@ -263,9 +279,13 @@ func (h *gatewayAssets) models(ctx context.Context, req gatewayAssetRequest) (an
 		if err = h.resources.reader().Get(ctx, client.ObjectKey{Name: req.Worker, Namespace: h.resources.namespace}, &worker); err != nil {
 			return nil, assetError(404, "worker not found")
 		}
-		if err = h.gateway.AuthorizeAIRoutes(ctx, "worker-"+worker.Spec.EffectiveWorkerName(worker.Name), info.HttpApiID); err != nil {
-			return nil, assetError(502, "Worker model gateway authorization failed")
+		if validator, ok := h.gateway.(gateway.ModelBindingValidator); ok {
+			if err := validator.ValidateModelBinding(ctx, req.Provider, req.Model); err != nil {
+				return nil, err
+			}
 		}
+		// The reconciler owns route authorization after the new binding is saved.
+		// Authorizing here could prune the old grant before a failed spec update.
 		err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
 			if err := h.resources.reader().Get(ctx, client.ObjectKeyFromObject(&worker), &worker); err != nil {
 				return err
@@ -285,7 +305,7 @@ func (h *gatewayAssets) models(ctx context.Context, req gatewayAssetRequest) (an
 	}
 }
 
-func (h *gatewayAssets) ensureModelRoute(ctx context.Context, name string, provider map[string]any) (string, error) {
+func (h *gatewayAssets) ensureModelRoute(ctx context.Context, name string, provider, previousMappings map[string]any, validateOnly bool) (string, error) {
 	mappings := object(object(provider["rawConfigs"])["modelMapping"])
 	if len(mappings) == 0 {
 		return "", nil
@@ -350,12 +370,50 @@ func (h *gatewayAssets) ensureModelRoute(ctx context.Context, name string, provi
 	} else {
 		route = map[string]any{"name": name, "pathPredicate": map[string]any{"matchType": "PRE", "matchValue": "/v1"}, "authConfig": map[string]any{"enabled": true, "allowedCredentialTypes": []string{"key-auth"}, "allowedConsumers": []string{"manager"}}}
 	}
+	// Connection saves manage the predicates derived from its model catalog.
+	// Preserve route-specific aliases and overrides unless the caller changed
+	// the same mapping in the connection.
+	upstream := map[string]any{"provider": provider["name"], "weight": 100}
+	if existing, _ := route["upstreams"].([]any); len(existing) == 1 && object(existing[0]) != nil {
+		upstream = object(existing[0])
+	}
+	routeMappings := maps.Clone(mappings)
+	for alias, target := range object(upstream["modelMapping"]) {
+		previous, existed := previousMappings[alias]
+		next, specified := mappings[alias]
+		if (existed && textField(previous) == textField(target)) ||
+			(specified && (!existed || textField(previous) != textField(next))) {
+			continue
+		}
+		routeMappings[alias] = target
+	}
+	upstream["modelMapping"] = routeMappings
+	route["upstreams"] = []any{upstream}
 	predicates := []any{}
+	existingPredicates, _ := route["modelPredicates"].([]any)
+	for _, raw := range existingPredicates {
+		predicate := object(raw)
+		alias := textField(predicate["matchValue"])
+		match := textField(predicate["matchType"])
+		_, current := mappings[alias]
+		_, previous := previousMappings[alias]
+		_, retained := routeMappings[alias]
+		if (match == "EQUAL" || match == "EXACT") && (current || (previous && !retained)) {
+			continue
+		}
+		predicates = append(predicates, raw)
+	}
 	for _, alias := range aliases {
 		predicates = append(predicates, map[string]any{"matchType": "EQUAL", "matchValue": alias})
 	}
 	route["modelPredicates"] = predicates
-	route["upstreams"] = []any{map[string]any{"provider": provider["name"], "weight": 100, "modelMapping": mappings}}
+	if validateOnly {
+		payload, err := json.Marshal(route)
+		if err != nil {
+			return "", err
+		}
+		return name, h.gateway.(*gateway.HigressClient).CheckModelRouteOverlap(ctx, target, payload)
+	}
 	_, err = h.ai(ctx, method, "routes", target, route)
 	return name, err
 }

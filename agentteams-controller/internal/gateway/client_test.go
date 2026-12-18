@@ -442,6 +442,57 @@ func TestAuthorizeAIRoutes_PUTFailsPropagatesError(t *testing.T) {
 	}
 }
 
+func TestAuthorizeAIRoutes_RestoreWithDeletedProvider(t *testing.T) {
+	for _, tt := range []struct {
+		name           string
+		providerStatus int
+		providerFilter string
+		fallback       string
+		wantError      bool
+	}{
+		{name: "orphaned managed route", providerStatus: http.StatusNotFound},
+		{name: "binding another provider skips the orphaned old route", providerStatus: http.StatusNotFound, providerFilter: "active"},
+		{name: "existing provider still reports route error", providerStatus: http.StatusOK, wantError: true},
+		{name: "unavailable provider lookup still reports route error", providerStatus: http.StatusServiceUnavailable, wantError: true},
+		{name: "explicit binding still reports route error", providerStatus: http.StatusNotFound, providerFilter: "deleted", wantError: true},
+		{name: "route with fallback still reports route error", providerStatus: http.StatusNotFound, fallback: `,"fallbackConfig":{"enabled":true}`, wantError: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			updatedHealthyRoute := false
+			client := newGatewayTestClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method + " " + r.URL.Path {
+				case "POST /system/init", "POST /session/login":
+					http.SetCookie(w, &http.Cookie{Name: "session", Value: "test"})
+				case "GET /v1/ai/routes":
+					_, _ = w.Write([]byte(`{"data":[{"name":"agentteams-deleted"},{"name":"agentteams-active"}]}`))
+				case "GET /v1/ai/routes/agentteams-deleted":
+					_, _ = w.Write([]byte(`{"data":{"name":"agentteams-deleted","upstreams":[{"provider":"deleted"}],"authConfig":{"allowedConsumers":["manager"]}` + tt.fallback + `}}`))
+				case "PUT /v1/ai/routes/agentteams-deleted":
+					w.WriteHeader(http.StatusBadRequest)
+				case "GET /v1/ai/providers/deleted":
+					w.WriteHeader(tt.providerStatus)
+				case "GET /v1/ai/routes/agentteams-active":
+					_, _ = w.Write([]byte(`{"data":{"name":"agentteams-active","upstreams":[{"provider":"active"}],"authConfig":{"allowedConsumers":["manager"]}}}`))
+				case "PUT /v1/ai/routes/agentteams-active":
+					updatedHealthyRoute = true
+				default:
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusInternalServerError)
+				}
+			}))
+
+			c := NewHigressClient(Config{ConsoleURL: "http://higress.test"}, client)
+			err := c.AuthorizeAIRoutes(t.Context(), "manager", tt.providerFilter)
+			if (err != nil) != tt.wantError {
+				t.Fatalf("AuthorizeAIRoutes error = %v, want error: %t", err, tt.wantError)
+			}
+			if !updatedHealthyRoute {
+				t.Fatal("healthy route authorization was not synchronized")
+			}
+		})
+	}
+}
+
 // TestEnsureAIRoute_ExistingSkipsPOST asserts EnsureAIRoute never writes to
 // /v1/ai/routes when the route already exists with a matching skeleton. This
 // is the cornerstone of the ownership split: the Initializer must not touch

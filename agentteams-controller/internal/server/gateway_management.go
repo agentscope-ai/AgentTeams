@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -56,6 +57,9 @@ func (h *GatewayHandler) ManageAI(w http.ResponseWriter, r *http.Request) {
 	}
 	response, status, err := client.ManageAI(r.Context(), r.Method, resource, name, body)
 	if err != nil {
+		if writeModelRouteConflict(w, err) {
+			return
+		}
 		httputil.WriteError(w, 502, "gateway request failed")
 		return
 	}
@@ -102,6 +106,25 @@ func (h *GatewayHandler) ManageAI(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	httputil.WriteJSON(w, status, value)
+}
+
+func writeModelRouteConflict(w http.ResponseWriter, err error) bool {
+	var binding *gateway.ModelBindingConflict
+	if errors.As(err, &binding) {
+		httputil.WriteJSON(w, http.StatusConflict, map[string]any{
+			"error": binding.Error(), "code": "model_route_binding_conflict", "fallbackAllowed": false,
+		})
+		return true
+	}
+	var conflict *gateway.ModelRouteConflict
+	if !errors.As(err, &conflict) {
+		return false
+	}
+	httputil.WriteJSON(w, http.StatusConflict, map[string]any{
+		"error": conflict.Error(), "code": "model_route_reference_conflict",
+		"references": conflict.References, "fallbackAllowed": false,
+	})
+	return true
 }
 
 func maskProviderTokens(value interface{}) {

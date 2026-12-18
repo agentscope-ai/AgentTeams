@@ -1834,12 +1834,13 @@ def test_submit_pushes_and_verifies_result_payload_before_the_meta_commit_point(
 ) -> None:
     """#1471: the payload files land BEFORE the meta commit, and the meta
     never travels through the plain filesync push."""
-    _project_id, task_id = _write_project_and_task(tmp_path)
+    project_id, task_id = _write_project_and_task(tmp_path)
     task_dir = tmp_path / "shared" / "tasks" / task_id
     (task_dir / "result.md").write_text("result", encoding="utf-8")
     (task_dir / "output.txt").write_text("output", encoding="utf-8")
     meta_path = f"shared/tasks/{task_id}/meta.json"
     remote: dict[str, dict[str, Any]] = {
+        f"shared/projects/{project_id}/meta.json": {"tasks": [{"task_id": task_id, "status": "submitted"}]},
         meta_path: json.loads((task_dir / "meta.json").read_text(encoding="utf-8"))
     }
     state = {"etag": "v1"}
@@ -2001,11 +2002,12 @@ def test_submit_meta_commit_must_be_remotely_verified_before_success(
     """#1471: a commit the remote never reflects is a failed sync (submit
     reports synced=false, retryable), and the retry converges with the
     same submission identity."""
-    _project_id, task_id = _write_project_and_task(tmp_path)
+    project_id, task_id = _write_project_and_task(tmp_path)
     task_dir = tmp_path / "shared" / "tasks" / task_id
     (task_dir / "result.md").write_text("result", encoding="utf-8")
     meta_path = f"shared/tasks/{task_id}/meta.json"
     remote: dict[str, dict[str, Any]] = {
+        f"shared/projects/{project_id}/meta.json": {"tasks": [{"task_id": task_id, "status": "submitted"}]},
         meta_path: json.loads((task_dir / "meta.json").read_text(encoding="utf-8"))
     }
     state = {"etag": "v1", "landed": False}
@@ -2017,7 +2019,7 @@ def test_submit_meta_commit_must_be_remotely_verified_before_success(
         calls.append((action, path))
         if action == "etag" and path == meta_path:
             return {"ok": True, "etag": state["etag"]}
-        if action == "cat" and path == meta_path:
+        if action == "cat" and path in remote:
             return {"ok": True, "content": json.dumps(remote[path])}
         return {"ok": True}
 
@@ -2057,11 +2059,12 @@ def test_submit_retry_repairs_interrupted_payload_publish_without_rotating_ident
 ) -> None:
     """#1471: a failed payload publish fails the sync before any meta
     commit; the retry repairs it without rotating the submission id."""
-    _project_id, task_id = _write_project_and_task(tmp_path)
+    project_id, task_id = _write_project_and_task(tmp_path)
     task_dir = tmp_path / "shared" / "tasks" / task_id
     (task_dir / "result.md").write_text("result", encoding="utf-8")
     meta_path = f"shared/tasks/{task_id}/meta.json"
     remote: dict[str, dict[str, Any]] = {
+        f"shared/projects/{project_id}/meta.json": {"tasks": [{"task_id": task_id, "status": "submitted"}]},
         meta_path: json.loads((task_dir / "meta.json").read_text(encoding="utf-8"))
     }
     state = {"stat_failed": False, "etag": "v1"}
@@ -2073,7 +2076,7 @@ def test_submit_retry_repairs_interrupted_payload_publish_without_rotating_ident
         calls.append((action, path))
         if action == "etag" and path == meta_path:
             return {"ok": True, "etag": state["etag"]}
-        if action == "cat" and path == meta_path:
+        if action == "cat" and path in remote:
             return {"ok": True, "content": json.dumps(remote[path])}
         if action == "stat" and path.endswith("result.md") and not state["stat_failed"]:
             state["stat_failed"] = True

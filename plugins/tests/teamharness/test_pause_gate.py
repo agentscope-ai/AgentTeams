@@ -1646,6 +1646,8 @@ def test_project_creation_sync_failure_cannot_announce_success(server, tmp_path,
 @pytest.mark.parametrize("window", [
     "project_only", "project_conflict", "before_task_read", "task_conflict", "after_task_commit",
     "last_verification", "unrelated_conflict", "exhausted",
+    "split_before_put", "split_after_put", "forbidden", "last_conflict",
+    "last_project_conflict", "project_read_error", "project_verify_error",
 ])
 def test_submit_cancellation_windows(server, tmp_path, monkeypatch, window, replay):
     """Run the same submission through both metadata commits and the public result."""
@@ -1676,20 +1678,33 @@ def test_submit_cancellation_windows(server, tmp_path, monkeypatch, window, repl
                          history=[*current.get("history", []), {"action": "cancel_task"}])
         if "continuation" in current:
             cancelled["continuation"] = {"status": "resolved", "resolution": "cancelled"}
-        if window != "project_only":
+        if window not in {"project_only", "split_before_put", "split_after_put"}:
             storage.remote[task_path] = dict(cancelled)
         storage.remote[project_path]["tasks"][0].update(
             status="cancelled", cancellation={"reason": "operator stop"})
 
     def commit_project(*args):
+        if window == "last_project_conflict":
+            if storage.commit_calls == 2:
+                cancel()
+            else:
+                storage.remote[project_path]["title"] = f"edit {storage.commit_calls}"
         if window in {"project_only", "project_conflict"} and not cancelled:
             cancel()
         return storage.commit(*args)
 
     attempts = []
+    committed = {}
 
     def commit_task(*args, **kwargs):
         attempts.append(args[2])
+        if window == "forbidden":
+            cancel()
+            return {"ok": False, "error": "HTTP 403"}
+        if window == "last_conflict":
+            if len(attempts) == 3:
+                cancel()
+            return {"ok": False, "conflict": True}
         if window == "task_conflict" and len(attempts) == 1:
             cancel()
         if window == "last_verification" and len(attempts) < 3:
@@ -1697,12 +1712,22 @@ def test_submit_cancellation_windows(server, tmp_path, monkeypatch, window, repl
         if window == "exhausted" or (window == "unrelated_conflict" and len(attempts) == 1):
             return {"ok": False, "conflict": True}
         result = storage.commit_task(*args, **kwargs)
+        if window == "split_after_put" and result["ok"] and not cancelled:
+            committed.update(json.loads(json.dumps(storage.remote[task_path])))
+            cancel()
         if window in {"after_task_commit", "last_verification"} and result["ok"] and not cancelled:
             cancel()
         return result
 
     def sync_task(*args, **kwargs):
-        if window == "before_task_read":
+        if window in {"project_read_error", "project_verify_error"}:
+            def filesync(call):
+                if (call["action"] == "cat" and call["path"] == project_path
+                        and (window == "project_read_error" or attempts)):
+                    return {"ok": False, "error": "HTTP 503"}
+                return storage(call)
+            monkeypatch.setattr(server, "_filesync", filesync)
+        if window in {"before_task_read", "split_before_put"}:
             cancel()
         return server.sync._sync_task(*args, **kwargs)
 
@@ -1723,14 +1748,34 @@ def test_submit_cancellation_windows(server, tmp_path, monkeypatch, window, repl
     assert not result["ok"], result
     assert not notifications and "SIG-COMPLETE" not in signals
     assert "notificationNeeded" not in result
+    if window == "project_verify_error":
+        assert result["retryable"] and not result["synced"]
+        assert len(attempts) == 1 and storage.remote[task_path]["status"] == "submitted"
+        return
+    if window == "project_read_error":
+        assert result["retryable"] and not result["synced"]
+        assert not attempts and storage.remote[task_path] == task
+        return
     if window == "exhausted":
         assert result["retryable"] and not result["synced"]
         assert len(attempts) == 3 and storage.remote[task_path] == task
         return
     assert result["error"] == "illegal_transition" and result["from"] == "cancelled"
     assert not result.get("retryable")
-    assert len(attempts) == {"task_conflict": 1, "after_task_commit": 1, "last_verification": 3}.get(window, 0)
-    expected = task if window == "project_only" else cancelled
+    if window == "last_project_conflict":
+        assert storage.commit_calls == 3 and storage.remote[project_path]["title"] == "edit 1"
+    if window in {"last_project_conflict", "split_before_put", "split_after_put"}:
+        assert _read_project(tmp_path, "p1") == storage.remote[project_path]
+    assert signals == ["SIG-MISMATCH"]
+    assert len(attempts) == {
+        "task_conflict": 1, "after_task_commit": 1, "last_verification": 3,
+        "forbidden": 1, "last_conflict": 3, "split_after_put": 1,
+    }.get(window, 0)
+    expected = task if window in {"project_only", "split_before_put"} else cancelled
+    if window == "split_after_put":
+        # The Worker cannot undo an already committed submission.
+        assert committed["status"] == "submitted"
+        expected = committed
     assert storage.remote[task_path] == expected == _read_task(tmp_path, "t1")
     assert storage.remote[project_path]["tasks"][0]["status"] == "cancelled"
     assert storage.remote[project_path]["tasks"][0]["cancellation"] == {"reason": "operator stop"}

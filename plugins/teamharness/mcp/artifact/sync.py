@@ -44,6 +44,34 @@ def _reject_cancelled_submission(
     )
 
 
+def _submission_project_current(
+    arguments: dict[str, Any], task_id: str, project_id: str,
+) -> bool:
+    """CancelTask writes the project first. Its task write can lag or fail."""
+    project, error = _remote_meta_snapshot(arguments, f"shared/projects/{project_id}/meta.json")
+    if error is not None or not project:
+        return False
+    loop = project.get("loop") if isinstance(project.get("loop"), dict) else {}
+    for nodes in (project.get("tasks"), loop.get("tasks")):
+        for node in nodes if isinstance(nodes, list) else []:
+            if (
+                isinstance(node, dict)
+                and node.get("task_id") == task_id
+                and node.get("status") == "cancelled"
+            ):
+                _reject_project_cancellation(arguments, project_id, task_id, project)
+    return True
+
+
+def _reject_project_cancellation(
+    arguments: dict[str, Any], project_id: str, task_id: str, project: dict[str, Any],
+) -> None:
+    _write_json(_project_state_path(arguments, project_id), project)
+    _write_project_plan(_project_dir(arguments, project_id), project)
+    current, _ = _remote_meta_snapshot(arguments, f"shared/tasks/{task_id}/meta.json")
+    _reject_cancelled_submission(arguments, task_id, current)
+
+
 def _sync_task(
     arguments: dict[str, Any],
     task_id: str,
@@ -172,6 +200,11 @@ def _sync_task(
             return False
         if not has_local_meta:
             return True
+        project_id = ""
+        if submitting and not merged.get("main_task_id"):
+            project_id = merged.get("project_id", "")
+        if project_id and not _submission_project_current(arguments, task_id, project_id):
+            return False
         commit = _commit_task_meta(task_id, merged, etag, team, if_none_match=create_if_absent)
         if not commit.get("ok"):
             if commit.get("endpoint_missing"):
@@ -193,6 +226,12 @@ def _sync_task(
                     file=sys.stderr,
                 )
                 return False
+            if submitting and (not commit.get("conflict") or attempt == _SYNC_TASK_MAX_ATTEMPTS):
+                # A terminal refusal (e.g. 403) or the last 409 has no
+                # next attempt on which to observe a winning cancellation.
+                current, _ = _remote_meta_snapshot(arguments, meta_path)
+                if current and current.get("status") == "cancelled":
+                    _reject_cancelled_submission(arguments, task_id, current)
             if commit.get("conflict"):
                 # The meta changed after the read (a cancellation or
                 # another writer, or it appeared for a create):
@@ -215,7 +254,8 @@ def _sync_task(
             verified_etag, _verify_etag_error = _remote_meta_etag(arguments, meta_path)
             if verified_etag != commit.get("etag"):
                 continue
-        return True
+        # A different object can change without disturbing the task ETag.
+        return not project_id or _submission_project_current(arguments, task_id, project_id)
     return False
 
 
@@ -1078,12 +1118,7 @@ def _sync_project(
                             if updates.get("status") == "submitted" and node.get("status") == "cancelled":
                                 # CancelTask writes the project first. Never rebase
                                 # a submission onto that decision after a 409.
-                                _write_json(state_path, snapshot)
-                                _write_project_plan(_project_dir(arguments, project_id), snapshot)
-                                task, _, _ = _remote_meta_consistent_read(
-                                    arguments, f"shared/tasks/{task_id}/meta.json"
-                                )
-                                _reject_cancelled_submission(arguments, task_id, task)
+                                _reject_project_cancellation(arguments, project_id, task_id, snapshot)
                             node.update(updates)
                             found = True
                 if not found:
@@ -1125,6 +1160,9 @@ def _sync_project(
             if verified_etag != commit.get("etag"):
                 continue
         return True
+    if task_update is not None and task_update[1].get("status") == "submitted":
+        # The last project conflict has no next rebase to see cancellation.
+        _submission_project_current(arguments, task_update[0], project_id)
     return False
 
 

@@ -336,6 +336,21 @@ def _task_result_from_meta(task: dict[str, Any]) -> tuple[dict[str, Any], list[s
     return result, errors
 
 
+def _assignment_updates(task: dict[str, Any]) -> dict[str, Any]:
+    updates = {"status": "assigned"}
+    for key in ("assigned_to", "source_room_id"):
+        if task.get(key):
+            updates[key] = task[key]
+    return updates
+
+
+def _assignment_plan_failure(task: dict[str, Any], notification: dict[str, Any]) -> dict[str, Any]:
+    return _sync_failure_result({
+        "tool": "taskflow", "action": "delegate_task", "task": task,
+        "notification": notification,
+    }, "delegate_task project")
+
+
 def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
     action = str(arguments.get("action") or "").strip()
     payload = _payload(arguments)
@@ -436,12 +451,16 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
             # freeze / approval record). A genuinely absent task keeps the
             # creation path; a FAILED pull fails closed.
             existing_task = _load_authoritative_task_optional(arguments, task_id)
+            pulled_assignment = existing_task is not None
             if existing_task is None:
                 existing_task = _read_json(
                     _task_state_path(arguments, task_id), {"project_id": project_id}
                 )
             if existing_task.get("task_id") and existing_task.get("main_task_id", "") != main_task_id:
                 raise ValueError("task ID belongs to a different main task")
+            existing_project = _first_text(existing_task.get("project_id"), existing_task.get("projectId"))
+            if not main_task_id and existing_project and existing_project != project_id:
+                raise ValueError("task ID belongs to a different project")
             _validate_task_redelegation(arguments, project, task_id, room_id)
             _require_task_mutable(arguments, existing_task, task_id, action, to_status="assigned")
             assigned_to = str(payload.get("assignedTo") or payload.get("assigned_to") or "").strip()
@@ -492,7 +511,12 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                     "reused": True,
                 }
                 existing_task["notification"] = notification_reused
-                synced = _sync_task(arguments, task_id)
+                # A durable receipt already proves delivery. Replaying it must
+                # not overwrite an ACK or a cancellation that raced the pull.
+                repairing = not main_task_id and "project_assignment_base" in existing_task
+                if repairing and not pulled_assignment:
+                    raise ValueError("cannot repair a project from a local assignment receipt")
+                synced = (pulled_assignment and not main_task_id) or _sync_task(arguments, task_id)
                 if not synced:
                     return {
                         "ok": False,
@@ -514,6 +538,22 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                     node = next(n for n in project["tasks"] if n["task_id"] == task_id)
                     if node.get("status") == "planned" and not _update_project_task(arguments, project_id, task_id, status="assigned"):
                         return {"ok": False, "retryable": True, "error": "assignment committed; main task plan update needs retry"}
+                elif repairing:
+                    updates = _assignment_updates(existing_task)
+                    base = existing_task["project_assignment_base"]
+                    if (
+                        not isinstance(base, dict) or base.keys() != updates.keys()
+                        or existing_task.get("task_id") != task_id or existing_project != project_id
+                        or not existing_task.get("notifyTxn")
+                    ):
+                        raise ValueError("invalid assignment receipt for project repair")
+                    node = by_id.get(task_id, {})
+                    if any(node.get(k) != v for k, v in updates.items()):
+                        if not _update_project_task(
+                            arguments, project_id, task_id,
+                            assignment_base=base, assignment_receipt=existing_task, **updates,
+                        ):
+                            return _assignment_plan_failure(existing_task, notification_reused)
                 return {
                     "ok": True,
                     "tool": "taskflow",
@@ -758,15 +798,23 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                 "delegate_task",
                 eventId=notification["eventId"],
             )
-            project_task_updates: dict[str, Any] = {"status": "assigned"}
-            if assigned_to:
-                project_task_updates["assigned_to"] = assigned_to
-            if source_room_id:
-                project_task_updates["source_room_id"] = source_room_id
-            plan_synced = _update_project_task(arguments, project_id, task_id, **project_task_updates)
+            updates = _assignment_updates(task)
+            # Remember which fields this assignment can replace. A retry
+            # after a failed project write can run in a fresh workspace.
+            node = by_id.get(task_id, {})
+            # Ad hoc delegations without a plan node have no projection to repair.
+            base = {key: node.get(key) for key in updates} if node and not main_task_id else None
+            plan_synced = _update_project_task(
+                arguments, project_id, task_id, assignment_base=base, **updates,
+            )
+            if not plan_synced and base is not None:
+                task["project_assignment_base"] = base
+                _write_task(arguments, task)
             synced = _sync_task(arguments, task_id)
-            if main_task_id and not plan_synced and synced:
-                return {"ok": False, "retryable": True, "error": "assignment committed; main task plan update needs retry", "task": task}
+            if not plan_synced and synced and (main_task_id or base is not None):
+                if main_task_id:
+                    return {"ok": False, "retryable": True, "error": "assignment committed; main task plan update needs retry", "task": task}
+                return _assignment_plan_failure(task, notification)
             if not synced:
                 # The assignment was committed locally and the notification
                 # was sent, but the assigned state did not reach shared

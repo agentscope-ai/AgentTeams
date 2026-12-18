@@ -16,6 +16,7 @@ from typing import Any, Callable
 # note): mcp/ on sys.path keeps one module identity in both load modes.
 from mcp.common import refs
 from mcp.common.config import _runtime_team_name
+from mcp.common.constants import TERMINAL_TASK_STATUSES
 from mcp.common.io import _read_json
 from mcp.common.payload import _first_text
 from mcp.common.paths import _project_dir, _project_state_path, _task_dir, _task_state_path, _task_result_path
@@ -145,7 +146,18 @@ def _sync_task(
                 # the next attempt re-reads the now-versioned meta and
                 # converges on it (merging the cancellation).
                 create_if_absent = True
-            merged = _merge_task_cancellation_state(_read_json(state_path), snapshot)
+            local = _read_json(state_path)
+            if snapshot and str(arguments.get("action") or "").strip() == "delegate_task":
+                # A late delivery receipt only belongs to its own prepared
+                # assignment. A 409 can mean a different Worker took over.
+                status = snapshot.get("status")
+                if status in TERMINAL_TASK_STATUSES or status in {"in_progress", "submitted"} or (
+                    local.get("status") == "assigned"
+                    and snapshot.get("notifyTxn") != local.get("notifyTxn")
+                ):
+                    _write_json(state_path, snapshot)
+                    raise ValueError("assignment changed during delegation; check the current task")
+            merged = _merge_task_cancellation_state(local, snapshot)
             _write_json(state_path, merged)
         if not _push_task_files(arguments, task_id, exclude, result_paths):
             return False
@@ -940,6 +952,8 @@ def _sync_project(
     *,
     authored_status: str | None = None,
     task_update: tuple[str, dict[str, Any]] | None = None,
+    assignment_base: dict[str, Any] | None = None,
+    assignment_receipt: dict[str, Any] | None = None,
 ) -> bool:
     """Push a project's derived files and its meta.json to shared storage,
     commit-safe against a concurrent Controller pause (#1402).
@@ -1031,6 +1045,9 @@ def _sync_project(
                     # could clobber a concurrent pause.  Fail closed — an
                     # unbound body is never committed.
                     return False
+                if assignment_receipt is not None:
+                    # A repair is never a first push. The plan was removed.
+                    return False
                 # The remote object is absent (the normal first push):
                 # nothing to match against, so the directory push
                 # INCLUDING meta.json is the commit — no conditional
@@ -1048,6 +1065,38 @@ def _sync_project(
                 local = copy.deepcopy(snapshot)
                 task_id, updates = task_update
                 loop = local.get("loop") if isinstance(local.get("loop"), dict) else {}
+                if assignment_receipt is not None:
+                    # A 409 on the plan can coincide with an ACK, cancellation
+                    # or reassignment on the task. Check before staging files.
+                    current, error = _remote_meta_snapshot(arguments, f"shared/tasks/{task_id}/meta.json")
+                    if error is not None:
+                        return False
+                    fields = (
+                        "task_id", "project_id", "status", "assigned_to", "source_room_id",
+                        "room_id", "eventId", "notifyTxn", "project_assignment_base",
+                    )
+                    if not current or any(current.get(k) != assignment_receipt.get(k) for k in fields):
+                        if current:
+                            _write_json(_task_state_path(arguments, task_id), current)
+                        _write_json(state_path, snapshot)
+                        _write_project_plan(_project_dir(arguments, project_id), snapshot)
+                        raise ValueError("assignment changed during project repair; check the current task")
+                if assignment_base is not None:
+                    # Check the original assignment on every CAS attempt. A
+                    # concurrent edit to another node can still be rebased.
+                    for nodes in (local.get("tasks"), loop.get("tasks")):
+                        for node in nodes if isinstance(nodes, list) else []:
+                            if not isinstance(node, dict) or node.get("task_id") != task_id:
+                                continue
+                            current = {key: node.get(key) for key in updates}
+                            if (
+                                node.get("status") in TERMINAL_TASK_STATUSES
+                                or node.get("status") in {"in_progress", "submitted"}
+                                or current not in (assignment_base, updates)
+                            ):
+                                _write_json(state_path, snapshot)
+                                _write_project_plan(_project_dir(arguments, project_id), snapshot)
+                                return False
                 found = False
                 for nodes in (local.get("tasks", []), loop.get("tasks", [])):
                     for node in nodes if isinstance(nodes, list) else []:

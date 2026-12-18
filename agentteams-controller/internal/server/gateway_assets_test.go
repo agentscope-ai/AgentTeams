@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -361,9 +362,60 @@ func TestGatewayModelUpdatePrefersManagedRouteOverOtherProviderRoute(t *testing.
 	for _, routes := range [][]any{{other, managed}, {managed, other}} {
 		g := &assetGateway{responses: map[string]any{"GET routes/": routes, "GET routes/agentteams-example": managed}}
 		h := &gatewayAssets{gateway: g}
-		name, err := h.ensureModelRoute(t.Context(), "example", map[string]any{"name": "example", "rawConfigs": map[string]any{"modelMapping": map[string]any{"new": "new"}}}, false)
+		name, err := h.ensureModelRoute(t.Context(), "example", map[string]any{"name": "example", "rawConfigs": map[string]any{"modelMapping": map[string]any{"new": "new"}}}, nil, false)
 		if err != nil || name != "agentteams-example" || g.payloads["PUT routes/agentteams-example"] == nil || g.payloads["PUT routes/example"] != nil {
 			t.Fatalf("name=%s calls=%v err=%v", name, g.calls, err)
 		}
+	}
+}
+
+func TestGatewayModelSaveKeepsRouteOnlyAliases(t *testing.T) {
+	const managed = "agentteams-example"
+	route := map[string]any{
+		"name": managed,
+		"modelPredicates": []any{
+			map[string]any{"matchType": "EQUAL", "matchValue": "general"},
+			map[string]any{"matchType": "EQUAL", "matchValue": "route-only"},
+			map[string]any{"matchType": "EQUAL", "matchValue": "override"},
+			map[string]any{"matchType": "PRE", "matchValue": "family-"},
+			map[string]any{"matchType": "EQUAL", "matchValue": "removed"},
+		},
+		"upstreams": []any{map[string]any{
+			"provider": "example", "weight": 100,
+			"modelMapping": map[string]any{"general": "previous", "route-only": "custom", "override": "route-target", "family-*": "family", "removed": "old"},
+		}},
+		"authConfig": map[string]any{"allowedConsumers": []string{"worker-fixture"}},
+	}
+	g := &assetGateway{responses: map[string]any{
+		"GET providers/example": map[string]any{
+			"name": "example", "type": "openai", "tokens": []string{"synthetic-key"},
+			"rawConfigs": map[string]any{"modelMapping": map[string]any{"general": "previous", "override": "provider-target", "removed": "old"}},
+		},
+		"GET routes/":           []any{route},
+		"GET routes/" + managed: route,
+	}}
+	body := `{"action":"save","update":true,"input":{"name":"example","rawConfigs":{"modelMapping":{"general":"replacement","new":"new","override":"provider-target"}}}}`
+	w := assetRequest(t, &gatewayAssets{gateway: g}, "models", body)
+	if w.Code != http.StatusOK {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+	saved := g.payloads["PUT routes/"+managed]
+	consumers, _ := object(saved["authConfig"])["allowedConsumers"].([]any)
+	if !reflect.DeepEqual(consumers, []any{"worker-fixture"}) {
+		t.Fatalf("route authorization changed: %v", consumers)
+	}
+	upstream := object(saved["upstreams"].([]any)[0])
+	got := object(upstream["modelMapping"])
+	want := map[string]any{"general": "replacement", "new": "new", "route-only": "custom", "override": "route-target", "family-*": "family"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("route mappings: got %v, want %v", got, want)
+	}
+	predicates := map[string]string{}
+	for _, raw := range saved["modelPredicates"].([]any) {
+		p := object(raw)
+		predicates[textField(p["matchValue"])] = textField(p["matchType"])
+	}
+	if want := (map[string]string{"general": "EQUAL", "new": "EQUAL", "route-only": "EQUAL", "override": "EQUAL", "family-": "PRE"}); !reflect.DeepEqual(predicates, want) {
+		t.Fatalf("route predicates: got %v, want %v", predicates, want)
 	}
 }

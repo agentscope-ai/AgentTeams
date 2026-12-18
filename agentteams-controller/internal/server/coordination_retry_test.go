@@ -493,6 +493,15 @@ func TestLeaderCompletionRecoveryAfterFinalReply(t *testing.T) {
 	if check(d).Replays != 1 {
 		t.Fatal("repeat wake for the same acceptance")
 	}
+	// A new attempt can itself finish without closing the same task.
+	d.NativeID, d.MatrixEventID = "matrix:$second", "$second"
+	putProject(store, "agents/lead-runtime/runtime/matrix/events/"+service.WorkerMatrixEventKey(event.RoomID, "$second")+".json", map[string]any{
+		"schema_version": 1, "kind": "WorkerMatrixEvent", "member_prefix": "agents/lead-runtime", "room_id": event.RoomID,
+		"event_id": "$second", "execution": run,
+	})
+	if got := check(d); got.Replays != 2 || got.Status != "queued" {
+		t.Fatalf("new attempt was not recovered: %+v", got)
+	}
 	operationKey := canonicalNativeLedgerKey([]string{"default", "worker", "lead-cr", "task", "alpha", "main"})
 	putProject(store, operationKey, map[string]any{"team": "alpha", "task_id": "main", "action": "complete", "state": "started"})
 	wait()
@@ -500,5 +509,44 @@ func TestLeaderCompletionRecoveryAfterFinalReply(t *testing.T) {
 	putProject(store, mainKey, main)
 	if check(original).Status != "completed" {
 		t.Fatal("closure receipt must win")
+	}
+}
+
+func TestLeaderRecoveryAfterStartedPhase(t *testing.T) {
+	for _, fixture := range []func(*testing.T) (*CoordinationHandler, *ossfake.Memory, coordinationDelivery){pendingHandoff, pendingReview} {
+		h, store, d := fixture(t)
+		t.Run(d.Event.Kind, func(t *testing.T) {
+			start := service.WorkerStart{InstanceID: "instance", ProcessID: "process", Runtime: "qwenpaw"}
+			matrix := service.WorkerMatrixStore{Storage: store}
+			if _, _, err := matrix.Start(t.Context(), "lead-runtime", start, ""); err != nil {
+				t.Fatal(err)
+			}
+			d.NativeStart = &start
+			cp := &taskCheckpoint{SavedAt: time.Now().Add(-2 * time.Minute).Format(time.RFC3339Nano), Result: &taskArtifact{Key: "result"}, Delivery: "delivered", ReplyEvent: "$reply"}
+			run := taskExecution{State: "active", Generation: 1, InstanceID: start.InstanceID, ProcessID: start.ProcessID, Runtime: start.Runtime, Checkpoint: cp}
+			check := func(before coordinationDelivery) coordinationDelivery {
+				key := service.WorkerMatrixEventKey(before.Event.RoomID, before.MatrixEventID)
+				putProject(store, "agents/lead-runtime/runtime/matrix/events/"+key+".json", map[string]any{"schema_version": 1, "kind": "WorkerMatrixEvent", "member_prefix": "agents/lead-runtime", "room_id": before.Event.RoomID, "event_id": before.MatrixEventID, "execution": run})
+				h.advance(t.Context(), &before, func() error { return nil })
+				return before
+			}
+			run.State = "needs_verification"
+			if check(d).Replays != 0 {
+				t.Fatal("retried before verification")
+			}
+			run.State = "active"
+			cp.Operation = &taskOperation{State: "started"}
+			if check(d).Replays != 0 {
+				t.Fatal("retried an unresolved operation")
+			}
+			cp.Operation = nil
+			if got := check(d); got.Status != "queued" || got.Replays != 1 {
+				t.Fatalf("ended phase not retried: %s %d", got.Status, got.Replays)
+			}
+			d.Replays = maxMatrixExecutionRetries
+			if check(d).Status != "failed" {
+				t.Fatal("exhausted phase left running")
+			}
+		})
 	}
 }

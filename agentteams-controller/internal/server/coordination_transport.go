@@ -332,7 +332,11 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 		}
 		if d.NativeID != "" {
 			d.Error = ""
-			h.recoverMissingHandoff(ctx, d, e)
+			if d.NativeStart == nil {
+				h.recoverMissingHandoff(ctx, d, e)
+			} else {
+				h.recoverUnfinishedPhase(ctx, d, e)
+			}
 			return
 		}
 	}
@@ -468,14 +472,12 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 				}
 			}
 		case "main_task_ready":
-			if e.Protocol == "task/v1" && d.NativeStart != nil && d.Replays == 0 && supportsInternalTaskWake(e.RecipientRuntime) &&
-				!time.Now().Before(d.CompletionCheckAt) {
-				h.recoverMissingCompletion(ctx, d, e)
-			}
+			h.recoverUnfinishedPhase(ctx, d, e)
 		case "handoff":
 			d.Status, d.Error = "completed", ""
 		case "task_submitted":
 			if coordinationString(t, "status") == "submitted" {
+				h.recoverUnfinishedPhase(ctx, d, e)
 				return
 			}
 			if coordinationString(t, "status") == "completed" {

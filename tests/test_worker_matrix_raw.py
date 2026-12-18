@@ -563,3 +563,40 @@ def test_room_history_batches_inputs_without_looking_past_ten_messages():
     history = raw_room_history(client, matrix, "@worker:hs", room, "$now", lambda *_: True)
     assert [row["text"] for row in history] == [str(i) for i in reversed(range(10))]
     assert recovery.request.call_count == client.request.call_count == 1
+
+
+def test_raw_history_request_uses_remaining_round_time(monkeypatch):
+    from types import SimpleNamespace
+    import worker_matrix_history as history
+    from worker_matrix_raw import RawWorkerSync
+
+    now = 0
+    monkeypatch.setattr(history, "time", SimpleNamespace(monotonic=lambda: now))
+    rooms = {r: {"gaps": [r], "backfill": {r: {"from_token": r, "until": ""}}} for r in ("one", "two")}
+    start = {"instance_id": "i", "runtime": "codex", "process_id": "p"}
+    snapshot = {"instance_id": "i", "runtime": "codex", "state": {"active_start": start, "rooms": rooms}}
+    matrix = Mock(runtime="codex", recovery=SimpleNamespace(process="p"), history_round_offset=0)
+    matrix.load.return_value = matrix.sync.return_value = matrix.backfill.return_value = snapshot
+    matrix.consumer.return_value = {"token": ""}
+    timeouts = []
+
+    def request(method, path, **kwargs):
+        nonlocal now
+        if path.endswith("/whoami"):
+            return {"user_id": "@w:hs", "device_id": "current"}
+        if "/sync?" in path:
+            return {"next_batch": "new"}
+        token = parse_qs(urlsplit(path).query)["from"][0]
+        timeouts.append(kwargs["timeout"])
+        if token == "two":
+            raise TimeoutError
+        now += 6
+        return {"start": token, "chunk": []}
+
+    consumer = RawWorkerSync(matrix, Mock(request=request), "@w:hs", Mock(), lambda payload: set(rooms))
+    _, failures = consumer.poll()
+    assert timeouts == [8, 4]
+    assert set(failures) == {"two"} and consumer.ready
+    assert matrix.backfill.call_count == 1
+    assert matrix.backfill.call_args.args[1]["room_id"] == "one"
+    assert rooms["two"]["backfill"]["two"] == {"from_token": "two", "until": ""}

@@ -451,6 +451,7 @@ func TestAuthorizeAIRoutes_RestoreWithDeletedProvider(t *testing.T) {
 		wantError      bool
 	}{
 		{name: "orphaned managed route", providerStatus: http.StatusNotFound},
+		{name: "binding another provider skips the orphaned old route", providerStatus: http.StatusNotFound, providerFilter: "active"},
 		{name: "existing provider still reports route error", providerStatus: http.StatusOK, wantError: true},
 		{name: "unavailable provider lookup still reports route error", providerStatus: http.StatusServiceUnavailable, wantError: true},
 		{name: "explicit binding still reports route error", providerStatus: http.StatusNotFound, providerFilter: "deleted", wantError: true},

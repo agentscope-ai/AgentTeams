@@ -83,6 +83,9 @@ func (h *gatewayAssets) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		result, err = h.mcps(r.Context(), input)
 	}
 	if err != nil {
+		if writeModelRouteConflict(w, err) {
+			return
+		}
 		status := 502
 		var typed *gatewayAssetError
 		body := map[string]any{"error": err.Error()}
@@ -124,6 +127,10 @@ func (h *gatewayAssets) ai(ctx context.Context, method, resource, name string, p
 	}
 	raw, status, err := g.ManageAI(ctx, method, resource, name, body)
 	if err != nil {
+		var conflict *gateway.ModelRouteConflict
+		if errors.As(err, &conflict) {
+			return nil, conflict
+		}
 		return nil, assetError(502, "gateway model connection failed; retry without changing Agent CR")
 	}
 	if status == 404 && method == "GET" {

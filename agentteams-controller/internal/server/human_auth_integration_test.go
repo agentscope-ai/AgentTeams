@@ -29,6 +29,7 @@ func (humanWhoami) Whoami(_ context.Context, token string) (string, error) {
 
 func TestHumanControllerGatewayFlow(t *testing.T) {
 	calls := 0
+	providerHasRoute := false
 	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -45,7 +46,23 @@ func TestHumanControllerGatewayFlow(t *testing.T) {
 			if c, err := r.Cookie("internal"); err != nil || c.Value != "secret" {
 				t.Error("missing internal gateway credential")
 			}
-			fmt.Fprint(w, `{"data":[{"name":"provider","tokens":["private-key"]}]}`)
+			switch r.Method + " " + r.URL.Path {
+			case "GET /v1/ai/providers/sample":
+				fmt.Fprint(w, `{"data":{"name":"sample","rawConfigs":{"modelMapping":{"chat":"model-old"}}}}`)
+			case "GET /v1/ai/routes":
+				if providerHasRoute {
+					fmt.Fprint(w, `{"data":[{"name":"chat-route"}]}`)
+				} else {
+					fmt.Fprint(w, `{"data":[]}`)
+				}
+			case "GET /v1/ai/routes/chat-route":
+				fmt.Fprint(w, `{"data":{"name":"chat-route","upstreams":[{"provider":"sample","modelMapping":{"chat":"model-old"}}]}}`)
+			default:
+				if providerHasRoute && r.URL.Path == "/v1/ai/providers/sample" {
+					t.Error("conflicting provider mutation reached the gateway")
+				}
+				fmt.Fprint(w, `{"data":[{"name":"provider","tokens":["private-key"]}]}`)
+			}
 		}
 	}))
 	defer console.Close()
@@ -109,6 +126,18 @@ func TestHumanControllerGatewayFlow(t *testing.T) {
 			if w := request(method, path, "alice", payload); w.Code != 200 {
 				t.Fatalf("L1 %s %s: %d %s", method, resource, w.Code, w.Body)
 			}
+		}
+	}
+	providerHasRoute = true
+	for _, edit := range []struct{ method, path, payload string }{
+		{"PUT", "/api/v1/gateway/ai/providers/sample", `{"type":"openai","rawConfigs":{"modelMapping":{}}}`},
+		{"DELETE", "/api/v1/gateway/ai/providers/sample", ""},
+		{"POST", "/api/v1/gateway/assets/models", `{"action":"save","update":true,"input":{"name":"sample","type":"openai","rawConfigs":{"modelMapping":{}}}}`},
+	} {
+		w := request(edit.method, edit.path, "alice", edit.payload)
+		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"code":"model_route_reference_conflict"`) ||
+			!strings.Contains(w.Body.String(), `"route":"chat-route"`) {
+			t.Fatalf("route reference conflict for %s %s: %d %s", edit.method, edit.path, w.Code, w.Body)
 		}
 	}
 	if w := request("GET", "/api/v1/gateway/ai/secrets", "alice", ""); w.Code != 404 {

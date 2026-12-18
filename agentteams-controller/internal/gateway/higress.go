@@ -257,6 +257,9 @@ func (c *HigressClient) DeauthorizeAIRoutes(ctx context.Context, consumerName st
 	return c.modifyAIRoutes(ctx, consumerName, modelAPIID, false)
 }
 
+// ModelProbeRoutePrefix identifies short-lived routes for saved-connection tests.
+const ModelProbeRoutePrefix = "agentteams-model-probe-"
+
 // modifyAIRoutes adds or removes the consumer from AI routes' allowedConsumers.
 // When providerFilter is non-empty, AuthorizeAIRoutes keeps the consumer only
 // on matching routes and prunes stale grants once the consumer is idle. DeauthorizeAIRoutes
@@ -297,7 +300,7 @@ func (c *HigressClient) modifyAIRoutes(ctx context.Context, consumerName string,
 		var routeInfo struct {
 			Name string `json:"name"`
 		}
-		if err := json.Unmarshal(raw, &routeInfo); err != nil || routeInfo.Name == "" {
+		if err := json.Unmarshal(raw, &routeInfo); err != nil || routeInfo.Name == "" || strings.HasPrefix(routeInfo.Name, ModelProbeRoutePrefix) {
 			continue
 		}
 
@@ -449,7 +452,7 @@ func (c *HigressClient) ListAIRoutes(ctx context.Context) ([]AIRouteInfo, error)
 
 	routes := make([]AIRouteInfo, 0, len(listResp.Data))
 	for _, entry := range listResp.Data {
-		if entry.Name == "" {
+		if entry.Name == "" || strings.HasPrefix(entry.Name, ModelProbeRoutePrefix) {
 			continue
 		}
 		if err := ctx.Err(); err != nil {

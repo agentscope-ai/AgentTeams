@@ -21,11 +21,12 @@ import (
 // Dashboard and agt use the same control-plane orchestration. The per-instance
 // lock serializes read/modify/write asset operations in this Controller.
 type gatewayAssets struct {
-	gateway    gateway.Client
-	resources  *ResourceHandler
-	gatewayURL string
-	workerKey  func(context.Context, string) (string, error)
-	mu         sync.Mutex
+	gateway       gateway.Client
+	resources     *ResourceHandler
+	gatewayURL    string
+	workerKey     func(context.Context, string) (string, error)
+	modelProbeKey func(context.Context, string) (string, error)
+	mu            sync.Mutex
 }
 
 type gatewayAssetRequest struct {
@@ -310,6 +311,9 @@ func (h *gatewayAssets) ensureModelRoute(ctx context.Context, name string, provi
 	var otherRoute string
 	for _, v := range routes {
 		r := object(v)
+		if strings.HasPrefix(textField(r["name"]), gateway.ModelProbeRoutePrefix) {
+			continue
+		}
 		upstreams, _ := r["upstreams"].([]any)
 		if textField(r["name"]) == name {
 			if len(upstreams) != 1 || textField(object(upstreams[0])["provider"]) != textField(provider["name"]) {

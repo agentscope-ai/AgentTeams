@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,10 +12,11 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/gateway"
 )
 
-// Probe an upstream connection separately from a saved Worker's gateway probe.
-// Stored credentials are read and used entirely inside Controller.
+// Probe a model connection independently of any Worker's model configuration.
 func (h *gatewayAssets) probeModel(parent context.Context, req gatewayAssetRequest) (any, error) {
 	var config struct {
 		Model        string `json:"model"`
@@ -36,6 +38,7 @@ func (h *gatewayAssets) probeModel(parent context.Context, req gatewayAssetReque
 	if strings.TrimSpace(config.Model) == "" {
 		return nil, assetError(400, "model is required")
 	}
+	viaGateway := false
 	if config.ProviderName != "" {
 		if !validModelName(config.ProviderName) {
 			return nil, assetError(400, "invalid model provider name")
@@ -60,15 +63,21 @@ func (h *gatewayAssets) probeModel(parent context.Context, req gatewayAssetReque
 		if len(tokens) == 0 {
 			tokens, _ = raw["apiTokens"].([]any)
 		}
+		config.Token = ""
 		if len(tokens) > 0 {
 			config.Token = textField(tokens[0])
 		}
+		tokenCount, _ := provider["tokenCount"].(float64)
+		viaGateway = config.Token == "" && tokenCount > 0
 		if target := textField(object(raw["modelMapping"])[config.Model]); target != "" {
 			config.Model = target
 		}
 	}
 	if config.Type == "" {
 		config.Type = "openai"
+	}
+	if viaGateway && config.Protocol == "original" {
+		return nil, assetError(400, "this saved native protocol cannot be probed through the gateway; test with a temporary API Key")
 	}
 	nativeClaude := config.Type == "claude" && (config.BaseURL == "" || config.Protocol == "original")
 	nativeGemini := config.Type == "gemini" && config.Protocol == "original"
@@ -82,7 +91,7 @@ func (h *gatewayAssets) probeModel(parent context.Context, req gatewayAssetReque
 		}
 	}
 	u, err := url.Parse(strings.TrimRight(config.BaseURL, "/"))
-	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" || config.Token == "" {
+	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (!viaGateway && config.Token == "") {
 		return nil, assetError(400, "valid model endpoint and credential are required")
 	}
 	policy := environmentModelProbePolicy()
@@ -98,12 +107,12 @@ func (h *gatewayAssets) probeModel(parent context.Context, req gatewayAssetReque
 	headers := map[string]string{"Content-Type": "application/json", "Authorization": "Bearer " + config.Token}
 	payload := map[string]any{"model": config.Model, "messages": []any{map[string]string{"role": "user", "content": "Reply with only one word: OK"}}, "stream": false}
 	endpoint := u.String() + "/chat/completions"
-	if nativeClaude {
+	if !viaGateway && nativeClaude {
 		endpoint = u.String() + "/messages"
 		delete(headers, "Authorization")
 		headers["x-api-key"], headers["anthropic-version"] = config.Token, "2023-06-01"
 		payload["max_tokens"] = 256
-	} else if nativeGemini {
+	} else if !viaGateway && nativeGemini {
 		endpoint = u.String() + "/models/" + url.PathEscape(strings.TrimPrefix(config.Model, "models/")) + ":generateContent"
 		delete(headers, "Authorization")
 		headers["x-goog-api-key"] = config.Token
@@ -124,6 +133,59 @@ func (h *gatewayAssets) probeModel(parent context.Context, req gatewayAssetReque
 	}
 	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
+	if viaGateway {
+		return h.probeSavedModel(ctx, config.ProviderName, config.Model, payload)
+	}
+	return runModelProbe(ctx, endpoint, config.Model, payload, headers, "")
+}
+
+const modelProbeRouteHeader = "X-AgentTeams-Model-Probe"
+
+func (h *gatewayAssets) probeSavedModel(ctx context.Context, provider, model string, payload map[string]any) (result any, err error) {
+	target, err := url.Parse(h.gatewayURL)
+	if err != nil || target.Hostname() == "" || (target.Scheme != "http" && target.Scheme != "https") || target.User != nil || target.RawQuery != "" || target.Fragment != "" {
+		return nil, assetError(503, "gateway URL not configured")
+	}
+	if h.modelProbeKey == nil {
+		return nil, assetError(503, "gateway probe credentials unavailable")
+	}
+	key, err := h.modelProbeKey(ctx, "default")
+	if err != nil || key == "" {
+		return nil, assetError(503, "gateway probe credentials unavailable")
+	}
+
+	// Higress retains the upstream secret. Isolate the request from production
+	// routes and prove it reached the requested provider before accepting a result.
+	id := strings.ToLower(rand.Text())
+	name := gateway.ModelProbeRoutePrefix + id
+	target.Path = "/_agentteams/model-probe/" + id + "/v1/chat/completions"
+	target.RawPath = ""
+	route := map[string]any{
+		"name":              name,
+		"pathPredicate":     map[string]any{"matchType": "PRE", "matchValue": target.Path},
+		"headerPredicates":  []any{map[string]any{"key": modelProbeRouteHeader, "matchType": "EQUAL", "matchValue": id, "caseSensitive": true}},
+		"authConfig":        map[string]any{"enabled": true, "allowedCredentialTypes": []string{"key-auth"}, "allowedConsumers": []string{"manager"}},
+		"headerControl":     map[string]any{"enabled": true, "response": map[string]any{"set": []any{map[string]string{"key": modelProbeRouteHeader, "value": id}}}},
+		"upstreams":         []any{map[string]any{"provider": provider, "weight": 100}},
+		"proxyNextUpstream": map[string]any{"enabled": false},
+	}
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if _, cleanupErr := h.ai(cleanup, http.MethodDelete, "routes", name, nil); cleanupErr != nil {
+			result, err = nil, assetError(502, "gateway could not remove the temporary model probe route")
+		}
+	}()
+	if _, err := h.ai(ctx, http.MethodPost, "routes", "", route); err != nil {
+		return nil, err
+	}
+	headers := map[string]string{
+		"Content-Type": "application/json", "Authorization": "Bearer " + key, modelProbeRouteHeader: id,
+	}
+	return runModelProbe(ctx, target.String(), model, payload, headers, id)
+}
+
+func runModelProbe(ctx context.Context, endpoint, model string, payload map[string]any, headers map[string]string, marker string) (any, error) {
 	body, _ := json.Marshal(payload)
 	request, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewReader(body))
 	if err != nil {
@@ -135,6 +197,27 @@ func (h *gatewayAssets) probeModel(parent context.Context, req gatewayAssetReque
 	started := time.Now()
 	hc := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	res, err := hc.Do(request)
+	scope := "upstream"
+	if marker != "" {
+		scope = "saved_connection"
+		// The Console acknowledges a route before it propagates to Envoy.
+		// Only retry unmatched responses. The selected provider is called once.
+		until := time.Now().Add(5 * time.Second)
+		for err == nil && res.Header.Get(modelProbeRouteHeader) != marker {
+			res.Body.Close()
+			if time.Now().After(until) {
+				return nil, assetError(502, "gateway did not confirm the saved model probe route")
+			}
+			select {
+			case <-ctx.Done():
+				return nil, assetError(502, "gateway did not confirm the saved model probe route")
+			case <-time.After(250 * time.Millisecond):
+			}
+			retry := request.Clone(ctx)
+			retry.Body = io.NopCloser(bytes.NewReader(body))
+			res, err = hc.Do(retry)
+		}
+	}
 	success := false
 	message := "model upstream connection failed or timed out"
 	if err == nil {
@@ -153,12 +236,15 @@ func (h *gatewayAssets) probeModel(parent context.Context, req gatewayAssetReque
 			message = "model responded without generated content"
 			if success {
 				message = "model upstream generated content; Worker gateway authorization is not verified"
+				if marker != "" {
+					message = "saved model connection generated content through the gateway"
+				}
 			}
 		} else {
 			message = fmt.Sprintf("model upstream returned HTTP %d; check endpoint, model, credential and quota", res.StatusCode)
 		}
 	}
-	return map[string]any{"success": success, "message": message, "model": config.Model, "latencyMs": time.Since(started).Milliseconds(), "scope": "upstream"}, nil
+	return map[string]any{"success": success, "message": message, "model": model, "latencyMs": time.Since(started).Milliseconds(), "scope": scope}, nil
 }
 
 func hasModelText(value any) bool {

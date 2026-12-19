@@ -57,7 +57,13 @@ type CallerIdentity struct {
 	// it empty, so every existing team-scope check is unaffected. It grants
 	// reads only: mutation paths keep the strict team-scope predicate,
 	// which L3 humans (no teams) fail — Q2: L3 is read-only.
-	AccessibleWorkers       []string
+	AccessibleWorkers []string
+	// L2 creation grants (Human.spec.canCreateTeams/maxTeams/canCreateWorkers/
+	// maxWorkers). Only L2 humans carry them; SA and L3 identities keep zero.
+	CanCreateTeams          bool
+	MaxTeams                int
+	CanCreateWorkers        bool
+	MaxWorkers              int
 	WorkerName              string // effective storage name after enrichment
 	WorkerResourceVersion   string `json:"-"` // populated only from the Worker informer
 	ServiceAccountNamespace string // namespace parsed from TokenReview username

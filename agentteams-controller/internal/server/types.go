@@ -622,6 +622,10 @@ type CreateHumanRequest struct {
 	AccessibleWorkers []string                 `json:"accessibleWorkers,omitempty"`
 	Note              string                   `json:"note,omitempty"`
 	ModelAccess       *v1beta1.ModelAccessSpec `json:"modelAccess,omitempty"`
+	CanCreateTeams    bool                     `json:"canCreateTeams,omitempty"`
+	MaxTeams          int                      `json:"maxTeams,omitempty"`
+	CanCreateWorkers  bool                     `json:"canCreateWorkers,omitempty"`
+	MaxWorkers        int                      `json:"maxWorkers,omitempty"`
 }
 
 // UpdateHumanRequest is the merge-patch body of PUT /api/v1/humans/{name}.
@@ -648,6 +652,12 @@ type UpdateHumanRequest struct {
 	// replace, an empty object clears both lists. Invalid paths/modes
 	// or duplicate teams are rejected (400).
 	WorkspaceAccess *v1beta1.HumanWorkspaceAccess `json:"workspaceAccess,omitempty"`
+	// Creation grants are L1-controlled merge-patch fields; absent keeps the
+	// current value, explicit false/0 clears it.
+	CanCreateTeams   *bool `json:"canCreateTeams,omitempty"`
+	MaxTeams         *int  `json:"maxTeams,omitempty"`
+	CanCreateWorkers *bool `json:"canCreateWorkers,omitempty"`
+	MaxWorkers       *int  `json:"maxWorkers,omitempty"`
 }
 
 type HumanResponse struct {
@@ -667,6 +677,10 @@ type HumanResponse struct {
 	Rooms                  []string                 `json:"rooms,omitempty"`
 	Message                string                   `json:"message,omitempty"`
 	ModelAccess            *v1beta1.ModelAccessSpec `json:"modelAccess,omitempty"`
+	CanCreateTeams         bool                     `json:"canCreateTeams,omitempty"`
+	MaxTeams               int                      `json:"maxTeams,omitempty"`
+	CanCreateWorkers       bool                     `json:"canCreateWorkers,omitempty"`
+	MaxWorkers             int                      `json:"maxWorkers,omitempty"`
 }
 
 type HumanListResponse struct {

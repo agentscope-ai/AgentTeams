@@ -95,6 +95,8 @@ type Handler struct {
 	ModelAccessTables ModelAccessTableStore
 	// ModelAccessTableWrite enables ModelAccessTable create/update/delete.
 	ModelAccessTableWrite ModelAccessTableNativeWriter
+	// CreationQuota enforces L2 creation limits in the service-native path.
+	CreationQuota CreationQuotaStore
 }
 
 // TeamRefresher refreshes one/all team projections from the controller.
@@ -214,6 +216,27 @@ func (h *Handler) createWorker(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("authorization denied: %s cannot create workers", caller.Role))
 		return
 	}
+	createdBy := ""
+	if caller.Role == identity.RoleHuman && caller.HumanPermissionLevel == 2 {
+		if !caller.CanCreateWorkers {
+			h.fail(w, r, caller, "worker.create", http.StatusForbidden, httputil.CodeForbidden, "L2 human is not allowed to create workers")
+			return
+		}
+		if caller.MaxWorkers > 0 && h.CreationQuota != nil {
+			count, err := h.CreationQuota.CountWorkersCreatedBy(r.Context(), caller.Username)
+			if err != nil {
+				h.logger().Error("count worker creators failed", "human", caller.Username, "err", err)
+				h.fail(w, r, caller, "worker.create", http.StatusInternalServerError, httputil.CodeInternal, "worker quota check failed")
+				return
+			}
+			if count >= caller.MaxWorkers {
+				h.fail(w, r, caller, "worker.create", http.StatusForbidden, httputil.CodeForbidden,
+					fmt.Sprintf("worker creation quota exceeded (%d/%d)", count, caller.MaxWorkers))
+				return
+			}
+		}
+		createdBy = caller.Username
+	}
 
 	var req CreateRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -295,6 +318,7 @@ func (h *Handler) createWorker(w http.ResponseWriter, r *http.Request) {
 
 	now := h.now()
 	worker := &Worker{
+		CreatedBy:                    createdBy,
 		Name:                         req.Name,
 		WorkerName:                   req.WorkerName,
 		TeamSlug:                     "", // CreateWorkerRequest has no team field

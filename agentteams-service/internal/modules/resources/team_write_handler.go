@@ -31,7 +31,7 @@ func (h *Handler) teamCaller(w http.ResponseWriter, r *http.Request, action stri
 		h.fail(w, r, nil, action, http.StatusUnauthorized, httputil.CodeUnauthenticated, "invalid or missing bearer token")
 		return nil, false
 	}
-	if !CanListManagers(caller) {
+	if !CanListManagers(caller) && !(action == "team.create" && CanCreateTeam(caller)) {
 		h.fail(w, r, caller, action, http.StatusForbidden, httputil.CodeForbidden, "authorization denied: only admin/manager can write teams")
 		return nil, false
 	}
@@ -151,7 +151,28 @@ func (h *Handler) createTeam(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, caller, "team.create", http.StatusBadRequest, httputil.CodeInvalidRequest, err.Error())
 		return
 	}
-	rec, err := h.TeamWrite.CreateTeamNative(r.Context(), name, rawSpec)
+	createdBy := ""
+	if caller.Role == identity.RoleHuman && caller.HumanPermissionLevel == 2 {
+		if !caller.CanCreateTeams {
+			h.fail(w, r, caller, "team.create", http.StatusForbidden, httputil.CodeForbidden, "L2 human is not allowed to create teams")
+			return
+		}
+		if caller.MaxTeams > 0 && h.CreationQuota != nil {
+			count, err := h.CreationQuota.CountTeamsCreatedBy(r.Context(), caller.Username)
+			if err != nil {
+				h.logger().Error("count team creators failed", "human", caller.Username, "err", err)
+				h.fail(w, r, caller, "team.create", http.StatusInternalServerError, httputil.CodeInternal, "team quota check failed")
+				return
+			}
+			if count >= caller.MaxTeams {
+				h.fail(w, r, caller, "team.create", http.StatusForbidden, httputil.CodeForbidden,
+					fmt.Sprintf("team creation quota exceeded (%d/%d)", count, caller.MaxTeams))
+				return
+			}
+		}
+		createdBy = caller.Username
+	}
+	rec, err := h.TeamWrite.CreateTeamNative(r.Context(), name, rawSpec, createdBy)
 	if errors.Is(err, ErrConflict) {
 		h.fail(w, r, caller, "team.create", http.StatusConflict, httputil.CodeAlreadyExists, "team already exists")
 		return

@@ -1,4 +1,4 @@
-# message tool implementation and session recording (W1-a2: real module)
+# message tool implementation and session recording (-a2: real module)
 from __future__ import annotations
 
 import json

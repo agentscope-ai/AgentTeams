@@ -764,7 +764,7 @@ func TestApprovalGet_L3AssignedAllowed(t *testing.T) {
 	}
 }
 
-// TestApprovalGet_L3UnassignedHidden guards the W8 boundary for L3 reads:
+// TestApprovalGet_L3UnassignedHidden guards the boundary for L3 reads:
 // unassigned workers stay hidden (404) — including workers of teams the
 // human does not control.
 func TestApprovalGet_L3UnassignedHidden(t *testing.T) {

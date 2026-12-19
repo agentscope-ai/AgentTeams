@@ -73,7 +73,7 @@ func ETagMiddleware(next http.Handler) http.Handler {
 
 		if etag != "" && ifNoneMatchMatches(r.Header.Get("If-None-Match"), etag) {
 			// A 304 carries the validators of the current representation
-			// and no body (RFC 7232 §4.1).
+			// and no body (RFC 72.
 			h.Set("Content-Length", "0")
 			w.WriteHeader(http.StatusNotModified)
 			return
@@ -125,7 +125,7 @@ func isJSONContentType(contentType string) bool {
 }
 
 // ifNoneMatchMatches reports whether a raw If-None-Match header value
-// (a comma-separated entity-tag list, RFC 7232 §3.2) matches etag under
+// (a comma-separated entity-tag list, RFC 72 matches etag under
 // weak comparison: the special value "*" matches, and a W/"..." validator
 // compares equal to its strong form.
 func ifNoneMatchMatches(ifNoneMatch, etag string) bool {
@@ -148,7 +148,7 @@ func ifNoneMatchMatches(ifNoneMatch, etag string) bool {
 }
 
 // IfNoneMatchMatches is the exported form of the middleware's weak
-// comparison (RFC 7232 §3.2): the header is a comma-separated tag list,
+// comparison (RFC 72: the header is a comma-separated tag list,
 // "*" matches any current representation, and a W/"..." validator
 // compares equal to its strong form. etag is the BARE validator (the
 // storage form); the response form is what EtagQuoted renders.

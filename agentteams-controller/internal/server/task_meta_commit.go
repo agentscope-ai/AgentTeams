@@ -465,11 +465,11 @@ func (h *ProjectHandler) PutTaskMeta(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// W2 decision-authority guard (#1467 P1b). The ETag/CAS above protects
+	// decision-authority guard (#1467 P1b). The ETag/CAS above protects
 	// against concurrent versions but not against a same-team worker forging
 	// a decision it is not entitled to make: with a real worker bearer it
 	// could otherwise resolve an approval record, flip the decision fields,
-	// or complete/reopen the task. This is the server-side half of the W2
+	// or complete/reopen the task. This is the server-side half of the
 	// gate (the runtime keeps its own Python check; the controller must not
 	// trust the client). It runs after the cancellation guard (cancellation
 	// stays terminal and server-owned regardless of the caller) and before
@@ -657,7 +657,7 @@ type createIfAbsentWriter interface {
 	PutObjectIfNoneMatchStrict(ctx context.Context, key string, data []byte) error
 }
 
-// --- W2 decision-authority guard (#1467 P1b) --------------------------------
+// --- decision-authority guard (#1467 P1b) --------------------------------
 //
 // The commit endpoint is the single write path for task meta. The ETag/CAS
 // protects against concurrent versions and the cancellation guard above keeps
@@ -666,7 +666,7 @@ type createIfAbsentWriter interface {
 // holds a real bearer could otherwise mark an approval record resolved,
 // rewrite the decision fields / history, or complete or reopen the task — and
 // a plain leader accept_task_result would then pass with no human approval.
-// The runtime keeps its own (client-side) W2 gate; this block is the
+// The runtime keeps its own (client-side) gate; this block is the
 // server-side half. It fails closed: anything it cannot read or verify is
 // rejected rather than allowed, and it never trusts the committed body.
 //
@@ -762,7 +762,7 @@ func workerStatusLane(from, to string) bool {
 	}
 }
 
-// commitActorClass is the coarse W2 authority class a commit caller belongs to.
+// commitActorClass is the coarse authority class a commit caller belongs to.
 type commitActorClass int
 
 const (
@@ -770,7 +770,7 @@ const (
 	actorDecider
 )
 
-// classifyCommitActor maps a caller onto its W2 authority class. Anything that
+// classifyCommitActor maps a caller onto its authority class. Anything that
 // is not an explicit decider role — including a nil caller — is treated as a
 // worker (the most restrictive class), so a missing or unknown identity can
 // never unlock decision authority.
@@ -1251,7 +1251,7 @@ func (h *ProjectHandler) checkAttention(
 
 // decisionClassSpellings are the two spellings the runtimes read for the
 // decision class: the canonical decision_class and the camelCase alias. The
-// W2 acceptance guard (Python _decision_class_of,
+// acceptance guard (Python _decision_class_of,
 // plugins/agentteams-teamharness/mcp/lifecycle/review.py) resolves the
 // effective value canonical-first from either spelling, so the commit guard
 // must treat the stored bytes of BOTH as protected: a worker that rewrites
@@ -1462,7 +1462,7 @@ func preparesTaskReassignment(cur, next map[string]json.RawMessage) bool {
 		strings.TrimSpace(newTxn) != "" && newTxn != oldTxn && !tookOldEvent
 }
 
-// validateW2DecisionAuthority is the server-side W2 decision-authority guard
+// validateW2DecisionAuthority is the server-side decision-authority guard
 // for a task meta commit. It runs after the cancellation guard and before the
 // strict write, and fails closed: any field it cannot read or verify rejects
 // the commit rather than allowing it.

@@ -1,15 +1,15 @@
-// Package server — read-only coding-run transcript visibility (D12 路 A).
+// Package server — read-only coding-run transcript visibility (路 A).
 //
 // See docs/design/coding-runs-api.md for the routes, the two-layer
 // authorization (authorizer admits the action, the handler enforces the
-// team scope + W4 404), and the status mapping.
+// team scope + 404), and the status mapping.
 //
 // CodingRunsHandler exposes the one-shot coding CLI runs that
 // run-coding-cli.sh (#1342) tees into coding-cli-logs/, so a human can see
 // what a delegated coding task did — which files it touched, what the CLI
 // output, why it timed out or failed — without logging into the worker to
 // read a log file. It is the coding-CLI counterpart of the worker chats proxy
-// (#1295): same read-only, byte-transparent, W8/W4 404-not-403 discipline.
+// (#1295): same read-only, byte-transparent, /404-not-403 discipline.
 //
 // Where the data lives. The coding skill pins the run workspace under
 // /root/agentteams-fs/shared/tasks/{task-id}/workspace and mc-mirrors it to
@@ -27,7 +27,7 @@
 // the project endpoints: L1 reads team + global (standalone) tasks; an L2
 // team-leader / human reads only their own team's prefix, and standalone
 // tasks (the global shared/ prefix, which have no team ownership) stay
-// L1-only. A task the caller cannot see 404s like a missing task (W4: no
+// L1-only. A task the caller cannot see 404s like a missing task (: no
 // probing).
 package server
 
@@ -316,7 +316,7 @@ type codingRunOutput struct {
 // v1; ?format=json adds the structured envelope above. The path segments are
 // validated (isSafeTaskID + the run filename pattern) before any storage
 // read, so they cannot carry path traversal. The run is looked up across the
-// caller's visible prefixes; a miss 404s like a missing task (W4).
+// caller's visible prefixes; a miss 404s like a missing task .
 func (h *CodingRunsHandler) GetCodingRun(w http.ResponseWriter, r *http.Request) {
 	taskID := r.PathValue("taskID")
 	run := r.PathValue("run")

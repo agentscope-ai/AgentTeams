@@ -188,7 +188,7 @@ func TestSkills_TeamScopeL2(t *testing.T) {
 	// Builtin half still present for the team view.
 	_ = skillByName(t, skills, "file-sync")
 
-	// Cross-team → 404 (indistinguishable from unknown, W8 anti-probing).
+	// Cross-team → 404 (indistinguishable from unknown, anti-probing).
 	if rec := getSkillsAs(t, h, skL2, "?team=biz-team"); rec.Code != http.StatusNotFound {
 		t.Errorf("cross-team: status = %d, want 404", rec.Code)
 	}
@@ -355,7 +355,7 @@ func TestSkills_UploadScopeMatrix(t *testing.T) {
 	if rec := postSkill(t, h, skL2, "team", "market-team", zip); rec.Code != http.StatusOK {
 		t.Errorf("L2 own team: status = %d, want 200: %s", rec.Code, rec.Body.String())
 	}
-	// L2 cross-team: 404 (indistinguishable from unknown, W8 anti-probing).
+	// L2 cross-team: 404 (indistinguishable from unknown, anti-probing).
 	if rec := postSkill(t, h, skL2, "team", "biz-team", zip); rec.Code != http.StatusNotFound {
 		t.Errorf("L2 cross-team: status = %d, want 404", rec.Code)
 	}

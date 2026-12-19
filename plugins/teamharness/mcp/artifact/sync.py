@@ -1,4 +1,4 @@
-# shared task/project state sync and pull (W1-a2: real module)
+# shared task/project state sync and pull (-a2: real module)
 from __future__ import annotations
 
 import json

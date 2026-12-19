@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"unicode/utf8"
@@ -10,7 +11,9 @@ import (
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/audit"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/credentials"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -18,6 +21,7 @@ import (
 
 type humanPasswordResetter interface {
 	UserID(localpart string) string
+	VerifyUserPassword(ctx context.Context, username, password string) error
 	ResetUserPassword(ctx context.Context, userID, password string) error
 }
 
@@ -68,6 +72,14 @@ func (h *ResourceHandler) ResetHumanPassword(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	h.finishPasswordChange(ctx, key, &human, userID, caller, "human_password_reset")
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// finishPasswordChange clears the one-shot initial password and records the
+// audit event after Matrix has accepted the password change. Failures to clear
+// the status field do not undo an already-applied password change.
+func (h *ResourceHandler) finishPasswordChange(ctx context.Context, key client.ObjectKey, human *v1beta1.Human, userID string, caller *authpkg.CallerIdentity, action string) {
 	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		var current v1beta1.Human
 		if err := h.referenceReader().Get(ctx, key, &current); err != nil {
@@ -79,10 +91,68 @@ func (h *ResourceHandler) ResetHumanPassword(w http.ResponseWriter, r *http.Requ
 		current.Status.InitialPassword = ""
 		return h.client.Status().Update(ctx, &current)
 	}); err != nil {
-		log.FromContext(ctx).Error(err, "password reset succeeded but the old initial password could not be cleared", "user", key.Name)
+		log.FromContext(ctx).Error(err, "password change succeeded but the old initial password could not be cleared", "user", key.Name)
 	}
 	if h.audit != nil {
-		h.audit.Record(ctx, audit.Event{Who: caller.Username, Role: caller.Role, Target: key.Name, Action: "human_password_reset"})
+		h.audit.Record(ctx, audit.Event{Who: caller.Username, Role: caller.Role, Target: key.Name, Action: action})
 	}
+}
+
+// ChangeOwnPassword lets a non-system-admin Human change their own password
+// after proving the current password. All existing Matrix sessions are revoked
+// by ResetUserPassword; the caller's connector must re-authenticate.
+func (h *ResourceHandler) ChangeOwnPassword(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	caller := authpkg.CallerFromContext(ctx)
+	if caller == nil || caller.Username == "" || caller.MatrixUserID == "" {
+		httputil.WriteError(w, http.StatusUnauthorized, "a Matrix Human identity is required")
+		return
+	}
+	if !h.passwordResetEnabled || h.passwordResetter == nil {
+		httputil.WriteError(w, http.StatusServiceUnavailable, "当前部署未启用用户密码修改")
+		return
+	}
+	var input struct {
+		CurrentPassword string `json:"currentPassword"`
+		NewPassword     string `json:"newPassword"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&input); err != nil ||
+		input.CurrentPassword == "" || input.CurrentPassword == input.NewPassword ||
+		utf8.RuneCountInString(input.NewPassword) < 8 || utf8.RuneCountInString(input.NewPassword) > 128 ||
+		strings.TrimSpace(input.NewPassword) == "" || strings.ContainsAny(input.NewPassword, "\x00\r\n") {
+		httputil.WriteError(w, http.StatusBadRequest, "supply the current password and a different new password of 8–128 characters")
+		return
+	}
+	key := client.ObjectKey{Namespace: h.namespace, Name: caller.Username}
+	var human v1beta1.Human
+	if err := h.referenceReader().Get(ctx, key, &human); err != nil {
+		if apierrors.IsNotFound(err) {
+			httputil.WriteError(w, http.StatusUnauthorized, "当前登录账号不存在")
+		} else {
+			httputil.WriteError(w, http.StatusInternalServerError, "lookup current human failed")
+		}
+		return
+	}
+	if human.Labels[v1beta1.LabelSystemAdmin] == "true" {
+		httputil.WriteError(w, http.StatusConflict, "系统管理员密码请通过管理员密码轮换修改")
+		return
+	}
+	if !canResetHumanPassword(&human) || human.Status.MatrixUserID != caller.MatrixUserID {
+		httputil.WriteError(w, http.StatusConflict, "当前账号不支持自助修改密码")
+		return
+	}
+	if err := h.passwordResetter.VerifyUserPassword(ctx, human.Spec.EffectiveUsername(human.Name), input.CurrentPassword); err != nil {
+		if errors.Is(err, credentials.ErrInvalidAdminPassword) {
+			httputil.WriteError(w, http.StatusForbidden, "当前密码不正确")
+		} else {
+			httputil.WriteError(w, http.StatusBadGateway, "无法验证当前密码")
+		}
+		return
+	}
+	if err := h.passwordResetter.ResetUserPassword(ctx, human.Status.MatrixUserID, input.NewPassword); err != nil {
+		httputil.WriteError(w, http.StatusBadGateway, "聊天服务未能确认密码修改")
+		return
+	}
+	h.finishPasswordChange(ctx, key, &human, human.Status.MatrixUserID, caller, "human_password_change")
 	w.WriteHeader(http.StatusNoContent)
 }

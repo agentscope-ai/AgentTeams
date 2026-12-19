@@ -68,7 +68,16 @@ func TestTeamProxyWriteThrough(t *testing.T) {
 		t.Fatalf("team_uid = %q", got.TeamUID)
 	}
 
+	// A CR-only field that TeamResponse does not carry must survive the
+	// response-derived upsert; known fields must still follow the response.
+	if _, err := h.store.ImportTeams(ctx, []json.RawMessage{json.RawMessage(
+		`{"metadata":{"name":"proxy-team","uid":"crd-raw","annotations":{"keep":"yes"}},"spec":{"teamName":"Proxy Team","channelPolicy":{"custom":"keep"},"workerMembers":[{"name":"w2","role":"worker"}]},"status":{"phase":"Active"}}`,
+	)}); err != nil {
+		t.Fatalf("import raw team: %v", err)
+	}
+
 	resp.TeamName = "Proxy Team 2"
+	resp.WorkerMembers = nil
 	body, _ = json.Marshal(resp)
 	put := httptest.NewRequest(http.MethodPut, "/api/v1/teams/proxy-team", strings.NewReader("{}"))
 	put.SetPathValue("name", "proxy-team")
@@ -80,6 +89,23 @@ func TestTeamProxyWriteThrough(t *testing.T) {
 	got, err = h.store.GetTeam(ctx, "proxy-team")
 	if err != nil || got.Response().TeamName != "Proxy Team 2" {
 		t.Fatalf("get after update = %+v err=%v", got, err)
+	}
+	var teamDoc struct {
+		Metadata struct {
+			UID         string            `json:"uid"`
+			Annotations map[string]string `json:"annotations"`
+		} `json:"metadata"`
+		Spec struct {
+			ChannelPolicy map[string]any `json:"channelPolicy"`
+			WorkerMembers []any          `json:"workerMembers"`
+		} `json:"spec"`
+	}
+	if err := json.Unmarshal(got.Document, &teamDoc); err != nil {
+		t.Fatalf("decode merged team: %v", err)
+	}
+	if teamDoc.Metadata.UID != "crd-raw" || teamDoc.Metadata.Annotations["keep"] != "yes" ||
+		teamDoc.Spec.ChannelPolicy["custom"] != "keep" || len(teamDoc.Spec.WorkerMembers) != 0 {
+		t.Fatalf("merged team document = %s", got.Document)
 	}
 
 	del := httptest.NewRequest(http.MethodDelete, "/api/v1/teams/proxy-team", nil)

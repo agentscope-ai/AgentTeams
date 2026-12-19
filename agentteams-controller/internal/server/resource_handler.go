@@ -46,6 +46,7 @@ type ResourceHandler struct {
 	backend              *backend.Registry
 	passwordResetter     humanPasswordResetter
 	passwordResetEnabled bool
+	authCache            interface{ InvalidateCache() }
 	// oss backs object-storage-backed read surfaces (the shared MCP
 	// registry). Nil in embedded mode without MinIO: the affected endpoints
 	// then report the shared half as unavailable instead of failing.

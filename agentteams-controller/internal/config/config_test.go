@@ -570,3 +570,14 @@ func TestFreshRuntimeDefaultsKeepManagerAndWorkerIndependent(t *testing.T) {
 		t.Fatalf("explicit saved choices were changed: manager=%q worker=%q", cfg.ManagerRuntime, cfg.DefaultWorkerRuntime)
 	}
 }
+
+func TestServiceManagerCutoverFlag(t *testing.T) {
+	t.Setenv("AGENTTEAMS_SERVICE_MANAGER_CUTOVER", "true")
+	if !LoadConfig().ServiceManagerCutover {
+		t.Fatal("ServiceManagerCutover = false with env true")
+	}
+	t.Setenv("AGENTTEAMS_SERVICE_MANAGER_CUTOVER", "false")
+	if LoadConfig().ServiceManagerCutover {
+		t.Fatal("ServiceManagerCutover = true with env false")
+	}
+}

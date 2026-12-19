@@ -53,6 +53,15 @@ func (h *Handler) UpdateHumanHTTP() http.HandlerFunc { return h.updateHuman }
 // DeleteHumanHTTP serves DELETE /api/v1/humans/{name} through the native write path.
 func (h *Handler) DeleteHumanHTTP() http.HandlerFunc { return h.deleteHuman }
 
+// CreateTeamHTTP serves POST /api/v1/teams through the native write path.
+func (h *Handler) CreateTeamHTTP() http.HandlerFunc { return h.createTeam }
+
+// UpdateTeamHTTP serves PUT /api/v1/teams/{name} through the native write path.
+func (h *Handler) UpdateTeamHTTP() http.HandlerFunc { return h.updateTeam }
+
+// DeleteTeamHTTP serves DELETE /api/v1/teams/{name} through the native write path.
+func (h *Handler) DeleteTeamHTTP() http.HandlerFunc { return h.deleteTeam }
+
 // CreateManagerHTTP serves POST /api/v1/managers through the native write
 // path (service row + manager_provision outbox).
 func (h *Handler) CreateManagerHTTP() http.HandlerFunc { return h.createManager }

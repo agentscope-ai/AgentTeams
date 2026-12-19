@@ -139,6 +139,13 @@ func (s *SQLStore) importTeam(ctx context.Context, raw json.RawMessage, now time
 			"SELECT team_json FROM team_projections WHERE team_uid = ?", uid).Scan(&existing); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("read projection %q: %w", slug, err)
 		}
+		if existingGen, _ := teamGeneration(existing); existingGen > 0 {
+			incomingGen, _ := teamGeneration(raw)
+			if incomingGen == 0 || incomingGen < existingGen {
+				outcome = teamUnchanged
+				return nil
+			}
+		}
 		// A response-derived upsert has no metadata.uid; keep the imported
 		// one instead of clobbering it with an empty string.
 		newCRDUID := crdUID

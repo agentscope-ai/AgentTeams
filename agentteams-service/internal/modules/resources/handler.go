@@ -90,6 +90,11 @@ type Handler struct {
 	WorkerPromptSource interface {
 		WorkerPromptSource(ctx context.Context, name string) (string, error)
 	}
+	// ModelAccessTables enables the ModelAccessTable read API and table
+	// reference validation in Human writes.
+	ModelAccessTables ModelAccessTableStore
+	// ModelAccessTableWrite enables ModelAccessTable create/update/delete.
+	ModelAccessTableWrite ModelAccessTableNativeWriter
 }
 
 // TeamRefresher refreshes one/all team projections from the controller.

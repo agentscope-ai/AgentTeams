@@ -57,11 +57,19 @@ def _normalize_task(raw: dict[str, Any], previous: dict[str, Any] | None = None)
     cancellation = previous.get("cancellation") if isinstance(previous.get("cancellation"), dict) else None
     if cancellation and raw.get("status") is not None and status != str(previous.get("status") or ""):
         raise ValueError(f"task {task_id} has a committed cancellation and cannot be reopened")
+    # Omission keeps the old edges. An explicit [] makes the task independent.
+    dependencies = raw.get("dependsOn")
+    if dependencies is None:
+        dependencies = raw.get("depends_on")
+    if dependencies is None:
+        dependencies = previous.get("depends_on") or []
+    elif not isinstance(dependencies, list):
+        raise ValueError("dependsOn must be a list")
     normalized = {
         "task_id": task_id,
         "title": str(raw.get("title") or previous.get("title") or task_id),
         "assigned_to": str(raw.get("assignedTo") or raw.get("assigned_to") or previous.get("assigned_to") or ""),
-        "depends_on": [str(item) for item in (raw.get("dependsOn") or raw.get("depends_on") or previous.get("depends_on") or [])],
+        "depends_on": [str(item) for item in dependencies],
         "status": status,
     }
     if cancellation:

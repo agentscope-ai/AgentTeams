@@ -107,6 +107,11 @@ func CanonicalSpecJSON(s Spec) ([]byte, error) {
 	// Always present: false is a real value, not an absent one.
 	m["container_managed"] = s.ContainerManaged
 	str("desired_state", s.DesiredState)
+	str("approval_mode", s.ApprovalMode)
+	if s.LlmHeartbeatEnabled != nil {
+		m["llm_heartbeat_enabled"] = *s.LlmHeartbeatEnabled
+	}
+	str("idle_timeout", s.IdleTimeout)
 
 	return json.Marshal(m)
 }

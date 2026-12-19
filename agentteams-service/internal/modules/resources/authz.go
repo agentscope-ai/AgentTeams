@@ -33,7 +33,18 @@ func CanCreate(c *identity.Identity) bool {
 	if c == nil {
 		return false
 	}
-	return c.Role == identity.RoleAdmin || c.Role == identity.RoleManager
+	return c.Role == identity.RoleAdmin || c.Role == identity.RoleManager ||
+		(c.Role == identity.RoleHuman && c.HumanPermissionLevel == 2 && c.CanCreateWorkers)
+}
+
+// CanCreateTeam reports whether caller may create a Team. Admin/manager are
+// unrestricted; an L2 human needs the L1-controlled canCreateTeams grant.
+func CanCreateTeam(c *identity.Identity) bool {
+	if c == nil {
+		return false
+	}
+	return c.Role == identity.RoleAdmin || c.Role == identity.RoleManager ||
+		(c.Role == identity.RoleHuman && c.HumanPermissionLevel == 2 && c.CanCreateTeams)
 }
 
 // CanList reports whether caller may list workers. Workers have no list
@@ -49,6 +60,20 @@ func CanList(c *identity.Identity) bool {
 	default: // identity.RoleWorker and anything unknown
 		return false
 	}
+}
+
+// CanListManagers reports whether caller may read Manager resources. The
+// controller authorizes GET/list managers for admin and manager identities
+// only.
+func CanListManagers(c *identity.Identity) bool {
+	return c != nil && (c.Role == identity.RoleAdmin || c.Role == identity.RoleManager)
+}
+
+// CanDelete reports whether caller may delete a Worker. Controller
+// authorization grants delete to admin/manager; scoped human/leader/worker
+// identities never receive it.
+func CanDelete(c *identity.Identity) bool {
+	return c != nil && (c.Role == identity.RoleAdmin || c.Role == identity.RoleManager)
 }
 
 // CanRead reports whether caller may read this worker.
@@ -70,12 +95,12 @@ func CanRead(c *identity.Identity, w *Worker) bool {
 	case identity.RoleWorker:
 		return c.WorkerName == w.Name
 	case identity.RoleTeamLeader:
-		return c.TeamMatches(w.TeamSlug)
+		return c.TeamMatches(w.EffectiveTeam())
 	case identity.RoleHuman:
 		if c.IsWorkerScoped() {
 			return containsWorkerName(c.AccessibleWorkers, w.Name)
 		}
-		return c.WorkerReadable(w.TeamSlug, w.Name)
+		return c.WorkerReadable(w.EffectiveTeam(), w.Name)
 	default:
 		return false
 	}

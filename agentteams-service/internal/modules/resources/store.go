@@ -26,9 +26,10 @@ const workerColumns = "name, worker_name, team_slug, model, model_provider, suba
 	"llm_acquire_timeout, runtime, image, identity, soul, agents, skills_json, " +
 	"remote_skills_json, mcp_servers_json, package_ref, expose_json, " +
 	"channel_policy_json, resources_json, env_json, container_managed, " +
-	"desired_state, observed_phase, observed_container_state, matrix_user_id, " +
+	"desired_state, approval_mode, llm_heartbeat_enabled, idle_timeout, " +
+	"observed_phase, observed_container_state, matrix_user_id, " +
 	"room_id, last_active_at, agent_status, running_task_count, last_run_at, " +
-	"last_finish_at, message, generation, spec_hash, version, created_at, " +
+	"last_finish_at, message, skill_warnings_json, generation, spec_hash, version, created_at, " +
 	"updated_at, deleted_at"
 
 // workerSpecColumns are the columns that carry Spec: everything
@@ -41,7 +42,7 @@ const workerSpecColumns = "worker_name, team_slug, model, model_provider, subage
 	"llm_acquire_timeout, runtime, image, identity, soul, agents, skills_json, " +
 	"remote_skills_json, mcp_servers_json, package_ref, expose_json, " +
 	"channel_policy_json, resources_json, env_json, container_managed, " +
-	"desired_state"
+	"desired_state, approval_mode, llm_heartbeat_enabled, idle_timeout"
 
 // workerSpecAssignments is the UPDATE form of workerSpecColumns
 // ("worker_name = ?, team_slug = ?, ..."). Deriving it from the one column
@@ -59,7 +60,7 @@ var workerSpecAssignments = func() string {
 	return strings.Join(cols, ", ")
 }()
 
-const workerInsertPlaceholders = "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?"
+const workerInsertPlaceholders = "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?"
 
 // workerInsertSQL inserts a full row. NULL is passed as nil for every
 // nullable column.
@@ -119,7 +120,7 @@ var updateWorkerSQLKeepGeneration = "UPDATE workers SET " + workerSpecAssignment
 // COALESCE keeps the stored value when the callback does not report a field
 // (nil): a partial status push must never silently clear matrix/room ids or
 // task counters. A genuine clear is not a R1 use case.
-const updateWorkerStatusSQL = "UPDATE workers SET observed_phase = COALESCE(?, observed_phase), observed_container_state = COALESCE(?, observed_container_state), matrix_user_id = COALESCE(?, matrix_user_id), room_id = COALESCE(?, room_id), message = COALESCE(?, message), last_active_at = COALESCE(?, last_active_at), agent_status = COALESCE(?, agent_status), running_task_count = COALESCE(?, running_task_count), last_run_at = COALESCE(?, last_run_at), last_finish_at = COALESCE(?, last_finish_at), updated_at = ? WHERE name = ? AND generation <= ? AND deleted_at IS NULL"
+const updateWorkerStatusSQL = "UPDATE workers SET observed_phase = COALESCE(?, observed_phase), observed_container_state = COALESCE(?, observed_container_state), matrix_user_id = COALESCE(?, matrix_user_id), room_id = COALESCE(?, room_id), message = COALESCE(?, message), skill_warnings_json = COALESCE(?, skill_warnings_json), last_active_at = COALESCE(?, last_active_at), agent_status = COALESCE(?, agent_status), running_task_count = COALESCE(?, running_task_count), last_run_at = COALESCE(?, last_run_at), last_finish_at = COALESCE(?, last_finish_at), updated_at = ? WHERE name = ? AND generation <= ? AND deleted_at IS NULL"
 
 const softDeleteWorkerSQL = "UPDATE workers SET deleted_at = ?, version = version + 1, updated_at = ? WHERE name = ? AND version = ?"
 
@@ -191,6 +192,14 @@ func (s *SQLStore) Create(ctx context.Context, w *Worker, a *AuditMeta) (*Worker
 		if n == 0 {
 			// The row exists and is live: the ON DUPLICATE clause was a no-op.
 			return fmt.Errorf("resources: create worker %q: %w", w.Name, ErrAlreadyExists)
+		}
+		if w.CreatedBy != "" {
+			if _, err := tx.ExecContext(ctx,
+				"INSERT INTO resource_creators (kind, resource_name, created_by, created_at) VALUES ('worker', ?, ?, ?) "+
+					"ON DUPLICATE KEY UPDATE created_by = VALUES(created_by), created_at = VALUES(created_at)",
+				w.Name, w.CreatedBy, now); err != nil {
+				return fmt.Errorf("record worker creator %q: %w", w.Name, err)
+			}
 		}
 		if err := outbox.Enqueue(ctx, tx, outbox.Event{
 			WorkerName:  w.Name,
@@ -285,16 +294,22 @@ func (s *SQLStore) List(ctx context.Context, f ListFilter) ([]*Worker, error) {
 // every successful update (the allow decision), with the digest pair
 // before/after.
 func (s *SQLStore) UpdateSpec(ctx context.Context, name string, spec Spec, expectedVersion int64, a *AuditMeta) (*Worker, error) {
-	return s.updateSpec(ctx, name, spec, expectedVersion, a, true)
+	return s.updateSpec(ctx, name, spec, expectedVersion, a, true, nil)
 }
 
 // SyncSpec applies spec like UpdateSpec but enqueues a generation-only
 // "sync" event (no spec). See the Store interface comment.
 func (s *SQLStore) SyncSpec(ctx context.Context, name string, spec Spec, expectedVersion int64, a *AuditMeta) (*Worker, error) {
-	return s.updateSpec(ctx, name, spec, expectedVersion, a, false)
+	return s.updateSpec(ctx, name, spec, expectedVersion, a, false, nil)
 }
 
-func (s *SQLStore) updateSpec(ctx context.Context, name string, spec Spec, expectedVersion int64, a *AuditMeta, emitSpec bool) (*Worker, error) {
+// UpdateSpecPatch applies the service-owned spec and emits the controller
+// patch instead of a full spec, preserving CR-only fields on the controller.
+func (s *SQLStore) UpdateSpecPatch(ctx context.Context, name string, spec Spec, expectedVersion int64, a *AuditMeta, patch json.RawMessage) (*Worker, error) {
+	return s.updateSpec(ctx, name, spec, expectedVersion, a, false, patch)
+}
+
+func (s *SQLStore) updateSpec(ctx context.Context, name string, spec Spec, expectedVersion int64, a *AuditMeta, emitSpec bool, patch json.RawMessage) (*Worker, error) {
 	now := s.now()
 	canonical, err := CanonicalSpecJSON(spec)
 	if err != nil {
@@ -360,9 +375,13 @@ func (s *SQLStore) updateSpec(ctx context.Context, name string, spec Spec, expec
 				"generation":  generation + 1,
 				"incarnation": incarnation,
 			}
-			if emitSpec {
+			switch {
+			case len(patch) > 0:
+				eventType = "worker_patch"
+				payload["patch"] = patch
+			case emitSpec:
 				payload["spec"] = wire
-			} else {
+			default:
 				// Controller already applied the write; only refresh the
 				// applied generation/incarnation bookkeeping.
 				eventType = "sync"
@@ -422,6 +441,7 @@ func (s *SQLStore) UpdateStatus(ctx context.Context, name string, o Observed, ge
 		nullableString(o.MatrixUserID),
 		nullableString(o.RoomID),
 		nullableString(o.Message),
+		skillWarningsArg(o.SkillWarnings),
 		nullableTime(o.LastActiveAt),
 		nullableString(o.AgentStatus),
 		nullableInt(o.RunningTaskCount),
@@ -479,9 +499,16 @@ func (s *SQLStore) SoftDelete(ctx context.Context, name string, expectedVersion 
 			return fmt.Errorf("resources: delete worker %q: %w", name, ErrConflict)
 		}
 
+		// The deprovision idempotency component must not reuse the worker's
+		// spec generation: a projection can revive a row after an earlier
+		// delete, and a second delete must still emit a fresh deprovision
+		// instead of hitting the previous idem key. Other resources already
+		// use the deletion timestamp; the controller's deprovision guard only
+		// checks the incarnation.
+		deprovisionGeneration := now.UnixNano()
 		if err := outbox.Enqueue(ctx, tx, outbox.Event{
 			WorkerName:  name,
-			Generation:  generation,
+			Generation:  deprovisionGeneration,
 			EventType:   "deprovision",
 			Incarnation: createdAt.UTC().Format(time.RFC3339Nano),
 			Payload: map[string]any{
@@ -597,6 +624,7 @@ func insertWorkerArgs(w *Worker) ([]any, error) {
 		nullableTime(w.LastRunAt),
 		nullableTime(w.LastFinishAt),
 		nullableString(w.Message),
+		skillWarningsArg(w.SkillWarnings),
 		w.Generation,
 		w.SpecHash,
 		w.Version,
@@ -653,6 +681,9 @@ func workerSpecArgs(spec Spec) ([]any, error) {
 
 		spec.ContainerManaged,
 		nullableString(spec.DesiredState),
+		nullableString(spec.ApprovalMode),
+		nullableBoolPtr(spec.LlmHeartbeatEnabled),
+		nullableString(spec.IdleTimeout),
 	}, nil
 }
 
@@ -680,6 +711,13 @@ func nullableInt(p *int) any {
 	return int64(*p)
 }
 
+func nullableBoolPtr(p *bool) any {
+	if p == nil {
+		return nil
+	}
+	return *p
+}
+
 // jsonArg maps an empty RawMessage to SQL NULL; MySQL validates the JSON
 // text on insert.
 func jsonArg(raw json.RawMessage) any {
@@ -690,6 +728,14 @@ func jsonArg(raw json.RawMessage) any {
 }
 
 // skillsArg encodes the skills array, or NULL when it is empty.
+func skillWarningsArg(v []string) any {
+	if len(v) == 0 {
+		return nil
+	}
+	b, _ := json.Marshal(v)
+	return b
+}
+
 func skillsArg(skills []string) (any, error) {
 	if len(skills) == 0 {
 		return nil, nil
@@ -756,7 +802,10 @@ func scanWorker(sc rowScanner) (*Worker, error) {
 		resourcesRaw     []byte
 		envRaw           []byte
 
-		desiredState sql.NullString
+		desiredState        sql.NullString
+		approvalMode        sql.NullString
+		llmHeartbeatEnabled sql.NullBool
+		idleTimeout         sql.NullString
 
 		observedPhase          sql.NullString
 		observedContainerState sql.NullString
@@ -768,6 +817,7 @@ func scanWorker(sc rowScanner) (*Worker, error) {
 		lastRunAt              sql.NullTime
 		lastFinishAt           sql.NullTime
 		message                sql.NullString
+		skillWarningsRaw       []byte
 
 		generation int64
 		specHash   string
@@ -813,6 +863,9 @@ func scanWorker(sc rowScanner) (*Worker, error) {
 
 		&w.ContainerManaged,
 		&desiredState,
+		&approvalMode,
+		&llmHeartbeatEnabled,
+		&idleTimeout,
 
 		&observedPhase,
 		&observedContainerState,
@@ -824,6 +877,7 @@ func scanWorker(sc rowScanner) (*Worker, error) {
 		&lastRunAt,
 		&lastFinishAt,
 		&message,
+		&skillWarningsRaw,
 
 		&generation,
 		&specHash,
@@ -876,6 +930,12 @@ func scanWorker(sc rowScanner) (*Worker, error) {
 	}
 
 	w.DesiredState = desiredState.String
+	w.ApprovalMode = approvalMode.String
+	if llmHeartbeatEnabled.Valid {
+		v := llmHeartbeatEnabled.Bool
+		w.LlmHeartbeatEnabled = &v
+	}
+	w.IdleTimeout = idleTimeout.String
 
 	w.ObservedPhase = observedPhase.String
 	w.ObservedContainerState = observedContainerState.String
@@ -887,6 +947,9 @@ func scanWorker(sc rowScanner) (*Worker, error) {
 	w.LastRunAt = nullTimePtr(lastRunAt)
 	w.LastFinishAt = nullTimePtr(lastFinishAt)
 	w.Message = message.String
+	if len(skillWarningsRaw) > 0 {
+		_ = json.Unmarshal(skillWarningsRaw, &w.SkillWarnings)
+	}
 
 	w.Generation = generation
 	w.SpecHash = specHash
@@ -922,4 +985,30 @@ func nullIntPtr(ns sql.NullInt64) *int {
 	}
 	v := int(ns.Int64)
 	return &v
+}
+
+// CreationQuotaStore is the service-side quota count face.
+type CreationQuotaStore interface {
+	CountTeamsCreatedBy(ctx context.Context, human string) (int, error)
+	CountWorkersCreatedBy(ctx context.Context, human string) (int, error)
+}
+
+func (s *SQLStore) CountTeamsCreatedBy(ctx context.Context, human string) (int, error) {
+	var n int
+	if err := s.DB.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM resource_creators rc JOIN teams t ON t.team_slug = rc.resource_name "+
+			"LEFT JOIN team_deletions d ON d.team_uid = t.team_uid WHERE rc.kind = 'team' AND rc.created_by = ? AND d.team_uid IS NULL", human).Scan(&n); err != nil {
+		return 0, fmt.Errorf("resources: count teams created by %q: %w", human, err)
+	}
+	return n, nil
+}
+
+func (s *SQLStore) CountWorkersCreatedBy(ctx context.Context, human string) (int, error) {
+	var n int
+	if err := s.DB.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM resource_creators rc JOIN workers w ON w.name = rc.resource_name AND w.deleted_at IS NULL "+
+			"WHERE rc.kind = 'worker' AND rc.created_by = ?", human).Scan(&n); err != nil {
+		return 0, fmt.Errorf("resources: count workers created by %q: %w", human, err)
+	}
+	return n, nil
 }

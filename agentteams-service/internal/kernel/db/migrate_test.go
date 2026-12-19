@@ -2,7 +2,10 @@ package db
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"embed"
+	"fmt"
 	"io"
 	"log/slog"
 	"regexp"
@@ -35,9 +38,87 @@ const (
 	readLeaseSQL    = "SELECT lease_until, version FROM upgrade_leases WHERE scope = ?"
 	stealLeaseSQL   = "UPDATE upgrade_leases SET holder_id = ?, lease_until = ?, version = version + 1, updated_at = ? WHERE scope = ? AND version = ?"
 	releaseLeaseSQL = "DELETE FROM upgrade_leases WHERE scope = ? AND holder_id = ? AND version = ?"
-	appliedSQL      = "SELECT version FROM schema_migrations"
-	recordSQL       = "INSERT INTO schema_migrations (version, filename, applied_at) VALUES (?, ?, ?)"
+	appliedSQL      = "SELECT version, filename, checksum_sha256 FROM schema_migrations"
+	recordSQL       = "INSERT INTO schema_migrations (version, filename, checksum_sha256, applied_at) VALUES (?, ?, ?, ?)"
 )
+
+// ledgerRowColumns matches the runner's applied-version read.
+var ledgerRowColumns = []string{"version", "filename", "checksum_sha256"}
+
+// fileChecksum returns the sha256 of one embedded migration file — the
+// value the runner records when it applies the file.
+func fileChecksum(fsys embed.FS, schema, file string) string {
+	data, err := migrations.SQL(fsys, schema, file)
+	if err != nil {
+		panic(err)
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(data))
+}
+
+func mustFiles(fsys embed.FS, schema string) []string {
+	files, err := migrations.SQLFiles(fsys, schema)
+	if err != nil {
+		panic(err)
+	}
+	return files
+}
+
+// allAppliedRows returns one ledger row per embedded file with the correct
+// checksum: the steady state of a schema after a full first boot.
+func allAppliedRows(fsys embed.FS, schema string) *sqlmock.Rows {
+	files, err := migrations.SQLFiles(fsys, schema)
+	if err != nil {
+		panic(err)
+	}
+	rows := sqlmock.NewRows(ledgerRowColumns)
+	for _, f := range files {
+		rows.AddRow(migrations.Version(f), f, fileChecksum(fsys, schema, f))
+	}
+	return rows
+}
+
+// dupFieldErr is the ER_DUP_FIELDNAME the runner tolerates when the
+// checksum column already exists (fresh tables carry it from the DDL).
+func dupFieldErr() error {
+	return &mysql.MySQLError{Number: mysqlErrDupField, Message: "Duplicate column name 'checksum_sha256'"}
+}
+
+// resObjects is the frozen res file set in apply order (object names).
+var resObjects = []string{"workers", "teams", "project_teams", "project_members", "VIEW:project_acl", "project_acl_audit", "project_rooms", "team_rooms", "team_projections", "team_deletions", "worker_memberships", "humans", "human_deletions", "human_teams", "human_workers", "ALTER:project_rooms", "managers", "ALTER:workers", "model_access_tables", "resource_creators", "ALTER:workers"}
+
+// applyCycles scripts one begin/exec/record/commit per object (the apply
+// loop's statement shape). A "VIEW:<name>" entry expects CREATE OR REPLACE
+// VIEW instead of CREATE TABLE.
+func applyCycles(mock sqlmock.Sqlmock, objects ...string) {
+	for _, obj := range objects {
+		stmt := `(?i)CREATE TABLE IF NOT EXISTS ` + regexp.QuoteMeta(obj)
+		if strings.HasPrefix(obj, "VIEW:") {
+			stmt = `(?i)CREATE OR REPLACE VIEW ` + regexp.QuoteMeta(strings.TrimPrefix(obj, "VIEW:"))
+		}
+		if strings.HasPrefix(obj, "ALTER:") {
+			stmt = `(?i)ALTER TABLE ` + regexp.QuoteMeta(strings.TrimPrefix(obj, "ALTER:"))
+		}
+		mock.ExpectBegin()
+		mock.ExpectExec(stmt).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(regexp.QuoteMeta(recordSQL)).
+			WillReturnResult(sqlmock.NewResult(1, 1))
+		mock.ExpectCommit()
+	}
+}
+
+// freshNamespace scripts a not-yet-migrated schema: bookkeeping table,
+// tolerated duplicate-column ALTER, empty version read, then one
+// transaction per frozen file.
+func freshNamespace(mock sqlmock.Sqlmock, objects ...string) {
+	mock.ExpectExec(`(?i)CREATE TABLE IF NOT EXISTS schema_migrations`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta(bookkeepingUpgradeDDL)).
+		WillReturnError(dupFieldErr())
+	mock.ExpectQuery(regexp.QuoteMeta(appliedSQL)).
+		WillReturnRows(sqlmock.NewRows(ledgerRowColumns))
+	applyCycles(mock, objects...)
+}
 
 func TestMigrationsEmbedded(t *testing.T) {
 	res, err := migrations.SQLFiles(migrations.ResSQL, "res")
@@ -60,11 +141,24 @@ func TestMigrationsEmbedded(t *testing.T) {
 			}
 		}
 	}
-	if len(res) != 1 || res[0] != "0001-workers.sql" {
-		t.Errorf("res files = %v, want [0001-workers.sql]", res)
+	wantRes := []string{
+		"0001-workers.sql", "0002-teams.sql", "0003-project-teams.sql",
+		"0004-project-members.sql", "0005-project-acl-view.sql",
+		"0006-project-acl-audit.sql", "0007-project-rooms.sql", "0008-team-rooms.sql",
+		"0009-team-projections.sql", "0010-team-deletions.sql",
+		"0011-worker-memberships.sql", "0012-humans.sql", "0013-human-deletions.sql",
+		"0014-human-teams.sql", "0015-human-workers.sql", "0016-project-room-validity.sql", "0017-managers.sql", "0018-worker-write-fields.sql", "0019-model-access-tables.sql", "0020-resource-creators.sql", "0021-worker-skill-warnings.sql",
 	}
-	if len(ops) != 5 {
-		t.Errorf("ops files = %v, want 5", ops)
+	if len(res) != len(wantRes) {
+		t.Fatalf("res files = %v, want %v", res, wantRes)
+	}
+	for i := range wantRes {
+		if res[i] != wantRes[i] {
+			t.Errorf("res[%d] = %q, want %q", i, res[i], wantRes[i])
+		}
+	}
+	if len(ops) != 11 {
+		t.Errorf("ops files = %v, want 11", ops)
 	}
 
 	if _, err := migrations.SQL(migrations.ResSQL, "res", "0001-workers.sql"); err != nil {
@@ -77,8 +171,6 @@ func TestMigrationsEmbedded(t *testing.T) {
 		t.Error("SQLFiles(unknown schema): want error, got nil")
 	}
 
-	// The deprecated 0001_bootstrap.sql (goose era) stays on disk for
-	// reference but is embedded nowhere: the runner never issues CREATE DATABASE.
 	if _, err := migrations.ResSQL.Open("0001_bootstrap.sql"); err == nil {
 		t.Error("0001_bootstrap.sql must not be embedded in res")
 	}
@@ -87,30 +179,49 @@ func TestMigrationsEmbedded(t *testing.T) {
 	}
 }
 
-// freshNamespace scripts a not-yet-migrated schema: bookkeeping table,
-// empty version read, then one transaction per frozen file.
-func freshNamespace(mock sqlmock.Sqlmock, tables ...string) {
-	mock.ExpectExec(`(?i)CREATE TABLE IF NOT EXISTS schema_migrations`).
-		WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectQuery(regexp.QuoteMeta(appliedSQL)).
-		WillReturnRows(sqlmock.NewRows([]string{"version"}))
-	for _, table := range tables {
-		mock.ExpectBegin()
-		mock.ExpectExec(`(?i)CREATE TABLE IF NOT EXISTS ` + regexp.QuoteMeta(table)).
-			WillReturnResult(sqlmock.NewResult(0, 0))
-		mock.ExpectExec(regexp.QuoteMeta(recordSQL)).
-			WillReturnResult(sqlmock.NewResult(1, 1))
-		mock.ExpectCommit()
-	}
-}
-
 func freshOpsNamespace(mock sqlmock.Sqlmock) {
 	freshNamespace(mock, "outbox", "audit_events", "idempotency_keys", "upgrade_leases")
+	mock.ExpectBegin()
+	mock.ExpectExec(`(?i)CREATE TABLE IF NOT EXISTS module_versions`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta(recordSQL)).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
 	mock.ExpectBegin()
 	mock.ExpectExec("(?i)ALTER TABLE idempotency_keys").
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(regexp.QuoteMeta(recordSQL)).
 		WillReturnResult(sqlmock.NewResult(5, 1))
+	mock.ExpectCommit()
+	mock.ExpectBegin()
+	mock.ExpectExec(`(?i)CREATE TABLE IF NOT EXISTS runtime_leases`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta(recordSQL)).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+	mock.ExpectBegin()
+	mock.ExpectExec(`(?i)CREATE TABLE IF NOT EXISTS notification_routes`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta(recordSQL)).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+	mock.ExpectBegin()
+	mock.ExpectExec(`(?i)CREATE TABLE IF NOT EXISTS notification_deliveries`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta(recordSQL)).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+	mock.ExpectBegin()
+	mock.ExpectExec(`(?i)ALTER TABLE idempotency_keys`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta(recordSQL)).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+	mock.ExpectBegin()
+	mock.ExpectExec(`(?i)CREATE TABLE IF NOT EXISTS module_outbox`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta(recordSQL)).
+		WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectCommit()
 }
 
@@ -141,8 +252,8 @@ func TestMigrateFresh(t *testing.T) {
 	opsMock.ExpectExec(regexp.QuoteMeta(releaseLeaseSQL)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
-	// res: apply the single frozen file.
-	freshNamespace(resMock, "workers")
+	// res: apply the frozen files in lexical order.
+	freshNamespace(resMock, resObjects...)
 
 	if err := newTestRunner(resDB, opsDB).Migrate(context.Background()); err != nil {
 		t.Fatalf("Migrate: %v", err)
@@ -172,18 +283,23 @@ func TestMigrateIdempotent(t *testing.T) {
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	opsMock.ExpectExec(regexp.QuoteMeta(insertLeaseSQL)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
+	// Both ledgers are fully recorded with correct checksums: a re-run
+	// verifies every file and applies nothing.
 	opsMock.ExpectExec(`(?i)CREATE TABLE IF NOT EXISTS schema_migrations`).
 		WillReturnResult(sqlmock.NewResult(0, 0))
+	opsMock.ExpectExec(regexp.QuoteMeta(bookkeepingUpgradeDDL)).
+		WillReturnError(dupFieldErr())
 	opsMock.ExpectQuery(regexp.QuoteMeta(appliedSQL)).
-		WillReturnRows(sqlmock.NewRows([]string{"version"}).
-			AddRow("0001").AddRow("0002").AddRow("0003").AddRow("0004").AddRow("0024"))
+		WillReturnRows(allAppliedRows(migrations.OpsSQL, "ops"))
 	opsMock.ExpectExec(regexp.QuoteMeta(releaseLeaseSQL)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	resMock.ExpectExec(`(?i)CREATE TABLE IF NOT EXISTS schema_migrations`).
 		WillReturnResult(sqlmock.NewResult(0, 0))
+	resMock.ExpectExec(regexp.QuoteMeta(bookkeepingUpgradeDDL)).
+		WillReturnError(dupFieldErr())
 	resMock.ExpectQuery(regexp.QuoteMeta(appliedSQL)).
-		WillReturnRows(sqlmock.NewRows([]string{"version"}).AddRow("0001"))
+		WillReturnRows(allAppliedRows(migrations.ResSQL, "res"))
 
 	if err := newTestRunner(resDB, opsDB).Migrate(context.Background()); err != nil {
 		t.Fatalf("Migrate: %v", err)
@@ -262,7 +378,7 @@ func TestMigrateStealExpiredLease(t *testing.T) {
 	opsMock.ExpectExec(regexp.QuoteMeta(releaseLeaseSQL)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
-	freshNamespace(resMock, "workers")
+	freshNamespace(resMock, resObjects...)
 
 	if err := newTestRunner(resDB, opsDB).Migrate(context.Background()); err != nil {
 		t.Fatalf("Migrate: %v", err)
@@ -334,10 +450,19 @@ func TestMigrateCrashWindowDupField(t *testing.T) {
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	opsMock.ExpectExec(`(?i)CREATE TABLE IF NOT EXISTS schema_migrations`).
 		WillReturnResult(sqlmock.NewResult(0, 0))
-	// 0001-0004 are already recorded; only 0024 is missing.
-	opsMock.ExpectQuery(regexp.QuoteMeta(appliedSQL)).
-		WillReturnRows(sqlmock.NewRows([]string{"version"}).
-			AddRow("0001").AddRow("0002").AddRow("0003").AddRow("0004"))
+	opsMock.ExpectExec(regexp.QuoteMeta(bookkeepingUpgradeDDL)).
+		WillReturnError(dupFieldErr())
+	// 0001-0005, 0025-0027 are already recorded with checksums; 0024, 0028
+	// and 0029 are missing.
+	skip := map[string]bool{"0024": true, "0028": true, "0029": true}
+	rows := sqlmock.NewRows(ledgerRowColumns)
+	for _, f := range mustFiles(migrations.OpsSQL, "ops") {
+		if skip[migrations.Version(f)] {
+			continue
+		}
+		rows.AddRow(migrations.Version(f), f, fileChecksum(migrations.OpsSQL, "ops", f))
+	}
+	opsMock.ExpectQuery(regexp.QuoteMeta(appliedSQL)).WillReturnRows(rows)
 	// 0024 re-applies and hits the duplicate-column error.
 	opsMock.ExpectBegin()
 	opsMock.ExpectExec(`(?i)ALTER TABLE idempotency_keys`).
@@ -345,11 +470,25 @@ func TestMigrateCrashWindowDupField(t *testing.T) {
 	opsMock.ExpectExec(regexp.QuoteMeta(recordSQL)).
 		WillReturnResult(sqlmock.NewResult(5, 1))
 	opsMock.ExpectCommit()
+	// 0028 is also unrecorded: it applies cleanly.
+	opsMock.ExpectBegin()
+	opsMock.ExpectExec(`(?i)ALTER TABLE idempotency_keys`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	opsMock.ExpectExec(regexp.QuoteMeta(recordSQL)).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	opsMock.ExpectCommit()
+	// 0029 is unrecorded too: the generic module outbox table.
+	opsMock.ExpectBegin()
+	opsMock.ExpectExec(`(?i)CREATE TABLE IF NOT EXISTS module_outbox`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	opsMock.ExpectExec(regexp.QuoteMeta(recordSQL)).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	opsMock.ExpectCommit()
 	opsMock.ExpectExec(regexp.QuoteMeta(releaseLeaseSQL)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
-	// res: untouched, applies its single frozen file.
-	freshNamespace(resMock, "workers")
+	// res: untouched, applies the full R2 schema slice (17 files).
+	freshNamespace(resMock, resObjects...)
 
 	if err := newTestRunner(resDB, opsDB).Migrate(context.Background()); err != nil {
 		t.Fatalf("Migrate: %v", err)
@@ -359,5 +498,157 @@ func TestMigrateCrashWindowDupField(t *testing.T) {
 	}
 	if err := opsMock.ExpectationsWereMet(); err != nil {
 		t.Errorf("ops expectations: %v", err)
+	}
+}
+
+// resBookkeepingFresh scripts the per-schema bookkeeping preamble for direct
+// applySchema tests: fresh table plus the tolerated duplicate-column ALTER.
+func resBookkeepingFresh(mock sqlmock.Sqlmock) {
+	mock.ExpectExec(`(?i)CREATE TABLE IF NOT EXISTS schema_migrations`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta(bookkeepingUpgradeDDL)).
+		WillReturnError(dupFieldErr())
+}
+
+func newResOnlyRunner(resDB *sql.DB) *Runner {
+	return &Runner{Res: resDB, Holder: "test-holder", Now: fixedNowFn, Log: testLogger()}
+}
+
+// TestApplySchemaChecksumBackfill: legacy ledger rows without checksums are
+// backfilled in place from the embed (one UPDATE per row), then verification
+// passes and nothing else runs.
+func TestApplySchemaChecksumBackfill(t *testing.T) {
+	resDB, resMock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resDB.Close()
+
+	resBookkeepingFresh(resMock)
+	rows := sqlmock.NewRows(ledgerRowColumns)
+	for _, f := range mustFiles(migrations.ResSQL, "res") {
+		rows.AddRow(migrations.Version(f), f, nil)
+	}
+	resMock.ExpectQuery(regexp.QuoteMeta(appliedSQL)).WillReturnRows(rows)
+	for _, f := range mustFiles(migrations.ResSQL, "res") {
+		resMock.ExpectExec(regexp.QuoteMeta(backfillChecksumSQL)).
+			WithArgs(fileChecksum(migrations.ResSQL, "res", f), migrations.Version(f)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+	}
+
+	if err := newResOnlyRunner(resDB).applySchema(context.Background(), "res", resDB, migrations.ResSQL); err != nil {
+		t.Fatalf("applySchema: %v", err)
+	}
+	// Every row was backfilled and no DDL ran: expectations met exactly.
+	if err := resMock.ExpectationsWereMet(); err != nil {
+		t.Errorf("res expectations: %v", err)
+	}
+}
+
+// TestApplySchemaChecksumDrift: a recorded checksum that no longer matches
+// the embedded bytes fails closed before any DDL or backfill runs.
+func TestApplySchemaChecksumDrift(t *testing.T) {
+	resDB, resMock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resDB.Close()
+
+	resBookkeepingFresh(resMock)
+	rows := sqlmock.NewRows(ledgerRowColumns)
+	for _, f := range mustFiles(migrations.ResSQL, "res") {
+		cs := fileChecksum(migrations.ResSQL, "res", f)
+		if migrations.Version(f) == "0003" {
+			cs = strings.Repeat("0", 64) // corrupted ledger
+		}
+		rows.AddRow(migrations.Version(f), f, cs)
+	}
+	resMock.ExpectQuery(regexp.QuoteMeta(appliedSQL)).WillReturnRows(rows)
+
+	err = newResOnlyRunner(resDB).applySchema(context.Background(), "res", resDB, migrations.ResSQL)
+	if err == nil || !strings.Contains(err.Error(), "checksum drift") {
+		t.Fatalf("applySchema with corrupted checksum = %v, want 'checksum drift'", err)
+	}
+	if err := resMock.ExpectationsWereMet(); err != nil {
+		t.Errorf("res expectations: %v", err)
+	}
+}
+
+// TestApplySchemaChecksumMissingFile: a ledger row whose file left the
+// embed set while still carrying a checksum fails closed (frozen
+// migrations must not be deleted or renamed).
+func TestApplySchemaChecksumMissingFile(t *testing.T) {
+	resDB, resMock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resDB.Close()
+
+	resBookkeepingFresh(resMock)
+	rows := sqlmock.NewRows(ledgerRowColumns)
+	for _, f := range mustFiles(migrations.ResSQL, "res") {
+		rows.AddRow(migrations.Version(f), f, fileChecksum(migrations.ResSQL, "res", f))
+	}
+	rows.AddRow("9999", "9999-gone.sql", strings.Repeat("f", 64))
+	resMock.ExpectQuery(regexp.QuoteMeta(appliedSQL)).WillReturnRows(rows)
+
+	err = newResOnlyRunner(resDB).applySchema(context.Background(), "res", resDB, migrations.ResSQL)
+	if err == nil || !strings.Contains(err.Error(), "no longer embedded") {
+		t.Fatalf("applySchema with deleted file = %v, want 'no longer embedded'", err)
+	}
+	if err := resMock.ExpectationsWereMet(); err != nil {
+		t.Errorf("res expectations: %v", err)
+	}
+}
+
+// TestApplySchemaLegacyMissingFileRow: a checksum-less row whose file left
+// the embed set cannot be verified; it warns and boots (manual ledger rows,
+// e.g. integration-test fixtures).
+func TestApplySchemaLegacyMissingFileRow(t *testing.T) {
+	resDB, resMock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resDB.Close()
+
+	resBookkeepingFresh(resMock)
+	rows := sqlmock.NewRows(ledgerRowColumns)
+	for _, f := range mustFiles(migrations.ResSQL, "res") {
+		rows.AddRow(migrations.Version(f), f, fileChecksum(migrations.ResSQL, "res", f))
+	}
+	rows.AddRow("9999", "9999-future.sql", nil)
+	resMock.ExpectQuery(regexp.QuoteMeta(appliedSQL)).WillReturnRows(rows)
+
+	if err := newResOnlyRunner(resDB).applySchema(context.Background(), "res", resDB, migrations.ResSQL); err != nil {
+		t.Fatalf("applySchema with legacy fixture row: %v", err)
+	}
+	if err := resMock.ExpectationsWereMet(); err != nil {
+		t.Errorf("res expectations: %v", err)
+	}
+}
+
+// TestApplySchemaLegacyLedgerUpgrade: a pre-checksum ledger (the CREATE is a
+// no-op on the existing table) gets the column via the ALTER success path
+// and migrates the missing files cleanly.
+func TestApplySchemaLegacyLedgerUpgrade(t *testing.T) {
+	resDB, resMock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resDB.Close()
+
+	resMock.ExpectExec(`(?i)CREATE TABLE IF NOT EXISTS schema_migrations`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	resMock.ExpectExec(regexp.QuoteMeta(bookkeepingUpgradeDDL)).
+		WillReturnResult(sqlmock.NewResult(0, 0)) // legacy table: ALTER succeeds
+	resMock.ExpectQuery(regexp.QuoteMeta(appliedSQL)).
+		WillReturnRows(sqlmock.NewRows(ledgerRowColumns)) // empty ledger
+	applyCycles(resMock, resObjects...)
+
+	if err := newResOnlyRunner(resDB).applySchema(context.Background(), "res", resDB, migrations.ResSQL); err != nil {
+		t.Fatalf("applySchema legacy upgrade: %v", err)
+	}
+	if err := resMock.ExpectationsWereMet(); err != nil {
+		t.Errorf("res expectations: %v", err)
 	}
 }

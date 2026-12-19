@@ -570,3 +570,84 @@ func TestFreshRuntimeDefaultsKeepManagerAndWorkerIndependent(t *testing.T) {
 		t.Fatalf("explicit saved choices were changed: manager=%q worker=%q", cfg.ManagerRuntime, cfg.DefaultWorkerRuntime)
 	}
 }
+
+func TestServiceManagerCutoverFlag(t *testing.T) {
+	t.Setenv("AGENTTEAMS_SERVICE_MANAGER_CUTOVER", "true")
+	if !LoadConfig().ServiceManagerCutover {
+		t.Fatal("ServiceManagerCutover = false with env true")
+	}
+	t.Setenv("AGENTTEAMS_SERVICE_MANAGER_CUTOVER", "false")
+	if LoadConfig().ServiceManagerCutover {
+		t.Fatal("ServiceManagerCutover = true with env false")
+	}
+}
+
+func TestServiceWorkerReadCutoverFlag(t *testing.T) {
+	t.Setenv("AGENTTEAMS_SERVICE_WORKER_READ_CUTOVER", "true")
+	if !LoadConfig().ServiceWorkerReadCutover {
+		t.Fatal("ServiceWorkerReadCutover = false with env true")
+	}
+	t.Setenv("AGENTTEAMS_SERVICE_WORKER_READ_CUTOVER", "false")
+	if LoadConfig().ServiceWorkerReadCutover {
+		t.Fatal("ServiceWorkerReadCutover = true with env false")
+	}
+}
+
+func TestServiceTeamHumanReadCutoverFlags(t *testing.T) {
+	t.Setenv("AGENTTEAMS_SERVICE_TEAM_READ_CUTOVER", "true")
+	t.Setenv("AGENTTEAMS_SERVICE_HUMAN_READ_CUTOVER", "true")
+	cfg := LoadConfig()
+	if !cfg.ServiceTeamReadCutover || !cfg.ServiceHumanReadCutover {
+		t.Fatal("team/human read cutover flags not loaded")
+	}
+	t.Setenv("AGENTTEAMS_SERVICE_TEAM_READ_CUTOVER", "false")
+	t.Setenv("AGENTTEAMS_SERVICE_HUMAN_READ_CUTOVER", "false")
+	cfg = LoadConfig()
+	if cfg.ServiceTeamReadCutover || cfg.ServiceHumanReadCutover {
+		t.Fatal("team/human read cutover flags not disabled")
+	}
+}
+
+func TestServiceHumanWriteCutoverFlag(t *testing.T) {
+	t.Setenv("AGENTTEAMS_SERVICE_HUMAN_WRITE_CUTOVER", "true")
+	if !LoadConfig().ServiceHumanWriteCutover {
+		t.Fatal("ServiceHumanWriteCutover = false with env true")
+	}
+	t.Setenv("AGENTTEAMS_SERVICE_HUMAN_WRITE_CUTOVER", "false")
+	if LoadConfig().ServiceHumanWriteCutover {
+		t.Fatal("ServiceHumanWriteCutover = true with env false")
+	}
+}
+
+func TestServiceTeamWriteCutoverFlag(t *testing.T) {
+	t.Setenv("AGENTTEAMS_SERVICE_TEAM_WRITE_CUTOVER", "true")
+	if !LoadConfig().ServiceTeamWriteCutover {
+		t.Fatal("ServiceTeamWriteCutover = false with env true")
+	}
+	t.Setenv("AGENTTEAMS_SERVICE_TEAM_WRITE_CUTOVER", "false")
+	if LoadConfig().ServiceTeamWriteCutover {
+		t.Fatal("ServiceTeamWriteCutover = true with env false")
+	}
+}
+
+func TestServiceWorkerWriteCutoverFlag(t *testing.T) {
+	t.Setenv("AGENTTEAMS_SERVICE_WORKER_WRITE_CUTOVER", "true")
+	if !LoadConfig().ServiceWorkerWriteCutover {
+		t.Fatal("ServiceWorkerWriteCutover = false with env true")
+	}
+	t.Setenv("AGENTTEAMS_SERVICE_WORKER_WRITE_CUTOVER", "false")
+	if LoadConfig().ServiceWorkerWriteCutover {
+		t.Fatal("ServiceWorkerWriteCutover = true with env false")
+	}
+}
+
+func TestServiceModelAccessTableCutoverFlag(t *testing.T) {
+	t.Setenv("AGENTTEAMS_SERVICE_MODEL_ACCESS_TABLE_CUTOVER", "true")
+	if !LoadConfig().ServiceModelAccessTableCutover {
+		t.Fatal("ServiceModelAccessTableCutover = false with env true")
+	}
+	t.Setenv("AGENTTEAMS_SERVICE_MODEL_ACCESS_TABLE_CUTOVER", "false")
+	if LoadConfig().ServiceModelAccessTableCutover {
+		t.Fatal("ServiceModelAccessTableCutover = true with env false")
+	}
+}

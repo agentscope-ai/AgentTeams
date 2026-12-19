@@ -53,7 +53,6 @@ func TestCanonicalSpecJSONSortedAndNormalized(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CanonicalSpecJSON: %v", err)
 	}
-	// map keys sorted, JSON column whitespace/key order normalised.
 	want := `{"container_managed":false,"env_json":{"A":"1","B":"2"},"mcp_servers_json":{"a":[2,3],"z":1},"model":"qwen-max","skills_json":["b","a"],"worker_name":"worker-a"}`
 	if got := string(b); got != want {
 		t.Fatalf("CanonicalSpecJSON = %s, want %s", got, want)
@@ -81,8 +80,6 @@ func TestCanonicalSpecJSONExcludesInternalColumns(t *testing.T) {
 }
 
 func TestSpecHashJSONOrderInsensitive(t *testing.T) {
-	// The same JSON content with different whitespace / key order must
-	// hash identically.
 	a := Spec{MCPServers: json.RawMessage(`{"b":2,"a":1}`)}
 	b := Spec{MCPServers: json.RawMessage(`{ "a": 1, "b": 2 }`)}
 	ha, err := SpecHash(a)

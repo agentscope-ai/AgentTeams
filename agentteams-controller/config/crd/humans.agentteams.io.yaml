@@ -66,6 +66,20 @@ spec:
                   format: int64
                   nullable: true
                   description: "Total byte budget for the human's file area (files/** plus .trash/**); null/absent = unlimited. Enforced before writes and trash restores; usage is computed live"
+                canCreateTeams:
+                  type: boolean
+                  description: "L1-controlled: allow this L2 human to create Team resources. Default false. Admin/manager are unrestricted"
+                maxTeams:
+                  type: integer
+                  minimum: 0
+                  description: "Maximum number of active teams created by this human (agentteams.io/created-by). 0 = unlimited when canCreateTeams is true"
+                canCreateWorkers:
+                  type: boolean
+                  description: "L1-controlled: allow this L2 human to create Worker resources in their accessible scope. Default false"
+                maxWorkers:
+                  type: integer
+                  minimum: 0
+                  description: "Maximum number of active workers created by this human (agentteams.io/created-by). 0 = unlimited when canCreateWorkers is true"
                 modelAccess:
                   description: >-
                     Per-human model grants. Absent means every model surface is

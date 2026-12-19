@@ -18,6 +18,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/accessresolver"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/agentconfig"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/apiserver"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/audit"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/backend"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/config"
@@ -560,6 +561,26 @@ func (a *App) initFieldIndexers(ctx context.Context) error {
 func (a *App) initAuth(ctx context.Context) error {
 	logger := ctrl.Log.WithName("app")
 
+	// Deny-audit sink shared by both middleware arms: controller-side
+	// authorization denials land in the controller dual-layer audit trail.
+	// A denied request never reaches the service; the service records its own
+	// 403 rows at its registration-layer guard.
+	//
+	// This is an opt-in feature (AGENTTEAMS_AUDIT_DENY_ENABLED, default off).
+	// When off, no hook is installed and 403 responses are byte-for-byte the
+	// pre-existing behavior (no synchronous audit read/write on the deny path).
+	var denyHook authpkg.DenyHook
+	if a.cfg.AuditDenyEnabled {
+		auditClient := audit.NewClient(a.oss)
+		denyHook = func(ctx context.Context, caller *authpkg.CallerIdentity, req authpkg.AuthzRequest, err error) {
+			auditClient.Record(ctx, audit.Event{
+				Who: caller.Username, Role: caller.Role, // Role is a string field
+				Target: req.ResourceName, TargetTeam: req.ResourceTeam,
+				Action: "authz_deny", Detail: err.Error(),
+			})
+		}
+	}
+
 	if a.restCfg != nil {
 		var err error
 		a.k8sClient, err = kubernetes.NewForConfig(a.restCfg)
@@ -577,10 +598,10 @@ func (a *App) initAuth(ctx context.Context) error {
 		composite := authpkg.NewCompositeAuthenticator(authenticator, matrixAuth)
 		enricher := authpkg.NewCREnricher(a.mgr.GetClient(), a.namespace)
 		authorizer := authpkg.NewAuthorizer()
-		a.authMw = authpkg.NewMiddleware(composite, enricher, authorizer, a.mgr.GetClient(), a.namespace)
+		a.authMw = authpkg.NewMiddleware(composite, enricher, authorizer, a.mgr.GetClient(), a.namespace).WithDenyHook(denyHook)
 		logger.Info("K8s SA + Matrix token authentication enabled", "audience", a.cfg.AuthAudience)
 	} else {
-		a.authMw = authpkg.NewMiddleware(nil, nil, authpkg.NewAuthorizer(), nil, a.namespace)
+		a.authMw = authpkg.NewMiddleware(nil, nil, authpkg.NewAuthorizer(), nil, a.namespace).WithDenyHook(denyHook)
 		logger.Info("authentication disabled (no REST config)")
 	}
 	return nil
@@ -929,35 +950,44 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		PromptOriginPublicKey: a.cfg.PromptOriginPublicKey,
 		Provisioner:           a.provisioner,
 
-		AdminPasswordRotation:      a.adminPasswordRotation(),
-		InternalToken:              a.cfg.InternalToken,
-		TaskForgeURL:               a.cfg.TaskForgeURL,
-		TaskForgeToken:             a.cfg.TaskForgeToken,
-		TaskForgeEnabled:           a.cfg.TaskForgeEnabled,
-		TaskForgeGateway:           taskForgeGateway,
-		TaskForgeClient:            taskForgeClient,
-		ControllerURL:              a.cfg.ControllerURL,
-		TaskStateBackend:           taskStateBackend,
-		TaskStateBackendIsR1:       a.cfg.TaskForgeTaskV1Backend == "r1",
-		TaskForgeTaskListCutover:   a.cfg.TaskForgeTaskListCutover,
-		TaskForgeClaimsAudience:    a.cfg.TaskForgeClaimsAudience,
-		TaskReconcile:              taskReconcile,
-		TaskForgeMetaReader:        taskForgeMetaReader,
-		SignalOutbox:               signalOutbox,
-		WorkflowRead:               workflowRead,
-		TaskForgeRoutesCutover:     a.cfg.TaskForgeRoutesCutover,
-		TaskForgeRecoveryCutover:   a.cfg.TaskForgeRecoveryCutover,
-		TaskForgeDualWriteRequired: a.cfg.TaskForgeDualWriteRequired,
-		TaskForgeStopMetaWrites:    a.cfg.TaskForgeStopMetaWrites,
-		WorkerEnvBuilder:           a.envBuilder,
-		GatewayURL:                 a.cfg.WorkerEnv.AIGatewayURL,
-		DefaultWorkerRuntime:       a.cfg.DefaultWorkerRuntime,
-		DefaultManagerRuntime:      a.cfg.ManagerRuntime,
-		DefaultModel:               a.cfg.DefaultModel,
-		VoiceNavigationModel:       a.cfg.VoiceNavigationModel,
-		WorkerAgentDir:             a.cfg.WorkerAgentDir(),
-		PluginDir:                  a.cfg.PluginDir(),
-		SkillScanner:               a.skillScanner,
+		AdminPasswordRotation:          a.adminPasswordRotation(),
+		InternalToken:                  a.cfg.InternalToken,
+		ServiceURL:                     a.cfg.ServiceURL,
+		ServiceManagerCutover:          a.cfg.ServiceManagerCutover,
+		ServiceWorkerReadCutover:       a.cfg.ServiceWorkerReadCutover,
+		ServiceTeamReadCutover:         a.cfg.ServiceTeamReadCutover,
+		ServiceHumanReadCutover:        a.cfg.ServiceHumanReadCutover,
+		ServiceHumanWriteCutover:       a.cfg.ServiceHumanWriteCutover,
+		ServiceTeamWriteCutover:        a.cfg.ServiceTeamWriteCutover,
+		ServiceWorkerWriteCutover:      a.cfg.ServiceWorkerWriteCutover,
+		ServiceModelAccessTableCutover: a.cfg.ServiceModelAccessTableCutover,
+		TaskForgeURL:                   a.cfg.TaskForgeURL,
+		TaskForgeToken:                 a.cfg.TaskForgeToken,
+		TaskForgeEnabled:               a.cfg.TaskForgeEnabled,
+		TaskForgeGateway:               taskForgeGateway,
+		TaskForgeClient:                taskForgeClient,
+		ControllerURL:                  a.cfg.ControllerURL,
+		TaskStateBackend:               taskStateBackend,
+		TaskStateBackendIsR1:           a.cfg.TaskForgeTaskV1Backend == "r1",
+		TaskForgeTaskListCutover:       a.cfg.TaskForgeTaskListCutover,
+		TaskForgeClaimsAudience:        a.cfg.TaskForgeClaimsAudience,
+		TaskReconcile:                  taskReconcile,
+		TaskForgeMetaReader:            taskForgeMetaReader,
+		SignalOutbox:                   signalOutbox,
+		WorkflowRead:                   workflowRead,
+		TaskForgeRoutesCutover:         a.cfg.TaskForgeRoutesCutover,
+		TaskForgeRecoveryCutover:       a.cfg.TaskForgeRecoveryCutover,
+		TaskForgeDualWriteRequired:     a.cfg.TaskForgeDualWriteRequired,
+		TaskForgeStopMetaWrites:        a.cfg.TaskForgeStopMetaWrites,
+		WorkerEnvBuilder:               a.envBuilder,
+		GatewayURL:                     a.cfg.WorkerEnv.AIGatewayURL,
+		DefaultWorkerRuntime:           a.cfg.DefaultWorkerRuntime,
+		DefaultManagerRuntime:          a.cfg.ManagerRuntime,
+		DefaultModel:                   a.cfg.DefaultModel,
+		VoiceNavigationModel:           a.cfg.VoiceNavigationModel,
+		WorkerAgentDir:                 a.cfg.WorkerAgentDir(),
+		PluginDir:                      a.cfg.PluginDir(),
+		SkillScanner:                   a.skillScanner,
 	})
 
 	// Optional controller → service observation writeback. Opt-in via
@@ -973,7 +1003,53 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		ctrl.Log.WithName("app").Info("service writeback disabled: AGENTTEAMS_SERVICE_URL and AGENTTEAMS_INTERNAL_TOKEN must both be set",
 			"service_url_set", a.cfg.ServiceURL != "", "internal_token_set", a.cfg.InternalToken != "")
 	}
+
+	// Optional controller → service Human/Team projection. The isolated and
+	// embedded stacks run with the TaskForge pair only, so fall back to it
+	// when the dedicated ServiceURL/InternalToken pair is unset.
+	projectionURL, projectionToken := resourceProjectionTarget(a.cfg)
+	if projectionURL != "" && projectionToken != "" {
+		projector := server.NewResourceProjector(a.mgr.GetClient(), a.namespace, projectionURL, projectionToken)
+		if err := a.mgr.Add(projector); err != nil {
+			return fmt.Errorf("setup resource projector: %w", err)
+		}
+	} else if projectionURL != "" || projectionToken != "" {
+		ctrl.Log.WithName("app").Info("resource projection disabled: service URL and internal token must both be available",
+			"url_set", projectionURL != "", "token_set", projectionToken != "")
+	}
+
+	// Optional controller → service → Matrix project-room invitation sync for
+	// direct human project ACL members. It shares the resource projector's
+	// service endpoint/token resolution and the controller's existing Matrix
+	// client, and is skipped when either side is unavailable.
+	if projectionURL != "" && projectionToken != "" && a.matrix != nil {
+		inviteSync := server.NewProjectRoomInviteSyncer(a.matrix, projectionURL, projectionToken)
+		if err := a.mgr.Add(inviteSync); err != nil {
+			return fmt.Errorf("setup project room invite sync: %w", err)
+		}
+	}
 	return nil
+}
+
+// resourceProjectionTarget resolves the service endpoint and shared bearer
+// the resource projector should use. InternalToken is the controller's
+// inbound service->controller bearer; the service's internal API uses the
+// TaskForge internal token. Prefer the TaskForge token, and only fall back
+// to InternalToken when a dedicated ServiceURL deployment has no TaskForge
+// credential configured.
+func resourceProjectionTarget(cfg *config.Config) (baseURL, token string) {
+	if cfg == nil {
+		return "", ""
+	}
+	baseURL = strings.TrimSpace(cfg.ServiceURL)
+	if baseURL == "" {
+		baseURL = strings.TrimSpace(cfg.TaskForgeURL)
+	}
+	token = cfg.TaskForgeToken
+	if token == "" && strings.TrimSpace(cfg.ServiceURL) != "" {
+		token = cfg.InternalToken
+	}
+	return baseURL, token
 }
 
 // =========================================================================

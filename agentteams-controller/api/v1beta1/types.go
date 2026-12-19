@@ -808,6 +808,13 @@ type HumanSpec struct {
 	// memory/** and digest/** are never addressable through the files API
 	// and cannot be granted.
 	WorkspaceAccess *HumanWorkspaceAccess `json:"workspaceAccess,omitempty"`
+	// Creation grants are L1-controlled, L2-only creation permissions.
+	// max* is the maximum number of active objects labelled as created by
+	// this human; 0 means no limit once the corresponding permission is on.
+	CanCreateTeams   bool `json:"canCreateTeams,omitempty"`
+	MaxTeams         int  `json:"maxTeams,omitempty"`
+	CanCreateWorkers bool `json:"canCreateWorkers,omitempty"`
+	MaxWorkers       int  `json:"maxWorkers,omitempty"`
 }
 
 // HumanWorkspaceAccessRule is one per-team rule of HumanWorkspaceAccess

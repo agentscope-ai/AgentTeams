@@ -68,6 +68,35 @@ type Config struct {
 	// ServiceURL is the agentteams-service root used for observation
 	// writeback. Empty disables the status pusher.
 	ServiceURL string
+	// ServiceManagerCutover routes the public Manager CRUD/read endpoints
+	// through the agentteams-service API. The controller keeps its auth
+	// middleware and other Manager operational endpoints. Off by default so
+	// the existing CRD path and rollback remain available.
+	ServiceManagerCutover bool
+	// ServiceWorkerReadCutover routes GET/list Workers through the service
+	// read API while Worker writes stay on the controller until Worker PUT is
+	// native. Off by default.
+	ServiceWorkerReadCutover bool
+	// ServiceTeamReadCutover routes Team GET/list through the service read
+	// API. Requires the service's read-through refresh to be off so reads do
+	// not loop controller -> service -> controller.
+	ServiceTeamReadCutover bool
+	// ServiceHumanReadCutover routes Human GET/list through the service read
+	// API. Requires the service's read-through refresh to be off so reads do
+	// not loop controller -> service -> controller.
+	ServiceHumanReadCutover bool
+	// ServiceHumanWriteCutover routes Human POST/PUT/DELETE to the service
+	// write API. Off keeps the legacy CRD write path.
+	ServiceHumanWriteCutover bool
+	// ServiceTeamWriteCutover routes Team POST/PUT/DELETE to the service write
+	// API. Off keeps the legacy CRD write path.
+	ServiceTeamWriteCutover bool
+	// ServiceWorkerWriteCutover routes admin/manager Worker writes to the
+	// service write API. Scoped Worker PUT stays on the controller.
+	ServiceWorkerWriteCutover bool
+	// ServiceModelAccessTableCutover routes ModelAccessTable CRUD/read to the
+	// service API. Off keeps the legacy CRD path.
+	ServiceModelAccessTableCutover bool
 
 	// UnifiedEntryEnabled turns on the single-entry front door: the
 	// controller registers /api (data+execution plane) and /dashboard on the
@@ -126,6 +155,10 @@ type Config struct {
 	TaskForgeDualWriteRequired bool
 	// TaskForgeStopMetaWrites freezes task meta commits (stop window,).
 	TaskForgeStopMetaWrites bool
+	// AuditDenyEnabled installs the controller authorization-deny audit hook
+	// (audit action "authz_deny"). Off by default: denials keep their existing
+	// 403 response and no audit write happens unless explicitly enabled.
+	AuditDenyEnabled bool
 
 	// Provider selection (driven by Helm values)
 	GatewayProvider string // "higress"     | "ai-gateway"
@@ -420,8 +453,16 @@ func LoadConfig() *Config {
 		AuthTokenExpirationSeconds: int64(envOrDefaultInt("AGENTTEAMS_AUTH_TOKEN_EXPIRATION_SECONDS", int(backend.DefaultAuthTokenExpirationSeconds))),
 		PromptOriginPublicKey:      os.Getenv("AGENTTEAMS_PROMPT_ORIGIN_PUBLIC_KEY"),
 
-		InternalToken: os.Getenv("AGENTTEAMS_INTERNAL_TOKEN"),
-		ServiceURL:    os.Getenv("AGENTTEAMS_SERVICE_URL"),
+		InternalToken:                  os.Getenv("AGENTTEAMS_INTERNAL_TOKEN"),
+		ServiceURL:                     os.Getenv("AGENTTEAMS_SERVICE_URL"),
+		ServiceManagerCutover:          envBoolDefault("AGENTTEAMS_SERVICE_MANAGER_CUTOVER", false),
+		ServiceWorkerReadCutover:       envBoolDefault("AGENTTEAMS_SERVICE_WORKER_READ_CUTOVER", false),
+		ServiceTeamReadCutover:         envBoolDefault("AGENTTEAMS_SERVICE_TEAM_READ_CUTOVER", false),
+		ServiceHumanReadCutover:        envBoolDefault("AGENTTEAMS_SERVICE_HUMAN_READ_CUTOVER", false),
+		ServiceHumanWriteCutover:       envBoolDefault("AGENTTEAMS_SERVICE_HUMAN_WRITE_CUTOVER", false),
+		ServiceTeamWriteCutover:        envBoolDefault("AGENTTEAMS_SERVICE_TEAM_WRITE_CUTOVER", false),
+		ServiceWorkerWriteCutover:      envBoolDefault("AGENTTEAMS_SERVICE_WORKER_WRITE_CUTOVER", false),
+		ServiceModelAccessTableCutover: envBoolDefault("AGENTTEAMS_SERVICE_MODEL_ACCESS_TABLE_CUTOVER", false),
 
 		UnifiedEntryEnabled: envBool("AGENTTEAMS_UNIFIED_ENTRY_ENABLED"),
 		EntryInternalURL:    os.Getenv("AGENTTEAMS_ENTRY_INTERNAL_URL"),
@@ -442,6 +483,7 @@ func LoadConfig() *Config {
 		TaskForgeTaskV1Backend:     envOrDefault("AGENTTEAMS_TASKFORGE_TASK_V1_BACKEND", "file"),
 		TaskForgeDualWriteRequired: envBoolDefault("AGENTTEAMS_TASKFORGE_DUAL_WRITE_REQUIRED", false),
 		TaskForgeStopMetaWrites:    envBoolDefault("AGENTTEAMS_TASKFORGE_STOP_META_WRITES", false),
+		AuditDenyEnabled:           envBoolDefault("AGENTTEAMS_AUDIT_DENY_ENABLED", false),
 		TaskForgeRecoveryCutover:   envBoolDefault("AGENTTEAMS_TASKFORGE_RECOVERY_CUTOVER", false),
 
 		GatewayProvider: envOrDefault("AGENTTEAMS_GATEWAY_PROVIDER", "higress"),

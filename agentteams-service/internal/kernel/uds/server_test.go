@@ -48,7 +48,7 @@ func testServer(t *testing.T, path string) *Server {
 }
 
 func TestUDSHealthzAndReadyz(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "agentteams.sock")
+	path := filepath.Join(shortTempDir(t), "agentteams.sock")
 	testServer(t, path)
 
 	client := unixClient(path)
@@ -72,7 +72,7 @@ func TestUDSHealthzAndReadyz(t *testing.T) {
 }
 
 func TestUDSSocketPermission0600(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "agentteams.sock")
+	path := filepath.Join(shortTempDir(t), "agentteams.sock")
 	testServer(t, path)
 
 	st, err := os.Stat(path)
@@ -85,7 +85,7 @@ func TestUDSSocketPermission0600(t *testing.T) {
 }
 
 func TestUDSRemovesStaleSocket(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "stale.sock")
+	path := filepath.Join(shortTempDir(t), "stale.sock")
 	if err := os.WriteFile(path, []byte("junk"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +101,7 @@ func TestUDSRemovesStaleSocket(t *testing.T) {
 }
 
 func TestUDSShutdownRemovesSocket(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "agentteams.sock")
+	path := filepath.Join(shortTempDir(t), "agentteams.sock")
 	api := httpapi.New(nil)
 	srv := New(path, api.Handler(), nil)
 	if err := srv.Listen(); err != nil {
@@ -120,7 +120,7 @@ func TestUDSShutdownRemovesSocket(t *testing.T) {
 }
 
 func TestUDSServeWithoutListen(t *testing.T) {
-	srv := New(filepath.Join(t.TempDir(), "x.sock"), httpapi.New(nil).Handler(), nil)
+	srv := New(filepath.Join(shortTempDir(t), "x.sock"), httpapi.New(nil).Handler(), nil)
 	if err := srv.Serve(); err == nil {
 		t.Fatal("Serve before Listen should fail")
 	}

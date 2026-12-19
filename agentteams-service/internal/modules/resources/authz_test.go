@@ -179,11 +179,28 @@ func TestSanitizeMCPForL3(t *testing.T) {
 		t.Fatalf("malformed MCP JSON = %s, want nil", bad.McpServers)
 	}
 
-	// Defensive nil handling.
 	SanitizeMCPForL3(nil)
 	empty := &WorkerResponse{}
 	SanitizeMCPForL3(empty)
 	if empty.McpServers != nil {
 		t.Fatalf("empty MCP = %s", empty.McpServers)
+	}
+}
+
+func TestCanCreateCreationGrants(t *testing.T) {
+	plain := &identity.Identity{Role: identity.RoleHuman, HumanPermissionLevel: 2}
+	flagged := &identity.Identity{
+		Role: identity.RoleHuman, HumanPermissionLevel: 2,
+		CanCreateTeams: true, CanCreateWorkers: true,
+	}
+	if CanCreate(plain) || CanCreateTeam(plain) {
+		t.Fatal("plain L2 must not create teams/workers")
+	}
+	if !CanCreate(flagged) || !CanCreateTeam(flagged) {
+		t.Fatal("flagged L2 should be allowed to create teams/workers")
+	}
+	l3 := &identity.Identity{Role: identity.RoleHuman, HumanPermissionLevel: 3, CanCreateTeams: true, CanCreateWorkers: true}
+	if CanCreate(l3) || CanCreateTeam(l3) {
+		t.Fatal("L3 must not inherit L2 creation grants")
 	}
 }

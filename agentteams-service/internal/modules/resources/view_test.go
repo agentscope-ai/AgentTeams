@@ -20,7 +20,7 @@ func TestStructFieldCounts(t *testing.T) {
 		typ  reflect.Type
 		want int
 	}{
-		{"WorkerResponse", reflect.TypeOf(WorkerResponse{}), 43},
+		{"WorkerResponse", reflect.TypeOf(WorkerResponse{}), 47},
 		{"WorkerSpecView", reflect.TypeOf(WorkerSpecView{}), 27},
 		{"WorkerStatusView", reflect.TypeOf(WorkerStatusView{}), 12},
 		{"WorkerSpecStatusView", reflect.TypeOf(WorkerSpecStatusView{}), 35},
@@ -198,6 +198,24 @@ func TestResponseProjectionRules(t *testing.T) {
 	unauth := w.Response(nil)
 	if unauth.EnvEditable || unauth.Env != nil {
 		t.Fatal("nil caller must not see env")
+	}
+}
+
+// TestResponseMembershipEnrichment: an imported Team membership wins over
+// the (unused) workers.team_slug column for both team and role.
+func TestResponseMembershipEnrichment(t *testing.T) {
+	w := &Worker{Name: "member-w", Runtime: "qwenpaw", MemberTeamSlug: "team-x", MemberRole: "team_leader"}
+	resp := w.Response(&identity.Identity{Role: identity.RoleAdmin})
+	if resp.Team != "team-x" || resp.Role != "team_leader" {
+		t.Fatalf("team/role = %q/%q, want team-x/team_leader", resp.Team, resp.Role)
+	}
+	spec := resp.SpecView()
+	if spec.Team != "team-x" || spec.Role != "team_leader" {
+		t.Fatalf("spec team/role = %q/%q", spec.Team, spec.Role)
+	}
+	standalone := (&Worker{Name: "plain", Runtime: "qwenpaw"}).Response(&identity.Identity{Role: identity.RoleAdmin})
+	if standalone.Team != "" || standalone.Role != "" {
+		t.Fatalf("standalone = %q/%q, want empty", standalone.Team, standalone.Role)
 	}
 }
 

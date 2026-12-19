@@ -299,24 +299,168 @@ func writeProjectStorageError(w http.ResponseWriter, err error, status int, mess
 }
 
 // serviceReadMayFallBack reports whether a failed authoritative service read
-// may fall through to the legacy object store. Only a service 404 ("the
+// may fall through to the legacy object store. Only a plain service 404 ("the
 // project/task is not in the service", including an undeployed route) keeps
-// the legacy fallback. A service denial (403) or fault (5xx / transport) must
-// fail closed: the legacy team-prefix checks are not an ACL authority and
-// must never turn a refused service read into success.
+// the legacy fallback. A service ACL-hidden 404 (ErrACLHidden), a denial
+// (403) or a fault (5xx / transport) must fail closed: the legacy
+// team-prefix checks are not an ACL authority and must never turn a refused
+// service read into success.
 func serviceReadMayFallBack(err error) bool {
 	return errors.Is(err, taskforge.ErrNotFound)
 }
 
 // writeServiceReadFailure answers a failed authoritative service read without
-// consulting legacy storage. A forbidden read is hidden as 404 (the same
-// anti-enumeration shape as a missing project); every other failure is 503.
+// consulting legacy storage. An ACL-hidden service 404 and a forbidden read
+// are hidden as 404 (the same anti-enumeration shape as a missing project);
+// every other failure is 503.
 func writeServiceReadFailure(w http.ResponseWriter, err error, hidden string) {
-	if taskforge.HTTPStatus(err) == http.StatusForbidden {
+	if errors.Is(err, taskforge.ErrACLHidden) || taskforge.HTTPStatus(err) == http.StatusForbidden {
 		httputil.WriteError(w, http.StatusNotFound, hidden)
 		return
 	}
 	httputil.WriteError(w, http.StatusServiceUnavailable, "service read unavailable")
+}
+
+var errProjectReadHidden = errors.New("project read hidden")
+
+// projectReadGateApplies reports whether the legacy project-scoped read gate
+// must ask the service project ACL for this caller. RoleAdmin retains the
+// controller's current behavior (including the system-claim service
+// fallbacks); an absent caller is an internal/test path left unchanged.
+func projectReadGateApplies(caller *authpkg.CallerIdentity) bool {
+	return caller != nil && caller.Role != authpkg.RoleAdmin
+}
+
+// serviceProjectRead asks the service project read endpoint (the project ACL
+// read gate) with the caller's real TaskForge claims. taskForgeClaims is the
+// gateway's own claim builder, so actor type/id, the username fallback, the
+// team claim and the request ids stay identical to every other caller-scoped
+// TaskForge read. No system claim is substituted here.
+func (h *ProjectHandler) serviceProjectRead(r *http.Request, caller *authpkg.CallerIdentity, projectID string) ([]byte, error) {
+	if h.taskForgeReader == nil || caller == nil || strings.TrimSpace(projectID) == "" {
+		return nil, errProjectReadHidden
+	}
+	ctx := taskforge.WithClaims(r.Context(), taskForgeClaims(caller, r, h.taskForgeClaimsAudience))
+	return h.taskForgeReader.GetProjectMeta(ctx, projectID)
+}
+
+// authorizeProjectRead is the project ACL read gate for the legacy
+// project-scoped routes. RoleAdmin is left to the existing behavior. Every
+// non-admin caller must pass the service project read with its real claims;
+// any failure — ACL-hidden/plain 404, 403, another non-2xx, transport failure,
+// or a missing reader — is hidden as 404.
+func (h *ProjectHandler) authorizeProjectRead(w http.ResponseWriter, r *http.Request, caller *authpkg.CallerIdentity, projectID string) bool {
+	if !projectReadGateApplies(caller) {
+		return true
+	}
+	if _, err := h.serviceProjectRead(r, caller, projectID); err != nil {
+		httputil.WriteError(w, http.StatusNotFound, "project not found")
+		return false
+	}
+	return true
+}
+
+// projectReadAccess records how a project-scoped task read was allowed.
+type projectReadAccess int
+
+const (
+	projectReadDenied projectReadAccess = iota
+	projectReadProjectACL
+	projectReadWorkerSelf
+)
+
+// projectReadGateCanSelfRead reports whether a failed service project read
+// can be overridden by the D11 worker self-read exception: only an absent
+// project grant (ACL-hidden 404 or plain 404). A 403, transport failure or
+// missing reader stays hidden.
+func projectReadGateCanSelfRead(err error) bool {
+	return errors.Is(err, taskforge.ErrACLHidden) ||
+		errors.Is(err, taskforge.ErrNotFound)
+}
+
+// serviceWorkerTaskSelfRead asks the service task read endpoint with the
+// worker's real claims. That endpoint applies D11 (created by / assigned to /
+// leased by the worker) before the project ACL for reads, so a 200 here
+// identifies a self-related task even when the project ACL denied. The
+// returned task must belong to the requested project and still prove the D11
+// relation: a task admitted by another scope rule (for example a standalone
+// task scope) must not become a project-read bypass.
+func (h *ProjectHandler) serviceWorkerTaskSelfRead(r *http.Request, caller *authpkg.CallerIdentity, projectID, taskID string) bool {
+	if h.taskForgeReader == nil || caller == nil || caller.Role != authpkg.RoleWorker || strings.TrimSpace(taskID) == "" {
+		return false
+	}
+	claims := taskForgeClaims(caller, r, h.taskForgeClaimsAudience)
+	if claims.ActorType != taskforge.ActorWorker || claims.ActorID == "" {
+		return false
+	}
+	data, err := h.taskForgeReader.GetTaskMeta(taskforge.WithClaims(r.Context(), claims), taskID)
+	if err != nil {
+		return false
+	}
+	var task struct {
+		ID              string `json:"id"`
+		TaskID          string `json:"task_id"`
+		ProjectUID      string `json:"project_uid"`
+		CreatorType     string `json:"creator_type"`
+		CreatorID       string `json:"creator_id"`
+		AssigneeType    string `json:"assignee_type"`
+		AssigneeID      string `json:"assignee_id"`
+		LeaseHolderType string `json:"lease_holder_type"`
+		LeaseHolderID   string `json:"lease_holder_id"`
+	}
+	if json.Unmarshal(data, &task) != nil {
+		return false
+	}
+	if (task.ID != "" && task.ID != taskID) || (task.TaskID != "" && task.TaskID != taskID) {
+		return false
+	}
+	if task.ProjectUID != projectID {
+		return false
+	}
+	selfRelated := func(id, actorType string) bool {
+		return id != "" && id == claims.ActorID && (actorType == "" || actorType == string(taskforge.ActorWorker))
+	}
+	return selfRelated(task.CreatorID, task.CreatorType) ||
+		selfRelated(task.AssigneeID, task.AssigneeType) ||
+		selfRelated(task.LeaseHolderID, task.LeaseHolderType)
+}
+
+// authorizeProjectTaskRead is the gate for task-scoped legacy reads
+// (/tasks/{taskId}, /traces, /artifact). Non-worker callers use the normal
+// project ACL gate. A worker without a project grant may still read a
+// self-related task under D11; unrelated tasks are hidden. The caller learns
+// whether access came from a project grant or only from the self-read
+// exception so cross-task data can be narrowed on the self-read path.
+func (h *ProjectHandler) authorizeProjectTaskRead(w http.ResponseWriter, r *http.Request, caller *authpkg.CallerIdentity, projectID, taskID string) (projectReadAccess, bool) {
+	if !projectReadGateApplies(caller) {
+		return projectReadProjectACL, true
+	}
+	if h.taskForgeReader == nil {
+		httputil.WriteError(w, http.StatusNotFound, "project not found")
+		return projectReadDenied, false
+	}
+	_, err := h.serviceProjectRead(r, caller, projectID)
+	if err == nil {
+		return projectReadProjectACL, true
+	}
+	if caller != nil && caller.Role == authpkg.RoleWorker && projectReadGateCanSelfRead(err) &&
+		h.serviceWorkerTaskSelfRead(r, caller, projectID, taskID) {
+		return projectReadWorkerSelf, true
+	}
+	httputil.WriteError(w, http.StatusNotFound, "project not found")
+	return projectReadDenied, false
+}
+
+// projectReadResolutionCaller drops the legacy team-prefix restriction for
+// callers admitted by the service project ACL gate. Direct project ACL
+// members may sit outside the project's legacy team, so their resolution must
+// not be limited to the caller's legacy team prefixes. Admin keeps its
+// existing scope (the admin role has no prefix restriction anyway).
+func projectReadResolutionCaller(caller *authpkg.CallerIdentity) *authpkg.CallerIdentity {
+	if projectReadGateApplies(caller) {
+		return nil
+	}
+	return caller
 }
 
 // --- internal model (mirrors meta.json, tolerant to extra fields) ---
@@ -1848,6 +1992,9 @@ func (h *ProjectHandler) GetTaskInspection(w http.ResponseWriter, r *http.Reques
 	}
 	caller := authpkg.CallerFromContext(r.Context())
 	teamFilter := r.URL.Query().Get("team")
+	if _, ok := h.authorizeProjectTaskRead(w, r, caller, projectID, taskID); !ok {
+		return
+	}
 
 	// Single K8s List for both meta resolution and the access check (O1
 	// pattern). Reuse the same dual-prefix layout as GetProjectWorkflow.
@@ -1856,23 +2003,13 @@ func (h *ProjectHandler) GetTaskInspection(w http.ResponseWriter, r *http.Reques
 		writeK8sError(w, "get task inspection: resolve prefixes", err)
 		return
 	}
-	matches, err := h.resolveProjectMeta(r.Context(), projectID, prefixes, teamFilter, caller, crToEffective)
+	matches, err := h.resolveProjectMeta(r.Context(), projectID, prefixes, teamFilter, projectReadResolutionCaller(caller), crToEffective)
 	if err != nil {
 		writeProjectStorageError(w, err, http.StatusInternalServerError, "get task inspection: "+err.Error())
 		return
 	}
 	meta, team, ok := h.resolveSingleProject(w, matches)
 	if !ok {
-		return
-	}
-	// hide project existence from scoped callers who do not own this
-	// project (L2 / team leader). Same 404 semantics as GetProjectWorkflow.
-	if err := h.checkProjectAccess(caller, team, crToEffective); err != nil {
-		if _, ok := err.(*accessDeniedError); ok {
-			httputil.WriteError(w, http.StatusNotFound, "project not found")
-			return
-		}
-		httputil.WriteError(w, http.StatusForbidden, err.Error())
 		return
 	}
 
@@ -1970,6 +2107,9 @@ func (h *ProjectHandler) GetTaskArtifact(w http.ResponseWriter, r *http.Request)
 	caller := authpkg.CallerFromContext(r.Context())
 	requestedPath := r.URL.Query().Get("path")
 	teamFilter := r.URL.Query().Get("team")
+	if _, ok := h.authorizeProjectTaskRead(w, r, caller, projectID, taskID); !ok {
+		return
+	}
 
 	// Single K8s List for both meta resolution and the access check (O1
 	// pattern). Reuse the same dual-prefix layout as GetProjectWorkflow.
@@ -1978,23 +2118,13 @@ func (h *ProjectHandler) GetTaskArtifact(w http.ResponseWriter, r *http.Request)
 		writeK8sError(w, "get task artifact: resolve prefixes", err)
 		return
 	}
-	matches, err := h.resolveProjectMeta(r.Context(), projectID, prefixes, teamFilter, caller, crToEffective)
+	matches, err := h.resolveProjectMeta(r.Context(), projectID, prefixes, teamFilter, projectReadResolutionCaller(caller), crToEffective)
 	if err != nil {
 		writeProjectStorageError(w, err, http.StatusInternalServerError, "get task artifact: "+err.Error())
 		return
 	}
 	meta, team, ok := h.resolveSingleProject(w, matches)
 	if !ok {
-		return
-	}
-	// hide project existence from scoped callers who do not own this
-	// project (L2 / team leader). Same 404 semantics as GetProjectWorkflow.
-	if err := h.checkProjectAccess(caller, team, crToEffective); err != nil {
-		if _, ok := err.(*accessDeniedError); ok {
-			httputil.WriteError(w, http.StatusNotFound, "project not found")
-			return
-		}
-		httputil.WriteError(w, http.StatusForbidden, err.Error())
 		return
 	}
 
@@ -2534,7 +2664,11 @@ func (h *ProjectHandler) PutProjectRoom(w http.ResponseWriter, r *http.Request) 
 		// the admin can read it. A read failure is not a rejection (older rooms
 		// may predate room.meta); a known runtime kind is.
 		if h.matrix != nil {
-			if meta, merr := h.matrix.GetRoomState(r.Context(), strings.TrimSpace(input.RoomID), "room.meta", "", ""); merr == nil && meta != nil {
+			token := ""
+			if caller != nil && (caller.Role == authpkg.RoleHuman || caller.Role == authpkg.RoleAdmin) {
+				token = requestMatrixAccessToken(r)
+			}
+			if meta, merr := h.matrix.GetRoomState(r.Context(), strings.TrimSpace(input.RoomID), "room.meta", "", token); merr == nil && meta != nil {
 				if actual := strings.TrimSpace(coordinationString(meta, "roomKind")); actual != "" && actual != expected {
 					httputil.WriteError(w, http.StatusConflict, "room.meta roomKind="+actual+" cannot be bound as "+expected)
 					return
@@ -2553,6 +2687,17 @@ func (h *ProjectHandler) PutProjectRoom(w http.ResponseWriter, r *http.Request) 
 	w.Header().Set("X-Workflow-Source", "service")
 	w.WriteHeader(status)
 	_, _ = w.Write(respBody)
+}
+
+// requestMatrixAccessToken returns the Matrix bearer token supplied by the
+// caller, or "" for service-account callers whose bearer is not a Matrix
+// token. It is used only to read room.meta for the bind-time kind check.
+func requestMatrixAccessToken(r *http.Request) string {
+	auth := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(auth) > 7 && strings.EqualFold(auth[:7], "bearer ") {
+		return strings.TrimSpace(auth[7:])
+	}
+	return ""
 }
 
 // DeleteProjectRoom removes one room binding of the project (SPEC-PROJECT-
@@ -2789,28 +2934,22 @@ func (h *ProjectHandler) GetProjectSpawns(w http.ResponseWriter, r *http.Request
 	}
 	caller := authpkg.CallerFromContext(r.Context())
 	teamFilter := r.URL.Query().Get("team")
+	if !h.authorizeProjectRead(w, r, caller, projectID) {
+		return
+	}
 
 	prefixes, crToEffective, err := h.teamProjectPrefixes(r.Context())
 	if err != nil {
 		writeK8sError(w, "get project spawns: resolve prefixes", err)
 		return
 	}
-	matches, err := h.resolveProjectMeta(r.Context(), projectID, prefixes, teamFilter, caller, crToEffective)
+	matches, err := h.resolveProjectMeta(r.Context(), projectID, prefixes, teamFilter, projectReadResolutionCaller(caller), crToEffective)
 	if err != nil {
 		writeProjectStorageError(w, err, http.StatusInternalServerError, "get project spawns: "+err.Error())
 		return
 	}
 	meta, team, ok := h.resolveSingleProject(w, matches)
 	if !ok {
-		return
-	}
-	// hide existence from scoped callers who do not own this project.
-	if err := h.checkProjectAccess(caller, team, crToEffective); err != nil {
-		if _, ok := err.(*accessDeniedError); ok {
-			httputil.WriteError(w, http.StatusNotFound, "project not found")
-			return
-		}
-		httputil.WriteError(w, http.StatusForbidden, err.Error())
 		return
 	}
 
@@ -3027,28 +3166,22 @@ func (h *ProjectHandler) GetProjectSpawnMessages(w http.ResponseWriter, r *http.
 	}
 	caller := authpkg.CallerFromContext(r.Context())
 	teamFilter := r.URL.Query().Get("team")
+	if !h.authorizeProjectRead(w, r, caller, projectID) {
+		return
+	}
 
 	prefixes, crToEffective, err := h.teamProjectPrefixes(r.Context())
 	if err != nil {
 		writeK8sError(w, "get spawn messages: resolve prefixes", err)
 		return
 	}
-	matches, err := h.resolveProjectMeta(r.Context(), projectID, prefixes, teamFilter, caller, crToEffective)
+	matches, err := h.resolveProjectMeta(r.Context(), projectID, prefixes, teamFilter, projectReadResolutionCaller(caller), crToEffective)
 	if err != nil {
 		writeProjectStorageError(w, err, http.StatusInternalServerError, "get spawn messages: "+err.Error())
 		return
 	}
 	meta, team, ok := h.resolveSingleProject(w, matches)
 	if !ok {
-		return
-	}
-	// hide existence from scoped callers who do not own this project.
-	if err := h.checkProjectAccess(caller, team, crToEffective); err != nil {
-		if _, ok := err.(*accessDeniedError); ok {
-			httputil.WriteError(w, http.StatusNotFound, "project not found")
-			return
-		}
-		httputil.WriteError(w, http.StatusForbidden, err.Error())
 		return
 	}
 
@@ -3152,6 +3285,30 @@ func (h *ProjectHandler) GetProjectHistory(w http.ResponseWriter, r *http.Reques
 	caller := authpkg.CallerFromContext(r.Context())
 	teamFilter := r.URL.Query().Get("team")
 
+	// Non-admin callers: the service history endpoint is itself the project
+	// ACL read gate and runs with the caller's real claims. Any failure
+	// (including a plain 404 or an unavailable service) hides the project, and
+	// the legacy OSS history directory is never consulted. This also avoids a
+	// duplicate project-read round trip for a handler that already uses the
+	// service ACL. RoleAdmin keeps its existing service-first fallback.
+	if projectReadGateApplies(caller) {
+		if h.taskForgeReader == nil {
+			httputil.WriteError(w, http.StatusNotFound, "project not found")
+			return
+		}
+		ctx := taskforge.WithClaims(r.Context(), taskForgeClaims(caller, r, h.taskForgeClaimsAudience))
+		svc, rerr := h.taskForgeReader.GetProjectHistory(ctx, projectID)
+		if rerr != nil {
+			httputil.WriteError(w, http.StatusNotFound, "project not found")
+			return
+		}
+		w.Header().Set("X-Project-History-Source", "service")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(svc)
+		return
+	}
+
 	prefixes, crToEffective, err := h.teamProjectPrefixes(r.Context())
 	if err != nil {
 		writeK8sError(w, "get project history: resolve prefixes", err)
@@ -3236,27 +3393,22 @@ func (h *ProjectHandler) GetProjectHistorySnapshot(w http.ResponseWriter, r *htt
 	}
 	caller := authpkg.CallerFromContext(r.Context())
 	teamFilter := r.URL.Query().Get("team")
+	if !h.authorizeProjectRead(w, r, caller, projectID) {
+		return
+	}
 
 	prefixes, crToEffective, err := h.teamProjectPrefixes(r.Context())
 	if err != nil {
 		writeK8sError(w, "get project history snapshot: resolve prefixes", err)
 		return
 	}
-	matches, err := h.resolveProjectMeta(r.Context(), projectID, prefixes, teamFilter, caller, crToEffective)
+	matches, err := h.resolveProjectMeta(r.Context(), projectID, prefixes, teamFilter, projectReadResolutionCaller(caller), crToEffective)
 	if err != nil {
 		writeProjectStorageError(w, err, http.StatusInternalServerError, "get project history snapshot: "+err.Error())
 		return
 	}
 	match, ok := h.resolveSingleProjectMatch(w, matches)
 	if !ok {
-		return
-	}
-	if err := h.checkProjectAccess(caller, match.team, crToEffective); err != nil {
-		if _, ok := err.(*accessDeniedError); ok {
-			httputil.WriteError(w, http.StatusNotFound, "project not found")
-			return
-		}
-		httputil.WriteError(w, http.StatusForbidden, err.Error())
 		return
 	}
 
@@ -3485,6 +3637,17 @@ func (h *ProjectHandler) GetProjectEvents(w http.ResponseWriter, r *http.Request
 	}
 	caller := authpkg.CallerFromContext(r.Context())
 	teamFilter := r.URL.Query().Get("team")
+	gated := projectReadGateApplies(caller)
+	kind := strings.TrimSpace(r.URL.Query().Get("kind"))
+	if gated && kind != "" {
+		// Non-default ledgers (control_action and any typo that will be
+		// rejected later) are local OSS metadata with no service event
+		// endpoint to gate them, so the service project read endpoint is the
+		// ACL check before resolving the legacy project.
+		if !h.authorizeProjectRead(w, r, caller, projectID) {
+			return
+		}
+	}
 
 	// L1 events cutover: service-first, 404-fallback-legacy (same
 	// shape as the L1 rooms cutover in GetProjectRooms). A
@@ -3499,8 +3662,7 @@ func (h *ProjectHandler) GetProjectEvents(w http.ResponseWriter, r *http.Request
 	if h.taskForgeReader == nil {
 		slog.Warn("D1 L1 events: taskForge reader is nil; serving legacy events", "project", projectID)
 	}
-	if h.taskForgeReader != nil && caller != nil &&
-		strings.TrimSpace(r.URL.Query().Get("kind")) == "" {
+	if h.taskForgeReader != nil && caller != nil && kind == "" {
 		slog.Info("D1 L1 events: service read attempt", "project", projectID, "role", caller.Role, "username", caller.Username, "humanLevel", caller.HumanPermissionLevel)
 		ctx := taskforge.WithClaims(r.Context(), taskForgeClaims(caller, r, h.taskForgeClaimsAudience))
 		svcLimit := projectEventsDefaultLimit
@@ -3522,11 +3684,22 @@ func (h *ProjectHandler) GetProjectEvents(w http.ResponseWriter, r *http.Request
 			_, _ = w.Write(svc)
 			return
 		}
+		if gated {
+			// Any non-2xx/404/403 is hidden for gated callers; the legacy OSS
+			// feed is team-scoped, not project-ACL-scoped, and must never be a
+			// fallback.
+			httputil.WriteError(w, http.StatusNotFound, "project not found")
+			return
+		}
 		if !serviceReadMayFallBack(rerr) {
 			slog.Warn("D1 L1 events: service read failed; failing closed", "project", projectID, "err", rerr)
 			writeServiceReadFailure(w, rerr, "project not found")
 			return
 		}
+	}
+	if gated && kind == "" {
+		httputil.WriteError(w, http.StatusNotFound, "project not found")
+		return
 	}
 
 	prefixes, crToEffective, err := h.teamProjectPrefixes(r.Context())
@@ -3534,21 +3707,13 @@ func (h *ProjectHandler) GetProjectEvents(w http.ResponseWriter, r *http.Request
 		writeK8sError(w, "get project events: resolve prefixes", err)
 		return
 	}
-	matches, err := h.resolveProjectMeta(r.Context(), projectID, prefixes, teamFilter, caller, crToEffective)
+	matches, err := h.resolveProjectMeta(r.Context(), projectID, prefixes, teamFilter, projectReadResolutionCaller(caller), crToEffective)
 	if err != nil {
 		writeProjectStorageError(w, err, http.StatusInternalServerError, "get project events: "+err.Error())
 		return
 	}
 	match, ok := h.resolveSingleProjectMatch(w, matches)
 	if !ok {
-		return
-	}
-	if err := h.checkProjectAccess(caller, match.team, crToEffective); err != nil {
-		if _, ok := err.(*accessDeniedError); ok {
-			httputil.WriteError(w, http.StatusNotFound, "project not found")
-			return
-		}
-		httputil.WriteError(w, http.StatusForbidden, err.Error())
 		return
 	}
 
@@ -3566,7 +3731,6 @@ func (h *ProjectHandler) GetProjectEvents(w http.ResponseWriter, r *http.Request
 	}
 	// kind selects the ledger family; anything but "" / "control_action"
 	// is rejected so a typo cannot silently filter the wrong ledger.
-	kind := strings.TrimSpace(r.URL.Query().Get("kind"))
 	switch kind {
 	case "", "control_action":
 	default:

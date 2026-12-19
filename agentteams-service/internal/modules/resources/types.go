@@ -34,12 +34,19 @@ var (
 // Worker is one res.workers row. Nullable columns map to the
 // zero value; timestamps are UTC.
 type Worker struct {
-	Name          string
-	WorkerName    string
-	TeamSlug      string
-	Model         string
-	ModelProvider string
-	SubagentModel string
+	Name       string
+	WorkerName string
+	// CreatedBy is the L2 human that created this worker; it is kept in
+	// resource_creators rather than res.workers (service-native quota).
+	CreatedBy string
+	TeamSlug  string
+	// MemberTeamSlug/MemberRole are populated by the handler from
+	// worker_memberships (R2-4b); they never come from the workers row.
+	MemberTeamSlug string
+	MemberRole     string
+	Model          string
+	ModelProvider  string
+	SubagentModel  string
 
 	LLMStreamFirstContentTimeout string
 	LLMStreamIdleTimeout         string
@@ -68,8 +75,11 @@ type Worker struct {
 	Resources     json.RawMessage
 	Env           map[string]string
 
-	ContainerManaged bool
-	DesiredState     string
+	ContainerManaged    bool
+	DesiredState        string
+	ApprovalMode        string
+	LlmHeartbeatEnabled *bool
+	IdleTimeout         string
 
 	ObservedPhase          string
 	ObservedContainerState string
@@ -81,6 +91,7 @@ type Worker struct {
 	LastRunAt              *time.Time
 	LastFinishAt           *time.Time
 	Message                string
+	SkillWarnings          []string
 
 	Generation int64
 	SpecHash   string
@@ -129,11 +140,23 @@ type Spec struct {
 	Resources     json.RawMessage
 	Env           map[string]string
 
-	ContainerManaged bool
-	DesiredState     string
+	ContainerManaged    bool
+	DesiredState        string
+	ApprovalMode        string
+	LlmHeartbeatEnabled *bool
+	IdleTimeout         string
 }
 
 // Spec projects the worker's configuration fields.
+// EffectiveTeam is the team the controller would report: the imported Team
+// membership wins over the (unused) workers.team_slug spec column.
+func (w *Worker) EffectiveTeam() string {
+	if w.MemberTeamSlug != "" {
+		return w.MemberTeamSlug
+	}
+	return w.TeamSlug
+}
+
 func (w *Worker) Spec() Spec {
 	return Spec{
 		WorkerName:    w.WorkerName,
@@ -168,8 +191,11 @@ func (w *Worker) Spec() Spec {
 		Resources:     w.Resources,
 		Env:           w.Env,
 
-		ContainerManaged: w.ContainerManaged,
-		DesiredState:     w.DesiredState,
+		ContainerManaged:    w.ContainerManaged,
+		DesiredState:        w.DesiredState,
+		ApprovalMode:        w.ApprovalMode,
+		LlmHeartbeatEnabled: w.LlmHeartbeatEnabled,
+		IdleTimeout:         w.IdleTimeout,
 	}
 }
 
@@ -177,11 +203,14 @@ func (w *Worker) Spec() Spec {
 // POST /internal/v1/workers/status. It never touches generation, spec_hash
 // or version.
 type Observed struct {
-	Phase            string
-	ContainerState   string
-	MatrixUserID     string
-	RoomID           string
-	Message          string
+	Phase          string
+	ContainerState string
+	MatrixUserID   string
+	RoomID         string
+	Message        string
+	// SkillWarnings is runtime-reported observed state (controller skill
+	// report); it is not part of the desired spec.
+	SkillWarnings    []string
 	LastActiveAt     *time.Time
 	AgentStatus      string
 	RunningTaskCount *int
@@ -243,8 +272,29 @@ type IdemRecord struct {
 	RequestHash string
 	Status      int
 	Body        []byte
-	CreatedAt   time.Time
-	ExpiresAt   time.Time
+	// Replayable reports whether Body is the complete first response and can
+	// be replayed byte-for-byte . When the first response exceeded the
+	// capture limit the store keeps no body; ResourceRef/ResponseHash then
+	// drive reference replay.
+	Replayable   bool
+	ResourceRef  string
+	ResponseHash string
+	CreatedAt    time.Time
+	ExpiresAt    time.Time
+}
+
+// IdemPut is the first response persisted for one Idempotency-Key .
+// Body may be empty when Replayable is false; ResourceRef and ResponseHash
+// then carry the reference-replay semantics for that key.
+type IdemPut struct {
+	RequestHash  string
+	WorkerName   string
+	Status       int
+	Body         []byte
+	Replayable   bool
+	ResourceRef  string
+	ResponseHash string
+	TTL          time.Duration
 }
 
 // IdemStore is the 24h idempotency-key store. Keys are scoped to the caller;
@@ -252,5 +302,5 @@ type IdemRecord struct {
 // the same key conflicts instead of replaying the first response.
 type IdemStore interface {
 	Get(ctx context.Context, principal, key string) (*IdemRecord, error)
-	Put(ctx context.Context, principal, key, requestHash, workerName string, status int, body []byte, ttl time.Duration) error
+	Put(ctx context.Context, principal, key string, p IdemPut) error
 }

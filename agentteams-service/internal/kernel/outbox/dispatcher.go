@@ -28,15 +28,25 @@ import (
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/adapter"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/config"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/opsqual"
 )
 
 const (
 	// eventProvision, eventUpdate and eventDeprovision are the frozen
 	// ops.outbox.event_type values.
-	eventProvision   = "provision"
-	eventUpdate      = "update"
-	eventSync        = "sync"
-	eventDeprovision = "deprovision"
+	eventProvision             = "provision"
+	eventUpdate                = "update"
+	eventSync                  = "sync"
+	eventDeprovision           = "deprovision"
+	eventWorkerPatch           = "worker_patch"
+	eventManagerProvision      = "manager_provision"
+	eventManagerDeprovision    = "manager_deprovision"
+	eventHumanProvision        = "human_provision"
+	eventHumanDeprovision      = "human_deprovision"
+	eventTeamProvision         = "team_provision"
+	eventTeamDeprovision       = "team_deprovision"
+	eventModelTableProvision   = "model_access_table_provision"
+	eventModelTableDeprovision = "model_access_table_deprovision"
 
 	// statusPending, statusPublished, statusFailed and statusDead are the
 	// frozen ops.outbox.status values.
@@ -54,7 +64,16 @@ const (
 // is the production implementation.
 type EventClient interface {
 	Provision(ctx context.Context, name string, generation int64, spec json.RawMessage, incarnation string) error
+	WorkerPatch(ctx context.Context, name string, generation int64, patch json.RawMessage, incarnation string) error
 	Deprovision(ctx context.Context, name string, generation int64, incarnation string) error
+	ManagerProvision(ctx context.Context, name string, generation int64, spec json.RawMessage, incarnation string) error
+	ManagerDeprovision(ctx context.Context, name string, generation int64, incarnation string) error
+	HumanProvision(ctx context.Context, name string, generation int64, spec json.RawMessage, incarnation string) error
+	HumanDeprovision(ctx context.Context, name string, generation int64, incarnation string) error
+	TeamProvision(ctx context.Context, name string, generation int64, spec json.RawMessage, incarnation string) error
+	TeamDeprovision(ctx context.Context, name string, generation int64, incarnation string) error
+	ModelAccessTableProvision(ctx context.Context, name string, generation int64, spec json.RawMessage, incarnation string) error
+	ModelAccessTableDeprovision(ctx context.Context, name string, generation int64, incarnation string) error
 }
 
 // Compile-time contract: the controller adapter satisfies EventClient.
@@ -129,14 +148,23 @@ const pendingColumns = "id, worker_name, generation, event_type, payload_json, a
 // selectPendingSQL fetches deliverable events in id order. next_attempt_at
 // NULL means "never attempted"; a future value is a backoff not yet due.
 // No FOR UPDATE SKIP LOCKED: seekdb 5.7 lacks it and R1 is single-instance
-// (see the package comment).
-const selectPendingSQL = "SELECT " + pendingColumns + " FROM ops.outbox WHERE status IN ('" + statusPending + "', '" + statusFailed + "') AND (next_attempt_at IS NULL OR next_attempt_at <= ?) ORDER BY id LIMIT ?"
+// (see the package comment). The schema qualifier follows the configured
+// OPS_DSN schema (opsqual), never a hardcoded literal.
+func selectPendingSQL() string {
+	return "SELECT " + pendingColumns + " FROM " + opsqual.Table("outbox") + " WHERE status IN ('" + statusPending + "', '" + statusFailed + "') AND (next_attempt_at IS NULL OR next_attempt_at <= ?) ORDER BY id LIMIT ?"
+}
 
-const (
-	markPublishedSQL = "UPDATE ops.outbox SET status = '" + statusPublished + "', attempts = attempts + 1, published_at = ?, updated_at = ? WHERE id = ?"
-	markFailedSQL    = "UPDATE ops.outbox SET status = '" + statusFailed + "', attempts = attempts + 1, next_attempt_at = ?, last_error = ?, updated_at = ? WHERE id = ?"
-	markDeadSQL      = "UPDATE ops.outbox SET status = '" + statusDead + "', attempts = attempts + 1, last_error = ?, updated_at = ? WHERE id = ?"
-)
+func markPublishedSQL() string {
+	return "UPDATE " + opsqual.Table("outbox") + " SET status = '" + statusPublished + "', attempts = attempts + 1, published_at = ?, updated_at = ? WHERE id = ?"
+}
+
+func markFailedSQL() string {
+	return "UPDATE " + opsqual.Table("outbox") + " SET status = '" + statusFailed + "', attempts = attempts + 1, next_attempt_at = ?, last_error = ?, updated_at = ? WHERE id = ?"
+}
+
+func markDeadSQL() string {
+	return "UPDATE " + opsqual.Table("outbox") + " SET status = '" + statusDead + "', attempts = attempts + 1, last_error = ?, updated_at = ? WHERE id = ?"
+}
 
 // maxLastError is the frozen ops.outbox.last_error width (VARCHAR(1024)).
 const maxLastError = 1024
@@ -153,7 +181,7 @@ func (d *Dispatcher) Tick(ctx context.Context) (int, error) {
 		return 0, errors.New("outbox: dispatcher has no event client")
 	}
 	now := d.now()
-	rows, err := d.DB.QueryContext(ctx, selectPendingSQL, now, int64(d.batch()))
+	rows, err := d.DB.QueryContext(ctx, selectPendingSQL(), now, int64(d.batch()))
 	if err != nil {
 		return 0, fmt.Errorf("outbox: select deliverable events: %w", err)
 	}
@@ -195,7 +223,9 @@ func (d *Dispatcher) Tick(ctx context.Context) (int, error) {
 // that is the only failure the caller must surface.
 func (d *Dispatcher) dispatch(ctx context.Context, ev pendingEvent, now time.Time) (bool, error) {
 	switch ev.eventType {
-	case eventProvision, eventUpdate, eventSync, eventDeprovision:
+	case eventProvision, eventUpdate, eventSync, eventWorkerPatch, eventDeprovision, eventManagerProvision, eventManagerDeprovision,
+		eventHumanProvision, eventHumanDeprovision, eventTeamProvision, eventTeamDeprovision,
+		eventModelTableProvision, eventModelTableDeprovision:
 	default:
 		// An unknown event type can never become deliverable: dead-letter it
 		// immediately instead of burning the retry budget.
@@ -215,7 +245,8 @@ func (d *Dispatcher) dispatch(ctx context.Context, ev pendingEvent, now time.Tim
 	}
 	// Deprovisioning a worker the controller no longer knows has already
 	// achieved the event's goal (idempotent delete).
-	if errors.Is(deliverErr, adapter.ErrNotFound) && ev.eventType == eventDeprovision {
+	if errors.Is(deliverErr, adapter.ErrNotFound) &&
+		(ev.eventType == eventDeprovision || ev.eventType == eventManagerDeprovision || ev.eventType == eventHumanDeprovision || ev.eventType == eventTeamDeprovision || ev.eventType == eventModelTableDeprovision) {
 		return true, d.markPublished(ctx, ev, now)
 	}
 
@@ -240,6 +271,7 @@ type payload struct {
 	Generation  int64           `json:"generation"`
 	Incarnation string          `json:"incarnation,omitempty"`
 	Spec        json.RawMessage `json:"spec,omitempty"`
+	Patch       json.RawMessage `json:"patch,omitempty"`
 }
 
 func decodePayload(raw []byte) (payload, error) {
@@ -255,19 +287,37 @@ func (d *Dispatcher) deliver(ctx context.Context, ev pendingEvent, p payload) er
 	switch ev.eventType {
 	case eventProvision, eventUpdate:
 		return d.Client.Provision(ctx, ev.workerName, ev.generation, p.Spec, p.Incarnation)
+	case eventWorkerPatch:
+		return d.Client.WorkerPatch(ctx, ev.workerName, ev.generation, p.Patch, p.Incarnation)
 	case eventSync:
 		// Generation/incarnation bookkeeping only: the controller already
 		// applied the proxied write, so no spec may be sent.
 		return d.Client.Provision(ctx, ev.workerName, ev.generation, nil, p.Incarnation)
 	case eventDeprovision:
 		return d.Client.Deprovision(ctx, ev.workerName, ev.generation, p.Incarnation)
+	case eventManagerProvision:
+		return d.Client.ManagerProvision(ctx, ev.workerName, ev.generation, p.Spec, p.Incarnation)
+	case eventManagerDeprovision:
+		return d.Client.ManagerDeprovision(ctx, ev.workerName, ev.generation, p.Incarnation)
+	case eventHumanProvision:
+		return d.Client.HumanProvision(ctx, ev.workerName, ev.generation, p.Spec, p.Incarnation)
+	case eventHumanDeprovision:
+		return d.Client.HumanDeprovision(ctx, ev.workerName, ev.generation, p.Incarnation)
+	case eventTeamProvision:
+		return d.Client.TeamProvision(ctx, ev.workerName, ev.generation, p.Spec, p.Incarnation)
+	case eventTeamDeprovision:
+		return d.Client.TeamDeprovision(ctx, ev.workerName, ev.generation, p.Incarnation)
+	case eventModelTableProvision:
+		return d.Client.ModelAccessTableProvision(ctx, ev.workerName, ev.generation, p.Spec, p.Incarnation)
+	case eventModelTableDeprovision:
+		return d.Client.ModelAccessTableDeprovision(ctx, ev.workerName, ev.generation, p.Incarnation)
 	default:
 		return fmt.Errorf("unknown event type %q", ev.eventType)
 	}
 }
 
 func (d *Dispatcher) markPublished(ctx context.Context, ev pendingEvent, now time.Time) error {
-	if _, err := d.DB.ExecContext(ctx, markPublishedSQL, now, now, ev.id); err != nil {
+	if _, err := d.DB.ExecContext(ctx, markPublishedSQL(), now, now, ev.id); err != nil {
 		return fmt.Errorf("outbox: mark event %d published: %w", ev.id, err)
 	}
 	return nil
@@ -275,14 +325,14 @@ func (d *Dispatcher) markPublished(ctx context.Context, ev pendingEvent, now tim
 
 func (d *Dispatcher) markFailed(ctx context.Context, ev pendingEvent, now time.Time, attempts int64, cause error) error {
 	next := now.Add(backoff(attempts))
-	if _, err := d.DB.ExecContext(ctx, markFailedSQL, next, truncateLastError(cause), now, ev.id); err != nil {
+	if _, err := d.DB.ExecContext(ctx, markFailedSQL(), next, truncateLastError(cause), now, ev.id); err != nil {
 		return fmt.Errorf("outbox: mark event %d failed: %w", ev.id, err)
 	}
 	return nil
 }
 
 func (d *Dispatcher) markDead(ctx context.Context, ev pendingEvent, now time.Time, cause error) error {
-	if _, err := d.DB.ExecContext(ctx, markDeadSQL, truncateLastError(cause), now, ev.id); err != nil {
+	if _, err := d.DB.ExecContext(ctx, markDeadSQL(), truncateLastError(cause), now, ev.id); err != nil {
 		return fmt.Errorf("outbox: mark event %d dead: %w", ev.id, err)
 	}
 	return nil
@@ -325,8 +375,6 @@ func truncateLastError(err error) string {
 	}
 	return string(runes[:maxLastError])
 }
-
-// --- configured defaults ---
 
 func (d *Dispatcher) interval() time.Duration {
 	if d.Interval > 0 {

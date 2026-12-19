@@ -74,6 +74,24 @@ func get(t *testing.T, url, token string) (int, string) {
 	return resp.StatusCode, string(b)
 }
 
+// dsnSchema extracts the database name from a MySQL DSN
+// (user:pass@tcp(host:port)/dbname?params). An empty or missing name
+// falls back to "ops", the historical default schema.
+func dsnSchema(dsn string) string {
+	slash := strings.Index(dsn, "/")
+	if slash < 0 {
+		return "ops"
+	}
+	rest := dsn[slash+1:]
+	if q := strings.IndexByte(rest, '?'); q >= 0 {
+		rest = rest[:q]
+	}
+	if rest == "" {
+		return "ops"
+	}
+	return rest
+}
+
 func TestServiceBinaryEndToEnd(t *testing.T) {
 	resDSN, opsDSN := os.Getenv("AGENTTEAMS_TEST_RES_DSN"), os.Getenv("AGENTTEAMS_TEST_OPS_DSN")
 	if resDSN == "" || opsDSN == "" {
@@ -94,6 +112,65 @@ func TestServiceBinaryEndToEnd(t *testing.T) {
 			_, _ = w.Write([]byte("{}"))
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/execution"):
 			_ = json.NewEncoder(w).Encode(map[string]any{"name": "e2e-w1", "generation": 1, "phase": "Running"})
+		case strings.HasPrefix(r.URL.Path, "/api/v1/humans"):
+			name := "e2e-human"
+			if r.Method == http.MethodPost {
+				var req struct {
+					Name string `json:"name"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				if req.Name != "" {
+					name = req.Name
+				}
+			} else if r.Method == http.MethodPut {
+				name = strings.TrimPrefix(r.URL.Path, "/api/v1/humans/")
+			}
+			switch r.Method {
+			case http.MethodPost, http.MethodPut:
+				w.Header().Set("Content-Type", "application/json")
+				if r.Method == http.MethodPost {
+					w.WriteHeader(http.StatusCreated)
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"name": name, "displayName": "E2E Human", "phase": "Active",
+					"permissionLevel": 2, "initialPassword": "one-shot",
+				})
+			case http.MethodDelete:
+				w.WriteHeader(http.StatusNoContent)
+			default:
+				http.NotFound(w, r)
+			}
+		case strings.HasPrefix(r.URL.Path, "/api/v1/teams"):
+			// R2-5a: the service proxies team writes and mirrors the
+			// controller response into res.teams.
+			name := "e2e-team"
+			if r.Method == http.MethodPost {
+				var req struct {
+					Name string `json:"name"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				if req.Name != "" {
+					name = req.Name
+				}
+			} else if r.Method == http.MethodPut {
+				name = strings.TrimPrefix(r.URL.Path, "/api/v1/teams/")
+			}
+			switch r.Method {
+			case http.MethodPost, http.MethodPut:
+				w.Header().Set("Content-Type", "application/json")
+				if r.Method == http.MethodPost {
+					w.WriteHeader(http.StatusCreated)
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"name": name, "teamName": "E2E Team", "phase": "Active",
+					"workerMembers": nil, "leaderName": "",
+					"leaderReady": false, "readyWorkers": 0, "totalWorkers": 0,
+				})
+			case http.MethodDelete:
+				w.WriteHeader(http.StatusNoContent)
+			default:
+				http.NotFound(w, r)
+			}
 		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/workers/"):
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(putResponseBody))
@@ -111,7 +188,11 @@ func TestServiceBinaryEndToEnd(t *testing.T) {
 		t.Fatalf("open res: %v", err)
 	}
 	defer db.Close()
-	for _, stmt := range []string{"DELETE FROM workers", "DELETE FROM ops.outbox", "DELETE FROM ops.audit_events", "DELETE FROM ops.idempotency_keys"} {
+	// The service writes ops-schema rows through opsqual, i.e. into the
+	// schema named by the OPS DSN (which may be a fresh disposable schema,
+	// not necessarily "ops"). Reference the same schema from the test.
+	opsSchema := dsnSchema(opsDSN)
+	for _, stmt := range []string{"DELETE FROM human_workers", "DELETE FROM human_teams", "DELETE FROM human_deletions", "DELETE FROM humans", "DELETE FROM worker_memberships", "DELETE FROM team_deletions", "DELETE FROM team_projections", "DELETE FROM teams", "DELETE FROM workers", "DELETE FROM " + opsSchema + ".outbox", "DELETE FROM " + opsSchema + ".audit_events", "DELETE FROM " + opsSchema + ".idempotency_keys"} {
 		if _, err := db.Exec(stmt); err != nil {
 			// A fresh CI MySQL service has an empty res schema; the service
 			// binary creates these tables during its migration. Only a real
@@ -141,6 +222,7 @@ func TestServiceBinaryEndToEnd(t *testing.T) {
 		"AGENTTEAMS_SERVICE_RES_DSN="+resDSN,
 		"AGENTTEAMS_SERVICE_OPS_DSN="+opsDSN,
 		"AGENTTEAMS_SERVICE_CONTROLLER_URL="+controller.URL,
+		"AGENTTEAMS_SERVICE_READ_THROUGH=false",
 		"AGENTTEAMS_SERVICE_INTERNAL_TOKEN=test-internal",
 		"AGENTTEAMS_SERVICE_LOG_LEVEL=error",
 		"AGENTTEAMS_SERVICE_OUTBOX_INTERVAL=100ms",
@@ -237,11 +319,92 @@ func TestServiceBinaryEndToEnd(t *testing.T) {
 		t.Fatalf("list = %d %s", code, body)
 	}
 
+	// --- teams read-only routes (R2-2) ------------------------------
+	code, body = get(t, base+"/api/v1/teams", "public-token")
+	if code != http.StatusOK || !strings.Contains(body, `"teams":[]`) || !strings.Contains(body, `"total":0`) {
+		t.Fatalf("teams list = %d %s", code, body)
+	}
+	code, body = get(t, base+"/api/v1/teams/missing", "public-token")
+	if code != http.StatusNotFound || !strings.Contains(body, "not_found") {
+		t.Fatalf("teams get missing = %d %s", code, body)
+	}
+
+	// R2-5a write-through: POST/PUT/DELETE proxy to the controller, then
+	// mirror the response into res.teams so the reads agree.
+	req, _ = http.NewRequest(http.MethodPost, base+"/api/v1/teams", strings.NewReader(`{"name":"e2e-team","teamName":"E2E Team"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer public-token")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("team create = %v %v", resp, err)
+	}
+	resp.Body.Close()
+	code, body = get(t, base+"/api/v1/teams/e2e-team", "public-token")
+	if code != http.StatusOK || !strings.Contains(body, `"teamName":"E2E Team"`) {
+		t.Fatalf("team get after create = %d %s", code, body)
+	}
+	code, body = get(t, base+"/api/v1/teams", "public-token")
+	if code != http.StatusOK || !strings.Contains(body, `"total":1`) {
+		t.Fatalf("team list after create = %d %s", code, body)
+	}
+
+	req, _ = http.NewRequest(http.MethodDelete, base+"/api/v1/teams/e2e-team", nil)
+	req.Header.Set("Authorization", "Bearer public-token")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("team delete = %v %v", resp, err)
+	}
+	resp.Body.Close()
+	code, _ = get(t, base+"/api/v1/teams/e2e-team", "public-token")
+	if code != http.StatusNotFound {
+		t.Fatalf("team get after delete = %d, want 404", code)
+	}
+
+	// R2-4d Human read routes (empty projection in this test).
+	code, body = get(t, base+"/api/v1/humans", "public-token")
+	if code != http.StatusOK || !strings.Contains(body, `"humans":[]`) || !strings.Contains(body, `"total":0`) {
+		t.Fatalf("humans list = %d %s", code, body)
+	}
+	code, body = get(t, base+"/api/v1/humans/missing", "public-token")
+	if code != http.StatusNotFound || !strings.Contains(body, "not_found") {
+		t.Fatalf("humans get missing = %d %s", code, body)
+	}
+
+	// R2-5a humans write-through: create, detail keeps initialPassword, list
+	// omits it, delete hides the row.
+	req, _ = http.NewRequest(http.MethodPost, base+"/api/v1/humans", strings.NewReader(`{"name":"e2e-human","displayName":"E2E Human","permissionLevel":2}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer public-token")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("human create = %v %v", resp, err)
+	}
+	resp.Body.Close()
+	code, body = get(t, base+"/api/v1/humans/e2e-human", "public-token")
+	if code != http.StatusOK || !strings.Contains(body, `"initialPassword":"one-shot"`) {
+		t.Fatalf("human get after create = %d %s", code, body)
+	}
+	code, body = get(t, base+"/api/v1/humans", "public-token")
+	if code != http.StatusOK || !strings.Contains(body, "e2e-human") || strings.Contains(body, "initialPassword") {
+		t.Fatalf("human list after create = %d %s", code, body)
+	}
+	req, _ = http.NewRequest(http.MethodDelete, base+"/api/v1/humans/e2e-human", nil)
+	req.Header.Set("Authorization", "Bearer public-token")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("human delete = %v %v", resp, err)
+	}
+	resp.Body.Close()
+	code, _ = get(t, base+"/api/v1/humans/e2e-human", "public-token")
+	if code != http.StatusNotFound {
+		t.Fatalf("human get after delete = %d, want 404", code)
+	}
+
 	// --- outbox dispatcher delivered provision -----------------------
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		var status string
-		err := db.QueryRow("SELECT status FROM ops.outbox WHERE worker_name='e2e-w1' AND event_type='provision'").Scan(&status)
+		err := db.QueryRow("SELECT status FROM " + opsSchema + ".outbox WHERE worker_name='e2e-w1' AND event_type='provision'").Scan(&status)
 		if err == nil && status == "published" {
 			break
 		}

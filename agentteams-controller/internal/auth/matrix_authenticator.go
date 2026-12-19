@@ -161,6 +161,10 @@ func (a *MatrixTokenAuthenticator) resolveHuman(ctx context.Context, userID stri
 				Username:             h.Name,
 				Teams:                teams,
 				Capabilities:         caps,
+				CanCreateTeams:       h.Spec.CanCreateTeams,
+				MaxTeams:             h.Spec.MaxTeams,
+				CanCreateWorkers:     h.Spec.CanCreateWorkers,
+				MaxWorkers:           h.Spec.MaxWorkers,
 			}, nil
 		case 3:
 			// L3 (worker-scoped, #1220 §2/Q2): read-only access to exactly

@@ -129,6 +129,8 @@ func registerInternalRoutes(mux *http.ServeMux, deps ServerDeps, project *Projec
 		mux.Handle("POST /internal/v1/workers/{name}/deprovision", api.guard(http.HandlerFunc(api.deprovision)))
 		mux.Handle("POST /internal/v1/managers/{name}/provision", api.guard(http.HandlerFunc(api.managerProvision)))
 		mux.Handle("POST /internal/v1/managers/{name}/deprovision", api.guard(http.HandlerFunc(api.managerDeprovision)))
+		mux.Handle("POST /internal/v1/humans/{name}/provision", api.guard(http.HandlerFunc(api.humanProvision)))
+		mux.Handle("POST /internal/v1/humans/{name}/deprovision", api.guard(http.HandlerFunc(api.humanDeprovision)))
 		mux.Handle("GET /internal/v1/workers/{name}/execution", api.guard(http.HandlerFunc(api.execution)))
 		mux.Handle("GET /internal/v1/resources/export", api.guard(http.HandlerFunc(api.exportResources)))
 		// TaskForge pass-through (P0 foundation): the whole subtree rides the
@@ -531,6 +533,132 @@ func (a *internalAPI) managerProvision(w http.ResponseWriter, r *http.Request) {
 			writeK8sError(w, "provision manager: update", err)
 			return
 		}
+	}
+	httputil.WriteJSON(w, http.StatusOK, map[string]any{})
+}
+
+// humanProvision creates or updates a Human CR from the service-owned spec.
+// Identity/status remain controller-owned; the service owns the mutable spec.
+func (a *internalAPI) humanProvision(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if name == "" {
+		httputil.WriteError(w, http.StatusBadRequest, "human name is required")
+		return
+	}
+	var body struct {
+		Name        string          `json:"name"`
+		Generation  int64           `json:"generation"`
+		Incarnation string          `json:"incarnation"`
+		Spec        json.RawMessage `json:"spec"`
+	}
+	if !decodeInternal(w, r, &body) {
+		return
+	}
+	if body.Name != "" && body.Name != name {
+		httputil.WriteError(w, http.StatusBadRequest, "name in body does not match the path")
+		return
+	}
+	if body.Generation <= 0 {
+		httputil.WriteError(w, http.StatusBadRequest, "generation must be positive")
+		return
+	}
+	if len(body.Spec) == 0 {
+		httputil.WriteError(w, http.StatusBadRequest, "spec is required")
+		return
+	}
+	var spec v1beta1.HumanSpec
+	if err := json.Unmarshal(body.Spec, &spec); err != nil {
+		httputil.WriteError(w, http.StatusBadRequest, "invalid spec: "+err.Error())
+		return
+	}
+	ctx := r.Context()
+	key := types.NamespacedName{Namespace: a.namespace, Name: name}
+	var existing v1beta1.Human
+	err := a.client.Get(ctx, key, &existing)
+	switch {
+	case apierrors.IsNotFound(err):
+		human := &v1beta1.Human{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      name,
+				Namespace: a.namespace,
+				Annotations: map[string]string{
+					provisionGenerationAnnotation:  strconv.FormatInt(body.Generation, 10),
+					provisionIncarnationAnnotation: body.Incarnation,
+				},
+			},
+			Spec: spec,
+		}
+		a.stamp(&human.ObjectMeta)
+		if err := a.client.Create(ctx, human); err != nil {
+			writeK8sError(w, "provision human", err)
+			return
+		}
+	case err != nil:
+		writeK8sError(w, "provision human: get", err)
+		return
+	default:
+		applied := appliedProvision(existing.Annotations)
+		if applied.incarnation == body.Incarnation && applied.generation >= body.Generation {
+			httputil.WriteJSON(w, http.StatusOK, map[string]any{})
+			return
+		}
+		existing.Spec = spec
+		if existing.Annotations == nil {
+			existing.Annotations = map[string]string{}
+		}
+		existing.Annotations[provisionGenerationAnnotation] = strconv.FormatInt(body.Generation, 10)
+		existing.Annotations[provisionIncarnationAnnotation] = body.Incarnation
+		a.stamp(&existing.ObjectMeta)
+		if err := a.client.Update(ctx, &existing); err != nil {
+			writeK8sError(w, "provision human: update", err)
+			return
+		}
+	}
+	httputil.WriteJSON(w, http.StatusOK, map[string]any{})
+}
+
+// humanDeprovision deletes the Human CR; stale incarnation events never
+// delete a newer human life.
+func (a *internalAPI) humanDeprovision(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if name == "" {
+		httputil.WriteError(w, http.StatusBadRequest, "human name is required")
+		return
+	}
+	var body struct {
+		Name        string `json:"name"`
+		Generation  int64  `json:"generation"`
+		Incarnation string `json:"incarnation"`
+	}
+	if r.ContentLength != 0 {
+		if !decodeInternal(w, r, &body) {
+			return
+		}
+	}
+	if body.Name != "" && body.Name != name {
+		httputil.WriteError(w, http.StatusBadRequest, "name in body does not match the path")
+		return
+	}
+	ctx := r.Context()
+	key := types.NamespacedName{Namespace: a.namespace, Name: name}
+	var human v1beta1.Human
+	err := a.client.Get(ctx, key, &human)
+	if apierrors.IsNotFound(err) {
+		httputil.WriteJSON(w, http.StatusOK, map[string]any{})
+		return
+	}
+	if err != nil {
+		writeK8sError(w, "deprovision human: get", err)
+		return
+	}
+	if applied := appliedProvision(human.Annotations); body.Incarnation != "" &&
+		applied.incarnation != "" && applied.incarnation != body.Incarnation {
+		httputil.WriteJSON(w, http.StatusOK, map[string]any{})
+		return
+	}
+	if err := a.client.Delete(ctx, &human); err != nil && !apierrors.IsNotFound(err) {
+		writeK8sError(w, "deprovision human: delete", err)
+		return
 	}
 	httputil.WriteJSON(w, http.StatusOK, map[string]any{})
 }

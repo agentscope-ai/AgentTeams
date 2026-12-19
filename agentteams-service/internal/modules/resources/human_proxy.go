@@ -173,6 +173,28 @@ func (s *SQLStore) UpsertHumanFromResponse(ctx context.Context, resp HumanRespon
 		if mergeErr != nil {
 			return fmt.Errorf("resources: merge human %q: %w", resp.Name, mergeErr)
 		}
+		// A service-native Human owns spec + metadata. The controller response
+		// is only a status refresh; preserve the service row's spec/annotations
+		// so a stale read-through cannot undo a native write.
+		if existingGen, _ := humanGeneration(existing.Document); existingGen > 0 {
+			var mergedMap, existingMap map[string]json.RawMessage
+			if err := json.Unmarshal(merged, &mergedMap); err != nil {
+				return fmt.Errorf("resources: decode merged human %q: %w", resp.Name, err)
+			}
+			if err := json.Unmarshal(existing.Document, &existingMap); err != nil {
+				return fmt.Errorf("resources: decode existing human %q: %w", resp.Name, err)
+			}
+			if rawSpec, ok := existingMap["spec"]; ok {
+				mergedMap["spec"] = rawSpec
+			}
+			if meta, ok := existingMap["metadata"]; ok {
+				mergedMap["metadata"] = meta
+			}
+			merged, err = json.Marshal(mergedMap)
+			if err != nil {
+				return fmt.Errorf("resources: encode merged human %q: %w", resp.Name, err)
+			}
+		}
 		raw = merged
 	}
 	_, err = s.importHuman(ctx, raw, s.now())

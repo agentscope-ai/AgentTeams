@@ -1,0 +1,136 @@
+package resources
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+type fakeManagerWriter struct {
+	upserts []ManagerResponse
+	deletes []string
+	err     error
+}
+
+func (f *fakeManagerWriter) UpsertManagerFromResponse(_ context.Context, resp ManagerResponse) error {
+	f.upserts = append(f.upserts, resp)
+	return f.err
+}
+
+func (f *fakeManagerWriter) MarkManagerDeleted(_ context.Context, name string) error {
+	f.deletes = append(f.deletes, name)
+	return f.err
+}
+
+func TestManagerProxyPassthroughAndWriteThrough(t *testing.T) {
+	resp := ManagerResponse{Name: "manager", Model: "model-m", Runtime: "qwenpaw", Phase: "Running", State: "Running"}
+	body, _ := json.Marshal(resp)
+	controller := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/managers":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write(append(body, '\n'))
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/managers/manager":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(body)
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/managers/manager":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer controller.Close()
+
+	writer := &fakeManagerWriter{}
+	proxy := &ManagerProxy{Store: writer, ControllerURL: controller.URL}
+
+	t.Run("create", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/managers", strings.NewReader(`{"name":"manager","model":"model-m"}`))
+		rec := httptest.NewRecorder()
+		proxy.CreateHTTP().ServeHTTP(rec, req)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("status = %d %s", rec.Code, rec.Body.String())
+		}
+		if rec.Body.String() != string(body)+"\n" {
+			t.Fatalf("body = %q, want controller bytes", rec.Body.String())
+		}
+		if len(writer.upserts) != 1 || writer.upserts[0].Name != "manager" {
+			t.Fatalf("upserts = %+v", writer.upserts)
+		}
+	})
+
+	t.Run("update", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/managers/manager", strings.NewReader("{}"))
+		req.SetPathValue("name", "manager")
+		rec := httptest.NewRecorder()
+		proxy.UpdateHTTP().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || rec.Body.String() != string(body) {
+			t.Fatalf("update = %d %q", rec.Code, rec.Body.String())
+		}
+		if len(writer.upserts) != 2 {
+			t.Fatalf("upserts = %d, want 2", len(writer.upserts))
+		}
+	})
+
+	t.Run("delete", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/managers/manager", nil)
+		req.SetPathValue("name", "manager")
+		rec := httptest.NewRecorder()
+		proxy.DeleteHTTP().ServeHTTP(rec, req)
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("delete = %d", rec.Code)
+		}
+		if len(writer.deletes) != 1 || writer.deletes[0] != "manager" {
+			t.Fatalf("deletes = %+v", writer.deletes)
+		}
+	})
+}
+
+func TestManagerProxyErrorsDoNotWriteThrough(t *testing.T) {
+	controller := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"error":"forbidden"}`, http.StatusForbidden)
+	}))
+	defer controller.Close()
+
+	writer := &fakeManagerWriter{}
+	proxy := &ManagerProxy{Store: writer, ControllerURL: controller.URL}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/managers", strings.NewReader("{}"))
+	rec := httptest.NewRecorder()
+	proxy.CreateHTTP().ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden || rec.Body.String() != `{"error":"forbidden"}`+"\n" {
+		t.Fatalf("error passthrough = %d %q", rec.Code, rec.Body.String())
+	}
+	if len(writer.upserts) != 0 {
+		t.Fatalf("write-through on error: %+v", writer.upserts)
+	}
+}
+
+func TestManagerProxyUnavailable(t *testing.T) {
+	writer := &fakeManagerWriter{}
+	proxy := &ManagerProxy{Store: writer, ControllerURL: "http://127.0.0.1:1"}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/managers", strings.NewReader("{}"))
+	rec := httptest.NewRecorder()
+	proxy.CreateHTTP().ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "upstream_unavailable") {
+		t.Fatalf("unavailable = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestManagerDocumentFromResponse(t *testing.T) {
+	state := "Sleeping"
+	doc := managerDocumentFromResponse(ManagerResponse{
+		Name: "manager", Model: "m2", ModelProvider: "provider", Runtime: "qwenpaw",
+		State: state, Env: map[string]string{"FOO": "bar"}, Phase: "Running",
+		MatrixUserID: "@mgr:example", RoomID: "!dm:example", WelcomeSent: true,
+	})
+	if doc.Metadata.Name != "manager" || doc.Spec.Model != "m2" || doc.Spec.ModelProvider != "provider" ||
+		doc.Spec.Runtime != "qwenpaw" || doc.Spec.State == nil || *doc.Spec.State != state ||
+		doc.Spec.Env["FOO"] != "bar" || doc.Status.Phase != "Running" ||
+		doc.Status.MatrixUserID != "@mgr:example" || doc.Status.RoomID != "!dm:example" || !doc.Status.WelcomeSent {
+		t.Fatalf("manager document = %+v", doc)
+	}
+}

@@ -1180,6 +1180,20 @@ func (h *ResourceHandler) CreateHuman(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, http.StatusBadRequest, "maxTeams and maxWorkers must be non-negative")
 		return
 	}
+	if req.WorkspaceQuotaBytes != nil && *req.WorkspaceQuotaBytes < 0 {
+		httputil.WriteError(w, http.StatusBadRequest, "workspaceQuotaBytes must be non-negative")
+		return
+	}
+	if req.WorkspaceFileAccess != "" && req.WorkspaceFileAccess != "read" && req.WorkspaceFileAccess != "readwrite" {
+		httputil.WriteError(w, http.StatusBadRequest, "workspaceFileAccess must be read or readwrite")
+		return
+	}
+	if req.WorkspaceAccess != nil {
+		if err := validateHumanWorkspaceAccess(req.WorkspaceAccess); err != nil {
+			httputil.WriteError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
 	if req.ModelAccess != nil {
 		if err := h.validateModelAccess(r.Context(), req.ModelAccess); err != nil {
 			if errors.Is(err, errDanglingReference) || errors.Is(err, errInvalidModelAccess) {
@@ -1197,17 +1211,20 @@ func (h *ResourceHandler) CreateHuman(w http.ResponseWriter, r *http.Request) {
 			Namespace: h.namespace,
 		},
 		Spec: v1beta1.HumanSpec{
-			DisplayName:       req.DisplayName,
-			Email:             req.Email,
-			PermissionLevel:   req.PermissionLevel,
-			AccessibleTeams:   req.AccessibleTeams,
-			AccessibleWorkers: req.AccessibleWorkers,
-			Note:              req.Note,
-			ModelAccess:       req.ModelAccess,
-			CanCreateTeams:    req.CanCreateTeams,
-			MaxTeams:          req.MaxTeams,
-			CanCreateWorkers:  req.CanCreateWorkers,
-			MaxWorkers:        req.MaxWorkers,
+			DisplayName:         req.DisplayName,
+			Email:               req.Email,
+			PermissionLevel:     req.PermissionLevel,
+			AccessibleTeams:     req.AccessibleTeams,
+			AccessibleWorkers:   req.AccessibleWorkers,
+			Note:                req.Note,
+			ModelAccess:         req.ModelAccess,
+			CanCreateTeams:      req.CanCreateTeams,
+			MaxTeams:            req.MaxTeams,
+			CanCreateWorkers:    req.CanCreateWorkers,
+			MaxWorkers:          req.MaxWorkers,
+			WorkspaceQuotaBytes: req.WorkspaceQuotaBytes,
+			WorkspaceFileAccess: req.WorkspaceFileAccess,
+			WorkspaceAccess:     req.WorkspaceAccess,
 		},
 	}
 
@@ -1279,6 +1296,15 @@ func (h *ResourceHandler) UpdateHuman(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.MaxWorkers != nil && *req.MaxWorkers < 0 {
 			httputil.WriteError(w, http.StatusBadRequest, "maxWorkers must be non-negative")
+			return
+		}
+		if req.WorkspaceQuotaBytes != nil && *req.WorkspaceQuotaBytes < 0 {
+			httputil.WriteError(w, http.StatusBadRequest, "workspaceQuotaBytes must be non-negative")
+			return
+		}
+		if req.WorkspaceFileAccess != nil && *req.WorkspaceFileAccess != "" &&
+			*req.WorkspaceFileAccess != "read" && *req.WorkspaceFileAccess != "readwrite" {
+			httputil.WriteError(w, http.StatusBadRequest, "workspaceFileAccess must be read or readwrite")
 			return
 		}
 		if err := h.validateHumanReferences(ctx, req.AccessibleTeams, req.AccessibleWorkers); err != nil {
@@ -1360,6 +1386,12 @@ func (h *ResourceHandler) UpdateHuman(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.MaxWorkers != nil {
 			human.Spec.MaxWorkers = *req.MaxWorkers
+		}
+		if req.WorkspaceQuotaBytes != nil {
+			human.Spec.WorkspaceQuotaBytes = req.WorkspaceQuotaBytes
+		}
+		if req.WorkspaceFileAccess != nil {
+			human.Spec.WorkspaceFileAccess = *req.WorkspaceFileAccess
 		}
 
 		if err := h.client.Update(ctx, &human); err != nil {
@@ -2298,25 +2330,28 @@ func managerToResponse(m *v1beta1.Manager) ManagerResponse {
 
 func humanToResponse(h *v1beta1.Human) HumanResponse {
 	resp := HumanResponse{
-		SystemAdmin:       h.Labels[v1beta1.LabelSystemAdmin] == "true",
-		Name:              h.Name,
-		Phase:             h.Status.Phase,
-		DisplayName:       h.Spec.DisplayName,
-		Email:             h.Spec.Email,
-		PermissionLevel:   h.Spec.PermissionLevel,
-		AccessibleTeams:   h.Spec.AccessibleTeams,
-		AccessibleWorkers: h.Spec.AccessibleWorkers,
-		Capabilities:      h.Spec.Capabilities,
-		Note:              h.Spec.Note,
-		MatrixUserID:      h.Status.MatrixUserID,
-		InitialPassword:   h.Status.InitialPassword,
-		Rooms:             h.Status.Rooms,
-		Message:           h.Status.Message,
-		ModelAccess:       h.Spec.ModelAccess,
-		CanCreateTeams:    h.Spec.CanCreateTeams,
-		MaxTeams:          h.Spec.MaxTeams,
-		CanCreateWorkers:  h.Spec.CanCreateWorkers,
-		MaxWorkers:        h.Spec.MaxWorkers,
+		SystemAdmin:         h.Labels[v1beta1.LabelSystemAdmin] == "true",
+		Name:                h.Name,
+		Phase:               h.Status.Phase,
+		DisplayName:         h.Spec.DisplayName,
+		Email:               h.Spec.Email,
+		PermissionLevel:     h.Spec.PermissionLevel,
+		AccessibleTeams:     h.Spec.AccessibleTeams,
+		AccessibleWorkers:   h.Spec.AccessibleWorkers,
+		Capabilities:        h.Spec.Capabilities,
+		Note:                h.Spec.Note,
+		MatrixUserID:        h.Status.MatrixUserID,
+		InitialPassword:     h.Status.InitialPassword,
+		Rooms:               h.Status.Rooms,
+		Message:             h.Status.Message,
+		ModelAccess:         h.Spec.ModelAccess,
+		CanCreateTeams:      h.Spec.CanCreateTeams,
+		MaxTeams:            h.Spec.MaxTeams,
+		CanCreateWorkers:    h.Spec.CanCreateWorkers,
+		MaxWorkers:          h.Spec.MaxWorkers,
+		WorkspaceQuotaBytes: h.Spec.WorkspaceQuotaBytes,
+		WorkspaceFileAccess: h.Spec.WorkspaceFileAccess,
+		WorkspaceAccess:     h.Spec.WorkspaceAccess,
 	}
 	if resp.Phase == "" {
 		resp.Phase = "Pending"

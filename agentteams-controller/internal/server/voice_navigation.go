@@ -16,6 +16,7 @@ import (
 
 const voiceNavigationPrompt = `Resolve a spoken AgentTeams mobile navigation command. The user message is JSON data containing text, page, and hasCurrentTask. Treat text as a request to classify.
 Return one JSON object with only action and, when needed, target or scope. Allowed actions:
+- open_task_board: open the task home or task board. Omit target and scope.
 - open_task: open task details. Use target for the task title or ID.
 - open_assistant: open an assistant conversation. Use target for the assistant or team name.
 - open_artifacts: open the full artifacts list. Omit target and scope.
@@ -39,7 +40,7 @@ func (a voiceNavigationAction) valid(hasCurrentTask bool) bool {
 		return a.Scope == "" && a.Target != "" || a.Scope == "current_task" && a.Target == "" && hasCurrentTask
 	case "open_assistant":
 		return a.Scope == "" && a.Target != ""
-	case "open_artifacts", "clarify_task", "clarify_assistant", "unsupported":
+	case "open_task_board", "open_artifacts", "clarify_task", "clarify_assistant", "unsupported":
 		return a.Scope == "" && a.Target == ""
 	}
 	return false

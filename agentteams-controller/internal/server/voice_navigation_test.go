@@ -18,6 +18,7 @@ func TestVoiceNavigation(t *testing.T) {
 		status                        int
 	}{
 		{"default", "", "default-model", `{"action":"open_task_artifacts","scope":"current_task"}`, 200},
+		{"task board", "", "default-model", `{"action":"open_task_board"}`, 200},
 		{"override", "navigation-model", "navigation-model", `{"action":"open_assistant","target":"End Team"}`, 200},
 		{"unsupported action", "", "default-model", `{"action":"send_message","target":"Hi"}`, 502},
 	} {

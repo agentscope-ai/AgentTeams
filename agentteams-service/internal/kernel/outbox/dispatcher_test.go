@@ -39,8 +39,10 @@ type fakeEventClient struct {
 	provisionErrs         []error // consumed one per Provision call; empty = success
 	deprovisionErr        error
 	managerDeprovisionErr error
+	managerProvisionErrs  []error
 	provisions            []provisionCall
 	deprovisions          []deprovisionCall
+	managerProvisions     []provisionCall
 	managerDeprovisions   []deprovisionCall
 }
 
@@ -57,6 +59,16 @@ func (f *fakeEventClient) Provision(_ context.Context, name string, generation i
 func (f *fakeEventClient) Deprovision(_ context.Context, name string, generation int64, incarnation string) error {
 	f.deprovisions = append(f.deprovisions, deprovisionCall{name: name, generation: generation, incarnation: incarnation})
 	return f.deprovisionErr
+}
+
+func (f *fakeEventClient) ManagerProvision(_ context.Context, name string, generation int64, spec json.RawMessage, incarnation string) error {
+	f.managerProvisions = append(f.managerProvisions, provisionCall{name: name, generation: generation, spec: spec, incarnation: incarnation})
+	if len(f.managerProvisionErrs) == 0 {
+		return nil
+	}
+	err := f.managerProvisionErrs[0]
+	f.managerProvisionErrs = f.managerProvisionErrs[1:]
+	return err
 }
 
 func (f *fakeEventClient) ManagerDeprovision(_ context.Context, name string, generation int64, incarnation string) error {
@@ -224,6 +236,27 @@ func TestTickDeprovisionNotFoundIsPublished(t *testing.T) {
 	}
 }
 
+func TestTickManagerProvisionIsPublished(t *testing.T) {
+	client := &fakeEventClient{}
+	d, mock := newTestDispatcher(t, client)
+	expectSelect(mock, pendingRows([]any{
+		int64(19), "default", int64(9), "manager_provision", []byte(`{"name":"default","generation":9,"incarnation":"m1","spec":{"model":"m1"}}`), int64(0),
+	}))
+	mock.ExpectExec(regexp.QuoteMeta(markPublishedSQL())).
+		WithArgs(dispatcherNow, dispatcherNow, int64(19)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	published, err := d.Tick(context.Background())
+	if err != nil || published != 1 {
+		t.Fatalf("Tick = %d err=%v, want 1/nil", published, err)
+	}
+	if len(client.managerProvisions) != 1 || client.managerProvisions[0].name != "default" ||
+		client.managerProvisions[0].generation != 9 || string(client.managerProvisions[0].spec) != `{"model":"m1"}` {
+		t.Fatalf("ManagerProvision calls = %+v", client.managerProvisions)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("expectations: %v", err)
+	}
+}
 func TestTickManagerDeprovisionIsPublished(t *testing.T) {
 	client := &fakeEventClient{}
 	d, mock := newTestDispatcher(t, client)

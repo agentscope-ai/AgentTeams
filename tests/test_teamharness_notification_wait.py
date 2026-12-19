@@ -72,24 +72,30 @@ class PublicTaskObservationTests(unittest.TestCase):
 
     def delivery(self):
         return {'chunk': [
-            {'type': 'm.room.message', 'sender': '@manager:test', 'event_id': '$report',
-                'content': {'msgtype': 'm.text', 'body': 'Final CURRENT'}},
-            {'type': 'm.room.message', 'sender': '@manager:test', 'event_id': '$file',
-                'content': {'msgtype': 'm.file', 'url': 'mxc://test/media',
-                    'm.relates_to': {'event_id': '$report'},
+            {'type': 'm.room.message', 'sender': '@manager:test', 'event_id': '$delivery',
+                'content': {'msgtype': 'm.file', 'body': 'Final CURRENT', 'filename': 'readiness.txt',
+                    'url': 'mxc://test/media',
                     'org.agentteams.task_artifact': {'artifactId': 'a1', 'version': 'v1'}}}]}
 
-    def test_delivery_requires_matching_version_and_related_report(self):
+    def test_delivery_requires_one_native_file_with_the_report_and_matching_version(self):
         messages = self.delivery()
-        self.assertEqual(json.loads(self.call('_delivered_result', messages).stdout)['file'], 'mxc://test/media')
-        for label in ('no-file', 'wrong-version', 'wrong-parent', 'wrong-sender', 'stale-report'):
+        result = json.loads(self.call('_delivered_result', messages).stdout)
+        self.assertEqual(result, {'file': 'mxc://test/media', 'report': 'Final CURRENT'})
+        for label in ('no-file', 'duplicate-file', 'wrong-version', 'wrong-filename',
+                      'wrong-sender', 'stale-report', 'separate-report', 'wrong-uri'):
             changed = copy.deepcopy(messages)
-            report, file = changed['chunk']
+            file = changed['chunk'][0]
             if label == 'no-file': changed['chunk'].pop()
+            if label == 'duplicate-file': changed['chunk'].append({**file, 'event_id': '$duplicate'})
             if label == 'wrong-version': file['content']['org.agentteams.task_artifact']['version'] = 'v0'
-            if label == 'wrong-parent': file['content']['m.relates_to']['event_id'] = '$old'
+            if label == 'wrong-filename': file['content']['filename'] = 'other.txt'
             if label == 'wrong-sender': file['sender'] = '@worker:test'
-            if label == 'stale-report': report['content']['body'] = 'OLD'
+            if label == 'stale-report': file['content']['body'] = 'OLD'
+            if label == 'separate-report':
+                file['content'].update({'body': 'readiness.txt', 'm.relates_to': {'event_id': '$report'}})
+                changed['chunk'].append({'type': 'm.room.message', 'sender': '@manager:test', 'event_id': '$report',
+                    'content': {'msgtype': 'm.text', 'body': 'Final CURRENT'}})
+            if label == 'wrong-uri': file['content']['url'] = 'https://example.test/download'
             with self.subTest(label=label):
                 self.assertNotEqual(self.call('_delivered_result', changed).returncode, 0)
 

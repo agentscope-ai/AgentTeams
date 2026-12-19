@@ -1373,17 +1373,17 @@ _task_check_succeeded() {
 
 _delivered_result() {
     jq -ce --arg sender "@manager:${TEST_MATRIX_DOMAIN}" --arg marker "${MARKER}" \
-        --arg artifact "${ARTIFACT_ID}" --arg version "${ARTIFACT_VERSION}" '
-        [.chunk[]? | select(.type == "m.room.message" and .sender == $sender)] as $messages |
-        first($messages[] |
-            select(.content.msgtype == "m.file" and
-                .content["org.agentteams.task_artifact"].artifactId == $artifact and
-                .content["org.agentteams.task_artifact"].version == $version) |
-            . as $file |
-            $messages[] |
-            select(.event_id == $file.content["m.relates_to"].event_id and
-                .content.msgtype == "m.text" and (.content.body | contains($marker))) |
-            {report: .content.body, file: $file.content.url})
+        --arg artifact "${ARTIFACT_ID}" --arg version "${ARTIFACT_VERSION}" \
+        --arg filename "${DELIVERABLE_NAME}" '
+        [.chunk[]? | select(.type == "m.room.message" and .sender == $sender) |
+            .content |
+            select(.msgtype == "m.file" and
+                .["org.agentteams.task_artifact"].artifactId == $artifact and
+                .["org.agentteams.task_artifact"].version == $version)] |
+        select(length == 1) | .[0] |
+        select(.filename == $filename and ((.body // "") | contains($marker)) and
+            ((.url // "") | startswith("mxc://"))) |
+        {report: .body, file: .url}
     ' 2>/dev/null
 }
 
@@ -1464,7 +1464,7 @@ while [ "$(date +%s)" -lt "${DEADLINE}" ]; do
     [ -n "${FINAL_REPORT}" ] && [ -n "${FINAL_FILE}" ] && break
     sleep 5
 done
-assert_not_empty "${FINAL_REPORT}" "Original conversation received the final report"
+assert_not_empty "${FINAL_REPORT}" "Original conversation received the report and attachment in one message"
 if [[ "${FINAL_FILE}" == mxc://* ]]; then
     ATTACHMENT=$(exec_in_manager curl -sf \
         "${TEST_MATRIX_DIRECT_URL}/_matrix/client/v1/media/download/${FINAL_FILE#mxc://}" \

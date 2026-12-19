@@ -9,7 +9,6 @@ import (
 	"testing"
 )
 
-// fakeModule records lifecycle calls and serves fixed errors/health.
 type fakeModule struct {
 	id       string
 	calls    *[]string

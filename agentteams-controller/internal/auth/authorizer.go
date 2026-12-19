@@ -100,7 +100,7 @@ func (a *Authorizer) authorizeTaskForge(caller *CallerIdentity, req AuthzRequest
 				return a.requireSameTeam(caller, req)
 			}
 		case RoleWorker:
-			if req.Action == ActionGet || req.Action == ActionUpdate {
+			if req.Action == ActionGet || req.Action == ActionList || req.Action == ActionUpdate {
 				return a.requireSameTeam(caller, req)
 			}
 		}
@@ -112,7 +112,14 @@ func (a *Authorizer) authorizeTaskForge(caller *CallerIdentity, req AuthzRequest
 				return nil
 			}
 		case RoleHuman, RoleTeamLeader:
-			if req.Action == ActionGet || req.Action == ActionList {
+			// Manual checkpoint create/restore is an H/L action. The
+			// controller only knows the caller role and team, not the
+			// project ACL, so it must not reject legitimate human project
+			// roles (owner/admin/reviewer/contributor) before the service
+			// evaluates the task's project ACL. Non-members are hidden by
+			// the service's ACL-hidden response.
+			switch req.Action {
+			case ActionGet, ActionList, ActionCreate, ActionUpdate:
 				return a.requireSameTeam(caller, req)
 			}
 		case RoleWorker:
@@ -188,6 +195,15 @@ func (a *Authorizer) authorizeHuman(caller *CallerIdentity, req AuthzRequest) er
 		default:
 			return deny(caller, req)
 		}
+
+	case "project-read":
+		// Legacy project-scoped read routes: the handler asks the service
+		// project ACL with the caller's real claims. This layer only carries
+		// the read action; project writes stay on the "project" matrix above.
+		if req.Action == ActionGet {
+			return nil
+		}
+		return deny(caller, req)
 
 	case "project-meta", "task-meta":
 		// Conditional commit endpoints (#1402 project, #1471 task): same
@@ -392,6 +408,15 @@ func (a *Authorizer) authorizeTeamLeader(caller *CallerIdentity, req AuthzReques
 			return deny(caller, req)
 		}
 
+	case "project-read":
+		// Legacy project-scoped read routes: the handler's service project ACL
+		// gate is authoritative. Keep the controller-side role/team boundary
+		// (a team-less leader cannot pass requireSameTeam).
+		if req.Action == ActionGet {
+			return a.requireSameTeam(caller, req)
+		}
+		return deny(caller, req)
+
 	case "project-meta", "task-meta":
 		// Conditional commit endpoints (#1402 project, #1471 task): same
 		// criteria as the "project" Update — own team only. The middleware
@@ -503,6 +528,16 @@ func (a *Authorizer) authorizeWorker(caller *CallerIdentity, req AuthzRequest) e
 		// ActionUpdate + "project" / "task") to every worker. Pinned by
 		// TestAuthorizer_ProjectMetaCommit.
 		if req.Action == ActionUpdate || req.Action == ActionGet {
+			return a.requireSameTeam(caller, req)
+		}
+		return deny(caller, req)
+
+	case "project-read":
+		// Legacy project-scoped read routes: the handler's service project ACL
+		// gate is authoritative (including the D11 worker self-read exception
+		// on task routes). Only a same-team read reaches that gate; the legacy
+		// "project" kind stays closed so lifecycle writes remain unavailable.
+		if req.Action == ActionGet {
 			return a.requireSameTeam(caller, req)
 		}
 		return deny(caller, req)

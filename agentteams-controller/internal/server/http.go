@@ -546,25 +546,25 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// POST（而非 DELETE + 路径通配）用于 unbind：与现有 POST 子资源注册同形，
 	// 规避 ServeMux 在 DELETE 通配模式上的匹配问题（Round-50 实测 404）。
 	mux.Handle("POST /api/v1/projects/{id}/rooms/unbind", mw.RequireAuthz(authpkg.ActionUpdate, "project", projectNameFn)(http.HandlerFunc(projh.DeleteProjectRoom)))
-	mux.Handle("GET /api/v1/projects/{id}/tasks/{taskId}", mw.RequireAuthz(authpkg.ActionGet, "project", projectNameFn)(http.HandlerFunc(projh.GetTaskInspection)))
-	mux.Handle("GET /api/v1/projects/{id}/tasks/{taskId}/traces", mw.RequireAuthz(authpkg.ActionGet, "project", projectNameFn)(http.HandlerFunc(projh.GetTaskTraces)))
-	mux.Handle("GET /api/v1/projects/{id}/tasks/{taskId}/artifact", mw.RequireAuthz(authpkg.ActionGet, "project", projectNameFn)(http.HandlerFunc(projh.GetTaskArtifact)))
-	mux.Handle("GET /api/v1/projects/{id}/spawns", mw.RequireAuthz(authpkg.ActionGet, "project", projectNameFn)(http.HandlerFunc(projh.GetProjectSpawns)))
-	mux.Handle("GET /api/v1/projects/{id}/spawns/{sessionId}/messages", mw.RequireAuthz(authpkg.ActionGet, "project", projectNameFn)(http.HandlerFunc(projh.GetProjectSpawnMessages)))
-	mux.Handle("GET /api/v1/projects/{id}/history", mw.RequireAuthz(authpkg.ActionGet, "project", projectNameFn)(http.HandlerFunc(projh.GetProjectHistory)))
+	mux.Handle("GET /api/v1/projects/{id}/tasks/{taskId}", mw.RequireAuthz(authpkg.ActionGet, "project-read", projectNameFn)(http.HandlerFunc(projh.GetTaskInspection)))
+	mux.Handle("GET /api/v1/projects/{id}/tasks/{taskId}/traces", mw.RequireAuthz(authpkg.ActionGet, "project-read", projectNameFn)(http.HandlerFunc(projh.GetTaskTraces)))
+	mux.Handle("GET /api/v1/projects/{id}/tasks/{taskId}/artifact", mw.RequireAuthz(authpkg.ActionGet, "project-read", projectNameFn)(http.HandlerFunc(projh.GetTaskArtifact)))
+	mux.Handle("GET /api/v1/projects/{id}/spawns", mw.RequireAuthz(authpkg.ActionGet, "project-read", projectNameFn)(http.HandlerFunc(projh.GetProjectSpawns)))
+	mux.Handle("GET /api/v1/projects/{id}/spawns/{sessionId}/messages", mw.RequireAuthz(authpkg.ActionGet, "project-read", projectNameFn)(http.HandlerFunc(projh.GetProjectSpawnMessages)))
+	mux.Handle("GET /api/v1/projects/{id}/history", mw.RequireAuthz(authpkg.ActionGet, "project-read", projectNameFn)(http.HandlerFunc(projh.GetProjectHistory)))
 	// Project event stream (transition engine history feed; read-only, L2 self-scope).
-	mux.Handle("GET /api/v1/projects/{id}/events", mw.RequireAuthz(authpkg.ActionGet, "project", projectNameFn)(http.HandlerFunc(projh.GetProjectEvents)))
+	mux.Handle("GET /api/v1/projects/{id}/events", mw.RequireAuthz(authpkg.ActionGet, "project-read", projectNameFn)(http.HandlerFunc(projh.GetProjectEvents)))
 	// S2 signal-event read surface (#1405 writes only; browsers need a read).
-	mux.Handle("GET /api/v1/projects/{id}/signal-events", mw.RequireAuthz(authpkg.ActionGet, "project", projectNameFn)(http.HandlerFunc(projh.GetProjectSignalEvents)))
+	mux.Handle("GET /api/v1/projects/{id}/signal-events", mw.RequireAuthz(authpkg.ActionGet, "project-read", projectNameFn)(http.HandlerFunc(projh.GetProjectSignalEvents)))
 	// Attention read surface (workbench decision modal; answers go to the room).
-	mux.Handle("GET /api/v1/projects/{id}/attention", mw.RequireAuthz(authpkg.ActionGet, "project", projectNameFn)(http.HandlerFunc(projh.GetProjectAttention)))
+	mux.Handle("GET /api/v1/projects/{id}/attention", mw.RequireAuthz(authpkg.ActionGet, "project-read", projectNameFn)(http.HandlerFunc(projh.GetProjectAttention)))
 	// Team-level attention inbox (#1394 S1): one read for the whole
 	// team, so the dashboard inbox does not fan out one request per project.
 	mux.Handle("GET /api/v1/teams/{name}/attention", mw.RequireAuthz(authpkg.ActionGet, "team", nameFn)(http.HandlerFunc(projh.GetTeamAttention)))
 	// Attention resolve (#1515) moved to the task module: the gateway
 	// forwards POST /api/v1/tasks/{id}/attention/resolve to the service.
 	// The legacy project-scoped meta write endpoint was removed in a later cutover.
-	mux.Handle("GET /api/v1/projects/{id}/history/{timestamp}", mw.RequireAuthz(authpkg.ActionGet, "project", projectNameFn)(http.HandlerFunc(projh.GetProjectHistorySnapshot)))
+	mux.Handle("GET /api/v1/projects/{id}/history/{timestamp}", mw.RequireAuthz(authpkg.ActionGet, "project-read", projectNameFn)(http.HandlerFunc(projh.GetProjectHistorySnapshot)))
 
 	// --- Coding runs (read-only coding-CLI transcript visibility, 路 A;
 	// read from object storage, embedded + K8s both) ---

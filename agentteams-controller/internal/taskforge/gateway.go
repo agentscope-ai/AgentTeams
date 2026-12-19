@@ -141,6 +141,11 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/v1/projects/{id}/nodes/{nodeId}", g.forward("DELETE", "/internal/v1/projects/%s/nodes/%s"))
 	mux.HandleFunc("GET /api/v1/projects/{id}/acl", g.forward("GET", "/internal/v1/projects/%s/acl"))
 	mux.HandleFunc("PUT /api/v1/projects/{id}/acl", g.forward("PUT", "/internal/v1/projects/%s/acl"))
+	mux.HandleFunc("POST /api/v1/projects/{id}/acl", g.forward("POST", "/internal/v1/projects/%s/acl"))
+	mux.HandleFunc("PATCH /api/v1/projects/{id}/acl/{principal_type}/{principal_uid}", g.forward("PATCH", "/internal/v1/projects/%s/acl/%s/%s"))
+	mux.HandleFunc("DELETE /api/v1/projects/{id}/acl/{principal_type}/{principal_uid}", g.forward("DELETE", "/internal/v1/projects/%s/acl/%s/%s"))
+	mux.HandleFunc("POST /api/v1/projects/{id}/acl/transfer-owner", g.forward("POST", "/internal/v1/projects/%s/acl/transfer-owner"))
+	mux.HandleFunc("POST /api/v1/projects/{id}/acl/leave", g.forward("POST", "/internal/v1/projects/%s/acl/leave"))
 	mux.HandleFunc("POST /api/v1/projects/{id}/pause", g.forward("POST", "/internal/v1/projects/%s/pause"))
 	mux.HandleFunc("POST /api/v1/projects/{id}/resume", g.forward("POST", "/internal/v1/projects/%s/resume"))
 	mux.HandleFunc("POST /api/v1/projects/{id}/complete", g.forward("POST", "/internal/v1/projects/%s/complete"))
@@ -596,7 +601,11 @@ func skipForwardHeader(k string) bool {
 	switch k {
 	case "Connection", "Keep-Alive", "Transfer-Encoding", "Upgrade", "Trailer", "Te",
 		"Content-Length", "Set-Cookie", "Location", "P3p", "Www-Authenticate", "Cache-Control",
-		"Content-Security-Policy", "X-Frame-Options":
+		"Content-Security-Policy", "X-Frame-Options",
+		// Internal controller-only marker: the service uses it to tell an
+		// ACL-hidden 404 from an unimported project. It must never reach a
+		// public caller (the body stays identical to a plain not-found).
+		"X-Atf-Acl-Hidden":
 		return true
 	}
 	return strings.HasPrefix(k, "Proxy-") || strings.HasPrefix(k, "Access-Control-") ||

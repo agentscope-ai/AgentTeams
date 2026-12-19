@@ -1,0 +1,28 @@
+-- work.approvals: at most one row per (subject_type, subject_id, action,
+-- request_id) tuple (C5 / D2). 0008-approvals.sql created the table with
+-- secondary indexes only, and 0032-approval-v2.sql added the
+-- role/quorum/approver/resolved_* fields without a UNIQUE key, so
+-- resubmitting the same request could create multiple rows. Source: doc 16
+-- (16-数据模型/工作流数据库化与分区模型-20261111.md, §4.7) and the C5 design
+-- (state/r1-2/tmp/alpha10-build/C5-DESIGN-20261120.md, D2): UNIQUE KEY
+-- uk_approval (subject_type, subject_id, action, request_id).
+--
+-- Idempotency: MySQL has no ADD ... IF NOT EXISTS. The runner
+-- (internal/kernel/db/migrate.go, applyOne) treats ER_DUP_KEYNAME (1061) on a
+-- re-applied statement as already applied and records the version, so this
+-- file is safe to re-apply in the crash window between the auto-committed
+-- DDL and the schema_migrations record. ER_DUP_ENTRY (1062) is NOT
+-- tolerated: on a live schema holding duplicate rows, clean them up before
+-- applying. Live-schema precheck (run before applying; a non-empty result
+-- must be cleaned up first — one-off, not part of this slice):
+--   SELECT subject_type, subject_id, action, request_id, COUNT(*)
+--   FROM approvals
+--   WHERE request_id IS NOT NULL
+--   GROUP BY subject_type, subject_id, action, request_id
+--   HAVING COUNT(*) > 1;
+-- MySQL treats NULL request_id as distinct in a UNIQUE key, so several
+-- NULL-request_id rows per (subject_type, subject_id, action) stay possible;
+-- idempotency only covers submissions that carry a request_id (same
+-- semantics as 0054 uk_workflow_approval).
+ALTER TABLE approvals
+  ADD UNIQUE KEY uk_approval (subject_type, subject_id, action, request_id);

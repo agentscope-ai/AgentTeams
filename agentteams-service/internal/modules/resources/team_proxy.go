@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"strings"
 	"time"
 
@@ -178,6 +179,14 @@ func (s *SQLStore) UpsertTeamFromResponse(ctx context.Context, resp TeamResponse
 	raw, err := json.Marshal(doc)
 	if err != nil {
 		return fmt.Errorf("resources: encode team %q: %w", resp.Name, err)
+	}
+	if existing, getErr := s.GetTeam(ctx, resp.Name); getErr == nil && len(existing.Document) > 0 {
+		merged, mergeErr := mergeProjectionDocument(existing.Document, raw,
+			reflect.TypeOf(doc.Spec), reflect.TypeOf(doc.Status), nil, nil)
+		if mergeErr != nil {
+			return fmt.Errorf("resources: merge team %q: %w", resp.Name, mergeErr)
+		}
+		raw = merged
 	}
 	_, _, err = s.importTeam(ctx, raw, s.now())
 	if err != nil {

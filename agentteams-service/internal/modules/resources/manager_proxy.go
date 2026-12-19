@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"strings"
 	"time"
 
@@ -174,7 +175,8 @@ func (s *SQLStore) UpsertManagerFromResponse(ctx context.Context, resp ManagerRe
 		return fmt.Errorf("resources: encode manager %q: %w", resp.Name, err)
 	}
 	if existing, getErr := s.GetManager(ctx, resp.Name); getErr == nil && len(existing.Document) > 0 {
-		merged, mergeErr := mergeJSONDocuments(existing.Document, raw)
+		merged, mergeErr := mergeProjectionDocument(existing.Document, raw,
+			reflect.TypeOf(doc.Spec), reflect.TypeOf(doc.Status), []string{"env"}, nil)
 		if mergeErr != nil {
 			return fmt.Errorf("resources: merge manager %q: %w", resp.Name, mergeErr)
 		}
@@ -187,10 +189,10 @@ func (s *SQLStore) UpsertManagerFromResponse(ctx context.Context, resp ManagerRe
 }
 
 // mergeJSONDocuments overlays the response-derived document on the existing
-// projection while keeping fields the response does not carry (for example
-// soul/agents/skills/mcpServers). Object values merge recursively; scalars and
+// projection while keeping fields the response does not carry. Object values
+// merge recursively unless their key is listed in replaceKeys; scalars and
 // arrays in the overlay win.
-func mergeJSONDocuments(existing, incoming []byte) ([]byte, error) {
+func mergeJSONDocuments(existing, incoming []byte, replaceKeys ...string) ([]byte, error) {
 	var base, overlay any
 	if err := json.Unmarshal(existing, &base); err != nil {
 		return nil, err
@@ -198,28 +200,30 @@ func mergeJSONDocuments(existing, incoming []byte) ([]byte, error) {
 	if err := json.Unmarshal(incoming, &overlay); err != nil {
 		return nil, err
 	}
-	merged, err := json.Marshal(mergeJSONValue(base, overlay))
+	replace := make(map[string]bool, len(replaceKeys))
+	for _, key := range replaceKeys {
+		replace[key] = true
+	}
+	merged, err := json.Marshal(mergeJSONValue(base, overlay, replace))
 	if err != nil {
 		return nil, err
 	}
 	return merged, nil
 }
 
-func mergeJSONValue(base, overlay any) any {
+func mergeJSONValue(base, overlay any, replace map[string]bool) any {
 	baseMap, baseOK := base.(map[string]any)
 	overlayMap, overlayOK := overlay.(map[string]any)
 	if !baseOK || !overlayOK {
 		return overlay
 	}
 	for key, value := range overlayMap {
-		// env is a complete map in ManagerResponse; replace it rather than
-		// merging keys, otherwise a removed variable would survive.
-		if key == "env" {
+		if replace[key] {
 			baseMap[key] = value
 			continue
 		}
 		if current, ok := baseMap[key]; ok {
-			baseMap[key] = mergeJSONValue(current, value)
+			baseMap[key] = mergeJSONValue(current, value, replace)
 			continue
 		}
 		baseMap[key] = value

@@ -204,6 +204,22 @@ func (c *Client) HumanDeprovision(ctx context.Context, name string, generation i
 	return c.do(ctx, op, http.MethodPost, "/internal/v1/humans/"+url.PathEscape(name)+"/deprovision", req, nil)
 }
 
+// TeamProvision asks the controller to create or update the Team CR from the
+// service-owned spec. Idempotent on (incarnation, generation).
+func (c *Client) TeamProvision(ctx context.Context, name string, generation int64, spec json.RawMessage, incarnation string) error {
+	req := provisionRequest{Name: name, Generation: generation, Incarnation: incarnation, Spec: spec}
+	op := fmt.Sprintf("provision team %q", name)
+	return c.do(ctx, op, http.MethodPost, "/internal/v1/teams/"+url.PathEscape(name)+"/provision", req, nil)
+}
+
+// TeamDeprovision asks the controller to delete the Team CR; redelivery and
+// an already-absent team are idempotent.
+func (c *Client) TeamDeprovision(ctx context.Context, name string, generation int64, incarnation string) error {
+	req := deprovisionRequest{Name: name, Generation: generation, Incarnation: incarnation}
+	op := fmt.Sprintf("deprovision team %q", name)
+	return c.do(ctx, op, http.MethodPost, "/internal/v1/teams/"+url.PathEscape(name)+"/deprovision", req, nil)
+}
+
 // Execution reads the controller's observed execution state for one worker.
 // It is the retry-decision and get-by-name refresh source; a 404
 // means the controller has no execution for that name (soft-delete signal).

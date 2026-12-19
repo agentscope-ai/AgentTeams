@@ -2021,3 +2021,65 @@ def test_submit_cancellation_windows(server, tmp_path, monkeypatch, window, repl
     assert storage.remote[task_path] == expected == _read_task(tmp_path, "t1")
     assert storage.remote[project_path]["tasks"][0]["status"] == "cancelled"
     assert storage.remote[project_path]["tasks"][0]["cancellation"] == {"reason": "operator stop"}
+
+
+@pytest.mark.parametrize("window", ["snapshot", "conflict", "split", "loop", "last", "unrelated", "exhausted"])
+def test_accept_task_result_rechecks_cancellation(server, tmp_path, monkeypatch, window):
+    """A Leader must not bind a stale acceptance to the cancellation's ETag."""
+    project_path = "shared/projects/p1/meta.json"
+    task_path = "shared/tasks/t1/meta.json"
+    task = {"task_id": "t1", "project_id": "p1", "status": "submitted",
+            "submission_id": "s1", "summary": "Done", "result_status": "SUCCESS",
+            "continuation": {"status": "pending"}}
+    node = {"task_id": "t1", "status": "submitted"}
+    project = _project("p1", status="active")
+    if window == "loop":
+        project.update(plan_type="loop", loop={"tasks": [node]})
+    else:
+        project["tasks"] = [node]
+    storage = FakeProjectStorage({project_path: project, task_path: task})
+    _install_sync_fakes(monkeypatch, server, storage)
+    _write_task(tmp_path, "t1", task)
+    monkeypatch.setattr(server.sync, "_SYNC_PROJECT_RETRY_BACKOFFS", (0, 0))
+    decision = {"reason": "operator stop", "submission_id": "s1"}
+
+    def intervene(current):
+        if window in {"unrelated", "exhausted"} or (window == "last" and storage.commit_calls < 3):
+            return dict(current, title=f"edit {storage.commit_calls}")
+        # CancelTask commits the project first. Its task write can fail.
+        current.get("loop", current)["tasks"] = [dict(node, status="cancelled", cancellation=decision)]
+        if window != "split":
+            storage.remote[task_path] = dict(task, status="cancelled", history=[{"action": "cancel_task"}],
+                                             continuation={"status": "resolved", "resolution": "cancelled"})
+        return current
+
+    if window == "snapshot":
+        storage.pull_mutation = intervene
+    else:
+        storage.window_mutation = intervene
+        storage.drift_always = window in {"exhausted", "last"}
+    args = _arguments(tmp_path, "accept_task_result", projectId="p1", taskId="t1",
+                      submissionId="s1", resultStatus="SUCCESS", summary="Done")
+    result = server._projectflow(dict(args, role="leader"))
+    remote = storage.remote[project_path]
+    if window == "unrelated":
+        assert result["ok"] and result["accepted"] and result["synced"]
+        assert remote["tasks"][0]["status"] == storage.remote[task_path]["status"] == "completed"
+        assert remote["requester_report"]["pending"]
+        return
+    if window == "exhausted":
+        assert not result["ok"] and result["retryable"]
+        assert storage.commit_calls == 3 and storage.remote[task_path] == task
+        return
+    assert not result["ok"] and result["error"] == "task result already decided as cancelled"
+    assert not result.get("accepted") and not result.get("retryable") and "dispatch" not in result
+    assert storage.commit_calls == {"snapshot": 0, "last": 3}.get(window, 1)
+    assert remote.get("loop", remote)["tasks"][0] == dict(node, status="cancelled", cancellation=decision)
+    assert "requester_report" not in remote
+    assert _read_project(tmp_path, "p1") == remote
+    assert not any(key.startswith("shared/events/") for key in storage.remote)
+    assert _read_task(tmp_path, "t1") == storage.remote[task_path]
+    if window == "split":
+        assert storage.remote[task_path] == task
+    else:
+        assert storage.remote[task_path]["history"] == [{"action": "cancel_task"}]

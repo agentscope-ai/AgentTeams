@@ -14,6 +14,7 @@ import (
 // taskResource is the public task view. Storage records and notification routes
 // stay behind the API; callers use task/submission identities rather than keys.
 type taskResource struct {
+	HumanApproval          string                            `json:"humanApproval,omitempty"`
 	Cancellation           *mainTaskCancellation             `json:"cancellation,omitempty"`
 	CancellationProjection string                            `json:"cancellationProjection,omitempty"`
 	AcceptedResults        []taskResource                    `json:"acceptedResults,omitempty"`
@@ -121,6 +122,17 @@ func (h *ProjectHandler) GetTaskResource(w http.ResponseWriter, r *http.Request)
 	}
 	resource := publicTaskResource(id, team, record)
 	version := contentETag(body)
+	if notice, ok := resource.Notifications["submitted"]; ok && resource.Status == "submitted" && notice.Status == "queued" && isSafeTaskID(notice.EventID) {
+		data, err := h.oss.GetObject(r.Context(), coordinationDone+notice.EventID+".json")
+		var d coordinationDelivery
+		if err == nil && json.Unmarshal(data, &d) == nil && d.Status == "failed" && d.Event.ID == notice.EventID && d.Event.Kind == "task_submitted" &&
+			d.Event.TaskID == id && d.Event.StorageTeam == team && d.Event.SubmissionID == resource.SubmissionID {
+			notice.Status = "failed"
+			resource.Notifications["submitted"] = notice
+			data, _ = json.Marshal(resource)
+			version = contentETag(data)
+		}
+	}
 	if notice, ok := h.taskHandoffDeliveryStatus(r.Context(), resource, record, r); ok {
 		if resource.Notifications == nil {
 			resource.Notifications = make(map[string]taskNotificationStatus)
@@ -229,7 +241,7 @@ func publicTaskResource(id, team string, record map[string]any) taskResource {
 			notices[kind] = taskNotificationStatus{Status: intent.Status, EventID: intent.EventID, Recipient: intent.Recipient}
 		}
 	}
-	return taskResource{RoomID: coordinationString(record, "room_id"),
+	return taskResource{HumanApproval: humanReviewState(record), RoomID: coordinationString(record, "room_id"),
 		Cancellation: cancellation, CancellationProjection: cancellationProjection,
 		RevisionOf: coordinationString(record, "revision_of"), Candidate: publicTaskCandidate(record),
 		PlanID: plan.ID, Nodes: nodes,

@@ -140,11 +140,15 @@ func TestTaskReworkCreatesNewReadinessReceiptAndKeepsApprovalGate(t *testing.T) 
 			t.Fatalf("missing approval requirement on %s: %v", id, err)
 		}
 		human := &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "alice", Teams: []string{"alpha"}}
-		child["attention"] = approvalTaskMetaOpen()["attention"]
-		for _, meta := range []map[string]any{child, closedApprovalBody(t, child, "human:alice", "dashboard")} {
-			if res := putTaskMetaRequest(t, h, id, taskMetaETag(t, store, key), taskMetaBody(meta), human); res.Code != 200 {
-				t.Fatalf("approve %s: %d %s", id, res.Code, res.Body.String())
-			}
+		// Resolve the existing request in place, as a Dashboard metadata edit would.
+		record := child["attention"].([]any)[0].(map[string]any)
+		if record["submissionId"] != child["submission_id"] || record["resolved"] != false {
+			t.Fatal("rework must have a fresh approval for its own candidate")
+		}
+		record["resolved"], record["resolvedRole"], record["resolvedActor"] = true, "human", "human:alice"
+		record["resolvedVia"], record["resolvedAt"] = "dashboard", record["requestedAt"]
+		if res := putTaskMetaRequest(t, h, id, taskMetaETag(t, store, key), taskMetaBody(child), human); res.Code != 200 {
+			t.Fatalf("approve %s: %d %s", id, res.Code, res.Body.String())
 		}
 	}
 	approve(id)

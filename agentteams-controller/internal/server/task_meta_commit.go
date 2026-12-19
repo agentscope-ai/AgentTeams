@@ -1207,7 +1207,15 @@ func (h *ProjectHandler) checkAttention(
 			return false
 		}
 		kind, _ := recordStringField(cRec, "kind")
+		if kind == "approval" && (cRec["submissionId"] != nil || bRec["submissionId"] != nil) && !sameJSONValue(cRec["submissionId"], bRec["submissionId"]) {
+			writeError(w, 403, "approval submission binding is immutable")
+			return false
+		}
 		if kind == "approval" && !authorityFieldsEqual(cRec, bRec) {
+			if cRec["submissionId"] != nil && caller.Role != authpkg.RoleHuman && caller.Role != authpkg.RoleAdmin {
+				writeError(w, http.StatusForbidden, "a submission requires independent human approval")
+				return false
+			}
 			if class == actorWorker {
 				writeError(w, http.StatusForbidden,
 					"worker may not resolve an approval record: the authoritative fields of an existing approval record are server-owned")
@@ -1235,6 +1243,10 @@ func (h *ProjectHandler) checkAttention(
 			continue
 		}
 		kind, _ := recordStringField(bRec, "kind")
+		if kind == "approval" && bRec["submissionId"] != nil {
+			writeError(w, http.StatusForbidden, "only the controller may bind an approval to a submission")
+			return false
+		}
 		if kind == "approval" && !approvalRecordIsOpen(bRec) {
 			if class == actorWorker {
 				writeError(w, http.StatusForbidden,

@@ -108,7 +108,7 @@ func (h *CoordinationHandler) NativePhase(w http.ResponseWriter, r *http.Request
 			writeError(w, 503, "coordination task state unavailable")
 			return
 		}
-		if !pending {
+		if !pending || (archived && event.Kind == "task_submitted" && delivery.Status == "completed") {
 			httputil.WriteJSON(w, 200, map[string]any{"active": false, "settled": true})
 			return
 		}

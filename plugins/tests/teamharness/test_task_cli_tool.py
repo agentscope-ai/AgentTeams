@@ -383,3 +383,17 @@ def test_force_finish_is_a_leader_only_report_operation(monkeypatch):
     assert argv == ["/usr/local/bin/agt", "task", "complete", "main", "--report", "Results", "--force-finish-reason", "Missing QA", "--artifact", "file"]
     with pytest.raises(ValueError):
         tool.command({"action": "force_finish", "taskId": "main", "report": "Results", "reason": " "})
+
+
+def test_leader_can_recover_only_an_exact_failed_review(monkeypatch):
+    tool = load(monkeypatch)
+    for role in ("leader", "manager", "worker", "remote-member"):
+        properties = tool.schema(role)["inputSchema"]["properties"]
+        assert ("recover_review" in properties["action"]["enum"]) == (role == "leader")
+        assert ("eventId" in properties) == (role == "leader")
+        assert "approve" not in properties["action"]["enum"]
+    args = {"action": "recover_review", "taskId": "step", "submissionId": "candidate", "eventId": "failed"}
+    argv, _ = tool.command(args)
+    assert argv == ["/usr/local/bin/agt", "task", "recover-review", "step", "--submission", "candidate", "--event", "failed"]
+    with pytest.raises(ValueError):
+        tool.command({**args, "eventId": ""})

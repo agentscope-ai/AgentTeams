@@ -418,6 +418,16 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 				return e, err
 			}
 			fence = e.TaskID + "\x00" + e.SubmissionID
+			if e.Protocol == "task/v1" {
+				notice := coordinationMap(coordinationMap(task, "task_notifications"), "submitted")
+				round := coordinationString(coordinationMap(notice, "event"), "delivery_id")
+				if e.DeliveryID != round {
+					return reject()
+				}
+				if round != "" {
+					fence += "\x00" + round
+				}
+			}
 
 		case "project_ready", "main_task_ready":
 			e.stageReplyPending = false

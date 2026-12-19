@@ -521,7 +521,7 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 			return
 		}
 	}
-	if e.Kind == "task_submitted" && coordinationString(latest, "status") == "submitted" {
+	if e.Kind == "task_submitted" && coordinationString(latest, "status") == "submitted" && humanReviewState(latest) != "pending" {
 		d.Status = "failed"
 		d.Error = "review ended without acceptance decision"
 		return

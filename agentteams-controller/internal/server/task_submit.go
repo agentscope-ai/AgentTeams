@@ -191,6 +191,12 @@ func (h *ProjectHandler) SubmitTask(w http.ResponseWriter, r *http.Request) {
 		task["status"], task["submission_id"], task["summary"], task["result_status"] = "submitted", submissionID, input.Summary, input.Status
 		task["result_path"] = "shared/tasks/" + id + "/artifacts/" + reportDigest
 		task["deliverables"], task["deliverable_refs"] = deliverables, input.Artifacts
+		if successful && (task["decision_class"] == "r1" || task["decisionClass"] == "r1") {
+			if _, err := ensureReviewRequest(task); err != nil {
+				writeError(w, 409, "invalid approval records")
+				return
+			}
+		}
 		task["submitted_at"] = time.Now().UTC().Format(time.RFC3339Nano)
 		caller := authpkg.CallerFromContext(r.Context())
 		event := coordinationEvent{Kind: "task_submitted", TaskID: id, MainTaskID: coordinationString(task, "main_task_id"), ProjectID: coordinationString(task, "project_id"), SubmissionID: submissionID}

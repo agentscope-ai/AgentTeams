@@ -30,7 +30,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: publish-harnesses-${{ inputs.version }}-${{ inputs.runtime || 'all' }}-${{ inputs.architecture || 'all' }}
+  group: publish-harnesses-verified-controller-${{ inputs.version }}-${{ inputs.runtime || 'all' }}-${{ inputs.architecture || 'all' }}
   cancel-in-progress: false
 
 env:
@@ -60,7 +60,7 @@ jobs:
           [[ "$ARCHITECTURE" =~ ^(all|amd64|arm64)$ ]] || exit 1
           [[ "$PUBLISH" != true || "$ARCHITECTURE" == all ]] || exit 1
           # OpenClaw is manual compatibility only; OpenCode and Qoder are not released.
-          runtimes='["qwenpaw","hermes","deepseek","openhuman","codex","claudecode"]'
+          runtimes='["qwenpaw","hermes","deepseek","openhuman","claudecode"]'
           architectures='["amd64","arm64"]'
           if [[ "$RUNTIME" != all ]]; then runtimes="[\"$RUNTIME\"]"; fi
           if [[ "$ARCHITECTURE" != all ]]; then architectures="[\"$ARCHITECTURE\"]"; fi

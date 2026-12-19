@@ -1,6 +1,7 @@
 package resources
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -141,5 +142,28 @@ func (h *Handler) getTeam(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, caller, "team.get", http.StatusNotFound, httputil.CodeNotFound, "get team: not found")
 		return
 	}
-	httputil.WriteJSON(w, http.StatusOK, rec.Response())
+	response := rec.Response()
+	response.Members = h.teamMemberViews(r.Context(), response.WorkerMembers)
+	httputil.WriteJSON(w, http.StatusOK, response)
+}
+
+func (h *Handler) teamMemberViews(ctx context.Context, refs []TeamWorkerRef) []TeamMemberView {
+	if len(refs) == 0 {
+		return nil
+	}
+	out := make([]TeamMemberView, 0, len(refs))
+	for _, ref := range refs {
+		view := TeamMemberView{Name: ref.Name, Role: ref.Role, Phase: "Missing"}
+		if h.Store != nil {
+			if w, err := h.Store.Get(ctx, ref.Name); err == nil {
+				view.MatrixUserID = w.MatrixUserID
+				view.Runtime, view.Phase = w.Runtime, w.ObservedPhase
+				view.State = w.DesiredState
+				view.Skills = w.Skills
+				view.NativeCoordinationSupported = nativeCoordinationSupported(w.Runtime)
+			}
+		}
+		out = append(out, view)
+	}
+	return out
 }

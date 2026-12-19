@@ -204,6 +204,7 @@ func run(args []string) int {
 		Memberships:    store,
 		Humans:         store,
 		Managers:       store,
+		ManagerDelete:  store,
 		Idem:           idemStore,
 		Log:            lg.With("component", "resources"),
 		DefaultRuntime: cfg.DefaultWorkerRuntime,
@@ -435,7 +436,7 @@ func run(args []string) int {
 	}
 	api.Mount("POST /api/v1/managers", authed(managerProxy.CreateHTTP()))
 	api.Mount("PUT /api/v1/managers/{name}", authed(managerProxy.UpdateHTTP()))
-	api.Mount("DELETE /api/v1/managers/{name}", authed(managerProxy.DeleteHTTP()))
+	api.Mount("DELETE /api/v1/managers/{name}", authed(handler.DeleteManagersHTTP()))
 	// R2-2 read-only teams (native; writes stay on the controller in R1/R2-2).
 	api.Mount("GET /api/v1/teams", authed(handler.ListTeamsHTTP()))
 	api.Mount("GET /api/v1/teams/{name}", authed(handler.GetTeamHTTP()))

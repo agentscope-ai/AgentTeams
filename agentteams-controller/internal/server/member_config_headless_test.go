@@ -18,8 +18,10 @@ import (
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss/ossfake"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/runtimeconfig"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/runtimeconfig/deepseek"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/runtimeconfig/pi"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
@@ -73,4 +75,78 @@ func memberConfigRev(t *testing.T, h *MemberConfigHandler) string {
 		t.Fatalf("decode config: %v", err)
 	}
 	return st.Rev
+}
+
+const headlessDSHRuntimeYAML = `apiVersion: agentteams.io/v1beta1
+kind: MemberRuntimeConfig
+metadata:
+  generation: 1
+member:
+  name: dsh-lab-lead
+  runtimeName: dsh-lab-lead
+  runtime: deepseek-harness
+  role: worker
+storage:
+  memberPrefix: agents/dsh-lab-lead
+desired:
+  model:
+    providerId: agentteams-gateway
+    model: qwen3.6-27b-fp8
+    gatewayUrl: https://gateway.example:7113
+    input:
+    - text
+`
+
+func TestMemberConfigDSHPromptWriteIsNextTurn(t *testing.T) {
+	store := ossfake.NewMemory()
+	if err := store.PutObject(context.Background(), "agents/dsh-lab-lead/runtime/runtime.yaml", []byte(headlessDSHRuntimeYAML)); err != nil {
+		t.Fatal(err)
+	}
+	worker := &v1beta1.Worker{
+		ObjectMeta: metav1.ObjectMeta{Name: "dsh-lab-lead", Namespace: "default"},
+		Spec:       v1beta1.WorkerSpec{Runtime: "deepseek-harness", Model: "qwen3.6-27b-fp8"},
+	}
+	k8s := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithRuntimeObjects(worker).Build()
+	reg := runtimeconfig.NewRegistry()
+	reg.Register(deepseek.New())
+	h := NewMemberConfigHandler(k8s, "default", "embedded", nil, nil, store, reg, "openclaw")
+	h.execBackend = func(context.Context, string) (runtimeconfig.ExecBackend, error) { return newMemberExec(), nil }
+
+	rec := httptest.NewRecorder()
+	h.putConfig(rec, adminCaller(codingCliRequest(http.MethodPut, "/api/members/dsh-lab-lead/config",
+		`{"patch":{"prompt":{"identity":"new identity"}}}`, "name", "dsh-lab-lead")))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT config status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	res := decodeJSON(t, rec.Body.String())
+	if pr, _ := res["pendingRestart"].([]interface{}); len(pr) != 0 {
+		t.Fatalf("pendingRestart=%v, want empty for a next-turn DSH prompt write", res["pendingRestart"])
+	}
+	if res["applied"] != "applied" {
+		t.Fatalf("applied=%v, want applied", res["applied"])
+	}
+
+	rec = httptest.NewRecorder()
+	h.getConfig(rec, adminCaller(codingCliRequest(http.MethodGet, "/api/members/dsh-lab-lead/config", "", "name", "dsh-lab-lead")))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET config status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var st struct {
+		Applied        string   `json:"applied"`
+		PendingRestart []string `json:"pendingRestart"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatalf("decode config: %v", err)
+	}
+	if st.Applied != "applied" || len(st.PendingRestart) != 0 {
+		t.Fatalf("GET config applied=%q pendingRestart=%v, want applied/[]", st.Applied, st.PendingRestart)
+	}
+
+	var got v1beta1.Worker
+	if err := k8s.Get(context.Background(), client.ObjectKey{Name: "dsh-lab-lead", Namespace: "default"}, &got); err != nil {
+		t.Fatalf("read worker: %v", err)
+	}
+	if got.Spec.Identity != "new identity" {
+		t.Fatalf("worker spec identity=%q, want mirrored prompt", got.Spec.Identity)
+	}
 }

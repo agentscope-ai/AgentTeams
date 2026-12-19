@@ -605,6 +605,89 @@ def test_room_history_batches_inputs_without_looking_past_ten_messages():
     assert recovery.request.call_count == client.request.call_count == 1
 
 
+@pytest.mark.parametrize("mode, expected", [
+    ("fast", [8, 8, 8, 8, 8]),
+    ("slow", [8, 7.4, 4.8, 2.2]),
+    ("late", [8, 7.4, 4.8, 2.2]),
+    ("retry", [8, 1.85]),
+    ("fallback", [8, 0.1]),
+    ("no_retry", [8]),
+])
+def test_raw_history_input_reads_share_round_budget(monkeypatch, tmp_path, mode, expected):
+    import json
+    from types import SimpleNamespace
+    import task_recovery
+    import worker_matrix_history as history
+    from worker_matrix_raw import RawWorkerSync
+    from worker_matrix_state import WorkerMatrix
+
+    now = 0
+    timeouts = []
+
+    def advance(seconds):
+        nonlocal now
+        now += seconds
+
+    def respond(request, timeout):
+        timeouts.append(timeout)
+        if "/events/" in request.full_url:
+            if mode == "fallback" and not request.full_url.endswith("/live"):
+                advance(timeout)
+                raise TimeoutError
+            return io.BytesIO(b"null")
+        keys = parse_qs(urlsplit(request.full_url).query)["key"]
+        if mode == "retry" and len(timeouts) == 1:
+            advance(7.9)
+            raise TimeoutError
+        if mode in {"fallback", "no_retry"}:
+            advance(9.9)
+            if mode == "no_retry":
+                raise TimeoutError
+            raise HTTPError(request.full_url, 404, "no batch endpoint", {}, io.BytesIO())
+        delay = 0.2 if mode == "fast" else 2.6
+        if delay > timeout and mode != "late":
+            advance(timeout)
+            raise TimeoutError
+        advance(delay)
+        return io.BytesIO(json.dumps(dict.fromkeys(keys)).encode())
+
+    monkeypatch.setattr(history, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(task_recovery, "time", SimpleNamespace(sleep=advance))
+    monkeypatch.setattr("urllib.request.urlopen", respond)
+    token = tmp_path / "token"
+    token.write_text("test")
+    monkeypatch.setenv("AGENTTEAMS_AUTH_TOKEN_FILE", str(token))
+    monkeypatch.setenv("AGENTTEAMS_CONTROLLER_URL", "http://controller.invalid")
+    monkeypatch.setenv("AGENTTEAMS_PROCESS_ID", "p")
+    matrix = WorkerMatrix("codex", recovery=task_recovery.Recovery())
+    matrix.batch_enabled = True
+    rooms = {"one": {"gaps": ["g"], "backfill": {"g": {"from_token": "g", "until": ""}}}}
+    start = {"instance_id": "i", "runtime": "codex", "process_id": "p"}
+    snapshot = {"instance_id": "i", "runtime": "codex", "etag": "e",
+                "state": {"active_start": start, "rooms": rooms, "consumers": {}, "pending": ["live"]}}
+    matrix.load = Mock(return_value=snapshot)
+    matrix.sync = Mock(return_value=snapshot)
+    matrix.backfill = Mock(return_value=snapshot)
+    events = [{"type": "m.room.message", "event_id": f"${i}", "sender": "@a:hs",
+               "content": {"msgtype": "m.text", "body": "hi"}} for i in range(50)]
+    client = Mock()
+    client.request.side_effect = [{"user_id": "@w:hs", "device_id": "d"},
+                                  {"next_batch": "new"}, {"start": "g", "chunk": events}]
+    runner = RawWorkerSync(matrix, client, "@w:hs", lambda *_: ("message", None), lambda _: set(rooms))
+    runner.require_room = lambda _: None
+    latest, errors = runner.poll()
+    assert timeouts == pytest.approx(expected)
+    assert latest["state"]["pending"] == ["live"]
+    if mode == "fast":
+        assert not errors
+        assert len(matrix.backfill.call_args.args[1]["inputs"]) == 50
+    else:
+        assert isinstance(errors["one"], TimeoutError)
+        matrix.backfill.assert_not_called()
+    matrix.input("live")
+    assert timeouts[-1] == 15
+
+
 def test_raw_history_request_uses_remaining_round_time(monkeypatch):
     from types import SimpleNamespace
     import worker_matrix_history as history

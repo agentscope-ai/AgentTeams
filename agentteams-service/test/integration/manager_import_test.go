@@ -34,6 +34,14 @@ func TestManagerImport(t *testing.T) {
 	if len(uid) != 26 {
 		t.Fatalf("manager_uid = %q, want 26-char ULID", uid)
 	}
+	rec, err := h.store.GetManager(ctx, "manager")
+	if err != nil || rec.Name != "manager" || rec.ManagerUID != uid {
+		t.Fatalf("get manager = %+v err=%v", rec, err)
+	}
+	list, err := h.store.ListManagers(ctx)
+	if err != nil || len(list) != 1 || list[0].Name != "manager" {
+		t.Fatalf("list managers = %+v err=%v", list, err)
+	}
 
 	res, err = h.store.ImportManagers(ctx, []json.RawMessage{doc})
 	if err != nil || res.Unchanged != 1 || res.Created != 0 {
@@ -68,6 +76,9 @@ func TestManagerImport(t *testing.T) {
 	}
 	if count != 0 {
 		t.Fatalf("active managers = %d, want 0", count)
+	}
+	if _, err := h.store.GetManager(ctx, "manager"); err == nil {
+		t.Fatal("GetManager returned a tombstoned manager")
 	}
 
 	recreated := json.RawMessage(`{"metadata":{"name":"manager","uid":"crd-m2"},"spec":{"model":"m3"},"status":{}}`)

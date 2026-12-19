@@ -7,8 +7,8 @@ import "net/http"
 // handler funcs without making the unexported methods part of the package
 // API; Register (used by tests) stays the unwrapped form.
 //
-// PUT / DELETE are served by Proxy (transparent controller proxy),
-// not by the native handler set.
+// PUT is served by Proxy (transparent controller proxy); DELETE is served by
+// the native handler.
 
 // CreateHTTP serves POST /api/v1/workers.
 func (h *Handler) CreateHTTP() http.HandlerFunc { return h.createWorker }

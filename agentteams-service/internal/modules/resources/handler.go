@@ -33,13 +33,14 @@ type DenyAuditor interface {
 // get-by-name cache-aside refresh, so a bare handler still serves the row.
 type ExecutionResolver func(ctx context.Context, name string) (obs Observed, generation int64, found bool, err error)
 
-// Handler serves the three native worker routes:
+// Handler serves the native worker routes:
 //
 //	POST /api/v1/workers
 //	GET  /api/v1/workers
 //	GET  /api/v1/workers/{name}
+//	DELETE /api/v1/workers/{name}
 //
-// PUT/DELETE stay controller-authoritative and are proxied by 2c, not here.
+// PUT stays controller-authoritative and is proxied by Proxy, not here.
 type Handler struct {
 	Store Store
 	Idem  IdemStore

@@ -84,7 +84,7 @@ func dupFieldErr() error {
 }
 
 // resObjects is the frozen res file set in apply order (object names).
-var resObjects = []string{"workers", "teams", "project_teams", "project_members", "VIEW:project_acl", "project_acl_audit", "project_rooms", "team_rooms", "team_projections", "team_deletions", "worker_memberships", "humans", "human_deletions", "human_teams", "human_workers", "ALTER:project_rooms"}
+var resObjects = []string{"workers", "teams", "project_teams", "project_members", "VIEW:project_acl", "project_acl_audit", "project_rooms", "team_rooms", "team_projections", "team_deletions", "worker_memberships", "humans", "human_deletions", "human_teams", "human_workers", "ALTER:project_rooms", "managers"}
 
 // applyCycles scripts one begin/exec/record/commit per object (the apply
 // loop's statement shape). A "VIEW:<name>" entry expects CREATE OR REPLACE
@@ -147,7 +147,7 @@ func TestMigrationsEmbedded(t *testing.T) {
 		"0006-project-acl-audit.sql", "0007-project-rooms.sql", "0008-team-rooms.sql",
 		"0009-team-projections.sql", "0010-team-deletions.sql",
 		"0011-worker-memberships.sql", "0012-humans.sql", "0013-human-deletions.sql",
-		"0014-human-teams.sql", "0015-human-workers.sql", "0016-project-room-validity.sql",
+		"0014-human-teams.sql", "0015-human-workers.sql", "0016-project-room-validity.sql", "0017-managers.sql",
 	}
 	if len(res) != len(wantRes) {
 		t.Fatalf("res files = %v, want %v", res, wantRes)
@@ -487,7 +487,7 @@ func TestMigrateCrashWindowDupField(t *testing.T) {
 	opsMock.ExpectExec(regexp.QuoteMeta(releaseLeaseSQL)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
-	// res: untouched, applies the full R2 schema slice (15 files).
+	// res: untouched, applies the full R2 schema slice (17 files).
 	freshNamespace(resMock, resObjects...)
 
 	if err := newTestRunner(resDB, opsDB).Migrate(context.Background()); err != nil {

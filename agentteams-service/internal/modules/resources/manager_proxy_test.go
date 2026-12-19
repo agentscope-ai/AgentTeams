@@ -109,6 +109,45 @@ func TestManagerProxyErrorsDoNotWriteThrough(t *testing.T) {
 	}
 }
 
+func TestManagerProxyRefresh(t *testing.T) {
+	resp := ManagerResponse{Name: "manager", Model: "model-m", Runtime: "qwenpaw", Phase: "Running", State: "Running"}
+	body, _ := json.Marshal(resp)
+	var gotAuth string
+	controller := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		switch r.URL.Path {
+		case "/api/v1/managers/missing":
+			http.NotFound(w, r)
+		case "/api/v1/managers":
+			_, _ = w.Write([]byte(`{"managers":[` + string(body) + `],"total":1}`))
+		default:
+			_, _ = w.Write(body)
+		}
+	}))
+	defer controller.Close()
+
+	writer := &fakeManagerWriter{}
+	proxy := &ManagerProxy{Store: writer, ControllerURL: controller.URL}
+	if err := proxy.RefreshManager(context.Background(), "manager", "token"); err != nil {
+		t.Fatalf("refresh one: %v", err)
+	}
+	if len(writer.upserts) != 1 || writer.upserts[0].Name != "manager" || gotAuth != "Bearer token" {
+		t.Fatalf("upserts=%+v auth=%q", writer.upserts, gotAuth)
+	}
+	if err := proxy.RefreshManagers(context.Background(), "token"); err != nil {
+		t.Fatalf("refresh list: %v", err)
+	}
+	if len(writer.upserts) != 2 {
+		t.Fatalf("upserts = %d, want 2", len(writer.upserts))
+	}
+	if err := proxy.RefreshManager(context.Background(), "missing", "token"); err != nil {
+		t.Fatalf("refresh missing: %v", err)
+	}
+	if len(writer.deletes) != 1 || writer.deletes[0] != "missing" {
+		t.Fatalf("deletes = %+v", writer.deletes)
+	}
+}
+
 func TestManagerProxyUnavailable(t *testing.T) {
 	writer := &fakeManagerWriter{}
 	proxy := &ManagerProxy{Store: writer, ControllerURL: "http://127.0.0.1:1"}

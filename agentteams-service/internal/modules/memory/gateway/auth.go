@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"net/http"
+	"strings"
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/httputil"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/memory"
@@ -14,12 +15,16 @@ import (
 // service's existing claims/identity pattern instead of introducing a second
 // identity model.
 type Actor struct {
-	Type       string // system | manager | team_leader | leader | worker | human
+	Type       string // system | manager | team_leader | leader | worker | human | external
 	ID         string
 	OnBehalfOf string
 	Team       string
+	Teams      []string
 	Project    string
 	Human      bool // privileged-human attestation (Human CR permissionLevel 1)
+	// OwnerHuman is set for an owner-bound external assistant. It grants
+	// read-only access to the owner's human anchor and team anchors.
+	OwnerHuman string
 }
 
 type actorKey struct{}
@@ -32,8 +37,10 @@ func ActorFromRequest(r *http.Request) Actor {
 		ID:         r.Header.Get("X-Atf-Actor"),
 		OnBehalfOf: r.Header.Get("X-Atf-On-Behalf-Of"),
 		Team:       r.Header.Get("X-Atf-Team"),
+		Teams:      splitActorTeams(r.Header.Get("X-Atf-Teams")),
 		Project:    r.Header.Get("X-Atf-Project"),
 		Human:      r.Header.Get("X-Atf-Human") == "1",
+		OwnerHuman: strings.TrimSpace(r.Header.Get("X-Atf-Owner-Human")),
 	}
 }
 
@@ -74,6 +81,22 @@ func (a Actor) Allowed(kind memory.Kind, id string) bool {
 	if a.IsL1() {
 		return true
 	}
+	if a.Type == "external" && a.OwnerHuman != "" {
+		switch kind {
+		case memory.KindHuman:
+			return id == a.OwnerHuman
+		case memory.KindTeam:
+			if a.Team != "" && id == a.Team {
+				return true
+			}
+			for _, team := range a.Teams {
+				if team == id {
+					return true
+				}
+			}
+		}
+		return false
+	}
 	switch a.Type {
 	case "team_leader", "leader":
 		switch kind {
@@ -104,9 +127,23 @@ func (a Actor) AuthorizedAnchors() (anchors []memory.Anchor, all bool) {
 		return nil, true
 	}
 	add := func(kind memory.Kind, id string) {
-		if id != "" {
-			anchors = append(anchors, memory.Anchor{Kind: kind, ID: id})
+		if id == "" {
+			return
 		}
+		for _, existing := range anchors {
+			if existing.Kind == kind && existing.ID == id {
+				return
+			}
+		}
+		anchors = append(anchors, memory.Anchor{Kind: kind, ID: id})
+	}
+	if a.Type == "external" && a.OwnerHuman != "" {
+		add(memory.KindHuman, a.OwnerHuman)
+		add(memory.KindTeam, a.Team)
+		for _, team := range a.Teams {
+			add(memory.KindTeam, team)
+		}
+		return anchors, false
 	}
 	switch a.Type {
 	case "team_leader", "leader":
@@ -118,6 +155,17 @@ func (a Actor) AuthorizedAnchors() (anchors []memory.Anchor, all bool) {
 		add(memory.KindTeam, a.Team)
 	}
 	return anchors, false
+}
+
+func splitActorTeams(raw string) []string {
+	out := []string{}
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
 }
 
 func (s *Server) guard(next http.Handler) http.Handler {
@@ -132,6 +180,11 @@ func (s *Server) guard(next http.Handler) http.Handler {
 			return
 		}
 		actor := ActorFromRequest(r)
+		if actor.Type == "external" && actor.OwnerHuman != "" &&
+			r.Method != http.MethodGet && r.Method != http.MethodHead {
+			httputil.WriteError(w, http.StatusForbidden, httputil.CodeForbidden, "external assistant memory access is read-only")
+			return
+		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), actorKey{}, actor)))
 	})
 }

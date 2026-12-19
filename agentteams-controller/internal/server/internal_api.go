@@ -184,6 +184,7 @@ type internalIdentity struct {
 	Capabilities         []string `json:"capabilities,omitempty"`
 	AccessibleWorkers    []string `json:"accessibleWorkers,omitempty"`
 	WorkerName           string   `json:"workerName,omitempty"`
+	OwnerHuman           string   `json:"ownerHuman,omitempty"`
 }
 
 func wireIdentity(c *authpkg.CallerIdentity) internalIdentity {
@@ -200,6 +201,7 @@ func wireIdentity(c *authpkg.CallerIdentity) internalIdentity {
 		Capabilities:         c.Capabilities,
 		AccessibleWorkers:    c.AccessibleWorkers,
 		WorkerName:           c.WorkerName,
+		OwnerHuman:           c.OwnerHuman,
 	}
 }
 

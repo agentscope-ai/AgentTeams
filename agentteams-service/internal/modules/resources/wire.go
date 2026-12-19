@@ -84,3 +84,6 @@ func (h *Handler) CreateManagerHTTP() http.HandlerFunc { return h.createManager 
 // UpdateManagerHTTP serves PUT /api/v1/managers/{name} through the native
 // write path.
 func (h *Handler) UpdateManagerHTTP() http.HandlerFunc { return h.updateManager }
+
+// UpdateHumanQuotaHTTP serves PUT /api/v1/humans/{name}/quota.
+func (h *Handler) UpdateHumanQuotaHTTP() http.HandlerFunc { return h.updateHumanQuota }

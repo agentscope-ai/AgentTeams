@@ -108,3 +108,40 @@ func TestManagerRoomIDScopedToHuman(t *testing.T) {
 		t.Fatalf("stale identity leaked room = %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+type fakeManagerRefresher struct {
+	lists int
+	gets  []string
+}
+
+func (f *fakeManagerRefresher) RefreshManager(_ context.Context, name, _ string) error {
+	f.gets = append(f.gets, name)
+	return nil
+}
+
+func (f *fakeManagerRefresher) RefreshManagers(context.Context, string) error {
+	f.lists++
+	return nil
+}
+
+func TestManagerHandlerReadThrough(t *testing.T) {
+	refresher := &fakeManagerRefresher{}
+	h := &Handler{
+		Log:            slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Managers:       &fakeManagerStore{records: []*ManagerRecord{managerRecordForTest()}},
+		ManagerRefresh: refresher,
+	}
+	rec := hServe(h, http.MethodGet, "/api/v1/managers", "", managerID(), nil)
+	if rec.Code != http.StatusOK || refresher.lists != 1 {
+		t.Fatalf("list = %d refresh lists=%d", rec.Code, refresher.lists)
+	}
+	rec = hServe(h, http.MethodGet, "/api/v1/managers/manager", "", managerID(), nil)
+	if rec.Code != http.StatusOK || len(refresher.gets) != 1 || refresher.gets[0] != "manager" {
+		t.Fatalf("get = %d refresh gets=%v", rec.Code, refresher.gets)
+	}
+	// Unauthorized callers must not trigger controller traffic.
+	rec = hServe(h, http.MethodGet, "/api/v1/managers", "", humanL2ID(), nil)
+	if rec.Code != http.StatusForbidden || refresher.lists != 1 {
+		t.Fatalf("human list = %d refresh lists=%d", rec.Code, refresher.lists)
+	}
+}

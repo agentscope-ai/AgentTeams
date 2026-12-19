@@ -70,6 +70,8 @@ type Handler struct {
 	// the DB-only read behavior.
 	TeamRefresh  TeamRefresher
 	HumanRefresh HumanRefresher
+	// ManagerRefresh implements the same opt-in read-through for managers.
+	ManagerRefresh ManagerRefresher
 	// Managers enables the R2-2 read-only manager routes; nil keeps the
 	// service route surface without managers.
 	Managers ManagerStore
@@ -85,6 +87,12 @@ type TeamRefresher interface {
 type HumanRefresher interface {
 	RefreshHuman(ctx context.Context, name, token string) error
 	RefreshHumans(ctx context.Context, token string) error
+}
+
+// ManagerRefresher refreshes one/all manager projections from the controller.
+type ManagerRefresher interface {
+	RefreshManager(ctx context.Context, name, token string) error
+	RefreshManagers(ctx context.Context, token string) error
 }
 
 // Register mounts the three native routes on mux using Go 1.22

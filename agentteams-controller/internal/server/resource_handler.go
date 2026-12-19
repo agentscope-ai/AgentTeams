@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -47,6 +48,11 @@ type ResourceHandler struct {
 	// registry). Nil in embedded mode without MinIO: the affected endpoints
 	// then report the shared half as unavailable instead of failing.
 	oss oss.StorageClient
+
+	// remeReplayer wires new DSH workers to their platform ReMe agent
+	// endpoint at creation time (doc 10 §5.3); nil when the deployment
+	// has no service URL + internal token + object store.
+	remeReplayer *ReMeReplayer
 
 	defaultWorkerRuntime  string
 	defaultManagerRuntime string
@@ -262,6 +268,20 @@ func (h *ResourceHandler) CreateWorker(w http.ResponseWriter, r *http.Request) {
 	}
 	h.stampControllerLabel(&worker.ObjectMeta)
 
+	// ReMe replay injection (doc 10 §5.3): merge the reme-memory loader
+	// entry into the worker's durable profile-patch object BEFORE the
+	// container is created, so the DSH entrypoint hydration picks it up
+	// on first start and every later recreation replays it. Strictly
+	// best-effort: a ReMe/service outage never blocks worker creation.
+	if h.remeReplayer != nil {
+		wiring, err := h.remeReplayer.EnsureWiring(r.Context(), req.Name, worker.Spec.Runtime)
+		if err != nil {
+			log.Printf("[reme-replay] worker %s: %v", req.Name, err)
+		} else {
+			ApplyPiReMeWiring(worker, wiring)
+		}
+	}
+
 	if err := h.client.Create(r.Context(), worker); err != nil {
 		writeK8sError(w, "create worker", err)
 		return
@@ -285,6 +305,7 @@ func (h *ResourceHandler) GetWorker(w http.ResponseWriter, r *http.Request) {
 		if !canManageWorkerEnv(r) {
 			resp.Env = nil
 			resp.EnvEditable = false
+			stripWorkerMCPHeaders(&resp)
 		}
 		if team, member, ok, terr := findTeamMember(r.Context(), h.client, h.namespace, name); terr != nil {
 			writeK8sError(w, "get worker", terr)
@@ -528,6 +549,7 @@ func (h *ResourceHandler) ListWorkers(w http.ResponseWriter, r *http.Request) {
 		if !canManageWorkerEnv(r) {
 			resp.Env = nil
 			resp.EnvEditable = false
+			stripWorkerMCPHeaders(&resp)
 		}
 		if hit, ok := teamIndex[list.Items[i].Name]; ok {
 			applyTeamMember(&resp, hit.team, hit.member, list.Items[i].Spec.LlmHeartbeatEnabled)
@@ -769,6 +791,18 @@ func (h *ResourceHandler) UpdateWorker(w http.ResponseWriter, r *http.Request) {
 		if err := validateMCPApprovals(worker.Spec.McpServers); err != nil {
 			httputil.WriteError(w, http.StatusBadRequest, err.Error())
 			return
+		}
+		// ReMe replay on worker update: the CR update makes the reconciler
+		// re-create the container, so refresh the durable reme-memory wiring
+		// (profile-patch object) before it starts — same best-effort contract
+		// as CreateWorker. Idempotent, so a conflict retry is harmless.
+		if h.remeReplayer != nil {
+			wiring, err := h.remeReplayer.EnsureWiring(r.Context(), name, worker.Spec.Runtime)
+			if err != nil {
+				log.Printf("[reme-replay] worker %s: %v", name, err)
+			} else {
+				ApplyPiReMeWiring(&worker, wiring)
+			}
 		}
 		if err := h.client.Update(ctx, &worker); err != nil {
 			if apierrors.IsConflict(err) && attempt+1 < k8sUpdateMaxRetries {
@@ -2120,6 +2154,16 @@ func workerToResponse(w *v1beta1.Worker) WorkerResponse {
 func sanitizeWorkerResponseForL3(resp *WorkerResponse) {
 	for i := range resp.McpServers {
 		resp.McpServers[i].URL = sanitizeMCPURLForL3(resp.McpServers[i].URL)
+		resp.McpServers[i].Headers = nil
+	}
+}
+
+// stripWorkerMCPHeaders removes per-server MCP headers (which may carry
+// credentials such as the per-agent ReMe bearer token) from a worker response
+// served to a caller that may not manage worker env (below admin/manager).
+func stripWorkerMCPHeaders(resp *WorkerResponse) {
+	for i := range resp.McpServers {
+		resp.McpServers[i].Headers = nil
 	}
 }
 

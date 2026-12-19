@@ -131,9 +131,14 @@ type CredentialBinding struct {
 // deployments, handled out-of-band by Manager skills).
 type MCPServer struct {
 	Approvals *MCPApprovals `json:"approvals,omitempty"`
-	Name      string        `json:"name"`
-	URL       string        `json:"url"`
-	Transport string        `json:"transport,omitempty"`
+	// Headers are extra HTTP headers sent to the MCP endpoint (for example
+	// an Authorization bearer for a platform proxy in front of the server).
+	// Runtime adapters that support per-server headers (Pi / mcp.json)
+	// materialise them; runtimes that do not simply ignore them.
+	Headers   map[string]string `json:"headers,omitempty"`
+	Name      string            `json:"name"`
+	URL       string            `json:"url"`
+	Transport string            `json:"transport,omitempty"`
 }
 
 // MCPApprovals controls native tool calls on this agent's MCP binding.

@@ -75,6 +75,11 @@ spec:
                         enum: [http, sse]
                         default: http
                         description: Transport protocol (http=Streamable HTTP, sse=Server-Sent Events).
+                      headers:
+                        type: object
+                        additionalProperties:
+                          type: string
+                        description: Extra HTTP headers sent to the MCP endpoint (for example an Authorization bearer for a platform proxy).
                 package:
                   type: string
                   description: "Package URI: file://, http(s)://, or nacos://"

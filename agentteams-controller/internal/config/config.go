@@ -66,8 +66,21 @@ type Config struct {
 	// Empty disables the /internal/v1 surface entirely.
 	InternalToken string
 	// ServiceURL is the agentteams-service root used for observation
-	// writeback. Empty disables the status pusher.
+	// writeback. Empty disables the status pusher. When unified entry is
+	// enabled it also selects the service as the /api backend (see the
+	// unified-entry initializer), so it is NOT the ReMe replay source.
 	ServiceURL string
+	// ReMeServiceURL is the agentteams-service root used only by the
+	// controller-side ReMe replay injection (doc 10 §5.3). Kept separate
+	// from ServiceURL: setting ServiceURL switches the unified-entry /api
+	// route to the service, which changes gateway routing for every API
+	// route the service does not serve itself.
+	ReMeServiceURL string
+	// ReMeAutoProvision makes worker creation provision a platform ReMe
+	// agent row for DSH workers that have none (doc 10 §5.3). Default
+	// false: only agents explicitly declared "this agent uses central
+	// ReMe" (an existing row) get wired.
+	ReMeAutoProvision bool
 
 	// UnifiedEntryEnabled turns on the single-entry front door: the
 	// controller registers /api (data+execution plane) and /dashboard on the
@@ -424,8 +437,11 @@ func LoadConfig() *Config {
 		AuthTokenExpirationSeconds: int64(envOrDefaultInt("AGENTTEAMS_AUTH_TOKEN_EXPIRATION_SECONDS", int(backend.DefaultAuthTokenExpirationSeconds))),
 		PromptOriginPublicKey:      os.Getenv("AGENTTEAMS_PROMPT_ORIGIN_PUBLIC_KEY"),
 
-		InternalToken: os.Getenv("AGENTTEAMS_INTERNAL_TOKEN"),
-		ServiceURL:    os.Getenv("AGENTTEAMS_SERVICE_URL"),
+		InternalToken:  os.Getenv("AGENTTEAMS_INTERNAL_TOKEN"),
+		ServiceURL:     os.Getenv("AGENTTEAMS_SERVICE_URL"),
+		ReMeServiceURL: os.Getenv("AGENTTEAMS_CONTROLLER_REME_SERVICE_URL"),
+
+		ReMeAutoProvision: envBoolDefault("AGENTTEAMS_CONTROLLER_REME_AUTO_PROVISION", false),
 
 		UnifiedEntryEnabled: envBool("AGENTTEAMS_UNIFIED_ENTRY_ENABLED"),
 		EntryInternalURL:    os.Getenv("AGENTTEAMS_ENTRY_INTERNAL_URL"),

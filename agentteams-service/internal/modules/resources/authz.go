@@ -51,6 +51,13 @@ func CanList(c *identity.Identity) bool {
 	}
 }
 
+// CanListManagers reports whether caller may read Manager resources. The
+// controller authorizes GET/list managers for admin and manager identities
+// only.
+func CanListManagers(c *identity.Identity) bool {
+	return c != nil && (c.Role == identity.RoleAdmin || c.Role == identity.RoleManager)
+}
+
 // CanRead reports whether caller may read this worker.
 //
 //   - admin/manager: all;

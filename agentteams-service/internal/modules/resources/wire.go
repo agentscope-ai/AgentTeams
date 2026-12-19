@@ -39,3 +39,7 @@ func (h *Handler) ListManagersHTTP() http.HandlerFunc { return h.listManagers }
 
 // GetManagerHTTP serves GET /api/v1/managers/{name}.
 func (h *Handler) GetManagerHTTP() http.HandlerFunc { return h.getManager }
+
+// DeleteManagersHTTP serves DELETE /api/v1/managers/{name} (R2-5 native
+// tombstone + manager deprovision outbox).
+func (h *Handler) DeleteManagersHTTP() http.HandlerFunc { return h.deleteManager }

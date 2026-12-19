@@ -119,6 +119,7 @@ func registerInternalRoutes(mux *http.ServeMux, deps ServerDeps, project *Projec
 		mux.Handle("POST /internal/v1/token-review", api.guard(http.HandlerFunc(api.tokenReview)))
 		mux.Handle("POST /internal/v1/workers/{name}/provision", api.guard(http.HandlerFunc(api.provision)))
 		mux.Handle("POST /internal/v1/workers/{name}/deprovision", api.guard(http.HandlerFunc(api.deprovision)))
+		mux.Handle("POST /internal/v1/managers/{name}/deprovision", api.guard(http.HandlerFunc(api.managerDeprovision)))
 		mux.Handle("GET /internal/v1/workers/{name}/execution", api.guard(http.HandlerFunc(api.execution)))
 		// TaskForge pass-through (P0 foundation): the whole subtree rides the
 		// same internal guard; proxyTaskForge 503s when the upstream is not
@@ -386,6 +387,53 @@ func (a *internalAPI) deprovision(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := a.client.Delete(ctx, &worker); err != nil && !apierrors.IsNotFound(err) {
 		writeK8sError(w, "deprovision worker: delete", err)
+		return
+	}
+	httputil.WriteJSON(w, http.StatusOK, map[string]any{})
+}
+
+// managerDeprovision deletes the Manager CR; an already-absent manager is
+// success so an outbox redelivery is idempotent. A stale event from a
+// previous manager life does not delete a newer CR.
+func (a *internalAPI) managerDeprovision(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if name == "" {
+		httputil.WriteError(w, http.StatusBadRequest, "manager name is required")
+		return
+	}
+	var body struct {
+		Name        string `json:"name"`
+		Generation  int64  `json:"generation"`
+		Incarnation string `json:"incarnation"`
+	}
+	if r.ContentLength != 0 {
+		if !decodeInternal(w, r, &body) {
+			return
+		}
+	}
+	if body.Name != "" && body.Name != name {
+		httputil.WriteError(w, http.StatusBadRequest, "name in body does not match the path")
+		return
+	}
+	ctx := r.Context()
+	key := types.NamespacedName{Namespace: a.namespace, Name: name}
+	var manager v1beta1.Manager
+	err := a.client.Get(ctx, key, &manager)
+	if apierrors.IsNotFound(err) {
+		httputil.WriteJSON(w, http.StatusOK, map[string]any{})
+		return
+	}
+	if err != nil {
+		writeK8sError(w, "deprovision manager: get", err)
+		return
+	}
+	if applied := appliedProvision(manager.Annotations); body.Incarnation != "" &&
+		applied.incarnation != "" && applied.incarnation != body.Incarnation {
+		httputil.WriteJSON(w, http.StatusOK, map[string]any{})
+		return
+	}
+	if err := a.client.Delete(ctx, &manager); err != nil && !apierrors.IsNotFound(err) {
+		writeK8sError(w, "deprovision manager: delete", err)
 		return
 	}
 	httputil.WriteJSON(w, http.StatusOK, map[string]any{})

@@ -75,6 +75,8 @@ type Handler struct {
 	// Managers enables the R2-2 read-only manager routes; nil keeps the
 	// service route surface without managers.
 	Managers ManagerStore
+	// ManagerDelete enables the native Manager DELETE route.
+	ManagerDelete ManagerDeleter
 }
 
 // TeamRefresher refreshes one/all team projections from the controller.
@@ -113,6 +115,9 @@ func (h *Handler) Register(m *http.ServeMux) {
 	if h.Managers != nil {
 		m.HandleFunc("GET /api/v1/managers", h.listManagers)
 		m.HandleFunc("GET /api/v1/managers/{name}", h.getManager)
+	}
+	if h.ManagerDelete != nil {
+		m.HandleFunc("DELETE /api/v1/managers/{name}", h.deleteManager)
 	}
 }
 

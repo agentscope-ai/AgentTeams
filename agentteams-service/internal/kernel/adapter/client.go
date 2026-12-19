@@ -241,6 +241,9 @@ func (c *Client) WorkerPromptSource(ctx context.Context, name string) (string, e
 	}
 	op := fmt.Sprintf("worker prompt source %q", name)
 	if err := c.do(ctx, op, http.MethodGet, "/internal/v1/workers/"+url.PathEscape(name)+"/prompt-source", nil, &out); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return "", nil
+		}
 		return "", err
 	}
 	return out.PromptSource, nil

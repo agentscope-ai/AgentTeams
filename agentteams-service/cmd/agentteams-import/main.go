@@ -28,6 +28,7 @@ func main() {
 	workersFile := flag.String("workers", "", "Worker JSON file (List, array or single object)")
 	humansFile := flag.String("humans", "", "Human JSON file (List, array or single object)")
 	managersFile := flag.String("managers", "", "Manager JSON file (List, array or single object)")
+	modelTablesFile := flag.String("model-access-tables", "", "ModelAccessTable JSON file (List, array or single object)")
 	forceWorkers := flag.Bool("force-workers", false, "update existing worker rows (default: skip them)")
 	resDSN := flag.String("res-dsn", os.Getenv("AGENTTEAMS_SERVICE_RES_DSN"), "res schema DSN (default env AGENTTEAMS_SERVICE_RES_DSN)")
 	opsDSN := flag.String("ops-dsn", os.Getenv("AGENTTEAMS_SERVICE_OPS_DSN"), "ops schema DSN; when set the importer runs migrations first")
@@ -38,11 +39,11 @@ func main() {
 	if teamsPath == "" {
 		teamsPath = *legacyFile
 	}
-	if teamsPath == "" && *workersFile == "" && *humansFile == "" && *managersFile == "" {
-		log.Fatal("agentteams-import: at least one of -humans / -workers / -teams / -managers is required")
+	if teamsPath == "" && *workersFile == "" && *humansFile == "" && *managersFile == "" && *modelTablesFile == "" {
+		log.Fatal("agentteams-import: at least one of -humans / -workers / -teams / -managers / -model-access-tables is required")
 	}
 
-	var humanItems, workerItems, teamItems, managerItems []json.RawMessage
+	var humanItems, workerItems, teamItems, managerItems, modelTableItems []json.RawMessage
 	var err error
 	if *humansFile != "" {
 		if humanItems, err = loadItems(*humansFile); err != nil {
@@ -64,9 +65,14 @@ func main() {
 			log.Fatalf("agentteams-import: managers: %v", err)
 		}
 	}
+	if *modelTablesFile != "" {
+		if modelTableItems, err = loadItems(*modelTablesFile); err != nil {
+			log.Fatalf("agentteams-import: model-access-tables: %v", err)
+		}
+	}
 	if *dryRun {
-		fmt.Printf("parsed humans=%d workers=%d teams=%d managers=%d (dry-run)\n",
-			len(humanItems), len(workerItems), len(teamItems), len(managerItems))
+		fmt.Printf("parsed humans=%d workers=%d teams=%d managers=%d modelAccessTables=%d (dry-run)\n",
+			len(humanItems), len(workerItems), len(teamItems), len(managerItems), len(modelTableItems))
 		return
 	}
 	if *resDSN == "" {
@@ -136,6 +142,17 @@ func main() {
 			fmt.Fprintln(os.Stderr, "manager error:", e)
 		}
 		failed = failed || len(result.Errors) > 0
+	}
+	if len(modelTableItems) > 0 {
+		for i, item := range modelTableItems {
+			name, _, err := store.ImportModelAccessTable(ctx, item)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "model access table[%d] error: %v\n", i, err)
+				failed = true
+				continue
+			}
+			fmt.Printf("imported model access table: %s\n", name)
+		}
 	}
 	if failed {
 		os.Exit(1)

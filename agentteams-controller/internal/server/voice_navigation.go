@@ -26,6 +26,15 @@ Return one JSON object with only action and, when needed, target or scope. Allow
   inbox (待处理与提醒), approvals (待审批), reminders (提醒), mentions (@我), archived_tasks (已归档任务房间),
   chat_tasks (当前会话的任务), chat_files (当前会话的文件), chat_context (当前会话的上下文).
 - open_team or open_team_chat: open a team's detail page or group conversation. Use target for the team name.
+- open_team_files: target is the team name. Omit scope.
+- preview_file: target is the file name. For personal files omit scope. For team files scope is the team name. Never invent a file name.
+- open_subtask: target is the child title or ID, scope is the parent task name. Omit scope only for the current task when hasCurrentTask is true. Otherwise clarify_task if parent unknown.
+- Map fine-grained navigation to these parent destinations:
+  * Room members -> open_room with scope context. Photos/gallery -> open_room with scope files.
+  * Room activity, thread replies, read receipts or pending send queue -> open_room without scope. Never send or retry.
+  * For these open_room actions use the named room as target, or omit target for the active chat only.
+  * Team members -> open_team for that team. Node outputs -> open_task_artifacts for the parent task.
+  * Folders -> open_team_files for a named team or open_page files for personal files.
 - open_room: target is the named conversation. For a specific message without keywords open the named room.
 - open_task_chat or open_task_source: task collaboration room or original request message. Same parameters as open_task.
 - filter_tasks: scope active (进行中), blocked (卡住), review (待验收), or assignee (负责人). Only assignee requires target, the person's or agent's name.
@@ -52,6 +61,12 @@ func (a voiceNavigationAction) valid(hasCurrentTask bool) bool {
 	switch a.Action {
 	case "search_room", "search_team_files":
 		return a.Target != "" && a.Scope != ""
+	case "open_room":
+		return a.Scope == "" || a.Scope == "context" || a.Scope == "files"
+	case "open_subtask":
+		return a.Target != "" && (a.Scope != "" || hasCurrentTask)
+	case "preview_file":
+		return a.Target != ""
 	case "filter_tasks":
 		if a.Scope == "assignee" {
 			return a.Target != ""
@@ -59,7 +74,7 @@ func (a voiceNavigationAction) valid(hasCurrentTask bool) bool {
 		return a.Target == "" && (a.Scope == "active" || a.Scope == "blocked" || a.Scope == "review")
 	case "open_task", "open_task_artifacts", "open_task_chat", "open_task_source":
 		return a.Scope == "" && a.Target != "" || a.Scope == "current_task" && a.Target == "" && hasCurrentTask
-	case "open_room", "open_assistant", "open_team", "open_team_chat":
+	case "open_team_files", "open_assistant", "open_team", "open_team_chat":
 		return a.Scope == "" && a.Target != ""
 	case "open_page":
 		if a.Scope != "" {
@@ -171,7 +186,8 @@ func newVoiceNavigationHandler(gatewayURL, defaultModel, override string, gatewa
 			if json.Unmarshal([]byte(content), &action) == nil {
 				action.Target = strings.TrimSpace(action.Target)
 				action.Scope = strings.TrimSpace(action.Scope)
-				if action.valid(input.HasCurrentTask) {
+				missingRoom := action.Action == "open_room" && action.Target == "" && input.Page != "chat"
+				if !missingRoom && action.valid(input.HasCurrentTask) {
 					w.Header().Set("Cache-Control", "no-store")
 					httputil.WriteJSON(w, http.StatusOK, action)
 					return

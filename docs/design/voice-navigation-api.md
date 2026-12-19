@@ -44,7 +44,10 @@ HTTP `200` returns one action. `action` is required. `target` and `scope` are op
 | `open_page` | Open a product page by its stable key. | `target` is one of the keys below. Omit `scope`. |
 | `open_team` | Open a team's detail page. | `target` is the team name. Omit `scope`. |
 | `open_team_chat` | Open a team's group conversation. | `target` is the team name. Omit `scope`. |
-| `open_room` | Open an accessible conversation. | `target` is the room name. Omit `scope`. |
+| `open_room` | Open an accessible room, its members in context, or its files. | `target` names the room. Omit it only for the active chat. Optional `scope` is `context` or `files`. Open the room itself for activity, threads, read status and pending sends. |
+| `open_team_files` | Open the team's file area. | `target` is the team name. Omit `scope`. Folder requests open the corresponding file area. |
+| `open_subtask` | Open a unique child within the parent task or show its topology. | `target` is the child name or ID. Supply the parent name in `scope` or omit it when `hasCurrentTask` is true. |
+| `preview_file` | Open a unique file, leaving multiple matches in search results. | `target` is the filename. Supply the team name in `scope` for team files. Omit it for personal files. |
 | `open_task_chat`, `open_task_source` | Open the collaboration room or the original request. | Same parameters as `open_task`. Use the explicit room relationship. If the original message is unavailable, open its source room. If the requested room is unavailable, open the task. |
 | `filter_tasks` | Filter the task board. | Use `scope` of `active`, `blocked`, or `review` without a target. For `assignee` supply the owner name in `target`. Review means all visible submitted tasks. |
 | `search_room`, `search_team_files` | Search a named conversation or team file area. | `scope` is the room or team name. `target` is the search text. Resolve the scope before searching and keep results inside it. |

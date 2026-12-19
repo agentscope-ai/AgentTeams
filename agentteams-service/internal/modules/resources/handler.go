@@ -81,6 +81,8 @@ type Handler struct {
 	ManagerWrite ManagerNativeWriter
 	// HumanWrite enables the native Human create/update/delete routes.
 	HumanWrite HumanNativeWriter
+	// TeamWrite enables the native Team create/update/delete routes.
+	TeamWrite TeamNativeWriter
 }
 
 // TeamRefresher refreshes one/all team projections from the controller.
@@ -131,6 +133,11 @@ func (h *Handler) Register(m *http.ServeMux) {
 		m.HandleFunc("POST /api/v1/humans", h.createHuman)
 		m.HandleFunc("PUT /api/v1/humans/{name}", h.updateHuman)
 		m.HandleFunc("DELETE /api/v1/humans/{name}", h.deleteHuman)
+	}
+	if h.TeamWrite != nil {
+		m.HandleFunc("POST /api/v1/teams", h.createTeam)
+		m.HandleFunc("PUT /api/v1/teams/{name}", h.updateTeam)
+		m.HandleFunc("DELETE /api/v1/teams/{name}", h.deleteTeam)
 	}
 }
 

@@ -288,6 +288,59 @@ func (s *SQLStore) List(ctx context.Context, f ListFilter) ([]*Worker, error) {
 	return out, nil
 }
 
+// workermemberBatchSize bounds one SQL IN list. GET /teams/{name} may name
+// many workers; a single huge IN would make SQL length/prepare cost unbounded.
+const workerBatchSize = 200
+
+// GetWorkersByNames loads the live Worker rows for a list of member names in
+// bounded batches. It is the read path for Team detail member views; a
+// missing name is simply absent from the map.
+func (s *SQLStore) GetWorkersByNames(ctx context.Context, names []string) (map[string]*Worker, error) {
+	out := make(map[string]*Worker, len(names))
+	seen := make(map[string]struct{}, len(names))
+	unique := make([]string, 0, len(names))
+	for _, name := range names {
+		if name == "" {
+			continue
+		}
+		if _, ok := seen[name]; ok {
+			continue
+		}
+		seen[name] = struct{}{}
+		unique = append(unique, name)
+	}
+	for start := 0; start < len(unique); start += workerBatchSize {
+		end := start + workerBatchSize
+		if end > len(unique) {
+			end = len(unique)
+		}
+		batch := unique[start:end]
+		args := make([]any, len(batch))
+		for i, name := range batch {
+			args[i] = name
+		}
+		q := "SELECT " + workerColumns + " FROM workers WHERE deleted_at IS NULL AND name IN (?" + strings.Repeat(", ?", len(batch)-1) + ")"
+		rows, err := s.DB.QueryContext(ctx, q, args...)
+		if err != nil {
+			return nil, fmt.Errorf("resources: load workers by name: %w", err)
+		}
+		for rows.Next() {
+			w, err := scanWorker(rows)
+			if err != nil {
+				_ = rows.Close()
+				return nil, fmt.Errorf("resources: load workers by name: %w", err)
+			}
+			out[w.Name] = w
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("resources: load workers by name: %w", err)
+		}
+		_ = rows.Close()
+	}
+	return out, nil
+}
+
 // UpdateSpec applies spec under the version optimistic lock. The
 // generation advances iff the canonical spec digest changed, and only then
 // is an 'update' outbox event enqueued. An audit event is recorded for

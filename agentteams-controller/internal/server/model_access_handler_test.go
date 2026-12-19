@@ -172,7 +172,7 @@ func TestModelAccessWorkerResolution(t *testing.T) {
 	if got.Worker != "w1" || got.Role != "worker" || got.Team != "alpha" || got.Runtime != "openclaw" {
 		t.Fatalf("header = %s/%s/%s/%s", got.Worker, got.Role, got.Team, got.Runtime)
 	}
-	if got.Locked || !got.CatalogUnavailable {
+	if got.Locked || got.CatalogUnavailable {
 		t.Fatalf("locked=%v catalogUnavailable=%v", got.Locked, got.CatalogUnavailable)
 	}
 
@@ -290,11 +290,11 @@ func TestModelAccessNoOwnerLockedView(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if !got.Locked {
-		t.Fatalf("locked = false, want true")
+	if got.Locked {
+		t.Fatalf("locked = true, want false for admin (L1 not grant-bound)")
 	}
-	if got.Capabilities.Main.CanEdit || got.Capabilities.Main.Reason != "not_granted" {
-		t.Errorf("main = %+v", got.Capabilities.Main)
+	if !got.Capabilities.Main.CanEdit || got.Capabilities.Main.Reason != "" {
+		t.Errorf("main = %+v, want admin-editable", got.Capabilities.Main)
 	}
 	if len(got.Capabilities.Main.WriteVia) != 1 || got.Capabilities.Main.WriteVia[0] != "direct" {
 		t.Errorf("admin writeVia = %v, want [direct]", got.Capabilities.Main.WriteVia)
@@ -305,8 +305,11 @@ func TestModelAccessNoOwnerLockedView(t *testing.T) {
 	if got.Current.Model != "qwen3.6-27b" || got.Current.SubagentModel != "sub-m" {
 		t.Errorf("current = %+v", got.Current)
 	}
-	if !got.CatalogUnavailable {
-		t.Errorf("catalogUnavailable = false, want true")
+	if got.CatalogUnavailable {
+		t.Errorf("catalogUnavailable = true, want false with current-usage catalog")
+	}
+	if len(got.Catalog) == 0 {
+		t.Errorf("catalog = empty, want at least the worker's current model")
 	}
 	// No granted CLI rows: the codingCli surface map is empty.
 	if len(got.Surfaces.CodingCli) != 0 || len(got.Surfaces.Main.Entries) != 0 {

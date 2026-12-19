@@ -77,6 +77,8 @@ type Handler struct {
 	Managers ManagerStore
 	// ManagerDelete enables the native Manager DELETE route.
 	ManagerDelete ManagerDeleter
+	// ManagerWrite enables the native Manager create/update routes.
+	ManagerWrite ManagerNativeWriter
 }
 
 // TeamRefresher refreshes one/all team projections from the controller.
@@ -118,6 +120,10 @@ func (h *Handler) Register(m *http.ServeMux) {
 	}
 	if h.ManagerDelete != nil {
 		m.HandleFunc("DELETE /api/v1/managers/{name}", h.deleteManager)
+	}
+	if h.ManagerWrite != nil {
+		m.HandleFunc("POST /api/v1/managers", h.createManager)
+		m.HandleFunc("PUT /api/v1/managers/{name}", h.updateManager)
 	}
 }
 

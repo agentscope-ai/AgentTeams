@@ -38,6 +38,7 @@ const (
 	eventUpdate             = "update"
 	eventSync               = "sync"
 	eventDeprovision        = "deprovision"
+	eventManagerProvision   = "manager_provision"
 	eventManagerDeprovision = "manager_deprovision"
 
 	// statusPending, statusPublished, statusFailed and statusDead are the
@@ -57,6 +58,7 @@ const (
 type EventClient interface {
 	Provision(ctx context.Context, name string, generation int64, spec json.RawMessage, incarnation string) error
 	Deprovision(ctx context.Context, name string, generation int64, incarnation string) error
+	ManagerProvision(ctx context.Context, name string, generation int64, spec json.RawMessage, incarnation string) error
 	ManagerDeprovision(ctx context.Context, name string, generation int64, incarnation string) error
 }
 
@@ -207,7 +209,7 @@ func (d *Dispatcher) Tick(ctx context.Context) (int, error) {
 // that is the only failure the caller must surface.
 func (d *Dispatcher) dispatch(ctx context.Context, ev pendingEvent, now time.Time) (bool, error) {
 	switch ev.eventType {
-	case eventProvision, eventUpdate, eventSync, eventDeprovision, eventManagerDeprovision:
+	case eventProvision, eventUpdate, eventSync, eventDeprovision, eventManagerProvision, eventManagerDeprovision:
 	default:
 		// An unknown event type can never become deliverable: dead-letter it
 		// immediately instead of burning the retry budget.
@@ -274,6 +276,8 @@ func (d *Dispatcher) deliver(ctx context.Context, ev pendingEvent, p payload) er
 		return d.Client.Provision(ctx, ev.workerName, ev.generation, nil, p.Incarnation)
 	case eventDeprovision:
 		return d.Client.Deprovision(ctx, ev.workerName, ev.generation, p.Incarnation)
+	case eventManagerProvision:
+		return d.Client.ManagerProvision(ctx, ev.workerName, ev.generation, p.Spec, p.Incarnation)
 	case eventManagerDeprovision:
 		return d.Client.ManagerDeprovision(ctx, ev.workerName, ev.generation, p.Incarnation)
 	default:

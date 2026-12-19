@@ -323,3 +323,12 @@ def test_input_batch_preparation_reuses_miss_and_respects_older_controller():
         matrix.read_batch([key], enabled=True)
     recovery.request.side_effect = pending_http_error(404)
     assert matrix.read_batch([key], enabled=True) == {}
+
+
+def test_message_cancel_stays_a_worker_matrix_method():
+    """The delivery path cancels the execution through the facade instance
+    (message_execution.finish and the channel cancel paths). A de-indented
+    definition silently turns it into a module-level function, so every reply
+    then fails at delivery time with AttributeError (regression 685441334)."""
+    assert "message_cancel" in vars(WorkerMatrix)
+    assert callable(WorkerMatrix.message_cancel)

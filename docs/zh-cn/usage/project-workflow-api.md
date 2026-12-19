@@ -481,7 +481,9 @@ attention 对象——因此计数跟随 fixture，而非手工相乘的结果�
 重规划保留已有的 cancellation decision；同一个 task id 不能从已取消状态原地重开，
 也不能先从计划删除再以同名任务添加。替代工作必须使用新的 task id。
 
-### `POST /api/v1/projects/{id}/tasks/{taskId}/cancel`
+### `POST /api/v1/tasks/{taskId}/cancel`
+
+> 注（2026-11-30 R227 docs-route-audit 回写）：取消路由 = 全局 task 形 `POST /api/v1/tasks/{id}/cancel`；路由表中不存在 project-scope 前缀形
 
 取消单个任务：
 

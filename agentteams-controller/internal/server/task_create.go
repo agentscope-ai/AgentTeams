@@ -302,6 +302,11 @@ func (h *ProjectHandler) resolveTaskHandoff(ctx context.Context, caller *authpkg
 	if _, err = h.coordination.memberTeam(ctx, leader.Name, "team_leader", ""); err != nil {
 		return coordinationEvent{}, 403, "Leader must identify one owning Team"
 	}
+	// R2 gate: a Leader that has not proven its Matrix sync consumer is live
+	// for the current runtime start cannot receive a durable handoff yet.
+	if h.requireMatrixReady && !matrixSyncReadyForWorker(ctx, h.oss, leader) {
+		return coordinationEvent{}, 409, "Team Leader Matrix sync not ready; retry unchanged creation request"
+	}
 	// Worker.Status.RoomID is the registered Manager/Worker conversation.
 	// Team.LeaderDMRoomID is private to the Leader and Team Admin.
 	if caller.Role == authpkg.RoleManager && !strings.HasPrefix(leader.Status.RoomID, "!") {

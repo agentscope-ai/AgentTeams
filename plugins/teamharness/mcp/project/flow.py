@@ -1,6 +1,8 @@
 # projectflow tool implementation and task-result acceptance (-a2: real module)
 from __future__ import annotations
 
+import os
+
 import hashlib
 
 import json
@@ -314,7 +316,28 @@ def _accept_task_result(arguments: dict[str, Any], payload: dict[str, Any], *, m
         )
     task_project_id = _first_text(task_meta.get("project_id"), task_meta.get("projectId"))
     if main_task_id and task_meta.get("main_task_id") != main_task_id:
-        raise ValueError("task does not belong to this main task")
+        if not task_meta.get("main_task_id"):
+            # A child whose meta was created outside the delegate_task flow
+            # (a Controller-created DAG child) arrives with no plan
+            # membership at all, and the Controller's membership rule keeps
+            # it there: no later commit may add the field, so acceptance was
+            # structurally dead. The leader accepting the child's result now
+            # binds it to the coordinating main task — the Controller's
+            # first-time-binding rule (owner-gated) makes that commit legal —
+            # and the normal completion-path sync carries the binding to
+            # shared storage. A mismatched (already-established) binding
+            # still fails closed below.
+            task_meta["main_task_id"] = main_task_id
+            try:
+                _write_task(arguments, task_meta)
+            except OSError as exc:
+                return _uncommitted_state_failure_result(
+                    tool="projectflow",
+                    action="accept_task_result",
+                    error=exc,
+                )
+        else:
+            raise ValueError("task does not belong to this main task")
     if task_project_id and task_project_id != project_id:
         raise ValueError("task does not belong to project")
     if task_meta:
@@ -783,7 +806,14 @@ def _start_project(arguments: dict[str, Any], payload: dict[str, Any]) -> dict[s
         invite = list(dict.fromkeys(_assignee_matrix_id(t.get("assigned_to", "")) for t in tasks if t.get("assigned_to")))
         if "" in invite:
             raise ValueError("assignedTo must resolve to a full Matrix ID in the runtime roster")
-        room = refs.resolve("_roomflow")({**arguments, "action": "create_task_room", "payload": {**payload, "invite": invite}})
+        room = refs.resolve("_roomflow")({**arguments, "action": "create_task_room", "payload": {
+            **payload,
+            "projectId": project_id,
+            "taskId": project_id,
+            "roomKind": "project_room",
+            "name": str(payload.get("title") or payload.get("name") or project_id),
+            "invite": invite,
+        }})
         if not room.get("ok"):
             return {**room, "action": "start_project"}
         room_id = room["roomId"]
@@ -841,6 +871,17 @@ def _check_completion_report(project: dict[str, Any], path: Path, report: str | 
 def _projectflow(arguments: dict[str, Any]) -> dict[str, Any]:
     action = str(arguments.get("action") or "").strip()
     payload = _payload(arguments)
+    # 1.2.8 kernel mode: project create/accept/complete/pause/resume call
+    # the controller gateway; plan_dag/ready_nodes use the adapter's
+    # degraded mapping (local DAG structure + remote status overlay); the
+    # remaining projectflow actions fail explicitly until their kernel
+    # mapping lands (never silently fall back to local meta writes).
+    if str(os.getenv("AGENTTEAMS_KERNEL_TASKFORGE", "")).strip().lower() in {"1", "true", "yes", "on"}:
+        from mcp.lifecycle import kernel_adapter
+
+        remote = kernel_adapter.projectflow(arguments, action, payload)
+        if remote is not None:
+            return remote
     try:
         # the lifecycle write API read-before-read: pull the authoritative meta.json from
         # shared storage before any read-type action so a Controller write
@@ -1527,5 +1568,4 @@ def _projectflow(arguments: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "tool": "projectflow", "action": action, "error": str(exc)}
 
     return {"ok": False, "tool": "projectflow", "action": action, "error": f"unsupported action: {action}"}
-
 

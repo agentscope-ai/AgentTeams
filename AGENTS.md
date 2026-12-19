@@ -48,6 +48,7 @@ Logs and local artifacts (for example replay logs) stay out of git via `.gitigno
 | `copaw` (legacy) | Python / AgentScope via CoPaw | Legacy workers only (EOL; do not use for new workers) |
 | `hermes`   | Python / `hermes-worker` package | Alternative worker runtime (Matrix bridge + policies under `hermes/src/`) |
 | `deepseek-harness` | Node.js / DeepSeek Harness | Experimental headless Worker runtime pinned to a tested DSH release |
+| `pi` | Node.js / Pi coding agent | Pi Harness Worker runtime (RPC-mode bridge over the Pi CLI; gateway-native model via `models.json`) |
 
 **Manager runtimes** (container env `AGENTTEAMS_MANAGER_RUNTIME`, Manager CR / Helm `manager.runtime` where applicable):
 
@@ -84,6 +85,7 @@ manager/agent/
 ├── worker-agent/                # Builtin OpenClaw Worker workspace template
 ├── copaw-worker-agent/          # Builtin CoPaw Worker workspace template
 ├── hermes-worker-agent/         # Builtin Hermes Worker workspace template
+├── openhuman-worker-agent/      # Builtin OpenHuman Worker workspace template
 ├── team-leader-agent/           # Leader identity template; prompts/skills assembled from TeamHarness
 └── worker-skills/               # Extra worker skill templates (e.g. GitHub) pushed on demand
 ```
@@ -93,6 +95,8 @@ manager/agent/
 - **Shared Managers**: Controller projects `runtime.yaml`, the common Manager prompt/skills, and native compatibility config where required. QwenPaw/DSH use TeamHarness adapters; OpenClaw, Hermes, and OpenHuman bind these assets into their native config/prompt inputs.
 - **Legacy Managers**: `upgrade-builtins.sh` retains the old OpenClaw/CoPaw workspace migration logic; current shared Harness images use their own entrypoints.
 - **Workers**: the controller (or local registry) records `runtime` per worker; init scripts materialize the matching `*-worker-agent/` tree into that worker’s storage.
+
+**Template mirrors (skills and prompts)**: the `AGENTS.md` prompt file and the `skills/` copies inside `worker-agent/`, `hermes-worker-agent/` and `copaw-worker-agent/` are build-time mirrors of `plugins/teamharness/` (`prompts/agent/worker.md` → `AGENTS.md`; `skills/{team,agent}/*` → the communication / file-sharing / task-execution / mcporter / find-skills skill dirs). The teamharness dirs are the source of truth, and `make stage-agent-assets` re-asserts that content when staging the Controller image — legacy workspace-bootstrap text that remains in a template copy is not shipped. Keep the mirror copies in sync with the source of truth; do not edit a mirror copy alone. `openhuman-worker-agent/` keeps runtime-specific variants (its own skill home layout) and is deliberately not a mirror. `team-leader-agent/` ships no repo prompt/skill copies at all — its `AGENTS.md` / `HEARTBEAT.md` / skills are assembled from `plugins/teamharness/prompts/agent/leader*.md` + team skills purely at staging time.
 
 **Legacy template rendering**: `shared/lib/render-skills.sh` runs from `start-manager-agent.sh`. Shared Harness adapters consume the Controller-written role contract instead.
 

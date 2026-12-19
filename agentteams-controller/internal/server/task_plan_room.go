@@ -4,12 +4,17 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"log/slog"
+	"os"
 	"sort"
 	"strings"
+	"time"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/matrix"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskforge"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -98,7 +103,8 @@ func (h *CoordinationHandler) ensureTaskPlanRoom(ctx context.Context, main map[s
 	}
 	sort.Strings(invite)
 	identity := sha256.Sum256([]byte(h.deps.Namespace + "\x00" + team.Name + "\x00" + coordinationString(main, "task_id")))
-	room, err := h.deps.MatrixClient.CreateRoom(ctx, matrix.CreateRoomRequest{Name: "TASK：" + coordinationString(main, "task_id"), Topic: "Task " + coordinationString(main, "task_id"), CreatorToken: token,
+	roomName, roomTopic := taskRoomDisplayName(coordinationString(main, "task_id"), coordinationString(main, "title"), os.Getenv("AGENTTEAMS_LANGUAGE"))
+	room, err := h.deps.MatrixClient.CreateRoom(ctx, matrix.CreateRoomRequest{Name: roomName, Topic: roomTopic, CreatorToken: token,
 		Invite: invite, PowerLevels: powers, RoomAliasName: "at-task-" + hex.EncodeToString(identity[:16]), InitialState: []matrix.StateEvent{{Type: "room.meta", Content: meta}}})
 	if err != nil || room == nil || !strings.HasPrefix(room.RoomID, "!") {
 		return "", fmt.Errorf("task room creation unavailable")
@@ -190,7 +196,74 @@ func (h *CoordinationHandler) ensureTaskPlanRoom(ctx context.Context, main map[s
 	if err != nil || len(failed) > 0 {
 		return "", fmt.Errorf("task room Human membership pending")
 	}
+	h.registerTaskRoomBinding(ctx, main, room.RoomID)
 	return room.RoomID, nil
+}
+
+// registerTaskRoomBinding records the freshly created task room in the
+// service's project_rooms table (role=task). The room is already usable if
+// this best-effort write fails; the migration tool/backfill pass catches up
+// and the project page starts from authoritative bindings only.
+func (h *CoordinationHandler) registerTaskRoomBinding(ctx context.Context, main map[string]any, roomID string) {
+	projectID := coordinationString(main, "project_id")
+	if projectID == "" || roomID == "" || h.deps.TaskForgeClient == nil {
+		return
+	}
+	body, err := json.Marshal(map[string]any{
+		"room_id": roomID, "role": "task", "is_primary": false, "room_kind": "task_room",
+	})
+	if err != nil {
+		return
+	}
+	claims := taskforge.Claims{
+		ActorType: taskforge.ActorSystem, ActorID: "controller",
+		TeamID: coordinationString(main, "team"), ProjectUID: projectID,
+		Audience: h.deps.TaskForgeClaimsAudience, IssuedAt: time.Now().Unix(),
+	}
+	status, resp, err := h.deps.TaskForgeClient.PutProjectRoom(ctx, claims, projectID, body)
+	if err != nil || (status != 200 && status != 201 && status != 409) {
+		slog.Warn("task room binding", "project", projectID, "room", roomID, "status", status, "err", err, "body", strings.TrimSpace(string(resp)))
+	}
+}
+
+// taskRoomDisplayName renders the visible task-room name from human intent
+// instead of the opaque task id: "<label> · <short-id>". The task id stays
+// in the alias/meta; the label is the request title (truncated for the
+// Matrix name limit) and the language follows AGENTTEAMS_LANGUAGE (zh/en).
+func taskRoomDisplayName(taskID, title, language string) (name, topic string) {
+	short := strings.TrimPrefix(strings.TrimSpace(taskID), "task-")
+	if runes := []rune(short); len(runes) > 6 {
+		short = string(runes[:6])
+	}
+	label := strings.TrimSpace(title)
+	// Room names are navigation labels: drop a leading project/group prefix
+	// such as "CHAIN8: " and keep the human intent only.
+	for _, sep := range []string{": ", "：", " - "} {
+		if index := strings.Index(label, sep); index > 0 {
+			remainder := strings.TrimSpace(label[index+len(sep):])
+			if len([]rune(remainder)) >= 4 {
+				label = remainder
+			}
+			break
+		}
+	}
+	if strings.HasPrefix(strings.ToUpper(label), "TASK: ") {
+		label = strings.TrimSpace(label[len("TASK: "):])
+	}
+	if runes := []rune(label); len(runes) > 20 {
+		label = string(runes[:20]) + "…"
+	}
+	en := strings.HasPrefix(strings.ToLower(strings.TrimSpace(language)), "en")
+	if label == "" {
+		if en {
+			return "TASK: " + short, "Task " + short
+		}
+		return "任务：" + short, "任务 " + short
+	}
+	if en {
+		return "TASK: " + label + " · " + short, "Task " + label
+	}
+	return "任务：" + label + " · " + short, "任务 " + label
 }
 
 // Recheck membership before assigning work. The Worker can be new to the

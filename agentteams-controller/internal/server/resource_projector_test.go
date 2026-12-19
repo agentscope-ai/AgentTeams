@@ -26,11 +26,15 @@ func newProjectionTestClient(t *testing.T) client.Client {
 		ObjectMeta: metav1.ObjectMeta{Name: "alice", Namespace: "default"},
 		Spec:       v1beta1.HumanSpec{DisplayName: "Alice", PermissionLevel: 2},
 	}
+	manager := &v1beta1.Manager{
+		ObjectMeta: metav1.ObjectMeta{Name: "manager", Namespace: "default"},
+		Spec:       v1beta1.ManagerSpec{Model: "model-m"},
+	}
 	team := &v1beta1.Team{
 		ObjectMeta: metav1.ObjectMeta{Name: "team-a", Namespace: "default"},
 		Spec:       v1beta1.TeamSpec{TeamName: "Team A"},
 	}
-	return fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithObjects(human, team).Build()
+	return fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithObjects(human, manager, team).Build()
 }
 
 func TestResourceProjectorSyncOnce(t *testing.T) {
@@ -73,8 +77,8 @@ func TestResourceProjectorSyncOnce(t *testing.T) {
 	if err := json.Unmarshal(gotBody, &batch); err != nil {
 		t.Fatalf("decode batch: %v", err)
 	}
-	if len(batch.Humans) != 1 || len(batch.Teams) != 1 {
-		t.Fatalf("batch = %d humans, %d teams; want 1 and 1", len(batch.Humans), len(batch.Teams))
+	if len(batch.Humans) != 1 || len(batch.Managers) != 1 || len(batch.Teams) != 1 {
+		t.Fatalf("batch = %d humans, %d managers, %d teams; want 1/1/1", len(batch.Humans), len(batch.Managers), len(batch.Teams))
 	}
 	var human struct {
 		Metadata struct {
@@ -97,6 +101,20 @@ func TestResourceProjectorSyncOnce(t *testing.T) {
 	}
 	if team.Metadata.Name != "team-a" {
 		t.Fatalf("team metadata.name = %q, want team-a", team.Metadata.Name)
+	}
+	var manager struct {
+		Metadata struct {
+			Name string `json:"name"`
+		} `json:"metadata"`
+		Spec struct {
+			Model string `json:"model"`
+		} `json:"spec"`
+	}
+	if err := json.Unmarshal(batch.Managers[0], &manager); err != nil {
+		t.Fatalf("decode manager: %v", err)
+	}
+	if manager.Metadata.Name != "manager" || manager.Spec.Model != "model-m" {
+		t.Fatalf("manager metadata/model = %q/%q", manager.Metadata.Name, manager.Spec.Model)
 	}
 }
 
@@ -273,6 +291,13 @@ func TestResourceProjectorSendsDeletionsForRemovedCRs(t *testing.T) {
 	if err := k8s.Delete(ctx, &human); err != nil {
 		t.Fatalf("delete human: %v", err)
 	}
+	var manager v1beta1.Manager
+	if err := k8s.Get(ctx, types.NamespacedName{Name: "manager", Namespace: "default"}, &manager); err != nil {
+		t.Fatalf("get manager: %v", err)
+	}
+	if err := k8s.Delete(ctx, &manager); err != nil {
+		t.Fatalf("delete manager: %v", err)
+	}
 	var team v1beta1.Team
 	if err := k8s.Get(ctx, types.NamespacedName{Name: "team-a", Namespace: "default"}, &team); err != nil {
 		t.Fatalf("get team: %v", err)
@@ -292,6 +317,9 @@ func TestResourceProjectorSendsDeletionsForRemovedCRs(t *testing.T) {
 	}
 	if len(batch.DeletedHumans) != 1 || batch.DeletedHumans[0] != "alice" {
 		t.Fatalf("deleted humans = %v, want [alice]", batch.DeletedHumans)
+	}
+	if len(batch.DeletedManagers) != 1 || batch.DeletedManagers[0] != "manager" {
+		t.Fatalf("deleted managers = %v, want [manager]", batch.DeletedManagers)
 	}
 	if len(batch.DeletedTeams) != 1 || batch.DeletedTeams[0] != "team-a" {
 		t.Fatalf("deleted teams = %v, want [team-a]", batch.DeletedTeams)

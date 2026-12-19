@@ -1,0 +1,127 @@
+package resources
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// ManagerImportResult reports one Manager CR import batch.
+type ManagerImportResult struct {
+	Created   int
+	Updated   int
+	Unchanged int
+	Errors    []string
+}
+
+type managerDocument struct {
+	Metadata struct {
+		Name string `json:"name"`
+	} `json:"metadata"`
+}
+
+// ImportManagers upserts controller Manager CRs into res.managers. The full
+// CR is stored as the projection; name is the lookup key and manager_uid is
+// immutable across updates. Manager is a deployment singleton in R2
+// (R2-0 Q3); the unique name allows a later multi-Manager version without a
+// schema reset.
+func (s *SQLStore) ImportManagers(ctx context.Context, docs []json.RawMessage) (ManagerImportResult, error) {
+	var result ManagerImportResult
+	now := s.now()
+	for i, raw := range docs {
+		outcome, err := s.importManager(ctx, raw, now)
+		if err != nil {
+			result.Errors = append(result.Errors, fmt.Sprintf("item %d: %v", i, err))
+			continue
+		}
+		switch outcome {
+		case managerCreated:
+			result.Created++
+		case managerUpdated:
+			result.Updated++
+		default:
+			result.Unchanged++
+		}
+	}
+	return result, nil
+}
+
+type managerImportOutcome int
+
+const (
+	managerUnchanged managerImportOutcome = iota
+	managerCreated
+	managerUpdated
+)
+
+func (s *SQLStore) importManager(ctx context.Context, raw json.RawMessage, now time.Time) (managerImportOutcome, error) {
+	var doc managerDocument
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return 0, fmt.Errorf("decode manager: %w", err)
+	}
+	name := strings.TrimSpace(doc.Metadata.Name)
+	if name == "" {
+		return 0, errors.New("manager metadata.name is required")
+	}
+
+	var outcome managerImportOutcome
+	err := s.withTx(ctx, func(tx *sql.Tx) error {
+		var (
+			uid      string
+			existing []byte
+			deleted  sql.NullTime
+		)
+		lerr := tx.QueryRowContext(ctx,
+			"SELECT manager_uid, manager_json, deleted_at FROM managers WHERE name = ? FOR UPDATE", name).
+			Scan(&uid, &existing, &deleted)
+		switch {
+		case lerr == nil:
+			if jsonEqual(existing, raw) && !deleted.Valid {
+				outcome = managerUnchanged
+				return nil
+			}
+			if _, err := tx.ExecContext(ctx,
+				"UPDATE managers SET manager_json = ?, updated_at = ?, deleted_at = NULL WHERE manager_uid = ?",
+				raw, now, uid); err != nil {
+				return fmt.Errorf("update manager %q: %w", name, err)
+			}
+			outcome = managerUpdated
+			return nil
+		case errors.Is(lerr, sql.ErrNoRows):
+			generated, gerr := NewTeamUID()
+			if gerr != nil {
+				return gerr
+			}
+			uid = generated
+			if _, err := tx.ExecContext(ctx,
+				"INSERT INTO managers (manager_uid, name, manager_json, updated_at) VALUES (?, ?, ?, ?)",
+				uid, name, raw, now); err != nil {
+				return fmt.Errorf("insert manager %q: %w", name, err)
+			}
+			outcome = managerCreated
+			return nil
+		default:
+			return fmt.Errorf("lock manager %q: %w", name, lerr)
+		}
+	})
+	if err != nil {
+		return 0, err
+	}
+	return outcome, nil
+}
+
+// MarkManagerDeleted hides a controller-deleted Manager from the read path.
+// Unknown names are a no-op, matching the Human/Team tombstones.
+func (s *SQLStore) MarkManagerDeleted(ctx context.Context, name string) error {
+	now := s.now()
+	if _, err := s.DB.ExecContext(ctx,
+		"UPDATE managers SET deleted_at = ?, updated_at = ? WHERE name = ? AND deleted_at IS NULL",
+		now, now, name); err != nil {
+		return fmt.Errorf("resources: mark manager %q deleted: %w", name, err)
+	}
+	return nil
+}

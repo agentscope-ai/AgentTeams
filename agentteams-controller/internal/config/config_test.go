@@ -640,3 +640,14 @@ func TestServiceWorkerWriteCutoverFlag(t *testing.T) {
 		t.Fatal("ServiceWorkerWriteCutover = true with env false")
 	}
 }
+
+func TestServiceModelAccessTableCutoverFlag(t *testing.T) {
+	t.Setenv("AGENTTEAMS_SERVICE_MODEL_ACCESS_TABLE_CUTOVER", "true")
+	if !LoadConfig().ServiceModelAccessTableCutover {
+		t.Fatal("ServiceModelAccessTableCutover = false with env true")
+	}
+	t.Setenv("AGENTTEAMS_SERVICE_MODEL_ACCESS_TABLE_CUTOVER", "false")
+	if LoadConfig().ServiceModelAccessTableCutover {
+		t.Fatal("ServiceModelAccessTableCutover = true with env false")
+	}
+}

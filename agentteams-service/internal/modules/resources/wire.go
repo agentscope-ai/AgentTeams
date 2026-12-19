@@ -44,6 +44,21 @@ func (h *Handler) GetManagerHTTP() http.HandlerFunc { return h.getManager }
 // tombstone + manager deprovision outbox).
 func (h *Handler) DeleteManagersHTTP() http.HandlerFunc { return h.deleteManager }
 
+// ListModelAccessTablesHTTP serves GET /api/v1/model-access-tables.
+func (h *Handler) ListModelAccessTablesHTTP() http.HandlerFunc { return h.listModelAccessTables }
+
+// GetModelAccessTableHTTP serves GET /api/v1/model-access-tables/{name}.
+func (h *Handler) GetModelAccessTableHTTP() http.HandlerFunc { return h.getModelAccessTable }
+
+// CreateModelAccessTableHTTP serves POST /api/v1/model-access-tables.
+func (h *Handler) CreateModelAccessTableHTTP() http.HandlerFunc { return h.createModelAccessTable }
+
+// UpdateModelAccessTableHTTP serves PUT /api/v1/model-access-tables/{name}.
+func (h *Handler) UpdateModelAccessTableHTTP() http.HandlerFunc { return h.updateModelAccessTable }
+
+// DeleteModelAccessTableHTTP serves DELETE /api/v1/model-access-tables/{name}.
+func (h *Handler) DeleteModelAccessTableHTTP() http.HandlerFunc { return h.deleteModelAccessTable }
+
 // CreateHumanHTTP serves POST /api/v1/humans through the native write path.
 func (h *Handler) CreateHumanHTTP() http.HandlerFunc { return h.createHuman }
 

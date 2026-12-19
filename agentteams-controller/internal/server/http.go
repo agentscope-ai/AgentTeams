@@ -94,6 +94,9 @@ type ServerDeps struct {
 	// ServiceWorkerWriteCutover forwards admin/manager Worker writes to the
 	// service write API.
 	ServiceWorkerWriteCutover bool
+	// ServiceModelAccessTableCutover forwards ModelAccessTable CRUD/read to
+	// the service API.
+	ServiceModelAccessTableCutover bool
 	// TaskForge proxy (P0 foundation): /internal/v1/taskforge/* forwards to
 	// TaskForgeURL with Bearer TaskForgeToken (30s bound, 503 when disabled
 	// or unreachable). TaskForgeEnabled is derived at config load: URL set.
@@ -434,11 +437,21 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 
 	// ModelAccessTable (PR-A1a): shared model-grant tables. Humans are
 	// denied by the authorizer default branch (403); admin/manager full.
-	mux.Handle("GET /api/v1/model-access-tables", mw.RequireAuthz(authpkg.ActionList, "model-access-table", nil)(http.HandlerFunc(rh.ListModelAccessTables)))
-	mux.Handle("POST /api/v1/model-access-tables", mw.RequireAuthz(authpkg.ActionCreate, "model-access-table", nil)(http.HandlerFunc(rh.CreateModelAccessTable)))
-	mux.Handle("GET /api/v1/model-access-tables/{name}", mw.RequireAuthz(authpkg.ActionGet, "model-access-table", nameFn)(http.HandlerFunc(rh.GetModelAccessTable)))
-	mux.Handle("PUT /api/v1/model-access-tables/{name}", mw.RequireAuthz(authpkg.ActionUpdate, "model-access-table", nameFn)(http.HandlerFunc(rh.UpdateModelAccessTable)))
-	mux.Handle("DELETE /api/v1/model-access-tables/{name}", mw.RequireAuthz(authpkg.ActionDelete, "model-access-table", nameFn)(http.HandlerFunc(rh.DeleteModelAccessTable)))
+	var modelAccessTableProxy http.Handler
+	if deps.ServiceModelAccessTableCutover {
+		modelAccessTableProxy = newServiceResourceProxy(deps.ServiceURL)
+	}
+	modelAccessTableRoute := func(local http.HandlerFunc) http.Handler {
+		if modelAccessTableProxy != nil {
+			return modelAccessTableProxy
+		}
+		return local
+	}
+	mux.Handle("GET /api/v1/model-access-tables", mw.RequireAuthz(authpkg.ActionList, "model-access-table", nil)(modelAccessTableRoute(rh.ListModelAccessTables)))
+	mux.Handle("POST /api/v1/model-access-tables", mw.RequireAuthz(authpkg.ActionCreate, "model-access-table", nil)(modelAccessTableRoute(rh.CreateModelAccessTable)))
+	mux.Handle("GET /api/v1/model-access-tables/{name}", mw.RequireAuthz(authpkg.ActionGet, "model-access-table", nameFn)(modelAccessTableRoute(rh.GetModelAccessTable)))
+	mux.Handle("PUT /api/v1/model-access-tables/{name}", mw.RequireAuthz(authpkg.ActionUpdate, "model-access-table", nameFn)(modelAccessTableRoute(rh.UpdateModelAccessTable)))
+	mux.Handle("DELETE /api/v1/model-access-tables/{name}", mw.RequireAuthz(authpkg.ActionDelete, "model-access-table", nameFn)(modelAccessTableRoute(rh.DeleteModelAccessTable)))
 	// The preview's read scope is enforced in the handler, not by the
 	// middleware: the authorizer resolves worker targets to 403 for the
 	// leader/worker legs, and this surface must hide out-of-scope targets as

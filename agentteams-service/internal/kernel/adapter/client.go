@@ -188,6 +188,21 @@ func (c *Client) ManagerDeprovision(ctx context.Context, name string, generation
 	return c.do(ctx, op, http.MethodPost, "/internal/v1/managers/"+url.PathEscape(name)+"/deprovision", req, nil)
 }
 
+// ModelAccessTableProvision asks the controller to create or update the
+// ModelAccessTable CR from the service-owned spec.
+func (c *Client) ModelAccessTableProvision(ctx context.Context, name string, generation int64, spec json.RawMessage, incarnation string) error {
+	req := provisionRequest{Name: name, Generation: generation, Incarnation: incarnation, Spec: spec}
+	op := fmt.Sprintf("provision model access table %q", name)
+	return c.do(ctx, op, http.MethodPost, "/internal/v1/model-access-tables/"+url.PathEscape(name)+"/provision", req, nil)
+}
+
+// ModelAccessTableDeprovision asks the controller to delete the table CR.
+func (c *Client) ModelAccessTableDeprovision(ctx context.Context, name string, generation int64, incarnation string) error {
+	req := deprovisionRequest{Name: name, Generation: generation, Incarnation: incarnation}
+	op := fmt.Sprintf("deprovision model access table %q", name)
+	return c.do(ctx, op, http.MethodPost, "/internal/v1/model-access-tables/"+url.PathEscape(name)+"/deprovision", req, nil)
+}
+
 // WorkerPatch asks the controller to merge a partial Worker spec change onto
 // the existing CR, preserving fields the service schema does not own.
 func (c *Client) WorkerPatch(ctx context.Context, name string, generation int64, patch json.RawMessage, incarnation string) error {

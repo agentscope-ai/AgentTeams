@@ -432,6 +432,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	rh.passwordResetter, _ = deps.MatrixClient.(humanPasswordResetter)
 	rh.passwordResetEnabled = deps.MatrixConfig.AppServiceEnabled
 	mux.Handle("POST /api/v1/humans/{name}/reset-password", mw.Authenticate(http.HandlerFunc(rh.ResetHumanPassword)))
+	mux.Handle("POST /api/v1/me/password", mw.Authenticate(http.HandlerFunc(rh.ChangeOwnPassword)))
 	mux.Handle("DELETE /api/v1/humans/{name}", mw.RequireAuthz(authpkg.ActionDelete, "human", nameFn)(humanWrite(rh.DeleteHuman)))
 
 	mux.Handle("GET /api/v1/admin/password", mw.Authenticate(adminPasswordHandler(deps.AdminPasswordRotation, deps.MatrixConfig.AdminUser, http.MethodGet)))

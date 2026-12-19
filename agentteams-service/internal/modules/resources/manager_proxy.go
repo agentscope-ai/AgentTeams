@@ -180,6 +180,28 @@ func (s *SQLStore) UpsertManagerFromResponse(ctx context.Context, resp ManagerRe
 		if mergeErr != nil {
 			return fmt.Errorf("resources: merge manager %q: %w", resp.Name, mergeErr)
 		}
+		// A service-native Manager owns spec + metadata. The controller
+		// response is only a status refresh; keep the service row's spec and
+		// annotations so a stale read-through cannot revert a native write.
+		if existingGen, _ := managerGeneration(existing.Document); existingGen > 0 {
+			var mergedMap, existingMap map[string]json.RawMessage
+			if err := json.Unmarshal(merged, &mergedMap); err != nil {
+				return fmt.Errorf("resources: decode merged manager %q: %w", resp.Name, err)
+			}
+			if err := json.Unmarshal(existing.Document, &existingMap); err != nil {
+				return fmt.Errorf("resources: decode existing manager %q: %w", resp.Name, err)
+			}
+			if spec, ok := existingMap["spec"]; ok {
+				mergedMap["spec"] = spec
+			}
+			if meta, ok := existingMap["metadata"]; ok {
+				mergedMap["metadata"] = meta
+			}
+			merged, err = json.Marshal(mergedMap)
+			if err != nil {
+				return fmt.Errorf("resources: encode merged manager %q: %w", resp.Name, err)
+			}
+		}
 		raw = merged
 	}
 	if _, err := s.importManager(ctx, raw, s.now(), true); err != nil {

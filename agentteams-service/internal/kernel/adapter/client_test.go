@@ -132,6 +132,30 @@ func TestDeprovisionRequestShape(t *testing.T) {
 	}
 }
 
+func TestManagerProvisionRequestShape(t *testing.T) {
+	fc := newFakeController(t, http.StatusOK, "")
+	c := New(fc.srv.URL, "tok")
+	if err := c.ManagerProvision(context.Background(), "default", 12, json.RawMessage(`{"model":"m1"}`), "mgr-1"); err != nil {
+		t.Fatalf("ManagerProvision: %v", err)
+	}
+	got := <-fc.seen
+	if got.method != http.MethodPost || got.path != "/internal/v1/managers/default/provision" {
+		t.Fatalf("request = %s %s", got.method, got.path)
+	}
+	var payload struct {
+		Name        string          `json:"name"`
+		Generation  int64           `json:"generation"`
+		Incarnation string          `json:"incarnation"`
+		Spec        json.RawMessage `json:"spec"`
+	}
+	if err := json.Unmarshal(got.body, &payload); err != nil {
+		t.Fatalf("decode manager provision body: %v", err)
+	}
+	if payload.Name != "default" || payload.Generation != 12 || payload.Incarnation != "mgr-1" || string(payload.Spec) != `{"model":"m1"}` {
+		t.Fatalf("payload = %+v", payload)
+	}
+}
+
 func TestManagerDeprovisionRequestShape(t *testing.T) {
 	fc := newFakeController(t, http.StatusOK, "")
 	c := New(fc.srv.URL, "tok")

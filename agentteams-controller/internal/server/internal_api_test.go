@@ -363,6 +363,45 @@ func TestInternalDeprovisionStaleIncarnation(t *testing.T) {
 	}
 }
 
+func TestInternalManagerProvision(t *testing.T) {
+	srv, k8s := internalTestServer(t)
+	body := func(gen int64, model string) string {
+		return `{"name":"default","generation":` + strconv.FormatInt(gen, 10) + `,"incarnation":"mgr-1","spec":{"model":"` + model + `","runtime":"qwenpaw"}}`
+	}
+	rec := internalRequest(t, srv, http.MethodPost, "/internal/v1/managers/default/provision", body(1, "m1"), "internal-token", "", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("manager provision create = %d %s", rec.Code, rec.Body.String())
+	}
+	var manager v1beta1.Manager
+	if err := k8s.Get(context.Background(), client.ObjectKey{Name: "default", Namespace: "default"}, &manager); err != nil {
+		t.Fatalf("get created manager: %v", err)
+	}
+	if manager.Spec.Model != "m1" || appliedProvision(manager.Annotations).generation != 1 {
+		t.Fatalf("manager = %+v annotations=%v", manager.Spec, manager.Annotations)
+	}
+	rec = internalRequest(t, srv, http.MethodPost, "/internal/v1/managers/default/provision", body(2, "m2"), "internal-token", "", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("manager provision update = %d %s", rec.Code, rec.Body.String())
+	}
+	if err := k8s.Get(context.Background(), client.ObjectKey{Name: "default", Namespace: "default"}, &manager); err != nil {
+		t.Fatalf("get updated manager: %v", err)
+	}
+	if manager.Spec.Model != "m2" || appliedProvision(manager.Annotations).generation != 2 {
+		t.Fatalf("manager after update = %+v annotations=%v", manager.Spec, manager.Annotations)
+	}
+	// A stale redelivery must not overwrite a newer generation.
+	rec = internalRequest(t, srv, http.MethodPost, "/internal/v1/managers/default/provision", body(1, "stale"), "internal-token", "", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("manager stale provision = %d %s", rec.Code, rec.Body.String())
+	}
+	if err := k8s.Get(context.Background(), client.ObjectKey{Name: "default", Namespace: "default"}, &manager); err != nil {
+		t.Fatalf("get manager after stale: %v", err)
+	}
+	if manager.Spec.Model != "m2" {
+		t.Fatalf("stale manager provision overwrote model: %q", manager.Spec.Model)
+	}
+}
+
 func TestInternalManagerDeprovisionIsIdempotent(t *testing.T) {
 	srv, k8s := internalTestServer(t, &v1beta1.Manager{
 		ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "default"},

@@ -143,15 +143,68 @@ jobs:
           mkdir -p "$release/unpack"
           go run ./tools/bundle extract "$out/mfgraph-${version}-linux-amd64.tar.zst" "$release/unpack"
           cp "$out/sha256sums.txt" "$out/BUILDINFO.txt" "$out/mfgraph-${version}-linux-amd64.tar.zst" "$release/"
+      - name: start disposable MinIO
+        run: |
+          docker run -d --rm --name mfgraph-minio \
+            -p 9000:9000 \
+            -e MINIO_ROOT_USER=mfgraph-test \
+            -e MINIO_ROOT_PASSWORD=mfgraph-test-storage \
+            --tmpfs /data \
+            cgr.dev/chainguard/minio:latest server /data
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:9000/minio/health/live >/dev/null 2>&1; then echo minio-ready; break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:9000/minio/health/live >/dev/null
+      - name: Install mc
+        working-directory: .
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 hack/install-mc.py "$RUNNER_TEMP/mc"
+          sudo install -m 755 "$RUNNER_TEMP/mc" /usr/local/bin/mc
+          mc --version
+      - name: create MinIO bucket
+        env:
+          MC_HOST_mfgraph: http://mfgraph-test:mfgraph-test-storage@127.0.0.1:9000
+        run: |
+          mc mb --ignore-existing mfgraph/mfgraph-it
+          mc version enable mfgraph/mfgraph-it
       - name: MFGraph host integration (must run, not skip)
         env:
           MFGRAPH_IT_RELEASE_DIR: ${{ runner.temp }}/mfgraph-release
           MFGRAPH_IT_DB_DSN: 'root:@tcp(127.0.0.1:2881)/?parseTime=true'
           MFGRAPH_IT_REQUIRE: '1'
+          MFGRAPH_IT_STORAGE: 'posix'
         run: |
           set -o pipefail
           go test -count=1 -run '^TestMFGraphHostIntegration$' -v ./cmd/agentteams-service | tee "$RUNNER_TEMP/mfgraph-host.log"
           grep -q -- '--- PASS: TestMFGraphHostIntegration' "$RUNNER_TEMP/mfgraph-host.log"
+          grep -q 'host integration storage mode: posix' "$RUNNER_TEMP/mfgraph-host.log"
+      - name: MFGraph host integration (S3, must run, not skip)
+        env:
+          MFGRAPH_IT_RELEASE_DIR: ${{ runner.temp }}/mfgraph-release
+          MFGRAPH_IT_DB_DSN: 'root:@tcp(127.0.0.1:2881)/?parseTime=true'
+          MFGRAPH_IT_REQUIRE: '1'
+          MFGRAPH_IT_STORAGE: 's3'
+          MFGRAPH_BLOB_BACKEND: 's3'
+          MFGRAPH_S3_ENDPOINT: 'http://127.0.0.1:9000'
+          MFGRAPH_S3_BUCKET: 'mfgraph-it'
+          AWS_REGION: 'us-east-1'
+          AWS_ACCESS_KEY_ID: 'mfgraph-test'
+          AWS_SECRET_ACCESS_KEY: 'mfgraph-test-storage'
+        run: |
+          set -o pipefail
+          go test -count=1 -run '^TestMFGraphHostIntegration$' -v ./cmd/agentteams-service | tee "$RUNNER_TEMP/mfgraph-host-s3.log"
+          grep -q -- '--- PASS: TestMFGraphHostIntegration' "$RUNNER_TEMP/mfgraph-host-s3.log"
+          grep -q 'host integration storage mode: s3' "$RUNNER_TEMP/mfgraph-host-s3.log"
+      - name: verify MFGraph wrote objects to MinIO
+        env:
+          MC_HOST_mfgraph: http://mfgraph-test:mfgraph-test-storage@127.0.0.1:9000
+        run: |
+          objects=$(mc ls --recursive mfgraph/mfgraph-it | wc -l)
+          echo "MFGraph S3 objects: $objects"
+          test "$objects" -gt 0
 
   image:
     name: container image builds

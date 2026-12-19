@@ -83,6 +83,13 @@ type Handler struct {
 	HumanWrite HumanNativeWriter
 	// TeamWrite enables the native Team create/update/delete routes.
 	TeamWrite TeamNativeWriter
+	// WorkerPatch enables the admin/manager native Worker PUT path.
+	WorkerPatch WorkerPatchWriter
+	// WorkerPromptSource reads the controller workspace-prompt marker for
+	// the native Worker update guard. nil skips the remote check.
+	WorkerPromptSource interface {
+		WorkerPromptSource(ctx context.Context, name string) (string, error)
+	}
 }
 
 // TeamRefresher refreshes one/all team projections from the controller.
@@ -139,6 +146,9 @@ func (h *Handler) Register(m *http.ServeMux) {
 		m.HandleFunc("PUT /api/v1/teams/{name}", h.updateTeam)
 		m.HandleFunc("DELETE /api/v1/teams/{name}", h.deleteTeam)
 	}
+	if h.WorkerPatch != nil {
+		m.HandleFunc("PUT /api/v1/workers/{name}", h.updateWorkerAdmin)
+	}
 }
 
 // CreateRequest mirrors agentteams-controller internal/server/types.go:10-46
@@ -175,6 +185,9 @@ type CreateRequest struct {
 	LlmRateLimitPause            string            `json:"llmRateLimitPause,omitempty"`
 	LlmRateLimitJitter           string            `json:"llmRateLimitJitter,omitempty"`
 	LlmAcquireTimeout            string            `json:"llmAcquireTimeout,omitempty"`
+	ApprovalMode                 string            `json:"approvalMode,omitempty"`
+	LlmHeartbeatEnabled          *bool             `json:"llmHeartbeatEnabled,omitempty"`
+	IdleTimeout                  string            `json:"idleTimeout,omitempty"`
 	ContainerManaged             *bool             `json:"containerManaged,omitempty"`
 	State                        *string           `json:"state,omitempty"`
 }
@@ -308,6 +321,9 @@ func (h *Handler) createWorker(w http.ResponseWriter, r *http.Request) {
 		Env:                          req.Env,
 		ContainerManaged:             containerManaged,
 		DesiredState:                 desiredState,
+		ApprovalMode:                 req.ApprovalMode,
+		LlmHeartbeatEnabled:          req.LlmHeartbeatEnabled,
+		IdleTimeout:                  req.IdleTimeout,
 		CreatedAt:                    now,
 		UpdatedAt:                    now,
 	}

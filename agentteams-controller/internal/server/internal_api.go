@@ -127,6 +127,8 @@ func registerInternalRoutes(mux *http.ServeMux, deps ServerDeps, project *Projec
 		mux.Handle("POST /internal/v1/token-review", api.guard(http.HandlerFunc(api.tokenReview)))
 		mux.Handle("POST /internal/v1/workers/{name}/provision", api.guard(http.HandlerFunc(api.provision)))
 		mux.Handle("POST /internal/v1/workers/{name}/deprovision", api.guard(http.HandlerFunc(api.deprovision)))
+		mux.Handle("POST /internal/v1/workers/{name}/patch", api.guard(http.HandlerFunc(api.workerPatch)))
+		mux.Handle("GET /internal/v1/workers/{name}/prompt-source", api.guard(http.HandlerFunc(api.workerPromptSource)))
 		mux.Handle("POST /internal/v1/managers/{name}/provision", api.guard(http.HandlerFunc(api.managerProvision)))
 		mux.Handle("POST /internal/v1/managers/{name}/deprovision", api.guard(http.HandlerFunc(api.managerDeprovision)))
 		mux.Handle("POST /internal/v1/humans/{name}/provision", api.guard(http.HandlerFunc(api.humanProvision)))
@@ -392,6 +394,141 @@ func (a *internalAPI) provision(w http.ResponseWriter, r *http.Request) {
 			writeK8sError(w, "provision worker: update", err)
 			return
 		}
+	}
+	httputil.WriteJSON(w, http.StatusOK, map[string]any{})
+}
+
+// workerPromptSource returns the workspace-prompt marker the service native
+// update path needs before it accepts prompt/runtime changes.
+func (a *internalAPI) workerPromptSource(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	var worker v1beta1.Worker
+	if err := a.client.Get(r.Context(), types.NamespacedName{Namespace: a.namespace, Name: name}, &worker); err != nil {
+		writeK8sError(w, "worker prompt source: get", err)
+		return
+	}
+	httputil.WriteJSON(w, http.StatusOK, map[string]any{"promptSource": worker.Annotations[v1beta1.AnnotationPromptSource]})
+}
+
+// workerPatch merges a service-owned partial spec onto the existing Worker
+// CR. The merge preserves every CR-only field; the controller remains
+// authoritative for annotations/status and appends the implicit model grant.
+func (a *internalAPI) workerPatch(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if name == "" {
+		httputil.WriteError(w, http.StatusBadRequest, "worker name is required")
+		return
+	}
+	var body struct {
+		Name        string          `json:"name"`
+		Generation  int64           `json:"generation"`
+		Incarnation string          `json:"incarnation"`
+		Patch       json.RawMessage `json:"patch"`
+	}
+	if !decodeInternal(w, r, &body) {
+		return
+	}
+	if body.Name != "" && body.Name != name {
+		httputil.WriteError(w, http.StatusBadRequest, "name in body does not match the path")
+		return
+	}
+	if body.Generation <= 0 {
+		httputil.WriteError(w, http.StatusBadRequest, "generation must be positive")
+		return
+	}
+	if len(body.Patch) == 0 || !json.Valid(body.Patch) {
+		httputil.WriteError(w, http.StatusBadRequest, "patch must be valid JSON")
+		return
+	}
+	var patch map[string]json.RawMessage
+	if err := json.Unmarshal(body.Patch, &patch); err != nil {
+		httputil.WriteError(w, http.StatusBadRequest, "patch must be a JSON object")
+		return
+	}
+	ctx := r.Context()
+	key := types.NamespacedName{Namespace: a.namespace, Name: name}
+	var existing v1beta1.Worker
+	if err := a.client.Get(ctx, key, &existing); err != nil {
+		writeK8sError(w, "patch worker: get", err)
+		return
+	}
+	applied := appliedProvision(existing.Annotations)
+	if applied.incarnation == body.Incarnation && applied.generation >= body.Generation {
+		httputil.WriteJSON(w, http.StatusOK, map[string]any{})
+		return
+	}
+	if existing.Annotations[v1beta1.AnnotationPromptSource] == v1beta1.PromptSourceWorkspace {
+		bad := false
+		for _, field := range []string{"soul", "agents", "package", "identity"} {
+			if raw, ok := patch[field]; ok {
+				var v string
+				if json.Unmarshal(raw, &v) == nil && v != "" {
+					bad = true
+				}
+			}
+		}
+		if raw, ok := patch["runtime"]; ok {
+			var v string
+			if json.Unmarshal(raw, &v) == nil && v != "" &&
+				v != backend.ResolveRuntime(existing.Spec.Runtime, a.defaultRuntime) {
+				bad = true
+			}
+		}
+		if raw, ok := patch["workerName"]; ok {
+			var v string
+			if json.Unmarshal(raw, &v) == nil && v != "" && v != existing.Spec.EffectiveWorkerName(name) {
+				bad = true
+			}
+		}
+		if bad {
+			httputil.WriteError(w, http.StatusConflict, "workspace prompt Agents require the prompt endpoint and their existing storage identity and runtime")
+			return
+		}
+	}
+	base := map[string]json.RawMessage{}
+	if raw, err := json.Marshal(existing.Spec); err == nil {
+		_ = json.Unmarshal(raw, &base)
+	}
+	for k, v := range patch {
+		base[k] = v
+	}
+	merged, err := json.Marshal(base)
+	if err != nil {
+		httputil.WriteError(w, http.StatusInternalServerError, "encode merged spec: "+err.Error())
+		return
+	}
+	var next v1beta1.WorkerSpec
+	if err := json.Unmarshal(merged, &next); err != nil {
+		httputil.WriteError(w, http.StatusBadRequest, "invalid patch: "+err.Error())
+		return
+	}
+	if strings.EqualFold(next.Runtime, backend.RuntimeCopaw) &&
+		!strings.EqualFold(existing.Spec.Runtime, backend.RuntimeCopaw) {
+		httputil.WriteError(w, http.StatusBadRequest, "switching runtime to \"copaw\" is no longer supported; migrate the worker to \"qwenpaw\" instead")
+		return
+	}
+	if !validApprovalMode(next.ApprovalMode) {
+		httputil.WriteError(w, http.StatusBadRequest, "approvalMode must be ask or allow")
+		return
+	}
+	if err := validateMCPApprovals(next.McpServers); err != nil {
+		httputil.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	oldModel, oldProvider := existing.Spec.Model, existing.Spec.ModelProvider
+	existing.Spec = next
+	if existing.Spec.Model != oldModel || existing.Spec.ModelProvider != oldProvider {
+		appendImplicitModelGrant(ctx, &existing, existing.Spec.ModelProvider, existing.Spec.Model)
+	}
+	if existing.Annotations == nil {
+		existing.Annotations = map[string]string{}
+	}
+	existing.Annotations[provisionGenerationAnnotation] = strconv.FormatInt(body.Generation, 10)
+	existing.Annotations[provisionIncarnationAnnotation] = body.Incarnation
+	a.stamp(&existing.ObjectMeta)
+	if err := a.client.Update(ctx, &existing); err != nil {
+		writeK8sError(w, "patch worker: update", err)
+		return
 	}
 	httputil.WriteJSON(w, http.StatusOK, map[string]any{})
 }

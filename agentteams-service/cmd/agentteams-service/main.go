@@ -706,6 +706,7 @@ func run(args []string) int {
 	api.Mount("DELETE /api/v1/model-access-tables/{name}", authed(handler.DeleteModelAccessTableHTTP()))
 	api.Mount("POST /api/v1/humans", authed(handler.CreateHumanHTTP()))
 	api.Mount("PUT /api/v1/humans/{name}", authed(handler.UpdateHumanHTTP()))
+	api.Mount("PUT /api/v1/humans/{name}/quota", authed(handler.UpdateHumanQuotaHTTP()))
 	api.Mount("DELETE /api/v1/humans/{name}", authed(handler.DeleteHumanHTTP()))
 	api.Mount("POST /api/v1/teams", authed(handler.CreateTeamHTTP()))
 	api.Mount("PUT /api/v1/teams/{name}", authed(handler.UpdateTeamHTTP()))

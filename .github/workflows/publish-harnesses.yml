@@ -102,16 +102,21 @@ jobs:
           if [[ -n "$REUSE_CONTROLLER" ]]; then
             [[ "$REUSE_CONTROLLER" =~ ^higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-controller@sha256:[a-f0-9]{64}$ ]]
             repository="${REUSE_CONTROLLER%@*}"
-            index=$(docker buildx imagetools inspect "$repository:v1.3.0-video-hotfix.1" --format '{{json .Manifest}}')
-            [[ "$(jq -er '.digest' <<<"$index")" == "${REUSE_CONTROLLER##*@}" ]]
-            child=$(jq -er --arg arch "$ARCH" '.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest' <<<"$index")
+            [[ "${REUSE_CONTROLLER##*@}" == "sha256:1f779dac5d91a5608e25728031bc8eacc33195cd7b22f9f2b795b125a361c01b" ]]
+            case "$ARCH" in
+              arm64) child="sha256:593cbd217d5f4ec90a99a6b8775e6fb963b34528d889af9d11daddf9a79f0dd5" ;;
+              amd64) child="sha256:0ca7f55ed25a38941e38bd93530ae0e5e16ec330d6d5bed4b400ae4e3c46be53" ;;
+              *) exit 1 ;;
+            esac
+            printf 'Using verified Controller child: %s %s
+' "$ARCH" "$child"
             pinned="$repository@$child"
             docker pull --platform "linux/$ARCH" "$pinned"
             revision=$(docker inspect "$pinned" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')
             version=$(docker inspect "$pinned" --format '{{index .Config.Labels "org.opencontainers.image.version"}}')
             [[ "$version" == "$RELEASE_VERSION" ]]
             [[ "$revision" =~ ^[a-f0-9]{40}$ ]]
-            git diff --exit-code "$revision" HEAD -- agentteams-controller manager/agent
+            git diff --exit-code "$revision" HEAD -- agentteams-controller manager/agent plugins
             docker tag "$pinned" "$image"
           else
             make build-agentteams-controller VERSION="$RELEASE_VERSION" LOCAL_CONTROLLER="$image" DOCKER_PLATFORM="linux/$ARCH" \

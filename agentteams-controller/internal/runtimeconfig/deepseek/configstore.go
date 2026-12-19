@@ -10,10 +10,20 @@
 // ConfigManager reads and writes that object in shared storage, with sha256
 // revision locking, pre-write snapshots and rollback.
 //
-// Writable keys (the whole declared surface):
+// Writable keys (the whole declared surface, SurfaceVersion "2026-12-13-v12"):
 //
-//	model.model   -> desired.model.model       (effective after a worker restart)
-//	model.baseUrl -> desired.model.gatewayUrl  (effective after a worker restart)
+//	model.baseUrl                 -> desired.model.gatewayUrl
+//	model.maxTokens               -> desired.model.maxTokens
+//	model.wire                    -> desired.model.wire
+//	runtime.turnTimeoutSeconds    -> desired.runtime.turnTimeoutSeconds
+//	prompt.identity/soul/agents   -> desired.inlineConfig.identity/soul/agents
+//	heartbeat.enabled             -> desired.heartbeat.enabled and
+//	                                 desired.autonomousChecks.enabled
+//	mcp.servers                   -> desired.mcpServers
+//	skills                        -> desired.skills
+//
+// model.model is the Worker spec model binding, not a runtime.yaml surface key
+// (v4 decision); applyKey still knows the document path for legacy merges.
 //
 // The worker image mirrors agents/<worker>/runtime/ from shared storage once,
 // in its entrypoint, and the Matrix bridge then re-reads the LOCAL file per
@@ -21,9 +31,11 @@
 // container restarts, so every write reports its keys as pendingRestart.
 //
 // Keys that earlier surface versions declared but the worker image never
-// reads (model.provider, runtime.*, plugins.*, mcp.servers, sessions.*) are
-// no longer declared: they are rejected as unknown fields instead of being
-// offered as controls that silently do nothing.
+// reads (model.provider, runtime.profile, runtime.permissionMode,
+// runtime.maxTokens, plugins.profileDir, plugins.packages,
+// sessions.retentionDays) are no longer declared: they are rejected as
+// unknown fields instead of being offered as controls that silently do
+// nothing.
 //
 // Credentials never enter this plane: the document carries only the env
 // variable name (credentials.gatewayKeyEnv), never a key value.
@@ -36,6 +48,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"reflect"
@@ -51,23 +64,34 @@ import (
 
 const runtimeID = "deepseek-harness"
 
-// Writable and declared surface keys.
+// Declared surface keys, plus the legacy document key model.model.
 const (
-	KeyModelModel   = "model.model"
-	KeyModelBaseURL = "model.baseUrl"
+	KeyModelModel     = "model.model"
+	KeyModelBaseURL   = "model.baseUrl"
+	KeyModelMaxTokens = "model.maxTokens"
+	KeyModelWire      = "model.wire"
 
 	// v5 runtime-native prompt overlay (desired.inlineConfig.*).
 	KeyPromptIdentity = "prompt.identity"
 	KeyPromptSoul     = "prompt.soul"
 	KeyPromptAgents   = "prompt.agents"
 
-	// v7 assigned MCP servers (the adapter registers streamable-HTTP servers
+	// v6 heartbeat toggle.
+	KeyHeartbeatEnabled = "heartbeat.enabled"
+
+	// v8 assigned MCP servers (the adapter registers streamable-HTTP servers
 	// from desired.mcpServers at worker start).
 	KeyMCPServers = "mcp.servers"
 
-	// v8 enabled skill names; the image installs the assigned skills into the
+	// v9 enabled skill names; the image installs the assigned skills into the
 	// profile at worker start (prepare-skills.js reads desired.skills).
 	KeySkills = "skills"
+
+	// v10 turn timeout: the Matrix bridge kills a hung agent turn after this
+	// many seconds. It only enforces a timeout when
+	// AGENTTEAMS_DSH_TASK_TIMEOUT_SECONDS is set, so the controller mirrors this
+	// value onto the Worker env (member_config.go).
+	KeyRuntimeTurnTimeoutSeconds = "runtime.turnTimeoutSeconds"
 )
 
 // ConfigManager reads and writes a DSH worker's runtime.yaml projection in
@@ -392,36 +416,69 @@ func applyKey(doc map[string]any, key string, value any) (bool, string, error) {
 		if !ok || strings.TrimSpace(s) == "" {
 			return false, "", fmt.Errorf("must be a non-empty string")
 		}
-		setPath(doc, "desired.model.model", s)
+		runtimeconfig.SetPath(doc, "desired.model.model", s)
 		return true, "", nil
 	case KeyModelBaseURL:
 		s, ok := value.(string)
-		if !ok || strings.TrimSpace(s) == "" {
-			return false, "", fmt.Errorf("must be a non-empty string")
+		if !ok {
+			return false, "", fmt.Errorf("must be a string (an empty string clears the override)")
 		}
-		setPath(doc, "desired.model.gatewayUrl", s)
+		s = strings.TrimSpace(s)
+		if s == "" {
+			runtimeconfig.DeletePath(doc, "desired.model.gatewayUrl")
+			return true, "", nil
+		}
+		// The worker sends its Controller-issued gateway key to this endpoint,
+		// so the escape hatch may change the path, never the origin of the
+		// gateway the Controller resolved for the member. Moving to another
+		// gateway host is a provider-route change (unified model selector).
+		current, _ := runtimeconfig.StringAt(doc, "desired", "model", "gatewayUrl")
+		if _, err := runtimeconfig.ValidateGatewayOverride(current, s); err != nil {
+			return false, "", err
+		}
+		runtimeconfig.SetPath(doc, "desired.model.gatewayUrl", s)
+		return true, "", nil
+	case KeyModelMaxTokens:
+		return applyRuntimeLimit(doc, "desired.model.maxTokens", value, 1, 131072)
+	case KeyModelWire:
+		s, ok := value.(string)
+		if !ok {
+			return false, "", fmt.Errorf("must be a string")
+		}
+		s = normalizeModelWire(s)
+		runtimeconfig.SetPath(doc, "desired.model.wire", s)
 		return true, "", nil
 	case KeyPromptIdentity, KeyPromptSoul, KeyPromptAgents:
 		s, ok := value.(string)
 		if !ok {
 			return false, "", fmt.Errorf("must be a string (empty clears the overlay entry)")
 		}
-		setPath(doc, "desired.inlineConfig."+strings.TrimPrefix(key, "prompt."), strings.TrimSpace(s))
+		runtimeconfig.SetPath(doc, "desired.inlineConfig."+strings.TrimPrefix(key, "prompt."), strings.TrimSpace(s))
+		return true, "", nil
+	case KeyHeartbeatEnabled:
+		b, ok := value.(bool)
+		if !ok {
+			return false, "", fmt.Errorf("must be a boolean")
+		}
+		runtimeconfig.SetPath(doc, "desired.heartbeat.enabled", b)
+		runtimeconfig.SetPath(doc, "desired.autonomousChecks.enabled", b)
 		return true, "", nil
 	case KeyMCPServers:
 		servers, err := mcpServersFromValue(value)
 		if err != nil {
 			return false, "", err
 		}
-		setPath(doc, "desired.mcpServers", servers)
+		runtimeconfig.SetPath(doc, "desired.mcpServers", servers)
 		return true, "", nil
 	case KeySkills:
 		names, err := skillNamesFromValue(value)
 		if err != nil {
 			return false, "", err
 		}
-		setPath(doc, "desired.skills", names)
+		runtimeconfig.SetPath(doc, "desired.skills", names)
 		return true, "", nil
+	case KeyRuntimeTurnTimeoutSeconds:
+		return applyRuntimeLimit(doc, "desired.runtime.turnTimeoutSeconds", value, 60, 86400)
 	default:
 		return false, "not part of the controller's runtime.yaml projection for this runtime (worker-internal)", nil
 	}
@@ -446,9 +503,27 @@ func projectValues(doc map[string]any) map[string]any {
 		if v, ok := m["gatewayUrl"].(string); ok && v != "" {
 			model["baseUrl"] = v
 		}
+		if v, ok := m["maxTokens"]; ok {
+			model["maxTokens"] = v
+		}
+		if v, ok := m["wire"].(string); ok && v != "" {
+			model["wire"] = normalizeModelWire(v)
+		}
 	}
 	if len(model) > 0 {
 		values["model"] = model
+	}
+	if hb, ok := desired["heartbeat"].(map[string]any); ok {
+		field := map[string]any{}
+		if v, ok := hb["enabled"].(bool); ok {
+			field["enabled"] = v
+		}
+		if v, ok := hb["every"].(string); ok && v != "" {
+			field["every"] = v
+		}
+		if len(field) > 0 {
+			values["heartbeat"] = field
+		}
 	}
 	// v5: surface id prompt -> document path desired.inlineConfig (identity/
 	// soul/agents). Empty strings are omitted so the panel shows them cleared.
@@ -463,6 +538,9 @@ func projectValues(doc map[string]any) map[string]any {
 			values["prompt"] = prompt
 		}
 	}
+	// v8: assigned MCP servers, keyed by name for the object editor. Entries the
+	// adapter would reject (missing name/url) are skipped, matching the surface
+	// object shape.
 	if servers, ok := desired["mcpServers"].([]any); ok {
 		mcp := map[string]any{}
 		for _, item := range servers {
@@ -487,6 +565,13 @@ func projectValues(doc map[string]any) map[string]any {
 			}
 		}
 		values["skills"] = names
+	}
+	// v10: turn timeout, read back for the runtime panel and the Worker env
+	// mirror in member_config.go.
+	if runtimeCfg, ok := desired["runtime"].(map[string]any); ok {
+		if n, ok := runtimeCfg["turnTimeoutSeconds"]; ok {
+			values["runtime"] = map[string]any{"turnTimeoutSeconds": n}
+		}
 	}
 	return values
 }
@@ -526,7 +611,9 @@ func skillNamesFromValue(value any) ([]any, error) {
 
 // mcpServersFromValue validates the surface object/list form and returns the
 // desired.mcpServers list. The DSH adapter registers streamable-HTTP servers
-// only, so entries are limited to a name and an absolute http(s) URL.
+// only, so entries are limited to a name and an absolute http(s) URL (no
+// credentials, no reserved teamharness name); a bad write must fail here
+// instead of breaking worker startup.
 func mcpServersFromValue(value any) ([]any, error) {
 	var pairs [][2]any
 	switch v := value.(type) {
@@ -586,20 +673,35 @@ func mcpServersFromValue(value any) ([]any, error) {
 	return out, nil
 }
 
-// setPath assigns value at the dot-separated path inside doc, creating
-// intermediate maps as needed.
-func setPath(doc map[string]any, path string, value any) {
-	segs := strings.Split(path, ".")
-	cur := doc
-	for _, seg := range segs[:len(segs)-1] {
-		next, ok := cur[seg].(map[string]any)
-		if !ok {
-			next = map[string]any{}
-			cur[seg] = next
-		}
-		cur = next
+// applyRuntimeLimit validates an integer runtime limit against its bounds and
+// stores it at path. JSON decodes numbers as float64; YAML reads ints.
+func applyRuntimeLimit(doc map[string]any, path string, value any, minimum, maximum int) (bool, string, error) {
+	number, ok := numericValue(value)
+	if !ok {
+		return false, "", fmt.Errorf("must be an integer")
 	}
-	cur[segs[len(segs)-1]] = value
+	if number < minimum || number > maximum {
+		return false, "", fmt.Errorf("must be between %d and %d", minimum, maximum)
+	}
+	runtimeconfig.SetPath(doc, path, number)
+	return true, "", nil
+}
+
+// numericValue accepts the JSON decoder's float64 and the YAML reader's int.
+func numericValue(value any) (int, bool) {
+	switch v := value.(type) {
+	case int:
+		return v, true
+	case int64:
+		return int(v), true
+	case float64:
+		if v != math.Trunc(v) {
+			return 0, false
+		}
+		return int(v), true
+	default:
+		return 0, false
+	}
 }
 
 // refreshGeneration bumps metadata.generation only when the effective
@@ -710,4 +812,19 @@ func valueAt(values map[string]any, key string) any {
 		}
 	}
 	return cur
+}
+
+// normalizeModelWire maps legacy persisted surface values to the canonical
+// DSH model API families consumed by the adapter patch. Legacy values are
+// accepted on write so old clients cannot brick a config; reads also project
+// the canonical value.
+func normalizeModelWire(raw string) string {
+	switch strings.TrimSpace(raw) {
+	case "openai-responses":
+		return "openai-responses"
+	case "", runtimeconfig.DefaultModelWire, "agentteams-gateway", "deepseek-official":
+		return runtimeconfig.DefaultModelWire
+	default:
+		return runtimeconfig.DefaultModelWire
+	}
 }

@@ -109,6 +109,8 @@ spec:
               value: {{ include "agentteams.worker.openhumanImage" . | quote }}
             - name: AGENTTEAMS_DEEPSEEK_HARNESS_WORKER_IMAGE
               value: {{ include "agentteams.worker.deepseekHarnessImage" . | quote }}
+            - name: AGENTTEAMS_PI_WORKER_IMAGE
+              value: {{ include "agentteams.worker.piImage" . | quote }}
             {{- with index .Values.worker.defaultImage "claudecode" }}
             {{- if .repository }}
             - name: AGENTTEAMS_CLAUDECODE_WORKER_IMAGE

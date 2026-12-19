@@ -415,3 +415,72 @@ func (h *Handler) deleteHuman(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
+
+// updateHumanQuota serves PUT /api/v1/humans/{name}/quota. quotaBytes is
+// required: a number sets the workspace budget, null removes the field
+// (unlimited). The Human raw spec remains the authority; the controller
+// reconciles its usage ledger after this metadata write.
+func (h *Handler) updateHumanQuota(w http.ResponseWriter, r *http.Request) {
+	caller, ok := h.humanCaller(w, r, "human.quota")
+	if !ok {
+		return
+	}
+	name := r.PathValue("name")
+	if err := validateHumanName(name); err != nil {
+		h.writeValidationError(w, r, caller, "human.quota", err)
+		return
+	}
+	var body map[string]json.RawMessage
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)).Decode(&body); err != nil {
+		h.fail(w, r, caller, "human.quota", http.StatusBadRequest, httputil.CodeInvalidRequest, "invalid JSON: "+err.Error())
+		return
+	}
+	raw, present := body["quotaBytes"]
+	if !present {
+		h.fail(w, r, caller, "human.quota", http.StatusBadRequest, httputil.CodeInvalidRequest, "quotaBytes is required")
+		return
+	}
+	rec, err := h.Humans.GetHumanByUsername(r.Context(), name)
+	if errors.Is(err, ErrNotFound) {
+		h.fail(w, r, caller, "human.quota", http.StatusNotFound, httputil.CodeNotFound, "update human quota: not found")
+		return
+	}
+	if err != nil {
+		h.logger().Error("read human for quota update failed", "human", name, "err", err, "request_id", httputil.RequestID(r))
+		h.fail(w, r, caller, "human.quota", http.StatusInternalServerError, httputil.CodeInternal, "update human quota: internal error")
+		return
+	}
+	spec, err := humanSpecMap(rec.Document)
+	if err != nil {
+		h.logger().Error("decode human spec for quota update failed", "human", name, "err", err, "request_id", httputil.RequestID(r))
+		h.fail(w, r, caller, "human.quota", http.StatusInternalServerError, httputil.CodeInternal, "update human quota: internal error")
+		return
+	}
+	var quota *int64
+	if string(raw) != "null" {
+		var v int64
+		if err := json.Unmarshal(raw, &v); err != nil || v < 0 {
+			h.fail(w, r, caller, "human.quota", http.StatusBadRequest, httputil.CodeInvalidRequest, "quotaBytes must be a non-negative integer or null")
+			return
+		}
+		quota = &v
+		spec["workspaceQuotaBytes"] = raw
+	} else {
+		delete(spec, "workspaceQuotaBytes")
+	}
+	rawSpec, err := json.Marshal(spec)
+	if err != nil {
+		h.fail(w, r, caller, "human.quota", http.StatusBadRequest, httputil.CodeInvalidRequest, err.Error())
+		return
+	}
+	if _, err := h.HumanWrite.UpdateHumanNative(r.Context(), name, rawSpec); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			h.fail(w, r, caller, "human.quota", http.StatusNotFound, httputil.CodeNotFound, "update human quota: not found")
+			return
+		}
+		h.logger().Error("update human quota failed", "human", name, "err", err, "request_id", httputil.RequestID(r))
+		h.fail(w, r, caller, "human.quota", http.StatusInternalServerError, httputil.CodeInternal, "update human quota: internal error")
+		return
+	}
+	httputil.WriteJSON(w, http.StatusOK, map[string]any{"quotaBytes": quota})
+}

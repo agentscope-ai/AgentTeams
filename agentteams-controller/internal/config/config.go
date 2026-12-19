@@ -98,6 +98,9 @@ type Config struct {
 	// API. Requires the service's read-through refresh to be off so reads do
 	// not loop controller -> service -> controller.
 	ServiceHumanReadCutover bool
+	// ServiceHumanWriteCutover routes Human POST/PUT/DELETE to the service
+	// write API. Off keeps the legacy CRD write path.
+	ServiceHumanWriteCutover bool
 
 	// UnifiedEntryEnabled turns on the single-entry front door: the
 	// controller registers /api (data+execution plane) and /dashboard on the
@@ -468,6 +471,7 @@ func LoadConfig() *Config {
 		ServiceWorkerReadCutover: envBoolDefault("AGENTTEAMS_SERVICE_WORKER_READ_CUTOVER", false),
 		ServiceTeamReadCutover:   envBoolDefault("AGENTTEAMS_SERVICE_TEAM_READ_CUTOVER", false),
 		ServiceHumanReadCutover:  envBoolDefault("AGENTTEAMS_SERVICE_HUMAN_READ_CUTOVER", false),
+		ServiceHumanWriteCutover: envBoolDefault("AGENTTEAMS_SERVICE_HUMAN_WRITE_CUTOVER", false),
 
 		UnifiedEntryEnabled: envBool("AGENTTEAMS_UNIFIED_ENTRY_ENABLED"),
 		EntryInternalURL:    os.Getenv("AGENTTEAMS_ENTRY_INTERNAL_URL"),

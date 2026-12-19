@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -461,5 +462,29 @@ func TestInternalResourceExport(t *testing.T) {
 		got.Counts["teams"] != 1 || got.Counts["humans"] != 1 || got.Counts["managers"] != 1 ||
 		len(got.Workers.Items) != 1 {
 		t.Fatalf("export body = %s", rec.Body.String())
+	}
+}
+func TestInternalHumanProvisionAndDeprovision(t *testing.T) {
+	srv, k8s := internalTestServer(t)
+	rec := internalRequest(t, srv, http.MethodPost, "/internal/v1/humans/alice/provision",
+		`{"name":"alice","generation":1,"incarnation":"h1","spec":{"displayName":"Alice","permissionLevel":2}}`,
+		"internal-token", "", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("provision = %d: %s", rec.Code, rec.Body.String())
+	}
+	var human v1beta1.Human
+	if err := k8s.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "alice"}, &human); err != nil {
+		t.Fatalf("get human: %v", err)
+	}
+	if human.Spec.DisplayName != "Alice" || human.Annotations[provisionGenerationAnnotation] != "1" {
+		t.Fatalf("provisioned human = %+v", human)
+	}
+	rec = internalRequest(t, srv, http.MethodPost, "/internal/v1/humans/alice/deprovision",
+		`{"name":"alice","generation":2,"incarnation":"h1"}`, "internal-token", "", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("deprovision = %d: %s", rec.Code, rec.Body.String())
+	}
+	if err := k8s.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "alice"}, &human); !apierrors.IsNotFound(err) {
+		t.Fatalf("human after deprovision err = %v", err)
 	}
 }

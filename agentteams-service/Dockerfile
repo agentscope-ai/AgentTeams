@@ -27,16 +27,48 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" \
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" \
     -o /out/agentteams-import ./cmd/agentteams-import
 
-# Runtime stage: static binary, non-root, no shell tooling.
-FROM alpine:3.20
-RUN apk add --no-cache ca-certificates \
-    && adduser -D -u 10001 -h /nonexistent -s /sbin/nologin app
+# Runtime stage: CPython 3.12 + the pinned PowerContext wheel. PowerContext
+# is the default memory service (D8), so the default service image must ship
+# its runtime and adapter; the default image is no longer Python-free.
+#
+# Pin source: modules/powercontext/powercontext.lock
+# (pypi:powercontext==1.6.3). The top-level wheel sha256 is verified inside
+# the build against the lock value; the extras install pulls the same
+# version's dependencies from PyPI.
+#
+# Base is python:3.12-slim (glibc/Debian): the "builtin" extra depends on
+# sqlite-vec, which publishes manylinux wheels only (no musllinux), so an
+# Alpine base cannot resolve its dependencies.
+FROM python:3.12-slim
+ARG POWERCONTEXT_VERSION=1.6.3
+ARG POWERCONTEXT_WHEEL_SHA256=d12235e49f0c023a8f202f10301115d8eef37cb7c3d7c113b93a75277086ce86
+RUN set -eux; \
+    useradd --uid 10001 --system --create-home --home-dir /home/app --shell /usr/sbin/nologin app; \
+    pip download --no-deps --quiet --dest /wheel "powercontext==${POWERCONTEXT_VERSION}"; \
+    echo "${POWERCONTEXT_WHEEL_SHA256}  /wheel/powercontext-${POWERCONTEXT_VERSION}-py3-none-any.whl" | sha256sum -c -; \
+    pip install --no-cache-dir "powercontext[builtin,cli,server]==${POWERCONTEXT_VERSION}"; \
+    rm -rf /wheel
 COPY --from=build /out/agentteams-service /usr/local/bin/agentteams-service
 COPY --from=build /out/taskforge /usr/local/bin/taskforge
 COPY --from=build /out/legacy-corpus-merge /usr/local/bin/legacy-corpus-merge
 COPY --from=build /out/project-room-migrate /usr/local/bin/project-room-migrate
 COPY --from=build /out/project-acl-migrate /usr/local/bin/project-acl-migrate
 COPY --from=build /out/agentteams-import /usr/local/bin/agentteams-import
+COPY --chown=app:app modules/powercontext/adapter.py modules/powercontext/manifest.json modules/powercontext/allowlist.json modules/powercontext/powercontext.lock /opt/agentteams/powercontext/
+# POWERCONTEXT_HOME holds the local cursor-signing key and plugin state (D7:
+# local disk/PVC). POWERCONTEXT_SERVER_DATABASE_KIND=oceanbase refuses PC's
+# SQLite default; deployments must inject POWERCONTEXT_SERVER_DATABASE_URL
+# (embedded seekdb or k8s OceanBase, database `mem` per D52/D127).
+RUN mkdir -p /data/powercontext /run/agentteams/modules/powercontext \
+    && chmod 0700 /run/agentteams/modules/powercontext \
+    && chown -R app:app /data/powercontext /run/agentteams
+ENV POWERCONTEXT_HOME=/data/powercontext \
+    POWERCONTEXT_SERVER_DATABASE_KIND=oceanbase \
+    AGENTTEAMS_SERVICE_POWERCONTEXT_ENABLED=true \
+    AGENTTEAMS_SERVICE_POWERCONTEXT_PROXY_ENABLED=true \
+    AGENTTEAMS_SERVICE_POWERCONTEXT_DIR=/opt/agentteams/powercontext \
+    AGENTTEAMS_SERVICE_POWERCONTEXT_PYTHON=/usr/local/bin/python3 \
+    AGENTTEAMS_SERVICE_POWERCONTEXT_SOCKET=/run/agentteams/modules/powercontext/powercontext.sock
 USER app
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/agentteams-service"]

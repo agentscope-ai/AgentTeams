@@ -353,3 +353,58 @@ func TestGatewayResponseCap(t *testing.T) {
 		t.Fatalf("8 MiB+1 response = %d, want 502", rec.Code)
 	}
 }
+
+func TestGatewayForwardsMemoryAnchorRoutes(t *testing.T) {
+	g, upstream := newTestGateway(t, true)
+	defer upstream.Close()
+	for _, tc := range []struct{ method, path, want string }{
+		{http.MethodGet, "/api/v1/memory/anchors", "/internal/v1/mem/anchors"},
+		{http.MethodGet, "/api/v1/memory/anchors/human:alice/entries", "/internal/v1/mem/anchors/human:alice/entries"},
+		{http.MethodPost, "/api/v1/memory/anchors/agent:w1/entries", "/internal/v1/mem/anchors/agent:w1/entries"},
+		{http.MethodPut, "/api/v1/memory/anchors/team:t1/entries/ent-1", "/internal/v1/mem/anchors/team:t1/entries/ent-1"},
+		{http.MethodDelete, "/api/v1/memory/anchors/project:p1/entries/ent-1", "/internal/v1/mem/anchors/project:p1/entries/ent-1"},
+		// 1412 §5.3 contribution + promotion face.
+		{http.MethodPost, "/api/v1/memory/anchors/team:t1/contributions", "/internal/v1/mem/anchors/team:t1/contributions"},
+		{http.MethodPost, "/api/v1/memory/anchors/team:t1/promote", "/internal/v1/mem/anchors/team:t1/promote"},
+		// 1412 §4.4 outbox cursor face: plain forward, no anchor
+		// validation (the query carries since/limit only).
+		{http.MethodGet, "/api/v1/memory/events?since=3&limit=200", "/internal/v1/mem/events"},
+		// 1412 §4.1 L196 + §4.4 L227 async export job face:
+		// POST export goes through the anchor validator; GET exports/{job_id}
+		// is a plain resource-id forward (digits pass resourceID).
+		{http.MethodPost, "/api/v1/memory/anchors/human:alice/export", "/internal/v1/mem/anchors/human:alice/export"},
+		{http.MethodGet, "/api/v1/memory/exports/42", "/internal/v1/mem/exports/42"},
+		// 1412 §4.1 single-entry read + dedicated search face.
+		{http.MethodGet, "/api/v1/memory/anchors/human:alice/entries/ent-1", "/internal/v1/mem/anchors/human:alice/entries/ent-1"},
+		{http.MethodGet, "/api/v1/memory/anchors/team:t1/search?q=foo&mode=hybrid", "/internal/v1/mem/anchors/team:t1/search"},
+		// 1412 §4.3 Ops face: L1-only routes; the L1 gate is
+		// enforced service-side, the controller just forwards.
+		{http.MethodGet, "/api/v1/ops/memory/backends", "/internal/v1/mem/ops/backends"},
+		{http.MethodGet, "/api/v1/ops/memory/anchors/human:alice", "/internal/v1/mem/ops/anchors/human:alice"},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		req = req.WithContext(WithClaims(req.Context(), Claims{ActorType: ActorHuman, ActorID: "alice", IssuedAt: time.Now().Unix()}))
+		rec := httptest.NewRecorder()
+		g.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s %s: status=%d %s", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+		var out map[string]string
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		if out["path"] != tc.want {
+			t.Fatalf("%s %s: upstream path=%q, want %q", tc.method, tc.path, out["path"], tc.want)
+		}
+	}
+}
+
+func TestGatewayRejectsInvalidMemoryAnchor(t *testing.T) {
+	g, upstream := newTestGateway(t, true)
+	defer upstream.Close()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/memory/anchors/global:x/entries", nil)
+	req = req.WithContext(WithClaims(req.Context(), Claims{ActorType: ActorHuman, ActorID: "alice", IssuedAt: time.Now().Unix()}))
+	rec := httptest.NewRecorder()
+	g.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status=%d %s", rec.Code, rec.Body.String())
+	}
+}

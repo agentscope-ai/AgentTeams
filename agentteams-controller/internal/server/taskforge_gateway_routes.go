@@ -156,6 +156,41 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 		reg("GET /api/v1/knowledge/{scope}/content", authpkg.ActionGet, "knowledge", nil)
 		reg("GET /api/v1/knowledge/{scope}/search", authpkg.ActionGet, "knowledge", nil)
 		reg("POST /api/v1/knowledge/{scope}/reindex", authpkg.ActionUpdate, "knowledge", nil)
+		// Memory API (W1): the service memory gateway enforces actor→anchor
+		// policy; the controller gate admits the authenticated role and
+		// forwards the claims to the service unchanged.
+		reg("GET /api/v1/memory/anchors", authpkg.ActionList, "memory", nil)
+		reg("GET /api/v1/memory/backend", authpkg.ActionGet, "memory", nil)
+		reg("POST /api/v1/memory/anchors/{anchor}/entries", authpkg.ActionCreate, "memory", nil)
+		reg("GET /api/v1/memory/anchors/{anchor}/entries", authpkg.ActionList, "memory", nil)
+		reg("PUT /api/v1/memory/anchors/{anchor}/entries/{id}", authpkg.ActionUpdate, "memory", nil)
+		reg("DELETE /api/v1/memory/anchors/{anchor}/entries/{id}", authpkg.ActionDelete, "memory", nil)
+		reg("POST /api/v1/memory/anchors/{anchor}/entries/{id}/restore", authpkg.ActionUpdate, "memory", nil)
+		reg("GET /api/v1/memory/anchors/{anchor}/export", authpkg.ActionGet, "memory", nil)
+		// 1412 §5.3 contribution + promotion face. Contribute is
+		// a create of an immutable PC source; promote is an explicit
+		// update act (team fact + memory_promotions row + event).
+		reg("POST /api/v1/memory/anchors/{anchor}/contributions", authpkg.ActionCreate, "memory", nil)
+		reg("POST /api/v1/memory/anchors/{anchor}/promote", authpkg.ActionUpdate, "memory", nil)
+		// 1412 §4.4 outbox cursor: read-only event stream.
+		reg("GET /api/v1/memory/events", authpkg.ActionList, "memory", nil)
+		// 1412 §4.1 L196 + §4.4 L227 async export job face:
+		// POST creates a pending export job (202 + job_id); GET reads the
+		// job state (pending|running|done|failed + object_key/sha256).
+		reg("POST /api/v1/memory/anchors/{anchor}/export", authpkg.ActionCreate, "memory", nil)
+		reg("GET /api/v1/memory/exports/{job_id}", authpkg.ActionGet, "memory", nil)
+		// 1412 §4.1 single-entry read + dedicated search face:
+		// both read-only; the service enforces actor→anchor policy.
+		reg("GET /api/v1/memory/anchors/{anchor}/entries/{id}", authpkg.ActionGet, "memory", nil)
+		reg("GET /api/v1/memory/anchors/{anchor}/search", authpkg.ActionList, "memory", nil)
+		// 1412 §4.3 Ops face: L1-only deployment/status routes
+		// (backend version/capabilities/health + per-anchor last export and
+		// stale). The controller gate is the generic memory Get/List; the
+		// SERVICE enforces L1-only (non-L1 -> 403 forbidden), same
+		// treatment as knowledge reindex.
+		reg("GET /api/v1/ops/memory/backends", authpkg.ActionGet, "memory", nil)
+		reg("GET /api/v1/ops/memory/anchors/{anchor}", authpkg.ActionGet, "memory", nil)
+		reg("POST /api/v1/ops/memory/upgrade-check", authpkg.ActionGet, "memory", nil)
 		reg("GET /api/v1/projects/{id}/nodes", authpkg.ActionGet, "project", id)
 		reg("POST /api/v1/projects/{id}/nodes", authpkg.ActionUpdate, "project", id)
 		reg("DELETE /api/v1/projects/{id}/nodes/{nodeId}", authpkg.ActionUpdate, "project", id)

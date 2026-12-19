@@ -724,3 +724,36 @@ func TestTaskForgeGatewayE2E_TaskMetaLegacySurface(t *testing.T) {
 		t.Fatalf("status = %d, want 401 from the legacy authz surface (not 404 from an unregistered route)", resp.StatusCode)
 	}
 }
+
+// TestTaskForgeGatewayE2E_MemoryPromotionRoutes pins the
+// contribution + promotion face on the cutover path: both routes forward to
+// the service's internal memory gateway with the signed claims, exactly like
+// the W1 entry routes.
+func TestTaskForgeGatewayE2E_MemoryPromotionRoutes(t *testing.T) {
+	stub, ts := newTaskForgeE2E(t, true, true)
+
+	resp, body := e2eDo(t, ts, http.MethodPost, "/api/v1/memory/anchors/team:t1/promote",
+		strings.NewReader(`{"source_ref":"contrib-abc","rationale":"verified"}`),
+		map[string]string{"token": "1"})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("promote status = %d body=%s", resp.StatusCode, body)
+	}
+	stub.mu.Lock()
+	path, method := stub.path, stub.method
+	stub.mu.Unlock()
+	if method != http.MethodPost || path != "/internal/v1/mem/anchors/team:t1/promote" {
+		t.Fatalf("promote upstream = %s %s", method, path)
+	}
+
+	resp, body = e2eDo(t, ts, http.MethodPost, "/api/v1/memory/anchors/team:t1/contributions",
+		strings.NewReader(`{"content":"a note"}`), map[string]string{"token": "1"})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("contribute status = %d body=%s", resp.StatusCode, body)
+	}
+	stub.mu.Lock()
+	path, method = stub.path, stub.method
+	stub.mu.Unlock()
+	if method != http.MethodPost || path != "/internal/v1/mem/anchors/team:t1/contributions" {
+		t.Fatalf("contribute upstream = %s %s", method, path)
+	}
+}

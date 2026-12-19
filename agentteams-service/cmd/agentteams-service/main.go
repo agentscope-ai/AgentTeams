@@ -50,6 +50,8 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/anchors"
 	cfgmod "github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/config"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/knowledge"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/memory/gateway"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/memory/meta"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/resources"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/selfupdate"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/task"
@@ -146,7 +148,7 @@ func run(args []string) int {
 		lg.Info("ops schema", "schema", opsSchema)
 	}
 
-	pools, err := db.OpenAllWithMem(ctx, cfg.ResDSN, cfg.OpsDSN, cfg.WorkDSN, cfg.CfgDSN, cfg.MemDSN)
+	pools, err := db.OpenAll(ctx, cfg.ResDSN, cfg.OpsDSN, cfg.WorkDSN, cfg.CfgDSN)
 	if err != nil {
 		lg.Error("open database pools", "err", err)
 		return 1
@@ -183,7 +185,7 @@ func run(args []string) int {
 		}
 	}()
 
-	if err := db.MigrateAllWithMem(ctx, cfg.ResDSN, cfg.OpsDSN, cfg.WorkDSN, cfg.CfgDSN, cfg.MemDSN, cfg.ServiceID, lg); err != nil {
+	if err := db.MigrateAll(ctx, cfg.ResDSN, cfg.OpsDSN, cfg.WorkDSN, cfg.CfgDSN, cfg.ServiceID, lg); err != nil {
 		lg.Error("run migrations", "err", err)
 		return 1
 	}
@@ -399,16 +401,128 @@ func run(args []string) int {
 		})
 	}
 	var anchorStore *anchors.Store
-	if pools.Mem != nil {
-		anchorStore = &anchors.Store{DB: pools.Mem}
+	if pools.Ops != nil {
+		anchorStore = &anchors.Store{DB: pools.Ops}
 		anchorHandler := &anchors.Handler{Store: anchorStore}
 		api.Mount("POST /internal/v1/mem/anchors", internalAuth(http.HandlerFunc(anchorHandler.UpsertHTTP)))
-		api.Mount("GET /internal/v1/mem/anchors/by-scope/{pc_scope_id}", internalAuth(http.HandlerFunc(anchorHandler.ByScopeHTTP)))
+		api.Mount("GET /internal/v1/mem/anchors-by-scope/{pc_scope_id}", internalAuth(http.HandlerFunc(anchorHandler.ByScopeHTTP)))
 		api.Mount("GET /internal/v1/mem/anchors/{anchor_type}/{anchor_id}", internalAuth(http.HandlerFunc(anchorHandler.GetHTTP)))
+		// Memory gateway: internal face only, with actor claims authorization.
+		// The content backend is the PowerContext module proxy when that proxy
+		// is mounted; otherwise operations answer an honest 503 from the
+		// unwired backend. Disabled by default; config validation requires the
+		// ops DSN and a non-empty claims secret when it is enabled.
+		if cfg.MemoryGatewayEnabled {
+			if cfg.ClaimsSecret == "" {
+				lg.Warn("refusing to mount memory gateway", "reason", "claims secret is empty")
+			} else {
+				backend := gateway.Backend(gateway.NewUnwiredBackend("powercontext proxy is disabled"))
+				// One meta store backs both the outbox (same-transaction
+				// events) and the memory_idempotency records that make
+				// PCProxyBackend.Create honor the Store contract's
+				// Idempotency-Key semantics.
+				metaStore := meta.NewMySQL(pools.Ops)
+				// Async export job face (design 1412-02 §4.1 L196 + §4.4
+				// L227/L231). v1 object store for the blobs: the service's
+				// only S3 credential set (AGENTTEAMS_SERVICE_KNOWLEDGE_S3_*)
+				// — one shared bucket, blobs under the memory-exports/
+				// prefix (design §2: ObjectStore S3 = blobs/exports/
+				// backups). Without usable credentials the face stays
+				// honestly disabled (POST export -> 503), never a job queue
+				// that can never drain.
+				var (
+					exportJobs  gateway.ExportJobStore
+					exportUp    gateway.ObjectUploader
+					exportStore *knowledge.S3Store
+				)
+				if ep := os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_S3_ENDPOINT"); ep != "" && os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_S3_ACCESS_KEY") != "" {
+					exportBucket := os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_S3_BUCKET")
+					if exportBucket == "" {
+						exportBucket = "agentteams-storage"
+					}
+					if st, err := knowledge.NewS3Store(knowledge.S3Config{
+						Endpoint:  ep,
+						AccessKey: os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_S3_ACCESS_KEY"),
+						SecretKey: os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_S3_SECRET_KEY"),
+						Bucket:    exportBucket,
+						Region:    os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_S3_REGION"),
+					}); err != nil {
+						lg.Warn("memory export object store not usable; export face stays disabled", "err", err.Error())
+					} else {
+						exportStore = st
+						exportJobs = gateway.NewExportJobStore(metaStore)
+						exportUp = memoryExportUploader{store: st}
+					}
+				} else {
+					lg.Warn("memory export face disabled", "hint", "set AGENTTEAMS_SERVICE_KNOWLEDGE_S3_ENDPOINT/_ACCESS_KEY (shared with the knowledge object store)")
+				}
+				if cfg.PowerContextProxyEnabled {
+					if base, err := gateway.LoopbackBaseURL(cfg.ListenAddr, gateway.Prefix); err != nil {
+						lg.Warn("memory gateway content backend stays unwired", "reason", err.Error())
+					} else {
+						backend = gateway.NewPCProxyBackend(gateway.PCProxyConfig{
+							BaseURL: base, Token: cfg.InternalToken, Scopes: anchorStore, Idem: metaStore,
+							// The deployed module directory carries
+							// manifest.json (module version/source facts
+							// for the ops face, design §4.3).
+							ModuleDir: cfg.PowerContextDir,
+						})
+					}
+				}
+				gw, err := gateway.New(gateway.Config{
+					Backend: backend, Registry: anchorStore, Meta: gateway.NewOutboxStore(metaStore),
+					BearerToken: cfg.InternalToken, ClaimsAudience: cfg.ClaimsAudience,
+					ClaimsSecret: cfg.ClaimsSecret, ClaimsSecretPrevious: cfg.ClaimsSecretPrevious,
+					ExportJobs: exportJobs, Uploader: exportUp,
+				})
+				if err != nil {
+					lg.Warn("refusing to mount memory gateway", "reason", err.Error())
+				} else {
+					gw.Mount(api)
+					lg.Info("memory gateway mounted", "prefix", gateway.Prefix)
+					// W4 outbox worker (design 1412-02 L157): delivers pending
+					// rows in seq order (v1 = validate + stamp published_at;
+					// failure -> attempts++/last_error). Never blocks writes;
+					// exits with the service shutdown context.
+					publisher := gateway.NewOutboxPublisher(gateway.NewOutboxStore(metaStore))
+					publisher.Log = func(event string, kv ...any) {
+						lg.Warn("memory outbox publisher", append([]any{"event", event}, kv...)...)
+					}
+					go publisher.Run(ctx)
+					lg.Info("memory outbox publisher started", "interval", gateway.DefaultPublishInterval)
+					// Export-job worker (design 1412-02 L158): claims pending
+					// jobs FIFO, exports the anchor's live entries through the
+					// content backend, uploads the blob and commits
+					// running -> done + memory_exports + storage_refs +
+					// memory.export.done in one meta transaction; failures
+					// mark the job failed + memory.export.failed.
+					if exportJobs != nil {
+						exportWorker := gateway.NewExportWorker(exportJobs, backend, exportUp)
+						exportWorker.Log = func(event string, kv ...any) {
+							lg.Info("memory export worker", append([]any{"event", event}, kv...)...)
+						}
+						go exportWorker.Run(ctx)
+						lg.Info("memory export worker started", "interval", gateway.DefaultExportInterval)
+						// Export-blob GC worker (design 1412-02 L158 + §5.5
+						// L270: storage_refs is the single reference source;
+						// a blob is deleted only at refcount 0). Sweeps the
+						// memory-exports/ prefix once at startup and every
+						// minute; young objects (under the grace window) and
+						// any pass with a list/count error delete nothing.
+						gcWorker := gateway.NewGCWorker(metaStore, memoryExportUploader{store: exportStore})
+						gcWorker.Log = func(event string, kv ...any) {
+							lg.Info("memory export GC worker", append([]any{"event", event}, kv...)...)
+						}
+						go gcWorker.Run(ctx)
+						lg.Info("memory export GC worker started", "interval", gateway.DefaultGCInterval)
+					}
+				}
+			}
+		}
 	}
 	if cfg.PowerContextProxyEnabled {
 		if anchorStore == nil {
-			lg.Warn("refusing to mount PowerContext proxy", "reason", "proxy enabled but mem schema/anchor registry unavailable")
+			lg.Warn("refusing to mount PowerContext proxy", "reason", "proxy enabled but the anchor registry (ops schema) is unavailable")
 		} else {
 			pcProxy := &powercontext.Proxy{
 				Socket: cfg.PowerContextSocket, ScopeGuard: anchorStore,
@@ -492,7 +606,7 @@ func run(args []string) int {
 	// The internal mux also exists for the MFGraph proxy when neither the task
 	// nor the config module is configured: the proxy still needs the bearer +
 	// claims guards and the subtree mount.
-	if pools.Work != nil || pools.Cfg != nil || cfg.MFGraphEnabled {
+	if pools.Work != nil || pools.Cfg != nil || cfg.MFGraphEnabled || pools.Ops != nil {
 		internalMux := http.NewServeMux()
 		// Controller-gateway knowledge face: same handlers as the public API,
 		// mounted behind the internal bearer + HMAC claims guard. The patterns are
@@ -644,6 +758,13 @@ func run(args []string) int {
 		if mfgraphRuntime != nil && pools.Ops != nil {
 			internalMux.HandleFunc("GET /internal/v1/modules/mfgraph/events", (&mfgraphEventsHandler{db: pools.Ops}).ServeHTTP)
 			lg.Info("mfgraph module events endpoint mounted", "path", "GET /internal/v1/modules/mfgraph/events")
+		}
+		// Memory outbox cursor: same internal-mux gating as the mfgraph events
+		// endpoint. Platform memory metadata lives in ops (D127); the mem
+		// schema belongs to PowerContext.
+		if pools.Ops != nil {
+			internalMux.HandleFunc("GET /internal/v1/modules/memory/events", (&gateway.EventsHandler{DB: pools.Ops}).ServeHTTP)
+			lg.Info("memory events endpoint mounted", "path", "GET /internal/v1/modules/memory/events")
 		}
 		if pools.Cfg != nil {
 			cfgHandler := &cfgmod.Handler{Store: cfgmod.NewStore(pools.Cfg)}
@@ -994,6 +1115,33 @@ func bootToken() string {
 		return hex.EncodeToString([]byte(time.Now().Format(time.RFC3339Nano)))
 	}
 	return hex.EncodeToString(b[:])
+}
+
+// memoryExportUploader adapts the knowledge S3Store to the memory gateway's
+// ObjectUploader and GCObjectStore seams (keeps the two modules decoupled
+// at type level; the memory package never imports knowledge).
+type memoryExportUploader struct {
+	store *knowledge.S3Store
+}
+
+func (u memoryExportUploader) Upload(ctx context.Context, key string, content []byte) error {
+	return u.store.PutObject(ctx, key, content)
+}
+
+func (u memoryExportUploader) ListObjects(ctx context.Context, prefix string) ([]gateway.GCObject, error) {
+	objects, err := u.store.ListObjects(ctx, prefix)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]gateway.GCObject, 0, len(objects))
+	for _, o := range objects {
+		out = append(out, gateway.GCObject{Key: o.Key, LastModified: o.LastModified})
+	}
+	return out, nil
+}
+
+func (u memoryExportUploader) DeleteObject(ctx context.Context, key string) error {
+	return u.store.DeleteObject(ctx, key)
 }
 
 // knowledgeSourceFromEnv selects the Knowledge API projection source.

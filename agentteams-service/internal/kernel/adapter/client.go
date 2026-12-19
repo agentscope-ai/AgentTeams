@@ -188,6 +188,19 @@ func (c *Client) ManagerDeprovision(ctx context.Context, name string, generation
 	return c.do(ctx, op, http.MethodPost, "/internal/v1/managers/"+url.PathEscape(name)+"/deprovision", req, nil)
 }
 
+// WorkerPatch asks the controller to merge a partial Worker spec change onto
+// the existing CR, preserving fields the service schema does not own.
+func (c *Client) WorkerPatch(ctx context.Context, name string, generation int64, patch json.RawMessage, incarnation string) error {
+	req := struct {
+		Name        string          `json:"name"`
+		Generation  int64           `json:"generation"`
+		Incarnation string          `json:"incarnation,omitempty"`
+		Patch       json.RawMessage `json:"patch"`
+	}{Name: name, Generation: generation, Incarnation: incarnation, Patch: patch}
+	op := fmt.Sprintf("patch worker %q", name)
+	return c.do(ctx, op, http.MethodPost, "/internal/v1/workers/"+url.PathEscape(name)+"/patch", req, nil)
+}
+
 // HumanProvision asks the controller to create or update the Human CR from
 // the service-owned spec. Idempotent on (incarnation, generation).
 func (c *Client) HumanProvision(ctx context.Context, name string, generation int64, spec json.RawMessage, incarnation string) error {
@@ -218,6 +231,19 @@ func (c *Client) TeamDeprovision(ctx context.Context, name string, generation in
 	req := deprovisionRequest{Name: name, Generation: generation, Incarnation: incarnation}
 	op := fmt.Sprintf("deprovision team %q", name)
 	return c.do(ctx, op, http.MethodPost, "/internal/v1/teams/"+url.PathEscape(name)+"/deprovision", req, nil)
+}
+
+// WorkerPromptSource reads the workspace-prompt marker for a worker so the
+// service native update path can preserve the prompt/runtime guardrails.
+func (c *Client) WorkerPromptSource(ctx context.Context, name string) (string, error) {
+	var out struct {
+		PromptSource string `json:"promptSource"`
+	}
+	op := fmt.Sprintf("worker prompt source %q", name)
+	if err := c.do(ctx, op, http.MethodGet, "/internal/v1/workers/"+url.PathEscape(name)+"/prompt-source", nil, &out); err != nil {
+		return "", err
+	}
+	return out.PromptSource, nil
 }
 
 // Execution reads the controller's observed execution state for one worker.

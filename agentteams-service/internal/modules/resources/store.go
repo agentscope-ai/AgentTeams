@@ -26,7 +26,8 @@ const workerColumns = "name, worker_name, team_slug, model, model_provider, suba
 	"llm_acquire_timeout, runtime, image, identity, soul, agents, skills_json, " +
 	"remote_skills_json, mcp_servers_json, package_ref, expose_json, " +
 	"channel_policy_json, resources_json, env_json, container_managed, " +
-	"desired_state, observed_phase, observed_container_state, matrix_user_id, " +
+	"desired_state, approval_mode, llm_heartbeat_enabled, idle_timeout, " +
+	"observed_phase, observed_container_state, matrix_user_id, " +
 	"room_id, last_active_at, agent_status, running_task_count, last_run_at, " +
 	"last_finish_at, message, generation, spec_hash, version, created_at, " +
 	"updated_at, deleted_at"
@@ -41,7 +42,7 @@ const workerSpecColumns = "worker_name, team_slug, model, model_provider, subage
 	"llm_acquire_timeout, runtime, image, identity, soul, agents, skills_json, " +
 	"remote_skills_json, mcp_servers_json, package_ref, expose_json, " +
 	"channel_policy_json, resources_json, env_json, container_managed, " +
-	"desired_state"
+	"desired_state, approval_mode, llm_heartbeat_enabled, idle_timeout"
 
 // workerSpecAssignments is the UPDATE form of workerSpecColumns
 // ("worker_name = ?, team_slug = ?, ..."). Deriving it from the one column
@@ -59,7 +60,7 @@ var workerSpecAssignments = func() string {
 	return strings.Join(cols, ", ")
 }()
 
-const workerInsertPlaceholders = "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?"
+const workerInsertPlaceholders = "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?"
 
 // workerInsertSQL inserts a full row. NULL is passed as nil for every
 // nullable column.
@@ -285,16 +286,22 @@ func (s *SQLStore) List(ctx context.Context, f ListFilter) ([]*Worker, error) {
 // every successful update (the allow decision), with the digest pair
 // before/after.
 func (s *SQLStore) UpdateSpec(ctx context.Context, name string, spec Spec, expectedVersion int64, a *AuditMeta) (*Worker, error) {
-	return s.updateSpec(ctx, name, spec, expectedVersion, a, true)
+	return s.updateSpec(ctx, name, spec, expectedVersion, a, true, nil)
 }
 
 // SyncSpec applies spec like UpdateSpec but enqueues a generation-only
 // "sync" event (no spec). See the Store interface comment.
 func (s *SQLStore) SyncSpec(ctx context.Context, name string, spec Spec, expectedVersion int64, a *AuditMeta) (*Worker, error) {
-	return s.updateSpec(ctx, name, spec, expectedVersion, a, false)
+	return s.updateSpec(ctx, name, spec, expectedVersion, a, false, nil)
 }
 
-func (s *SQLStore) updateSpec(ctx context.Context, name string, spec Spec, expectedVersion int64, a *AuditMeta, emitSpec bool) (*Worker, error) {
+// UpdateSpecPatch applies the service-owned spec and emits the controller
+// patch instead of a full spec, preserving CR-only fields on the controller.
+func (s *SQLStore) UpdateSpecPatch(ctx context.Context, name string, spec Spec, expectedVersion int64, a *AuditMeta, patch json.RawMessage) (*Worker, error) {
+	return s.updateSpec(ctx, name, spec, expectedVersion, a, false, patch)
+}
+
+func (s *SQLStore) updateSpec(ctx context.Context, name string, spec Spec, expectedVersion int64, a *AuditMeta, emitSpec bool, patch json.RawMessage) (*Worker, error) {
 	now := s.now()
 	canonical, err := CanonicalSpecJSON(spec)
 	if err != nil {
@@ -360,9 +367,13 @@ func (s *SQLStore) updateSpec(ctx context.Context, name string, spec Spec, expec
 				"generation":  generation + 1,
 				"incarnation": incarnation,
 			}
-			if emitSpec {
+			switch {
+			case len(patch) > 0:
+				eventType = "worker_patch"
+				payload["patch"] = patch
+			case emitSpec:
 				payload["spec"] = wire
-			} else {
+			default:
 				// Controller already applied the write; only refresh the
 				// applied generation/incarnation bookkeeping.
 				eventType = "sync"
@@ -653,6 +664,9 @@ func workerSpecArgs(spec Spec) ([]any, error) {
 
 		spec.ContainerManaged,
 		nullableString(spec.DesiredState),
+		nullableString(spec.ApprovalMode),
+		nullableBoolPtr(spec.LlmHeartbeatEnabled),
+		nullableString(spec.IdleTimeout),
 	}, nil
 }
 
@@ -678,6 +692,13 @@ func nullableInt(p *int) any {
 		return nil
 	}
 	return int64(*p)
+}
+
+func nullableBoolPtr(p *bool) any {
+	if p == nil {
+		return nil
+	}
+	return *p
 }
 
 // jsonArg maps an empty RawMessage to SQL NULL; MySQL validates the JSON
@@ -756,7 +777,10 @@ func scanWorker(sc rowScanner) (*Worker, error) {
 		resourcesRaw     []byte
 		envRaw           []byte
 
-		desiredState sql.NullString
+		desiredState        sql.NullString
+		approvalMode        sql.NullString
+		llmHeartbeatEnabled sql.NullBool
+		idleTimeout         sql.NullString
 
 		observedPhase          sql.NullString
 		observedContainerState sql.NullString
@@ -813,6 +837,9 @@ func scanWorker(sc rowScanner) (*Worker, error) {
 
 		&w.ContainerManaged,
 		&desiredState,
+		&approvalMode,
+		&llmHeartbeatEnabled,
+		&idleTimeout,
 
 		&observedPhase,
 		&observedContainerState,
@@ -876,6 +903,12 @@ func scanWorker(sc rowScanner) (*Worker, error) {
 	}
 
 	w.DesiredState = desiredState.String
+	w.ApprovalMode = approvalMode.String
+	if llmHeartbeatEnabled.Valid {
+		v := llmHeartbeatEnabled.Bool
+		w.LlmHeartbeatEnabled = &v
+	}
+	w.IdleTimeout = idleTimeout.String
 
 	w.ObservedPhase = observedPhase.String
 	w.ObservedContainerState = observedContainerState.String

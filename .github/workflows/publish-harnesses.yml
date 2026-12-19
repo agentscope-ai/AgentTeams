@@ -101,13 +101,18 @@ jobs:
           image="${REGISTRY}/agentteams/agentteams-controller:${CANDIDATE}-${ARCH}"
           if [[ -n "$REUSE_CONTROLLER" ]]; then
             [[ "$REUSE_CONTROLLER" =~ ^higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-controller@sha256:[a-f0-9]{64}$ ]]
-            docker pull --platform "linux/$ARCH" "$REUSE_CONTROLLER"
-            revision=$(docker inspect "$REUSE_CONTROLLER" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')
-            version=$(docker inspect "$REUSE_CONTROLLER" --format '{{index .Config.Labels "org.opencontainers.image.version"}}')
+            repository="${REUSE_CONTROLLER%@*}"
+            index=$(docker buildx imagetools inspect "$repository:v1.3.0-video-hotfix.1" --format '{{json .Manifest}}')
+            [[ "$(jq -er '.digest' <<<"$index")" == "${REUSE_CONTROLLER##*@}" ]]
+            child=$(jq -er --arg arch "$ARCH" '.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest' <<<"$index")
+            pinned="$repository@$child"
+            docker pull --platform "linux/$ARCH" "$pinned"
+            revision=$(docker inspect "$pinned" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')
+            version=$(docker inspect "$pinned" --format '{{index .Config.Labels "org.opencontainers.image.version"}}')
             [[ "$version" == "$RELEASE_VERSION" ]]
             [[ "$revision" =~ ^[a-f0-9]{40}$ ]]
             git diff --exit-code "$revision" HEAD -- agentteams-controller manager/agent
-            docker tag "$REUSE_CONTROLLER" "$image"
+            docker tag "$pinned" "$image"
           else
             make build-agentteams-controller VERSION="$RELEASE_VERSION" LOCAL_CONTROLLER="$image" DOCKER_PLATFORM="linux/$ARCH" \
               DOCKER_BUILD_ARGS="--label org.opencontainers.image.revision=${GITHUB_SHA}"

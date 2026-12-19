@@ -56,6 +56,11 @@ func (f *fakeEventClient) Provision(_ context.Context, name string, generation i
 	return err
 }
 
+func (f *fakeEventClient) WorkerPatch(_ context.Context, name string, generation int64, patch json.RawMessage, incarnation string) error {
+	f.provisions = append(f.provisions, provisionCall{name: name, generation: generation, spec: patch, incarnation: incarnation})
+	return nil
+}
+
 func (f *fakeEventClient) Deprovision(_ context.Context, name string, generation int64, incarnation string) error {
 	f.deprovisions = append(f.deprovisions, deprovisionCall{name: name, generation: generation, incarnation: incarnation})
 	return f.deprovisionErr

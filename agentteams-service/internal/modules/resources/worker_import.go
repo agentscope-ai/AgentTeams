@@ -54,6 +54,9 @@ type workerDocument struct {
 		ChannelPolicy                json.RawMessage   `json:"channelPolicy,omitempty"`
 		Resources                    json.RawMessage   `json:"resources,omitempty"`
 		Env                          map[string]string `json:"env,omitempty"`
+		ApprovalMode                 string            `json:"approvalMode,omitempty"`
+		LlmHeartbeatEnabled          *bool             `json:"llmHeartbeatEnabled,omitempty"`
+		IdleTimeout                  string            `json:"idleTimeout,omitempty"`
 		ContainerManaged             *bool             `json:"containerManaged,omitempty"`
 		State                        *string           `json:"state,omitempty"`
 	} `json:"spec"`
@@ -252,6 +255,9 @@ func workerFromDocument(name string, doc *workerDocument, now time.Time) (*Worke
 		Env:                          doc.Spec.Env,
 		ContainerManaged:             containerManaged,
 		DesiredState:                 state,
+		ApprovalMode:                 doc.Spec.ApprovalMode,
+		LlmHeartbeatEnabled:          doc.Spec.LlmHeartbeatEnabled,
+		IdleTimeout:                  doc.Spec.IdleTimeout,
 		ObservedPhase:                doc.Status.Phase,
 		ObservedContainerState:       doc.Status.ContainerState,
 		MatrixUserID:                 doc.Status.MatrixUserID,

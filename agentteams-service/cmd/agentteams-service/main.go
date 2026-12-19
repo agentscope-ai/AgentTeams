@@ -199,20 +199,22 @@ func run(args []string) int {
 
 	idemStore := idemstore.NewSQLStore(pools.Res)
 	handler := &resources.Handler{
-		Store:          store,
-		Teams:          store,
-		Memberships:    store,
-		Humans:         store,
-		Managers:       store,
-		ManagerDelete:  store,
-		ManagerWrite:   store,
-		HumanWrite:     store,
-		TeamWrite:      store,
-		Idem:           idemStore,
-		Log:            lg.With("component", "resources"),
-		DefaultRuntime: cfg.DefaultWorkerRuntime,
-		DefaultModel:   cfg.DefaultModel,
-		Auditor:        &denyAuditor{db: pools.Res, log: lg.With("component", "audit")},
+		Store:              store,
+		Teams:              store,
+		Memberships:        store,
+		Humans:             store,
+		Managers:           store,
+		ManagerDelete:      store,
+		ManagerWrite:       store,
+		HumanWrite:         store,
+		TeamWrite:          store,
+		WorkerPatch:        store,
+		WorkerPromptSource: reviewClient,
+		Idem:               idemStore,
+		Log:                lg.With("component", "resources"),
+		DefaultRuntime:     cfg.DefaultWorkerRuntime,
+		DefaultModel:       cfg.DefaultModel,
+		Auditor:            &denyAuditor{db: pools.Res, log: lg.With("component", "audit")},
 	}
 
 	proxy := &resources.Proxy{
@@ -453,7 +455,14 @@ func run(args []string) int {
 	// = A1: PUT/DELETE keep the controller as write authority and are
 	// forwarded byte-for-byte; the service mirrors the outcome into
 	// res.workers (write-through / status-code rule).
-	api.Mount("PUT /api/v1/workers/{name}", authed(proxy.UpdateHTTP()))
+	api.Mount("PUT /api/v1/workers/{name}", authed(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		caller := identity.FromContext(r.Context())
+		if caller != nil && caller.CanManageEnv() {
+			handler.UpdateWorkerAdminHTTP().ServeHTTP(w, r)
+			return
+		}
+		proxy.UpdateHTTP().ServeHTTP(w, r)
+	})))
 	api.Mount("DELETE /api/v1/workers/{name}", authed(handler.DeleteHTTP()))
 	// Knowledge API (1412-02 §4.2): the six frozen /api/v1/knowledge
 	// routes projected over the KB tree and the unified KG, behind the same

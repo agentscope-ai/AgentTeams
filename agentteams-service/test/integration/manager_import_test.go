@@ -83,7 +83,7 @@ func TestManagerImport(t *testing.T) {
 		t.Fatal("GetManager returned a tombstoned manager")
 	}
 
-	recreated := json.RawMessage(`{"metadata":{"name":"manager","uid":"crd-m2"},"spec":{"model":"m3"},"status":{}}`)
+	recreated := json.RawMessage(`{"metadata":{"name":"manager","uid":"crd-m2"},"spec":{"model":"m3","soul":"keep-me"},"status":{}}`)
 	res, err = h.store.ImportManagers(ctx, []json.RawMessage{recreated})
 	if err != nil || res.Updated != 1 {
 		t.Fatalf("restore = %+v err=%v", res, err)
@@ -95,9 +95,6 @@ func TestManagerImport(t *testing.T) {
 		t.Fatalf("restored manager deleted_at = %q", deleted)
 	}
 
-	if err := h.store.MarkManagerDeleted(ctx, "manager"); err != nil {
-		t.Fatalf("mark proxy-deleted manager: %v", err)
-	}
 	if err := h.store.UpsertManagerFromResponse(ctx, resources.ManagerResponse{
 		Name:         "manager",
 		Model:        "m4",
@@ -117,14 +114,29 @@ func TestManagerImport(t *testing.T) {
 		Spec struct {
 			Model        string            `json:"model"`
 			ApprovalMode string            `json:"approvalMode"`
+			Soul         string            `json:"soul"`
 			Env          map[string]string `json:"env"`
 		} `json:"spec"`
 	}
 	if err := json.Unmarshal(rec.Document, &proxyDoc); err != nil {
 		t.Fatalf("decode proxy-upserted manager: %v", err)
 	}
-	if proxyDoc.Spec.Model != "m4" || proxyDoc.Spec.ApprovalMode != "ask" || proxyDoc.Spec.Env["FOO"] != "bar" {
+	if proxyDoc.Spec.Model != "m4" || proxyDoc.Spec.ApprovalMode != "ask" || proxyDoc.Spec.Soul != "keep-me" || proxyDoc.Spec.Env["FOO"] != "bar" {
 		t.Fatalf("proxy-upserted manager doc = %+v", proxyDoc.Spec)
+	}
+
+	if err := h.store.MarkManagerDeleted(ctx, "manager"); err != nil {
+		t.Fatalf("mark proxy-deleted manager: %v", err)
+	}
+	if err := h.store.UpsertManagerFromResponse(ctx, resources.ManagerResponse{
+		Name:  "manager",
+		Model: "m5",
+	}); err != nil {
+		t.Fatalf("restore manager from response: %v", err)
+	}
+	rec, err = h.store.GetManager(ctx, "manager")
+	if err != nil || !strings.Contains(string(rec.Document), `"m5"`) {
+		t.Fatalf("restored manager = %+v err=%v", rec, err)
 	}
 
 	res, err = h.store.ImportManagers(ctx, []json.RawMessage{json.RawMessage(`{"metadata":{}}`)})

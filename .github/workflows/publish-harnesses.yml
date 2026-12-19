@@ -35,7 +35,7 @@ concurrency:
 
 env:
   REGISTRY: higress-registry.cn-hangzhou.cr.aliyuncs.com
-  CODEX_REF: 836e7d32a4662dbfe9fb71d28a06b24c02d362f7
+  CODEX_REF: 7ff4d7132b4db6bbfe17bc7fdb0277484a237134
   CLAUDECODE_REF: dba9252e66909378363490675570005c08c86035
 
 jobs:
@@ -108,8 +108,7 @@ jobs:
               amd64) child="sha256:0ca7f55ed25a38941e38bd93530ae0e5e16ec330d6d5bed4b400ae4e3c46be53" ;;
               *) exit 1 ;;
             esac
-            printf 'Using verified Controller child: %s %s
-' "$ARCH" "$child"
+            echo "Using verified Controller child: $ARCH $child"
             pinned="$repository@$child"
             docker pull --platform "linux/$ARCH" "$pinned"
             revision=$(docker inspect "$pinned" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')

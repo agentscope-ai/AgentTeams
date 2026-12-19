@@ -545,7 +545,7 @@ func (c *TuwunelClient) VerifyAdminPassword(ctx context.Context, password string
 // account/password endpoint. UIAA verifies the current password without
 // creating another login session; logout_devices revokes all existing tokens.
 func (c *TuwunelClient) ChangeUserPassword(ctx context.Context, token, username, current, next string) error {
-	status, _, err := c.doJSON(ctx, http.MethodPost,
+	status, respBody, err := c.doJSON(ctx, http.MethodPost,
 		"/_matrix/client/v3/account/password", token, map[string]any{
 			"auth": map[string]any{
 				"type":       "m.login.password",
@@ -560,6 +560,13 @@ func (c *TuwunelClient) ChangeUserPassword(ctx context.Context, token, username,
 	}
 	if status == http.StatusUnauthorized || status == http.StatusForbidden {
 		return fmt.Errorf("Matrix account password change rejected (HTTP %d): %w", status, credentials.ErrInvalidAdminPassword)
+	}
+	if status == http.StatusTooManyRequests {
+		var rate struct {
+			RetryAfterMS int64 `json:"retry_after_ms"`
+		}
+		_ = json.Unmarshal(respBody, &rate)
+		return &credentials.RateLimitError{RetryAfter: time.Duration(rate.RetryAfterMS) * time.Millisecond}
 	}
 	if status != http.StatusOK {
 		return fmt.Errorf("Matrix account password change failed (HTTP %d)", status)

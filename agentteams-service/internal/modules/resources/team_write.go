@@ -18,7 +18,7 @@ const (
 
 // TeamNativeWriter is the service-native Team write face.
 type TeamNativeWriter interface {
-	CreateTeamNative(ctx context.Context, slug string, spec json.RawMessage) (*TeamRecord, error)
+	CreateTeamNative(ctx context.Context, slug string, spec json.RawMessage, createdBy ...string) (*TeamRecord, error)
 	UpdateTeamNative(ctx context.Context, slug string, spec json.RawMessage) (*TeamRecord, error)
 	DeleteTeamNative(ctx context.Context, slug string) error
 }
@@ -149,8 +149,12 @@ func (s *SQLStore) teamTombstoned(ctx context.Context, tx *sql.Tx, uid string) (
 
 // CreateTeamNative inserts (or restores) a Team row plus projection and
 // enqueues the controller provision event in one transaction.
-func (s *SQLStore) CreateTeamNative(ctx context.Context, slug string, spec json.RawMessage) (*TeamRecord, error) {
+func (s *SQLStore) CreateTeamNative(ctx context.Context, slug string, spec json.RawMessage, createdBy ...string) (*TeamRecord, error) {
 	now := s.now()
+	creator := ""
+	if len(createdBy) > 0 {
+		creator = createdBy[0]
+	}
 	uid, err := NewTeamUID()
 	if err != nil {
 		return nil, err
@@ -209,6 +213,14 @@ func (s *SQLStore) CreateTeamNative(ctx context.Context, slug string, spec json.
 		}
 		if err := replaceTeamMemberships(ctx, tx, uid, slug, teamMembersFromDocument(doc), now); err != nil {
 			return err
+		}
+		if creator != "" {
+			if _, err := tx.ExecContext(ctx,
+				"INSERT INTO resource_creators (kind, resource_name, created_by, created_at) VALUES ('team', ?, ?, ?) "+
+					"ON DUPLICATE KEY UPDATE created_by = VALUES(created_by), created_at = VALUES(created_at)",
+				slug, creator, now); err != nil {
+				return fmt.Errorf("record team creator %q: %w", slug, err)
+			}
 		}
 		payload := teamProvisionPayload{Name: slug, Generation: generation, Incarnation: uid, Spec: spec}
 		if err := outbox.Enqueue(ctx, tx, outbox.Event{

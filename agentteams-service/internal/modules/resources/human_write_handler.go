@@ -151,6 +151,24 @@ func (h *Handler) validateHumanSpecMap(w http.ResponseWriter, r *http.Request, c
 			return false
 		}
 	}
+	for _, key := range []string{"canCreateTeams", "canCreateWorkers"} {
+		if raw, ok := spec[key]; ok && !jsonNull(raw) {
+			var v bool
+			if err := json.Unmarshal(raw, &v); err != nil {
+				h.fail(w, r, caller, action, http.StatusBadRequest, httputil.CodeInvalidRequest, "invalid "+key)
+				return false
+			}
+		}
+	}
+	for _, key := range []string{"maxTeams", "maxWorkers"} {
+		if raw, ok := spec[key]; ok && !jsonNull(raw) {
+			var v int
+			if err := json.Unmarshal(raw, &v); err != nil || v < 0 {
+				h.fail(w, r, caller, action, http.StatusBadRequest, httputil.CodeInvalidRequest, key+" must be a non-negative integer")
+				return false
+			}
+		}
+	}
 	if raw, ok := spec["capabilities"]; ok && !jsonNull(raw) {
 		var caps []string
 		if err := json.Unmarshal(raw, &caps); err != nil {
@@ -264,7 +282,7 @@ func (h *Handler) createHuman(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	spec := map[string]json.RawMessage{}
-	for _, key := range []string{"displayName", "email", "permissionLevel", "accessibleTeams", "accessibleWorkers", "note", "modelAccess"} {
+	for _, key := range []string{"displayName", "email", "permissionLevel", "accessibleTeams", "accessibleWorkers", "note", "modelAccess", "canCreateTeams", "maxTeams", "canCreateWorkers", "maxWorkers"} {
 		if raw, ok := body[key]; ok && !jsonNull(raw) {
 			spec[key] = raw
 		}
@@ -324,7 +342,7 @@ func (h *Handler) updateHuman(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, caller, "human.update", http.StatusInternalServerError, httputil.CodeInternal, "update human: internal error")
 		return
 	}
-	for _, key := range []string{"displayName", "email", "permissionLevel", "accessibleTeams", "accessibleWorkers", "note", "capabilities", "modelAccess", "workspaceAccess"} {
+	for _, key := range []string{"displayName", "email", "permissionLevel", "accessibleTeams", "accessibleWorkers", "note", "capabilities", "modelAccess", "workspaceAccess", "canCreateTeams", "maxTeams", "canCreateWorkers", "maxWorkers"} {
 		if raw, ok := body[key]; ok && !jsonNull(raw) {
 			spec[key] = raw
 		}

@@ -193,6 +193,14 @@ func (s *SQLStore) Create(ctx context.Context, w *Worker, a *AuditMeta) (*Worker
 			// The row exists and is live: the ON DUPLICATE clause was a no-op.
 			return fmt.Errorf("resources: create worker %q: %w", w.Name, ErrAlreadyExists)
 		}
+		if w.CreatedBy != "" {
+			if _, err := tx.ExecContext(ctx,
+				"INSERT INTO resource_creators (kind, resource_name, created_by, created_at) VALUES ('worker', ?, ?, ?) "+
+					"ON DUPLICATE KEY UPDATE created_by = VALUES(created_by), created_at = VALUES(created_at)",
+				w.Name, w.CreatedBy, now); err != nil {
+				return fmt.Errorf("record worker creator %q: %w", w.Name, err)
+			}
+		}
 		if err := outbox.Enqueue(ctx, tx, outbox.Event{
 			WorkerName:  w.Name,
 			Generation:  w.Generation,
@@ -955,4 +963,30 @@ func nullIntPtr(ns sql.NullInt64) *int {
 	}
 	v := int(ns.Int64)
 	return &v
+}
+
+// CreationQuotaStore is the service-side quota count face.
+type CreationQuotaStore interface {
+	CountTeamsCreatedBy(ctx context.Context, human string) (int, error)
+	CountWorkersCreatedBy(ctx context.Context, human string) (int, error)
+}
+
+func (s *SQLStore) CountTeamsCreatedBy(ctx context.Context, human string) (int, error) {
+	var n int
+	if err := s.DB.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM resource_creators rc JOIN teams t ON t.team_slug = rc.resource_name "+
+			"LEFT JOIN team_deletions d ON d.team_uid = t.team_uid WHERE rc.kind = 'team' AND rc.created_by = ? AND d.team_uid IS NULL", human).Scan(&n); err != nil {
+		return 0, fmt.Errorf("resources: count teams created by %q: %w", human, err)
+	}
+	return n, nil
+}
+
+func (s *SQLStore) CountWorkersCreatedBy(ctx context.Context, human string) (int, error) {
+	var n int
+	if err := s.DB.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM resource_creators rc JOIN workers w ON w.name = rc.resource_name AND w.deleted_at IS NULL "+
+			"WHERE rc.kind = 'worker' AND rc.created_by = ?", human).Scan(&n); err != nil {
+		return 0, fmt.Errorf("resources: count workers created by %q: %w", human, err)
+	}
+	return n, nil
 }

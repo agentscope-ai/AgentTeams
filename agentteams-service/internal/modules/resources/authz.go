@@ -33,7 +33,18 @@ func CanCreate(c *identity.Identity) bool {
 	if c == nil {
 		return false
 	}
-	return c.Role == identity.RoleAdmin || c.Role == identity.RoleManager
+	return c.Role == identity.RoleAdmin || c.Role == identity.RoleManager ||
+		(c.Role == identity.RoleHuman && c.HumanPermissionLevel == 2 && c.CanCreateWorkers)
+}
+
+// CanCreateTeam reports whether caller may create a Team. Admin/manager are
+// unrestricted; an L2 human needs the L1-controlled canCreateTeams grant.
+func CanCreateTeam(c *identity.Identity) bool {
+	if c == nil {
+		return false
+	}
+	return c.Role == identity.RoleAdmin || c.Role == identity.RoleManager ||
+		(c.Role == identity.RoleHuman && c.HumanPermissionLevel == 2 && c.CanCreateTeams)
 }
 
 // CanList reports whether caller may list workers. Workers have no list

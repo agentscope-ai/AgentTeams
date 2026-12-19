@@ -44,7 +44,8 @@ docker build --platform "$platform" --label "io.agentteams.harness.bwrap=$bwrap"
 
 case "$runtime" in
   openclaw) docker run --rm --platform "$platform" --entrypoint bash -v "$PWD/worker/tests/image-smoke.sh:/tmp/smoke.sh:ro" "$image" /tmp/smoke.sh ;;
-  qwenpaw) docker run --rm --platform "$platform" --entrypoint /opt/venv/qwenpaw/bin/python "$image" -c 'import qwenpaw_worker' ;;
+  qwenpaw) docker run --rm --platform "$platform" --entrypoint /opt/venv/qwenpaw/bin/python "$image" -c 'import qwenpaw_worker'
+    docker run --rm --network none --platform "$platform" --entrypoint sha256sum "$image" /opt/venv/qwenpaw/lib/python3.11/site-packages/qwenpaw_worker/sync.py | grep '^a6c45a87a4daf51d96f040f465be54892e5bebf05a947a6d30b95ed1ac321879 ' ;;
   hermes) docker run --rm --platform "$platform" --entrypoint /opt/venv/hermes/bin/python "$image" -c 'import hermes_worker' ;;
   deepseek) make -C deepseek-harness smoke IMAGE="${image%:*}" VERSION="$version" ;;
   openhuman) docker run --rm --platform "$platform" --entrypoint openhuman-core "$image" --help ;;

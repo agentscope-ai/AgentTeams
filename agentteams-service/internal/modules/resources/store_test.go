@@ -936,9 +936,9 @@ func TestSQLStoreSoftDelete(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO ops.outbox")).
 		WithArgs(
 			hexID{},
-			outbox.IdemKey("worker-a", 5, "deprovision", storeTestNow.UTC().Format(time.RFC3339Nano)),
+			outbox.IdemKey("worker-a", storeTestNow.UnixNano(), "deprovision", storeTestNow.UTC().Format(time.RFC3339Nano)),
 			"worker-a",
-			int64(5),
+			storeTestNow.UnixNano(),
 			"deprovision",
 			"controller",
 			payloadCheck{generation: 5, hasSpec: false},

@@ -481,7 +481,9 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 		teamReadProxy = newServiceResourceProxy(deps.ServiceURL)
 	}
 	if deps.ServiceHumanReadCutover {
-		humanReadProxy = newServiceResourceProxy(deps.ServiceURL)
+		humanReadProxy = newHumanReadProxy(deps.ServiceURL, func() bool {
+			return rh.passwordResetEnabled && rh.passwordResetter != nil
+		})
 	}
 	teamRead := func(local http.HandlerFunc) http.Handler {
 		if teamReadProxy != nil {

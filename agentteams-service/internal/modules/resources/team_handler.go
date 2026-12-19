@@ -147,21 +147,53 @@ func (h *Handler) getTeam(w http.ResponseWriter, r *http.Request) {
 	httputil.WriteJSON(w, http.StatusOK, response)
 }
 
+// workerBatchReader is the optional batch read face used by Team detail
+// member views. Keeping it optional preserves small test stores that only
+// implement Store.
+type workerBatchReader interface {
+	GetWorkersByNames(ctx context.Context, names []string) (map[string]*Worker, error)
+}
+
 func (h *Handler) teamMemberViews(ctx context.Context, refs []TeamWorkerRef) []TeamMemberView {
 	if len(refs) == 0 {
 		return nil
 	}
+	workers := make(map[string]*Worker, len(refs))
+	if h.Store != nil {
+		if batch, ok := h.Store.(workerBatchReader); ok {
+			names := make([]string, 0, len(refs))
+			for _, ref := range refs {
+				names = append(names, ref.Name)
+			}
+			if got, err := batch.GetWorkersByNames(ctx, names); err == nil {
+				workers = got
+			} else {
+				h.logger().Warn("load team members failed", "err", err)
+			}
+		} else {
+			for _, ref := range refs {
+				if w, err := h.Store.Get(ctx, ref.Name); err == nil {
+					workers[ref.Name] = w
+				}
+			}
+		}
+	}
 	out := make([]TeamMemberView, 0, len(refs))
 	for _, ref := range refs {
 		view := TeamMemberView{Name: ref.Name, Role: ref.Role, Phase: "Missing"}
-		if h.Store != nil {
-			if w, err := h.Store.Get(ctx, ref.Name); err == nil {
-				view.MatrixUserID = w.MatrixUserID
-				view.Runtime, view.Phase = w.Runtime, w.ObservedPhase
-				view.State = w.DesiredState
-				view.Skills = w.Skills
-				view.NativeCoordinationSupported = nativeCoordinationSupported(w.Runtime)
+		if w := workers[ref.Name]; w != nil {
+			phase := w.ObservedPhase
+			if phase == "" {
+				phase = "Pending"
 			}
+			state := w.DesiredState
+			if state == "" {
+				state = "Running"
+			}
+			view.MatrixUserID = w.MatrixUserID
+			view.Runtime, view.Phase, view.State = w.Runtime, phase, state
+			view.Skills = w.Skills
+			view.NativeCoordinationSupported = nativeCoordinationSupported(w.Runtime)
 		}
 		out = append(out, view)
 	}

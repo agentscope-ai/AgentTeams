@@ -19,6 +19,9 @@ func (h *Handler) ListHTTP() http.HandlerFunc { return h.listWorkers }
 // GetHTTP serves GET /api/v1/workers/{name}.
 func (h *Handler) GetHTTP() http.HandlerFunc { return h.getWorker }
 
+// DeleteHTTP serves DELETE /api/v1/workers/{name} (R2-5 native tombstone).
+func (h *Handler) DeleteHTTP() http.HandlerFunc { return h.deleteWorker }
+
 // UpdateHTTP serves PUT /api/v1/workers/{name} through the transparent
 // proxy.
 func (p *Proxy) UpdateHTTP() http.HandlerFunc { return p.handleUpdate }

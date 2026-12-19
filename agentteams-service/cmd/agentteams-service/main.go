@@ -459,7 +459,7 @@ func run(args []string) int {
 	// forwarded byte-for-byte; the service mirrors the outcome into
 	// res.workers (write-through / status-code rule).
 	api.Mount("PUT /api/v1/workers/{name}", authed(proxy.UpdateHTTP()))
-	api.Mount("DELETE /api/v1/workers/{name}", authed(proxy.DeleteHTTP()))
+	api.Mount("DELETE /api/v1/workers/{name}", authed(handler.DeleteHTTP()))
 	// Knowledge API (1412-02 §4.2): the six frozen /api/v1/knowledge
 	// routes projected over the KB tree and the unified KG, behind the same
 	// Entry/api identity middleware as every other public route. The

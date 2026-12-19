@@ -118,7 +118,7 @@
       "action": "delete",
       "kind": "worker",
       "audit": true,
-      "description": "Delete a worker (proxied to the controller; on 204/404 the local row is soft-deleted)",
+      "description": "Delete a worker (native R2-5 tombstone; deprovision is dispatched asynchronously)",
       "params": [
         {
           "name": "name",

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -93,5 +94,39 @@ func TestResetHumanPassword(t *testing.T) {
 				t.Fatal("unsuccessful reset changed the initial password")
 			}
 		})
+	}
+}
+
+type selfPasswordFake struct {
+	verified, reset int
+}
+
+func (f *selfPasswordFake) UserID(localpart string) string { return "@" + localpart + ":test" }
+func (f *selfPasswordFake) VerifyUserPassword(_ context.Context, username, password string) error {
+	f.verified++
+	if password != "current-password" {
+		return errors.New("invalid password")
+	}
+	return nil
+}
+func (f *selfPasswordFake) ResetUserPassword(_ context.Context, userID, password string) error {
+	f.reset++
+	return nil
+}
+
+func TestChangeOwnPassword(t *testing.T) {
+	human := &v1beta1.Human{ObjectMeta: metav1.ObjectMeta{Name: "target", Namespace: "default"},
+		Status: v1beta1.HumanStatus{MatrixUserID: "@target:test", InitialPassword: "initial"}}
+	k8s := fake.NewClientBuilder().WithScheme(newServerTestScheme(t)).WithStatusSubresource(human).WithObjects(human).Build()
+	handler := NewResourceHandler(k8s, "default", nil, "", nil)
+	handler.passwordResetEnabled = true
+	fakeResetter := &selfPasswordFake{}
+	handler.passwordResetter = fakeResetter
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/me/password", strings.NewReader(`{"currentPassword":"current-password","newPassword":"new-password"}`))
+	req = req.WithContext(context.WithValue(req.Context(), authpkg.CallerKeyForTest(), &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "target", MatrixUserID: "@target:test"}))
+	res := httptest.NewRecorder()
+	handler.ChangeOwnPassword(res, req)
+	if res.Code != http.StatusNoContent || fakeResetter.verified != 1 || fakeResetter.reset != 1 {
+		t.Fatalf("self password change: status=%d verified=%d reset=%d body=%s", res.Code, fakeResetter.verified, fakeResetter.reset, res.Body.String())
 	}
 }

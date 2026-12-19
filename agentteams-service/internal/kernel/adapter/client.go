@@ -173,6 +173,15 @@ func (c *Client) Deprovision(ctx context.Context, name string, generation int64,
 
 // ManagerDeprovision asks the controller to delete the Manager projection.
 // The controller route is idempotent, so outbox redelivery is safe.
+// ManagerProvision asks the controller to create or update the Manager CR
+// from the service-owned spec. The controller is idempotent on
+// (incarnation, generation), so outbox redelivery is safe.
+func (c *Client) ManagerProvision(ctx context.Context, name string, generation int64, spec json.RawMessage, incarnation string) error {
+	req := provisionRequest{Name: name, Generation: generation, Incarnation: incarnation, Spec: spec}
+	op := fmt.Sprintf("provision manager %q", name)
+	return c.do(ctx, op, http.MethodPost, "/internal/v1/managers/"+url.PathEscape(name)+"/provision", req, nil)
+}
+
 func (c *Client) ManagerDeprovision(ctx context.Context, name string, generation int64, incarnation string) error {
 	req := deprovisionRequest{Name: name, Generation: generation, Incarnation: incarnation}
 	op := fmt.Sprintf("deprovision manager %q", name)

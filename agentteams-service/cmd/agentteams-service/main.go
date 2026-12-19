@@ -207,6 +207,7 @@ func run(args []string) int {
 		ManagerDelete:  store,
 		ManagerWrite:   store,
 		HumanWrite:     store,
+		TeamWrite:      store,
 		Idem:           idemStore,
 		Log:            lg.With("component", "resources"),
 		DefaultRuntime: cfg.DefaultWorkerRuntime,
@@ -442,16 +443,9 @@ func run(args []string) int {
 	api.Mount("POST /api/v1/humans", authed(handler.CreateHumanHTTP()))
 	api.Mount("PUT /api/v1/humans/{name}", authed(handler.UpdateHumanHTTP()))
 	api.Mount("DELETE /api/v1/humans/{name}", authed(handler.DeleteHumanHTTP()))
-	// R2-5a: writes stay on the controller (A1); the service mirrors the
-	// controller response into res.teams/projection and records deletes.
-	teamProxy := &resources.TeamProxy{
-		Store:         store,
-		ControllerURL: cfg.ControllerURL,
-		Log:           lg.With("component", "team-proxy"),
-	}
-	api.Mount("POST /api/v1/teams", authed(teamProxy.CreateHTTP()))
-	api.Mount("PUT /api/v1/teams/{name}", authed(teamProxy.UpdateHTTP()))
-	api.Mount("DELETE /api/v1/teams/{name}", authed(teamProxy.DeleteHTTP()))
+	api.Mount("POST /api/v1/teams", authed(handler.CreateTeamHTTP()))
+	api.Mount("PUT /api/v1/teams/{name}", authed(handler.UpdateTeamHTTP()))
+	api.Mount("DELETE /api/v1/teams/{name}", authed(handler.DeleteTeamHTTP()))
 	// Read-through refresh is intentionally not wired: Manager, Human and
 	// Team can be served after the controller read cutover, where calling the
 	// controller public endpoint would loop back into the service. Projection

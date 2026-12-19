@@ -131,6 +131,8 @@ func registerInternalRoutes(mux *http.ServeMux, deps ServerDeps, project *Projec
 		mux.Handle("POST /internal/v1/managers/{name}/deprovision", api.guard(http.HandlerFunc(api.managerDeprovision)))
 		mux.Handle("POST /internal/v1/humans/{name}/provision", api.guard(http.HandlerFunc(api.humanProvision)))
 		mux.Handle("POST /internal/v1/humans/{name}/deprovision", api.guard(http.HandlerFunc(api.humanDeprovision)))
+		mux.Handle("POST /internal/v1/teams/{name}/provision", api.guard(http.HandlerFunc(api.teamProvision)))
+		mux.Handle("POST /internal/v1/teams/{name}/deprovision", api.guard(http.HandlerFunc(api.teamDeprovision)))
 		mux.Handle("GET /internal/v1/workers/{name}/execution", api.guard(http.HandlerFunc(api.execution)))
 		mux.Handle("GET /internal/v1/resources/export", api.guard(http.HandlerFunc(api.exportResources)))
 		// TaskForge pass-through (P0 foundation): the whole subtree rides the
@@ -531,6 +533,135 @@ func (a *internalAPI) managerProvision(w http.ResponseWriter, r *http.Request) {
 			writeK8sError(w, "provision manager: update", err)
 			return
 		}
+	}
+	httputil.WriteJSON(w, http.StatusOK, map[string]any{})
+}
+
+// teamProvision creates or updates a Team CR from the service-owned spec.
+// The team-id annotation joins the incumbent id to the controller projection;
+// it is missing only after a migration that already carries its own id.
+func (a *internalAPI) teamProvision(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if name == "" {
+		httputil.WriteError(w, http.StatusBadRequest, "team name is required")
+		return
+	}
+	var body struct {
+		Name        string          `json:"name"`
+		Generation  int64           `json:"generation"`
+		Incarnation string          `json:"incarnation"`
+		Spec        json.RawMessage `json:"spec"`
+	}
+	if !decodeInternal(w, r, &body) {
+		return
+	}
+	if body.Name != "" && body.Name != name {
+		httputil.WriteError(w, http.StatusBadRequest, "name in body does not match the path")
+		return
+	}
+	if body.Generation <= 0 {
+		httputil.WriteError(w, http.StatusBadRequest, "generation must be positive")
+		return
+	}
+	if len(body.Spec) == 0 {
+		httputil.WriteError(w, http.StatusBadRequest, "spec is required")
+		return
+	}
+	var spec v1beta1.TeamSpec
+	if err := json.Unmarshal(body.Spec, &spec); err != nil {
+		httputil.WriteError(w, http.StatusBadRequest, "invalid spec: "+err.Error())
+		return
+	}
+	ctx := r.Context()
+	key := types.NamespacedName{Namespace: a.namespace, Name: name}
+	var existing v1beta1.Team
+	err := a.client.Get(ctx, key, &existing)
+	switch {
+	case apierrors.IsNotFound(err):
+		team := &v1beta1.Team{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      name,
+				Namespace: a.namespace,
+				Annotations: map[string]string{
+					provisionGenerationAnnotation:  strconv.FormatInt(body.Generation, 10),
+					provisionIncarnationAnnotation: body.Incarnation,
+					"agentteams.io/team-id":        body.Incarnation,
+				},
+			},
+			Spec: spec,
+		}
+		a.stamp(&team.ObjectMeta)
+		if err := a.client.Create(ctx, team); err != nil {
+			writeK8sError(w, "provision team", err)
+			return
+		}
+	case err != nil:
+		writeK8sError(w, "provision team: get", err)
+		return
+	default:
+		applied := appliedProvision(existing.Annotations)
+		if applied.incarnation == body.Incarnation && applied.generation >= body.Generation {
+			httputil.WriteJSON(w, http.StatusOK, map[string]any{})
+			return
+		}
+		existing.Spec = spec
+		if existing.Annotations == nil {
+			existing.Annotations = map[string]string{}
+		}
+		existing.Annotations[provisionGenerationAnnotation] = strconv.FormatInt(body.Generation, 10)
+		existing.Annotations[provisionIncarnationAnnotation] = body.Incarnation
+		existing.Annotations["agentteams.io/team-id"] = body.Incarnation
+		a.stamp(&existing.ObjectMeta)
+		if err := a.client.Update(ctx, &existing); err != nil {
+			writeK8sError(w, "provision team: update", err)
+			return
+		}
+	}
+	httputil.WriteJSON(w, http.StatusOK, map[string]any{})
+}
+
+// teamDeprovision deletes the Team CR; stale incarnation events never delete
+// a newer team life.
+func (a *internalAPI) teamDeprovision(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if name == "" {
+		httputil.WriteError(w, http.StatusBadRequest, "team name is required")
+		return
+	}
+	var body struct {
+		Name        string `json:"name"`
+		Generation  int64  `json:"generation"`
+		Incarnation string `json:"incarnation"`
+	}
+	if r.ContentLength != 0 {
+		if !decodeInternal(w, r, &body) {
+			return
+		}
+	}
+	if body.Name != "" && body.Name != name {
+		httputil.WriteError(w, http.StatusBadRequest, "name in body does not match the path")
+		return
+	}
+	ctx := r.Context()
+	key := types.NamespacedName{Namespace: a.namespace, Name: name}
+	var team v1beta1.Team
+	err := a.client.Get(ctx, key, &team)
+	if apierrors.IsNotFound(err) {
+		httputil.WriteJSON(w, http.StatusOK, map[string]any{})
+		return
+	}
+	if err != nil {
+		writeK8sError(w, "deprovision team: get", err)
+		return
+	}
+	if applied := appliedProvision(team.Annotations); body.Incarnation != "" &&
+		applied.incarnation != "" && applied.incarnation != body.Incarnation {
+		httputil.WriteJSON(w, http.StatusOK, map[string]any{})
+		return
+	}
+	if err := a.client.Delete(ctx, &team); err != nil && !apierrors.IsNotFound(err) {
+		writeK8sError(w, "deprovision team: delete", err)
+		return
 	}
 	httputil.WriteJSON(w, http.StatusOK, map[string]any{})
 }

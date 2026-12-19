@@ -390,56 +390,6 @@ def _valid_mention_mxids(values: Any) -> list[str]:
     return mentions
 
 
-def _matrix_send_file_summary(
-    homeserver: str,
-    token: str,
-    encoded_room_id: str,
-    file_txn_id: str,
-    summary: str,
-    mentions: list[str] | None,
-) -> None:
-    """Best-effort ``m.text`` companion event for a published file.
-
-    The media event alone notifies nobody; the summary carries the
-    ``m.mentions`` + matrix.to pill notification built by
-    ``_matrix_content``. Its transaction id is the file event's id plus
-    ``-summary`` so the pair is idempotent on retry. Notification-level
-    failures never fail the publish: the file already reached the room.
-
-    Mentions are prepended to the text when the text does not already
-    contain the MXID, mirroring the completion/delegate notifications:
-    ``_formatted_body`` only renders a pill for an MXID present in the
-    text, and the plain ``body`` keeps the readable fallback.
-    """
-    mxids = _valid_mention_mxids(mentions)
-    text = summary
-    missing = [mxid for mxid in mxids if mxid not in text]
-    if missing:
-        text = " ".join(missing) + " " + text
-    content = _matrix_content(text, mxids)
-    if os.getenv("TEAMHARNESS_COORDINATION_URL"):
-        content["org.agentteams.progress_only"] = True
-    summary_txn_id = f"{file_txn_id}-summary"
-    url = (
-        f"{homeserver}/_matrix/client/v3/rooms/{encoded_room_id}/send/"
-        f"m.room.message/{urllib.parse.quote(summary_txn_id, safe='')}"
-    )
-    request = urllib.request.Request(
-        url,
-        data=json.dumps(content).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-        },
-        method="PUT",
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            response.read()
-    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
-        print(f"teamharness: artifact summary event failed: {exc}", file=sys.stderr)
-
-
 def _artifact_publish_txn(canonical_room_id: str, filename: str, content_sha: str, publish_id: str) -> str:
     """Deterministic artifact publish transaction id, derived before upload.
 
@@ -448,7 +398,7 @@ def _artifact_publish_txn(canonical_room_id: str, filename: str, content_sha: st
     mint a different media URI for every upload of the same bytes, and a
     txn that depends on the response cannot deduplicate a retry. Same
     room + filename + content with no publish id retries to the same
-    txn (the homeserver keeps one event pair even when the client lost
+    txn (the homeserver keeps one event even when the client lost
     the first response); changed content hashes to a new txn; a
     deliberate re-publish of unchanged content passes a fresh
     ``publish_id``.
@@ -471,31 +421,26 @@ def _matrix_send_file_event(
     txn_id: str = "",
     reply_to: str = "",
 ) -> str:
-    """Send a Matrix media event, optionally followed by a summary event.
-
-    When ``summary`` is non-empty, a second ``m.text`` event goes to the
-    same room so the room members are actually notified about the file.
-    The summary derives ``<file-txn>-summary`` from the file txn, so a
-    retried publish re-PUTs the same two txns and the homeserver
-    deduplicates instead of emitting a second summary.
-
-    ``txn_id`` (when given) is the file transaction id the caller
-    computed before the media upload via ``_artifact_publish_txn`` — it
-    takes precedence over the local fallbacks below, which is what keeps
-    a retry idempotent when the homeserver mints a fresh MXC URI per
-    upload. Without it the legacy behavior is preserved: a
-    deterministic (room + media + filename) id with a summary, otherwise
-    a random single-use id.
-    """
-    content = {
-        "msgtype": "m.video" if mimetype.startswith("video/") else "m.file",
-        "body": filename,
+    """Send the media, its caption and mentions as one Matrix event."""
+    if mimetype.startswith("video/"):
+        msgtype = "m.video"
+    elif mimetype in {"image/jpeg", "image/png", "image/gif", "image/webp", "image/avif"}:
+        msgtype = "m.image"
+    else:
+        msgtype = "m.file"
+    content = {}
+    if summary:
+        mxids = _valid_mention_mxids(mentions)
+        missing = [mxid for mxid in mxids if mxid not in summary]
+        caption = " ".join([*missing, summary])
+        content = _matrix_content(caption, mxids)
+    content.update({
+        "msgtype": msgtype,
+        "body": content.get("body", filename),
+        "filename": filename,
         "url": mxc_uri,
-        "info": {
-            "size": size,
-            "mimetype": mimetype,
-        },
-    }
+        "info": {"size": size, "mimetype": mimetype},
+    })
     if os.getenv("TEAMHARNESS_COORDINATION_URL"):
         content["org.agentteams.progress_only"] = True
     if parent_event_id:
@@ -528,8 +473,6 @@ def _matrix_send_file_event(
     event_id = str(data.get("event_id") or "").strip()
     if not event_id:
         raise ValueError("Matrix file event response missing event_id")
-    if summary:
-        _matrix_send_file_summary(homeserver, token, encoded_room_id, txn_id, summary, mentions)
     return event_id
 
 
@@ -685,11 +628,11 @@ def _publish_workspace_artifact(
         stable_txn = matrix_transaction_id(outbox_transaction_key(
             canonical_room_id, reply_to, resolved.relative_to(outbox).as_posix(), sha256,
         ))
-        if not (arguments.get("mentions") or arguments.get("mentionIds") or arguments.get("mention_ids")):
+        if summary is None and not (arguments.get("mentions") or arguments.get("mentionIds") or arguments.get("mention_ids")):
             summary = ""
 
     # summary=None → the default publish summary; summary="" → no summary
-    # event (the caller's other notification already covers this file).
+    # caption (the caller's other notification already covers this file).
     summary_text = (
         str(summary).strip()
         if summary is not None
@@ -711,8 +654,8 @@ def _publish_workspace_artifact(
     # (room + filename + content hash + publish id) excludes the upload
     # response, because real homeservers may mint a fresh MXC URI for
     # every upload of the same bytes. A retry — including one after a
-    # lost response — re-PUTs the same txns, so the homeserver keeps a
-    # single event pair; a deliberate re-publish of unchanged content
+    # lost response — re-PUTs the same txn, so the homeserver keeps a
+    # single event; a deliberate re-publish of unchanged content
     # passes a fresh publishId to mint a new identity. Without a summary
     # and without a publishId the legacy random txn behavior is kept.
     if not stable_txn and (summary_text or publish_id):
@@ -803,6 +746,7 @@ def _artifact(arguments: dict[str, Any], *,
         filename=filename,
         expected_prefix="",
         parent_event_id=parent_event_id,
+        summary=str(arguments.get("caption") or "").strip() or None,
         task_id=str(arguments.get("taskId") or arguments.get("task_id") or "").strip(),
         room_reply=room_reply,
         outbox=outbox,

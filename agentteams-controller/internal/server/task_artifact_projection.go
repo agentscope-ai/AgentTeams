@@ -15,10 +15,21 @@ import (
 	"strings"
 )
 
-var errCombinedSensitiveArtifact = errors.New("final video requires explicit download")
+var errCombinedSensitiveArtifact = errors.New("final artifact requires explicit download")
+
+func finalArtifactMessageType(mediaType string) string {
+	switch strings.SplitN(mediaType, ";", 2)[0] {
+	case "image/jpeg", "image/png", "image/gif", "image/webp", "image/avif":
+		return "m.image"
+	}
+	if strings.HasPrefix(mediaType, "video/") {
+		return "m.video"
+	}
+	return "m.file"
+}
 
 // projectTaskArtifact uses the original dispatch Agent's credentials and source
-// room. An empty parentEvent projects the report as the video's caption.
+// room. An empty parentEvent projects the report as the attachment's caption.
 func (h *CoordinationHandler) projectTaskArtifact(ctx context.Context, e coordinationEvent, file taskFinalArtifact, parentEvent, txn string) (string, error) {
 	if h.deps.Provisioner == nil || h.deps.OSS == nil || h.deps.MatrixConfig.ServerURL == "" || !coordinationStorageTeamSafe(e.StorageTeam) || !isSafeTaskID(file.TaskID) || !validTaskFileName(file.Name) || file.Kind != "output" || !validArtifactDigest(file.SHA256) || file.Version != file.SHA256 || file.Size < 0 || file.Size > taskDownloadMaxBytes {
 		return "", fmt.Errorf("final artifact projection unavailable")
@@ -76,7 +87,7 @@ func (h *CoordinationHandler) projectTaskArtifact(ctx context.Context, e coordin
 	content := map[string]any{"msgtype": "m.file", "body": file.Name, "filename": path.Base(file.Name), "url": upload.URI, "info": map[string]any{"size": file.Size, "mimetype": mediaType},
 		"m.relates_to": relation, "org.agentteams.task_artifact": file}
 	if parentEvent == "" {
-		content["msgtype"], content["body"] = "m.video", e.FinalReport
+		content["msgtype"], content["body"] = finalArtifactMessageType(mediaType), e.FinalReport
 		delete(content, "m.relates_to")
 		if user := coordinationString(e.RequesterRoute, "target_user"); strings.HasPrefix(user, "@") {
 			content["m.mentions"] = map[string]any{"user_ids": []string{user}}
@@ -97,14 +108,18 @@ func (h *CoordinationHandler) projectFinalReport(ctx context.Context, e coordina
 	}
 	var id string
 	var err error
-	if len(e.Artifacts) == 1 && !e.Artifacts[0].Sensitive && strings.HasPrefix(artifactMediaType(e.Artifacts[0].Name), "video/") {
+	if len(e.Artifacts) == 1 && !e.Artifacts[0].Sensitive {
 		file := e.Artifacts[0]
 		e.FinalReport = d.ReportSnapshot
-		id, err = h.projectArtifact(ctx, e, file, "", e.ID+"-user-video")
+		suffix := "-user-media"
+		if finalArtifactMessageType(artifactMediaType(file.Name)) == "m.video" {
+			suffix = "-user-video"
+		}
+		id, err = h.projectArtifact(ctx, e, file, "", e.ID+suffix)
 		if err == nil && id != "" {
 			d.ArtifactEvents = map[string]string{file.ArtifactID: id}
 		} else if !errors.Is(err, errCombinedSensitiveArtifact) {
-			return fmt.Errorf("final video projection unavailable")
+			return fmt.Errorf("final attachment projection unavailable")
 		}
 	}
 	if id == "" {

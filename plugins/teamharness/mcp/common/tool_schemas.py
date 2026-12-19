@@ -361,7 +361,11 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 "mentions": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Optional full Matrix user ids (@localpart:domain) to mention in the publish summary event. Invalid values are dropped; short names are not expanded.",
+                    "description": "Optional full Matrix user ids (@localpart:domain) to mention in the attachment caption. Invalid values are dropped; short names are not expanded.",
+                },
+                "caption": {
+                    "type": "string",
+                    "description": "Optional natural reply to the user. It appears in the same Matrix message immediately before the attachment.",
                 },
                 "publishId": {
                     "type": "string",

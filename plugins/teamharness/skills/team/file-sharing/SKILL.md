@@ -28,8 +28,8 @@ filesync tools for explicit shared file operations.
 and recovery flows find the same project/task files.
 
 Matrix room files are UI-visible file events. The room Files panel is populated
-from Matrix `m.file` events, not from text that merely mentions a `shared/...`
-path.
+from Matrix attachment events such as `m.file`, `m.image`, and `m.video`, not
+from text that merely mentions a `shared/...` path.
 
 DingTalk, Feishu, WeChat, and other non-Matrix requester channels do not receive
 TeamHarness `artifact publish_file` room files. For those requester reports,
@@ -49,7 +49,8 @@ workspace-relative file path, not only `shared/...`, but it must not be absolute
 or escape the workspace. Always pass an explicit Matrix room `target` or
 `roomId`. When publishing files for a requester report that was just sent with
 `message` to a Matrix room, pass the returned Matrix `messageId` as
-`parentEventId`.
+`parentEventId`. When the attachment is the reply, pass your reply as
+`caption` so it appears in the same message.
 
 Do not manually send sensitive files. TeamHarness refuses obvious sensitive
 paths and text content by default, and reports the publish status in

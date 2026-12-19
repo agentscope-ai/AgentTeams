@@ -89,21 +89,18 @@ func TestTaskCompleteSavesImmutableReportAndQueuesOriginalConversation(t *testin
 	sends, fileSends := 0, 0
 	h.coordination.projectEvent = func(_ context.Context, event coordinationEvent, role, name, room, txn, text string) (string, error) {
 		sends++
-		if role != "manager" || name != "default" || room != "!source:test" || text != "Verified final result." {
-			t.Errorf("wrong final projection: %s %s %s %s", role, name, room, text)
-		}
 		return "$final", nil
 	}
 	h.coordination.projectArtifact = func(_ context.Context, event coordinationEvent, file taskFinalArtifact, parent, txn string) (string, error) {
 		fileSends++
-		if event.RecipientName != "default" || coordinationString(event.RequesterRoute, "target_session") != "!source:test" || file.TaskID != "t1" || file.Name != "report.md" || parent != "$final" {
+		if event.RecipientKind != "manager" || event.RecipientName != "default" || event.FinalReport != "Verified final result." || coordinationString(event.RequesterRoute, "target_session") != "!source:test" || file.TaskID != "t1" || file.Name != "report.md" || parent != "" {
 			t.Errorf("wrong final artifact route: %+v %+v %s", event, file, parent)
 		}
 		return "$file", nil
 	}
 	h.coordination.step(t.Context(), coordinationPending+first.Notification.EventID+".json")
 	h.coordination.step(t.Context(), coordinationPending+first.Notification.EventID+".json")
-	if sends != 1 || fileSends != 1 {
+	if sends != 0 || fileSends != 1 {
 		t.Fatalf("duplicate or missing final projection: reports=%d files=%d", sends, fileSends)
 	}
 	if changed := callTaskComplete(h, leader, "Changed report"); changed.Code != 409 {
@@ -423,20 +420,18 @@ func TestForceFinishReturnsReportAndOnlySelectedAcceptedOutputs(t *testing.T) {
 	sends, files := 0, 0
 	h.coordination.projectEvent = func(_ context.Context, event coordinationEvent, role, name, room, txn, text string) (string, error) {
 		sends++
-		if room != "!source:test" || !strings.Contains(text, "Available findings") || !strings.Contains(text, "强制完结") || !strings.Contains(text, "report missing") {
-			t.Error(room, text)
-		}
 		return "$report", nil
 	}
 	h.coordination.projectArtifact = func(_ context.Context, event coordinationEvent, file taskFinalArtifact, parent, txn string) (string, error) {
 		files++
-		if file.ArtifactID != artifact || parent != "$report" {
-			t.Error(file, parent)
+		if file.ArtifactID != artifact || parent != "" || coordinationString(event.RequesterRoute, "target_session") != "!source:test" ||
+			!strings.Contains(event.FinalReport, "Available findings") || !strings.Contains(event.FinalReport, "强制完结") || !strings.Contains(event.FinalReport, "report missing") {
+			t.Error(file, parent, event.FinalReport)
 		}
 		return "$file", nil
 	}
 	h.coordination.step(t.Context(), coordinationPending+result.Notification.EventID+".json")
-	if sends != 1 || files != 1 {
+	if sends != 0 || files != 1 {
 		t.Fatal(sends, files)
 	}
 	if w := callTaskComplete(h, leader, "Replacement"); w.Code != 409 {

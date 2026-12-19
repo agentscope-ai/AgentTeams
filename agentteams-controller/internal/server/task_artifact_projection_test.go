@@ -86,7 +86,19 @@ func TestFinalArtifactUsesOriginalManagerMediaAndAttachmentRelation(t *testing.T
 	}
 }
 
-func TestFinalVideoSendsCaptionAndArtifactInOneEvent(t *testing.T) {
+func TestFinalAttachmentSendsCaptionAndArtifactInOneEvent(t *testing.T) {
+	for _, test := range []struct{ name, mediaType, msgtype, suffix string }{
+		{"window.mp4", "video/mp4", "m.video", "-user-video"},
+		{"window.png", "image/png", "m.image", "-user-media"},
+		{"notes.pdf", "application/pdf", "m.file", "-user-media"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			checkFinalAttachmentProjection(t, test.name, test.mediaType, test.msgtype, test.suffix)
+		})
+	}
+}
+
+func checkFinalAttachmentProjection(t *testing.T, name, mediaType, msgtype, suffix string) {
 	h, store, leader := taskCompleteFixture(t)
 	w := callTaskCompleteWithOutputs(t, h, leader, "雨滴滑过暖光映照的窗玻璃。")
 	if w.Code != http.StatusOK {
@@ -96,24 +108,24 @@ func TestFinalVideoSendsCaptionAndArtifactInOneEvent(t *testing.T) {
 	if err != nil || len(e.Artifacts) != 1 {
 		t.Fatalf("completion event: %+v %v", e, err)
 	}
-	e.Artifacts[0].Name = "window.mp4"
+	e.Artifacts[0].Name = name
 	uploads, sends := 0, 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/_matrix/media/v3/upload":
 			uploads++
-			if r.Header.Get("Content-Type") != "video/mp4" || r.URL.Query().Get("filename") != "window.mp4" {
+			if r.Header.Get("Content-Type") != mediaType || r.URL.Query().Get("filename") != name {
 				t.Errorf("wrong media upload: %s", r.URL)
 			}
 			_, _ = w.Write([]byte(`{"content_uri":"mxc://test/window"}`))
-		case strings.HasSuffix(r.URL.Path, "-user-video"):
+		case strings.HasSuffix(r.URL.Path, suffix):
 			sends++
 			var content map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&content)
-			if content["msgtype"] != "m.video" || content["filename"] != "window.mp4" ||
+			if content["msgtype"] != msgtype || content["filename"] != name ||
 				content["body"] != e.FinalReport || content["url"] != "mxc://test/window" ||
 				content["m.relates_to"] != nil || content["org.agentteams.progress_only"] != true {
-				t.Errorf("unexpected video message: %+v", content)
+				t.Errorf("unexpected captioned attachment: %+v", content)
 			}
 			_, _ = w.Write([]byte(`{"event_id":"$video"}`))
 		default:
@@ -143,7 +155,7 @@ func TestFinalVideoSendsCaptionAndArtifactInOneEvent(t *testing.T) {
 	}
 	if uploads != 1 || sends != 1 || delivery.UserEventID != "$video" ||
 		delivery.MatrixEventID != "$video" || delivery.ArtifactEvents[e.Artifacts[0].ArtifactID] != "$video" {
-		t.Fatalf("video report and file must share a persisted receipt: %+v uploads=%d sends=%d", delivery, uploads, sends)
+		t.Fatalf("report and file must share a persisted receipt: %+v uploads=%d sends=%d", delivery, uploads, sends)
 	}
 }
 

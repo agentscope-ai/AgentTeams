@@ -391,16 +391,8 @@ func TestMFGraphHostIntegration(t *testing.T) {
 	})
 
 	// ---- : internal proxy through bearer + verified-claims guards ----
-	limits := supervisor.ProxyLimits{
-		RouteMaxBody: map[string]int64{
-			"/internal/v1/mfgraph/objects/": 1 << 30,
-			"/internal/v1/mfgraph/uploads/": 1 << 30,
-		},
-		RouteTimeout: map[string]time.Duration{
-			"/internal/v1/mfgraph/objects/": 600 * time.Second,
-			"/internal/v1/mfgraph/uploads/": 600 * time.Second,
-		},
-	}
+	limits := supervisor.ProxyLimits{}
+	applyMFGraphProxyDefaults(&limits)
 	mux := http.NewServeMux()
 	mountMFGraphInternal(mux, rt, limits)
 	mux.HandleFunc("GET /internal/v1/modules/mfgraph/events", (&mfgraphEventsHandler{db: opsPool}).ServeHTTP)

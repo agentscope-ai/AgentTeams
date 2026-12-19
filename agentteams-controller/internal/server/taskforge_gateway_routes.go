@@ -72,6 +72,73 @@ func withTaskForgeClaims(next http.Handler, audience string) http.Handler {
 	})
 }
 
+// mfgraphReadProject extracts the project that an MFGraph read request will
+// bind to. Explicit query/header context wins, matching taskForgeClaims; the
+// projects/{uid}/... path form is used only when neither is present. A
+// disagreement between the two is rejected rather than guessing, so the ACL
+// gate and the gateway always authorize the same project.
+func mfgraphReadProject(r *http.Request) (project string, conflict bool) {
+	explicit := strings.TrimSpace(r.URL.Query().Get("project_uid"))
+	if explicit == "" {
+		explicit = strings.TrimSpace(r.Header.Get("X-Atf-Project"))
+	}
+	pathProject := ""
+	const prefix = "/api/v1/mfgraph/"
+	if strings.HasPrefix(r.URL.Path, prefix) {
+		rest := strings.TrimPrefix(r.URL.Path, prefix)
+		parts := strings.Split(rest, "/")
+		if len(parts) >= 2 && parts[0] == "projects" {
+			pathProject = strings.TrimSpace(parts[1])
+		}
+	}
+	if pathProject != "" {
+		if explicit != "" && explicit != pathProject {
+			return "", true
+		}
+		return pathProject, false
+	}
+	return explicit, false
+}
+
+// guardMFGraphProjectRead enforces the project read ACL before the
+// controller forwards an MFGraph read. The service module proxy still applies
+// MFGraph's own checks, but it trusts the project claim signed here; the
+// caller-supplied project must not become the authorization source.
+func guardMFGraphProjectRead(project *ProjectHandler, next http.Handler) http.Handler {
+	if project == nil {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		caller := authpkg.CallerFromContext(r.Context())
+		if caller == nil {
+			next.ServeHTTP(w, r)
+			return
+		}
+		projectID, conflict := mfgraphReadProject(r)
+		if conflict {
+			httputil.WriteError(w, http.StatusBadRequest, "project_uid does not match the MFGraph project path")
+			return
+		}
+		if projectID == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		// The path form has no query/header context to feed serviceProjectRead.
+		// Give the ACL read the same project context without mutating the
+		// caller's request.
+		aclReq := r
+		if strings.TrimSpace(r.URL.Query().Get("project_uid")) == "" &&
+			strings.TrimSpace(r.Header.Get("X-Atf-Project")) == "" {
+			aclReq = r.Clone(r.Context())
+			aclReq.Header.Set("X-Atf-Project", projectID)
+		}
+		if !project.authorizeProjectRead(w, aclReq, caller, projectID) {
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *taskforge.Gateway, ownsTaskList, ownsLegacy, ownsCreate bool, claimsAudience string, project *ProjectHandler) {
 	if gw == nil {
 		return
@@ -232,11 +299,13 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 		reg("GET /api/v1/imports/{id}", authpkg.ActionGet, "project", id)
 		reg("POST /api/v1/imports/{id}/rollback", authpkg.ActionDelete, "project", id)
 		reg("GET /api/v1/imports/{id}/conflicts", authpkg.ActionGet, "project", id)
-		// MFGraph read surface (artifacts). Team-level project read
-		// gate; the service-side module proxy applies the MFGraph authz
-		// end to end (opaque backend path, no controller-side lookup).
-		reg("GET /api/v1/mfgraph/events", authpkg.ActionGet, "project", nil)
-		reg("GET /api/v1/mfgraph/{rest...}", authpkg.ActionGet, "project", nil)
+		// MFGraph read surface (artifacts). The controller must resolve the
+		// caller's project ACL before forwarding: the service module proxy
+		// trusts the project claim signed here, so a caller-supplied project
+		// must never be the authorization source.
+		mfgraphRead := guardMFGraphProjectRead(project, h)
+		mux.Handle("GET /api/v1/mfgraph/events", mw.RequireAuthz(authpkg.ActionGet, "project", nil)(mfgraphRead))
+		mux.Handle("GET /api/v1/mfgraph/{rest...}", mw.RequireAuthz(authpkg.ActionGet, "project", nil)(mfgraphRead))
 		// task checklist + review-gate + reopen (/ parity).
 		reg("POST /api/v1/tasks/{id}/checklist", authpkg.ActionUpdate, "task", id)
 		reg("GET /api/v1/tasks/{id}/checklist", authpkg.ActionGet, "task", id)

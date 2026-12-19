@@ -1,0 +1,49 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
+)
+
+func TestVoiceNavigation(t *testing.T) {
+	for _, tc := range []struct {
+		name, override, model, result string
+		status                        int
+	}{
+		{"default", "", "default-model", `{"action":"open_task_artifacts","scope":"current_task"}`, 200},
+		{"override", "navigation-model", "navigation-model", `{"action":"open_assistant","target":"End Team"}`, 200},
+		{"unsupported action", "", "default-model", `{"action":"send_message","target":"Hi"}`, 502},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer gateway-test-key" {
+					t.Errorf("unexpected upstream request: %s", r.URL.Path)
+				}
+				var body struct {
+					Model    string                           `json:"model"`
+					Messages []struct{ Role, Content string } `json:"messages"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Model != tc.model || len(body.Messages) != 2 || !strings.Contains(body.Messages[1].Content, `"hasCurrentTask":true`) {
+					t.Errorf("unexpected model request: %+v (%v)", body, err)
+				}
+				fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, tc.result)
+			}))
+			defer upstream.Close()
+			h := newVoiceNavigationHandler(upstream.URL, "default-model", tc.override, func(context.Context, string) (string, error) { return "gateway-test-key", nil })
+			r := httptest.NewRequest(http.MethodPost, "/api/v1/navigation/resolve", strings.NewReader(`{"text":"看看任务产物","page":"task","hasCurrentTask":true}`))
+			r = r.WithContext(context.WithValue(r.Context(), auth.CallerKeyForTest(), &auth.CallerIdentity{MatrixUserID: "@test:matrix.local"}))
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != tc.status || (tc.status == 200 && strings.TrimSpace(w.Body.String()) != tc.result) {
+				t.Fatalf("status %d, response %s", w.Code, w.Body)
+			}
+		})
+	}
+}

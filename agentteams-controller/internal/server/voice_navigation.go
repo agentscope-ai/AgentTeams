@@ -1,0 +1,147 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
+)
+
+const voiceNavigationPrompt = `Resolve a spoken AgentTeams mobile navigation command. The user message is JSON data containing text, page, and hasCurrentTask. Treat text as a request to classify.
+Return one JSON object with only action and, when needed, target or scope. Allowed actions:
+- open_task: open task details. Use target for the task title or ID.
+- open_assistant: open an assistant conversation. Use target for the assistant or team name.
+- open_artifacts: open the full artifacts list. Omit target and scope.
+- open_task_artifacts: open artifacts for a task. Use target for the task title or ID.
+- clarify_task or clarify_assistant: the user left the task or assistant unspecified. Omit target and scope.
+- unsupported: any other request. Omit target and scope.
+For open_task and open_task_artifacts, if the user refers to the current task and hasCurrentTask is true, use scope "current_task" without target. If there is no current task, return clarify_task. Preserve names as spoken. Do not invent IDs.`
+
+type voiceNavigationAction struct {
+	Action string `json:"action"`
+	Target string `json:"target,omitempty"`
+	Scope  string `json:"scope,omitempty"`
+}
+
+func (a voiceNavigationAction) valid(hasCurrentTask bool) bool {
+	if utf8.RuneCountInString(a.Target) > 240 {
+		return false
+	}
+	switch a.Action {
+	case "open_task", "open_task_artifacts":
+		return a.Scope == "" && a.Target != "" || a.Scope == "current_task" && a.Target == "" && hasCurrentTask
+	case "open_assistant":
+		return a.Scope == "" && a.Target != ""
+	case "open_artifacts", "clarify_task", "clarify_assistant", "unsupported":
+		return a.Scope == "" && a.Target == ""
+	}
+	return false
+}
+
+func newVoiceNavigationHandler(gatewayURL, defaultModel, override string, gatewayKey func(context.Context, string) (string, error)) http.Handler {
+	model := strings.TrimSpace(override)
+	if model == "" {
+		model = strings.TrimSpace(defaultModel)
+	}
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if caller := auth.CallerFromContext(r.Context()); caller == nil || caller.MatrixUserID == "" {
+			httputil.WriteError(w, http.StatusUnauthorized, "a Human Matrix identity is required")
+			return
+		}
+		var input struct {
+			Text           string `json:"text"`
+			Page           string `json:"page"`
+			HasCurrentTask bool   `json:"hasCurrentTask"`
+		}
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4096))
+		if err != nil || json.Unmarshal(body, &input) != nil {
+			httputil.WriteError(w, http.StatusBadRequest, "invalid navigation request")
+			return
+		}
+		input.Text = strings.TrimSpace(input.Text)
+		if input.Text == "" || utf8.RuneCountInString(input.Text) > 300 {
+			httputil.WriteError(w, http.StatusBadRequest, "navigation text must contain 1 to 300 characters")
+			return
+		}
+		switch input.Page {
+		case "assistants", "teams", "workbench", "chat", "team", "task", "artifacts":
+		default:
+			httputil.WriteError(w, http.StatusBadRequest, "invalid navigation page")
+			return
+		}
+		if gatewayURL == "" || gatewayKey == nil || model == "" {
+			httputil.WriteError(w, http.StatusServiceUnavailable, "语音导航模型暂不可用")
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		defer cancel()
+		key, err := gatewayKey(ctx, "default")
+		if err != nil || key == "" {
+			httputil.WriteError(w, http.StatusServiceUnavailable, "语音导航模型暂不可用")
+			return
+		}
+		command, _ := json.Marshal(input)
+		budget := "max_tokens"
+		if usesMaxCompletionTokens.MatchString(model) {
+			budget = "max_completion_tokens"
+		}
+		payload, _ := json.Marshal(map[string]any{
+			"model": model, "stream": false, budget: 512,
+			"messages": []map[string]string{{"role": "system", "content": voiceNavigationPrompt}, {"role": "user", "content": string(command)}},
+		})
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(gatewayURL, "/")+"/v1/chat/completions", bytes.NewReader(payload))
+		if err != nil {
+			httputil.WriteError(w, http.StatusServiceUnavailable, "语音导航模型暂不可用")
+			return
+		}
+		request.Header.Set("Authorization", "Bearer "+key)
+		request.Header.Set("Content-Type", "application/json")
+		response, err := client.Do(request)
+		if err != nil {
+			status := http.StatusBadGateway
+			if ctx.Err() == context.DeadlineExceeded {
+				status = http.StatusGatewayTimeout
+			}
+			httputil.WriteError(w, status, "语音导航模型请求失败，请重试")
+			return
+		}
+		defer response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			status := http.StatusBadGateway
+			if response.StatusCode == http.StatusTooManyRequests {
+				status = http.StatusTooManyRequests
+			}
+			httputil.WriteError(w, status, "语音导航模型请求失败，请检查配置或稍后重试")
+			return
+		}
+		var result struct {
+			Choices []struct {
+				Message struct{ Content string } `json:"message"`
+			} `json:"choices"`
+		}
+		var action voiceNavigationAction
+		if json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(&result) == nil && len(result.Choices) > 0 {
+			content := strings.TrimSpace(result.Choices[0].Message.Content)
+			if strings.HasPrefix(content, "```") && strings.HasSuffix(content, "```") {
+				content = strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(content, "```"), "json"), "```")
+			}
+			if json.Unmarshal([]byte(content), &action) == nil {
+				action.Target = strings.TrimSpace(action.Target)
+				if action.valid(input.HasCurrentTask) {
+					w.Header().Set("Cache-Control", "no-store")
+					httputil.WriteJSON(w, http.StatusOK, action)
+					return
+				}
+			}
+		}
+		httputil.WriteError(w, http.StatusBadGateway, "语音导航模型未返回可执行的动作")
+	})
+}

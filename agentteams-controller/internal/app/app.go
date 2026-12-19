@@ -840,6 +840,7 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		DefaultWorkerRuntime:  a.cfg.DefaultWorkerRuntime,
 		DefaultManagerRuntime: a.cfg.ManagerRuntime,
 		DefaultModel:          a.cfg.DefaultModel,
+		VoiceNavigationModel:  a.cfg.VoiceNavigationModel,
 		WorkerAgentDir:        a.cfg.WorkerAgentDir(),
 		PluginDir:             a.cfg.PluginDir(),
 		SkillScanner:          a.skillScanner,

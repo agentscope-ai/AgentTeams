@@ -189,6 +189,8 @@ type Config struct {
 	ModelVision        *bool // nil = use model default; overrides model-level vision capability
 	ModelReasoning     *bool // nil = use model default; overrides model-level reasoning capability
 
+	VoiceNavigationModel string // empty uses DefaultModel
+
 	// LLM provider (for Gateway initialization)
 	LLMProvider                string
 	LLMAPIKey                  string
@@ -429,6 +431,8 @@ func LoadConfig() *Config {
 		ModelMaxTokens:     envOrDefaultInt("AGENTTEAMS_MODEL_MAX_TOKENS", 0),
 		ModelVision:        envOptionalBool("AGENTTEAMS_MODEL_VISION"),
 		ModelReasoning:     envOptionalBool("AGENTTEAMS_MODEL_REASONING"),
+
+		VoiceNavigationModel: os.Getenv("AGENTTEAMS_VOICE_NAVIGATION_MODEL"),
 
 		LLMProvider:                envOrDefault("AGENTTEAMS_LLM_PROVIDER", "qwen"),
 		LLMAPIKey:                  os.Getenv("AGENTTEAMS_LLM_API_KEY"),

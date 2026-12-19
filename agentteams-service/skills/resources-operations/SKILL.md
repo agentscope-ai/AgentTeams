@@ -20,7 +20,7 @@ Regenerate with: go run ./cmd/gen-operations -module resources
 | `team.list` | GET | `/api/v1/teams` | list/team | no | List teams |
 | `team.update` | PUT | `/api/v1/teams/{name}` | update/team | yes | Update a team (proxied to the controller) |
 | `worker.create` | POST | `/api/v1/workers` | create/worker | yes | Create a worker (service R1 slice; container is started by the controller) |
-| `worker.delete` | DELETE | `/api/v1/workers/{name}` | delete/worker | yes | Delete a worker (proxied to the controller; on 204/404 the local row is soft-deleted) |
+| `worker.delete` | DELETE | `/api/v1/workers/{name}` | delete/worker | yes | Delete a worker (native R2-5 tombstone; deprovision is dispatched asynchronously) |
 | `worker.get` | GET | `/api/v1/workers/{name}` | get/worker | no | Get one worker by name |
 | `worker.list` | GET | `/api/v1/workers` | list/worker | no | List workers |
 | `worker.status` | POST | `/internal/v1/workers/status` | receive/worker | yes | Controller -> service observation writeback: upsert observed worker status rows (shared bearer + RFC3339 timestamp replay window) |

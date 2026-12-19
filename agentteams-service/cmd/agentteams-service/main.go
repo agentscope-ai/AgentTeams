@@ -50,6 +50,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/anchors"
 	cfgmod "github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/config"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/knowledge"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/memory"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/memory/gateway"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/memory/meta"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/resources"
@@ -400,6 +401,11 @@ func run(args []string) int {
 			h.ServeHTTP(w, r)
 		})
 	}
+	// Derived KB freshness (design 1412-02 §5.5): memory gateway writes mark
+	// the anchor's knowledge scope dirty via this callback so the projection
+	// reports stale immediately; the knowledge source is created later in
+	// this function and installs the real implementation.
+	var markKnowledgeScopeDirty func(scopeID string)
 	var anchorStore *anchors.Store
 	if pools.Ops != nil {
 		anchorStore = &anchors.Store{DB: pools.Ops}
@@ -474,6 +480,11 @@ func run(args []string) int {
 					BearerToken: cfg.InternalToken, ClaimsAudience: cfg.ClaimsAudience,
 					ClaimsSecret: cfg.ClaimsSecret, ClaimsSecretPrevious: cfg.ClaimsSecretPrevious,
 					ExportJobs: exportJobs, Uploader: exportUp,
+					OnWrite: func(a memory.Anchor) {
+						if markKnowledgeScopeDirty != nil {
+							markKnowledgeScopeDirty(a.String())
+						}
+					},
 				})
 				if err != nil {
 					lg.Warn("refusing to mount memory gateway", "reason", err.Error())
@@ -571,16 +582,27 @@ func run(args []string) int {
 	// res.workers (write-through / status-code rule).
 	api.Mount("PUT /api/v1/workers/{name}", authed(proxy.UpdateHTTP()))
 	api.Mount("DELETE /api/v1/workers/{name}", authed(proxy.DeleteHTTP()))
-	// Knowledge API (1412-02 §4.2): the six frozen /api/v1/knowledge
-	// routes projected over the KB tree and the unified KG, behind the same
-	// Entry/api identity middleware as every other public route. The
-	// projection indexer (PC artifacts/sources for human/team/project, ReMe
-	// graph for agent) is not wired in this slice: source selection is the
-	// deployment seam (see knowledgeSourceFromEnv), and UnwiredSource serves
-	// the honest 503 instead of a misleading empty graph.
+	// Knowledge API: the six frozen /api/v1/knowledge routes behind the same
+	// Entry/api identity middleware as every other public route. Source
+	// selection is the deployment seam (see knowledgeSourceFromEnv): fixture
+	// JSON, the ops-schema DB projection (PC/ReMe indexer) when the ops pool
+	// is configured, or the honest 503 "not wired" otherwise.
+	knowledgeSource := knowledgeSourceFromEnv(lg, cfg, pools.Ops)
 	knowledgeHandler := &knowledge.Handler{
-		Source: knowledgeSourceFromEnv(lg),
+		Source: knowledgeSource,
 		Log:    lg.With("component", "knowledge"),
+	}
+	if dbSource, ok := knowledgeSource.(*knowledge.DBSource); ok {
+		markKnowledgeScopeDirty = dbSource.MarkScopeDirty
+		// Agent memory writes (QwenPaw/ReMe) already land in object storage;
+		// this background projection makes them visible as KB/KG scopes.
+		go dbSource.RunAgentIndexer(context.Background(), 2*time.Minute, lg.With("component", "knowledge"))
+		// PowerContext memory writes register human/team/project anchors and
+		// artifacts; project them without a manual reindex.
+		go dbSource.RunPCIndexer(context.Background(), 2*time.Minute, lg.With("component", "knowledge"))
+		// Nightly full rebuild (design 1412-02 §5.5): the TTL read path keeps
+		// active scopes fresh; this catches up every scope once a day.
+		go dbSource.RunNightlyRebuild(context.Background(), 3, lg.With("component", "knowledge"))
 	}
 	api.Mount("GET /api/v1/knowledge/scopes", authed(knowledgeHandler.ScopesHTTP()))
 	api.Mount("GET /api/v1/knowledge/{scope}/tree", authed(knowledgeHandler.TreeHTTP()))
@@ -1148,14 +1170,28 @@ func (u memoryExportUploader) DeleteObject(ctx context.Context, key string) erro
 //
 //	AGENTTEAMS_SERVICE_KNOWLEDGE_FIXTURE=<path>     → reference projection JSON
 //	AGENTTEAMS_SERVICE_KNOWLEDGE_BACKEND=fixture    → empty reference catalog
+//	ops pool available (AGENTTEAMS_SERVICE_OPS_DSN) → DB projection source:
+//	    the six routes are served from knowledge_nodes/knowledge_edges, which
+//	    the knowledge.Indexer fills from ReMe object storage (agent scopes)
+//	    and the PowerContext proxy (human/team/project scopes). Object
+//	    storage is configured with:
+//	        AGENTTEAMS_SERVICE_KNOWLEDGE_S3_ENDPOINT
+//	        AGENTTEAMS_SERVICE_KNOWLEDGE_S3_ACCESS_KEY
+//	        AGENTTEAMS_SERVICE_KNOWLEDGE_S3_SECRET_KEY
+//	        AGENTTEAMS_SERVICE_KNOWLEDGE_S3_BUCKET (default agentteams-storage)
+//	        AGENTTEAMS_SERVICE_KNOWLEDGE_S3_REGION  (default us-east-1)
+//	        AGENTTEAMS_SERVICE_KNOWLEDGE_STORAGE_PREFIX (default "")
+//	    The PowerContext probe is enabled when the in-process PowerContext
+//	    proxy is mounted (PowerContextProxyEnabled=true) and talks to the
+//	    service own /internal/v1/mem artifact routes with the internal
+//	    bearer token.
 //	otherwise (default)                             → honest 503 "not wired"
 //
-// The PC/ReMe indexer that will fill knowledge_nodes/knowledge_edges is the
-// remaining backend gap (internal/modules/knowledge/README.md); keeping the
-// seam here means the HTTP face never changes when the real source lands. The
-// default is deliberately the not-wired source: without an indexer the routes
+// The fixture branches keep byte-for-byte current behavior for the
+// reference/acceptance harnesses; the DB branch is the production path. The
+// default is deliberately the not-wired source: with no ops DSN the routes
 // must say so, never serve a fake "successful" empty projection.
-func knowledgeSourceFromEnv(lg *slog.Logger) knowledge.Source {
+func knowledgeSourceFromEnv(lg *slog.Logger, cfg *config.Config, opsPool *sql.DB) knowledge.Source {
 	if fixture := os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_FIXTURE"); fixture != "" {
 		source := knowledge.NewMemorySource()
 		if err := source.LoadFile(fixture); err != nil {
@@ -1168,8 +1204,57 @@ func knowledgeSourceFromEnv(lg *slog.Logger) knowledge.Source {
 	if os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_BACKEND") == "fixture" {
 		return knowledge.NewMemorySource()
 	}
-	lg.Warn("knowledge backend unwired; the six routes answer 503 until the PC/ReMe indexer lands")
+	if opsPool != nil {
+		return knowledgeDBSourceFromEnv(lg, cfg, opsPool)
+	}
+	lg.Warn("knowledge backend unwired; the six routes answer 503 (no ops DSN)")
 	return knowledge.NewUnwiredSource("")
+}
+
+// knowledgeDBSourceFromEnv assembles the DB projection source over the ops
+// pool plus its two backing-store seams (ReMe object storage, PowerContext
+// probe). A seam that is not configured simply leaves the corresponding
+// scopes empty (honestly); the routes themselves never 503 on the read path
+// because of a missing seam — only Reindex does (ErrBackendNotWired).
+func knowledgeDBSourceFromEnv(lg *slog.Logger, cfg *config.Config, opsPool *sql.DB) knowledge.Source {
+	ix := &knowledge.Indexer{
+		DB:            opsPool,
+		StoragePrefix: os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_STORAGE_PREFIX"),
+		Log:           lg,
+	}
+	endpoint := os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_S3_ENDPOINT")
+	accessKey := os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_S3_ACCESS_KEY")
+	if endpoint != "" && accessKey != "" {
+		bucket := os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_S3_BUCKET")
+		if bucket == "" {
+			bucket = "agentteams-storage"
+		}
+		store, err := knowledge.NewS3Store(knowledge.S3Config{
+			Endpoint:  endpoint,
+			AccessKey: accessKey,
+			SecretKey: os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_S3_SECRET_KEY"),
+			Bucket:    bucket,
+			Region:    os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_S3_REGION"),
+		})
+		if err != nil {
+			lg.Warn("knowledge object store not usable; agent scopes stay empty", "err", err)
+		} else {
+			ix.Objects = store
+			ix.Bucket = bucket
+		}
+	} else {
+		lg.Warn("knowledge object store not configured; agent scopes stay empty", "hint", "set AGENTTEAMS_SERVICE_KNOWLEDGE_S3_ENDPOINT/_ACCESS_KEY")
+	}
+	if cfg != nil && cfg.PowerContextProxyEnabled && cfg.InternalToken != "" {
+		base, err := gateway.LoopbackBaseURL(cfg.ListenAddr, "/internal/v1/mem")
+		if err != nil {
+			lg.Warn("powercontext probe not enabled for the knowledge indexer", "err", err)
+		} else {
+			ix.PC = knowledge.NewHTTPPCProbe(base, cfg.InternalToken)
+		}
+	}
+	lg.Info("knowledge DB projection source enabled", "object_storage", ix.Objects != nil, "pc_probe", ix.PC != nil)
+	return knowledge.NewDBSource(opsPool, ix, lg.With("component", "knowledge"))
 }
 
 // effectiveMFGraphOpsDSN returns the module's outbox-write connection: the

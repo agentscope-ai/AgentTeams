@@ -134,11 +134,11 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/projects", g.forward("POST", "/internal/v1/projects"))
 	mux.HandleFunc("GET /api/v1/projects/{id}", g.forward("GET", "/internal/v1/projects/%s"))
 	mux.HandleFunc("GET /api/v1/knowledge/scopes", g.forward("GET", "/internal/v1/knowledge/scopes"))
-	mux.HandleFunc("GET /api/v1/knowledge/{scope}/tree", g.forward("GET", "/internal/v1/knowledge/%s/tree"))
-	mux.HandleFunc("GET /api/v1/knowledge/{scope}/graph", g.forward("GET", "/internal/v1/knowledge/%s/graph"))
-	mux.HandleFunc("GET /api/v1/knowledge/{scope}/content", g.forward("GET", "/internal/v1/knowledge/%s/content"))
-	mux.HandleFunc("GET /api/v1/knowledge/{scope}/search", g.forward("GET", "/internal/v1/knowledge/%s/search"))
-	mux.HandleFunc("POST /api/v1/knowledge/{scope}/reindex", g.forward("POST", "/internal/v1/knowledge/%s/reindex"))
+	mux.HandleFunc("GET /api/v1/knowledge/{scope}/tree", g.forwardKnowledge("GET", "/internal/v1/knowledge/%s/tree"))
+	mux.HandleFunc("GET /api/v1/knowledge/{scope}/graph", g.forwardKnowledge("GET", "/internal/v1/knowledge/%s/graph"))
+	mux.HandleFunc("GET /api/v1/knowledge/{scope}/content", g.forwardKnowledge("GET", "/internal/v1/knowledge/%s/content"))
+	mux.HandleFunc("GET /api/v1/knowledge/{scope}/search", g.forwardKnowledge("GET", "/internal/v1/knowledge/%s/search"))
+	mux.HandleFunc("POST /api/v1/knowledge/{scope}/reindex", g.forwardKnowledge("POST", "/internal/v1/knowledge/%s/reindex"))
 	// Memory API (W1 public face over the service's internal memory gateway).
 	// The anchor id is a unified scope id (human:/team:/agent:/project:), so it
 	// needs the same colon-tolerant validation as knowledge scopes.
@@ -469,6 +469,25 @@ func (g *Gateway) forwardMemoryAnchor(method, pattern string) http.HandlerFunc {
 			args = append(args, id)
 		}
 		g.proxy(w, r, method, fmt.Sprintf(pattern, args...))
+	}
+}
+
+// knowledgeScopeID accepts the four unified knowledge scope ids
+// ("agent:<id>", "human:<id>", "team:<id>", "project:<id>"). The generic
+// resourceID validator intentionally allows only one path segment without a
+// colon, which rejected every KB scope before the request reached the service.
+var knowledgeScopeID = regexp.MustCompile(`^(agent|human|team|project):[^/?#]+$`)
+
+// forwardKnowledge forwards a knowledge route whose {scope} variable is a
+// unified scope id. Ids are validated with the type prefix and kept opaque.
+func (g *Gateway) forwardKnowledge(method, pattern string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		scope := r.PathValue("scope")
+		if !knowledgeScopeID.MatchString(scope) {
+			writeGatewayError(w, http.StatusBadRequest, "invalid_resource_id", "invalid resource id")
+			return
+		}
+		g.proxy(w, r, method, fmt.Sprintf(pattern, scope))
 	}
 }
 

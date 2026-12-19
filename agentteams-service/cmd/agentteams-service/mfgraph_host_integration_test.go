@@ -17,6 +17,10 @@ package main
 // The host proxy uses the module contract's upload limits (1 GiB, 600s), and
 // the test uploads and reads a file larger than the historical 8 MiB proxy
 // cap, exercising content extents through the host.
+// MFGRAPH_IT_STORAGE selects posix (the default) or s3. In s3 mode the test
+// requires MFGRAPH_BLOB_BACKEND=s3 and MFGRAPH_S3_ENDPOINT, MFGRAPH_S3_BUCKET,
+// AWS_REGION, AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY; the supervised
+// module child inherits them from this test process.
 
 import (
 	"bytes"
@@ -168,6 +172,33 @@ func TestMFGraphHostIntegration(t *testing.T) {
 		}
 		t.Skip("set MFGRAPH_IT_RELEASE_DIR and MFGRAPH_IT_DB_DSN for the host integration test")
 	}
+	storageMode := os.Getenv("MFGRAPH_IT_STORAGE")
+	if storageMode == "" {
+		storageMode = "posix"
+	}
+	switch storageMode {
+	case "posix":
+		if backend := os.Getenv("MFGRAPH_BLOB_BACKEND"); backend != "" && backend != "posix" {
+			t.Fatalf("MFGRAPH_IT_STORAGE=posix but MFGRAPH_BLOB_BACKEND=%q", backend)
+		}
+	case "s3":
+		if backend := os.Getenv("MFGRAPH_BLOB_BACKEND"); backend != "s3" {
+			t.Fatalf("MFGRAPH_IT_STORAGE=s3 requires MFGRAPH_BLOB_BACKEND=s3, got %q", backend)
+		}
+		required := []string{"MFGRAPH_S3_ENDPOINT", "MFGRAPH_S3_BUCKET", "AWS_REGION", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}
+		var missing []string
+		for _, name := range required {
+			if os.Getenv(name) == "" {
+				missing = append(missing, name)
+			}
+		}
+		if len(missing) > 0 {
+			t.Fatalf("MFGRAPH_IT_STORAGE=s3 but missing %s", strings.Join(missing, ", "))
+		}
+	default:
+		t.Fatalf("unknown MFGRAPH_IT_STORAGE=%q (want posix or s3)", storageMode)
+	}
+	t.Logf("host integration storage mode: %s", storageMode)
 	ctx := context.Background()
 	admin, err := sql.Open("mysql", baseDSN)
 	if err != nil {

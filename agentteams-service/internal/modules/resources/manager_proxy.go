@@ -173,10 +173,58 @@ func (s *SQLStore) UpsertManagerFromResponse(ctx context.Context, resp ManagerRe
 	if err != nil {
 		return fmt.Errorf("resources: encode manager %q: %w", resp.Name, err)
 	}
+	if existing, getErr := s.GetManager(ctx, resp.Name); getErr == nil && len(existing.Document) > 0 {
+		merged, mergeErr := mergeJSONDocuments(existing.Document, raw)
+		if mergeErr != nil {
+			return fmt.Errorf("resources: merge manager %q: %w", resp.Name, mergeErr)
+		}
+		raw = merged
+	}
 	if _, err := s.importManager(ctx, raw, s.now()); err != nil {
 		return fmt.Errorf("resources: upsert manager %q: %w", resp.Name, err)
 	}
 	return nil
+}
+
+// mergeJSONDocuments overlays the response-derived document on the existing
+// projection while keeping fields the response does not carry (for example
+// soul/agents/skills/mcpServers). Object values merge recursively; scalars and
+// arrays in the overlay win.
+func mergeJSONDocuments(existing, incoming []byte) ([]byte, error) {
+	var base, overlay any
+	if err := json.Unmarshal(existing, &base); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(incoming, &overlay); err != nil {
+		return nil, err
+	}
+	merged, err := json.Marshal(mergeJSONValue(base, overlay))
+	if err != nil {
+		return nil, err
+	}
+	return merged, nil
+}
+
+func mergeJSONValue(base, overlay any) any {
+	baseMap, baseOK := base.(map[string]any)
+	overlayMap, overlayOK := overlay.(map[string]any)
+	if !baseOK || !overlayOK {
+		return overlay
+	}
+	for key, value := range overlayMap {
+		// env is a complete map in ManagerResponse; replace it rather than
+		// merging keys, otherwise a removed variable would survive.
+		if key == "env" {
+			baseMap[key] = value
+			continue
+		}
+		if current, ok := baseMap[key]; ok {
+			baseMap[key] = mergeJSONValue(current, value)
+			continue
+		}
+		baseMap[key] = value
+	}
+	return baseMap
 }
 
 func managerDocumentFromResponse(resp ManagerResponse) managerDocument {

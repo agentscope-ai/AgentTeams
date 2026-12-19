@@ -169,6 +169,31 @@ func (h *Handler) validateHumanSpecMap(w http.ResponseWriter, r *http.Request, c
 			}
 		}
 	}
+	if raw, ok := spec["workspaceQuotaBytes"]; ok && !jsonNull(raw) {
+		var v int64
+		if err := json.Unmarshal(raw, &v); err != nil || v < 0 {
+			h.fail(w, r, caller, action, http.StatusBadRequest, httputil.CodeInvalidRequest, "workspaceQuotaBytes must be a non-negative integer")
+			return false
+		}
+	}
+	if raw, ok := spec["workspaceFileAccess"]; ok && !jsonNull(raw) {
+		var v string
+		if err := json.Unmarshal(raw, &v); err != nil || (v != "" && v != "read" && v != "readwrite") {
+			h.fail(w, r, caller, action, http.StatusBadRequest, httputil.CodeInvalidRequest, "workspaceFileAccess must be read or readwrite")
+			return false
+		}
+	}
+	if raw, ok := spec["workspaceAccess"]; ok && !jsonNull(raw) {
+		var wa HumanWorkspaceAccess
+		if err := json.Unmarshal(raw, &wa); err != nil {
+			h.fail(w, r, caller, action, http.StatusBadRequest, httputil.CodeInvalidRequest, "invalid workspaceAccess")
+			return false
+		}
+		if err := validateHumanWorkspaceAccess(&wa); err != nil {
+			h.fail(w, r, caller, action, http.StatusBadRequest, httputil.CodeInvalidRequest, err.Error())
+			return false
+		}
+	}
 	if raw, ok := spec["capabilities"]; ok && !jsonNull(raw) {
 		var caps []string
 		if err := json.Unmarshal(raw, &caps); err != nil {
@@ -282,7 +307,7 @@ func (h *Handler) createHuman(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	spec := map[string]json.RawMessage{}
-	for _, key := range []string{"displayName", "email", "permissionLevel", "accessibleTeams", "accessibleWorkers", "note", "modelAccess", "canCreateTeams", "maxTeams", "canCreateWorkers", "maxWorkers"} {
+	for _, key := range []string{"displayName", "email", "permissionLevel", "accessibleTeams", "accessibleWorkers", "note", "modelAccess", "workspaceFileAccess", "workspaceQuotaBytes", "workspaceAccess", "canCreateTeams", "maxTeams", "canCreateWorkers", "maxWorkers"} {
 		if raw, ok := body[key]; ok && !jsonNull(raw) {
 			spec[key] = raw
 		}
@@ -342,7 +367,7 @@ func (h *Handler) updateHuman(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, caller, "human.update", http.StatusInternalServerError, httputil.CodeInternal, "update human: internal error")
 		return
 	}
-	for _, key := range []string{"displayName", "email", "permissionLevel", "accessibleTeams", "accessibleWorkers", "note", "capabilities", "modelAccess", "workspaceAccess", "canCreateTeams", "maxTeams", "canCreateWorkers", "maxWorkers"} {
+	for _, key := range []string{"displayName", "email", "permissionLevel", "accessibleTeams", "accessibleWorkers", "note", "capabilities", "modelAccess", "workspaceFileAccess", "workspaceQuotaBytes", "workspaceAccess", "canCreateTeams", "maxTeams", "canCreateWorkers", "maxWorkers"} {
 		if raw, ok := body[key]; ok && !jsonNull(raw) {
 			spec[key] = raw
 		}

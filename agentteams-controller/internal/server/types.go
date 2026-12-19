@@ -635,18 +635,21 @@ func (r TeamResponse) SummaryView() TeamSummaryView {
 // --- Human API types ---
 
 type CreateHumanRequest struct {
-	Name              string                   `json:"name"`
-	DisplayName       string                   `json:"displayName"`
-	Email             string                   `json:"email,omitempty"`
-	PermissionLevel   int                      `json:"permissionLevel"`
-	AccessibleTeams   []string                 `json:"accessibleTeams,omitempty"`
-	AccessibleWorkers []string                 `json:"accessibleWorkers,omitempty"`
-	Note              string                   `json:"note,omitempty"`
-	ModelAccess       *v1beta1.ModelAccessSpec `json:"modelAccess,omitempty"`
-	CanCreateTeams    bool                     `json:"canCreateTeams,omitempty"`
-	MaxTeams          int                      `json:"maxTeams,omitempty"`
-	CanCreateWorkers  bool                     `json:"canCreateWorkers,omitempty"`
-	MaxWorkers        int                      `json:"maxWorkers,omitempty"`
+	Name                string                        `json:"name"`
+	DisplayName         string                        `json:"displayName"`
+	Email               string                        `json:"email,omitempty"`
+	PermissionLevel     int                           `json:"permissionLevel"`
+	AccessibleTeams     []string                      `json:"accessibleTeams,omitempty"`
+	AccessibleWorkers   []string                      `json:"accessibleWorkers,omitempty"`
+	Note                string                        `json:"note,omitempty"`
+	ModelAccess         *v1beta1.ModelAccessSpec      `json:"modelAccess,omitempty"`
+	CanCreateTeams      bool                          `json:"canCreateTeams,omitempty"`
+	MaxTeams            int                           `json:"maxTeams,omitempty"`
+	CanCreateWorkers    bool                          `json:"canCreateWorkers,omitempty"`
+	MaxWorkers          int                           `json:"maxWorkers,omitempty"`
+	WorkspaceQuotaBytes *int64                        `json:"workspaceQuotaBytes,omitempty"`
+	WorkspaceFileAccess string                        `json:"workspaceFileAccess,omitempty"`
+	WorkspaceAccess     *v1beta1.HumanWorkspaceAccess `json:"workspaceAccess,omitempty"`
 }
 
 // UpdateHumanRequest is the merge-patch body of PUT /api/v1/humans/{name}.
@@ -675,33 +678,38 @@ type UpdateHumanRequest struct {
 	WorkspaceAccess *v1beta1.HumanWorkspaceAccess `json:"workspaceAccess,omitempty"`
 	// Creation grants are L1-controlled merge-patch fields; absent keeps the
 	// current value, explicit false/0 clears it.
-	CanCreateTeams   *bool `json:"canCreateTeams,omitempty"`
-	MaxTeams         *int  `json:"maxTeams,omitempty"`
-	CanCreateWorkers *bool `json:"canCreateWorkers,omitempty"`
-	MaxWorkers       *int  `json:"maxWorkers,omitempty"`
+	CanCreateTeams      *bool   `json:"canCreateTeams,omitempty"`
+	MaxTeams            *int    `json:"maxTeams,omitempty"`
+	CanCreateWorkers    *bool   `json:"canCreateWorkers,omitempty"`
+	MaxWorkers          *int    `json:"maxWorkers,omitempty"`
+	WorkspaceQuotaBytes *int64  `json:"workspaceQuotaBytes,omitempty"`
+	WorkspaceFileAccess *string `json:"workspaceFileAccess,omitempty"`
 }
 
 type HumanResponse struct {
-	PasswordResetAvailable bool                     `json:"passwordResetAvailable,omitempty"`
-	SystemAdmin            bool                     `json:"systemAdmin,omitempty"`
-	Name                   string                   `json:"name"`
-	Phase                  string                   `json:"phase"`
-	DisplayName            string                   `json:"displayName"`
-	Email                  string                   `json:"email,omitempty"`
-	PermissionLevel        int                      `json:"permissionLevel"`
-	AccessibleTeams        []string                 `json:"accessibleTeams,omitempty"`
-	AccessibleWorkers      []string                 `json:"accessibleWorkers,omitempty"`
-	Capabilities           []string                 `json:"capabilities,omitempty"`
-	Note                   string                   `json:"note,omitempty"`
-	MatrixUserID           string                   `json:"matrixUserID,omitempty"`
-	InitialPassword        string                   `json:"initialPassword,omitempty"`
-	Rooms                  []string                 `json:"rooms,omitempty"`
-	Message                string                   `json:"message,omitempty"`
-	ModelAccess            *v1beta1.ModelAccessSpec `json:"modelAccess,omitempty"`
-	CanCreateTeams         bool                     `json:"canCreateTeams,omitempty"`
-	MaxTeams               int                      `json:"maxTeams,omitempty"`
-	CanCreateWorkers       bool                     `json:"canCreateWorkers,omitempty"`
-	MaxWorkers             int                      `json:"maxWorkers,omitempty"`
+	PasswordResetAvailable bool                          `json:"passwordResetAvailable,omitempty"`
+	SystemAdmin            bool                          `json:"systemAdmin,omitempty"`
+	Name                   string                        `json:"name"`
+	Phase                  string                        `json:"phase"`
+	DisplayName            string                        `json:"displayName"`
+	Email                  string                        `json:"email,omitempty"`
+	PermissionLevel        int                           `json:"permissionLevel"`
+	AccessibleTeams        []string                      `json:"accessibleTeams,omitempty"`
+	AccessibleWorkers      []string                      `json:"accessibleWorkers,omitempty"`
+	Capabilities           []string                      `json:"capabilities,omitempty"`
+	Note                   string                        `json:"note,omitempty"`
+	MatrixUserID           string                        `json:"matrixUserID,omitempty"`
+	InitialPassword        string                        `json:"initialPassword,omitempty"`
+	Rooms                  []string                      `json:"rooms,omitempty"`
+	Message                string                        `json:"message,omitempty"`
+	ModelAccess            *v1beta1.ModelAccessSpec      `json:"modelAccess,omitempty"`
+	CanCreateTeams         bool                          `json:"canCreateTeams,omitempty"`
+	MaxTeams               int                           `json:"maxTeams,omitempty"`
+	CanCreateWorkers       bool                          `json:"canCreateWorkers,omitempty"`
+	MaxWorkers             int                           `json:"maxWorkers,omitempty"`
+	WorkspaceQuotaBytes    *int64                        `json:"workspaceQuotaBytes,omitempty"`
+	WorkspaceFileAccess    string                        `json:"workspaceFileAccess,omitempty"`
+	WorkspaceAccess        *v1beta1.HumanWorkspaceAccess `json:"workspaceAccess,omitempty"`
 }
 
 type HumanListResponse struct {

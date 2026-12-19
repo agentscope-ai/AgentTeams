@@ -331,34 +331,44 @@ class RecoveryTests(unittest.TestCase):
                 self.assertFalse(Recovery.checkpoint_committed({**committed, key: value}, proposed))
 
     def test_real_http_lost_checkpoint_response_continues_without_replaying_tool(self):
+        for response in (None, b"", b'{"task":', b'{"task":"\xff"}'):
+            with self.subTest(response=response):
+                self._check_lost_checkpoint_response(response)
+
+    def _check_lost_checkpoint_response(self, response):
         import http.server
         import socket
         import threading
         import json
         snapshot = copy.deepcopy(self.snapshot)
         snapshot["tasks"][0]["task"]["execution"]["state"] = "active"
-        posts = []
+        methods = []
         class Handler(http.server.BaseHTTPRequestHandler):
             def log_message(self, *args):
                 pass
-            def do_GET(self):
-                body = json.dumps(snapshot).encode()
+            def reply(self, body):
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+            def do_GET(self):
+                methods.append("GET")
+                self.reply(json.dumps(snapshot).encode())
             def do_POST(self):
+                methods.append("POST")
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                posts.append(body)
                 committed = body["checkpoint"]
                 committed["saved_at"] = "2026-11-28T06:00:00Z"
                 for field in ("completed_steps", "remaining_steps", "artifacts"):
                     committed.setdefault(field, None)
                 snapshot["tasks"][0]["task"]["execution"]["checkpoint"] = committed
-                self.connection.shutdown(socket.SHUT_RDWR)
-                self.connection.close()
+                if response is None:
+                    self.connection.shutdown(socket.SHUT_RDWR)
+                    self.connection.close()
+                else:
+                    self.reply(response)
         with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
-            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
             thread.start()
             try:
                 with patch.dict(os.environ, {"AGENTTEAMS_CONTROLLER_URL":
@@ -368,7 +378,7 @@ class RecoveryTests(unittest.TestCase):
                     identity = {**self.task["execution"], "task_id": "stable-task", "team_id": "team"}
                     operation = recovery.begin_tools(identity, [{"id": "call-one", "name": "fixture", "arguments": {}}])
                     self.assertEqual(operation, snapshot["tasks"][0]["task"]["execution"]["checkpoint"]["operation"]["id"])
-                    self.assertEqual(len(posts), 1)
+                    self.assertEqual(methods[methods.index("POST"):], ["POST", "GET"])
             finally:
                 server.shutdown()
                 thread.join()

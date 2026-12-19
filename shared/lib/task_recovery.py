@@ -67,6 +67,9 @@ class Recovery:
                 with urllib.request.urlopen(request, timeout=15) as response:
                     payload = json.load(response)
                     return (payload, response.headers.get("ETag")) if response_etag else payload
+            except (json.JSONDecodeError, UnicodeDecodeError) as error:
+                # A checkpoint may have committed before its response became unreadable.
+                raise RecoveryUnavailable("Task recovery returned an unreadable response") from error
             except urllib.error.HTTPError as error:
                 if error.code in {403, 404, 409, 412}:
                     message = error.read().decode()[:1024]

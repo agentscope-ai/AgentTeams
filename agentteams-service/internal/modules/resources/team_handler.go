@@ -151,14 +151,14 @@ func (h *Handler) getTeam(w http.ResponseWriter, r *http.Request) {
 // member views. Keeping it optional preserves small test stores that only
 // implement Store.
 type workerBatchReader interface {
-	GetWorkersByNames(ctx context.Context, names []string) (map[string]*Worker, error)
+	GetWorkersByNames(ctx context.Context, names []string) (map[string]*WorkerMemberSummary, error)
 }
 
 func (h *Handler) teamMemberViews(ctx context.Context, refs []TeamWorkerRef) []TeamMemberView {
 	if len(refs) == 0 {
 		return nil
 	}
-	workers := make(map[string]*Worker, len(refs))
+	workers := make(map[string]*WorkerMemberSummary, len(refs))
 	if h.Store != nil {
 		if batch, ok := h.Store.(workerBatchReader); ok {
 			names := make([]string, 0, len(refs))
@@ -173,7 +173,10 @@ func (h *Handler) teamMemberViews(ctx context.Context, refs []TeamWorkerRef) []T
 		} else {
 			for _, ref := range refs {
 				if w, err := h.Store.Get(ctx, ref.Name); err == nil {
-					workers[ref.Name] = w
+					workers[ref.Name] = &WorkerMemberSummary{
+						Name: w.Name, MatrixUserID: w.MatrixUserID, Runtime: w.Runtime,
+						ObservedPhase: w.ObservedPhase, DesiredState: w.DesiredState, Skills: w.Skills,
+					}
 				}
 			}
 		}

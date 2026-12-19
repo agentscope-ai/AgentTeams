@@ -288,15 +288,27 @@ func (s *SQLStore) List(ctx context.Context, f ListFilter) ([]*Worker, error) {
 	return out, nil
 }
 
-// workermemberBatchSize bounds one SQL IN list. GET /teams/{name} may name
-// many workers; a single huge IN would make SQL length/prepare cost unbounded.
+// workerBatchSize bounds one SQL IN list. GET /teams/{name} may name many
+// workers; a single huge IN would make SQL length/prepare cost unbounded.
 const workerBatchSize = 200
 
-// GetWorkersByNames loads the live Worker rows for a list of member names in
-// bounded batches. It is the read path for Team detail member views; a
-// missing name is simply absent from the map.
-func (s *SQLStore) GetWorkersByNames(ctx context.Context, names []string) (map[string]*Worker, error) {
-	out := make(map[string]*Worker, len(names))
+// WorkerMemberSummary is the read-only projection needed by Team detail
+// member views. It deliberately excludes identity/soul/agents and other
+// MEDIUMTEXT/JSON spec columns: a team page must not load every member's full
+// Worker row into memory just to render a summary.
+type WorkerMemberSummary struct {
+	Name          string
+	MatrixUserID  string
+	Runtime       string
+	ObservedPhase string
+	DesiredState  string
+	Skills        []string
+}
+
+// GetWorkersByNames loads member summaries in bounded batches. Missing names
+// are simply absent from the map.
+func (s *SQLStore) GetWorkersByNames(ctx context.Context, names []string) (map[string]*WorkerMemberSummary, error) {
+	out := make(map[string]*WorkerMemberSummary, len(names))
 	seen := make(map[string]struct{}, len(names))
 	unique := make([]string, 0, len(names))
 	for _, name := range names {
@@ -319,22 +331,30 @@ func (s *SQLStore) GetWorkersByNames(ctx context.Context, names []string) (map[s
 		for i, name := range batch {
 			args[i] = name
 		}
-		q := "SELECT " + workerColumns + " FROM workers WHERE deleted_at IS NULL AND name IN (?" + strings.Repeat(", ?", len(batch)-1) + ")"
+		q := "SELECT name, COALESCE(matrix_user_id, ''), COALESCE(runtime, ''), COALESCE(observed_phase, ''), COALESCE(desired_state, ''), skills_json " +
+			"FROM workers WHERE deleted_at IS NULL AND name IN (?" + strings.Repeat(", ?", len(batch)-1) + ")"
 		rows, err := s.DB.QueryContext(ctx, q, args...)
 		if err != nil {
-			return nil, fmt.Errorf("resources: load workers by name: %w", err)
+			return nil, fmt.Errorf("resources: load worker summaries: %w", err)
 		}
 		for rows.Next() {
-			w, err := scanWorker(rows)
-			if err != nil {
+			var m WorkerMemberSummary
+			var skillsRaw []byte
+			if err := rows.Scan(&m.Name, &m.MatrixUserID, &m.Runtime, &m.ObservedPhase, &m.DesiredState, &skillsRaw); err != nil {
 				_ = rows.Close()
-				return nil, fmt.Errorf("resources: load workers by name: %w", err)
+				return nil, fmt.Errorf("resources: load worker summaries: %w", err)
 			}
-			out[w.Name] = w
+			if len(skillsRaw) > 0 {
+				if err := json.Unmarshal(skillsRaw, &m.Skills); err != nil {
+					_ = rows.Close()
+					return nil, fmt.Errorf("workers.skills_json: %w", err)
+				}
+			}
+			out[m.Name] = &m
 		}
 		if err := rows.Err(); err != nil {
 			_ = rows.Close()
-			return nil, fmt.Errorf("resources: load workers by name: %w", err)
+			return nil, fmt.Errorf("resources: load worker summaries: %w", err)
 		}
 		_ = rows.Close()
 	}

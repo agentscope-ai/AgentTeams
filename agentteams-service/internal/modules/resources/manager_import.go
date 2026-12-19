@@ -22,6 +22,31 @@ type managerDocument struct {
 	Metadata struct {
 		Name string `json:"name"`
 	} `json:"metadata"`
+	Spec struct {
+		ApprovalMode  string            `json:"approvalMode,omitempty"`
+		Model         string            `json:"model,omitempty"`
+		ModelProvider string            `json:"modelProvider,omitempty"`
+		Runtime       string            `json:"runtime,omitempty"`
+		Image         string            `json:"image,omitempty"`
+		State         *string           `json:"state,omitempty"`
+		Env           map[string]string `json:"env,omitempty"`
+	} `json:"spec"`
+	Status struct {
+		Ready        bool   `json:"ready,omitempty"`
+		Phase        string `json:"phase,omitempty"`
+		MatrixUserID string `json:"matrixUserID,omitempty"`
+		RoomID       string `json:"roomID,omitempty"`
+		Version      string `json:"version,omitempty"`
+		Message      string `json:"message,omitempty"`
+		WelcomeSent  bool   `json:"welcomeSent,omitempty"`
+	} `json:"status"`
+}
+
+// ManagerRecord is one res.managers row.
+type ManagerRecord struct {
+	ManagerUID string
+	Name       string
+	Document   []byte
 }
 
 // ImportManagers upserts controller Manager CRs into res.managers. The full
@@ -112,6 +137,43 @@ func (s *SQLStore) importManager(ctx context.Context, raw json.RawMessage, now t
 		return 0, err
 	}
 	return outcome, nil
+}
+
+// ListManagers returns every live Manager projection ordered by name.
+func (s *SQLStore) ListManagers(ctx context.Context) ([]*ManagerRecord, error) {
+	rows, err := s.DB.QueryContext(ctx,
+		"SELECT manager_uid, name, manager_json FROM managers WHERE deleted_at IS NULL ORDER BY name ASC")
+	if err != nil {
+		return nil, fmt.Errorf("resources: list managers: %w", err)
+	}
+	defer rows.Close()
+	var out []*ManagerRecord
+	for rows.Next() {
+		rec := &ManagerRecord{}
+		if err := rows.Scan(&rec.ManagerUID, &rec.Name, &rec.Document); err != nil {
+			return nil, fmt.Errorf("resources: scan manager: %w", err)
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("resources: list managers: %w", err)
+	}
+	return out, nil
+}
+
+// GetManager returns one live Manager projection.
+func (s *SQLStore) GetManager(ctx context.Context, name string) (*ManagerRecord, error) {
+	rec := &ManagerRecord{}
+	err := s.DB.QueryRowContext(ctx,
+		"SELECT manager_uid, name, manager_json FROM managers WHERE name = ? AND deleted_at IS NULL", name).
+		Scan(&rec.ManagerUID, &rec.Name, &rec.Document)
+	if err == sql.ErrNoRows {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("resources: get manager %q: %w", name, err)
+	}
+	return rec, nil
 }
 
 // MarkManagerDeleted hides a controller-deleted Manager from the read path.

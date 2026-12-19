@@ -49,6 +49,11 @@ func (f *fakeProjectionImporter) ImportManagers(_ context.Context, docs []json.R
 	return f.managerResult, f.managerErr
 }
 
+func (f *fakeProjectionImporter) ImportManagersForProjection(_ context.Context, docs []json.RawMessage) (ManagerImportResult, error) {
+	f.managerBatches = append(f.managerBatches, docs)
+	return f.managerResult, f.managerErr
+}
+
 func (f *fakeProjectionImporter) ImportWorkersForProjection(_ context.Context, docs []json.RawMessage) (WorkerImportResult, error) {
 	f.workerBatches = append(f.workerBatches, docs)
 	return f.workerResult, f.workerErr

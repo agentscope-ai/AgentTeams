@@ -55,10 +55,22 @@ type ManagerRecord struct {
 // (R2-0 Q3); the unique name allows a later multi-Manager version without a
 // schema reset.
 func (s *SQLStore) ImportManagers(ctx context.Context, docs []json.RawMessage) (ManagerImportResult, error) {
+	return s.importManagers(ctx, docs, true)
+}
+
+// ImportManagersForProjection imports controller Manager CRs for the live
+// projector. Unlike the offline importer it never revives a service-created
+// tombstone; a native delete must stay deleted until the service write path
+// explicitly recreates the row.
+func (s *SQLStore) ImportManagersForProjection(ctx context.Context, docs []json.RawMessage) (ManagerImportResult, error) {
+	return s.importManagers(ctx, docs, false)
+}
+
+func (s *SQLStore) importManagers(ctx context.Context, docs []json.RawMessage, restoreDeleted bool) (ManagerImportResult, error) {
 	var result ManagerImportResult
 	now := s.now()
 	for i, raw := range docs {
-		outcome, err := s.importManager(ctx, raw, now)
+		outcome, err := s.importManager(ctx, raw, now, restoreDeleted)
 		if err != nil {
 			result.Errors = append(result.Errors, fmt.Sprintf("item %d: %v", i, err))
 			continue
@@ -83,7 +95,7 @@ const (
 	managerUpdated
 )
 
-func (s *SQLStore) importManager(ctx context.Context, raw json.RawMessage, now time.Time) (managerImportOutcome, error) {
+func (s *SQLStore) importManager(ctx context.Context, raw json.RawMessage, now time.Time, restoreDeleted bool) (managerImportOutcome, error) {
 	var doc managerDocument
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return 0, fmt.Errorf("decode manager: %w", err)
@@ -105,6 +117,10 @@ func (s *SQLStore) importManager(ctx context.Context, raw json.RawMessage, now t
 			Scan(&uid, &existing, &deleted)
 		switch {
 		case lerr == nil:
+			if deleted.Valid && !restoreDeleted {
+				outcome = managerUnchanged
+				return nil
+			}
 			if jsonEqual(existing, raw) && !deleted.Valid {
 				outcome = managerUnchanged
 				return nil

@@ -38,6 +38,7 @@ const maxProjectionImportBytes = 16 << 20
 type ProjectionImporter interface {
 	ImportHumans(ctx context.Context, docs []json.RawMessage) (HumanImportResult, error)
 	ImportManagers(ctx context.Context, docs []json.RawMessage) (ManagerImportResult, error)
+	ImportManagersForProjection(ctx context.Context, docs []json.RawMessage) (ManagerImportResult, error)
 	ImportWorkersForProjection(ctx context.Context, docs []json.RawMessage) (WorkerImportResult, error)
 	ImportTeams(ctx context.Context, docs []json.RawMessage) (TeamImportResult, error)
 	MarkHumanDeleted(ctx context.Context, username string) error
@@ -131,7 +132,7 @@ func (h *ProjectionImportHandler) receive(w http.ResponseWriter, r *http.Request
 		}
 	}
 	if len(req.Managers) > 0 {
-		result, err := h.Store.ImportManagers(r.Context(), req.Managers)
+		result, err := h.Store.ImportManagersForProjection(r.Context(), req.Managers)
 		if err != nil {
 			h.logger().Error("manager projection import failed", "err", err, "request_id", httputil.RequestID(r))
 			fatal = true

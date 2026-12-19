@@ -398,7 +398,7 @@
       "action": "delete",
       "kind": "manager",
       "audit": true,
-      "description": "Delete a manager (proxied to the controller)",
+      "description": "Delete a manager (service-native tombstone; controller deprovision via outbox)",
       "params": [
         {
           "name": "name",

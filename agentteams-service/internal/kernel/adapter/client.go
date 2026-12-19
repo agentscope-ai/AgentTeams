@@ -171,6 +171,14 @@ func (c *Client) Deprovision(ctx context.Context, name string, generation int64,
 	return c.do(ctx, op, http.MethodPost, workerPath(name, "deprovision"), req, nil)
 }
 
+// ManagerDeprovision asks the controller to delete the Manager projection.
+// The controller route is idempotent, so outbox redelivery is safe.
+func (c *Client) ManagerDeprovision(ctx context.Context, name string, generation int64, incarnation string) error {
+	req := deprovisionRequest{Name: name, Generation: generation, Incarnation: incarnation}
+	op := fmt.Sprintf("deprovision manager %q", name)
+	return c.do(ctx, op, http.MethodPost, "/internal/v1/managers/"+url.PathEscape(name)+"/deprovision", req, nil)
+}
+
 // Execution reads the controller's observed execution state for one worker.
 // It is the retry-decision and get-by-name refresh source; a 404
 // means the controller has no execution for that name (soft-delete signal).

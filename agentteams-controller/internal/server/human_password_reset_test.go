@@ -101,6 +101,10 @@ type selfPasswordFake struct {
 	verified, reset int
 }
 
+type countingAuthCache struct{ clears int }
+
+func (c *countingAuthCache) InvalidateCache() { c.clears++ }
+
 func (f *selfPasswordFake) UserID(localpart string) string { return "@" + localpart + ":test" }
 func (f *selfPasswordFake) VerifyUserPassword(_ context.Context, username, password string) error {
 	f.verified++
@@ -122,11 +126,13 @@ func TestChangeOwnPassword(t *testing.T) {
 	handler.passwordResetEnabled = true
 	fakeResetter := &selfPasswordFake{}
 	handler.passwordResetter = fakeResetter
+	cache := &countingAuthCache{}
+	handler.authCache = cache
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/me/password", strings.NewReader(`{"currentPassword":"current-password","newPassword":"new-password"}`))
 	req = req.WithContext(context.WithValue(req.Context(), authpkg.CallerKeyForTest(), &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "target", MatrixUserID: "@target:test"}))
 	res := httptest.NewRecorder()
 	handler.ChangeOwnPassword(res, req)
-	if res.Code != http.StatusNoContent || fakeResetter.verified != 1 || fakeResetter.reset != 1 {
-		t.Fatalf("self password change: status=%d verified=%d reset=%d body=%s", res.Code, fakeResetter.verified, fakeResetter.reset, res.Body.String())
+	if res.Code != http.StatusNoContent || fakeResetter.verified != 1 || fakeResetter.reset != 1 || cache.clears != 1 {
+		t.Fatalf("self password change: status=%d verified=%d reset=%d clears=%d body=%s", res.Code, fakeResetter.verified, fakeResetter.reset, cache.clears, res.Body.String())
 	}
 }

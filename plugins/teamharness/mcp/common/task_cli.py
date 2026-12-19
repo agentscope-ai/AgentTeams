@@ -15,6 +15,7 @@ import subprocess
 _ACTIONS = {
     "create": (("leader", "title"), ("spec", "inputId"), {"relatedInputIds": "related-input-id"}),
     "plan": (("nodes",), ("team", "overview"), {}),
+    "recover_review": (("submissionId", "eventId"), ("team",), {}),
     "amend": (("spec", "note"), ("team", "replacementNodes"), {}),
     "rework": (("submissionId", "spec", "note"), ("team",), {}),
     "get": ((), ("team",), {}),
@@ -30,7 +31,7 @@ _ACTIONS = {
     "files_get": ((), ("team", "name", "artifactId", "version"), {}),
     "files_put": (("source", "name"), ("kind", "team"), {}),
 }
-_FLAGS = {"submissionId": "submission", "artifactId": "artifact", "replacementSpec": "replacement-spec", "inputId": "input-id"}
+_FLAGS = {"eventId": "event", "submissionId": "submission", "artifactId": "artifact", "replacementSpec": "replacement-spec", "inputId": "input-id"}
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _READ_ONLY_ACTIONS = {"get", "files_list", "files_read"}
 
@@ -75,6 +76,7 @@ TASK_SCHEMA = {
             "reason": {"type": "string", "description": "For force_finish: explain the abnormality and unresolved items. For cancel: explicit reason for cancelling this exact main Task. Saved results are retained; cancellation does not confirm a running tool has stopped."},
             "team": {"type": "string", "description": "Only when the task system reports an ambiguous task ID."},
             "name": {"type": "string", "description": "For files_put: task-local artifact name, defaulting to the source filename. With artifactId, this is an optional consistency check and must match that artifact."},
+            "eventId": {"type": "string", "description": "Exact failed notifications.submitted.eventId from task get."},
             "artifactId": {"type": "string"}, "version": {"type": "string"},
             "offset": {"type": "integer", "description": "For get: zero-based node offset. Follow nextOffset until absent. For files_read: nonnegative byte offset."},
             "limit": {"type": "integer", "description": "For get: nodes per page (up to 6). For files_read: maximum number of bytes, from 4 to 32768."},
@@ -95,7 +97,7 @@ def schema(role: str) -> dict:
     """Present each runtime role's operations; API authorization remains final."""
     allowed = {
         "manager": {"create", "get", "cancel", "files_list", "files_read", "files_get"},
-        "leader": {"amend", "rework", "create", "plan", "get", "accept", "reject", "complete", "cancel", "force_finish", "files_list", "files_read", "files_get"},
+        "leader": {"recover_review", "amend", "rework", "create", "plan", "get", "accept", "reject", "complete", "cancel", "force_finish", "files_list", "files_read", "files_get"},
         "worker": {"begin", "get", "submit", "files_list", "files_read", "files_get", "files_put"},
         "remote-member": {"begin", "get", "submit", "files_list", "files_read", "files_get", "files_put"},
     }.get(role, set(_ACTIONS))
@@ -113,6 +115,7 @@ def schema(role: str) -> dict:
             "Set leader to your own registered identity. Omit inputId for one input; for multiple inputs select only a current reference. "
             "Preserve its receipt and wait for the admitted handoff before plan. "
             "Use force_finish on your main Task only after you diagnose an abnormal state that cannot reasonably be corrected. Include the evidence, unfinished steps and missing outputs in reason. Use the normal final report and optional accepted artifacts. The Task succeeds with a forced completion note. Use complete for verified delivery and cancel for explicit withdrawal. "
+            "When notifications.submitted.status is failed, use recover_review with that execution taskId, submissionId and eventId to restart only the review. When humanApproval is pending, present the candidate and wait for independent approval. Never use force_finish to bypass approval. "
             "With plan, include the room overview alongside nodes. In the assigned Task room you may supply the first plan if none was saved, review a submitted node by exact submissionId or complete verified work after the notification turn ends. "
             "Use amend on an unfinished execution in your registered Team: use its execution ID, updated spec and note. To add omitted work such as an independent review, use amend with the main Task ID, spec, note and replacementNodes. This is available in ordinary task-room follow-ups and at final acceptance, including after completion. Entry nodes inherit accepted outputs; the main Task waits for the new steps. Resume a withdrawn Task only on a fresh Human instruction. "
             "With replacementNodes you can reassign or restructure that node before submission, preserving its history and downstream dependencies. Unverified in-flight effects must be resolved before structural replacement. "
@@ -152,7 +155,9 @@ def command(arguments: dict) -> tuple[list[str], dict[str, str]]:
     if not binary:
         raise ValueError("task CLI unavailable in this runtime")
     argv = [binary, "task"]
-    if action == "force_finish":
+    if action == "recover_review":
+        argv.append("recover-review")
+    elif action == "force_finish":
         argv.append("complete")
     else:
         argv += ["files", action[6:]] if action.startswith("files_") else [action]

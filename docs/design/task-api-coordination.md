@@ -120,6 +120,48 @@ Failed deliveries are projected with an idempotent receipt ID into the task
 room (or the source room for a handoff). Projection retries never replay the
 Agent execution. The receipt API exposes both failure and final-user event IDs.
 
+## Recovering a stalled submission review
+
+Run `agt task get <execution-id>` on the submitted step. Use its
+`submissionId` and `notifications.submitted.eventId`. Add `--team <team>`
+if the same execution ID exists in several teams.
+
+When `notifications.submitted.status` is `failed`, the owning Leader can use
+the common Task tool action `recover_review` with `taskId`, `submissionId`
+and `eventId`, or run the equivalent command.
+
+```sh
+agt task recover-review <execution-id> --submission <submission-id> --event <failed-event-id>
+```
+
+Recovery queues one fresh review for the same candidate. Repeating the same
+request reuses the receipt. The previous failed delivery remains available for
+inspection. The Worker keeps its original submission and files. In-flight
+notifications, stale candidates and closed steps cannot be recovered this way.
+
+For `humanApproval: pending`, the Leader should show the candidate and ask
+for confirmation. After the review reply is delivered, the Controller posts a
+card in the task room for the registered requester. The Controller reads the
+structured reply from Matrix, verifies the sender, room, original card, Leader
+and submission, and wakes the Leader for the decision. Declining keeps dependent
+work stopped. The shared runtime reserves the `task-review-v1:` prefix so the
+decision cannot resolve a tool prompt.
+
+An authorized human or administrator can also approve the exact submission
+from the CLI after inspection.
+
+```sh
+agt task approve <execution-id> --submission <submission-id>
+```
+
+Approval requests an independent Leader review. Only acceptance releases
+dependent work. The Leader can reject defective results with corrections
+while waiting. Chat text and notification receipts grant no approval.
+
+For work that has yet to be submitted, use `amend` with `replacementNodes`
+to restructure an unfinished assignment. Resolve uncertain external effects
+before replacing work.
+
 ## Current validation boundary
 
 Earlier real-model timing samples used QwenPaw Project plans and are not

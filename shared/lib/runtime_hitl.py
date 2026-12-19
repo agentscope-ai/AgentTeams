@@ -40,6 +40,10 @@ def approval_decision(content, agent_id):
     if not isinstance(answer, dict) or answer.get("kind") != "tool_approval":
         return None
     request = answer.get("confirmation_id")
+    # Task review cards are owned by the Controller. A tap must not resolve
+    # a pending runtime tool or trigger a "no active turn" response.
+    if isinstance(request, str) and request.startswith("task-review-v1:"):
+        return ()
     context = answer.get("context_id")
     decision = answer.get("answer")
     if (answer.get("agent_id") != agent_id or not isinstance(decision, str) or decision not in {"approved", "rejected"}

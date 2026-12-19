@@ -83,6 +83,18 @@ func (h *CoordinationHandler) recoverUnfinishedPhase(ctx context.Context, d *coo
 		d.CompletionCheckAt = due
 		return
 	}
+	if e.Kind == "task_submitted" {
+		_, child, err := h.state(ctx, e)
+		if err != nil {
+			return
+		}
+		if child["submission_id"] == e.SubmissionID && humanReviewState(child) == "pending" {
+			// The Leader has delivered its response. Only a human decision
+			// should wake another review of this same successful submission.
+			d.Status, d.Error = "completed", ""
+			return
+		}
+	}
 	if pending, err := h.coordinationPhasePending(ctx, d.Event); err == nil && pending {
 		d.queueNativeRetry()
 	}

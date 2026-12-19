@@ -7,6 +7,8 @@ import (
 	"path"
 	"strings"
 	"testing"
+
+	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 )
 
 func TestLeaderAmendsRunningNodeAssignmentAndDependenciesWithoutSubmission(t *testing.T) {
@@ -90,5 +92,119 @@ func TestLeaderStructuralAmendPreservesUnverifiedOperation(t *testing.T) {
 	after, _ := store.GetObject(t.Context(), childKey)
 	if w.Code != 409 || string(before) != string(after) {
 		t.Fatalf("unconfirmed write changed: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestAmendmentBeginPreservesApprovedInputAndApprovalGate(t *testing.T) {
+	h, store, leader, _ := taskPlanFixture(t)
+	plan := planRequest()
+	plan.Nodes = plan.Nodes[:2]
+	plan.Nodes[1].DependsOn = []string{"A"}
+	if w := callPlan(h, leader, plan); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	a := taskPlanExecutionID("alpha", "main", "A")
+	b := taskPlanExecutionID("alpha", "main", "B")
+	sub := submitPlannedCandidate(t, h, store, a, "worker-cr", "approved source")
+	key := func(id string) string { return "teams/alpha/shared/tasks/" + id + "/meta.json" }
+	load := func(id string) map[string]any {
+		result, err := h.coordination.read(t.Context(), key(id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	amend := func(id string, split bool) {
+		body := map[string]any{"spec": "Preview first", "note": "Wait for confirmation"}
+		if split {
+			body["replacementNodes"] = []taskPlanNode{
+				{ID: "preview", AssignedTo: "second-cr", RequireHumanApproval: true, Spec: "Prepare preview", DependsOn: []string{}},
+				{ID: "video", AssignedTo: "second-cr", RequireHumanApproval: true, Spec: "Await approval", DependsOn: []string{"preview"}},
+			}
+		}
+		data, _ := json.Marshal(body)
+		req := httptest.NewRequest("POST", "/amend?team=alpha", strings.NewReader(string(data)))
+		req.SetPathValue("id", id)
+		w := httptest.NewRecorder()
+		h.AmendTask(w, withCaller(req, leader))
+		if w.Code != 200 {
+			t.Fatalf("amend: %d %.150s", w.Code, w.Body.String())
+		}
+	}
+	claim := func(id string) {
+		item := load(id)
+		if item["status"] != "assigned" {
+			t.Fatal("not assigned", item["status"])
+		}
+		item["execution"] = map[string]any{"generation": 1, "instance_id": "instance-1", "process_id": "process-1", "state": "active"}
+		putTask(store, key(id), item)
+	}
+	amend(b, true)
+	roots := load("main")["tasks"].([]any)
+	if len(roots) != 3 {
+		t.Fatal(len(roots))
+	}
+	idx := -1
+	for i, entry := range roots {
+		n := entry.(map[string]any)
+		if strings.HasSuffix(n["step_id"].(string), "-preview") {
+			idx = i
+		}
+	}
+	if idx < 0 {
+		t.Fatal("missing preview step")
+	}
+	preview := roots[idx].(map[string]any)["task_id"].(string)
+	claim(preview)
+
+	amend(preview, false)
+	before := load(a)
+	saved := load(b)
+	base := load(b)
+	delete(base, "task_revision")
+	putTask(store, key(b), base)
+	req := httptest.NewRequest("POST", "/begin?team=alpha", nil)
+	req.SetPathValue("id", preview)
+	req.Header.Set("X-AgentTeams-Process-ID", "process-1")
+	actor := &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "second-cr", Team: "alpha"}
+	w := httptest.NewRecorder()
+	h.BeginTask(w, withCaller(req, actor))
+	if w.Code != 409 {
+		t.Fatalf("missing amendment unexpectedly accepted: %d", w.Code)
+	}
+	putTask(store, key(b), saved)
+	for round := 1; round <= 2; round++ {
+		w = httptest.NewRecorder()
+		h.BeginTask(w, withCaller(req, actor))
+		if w.Code != 200 {
+			t.Fatalf("got %d %.160s", w.Code, w.Body.String())
+		}
+		var resp struct {
+			Inputs []taskInputContext `json:"inputs"`
+		}
+		if json.Unmarshal(w.Body.Bytes(), &resp) != nil || len(resp.Inputs) != 1 || resp.Inputs[0].SubmissionID != sub || resp.Inputs[0].TaskID != a || !resp.Inputs[0].ReadOnly {
+			t.Fatal("wrong dependency")
+		}
+	}
+	if load(a)["submission_id"] != before["submission_id"] || load(preview)["status"] != "in_progress" {
+		t.Fatal("unexpected advance")
+	}
+	id := submitPlannedCandidate(t, h, store, preview, "second-cr", "static-only")
+	if id == "" || load(preview)["status"] != "submitted" {
+		t.Fatal("expected pending approval")
+	}
+	data, _ := json.Marshal(taskReviewRequest{SubmissionID: id, Note: "Check approval gate"})
+	check := httptest.NewRequest("POST", "/accept", strings.NewReader(string(data)))
+	check.SetPathValue("id", preview)
+	res := httptest.NewRecorder()
+	h.ReviewTask(true)(res, withCaller(check, leader))
+	if res.Code != 409 || !strings.Contains(res.Body.String(), "independently resolved human approval") || load(preview)["status"] != "submitted" {
+		t.Fatal("approved without human")
+	}
+	for _, it := range load("main")["tasks"].([]any) {
+		node := it.(map[string]any)
+		if strings.HasSuffix(node["step_id"].(string), "-video") && node["status"] != "planned" {
+			t.Fatal("downstream activated too soon")
+		}
 	}
 }

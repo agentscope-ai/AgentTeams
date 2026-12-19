@@ -547,6 +547,20 @@ func TestLeaderRecoveryAfterStartedPhase(t *testing.T) {
 			if check(d).Status != "failed" {
 				t.Fatal("exhausted phase left running")
 			}
+			if d.Event.Kind == "task_submitted" {
+				child, err := h.read(t.Context(), "teams/alpha/shared/tasks/t1/meta.json")
+				if err != nil {
+					t.Fatal(err)
+				}
+				child["decision_class"], child["result_status"] = "r1", "SUCCESS"
+				putProject(store, "teams/alpha/shared/tasks/t1/meta.json", child)
+				if pending, err := h.coordinationPhasePending(t.Context(), d.Event); err != nil || !pending {
+					t.Fatal("first approval prompt must be admitted", err)
+				}
+				if got := check(d); got.Status != "completed" || got.Replays != d.Replays {
+					t.Fatalf("replayed pending human approval: %s", got.Status)
+				}
+			}
 		})
 	}
 }

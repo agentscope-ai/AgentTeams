@@ -112,12 +112,7 @@ func applyTaskReplacementPlan(main, child map[string]any, review taskReview) err
 	oldID := coordinationString(child, "task_id")
 	ids := map[string]string{}
 	for i, node := range plan.Nodes {
-		id := taskReplacementID(child, review)
-		if i != 0 {
-			identity, _ := json.Marshal([]any{oldID, review.ID, node.ID})
-			sum := sha256.Sum256(identity)
-			id = "exec-" + hex.EncodeToString(sum[:16])
-		}
+		id := replacementNodeID(child, review, i, node.ID)
 		ids[node.ID] = id
 	}
 	attempts := coordinationMap(main, "task_attempts")
@@ -189,4 +184,13 @@ func applyTaskReplacementPlan(main, child map[string]any, review taskReview) err
 	}
 	main["tasks"], main["task_attempts"] = rebuilt, attempts
 	return nil
+}
+
+func replacementNodeID(child map[string]any, review taskReview, index int, nodeID string) string {
+	if index == 0 {
+		return taskReplacementID(child, review)
+	}
+	identity, _ := json.Marshal([]any{child["task_id"], review.ID, nodeID})
+	sum := sha256.Sum256(identity)
+	return "exec-" + hex.EncodeToString(sum[:16])
 }

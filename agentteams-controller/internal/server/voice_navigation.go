@@ -26,13 +26,18 @@ Return one JSON object with only action and, when needed, target or scope. Allow
   inbox (待处理与提醒), approvals (待审批), reminders (提醒), mentions (@我), archived_tasks (已归档任务房间),
   chat_tasks (当前会话的任务), chat_files (当前会话的文件), chat_context (当前会话的上下文).
 - open_team or open_team_chat: open a team's detail page or group conversation. Use target for the team name.
+- open_room: target is the named conversation. For a specific message without keywords open the named room.
+- open_task_chat or open_task_source: task collaboration room or original request message. Same parameters as open_task.
+- filter_tasks: scope active (进行中), blocked (卡住), review (待验收), or assignee (负责人). Only assignee requires target, the person's or agent's name.
+- open_page also accepts unread (未读会话), questions (等我回答), expiring (快过期的审批), failed_messages (没发出去的消息).
+- search_room or search_team_files: target is the search keyword, scope is the actual room or team name. 在发布群搜回滚方案 => {"action":"search_room","scope":"发布群","target":"回滚方案"}.
 - open_task_view: open a task detail tab. Use scope overview (概要/进展), topology (拓扑), or events (事件).
   Use target for a named task. Omit target if the user means the current task and hasCurrentTask is true.
 - search: populate a search. Use target for the search terms and scope tasks (任务), files (个人文件), or current_chat (本会话消息).
   Use search for queries such as “搜索发布任务”, and open_task when the user asks to open the named task directly.
 - clarify_task or clarify_assistant: the user left the task or assistant unspecified. Omit target and scope.
 - unsupported: any other request. Omit target and scope.
-For open_task and open_task_artifacts, if the user refers to the current task and hasCurrentTask is true, use scope "current_task" without target. For any task action, if there is no named or current task, return clarify_task. Preserve names and search terms as spoken. Do not invent IDs.`
+For open_task, open_task_chat, open_task_source and open_task_artifacts, if the user refers to the current task and hasCurrentTask is true, use scope "current_task" without target. For actions requiring a particular task, if there is no named or current task, return clarify_task. filter_tasks applies to the board without requiring a current task. Preserve names and search terms as spoken. Do not invent IDs.`
 
 type voiceNavigationAction struct {
 	Action string `json:"action"`
@@ -41,13 +46,20 @@ type voiceNavigationAction struct {
 }
 
 func (a voiceNavigationAction) valid(hasCurrentTask bool) bool {
-	if utf8.RuneCountInString(a.Target) > 240 {
+	if utf8.RuneCountInString(a.Target) > 240 || utf8.RuneCountInString(a.Scope) > 240 {
 		return false
 	}
 	switch a.Action {
-	case "open_task", "open_task_artifacts":
+	case "search_room", "search_team_files":
+		return a.Target != "" && a.Scope != ""
+	case "filter_tasks":
+		if a.Scope == "assignee" {
+			return a.Target != ""
+		}
+		return a.Target == "" && (a.Scope == "active" || a.Scope == "blocked" || a.Scope == "review")
+	case "open_task", "open_task_artifacts", "open_task_chat", "open_task_source":
 		return a.Scope == "" && a.Target != "" || a.Scope == "current_task" && a.Target == "" && hasCurrentTask
-	case "open_assistant", "open_team", "open_team_chat":
+	case "open_room", "open_assistant", "open_team", "open_team_chat":
 		return a.Scope == "" && a.Target != ""
 	case "open_page":
 		if a.Scope != "" {
@@ -55,7 +67,7 @@ func (a voiceNavigationAction) valid(hasCurrentTask bool) bool {
 		}
 		switch a.Target {
 		case "assistants", "teams", "workbench", "files", "account", "inbox", "approvals", "reminders", "mentions",
-			"archived_tasks", "chat_tasks", "chat_files", "chat_context":
+			"archived_tasks", "chat_tasks", "chat_files", "chat_context", "unread", "questions", "expiring", "failed_messages":
 			return true
 		}
 	case "open_task_view":
@@ -158,6 +170,7 @@ func newVoiceNavigationHandler(gatewayURL, defaultModel, override string, gatewa
 			}
 			if json.Unmarshal([]byte(content), &action) == nil {
 				action.Target = strings.TrimSpace(action.Target)
+				action.Scope = strings.TrimSpace(action.Scope)
 				if action.valid(input.HasCurrentTask) {
 					w.Header().Set("Cache-Control", "no-store")
 					httputil.WriteJSON(w, http.StatusOK, action)

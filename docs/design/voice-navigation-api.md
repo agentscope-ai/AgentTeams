@@ -24,7 +24,7 @@ Send JSON with the signed-in user's Matrix bearer token in `Authorization`.
 
 ## Response
 
-HTTP `200` returns one action. `action` is required. `target` and `scope` are optional strings and are omitted when they do not apply. A `target` has at most 240 Unicode code points after trimming.
+HTTP `200` returns one action. `action` is required. `target` and `scope` are optional strings and are omitted when they do not apply. Each of `target` and `scope` has at most 240 Unicode code points after trimming.
 
 ```json
 {"action":"open_task_artifacts","scope":"current_task"}
@@ -44,6 +44,10 @@ HTTP `200` returns one action. `action` is required. `target` and `scope` are op
 | `open_page` | Open a product page by its stable key. | `target` is one of the keys below. Omit `scope`. |
 | `open_team` | Open a team's detail page. | `target` is the team name. Omit `scope`. |
 | `open_team_chat` | Open a team's group conversation. | `target` is the team name. Omit `scope`. |
+| `open_room` | Open an accessible conversation. | `target` is the room name. Omit `scope`. |
+| `open_task_chat`, `open_task_source` | Open the collaboration room or the original request. | Same parameters as `open_task`. Use the explicit room relationship. If the original message is unavailable, open its source room. If the requested room is unavailable, open the task. |
+| `filter_tasks` | Filter the task board. | Use `scope` of `active`, `blocked`, or `review` without a target. For `assignee` supply the owner name in `target`. Review means all visible submitted tasks. |
+| `search_room`, `search_team_files` | Search a named conversation or team file area. | `scope` is the room or team name. `target` is the search text. Resolve the scope before searching and keep results inside it. |
 | `open_task_view` | Open a tab within a task's details. | `scope` is `overview`, `topology`, or `events`. Use `target` for a named task or omit it when `hasCurrentTask` is true. |
 | `search` | Open and populate the client's search UI. | `target` is the search text. `scope` is `tasks`, `files` for personal files, or `current_chat` for messages in the active conversation. |
 | `clarify_task` | Ask which task the user wants. | Omit `target` and `scope`. |
@@ -57,6 +61,8 @@ HTTP `200` returns one action. `action` is required. `target` and `scope` are op
 | `assistants`, `teams`, `workbench` | The three primary areas |
 | `files`, `account`, `archived_tasks` | Personal files, account and connections, archived task rooms |
 | `inbox`, `approvals`, `reminders`, `mentions` | Pending items and reminders, pending approvals, reminders, mentions |
+| `questions`, `expiring` | Pending questions and approvals with deadlines ordered earliest first, within synchronized messages |
+| `unread`, `failed_messages` | Conversations with unread notifications or locally failed sends |
 | `chat_tasks`, `chat_files`, `chat_context` | Tasks, files, and context of the active conversation |
 
 For example, `{"action":"search","target":"发布","scope":"tasks"}` opens task search with the keyword populated. The client leaves the results open for the user to choose.

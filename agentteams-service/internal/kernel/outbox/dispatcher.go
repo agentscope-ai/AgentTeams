@@ -40,6 +40,8 @@ const (
 	eventDeprovision        = "deprovision"
 	eventManagerProvision   = "manager_provision"
 	eventManagerDeprovision = "manager_deprovision"
+	eventHumanProvision     = "human_provision"
+	eventHumanDeprovision   = "human_deprovision"
 
 	// statusPending, statusPublished, statusFailed and statusDead are the
 	// frozen ops.outbox.status values.
@@ -60,6 +62,8 @@ type EventClient interface {
 	Deprovision(ctx context.Context, name string, generation int64, incarnation string) error
 	ManagerProvision(ctx context.Context, name string, generation int64, spec json.RawMessage, incarnation string) error
 	ManagerDeprovision(ctx context.Context, name string, generation int64, incarnation string) error
+	HumanProvision(ctx context.Context, name string, generation int64, spec json.RawMessage, incarnation string) error
+	HumanDeprovision(ctx context.Context, name string, generation int64, incarnation string) error
 }
 
 // Compile-time contract: the controller adapter satisfies EventClient.
@@ -209,7 +213,8 @@ func (d *Dispatcher) Tick(ctx context.Context) (int, error) {
 // that is the only failure the caller must surface.
 func (d *Dispatcher) dispatch(ctx context.Context, ev pendingEvent, now time.Time) (bool, error) {
 	switch ev.eventType {
-	case eventProvision, eventUpdate, eventSync, eventDeprovision, eventManagerProvision, eventManagerDeprovision:
+	case eventProvision, eventUpdate, eventSync, eventDeprovision, eventManagerProvision, eventManagerDeprovision,
+		eventHumanProvision, eventHumanDeprovision:
 	default:
 		// An unknown event type can never become deliverable: dead-letter it
 		// immediately instead of burning the retry budget.
@@ -230,7 +235,7 @@ func (d *Dispatcher) dispatch(ctx context.Context, ev pendingEvent, now time.Tim
 	// Deprovisioning a worker the controller no longer knows has already
 	// achieved the event's goal (idempotent delete).
 	if errors.Is(deliverErr, adapter.ErrNotFound) &&
-		(ev.eventType == eventDeprovision || ev.eventType == eventManagerDeprovision) {
+		(ev.eventType == eventDeprovision || ev.eventType == eventManagerDeprovision || ev.eventType == eventHumanDeprovision) {
 		return true, d.markPublished(ctx, ev, now)
 	}
 
@@ -280,6 +285,10 @@ func (d *Dispatcher) deliver(ctx context.Context, ev pendingEvent, p payload) er
 		return d.Client.ManagerProvision(ctx, ev.workerName, ev.generation, p.Spec, p.Incarnation)
 	case eventManagerDeprovision:
 		return d.Client.ManagerDeprovision(ctx, ev.workerName, ev.generation, p.Incarnation)
+	case eventHumanProvision:
+		return d.Client.HumanProvision(ctx, ev.workerName, ev.generation, p.Spec, p.Incarnation)
+	case eventHumanDeprovision:
+		return d.Client.HumanDeprovision(ctx, ev.workerName, ev.generation, p.Incarnation)
 	default:
 		return fmt.Errorf("unknown event type %q", ev.eventType)
 	}

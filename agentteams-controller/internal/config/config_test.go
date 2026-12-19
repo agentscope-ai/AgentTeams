@@ -607,3 +607,14 @@ func TestServiceTeamHumanReadCutoverFlags(t *testing.T) {
 		t.Fatal("team/human read cutover flags not disabled")
 	}
 }
+
+func TestServiceHumanWriteCutoverFlag(t *testing.T) {
+	t.Setenv("AGENTTEAMS_SERVICE_HUMAN_WRITE_CUTOVER", "true")
+	if !LoadConfig().ServiceHumanWriteCutover {
+		t.Fatal("ServiceHumanWriteCutover = false with env true")
+	}
+	t.Setenv("AGENTTEAMS_SERVICE_HUMAN_WRITE_CUTOVER", "false")
+	if LoadConfig().ServiceHumanWriteCutover {
+		t.Fatal("ServiceHumanWriteCutover = true with env false")
+	}
+}

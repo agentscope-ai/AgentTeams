@@ -85,6 +85,9 @@ type ServerDeps struct {
 	ServiceTeamReadCutover bool
 	// ServiceHumanReadCutover forwards Human GET/list to the service read API.
 	ServiceHumanReadCutover bool
+	// ServiceHumanWriteCutover forwards Human POST/PUT/DELETE to the service
+	// write API.
+	ServiceHumanWriteCutover bool
 	// TaskForge proxy (P0 foundation): /internal/v1/taskforge/* forwards to
 	// TaskForgeURL with Bearer TaskForgeToken (30s bound, 503 when disabled
 	// or unreachable). TaskForgeEnabled is derived at config load: URL set.
@@ -372,14 +375,24 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("POST /api/v1/teams/{name}/modules/{module}/install", mw.RequireAuthz(authpkg.ActionUpdate, "team", nameFn)(http.HandlerFunc(rh.InstallTeamModule(deps.KubeMode, deps.ContainerPrefix, deps.ResourcePrefix))))
 
 	// Humans
-	mux.Handle("POST /api/v1/humans", mw.RequireAuthz(authpkg.ActionCreate, "human", nil)(http.HandlerFunc(rh.CreateHuman)))
+	var humanWriteProxy http.Handler
+	if deps.ServiceHumanWriteCutover {
+		humanWriteProxy = newServiceResourceProxy(deps.ServiceURL)
+	}
+	humanWrite := func(local http.HandlerFunc) http.Handler {
+		if humanWriteProxy != nil {
+			return humanWriteProxy
+		}
+		return local
+	}
+	mux.Handle("POST /api/v1/humans", mw.RequireAuthz(authpkg.ActionCreate, "human", nil)(humanWrite(rh.CreateHuman)))
 	mux.Handle("GET /api/v1/humans", mw.RequireAuthz(authpkg.ActionList, "human", nil)(humanRead(rh.ListHumans)))
 	mux.Handle("GET /api/v1/humans/{name}", mw.RequireAuthz(authpkg.ActionGet, "human", nameFn)(humanRead(rh.GetHuman)))
-	mux.Handle("PUT /api/v1/humans/{name}", mw.RequireAuthz(authpkg.ActionUpdate, "human", nameFn)(http.HandlerFunc(rh.UpdateHuman)))
+	mux.Handle("PUT /api/v1/humans/{name}", mw.RequireAuthz(authpkg.ActionUpdate, "human", nameFn)(humanWrite(rh.UpdateHuman)))
 	rh.passwordResetter, _ = deps.MatrixClient.(humanPasswordResetter)
 	rh.passwordResetEnabled = deps.MatrixConfig.AppServiceEnabled
 	mux.Handle("POST /api/v1/humans/{name}/reset-password", mw.Authenticate(http.HandlerFunc(rh.ResetHumanPassword)))
-	mux.Handle("DELETE /api/v1/humans/{name}", mw.RequireAuthz(authpkg.ActionDelete, "human", nameFn)(http.HandlerFunc(rh.DeleteHuman)))
+	mux.Handle("DELETE /api/v1/humans/{name}", mw.RequireAuthz(authpkg.ActionDelete, "human", nameFn)(humanWrite(rh.DeleteHuman)))
 
 	mux.Handle("GET /api/v1/admin/password", mw.Authenticate(adminPasswordHandler(deps.AdminPasswordRotation, deps.MatrixConfig.AdminUser, http.MethodGet)))
 	mux.Handle("POST /api/v1/admin/password", mw.Authenticate(adminPasswordHandler(deps.AdminPasswordRotation, deps.MatrixConfig.AdminUser, http.MethodPost)))

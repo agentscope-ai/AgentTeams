@@ -367,6 +367,72 @@
       ]
     },
     {
+      "name": "manager.create",
+      "group": "managers",
+      "method": "POST",
+      "path": "/api/v1/managers",
+      "action": "create",
+      "kind": "manager",
+      "audit": true,
+      "description": "Create a manager (proxied to the controller)",
+      "params": [
+        {
+          "name": "name",
+          "in": "body",
+          "required": true,
+          "description": "Manager name"
+        },
+        {
+          "name": "spec",
+          "in": "body",
+          "required": false,
+          "description": "Manager spec (model, modelProvider, runtime, soul, agents, skills, mcpServers, env, state)"
+        }
+      ]
+    },
+    {
+      "name": "manager.delete",
+      "group": "managers",
+      "method": "DELETE",
+      "path": "/api/v1/managers/{name}",
+      "action": "delete",
+      "kind": "manager",
+      "audit": true,
+      "description": "Delete a manager (proxied to the controller)",
+      "params": [
+        {
+          "name": "name",
+          "in": "path",
+          "required": true,
+          "description": "Manager name"
+        }
+      ]
+    },
+    {
+      "name": "manager.update",
+      "group": "managers",
+      "method": "PUT",
+      "path": "/api/v1/managers/{name}",
+      "action": "update",
+      "kind": "manager",
+      "audit": true,
+      "description": "Update a manager (proxied to the controller)",
+      "params": [
+        {
+          "name": "name",
+          "in": "path",
+          "required": true,
+          "description": "Manager name"
+        },
+        {
+          "name": "spec",
+          "in": "body",
+          "required": true,
+          "description": "Manager spec (controller envelope)"
+        }
+      ]
+    },
+    {
       "name": "manager.list",
       "group": "managers",
       "method": "GET",

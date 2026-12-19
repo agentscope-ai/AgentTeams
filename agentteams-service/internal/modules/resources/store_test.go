@@ -229,6 +229,7 @@ func workerInsertValues(w *Worker) []driver.Value {
 		timeV(w.LastRunAt),
 		timeV(w.LastFinishAt),
 		strV(w.Message),
+		skillWarningsArg(w.SkillWarnings),
 		w.Generation,
 		w.SpecHash,
 		w.Version,
@@ -861,6 +862,7 @@ func TestSQLStoreUpdateStatus(t *testing.T) {
 			"@bot:example.test",
 			"!room:example.test",
 			"up",
+			nil,
 			storeTestNow,
 			"busy",
 			int64(2),
@@ -887,7 +889,7 @@ func TestSQLStoreUpdateStatus(t *testing.T) {
 func TestSQLStoreUpdateStatusStaleGeneration(t *testing.T) {
 	store, mock := newMockStore(t)
 	mock.ExpectExec(regexp.QuoteMeta(updateWorkerStatusSQL)).
-		WithArgs("Pending", nil, nil, nil, nil, nil, nil, nil, nil, nil, storeTestNow, "worker-a", int64(1)).
+		WithArgs("Pending", nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, storeTestNow, "worker-a", int64(1)).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 
 	updated, err := store.UpdateStatus(context.Background(), "worker-a", Observed{Phase: "Pending"}, 1)

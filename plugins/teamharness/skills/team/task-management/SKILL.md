@@ -311,7 +311,8 @@ use `recover_review` once with its `taskId`, current `submissionId` and
 of the original files. Leave the Worker and its submission intact.
 
 When `humanApproval` is `pending`, show the candidate, ask the Human for
-confirmation and wait. They can run `agt task approve <execution-id> --submission <submission-id>`.
+confirmation and wait. The system posts the approval card to the Task room after your review reply.
+Direct the requester to this card. Do not ask them to run a CLI command.
 A chat reply alone cannot satisfy this gate. Review the approved candidate
 before accepting it. You can reject a defective result with corrections.
 

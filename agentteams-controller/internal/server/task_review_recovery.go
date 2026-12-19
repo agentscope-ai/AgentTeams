@@ -21,6 +21,10 @@ func humanReviewState(task map[string]any) string {
 		(task["decision_class"] != "r1" && task["decisionClass"] != "r1") {
 		return ""
 	}
+	card := coordinationMap(coordinationMap(coordinationMap(task, "task_notifications"), "submitted"), "review_card")
+	if card["decision"] == "rejected" && card["submission_id"] == task["submission_id"] {
+		return "rejected"
+	}
 	encoded, _ := json.Marshal(task)
 	var raw map[string]json.RawMessage
 	if json.Unmarshal(encoded, &raw) == nil && taskReviewApproval(raw, nil) {
@@ -140,25 +144,17 @@ func (h *ProjectHandler) ReviewIntervention(approve bool) http.HandlerFunc {
 					h.writeReviewIntervention(w, r, key)
 					return
 				}
-				assignee, err := h.coordination.worker(ctx, coordinationString(task, "assigned_to"))
-				if err != nil {
-					writeError(w, 503, "assignee unavailable")
+				if humanReviewState(task) == "rejected" {
+					writeError(w, 409, "this submission was declined")
 					return
 				}
-				aliases := map[string]struct{}{}
-				for _, alias := range []string{assignee.Name, assignee.Spec.EffectiveWorkerName(assignee.Name), assignee.Status.MatrixUserID} {
-					aliases[canonicalAccount(alias)] = struct{}{}
-				}
-				if !h.authorizeApprovalClose(w, ctx, caller, team, caller.Username, aliases) {
+				if !h.authorizeApprovalClose(w, ctx, caller, team, caller.Username, nil) {
 					return
 				}
-				record, err := ensureReviewRequest(task)
-				if err != nil || record["resolved"] == true {
-					writeError(w, 409, "open approval required")
+				if err := h.recordReviewDecision(ctx, task, caller.Username, caller.MatrixUserID, "task_api"); err != nil {
+					writeError(w, 403, "independent approval of an open request required")
 					return
 				}
-				record["resolved"], record["resolvedActor"], record["resolvedRole"] = true, "human:"+caller.Username, "human"
-				record["resolvedVia"], record["resolvedAt"] = "task_api", time.Now().UTC().Format(time.RFC3339Nano)
 				if humanReviewState(task) != "approved" {
 					writeError(w, 409, "approval could not be verified")
 					return
@@ -187,11 +183,7 @@ func (h *ProjectHandler) ReviewIntervention(approve bool) http.HandlerFunc {
 					}
 				}
 			}
-			event["delivery_id"] = round
-			notice["status"] = "pending"
-			delete(notice, "event_id")
-			delete(notice, "recipient")
-			appendTaskOperationHistory(task, "submitted", "submitted", action, authzActor(caller))
+			queueReviewRound(task, action, authzActor(caller), input.EventID)
 			next, err := json.Marshal(task)
 			if err != nil || len(next) > taskMetaCommitMaxBytes {
 				writeError(w, 413, "review record exceeds limit")

@@ -13,13 +13,14 @@ import (
 )
 
 type taskNotificationIntent struct {
-	Event     coordinationEvent `json:"event"`
-	ActorRole string            `json:"actor_role"`
-	ActorName string            `json:"actor_name"`
-	Team      string            `json:"team"`
-	Status    string            `json:"status"`
-	EventID   string            `json:"event_id,omitempty"`
-	Recipient string            `json:"recipient,omitempty"`
+	ReviewCard *taskReviewCard   `json:"review_card,omitempty"`
+	Event      coordinationEvent `json:"event"`
+	ActorRole  string            `json:"actor_role"`
+	ActorName  string            `json:"actor_name"`
+	Team       string            `json:"team"`
+	Status     string            `json:"status"`
+	EventID    string            `json:"event_id,omitempty"`
+	Recipient  string            `json:"recipient,omitempty"`
 }
 
 type taskNotificationStatus struct {
@@ -256,6 +257,9 @@ func (h *ProjectHandler) recoverTaskNotifications(ctx context.Context) {
 					continue
 				}
 				checked := h.checkTaskSubmission(ctx, key, body, task, intents)
+				if submitted, ok := intents["submitted"]; ok && (submitted.ReviewCard != nil || string(task["status"]) == `"submitted"` && (string(task["decision_class"]) == `"r1"` || string(task["decisionClass"]) == `"r1"`)) {
+					checked = h.reconcileReviewCard(ctx, key, body, submitted) && checked
+				}
 				if checked && len(settled) < maxSettledTaskVersions && etag != "" &&
 					strings.EqualFold(etag, contentETag(body)) && taskHasNoRecoveryWork(task, intents) {
 					settled[key] = etag

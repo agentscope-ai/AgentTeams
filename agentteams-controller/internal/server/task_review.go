@@ -267,6 +267,13 @@ func taskReviewApproval(raw map[string]json.RawMessage, assigneeAliases []string
 	}
 	var submission string
 	_ = json.Unmarshal(raw["submission_id"], &submission)
+	var notices map[string]taskNotificationIntent
+	if data := raw["task_notifications"]; len(data) > 0 && json.Unmarshal(data, &notices) != nil {
+		return false
+	}
+	if c := notices["submitted"].ReviewCard; c != nil && c.Decision == "rejected" && c.Submission == submission {
+		return false
+	}
 	records, _ := attentionRecords(raw)
 	// Once a candidate has a dedicated approval request, a legacy approval
 	// from another round cannot satisfy it.

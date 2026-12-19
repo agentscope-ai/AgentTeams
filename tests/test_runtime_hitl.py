@@ -22,6 +22,11 @@ class ApprovalWireTests(unittest.TestCase):
                         {"context_id": ""}, {"answer": "allow-always"}, {"answer": {}}, {"context_id": None}):
             self.assertEqual(approval_decision(self.content(**changes), "@worker:s"), ())
 
+    def test_controller_card_never_selects_a_runtime_waiter(self):
+        for decision in ("approved", "rejected"):
+            tap = self.content(confirmation_id="task-review-v1:abc", answer=decision)
+            self.assertEqual(approval_decision(tap, "@worker:s"), ())
+
     def test_legacy_messages_and_questions_are_separate(self):
         self.assertIsNone(approval_decision({"body": "/approve one allow-once"}, "@worker:s"))
         self.assertIsNone(approval_decision(self.content(kind="ask_user"), "@worker:s"))

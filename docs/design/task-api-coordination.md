@@ -140,8 +140,15 @@ inspection. The Worker keeps its original submission and files. In-flight
 notifications, stale candidates and closed steps cannot be recovered this way.
 
 For `humanApproval: pending`, the Leader should show the candidate and ask
-for confirmation. An authorized human or administrator can approve that exact
-submission after inspection.
+for confirmation. After the review reply is delivered, the Controller posts a
+card in the task room for the registered requester. The Controller reads the
+structured reply from Matrix, verifies the sender, room, original card, Leader
+and submission, and wakes the Leader for the decision. Declining keeps dependent
+work stopped. The shared runtime reserves the `task-review-v1:` prefix so the
+decision cannot resolve a tool prompt.
+
+An authorized human or administrator can also approve the exact submission
+from the CLI after inspection.
 
 ```sh
 agt task approve <execution-id> --submission <submission-id>

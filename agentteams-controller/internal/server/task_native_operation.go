@@ -202,6 +202,10 @@ func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Req
 				writeError(w, 503, "task unavailable")
 				return "", scope, false
 			}
+			if humanReviewState(record) == "rejected" {
+				httputil.WriteJSON(w, 409, map[string]any{"ok": false, "effect": "none", "error": "invalid_task_target", "humanApproval": "rejected", "message": "The Human declined this submission. Do not accept it."})
+				return "", scope, false
+			}
 			if humanReviewState(record) == "pending" {
 				httputil.WriteJSON(w, 409, map[string]any{"ok": false, "effect": "none", "error": "invalid_task_target", "humanApproval": "pending",
 					"message": "Human approval is pending for this submission. Present the preview and ask for approval. Do not retry accept until approved. You may reject with corrections."})

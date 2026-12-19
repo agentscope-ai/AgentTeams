@@ -647,3 +647,14 @@ func TestServiceTeamWriteCutoverFlag(t *testing.T) {
 		t.Fatal("ServiceTeamWriteCutover = true with env false")
 	}
 }
+
+func TestServiceWorkerWriteCutoverFlag(t *testing.T) {
+	t.Setenv("AGENTTEAMS_SERVICE_WORKER_WRITE_CUTOVER", "true")
+	if !LoadConfig().ServiceWorkerWriteCutover {
+		t.Fatal("ServiceWorkerWriteCutover = false with env true")
+	}
+	t.Setenv("AGENTTEAMS_SERVICE_WORKER_WRITE_CUTOVER", "false")
+	if LoadConfig().ServiceWorkerWriteCutover {
+		t.Fatal("ServiceWorkerWriteCutover = true with env false")
+	}
+}

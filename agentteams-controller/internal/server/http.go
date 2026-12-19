@@ -100,6 +100,9 @@ type ServerDeps struct {
 	// ServiceTeamWriteCutover forwards Team POST/PUT/DELETE to the service
 	// write API.
 	ServiceTeamWriteCutover bool
+	// ServiceWorkerWriteCutover forwards admin/manager Worker writes to the
+	// service write API.
+	ServiceWorkerWriteCutover bool
 	// TaskForge proxy (P0 foundation): /internal/v1/taskforge/* forwards to
 	// TaskForgeURL with Bearer TaskForgeToken (30s bound, 503 when disabled
 	// or unreachable). TaskForgeEnabled is derived at config load: URL set.
@@ -377,7 +380,26 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	}
 
 	// Workers
-	mux.Handle("POST /api/v1/workers", mw.RequireAuthz(authpkg.ActionCreate, "worker", nil)(http.HandlerFunc(rh.CreateWorker)))
+	var workerWriteProxy http.Handler
+	if deps.ServiceWorkerWriteCutover {
+		workerWriteProxy = newServiceResourceProxy(deps.ServiceURL)
+	}
+	workerWrite := func(local http.HandlerFunc) http.Handler {
+		if workerWriteProxy != nil {
+			return workerWriteProxy
+		}
+		return local
+	}
+	workerPut := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		caller := authpkg.CallerFromContext(r.Context())
+		if workerWriteProxy != nil && caller != nil &&
+			(caller.Role == authpkg.RoleAdmin || caller.Role == authpkg.RoleManager) {
+			workerWriteProxy.ServeHTTP(w, r)
+			return
+		}
+		rh.UpdateWorker(w, r)
+	})
+	mux.Handle("POST /api/v1/workers", mw.RequireAuthz(authpkg.ActionCreate, "worker", nil)(workerWrite(rh.CreateWorker)))
 	// ETag/304 applies only when the request selects the stable spec
 	// projection (fields=spec); volatile views (status / spec+status / the
 	// default all view) must never be cached (issue #1475 PR-3).
@@ -393,8 +415,8 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	}
 	mux.Handle("GET /api/v1/workers", mw.RequireAuthz(authpkg.ActionList, "worker", nil)(specViewETag(workerRead(rh.ListWorkers))))
 	mux.Handle("GET /api/v1/workers/{name}", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(workerRead(rh.GetWorker)))
-	mux.Handle("PUT /api/v1/workers/{name}", mw.RequireAuthz(authpkg.ActionUpdate, "worker", nameFn)(http.HandlerFunc(rh.UpdateWorker)))
-	mux.Handle("DELETE /api/v1/workers/{name}", mw.RequireAuthz(authpkg.ActionDelete, "worker", nameFn)(http.HandlerFunc(rh.DeleteWorker)))
+	mux.Handle("PUT /api/v1/workers/{name}", mw.RequireAuthz(authpkg.ActionUpdate, "worker", nameFn)(workerPut))
+	mux.Handle("DELETE /api/v1/workers/{name}", mw.RequireAuthz(authpkg.ActionDelete, "worker", nameFn)(workerWrite(rh.DeleteWorker)))
 	// Deployment-level MCP catalog: shared registry (object storage) x
 	// per-worker spec.mcpServers, read-only, L1/L2 readable (issue #1248).
 	// The catalog is spec-derived (shared registry x spec.mcpServers):

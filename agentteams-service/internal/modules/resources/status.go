@@ -52,18 +52,19 @@ type statusReport struct {
 // encoding/json matches them case-insensitively, so a matrixUserId spelling
 // is accepted too.
 type statusWorker struct {
-	Name             string `json:"name"`
-	Generation       int64  `json:"generation"`
-	Phase            string `json:"phase"`
-	ContainerState   string `json:"containerState,omitempty"`
-	MatrixUserID     string `json:"matrixUserID,omitempty"`
-	RoomID           string `json:"roomID,omitempty"`
-	Message          string `json:"message,omitempty"`
-	LastActiveAt     string `json:"lastActiveAt,omitempty"`
-	AgentStatus      string `json:"agentStatus,omitempty"`
-	RunningTaskCount *int   `json:"runningTaskCount,omitempty"`
-	LastRunAt        string `json:"lastRunAt,omitempty"`
-	LastFinishAt     string `json:"lastFinishAt,omitempty"`
+	Name             string   `json:"name"`
+	Generation       int64    `json:"generation"`
+	Phase            string   `json:"phase"`
+	ContainerState   string   `json:"containerState,omitempty"`
+	MatrixUserID     string   `json:"matrixUserID,omitempty"`
+	RoomID           string   `json:"roomID,omitempty"`
+	Message          string   `json:"message,omitempty"`
+	LastActiveAt     string   `json:"lastActiveAt,omitempty"`
+	AgentStatus      string   `json:"agentStatus,omitempty"`
+	RunningTaskCount *int     `json:"runningTaskCount,omitempty"`
+	LastRunAt        string   `json:"lastRunAt,omitempty"`
+	LastFinishAt     string   `json:"lastFinishAt,omitempty"`
+	SkillWarnings    []string `json:"skillWarnings,omitempty"`
 }
 
 // statusResult is the 200 body: how many rows moved to the reported state
@@ -150,6 +151,7 @@ func parseStatusReport(report statusReport) ([]statusUpdate, error) {
 				RunningTaskCount: in.RunningTaskCount,
 				LastRunAt:        lastRun,
 				LastFinishAt:     lastFinish,
+				SkillWarnings:    in.SkillWarnings,
 			},
 		})
 	}

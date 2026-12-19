@@ -75,6 +75,7 @@ type WorkerResponse struct {
 	RunningTaskCount *int              `json:"runningTaskCount,omitempty"`
 	LastRunAt        string            `json:"lastRunAt,omitempty"`
 	LastFinishAt     string            `json:"lastFinishAt,omitempty"`
+	SkillWarnings    []string          `json:"skillWarnings,omitempty"`
 	ExposedPorts     []ExposedPortInfo `json:"exposedPorts,omitempty"`
 	Team             string            `json:"team,omitempty"`
 	Role             string            `json:"role,omitempty"`
@@ -267,6 +268,7 @@ func (w *Worker) Response(caller *identity.Identity) WorkerResponse {
 		RunningTaskCount: w.RunningTaskCount,
 		LastRunAt:        formatTime(w.LastRunAt),
 		LastFinishAt:     formatTime(w.LastFinishAt),
+		SkillWarnings:    w.SkillWarnings,
 		// ExposedPorts has no R1 column: the controller reports it only in
 		// status (populated by reconcile), never from the request. Deriving it
 		// from spec.expose made create responses diverge from the controller

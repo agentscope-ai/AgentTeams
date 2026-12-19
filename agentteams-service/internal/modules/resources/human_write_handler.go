@@ -166,6 +166,28 @@ func (h *Handler) validateHumanSpecMap(w http.ResponseWriter, r *http.Request, c
 		h.writeValidationError(w, r, caller, action, err)
 		return false
 	}
+	if raw, ok := spec["modelAccess"]; ok && !jsonNull(raw) && h.ModelAccessTables != nil {
+		var access ModelAccessSpec
+		if err := json.Unmarshal(raw, &access); err == nil {
+			var missing []string
+			for _, sc := range access.Scopes {
+				if strings.TrimSpace(sc.Table) == "" {
+					continue
+				}
+				if _, err := h.ModelAccessTables.GetModelAccessTable(r.Context(), strings.TrimSpace(sc.Table)); errors.Is(err, ErrNotFound) {
+					missing = append(missing, sc.Table)
+				} else if err != nil {
+					h.fail(w, r, caller, action, http.StatusInternalServerError, httputil.CodeInternal, "validate modelAccess tables: internal error")
+					return false
+				}
+			}
+			if len(missing) > 0 {
+				h.fail(w, r, caller, action, http.StatusBadRequest, httputil.CodeInvalidRequest,
+					"modelAccess references missing model access tables: "+strings.Join(missing, ", "))
+				return false
+			}
+		}
+	}
 	// References are validated against the service projections when those
 	// stores are wired; main wires both TeamStore and Worker Store.
 	if raw, ok := spec["accessibleTeams"]; ok && !jsonNull(raw) {

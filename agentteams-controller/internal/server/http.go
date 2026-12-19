@@ -87,6 +87,9 @@ type ServerDeps struct {
 	// ServiceManagerCutover forwards public Manager CRUD/read endpoints to the
 	// service API. Off keeps the legacy CRD path.
 	ServiceManagerCutover bool
+	// ServiceWorkerReadCutover forwards Worker GET/list to the service read
+	// API. Off keeps the legacy CRD read path.
+	ServiceWorkerReadCutover bool
 	// TaskForge proxy (P0 foundation): /internal/v1/taskforge/* forwards to
 	// TaskForgeURL with Bearer TaskForgeToken (30s bound, 503 when disabled
 	// or unreachable). TaskForgeEnabled is derived at config load: URL set.
@@ -368,8 +371,18 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// ETag/304 applies only when the request selects the stable spec
 	// projection (fields=spec); volatile views (status / spec+status / the
 	// default all view) must never be cached (issue #1475 PR-3).
-	mux.Handle("GET /api/v1/workers", mw.RequireAuthz(authpkg.ActionList, "worker", nil)(specViewETag(http.HandlerFunc(rh.ListWorkers))))
-	mux.Handle("GET /api/v1/workers/{name}", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(http.HandlerFunc(rh.GetWorker)))
+	var workerReadProxy http.Handler
+	if deps.ServiceWorkerReadCutover {
+		workerReadProxy = newServiceResourceProxy(deps.ServiceURL)
+	}
+	workerRead := func(local http.HandlerFunc) http.Handler {
+		if workerReadProxy != nil {
+			return workerReadProxy
+		}
+		return local
+	}
+	mux.Handle("GET /api/v1/workers", mw.RequireAuthz(authpkg.ActionList, "worker", nil)(specViewETag(workerRead(rh.ListWorkers))))
+	mux.Handle("GET /api/v1/workers/{name}", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(workerRead(rh.GetWorker)))
 	mux.Handle("PUT /api/v1/workers/{name}", mw.RequireAuthz(authpkg.ActionUpdate, "worker", nameFn)(http.HandlerFunc(rh.UpdateWorker)))
 	mux.Handle("DELETE /api/v1/workers/{name}", mw.RequireAuthz(authpkg.ActionDelete, "worker", nameFn)(http.HandlerFunc(rh.DeleteWorker)))
 	// Deployment-level MCP catalog: shared registry (object storage) x

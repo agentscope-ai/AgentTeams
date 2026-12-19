@@ -29,7 +29,7 @@ const workerColumns = "name, worker_name, team_slug, model, model_provider, suba
 	"desired_state, approval_mode, llm_heartbeat_enabled, idle_timeout, " +
 	"observed_phase, observed_container_state, matrix_user_id, " +
 	"room_id, last_active_at, agent_status, running_task_count, last_run_at, " +
-	"last_finish_at, message, generation, spec_hash, version, created_at, " +
+	"last_finish_at, message, skill_warnings_json, generation, spec_hash, version, created_at, " +
 	"updated_at, deleted_at"
 
 // workerSpecColumns are the columns that carry Spec: everything
@@ -60,7 +60,7 @@ var workerSpecAssignments = func() string {
 	return strings.Join(cols, ", ")
 }()
 
-const workerInsertPlaceholders = "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?"
+const workerInsertPlaceholders = "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?"
 
 // workerInsertSQL inserts a full row. NULL is passed as nil for every
 // nullable column.
@@ -120,7 +120,7 @@ var updateWorkerSQLKeepGeneration = "UPDATE workers SET " + workerSpecAssignment
 // COALESCE keeps the stored value when the callback does not report a field
 // (nil): a partial status push must never silently clear matrix/room ids or
 // task counters. A genuine clear is not a R1 use case.
-const updateWorkerStatusSQL = "UPDATE workers SET observed_phase = COALESCE(?, observed_phase), observed_container_state = COALESCE(?, observed_container_state), matrix_user_id = COALESCE(?, matrix_user_id), room_id = COALESCE(?, room_id), message = COALESCE(?, message), last_active_at = COALESCE(?, last_active_at), agent_status = COALESCE(?, agent_status), running_task_count = COALESCE(?, running_task_count), last_run_at = COALESCE(?, last_run_at), last_finish_at = COALESCE(?, last_finish_at), updated_at = ? WHERE name = ? AND generation <= ? AND deleted_at IS NULL"
+const updateWorkerStatusSQL = "UPDATE workers SET observed_phase = COALESCE(?, observed_phase), observed_container_state = COALESCE(?, observed_container_state), matrix_user_id = COALESCE(?, matrix_user_id), room_id = COALESCE(?, room_id), message = COALESCE(?, message), skill_warnings_json = COALESCE(?, skill_warnings_json), last_active_at = COALESCE(?, last_active_at), agent_status = COALESCE(?, agent_status), running_task_count = COALESCE(?, running_task_count), last_run_at = COALESCE(?, last_run_at), last_finish_at = COALESCE(?, last_finish_at), updated_at = ? WHERE name = ? AND generation <= ? AND deleted_at IS NULL"
 
 const softDeleteWorkerSQL = "UPDATE workers SET deleted_at = ?, version = version + 1, updated_at = ? WHERE name = ? AND version = ?"
 
@@ -441,6 +441,7 @@ func (s *SQLStore) UpdateStatus(ctx context.Context, name string, o Observed, ge
 		nullableString(o.MatrixUserID),
 		nullableString(o.RoomID),
 		nullableString(o.Message),
+		skillWarningsArg(o.SkillWarnings),
 		nullableTime(o.LastActiveAt),
 		nullableString(o.AgentStatus),
 		nullableInt(o.RunningTaskCount),
@@ -623,6 +624,7 @@ func insertWorkerArgs(w *Worker) ([]any, error) {
 		nullableTime(w.LastRunAt),
 		nullableTime(w.LastFinishAt),
 		nullableString(w.Message),
+		skillWarningsArg(w.SkillWarnings),
 		w.Generation,
 		w.SpecHash,
 		w.Version,
@@ -726,6 +728,14 @@ func jsonArg(raw json.RawMessage) any {
 }
 
 // skillsArg encodes the skills array, or NULL when it is empty.
+func skillWarningsArg(v []string) any {
+	if len(v) == 0 {
+		return nil
+	}
+	b, _ := json.Marshal(v)
+	return b
+}
+
 func skillsArg(skills []string) (any, error) {
 	if len(skills) == 0 {
 		return nil, nil
@@ -807,6 +817,7 @@ func scanWorker(sc rowScanner) (*Worker, error) {
 		lastRunAt              sql.NullTime
 		lastFinishAt           sql.NullTime
 		message                sql.NullString
+		skillWarningsRaw       []byte
 
 		generation int64
 		specHash   string
@@ -866,6 +877,7 @@ func scanWorker(sc rowScanner) (*Worker, error) {
 		&lastRunAt,
 		&lastFinishAt,
 		&message,
+		&skillWarningsRaw,
 
 		&generation,
 		&specHash,
@@ -935,6 +947,9 @@ func scanWorker(sc rowScanner) (*Worker, error) {
 	w.LastRunAt = nullTimePtr(lastRunAt)
 	w.LastFinishAt = nullTimePtr(lastFinishAt)
 	w.Message = message.String
+	if len(skillWarningsRaw) > 0 {
+		_ = json.Unmarshal(skillWarningsRaw, &w.SkillWarnings)
+	}
 
 	w.Generation = generation
 	w.SpecHash = specHash

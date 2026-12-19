@@ -91,6 +91,7 @@ type Worker struct {
 	LastRunAt              *time.Time
 	LastFinishAt           *time.Time
 	Message                string
+	SkillWarnings          []string
 
 	Generation int64
 	SpecHash   string
@@ -202,11 +203,14 @@ func (w *Worker) Spec() Spec {
 // POST /internal/v1/workers/status. It never touches generation, spec_hash
 // or version.
 type Observed struct {
-	Phase            string
-	ContainerState   string
-	MatrixUserID     string
-	RoomID           string
-	Message          string
+	Phase          string
+	ContainerState string
+	MatrixUserID   string
+	RoomID         string
+	Message        string
+	// SkillWarnings is runtime-reported observed state (controller skill
+	// report); it is not part of the desired spec.
+	SkillWarnings    []string
 	LastActiveAt     *time.Time
 	AgentStatus      string
 	RunningTaskCount *int

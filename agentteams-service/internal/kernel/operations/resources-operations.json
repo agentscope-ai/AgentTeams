@@ -374,7 +374,7 @@
       "action": "list",
       "kind": "manager",
       "audit": false,
-      "description": "List managers (admin/manager only; raw CR projection)",
+      "description": "List managers (admin/manager only; response mirrors controller ManagerResponse)",
       "params": []
     },
     {

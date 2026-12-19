@@ -16,6 +16,8 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/gateway"
 )
 
+var usesMaxCompletionTokens = regexp.MustCompile(`^(gpt-[56]|o[134](-|$)|MiniMax-)`)
+
 // Probe a model connection independently of any Worker's model configuration.
 func (h *gatewayAssets) probeModel(parent context.Context, req gatewayAssetRequest) (any, error) {
 	var config struct {
@@ -123,7 +125,7 @@ func (h *gatewayAssets) probeModel(parent context.Context, req gatewayAssetReque
 			headers["api-key"] = config.Token
 		}
 		budget := "max_tokens"
-		if regexp.MustCompile(`^(gpt-[56]|o[134](-|$)|MiniMax-)`).MatchString(config.Model) {
+		if usesMaxCompletionTokens.MatchString(config.Model) {
 			budget = "max_completion_tokens"
 		}
 		payload[budget] = 256

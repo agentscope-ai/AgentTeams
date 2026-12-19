@@ -1,0 +1,80 @@
+# Voice navigation API
+
+All AgentTeams clients use `POST /api/v1/navigation/resolve` to turn a text command into a product action. The client handles speech recognition and sends the final transcript. The Controller matches it to the shared action catalog and validates the result. Each client maps the action to its own navigation and uses its own visible task and assistant data to resolve the target.
+
+See the [iOS navigation and search inventory](voice-navigation-coverage.md) for the current client coverage and example phrases.
+
+## Request
+
+Send JSON with the signed-in user's Matrix bearer token in `Authorization`.
+
+```json
+{
+  "text": "查看这个任务的产物",
+  "page": "task",
+  "hasCurrentTask": true
+}
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `text` | String, required | Final transcript or typed command. Limit it to 1–300 Unicode code points after trimming. |
+| `page` | String, required | Semantic location in the product. Use `assistants`, `teams`, `workbench`, `chat`, `team`, `task`, or `artifacts`. |
+| `hasCurrentTask` | Boolean, optional, defaults to `false` | The client can identify one current task. Keep that task's ID on the client and use it if the result includes `scope: "current_task"`. |
+
+## Response
+
+HTTP `200` returns one action. `action` is required. `target` and `scope` are optional strings and are omitted when they do not apply. Each of `target` and `scope` has at most 240 Unicode code points after trimming.
+
+```json
+{"action":"open_task_artifacts","scope":"current_task"}
+```
+
+```json
+{"action":"open_task","target":"发布任务"}
+```
+
+| `action` | Product behavior | Parameters |
+| --- | --- | --- |
+| `open_task_board` | Open the task board. | Omit `target` and `scope`. |
+| `open_task` | Open a task's details. | `target` is a task title or ID, or use `scope: "current_task"` with no `target`. |
+| `open_assistant` | Open a platform or team assistant conversation. | `target` is the assistant or team name. Omit `scope`. |
+| `open_artifacts` | Open the artifacts overview. | Omit `target` and `scope`. |
+| `open_task_artifacts` | Open one task's artifacts. | `target` is a task title or ID, or use `scope: "current_task"` with no `target`. |
+| `open_page` | Open a product page by its stable key. | `target` is one of the keys below. Omit `scope`. |
+| `open_team` | Open a team's detail page. | `target` is the team name. Omit `scope`. |
+| `open_team_chat` | Open a team's group conversation. | `target` is the team name. Omit `scope`. |
+| `open_room` | Open an accessible room, its members in context, or its files. | `target` names the room. Omit it only for the active chat. Optional `scope` is `context` or `files`. Open the room itself for activity, threads, read status and pending sends. |
+| `open_team_files` | Open the team's file area. | `target` is the team name. Omit `scope`. Folder requests open the corresponding file area. |
+| `open_subtask` | Open a unique child within the parent task or show its topology. | `target` is the child name or ID. Supply the parent name in `scope` or omit it when `hasCurrentTask` is true. |
+| `preview_file` | Open a unique file, leaving multiple matches in search results. | `target` is the filename. Supply the team name in `scope` for team files. Omit it for personal files. |
+| `open_task_chat`, `open_task_source` | Open the collaboration room or the original request. | Same parameters as `open_task`. Use the explicit room relationship. If the original message is unavailable, open its source room. If the requested room is unavailable, open the task. |
+| `filter_tasks` | Filter the task board. | Use `scope` of `active`, `blocked`, or `review` without a target. For `assignee` supply the owner name in `target`. Review means all visible submitted tasks. |
+| `search_room`, `search_team_files` | Search a named conversation or team file area. | `scope` is the room or team name. `target` is the search text. Resolve the scope before searching and keep results inside it. |
+| `open_task_view` | Open a tab within a task's details. | `scope` is `overview`, `topology`, or `events`. Use `target` for a named task or omit it when `hasCurrentTask` is true. |
+| `search` | Open and populate the client's search UI. | `target` is the search text. `scope` is `tasks`, `files` for personal files, or `current_chat` for messages in the active conversation. |
+| `clarify_task` | Ask which task the user wants. | Omit `target` and `scope`. |
+| `clarify_assistant` | Ask which assistant or team the user wants. | Omit `target` and `scope`. |
+| `unsupported` | The command does not match the Controller's action catalog. | Omit `target` and `scope`. |
+
+`current_task` requires `hasCurrentTask: true`. If a command refers to the current task without one in context, the Controller returns `clarify_task`.
+
+| `open_page.target` | Product destination |
+| --- | --- |
+| `assistants`, `teams`, `workbench` | The three primary areas |
+| `files`, `account`, `archived_tasks` | Personal files, account and connections, archived task rooms |
+| `inbox`, `approvals`, `reminders`, `mentions` | Pending items and reminders, pending approvals, reminders, mentions |
+| `questions`, `expiring` | Pending questions and approvals with deadlines ordered earliest first, within synchronized messages |
+| `unread`, `failed_messages` | Conversations with unread notifications or locally failed sends |
+| `chat_tasks`, `chat_files`, `chat_context` | Tasks, files, and context of the active conversation |
+
+For example, `{"action":"search","target":"发布","scope":"tasks"}` opens task search with the keyword populated. The client leaves the results open for the user to choose.
+
+For request failures, the response contains a `message`. `400` means invalid input, `401` means a signed-in Human identity is required, `429` means the upstream model is rate-limited, `502` means a model request or result failed, `503` means the model service is unavailable, and `504` means the model request timed out.
+
+## Client compatibility
+
+- Decode `action` as a string and dispatch through a local handler. If the client has no handler for a returned action, keep the current page and show “当前版本暂不支持该项能力” or its localization. `unsupported` is a separate Controller result and means it could not match the command to its catalog.
+- Resolve task and assistant references using data visible to the current user. For multiple matches, let the user choose. For a missing target, keep the current page and explain how to identify it. Use the normal resource APIs and access checks when opening the result.
+- Keep action names tied to product functions. For example, `open_task_board` can select a tab on mobile and a sidebar item on desktop. A layout change updates only that client's handler.
+- Add product capabilities by adding action names to the shared catalog. Document the parameters, register the action in the [Controller resolver and validation](../../agentteams-controller/internal/server/voice_navigation.go), and add a handler to each client when it supports the feature. Preserve the meaning and parameter types of existing actions. Clients use the same request and response fields as the catalog grows.

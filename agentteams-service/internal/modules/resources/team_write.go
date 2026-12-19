@@ -254,7 +254,8 @@ func (s *SQLStore) UpdateTeamNative(ctx context.Context, slug string, spec json.
 		if err := tx.QueryRowContext(ctx, "SELECT team_json FROM team_projections WHERE team_uid = ?", uid).Scan(&existing); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("read team projection %q: %w", slug, err)
 		}
-		doc, phaseRaw, err := teamDocumentWithSpec(existing, slug, generation, uid, spec)
+		var phaseRaw []byte
+		doc, phaseRaw, err = teamDocumentWithSpec(existing, slug, generation, uid, spec)
 		if err != nil {
 			return err
 		}
@@ -314,6 +315,9 @@ func (s *SQLStore) DeleteTeamNative(ctx context.Context, slug string) error {
 			"INSERT INTO team_deletions (team_uid, deleted_at, reason) VALUES (?, ?, 'service') "+
 				"ON DUPLICATE KEY UPDATE deleted_at = VALUES(deleted_at), reason = VALUES(reason)", uid, now); err != nil {
 			return fmt.Errorf("tombstone team %q: %w", slug, err)
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM worker_memberships WHERE team_uid = ?", uid); err != nil {
+			return fmt.Errorf("clear memberships for %q: %w", slug, err)
 		}
 		generation := now.UnixNano()
 		payload := teamProvisionPayload{Name: slug, Generation: generation, Incarnation: uid}

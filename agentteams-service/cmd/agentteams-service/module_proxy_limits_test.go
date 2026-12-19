@@ -121,3 +121,30 @@ func TestResourceImportBodyExempt(t *testing.T) {
 		}
 	}
 }
+func TestMFGraphProxyDefaultsEnableLargeUploadRoutes(t *testing.T) {
+	var limits supervisor.ProxyLimits
+	applyMFGraphProxyDefaults(&limits)
+	for _, prefix := range []string{"/internal/v1/mfgraph/objects/", "/internal/v1/mfgraph/uploads/"} {
+		if limits.RouteMaxBody[prefix] != 1<<30 {
+			t.Fatalf("route body %s = %d", prefix, limits.RouteMaxBody[prefix])
+		}
+		if limits.RouteTimeout[prefix] != 600*time.Second {
+			t.Fatalf("route timeout %s = %v", prefix, limits.RouteTimeout[prefix])
+		}
+	}
+	if !moduleProxyBodyExempt(limits, []string{"/internal/v1/mfgraph/"}, "/internal/v1/mfgraph/objects/ws1") {
+		t.Fatal("default MFGraph object route was not exempt from the 1 MiB HTTP guard")
+	}
+	if moduleProxyBodyExempt(limits, []string{"/internal/v1/mfgraph/"}, "/internal/v1/mfgraph/workspaces") {
+		t.Fatal("default MFGraph workspace route must stay under the general HTTP guard")
+	}
+	overridden := supervisor.ProxyLimits{
+		RouteMaxBody: map[string]int64{"/internal/v1/mfgraph/objects/": 4 << 20},
+		RouteTimeout: map[string]time.Duration{"/internal/v1/mfgraph/objects/": 30 * time.Second},
+	}
+	applyMFGraphProxyDefaults(&overridden)
+	if overridden.RouteMaxBody["/internal/v1/mfgraph/objects/"] != 4<<20 ||
+		overridden.RouteTimeout["/internal/v1/mfgraph/objects/"] != 30*time.Second {
+		t.Fatal("explicit MFGraph proxy limits must win")
+	}
+}

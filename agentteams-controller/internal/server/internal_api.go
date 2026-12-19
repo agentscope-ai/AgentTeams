@@ -119,6 +119,7 @@ func registerInternalRoutes(mux *http.ServeMux, deps ServerDeps, project *Projec
 		mux.Handle("POST /internal/v1/token-review", api.guard(http.HandlerFunc(api.tokenReview)))
 		mux.Handle("POST /internal/v1/workers/{name}/provision", api.guard(http.HandlerFunc(api.provision)))
 		mux.Handle("POST /internal/v1/workers/{name}/deprovision", api.guard(http.HandlerFunc(api.deprovision)))
+		mux.Handle("POST /internal/v1/managers/{name}/provision", api.guard(http.HandlerFunc(api.managerProvision)))
 		mux.Handle("POST /internal/v1/managers/{name}/deprovision", api.guard(http.HandlerFunc(api.managerDeprovision)))
 		mux.Handle("GET /internal/v1/workers/{name}/execution", api.guard(http.HandlerFunc(api.execution)))
 		// TaskForge pass-through (P0 foundation): the whole subtree rides the
@@ -386,6 +387,99 @@ func (a *internalAPI) deprovision(w http.ResponseWriter, r *http.Request) {
 	if err := a.client.Delete(ctx, &worker); err != nil && !apierrors.IsNotFound(err) {
 		writeK8sError(w, "deprovision worker: delete", err)
 		return
+	}
+	httputil.WriteJSON(w, http.StatusOK, map[string]any{})
+}
+
+// managerProvision upserts the Manager projection from a service-owned spec.
+// The same (incarnation, generation) guard as workers keeps outbox
+// redelivery idempotent and blocks stale updates.
+func (a *internalAPI) managerProvision(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if name == "" {
+		httputil.WriteError(w, http.StatusBadRequest, "manager name is required")
+		return
+	}
+	var body struct {
+		Name        string          `json:"name"`
+		Generation  int64           `json:"generation"`
+		Incarnation string          `json:"incarnation"`
+		Spec        json.RawMessage `json:"spec"`
+	}
+	if !decodeInternal(w, r, &body) {
+		return
+	}
+	if body.Name != "" && body.Name != name {
+		httputil.WriteError(w, http.StatusBadRequest, "name in body does not match the path")
+		return
+	}
+	if body.Generation <= 0 {
+		httputil.WriteError(w, http.StatusBadRequest, "generation must be positive")
+		return
+	}
+	if len(body.Spec) == 0 {
+		httputil.WriteError(w, http.StatusBadRequest, "spec is required")
+		return
+	}
+	var spec v1beta1.ManagerSpec
+	if err := json.Unmarshal(body.Spec, &spec); err != nil {
+		httputil.WriteError(w, http.StatusBadRequest, "invalid spec: "+err.Error())
+		return
+	}
+	if strings.TrimSpace(spec.Model) == "" {
+		httputil.WriteError(w, http.StatusBadRequest, "model is required")
+		return
+	}
+	if !validApprovalMode(spec.ApprovalMode) {
+		httputil.WriteError(w, http.StatusBadRequest, "approvalMode must be ask or allow")
+		return
+	}
+	if err := validateMCPApprovals(spec.McpServers); err != nil {
+		httputil.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx := r.Context()
+	key := types.NamespacedName{Namespace: a.namespace, Name: name}
+	var existing v1beta1.Manager
+	err := a.client.Get(ctx, key, &existing)
+	switch {
+	case apierrors.IsNotFound(err):
+		manager := &v1beta1.Manager{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      name,
+				Namespace: a.namespace,
+				Annotations: map[string]string{
+					provisionGenerationAnnotation:  strconv.FormatInt(body.Generation, 10),
+					provisionIncarnationAnnotation: body.Incarnation,
+				},
+			},
+			Spec: spec,
+		}
+		a.stamp(&manager.ObjectMeta)
+		if err := a.client.Create(ctx, manager); err != nil {
+			writeK8sError(w, "provision manager", err)
+			return
+		}
+	case err != nil:
+		writeK8sError(w, "provision manager: get", err)
+		return
+	default:
+		applied := appliedProvision(existing.Annotations)
+		if applied.incarnation == body.Incarnation && applied.generation >= body.Generation {
+			httputil.WriteJSON(w, http.StatusOK, map[string]any{})
+			return
+		}
+		existing.Spec = spec
+		if existing.Annotations == nil {
+			existing.Annotations = map[string]string{}
+		}
+		existing.Annotations[provisionGenerationAnnotation] = strconv.FormatInt(body.Generation, 10)
+		existing.Annotations[provisionIncarnationAnnotation] = body.Incarnation
+		a.stamp(&existing.ObjectMeta)
+		if err := a.client.Update(ctx, &existing); err != nil {
+			writeK8sError(w, "provision manager: update", err)
+			return
+		}
 	}
 	httputil.WriteJSON(w, http.StatusOK, map[string]any{})
 }

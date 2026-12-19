@@ -20,7 +20,8 @@ type ManagerImportResult struct {
 
 type managerDocument struct {
 	Metadata struct {
-		Name string `json:"name"`
+		Name        string            `json:"name"`
+		Annotations map[string]string `json:"annotations,omitempty"`
 	} `json:"metadata"`
 	Spec struct {
 		ApprovalMode  string            `json:"approvalMode,omitempty"`
@@ -120,6 +121,17 @@ func (s *SQLStore) importManager(ctx context.Context, raw json.RawMessage, now t
 			if deleted.Valid && !restoreDeleted {
 				outcome = managerUnchanged
 				return nil
+			}
+			if !restoreDeleted {
+				existingGen, existingInc := managerGeneration(existing)
+				incomingGen, incomingInc := managerGeneration(raw)
+				// A controller projection without a generation (or an older
+				// generation) must not overwrite a service-owned Manager row.
+				if existingGen > 0 && (incomingGen < existingGen ||
+					incomingGen == existingGen && incomingInc != "" && existingInc != "" && incomingInc != existingInc) {
+					outcome = managerUnchanged
+					return nil
+				}
 			}
 			if jsonEqual(existing, raw) && !deleted.Valid {
 				outcome = managerUnchanged

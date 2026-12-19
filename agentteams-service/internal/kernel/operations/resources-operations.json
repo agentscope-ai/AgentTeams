@@ -374,7 +374,7 @@
       "action": "create",
       "kind": "manager",
       "audit": true,
-      "description": "Create a manager (proxied to the controller)",
+      "description": "Create a manager (service-native row + controller provision outbox)",
       "params": [
         {
           "name": "name",
@@ -416,7 +416,7 @@
       "action": "update",
       "kind": "manager",
       "audit": true,
-      "description": "Update a manager (proxied to the controller)",
+      "description": "Update a manager (service-native row + controller provision outbox)",
       "params": [
         {
           "name": "name",

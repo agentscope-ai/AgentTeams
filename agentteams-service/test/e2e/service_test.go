@@ -335,9 +335,21 @@ func TestServiceBinaryEndToEnd(t *testing.T) {
 		t.Fatalf("teams get missing = %d %s", code, body)
 	}
 
+	// Team creation validates the admin Human and workerMembers. Seed the
+	// Human through the same write-through path the later human assertions
+	// exercise, then remove it after the team is deleted.
+	req, _ = http.NewRequest(http.MethodPost, base+"/api/v1/humans", strings.NewReader(`{"name":"e2e-human","displayName":"E2E Human","permissionLevel":2}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer public-token")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("human seed for team = %v %v", resp, err)
+	}
+	resp.Body.Close()
+
 	// R2-5a write-through: POST/PUT/DELETE proxy to the controller, then
 	// mirror the response into res.teams so the reads agree.
-	req, _ = http.NewRequest(http.MethodPost, base+"/api/v1/teams", strings.NewReader(`{"name":"e2e-team","teamName":"E2E Team"}`))
+	req, _ = http.NewRequest(http.MethodPost, base+"/api/v1/teams", strings.NewReader(`{"name":"e2e-team","teamName":"E2E Team","admin":{"name":"e2e-human"},"workerMembers":[{"name":"e2e-w1","role":"worker"}]}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer public-token")
 	resp, err = http.DefaultClient.Do(req)
@@ -365,6 +377,15 @@ func TestServiceBinaryEndToEnd(t *testing.T) {
 	if code != http.StatusNotFound {
 		t.Fatalf("team get after delete = %d, want 404", code)
 	}
+
+	// Remove the seed Human before the empty-projection checks below.
+	req, _ = http.NewRequest(http.MethodDelete, base+"/api/v1/humans/e2e-human", nil)
+	req.Header.Set("Authorization", "Bearer public-token")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("human cleanup after team = %v %v", resp, err)
+	}
+	resp.Body.Close()
 
 	// R2-4d Human read routes (empty projection in this test).
 	code, body = get(t, base+"/api/v1/humans", "public-token")

@@ -88,6 +88,13 @@ func (s *SQLStore) importHuman(ctx context.Context, raw json.RawMessage, now tim
 			if annotated != "" && annotated != uid {
 				return fmt.Errorf("annotation %s=%q conflicts with stored human_uid %q", HumanIDAnnotation, annotated, uid)
 			}
+			if existingGen, _ := humanGeneration(existing); existingGen > 0 {
+				incomingGen, _ := humanGeneration(raw)
+				if incomingGen == 0 || incomingGen < existingGen {
+					outcome = humanUnchanged
+					return nil
+				}
+			}
 			if _, err := tx.ExecContext(ctx, "DELETE FROM human_deletions WHERE human_uid = ?", uid); err != nil {
 				return fmt.Errorf("clear human tombstone %q: %w", username, err)
 			}

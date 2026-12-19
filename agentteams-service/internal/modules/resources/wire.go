@@ -44,6 +44,15 @@ func (h *Handler) GetManagerHTTP() http.HandlerFunc { return h.getManager }
 // tombstone + manager deprovision outbox).
 func (h *Handler) DeleteManagersHTTP() http.HandlerFunc { return h.deleteManager }
 
+// CreateHumanHTTP serves POST /api/v1/humans through the native write path.
+func (h *Handler) CreateHumanHTTP() http.HandlerFunc { return h.createHuman }
+
+// UpdateHumanHTTP serves PUT /api/v1/humans/{name} through the native write path.
+func (h *Handler) UpdateHumanHTTP() http.HandlerFunc { return h.updateHuman }
+
+// DeleteHumanHTTP serves DELETE /api/v1/humans/{name} through the native write path.
+func (h *Handler) DeleteHumanHTTP() http.HandlerFunc { return h.deleteHuman }
+
 // CreateManagerHTTP serves POST /api/v1/managers through the native write
 // path (service row + manager_provision outbox).
 func (h *Handler) CreateManagerHTTP() http.HandlerFunc { return h.createManager }

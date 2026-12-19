@@ -19,8 +19,10 @@ and the `channels.json` format.
   (docker) deployments support install; **Kubernetes deployments return 503**
   for the install routes.
 * Outbound network access to `raw.githubusercontent.com` (GitHub) or
-  `raw.gitcode.com` (GitCode) is required — those are the only two hosts the
-  controller will fetch the index and artifacts from.
+  `raw.gitcode.com` (GitCode) is required for the index path — those are the
+  only two hosts the controller will fetch the index and artifacts from.
+  Air-gapped deployments can use the local artifact source described below
+  (`source: "local"` + `AGENTTEAMS_PLUGIN_ARTIFACT_DIR`).
 * Working directory of a target QwenPaw worker must be writable by the worker
   process; installed plugins land under `<working-dir>/plugins/<plugin-id>`.
 
@@ -172,7 +174,8 @@ Shared request body:
 
 `version` and `artifact` are optional (index `latest` / first `.zip` apply).
 `sha256` is optional; when present it must match the index — a mismatch is
-rejected with `409`.
+rejected with `409`. `pluginId` is optional for offline `source: "local"`
+requests (see below); online installs take it from the index.
 
 Responses:
 
@@ -200,6 +203,73 @@ Behaviour:
 * Manager plane: only a QwenPaw manager is installable; other runtimes return
   `400`.
 * `runner` modules return `400` on these routes.
+
+## Offline / air-gapped installs (`source: "local"`)
+
+> Available on builds that include this change; the v1.2.9 release predates
+> it. On an older deployment, the available offline path is QwenPaw's own
+> `POST /api/plugins/upload?force=true` (zip), with the durability caveat
+> below.
+
+The install routes can read an artifact from one deployment-level directory
+instead of the public Millforge hosts:
+
+1. Set `AGENTTEAMS_PLUGIN_ARTIFACT_DIR` in the controller environment and make
+   the directory readable by the controller process (for example, bind-mount
+   it into the controller container in embedded mode; install routes remain
+   embedded-only). This is one global setting — requests cannot choose a path
+   or URL.
+2. Drop the release zip at `<root>/<module>/<version>/<artifact>`, using the
+   module, version and artifact names from the channel index. For the bridge:
+
+   ```text
+   <root>/qwenpaw-qwencode-bridge/0.4.0/qwenpaw-qwencode-bridge-0.4.0.zip
+   ```
+
+3. Install with `source` = `"local"` and no `repo`/`ref`/`channel`:
+
+   ```bash
+   curl -s -X POST "http://<controller>/api/v1/workers/worker-a/plugins/install" \
+     -H 'Content-Type: application/json' \
+     -d '{"module":"qwenpaw-qwencode-bridge",
+          "pluginId":"qwen-code-bridge",
+          "source":"local","version":"0.4.0",
+          "artifact":"qwenpaw-qwencode-bridge-0.4.0.zip",
+          "sha256":"<sha256 of the zip>"}'
+   ```
+
+Local requests:
+
+* require `version`. `artifact` defaults to
+  `<module>-qwenpaw-<version>.zip`, so pass it explicitly when the file uses
+  the index name (as in the bridge example).
+* accept an optional `pluginId` for plugin/bundle modules whose installed
+  QwenPaw id differs from the module key — the bridge is
+  `qwenpaw-qwencode-bridge` → `qwen-code-bridge`. Omitted = module name. The
+  zip's single `plugin.json` id/version must match the requested
+  `pluginId`/`version`; otherwise the install fails with `502` before any
+  upload. Requests without `pluginId` keep the previous module-as-id behavior.
+* keep the online validation: `.zip` only, one bounded `plugin.json`, 64 MiB
+  cap, path traversal rejected, optional `sha256` verified. The controller
+  only reads inside the configured artifact directory.
+* use the same verified worker upload/hot-load path as an online module
+  install.
+
+Durability: QwenPaw installs the plugin at
+`<worker-home>/.qwenpaw/plugins/<plugin-id>`. That directory is part of the
+worker-home object-storage sync, so the install survives container
+restart/recreate. The worker image's bundled copy is a baseline: worker builds
+with version-aware builtin sync preserve an installed plugin whose manifest
+version is newer than the image copy, repair older/incomplete copies from the
+image, and refresh a same-version copy whose content differs from the image.
+Older worker images re-copy the image plugin on startup and runtime-config
+apply, which would revert the update; upgrade the worker image once before
+relying on offline hot updates.
+
+QwenPaw's own `POST /api/plugins/upload?force=true` (zip only) is the same
+endpoint the controller calls. It is per worker and is not proxied by the
+AgentTeams controller; use it only when the operator has direct access to the
+worker and the controller local source is unavailable.
 
 ## Reading installed module state
 
@@ -238,6 +308,9 @@ curl -s "http://<controller>/api/v1/workers/worker-a/plugins" \
 | `502 millforge index: upstream unavailable` | Raw host unreachable / index path wrong | Verify `repo`/`ref`/`channel` and network access |
 | `400 bundle modules require an adapter artifact with a distinct pluginId` | `kind: bundle` entry without `pluginId` | Fix the publisher’s `channels.json` |
 | `400 runner modules are not installed as qwenpaw plugins` | Tried to install `looprunner` | Runners have their own deployment path |
+| `400 local source requires AGENTTEAMS_PLUGIN_ARTIFACT_DIR` | `source: "local"` on a controller without the offline source configured | Set the env var and mount the artifact directory |
+| `404 artifact not found in local artifact dir` | Wrong `<module>/<version>/<artifact>` path | Check the file under `$AGENTTEAMS_PLUGIN_ARTIFACT_DIR` |
+| `502` with plugin identity/version mismatch | `pluginId`/`version` does not match the zip's `plugin.json` | For the bridge pass `pluginId: "qwen-code-bridge"`; pass an explicit `version` |
 | `503` | Kubernetes mode | Rebuild the image instead |
 
 ## Authentication & authorization

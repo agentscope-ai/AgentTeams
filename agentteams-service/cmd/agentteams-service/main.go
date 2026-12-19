@@ -1181,6 +1181,15 @@ func (u memoryExportUploader) DeleteObject(ctx context.Context, key string) erro
 //	        AGENTTEAMS_SERVICE_KNOWLEDGE_S3_BUCKET (default agentteams-storage)
 //	        AGENTTEAMS_SERVICE_KNOWLEDGE_S3_REGION  (default us-east-1)
 //	        AGENTTEAMS_SERVICE_KNOWLEDGE_STORAGE_PREFIX (default "")
+//	    Agent graph authority (optional; absent = existing S3 wikilink
+//	    extraction for every agent scope):
+//	        AGENTTEAMS_SERVICE_KNOWLEDGE_REME_GRAPH_URL_TEMPLATE
+//	            must contain {owner}; may contain {agent_id}
+//	            e.g. http://worker-{owner}:8088/api/agents/{agent_id}/memory/graph
+//	        AGENTTEAMS_SERVICE_KNOWLEDGE_REME_GRAPH_METHOD (GET default; POST for ReMe HTTP /graph_snapshot)
+//	        AGENTTEAMS_SERVICE_KNOWLEDGE_REME_GRAPH_AGENT_ID (default "default")
+//	        AGENTTEAMS_SERVICE_KNOWLEDGE_REME_GRAPH_BEARER_TOKEN (optional)
+//	        AGENTTEAMS_SERVICE_KNOWLEDGE_REME_GRAPH_TIMEOUT (default 5s)
 //	    The PowerContext probe is enabled when the in-process PowerContext
 //	    proxy is mounted (PowerContextProxyEnabled=true) and talks to the
 //	    service own /internal/v1/mem artifact routes with the internal
@@ -1245,6 +1254,30 @@ func knowledgeDBSourceFromEnv(lg *slog.Logger, cfg *config.Config, opsPool *sql.
 	} else {
 		lg.Warn("knowledge object store not configured; agent scopes stay empty", "hint", "set AGENTTEAMS_SERVICE_KNOWLEDGE_S3_ENDPOINT/_ACCESS_KEY")
 	}
+	if template := strings.TrimSpace(os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_REME_GRAPH_URL_TEMPLATE")); template != "" {
+		timeout := 5 * time.Second
+		if raw := strings.TrimSpace(os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_REME_GRAPH_TIMEOUT")); raw != "" {
+			parsed, err := time.ParseDuration(raw)
+			if err != nil || parsed <= 0 {
+				lg.Warn("invalid knowledge reme graph timeout; using default 5s", "value", raw)
+			} else {
+				timeout = parsed
+			}
+		}
+		graphClient, err := knowledge.NewHTTPGraphSnapshotClient(knowledge.HTTPGraphSnapshotConfig{
+			URLTemplate: template,
+			Method:      os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_REME_GRAPH_METHOD"),
+			AgentID:     os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_REME_GRAPH_AGENT_ID"),
+			BearerToken: os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_REME_GRAPH_BEARER_TOKEN"),
+			Timeout:     timeout,
+		})
+		if err != nil {
+			lg.Warn("knowledge reme graph snapshot client not usable; agent graph falls back to S3 wikilinks", "err", err)
+		} else {
+			ix.Graph = graphClient
+			lg.Info("knowledge reme graph snapshot enabled for agent scopes")
+		}
+	}
 	if cfg != nil && cfg.PowerContextProxyEnabled && cfg.InternalToken != "" {
 		base, err := gateway.LoopbackBaseURL(cfg.ListenAddr, "/internal/v1/mem")
 		if err != nil {
@@ -1253,7 +1286,7 @@ func knowledgeDBSourceFromEnv(lg *slog.Logger, cfg *config.Config, opsPool *sql.
 			ix.PC = knowledge.NewHTTPPCProbe(base, cfg.InternalToken)
 		}
 	}
-	lg.Info("knowledge DB projection source enabled", "object_storage", ix.Objects != nil, "pc_probe", ix.PC != nil)
+	lg.Info("knowledge DB projection source enabled", "object_storage", ix.Objects != nil, "pc_probe", ix.PC != nil, "reme_graph", ix.Graph != nil)
 	return knowledge.NewDBSource(opsPool, ix, lg.With("component", "knowledge"))
 }
 

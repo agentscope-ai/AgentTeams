@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
@@ -151,7 +153,14 @@ func (h *ResourceHandler) ChangeOwnPassword(w http.ResponseWriter, r *http.Reque
 	}
 	token := strings.TrimPrefix(authHeader, "Bearer ")
 	if err := h.passwordResetter.ChangeUserPassword(ctx, token, human.Spec.EffectiveUsername(human.Name), input.CurrentPassword, input.NewPassword); err != nil {
-		if errors.Is(err, credentials.ErrInvalidAdminPassword) {
+		var rateErr *credentials.RateLimitError
+		if errors.As(err, &rateErr) {
+			if rateErr.RetryAfter > 0 {
+				seconds := int((rateErr.RetryAfter + time.Second - 1) / time.Second)
+				w.Header().Set("Retry-After", strconv.Itoa(seconds))
+			}
+			httputil.WriteError(w, http.StatusTooManyRequests, "聊天服务暂时限流，请稍后重试")
+		} else if errors.Is(err, credentials.ErrInvalidAdminPassword) {
 			httputil.WriteError(w, http.StatusForbidden, "当前密码不正确")
 		} else {
 			httputil.WriteError(w, http.StatusBadGateway, "聊天服务未能确认密码修改")

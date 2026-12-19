@@ -1,14 +1,22 @@
 package main
 
-// Host-side MFGraph M1.0a integration test (-) against the real module
-// binary and a MySQL/seekdb instance. It is skipped unless both env vars are
-// set (host CI without the release artifact and database stays green):
+// Host-side MFGraph M1.0a integration test against the real module binary and
+// a MySQL/seekdb instance. It is skipped unless both env vars are set (host
+// CI without the release artifact and database stays green); with
+// MFGRAPH_IT_REQUIRE=1 it fails instead of skipping, so CI cannot report a
+// green run that never executed the test:
 //
-//	MFGRAPH_IT_RELEASE_DIR=/release //	MFGRAPH_IT_DB_DSN='root:@tcp(d41-it-seekdb:2881)/?parseTime=true' //	go test -run TestMFGraphHostIntegration -v ./cmd/agentteams-service/
+//	MFGRAPH_IT_RELEASE_DIR=/release \
+//	MFGRAPH_IT_DB_DSN='root:@tcp(d41-it-seekdb:2881)/?parseTime=true' \
+//	go test -run TestMFGraphHostIntegration -v ./cmd/agentteams-service/
 //
 // /release must contain unpack/ + sha256sums.txt + BUILDINFO.txt + the
 // linux-amd64 tar.zst of any module release. Every schema this test
 // creates is dropped again (isolated per-run names).
+//
+// The host proxy uses the module contract's upload limits (1 GiB, 600s), and
+// the test uploads and reads a file larger than the historical 8 MiB proxy
+// cap, exercising content extents through the host.
 
 import (
 	"bytes"
@@ -147,7 +155,17 @@ func copyAll(t *testing.T, src, dst string) {
 func TestMFGraphHostIntegration(t *testing.T) {
 	release := os.Getenv("MFGRAPH_IT_RELEASE_DIR")
 	baseDSN := os.Getenv("MFGRAPH_IT_DB_DSN")
-	if release == "" || baseDSN == "" {
+	var missing []string
+	if release == "" {
+		missing = append(missing, "MFGRAPH_IT_RELEASE_DIR")
+	}
+	if baseDSN == "" {
+		missing = append(missing, "MFGRAPH_IT_DB_DSN")
+	}
+	if len(missing) > 0 {
+		if os.Getenv("MFGRAPH_IT_REQUIRE") == "1" {
+			t.Fatalf("MFGRAPH_IT_REQUIRE=1 but missing %s", strings.Join(missing, ", "))
+		}
 		t.Skip("set MFGRAPH_IT_RELEASE_DIR and MFGRAPH_IT_DB_DSN for the host integration test")
 	}
 	ctx := context.Background()
@@ -342,8 +360,18 @@ func TestMFGraphHostIntegration(t *testing.T) {
 	})
 
 	// ---- : internal proxy through bearer + verified-claims guards ----
+	limits := supervisor.ProxyLimits{
+		RouteMaxBody: map[string]int64{
+			"/internal/v1/mfgraph/objects/": 1 << 30,
+			"/internal/v1/mfgraph/uploads/": 1 << 30,
+		},
+		RouteTimeout: map[string]time.Duration{
+			"/internal/v1/mfgraph/objects/": 600 * time.Second,
+			"/internal/v1/mfgraph/uploads/": 600 * time.Second,
+		},
+	}
 	mux := http.NewServeMux()
-	mountMFGraphInternal(mux, rt, supervisor.ProxyLimits{})
+	mountMFGraphInternal(mux, rt, limits)
 	verifier := &task.ClaimsVerifier{Audience: "agentteams-service", Secret: proxyClaimsSecret}
 	srv := httptest.NewServer(task.BearerGuard(proxyInternalToken, verifier.Middleware(mux)))
 	t.Cleanup(srv.Close)
@@ -388,8 +416,29 @@ func TestMFGraphHostIntegration(t *testing.T) {
 	if upOut.Hash != "sha256:"+hex.EncodeToString(wantSum[:]) {
 		t.Fatalf("W4 upload hash = %q", upOut.Hash)
 	}
+	// Exceed both AT's historical 8 MiB proxy body cap and MFGraph's 1 MiB
+	// small-file threshold: this exercises the required 1 GiB/600s upload
+	// limit and the content-extent layout through the host proxy.
+	largePayload := make([]byte, 9<<20)
+	for i := range largePayload {
+		largePayload[i] = byte(i % 251)
+	}
+	largeUpReq := signedClaimsRequestFor(t, http.MethodPut, srv.URL+"/internal/v1/mfgraph/objects/"+wsOut.WorkspaceID, bytes.NewReader(largePayload), project)
+	largeUpReq.Header.Set("Content-Type", "application/octet-stream")
+	code, body = doRequest(t, largeUpReq)
+	if code != http.StatusCreated && code != http.StatusOK {
+		t.Fatalf("W4 large upload = %d %s", code, body)
+	}
+	var largeUpOut struct {
+		Hash string `json:"hash"`
+	}
+	_ = json.Unmarshal(body, &largeUpOut)
+	largeSum := sha256.Sum256(largePayload)
+	if largeUpOut.Hash != "sha256:"+hex.EncodeToString(largeSum[:]) {
+		t.Fatalf("W4 large upload hash = %q", largeUpOut.Hash)
+	}
 	// commit
-	commitBody := fmt.Sprintf(`{"branch_id":%q,"expected_generation":1,"message":"host-it","changes":[{"path":"f.txt","hash":%q}]}`, wsOut.MainBranchID, upOut.Hash)
+	commitBody := fmt.Sprintf(`{"branch_id":%q,"expected_generation":1,"message":"host-it","changes":[{"path":"f.txt","hash":%q},{"path":"large.bin","hash":%q}]}`, wsOut.MainBranchID, upOut.Hash, largeUpOut.Hash)
 	commitReq := signedClaimsRequestFor(t, http.MethodPost, srv.URL+"/internal/v1/mfgraph/workspaces/"+wsOut.WorkspaceID+"/commits", strings.NewReader(commitBody), project)
 	commitReq.Header.Set("Content-Type", "application/json")
 	code, body = doRequest(t, commitReq)
@@ -405,12 +454,16 @@ func TestMFGraphHostIntegration(t *testing.T) {
 	}
 	// tree + download
 	code, body = doRequest(t, signedClaimsRequestFor(t, http.MethodGet, srv.URL+"/internal/v1/mfgraph/snapshots/"+commitOut.SnapshotID+"/tree", nil, project))
-	if code != http.StatusOK || !strings.Contains(string(body), "f.txt") {
+	if code != http.StatusOK || !strings.Contains(string(body), "f.txt") || !strings.Contains(string(body), "large.bin") {
 		t.Fatalf("W4 tree = %d %s", code, body)
 	}
 	code, body = doRequest(t, signedClaimsRequestFor(t, http.MethodGet, srv.URL+"/internal/v1/mfgraph/snapshots/"+commitOut.SnapshotID+"/file?path=f.txt", nil, project))
 	if code != http.StatusOK || string(body) != string(payload) {
 		t.Fatalf("W4 download = %d %q", code, body)
+	}
+	code, body = doRequest(t, signedClaimsRequestFor(t, http.MethodGet, srv.URL+"/internal/v1/mfgraph/snapshots/"+commitOut.SnapshotID+"/file?path=large.bin", nil, project))
+	if code != http.StatusOK || !bytes.Equal(body, largePayload) {
+		t.Fatalf("W4 large download = %d (%d bytes, want %d)", code, len(body), len(largePayload))
 	}
 	// Second commit + restore complete the M1.0a event sequence (the module
 	// emits workspace_created, branch_created, 2x commit_created,
@@ -455,7 +508,7 @@ func TestMFGraphHostIntegration(t *testing.T) {
 	if code != http.StatusNotFound {
 		t.Fatalf("W4 /projects = %d, want 404", code)
 	}
-	t.Logf("W4 PASS: 401(no token)/401(no claims); workspace=%s snapshot=%s upload+download sha256 ok; cross-project 404; /api/v1 404", wsOut.WorkspaceID, commitOut.SnapshotID)
+	t.Logf("W4 PASS: 401(no token)/401(no claims); workspace=%s snapshot=%s upload+download sha256 ok (incl. %d MiB extents upload/read); cross-project 404; /api/v1 404", wsOut.WorkspaceID, commitOut.SnapshotID, len(largePayload)>>20)
 
 	// ---- : minimum publisher drains the real ops.module_outbox rows ----
 	waitFor(t, 30*time.Second, "outbox rows", func() (bool, string) {

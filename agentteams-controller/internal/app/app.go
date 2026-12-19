@@ -212,7 +212,6 @@ func (a *App) Start(ctx context.Context) error {
 				ManagerEnabled:             a.cfg.ManagerEnabled,
 				ManagerModel:               a.cfg.ManagerModel,
 				ManagerRuntime:             a.cfg.ManagerRuntime,
-				ManagerSubscription:        a.cfg.ManagerSubscription,
 				ManagerImage:               a.cfg.ManagerImage,
 				ManagerResources:           a.cfg.ManagerSpecResources,
 				AdminUser:                  a.cfg.MatrixAdminUser,
@@ -363,6 +362,7 @@ func (a *App) initInfraClients(_ context.Context) error {
 	}
 	a.matrixConfig = matrixConfig
 	a.matrix = matrix.NewTuwunelClient(a.matrixConfig, nil)
+	a.agentGen = agentconfig.NewGenerator(cfg.AgentConfig())
 	a.shell = executor.NewShell(cfg.SkillsDir)
 	a.packages = executor.NewPackageResolver("/tmp/import")
 
@@ -611,7 +611,7 @@ func (a *App) initAuth(ctx context.Context) error {
 	return nil
 }
 
-func (a *App) initServiceLayer(ctx context.Context) error {
+func (a *App) initServiceLayer(_ context.Context) error {
 	cfg := a.cfg
 
 	// Build the STS service now that the controller-runtime Manager (and
@@ -640,44 +640,11 @@ func (a *App) initServiceLayer(ctx context.Context) error {
 		credStore = &service.FileCredentialStore{Dir: cfg.CredsDir()}
 	}
 
-	// Read the singleton before building allowlists. The informer cache has
-	// not started yet, so mirror its ownership selector on the direct reader.
-	var managers v1beta1.ManagerList
-	options := []crclient.ListOption{crclient.InNamespace(a.namespace)}
-	if cfg.KubeMode == "incluster" {
-		options = append(options, crclient.MatchingLabels{v1beta1.LabelController: cfg.ControllerName})
-	}
-	if err := a.mgr.GetAPIReader().List(ctx, &managers, options...); err != nil {
-		return fmt.Errorf("read Manager identity: %w", err)
-	}
-	owner, matrixID := "default", ""
-	for _, m := range managers.Items {
-		owner, matrixID = m.Name, m.Status.MatrixUserID
-		if owner == "default" {
-			break
-		}
-	}
-	stored, err := credStore.Load(ctx, owner)
-	if err != nil {
-		return fmt.Errorf("read Manager identity: %w", err)
-	}
-	localpart, err := service.ManagerLocalpart(stored, matrixID)
-	if err != nil {
-		return err
-	}
-	if strings.EqualFold(localpart, cfg.MatrixAdminUser) {
-		return fmt.Errorf("admin username conflicts with Manager Matrix account %q", localpart)
-	}
-	agentCfg := cfg.AgentConfig()
-	agentCfg.ManagerLocalpart = localpart
-	a.agentGen = agentconfig.NewGenerator(agentCfg)
-
 	var workerReader crclient.Reader
 	if a.ossAdmin != nil {
 		workerReader = a.mgr.GetAPIReader()
 	}
 	a.provisioner = service.NewProvisioner(service.ProvisionerConfig{
-		ManagerLocalpart:  localpart,
 		Matrix:            a.matrix,
 		Gateway:           a.gateway,
 		OSSAdmin:          a.ossAdmin,
@@ -756,7 +723,6 @@ func (a *App) initReconcilers(_ context.Context) error {
 		remoteDynamicClientProvider = a.remoteClientCache
 	}
 	if _, err := (&controller.WorkerReconciler{
-		ManagerLocalpart:            a.agentGen.ManagerLocalpart(),
 		AuthCache:                   a.authCache,
 		HandoffMatrix:               a.provisioner.HandoffMatrix(),
 		RuntimeStore:                &service.WorkerRuntimeStore{Storage: a.oss},
@@ -787,7 +753,6 @@ func (a *App) initReconcilers(_ context.Context) error {
 	}
 
 	if _, err := (&controller.TeamReconciler{
-		ManagerLocalpart:    a.agentGen.ManagerLocalpart(),
 		Client:              a.mgr.GetClient(),
 		ObservabilityReader: a.mgr.GetAPIReader(),
 		Provisioner:         a.provisioner,
@@ -973,7 +938,6 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		HandoffMatrix:         a.provisioner.HandoffMatrix(),
 		Client:                a.mgr.GetClient(),
 		APIReader:             a.mgr.GetAPIReader(),
-		PodLogClient:          a.k8sClient,
 		Backend:               a.registry,
 		Gateway:               a.gateway,
 		OSS:                   a.oss,
@@ -991,46 +955,41 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		PromptOriginPublicKey: a.cfg.PromptOriginPublicKey,
 		Provisioner:           a.provisioner,
 
-		AdminPasswordRotation:      a.adminPasswordRotation(),
-		InternalToken:              a.cfg.InternalToken,
-		ServiceURL:                 a.cfg.ServiceURL,
-		ServiceManagerCutover:      a.cfg.ServiceManagerCutover,
-		ServiceWorkerReadCutover:   a.cfg.ServiceWorkerReadCutover,
-		ServiceTeamReadCutover:     a.cfg.ServiceTeamReadCutover,
-		ServiceHumanReadCutover:    a.cfg.ServiceHumanReadCutover,
-		ServiceHumanWriteCutover:   a.cfg.ServiceHumanWriteCutover,
-		ServiceTeamWriteCutover:    a.cfg.ServiceTeamWriteCutover,
-		ServiceWorkerWriteCutover:  a.cfg.ServiceWorkerWriteCutover,
-		ServiceModelAccessTableCutover: a.cfg.ServiceModelAccessTableCutover,
-		TaskForgeURL:               a.cfg.TaskForgeURL,
-		TaskForgeToken:             a.cfg.TaskForgeToken,
-		TaskForgeEnabled:           a.cfg.TaskForgeEnabled,
-		TaskForgeGateway:           taskForgeGateway,
-		TaskForgeClient:            taskForgeClient,
-		ControllerURL:              a.cfg.ControllerURL,
-		TaskStateBackend:           taskStateBackend,
-		TaskStateBackendIsR1:       a.cfg.TaskForgeTaskV1Backend == "r1",
-		TaskForgeTaskListCutover:   a.cfg.TaskForgeTaskListCutover,
-		TaskForgeClaimsAudience:    a.cfg.TaskForgeClaimsAudience,
-		TaskReconcile:              taskReconcile,
-		TaskForgeMetaReader:        taskForgeMetaReader,
-		SignalOutbox:               signalOutbox,
-		WorkflowRead:               workflowRead,
-		TaskForgeRoutesCutover:     a.cfg.TaskForgeRoutesCutover,
-		TaskForgeRecoveryCutover:   a.cfg.TaskForgeRecoveryCutover,
-		TaskForgeDualWriteRequired: a.cfg.TaskForgeDualWriteRequired,
-		TaskForgeStopMetaWrites:    a.cfg.TaskForgeStopMetaWrites,
-		WorkerEnvBuilder:           a.envBuilder,
-		GatewayURL:                 a.cfg.WorkerEnv.AIGatewayURL,
-		DefaultWorkerRuntime:       a.cfg.DefaultWorkerRuntime,
-		DefaultManagerRuntime:      a.cfg.ManagerRuntime,
-		DefaultModel:               a.cfg.DefaultModel,
-		VoiceNavigationModel:       a.cfg.VoiceNavigationModel,
-		DefaultTimezone:            a.cfg.UserTimezone,
-		WorkerAgentDir:             a.cfg.WorkerAgentDir(),
-		PluginDir:                  a.cfg.PluginDir(),
-		SkillScanner:               a.skillScanner,
+		AdminPasswordRotation:          a.adminPasswordRotation(),
+		InternalToken:                  a.cfg.InternalToken,
+		ReMeServiceURL:                 a.cfg.ReMeServiceURL,
+		ReMeAutoProvision:              a.cfg.ReMeAutoProvision,
+		TaskForgeURL:                   a.cfg.TaskForgeURL,
+		TaskForgeToken:                 a.cfg.TaskForgeToken,
+		TaskForgeEnabled:               a.cfg.TaskForgeEnabled,
+		WorkerEnvBuilder:               a.envBuilder,
+		GatewayURL:                     a.cfg.WorkerEnv.AIGatewayURL,
+		DefaultWorkerRuntime:           a.cfg.DefaultWorkerRuntime,
+		DefaultManagerRuntime:          a.cfg.ManagerRuntime,
+		DefaultModel:                   a.cfg.DefaultModel,
+		VoiceNavigationModel:           a.cfg.VoiceNavigationModel,
+		DefaultTimezone:                a.cfg.UserTimezone,
+		WorkerAgentDir:                 a.cfg.WorkerAgentDir(),
+		PluginDir:                      a.cfg.PluginDir(),
+		SkillScanner:                   a.skillScanner,
+		TaskForgeGateway:               taskForgeGateway,
+		TaskForgeClient:                taskForgeClient,
+		ControllerURL:                  a.cfg.ControllerURL,
+		TaskStateBackend:               taskStateBackend,
+		TaskStateBackendIsR1:           server.TaskStateBackendNameIsR1(a.cfg.TaskForgeTaskV1Backend),
+		TaskForgeTaskListCutover:       a.cfg.TaskForgeTaskListCutover,
+		TaskForgeClaimsAudience:        a.cfg.TaskForgeClaimsAudience,
+		TaskReconcile:                  taskReconcile,
+		TaskForgeMetaReader:            taskForgeMetaReader,
+		SignalOutbox:                   signalOutbox,
+		WorkflowRead:                   workflowRead,
+		TaskForgeRoutesCutover:         a.cfg.TaskForgeRoutesCutover,
+		TaskForgeRecoveryCutover:       a.cfg.TaskForgeRecoveryCutover,
+		TaskForgeDualWriteRequired:     a.cfg.TaskForgeDualWriteRequired,
+		TaskForgeStopMetaWrites:        a.cfg.TaskForgeStopMetaWrites,
+		TaskDispatchRequireMatrixReady: a.cfg.TaskDispatchRequireMatrixReady,
 	})
+
 	// The manager runs this job only on the elected controller replica.
 	if err := a.mgr.Add(manager.RunnableFunc(a.httpServer.RunTaskRoomAutoArchive)); err != nil {
 		return err

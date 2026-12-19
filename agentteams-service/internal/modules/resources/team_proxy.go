@@ -249,6 +249,9 @@ func teamDocumentFromResponse(resp TeamResponse) TeamDocument {
 	doc.Spec = TeamSpec{
 		Description:                  resp.Description,
 		TeamName:                     resp.TeamName,
+		GitHubRepository:             resp.GitHubRepository,
+		LeaderResponsibilities:       resp.LeaderResponsibilities,
+		AllowLeaderPromptEdit:        resp.AllowLeaderPromptEdit,
 		Admin:                        resp.Admin,
 		HumanMembers:                 resp.HumanMembers,
 		WorkerMembers:                resp.WorkerMembers,

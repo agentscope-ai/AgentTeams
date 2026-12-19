@@ -372,6 +372,7 @@ func TestMFGraphHostIntegration(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	mountMFGraphInternal(mux, rt, limits)
+	mux.HandleFunc("GET /internal/v1/modules/mfgraph/events", (&mfgraphEventsHandler{db: opsPool}).ServeHTTP)
 	verifier := &task.ClaimsVerifier{Audience: "agentteams-service", Secret: proxyClaimsSecret}
 	srv := httptest.NewServer(task.BearerGuard(proxyInternalToken, verifier.Middleware(mux)))
 	t.Cleanup(srv.Close)
@@ -606,6 +607,31 @@ func TestMFGraphHostIntegration(t *testing.T) {
 	}
 	t.Logf("W5 PASS: %d pending -> published (attempts=1, published_at set, last_error null); publisher status published=%d failed=%d stalled=%v; event_id unique index present",
 		len(sink.events), status.Published, status.Failed, status.Stalled)
+
+	// ---- : the events discovery endpoint reads the real outbox rows ----
+	code, body = doRequest(t, signedClaimsRequestFor(t, http.MethodGet, srv.URL+"/internal/v1/modules/mfgraph/events?limit=200", nil, project))
+	if code != http.StatusOK {
+		t.Fatalf("W6 events = %d %s", code, body)
+	}
+	var eventsOut struct {
+		ProjectID string            `json:"project_id"`
+		Events    []json.RawMessage `json:"events"`
+	}
+	if err := json.Unmarshal(body, &eventsOut); err != nil || eventsOut.ProjectID != project || len(eventsOut.Events) < 8 {
+		t.Fatalf("W6 events body = %s (%v)", body, err)
+	}
+	code, body = doRequest(t, signedClaimsRequestFor(t, http.MethodGet, srv.URL+"/internal/v1/modules/mfgraph/events?limit=200", nil, otherProject))
+	if code != http.StatusOK {
+		t.Fatalf("W6 other-project events = %d %s", code, body)
+	}
+	var otherEventsOut struct {
+		ProjectID string            `json:"project_id"`
+		Events    []json.RawMessage `json:"events"`
+	}
+	if err := json.Unmarshal(body, &otherEventsOut); err != nil || otherEventsOut.ProjectID != otherProject || len(otherEventsOut.Events) != 0 {
+		t.Fatalf("W6 other-project events body = %s (%v)", body, err)
+	}
+	t.Logf("W6 PASS: events=%d for project, 0 for another project", len(eventsOut.Events))
 }
 
 // runInstalledMigration runs the installed module's migrate command with exactly

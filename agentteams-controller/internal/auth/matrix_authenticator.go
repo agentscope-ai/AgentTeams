@@ -60,6 +60,15 @@ func NewMatrixTokenAuthenticator(k8s client.Client, namespace string, whoami Mat
 }
 
 // Authenticate validates the token via whoami and resolves the Human CR.
+// InvalidateCache drops every cached whoami result. Called after a password
+// reset or rotation so a revoked Matrix token cannot keep authenticating until
+// its cache entry expires.
+func (a *MatrixTokenAuthenticator) InvalidateCache() {
+	a.cacheMu.Lock()
+	a.cache = make(map[[32]byte]cachedIdentity)
+	a.cacheMu.Unlock()
+}
+
 func (a *MatrixTokenAuthenticator) Authenticate(ctx context.Context, token string) (*CallerIdentity, error) {
 	if token == "" {
 		return nil, fmt.Errorf("empty token")
@@ -266,6 +275,15 @@ type CompositeAuthenticator struct {
 // NewCompositeAuthenticator builds a fallback authenticator chain.
 func NewCompositeAuthenticator(authenticators ...Authenticator) *CompositeAuthenticator {
 	return &CompositeAuthenticator{authenticators: authenticators}
+}
+
+// InvalidateCache clears every underlying cache that supports it.
+func (c *CompositeAuthenticator) InvalidateCache() {
+	for _, a := range c.authenticators {
+		if invalidator, ok := a.(interface{ InvalidateCache() }); ok {
+			invalidator.InvalidateCache()
+		}
+	}
 }
 
 // Authenticate tries each underlying authenticator until one succeeds.

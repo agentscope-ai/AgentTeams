@@ -96,6 +96,9 @@ func (h *ResourceHandler) finishPasswordChange(ctx context.Context, key client.O
 	if h.audit != nil {
 		h.audit.Record(ctx, audit.Event{Who: caller.Username, Role: caller.Role, Target: key.Name, Action: action})
 	}
+	if h.authCache != nil {
+		h.authCache.InvalidateCache()
+	}
 }
 
 // ChangeOwnPassword lets a non-system-admin Human change their own password

@@ -17,9 +17,11 @@ import (
 type fakeWhoami struct {
 	userID string
 	err    error
+	calls  int
 }
 
 func (f *fakeWhoami) Whoami(_ context.Context, token string) (string, error) {
+	f.calls++
 	if f.err != nil {
 		return "", f.err
 	}
@@ -408,5 +410,28 @@ func TestMatrixAuthenticator_PutToCache_CapZeroUnbounded(t *testing.T) {
 	}
 	if got := len(auth.cache); got != 50 {
 		t.Errorf("cap=0 should allow unbounded growth, got %d entries", got)
+	}
+}
+
+func TestMatrixTokenAuthenticatorInvalidateCache(t *testing.T) {
+	human := newHuman("alice", "alice", 2)
+	human.Status.MatrixUserID = "@alice:test"
+	auth, whoami := newMatrixAuthTest(t, human)
+	whoami.userID = "@alice:test"
+	if _, err := auth.Authenticate(context.Background(), "token"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := auth.Authenticate(context.Background(), "token"); err != nil {
+		t.Fatal(err)
+	}
+	if whoami.calls != 1 {
+		t.Fatalf("whoami calls before invalidation = %d, want 1", whoami.calls)
+	}
+	auth.InvalidateCache()
+	if _, err := auth.Authenticate(context.Background(), "token"); err != nil {
+		t.Fatal(err)
+	}
+	if whoami.calls != 2 {
+		t.Fatalf("whoami calls after invalidation = %d, want 2", whoami.calls)
 	}
 }

@@ -178,6 +178,7 @@ func TestMergeJSONDocumentsPreservesUnreturnedFields(t *testing.T) {
 	merged, err := mergeJSONDocuments(
 		[]byte(`{"metadata":{"name":"manager"},"spec":{"model":"m1","soul":"old-soul","agents":"old-agents","env":{"A":"1"}},"status":{"phase":"Running"}}`),
 		[]byte(`{"metadata":{"name":"manager"},"spec":{"model":"m2","env":{"B":"2"}},"status":{"phase":"Sleeping"}}`),
+		"env",
 	)
 	if err != nil {
 		t.Fatalf("merge: %v", err)

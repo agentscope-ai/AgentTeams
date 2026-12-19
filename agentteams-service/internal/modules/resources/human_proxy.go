@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"strings"
 	"time"
 
@@ -166,6 +167,14 @@ func (s *SQLStore) UpsertHumanFromResponse(ctx context.Context, resp HumanRespon
 	if err != nil {
 		return fmt.Errorf("resources: encode human %q: %w", resp.Name, err)
 	}
+	if existing, getErr := s.GetHumanByUsername(ctx, resp.Name); getErr == nil && len(existing.Document) > 0 {
+		merged, mergeErr := mergeProjectionDocument(existing.Document, raw,
+			reflect.TypeOf(doc.Spec), reflect.TypeOf(doc.Status), []string{"labels"}, []string{"username", "managerRooms"})
+		if mergeErr != nil {
+			return fmt.Errorf("resources: merge human %q: %w", resp.Name, mergeErr)
+		}
+		raw = merged
+	}
 	_, err = s.importHuman(ctx, raw, s.now())
 	if err != nil {
 		return fmt.Errorf("resources: upsert human %q: %w", resp.Name, err)
@@ -176,8 +185,9 @@ func (s *SQLStore) UpsertHumanFromResponse(ctx context.Context, resp HumanRespon
 func humanDocumentFromResponse(resp HumanResponse) HumanDocument {
 	var doc HumanDocument
 	doc.Metadata.Name = resp.Name
+	doc.Metadata.Labels = map[string]string{}
 	if resp.SystemAdmin {
-		doc.Metadata.Labels = map[string]string{SystemAdminLabel: "true"}
+		doc.Metadata.Labels[SystemAdminLabel] = "true"
 	}
 	doc.Spec.DisplayName = resp.DisplayName
 	doc.Spec.Email = resp.Email

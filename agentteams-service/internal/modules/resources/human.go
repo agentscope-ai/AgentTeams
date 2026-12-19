@@ -20,7 +20,7 @@ type HumanDocument struct {
 	Metadata struct {
 		Name        string            `json:"name"`
 		UID         string            `json:"uid,omitempty"`
-		Labels      map[string]string `json:"labels,omitempty"`
+		Labels      map[string]string `json:"labels"`
 		Annotations map[string]string `json:"annotations,omitempty"`
 	} `json:"metadata"`
 	Spec struct {

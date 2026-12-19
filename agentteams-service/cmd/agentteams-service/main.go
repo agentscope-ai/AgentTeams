@@ -345,6 +345,9 @@ func run(args []string) int {
 	// gate instead of the process-wide 1 MiB HTTP guard; routes without an
 	// override keep the unchanged default guard.
 	moduleLimits := moduleProxyLimits()
+	if cfg.MFGraphEnabled {
+		applyMFGraphProxyDefaults(&moduleLimits)
+	}
 	var moduleProxyMounts []string
 	api.SetBodyLimitExempt(func(r *http.Request) bool {
 		return resourceImportBodyExempt(r.URL.Path) ||
@@ -1088,6 +1091,32 @@ func moduleProxyLimits() supervisor.ProxyLimits {
 		}
 	}
 	return limits
+}
+
+// applyMFGraphProxyDefaults gives the MFGraph object/upload routes their
+// documented 1 GiB/600s proxy budget when the operator has not configured an
+// explicit override. The process-wide 1 MiB guard remains in force for every
+// other route. Explicit AGENTTEAMS_MODULE_PROXY_ROUTE_* entries win per prefix.
+func applyMFGraphProxyDefaults(limits *supervisor.ProxyLimits) {
+	if limits == nil {
+		return
+	}
+	if limits.RouteMaxBody == nil {
+		limits.RouteMaxBody = map[string]int64{}
+	}
+	if limits.RouteTimeout == nil {
+		limits.RouteTimeout = map[string]time.Duration{}
+	}
+	const body = int64(1 << 30)
+	const timeout = 600 * time.Second
+	for _, prefix := range []string{"/internal/v1/mfgraph/objects/", "/internal/v1/mfgraph/uploads/"} {
+		if _, ok := limits.RouteMaxBody[prefix]; !ok {
+			limits.RouteMaxBody[prefix] = body
+		}
+		if _, ok := limits.RouteTimeout[prefix]; !ok {
+			limits.RouteTimeout[prefix] = timeout
+		}
+	}
 }
 
 // moduleProxyBodyExempt reports whether path belongs to a mounted module proxy

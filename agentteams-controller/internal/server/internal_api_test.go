@@ -512,3 +512,40 @@ func TestInternalTeamProvisionAndDeprovision(t *testing.T) {
 		t.Fatalf("team after deprovision err = %v", err)
 	}
 }
+func TestInternalWorkerPatchPreservesCRFields(t *testing.T) {
+	worker := &v1beta1.Worker{
+		ObjectMeta: metav1.ObjectMeta{Name: "w-patch", Namespace: "default"},
+		Spec: v1beta1.WorkerSpec{
+			Model: "m1", Runtime: "qwenpaw", Soul: "keep-soul",
+			AccessEntries: []v1beta1.AccessEntry{{Service: "oss", Permissions: []string{"read"}}},
+		},
+	}
+	srv, k8s := internalTestServer(t, worker)
+	rec := internalRequest(t, srv, http.MethodPost, "/internal/v1/workers/w-patch/patch",
+		`{"name":"w-patch","generation":5,"incarnation":"life-1","patch":{"model":"m2","approvalMode":"allow"}}`,
+		"internal-token", "", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("patch = %d: %s", rec.Code, rec.Body.String())
+	}
+	var got v1beta1.Worker
+	if err := k8s.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "w-patch"}, &got); err != nil {
+		t.Fatalf("get worker: %v", err)
+	}
+	if got.Spec.Model != "m2" || got.Spec.ApprovalMode != "allow" || got.Spec.Soul != "keep-soul" || len(got.Spec.AccessEntries) != 1 {
+		t.Fatalf("patched worker = %+v", got.Spec)
+	}
+	if got.Annotations[provisionGenerationAnnotation] != "5" {
+		t.Fatalf("annotations = %v", got.Annotations)
+	}
+}
+func TestInternalWorkerPromptSource(t *testing.T) {
+	worker := &v1beta1.Worker{
+		ObjectMeta: metav1.ObjectMeta{Name: "w-prompt", Namespace: "default", Annotations: map[string]string{v1beta1.AnnotationPromptSource: v1beta1.PromptSourceWorkspace}},
+		Spec:       v1beta1.WorkerSpec{Model: "m1"},
+	}
+	srv, _ := internalTestServer(t, worker)
+	rec := internalRequest(t, srv, http.MethodGet, "/internal/v1/workers/w-prompt/prompt-source", "", "internal-token", "", "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), v1beta1.PromptSourceWorkspace) {
+		t.Fatalf("prompt-source = %d: %s", rec.Code, rec.Body.String())
+	}
+}

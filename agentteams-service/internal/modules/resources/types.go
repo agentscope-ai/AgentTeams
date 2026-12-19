@@ -72,8 +72,11 @@ type Worker struct {
 	Resources     json.RawMessage
 	Env           map[string]string
 
-	ContainerManaged bool
-	DesiredState     string
+	ContainerManaged    bool
+	DesiredState        string
+	ApprovalMode        string
+	LlmHeartbeatEnabled *bool
+	IdleTimeout         string
 
 	ObservedPhase          string
 	ObservedContainerState string
@@ -133,8 +136,11 @@ type Spec struct {
 	Resources     json.RawMessage
 	Env           map[string]string
 
-	ContainerManaged bool
-	DesiredState     string
+	ContainerManaged    bool
+	DesiredState        string
+	ApprovalMode        string
+	LlmHeartbeatEnabled *bool
+	IdleTimeout         string
 }
 
 // Spec projects the worker's configuration fields.
@@ -181,8 +187,11 @@ func (w *Worker) Spec() Spec {
 		Resources:     w.Resources,
 		Env:           w.Env,
 
-		ContainerManaged: w.ContainerManaged,
-		DesiredState:     w.DesiredState,
+		ContainerManaged:    w.ContainerManaged,
+		DesiredState:        w.DesiredState,
+		ApprovalMode:        w.ApprovalMode,
+		LlmHeartbeatEnabled: w.LlmHeartbeatEnabled,
+		IdleTimeout:         w.IdleTimeout,
 	}
 }
 

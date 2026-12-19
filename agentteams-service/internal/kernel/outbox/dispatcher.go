@@ -38,6 +38,7 @@ const (
 	eventUpdate             = "update"
 	eventSync               = "sync"
 	eventDeprovision        = "deprovision"
+	eventWorkerPatch        = "worker_patch"
 	eventManagerProvision   = "manager_provision"
 	eventManagerDeprovision = "manager_deprovision"
 	eventHumanProvision     = "human_provision"
@@ -61,6 +62,7 @@ const (
 // is the production implementation.
 type EventClient interface {
 	Provision(ctx context.Context, name string, generation int64, spec json.RawMessage, incarnation string) error
+	WorkerPatch(ctx context.Context, name string, generation int64, patch json.RawMessage, incarnation string) error
 	Deprovision(ctx context.Context, name string, generation int64, incarnation string) error
 	ManagerProvision(ctx context.Context, name string, generation int64, spec json.RawMessage, incarnation string) error
 	ManagerDeprovision(ctx context.Context, name string, generation int64, incarnation string) error
@@ -217,7 +219,7 @@ func (d *Dispatcher) Tick(ctx context.Context) (int, error) {
 // that is the only failure the caller must surface.
 func (d *Dispatcher) dispatch(ctx context.Context, ev pendingEvent, now time.Time) (bool, error) {
 	switch ev.eventType {
-	case eventProvision, eventUpdate, eventSync, eventDeprovision, eventManagerProvision, eventManagerDeprovision,
+	case eventProvision, eventUpdate, eventSync, eventWorkerPatch, eventDeprovision, eventManagerProvision, eventManagerDeprovision,
 		eventHumanProvision, eventHumanDeprovision, eventTeamProvision, eventTeamDeprovision:
 	default:
 		// An unknown event type can never become deliverable: dead-letter it
@@ -264,6 +266,7 @@ type payload struct {
 	Generation  int64           `json:"generation"`
 	Incarnation string          `json:"incarnation,omitempty"`
 	Spec        json.RawMessage `json:"spec,omitempty"`
+	Patch       json.RawMessage `json:"patch,omitempty"`
 }
 
 func decodePayload(raw []byte) (payload, error) {
@@ -279,6 +282,8 @@ func (d *Dispatcher) deliver(ctx context.Context, ev pendingEvent, p payload) er
 	switch ev.eventType {
 	case eventProvision, eventUpdate:
 		return d.Client.Provision(ctx, ev.workerName, ev.generation, p.Spec, p.Incarnation)
+	case eventWorkerPatch:
+		return d.Client.WorkerPatch(ctx, ev.workerName, ev.generation, p.Patch, p.Incarnation)
 	case eventSync:
 		// Generation/incarnation bookkeeping only: the controller already
 		// applied the proxied write, so no spec may be sent.

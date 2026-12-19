@@ -91,6 +91,9 @@ type Config struct {
 	// ServiceTeamWriteCutover routes Team POST/PUT/DELETE to the service write
 	// API. Off keeps the legacy CRD write path.
 	ServiceTeamWriteCutover bool
+	// ServiceWorkerWriteCutover routes admin/manager Worker writes to the
+	// service write API. Scoped Worker PUT stays on the controller.
+	ServiceWorkerWriteCutover bool
 
 	// UnifiedEntryEnabled turns on the single-entry front door: the
 	// controller registers /api (data+execution plane) and /dashboard on the
@@ -447,14 +450,15 @@ func LoadConfig() *Config {
 		AuthTokenExpirationSeconds: int64(envOrDefaultInt("AGENTTEAMS_AUTH_TOKEN_EXPIRATION_SECONDS", int(backend.DefaultAuthTokenExpirationSeconds))),
 		PromptOriginPublicKey:      os.Getenv("AGENTTEAMS_PROMPT_ORIGIN_PUBLIC_KEY"),
 
-		InternalToken:            os.Getenv("AGENTTEAMS_INTERNAL_TOKEN"),
-		ServiceURL:               os.Getenv("AGENTTEAMS_SERVICE_URL"),
-		ServiceManagerCutover:    envBoolDefault("AGENTTEAMS_SERVICE_MANAGER_CUTOVER", false),
-		ServiceWorkerReadCutover: envBoolDefault("AGENTTEAMS_SERVICE_WORKER_READ_CUTOVER", false),
-		ServiceTeamReadCutover:   envBoolDefault("AGENTTEAMS_SERVICE_TEAM_READ_CUTOVER", false),
-		ServiceHumanReadCutover:  envBoolDefault("AGENTTEAMS_SERVICE_HUMAN_READ_CUTOVER", false),
-		ServiceHumanWriteCutover: envBoolDefault("AGENTTEAMS_SERVICE_HUMAN_WRITE_CUTOVER", false),
-		ServiceTeamWriteCutover:  envBoolDefault("AGENTTEAMS_SERVICE_TEAM_WRITE_CUTOVER", false),
+		InternalToken:             os.Getenv("AGENTTEAMS_INTERNAL_TOKEN"),
+		ServiceURL:                os.Getenv("AGENTTEAMS_SERVICE_URL"),
+		ServiceManagerCutover:     envBoolDefault("AGENTTEAMS_SERVICE_MANAGER_CUTOVER", false),
+		ServiceWorkerReadCutover:  envBoolDefault("AGENTTEAMS_SERVICE_WORKER_READ_CUTOVER", false),
+		ServiceTeamReadCutover:    envBoolDefault("AGENTTEAMS_SERVICE_TEAM_READ_CUTOVER", false),
+		ServiceHumanReadCutover:   envBoolDefault("AGENTTEAMS_SERVICE_HUMAN_READ_CUTOVER", false),
+		ServiceHumanWriteCutover:  envBoolDefault("AGENTTEAMS_SERVICE_HUMAN_WRITE_CUTOVER", false),
+		ServiceTeamWriteCutover:   envBoolDefault("AGENTTEAMS_SERVICE_TEAM_WRITE_CUTOVER", false),
+		ServiceWorkerWriteCutover: envBoolDefault("AGENTTEAMS_SERVICE_WORKER_WRITE_CUTOVER", false),
 
 		UnifiedEntryEnabled: envBool("AGENTTEAMS_UNIFIED_ENTRY_ENABLED"),
 		EntryInternalURL:    os.Getenv("AGENTTEAMS_ENTRY_INTERNAL_URL"),

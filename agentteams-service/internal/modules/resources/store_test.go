@@ -200,12 +200,22 @@ func workerSpecValues(spec Spec) []driver.Value {
 
 		spec.ContainerManaged,
 		strV(spec.DesiredState),
+		strV(spec.ApprovalMode),
+		boolPtrV(spec.LlmHeartbeatEnabled),
+		strV(spec.IdleTimeout),
 	}
+}
+
+func boolPtrV(p *bool) driver.Value {
+	if p == nil {
+		return nil
+	}
+	return *p
 }
 
 // workerInsertValues mirrors insertWorkerArgs for assertions.
 func workerInsertValues(w *Worker) []driver.Value {
-	vals := make([]driver.Value, 0, 47)
+	vals := make([]driver.Value, 0, 50)
 	vals = append(vals, w.Name)
 	vals = append(vals, workerSpecValues(w.Spec())...)
 	vals = append(vals,

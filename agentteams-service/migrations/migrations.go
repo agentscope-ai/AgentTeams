@@ -26,6 +26,8 @@
 //	      0009-project-rooms.sql, 0010-project-acl-audit.sql
 //	mem/  → mem schema (PowerContext anchor registry):
 //	      0001-pc-anchors.sql
+//	sess/ → sess schema (session module canonical transcript ledger):
+//	      0001-sessions.sql … 0008-session-deletions.sql
 //
 // Files are forward-only, numbered NNN-<slug>.sql, applied in lexical
 // order, and each file is a single DDL statement (R1 set). The runner
@@ -59,6 +61,9 @@ var CfgSQL embed.FS
 
 //go:embed mem/*.sql
 var MemSQL embed.FS
+
+//go:embed sess/*.sql
+var SessSQL embed.FS
 
 // SQLFiles returns the migration file names in apply order (lexical = NNN
 // order) for the given schema root ("res" or "ops") inside fsys.

@@ -110,6 +110,7 @@ type Runner struct {
 	Work   *sql.DB
 	Cfg    *sql.DB
 	Mem    *sql.DB
+	Sess   *sql.DB
 	Holder string // lease holder identity (service instance)
 	Now    func() time.Time
 	Log    *slog.Logger
@@ -137,6 +138,12 @@ func MigrateAll(ctx context.Context, resDSN, opsDSN, workDSN, cfgDSN, holder str
 // MigrateAllWithMem also migrates the optional mem schema (PowerContext
 // anchor registry) when memDSN is set.
 func MigrateAllWithMem(ctx context.Context, resDSN, opsDSN, workDSN, cfgDSN, memDSN, holder string, lg *slog.Logger) error {
+	return MigrateAllWithSess(ctx, resDSN, opsDSN, workDSN, cfgDSN, memDSN, "", holder, lg)
+}
+
+// MigrateAllWithSess also migrates the optional sess schema (session module)
+// when sessDSN is set.
+func MigrateAllWithSess(ctx context.Context, resDSN, opsDSN, workDSN, cfgDSN, memDSN, sessDSN, holder string, lg *slog.Logger) error {
 	resDB, err := Open(ctx, resDSN)
 	if err != nil {
 		return fmt.Errorf("migrate: %w", err)
@@ -170,7 +177,15 @@ func MigrateAllWithMem(ctx context.Context, resDSN, opsDSN, workDSN, cfgDSN, mem
 		}
 		defer memDB.Close()
 	}
-	return (&Runner{Res: resDB, Ops: opsDB, Work: workDB, Cfg: cfgDB, Mem: memDB, Holder: holder, Now: time.Now, Log: lg}).Migrate(ctx)
+	var sessDB *sql.DB
+	if sessDSN != "" {
+		sessDB, err = Open(ctx, sessDSN)
+		if err != nil {
+			return fmt.Errorf("migrate: %w", err)
+		}
+		defer sessDB.Close()
+	}
+	return (&Runner{Res: resDB, Ops: opsDB, Work: workDB, Cfg: cfgDB, Mem: memDB, Sess: sessDB, Holder: holder, Now: time.Now, Log: lg}).Migrate(ctx)
 }
 
 // Migrate runs the whole flow. It is safe to call on every boot: already
@@ -215,6 +230,11 @@ func (r *Runner) Migrate(ctx context.Context) error {
 	if r.Mem != nil {
 		if err := r.applySchema(ctx, "mem", r.Mem, migrations.MemSQL); err != nil {
 			return fmt.Errorf("migrate: mem: %w", err)
+		}
+	}
+	if r.Sess != nil {
+		if err := r.applySchema(ctx, "sess", r.Sess, migrations.SessSQL); err != nil {
+			return fmt.Errorf("migrate: sess: %w", err)
 		}
 	}
 	return nil

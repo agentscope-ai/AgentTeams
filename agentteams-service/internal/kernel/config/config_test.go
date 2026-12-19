@@ -18,6 +18,7 @@ func clearServiceEnv(t *testing.T) {
 		EnvMFGraphEnabled, EnvMFGraphPublisherEnabled, EnvMFGraphDSN, EnvMFGraphOpsDSN, EnvMFGraphDataDir,
 		EnvMFGraphTenantID, EnvMFGraphSocket, EnvMFGraphInternalToken, EnvMFGraphPublishInterval, EnvMFGraphReadyInterval,
 		EnvTaskForgeSupervised, EnvTaskForgeBin, EnvModuleSocketDir,
+		EnvSessEnabled, EnvSessDSN,
 	} {
 		t.Setenv(k, "")
 	}
@@ -353,5 +354,41 @@ func TestLoadTaskForgeEnv(t *testing.T) {
 	t.Setenv(EnvTaskForgeSupervised, "not-a-bool")
 	if _, err := Load(nil); err == nil {
 		t.Fatal("Load with invalid " + EnvTaskForgeSupervised + ": want error, got nil")
+	}
+}
+
+// The session plane is opt-in; enabling it without its DSN fails validation
+// instead of silently dropping the schema.
+func TestValidateSessEnabledRequiresDSN(t *testing.T) {
+	clearServiceEnv(t)
+	cfg, err := Load(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.SessEnabled || cfg.SessDSN != "" {
+		t.Fatalf("session plane must default off: %+v", cfg)
+	}
+	t.Setenv(EnvSessEnabled, "true")
+	cfg, err = Load(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.SessEnabled {
+		t.Fatal("SessEnabled not parsed from env")
+	}
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), EnvSessDSN) {
+		t.Fatalf("Validate without sess DSN = %v, want error naming %s", err, EnvSessDSN)
+	}
+	t.Setenv(EnvSessDSN, "u:p@tcp(db:3306)/sess")
+	cfg, err = Load(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate with sess DSN: %v", err)
+	}
+	t.Setenv(EnvSessEnabled, "not-a-bool")
+	if _, err := Load(nil); err == nil {
+		t.Fatal("Load with invalid " + EnvSessEnabled + ": want error, got nil")
 	}
 }

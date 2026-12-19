@@ -601,6 +601,13 @@ func TestK8sManagerAccountConfig(t *testing.T) {
 	for _, spec := range []string{`{"runtime":"qwenpaw","subscription":"chatgpt"}`, `{"runtime":"codex","subscription":"chatgpt","image":"other"}`} {
 		if applyManagerSpec(cfg, spec) == nil {
 			t.Fatal("invalid Manager spec accepted")
-		}
+		}func TestServiceManagerCutoverFlag(t *testing.T) {
+	t.Setenv("AGENTTEAMS_SERVICE_MANAGER_CUTOVER", "true")
+	if !LoadConfig().ServiceManagerCutover {
+		t.Fatal("ServiceManagerCutover = false with env true")
+	}
+	t.Setenv("AGENTTEAMS_SERVICE_MANAGER_CUTOVER", "false")
+	if LoadConfig().ServiceManagerCutover {
+		t.Fatal("ServiceManagerCutover = true with env false")
 	}
 }

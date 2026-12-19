@@ -309,31 +309,44 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 		teamID := r.URL.Query().Get("team_id")
 		if projectUID == "" {
 			// A1: a non-admin may list the scope tasks of its own team only;
-			// an unfiltered task listing stays admin-only.
+			// an unfiltered task listing stays admin-only. The sole exception
+			// is a delegated external worker: it carries its signed effective
+			// team set (Teams) and may list across those teams, with every row
+			// still filtered through the project/task ACL.
 			if !caller.IsAdmin() {
-				if teamID == "" || caller.TeamUID == "" {
-					// D11 Worker cross-team visibility: a filtered list for
-					// a team the Worker does not belong to is hidden like a
-					// missing resource, while an unfiltered Worker list
-					// keeps A1's 403.
-					if workerList && teamID != "" {
-						writeTaskError(w, ErrACLHidden)
+				if teamID == "" {
+					if workerList || !caller.IsExternal() || (caller.TeamUID == "" && len(caller.Teams) == 0) {
+						writeTaskError(w, ErrForbidden)
 						return
 					}
-					writeTaskError(w, ErrForbidden)
-					return
-				}
-				if !h.Store.TeamRefsEquivalent(r.Context(), caller.TeamUID, teamID) {
-					if workerList {
-						writeTaskError(w, ErrACLHidden)
+					filterByTaskACL = true
+				} else {
+					matched := false
+					if caller.TeamUID != "" && h.Store.TeamRefsEquivalent(r.Context(), caller.TeamUID, teamID) {
+						matched = true
+					}
+					if !matched {
+						for _, team := range caller.Teams {
+							if h.Store.TeamRefsEquivalent(r.Context(), team, teamID) {
+								matched = true
+								break
+							}
+						}
+					}
+					if !matched {
+						if workerList {
+							// D11: a filtered Worker list for a foreign team is
+							// hidden like a missing resource.
+							writeTaskError(w, ErrACLHidden)
+							return
+						}
+						writeTaskError(w, ErrForbidden)
 						return
 					}
-					writeTaskError(w, ErrForbidden)
-					return
+					// team_id alone is not an ACL: every returned task is still
+					// filtered through its project/task ACL after the query.
+					filterByTaskACL = true
 				}
-				// team_id alone is not an ACL: every returned task is still
-				// filtered through its project/task ACL after the query.
-				filterByTaskACL = true
 			}
 		} else if filterProject != nil && filterProject.OwnerScope == "global" {
 			// Standalone container: tasks follow their own scope fields, so
@@ -410,10 +423,37 @@ func taskRelatedToActor(t *Task, actorType, actorID string) bool {
 	if t == nil || actorID == "" {
 		return false
 	}
-	typeMatches := func(got string) bool { return got == "" || got == actorType }
-	return (t.CreatorID == actorID && typeMatches(t.CreatorType)) ||
-		(t.AssigneeID == actorID && typeMatches(t.AssigneeType)) ||
-		(t.LeaseHolderID == actorID && typeMatches(t.LeaseHolderType))
+	// Compare Matrix-qualified and bare account names as one identity:
+	// main tasks store the assignee as @worker:domain while the signed
+	// caller id is the bare worker name.
+	actorID = canonicalTaskAccount(actorID)
+	same := func(got string) bool {
+		return canonicalTaskAccount(got) == actorID
+	}
+	typeMatches := func(got string) bool {
+		if got == "" || got == actorType {
+			return true
+		}
+		// A team Leader is a Worker with leader authority; tasks assigned
+		// to the worker identity are the leader's own work.
+		switch strings.ToLower(strings.TrimSpace(actorType)) {
+		case "leader", "team-leader", "team_leader":
+			return strings.ToLower(strings.TrimSpace(got)) == "worker"
+		}
+		return false
+	}
+	if (same(t.CreatorID) && typeMatches(t.CreatorType)) ||
+		(same(t.AssigneeID) && typeMatches(t.AssigneeType)) ||
+		(same(t.LeaseHolderID) && typeMatches(t.LeaseHolderType)) {
+		return true
+	}
+	// The Leader that assigned a plan-dispatched execution task owns its
+	// acceptance, so it is related to that task for read access.
+	switch strings.ToLower(strings.TrimSpace(actorType)) {
+	case "leader", "team-leader", "team_leader":
+		return taskAssignedByLeader(t, actorID)
+	}
+	return false
 }
 
 func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
@@ -629,6 +669,16 @@ func actorOf(r *http.Request) Actor {
 		RequestID: r.Header.Get("X-Request-Id"), TokenJTI: r.Header.Get("X-Atf-Token-Jti"), Client: r.UserAgent(),
 		Human: r.Header.Get("X-Atf-Human") == "1",
 	}
+}
+
+// rejectExternalActor writes the execution-only denial for external worker
+// callers on decision/approval/admin surfaces.
+func rejectExternalActor(w http.ResponseWriter, r *http.Request) bool {
+	if CallerFromRequest(r).IsExternal() {
+		writeTaskError(w, ErrForbidden)
+		return true
+	}
+	return false
 }
 
 // DefaultBodyLimit is the request-body cap for task routes : a body
@@ -1470,6 +1520,9 @@ func (h *Handler) workflowInstance(w http.ResponseWriter, r *http.Request) (stri
 }
 
 func (h *Handler) decideApproval(w http.ResponseWriter, r *http.Request) {
+	if rejectExternalActor(w, r) {
+		return
+	}
 	if h.ACL != nil {
 		if err := h.authorizeProjectReview(r.Context(), r.PathValue("uid"), CallerFromRequest(r)); err != nil {
 			writeTaskError(w, err)
@@ -1580,6 +1633,9 @@ func (h *Handler) listCheckpoints(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) requestRestore(w http.ResponseWriter, r *http.Request) {
+	if rejectExternalActor(w, r) {
+		return
+	}
 	taskID := r.PathValue("id")
 	if err := h.authorizeTask(r.Context(), r, taskID, true); err != nil {
 		writeTaskError(w, err)
@@ -1603,6 +1659,9 @@ func (h *Handler) decideApprovalHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) decideApprovalByID(w http.ResponseWriter, r *http.Request, id string) {
+	if rejectExternalActor(w, r) {
+		return
+	}
 	if h.ACL != nil {
 		a, aerr := h.Store.GetApproval(r.Context(), id)
 		if aerr != nil {
@@ -1642,6 +1701,9 @@ func (h *Handler) decideApprovalByID(w http.ResponseWriter, r *http.Request, id 
 // unblock serves POST /tasks/{id}/unblock: a human resolves an attention
 // condition, then the system-only L1 path moves blocked -> planned.
 func (h *Handler) unblock(w http.ResponseWriter, r *http.Request) {
+	if rejectExternalActor(w, r) {
+		return
+	}
 	taskID := r.PathValue("id")
 	if err := h.authorizeTask(r.Context(), r, taskID, true); err != nil {
 		writeTaskError(w, err)
@@ -1678,6 +1740,17 @@ func (h *Handler) registerArtifact(w http.ResponseWriter, r *http.Request) {
 		writeTaskError(w, err)
 		return
 	}
+	if CallerFromRequest(r).IsExternal() {
+		t, gerr := h.Store.Get(r.Context(), taskID)
+		if gerr != nil {
+			writeTaskError(w, gerr)
+			return
+		}
+		if !externalCanExecuteTask(t, actorOf(r)) {
+			writeTaskError(w, ErrForbidden)
+			return
+		}
+	}
 	var in ArtifactInput
 	if err := decodeBody(r, &in); err != nil {
 		writeTaskError(w, err)
@@ -1698,6 +1771,9 @@ func (h *Handler) registerArtifact(w http.ResponseWriter, r *http.Request) {
 
 // reviewTask serves POST /tasks/{id}/reviews (upstream review_task).
 func (h *Handler) reviewTask(w http.ResponseWriter, r *http.Request) {
+	if rejectExternalActor(w, r) {
+		return
+	}
 	taskID := r.PathValue("id")
 	if err := h.authorizeTaskActionRole(r.Context(), r, taskID, "owner", "admin", "reviewer"); err != nil {
 		writeTaskError(w, err)

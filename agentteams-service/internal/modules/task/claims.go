@@ -21,6 +21,16 @@ type Claims struct {
 	ActorID    string
 	OnBehalfOf string
 	TeamID     string
+	// Teams is the delegated external-worker effective team set (signed as
+	// an extra canonical line only when present). Empty for every other
+	// identity; on_behalf_of is never used as an ACL grant.
+	Teams []string
+	// OwnerHuman is the controller-signed owner identity of an assistant
+	// (secretary) external agent. It is distinct from OnBehalfOf (audit only)
+	// and drives the service's owner project-access inheritance, capped at
+	// write. Worker external agents never carry it. Signed as an extra
+	// canonical line only when present.
+	OwnerHuman string
 	RequestID  string
 	TraceID    string
 	TokenJTI   string
@@ -35,12 +45,21 @@ type Claims struct {
 // Canonical is the signed byte string (v1 line format; v2 when the
 // privileged-human attestation is present).
 func (c Claims) Canonical() string {
+	base := ""
 	if c.Human {
-		return fmt.Sprintf("v2\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%d\ntrue",
+		base = fmt.Sprintf("v2\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%d\ntrue",
+			c.ActorType, c.ActorID, c.OnBehalfOf, c.TeamID, c.RequestID, c.TraceID, c.TokenJTI, c.IssuedAt)
+	} else {
+		base = fmt.Sprintf("v1\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%d",
 			c.ActorType, c.ActorID, c.OnBehalfOf, c.TeamID, c.RequestID, c.TraceID, c.TokenJTI, c.IssuedAt)
 	}
-	return fmt.Sprintf("v1\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%d",
-		c.ActorType, c.ActorID, c.OnBehalfOf, c.TeamID, c.RequestID, c.TraceID, c.TokenJTI, c.IssuedAt)
+	if len(c.Teams) > 0 {
+		base += "\n" + strings.Join(c.Teams, ",")
+	}
+	if c.OwnerHuman != "" {
+		base += "\nowner:" + c.OwnerHuman
+	}
+	return base
 }
 
 // Sign returns the lowercase hex HMAC-SHA256 of the canonical claims.
@@ -68,13 +87,15 @@ func ClaimsFromHeader(secret string, now time.Time, h http.Header) (Claims, erro
 		ActorID:    h.Get("X-Atf-Actor"),
 		OnBehalfOf: h.Get("X-Atf-On-Behalf-Of"),
 		TeamID:     h.Get("X-Atf-Team"),
+		Teams:      splitTeamsHeader(h.Get("X-Atf-Teams")),
+		OwnerHuman: h.Get("X-Atf-Owner-Human"),
 		RequestID:  h.Get("X-Request-Id"),
 		TraceID:    h.Get("X-Trace-Id"),
 		TokenJTI:   h.Get("X-Atf-Token-Jti"),
 		IssuedAt:   issued,
 		Human:      h.Get("X-Atf-Human") == "1",
 	}
-	if strings.ContainsAny(c.ActorType+c.ActorID+c.OnBehalfOf+c.TeamID+c.RequestID+c.TraceID+c.TokenJTI, "\r\n") {
+	if strings.ContainsAny(c.ActorType+c.ActorID+c.OnBehalfOf+c.TeamID+c.RequestID+c.TraceID+c.TokenJTI+c.OwnerHuman, "\r\n") {
 		return Claims{}, fmt.Errorf("%w: newline in claims", ErrClaims)
 	}
 	if c.ActorID == "" {
@@ -126,4 +147,25 @@ func ClaimsGuard(secret string, now func() time.Time, next http.Handler) http.Ha
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// splitTeamsHeader parses the signed comma-separated team set. Empty entries
+// are dropped; order is preserved so the canonical signature matches the
+// controller's signer byte-for-byte.
+func splitTeamsHeader(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, part)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }

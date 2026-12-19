@@ -46,6 +46,9 @@ func (h *Handler) getTaskCheckpoint(w http.ResponseWriter, r *http.Request) {
 // RestorePlan (kind field_only/resume/reopen/blocked). If-Match sets the
 // CAS version (409 conflict_version on mismatch).
 func (h *Handler) restoreTaskCheckpoint(w http.ResponseWriter, r *http.Request) {
+	if rejectExternalActor(w, r) {
+		return
+	}
 	if err := h.authorizeTask(r.Context(), r, r.PathValue("id"), true); err != nil {
 		writeTaskError(w, err)
 		return
@@ -93,6 +96,9 @@ func (h *Handler) restoreTaskCheckpoint(w http.ResponseWriter, r *http.Request) 
 // empty). Requires an approved "reopen" approval (reviewer/lead);
 // If-Match sets the CAS version.
 func (h *Handler) reopenTask(w http.ResponseWriter, r *http.Request) {
+	if rejectExternalActor(w, r) {
+		return
+	}
 	if err := h.authorizeTask(r.Context(), r, r.PathValue("id"), true); err != nil {
 		writeTaskError(w, err)
 		return

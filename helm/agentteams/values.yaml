@@ -258,7 +258,7 @@ controller:
   timezone: "Asia/Shanghai"
   uninstallHook:
     # When enabled, helm uninstall first runs a Job that deletes all
-    # Manager/Worker/Team/Human CRs while the controller is still alive,
+    # Manager/Worker/Team/Human/ExternalAgent CRs while the controller is still alive,
     # so the controller's finalizer logic can clean up Pods, Matrix users,
     # and OSS data. Set to false to skip auto-cleanup (you must then
     # delete those CRs manually before `helm uninstall`).
@@ -268,7 +268,7 @@ controller:
     enabled: true
     timeoutSeconds: 300         # per-resource-group `kubectl delete --wait` timeout
     backoffLimit: 1
-    activeDeadlineSeconds: 1500 # hard ceiling: 4 groups × timeoutSeconds + headroom
+    activeDeadlineSeconds: 1500 # hard ceiling: 5 groups × timeoutSeconds + headroom
     resources: {}               # override if your cluster has tight quotas
 
 # ── Manager Agent (CRD-driven) ────────────────────────────────────────────

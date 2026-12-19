@@ -879,6 +879,12 @@ status defaults to `planned`, `pending` maps to `planned`); a task id that
 already exists keeps its previous title/assignee/status when the raw entry
 omits them. Validation mirrors `_validate_task_graph`: duplicate ids,
 unknown dependencies, and dependency cycles are rejected with `400`.
+`status` must be one of the nine task states listed in
+`contracts/task-transitions.json`, and `dependsOn`/`depends_on` must be an
+array; anything else is rejected with `400` naming the task and the value,
+before anything is written. A node that already holds a state outside the
+contract has to be given a contract state explicitly in the new plan, since
+no taskflow action can move it out of such a state (#1689).
 Preconditions (`409`): `plan_type` must be `dag` (loop replans go through
 `record_loop_iteration`), status must be `active`, and no task may be
 `in_progress`/`submitted`. Response `200` returns the updated workflow.

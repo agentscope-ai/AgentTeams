@@ -4103,7 +4103,8 @@ func isSafeTaskID(s string) bool {
 // taskId/task_id, assignedTo/assigned_to, dependsOn/depends_on; status
 // defaults to "planned" and "pending" maps to "planned"; fields missing from
 // a raw task are preserved from the previous value when the task id already
-// exists.
+// exists. A status outside contracts/task-transitions.json and a non-list
+// dependsOn are rejected before anything is persisted (#1689).
 func normalizeReplanTasks(raw []json.RawMessage, previous map[string]projectTaskMeta) ([]projectTaskMeta, error) {
 	out := make([]projectTaskMeta, 0, len(raw))
 	included := make(map[string]bool, len(raw))
@@ -4131,6 +4132,12 @@ func normalizeReplanTasks(raw []json.RawMessage, previous map[string]projectTask
 		if status == "pending" {
 			status = "planned"
 		}
+		// Validate the status that is about to be written, inherited or not:
+		// a value outside the contract has no transition row, so the node
+		// could never be acked, submitted, completed or cancelled (#1689).
+		if !isContractTaskStatus(status) {
+			return nil, invalidTaskStatus(taskID, status)
+		}
 		if hasPrev && prev.Cancellation != nil && status != prev.Status {
 			return nil, fmt.Errorf("task %s has a committed cancellation and cannot be reopened", taskID)
 		}
@@ -4144,6 +4151,13 @@ func normalizeReplanTasks(raw []json.RawMessage, previous map[string]projectTask
 		assignee := firstString(m["assignedTo"], m["assigned_to"])
 		if assignee == "" && hasPrev {
 			assignee = prev.AssignedTo
+		}
+		for _, field := range []string{"dependsOn", "depends_on"} {
+			if provided, ok := m[field]; ok && provided != nil {
+				if _, isList := provided.([]any); !isList {
+					return nil, fmt.Errorf("task %s dependsOn must be a list of task ids", taskID)
+				}
+			}
 		}
 		deps := make([]string, 0)
 		switch d := m["dependsOn"].(type) {
@@ -4612,6 +4626,30 @@ func readTaskMetaFirst(h *ProjectHandler, ctx context.Context, taskID, team stri
 		return raw, nil
 	}
 	return nil, nil
+}
+
+// taskContractStatuses is the "states" list of
+// plugins/teamharness/contracts/task-transitions.json: the five states with
+// outgoing edges plus the four terminal ones. Mirrors TASK_STATUSES in the
+// TeamHarness constants module.
+var taskContractStatuses = []string{
+	"assigned", "blocked", "cancelled", "completed", "in_progress",
+	"planned", "prepared", "revision", "submitted",
+}
+
+// isContractTaskStatus reports whether status is one of the nine task
+// statuses. Any other value has no row in the transition table, so no
+// taskflow action could ever move a node holding it (#1689).
+func isContractTaskStatus(status string) bool {
+	switch status {
+	case "planned", "prepared", "assigned", "in_progress", "submitted":
+		return true
+	}
+	return isTerminalTaskStatus(status)
+}
+
+func invalidTaskStatus(taskID, status string) error {
+	return fmt.Errorf("task %s status must be one of: %s; got '%s'", taskID, strings.Join(taskContractStatuses, ", "), status)
 }
 
 // CreateProject creates a project by writing shared/projects/{id}/meta.json.

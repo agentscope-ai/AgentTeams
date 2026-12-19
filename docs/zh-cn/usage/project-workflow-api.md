@@ -474,7 +474,11 @@ attention 对象——因此计数跟随 fixture，而非手工相乘的结果�
 `assignedTo`/`assigned_to`、`dependsOn`/`depends_on`，status 默认
 `planned`，`pending` 映射为 `planned`）；已存在的 task id 在原始条目省略
 字段时保留之前的 title/assignee/status。校验对齐 `_validate_task_graph`：
-重复 id、未知依赖、依赖环都以 `400` 拒绝。前置条件（`409`）：`plan_type`
+重复 id、未知依赖、依赖环都以 `400` 拒绝。`status` 必须是
+`contracts/task-transitions.json` 列出的九个任务状态之一，`dependsOn`/
+`depends_on` 必须是数组；其余取值在写入前就以 `400` 拒绝，并指出任务与取值。
+已经持有契约外状态的节点，需要在新计划里显式给出一个契约状态，因为
+taskflow 的任何动作都无法把它从该状态移出（#1689）。前置条件（`409`）：`plan_type`
 必须是 `dag`（loop 的重规划走 `record_loop_iteration`）、状态必须是
 `active`、不能有 `in_progress`/`submitted` 任务。响应 `200` 返回更新后的
 工作流。

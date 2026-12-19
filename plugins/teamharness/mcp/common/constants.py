@@ -31,6 +31,11 @@ TRANSITIONS: dict[str, list[str]] = {
     "submitted": ["completed", "revision", "blocked", "cancelled"],
 }
 
+# Every status a task may hold: the contract's "states" list (the five
+# states with outgoing edges plus the four terminal ones). Plan writes
+# reject anything else (#1689): an unknown status has no TRANSITIONS row,
+# so no taskflow action could ever move the node out of it.
+TASK_STATUSES = frozenset(TRANSITIONS) | TERMINAL_TASK_STATUSES
 
 TASK_HISTORY_LIMIT = 50
 

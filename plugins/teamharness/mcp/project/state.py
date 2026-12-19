@@ -10,7 +10,7 @@ from typing import Any
 # Cross-group imports are top-level absolutes (see lifecycle/transitions.py
 # note): mcp/ on sys.path keeps one module identity in both load modes.
 from mcp.common import refs
-from mcp.common.constants import LOOP_STATUSES_BLOCKING_DISPATCH
+from mcp.common.constants import LOOP_STATUSES_BLOCKING_DISPATCH, TASK_STATUSES
 from mcp.common.io import _atomic_write_text, _project_timestamp, _read_json
 from mcp.common.paths import _project_state_path, _task_state_path
 from mcp.common.payload import _safe_id, _slugify
@@ -54,14 +54,25 @@ def _normalize_task(raw: dict[str, Any], previous: dict[str, Any] | None = None)
     status = str(raw.get("status") or previous.get("status") or "planned")
     if status == "pending":
         status = "planned"
+    # Validate the status that is about to be written, inherited or not: a
+    # value outside the contract has no TRANSITIONS row, so the node could
+    # never be acked, submitted, completed or cancelled (#1689). A node that
+    # already holds one has to be given a contract status explicitly.
+    if status not in TASK_STATUSES:
+        raise ValueError(
+            f"task {task_id} status must be one of: {', '.join(sorted(TASK_STATUSES))}; got '{status}'"
+        )
     cancellation = previous.get("cancellation") if isinstance(previous.get("cancellation"), dict) else None
     if cancellation and raw.get("status") is not None and status != str(previous.get("status") or ""):
         raise ValueError(f"task {task_id} has a committed cancellation and cannot be reopened")
+    depends_on = raw.get("dependsOn") or raw.get("depends_on") or previous.get("depends_on") or []
+    if not isinstance(depends_on, list):
+        raise ValueError(f"task {task_id} dependsOn must be a list of task ids")
     normalized = {
         "task_id": task_id,
         "title": str(raw.get("title") or previous.get("title") or task_id),
         "assigned_to": str(raw.get("assignedTo") or raw.get("assigned_to") or previous.get("assigned_to") or ""),
-        "depends_on": [str(item) for item in (raw.get("dependsOn") or raw.get("depends_on") or previous.get("depends_on") or [])],
+        "depends_on": [str(item) for item in depends_on],
         "status": status,
     }
     if cancellation:
@@ -82,11 +93,13 @@ def _normalize_tasks(
     raw_tasks: list[Any],
     previous: dict[str, dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    planned = [
-        _normalize_task(task, previous.get(str(task.get("taskId") or task.get("task_id"))))
-        for task in raw_tasks
-        if isinstance(task, dict)
-    ]
+    planned = []
+    for task in raw_tasks:
+        # A non-object entry is a malformed plan, not a task to skip:
+        # dropping it would persist a smaller plan and report success.
+        if not isinstance(task, dict):
+            raise ValueError("each task must be an object")
+        planned.append(_normalize_task(task, previous.get(str(task.get("taskId") or task.get("task_id")))))
     included = {str(task.get("task_id") or "") for task in planned}
     for task_id, old_task in previous.items():
         if isinstance(old_task.get("cancellation"), dict) and task_id not in included:

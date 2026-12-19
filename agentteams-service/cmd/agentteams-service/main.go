@@ -206,6 +206,7 @@ func run(args []string) int {
 		Managers:       store,
 		ManagerDelete:  store,
 		ManagerWrite:   store,
+		HumanWrite:     store,
 		Idem:           idemStore,
 		Log:            lg.With("component", "resources"),
 		DefaultRuntime: cfg.DefaultWorkerRuntime,
@@ -438,14 +439,9 @@ func run(args []string) int {
 	api.Mount("GET /api/v1/teams/{name}", authed(handler.GetTeamHTTP()))
 	api.Mount("GET /api/v1/humans", authed(handler.ListHumansHTTP()))
 	api.Mount("GET /api/v1/humans/{name}", authed(handler.GetHumanHTTP()))
-	humanProxy := &resources.HumanProxy{
-		Store:         store,
-		ControllerURL: cfg.ControllerURL,
-		Log:           lg.With("component", "human-proxy"),
-	}
-	api.Mount("POST /api/v1/humans", authed(humanProxy.CreateHTTP()))
-	api.Mount("PUT /api/v1/humans/{name}", authed(humanProxy.UpdateHTTP()))
-	api.Mount("DELETE /api/v1/humans/{name}", authed(humanProxy.DeleteHTTP()))
+	api.Mount("POST /api/v1/humans", authed(handler.CreateHumanHTTP()))
+	api.Mount("PUT /api/v1/humans/{name}", authed(handler.UpdateHumanHTTP()))
+	api.Mount("DELETE /api/v1/humans/{name}", authed(handler.DeleteHumanHTTP()))
 	// R2-5a: writes stay on the controller (A1); the service mirrors the
 	// controller response into res.teams/projection and records deletes.
 	teamProxy := &resources.TeamProxy{
@@ -456,13 +452,10 @@ func run(args []string) int {
 	api.Mount("POST /api/v1/teams", authed(teamProxy.CreateHTTP()))
 	api.Mount("PUT /api/v1/teams/{name}", authed(teamProxy.UpdateHTTP()))
 	api.Mount("DELETE /api/v1/teams/{name}", authed(teamProxy.DeleteHTTP()))
-	if cfg.ReadThrough {
-		handler.TeamRefresh = teamProxy
-		handler.HumanRefresh = humanProxy
-		// Manager is service-owned (native create/update/delete); its read
-		// path must not call the controller public endpoint, which would
-		// proxy back once AGENTTEAMS_SERVICE_MANAGER_CUTOVER is enabled.
-	}
+	// Read-through refresh is intentionally not wired: Manager, Human and
+	// Team can be served after the controller read cutover, where calling the
+	// controller public endpoint would loop back into the service. Projection
+	// import and write-through keep the read models current instead.
 	// = A1: PUT/DELETE keep the controller as write authority and are
 	// forwarded byte-for-byte; the service mirrors the outcome into
 	// res.workers (write-through / status-code rule).

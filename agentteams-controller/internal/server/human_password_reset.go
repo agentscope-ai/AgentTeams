@@ -21,7 +21,7 @@ import (
 
 type humanPasswordResetter interface {
 	UserID(localpart string) string
-	VerifyUserPassword(ctx context.Context, username, password string) error
+	ChangeUserPassword(ctx context.Context, token, username, current, next string) error
 	ResetUserPassword(ctx context.Context, userID, password string) error
 }
 
@@ -144,16 +144,18 @@ func (h *ResourceHandler) ChangeOwnPassword(w http.ResponseWriter, r *http.Reque
 		httputil.WriteError(w, http.StatusConflict, "当前账号不支持自助修改密码")
 		return
 	}
-	if err := h.passwordResetter.VerifyUserPassword(ctx, human.Spec.EffectiveUsername(human.Name), input.CurrentPassword); err != nil {
+	authHeader := r.Header.Get("Authorization")
+	if !strings.HasPrefix(authHeader, "Bearer ") {
+		httputil.WriteError(w, http.StatusUnauthorized, "缺少当前会话令牌")
+		return
+	}
+	token := strings.TrimPrefix(authHeader, "Bearer ")
+	if err := h.passwordResetter.ChangeUserPassword(ctx, token, human.Spec.EffectiveUsername(human.Name), input.CurrentPassword, input.NewPassword); err != nil {
 		if errors.Is(err, credentials.ErrInvalidAdminPassword) {
 			httputil.WriteError(w, http.StatusForbidden, "当前密码不正确")
 		} else {
-			httputil.WriteError(w, http.StatusBadGateway, "无法验证当前密码")
+			httputil.WriteError(w, http.StatusBadGateway, "聊天服务未能确认密码修改")
 		}
-		return
-	}
-	if err := h.passwordResetter.ResetUserPassword(ctx, human.Status.MatrixUserID, input.NewPassword); err != nil {
-		httputil.WriteError(w, http.StatusBadGateway, "聊天服务未能确认密码修改")
 		return
 	}
 	h.finishPasswordChange(ctx, key, &human, human.Status.MatrixUserID, caller, "human_password_change")

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,8 +15,10 @@ import (
 	"strings"
 )
 
+var errCombinedSensitiveArtifact = errors.New("final video requires explicit download")
+
 // projectTaskArtifact uses the original dispatch Agent's credentials and source
-// room. Media bytes and identity come only from the immutable completion manifest.
+// room. An empty parentEvent projects the report as the video's caption.
 func (h *CoordinationHandler) projectTaskArtifact(ctx context.Context, e coordinationEvent, file taskFinalArtifact, parentEvent, txn string) (string, error) {
 	if h.deps.Provisioner == nil || h.deps.OSS == nil || h.deps.MatrixConfig.ServerURL == "" || !coordinationStorageTeamSafe(e.StorageTeam) || !isSafeTaskID(file.TaskID) || !validTaskFileName(file.Name) || file.Kind != "output" || !validArtifactDigest(file.SHA256) || file.Version != file.SHA256 || file.Size < 0 || file.Size > taskDownloadMaxBytes {
 		return "", fmt.Errorf("final artifact projection unavailable")
@@ -30,6 +33,9 @@ func (h *CoordinationHandler) projectTaskArtifact(ctx context.Context, e coordin
 	relation := map[string]any{"rel_type": "com.agentteams.attachment", "event_id": parentEvent}
 	room := coordinationString(e.RequesterRoute, "target_session")
 	if file.Sensitive || artifactSensitive(file.Name, mediaType, data) {
+		if parentEvent == "" {
+			return "", errCombinedSensitiveArtifact
+		}
 		// Deliver a version-pinned reference, leaving the bytes behind task permissions.
 		file.Sensitive = true
 		content := map[string]any{
@@ -69,7 +75,50 @@ func (h *CoordinationHandler) projectTaskArtifact(ctx context.Context, e coordin
 	}
 	content := map[string]any{"msgtype": "m.file", "body": file.Name, "filename": path.Base(file.Name), "url": upload.URI, "info": map[string]any{"size": file.Size, "mimetype": mediaType},
 		"m.relates_to": relation, "org.agentteams.task_artifact": file}
+	if parentEvent == "" {
+		content["msgtype"], content["body"] = "m.video", e.FinalReport
+		delete(content, "m.relates_to")
+		if user := coordinationString(e.RequesterRoute, "target_user"); strings.HasPrefix(user, "@") {
+			content["m.mentions"] = map[string]any{"user_ids": []string{user}}
+		}
+	}
 	return h.sendMatrixContent(ctx, e.RecipientKind, e.RecipientName, room, txn, content, true)
+}
+
+func (h *CoordinationHandler) projectFinalReport(ctx context.Context, e coordinationEvent, d *coordinationDelivery, report string, persist func() error) error {
+	if d.UserEventID != "" {
+		return nil
+	}
+	if d.ReportSnapshot == "" {
+		d.ReportSnapshot = report
+		if err := persist(); err != nil {
+			return err
+		}
+	}
+	var id string
+	var err error
+	if len(e.Artifacts) == 1 && !e.Artifacts[0].Sensitive && strings.HasPrefix(artifactMediaType(e.Artifacts[0].Name), "video/") {
+		file := e.Artifacts[0]
+		e.FinalReport = d.ReportSnapshot
+		id, err = h.projectArtifact(ctx, e, file, "", e.ID+"-user-video")
+		if err == nil && id != "" {
+			d.ArtifactEvents = map[string]string{file.ArtifactID: id}
+		} else if !errors.Is(err, errCombinedSensitiveArtifact) {
+			return fmt.Errorf("final video projection unavailable")
+		}
+	}
+	if id == "" {
+		room := coordinationString(e.RequesterRoute, "target_session")
+		id, err = h.projectEvent(ctx, e, e.RecipientKind, e.RecipientName, room, e.ID+"-user", d.ReportSnapshot)
+		if err != nil || id == "" {
+			return fmt.Errorf("final user projection unavailable")
+		}
+	}
+	d.UserEventID = id
+	if d.Transport == "matrix" {
+		d.MatrixEventID = id
+	}
+	return persist()
 }
 
 func (h *CoordinationHandler) projectFinalArtifacts(ctx context.Context, e coordinationEvent, d *coordinationDelivery, persist func() error) error {

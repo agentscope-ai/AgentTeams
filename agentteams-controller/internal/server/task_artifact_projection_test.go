@@ -86,6 +86,67 @@ func TestFinalArtifactUsesOriginalManagerMediaAndAttachmentRelation(t *testing.T
 	}
 }
 
+func TestFinalVideoSendsCaptionAndArtifactInOneEvent(t *testing.T) {
+	h, store, leader := taskCompleteFixture(t)
+	w := callTaskCompleteWithOutputs(t, h, leader, "雨滴滑过暖光映照的窗玻璃。")
+	if w.Code != http.StatusOK {
+		t.Fatalf("complete: %d %s", w.Code, w.Body.String())
+	}
+	e, err := h.coordination.resolve(t.Context(), coordinationEvent{Kind: "main_task_completed", MainTaskID: "main"}, leader)
+	if err != nil || len(e.Artifacts) != 1 {
+		t.Fatalf("completion event: %+v %v", e, err)
+	}
+	e.Artifacts[0].Name = "window.mp4"
+	uploads, sends := 0, 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/_matrix/media/v3/upload":
+			uploads++
+			if r.Header.Get("Content-Type") != "video/mp4" || r.URL.Query().Get("filename") != "window.mp4" {
+				t.Errorf("wrong media upload: %s", r.URL)
+			}
+			_, _ = w.Write([]byte(`{"content_uri":"mxc://test/window"}`))
+		case strings.HasSuffix(r.URL.Path, "-user-video"):
+			sends++
+			var content map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&content)
+			if content["msgtype"] != "m.video" || content["filename"] != "window.mp4" ||
+				content["body"] != e.FinalReport || content["url"] != "mxc://test/window" ||
+				content["m.relates_to"] != nil || content["org.agentteams.progress_only"] != true {
+				t.Errorf("unexpected video message: %+v", content)
+			}
+			_, _ = w.Write([]byte(`{"event_id":"$video"}`))
+		default:
+			t.Errorf("unexpected projection: %s", r.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	defer server.Close()
+	creds := &service.FileCredentialStore{Dir: t.TempDir()}
+	if err := creds.Save(t.Context(), "default", &service.WorkerCredentials{MatrixToken: "original-manager-token"}); err != nil {
+		t.Fatal(err)
+	}
+	h.coordination.deps.Provisioner = service.NewProvisioner(service.ProvisionerConfig{Creds: creds})
+	h.coordination.deps.MatrixConfig = matrix.Config{ServerURL: server.URL}
+	delivery := coordinationDelivery{Transport: "matrix"}
+	persist := func() error {
+		payload, _ := json.Marshal(delivery)
+		return store.PutObject(t.Context(), "verified-delivery.json", payload)
+	}
+	for range 2 {
+		if err := h.coordination.projectFinalReport(t.Context(), e, &delivery, e.FinalReport, persist); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.coordination.projectFinalArtifacts(t.Context(), e, &delivery, persist); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if uploads != 1 || sends != 1 || delivery.UserEventID != "$video" ||
+		delivery.MatrixEventID != "$video" || delivery.ArtifactEvents[e.Artifacts[0].ArtifactID] != "$video" {
+		t.Fatalf("video report and file must share a persisted receipt: %+v uploads=%d sends=%d", delivery, uploads, sends)
+	}
+}
+
 func TestFinalArtifactsResumePartialProgressAndDoNotRepeatReport(t *testing.T) {
 	h, store, leader := taskCompleteFixture(t)
 	w := callTaskCompleteWithOutputs(t, h, leader, "Final report")

@@ -305,7 +305,7 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
     },
     "artifact": {
         "description": (
-            "Publish a workspace file to a Matrix room as a standard m.file event. "
+            "Publish a workspace file to a Matrix room (m.video for video, m.file otherwise). "
             "Use this for explicit user-visible room files, not shared storage sync. "
             "The file path must be relative to workspaceDir and must not escape it."
         ),
@@ -315,7 +315,7 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 "action": {
                     "type": "string",
                     "enum": ["publish_file"],
-                    "description": "Publish one local workspace file to Matrix media and send an m.file event.",
+                    "description": "Upload one local workspace file to Matrix media and send it to the room.",
                 },
                 "path": {
                     "type": "string",

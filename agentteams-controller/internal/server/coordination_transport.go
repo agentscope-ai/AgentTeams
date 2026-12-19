@@ -393,23 +393,9 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 					d.Error = "no saved final user report"
 					return
 				}
-				if d.UserEventID == "" {
-					if d.ReportSnapshot == "" {
-						d.ReportSnapshot = e.FinalReport
-						if persist() != nil {
-							return
-						}
-					}
-
-					id, sendErr := h.projectEvent(ctx, e, e.RecipientKind, e.RecipientName, coordinationString(e.RequesterRoute, "target_session"), e.ID+"-user", d.ReportSnapshot)
-					if sendErr != nil {
-						d.Error = "final user projection unavailable"
-						return
-					}
-					d.UserEventID, d.MatrixEventID = id, id
-					if persist() != nil {
-						return
-					}
+				if err := h.projectFinalReport(ctx, e, d, e.FinalReport, persist); err != nil {
+					d.Error = err.Error()
+					return
 				}
 				if err := h.projectFinalArtifacts(ctx, e, d, persist); err != nil {
 					d.Error = err.Error()
@@ -552,18 +538,10 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 			d.Error = "no final user report"
 			return
 		}
-		if d.ReportSnapshot == "" {
-			d.ReportSnapshot = text
-			if persist() != nil {
-				return
-			}
-		}
-		id, err := h.projectEvent(ctx, e, e.RecipientKind, e.RecipientName, coordinationString(e.RequesterRoute, "target_session"), e.ID+"-user", d.ReportSnapshot)
-		if err != nil {
-			d.Error = "final user projection unavailable"
+		if err := h.projectFinalReport(ctx, e, d, text, persist); err != nil {
+			d.Error = err.Error()
 			return
 		}
-		d.UserEventID = id
 	}
 	if coordinationCompleted(e.Kind) {
 		if err := h.projectFinalArtifacts(ctx, e, d, persist); err != nil {

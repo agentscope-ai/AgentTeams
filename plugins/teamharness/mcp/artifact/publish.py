@@ -400,7 +400,7 @@ def _matrix_send_file_summary(
 ) -> None:
     """Best-effort ``m.text`` companion event for a published file.
 
-    The ``m.file`` event alone notifies nobody; the summary carries the
+    The media event alone notifies nobody; the summary carries the
     ``m.mentions`` + matrix.to pill notification built by
     ``_matrix_content``. Its transaction id is the file event's id plus
     ``-summary`` so the pair is idempotent on retry. Notification-level
@@ -471,7 +471,7 @@ def _matrix_send_file_event(
     txn_id: str = "",
     reply_to: str = "",
 ) -> str:
-    """Send an ``m.file`` event, optionally followed by a summary event.
+    """Send a Matrix media event, optionally followed by a summary event.
 
     When ``summary`` is non-empty, a second ``m.text`` event goes to the
     same room so the room members are actually notified about the file.
@@ -488,7 +488,7 @@ def _matrix_send_file_event(
     a random single-use id.
     """
     content = {
-        "msgtype": "m.file",
+        "msgtype": "m.video" if mimetype.startswith("video/") else "m.file",
         "body": filename,
         "url": mxc_uri,
         "info": {

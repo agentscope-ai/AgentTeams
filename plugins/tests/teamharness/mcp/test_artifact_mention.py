@@ -193,6 +193,23 @@ def test_publish_sends_file_event_plus_mention_summary(matrix: _MatrixState, tmp
     assert file_event["content"]["info"]["size"] > 0
 
 
+def test_publish_video_sends_inline_media_and_keeps_summary(matrix: _MatrixState, tmp_path: Path) -> None:
+    video = tmp_path / "reports" / "clip.mp4"
+    video.write_bytes(b"test video")
+    arguments = {"path": "reports/clip.mp4", "filename": "clip.mp4", "mentions": [LEADER]}
+    published = _publish(tmp_path, **arguments)
+    assert published["ok"] is True
+    assert _publish(tmp_path, **arguments)["ok"] is True
+
+    video_event, summary_event = matrix.events
+    content = video_event["content"]
+    assert content["msgtype"] == "m.video"
+    assert content["body"] == "clip.mp4"
+    assert content["url"] == published["artifact"]["mxcUri"]
+    assert content["info"] == {"mimetype": "video/mp4", "size": video.stat().st_size}
+    assert summary_event["content"]["m.mentions"]["user_ids"] == [LEADER]
+
+
 def test_invalid_mentions_are_dropped(matrix: _MatrixState, tmp_path: Path) -> None:
     published = _publish(tmp_path, mentions=["leader", "user:domain", " @user:example.test "])
     assert published["ok"] is True

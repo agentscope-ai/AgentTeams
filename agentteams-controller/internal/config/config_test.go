@@ -581,3 +581,14 @@ func TestServiceManagerCutoverFlag(t *testing.T) {
 		t.Fatal("ServiceManagerCutover = true with env false")
 	}
 }
+
+func TestServiceWorkerReadCutoverFlag(t *testing.T) {
+	t.Setenv("AGENTTEAMS_SERVICE_WORKER_READ_CUTOVER", "true")
+	if !LoadConfig().ServiceWorkerReadCutover {
+		t.Fatal("ServiceWorkerReadCutover = false with env true")
+	}
+	t.Setenv("AGENTTEAMS_SERVICE_WORKER_READ_CUTOVER", "false")
+	if LoadConfig().ServiceWorkerReadCutover {
+		t.Fatal("ServiceWorkerReadCutover = true with env false")
+	}
+}

@@ -81,6 +81,11 @@ type Config struct {
 	// false: only agents explicitly declared "this agent uses central
 	// ReMe" (an existing row) get wired.
 	ReMeAutoProvision bool
+	// ServiceManagerCutover routes the public Manager CRUD/read endpoints
+	// through the agentteams-service API. The controller keeps its auth
+	// middleware and other Manager operational endpoints. Off by default so
+	// the existing CRD path and rollback remain available.
+	ServiceManagerCutover bool
 
 	// UnifiedEntryEnabled turns on the single-entry front door: the
 	// controller registers /api (data+execution plane) and /dashboard on the
@@ -446,7 +451,8 @@ func LoadConfig() *Config {
 		ServiceURL:     os.Getenv("AGENTTEAMS_SERVICE_URL"),
 		ReMeServiceURL: os.Getenv("AGENTTEAMS_CONTROLLER_REME_SERVICE_URL"),
 
-		ReMeAutoProvision: envBoolDefault("AGENTTEAMS_CONTROLLER_REME_AUTO_PROVISION", false),
+		ReMeAutoProvision:     envBoolDefault("AGENTTEAMS_CONTROLLER_REME_AUTO_PROVISION", false),
+		ServiceManagerCutover: envBoolDefault("AGENTTEAMS_SERVICE_MANAGER_CUTOVER", false),
 
 		UnifiedEntryEnabled: envBool("AGENTTEAMS_UNIFIED_ENTRY_ENABLED"),
 		EntryInternalURL:    os.Getenv("AGENTTEAMS_ENTRY_INTERNAL_URL"),

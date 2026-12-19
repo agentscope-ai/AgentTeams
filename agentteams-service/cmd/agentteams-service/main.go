@@ -684,11 +684,6 @@ func run(args []string) int {
 	api.Mount("GET /api/v1/workers/{name}", authed(handler.GetHTTP()))
 	api.Mount("GET /api/v1/managers", authed(handler.ListManagersHTTP()))
 	api.Mount("GET /api/v1/managers/{name}", authed(handler.GetManagerHTTP()))
-	managerProxy := &resources.ManagerProxy{
-		Store:         store,
-		ControllerURL: cfg.ControllerURL,
-		Log:           lg.With("component", "manager-proxy"),
-	}
 	api.Mount("POST /api/v1/managers", authed(handler.CreateManagerHTTP()))
 	api.Mount("PUT /api/v1/managers/{name}", authed(handler.UpdateManagerHTTP()))
 	api.Mount("DELETE /api/v1/managers/{name}", authed(handler.DeleteManagersHTTP()))
@@ -718,7 +713,9 @@ func run(args []string) int {
 	if cfg.ReadThrough {
 		handler.TeamRefresh = teamProxy
 		handler.HumanRefresh = humanProxy
-		handler.ManagerRefresh = managerProxy
+		// Manager is service-owned (native create/update/delete); its read
+		// path must not call the controller public endpoint, which would
+		// proxy back once AGENTTEAMS_SERVICE_MANAGER_CUTOVER is enabled.
 	}
 	// = A1: PUT/DELETE keep the controller as write authority and are
 	// forwarded byte-for-byte; the service mirrors the outcome into

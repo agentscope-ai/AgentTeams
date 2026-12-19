@@ -910,13 +910,23 @@ func (h *ProjectHandler) teamProjectPrefixes(ctx context.Context) ([]string, map
 	if err := h.client.List(ctx, &teams, client.InNamespace(h.namespace)); err != nil {
 		return nil, nil, err
 	}
-	prefixes := make([]string, 0, len(teams.Items)+1)
-	crToEffective := make(map[string]string, len(teams.Items))
+	prefixes, crToEffective := projectPrefixesForTeams(teams.Items)
+	return prefixes, crToEffective, nil
+}
+
+// projectPrefixesForTeams derives the project storage prefixes and the
+// Team CR name -> effective storage name mapping from an already-read Team
+// list. It is shared with the knowledge-hierarchy endpoint so that endpoint
+// can list teams once per request instead of paying a second Team List for
+// prefix resolution.
+func projectPrefixesForTeams(teams []v1beta1.Team) ([]string, map[string]string) {
+	prefixes := make([]string, 0, len(teams)+1)
+	crToEffective := make(map[string]string, len(teams))
 	seen := map[string]bool{}
-	for i := range teams.Items {
-		effective := teams.Items[i].Spec.EffectiveTeamName(teams.Items[i].Name)
-		crToEffective[teams.Items[i].Name] = effective
-		for _, name := range []string{effective, teams.Items[i].Name} {
+	for i := range teams {
+		effective := teams[i].Spec.EffectiveTeamName(teams[i].Name)
+		crToEffective[teams[i].Name] = effective
+		for _, name := range []string{effective, teams[i].Name} {
 			prefix := "teams/" + name + "/shared/projects/"
 			if !seen[prefix] {
 				seen[prefix] = true
@@ -925,7 +935,7 @@ func (h *ProjectHandler) teamProjectPrefixes(ctx context.Context) ([]string, map
 		}
 	}
 	prefixes = append(prefixes, "shared/projects/")
-	return prefixes, crToEffective, nil
+	return prefixes, crToEffective
 }
 
 // metaKeyFromListResult builds the full object key (relative to the storage
@@ -1106,6 +1116,14 @@ func callerAccessiblePrefixes(caller *authpkg.CallerIdentity, crToEffective map[
 	if len(teams) == 0 && caller.Team != "" {
 		teams = []string{caller.Team}
 	}
+	return accessibleTeamPrefixes(teams, crToEffective)
+}
+
+// accessibleTeamPrefixes expands one team-name set (CR names) into the
+// project prefixes those teams may read. Both the CR name and its effective
+// storage name are accepted because TeamSpec.TeamName may differ from the CR
+// name.
+func accessibleTeamPrefixes(teams []string, crToEffective map[string]string) map[string]bool {
 	out := make(map[string]bool, len(teams))
 	for _, t := range teams {
 		eff := t
@@ -1137,6 +1155,161 @@ type accessDeniedError struct{ msg string }
 
 func (e *accessDeniedError) Error() string { return e.msg }
 
+// projectSummary is the project list row shared by ListProjects, ListTasks
+// and the knowledge-hierarchy endpoint.
+type projectSummary struct {
+	ProjectID string `json:"project_id"`
+	Title     string `json:"title"`
+	Status    string `json:"status"`
+	PlanType  string `json:"plan_type"`
+	TeamID    string `json:"team_id"`
+	Mode      string `json:"mode"`
+	// UpdatedAt surfaces projectMeta.UpdatedAt (written by the lifecycle
+	// write API) so list consumers can sort by real activity time. Empty
+	// for projects never touched by a lifecycle write — consumers fall
+	// back to their own heuristics (omitempty keeps the payload unchanged
+	// for such projects).
+	UpdatedAt string `json:"updated_at,omitempty"`
+}
+
+// projectScanResult is the shared project-meta scan output. storeDown means
+// at least one object read did not receive a semantic response (the store
+// was unavailable), so the caller must fail closed instead of returning a
+// shorter list that reads as deletion.
+type projectScanResult struct {
+	projects  []projectSummary
+	tasks     []teamTask
+	skipped   int
+	storeDown bool
+}
+
+// scanProjectSummaries reads project meta.json objects from the caller's
+// accessible prefixes. It is the single implementation behind ListProjects,
+// ListTasks and the knowledge-hierarchy endpoint: list callers reuse the same
+// visibility boundary (accessibleTeamPrefixes) and the same bounded
+// concurrency instead of re-implementing project discovery.
+func (h *ProjectHandler) scanProjectSummaries(ctx context.Context, prefixes []string, accessible map[string]bool, teamFilter string, tasksOnly bool) (*projectScanResult, error) {
+	out := &projectScanResult{
+		projects: make([]projectSummary, 0),
+		tasks:    make([]teamTask, 0),
+	}
+	seen := map[string]bool{}
+
+	// collect all candidate keys first, then fetch meta.json concurrently.
+	// Each GetObject is a separate mc subprocess, so N projects would
+	// otherwise pay N process spawns serially. A small worker pool collapses
+	// that to ~ceil(N/concurrency) rounds.
+	type candidate struct {
+		prefix string
+		key    string
+	}
+	var cands []candidate
+	for _, prefix := range prefixes {
+		if accessible != nil && !accessible[prefix] {
+			continue
+		}
+		// ?team= filter: skip prefixes that cannot hold the requested team
+		// before hitting OSS (O2). teamFromPrefix("shared/projects/") is ""
+		// and standalone projects only match when no filter is set — identical
+		// to the meta-level filter below, so this is a pure early-exit.
+		if teamFilter != "" && teamFromPrefix(prefix) != teamFilter {
+			continue
+		}
+		children, err := h.oss.ListObjects(ctx, prefix)
+		if err != nil {
+			return nil, err
+		}
+		for _, child := range children {
+			key, ok := metaKeyFromListResult(prefix, child)
+			if !ok {
+				continue
+			}
+			cands = append(cands, candidate{prefix: prefix, key: key})
+		}
+	}
+
+	const listConcurrency = 8
+	type result struct {
+		candidate
+		data []byte
+		err  error
+	}
+	results := make([]result, len(cands))
+	sem := make(chan struct{}, listConcurrency)
+	var wg sync.WaitGroup
+	for i, c := range cands {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(i int, c candidate) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			data, err := h.oss.GetObject(ctx, c.key)
+			results[i] = result{candidate: c, data: data, err: err}
+		}(i, c)
+	}
+	wg.Wait()
+
+	for _, res := range results {
+		if res.err != nil {
+			out.skipped++
+			if errors.Is(res.err, os.ErrNotExist) {
+				continue // project dir without meta.json yet; skip, not 500
+			}
+			// A single project read failure must not fail the whole list (one
+			// bad/transient object would 500 everything else); per-object data
+			// failures are skipped like malformed meta. A store-availability
+			// fault is different: the store did not answer at all, so every
+			// unread meta.json's state is unknown, not absent. The caller
+			// fails the whole list closed when storeDown is set.
+			if errors.Is(res.err, oss.ErrStorageUnavailable) {
+				out.storeDown = true
+			}
+			continue
+		}
+		var meta projectMeta
+		if err := json.Unmarshal(res.data, &meta); err != nil {
+			out.skipped++
+			continue // skip malformed meta instead of failing the whole list
+		}
+		if meta.ProjectID == "" {
+			out.skipped++
+			continue
+		}
+		team := teamFromPrefix(res.prefix)
+		if meta.TeamID == "" {
+			meta.TeamID = team
+		}
+		// Project ids are only unique per worker workspace upstream; two teams
+		// may hold the same id. Dedupe by (team, project_id) so both appear
+		// (disambiguated by team_id) instead of one hiding the other.
+		if seen[meta.TeamID+"\x00"+meta.ProjectID] {
+			continue
+		}
+		seen[meta.TeamID+"\x00"+meta.ProjectID] = true
+		// Optional ?team= filter (mirrors ListWorkers). Team leaders are
+		// already scoped by their own prefix; standalone projects have an
+		// empty team and are only matched when no filter is set.
+		if teamFilter != "" && meta.TeamID != teamFilter {
+			continue
+		}
+		if tasksOnly {
+			for _, task := range projectTraceTasks(&meta) {
+				out.tasks = append(out.tasks, teamTask{projectTaskMeta: task, ProjectID: meta.ProjectID, TeamID: meta.TeamID})
+			}
+		}
+		out.projects = append(out.projects, projectSummary{
+			ProjectID: meta.ProjectID,
+			Title:     meta.Title,
+			Status:    meta.Status,
+			PlanType:  meta.PlanType,
+			TeamID:    meta.TeamID,
+			Mode:      meta.Mode,
+			UpdatedAt: meta.UpdatedAt,
+		})
+	}
+	return out, nil
+}
+
 // --- handlers ---
 
 // GET /api/v1/projects
@@ -1164,155 +1337,22 @@ func (h *ProjectHandler) listProjects(w http.ResponseWriter, r *http.Request, ta
 		}
 	}
 
-	type projectSummary struct {
-		ProjectID string `json:"project_id"`
-		Title     string `json:"title"`
-		Status    string `json:"status"`
-		PlanType  string `json:"plan_type"`
-		TeamID    string `json:"team_id"`
-		Mode      string `json:"mode"`
-		// UpdatedAt surfaces projectMeta.UpdatedAt (written by the lifecycle
-		// write API) so list consumers can sort by real activity time. Empty
-		// for projects never touched by a lifecycle write — consumers fall
-		// back to their own heuristics (omitempty keeps the payload unchanged
-		// for such projects).
-		UpdatedAt string `json:"updated_at,omitempty"`
-	}
-	projects := make([]projectSummary, 0)
-	tasks := make([]teamTask, 0)
-	skippedProjects := 0
-	seen := map[string]bool{}
-
 	// Team leaders (legacy single-team SA or L2 human multi-team) only scan
 	// their accessible prefixes. The caller's Teams are Team CR names;
 	// crToEffective expands to the effective storage names too.
 	accessible := callerAccessiblePrefixes(caller, crToEffective)
 
-	// collect all candidate keys first, then fetch meta.json concurrently.
-	// Each GetObject is a separate mc subprocess, so N projects would
-	// otherwise pay N process spawns serially. A small worker pool collapses
-	// that to ~ceil(N/concurrency) rounds.
-	type candidate struct {
-		prefix string
-		key    string
+	scan, err := h.scanProjectSummaries(r.Context(), prefixes, accessible, teamFilter, tasksOnly)
+	if err != nil {
+		// The store may not have answered at all (oss.ErrStorageUnavailable):
+		// the candidate set is then unknown, not empty — 503, never 500.
+		writeProjectStorageError(w, err, http.StatusInternalServerError, "list projects: "+err.Error())
+		return
 	}
-	var cands []candidate
-	for _, prefix := range prefixes {
-		if accessible != nil && !accessible[prefix] {
-			continue
-		}
-		// ?team= filter: skip prefixes that cannot hold the requested team
-		// before hitting OSS (O2). teamFromPrefix("shared/projects/") is ""
-		// and standalone projects only match when no filter is set — identical
-		// to the meta-level filter below, so this is a pure early-exit.
-		if teamFilter != "" && teamFromPrefix(prefix) != teamFilter {
-			continue
-		}
-		children, err := h.oss.ListObjects(r.Context(), prefix)
-		if err != nil {
-			// The store may not have answered at all (oss.ErrStorageUnavailable):
-			// the candidate set is then unknown, not empty — 503, never 500.
-			writeProjectStorageError(w, err, http.StatusInternalServerError, "list projects: "+err.Error())
-			return
-		}
-		for _, child := range children {
-			key, ok := metaKeyFromListResult(prefix, child)
-			if !ok {
-				continue
-			}
-			cands = append(cands, candidate{prefix: prefix, key: key})
-		}
-	}
-
-	const listConcurrency = 8
-	type result struct {
-		candidate
-		data []byte
-		err  error
-	}
-	results := make([]result, len(cands))
-	sem := make(chan struct{}, listConcurrency)
-	var wg sync.WaitGroup
-	for i, c := range cands {
-		wg.Add(1)
-		sem <- struct{}{}
-		go func(i int, c candidate) {
-			defer wg.Done()
-			defer func() { <-sem }()
-			data, err := h.oss.GetObject(r.Context(), c.key)
-			results[i] = result{candidate: c, data: data, err: err}
-		}(i, c)
-	}
-	wg.Wait()
-
-	// storeDown flips when any per-object meta read hit a store-availability
-	// fault (oss.ErrStorageUnavailable): every unread project's state is
-	// then unknown, not absent, so the list must not report it as missing.
-	storeDown := false
-	for _, res := range results {
-		if res.err != nil {
-			skippedProjects++
-			if errors.Is(res.err, os.ErrNotExist) {
-				continue // project dir without meta.json yet; skip, not 500
-			}
-			// a single project read failure must not fail the whole
-			// list (one bad/transient object would 500 everything else);
-			// per-object data failures are skipped like malformed meta.
-			// Exception: a store-availability fault means the store did not
-			// answer at all — the unread meta.json's state is unknown, and a
-			// list that omits it would read as "absent" (the failure mode
-			// oss.ErrStorageUnavailable exists to prevent). List-level
-			// failures (ListObjects above) and per-object faults alike
-			// answer 503 storage_unavailable; the flag makes the whole list
-			// fail closed below.
-			if errors.Is(res.err, oss.ErrStorageUnavailable) {
-				storeDown = true
-			}
-			continue
-		}
-		var meta projectMeta
-		if err := json.Unmarshal(res.data, &meta); err != nil {
-			skippedProjects++
-			continue // skip malformed meta instead of failing the whole list
-		}
-		if meta.ProjectID == "" {
-			skippedProjects++
-			continue
-		}
-		team := teamFromPrefix(res.prefix)
-		if meta.TeamID == "" {
-			meta.TeamID = team
-		}
-		// Project ids are only unique per worker workspace upstream; two teams
-		// may hold the same id. Dedupe by (team, project_id) so both appear
-		// (disambiguated by team_id) instead of one hiding the other.
-		if seen[meta.TeamID+"\x00"+meta.ProjectID] {
-			continue
-		}
-		seen[meta.TeamID+"\x00"+meta.ProjectID] = true
-		// Optional ?team= filter (mirrors ListWorkers). Team leaders are
-		// already scoped by their own prefix; standalone projects have an
-		// empty team and are only matched when no filter is set.
-		if teamFilter != "" && meta.TeamID != teamFilter {
-			continue
-		}
-		if tasksOnly {
-			for _, task := range projectTraceTasks(&meta) {
-				tasks = append(tasks, teamTask{projectTaskMeta: task, ProjectID: meta.ProjectID, TeamID: meta.TeamID})
-			}
-		}
-		projects = append(projects, projectSummary{
-			ProjectID: meta.ProjectID,
-			Title:     meta.Title,
-			Status:    meta.Status,
-			PlanType:  meta.PlanType,
-			TeamID:    meta.TeamID,
-			Mode:      meta.Mode,
-			UpdatedAt: meta.UpdatedAt,
-		})
-	}
-
-	if storeDown {
+	projects := scan.projects
+	tasks := scan.tasks
+	skippedProjects := scan.skipped
+	if scan.storeDown {
 		// At least one meta.json read never got a semantic response: the
 		// list's contents are unprovable, so it answers retry-later
 		// instead of a 200 whose shorter body reads as deletion.

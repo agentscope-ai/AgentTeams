@@ -876,6 +876,13 @@ func (a *App) initHTTPServer(_ context.Context) error {
 	if a.cfg.TaskForgeMetaCutover && taskForgeClient != nil {
 		taskForgeMetaReader = &appTaskForgeMetaReader{client: taskForgeClient, audience: a.cfg.TaskForgeClaimsAudience}
 	}
+	// Knowledge-hierarchy project nodes are read whenever the task service is
+	// configured; this is independent of the meta/route cutover flags and
+	// does not change any existing project-read behavior.
+	var projectNodesReader server.ProjectNodesReader
+	if taskForgeClient != nil {
+		projectNodesReader = &appTaskForgeMetaReader{client: taskForgeClient, audience: a.cfg.TaskForgeClaimsAudience}
+	}
 	// signal outbox mirror: controller-emitted signal events are also
 	// published into the task module's transactional outbox when dual write
 	// is on (the OSS signal file stays the legacy source of truth).
@@ -964,6 +971,7 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		TaskForgeClaimsAudience:    a.cfg.TaskForgeClaimsAudience,
 		TaskReconcile:              taskReconcile,
 		TaskForgeMetaReader:        taskForgeMetaReader,
+		ProjectNodesReader:         projectNodesReader,
 		SignalOutbox:               signalOutbox,
 		WorkflowRead:               workflowRead,
 		TaskForgeRoutesCutover:     a.cfg.TaskForgeRoutesCutover,
@@ -1299,6 +1307,10 @@ func (a *appTaskForgeMetaReader) GetProjectEvents(ctx context.Context, uid strin
 
 func (a *appTaskForgeMetaReader) GetProjectHistory(ctx context.Context, uid string) ([]byte, error) {
 	return a.client.GetProjectHistory(ctx, a.claims(ctx), uid)
+}
+
+func (a *appTaskForgeMetaReader) ListProjectNodes(ctx context.Context, uid string) ([]byte, error) {
+	return a.client.ListProjectNodes(ctx, a.claims(ctx), uid)
 }
 
 func toProjectSnapshot(snap server.TaskSyncSnapshot) taskforge.ProjectSnapshot {

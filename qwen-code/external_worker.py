@@ -9,6 +9,7 @@ not create, configure, or replace a managed worker runtime.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
 import shutil
@@ -121,6 +122,7 @@ def _http_json(
             raw = response.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as exc:
         raw = exc.read().decode("utf-8", errors="replace")
+        exc.close()
         raise BridgeError(f"{method} {url} failed: HTTP {exc.code} {raw[:300]}") from None
     except urllib.error.URLError as exc:
         raise BridgeError(f"{method} {url} failed: {exc.reason}") from None
@@ -143,15 +145,23 @@ class AgentTeamsApi:
     def _request(self, method: str, path: str, payload: Mapping[str, Any] | None = None) -> Any:
         return _http_json(method, self._base + path, self._token, payload, self._timeout)
 
-    def list_assigned(self, worker_name: str, limit: int = 50) -> list[dict[str, Any]]:
+    def list_tasks(
+        self, worker_name: str, status: str, limit: int = 50
+    ) -> list[dict[str, Any]]:
         query = urllib.parse.urlencode(
-            {"assignee_id": worker_name, "status": "assigned", "limit": limit}
+            {"assignee_id": worker_name, "status": status, "limit": limit}
         )
         doc = self._request("GET", "/api/v1/tasks?" + query)
         tasks = doc.get("tasks") if isinstance(doc, dict) else None
         if not isinstance(tasks, list):
             raise BridgeError("task list response has no tasks array")
         return [task for task in tasks if isinstance(task, dict)]
+
+    def list_assigned(self, worker_name: str, limit: int = 50) -> list[dict[str, Any]]:
+        return self.list_tasks(worker_name, "assigned", limit)
+
+    def list_in_progress(self, worker_name: str, limit: int = 50) -> list[dict[str, Any]]:
+        return self.list_tasks(worker_name, "in_progress", limit)
 
     def claim(self, task_id: str, worker_name: str, ttl_seconds: int) -> Any:
         return self._request(
@@ -382,6 +392,47 @@ def handle_task(
         renewer.stop()
 
 
+class BindingInstanceLock:
+    """Prevent two bridge processes from consuming the same binding.
+
+    The lock is leased for the lifetime of the process and is released by the
+    kernel if the bridge crashes, so a restart can safely recover tasks left
+    in_progress by the previous process.
+    """
+
+    def __init__(self, binding_path: str | os.PathLike[str]):
+        self.path = Path(str(binding_path) + ".lock")
+        self._file: Any = None
+
+    def acquire(self) -> "BindingInstanceLock":
+        try:
+            self._file = open(self.path, "a+", encoding="utf-8")
+        except OSError as exc:
+            raise BridgeError(f"cannot open bridge lock {self.path}: {exc}") from None
+        try:
+            fcntl.flock(self._file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            self._file.close()
+            self._file = None
+            raise BridgeError(f"another bridge instance holds {self.path}") from exc
+        return self
+
+    def release(self) -> None:
+        if self._file is None:
+            return
+        try:
+            fcntl.flock(self._file.fileno(), fcntl.LOCK_UN)
+        finally:
+            self._file.close()
+            self._file = None
+
+    def __enter__(self) -> "BindingInstanceLock":
+        return self.acquire()
+
+    def __exit__(self, *_exc: object) -> None:
+        self.release()
+
+
 class ExternalWorkerBridge:
     def __init__(
         self,
@@ -407,10 +458,21 @@ class ExternalWorkerBridge:
                     self.log(f"accepted Matrix invites: {', '.join(joined)}")
             except BridgeError as exc:
                 self.log(f"matrix sync failed: {exc}")
-        tasks = self.api.list_assigned(self.binding.name)
+        # assigned = new work; in_progress = work left by a crashed bridge.
+        # Claim remains authoritative for lease ownership: a task held by
+        # another worker returns 409 and is skipped by the per-task catch.
+        tasks: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for status in ("assigned", "in_progress"):
+            for task in self.api.list_tasks(self.binding.name, status):
+                task_id = str(task.get("id") or "").strip()
+                if not task_id or task_id in seen:
+                    continue
+                seen.add(task_id)
+                tasks.append(task)
         processed = 0
         for task in tasks:
-            if str(task.get("status") or "") != "assigned":
+            if str(task.get("status") or "") not in ("assigned", "in_progress"):
                 continue
             if not _task_assignee_matches(task, self.binding):
                 continue
@@ -484,6 +546,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     except BridgeError as exc:
         print(f"qwen-code external worker: {exc}", file=sys.stderr)
         return 2
+    lock = BindingInstanceLock(args.binding)
+    try:
+        lock.acquire()
+    except BridgeError as exc:
+        print(f"qwen-code external worker: {exc}", file=sys.stderr)
+        return 2
     try:
         if args.once:
             bridge.poll_once()
@@ -500,6 +568,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     except BridgeError as exc:
         print(f"qwen-code external worker: {exc}", file=sys.stderr)
         return 1
+    finally:
+        lock.release()
 
 
 if __name__ == "__main__":

@@ -19,6 +19,12 @@ func TestVoiceNavigation(t *testing.T) {
 	}{
 		{"default", "", "default-model", `{"action":"open_task_artifacts","scope":"current_task"}`, 200},
 		{"task board", "", "default-model", `{"action":"open_task_board"}`, 200},
+		{"inbox", "", "default-model", `{"action":"open_page","target":"inbox"}`, 200},
+		{"team chat", "", "default-model", `{"action":"open_team_chat","target":"End Team"}`, 200},
+		{"current task events", "", "default-model", `{"action":"open_task_view","scope":"events"}`, 200},
+		{"task search", "", "default-model", `{"action":"search","target":"发布","scope":"tasks"}`, 200},
+		{"unregistered page", "", "default-model", `{"action":"open_page","target":"other"}`, 502},
+		{"missing search term", "", "default-model", `{"action":"search","scope":"files"}`, 502},
 		{"override", "navigation-model", "navigation-model", `{"action":"open_assistant","target":"End Team"}`, 200},
 		{"unsupported action", "", "default-model", `{"action":"send_message","target":"Hi"}`, 502},
 	} {

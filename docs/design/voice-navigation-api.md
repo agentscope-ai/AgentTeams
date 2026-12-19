@@ -2,6 +2,8 @@
 
 All AgentTeams clients use `POST /api/v1/navigation/resolve` to turn a text command into a product action. The client handles speech recognition and sends the final transcript. The Controller matches it to the shared action catalog and validates the result. Each client maps the action to its own navigation and uses its own visible task and assistant data to resolve the target.
 
+See the [iOS navigation and search inventory](voice-navigation-coverage.md) for the current client coverage and example phrases.
+
 ## Request
 
 Send JSON with the signed-in user's Matrix bearer token in `Authorization`.
@@ -39,11 +41,25 @@ HTTP `200` returns one action. `action` is required. `target` and `scope` are op
 | `open_assistant` | Open a platform or team assistant conversation. | `target` is the assistant or team name. Omit `scope`. |
 | `open_artifacts` | Open the artifacts overview. | Omit `target` and `scope`. |
 | `open_task_artifacts` | Open one task's artifacts. | `target` is a task title or ID, or use `scope: "current_task"` with no `target`. |
+| `open_page` | Open a product page by its stable key. | `target` is one of the keys below. Omit `scope`. |
+| `open_team` | Open a team's detail page. | `target` is the team name. Omit `scope`. |
+| `open_team_chat` | Open a team's group conversation. | `target` is the team name. Omit `scope`. |
+| `open_task_view` | Open a tab within a task's details. | `scope` is `overview`, `topology`, or `events`. Use `target` for a named task or omit it when `hasCurrentTask` is true. |
+| `search` | Open and populate the client's search UI. | `target` is the search text. `scope` is `tasks`, `files` for personal files, or `current_chat` for messages in the active conversation. |
 | `clarify_task` | Ask which task the user wants. | Omit `target` and `scope`. |
 | `clarify_assistant` | Ask which assistant or team the user wants. | Omit `target` and `scope`. |
 | `unsupported` | The command does not match the Controller's action catalog. | Omit `target` and `scope`. |
 
 `current_task` requires `hasCurrentTask: true`. If a command refers to the current task without one in context, the Controller returns `clarify_task`.
+
+| `open_page.target` | Product destination |
+| --- | --- |
+| `assistants`, `teams`, `workbench` | The three primary areas |
+| `files`, `account`, `archived_tasks` | Personal files, account and connections, archived task rooms |
+| `inbox`, `approvals`, `reminders`, `mentions` | Pending items and reminders, pending approvals, reminders, mentions |
+| `chat_tasks`, `chat_files`, `chat_context` | Tasks, files, and context of the active conversation |
+
+For example, `{"action":"search","target":"发布","scope":"tasks"}` opens task search with the keyword populated. The client leaves the results open for the user to choose.
 
 For request failures, the response contains a `message`. `400` means invalid input, `401` means a signed-in Human identity is required, `429` means the upstream model is rate-limited, `502` means a model request or result failed, `503` means the model service is unavailable, and `504` means the model request timed out.
 

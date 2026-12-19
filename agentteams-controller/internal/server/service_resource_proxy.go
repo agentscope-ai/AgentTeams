@@ -13,6 +13,20 @@ import (
 // authenticated/authorized by the controller middleware) to the service
 // API. The caller's bearer token is preserved so the service can run its own
 // token review. An empty or malformed service URL fails closed.
+// newHumanReadProxy forwards Human reads to the service while carrying the
+// controller's deployment capability that is not stored in res.humans.
+func newHumanReadProxy(rawBase string, passwordResetEnabled func() bool) http.Handler {
+	inner := newServiceResourceProxy(rawBase)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if passwordResetEnabled != nil && passwordResetEnabled() {
+			r.Header.Set("X-AT-Password-Reset-Enabled", "true")
+		} else {
+			r.Header.Del("X-AT-Password-Reset-Enabled")
+		}
+		inner.ServeHTTP(w, r)
+	})
+}
+
 func newServiceResourceProxy(rawBase string) http.Handler {
 	base := strings.TrimSpace(rawBase)
 	if base == "" {

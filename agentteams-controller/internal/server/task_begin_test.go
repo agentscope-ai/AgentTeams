@@ -65,6 +65,87 @@ func TestTaskBeginAcknowledgesOnceAndReturnsAuthoritativeSpec(t *testing.T) {
 	}
 }
 
+func TestTaskBeginRejectsMalformedExecutionMetadata(t *testing.T) {
+	store := ossfake.NewMemory()
+	putTask(store, taskMetaKey, taskMeta(map[string]any{
+		"status": "assigned", "assigned_to": "dev", "task_kind": "execution", "project_id": "",
+		"spec": "Do the assigned work.", "execution": "not-an-object",
+	}))
+	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h.recovery = NewTaskRecoveryHandler(h, ServerDeps{})
+	h.recovery.instance = func(context.Context, *authpkg.CallerIdentity) (string, string, error) {
+		return "instance-1", "qwenpaw", nil
+	}
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/tasks/t1/begin?team=alpha-team", nil)
+	r.SetPathValue("id", "t1")
+	r.Header.Set("X-AgentTeams-Process-ID", "process-1")
+	w := httptest.NewRecorder()
+	h.BeginTask(w, withCaller(r, &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "dev", Team: "alpha-team"}))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("malformed execution metadata accepted: %d %s", w.Code, w.Body.String())
+	}
+	data, err := store.GetObject(t.Context(), taskMetaKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored map[string]any
+	if err := json.Unmarshal(data, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored["execution"] != "not-an-object" || stored["status"] != "assigned" {
+		t.Fatalf("malformed execution metadata was rewritten: %s", data)
+	}
+}
+
+func TestTaskBeginSynthesizesMissingExecutionMetadata(t *testing.T) {
+	store := ossfake.NewMemory()
+	putTask(store, taskMetaKey, taskMeta(map[string]any{
+		"status": "assigned", "assigned_to": "dev", "task_kind": "execution", "project_id": "",
+		"spec": "Produce the exact requested report.\n",
+	}))
+	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h.recovery = NewTaskRecoveryHandler(h, ServerDeps{})
+	h.recovery.instance = func(context.Context, *authpkg.CallerIdentity) (string, string, error) {
+		return "instance-1", "qwenpaw", nil
+	}
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/tasks/t1/begin?team=alpha-team", nil)
+	r.SetPathValue("id", "t1")
+	r.Header.Set("X-AgentTeams-Process-ID", "process-1")
+	w := httptest.NewRecorder()
+	h.BeginTask(w, withCaller(r, &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "dev", Team: "alpha-team"}))
+	if w.Code != http.StatusOK {
+		t.Fatalf("begin without execution metadata: %d %s", w.Code, w.Body.String())
+	}
+	var result struct {
+		Generation uint64 `json:"generation"`
+		Task       struct {
+			Status string `json:"status"`
+		} `json:"task"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Generation != 1 || result.Task.Status != "in_progress" {
+		t.Fatalf("synthesized begin = %+v, want generation 1 and in_progress", result)
+	}
+	data, err := store.GetObject(t.Context(), taskMetaKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored struct {
+		Status    string        `json:"status"`
+		Execution taskExecution `json:"execution"`
+	}
+	if err := json.Unmarshal(data, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored.Status != "in_progress" || stored.Execution.Generation != 1 ||
+		stored.Execution.InstanceID != "instance-1" || stored.Execution.ProcessID != "process-1" ||
+		stored.Execution.Runtime != "qwenpaw" || stored.Execution.State != "active" {
+		t.Fatalf("stored synthesized execution = %+v", stored)
+	}
+}
+
 func TestTaskBeginRejectsCoordinatingMainAndMissingSpec(t *testing.T) {
 	for _, tc := range []struct {
 		name, kind string

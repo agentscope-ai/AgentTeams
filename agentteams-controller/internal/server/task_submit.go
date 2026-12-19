@@ -208,6 +208,10 @@ func (h *ProjectHandler) SubmitTask(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 503, "submission commit uncertain; retry unchanged submission")
 			return
 		}
+		if err := h.advanceMainTaskExecution(r.Context(), key, next); err != nil {
+			writeError(w, 503, "submission committed; main task phase update needs retry")
+			return
+		}
 		h.writeTaskSubmission(w, r, key, id, team, task)
 		return
 	}

@@ -210,6 +210,49 @@ func (h *ProjectHandler) BeginTask(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 409, "task is not an assigned execution")
 			return
 		}
+		// Controller-planned executions that acknowledged through the shared-meta
+		// path may reach begin without an execution block. Establish the block
+		// from the caller's native process/instance so submit can prove ownership.
+		var existingExecution taskExecution
+		if len(raw["execution"]) > 0 {
+			if err := json.Unmarshal(raw["execution"], &existingExecution); err != nil {
+				writeError(w, 503, "task execution metadata unavailable")
+				return
+			}
+		}
+		if existingExecution.Generation == 0 {
+			caller := authpkg.CallerFromContext(r.Context())
+			process := r.Header.Get("X-AgentTeams-Process-ID")
+			if process != "" && h.recovery != nil && recoveryCaller(caller) {
+				instance, runtime, ierr := h.recovery.resolveInstance(r.Context(), caller, nil)
+				if ierr != nil || instance == "" {
+					writeError(w, 503, "execution identity unavailable")
+					return
+				}
+				execution := taskExecution{Generation: 1, InstanceID: instance, ProcessID: process, Runtime: runtime, State: "active"}
+				task["execution"] = execution
+				encodedExecution, jerr := json.Marshal(execution)
+				if jerr != nil {
+					writeError(w, 503, "execution block unavailable")
+					return
+				}
+				raw["execution"] = encodedExecution
+				next, jerr := json.Marshal(task)
+				if jerr != nil {
+					writeError(w, 503, "execution block unavailable")
+					return
+				}
+				newVersion, cerr := h.taskState.CommitTaskMeta(r.Context(), key, next, currentVersion)
+				if cerr != nil {
+					if errors.Is(cerr, ErrTaskVersionConflict) {
+						continue
+					}
+					writeError(w, 503, "execution block commit needs retry")
+					return
+				}
+				current, currentVersion = next, newVersion
+			}
+		}
 		if !h.taskExecutionAdmission(w, r, key, task) {
 			return
 		}

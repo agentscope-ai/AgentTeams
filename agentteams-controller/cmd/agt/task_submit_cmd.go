@@ -34,10 +34,7 @@ func taskSubmitCmd() *cobra.Command {
 		default:
 			return fmt.Errorf("invalid result status")
 		}
-		shared := os.Getenv("TEAMHARNESS_SHARED_DIR")
-		if shared == "" {
-			shared = os.Getenv("AGENTTEAMS_SHARED_DIR")
-		}
+		shared := taskSharedDir(args[0])
 		if shared == "" {
 			return fmt.Errorf("shared task workspace unavailable")
 		}

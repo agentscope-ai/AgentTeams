@@ -676,6 +676,9 @@ func coordinationMatrixNotification(e coordinationEvent, p map[string]any) map[s
 	if e.Kind == "handoff" && e.Protocol == "task/v1" && e.Actor == e.Recipient {
 		content["msgtype"] = "m.notice"
 		content["body"] = "任务房间已创建，请在这里规划并执行已受理的需求。"
+		if len(e.Tasks) > 0 && e.Tasks[0].TaskID != "" {
+			content["body"] = "任务房间已创建（taskId: " + e.Tasks[0].TaskID + "），请在这里规划并执行已受理的需求。"
+		}
 		content["m.mentions"] = map[string]any{"user_ids": []string{}}
 		delete(content, "formatted_body")
 		return content
@@ -686,6 +689,13 @@ func coordinationMatrixNotification(e coordinationEvent, p map[string]any) map[s
 		caption = "请整理关注信息，并通过公共助手接口提交本期提醒。"
 	case "handoff":
 		caption = "请接收这项需求，创建主任务并安排执行。"
+		if len(e.Tasks) > 0 && e.Tasks[0].TaskID != "" {
+			title := e.Tasks[0].Title
+			if title == "" {
+				title = "未命名需求"
+			}
+			caption = "请接收需求「" + title + "」（taskId: " + e.Tasks[0].TaskID + "），创建主任务并安排执行。"
+		}
 	case "task_submitted":
 		caption = "「" + coordinationTaskTitle(e, p) + "」已提交结果，请检查本次提交并验收。"
 	case "project_ready", "main_task_ready":

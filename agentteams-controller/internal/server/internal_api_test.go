@@ -488,3 +488,27 @@ func TestInternalHumanProvisionAndDeprovision(t *testing.T) {
 		t.Fatalf("human after deprovision err = %v", err)
 	}
 }
+func TestInternalTeamProvisionAndDeprovision(t *testing.T) {
+	srv, k8s := internalTestServer(t)
+	rec := internalRequest(t, srv, http.MethodPost, "/internal/v1/teams/team-a/provision",
+		`{"name":"team-a","generation":1,"incarnation":"01ARZ3NDEKTSV4RRFFQ69G5FAV","spec":{"teamName":"Team A","workerMembers":[{"name":"w1","role":"team_leader"}]}}`,
+		"internal-token", "", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("provision = %d: %s", rec.Code, rec.Body.String())
+	}
+	var team v1beta1.Team
+	if err := k8s.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "team-a"}, &team); err != nil {
+		t.Fatalf("get team: %v", err)
+	}
+	if team.Spec.TeamName != "Team A" || team.Annotations["agentteams.io/team-id"] != "01ARZ3NDEKTSV4RRFFQ69G5FAV" {
+		t.Fatalf("provisioned team = %+v", team)
+	}
+	rec = internalRequest(t, srv, http.MethodPost, "/internal/v1/teams/team-a/deprovision",
+		`{"name":"team-a","generation":2,"incarnation":"01ARZ3NDEKTSV4RRFFQ69G5FAV"}`, "internal-token", "", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("deprovision = %d: %s", rec.Code, rec.Body.String())
+	}
+	if err := k8s.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "team-a"}, &team); !apierrors.IsNotFound(err) {
+		t.Fatalf("team after deprovision err = %v", err)
+	}
+}

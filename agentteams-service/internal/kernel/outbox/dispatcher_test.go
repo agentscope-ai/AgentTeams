@@ -86,6 +86,16 @@ func (f *fakeEventClient) HumanDeprovision(_ context.Context, name string, gener
 	return nil
 }
 
+func (f *fakeEventClient) TeamProvision(_ context.Context, name string, generation int64, spec json.RawMessage, incarnation string) error {
+	f.managerProvisions = append(f.managerProvisions, provisionCall{name: name, generation: generation, spec: spec, incarnation: incarnation})
+	return nil
+}
+
+func (f *fakeEventClient) TeamDeprovision(_ context.Context, name string, generation int64, incarnation string) error {
+	f.managerDeprovisions = append(f.managerDeprovisions, deprovisionCall{name: name, generation: generation, incarnation: incarnation})
+	return nil
+}
+
 func newTestDispatcher(t *testing.T, client EventClient) (*Dispatcher, sqlmock.Sqlmock) {
 	t.Helper()
 	db, mock, err := sqlmock.New()

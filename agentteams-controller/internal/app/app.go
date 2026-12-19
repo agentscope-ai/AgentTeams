@@ -997,6 +997,7 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		ServiceTeamReadCutover:         a.cfg.ServiceTeamReadCutover,
 		ServiceHumanReadCutover:        a.cfg.ServiceHumanReadCutover,
 		ServiceHumanWriteCutover:       a.cfg.ServiceHumanWriteCutover,
+		ServiceTeamWriteCutover:        a.cfg.ServiceTeamWriteCutover,
 		TaskForgeURL:                   a.cfg.TaskForgeURL,
 		TaskForgeToken:                 a.cfg.TaskForgeToken,
 		TaskForgeEnabled:               a.cfg.TaskForgeEnabled,

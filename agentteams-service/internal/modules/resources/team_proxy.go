@@ -186,6 +186,27 @@ func (s *SQLStore) UpsertTeamFromResponse(ctx context.Context, resp TeamResponse
 		if mergeErr != nil {
 			return fmt.Errorf("resources: merge team %q: %w", resp.Name, mergeErr)
 		}
+		// A service-native Team owns spec + metadata. Keep the service row's
+		// spec/annotations when a controller response refreshes status.
+		if existingGen, _ := teamGeneration(existing.Document); existingGen > 0 {
+			var mergedMap, existingMap map[string]json.RawMessage
+			if err := json.Unmarshal(merged, &mergedMap); err != nil {
+				return fmt.Errorf("resources: decode merged team %q: %w", resp.Name, err)
+			}
+			if err := json.Unmarshal(existing.Document, &existingMap); err != nil {
+				return fmt.Errorf("resources: decode existing team %q: %w", resp.Name, err)
+			}
+			if rawSpec, ok := existingMap["spec"]; ok {
+				mergedMap["spec"] = rawSpec
+			}
+			if meta, ok := existingMap["metadata"]; ok {
+				mergedMap["metadata"] = meta
+			}
+			merged, err = json.Marshal(mergedMap)
+			if err != nil {
+				return fmt.Errorf("resources: encode merged team %q: %w", resp.Name, err)
+			}
+		}
 		raw = merged
 	}
 	_, _, err = s.importTeam(ctx, raw, s.now())

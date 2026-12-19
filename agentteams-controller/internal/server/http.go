@@ -97,6 +97,9 @@ type ServerDeps struct {
 	// ServiceHumanWriteCutover forwards Human POST/PUT/DELETE to the service
 	// write API.
 	ServiceHumanWriteCutover bool
+	// ServiceTeamWriteCutover forwards Team POST/PUT/DELETE to the service
+	// write API.
+	ServiceTeamWriteCutover bool
 	// TaskForge proxy (P0 foundation): /internal/v1/taskforge/* forwards to
 	// TaskForgeURL with Bearer TaskForgeToken (30s bound, 503 when disabled
 	// or unreachable). TaskForgeEnabled is derived at config load: URL set.
@@ -437,7 +440,17 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("GET /api/v1/managers/{name}/model-status", mw.RequireAuthz(authpkg.ActionGet, "gateway", nil)(modelStatus))
 
 	// Teams
-	mux.Handle("POST /api/v1/teams", mw.RequireAuthz(authpkg.ActionCreate, "team", nil)(http.HandlerFunc(rh.CreateTeam)))
+	var teamWriteProxy http.Handler
+	if deps.ServiceTeamWriteCutover {
+		teamWriteProxy = newServiceResourceProxy(deps.ServiceURL)
+	}
+	teamWrite := func(local http.HandlerFunc) http.Handler {
+		if teamWriteProxy != nil {
+			return teamWriteProxy
+		}
+		return local
+	}
+	mux.Handle("POST /api/v1/teams", mw.RequireAuthz(authpkg.ActionCreate, "team", nil)(teamWrite(rh.CreateTeam)))
 	var teamReadProxy, humanReadProxy http.Handler
 	if deps.ServiceTeamReadCutover {
 		teamReadProxy = newServiceResourceProxy(deps.ServiceURL)
@@ -459,8 +472,8 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	}
 	mux.Handle("GET /api/v1/teams", mw.RequireAuthz(authpkg.ActionList, "team", nil)(teamRead(rh.ListTeams)))
 	mux.Handle("GET /api/v1/teams/{name}", mw.RequireAuthz(authpkg.ActionGet, "team", nameFn)(teamRead(rh.GetTeam)))
-	mux.Handle("PUT /api/v1/teams/{name}", mw.RequireAuthz(authpkg.ActionUpdate, "team", nameFn)(http.HandlerFunc(rh.UpdateTeam)))
-	mux.Handle("DELETE /api/v1/teams/{name}", mw.RequireAuthz(authpkg.ActionDelete, "team", nameFn)(http.HandlerFunc(rh.DeleteTeam)))
+	mux.Handle("PUT /api/v1/teams/{name}", mw.RequireAuthz(authpkg.ActionUpdate, "team", nameFn)(teamWrite(rh.UpdateTeam)))
+	mux.Handle("DELETE /api/v1/teams/{name}", mw.RequireAuthz(authpkg.ActionDelete, "team", nameFn)(teamWrite(rh.DeleteTeam)))
 	// --- Team module aggregation (read-only; module-update UI) ---
 	mux.Handle("GET /api/v1/teams/{name}/modules", mw.RequireAuthz(authpkg.ActionGet, "team", nameFn)(http.HandlerFunc(rh.GetTeamModules(deps.KubeMode, deps.ContainerPrefix))))
 	mux.Handle("POST /api/v1/teams/{name}/modules/{module}/install", mw.RequireAuthz(authpkg.ActionUpdate, "team", nameFn)(http.HandlerFunc(rh.InstallTeamModule(deps.KubeMode, deps.ContainerPrefix, deps.ResourcePrefix))))

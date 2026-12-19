@@ -35,11 +35,12 @@ type HumanDocument struct {
 		ModelAccess       *ModelAccessSpec `json:"modelAccess,omitempty"`
 	} `json:"spec"`
 	Status struct {
-		Phase           string   `json:"phase,omitempty"`
-		MatrixUserID    string   `json:"matrixUserID,omitempty"`
-		InitialPassword string   `json:"initialPassword,omitempty"`
-		Rooms           []string `json:"rooms,omitempty"`
-		Message         string   `json:"message,omitempty"`
+		Phase           string            `json:"phase,omitempty"`
+		MatrixUserID    string            `json:"matrixUserID,omitempty"`
+		InitialPassword string            `json:"initialPassword,omitempty"`
+		Rooms           []string          `json:"rooms,omitempty"`
+		ManagerRooms    map[string]string `json:"managerRooms,omitempty"`
+		Message         string            `json:"message,omitempty"`
 	} `json:"status"`
 }
 

@@ -11,7 +11,9 @@ Regenerate with: go run ./cmd/gen-operations -module resources
 | `human.get` | GET | `/api/v1/humans/{name}` | get/human | no | Get one human by name |
 | `human.list` | GET | `/api/v1/humans` | list/human | no | List humans |
 | `human.update` | PUT | `/api/v1/humans/{name}` | update/human | yes | Update a human account (proxied to the controller) |
-| `resource.import` | POST | `/internal/v1/resources/import` | import/resource | no | Controller -> service resource projection: import Human/Team CR documents into res.humans/res.teams and their projection tables (shared bearer + RFC3339 timestamp replay window) |
+| `manager.get` | GET | `/api/v1/managers/{name}` | get/manager | no | Get one manager by name (admin/manager only; caller-scoped room) |
+| `manager.list` | GET | `/api/v1/managers` | list/manager | no | List managers (admin/manager only; raw CR projection) |
+| `resource.import` | POST | `/internal/v1/resources/import` | import/resource | no | Controller -> service resource projection: import Human/Manager/Team CR documents into res.humans/res.managers/res.teams and their projection tables (shared bearer + RFC3339 timestamp replay window) |
 | `team.create` | POST | `/api/v1/teams` | create/team | yes | Create a team (proxied to the controller) |
 | `team.delete` | DELETE | `/api/v1/teams/{name}` | delete/team | yes | Delete a team (proxied to the controller) |
 | `team.get` | GET | `/api/v1/teams/{name}` | get/team | no | Get one team by name |
@@ -44,9 +46,14 @@ Regenerate with: go run ./cmd/gen-operations -module resources
 - `name` (path) (required) — Human name
 - `spec` (body) (required) — Human spec (controller envelope)
 
+### manager.get
+
+- `name` (path) (required) — Manager name
+
 ### resource.import
 
 - `humans` (body) — Array of raw Human CR JSON documents
+- `managers` (body) — Array of raw Manager CR JSON documents
 - `teams` (body) — Array of raw Team CR JSON documents
 
 ### team.create

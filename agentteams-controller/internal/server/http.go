@@ -81,6 +81,10 @@ type ServerDeps struct {
 	// ServiceWorkerReadCutover forwards Worker GET/list to the service read
 	// API. Off keeps the legacy CRD read path.
 	ServiceWorkerReadCutover bool
+	// ServiceTeamReadCutover forwards Team GET/list to the service read API.
+	ServiceTeamReadCutover bool
+	// ServiceHumanReadCutover forwards Human GET/list to the service read API.
+	ServiceHumanReadCutover bool
 	// TaskForge proxy (P0 foundation): /internal/v1/taskforge/* forwards to
 	// TaskForgeURL with Bearer TaskForgeToken (30s bound, 503 when disabled
 	// or unreachable). TaskForgeEnabled is derived at config load: URL set.
@@ -340,8 +344,27 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 
 	// Teams
 	mux.Handle("POST /api/v1/teams", mw.RequireAuthz(authpkg.ActionCreate, "team", nil)(http.HandlerFunc(rh.CreateTeam)))
-	mux.Handle("GET /api/v1/teams", mw.RequireAuthz(authpkg.ActionList, "team", nil)(http.HandlerFunc(rh.ListTeams)))
-	mux.Handle("GET /api/v1/teams/{name}", mw.RequireAuthz(authpkg.ActionGet, "team", nameFn)(http.HandlerFunc(rh.GetTeam)))
+	var teamReadProxy, humanReadProxy http.Handler
+	if deps.ServiceTeamReadCutover {
+		teamReadProxy = newServiceResourceProxy(deps.ServiceURL)
+	}
+	if deps.ServiceHumanReadCutover {
+		humanReadProxy = newServiceResourceProxy(deps.ServiceURL)
+	}
+	teamRead := func(local http.HandlerFunc) http.Handler {
+		if teamReadProxy != nil {
+			return teamReadProxy
+		}
+		return local
+	}
+	humanRead := func(local http.HandlerFunc) http.Handler {
+		if humanReadProxy != nil {
+			return humanReadProxy
+		}
+		return local
+	}
+	mux.Handle("GET /api/v1/teams", mw.RequireAuthz(authpkg.ActionList, "team", nil)(teamRead(rh.ListTeams)))
+	mux.Handle("GET /api/v1/teams/{name}", mw.RequireAuthz(authpkg.ActionGet, "team", nameFn)(teamRead(rh.GetTeam)))
 	mux.Handle("PUT /api/v1/teams/{name}", mw.RequireAuthz(authpkg.ActionUpdate, "team", nameFn)(http.HandlerFunc(rh.UpdateTeam)))
 	mux.Handle("DELETE /api/v1/teams/{name}", mw.RequireAuthz(authpkg.ActionDelete, "team", nameFn)(http.HandlerFunc(rh.DeleteTeam)))
 	// --- Team module aggregation (read-only; module-update UI) ---
@@ -350,8 +373,8 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 
 	// Humans
 	mux.Handle("POST /api/v1/humans", mw.RequireAuthz(authpkg.ActionCreate, "human", nil)(http.HandlerFunc(rh.CreateHuman)))
-	mux.Handle("GET /api/v1/humans", mw.RequireAuthz(authpkg.ActionList, "human", nil)(http.HandlerFunc(rh.ListHumans)))
-	mux.Handle("GET /api/v1/humans/{name}", mw.RequireAuthz(authpkg.ActionGet, "human", nameFn)(http.HandlerFunc(rh.GetHuman)))
+	mux.Handle("GET /api/v1/humans", mw.RequireAuthz(authpkg.ActionList, "human", nil)(humanRead(rh.ListHumans)))
+	mux.Handle("GET /api/v1/humans/{name}", mw.RequireAuthz(authpkg.ActionGet, "human", nameFn)(humanRead(rh.GetHuman)))
 	mux.Handle("PUT /api/v1/humans/{name}", mw.RequireAuthz(authpkg.ActionUpdate, "human", nameFn)(http.HandlerFunc(rh.UpdateHuman)))
 	rh.passwordResetter, _ = deps.MatrixClient.(humanPasswordResetter)
 	rh.passwordResetEnabled = deps.MatrixConfig.AppServiceEnabled

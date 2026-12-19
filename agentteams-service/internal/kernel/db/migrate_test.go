@@ -84,7 +84,7 @@ func dupFieldErr() error {
 }
 
 // resObjects is the frozen res file set in apply order (object names).
-var resObjects = []string{"workers", "teams", "project_teams", "project_members", "VIEW:project_acl", "project_acl_audit", "project_rooms", "team_rooms", "team_projections", "team_deletions", "worker_memberships", "humans", "human_deletions", "human_teams", "human_workers", "ALTER:project_rooms", "managers", "ALTER:workers", "model_access_tables"}
+var resObjects = []string{"workers", "teams", "project_teams", "project_members", "VIEW:project_acl", "project_acl_audit", "project_rooms", "team_rooms", "team_projections", "team_deletions", "worker_memberships", "humans", "human_deletions", "human_teams", "human_workers", "ALTER:project_rooms", "managers", "ALTER:workers", "model_access_tables", "resource_creators"}
 
 // applyCycles scripts one begin/exec/record/commit per object (the apply
 // loop's statement shape). A "VIEW:<name>" entry expects CREATE OR REPLACE
@@ -147,7 +147,7 @@ func TestMigrationsEmbedded(t *testing.T) {
 		"0006-project-acl-audit.sql", "0007-project-rooms.sql", "0008-team-rooms.sql",
 		"0009-team-projections.sql", "0010-team-deletions.sql",
 		"0011-worker-memberships.sql", "0012-humans.sql", "0013-human-deletions.sql",
-		"0014-human-teams.sql", "0015-human-workers.sql", "0016-project-room-validity.sql", "0017-managers.sql", "0018-worker-write-fields.sql", "0019-model-access-tables.sql",
+		"0014-human-teams.sql", "0015-human-workers.sql", "0016-project-room-validity.sql", "0017-managers.sql", "0018-worker-write-fields.sql", "0019-model-access-tables.sql", "0020-resource-creators.sql",
 	}
 	if len(res) != len(wantRes) {
 		t.Fatalf("res files = %v, want %v", res, wantRes)

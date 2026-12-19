@@ -202,6 +202,10 @@ type internalIdentity struct {
 	Teams                []string `json:"teams,omitempty"`
 	Capabilities         []string `json:"capabilities,omitempty"`
 	AccessibleWorkers    []string `json:"accessibleWorkers,omitempty"`
+	CanCreateTeams       bool     `json:"canCreateTeams,omitempty"`
+	MaxTeams             int      `json:"maxTeams,omitempty"`
+	CanCreateWorkers     bool     `json:"canCreateWorkers,omitempty"`
+	MaxWorkers           int      `json:"maxWorkers,omitempty"`
 	WorkerName           string   `json:"workerName,omitempty"`
 	OwnerHuman           string   `json:"ownerHuman,omitempty"`
 }
@@ -219,6 +223,10 @@ func wireIdentity(c *authpkg.CallerIdentity) internalIdentity {
 		Teams:                c.Teams,
 		Capabilities:         c.Capabilities,
 		AccessibleWorkers:    c.AccessibleWorkers,
+		CanCreateTeams:       c.CanCreateTeams,
+		MaxTeams:             c.MaxTeams,
+		CanCreateWorkers:     c.CanCreateWorkers,
+		MaxWorkers:           c.MaxWorkers,
 		WorkerName:           c.WorkerName,
 		OwnerHuman:           c.OwnerHuman,
 	}

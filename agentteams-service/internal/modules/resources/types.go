@@ -36,7 +36,10 @@ var (
 type Worker struct {
 	Name       string
 	WorkerName string
-	TeamSlug   string
+	// CreatedBy is the L2 human that created this worker; it is kept in
+	// resource_creators rather than res.workers (service-native quota).
+	CreatedBy string
+	TeamSlug  string
 	// MemberTeamSlug/MemberRole are populated by the handler from
 	// worker_memberships (R2-4b); they never come from the workers row.
 	MemberTeamSlug string

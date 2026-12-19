@@ -1,6 +1,6 @@
 ---
 name: coding-cli
-description: 将编码工作委托给持有 CLI 的 agent（Manager / Leader / 获授权 Worker）的 AI CLI 工具（Claude Code / Gemini CLI / qodercli / Qwen Code / OpenCode）执行
+description: 将编码工作委托给持有 CLI 的 agent（Manager / Leader / 获授权 Worker）的 AI CLI 工具（Claude Code / Gemini CLI / qodercli / Qwen Code / OpenCode / StepFun Step Code（`stepcode`，二进制 `step`））执行
 assign_when: Worker 需要完成编码任务（写代码、修改代码、重构、修 bug 等），且委托方 agent（Manager / Leader / 获授权 Worker）已启用 Coding CLI 委托模式（spec.md 中包含"## Coding CLI Mode"章节）
 ---
 

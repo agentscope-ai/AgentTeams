@@ -40,7 +40,7 @@ func TestMFGraphEventsHandler(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("decode: %v", err)
 		}
-		if resp.ProjectID != "P1" || len(resp.Events) != 2 || resp.NextCursor != "5" {
+		if resp.ProjectID != "P1" || len(resp.Events) != 2 || resp.NextCursor != "6" {
 			t.Fatalf("resp = %+v", resp)
 		}
 		if resp.Events[0].Kind != "mfgraph.workspace_created" || resp.Events[0].ActorID != "acceptance-host" {

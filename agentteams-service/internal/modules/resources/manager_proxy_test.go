@@ -173,3 +173,31 @@ func TestManagerDocumentFromResponse(t *testing.T) {
 		t.Fatalf("manager document = %+v", doc)
 	}
 }
+
+func TestMergeJSONDocumentsPreservesUnreturnedFields(t *testing.T) {
+	merged, err := mergeJSONDocuments(
+		[]byte(`{"metadata":{"name":"manager"},"spec":{"model":"m1","soul":"old-soul","agents":"old-agents","env":{"A":"1"}},"status":{"phase":"Running"}}`),
+		[]byte(`{"metadata":{"name":"manager"},"spec":{"model":"m2","env":{"B":"2"}},"status":{"phase":"Sleeping"}}`),
+	)
+	if err != nil {
+		t.Fatalf("merge: %v", err)
+	}
+	var got struct {
+		Spec struct {
+			Model  string            `json:"model"`
+			Soul   string            `json:"soul"`
+			Agents string            `json:"agents"`
+			Env    map[string]string `json:"env"`
+		} `json:"spec"`
+		Status struct {
+			Phase string `json:"phase"`
+		} `json:"status"`
+	}
+	if err := json.Unmarshal(merged, &got); err != nil {
+		t.Fatalf("decode merged: %v", err)
+	}
+	if got.Spec.Model != "m2" || got.Spec.Soul != "old-soul" || got.Spec.Agents != "old-agents" ||
+		got.Spec.Env["A"] != "" || got.Spec.Env["B"] != "2" || got.Status.Phase != "Sleeping" {
+		t.Fatalf("merged document = %+v", got)
+	}
+}

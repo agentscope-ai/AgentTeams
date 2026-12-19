@@ -363,6 +363,27 @@ func TestInternalDeprovisionStaleIncarnation(t *testing.T) {
 	}
 }
 
+func TestInternalManagerDeprovisionIsIdempotent(t *testing.T) {
+	srv, k8s := internalTestServer(t, &v1beta1.Manager{
+		ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "default"},
+		Spec:       v1beta1.ManagerSpec{Model: "m-default"},
+	})
+	rec := internalRequest(t, srv, http.MethodPost, "/internal/v1/managers/default/deprovision",
+		`{"name":"default","generation":9,"incarnation":"m1"}`, "internal-token", "", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("manager deprovision = %d %s", rec.Code, rec.Body.String())
+	}
+	var mgr v1beta1.Manager
+	if err := k8s.Get(context.Background(), client.ObjectKey{Name: "default", Namespace: "default"}, &mgr); err == nil {
+		t.Fatal("manager still exists after deprovision")
+	}
+	again := internalRequest(t, srv, http.MethodPost, "/internal/v1/managers/default/deprovision",
+		`{"name":"default","generation":9,"incarnation":"m1"}`, "internal-token", "", "")
+	if again.Code != http.StatusOK {
+		t.Fatalf("idempotent manager deprovision = %d %s", again.Code, again.Body.String())
+	}
+}
+
 func TestInternalRoutesDisabledWithoutToken(t *testing.T) {
 	scheme := newProjectTestScheme(t)
 	k8s := fake.NewClientBuilder().WithScheme(scheme).Build()

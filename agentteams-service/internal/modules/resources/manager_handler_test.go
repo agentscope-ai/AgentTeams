@@ -145,3 +145,44 @@ func TestManagerHandlerReadThrough(t *testing.T) {
 		t.Fatalf("human list = %d refresh lists=%d", rec.Code, refresher.lists)
 	}
 }
+
+type fakeManagerDelete struct {
+	deleted []string
+	err     error
+}
+
+func (f *fakeManagerDelete) SoftDeleteManager(_ context.Context, name string) error {
+	if f.err != nil {
+		return f.err
+	}
+	f.deleted = append(f.deleted, name)
+	return nil
+}
+
+func TestManagerNativeDelete(t *testing.T) {
+	del := &fakeManagerDelete{}
+	h := &Handler{
+		Log:           slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Managers:      &fakeManagerStore{records: []*ManagerRecord{managerRecordForTest()}},
+		ManagerDelete: del,
+	}
+	rec := hServe(h, http.MethodDelete, "/api/v1/managers/manager", "", managerID(), nil)
+	if rec.Code != http.StatusNoContent || len(del.deleted) != 1 || del.deleted[0] != "manager" {
+		t.Fatalf("delete = %d deleted=%v", rec.Code, del.deleted)
+	}
+	rec = hServe(h, http.MethodDelete, "/api/v1/managers/manager", "", humanL2ID(), nil)
+	if rec.Code != http.StatusForbidden || len(del.deleted) != 1 {
+		t.Fatalf("human delete = %d deleted=%v", rec.Code, del.deleted)
+	}
+	rec = hServe(h, http.MethodDelete, "/api/v1/managers/missing", "", managerID(), nil)
+	// The fake deleter accepts every name; the real SQLStore returns
+	// ErrNotFound. This case is covered in the store test.
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("delete missing setup = %d", rec.Code)
+	}
+	del.err = ErrNotFound
+	rec = hServe(h, http.MethodDelete, "/api/v1/managers/missing", "", managerID(), nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("delete missing = %d, want 404", rec.Code)
+	}
+}

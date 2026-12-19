@@ -182,7 +182,7 @@ func (s *SQLStore) UpsertManagerFromResponse(ctx context.Context, resp ManagerRe
 		}
 		raw = merged
 	}
-	if _, err := s.importManager(ctx, raw, s.now()); err != nil {
+	if _, err := s.importManager(ctx, raw, s.now(), true); err != nil {
 		return fmt.Errorf("resources: upsert manager %q: %w", resp.Name, err)
 	}
 	return nil

@@ -152,6 +152,42 @@ func (h *Handler) listManagers(w http.ResponseWriter, r *http.Request) {
 	httputil.WriteJSON(w, http.StatusOK, ManagerListResponse{Managers: out, Total: len(out)})
 }
 
+// deleteManager is the native Manager DELETE path: service tombstone +
+// outbox manager_deprovision. Create/update remain on the A1 proxy until
+// their native write path lands.
+func (h *Handler) deleteManager(w http.ResponseWriter, r *http.Request) {
+	caller := identity.FromContext(r.Context())
+	if caller == nil {
+		h.fail(w, r, nil, "manager.delete", http.StatusUnauthorized, httputil.CodeUnauthenticated, "invalid or missing bearer token")
+		return
+	}
+	if !CanListManagers(caller) {
+		h.fail(w, r, caller, "manager.delete", http.StatusForbidden, httputil.CodeForbidden,
+			"authorization denied: manager delete is admin/manager only")
+		return
+	}
+	name := r.PathValue("name")
+	if name == "" {
+		h.fail(w, r, caller, "manager.delete", http.StatusBadRequest, httputil.CodeInvalidName, "manager name is required")
+		return
+	}
+	if h.ManagerDelete == nil {
+		h.fail(w, r, caller, "manager.delete", http.StatusInternalServerError, httputil.CodeInternal, "manager delete is not configured")
+		return
+	}
+	err := h.ManagerDelete.SoftDeleteManager(r.Context(), name)
+	if errors.Is(err, ErrNotFound) {
+		h.fail(w, r, caller, "manager.delete", http.StatusNotFound, httputil.CodeNotFound, "delete manager: not found")
+		return
+	}
+	if err != nil {
+		h.logger().Error("delete manager failed", "manager", name, "err", err, "request_id", httputil.RequestID(r))
+		h.fail(w, r, caller, "manager.delete", http.StatusInternalServerError, httputil.CodeInternal, "delete manager: internal error")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (h *Handler) getManager(w http.ResponseWriter, r *http.Request) {
 	caller := identity.FromContext(r.Context())
 	if caller == nil {

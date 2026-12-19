@@ -6,6 +6,7 @@ package server
 //	POST /internal/v1/workers/{name}/provision    service → controller
 //	POST /internal/v1/workers/{name}/deprovision  service → controller
 //	GET  /internal/v1/workers/{name}/execution    service → controller
+//	GET  /internal/v1/resources/export            migration: kine/CR export
 //	POST /internal/v1/token-review                service → controller
 //
 // The surface is opt-in: it is registered only when AGENTTEAMS_INTERNAL_TOKEN
@@ -24,6 +25,7 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -56,6 +58,7 @@ const (
 // separately testable surface.
 type internalAPI struct {
 	client         client.Client
+	reader         client.Reader
 	namespace      string
 	auth           *authpkg.Middleware
 	token          string
@@ -94,8 +97,13 @@ func registerInternalRoutes(mux *http.ServeMux, deps ServerDeps, project *Projec
 	if token == "" {
 		return
 	}
+	reader := deps.APIReader
+	if reader == nil {
+		reader = deps.Client
+	}
 	api := &internalAPI{
 		client:         deps.Client,
+		reader:         reader,
 		namespace:      deps.Namespace,
 		auth:           deps.AuthMw,
 		token:          token,
@@ -122,6 +130,7 @@ func registerInternalRoutes(mux *http.ServeMux, deps ServerDeps, project *Projec
 		mux.Handle("POST /internal/v1/managers/{name}/provision", api.guard(http.HandlerFunc(api.managerProvision)))
 		mux.Handle("POST /internal/v1/managers/{name}/deprovision", api.guard(http.HandlerFunc(api.managerDeprovision)))
 		mux.Handle("GET /internal/v1/workers/{name}/execution", api.guard(http.HandlerFunc(api.execution)))
+		mux.Handle("GET /internal/v1/resources/export", api.guard(http.HandlerFunc(api.exportResources)))
 		// TaskForge pass-through (P0 foundation): the whole subtree rides the
 		// same internal guard; proxyTaskForge 503s when the upstream is not
 		// configured. No public route yet.
@@ -208,6 +217,46 @@ func wireIdentity(c *authpkg.CallerIdentity) internalIdentity {
 // tokenReview exchanges a public bearer token for the enriched caller
 // identity. An invalid/expired token is 401; the service surfaces it
 // verbatim as unauthenticated.
+// exportResources returns a consistent point-in-time view of the six
+// business CR types for migration tooling. It reads through APIReader when
+// available so a migration cannot observe a stale controller cache.
+func (a *internalAPI) exportResources(w http.ResponseWriter, r *http.Request) {
+	reader := a.reader
+	if reader == nil {
+		reader = a.client
+	}
+	lists := []struct {
+		key  string
+		list client.ObjectList
+	}{
+		{key: "workers", list: &v1beta1.WorkerList{}},
+		{key: "teams", list: &v1beta1.TeamList{}},
+		{key: "humans", list: &v1beta1.HumanList{}},
+		{key: "managers", list: &v1beta1.ManagerList{}},
+		{key: "loops", list: &v1beta1.LoopList{}},
+		{key: "modelAccessTables", list: &v1beta1.ModelAccessTableList{}},
+	}
+	counts := make(map[string]int, len(lists))
+	out := make(map[string]any, len(lists)+3)
+	out["exportedAt"] = a.now().UTC().Format(time.RFC3339)
+	out["namespace"] = a.namespace
+	for _, item := range lists {
+		if err := reader.List(r.Context(), item.list, client.InNamespace(a.namespace)); err != nil {
+			httputil.WriteError(w, http.StatusInternalServerError, "export "+item.key+": "+err.Error())
+			return
+		}
+		objects, err := meta.ExtractList(item.list)
+		if err != nil {
+			httputil.WriteError(w, http.StatusInternalServerError, "export "+item.key+": "+err.Error())
+			return
+		}
+		counts[item.key] = len(objects)
+		out[item.key] = item.list
+	}
+	out["counts"] = counts
+	httputil.WriteJSON(w, http.StatusOK, out)
+}
+
 func (a *internalAPI) tokenReview(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Token string `json:"token"`

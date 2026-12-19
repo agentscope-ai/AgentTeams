@@ -434,3 +434,32 @@ func TestInternalRoutesDisabledWithoutToken(t *testing.T) {
 }
 
 func intPtr(v int) *int { return &v }
+func TestInternalResourceExport(t *testing.T) {
+	objs := []client.Object{
+		&v1beta1.Worker{ObjectMeta: metav1.ObjectMeta{Name: "w-export", Namespace: "default"}, Spec: v1beta1.WorkerSpec{Model: "m1"}},
+		&v1beta1.Team{ObjectMeta: metav1.ObjectMeta{Name: "team-export", Namespace: "default"}},
+		&v1beta1.Human{ObjectMeta: metav1.ObjectMeta{Name: "human-export", Namespace: "default"}},
+		&v1beta1.Manager{ObjectMeta: metav1.ObjectMeta{Name: "manager-export", Namespace: "default"}},
+	}
+	srv, _ := internalTestServer(t, objs...)
+	rec := internalRequest(t, srv, http.MethodGet, "/internal/v1/resources/export", "", "internal-token", "", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("export = %d: %s", rec.Code, rec.Body.String())
+	}
+	var got struct {
+		ExportedAt string         `json:"exportedAt"`
+		Namespace  string         `json:"namespace"`
+		Counts     map[string]int `json:"counts"`
+		Workers    struct {
+			Items []json.RawMessage `json:"items"`
+		} `json:"workers"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode export: %v", err)
+	}
+	if got.ExportedAt == "" || got.Namespace != "default" || got.Counts["workers"] != 1 ||
+		got.Counts["teams"] != 1 || got.Counts["humans"] != 1 || got.Counts["managers"] != 1 ||
+		len(got.Workers.Items) != 1 {
+		t.Fatalf("export body = %s", rec.Body.String())
+	}
+}

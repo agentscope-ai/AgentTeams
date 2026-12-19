@@ -498,9 +498,16 @@ func (s *SQLStore) SoftDelete(ctx context.Context, name string, expectedVersion 
 			return fmt.Errorf("resources: delete worker %q: %w", name, ErrConflict)
 		}
 
+		// The deprovision idempotency component must not reuse the worker's
+		// spec generation: a projection can revive a row after an earlier
+		// delete, and a second delete must still emit a fresh deprovision
+		// instead of hitting the previous idem key. Other resources already
+		// use the deletion timestamp; the controller's deprovision guard only
+		// checks the incarnation.
+		deprovisionGeneration := now.UnixNano()
 		if err := outbox.Enqueue(ctx, tx, outbox.Event{
 			WorkerName:  name,
-			Generation:  generation,
+			Generation:  deprovisionGeneration,
 			EventType:   "deprovision",
 			Incarnation: createdAt.UTC().Format(time.RFC3339Nano),
 			Payload: map[string]any{

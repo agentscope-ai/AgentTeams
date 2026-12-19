@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -23,8 +24,9 @@ type WorkerImportResult struct {
 // not in the R1 workers schema and are intentionally ignored.
 type workerDocument struct {
 	Metadata struct {
-		Name string `json:"name"`
-		UID  string `json:"uid,omitempty"`
+		Name        string            `json:"name"`
+		UID         string            `json:"uid,omitempty"`
+		Annotations map[string]string `json:"annotations,omitempty"`
 	} `json:"metadata"`
 	Spec struct {
 		WorkerName                   string            `json:"workerName,omitempty"`
@@ -160,6 +162,16 @@ func (s *SQLStore) importWorker(ctx context.Context, raw json.RawMessage, force,
 			if !force || (deleted.Valid && !restoreDeleted) {
 				outcome = workerImportSkipped
 				return nil
+			}
+			if generation > 1 {
+				incomingGen := int64(0)
+				if rawGen := strings.TrimSpace(doc.Metadata.Annotations[managerProvisionGenerationAnnotation]); rawGen != "" {
+					incomingGen, _ = strconv.ParseInt(rawGen, 10, 64)
+				}
+				if incomingGen < generation {
+					outcome = workerImportSkipped
+					return nil
+				}
 			}
 			specArgs, aerr := workerSpecArgs(worker.Spec())
 			if aerr != nil {

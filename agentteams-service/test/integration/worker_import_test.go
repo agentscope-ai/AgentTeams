@@ -88,4 +88,14 @@ func TestWorkerImport(t *testing.T) {
 	if err != nil || res.Skipped != 1 {
 		t.Fatalf("deleted import = %+v err=%v", res, err)
 	}
+	res, err = h.store.ImportWorkersForProjection(ctx, []json.RawMessage{deletedDoc})
+	if err != nil || res.Updated != 1 {
+		t.Fatalf("projection restore = %+v err=%v", res, err)
+	}
+	if w, err = h.store.Get(ctx, "deleted-w"); err != nil {
+		t.Fatalf("get restored worker: %v", err)
+	}
+	if w.Model != "x" {
+		t.Fatalf("restored worker = %+v", w)
+	}
 }

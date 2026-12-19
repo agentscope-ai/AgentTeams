@@ -3,10 +3,10 @@ package resources
 // Controller -> service resource projection import.
 //
 // POST /internal/v1/resources/import is the batch route the controller's
-// resource projector uses to mirror Human, Manager and Team CRs into
-// res.humans, res.managers, res.teams and their projection tables. The
+// resource projector uses to mirror Human, Manager, Worker and Team CRs into
+// res.humans, res.managers, res.workers, res.teams and their projection tables. The
 // handler is a thin adapter over SQLStore.ImportHumans / ImportManagers /
-// ImportTeams so the offline importer
+// ImportWorkersForProjection / ImportTeams so the offline importer
 // (cmd/agentteams-import) and the controller-driven path share one
 // upsert implementation. Authentication is the internal face's shared bearer
 // (httpapi.InternalAuth), never a public route.
@@ -30,7 +30,7 @@ const ProjectionImportPath = "/internal/v1/resources/import"
 // maxProjectionImportBytes caps one batch. Team CRs can be large (worker
 // membership lists, team-wide LLM knobs), so the route is exempted from the
 // kernel's general request-body cap and enforces its own 4 MiB limit.
-const maxProjectionImportBytes = 4 << 20
+const maxProjectionImportBytes = 16 << 20
 
 // ProjectionImporter is the subset of SQLStore the import route needs. It is
 // an interface so the HTTP adapter can be tested without a database; the
@@ -38,9 +38,11 @@ const maxProjectionImportBytes = 4 << 20
 type ProjectionImporter interface {
 	ImportHumans(ctx context.Context, docs []json.RawMessage) (HumanImportResult, error)
 	ImportManagers(ctx context.Context, docs []json.RawMessage) (ManagerImportResult, error)
+	ImportWorkersForProjection(ctx context.Context, docs []json.RawMessage) (WorkerImportResult, error)
 	ImportTeams(ctx context.Context, docs []json.RawMessage) (TeamImportResult, error)
 	MarkHumanDeleted(ctx context.Context, username string) error
 	MarkManagerDeleted(ctx context.Context, name string) error
+	MarkWorkerDeleted(ctx context.Context, name string) error
 	MarkTeamDeleted(ctx context.Context, slug string) error
 }
 
@@ -50,14 +52,16 @@ type ProjectionImportHandler struct {
 	Log   *slog.Logger
 }
 
-// ImportRequest is the batch body: raw Human, Manager and Team CR documents.
-// Any array may be absent; all present kinds are processed.
+// ImportRequest is the batch body: raw Human, Manager, Worker and Team CR
+// documents. Any array may be absent; all present kinds are processed.
 type ImportRequest struct {
 	Humans          []json.RawMessage `json:"humans"`
 	Managers        []json.RawMessage `json:"managers"`
+	Workers         []json.RawMessage `json:"workers"`
 	Teams           []json.RawMessage `json:"teams"`
 	DeletedHumans   []string          `json:"deleted_humans,omitempty"`
 	DeletedManagers []string          `json:"deleted_managers,omitempty"`
+	DeletedWorkers  []string          `json:"deleted_workers,omitempty"`
 	DeletedTeams    []string          `json:"deleted_teams,omitempty"`
 }
 
@@ -66,6 +70,7 @@ type KindImportResult struct {
 	Created   int      `json:"created"`
 	Updated   int      `json:"updated"`
 	Unchanged int      `json:"unchanged"`
+	Skipped   int      `json:"skipped,omitempty"`
 	Deleted   int      `json:"deleted"`
 	Errors    []string `json:"errors"`
 }
@@ -75,6 +80,7 @@ type KindImportResult struct {
 type ImportResponse struct {
 	Humans   KindImportResult `json:"humans"`
 	Managers KindImportResult `json:"managers"`
+	Workers  KindImportResult `json:"workers"`
 	Teams    KindImportResult `json:"teams"`
 }
 
@@ -108,6 +114,7 @@ func (h *ProjectionImportHandler) receive(w http.ResponseWriter, r *http.Request
 	out := ImportResponse{
 		Humans:   KindImportResult{Errors: []string{}},
 		Managers: KindImportResult{Errors: []string{}},
+		Workers:  KindImportResult{Errors: []string{}},
 		Teams:    KindImportResult{Errors: []string{}},
 	}
 	fatal := false
@@ -131,6 +138,18 @@ func (h *ProjectionImportHandler) receive(w http.ResponseWriter, r *http.Request
 		} else {
 			out.Managers = KindImportResult{
 				Created: result.Created, Updated: result.Updated, Unchanged: result.Unchanged,
+				Errors: appendNonNil(result.Errors),
+			}
+		}
+	}
+	if len(req.Workers) > 0 {
+		result, err := h.Store.ImportWorkersForProjection(r.Context(), req.Workers)
+		if err != nil {
+			h.logger().Error("worker projection import failed", "err", err, "request_id", httputil.RequestID(r))
+			fatal = true
+		} else {
+			out.Workers = KindImportResult{
+				Created: result.Created, Updated: result.Updated, Skipped: result.Skipped,
 				Errors: appendNonNil(result.Errors),
 			}
 		}
@@ -166,6 +185,16 @@ func (h *ProjectionImportHandler) receive(w http.ResponseWriter, r *http.Request
 			continue
 		}
 		out.Managers.Deleted++
+	}
+	for _, name := range req.DeletedWorkers {
+		if name = strings.TrimSpace(name); name == "" {
+			continue
+		}
+		if err := h.Store.MarkWorkerDeleted(r.Context(), name); err != nil {
+			out.Workers.Errors = append(out.Workers.Errors, "delete worker "+name+": "+err.Error())
+			continue
+		}
+		out.Workers.Deleted++
 	}
 	for _, slug := range req.DeletedTeams {
 		if slug = strings.TrimSpace(slug); slug == "" {

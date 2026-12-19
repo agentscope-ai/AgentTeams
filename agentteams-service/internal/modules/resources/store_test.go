@@ -889,6 +889,21 @@ func TestSQLStoreUpdateStatusStaleGeneration(t *testing.T) {
 	}
 }
 
+func TestSQLStoreMarkWorkerDeleted(t *testing.T) {
+	store, mock := newMockStore(t)
+	mock.ExpectExec(regexp.QuoteMeta(
+		"UPDATE workers SET deleted_at = ?, version = version + 1, updated_at = ? WHERE name = ? AND deleted_at IS NULL",
+	)).
+		WithArgs(storeTestNow, storeTestNow, "worker-a").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	if err := store.MarkWorkerDeleted(context.Background(), "worker-a"); err != nil {
+		t.Fatalf("MarkWorkerDeleted: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSQLStoreSoftDelete(t *testing.T) {
 	store, mock := newMockStore(t)
 	old := sampleWorker()

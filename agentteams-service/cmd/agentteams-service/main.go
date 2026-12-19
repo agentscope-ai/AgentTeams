@@ -462,6 +462,7 @@ func run(args []string) int {
 	if cfg.ReadThrough {
 		handler.TeamRefresh = teamProxy
 		handler.HumanRefresh = humanProxy
+		handler.ManagerRefresh = managerProxy
 	}
 	// = A1: PUT/DELETE keep the controller as write authority and are
 	// forwarded byte-for-byte; the service mirrors the outcome into

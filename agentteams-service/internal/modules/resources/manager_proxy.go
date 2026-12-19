@@ -3,9 +3,13 @@ package resources
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
+	"strings"
+	"time"
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/kernel/httputil"
 )
@@ -79,6 +83,82 @@ func (p *ManagerProxy) logger() *slog.Logger {
 		return p.Log
 	}
 	return slog.Default()
+}
+
+// RefreshManager GETs one manager from the controller and upserts the
+// projection. A 404 records a tombstone.
+func (p *ManagerProxy) RefreshManager(ctx context.Context, name, token string) error {
+	status, body, err := p.getController(ctx, "/api/v1/managers/"+name, token)
+	if err != nil {
+		return err
+	}
+	if status == http.StatusNotFound {
+		return p.Store.MarkManagerDeleted(ctx, name)
+	}
+	if status < 200 || status > 299 {
+		return fmt.Errorf("refresh manager %q: controller status %d", name, status)
+	}
+	var resp ManagerResponse
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return fmt.Errorf("refresh manager %q: decode: %w", name, err)
+	}
+	if resp.Name == "" {
+		return fmt.Errorf("refresh manager %q: empty response", name)
+	}
+	return p.Store.UpsertManagerFromResponse(ctx, resp)
+}
+
+// RefreshManagers GETs the controller list and refreshes each manager by
+// detail GET. Manager list responses intentionally omit env; going through
+// detail keeps the projection's env intact.
+func (p *ManagerProxy) RefreshManagers(ctx context.Context, token string) error {
+	status, body, err := p.getController(ctx, "/api/v1/managers", token)
+	if err != nil {
+		return err
+	}
+	if status < 200 || status > 299 {
+		return fmt.Errorf("refresh managers: controller status %d", status)
+	}
+	var list ManagerListResponse
+	if err := json.Unmarshal(body, &list); err != nil {
+		return fmt.Errorf("refresh managers: decode: %w", err)
+	}
+	for _, manager := range list.Managers {
+		if manager.Name == "" {
+			continue
+		}
+		if err := p.RefreshManager(ctx, manager.Name, token); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (p *ManagerProxy) getController(ctx context.Context, path, token string) (int, []byte, error) {
+	if p.ControllerURL == "" {
+		return 0, nil, errors.New("controller URL is empty")
+	}
+	client := p.Client
+	if client == nil {
+		client = &http.Client{Timeout: 30 * time.Second}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(p.ControllerURL, "/")+path, nil)
+	if err != nil {
+		return 0, nil, err
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return 0, nil, err
+	}
+	return resp.StatusCode, body, nil
 }
 
 // UpsertManagerFromResponse rebuilds the manager projection from a controller

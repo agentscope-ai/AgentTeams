@@ -138,6 +138,7 @@ func (h *Handler) listManagers(w http.ResponseWriter, r *http.Request) {
 			"authorization denied: manager read is admin/manager only")
 		return
 	}
+	h.refreshManagers(r)
 	records, err := h.Managers.ListManagers(r.Context())
 	if err != nil {
 		h.logger().Error("list managers failed", "err", err, "request_id", httputil.RequestID(r))
@@ -163,6 +164,7 @@ func (h *Handler) getManager(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.PathValue("name")
+	h.refreshManager(r, name)
 	rec, err := h.Managers.GetManager(r.Context(), name)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {

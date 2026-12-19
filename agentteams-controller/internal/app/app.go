@@ -648,9 +648,10 @@ func (a *App) initServiceLayer(_ context.Context) error {
 			agentFSDir = cfg.AgentFSDir()
 		}
 		a.managerConfig = service.NewManagerConfigStore(service.ManagerConfigStoreConfig{
-			OSS:          a.oss,
-			MatrixDomain: cfg.MatrixDomain,
-			AgentFSDir:   agentFSDir,
+			OSS:                  a.oss,
+			MatrixDomain:         cfg.MatrixDomain,
+			AgentFSDir:           agentFSDir,
+			ModelReasoningPinned: cfg.ModelReasoning != nil,
 		})
 	}
 

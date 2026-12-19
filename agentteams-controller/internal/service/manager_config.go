@@ -28,16 +28,21 @@ type ManagerConfigStore struct {
 	MatrixDomain string
 	ManagerName  string // Manager agent name, default "manager"
 	AgentFSDir   string // local filesystem root for agent workspaces (embedded: shared mount with manager)
+	// ModelReasoningPinned is set when the Controller pins reasoning for every
+	// model (AGENTTEAMS_MODEL_REASONING). The generated value is then policy
+	// and PutManagerConfig does not carry per-model edits across a reconcile.
+	ModelReasoningPinned bool
 
 	mu sync.Mutex // serializes openclaw.json read-modify-write cycles
 }
 
 // ManagerConfigStoreConfig holds configuration for constructing a ManagerConfigStore.
 type ManagerConfigStoreConfig struct {
-	OSS          oss.StorageClient
-	MatrixDomain string
-	ManagerName  string
-	AgentFSDir   string
+	OSS                  oss.StorageClient
+	MatrixDomain         string
+	ManagerName          string
+	AgentFSDir           string
+	ModelReasoningPinned bool
 }
 
 func NewManagerConfigStore(cfg ManagerConfigStoreConfig) *ManagerConfigStore {
@@ -46,10 +51,11 @@ func NewManagerConfigStore(cfg ManagerConfigStoreConfig) *ManagerConfigStore {
 		managerName = "manager"
 	}
 	return &ManagerConfigStore{
-		OSS:          cfg.OSS,
-		MatrixDomain: cfg.MatrixDomain,
-		ManagerName:  managerName,
-		AgentFSDir:   cfg.AgentFSDir,
+		OSS:                  cfg.OSS,
+		MatrixDomain:         cfg.MatrixDomain,
+		ManagerName:          managerName,
+		AgentFSDir:           cfg.AgentFSDir,
+		ModelReasoningPinned: cfg.ModelReasoningPinned,
 	}
 }
 
@@ -239,7 +245,8 @@ func (l *ManagerConfigStore) updateManagerRuntimeAllowFrom(ctx context.Context, 
 
 // PutManagerConfig writes the Manager's openclaw.json to OSS, merging the
 // new config with any existing groupAllowFrom entries to avoid overwriting
-// additions made by UpdateManagerGroupAllowFrom (e.g. team leader IDs).
+// additions made by UpdateManagerGroupAllowFrom (e.g. team leader IDs), and
+// carrying per-model reasoning over from the deployed config (#1128).
 func (l *ManagerConfigStore) PutManagerConfig(configJSON []byte) error {
 	if !l.Enabled() {
 		return nil
@@ -301,6 +308,14 @@ func (l *ManagerConfigStore) PutManagerConfig(configJSON []byte) error {
 		}
 	}
 
+	// Per-model "reasoning" is hot-edited in the live openclaw.json (a model
+	// switch with --no-reasoning, or a direct edit). The generated config only
+	// knows the built-in default, so carry the deployed value over model by
+	// model; otherwise the next reconcile resets it and the agents/ sync pulls
+	// the reset copy over the live file (#1128).
+	if !l.ModelReasoningPinned {
+		configJSON = l.mergeDeployedModelReasoning(configJSON, existingData)
+	}
 	if err := l.OSS.PutObject(ctx, key, configJSON); err != nil {
 		return err
 	}
@@ -308,6 +323,96 @@ func (l *ManagerConfigStore) PutManagerConfig(configJSON []byte) error {
 	// existing local file is authoritative and must not be replaced here.
 	l.writeManagerLocalConfig(configJSON)
 	return nil
+}
+
+// mergeDeployedModelReasoning copies the per-model "reasoning" flag from the
+// deployed openclaw.json into the regenerated one (#1128). After first boot the
+// file on the shared workspace is the live one and can be newer than the OSS
+// copy (the Manager's own push to storage may fail), so it is preferred. The
+// first candidate that parses wins; when nothing parses the generated config
+// is returned unchanged.
+func (l *ManagerConfigStore) mergeDeployedModelReasoning(generated, deployed []byte) []byte {
+	var newCfg map[string]interface{}
+	if json.Unmarshal(generated, &newCfg) != nil {
+		return generated
+	}
+	candidates := [][]byte{}
+	if path := l.managerLocalConfigPath(); path != "" {
+		if local, err := os.ReadFile(path); err == nil {
+			candidates = append(candidates, local)
+		}
+	}
+	candidates = append(candidates, deployed)
+	for _, candidate := range candidates {
+		var oldCfg map[string]interface{}
+		if len(candidate) == 0 || json.Unmarshal(candidate, &oldCfg) != nil {
+			continue
+		}
+		if mergeModelReasoning(oldCfg, newCfg) == 0 {
+			return generated
+		}
+		merged, err := json.MarshalIndent(newCfg, "", "  ")
+		if err != nil {
+			return generated
+		}
+		return merged
+	}
+	return generated
+}
+
+// mergeModelReasoning carries "reasoning" from oldCfg into newCfg for every
+// model present in both under the same provider, and reports how many model
+// entries were carried. Models the regenerated config does not list are
+// dropped as before; new models keep their generated default.
+func mergeModelReasoning(oldCfg, newCfg map[string]interface{}) int {
+	oldProviders := openclawModelProviders(oldCfg)
+	newProviders := openclawModelProviders(newCfg)
+	carried := 0
+	for pid, provider := range newProviders {
+		oldModels := openclawModelEntries(oldProviders[pid])
+		if len(oldModels) == 0 {
+			continue
+		}
+		for id, model := range openclawModelEntries(provider) {
+			reasoning, ok := oldModels[id]["reasoning"].(bool)
+			if !ok {
+				continue
+			}
+			model["reasoning"] = reasoning
+			carried++
+		}
+	}
+	return carried
+}
+
+// openclawModelProviders returns models.providers of an openclaw.json as a map from
+// provider id to the provider object.
+func openclawModelProviders(cfg map[string]interface{}) map[string]map[string]interface{} {
+	providers := map[string]map[string]interface{}{}
+	models, _ := cfg["models"].(map[string]interface{})
+	raw, _ := models["providers"].(map[string]interface{})
+	for pid, provider := range raw {
+		if object, ok := provider.(map[string]interface{}); ok {
+			providers[pid] = object
+		}
+	}
+	return providers
+}
+
+// openclawModelEntries returns a provider's models list keyed by model id.
+func openclawModelEntries(provider map[string]interface{}) map[string]map[string]interface{} {
+	entries := map[string]map[string]interface{}{}
+	list, _ := provider["models"].([]interface{})
+	for _, item := range list {
+		model, ok := item.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if id, ok := model["id"].(string); ok && id != "" {
+			entries[id] = model
+		}
+	}
+	return entries
 }
 
 // mergeGroupAllowFrom copies any extra groupAllowFrom entries from old config

@@ -111,7 +111,7 @@ func (h *mfgraphEventsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 	defer rows.Close()
 
 	events := make([]mfgraphEventView, 0, limit)
-	var lastID int64
+	var cursorID int64
 	for rows.Next() {
 		var (
 			id        int64
@@ -124,7 +124,9 @@ func (h *mfgraphEventsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 			writeMfgraphEventError(w, http.StatusInternalServerError, "internal", "scan module event: "+err.Error())
 			return
 		}
-		lastID = id
+		if len(events) < limit {
+			cursorID = id
+		}
 		view := mfgraphEventView{
 			EventID:   eventID,
 			Kind:      kind,
@@ -156,7 +158,10 @@ func (h *mfgraphEventsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 	resp := mfgraphEventsResponse{ProjectID: project, Events: events}
 	if len(events) == limit+1 {
 		resp.Events = resp.Events[:limit]
-		resp.NextCursor = strconv.FormatInt(lastID, 10)
+		// cursorID is the last event actually returned; lastID would be the
+		// extra row fetched to discover the next page and would be skipped by
+		// the next `id < before` query.
+		resp.NextCursor = strconv.FormatInt(cursorID, 10)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")

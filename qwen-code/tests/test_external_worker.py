@@ -26,6 +26,7 @@ class BridgeState:
         self.submissions = []
         self.joined = []
         self.tasks = []
+        self.claim_conflict: set[str] = set()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -54,6 +55,9 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/v1/tasks":
             query = parse_qs(parsed.query)
             tasks = self.state.tasks if query.get("assignee_id") == ["w1"] else []
+            wanted = (query.get("status") or [None])[0]
+            if wanted is not None:
+                tasks = [task for task in tasks if task.get("status") == wanted]
             self._json({"tasks": tasks})
             return
         if parsed.path == "/_matrix/client/v3/sync":
@@ -69,6 +73,10 @@ class Handler(BaseHTTPRequestHandler):
         path = entry["path"]
         if path.endswith("/claim"):
             self.state.claims += 1
+            task_id = unquote(path.split("/tasks/", 1)[1].rsplit("/claim", 1)[0])
+            if task_id in self.state.claim_conflict:
+                self._json({"error": "lease held by another worker"}, status=409)
+                return
             self._json({"id": "exec-1", "status": "in_progress"})
             return
         if path.endswith("/progress"):
@@ -180,6 +188,40 @@ class QwenCodeExternalWorkerTests(unittest.TestCase):
         self.assertEqual(submission["result_status"], "REVISION_NEEDED")
         self.assertEqual(submission["result"]["exit_code"], 7)
         self.assertIn("boom", submission["result"]["error"])
+
+    def test_resumes_in_progress_task(self):
+        self.state.tasks[0]["status"] = "in_progress"
+        script = self._script("printf 'RECOVERED_OK\\n'\nexit 0")
+        self.assertEqual(self._run(script), 0)
+        statuses = [
+            request["query"]["status"][0]
+            for request in self.state.requests
+            if request["path"] == "/api/v1/tasks" and request["query"].get("status")
+        ]
+        self.assertIn("in_progress", statuses)
+        self.assertEqual(len(self.state.submissions), 1)
+        self.assertEqual(self.state.submissions[0]["result_status"], "SUCCESS")
+        self.assertIn("RECOVERED_OK", self.state.submissions[0]["result"]["output"])
+
+    def test_skips_in_progress_task_with_foreign_lease(self):
+        self.state.tasks[0]["status"] = "in_progress"
+        self.state.claim_conflict.add("exec-1")
+        script = self._script("printf 'MUST_NOT_RUN\\n'\nexit 0")
+        self.assertEqual(self._run(script), 0)
+        self.assertEqual(self.state.submissions, [])
+        self.assertEqual(self.state.progress, 0)
+
+    def test_binding_lock_is_exclusive(self):
+        first = worker.BindingInstanceLock(self.binding_path)
+        second = worker.BindingInstanceLock(self.binding_path)
+        first.acquire()
+        try:
+            with self.assertRaises(worker.BridgeError):
+                second.acquire()
+        finally:
+            first.release()
+        with worker.BindingInstanceLock(self.binding_path):
+            pass
 
     def test_binding_requires_worker_role(self):
         data = json.loads(self.binding_path.read_text(encoding="utf-8"))

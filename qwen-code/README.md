@@ -83,12 +83,16 @@ machine running this bridge.
   are read or stored.
 - **Leader acceptance remains manual** unless the existing AgentTeams flow
   does it: the bridge submits; review/accept/complete stay with the Leader.
-- **Polling scope**: only `status=assigned` tasks assigned to this worker are
-  processed. A task left in `in_progress` by a crashed bridge is not resumed
-  automatically; its lease expires and the Leader/operator can cancel/reopen
-  it through the normal task API.
-- **One task at a time**: after claiming, the bridge runs Qwen Code to
-  completion before polling the next task.
+- **Polling scope**: `status=assigned` tasks are claimed and run, and
+  `status=in_progress` tasks assigned to this worker are resumed after a
+  bridge crash. Claim remains authoritative: a lease held by another worker
+  returns 409 and is skipped. Terminal or other-assignee tasks are ignored.
+- **One task at a time / single instance**: after claiming, the bridge runs
+  Qwen Code to completion before polling the next task. A binding-level file
+  lock (`<binding>.lock`) prevents two bridge processes from consuming the
+  same binding; the kernel releases it after a crash.
+- **Recovery semantics**: a task is re-run from its prompt if the bridge dies
+  while it is `in_progress`; tasks already submitted are no longer selected.
 
 ## Tests
 

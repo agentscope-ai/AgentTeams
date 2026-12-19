@@ -72,6 +72,7 @@ func withTaskForgeClaims(next http.Handler, audience string) http.Handler {
 	})
 }
 
+
 func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *taskforge.Gateway, ownsTaskList, ownsLegacy, ownsCreate bool, claimsAudience string, tasks *TaskHandler) {
 	if gw == nil {
 		return
@@ -273,6 +274,7 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 	reg("GET /api/v1/runner-modules/{name}/modules", authpkg.ActionGet, "runner-module", name)
 	reg("POST /api/v1/runner-modules/{name}/rollback", authpkg.ActionUpdate, "runner-module", name)
 }
+
 
 // legacyImportAdminOnly enforces the documented global-admin contract for
 // legacy imports. RequireAuthz has already authenticated and set the caller

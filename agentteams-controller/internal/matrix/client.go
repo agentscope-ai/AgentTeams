@@ -541,6 +541,17 @@ func (c *TuwunelClient) VerifyAdminPassword(ctx context.Context, password string
 	return err
 }
 
+// VerifyUserPassword checks a Human's current Matrix password without
+// retaining the probe token. It is used by the self-service password change
+// path before resetting the password through the admin API.
+func (c *TuwunelClient) VerifyUserPassword(ctx context.Context, username, password string) error {
+	token, err := c.requestPasswordLogin(ctx, username, password)
+	if err == nil {
+		c.logoutPasswordProbe(ctx, token)
+	}
+	return err
+}
+
 func (c *TuwunelClient) ChangeAdminPassword(ctx context.Context, old, next string) error {
 	// UIAA checks the current password without opening another login session.
 	token, err := c.ensureAdminToken(ctx)

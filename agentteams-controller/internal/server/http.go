@@ -559,6 +559,8 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// humans, team leaders and workers by the authorizer). Using ActionUpdate
 	// on "worker" would silently grant L2 humans a new code-install path.
 	mux.Handle("POST /api/v1/workers/{name}/plugins/install", mw.RequireAuthz(authpkg.ActionUpdate, "module", nameFn)(http.HandlerFunc(rh.InstallWorkerPlugin(deps.KubeMode, deps.ContainerPrefix, deps.ResourcePrefix))))
+	mux.Handle("DELETE /api/v1/workers/{name}/plugins/{plugin_id}", mw.RequireAuthz(authpkg.ActionUpdate, "module", nameFn)(http.HandlerFunc(rh.UninstallWorkerPlugin(deps.KubeMode, deps.ContainerPrefix))))
+	mux.Handle("GET /api/v1/workers/{name}/plugins/{plugin_id}/status", mw.RequireAuthz(authpkg.ActionGet, "module", nameFn)(http.HandlerFunc(rh.WorkerPluginStatus(deps.KubeMode, deps.ContainerPrefix))))
 	// --- Worker plugin registry (the worker's installed qwenpaw plugins;
 	// read-only registry, embedded-only — the qwenpaw runtime guard and
 	// the W8 team boundary live in the handler). ---

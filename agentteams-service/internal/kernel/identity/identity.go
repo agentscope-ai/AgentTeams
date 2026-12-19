@@ -37,6 +37,10 @@ type Identity struct {
 	Teams                []string `json:"teams,omitempty"`
 	Capabilities         []string `json:"capabilities,omitempty"`
 	AccessibleWorkers    []string `json:"accessibleWorkers,omitempty"`
+	CanCreateTeams       bool     `json:"canCreateTeams,omitempty"`
+	MaxTeams             int      `json:"maxTeams,omitempty"`
+	CanCreateWorkers     bool     `json:"canCreateWorkers,omitempty"`
+	MaxWorkers           int      `json:"maxWorkers,omitempty"`
 	WorkerName           string   `json:"workerName,omitempty"`
 	// OwnerHuman is set for an owner-bound external assistant. Read-only
 	// owner-anchor policies (knowledge) use it to follow the owner.

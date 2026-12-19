@@ -33,6 +33,10 @@ type HumanDocument struct {
 		Capabilities      []string         `json:"capabilities,omitempty"`
 		Note              string           `json:"note,omitempty"`
 		ModelAccess       *ModelAccessSpec `json:"modelAccess,omitempty"`
+		CanCreateTeams    bool             `json:"canCreateTeams,omitempty"`
+		MaxTeams          int              `json:"maxTeams,omitempty"`
+		CanCreateWorkers  bool             `json:"canCreateWorkers,omitempty"`
+		MaxWorkers        int              `json:"maxWorkers,omitempty"`
 	} `json:"spec"`
 	Status struct {
 		Phase           string            `json:"phase,omitempty"`
@@ -90,6 +94,10 @@ type HumanResponse struct {
 	Rooms             []string         `json:"rooms,omitempty"`
 	Message           string           `json:"message,omitempty"`
 	ModelAccess       *ModelAccessSpec `json:"modelAccess,omitempty"`
+	CanCreateTeams    bool             `json:"canCreateTeams,omitempty"`
+	MaxTeams          int              `json:"maxTeams,omitempty"`
+	CanCreateWorkers  bool             `json:"canCreateWorkers,omitempty"`
+	MaxWorkers        int              `json:"maxWorkers,omitempty"`
 }
 
 // HumanSummaryView is the fields=summary projection.
@@ -142,6 +150,10 @@ func (r *HumanRecord) Response(detail bool) HumanResponse {
 		Rooms:             doc.Status.Rooms,
 		Message:           doc.Status.Message,
 		ModelAccess:       doc.Spec.ModelAccess,
+		CanCreateTeams:    doc.Spec.CanCreateTeams,
+		MaxTeams:          doc.Spec.MaxTeams,
+		CanCreateWorkers:  doc.Spec.CanCreateWorkers,
+		MaxWorkers:        doc.Spec.MaxWorkers,
 	}
 	if detail {
 		resp.InitialPassword = doc.Status.InitialPassword

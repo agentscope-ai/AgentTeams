@@ -231,6 +231,7 @@ func run(args []string) int {
 		WorkerPromptSource:    reviewClient,
 		ModelAccessTables:     store,
 		ModelAccessTableWrite: store,
+		CreationQuota:         store,
 		Idem:                  idemStore,
 		Log:                   lg.With("component", "resources"),
 		DefaultRuntime:        cfg.DefaultWorkerRuntime,

@@ -112,11 +112,11 @@ jobs:
           - 2881:2881
     steps:
       - uses: actions/checkout@v4
-      - name: "Check out MFGraph at PR #10 head (8166607)"
+      - name: "Check out MFGraph at PR #10 head (150bb69)"
         uses: actions/checkout@v4
         with:
           repository: LUOSENGWA/MFGraph
-          ref: 8166607a9754ad49e241606431a3232e4cd71706
+          ref: 150bb693dc92830531c5a21562edbd8ce1b97668
           path: mfgraph
           persist-credentials: false
       - uses: actions/setup-go@v5

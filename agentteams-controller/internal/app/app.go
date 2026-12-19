@@ -989,8 +989,10 @@ func (a *App) initHTTPServer(_ context.Context) error {
 
 		AdminPasswordRotation:          a.adminPasswordRotation(),
 		InternalToken:                  a.cfg.InternalToken,
+		ServiceURL:                     a.cfg.ServiceURL,
 		ReMeServiceURL:                 a.cfg.ReMeServiceURL,
 		ReMeAutoProvision:              a.cfg.ReMeAutoProvision,
+		ServiceManagerCutover:          a.cfg.ServiceManagerCutover,
 		TaskForgeURL:                   a.cfg.TaskForgeURL,
 		TaskForgeToken:                 a.cfg.TaskForgeToken,
 		TaskForgeEnabled:               a.cfg.TaskForgeEnabled,

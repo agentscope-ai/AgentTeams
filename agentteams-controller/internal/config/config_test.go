@@ -588,3 +588,14 @@ func TestLoadConfigReMeServiceURLIsSeparateFromServiceURL(t *testing.T) {
 		t.Fatalf("ServiceURL = %q, want empty (unified-entry /api must stay on the controller)", cfg.ServiceURL)
 	}
 }
+
+func TestServiceManagerCutoverFlag(t *testing.T) {
+	t.Setenv("AGENTTEAMS_SERVICE_MANAGER_CUTOVER", "true")
+	if !LoadConfig().ServiceManagerCutover {
+		t.Fatal("ServiceManagerCutover = false with env true")
+	}
+	t.Setenv("AGENTTEAMS_SERVICE_MANAGER_CUTOVER", "false")
+	if LoadConfig().ServiceManagerCutover {
+		t.Fatal("ServiceManagerCutover = true with env false")
+	}
+}

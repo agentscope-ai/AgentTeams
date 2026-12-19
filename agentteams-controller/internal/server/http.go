@@ -81,6 +81,12 @@ type ServerDeps struct {
 	// ReMeAutoProvision provisions a service-side ReMe row for a DSH
 	// worker that has none (default false).
 	ReMeAutoProvision bool
+	// ServiceURL is the agentteams-service root. Required for the resource
+	// cutover flags below.
+	ServiceURL string
+	// ServiceManagerCutover forwards public Manager CRUD/read endpoints to the
+	// service API. Off keeps the legacy CRD path.
+	ServiceManagerCutover bool
 	// TaskForge proxy (P0 foundation): /internal/v1/taskforge/* forwards to
 	// TaskForgeURL with Bearer TaskForgeToken (30s bound, 503 when disabled
 	// or unreachable). TaskForgeEnabled is derived at config load: URL set.
@@ -508,11 +514,21 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("GET /api/v1/humans/{name}/sync/status", mw.Authenticate(httputil.GzipMiddleware(http.HandlerFunc(hfh.getSyncStatus))))
 
 	// Managers
-	mux.Handle("POST /api/v1/managers", mw.RequireAuthz(authpkg.ActionCreate, "manager", nil)(http.HandlerFunc(rh.CreateManager)))
-	mux.Handle("GET /api/v1/managers", mw.RequireAuthz(authpkg.ActionList, "manager", nil)(http.HandlerFunc(rh.ListManagers)))
-	mux.Handle("GET /api/v1/managers/{name}", mw.RequireAuthz(authpkg.ActionGet, "manager", nameFn)(http.HandlerFunc(rh.GetManager)))
-	mux.Handle("PUT /api/v1/managers/{name}", mw.RequireAuthz(authpkg.ActionUpdate, "manager", nameFn)(http.HandlerFunc(rh.UpdateManager)))
-	mux.Handle("DELETE /api/v1/managers/{name}", mw.RequireAuthz(authpkg.ActionDelete, "manager", nameFn)(http.HandlerFunc(rh.DeleteManager)))
+	var managerResourceProxy http.Handler
+	if deps.ServiceManagerCutover {
+		managerResourceProxy = newServiceResourceProxy(deps.ServiceURL)
+	}
+	managerResource := func(local http.HandlerFunc) http.Handler {
+		if managerResourceProxy != nil {
+			return managerResourceProxy
+		}
+		return local
+	}
+	mux.Handle("POST /api/v1/managers", mw.RequireAuthz(authpkg.ActionCreate, "manager", nil)(managerResource(rh.CreateManager)))
+	mux.Handle("GET /api/v1/managers", mw.RequireAuthz(authpkg.ActionList, "manager", nil)(managerResource(rh.ListManagers)))
+	mux.Handle("GET /api/v1/managers/{name}", mw.RequireAuthz(authpkg.ActionGet, "manager", nameFn)(managerResource(rh.GetManager)))
+	mux.Handle("PUT /api/v1/managers/{name}", mw.RequireAuthz(authpkg.ActionUpdate, "manager", nameFn)(managerResource(rh.UpdateManager)))
+	mux.Handle("DELETE /api/v1/managers/{name}", mw.RequireAuthz(authpkg.ActionDelete, "manager", nameFn)(managerResource(rh.DeleteManager)))
 	// --- Manager plugin registry (read-only; module-update UI) ---
 	mux.Handle("GET /api/v1/managers/{name}/plugins", mw.RequireAuthz(authpkg.ActionGet, "manager", nameFn)(http.HandlerFunc(rh.GetManagerPlugins(deps.KubeMode, deps.ResourcePrefix))))
 	mux.Handle("POST /api/v1/managers/{name}/plugins/install", mw.RequireAuthz(authpkg.ActionUpdate, "manager", nameFn)(http.HandlerFunc(rh.InstallManagerPlugin(deps.KubeMode, deps.ResourcePrefix))))

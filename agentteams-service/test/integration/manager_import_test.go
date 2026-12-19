@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/resources"
 )
 
 // TestManagerImport covers the R2-1 Manager projection: raw CR storage,
@@ -91,6 +93,38 @@ func TestManagerImport(t *testing.T) {
 	}
 	if deleted != "" {
 		t.Fatalf("restored manager deleted_at = %q", deleted)
+	}
+
+	if err := h.store.MarkManagerDeleted(ctx, "manager"); err != nil {
+		t.Fatalf("mark proxy-deleted manager: %v", err)
+	}
+	if err := h.store.UpsertManagerFromResponse(ctx, resources.ManagerResponse{
+		Name:         "manager",
+		Model:        "m4",
+		Runtime:      "qwenpaw",
+		ApprovalMode: "ask",
+		Phase:        "Running",
+		State:        "Running",
+		Env:          map[string]string{"FOO": "bar"},
+	}); err != nil {
+		t.Fatalf("upsert manager from response: %v", err)
+	}
+	rec, err = h.store.GetManager(ctx, "manager")
+	if err != nil {
+		t.Fatalf("get proxy-upserted manager: %v", err)
+	}
+	var proxyDoc struct {
+		Spec struct {
+			Model        string            `json:"model"`
+			ApprovalMode string            `json:"approvalMode"`
+			Env          map[string]string `json:"env"`
+		} `json:"spec"`
+	}
+	if err := json.Unmarshal(rec.Document, &proxyDoc); err != nil {
+		t.Fatalf("decode proxy-upserted manager: %v", err)
+	}
+	if proxyDoc.Spec.Model != "m4" || proxyDoc.Spec.ApprovalMode != "ask" || proxyDoc.Spec.Env["FOO"] != "bar" {
+		t.Fatalf("proxy-upserted manager doc = %+v", proxyDoc.Spec)
 	}
 
 	res, err = h.store.ImportManagers(ctx, []json.RawMessage{json.RawMessage(`{"metadata":{}}`)})

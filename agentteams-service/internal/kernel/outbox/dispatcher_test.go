@@ -36,10 +36,14 @@ type deprovisionCall struct {
 }
 
 type fakeEventClient struct {
-	provisionErrs  []error // consumed one per Provision call; empty = success
-	deprovisionErr error
-	provisions     []provisionCall
-	deprovisions   []deprovisionCall
+	provisionErrs         []error // consumed one per Provision call; empty = success
+	deprovisionErr        error
+	managerDeprovisionErr error
+	managerProvisionErrs  []error
+	provisions            []provisionCall
+	deprovisions          []deprovisionCall
+	managerProvisions     []provisionCall
+	managerDeprovisions   []deprovisionCall
 }
 
 func (f *fakeEventClient) Provision(_ context.Context, name string, generation int64, spec json.RawMessage, incarnation string) error {
@@ -52,9 +56,59 @@ func (f *fakeEventClient) Provision(_ context.Context, name string, generation i
 	return err
 }
 
+func (f *fakeEventClient) WorkerPatch(_ context.Context, name string, generation int64, patch json.RawMessage, incarnation string) error {
+	f.provisions = append(f.provisions, provisionCall{name: name, generation: generation, spec: patch, incarnation: incarnation})
+	return nil
+}
+
 func (f *fakeEventClient) Deprovision(_ context.Context, name string, generation int64, incarnation string) error {
 	f.deprovisions = append(f.deprovisions, deprovisionCall{name: name, generation: generation, incarnation: incarnation})
 	return f.deprovisionErr
+}
+
+func (f *fakeEventClient) ManagerProvision(_ context.Context, name string, generation int64, spec json.RawMessage, incarnation string) error {
+	f.managerProvisions = append(f.managerProvisions, provisionCall{name: name, generation: generation, spec: spec, incarnation: incarnation})
+	if len(f.managerProvisionErrs) == 0 {
+		return nil
+	}
+	err := f.managerProvisionErrs[0]
+	f.managerProvisionErrs = f.managerProvisionErrs[1:]
+	return err
+}
+
+func (f *fakeEventClient) ManagerDeprovision(_ context.Context, name string, generation int64, incarnation string) error {
+	f.managerDeprovisions = append(f.managerDeprovisions, deprovisionCall{name: name, generation: generation, incarnation: incarnation})
+	return f.managerDeprovisionErr
+}
+
+func (f *fakeEventClient) HumanProvision(_ context.Context, name string, generation int64, spec json.RawMessage, incarnation string) error {
+	f.managerProvisions = append(f.managerProvisions, provisionCall{name: name, generation: generation, spec: spec, incarnation: incarnation})
+	return nil
+}
+
+func (f *fakeEventClient) HumanDeprovision(_ context.Context, name string, generation int64, incarnation string) error {
+	f.managerDeprovisions = append(f.managerDeprovisions, deprovisionCall{name: name, generation: generation, incarnation: incarnation})
+	return nil
+}
+
+func (f *fakeEventClient) ModelAccessTableProvision(_ context.Context, name string, generation int64, spec json.RawMessage, incarnation string) error {
+	f.managerProvisions = append(f.managerProvisions, provisionCall{name: name, generation: generation, spec: spec, incarnation: incarnation})
+	return nil
+}
+
+func (f *fakeEventClient) ModelAccessTableDeprovision(_ context.Context, name string, generation int64, incarnation string) error {
+	f.managerDeprovisions = append(f.managerDeprovisions, deprovisionCall{name: name, generation: generation, incarnation: incarnation})
+	return nil
+}
+
+func (f *fakeEventClient) TeamProvision(_ context.Context, name string, generation int64, spec json.RawMessage, incarnation string) error {
+	f.managerProvisions = append(f.managerProvisions, provisionCall{name: name, generation: generation, spec: spec, incarnation: incarnation})
+	return nil
+}
+
+func (f *fakeEventClient) TeamDeprovision(_ context.Context, name string, generation int64, incarnation string) error {
+	f.managerDeprovisions = append(f.managerDeprovisions, deprovisionCall{name: name, generation: generation, incarnation: incarnation})
+	return nil
 }
 
 func newTestDispatcher(t *testing.T, client EventClient) (*Dispatcher, sqlmock.Sqlmock) {
@@ -211,6 +265,58 @@ func TestTickDeprovisionNotFoundIsPublished(t *testing.T) {
 	}
 	if len(client.deprovisions) != 1 || client.deprovisions[0].name != "w1" || client.deprovisions[0].generation != 7 {
 		t.Fatalf("Deprovision calls = %+v, want (w1, 7)", client.deprovisions)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("expectations: %v", err)
+	}
+}
+
+func TestTickManagerProvisionIsPublished(t *testing.T) {
+	client := &fakeEventClient{}
+	d, mock := newTestDispatcher(t, client)
+	expectSelect(mock, pendingRows([]any{
+		int64(19), "default", int64(9), "manager_provision", []byte(`{"name":"default","generation":9,"incarnation":"m1","spec":{"model":"m1"}}`), int64(0),
+	}))
+	mock.ExpectExec(regexp.QuoteMeta(markPublishedSQL())).
+		WithArgs(dispatcherNow, dispatcherNow, int64(19)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	published, err := d.Tick(context.Background())
+	if err != nil || published != 1 {
+		t.Fatalf("Tick = %d err=%v, want 1/nil", published, err)
+	}
+	if len(client.managerProvisions) != 1 || client.managerProvisions[0].name != "default" ||
+		client.managerProvisions[0].generation != 9 || string(client.managerProvisions[0].spec) != `{"model":"m1"}` {
+		t.Fatalf("ManagerProvision calls = %+v", client.managerProvisions)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("expectations: %v", err)
+	}
+}
+func TestTickManagerDeprovisionIsPublished(t *testing.T) {
+	client := &fakeEventClient{}
+	d, mock := newTestDispatcher(t, client)
+	expectSelect(mock, pendingRows([]any{
+		int64(18), "default", int64(9), "manager_deprovision", []byte(`{"name":"default","generation":9,"incarnation":"m1"}`), int64(0),
+	}))
+	mock.ExpectExec(regexp.QuoteMeta(markPublishedSQL())).
+		WithArgs(dispatcherNow, dispatcherNow, int64(18)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	published, err := d.Tick(context.Background())
+	if err != nil {
+		t.Fatalf("Tick: %v", err)
+	}
+	if published != 1 {
+		t.Fatalf("published = %d, want 1", published)
+	}
+	if len(client.managerDeprovisions) != 1 ||
+		client.managerDeprovisions[0].name != "default" ||
+		client.managerDeprovisions[0].generation != 9 ||
+		client.managerDeprovisions[0].incarnation != "m1" {
+		t.Fatalf("ManagerDeprovision calls = %+v, want default/9/m1", client.managerDeprovisions)
+	}
+	if len(client.deprovisions) != 0 {
+		t.Fatalf("worker Deprovision calls = %+v, want none", client.deprovisions)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("expectations: %v", err)

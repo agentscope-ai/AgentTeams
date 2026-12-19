@@ -765,3 +765,32 @@ func TestAuthorizer_WorkerReadsCoordinationStateWithinTeam(t *testing.T) {
 		}
 	}
 }
+
+func TestAuthorizer_L2CreationGrants(t *testing.T) {
+	az := NewAuthorizer()
+	plain := &CallerIdentity{Role: RoleHuman, Username: "alice", HumanPermissionLevel: 2, Teams: []string{"alpha"}}
+	flagged := &CallerIdentity{
+		Role: RoleHuman, Username: "bob", HumanPermissionLevel: 2, Teams: []string{"alpha"},
+		CanCreateTeams: true, MaxTeams: 2, CanCreateWorkers: true, MaxWorkers: 1,
+	}
+	for _, req := range []AuthzRequest{
+		{Action: ActionCreate, ResourceKind: "team"},
+		{Action: ActionCreate, ResourceKind: "worker"},
+	} {
+		if err := az.Authorize(plain, req); err == nil {
+			t.Errorf("plain L2 should be denied %s %s", req.Action, req.ResourceKind)
+		}
+		if err := az.Authorize(flagged, req); err != nil {
+			t.Errorf("flagged L2 should be allowed %s %s, got: %v", req.Action, req.ResourceKind, err)
+		}
+	}
+	// Creation grants do not widen update/delete authority.
+	for _, req := range []AuthzRequest{
+		{Action: ActionDelete, ResourceKind: "team"},
+		{Action: ActionDelete, ResourceKind: "worker"},
+	} {
+		if err := az.Authorize(flagged, req); err == nil {
+			t.Errorf("flagged L2 should still be denied %s %s", req.Action, req.ResourceKind)
+		}
+	}
+}

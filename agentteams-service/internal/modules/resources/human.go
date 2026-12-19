@@ -20,26 +20,35 @@ type HumanDocument struct {
 	Metadata struct {
 		Name        string            `json:"name"`
 		UID         string            `json:"uid,omitempty"`
-		Labels      map[string]string `json:"labels,omitempty"`
+		Labels      map[string]string `json:"labels"`
 		Annotations map[string]string `json:"annotations,omitempty"`
 	} `json:"metadata"`
 	Spec struct {
-		DisplayName       string           `json:"displayName"`
-		Username          string           `json:"username,omitempty"`
-		Email             string           `json:"email,omitempty"`
-		PermissionLevel   int              `json:"permissionLevel"`
-		AccessibleTeams   []string         `json:"accessibleTeams,omitempty"`
-		AccessibleWorkers []string         `json:"accessibleWorkers,omitempty"`
-		Capabilities      []string         `json:"capabilities,omitempty"`
-		Note              string           `json:"note,omitempty"`
-		ModelAccess       *ModelAccessSpec `json:"modelAccess,omitempty"`
+		DisplayName         string                `json:"displayName"`
+		Username            string                `json:"username,omitempty"`
+		Email               string                `json:"email,omitempty"`
+		PermissionLevel     int                   `json:"permissionLevel"`
+		AccessibleTeams     []string              `json:"accessibleTeams,omitempty"`
+		AccessibleWorkers   []string              `json:"accessibleWorkers,omitempty"`
+		Capabilities        []string              `json:"capabilities,omitempty"`
+		Note                string                `json:"note,omitempty"`
+		ModelAccess         *ModelAccessSpec      `json:"modelAccess,omitempty"`
+		CanCreateTeams      bool                  `json:"canCreateTeams,omitempty"`
+		MaxTeams            int                   `json:"maxTeams,omitempty"`
+		CanCreateWorkers    bool                  `json:"canCreateWorkers,omitempty"`
+		MaxWorkers          int                   `json:"maxWorkers,omitempty"`
+		WorkspaceFileAccess string                `json:"workspaceFileAccess,omitempty"`
+		WorkspaceQuotaBytes *int64                `json:"workspaceQuotaBytes,omitempty"`
+		WorkspaceAccess     *HumanWorkspaceAccess `json:"workspaceAccess,omitempty"`
+		IdentitySource      json.RawMessage       `json:"identitySource,omitempty"`
 	} `json:"spec"`
 	Status struct {
-		Phase           string   `json:"phase,omitempty"`
-		MatrixUserID    string   `json:"matrixUserID,omitempty"`
-		InitialPassword string   `json:"initialPassword,omitempty"`
-		Rooms           []string `json:"rooms,omitempty"`
-		Message         string   `json:"message,omitempty"`
+		Phase           string            `json:"phase,omitempty"`
+		MatrixUserID    string            `json:"matrixUserID,omitempty"`
+		InitialPassword string            `json:"initialPassword,omitempty"`
+		Rooms           []string          `json:"rooms,omitempty"`
+		ManagerRooms    map[string]string `json:"managerRooms,omitempty"`
+		Message         string            `json:"message,omitempty"`
 	} `json:"status"`
 }
 
@@ -74,21 +83,29 @@ type ModelAccessEntry struct {
 
 // HumanResponse mirrors the controller HumanResponse field for field.
 type HumanResponse struct {
-	SystemAdmin       bool             `json:"systemAdmin,omitempty"`
-	Name              string           `json:"name"`
-	Phase             string           `json:"phase"`
-	DisplayName       string           `json:"displayName"`
-	Email             string           `json:"email,omitempty"`
-	PermissionLevel   int              `json:"permissionLevel"`
-	AccessibleTeams   []string         `json:"accessibleTeams,omitempty"`
-	AccessibleWorkers []string         `json:"accessibleWorkers,omitempty"`
-	Capabilities      []string         `json:"capabilities,omitempty"`
-	Note              string           `json:"note,omitempty"`
-	MatrixUserID      string           `json:"matrixUserID,omitempty"`
-	InitialPassword   string           `json:"initialPassword,omitempty"`
-	Rooms             []string         `json:"rooms,omitempty"`
-	Message           string           `json:"message,omitempty"`
-	ModelAccess       *ModelAccessSpec `json:"modelAccess,omitempty"`
+	PasswordResetAvailable bool                  `json:"passwordResetAvailable,omitempty"`
+	SystemAdmin            bool                  `json:"systemAdmin,omitempty"`
+	Name                   string                `json:"name"`
+	Phase                  string                `json:"phase"`
+	DisplayName            string                `json:"displayName"`
+	Email                  string                `json:"email,omitempty"`
+	PermissionLevel        int                   `json:"permissionLevel"`
+	AccessibleTeams        []string              `json:"accessibleTeams,omitempty"`
+	AccessibleWorkers      []string              `json:"accessibleWorkers,omitempty"`
+	Capabilities           []string              `json:"capabilities,omitempty"`
+	Note                   string                `json:"note,omitempty"`
+	MatrixUserID           string                `json:"matrixUserID,omitempty"`
+	InitialPassword        string                `json:"initialPassword,omitempty"`
+	Rooms                  []string              `json:"rooms,omitempty"`
+	Message                string                `json:"message,omitempty"`
+	ModelAccess            *ModelAccessSpec      `json:"modelAccess,omitempty"`
+	CanCreateTeams         bool                  `json:"canCreateTeams,omitempty"`
+	MaxTeams               int                   `json:"maxTeams,omitempty"`
+	CanCreateWorkers       bool                  `json:"canCreateWorkers,omitempty"`
+	MaxWorkers             int                   `json:"maxWorkers,omitempty"`
+	WorkspaceFileAccess    string                `json:"workspaceFileAccess,omitempty"`
+	WorkspaceQuotaBytes    *int64                `json:"workspaceQuotaBytes,omitempty"`
+	WorkspaceAccess        *HumanWorkspaceAccess `json:"workspaceAccess,omitempty"`
 }
 
 // HumanSummaryView is the fields=summary projection.
@@ -114,6 +131,17 @@ func (r HumanResponse) SummaryView() HumanSummaryView {
 // initialPassword; list responses must pass false (controller
 // humanListToResponse).
 func (r *HumanRecord) Response(detail bool) HumanResponse {
+	return r.response(detail, false)
+}
+
+// ResponseForRead renders a response with the deployment's password-reset
+// capability. Human read cutover is served by this package, so the capability
+// has to travel from the controller with the request.
+func (r *HumanRecord) ResponseForRead(detail, passwordResetEnabled bool) HumanResponse {
+	return r.response(detail, passwordResetEnabled)
+}
+
+func (r *HumanRecord) response(detail, passwordResetEnabled bool) HumanResponse {
 	var doc HumanDocument
 	if len(r.Document) > 0 {
 		_ = json.Unmarshal(r.Document, &doc)
@@ -127,24 +155,34 @@ func (r *HumanRecord) Response(detail bool) HumanResponse {
 		phase = "Pending"
 	}
 	resp := HumanResponse{
-		SystemAdmin:       doc.Metadata.Labels[SystemAdminLabel] == "true",
-		Name:              name,
-		Phase:             phase,
-		DisplayName:       doc.Spec.DisplayName,
-		Email:             doc.Spec.Email,
-		PermissionLevel:   doc.Spec.PermissionLevel,
-		AccessibleTeams:   doc.Spec.AccessibleTeams,
-		AccessibleWorkers: doc.Spec.AccessibleWorkers,
-		Capabilities:      doc.Spec.Capabilities,
-		Note:              doc.Spec.Note,
-		MatrixUserID:      doc.Status.MatrixUserID,
-		Rooms:             doc.Status.Rooms,
-		Message:           doc.Status.Message,
-		ModelAccess:       doc.Spec.ModelAccess,
+		SystemAdmin:         doc.Metadata.Labels[SystemAdminLabel] == "true",
+		Name:                name,
+		Phase:               phase,
+		DisplayName:         doc.Spec.DisplayName,
+		Email:               doc.Spec.Email,
+		PermissionLevel:     doc.Spec.PermissionLevel,
+		AccessibleTeams:     doc.Spec.AccessibleTeams,
+		AccessibleWorkers:   doc.Spec.AccessibleWorkers,
+		Capabilities:        doc.Spec.Capabilities,
+		Note:                doc.Spec.Note,
+		MatrixUserID:        doc.Status.MatrixUserID,
+		Rooms:               doc.Status.Rooms,
+		Message:             doc.Status.Message,
+		ModelAccess:         doc.Spec.ModelAccess,
+		CanCreateTeams:      doc.Spec.CanCreateTeams,
+		MaxTeams:            doc.Spec.MaxTeams,
+		CanCreateWorkers:    doc.Spec.CanCreateWorkers,
+		MaxWorkers:          doc.Spec.MaxWorkers,
+		WorkspaceFileAccess: doc.Spec.WorkspaceFileAccess,
+		WorkspaceQuotaBytes: doc.Spec.WorkspaceQuotaBytes,
+		WorkspaceAccess:     doc.Spec.WorkspaceAccess,
 	}
 	if detail {
 		resp.InitialPassword = doc.Status.InitialPassword
 	}
+	hasIdentitySource := len(doc.Spec.IdentitySource) > 0 && string(doc.Spec.IdentitySource) != "null"
+	resp.PasswordResetAvailable = passwordResetEnabled && !resp.SystemAdmin &&
+		!hasIdentitySource && resp.MatrixUserID != ""
 	return resp
 }
 

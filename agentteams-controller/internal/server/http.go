@@ -72,6 +72,31 @@ type ServerDeps struct {
 	// registered at all (no internal surface on deployments without the
 	// service).
 	InternalToken string
+	// ServiceURL is the agentteams-service root. Required for the resource
+	// cutover flags below.
+	ServiceURL string
+	// ServiceManagerCutover forwards public Manager CRUD/read endpoints to the
+	// service API. Off keeps the legacy CRD path.
+	ServiceManagerCutover bool
+	// ServiceWorkerReadCutover forwards Worker GET/list to the service read
+	// API. Off keeps the legacy CRD read path.
+	ServiceWorkerReadCutover bool
+	// ServiceTeamReadCutover forwards Team GET/list to the service read API.
+	ServiceTeamReadCutover bool
+	// ServiceHumanReadCutover forwards Human GET/list to the service read API.
+	ServiceHumanReadCutover bool
+	// ServiceHumanWriteCutover forwards Human POST/PUT/DELETE to the service
+	// write API.
+	ServiceHumanWriteCutover bool
+	// ServiceTeamWriteCutover forwards Team POST/PUT/DELETE to the service
+	// write API.
+	ServiceTeamWriteCutover bool
+	// ServiceWorkerWriteCutover forwards admin/manager Worker writes to the
+	// service write API.
+	ServiceWorkerWriteCutover bool
+	// ServiceModelAccessTableCutover forwards ModelAccessTable CRUD/read to
+	// the service API.
+	ServiceModelAccessTableCutover bool
 	// TaskForge proxy (P0 foundation): /internal/v1/taskforge/* forwards to
 	// TaskForgeURL with Bearer TaskForgeToken (30s bound, 503 when disabled
 	// or unreachable). TaskForgeEnabled is derived at config load: URL set.
@@ -285,14 +310,43 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	}
 
 	// Workers
-	mux.Handle("POST /api/v1/workers", mw.RequireAuthz(authpkg.ActionCreate, "worker", nil)(http.HandlerFunc(rh.CreateWorker)))
+	var workerWriteProxy http.Handler
+	if deps.ServiceWorkerWriteCutover {
+		workerWriteProxy = newServiceResourceProxy(deps.ServiceURL)
+	}
+	workerWrite := func(local http.HandlerFunc) http.Handler {
+		if workerWriteProxy != nil {
+			return workerWriteProxy
+		}
+		return local
+	}
+	workerPut := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		caller := authpkg.CallerFromContext(r.Context())
+		if workerWriteProxy != nil && caller != nil &&
+			(caller.Role == authpkg.RoleAdmin || caller.Role == authpkg.RoleManager) {
+			workerWriteProxy.ServeHTTP(w, r)
+			return
+		}
+		rh.UpdateWorker(w, r)
+	})
+	mux.Handle("POST /api/v1/workers", mw.RequireAuthz(authpkg.ActionCreate, "worker", nil)(workerWrite(rh.CreateWorker)))
 	// ETag/304 applies only when the request selects the stable spec
 	// projection (fields=spec); volatile views (status / spec+status / the
 	// default all view) must never be cached (issue #1475 PR-3).
-	mux.Handle("GET /api/v1/workers", mw.RequireAuthz(authpkg.ActionList, "worker", nil)(specViewETag(http.HandlerFunc(rh.ListWorkers))))
-	mux.Handle("GET /api/v1/workers/{name}", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(http.HandlerFunc(rh.GetWorker)))
-	mux.Handle("PUT /api/v1/workers/{name}", mw.RequireAuthz(authpkg.ActionUpdate, "worker", nameFn)(http.HandlerFunc(rh.UpdateWorker)))
-	mux.Handle("DELETE /api/v1/workers/{name}", mw.RequireAuthz(authpkg.ActionDelete, "worker", nameFn)(http.HandlerFunc(rh.DeleteWorker)))
+	var workerReadProxy http.Handler
+	if deps.ServiceWorkerReadCutover {
+		workerReadProxy = newServiceResourceProxy(deps.ServiceURL)
+	}
+	workerRead := func(local http.HandlerFunc) http.Handler {
+		if workerReadProxy != nil {
+			return workerReadProxy
+		}
+		return local
+	}
+	mux.Handle("GET /api/v1/workers", mw.RequireAuthz(authpkg.ActionList, "worker", nil)(specViewETag(workerRead(rh.ListWorkers))))
+	mux.Handle("GET /api/v1/workers/{name}", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(workerRead(rh.GetWorker)))
+	mux.Handle("PUT /api/v1/workers/{name}", mw.RequireAuthz(authpkg.ActionUpdate, "worker", nameFn)(workerPut))
+	mux.Handle("DELETE /api/v1/workers/{name}", mw.RequireAuthz(authpkg.ActionDelete, "worker", nameFn)(workerWrite(rh.DeleteWorker)))
 	// Deployment-level MCP catalog: shared registry (object storage) x
 	// per-worker spec.mcpServers, read-only, L1/L2 readable (issue #1248).
 	// The catalog is spec-derived (shared registry x spec.mcpServers):
@@ -320,35 +374,87 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("GET /api/v1/managers/{name}/model-status", mw.RequireAuthz(authpkg.ActionGet, "gateway", nil)(modelStatus))
 
 	// Teams
-	mux.Handle("POST /api/v1/teams", mw.RequireAuthz(authpkg.ActionCreate, "team", nil)(http.HandlerFunc(rh.CreateTeam)))
-	mux.Handle("GET /api/v1/teams", mw.RequireAuthz(authpkg.ActionList, "team", nil)(http.HandlerFunc(rh.ListTeams)))
-	mux.Handle("GET /api/v1/teams/{name}", mw.RequireAuthz(authpkg.ActionGet, "team", nameFn)(http.HandlerFunc(rh.GetTeam)))
-	mux.Handle("PUT /api/v1/teams/{name}", mw.RequireAuthz(authpkg.ActionUpdate, "team", nameFn)(http.HandlerFunc(rh.UpdateTeam)))
-	mux.Handle("DELETE /api/v1/teams/{name}", mw.RequireAuthz(authpkg.ActionDelete, "team", nameFn)(http.HandlerFunc(rh.DeleteTeam)))
+	var teamWriteProxy http.Handler
+	if deps.ServiceTeamWriteCutover {
+		teamWriteProxy = newServiceResourceProxy(deps.ServiceURL)
+	}
+	teamWrite := func(local http.HandlerFunc) http.Handler {
+		if teamWriteProxy != nil {
+			return teamWriteProxy
+		}
+		return local
+	}
+	mux.Handle("POST /api/v1/teams", mw.RequireAuthz(authpkg.ActionCreate, "team", nil)(teamWrite(rh.CreateTeam)))
+	var teamReadProxy, humanReadProxy http.Handler
+	if deps.ServiceTeamReadCutover {
+		teamReadProxy = newServiceResourceProxy(deps.ServiceURL)
+	}
+	if deps.ServiceHumanReadCutover {
+		humanReadProxy = newHumanReadProxy(deps.ServiceURL, func() bool {
+			return rh.passwordResetEnabled && rh.passwordResetter != nil
+		})
+	}
+	teamRead := func(local http.HandlerFunc) http.Handler {
+		if teamReadProxy != nil {
+			return teamReadProxy
+		}
+		return local
+	}
+	humanRead := func(local http.HandlerFunc) http.Handler {
+		if humanReadProxy != nil {
+			return humanReadProxy
+		}
+		return local
+	}
+	mux.Handle("GET /api/v1/teams", mw.RequireAuthz(authpkg.ActionList, "team", nil)(teamRead(rh.ListTeams)))
+	mux.Handle("GET /api/v1/teams/{name}", mw.RequireAuthz(authpkg.ActionGet, "team", nameFn)(teamRead(rh.GetTeam)))
+	mux.Handle("PUT /api/v1/teams/{name}", mw.RequireAuthz(authpkg.ActionUpdate, "team", nameFn)(teamWrite(rh.UpdateTeam)))
+	mux.Handle("DELETE /api/v1/teams/{name}", mw.RequireAuthz(authpkg.ActionDelete, "team", nameFn)(teamWrite(rh.DeleteTeam)))
 	// --- Team module aggregation (read-only; module-update UI) ---
 	mux.Handle("GET /api/v1/teams/{name}/modules", mw.RequireAuthz(authpkg.ActionGet, "team", nameFn)(http.HandlerFunc(rh.GetTeamModules(deps.KubeMode, deps.ContainerPrefix))))
 	mux.Handle("POST /api/v1/teams/{name}/modules/{module}/install", mw.RequireAuthz(authpkg.ActionUpdate, "team", nameFn)(http.HandlerFunc(rh.InstallTeamModule(deps.KubeMode, deps.ContainerPrefix, deps.ResourcePrefix))))
 
 	// Humans
-	mux.Handle("POST /api/v1/humans", mw.RequireAuthz(authpkg.ActionCreate, "human", nil)(http.HandlerFunc(rh.CreateHuman)))
-	mux.Handle("GET /api/v1/humans", mw.RequireAuthz(authpkg.ActionList, "human", nil)(http.HandlerFunc(rh.ListHumans)))
-	mux.Handle("GET /api/v1/humans/{name}", mw.RequireAuthz(authpkg.ActionGet, "human", nameFn)(http.HandlerFunc(rh.GetHuman)))
-	mux.Handle("PUT /api/v1/humans/{name}", mw.RequireAuthz(authpkg.ActionUpdate, "human", nameFn)(http.HandlerFunc(rh.UpdateHuman)))
+	var humanWriteProxy http.Handler
+	if deps.ServiceHumanWriteCutover {
+		humanWriteProxy = newServiceResourceProxy(deps.ServiceURL)
+	}
+	humanWrite := func(local http.HandlerFunc) http.Handler {
+		if humanWriteProxy != nil {
+			return humanWriteProxy
+		}
+		return local
+	}
+	mux.Handle("POST /api/v1/humans", mw.RequireAuthz(authpkg.ActionCreate, "human", nil)(humanWrite(rh.CreateHuman)))
+	mux.Handle("GET /api/v1/humans", mw.RequireAuthz(authpkg.ActionList, "human", nil)(humanRead(rh.ListHumans)))
+	mux.Handle("GET /api/v1/humans/{name}", mw.RequireAuthz(authpkg.ActionGet, "human", nameFn)(humanRead(rh.GetHuman)))
+	mux.Handle("PUT /api/v1/humans/{name}", mw.RequireAuthz(authpkg.ActionUpdate, "human", nameFn)(humanWrite(rh.UpdateHuman)))
 	rh.passwordResetter, _ = deps.MatrixClient.(humanPasswordResetter)
 	rh.passwordResetEnabled = deps.MatrixConfig.AppServiceEnabled
 	mux.Handle("POST /api/v1/humans/{name}/reset-password", mw.Authenticate(http.HandlerFunc(rh.ResetHumanPassword)))
-	mux.Handle("DELETE /api/v1/humans/{name}", mw.RequireAuthz(authpkg.ActionDelete, "human", nameFn)(http.HandlerFunc(rh.DeleteHuman)))
+	mux.Handle("POST /api/v1/me/password", mw.Authenticate(http.HandlerFunc(rh.ChangeOwnPassword)))
+	mux.Handle("DELETE /api/v1/humans/{name}", mw.RequireAuthz(authpkg.ActionDelete, "human", nameFn)(humanWrite(rh.DeleteHuman)))
 
 	mux.Handle("GET /api/v1/admin/password", mw.Authenticate(adminPasswordHandler(deps.AdminPasswordRotation, deps.MatrixConfig.AdminUser, http.MethodGet)))
 	mux.Handle("POST /api/v1/admin/password", mw.Authenticate(adminPasswordHandler(deps.AdminPasswordRotation, deps.MatrixConfig.AdminUser, http.MethodPost)))
 
 	// ModelAccessTable (PR-A1a): shared model-grant tables. Humans are
 	// denied by the authorizer default branch (403); admin/manager full.
-	mux.Handle("GET /api/v1/model-access-tables", mw.RequireAuthz(authpkg.ActionList, "model-access-table", nil)(http.HandlerFunc(rh.ListModelAccessTables)))
-	mux.Handle("POST /api/v1/model-access-tables", mw.RequireAuthz(authpkg.ActionCreate, "model-access-table", nil)(http.HandlerFunc(rh.CreateModelAccessTable)))
-	mux.Handle("GET /api/v1/model-access-tables/{name}", mw.RequireAuthz(authpkg.ActionGet, "model-access-table", nameFn)(http.HandlerFunc(rh.GetModelAccessTable)))
-	mux.Handle("PUT /api/v1/model-access-tables/{name}", mw.RequireAuthz(authpkg.ActionUpdate, "model-access-table", nameFn)(http.HandlerFunc(rh.UpdateModelAccessTable)))
-	mux.Handle("DELETE /api/v1/model-access-tables/{name}", mw.RequireAuthz(authpkg.ActionDelete, "model-access-table", nameFn)(http.HandlerFunc(rh.DeleteModelAccessTable)))
+	var modelAccessTableProxy http.Handler
+	if deps.ServiceModelAccessTableCutover {
+		modelAccessTableProxy = newServiceResourceProxy(deps.ServiceURL)
+	}
+	modelAccessTableRoute := func(local http.HandlerFunc) http.Handler {
+		if modelAccessTableProxy != nil {
+			return modelAccessTableProxy
+		}
+		return local
+	}
+	mux.Handle("GET /api/v1/model-access-tables", mw.RequireAuthz(authpkg.ActionList, "model-access-table", nil)(modelAccessTableRoute(rh.ListModelAccessTables)))
+	mux.Handle("POST /api/v1/model-access-tables", mw.RequireAuthz(authpkg.ActionCreate, "model-access-table", nil)(modelAccessTableRoute(rh.CreateModelAccessTable)))
+	mux.Handle("GET /api/v1/model-access-tables/{name}", mw.RequireAuthz(authpkg.ActionGet, "model-access-table", nameFn)(modelAccessTableRoute(rh.GetModelAccessTable)))
+	mux.Handle("PUT /api/v1/model-access-tables/{name}", mw.RequireAuthz(authpkg.ActionUpdate, "model-access-table", nameFn)(modelAccessTableRoute(rh.UpdateModelAccessTable)))
+	mux.Handle("DELETE /api/v1/model-access-tables/{name}", mw.RequireAuthz(authpkg.ActionDelete, "model-access-table", nameFn)(modelAccessTableRoute(rh.DeleteModelAccessTable)))
 	// The preview's read scope is enforced in the handler, not by the
 	// middleware: the authorizer resolves worker targets to 403 for the
 	// leader/worker legs, and this surface must hide out-of-scope targets as
@@ -361,6 +467,8 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// non-access callers get 404 (no existence probing) and partial-access
 	// callers get 403 on admin-only operations.
 	hfh := NewHumanFilesHandler(deps.Client, deps.Namespace, deps.OSS, auditClient)
+	hfh.serviceURL = deps.ServiceURL
+	hfh.humanWriteCutover = deps.ServiceHumanWriteCutover
 	// The files root is its own exact route (registered before the
 	// wildcard, which outranks it and also suppresses the wildcard's
 	// auto-redirect of the bare path): it serves the root directory
@@ -415,11 +523,21 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("GET /api/v1/humans/{name}/sync/status", mw.Authenticate(httputil.GzipMiddleware(http.HandlerFunc(hfh.getSyncStatus))))
 
 	// Managers
-	mux.Handle("POST /api/v1/managers", mw.RequireAuthz(authpkg.ActionCreate, "manager", nil)(http.HandlerFunc(rh.CreateManager)))
-	mux.Handle("GET /api/v1/managers", mw.RequireAuthz(authpkg.ActionList, "manager", nil)(http.HandlerFunc(rh.ListManagers)))
-	mux.Handle("GET /api/v1/managers/{name}", mw.RequireAuthz(authpkg.ActionGet, "manager", nameFn)(http.HandlerFunc(rh.GetManager)))
-	mux.Handle("PUT /api/v1/managers/{name}", mw.RequireAuthz(authpkg.ActionUpdate, "manager", nameFn)(http.HandlerFunc(rh.UpdateManager)))
-	mux.Handle("DELETE /api/v1/managers/{name}", mw.RequireAuthz(authpkg.ActionDelete, "manager", nameFn)(http.HandlerFunc(rh.DeleteManager)))
+	var managerResourceProxy http.Handler
+	if deps.ServiceManagerCutover {
+		managerResourceProxy = newServiceResourceProxy(deps.ServiceURL)
+	}
+	managerResource := func(local http.HandlerFunc) http.Handler {
+		if managerResourceProxy != nil {
+			return managerResourceProxy
+		}
+		return local
+	}
+	mux.Handle("POST /api/v1/managers", mw.RequireAuthz(authpkg.ActionCreate, "manager", nil)(managerResource(rh.CreateManager)))
+	mux.Handle("GET /api/v1/managers", mw.RequireAuthz(authpkg.ActionList, "manager", nil)(managerResource(rh.ListManagers)))
+	mux.Handle("GET /api/v1/managers/{name}", mw.RequireAuthz(authpkg.ActionGet, "manager", nameFn)(managerResource(rh.GetManager)))
+	mux.Handle("PUT /api/v1/managers/{name}", mw.RequireAuthz(authpkg.ActionUpdate, "manager", nameFn)(managerResource(rh.UpdateManager)))
+	mux.Handle("DELETE /api/v1/managers/{name}", mw.RequireAuthz(authpkg.ActionDelete, "manager", nameFn)(managerResource(rh.DeleteManager)))
 	// --- Manager plugin registry (read-only; module-update UI) ---
 	mux.Handle("GET /api/v1/managers/{name}/plugins", mw.RequireAuthz(authpkg.ActionGet, "manager", nameFn)(http.HandlerFunc(rh.GetManagerPlugins(deps.KubeMode, deps.ResourcePrefix))))
 	mux.Handle("POST /api/v1/managers/{name}/plugins/install", mw.RequireAuthz(authpkg.ActionUpdate, "manager", nameFn)(http.HandlerFunc(rh.InstallManagerPlugin(deps.KubeMode, deps.ResourcePrefix))))

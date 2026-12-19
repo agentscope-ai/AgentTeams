@@ -245,10 +245,14 @@ func (h *ResourceHandler) CreateWorker(w http.ResponseWriter, r *http.Request) {
 	if !h.checkModelBinding(w, r.Context(), worker.Spec.ModelProvider, worker.Spec.Model) {
 		return
 	}
-	// Create-grant: an L1 create carries the chosen model into
-	// the worker's implicit grant list before the object exists.
+	// Create-grant: an L1 create carries the chosen model into the worker's
+	// implicit grant list before the object exists. An L2 creator granted
+	// canCreateWorkers also receives the implicit grant so the new worker is
+	// usable; model-access validation remains the Human grant table's
+	// responsibility.
 	if caller != nil &&
-		(caller.Role == authpkg.RoleAdmin || caller.Role == authpkg.RoleManager) &&
+		(caller.Role == authpkg.RoleAdmin || caller.Role == authpkg.RoleManager ||
+			(caller.Role == authpkg.RoleHuman && caller.CanCreateWorkers)) &&
 		worker.Spec.Model != "" {
 		h.appendModelGrant(r.Context(), worker, worker.Spec.ModelProvider, worker.Spec.Model)
 	}
@@ -259,6 +263,20 @@ func (h *ResourceHandler) CreateWorker(w http.ResponseWriter, r *http.Request) {
 	if err := validateMCPApprovals(worker.Spec.McpServers); err != nil {
 		httputil.WriteError(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	if caller != nil && caller.Role == authpkg.RoleHuman && caller.HumanPermissionLevel == 2 {
+		if !caller.CanCreateWorkers {
+			httputil.WriteError(w, http.StatusForbidden, "L2 human is not allowed to create workers")
+			return
+		}
+		if err := h.checkL2CreateQuota(r.Context(), caller, "worker", caller.MaxWorkers); err != nil {
+			httputil.WriteError(w, http.StatusForbidden, err.Error())
+			return
+		}
+		if worker.Labels == nil {
+			worker.Labels = map[string]string{}
+		}
+		worker.Labels[labelCreatedBy] = caller.Username
 	}
 	h.stampControllerLabel(&worker.ObjectMeta)
 
@@ -898,6 +916,21 @@ func (h *ResourceHandler) CreateTeam(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 
+	caller := authpkg.CallerFromContext(r.Context())
+	if caller != nil && caller.Role == authpkg.RoleHuman && caller.HumanPermissionLevel == 2 {
+		if !caller.CanCreateTeams {
+			httputil.WriteError(w, http.StatusForbidden, "L2 human is not allowed to create teams")
+			return
+		}
+		if err := h.checkL2CreateQuota(r.Context(), caller, "team", caller.MaxTeams); err != nil {
+			httputil.WriteError(w, http.StatusForbidden, err.Error())
+			return
+		}
+		if team.Labels == nil {
+			team.Labels = map[string]string{}
+		}
+		team.Labels[labelCreatedBy] = caller.Username
+	}
 	h.stampControllerLabel(&team.ObjectMeta)
 
 	if err := h.client.Create(r.Context(), team); err != nil {
@@ -1143,6 +1176,24 @@ func (h *ResourceHandler) CreateHuman(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, http.StatusBadRequest, "name is required")
 		return
 	}
+	if req.MaxTeams < 0 || req.MaxWorkers < 0 {
+		httputil.WriteError(w, http.StatusBadRequest, "maxTeams and maxWorkers must be non-negative")
+		return
+	}
+	if req.WorkspaceQuotaBytes != nil && *req.WorkspaceQuotaBytes < 0 {
+		httputil.WriteError(w, http.StatusBadRequest, "workspaceQuotaBytes must be non-negative")
+		return
+	}
+	if req.WorkspaceFileAccess != "" && req.WorkspaceFileAccess != "read" && req.WorkspaceFileAccess != "readwrite" {
+		httputil.WriteError(w, http.StatusBadRequest, "workspaceFileAccess must be read or readwrite")
+		return
+	}
+	if req.WorkspaceAccess != nil {
+		if err := validateHumanWorkspaceAccess(req.WorkspaceAccess); err != nil {
+			httputil.WriteError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
 	if req.ModelAccess != nil {
 		if err := h.validateModelAccess(r.Context(), req.ModelAccess); err != nil {
 			if errors.Is(err, errDanglingReference) || errors.Is(err, errInvalidModelAccess) {
@@ -1160,13 +1211,20 @@ func (h *ResourceHandler) CreateHuman(w http.ResponseWriter, r *http.Request) {
 			Namespace: h.namespace,
 		},
 		Spec: v1beta1.HumanSpec{
-			DisplayName:       req.DisplayName,
-			Email:             req.Email,
-			PermissionLevel:   req.PermissionLevel,
-			AccessibleTeams:   req.AccessibleTeams,
-			AccessibleWorkers: req.AccessibleWorkers,
-			Note:              req.Note,
-			ModelAccess:       req.ModelAccess,
+			DisplayName:         req.DisplayName,
+			Email:               req.Email,
+			PermissionLevel:     req.PermissionLevel,
+			AccessibleTeams:     req.AccessibleTeams,
+			AccessibleWorkers:   req.AccessibleWorkers,
+			Note:                req.Note,
+			ModelAccess:         req.ModelAccess,
+			CanCreateTeams:      req.CanCreateTeams,
+			MaxTeams:            req.MaxTeams,
+			CanCreateWorkers:    req.CanCreateWorkers,
+			MaxWorkers:          req.MaxWorkers,
+			WorkspaceQuotaBytes: req.WorkspaceQuotaBytes,
+			WorkspaceFileAccess: req.WorkspaceFileAccess,
+			WorkspaceAccess:     req.WorkspaceAccess,
 		},
 	}
 
@@ -1230,6 +1288,23 @@ func (h *ResourceHandler) UpdateHuman(w http.ResponseWriter, r *http.Request) {
 
 		if req.PermissionLevel != nil && (*req.PermissionLevel < 1 || *req.PermissionLevel > 3) {
 			httputil.WriteError(w, http.StatusBadRequest, "permissionLevel must be 1 (admin), 2 (team), or 3 (worker)")
+			return
+		}
+		if req.MaxTeams != nil && *req.MaxTeams < 0 {
+			httputil.WriteError(w, http.StatusBadRequest, "maxTeams must be non-negative")
+			return
+		}
+		if req.MaxWorkers != nil && *req.MaxWorkers < 0 {
+			httputil.WriteError(w, http.StatusBadRequest, "maxWorkers must be non-negative")
+			return
+		}
+		if req.WorkspaceQuotaBytes != nil && *req.WorkspaceQuotaBytes < 0 {
+			httputil.WriteError(w, http.StatusBadRequest, "workspaceQuotaBytes must be non-negative")
+			return
+		}
+		if req.WorkspaceFileAccess != nil && *req.WorkspaceFileAccess != "" &&
+			*req.WorkspaceFileAccess != "read" && *req.WorkspaceFileAccess != "readwrite" {
+			httputil.WriteError(w, http.StatusBadRequest, "workspaceFileAccess must be read or readwrite")
 			return
 		}
 		if err := h.validateHumanReferences(ctx, req.AccessibleTeams, req.AccessibleWorkers); err != nil {
@@ -1299,6 +1374,24 @@ func (h *ResourceHandler) UpdateHuman(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.Note != nil {
 			human.Spec.Note = *req.Note
+		}
+		if req.CanCreateTeams != nil {
+			human.Spec.CanCreateTeams = *req.CanCreateTeams
+		}
+		if req.MaxTeams != nil {
+			human.Spec.MaxTeams = *req.MaxTeams
+		}
+		if req.CanCreateWorkers != nil {
+			human.Spec.CanCreateWorkers = *req.CanCreateWorkers
+		}
+		if req.MaxWorkers != nil {
+			human.Spec.MaxWorkers = *req.MaxWorkers
+		}
+		if req.WorkspaceQuotaBytes != nil {
+			human.Spec.WorkspaceQuotaBytes = req.WorkspaceQuotaBytes
+		}
+		if req.WorkspaceFileAccess != nil {
+			human.Spec.WorkspaceFileAccess = *req.WorkspaceFileAccess
 		}
 
 		if err := h.client.Update(ctx, &human); err != nil {
@@ -2237,21 +2330,28 @@ func managerToResponse(m *v1beta1.Manager) ManagerResponse {
 
 func humanToResponse(h *v1beta1.Human) HumanResponse {
 	resp := HumanResponse{
-		SystemAdmin:       h.Labels[v1beta1.LabelSystemAdmin] == "true",
-		Name:              h.Name,
-		Phase:             h.Status.Phase,
-		DisplayName:       h.Spec.DisplayName,
-		Email:             h.Spec.Email,
-		PermissionLevel:   h.Spec.PermissionLevel,
-		AccessibleTeams:   h.Spec.AccessibleTeams,
-		AccessibleWorkers: h.Spec.AccessibleWorkers,
-		Capabilities:      h.Spec.Capabilities,
-		Note:              h.Spec.Note,
-		MatrixUserID:      h.Status.MatrixUserID,
-		InitialPassword:   h.Status.InitialPassword,
-		Rooms:             h.Status.Rooms,
-		Message:           h.Status.Message,
-		ModelAccess:       h.Spec.ModelAccess,
+		SystemAdmin:         h.Labels[v1beta1.LabelSystemAdmin] == "true",
+		Name:                h.Name,
+		Phase:               h.Status.Phase,
+		DisplayName:         h.Spec.DisplayName,
+		Email:               h.Spec.Email,
+		PermissionLevel:     h.Spec.PermissionLevel,
+		AccessibleTeams:     h.Spec.AccessibleTeams,
+		AccessibleWorkers:   h.Spec.AccessibleWorkers,
+		Capabilities:        h.Spec.Capabilities,
+		Note:                h.Spec.Note,
+		MatrixUserID:        h.Status.MatrixUserID,
+		InitialPassword:     h.Status.InitialPassword,
+		Rooms:               h.Status.Rooms,
+		Message:             h.Status.Message,
+		ModelAccess:         h.Spec.ModelAccess,
+		CanCreateTeams:      h.Spec.CanCreateTeams,
+		MaxTeams:            h.Spec.MaxTeams,
+		CanCreateWorkers:    h.Spec.CanCreateWorkers,
+		MaxWorkers:          h.Spec.MaxWorkers,
+		WorkspaceQuotaBytes: h.Spec.WorkspaceQuotaBytes,
+		WorkspaceFileAccess: h.Spec.WorkspaceFileAccess,
+		WorkspaceAccess:     h.Spec.WorkspaceAccess,
 	}
 	if resp.Phase == "" {
 		resp.Phase = "Pending"
@@ -2597,4 +2697,34 @@ func validateWorkerIdleTimeout(w http.ResponseWriter, r *http.Request, value str
 		}
 	}
 	return true
+}
+
+const labelCreatedBy = "agentteams.io/created-by"
+
+// checkL2CreateQuota counts active resources labelled as created by the L2
+// caller. max <= 0 means unlimited once the permission bit is on.
+func (h *ResourceHandler) checkL2CreateQuota(ctx context.Context, caller *authpkg.CallerIdentity, kind string, max int) error {
+	if caller == nil || max <= 0 {
+		return nil
+	}
+	selector := client.MatchingLabels{labelCreatedBy: caller.Username}
+	switch kind {
+	case "team":
+		var list v1beta1.TeamList
+		if err := h.client.List(ctx, &list, client.InNamespace(h.namespace), selector); err != nil {
+			return fmt.Errorf("count teams created by %s: %w", caller.Username, err)
+		}
+		if len(list.Items) >= max {
+			return fmt.Errorf("team creation quota exceeded (%d/%d)", len(list.Items), max)
+		}
+	case "worker":
+		var list v1beta1.WorkerList
+		if err := h.client.List(ctx, &list, client.InNamespace(h.namespace), selector); err != nil {
+			return fmt.Errorf("count workers created by %s: %w", caller.Username, err)
+		}
+		if len(list.Items) >= max {
+			return fmt.Errorf("worker creation quota exceeded (%d/%d)", len(list.Items), max)
+		}
+	}
+	return nil
 }

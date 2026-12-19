@@ -2,10 +2,10 @@
 // schema. It is the offline arm of R2-4: the service DB is the authority
 // and the controller annotations are optional projections.
 //
-// Inputs: -workers and/or -teams, each a kubectl List ("items": [...]), an
-// array, or one object. Workers are imported first so Team memberships can
-// refer to rows that already exist. Output: one summary line per kind plus
-// per-item errors on stderr.
+// Inputs: -humans, -workers, -teams and/or -managers, each a kubectl List
+// ("items": [...]), an array, or one object. Humans/workers are imported
+// before teams so memberships can refer to rows that already exist. Output:
+// one summary line per kind plus per-item errors on stderr.
 package main
 
 import (
@@ -27,6 +27,8 @@ func main() {
 	teamsFile := flag.String("teams", "", "Team JSON file (List, array or single object)")
 	workersFile := flag.String("workers", "", "Worker JSON file (List, array or single object)")
 	humansFile := flag.String("humans", "", "Human JSON file (List, array or single object)")
+	managersFile := flag.String("managers", "", "Manager JSON file (List, array or single object)")
+	modelTablesFile := flag.String("model-access-tables", "", "ModelAccessTable JSON file (List, array or single object)")
 	forceWorkers := flag.Bool("force-workers", false, "update existing worker rows (default: skip them)")
 	resDSN := flag.String("res-dsn", os.Getenv("AGENTTEAMS_SERVICE_RES_DSN"), "res schema DSN (default env AGENTTEAMS_SERVICE_RES_DSN)")
 	opsDSN := flag.String("ops-dsn", os.Getenv("AGENTTEAMS_SERVICE_OPS_DSN"), "ops schema DSN; when set the importer runs migrations first")
@@ -37,11 +39,11 @@ func main() {
 	if teamsPath == "" {
 		teamsPath = *legacyFile
 	}
-	if teamsPath == "" && *workersFile == "" && *humansFile == "" {
-		log.Fatal("agentteams-import: at least one of -humans / -workers / -teams is required")
+	if teamsPath == "" && *workersFile == "" && *humansFile == "" && *managersFile == "" && *modelTablesFile == "" {
+		log.Fatal("agentteams-import: at least one of -humans / -workers / -teams / -managers / -model-access-tables is required")
 	}
 
-	var humanItems, workerItems, teamItems []json.RawMessage
+	var humanItems, workerItems, teamItems, managerItems, modelTableItems []json.RawMessage
 	var err error
 	if *humansFile != "" {
 		if humanItems, err = loadItems(*humansFile); err != nil {
@@ -58,8 +60,19 @@ func main() {
 			log.Fatalf("agentteams-import: teams: %v", err)
 		}
 	}
+	if *managersFile != "" {
+		if managerItems, err = loadItems(*managersFile); err != nil {
+			log.Fatalf("agentteams-import: managers: %v", err)
+		}
+	}
+	if *modelTablesFile != "" {
+		if modelTableItems, err = loadItems(*modelTablesFile); err != nil {
+			log.Fatalf("agentteams-import: model-access-tables: %v", err)
+		}
+	}
 	if *dryRun {
-		fmt.Printf("parsed humans=%d workers=%d teams=%d (dry-run)\n", len(humanItems), len(workerItems), len(teamItems))
+		fmt.Printf("parsed humans=%d workers=%d teams=%d managers=%d modelAccessTables=%d (dry-run)\n",
+			len(humanItems), len(workerItems), len(teamItems), len(managerItems), len(modelTableItems))
 		return
 	}
 	if *resDSN == "" {
@@ -117,6 +130,29 @@ func main() {
 			fmt.Fprintln(os.Stderr, "team error:", e)
 		}
 		failed = failed || len(result.Errors) > 0
+	}
+	if len(managerItems) > 0 {
+		result, err := store.ImportManagers(ctx, managerItems)
+		if err != nil {
+			log.Fatalf("agentteams-import: managers: %v", err)
+		}
+		fmt.Printf("imported managers: created=%d updated=%d unchanged=%d errors=%d\n",
+			result.Created, result.Updated, result.Unchanged, len(result.Errors))
+		for _, e := range result.Errors {
+			fmt.Fprintln(os.Stderr, "manager error:", e)
+		}
+		failed = failed || len(result.Errors) > 0
+	}
+	if len(modelTableItems) > 0 {
+		for i, item := range modelTableItems {
+			name, _, err := store.ImportModelAccessTable(ctx, item)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "model access table[%d] error: %v\n", i, err)
+				failed = true
+				continue
+			}
+			fmt.Printf("imported model access table: %s\n", name)
+		}
 	}
 	if failed {
 		os.Exit(1)

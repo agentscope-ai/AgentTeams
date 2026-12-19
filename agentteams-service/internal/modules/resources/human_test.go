@@ -47,3 +47,21 @@ func TestHumanResponseControllerShape(t *testing.T) {
 		t.Fatalf("empty human = %+v", empty)
 	}
 }
+
+func TestHumanPasswordResetAvailability(t *testing.T) {
+	rec := &HumanRecord{Username: "alice", Document: []byte(`{"metadata":{"name":"alice"},"spec":{"permissionLevel":1},"status":{"matrixUserID":"@alice:mtx"}}`)}
+	if !rec.ResponseForRead(true, true).PasswordResetAvailable {
+		t.Fatal("eligible human should be resettable when enabled")
+	}
+	if rec.ResponseForRead(true, false).PasswordResetAvailable {
+		t.Fatal("disabled deployment must not mark reset available")
+	}
+	admin := &HumanRecord{Username: "admin", Document: []byte(`{"metadata":{"name":"admin","labels":{"agentteams.io/system-admin":"true"}},"spec":{"permissionLevel":1},"status":{"matrixUserID":"@admin:mtx"}}`)}
+	if admin.ResponseForRead(true, true).PasswordResetAvailable {
+		t.Fatal("system admin must not be resettable from the people reset path")
+	}
+	external := &HumanRecord{Username: "ext", Document: []byte(`{"metadata":{"name":"ext"},"spec":{"permissionLevel":1,"identitySource":{"issuer":"https://idp","subject":"sub"}},"status":{"matrixUserID":"@ext:mtx"}}`)}
+	if external.ResponseForRead(true, true).PasswordResetAvailable {
+		t.Fatal("external identity must not be resettable")
+	}
+}

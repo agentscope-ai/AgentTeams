@@ -101,6 +101,58 @@ jobs:
           AGENTTEAMS_TEST_OPS_DSN: 'root:@tcp(127.0.0.1:2881)/ops?parseTime=true&loc=UTC'
         run: go test -tags e2e -count=1 ./test/e2e/...
 
+  mfgraph-host:
+    name: MFGraph host integration (real module binary)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      seekdb:
+        image: oceanbase/seekdb:latest
+        ports:
+          - 2881:2881
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out MFGraph at the PR #10 head
+        uses: actions/checkout@v4
+        with:
+          repository: LUOSENGWA/MFGraph
+          ref: 8166607a9754ad49e241606431a3232e4cd71706
+          path: mfgraph
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: agentteams-service/go.mod
+          cache-dependency-path: agentteams-service/go.sum
+      - name: wait for seekdb
+        run: |
+          for i in $(seq 1 60); do
+            if mysql --protocol=TCP -h127.0.0.1 -P2881 -uroot -e 'SELECT 1' >/dev/null 2>&1; then echo seekdb-ready; break; fi
+            sleep 2
+          done
+          mysql --protocol=TCP -h127.0.0.1 -P2881 -uroot -e 'SELECT VERSION()'
+      - name: build MFGraph module bundle and stage the host release
+        working-directory: mfgraph
+        env:
+          GOTOOLCHAIN: go1.26.1
+        run: |
+          version=$(cat packaging/host-module/VERSION)
+          out="$RUNNER_TEMP/mfgraph-dist"
+          release="$RUNNER_TEMP/mfgraph-release"
+          make bundle BUNDLE_PLATFORMS=linux/amd64 BUNDLE_OUT="$out"
+          rm -rf "$release"
+          mkdir -p "$release/unpack"
+          go run ./tools/bundle extract "$out/mfgraph-${version}-linux-amd64.tar.zst" "$release/unpack"
+          cp "$out/sha256sums.txt" "$out/BUILDINFO.txt" "$out/mfgraph-${version}-linux-amd64.tar.zst" "$release/"
+      - name: MFGraph host integration (must run, not skip)
+        env:
+          MFGRAPH_IT_RELEASE_DIR: ${{ runner.temp }}/mfgraph-release
+          MFGRAPH_IT_DB_DSN: 'root:@tcp(127.0.0.1:2881)/?parseTime=true'
+          MFGRAPH_IT_REQUIRE: '1'
+        run: |
+          set -o pipefail
+          go test -count=1 -run '^TestMFGraphHostIntegration$' -v ./cmd/agentteams-service | tee "$RUNNER_TEMP/mfgraph-host.log"
+          grep -q -- '--- PASS: TestMFGraphHostIntegration' "$RUNNER_TEMP/mfgraph-host.log"
+
   image:
     name: container image builds
     runs-on: ubuntu-latest

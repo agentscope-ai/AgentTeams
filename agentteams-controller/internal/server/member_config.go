@@ -2,9 +2,12 @@
 //
 // The controller exposes each runtime's OWN native config surface. The
 // surface description is a runtime-level static resource (released with the
-// binary, strongly cached, instance-independent); the member config
-// read/write is a thin file plane INSIDE the worker container (embedded
-// docker mode only, same exec capability as coding-cli). The controller
+// binary, strongly cached, instance-independent). The member config
+// read/write is either a thin file plane INSIDE the worker container
+// (openclaw, hermes — embedded docker mode only, same exec capability as
+// coding-cli) or a storage-object plane on the controller's own
+// runtime.yaml projection (deepseek-harness, pi — no worker exec; the
+// headless runtimes re-read the document every turn). The controller
 // never translates fields between runtimes (v5.2): the surface is the
 // runtime's own schema description, and OpenClaw's zod strict validation
 // is the final arbiter for opaque object containers.
@@ -35,7 +38,9 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/audit"
@@ -43,8 +48,10 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/backend"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/runtimeconfig"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/runtimeconfig/deepseek"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/runtimeconfig/hermes"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/runtimeconfig/openclaw"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/runtimeconfig/pi"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -68,15 +75,24 @@ type MemberConfigHandler struct {
 	openclawAdapter *openclaw.Adapter
 	hermesAdapter   *hermes.Adapter
 
+	// deepseekAdapter and piAdapter serve the headless runtimes whose
+	// configuration is the controller's own runtime.yaml projection in
+	// shared storage (no worker exec involved).
+	deepseekAdapter *deepseek.Adapter
+	piAdapter       *pi.Adapter
+
 	// nativeConfigPolicy is the model-access policy seam for native config
 	// writes. The production constructor always installs the grant policy.
 	nativeConfigPolicy NativeConfigPolicy
 }
 
 // NewMemberConfigHandler creates the handler. runtimes is the registry of
-// compiled-in runtime adapters (openclaw and hermes); each registered
-// adapter doubles as the concrete write-plane adapter for workers whose
-// resolved runtime is that adapter's.
+// compiled-in runtime adapters (openclaw, hermes, deepseek-harness and
+// pi); each registered adapter doubles as the concrete write-plane adapter
+// for workers whose resolved runtime is that adapter's. The openclaw and
+// hermes managers run on the worker-local file plane (exec + storage);
+// the deepseek-harness and pi managers run on the controller's own
+// runtime.yaml projection in shared storage (no exec).
 func NewMemberConfigHandler(c client.Client, namespace, kubeMode string, ac *audit.Client, reg *backend.Registry, store runtimeconfig.KeyStore, runtimes *runtimeconfig.Registry, defaultRuntime string) *MemberConfigHandler {
 	h := &MemberConfigHandler{
 		client:         c,
@@ -95,6 +111,16 @@ func NewMemberConfigHandler(c client.Client, namespace, kubeMode string, ac *aud
 	if a, ok := runtimes.Lookup("hermes"); ok {
 		if ad, ok := a.(*hermes.Adapter); ok {
 			h.hermesAdapter = ad
+		}
+	}
+	if a, ok := runtimes.Lookup("deepseek-harness"); ok {
+		if ad, ok := a.(*deepseek.Adapter); ok {
+			h.deepseekAdapter = ad
+		}
+	}
+	if a, ok := runtimes.Lookup("pi"); ok {
+		if ad, ok := a.(*pi.Adapter); ok {
+			h.piAdapter = ad
 		}
 	}
 	h.execBackend = func(ctx context.Context, _ string) (runtimeconfig.ExecBackend, error) {
@@ -186,6 +212,13 @@ func (h *MemberConfigHandler) managerFor(w http.ResponseWriter, runtime string, 
 		return openclaw.NewConfigManager(h.openclawAdapter, eb, h.store)
 	case h.hermesAdapter != nil && runtime == h.hermesAdapter.Surface().Runtime:
 		return hermes.NewConfigManager(h.hermesAdapter, eb, h.store)
+	case h.deepseekAdapter != nil && runtime == h.deepseekAdapter.Surface().Runtime:
+		// The runtime.yaml plane does not exec into the worker; the eb
+		// parameter exists only for the shared Manager interface call
+		// sites and is unused here.
+		return deepseek.NewConfigManager(h.deepseekAdapter, h.store)
+	case h.piAdapter != nil && runtime == h.piAdapter.Surface().Runtime:
+		return pi.NewConfigManager(h.piAdapter, h.store)
 	}
 	httputil.WriteJSON(w, http.StatusConflict, map[string]any{
 		"error":     "runtime_unknown",
@@ -206,6 +239,12 @@ func (h *MemberConfigHandler) supportedRuntimes() []string {
 	}
 	if h.hermesAdapter != nil {
 		out = append(out, h.hermesAdapter.Surface().Runtime)
+	}
+	if h.deepseekAdapter != nil {
+		out = append(out, h.deepseekAdapter.Surface().Runtime)
+	}
+	if h.piAdapter != nil {
+		out = append(out, h.piAdapter.Surface().Runtime)
 	}
 	sort.Strings(out)
 	return out
@@ -270,6 +309,8 @@ func (h *MemberConfigHandler) getConfig(w http.ResponseWriter, r *http.Request) 
 		writeConfigStoreError(w, "read worker config", err)
 		return
 	}
+	normalizeConfigState(&st)
+	applyConfigPendingRestart(&worker, &st)
 	httputil.WriteJSON(w, http.StatusOK, st)
 }
 
@@ -312,6 +353,11 @@ func (h *MemberConfigHandler) putConfig(w http.ResponseWriter, r *http.Request) 
 	h.auditConfigWrite(r.Context(), worker.Name, "member_config_write", caller)
 	log.FromContext(r.Context()).Info("worker member config updated",
 		"worker", worker.Name, "rev", res.Rev, "actor", authzActor(caller))
+	normalizeWriteResult(&res)
+	if err := h.mirrorHeadlessRuntimeConfig(r.Context(), &worker, runtime, mgr, res.PendingRestart, req.Patch); err != nil {
+		httputil.WriteError(w, http.StatusInternalServerError, "config stored but worker projection mirror failed: "+err.Error())
+		return
+	}
 	httputil.WriteJSON(w, http.StatusOK, res)
 }
 
@@ -344,6 +390,11 @@ func (h *MemberConfigHandler) rollbackConfig(w http.ResponseWriter, r *http.Requ
 	h.auditConfigWrite(r.Context(), worker.Name, "member_config_rollback", caller)
 	log.FromContext(r.Context()).Info("worker member config rolled back",
 		"worker", worker.Name, "rev", res.Rev, "actor", authzActor(caller))
+	normalizeWriteResult(&res)
+	if err := h.mirrorHeadlessRuntimeConfig(r.Context(), &worker, runtime, mgr, res.PendingRestart, nil); err != nil {
+		httputil.WriteError(w, http.StatusInternalServerError, "config restored but worker projection mirror failed: "+err.Error())
+		return
+	}
 	httputil.WriteJSON(w, http.StatusOK, res)
 }
 
@@ -396,6 +447,24 @@ func (e *NativeConfigPolicyError) Error() string { return e.Code + ": " + e.Mess
 // writeConfigStoreError maps config-store errors to HTTP statuses
 // (fail-closed: anything unexpected is an opaque 502, never a guessed
 // success).
+// normalizeConfigState enforces the JSON contract of the config responses:
+// pendingRestart is declared string[] in the workbench types and is
+// dereferenced unconditionally there, so a plane that never tracks
+// restart-pending keys (deepseek-harness, pi) must yield [] rather than
+// null. Applied server-side so every plane is covered.
+func normalizeConfigState(st *runtimeconfig.ConfigState) {
+	if st.PendingRestart == nil {
+		st.PendingRestart = []string{}
+	}
+}
+
+// normalizeWriteResult is the WriteResult-side half of normalizeConfigState.
+func normalizeWriteResult(res *runtimeconfig.WriteResult) {
+	if res.PendingRestart == nil {
+		res.PendingRestart = []string{}
+	}
+}
+
 func writeConfigStoreError(w http.ResponseWriter, op string, err error) {
 	var (
 		missing  *openclaw.ConfigFileMissingError
@@ -409,6 +478,14 @@ func writeConfigStoreError(w http.ResponseWriter, op string, err error) {
 		verr     *openclaw.ValidationError
 		hVerr    *hermes.ValidationError
 		policy   *NativeConfigPolicyError
+
+		// Shared object-plane error types (deepseek-harness and pi
+		// write the controller's runtime.yaml projection).
+		sharedMissing *runtimeconfig.ConfigFileMissingError
+		sharedStale   *runtimeconfig.StaleRevisionError
+		sharedUnknown *runtimeconfig.UnknownFieldsError
+		sharedNoKeys  *runtimeconfig.NoWritableKeysError
+		sharedVerErr  *runtimeconfig.ValidationError
 	)
 	switch {
 	case errors.As(err, &policy):
@@ -457,6 +534,30 @@ func writeConfigStoreError(w http.ResponseWriter, op string, err error) {
 			"key":    verr.Key,
 			"detail": verr.Err.Error(),
 		})
+	case errors.As(err, &sharedMissing):
+		httputil.WriteError(w, http.StatusBadGateway, op+": "+err.Error())
+	case errors.As(err, &sharedStale):
+		httputil.WriteJSON(w, http.StatusConflict, map[string]any{
+			"error":    "stale_rev",
+			"current":  sharedStale.Current,
+			"expected": sharedStale.Expected,
+		})
+	case errors.As(err, &sharedUnknown):
+		httputil.WriteJSON(w, http.StatusUnprocessableEntity, map[string]any{
+			"error":  "unknown_field",
+			"fields": sharedUnknown.Fields,
+		})
+	case errors.As(err, &sharedNoKeys):
+		httputil.WriteJSON(w, http.StatusUnprocessableEntity, map[string]any{
+			"error":       "no_writable_keys",
+			"unsupported": sharedNoKeys.Unsupported,
+		})
+	case errors.As(err, &sharedVerErr):
+		httputil.WriteJSON(w, http.StatusUnprocessableEntity, map[string]any{
+			"error":  "invalid_value",
+			"key":    sharedVerErr.Key,
+			"detail": sharedVerErr.Err.Error(),
+		})
 	case errors.As(err, &hVerr):
 		httputil.WriteJSON(w, http.StatusUnprocessableEntity, map[string]any{
 			"error":  "invalid_value",
@@ -484,4 +585,425 @@ func (h *MemberConfigHandler) auditConfigWrite(ctx context.Context, worker, acti
 		Target: worker + "/config",
 		Action: action,
 	})
+}
+
+// --- headless runtime projection mirror -------------------------------------
+
+// headlessRuntime reports whether the runtime's member config is the
+// controller's own runtime.yaml projection (no worker exec). Those runtimes
+// co-own the projection with the member/team reconcilers, which re-render it
+// from the Worker spec: a config write has to be mirrored onto the Worker
+// resource or the next reconcile silently restores the pre-write values.
+func headlessRuntime(runtime string) bool {
+	return runtime == backend.RuntimeDeepSeekHarness || runtime == backend.RuntimePI
+}
+
+// configPendingRestart is the persisted form of a write's applies=restart
+// keys. The config GET surfaces them (as pendingRestart + applied=pending)
+// until the restart endpoint clears the marker: container start is the point
+// where the runtime re-reads runtime.yaml.
+type configPendingRestart struct {
+	Keys []string `json:"keys"`
+	At   string   `json:"at"`
+}
+
+// applyConfigPendingRestart overlays the persisted marker on a config read.
+func applyConfigPendingRestart(worker *v1beta1.Worker, st *runtimeconfig.ConfigState) {
+	if worker == nil || st == nil {
+		return
+	}
+	raw := strings.TrimSpace(worker.GetAnnotations()[v1beta1.AnnotationConfigPendingRestart])
+	if raw == "" {
+		return
+	}
+	var marker configPendingRestart
+	if err := json.Unmarshal([]byte(raw), &marker); err != nil || len(marker.Keys) == 0 {
+		return
+	}
+	st.PendingRestart = mergePendingRestartKeys(st.PendingRestart, marker.Keys)
+	if st.Applied == runtimeconfig.StateApplied {
+		st.Applied = runtimeconfig.StatePending
+	}
+}
+
+func mergePendingRestartKeys(existing, extra []string) []string {
+	seen := make(map[string]bool, len(existing)+len(extra))
+	out := make([]string, 0, len(existing)+len(extra))
+	for _, key := range append(append([]string{}, existing...), extra...) {
+		key = strings.TrimSpace(key)
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, key)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// mirrorHeadlessRuntimeConfig projects a headless-runtime config write onto
+// the Worker resource: model.model -> spec.model, model.baseUrl -> the
+// model-gateway-url annotation (honoured by the member/team config render),
+// and the pending-restart marker for the keys the running container has not
+// consumed yet. Runtimes whose config lives inside the worker are untouched.
+func (h *MemberConfigHandler) mirrorHeadlessRuntimeConfig(ctx context.Context, worker *v1beta1.Worker, runtime string, mgr runtimeconfig.Manager, pending []string, patch map[string]any) error {
+	if !headlessRuntime(runtime) || worker == nil || mgr == nil {
+		return nil
+	}
+	st, err := mgr.Read(ctx, worker.Name)
+	if err != nil {
+		return fmt.Errorf("read back worker config: %w", err)
+	}
+	model := nestedConfigString(st.Values, "model", "model")
+	baseURL := nestedConfigString(st.Values, "model", "baseUrl")
+	annotations := make(map[string]string, len(worker.GetAnnotations())+2)
+	for k, v := range worker.GetAnnotations() {
+		annotations[k] = v
+	}
+	changed := false
+	if model != "" && worker.Spec.Model != model {
+		worker.Spec.Model = model
+		changed = true
+	}
+	if baseURL != "" && annotations[v1beta1.AnnotationModelGatewayURL] != baseURL {
+		annotations[v1beta1.AnnotationModelGatewayURL] = baseURL
+		changed = true
+	}
+	// DSH prompt overlay: reconcile renders desired.inlineConfig from the Worker
+	// spec identity/soul/agents, so mirror the written values there.
+	if runtime == backend.RuntimeDeepSeekHarness {
+		// The read-back drops empty strings, so an explicit clear can only be
+		// seen in the submitted patch; fall back to the stored projection.
+		prompt := []struct {
+			key   string
+			apply func(string)
+			spec  string
+		}{
+			{"prompt.identity", func(v string) { worker.Spec.Identity = v }, worker.Spec.Identity},
+			{"prompt.soul", func(v string) { worker.Spec.Soul = v }, worker.Spec.Soul},
+			{"prompt.agents", func(v string) { worker.Spec.Agents = v }, worker.Spec.Agents},
+		}
+		for _, field := range prompt {
+			value := field.spec
+			if v, ok := configPatchString(patch, field.key); ok {
+				value = v
+			} else {
+				value = nestedConfigString(st.Values, "prompt", strings.TrimPrefix(field.key, "prompt."))
+			}
+			if value != field.spec {
+				field.apply(value)
+				changed = true
+			}
+		}
+	}
+	// Pi runtime limits: the bridge environment is the durable carrier (the
+	// bridge also reads desired.pi from runtime.yaml at start; the env entries
+	// survive a reconcile that re-renders the document from the Worker spec).
+	if runtime == backend.RuntimePI {
+		limits := []struct {
+			env     string
+			key     string
+			minimum int
+		}{
+			{"AGENTTEAMS_PI_MAX_ROOM_PROCESSES", "maxRoomProcesses", 1},
+			{"AGENTTEAMS_PI_IDLE_REAP_MINUTES", "idleReapMinutes", 1},
+			{"AGENTTEAMS_PI_TURN_TIMEOUT_SECONDS", "turnTimeoutSeconds", 60},
+			{"AGENTTEAMS_PI_MIRROR_INTERVAL_SECONDS", "mirrorIntervalSeconds", 5},
+		}
+		env := worker.Spec.Env
+		if env == nil {
+			env = map[string]string{}
+		}
+		for _, limit := range limits {
+			number, ok := nestedConfigNumber(st.Values, "runtime", limit.key)
+			if !ok {
+				continue
+			}
+			if number < limit.minimum {
+				number = limit.minimum
+			}
+			value := strconv.Itoa(number)
+			if env[limit.env] != value {
+				env[limit.env] = value
+				changed = true
+			}
+		}
+		worker.Spec.Env = env
+	}
+	// DSH assigned MCP servers: the image adapter registers desired.mcpServers at
+	// worker start, and the reconcile renders that projection from the Worker
+	// spec, so mirror the written object onto spec.mcpServers (durable).
+	if runtime == backend.RuntimeDeepSeekHarness {
+		servers, ok := mcpServersFromPatch(patch)
+		if !ok && patch == nil {
+			servers, ok = mcpServersFromValues(st.Values)
+			if !ok {
+				servers, ok = []v1beta1.MCPServer{}, true
+			}
+		}
+		if ok && !mcpServersEqual(worker.Spec.McpServers, servers) {
+			worker.Spec.McpServers = servers
+			changed = true
+		}
+	}
+	// DSH enabled skills: the image installs the assigned skills at worker start
+	// (prepare-skills.js reads desired.skills, rendered from the Worker spec), so
+	// mirror the written list onto spec.skills and refresh it on rollback.
+	if runtime == backend.RuntimeDeepSeekHarness {
+		names, ok := skillNamesFromPatch(patch)
+		if !ok && patch == nil {
+			names, ok = skillNamesFromValues(st.Values)
+			if !ok {
+				names, ok = []string{}, true
+			}
+		}
+		if ok && !stringSlicesEqual(worker.Spec.Skills, names) {
+			worker.Spec.Skills = names
+			changed = true
+		}
+	}
+	payload, err := json.Marshal(configPendingRestart{
+		Keys: mergePendingRestartKeys(nil, pending),
+		At:   time.Now().UTC().Format(time.RFC3339),
+	})
+	if err != nil {
+		return fmt.Errorf("encode pending-restart marker: %w", err)
+	}
+	if annotations[v1beta1.AnnotationConfigPendingRestart] != string(payload) {
+		annotations[v1beta1.AnnotationConfigPendingRestart] = string(payload)
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	worker.SetAnnotations(annotations)
+	if err := h.client.Update(ctx, worker); err != nil {
+		return fmt.Errorf("update worker projection: %w", err)
+	}
+	return nil
+}
+
+// nestedConfigString resolves a dotted path inside the projected values map.
+func nestedConfigString(values map[string]any, path ...string) string {
+	var current any = values
+	for _, segment := range path {
+		m, ok := current.(map[string]any)
+		if !ok {
+			return ""
+		}
+		current = m[segment]
+	}
+	s, _ := current.(string)
+	return strings.TrimSpace(s)
+}
+
+// nestedConfigNumber resolves an integer at a dotted path inside the projected
+// values map (JSON decoding yields float64; YAML ints stay int).
+func nestedConfigNumber(values map[string]any, path ...string) (int, bool) {
+	var current any = values
+	for _, segment := range path {
+		m, ok := current.(map[string]any)
+		if !ok {
+			return 0, false
+		}
+		current = m[segment]
+	}
+	switch v := current.(type) {
+	case int:
+		return v, true
+	case int64:
+		return int(v), true
+	case float64:
+		return int(v), true
+	default:
+		return 0, false
+	}
+}
+
+// mcpServersFromPatch extracts an explicitly submitted mcp.servers value
+// (object keyed by name, or a list) from the patch. ok=false means the patch
+// does not touch the key.
+func mcpServersFromPatch(patch map[string]any) ([]v1beta1.MCPServer, bool) {
+	if patch == nil {
+		return nil, false
+	}
+	value, present := patch["mcp.servers"]
+	if !present {
+		if mcp, ok := patch["mcp"].(map[string]any); ok {
+			value, present = mcp["servers"]
+		}
+	}
+	if !present {
+		return nil, false
+	}
+	servers := make([]v1beta1.MCPServer, 0)
+	switch v := value.(type) {
+	case map[string]any:
+		names := make([]string, 0, len(v))
+		for name := range v {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			entry, ok := v[name].(map[string]any)
+			if !ok {
+				continue
+			}
+			rawURL, _ := entry["url"].(string)
+			if strings.TrimSpace(name) == "" || strings.TrimSpace(rawURL) == "" {
+				continue
+			}
+			servers = append(servers, v1beta1.MCPServer{Name: name, URL: rawURL})
+		}
+	case []any:
+		for _, item := range v {
+			entry, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			name, _ := entry["name"].(string)
+			rawURL, _ := entry["url"].(string)
+			if strings.TrimSpace(name) == "" || strings.TrimSpace(rawURL) == "" {
+				continue
+			}
+			servers = append(servers, v1beta1.MCPServer{Name: name, URL: rawURL})
+		}
+	case nil:
+	default:
+		return nil, false
+	}
+	return servers, true
+}
+
+// mcpServersFromValues converts the projected values object
+// (values.mcp.servers keyed by name) to the Worker spec shape.
+func mcpServersFromValues(values map[string]any) ([]v1beta1.MCPServer, bool) {
+	mcp, ok := values["mcp"].(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	raw, present := mcp["servers"]
+	if !present {
+		return nil, false
+	}
+	object, ok := raw.(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	servers := make([]v1beta1.MCPServer, 0)
+	names := make([]string, 0, len(object))
+	for name := range object {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		entry, ok := object[name].(map[string]any)
+		if !ok {
+			continue
+		}
+		rawURL, _ := entry["url"].(string)
+		if strings.TrimSpace(name) == "" || strings.TrimSpace(rawURL) == "" {
+			continue
+		}
+		servers = append(servers, v1beta1.MCPServer{Name: name, URL: rawURL})
+	}
+	return servers, true
+}
+
+// skillNamesFromPatch extracts an explicitly submitted skills list. ok=false
+// means the patch does not touch the key.
+func skillNamesFromPatch(patch map[string]any) ([]string, bool) {
+	if patch == nil {
+		return nil, false
+	}
+	value, present := patch["skills"]
+	if !present {
+		return nil, false
+	}
+	return stringListFromValue(value)
+}
+
+// skillNamesFromValues reads the projected skills list (values.skills).
+func skillNamesFromValues(values map[string]any) ([]string, bool) {
+	raw, present := values["skills"]
+	if !present {
+		return nil, false
+	}
+	return stringListFromValue(raw)
+}
+
+// stringListFromValue converts a JSON/YAML string list to the Worker spec shape.
+func stringListFromValue(value any) ([]string, bool) {
+	items, ok := value.([]any)
+	if !ok {
+		if list, ok := value.([]string); ok {
+			return list, true
+		}
+		return nil, false
+	}
+	names := make([]string, 0, len(items))
+	for _, item := range items {
+		name, ok := item.(string)
+		if !ok {
+			continue
+		}
+		if trimmed := strings.TrimSpace(name); trimmed != "" {
+			names = append(names, trimmed)
+		}
+	}
+	return names, true
+}
+
+// stringSlicesEqual compares two string lists element-wise.
+func stringSlicesEqual(current, next []string) bool {
+	if len(current) != len(next) {
+		return false
+	}
+	for i := range current {
+		if current[i] != next[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// mcpServersEqual compares the projected Worker list with a submitted one.
+func mcpServersEqual(current, next []v1beta1.MCPServer) bool {
+	if len(current) != len(next) {
+		return false
+	}
+	for i := range current {
+		if current[i].Name != next[i].Name || current[i].URL != next[i].URL {
+			return false
+		}
+	}
+	return true
+}
+
+// configPatchString resolves a dotted key from the submitted patch (dotted or
+// nested form). present=false means the patch does not touch the key, so the
+// caller falls back to the stored projection.
+func configPatchString(patch map[string]any, dotted string) (string, bool) {
+	if patch == nil {
+		return "", false
+	}
+	if v, ok := patch[dotted].(string); ok {
+		return strings.TrimSpace(v), true
+	}
+	var current any = patch
+	for _, segment := range strings.Split(dotted, ".") {
+		m, ok := current.(map[string]any)
+		if !ok {
+			return "", false
+		}
+		current, ok = m[segment]
+		if !ok {
+			return "", false
+		}
+	}
+	v, ok := current.(string)
+	if !ok {
+		return "", false
+	}
+	return strings.TrimSpace(v), true
 }

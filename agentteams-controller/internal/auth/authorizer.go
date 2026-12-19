@@ -60,9 +60,78 @@ func NewAuthorizer() *Authorizer {
 
 // Authorize checks whether caller is allowed to perform the requested action.
 // Returns nil if allowed, an error describing the denial otherwise.
+func isTaskForgeKind(kind string) bool {
+	switch kind {
+	case "task", "checkpoint", "loop", "runner-module":
+		return true
+	}
+	return false
+}
+
+// authorizeTaskForge is the TaskForge role gate. TaskForge remains authoritative for
+// task/worker self-boundaries via signed claims; this layer only enforces the
+// controller-side role/team boundary.
+func (a *Authorizer) authorizeTaskForge(caller *CallerIdentity, req AuthzRequest) error {
+	if caller.Role == RoleAdmin {
+		return nil
+	}
+	switch req.ResourceKind {
+	case "runner-module":
+		return deny(caller, req)
+	case "loop":
+		// Managers keep the legacy loop-control authority: pause/resume are
+		// the legacy loop write routes (POST /loops/{name}/pause|resume), and
+		// the handler still enforces the admin-only release of the user pause
+		// source. Read/list stay available to managers for the gateway loop
+		// read surface; other loop writes remain admin-only.
+		if caller.Role == RoleManager && (req.Action == ActionGet || req.Action == ActionList || req.Action == ActionUpdate) {
+			return nil
+		}
+		return deny(caller, req)
+	case "task":
+		switch caller.Role {
+		case RoleManager:
+			if req.Action == ActionGet || req.Action == ActionList {
+				return nil
+			}
+		case RoleHuman, RoleTeamLeader:
+			switch req.Action {
+			case ActionGet, ActionList, ActionCreate, ActionUpdate:
+				return a.requireSameTeam(caller, req)
+			}
+		case RoleWorker:
+			if req.Action == ActionGet || req.Action == ActionUpdate {
+				return a.requireSameTeam(caller, req)
+			}
+		}
+		return deny(caller, req)
+	case "checkpoint":
+		switch caller.Role {
+		case RoleManager:
+			if req.Action == ActionGet || req.Action == ActionList {
+				return nil
+			}
+		case RoleHuman, RoleTeamLeader:
+			if req.Action == ActionGet || req.Action == ActionList {
+				return a.requireSameTeam(caller, req)
+			}
+		case RoleWorker:
+			if req.Action == ActionGet {
+				return a.requireSameTeam(caller, req)
+			}
+		}
+		return deny(caller, req)
+	}
+	return deny(caller, req)
+}
+
 func (a *Authorizer) Authorize(caller *CallerIdentity, req AuthzRequest) error {
 	if caller == nil {
 		return fmt.Errorf("authorization denied: no caller identity")
+	}
+
+	if isTaskForgeKind(req.ResourceKind) {
+		return a.authorizeTaskForge(caller, req)
 	}
 
 	switch caller.Role {
@@ -250,6 +319,18 @@ func (a *Authorizer) authorizeHuman(caller *CallerIdentity, req AuthzRequest) er
 		}
 		return deny(caller, req)
 
+	case "knowledge":
+		// Unified knowledge scopes (GET /api/v1/knowledge/*): the service
+		// knowledge module owns the scope ACL and answers out-of-scope reads
+		// as 404 (it filters L2/L3 human scopes). The controller must not
+		// pre-deny these reads or L2 callers never reach that check. Reindex
+		// (ActionUpdate) is maintenance and stays L1 (Admin/Manager only, who
+		// bypass this switch), so every other role is denied here.
+		if req.Action == ActionGet || req.Action == ActionList {
+			return nil
+		}
+		return deny(caller, req)
+
 	default:
 		return deny(caller, req)
 	}
@@ -342,6 +423,15 @@ func (a *Authorizer) authorizeTeamLeader(caller *CallerIdentity, req AuthzReques
 		}
 		return deny(caller, req)
 
+	case "knowledge":
+		// Unified knowledge scopes: team leaders read their team's scopes.
+		// The service knowledge ACL filters (hides out-of-scope as 404);
+		// reindex remains L1-only.
+		if req.Action == ActionGet || req.Action == ActionList {
+			return nil
+		}
+		return deny(caller, req)
+
 	default:
 		return deny(caller, req)
 	}
@@ -386,6 +476,15 @@ func (a *Authorizer) authorizeWorker(caller *CallerIdentity, req AuthzRequest) e
 		// calling worker, and these routes never embed a target ResourceName
 		// (the handler uses caller.Username), so no requireSelf check is needed.
 		if req.Action == ActionSTS || req.Action == ActionRefreshMatrixToken {
+			return nil
+		}
+		return deny(caller, req)
+
+	case "knowledge":
+		// Unified knowledge scopes: a worker reads its own agent scope (the
+		// service knowledge ACL enforces ownership and hides other scopes as
+		// 404); reindex remains L1-only.
+		if req.Action == ActionGet || req.Action == ActionList {
 			return nil
 		}
 		return deny(caller, req)

@@ -490,6 +490,294 @@ func TestNativeLeaderAmendIsAdmitted(t *testing.T) {
 	}
 }
 
+// The merge that brought origin/main into the feature branch dropped the
+// provably-unapplied begin/accept ledger reopening added by 0abe44416: the
+// first review_missing accept 409 poisoned the ledger as unknown, after which
+// every begin answered mode=verify forever (the live pi-squad4 chain wedged).
+// A begin whose authoritative Task is still assigned/planned provably never
+// committed, and an uncertain accept on a still-submitted Task provably never
+// applied.
+func TestNativeUncertainBeginReopensAfterAuthoritativeTaskProvesNoEffect(t *testing.T) {
+	h, _, caller := nativeOperationFixture(t)
+	args := map[string]any{"action": "begin", "taskId": "main"}
+	request := map[string]any{"mode": "begin", "arguments": args}
+	w, first := callNativeOperation(h, caller, request)
+	if w.Code != 200 || first["mode"] != "execute" {
+		t.Fatalf("begin: %d %s", w.Code, w.Body.String())
+	}
+	if _, marked := callNativeOperation(h, caller, map[string]any{"mode": "unknown", "operationId": first["operationId"], "arguments": args}); marked["mode"] != "unknown" {
+		t.Fatal(marked)
+	}
+	// The authoritative Task is still planned: the uncertain begin never applied.
+	if _, pending := callNativeOperation(h, caller, request); pending["mode"] != "execute" || pending["operationId"] == first["operationId"] {
+		t.Fatalf("unapplied begin stayed fenced: %v", pending)
+	}
+}
+
+func TestNativeUncertainBeginResumesCommittedInProgressTask(t *testing.T) {
+	h, store, caller := nativeOperationFixture(t)
+	args := map[string]any{"action": "begin", "taskId": "main"}
+	request := map[string]any{"mode": "begin", "arguments": args}
+	_, first := callNativeOperation(h, caller, request)
+	_, _ = callNativeOperation(h, caller, map[string]any{"mode": "unknown", "operationId": first["operationId"], "arguments": args})
+	key := "teams/alpha/shared/tasks/main/meta.json"
+	raw, _ := store.GetObject(t.Context(), key)
+	var task map[string]any
+	_ = json.Unmarshal(raw, &task)
+	task["status"] = "in_progress"
+	putTask(store, key, task)
+	_, recovered := callNativeOperation(h, caller, request)
+	if recovered["mode"] != "recovered" {
+		t.Fatalf("committed begin not recovered: %v", recovered)
+	}
+	result, _ := recovered["result"].(map[string]any)
+	taskView, _ := result["task"].(map[string]any)
+	if taskView["status"] != "in_progress" {
+		t.Fatalf("recovered begin lost the authoritative task: %v", recovered)
+	}
+}
+
+func TestNativeUncertainAcceptReopensWhileCandidateStillSubmitted(t *testing.T) {
+	h, store, caller := nativeOperationFixture(t)
+	putTask(store, "teams/alpha/shared/tasks/exec-one/meta.json", map[string]any{"task_id": "exec-one", "task_kind": "execution", "main_task_id": "main", "team_id": "alpha", "assigned_to": "worker-cr", "status": "submitted", "submission_id": "sub-1"})
+	args := map[string]any{"action": "accept", "taskId": "exec-one", "submissionId": "sub-1"}
+	request := map[string]any{"mode": "begin", "arguments": args}
+	_, first := callNativeOperation(h, caller, request)
+	if first["mode"] != "execute" {
+		t.Fatal(first)
+	}
+	if _, marked := callNativeOperation(h, caller, map[string]any{"mode": "unknown", "operationId": first["operationId"], "arguments": args}); marked["mode"] != "unknown" {
+		t.Fatal(marked)
+	}
+	_, retried := callNativeOperation(h, caller, request)
+	if retried["mode"] != "execute" || retried["operationId"] == first["operationId"] {
+		t.Fatalf("unapplied accept stayed fenced: %v", retried)
+	}
+	// An accept decision can only have applied on the SAME candidate. A completed
+	// task carrying a different submission keeps the fence (fail closed).
+	if _, marked := callNativeOperation(h, caller, map[string]any{"mode": "unknown", "operationId": retried["operationId"], "arguments": args}); marked["mode"] != "unknown" {
+		t.Fatal(marked)
+	}
+	key := "teams/alpha/shared/tasks/exec-one/meta.json"
+	raw, _ := store.GetObject(t.Context(), key)
+	var task map[string]any
+	_ = json.Unmarshal(raw, &task)
+	task["status"], task["submission_id"] = "completed", "sub-9"
+	putTask(store, key, task)
+	_, fenced := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": args})
+	if fenced["mode"] != "verify" {
+		t.Fatalf("decided candidate with a different submission lost its verification fence: %v", fenced)
+	}
+}
+
+// The symmetric half of the fence reopening: when the authoritative R1 row
+// proves the uncertain mutation already committed, the fence must close.
+func TestNativeUncertainAcceptClosesFenceWhenServiceDecisionApplied(t *testing.T) {
+	h, store, caller := nativeOperationFixture(t)
+	key := "teams/alpha/shared/tasks/exec-one/meta.json"
+	putTask(store, key, map[string]any{"task_id": "exec-one", "task_kind": "execution", "main_task_id": "main", "team_id": "alpha", "assigned_to": "worker-cr", "status": "submitted", "submission_id": "sub-1"})
+	args := map[string]any{"action": "accept", "taskId": "exec-one", "submissionId": "sub-1"}
+	request := map[string]any{"mode": "begin", "arguments": args}
+	_, begun := callNativeOperation(h, caller, request)
+	if begun["mode"] != "execute" {
+		t.Fatal(begun)
+	}
+	_, _ = callNativeOperation(h, caller, map[string]any{"mode": "unknown", "operationId": begun["operationId"], "arguments": args})
+	raw, _ := store.GetObject(t.Context(), key)
+	var task map[string]any
+	_ = json.Unmarshal(raw, &task)
+	task["status"], task["submission_id"] = "completed", "sub-1"
+	putTask(store, key, task)
+	_, admitted := callNativeOperation(h, caller, map[string]any{"mode": "admit", "arguments": map[string]any{"action": "get", "taskId": "exec-one"}})
+	if admitted["mode"] != "admitted" {
+		t.Fatalf("applied accept kept the verification fence: %v", admitted)
+	}
+	_, recovered := callNativeOperation(h, caller, request)
+	if recovered["mode"] != "recovered" {
+		t.Fatalf("applied accept replayed instead of returning its receipt: %v", recovered)
+	}
+	result, _ := recovered["result"].(map[string]any)
+	taskView, _ := result["task"].(map[string]any)
+	if taskView["id"] != "exec-one" || taskView["status"] != "completed" {
+		t.Fatalf("applied accept receipt = %v", recovered)
+	}
+}
+
+func TestNativeUncertainSubmitClosesFenceWhenSubmissionCommitted(t *testing.T) {
+	h, store, caller := nativeOperationFixture(t)
+	key := "teams/alpha/shared/tasks/exec-two/meta.json"
+	putTask(store, key, map[string]any{"task_id": "exec-two", "task_kind": "execution", "main_task_id": "main", "team_id": "alpha", "assigned_to": "worker-cr", "status": "in_progress",
+		"execution": map[string]any{"generation": 1}})
+	args := map[string]any{"action": "submit", "taskId": "exec-two"}
+	_, begun := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": args})
+	if begun["mode"] != "execute" {
+		t.Fatal(begun)
+	}
+	_, _ = callNativeOperation(h, caller, map[string]any{"mode": "unknown", "operationId": begun["operationId"], "arguments": args})
+	raw, _ := store.GetObject(t.Context(), key)
+	var task map[string]any
+	_ = json.Unmarshal(raw, &task)
+	task["status"], task["submission_id"] = "submitted", "sub-2"
+	putTask(store, key, task)
+	_, admitted := callNativeOperation(h, caller, map[string]any{"mode": "admit", "arguments": map[string]any{"action": "get", "taskId": "exec-two"}})
+	if admitted["mode"] != "admitted" {
+		t.Fatalf("applied submit kept the verification fence: %v", admitted)
+	}
+}
+
+// R1 writes the transition into the service row and does not reconstruct the
+// legacy protocol receipts (review.id / completionId residuals). A completed
+// authoritative state must still verify the canonical finish, otherwise every
+// applied mutation is reported as effect=unknown.
+func TestNativeFinishAcceptsServiceTransitionReceipts(t *testing.T) {
+	t.Run("accept", func(t *testing.T) {
+		h, store, caller := nativeOperationFixture(t)
+		key := "teams/alpha/shared/tasks/exec-one/meta.json"
+		putTask(store, key, map[string]any{"task_id": "exec-one", "task_kind": "execution", "main_task_id": "main", "team_id": "alpha", "assigned_to": "worker-cr", "status": "submitted", "submission_id": "sub-1"})
+		args := map[string]any{"action": "accept", "taskId": "exec-one", "submissionId": "sub-1"}
+		_, begun := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": args})
+		if begun["mode"] != "execute" {
+			t.Fatal(begun)
+		}
+		raw, _ := store.GetObject(t.Context(), key)
+		var task map[string]any
+		_ = json.Unmarshal(raw, &task)
+		task["status"] = "completed"
+		putTask(store, key, task)
+		receipt := map[string]any{"id": "exec-one", "status": "completed", "task_kind": "execution", "submission_id": "sub-1"}
+		_, verified := callNativeOperation(h, caller, map[string]any{"mode": "finish", "operationId": begun["operationId"], "arguments": args, "result": receipt})
+		if verified["mode"] != "verified" {
+			t.Fatalf("service accept receipt not verified: %v", verified)
+		}
+	})
+	t.Run("submit", func(t *testing.T) {
+		h, store, caller := nativeOperationFixture(t)
+		key := "teams/alpha/shared/tasks/exec-two/meta.json"
+		putTask(store, key, map[string]any{"task_id": "exec-two", "task_kind": "execution", "main_task_id": "main", "team_id": "alpha", "assigned_to": "worker-cr", "status": "in_progress",
+			"execution": map[string]any{"generation": 1}})
+		args := map[string]any{"action": "submit", "taskId": "exec-two"}
+		_, begun := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": args})
+		if begun["mode"] != "execute" {
+			t.Fatal(begun)
+		}
+		raw, _ := store.GetObject(t.Context(), key)
+		var task map[string]any
+		_ = json.Unmarshal(raw, &task)
+		task["status"], task["submission_id"] = "submitted", "sub-2"
+		putTask(store, key, task)
+		receipt := map[string]any{"id": "exec-two", "status": "submitted", "task_kind": "execution", "submission_id": "sub-2"}
+		_, verified := callNativeOperation(h, caller, map[string]any{"mode": "finish", "operationId": begun["operationId"], "arguments": args, "result": receipt})
+		if verified["mode"] != "verified" {
+			t.Fatalf("service submit receipt not verified: %v", verified)
+		}
+	})
+	t.Run("complete", func(t *testing.T) {
+		h, store, caller := nativeOperationFixture(t)
+		key := "teams/alpha/shared/tasks/main/meta.json"
+		args := map[string]any{"action": "complete", "taskId": "main", "report": "final report"}
+		_, begun := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": args})
+		if begun["mode"] != "execute" {
+			t.Fatal(begun)
+		}
+		raw, _ := store.GetObject(t.Context(), key)
+		var task map[string]any
+		_ = json.Unmarshal(raw, &task)
+		task["status"] = "completed"
+		putTask(store, key, task)
+		receipt := map[string]any{"id": "main", "status": "completed", "task_kind": "main"}
+		_, verified := callNativeOperation(h, caller, map[string]any{"mode": "finish", "operationId": begun["operationId"], "arguments": args, "result": receipt})
+		if verified["mode"] != "verified" {
+			t.Fatalf("service completion receipt not verified: %v", verified)
+		}
+	})
+	t.Run("accept_envelope", func(t *testing.T) {
+		h, store, caller := nativeOperationFixture(t)
+		key := "teams/alpha/shared/tasks/exec-one/meta.json"
+		putTask(store, key, map[string]any{"task_id": "exec-one", "task_kind": "execution", "main_task_id": "main", "team_id": "alpha", "assigned_to": "worker-cr", "status": "submitted", "submission_id": "sub-1"})
+		args := map[string]any{"action": "accept", "taskId": "exec-one", "submissionId": "sub-1"}
+		_, begun := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": args})
+		if begun["mode"] != "execute" {
+			t.Fatal(begun)
+		}
+		raw, _ := store.GetObject(t.Context(), key)
+		var task map[string]any
+		_ = json.Unmarshal(raw, &task)
+		task["status"] = "completed"
+		putTask(store, key, task)
+		// The exact legacy envelope the R1 gateway returns for an accept.
+		receipt := map[string]any{
+			"task":           map[string]any{"id": "exec-one", "status": "completed", "kind": "execution", "submissionId": "sub-1"},
+			"review":         map[string]any{"id": "service-accept:sub-1", "submissionId": "sub-1", "accepted": true, "status": "completed"},
+			"mainProjection": "pending",
+		}
+		_, verified := callNativeOperation(h, caller, map[string]any{"mode": "finish", "operationId": begun["operationId"], "arguments": args, "result": receipt})
+		if verified["mode"] != "verified" {
+			t.Fatalf("synthesized service accept receipt not verified: %v", verified)
+		}
+	})
+	t.Run("reject_envelope", func(t *testing.T) {
+		h, store, caller := nativeOperationFixture(t)
+		key := "teams/alpha/shared/tasks/exec-one/meta.json"
+		putTask(store, key, map[string]any{"task_id": "exec-one", "task_kind": "execution", "main_task_id": "main", "team_id": "alpha", "assigned_to": "worker-cr", "status": "submitted", "submission_id": "sub-1"})
+		args := map[string]any{"action": "reject", "taskId": "exec-one", "submissionId": "sub-1"}
+		_, begun := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": args})
+		if begun["mode"] != "execute" {
+			t.Fatal(begun)
+		}
+		raw, _ := store.GetObject(t.Context(), key)
+		var task map[string]any
+		_ = json.Unmarshal(raw, &task)
+		task["status"] = "revision"
+		putTask(store, key, task)
+		receipt := map[string]any{
+			"task":           map[string]any{"id": "exec-one", "status": "revision", "kind": "execution", "submissionId": "sub-1"},
+			"review":         map[string]any{"id": "service-reject:sub-1", "submissionId": "sub-1", "accepted": false, "status": "revision"},
+			"mainProjection": "pending",
+		}
+		_, verified := callNativeOperation(h, caller, map[string]any{"mode": "finish", "operationId": begun["operationId"], "arguments": args, "result": receipt})
+		if verified["mode"] != "verified" {
+			t.Fatalf("synthesized service reject receipt not verified: %v", verified)
+		}
+	})
+	t.Run("envelope_candidate_mismatch_fails_closed", func(t *testing.T) {
+		h, store, caller := nativeOperationFixture(t)
+		key := "teams/alpha/shared/tasks/exec-one/meta.json"
+		putTask(store, key, map[string]any{"task_id": "exec-one", "task_kind": "execution", "main_task_id": "main", "team_id": "alpha", "assigned_to": "worker-cr", "status": "submitted", "submission_id": "sub-1"})
+		args := map[string]any{"action": "accept", "taskId": "exec-one", "submissionId": "sub-1"}
+		_, begun := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": args})
+		raw, _ := store.GetObject(t.Context(), key)
+		var task map[string]any
+		_ = json.Unmarshal(raw, &task)
+		task["status"], task["submission_id"] = "completed", "sub-9"
+		putTask(store, key, task)
+		receipt := map[string]any{
+			"task":           map[string]any{"id": "exec-one", "status": "completed", "submissionId": "sub-1"},
+			"review":         map[string]any{"id": "service-accept:sub-1", "submissionId": "sub-1", "accepted": true, "status": "completed"},
+			"mainProjection": "pending",
+		}
+		w, rejected := callNativeOperation(h, caller, map[string]any{"mode": "finish", "operationId": begun["operationId"], "arguments": args, "result": receipt})
+		if w.Code == http.StatusOK || rejected["mode"] == "verified" {
+			t.Fatalf("mismatched envelope candidate verified: %d %s", w.Code, w.Body.String())
+		}
+	})
+	t.Run("mismatched_decision_fails_closed", func(t *testing.T) {
+		h, store, caller := nativeOperationFixture(t)
+		key := "teams/alpha/shared/tasks/exec-one/meta.json"
+		putTask(store, key, map[string]any{"task_id": "exec-one", "task_kind": "execution", "main_task_id": "main", "team_id": "alpha", "assigned_to": "worker-cr", "status": "submitted", "submission_id": "sub-1"})
+		args := map[string]any{"action": "accept", "taskId": "exec-one", "submissionId": "sub-1"}
+		_, begun := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": args})
+		raw, _ := store.GetObject(t.Context(), key)
+		var task map[string]any
+		_ = json.Unmarshal(raw, &task)
+		task["status"], task["submission_id"] = "completed", "sub-9"
+		putTask(store, key, task)
+		receipt := map[string]any{"id": "exec-one", "status": "completed", "submission_id": "sub-1"}
+		w, rejected := callNativeOperation(h, caller, map[string]any{"mode": "finish", "operationId": begun["operationId"], "arguments": args, "result": receipt})
+		if w.Code == http.StatusOK || rejected["mode"] == "verified" {
+			t.Fatalf("mismatched candidate verified: %d %s", w.Code, w.Body.String())
+		}
+	})
+}
 func TestRecoveredWorkerCanReportBlockedAfterUnknownSubmission(t *testing.T) {
 	for _, tc := range []struct {
 		name, status, action, result, want string

@@ -90,6 +90,14 @@ type Config struct {
 	// read API while Worker writes stay on the controller until Worker PUT is
 	// native. Off by default.
 	ServiceWorkerReadCutover bool
+	// ServiceTeamReadCutover routes Team GET/list through the service read
+	// API. Requires the service's read-through refresh to be off so reads do
+	// not loop controller -> service -> controller.
+	ServiceTeamReadCutover bool
+	// ServiceHumanReadCutover routes Human GET/list through the service read
+	// API. Requires the service's read-through refresh to be off so reads do
+	// not loop controller -> service -> controller.
+	ServiceHumanReadCutover bool
 
 	// UnifiedEntryEnabled turns on the single-entry front door: the
 	// controller registers /api (data+execution plane) and /dashboard on the
@@ -458,6 +466,8 @@ func LoadConfig() *Config {
 		ReMeAutoProvision:        envBoolDefault("AGENTTEAMS_CONTROLLER_REME_AUTO_PROVISION", false),
 		ServiceManagerCutover:    envBoolDefault("AGENTTEAMS_SERVICE_MANAGER_CUTOVER", false),
 		ServiceWorkerReadCutover: envBoolDefault("AGENTTEAMS_SERVICE_WORKER_READ_CUTOVER", false),
+		ServiceTeamReadCutover:   envBoolDefault("AGENTTEAMS_SERVICE_TEAM_READ_CUTOVER", false),
+		ServiceHumanReadCutover:  envBoolDefault("AGENTTEAMS_SERVICE_HUMAN_READ_CUTOVER", false),
 
 		UnifiedEntryEnabled: envBool("AGENTTEAMS_UNIFIED_ENTRY_ENABLED"),
 		EntryInternalURL:    os.Getenv("AGENTTEAMS_ENTRY_INTERNAL_URL"),

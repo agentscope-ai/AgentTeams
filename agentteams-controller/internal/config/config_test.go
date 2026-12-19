@@ -610,3 +610,18 @@ func TestServiceWorkerReadCutoverFlag(t *testing.T) {
 		t.Fatal("ServiceWorkerReadCutover = true with env false")
 	}
 }
+
+func TestServiceTeamHumanReadCutoverFlags(t *testing.T) {
+	t.Setenv("AGENTTEAMS_SERVICE_TEAM_READ_CUTOVER", "true")
+	t.Setenv("AGENTTEAMS_SERVICE_HUMAN_READ_CUTOVER", "true")
+	cfg := LoadConfig()
+	if !cfg.ServiceTeamReadCutover || !cfg.ServiceHumanReadCutover {
+		t.Fatal("team/human read cutover flags not loaded")
+	}
+	t.Setenv("AGENTTEAMS_SERVICE_TEAM_READ_CUTOVER", "false")
+	t.Setenv("AGENTTEAMS_SERVICE_HUMAN_READ_CUTOVER", "false")
+	cfg = LoadConfig()
+	if cfg.ServiceTeamReadCutover || cfg.ServiceHumanReadCutover {
+		t.Fatal("team/human read cutover flags not disabled")
+	}
+}

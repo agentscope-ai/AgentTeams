@@ -548,8 +548,14 @@ Dir.mktmpdir("teamharness-taskflow-") do |dir|
         if artifact.get("parentEventId") != "$task-parent":
             raise AssertionError(f"artifact missing parent event reference: {artifact!r}")
     file_events = [event["content"] for event in matrix["events"] if event["content"].get("msgtype") == "m.file"]
-    if [event.get("body") for event in file_events[:2]] != ["t-001-result.md", "t-001-analysis.md"]:
-        raise AssertionError(f"m.file event bodies mismatch: {file_events!r}")
+    if [event.get("filename") for event in file_events[:2]] != ["t-001-result.md", "t-001-analysis.md"]:
+        raise AssertionError(f"m.file event filenames mismatch: {file_events!r}")
+    if file_events[0].get("body") != "t-001-result.md":
+        raise AssertionError(f"result file should use its filename when there is no caption: {file_events[0]!r}")
+    analysis_notices = [event["content"] for event in matrix["events"]
+                        if "已发布 t-001-analysis.md" in event["content"].get("body", "")]
+    if analysis_notices != [file_events[1]]:
+        raise AssertionError(f"analysis notice should be the file caption: {analysis_notices!r}")
     for event in file_events[:2]:
         if event.get("msgtype") != "m.file" or not event.get("url"):
             raise AssertionError(f"Matrix event is not a file event: {event!r}")

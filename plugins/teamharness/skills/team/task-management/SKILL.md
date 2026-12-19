@@ -336,7 +336,9 @@ Omit `artifacts` or pass `[]` to send just this report. Only if the Human
 explicitly requested files in chat, select those final accepted artifact IDs.
 Keep stage outputs, test scripts and logs in the task for inspection.
 The task system returns your report and any selected files to the original
-Human conversation using the first dispatch Agent identity.
+Human conversation using the first dispatch Agent identity. Write the report
+as a reply to the requester. With one selected attachment, Matrix can show
+that reply and the attachment in the same message.
 
 After a valid durable plan, submit, accept/reject or complete receipt,
 your framework records the fact and ends this phase without another model call.

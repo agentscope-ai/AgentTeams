@@ -305,7 +305,7 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
     },
     "artifact": {
         "description": (
-            "Publish a workspace file to a Matrix room as a standard m.file event. "
+            "Publish a workspace file to a Matrix room (m.video for video, m.file otherwise). "
             "Use this for explicit user-visible room files, not shared storage sync. "
             "The file path must be relative to workspaceDir and must not escape it."
         ),
@@ -315,7 +315,7 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 "action": {
                     "type": "string",
                     "enum": ["publish_file"],
-                    "description": "Publish one local workspace file to Matrix media and send an m.file event.",
+                    "description": "Upload one local workspace file to Matrix media and send it to the room.",
                 },
                 "path": {
                     "type": "string",
@@ -361,7 +361,11 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 "mentions": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Optional full Matrix user ids (@localpart:domain) to mention in the publish summary event. Invalid values are dropped; short names are not expanded.",
+                    "description": "Optional full Matrix user ids (@localpart:domain) to mention in the attachment caption. Invalid values are dropped; short names are not expanded.",
+                },
+                "caption": {
+                    "type": "string",
+                    "description": "Optional natural reply to the user. It appears in the same Matrix message immediately before the attachment.",
                 },
                 "publishId": {
                     "type": "string",

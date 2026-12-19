@@ -148,25 +148,22 @@ def _publish(workspace: Path, **overrides: Any) -> dict[str, Any]:
     return json.loads(response["content"][0]["text"])
 
 
-def _file_and_summary(state: _MatrixState, offset: int = 0) -> tuple[dict[str, Any], dict[str, Any]]:
-    """The file event and its summary at the tail (or at a fixed offset)."""
-    file_event = state.events[-2 + offset]
-    summary_event = state.events[-1 + offset]
-    assert file_event["content"].get("msgtype") == "m.file", file_event
-    assert summary_event["content"].get("msgtype") == "m.text", summary_event
-    return file_event, summary_event
+def _published_file(state: _MatrixState, index: int = -1) -> dict[str, Any]:
+    event = state.events[index]
+    assert event["content"].get("msgtype") == "m.file", event
+    return event
 
 
 def test_api_artifacts_remain_visible_without_waking_agents(matrix: _MatrixState, tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("TEAMHARNESS_COORDINATION_URL", "http://coordination")
     assert _publish(tmp_path, mentions=[LEADER])["ok"]
-    file_event, summary_event = _file_and_summary(matrix)
-    for event in (file_event, summary_event):
-        assert event["content"].get("org.agentteams.progress_only") is True
-    assert summary_event["content"]["m.mentions"]["user_ids"] == [LEADER]
+    file_event = _published_file(matrix)
+    assert len(matrix.events) == 1
+    assert file_event["content"].get("org.agentteams.progress_only") is True
+    assert file_event["content"]["m.mentions"]["user_ids"] == [LEADER]
 
 
-def test_publish_sends_file_event_plus_mention_summary(matrix: _MatrixState, tmp_path: Path) -> None:
+def test_publish_sends_one_file_with_mention_and_caption(matrix: _MatrixState, tmp_path: Path) -> None:
     """① valid MXID in m.mentions.user_ids, ② matrix.to pill in formatted_body."""
     published = _publish(tmp_path, mentions=[LEADER])
     assert published["ok"] is True
@@ -175,8 +172,8 @@ def test_publish_sends_file_event_plus_mention_summary(matrix: _MatrixState, tmp
     assert artifact["mxcUri"].startswith("mxc://example.test/")
     assert artifact["eventId"]
 
-    file_event, summary_event = _file_and_summary(matrix)
-    content = summary_event["content"]
+    file_event = _published_file(matrix)
+    content = file_event["content"]
     assert content.get("m.mentions", {}).get("user_ids") == [LEADER]
     # matrix.to pill (the @ is percent-encoded, matching the message tool)
     assert "https://matrix.to/#/%40leader%3Aexample.test" in content["formatted_body"]
@@ -185,19 +182,40 @@ def test_publish_sends_file_event_plus_mention_summary(matrix: _MatrixState, tmp
     assert LEADER in content["body"]
     assert "已发布" in content["body"]
     assert "summary.md" in content["body"]
-    # summary txn derives from the file txn (retry idempotency)
-    assert summary_event["txn"] == file_event["txn"] + "-summary"
+    assert len(matrix.events) == 1
     # the file event itself keeps its contract (attachment metadata)
-    assert file_event["content"]["body"] == "summary.md"
+    assert file_event["content"]["filename"] == "summary.md"
     assert file_event["content"]["url"].startswith("mxc://example.test/")
     assert file_event["content"]["info"]["size"] > 0
+
+
+@pytest.mark.parametrize(("filename", "mimetype", "msgtype"), [
+    ("clip.mp4", "video/mp4", "m.video"),
+    ("cover.png", "image/png", "m.image"),
+])
+def test_media_publish_preserves_caption_and_filename(matrix: _MatrixState, tmp_path: Path, filename: str, mimetype: str, msgtype: str) -> None:
+    media = tmp_path / "reports" / filename
+    media.write_bytes(b"test media")
+    arguments = {"path": f"reports/{filename}", "filename": filename, "caption": "做好了，可以看了。", "mentions": [LEADER]}
+    published = _publish(tmp_path, **arguments)
+    assert published["ok"] is True
+    assert _publish(tmp_path, **arguments)["ok"] is True
+
+    event, = matrix.events
+    content = event["content"]
+    assert content["msgtype"] == msgtype
+    assert content["filename"] == filename
+    assert "做好了，可以看了。" in content["body"]
+    assert content["url"] == published["artifact"]["mxcUri"]
+    assert content["info"] == {"mimetype": mimetype, "size": media.stat().st_size}
+    assert content["m.mentions"]["user_ids"] == [LEADER]
 
 
 def test_invalid_mentions_are_dropped(matrix: _MatrixState, tmp_path: Path) -> None:
     published = _publish(tmp_path, mentions=["leader", "user:domain", " @user:example.test "])
     assert published["ok"] is True
-    _, summary_event = _file_and_summary(matrix)
-    content = summary_event["content"]
+    file_event = _published_file(matrix)
+    content = file_event["content"]
     # only the full MXID survives; short names and non-MXID text are dropped
     assert content.get("m.mentions", {}).get("user_ids") == ["@user:example.test"]
     assert "leader" not in content["body"].replace("@leader", "")
@@ -208,13 +226,13 @@ def test_summary_without_resolvable_mention_is_plain_text(matrix: _MatrixState, 
     """③ no mention resolvable → the summary text is still sent, unmentioned."""
     published = _publish(tmp_path)
     assert published["ok"] is True
-    file_event, summary_event = _file_and_summary(matrix)
-    content = summary_event["content"]
+    file_event = _published_file(matrix)
+    content = file_event["content"]
     assert "m.mentions" not in content
     assert "已发布" in content["body"]
     assert "summary.md" in content["body"]
     assert "format" in content
-    assert summary_event["txn"] == file_event["txn"] + "-summary"
+    assert file_event["content"]["body"] != file_event["content"]["filename"]
 
 
 def test_repeat_publish_deduplicates_summary_via_txn(matrix: _MatrixState, tmp_path: Path) -> None:
@@ -222,12 +240,12 @@ def test_repeat_publish_deduplicates_summary_via_txn(matrix: _MatrixState, tmp_p
     homeserver deduplicates and no second summary event appears."""
     first = _publish(tmp_path, mentions=[LEADER])
     assert first["ok"] is True
-    assert len(matrix.events) == 2
+    assert len(matrix.events) == 1
 
     second = _publish(tmp_path, mentions=[LEADER])
     assert second["ok"] is True
     # txn dedup: no new events, same media and event ids
-    assert len(matrix.events) == 2, [event["txn"] for event in matrix.events]
+    assert len(matrix.events) == 1, [event["txn"] for event in matrix.events]
     assert second["artifact"]["eventId"] == first["artifact"]["eventId"]
     assert second["artifact"]["mxcUri"] == first["artifact"]["mxcUri"]
 
@@ -236,8 +254,8 @@ def test_parent_event_sender_becomes_mention(matrix: _MatrixState, tmp_path: Pat
     matrix.room_events["$delegate-event"] = {"sender": LEADER}
     published = _publish(tmp_path, parentEventId="$delegate-event")
     assert published["ok"] is True
-    file_event, summary_event = _file_and_summary(matrix)
-    content = summary_event["content"]
+    file_event = _published_file(matrix)
+    content = file_event["content"]
     assert content.get("m.mentions", {}).get("user_ids") == [LEADER]
     assert file_event["content"]["m.relates_to"] == {
         "rel_type": "com.agentteams.attachment",
@@ -250,8 +268,8 @@ def test_parent_sender_lookup_failure_falls_open(matrix: _MatrixState, tmp_path:
     summary goes out as plain text without a mention."""
     published = _publish(tmp_path, parentEventId="$unknown-event")
     assert published["ok"] is True
-    file_event, summary_event = _file_and_summary(matrix)
-    content = summary_event["content"]
+    file_event = _published_file(matrix)
+    content = file_event["content"]
     assert "m.mentions" not in content
     assert "已发布" in content["body"]
 
@@ -274,8 +292,8 @@ def test_task_leader_fallback_mention(matrix: _MatrixState, tmp_path: Path, monk
 
     published = _publish(tmp_path, taskId="mention-task-01")
     assert published["ok"] is True
-    _, summary_event = _file_and_summary(matrix)
-    content = summary_event["content"]
+    file_event = _published_file(matrix)
+    content = file_event["content"]
     assert content.get("m.mentions", {}).get("user_ids") == [LEADER]
 
 
@@ -310,12 +328,11 @@ def test_task_result_md_skips_summary_but_deliverables_notify(
     )
     assert [result["status"] for result in results] == ["published", "published"]
 
-    assert len(matrix.events) == 3
+    assert len(matrix.events) == 2
     assert matrix.events[0]["content"]["msgtype"] == "m.file"  # result.md file
     assert matrix.events[1]["content"]["msgtype"] == "m.file"  # notes.md file
-    assert matrix.events[2]["content"]["msgtype"] == "m.text"  # notes.md summary
     assert "notes.md" not in matrix.events[0]["content"]["body"]
-    assert matrix.events[2]["txn"] == matrix.events[1]["txn"] + "-summary"
+    assert "已发布" in matrix.events[1]["content"]["body"]
 
 
 def test_project_result_md_summary_skipped_when_completion_event(
@@ -353,8 +370,8 @@ def test_project_result_md_summary_skipped_when_completion_event(
         "",
     )
     assert results[0]["status"] == "published"
-    file_event, summary_event = _file_and_summary(matrix)
-    assert summary_event["txn"] == file_event["txn"] + "-summary"
+    file_event = _published_file(matrix)
+    assert file_event["content"]["body"] != file_event["content"]["filename"]
 
 
 def test_legacy_file_event_without_summary_unchanged(matrix: _MatrixState) -> None:
@@ -376,53 +393,29 @@ def test_legacy_file_event_without_summary_unchanged(matrix: _MatrixState) -> No
     assert re.fullmatch(r"teamharness-file-\d+-\d+-[0-9a-f]{32}", matrix.events[0]["txn"])
 
 
-def test_summary_send_failure_does_not_fail_publish(
-    matrix: _MatrixState,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The file already reached the room; a broken summary must not turn
-    the publish into a failure (best-effort notification)."""
-    real_urlopen = server.urllib.request.urlopen
-
-    def flaky_urlopen(request, timeout=None):
-        url = request.full_url if hasattr(request, "full_url") else str(request)
-        if "-summary" in url:
-            raise urllib.error.URLError("summary endpoint down")
-        return real_urlopen(request, timeout=timeout)
-
-    monkeypatch.setattr(server.urllib.request, "urlopen", flaky_urlopen)
-    published = _publish(tmp_path, mentions=[LEADER])
-    assert published["ok"] is True
-    assert published["artifact"]["status"] == "published"
-    # only the file event made it to the room
-    assert len(matrix.events) == 1
-    assert matrix.events[0]["content"]["msgtype"] == "m.file"
-
-
 def test_retry_after_fresh_mxc_deduplicates_via_preupload_txn(
     matrix: _MatrixState,
     tmp_path: Path,
 ) -> None:
     """Real homeservers may mint a different MXC URI for every upload of
     the same bytes. The publish txn is derived before the upload (room +
-    filename + content hash), so the retry re-PUTs the same two txns and
-    the room still gets exactly one file + one summary."""
+    filename + content hash), so the retry re-PUTs the same txn and
+    the room still gets exactly one captioned file."""
     matrix.fresh_mxc_each_upload = True
     first = _publish(tmp_path, mentions=[LEADER])
     assert first["ok"] is True
-    assert len(matrix.events) == 2
+    assert len(matrix.events) == 1
 
     second = _publish(tmp_path, mentions=[LEADER])
     assert second["ok"] is True
     # same content → same pre-upload txn, even though the MXC changed
     assert second["artifact"]["mxcUri"] != first["artifact"]["mxcUri"]
     assert second["artifact"]["eventId"] == first["artifact"]["eventId"]
-    assert len(matrix.events) == 2, [event["txn"] for event in matrix.events]
+    assert len(matrix.events) == 1, [event["txn"] for event in matrix.events]
 
-    file_event, summary_event = _file_and_summary(matrix)
+    file_event = _published_file(matrix)
     assert re.fullmatch(r"teamharness-file-[0-9a-f]{24}", file_event["txn"])
-    assert summary_event["txn"] == file_event["txn"] + "-summary"
+    assert file_event["content"]["body"] != file_event["content"]["filename"]
 
 
 def test_lost_send_response_retry_deduplicates_file_event(
@@ -444,13 +437,13 @@ def test_lost_send_response_retry_deduplicates_file_event(
 
     second = _publish(tmp_path, mentions=[LEADER])
     assert second["ok"] is True
-    assert len(matrix.events) == 2, [event["txn"] for event in matrix.events]
+    assert len(matrix.events) == 1, [event["txn"] for event in matrix.events]
     # the file event id is the one created by the lost first publish
     original_event_id = matrix.seen_txns[matrix.events[0]["txn"]]
     assert original_event_id == "$evt-1"
     assert second["artifact"]["eventId"] == original_event_id
-    file_event, summary_event = _file_and_summary(matrix)
-    assert summary_event["txn"] == file_event["txn"] + "-summary"
+    file_event = _published_file(matrix)
+    assert file_event["content"]["body"] != file_event["content"]["filename"]
 
 
 def test_publish_id_mints_new_txn_for_deliberate_republish(
@@ -458,17 +451,17 @@ def test_publish_id_mints_new_txn_for_deliberate_republish(
     tmp_path: Path,
 ) -> None:
     """Same content, deliberate second notification: a fresh publishId
-    mints a new txn pair, so the room sees a second file + summary."""
+    mints a new txn, so the room sees a second captioned file."""
     first = _publish(tmp_path, mentions=[LEADER])
     assert first["ok"] is True
-    assert len(matrix.events) == 2
+    assert len(matrix.events) == 1
 
     second = _publish(tmp_path, mentions=[LEADER], publishId="attempt-2")
     assert second["ok"] is True
-    assert len(matrix.events) == 4, [event["txn"] for event in matrix.events]
+    assert len(matrix.events) == 2, [event["txn"] for event in matrix.events]
 
-    first_file, _ = _file_and_summary(matrix, offset=2)
-    second_file, _ = _file_and_summary(matrix)
+    first_file = _published_file(matrix, 0)
+    second_file = _published_file(matrix)
     assert first_file["txn"] != second_file["txn"]
     assert re.fullmatch(r"teamharness-file-[0-9a-f]{24}", second_file["txn"])
 
@@ -478,12 +471,12 @@ def test_changed_content_mints_new_txn(matrix: _MatrixState, tmp_path: Path) -> 
     room is notified again."""
     first = _publish(tmp_path)
     assert first["ok"] is True
-    assert len(matrix.events) == 2
+    assert len(matrix.events) == 1
 
     (tmp_path / "reports" / "summary.md").write_text("Revised result.\n" * 40, encoding="utf-8")
     second = _publish(tmp_path)
     assert second["ok"] is True
-    assert len(matrix.events) == 4, [event["txn"] for event in matrix.events]
-    first_file, _ = _file_and_summary(matrix, offset=2)
-    second_file, _ = _file_and_summary(matrix)
+    assert len(matrix.events) == 2, [event["txn"] for event in matrix.events]
+    first_file = _published_file(matrix, 0)
+    second_file = _published_file(matrix)
     assert first_file["txn"] != second_file["txn"]

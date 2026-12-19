@@ -212,7 +212,6 @@ func (a *App) Start(ctx context.Context) error {
 				ManagerEnabled:             a.cfg.ManagerEnabled,
 				ManagerModel:               a.cfg.ManagerModel,
 				ManagerRuntime:             a.cfg.ManagerRuntime,
-				ManagerSubscription:        a.cfg.ManagerSubscription,
 				ManagerImage:               a.cfg.ManagerImage,
 				ManagerResources:           a.cfg.ManagerSpecResources,
 				AdminUser:                  a.cfg.MatrixAdminUser,
@@ -363,6 +362,7 @@ func (a *App) initInfraClients(_ context.Context) error {
 	}
 	a.matrixConfig = matrixConfig
 	a.matrix = matrix.NewTuwunelClient(a.matrixConfig, nil)
+	a.agentGen = agentconfig.NewGenerator(cfg.AgentConfig())
 	a.shell = executor.NewShell(cfg.SkillsDir)
 	a.packages = executor.NewPackageResolver("/tmp/import")
 
@@ -611,7 +611,7 @@ func (a *App) initAuth(ctx context.Context) error {
 	return nil
 }
 
-func (a *App) initServiceLayer(ctx context.Context) error {
+func (a *App) initServiceLayer(_ context.Context) error {
 	cfg := a.cfg
 
 	// Build the STS service now that the controller-runtime Manager (and
@@ -640,44 +640,11 @@ func (a *App) initServiceLayer(ctx context.Context) error {
 		credStore = &service.FileCredentialStore{Dir: cfg.CredsDir()}
 	}
 
-	// Read the singleton before building allowlists. The informer cache has
-	// not started yet, so mirror its ownership selector on the direct reader.
-	var managers v1beta1.ManagerList
-	options := []crclient.ListOption{crclient.InNamespace(a.namespace)}
-	if cfg.KubeMode == "incluster" {
-		options = append(options, crclient.MatchingLabels{v1beta1.LabelController: cfg.ControllerName})
-	}
-	if err := a.mgr.GetAPIReader().List(ctx, &managers, options...); err != nil {
-		return fmt.Errorf("read Manager identity: %w", err)
-	}
-	owner, matrixID := "default", ""
-	for _, m := range managers.Items {
-		owner, matrixID = m.Name, m.Status.MatrixUserID
-		if owner == "default" {
-			break
-		}
-	}
-	stored, err := credStore.Load(ctx, owner)
-	if err != nil {
-		return fmt.Errorf("read Manager identity: %w", err)
-	}
-	localpart, err := service.ManagerLocalpart(stored, matrixID)
-	if err != nil {
-		return err
-	}
-	if strings.EqualFold(localpart, cfg.MatrixAdminUser) {
-		return fmt.Errorf("admin username conflicts with Manager Matrix account %q", localpart)
-	}
-	agentCfg := cfg.AgentConfig()
-	agentCfg.ManagerLocalpart = localpart
-	a.agentGen = agentconfig.NewGenerator(agentCfg)
-
 	var workerReader crclient.Reader
 	if a.ossAdmin != nil {
 		workerReader = a.mgr.GetAPIReader()
 	}
 	a.provisioner = service.NewProvisioner(service.ProvisionerConfig{
-		ManagerLocalpart:  localpart,
 		Matrix:            a.matrix,
 		Gateway:           a.gateway,
 		OSSAdmin:          a.ossAdmin,
@@ -756,7 +723,6 @@ func (a *App) initReconcilers(_ context.Context) error {
 		remoteDynamicClientProvider = a.remoteClientCache
 	}
 	if _, err := (&controller.WorkerReconciler{
-		ManagerLocalpart:            a.agentGen.ManagerLocalpart(),
 		AuthCache:                   a.authCache,
 		HandoffMatrix:               a.provisioner.HandoffMatrix(),
 		RuntimeStore:                &service.WorkerRuntimeStore{Storage: a.oss},
@@ -787,7 +753,6 @@ func (a *App) initReconcilers(_ context.Context) error {
 	}
 
 	if _, err := (&controller.TeamReconciler{
-		ManagerLocalpart:    a.agentGen.ManagerLocalpart(),
 		Client:              a.mgr.GetClient(),
 		ObservabilityReader: a.mgr.GetAPIReader(),
 		Provisioner:         a.provisioner,
@@ -888,6 +853,26 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		taskForgeClient = client
 		taskForgeGateway = taskforge.NewGateway(client)
 	}
+	var workflowRead server.WorkflowReadFunc
+	if a.cfg.TaskForgeReadCutover && taskForgeClient != nil {
+		audience := a.cfg.TaskForgeClaimsAudience
+		serverWorkflowRead := func(ctx context.Context, projectUID string) (*server.DBWorkflowView, error) {
+			cl := taskforge.Claims{ActorType: taskforge.ActorSystem, ActorID: "controller", Audience: audience, IssuedAt: time.Now().Unix()}
+			wf, err := taskForgeClient.GetWorkflow(ctx, cl, projectUID)
+			if err != nil {
+				return nil, err
+			}
+			view := &server.DBWorkflowView{InstanceID: wf.InstanceID, Status: wf.Status, Version: wf.Version}
+			for _, n := range wf.Nodes {
+				view.Nodes = append(view.Nodes, server.DBWorkflowNode{NodeKey: n.NodeKey, Title: n.Title, Status: n.Status})
+			}
+			for _, e := range wf.Edges {
+				view.Edges = append(view.Edges, server.DBWorkflowEdge{From: e.From, To: e.To})
+			}
+			return view, nil
+		}
+		workflowRead = serverWorkflowRead
+	}
 	// Meta cutover: /projects/{id}/meta + /tasks/{id}/meta from service
 	// rows (fallback = legacy meta object; X-Workflow-Source reports the
 	// source). Nil keeps the legacy behavior byte-for-byte.
@@ -895,6 +880,48 @@ func (a *App) initHTTPServer(_ context.Context) error {
 	if a.cfg.TaskForgeMetaCutover && taskForgeClient != nil {
 		taskForgeMetaReader = &appTaskForgeMetaReader{client: taskForgeClient, audience: a.cfg.TaskForgeClaimsAudience}
 	}
+	// signal outbox mirror: controller-emitted signal events are also
+	// published into the task module's transactional outbox when dual write
+	// is on (the OSS signal file stays the legacy source of truth).
+	var signalOutbox server.SignalOutboxFunc
+	if a.cfg.TaskForgeDualWrite && taskForgeClient != nil {
+		audience := a.cfg.TaskForgeClaimsAudience
+		signalOutbox = func(ctx context.Context, eventKind, projectUID, taskID string, payload map[string]any) error {
+			cl := taskforge.Claims{ActorType: taskforge.ActorSystem, ActorID: "controller-signal", Audience: audience, IssuedAt: time.Now().Unix()}
+			return taskForgeClient.PublishEvent(ctx, cl, taskforge.PublishEventRequest{
+				EventKind: eventKind, ProjectUID: projectUID, TaskID: taskID,
+				Payload: payload, Source: "controller-signal",
+			})
+		}
+	}
+	// Dry-run reconciliation: read-only meta vs task-module
+	// comparison served by GET /projects/{id}/meta:reconcile. The mirror
+	// write was removed in a later cutover — the task module is the write authority.
+	var taskReconcile server.TaskReconcileFunc
+	if taskForgeClient != nil {
+		audience := a.cfg.TaskForgeClaimsAudience
+		claims := func() taskforge.Claims {
+			return taskforge.Claims{ActorType: taskforge.ActorSystem, ActorID: "controller-reconcile", Audience: audience, IssuedAt: time.Now().Unix()}
+		}
+		taskReconcile = func(ctx context.Context, snap server.TaskSyncSnapshot) (server.TaskReconcileReport, error) {
+			report, err := taskForgeClient.ReconcileProjectTasks(ctx, claims(), toProjectSnapshot(snap))
+			if err != nil {
+				return server.TaskReconcileReport{}, err
+			}
+			out := server.TaskReconcileReport{
+				ProjectUID: report.ProjectUID, InSync: report.InSync,
+				Expected: report.Expected, Mirrored: report.Mirrored,
+				MissingTasks: report.MissingTasks, ExtraTasks: report.ExtraTasks,
+			}
+			for _, m := range report.ParentMismatches {
+				out.ParentMismatches = append(out.ParentMismatches, server.TaskReconcileMismatch{
+					TaskID: m.TaskID, MetaParent: m.MetaParent, ServiceParent: m.ServiceParent,
+				})
+			}
+			return out, nil
+		}
+	}
+
 	// task/v1 protocol state backend selection (task/v1 design): an invalid
 	// AGENTTEAMS_TASKFORGE_TASK_V1_BACKEND value fails startup so a
 	// misconfigured deployment never runs half-cutover.
@@ -911,7 +938,6 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		HandoffMatrix:         a.provisioner.HandoffMatrix(),
 		Client:                a.mgr.GetClient(),
 		APIReader:             a.mgr.GetAPIReader(),
-		PodLogClient:          a.k8sClient,
 		Backend:               a.registry,
 		Gateway:               a.gateway,
 		OSS:                   a.oss,
@@ -929,36 +955,39 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		PromptOriginPublicKey: a.cfg.PromptOriginPublicKey,
 		Provisioner:           a.provisioner,
 
-		AdminPasswordRotation:      a.adminPasswordRotation(),
-		InternalToken:              a.cfg.InternalToken,
-		ServiceURL:                     a.cfg.ServiceURL,
+		AdminPasswordRotation:          a.adminPasswordRotation(),
+		InternalToken:                  a.cfg.InternalToken,
 		ReMeServiceURL:                 a.cfg.ReMeServiceURL,
 		ReMeAutoProvision:              a.cfg.ReMeAutoProvision,
-		TaskForgeURL:               a.cfg.TaskForgeURL,
-		TaskForgeToken:             a.cfg.TaskForgeToken,
-		TaskForgeEnabled:           a.cfg.TaskForgeEnabled,
-		WorkerEnvBuilder:           a.envBuilder,
-		GatewayURL:                 a.cfg.WorkerEnv.AIGatewayURL,
-		DefaultWorkerRuntime:       a.cfg.DefaultWorkerRuntime,
-		DefaultManagerRuntime:      a.cfg.ManagerRuntime,
-		DefaultModel:               a.cfg.DefaultModel,
-		VoiceNavigationModel:       a.cfg.VoiceNavigationModel,
-		DefaultTimezone:            a.cfg.UserTimezone,
-		WorkerAgentDir:             a.cfg.WorkerAgentDir(),
-		PluginDir:                  a.cfg.PluginDir(),
-		SkillScanner:               a.skillScanner,
-		TaskForgeGateway:           taskForgeGateway,
-		TaskForgeClient:            taskForgeClient,
-		ControllerURL:              a.cfg.ControllerURL,
-		TaskStateBackend:           taskStateBackend,
-		TaskStateBackendIsR1:       a.cfg.TaskForgeTaskV1Backend == "r1",
-		TaskForgeTaskListCutover:   a.cfg.TaskForgeTaskListCutover,
-		TaskForgeClaimsAudience:    a.cfg.TaskForgeClaimsAudience,
-		TaskForgeMetaReader:        taskForgeMetaReader,
-		TaskForgeRoutesCutover:     a.cfg.TaskForgeRoutesCutover,
-		TaskForgeRecoveryCutover:   a.cfg.TaskForgeRecoveryCutover,
-		TaskForgeDualWriteRequired: a.cfg.TaskForgeDualWriteRequired,
-		TaskForgeStopMetaWrites:    a.cfg.TaskForgeStopMetaWrites,
+		TaskForgeURL:                   a.cfg.TaskForgeURL,
+		TaskForgeToken:                 a.cfg.TaskForgeToken,
+		TaskForgeEnabled:               a.cfg.TaskForgeEnabled,
+		WorkerEnvBuilder:               a.envBuilder,
+		GatewayURL:                     a.cfg.WorkerEnv.AIGatewayURL,
+		DefaultWorkerRuntime:           a.cfg.DefaultWorkerRuntime,
+		DefaultManagerRuntime:          a.cfg.ManagerRuntime,
+		DefaultModel:                   a.cfg.DefaultModel,
+		VoiceNavigationModel:           a.cfg.VoiceNavigationModel,
+		DefaultTimezone:                a.cfg.UserTimezone,
+		WorkerAgentDir:                 a.cfg.WorkerAgentDir(),
+		PluginDir:                      a.cfg.PluginDir(),
+		SkillScanner:                   a.skillScanner,
+		TaskForgeGateway:               taskForgeGateway,
+		TaskForgeClient:                taskForgeClient,
+		ControllerURL:                  a.cfg.ControllerURL,
+		TaskStateBackend:               taskStateBackend,
+		TaskStateBackendIsR1:           server.TaskStateBackendNameIsR1(a.cfg.TaskForgeTaskV1Backend),
+		TaskForgeTaskListCutover:       a.cfg.TaskForgeTaskListCutover,
+		TaskForgeClaimsAudience:        a.cfg.TaskForgeClaimsAudience,
+		TaskReconcile:                  taskReconcile,
+		TaskForgeMetaReader:            taskForgeMetaReader,
+		SignalOutbox:                   signalOutbox,
+		WorkflowRead:                   workflowRead,
+		TaskForgeRoutesCutover:         a.cfg.TaskForgeRoutesCutover,
+		TaskForgeRecoveryCutover:       a.cfg.TaskForgeRecoveryCutover,
+		TaskForgeDualWriteRequired:     a.cfg.TaskForgeDualWriteRequired,
+		TaskForgeStopMetaWrites:        a.cfg.TaskForgeStopMetaWrites,
+		TaskDispatchRequireMatrixReady: a.cfg.TaskDispatchRequireMatrixReady,
 	})
 
 	// The manager runs this job only on the elected controller replica.
@@ -1240,6 +1269,8 @@ func buildWorkerBackends(cfg *config.Config, scheme *runtime.Scheme, remoteCache
 	return workers
 }
 
+// toProjectSnapshot converts the server mirror image into the client payload
+// used by both the dual write and the reconciliation.
 // appTaskForgeMetaReader adapts the taskforge client to the server package's
 // Meta-cutover reader. Claims come from the request context (the
 // handler injects them from the authenticated caller); a missing context
@@ -1256,6 +1287,44 @@ func (a *appTaskForgeMetaReader) claims(ctx context.Context) taskforge.Claims {
 	return taskforge.Claims{ActorType: taskforge.ActorSystem, ActorID: "controller", Audience: a.audience, IssuedAt: time.Now().Unix()}
 }
 
+func (a *appTaskForgeMetaReader) GetProjectMeta(ctx context.Context, uid string) ([]byte, error) {
+	return a.client.GetProjectMeta(ctx, a.claims(ctx), uid)
+}
+
 func (a *appTaskForgeMetaReader) GetTaskMeta(ctx context.Context, id string) ([]byte, error) {
 	return a.client.GetTaskMeta(ctx, a.claims(ctx), id)
+}
+
+func (a *appTaskForgeMetaReader) GetProjectRooms(ctx context.Context, uid string) ([]byte, error) {
+	return a.client.GetProjectRooms(ctx, a.claims(ctx), uid)
+}
+
+func (a *appTaskForgeMetaReader) PutProjectRoom(ctx context.Context, uid string, body []byte) (int, []byte, error) {
+	return a.client.PutProjectRoom(ctx, a.claims(ctx), uid, body)
+}
+
+func (a *appTaskForgeMetaReader) DeleteProjectRoom(ctx context.Context, uid, roomID string) (int, []byte, error) {
+	return a.client.DeleteProjectRoom(ctx, a.claims(ctx), uid, roomID)
+}
+
+func (a *appTaskForgeMetaReader) GetProjectEvents(ctx context.Context, uid string, limit int, cursor string) ([]byte, error) {
+	return a.client.GetProjectEvents(ctx, a.claims(ctx), uid, limit, cursor)
+}
+
+func (a *appTaskForgeMetaReader) GetProjectHistory(ctx context.Context, uid string) ([]byte, error) {
+	return a.client.GetProjectHistory(ctx, a.claims(ctx), uid)
+}
+
+func toProjectSnapshot(snap server.TaskSyncSnapshot) taskforge.ProjectSnapshot {
+	mirror := taskforge.ProjectSnapshot{
+		ProjectUID: snap.ProjectUID, ProjectKey: snap.ProjectKey, Title: snap.Title,
+		TeamID: snap.TeamID, Status: snap.Status, Tasks: make([]taskforge.TaskSnapshot, 0, len(snap.Tasks)),
+	}
+	for _, t := range snap.Tasks {
+		mirror.Tasks = append(mirror.Tasks, taskforge.TaskSnapshot{
+			TaskID: t.TaskID, ParentTaskID: t.ParentTaskID, Title: t.Title,
+			AssigneeID: t.AssigneeID, DependsOn: append([]string(nil), t.DependsOn...), Status: t.Status,
+		})
+	}
+	return mirror
 }

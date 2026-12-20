@@ -2083,3 +2083,41 @@ def test_accept_task_result_rechecks_cancellation(server, tmp_path, monkeypatch,
         assert storage.remote[task_path] == task
     else:
         assert storage.remote[task_path]["history"] == [{"action": "cancel_task"}]
+
+
+@pytest.mark.parametrize("plan", ["dag", "loop"])
+@pytest.mark.parametrize("window", ["pull_mutation", "window_mutation", "commit_mutation"])
+def test_accept_preserves_concurrent_sibling_cancellation(server, tmp_path, monkeypatch, plan, window):
+    """A retry accepting t1 must not put cancelled t2 back in the ready list."""
+    project_path = "shared/projects/p1/meta.json"
+    task_path = "shared/tasks/t1/meta.json"
+    task = {"task_id": "t1", "project_id": "p1", "status": "submitted",
+            "submission_id": "s1", "summary": "Done", "result_status": "SUCCESS",
+            "continuation": {"status": "pending"}}
+    project = _project("p1", status="active", loop={} if plan == "loop" else None)
+    nodes = [{"task_id": "t1", "status": "submitted"},
+             {"task_id": "t2", "status": "assigned", "depends_on": ["t1"]}]
+    project.get("loop", project)["tasks"] = nodes
+    cancelled = dict(nodes[1], status="cancelled", cancellation={"reason": "operator stop"})
+
+    def cancel_sibling(current):
+        current.get("loop", current)["tasks"][1] = cancelled
+        current["audit_seq"] = 42
+        return current
+
+    storage = FakeProjectStorage({project_path: project, task_path: task})
+    setattr(storage, window, cancel_sibling)
+    _install_sync_fakes(monkeypatch, server, storage)
+    _write_task(tmp_path, "t1", task)
+    monkeypatch.setattr(server.sync, "_SYNC_PROJECT_RETRY_BACKOFFS", (0, 0))
+    args = _arguments(tmp_path, "accept_task_result", projectId="p1", taskId="t1",
+                      submissionId="s1", resultStatus="SUCCESS", summary="Done")
+    result = server._projectflow(dict(args, role="leader"))
+    remote = storage.remote[project_path]
+    assert remote.get("loop", remote)["tasks"][1] == cancelled
+    assert remote["audit_seq"] == 42
+    assert "requester_report" not in remote
+    assert result["ok"] and result["accepted"]
+    assert not result["readyNodes"] and not result["readyLoopNodes"]
+    assert result["project"] == remote == _read_project(tmp_path, "p1")
+    assert remote.get("loop", remote)["tasks"][0]["status"] == "completed"

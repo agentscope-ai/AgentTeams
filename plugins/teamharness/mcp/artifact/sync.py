@@ -1026,6 +1026,7 @@ def _sync_project(
     *,
     authored_status: str | None = None,
     accepting_task_id: str | None = None,
+    rebase_acceptance: Callable[[dict[str, Any]], None] | None = None,
     task_update: tuple[str, dict[str, Any]] | None = None,
     assignment_base: dict[str, Any] | None = None,
     assignment_receipt: dict[str, Any] | None = None,
@@ -1138,7 +1139,13 @@ def _sync_project(
             # CancelTask commits the plan first. Check the exact version we
             # are about to write, including every retry after a conflict.
             check_acceptance(snapshot)
-            local = _read_json(state_path)
+            if rebase_acceptance is not None:
+                # Acceptance owns one decision. Keep peer cancellations, audit
+                # records and the rest of the plan from this exact ETag.
+                local = copy.deepcopy(snapshot)
+                rebase_acceptance(local)
+            else:
+                local = _read_json(state_path)
             if task_update is not None:
                 # A task write owns only this node's delta, not the cached
                 # plan or peer progress. Rebase on EACH versioned snapshot,
@@ -1193,7 +1200,7 @@ def _sync_project(
                     return False  # A replan removed this node; do not resurrect it.
             merged = _merge_project_pause_state(local, snapshot, authored_status=authored_status)
             _write_json(state_path, merged)
-            if task_update is not None:
+            if task_update is not None or rebase_acceptance is not None:
                 _write_project_plan(_project_dir(arguments, project_id), merged)
         dir_args = dict(arguments)
         dir_args.update({

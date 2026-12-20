@@ -287,7 +287,13 @@ def _accept_task_result(arguments: dict[str, Any], payload: dict[str, Any], *, m
         plan_dir = _project_dir(arguments, project_id)
         report_path = f"shared/projects/{project_id}/result.md"
         def sync_plan():
-            return _sync_project(arguments, project_id, accepting_task_id=task_id)
+            nonlocal project
+            if not _sync_project(arguments, project_id, accepting_task_id=task_id,
+                                 rebase_acceptance=apply_decision):
+                return False
+            # Ready nodes and notifications must reflect the committed plan.
+            project = _read_json(state_path)
+            return True
         def write_plan():
             _write_project_plan(plan_dir, project)
     task_id = _safe_id(payload.get("taskId") or payload.get("task_id"), "taskId")
@@ -377,8 +383,48 @@ def _accept_task_result(arguments: dict[str, Any], payload: dict[str, Any], *, m
     if not accepted and node_status == "completed":
         result_status_value = "REVISION_NEEDED"
         node_status = "revision"
-    if node_status == "completed" and any(node.get("parent_task_id") == task_id and node.get("status") != "completed" for node in project.get("tasks", [])):
-        raise ValueError(f"task {task_id} has unfinished subtasks")
+    result_status = str(result_status_value or "SUCCESS")
+
+    def apply_decision(project: dict[str, Any]) -> None:
+        status = _project_task_status(project, task_id)
+        if status in TERMINAL_TASK_STATUSES:
+            if status != node_status:
+                raise ValueError(f"task result already decided as {status}")
+            return  # Retrying must not reopen a report that has already been delivered.
+        if node_status == "completed" and any(
+            node.get("parent_task_id") == task_id and node.get("status") != "completed"
+            for node in project.get("tasks", [])
+        ):
+            raise ValueError(f"task {task_id} has unfinished subtasks")
+        tasks = project.get("tasks", [])
+        loop = project.get("loop") if isinstance(project.get("loop"), dict) else {}
+        loop_tasks = loop.get("tasks", []) if isinstance(loop.get("tasks"), list) else []
+        matches = [node for node in tasks + loop_tasks if node.get("task_id") == task_id]
+        if not matches:
+            raise ValueError("task not found in project plan")
+        for node in matches:
+            node["status"] = node_status
+        nodes = loop_tasks if project.get("plan_type") == "loop" else tasks
+        parents = {node.get("parent_task_id") for node in nodes if node.get("parent_task_id")}
+        execution_tasks = [node for node in nodes if node.get("task_id") not in parents]
+        if node_status == "completed" and execution_tasks and all(
+            node.get("status") == "completed" for node in execution_tasks
+        ):
+            project["requester_report"] = {
+                "pending": True,
+                "reason": "task_result_accepted",
+                "task_id": task_id,
+                "result_status": result_status,
+                "summary": str(payload.get("summary") or ""),
+                "report_path": report_path,
+            }
+        else:
+            requester_report = project.get("requester_report") if isinstance(project.get("requester_report"), dict) else {}
+            if requester_report.get("task_id") == task_id:
+                requester_report["pending"] = False
+                requester_report["reason"] = f"task_result_{node_status}"
+                project["requester_report"] = requester_report
+
     current_node_status = _project_task_status(project, task_id)
     if current_node_status in TERMINAL_TASK_STATUSES:
         if current_node_status != node_status:
@@ -457,22 +503,7 @@ def _accept_task_result(arguments: dict[str, Any], payload: dict[str, Any], *, m
             if not synced:
                 return _sync_failure_result(reused_result, "accept_task_result")
         return reused_result
-    changed = False
-    for project_task in project.get("tasks", []):
-        if project_task.get("task_id") == task_id:
-            project_task["status"] = node_status
-            changed = True
-            break
-    loop = project.get("loop") if isinstance(project.get("loop"), dict) else {}
-    loop_tasks = loop.get("tasks", []) if isinstance(loop.get("tasks"), list) else []
-    for project_task in loop_tasks:
-        if project_task.get("task_id") == task_id:
-            project_task["status"] = node_status
-            project["loop"] = loop
-            changed = True
-            break
-    if not changed:
-        raise ValueError("task not found in project plan")
+    apply_decision(project)
     # Accepting the result resolves ALL outstanding attention requests
     # on the task: the leader's decision closed the loop, so no room
     # ping on this task counts as an open loop anymore.  Resolve in place
@@ -485,24 +516,6 @@ def _accept_task_result(arguments: dict[str, Any], payload: dict[str, Any], *, m
             for item in attention:
                 if isinstance(item, dict) and not item.get("resolved"):
                     item["resolved"] = True
-    result_status = str(result_status_value or "SUCCESS")
-    parents = {node.get("parent_task_id") for node in project.get("tasks", []) if node.get("parent_task_id")}
-    execution_tasks = [node for node in project.get("tasks", []) if node.get("task_id") not in parents]
-    if node_status == "completed" and all(node.get("status") == "completed" for node in execution_tasks):
-        project["requester_report"] = {
-            "pending": True,
-            "reason": "task_result_accepted",
-            "task_id": task_id,
-            "result_status": result_status,
-            "summary": str(payload.get("summary") or ""),
-            "report_path": report_path,
-        }
-    else:
-        requester_report = project.get("requester_report") if isinstance(project.get("requester_report"), dict) else {}
-        if requester_report.get("task_id") == task_id:
-            requester_report["pending"] = False
-            requester_report["reason"] = f"task_result_{node_status}"
-            project["requester_report"] = requester_report
     try:
         _write_json(state_path, project)
     except OSError as exc:

@@ -5,6 +5,8 @@ delivery-only recovery never enters the model. No Matrix cursor is discarded.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 import hashlib
 import http.client
 import json
@@ -17,6 +19,24 @@ import urllib.parse
 import urllib.request
 
 import worker_activity
+
+
+_read_budget = ContextVar("recovery_read_budget", default=None)
+
+
+@contextmanager
+def recovery_read_budget(remaining):
+    """Scope nested controller reads to the current history preparation task."""
+    token = _read_budget.set(remaining)
+    try:
+        yield
+    finally:
+        _read_budget.reset(token)
+
+
+def recovery_read_timeout():
+    remaining = _read_budget.get()
+    return min(15, remaining()) if remaining is not None else 15
 
 
 class RecoveryConflict(ValueError):
@@ -63,8 +83,9 @@ class Recovery:
         request = urllib.request.Request(os.environ["AGENTTEAMS_CONTROLLER_URL"].rstrip("/") + "/api/v1/" + path,
             data=data, method=method, headers=headers)
         for attempt in range(2):
+            timeout = recovery_read_timeout() if method == "GET" else 15
             try:
-                with urllib.request.urlopen(request, timeout=15) as response:
+                with urllib.request.urlopen(request, timeout=timeout) as response:
                     payload = json.load(response)
                     return (payload, response.headers.get("ETag")) if response_etag else payload
             except urllib.error.HTTPError as error:
@@ -79,6 +100,8 @@ class Recovery:
                 raise RecoveryUnavailable(f"Task recovery request failed (HTTP {error.code}); read the current Task before retrying") from error
             except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as error:
                 if method == "GET" and attempt == 0:
+                    if recovery_read_timeout() <= 0.25:
+                        raise TimeoutError("Insufficient read budget for retry") from error
                     time.sleep(0.25)
                     continue
                 raise RecoveryUnavailable("Task recovery connection failed; read the current Task before retrying") from error

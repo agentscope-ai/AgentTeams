@@ -14,6 +14,7 @@ import tempfile
 import urllib.error
 from urllib.parse import quote, urlencode
 
+import task_recovery
 from runtime_control import GROUP_CONTROL_EVENT
 import worker_activity
 from task_recovery import MatrixBatchTooLarge, Recovery, RecoveryConflict, RecoveryUnavailable
@@ -249,6 +250,7 @@ class WorkerMatrix:
         keys = list(dict.fromkeys(keys))
         rows = {}
         for start in range(0, len(keys), 10):
+            task_recovery.recovery_read_timeout()
             batch = keys[start:start + 10]
             try:
                 page = self.recovery.request("GET", "runtime/matrix/events?" + urlencode({"key": batch}, doseq=True))
@@ -306,6 +308,7 @@ class WorkerMatrix:
         return self.load() if settled else snapshot
 
     def input(self, key):
+        task_recovery.recovery_read_timeout()
         try:
             return self.recovery.request("GET", "runtime/matrix/events/" + key)
         except RecoveryConflict as error:

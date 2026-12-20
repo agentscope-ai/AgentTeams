@@ -75,6 +75,7 @@ type HTTPServer struct {
 	entry              *http.Server
 	entryConfig        *entryTLS
 	coordination       *CoordinationHandler
+	archives           *TaskRoomArchiveHandler
 	coordinationCtx    context.Context
 	coordinationCancel context.CancelFunc
 }
@@ -142,6 +143,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("POST /api/v1/assistant/messages", mw.Authenticate(http.HandlerFunc(assistant.Send)))
 	mux.Handle("GET /api/v1/assistant/messages/{id}", mw.Authenticate(http.HandlerFunc(assistant.Receipt)))
 	archives := NewTaskRoomArchiveHandler(deps)
+	s.archives = archives
 	mux.Handle("POST /api/v1/projects/rooms/{roomId}/join-admin", mw.Authenticate(joinProjectAdmin(deps, archives)))
 	mux.Handle("GET /api/v1/task-rooms/archived", mw.Authenticate(http.HandlerFunc(archives.List)))
 	mux.Handle("GET /api/v1/task-rooms/{roomId}/archive", mw.Authenticate(http.HandlerFunc(archives.Status)))
@@ -700,6 +702,12 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	}
 
 	return s
+}
+
+// RunTaskRoomAutoArchive shares the manual handler's restore guard and audit client.
+func (s *HTTPServer) RunTaskRoomAutoArchive(ctx context.Context) error {
+	s.archives.runAutoArchive(ctx)
+	return nil
 }
 
 func (s *HTTPServer) Start() error {

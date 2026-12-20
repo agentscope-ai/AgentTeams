@@ -6,6 +6,28 @@ while messages, memberships and workspace artifacts remain available. Restore
 before continuing collaboration. Private chats, groups and Team rooms are not
 eligible.
 
+## Automatic archiving
+
+The elected Controller scans one minute after startup and waits 24 hours
+between scans. Set `AGENTTEAMS_TASK_ROOM_AUTO_ARCHIVE_DAYS` on the Controller
+or `controller.taskRoomAutoArchiveDays` in Helm. The default is 15 days.
+Use 1–365 whole days or 0 to disable the job. Invalid values disable the job
+and produce a log error. Manual archive and restore remain available.
+
+Only completed main tasks with matching task and team room metadata qualify.
+Active child tasks prevent archiving. The job reads Tuwunel admin history
+without joining the room. The last human or agent message, attachment,
+thinking block, tool call or result starts the inactivity window. Edits count.
+Encrypted messages count conservatively. Room renames, membership, presence,
+receipts, reactions and ordinary system notices do not reset the window.
+Legacy adapters can identify process notices with a thinking or tool prefix.
+If history contains no qualifying message, the job uses `completed_at`.
+Missing or incomplete evidence defers the room to another scan.
+
+Restoring a room grants a new inactivity window from the restore audit event.
+Automatic and manual archives use the same homeserver operation. Automatic
+archives record `task-room-auto-archive` as the actor and never delete files.
+
 ## Request flow and permissions
 
 Dashboard -> Dashboard API -> Controller -> Tuwunel.

@@ -49,6 +49,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	crclient "sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 )
 
@@ -845,7 +846,8 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		PluginDir:             a.cfg.PluginDir(),
 		SkillScanner:          a.skillScanner,
 	})
-	return nil
+	// The manager runs this job only on the elected controller replica.
+	return a.mgr.Add(manager.RunnableFunc(a.httpServer.RunTaskRoomAutoArchive))
 }
 
 // =========================================================================

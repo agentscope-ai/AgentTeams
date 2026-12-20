@@ -81,14 +81,21 @@ def _require_task_mutable(
     """
     terminal_status = _terminal_task_status(arguments, task, task_id)
     if terminal_status:
+        detail = (
+            f"{action} cannot update terminal task: {terminal_status} "
+            f"(task is in terminal state {terminal_status})"
+        )
+        if action == "request_attention" and terminal_status == "completed":
+            detail += (
+                "; for decisions that gate acceptance, request attention while "
+                "the task is submitted, before accept_task_result. A decision "
+                "arising after completion requires a separate project-level mechanism"
+            )
         _reject_task_transition(
             terminal_status,
             to_status or terminal_status,
             action,
-            (
-                f"{action} cannot update terminal task: {terminal_status} "
-                f"(task is in terminal state {terminal_status})"
-            ),
+            detail,
             arguments=arguments,
             task_id=task_id,
         )

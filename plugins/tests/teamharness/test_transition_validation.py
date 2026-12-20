@@ -323,6 +323,30 @@ def _single_mismatch_event(
     return json.loads(files[0].read_text(encoding="utf-8"))
 
 
+@pytest.mark.parametrize("status", ["completed", "cancelled"])
+def test_attention_on_terminal_task_reports_applicable_guidance(
+    server: Any, tmp_path: Path, monkeypatch: Any, status: str
+) -> None:
+    monkeypatch.setattr(server, "_filesync", FakeFilesync())
+    monkeypatch.setenv("AGENTTEAMS_AGENT_ROLE", "leader")
+    workspace = tmp_path / "agent"
+    task_id = "attention-terminal"
+    _write_task(workspace, task_id, {"task_id": task_id, "status": status, "project_id": ""})
+    args = _arguments(workspace, "request_attention", taskId=task_id, question="Choose?")
+
+    result = server._taskflow(args)
+
+    assert result["ok"] is False
+    assert result["error"] == "illegal_transition"
+    assert result["from"] == status
+    assert result["to"] == status
+    assert server._read_json(server._task_state_path(args, task_id))["status"] == status
+    if status == "completed":
+        assert "before accept_task_result" in result["detail"]
+    else:
+        assert "before accept_task_result" not in result["detail"]
+
+
 def test_ack_terminal_via_taskflow_is_structured(
     server: Any, tmp_path: Path, monkeypatch: Any
 ) -> None:

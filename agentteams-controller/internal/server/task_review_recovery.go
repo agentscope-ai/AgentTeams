@@ -21,8 +21,7 @@ func humanReviewState(task map[string]any) string {
 		(task["decision_class"] != "r1" && task["decisionClass"] != "r1") {
 		return ""
 	}
-	card := coordinationMap(coordinationMap(coordinationMap(task, "task_notifications"), "submitted"), "review_card")
-	if card["decision"] == "rejected" && card["submission_id"] == task["submission_id"] {
+	if submissionDecision(task) == "rejected" {
 		return "rejected"
 	}
 	encoded, _ := json.Marshal(task)
@@ -31,6 +30,28 @@ func humanReviewState(task map[string]any) string {
 		return "approved"
 	}
 	return "pending"
+}
+
+// The submission-bound attention record belongs to the node. Its decision
+// survives task completion, notification retries and chat history deletion.
+func submissionDecision(task map[string]any) string {
+	records, _ := task["attention"].([]any)
+	for _, item := range records {
+		rec, _ := item.(map[string]any)
+		if rec["kind"] == "approval" && rec["submissionId"] == task["submission_id"] && rec["resolved"] == true {
+			if decision := coordinationString(rec, "decision"); decision != "" {
+				return decision
+			}
+			// Read-only compatibility for decisions persisted by the earlier draft.
+			if rec["resolvedVia"] == "im_reply" {
+				card := coordinationMap(coordinationMap(coordinationMap(task, "task_notifications"), "submitted"), "review_card")
+				if card["submission_id"] == task["submission_id"] {
+					return coordinationString(card, "decision")
+				}
+			}
+		}
+	}
+	return ""
 }
 
 // A managed approval is bound to one immutable submission. Older records may
@@ -66,25 +87,33 @@ func ensureReviewRequest(task map[string]any) (map[string]any, error) {
 // Review intervention never changes a candidate or decides its business review.
 // The task CAS rotates the notification identity, leaving exhausted deliveries
 // intact. Retried requests cannot enqueue a second wake for the same round.
-func (h *ProjectHandler) ReviewIntervention(approve bool) http.HandlerFunc {
+func (h *ProjectHandler) ReviewIntervention(mode string) http.HandlerFunc {
+	human := mode == "approve" || mode == "review-decision"
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller := authpkg.CallerFromContext(r.Context())
-		if caller == nil || (approve && caller.Role != authpkg.RoleHuman && caller.Role != authpkg.RoleAdmin) ||
-			(!approve && caller.Role != authpkg.RoleTeamLeader) {
+		if caller == nil || (human && caller.Role != authpkg.RoleHuman && caller.Role != authpkg.RoleAdmin) ||
+			(!human && caller.Role != authpkg.RoleTeamLeader) {
 			writeError(w, 403, "human approval or owning Leader recovery required")
 			return
 		}
 		var input struct {
 			SubmissionID string `json:"submissionId"`
 			EventID      string `json:"eventId"`
+			RequestID    string `json:"requestId"`
+			Decision     string `json:"decision"`
 		}
 		id := r.PathValue("id")
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
 		dec.DisallowUnknownFields()
 		if !isSafeTaskID(id) || dec.Decode(&input) != nil || dec.Decode(new(any)) != io.EOF || input.SubmissionID == "" ||
-			(!approve && !isSafeTaskID(input.EventID)) || (approve && input.EventID != "") {
-			writeError(w, 400, "exact submission and, for recovery, failed review event required")
+			(mode == "recover-review" && !isSafeTaskID(input.EventID)) || (mode == "approve" && input.EventID != "") ||
+			(mode != "review-decision" && (input.RequestID != "" || input.Decision != "")) ||
+			(mode == "review-decision" && (input.RequestID == "" || input.EventID == "" || (input.Decision != "approved" && input.Decision != "rejected"))) {
+			writeError(w, 400, "invalid submission, decision or event binding")
 			return
+		}
+		if mode == "approve" {
+			input.Decision = "approved"
 		}
 		key, team, ok := h.resolveTaskMetaCommitKey(w, r, id)
 		if !ok {
@@ -120,7 +149,7 @@ func (h *ProjectHandler) ReviewIntervention(approve bool) http.HandlerFunc {
 				writeError(w, 409, "current active task membership required")
 				return
 			}
-			if !approve && !h.ownsMainTask(w, r, main) {
+			if !human && !h.ownsMainTask(w, r, main) {
 				return
 			}
 			notices := coordinationMap(task, "task_notifications")
@@ -131,31 +160,50 @@ func (h *ProjectHandler) ReviewIntervention(approve bool) http.HandlerFunc {
 				return
 			}
 			action := "recover_review"
-			if approve {
+			if human {
 				action = "approve_submission"
+				if input.Decision == "rejected" {
+					action = "decline_submission"
+				}
+				if mode == "review-decision" {
+					card := coordinationMap(notice, "review_card")
+					requester := coordinationString(coordinationMap(main, "task_origin"), "requester")
+					if card["request_id"] != input.RequestID || card["event_id"] != input.EventID ||
+						card["submission_id"] != input.SubmissionID || card["room_id"] != main["room_id"] ||
+						card["agent_id"] != main["assigned_to"] || card["requester"] != requester {
+						writeError(w, 409, "approval card has changed")
+						return
+					}
+					roster, err := h.coordination.memberTeam(ctx, coordinationString(card, "leader"), "team_leader", coordinationString(main, "team_id"))
+					if err != nil || caller.Username == "" || caller.MatrixUserID != requester || h.reviewRequester(ctx, roster, requester) != caller.Username {
+						writeError(w, 403, "only the current requester can decide this card")
+						return
+					}
+				}
 			}
 			round := canonicalNativeHash([]string{action, id, input.SubmissionID, input.EventID})
-			if approve {
-				if strings.TrimSpace(caller.Username) == "" || humanReviewState(task) == "" {
+			if human {
+				state := humanReviewState(task)
+				if strings.TrimSpace(caller.Username) == "" || state == "" {
 					writeError(w, 409, "human-gated successful submission required")
 					return
 				}
-				if humanReviewState(task) == "approved" {
+				if state == input.Decision {
 					h.writeReviewIntervention(w, r, key)
 					return
 				}
-				if humanReviewState(task) == "rejected" {
-					writeError(w, 409, "this submission was declined")
+				if state != "pending" {
+					writeError(w, 409, "this submission already has a different decision")
 					return
 				}
 				if !h.authorizeApprovalClose(w, ctx, caller, team, caller.Username, nil) {
 					return
 				}
-				if err := h.recordReviewDecision(ctx, task, caller.Username, caller.MatrixUserID, "task_api"); err != nil {
+				if err := h.recordReviewDecision(ctx, task, caller.Username, caller.MatrixUserID, input.Decision); err != nil {
 					writeError(w, 403, "independent approval of an open request required")
 					return
 				}
-				if humanReviewState(task) != "approved" {
+				if humanReviewState(task) != input.Decision {
 					writeError(w, 409, "approval could not be verified")
 					return
 				}

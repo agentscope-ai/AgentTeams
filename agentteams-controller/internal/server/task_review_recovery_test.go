@@ -83,7 +83,11 @@ func TestLeaderRecoversExhaustedReviewWithoutAcceptingOrRepeatingWork(t *testing
 		req := httptest.NewRequest("POST", "/", strings.NewReader(string(raw)))
 		req.SetPathValue("id", id)
 		w := httptest.NewRecorder()
-		h.ReviewIntervention(approval)(w, withCaller(req, caller))
+		mode := "recover-review"
+		if approval {
+			mode = "approve"
+		}
+		h.ReviewIntervention(mode)(w, withCaller(req, caller))
 		if w.Code != want {
 			t.Fatalf("want %d got %d %s", want, w.Code, w.Body.String())
 		}

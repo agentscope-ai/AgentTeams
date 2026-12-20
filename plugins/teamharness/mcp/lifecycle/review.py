@@ -110,8 +110,8 @@ def _has_approval_record(task: dict[str, Any], submitter_account: str = "") -> b
     'approval' that carries the trusted-authority marker: the
     server-written resolvedRole must be "human" (only the authorized
     close path writes it — a payload-supplied resolvedRole is never
-    copied), the close went through a human channel (im_reply /
-    im_command / dashboard — never tool or api), and the server-written
+    copied), the close went through a human channel or the Controller's
+    submission-bound task API, and the server-written
     decider (resolvedActor) carries an account that, when the
     submitter's account is known, differs from it: self-approval never
     counts. The role is read from the marker only — never inferred from
@@ -130,7 +130,10 @@ def _has_approval_record(task: dict[str, Any], submitter_account: str = "") -> b
     attention = task.get("attention")
     if not isinstance(attention, list):
         return False
-    for record in attention:
+    submission = task.get("submission_id")
+    bound = [record for record in attention if isinstance(record, dict)
+             and record.get("kind") == "approval" and submission and record.get("submissionId") == submission]
+    for record in bound or attention:
         if not isinstance(record, dict):
             continue
         if str(record.get("kind") or "") != "approval":
@@ -139,8 +142,23 @@ def _has_approval_record(task: dict[str, Any], submitter_account: str = "") -> b
             continue
         if record.get("resolvedRole") != "human":
             continue
-        if str(record.get("resolvedVia") or "") not in _HUMAN_RESOLVE_CHANNELS:
+        via = record.get("resolvedVia")
+        if record.get("submissionId") and not bound:
             continue
+        if record.get("decision") not in (None, "approved"):
+            continue
+        if via == "task_api":
+            if not bound or record.get("decision") != "approved":
+                continue
+        elif str(via or "") not in _HUMAN_RESOLVE_CHANNELS:
+            continue
+        elif bound and via == "im_reply" and not record.get("decision"):
+            # Older drafts recorded both decisions as resolved.
+            notices = task.get("task_notifications")
+            notice = notices.get("submitted") if isinstance(notices, dict) else None
+            card = notice.get("review_card") if isinstance(notice, dict) else None
+            if not isinstance(card, dict) or card.get("submission_id") != submission or card.get("decision") != "approved":
+                continue
         # The decider is the server-written marker only (#1467 round
         # 8): resolvedBy is display provenance and never decides — a
         # record without the server marker is not an approval (fail

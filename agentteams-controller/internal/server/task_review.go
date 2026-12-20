@@ -267,13 +267,6 @@ func taskReviewApproval(raw map[string]json.RawMessage, assigneeAliases []string
 	}
 	var submission string
 	_ = json.Unmarshal(raw["submission_id"], &submission)
-	var notices map[string]taskNotificationIntent
-	if data := raw["task_notifications"]; len(data) > 0 && json.Unmarshal(data, &notices) != nil {
-		return false
-	}
-	if c := notices["submitted"].ReviewCard; c != nil && c.Decision == "rejected" && c.Submission == submission {
-		return false
-	}
 	records, _ := attentionRecords(raw)
 	// Once a candidate has a dedicated approval request, a legacy approval
 	// from another round cannot satisfy it.
@@ -283,7 +276,21 @@ func taskReviewApproval(raw map[string]json.RawMessage, assigneeAliases []string
 		bound, _ := recordStringField(record, "submissionId")
 		if kind == "approval" && bound != "" && bound == submission {
 			hasRequest = true
-			break
+			decision, _ := recordStringField(record, "decision")
+			if decision != "" && decision != "approved" {
+				return false
+			}
+			// An earlier draft marked both IM outcomes resolved.
+			if via, _ := recordStringField(record, "resolvedVia"); decision == "" && via == "im_reply" {
+				var old map[string]any
+				if json.Unmarshal(raw["task_notifications"], &old) != nil {
+					return false
+				}
+				card := coordinationMap(coordinationMap(old, "submitted"), "review_card")
+				if card["submission_id"] != submission || card["decision"] != "approved" {
+					return false
+				}
+			}
 		}
 	}
 	assignees := assigneeAccounts(raw)

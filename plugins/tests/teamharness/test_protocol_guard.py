@@ -1544,6 +1544,22 @@ def test_r3_off_switch_worker_close_behaves_as_before(
     assert "decision_status" not in closed["task"]
 
 
+def test_node_approval_requires_current_submission_and_positive_decision() -> None:
+    has = server.review._has_approval_record
+    record = {"kind": "approval", "submissionId": "v2", "decision": "approved",
+              "resolved": True, "resolvedRole": "human", "resolvedActor": "human:alice", "resolvedVia": "task_api"}
+    task = {"submission_id": "v2", "attention": [record]}
+    assert has(task, "bob")
+    assert not has(task, "alice")
+    assert not has({**task, "submission_id": "v3"})
+    assert not has({"attention": [record]})
+    task["attention"].append({**record, "submissionId": "v1"})
+    task["attention"].append({k: v for k, v in {**record, "resolvedVia": "dashboard"}.items() if k != "submissionId"})
+    for choice in ("rejected", "pending", ""):
+        record["decision"] = choice
+        assert not has(task)
+
+
 def test_r3_record_counting_matrix() -> None:
     """The r1 gate's record counting, pinned at unit level: the
     trusted-authority marker (the server-written resolvedRole="human" —

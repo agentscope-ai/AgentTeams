@@ -1207,6 +1207,10 @@ func (h *ProjectHandler) checkAttention(
 			return false
 		}
 		kind, _ := recordStringField(cRec, "kind")
+		if kind == "approval" && cRec["submissionId"] != nil && (cRec["decision"] != nil || bRec["decision"] != nil) && !sameJSONValue(cRec["decision"], bRec["decision"]) {
+			writeError(w, 403, "submission decision is server-owned")
+			return false
+		}
 		if kind == "approval" && (cRec["submissionId"] != nil || bRec["submissionId"] != nil) && !sameJSONValue(cRec["submissionId"], bRec["submissionId"]) {
 			writeError(w, 403, "approval submission binding is immutable")
 			return false

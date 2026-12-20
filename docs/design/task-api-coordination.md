@@ -141,10 +141,24 @@ notifications, stale candidates and closed steps cannot be recovered this way.
 
 For `humanApproval: pending`, the Leader should show the candidate and ask
 for confirmation. After the review reply is delivered, the Controller posts a
-card in the task room for the registered requester. The Controller reads the
-structured reply from Matrix, verifies the sender, room, original card, Leader
-and submission, and wakes the Leader for the decision. Declining keeps dependent
-work stopped. The shared runtime reserves the `task-review-v1:` prefix so the
+card in the task room for the registered requester. The node stores the card request ID and Matrix
+event ID. Clients submit the choice directly to the authenticated Controller.
+
+```http
+POST /api/v1/tasks/{execution-id}/review-decision
+Content-Type: application/json
+
+{"submissionId":"<current submission>","requestId":"<card request_id>","eventId":"<card event_id>","decision":"approved"}
+```
+
+Use `approved` or `rejected`. The Controller checks the requester, active task,
+submission and card binding. It commits the decision to the node's matching
+`attention` record together with one Leader notification. A repeated decision
+is idempotent while under review. A conflicting decision or stale card returns
+409. Only Leader acceptance releases dependent work. Matrix displays the card
+and subsequent status. The Controller never polls room history for a decision.
+Clients without `reply_format: task_review` need an update to act on cards.
+The shared runtime reserves the `task-review-v1:` prefix so the
 decision cannot resolve a tool prompt.
 
 An authorized human or administrator can also approve the exact submission

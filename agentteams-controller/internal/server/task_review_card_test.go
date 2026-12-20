@@ -3,45 +3,13 @@ package server
 import (
 	"encoding/json"
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
+	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 )
-
-func TestReviewCardRequiresBoundAnswer(t *testing.T) {
-	card := taskReviewCard{EventID: "$card", RequestID: "review-1", Submission: "v1", Agent: "@leader:test", Requester: "@alice:test"}
-	a := map[string]any{"actor": card.Requester, "answer": "approved", "agent_id": card.Agent, "kind": "tool_approval", "confirmation_id": card.RequestID, "context_id": card.Submission}
-	e := reviewMatrixEvent{ID: "$tap", Sender: card.Requester, Type: "m.room.message", Content: map[string]any{"body": "确认，可以", "m.relates_to": map[string]any{"m.in_reply_to": map[string]any{"event_id": "$card"}}}}
-	if card.answer(e) != "" {
-		t.Fatal("plain reply authorized")
-	}
-	e.Content["com.agentteams.answer"] = a
-	if card.answer(e) != "approved" {
-		t.Fatal("valid iOS approval ignored")
-	}
-	for k, v := range a {
-		a[k] = "wrong"
-		if card.answer(e) != "" {
-			t.Fatalf("accepted different %s", k)
-		}
-		a[k] = v
-	}
-	e.Sender = "@other:test"
-	if card.answer(e) != "" {
-		t.Fatal("accepted other sender")
-	}
-	e.Sender = card.Requester
-	e.Content["m.relates_to"] = map[string]any{"rel_type": "m.reference", "event_id": "$old"}
-	if card.answer(e) != "" {
-		t.Fatal("accepted different card")
-	}
-	e.Content["m.relates_to"] = map[string]any{"rel_type": "m.reference", "event_id": "$card"}
-	if card.answer(e) != "approved" {
-		t.Fatal("valid reference ignored")
-	}
-}
 
 func TestReviewCardBackfillAndDecision(t *testing.T) {
 	for _, decision := range []string{"approved", "rejected"} {
@@ -91,16 +59,13 @@ func TestReviewCardBackfillAndDecision(t *testing.T) {
 			}
 			var mu sync.Mutex
 			var states []string
-			var events []reviewMatrixEvent
+			failReceipt := true
+
 			mx := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				mu.Lock()
 				defer mu.Unlock()
 				if r.Header.Get("Authorization") != "Bearer leader-token" {
 					t.Error("wrong Matrix identity")
-				}
-				if r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/messages") {
-					json.NewEncoder(w).Encode(map[string]any{"chunk": events})
-					return
 				}
 				var content map[string]any
 				if r.Method != "PUT" || json.NewDecoder(r.Body).Decode(&content) != nil {
@@ -109,10 +74,15 @@ func TestReviewCardBackfillAndDecision(t *testing.T) {
 					return
 				}
 				card := coordinationMap(content, "org.agentteams.approval")
-				if card["context_id"] != sub || card["reply_format"] != "com.agentteams.answer" || card["runtime"] != "task" {
+				if card["context_id"] != sub || card["reply_format"] != "task_review" || card["task_id"] != id || card["runtime"] != "task" {
 					t.Error("wrong card scope")
 				}
 				state := coordinationString(card, "status")
+				if state != "pending" && failReceipt {
+					failReceipt = false
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
 				states = append(states, state)
 				json.NewEncoder(w).Encode(map[string]any{"event_id": "$" + state})
 			}))
@@ -125,17 +95,46 @@ func TestReviewCardBackfillAndDecision(t *testing.T) {
 			if c == nil || c.EventID != "$pending" {
 				t.Fatalf("pending card missing: %+v room=%v recipient=%v", first, main["room_id"], d.Event.Recipient)
 			}
-			mu.Lock()
-			events = []reviewMatrixEvent{{ID: "$tap", Type: "m.room.message", Sender: "@alice:test", Content: map[string]any{
-				"m.relates_to":          map[string]any{"m.in_reply_to": map[string]any{"event_id": c.EventID}},
-				"com.agentteams.answer": map[string]any{"actor": "@alice:test", "agent_id": "@lead:test", "confirmation_id": c.RequestID, "context_id": sub, "kind": "tool_approval", "answer": decision},
-			}}}
-			mu.Unlock()
+			decide := func(user *authpkg.CallerIdentity, decision, requestID, eventID, submission string, want int) {
+				t.Helper()
+				data, _ := json.Marshal(map[string]string{"submissionId": submission, "decision": decision, "requestId": requestID, "eventId": eventID})
+				req := httptest.NewRequest("POST", "/", strings.NewReader(string(data)))
+				req.SetPathValue("id", id)
+				w := httptest.NewRecorder()
+				h.ReviewIntervention("review-decision")(w, withCaller(req, user))
+				if w.Code != want {
+					t.Fatalf("expected %d, got %d: %s", want, w.Code, w.Body.String())
+				}
+			}
+			alice := &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "alice", MatrixUserID: "@alice:test"}
+			decide(leader, decision, c.RequestID, c.EventID, sub, 403)
+			decide(&authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "bob"}, decision, c.RequestID, c.EventID, sub, 403)
+			decide(&authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "alice", MatrixUserID: "@other:test"}, decision, c.RequestID, c.EventID, sub, 403)
+			decide(alice, decision, "other", c.EventID, sub, 409)
+			decide(alice, decision, c.RequestID, "$other", sub, 409)
+			decide(alice, decision, c.RequestID, c.EventID, "old", 409)
+			decide(alice, "", c.RequestID, c.EventID, sub, 400)
+			decide(alice, decision, c.RequestID, c.EventID, sub, 202)
+			delivered := read().EventID
+			decide(alice, decision, c.RequestID, c.EventID, sub, 202)
+			opposite := map[string]string{"approved": "rejected", "rejected": "approved"}[decision]
+			decide(alice, opposite, c.RequestID, c.EventID, sub, 409)
+			node, _ := h.coordination.read(ctx, key)
+			delete(node, "task_notifications")
+			if humanReviewState(node) != decision {
+				t.Fatal("decision must survive missing notifications")
+			}
+			// Simulate a Matrix outage after the Controller has committed the decision.
+			h.recoverTaskNotifications(ctx)
+			afterFailure, _ := h.coordination.read(ctx, key)
+			if humanReviewState(afterFailure) != decision || read().ReviewCard.Receipt != "" {
+				t.Fatal("failed UI receipt altered the decision or stopped recovery")
+			}
 			for range 3 {
 				h.recoverTaskNotifications(ctx)
 			}
 			final := read()
-			if final.EventID == "" || final.EventID == first.EventID || final.ReviewCard.AnswerID != "$tap" || final.ReviewCard.Receipt != "$"+decision {
+			if final.EventID == "" || final.EventID == first.EventID || final.EventID != delivered || final.ReviewCard.EventID != c.EventID || final.ReviewCard.RequestID != c.RequestID || final.ReviewCard.Receipt != "$"+decision {
 				t.Fatalf("decision not resumed: %+v", final.ReviewCard)
 			}
 			task, _ := h.coordination.read(ctx, key)

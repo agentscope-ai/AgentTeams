@@ -8,8 +8,12 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
 )
@@ -95,11 +99,54 @@ func (a voiceNavigationAction) valid(hasCurrentTask bool) bool {
 	return false
 }
 
-func newVoiceNavigationHandler(gatewayURL, defaultModel, override string, gatewayKey func(context.Context, string) (string, error)) http.Handler {
-	model := strings.TrimSpace(override)
-	if model == "" {
-		model = strings.TrimSpace(defaultModel)
+const continuousPrompt = " Continuous voice mode: additionally classify a complete request addressed to the assistant as send, or when running as supplement (follow-up) or queue (new request). For unfinished phrases use hold, for filler or background conversation ignore, for sensitive, destructive, publishing, external communication, payments, approvals or uncertain intent confirm. For navigation use the navigation actions above. Never return rewritten content. Return only action for non-navigation."
+
+func continuousIntent(text string, running bool, a voiceNavigationAction) voiceNavigationAction {
+	if a.Target != "" || a.Scope != "" {
+		return voiceNavigationAction{Action: "confirm"}
 	}
+	switch a.Action {
+	case "hold", "ignore", "confirm":
+		return a
+	case "send", "queue", "supplement":
+		// ASR may insert spaces or punctuation between characters.
+		normalized := strings.Map(func(r rune) rune {
+			if unicode.IsSpace(r) || unicode.IsPunct(r) {
+				return -1
+			}
+			return unicode.ToLower(r)
+		}, text)
+		for _, word := range strings.Fields("停止 终止 終止 取消 撤销 撤銷 回滚 回滾 解散 刪除 刪掉 發給 發到 發送 發布 發佈 上傳 共享 轉發 轉賬 轉帳 授權 下單 購買 密碼 密鑰 stop cancel terminate revoke rollback 删除 删掉 清空 发给 发到 通知 发送 发布 上传 分享 转发 群发 邮件 付款 支付 转账 批准 同意 授权 部署 下单 购买 密码 密钥 delete destroy remove send publish share pay approve deploy email post upload") {
+			if strings.Contains(normalized, word) {
+				return voiceNavigationAction{Action: "confirm"}
+			}
+		}
+		if running && a.Action == "send" {
+			a.Action = "queue"
+		}
+		if !running && a.Action != "send" {
+			return voiceNavigationAction{Action: "confirm"}
+		}
+		return a
+	}
+	return voiceNavigationAction{Action: "confirm"}
+}
+
+func managerVoiceModel(reader client.Reader, namespace string) func(context.Context) string {
+	return func(ctx context.Context) string {
+		if reader != nil {
+			var m v1beta1.Manager
+			if reader.Get(ctx, client.ObjectKey{Name: "default", Namespace: namespace}, &m) == nil {
+				return strings.TrimSpace(m.Spec.Model)
+			}
+		}
+		return ""
+	}
+}
+
+func newVoiceNavigationHandler(gatewayURL, defaultModel, override string, gatewayKey func(context.Context, string) (string, error), current ...func(context.Context) string) http.Handler {
+	configured := strings.TrimSpace(override)
+
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if caller := auth.CallerFromContext(r.Context()); caller == nil || caller.MatrixUserID == "" {
@@ -107,6 +154,8 @@ func newVoiceNavigationHandler(gatewayURL, defaultModel, override string, gatewa
 			return
 		}
 		var input struct {
+			Mode           string `json:"mode,omitempty"`
+			Running        bool   `json:"running,omitempty"`
 			Text           string `json:"text"`
 			Page           string `json:"page"`
 			HasCurrentTask bool   `json:"hasCurrentTask"`
@@ -127,6 +176,26 @@ func newVoiceNavigationHandler(gatewayURL, defaultModel, override string, gatewa
 			httputil.WriteError(w, http.StatusBadRequest, "invalid navigation page")
 			return
 		}
+		prompt := voiceNavigationPrompt
+		switch input.Mode {
+		case "":
+		case "continuous":
+			if input.Page != "chat" {
+				httputil.WriteError(w, 400, "continuous mode requires chat")
+				return
+			}
+			prompt += continuousPrompt
+		default:
+			httputil.WriteError(w, 400, "invalid mode")
+			return
+		}
+		model := configured
+		if model == "" && len(current) > 0 {
+			model = current[0](r.Context())
+		}
+		if model == "" {
+			model = strings.TrimSpace(defaultModel)
+		}
 		if gatewayURL == "" || gatewayKey == nil || model == "" {
 			httputil.WriteError(w, http.StatusServiceUnavailable, "语音导航模型暂不可用")
 			return
@@ -145,7 +214,7 @@ func newVoiceNavigationHandler(gatewayURL, defaultModel, override string, gatewa
 		}
 		payload, _ := json.Marshal(map[string]any{
 			"model": model, "stream": false, budget: 512,
-			"messages": []map[string]string{{"role": "system", "content": voiceNavigationPrompt}, {"role": "user", "content": string(command)}},
+			"messages": []map[string]string{{"role": "system", "content": prompt}, {"role": "user", "content": string(command)}},
 		})
 		request, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(gatewayURL, "/")+"/v1/chat/completions", bytes.NewReader(payload))
 		if err != nil {
@@ -187,7 +256,12 @@ func newVoiceNavigationHandler(gatewayURL, defaultModel, override string, gatewa
 				action.Target = strings.TrimSpace(action.Target)
 				action.Scope = strings.TrimSpace(action.Scope)
 				missingRoom := action.Action == "open_room" && action.Target == "" && input.Page != "chat"
-				if !missingRoom && action.valid(input.HasCurrentTask) {
+				valid := action.valid(input.HasCurrentTask)
+				if input.Mode == "continuous" && !valid {
+					action = continuousIntent(input.Text, input.Running, action)
+					valid = true
+				}
+				if !missingRoom && valid {
 					w.Header().Set("Cache-Control", "no-store")
 					httputil.WriteJSON(w, http.StatusOK, action)
 					return

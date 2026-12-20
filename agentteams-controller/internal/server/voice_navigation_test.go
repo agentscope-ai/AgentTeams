@@ -66,3 +66,71 @@ func TestVoiceNavigation(t *testing.T) {
 		})
 	}
 }
+
+func TestVoiceNavigationContinuous(t *testing.T) {
+	for _, tt := range []struct {
+		text, action, want string
+		running            bool
+	}{
+		{"停 止当前执行", "send", "confirm", false},
+		{"終止執行", "supplement", "confirm", true},
+		{"發給同事", "queue", "confirm", true},
+		{"请删，除所有文件", "send", "confirm", false},
+		{"Cancel this job", "send", "confirm", false},
+		{"停止", "hold", "hold", true},
+		{"帮我查天气", "send", "send", false}, {"再加一项", "supplement", "supplement", true}, {"新问题", "send", "queue", true}, {"删除文件", "send", "confirm", false}, {"发给同事", "supplement", "confirm", true}, {"嗯", "ignore", "ignore", false}, {"我想", "hold", "hold", false}, {"未知", "malformed", "confirm", false},
+	} {
+		a := voiceNavigationAction{Action: tt.action}
+		if a.valid(false) || continuousIntent(tt.text, tt.running, a).Action != tt.want {
+			t.Errorf("unexpected result for %+v", tt)
+		}
+	}
+}
+
+func TestVoiceNavigationContinuousHTTP(t *testing.T) {
+	for _, tc := range []struct {
+		text, suggestion, expected string
+		running                    bool
+	}{
+		{"帮我查天气", "send", "send", false},
+		{"再加一项", "supplement", "supplement", true},
+		{"另一个问题", "send", "queue", true},
+		{"请把文件发给同事", "send", "confirm", false},
+		{"还没想清楚", "unknown", "confirm", true},
+		{"我想", "hold", "hold", false},
+		{"嗯", "ignore", "ignore", false},
+	} {
+		t.Run(tc.expected, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req struct {
+					Model    string
+					Messages []struct{ Content string }
+				}
+				var command struct {
+					Text, Mode string
+					Running    bool
+				}
+				if json.NewDecoder(r.Body).Decode(&req) != nil || req.Model != "current-manager" ||
+					len(req.Messages) != 2 || !strings.Contains(req.Messages[0].Content, continuousPrompt) ||
+					json.Unmarshal([]byte(req.Messages[1].Content), &command) != nil ||
+					command.Running != tc.running || command.Mode != "continuous" || command.Text != tc.text {
+					t.Error("wrong continuous navigation request or model")
+				}
+				fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, fmt.Sprintf(`{"action":%q}`, tc.suggestion))
+			}))
+			defer upstream.Close()
+			handler := newVoiceNavigationHandler(upstream.URL, "fallback", "",
+				func(context.Context, string) (string, error) { return "test", nil },
+				func(context.Context) string { return "current-manager" })
+			body := fmt.Sprintf(`{"text":%q,"page":"chat","mode":"continuous","running":%t}`, tc.text, tc.running)
+			r := httptest.NewRequest(http.MethodPost, "/api/v1/navigation/resolve", strings.NewReader(body))
+			r = r.WithContext(context.WithValue(r.Context(), auth.CallerKeyForTest(), &auth.CallerIdentity{MatrixUserID: "@test:matrix.local"}))
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, r)
+			var action voiceNavigationAction
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &action) != nil || action.Action != tc.expected {
+				t.Fatalf("unexpected response %d %s", w.Code, w.Body)
+			}
+		})
+	}
+}

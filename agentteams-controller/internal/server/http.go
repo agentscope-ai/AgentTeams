@@ -227,7 +227,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	if deps.Provisioner != nil {
 		managerProbe.key = deps.Provisioner.ManagerGatewayKey
 	}
-	mux.Handle("POST /api/v1/navigation/resolve", mw.Authenticate(newVoiceNavigationHandler(deps.GatewayURL, deps.DefaultModel, deps.VoiceNavigationModel, managerProbe.key)))
+	mux.Handle("POST /api/v1/navigation/resolve", mw.Authenticate(newVoiceNavigationHandler(deps.GatewayURL, deps.DefaultModel, deps.VoiceNavigationModel, managerProbe.key, managerVoiceModel(deps.Client, deps.Namespace))))
 	mux.Handle("POST /api/v1/managers/{name}/gateway-probe", mw.RequireAuthz(authpkg.ActionUpdate, "gateway", nil)(managerProbe))
 	workerHealth := &harnessHealth{client: deps.Client, namespace: deps.Namespace, store: deps.OSS}
 	managerHealth := &harnessHealth{client: deps.Client, namespace: deps.Namespace, store: deps.OSS, manager: true}

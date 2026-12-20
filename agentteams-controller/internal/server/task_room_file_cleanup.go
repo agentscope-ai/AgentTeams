@@ -15,10 +15,12 @@ import (
 var errActiveTaskRoom = errors.New("cancel or finish the task before permanently deleting its files")
 
 type roomCleanupTask struct {
-	ID     string `json:"task_id"`
-	MainID string `json:"main_task_id"`
-	Room   string `json:"room_id"`
-	Status string `json:"status"`
+	ID          string `json:"task_id"`
+	MainID      string `json:"main_task_id"`
+	Room        string `json:"room_id"`
+	Status      string `json:"status"`
+	Kind        string `json:"task_kind"`
+	CompletedAt string `json:"completed_at"`
 }
 
 // Resolve scopes from the task records' room bindings. Room metadata and caller
@@ -34,13 +36,40 @@ func taskRoomDirectories(ctx context.Context, store oss.StorageClient, room, tea
 	if team != "" {
 		root = "teams/" + team + "/" + root
 	}
+	records, err := readRoomTasks(ctx, store, root)
+	if err != nil {
+		return nil, err
+	}
+	mainTasks := make(map[string]bool)
+	for id, task := range records {
+		if strings.TrimPrefix(task.Room, "room:") == room {
+			mainTasks[id] = true
+		}
+	}
+	dirs := make([]string, 0, len(mainTasks))
+	for id, task := range records {
+		if !mainTasks[id] && !mainTasks[task.MainID] {
+			continue
+		}
+		if id != task.ID {
+			return nil, errors.New("task room binding does not match its storage directory")
+		}
+		if !taskStatusIsTerminal(task.Status) {
+			return nil, errActiveTaskRoom
+		}
+		dirs = append(dirs, root+id+"/")
+	}
+	sort.Strings(dirs)
+	return dirs, nil
+}
+
+func readRoomTasks(ctx context.Context, store oss.StorageClient, root string) (map[string]roomCleanupTask, error) {
 	entries, err := store.ListObjects(ctx, root)
 	if err != nil {
 		return nil, err
 	}
 	records := make(map[string]roomCleanupTask)
 	seen := make(map[string]bool)
-	mainTasks := make(map[string]bool)
 	for _, entry := range entries {
 		id, _, dir := strings.Cut(entry, "/")
 		if !dir || !isSafeTaskID(id) || seen[id] {
@@ -58,29 +87,9 @@ func taskRoomDirectories(ctx context.Context, store oss.StorageClient, room, tea
 		if err := json.Unmarshal(body, &task); err != nil {
 			return nil, fmt.Errorf("read task binding: %w", err)
 		}
-		if strings.TrimPrefix(task.Room, "room:") == room {
-			if task.ID != id {
-				return nil, errors.New("task room binding does not match its storage directory")
-			}
-			mainTasks[id] = true
-		}
 		records[id] = task
 	}
-	dirs := make([]string, 0, len(mainTasks))
-	for id, task := range records {
-		if !mainTasks[id] && !mainTasks[task.MainID] {
-			continue
-		}
-		if id != task.ID {
-			return nil, errors.New("task room binding does not match its storage directory")
-		}
-		if !taskStatusIsTerminal(task.Status) {
-			return nil, errActiveTaskRoom
-		}
-		dirs = append(dirs, root+id+"/")
-	}
-	sort.Strings(dirs)
-	return dirs, nil
+	return records, nil
 }
 
 // Keep every task binding until the payload sweeps have succeeded. If a sweep

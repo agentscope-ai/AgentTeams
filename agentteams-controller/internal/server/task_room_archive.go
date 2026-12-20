@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
@@ -27,10 +28,13 @@ type TaskRoomArchiveHandler struct {
 	adminToken func(context.Context) (string, error)
 	actorToken func(context.Context, *http.Request, *authpkg.CallerIdentity) (string, error)
 	audit      *audit.Client
+	restoreMu  sync.Mutex
+	restores   map[string]time.Time
 }
 
 func NewTaskRoomArchiveHandler(deps ServerDeps) *TaskRoomArchiveHandler {
 	h := &TaskRoomArchiveHandler{deps: deps, http: &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, audit: audit.NewClient(deps.OSS)}
+	h.restores = make(map[string]time.Time)
 	h.adminToken = func(ctx context.Context) (string, error) {
 		provider, ok := deps.MatrixClient.(interface {
 			ControllerAdminToken(context.Context) (string, error)
@@ -240,18 +244,31 @@ func (h *TaskRoomArchiveHandler) Mutate(action string) http.HandlerFunc {
 				return
 			}
 		}
-		status, body, err := h.request(r.Context(), token, http.MethodPost, taskRoomPath(r.PathValue("roomId"), action))
+		if action == "unarchive" {
+			h.restoreMu.Lock()
+			defer h.restoreMu.Unlock()
+		}
+		caller := authpkg.CallerFromContext(r.Context())
+		team, _ := state.Meta["teamName"].(string)
+		status, body, err := h.changeRoom(r.Context(), token, action, audit.Event{Who: caller.Username, Role: caller.Role, Target: r.PathValue("roomId"), TargetTeam: team})
 		if err != nil {
 			httputil.WriteError(w, 502, "Matrix request failed")
 			return
 		}
-		if status >= 200 && status < 300 {
-			caller := authpkg.CallerFromContext(r.Context())
-			team, _ := state.Meta["teamName"].(string)
-			h.audit.Record(r.Context(), audit.Event{Who: caller.Username, Role: caller.Role, Target: r.PathValue("roomId"), TargetTeam: team, Action: "task_room_" + action})
+		if action == "unarchive" && status >= 200 && status < 300 {
+			h.restores[r.PathValue("roomId")] = time.Now()
 		}
 		writeTaskRoomResponse(w, status, body)
 	}
+}
+
+func (h *TaskRoomArchiveHandler) changeRoom(ctx context.Context, token, action string, event audit.Event) (int, []byte, error) {
+	status, body, err := h.request(ctx, token, http.MethodPost, taskRoomPath(event.Target, action))
+	if err == nil && status >= 200 && status < 300 {
+		event.Action = "task_room_" + action
+		h.audit.Record(ctx, event)
+	}
+	return status, body, err
 }
 
 func (h *TaskRoomArchiveHandler) List(w http.ResponseWriter, r *http.Request) {

@@ -220,6 +220,7 @@ unifiedEntry:
 
 # ── Controller (CRD reconciler + worker lifecycle + gateway + credentials) ─
 controller:
+  taskRoomAutoArchiveDays: 15  # 0 disables automatic archiving
   replicaCount: 1               # increase for HA with leader election
   image:
     repository: higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-controller

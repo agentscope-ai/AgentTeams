@@ -303,6 +303,19 @@ temporary paths, storage credentials or guessed object keys. The report preview
 loads this authorized image directly; only publish the report itself as output
 when the user does not want separate screenshot cards.
 
+## Recover a stalled review as Leader
+
+Use `get` on the execution. If `notifications.submitted.status` is `failed`,
+use `recover_review` once with its `taskId`, current `submissionId` and
+`notifications.submitted.eventId` as `eventId`. This queues another review
+of the original files. Leave the Worker and its submission intact.
+
+When `humanApproval` is `pending`, show the candidate, ask the Human for
+confirmation and wait. The system posts the approval card to the Task room after your review reply.
+Direct the requester to this card. Do not ask them to run a CLI command.
+A chat reply alone cannot satisfy this gate. Review the approved candidate
+before accepting it. You can reject a defective result with corrections.
+
 ## Force completion as Leader
 
 You can call `force_finish` with your assigned main `taskId`, `report` and `reason` in any

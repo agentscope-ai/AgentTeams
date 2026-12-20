@@ -152,7 +152,7 @@ func (h *ProjectHandler) taskBeginInputs(r *http.Request, key string, task map[s
 	}
 	if previous := coordinationString(task, "revision_of"); previous != "" {
 		attempt, exists := main.Attempts[previous]
-		if !isSafeTaskID(previous) || previous == node.TaskID || node.RevisionOf != previous || !exists || attempt.TaskID != previous || (attempt.Status != "revision" && attempt.Status != "blocked") || attempt.SubmissionID == "" || attempt.ReviewID == "" {
+		if !isSafeTaskID(previous) || previous == node.TaskID || node.RevisionOf != previous || !exists || attempt.TaskID != previous || (attempt.Status != "revision" && attempt.Status != "blocked") || attempt.ReviewID == "" {
 			return nil, nil, errors.New("revision base does not match the main task's rejected attempt")
 		}
 		body, err := h.oss.GetObject(r.Context(), path.Join(path.Dir(path.Dir(key)), previous, "meta.json"))
@@ -160,13 +160,21 @@ func (h *ProjectHandler) taskBeginInputs(r *http.Request, key string, task map[s
 		if err != nil || json.Unmarshal(body, &base) != nil || coordinationString(base, "task_id") != previous || coordinationString(base, "task_kind") != "execution" || coordinationString(base, "main_task_id") != mainID || coordinationString(base, "project_id") != coordinationString(task, "project_id") || coordinationString(base, "status") != attempt.Status {
 			return nil, nil, errors.New("rejected revision base unavailable in this task scope")
 		}
-		var review taskReview
-		encoded, _ := json.Marshal(base["task_review"])
-		candidate := publicTaskCandidate(base)
-		if json.Unmarshal(encoded, &review) != nil || review.ID != attempt.ReviewID || review.Accepted || review.Status != attempt.Status || review.ReplacementSpec == "" || review.SubmissionID != attempt.SubmissionID || candidate == nil || candidate.ID != review.SubmissionID {
-			return nil, nil, errors.New("rejected revision candidate or review identity changed")
+		// Structural amendments retire unfinished assignments without a submission.
+		// Authenticate the amendment and its assignee; there is no candidate to import.
+		if attempt.SubmissionID == "" {
+			if !matchesAmendedAssignment(base, task, main.RoomID, *node, attempt) {
+				return nil, nil, errors.New("assignment does not match the archived structural amendment")
+			}
+		} else {
+			var review taskReview
+			encoded, _ := json.Marshal(base["task_review"])
+			candidate := publicTaskCandidate(base)
+			if json.Unmarshal(encoded, &review) != nil || review.ID != attempt.ReviewID || review.Accepted || review.Status != attempt.Status || review.ReplacementSpec == "" || review.SubmissionID != attempt.SubmissionID || candidate == nil || candidate.ID != review.SubmissionID {
+				return nil, nil, errors.New("rejected revision candidate or review identity changed")
+			}
+			inputs = append(inputs, taskInputContext{TaskID: previous, SubmissionID: candidate.ID, Summary: candidate.Summary, Purpose: "revisionBase", Review: &review, ReadOnly: true, Files: candidate.Artifacts})
 		}
-		inputs = append(inputs, taskInputContext{TaskID: previous, SubmissionID: candidate.ID, Summary: candidate.Summary, Purpose: "revisionBase", Review: &review, ReadOnly: true, Files: candidate.Artifacts})
 	}
 	if spec != nil && main.RoomID != "" && main.RoomID == coordinationString(task, "room_id") {
 		caller := authpkg.CallerFromContext(r.Context())
@@ -380,4 +388,29 @@ func (h *ProjectHandler) taskExecutionAdmissionFailure(ctx context.Context, key 
 	}
 
 	return 0, ""
+}
+
+// A structural amendment has no rejected candidate. Bind each child to the
+// archived decision and the same node identity used to build the replacement DAG.
+func matchesAmendedAssignment(base, task map[string]any, room string, node projectTaskMeta, attempt taskBeginAttempt) bool {
+	if room == "" || base["room_id"] != room || task["room_id"] != room ||
+		coordinationString(task, "team_id") == "" || base["team_id"] != task["team_id"] ||
+		attempt.Status != "revision" || base["task_review"] != nil || base["task_submission"] != nil ||
+		coordinationString(base, "submission_id") != "" || attempt.AssignedTo == "" || base["assigned_to"] != attempt.AssignedTo ||
+		node.StepID != coordinationString(task, "step_id") {
+		return false
+	}
+	var change taskReview
+	encoded, _ := json.Marshal(base["task_revision"])
+	if json.Unmarshal(encoded, &change) != nil || change.Accepted || change.Status != "revision" || change.ID != attempt.ReviewID ||
+		change.SubmissionID != "" || change.ReplacementSpec == "" || len(change.ID) < 8 || !strings.HasPrefix(change.Actor, "leader:") {
+		return false
+	}
+	for i, correction := range change.ReplacementNodes {
+		if node.StepID == "revision-"+change.ID[:8]+"-"+correction.ID && correction.AssignedTo == node.AssignedTo &&
+			node.TaskID == replacementNodeID(base, change, i, correction.ID) {
+			return true
+		}
+	}
+	return false
 }

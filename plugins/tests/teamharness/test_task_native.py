@@ -844,3 +844,18 @@ def test_room_leader_can_resume_only_missing_initial_plan(bridge, change):
     payload["context"]["role"] = "worker"
     with pytest.raises(ValueError):
         bridge.invoke(payload, call=lambda _: pytest.fail("worker cannot plan"))
+
+
+def test_leader_can_intervene_from_follow_up_without_a_prepared_review(bridge):
+    calls = []
+    args = {'action': 'recover_review', 'taskId': 't1', 'submissionId': 'current', 'eventId': 'failed'}
+    result = {'status': 'submitted', 'notification': {'status': 'queued', 'eventId': 'new'}}
+    response = bridge.invoke({'operation': 'task', 'arguments': args, 'context': {'role': 'leader'}},
+                             call=lambda bound: calls.append(bound) or result)
+    assert calls == [args]
+    assert response['result'] == result and not response['phaseComplete']
+    for action in ('approve', 'recover_review'):
+        with pytest.raises(ValueError, match='unavailable'):
+            bridge.invoke({'operation': 'task', 'arguments': {**args, 'action': action},
+                           'context': {'role': 'leader' if action == 'approve' else 'worker'}},
+                          call=lambda _: pytest.fail('unauthorized intervention'))

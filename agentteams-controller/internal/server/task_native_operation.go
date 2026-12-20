@@ -191,11 +191,26 @@ func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Req
 		}
 		if input.Mode == "begin" && scope.Action == "accept" && caller.Role == authpkg.RoleTeamLeader &&
 			task.Kind == "execution" && task.Status == "submitted" &&
-			scope.SubmissionID != "" && scope.SubmissionID == task.SubmissionID &&
-			task.ResultStatus != "" && !taskReviewCanAcceptResult(task.ResultStatus) {
-			httputil.WriteJSON(w, http.StatusConflict, map[string]any{"ok": false, "effect": "none",
-				"error": "invalid_task_target", "message": "This candidate requires rejection or revision. Accept requires a successful result."})
-			return "", scope, false
+			scope.SubmissionID != "" && scope.SubmissionID == task.SubmissionID {
+			if task.ResultStatus != "" && !taskReviewCanAcceptResult(task.ResultStatus) {
+				httputil.WriteJSON(w, http.StatusConflict, map[string]any{"ok": false, "effect": "none",
+					"error": "invalid_task_target", "message": "This candidate requires rejection or revision. Accept requires a successful result."})
+				return "", scope, false
+			}
+			var record map[string]any
+			if json.Unmarshal(raw, &record) != nil {
+				writeError(w, 503, "task unavailable")
+				return "", scope, false
+			}
+			if humanReviewState(record) == "rejected" {
+				httputil.WriteJSON(w, 409, map[string]any{"ok": false, "effect": "none", "error": "invalid_task_target", "humanApproval": "rejected", "message": "The Human declined this submission. Do not accept it."})
+				return "", scope, false
+			}
+			if humanReviewState(record) == "pending" {
+				httputil.WriteJSON(w, 409, map[string]any{"ok": false, "effect": "none", "error": "invalid_task_target", "humanApproval": "pending",
+					"message": "Human approval is pending for this submission. Present the preview and ask for approval. Do not retry accept until approved. You may reject with corrections."})
+				return "", scope, false
+			}
 		}
 		if input.Mode == "begin" && scope.Action == "amend" {
 			var amendment taskAmendRequest
@@ -416,6 +431,35 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 				authoritativeTask.ResultStatus != "" && !taskReviewCanAcceptResult(authoritativeTask.ResultStatus) &&
 				(input.Mode == "admit" && scope.Action == "get" ||
 					input.Mode == "begin" && scope.Action == "reject" && scope.SubmissionID == saved.SubmissionID)
+			// Older clients attempted acceptance before approval. The candidate
+			// is still submitted and has no committed decision. The final review
+			// CAS checks both the current submission and actual human approval.
+			retryGatedReview := saved.State == "unknown" && saved.Action == "accept" && saved.TaskKey == scope.TaskKey && saved.TaskID == scope.TaskID &&
+				saved.Generation == scope.Generation && saved.SubmissionID != "" && saved.SubmissionID == authoritativeTask.SubmissionID &&
+				authoritativeTask.Kind == "execution" && authoritativeTask.Status == "submitted" && authoritativeTask.Review == nil &&
+				authoritativeTask.HumanApproval != "" && authpkg.CallerFromContext(r.Context()).Role == authpkg.RoleTeamLeader &&
+				(input.Mode == "admit" && scope.Action == "get" || input.Mode == "begin" && scope.SubmissionID == saved.SubmissionID &&
+					(scope.Action == "reject" || scope.Action == "accept" && authoritativeTask.HumanApproval == "approved"))
+			// Begin only prepares read-only inputs. Never replay a submit or an
+			// operation with an unresolved side effect to restart preparation.
+			retryBegin := saved.State == "unknown" && saved.Action == "begin" && input.Mode == "begin" && scope.Action == "begin" &&
+				saved.TaskKey == scope.TaskKey && saved.TaskID == scope.TaskID && saved.Generation > 0 && saved.Generation <= scope.Generation &&
+				authoritativeTask.Kind == "execution" && authoritativeTask.Status == "assigned" && authoritativeTask.AssignmentID != "" &&
+				authoritativeTask.SubmissionID == "" && saved.Intent == canonicalNativeHash([]any{input.Arguments, input.ContentFingerprints, saved.Generation})
+			if retryBegin {
+				raw, err := h.oss.GetObject(r.Context(), scope.TaskKey)
+				var task map[string]json.RawMessage
+				if err != nil || json.Unmarshal(raw, &task) != nil {
+					writeError(w, 503, "task unavailable")
+					return
+				}
+				execution, ok := h.ownedTaskExecution(w, r, task, false)
+				if !ok {
+					return
+				}
+				status, _ := recordStringField(task, "status")
+				retryBegin = status == "assigned" && execution.Generation == scope.Generation && !unresolvedOperation(execution.Checkpoint) && (execution.Checkpoint == nil || execution.Checkpoint.Result == nil)
+			}
 			sameGenerationSubmission := saved.Generation == scope.Generation &&
 				(input.Mode == "admit" && scope.Action == "get" ||
 					input.Mode == "begin" && (scope.Action == "begin" || scope.Action == "submit"))
@@ -445,7 +489,7 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 					return
 				}
 			}
-			if !retryForceFinish && !retryPlan && !rejectedAmend && !rejectedAccept && !retrySubmit {
+			if !retryForceFinish && !retryPlan && !rejectedAmend && !rejectedAccept && !retryGatedReview && !retryBegin && !retrySubmit {
 				httputil.WriteJSON(w, 200, map[string]any{"mode": "verify", "operationId": saved.ID, "authority": authority})
 				return
 			}

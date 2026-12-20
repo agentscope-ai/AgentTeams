@@ -107,3 +107,44 @@ func TestTaskRejectCommandSendsCorrectionGraph(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestTaskReviewInterventionsSendExactIdentities(t *testing.T) {
+	for _, action := range []string{"recover-review", "approve"} {
+		t.Run(action, func(t *testing.T) {
+			args := []string{"task", action, "t1", "--team", "alpha", "--submission", "candidate-1"}
+			wantEvent := ""
+			if action == "recover-review" {
+				wantEvent = "failed-1"
+				args = append(args, "--event", wantEvent)
+			}
+			calls := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				var body map[string]string
+				if r.Method != http.MethodPost || r.URL.Path != "/api/v1/tasks/t1/"+action || r.URL.Query().Get("team") != "alpha" ||
+					json.NewDecoder(r.Body).Decode(&body) != nil || body["submissionId"] != "candidate-1" || body["eventId"] != wantEvent ||
+					(action == "approve" && len(body) != 1) {
+					t.Errorf("unexpected request %s %s %+v", r.Method, r.URL, body)
+				}
+				w.WriteHeader(http.StatusAccepted)
+				_, _ = w.Write([]byte(`{"notification":{"status":"queued","eventId":"new-1"}}`))
+			}))
+			defer server.Close()
+			t.Setenv("AGENTTEAMS_CONTROLLER_URL", server.URL)
+			t.Setenv("AGENTTEAMS_AUTH_TOKEN", "fixture")
+			run := func(args []string) error {
+				cmd := newRootCommand("agt")
+				cmd.SetOut(&bytes.Buffer{})
+				cmd.SetErr(&bytes.Buffer{})
+				cmd.SetArgs(args)
+				return cmd.Execute()
+			}
+			if err := run(args[:len(args)-2]); err == nil || calls != 0 {
+				t.Fatal("missing identity sent to controller")
+			}
+			if err := run(args); err != nil || calls != 1 {
+				t.Fatalf("expected one intervention, calls=%d err=%v", calls, err)
+			}
+		})
+	}
+}

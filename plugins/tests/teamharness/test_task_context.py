@@ -178,3 +178,15 @@ def test_assignment_guides_a_single_natural_handoff_without_sending_an_extra_mes
     assert context.model_context(prepared["context"])["nextTaskTitles"] == ["反方结辩"]
     assert "handoff" in prepared["fact"] and "nextTaskTitles" in prepared["fact"]
     assert "one natural sentence" in prepared["fact"]
+
+
+def test_review_waits_for_approval_without_changing_candidate_identity():
+    event = {"task_id": "step", "main_task_id": "main", "submission_id": "candidate"}
+    task = {"id": "step", "mainTaskId": "main", "status": "submitted", "submissionId": "candidate",
+            "humanApproval": "pending",
+            "candidate": {"id": "candidate", "artifacts": [], "reportFile": {"artifactId": "report"}}}
+    prepared = context.prepare("task_submitted", event, {"task": task})
+    assert prepared["review"] == ("step", "candidate")
+    assert "ask the Human" in prepared["fact"]
+    task["humanApproval"] = "approved"
+    assert "Review this exact candidate" in context.prepare("task_submitted", event, {"task": task})["fact"]

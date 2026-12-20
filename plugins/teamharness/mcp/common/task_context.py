@@ -101,6 +101,14 @@ def prepare(kind, event, result):
                 or candidate.get("id") != submission or not isinstance(candidate.get("artifacts"), list)
                 or not isinstance(candidate.get("reportFile"), dict) or not candidate["reportFile"].get("artifactId")):
             raise ValueError("task candidate does not match this review")
+        if task.get("humanApproval") == "rejected":
+            return {"fact": "The Human declined this candidate. Keep downstream work stopped. Ask for corrections if needed. Do not accept or force finish.",
+                    "context": task, "review": (task_id, submission)}
+        if task.get("humanApproval") == "pending":
+            return {"fact": "Inspect this exact submission. Present its deliverables briefly and ask the Human to approve this candidate. "
+                    "The system sends an approval card in the Task room. Do not ask the Human to run a command. Leave the review open while waiting. Do not accept, force finish, poll or repeat the submission. "
+                    "Only reject with concrete corrections if the evidence is defective. A chat reply alone does not grant approval.",
+                    "context": task, "review": (task_id, submission)}
         return {"fact": f"Review this exact candidate against its task spec. REVISION_NEEDED means the reviewed deliverable needs correction even when the Reviewer correctly found the defect: do not accept it as pipeline success. Use reject with correction requirements and, when needed, Developer fix then independent Reviewer recheck. Replacement entry dependsOn is [], inherited upstream inputs are automatic; dependencies may name only other replacementNodes IDs. This is a public snapshot, not a completed business review. Your review is inspection of the published evidence, not another test execution. Read missing report or artifact evidence once. For accept or reject, set taskId to {task_id} and give a concrete note. Omit submissionId in the native tool to use the prepared candidate. Recorded test results belong to the Worker; do not claim you ran them. Accepting this step releases its dependencies, not final acceptance of the whole request: do not wait for downstream QA that depends on this step. This is a decision-only phase: only common Task operations are available. Do not download files to assemble a test environment, repeat unchanged reads, execute or edit outputs, or seek batch execution, subagents or another workflow. If required proof is missing or inconsistent, reject with explicit replacementSpec instead of trying to execute checks yourself. For failed independent review, also provide replacementNodes containing Developer correction then independent Reviewer recheck; the task system dispatches the correction and dependencies.",
                 "context": task, "review": (task_id, submission)}
     if kind == "main_task_ready":

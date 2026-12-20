@@ -52,6 +52,12 @@ def _submission_project_current(
     project, error = _remote_meta_snapshot(arguments, f"shared/projects/{project_id}/meta.json")
     if error is not None or not project:
         return False
+    if _project_task_cancelled(project, task_id):
+        _reject_project_cancellation(arguments, project_id, task_id, project)
+    return True
+
+
+def _project_task_cancelled(project: dict[str, Any], task_id: str) -> bool:
     loop = project.get("loop") if isinstance(project.get("loop"), dict) else {}
     for nodes in (project.get("tasks"), loop.get("tasks")):
         for node in nodes if isinstance(nodes, list) else []:
@@ -60,16 +66,21 @@ def _submission_project_current(
                 and node.get("task_id") == task_id
                 and node.get("status") == "cancelled"
             ):
-                _reject_project_cancellation(arguments, project_id, task_id, project)
-    return True
+                return True
+    return False
 
 
 def _reject_project_cancellation(
     arguments: dict[str, Any], project_id: str, task_id: str, project: dict[str, Any],
+    *, accepting: bool = False,
 ) -> None:
     _write_json(_project_state_path(arguments, project_id), project)
     _write_project_plan(_project_dir(arguments, project_id), project)
     current, _ = _remote_meta_snapshot(arguments, f"shared/tasks/{task_id}/meta.json")
+    if accepting:
+        if current:
+            _write_json(_task_state_path(arguments, task_id), current)
+        raise ValueError("task result already decided as cancelled")
     _reject_cancelled_submission(arguments, task_id, current)
 
 
@@ -1014,6 +1025,8 @@ def _sync_project(
     project_id: str,
     *,
     authored_status: str | None = None,
+    accepting_task_id: str | None = None,
+    rebase_acceptance: Callable[[dict[str, Any]], None] | None = None,
     task_update: tuple[str, dict[str, Any]] | None = None,
     assignment_base: dict[str, Any] | None = None,
     assignment_receipt: dict[str, Any] | None = None,
@@ -1087,6 +1100,10 @@ def _sync_project(
     state_path = _project_state_path(arguments, project_id)
     has_local_meta = state_path.is_file()
 
+    def check_acceptance(project: dict[str, Any] | None) -> None:
+        if accepting_task_id and project and _project_task_cancelled(project, accepting_task_id):
+            _reject_project_cancellation(arguments, project_id, accepting_task_id, project, accepting=True)
+
     for attempt in range(1, _SYNC_PROJECT_MAX_ATTEMPTS + 1):
         if attempt > 1:
             time.sleep(_SYNC_PROJECT_RETRY_BACKOFFS[attempt - 2])
@@ -1119,7 +1136,16 @@ def _sync_project(
                 first_push = dict(arguments)
                 first_push.update({"action": "push", "path": dir_path})
                 return bool(_filesync(first_push).get("ok"))
-            local = _read_json(state_path)
+            # CancelTask commits the plan first. Check the exact version we
+            # are about to write, including every retry after a conflict.
+            check_acceptance(snapshot)
+            if rebase_acceptance is not None:
+                # Acceptance owns one decision. Keep peer cancellations, audit
+                # records and the rest of the plan from this exact ETag.
+                local = copy.deepcopy(snapshot)
+                rebase_acceptance(local)
+            else:
+                local = _read_json(state_path)
             if task_update is not None:
                 # A task write owns only this node's delta, not the cached
                 # plan or peer progress. Rebase on EACH versioned snapshot,
@@ -1174,7 +1200,7 @@ def _sync_project(
                     return False  # A replan removed this node; do not resurrect it.
             merged = _merge_project_pause_state(local, snapshot, authored_status=authored_status)
             _write_json(state_path, merged)
-            if task_update is not None:
+            if task_update is not None or rebase_acceptance is not None:
                 _write_project_plan(_project_dir(arguments, project_id), merged)
         dir_args = dict(arguments)
         dir_args.update({
@@ -1198,6 +1224,7 @@ def _sync_project(
             return False
         expected = _project_pause_state(merged)
         verified, _verify_error = _remote_meta_snapshot(arguments, meta_path)
+        check_acceptance(verified)
         if _pause_state_missing(expected, verified):
             continue
         if not any(expected.values()):
@@ -1209,8 +1236,11 @@ def _sync_project(
             if verified_etag != commit.get("etag"):
                 continue
         return True
+    # The last project conflict has no next rebase to see cancellation.
+    if accepting_task_id:
+        latest, _ = _remote_meta_snapshot(arguments, meta_path)
+        check_acceptance(latest)
     if task_update is not None and task_update[1].get("status") == "submitted":
-        # The last project conflict has no next rebase to see cancellation.
         _submission_project_current(arguments, task_update[0], project_id)
     return False
 

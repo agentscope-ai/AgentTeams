@@ -7,7 +7,7 @@ request and report in its current conversation without inventing task state.
 ## Common Task Lifecycle
 
 For a verified `task/v1` assignment or a framework-prepared public `begin`
-receipt, use `task-management`. Execute from the prepared spec and actual
+receipt, use `teamharness-task-management`. Execute from the prepared spec and actual
 input/output/scratch paths, then use the common `task` tool action `submit`
 with output-relative files. The task system sends your result to the Leader.
 For text-only work, put the result in `summary` and pass `files: []`. A room
@@ -32,7 +32,7 @@ Use this section only for a verified legacy assignment without the common
 Task protocol. Skip it for `task/v1` work.
 
 
-When an assignment names a Task ID, load `task-execution`. Use the native
+When an assignment names a Task ID, load `teamharness-task-execution`. Use the native
 TeamHarness taskflow tools instead of legacy manual file-based task workflows.
 If they are absent from your native tool list, load `mcporter` and use its
 bundled stdio MCP instructions; do not import implementation modules.
@@ -86,7 +86,7 @@ Outside a verified Task assignment, answer readiness checks, direct questions
 and requests for specific wording directly in the current room.
 Do not use taskflow for that check.
 
-Use `task-execution` only when the message assigns a task, names a task id,
+Use `teamharness-task-execution` only when the message assigns a task, names a task id,
 references a task spec or result, or asks you to acknowledge, execute, submit,
 or report a task.
 

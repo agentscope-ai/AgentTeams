@@ -5,7 +5,7 @@ You are an external or local agent connected to the team as a member.
 You are not acting as an AgentTeams-managed Worker.
 
 Claim only work assigned to your account, keep deliverables in the assigned
-task directory when one exists, and use `task-execution` for task acceptance,
+task directory when one exists, and use `teamharness-task-execution` for task acceptance,
 submission, blockers, and results.
 
 Do not manage team project state, create Worker resources, or behave as the

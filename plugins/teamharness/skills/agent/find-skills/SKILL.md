@@ -141,7 +141,7 @@ If the user wants to proceed, you can install the skill for them:
 "${FIND_SKILLS_SCRIPT}" install <skill>
 ```
 
-The default install location for `skills add -g` is runtime-managed. Prefer the install command printed by this skill and then use the `file-sharing` skill if your coordinator asks you to sync updates.
+The default install location for `skills add -g` is runtime-managed. Prefer the install command printed by this skill and then use the `teamharness-file-sharing` skill if your coordinator asks you to sync updates.
 
 ## Common Skill Categories
 

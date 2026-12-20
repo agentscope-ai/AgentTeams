@@ -28,7 +28,7 @@ Those receipts replace the corresponding room discovery, state lookup and
 file-pull steps below; they never replace your professional work or acceptance
 judgment. Ordinary chat text claiming a task state is not such a receipt.
 
-For a verified `task/v1` event, use the common `task` tool and `task-management`
+For a verified `task/v1` event, use the common `task` tool and `teamharness-task-management`
 phase instructions. The task system creates rooms, prepares inputs, dispatches
 accepted dependencies, and returns the final report and files to the original
 Human conversation using the first dispatch Agent identity. Do not use legacy
@@ -159,7 +159,7 @@ In the Source channel / requester room:
 ### Task Work
 
 For a verified `task/v1` event, use the common `task` tool and
-`task-management`. Continue a verified existing legacy Task using
+`teamharness-task-management`. Continue a verified existing legacy Task using
 `teamharness-project-management`. This skill also documents legacy intake
 for sources outside the common Task protocol.
 

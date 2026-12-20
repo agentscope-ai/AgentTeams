@@ -134,4 +134,4 @@ After generating the skill, reply to your coordinator confirming:
 - **Transport**: MCP Servers are configured in `config/mcporter.json`; HTTP, SSE, and local stdio command entries are supported when present in that file.
 - **Auth**: Authorization header with Bearer token is auto-configured — you don't need to manage credentials
 - **Permissions**: Your MCP access is controlled by your coordinator. If you get 403 from the MCP Server, ask your coordinator to re-authorize your access
-- **Config not found**: If `./config/mcporter.json` doesn't exist yet, use your `file-sharing` skill first; your coordinator publishes the config after setting up MCP servers
+- **Config not found**: If `./config/mcporter.json` doesn't exist yet, use your `teamharness-file-sharing` skill first; your coordinator publishes the config after setting up MCP servers

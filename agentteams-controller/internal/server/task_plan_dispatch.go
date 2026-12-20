@@ -70,48 +70,18 @@ func (h *ProjectHandler) reconcileTaskPlan(ctx context.Context, key string) erro
 		}
 		break
 	}
-	if !strings.HasPrefix(coordinationString(main, "room_id"), "!") {
-		return oss.ErrPreconditionFailed
-	}
 	main, plan, _, err := h.readTaskPlan(ctx, key, plan.ID)
 	if err != nil {
 		return err
 	}
-	if !strings.HasPrefix(coordinationString(main, "room_id"), "!") {
+	if !strings.HasPrefix(plan.RoomID, "!") || plan.RoomID != main["room_id"] {
 		return oss.ErrPreconditionFailed
 	}
-	// Publish the saved plan before creating any executable assignment. A lost
-	// send response retries the same Matrix transaction; a confirmed send is kept
-	// in the plan, including across Controller restarts.
+	if taskStatusIsTerminal(coordinationString(main, "status")) {
+		return nil
+	}
 	if plan.Request.Overview != "" && plan.OverviewEventID == "" {
-		eventID, err := h.coordination.sendMatrixContent(ctx, authpkg.RoleTeamLeader, plan.ActorName, plan.RoomID, "task-plan-overview:"+plan.ID, taskBusinessText(plan.Request.Overview, plan.RunID), true)
-		if err != nil {
-			return err
-		}
-		for attempt := 0; attempt < 3; attempt++ {
-			latest, saved, body, err := h.readTaskPlan(ctx, key, plan.ID)
-			if err != nil {
-				return err
-			}
-			if saved.OverviewEventID != "" {
-				plan = saved
-				break
-			}
-			saved.OverviewEventID = eventID
-			latest["task_plan"] = saved
-			next, _ := json.Marshal(latest)
-			if err := strict.PutObjectIfMatchStrict(ctx, key, next, contentETag(body)); err != nil {
-				if errors.Is(err, oss.ErrPreconditionFailed) {
-					continue
-				}
-				return err
-			}
-			plan = saved
-			break
-		}
-		if plan.OverviewEventID == "" {
-			return oss.ErrPreconditionFailed
-		}
+		h.publishTaskOverview(ctx, key, main, plan)
 	}
 	nodes, _ := main["tasks"].([]any)
 	states := map[string]string{}
@@ -119,50 +89,59 @@ func (h *ProjectHandler) reconcileTaskPlan(ctx context.Context, key string) erro
 		node, _ := item.(map[string]any)
 		states[coordinationString(node, "task_id")] = coordinationString(node, "status")
 	}
+	var failures []error
 	for _, item := range nodes {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		node, _ := item.(map[string]any)
 		if state := coordinationString(node, "status"); state != "planned" && state != "assigned" {
 			continue
 		}
-		// A planned node already has a public identity. Persist its record before
-		// dependencies are ready so the Leader can inspect and amend future work.
-		planned := maps.Clone(node)
-		id := coordinationString(node, "task_id")
-		planned["task_plan_id"], planned["main_task_id"] = plan.ID, main["task_id"]
-		planned["team_id"], planned["project_id"], planned["room_id"] = main["team_id"], coordinationString(main, "project_id"), main["room_id"]
-		planned["notifyTxn"] = "assign-" + plan.ID[:16] + "-" + id
-		planned["spec_path"] = "shared/tasks/" + id + "/spec.md"
-		data, _ := json.Marshal(planned)
-		create, ok := h.oss.(createIfAbsentWriter)
-		if !ok {
-			return oss.ErrConditionalUnsupported
-		}
-		if err := create.PutObjectIfNoneMatchStrict(ctx, path.Join(path.Dir(path.Dir(key)), id, "meta.json"), data); err != nil && !errors.Is(err, oss.ErrPreconditionFailed) {
-			return err
-		}
-		encoded, _ := json.Marshal(node["depends_on"])
-		var dependencies []string
-		if json.Unmarshal(encoded, &dependencies) != nil {
-			return fmt.Errorf("invalid planned dependencies")
-		}
-		ready := true
-		for _, dependency := range dependencies {
-			if states[dependency] != "completed" {
-				ready = false
-				break
-			}
-		}
-		if !ready {
-			continue
-		}
-		if err := h.dispatchTaskPlanNode(ctx, key, plan, node); err != nil {
-			return err
+		if err := h.reconcileTaskPlanNode(ctx, key, main, plan, node, states); err != nil {
+			failures = append(failures, fmt.Errorf("execution %s: %w", coordinationString(node, "task_id"), err))
 		}
 	}
-	return nil
+	return errors.Join(failures...)
 }
 
-func (h *ProjectHandler) dispatchTaskPlanNode(ctx context.Context, mainKey string, plan taskPlan, node map[string]any) error {
+func (h *ProjectHandler) reconcileTaskPlanNode(ctx context.Context, key string, main map[string]any, plan taskPlan, node map[string]any, states map[string]string) error {
+	create, ok := h.oss.(createIfAbsentWriter)
+	if !ok {
+		return oss.ErrConditionalUnsupported
+	}
+	// A planned node already has a public identity. Persist its record before
+	// dependencies are ready so the Leader can inspect and amend future work.
+	id := coordinationString(node, "task_id")
+	if !isSafeTaskID(id) {
+		return fmt.Errorf("invalid execution identity")
+	}
+	planned := maps.Clone(node)
+	planned["task_plan_id"], planned["main_task_id"] = plan.ID, main["task_id"]
+	planned["team_id"], planned["project_id"], planned["room_id"] = main["team_id"], coordinationString(main, "project_id"), main["room_id"]
+	planned["notifyTxn"] = "assign-" + plan.ID[:16] + "-" + id
+	planned["spec_path"] = "shared/tasks/" + id + "/spec.md"
+	data, _ := json.Marshal(planned)
+	if len(data) > taskMetaCommitMaxBytes {
+		return fmt.Errorf("execution record limit exceeded")
+	}
+	if err := create.PutObjectIfNoneMatchStrict(ctx, path.Join(path.Dir(path.Dir(key)), id, "meta.json"), data); err != nil && !errors.Is(err, oss.ErrPreconditionFailed) {
+		return err
+	}
+	encoded, _ := json.Marshal(node["depends_on"])
+	var dependencies []string
+	if json.Unmarshal(encoded, &dependencies) != nil {
+		return fmt.Errorf("invalid planned dependencies")
+	}
+	for _, dependency := range dependencies {
+		if states[dependency] != "completed" {
+			return nil
+		}
+	}
+	return h.dispatchTaskPlanNode(ctx, key, plan, planned, dependencies, create)
+}
+
+func (h *ProjectHandler) dispatchTaskPlanNode(ctx context.Context, mainKey string, plan taskPlan, node map[string]any, dependencies []string, create createIfAbsentWriter) error {
 	main, _, _, err := h.readTaskPlan(ctx, mainKey, plan.ID)
 	if err != nil {
 		return err
@@ -174,7 +153,7 @@ func (h *ProjectHandler) dispatchTaskPlanNode(ctx context.Context, mainKey strin
 		return fmt.Errorf("%s", message)
 	}
 	id, mainID := coordinationString(node, "task_id"), coordinationString(main, "task_id")
-	if !isSafeTaskID(id) || coordinationString(node, "spec") == "" {
+	if !taskReviewMembership(main, node) || main["room_id"] != plan.RoomID || coordinationString(node, "spec") == "" {
 		return fmt.Errorf("invalid execution node")
 	}
 	key := path.Join(path.Dir(path.Dir(mainKey)), id, "meta.json")
@@ -184,14 +163,8 @@ func (h *ProjectHandler) dispatchTaskPlanNode(ctx context.Context, mainKey strin
 	var lastCompletion time.Time
 	// Validate actual accepted dependency identities before creating work. Begin
 	// repeats this check and materializes their exact immutable file versions.
-	dependencies, _ := node["depends_on"].([]any)
-	if dependencies == nil {
-		data, _ := json.Marshal(node["depends_on"])
-		_ = json.Unmarshal(data, &dependencies)
-	}
-	for _, dependency := range dependencies {
-		name, ok := dependency.(string)
-		if !ok || !isSafeTaskID(name) {
+	for _, name := range dependencies {
+		if !isSafeTaskID(name) {
 			return fmt.Errorf("invalid prerequisite")
 		}
 		body, err := h.oss.GetObject(ctx, path.Join(path.Dir(path.Dir(mainKey)), name, "meta.json"))
@@ -218,10 +191,6 @@ func (h *ProjectHandler) dispatchTaskPlanNode(ctx context.Context, mainKey strin
 			}
 		}
 	}
-	create, ok := h.oss.(createIfAbsentWriter)
-	if !ok {
-		return oss.ErrConditionalUnsupported
-	}
 	spec := []byte(coordinationString(node, "spec"))
 	if err := create.PutObjectIfNoneMatchStrict(ctx, path.Dir(key)+"/spec.md", spec); err != nil {
 		if !errors.Is(err, oss.ErrPreconditionFailed) {
@@ -232,29 +201,16 @@ func (h *ProjectHandler) dispatchTaskPlanNode(ctx context.Context, mainKey strin
 			return fmt.Errorf("execution specification collision")
 		}
 	}
-	delivery := "assign-" + plan.ID[:16] + "-" + id
-	child := map[string]any{"task_id": id, "task_kind": "execution", "task_plan_id": plan.ID, "main_task_id": mainID, "parent_task_id": mainID,
-		"project_id": coordinationString(main, "project_id"), "team_id": coordinationString(main, "team_id"), "assigned_to": node["assigned_to"], "title": node["title"],
-		"spec": node["spec"], "spec_path": "shared/tasks/" + id + "/spec.md", "room_id": main["room_id"], "status": "prepared", "notifyTxn": delivery, "decision_class": "r3",
-		"task_notifications": map[string]taskNotificationIntent{"assigned": {Event: coordinationEvent{Kind: "task_assigned", TaskID: id, MainTaskID: mainID, ProjectID: coordinationString(main, "project_id"), DeliveryID: delivery, Handoff: handoffNote}, ActorRole: actorRole, ActorName: actorName, Team: coordinationString(main, "team_id"), Status: "pending"}}}
-	if class := coordinationString(node, "decision_class"); class != "" {
-		child["decision_class"] = class
+	delivery := coordinationString(node, "notifyTxn")
+	assignment := taskNotificationIntent{
+		Event:     coordinationEvent{Kind: "task_assigned", TaskID: id, MainTaskID: mainID, ProjectID: coordinationString(main, "project_id"), DeliveryID: delivery, Handoff: handoffNote},
+		ActorRole: actorRole, ActorName: actorName, Team: coordinationString(main, "team_id"), Status: "pending",
 	}
-	if previous := coordinationString(node, "revision_of"); previous != "" {
-		child["revision_of"] = previous
-	}
-	appendTaskOperationHistory(child, "planned", "prepared", "prepare_task", "task-system")
-	prepared := child
-	encoded, _ := json.Marshal(child)
-	if len(encoded) > taskMetaCommitMaxBytes {
-		return fmt.Errorf("execution record limit exceeded")
-	}
-	if err := create.PutObjectIfNoneMatchStrict(ctx, key, encoded); err != nil && !errors.Is(err, oss.ErrPreconditionFailed) {
-		return err
-	}
+	// The planned record already exists. Promote that exact revision with CAS
+	// so a concurrent amendment cannot be replaced by a second create.
 	for attempt := 0; attempt < 3; attempt++ {
 		body, err := h.oss.GetObject(ctx, key)
-		child = nil
+		var child map[string]any
 		if err != nil || json.Unmarshal(body, &child) != nil {
 			return fmt.Errorf("prepared execution unavailable")
 		}
@@ -263,9 +219,12 @@ func (h *ProjectHandler) dispatchTaskPlanNode(ctx context.Context, mainKey strin
 		}
 		state := coordinationString(child, "status")
 		if state == "planned" {
-			child["status"], child["task_notifications"] = "prepared", prepared["task_notifications"]
+			child["status"], child["task_notifications"] = "prepared", map[string]taskNotificationIntent{"assigned": assignment}
 			appendTaskOperationHistory(child, "planned", "prepared", "prepare_task", "task-system")
 			next, _ := json.Marshal(child)
+			if len(next) > taskMetaCommitMaxBytes {
+				return fmt.Errorf("execution record limit exceeded")
+			}
 			if err := h.oss.(conditionalWriter).PutObjectIfMatchStrict(ctx, key, next, contentETag(body)); err != nil {
 				if errors.Is(err, oss.ErrPreconditionFailed) {
 					continue

@@ -8,12 +8,14 @@ import (
 	"os"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
+	"k8s.io/apimachinery/pkg/util/wait"
 )
 
 const coordinationPending = "control/coordination/pending/"
@@ -89,17 +91,17 @@ func (h *CoordinationHandler) wakeRunner() {
 func (h *CoordinationHandler) Run(ctx context.Context) {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
-	var nextTaskScan time.Time
-	var nextAssistantScan time.Time
+	// A slow storage scan or reminder must not hold up already queued
+	// assignments. Each periodic job runs at most once at a time.
+	var jobs sync.WaitGroup
+	defer jobs.Wait()
+	if h.taskNotifications != nil {
+		jobs.Go(func() { wait.UntilWithContext(ctx, h.taskNotifications.recoverTaskNotifications, 15*time.Second) })
+	}
+	if h.assistant != nil {
+		jobs.Go(func() { wait.UntilWithContext(ctx, h.scheduleAssistants, time.Minute) })
+	}
 	for {
-		if h.assistant != nil && time.Now().After(nextAssistantScan) {
-			h.scheduleAssistants(ctx)
-			nextAssistantScan = time.Now().Add(time.Minute)
-		}
-		if h.taskNotifications != nil && time.Now().After(nextTaskScan) {
-			h.taskNotifications.recoverTaskNotifications(ctx)
-			nextTaskScan = time.Now().Add(15 * time.Second)
-		}
 		h.drain(ctx)
 		select {
 		case <-ctx.Done():

@@ -372,12 +372,22 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 				httputil.WriteJSON(w, 200, map[string]any{"mode": "execute", "operationId": saved.ID})
 				return
 			}
+			authoritativeTask, _ := authority["task"].(taskResource)
+			// The Leader can inspect the task after an uncertain write. This
+			// admission neither issues an execution token nor clears the ledger.
+			// A still-running execution operation keeps its original fence.
+			if input.Mode == "admit" && scope.Action == "get" && saved.TaskKey == scope.TaskKey &&
+				authpkg.CallerFromContext(r.Context()).Role == authpkg.RoleTeamLeader &&
+				(authoritativeTask.Kind == "main" || authoritativeTask.Kind == "execution" && saved.State == "unknown" && saved.TaskID == scope.TaskID) {
+				httputil.WriteJSON(w, 200, map[string]any{"mode": "admitted"})
+				return
+			}
 			// PlanTask commits the plan and every node in one conditional write
 			// before dispatch. Only a finished, uncertain first plan can reopen.
 			retryPlan := saved.State == "unknown" && saved.Action == "plan" &&
 				saved.TaskKey == scope.TaskKey && saved.TaskID == scope.TaskID &&
 				authpkg.CallerFromContext(r.Context()).Role == authpkg.RoleTeamLeader &&
-				(input.Mode == "admit" && scope.Action == "get" || input.Mode == "begin" && scope.Action == "plan")
+				input.Mode == "begin" && scope.Action == "plan"
 			if retryPlan {
 				raw, err := h.oss.GetObject(r.Context(), saved.TaskKey)
 				var task map[string]any
@@ -389,14 +399,6 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 				retryPlan = task["task_id"] == saved.TaskID && task["task_kind"] == "main" &&
 					task["status"] == "planned" && task["task_plan"] == nil &&
 					(task["tasks"] == nil || valid && len(nodes) == 0)
-			}
-			authoritativeTask, _ := authority["task"].(taskResource)
-			// Allow the Leader to inspect an uncertain main task. Every write
-			// still goes through begin, including an independent force_finish.
-			if input.Mode == "admit" && scope.Action == "get" && authoritativeTask.Kind == "main" &&
-				saved.TaskKey == scope.TaskKey && authpkg.CallerFromContext(r.Context()).Role == authpkg.RoleTeamLeader {
-				httputil.WriteJSON(w, 200, map[string]any{"mode": "admitted"})
-				return
 			}
 			// A rejected file selection can be corrected before a final report
 			// exists. The main task CAS still permits only one immutable report.

@@ -376,15 +376,8 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 			return
 		}
 		if d.Transport == "matrix" {
-			pending, err := h.taskResultPublicationPending(ctx, e, p, t, d.Created)
-			if err != nil {
-				d.Error = "upstream stage publication state unavailable"
-				return
-			}
-			if pending {
-				d.Error = ""
-				return
-			}
+			// The task and its delivery identity were revalidated above.
+			// A chat reply can arrive later or be absent after recovery.
 			if coordinationCompleted(e.Kind) {
 				// The canonical completed state/report was re-read by resolve above.
 				// Relay as the registered Manager without opening another Agent turn.
@@ -806,71 +799,4 @@ func (h *CoordinationHandler) projectApprovals(ctx context.Context, e coordinati
 			d.Approvals[id] = status
 		}
 	}
-}
-
-// Wait for the stage summary before handoff. Files stay in task storage.
-func taskRoomStageIDs(e coordinationEvent, main map[string]any) []string {
-	if e.MainTaskID == "" {
-		return nil
-	}
-	var plan taskPlan
-	encoded, _ := json.Marshal(main["task_plan"])
-	if json.Unmarshal(encoded, &plan) != nil || plan.Request.Overview == "" {
-		return nil
-	}
-	ids := []string{}
-	switch e.Kind {
-	case "task_submitted":
-		ids = append(ids, e.TaskID)
-	case "task_assigned":
-		nodes, _ := main["tasks"].([]any)
-		for _, raw := range nodes {
-			node, _ := raw.(map[string]any)
-			if node["task_id"] == e.TaskID {
-				data, _ := json.Marshal(node["depends_on"])
-				_ = json.Unmarshal(data, &ids)
-				break
-			}
-		}
-	default:
-		return nil
-	}
-	return ids
-}
-
-func taskStageReplyPublished(stage map[string]any) bool {
-	checkpoint := coordinationMap(coordinationMap(stage, "execution"), "checkpoint")
-	return checkpoint["delivery"] == "delivered" && coordinationString(checkpoint, "reply_event") != ""
-}
-
-func (h *CoordinationHandler) taskResultPublicationPending(ctx context.Context, e coordinationEvent, main, child map[string]any, queuedAt time.Time) (bool, error) {
-	if e.Kind == "main_task_ready" {
-		// Resolve rechecks the stage receipts on each attempt. Bound the wait
-		// from durable admission so a lost reply cannot strand accepted work.
-		return e.stageReplyPending && time.Since(queuedAt) < 30*time.Second, nil
-	}
-	if e.Kind == "task_submitted" && e.Protocol == "task/v1" && coordinationString(child, "submission_id") == e.SubmissionID {
-		// Recovery can report a blocker even when the interrupted turn cannot
-		// publish a chat reply. The committed report is available for review.
-		var submission taskSubmission
-		encoded, _ := json.Marshal(child["task_submission"])
-		if json.Unmarshal(encoded, &submission) == nil && submission.ID != "" && submission.ID == e.SubmissionID &&
-			submission.Request.Status == "BLOCKED" && len(submission.Request.Artifacts) == 0 {
-			return false, nil
-		}
-	}
-	ids := taskRoomStageIDs(e, main)
-	for _, id := range ids {
-		if !isSafeTaskID(id) {
-			return true, fmt.Errorf("invalid stage identity")
-		}
-		stage, err := h.read(ctx, path.Join("teams", e.StorageTeam, "shared/tasks", id, "meta.json"))
-		if err != nil {
-			return true, err
-		}
-		if !taskStageReplyPublished(stage) {
-			return true, nil
-		}
-	}
-	return false, nil
 }

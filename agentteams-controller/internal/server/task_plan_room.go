@@ -32,7 +32,7 @@ func (h *CoordinationHandler) ensureTaskPlanRoom(ctx context.Context, main map[s
 		return "", fmt.Errorf("task room creator unavailable")
 	}
 	inviteSet := map[string]bool{}
-	workerNames := map[string]string{}
+	workerIDs := map[string]bool{}
 	workers := []map[string]any{}
 	for _, node := range plan.Request.Nodes {
 		worker, err := h.worker(ctx, node.AssignedTo)
@@ -47,7 +47,7 @@ func (h *CoordinationHandler) ensureTaskPlanRoom(ctx context.Context, main map[s
 		}
 		if !inviteSet[worker.Status.MatrixUserID] {
 			inviteSet[worker.Status.MatrixUserID] = true
-			workerNames[worker.Status.MatrixUserID] = worker.Name
+			workerIDs[worker.Status.MatrixUserID] = true
 			workers = append(workers, map[string]any{"userId": worker.Status.MatrixUserID, "workerName": worker.Spec.EffectiveWorkerName(worker.Name)})
 		}
 	}
@@ -128,8 +128,10 @@ func (h *CoordinationHandler) ensureTaskPlanRoom(ctx context.Context, main map[s
 	for _, member := range members {
 		membership[member.UserID] = member.Membership
 	}
+	// Worker invitations and joins are checked individually by
+	// ensureTaskPlanWorkerInRoom before each assignment enters the outbox.
 	for _, id := range invite {
-		if membership[id] == "join" || membership[id] == "invite" {
+		if workerIDs[id] || membership[id] == "join" || membership[id] == "invite" {
 			continue
 		}
 		if membership[id] == "ban" {
@@ -139,35 +141,6 @@ func (h *CoordinationHandler) ensureTaskPlanRoom(ctx context.Context, main map[s
 			return "", err
 		}
 		membership[id] = "invite"
-	}
-	// Planned workers must be able to read the first assignment in this room.
-	// Use each registered worker's existing identity to accept its invitation.
-	pendingWorkers := map[string]bool{}
-	for _, id := range invite {
-		name := workerNames[id]
-		if name == "" || membership[id] == "join" {
-			continue
-		}
-		workerToken, err := h.deps.Provisioner.AgentMatrixToken(ctx, "worker", name)
-		if err != nil || h.deps.Provisioner.JoinRoomAs(ctx, room.RoomID, workerToken) != nil {
-			return "", fmt.Errorf("task room worker membership pending")
-		}
-		pendingWorkers[id] = true
-	}
-	if len(pendingWorkers) > 0 {
-		members, err := h.deps.MatrixClient.ListRoomMembersWithToken(ctx, room.RoomID, token)
-		if err != nil {
-			return "", err
-		}
-		for _, member := range members {
-			membership[member.UserID] = member.Membership
-			if member.Membership == "join" {
-				delete(pendingWorkers, member.UserID)
-			}
-		}
-		if len(pendingWorkers) > 0 {
-			return "", fmt.Errorf("task room worker membership pending")
-		}
 	}
 	if !explicitAdmin && admin != "" && membership[admin] != "join" {
 		password, err := h.deps.MatrixConfig.CurrentAdminPassword(ctx)
@@ -182,7 +155,7 @@ func (h *CoordinationHandler) ensureTaskPlanRoom(ctx context.Context, main map[s
 	}
 	invited := map[string]bool{}
 	for id, state := range membership {
-		if state == "invite" {
+		if state == "invite" && !workerIDs[id] {
 			invited[id] = true
 		}
 	}

@@ -111,35 +111,10 @@ func TestSubmittedHandoffFlowsToDependenciesAndLeader(t *testing.T) {
 	}))
 	defer matrix.Close()
 	h.coordination.deps.MatrixConfig.ServerURL = matrix.URL
-	publish := func(node string) {
-		key := "teams/alpha/shared/tasks/" + taskPlanExecutionID("alpha", "main", node) + "/meta.json"
-		stage, err := h.coordination.read(t.Context(), key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		coordinationMap(stage, "execution")["checkpoint"] = map[string]any{"delivery": "delivered", "reply_event": "$result-" + node}
-		putTask(store, key, stage)
-	}
-	publish("A")
-	publish("B")
 	d := coordinationDelivery{Event: resolved, Transport: "matrix", Status: "queued", Created: time.Now()}
-	advance := func(d *coordinationDelivery) {
-		h.coordination.advance(t.Context(), d, func() error { return nil })
-	}
-	advance(&d)
-	if d.Status != "queued" || d.Error != "" || d.MatrixEventID != "" {
-		t.Fatalf("Leader notified before C published its result: %+v", d)
-	}
-	expired := d
-	expired.Created = time.Now().Add(-31 * time.Second)
-	advance(&expired)
-	if expired.MatrixEventID != "$leader-handoff" {
-		t.Fatalf("missing chat receipt stalled acceptance: %+v", expired)
-	}
-	publish("C")
-	advance(&d)
+	h.coordination.advance(t.Context(), &d, func() error { return nil })
 	if d.MatrixEventID != "$leader-handoff" {
-		t.Fatalf("published result did not release Leader handoff: %+v", d)
+		t.Fatalf("committed handoff stalled on a missing chat checkpoint: %+v", d)
 	}
 }
 

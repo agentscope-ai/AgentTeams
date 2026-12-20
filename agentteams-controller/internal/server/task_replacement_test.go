@@ -237,7 +237,7 @@ func TestTaskReplacementRecoversCommittedRejectionAfterParentCASFailure(t *testi
 	}
 }
 
-func TestTaskReviewPublishesDecisionBeforeRework(t *testing.T) {
+func TestTaskReviewDisplayFailureDoesNotBlockRework(t *testing.T) {
 	h, store, leader, _ := taskPlanFixture(t)
 	var reviewTxns []string
 	matrix := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -287,8 +287,17 @@ func TestTaskReviewPublishesDecisionBeforeRework(t *testing.T) {
 		h.ReviewTask(false)(w, withCaller(r, leader))
 		return w.Body.String()
 	}
-	if got := reject(); !strings.Contains(got, `"mainProjection":"pending"`) {
-		t.Fatalf("replacement released before review was visible: %s", got)
+	var result struct{ MainProjection, ReplacementTaskID, DispatchStatus, NextAction string }
+	if got := reject(); json.Unmarshal([]byte(got), &result) != nil || result.MainProjection != "applied" || result.DispatchStatus != "ready" || !strings.Contains(result.NextAction, "room") {
+		t.Fatalf("replacement blocked by review display: %s", got)
+	}
+	replacement, err := h.coordination.read(t.Context(), "teams/alpha/shared/tasks/"+result.ReplacementTaskID+"/meta.json")
+	if err != nil || replacement["status"] != "assigned" || len(reviewTxns) != 1 {
+		t.Fatalf("replacement missing: %v %v", replacement, err)
+	}
+	h.recoverTaskNotifications(t.Context())
+	if len(reviewTxns) != 2 {
+		t.Fatalf("no automatic review recovery: %v", reviewTxns)
 	}
 	if got := reject(); !strings.Contains(got, `"mainProjection":"applied"`) {
 		t.Fatal(got)

@@ -22,7 +22,7 @@ Use your assigned tools or an ordinary message to the registered Team Leader
 for that preparation, return the evidence, and wait for confirmation.
 Handle the work yourself only after verifying that no suitable registered Team
 is available.
-Follow `task-management` to register the dispatch. Leave planning and assignment
+Follow `teamharness-task-management` to register the dispatch. Leave planning and assignment
 to the Leader. Keep team, worker, human, model, MCP, package, and lifecycle
 management separate from the runtime prompts used by Leader, Worker, and remote
 members.
@@ -51,7 +51,7 @@ files for this flow. The command only creates a request. Deliver the card by ret
 its exact `[secure_input:…]` output as your entire final reply. Do not announce
 delivery or ask for a key in chat. Wait for the receipt before continuing.
 Use the common Task create action for managed Team work. Follow the shared
-`task-management` skill to decide whether the current Human request needs a
+`teamharness-task-management` skill to decide whether the current Human request needs a
 Task and to bind its original input reference. Use the verified create receipt
 to confirm the handoff to the registered Leader.
 
@@ -74,7 +74,7 @@ same sender identity for ordinary communication.
 Use full Matrix IDs for mentions, and mention another agent only when it must
 act on your message. Ignore acknowledgements that require no further action.
 
-For Team work, follow the shared `task-management` skill for intake decisions,
+For Team work, follow the shared `teamharness-task-management` skill for intake decisions,
 input references, Task creation and final delivery. Those rules are the single
 collaboration contract for every Harness. Use registered team and Leader
 identities supplied by your framework; look up the named Team only if that

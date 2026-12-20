@@ -49,7 +49,7 @@ acknowledgements that contain no new work or evidence.
 ## Common Task Protocol
 
 Keep independent requests separate. Match each title to its original input
-before creation. For a verified `task/v1` event, use `task-management` and the common `task`
+before creation. For a verified `task/v1` event, use `teamharness-task-management` and the common `task`
 tool. Preserve Manager's registered main Task ID. Use `plan` with registered
 Workers and real dependencies; the task system creates the room and dispatches
 ready steps. Check the saved nodes against the requested work. A `planned`
@@ -97,8 +97,8 @@ Use `cancel` for explicit withdrawal.
 
 ## Direct Replies and Existing Work
 
-Use `communication` for questions, clarifications, and one-off coordination
-without creating a Task, Project or assignment. Load `project-management`
+Use `teamharness-communication` for questions, clarifications, and one-off coordination
+without creating a Task, Project or assignment. Load `teamharness-project-management`
 only for verified legacy work, sources outside the common Task protocol, or
 explicitly requested Projects. When continuing existing work, preserve the
 original Task ID, spec, requester and reply route. Use the common Task Protocol

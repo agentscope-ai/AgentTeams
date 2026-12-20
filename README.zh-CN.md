@@ -563,7 +563,7 @@ make help  # 查看所有可用目标
 - 微信群--扫码加入：
 
 <p align="center">
-  <img src="https://img.alicdn.com/imgextra/i1/O1CN01pibEyi1Ne6SrV6ZF8_!!6000000001594-0-tps-739-720.jpg" width="200" alt="微信群" />
+  <img src="./docs/assets/agentteams-wechat-qr.png" width="200" alt="微信群" />
 </p>
 
 ## 许可证

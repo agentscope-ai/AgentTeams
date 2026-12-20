@@ -134,6 +134,19 @@ async def backfill_round(matrix, fetch_page, prepare_inputs, *, deadline=None):
     chronological server order. prepare_inputs(room, events, until) classifies
     those events for persistence without executing them. Cancellation propagates.
     """
+    failures, _ = await _run_backfill(matrix, fetch_page, prepare_inputs, deadline)
+    return failures
+
+
+async def backfill_for_dispatch(matrix, fetch_page, prepare_inputs, *, deadline=None):
+    """Return a fresh dispatch snapshot and per-room failures."""
+    failures, fresh = await _run_backfill(matrix, fetch_page, prepare_inputs, deadline)
+    if fresh is None:
+        fresh = await asyncio.to_thread(matrix.load)
+    return fresh, failures
+
+
+async def _run_backfill(matrix, fetch_page, prepare_inputs, deadline):
     snapshot = await asyncio.to_thread(matrix.load)
     start = snapshot["state"]["active_start"]
     if (not _same_start(snapshot, start) or start["runtime"] != matrix.runtime
@@ -148,7 +161,7 @@ async def backfill_round(matrix, fetch_page, prepare_inputs, *, deadline=None):
     scheduled = [candidate for group in zip_longest(*batches) for candidate in group
                  if candidate is not None]
     if not scheduled:
-        return failures
+        return failures, None
     start_at = getattr(matrix, "history_round_offset", 0) % len(scheduled)
     if deadline is None:
         deadline = history_round_deadline()
@@ -205,4 +218,8 @@ async def backfill_round(matrix, fetch_page, prepare_inputs, *, deadline=None):
             snapshot = await asyncio.to_thread(matrix.load)
             if not _same_start(snapshot, start):
                 raise RecoveryConflict("Worker changed during Matrix history recovery") from error
-    return failures
+            # Once the round expires there can be no intervening page.
+            # Dispatch can use this identity-checked read directly.
+            if time.monotonic() >= deadline:
+                return failures, snapshot
+    return failures, None

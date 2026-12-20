@@ -640,3 +640,62 @@ def test_raw_history_request_uses_remaining_round_time(monkeypatch):
     assert matrix.backfill.call_count == 1
     assert matrix.backfill.call_args.args[1]["room_id"] == "one"
     assert rooms["two"]["backfill"]["two"] == {"from_token": "two", "until": ""}
+
+
+@pytest.mark.parametrize("ending", ["deadline", "success", "replacement", "unavailable"])
+def test_raw_history_uses_one_fresh_dispatch_snapshot_after_timeout(monkeypatch, ending):
+    from types import SimpleNamespace
+    import worker_matrix_history as history
+    from task_recovery import RecoveryUnavailable
+    from worker_matrix_raw import RawWorkerSync
+
+    now = 0
+    monkeypatch.setattr(history, "time", SimpleNamespace(monotonic=lambda: now))
+    rooms = {r: {"gaps": [r], "backfill": {r: {"from_token": r, "until": ""}}} for r in ("one", "two")}
+    start = {"instance_id": "i", "runtime": "codex", "process_id": "p"}
+    snapshot = {"instance_id": "i", "runtime": "codex", "state": {"active_start": start, "rooms": rooms}}
+    matrix = Mock(runtime="codex", recovery=SimpleNamespace(process="p"), history_round_offset=0)
+    matrix.sync.return_value = matrix.backfill.return_value = snapshot
+    matrix.consumer.return_value = {"token": ""}
+    refreshes = []
+
+    def load():
+        nonlocal now
+        if now < 7:
+            return snapshot
+        refreshes.append(now)
+        now += 3
+        if ending == "unavailable":
+            raise RecoveryUnavailable("read failed")
+        current = dict(start, process_id="other") if ending == "replacement" else start
+        return {**snapshot, "state": {"active_start": current, "rooms": rooms, "pending": ["live"]}}
+
+    matrix.load.side_effect = load
+
+    def request(method, path, **kwargs):
+        nonlocal now
+        if path.endswith("/whoami"):
+            return {"user_id": "@w:hs", "device_id": "current"}
+        if "/sync?" in path:
+            return {"next_batch": "new"}
+        token = parse_qs(urlsplit(path).query)["from"][0]
+        if token == "two" and ending != "success":
+            now += kwargs["timeout"]
+            raise TimeoutError
+        now += 6 if token == "one" else 1
+        return {"start": token, "chunk": []}
+
+    consumer = RawWorkerSync(matrix, Mock(request=request), "@w:hs", Mock(), lambda payload: set(rooms))
+    if ending in {"replacement", "unavailable"}:
+        with pytest.raises(RecoveryConflict if ending == "replacement" else RecoveryUnavailable):
+            consumer.poll()
+        assert not consumer.ready
+        return
+    fresh, failures = consumer.poll()
+    assert fresh["state"]["pending"] == ["live"]
+    if ending == "success":
+        assert not failures and matrix.backfill.call_count == 2 and refreshes == [7]
+    else:
+        assert isinstance(failures["two"], TimeoutError)
+        assert matrix.backfill.call_count == 1
+        assert refreshes == [10] and now == 13

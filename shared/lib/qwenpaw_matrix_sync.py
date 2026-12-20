@@ -9,7 +9,7 @@ from nio import (Event, MegolmEvent, RoomEncryptedAudio, RoomEncryptedFile, Room
                  RoomMessageNotice, RoomMessageText, RoomMessageVideo, RoomMessagesResponse, SyncResponse)
 
 from task_recovery import RecoveryConflict
-from worker_matrix_history import backfill_round
+from worker_matrix_history import backfill_for_dispatch
 from worker_matrix_state import matrix_event_key
 
 log = logging.getLogger(__name__)
@@ -248,10 +248,9 @@ class ManagedNioSync:
                 snapshot = await asyncio.to_thread(self.matrix.load)
                 snapshot = await asyncio.to_thread(self.matrix.sync, snapshot, consumer, response.next_batch, timelines)
         if any(room.get("gaps") for room in snapshot["state"]["rooms"].values()):
-            failures = await backfill_round(self.matrix, self.fetch_page, self.inputs)
+            snapshot, failures = await backfill_for_dispatch(self.matrix, self.fetch_page, self.inputs)
             for room, error in failures.items():
                 log.warning("Matrix history pending in %s: %s", room, type(error).__name__)
-            snapshot = await asyncio.to_thread(self.matrix.load)
         for payload in denials:
             await self.channel._access_control_gate(payload)
         await self.dispatch(snapshot)

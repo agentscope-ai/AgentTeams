@@ -169,3 +169,46 @@ func TestCoordinationAdmissionWakesIdleRunnerWithoutPollingDelay(t *testing.T) {
 		t.Fatalf("duplicate projection: %d", calls.Load())
 	}
 }
+
+type slowTaskScan struct {
+	*ossfake.Memory
+	started chan struct{}
+}
+
+func (s *slowTaskScan) ListObjectsRecursive(ctx context.Context, prefix, cursor string, limit int) ([]oss.ObjectInfo, string, error) {
+	select {
+	case s.started <- struct{}{}:
+	default:
+	}
+	<-ctx.Done()
+	return nil, "", ctx.Err()
+}
+
+func TestCoordinationDrainsQueueDuringTaskRecovery(t *testing.T) {
+	projects, memory, _, _ := taskPlanFixture(t)
+	h := projects.coordination
+	slow := &slowTaskScan{Memory: memory, started: make(chan struct{}, 1)}
+	projects.oss = slow
+	h.taskNotifications = projects
+	queue := &coordinationScanStore{Memory: memory, scanned: make(chan struct{}, 1)}
+	h.deps.OSS = queue
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); h.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	select {
+	case <-slow.started:
+	case <-time.After(time.Second):
+		t.Fatal("task scan did not start")
+	}
+	select {
+	case <-queue.scanned:
+	default:
+	}
+	h.wakeRunner()
+	select {
+	case <-queue.scanned:
+	case <-time.After(time.Second):
+		t.Fatal("a blocked task scan stalled the outbox")
+	}
+}

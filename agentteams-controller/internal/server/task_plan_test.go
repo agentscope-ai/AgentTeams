@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
@@ -132,18 +131,28 @@ func callPlan(h *ProjectHandler, caller *authpkg.CallerIdentity, input taskPlanR
 	return w
 }
 
-func TestTaskPlanWaitsForAssignedWorkersToJoinBeforeDispatch(t *testing.T) {
+func TestTaskPlanWaitsOnlyForTheAssignedWorkerToJoin(t *testing.T) {
 	h, store, caller, mx := taskPlanFixture(t)
 	mx.joinBlocked = "worker-token"
 	first := callPlan(h, caller, planRequest())
 	var result struct {
-		Progress string `json:"progress"`
+		Progress    string               `json:"progress"`
+		Assignments []taskPlanAssignment `json:"assignments"`
 	}
 	entries, _, err := store.ListObjectsRecursive(t.Context(), coordinationPending, "", 100)
-	if first.Code != 200 || json.Unmarshal(first.Body.Bytes(), &result) != nil || result.Progress != "pending" || err != nil || len(entries) != 0 {
-		t.Fatalf("worker invitation incorrectly permitted dispatch: %d %s events=%v err=%v", first.Code, first.Body.String(), entries, err)
+	if first.Code != 200 || json.Unmarshal(first.Body.Bytes(), &result) != nil || result.Progress != "pending" || err != nil || len(entries) != 1 {
+		t.Fatalf("only the joined sibling should proceed: %d %s events=%v err=%v", first.Code, first.Body.String(), entries, err)
 	}
+	if len(result.Assignments) != 2 || result.Assignments[0].Status != "pending" || result.Assignments[0].Error == "" || result.Assignments[1].Status != "queued" || result.Assignments[1].Recipient != "second-cr" {
+		t.Fatalf("missing independent dispatch receipts: %+v", result.Assignments)
+	}
+	assertPlannedTaskWaiting(t, store, "teams/alpha/shared/tasks/"+taskPlanExecutionID("alpha", "main", "C")+"/meta.json")
 	mx.joinBlocked = ""
+	h.recoverTaskNotifications(t.Context())
+	entries, _, err = store.ListObjectsRecursive(t.Context(), coordinationPending, "", 100)
+	if err != nil || len(entries) != 2 || !mx.joined["@worker:test"] {
+		t.Fatal("background recovery did not dispatch only the missing sibling")
+	}
 	retry := callPlan(h, caller, planRequest())
 	if retry.Code != 200 || json.Unmarshal(retry.Body.Bytes(), &result) != nil || result.Progress != "ready" || !mx.joined["@worker:test"] || !mx.joined["@second:test"] || mx.creates != 1 {
 		t.Fatalf("the same room did not safely resume dispatch: %d %s joined=%v rooms=%d", retry.Code, retry.Body.String(), mx.joined, mx.creates)
@@ -341,9 +350,15 @@ func submitPlannedCandidate(t *testing.T, h *ProjectHandler, store *ossfake.Memo
 		t.Fatalf("submit: %d %s", w.Code, w.Body.String())
 	}
 	var result struct {
-		Task taskResource `json:"task"`
+		Task        taskResource         `json:"task"`
+		Assignments []taskPlanAssignment `json:"assignments"`
 	}
-	_ = json.Unmarshal(w.Body.Bytes(), &result)
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Task.Status == "completed" && result.Assignments == nil {
+		t.Fatal("a handoff requires a receipt list even while synchronization is pending")
+	}
 	return result.Task.SubmissionID
 }
 
@@ -602,13 +617,13 @@ func TestPlanReusesIntakeRoomAndInvitesExecutionMembers(t *testing.T) {
 	}
 }
 
-func TestTaskPlanPublishesOverviewBeforeDispatchAndRetriesWithoutDuplicating(t *testing.T) {
+func TestTaskPlanOverviewFailureDoesNotBlockDispatch(t *testing.T) {
 	h, store, caller, _ := taskPlanFixture(t)
 	sends := 0
 	reject := true
 	matrix := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		pending, _, _ := store.ListObjectsRecursive(r.Context(), coordinationPending, "", 100)
-		if len(pending) != 0 && sends == 0 {
+		if len(pending) != 0 && reject {
 			t.Error("assignment queued before the overview")
 		}
 		var content map[string]any
@@ -641,10 +656,14 @@ func TestTaskPlanPublishesOverviewBeforeDispatchAndRetriesWithoutDuplicating(t *
 	}
 	first := call()
 	pending, _, _ := store.ListObjectsRecursive(t.Context(), coordinationPending, "", 100)
-	if first.Code != 200 || !strings.Contains(first.Body.String(), `"progress":"pending"`) || len(pending) != 0 {
-		t.Fatalf("overview failure must block dispatch: %d %s %v", first.Code, first.Body.String(), pending)
+	if first.Code != 200 || !strings.Contains(first.Body.String(), `"progress":"ready"`) || len(pending) != 2 || !strings.Contains(first.Body.String(), "overview") {
+		t.Fatalf("overview failure must not block dispatch: %d %s %v", first.Code, first.Body.String(), pending)
 	}
 	reject = false
+	h.recoverTaskNotifications(t.Context())
+	if sends != 1 {
+		t.Fatalf("missing overview after recovery: %d", sends)
+	}
 	next := call()
 	if next.Code != 200 || !strings.Contains(next.Body.String(), `"progress":"ready"`) {
 		t.Fatalf("retry failed: %d %s", next.Code, next.Body.String())
@@ -655,22 +674,40 @@ func TestTaskPlanPublishesOverviewBeforeDispatchAndRetriesWithoutDuplicating(t *
 	}
 }
 
-func TestTaskHandoffPublicationAndAcceptedMainTaskClosure(t *testing.T) {
-	h, store, _, _ := taskPlanFixture(t)
-	main := map[string]any{"task_plan": map[string]any{"request": map[string]any{"overview": "verified plan"}}, "tasks": []any{map[string]any{"task_id": "dev", "status": "completed"}, map[string]any{"task_id": "test", "depends_on": []string{"dev"}, "status": "assigned"}}}
-	for _, kind := range []string{"task_assigned", "main_task_ready", "task_submitted"} {
+func TestTaskDeliveryUsesCommittedStateWithoutChatCheckpoint(t *testing.T) {
+	for _, kind := range []string{"task_assigned", "task_submitted"} {
 		t.Run(kind, func(t *testing.T) {
-			e := coordinationEvent{Kind: kind, MainTaskID: "main", StorageTeam: "alpha", TaskID: "test"}
-			if kind == "task_submitted" {
-				e.TaskID = "dev"
+			h, store, leader, _ := taskPlanFixture(t)
+			mx := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(`{"event_id":"$sent"}`))
+			}))
+			defer mx.Close()
+			h.coordination.deps.MatrixConfig.ServerURL = mx.URL
+			plan := planRequest()
+			plan.Overview = "Review A and B before C"
+			if got := callPlan(h, leader, plan); got.Code != 200 {
+				t.Fatal(got.Body.String())
 			}
-			putTask(store, "teams/alpha/shared/tasks/dev/meta.json", map[string]any{"execution": map[string]any{"checkpoint": map[string]any{"delivery": "pending"}}})
-			if pending, err := h.coordination.taskResultPublicationPending(t.Context(), e, main, nil, time.Now()); err != nil || pending != (kind != "main_task_ready") {
-				t.Fatalf("wrong publication dependency (legacy closure has no direct handoff): %v %v", pending, err)
+			a := taskPlanExecutionID("alpha", "main", "A")
+			id, notice := a, "submitted"
+			if kind == "task_assigned" {
+				submitPlannedCandidate(t, h, store, a, "worker-cr", "A")
+				submitPlannedCandidate(t, h, store, taskPlanExecutionID("alpha", "main", "B"), "second-cr", "B")
+				id, notice = taskPlanExecutionID("alpha", "main", "C"), "assigned"
+			} else {
+				submitPlannedCandidate(t, h, store, a, "worker-cr", "Needs review", "REVISION_NEEDED")
 			}
-			putTask(store, "teams/alpha/shared/tasks/dev/meta.json", map[string]any{"execution": map[string]any{"checkpoint": map[string]any{"delivery": "delivered", "reply_event": "$real-result"}}})
-			if pending, err := h.coordination.taskResultPublicationPending(t.Context(), e, main, nil, time.Now()); err != nil || pending {
-				t.Fatalf("confirmed result did not release handoff: %v %v", pending, err)
+			child, err := h.coordination.read(t.Context(), "teams/alpha/shared/tasks/"+id+"/meta.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			event := coordinationString(coordinationMap(coordinationMap(child, "task_notifications"), notice), "event_id")
+			key := coordinationPending + event + ".json"
+			h.coordination.step(t.Context(), key)
+			raw, err := store.GetObject(t.Context(), key)
+			var d coordinationDelivery
+			if err != nil || json.Unmarshal(raw, &d) != nil || d.MatrixEventID != "$sent" || d.Event.Kind != kind {
+				t.Fatalf("saved work stalled on a missing chat checkpoint: event=%s err=%v delivery=%+v", event, err, d)
 			}
 		})
 	}
@@ -824,5 +861,34 @@ func assertPlannedTaskWaiting(t *testing.T, store *ossfake.Memory, key string) {
 	var child map[string]any
 	if err != nil || json.Unmarshal(data, &child) != nil || child["status"] != "planned" || child["task_notifications"] != nil || child["execution"] != nil || child["assignment_id"] != nil {
 		t.Fatalf("future task missing or activated before prerequisites: %s %v", data, err)
+	}
+}
+
+// Losing a Matrix receipt must not replay a branch or require the Leader to
+// resubmit a plan. Recover from the stored plan after several Worker handoffs.
+func TestOverviewRecoveryRunsOncePerMainTask(t *testing.T) {
+	h, store, leader, _ := taskPlanFixture(t)
+	var paths []string
+	matrix := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer matrix.Close()
+	h.coordination.deps.MatrixConfig.ServerURL = matrix.URL
+	input := planRequest()
+	input.Overview = "Two independent tasks"
+	if w := callPlan(h, leader, input); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	submitPlannedCandidate(t, h, store, taskPlanExecutionID("alpha", "main", "A"), "worker-cr", "delivered A")
+	submitPlannedCandidate(t, h, store, taskPlanExecutionID("alpha", "main", "B"), "second-cr", "delivered B")
+	before := len(paths)
+	h.recoverTaskNotifications(t.Context())
+	if before == 0 || len(paths) != before+1 || paths[0] != paths[before] {
+		t.Fatalf("unexpected overview retries %v", paths)
+	}
+	entries, _, err := store.ListObjectsRecursive(t.Context(), coordinationPending, "", 100)
+	if err != nil || len(entries) != 3 {
+		t.Fatalf("expected one assignment per node, got %d: %v", len(entries), err)
 	}
 }

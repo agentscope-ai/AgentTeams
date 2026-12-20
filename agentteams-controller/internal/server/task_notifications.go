@@ -197,6 +197,9 @@ func (h *ProjectHandler) recoverTaskNotifications(ctx context.Context) {
 	settled := make(map[string]string, len(previous))
 	complete := true
 	for _, prefix := range prefixes {
+		// Apply sibling outcomes first. A single dispatch pass per main task
+		// also bounds retries of a missing overview to once per scan.
+		plans := map[string]struct{}{}
 		cursor := ""
 		for ctx.Err() == nil {
 			entries, next, err := h.oss.ListObjectsRecursive(ctx, prefix, cursor, 200)
@@ -229,13 +232,13 @@ func (h *ProjectHandler) recoverTaskNotifications(ctx context.Context) {
 					_ = h.reconcileTaskCancellation(ctx, key)
 				}
 				if len(task["task_plan"]) > 0 {
-					_ = h.reconcileTaskPlan(ctx, key)
+					plans[key] = struct{}{}
 				}
 				if len(task["task_handoff"]) > 0 {
 					var child map[string]any
 					if json.Unmarshal(body, &child) == nil {
 						if _, err := h.projectTaskHandoff(ctx, key, child); err == nil {
-							_ = h.reconcileTaskPlan(ctx, path.Join(path.Dir(path.Dir(key)), coordinationString(child, "main_task_id"), "meta.json"))
+							plans[path.Join(prefix, coordinationString(child, "main_task_id"), "meta.json")] = struct{}{}
 						}
 					}
 				}
@@ -249,7 +252,7 @@ func (h *ProjectHandler) recoverTaskNotifications(ctx context.Context) {
 					if json.Unmarshal(body, &child) == nil {
 						main, err := h.projectTaskReview(ctx, key, child, review)
 						if err == nil && main["task_plan"] != nil {
-							_ = h.reconcileTaskPlan(ctx, path.Join(path.Dir(path.Dir(key)), coordinationString(child, "main_task_id"), "meta.json"))
+							plans[path.Join(prefix, coordinationString(child, "main_task_id"), "meta.json")] = struct{}{}
 						}
 					}
 				}
@@ -274,6 +277,12 @@ func (h *ProjectHandler) recoverTaskNotifications(ctx context.Context) {
 				break
 			}
 			cursor = next
+		}
+		for key := range plans {
+			if ctx.Err() != nil {
+				return
+			}
+			_ = h.reconcileTaskPlan(ctx, key)
 		}
 	}
 	// A truncated listing cannot establish absence. A slower scan must

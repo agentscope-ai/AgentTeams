@@ -65,22 +65,12 @@ func (h *ProjectHandler) projectTaskHandoff(ctx context.Context, key string, chi
 func (h *ProjectHandler) writeTaskHandoff(w http.ResponseWriter, r *http.Request, key, id, team string, child map[string]any) {
 	mainKey := path.Join(path.Dir(path.Dir(key)), coordinationString(child, "main_task_id"), "meta.json")
 	main, err := h.projectTaskHandoff(r.Context(), key, child)
-	projection, dispatch := "applied", "ready"
+	projection := "applied"
+	dispatch := taskDispatch{status: "pending", assignments: []taskPlanAssignment{}}
 	if err != nil {
-		projection, dispatch = "pending", "pending"
-	} else if h.reconcileTaskPlan(r.Context(), mainKey) != nil {
-		dispatch = "pending"
-	}
-	var assignments []taskPlanAssignment
-	if err == nil {
-		if latest, _, _, readErr := h.readTaskPlan(r.Context(), mainKey, ""); readErr == nil {
-			assignments, readErr = h.taskPlanAssignments(r.Context(), mainKey, latest)
-			if readErr != nil {
-				dispatch = "pending"
-			}
-		} else {
-			dispatch = "pending"
-		}
+		projection = "pending"
+	} else {
+		dispatch = h.syncTaskDispatch(r.Context(), mainKey)
 	}
 	var notification *taskNotificationStatus
 	if err == nil && coordinationReady(main) {
@@ -94,5 +84,5 @@ func (h *ProjectHandler) writeTaskHandoff(w http.ResponseWriter, r *http.Request
 		Assignments    []taskPlanAssignment    `json:"assignments"`
 		Notification   *taskNotificationStatus `json:"notification,omitempty"`
 		NextAction     string                  `json:"nextAction"`
-	}{publicTaskResource(id, team, child), projection, dispatch, assignments, notification, "Task system saved your immutable result and owns downstream dispatch. End this execution; do not notify the Leader, repeat assignments, or poll. Pending synchronization is retried automatically."})
+	}{publicTaskResource(id, team, child), projection, dispatch.status, dispatch.assignments, notification, "Task system saved your immutable result and owns downstream dispatch. End this execution; do not notify the Leader, repeat assignments, or poll. Pending synchronization is retried automatically."})
 }

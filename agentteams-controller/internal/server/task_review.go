@@ -374,7 +374,11 @@ type taskOutcome struct {
 }
 
 func (h *ProjectHandler) projectTaskReview(ctx context.Context, key string, child map[string]any, review taskReview) (map[string]any, error) {
-	return h.projectTaskOutcome(ctx, key, child, taskOutcome{Status: review.Status, SubmissionID: review.SubmissionID, ReviewID: review.ID, Review: &review})
+	main, err := h.projectTaskOutcome(ctx, key, child, taskOutcome{Status: review.Status, SubmissionID: review.SubmissionID, ReviewID: review.ID, Review: &review})
+	if err == nil {
+		h.publishTaskReview(ctx, path.Join(path.Dir(path.Dir(key)), coordinationString(child, "main_task_id"), "meta.json"), main, child, review)
+	}
+	return main, err
 }
 
 func (h *ProjectHandler) projectTaskOutcome(ctx context.Context, key string, child map[string]any, outcome taskOutcome) (map[string]any, error) {
@@ -422,13 +426,14 @@ func (h *ProjectHandler) projectTaskOutcome(ctx context.Context, key string, chi
 			}
 			plan := coordinationMap(main, "task_plan")
 			if review != nil && coordinationString(coordinationMap(plan, "request"), "overview") != "" {
-				// A later reconciliation retries this same Matrix transaction before
-				// exposing the decision to the scheduler.
-				_, leader := parseActor(review.Actor)
-				_, err := h.coordination.sendMatrixContent(ctx, authpkg.RoleTeamLeader, leader, coordinationString(main, "room_id"), "task-review:"+review.ID, taskReviewContent(main, node, *review), true)
-				if err != nil {
-					return nil, err
+				// Commit the display reference with the decision. A replacement
+				// can archive the node, but its immutable review stays on the child.
+				pending := coordinationMap(plan, "pending_reviews")
+				if pending == nil {
+					pending = map[string]any{}
+					plan["pending_reviews"] = pending
 				}
+				pending[coordinationString(child, "task_id")] = review.ID
 			}
 			node["status"], node["review_id"], node["submission_id"] = outcome.Status, outcome.ReviewID, outcome.SubmissionID
 		}
@@ -519,32 +524,29 @@ func (h *ProjectHandler) writeTaskReview(w http.ResponseWriter, r *http.Request,
 	if err != nil {
 		projection = "pending"
 	}
-	dispatch := ""
-	var assignments []taskPlanAssignment
+	var dispatch taskDispatch
+	mainKey := path.Join(path.Dir(path.Dir(key)), coordinationString(child, "main_task_id"), "meta.json")
 	if err == nil && (review.Accepted || review.ReplacementSpec != "") && main["task_plan"] != nil {
-		mainKey := path.Join(path.Dir(path.Dir(key)), coordinationString(child, "main_task_id"), "meta.json")
-		dispatch = "ready"
-		if dispatchErr := h.reconcileTaskPlan(r.Context(), mainKey); dispatchErr != nil {
-			dispatch = "pending"
-		}
-		if latest, _, _, readErr := h.readTaskPlan(r.Context(), mainKey, ""); readErr == nil {
-			var receiptErr error
-			assignments, receiptErr = h.taskPlanAssignments(r.Context(), mainKey, latest)
-			if receiptErr != nil {
-				dispatch = "pending"
-			}
-		} else {
-			dispatch = "pending"
-		}
+		dispatch = h.syncTaskDispatch(r.Context(), mainKey)
 	}
 	var notification *taskNotificationStatus
 	if err == nil && coordinationReady(main) {
-		notice := h.flushTaskNotification(r.Context(), path.Join(path.Dir(path.Dir(key)), coordinationString(child, "main_task_id"), "meta.json"), "ready")
+		notice := h.flushTaskNotification(r.Context(), mainKey, "ready")
 		notification = &notice
 	}
 	replacementID := ""
 	if review.ReplacementSpec != "" {
 		replacementID = taskReplacementID(child, review)
+	}
+	message := "Decision saved for this submission. Do not repeat the review."
+	if projection == "pending" {
+		message += " Main task synchronization is pending and will retry automatically."
+	}
+	if dispatch.status == "pending" {
+		message += " Check assignments for pending nodes. The task system will retry them."
+	}
+	if coordinationMap(coordinationMap(main, "task_plan"), "pending_reviews")[id] == review.ID {
+		message += " The room update will retry independently."
 	}
 	httputil.WriteJSON(w, 200, struct {
 		Task              taskResource            `json:"task"`
@@ -555,7 +557,7 @@ func (h *ProjectHandler) writeTaskReview(w http.ResponseWriter, r *http.Request,
 		ReplacementTaskID string                  `json:"replacementTaskId,omitempty"`
 		DispatchStatus    string                  `json:"dispatchStatus,omitempty"`
 		Assignments       []taskPlanAssignment    `json:"assignments,omitempty"`
-	}{publicTaskResource(id, team, child), review, projection, notification, "Task system saved your exact submission decision. Do not repeat the review or reopen this execution; main-task synchronization is retriable.", replacementID, dispatch, assignments})
+	}{publicTaskResource(id, team, child), review, projection, notification, message, replacementID, dispatch.status, dispatch.assignments})
 }
 
 func validateTaskReviewCommit(w http.ResponseWriter, current, next []byte) bool {

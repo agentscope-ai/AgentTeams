@@ -98,6 +98,23 @@ does not make Project creation part of ordinary Task intake.
 
 ## Delivery semantics
 
+For a saved Task plan, the Controller checks each ready Worker's room membership
+before admitting that assignment. If a Worker cannot join, independent branches
+continue. Consumers still need the exact completed prerequisites. An assignment
+receipt of `queued` confirms durable admission only. `pending` means the
+Controller will retry. Keep the same plan and inspect the per-node receipts.
+
+The room overview and review messages are progress updates. The Controller tries
+to display them promptly and retries missing updates with stable Matrix transaction
+IDs. A delayed update may appear after a dispatch. A saved handoff, submission,
+or acceptance can advance without a chat reply checkpoint. Control notifications
+still require their authenticated recipient and task identity.
+
+A Leader may inspect a node after a write with an unknown outcome. Reading its
+state preserves the operation ledger. Retrying a mutation still requires proof
+that the retry is safe. Required human approvals and cancellation checks apply
+throughout recovery.
+
 The outbox is separate from task state and uses strict object-store conditional
 writes and leases. Restart resumes the saved delivery receipt. Repeated
 admission with the same identity reuses the receipt; changing its payload is

@@ -33,12 +33,13 @@ type taskPlanRequest struct {
 	Overview string         `json:"overview,omitempty"`
 }
 type taskPlan struct {
-	ID              string          `json:"id"`
-	RunID           string          `json:"run_id,omitempty"`
-	OverviewEventID string          `json:"overview_event_id,omitempty"`
-	ActorName       string          `json:"actor_name"`
-	RoomID          string          `json:"room_id,omitempty"`
-	Request         taskPlanRequest `json:"request"`
+	ID              string            `json:"id"`
+	RunID           string            `json:"run_id,omitempty"`
+	PendingReviews  map[string]string `json:"pending_reviews,omitempty"`
+	OverviewEventID string            `json:"overview_event_id,omitempty"`
+	ActorName       string            `json:"actor_name"`
+	RoomID          string            `json:"room_id,omitempty"`
+	Request         taskPlanRequest   `json:"request"`
 }
 
 type taskPlanAssignment struct {
@@ -46,41 +47,71 @@ type taskPlanAssignment struct {
 	taskNotificationStatus
 }
 
-func (h *ProjectHandler) taskPlanAssignments(ctx context.Context, key string, main map[string]any) ([]taskPlanAssignment, error) {
-	assignments := []taskPlanAssignment{}
+// The plan, handoff and review APIs expose the same durable assignment
+// receipts. A failure on one branch must not erase other queued identities.
+type taskDispatch struct {
+	main        map[string]any
+	status      string
+	assignments []taskPlanAssignment
+}
+
+func (h *ProjectHandler) syncTaskDispatch(ctx context.Context, key string) taskDispatch {
+	d := taskDispatch{status: "ready", assignments: []taskPlanAssignment{}}
+	if err := h.reconcileTaskPlan(ctx, key); err != nil {
+		d.status = "pending"
+	}
+	main, plan, _, err := h.readTaskPlan(ctx, key, "")
+	if err != nil {
+		d.status = "pending"
+		return d
+	}
+	d.main = main
 	nodes, _ := main["tasks"].([]any)
 	for _, item := range nodes {
 		node, _ := item.(map[string]any)
+		if state := coordinationString(node, "status"); state != "planned" && state != "assigned" {
+			continue
+		}
 		id := coordinationString(node, "task_id")
 		if !isSafeTaskID(id) {
-			return nil, fmt.Errorf("invalid execution identity")
-		}
-		body, err := h.oss.GetObject(ctx, path.Join(path.Dir(path.Dir(key)), id, "meta.json"))
-		if errors.Is(err, os.ErrNotExist) {
+			d.status = "pending"
 			continue
 		}
-		var child map[string]any
-		if err != nil || json.Unmarshal(body, &child) != nil {
-			return nil, fmt.Errorf("assignment receipt unavailable")
-		}
-		if child["task_id"] != id || child["main_task_id"] != main["task_id"] || child["task_plan_id"] != coordinationString(coordinationMap(main, "task_plan"), "id") {
-			return nil, fmt.Errorf("assignment receipt identity changed")
-		}
-		if state := coordinationString(child, "status"); state != "prepared" && state != "assigned" {
+		receipt := h.assignmentReceipt(ctx, path.Join(path.Dir(path.Dir(key)), id, "meta.json"), main, plan, id)
+		if receipt.Status == "" {
 			continue
 		}
-		var notices map[string]taskNotificationIntent
-		encoded, _ := json.Marshal(child["task_notifications"])
-		if json.Unmarshal(encoded, &notices) != nil {
-			return nil, fmt.Errorf("assignment receipt unavailable")
+		if receipt.Status == "pending" {
+			d.status = "pending"
 		}
-		notice, exists := notices["assigned"]
-		if !exists {
-			return nil, fmt.Errorf("assignment receipt missing")
-		}
-		assignments = append(assignments, taskPlanAssignment{TaskID: id, taskNotificationStatus: taskNotificationStatus{Status: notice.Status, Recipient: notice.Recipient, EventID: notice.EventID}})
+		d.assignments = append(d.assignments, taskPlanAssignment{TaskID: id, taskNotificationStatus: receipt})
 	}
-	return assignments, nil
+	return d
+}
+
+func (h *ProjectHandler) assignmentReceipt(ctx context.Context, key string, main map[string]any, plan taskPlan, id string) taskNotificationStatus {
+	body, err := h.oss.GetObject(ctx, key)
+	if errors.Is(err, os.ErrNotExist) {
+		return taskNotificationStatus{}
+	}
+	var child struct {
+		TaskID  string                            `json:"task_id"`
+		MainID  string                            `json:"main_task_id"`
+		PlanID  string                            `json:"task_plan_id"`
+		Status  string                            `json:"status"`
+		Notices map[string]taskNotificationIntent `json:"task_notifications"`
+	}
+	if err != nil || json.Unmarshal(body, &child) != nil || child.TaskID != id || child.MainID != main["task_id"] || child.PlanID != plan.ID {
+		return taskNotificationStatus{Status: "pending", Error: "Assignment receipt unavailable. The task system will recheck this node."}
+	}
+	if child.Status != "prepared" && child.Status != "assigned" {
+		return taskNotificationStatus{}
+	}
+	notice := child.Notices["assigned"]
+	if notice.Status != "queued" || notice.Recipient == "" || notice.EventID == "" {
+		return taskNotificationStatus{Status: "pending", Error: "Worker room membership or queue admission is pending. The task system will retry this node."}
+	}
+	return taskNotificationStatus{Status: "queued", Recipient: notice.Recipient, EventID: notice.EventID}
 }
 
 func normalizeTaskPlan(input *taskPlanRequest) error {
@@ -263,22 +294,19 @@ func (h *ProjectHandler) PlanTask(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *ProjectHandler) writeTaskPlan(w http.ResponseWriter, r *http.Request, key, id, team string) {
-	err := h.reconcileTaskPlan(r.Context(), key)
-	body, readErr := h.oss.GetObject(r.Context(), key)
-	var main map[string]any
-	if readErr != nil || json.Unmarshal(body, &main) != nil {
+	dispatch := h.syncTaskDispatch(r.Context(), key)
+	main, progress := dispatch.main, dispatch.status
+	if main == nil {
 		writeError(w, 503, "plan saved; retry unchanged plan to obtain its receipt")
 		return
 	}
-	assignments, receiptErr := h.taskPlanAssignments(r.Context(), key, main)
-	if receiptErr != nil {
-		err = receiptErr
-	}
-	progress := "ready"
 	message := "Task system retained your execution plan and synchronized its ready assignments. Do not delegate these nodes again."
-	if err != nil {
-		progress = "pending"
-		message = "Task system saved your plan; room preparation or automatic dispatch is pending and will be retried. Do not recreate the main task or delegate these nodes yourself."
+	if progress == "pending" {
+		message = "Plan saved. Check assignments for queued and pending nodes. The task system retries pending work independently. Do not recreate the task or delegate again."
+	}
+	plan := coordinationMap(main, "task_plan")
+	if coordinationString(coordinationMap(plan, "request"), "overview") != "" && coordinationString(plan, "overview_event_id") == "" {
+		message += " The room overview is pending and does not block dispatch."
 	}
 	if taskStatusIsTerminal(coordinationString(main, "status")) {
 		progress = "stopped"
@@ -289,7 +317,7 @@ func (h *ProjectHandler) writeTaskPlan(w http.ResponseWriter, r *http.Request, k
 		Progress    string               `json:"progress"`
 		NextAction  string               `json:"nextAction"`
 		Assignments []taskPlanAssignment `json:"assignments"`
-	}{publicTaskResource(id, team, main), progress, message, assignments})
+	}{publicTaskResource(id, team, main), progress, message, dispatch.assignments})
 }
 
 func validateTaskPlanCommit(w http.ResponseWriter, current, next []byte) bool {

@@ -66,7 +66,7 @@ func TestNativeUnknownAcceptRetainsFenceUnlessCandidateCouldNeverBeAccepted(t *t
 	for _, tc := range []struct {
 		name, result, recordedSubmission, want string
 	}{
-		{"same non-success", "BLOCKED", strings.Repeat("a", 64), "admitted"},
+		{"same non-success", "BLOCKED", strings.Repeat("a", 64), "execute"},
 		{"different submission", "BLOCKED", strings.Repeat("b", 64), "verify"},
 		{"successful candidate", "SUCCESS", strings.Repeat("a", 64), "verify"},
 	} {
@@ -95,14 +95,12 @@ func TestNativeUnknownAcceptRetainsFenceUnlessCandidateCouldNeverBeAccepted(t *t
 				t.Fatal(err)
 			}
 			w, result := callNativeOperation(h, caller, map[string]any{"mode": "admit", "arguments": map[string]any{"action": "get", "taskId": "exec-one"}})
-			if w.Code != http.StatusOK || result["mode"] != tc.want {
-				t.Fatalf("unexpected recovery: %d %s", w.Code, w.Body.String())
+			if w.Code != 200 || result["mode"] != "admitted" || result["operationId"] != nil || result["result"] != nil {
+				t.Fatalf("inspection should grant no execution or prior result: %d %s", w.Code, w.Body.String())
 			}
-			if tc.want == "admitted" {
-				w, result = callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": args})
-				if w.Code != http.StatusOK || result["mode"] != "execute" || result["operationId"] == begun["operationId"] {
-					t.Fatalf("no new operation for valid rejection: %d %s", w.Code, w.Body.String())
-				}
+			w, result = callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": args})
+			if w.Code != 200 || result["mode"] != tc.want || (tc.want == "execute" && result["operationId"] == begun["operationId"]) {
+				t.Fatalf("wrong mutation fence after inspection: %d %s", w.Code, w.Body.String())
 			}
 		})
 	}
@@ -485,8 +483,12 @@ func TestNativeLeaderAmendIsAdmitted(t *testing.T) {
 		t.Fatal(marked)
 	}
 	_, next := callNativeOperation(h, caller, map[string]any{"mode": "admit", "arguments": map[string]any{"action": "get", "taskId": "exec-one"}})
-	if next["mode"] != "verify" {
-		t.Fatal("genuine execution amendment lost its verification fence", next)
+	if next["mode"] != "admitted" || next["operationId"] != nil {
+		t.Fatal("Leader could not inspect a node after an uncertain amendment", next)
+	}
+	_, retry := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": args})
+	if retry["mode"] != "verify" || retry["operationId"] != result["operationId"] {
+		t.Fatal("genuine execution amendment lost its verification fence", retry)
 	}
 }
 

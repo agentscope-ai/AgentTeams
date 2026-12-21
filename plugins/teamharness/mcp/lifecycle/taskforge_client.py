@@ -1,11 +1,12 @@
-"""TaskForge HTTP client (reserved for the 1.2.7 release, issue #1510).
+"""TaskForge HTTP client used by the TeamHarness kernel adapter.
 
-Generic read/write client for the TaskForge service (#1508): a blocking
+Generic read/write client for the TaskForge controller gateway: a blocking
 ``get``/``post`` pair plus endpoint path constants — no business methods.
-This reservation wires the dependency slot without touching the existing
-file-backed taskflow, so the module keeps the defensive line: it never
-reads or writes local files, there is no meta.json fallback, no automatic
-retry, redirects are refused, and a 503 is never swallowed into a success.
+The kernel adapter selects it only when the kernel flag and its controller
+configuration are complete; the file-backed path remains byte-identical
+when disabled. The module keeps the defensive line: it never reads or
+writes local files, there is no meta.json fallback, no automatic retry,
+redirects are refused, and a 503 is never swallowed into a success.
 
 Error contract:
 
@@ -20,10 +21,9 @@ Error contract:
 * connection refused / timeout / dropped connection / truncated response
                                -> TaskForgeUnavailable
 
-Pure stdlib (urllib). The endpoint constants and request/response shapes
-are placeholders until TaskForge 0.1.0 publishes its schemas in
-``core/schemas`` (see ``contracts/taskforge/README.md``); the constants
-track this client's intended path layout.
+Pure stdlib (urllib). Endpoint constants follow the controller gateway
+surface; see ``contracts/taskforge/README.md`` for the required cutover
+configuration and pagination contract.
 """
 from __future__ import annotations
 

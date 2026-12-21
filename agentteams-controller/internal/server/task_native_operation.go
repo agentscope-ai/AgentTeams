@@ -599,7 +599,88 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 					return
 				}
 			}
-			if !retryForceFinish && !retryPlan && !rejectedAmend && !rejectedAccept && !retryGatedReview && !retryBegin && !retrySubmit {
+			// A begin whose finish never arrived is provable from the authoritative
+			// Task: status in_progress on the same Task means the begin effect
+			// committed, so the worker may resume instead of replaying the CLI. A
+			// status still assigned/planned proves the uncertain begin never
+			// committed; reopen that ledger slot so the worker can retry after
+			// recovery instead of being fenced out for the rest of the generation.
+			retryAuthoritativeBegin := false
+			var beginResult map[string]any
+			if saved.State == "unknown" && saved.Action == "begin" &&
+				saved.TaskKey == scope.TaskKey && saved.TaskID == scope.TaskID &&
+				(authpkg.CallerFromContext(r.Context()).Role == authpkg.RoleWorker || authpkg.CallerFromContext(r.Context()).Role == authpkg.RoleTeamLeader) {
+				if task, ok := authority["task"].(taskResource); ok && task.ID == saved.TaskID {
+					if task.Status == "in_progress" && saved.Generation == scope.Generation {
+						retryAuthoritativeBegin = true
+						beginResult = map[string]any{"ok": true, "task": task}
+					} else if task.Status == "assigned" || task.Status == "planned" {
+						retryAuthoritativeBegin = true
+					}
+				}
+			}
+			// A review_missing rejection happens before the review/accept effect,
+			// so an uncertain accept on a still-submitted Task is provably
+			// unapplied. Reopen it after the reviewer records the missing review;
+			// otherwise the first review_missing 409 fenced the Leader out of every
+			// later accept of the same candidate.
+			retryAuthoritativeAccept := false
+			if saved.State == "unknown" && saved.Action == "accept" &&
+				saved.TaskKey == scope.TaskKey && saved.TaskID == scope.TaskID &&
+				authpkg.CallerFromContext(r.Context()).Role == authpkg.RoleTeamLeader {
+				if task, ok := authority["task"].(taskResource); ok && task.ID == saved.TaskID && task.Status == "submitted" && task.ResultStatus == "" {
+					retryAuthoritativeAccept = true
+				}
+			}
+			if retryAuthoritativeBegin || retryAuthoritativeAccept {
+				saved.State, saved.Result = "verified", beginResult
+				encoded, _ := json.Marshal(saved)
+				if err := store.PutObjectIfMatchStrict(r.Context(), key, encoded, contentETag(data)); err != nil {
+					writeError(w, http.StatusServiceUnavailable, "native operation ledger unavailable")
+					return
+				}
+				// The ledger was rewritten above; bind the next conditional write to
+				// the version this response just produced instead of the stale read
+				// ETag that would fail the reopened operation with a 409.
+				data = encoded
+				if retryAuthoritativeBegin {
+					// Only a begin proven committed by the authoritative Task may be
+					// answered with a receipt: the harness treats mode=recovered as
+					// usable only when the result confirms the requested effect. An
+					// unapplied begin reopens the slot so the incoming operation
+					// executes (mode=execute) instead of returning a nil receipt.
+					if beginResult != nil && input.Mode == "begin" && (scope.Action == "begin" || scope.Action == "get") {
+						httputil.WriteJSON(w, 200, map[string]any{"mode": "recovered", "operationId": saved.ID, "result": beginResult})
+						return
+					}
+					// Begin took effect, or never did: let the incoming operation start
+					// a fresh slot rather than replaying a possibly side-effecting run.
+					saved.Intent, saved.Result = "", nil
+				} else {
+					saved.Intent = ""
+				}
+			}
+			// Symmetric to reopening a provably-unapplied slot: when the
+			// authoritative Task proves the uncertain mutation already committed,
+			// close the fence instead of answering mode=verify forever. The R1
+			// gateway writes through the service row, so the authoritative receipt
+			// is the service task view; the canonical Harness confirms that view.
+			fenceClosed := false
+			if !retryAuthoritativeBegin && !retryAuthoritativeAccept && !retrySubmit && saved.State == "unknown" && saved.Generation == scope.Generation &&
+				saved.TaskKey == scope.TaskKey && saved.TaskID == scope.TaskID {
+				receipt := canonicalAppliedReceipt(saved.Action, saved.SubmissionID, authoritativeTask)
+				if receipt != nil && (saved.Action != "submit" || saved.Generation == scope.Generation) {
+					saved.State, saved.Result = "verified", receipt
+					encoded, _ := json.Marshal(saved)
+					if err := store.PutObjectIfMatchStrict(r.Context(), key, encoded, contentETag(data)); err != nil {
+						writeError(w, http.StatusServiceUnavailable, "native operation ledger unavailable")
+						return
+					}
+					data = encoded
+					fenceClosed = true
+				}
+			}
+			if !retryForceFinish && !retryPlan && !rejectedAmend && !rejectedAccept && !retryGatedReview && !retryBegin && !retrySubmit && !retryAuthoritativeBegin && !retryAuthoritativeAccept && !fenceClosed {
 				httputil.WriteJSON(w, 200, map[string]any{"mode": "verify", "operationId": saved.ID, "authority": authority})
 				return
 			}

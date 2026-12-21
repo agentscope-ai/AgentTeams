@@ -15,6 +15,7 @@ import (
 )
 
 type assistantRoute struct {
+	runtime                                                                string
 	prefix, rolePrefix, owner, room, user, human, name, kind, label, agent string
 	leaderResponsibilities                                                 string
 	githubRepository                                                       string
@@ -71,6 +72,7 @@ func (h *AssistantHandler) routeForRecipient(ctx context.Context, caller *authpk
 		if err != nil || !worker.DeletionTimestamp.IsZero() {
 			return out, fmt.Errorf("current Leader unavailable")
 		}
+		out.runtime = worker.Spec.Runtime
 		out.user = team.Spec.Admin.MatrixUserID
 		var admin v1.Human
 		if err := reader.Get(ctx, client.ObjectKey{Namespace: h.deps.Namespace, Name: team.Spec.Admin.Name}, &admin); err == nil {
@@ -131,6 +133,7 @@ func (h *AssistantHandler) routeForRecipient(ctx context.Context, caller *authpk
 		if caller.Role == authpkg.RoleManager && caller.Username != manager.Name && !(caller.Username == "manager" && manager.Name == "default") {
 			return out, fmt.Errorf("another Manager cannot access role context")
 		}
+		out.runtime = manager.Spec.Runtime
 		out.rolePrefix = path.Join("manager/roles", manager.Name)
 		out.owner = fmt.Sprintf("%s:%s:%d", manager.UID, manager.Name, manager.Generation)
 		if h.deps.Backend != nil && caller.Role == authpkg.RoleManager {

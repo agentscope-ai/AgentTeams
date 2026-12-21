@@ -1,0 +1,144 @@
+package server
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"path"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/matrix"
+)
+
+// Topics are indexed by the verified primary DM incarnation. Only the
+// controller assigns room IDs. Keep role context and task records separate.
+type assistantTopic struct {
+	ID        string `json:"id"`
+	RoomID    string `json:"roomId"`
+	Title     string `json:"title"`
+	CreatedAt int64  `json:"createdAt"`
+}
+
+var topicRequestID = regexp.MustCompile("^[a-zA-Z0-9_-]{16,80}$")
+
+func topicTitle(input string) string {
+	text := strings.Join(strings.Fields(input), " ")
+	if text == "" {
+		return "新对话"
+	}
+	if i := strings.IndexAny(text, "。！？\n"); i > 0 {
+		text = text[:i]
+	}
+	if r := []rune(text); len(r) > 18 {
+		return string(r[:18]) + "…"
+	}
+	return text
+}
+func (h *AssistantHandler) Topics(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	fail := func(status int, msg string) { httputil.WriteError(w, status, msg) }
+	caller := auth.CallerFromContext(ctx)
+	if caller == nil || (caller.Role != auth.RoleHuman && caller.Role != auth.RoleAdmin) || caller.MatrixUserID == "" {
+		fail(403, "human identity required")
+		return
+	}
+	resolve := func() (assistantRoute, error) {
+		return h.routeForRecipient(ctx, caller, r.URL.Query().Get("team"), r.URL.Query().Get("manager"), "")
+	}
+	a, err := resolve()
+	if err != nil || a.user != caller.MatrixUserID || a.agent == "" || a.room == "" {
+		fail(403, "assistant unavailable")
+		return
+	}
+	if a.runtime != "codex" {
+		fail(409, "this preview requires Codex")
+		return
+	}
+	key := path.Join(a.prefix, "topics", fmt.Sprintf("%x.json", sha256.Sum256([]byte(a.room+"|"+a.agent+"|"+strings.Split(a.owner, ":")[0]))))
+	topics := []assistantTopic{}
+	rev, err := h.load(ctx, key, &topics)
+	if err != nil {
+		fail(503, "topic directory unavailable")
+		return
+	}
+	if r.Method == "GET" {
+		httputil.WriteJSON(w, 200, map[string]any{"mainRoomId": a.room, "topics": topics})
+		return
+	}
+	var input struct{ ID, Title, Message, MainRoomID string }
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&input) != nil || !topicRequestID.MatchString(input.ID) || input.MainRoomID != a.room {
+		fail(400, "invalid topic request")
+		return
+	}
+	var result assistantTopic
+	for i, t := range topics {
+		if t.ID != input.ID {
+			continue
+		}
+		if r.Method == "POST" {
+			httputil.WriteJSON(w, 200, t)
+			return
+		}
+		title := strings.TrimSpace(input.Title)
+		if title == "" || len([]rune(title)) > 64 {
+			fail(400, "invalid title")
+			return
+		}
+		topics[i].Title = title
+		result = topics[i]
+		break
+	}
+	if result.ID == "" {
+		if r.Method != "POST" {
+			fail(404, "unknown topic")
+			return
+		}
+		if h.deps.Provisioner == nil || h.deps.MatrixClient == nil {
+			fail(503, "Matrix unavailable")
+			return
+		}
+		token, err := h.deps.Provisioner.AgentMatrixToken(ctx, a.kind, a.name)
+		if err != nil || token == "" {
+			fail(503, "assistant credentials unavailable")
+			return
+		}
+		alias := fmt.Sprintf("assistant-%x", sha256.Sum256([]byte(key+"/"+input.ID)))
+		meta := map[string]any{"roomKind": "assistant_topic", "assistantId": a.agent, "ownerId": a.user, "conversationId": input.ID}
+		room, err := h.deps.MatrixClient.CreateRoom(ctx, matrix.CreateRoomRequest{
+			Name: "独立会话", CreatorToken: token, Invite: []string{a.user}, IsDirect: true, LockInvites: true,
+			RoomAliasName: alias,
+			InitialState:  []matrix.StateEvent{{Type: "room.meta", Content: meta}},
+		})
+		if err != nil || room == nil || room.RoomID == "" || room.RoomID == a.room {
+			fail(502, "cannot create private room")
+			return
+		}
+		if !room.Created {
+			// A resolved alias alone never proves ownership.
+			state, e := h.deps.MatrixClient.GetRoomState(ctx, room.RoomID, "room.meta", "", token)
+			if e != nil || state["roomKind"] != "assistant_topic" || state["conversationId"] != input.ID || state["assistantId"] != a.agent || state["ownerId"] != a.user {
+				fail(409, "room identity mismatch")
+				return
+			}
+		}
+		result = assistantTopic{input.ID, room.RoomID, topicTitle(input.Message), time.Now().UnixMilli()}
+		topics = append([]assistantTopic{result}, topics...)
+	}
+	fresh, err := resolve()
+	if err != nil || fresh.runtime != a.runtime || fresh.owner != a.owner || fresh.room != a.room || fresh.agent != a.agent {
+		fail(409, "assistant changed")
+		return
+	}
+	if _, err = h.save(ctx, key, topics, rev); err != nil {
+		fail(409, "directory changed, retry with same id")
+		return
+	}
+	httputil.WriteJSON(w, 200, result)
+}

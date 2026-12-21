@@ -2,7 +2,7 @@ apiVersion: agentteams.agentteam/v1alpha1
 kind: AgentTeamPlugin
 metadata:
   name: teamharness
-  version: 0.1.0
+  version: 0.1.1-alpha.3
 requires:
   agentteams: ">=1.2.6"   # minimum compatible core version
   contracts: "1"          # major version of contracts/*.json

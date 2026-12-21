@@ -440,6 +440,31 @@ def test_task_list_follows_service_pages() -> None:
     assert all(call["limit"] == str(kernel_adapter.TASK_LIST_PAGE_LIMIT) for call in calls)
 
 
+def test_task_list_follows_has_more_without_next_offset() -> None:
+    rows = [
+        {"id": f"t{i}", "project_uid": "p1", "parent_task_id": ""}
+        for i in range(kernel_adapter.TASK_LIST_PAGE_LIMIT + 1)
+    ]
+    pages = [
+        {"tasks": rows[:kernel_adapter.TASK_LIST_PAGE_LIMIT],
+         "has_more": True},
+        {"tasks": rows[kernel_adapter.TASK_LIST_PAGE_LIMIT:], "has_more": False},
+    ]
+    calls: list[dict[str, str]] = []
+
+    class _Client:
+        def get(self, path: str, query: dict[str, str] | None = None) -> dict[str, Any]:
+            calls.append({"path": path, **(query or {})})
+            return pages[len(calls) - 1]
+
+    got = kernel_adapter._list_tasks(_Client(), project_id="p1")
+    assert [row["id"] for row in got] == [row["id"] for row in rows]
+    assert [call.get("offset") for call in calls] == [
+        "0", str(kernel_adapter.TASK_LIST_PAGE_LIMIT)
+    ]
+    assert all(call["limit"] == str(kernel_adapter.TASK_LIST_PAGE_LIMIT) for call in calls)
+
+
 def test_task_list_truncation_without_next_offset_fails_closed() -> None:
     rows = [
         {"id": f"t{i}", "project_uid": "p1", "parent_task_id": ""}

@@ -600,20 +600,20 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
             # keeps the legacy "prepare, then fail retryably" path (an
             # unnotified delegation must leave the task prepared.
             if assigned_to:
-                by_id, by_name = _team_member_lookup()
-                if by_id or by_name:
-                    matrix_id = ""
-                    if assigned_to in by_id:
-                        matrix_id = assigned_to
-                    elif assigned_to in by_name:
-                        matrix_id = str(by_name[assigned_to].get("matrixUserId") or "").strip()
-                        if matrix_id and not _assignee_matrix_id(assigned_to):
-                            matrix_id = ""
+                roster_by_id, roster_by_name = _team_member_lookup()
+                if roster_by_id or roster_by_name:
+                    resolved_matrix_id = ""
+                    if assigned_to in roster_by_id:
+                        resolved_matrix_id = assigned_to
+                    elif assigned_to in roster_by_name:
+                        resolved_matrix_id = str(roster_by_name[assigned_to].get("matrixUserId") or "").strip()
+                        if resolved_matrix_id and not _assignee_matrix_id(assigned_to):
+                            resolved_matrix_id = ""
                     else:
-                        candidate = _assignee_matrix_id(assigned_to)
-                        if candidate and candidate != assigned_to:
-                            matrix_id = candidate
-                    if not matrix_id:
+                        roster_candidate = _assignee_matrix_id(assigned_to)
+                        if roster_candidate and roster_candidate != assigned_to:
+                            resolved_matrix_id = roster_candidate
+                    if not resolved_matrix_id:
                         # Invited-but-not-joined: the room knows the recipient
                         # with membership "invite" — same retryable "not a
                         # joined member" failure as the membership gate below
@@ -621,8 +621,8 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                         # dead-end unknown-recipient error. Anything the room
                         # does not know about (or a membership lookup that
                         # failed) keeps the fail-closed unknown-recipient path.
-                        invited = _invited_room_user_ids(room_id)
-                        if invited is not None and assigned_to in invited:
+                        invited_ids = _invited_room_user_ids(room_id)
+                        if invited_ids is not None and assigned_to in invited_ids:
                             return {
                                 "ok": False,
                                 "tool": "taskflow",
@@ -641,18 +641,18 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                                 ),
                             }
                         if not _team_roster_name_seen(assigned_to):
-                            available = ", ".join(sorted(by_id)) or "(none)"
+                            available = ", ".join(sorted(roster_by_id)) or "(none)"
                             raise ValueError(
                                 f"unknown recipient: {assigned_to}; available: {available}"
                             )
                         # A roster-known but ambiguous name falls through to
                         # the Matrix identity guard below ("cannot resolve an
                         # assignee to one Matrix identity").
-                    elif assigned_to in by_name:
+                    elif assigned_to in roster_by_name:
                         # An exact members[].name match records the resolved
                         # mxid on the task; names resolved through the
                         # broader identity lookup keep the given name.
-                        assigned_to = matrix_id
+                        assigned_to = resolved_matrix_id
             assignment_mxid = _assignee_matrix_id(assigned_to)
             if assigned_to and not assignment_mxid and _team_roster_configured() and os.getenv("AGENTTEAMS_MATRIX_URL", "").strip() and os.getenv("AGENTTEAMS_WORKER_MATRIX_TOKEN", "").strip():
                 raise ValueError(

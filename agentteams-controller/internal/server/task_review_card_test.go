@@ -80,6 +80,11 @@ func checkReviewDecision(t *testing.T, outcome string) {
 					return
 				}
 				card := coordinationMap(content, "org.agentteams.approval")
+				if len(card) == 0 && strings.Contains(coordinationString(content, "body"), "MAIN_TASK_READY_TO_CLOSE") {
+					// The accepted-work close prompt is plain text, not a review card.
+					json.NewEncoder(w).Encode(map[string]any{"event_id": "$main-ready"})
+					return
+				}
 				if card["context_id"] != sub || card["reply_format"] != "task_review" || card["task_id"] != id || card["runtime"] != "task" {
 					t.Error("wrong card scope")
 				}
@@ -156,9 +161,10 @@ func checkReviewDecision(t *testing.T, outcome string) {
 				t.Fatal("unexpected review state")
 			}
 			mu.Lock()
-			defer mu.Unlock()
-			if strings.Join(states, ",") != "pending,"+decision {
-				t.Fatalf("duplicate or missing cards %v", states)
+			gotStates := strings.Join(states, ",")
+			mu.Unlock()
+			if gotStates != "pending,"+decision {
+				t.Fatalf("duplicate or missing cards %v", gotStates)
 			}
 			if decision == "approved" {
 				acceptPlannedCandidate(t, h, leader, id, sub)

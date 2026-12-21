@@ -630,6 +630,22 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 		execution.Checkpoint = &cp
 		savedResult = string(result)
 	}
+	// Commit the handoff release with the validated Matrix acknowledgement.
+	// A crash before projection is recovered by the normal notification scan.
+	releaseHandoff := false
+	if cp := execution.Checkpoint; status == "completed" && input.Action == "checkpoint" && cp != nil && cp.Delivery == "delivered" {
+		var receipt taskHandoff
+		var submission string
+		if json.Unmarshal(task["task_handoff"], &receipt) == nil && receipt.AwaitingReply {
+			if json.Unmarshal(task["submission_id"], &submission) != nil || submission == "" || receipt.SubmissionID != submission || !strings.HasPrefix(cp.ReplyEvent, "$") || len(cp.ReplyEvent) < 2 {
+				writeError(w, 409, "handoff requires the current submission and Matrix reply event")
+				return
+			}
+			receipt.AwaitingReply = false
+			task["task_handoff"], _ = json.Marshal(receipt)
+			releaseHandoff = true
+		}
+	}
 	task["execution"], _ = json.Marshal(execution)
 	body, _ := json.Marshal(task)
 	strict, ok := h.project.oss.(conditionalWriter)
@@ -644,6 +660,12 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 			writeError(w, 503, "execution commit failed")
 		}
 		return
+	}
+	if releaseHandoff {
+		var child map[string]any
+		if json.Unmarshal(body, &child) == nil {
+			h.project.syncTaskHandoff(r.Context(), key, child)
+		}
 	}
 	if input.Action == "claim" && !handoffClaimStillOpen(w, r, h.project.oss, name, start) {
 		return

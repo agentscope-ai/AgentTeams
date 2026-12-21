@@ -79,6 +79,7 @@ func TestSubmittedHandoffFlowsToDependenciesAndLeader(t *testing.T) {
 		body, _ := json.Marshal(taskSubmitRequest{Summary: "Actual result " + node, Handoff: note, Status: "SUCCESS"})
 		call("submit", string(body))
 		call("submit", string(body)) // Retries reuse the same frozen note and notification.
+		acknowledgePlannedReply(t, h, store, id, caller)
 		child, _ = h.coordination.read(t.Context(), key)
 		if taskHandoffOf(child).Note != note {
 			t.Fatalf("note not frozen with submission: %v", child["task_handoff"])

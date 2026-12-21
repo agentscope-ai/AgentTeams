@@ -363,3 +363,37 @@ func (s *handoffProjectionFailure) PutObjectIfMatchStrict(ctx context.Context, k
 	}
 	return s.reviewProjectionFailure.PutObjectIfMatchStrict(ctx, key, body, etag)
 }
+
+func TestTaskHandoffWaitsForPublishedReplyAcrossRecovery(t *testing.T) {
+	h, store, leader, _ := taskPlanFixture(t)
+	input := planRequest()
+	input.Nodes = []taskPlanNode{input.Nodes[0], {ID: "C", AssignedTo: "second-cr", Spec: "Verify A", DependsOn: []string{"A"}}}
+	if w := callPlan(h, leader, input); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	id := taskPlanExecutionID("alpha", "main", "A")
+	nextID := taskPlanExecutionID("alpha", "main", "C")
+	prefix := "teams/alpha/shared/tasks/"
+	nextKey := prefix + nextID + "/meta.json"
+	submitPlannedWithDelivery(t, h, store, id, "worker-cr", "first", false)
+	for range 2 {
+		h.recoverTaskNotifications(t.Context())
+		assertPlannedTaskWaiting(t, store, nextKey)
+	}
+	acknowledgePlannedReply(t, h, store, id, &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "worker-cr", Team: "alpha"})
+	next, err := h.coordination.read(t.Context(), nextKey)
+	if err != nil || next["status"] != "assigned" {
+		t.Fatalf("missing assignment after delivery: %v %v", next, err)
+	}
+	submitPlannedWithDelivery(t, h, store, nextID, "second-cr", "last", false)
+	h.recoverTaskNotifications(t.Context())
+	main, _ := h.coordination.read(t.Context(), prefix+"main/meta.json")
+	if coordinationReady(main) || coordinationMap(main, "task_notifications")["ready"] != nil {
+		t.Fatal("leader notified before final reply")
+	}
+	acknowledgePlannedReply(t, h, store, nextID, &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "second-cr", Team: "alpha"})
+	main, _ = h.coordination.read(t.Context(), prefix+"main/meta.json")
+	if !coordinationReady(main) || coordinationMap(main, "task_notifications")["ready"] == nil {
+		t.Fatal("missing final notification")
+	}
+}

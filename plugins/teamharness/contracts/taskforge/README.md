@@ -1,7 +1,6 @@
-# TaskForge contracts — mirror placeholder
+# TaskForge wire surface (controller gateway)
 
-Reserved slot for the wire contracts of the TaskForge service (issue
-#1508), consumed by the TeamHarness client
+The TeamHarness kernel adapter
 (`plugins/teamharness/mcp/lifecycle/taskforge_client.py`).
 
 ## Source
@@ -24,14 +23,29 @@ The names track the client's intended path layout and are provisional:
 the mirror step copies the authoritative published files as-is, whatever
 their final names are. Final file names follow the TaskForge 0.1.0 release.
 
-## Controller cutover
+## Controller configuration
 
-The client's `TASKS` constant is `/api/v1/tasks`, matching the TaskForge
-cutover surface. It is only a reservation: neither the
-`AGENTTEAMS_TASKFORGE_TASK_LIST_CUTOVER` switch nor the namespaced
-`/api/v1/taskforge/tasks` route exists on `main` yet — both ship with the
-TaskForge controller gateway (separate PR). Until that lands, do not call
-`TASKS`: the same path is the legacy controller projection.
+The kernel adapter uses the controller's `/api/v1` gateway surface. The
+cutover stack must enable the route and meta cutovers and use the file
+task/v1 backend:
+
+- `AGENTTEAMS_KERNEL_TASKFORGE=1` on the controller/worker side;
+- `AGENTTEAMS_TASKFORGE_ROUTES_CUTOVER=1`;
+- `AGENTTEAMS_TASKFORGE_META_CUTOVER=1`;
+- `AGENTTEAMS_TASKFORGE_TASK_V1_BACKEND=file` (default).
+
+`r1` is not compatible with the adapter's create path: task/v1 R1 create
+requires Matrix provenance headers and a different request contract. The
+controller rejects the mixed `KERNEL_TASKFORGE=1` + `TASK_V1_BACKEND=r1`
+configuration at startup instead of running a broken half-cutover. If the
+flag is enabled without a controller URL or token, the adapter returns
+`kernel_adapter_misconfigured` and never falls back to local `meta.json`
+writes.
+
+Task lists are read at `GET /api/v1/tasks?project_uid=...&limit=200`. The
+service returns `next_offset` for a full page; the adapter follows it and
+fails closed with `task_list_truncated` if an older service returns a full
+page without pagination.
 
 ## Current status
 

@@ -604,3 +604,51 @@ func TestNativeForceFinishCanCorrectMissingArtifactBeforeCommit(t *testing.T) {
 		t.Fatal(retry)
 	}
 }
+
+func TestResumeAfterUnpublishedTaskProbe(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		generation   uint64
+		amended      bool
+		barrier      string
+		action, want string
+	}{
+		{"new generation and amended", 2, true, "", "begin", "execute"},
+		{"unamended", 2, false, "", "begin", "verify"},
+		{"file index exists", 2, true, "task_files", "begin", "verify"},
+		{"submission exists", 2, true, "task_submission", "begin", "verify"},
+		{"unresolved operation", 2, true, "checkpoint", "begin", "verify"},
+		{"same generation", 1, true, "", "begin", "verify"},
+		{"no implicit retry", 2, true, "", "files_put", "verify"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, store, caller := nativeOperationFixture(t)
+			h.recovery.instance = func(context.Context, *authpkg.CallerIdentity) (string, string, error) {
+				return "native-instance", "openclaw", nil
+			}
+			const key = "teams/alpha/shared/tasks/execution/meta.json"
+			record := map[string]any{"task_id": "execution", "task_kind": "execution", "status": "in_progress", "assigned_to": caller.Username, "notifyTxn": "assignment", "execution": map[string]any{"generation": 1}}
+			putTask(store, key, record)
+			args := map[string]any{"action": "files_put", "taskId": "execution", "name": "probe.bin", "source": "probe.bin"}
+			_, begun := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": args})
+			_, prior := callNativeOperation(h, caller, map[string]any{"mode": "unknown", "arguments": args, "operationId": begun["operationId"]})
+			if prior["mode"] != "unknown" {
+				t.Fatal(prior)
+			}
+			record["execution"] = map[string]any{"generation": tc.generation, "process_id": "canonical-process", "instance_id": "native-instance", "state": "active"}
+			if tc.amended {
+				record["amend_notification"] = "amended-123"
+			}
+			if tc.barrier == "checkpoint" {
+				record["execution"].(map[string]any)["checkpoint"] = taskCheckpoint{Operation: &taskOperation{State: "unknown"}}
+			} else if tc.barrier != "" {
+				record[tc.barrier] = map[string]any{}
+			}
+			putTask(store, key, record)
+			w, result := callNativeOperation(h, caller, map[string]any{"mode": "begin", "arguments": map[string]any{"action": tc.action, "taskId": "execution"}})
+			if result["mode"] != tc.want {
+				t.Fatal(w.Code, w.Body.String())
+			}
+		})
+	}
+}

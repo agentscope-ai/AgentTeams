@@ -329,3 +329,21 @@ def test_ambiguous_amend_is_never_blindly_replayed(monkeypatch):
     assert guard.run(args, call, rpc=ledger)['effect'] == 'unknown'
     assert guard.run(args, call, rpc=ledger)['effect'] == 'unknown'
     call.assert_called_once()
+
+
+@pytest.mark.parametrize('action', ['files_put', 'submit'])
+def test_oversize_rejected_before_admission(monkeypatch, tmp_path, action):
+    monkeypatch.setenv('TEAMHARNESS_SHARED_DIR', str(tmp_path))
+    monkeypatch.setenv('AGENTTEAMS_CONTROLLER_URL', 'http://unused.invalid')
+    directory = tmp_path / 'tasks/T/workspace'
+    directory.mkdir(parents=True)
+    with (directory / 'probe.bin').open('wb') as probe:
+        probe.truncate((64 << 20) + 1)
+    args = {'action': action, 'taskId': 'T'}
+    args.update({'files': ['probe.bin']} if action == 'submit' else {'source': 'probe.bin'})
+    call, rpc = Mock(), Mock()
+    result = guard.run(args, call, rpc=rpc)
+    assert not result['ok'] and result['effect'] == 'none'
+    assert '64 MiB' in result['message']
+    call.assert_not_called()
+    rpc.assert_not_called()

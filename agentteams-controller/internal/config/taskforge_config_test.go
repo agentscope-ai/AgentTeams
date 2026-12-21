@@ -41,6 +41,26 @@ func TestLoadConfigTaskForgeValidation(t *testing.T) {
 	}
 }
 
+func TestLoadConfigKernelTaskForgeRejectsR1Backend(t *testing.T) {
+	t.Setenv("AGENTTEAMS_KERNEL_TASKFORGE", "1")
+	t.Setenv("AGENTTEAMS_TASKFORGE_TASK_V1_BACKEND", "r1")
+	defer func() {
+		if recover() == nil {
+			t.Fatal("expected LoadConfig to reject kernel adapter + R1 backend")
+		}
+	}()
+	_ = LoadConfig()
+}
+
+func TestLoadConfigKernelTaskForgeAllowsFileBackend(t *testing.T) {
+	t.Setenv("AGENTTEAMS_KERNEL_TASKFORGE", "1")
+	t.Setenv("AGENTTEAMS_TASKFORGE_TASK_V1_BACKEND", "file")
+	cfg := LoadConfig()
+	if !cfg.WorkerEnv.KernelTaskForge || cfg.TaskForgeTaskV1Backend != "file" {
+		t.Fatalf("kernel/file config = %v/%q", cfg.WorkerEnv.KernelTaskForge, cfg.TaskForgeTaskV1Backend)
+	}
+}
+
 func TestLoadConfigTaskForgeTaskListCutover(t *testing.T) {
 	cfg := LoadConfig()
 	if cfg.TaskForgeTaskListCutover {

@@ -11,10 +11,10 @@ loop, the project create/accept/complete/pause/resume actions, and a
 degraded ``plan_dag`` / ``ready_nodes`` pair: the kernel task module has no
 plan or dependency-graph endpoint, so the DAG structure is validated and
 evaluated locally from the plan the agent supplies while per-task state is
-reconciled with (and overlaid from) the kernel.  Project loops and
-report_progress still have no kernel mapping and fail with a typed
-``unsupported_remote_action`` error rather than silently falling back to
-local meta writes.
+reconciled with (and overlaid from) the kernel.  Unsupported actions
+(for example ``resolve_project`` and ``mark_requester_report_sent``) fail
+with a typed ``unsupported_remote_action`` error rather than silently
+falling back to local meta writes.
 """
 from __future__ import annotations
 
@@ -80,15 +80,31 @@ ENV_TOKEN = "AGENTTEAMS_AUTH_TOKEN"
 ENV_TOKEN_FILE = "AGENTTEAMS_AUTH_TOKEN_FILE"
 
 _TRUE = {"1", "true", "yes", "on"}
+TASK_LIST_PAGE_LIMIT = 200
+
+
+def flag_enabled() -> bool:
+    """True when the kernel integration flag is on, even if config is incomplete."""
+    return str(os.getenv(ENV_FLAG, "")).strip().lower() in _TRUE
+
+
+def configuration_error() -> str:
+    """Describe an enabled-but-incomplete kernel configuration, or return ''."""
+    if not flag_enabled():
+        return ""
+    if not str(os.getenv(ENV_BASE, "")).strip():
+        return f"{ENV_FLAG} is set but {ENV_BASE} is missing"
+    if not _token():
+        path = str(os.getenv(ENV_TOKEN_FILE, "")).strip()
+        if path:
+            return f"{ENV_FLAG} is set but {ENV_TOKEN_FILE} ({path}) is unreadable or empty"
+        return f"{ENV_FLAG} is set but neither {ENV_TOKEN} nor {ENV_TOKEN_FILE} supplies a token"
+    return ""
 
 
 def enabled() -> bool:
     """True only when the remote flag, controller URL and a token are set."""
-    if str(os.getenv(ENV_FLAG, "")).strip().lower() not in _TRUE:
-        return False
-    if not str(os.getenv(ENV_BASE, "")).strip():
-        return False
-    return bool(_token())
+    return flag_enabled() and not configuration_error()
 
 
 def _token() -> str:
@@ -179,6 +195,48 @@ def _call(tool: str, action: str, fn: Any) -> dict[str, Any] | None:
 
 def _get_task(client: TaskForgeClient, task_id: str) -> dict[str, Any]:
     return client.get(f"/api/v1/tasks/{task_id}")
+
+
+def _list_tasks(
+    client: Any,
+    *,
+    project_id: str,
+    parent_task_id: str = "",
+) -> list[dict[str, Any]]:
+    """Read one complete project task view, following service pages.
+
+    The service list defaults to 50 rows and caps an individual page at 200.
+    Older deployments omit ``next_offset``.  If such a deployment returns a
+    full 200-row page, refuse the partial view instead of building a DAG,
+    ready set, or dispatch choice from truncated data.
+    """
+    tasks: list[dict[str, Any]] = []
+    offset = 0
+    while True:
+        query: dict[str, str] = {
+            "project_uid": project_id,
+            "limit": str(TASK_LIST_PAGE_LIMIT),
+        }
+        if parent_task_id:
+            query["parent_task_id"] = parent_task_id
+        if offset:
+            query["offset"] = str(offset)
+        listed = client.get("/api/v1/tasks", query)
+        page = listed.get("tasks") if isinstance(listed, dict) else None
+        if not isinstance(page, list):
+            page = []
+        tasks.extend(task for task in page if isinstance(task, dict))
+        next_offset = listed.get("next_offset") if isinstance(listed, dict) else None
+        if isinstance(next_offset, int) and next_offset > offset:
+            offset = next_offset
+            continue
+        if len(page) == TASK_LIST_PAGE_LIMIT:
+            raise TaskForgeError(
+                "task list was truncated at "
+                f"{TASK_LIST_PAGE_LIMIT} rows and the service did not return next_offset",
+                code="task_list_truncated",
+            )
+        return tasks
 
 
 def _taskflow_check(arguments: dict[str, Any], payload: dict[str, Any], room: str) -> dict[str, Any] | None:
@@ -397,7 +455,10 @@ def _taskflow_delegate(payload: dict[str, Any], role: str, room: str) -> dict[st
     # (taskflow.py raises the same ValueError). The kernel has no
     # parent-in-task endpoint, so list the project and filter locally.
     try:
-        listed = client.get("/api/v1/tasks", {"project_uid": project_id})
+        listed = client.get(
+            "/api/v1/tasks",
+            {"project_uid": project_id, "parent_task_id": task_id, "limit": 1},
+        )
     except TaskForgeError:
         listed = {}
     for candidate in (listed.get("tasks") if isinstance(listed, dict) else None) or []:
@@ -647,8 +708,15 @@ def taskflow(arguments: dict[str, Any], action: str, payload: dict[str, Any], ro
     controller), not the service task module, so it keeps working in
     kernel mode without touching service routes or local meta state.
     """
-    if not enabled():
+    if not flag_enabled():
         return None
+    if not enabled():
+        return _error(
+            "taskflow", action,
+            "kernel TaskForge adapter is enabled but misconfigured: "
+            + configuration_error(),
+            code="kernel_adapter_misconfigured", status=503,
+        )
     if action == "checkpoint_task":
         return None
     room = _room(arguments, payload)
@@ -723,8 +791,15 @@ def _checklist_get(payload: dict[str, Any]) -> dict[str, Any]:
 
 def checklist(arguments: dict[str, Any]) -> dict[str, Any] | None:
     """Return a kernel-backed checklist result, or None when disabled."""
-    if not enabled():
+    if not flag_enabled():
         return None
+    if not enabled():
+        return _error(
+            "checklist", str(arguments.get("action") or ""),
+            "kernel TaskForge adapter is enabled but misconfigured: "
+            + configuration_error(),
+            code="kernel_adapter_misconfigured", status=503,
+        )
     action = str(arguments.get("action") or "").strip()
     if action == "write":
         return _call("checklist", action, lambda: _checklist_write(arguments))
@@ -967,8 +1042,7 @@ def _taskflow_start(arguments: dict[str, Any], payload: dict[str, Any], role: st
 
 def _kernel_main_children(client: Any, main_id: str, project_id: str) -> list[dict[str, Any]]:
     """List the main task's execution children from the service."""
-    listed = client.get("/api/v1/tasks", {"project_uid": project_id})
-    tasks = listed.get("tasks") if isinstance(listed, dict) else None
+    tasks = _list_tasks(client, project_id=project_id, parent_task_id=main_id)
     return [
         t for t in (tasks or [])
         if isinstance(t, dict) and str(t.get("parent_task_id") or "") == main_id
@@ -1240,9 +1314,7 @@ def _remote_project(client: TaskForgeClient, project_id: str) -> dict[str, Any]:
 
 
 def _remote_tasks_by_id(client: TaskForgeClient, project_id: str) -> dict[str, dict[str, Any]]:
-    listed = client.get("/api/v1/tasks", {"project_uid": project_id})
-    tasks = listed.get("tasks")
-    tasks = tasks if isinstance(tasks, list) else []
+    tasks = _list_tasks(client, project_id=project_id)
     by_id: dict[str, dict[str, Any]] = {}
     for task in tasks:
         if isinstance(task, dict):
@@ -1533,9 +1605,7 @@ def _projectflow_advance(arguments: dict[str, Any], payload: dict[str, Any], roo
     if status not in {"active", "running"}:
         return _error("projectflow", "advance_project", "automatic dispatch requires an active, unpaused project", code="invalid_request", status=409)
 
-    listed = client.get("/api/v1/tasks", {"project_uid": project_id})
-    rows = listed.get("tasks") if isinstance(listed, dict) else None
-    rows = [t for t in (rows or []) if isinstance(t, dict)]
+    rows = _list_tasks(client, project_id=project_id)
     status_by_id = {str(t.get("id") or ""): str(t.get("status") or "") for t in rows}
     row_by_id = {str(t.get("id") or ""): t for t in rows}
     raw_plan = payload.get("tasks")
@@ -1868,9 +1938,7 @@ def _kernel_get_loop(client: Any, loop_id: str) -> dict[str, Any] | None:
 
 
 def _kernel_loop_project_rows(client: Any, project_id: str) -> list[dict[str, Any]]:
-    listed = client.get("/api/v1/tasks", {"project_uid": project_id})
-    rows = listed.get("tasks") if isinstance(listed, dict) else None
-    return [t for t in (rows or []) if isinstance(t, dict)]
+    return _list_tasks(client, project_id=project_id)
 
 
 def _kernel_loop_ready(project: dict[str, Any], loop: dict[str, Any], rows: list[dict[str, Any]], payload: dict[str, Any]) -> tuple[list[dict[str, Any]], bool, list[str], str]:
@@ -2161,8 +2229,15 @@ def _projectflow_record_loop_iteration(arguments: dict[str, Any], payload: dict[
 
 
 def projectflow(arguments: dict[str, Any], action: str, payload: dict[str, Any]) -> dict[str, Any] | None:
-    if not enabled():
+    if not flag_enabled():
         return None
+    if not enabled():
+        return _error(
+            "projectflow", action,
+            "kernel TaskForge adapter is enabled but misconfigured: "
+            + configuration_error(),
+            code="kernel_adapter_misconfigured", status=503,
+        )
     room = _room(arguments, payload)
     handlers = {
         "create_project": lambda: _project_create(arguments, payload),

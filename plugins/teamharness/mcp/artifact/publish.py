@@ -618,8 +618,18 @@ def _task_artifact_registration(
     from mcp.lifecycle import kernel_adapter
     from mcp.lifecycle.taskforge_client import TaskForgeConflict, TaskForgeError, task_sub
 
-    if not kernel_adapter.enabled():
+    if not kernel_adapter.flag_enabled():
         return None
+    if not kernel_adapter.enabled():
+        message = (
+            "kernel TaskForge adapter is enabled but misconfigured: "
+            + kernel_adapter.configuration_error()
+        )
+        print(
+            f"teamharness: task artifact registration unavailable for {task_id}/{filename}: {message}",
+            file=sys.stderr,
+        )
+        return {"registered": False, "registrationError": message}
     try:
         client = kernel_adapter._client()
     except TaskForgeError as exc:
@@ -1078,5 +1088,4 @@ def _publish_project_artifacts(
 
 
 refs.define("_publish_project_artifacts", _publish_project_artifacts)
-
 

@@ -635,6 +635,16 @@ func LoadConfig() *Config {
 		}
 	}
 
+	// The TeamHarness kernel adapter writes tasks through the controller's
+	// route-cutover gateway. Its create payload is not the task/v1 R1
+	// protocol (R1 requires Matrix provenance headers and a different
+	// create contract), so the mixed configuration would fail every
+	// delegate/create and split the authority plane. Fail at startup instead
+	// of silently running an incompatible pair.
+	if cfg.WorkerEnv.KernelTaskForge && strings.EqualFold(strings.TrimSpace(cfg.TaskForgeTaskV1Backend), "r1") {
+		panic("AGENTTEAMS_KERNEL_TASKFORGE=1 is incompatible with AGENTTEAMS_TASKFORGE_TASK_V1_BACKEND=r1; use the file task/v1 backend for the TeamHarness kernel adapter")
+	}
+
 	return cfg
 }
 

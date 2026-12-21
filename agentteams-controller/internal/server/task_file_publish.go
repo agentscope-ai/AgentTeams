@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"path"
@@ -14,6 +15,7 @@ import (
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskblob"
 )
 
 type publishedTaskFile struct {
@@ -87,7 +89,12 @@ func (h *ProjectHandler) PublishTaskFile(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	var data []byte
+	policy, err := filePolicy()
+	if err != nil {
+		writeError(w, 503, err.Error())
+		return
+	}
+	var data *taskblob.Snapshot
 	for attempt := 0; attempt < 3; attempt++ {
 		current, err := h.oss.GetObject(r.Context(), key)
 		var task map[string]json.RawMessage
@@ -114,17 +121,25 @@ func (h *ProjectHandler) PublishTaskFile(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		if data == nil {
-			data, err = io.ReadAll(http.MaxBytesReader(w, r.Body, taskDownloadMaxBytes))
-			if err != nil {
-				writeError(w, 413, "task file upload incomplete or too large")
+			if r.ContentLength > policy.MaxBytes {
+				writeError(w, 413, fmt.Sprintf("task file exceeds %d bytes", policy.MaxBytes))
 				return
 			}
+			data, err = taskblob.Capture(r.Body, policy.MaxBytes)
+			if errors.Is(err, taskblob.ErrTooLarge) {
+				writeError(w, 413, fmt.Sprintf("task file exceeds %d bytes", policy.MaxBytes))
+				return
+			}
+			if err != nil {
+				writeError(w, 503, "task upload incomplete or temporary storage unavailable")
+				return
+			}
+			defer data.Close()
 		}
-		sum := sha256.Sum256(data)
-		digest := hex.EncodeToString(sum[:])
+		digest := data.Digest
 		identity, _ := json.Marshal([]string{team, id, name, kind, digest})
 		identityHash := sha256.Sum256(identity)
-		artifact := publishedTaskFile{ArtifactID: hex.EncodeToString(identityHash[:]), Name: name, Kind: kind, Version: digest, SHA256: digest, Size: int64(len(data))}
+		artifact := publishedTaskFile{ArtifactID: hex.EncodeToString(identityHash[:]), Name: name, Kind: kind, Version: digest, SHA256: digest, Size: data.Size}
 		index := taskFileIndex{Artifacts: map[string]publishedTaskFile{}, Heads: map[string]string{}}
 		if raw := task["task_files"]; len(raw) > 0 && json.Unmarshal(raw, &index) != nil {
 			writeError(w, 503, "invalid task file index")
@@ -186,20 +201,38 @@ func (h *ProjectHandler) PublishTaskFile(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		if !exists {
-			artifact.Sensitive = artifactSensitive(name, artifactMediaType(name), data)
+			artifact.Sensitive = artifactSensitive(name, artifactMediaType(name), data.Sample)
 			create, createOK := h.oss.(createIfAbsentWriter)
 			if !createOK {
 				writeError(w, 503, "conditional artifact storage required")
 				return
 			}
 			blob := path.Dir(key) + "/artifacts/" + digest
-			if err := create.PutObjectIfNoneMatchStrict(r.Context(), blob, data); err != nil {
+			if data.Size <= taskblob.SampleBytes {
+				err = create.PutObjectIfNoneMatchStrict(r.Context(), blob, data.Sample)
+			} else if writer, ok := h.oss.(interface {
+				PutStreamIfNoneMatchStrict(context.Context, string, io.Reader, int64) error
+			}); ok {
+				err = writer.PutStreamIfNoneMatchStrict(r.Context(), blob, data.Reader(), data.Size)
+			} else if data.Size <= taskblob.DefaultMaxBytes {
+				// Preserve support for legacy storage adapters within the former limit.
+				var buf []byte
+				buf, err = io.ReadAll(data.Reader())
+				if err == nil && int64(len(buf)) == data.Size {
+					err = create.PutObjectIfNoneMatchStrict(r.Context(), blob, buf)
+				} else {
+					err = io.ErrUnexpectedEOF
+				}
+			} else {
+				writeError(w, 503, "streaming artifact storage required")
+				return
+			}
+			if err != nil {
 				if !errors.Is(err, oss.ErrPreconditionFailed) {
 					writeError(w, 503, "artifact upload unavailable")
 					return
 				}
-				saved, readErr := h.oss.GetObject(r.Context(), blob)
-				if readErr != nil || sha256.Sum256(saved) != sum {
+				if h.verifyTaskFileContent(r.Context(), key, artifact) != nil {
 					writeError(w, 503, "artifact content verification failed")
 					return
 				}
@@ -239,9 +272,34 @@ func (h *ProjectHandler) verifyTaskFileContent(ctx context.Context, key string, 
 	if !validTaskFileName(file.Name) || !validArtifactDigest(file.SHA256) || file.Version != file.SHA256 {
 		return errors.New("invalid artifact reference")
 	}
-	data, err := h.oss.GetObject(ctx, path.Dir(key)+"/artifacts/"+file.SHA256)
+	return verifyBlob(ctx, h.oss, path.Dir(key)+"/artifacts/"+file.SHA256, file.Size, file.SHA256)
+}
+
+func verifyBlob(ctx context.Context, store oss.StorageClient, key string, size int64, digest string) error {
+	if size < 0 || size > taskblob.MaxSinglePut {
+		return taskblob.ErrTooLarge
+	}
+	if size > taskblob.SampleBytes {
+		if reader, ok := store.(oss.RangeReader); ok {
+			stream, err := reader.OpenRange(ctx, key, 0, -1, "")
+			if err != nil {
+				return err
+			}
+			defer stream.Close()
+			h := sha256.New()
+			n, err := io.Copy(h, io.LimitReader(stream, size+1))
+			if err != nil || n != size || hex.EncodeToString(h.Sum(nil)) != digest {
+				return errors.New("artifact content unavailable or changed")
+			}
+			return nil
+		}
+		if size > taskblob.DefaultMaxBytes {
+			return errors.New("streaming artifact storage required")
+		}
+	}
+	data, err := store.GetObject(ctx, key)
 	sum := sha256.Sum256(data)
-	if err != nil || int64(len(data)) != file.Size || hex.EncodeToString(sum[:]) != file.SHA256 {
+	if err != nil || int64(len(data)) != size || hex.EncodeToString(sum[:]) != digest {
 		return errors.New("artifact content unavailable or changed")
 	}
 	return nil

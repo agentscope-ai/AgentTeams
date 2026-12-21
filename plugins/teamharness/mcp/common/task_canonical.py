@@ -21,9 +21,14 @@ else:
 _MUTATIONS = frozenset({'create', 'plan', 'begin', 'submit', 'accept', 'reject', 'complete', 'cancel', 'force_finish', 'amend', 'rework', 'files_put'})
 
 
-def request(payload):
+def _token():
     token = os.getenv('AGENTTEAMS_AUTH_TOKEN') or Path(
         os.getenv('AGENTTEAMS_AUTH_TOKEN_FILE') or '/var/run/secrets/agentteams/token').read_text().strip()
+    return token
+
+
+def request(payload):
+    token = _token()
     target = os.environ['AGENTTEAMS_CONTROLLER_URL'].rstrip('/') + '/api/v1/tasks/native-operations'
     req = urllib.request.Request(target, data=json.dumps(payload).encode(), method='POST',
         headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json',
@@ -96,9 +101,21 @@ def confirmed(arguments, result):
     return arguments['action'] == 'files_put' and bool(result.get('artifactId')) and bool(result.get('version'))
 
 
-# Match the task file CLI and Controller limit. Reject deterministic input errors before
-# recording a mutation, so an oversized probe cannot fence the next turn.
-_TASK_FILE_MAX_BYTES = 64 << 20
+def _file_limit():
+    """Only a missing endpoint identifies a legacy Controller."""
+    url = os.environ['AGENTTEAMS_CONTROLLER_URL'].rstrip('/') + '/api/v1/files/policy'
+    req = urllib.request.Request(url, headers={'Authorization': 'Bearer ' + _token()})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as response:
+            policy = json.load(response)
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return 64 << 20
+        raise
+    limit = policy.get('maxBytes') if isinstance(policy, dict) else None
+    if type(limit) is not int or limit < 1:
+        raise ValueError('invalid file policy')
+    return limit
 
 
 def fingerprints(arguments):
@@ -106,6 +123,8 @@ def fingerprints(arguments):
     if not names:
         return {}
     root = Path(os.environ.get('TEAMHARNESS_SHARED_DIR') or os.environ['AGENTTEAMS_SHARED_DIR']).resolve() / 'tasks' / arguments['taskId'] / 'workspace'
+    limit = _file_limit()
+    label = f'{limit >> 20} MiB' if limit % (1 << 20) == 0 else f'{limit} bytes'
     found = {}
     for name in names:
         target = (root / name).resolve()
@@ -116,13 +135,13 @@ def fingerprints(arguments):
         digest = hashlib.sha256()
         with target.open('rb') as source:
             size = os.fstat(source.fileno()).st_size
-            if size > _TASK_FILE_MAX_BYTES:
-                raise ValueError(f'{name} is {size} bytes, exceeding the 64 MiB task file limit')
+            if size > limit:
+                raise ValueError(f'{name} is {size} bytes, exceeding the {label} task file limit')
             total = 0
             for chunk in iter(lambda: source.read(1024 * 1024), b''):
                 total += len(chunk)
-                if total > _TASK_FILE_MAX_BYTES:
-                    raise ValueError('task file exceeds 64 MiB')
+                if total > limit:
+                    raise ValueError(f'task file exceeds {label}')
                 digest.update(chunk)
         found[name] = digest.hexdigest()
     return found

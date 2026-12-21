@@ -42,6 +42,10 @@ func TestFinalArtifactUsesOriginalManagerMediaAndAttachmentRelation(t *testing.T
 			if string(body) != "Verified report\n" || r.URL.Query().Get("filename") != "report.md" {
 				t.Errorf("wrong uploaded file: %s %s", r.URL, body)
 			}
+			if uploads > 1 {
+				w.WriteHeader(http.StatusRequestEntityTooLarge)
+				return
+			}
 			_, _ = w.Write([]byte(`{"content_uri":"mxc://test/file-one"}`))
 		case strings.Contains(r.URL.Path, "/rooms/!source:test/send/m.room.message/file-txn"):
 			sends++
@@ -51,6 +55,15 @@ func TestFinalArtifactUsesOriginalManagerMediaAndAttachmentRelation(t *testing.T
 				t.Errorf("invalid native attachment event: %+v", content)
 			}
 			_, _ = w.Write([]byte(`{"event_id":"$artifact"}`))
+		case strings.Contains(r.URL.Path, "/rooms/!source:test/send/m.room.message/reference-txn"):
+			var content map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&content)
+			file := coordinationMap(content, "org.agentteams.task_artifact")
+			if content["url"] != nil || file["referenceOnly"] != true || file["sensitive"] == true ||
+				file["team"] != "alpha" || file["version"] != main.Completion.Artifacts[0].Version {
+				t.Errorf("invalid reference: %+v", content)
+			}
+			_, _ = w.Write([]byte(`{"event_id":"$reference"}`))
 		case strings.Contains(r.URL.Path, "/rooms/!source:test/send/m.room.message/warning-txn"):
 			warnings++
 			var content map[string]any
@@ -83,6 +96,10 @@ func TestFinalArtifactUsesOriginalManagerMediaAndAttachmentRelation(t *testing.T
 	id, err = h.coordination.projectTaskArtifact(t.Context(), event, flagged, "$report", "warning-txn")
 	if err != nil || id != "$warning" || warnings != 1 || uploads != 1 {
 		t.Fatalf("expected warning without uploading the flagged file: id=%s err=%v uploads=%d warnings=%d", id, err, uploads, warnings)
+	}
+	id, err = h.coordination.projectTaskArtifact(t.Context(), event, main.Completion.Artifacts[0], "$report", "reference-txn")
+	if err != nil || id != "$reference" || uploads != 2 {
+		t.Fatalf("expected task reference on 413, got %q %v", id, err)
 	}
 }
 

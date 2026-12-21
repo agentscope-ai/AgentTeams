@@ -24,6 +24,10 @@ func TestTaskSubmitPublishesFromTaskDirectoryAndReturnsNotificationToTool(t *tes
 	var mu sync.Mutex
 	var calls []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/files/policy" {
+			http.NotFound(w, r)
+			return
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		calls = append(calls, r.URL.Path)

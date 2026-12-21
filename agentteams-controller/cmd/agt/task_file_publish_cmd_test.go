@@ -18,6 +18,10 @@ func TestTaskFilePutUsesExecutionIdentityWithoutAgentSuppliedPaths(t *testing.T)
 	var keys []string
 	data := []byte("id,value\na,1\n")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/files/policy" {
+			http.NotFound(w, r)
+			return
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		key := r.Header.Get("Idempotency-Key")
@@ -66,5 +70,30 @@ func TestTaskFilePutUsesExecutionIdentityWithoutAgentSuppliedPaths(t *testing.T)
 	defer mu.Unlock()
 	if len(keys) != 3 || keys[0] != keys[1] || keys[1] == keys[2] {
 		t.Fatalf("expected the retry to reuse the key and independent put to use a new key, got %v", keys)
+	}
+}
+
+func TestTaskFileLimitRefreshAndCompatibility(t *testing.T) {
+	for _, tc := range []struct {
+		code int
+		body string
+		want int64
+	}{
+		{404, "", 64 << 20}, {200, `{"maxBytes":1073741824}`, 1 << 30}, {200, `{"maxBytes":0}`, 0}, {503, "", 0},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/api/v1/files/policy" || r.Header.Get("Authorization") != "Bearer test-token" {
+				t.Error("missing authenticated policy request")
+			}
+			w.WriteHeader(tc.code)
+			io.WriteString(w, tc.body)
+		}))
+		t.Setenv("AGENTTEAMS_CONTROLLER_URL", server.URL)
+		t.Setenv("AGENTTEAMS_AUTH_TOKEN", "test-token")
+		limit, err := NewAPIClient().taskFileLimit(t.Context())
+		server.Close()
+		if limit != tc.want || (err != nil) != (tc.want == 0) {
+			t.Fatalf("status %d: %d %v", tc.code, limit, err)
+		}
 	}
 }

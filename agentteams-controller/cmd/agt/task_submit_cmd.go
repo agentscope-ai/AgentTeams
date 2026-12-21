@@ -5,13 +5,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskblob"
 	"github.com/spf13/cobra"
 )
 
@@ -59,8 +59,10 @@ func taskSubmitCmd() *cobra.Command {
 		}
 		type output struct {
 			name string
-			data []byte
+			data *taskblob.Snapshot
 		}
+		client := NewAPIClient()
+		targets := make([]string, 0, len(files))
 		snapshots := []output{}
 		seen := map[string]bool{}
 		for _, name := range files {
@@ -76,31 +78,24 @@ func taskSubmitCmd() *cobra.Command {
 			if err != nil || filepath.IsAbs(relative) || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
 				return fmt.Errorf("output escapes task directory: %s", name)
 			}
-			file, err := os.Open(target)
+			targets = append(targets, target)
+		}
+		var limit int64
+		if len(files) > 0 {
+			limit, err = client.taskFileLimit(cmd.Context())
 			if err != nil {
 				return err
 			}
-			info, err := file.Stat()
+		}
+		for i, target := range targets {
+			name := files[i]
+			data, err := snapshotTaskFile(target, limit)
 			if err != nil {
-				file.Close()
-				return err
+				return fmt.Errorf("snapshot %s: %w", name, err)
 			}
-			const maximum = 64 << 20
-			if !info.Mode().IsRegular() || info.Size() > maximum {
-				file.Close()
-				return fmt.Errorf("output must be a regular file of at most 64 MiB: %s", name)
-			}
-			data, readErr := io.ReadAll(io.LimitReader(file, maximum+1))
-			file.Close()
-			if readErr != nil {
-				return readErr
-			}
-			if len(data) > maximum {
-				return fmt.Errorf("output too large: %s", name)
-			}
+			defer data.Close()
 			snapshots = append(snapshots, output{name, data})
 		}
-		client := NewAPIClient()
 		artifacts := []string{}
 		for _, file := range snapshots {
 			query := url.Values{"name": {file.name}, "kind": {"output"}}

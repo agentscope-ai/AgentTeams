@@ -80,7 +80,7 @@ TASK_SCHEMA = {
             "artifactId": {"type": "string"}, "version": {"type": "string"},
             "offset": {"type": "integer", "description": "For get: zero-based node offset. Follow nextOffset until absent. For files_read: nonnegative byte offset."},
             "limit": {"type": "integer", "description": "For get: nodes per page (up to 6). For files_read: maximum number of bytes, from 4 to 32768."},
-            "source": {"type": "string", "description": "For files_put: file relative to your prepared task output directory, including scratch intermediates. The task file limit is 64 MiB per file. For capacity checks, report this limit and use local file sizes. Do not create or publish large dummy test files."},
+            "source": {"type": "string", "description": "For files_put: file relative to your prepared task output directory, including scratch intermediates. The Controller sets the per-file limit. For capacity checks use GET /api/v1/files/policy and local file sizes. Do not create or publish large dummy test files."},
             "kind": {"type": "string", "enum": ["output", "intermediate"]},
         },
     },
@@ -297,7 +297,8 @@ def _run(arguments: dict, *, run_id=None) -> dict:
                         env["AT_OTEL_" + name.upper()] = carrier[name]
         if arguments["action"] not in _READ_ONLY_ACTIONS:
             failure_effect = "unknown"
-        process = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=120)
+        transfers = arguments['action'] in {'files_put', 'files_get', 'begin'} or arguments.get('files')
+        process = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=900 if transfers else 120)
         if process.returncode:
             failure = {"ok": False, "error": "task_operation_failed", "exitCode": process.returncode,
                        "message": process.stderr.strip()[:2048], "retryable": retryable_cli_error(process.stderr),

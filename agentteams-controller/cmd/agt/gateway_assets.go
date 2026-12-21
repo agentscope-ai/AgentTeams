@@ -133,11 +133,11 @@ func gatewayCmd() *cobra.Command {
 }
 
 func secureInputCmd() *cobra.Command {
-	var recipient, model, title, description, label, placeholder, submitLabel string
+	var recipient, model, field, title, description, label, placeholder, submitLabel string
 	cmd := &cobra.Command{
-		Use:   "secure-input <bailian|openai|github|mcp> <connection-name>",
+		Use:   "secure-input <model-key|mcp-header|agent-env|bailian|openai|github|mcp> <target-name>",
 		Short: "Request a private Dashboard credential card for a Matrix administrator",
-		Long:  "Request a private credential card. For mcp, use the name of an existing managed MCP connection with backend authentication.",
+		Long:  "Infer the target from the administrator request. Use model-key for an existing token-based model connection, mcp-header --field HEADER for a managed HTTP MCP, or agent-env --field VARIABLE for a Worker. Never pass the secret here.",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			spec := map[string]any{
@@ -145,6 +145,9 @@ func secureInputCmd() *cobra.Command {
 				"display": map[string]string{
 					"title": title, "description": description, "label": label, "placeholder": placeholder, "submitLabel": submitLabel,
 				},
+			}
+			if field != "" {
+				spec["field"] = field
 			}
 			var result struct {
 				ID string `json:"id"`
@@ -160,6 +163,7 @@ func secureInputCmd() *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&field, "field", "", "MCP request header or Worker environment variable name (never its value)")
 	cmd.Flags().StringVar(&recipient, "recipient", "", "Verified Matrix ID of requesting administrator")
 	cmd.Flags().StringVar(&model, "model", "", "Required upstream model ID for model connections")
 	cmd.Flags().StringVar(&title, "title", "", "Card title")

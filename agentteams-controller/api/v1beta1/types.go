@@ -306,6 +306,9 @@ type WorkerSpec struct {
 	// value always wins.
 	Env map[string]string `json:"env,omitempty"`
 
+	// SecureEnvRevision references a Worker-owned Secret, never the values.
+	SecureEnvRevision string `json:"secureEnvRevision,omitempty"`
+
 	// BackendRuntime specifies the container runtime backend for this worker.
 	// "pod" (default): creates a standard Kubernetes Pod.
 	// Only effective in incluster mode; ignored in embedded (Docker) mode.

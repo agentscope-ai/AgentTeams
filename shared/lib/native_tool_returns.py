@@ -108,6 +108,8 @@ def cache(path, data):
             for value in (existing, record):
                 value.pop('identity')
                 value.setdefault('deliver_result', False)
+                # Absent optional publication fields mean their empty defaults.
+                value.setdefault('artifacts', [])
             if existing != record:
                 raise RecoveryConflict('Native operation already has a different return')
         # Windows does not support opening a directory with os.open for fsync.

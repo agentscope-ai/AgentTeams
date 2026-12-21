@@ -230,6 +230,15 @@ class Recovery:
             raise
         return operation
 
+    def stage_tools(self, identity, operation, results, *, artifacts=()):
+        """Persist a confirmed return before cleanup or a receipt write can be lost.
+
+        This is evidence only. The owned finish API still validates the
+        operation, admitted calls and immutable bytes before clearing the fence.
+        """
+        from native_tool_returns import stage
+        stage(identity, operation, results, artifacts=list(artifacts))
+
     def finish_tools(self, identity, operation, results, *, artifacts=()):
         from native_tool_returns import stage
         stage(identity, operation, results, artifacts=list(artifacts))

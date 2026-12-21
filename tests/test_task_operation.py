@@ -92,6 +92,52 @@ class OperationTest(unittest.TestCase):
             self.assertEqual(result['task']['execution']['checkpoint']['operation']['state'], 'verified')
             self.assertEqual(len(self.writes), 2, 'one begin, one verified return; no native body replay')
 
+    def test_staged_confirmed_return_alone_does_not_admit_and_claim_settles_it_once(self):
+        from native_tool_returns import load
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, TEAMHARNESS_RUNTIME_CONFIG=root + '/runtime.yaml'):
+            op = self.recovery.begin_tools(self.identity, self.calls)
+            self.recovery.stage_tools(self.identity, op, self.results)
+            stored = load(self.identity, op)
+            self.assertEqual(stored['results'], self.results)
+            self.assertEqual(stored['artifacts'], [])
+            self.assertEqual(self.task['execution']['state'], 'needs_verification')
+            with self.assertRaisesRegex(RecoveryConflict, 'unconfirmed'):
+                self.recovery.tools_current(self.identity)
+            self.assertEqual(len(self.writes), 1, 'staging is evidence, not a verified checkpoint')
+            claimed = {'task': copy.deepcopy(self.task), 'spec': 'same task', 'saved_result': ''}
+            original = self.recovery.request
+            def request(method, path, body=None, *args, **kwargs):
+                if body and body.get('action') == 'claim':
+                    return claimed
+                return original(method, path, body, *args, **kwargs)
+            with patch.object(self.recovery, 'request', side_effect=request), patch('task_recovery.subprocess.run') as upload:
+                result = self.recovery.claim({'instance_id': 'instance'}, {'task': self.task, 'team_id': 'team', 'etag': 'etag'})
+            self.assertEqual(result['task']['execution']['checkpoint']['operation']['state'], 'verified')
+            self.assertEqual(result['task']['execution']['state'], 'active')
+            self.assertEqual(len(self.writes), 2, 'one begin, one verified return; no native body replay')
+            upload.assert_called_once()
+
+    def test_stage_tools_rejects_unknown_effect_without_clearing_the_fence(self):
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, TEAMHARNESS_RUNTIME_CONFIG=root + '/runtime.yaml'):
+            op = self.recovery.begin_tools(self.identity, self.calls)
+            with self.assertRaises(RecoveryConflict):
+                self.recovery.stage_tools(self.identity, op, [dict(self.results[0], effect='unknown')])
+            with self.assertRaisesRegex(RecoveryConflict, 'unconfirmed'):
+                self.recovery.tools_current(self.identity)
+            self.assertEqual(len(self.writes), 1)
+
+    def test_not_dispatched_return_settles_a_committed_operation_without_running_a_tool(self):
+        from native_tool_returns import load, not_dispatched
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, TEAMHARNESS_RUNTIME_CONFIG=root + '/runtime.yaml'):
+            op, checkpoint = operation.begin(None, ['team', 'T'], self.calls)
+            self.task['execution']['checkpoint'] = checkpoint
+            self.task['execution']['state'] = 'needs_verification'
+            not_dispatched(self.identity, op, self.calls)
+            with patch('task_recovery.subprocess.run'):
+                result = self.recovery.finish_tools(self.identity, op, load(self.identity, op)['results'])
+            self.assertEqual(result['execution']['checkpoint']['operation']['state'], 'verified')
+            self.assertEqual(self.writes[-1]['operation']['state'], 'verified')
+
     def test_receipt_recovery_still_rejects_replaced_owner(self):
         from native_tool_returns import stage
         with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, TEAMHARNESS_RUNTIME_CONFIG=root + '/runtime.yaml'):

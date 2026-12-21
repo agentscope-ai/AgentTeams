@@ -235,6 +235,7 @@ type taskView struct {
 	CreatorID         string          `json:"creator_id,omitempty"`
 	BlockedReason     string          `json:"blocked_reason,omitempty"`
 	SubmissionID      string          `json:"submission_id,omitempty"`
+	AcceptanceRef     string          `json:"acceptance_ref,omitempty"`
 	CancelReason      string          `json:"cancel_reason,omitempty"`
 	ReplacementTaskID string          `json:"replacement_task_id,omitempty"`
 	CancelledAt       time.Time       `json:"cancelled_at,omitempty"`
@@ -264,7 +265,7 @@ func toView(t *Task) taskView {
 		Title: t.Title, Description: t.Description, Status: string(t.Status), ResultStatus: t.ResultStatus,
 		Priority: t.Priority, AssigneeType: t.AssigneeType, AssigneeID: t.AssigneeID,
 		CreatorType: t.CreatorType, CreatorID: t.CreatorID, BlockedReason: t.BlockedReason,
-		SubmissionID: t.SubmissionID, CancelReason: t.CancelReason, ReplacementTaskID: t.ReplacementTaskID, CancelledAt: t.CancelledAt, DecisionStatus: t.DecisionStatus, LeaseHolderType: t.LeaseHolderType,
+		SubmissionID: t.SubmissionID, AcceptanceRef: t.AcceptanceRef, CancelReason: t.CancelReason, ReplacementTaskID: t.ReplacementTaskID, CancelledAt: t.CancelledAt, DecisionStatus: t.DecisionStatus, LeaseHolderType: t.LeaseHolderType,
 		LeaseHolderID: t.LeaseHolderID, Attempt: t.Attempt, Version: t.Version,
 		CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt,
 		TaskKind: t.TaskKind, TeamID: t.TeamID, MainTaskID: t.MainTaskID, ScopeType: t.ScopeType, ScopeID: t.ScopeID,

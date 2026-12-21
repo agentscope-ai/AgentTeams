@@ -27,6 +27,7 @@ type taskListMockSpec struct {
 	submittedByType    string
 	submittedByID      string
 	status             string
+	acceptanceRef      string
 }
 
 var taskListMockColumns = []string{
@@ -39,7 +40,7 @@ var taskListMockColumns = []string{
 	"task_kind", "team_id", "main_task_id", "scope_type", "scope_id",
 	"reviewers_json", "max_review_rounds", "review_status", "review_round",
 	"workflow_instance_id", "workflow_node_key",
-	"metadata_json", "retry_of_task_id", "source_event_id", "final_recipient_type", "final_recipient_id", "dispatch_agent_id",
+	"metadata_json", "retry_of_task_id", "source_event_id", "final_recipient_type", "final_recipient_id", "dispatch_agent_id", "acceptance_ref",
 }
 
 // taskListMockRows renders tasks rows with the same columns as taskRow
@@ -65,7 +66,7 @@ func taskListMockRows(specs ...taskListMockSpec) *sqlmock.Rows {
 			"main", s.teamID, "", "team", s.teamID,
 			[]byte("[]"), 3, "none", 0,
 			"", "",
-			[]byte("null"), "", "", "", "", "",
+			[]byte("null"), "", "", "", "", "", s.acceptanceRef,
 		)
 	}
 	return rows

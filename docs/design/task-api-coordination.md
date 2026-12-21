@@ -193,6 +193,31 @@ For work that has yet to be submitted, use `amend` with `replacementNodes`
 to restructure an unfinished assignment. Resolve uncertain external effects
 before replacing work.
 
+### Retry a running execution
+
+An administrator can retry one stalled execution in a managed plan. Read
+the current child metadata and confirm that repeating the work is safe.
+A retry fences late submissions. It cannot interrupt an external process
+or undo a tool action. Resolve uncertain operations and saved results first.
+
+```http
+POST /api/v1/tasks/{execution-id}/retry-execution?team=alpha
+Content-Type: application/json
+
+{"mainTaskId":"main","generation":1,"reason":"test run stalled"}
+```
+
+Use the observed `execution.generation` of an active `in_progress` child.
+The Controller records the reason on the retired attempt, keeps the worker,
+spec and approval policy, and repoints waiting consumers to a new execution
+ID. Accepted inputs and unrelated branches stay intact.
+
+Both `200` (ready) and `202` (pending plan synchronization) include
+`replacementTaskId` and `dispatchStatus`. Neither confirms that a worker
+has started. If the response is lost, replay the same request as the same
+administrator. On `409`, refresh the plan and child before deciding whether
+to retry. Use `retry-handoff` for a failed delivery.
+
 ## Current validation boundary
 
 Earlier real-model timing samples used QwenPaw Project plans and are not

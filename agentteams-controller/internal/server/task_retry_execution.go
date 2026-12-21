@@ -1,0 +1,138 @@
+package server
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"path"
+	"strings"
+
+	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
+)
+
+// RetryTaskExecution retires one running assignment. Unlike a Leader amendment,
+// the operator cannot change requirements, dependencies, assignee or approval.
+func (h *ProjectHandler) RetryTaskExecution(w http.ResponseWriter, r *http.Request) {
+	caller := authpkg.CallerFromContext(r.Context())
+	if caller == nil || caller.Role != authpkg.RoleAdmin {
+		writeError(w, 403, "administrator required")
+		return
+	}
+	id := r.PathValue("id")
+	var input struct {
+		MainTaskID string `json:"mainTaskId"`
+		Generation uint64 `json:"generation"`
+		Reason     string `json:"reason"`
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, taskMetaCommitMaxBytes))
+	decoder.DisallowUnknownFields()
+	var extra any
+	if !isSafeTaskID(id) || strings.TrimSpace(r.URL.Query().Get("team")) == "" ||
+		decoder.Decode(&input) != nil || decoder.Decode(&extra) != io.EOF ||
+		!isSafeTaskID(input.MainTaskID) || input.Generation == 0 || strings.TrimSpace(input.Reason) == "" {
+		writeError(w, 400, "team, execution id, main task id, generation and retry reason required")
+		return
+	}
+	input.Reason = strings.TrimSpace(input.Reason)
+	key, team, ok := h.resolveTaskMetaCommitKey(w, r, id)
+	if !ok {
+		return
+	}
+	strict, ok := h.oss.(conditionalWriter)
+	if !ok || h.coordination == nil {
+		writeError(w, 503, "conditional task storage and coordination required")
+		return
+	}
+	actor := "admin:" + authzActor(caller)
+	revision := taskReview{
+		ID:    canonicalNativeHash([]any{"retry-execution", team, id, actor, input}),
+		Actor: actor, Status: "revision", Note: input.Reason,
+		RetryExecution: true, ReplacementSpec: "Retry the existing assignment",
+	}
+	body, err := h.oss.GetObject(r.Context(), key)
+	var task map[string]any
+	if err != nil || json.Unmarshal(body, &task) != nil {
+		writeError(w, 503, "execution snapshot unavailable")
+		return
+	}
+	if task["task_kind"] != "execution" || task["task_id"] != id || task["main_task_id"] != input.MainTaskID ||
+		task["team_id"] != team || coordinationString(task, "task_plan_id") == "" {
+		writeError(w, 409, "execution does not belong to this plan")
+		return
+	}
+	mainKey := path.Join(path.Dir(path.Dir(key)), input.MainTaskID, "meta.json")
+	if saved := coordinationMap(task, "task_revision"); saved != nil {
+		if saved["id"] != revision.ID || task["status"] != "revision" {
+			writeError(w, 409, "execution already replaced")
+			return
+		}
+	} else {
+		var execution taskExecution
+		data, _ := json.Marshal(task["execution"])
+		if task["status"] != "in_progress" || task["task_submission"] != nil || task["task_review"] != nil || coordinationString(task, "submission_id") != "" ||
+			json.Unmarshal(data, &execution) != nil || execution.Generation != input.Generation || execution.State != "active" {
+			writeError(w, 409, "execution changed or no longer running")
+			return
+		}
+		if cp := execution.Checkpoint; unresolvedOperation(cp) || cp != nil && (cp.Result != nil || cp.Delivery == "pending") {
+			writeError(w, 409, "verify tool effects or resolve saved results before retrying")
+			return
+		}
+		main, plan, _, err := h.readTaskPlan(r.Context(), mainKey, coordinationString(task, "task_plan_id"))
+		if err != nil {
+			writeError(w, 503, "main plan unavailable or changed")
+			return
+		}
+		if main["task_id"] != input.MainTaskID || main["team_id"] != team || plan.RoomID == "" ||
+			main["room_id"] != plan.RoomID || task["room_id"] != plan.RoomID ||
+			main["task_cancellation"] != nil || main["task_completion"] != nil || coordinationString(task, "spec") == "" {
+			writeError(w, 409, "execution is not part of an active task")
+			return
+		}
+		if !h.taskExecutionAdmission(w, r, mainKey, main) || !h.taskExecutionAdmission(w, r, key, task) {
+			return
+		}
+		// Begin can commit the child before the plan shows in_progress.
+		// A terminal plan entry must never be retired a second time.
+		nodes, _ := main["tasks"].([]any)
+		for _, item := range nodes {
+			node, _ := item.(map[string]any)
+			if node["task_id"] == id && ((node["status"] != "assigned" && node["status"] != "in_progress") ||
+				coordinationString(node, "step_id") != coordinationString(task, "step_id")) {
+				writeError(w, 409, "plan no longer matches the running step")
+				return
+			}
+		}
+		if err := applyTaskReplacement(main, task, revision); err != nil {
+			writeError(w, 409, err.Error())
+			return
+		}
+		preview, _ := json.Marshal(main)
+		task["status"], task["task_revision"] = "revision", revision
+		appendTaskOperationHistory(task, "in_progress", "revision", "retry_execution", actor)
+		next, _ := json.Marshal(task)
+		if len(preview) > taskMetaCommitMaxBytes || len(next) > taskMetaCommitMaxBytes {
+			writeError(w, 413, "retry exceeds task record limit")
+			return
+		}
+		// Compete with the Worker's submission/checkpoint on the exact same bytes.
+		// Never apply stale operator consent to a newer snapshot after a conflict.
+		if err := strict.PutObjectIfMatchStrict(r.Context(), key, next, contentETag(body)); err != nil {
+			if errors.Is(err, oss.ErrPreconditionFailed) {
+				writeError(w, 409, "execution changed; refresh before retrying")
+			} else {
+				writeError(w, 503, "retry outcome uncertain; repeat the unchanged request")
+			}
+			return
+		}
+	}
+	// The durable revision also drives the existing background recovery scan.
+	code, dispatch := http.StatusOK, "ready"
+	if _, err := h.projectTaskReview(r.Context(), key, task, revision); err != nil || h.reconcileTaskPlan(r.Context(), mainKey) != nil {
+		code, dispatch = http.StatusAccepted, "pending"
+	}
+	httputil.WriteJSON(w, code, map[string]string{"replacementTaskId": taskReplacementID(task, revision), "dispatchStatus": dispatch})
+}

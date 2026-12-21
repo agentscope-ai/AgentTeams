@@ -403,7 +403,15 @@ func matchesAmendedAssignment(base, task map[string]any, room string, node proje
 	var change taskReview
 	encoded, _ := json.Marshal(base["task_revision"])
 	if json.Unmarshal(encoded, &change) != nil || change.Accepted || change.Status != "revision" || change.ID != attempt.ReviewID ||
-		change.SubmissionID != "" || change.ReplacementSpec == "" || len(change.ID) < 8 || !strings.HasPrefix(change.Actor, "leader:") {
+		change.SubmissionID != "" || change.ReplacementSpec == "" || len(change.ID) < 8 {
+		return false
+	}
+	if change.RetryExecution {
+		return strings.HasPrefix(change.Actor, "admin:") && len(change.ReplacementNodes) == 0 &&
+			node.AssignedTo == attempt.AssignedTo && node.StepID == coordinationString(base, "step_id") &&
+			node.TaskID == taskReplacementID(base, change) && node.Spec == coordinationString(base, "spec")
+	}
+	if !strings.HasPrefix(change.Actor, "leader:") {
 		return false
 	}
 	for i, correction := range change.ReplacementNodes {

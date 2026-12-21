@@ -10,6 +10,8 @@ require "rbconfig"
 require "tmpdir"
 require "yaml"
 
+require_relative "qwenpaw_adapter"
+
 manifest_path = Pathname.new(ARGV[0] || "plugins/teamharness/plugin.yaml").expand_path
 plugin_root = manifest_path.dirname
 repo_root = plugin_root.ascend.find { |path| (path / ".git").exist? } || plugin_root
@@ -95,27 +97,19 @@ Dir.mktmpdir("teamharness-plugin-") do |tmp|
   abort("python tar failed: #{stderr}#{stdout}") unless status.success?
 end
 
-# The bundle tar.gz is runtime-neutral; the QwenPaw-installable artifact is
-# produced by the adapter build script (plugin id + adapter payload + core).
-adapter_build = plugin_root / "adapters/qwenpaw/scripts/build-qwenpaw-plugin.rb"
+# The bundle tar.gz is runtime-neutral; the QwenPaw-installable archive is
+# built by the shared adapter resolver (in-tree adapter, or the pinned
+# qwenpaw checkout for teamharness). A missing or stale adapter fails the
+# build instead of silently publishing a tar-only release.
+qwenpaw = QwenPawAdapter.build(
+  repo_root: repo_root,
+  plugin_root: plugin_root,
+  plugin_name: name,
+  manifest_path: manifest_path.to_s,
+  out_dir: out_dir
+)
 artifact_paths = [out_path.to_s]
-if adapter_build.file?
-  # Only collect files produced by this build, even when OUT_DIR is reused.
-  Dir.mktmpdir("qwenpaw-artifacts-") do |tmp|
-    stdout, stderr, status = Open3.capture3(
-      { "OUT_DIR" => tmp },
-      "ruby", adapter_build.to_s
-    )
-    abort("qwenpaw adapter build failed: #{stderr}#{stdout}") unless status.success?
-    archives = Dir.glob(File.join(tmp, "*.zip")).sort
-    abort("qwenpaw adapter build produced no ZIP") if archives.empty?
-    archives.each do |path|
-      target = out_dir / File.basename(path)
-      FileUtils.cp(path, target)
-      artifact_paths << target.to_s
-    end
-  end
-end
+artifact_paths.concat(qwenpaw[:artifacts]) if qwenpaw
 
 commit = begin
   stdout, _stderr, status = Open3.capture3("git", "-C", repo_root.to_s, "rev-parse", "HEAD")
@@ -141,6 +135,7 @@ release_manifest = {
   artifacts: artifacts,
   requires: requires
 }
+release_manifest[:adapterCommit] = qwenpaw[:adapter_commit] if qwenpaw && qwenpaw[:adapter_commit]
 File.write(out_dir / "release-manifest.json", "#{JSON.pretty_generate(release_manifest)}\n")
 
 puts out_path

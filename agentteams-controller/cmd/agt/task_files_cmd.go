@@ -1,8 +1,6 @@
 package main
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,7 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskblob"
 	"github.com/spf13/cobra"
 )
 
@@ -99,7 +99,9 @@ func downloadTaskFile(cmd *cobra.Command, endpoint, taskID, name, expectedVersio
 }
 
 func fetchTaskFile(endpoint, taskID, name, expectedVersion, output string) (taskDownload, error) {
-	response, err := NewAPIClient().Do(http.MethodGet, endpoint, nil)
+	client := NewAPIClient()
+	client.HTTPClient.Timeout = 5 * time.Minute
+	response, err := client.Do(http.MethodGet, endpoint, nil)
 	if err != nil {
 		return taskDownload{}, err
 	}
@@ -110,16 +112,15 @@ func fetchTaskFile(endpoint, taskID, name, expectedVersion, output string) (task
 		}
 		return taskDownload{}, fmt.Errorf("unexpected task download status %d", response.StatusCode)
 	}
-	const maximum = 64 << 20
-	data, err := io.ReadAll(io.LimitReader(response.Body, maximum+1))
+	if response.ContentLength > taskblob.MaxSinglePut {
+		return taskDownload{}, taskblob.ErrTooLarge
+	}
+	data, err := taskblob.Capture(response.Body, taskblob.MaxSinglePut)
 	if err != nil {
 		return taskDownload{}, err
 	}
-	if len(data) > maximum {
-		return taskDownload{}, fmt.Errorf("task file exceeds download limit")
-	}
-	digest := sha256.Sum256(data)
-	checksum := hex.EncodeToString(digest[:])
+	defer data.Close()
+	checksum := data.Digest
 	if response.Header.Get("X-Content-SHA256") != checksum {
 		return taskDownload{}, fmt.Errorf("task file checksum mismatch; no local file published")
 	}
@@ -162,7 +163,7 @@ func fetchTaskFile(endpoint, taskID, name, expectedVersion, output string) (task
 	if err != nil {
 		return taskDownload{}, err
 	}
-	if _, err = file.Write(data); err != nil {
+	if _, err = io.Copy(file, data.Reader()); err != nil {
 		_ = file.Close()
 		_ = os.Remove(output)
 		return taskDownload{}, err
@@ -172,5 +173,5 @@ func fetchTaskFile(endpoint, taskID, name, expectedVersion, output string) (task
 		return taskDownload{}, err
 	}
 	complete = true
-	return taskDownload{response.Header.Get("X-AgentTeams-Artifact-ID"), taskID, name, version, output, len(data), checksum, data}, nil
+	return taskDownload{response.Header.Get("X-AgentTeams-Artifact-ID"), taskID, name, version, output, int(data.Size), checksum, data.Sample}, nil
 }

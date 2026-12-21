@@ -2,8 +2,6 @@ package server
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -16,9 +14,8 @@ import (
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskblob"
 )
-
-const taskDownloadMaxBytes = 64 << 20
 
 type taskFileResource struct {
 	ArtifactID string `json:"artifactId,omitempty"`
@@ -108,7 +105,20 @@ func (h *ProjectHandler) GetTaskFiles(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "task file version changed")
 		return
 	}
-	if meta.Size > taskDownloadMaxBytes && r.URL.Query().Get("view") != "text" {
+	// Published artifacts remain readable when the upload limit is lowered.
+	_, published := catalog.published[name]
+	if !published && r.URL.Query().Get("view") != "text" {
+		policy, err := filePolicy()
+		if err != nil {
+			writeError(w, 503, err.Error())
+			return
+		}
+		if meta.Size > policy.MaxBytes {
+			writeError(w, 413, "task file exceeds download limit")
+			return
+		}
+	}
+	if meta.Size < 0 || (meta.Size > taskblob.MaxSinglePut && r.URL.Query().Get("view") != "text") {
 		writeError(w, http.StatusRequestEntityTooLarge, "task file exceeds download limit")
 		return
 	}
@@ -159,16 +169,16 @@ func (h *ProjectHandler) GetTaskFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer stream.Close()
-	data, err := io.ReadAll(io.LimitReader(stream, taskDownloadMaxBytes+1))
 	expectedSize := meta.Size - start
 	if length >= 0 && expectedSize > length {
 		expectedSize = length
 	}
-	if err != nil || int64(len(data)) != expectedSize {
-		writeError(w, http.StatusServiceUnavailable, "task file read incomplete")
-		return
-	}
 	if textView {
+		data, err := io.ReadAll(io.LimitReader(stream, expectedSize+1))
+		if err != nil || int64(len(data)) != expectedSize {
+			writeError(w, 503, "task file read incomplete")
+			return
+		}
 		if start+int64(len(data)) < meta.Size {
 			if !utf8.Valid(data) {
 				last := len(data) - 1
@@ -198,8 +208,17 @@ func (h *ProjectHandler) GetTaskFiles(w http.ResponseWriter, r *http.Request) {
 		}{id, name, version, string(data), next < meta.Size, next, sensitive})
 		return
 	}
-	digest := sha256.Sum256(data)
-	if artifact, exists := catalog.published[name]; exists && hex.EncodeToString(digest[:]) != artifact.SHA256 {
+	data, err := taskblob.Capture(stream, expectedSize)
+	if err != nil {
+		writeError(w, 503, "task file read unavailable")
+		return
+	}
+	defer data.Close()
+	if data.Size != expectedSize {
+		writeError(w, 503, "task file read incomplete")
+		return
+	}
+	if artifact, exists := catalog.published[name]; exists && data.Digest != artifact.SHA256 {
 		writeError(w, 503, "artifact content verification failed")
 		return
 	}
@@ -207,10 +226,10 @@ func (h *ProjectHandler) GetTaskFiles(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-AgentTeams-Artifact-ID", artifact.ArtifactID)
 	}
 	w.Header().Set("ETag", httputil.EtagQuoted(version))
-	w.Header().Set("X-Content-SHA256", hex.EncodeToString(digest[:]))
+	w.Header().Set("X-Content-SHA256", data.Digest)
 	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	w.Header().Set("Content-Length", strconv.FormatInt(data.Size, 10))
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": path.Base(name)}))
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(data)
+	_, _ = io.Copy(w, data.Reader())
 }

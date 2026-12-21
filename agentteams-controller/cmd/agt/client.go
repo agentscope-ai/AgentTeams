@@ -101,6 +101,12 @@ func (c *APIClient) doWithHeadersContext(ctx context.Context, method, path strin
 		return nil, fmt.Errorf("create request: %w", err)
 	}
 
+	if section, ok := bodyReader.(*io.SectionReader); ok {
+		req.ContentLength = section.Size()
+		if section.Size() == 0 {
+			req.Body = http.NoBody
+		}
+	}
 	for k, values := range headers {
 		for _, value := range values {
 			req.Header.Add(k, value)

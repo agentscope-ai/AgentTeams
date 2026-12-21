@@ -166,6 +166,7 @@ def test_creator_source_admission_has_no_model_supplied_leader_or_path(monkeypat
 
 def test_file_fingerprint_uses_actual_prepared_output_content(monkeypatch, tmp_path):
     monkeypatch.setenv('TEAMHARNESS_SHARED_DIR', str(tmp_path))
+    monkeypatch.setattr(guard, '_file_limit', lambda: 64 << 20)
     outputs = tmp_path / 'tasks/T/workspace'
     outputs.mkdir(parents=True)
     target = outputs / 'result.txt'
@@ -222,6 +223,7 @@ def test_changed_or_unbound_input_refresh_is_not_success_authority(monkeypatch):
 def test_normal_begin_revision_rejection_and_file_publication_are_preserved(monkeypatch, tmp_path):
     monkeypatch.setenv('AGENTTEAMS_CONTROLLER_URL', 'http://own-fixture')
     monkeypatch.setenv('TEAMHARNESS_SHARED_DIR', str(tmp_path))
+    monkeypatch.setattr(guard, '_file_limit', lambda: 64 << 20)
     outputs = tmp_path / 'tasks/T/workspace'
     outputs.mkdir(parents=True)
     (outputs / 'artifact.txt').write_text('Own output')
@@ -335,6 +337,7 @@ def test_ambiguous_amend_is_never_blindly_replayed(monkeypatch):
 def test_oversize_rejected_before_admission(monkeypatch, tmp_path, action):
     monkeypatch.setenv('TEAMHARNESS_SHARED_DIR', str(tmp_path))
     monkeypatch.setenv('AGENTTEAMS_CONTROLLER_URL', 'http://unused.invalid')
+    monkeypatch.setattr(guard, '_file_limit', lambda: 64 << 20)
     directory = tmp_path / 'tasks/T/workspace'
     directory.mkdir(parents=True)
     with (directory / 'probe.bin').open('wb') as probe:
@@ -347,3 +350,35 @@ def test_oversize_rejected_before_admission(monkeypatch, tmp_path, action):
     assert '64 MiB' in result['message']
     call.assert_not_called()
     rpc.assert_not_called()
+
+
+def test_file_policy_is_authenticated_and_refreshes_before_admission(monkeypatch, tmp_path):
+    from io import BytesIO
+    monkeypatch.setenv('AGENTTEAMS_CONTROLLER_URL', 'https://controller.test')
+    monkeypatch.setenv('AGENTTEAMS_AUTH_TOKEN', 'fixture')
+    monkeypatch.setenv('TEAMHARNESS_SHARED_DIR', str(tmp_path))
+    directory = tmp_path / 'tasks/T/workspace'
+    directory.mkdir(parents=True)
+    (directory / 'a').write_bytes(b'12345')
+    args = {'action': 'files_put', 'taskId': 'T', 'source': 'a'}
+    def policy(request, timeout):
+        assert request.full_url == 'https://controller.test/api/v1/files/policy'
+        assert request.get_header('Authorization') == 'Bearer fixture'
+        return BytesIO(json.dumps({'maxBytes': limit}).encode())
+    monkeypatch.setattr(guard.urllib.request, 'urlopen', policy)
+    limit = 4
+    call, rpc = Mock(), Mock()
+    result = guard.run(args, call, rpc=rpc)
+    assert result['effect'] == 'none' and '4 bytes' in result['message']
+    rpc.assert_not_called()
+    call.assert_not_called()
+    limit = 5
+    assert guard.fingerprints(args)['a'] == hashlib.sha256(b'12345').hexdigest()
+    for code in (404, 503):
+        error = guard.urllib.error.HTTPError('https://controller.test', code, 'fixture', {}, None)
+        monkeypatch.setattr(guard.urllib.request, 'urlopen', Mock(side_effect=error))
+        if code == 404:
+            assert guard._file_limit() == 64 << 20
+        else:
+            assert guard.run(args, call, rpc=rpc)['effect'] == 'none'
+            rpc.assert_not_called()

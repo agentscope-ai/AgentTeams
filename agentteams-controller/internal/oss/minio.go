@@ -263,7 +263,23 @@ func (c *MinIOClient) PutObjectIfNoneMatchStrict(ctx context.Context, key string
 	if put == nil {
 		put = c.sdkPutObjectIfNoneMatch
 	}
-	err := put(ctx, key, data)
+	return strictCreateError(put(ctx, key, data))
+}
+
+// PutStreamIfNoneMatchStrict creates an immutable blob in one conditional
+// request. A separate multipart completion could lose the precondition.
+func (c *MinIOClient) PutStreamIfNoneMatchStrict(ctx context.Context, key string, r io.Reader, size int64) error {
+	sdk, err := c.sdkClient()
+	if err != nil {
+		return err
+	}
+	opts := minio.PutObjectOptions{ContentType: "application/octet-stream", DisableMultipart: true}
+	opts.SetMatchETagExcept("*")
+	_, err = sdk.PutObject(ctx, c.config.Bucket, strings.TrimPrefix(key, "/"), r, size, opts)
+	return strictCreateError(err)
+}
+
+func strictCreateError(err error) error {
 	if err == nil {
 		return nil
 	}

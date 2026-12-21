@@ -13,6 +13,8 @@ import (
 	"net/url"
 	"path"
 	"strings"
+
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskblob"
 )
 
 var errCombinedSensitiveArtifact = errors.New("final artifact requires explicit download")
@@ -31,10 +33,17 @@ func finalArtifactMessageType(mediaType string) string {
 // projectTaskArtifact uses the original dispatch Agent's credentials and source
 // room. An empty parentEvent projects the report as the attachment's caption.
 func (h *CoordinationHandler) projectTaskArtifact(ctx context.Context, e coordinationEvent, file taskFinalArtifact, parentEvent, txn string) (string, error) {
-	if h.deps.Provisioner == nil || h.deps.OSS == nil || h.deps.MatrixConfig.ServerURL == "" || !coordinationStorageTeamSafe(e.StorageTeam) || !isSafeTaskID(file.TaskID) || !validTaskFileName(file.Name) || file.Kind != "output" || !validArtifactDigest(file.SHA256) || file.Version != file.SHA256 || file.Size < 0 || file.Size > taskDownloadMaxBytes {
+	if h.deps.Provisioner == nil || h.deps.OSS == nil || h.deps.MatrixConfig.ServerURL == "" || !coordinationStorageTeamSafe(e.StorageTeam) || !isSafeTaskID(file.TaskID) || !validTaskFileName(file.Name) || file.Kind != "output" || !validArtifactDigest(file.SHA256) || file.Version != file.SHA256 || file.Size < 0 || file.Size > taskblob.MaxSinglePut {
 		return "", fmt.Errorf("final artifact projection unavailable")
 	}
 	key := path.Join("teams", e.StorageTeam, "shared/tasks", file.TaskID, "artifacts", file.SHA256)
+	// Keep chat media bounded independently of task storage capacity.
+	if file.Size > taskblob.DefaultMaxBytes {
+		if err := verifyBlob(ctx, h.deps.OSS, key, file.Size, file.SHA256); err != nil {
+			return "", err
+		}
+		return h.projectFileReference(ctx, e, file, parentEvent, txn)
+	}
 	data, err := h.deps.OSS.GetObject(ctx, key)
 	sum := sha256.Sum256(data)
 	if err != nil || int64(len(data)) != file.Size || hex.EncodeToString(sum[:]) != file.SHA256 {
@@ -44,20 +53,8 @@ func (h *CoordinationHandler) projectTaskArtifact(ctx context.Context, e coordin
 	relation := map[string]any{"rel_type": "com.agentteams.attachment", "event_id": parentEvent}
 	room := coordinationString(e.RequesterRoute, "target_session")
 	if file.Sensitive || artifactSensitive(file.Name, mediaType, data) {
-		if parentEvent == "" {
-			return "", errCombinedSensitiveArtifact
-		}
-		// Deliver a version-pinned reference, leaving the bytes behind task permissions.
 		file.Sensitive = true
-		content := map[string]any{
-			"msgtype": "m.notice", "body": fmt.Sprintf("文件 %s 可能含有敏感信息，请在任务产物中确认后查看。", file.Name),
-			"m.relates_to": relation,
-			"org.agentteams.task_artifact": struct {
-				taskFinalArtifact
-				Team string `json:"team"`
-			}{file, e.StorageTeam},
-		}
-		return h.sendMatrixContent(ctx, e.RecipientKind, e.RecipientName, room, txn, content, true)
+		return h.projectFileReference(ctx, e, file, parentEvent, txn)
 	}
 	token, err := h.deps.Provisioner.AgentMatrixToken(ctx, e.RecipientKind, e.RecipientName)
 	if err != nil {
@@ -75,6 +72,9 @@ func (h *CoordinationHandler) projectTaskArtifact(ctx context.Context, e coordin
 		return "", err
 	}
 	defer response.Body.Close()
+	if response.StatusCode == http.StatusRequestEntityTooLarge {
+		return h.projectFileReference(ctx, e, file, parentEvent, txn)
+	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return "", fmt.Errorf("final artifact media upload rejected")
 	}
@@ -161,4 +161,26 @@ func (h *CoordinationHandler) projectFinalArtifacts(ctx context.Context, e coord
 		}
 	}
 	return nil
+}
+
+// Keep immutable references behind task authorization. The ordinary report
+// receipt owns the caption when the attachment must be confirmed separately.
+func (h *CoordinationHandler) projectFileReference(ctx context.Context, e coordinationEvent, file taskFinalArtifact, parentEvent, txn string) (string, error) {
+	if parentEvent == "" {
+		return "", errCombinedSensitiveArtifact
+	}
+	body := fmt.Sprintf("大文件 %s 请从任务产物下载。", file.Name)
+	if file.Sensitive {
+		body = fmt.Sprintf("文件 %s 可能含有敏感信息，请在任务产物中确认后查看。", file.Name)
+	}
+	content := map[string]any{
+		"msgtype": "m.notice", "body": body,
+		"m.relates_to": map[string]any{"rel_type": "com.agentteams.attachment", "event_id": parentEvent},
+		"org.agentteams.task_artifact": struct {
+			taskFinalArtifact
+			Team          string `json:"team"`
+			ReferenceOnly bool   `json:"referenceOnly,omitempty"`
+		}{file, e.StorageTeam, !file.Sensitive},
+	}
+	return h.sendMatrixContent(ctx, e.RecipientKind, e.RecipientName, coordinationString(e.RequesterRoute, "target_session"), txn, content, true)
 }

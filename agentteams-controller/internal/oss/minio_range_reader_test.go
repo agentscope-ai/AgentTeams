@@ -152,3 +152,32 @@ func TestOpenRangeLazyReadErrorClassified(t *testing.T) {
 		t.Fatalf("Read error = %v, want ErrStorageUnavailable", err)
 	}
 }
+
+func TestStreamCreateIsSingleConditionalPut(t *testing.T) {
+	payload := bytes.Repeat([]byte("a"), 300<<10)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Has("location") {
+			w.Header().Set("Content-Type", "application/xml")
+			io.WriteString(w, "<LocationConstraint>us-east-1</LocationConstraint>")
+			return
+		}
+		if r.Method == "HEAD" {
+			return
+		}
+		if r.Method != "PUT" || r.Header.Get("If-None-Match") != "*" || r.URL.Path != "/bucket/artifact" {
+			t.Errorf("expected conditional PUT, got %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(400)
+			return
+		}
+		data, err := io.ReadAll(r.Body)
+		if err != nil || len(data) < len(payload) {
+			t.Errorf("incomplete upload: %d %v", len(data), err)
+		}
+		w.Header().Set("ETag", `"v1"`)
+	}))
+	defer srv.Close()
+	c := NewMinIOClient(Config{Endpoint: srv.URL, AccessKey: "ak", SecretKey: "sk", Bucket: "bucket"})
+	if err := c.PutStreamIfNoneMatchStrict(t.Context(), "artifact", bytes.NewReader(payload), int64(len(payload))); err != nil {
+		t.Fatal(err)
+	}
+}

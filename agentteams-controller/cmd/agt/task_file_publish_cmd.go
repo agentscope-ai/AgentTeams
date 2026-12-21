@@ -1,18 +1,18 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"time"
 
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskblob"
 	"github.com/spf13/cobra"
 )
 
@@ -31,29 +31,19 @@ func taskFilePutCmd() *cobra.Command {
 			if process == "" {
 				return fmt.Errorf("native task execution identity unavailable")
 			}
-			file, err := os.Open(source)
+			client := NewAPIClient()
+			limit, err := client.taskFileLimit(cmd.Context())
 			if err != nil {
 				return err
 			}
-			defer file.Close()
-			info, err := file.Stat()
+			data, err := snapshotTaskFile(source, limit)
 			if err != nil {
 				return err
 			}
-			const maximum = 64 << 20
-			if !info.Mode().IsRegular() || info.Size() > maximum {
-				return fmt.Errorf("source must be a regular file of at most 64 MiB")
-			}
+			defer data.Close()
 			query := url.Values{"name": {name}, "kind": {kind}}
 			if team != "" {
 				query.Set("team", team)
-			}
-			data, err := io.ReadAll(io.LimitReader(file, maximum+1))
-			if err != nil {
-				return err
-			}
-			if len(data) > maximum {
-				return fmt.Errorf("source must be a regular file of at most 64 MiB")
 			}
 			var operation [16]byte
 			if _, err := rand.Read(operation[:]); err != nil {
@@ -65,7 +55,7 @@ func taskFilePutCmd() *cobra.Command {
 				"X-Agentteams-Process-Id": {process},
 			}
 			var result json.RawMessage
-			if err := publishTaskFile(cmd.Context(), NewAPIClient(), "/api/v1/tasks/"+url.PathEscape(args[0])+"/files?"+query.Encode(), data, headers, &result); err != nil {
+			if err := publishTaskFile(cmd.Context(), client, "/api/v1/tasks/"+url.PathEscape(args[0])+"/files?"+query.Encode(), data, headers, &result); err != nil {
 				return err
 			}
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(result)
@@ -82,14 +72,15 @@ func taskFilePutCmd() *cobra.Command {
 
 // publishTaskFile retries once after an ambiguous or transient failure.
 // Both attempts use the same identity and the same snapshot of the source.
-func publishTaskFile(ctx context.Context, c *APIClient, endpoint string, data []byte, headers http.Header, result *json.RawMessage) error {
+func publishTaskFile(ctx context.Context, c *APIClient, endpoint string, data *taskblob.Snapshot, headers http.Header, result *json.RawMessage) error {
+	c.HTTPClient.Timeout = 5 * time.Minute
 	var err error
 	for attempt := 0; attempt < 2; attempt++ {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		var response *http.Response
-		response, err = c.doWithHeadersContext(ctx, http.MethodPost, endpoint, bytes.NewReader(data), headers)
+		response, err = c.doWithHeadersContext(ctx, http.MethodPost, endpoint, data.Reader(), headers)
 		if err == nil {
 			err = decodeJSONResponse(response, result)
 			if err == nil {
@@ -106,4 +97,42 @@ func publishTaskFile(ctx context.Context, c *APIClient, endpoint string, data []
 		}
 	}
 	return err
+}
+
+func snapshotTaskFile(name string, limit int64) (*taskblob.Snapshot, error) {
+	file, err := os.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("task source must be a regular file")
+	}
+	if info.Size() > limit {
+		return nil, fmt.Errorf("%w of %d bytes", taskblob.ErrTooLarge, limit)
+	}
+	return taskblob.Capture(file, limit)
+}
+
+func (c *APIClient) taskFileLimit(ctx context.Context) (int64, error) {
+	resp, err := c.doWithHeadersContext(ctx, http.MethodGet, "/api/v1/files/policy", nil, nil)
+	if err != nil {
+		return 0, err
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		resp.Body.Close()
+		return taskblob.DefaultMaxBytes, nil // Controller predates the policy endpoint.
+	}
+	var policy taskblob.Policy
+	if err := decodeJSONResponse(resp, &policy); err != nil {
+		return 0, err
+	}
+	if policy.MaxBytes < 1 || policy.MaxBytes > taskblob.MaxSinglePut {
+		return 0, fmt.Errorf("invalid controller file policy")
+	}
+	return policy.MaxBytes, nil
 }

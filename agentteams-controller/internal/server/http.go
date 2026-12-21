@@ -171,6 +171,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// /status is a live metrics view and stays unprotected; /version is a
 	// stable deployment descriptor, so it gets ETag/304 (issue #1475 PR-3).
 	mux.Handle("GET /api/v1/status", mw.RequireAuthz(authpkg.ActionGet, "status", nil)(http.HandlerFunc(sh.ClusterStatus)))
+	mux.Handle("GET /api/v1/files/policy", mw.Authenticate(http.HandlerFunc(getFilePolicy)))
 	mux.Handle("GET /api/v1/version", mw.Authenticate(httputil.ETagMiddleware(http.HandlerFunc(sh.Version))))
 	mux.Handle("GET /api/v1/me", mw.Authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		caller := authpkg.CallerFromContext(r.Context())

@@ -165,7 +165,7 @@ func taskBeginCmd() *cobra.Command {
 					for end > 0 && !utf8.Valid(download.content[:end]) {
 						end--
 					}
-					file.Preview = &taskInputPreview{Text: string(download.content[:end]), Truncated: end < len(download.content)}
+					file.Preview = &taskInputPreview{Text: string(download.content[:end]), Truncated: end < download.Size}
 					previewBudget -= end
 				}
 			}

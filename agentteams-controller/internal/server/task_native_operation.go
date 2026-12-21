@@ -442,12 +442,23 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 				authoritativeTask.HumanApproval != "" && authpkg.CallerFromContext(r.Context()).Role == authpkg.RoleTeamLeader &&
 				(input.Mode == "admit" && scope.Action == "get" || input.Mode == "begin" && scope.SubmissionID == saved.SubmissionID &&
 					(scope.Action == "reject" || scope.Action == "accept" && authoritativeTask.HumanApproval == "approved"))
-			// Begin only prepares read-only inputs. Never replay a submit or an
-			// operation with an unresolved side effect to restart preparation.
-			retryBegin := saved.State == "unknown" && saved.Action == "begin" && input.Mode == "begin" && scope.Action == "begin" &&
-				saved.TaskKey == scope.TaskKey && saved.TaskID == scope.TaskID && saved.Generation > 0 && saved.Generation <= scope.Generation &&
-				authoritativeTask.Kind == "execution" && authoritativeTask.Status == "assigned" && authoritativeTask.AssignmentID != "" &&
-				authoritativeTask.SubmissionID == "" && saved.Intent == canonicalNativeHash([]any{input.Arguments, input.ContentFingerprints, saved.Generation})
+			// Only re-prepare inputs. A failed first publication can be left
+			// behind by an amended assignment in a newer generation. Never
+			// replay the upload or discard an unresolved execution checkpoint.
+			retryBegin := saved.State == "unknown" && input.Mode == "begin" && scope.Action == "begin" &&
+				saved.TaskKey == scope.TaskKey && saved.TaskID == scope.TaskID && saved.Generation > 0 &&
+				authoritativeTask.Kind == "execution" && authoritativeTask.AssignmentID != "" && authoritativeTask.SubmissionID == ""
+			if retryBegin {
+				switch saved.Action {
+				case "begin":
+					retryBegin = saved.Generation <= scope.Generation && authoritativeTask.Status == "assigned" &&
+						saved.Intent == canonicalNativeHash([]any{input.Arguments, input.ContentFingerprints, saved.Generation})
+				case "files_put":
+					retryBegin = saved.Generation < scope.Generation && authoritativeTask.Status == "in_progress"
+				default:
+					retryBegin = false
+				}
+			}
 			if retryBegin {
 				raw, err := h.oss.GetObject(r.Context(), scope.TaskKey)
 				var task map[string]json.RawMessage
@@ -460,7 +471,13 @@ func (h *ProjectHandler) NativeTaskOperation(w http.ResponseWriter, r *http.Requ
 					return
 				}
 				status, _ := recordStringField(task, "status")
-				retryBegin = status == "assigned" && execution.Generation == scope.Generation && !unresolvedOperation(execution.Checkpoint) && (execution.Checkpoint == nil || execution.Checkpoint.Result == nil)
+				retryBegin = status == authoritativeTask.Status && execution.Generation == scope.Generation && !unresolvedOperation(execution.Checkpoint)
+				if saved.Action == "files_put" {
+					amendment, _ := recordStringField(task, "amend_notification")
+					retryBegin = retryBegin && amendment != "" && task["task_files"] == nil && task["task_submission"] == nil
+				} else {
+					retryBegin = retryBegin && (execution.Checkpoint == nil || execution.Checkpoint.Result == nil)
+				}
 			}
 			sameGenerationSubmission := saved.Generation == scope.Generation &&
 				(input.Mode == "admit" && scope.Action == "get" ||

@@ -96,6 +96,11 @@ def confirmed(arguments, result):
     return arguments['action'] == 'files_put' and bool(result.get('artifactId')) and bool(result.get('version'))
 
 
+# Match the task file CLI and Controller limit. Reject deterministic input errors before
+# recording a mutation, so an oversized probe cannot fence the next turn.
+_TASK_FILE_MAX_BYTES = 64 << 20
+
+
 def fingerprints(arguments):
     names = arguments.get('files', []) if arguments.get('action') == 'submit' else [arguments['source']] if arguments.get('action') == 'files_put' else []
     if not names:
@@ -106,7 +111,20 @@ def fingerprints(arguments):
         target = (root / name).resolve()
         if Path(name).is_absolute() or '..' in Path(name).parts or not target.is_relative_to(root):
             raise ValueError('output escapes prepared Task directory')
-        found[name] = hashlib.sha256(target.read_bytes()).hexdigest()
+        if not target.is_file():
+            raise ValueError('task output must be a regular file')
+        digest = hashlib.sha256()
+        with target.open('rb') as source:
+            size = os.fstat(source.fileno()).st_size
+            if size > _TASK_FILE_MAX_BYTES:
+                raise ValueError(f'{name} is {size} bytes, exceeding the 64 MiB task file limit')
+            total = 0
+            for chunk in iter(lambda: source.read(1024 * 1024), b''):
+                total += len(chunk)
+                if total > _TASK_FILE_MAX_BYTES:
+                    raise ValueError('task file exceeds 64 MiB')
+                digest.update(chunk)
+        found[name] = digest.hexdigest()
     return found
 
 

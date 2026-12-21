@@ -80,7 +80,7 @@ TASK_SCHEMA = {
             "artifactId": {"type": "string"}, "version": {"type": "string"},
             "offset": {"type": "integer", "description": "For get: zero-based node offset. Follow nextOffset until absent. For files_read: nonnegative byte offset."},
             "limit": {"type": "integer", "description": "For get: nodes per page (up to 6). For files_read: maximum number of bytes, from 4 to 32768."},
-            "source": {"type": "string", "description": "For files_put: file relative to your prepared task output directory, including scratch intermediates."},
+            "source": {"type": "string", "description": "For files_put: file relative to your prepared task output directory, including scratch intermediates. The task file limit is 64 MiB per file. For capacity checks, report this limit and use local file sizes. Do not create or publish large dummy test files."},
             "kind": {"type": "string", "enum": ["output", "intermediate"]},
         },
     },

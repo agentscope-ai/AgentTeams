@@ -1,8 +1,7 @@
 # -*- coding: utf-8 -*-
-"""TH-20 approval three items (审批三项): bounded wait, audit pair, callId dedup.
+"""Approval lifecycle: bounded wait, audit pair, and callId dedup.
 
-The approval gate is the TASK-DECISION layer (the DSH comparison audit
-fixed the layering: ours is the task-decision layer, not the tool-call
+The approval gate is the task-decision layer (not the tool-call
 layer), and its three gaps close here:
 
 ① bounded wait — an approval ask carries a deadline (explicit
@@ -405,7 +404,7 @@ class TestCallIdDedup:
         assert len(asked) == 1
 
     def test_legacy_record_without_call_id_is_out_of_scope(self, tmp_path):
-        # Pre-TH-20 records (raised by the legacy request_attention
+        # Legacy records (raised by the earlier request_attention
         # path, no callId) keep their existing behaviour: the bounded
         # wait and the audit pair apply to callId-carrying records
         # only, and they are never force-migrated.

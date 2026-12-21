@@ -473,7 +473,7 @@ def _emit_signal_event(
     but whatever it is, it must be stable across retries of the same
     operation. py:attention_raised passes the raised record's stable
     identity (creation-time fields, canonical JSON) instead of the
-    post-write meta bytes — the S4a notification-outcome write rewrites
+    post-write meta bytes — the notification-outcome write rewrites
     the record's meta after the emit, so post-write bytes would hash
     differently on a retry of the pending record and break dedupe
     (#1506).
@@ -727,8 +727,8 @@ def _list_events(arguments: dict[str, Any], payload: dict[str, Any]) -> dict[str
 
 
 # ---------------------------------------------------------------------------
-# TH-23: source_event vocabulary and Manager by-code aggregation.
-# The contract's source_event codes (15 -> 20 with TH-23) form the CLOSED
+# Source-event vocabulary and Manager by-code aggregation.
+# The contract's source_event codes (15 -> 20) form the CLOSED
 # vocabulary: the Manager aggregates signal events by code only; free text
 # is never aggregated; a code outside the vocabulary is rejected (reported,
 # never silently accepted).
@@ -738,7 +738,7 @@ _LEVEL_ORDER = {"info": 0, "warn": 1, "error": 2, "critical": 3}
 
 
 def _contract_source_codes() -> tuple[str, ...]:
-    """All source_event codes the contract vocabulary accepts (20 as of TH-23).
+    """All source_event codes the contract vocabulary accepts (20 codes).
 
     Read from the golden fixture (single source of truth). An empty tuple
     when the fixture is unreadable — aggregation then reports every code as
@@ -759,7 +759,7 @@ def _contract_source_codes() -> tuple[str, ...]:
 
 
 def aggregate_signal_events(entries: list[str] | list[dict[str, Any]]) -> dict[str, Any]:
-    """Manager by-code aggregation of signal events (TH-23).
+    """Manager by-code aggregation of signal events.
 
     Groups events by contract source_event code: each code aggregates to
     count + max level (contract level order info < warn < error <

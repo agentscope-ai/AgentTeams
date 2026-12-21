@@ -131,7 +131,7 @@ TASK_ID = "w2-task-01"
 
 SUBMISSION_ID = "sub-w2-0001"
 
-# W2 decision answerability: a decision raised with the protocol switch on
+# Decision answerability: a decision raised with the protocol switch on
 # must carry its option set (the human answer echoes an option id).
 DECISION_OPTIONS = [{"id": "a", "label": "Approve"}]
 
@@ -2553,7 +2553,7 @@ def test_decision_eleven_options_enforce_on_cap_unchanged(
 #   switch: protocol.enforce, deployment default OFF (see switch.default);
 #     TEAMHARNESS_PROTOCOL_ENFORCE wins when set.
 #     on  -> a NEW decision raise must carry options[]
-#     off -> a NEW decision raise without options[] succeeds (pre-W2)
+#     off -> a NEW decision raise without options[] succeeds (legacy)
 #
 #   resolve: the explicit close (resolved=true) is exempt in BOTH switch
 #     states. A legacy record (unresolved, no options — raised switch-off
@@ -2562,7 +2562,7 @@ def test_decision_eleven_options_enforce_on_cap_unchanged(
 #
 # Both resolve surfaces converge on request_attention(resolved=true) with
 # a surface-specific resolvedVia: the Matrix room close (im_reply /
-# im_command) and the Dashboard TH-4 close (dashboard). These tests cover
+# im_command) and the dashboard close (dashboard). These tests cover
 # the shared runtime choke point for each side — {Matrix, Dashboard} x
 # {enforce on, enforce off} x {legacy record, new record}.
 
@@ -2632,7 +2632,7 @@ def test_1506_dashboard_enforce_on_legacy_record_free_text_close(
     _write_in_progress_task(tmp_path)
     _seed_legacy_record(tmp_path)
 
-    # TH-4: a legacy record can only be answered in free text; the close
+    # Dashboard: a legacy record can only be answered in free text; the close
     # marks it with the freeform evidence and resolvedVia=dashboard.
     result = _request_attention(
         tmp_path,
@@ -2705,7 +2705,7 @@ def test_1506_dashboard_enforce_on_new_record_option_close(
     created = _request_attention(tmp_path, options=DECISION_OPTIONS)
     assert created["ok"] is True
 
-    # TH-4: resolution is the option id; the close is recorded with
+    # Dashboard: resolution is the option id; the close is recorded with
     # resolvedVia=dashboard and the echoed option in the evidence.
     result = _request_attention(
         tmp_path,
@@ -2733,7 +2733,7 @@ def test_1506_matrix_enforce_off_new_record_no_options_close(
     _write_in_progress_task(tmp_path)
 
     # Switch off (deployment default): a decision without options is
-    # accepted — pre-W2 backward compatibility.
+    # accepted — legacy backward compatibility.
     created = _request_attention(tmp_path)
     assert created["ok"] is True
     assert "options" not in created["task"]["attention"][0]
@@ -2800,7 +2800,7 @@ def test_1506_matrix_enforce_off_legacy_record_close(
     _write_in_progress_task(tmp_path)
     _seed_legacy_record(tmp_path)
 
-    # Pre-W2 behaviour with the switch off: the legacy record simply
+    # Legacy behaviour with the switch off: the legacy record simply
     # closes; nothing about it is rewritten beyond the provenance.
     result = _request_attention(
         tmp_path,

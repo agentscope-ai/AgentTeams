@@ -1,6 +1,6 @@
 # 治理变更 PR 模板（policyEffects）
 
-> TH-19（批 B 治理与审批）：任何改变 **runtime 允许/预期行为** 的变更——SOUL、allowlist、
+> 治理与审批变更：任何改变 **runtime 允许/预期行为** 的变更——SOUL、allowlist、
 > settings 等治理文件，跨语言契约，插件代码，角色 prompt——在 PR 中必须带上 **policyEffects
 > 影响面一节**。纯文档 / 测试 / CI 变更无影响面，写「无影响」即可。
 
@@ -58,7 +58,7 @@ print(policy_effects.format_policy_effects(
 一个任务**仅当其等待的 runtime 角色在受影响集合内**才列出——治理变更不产生在跑任务假阳性。
 省略 `workspace` 时只给变更集合本身的影响面（PR 模板场景）。
 
-## 四、与 TH-21 dispatch 四元组的衔接
+## 四、与 dispatch mandate 四元组的衔接
 
 派单（`delegate_task`）会把当时工作区的 **policy 指纹**
 （`policy_fingerprint`，治理文件的确定性哈希；无治理文件 = 0）写进任务 meta 的

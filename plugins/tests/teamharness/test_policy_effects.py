@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""TH-19 policyEffects: governance change impact-surface computation.
+"""policyEffects: governance change impact-surface computation.
 
 A governance change set (changed paths) must map to the affected surface
 — runtimes, MCP tool surface, and in-flight tasks — as a human/leader-
@@ -9,7 +9,7 @@ readable list. Acceptance:
 - no false positives on in-flight tasks (a task is listed only when the
   runtime role it is waiting on is actually affected)
 
-The policy fingerprint (the policy version consumed by the TH-21
+The policy fingerprint (the policy version consumed by the dispatch mandate
 dispatch fence) is tested here too: deterministic, clock-free, and 0 for
 the pre-fence baseline (a workspace with no governance files).
 """

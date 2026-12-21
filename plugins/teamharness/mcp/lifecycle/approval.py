@@ -1,11 +1,11 @@
 # Approval lifecycle: bounded wait, asked/decided audit pair, and callId
-# resolve dedup (TH-20, the three approval items).
+# resolve dedup.
 #
-# Layering (DSH comparison audit, 11-team-coordination line 05): our
-# approval gate is the TASK-DECISION layer — the r1-style gate that asks
+# Layering: our
+# approval gate is the task-decision layer — the gate that asks
 # a human before a task result can be decided — not the tool-call layer.
-# These three are that layer's natural extensions, and they close the
-# gaps the audit named:
+# These three are that layer's natural extensions, and they close these
+# gaps:
 #
 # ① bounded wait — an approval ask carries a deadline (explicit
 #    ``deadline_at``, a ``wait_seconds`` duration, or the 30-minute
@@ -35,11 +35,11 @@
 # SIG-* signal events (the signal-mapping vocabulary is untouched),
 # touches no NOTIFICATION_GAP_REASONS field, and writes ``resolvedVia``
 # only from the pre-existing five-value taskflow vocabulary.
-# Pre-TH-20 attention records (no callId) are out of scope: they keep
+# Legacy attention records (no callId) are out of scope: they keep
 # their existing behaviour and are never force-migrated.
 #
-# #1467 integration (th-batch-b merge plan): this module is the TH-20
-# approval lifecycle, renamed from review.py so the #1467 protocol
+# #1467 integration: this module is the approval lifecycle, renamed
+# from review.py so the #1467 protocol
 # guard can own review.py. A human-channel resolve (im_reply /
 # im_command / dashboard) from a human runtime additionally writes the
 # trust markers (resolvedRole + resolvedActor) that the guard's
@@ -113,8 +113,8 @@ class ApprovalGuardError(Exception):
     """Structured approval rejection: a stable error_code plus the
     stable message. Deliberately NOT a ValueError subclass so the
     dispatch layers can return the {ok, error_code, message} surface
-    instead of a bare error string (same shape as the W2
-    ProtocolGuardError vocabulary this branch predates)."""
+    instead of a bare error string (same shape as the
+    protocol-guard error vocabulary)."""
 
     def __init__(self, error_code: str, message: str) -> None:
         super().__init__(message)
@@ -265,7 +265,7 @@ def ask_approval(
     half of the audit pair).
 
     Appends a kind='approval' attention record (the loop) carrying the
-    TH-20 fields — callId, approvalStatus 'pending', approvalDeadlineAt
+    approval fields — callId, approvalStatus 'pending', approvalDeadlineAt
     — and appends the ``asked`` event to the separate journal. The
     deadline is the explicit ``deadline_at`` (ISO-8601), else
     ``wait_seconds`` from now, else the 30-minute default.

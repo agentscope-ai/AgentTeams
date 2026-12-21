@@ -1,4 +1,4 @@
-"""C-2 (TeamHarness half): delegate_task roster gate + register_delegated_task.
+"""TeamHarness roster gate: delegate_task recipient validation + register_delegated_task.
 
 Two breakpoints from the maintainer baseline report:
 

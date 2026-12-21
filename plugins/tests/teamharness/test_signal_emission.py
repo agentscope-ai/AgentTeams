@@ -1037,7 +1037,7 @@ def _spy_emit(
     """Record the emit arguments (emitter + kwargs) and delegate to the
     real writer, so a test can inspect the exact identity inputs. When
     ``meta_path`` is given, each emit also snapshots the on-disk meta
-    bytes at the emit moment (the S4a outcome write lands later, so the
+    bytes at the emit moment (the outcome write lands later, so the
     final file must not be compared against the fingerprint input)."""
     calls: list[dict[str, Any]] = []
     real = server.taskflow._emit_signal_event
@@ -1066,7 +1066,7 @@ def _attention_identity_bytes(
     """The stable-identity bytes py:attention_raised fingerprints into the
     event id (id_rule v1.2): the canonical JSON of the raised record's
     creation-time identity fields. These fields are fixed at record
-    creation and never rewritten — the S4a notification-outcome write
+    creation and never rewritten — the notification-outcome write
     (notification_log + eventId) rewrites the meta file around the record
     but never the identity — so a same-payload retry of the pending
     record re-hashes the same id while a fresh raise (attempt + 1) does
@@ -1115,7 +1115,7 @@ def test_attention_raise_emits_sig_attention(
     }
     # The fingerprint hashes the record's stable identity (id_rule v1.2,
     # #1506) — the canonical JSON of the creation-time fields, NOT the
-    # on-disk meta bytes: the S4a outcome write (notification_log +
+    # on-disk meta bytes: the outcome write (notification_log +
     # eventId) rewrites the meta after this emit, so a retry of the
     # pending record must still re-land on the same event id.
     assert len(emit_calls) == 1
@@ -1234,7 +1234,7 @@ def test_attention_failed_notification_retry_is_one_event(
     first_id = events_after_first[0]["event_id"]
 
     # Same request retried: the pending record (no eventId after the
-    # failed send) is re-synced and the notification succeeds. The S4a
+    # failed send) is re-synced and the notification succeeds. The
     # outcome write rewrote the meta after the first emit, so the retry's
     # meta bytes differ from the first emit's — but the event id must not.
     retry = server._taskflow(_attention_args(workspace))

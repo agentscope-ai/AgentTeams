@@ -1,4 +1,4 @@
-# policyEffects: governance change impact-surface computation (TH-19)
+# policyEffects: governance change impact-surface computation
 from __future__ import annotations
 
 import hashlib
@@ -47,7 +47,7 @@ _IN_FLIGHT_ROLE_BY_STATUS = {
 
 
 def policy_fingerprint(root: Path | str) -> int:
-    """Version the workspace governance state (the TH-21 policy version).
+    """Version the workspace governance state (the policy version used by dispatch mandates).
 
     Deterministic and clock-free: sha256 over the sorted
     ``name=absent`` / ``name=<sha256(bytes)>`` parts of GOVERNANCE_FILES
@@ -197,7 +197,7 @@ def compute_policy_effects(
     changes: list[str] | list[dict[str, Any]],
     workspace: Path | str | dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Compute the affected surface of a governance change set (TH-19).
+    """Compute the affected surface of a governance change set.
 
     ``changes`` is the changed-path list — strings, or dicts with a
     ``path`` key (``git diff --name-only`` shape either way).

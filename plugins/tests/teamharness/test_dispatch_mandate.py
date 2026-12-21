@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""TH-21 Mandate quadruple: dispatch anchored to the policy version.
+"""Dispatch mandate quadruple: dispatch anchored to the policy version.
 
 delegate_task records ``dispatch = {policy_version, basis, actor, scope}``
 on the task meta (the taskflow dispatch path). The assigned -> in_progress
@@ -157,7 +157,7 @@ def test_unchanged_policy_allows_resume(tmp_path, side_effects):
 
 
 def test_legacy_record_without_dispatch_is_compatible(tmp_path, side_effects):
-    # A pre-TH-21 record (no dispatch mandate) never revalidates, whatever
+    # A legacy record (no dispatch mandate) never revalidates, whatever
     # the governance state is.
     (tmp_path / "SOUL.md").write_text("governance v1", encoding="utf-8")
     _write_project(tmp_path, "mandate-p", "mandate-t")

@@ -248,7 +248,7 @@ def _load_task(arguments: dict[str, Any], task_id: str) -> dict[str, Any]:
 def _revalidate_dispatch_mandate(
     arguments: dict[str, Any], task: dict[str, Any], task_id: str
 ) -> None:
-    """TH-21: revalidate the recorded dispatch mandate before a resume.
+    """Revalidate the recorded dispatch mandate before a resume.
 
     Raises ``policy_changed`` when the workspace governance state moved
     after dispatch (recorded ``dispatch.policy_version`` != current
@@ -590,7 +590,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                     if isinstance(item, dict) and item.get("task_id") == task_id:
                         assigned_to = str(item.get("assigned_to") or "").strip()
                         break
-            # Roster gate (C-2): the recipient must resolve against the team
+            # Roster gate: the recipient must resolve against the team
             # roster BEFORE any write or notification. A short name that
             # exactly equals a members[].name is resolved to its mxid; any
             # other unknown recipient fails closed (no case/fuzzy match).
@@ -825,7 +825,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                 task["assigned_to"] = assigned_to
             if source_room_id:
                 task["source_room_id"] = source_room_id
-            # TH-21 mandate quadruple: anchor this dispatch decision to the
+            # Dispatch mandate quadruple: anchor this dispatch decision to the
             # governance state in effect right now (policy_version), with
             # the basis (which flow made the call), the actor, and the
             # scope. ack_task revalidates the version on the
@@ -1183,7 +1183,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                         task_id=task_id,
                     )
                 if _ack_from == "assigned":
-                    # TH-21: assigned -> in_progress is the resume point;
+                    # Mandate revalidation: assigned -> in_progress is the resume point;
                     # a re-ack of an already in_progress task stays an
                     # idempotent no-op and skips the revalidation.
                     _revalidate_dispatch_mandate(arguments, task, task_id)
@@ -1793,7 +1793,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                 and not explicit_resolve
                 and not attention_options
             ):
-                # W2 decision answerability: a decision is answerable only
+                # Decision answerability: a decision is answerable only
                 # when the record carries the option set a human answer
                 # echoes, so it must arrive at raise time — before any
                 # write, notification or event.
@@ -1804,7 +1804,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                 # default is OFF (protocol.enforce defaults to false; the
                 # TEAMHARNESS_PROTOCOL_ENFORCE env wins when set). With
                 # the switch OFF a decision may be raised without options
-                # (pre-W2 behaviour, backward compatible) and is answered
+                # (legacy behaviour, backward compatible) and is answered
                 # in free text. With the switch ON every NEW decision
                 # raise must carry options[]. The resolved=true close is
                 # exempt in BOTH switch states: it answers the record it
@@ -1812,7 +1812,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                 # that record. Legacy records (unresolved, no options —
                 # raised switch-off or before this guard) are answered in
                 # place with free text (Matrix im_reply/im_command, or the
-                # Dashboard TH-4 resolution), recorded as resolve
+                # Dashboard resolution), recorded as resolve
                 # provenance; they are never migrated, marked or
                 # options-backfilled.
                 raise ValueError(
@@ -2147,7 +2147,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
             # commit-first policy as SIG-COMPLETE).
             #
             # The event id fingerprints the record's STABLE IDENTITY, not
-            # the post-write meta bytes (#1506): the S4a outcome write
+            # the post-write meta bytes (#1506): the outcome write
             # below (notification_log, and eventId once the send
             # succeeds) rewrites the meta file after this emit, so a
             # same-payload retry of the pending record (no eventId after

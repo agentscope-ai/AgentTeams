@@ -14,10 +14,10 @@ The no-options guard is controlled by the protocol switch:
 |---|---|
 | Config key | `TEAMHARNESS_RUNTIME_CONFIG` (JSON or YAML), `protocol.enforce` |
 | Env override | `TEAMHARNESS_PROTOCOL_ENFORCE` (`1/true/yes/on`) — wins when set |
-| **Deployment default** | **`false` (off)** — an unset key is pre-W2 behaviour |
+| **Deployment default** | **`false` (off)** — an unset key keeps the legacy behaviour |
 
 With the switch **off**, `request_attention(kind=decision)` may be raised
-without `options[]` (pre-W2 behaviour, byte-for-byte backward compatible) and
+without `options[]` (legacy behaviour, byte-for-byte backward compatible) and
 the answer arrives as free text. With the switch **on**, every **new**
 `kind=decision` raise must carry `options[]` (at least one `{id,label}`
 entry, at most 10); the rejection happens at raise time, before any write,
@@ -83,7 +83,7 @@ requires the trusted human runtime role; closing a `kind=decision` record
 (legacy or option-carrying) needs no trusted role — the provenance is
 recorded, authority rules only bind the approval channel.
 
-### 4.2 Dashboard (TH-4)
+### 4.2 Dashboard
 
 `POST /api/v1/projects/{id}/attention/{taskId}/resolve`
 (landing in PR #1515; contract in
@@ -103,7 +103,7 @@ Body: {"resolution": "<option id 或自由文本>", "comment"?: "≤500", "evide
   `resolution_not_an_option`(400) / `attention_already_resolved`(409) /
   `task_changed_during_resolve`(409).
 
-Until TH-4 lands, the dashboard close is not exercisable end-to-end; the
+Until the dashboard close lands, it is not exercisable end-to-end; the
 shared runtime choke point (this document's §4 Matrix/`resolvedVia`
 semantics) is what the tests in `test_protocol_guard.py` cover for both
 surfaces.
@@ -115,7 +115,7 @@ controller emits no attention event. Its event id fingerprints the raised
 record's **stable identity** — the creation-time fields
 `{kind, attempt, question, options, suggested, timeoutAt, expiresAt}` as
 canonical JSON (sorted keys, compact separators, raw unicode) — **not** the
-post-write meta bytes: the S4a notification-outcome write
+post-write meta bytes: the notification-outcome write
 (notification_log, plus `eventId` once a send succeeds) rewrites the record's
 meta file after the emit, so post-write bytes hash differently on a retry of
 the pending record and would drop a duplicate event object for one logical

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""TH-23 signal-mapping source_event extension and Manager by-code aggregation.
+"""Signal-mapping source_event extension and Manager by-code aggregation.
 
 The contract's source_event vocabulary grows from 15 to 20 codes by
 piggybacking five planned codes (task_delegated, task_acknowledged,
@@ -44,7 +44,7 @@ class TestContractVocabulary:
     def test_twenty_codes_queryable(self) -> None:
         codes = server.signal_events._contract_source_codes()
         assert len(codes) == 20
-        # The five TH-23 codes are in the vocabulary ...
+        # The five new codes are in the vocabulary ...
         for code in (
             "task_delegated",
             "task_acknowledged",

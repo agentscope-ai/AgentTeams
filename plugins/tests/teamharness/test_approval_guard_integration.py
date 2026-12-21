@@ -1,9 +1,8 @@
 # -*- coding: utf-8 -*-
-"""Cross-module regression: TH-20 writes the trust markers, the main
+"""Cross-module regression: the approval lifecycle writes the trust markers, the main
 protocol guard reads them — one contract, two sides.
 
-After the th-batch-b merge, ``lifecycle/approval.py`` (the TH-20
-approval lifecycle) and ``lifecycle/review.py`` (the #1467 protocol
+After the merge, ``lifecycle/approval.py`` (the approval lifecycle) and ``lifecycle/review.py`` (the #1467 protocol
 guard) are two modules that must agree on one marker vocabulary:
 
 - a human-channel resolve (``im_reply`` / ``im_command`` /
@@ -74,7 +73,7 @@ def test_human_channel_resolve_satisfies_the_guard(tmp_path, monkeypatch):
     """The contract's positive case: a human runtime closing through a
     human channel writes the markers, and the guard honors them."""
     task, record = _ask_and_resolve(tmp_path, monkeypatch, role="human", via="im_reply")
-    # TH-20 writes the markers from the trusted runtime identity only
+    # The approval lifecycle writes the markers from the trusted runtime identity only
     # (AGENTTEAMS_WORKER_NAME=luo — never the payload's decided_by):
     assert record["resolvedRole"] == "human"
     assert record["resolvedActor"] == "human:luo"

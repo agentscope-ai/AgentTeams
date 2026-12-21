@@ -38,6 +38,28 @@ class RoomMessageExportTests(unittest.TestCase):
 
 
 class SessionExportTests(unittest.TestCase):
+    def test_jsonl_exports_preserve_unicode_line_separators(self):
+        path = '/sessions/current.jsonl'
+        message = {'type': 'message', 'role': 'user', 'content': 'a\u0085b\u2028c\u2029d'}
+        tail = {'type': 'message', 'role': 'user', 'content': 'tail'}
+        for export, header in [
+            (exporter.export_openclaw_sessions, {'type': 'session'}),
+            (exporter.export_hermes_sessions, {'role': 'session_meta'}),
+        ]:
+            with self.subTest(export=export.__name__), tempfile.TemporaryDirectory() as directory:
+                records = [header, message, tail]
+                lines = [json.dumps(record, ensure_ascii=False) for record in records]
+                responses = {
+                    "ls '/sessions'/*.jsonl 2>/dev/null": path,
+                    f"head -1 '{path}'": lines[0],
+                    f"tail -1 '{path}'": lines[-1],
+                    f"cat '{path}'": '\n'.join(lines) + '\n',
+                }
+                with patch.object(exporter, 'docker_exec', side_effect=lambda _, cmd: responses.get(cmd, '')):
+                    self.assertEqual(export('worker', '/sessions', 0, Path(directory), True), (1, 2))
+                with (Path(directory) / 'current.jsonl').open(encoding='utf-8') as saved:
+                    self.assertEqual([json.loads(line) for line in saved], records)
+
     def test_detects_qwenpaw_worker_sessions(self):
         directory = '/root/agentteams-fs/agents/alice/.qwenpaw/workspaces/default/sessions'
         def execute(_container, command):

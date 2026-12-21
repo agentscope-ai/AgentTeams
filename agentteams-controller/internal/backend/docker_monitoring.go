@@ -13,19 +13,28 @@ import (
 	"time"
 )
 
+// ContainerExit contains only facts retained by the runtime for one exit.
+// The current resource limit may have changed since the exit.
+type ContainerExit struct {
+	Reason     string     `json:"reason,omitempty"`
+	ExitCode   int        `json:"exitCode"`
+	FinishedAt *time.Time `json:"finishedAt,omitempty"`
+}
+
 // ContainerMetrics describes a container, not an individual OS process.
 // Nil usage means unavailable; a nil limit means no explicit container limit.
 type ContainerMetrics struct {
-	State            string     `json:"state"`
-	StartedAt        *time.Time `json:"startedAt"`
-	RestartCount     int        `json:"restartCount"`
-	OOMKilled        bool       `json:"oomKilled"`
-	ExitCode         int        `json:"exitCode"`
-	CPUPercent       *float64   `json:"cpuPercent"`
-	MemoryUsageBytes *uint64    `json:"memoryUsageBytes"`
-	MemoryLimitBytes *uint64    `json:"memoryLimitBytes"`
-	SampledAt        *time.Time `json:"sampledAt"`
-	UsageError       string     `json:"usageError,omitempty"`
+	LastExit         *ContainerExit `json:"lastExit,omitempty"`
+	State            string         `json:"state"`
+	StartedAt        *time.Time     `json:"startedAt"`
+	RestartCount     int            `json:"restartCount"`
+	OOMKilled        bool           `json:"oomKilled"`
+	ExitCode         int            `json:"exitCode"`
+	CPUPercent       *float64       `json:"cpuPercent"`
+	MemoryUsageBytes *uint64        `json:"memoryUsageBytes"`
+	MemoryLimitBytes *uint64        `json:"memoryLimitBytes"`
+	SampledAt        *time.Time     `json:"sampledAt"`
+	UsageError       string         `json:"usageError,omitempty"`
 }
 
 type ContainerLogs struct {
@@ -74,10 +83,11 @@ func (d *DockerBackend) ReadContainerMetrics(ctx context.Context, container stri
 	}
 	var inspect struct {
 		State struct {
-			Status    string
-			StartedAt time.Time
-			OOMKilled bool
-			ExitCode  int
+			Status     string
+			StartedAt  time.Time
+			FinishedAt time.Time
+			OOMKilled  bool
+			ExitCode   int
 		}
 		RestartCount int
 		HostConfig   struct{ Memory uint64 }
@@ -91,6 +101,16 @@ func (d *DockerBackend) ReadContainerMetrics(ctx context.Context, container stri
 	}
 	if inspect.HostConfig.Memory > 0 {
 		m.MemoryLimitBytes = &inspect.HostConfig.Memory
+	}
+	// Docker inspect does not reliably retain a prior run's exit reason.
+	if m.State == "exited" || m.State == "dead" {
+		m.LastExit = &ContainerExit{ExitCode: m.ExitCode}
+		if m.OOMKilled {
+			m.LastExit.Reason = "OOMKilled"
+		}
+		if !inspect.State.FinishedAt.IsZero() {
+			m.LastExit.FinishedAt = &inspect.State.FinishedAt
+		}
 	}
 	if m.State != "running" {
 		return m, nil

@@ -29,6 +29,7 @@ type monitoringHandler struct {
 }
 
 type monitoringTarget struct {
+	MatchedWorker    string                    `json:"matchedWorker,omitempty"`
 	Kind             string                    `json:"kind"`
 	Name             string                    `json:"name"`
 	Runtime          string                    `json:"runtime,omitempty"`
@@ -54,6 +55,10 @@ func newMonitoringHandler(deps ServerDeps) *monitoringHandler {
 // targets is a resource allowlist, not a host container inventory. Platform
 // components are fixed; Worker/Manager names must exist in this Controller.
 func (h *monitoringHandler) targets(ctx context.Context) ([]monitoringTarget, error) {
+	return h.selectTargets(ctx, "")
+}
+
+func (h *monitoringHandler) selectTargets(ctx context.Context, worker string) ([]monitoringTarget, error) {
 	var workers v1beta1.WorkerList
 	var managers v1beta1.ManagerList
 	opts := []client.ListOption{client.InNamespace(h.deps.Namespace)}
@@ -63,25 +68,20 @@ func (h *monitoringHandler) targets(ctx context.Context) ([]monitoringTarget, er
 	if err := h.deps.Client.List(ctx, &workers, opts...); err != nil {
 		return nil, err
 	}
+	if worker != "" {
+		return h.exactWorker(ctx, workers.Items, worker), nil
+	}
 	if err := h.deps.Client.List(ctx, &managers, opts...); err != nil {
 		return nil, err
 	}
 	prefix := authpkg.ResourcePrefix(h.deps.ResourcePrefix).Or("")
-	workerPrefix := h.deps.ContainerPrefix
+
 	rows := make([]monitoringTarget, 0, len(workers.Items)+len(managers.Items)+2)
 	for _, m := range managers.Items {
 		rows = append(rows, monitoringTarget{Kind: "manager", Name: m.Name, Runtime: m.Spec.Runtime, Model: m.Spec.Model, Phase: m.Status.Phase, container: prefix.ManagerPodName(m.Name)})
 	}
-	for _, w := range workers.Items {
-		row := monitoringTarget{Kind: "worker", Name: w.Name, Runtime: w.Spec.Runtime, Model: w.Spec.Model, Phase: w.Status.Phase, AgentStatus: w.Status.AgentStatus, RunningTaskCount: w.Status.RunningTaskCount, container: workerPrefix + w.Name}
-		if t, err := time.Parse(time.RFC3339, w.Status.LastActiveAt); err == nil {
-			row.LastActiveAt = &t
-		}
-		if !w.Spec.DesiredContainerMan() {
-			row.Availability = "unsupported"
-			row.Reason = "Externally managed Worker has no container data source"
-		}
-		rows = append(rows, row)
+	for i := range workers.Items {
+		rows = append(rows, h.workerTarget(&workers.Items[i]))
 	}
 	for _, component := range []string{"controller", "dashboard"} {
 		rows = append(rows, monitoringTarget{Kind: "component", Name: component, container: prefix.String() + component})
@@ -127,7 +127,7 @@ func (h *monitoringHandler) snapshot(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
-	rows, err := h.targets(ctx)
+	rows, err := h.selectTargets(ctx, strings.TrimSpace(r.URL.Query().Get("worker")))
 	if err != nil {
 		httputil.WriteError(w, 502, "Unable to list monitoring resources")
 		return
@@ -148,7 +148,7 @@ func (h *monitoringHandler) snapshot(w http.ResponseWriter, r *http.Request) {
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, 6)
 	for i := range filtered {
-		if filtered[i].Availability == "unsupported" {
+		if filtered[i].Availability != "" {
 			continue
 		}
 		wg.Add(1)

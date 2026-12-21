@@ -105,6 +105,10 @@ func coordinationMap(x map[string]any, key string) map[string]any {
 	return v
 }
 
+func matchesTaskWorker(w *v1beta1.Worker, name string) bool {
+	return name == w.Name || name == w.Spec.EffectiveWorkerName(w.Name) || (w.Status.MatrixUserID != "" && name == w.Status.MatrixUserID)
+}
+
 func (h *CoordinationHandler) worker(ctx context.Context, name string) (*v1beta1.Worker, error) {
 	var list v1beta1.WorkerList
 	var reader client.Reader = h.deps.Client
@@ -118,7 +122,7 @@ func (h *CoordinationHandler) worker(ctx context.Context, name string) (*v1beta1
 	name = strings.TrimPrefix(name, "user:")
 	for i := range list.Items {
 		w := &list.Items[i]
-		if name == w.Name || name == w.Spec.EffectiveWorkerName(w.Name) || (w.Status.MatrixUserID != "" && name == w.Status.MatrixUserID) {
+		if matchesTaskWorker(w, name) {
 			if found != nil {
 				return nil, errCoordinationRejected
 			}

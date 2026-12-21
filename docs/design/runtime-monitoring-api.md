@@ -30,11 +30,35 @@ not a quota equal to the host's available memory. Stopped containers have
 lifecycle information and null live usage. A stats failure preserves inspect
 data and sets usageError; it does not manufacture zero usage.
 
-This version supplies Docker embedded deployments. Externally managed Workers
-and Kubernetes/other deployments without this data source return unsupported
-items with null metrics. The embedded Controller container also includes its
+List snapshots and logs require embedded Docker. Externally managed Workers
+and deployments without this data source return unsupported items with null
+metrics on the list. The embedded Controller container also includes its
 Matrix/gateway/storage services; their usage is not attributed separately.
 There is no historical metric storage or process-level attribution.
+
+### On-demand task diagnostics
+
+Use `GET /api/v1/monitoring?worker=dev&limit=1` with the task assignee.
+The optional `worker` filter uses exact task identity matching (resource name,
+runtime name or Matrix ID, with an optional `user:` prefix) within the same
+Controller scope. It runs before substring search and pagination. Missing and
+ambiguous matches return an empty list. A unique row echoes the trimmed
+selector as `matchedWorker`. Check this field before displaying a result since
+older Controllers ignore unknown query parameters.
+
+For a local in-cluster Worker this reads at most one Pod and checks the
+Worker owner UID and Controller scope. Only the `worker` container contributes
+data. `metrics.lastExit` reports the current termination or, if absent, the
+last termination retained by Kubernetes. Docker supplies this object for an
+exited or dead container. It holds `exitCode` and, when known, `reason` and
+`finishedAt`. Only an explicit runtime OOM indication yields `OOMKilled`.
+Exit code 137 alone is inconclusive. A replacement Pod may have no history.
+
+`metrics.memoryLimitBytes` is the current configured limit. Neither source
+records a reliable historical limit in the exit record. Display current CPU
+and memory only with `metrics.sampledAt`. The response timestamp is not a
+usage sample. Kubernetes status alone supplies no usage samples. An exit is
+Worker-level evidence and cannot identify the task that caused it.
 
 ## GET /api/v1/monitoring/{kind}/{name}/logs
 

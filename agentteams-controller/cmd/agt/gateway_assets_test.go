@@ -89,3 +89,26 @@ func TestFailedModelVerificationDoesNotSuggestRetry(t *testing.T) {
 		t.Fatalf("expected a terminal verification failure, got %v", err)
 	}
 }
+
+func TestSecureInputResolvedFieldCLI(t *testing.T) {
+	for kind, field := range map[string]string{"agent-env": "DEMO_KEY", "model-key": "apiKey", "mcp-header": "X-Token"} {
+		t.Run(kind, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var spec map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&spec); err != nil || spec["field"] != field || spec["name"] != "demo" || spec["provider"] != kind || spec["recipient"] != "@alice:test" || spec["value"] != nil {
+					t.Error("incorrect binding")
+				}
+				_, _ = w.Write([]byte(`{"id":"11111111111111111111111111111111"}`))
+			}))
+			defer server.Close()
+			t.Setenv("AGENTTEAMS_CONTROLLER_URL", server.URL)
+			cmd := newRootCommand("agt")
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			cmd.SetArgs([]string{"gateway", "secure-input", kind, "demo", "--field", field, "--recipient", "@alice:test"})
+			if err := cmd.Execute(); err != nil || out.String() != "[secure_input:11111111111111111111111111111111]\n" {
+				t.Fatal(err, out.String())
+			}
+		})
+	}
+}

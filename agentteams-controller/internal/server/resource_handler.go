@@ -623,6 +623,9 @@ func (h *ResourceHandler) UpdateWorker(w http.ResponseWriter, r *http.Request) {
 		oldProvider := worker.Spec.ModelProvider
 
 		if req.Env != nil {
+			if !h.checkPrivateEnvCollision(w, r, &worker, req.Env) {
+				return
+			}
 			worker.Spec.Env = req.Env
 		}
 		if req.Model != "" {

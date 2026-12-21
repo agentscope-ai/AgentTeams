@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/secureenv"
 	"hash/fnv"
 	"sort"
 	"strings"
@@ -707,6 +708,17 @@ func (r *WorkerReconciler) reconcileDelete(ctx context.Context, w *v1beta1.Worke
 	mctx := r.workerMemberContextWithSpec(w, effectiveSpec, resourceSpec, updateStrategy, nil)
 
 	_ = ReconcileMemberDelete(ctx, deps, mctx)
+	if rev := w.Spec.SecureEnvRevision; rev != "" {
+		secret, err := secureenv.Read(ctx, r.Client, w.Namespace, w.Name, w.UID, rev)
+		if client.IgnoreNotFound(err) != nil {
+			return reconcile.Result{}, err
+		}
+		if secret != nil {
+			if err := client.IgnoreNotFound(r.Delete(ctx, secret)); err != nil {
+				return reconcile.Result{}, err
+			}
+		}
+	}
 
 	if r.ManagerConfig != nil && r.ManagerConfig.Enabled() {
 		workerMatrixID := r.Provisioner.MatrixUserID(w.Name)
@@ -1270,17 +1282,18 @@ func hashMemberRuntimePodSpec(spec v1beta1.WorkerSpec) string {
 
 func hashMemberRuntimePodSpecWithResources(spec v1beta1.WorkerSpec, resources *v1beta1.AgentResourceRequirements) string {
 	type memberRuntimePodSpec struct {
-		Runtime          string                             `json:"runtime,omitempty"`
-		Image            string                             `json:"image,omitempty"`
-		WorkerName       string                             `json:"workerName,omitempty"`
-		ContainerManaged *bool                              `json:"containerManaged,omitempty"`
-		DeployMode       *string                            `json:"deployMode,omitempty"`
-		BackendRuntime   *string                            `json:"backendRuntime,omitempty"`
-		Resources        *v1beta1.AgentResourceRequirements `json:"resources,omitempty"`
-		Env              map[string]string                  `json:"env,omitempty"`
-		Labels           map[string]string                  `json:"labels,omitempty"`
-		Volumes          []v1beta1.WorkerVolumeSpec         `json:"volumes,omitempty"`
-		Mounts           []v1beta1.WorkerMountSpec          `json:"mounts,omitempty"`
+		Runtime           string                             `json:"runtime,omitempty"`
+		Image             string                             `json:"image,omitempty"`
+		WorkerName        string                             `json:"workerName,omitempty"`
+		ContainerManaged  *bool                              `json:"containerManaged,omitempty"`
+		DeployMode        *string                            `json:"deployMode,omitempty"`
+		BackendRuntime    *string                            `json:"backendRuntime,omitempty"`
+		Resources         *v1beta1.AgentResourceRequirements `json:"resources,omitempty"`
+		SecureEnvRevision string                             `json:"secureEnvRevision,omitempty"`
+		Env               map[string]string                  `json:"env,omitempty"`
+		Labels            map[string]string                  `json:"labels,omitempty"`
+		Volumes           []v1beta1.WorkerVolumeSpec         `json:"volumes,omitempty"`
+		Mounts            []v1beta1.WorkerMountSpec          `json:"mounts,omitempty"`
 		// Effective startup-only LLM tuning (worker value over team
 		// default, merged by the caller before hashing). These are
 		// projected into the container env, so any change must recreate
@@ -1305,6 +1318,7 @@ func hashMemberRuntimePodSpecWithResources(spec v1beta1.WorkerSpec, resources *v
 		DeployMode:         spec.DeployMode,
 		BackendRuntime:     spec.BackendRuntime,
 		Resources:          resources,
+		SecureEnvRevision:  spec.SecureEnvRevision,
 		Env:                spec.Env,
 		Labels:             spec.Labels,
 		Volumes:            spec.Volumes,

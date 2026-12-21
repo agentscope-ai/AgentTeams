@@ -524,7 +524,7 @@ def export_openclaw_sessions(container: str, sessions_dir: str, since_epoch: flo
             continue
 
         output_lines = []
-        for line in raw.splitlines():
+        for line in raw.split('\n'):
             line = line.strip()
             if not line:
                 continue
@@ -666,7 +666,7 @@ def export_hermes_sessions(container: str, sessions_dir: str, since_epoch: float
 
         output_lines = []
         last_ts = 0.0
-        for line in raw.splitlines():
+        for line in raw.split('\n'):
             line = line.strip()
             if not line:
                 continue

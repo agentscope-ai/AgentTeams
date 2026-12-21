@@ -26,7 +26,7 @@ func Allowed(name string) bool {
 	case "PATH", "HOME", "SHELL", "USER", "PWD", "ENV", "BASH_ENV", "IFS", "NODE_OPTIONS", "NODE_PATH", "PYTHONPATH", "PYTHONHOME", "RUBYOPT", "PERL5OPT", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "GIT_SSH_COMMAND", "NPM_CONFIG_REGISTRY":
 		return false
 	}
-	for _, p := range []string{"AGENTTEAMS_", "HICLAW_", "OPENCLAW_", "KUBERNETES_", "LD_", "DYLD_", "BASH_FUNC_", "GIT_CONFIG_"} {
+	for _, p := range []string{"AGENTTEAMS_", "OPENCLAW_", "KUBERNETES_", "LD_", "DYLD_", "BASH_FUNC_", "GIT_CONFIG_"} {
 		if strings.HasPrefix(key, p) {
 			return false
 		}

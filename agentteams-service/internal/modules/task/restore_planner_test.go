@@ -25,7 +25,7 @@ func fixedStore(t *testing.T, db *sql.DB) *Store {
 	return s
 }
 
-// taskRow builds one row of the 53-column task SELECT (: metadata_json +
+// taskRow builds one row of the 54-column task SELECT (: metadata_json +
 // the five (c)/(b) lineage columns at the tail). Nullable columns are
 // nil; the COALESCE'd columns must be empty strings, not nil (sqlmock does
 // not apply the SELECT expression).
@@ -40,7 +40,7 @@ func taskRow(status string, version int64) *sqlmock.Rows {
 		"task_kind", "team_id", "main_task_id", "scope_type", "scope_id",
 		"reviewers_json", "max_review_rounds", "review_status", "review_round",
 		"workflow_instance_id", "workflow_node_key",
-		"metadata_json", "retry_of_task_id", "source_event_id", "final_recipient_type", "final_recipient_id", "dispatch_agent_id",
+		"metadata_json", "retry_of_task_id", "source_event_id", "final_recipient_type", "final_recipient_id", "dispatch_agent_id", "acceptance_ref",
 	}).AddRow(
 		"task-1", "proj-1", nil, nil, "live title", "live desc", status, 2,
 		nil, nil, nil, nil, nil, nil, 1, version,
@@ -49,7 +49,7 @@ func taskRow(status string, version int64) *sqlmock.Rows {
 		"main", "team-1", "", "team", "team-1",
 		[]byte("[]"), 3, "none", 0,
 		"", "",
-		[]byte("null"), "", "", "", "", "",
+		[]byte("null"), "", "", "", "", "", "",
 	)
 }
 

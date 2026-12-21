@@ -206,9 +206,12 @@ def _list_tasks(
     """Read one complete project task view, following service pages.
 
     The service list defaults to 50 rows and caps an individual page at 200.
-    Older deployments omit ``next_offset``.  If such a deployment returns a
-    full 200-row page, refuse the partial view instead of building a DAG,
-    ready set, or dispatch choice from truncated data.
+    All-useful deployments return ``has_more`` (and may omit ``next_offset``);
+    the current kernel cutover returns ``next_offset``.  Send an explicit
+    ``offset=0`` so services that only page when ``offset`` is present still
+    use their bounded probe path.  If a deployment signals no pagination and
+    returns a full 200-row page, refuse the partial view instead of building
+    a DAG, ready set, or dispatch choice from truncated data.
     """
     tasks: list[dict[str, Any]] = []
     offset = 0
@@ -216,11 +219,10 @@ def _list_tasks(
         query: dict[str, str] = {
             "project_uid": project_id,
             "limit": str(TASK_LIST_PAGE_LIMIT),
+            "offset": str(offset),
         }
         if parent_task_id:
             query["parent_task_id"] = parent_task_id
-        if offset:
-            query["offset"] = str(offset)
         listed = client.get("/api/v1/tasks", query)
         page = listed.get("tasks") if isinstance(listed, dict) else None
         if not isinstance(page, list):
@@ -230,10 +232,16 @@ def _list_tasks(
         if isinstance(next_offset, int) and next_offset > offset:
             offset = next_offset
             continue
-        if len(page) == TASK_LIST_PAGE_LIMIT:
+        has_more = listed.get("has_more") if isinstance(listed, dict) else None
+        if has_more is True:
+            # All-useful services report the conservative raw-page flag; use
+            # the page size, not the possibly ACL-filtered visible count.
+            offset += TASK_LIST_PAGE_LIMIT
+            continue
+        if has_more is None and len(page) == TASK_LIST_PAGE_LIMIT:
             raise TaskForgeError(
                 "task list was truncated at "
-                f"{TASK_LIST_PAGE_LIMIT} rows and the service did not return next_offset",
+                f"{TASK_LIST_PAGE_LIMIT} rows and the service did not return next_offset or has_more",
                 code="task_list_truncated",
             )
         return tasks

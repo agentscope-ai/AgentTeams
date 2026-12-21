@@ -268,7 +268,8 @@ async def guarded_tool(owner, turn, call, next_handler, kwargs, *, registration=
             if final is not None:
                 raise RecoveryConflict("Native tool emitted output after its final result")
             if isinstance(item, ToolResponse):
-                if item.state != "success" and not (read_only and item.state == "error"):
+                # Native tool errors are returned as normal tool errors.
+                if item.state != "success" and not (item.state == "error"):
                     raise RecoveryConflict("Native tool outcome requires verification")
                 final = item
             else:
@@ -277,7 +278,9 @@ async def guarded_tool(owner, turn, call, next_handler, kwargs, *, registration=
             raise RecoveryConflict("Native tool closed without a confirmed result")
         result = {"id": call_id, "content": final.model_dump(mode="json")["content"]}
         if final.state == "error":
-            result.update(effect="none", status="error")
+            result["status"] = "error"
+            if read_only:
+                result["effect"] = "none"
         saved = await asyncio.to_thread(finish, identity, operation, [result])
         turn["checkpoint_digest"] = (saved["checkpoint_digest"] if message else
                                       Recovery.digest(saved['execution'].get('checkpoint')))

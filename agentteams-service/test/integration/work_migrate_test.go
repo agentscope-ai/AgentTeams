@@ -15,7 +15,7 @@ import (
 )
 
 // TestMigrateWorkSchema applies the task module's work schema migrations
-// (36 business tables; the recorded migration count is derived from the
+// (41 business tables; the recorded migration count is derived from the
 // embedded work/*.sql set) against a real database, checks the table set, the
 // generated key column and that a second run is a no-op.
 func TestMigrateWorkSchema(t *testing.T) {
@@ -81,11 +81,11 @@ func TestMigrateWorkSchema(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate tables: %v", err)
 	}
-	// 38 tables as of this branch: work.project_history_snapshots
-	// (migration 0061-project-history-snapshots.sql, C① project lifecycle
-	// history) joined the canonical work schema.
-	if len(tables) != 38 {
-		t.Fatalf("work tables = %d, want 38: %v", len(tables), tables)
+	// 41 tables as of this branch: work.project_org_state/groups/items
+	// (migration 0063-project-org.sql, per-human workbench project
+	// organization) joined the canonical work schema.
+	if len(tables) != 41 {
+		t.Fatalf("work tables = %d, want 41: %v", len(tables), tables)
 	}
 
 	var generated int

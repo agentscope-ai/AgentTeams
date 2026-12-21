@@ -94,6 +94,8 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	add("POST "+prefix+"/tasks/{id}/review-gate/decide", h.decideReviewGate)
 	add("GET "+prefix+"/tasks/{id}/review-gate", h.getReviewGate)
 	add("GET "+prefix+"/projects/{uid}/acl", h.getProjectACL)
+	add("GET "+prefix+"/project-org", h.getProjectOrg)
+	add("PUT "+prefix+"/project-org", h.putProjectOrg)
 	add("PUT "+prefix+"/projects/{uid}/acl", h.putProjectACL)
 	add("POST "+prefix+"/projects/{uid}/acl", h.postProjectACL)
 	add("PATCH "+prefix+"/projects/{uid}/acl/{principal_type}/{principal_uid}", h.patchProjectACL)
@@ -952,6 +954,8 @@ func writeTaskError(w http.ResponseWriter, err error) {
 		status, code = http.StatusBadRequest, "invalid_acl"
 	case errors.Is(err, ErrACLPreconditionFailed):
 		status, code = http.StatusPreconditionFailed, "acl_precondition_failed"
+	case errors.Is(err, ErrPreconditionRequired):
+		status, code = http.StatusPreconditionRequired, "precondition_required"
 	case errors.Is(err, ErrACLNotAdmin):
 		status, code = http.StatusForbidden, "not_project_admin"
 	case errors.Is(err, ErrACLCannotManagePeerAdmin):

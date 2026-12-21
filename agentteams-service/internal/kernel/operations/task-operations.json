@@ -1213,6 +1213,71 @@
    "params": []
   },
   {
+   "name": "project.org.get",
+   "group": "projects",
+   "method": "GET",
+   "path": "/api/v1/project-org",
+   "action": "get",
+   "kind": "project-org",
+   "audit": false,
+   "description": "Get the caller's project organization document (groups, assignments, archive, sort, custom/group order; ETag org-<version>; invisible projects filtered)",
+   "params": []
+  },
+  {
+   "name": "project.org.update",
+   "group": "projects",
+   "method": "PUT",
+   "path": "/api/v1/project-org",
+   "action": "update",
+   "kind": "project-org",
+   "audit": true,
+   "description": "Full-replace the caller's project organization document (owner from claims only; If-Match required, 428 when missing, 409 conflict_version with current ETag when stale; invisible/missing project reference -> 404; duplicate group names/ids -> 400 invalid_request; groups <=500, name <=255, group id <=64, project references <=5000)",
+   "params": [
+    {
+     "name": "If-Match",
+     "in": "header",
+     "required": true,
+     "description": "Expected org-<version> ETag from GET; 428 when missing, 409 conflict_version with the current ETag when stale"
+    },
+    {
+     "name": "groups",
+     "in": "body",
+     "required": false,
+     "description": "Up to 500 groups: id (<=64), name (<=255), pinned, sort_order; duplicate names or ids -> 400 invalid_request"
+    },
+    {
+     "name": "assignments",
+     "in": "body",
+     "required": false,
+     "description": "Map project_uid -> group id; an empty string is the explicit ungrouped choice"
+    },
+    {
+     "name": "archived",
+     "in": "body",
+     "required": false,
+     "description": "Archived project uids"
+    },
+    {
+     "name": "sort",
+     "in": "body",
+     "required": false,
+     "description": "recent | name | custom (default recent)"
+    },
+    {
+     "name": "custom_order",
+     "in": "body",
+     "required": false,
+     "description": "Global custom project order (project uids)"
+    },
+    {
+     "name": "group_orders",
+     "in": "body",
+     "required": false,
+     "description": "Per-bucket project order; keys are group ids or the pseudo buckets __src:<source> and __none__ (pseudo keys are valid only here)"
+    }
+   ]
+  },
+  {
    "name": "notification.route.upsert",
    "group": "notifications",
    "method": "POST",

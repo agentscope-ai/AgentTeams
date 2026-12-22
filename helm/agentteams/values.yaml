@@ -220,6 +220,7 @@ unifiedEntry:
 
 # ── Controller (CRD reconciler + worker lifecycle + gateway + credentials) ─
 controller:
+  assistantTopicAutoArchiveDays: 15  # 0 disables independent conversation archiving
   taskRoomAutoArchiveDays: 15  # 0 disables automatic archiving
   replicaCount: 1               # increase for HA with leader election
   image:

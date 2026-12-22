@@ -1,6 +1,18 @@
 # 助手独立会话与定时归档
 
-交互已确认。归档策略、接口与上线顺序为设计建议，尚未启用。适用 Dashboard、macOS、Android 和 iOS。
+## 当前实现
+
+Web、iPhone、Android 和 macOS 通过 `/api/v1/assistant/conversations` 访问当前用户的会话目录。主会话沿用原房间，独立会话单独建房，可重命名、归档和恢复。仅已归档的独立会话允许永久删除。删除需要 Harness 确认清理会话，并清理 Matrix 房间和相关的 Worker 投递记录。失败时保留待清理状态，允许重试。请先升级相应 Harness。
+
+本期适配 Codex、Claude Code、QwenPaw、Hermes、DeepSeek Harness 和 OpenHuman。OpenClaw 保持原有主会话。用 `agt assistant topics` 查询可归档的标识，使用 `agt assistant archive <main-room-id> <topic-id>` 归档。平台 Manager 可跨助手归档，其他助手仅限自身。归档管理接口对助手只返回标识和状态。
+
+Controller 按 `controller.assistantTopicAutoArchiveDays` 每日检查独立会话，默认 15 天，设为 0 关闭。按 Matrix 有效活动判定，恢复后重新计算保护期。归档只改变目录可见性，保留房间和会话数据，不会自动删除。任务归档另行管理。
+
+`agt get tasks` 默认过滤归档和删除，`--archived` 仅看归档，`--all` 包含归档。所有模式排除删除。按主任务分页，子任务随主任务返回。`--from` 默认 0，`--limit` 默认 50，最大 200。响应包含 `total`、`from`、`limit`、`has_more`、`next_from`。若 `complete` 为 false，统计只覆盖可读取的项目。
+
+## 设计目标与后续演进
+
+下文是完整设计提案。多人和多 Agent 邀请、用户级归档策略及同步优化留待后续，已实现行为以上节为准。
 
 ## 1. 产品边界
 

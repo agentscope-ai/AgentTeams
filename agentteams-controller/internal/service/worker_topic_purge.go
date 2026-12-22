@@ -6,7 +6,15 @@ import (
 	"os"
 	"slices"
 	"strings"
+
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/backend"
 )
+
+// TopicRuntimes covers the shared private-room and session cleanup protocol.
+func TopicRuntimes() []string {
+	return []string{backend.RuntimeCodex, backend.RuntimeQwenPaw, backend.RuntimeHermes,
+		backend.RuntimeClaudeCode, backend.RuntimeDeepSeekHarness, backend.RuntimeOpenHuman}
+}
 
 // PurgeTopic removes one retired room from the Worker delivery ledger. Both
 // message and result keys are opaque hashes, so verify ownership from the
@@ -56,9 +64,12 @@ func (s *WorkerMatrixStore) PurgeTopic(ctx context.Context, name, room string) e
 		}
 	}
 	for k, event := range keys {
-		session := prefix + "/runtime/sessions/codex/" + WorkerMessageSessionKey(prefix, room, event) + ".json"
-		if err = s.Storage.DeleteObject(ctx, session); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
+		// A runtime switch may leave descriptors in more than one namespace.
+		for _, runtime := range TopicRuntimes() {
+			session := prefix + "/runtime/sessions/" + runtime + "/" + WorkerMessageSessionKey(prefix, room, event) + ".json"
+			if err = s.Storage.DeleteObject(ctx, session); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
 		}
 		if err = s.Storage.DeletePrefix(ctx, prefix+"/runtime/matrix/results/"+k+"/"); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err

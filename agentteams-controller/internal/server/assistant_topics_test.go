@@ -2,8 +2,11 @@ package server
 
 import (
 	"context"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	v1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
@@ -24,7 +27,12 @@ func (m *topicMatrix) CreateRoom(_ context.Context, r matrix.CreateRoomRequest) 
 }
 
 func TestAssistantTopicsOwnerAndRetry(t *testing.T) {
-	coord, agent, _ := assistantFixture(t, "codex")
+	for _, runtime := range []string{"codex", "hermes", "deepseek-harness", "openhuman", "claudecode", "qwenpaw"} {
+		t.Run(runtime, func(t *testing.T) { testTopicLifecycle(t, runtime) })
+	}
+}
+func testTopicLifecycle(t *testing.T, runtime string) {
+	coord, agent, _ := assistantFixture(t, runtime)
 	creds := &service.FileCredentialStore{Dir: t.TempDir()}
 	if err := creds.Save(t.Context(), "lead-cr", &service.WorkerCredentials{MatrixToken: "agent-token"}); err != nil {
 		t.Fatal(err)
@@ -110,4 +118,61 @@ func TestAssistantTopicsOwnerAndRetry(t *testing.T) {
 	if strings.Contains(restored, "archivedAt") || !strings.Contains(restored, "新标题") || !strings.Contains(restored, "!private:test") || len(mx.requests) != 1 {
 		t.Fatal("restore changed the original room")
 	}
+
+	call(alice, "PATCH", archive, 200)
+	var gone atomic.Bool
+	var failOnce atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/_synapse/admin/v1/rooms/!private:test" {
+			w.WriteHeader(400)
+			return
+		}
+		if r.Method == "DELETE" {
+			gone.Store(true)
+			return
+		}
+		if gone.Load() {
+			if !failOnce.Swap(true) {
+				w.WriteHeader(503)
+				return
+			}
+			w.WriteHeader(404)
+			io.WriteString(w, `{"errcode":"M_NOT_FOUND"}`)
+			return
+		}
+		io.WriteString(w, `{"room_id":"!private:test"}`)
+	}))
+	defer srv.Close()
+	h.deps.MatrixConfig.ServerURL = srv.URL
+	attempts := 0
+	h.topicTransport = topicTransportFunc(func(r *http.Request) (*http.Response, error) {
+		attempts++
+		if r.Method != "POST" || r.URL.Path != "/api/v1/chat/context/purge" || gone.Load() {
+			t.Fatal("invalid purge request")
+		}
+		code := 200
+		if attempts == 1 {
+			code = 409
+		}
+		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(`{"purged":true}`))}, nil
+	})
+	deleteRequest(alice, 503)
+	if gone.Load() {
+		t.Fatal("busy session lost its room")
+	}
+	deleteRequest(alice, 502)
+	deleteRequest(alice, 200)
+	deleteRequest(alice, 200)
+	if !gone.Load() || attempts != 2 || strings.Contains(call(alice, "GET", "", 200), "abcdefghijklmnop") {
+		t.Fatal("delete did not converge")
+	}
+	call(alice, "POST", body, 409)
+}
+
+type topicTransportFunc func(*http.Request) (*http.Response, error)
+
+func (f topicTransportFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+func (m *topicMatrix) ControllerAdminToken(context.Context) (string, error)    { return "admin", nil }
+func (m *topicMatrix) GetRoomState(_ context.Context, room, typ, key, token string) (map[string]any, error) {
+	return m.requests[0].InitialState[0].Content, nil
 }

@@ -721,7 +721,10 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 
 // RunTaskRoomAutoArchive shares the manual handler's restore guard and audit client.
 func (s *HTTPServer) RunTaskRoomAutoArchive(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() { defer close(done); s.archives.runTopicArchive(ctx) }()
 	s.archives.runAutoArchive(ctx)
+	<-done
 	return nil
 }
 

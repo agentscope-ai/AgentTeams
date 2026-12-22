@@ -74,7 +74,7 @@ func (h *AssistantHandler) deleteTopic(w http.ResponseWriter, r *http.Request, a
 			return false, errors.New("cannot verify Matrix room")
 		}
 		present, err := exists()
-		if err != nil || !present && !t.Deleting {
+		if err != nil || !present && (!t.Deleting || !t.SessionPurged) {
 			httputil.WriteError(w, 503, "cannot verify conversation room")
 			return
 		}
@@ -98,11 +98,21 @@ func (h *AssistantHandler) deleteTopic(w http.ResponseWriter, r *http.Request, a
 				return
 			}
 		}
-		if err = h.purgeTopicSession(ctx, a, t.RoomID, token); err != nil {
-			httputil.WriteError(w, 503, "session busy or unavailable, retry deletion")
-			return
-		}
 		if present {
+			if err = h.purgeTopicSession(ctx, a, t.RoomID, token); err != nil {
+				httputil.WriteError(w, 503, "session busy or unavailable, retry deletion")
+				return
+			}
+			// Persist the acknowledgement before removing the room. A retry
+			// after Matrix deletion can no longer validate live membership.
+			if !t.SessionPurged {
+				topics[i].SessionPurged = true
+				rev, err = h.save(ctx, key, topics, rev)
+				if err != nil {
+					httputil.WriteError(w, 409, "retry deletion to record session cleanup")
+					return
+				}
+			}
 			status, _, e := archive.request(ctx, admin, http.MethodDelete, path)
 			if e != nil || status != 200 {
 				httputil.WriteError(w, 502, "room deletion failed, retry")
@@ -154,6 +164,7 @@ func (h *AssistantHandler) purgeTopicSession(ctx context.Context, a assistantRou
 	mac.Write([]byte("agentteams:topic-purge:v1:" + room))
 	req.Header.Set("Authorization", "Bearer "+hex.EncodeToString(mac.Sum(nil)))
 	req.Header.Set("Content-Type", "application/json")
+	handler.http.Transport = h.topicTransport
 	handler.http.Timeout = 30 * time.Second
 	res, err := handler.http.Do(req)
 	if err != nil {

@@ -7,24 +7,28 @@ import (
 	"net/http"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/matrix"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 )
 
 // Topics are indexed by the verified primary DM incarnation. Only the
 // controller assigns room IDs. Keep role context and task records separate.
 type assistantTopic struct {
-	ID         string `json:"id"`
-	RoomID     string `json:"roomId"`
-	Title      string `json:"title"`
-	CreatedAt  int64  `json:"createdAt"`
-	Deleting   bool   `json:"deleting,omitempty"`
-	Deleted    bool   `json:"deleted,omitempty"`
-	ArchivedAt int64  `json:"archivedAt,omitempty"`
+	ID            string `json:"id"`
+	RoomID        string `json:"roomId"`
+	Title         string `json:"title"`
+	CreatedAt     int64  `json:"createdAt"`
+	SessionPurged bool   `json:"sessionPurged,omitempty"`
+	Deleting      bool   `json:"deleting,omitempty"`
+	Deleted       bool   `json:"deleted,omitempty"`
+	RestoredAt    int64  `json:"restoredAt,omitempty"`
+	ArchivedAt    int64  `json:"archivedAt,omitempty"`
 }
 
 var topicRequestID = regexp.MustCompile("^[a-zA-Z0-9_-]{16,80}$")
@@ -68,8 +72,8 @@ func (h *AssistantHandler) Topics(w http.ResponseWriter, r *http.Request) {
 		fail(403, "assistant unavailable")
 		return
 	}
-	if a.runtime != "codex" {
-		fail(409, "this preview requires Codex")
+	if !slices.Contains(service.TopicRuntimes(), a.runtime) {
+		fail(409, "assistant runtime does not support private conversations")
 		return
 	}
 	key := path.Join(a.prefix, "topics", fmt.Sprintf("%x.json", sha256.Sum256([]byte(a.room+"|"+a.agent+"|"+strings.Split(a.owner, ":")[0]))))
@@ -155,6 +159,7 @@ func (h *AssistantHandler) Topics(w http.ResponseWriter, r *http.Request) {
 				topics[i].ArchivedAt = time.Now().UnixMilli()
 			} else {
 				topics[i].ArchivedAt = 0
+				topics[i].RestoredAt = time.Now().UnixMilli()
 			}
 			result = topics[i]
 			break

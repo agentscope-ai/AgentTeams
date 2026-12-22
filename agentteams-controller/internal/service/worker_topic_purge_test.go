@@ -22,6 +22,9 @@ func TestWorkerTopicPurge(t *testing.T) {
 		state.Rooms[room] = WorkerMatrixRoom{}
 		data, _ := json.Marshal(input)
 		files := []string{state.MemberPrefix + "/runtime/matrix/events/" + key + ".json", input.ResultPrefix() + "x", state.MemberPrefix + "/runtime/sessions/codex/" + WorkerMessageSessionKey(state.MemberPrefix, room, input.EventID) + ".json"}
+		for _, runtime := range []string{"qwenpaw", "hermes", "claudecode", "deepseek-harness", "openhuman"} {
+			files = append(files, state.MemberPrefix+"/runtime/sessions/"+runtime+"/"+WorkerMessageSessionKey(state.MemberPrefix, room, input.EventID)+".json")
+		}
 		for _, file := range files {
 			if err = mem.PutObject(ctx, file, data); err != nil {
 				t.Fatal(err)

@@ -520,6 +520,11 @@ spec:
                   type: string
                 skillHotReloadSpecHash:
                   type: string
+                environmentFingerprint:
+                  type: object
+                  description: "Worker runtime self-reported environment fingerprint (runtime, container_image_sha, bundle_version, sidecar_url) for canary checks."
+                  additionalProperties:
+                    type: string
                 skillWarnings:
                   type: array
                   description: "Non-blocking skill load or enable warnings reported by the runtime."

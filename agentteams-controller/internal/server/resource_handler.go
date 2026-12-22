@@ -2095,6 +2095,7 @@ func workerToResponse(w *v1beta1.Worker) WorkerResponse {
 		Message:                      w.Status.Message,
 		LastActiveAt:                 w.Status.LastActiveAt,
 		AgentStatus:                  w.Status.AgentStatus,
+		EnvironmentFingerprint:       w.Status.EnvironmentFingerprint,
 		RunningTaskCount:             w.Status.RunningTaskCount,
 		LastRunAt:                    w.Status.LastRunAt,
 		LastFinishAt:                 w.Status.LastFinishAt,

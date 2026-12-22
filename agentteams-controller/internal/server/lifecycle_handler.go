@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -417,14 +418,15 @@ func (h *LifecycleHandler) ReportSkillWarnings(w http.ResponseWriter, r *http.Re
 // workerRuntimeReport is the optional heartbeat payload sent by workers.
 // Every field is optional so legacy workers (empty body) keep working.
 type workerRuntimeReport struct {
-	AutonomousChecksAvailable bool      `json:"autonomousChecksAvailable"`
-	LastActiveAt              string    `json:"lastActiveAt"`
-	AgentStatus               string    `json:"agentStatus"`
-	RunningTaskCount          *int      `json:"runningTaskCount"`
-	LastRunAt                 string    `json:"lastRunAt"`
-	LastFinishAt              string    `json:"lastFinishAt"`
-	SkillWarnings             *[]string `json:"skillWarnings"`
-	SkillHotReload            *bool     `json:"skillHotReload"`
+	AutonomousChecksAvailable bool              `json:"autonomousChecksAvailable"`
+	LastActiveAt              string            `json:"lastActiveAt"`
+	AgentStatus               string            `json:"agentStatus"`
+	RunningTaskCount          *int              `json:"runningTaskCount"`
+	LastRunAt                 string            `json:"lastRunAt"`
+	LastFinishAt              string            `json:"lastFinishAt"`
+	SkillWarnings             *[]string         `json:"skillWarnings"`
+	SkillHotReload            *bool             `json:"skillHotReload"`
+	EnvironmentFingerprint    map[string]string `json:"environmentFingerprint"`
 	// MatrixSyncReady is the Harness's Matrix sync readiness for its current
 	// process start. A pointer keeps an absent field from clearing a stored
 	// value: only an explicit true is persisted.
@@ -443,12 +445,63 @@ func readWorkerRuntimeReport(r *http.Request) workerRuntimeReport {
 	return report
 }
 
+const maxEnvironmentFingerprintValueLen = 256
+
+var environmentFingerprintKeys = []string{
+	"runtime",
+	"container_image_sha",
+	"bundle_version",
+	"sidecar_url",
+}
+
+// normalizeEnvironmentFingerprint keeps only the known, bounded fingerprint
+// fields; empty or unknown entries are dropped so a heartbeat cannot grow
+// worker status without bound.
+func normalizeEnvironmentFingerprint(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(environmentFingerprintKeys))
+	for _, key := range environmentFingerprintKeys {
+		value, ok := in[key]
+		if !ok {
+			continue
+		}
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if len(value) > maxEnvironmentFingerprintValueLen {
+			value = value[:maxEnvironmentFingerprintValueLen]
+		}
+		out[key] = value
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func sameStringMap(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for key, value := range a {
+		if b[key] != value {
+			return false
+		}
+	}
+	return true
+}
+
 // updateWorkerRuntimeReport persists the runtime-reported fields onto the
 // Worker status. Failures are non-fatal: the next heartbeat re-sends them.
 func (h *LifecycleHandler) updateWorkerRuntimeReport(name string, report workerRuntimeReport) {
+	fingerprint := normalizeEnvironmentFingerprint(report.EnvironmentFingerprint)
 	if !report.AutonomousChecksAvailable && report.LastActiveAt == "" && report.AgentStatus == "" &&
 		report.RunningTaskCount == nil && report.LastRunAt == "" && report.LastFinishAt == "" &&
-		report.SkillWarnings == nil && report.SkillHotReload == nil && report.MatrixSyncReady == nil && report.ProcessID == "" {
+		report.SkillWarnings == nil && report.SkillHotReload == nil && report.EnvironmentFingerprint == nil &&
+		report.MatrixSyncReady == nil && report.ProcessID == "" {
 		return
 	}
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
@@ -509,6 +562,10 @@ func (h *LifecycleHandler) updateWorkerRuntimeReport(name string, report workerR
 			worker.Status.MatrixSyncReady = true
 			worker.Status.MatrixSyncReadyAt = time.Now().UTC().Format(time.RFC3339)
 			worker.Status.MatrixSyncReadyProcessID = report.ProcessID
+			changed = true
+		}
+		if fingerprint != nil && !sameStringMap(worker.Status.EnvironmentFingerprint, fingerprint) {
+			worker.Status.EnvironmentFingerprint = fingerprint
 			changed = true
 		}
 		if !changed {

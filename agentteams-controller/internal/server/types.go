@@ -159,11 +159,13 @@ type WorkerResponse struct {
 	LastActiveAt      string                     `json:"lastActiveAt,omitempty"`
 	// AgentStatus is the runtime task-level state reported by the worker
 	// heartbeat: "idle" / "running" / "disabled"; empty = not reported.
-	AgentStatus      string   `json:"agentStatus,omitempty"`
-	RunningTaskCount *int     `json:"runningTaskCount,omitempty"`
-	LastRunAt        string   `json:"lastRunAt,omitempty"`
-	LastFinishAt     string   `json:"lastFinishAt,omitempty"`
-	SkillWarnings    []string `json:"skillWarnings,omitempty"`
+	AgentStatus string `json:"agentStatus,omitempty"`
+	// EnvironmentFingerprint is the worker self-reported runtime/image/bundle/sidecar identity.
+	EnvironmentFingerprint map[string]string `json:"environmentFingerprint,omitempty"`
+	RunningTaskCount       *int              `json:"runningTaskCount,omitempty"`
+	LastRunAt              string            `json:"lastRunAt,omitempty"`
+	LastFinishAt           string            `json:"lastFinishAt,omitempty"`
+	SkillWarnings          []string          `json:"skillWarnings,omitempty"`
 	// MatrixSyncReady reports that the Harness's Matrix sync consumer is live
 	// for the current runtime start; legacy runtimes never set it.
 	MatrixSyncReady   bool              `json:"matrixSyncReady,omitempty"`

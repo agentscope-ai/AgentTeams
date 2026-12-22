@@ -486,6 +486,10 @@ type WorkerStatus struct {
 	// (one or more active tasks), "disabled". Empty when the runtime does
 	// not report it (legacy or non-QwenPaw runtimes).
 	AgentStatus string `json:"agentStatus,omitempty"`
+	// EnvironmentFingerprint is the worker runtime's self-reported environment
+	// (runtime, container_image_sha, bundle_version, sidecar_url) for canary
+	// verification. The controller persists the four known keys only.
+	EnvironmentFingerprint map[string]string `json:"environmentFingerprint,omitempty"`
 	// RunningTaskCount is the number of active runtime tasks reported by the
 	// worker heartbeat. Nil when unknown or not reported.
 	RunningTaskCount *int `json:"runningTaskCount,omitempty"`

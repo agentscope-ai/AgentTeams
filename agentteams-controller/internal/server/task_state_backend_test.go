@@ -223,6 +223,19 @@ func TestNewTaskStateBackendSelection(t *testing.T) {
 	}
 }
 
+func TestTaskStateBackendNameIsR1(t *testing.T) {
+	for _, name := range []string{"r1", "R1", " r1 ", "\tr1", "\tR1\n", " r1"} {
+		if !TaskStateBackendNameIsR1(name) {
+			t.Fatalf("TaskStateBackendNameIsR1(%q) = false, want true", name)
+		}
+	}
+	for _, name := range []string{"", "file", "FILE", "r1 extra", "r10", "r 1"} {
+		if TaskStateBackendNameIsR1(name) {
+			t.Fatalf("TaskStateBackendNameIsR1(%q) = true, want false", name)
+		}
+	}
+}
+
 func TestFileBackendReadTask(t *testing.T) {
 	store := newTaskStateMemoryStore()
 	backend := newFileTaskStateBackend(store)

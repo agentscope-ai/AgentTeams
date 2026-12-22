@@ -405,6 +405,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("GET /api/v1/task-deliveries", mw.Authenticate(http.HandlerFunc(s.coordination.ListTaskDeliveries)))
 	mux.Handle("POST /api/v1/tasks/native-operations", mw.Authenticate(http.HandlerFunc(projh.NativeTaskOperation)))
 	mux.Handle("POST /api/v1/tasks", mw.Authenticate(http.HandlerFunc(projh.CreateTask)))
+	mux.Handle("POST /api/v1/tasks/submission-check", mw.Authenticate(http.HandlerFunc(recovery.RequestSubmissionCheck)))
 	mux.Handle("GET /api/v1/tasks/recoverable", mw.Authenticate(http.HandlerFunc(recovery.ListRecoverableTasks)))
 	mux.Handle("GET /api/v1/tasks/room-context", mw.Authenticate(http.HandlerFunc(recovery.GetRoomContext)))
 	mux.Handle("GET /api/v1/runtime/leader-room-input", mw.Authenticate(http.HandlerFunc(recovery.LeaderRoomInput)))

@@ -372,15 +372,9 @@ func (h *TaskRecoveryHandler) discoverTasks(ctx context.Context, caller *authpkg
 	if err != nil {
 		return nil, errors.New("task scopes unavailable")
 	}
-	owners := []string{caller.Username, caller.WorkerName, caller.MatrixUserID}
-	if h.deps.Client != nil || h.deps.APIReader != nil {
-		// Resolve aliases once. A failed lookup must never shrink the set of
-		// executions that a handoff needs to drain.
-		worker, err := NewCoordinationHandler(h.deps).worker(ctx, caller.Username)
-		if err != nil {
-			return nil, errors.New("Worker task identity unavailable")
-		}
-		owners = append(owners, worker.Name, worker.Spec.EffectiveWorkerName(worker.Name), worker.Status.MatrixUserID)
+	owners, err := h.recoveryOwners(ctx, caller)
+	if err != nil {
+		return nil, err
 	}
 	tasks := []taskRecoveryItem{}
 	for _, prefix := range prefixes {
@@ -781,4 +775,62 @@ func (h *ProjectHandler) validateExecutionCommit(w http.ResponseWriter, r *http.
 		return false
 	}
 	return true
+}
+
+func (h *TaskRecoveryHandler) recoveryOwners(ctx context.Context, caller *authpkg.CallerIdentity) ([]string, error) {
+	owners := []string{caller.Username, caller.WorkerName, caller.MatrixUserID}
+	if h.deps.Client != nil || h.deps.APIReader != nil {
+		// Resolve aliases once. A failed lookup must never shrink the set of
+		// executions that a handoff needs to drain.
+		worker, err := NewCoordinationHandler(h.deps).worker(ctx, caller.Username)
+		if err != nil {
+			return nil, errors.New("Worker task identity unavailable")
+		}
+		owners = append(owners, worker.Name, worker.Spec.EffectiveWorkerName(worker.Name), worker.Status.MatrixUserID)
+	}
+	return owners, nil
+}
+
+func (h *TaskRecoveryHandler) RequestSubmissionCheck(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	caller := authpkg.CallerFromContext(ctx)
+	if !recoveryCaller(caller) || caller.Role != authpkg.RoleTeamLeader || (caller.ServiceAccountNamespace != "" && caller.ServiceAccountNamespace != h.deps.Namespace) {
+		writeError(w, 403, "team leader required")
+		return
+	}
+	var expected leaderTaskCheck
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&expected) != nil || !isSafeTaskID(expected.TaskID) {
+		writeError(w, 400, "invalid check")
+		return
+	}
+	if _, _, err := h.resolveInstance(ctx, caller, nil); err != nil {
+		writeError(w, 503, "leader unavailable")
+		return
+	}
+	key, _, ok := h.project.resolveTaskMetaCommitKey(w, r, expected.TaskID)
+	if !ok {
+		return
+	}
+	owners, err := h.recoveryOwners(ctx, caller)
+	if err != nil {
+		writeError(w, 503, "leader unavailable")
+		return
+	}
+	data, err := h.project.oss.GetObject(ctx, key)
+	var task map[string]json.RawMessage
+	if err != nil || json.Unmarshal(data, &task) != nil {
+		writeError(w, 503, "task unavailable")
+		return
+	}
+	if !taskAssignedTo(task, owners...) {
+		if current := h.leaderCheck(ctx, key, task, owners); current != nil && *current == expected {
+			var intents map[string]taskNotificationIntent
+			if json.Unmarshal(task["task_notifications"], &intents) != nil || !h.project.checkPendingSubmission(ctx, key, data, task, intents, current) {
+				writeError(w, 409, "task changed or check unavailable")
+				return
+			}
+		}
+	}
+	// A duplicate or retired generation has no work left.
+	httputil.WriteJSON(w, 200, map[string]bool{"ok": true})
 }

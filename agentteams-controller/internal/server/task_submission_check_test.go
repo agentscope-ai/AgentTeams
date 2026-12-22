@@ -1,7 +1,9 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -89,6 +91,36 @@ func TestRecoveryChecksDeliveredUnsubmittedNodeOnce(t *testing.T) {
 	if recovery.leaderCheck(t.Context(), key, snapshot, []string{"@lead:test"}) == nil || recovery.leaderCheck(t.Context(), key, snapshot, []string{"stranger"}) != nil || calls.Load() != 0 {
 		t.Fatal("Leader discovery failed or sent a room message")
 	}
+	recovery.instance = func(context.Context, *authpkg.CallerIdentity) (string, string, error) {
+		return "instance", "runtime", nil
+	}
+	leader.MatrixUserID = "@lead:test"
+	expected := *recovery.leaderCheck(t.Context(), key, snapshot, []string{leader.MatrixUserID})
+	post := func(caller authpkg.CallerIdentity, check leaderTaskCheck, want int) {
+		b, _ := json.Marshal(check)
+		r := withCaller(httptest.NewRequest("POST", "/api/v1/tasks/submission-check", strings.NewReader(string(b))), &caller)
+		w := httptest.NewRecorder()
+		recovery.RequestSubmissionCheck(w, r)
+		if w.Code != want {
+			t.Fatalf("check: %d %s", w.Code, w.Body)
+		}
+	}
+	worker := *leader
+	worker.Role = authpkg.RoleWorker
+	post(worker, expected, 403)
+	stale := expected
+	stale.Generation++
+	post(*leader, stale, 200)
+	if calls.Load() != 0 {
+		t.Fatal("stale check")
+	}
+	post(*leader, expected, 200)
+	post(*leader, expected, 200)
+	h.recoverTaskNotifications(t.Context())
+	if calls.Load() != 1 {
+		t.Fatal("duplicate or missing early notification", calls.Load())
+	}
+	calls.Store(0)
 	node["leader_checked_reply"] = cp.ReplyEvent
 	cp.SavedAt = time.Now().Add(-3 * time.Minute).UTC().Format(time.RFC3339)
 	scan()

@@ -59,6 +59,11 @@ var queryWhitelist = map[string]bool{
 func (g *Gateway) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/taskforge/tasks", g.forward("GET", "/internal/v1/tasks"))
+	// Kernel adapter create lane. This is deliberately separate from the
+	// task/v1 protocol create at POST /api/v1/tasks: the adapter creates
+	// agent-authored service rows with leader-chosen ids, while the protocol
+	// handler owns the human-facing provenance/receipt path on R1 stacks.
+	mux.HandleFunc("POST /api/v1/taskforge/kernel/tasks", g.forward("POST", "/internal/v1/tasks"))
 	mux.HandleFunc("GET /api/v1/tasks", g.forward("GET", "/internal/v1/tasks"))
 	mux.HandleFunc("GET /api/v1/tasks/{id}", g.forward("GET", "/internal/v1/tasks/%s"))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/claim", g.forward("POST", "/internal/v1/tasks/%s/claim"))

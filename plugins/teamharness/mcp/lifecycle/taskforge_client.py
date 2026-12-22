@@ -22,8 +22,10 @@ Error contract:
                                -> TaskForgeUnavailable
 
 Pure stdlib (urllib). Endpoint constants follow the controller gateway
-surface; see ``contracts/taskforge/README.md`` for the required cutover
-configuration and pagination contract.
+surface; ``KERNEL_TASKS`` is the kernel adapter's dedicated agent-only
+create lane, separate from the task/v1 protocol create at ``TASKS``. See
+``contracts/taskforge/README.md`` for the required cutover configuration
+and pagination contract.
 """
 from __future__ import annotations
 
@@ -37,6 +39,7 @@ from typing import Any
 
 __all__ = [
     "EVENTS",
+    "KERNEL_TASKS",
     "LOOPS",
     "MAX_ERROR_BODY_BYTES",
     "PROJECTS",
@@ -53,6 +56,11 @@ __all__ = [
 # until the 0.1.0 core/schemas mirror lands (contracts/taskforge/).
 PROJECTS = "/api/v1/projects"
 TASKS = "/api/v1/tasks"
+# Dedicated service-native create lane for the kernel adapter. On R1 stacks
+# POST /api/v1/tasks belongs to the task/v1 protocol CreateTask handler
+# (Matrix provenance + receipt), while the kernel adapter creates
+# agent-authored service rows with caller-chosen ids.
+KERNEL_TASKS = "/api/v1/taskforge/kernel/tasks"
 LOOPS = "/api/v1/loops"
 EVENTS = "/api/v1/events"
 

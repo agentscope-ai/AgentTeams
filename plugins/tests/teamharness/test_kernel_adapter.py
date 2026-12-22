@@ -7,6 +7,7 @@ local meta writes, and leave the file-backed path untouched when disabled.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sys
@@ -22,7 +23,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from mcp.lifecycle import kernel_adapter  # noqa: E402
-from mcp.lifecycle.taskforge_client import TaskForgeError  # noqa: E402
+from mcp.lifecycle.taskforge_client import KERNEL_TASKS, TaskForgeError  # noqa: E402
 
 
 class _Stub(BaseHTTPRequestHandler):
@@ -157,7 +158,10 @@ class _Stub(BaseHTTPRequestHandler):
             # 400 whose body carries no code field: fallback expected.
             self._send(400, {"error": "plain text, no code field"})
             return
-        if path == "/api/v1/tasks":
+        if path == KERNEL_TASKS:
+            if getattr(self.server, "create_conflict", None) is not None:
+                self._send(409, self.server.create_conflict)
+                return
             payload = json.loads(body or b"{}")
             task = _task("planned")
             task["id"] = payload.get("id", task["id"])
@@ -366,6 +370,7 @@ def stub(monkeypatch: pytest.MonkeyPatch):
     server.task_list = []
     server.created_tasks = {}
     server.task_by_id = {}
+    server.create_conflict = None
     server.checklists: dict[str, dict[str, Any]] = {}
     server.last_project_action = None
     server.artifacts: dict[str, list[dict[str, Any]]] = {}
@@ -387,6 +392,28 @@ def stub(monkeypatch: pytest.MonkeyPatch):
 
 def _taskflow(action: str, payload: dict[str, Any], role: str = "worker") -> dict[str, Any]:
     return kernel_adapter.taskflow({"action": action, "payload": payload}, action, payload, role)
+
+
+def _create_calls(stub: Any) -> list[dict[str, Any]]:
+    return [
+        call for call in stub.calls
+        if call["method"] == "POST" and call["path"] == KERNEL_TASKS
+    ]
+
+
+def _assert_create_idempotency(calls: list[dict[str, Any]]) -> None:
+    for call in calls:
+        body = json.loads(call["body"]) if isinstance(call["body"], (bytes, str)) else call["body"]
+        task_id = str(body["id"])
+        expected = "kernel-create:" + hashlib.sha256(task_id.encode("utf-8")).hexdigest()
+        assert call["headers"].get("Idempotency-Key") == expected
+        # The kernel create lane is agent-authored; it must not fabricate the
+        # native task/v1 Matrix provenance headers.
+        assert not any(
+            key.startswith("X-AgentTeams-Origin-")
+            or key.startswith("X-AgentTeams-Requester-")
+            for key in call["headers"]
+        )
 
 
 def test_disabled_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -495,10 +522,24 @@ def test_delegate_task_creates_and_assigns(stub: Any) -> None:
     out = _taskflow("delegate_task", {"taskId": "tx", "projectId": "p1", "assignedTo": "w1", "title": "do it"}, role="leader")
     assert out and out["ok"] and out["task"]["task_id"] == "tx"
     paths = [c["path"] for c in stub.calls]
-    assert "/api/v1/tasks" in paths and "/api/v1/tasks/tx/assign" in paths
-    created = next(c for c in stub.calls if c["path"] == "/api/v1/tasks")
+    assert KERNEL_TASKS in paths and "/api/v1/tasks/tx/assign" in paths
+    created = next(c for c in stub.calls if c["path"] == KERNEL_TASKS)
     body = json.loads(created["body"])
     assert body["id"] == "tx" and body["project_uid"] == "p1" and body["assignee_id"] == "w1"
+    _assert_create_idempotency([created])
+    assert not [c for c in stub.calls if c["method"] == "POST" and c["path"] == "/api/v1/tasks"]
+
+
+def test_delegate_create_conflict_maps_to_tool_error(stub: Any) -> None:
+    stub.create_conflict = {"error": {"code": "conflict", "message": "duplicate task id"}}
+    out = _taskflow(
+        "delegate_task",
+        {"taskId": "dup", "projectId": "p1", "assignedTo": "w1", "title": "do it"},
+        role="leader",
+    )
+    assert out is not None and out["ok"] is False
+    assert out["status"] == 409 and out["code"] == "conflict"
+    _assert_create_idempotency(_create_calls(stub))
 
 
 def _assigned_row(task_id: str, assignee: str) -> dict[str, Any]:
@@ -728,10 +769,10 @@ def test_delegate_w2_decision_class_guard(stub: Any, monkeypatch: pytest.MonkeyP
     monkeypatch.setenv("TEAMHARNESS_PROTOCOL_ENFORCE", "1")
     out = _taskflow("delegate_task", {"taskId": "tw", "projectId": "p1", "assignedTo": "w1", "title": "x"}, role="leader")
     assert out is not None and out["ok"] is False and out["code"] == "missing_decision_class"
-    assert [c for c in stub.calls if c["method"] == "POST" and c["path"] == "/api/v1/tasks"] == []
+    assert [c for c in stub.calls if c["method"] == "POST" and c["path"] == KERNEL_TASKS] == []
     out2 = _taskflow("delegate_task", {"taskId": "tw", "projectId": "p1", "assignedTo": "w1", "title": "x", "decisionClass": "r3"}, role="leader")
     assert out2 is not None and out2["ok"] is True
-    created = next(c for c in stub.calls if c["method"] == "POST" and c["path"] == "/api/v1/tasks")
+    created = next(c for c in stub.calls if c["method"] == "POST" and c["path"] == KERNEL_TASKS)
     assert json.loads(created["body"])["decision_class"] == "r3"
 
 
@@ -782,11 +823,12 @@ def test_plan_dag_degraded_reconciles_and_reports_ready(stub: Any) -> None:
     assert by_id["t2"]["status"] == "assigned" and by_id["t2"]["assigned_to"] == "w2"
     assert by_id["t3"]["status"] == "assigned" and by_id["t3"]["assigned_to"] == "w3"  # created + assigned
     assert [t["task_id"] for t in out["readyNodes"]] == ["t2"]  # t3 waits on t2 (assigned, not completed)
-    creates = [c for c in stub.calls if c["method"] == "POST" and c["path"] == "/api/v1/tasks"]
+    creates = [c for c in stub.calls if c["method"] == "POST" and c["path"] == KERNEL_TASKS]
     assert len(creates) == 1  # only t3 was missing remotely
     body = json.loads(creates[0]["body"])
     assert body["id"] == "t3" and body["project_uid"] == "p1" and body["title"] == "three" and body["assignee_id"] == "w3"
     assert "/api/v1/tasks/t3/assign" in [c["path"] for c in stub.calls]
+    _assert_create_idempotency(creates)
 
 
 def test_plan_dag_invalid_graph_fails_fast(stub: Any) -> None:
@@ -931,10 +973,11 @@ def test_plan_dag_creates_parent_before_subtasks(stub: Any) -> None:
                                      {"projectId": "p1", "tasks": plan})
     assert res["ok"] is True
     posts = [json.loads(c["body"]) for c in stub.calls
-             if c["method"] == "POST" and c["path"] == "/api/v1/tasks"]
+             if c["method"] == "POST" and c["path"] == KERNEL_TASKS]
     assert [p["id"] for p in posts] == ["main", "sub1"]
     assert "parent_task_id" not in posts[0]
     assert posts[1]["parent_task_id"] == "main"
+    _assert_create_idempotency(_create_calls(stub))
     ready = kernel_adapter.projectflow({"roomId": "room"}, "ready_nodes",
                                        {"projectId": "p1", "tasks": plan})
     assert [n["task_id"] for n in ready["readyNodes"]] == ["sub1"]
@@ -1115,7 +1158,7 @@ def test_taskflow_start_creates_main_children_and_dispatches(stub: Any, monkeypa
     assert out["dispatch"]["ok"] is True
     # Only the dependency-free root node is dispatched on start.
     assert [a["task"]["task_id"] for a in out["dispatch"]["assignments"]] == ["c1"]
-    posts = [c for c in stub.calls if c["method"] == "POST" and c["path"] == "/api/v1/tasks"]
+    posts = [c for c in stub.calls if c["method"] == "POST" and c["path"] == KERNEL_TASKS]
     assert len(posts) == 3
     bodies = [json.loads(c["body"]) for c in posts]
     assert bodies[0]["id"] == "m1" and bodies[0]["task_kind"] == "main" and bodies[0]["description"] == "build X"
@@ -1123,6 +1166,7 @@ def test_taskflow_start_creates_main_children_and_dispatches(stub: Any, monkeypa
     assert bodies[2]["assignee_id"] == "@w2:matrix.local"
     assigned = [c["path"] for c in stub.calls if c["method"] == "POST" and c["path"].endswith("/assign")]
     assert assigned == ["/api/v1/tasks/c1/assign"]
+    _assert_create_idempotency(posts)
 
 
 def test_taskflow_start_requires_project_and_leader(stub: Any, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1133,7 +1177,7 @@ def test_taskflow_start_requires_project_and_leader(stub: Any, monkeypatch: pyte
     wrong_role = _taskflow("start_task", {"taskId": "m1", "projectId": "p1", "spec": "s", "tasks": [
         {"taskId": "c1", "assignedTo": "@w1:matrix.local", "spec": "a"}]}, role="worker")
     assert wrong_role is not None and wrong_role["ok"] is False and wrong_role["code"] == "invalid_role"
-    assert not [c for c in stub.calls if c["method"] == "POST" and c["path"] == "/api/v1/tasks"]
+    assert not [c for c in stub.calls if c["method"] == "POST" and c["path"] == KERNEL_TASKS]
 
 
 
@@ -1268,7 +1312,7 @@ def test_taskflow_start_retry_preserves_original_request(stub: Any, monkeypatch:
     }, role="leader")
     assert out is not None and out["ok"] is True and out["reused"] is True
     assert out["roomId"] == "!src:matrix.local"
-    posts = [c for c in stub.calls if c["method"] == "POST" and c["path"] == "/api/v1/tasks"]
+    posts = [c for c in stub.calls if c["method"] == "POST" and c["path"] == KERNEL_TASKS]
     assert posts == []  # no re-create on a consistent retry
     drifted = _taskflow("start_task", {
         "taskId": "m1", "projectId": "p1", "spec": "CHANGED request", "roomId": "!src:matrix.local",
@@ -1309,17 +1353,18 @@ def test_projectflow_start_creates_project_and_dispatches(stub: Any, monkeypatch
     assert len(out["assignments"]) == 2 and all(a["ok"] for a in out["assignments"])
     posts = [c["path"] for c in stub.calls if c["method"] == "POST"]
     assert posts[0] == "/api/v1/projects"
-    assert posts.count("/api/v1/tasks") == 4
+    assert posts.count(KERNEL_TASKS) == 4
     assert "/api/v1/tasks/n1/assign" in posts and "/api/v1/tasks/n2/assign" in posts
     assert "/api/v1/tasks/n4/assign" not in posts and "/api/v1/tasks/n3/assign" not in posts
     def _body(c: dict[str, Any]) -> dict[str, Any]:
         return json.loads(c["body"]) if isinstance(c["body"], (bytes, str)) else c["body"]
 
-    n4_body = next(_body(c) for c in stub.calls if c["method"] == "POST" and c["path"] == "/api/v1/tasks" and _body(c).get("id") == "n4")
+    n4_body = next(_body(c) for c in stub.calls if c["method"] == "POST" and c["path"] == KERNEL_TASKS and _body(c).get("id") == "n4")
     assert n4_body["parent_task_id"] == "n3"
     assert n4_body["description"].startswith("# Original request")
-    n1_body = next(_body(c) for c in stub.calls if c["method"] == "POST" and c["path"] == "/api/v1/tasks" and _body(c).get("id") == "n1")
+    n1_body = next(_body(c) for c in stub.calls if c["method"] == "POST" and c["path"] == KERNEL_TASKS and _body(c).get("id") == "n1")
     assert n1_body["description"] == "# Original request\nbuild the thing\n\n# Your assignment\ndo A"
+    _assert_create_idempotency(_create_calls(stub))
 
 
 def test_projectflow_start_requires_leader_and_valid_plan(stub: Any) -> None:
@@ -1423,6 +1468,7 @@ def test_projectflow_create_quick_project(stub: Any, monkeypatch: pytest.MonkeyP
     assert out["task"]["status"] == "assigned"
     assert out["task"]["room_id"] == "!src:matrix.local"
     assert stub.projects["p9"]["status"] == "active"
+    _assert_create_idempotency(_create_calls(stub))
     assert "/api/v1/tasks/p9-01/assign" in [c["path"] for c in stub.calls if c["method"] == "POST"]
     out = _projectflow("create_quick_project", payload)
     assert out is not None and out["ok"] is False and out["status"] == 409
@@ -1472,6 +1518,9 @@ def test_projectflow_plan_loop_creates_loop_rows_and_anchor(stub: Any) -> None:
     assert body["task_id"] == "l1" and body["target_kind"] == "task"
     assert body["trigger"] == {"kind": "manual"}
     assert "/api/v1/tasks/l1/assign" in [c["path"] for c in stub.calls if c["method"] == "POST"]
+    create_calls = _create_calls(stub)
+    assert [json.loads(c["body"])["id"] for c in create_calls] == ["l1", "l2"]
+    _assert_create_idempotency(create_calls)
     loop = stub.loops["loop-test-1"]
     assert loop["status"] == "active" and loop["max_iterations"] == 3
 

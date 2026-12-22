@@ -961,7 +961,7 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		TaskForgeClient:                taskForgeClient,
 		ControllerURL:                  a.cfg.ControllerURL,
 		TaskStateBackend:               taskStateBackend,
-		TaskStateBackendIsR1:           a.cfg.TaskForgeTaskV1Backend == "r1",
+		TaskStateBackendIsR1:           server.TaskStateBackendNameIsR1(a.cfg.TaskForgeTaskV1Backend),
 		TaskForgeTaskListCutover:       a.cfg.TaskForgeTaskListCutover,
 		TaskForgeClaimsAudience:        a.cfg.TaskForgeClaimsAudience,
 		TaskReconcile:                  taskReconcile,

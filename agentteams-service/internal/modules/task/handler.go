@@ -2,6 +2,7 @@ package task
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -257,6 +258,53 @@ type taskView struct {
 	// the protocol meta.json from the typed fields + metadata_json, so the
 	// GET response must carry it (lead coordination 2026-11-21).
 	MetadataJSON json.RawMessage `json:"metadata_json,omitempty"`
+	// Pause state of the enclosing project, carried on the task view so a
+	// task reader (D11 self-related access) can honor the dispatch gates the
+	// file-backed lane reads from the project meta: a paused project or a
+	// paused loop vetoes dispatch. Project reads stay project-ACL gated
+	// (global / standalone projects hide them from team leaders) while the
+	// task itself stays readable, so the gate travels with the task. Empty
+	// when the task has no project or the project row is unavailable.
+	ProjectStatus       string           `json:"project_status,omitempty"`
+	ProjectPauseSources []string         `json:"project_pause_sources,omitempty"`
+	ProjectPausedLoops  []pausedLoopView `json:"project_paused_loops,omitempty"`
+}
+
+// pausedLoopView is the pause signal of one paused loop of the task's project.
+type pausedLoopView struct {
+	ID           string   `json:"id"`
+	Name         string   `json:"name,omitempty"`
+	PauseSources []string `json:"pause_sources,omitempty"`
+}
+
+// attachProjectPauseState fills the task view's project pause state. It is
+// read-only projection for dispatch gates: no task or project ACL decision is
+// changed here, and a missing project or loop read leaves the fields empty
+// (the caller then keeps its previous behaviour).
+func (h *Handler) attachProjectPauseState(ctx context.Context, t *Task, v *taskView) {
+	if h == nil || h.Store == nil || t == nil || v == nil || t.ProjectUID == "" {
+		return
+	}
+	p, err := h.Store.GetProject(ctx, t.ProjectUID)
+	if err != nil || p == nil {
+		return
+	}
+	v.ProjectStatus = p.Status
+	if len(p.PauseSources) > 0 {
+		v.ProjectPauseSources = p.PauseSources
+	}
+	loops, err := h.Store.ListLoops(ctx, t.ProjectUID, "", "paused", "", "", 0)
+	if err != nil {
+		return
+	}
+	for _, l := range loops {
+		if l == nil {
+			continue
+		}
+		v.ProjectPausedLoops = append(v.ProjectPausedLoops, pausedLoopView{
+			ID: l.ID, Name: l.Name, PauseSources: l.PauseSources,
+		})
+	}
 }
 
 func toView(t *Task) taskView {
@@ -427,7 +475,9 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 		writeTaskError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toView(t))
+	v := toView(t)
+	h.attachProjectPauseState(r.Context(), t, &v)
+	writeJSON(w, http.StatusOK, v)
 }
 
 func (h *Handler) timeline(w http.ResponseWriter, r *http.Request) {

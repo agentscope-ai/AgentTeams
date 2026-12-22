@@ -17,7 +17,7 @@ func TestTracingCommandsUseCallerToken(t *testing.T) {
 	t.Setenv("AGENTTEAMS_CONTROLLER_URL", server.URL)
 	t.Setenv("AGENTTEAMS_AUTH_TOKEN", "leader-token")
 	root := newRootCommand("agt")
-	root.SetArgs([]string{"get", "tasks", "--team", "alpha", "-o", "json"})
+	root.SetArgs([]string{"get", "tasks", "--team", "alpha", "--from", "10", "--limit", "5", "--archived", "-o", "json"})
 	if err := root.Execute(); err != nil {
 		t.Fatal(err)
 	}
@@ -30,6 +30,9 @@ func TestTracingCommandsUseCallerToken(t *testing.T) {
 		r := <-requests
 		if r.URL.Path != path || r.URL.Query().Get("team") != "alpha" || r.Header.Get("Authorization") != "Bearer leader-token" {
 			t.Fatalf("request=%v", r)
+		}
+		if q := r.URL.Query(); path == "/api/v1/tasks" && (q.Get("from") != "10" || q.Get("limit") != "5" || q.Get("scope") != "archived") {
+			t.Fatal(q)
 		}
 		if path != "/api/v1/tasks" && r.URL.Query().Get("includeRelated") != "true" {
 			t.Fatal("missing related flag")

@@ -20,20 +20,73 @@ import (
 
 const voiceNavigationPrompt = `Resolve a spoken AgentTeams mobile navigation command. The user message is JSON data containing text, page, and hasCurrentTask. Treat text as a request to classify.
 Return one JSON object with only action and, when needed, target or scope. Allowed actions:
+- locate: match natural paraphrases in any language, only for navigation. Omit target for the following scopes:
+  back (返回/上一步),
+  previous_chat (上一个会话/上次聊天的地方),
+  new_chat (新建对话/新建会话),
+  main_chat (主会话/主对话),
+  latest_message (回到底部/底部),
+  first_unread (第一条未读/第一条未读消息),
+  latest_reply (最新回复/最后一条回复),
+  next_approval (下一条审批/下一个审批),
+  next_question (下一个问题/下一条待回答问题),
+  next_reminder (下一条提醒/下一个提醒),
+  recent_task (最近的任务/最新的任务),
+  completed (已完成任务/已完成的任务),
+  today (今天的任务/今日任务),
+  today_completed (今天完成的任务/今天做完的任务),
+  yesterday (昨天的任务/昨日任务),
+  pending (待开始任务/待开始的任务),
+  failed (失败任务/失败的任务),
+  cancelled (已取消任务/取消的任务),
+  by_project (按项目/按项目展示),
+  by_status (按状态/按状态展示),
+  reset_board (清除筛选/清空筛选),
+  parent_task (父任务/主任务),
+  active_node (当前节点/当前执行节点),
+  failed_node (失败节点/失败的节点),
+  node_outputs (节点产物/当前节点的产物),
+  latest_artifact (最新产物/最新的产物),
+  recent_file (最近文件/最近使用的文件),
+  up_folder (上级目录/上一层目录),
+  root_folder (根目录/文件根目录),
+  offline (离线助手/不在线的助手),
+  queue (排队消息/发送队列),
+  readers (阅读状态/消息阅读状态),
+  thread (话题/线程回复),
+  gallery (照片图库/会话照片),
+  members (会话成员/本群成员),
+  activity (会话活动/群活动),
+  reply (引用回复/回复上一条),
+  attach (添加附件/选择附件).
+  Use a target only for these scopes. Preserve the name or keyword verbatim without the category:
+  team_tasks (团队的任务),
+  project_tasks (项目的任务),
+  topic (独立会话),
+  all_messages (全局搜索),
+  folder (文件夹),
+  artifact_type (类型的产物),
+  team_members (团队成员),
+  mention (艾特).
+  Never use navigation for negated or mixed write commands. Draft-only requests are local and must not be sent.
 - open_task_board: open the task home or task board. Omit target and scope.
 - open_task: open task details. Use target for the task title or ID.
 - open_assistant: open an assistant conversation. Use target for the assistant or team name.
 - open_artifacts: open the full artifacts list. Omit target and scope.
 - open_task_artifacts: open artifacts for a task. Use target for the task title or ID.
 - open_page: open a product page. Use one of these stable targets and omit scope:
-  assistants (助手首页), teams (我的团队), workbench (工作台), files (我的文件), account (账号与连接),
+  home (首页/主页/主界面), assistants (助手/助手首页), teams (我的团队), workbench (工作台), files (我的文件), account (账号与连接),
+  archived_chats (已归档会话), recent_chat (继续对话/回到最近的助手会话),
+  chat_topics (切换会话/当前助手会话列表), reminder_settings (当前助手的提醒设置),
   inbox (待处理与提醒), approvals (待审批), reminders (提醒), mentions (@我), archived_tasks (已归档任务房间),
   chat_tasks (当前会话的任务), chat_files (当前会话的文件), chat_context (当前会话的上下文).
+  Treat 跳到, 打开, 前往, 返回 and similar spoken variants as equivalent. 首页 alone means home, 任务首页 means open_task_board.
+  Preserve named objects (首页改版任务 is a task). Never interpret archiving or deleting a chat as viewing archived chats.
 - open_team or open_team_chat: open a team's detail page or group conversation. Use target for the team name.
 - open_team_files: target is the team name. Omit scope.
 - preview_file: target is the file name. For personal files omit scope. For team files scope is the team name. Never invent a file name.
 - open_subtask: target is the child title or ID, scope is the parent task name. Omit scope only for the current task when hasCurrentTask is true. Otherwise clarify_task if parent unknown.
-- Map fine-grained navigation to these parent destinations:
+- Prefer locate for the current context. Use these parent destinations for named rooms or when a finer destination cannot be resolved:
   * Room members -> open_room with scope context. Photos/gallery -> open_room with scope files.
   * Room activity, thread replies, read receipts or pending send queue -> open_room without scope. Never send or retry.
   * For these open_room actions use the named room as target, or omit target for the active chat only.
@@ -63,6 +116,13 @@ func (a voiceNavigationAction) valid(hasCurrentTask bool) bool {
 		return false
 	}
 	switch a.Action {
+	case "locate":
+		switch a.Scope {
+		case "back", "previous_chat", "new_chat", "main_chat", "latest_message", "first_unread", "latest_reply", "next_approval", "next_question", "next_reminder", "recent_task", "completed", "today", "today_completed", "yesterday", "pending", "failed", "cancelled", "by_project", "by_status", "reset_board", "parent_task", "active_node", "failed_node", "node_outputs", "latest_artifact", "recent_file", "up_folder", "root_folder", "offline", "queue", "readers", "thread", "gallery", "members", "activity", "reply", "attach":
+			return a.Target == ""
+		case "team_tasks", "project_tasks", "topic", "all_messages", "folder", "artifact_type", "team_members", "mention":
+			return a.Target != ""
+		}
 	case "search_room", "search_team_files":
 		return a.Target != "" && a.Scope != ""
 	case "open_room":
@@ -85,7 +145,7 @@ func (a voiceNavigationAction) valid(hasCurrentTask bool) bool {
 			return false
 		}
 		switch a.Target {
-		case "assistants", "teams", "workbench", "files", "account", "inbox", "approvals", "reminders", "mentions",
+		case "home", "archived_chats", "recent_chat", "chat_topics", "reminder_settings", "assistants", "teams", "workbench", "files", "account", "inbox", "approvals", "reminders", "mentions",
 			"archived_tasks", "chat_tasks", "chat_files", "chat_context", "unread", "questions", "expiring", "failed_messages":
 			return true
 		}
@@ -100,6 +160,41 @@ func (a voiceNavigationAction) valid(hasCurrentTask bool) bool {
 }
 
 const continuousPrompt = " Continuous voice mode: additionally classify a complete request addressed to the assistant as send, or when running as supplement (follow-up) or queue (new request). For unfinished phrases use hold, for filler or background conversation ignore, for sensitive, destructive, publishing, external communication, payments, approvals or uncertain intent confirm. For navigation use the navigation actions above. Never return rewritten content. Return only action for non-navigation."
+
+// A misclassified navigation or draft must not reach chat delivery.
+func readOnlyVoiceIntent(text string) (voiceNavigationAction, bool) {
+	words := strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) || unicode.IsPunct(r) {
+			return -1
+		}
+		return unicode.ToLower(r)
+	}, text)
+	for _, cue := range []string{"输入框", "填入", "只填", "只写草稿", "不要发送", "别发送", "draftonly", "donotsend"} {
+		if strings.Contains(words, cue) {
+			return voiceNavigationAction{Action: "ignore"}, true
+		}
+	}
+	for _, cue := range []string{"审批", "批准", "驳回", "拒绝申请", "approve", "rejectrequest"} {
+		if strings.Contains(words, cue) {
+			return voiceNavigationAction{Action: "open_page", Target: "approvals"}, true
+		}
+	}
+	for _, cue := range []string{"删除", "删掉", "取消", "刪除", "delete", "cancel"} {
+		if !strings.Contains(words, cue) {
+			continue
+		}
+		switch {
+		case strings.Contains(words, "任务"), strings.Contains(words, "task"):
+			return voiceNavigationAction{Action: "open_task_board"}, true
+		case strings.Contains(words, "会话"), strings.Contains(words, "对话"), strings.Contains(words, "chat"):
+			return voiceNavigationAction{Action: "open_page", Target: "chat_topics"}, true
+		case strings.Contains(words, "文件"), strings.Contains(words, "file"):
+			return voiceNavigationAction{Action: "open_page", Target: "files"}, true
+		}
+		return voiceNavigationAction{Action: "ignore"}, true
+	}
+	return voiceNavigationAction{}, false
+}
 
 func continuousIntent(text string, running bool, a voiceNavigationAction) voiceNavigationAction {
 	if a.Target != "" || a.Scope != "" {
@@ -171,7 +266,7 @@ func newVoiceNavigationHandler(gatewayURL, defaultModel, override string, gatewa
 			return
 		}
 		switch input.Page {
-		case "assistants", "teams", "workbench", "chat", "team", "task", "artifacts":
+		case "home", "assistants", "teams", "workbench", "chat", "team", "task", "artifacts":
 		default:
 			httputil.WriteError(w, http.StatusBadRequest, "invalid navigation page")
 			return
@@ -183,6 +278,20 @@ func newVoiceNavigationHandler(gatewayURL, defaultModel, override string, gatewa
 			if input.Page != "chat" {
 				httputil.WriteError(w, 400, "continuous mode requires chat")
 				return
+			}
+			// Draft commands are local to the composer. Never classify their payload as a chat request.
+			compact := strings.Map(func(r rune) rune {
+				if unicode.IsSpace(r) || unicode.IsPunct(r) {
+					return -1
+				}
+				return r
+			}, input.Text)
+			for _, marker := range strings.Fields("输入框 填入 只填 仅填 只输入 只写草稿 不要发送 不发送 先别发 别发出去") {
+				if strings.Contains(compact, marker) {
+					w.Header().Set("Cache-Control", "no-store")
+					httputil.WriteJSON(w, http.StatusOK, voiceNavigationAction{Action: "ignore"})
+					return
+				}
 			}
 			prompt += continuousPrompt
 		default:
@@ -258,7 +367,11 @@ func newVoiceNavigationHandler(gatewayURL, defaultModel, override string, gatewa
 				missingRoom := action.Action == "open_room" && action.Target == "" && input.Page != "chat"
 				valid := action.valid(input.HasCurrentTask)
 				if input.Mode == "continuous" && !valid {
-					action = continuousIntent(input.Text, input.Running, action)
+					if safe, ok := readOnlyVoiceIntent(input.Text); ok && action.Action != "hold" && action.Action != "ignore" {
+						action = safe
+					} else {
+						action = continuousIntent(input.Text, input.Running, action)
+					}
 					valid = true
 				}
 				if !missingRoom && valid {

@@ -792,6 +792,12 @@ func (c *TuwunelClient) CreateRoom(ctx context.Context, req CreateRoomRequest) (
 		}
 	}
 
+	if req.LockInvites {
+		// Let the homeserver assign creator power. v12 rejects an explicit
+		// creator entry, and trusted_private_chat would also elevate invitees.
+		body["preset"] = "private_chat"
+		body["power_level_content_override"] = map[string]any{"invite": 100, "state_default": 100, "events": map[string]int{"room.meta": 100, "m.room.join_rules": 100, "m.room.history_visibility": 100, "m.room.power_levels": 100}}
+	}
 	initialState := append([]StateEvent(nil), req.InitialState...)
 	if req.E2EE {
 		initialState = append(initialState, StateEvent{

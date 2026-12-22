@@ -170,7 +170,7 @@ func TestMonitoringRoutesRequireAdministratorOrManager(t *testing.T) {
 			deps := h.deps
 			deps.AuthMw = mw
 			srv := NewHTTPServer(":0", deps)
-			for _, path := range []string{"/api/v1/monitoring", "/api/v1/monitoring?worker=dev", "/api/v1/monitoring/worker/dev/logs"} {
+			for _, path := range []string{"/api/v1/monitoring", "/api/v1/monitoring/worker/dev", "/api/v1/monitoring/worker/dev/logs"} {
 				r := httptest.NewRequest(http.MethodGet, path, nil)
 				r.Header.Set("Authorization", "Bearer test")
 				w := httptest.NewRecorder()

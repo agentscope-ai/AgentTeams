@@ -12,12 +12,37 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 )
 
+func TestReadOnlyVoiceIntent(t *testing.T) {
+	for words, expected := range map[string]voiceNavigationAction{
+		"删，除这个会话":   {Action: "open_page", Target: "chat_topics"},
+		"取消任务":      {Action: "open_task_board"},
+		"审批通过":      {Action: "open_page", Target: "approvals"},
+		"输入框填入取消任务": {Action: "ignore"},
+	} {
+		if got, ok := readOnlyVoiceIntent(words); !ok || got != expected {
+			t.Errorf("%s: got %+v", words, got)
+		}
+	}
+	if _, ok := readOnlyVoiceIntent("帮我查天气"); ok {
+		t.Fatal("ordinary chat intercepted")
+	}
+}
+
 func TestVoiceNavigation(t *testing.T) {
 	for _, tc := range []struct {
 		name, override, model, result string
 		status                        int
 	}{
 		{"default", "", "default-model", `{"action":"open_task_artifacts","scope":"current_task"}`, 200},
+		{"home", "", "default-model", `{"action":"open_page","target":"home"}`, 200},
+		{"shortcut", "", "default-model", `{"action":"locate","scope":"by_project"}`, 200},
+		{"named", "", "default-model", `{"action":"locate","target":"研发","scope":"team_tasks"}`, 200},
+		{"missing team name", "", "default-model", `{"action":"locate","scope":"team_tasks"}`, 502},
+		{"unsafe", "", "default-model", `{"action":"locate","scope":"delete"}`, 502},
+		{"recent_chat", "", "default-model", `{"action":"open_page","target":"recent_chat"}`, 200},
+		{"archived_chats", "", "default-model", `{"action":"open_page","target":"archived_chats"}`, 200},
+		{"chat_topics", "", "default-model", `{"action":"open_page","target":"chat_topics"}`, 200},
+		{"reminder_settings", "", "default-model", `{"action":"open_page","target":"reminder_settings"}`, 200},
 		{"task board", "", "default-model", `{"action":"open_task_board"}`, 200},
 		{"inbox", "", "default-model", `{"action":"open_page","target":"inbox"}`, 200},
 		{"team chat", "", "default-model", `{"action":"open_team_chat","target":"End Team"}`, 200},
@@ -56,7 +81,11 @@ func TestVoiceNavigation(t *testing.T) {
 			}))
 			defer upstream.Close()
 			h := newVoiceNavigationHandler(upstream.URL, "default-model", tc.override, func(context.Context, string) (string, error) { return "gateway-test-key", nil })
-			r := httptest.NewRequest(http.MethodPost, "/api/v1/navigation/resolve", strings.NewReader(`{"text":"看看任务产物","page":"task","hasCurrentTask":true}`))
+			page := "task"
+			if tc.name == "recent_chat" {
+				page = "home"
+			}
+			r := httptest.NewRequest(http.MethodPost, "/api/v1/navigation/resolve", strings.NewReader(fmt.Sprintf(`{"text":"看看任务产物","page":%q,"hasCurrentTask":true}`, page)))
 			r = r.WithContext(context.WithValue(r.Context(), auth.CallerKeyForTest(), &auth.CallerIdentity{MatrixUserID: "@test:matrix.local"}))
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, r)
@@ -83,6 +112,25 @@ func TestVoiceNavigationContinuous(t *testing.T) {
 		a := voiceNavigationAction{Action: tt.action}
 		if a.valid(false) || continuousIntent(tt.text, tt.running, a).Action != tt.want {
 			t.Errorf("unexpected result for %+v", tt)
+		}
+	}
+}
+
+func TestVoiceNavigationDraftNeverDispatches(t *testing.T) {
+	handler := newVoiceNavigationHandler("http://example.invalid", "default", "",
+		func(context.Context, string) (string, error) {
+			t.Fatal("draft must not reach the model")
+			return "", nil
+		})
+	for _, text := range []string{"填 入：打开首页", "在输，入框写上停止当前执行", "只写草稿，不要发送"} {
+		body := fmt.Sprintf(`{"text":%q,"page":"chat","mode":"continuous","running":true}`, text)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/navigation/resolve", strings.NewReader(body))
+		req = req.WithContext(context.WithValue(req.Context(), auth.CallerKeyForTest(), &auth.CallerIdentity{MatrixUserID: "@test:matrix.local"}))
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		var action voiceNavigationAction
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &action) != nil || action.Action != "ignore" {
+			t.Fatalf("unexpected response %d %s", w.Code, w.Body)
 		}
 	}
 }

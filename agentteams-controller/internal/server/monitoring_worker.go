@@ -46,9 +46,16 @@ func (h *monitoringHandler) exactWorker(ctx context.Context, workers []v1beta1.W
 	if row.Availability == "unsupported" {
 		return []monitoringTarget{row}
 	}
+	runtime := selected.Status.BackendRuntime
+	if runtime == "" {
+		runtime = selected.Spec.GetBackendRuntime()
+	}
+	if runtime == "" {
+		runtime = h.deps.DefaultBackendRuntime
+	}
 	mode := selected.Spec.DeployMode
 	switch {
-	case mode != nil && *mode != "" && *mode != v1beta1.DeployModeLocal, selected.Spec.GetBackendRuntime() == v1beta1.BackendRuntimeSandbox:
+	case mode != nil && *mode != "" && *mode != v1beta1.DeployModeLocal, runtime == v1beta1.BackendRuntimeSandbox:
 		row.Availability = "unsupported"
 		row.Reason = "Worker has no local container data source"
 	case h.deps.KubeMode == "incluster":

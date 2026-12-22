@@ -1,6 +1,6 @@
 # Voice navigation API
 
-All AgentTeams clients use `POST /api/v1/navigation/resolve` to turn a text command into a product action. The client handles speech recognition and sends the final transcript. The Controller matches it to the shared action catalog and validates the result. Each client maps the action to its own navigation and uses its own visible task and assistant data to resolve the target.
+AgentTeams clients resolve familiar page commands locally and use `POST /api/v1/navigation/resolve` to turn a text command into a product action. The client handles speech recognition and sends the final transcript for unresolved requests. The Controller matches it to the shared action catalog and validates the result. Each client maps the action to its own navigation and uses its own visible task and assistant data to resolve the target.
 
 See the [iOS navigation and search inventory](voice-navigation-coverage.md) for the current client coverage and example phrases.
 
@@ -19,7 +19,7 @@ Send JSON with the signed-in user's Matrix bearer token in `Authorization`.
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `text` | String, required | Final transcript or typed command. Limit it to 1–300 Unicode code points after trimming. |
-| `page` | String, required | Semantic location in the product. Use `assistants`, `teams`, `workbench`, `chat`, `team`, `task`, or `artifacts`. |
+| `page` | String, required | Semantic location in the product. Use `home`, `assistants`, `teams`, `workbench`, `chat`, `team`, `task`, or `artifacts`. |
 | `hasCurrentTask` | Boolean, optional, defaults to `false` | The client can identify one current task. Keep that task's ID on the client and use it if the result includes `scope: "current_task"`. |
 
 ## Response
@@ -42,6 +42,7 @@ HTTP `200` returns one action. `action` is required. `target` and `scope` are op
 | `open_artifacts` | Open the artifacts overview. | Omit `target` and `scope`. |
 | `open_task_artifacts` | Open one task's artifacts. | `target` is a task title or ID, or use `scope: "current_task"` with no `target`. |
 | `open_page` | Open a product page by its stable key. | `target` is one of the keys below. Omit `scope`. |
+| `locate` | Find a read-only destination in the current client context. | Require a registered `scope`. Supply a nonempty `target` only for `team_tasks`, `project_tasks`, `topic`, `all_messages`, `folder`, `artifact_type`, `team_members` and `mention`. |
 | `open_team` | Open a team's detail page. | `target` is the team name. Omit `scope`. |
 | `open_team_chat` | Open a team's group conversation. | `target` is the team name. Omit `scope`. |
 | `open_room` | Open an accessible room, its members in context, or its files. | `target` names the room. Omit it only for the active chat. Optional `scope` is `context` or `files`. Open the room itself for activity, threads, read status and pending sends. |
@@ -57,11 +58,15 @@ HTTP `200` returns one action. `action` is required. `target` and `scope` are op
 | `clarify_assistant` | Ask which assistant or team the user wants. | Omit `target` and `scope`. |
 | `unsupported` | The command does not match the Controller's action catalog. | Omit `target` and `scope`. |
 
+The [coverage inventory](voice-navigation-coverage.md) groups the 46 location scopes. A queue request displays pending messages. Opening a new chat, reply, attachment picker or mention must never submit a message or upload a file. Only the client can extract explicit draft text from the original transcript. It must consume draft commands before navigation or continuous chat delivery.
+
 `current_task` requires `hasCurrentTask: true`. If a command refers to the current task without one in context, the Controller returns `clarify_task`.
 
 | `open_page.target` | Product destination |
 | --- | --- |
-| `assistants`, `teams`, `workbench` | The three primary areas |
+| `home`, `assistants`, `teams`, `workbench` | Home, assistant list, teams, workbench. Task home uses `open_task_board`. |
+| `recent_chat`, `archived_chats` | Resume the conversation offered on Home, or browse archived assistant conversations. Never restore or archive automatically. |
+| `chat_topics`, `reminder_settings` | Show the active assistant’s conversation switcher or the panel containing reminder settings. Require an assistant conversation. |
 | `files`, `account`, `archived_tasks` | Personal files, account and connections, archived task rooms |
 | `inbox`, `approvals`, `reminders`, `mentions` | Pending items and reminders, pending approvals, reminders, mentions |
 | `questions`, `expiring` | Pending questions and approvals with deadlines ordered earliest first, within synchronized messages |

@@ -89,6 +89,24 @@ func monitoringCmd() *cobra.Command {
 	cmd.Flags().IntVar(&limit, "limit", 12, "Resources per page (1..50)")
 	cmd.Flags().StringVar(&search, "search", "", "Filter by resource name, kind, runtime or phase")
 	cmd.Flags().StringVarP(&output, "output", "o", "table", "Output format: table or json")
+	var format string
+	detail := &cobra.Command{
+		Use: "worker <name>", Short: "Read the current Worker state and retained exit as JSON",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			name := strings.TrimSpace(args[0])
+			if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\?#\x00\r\n") || format != "json" {
+				return fmt.Errorf("expected a Worker name and JSON output")
+			}
+			data, err := NewAPIClient().DoRaw(http.MethodGet, "/api/v1/monitoring/worker/"+url.PathEscape(name))
+			if err != nil {
+				return err
+			}
+			return monitoringJSON(cmd, data)
+		},
+	}
+	detail.Flags().StringVarP(&format, "output", "o", "json", "Output format: json")
+	cmd.AddCommand(detail)
 	return cmd
 }
 

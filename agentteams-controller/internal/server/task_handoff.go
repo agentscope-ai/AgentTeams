@@ -13,10 +13,11 @@ import (
 
 // A handoff records delivery of a frozen result, not a business review by a Leader.
 type taskHandoff struct {
-	SubmissionID string `json:"submissionId"`
-	ActorName    string `json:"actorName"`
-	ActorRole    string `json:"actorRole"`
-	Note         string `json:"note,omitempty"`
+	SubmissionID  string `json:"submissionId"`
+	ActorName     string `json:"actorName"`
+	ActorRole     string `json:"actorRole"`
+	AwaitingReply bool   `json:"awaitingReply,omitempty"`
+	Note          string `json:"note,omitempty"`
 }
 
 func taskHandoffOf(task map[string]any) *taskHandoff {
@@ -32,8 +33,8 @@ func taskResultCompleted(task map[string]any) bool {
 	if task["status"] != "completed" || task["submission_id"] == "" {
 		return false
 	}
-	if taskHandoffOf(task) != nil && coordinationString(task, "task_plan_id") != "" && (task["result_status"] == "SUCCESS" || task["result_status"] == "SUCCESS_WITH_NOTES") {
-		return true
+	if handoff := taskHandoffOf(task); handoff != nil && coordinationString(task, "task_plan_id") != "" && (task["result_status"] == "SUCCESS" || task["result_status"] == "SUCCESS_WITH_NOTES") {
+		return !handoff.AwaitingReply
 	}
 	var review taskReview
 	data, _ := json.Marshal(task["task_review"])
@@ -62,21 +63,26 @@ func (h *ProjectHandler) projectTaskHandoff(ctx context.Context, key string, chi
 	return h.projectTaskOutcome(ctx, key, child, taskOutcome{Status: "completed", SubmissionID: coordinationString(child, "submission_id")})
 }
 
-func (h *ProjectHandler) writeTaskHandoff(w http.ResponseWriter, r *http.Request, key, id, team string, child map[string]any) {
+func (h *ProjectHandler) syncTaskHandoff(ctx context.Context, key string, child map[string]any) (string, taskDispatch, *taskNotificationStatus) {
 	mainKey := path.Join(path.Dir(path.Dir(key)), coordinationString(child, "main_task_id"), "meta.json")
-	main, err := h.projectTaskHandoff(r.Context(), key, child)
+	main, err := h.projectTaskHandoff(ctx, key, child)
 	projection := "applied"
 	dispatch := taskDispatch{status: "pending", assignments: []taskPlanAssignment{}}
 	if err != nil {
 		projection = "pending"
 	} else {
-		dispatch = h.syncTaskDispatch(r.Context(), mainKey)
+		dispatch = h.syncTaskDispatch(ctx, mainKey)
 	}
 	var notification *taskNotificationStatus
 	if err == nil && coordinationReady(main) {
-		notice := h.flushTaskNotification(r.Context(), mainKey, "ready")
+		notice := h.flushTaskNotification(ctx, mainKey, "ready")
 		notification = &notice
 	}
+	return projection, dispatch, notification
+}
+
+func (h *ProjectHandler) writeTaskHandoff(w http.ResponseWriter, r *http.Request, key, id, team string, child map[string]any) {
+	projection, dispatch, notification := h.syncTaskHandoff(r.Context(), key, child)
 	httputil.WriteJSON(w, 200, struct {
 		Task           taskResource            `json:"task"`
 		MainProjection string                  `json:"mainProjection"`

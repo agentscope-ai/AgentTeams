@@ -17,6 +17,7 @@ import (
 
 	v1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/backend"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/matrix"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
@@ -57,6 +58,9 @@ type contextUsage struct {
 type contextAgent struct{ kind, name, host, port string }
 
 func (h *chatContextHandler) resolve(ctx context.Context, caller *auth.CallerIdentity, id string) (contextAgent, error) {
+	return h.resolveAgent(ctx, id, caller.Role == auth.RoleAdmin, caller)
+}
+func (h *chatContextHandler) resolveAgent(ctx context.Context, id string, includeManager bool, caller *auth.CallerIdentity) (contextAgent, error) {
 	var a contextAgent
 	reader := h.deps.APIReader
 	if reader == nil {
@@ -65,7 +69,7 @@ func (h *chatContextHandler) resolve(ctx context.Context, caller *auth.CallerIde
 	ns := client.InNamespace(h.deps.Namespace)
 	// The Matrix localpart can differ from the Worker CR name. Never use
 	// client-supplied names to construct an internal host or credential key.
-	if caller.Role == auth.RoleAdmin {
+	if includeManager {
 		var managers v1.ManagerList
 		if err := reader.List(ctx, &managers, ns); err != nil {
 			return a, err
@@ -75,7 +79,7 @@ func (h *chatContextHandler) resolve(ctx context.Context, caller *auth.CallerIde
 				if a.name != "" {
 					return contextAgent{}, errors.New("ambiguous agent identity")
 				}
-				a = contextAgent{"manager", m.Name, auth.ResourcePrefix(h.deps.ResourcePrefix).ManagerPodName(m.Name), service.ManagerConsolePort(m.Spec.Runtime)}
+				a = contextAgent{"manager", m.Name, auth.ResourcePrefix(h.deps.ResourcePrefix).ManagerPodName(m.Name), service.ManagerConsolePort(backend.ResolveRuntime(m.Spec.Runtime, h.deps.DefaultManagerRuntime))}
 			}
 		}
 	}
@@ -90,7 +94,7 @@ func (h *chatContextHandler) resolve(ctx context.Context, caller *auth.CallerIde
 		if a.name != "" {
 			return contextAgent{}, errors.New("ambiguous agent identity")
 		}
-		if caller.Role == auth.RoleHuman {
+		if caller != nil && caller.Role == auth.RoleHuman {
 			team, _, _, err := findTeamMember(ctx, reader, h.deps.Namespace, w.Name)
 			if err != nil {
 				return a, err

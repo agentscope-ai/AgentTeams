@@ -74,6 +74,8 @@ spec:
             */}}
             - name: AGENTTEAMS_CONTROLLER_NAME
               value: {{ include "agentteams.controller.fullname" . | quote }}
+            - name: AGENTTEAMS_ASSISTANT_TOPIC_AUTO_ARCHIVE_DAYS
+              value: {{ .Values.controller.assistantTopicAutoArchiveDays | quote }}
             - name: AGENTTEAMS_TASK_ROOM_AUTO_ARCHIVE_DAYS
               value: {{ .Values.controller.taskRoomAutoArchiveDays | quote }}
             {{- /*

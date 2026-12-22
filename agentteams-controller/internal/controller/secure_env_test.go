@@ -1,0 +1,48 @@
+package controller
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	v1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/config"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/secureenv"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+)
+
+func TestPrivateWorkerEnvironment(t *testing.T) {
+	for _, runtime := range []string{"codex", "claudecode", "qwenpaw", "hermes", "openclaw", "openhuman", "deepseek-harness", "opencode", "qoder"} {
+		t.Run(runtime, func(t *testing.T) { testPrivateWorkerEnvironment(t, runtime) })
+	}
+}
+
+func testPrivateWorkerEnvironment(t *testing.T, runtime string) {
+	w := &v1.Worker{}
+	w.Name = "storyboard"
+	w.Namespace = "default"
+	w.UID = "original"
+	w.Spec.Runtime = runtime
+	w.Spec.Env = map[string]string{"PUBLIC": "keep"}
+	r := &WorkerReconciler{}
+	before := r.workerMemberContext(w)
+	w.Spec.SecureEnvRevision = strings.Repeat("b", 32)
+	secret := secureenv.New(w, w.Spec.SecureEnvRevision, map[string][]byte{"ART_KEY": []byte("fixture")})
+	d := MemberDeps{ObservabilityReader: fake.NewClientBuilder().WithObjects(secret).Build(), EnvBuilder: service.NewWorkerEnvBuilder(config.WorkerEnvDefaults{})}
+	after := r.workerMemberContext(w)
+	if before.AppliedSpecHash == after.AppliedSpecHash {
+		t.Fatal("no restart on revision")
+	}
+	run := func() (map[string]string, error) {
+		return buildMemberWorkerEnv(context.Background(), d, r.workerMemberContext(w), &service.WorkerProvisionResult{})
+	}
+	env, err := run()
+	if err != nil || env["ART_KEY"] != "fixture" || env["PUBLIC"] != "keep" || len(w.Spec.Env) != 1 {
+		t.Fatal("missing environment", err)
+	}
+	w.UID = "replacement"
+	if _, err := run(); err == nil {
+		t.Fatal("replacement must not inherit value")
+	}
+}

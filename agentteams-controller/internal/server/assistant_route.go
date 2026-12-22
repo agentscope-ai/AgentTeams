@@ -15,6 +15,7 @@ import (
 )
 
 type assistantRoute struct {
+	runtime                                                                string
 	prefix, rolePrefix, owner, room, user, human, name, kind, label, agent string
 	leaderResponsibilities                                                 string
 	githubRepository                                                       string
@@ -39,6 +40,11 @@ func (h *AssistantHandler) routeFor(ctx context.Context, caller *authpkg.CallerI
 // Recipient identifiers select registered Human resources, never caller-supplied
 // Matrix rooms. Re-read role and Human authority on every operation and retry.
 func (h *AssistantHandler) routeForRecipient(ctx context.Context, caller *authpkg.CallerIdentity, teamName, managerName, humanName string) (assistantRoute, error) {
+	return h.resolveRecipient(ctx, caller, teamName, managerName, humanName, false)
+}
+
+// Cross-team Manager access must never be used to authorize messages or context.
+func (h *AssistantHandler) resolveRecipient(ctx context.Context, caller *authpkg.CallerIdentity, teamName, managerName, humanName string, topicArchive bool) (assistantRoute, error) {
 	var out assistantRoute
 	if caller == nil || h.deps.OSS == nil || h.reader() == nil || (caller.ServiceAccountNamespace != "" && caller.ServiceAccountNamespace != h.deps.Namespace) {
 		return out, fmt.Errorf("assistant unavailable")
@@ -48,7 +54,8 @@ func (h *AssistantHandler) routeForRecipient(ctx context.Context, caller *authpk
 	userKey := ""
 	roomRecipient := ""
 	if teamName != "" {
-		if managerName != "" || humanName != "" || (caller.Role != authpkg.RoleTeamLeader && caller.Role != authpkg.RoleAdmin && caller.Role != authpkg.RoleHuman) {
+		crossTeam := topicArchive && caller.Role == authpkg.RoleManager
+		if managerName != "" || humanName != "" || (!crossTeam && caller.Role != authpkg.RoleTeamLeader && caller.Role != authpkg.RoleAdmin && caller.Role != authpkg.RoleHuman) {
 			return out, fmt.Errorf("current Leader or Team Admin required")
 		}
 		var team v1.Team
@@ -71,6 +78,7 @@ func (h *AssistantHandler) routeForRecipient(ctx context.Context, caller *authpk
 		if err != nil || !worker.DeletionTimestamp.IsZero() {
 			return out, fmt.Errorf("current Leader unavailable")
 		}
+		out.runtime = backend.ResolveRuntime(worker.Spec.Runtime, h.deps.DefaultWorkerRuntime)
 		out.user = team.Spec.Admin.MatrixUserID
 		var admin v1.Human
 		if err := reader.Get(ctx, client.ObjectKey{Namespace: h.deps.Namespace, Name: team.Spec.Admin.Name}, &admin); err == nil {
@@ -89,7 +97,7 @@ func (h *AssistantHandler) routeForRecipient(ctx context.Context, caller *authpk
 			if caller.Username != worker.Name && caller.WorkerName != worker.Name {
 				return out, fmt.Errorf("former Leader cannot access role context")
 			}
-		} else if caller.Username != team.Spec.Admin.Name || caller.MatrixUserID == "" || caller.MatrixUserID != out.user {
+		} else if !crossTeam && (caller.Username != team.Spec.Admin.Name || caller.MatrixUserID == "" || caller.MatrixUserID != out.user) {
 			return out, fmt.Errorf("only this Team Admin can access the private context")
 		}
 		out.rolePrefix, out.owner = path.Join("teams", team.Name, "roles/leader"), string(worker.UID)+":"+worker.Name
@@ -131,6 +139,7 @@ func (h *AssistantHandler) routeForRecipient(ctx context.Context, caller *authpk
 		if caller.Role == authpkg.RoleManager && caller.Username != manager.Name && !(caller.Username == "manager" && manager.Name == "default") {
 			return out, fmt.Errorf("another Manager cannot access role context")
 		}
+		out.runtime = backend.ResolveRuntime(manager.Spec.Runtime, h.deps.DefaultManagerRuntime)
 		out.rolePrefix = path.Join("manager/roles", manager.Name)
 		out.owner = fmt.Sprintf("%s:%s:%d", manager.UID, manager.Name, manager.Generation)
 		if h.deps.Backend != nil && caller.Role == authpkg.RoleManager {

@@ -1,6 +1,6 @@
 # Runtime monitoring API
 
-Both endpoints require a Controller administrator or Manager identity. Scoped
+All endpoints require a Controller administrator or Manager identity. Scoped
 Humans, Leaders and Workers are denied. Responses use `Cache-Control: no-store`.
 The API resolves Worker/Manager resources in the Controller namespace and scope;
 it does not accept arbitrary host container names or Docker paths.
@@ -36,15 +36,12 @@ metrics on the list. The embedded Controller container also includes its
 Matrix/gateway/storage services; their usage is not attributed separately.
 There is no historical metric storage or process-level attribution.
 
-### On-demand task diagnostics
+## GET /api/v1/monitoring/worker/{name}
 
-Use `GET /api/v1/monitoring?worker=dev&limit=1` with the task assignee.
-The optional `worker` filter uses exact task identity matching (resource name,
-runtime name or Matrix ID, with an optional `user:` prefix) within the same
-Controller scope. It runs before substring search and pagination. Missing and
-ambiguous matches return an empty list. A unique row echoes the trimmed
-selector as `matchedWorker`. Check this field before displaying a result since
-older Controllers ignore unknown query parameters.
+Use `agt monitoring worker dev -o json` or the equivalent HTTP endpoint.
+Exact resource name, runtime name or Matrix ID (optional `user:` prefix)
+returns one target with `matchedWorker` echoing the selector. A missing or
+ambiguous match returns 404.
 
 For a local in-cluster Worker this reads at most one Pod and checks the
 Worker owner UID and Controller scope. Only the `worker` container contributes

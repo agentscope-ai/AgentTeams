@@ -127,7 +127,7 @@ func (h *monitoringHandler) snapshot(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
-	rows, err := h.selectTargets(ctx, strings.TrimSpace(r.URL.Query().Get("worker")))
+	rows, err := h.targets(ctx)
 	if err != nil {
 		httputil.WriteError(w, 502, "Unable to list monitoring resources")
 		return
@@ -144,6 +144,33 @@ func (h *monitoringHandler) snapshot(w http.ResponseWriter, r *http.Request) {
 	page = min(page, pages)
 	start := (page - 1) * limit
 	filtered = filtered[start:min(start+limit, total)]
+	h.sample(ctx, filtered)
+	httputil.WriteJSON(w, 200, map[string]any{"mode": h.deps.KubeMode, "sampledAt": time.Now().UTC(), "items": filtered, "total": total, "page": page, "limit": limit, "totalPages": pages})
+}
+
+func (h *monitoringHandler) workerDetail(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	name := strings.TrimSpace(r.PathValue("name"))
+	if name == "" {
+		httputil.WriteError(w, 400, "Worker name required")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	defer cancel()
+	rows, err := h.selectTargets(ctx, name)
+	if err != nil {
+		httputil.WriteError(w, 502, "Unable to resolve Worker")
+		return
+	}
+	if len(rows) != 1 {
+		httputil.WriteError(w, 404, "No unique Worker found")
+		return
+	}
+	h.sample(ctx, rows)
+	httputil.WriteJSON(w, 200, rows[0])
+}
+
+func (h *monitoringHandler) sample(ctx context.Context, filtered []monitoringTarget) {
 	// Bound daemon work per request and only sample the requested page.
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, 6)
@@ -177,7 +204,6 @@ func (h *monitoringHandler) snapshot(w http.ResponseWriter, r *http.Request) {
 		}(i)
 	}
 	wg.Wait()
-	httputil.WriteJSON(w, 200, map[string]any{"mode": h.deps.KubeMode, "sampledAt": time.Now().UTC(), "items": filtered, "total": total, "page": page, "limit": limit, "totalPages": pages})
 }
 
 var monitoringBearer = regexp.MustCompile(`(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+`)

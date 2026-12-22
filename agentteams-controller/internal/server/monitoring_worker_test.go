@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
@@ -53,6 +54,9 @@ func TestMonitoringWorkerExit(t *testing.T) {
 		{"forbidden", "dev", "error", 1},
 		{"foreign pod", "dev", "missing", 1},
 		{"sandbox", "dev", "unsupported", 0},
+		{"cluster sandbox", "dev", "unsupported", 0},
+		{"observed sandbox", "dev", "unsupported", 0},
+		{"observed pod", "dev", "OOMKilled", 1},
 		{"waiting", "dev", "OOMKilled", 1},
 		{"missing pod", "dev", "missing", 1},
 		{"old owner", "dev", "missing", 1},
@@ -86,6 +90,12 @@ func TestMonitoringWorkerExit(t *testing.T) {
 				exit.FinishedAt = metav1.Time{}
 			case "foreign pod":
 				pod.Labels = nil
+			case "observed sandbox":
+				w.Status.BackendRuntime = "sandbox"
+				w.Spec.BackendRuntime = ptr.To("pod")
+			case "observed pod":
+				w.Status.BackendRuntime = "pod"
+				w.Spec.BackendRuntime = ptr.To("sandbox")
 			case "sandbox":
 				w.Spec.BackendRuntime = ptr.To(v1beta1.BackendRuntimeSandbox)
 			case "waiting":
@@ -107,44 +117,50 @@ func TestMonitoringWorkerExit(t *testing.T) {
 			reader := &podReads{Reader: c, denied: test.name == "forbidden"}
 			h := newMonitoringHandler(ServerDeps{Client: c, APIReader: reader, Namespace: "default", ControllerName: "local", KubeMode: "incluster", ContainerPrefix: "custom-"})
 			rec := httptest.NewRecorder()
-			h.snapshot(rec, httptest.NewRequest("GET", "/api/v1/monitoring?limit=1&worker="+url.QueryEscape(test.query), nil))
-			var got struct {
-				Total int
-				Items []struct {
-					Name, MatchedWorker, Availability string
-					Metrics                           *struct {
-						State                                   string
-						MemoryLimitBytes                        int64
-						RestartCount                            int
-						CPUPercent, MemoryUsageBytes, SampledAt any
-						LastExit                                *struct {
-							Reason, FinishedAt string
-							ExitCode           int
-							MemoryLimitBytes   *int64
-						}
+			if test.name == "cluster sandbox" {
+				h.deps.DefaultBackendRuntime = "sandbox"
+			}
+			if test.want == "list" {
+				h.snapshot(rec, httptest.NewRequest("GET", "/api/v1/monitoring?limit=1", nil))
+				var list struct {
+					Total int
+					Items []monitoringTarget
+				}
+				if json.Unmarshal(rec.Body.Bytes(), &list) != nil || list.Total != 4 || len(list.Items) != 1 || list.Items[0].Availability != "unsupported" || reader.count != 0 {
+					t.Fatal(rec.Body.String())
+				}
+				return
+			}
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /api/v1/monitoring/worker/{name}", h.workerDetail)
+			mux.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/monitoring/worker/"+url.PathEscape(test.query), nil))
+			body := rec.Body.String()
+			if strings.Contains(body, "private details") || reader.count != test.reads || rec.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("pod reads=%d body=%s", reader.count, body)
+			}
+			if test.want == "none" {
+				if rec.Code != 404 {
+					t.Fatal(body)
+				}
+				return
+			}
+			var item struct {
+				Name, MatchedWorker, Availability string
+				Metrics                           *struct {
+					State                                   string
+					MemoryLimitBytes                        int64
+					RestartCount                            int
+					CPUPercent, MemoryUsageBytes, SampledAt any
+					LastExit                                *struct {
+						Reason, FinishedAt string
+						ExitCode           int
+						MemoryLimitBytes   *int64
 					}
 				}
 			}
-			body := rec.Body.String()
-			if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &got) != nil || strings.Contains(body, "private details") || reader.count != test.reads {
-				t.Fatalf("pod reads=%d body=%s", reader.count, body)
-			}
-			if test.want == "list" {
-				if got.Total != 4 || got.Items[0].Availability != "unsupported" {
-					t.Fatal(body)
-				}
-				return
-			}
-			if test.want == "none" {
-				if got.Total != 0 || len(got.Items) != 0 {
-					t.Fatal(body)
-				}
-				return
-			}
-			if got.Total != 1 || len(got.Items) != 1 || got.Items[0].Name != "dev" || got.Items[0].MatchedWorker != test.query {
+			if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &item) != nil || item.Name != "dev" || item.MatchedWorker != test.query {
 				t.Fatal(body)
 			}
-			item := got.Items[0]
 			if test.want == "error" || test.want == "missing" || test.want == "unsupported" {
 				if item.Availability != test.want || item.Metrics != nil {
 					t.Fatal(body)

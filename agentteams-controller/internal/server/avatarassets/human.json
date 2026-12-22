@@ -1,0 +1,500 @@
+{
+  "series": [
+    {
+      "id": "local-dragon-ball",
+      "label": "龙珠"
+    },
+    {
+      "id": "local-slam-dunk",
+      "label": "灌篮高手"
+    },
+    {
+      "id": "local-naruto",
+      "label": "火影忍者"
+    },
+    {
+      "id": "local-lets-and-go",
+      "label": "四驱兄弟"
+    },
+    {
+      "id": "open-peeps",
+      "label": "手绘人物"
+    },
+    {
+      "id": "shapes",
+      "label": "几何图形"
+    }
+  ],
+  "presets": [
+    {
+      "id": "local-dragon-ball-1",
+      "series": "local-dragon-ball",
+      "label": "孙悟空"
+    },
+    {
+      "id": "local-dragon-ball-2",
+      "series": "local-dragon-ball",
+      "label": "贝吉塔"
+    },
+    {
+      "id": "local-dragon-ball-3",
+      "series": "local-dragon-ball",
+      "label": "孙悟饭"
+    },
+    {
+      "id": "local-dragon-ball-4",
+      "series": "local-dragon-ball",
+      "label": "比克"
+    },
+    {
+      "id": "local-dragon-ball-5",
+      "series": "local-dragon-ball",
+      "label": "布尔玛"
+    },
+    {
+      "id": "local-dragon-ball-6",
+      "series": "local-dragon-ball",
+      "label": "克林"
+    },
+    {
+      "id": "local-dragon-ball-7",
+      "series": "local-dragon-ball",
+      "label": "特兰克斯"
+    },
+    {
+      "id": "local-dragon-ball-8",
+      "series": "local-dragon-ball",
+      "label": "龟仙人"
+    },
+    {
+      "id": "local-dragon-ball-9",
+      "series": "local-dragon-ball",
+      "label": "琪琪"
+    },
+    {
+      "id": "local-dragon-ball-10",
+      "series": "local-dragon-ball",
+      "label": "人造人18号"
+    },
+    {
+      "id": "local-dragon-ball-11",
+      "series": "local-dragon-ball",
+      "label": "天津饭"
+    },
+    {
+      "id": "local-dragon-ball-12",
+      "series": "local-dragon-ball",
+      "label": "雅木茶"
+    },
+    {
+      "id": "local-dragon-ball-13",
+      "series": "local-dragon-ball",
+      "label": "弗利萨"
+    },
+    {
+      "id": "local-dragon-ball-14",
+      "series": "local-dragon-ball",
+      "label": "沙鲁"
+    },
+    {
+      "id": "local-dragon-ball-15",
+      "series": "local-dragon-ball",
+      "label": "魔人布欧"
+    },
+    {
+      "id": "local-dragon-ball-16",
+      "series": "local-dragon-ball",
+      "label": "布罗利"
+    },
+    {
+      "id": "local-slam-dunk-1",
+      "series": "local-slam-dunk",
+      "label": "樱木花道"
+    },
+    {
+      "id": "local-slam-dunk-2",
+      "series": "local-slam-dunk",
+      "label": "流川枫"
+    },
+    {
+      "id": "local-slam-dunk-3",
+      "series": "local-slam-dunk",
+      "label": "赤木刚宪"
+    },
+    {
+      "id": "local-slam-dunk-4",
+      "series": "local-slam-dunk",
+      "label": "三井寿"
+    },
+    {
+      "id": "local-slam-dunk-5",
+      "series": "local-slam-dunk",
+      "label": "宫城良田"
+    },
+    {
+      "id": "local-slam-dunk-6",
+      "series": "local-slam-dunk",
+      "label": "木暮公延"
+    },
+    {
+      "id": "local-slam-dunk-7",
+      "series": "local-slam-dunk",
+      "label": "赤木晴子"
+    },
+    {
+      "id": "local-slam-dunk-8",
+      "series": "local-slam-dunk",
+      "label": "彩子"
+    },
+    {
+      "id": "local-slam-dunk-9",
+      "series": "local-slam-dunk",
+      "label": "安西教练"
+    },
+    {
+      "id": "local-slam-dunk-10",
+      "series": "local-slam-dunk",
+      "label": "仙道彰"
+    },
+    {
+      "id": "local-slam-dunk-11",
+      "series": "local-slam-dunk",
+      "label": "鱼住纯"
+    },
+    {
+      "id": "local-slam-dunk-12",
+      "series": "local-slam-dunk",
+      "label": "藤真健司"
+    },
+    {
+      "id": "local-slam-dunk-13",
+      "series": "local-slam-dunk",
+      "label": "花形透"
+    },
+    {
+      "id": "local-slam-dunk-14",
+      "series": "local-slam-dunk",
+      "label": "牧绅一"
+    },
+    {
+      "id": "local-slam-dunk-15",
+      "series": "local-slam-dunk",
+      "label": "神宗一郎"
+    },
+    {
+      "id": "local-slam-dunk-16",
+      "series": "local-slam-dunk",
+      "label": "泽北荣治"
+    },
+    {
+      "id": "local-naruto-1",
+      "series": "local-naruto",
+      "label": "漩涡鸣人"
+    },
+    {
+      "id": "local-naruto-2",
+      "series": "local-naruto",
+      "label": "宇智波佐助"
+    },
+    {
+      "id": "local-naruto-3",
+      "series": "local-naruto",
+      "label": "春野樱"
+    },
+    {
+      "id": "local-naruto-4",
+      "series": "local-naruto",
+      "label": "旗木卡卡西"
+    },
+    {
+      "id": "local-naruto-5",
+      "series": "local-naruto",
+      "label": "日向雏田"
+    },
+    {
+      "id": "local-naruto-6",
+      "series": "local-naruto",
+      "label": "奈良鹿丸"
+    },
+    {
+      "id": "local-naruto-7",
+      "series": "local-naruto",
+      "label": "李洛克"
+    },
+    {
+      "id": "local-naruto-8",
+      "series": "local-naruto",
+      "label": "我爱罗"
+    },
+    {
+      "id": "local-naruto-9",
+      "series": "local-naruto",
+      "label": "日向宁次"
+    },
+    {
+      "id": "local-naruto-10",
+      "series": "local-naruto",
+      "label": "纲手"
+    },
+    {
+      "id": "local-naruto-11",
+      "series": "local-naruto",
+      "label": "自来也"
+    },
+    {
+      "id": "local-naruto-12",
+      "series": "local-naruto",
+      "label": "大蛇丸"
+    },
+    {
+      "id": "local-naruto-13",
+      "series": "local-naruto",
+      "label": "宇智波鼬"
+    },
+    {
+      "id": "local-naruto-14",
+      "series": "local-naruto",
+      "label": "波风水门"
+    },
+    {
+      "id": "local-naruto-15",
+      "series": "local-naruto",
+      "label": "宇智波带土"
+    },
+    {
+      "id": "local-naruto-16",
+      "series": "local-naruto",
+      "label": "宇智波斑"
+    },
+    {
+      "id": "local-lets-and-go-1",
+      "series": "local-lets-and-go",
+      "label": "星马烈"
+    },
+    {
+      "id": "local-lets-and-go-2",
+      "series": "local-lets-and-go",
+      "label": "星马豪"
+    },
+    {
+      "id": "local-lets-and-go-3",
+      "series": "local-lets-and-go",
+      "label": "三国藤吉"
+    },
+    {
+      "id": "local-lets-and-go-4",
+      "series": "local-lets-and-go",
+      "label": "鹰羽龙"
+    },
+    {
+      "id": "local-lets-and-go-5",
+      "series": "local-lets-and-go",
+      "label": "J"
+    },
+    {
+      "id": "local-lets-and-go-6",
+      "series": "local-lets-and-go",
+      "label": "黑泽太"
+    },
+    {
+      "id": "local-lets-and-go-7",
+      "series": "local-lets-and-go",
+      "label": "冲田海"
+    },
+    {
+      "id": "local-lets-and-go-8",
+      "series": "local-lets-and-go",
+      "label": "近藤源"
+    },
+    {
+      "id": "local-lets-and-go-9",
+      "series": "local-lets-and-go",
+      "label": "土屋博士"
+    },
+    {
+      "id": "local-lets-and-go-10",
+      "series": "local-lets-and-go",
+      "label": "大神博士"
+    },
+    {
+      "id": "local-lets-and-go-11",
+      "series": "local-lets-and-go",
+      "label": "佐上纯"
+    },
+    {
+      "id": "local-lets-and-go-12",
+      "series": "local-lets-and-go",
+      "label": "鹰羽二郎丸"
+    },
+    {
+      "id": "local-lets-and-go-13",
+      "series": "local-lets-and-go",
+      "label": "布雷特"
+    },
+    {
+      "id": "local-lets-and-go-14",
+      "series": "local-lets-and-go",
+      "label": "米海尔"
+    },
+    {
+      "id": "local-lets-and-go-15",
+      "series": "local-lets-and-go",
+      "label": "卡罗"
+    },
+    {
+      "id": "local-lets-and-go-16",
+      "series": "local-lets-and-go",
+      "label": "四驱斗士"
+    },
+    {
+      "id": "open-peeps-1",
+      "series": "open-peeps",
+      "label": "手绘人物 1"
+    },
+    {
+      "id": "open-peeps-2",
+      "series": "open-peeps",
+      "label": "手绘人物 2"
+    },
+    {
+      "id": "open-peeps-3",
+      "series": "open-peeps",
+      "label": "手绘人物 3"
+    },
+    {
+      "id": "open-peeps-4",
+      "series": "open-peeps",
+      "label": "手绘人物 4"
+    },
+    {
+      "id": "open-peeps-5",
+      "series": "open-peeps",
+      "label": "手绘人物 5"
+    },
+    {
+      "id": "open-peeps-6",
+      "series": "open-peeps",
+      "label": "手绘人物 6"
+    },
+    {
+      "id": "open-peeps-7",
+      "series": "open-peeps",
+      "label": "手绘人物 7"
+    },
+    {
+      "id": "open-peeps-8",
+      "series": "open-peeps",
+      "label": "手绘人物 8"
+    },
+    {
+      "id": "open-peeps-9",
+      "series": "open-peeps",
+      "label": "手绘人物 9"
+    },
+    {
+      "id": "open-peeps-10",
+      "series": "open-peeps",
+      "label": "手绘人物 10"
+    },
+    {
+      "id": "open-peeps-11",
+      "series": "open-peeps",
+      "label": "手绘人物 11"
+    },
+    {
+      "id": "open-peeps-12",
+      "series": "open-peeps",
+      "label": "手绘人物 12"
+    },
+    {
+      "id": "open-peeps-13",
+      "series": "open-peeps",
+      "label": "手绘人物 13"
+    },
+    {
+      "id": "open-peeps-14",
+      "series": "open-peeps",
+      "label": "手绘人物 14"
+    },
+    {
+      "id": "open-peeps-15",
+      "series": "open-peeps",
+      "label": "手绘人物 15"
+    },
+    {
+      "id": "open-peeps-16",
+      "series": "open-peeps",
+      "label": "手绘人物 16"
+    },
+    {
+      "id": "open-peeps-17",
+      "series": "open-peeps",
+      "label": "手绘人物 17"
+    },
+    {
+      "id": "open-peeps-18",
+      "series": "open-peeps",
+      "label": "手绘人物 18"
+    },
+    {
+      "id": "open-peeps-19",
+      "series": "open-peeps",
+      "label": "手绘人物 19"
+    },
+    {
+      "id": "open-peeps-20",
+      "series": "open-peeps",
+      "label": "手绘人物 20"
+    },
+    {
+      "id": "open-peeps-21",
+      "series": "open-peeps",
+      "label": "手绘人物 21"
+    },
+    {
+      "id": "open-peeps-22",
+      "series": "open-peeps",
+      "label": "手绘人物 22"
+    },
+    {
+      "id": "open-peeps-23",
+      "series": "open-peeps",
+      "label": "手绘人物 23"
+    },
+    {
+      "id": "open-peeps-24",
+      "series": "open-peeps",
+      "label": "手绘人物 24"
+    },
+    {
+      "id": "shapes-1",
+      "series": "shapes",
+      "label": "几何图形 1"
+    },
+    {
+      "id": "shapes-2",
+      "series": "shapes",
+      "label": "几何图形 2"
+    },
+    {
+      "id": "shapes-3",
+      "series": "shapes",
+      "label": "几何图形 3"
+    },
+    {
+      "id": "shapes-4",
+      "series": "shapes",
+      "label": "几何图形 4"
+    },
+    {
+      "id": "shapes-5",
+      "series": "shapes",
+      "label": "几何图形 5"
+    },
+    {
+      "id": "shapes-6",
+      "series": "shapes",
+      "label": "几何图形 6"
+    }
+  ]
+}

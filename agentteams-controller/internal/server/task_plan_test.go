@@ -309,6 +309,11 @@ func TestTaskPlanRecoversQueueAdmissionBeforeActivation(t *testing.T) {
 
 func submitPlannedCandidate(t *testing.T, h *ProjectHandler, store *ossfake.Memory, id, worker, content string, resultStatuses ...string) string {
 	t.Helper()
+	return submitPlannedWithDelivery(t, h, store, id, worker, content, true, resultStatuses...)
+}
+
+func submitPlannedWithDelivery(t *testing.T, h *ProjectHandler, store *ossfake.Memory, id, worker, content string, deliver bool, resultStatuses ...string) string {
+	t.Helper()
 	key := "teams/alpha/shared/tasks/" + id + "/meta.json"
 	child, err := h.coordination.read(t.Context(), key)
 	if err != nil {
@@ -358,6 +363,9 @@ func submitPlannedCandidate(t *testing.T, h *ProjectHandler, store *ossfake.Memo
 	}
 	if result.Task.Status == "completed" && result.Assignments == nil {
 		t.Fatal("a handoff requires a receipt list even while synchronization is pending")
+	}
+	if deliver && result.Task.Handoff != nil && result.Task.Handoff.AwaitingReply {
+		acknowledgePlannedReply(t, h, store, id, caller)
 	}
 	return result.Task.SubmissionID
 }
@@ -891,4 +899,39 @@ func TestOverviewRecoveryRunsOncePerMainTask(t *testing.T) {
 	if err != nil || len(entries) != 3 {
 		t.Fatalf("expected one assignment per node, got %d: %v", len(entries), err)
 	}
+}
+
+func acknowledgePlannedReply(t *testing.T, h *ProjectHandler, store *ossfake.Memory, id string, caller *authpkg.CallerIdentity) {
+	t.Helper()
+	key := "teams/alpha/shared/tasks/" + id + "/meta.json"
+	update := func(action string, cp *taskCheckpoint) *taskCheckpoint {
+		raw, err := store.GetObject(t.Context(), key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, _ := json.Marshal(map[string]any{"action": action, "process_id": "process-1", "instance_id": "instance-1", "checkpoint": cp})
+		r := httptest.NewRequest(http.MethodPost, "/execution", strings.NewReader(string(data)))
+		r.SetPathValue("id", id)
+		r.Header.Set("If-Match", contentETag(raw))
+		w := httptest.NewRecorder()
+		h.recovery.UpdateExecution(w, withCaller(r, caller))
+		if w.Code != 200 {
+			t.Fatalf("%s: %d %s", action, w.Code, w.Body.String())
+		}
+		var result struct {
+			Execution taskExecution `json:"execution"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		return result.Execution.Checkpoint
+	}
+	cp := update("claim", nil)
+	if cp == nil || cp.Delivery != "pending" {
+		t.Fatal("missing saved reply")
+	}
+	cp.Version++
+	cp.Delivery = "delivered"
+	cp.ReplyEvent = "$reply-" + id
+	update("checkpoint", cp)
 }

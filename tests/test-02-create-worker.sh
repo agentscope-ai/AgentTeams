@@ -154,17 +154,14 @@ assert_eq "Ready" "${ALICE_PHASE}" "Worker Alice reports runtime readiness"
 
 # Check MinIO files
 minio_setup
-minio_wait_for_file "agents/alice/SOUL.md" 60
-ALICE_SOUL_EXISTS=$?
-assert_eq "0" "${ALICE_SOUL_EXISTS}" "Worker Alice SOUL.md exists in MinIO"
-
-# Runtime readiness can precede the Manager's separate role update. Wait for
-# the requested content, rather than asserting against the bootstrap SOUL.
+# Verify the prompt that the selected runtime actually consumes.
+STORAGE_PREFIX="${STORAGE_PREFIX:-${TEST_STORAGE_PREFIX:-agentteams/agentteams-storage}}"
 for _ in $(seq 1 60); do
-    ALICE_SOUL=$(minio_read_file "agents/alice/SOUL.md" 2>/dev/null || true)
+    ALICE_SOUL=$(read_worker_runtime_file "alice" "SOUL.md")
     echo "${ALICE_SOUL}" | grep -qi "frontend" && break
     sleep 1
 done
+assert_not_empty "${ALICE_SOUL}" "Worker Alice SOUL.md exists in the runtime workspace"
 assert_contains_i "${ALICE_SOUL}" "frontend" "Alice's SOUL.md mentions frontend"
 
 ALICE_WORKER_JSON=$(exec_in_agent agt get workers alice -o json 2>/dev/null || echo "{}")

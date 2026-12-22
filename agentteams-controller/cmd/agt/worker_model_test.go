@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -122,7 +124,7 @@ func TestGatewayWorkerModelVerifyWaitsForOwnReport(t *testing.T) {
 }
 
 func TestManagerModelSwitchPreflight(t *testing.T) {
-	for _, mode := range []string{"bind", "update", "apply"} {
+	for _, mode := range []string{"bind", "update", "apply", "zip"} {
 		for _, ok := range []bool{false, true} {
 			t.Run(fmt.Sprint(mode, ok), func(t *testing.T) {
 				var checked, written bool
@@ -134,6 +136,11 @@ func TestManagerModelSwitchPreflight(t *testing.T) {
 					switch {
 					case r.Method == "GET" && r.URL.Path == "/api/v1/workers/alpha":
 						fmt.Fprint(w, `{"name":"alpha","model":"old","modelProvider":"before"}`)
+					case r.URL.Path == "/api/v1/packages":
+						if !ok || !checked {
+							t.Error("package uploaded before successful verification")
+						}
+						fmt.Fprint(w, `{"packageUri":"oss://test"}`)
 					case r.URL.Path == "/api/v1/gateway/ai-routes":
 						fmt.Fprint(w, `{"routes":[{"name":"new","upstreams":[{"provider":"remote"}]}]}`)
 					case b["action"] == "list":
@@ -161,6 +168,12 @@ func TestManagerModelSwitchPreflight(t *testing.T) {
 					cmd := updateWorkerCmd()
 					cmd.SetArgs([]string{"--name", "alpha", "--model", "new"})
 					err = cmd.Execute()
+				case "zip":
+					path := filepath.Join(t.TempDir(), "worker.zip")
+					if err := os.WriteFile(path, buildZip(t, map[string]string{"manifest.json": `{"worker":{"model":"new"}}`}), 0600); err != nil {
+						t.Fatal(err)
+					}
+					err = applyWorkerZip("alpha", path, "")
 				case "apply":
 					err = applyOneResource(NewAPIClient(), yamlResource{Kind: "Worker", Metadata: yamlMetadata{Name: "alpha"}, Spec: map[string]any{"model": "new"}})
 				case "bind":

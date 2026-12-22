@@ -201,7 +201,7 @@ func applyWorkerSubCmd() *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&name, "name", "", "Worker name (required)")
-	cmd.Flags().StringVar(&model, "model", "", "LLM model ID (default: $AGENTTEAMS_DEFAULT_MODEL, else qwen3.8-flash)")
+	cmd.Flags().StringVar(&model, "model", "", "LLM model ID (defaults on creation, preserved on update)")
 	cmd.Flags().StringVar(&zipFile, "zip", "", "Local ZIP package (manifest.json)")
 	cmd.Flags().StringVar(&runtime, "runtime", "", "Agent runtime (qwenpaw|codex|claudecode|hermes|deepseek-harness|openhuman|copaw|openclaw); OpenClaw is legacy and not recommended")
 	cmd.Flags().StringVar(&image, "image", "", "Container image override")
@@ -226,15 +226,30 @@ func applyWorkerZip(name, zipPath, runtimeOverride string) error {
 	}
 
 	model, manifestRuntime := extractWorkerFieldsFromZip(zipData)
-	if model == "" {
-		model = defaultWorkerModel()
-	}
+
 	runtime := runtimeOverride
 	if runtime == "" {
 		runtime = manifestRuntime
 	}
 
 	client := NewAPIClient()
+
+	// Upsert Worker
+	exists, err := client.ResourceExists("/api/v1/workers/" + name)
+	if err != nil {
+		return fmt.Errorf("check worker/%s: %w", name, err)
+	}
+
+	updateBody := map[string]any{}
+	if exists {
+		setIfNotEmpty(updateBody, "model", model)
+		setIfNotEmpty(updateBody, "runtime", runtime)
+		if err := client.preflightWorkerSwitch(name, updateBody, "modelProvider"); err != nil {
+			return err
+		}
+	} else if model == "" {
+		model = defaultWorkerModel()
+	}
 
 	// Upload ZIP → POST /api/v1/packages
 	var pkgResp struct {
@@ -245,22 +260,9 @@ func applyWorkerZip(name, zipPath, runtimeOverride string) error {
 		return fmt.Errorf("upload package: %w", err)
 	}
 
-	// Upsert Worker
-	exists, err := client.ResourceExists("/api/v1/workers/" + name)
-	if err != nil {
-		return fmt.Errorf("check worker/%s: %w", name, err)
-	}
-
 	var resp map[string]interface{}
 	if exists {
-		updateBody := map[string]interface{}{
-			"model":   model,
-			"package": pkgResp.PackageUri,
-		}
-		setIfNotEmpty(updateBody, "runtime", runtime)
-		if err := client.preflightWorkerSwitch(name, updateBody, "modelProvider"); err != nil {
-			return err
-		}
+		updateBody["package"] = pkgResp.PackageUri
 		if err := client.DoJSON("PUT", "/api/v1/workers/"+name, updateBody, &resp); err != nil {
 			return fmt.Errorf("update worker/%s: %w", name, err)
 		}
@@ -285,9 +287,6 @@ func applyWorkerZip(name, zipPath, runtimeOverride string) error {
 func applyWorkerParams(name, model, runtime, image, identity, soul, soulFile,
 	skills, packageURI, expose string) error {
 
-	if model == "" {
-		model = defaultWorkerModel()
-	}
 	if soulFile != "" {
 		data, err := os.ReadFile(soulFile)
 		if err != nil {
@@ -318,9 +317,11 @@ func applyWorkerParams(name, model, runtime, image, identity, soul, soulFile,
 		return fmt.Errorf("check worker/%s: %w", name, err)
 	}
 
-	req := map[string]interface{}{
-		"model": model,
+	if !exists && model == "" {
+		model = defaultWorkerModel()
 	}
+	req := map[string]interface{}{}
+	setIfNotEmpty(req, "model", model)
 	setIfNotEmpty(req, "runtime", runtime)
 	setIfNotEmpty(req, "image", image)
 	setIfNotEmpty(req, "identity", identity)

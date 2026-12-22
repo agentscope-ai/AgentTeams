@@ -6,7 +6,7 @@
 #   2. Verify AGENTS.md: builtin markers, coordination context block, user content
 #   3. Verify builtin skills pushed to MinIO
 #   4. Verify openclaw.json, SOUL.md in MinIO
-#   5. Update worker (re-import with different model)
+#   5. Update worker (re-import with new package content)
 #   6. Verify config updated, memory preserved, skills merged
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -263,7 +263,7 @@ exec_in_manager bash -c "
     mc cp /root/agentteams-fs/agents/${TEST_WORKER}/MEMORY.md ${STORAGE_PREFIX}/agents/${TEST_WORKER}/MEMORY.md 2>/dev/null
 " 2>/dev/null
 
-# Re-import with updated SOUL.md and different model to trigger spec change
+# Re-import with updated package content. Omit the model to preserve the current binding.
 exec_in_manager bash -c "
     cat > ${WORK_DIR}/package/config/SOUL.md <<SOUL
 # ${TEST_WORKER} - UPDATED Config Test Worker
@@ -284,12 +284,12 @@ SOUL
   \"type\": \"worker\",
   \"version\": 1,
   \"worker\": {
-    \"suggested_name\": \"${TEST_WORKER}\",
-    \"model\": \"claude-sonnet-4-6\"
+    \"suggested_name\": \"${TEST_WORKER}\"
   }
 }
 MANIFEST
 
+    echo 'Updated skill revision two' >> ${WORK_DIR}/package/skills/my-custom-skill/SKILL.md
     cd ${WORK_DIR}/package && zip -q -r ${WORK_DIR}/${TEST_WORKER}.zip .
 " 2>/dev/null
 
@@ -314,20 +314,17 @@ EOF
     log_info "---- REIMPORT_OUTPUT end ----"
 fi
 
-# Wait for controller to reconcile the update. The durable signal is the Worker
-# API reflecting the new spec; log text can change across controller versions.
-log_info "Waiting for controller to reconcile update..."
-if wait_worker_model "${TEST_WORKER}" "claude-sonnet-4-6" 120; then
-    log_pass "Controller reconciled update"
+# Check applied content, not merely a successful CLI response.
+if wait_worker_runtime_file_contains "${TEST_WORKER}" "skills/my-custom-skill/SKILL.md" "Updated skill revision two" 180; then
+    log_pass "Worker consumed the updated package"
 else
-    log_fail "Controller did not reconcile update within 120s"
-    exec_in_agent agt get workers "${TEST_WORKER}" -o json 2>/dev/null | jq -r '.model, .phase, .message' | head -5
+    log_fail "Worker did not consume the updated package"
 fi
-
-# Verify SOUL.md updated
-SOUL_AFTER=$(exec_in_manager mc cat "${STORAGE_PREFIX}/agents/${TEST_WORKER}/SOUL.md" 2>/dev/null || echo "")
-#assert_contains "${SOUL_AFTER}" "UPDATED Config Test Worker" "SOUL.md updated after re-import"
-#TODO(jingze):fix this flaky test bug, this fails occasionally
+if wait_worker_model "${TEST_WORKER}" "qwen3.5-plus" 30; then
+    log_pass "Package-only reimport preserved the selected model"
+else
+    log_fail "Package-only reimport changed the selected model"
+fi
 
 # Verify memory preserved
 MEMORY_EXISTS=$(exec_in_manager bash -c "mc ls '${STORAGE_PREFIX}/agents/${TEST_WORKER}/memory/2026-03-26.md' >/dev/null 2>&1 && echo yes || echo no")

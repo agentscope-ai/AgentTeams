@@ -140,6 +140,27 @@ func (l *ManagerConfigStore) PutManagerRuntimeConfig(ctx context.Context, doc me
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	key := memberRuntimeConfigObjectKey(l.ManagerName)
+	if err := l.PreserveChannelPolicy(ctx, &doc); err != nil {
+		return err
+	}
+	if err := preserveRuntimeConfigGeneration(ctx, l.OSS, key, &doc); err != nil {
+		return err
+	}
+	payload, err := yaml.Marshal(doc)
+	if err != nil {
+		return err
+	}
+	return l.OSS.PutObject(ctx, key, payload)
+}
+
+// PreserveChannelPolicy copies the Controller-managed communication policy of
+// the stored Manager runtime document onto doc, falling back to the legacy
+// openclaw.json group allowlist for an install that has not migrated yet.
+// Membership updates (UpdateManagerGroupAllowFrom) write the stored policy, so
+// every reconcile-originated document must carry it before its Matrix
+// transport block is projected from that policy.
+func (l *ManagerConfigStore) PreserveChannelPolicy(ctx context.Context, doc *memberRuntimeConfigDocument) error {
+	key := memberRuntimeConfigObjectKey(l.ManagerName)
 	data, err := l.OSS.GetObject(ctx, key)
 	if err == nil {
 		var previous memberRuntimeConfigDocument
@@ -161,14 +182,7 @@ func (l *ManagerConfigStore) PutManagerRuntimeConfig(ctx context.Context, doc me
 	if doc.Desired.ChannelPolicy == nil {
 		doc.Desired.ChannelPolicy = &v1beta1.ChannelPolicySpec{}
 	}
-	if err := preserveRuntimeConfigGeneration(ctx, l.OSS, key, &doc); err != nil {
-		return err
-	}
-	payload, err := yaml.Marshal(doc)
-	if err != nil {
-		return err
-	}
-	return l.OSS.PutObject(ctx, key, payload)
+	return nil
 }
 
 func (l *ManagerConfigStore) updateManagerRuntimeAllowFrom(ctx context.Context, matrixID string, add, human bool) (bool, error) {

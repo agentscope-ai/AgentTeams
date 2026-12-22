@@ -126,6 +126,17 @@ func (d *Deployer) deployManagerRuntimeConfig(ctx context.Context, req ManagerDe
 	if store == nil {
 		store = NewManagerConfigStore(ManagerConfigStoreConfig{OSS: d.oss})
 	}
+	// The Manager runtime document carries the same Matrix transport block as
+	// Worker documents: the Harness resolves its homeserver and channel policy
+	// from matrix.transport, and its access token from the credential binding
+	// above. Project the transport after the stored membership policy is
+	// preserved, because the transport allowlists are derived from that policy.
+	if err := store.PreserveChannelPolicy(ctx, &doc); err != nil {
+		return err
+	}
+	if err := d.projectRuntimeMatrixTransport(ctx, "manager", &doc, nil); err != nil {
+		return err
+	}
 	return store.PutManagerRuntimeConfig(ctx, doc)
 }
 

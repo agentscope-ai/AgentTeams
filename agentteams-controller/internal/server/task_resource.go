@@ -14,6 +14,7 @@ import (
 // taskResource is the public task view. Storage records and notification routes
 // stay behind the API; callers use task/submission identities rather than keys.
 type taskResource struct {
+	ExecutionGeneration    uint64                            `json:"executionGeneration,omitempty"`
 	HumanApproval          string                            `json:"humanApproval,omitempty"`
 	Cancellation           *mainTaskCancellation             `json:"cancellation,omitempty"`
 	CancellationProjection string                            `json:"cancellationProjection,omitempty"`
@@ -121,6 +122,15 @@ func (h *ProjectHandler) GetTaskResource(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	resource := publicTaskResource(id, team, record)
+	if resource.Kind == "execution" && resource.Status == "in_progress" {
+		var execution struct {
+			Generation uint64 `json:"generation"`
+		}
+		raw, _ := json.Marshal(record["execution"])
+		if json.Unmarshal(raw, &execution) == nil {
+			resource.ExecutionGeneration = execution.Generation
+		}
+	}
 	version := contentETag(body)
 	if notice, ok := resource.Notifications["submitted"]; ok && resource.Status == "submitted" && notice.Status == "queued" && isSafeTaskID(notice.EventID) {
 		data, err := h.oss.GetObject(r.Context(), coordinationDone+notice.EventID+".json")

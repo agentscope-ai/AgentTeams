@@ -1,0 +1,168 @@
+{
+  "series": [
+    {
+      "id": "animal",
+      "label": "卡通动物"
+    },
+    {
+      "id": "pixelbot",
+      "label": "像素机器人"
+    },
+    {
+      "id": "model-girl",
+      "label": "模型娘"
+    }
+  ],
+  "presets": [
+    {
+      "id": "animal-1",
+      "series": "animal",
+      "label": "狐狸"
+    },
+    {
+      "id": "animal-2",
+      "series": "animal",
+      "label": "熊猫"
+    },
+    {
+      "id": "animal-3",
+      "series": "animal",
+      "label": "小猫"
+    },
+    {
+      "id": "animal-4",
+      "series": "animal",
+      "label": "兔子"
+    },
+    {
+      "id": "animal-5",
+      "series": "animal",
+      "label": "水豚"
+    },
+    {
+      "id": "animal-6",
+      "series": "animal",
+      "label": "浣熊"
+    },
+    {
+      "id": "animal-7",
+      "series": "animal",
+      "label": "猫头鹰"
+    },
+    {
+      "id": "animal-8",
+      "series": "animal",
+      "label": "柴犬"
+    },
+    {
+      "id": "animal-9",
+      "series": "animal",
+      "label": "企鹅"
+    },
+    {
+      "id": "animal-10",
+      "series": "animal",
+      "label": "海獭"
+    },
+    {
+      "id": "animal-11",
+      "series": "animal",
+      "label": "小象"
+    },
+    {
+      "id": "animal-12",
+      "series": "animal",
+      "label": "小鹿"
+    },
+    {
+      "id": "animal-13",
+      "series": "animal",
+      "label": "刺猬"
+    },
+    {
+      "id": "animal-14",
+      "series": "animal",
+      "label": "考拉"
+    },
+    {
+      "id": "animal-15",
+      "series": "animal",
+      "label": "小狮子"
+    },
+    {
+      "id": "animal-16",
+      "series": "animal",
+      "label": "青蛙"
+    },
+    {
+      "id": "pixelbot-1",
+      "series": "pixelbot",
+      "label": "像素机器人 1"
+    },
+    {
+      "id": "pixelbot-2",
+      "series": "pixelbot",
+      "label": "像素机器人 2"
+    },
+    {
+      "id": "pixelbot-3",
+      "series": "pixelbot",
+      "label": "像素机器人 3"
+    },
+    {
+      "id": "pixelbot-4",
+      "series": "pixelbot",
+      "label": "像素机器人 4"
+    },
+    {
+      "id": "pixelbot-5",
+      "series": "pixelbot",
+      "label": "像素机器人 5"
+    },
+    {
+      "id": "pixelbot-6",
+      "series": "pixelbot",
+      "label": "像素机器人 6"
+    },
+    {
+      "id": "model-girl-deepseek",
+      "series": "model-girl",
+      "label": "DeepSeek"
+    },
+    {
+      "id": "model-girl-gpt",
+      "series": "model-girl",
+      "label": "GPT"
+    },
+    {
+      "id": "model-girl-qwen",
+      "series": "model-girl",
+      "label": "千问"
+    },
+    {
+      "id": "model-girl-claude",
+      "series": "model-girl",
+      "label": "Claude"
+    },
+    {
+      "id": "model-girl-kimi",
+      "series": "model-girl",
+      "label": "Kimi"
+    },
+    {
+      "id": "model-girl-glm",
+      "series": "model-girl",
+      "label": "GLM"
+    },
+    {
+      "id": "model-girl-gemini",
+      "series": "model-girl",
+      "label": "Gemini"
+    },
+    {
+      "id": "model-girl-grok",
+      "series": "model-girl",
+      "label": "Grok"
+    }
+  ]
+}

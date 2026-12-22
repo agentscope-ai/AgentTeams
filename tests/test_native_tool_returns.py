@@ -61,6 +61,13 @@ class NativeReturnsTest(unittest.TestCase):
         with self.assertRaisesRegex(RecoveryConflict, 'different'):
             stage(current, self.operation, self.results, deliver_result=True)
 
+    def test_old_task_return_without_artifacts_matches_an_empty_artifact_list(self):
+        stage(self.identity, self.operation, self.results)
+        original = load(self.identity, self.operation)
+        stage({**self.identity, 'generation':3, 'process_id':'replacement'},
+              self.operation, self.results, artifacts=[])
+        self.assertEqual(load(self.identity, self.operation), original)
+
     def test_unknown_results_are_not_staged(self):
         with self.assertRaises(RecoveryConflict):
             stage(self.identity, self.operation, [{'id':'call','content':'lost','effect':'unknown'}])

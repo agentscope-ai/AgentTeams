@@ -529,6 +529,15 @@ class WorkerMatrix:
         pending(entry['execution'].get('checkpoint'), operation_id)
         return entry
 
+    def message_stage_tools(self, identity, operation_id, results, *, deliver_result=False):
+        """Persist a confirmed return before cleanup or a receipt write can be lost.
+
+        This is evidence only. The owned finish API still validates the
+        operation, admitted calls and immutable bytes before clearing the fence.
+        """
+        from native_tool_returns import stage
+        stage(identity, operation_id, results, deliver_result=deliver_result)
+
     def message_finish_tools(self, identity, operation_id, results, *, deliver_result=False):
         """Call only for confirmed tool returns. Uncertain effects remain fenced."""
         from native_tool_returns import stage

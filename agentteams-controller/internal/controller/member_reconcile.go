@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/secureenv"
 	"hash/fnv"
 	"math"
 	"os"
@@ -1115,6 +1116,21 @@ func buildMemberWorkerEnv(ctx context.Context, d MemberDeps, m MemberContext, pr
 		workerEnv[k] = v
 	}
 	mergeUserEnv(workerEnv, m.Spec.Env, logger, string(m.Role)+"/"+m.Name)
+	if rev := m.Spec.SecureEnvRevision; rev != "" {
+		if m.Owner == nil {
+			return nil, fmt.Errorf("missing Worker owner for private environment")
+		}
+		secret, err := secureenv.Read(ctx, d.ObservabilityReader, m.Namespace, m.Name, m.Owner.GetUID(), rev)
+		if err != nil {
+			return nil, fmt.Errorf("read private Worker environment: %w", err)
+		}
+		for k, v := range secret.Data {
+			if _, taken := workerEnv[k]; taken {
+				return nil, fmt.Errorf("private environment conflicts with existing variable %s", k)
+			}
+			workerEnv[k] = string(v)
+		}
+	}
 	return workerEnv, nil
 }
 

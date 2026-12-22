@@ -3,12 +3,15 @@ package main
 import (
 	"fmt"
 	"net/url"
+	"strconv"
 
 	"github.com/spf13/cobra"
 )
 
 func getTasksCmd() *cobra.Command {
 	var team string
+	var archived, all bool
+	var from, limit int
 	var output string
 	cmd := &cobra.Command{
 		Use:   "tasks",
@@ -18,7 +21,15 @@ func getTasksCmd() *cobra.Command {
 			if output != "json" {
 				return fmt.Errorf("task inspection requires -o json")
 			}
-			query := url.Values{}
+			if from < 0 || limit < 1 || limit > 200 {
+				return fmt.Errorf("from must be nonnegative and limit must be 1..200")
+			}
+			query := url.Values{"from": {strconv.Itoa(from)}, "limit": {strconv.Itoa(limit)}}
+			if archived {
+				query.Set("scope", "archived")
+			} else if all {
+				query.Set("scope", "all")
+			}
 			if team != "" {
 				query.Set("team", team)
 			}
@@ -30,6 +41,11 @@ func getTasksCmd() *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().IntVar(&from, "from", 0, "Zero-based offset in filtered main tasks")
+	cmd.Flags().IntVar(&limit, "limit", 50, "Main tasks per page (1..200), including their execution rows")
+	cmd.Flags().BoolVar(&archived, "archived", false, "Only archived tasks")
+	cmd.Flags().BoolVar(&all, "all", false, "Include active and archived tasks, excluding deleted tasks")
+	cmd.MarkFlagsMutuallyExclusive("archived", "all")
 	cmd.Flags().StringVar(&team, "team", "", "Filter by team")
 	cmd.Flags().StringVarP(&output, "output", "o", "json", "Output format (json)")
 	return cmd

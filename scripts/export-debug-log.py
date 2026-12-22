@@ -13,6 +13,9 @@ Usage:
     # Filter by container or room
     python scripts/export-debug-log.py --range 1h --container agentteams-manager --room Worker
 
+    # Export Matrix events without accessing Docker
+    python scripts/export-debug-log.py --range 1h --matrix-only --room Worker
+
     # Disable PII redaction
     python scripts/export-debug-log.py --range 1h --no-redact
 
@@ -524,7 +527,7 @@ def export_openclaw_sessions(container: str, sessions_dir: str, since_epoch: flo
             continue
 
         output_lines = []
-        for line in raw.splitlines():
+        for line in raw.split('\n'):
             line = line.strip()
             if not line:
                 continue
@@ -666,7 +669,7 @@ def export_hermes_sessions(container: str, sessions_dir: str, since_epoch: float
 
         output_lines = []
         last_ts = 0.0
-        for line in raw.splitlines():
+        for line in raw.split('\n'):
             line = line.strip()
             if not line:
                 continue
@@ -785,8 +788,11 @@ def main():
     )
     parser.add_argument("--range", "-r", required=True, dest="time_range",
                         help="Time range to export, e.g. 10m, 1h, 1d")
-    parser.add_argument("--container", "-c", default=None,
-                        help="Only export sessions from containers matching this substring")
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--container", "-c", default=None,
+                       help="Only export sessions and diagnostics from containers matching this substring")
+    scope.add_argument("--matrix-only", action="store_true",
+                       help="Export only Matrix events, skipping agent sessions and Docker diagnostics")
     parser.add_argument("--room", default=None,
                         help="Only export Matrix rooms matching this substring")
     parser.add_argument("--homeserver", "-s", default="",
@@ -796,7 +802,7 @@ def main():
     parser.add_argument("--env-file", default=None,
                         help="Path to agentteams-manager.env (default: ~/agentteams-manager.env)")
     parser.add_argument("--messages-only", action="store_true",
-                        help="Only export m.room.message events (skip state events)")
+                        help="Filter Matrix events to m.room.message (can be combined with --matrix-only)")
     parser.add_argument("--no-redact", action="store_true",
                         help="Disable PII redaction")
     args = parser.parse_args()
@@ -804,10 +810,11 @@ def main():
     range_seconds = parse_range(args.time_range)
     since_epoch = time.time() - range_seconds
     since_human = datetime.fromtimestamp(since_epoch, tz=timezone.utc).isoformat()
-    now_str = datetime.now().strftime("%Y%m%d-%H%M%S")
+    # Keep a Matrix-only bundle separate from a full export started in the same second.
+    now_str = datetime.now().strftime("%Y%m%d-%H%M%S-%f" if args.matrix_only else "%Y%m%d-%H%M%S")
 
     run_dir = Path("debug-log") / now_str
-    run_dir.mkdir(parents=True, exist_ok=True)
+    run_dir.mkdir(parents=True, exist_ok=not args.matrix_only)
     redact = not args.no_redact
 
     print(f"AgentTeams Debug Log Export")
@@ -829,27 +836,35 @@ def main():
         matrix_dir.rmdir()
     print()
 
-    # --- Agent sessions ---
-    print("=== Agent Sessions ===")
-    sessions_dir = run_dir / "agent-sessions"
-    sessions, events = export_agent_sessions(
-        sessions_dir, since_epoch, redact,
-        container_filter=args.container,
-    )
-    if sessions == 0 and sessions_dir.exists() and not any(sessions_dir.iterdir()):
-        sessions_dir.rmdir()
-    print()
+    done = f"Done. {messages} messages from {rooms} rooms"
+    if args.matrix_only:
+        session_summary = container_summary = "skipped (--matrix-only)"
+        done += " (Matrix only)"
+    else:
+        # --- Agent sessions ---
+        print("=== Agent Sessions ===")
+        sessions_dir = run_dir / "agent-sessions"
+        sessions, events = export_agent_sessions(
+            sessions_dir, since_epoch, redact,
+            container_filter=args.container,
+        )
+        if sessions == 0 and sessions_dir.exists() and not any(sessions_dir.iterdir()):
+            sessions_dir.rmdir()
+        print()
 
-    # --- Container diagnostics ---
-    print("=== Container Diagnostics ===")
-    container_logs_dir = run_dir / "container-logs"
-    containers = export_container_logs(
-        container_logs_dir, since_epoch, redact,
-        container_filter=args.container,
-    )
-    if containers == 0 and container_logs_dir.exists() and not any(container_logs_dir.iterdir()):
-        container_logs_dir.rmdir()
-    print()
+        # --- Container diagnostics ---
+        print("=== Container Diagnostics ===")
+        container_logs_dir = run_dir / "container-logs"
+        containers = export_container_logs(
+            container_logs_dir, since_epoch, redact,
+            container_filter=args.container,
+        )
+        if containers == 0 and container_logs_dir.exists() and not any(container_logs_dir.iterdir()):
+            container_logs_dir.rmdir()
+        print()
+        session_summary = f"{events} events from {sessions} sessions"
+        container_summary = f"{containers} containers"
+        done += f", {session_summary}, {containers} container diagnostics"
 
     # --- Summary ---
     summary = (
@@ -859,16 +874,11 @@ def main():
         f"PII redaction: {'on' if redact else 'off'}\n"
         f"\n"
         f"Matrix messages: {messages} messages from {rooms} rooms\n"
-        f"Agent sessions: {events} events from {sessions} sessions\n"
-        f"Container diagnostics: {containers} containers\n"
+        f"Agent sessions: {session_summary}\n"
+        f"Container diagnostics: {container_summary}\n"
     )
     (run_dir / "summary.txt").write_text(summary)
-
-    print(
-        f"Done. {messages} messages from {rooms} rooms, "
-        f"{events} events from {sessions} sessions, "
-        f"{containers} container diagnostics"
-    )
+    print(done)
     print(f"Output: {run_dir.resolve()}")
 
 

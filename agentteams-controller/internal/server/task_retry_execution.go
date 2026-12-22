@@ -8,17 +8,19 @@ import (
 	"path"
 	"strings"
 
+	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // RetryTaskExecution retires one running assignment. Unlike a Leader amendment,
 // the operator cannot change requirements, dependencies, assignee or approval.
 func (h *ProjectHandler) RetryTaskExecution(w http.ResponseWriter, r *http.Request) {
 	caller := authpkg.CallerFromContext(r.Context())
-	if caller == nil || caller.Role != authpkg.RoleAdmin {
-		writeError(w, 403, "administrator required")
+	if caller == nil || (caller.Role != authpkg.RoleAdmin && caller.Role != authpkg.RoleHuman && caller.Role != authpkg.RoleTeamLeader) {
+		writeError(w, 403, "administrator, team admin or leader required")
 		return
 	}
 	id := r.PathValue("id")
@@ -47,6 +49,50 @@ func (h *ProjectHandler) RetryTaskExecution(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	actor := "admin:" + authzActor(caller)
+	if caller.Role != authpkg.RoleAdmin {
+		// The task lookup checks team scope. Membership alone cannot authorize a retry.
+		reader := h.configReader
+		if reader == nil {
+			reader = h.client
+		}
+		var teams v1beta1.TeamList
+		if err := reader.List(r.Context(), &teams, client.InNamespace(h.namespace)); err != nil {
+			writeError(w, 503, "cannot verify team ownership")
+			return
+		}
+		var owner *v1beta1.Team
+		for i := range teams.Items {
+			t := &teams.Items[i]
+			if t.Name != team && t.Spec.EffectiveTeamName(t.Name) != team {
+				continue
+			}
+			if owner != nil || !t.DeletionTimestamp.IsZero() {
+				writeError(w, 403, "no unique active team")
+				return
+			}
+			owner = t
+		}
+		if owner == nil || caller.Username == "" || !caller.TeamMatches(owner.Name) {
+			writeError(w, 403, "task team access required")
+			return
+		}
+		if caller.Role == authpkg.RoleTeamLeader {
+			leader := teamLeaderName(owner)
+			if leader == "" || (leader != caller.Username && leader != caller.WorkerName) {
+				writeError(w, 403, "current team leader required")
+				return
+			}
+			actor = "leader:" + leader
+		} else {
+			admin := owner.Spec.Admin
+			if admin == nil || admin.Name != caller.Username || caller.MatrixUserID == "" ||
+				(admin.MatrixUserID != "" && admin.MatrixUserID != caller.MatrixUserID) {
+				writeError(w, 403, "team admin required")
+				return
+			}
+			actor = "team-admin:" + caller.Username
+		}
+	}
 	revision := taskReview{
 		ID:    canonicalNativeHash([]any{"retry-execution", team, id, actor, input}),
 		Actor: actor, Status: "revision", Note: input.Reason,

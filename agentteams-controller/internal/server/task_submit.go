@@ -203,7 +203,9 @@ func (h *ProjectHandler) SubmitTask(w http.ResponseWriter, r *http.Request) {
 		task["task_notifications"] = map[string]taskNotificationIntent{"submitted": {Event: event, ActorRole: caller.Role, ActorName: caller.Username, Team: caller.Team, Status: "pending"}}
 		appendTaskOperationHistory(task, "in_progress", "submitted", "submit_task", authzActor(caller))
 		if direct && successful {
-			task["task_handoff"] = taskHandoff{SubmissionID: submissionID, ActorName: caller.Username, ActorRole: caller.Role, Note: input.Handoff}
+			// A report closing an unresolved operation has no recoverable reply
+			// callback. Normal submissions wait for Matrix delivery before dispatch.
+			task["task_handoff"] = taskHandoff{AwaitingReply: submission.PendingOperationID == "", SubmissionID: submissionID, ActorName: caller.Username, ActorRole: caller.Role, Note: input.Handoff}
 			task["status"] = "completed"
 			delete(task, "task_notifications")
 			appendTaskOperationHistory(task, "submitted", "completed", "handoff_task", authzActor(caller))

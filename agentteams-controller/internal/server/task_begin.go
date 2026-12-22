@@ -407,7 +407,8 @@ func matchesAmendedAssignment(base, task map[string]any, room string, node proje
 		return false
 	}
 	if change.RetryExecution {
-		return strings.HasPrefix(change.Actor, "admin:") && len(change.ReplacementNodes) == 0 &&
+		authorized := strings.HasPrefix(change.Actor, "admin:") || strings.HasPrefix(change.Actor, "team-admin:") || strings.HasPrefix(change.Actor, "leader:")
+		return authorized && len(change.ReplacementNodes) == 0 &&
 			node.AssignedTo == attempt.AssignedTo && node.StepID == coordinationString(base, "step_id") &&
 			node.TaskID == taskReplacementID(base, change) && node.Spec == coordinationString(base, "spec")
 	}

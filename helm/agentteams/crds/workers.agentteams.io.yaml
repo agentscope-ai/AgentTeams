@@ -352,6 +352,9 @@ spec:
                     agentteams.io/role, agentteams.io/runtime, app). Entries whose
                     keys collide with those system labels are silently
                     overridden.
+                secureEnvRevision:
+                  type: string
+                  pattern: "^[0-9a-f]{32}$"
                 env:
                   type: object
                   description: |

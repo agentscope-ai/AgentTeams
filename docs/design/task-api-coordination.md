@@ -195,7 +195,7 @@ before replacing work.
 
 ### Retry a running execution
 
-An administrator can retry one stalled execution in a managed plan. Read
+A platform Admin, owning Team Admin or current team Leader can retry one stalled execution. Read
 the current child metadata and confirm that repeating the work is safe.
 A retry fences late submissions. It cannot interrupt an external process
 or undo a tool action. Resolve uncertain operations and saved results first.
@@ -215,7 +215,7 @@ ID. Accepted inputs and unrelated branches stay intact.
 Both `200` (ready) and `202` (pending plan synchronization) include
 `replacementTaskId` and `dispatchStatus`. Neither confirms that a worker
 has started. If the response is lost, replay the same request as the same
-administrator. On `409`, refresh the plan and child before deciding whether
+actor. On `409`, refresh the plan and child before deciding whether
 to retry. Use `retry-handoff` for a failed delivery.
 
 ## Current validation boundary

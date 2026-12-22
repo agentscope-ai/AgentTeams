@@ -18,8 +18,10 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	v1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // Manager-authored copy is plain text, never a destination, input type or default value.
@@ -57,6 +59,7 @@ func (d *secureInputDisplay) valid() bool {
 // Only the authenticated recipient receives a key. No credential, even
 // encrypted, belongs in the request registry or in a Matrix message.
 type secureInputSpec struct {
+	Field     string              `json:"field,omitempty"`
 	Recipient string              `json:"recipient"`
 	Name      string              `json:"name"`
 	Provider  string              `json:"provider"`
@@ -75,6 +78,7 @@ type secureInput struct {
 	PublicKey      []byte    `json:"publicKey,omitempty"`
 	key            *rsa.PrivateKey
 	mcpTarget      secureMCPTarget
+	binding        inputBinding
 }
 
 type secureMCPTarget struct {
@@ -87,13 +91,33 @@ func registeredSecureMCPTarget(record *managedMCP) secureMCPTarget {
 }
 
 type secureInputs struct {
-	assets  *gatewayAssets
-	mu      sync.Mutex
-	entries map[string]*secureInput
+	reader    client.Reader
+	namespace string
+	assets    *gatewayAssets
+	mu        sync.Mutex
+	entries   map[string]*secureInput
 }
 
-func newSecureInputs(assets *gatewayAssets) *secureInputs {
-	return &secureInputs{assets: assets, entries: make(map[string]*secureInput)}
+func newSecureInputs(assets *gatewayAssets, reader client.Reader, namespace string) *secureInputs {
+	return &secureInputs{reader: reader, namespace: namespace, assets: assets, entries: make(map[string]*secureInput)}
+}
+
+// Match Matrix authentication by the reconciled identity, never by display
+// name or the localpart supplied in a conversation.
+func (s *secureInputs) eligibleRecipient(ctx context.Context, id string) (bool, error) {
+	var humans v1.HumanList
+	if s.reader == nil {
+		return false, errors.New("identity reader unavailable")
+	}
+	if err := s.reader.List(ctx, &humans, client.InNamespace(s.namespace)); err != nil {
+		return false, err
+	}
+	for _, human := range humans.Items {
+		if human.Status.MatrixUserID == id && human.DeletionTimestamp.IsZero() && human.Spec.PermissionLevel == 1 {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 var inputModel = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$`)
@@ -105,10 +129,22 @@ func (s *secureInputs) create(w http.ResponseWriter, r *http.Request) {
 	var spec secureInputSpec
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))
 	dec.DisallowUnknownFields()
-	if dec.Decode(&spec) != nil || !spec.Display.valid() || !inputRecipient.MatchString(spec.Recipient) || !assetName.MatchString(spec.Name) {
+	if dec.Decode(&spec) != nil || !spec.Display.valid() || !inputRecipient.MatchString(spec.Recipient) || !validInputName(spec) {
 		httputil.WriteError(w, 400, "invalid secure input request")
 		return
 	}
+	if spec.Provider == "model-key" && spec.Field == "" {
+		spec.Field = "apiKey"
+	}
+	needsField := spec.Provider == "agent-env" || spec.Provider == "mcp-header" || spec.Provider == "model-key"
+	if needsField != (spec.Field != "") || len(spec.Field) > 128 || (spec.Provider == "model-key" && spec.Field != "apiKey") {
+		httputil.WriteError(w, 400, "expected apiKey for model-key, a header for mcp-header or a variable for agent-env")
+		return
+	}
+	if spec.Provider == "agent-env" && s.assets.resources != nil && !s.assets.resources.validateWorkerEnvRequest(w, r, map[string]string{spec.Field: ""}) {
+		return
+	}
+	var binding inputBinding
 	var endpoint string
 	switch spec.Provider {
 	case "github":
@@ -117,9 +153,22 @@ func (s *secureInputs) create(w http.ResponseWriter, r *http.Request) {
 		endpoint = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 	case "openai":
 		endpoint = "https://api.openai.com/v1"
+	case "agent-env", "model-key", "mcp-header":
+		var err error
+		binding, err = s.bindInput(r.Context(), &spec)
+		if err != nil {
+			var a *gatewayAssetError
+			if errors.As(err, &a) {
+				httputil.WriteError(w, a.status, a.message)
+			} else {
+				httputil.WriteError(w, 503, "cannot check secure input destination")
+			}
+			return
+		}
+		endpoint = binding.endpoint
 	case "mcp":
 	default:
-		httputil.WriteError(w, 400, "unsupported provider; use bailian, openai, github, or mcp for a registered MCP connection")
+		httputil.WriteError(w, 400, "unsupported provider; use model-key, mcp-header, agent-env, bailian, openai, github or mcp")
 		return
 	}
 	modelConnection := spec.Provider == "bailian" || spec.Provider == "openai"
@@ -129,6 +178,15 @@ func (s *secureInputs) create(w http.ResponseWriter, r *http.Request) {
 	}
 	if !modelConnection && spec.Model != "" {
 		httputil.WriteError(w, 400, "model is only accepted for model providers")
+		return
+	}
+	eligible, err := s.eligibleRecipient(r.Context(), spec.Recipient)
+	if err != nil {
+		httputil.WriteError(w, 503, "cannot verify recipient")
+		return
+	}
+	if !eligible {
+		httputil.WriteError(w, 403, "administrator recipient required")
 		return
 	}
 	target, err := s.checkConnection(r.Context(), spec)
@@ -168,7 +226,11 @@ func (s *secureInputs) create(w http.ResponseWriter, r *http.Request) {
 	const ttl = 10 * time.Minute
 	req := &secureInput{secureInputSpec: spec, ID: id, Endpoint: endpoint, CredentialType: target.authType,
 		Status: "pending", ExpiresAt: time.Now().Add(ttl), key: key, mcpTarget: target}
+	req.binding = binding
 	req.Target = spec.Name
+	if spec.Field != "" {
+		req.Target += " · " + spec.Field
+	}
 	if spec.Model != "" {
 		req.Target += " · " + spec.Model
 	}
@@ -182,6 +244,8 @@ func (s *secureInputs) checkConnection(ctx context.Context, spec secureInputSpec
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	switch spec.Provider {
+	case "agent-env", "mcp-header", "model-key":
+		return secureMCPTarget{}, nil
 	case "github", "mcp":
 		record, err := h.readMCP(ctx, spec.Name)
 		if err != nil {
@@ -301,7 +365,7 @@ func (s *secureInputs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "cancel":
 		req.Status, req.key = "cancelled", nil
 	case "submit":
-		secret, err := envelope.open(req.key, id, req.CredentialType == "basic")
+		secret, err := envelope.open(req.key, id, req.CredentialType == "basic" || req.Provider == "agent-env" || req.Provider == "mcp-header")
 		if err != nil {
 			s.mu.Unlock()
 			httputil.WriteError(w, 400, "invalid encrypted input")
@@ -331,6 +395,9 @@ func (s *secureInputs) save(ctx context.Context, req *secureInput, secret string
 	h := s.assets
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if req.binding.endpoint != "" {
+		return s.saveBinding(ctx, req, secret)
+	}
 	if req.Provider == "mcp" {
 		record, err := h.readMCP(ctx, req.Name)
 		if err != nil {

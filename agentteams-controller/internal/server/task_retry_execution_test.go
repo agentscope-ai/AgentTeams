@@ -9,17 +9,24 @@ import (
 	"strings"
 	"testing"
 
+	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss/ossfake"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 const retryExecutionBody = `{"mainTaskId":"main","generation":1,"reason":"test run stalled"}`
 
 func retryExecutionMux(t *testing.T, h *ProjectHandler, role string) http.Handler {
 	t.Helper()
+	return retryIdentityMux(t, h, &authpkg.CallerIdentity{Username: "operator", Role: role, Team: "alpha"})
+}
+
+func retryIdentityMux(t *testing.T, h *ProjectHandler, caller *authpkg.CallerIdentity) http.Handler {
+	t.Helper()
 	deps := h.coordination.deps
 	deps.OSS = h.oss
-	deps.AuthMw = authpkg.NewMiddleware(&roleAuthenticator{identity: &authpkg.CallerIdentity{Username: "operator", Role: role, Team: "alpha"}}, nil, authpkg.NewAuthorizer(), deps.Client, "default")
+	deps.AuthMw = authpkg.NewMiddleware(&roleAuthenticator{identity: caller}, nil, authpkg.NewAuthorizer(), deps.Client, "default")
 	srv := NewHTTPServer(":0", deps)
 	t.Cleanup(srv.coordinationCancel)
 	return srv.Mux
@@ -349,5 +356,40 @@ func TestRetryExecutionPreservesApprovalAndSibling(t *testing.T) {
 	after, _ := store.GetObject(t.Context(), retryKey(sibling))
 	if string(before) != string(after) {
 		t.Fatal("sibling changed")
+	}
+}
+
+func TestRetryExecutionTeamScope(t *testing.T) {
+	for _, tc := range []struct {
+		role, name, team, mxid string
+		want                   int
+	}{
+		{authpkg.RoleHuman, "owner", "alpha", "@owner:test", 200},
+		{authpkg.RoleHuman, "member", "alpha", "@member:test", 403},
+		{authpkg.RoleHuman, "owner", "alpha", "@other:test", 403},
+		{authpkg.RoleHuman, "owner", "beta", "@owner:test", 404},
+		{authpkg.RoleTeamLeader, "lead-cr", "alpha", "", 200},
+		{authpkg.RoleTeamLeader, "lead-cr", "beta", "", 404},
+		{authpkg.RoleTeamLeader, "former", "alpha", "", 403},
+	} {
+		t.Run(tc.role+tc.name+tc.team, func(t *testing.T) {
+			h, _, id := newExecutionRetryFixture(t)
+			var team v1beta1.Team
+			if err := h.client.Get(t.Context(), client.ObjectKey{Namespace: "default", Name: "alpha"}, &team); err != nil {
+				t.Fatal(err)
+			}
+			team.Spec.Admin = &v1beta1.TeamAdminSpec{Name: "owner", MatrixUserID: "@owner:test"}
+			if err := h.client.Update(t.Context(), &team); err != nil {
+				t.Fatal(err)
+			}
+			mux := retryIdentityMux(t, h, &authpkg.CallerIdentity{Role: tc.role, Username: tc.name, Team: tc.team, MatrixUserID: tc.mxid})
+			w := postExecutionRetry(mux, id, retryExecutionBody)
+			if w.Code != tc.want {
+				t.Fatalf("%d: %s", w.Code, w.Body.String())
+			}
+			if tc.want != 200 && retryRecord(t, h, id)["status"] != "in_progress" {
+				t.Fatal("unauthorized mutation")
+			}
+		})
 	}
 }

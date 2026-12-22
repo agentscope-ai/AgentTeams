@@ -55,6 +55,36 @@ def test_claim_reconciles_a_staged_native_return_after_receipt_connection_failur
     assert saved['recovery'] == ('deliver' if deliver_result else 'resume')
 
 
+def test_message_stage_tools_keeps_a_confirmed_return_until_claim_verifies_it(tmp_path):
+    from native_tool_returns import load
+    source, writes = entry(), []
+    def request(method, path, body=None, *args):
+        if body and body.get('action') == 'checkpoint':
+            writes.append(body['checkpoint'])
+            source['execution']['checkpoint'] = body['checkpoint']
+            pending = body['checkpoint']['operation']['state'] == 'started'
+            source['execution']['state'] = 'needs_verification' if pending else 'active'
+            source['recovery'] = 'verify' if pending else 'resume'
+        return copy.deepcopy(source)
+    recovery = Mock(process='current-process', request=Mock(side_effect=request))
+    matrix = WorkerMatrix('hermes', recovery=recovery)
+    results = [{'id': 'call', 'content': 'confirmed return'}]
+    with patch.dict(os.environ, {'TEAMHARNESS_RUNTIME_CONFIG': str(tmp_path / 'runtime.yaml'),
+                                 'AGENTTEAMS_STORAGE_PREFIX': '', 'AGENTTEAMS_WORKER_NAME': ''}):
+        operation = matrix.message_begin_tools(identity(), [{'id': 'call', 'name': 'native', 'arguments': {}}])
+        assert source['execution']['state'] == 'needs_verification' and source['recovery'] == 'verify'
+        matrix.message_stage_tools(identity(), operation, results)
+        assert load(identity(), operation)['results'] == results
+        with pytest.raises(RecoveryConflict):
+            matrix.message_current(identity())
+        assert len(writes) == 1, 'staging is evidence, not a verified checkpoint'
+        with patch.object(matrix, '_message_artifact', return_value={'key': 'receipt', 'sha256': 'hash', 'size': 1}):
+            saved = matrix.message_claim('event-key')
+    assert saved['execution']['checkpoint']['operation']['state'] == 'verified'
+    assert saved['recovery'] == 'resume'
+    assert len(writes) == 2, 'one begin, one verified return; no native body replay'
+
+
 @pytest.mark.parametrize('same_return', [True, False])
 def test_message_verified_return_is_idempotent_only_when_its_evidence_matches(same_return):
     from types import SimpleNamespace

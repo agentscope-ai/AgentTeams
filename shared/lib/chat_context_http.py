@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urlsplit
 PATH = "/api/v1/chat/context"
 
 
-def context_handler(base_class, token_callable, request_callable):
+def context_handler(base_class, token_callable, request_callable, *, allow_topic_purge=False):
     """Extend a Harness handler without changing its health or SDK routes.
 
     request_callable(room_id, action) owns the room -> native thread binding.
@@ -24,7 +24,9 @@ def context_handler(base_class, token_callable, request_callable):
 
         def do_POST(self):
             url = urlsplit(self.path)
-            if url.path in (PATH + "/compact", PATH + "/cancel"):
+            if allow_topic_purge and url.path == PATH + "/purge":
+                self._context("purge", url)
+            elif url.path in (PATH + "/compact", PATH + "/cancel"):
                 self._context(url.path.rsplit("/", 1)[1], url)
             elif hasattr(super(), "do_POST"):
                 super().do_POST()
@@ -33,10 +35,10 @@ def context_handler(base_class, token_callable, request_callable):
 
         def _context(self, action, url):
             token = token_callable()
-            if not token or not hmac.compare_digest(
+            if not token or (action != "purge" and not hmac.compare_digest(
                 self.headers.get("Authorization", "").encode(),
                 b"Bearer " + hmac.digest(token.encode(), b"agentteams:chat-context:v1", "sha256").hex().encode(),
-            ):
+            )):
                 return self._context_reply(401, {})
             try:
                 if action == "get":
@@ -51,10 +53,19 @@ def context_handler(base_class, token_callable, request_callable):
                     return self._context_reply(400, {})
             except (KeyError, TypeError, ValueError, OSError, RecursionError):
                 return self._context_reply(400, {})
+            if action == "purge":
+                # A read/compact token cannot authorize deletion, even in the same room.
+                scope = ("agentteams:topic-purge:v1:" + room).encode()
+                expected = "Bearer " + hmac.digest(token.encode(), scope, "sha256").hex()
+                if not hmac.compare_digest(self.headers.get("Authorization", "").encode(), expected.encode()):
+                    return self._context_reply(401, {})
             try:
                 result = request_callable(room, action)
             except Exception:
                 return self._context_reply(503, {"status": "unavailable"})
+            if action == "purge":
+                ok = isinstance(result, dict) and result.get("purged") is True
+                return self._context_reply(200 if ok else 409, {"purged": ok})
             self._context_reply(200, result)
 
         def _context_reply(self, status, result):

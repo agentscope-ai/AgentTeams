@@ -289,7 +289,15 @@ SOUL
 }
 MANIFEST
 
-    echo 'Updated skill revision two' >> ${WORK_DIR}/package/skills/my-custom-skill/SKILL.md
+    # Existing skills are user-owned after first deployment. Add a new one.
+    mkdir -p ${WORK_DIR}/package/skills/revision-two
+    cat > ${WORK_DIR}/package/skills/revision-two/SKILL.md <<SKILL
+---
+name: revision-two
+description: Check the second package revision
+---
+Updated skill revision two
+SKILL
     cd ${WORK_DIR}/package && zip -q -r ${WORK_DIR}/${TEST_WORKER}.zip .
 " 2>/dev/null
 
@@ -315,7 +323,7 @@ EOF
 fi
 
 # Check applied content, not merely a successful CLI response.
-if wait_worker_runtime_file_contains "${TEST_WORKER}" "skills/my-custom-skill/SKILL.md" "Updated skill revision two" 180; then
+if wait_worker_runtime_file_contains "${TEST_WORKER}" "skills/revision-two/SKILL.md" "Updated skill revision two" 180; then
     log_pass "Worker consumed the updated package"
 else
     log_fail "Worker did not consume the updated package"

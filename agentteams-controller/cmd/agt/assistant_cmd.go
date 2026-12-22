@@ -23,6 +23,12 @@ func assistantCmd() *cobra.Command {
 	cmd.AddCommand(&cobra.Command{Use: "business", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		return projectWrite("GET", endpoint("business"), nil)
 	}})
+	cmd.AddCommand(&cobra.Command{Use: "topics", Short: "List independent conversation IDs and archive states", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		return projectWrite("GET", endpoint("conversations")+"&view=archive", nil)
+	}})
+	cmd.AddCommand(&cobra.Command{Use: "archive <main-room-id> <topic-id>", Short: "Archive one independent conversation from assistant topics", Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
+		return projectWrite("PATCH", endpoint("conversations"), map[string]any{"mainRoomId": args[0], "id": args[1], "archived": true})
+	}})
 	var before string
 	conversation := &cobra.Command{Use: "conversation", Short: "Read a page of this user's shared-protocol conversation", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		return projectWrite("GET", endpoint("conversation")+"&before="+url.QueryEscape(before), nil)

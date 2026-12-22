@@ -22,8 +22,9 @@ import (
 // Context and send facts belong to a stable role/user workspace. Harnesses
 // consume the public protocol; no native session file is business authority.
 type AssistantHandler struct {
-	deps ServerDeps
-	send func(context.Context, string, string, string, string, map[string]any) (string, error)
+	topicTransport http.RoundTripper
+	deps           ServerDeps
+	send           func(context.Context, string, string, string, string, map[string]any) (string, error)
 }
 
 type assistantContext struct {

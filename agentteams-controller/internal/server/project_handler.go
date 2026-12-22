@@ -47,6 +47,7 @@ import (
 // Response schema is aligned with LangGraph Graph.to_json() / StateSnapshot
 // (MIT License, © LangChain, Inc.) — see the workflow API design doc.
 type ProjectHandler struct {
+	archives            *TaskRoomArchiveHandler
 	client              client.Client
 	configReader        client.Reader
 	namespace           string
@@ -938,9 +939,29 @@ func (h *ProjectHandler) listProjects(w http.ResponseWriter, r *http.Request, ta
 			return
 		}
 		sort.Slice(tasks, func(i, j int) bool {
-			return tasks[i].TeamID+"/"+tasks[i].ProjectID+"/"+tasks[i].TaskID < tasks[j].TeamID+"/"+tasks[j].ProjectID+"/"+tasks[j].TaskID
+			a, b := tasks[i], tasks[j]
+			if a.TeamID != b.TeamID {
+				return a.TeamID < b.TeamID
+			}
+			if a.ProjectID != b.ProjectID {
+				return a.ProjectID < b.ProjectID
+			}
+			left, right := a.MainTaskID, b.MainTaskID
+			if left == "" {
+				left = a.TaskID
+			}
+			if right == "" {
+				right = b.TaskID
+			}
+			if left != right {
+				return left < right
+			}
+			if (left == a.TaskID) != (right == b.TaskID) {
+				return left == a.TaskID
+			}
+			return a.TaskID < b.TaskID
 		})
-		httputil.WriteJSON(w, http.StatusOK, map[string]any{"tasks": tasks, "total": len(tasks), "complete": skippedProjects == 0, "skipped_projects": skippedProjects})
+		h.writeTaskPage(w, r, tasks, skippedProjects)
 		return
 	}
 

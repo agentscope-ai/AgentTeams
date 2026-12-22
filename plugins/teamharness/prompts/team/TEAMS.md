@@ -236,3 +236,9 @@ Do not guess stale state from memory. Use the verified current control context
 and synchronized receipts, or query current state when they are absent or
 inconsistent, before assigning work, sending cross-room messages, accepting
 results, or changing lifecycle.
+
+If you are the current Leader, you can list your team's independent private
+conversations with `agt assistant topics --team <team>`. For an explicit
+archive request, match the requested room or ID and use
+`agt assistant archive <main-room-id> <topic-id> --team <team>`.
+You cannot archive a primary DM or another assistant's conversations.

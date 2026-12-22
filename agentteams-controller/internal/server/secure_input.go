@@ -18,8 +18,10 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	v1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // Manager-authored copy is plain text, never a destination, input type or default value.
@@ -89,13 +91,33 @@ func registeredSecureMCPTarget(record *managedMCP) secureMCPTarget {
 }
 
 type secureInputs struct {
-	assets  *gatewayAssets
-	mu      sync.Mutex
-	entries map[string]*secureInput
+	reader    client.Reader
+	namespace string
+	assets    *gatewayAssets
+	mu        sync.Mutex
+	entries   map[string]*secureInput
 }
 
-func newSecureInputs(assets *gatewayAssets) *secureInputs {
-	return &secureInputs{assets: assets, entries: make(map[string]*secureInput)}
+func newSecureInputs(assets *gatewayAssets, reader client.Reader, namespace string) *secureInputs {
+	return &secureInputs{reader: reader, namespace: namespace, assets: assets, entries: make(map[string]*secureInput)}
+}
+
+// Match Matrix authentication by the reconciled identity, never by display
+// name or the localpart supplied in a conversation.
+func (s *secureInputs) eligibleRecipient(ctx context.Context, id string) (bool, error) {
+	var humans v1.HumanList
+	if s.reader == nil {
+		return false, errors.New("identity reader unavailable")
+	}
+	if err := s.reader.List(ctx, &humans, client.InNamespace(s.namespace)); err != nil {
+		return false, err
+	}
+	for _, human := range humans.Items {
+		if human.Status.MatrixUserID == id && human.DeletionTimestamp.IsZero() && human.Spec.PermissionLevel == 1 {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 var inputModel = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$`)
@@ -156,6 +178,15 @@ func (s *secureInputs) create(w http.ResponseWriter, r *http.Request) {
 	}
 	if !modelConnection && spec.Model != "" {
 		httputil.WriteError(w, 400, "model is only accepted for model providers")
+		return
+	}
+	eligible, err := s.eligibleRecipient(r.Context(), spec.Recipient)
+	if err != nil {
+		httputil.WriteError(w, 503, "cannot verify recipient")
+		return
+	}
+	if !eligible {
+		httputil.WriteError(w, 403, "administrator recipient required")
 		return
 	}
 	target, err := s.checkConnection(r.Context(), spec)

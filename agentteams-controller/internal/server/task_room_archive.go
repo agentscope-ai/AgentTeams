@@ -281,7 +281,13 @@ func (h *TaskRoomArchiveHandler) List(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, 403, "task room access denied")
 		return
 	}
-	token, err := h.actorToken(r.Context(), r, caller)
+	var token string
+	var err error
+	if caller.Role == authpkg.RoleManager {
+		token, err = h.adminToken(r.Context())
+	} else {
+		token, err = h.actorToken(r.Context(), r, caller)
+	}
 	if err != nil {
 		httputil.WriteError(w, 503, "Matrix identity unavailable")
 		return

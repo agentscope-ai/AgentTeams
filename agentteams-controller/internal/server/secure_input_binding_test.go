@@ -51,7 +51,7 @@ func TestInputBindings(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(w).Build()
 	g := &assetGateway{responses: map[string]any{"GET providers/demo": map[string]any{"name": "demo", "type": "other", "tokens": []string{"old"}}}}
 	h := &gatewayAssets{gateway: g, resources: NewResourceHandler(c, "default", nil, "", nil).WithOSS(ossfake.NewMemory()), gatewayURL: "http://gateway.test"}
-	s := newSecureInputs(h)
+	s := testSecureInputs(t, h)
 	for _, field := range []string{"PATH", "PUBLIC", "BAD=KEY", "AGENTTEAMS_AUTH_TOKEN"} {
 		if siCall(s, siManager, "POST", "", "", map[string]string{"name": "demo", "provider": "agent-env", "recipient": siAdmin.MatrixUserID, "field": field}).Code < 400 {
 			t.Fatal(field)

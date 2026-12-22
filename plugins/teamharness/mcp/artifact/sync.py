@@ -1638,12 +1638,34 @@ def _pull_project(arguments: dict[str, Any], project_id: str) -> bool:
     return True
 
 
+def _pull_project_missing(arguments: dict[str, Any], project_id: str) -> bool:
+    """True when the project has no shared project state object at all.
+
+    ``_pull_project`` reports a single False for both a storage failure and
+    an absent ``shared/projects/{id}/meta.json`` (a project that is not
+    file-backed, e.g. one owned by the service-side task store). Callers
+    that gate a write on the pull must tell those apart: only the absent
+    case is terminal. A cheap stat probe decides; any storage error other
+    than a missing object stays retryable.
+    """
+    probe = dict(arguments)
+    probe.update({
+        "action": "stat",
+        "path": f"shared/projects/{project_id}/meta.json",
+    })
+    result = _filesync(probe)
+    if result.get("ok"):
+        return False
+    return "does not exist" in str(result.get("error") or "").lower()
+
+
 # All four are monkeypatch-sensitive (15-name set); no self-calls, so no
 # rebinding to proxies is needed.
 refs.define("_sync_task", _sync_task)
 refs.define("_sync_project", _sync_project)
 refs.define("_pull_task", _pull_task)
 refs.define("_pull_project", _pull_project)
+refs.define("_pull_project_missing", _pull_project_missing)
 refs.define("_load_authoritative_task", _load_authoritative_task)
 refs.define("_load_authoritative_task_optional", _load_authoritative_task_optional)
 

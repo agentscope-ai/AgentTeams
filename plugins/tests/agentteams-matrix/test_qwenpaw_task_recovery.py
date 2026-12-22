@@ -1083,12 +1083,20 @@ def test_qwenpaw_native_tool_hook_holds_unknown_effects(native_channel, outcome)
         assert actual == identity and calls == [{"id": "call-one", "name": "write_artifact", "arguments": {"path": "output"}}]
         order.append("started")
         return "operation"
+    staged = []
+    def stage(actual, operation, results):
+        assert actual == identity and operation == "operation"
+        assert results[0]["id"] == "call-one" and results[0]["content"][0]["text"] == "saved"
+        assert results[0].get("status") == ("error" if outcome == "error" else None)
+        assert "effect" not in results[0]
+        staged.extend(copy.deepcopy(results))
+        order.append("staged")
     def finish(actual, operation, results):
-        assert actual == identity and operation == "operation" and results[0]["content"][0]["text"] == "saved"
+        assert actual == identity and operation == "operation" and results == staged
         order.append("verified")
         return {"checkpoint_digest": "v2"}
     turn = {"identity": identity, "lock": asyncio.Lock()}
-    matrix = SimpleNamespace(message_begin_tools=begin, message_finish_tools=finish)
+    matrix = SimpleNamespace(message_begin_tools=begin, message_stage_tools=stage, message_finish_tools=finish)
     messages = SimpleNamespace(matrix=matrix, turns={"key": turn})
     channel = SimpleNamespace(_task_execution=SimpleNamespace(messages=messages))
     ctx = SimpleNamespace(extras={}, request=SimpleNamespace(channel_meta={"message_execution": identity}),
@@ -1104,15 +1112,16 @@ def test_qwenpaw_native_tool_hook_holds_unknown_effects(native_channel, outcome)
     agent = SimpleNamespace(_acting_middlewares=[module.SessionReceiptMiddleware(ctx)], _acting_impl=invoke,
                             toolkit=SimpleNamespace(get_tool=AsyncMock(return_value=None)))
     async def scenario():
-        if outcome == "success":
+        if outcome in {"success", "error"}:
             results = [r async for r in Agent._acting(agent, call)]
             assert len(results) == 1 and turn["checkpoint_digest"] == "v2"
-            assert order == ["started", "effect", "verified"]
+            assert results[0].state == outcome
+            assert order == ["started", "effect", "staged", "verified"]
         else:
-            with pytest.raises(TimeoutError if "timeout" in outcome else RecoveryConflict):
+            with pytest.raises(TimeoutError):
                 async for _ in Agent._acting(agent, call):
                     pass
-            assert order == ["started", "effect"]
+            assert order == ["started", "effect"] + (["staged"] if outcome == "late_timeout" else [])
         messages.turns.clear()
         with pytest.raises(RecoveryConflict, match="replaced"):
             async for _ in Agent._acting(agent, call):

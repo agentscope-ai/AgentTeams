@@ -27,6 +27,7 @@ func (m *topicMatrix) CreateRoom(_ context.Context, r matrix.CreateRoomRequest) 
 }
 
 func TestAssistantTopicsOwnerAndRetry(t *testing.T) {
+	t.Run("default-runtime", func(t *testing.T) { testTopicLifecycle(t, "") })
 	for _, runtime := range []string{"codex", "hermes", "deepseek-harness", "openhuman", "claudecode", "qwenpaw"} {
 		t.Run(runtime, func(t *testing.T) { testTopicLifecycle(t, runtime) })
 	}

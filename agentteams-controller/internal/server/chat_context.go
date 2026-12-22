@@ -17,6 +17,7 @@ import (
 
 	v1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/backend"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/matrix"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
@@ -78,7 +79,7 @@ func (h *chatContextHandler) resolveAgent(ctx context.Context, id string, includ
 				if a.name != "" {
 					return contextAgent{}, errors.New("ambiguous agent identity")
 				}
-				a = contextAgent{"manager", m.Name, auth.ResourcePrefix(h.deps.ResourcePrefix).ManagerPodName(m.Name), service.ManagerConsolePort(m.Spec.Runtime)}
+				a = contextAgent{"manager", m.Name, auth.ResourcePrefix(h.deps.ResourcePrefix).ManagerPodName(m.Name), service.ManagerConsolePort(backend.ResolveRuntime(m.Spec.Runtime, h.deps.DefaultManagerRuntime))}
 			}
 		}
 	}

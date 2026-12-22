@@ -66,7 +66,7 @@ Controller 按 `controller.assistantTopicAutoArchiveDays` 每日检查独立会�
 
 ## 3. 现有任务归档能复用多少
 
-基于本地 origin/main 快照核对。HiClaw a700abae3 的 agentteams-controller/internal/server/task_room_auto_archive.go、task_room_archive.go、internal/app/app.go 和 helm/agentteams/values.yaml 定义现有任务行为。
+基于本地 origin/main 快照核对。AgentTeams a700abae3 的 agentteams-controller/internal/server/task_room_auto_archive.go、task_room_archive.go、internal/app/app.go 和 helm/agentteams/values.yaml 定义现有任务行为。
 
 | 已有机制 | 在独立会话中的取舍 |
 | --- | --- |

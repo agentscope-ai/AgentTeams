@@ -1611,3 +1611,40 @@ def test_projectflow_record_loop_iteration_anchor_gate(stub: Any) -> None:
     }
     out = _projectflow("record_loop_iteration", {"projectId": "p1", "loopId": "orphan-loop", "iteration": 1, "decision": "continue"})
     assert out is not None and out["ok"] is False and "anchor" in out["error"]
+
+
+def test_delegate_hidden_project_falls_back_to_task_pause_state(stub: Any) -> None:
+    """Project reads are project-ACL gated; a standalone/global project is
+    hidden (404) from team leaders. The readable task view carries the pause
+    state, so a paused project must still veto delegate_task."""
+    # p2 is not in server.projects -> GET /api/v1/projects/p2 answers 404.
+    stub.task_by_id["tp"] = {
+        **_task("planned"), "id": "tp", "project_uid": "p2",
+        "project_status": "paused", "project_pause_sources": ["user"],
+    }
+    out = _taskflow(
+        "delegate_task",
+        {"taskId": "tp", "projectId": "p2", "assignedTo": "w1", "title": "x"},
+        role="leader",
+    )
+    assert out is not None and out["ok"] is False
+    assert out["code"] == "project_paused" and out["status"] == 409
+    assert [c["path"] for c in stub.calls if c["method"] == "POST"] == []
+
+
+def test_delegate_hidden_project_falls_back_to_task_paused_loop(stub: Any) -> None:
+    """A paused loop's summary on the task view still vetoes dispatch when the
+    project read is hidden and the loops list is filtered empty."""
+    stub.task_by_id["tp"] = {
+        **_task("planned"), "id": "tp", "project_uid": "p2",
+        "project_status": "active", "project_pause_sources": [],
+        "project_paused_loops": [{"id": "l1", "name": "loop-a", "pause_sources": ["loop"]}],
+    }
+    out = _taskflow(
+        "delegate_task",
+        {"taskId": "tp", "projectId": "p2", "assignedTo": "w1", "title": "x"},
+        role="leader",
+    )
+    assert out is not None and out["ok"] is False
+    assert out["code"] == "loop_paused" and out["status"] == 409
+    assert [c["path"] for c in stub.calls if c["method"] == "POST"] == []

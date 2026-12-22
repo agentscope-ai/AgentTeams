@@ -24,7 +24,15 @@ Container monitoring is administrator/Manager-only; as Leader, keep using your
 authorized task/trace queries below. Never obtain another identity's token,
 use Docker directly, or bypass a 403 response.
 
-1. Discover the resource and its exact kind/name:
+1. When asked about a specific Worker, run `agt monitoring worker <name> -o json`.
+   Use `metrics.lastExit.reason`, `exitCode` and `finishedAt` for retained exit
+   evidence. Report OOM only for an explicit OOMKilled record. Exit 137 alone
+   is inconclusive. Distinguish current limits from historical evidence and
+   correlate the time with task traces before attributing a failure. A missing
+   record does not rule out a previous exit. If the Worker is unknown or the
+   Controller lacks this endpoint, report that limitation.
+
+   To discover the resource and its exact kind/name:
 
    ```bash
    agt monitoring --search <component-or-agent-name> --page 1 --limit 12 -o json

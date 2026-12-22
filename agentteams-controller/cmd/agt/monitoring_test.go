@@ -146,3 +146,22 @@ func TestMonitoringCLIPropagatesSourceAndPermissionErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestMonitoringWorkerDetail(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/api/v1/monitoring/worker/dev" || r.Header.Get("Authorization") != "Bearer manager" {
+			t.Errorf("unexpected monitoring request %v", r.URL)
+		}
+		w.Write([]byte(`{"metrics":{"lastExit":{"reason":"OOMKilled"}}}`))
+	}))
+	defer srv.Close()
+	t.Setenv("AGENTTEAMS_CONTROLLER_URL", srv.URL)
+	t.Setenv("AGENTTEAMS_AUTH_TOKEN", "manager")
+	out, _, err := monitoringCommand(t, "monitoring", "worker", "dev", "-o", "json")
+	if err != nil || !strings.Contains(out, "OOMKilled") {
+		t.Fatalf("%s: %v", out, err)
+	}
+	if _, _, err := monitoringCommand(t, "monitoring", "worker", ".."); err == nil {
+		t.Fatal("accepted invalid worker")
+	}
+}

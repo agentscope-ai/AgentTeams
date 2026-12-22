@@ -39,6 +39,7 @@ type ServerDeps struct {
 	// the same request chain is visible; nil falls back to Client.
 	APIReader             client.Reader
 	Backend               *backend.Registry
+	DefaultBackendRuntime string
 	Gateway               gateway.Client
 	OSS                   oss.StorageClient
 	STS                   *credentials.STSService
@@ -164,6 +165,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// identities; scoped Humans, Leaders and Workers cannot read host logs.
 	monitoring := newMonitoringHandler(deps)
 	mux.Handle("GET /api/v1/monitoring", mw.RequireAuthz(authpkg.ActionGet, "monitoring", nil)(http.HandlerFunc(monitoring.snapshot)))
+	mux.Handle("GET /api/v1/monitoring/worker/{name}", mw.RequireAuthz(authpkg.ActionGet, "monitoring", nil)(http.HandlerFunc(monitoring.workerDetail)))
 	mux.Handle("GET /api/v1/monitoring/{kind}/{name}/logs", mw.RequireAuthz(authpkg.ActionGet, "monitoring", nil)(http.HandlerFunc(monitoring.logs)))
 
 	// --- Status / health (no auth) ---

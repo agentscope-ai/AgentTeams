@@ -29,6 +29,7 @@ type monitoringHandler struct {
 }
 
 type monitoringTarget struct {
+	MatchedWorker    string                    `json:"matchedWorker,omitempty"`
 	Kind             string                    `json:"kind"`
 	Name             string                    `json:"name"`
 	Runtime          string                    `json:"runtime,omitempty"`
@@ -54,6 +55,10 @@ func newMonitoringHandler(deps ServerDeps) *monitoringHandler {
 // targets is a resource allowlist, not a host container inventory. Platform
 // components are fixed; Worker/Manager names must exist in this Controller.
 func (h *monitoringHandler) targets(ctx context.Context) ([]monitoringTarget, error) {
+	return h.selectTargets(ctx, "")
+}
+
+func (h *monitoringHandler) selectTargets(ctx context.Context, worker string) ([]monitoringTarget, error) {
 	var workers v1beta1.WorkerList
 	var managers v1beta1.ManagerList
 	opts := []client.ListOption{client.InNamespace(h.deps.Namespace)}
@@ -63,25 +68,20 @@ func (h *monitoringHandler) targets(ctx context.Context) ([]monitoringTarget, er
 	if err := h.deps.Client.List(ctx, &workers, opts...); err != nil {
 		return nil, err
 	}
+	if worker != "" {
+		return h.exactWorker(ctx, workers.Items, worker), nil
+	}
 	if err := h.deps.Client.List(ctx, &managers, opts...); err != nil {
 		return nil, err
 	}
 	prefix := authpkg.ResourcePrefix(h.deps.ResourcePrefix).Or("")
-	workerPrefix := h.deps.ContainerPrefix
+
 	rows := make([]monitoringTarget, 0, len(workers.Items)+len(managers.Items)+2)
 	for _, m := range managers.Items {
 		rows = append(rows, monitoringTarget{Kind: "manager", Name: m.Name, Runtime: m.Spec.Runtime, Model: m.Spec.Model, Phase: m.Status.Phase, container: prefix.ManagerPodName(m.Name)})
 	}
-	for _, w := range workers.Items {
-		row := monitoringTarget{Kind: "worker", Name: w.Name, Runtime: w.Spec.Runtime, Model: w.Spec.Model, Phase: w.Status.Phase, AgentStatus: w.Status.AgentStatus, RunningTaskCount: w.Status.RunningTaskCount, container: workerPrefix + w.Name}
-		if t, err := time.Parse(time.RFC3339, w.Status.LastActiveAt); err == nil {
-			row.LastActiveAt = &t
-		}
-		if !w.Spec.DesiredContainerMan() {
-			row.Availability = "unsupported"
-			row.Reason = "Externally managed Worker has no container data source"
-		}
-		rows = append(rows, row)
+	for i := range workers.Items {
+		rows = append(rows, h.workerTarget(&workers.Items[i]))
 	}
 	for _, component := range []string{"controller", "dashboard"} {
 		rows = append(rows, monitoringTarget{Kind: "component", Name: component, container: prefix.String() + component})
@@ -144,11 +144,38 @@ func (h *monitoringHandler) snapshot(w http.ResponseWriter, r *http.Request) {
 	page = min(page, pages)
 	start := (page - 1) * limit
 	filtered = filtered[start:min(start+limit, total)]
+	h.sample(ctx, filtered)
+	httputil.WriteJSON(w, 200, map[string]any{"mode": h.deps.KubeMode, "sampledAt": time.Now().UTC(), "items": filtered, "total": total, "page": page, "limit": limit, "totalPages": pages})
+}
+
+func (h *monitoringHandler) workerDetail(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	name := strings.TrimSpace(r.PathValue("name"))
+	if name == "" {
+		httputil.WriteError(w, 400, "Worker name required")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	defer cancel()
+	rows, err := h.selectTargets(ctx, name)
+	if err != nil {
+		httputil.WriteError(w, 502, "Unable to resolve Worker")
+		return
+	}
+	if len(rows) != 1 {
+		httputil.WriteError(w, 404, "No unique Worker found")
+		return
+	}
+	h.sample(ctx, rows)
+	httputil.WriteJSON(w, 200, rows[0])
+}
+
+func (h *monitoringHandler) sample(ctx context.Context, filtered []monitoringTarget) {
 	// Bound daemon work per request and only sample the requested page.
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, 6)
 	for i := range filtered {
-		if filtered[i].Availability == "unsupported" {
+		if filtered[i].Availability != "" {
 			continue
 		}
 		wg.Add(1)
@@ -177,7 +204,6 @@ func (h *monitoringHandler) snapshot(w http.ResponseWriter, r *http.Request) {
 		}(i)
 	}
 	wg.Wait()
-	httputil.WriteJSON(w, 200, map[string]any{"mode": h.deps.KubeMode, "sampledAt": time.Now().UTC(), "items": filtered, "total": total, "page": page, "limit": limit, "totalPages": pages})
 }
 
 var monitoringBearer = regexp.MustCompile(`(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+`)

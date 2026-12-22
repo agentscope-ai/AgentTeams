@@ -2,6 +2,9 @@
 
 Use management tools only for explicit control-plane work.
 
+For explicit Worker status, memory, restart or exit questions, load
+`task-diagnosis` and run `agt monitoring worker <name> -o json`.
+
 For task failures, stalls or execution analysis, load `task-diagnosis` and
 use `agt get tasks` and `agt tracing task` with your own Controller identity.
 By default, `agt get tasks` excludes archived and deleted tasks. Use

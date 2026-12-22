@@ -180,3 +180,38 @@ def test_real_harness_entry_builds_workerflow_native_artifacts(tmp_path: Path) -
     for artifact in release["artifacts"]:
         assert _sha(out / artifact["name"]) == artifact["sha256"]
 
+
+
+def test_real_harness_entry_builds_matrix_native_artifacts(tmp_path: Path) -> None:
+    if not _ruby() or not _real_harness():
+        pytest.skip("Ruby and the companion QwenPaw Harness package-plugin entry are required")
+    manifest = ROOT / "plugins/agentteams-matrix/plugin.yaml"
+    out = tmp_path / "out"
+    result = _run_package(out, manifest, "--native")
+    assert result.returncode == 0, result.stdout + result.stderr
+    release = json.loads((out / "release-manifest.json").read_text(encoding="utf-8"))
+    version = _manifest_version(manifest)
+    expected = sorted([
+        "agentteams-matrix.tar.gz",
+        f"agentteams-matrix-channel-{version}.zip",
+    ])
+    assert sorted(artifact["name"] for artifact in release["artifacts"]) == expected
+    assert release["harness"]["name"] == "qwenpaw"
+    assert release["harness"]["revision"] == subprocess.run(
+        ["git", "-C", str(ROOT / "qwenpaw"), "rev-parse", "HEAD"],
+        capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    for artifact in release["artifacts"]:
+        assert _sha(out / artifact["name"]) == artifact["sha256"]
+    with zipfile.ZipFile(out / f"agentteams-matrix-channel-{version}.zip") as archive:
+        names = set(archive.namelist())
+        root = "agentteams-matrix-channel"
+        assert f"{root}/plugin.json" in names
+        assert f"{root}/plugin.py" in names
+        assert f"{root}/agentteams_matrix/channel.py" in names
+        assert f"{root}/core/core.py" in names
+        assert f"{root}/plugin.yaml" not in names
+        plugin_manifest = json.loads(archive.read(f"{root}/plugin.json"))
+        assert plugin_manifest["id"] == "agentteams-matrix-channel"
+        assert plugin_manifest["type"] == "channel"
+        assert plugin_manifest["version"] == version

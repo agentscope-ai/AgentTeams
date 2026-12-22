@@ -68,4 +68,46 @@ func TestAssistantTopicsOwnerAndRetry(t *testing.T) {
 	if !strings.Contains(call(alice, "GET", "", 200), "新标题") {
 		t.Fatal("rename lost")
 	}
+
+	archive := `{"id":"abcdefghijklmnop","mainRoomId":"!assistant:test","archived":true}`
+	manager := &auth.CallerIdentity{Role: auth.RoleManager, Username: "manager"}
+	call(&auth.CallerIdentity{Role: auth.RoleTeamLeader, Username: "other"}, "PATCH", archive, 403)
+	call(&auth.CallerIdentity{Role: auth.RoleWorker, Username: "lead-cr"}, "PATCH", archive, 403)
+	call(manager, "POST", body, 403)
+	call(manager, "PATCH", `{"id":"abcdefghijklmnop","title":"bad","mainRoomId":"!assistant:test"}`, 403)
+	for _, actor := range []*auth.CallerIdentity{agent, manager} {
+		w := httptest.NewRecorder()
+		h.Topics(w, withCaller(httptest.NewRequest("GET", "/api/v1/assistant/conversations?team=alpha&view=archive", nil), actor))
+		if w.Code != 200 || strings.Contains(w.Body.String(), "新标题") || !strings.Contains(w.Body.String(), "abcdefghijklmnop") {
+			t.Fatal(w.Body.String())
+		}
+		if saved := call(actor, "PATCH", archive, 200); strings.Contains(saved, "新标题") || !strings.Contains(call(alice, "GET", "", 200), "archivedAt") {
+			t.Fatal(saved)
+		}
+		restore := strings.Replace(archive, "true", "false", 1)
+		call(actor, "PATCH", restore, 403)
+		call(alice, "PATCH", restore, 200)
+	}
+	deleteRequest := func(actor *auth.CallerIdentity, expected int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		h.Topics(w, withCaller(httptest.NewRequest("DELETE", "/api/v1/assistant/conversations?team=alpha&id=abcdefghijklmnop&mainRoomId=!assistant:test", nil), actor))
+		if w.Code != expected {
+			t.Fatalf("delete returned %d want %d", w.Code, expected)
+		}
+	}
+	deleteRequest(manager, 403)
+	deleteRequest(agent, 403)
+	deleteRequest(alice, 409)
+	call(alice, "POST", archive, 400)
+	call(alice, "PATCH", strings.Replace(archive, "abcdefghijklmnop", "1234567890123456", 1), 404)
+	call(alice, "PATCH", strings.Replace(archive, "!assistant:test", "!private:test", 1), 400)
+	saved := call(alice, "PATCH", archive, 200)
+	if !strings.Contains(saved, "archivedAt") || call(alice, "PATCH", archive, 200) != saved || !strings.Contains(call(alice, "GET", "", 200), "archivedAt") {
+		t.Fatal("archive was not persisted idempotently")
+	}
+	restored := call(alice, "PATCH", strings.Replace(archive, "true", "false", 1), 200)
+	if strings.Contains(restored, "archivedAt") || !strings.Contains(restored, "新标题") || !strings.Contains(restored, "!private:test") || len(mx.requests) != 1 {
+		t.Fatal("restore changed the original room")
+	}
 }

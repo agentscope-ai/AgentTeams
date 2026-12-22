@@ -57,6 +57,9 @@ type contextUsage struct {
 type contextAgent struct{ kind, name, host, port string }
 
 func (h *chatContextHandler) resolve(ctx context.Context, caller *auth.CallerIdentity, id string) (contextAgent, error) {
+	return h.resolveAgent(ctx, id, caller.Role == auth.RoleAdmin, caller)
+}
+func (h *chatContextHandler) resolveAgent(ctx context.Context, id string, includeManager bool, caller *auth.CallerIdentity) (contextAgent, error) {
 	var a contextAgent
 	reader := h.deps.APIReader
 	if reader == nil {
@@ -65,7 +68,7 @@ func (h *chatContextHandler) resolve(ctx context.Context, caller *auth.CallerIde
 	ns := client.InNamespace(h.deps.Namespace)
 	// The Matrix localpart can differ from the Worker CR name. Never use
 	// client-supplied names to construct an internal host or credential key.
-	if caller.Role == auth.RoleAdmin {
+	if includeManager {
 		var managers v1.ManagerList
 		if err := reader.List(ctx, &managers, ns); err != nil {
 			return a, err
@@ -90,7 +93,7 @@ func (h *chatContextHandler) resolve(ctx context.Context, caller *auth.CallerIde
 		if a.name != "" {
 			return contextAgent{}, errors.New("ambiguous agent identity")
 		}
-		if caller.Role == auth.RoleHuman {
+		if caller != nil && caller.Role == auth.RoleHuman {
 			team, _, _, err := findTeamMember(ctx, reader, h.deps.Namespace, w.Name)
 			if err != nil {
 				return a, err

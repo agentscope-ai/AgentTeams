@@ -68,8 +68,18 @@ agt task-room delete <room-id>
 ```
 
 List filters `team`, `team_admin` and `human_member` are ANDed. They narrow the
-caller's joined archived rooms and accessible Team scope; they never impersonate
-the filtered account. Existing Matrix APIs and history permissions serve messages
+caller's joined archived rooms and accessible Team scope. For the Manager,
+the Controller uses its administrative archive index across teams. Filters
+never impersonate the filtered account.
+
+Use `agt get tasks [--archived | --all] --from 0 --limit 50` for the task
+inventory. Deleted tasks are always excluded. By default archived tasks are
+excluded too. The zero-based offset and limit (1–200) count main tasks after
+filtering. Execution rows stay on their parent's page. Follow `next_from`
+while `has_more` is true. A partial result (`complete: false`) counts only
+successfully enumerated tasks in `total`.
+
+Existing Matrix APIs and history permissions serve messages
 and attachments. Status returns `is_task_room`, `archived`, `can_archive` and
 `can_delete`; Dashboard controls use these server capabilities.
 

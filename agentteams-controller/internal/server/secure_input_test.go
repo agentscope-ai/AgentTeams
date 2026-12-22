@@ -16,12 +16,32 @@ import (
 	"testing"
 	"time"
 
+	v1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss/ossfake"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 var siAdmin = auth.CallerIdentity{Role: auth.RoleAdmin, MatrixUserID: "@alice:test"}
 var siManager = auth.CallerIdentity{Role: auth.RoleManager}
+
+func testSecureInputs(t *testing.T, assets *gatewayAssets) *secureInputs {
+	a, b := &v1.Human{}, &v1.Human{}
+	a.Name, a.Namespace, a.Status.MatrixUserID, a.Spec.PermissionLevel = "alice", "default", siAdmin.MatrixUserID, 1
+	b.Name, b.Namespace, b.Status.MatrixUserID, b.Spec.PermissionLevel = "bob", "default", "@bob:test", 2
+	reader := fake.NewClientBuilder().WithScheme(newServerTestScheme(t)).WithObjects(a, b).Build()
+	return newSecureInputs(assets, reader, "default")
+}
+
+func TestSecureInputRecipientBeforeIssuance(t *testing.T) {
+	s := testSecureInputs(t, &gatewayAssets{})
+	for _, id := range []string{"@bob:test", "@alice:other", "@unknown:test"} {
+		w := siCall(s, siManager, "POST", "", "", map[string]string{"name": "fresh", "provider": "github", "recipient": id})
+		if w.Code != 403 || len(s.entries) != 0 {
+			t.Fatal(id, w.Code)
+		}
+	}
+}
 
 func siCall(s *secureInputs, user auth.CallerIdentity, method, id, action string, payload any) *httptest.ResponseRecorder {
 	b, _ := json.Marshal(payload)
@@ -74,7 +94,7 @@ func siEncrypt(t *testing.T, id, der, value string) map[string][]byte {
 
 func TestSecureInputLifecycle(t *testing.T) {
 	g := &assetGateway{responses: map[string]any{"GET providers/fresh": nil}}
-	s := newSecureInputs(&gatewayAssets{gateway: g, resources: NewResourceHandler(nil, "default", nil, "", nil).WithOSS(ossfake.NewMemory())})
+	s := testSecureInputs(t, &gatewayAssets{gateway: g, resources: NewResourceHandler(nil, "default", nil, "", nil).WithOSS(ossfake.NewMemory())})
 	id, pub := siStart(t, s, "bailian")
 	for _, other := range []auth.CallerIdentity{siManager, {Role: auth.RoleAdmin, MatrixUserID: "@bob:test"}, {Role: auth.RoleWorker, MatrixUserID: siAdmin.MatrixUserID}} {
 		for _, action := range []string{"submit", "cancel"} {
@@ -108,7 +128,7 @@ func TestSecureInputExactlyOnce(t *testing.T) {
 	for _, provider := range []string{"github", "openai"} {
 		t.Run(provider, func(t *testing.T) {
 			g := &assetGateway{responses: map[string]any{"GET providers/fresh": nil}}
-			s := newSecureInputs(&gatewayAssets{gateway: g, resources: NewResourceHandler(nil, "default", nil, "", nil).WithOSS(ossfake.NewMemory()), gatewayURL: "http://gateway.test"})
+			s := testSecureInputs(t, &gatewayAssets{gateway: g, resources: NewResourceHandler(nil, "default", nil, "", nil).WithOSS(ossfake.NewMemory()), gatewayURL: "http://gateway.test"})
 			id, pub := siStart(t, s, provider)
 			envelope := siEncrypt(t, id, pub, "private-test-value")
 			results := make(chan *httptest.ResponseRecorder, 2)
@@ -142,7 +162,7 @@ func TestSecureInputExactlyOnce(t *testing.T) {
 }
 
 func TestSecureInputRejectsUntrustedRequest(t *testing.T) {
-	s := newSecureInputs(&gatewayAssets{})
+	s := testSecureInputs(t, &gatewayAssets{})
 	spec := map[string]string{"name": "fresh", "provider": "github", "recipient": "@alice:test"}
 	for _, other := range []auth.CallerIdentity{siAdmin, {Role: auth.RoleWorker}} {
 		if w := siCall(s, other, "POST", "", "", spec); w.Code != 403 {
@@ -171,7 +191,7 @@ func TestSecureInputPreservesExistingConnectionAndHidesFailure(t *testing.T) {
 	} {
 		t.Run(tc.status, func(t *testing.T) {
 			g := &assetGateway{responses: map[string]any{"GET providers/fresh": nil}, fail: tc.fail}
-			s := newSecureInputs(&gatewayAssets{gateway: g})
+			s := testSecureInputs(t, &gatewayAssets{gateway: g})
 			id, pub := siStart(t, s, "openai")
 			g.responses["GET providers/fresh"] = tc.existing
 			w := siCall(s, siAdmin, "POST", id, "submit", siEncrypt(t, id, pub, "never-in-response"))
@@ -188,7 +208,7 @@ func TestSecureInputPreservesExistingConnectionAndHidesFailure(t *testing.T) {
 
 func TestSecureInputChecksModelConfigurationBeforeIssuingCard(t *testing.T) {
 	g := &assetGateway{responses: map[string]any{"GET providers/existing": map[string]string{"name": "existing"}}}
-	s := newSecureInputs(&gatewayAssets{gateway: g})
+	s := testSecureInputs(t, &gatewayAssets{gateway: g})
 	spec := map[string]string{"recipient": siAdmin.MatrixUserID, "name": "existing", "provider": "qwen", "model": "model-id"}
 	w := siCall(s, siManager, "POST", "", "", spec)
 	if w.Code != 400 || !strings.Contains(w.Body.String(), "unsupported provider") {
@@ -223,7 +243,7 @@ func TestSecureInputUpdatesRegisteredMCPAuthentication(t *testing.T) {
 			if err := assets.writeMCP(ctx, &record); err != nil {
 				t.Fatal(err)
 			}
-			s := newSecureInputs(assets)
+			s := testSecureInputs(t, assets)
 			spec := map[string]string{"recipient": siAdmin.MatrixUserID, "name": record.Name, "provider": "mcp"}
 			start := func() (string, string) {
 				t.Helper()
@@ -268,7 +288,7 @@ func TestSecureInputUpdatesRegisteredMCPAuthentication(t *testing.T) {
 }
 
 func TestSecureInputDisplay(t *testing.T) {
-	s := newSecureInputs(&gatewayAssets{resources: NewResourceHandler(nil, "default", nil, "", nil).WithOSS(ossfake.NewMemory())})
+	s := testSecureInputs(t, &gatewayAssets{resources: NewResourceHandler(nil, "default", nil, "", nil).WithOSS(ossfake.NewMemory())})
 	spec := map[string]any{"recipient": siAdmin.MatrixUserID, "name": "fresh", "provider": "github"}
 	for _, bad := range []map[string]string{
 		{"title": strings.Repeat("密", 65)}, {"label": "a\nb"}, {"description": "hidden\u202etext"},

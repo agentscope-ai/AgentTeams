@@ -91,7 +91,7 @@ func (h *ProjectHandler) appendMainTasks(ctx context.Context, tasks []teamTask, 
 				if parent != "" {
 					node.ParentTaskID = parent
 				}
-				row := teamTask{projectTaskMeta: node, ProjectID: project, TeamID: team, MainTaskID: id, TaskKind: coordinationString(record, "task_kind"), RoomID: coordinationString(main, "room_id"), SourceRoomID: coordinationString(main, "source_room_id"), CreatedAt: coordinationString(record, "created_at")}
+				row := teamTask{Deleted: record["deleted"] == true || coordinationString(record, "deleted_at") != "", projectTaskMeta: node, ProjectID: project, TeamID: team, MainTaskID: id, TaskKind: coordinationString(record, "task_kind"), RoomID: coordinationString(main, "room_id"), SourceRoomID: coordinationString(main, "source_room_id"), CreatedAt: coordinationString(record, "created_at")}
 				if row.CreatedAt == "" {
 					row.CreatedAt = coordinationString(record, "assigned_at")
 				}

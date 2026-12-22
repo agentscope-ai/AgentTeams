@@ -26,6 +26,7 @@ type taskReviewRequest struct {
 }
 
 type taskReview struct {
+	RetryExecution   bool           `json:"retryExecution,omitempty"`
 	RunID            string         `json:"run_id,omitempty"`
 	ReplacementNodes []taskPlanNode `json:"replacementNodes,omitempty"`
 	ReplacementSpec  string         `json:"replacementSpec,omitempty"`
@@ -425,7 +426,9 @@ func (h *ProjectHandler) projectTaskOutcome(ctx context.Context, key string, chi
 				return nil, fmt.Errorf("main task or node cannot accept this decision")
 			}
 			plan := coordinationMap(main, "task_plan")
-			if review != nil && coordinationString(coordinationMap(plan, "request"), "overview") != "" {
+			// An operator retry has no submission or Leader verdict. Its reason
+			// belongs to the audit record, not a review message in the room.
+			if review != nil && !review.RetryExecution && coordinationString(coordinationMap(plan, "request"), "overview") != "" {
 				// Commit the display reference with the decision. A replacement
 				// can archive the node, but its immutable review stays on the child.
 				pending := coordinationMap(plan, "pending_reviews")

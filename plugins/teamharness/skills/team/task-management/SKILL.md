@@ -367,3 +367,16 @@ results. Use legacy taskflow/projectflow only for a verified legacy plan that
 explicitly requires those operations, never for a `task/v1` event.
 
 Start admitted work directly. Do not send separate received, starting, submission-receipt or duplicate handoff messages. The Task system routes normal dependency transitions; communicate a concrete blocker, correction decision or business result when needed.
+
+## Retry a stalled execution as its Leader
+
+Use `agt task get <execution-id> --team <team>` to confirm the main task and
+current `task.executionGeneration`. Verify that repeating the work is safe.
+A retry cannot stop external tools or undo prior effects. Resolve uncertain
+effects, saved results and required human decisions first. Keep the existing
+approval policy. Do not retry solely because a task is slow.
+
+Run `agt task retry-execution <execution-id> --team <team> --main <main-id> --generation <observed-generation> --reason "<reason>"`.
+Check the replacement ID and dispatch status. Pending synchronization does
+not mean the replacement has started. On conflict, re-read the task and
+reassess before taking further action.

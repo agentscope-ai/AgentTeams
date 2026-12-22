@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strings"
 
 	"github.com/spf13/cobra"
 )
@@ -43,9 +44,34 @@ func taskCmd() *cobra.Command {
 	cmd.AddCommand(taskCompleteCmd())
 	cmd.AddCommand(taskCancelCmd())
 	cmd.AddCommand(taskRetryHandoffCmd())
+	cmd.AddCommand(taskRetryExecutionCmd())
 	cmd.AddCommand(taskInterventionCmd(false), taskInterventionCmd(true))
 	cmd.AddCommand(taskAmendCmd())
 	cmd.AddCommand(taskReworkCmd())
 	cmd.AddCommand(taskFilesCmd())
+	return cmd
+}
+
+func taskRetryExecutionCmd() *cobra.Command {
+	var team, mainID, reason string
+	var generation uint64
+	cmd := &cobra.Command{
+		Use: "retry-execution <execution-id>", Short: "Retry one stalled execution after verifying prior effects and approvals", Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if !taskIdentifier.MatchString(args[0]) || !taskIdentifier.MatchString(mainID) || strings.TrimSpace(team) == "" || strings.TrimSpace(reason) == "" || generation == 0 {
+				return fmt.Errorf("valid execution id, --team, --main, --generation and --reason required")
+			}
+			endpoint := "/api/v1/tasks/" + url.PathEscape(args[0]) + "/retry-execution?" + url.Values{"team": {team}}.Encode()
+			var result json.RawMessage
+			if err := NewAPIClient().DoJSON(http.MethodPost, endpoint, map[string]any{"mainTaskId": mainID, "generation": generation, "reason": reason}, &result); err != nil {
+				return err
+			}
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(result)
+		},
+	}
+	cmd.Flags().StringVar(&team, "team", "", "Owning team")
+	cmd.Flags().StringVar(&mainID, "main", "", "Main task ID")
+	cmd.Flags().Uint64Var(&generation, "generation", 0, "Observed executionGeneration from agt task get")
+	cmd.Flags().StringVar(&reason, "reason", "", "Reason for the retry")
 	return cmd
 }

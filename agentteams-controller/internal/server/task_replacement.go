@@ -76,7 +76,13 @@ func applyTaskReplacement(main, child map[string]any, review taskReview) error {
 			attempts[oldID] = archived
 			replacement["task_id"], replacement["status"] = newID, "planned"
 			replacement["revision_of"], replacement["revision_spec"] = oldID, review.ReplacementSpec
-			replacement["spec"] = coordinationString(node, "spec") + "\n\n# Revision requirements\n" + review.ReplacementSpec
+			if review.RetryExecution {
+				// A retry reuses the current execution spec, including any in-place
+				// amendments, without appending the operator's reason to the prompt.
+				replacement["spec"] = child["spec"]
+			} else {
+				replacement["spec"] = coordinationString(node, "spec") + "\n\n# Revision requirements\n" + review.ReplacementSpec
+			}
 			if class := coordinationString(child, "decision_class"); class != "" {
 				replacement["decision_class"] = class
 			}

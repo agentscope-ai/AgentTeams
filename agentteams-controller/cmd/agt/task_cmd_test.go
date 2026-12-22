@@ -51,3 +51,32 @@ func TestTaskGetRejectsNonTaskIdentifiersWithoutRequest(t *testing.T) {
 		})
 	}
 }
+
+func TestTaskRetryExecution(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		var data struct {
+			MainTaskID string
+			Generation uint64
+			Reason     string
+		}
+		if r.Method != "POST" || r.URL.Path != "/api/v1/tasks/node/retry-execution" || r.URL.Query().Get("team") != "alpha" || r.Header.Get("Authorization") != "Bearer leader" || json.NewDecoder(r.Body).Decode(&data) != nil || data.MainTaskID != "main" || data.Generation != 2 || data.Reason != "stalled" {
+			t.Error("invalid retry request")
+		}
+		w.Write([]byte(`{"replacementTaskId":"new-id","dispatchStatus":"ready"}`))
+	}))
+	defer server.Close()
+	t.Setenv("AGENTTEAMS_CONTROLLER_URL", server.URL)
+	t.Setenv("AGENTTEAMS_AUTH_TOKEN", "leader")
+	for _, gen := range []string{"0", "2"} {
+		cmd := newRootCommand("agt")
+		cmd.SetArgs([]string{"task", "retry-execution", "node", "--team", "alpha", "--main", "main", "--generation", gen, "--reason", "stalled"})
+		if err := cmd.Execute(); (err == nil) != (gen == "2") {
+			t.Fatalf("generation %s: %v", gen, err)
+		}
+	}
+	if requests != 1 {
+		t.Fatalf("%d requests", requests)
+	}
+}

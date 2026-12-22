@@ -1,7 +1,9 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -80,7 +82,53 @@ func TestRecoveryChecksDeliveredUnsubmittedNodeOnce(t *testing.T) {
 	if n := calls.Load(); n != 0 {
 		t.Fatalf("premature checks: %d", n)
 	}
-	cp.SavedAt = time.Now().Add(-2 * time.Minute).UTC().Format(time.RFC3339)
+	cp.SavedAt = time.Now().Add(-45 * time.Second).UTC().Format(time.RFC3339)
+	scan()
+	var snapshot map[string]json.RawMessage
+	raw, _ = store.GetObject(t.Context(), key)
+	_ = json.Unmarshal(raw, &snapshot)
+	recovery := NewTaskRecoveryHandler(h, ServerDeps{})
+	if recovery.leaderCheck(t.Context(), key, snapshot, []string{"@lead:test"}) == nil || recovery.leaderCheck(t.Context(), key, snapshot, []string{"stranger"}) != nil || calls.Load() != 0 {
+		t.Fatal("Leader discovery failed or sent a room message")
+	}
+	recovery.instance = func(context.Context, *authpkg.CallerIdentity) (string, string, error) {
+		return "instance", "runtime", nil
+	}
+	leader.MatrixUserID = "@lead:test"
+	expected := *recovery.leaderCheck(t.Context(), key, snapshot, []string{leader.MatrixUserID})
+	post := func(caller authpkg.CallerIdentity, check leaderTaskCheck, want int) {
+		b, _ := json.Marshal(check)
+		r := withCaller(httptest.NewRequest("POST", "/api/v1/tasks/submission-check", strings.NewReader(string(b))), &caller)
+		w := httptest.NewRecorder()
+		recovery.RequestSubmissionCheck(w, r)
+		if w.Code != want {
+			t.Fatalf("check: %d %s", w.Code, w.Body)
+		}
+	}
+	worker := *leader
+	worker.Role = authpkg.RoleWorker
+	post(worker, expected, 403)
+	stale := expected
+	stale.Generation++
+	post(*leader, stale, 200)
+	if calls.Load() != 0 {
+		t.Fatal("stale check")
+	}
+	post(*leader, expected, 200)
+	post(*leader, expected, 200)
+	h.recoverTaskNotifications(t.Context())
+	if calls.Load() != 1 {
+		t.Fatal("duplicate or missing early notification", calls.Load())
+	}
+	calls.Store(0)
+	node["leader_checked_reply"] = cp.ReplyEvent
+	cp.SavedAt = time.Now().Add(-3 * time.Minute).UTC().Format(time.RFC3339)
+	scan()
+	if calls.Load() != 0 {
+		t.Fatal("Leader action ignored")
+	}
+	delete(node, "leader_checked_reply")
+	cp.SavedAt = time.Now().Add(-3 * time.Minute).UTC().Format(time.RFC3339)
 	scan()
 	h.recoverTaskNotifications(t.Context())
 	h.settledTaskVersions = nil // Restart with only the persisted receipt.
@@ -93,5 +141,145 @@ func TestRecoveryChecksDeliveredUnsubmittedNodeOnce(t *testing.T) {
 	_ = json.Unmarshal(data, &final)
 	if final["status"] != "in_progress" || final["submission_id"] != nil || !strings.Contains(string(data), "$check") {
 		t.Fatal("expected only a review receipt")
+	}
+
+	node["task_notifications"] = final["task_notifications"]
+	run.Generation, run.ReplyGeneration = 2, 2
+	scan() // same reply redelivered
+	if calls.Load() != 1 {
+		t.Fatal("duplicate reply triggered reminder")
+	}
+	cp.ReplyEvent = "$second"
+	scan()
+	h.settledTaskVersions = nil
+	h.recoverTaskNotifications(t.Context())
+	if calls.Load() != 2 {
+		t.Fatal("new generation did not receive exactly one check")
+	}
+	prior := coordinationMap(coordinationMap(node, "task_notifications"), "submission-check")
+	delete(prior, "checked_generation")
+	delete(prior, "checked_reply")
+	run.Generation, run.ReplyGeneration = 3, 3
+	cp.ReplyEvent = "$third"
+	scan()
+	if calls.Load() != 3 {
+		t.Fatal("legacy receipt blocked recovery")
+	}
+}
+
+func TestAmendmentAfterCheckedDelivery(t *testing.T) {
+	h, store, leader, _ := taskPlanFixture(t)
+	if r := callPlan(h, leader, planRequest()); r.Code != 200 {
+		t.Fatal(r.Body.String())
+	}
+	root := "teams/alpha/shared/tasks/"
+	key := root + taskPlanExecutionID("alpha", "main", "A") + "/meta.json"
+	load := func(k string) map[string]any {
+		b, _ := store.GetObject(t.Context(), k)
+		var v map[string]any
+		_ = json.Unmarshal(b, &v)
+		return v
+	}
+	main := load(root + "main/meta.json")
+	main["status"] = "in_progress"
+	putTask(store, root+"main/meta.json", main)
+	n := load(key)
+	n["status"] = "in_progress"
+	n["execution"] = &taskExecution{State: "active", Generation: 1, ReplyGeneration: 1, Checkpoint: &taskCheckpoint{ReplyEvent: "$old", Delivery: "delivered", Result: &taskArtifact{Key: "done"}, SavedAt: time.Now().Add(-time.Hour).Format(time.RFC3339)}}
+	n["leader_checked_reply"] = "$old"
+	n["amend_notification"] = "amended-new"
+	intents := coordinationMap(n, "task_notifications")
+	event := coordinationMap(coordinationMap(intents, "assigned"), "event")
+	intents["submission-check"] = map[string]any{"event": event, "checked_reply": "$old", "checked_generation": 1, "status": "queued"}
+	intents["amended-new"] = map[string]any{"event": event, "event_id": "$wake", "actor_name": "lead-cr", "actor_role": "team-leader", "status": "queued", "recipient": "@worker:test"}
+	room := coordinationString(n, "room_id")
+	run := "runtime:message:" + room + ":$wake"
+	var state atomic.Value
+	state.Store("running")
+	var sent atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "GET" {
+			if r.Header.Get("Authorization") != "Bearer leader-token" {
+				t.Error("wrong reader")
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"chunk": []any{
+				map[string]any{"sender": "@worker:test", "type": "m.room.message", "event_id": "$fresh", "origin_server_ts": time.Now().Add(-3 * time.Minute).UnixMilli(), "content": map[string]any{"msgtype": "m.text", "org.agentteams.run_id": run, "m.relates_to": map[string]any{"m.in_reply_to": map[string]string{"event_id": "$wake"}}}},
+				map[string]any{"sender": "@worker:test", "type": "m.room.message", "content": map[string]any{"msgtype": "m.notice", "org.agentteams.progress_only": true}},
+				map[string]any{"sender": "@worker:test", "type": "m.room.message", "content": map[string]any{"com.agentteams.execution": map[string]any{"status": state.Load(), "message_run_id": run}}},
+			}})
+			return
+		}
+		sent.Add(1)
+		_, _ = w.Write([]byte(`{"event_id":"$sent"}`))
+	}))
+	defer server.Close()
+	h.coordination.deps.MatrixConfig.ServerURL = server.URL
+	check := func() *leaderTaskCheck {
+		putTask(store, key, n)
+		raw, _ := store.GetObject(t.Context(), key)
+		var snap map[string]json.RawMessage
+		_ = json.Unmarshal(raw, &snap)
+		return h.recovery.leaderCheck(t.Context(), key, snap, []string{"@lead:test"})
+	}
+	if check() != nil {
+		t.Fatal("running")
+	}
+	state.Store("completed")
+	for _, s := range []string{"waiting_user", "waiting_approval", "paused"} {
+		n["session_state"] = s
+		if check() != nil {
+			t.Fatal(s)
+		}
+	}
+	delete(n, "session_state")
+	if c := check(); c == nil || c.Reply != "$fresh" || c.Amendment != "amended-new" {
+		t.Fatalf("missed amended turn %+v room=%q", c, room)
+	}
+	h.recoverTaskNotifications(t.Context())
+	h.recoverTaskNotifications(t.Context())
+	if sent.Load() != 1 {
+		t.Fatalf("sent %d", sent.Load())
+	}
+	n = load(key)
+	if check() != nil {
+		t.Fatal("duplicate")
+	}
+}
+
+func TestAmendmentReceiptBindsOpaqueRunAndSource(t *testing.T) {
+	reply := roomTurnEvent{ID: "$result", Sender: "@worker:test", Type: "m.room.message", TS: 1234}
+	reply.Content.Msg = "m.text"
+	reply.Content.Run = "opaque-123"
+	reply.Content.Relation.Reply.ID = "$wake"
+	done := roomTurnEvent{Sender: reply.Sender, Type: reply.Type}
+	done.Content.Execution.Status = "completed"
+	done.Content.Execution.Run = reply.Content.Run
+	for _, pair := range [][]roomTurnEvent{{reply, done}, {done, reply}} {
+		if id, stamp := amendmentReply(pair, reply.Sender, "$wake"); id != reply.ID || stamp.UnixMilli() != reply.TS {
+			t.Fatal("missed completion")
+		}
+	}
+	for _, tc := range []string{"sender", "source", "run", "empty", "busy", "duplicate", "progress"} {
+		r, d := reply, done
+		switch tc {
+		case "sender":
+			d.Sender = "@another:test"
+		case "source":
+			r.Content.Relation.Reply.ID = "$previous"
+		case "run":
+			d.Content.Execution.Run = "other"
+		case "empty":
+			r.Content.Run = ""
+			d.Content.Execution.Run = ""
+		case "busy":
+			d.Content.Execution.Status = "running"
+		case "duplicate":
+			d = r
+		case "progress":
+			r.Content.Progress = true
+		}
+		if id, _ := amendmentReply([]roomTurnEvent{r, d}, reply.Sender, "$wake"); id != "" {
+			t.Error(tc)
+		}
 	}
 }

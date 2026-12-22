@@ -164,6 +164,16 @@ func (h *ProjectHandler) reworkTaskPlan(ctx context.Context, mainKey string, mai
 		if err != nil && !(old["status"] == "planned" && errors.Is(err, os.ErrNotExist)) {
 			return fmt.Errorf("previous execution %s unavailable: %w", id, err)
 		}
+		// In-place amendments live on the execution. Preserve them for every
+		// affected step, including consumers, without inheriting run receipts.
+		if previous != nil {
+			if previous["task_id"] != id || previous["main_task_id"] != main["task_id"] || previous["assigned_to"] != old["assigned_to"] || previous["task_plan_id"] != coordinationMap(main, "task_plan")["id"] {
+				return fmt.Errorf("previous execution %s no longer matches the plan", id)
+			}
+			if spec := coordinationString(previous, "spec"); spec != "" {
+				next["spec"] = spec
+			}
+		}
 		if class := coordinationString(previous, "decision_class"); class != "" {
 			next["decision_class"] = class
 		}
@@ -182,7 +192,7 @@ func (h *ProjectHandler) reworkTaskPlan(ctx context.Context, mainKey string, mai
 		}
 		next["depends_on"] = deps
 		if id == startID {
-			next["spec"] = coordinationString(old, "spec") + "\n\n# Rework requirements\n" + input.Spec + "\n\nReason: " + input.Note
+			next["spec"] = coordinationString(next, "spec") + "\n\n# Rework requirements\n" + input.Spec + "\n\nReason: " + input.Note
 		}
 		items[i] = next
 	}

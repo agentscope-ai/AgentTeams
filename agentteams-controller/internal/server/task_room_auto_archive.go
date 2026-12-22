@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -107,7 +108,7 @@ func (h *TaskRoomArchiveHandler) archiveIdleRooms(ctx context.Context, now time.
 		blocked := map[string]bool{}
 		activeRooms := map[string]bool{}
 		for id, t := range records {
-			if id != t.ID || !taskStatusIsTerminal(t.Status) {
+			if id != t.ID || !roomTaskSettled(t, records) {
 				blocked[t.MainID] = true
 				blocked[id] = true
 				activeRooms[strings.TrimPrefix(t.Room, "room:")] = true
@@ -162,7 +163,7 @@ func (h *TaskRoomArchiveHandler) archiveIfIdle(ctx context.Context, token, room,
 	if err := json.Unmarshal(raw, &current); err != nil {
 		return err
 	}
-	if current != task {
+	if !reflect.DeepEqual(current, task) {
 		return nil
 	}
 	idle, err := h.roomIdle(ctx, token, room, cutoff, task.CompletedAt)

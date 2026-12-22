@@ -15,12 +15,41 @@ import (
 var errActiveTaskRoom = errors.New("cancel or finish the task before permanently deleting its files")
 
 type roomCleanupTask struct {
+	Attempts map[string]struct {
+		ID       string `json:"task_id"`
+		ReworkTo string `json:"rework_to"`
+	} `json:"task_attempts"`
+	Nodes []struct {
+		ID string `json:"task_id"`
+	} `json:"tasks"`
 	ID          string `json:"task_id"`
 	MainID      string `json:"main_task_id"`
 	Room        string `json:"room_id"`
 	Status      string `json:"status"`
 	Kind        string `json:"task_kind"`
 	CompletedAt string `json:"completed_at"`
+}
+
+// A rework preserves old execution records verbatim. Only trust retirement
+// recorded on the terminal parent in the same room, never a child flag.
+func roomTaskSettled(task roomCleanupTask, records map[string]roomCleanupTask) bool {
+	if taskStatusIsTerminal(task.Status) {
+		return true
+	}
+	parent, ok := records[task.MainID]
+	if !ok || task.Kind != "execution" || parent.Kind != "main" || parent.ID != task.MainID || !taskStatusIsTerminal(parent.Status) || parent.Room == "" || parent.Room != task.Room {
+		return false
+	}
+	attempt, ok := parent.Attempts[task.ID]
+	if !ok || attempt.ID != task.ID || !isSafeTaskID(attempt.ReworkTo) || attempt.ReworkTo == task.ID {
+		return false
+	}
+	for _, n := range parent.Nodes {
+		if n.ID == task.ID {
+			return false
+		}
+	}
+	return true
 }
 
 // Resolve scopes from the task records' room bindings. Room metadata and caller
@@ -54,7 +83,7 @@ func taskRoomDirectories(ctx context.Context, store oss.StorageClient, room, tea
 		if id != task.ID {
 			return nil, errors.New("task room binding does not match its storage directory")
 		}
-		if !taskStatusIsTerminal(task.Status) {
+		if !roomTaskSettled(task, records) {
 			return nil, errActiveTaskRoom
 		}
 		dirs = append(dirs, root+id+"/")

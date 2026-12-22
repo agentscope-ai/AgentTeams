@@ -161,10 +161,23 @@ func TestLeaderCanContinueTaskWithdrawnBeforePlanning(t *testing.T) {
 	}
 	input := taskAmendRequest{Spec: "Proceed with the original request", Note: "The requester asked to continue",
 		ReplacementNodes: []taskPlanNode{{ID: "first", AssignedTo: "worker-cr", Spec: "Start work", DependsOn: []string{}}}}
+	const key = "teams/alpha/shared/tasks/main/meta.json"
+	main, _ := h.coordination.read(t.Context(), key)
+	main["task_archived"], main["task_deleting"] = true, true
+	putTask(store, key, main)
+	if w := callMainAmend(h, leader, input); w.Code != 409 {
+		t.Fatal("resumed a deleting task")
+	}
+	delete(main, "task_deleting")
+	putTask(store, key, main)
 	w := callMainAmend(h, leader, input)
 	var resumed struct{ Task taskResource }
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &resumed) != nil || len(resumed.Task.Nodes) != 1 || resumed.Task.Status != "in_progress" {
 		t.Fatalf("cannot start withdrawn Task: %d %s", w.Code, w.Body.String())
+	}
+	main, _ = h.coordination.read(t.Context(), key)
+	if main["task_archived"] != nil || main["task_cancellation"] != nil {
+		t.Fatal("resumed task retained terminal state")
 	}
 	submitPlannedCandidate(t, h, store, resumed.Task.Nodes[0].TaskID, "worker-cr", "First delivery")
 	if w := callTaskComplete(h, leader, "Finished after resuming"); w.Code != 200 {

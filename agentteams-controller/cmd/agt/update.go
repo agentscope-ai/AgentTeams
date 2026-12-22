@@ -91,6 +91,9 @@ func updateWorkerCmd() *cobra.Command {
 
 			client := NewAPIClient()
 			var resp map[string]interface{}
+			if err := client.preflightWorkerSwitch(name, req, "modelProvider"); err != nil {
+				return err
+			}
 			if err := client.DoJSON("PUT", "/api/v1/workers/"+name, req, &resp); err != nil {
 				return fmt.Errorf("update worker: %w", err)
 			}

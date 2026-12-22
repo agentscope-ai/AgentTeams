@@ -16,6 +16,7 @@ import (
 )
 
 type taskAmendRequest struct {
+	Remove           bool           `json:"remove,omitempty"`
 	Spec             string         `json:"spec"`
 	Note             string         `json:"note"`
 	ReplacementNodes []taskPlanNode `json:"replacementNodes,omitempty"`
@@ -29,8 +30,12 @@ func (h *ProjectHandler) AmendTask(w http.ResponseWriter, r *http.Request) {
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, taskMetaCommitMaxBytes))
 	decoder.DisallowUnknownFields()
 	var extra any
-	if !isSafeTaskID(id) || decoder.Decode(&input) != nil || decoder.Decode(&extra) != io.EOF || strings.TrimSpace(input.Spec) == "" || strings.TrimSpace(input.Note) == "" {
+	if !isSafeTaskID(id) || decoder.Decode(&input) != nil || decoder.Decode(&extra) != io.EOF || (!input.Remove && strings.TrimSpace(input.Spec) == "") || strings.TrimSpace(input.Note) == "" {
 		writeError(w, 400, "execution task id, spec and change note required")
+		return
+	}
+	if input.Remove && (input.Spec != "" || input.ReplacementNodes != nil) {
+		writeError(w, 400, "remove requires only a change note")
 		return
 	}
 	if len(input.ReplacementNodes) > 0 {
@@ -84,11 +89,15 @@ func (h *ProjectHandler) AmendTask(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 409, "main task is closed")
 			return
 		}
-		if len(input.ReplacementNodes) > 0 {
+		if input.Remove || len(input.ReplacementNodes) > 0 {
 			if h.amendTaskPlan(w, r, key, team, body, task, main, input) {
 				return
 			}
 			continue
+		}
+		if task["task_plan_id"] != nil && (task["task_plan_id"] != coordinationMap(main, "task_plan")["id"] || !taskReviewMembership(main, task)) {
+			writeError(w, 409, "execution is no longer in the current plan; refresh the task")
+			return
 		}
 		status := coordinationString(task, "status")
 		if status != "planned" && status != "assigned" && status != "in_progress" && status != "blocked" {
@@ -98,6 +107,10 @@ func (h *ProjectHandler) AmendTask(w http.ResponseWriter, r *http.Request) {
 		if task["spec"] != input.Spec {
 			if _, exists := task["original_spec"]; !exists {
 				task["original_spec"] = task["spec"]
+			}
+			// A Leader intervention settles only the reply actually observed.
+			if reply := coordinationString(coordinationMap(coordinationMap(task, "execution"), "checkpoint"), "reply_event"); reply != "" {
+				task["leader_checked_reply"] = reply
 			}
 			task["spec"] = input.Spec
 			appendTaskOperationHistory(task, status, status, "amend: "+input.Note, authzActor(caller))

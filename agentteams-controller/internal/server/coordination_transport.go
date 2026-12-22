@@ -332,11 +332,7 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 		}
 		if d.NativeID != "" {
 			d.Error = ""
-			if d.NativeStart == nil {
-				h.recoverMissingHandoff(ctx, d, e)
-			} else {
-				h.recoverUnfinishedPhase(ctx, d, e)
-			}
+			h.recoverUnfinishedPhase(ctx, d, e)
 			return
 		}
 	}
@@ -405,10 +401,11 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 				return
 			}
 			d.NativeID, d.MatrixEventID = "matrix:"+id, id
-			if e.Kind == "handoff" && e.Protocol == "task/v1" {
+			if e.Protocol == "task/v1" && (e.Kind == "handoff" || e.Kind == "main_task_ready" || e.Kind == "task_submitted") {
 				d.HandoffCheckAt = time.Now().UTC().Add(handoffReceiptTimeout)
-			} else if e.Kind == "main_task_ready" && e.Protocol == "task/v1" {
-				d.CompletionCheckAt = time.Now().UTC().Add(time.Minute)
+				if e.Kind == "main_task_ready" {
+					d.CompletionCheckAt = time.Now().UTC().Add(time.Minute)
+				}
 			}
 			d.Status, d.Error = "running", ""
 			return
@@ -637,6 +634,11 @@ func coordinationMatrixAssignment(e coordinationEvent, p map[string]any) map[str
 	}
 	if e.Protocol == "task/v1" && strings.TrimSpace(e.Handoff) != "" {
 		caption = strings.TrimSpace(e.Handoff)
+		// One prerequisite may unlock several different downstream assignments.
+		// Preserve the destination even when they inherit the same handoff.
+		if e.Kind == "task_assigned" && title != e.TaskID && strings.TrimSpace(title) != "" {
+			caption = "「" + title + "」" + caption
+		}
 	}
 	body := e.Recipient + " " + caption
 	formatted := strings.ReplaceAll(html.EscapeString(body), html.EscapeString(e.Recipient), `<a href="https://matrix.to/#/`+url.PathEscape(e.Recipient)+`">`+html.EscapeString(strings.Split(e.Recipient, ":")[0])+`</a>`)

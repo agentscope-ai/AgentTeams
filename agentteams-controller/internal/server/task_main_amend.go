@@ -34,6 +34,10 @@ func (h *ProjectHandler) amendMainTask(w http.ResponseWriter, r *http.Request, k
 			return
 		}
 		amendments := coordinationMap(main, "task_plan_amendments")
+		if main["task_deleting"] == true {
+			writeError(w, 409, "task deletion is in progress")
+			return
+		}
 		if amendments[correctionID] == nil {
 			status := coordinationString(main, "status")
 			var plan taskPlan
@@ -139,7 +143,7 @@ func appendMainTaskCorrection(main map[string]any, id, status, round string, inp
 		amendments = map[string]any{}
 	}
 	previous := map[string]any{"from": status, "note": input.Note}
-	for _, field := range []string{"task_completion", "completed_at", "summary", "result_status", "result_path", "deliverables", "deliverable_refs", "task_cancellation", "task_cancellation_applied", "cancel_reason", "cancelled_at"} {
+	for _, field := range []string{"task_archived", "task_completion", "completed_at", "summary", "result_status", "result_path", "deliverables", "deliverable_refs", "task_cancellation", "task_cancellation_applied", "cancel_reason", "cancelled_at"} {
 		if value, exists := main[field]; exists && taskStatusIsTerminal(status) {
 			previous[field] = value
 			delete(main, field)

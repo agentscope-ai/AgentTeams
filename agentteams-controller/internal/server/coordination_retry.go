@@ -34,12 +34,41 @@ func (h *CoordinationHandler) completionOperationState(ctx context.Context, e co
 	return "", nil
 }
 
+// A terminal inbox failure can precede the phase begin callback. Do not
+// leave that attempt running or automatically replay a possible side effect.
+func (d *coordinationDelivery) recordExhaustedPhase(e coordinationEvent, run taskExecution) bool {
+	if run.State != "failed" || run.RecoveryFailures <= maxMatrixExecutionRetries {
+		return false
+	}
+	d.Status = "failed"
+	d.HandoffRetryable = false
+	switch e.Kind {
+	case "handoff":
+		d.Error = "队长启动任务失败，已耗尽执行重试。"
+		d.HandoffRetryable = len(e.Tasks) == 1 && run.Checkpoint == nil
+		if !d.HandoffRetryable {
+			d.Error += "请先核验已有的任务操作。"
+		}
+	case "task_submitted":
+		d.Error = "队长验收节点失败，已耗尽执行重试。请核对提交记录。"
+	case "main_task_ready":
+		d.Error = "队长总体验收失败，已耗尽执行重试。请核对主任务状态。"
+	}
+	return true
+}
+
 // Use the exact attempt's durable execution record. Silence or elapsed time
 // alone cannot end an active phase or justify a retry.
 func (h *CoordinationHandler) recoverUnfinishedPhase(ctx context.Context, d *coordinationDelivery, e coordinationEvent) {
 	now := time.Now().UTC()
-	if e.Protocol != "task/v1" || !supportsInternalTaskWake(e.RecipientRuntime) || d.NativeStart == nil ||
-		now.Before(d.CompletionCheckAt) || !strings.HasPrefix(d.MatrixEventID, "$") || d.NativeID != "matrix:"+d.MatrixEventID || slices.Contains(d.PreviousNativeIDs, d.NativeID) {
+	if e.Protocol != "task/v1" || !supportsInternalTaskWake(e.RecipientRuntime) || !strings.HasPrefix(d.MatrixEventID, "$") || d.NativeID != "matrix:"+d.MatrixEventID || slices.Contains(d.PreviousNativeIDs, d.NativeID) {
+		return
+	}
+	if d.NativeStart == nil {
+		h.recoverMissingPhase(ctx, d, e)
+		return
+	}
+	if now.Before(d.CompletionCheckAt) {
 		return
 	}
 	d.CompletionCheckAt = now.Add(time.Minute)
@@ -58,15 +87,7 @@ func (h *CoordinationHandler) recoverUnfinishedPhase(ctx context.Context, d *coo
 		return
 	}
 	cp := run.Checkpoint
-	if e.Kind == "handoff" && run.State == "failed" && run.RecoveryFailures > maxMatrixExecutionRetries {
-		d.Status = "failed"
-		d.Error = "队长启动任务失败，已耗尽执行重试。"
-		// A saved checkpoint may include a tool call with an unconfirmed
-		// outcome. Only reopen a single initial handoff with no checkpoint.
-		d.HandoffRetryable = len(e.Tasks) == 1 && cp == nil
-		if !d.HandoffRetryable {
-			d.Error += "请先核验已有的任务操作。"
-		}
+	if d.recordExhaustedPhase(e, run) {
 		return
 	}
 	if run.State != "active" && run.State != "completed" {
@@ -149,7 +170,7 @@ func (d *coordinationDelivery) queueNextNativeAttempt() {
 // deadline, never a deadline on a Leader's planning turn.
 const handoffReceiptTimeout = 2 * time.Minute
 
-func (h *CoordinationHandler) recoverMissingHandoff(ctx context.Context, d *coordinationDelivery, e coordinationEvent) {
+func (h *CoordinationHandler) recoverMissingPhase(ctx context.Context, d *coordinationDelivery, e coordinationEvent) {
 	if d.NativeStart != nil || !supportsInternalTaskWake(e.RecipientRuntime) {
 		return
 	}
@@ -178,12 +199,18 @@ func (h *CoordinationHandler) recoverMissingHandoff(ctx context.Context, d *coor
 		return
 	}
 	if input != nil && input.Intent != "context" {
+		var run taskExecution
+		if json.Unmarshal(input.Execution, &run) == nil && d.recordExhaustedPhase(e, run) {
+			return
+		}
 		// A durable input can still be waiting behind another turn.
 		d.HandoffCheckAt = now.Add(handoffReceiptTimeout)
 		return
 	}
 	// The outbox CAS fences a concurrent NativePhase begin on this receipt.
-	d.queueNativeRetry()
+	if pending, err := h.coordinationPhasePending(ctx, e); err == nil && pending {
+		d.queueNativeRetry()
+	}
 }
 
 func (h *CoordinationHandler) coordinationPhasePending(ctx context.Context, event coordinationEvent) (bool, error) {

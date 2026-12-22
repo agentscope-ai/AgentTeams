@@ -109,10 +109,16 @@ fi
 assert_contains_i "${CONSUMERS}" "worker-bob" "Higress consumer 'worker-bob' exists"
 
 minio_setup
-minio_wait_for_file "agents/bob/SOUL.md" 60
-BOB_EXISTS=$?
-assert_eq "0" "${BOB_EXISTS}" "Worker Bob SOUL.md exists in MinIO"
+# Verify the prompt that the selected runtime actually consumes.
+STORAGE_PREFIX="${STORAGE_PREFIX:-${TEST_STORAGE_PREFIX:-agentteams/agentteams-storage}}"
+for _ in $(seq 1 60); do
+    BOB_SOUL=$(read_worker_runtime_file "bob" "SOUL.md")
+    echo "${BOB_SOUL}" | grep -qi "backend" && break
+    sleep 1
+done
+assert_not_empty "${BOB_SOUL}" "Worker Bob SOUL.md exists in the runtime workspace"
 
+assert_contains_i "${BOB_SOUL}" "backend" "Bob role matches the requested backend assignment"
 log_section "Verify Worker Isolation"
 ALICE_WORKER_JSON=$(exec_in_agent agt get workers alice -o json 2>/dev/null || echo "{}")
 for field in roomID matrixUserID; do

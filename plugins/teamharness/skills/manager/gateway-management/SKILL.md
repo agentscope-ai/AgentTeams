@@ -143,7 +143,7 @@ model with that Worker's gateway credential. These are different proofs.
 Use the model alias for selection. On creation, the Manager CLI matches it
 against connection mappings. Use `--model-provider NAME` or YAML
 `spec.modelProvider` to disambiguate only when the connection is known.
-For an existing Worker, read back the saved model and connection. If the
+Before switching an existing Worker, verify every requested connection and exact alias with the command above. Require success before binding anyone. Stop on a failed or missing result and never substitute a different model. After switching, read back the saved model and connection. If the
 requested binding already matches, skip binding and verify it directly.
 `verify --worker NAME` waits for the matching Harness request ID. Require
 `status=ok` and `success=true` before reporting access. A queued request,

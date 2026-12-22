@@ -13,14 +13,16 @@ import (
 )
 
 type taskNotificationIntent struct {
-	ReviewCard *taskReviewCard   `json:"review_card,omitempty"`
-	Event      coordinationEvent `json:"event"`
-	ActorRole  string            `json:"actor_role"`
-	ActorName  string            `json:"actor_name"`
-	Team       string            `json:"team"`
-	Status     string            `json:"status"`
-	EventID    string            `json:"event_id,omitempty"`
-	Recipient  string            `json:"recipient,omitempty"`
+	CheckedGeneration uint64            `json:"checked_generation,omitempty"`
+	CheckedReply      string            `json:"checked_reply,omitempty"`
+	ReviewCard        *taskReviewCard   `json:"review_card,omitempty"`
+	Event             coordinationEvent `json:"event"`
+	ActorRole         string            `json:"actor_role"`
+	ActorName         string            `json:"actor_name"`
+	Team              string            `json:"team"`
+	Status            string            `json:"status"`
+	EventID           string            `json:"event_id,omitempty"`
+	Recipient         string            `json:"recipient,omitempty"`
 }
 
 type taskNotificationStatus struct {
@@ -69,6 +71,35 @@ func (h *ProjectHandler) flushTaskNotification(ctx context.Context, key, kind st
 		}
 		if intent.Status == "superseded" {
 			return taskNotificationStatus{Status: "superseded"}
+		}
+		supersede := func() *taskNotificationStatus {
+			intent.Status = "superseded"
+			intents[kind] = intent
+			task["task_notifications"], _ = json.Marshal(intents)
+			next, _ := json.Marshal(task)
+			strict, ok := h.oss.(conditionalWriter)
+			if !ok {
+				return &taskNotificationStatus{Status: "pending", Error: "conditional task storage required"}
+			}
+			if err := strict.PutObjectIfMatchStrict(ctx, key, next, contentETag(body)); err != nil && !errors.Is(err, oss.ErrPreconditionFailed) {
+				return &taskNotificationStatus{Status: "pending", Error: err.Error()}
+			}
+			return nil
+		}
+		if len(task["task_plan_id"]) > 0 && (kind == "assigned" || kind == "submitted" || strings.HasPrefix(kind, "amended-")) {
+			var latest, status string
+			_ = json.Unmarshal(task["amend_notification"], &latest)
+			_ = json.Unmarshal(task["status"], &status)
+			retired, err := h.taskExecutionSuperseded(ctx, key, task)
+			if err != nil {
+				return taskNotificationStatus{Status: "pending", Error: err.Error()}
+			}
+			if retired || status == "revision" || (strings.HasPrefix(kind, "amended-") && latest != "" && latest != kind) {
+				if result := supersede(); result != nil {
+					return *result
+				}
+				continue
+			}
 		}
 		// Normal dispatch and pending-intent recovery both pass here before
 		// admitting the assignment to the outbox.
@@ -128,16 +159,8 @@ func (h *ProjectHandler) flushTaskNotification(ctx context.Context, key, kind st
 				var main, execution map[string]any
 				main, execution, err = h.coordination.state(ctx, event)
 				if err == nil && (taskStatusIsTerminal(coordinationString(main, "status")) || coordinationString(execution, "status") == "submitted" || taskStatusIsTerminal(coordinationString(execution, "status"))) {
-					intent.Status = "superseded"
-					intents[kind] = intent
-					task["task_notifications"], _ = json.Marshal(intents)
-					next, _ := json.Marshal(task)
-					strict, ok := h.oss.(conditionalWriter)
-					if !ok {
-						return taskNotificationStatus{Status: "pending", Error: "conditional task storage required"}
-					}
-					if err := strict.PutObjectIfMatchStrict(ctx, key, next, contentETag(body)); err != nil && !errors.Is(err, oss.ErrPreconditionFailed) {
-						return taskNotificationStatus{Status: "pending", Error: err.Error()}
+					if result := supersede(); result != nil {
+						return *result
 					}
 					continue
 				}

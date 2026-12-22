@@ -127,3 +127,25 @@ func TestChatContextPod(t *testing.T) {
 		t.Fatal("routed to pending pod")
 	}
 }
+
+func TestRoomUsageChecksMembershipBeforeSnapshot(t *testing.T) {
+	caller := &auth.CallerIdentity{Role: auth.RoleAdmin, MatrixUserID: "@a:test"}
+	for _, tc := range []struct {
+		membership string
+		want       int
+	}{{"invite", 403}, {"leave", 403}, {"join", 404}} {
+		h := &chatContextHandler{members: func(_ context.Context, room, token string) ([]matrix.RoomMember, error) {
+			if room != "!missing:test" || token != "human" {
+				t.Fatal("unexpected membership lookup")
+			}
+			return []matrix.RoomMember{{UserID: caller.MatrixUserID, Membership: tc.membership}}, nil
+		}}
+		r := httptest.NewRequest("GET", "/?room_id=!missing:test", nil)
+		r.Header.Set("Authorization", "Bearer human")
+		w := httptest.NewRecorder()
+		h.roomUsage(w, r.WithContext(context.WithValue(r.Context(), auth.CallerKeyForTest(), caller)))
+		if w.Code != tc.want {
+			t.Errorf("%s: got %d, want %d", tc.membership, w.Code, tc.want)
+		}
+	}
+}

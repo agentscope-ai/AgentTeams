@@ -382,3 +382,17 @@ def test_file_policy_is_authenticated_and_refreshes_before_admission(monkeypatch
         else:
             assert guard.run(args, call, rpc=rpc)['effect'] == 'none'
             rpc.assert_not_called()
+
+
+def test_remove_step_is_explicit_and_requires_a_removal_receipt(monkeypatch):
+    import task_cli
+    monkeypatch.setattr(task_cli.shutil, "which", lambda _: "/bin/agt")
+    args = dict(action="amend", taskId="exec-123", note="duplicate", remove=True)
+    argv, _ = task_cli.command(args)
+    assert argv == ["/bin/agt", "task", "amend", "exec-123", "--note", "duplicate", "--remove"]
+    for extra in ({"remove": "true"}, {"spec": "change"}, {"replacementNodes": []}, {"remove": False}):
+        with pytest.raises(ValueError):
+            task_cli.command({**args, **extra})
+    result = dict(effect="committed", task=dict(id="exec-123", status="revision"))
+    assert not guard.confirmed(args, result)
+    assert guard.confirmed(args, {**result, "amendment": {"remove": True}})

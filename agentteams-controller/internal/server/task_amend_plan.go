@@ -13,15 +13,19 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 )
 
+func taskRevisionID(team, id, actor string, input taskAmendRequest) string {
+	identity, _ := json.Marshal([]any{"amend-plan", team, id, actor, input})
+	sum := sha256.Sum256(identity)
+	return hex.EncodeToString(sum[:])
+}
+
 // amendTaskPlan retires unfinished work without inventing a candidate or review.
 // The same replacement DAG machinery retains history and reconnects consumers.
 // false asks the caller to reread after a competing execution/storage CAS.
 func (h *ProjectHandler) amendTaskPlan(w http.ResponseWriter, r *http.Request, key, team string, body []byte, task, main map[string]any, input taskAmendRequest) bool {
 	caller := authpkg.CallerFromContext(r.Context())
-	identity, _ := json.Marshal([]any{"amend-plan", team, task["task_id"], caller.Username, input})
-	sum := sha256.Sum256(identity)
-	revision := taskReview{ID: hex.EncodeToString(sum[:]), Status: "revision", Actor: "leader:" + caller.Username,
-		Note: input.Note, ReplacementSpec: input.Spec, ReplacementNodes: input.ReplacementNodes}
+	revision := taskReview{ID: taskRevisionID(team, coordinationString(task, "task_id"), caller.Username, input), Status: "revision", Actor: "leader:" + caller.Username,
+		Remove: input.Remove, Note: input.Note, ReplacementSpec: input.Spec, ReplacementNodes: input.ReplacementNodes}
 	saved := coordinationMap(task, "task_revision")
 	if saved != nil {
 		if saved["id"] != revision.ID {
@@ -32,6 +36,10 @@ func (h *ProjectHandler) amendTaskPlan(w http.ResponseWriter, r *http.Request, k
 		status := coordinationString(task, "status")
 		if status != "planned" && status != "assigned" && status != "in_progress" {
 			writeError(w, 409, "use the exact candidate review to revise submitted or blocked work")
+			return true
+		}
+		if input.Remove && !canRemoveUnstartedTask(task) {
+			writeError(w, 409, "only unstarted planned nodes without human approval can be removed")
 			return true
 		}
 		if h.coordination == nil {
@@ -61,10 +69,13 @@ func (h *ProjectHandler) amendTaskPlan(w http.ResponseWriter, r *http.Request, k
 			writeError(w, 413, "replacement exceeds main task record limit")
 			return true
 		}
-		if _, exists := task["original_spec"]; !exists {
-			task["original_spec"] = task["spec"]
+		if !input.Remove {
+			if _, exists := task["original_spec"]; !exists {
+				task["original_spec"] = task["spec"]
+			}
+			task["spec"] = input.Spec
 		}
-		task["status"], task["spec"], task["task_revision"] = "revision", input.Spec, revision
+		task["status"], task["task_revision"] = "revision", revision
 		appendTaskOperationHistory(task, status, "revision", "amend: "+input.Note, authzActor(caller))
 		next, _ := json.Marshal(task)
 		strict := h.oss.(conditionalWriter)
@@ -82,8 +93,16 @@ func (h *ProjectHandler) amendTaskPlan(w http.ResponseWriter, r *http.Request, k
 	} else if err := h.reconcileTaskPlan(r.Context(), path.Join(path.Dir(path.Dir(key)), coordinationString(main, "task_id"), "meta.json")); err != nil {
 		dispatch = "pending"
 	}
+	action := "The original execution is retained as a revision. Continue with its replacement nodes; do not submit the retired node."
+	if input.Remove {
+		action = "Check the current plan. Removal retains history and transfers prerequisites to downstream nodes."
+	}
 	httputil.WriteJSON(w, 200, map[string]any{"task": publicTaskResource(coordinationString(task, "task_id"), team, task),
 		"effect": "committed", "amendment": revision, "mainProjection": projection, "dispatchStatus": dispatch,
-		"nextAction": "The original execution is retained as a revision. Continue with its replacement nodes; do not submit the retired node."})
+		"nextAction": action})
 	return true
+}
+
+func canRemoveUnstartedTask(task map[string]any) bool {
+	return task["status"] == "planned" && task["execution"] == nil && task["task_notifications"] == nil && task["task_submission"] == nil && task["task_handoff"] == nil && task["task_review"] == nil && task["decision_class"] != "r1" && task["decisionClass"] != "r1"
 }

@@ -16,6 +16,7 @@ import (
 )
 
 type taskPreparedFile struct {
+	ShortPath  string            `json:"shortPath,omitempty"`
 	ArtifactID string            `json:"artifactId,omitempty"`
 	Name       string            `json:"name"`
 	Kind       string            `json:"kind,omitempty"`
@@ -167,6 +168,20 @@ func taskBeginCmd() *cobra.Command {
 					}
 					file.Preview = &taskInputPreview{Text: string(download.content[:end]), Truncated: end < download.Size}
 					previewBudget -= end
+				}
+			}
+		}
+		// Each preparation has its own immutable namespace. Do not use a
+		// shared "latest" link: another execution may prepare concurrently.
+		for i, input := range inputs {
+			for j := range input.Files {
+				file := &input.Files[j]
+				file.ShortPath = ""
+				alias := filepath.Join(batch, fmt.Sprintf("input-%d-%d", i+1, j+1))
+				if err := os.Link(file.LocalPath, alias); err == nil {
+					if rel, err := filepath.Rel(outputs, alias); err == nil {
+						file.ShortPath = rel
+					}
 				}
 			}
 		}

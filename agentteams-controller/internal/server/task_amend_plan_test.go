@@ -208,3 +208,58 @@ func TestAmendmentBeginPreservesApprovedInputAndApprovalGate(t *testing.T) {
 		}
 	}
 }
+
+func TestLeaderRemovePlannedNode(t *testing.T) {
+	for _, approval := range []bool{false, true} {
+		h, store, leader, _ := taskPlanFixture(t)
+		p := planRequest()
+		p.Nodes[1].DependsOn = []string{"A"}
+		p.Nodes[1].RequireHumanApproval = approval
+		if w := callPlan(h, leader, p); w.Code != 200 {
+			t.Fatal(w.Body.String())
+		}
+		read := func(id string) map[string]any {
+			b, err := store.GetObject(t.Context(), "teams/alpha/shared/tasks/"+id+"/meta.json")
+			var v map[string]any
+			if err != nil || json.Unmarshal(b, &v) != nil {
+				t.Fatal(id, err)
+			}
+			return v
+		}
+		id := func(step string) string { return taskPlanExecutionID("alpha", "main", step) }
+		remove := func(step string, c *authpkg.CallerIdentity, code int) {
+			r := httptest.NewRequest("POST", "/api/v1/tasks/"+id(step)+"/amend?team=alpha", strings.NewReader(`{"remove":true,"note":"duplicate step"}`))
+			r.SetPathValue("id", id(step))
+			w := httptest.NewRecorder()
+			h.AmendTask(w, withCaller(r, c))
+			if w.Code != code {
+				t.Fatalf("%s: %d %s", step, w.Code, w.Body.String())
+			}
+		}
+		remove("A", leader, 409)
+		remove("B", &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "worker-cr"}, 403)
+		if approval {
+			remove("B", leader, 409)
+			continue
+		}
+		remove("B", leader, 200)
+		remove("B", leader, 200)
+		m := read("main")
+		nodes := m["tasks"].([]any)
+		if len(nodes) != 2 || !taskReviewArchived(m, read(id("B"))) {
+			t.Fatalf("bad removal %v", nodes)
+		}
+		for _, n := range nodes {
+			node := n.(map[string]any)
+			if node["task_id"] == id("B") {
+				t.Fatal("removed node remains")
+			}
+			if node["task_id"] == id("C") {
+				deps := node["depends_on"].([]any)
+				if len(deps) != 1 || deps[0] != id("A") || node["status"] != "planned" {
+					t.Fatal(node)
+				}
+			}
+		}
+	}
+}

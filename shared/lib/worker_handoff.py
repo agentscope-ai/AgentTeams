@@ -3,13 +3,15 @@ import os
 from pathlib import Path
 import time
 
-from task_recovery import Recovery
+from task_recovery import Recovery, RecoveryConflict, RecoveryUnavailable
 
 
-def recovery_scanned():
+def recovery_scanned(*, native_leader_checks=False):
     """Called by the adapter after Task discovery and its first Matrix recovery scan."""
     marker = os.getenv("AGENTTEAMS_SUPERVISOR_READY_FILE")
     if marker:
+        if native_leader_checks:
+            Path(marker).with_suffix(".native-checks").write_text(os.environ["AGENTTEAMS_PROCESS_ID"])
         Path(marker).write_text(os.environ["AGENTTEAMS_PROCESS_ID"])
 
 
@@ -34,17 +36,48 @@ class SupervisorHandoff:
         self.recovery.request("POST", "runtime/handoff/recovered", body, etag)
         return True
 
+    def needs_leader_scan(self):
+        role = os.getenv("AGENTTEAMS_AGENT_ROLE") or os.getenv("AGENTTEAMS_WORKER_ROLE")
+        native = self.ready_path.with_suffix(".native-checks")
+        return role in {"team_leader", "leader"} and not (
+            native.is_file() and native.read_text() == self.recovery.process
+        )
+
+    def scan_pending(self):
+        # No SDK or model calls. A Controller recheck fences stale evidence
+        # and uses the same delivery transaction as delayed compensation.
+        snapshot = self.recovery.discover(include_leader_checks=True)
+        failure = None
+        for check in snapshot.get("leader_checks", []):
+            if self.child.poll() is not None:
+                return
+            try:
+                self.recovery.request("POST", "tasks/submission-check", check)
+            except RecoveryConflict:
+                # A changed or removed node must not starve unrelated tasks.
+                continue
+            except RecoveryUnavailable as error:
+                # Surface the outage after checking the rest of this snapshot.
+                failure = error
+        if failure is not None:
+            raise failure
+
     def monitor(self):
         from runtime_observability import event
         previous = None
+        ready = False
         while self.child.poll() is None:
             try:
-                if self.check():
-                    return
+                if not ready and self.check():
+                    if not self.needs_leader_scan():
+                        return
+                    ready = True
+                if ready:
+                    self.scan_pending()
                 previous = None
             except Exception as error:
                 failure = type(error).__name__
                 if failure != previous:
-                    event("handoff.pending", error_type=failure)
+                    event("leader.scan_failed" if ready else "handoff.pending", error_type=failure)
                 previous = failure
-            time.sleep(5)
+            time.sleep(15 if ready else 5)

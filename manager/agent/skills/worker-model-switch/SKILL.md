@@ -3,42 +3,30 @@ name: worker-model-switch
 description: Switch a Worker Agent's LLM model via agt CLI. Use when the human admin requests changing a Worker's model.
 ---
 
-# Worker Model Switch
+## Switch an existing Worker's model
 
-Switch a Worker's LLM model using the agt CLI. The controller handles all details: model parameter resolution, openclaw.json generation, storage push, and container recreation.
+Before changing a Worker (including a Leader), read the current binding with
+`agt get workers NAME -o json`. Preserve the exact requested model ID, including
+any version and suffix. Resolve it with `agt gateway models list`. If it is
+missing or ambiguous, ask for the intended connection or explicit permission
+to add the mapping. Never substitute a similar ID or edit a connection silently.
 
-## Usage
+For each distinct requested connection and alias, run
+`agt gateway models verify CONNECTION --model ALIAS` before the first change.
+Require a successful generation for the exact binding. On failure, timeout,
+or missing proof, stop before changing any Worker. For a batch, check all
+requested bindings first. Keep the prior model and connection for each Worker.
 
-```bash
-agt update worker --name <WORKER_NAME> --model <MODEL_ID>
-```
+If the saved pair differs, use
+`agt gateway models bind --worker NAME --provider CONNECTION --model ALIAS`.
+The Manager CLI checks the connection on a switch and the Controller checks
+the route before saving. Do not bypass a failed check via another update,
+raw API, or configuration file. For an unchanged pair, skip the write.
 
-Examples:
-```bash
-agt update worker --name alice --model claude-sonnet-4-6
-agt update worker --name alice --model deepseek-chat
-```
-
-## What happens
-
-The controller automatically:
-1. Updates the Worker CR's `spec.model`
-2. Resolves model parameters (contextWindow, maxTokens, reasoning, input modalities) from its built-in model registry
-3. Regenerates `openclaw.json` and pushes it to storage
-4. Recreates the Worker container
-
-You do NOT need to specify context window, reasoning, or any model parameters — the controller knows them.
-
-## On success
-
-The CLI prints `worker/<name> configured`. The controller reconciles the change automatically. No manual restart is needed.
-
-## On failure
-
-Report the CLI error output to the human admin. Common causes:
-- Worker name does not exist
-- Controller API is unreachable
-
-## Unknown models
-
-If the admin requests a model not in the controller's built-in registry, the controller uses safe defaults (contextWindow=150000, maxTokens=128000, reasoning=true, input=["text"]). If the admin needs specific parameters for an unknown model, they should update the controller's model registry rather than overriding at the skill level.
+After reconciliation, read back both fields and run
+`agt gateway models verify --worker NAME`. Require the matching result with
+`status=ok` and `success=true` for each Worker before reporting it usable.
+If verification fails, stop further changes. Report which Workers changed,
+which remained unchanged and which need recovery. Distinguish a saved but
+unverified binding from a failed write. Never report a whole batch as ready
+based on one Worker or a successful configuration response.

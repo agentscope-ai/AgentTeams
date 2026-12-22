@@ -4702,3 +4702,51 @@ func TestHumanFiles_ListNoPerFileStat(t *testing.T) {
 		t.Fatalf("StatMeta calls during the list = %d, want 1 (only the zero-byte entry)", stats)
 	}
 }
+
+func TestFileBrowserMutations(t *testing.T) {
+	h, _, k := newHumanFilesRig(t)
+	if err := k.Create(context.Background(), &v1beta1.Team{ObjectMeta: metav1.ObjectMeta{Name: "alpha", Namespace: "default"}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, team := range []bool{false, true} {
+		name := "alice"
+		if team {
+			name = "alpha"
+		}
+		run := func(method, digest string, caller *authpkg.CallerIdentity) int {
+			req := hfReq(t, method, name, "dir/file.txt", caller, strings.NewReader("v1"))
+			req.Header.Set("If-None-Match", "*")
+			req.Header.Set("X-File-SHA256", digest)
+			rec := httptest.NewRecorder()
+			if team {
+				h.mutateTeamFile(rec, req)
+			} else if method == "PUT" {
+				h.putFile(rec, req)
+			} else {
+				h.deleteFile(rec, req)
+			}
+			return rec.Code
+		}
+		if team && run("PUT", "", hfSelf()) != 403 {
+			t.Fatal("non-admin write")
+		}
+		if status := run("PUT", "", hfAdmin()); status/100 != 2 {
+			t.Fatal(team, status)
+		}
+		if run("PUT", "", hfAdmin()) != 412 || run("DELETE", "wrong", hfAdmin()) != 412 {
+			t.Fatal("missing version guard", team)
+		}
+		if status := run("DELETE", fmt.Sprintf("%x", sha256.Sum256([]byte("v1"))), hfAdmin()); status/100 != 2 {
+			t.Fatal(team, status)
+		}
+	}
+	live, err := h.hasLiveChild(context.Background(), humanFilesPrefix("alice")+"dir/")
+	if err != nil || live {
+		t.Fatal(live, err)
+	}
+	hfPutFile(t, h, "alice", "dir/.keep", hfSelf(), "")
+	live, err = h.hasLiveChild(context.Background(), humanFilesPrefix("alice")+"dir/")
+	if err != nil || !live {
+		t.Fatal(live, err)
+	}
+}

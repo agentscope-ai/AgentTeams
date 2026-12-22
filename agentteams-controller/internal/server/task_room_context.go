@@ -78,6 +78,13 @@ func (h *TaskRecoveryHandler) roomTaskBinding(ctx context.Context, room string) 
 				}
 				binding = &taskRoomBinding{TaskID: id, TeamID: team}
 			} else if (status == "assigned" || status == "in_progress") && taskAssignedTo(task, caller.Username, caller.WorkerName, caller.MatrixUserID) {
+				retired, err := h.project.taskExecutionSuperseded(ctx, key, task)
+				if err != nil {
+					return nil, err
+				}
+				if retired {
+					continue
+				}
 				if status == "in_progress" {
 					running[id] = struct{}{}
 				} else {

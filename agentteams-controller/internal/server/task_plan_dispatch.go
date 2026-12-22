@@ -219,6 +219,7 @@ func (h *ProjectHandler) dispatchTaskPlanNode(ctx context.Context, mainKey strin
 		}
 		state := coordinationString(child, "status")
 		if state == "planned" {
+			child["depends_on"] = dependencies
 			child["status"], child["task_notifications"] = "prepared", map[string]taskNotificationIntent{"assigned": assignment}
 			appendTaskOperationHistory(child, "planned", "prepared", "prepare_task", "task-system")
 			next, _ := json.Marshal(child)

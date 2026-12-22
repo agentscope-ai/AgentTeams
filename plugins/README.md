@@ -17,17 +17,17 @@ Two distribution paths exist:
 
 | Directory | Plugin id | Form | Runtime / entry | How it is installed |
 |:--|:--|:--|:--|:--|
-| `teamharness` | `teamharness` | Shared prompts, skills and MCP tools | Harness-independent | Bundled with Core |
+| `teamharness` | `teamharness` | Shared prompts, skills and MCP tools | Harness-independent (native QwenPaw archive via `package.native.harness`) | Bundled with Core; optional native QwenPaw archive built by the Harness `package-plugin` entry |
 | `agentteams-teamharness` | `agentteams-teamharness` | Bundle referencing the shared TeamHarness source | OpenClaw / Hermes | Bundle lifecycle scripts |
 | `agentteams-matrix` | `agentteams-matrix` | Shared Matrix core and OpenClaw config projector | Shared / OpenClaw | Bundle lifecycle scripts; native Hermes adapter is owned by its Harness |
 | `agentteams-matrix-openclaw` | `agentteams-matrix-openclaw` | OpenClaw channel plugin (JS plugin + Python sidecar) | OpenClaw | OpenClaw adapter path (`openclaw.plugin.json`, `install.sh`) |
 | [`qwen-code-bridge`](https://github.com/agentteams-group/agentteams-harness-qwenpaw/tree/main/plugins/qwen-code-bridge) | `qwen-code-bridge` | QwenPaw Harness-owned plugin (`type: general`), packaged in its Harness repository | QwenPaw 2.2.x | `qwenpaw plugin install` / `POST /api/plugins/upload` / Millforge module `qwenpaw-qwencode-bridge` |
 | `agentteams-manager-tools` | `agentteams-manager-tools` | QwenPaw tool plugin (`type: tool`) | QwenPaw (manager) | shipped in the controller/manager image (`plugins/` → `/opt/agentteams/plugins/`) |
 | `agentteams-upgrade` | `agentteams-upgrade` | QwenPaw general plugin (`type: general`) | QwenPaw | shipped in the controller/manager image |
-| `workerflow` | `workerflow` | `AgentTeamPlugin` (prompts only) | QwenPaw worker | built into the worker image by the Makefile adapter targets |
+| `workerflow` | `workerflow` | `AgentTeamPlugin` (prompts only) | QwenPaw worker | native QwenPaw archive built by the QwenPaw Harness `package-plugin` entry (manifest declares `package.native.harness`) and baked into the worker image |
 | `cli` | `agentteams` | Python CLI (PyPI package) | — | `pip install -e plugins/cli` (or the PyPI release) |
 | `schemas` | — | `plugin.schema.json`, `bundle.schema.json` | — | referenced by validators and tests |
-| `scripts` | — | `validate-plugin.rb`, `package-plugin.rb`, `install-artifact.sh`, `verify-artifact.sh`, `resolve-plugin-release.sh`, `status.sh` | — | build/release tooling |
+| `scripts` | — | `validate-plugin.rb`, `package-plugin.rb`, `verify-artifact.sh`, `resolve-plugin-release.sh`, `status.sh` | — | build/release tooling |
 | `tests` | — | Shared plugin test suites (manifest, bundle lifecycle, parity, release resolver) | — | `pytest -q plugins/tests` |
 
 ## Versioning and release discipline
@@ -56,9 +56,19 @@ identity, configuration, credentials and upgrade/rollback paths.
 ## QwenPaw Source and Upgrade
 
 The [QwenPaw Harness](https://github.com/agentteams-group/agentteams-harness-qwenpaw)
-owns the native Task tools, receipts, and Matrix channel. The managed QwenPaw
-image packages those adapters with the shared TeamHarness and Matrix assets
-from Core. Upgrade Core and the QwenPaw Harness as one release.
+owns the native Task tools, receipts, Matrix channel, native packaging and
+installation. Core builds a runtime-neutral tar.gz for every plugin. A plugin
+that declares `package.native.harness` (for example `qwenpaw`) can be packaged
+natively only when the caller explicitly requests it (`--native`); Core then
+calls the selected Harness checkout's optional entry, for example
+`make -C qwenpaw package-plugin PLUGIN_DIR=... OUT_DIR=...`, collects the
+artifacts declared in `native-artifacts.json`, and records the Harness
+revision in `release-manifest.json`. Without a native request (or without the
+Harness checkout) Core still produces the shared bundle; an explicit native
+request fails clearly when the Harness entry or artifact is unavailable.
+The managed QwenPaw image uses the same Harness `package-plugin` entry and the
+Harness `install-plugin`/installer for native archives. Upgrade Core and the
+QwenPaw Harness as one release.
 
 ## OpenClaw and Hermes Bundles
 

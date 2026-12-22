@@ -87,8 +87,8 @@ if [ "$SKIP_BUILD" = "0" ]; then
     # The same QwenPaw Harness image supports Manager and team roles.
     log "Building shared QwenPaw Harness image..."
     git -C "${PROJECT_ROOT}" submodule update --init -- qwenpaw
-    (cd "${PROJECT_ROOT}" && OUT_DIR=dist/adapters/qwenpaw ruby qwenpaw/adapters/teamharness/scripts/build-qwenpaw-plugin.rb plugins/teamharness/plugin.yaml)
-    (cd "${PROJECT_ROOT}" && OUT_DIR=dist/adapters/qwenpaw ruby plugins/workerflow/adapters/qwenpaw/scripts/build-qwenpaw-plugin.rb plugins/workerflow/plugin.yaml)
+    make -C "${PROJECT_ROOT}/qwenpaw" package-plugin PLUGIN_DIR="${PROJECT_ROOT}/plugins/teamharness" OUT_DIR="${PROJECT_ROOT}/dist/adapters/qwenpaw"
+    make -C "${PROJECT_ROOT}/qwenpaw" package-plugin PLUGIN_DIR="${PROJECT_ROOT}/plugins/workerflow" OUT_DIR="${PROJECT_ROOT}/dist/adapters/qwenpaw"
     docker build -t "$QWENPAW_MANAGER_IMAGE" \
         --build-arg AGENTTEAMS_CONTROLLER_IMAGE="$CONTROLLER_IMAGE" \
         --build-context shared="${PROJECT_ROOT}/shared/lib" \

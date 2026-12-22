@@ -83,3 +83,5 @@ package:
     - skills/
     - mcp/
     - adapters/
+  native:
+    harness: qwenpaw

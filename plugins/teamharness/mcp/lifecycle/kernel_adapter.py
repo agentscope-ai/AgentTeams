@@ -399,6 +399,7 @@ def _delegate_loop_veto(
     client: TaskForgeClient,
     project_id: str,
     payload: dict[str, Any],
+    task: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Return the loop_paused error when a paused project loop vetoes dispatch.
 
@@ -422,16 +423,22 @@ def _delegate_loop_veto(
     degrades to the pre-existing project-status gate -- a loop read
     failure must not fail delegation, mirroring the file-mode gate
     reading from the merged meta snapshot.
+
+    ``task`` (when given) is the readable task view: it carries the project's
+    paused-loop summary (``project_paused_loops``) so a paused loop still
+    vetoes dispatch when the project read is ACL-hidden and the list is
+    filtered (standalone/global projects, team leaders).
     """
+    loops: list[dict[str, Any]] = []
     try:
         listed = client.get("/api/v1/loops", {"project_uid": project_id})
+        rows = listed.get("loops") if isinstance(listed, dict) else None
+        loops = [
+            row for row in (rows or [])
+            if isinstance(row, dict) and str(row.get("project_uid") or "") in ("", project_id)
+        ]
     except TaskForgeError:
-        return None
-    rows = listed.get("loops") if isinstance(listed, dict) else None
-    loops = [
-        row for row in (rows or [])
-        if isinstance(row, dict) and str(row.get("project_uid") or "") in ("", project_id)
-    ]
+        loops = []
     explicit = str(payload.get("loopId") or payload.get("loop_id") or "").strip()
     if explicit and not any(
         str(row.get("id") or row.get("name") or "").strip() == explicit for row in loops
@@ -443,6 +450,16 @@ def _delegate_loop_veto(
         candidate_project = str(candidate.get("project_uid") or "") if isinstance(candidate, dict) else ""
         if isinstance(candidate, dict) and candidate_project in ("", project_id):
             loops.append(candidate)
+    if isinstance(task, dict):
+        for row in task.get("project_paused_loops") or []:
+            if not isinstance(row, dict):
+                continue
+            key = str(row.get("id") or row.get("name") or "").strip()
+            if key and any(
+                str(seen.get("id") or seen.get("name") or "").strip() == key for seen in loops
+            ):
+                continue
+            loops.append(row)
     paused = [loop for loop in loops if _loop_is_paused(loop)]
     if not paused:
         return None
@@ -464,24 +481,43 @@ def _taskflow_delegate(payload: dict[str, Any], role: str, room: str) -> dict[st
         return _error("taskflow", "delegate_task", "taskId and projectId are required")
     assigned = str(payload.get("assignedTo") or payload.get("assigned_to") or "").strip()
     client = _client()
+    # The task view is readable for the task's assignee/leader even when the
+    # enclosing project is not (project reads are project-ACL gated and
+    # standalone/global projects hide them from team leaders). It carries the
+    # project pause state, so the gates below stay effective for such projects.
+    existing = None
+    try:
+        existing = client.get(f"/api/v1/tasks/{task_id}")
+    except TaskForgeError as exc:
+        if exc.status != 404:
+            raise
     # File-backed delegate refuses while the project is paused
     # (taskflow.py delegate_task pause gate); the kernel has no such gate,
-    # so the adapter checks the project status first.
+    # so the adapter checks the project status first, falling back to the
+    # pause state carried on the readable task view when the project read is
+    # hidden/absent (404).
+    project = None
     try:
         project = client.get(f"/api/v1/projects/{project_id}")
     except TaskForgeError as exc:
         if exc.status != 404:
             raise
-        project = None
-    if project is not None and str(project.get("status") or "") == "paused":
-        sources = [str(s) for s in (project.get("pause_sources") or [])]
-        return _error("taskflow", "delegate_task", "project is paused (sources: %s)" % ", ".join(sources), code="project_paused", status=409)
+    pause_status = ""
+    pause_sources: list[str] = []
+    if project is not None:
+        pause_status = str(project.get("status") or "")
+        pause_sources = [str(s) for s in (project.get("pause_sources") or [])]
+    elif existing is not None:
+        pause_status = str(existing.get("project_status") or "")
+        pause_sources = [str(s) for s in (existing.get("project_pause_sources") or [])]
+    if pause_status == "paused":
+        return _error("taskflow", "delegate_task", "project is paused (sources: %s)" % ", ".join(pause_sources), code="project_paused", status=409)
     # #1402 loop veto parity: a paused loop blocks dispatch even while the
     # project is active, for every task of that project (file-backed
     # taskflow.py ``_loop_pause_state`` reads the project meta loop).  The
     # kernel loop is its own service row, so the gate lists the project's
     # loops; an unresolvable list degrades to the project-only gate above.
-    loop_veto = _delegate_loop_veto(client, project_id, payload)
+    loop_veto = _delegate_loop_veto(client, project_id, payload, existing)
     if loop_veto is not None:
         return loop_veto
     # #1640: Worker delegation is limited to executable leaf tasks; a
@@ -508,12 +544,6 @@ def _taskflow_delegate(payload: dict[str, Any], role: str, room: str) -> dict[st
             decision_class = _guard_delegate_decision_class(payload)
         except ProtocolGuardError as exc:
             return _error("taskflow", "delegate_task", exc.message, code=exc.error_code, status=400)
-    existing = None
-    try:
-        existing = client.get(f"/api/v1/tasks/{task_id}")
-    except TaskForgeError as exc:
-        if exc.status != 404:
-            raise
     if existing is not None:
         # The degraded plan_dag may have created this task already; the
         # the kernel create lane is a plain insert for an existing id, so a

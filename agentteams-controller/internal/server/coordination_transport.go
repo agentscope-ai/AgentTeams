@@ -402,16 +402,67 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 				return
 			}
 			// Matrix transaction IDs make an uncertain send safe to retry.
-			id, sendErr := h.sendMatrixEvent(ctx, e.ActorRole, e.ActorName, e.RoomID, d.matrixTransactionID(), d.notificationEventType(e), coordinationMatrixNotification(e, p), false)
+			// The wire payload carries only the receipt pointer; the full
+			// payload is served by GET /api/v1/coordination/events/{id}. This
+			// keeps handoffs below the 65,535-byte Matrix PDU limit regardless
+			// of task-spec size.
+			content := fitMatrixNotification(e, coordinationMatrixNotification(e, p))
+			pduBytes := matrixContentBytes(content)
+			id, sendErr := h.sendMatrixEvent(ctx, e.ActorRole, e.ActorName, e.RoomID, d.matrixTransactionID(), d.notificationEventType(e), content, false)
 			if sendErr != nil {
-				d.Error = "Matrix coordination notification unavailable"
+				if me, ok := sendErr.(*matrixSendError); ok && (me.StatusCode == http.StatusRequestEntityTooLarge || me.ErrCode == "M_TOO_LARGE") {
+					// A 413 can still occur on a large descriptor; compact once
+					// and retry instead of retrying the same oversized PDU.
+					compact := compactMatrixNotification(e)
+					compactBytes := matrixContentBytes(compact)
+					if id2, err2 := h.sendMatrixEvent(ctx, e.ActorRole, e.ActorName, e.RoomID, d.matrixTransactionID(), d.notificationEventType(e), compact, false); err2 == nil {
+						id, sendErr, content, pduBytes = id2, nil, compact, compactBytes
+					} else {
+						sendErr, pduBytes = err2, compactBytes
+					}
+				}
+			}
+			if sendErr != nil && matrixAuthRefreshable(sendErr, e.ActorRole) && h.deps.Provisioner != nil {
+				// A manager token can be revoked/expired: refresh it
+				// once and retry the same transaction id. Deactivated accounts
+				// still fail and are reported with their real status below.
+				if _, refreshErr := h.deps.Provisioner.ForceRefreshManagerMatrixToken(ctx, e.ActorName); refreshErr == nil {
+					if id2, err2 := h.sendMatrixEvent(ctx, e.ActorRole, e.ActorName, e.RoomID, d.matrixTransactionID(), d.notificationEventType(e), content, false); err2 == nil {
+						id, sendErr = id2, nil
+					} else {
+						sendErr = err2
+					}
+				}
+			}
+			if sendErr != nil {
+				d.PDUBytes = pduBytes
+				d.LastErrorDetail = sendErr.Error()
+				if me, ok := sendErr.(*matrixSendError); ok {
+					d.HTTPStatus = me.StatusCode
+				}
+				d.Error = "Matrix coordination notification failed: " + sendErr.Error()
+				if h.taskNotifications != nil {
+					h.taskNotifications.updateTaskNotificationState(ctx, e, "failed", d.Error)
+				}
+				if matrixSendFailurePermanent(sendErr) {
+					d.FailureKind = "permanent"
+					d.Status = "failed"
+				} else {
+					d.FailureKind = "retry"
+				}
 				return
 			}
+			d.PDUBytes = pduBytes
+			d.HTTPStatus = http.StatusOK
+			d.FailureKind, d.LastErrorDetail = "", ""
 			d.NativeID, d.MatrixEventID = "matrix:"+id, id
 			if e.Protocol == "task/v1" && (e.Kind == "handoff" || e.Kind == "main_task_ready" || e.Kind == "task_submitted") {
 				d.HandoffCheckAt = time.Now().UTC().Add(handoffReceiptTimeout)
 				if e.Kind == "main_task_ready" {
 					d.CompletionCheckAt = time.Now().UTC().Add(time.Minute)
+				}
+				if e.Kind == "handoff" && h.taskNotifications != nil {
+					h.taskNotifications.updateTaskNotificationState(ctx, e, "delivered", "")
 				}
 			}
 			d.Status, d.Error = "running", ""
@@ -649,8 +700,25 @@ func coordinationMatrixAssignment(e coordinationEvent, p map[string]any) map[str
 	}
 	body := e.Recipient + " " + caption
 	formatted := strings.ReplaceAll(html.EscapeString(body), html.EscapeString(e.Recipient), `<a href="https://matrix.to/#/`+url.PathEscape(e.Recipient)+`">`+html.EscapeString(strings.Split(e.Recipient, ":")[0])+`</a>`)
-	return map[string]any{"msgtype": "m.text", "body": body, "format": "org.matrix.custom.html", "formatted_body": formatted, "m.mentions": map[string]any{"user_ids": []string{e.Recipient}}, "org.agentteams.coordination": coordinationPayload(e)}
+	// The Matrix message carries only the compact receipt pointer; the runtime
+	// fetches the full payload (task specs, model-visible text) from the
+	// controller receipt. This keeps every handoff well under the 65,535-byte
+	// Matrix PDU limit.
+	return map[string]any{"msgtype": "m.text", "body": body, "format": "org.matrix.custom.html", "formatted_body": formatted, "m.mentions": map[string]any{"user_ids": []string{e.Recipient}}, "org.agentteams.coordination": matrixCoordinationPayload(e)}
 }
+func coordinationHandoffTaskIDs(e coordinationEvent) string {
+	ids := make([]string, 0, len(e.Tasks))
+	for _, task := range e.Tasks {
+		if task.TaskID != "" {
+			ids = append(ids, task.TaskID)
+		}
+	}
+	if len(ids) == 0 && e.MainTaskID != "" {
+		ids = append(ids, e.MainTaskID)
+	}
+	return strings.Join(ids, ", ")
+}
+
 func coordinationMatrixNotification(e coordinationEvent, p map[string]any) map[string]any {
 	content := coordinationMatrixAssignment(e, p)
 	if e.Kind == "handoff" && e.Protocol == "task/v1" && e.Actor == e.Recipient {
@@ -668,6 +736,9 @@ func coordinationMatrixNotification(e coordinationEvent, p map[string]any) map[s
 		caption = "请整理关注信息，并通过公共助手接口提交本期提醒。"
 	case "handoff":
 		caption = "请接收这项需求，创建主任务并安排执行。"
+		if ids := coordinationHandoffTaskIDs(e); ids != "" {
+			caption = "任务 " + ids + " 已交接；完整要求见任务元数据（task get），请接收并规划执行。"
+		}
 	case "task_submitted":
 		caption = "「" + coordinationTaskTitle(e, p) + "」已提交结果，请检查本次提交并验收。"
 	case "project_ready", "main_task_ready":
@@ -736,7 +807,7 @@ func (h *CoordinationHandler) sendMatrixEvent(ctx context.Context, kind, name, r
 	}
 	token, err := h.deps.Provisioner.AgentMatrixToken(ctx, kind, name)
 	if err != nil {
-		return "", err
+		return "", &matrixSendError{StatusCode: http.StatusUnauthorized, ErrorText: err.Error()}
 	}
 	packet := coordinationMap(content, "org.agentteams.coordination")
 	meta := coordinationMap(packet, "channel_meta")
@@ -761,11 +832,23 @@ func (h *CoordinationHandler) sendMatrixEvent(ctx context.Context, kind, name, r
 	req.Header.Set("Content-Type", "application/json")
 	response, err := h.http.Do(req)
 	if err != nil {
-		return "", err
+		return "", &matrixSendError{StatusCode: 0, ErrorText: err.Error(), PDUBytes: len(data)}
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return "", fmt.Errorf("Matrix projection rejected")
+		body, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
+		sendErr := &matrixSendError{StatusCode: response.StatusCode, Body: strings.TrimSpace(string(body)), PDUBytes: len(data)}
+		var payload struct {
+			ErrCode string `json:"errcode"`
+			Error   string `json:"error"`
+		}
+		if json.Unmarshal(body, &payload) == nil {
+			sendErr.ErrCode, sendErr.ErrorText = payload.ErrCode, payload.Error
+		}
+		if sendErr.ErrorText == "" {
+			sendErr.ErrorText = sendErr.Body
+		}
+		return "", sendErr
 	}
 	var result map[string]any
 	if err = json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(&result); err != nil {

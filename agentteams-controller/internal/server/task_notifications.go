@@ -25,6 +25,8 @@ type taskNotificationIntent struct {
 	Status            string            `json:"status"`
 	EventID           string            `json:"event_id,omitempty"`
 	Recipient         string            `json:"recipient,omitempty"`
+	Error             string            `json:"error,omitempty"`
+	UpdatedAt         string            `json:"updated_at,omitempty"`
 }
 
 type taskNotificationStatus struct {
@@ -70,6 +72,9 @@ func (h *ProjectHandler) flushTaskNotification(ctx context.Context, key, kind st
 		}
 		if intent.Status == "queued" {
 			return taskNotificationStatus{Status: "queued", EventID: intent.EventID, Recipient: intent.Recipient}
+		}
+		if intent.Status == "delivered" || intent.Status == "failed" {
+			return taskNotificationStatus{Status: intent.Status, EventID: intent.EventID, Recipient: intent.Recipient, Error: intent.Error}
 		}
 		if intent.Status == "superseded" {
 			return taskNotificationStatus{Status: "superseded"}
@@ -199,6 +204,66 @@ func (h *ProjectHandler) flushTaskNotification(ctx context.Context, key, kind st
 		return result
 	}
 	return taskNotificationStatus{Status: "pending", Error: "notification receipt update raced; recovery will retry"}
+}
+
+// updateTaskNotificationState records the outbox delivery outcome on the Task
+// metadata so "queued" is not reported forever after a Matrix send succeeded or
+// failed (for example a PDU M_TOO_LARGE rejection). Best-effort and fenced by
+// the handoff event id; the outbox receipt remains authoritative.
+func (h *ProjectHandler) updateTaskNotificationState(ctx context.Context, e coordinationEvent, status, errMsg string) {
+	if h == nil || h.oss == nil || e.StorageTeam == "" || e.Kind != "handoff" {
+		return
+	}
+	taskID := e.MainTaskID
+	if taskID == "" && len(e.Tasks) > 0 {
+		taskID = e.Tasks[0].TaskID
+	}
+	if taskID == "" {
+		return
+	}
+	key := path.Join("teams", e.StorageTeam, "shared/tasks", taskID, "meta.json")
+	strict, ok := h.oss.(conditionalWriter)
+	if !ok {
+		return
+	}
+	for attempt := 0; attempt < 3; attempt++ {
+		body, err := h.oss.GetObject(ctx, key)
+		if err != nil {
+			return
+		}
+		var task map[string]json.RawMessage
+		var intents map[string]taskNotificationIntent
+		if json.Unmarshal(body, &task) != nil || json.Unmarshal(task["task_notifications"], &intents) != nil {
+			return
+		}
+		intent, exists := intents["handoff"]
+		if !exists {
+			return
+		}
+		if intent.EventID != "" && e.ID != "" && intent.EventID != e.ID {
+			return
+		}
+		if intent.Status == "superseded" || (intent.Status == "failed" && status == "delivered") {
+			return
+		}
+		if intent.Status == status && intent.Error == errMsg {
+			return
+		}
+		intent.Status = status
+		intent.Error = errMsg
+		intent.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+		intents["handoff"] = intent
+		raw, _ := json.Marshal(intents)
+		task["task_notifications"] = raw
+		next, _ := json.Marshal(task)
+		if err := strict.PutObjectIfMatchStrict(ctx, key, next, contentETag(body)); err != nil {
+			if errors.Is(err, oss.ErrPreconditionFailed) {
+				continue
+			}
+			return
+		}
+		return
+	}
 }
 
 // Task state and pending intents are committed in one CAS. This scan closes the

@@ -278,8 +278,24 @@ func NewTaskStateBackend(name string, sc oss.StorageClient, r1deps *R1Dependenci
 	return taskStateBackendFromName(name, sc, r1deps)
 }
 
+// normalizeTaskStateBackendName is the single case/whitespace normalization
+// shared by backend construction and the ServerDeps.TaskStateBackendIsR1
+// route-ownership decision. A raw " R1 " must select the R1 backend and keep
+// POST /api/v1/tasks on the protocol CreateTask handler.
+func normalizeTaskStateBackendName(name string) string {
+	return strings.ToLower(strings.TrimSpace(name))
+}
+
+// TaskStateBackendNameIsR1 reports whether name selects the R1 task-state
+// backend, using the same normalization as taskStateBackendFromName. The
+// controller route-ownership switch must not disagree with backend selection
+// on case or surrounding whitespace.
+func TaskStateBackendNameIsR1(name string) bool {
+	return normalizeTaskStateBackendName(name) == "r1"
+}
+
 func taskStateBackendFromName(name string, sc oss.StorageClient, r1deps *R1Dependencies) (TaskStateBackend, error) {
-	switch strings.ToLower(strings.TrimSpace(name)) {
+	switch normalizeTaskStateBackendName(name) {
 	case "", "file":
 		return newFileTaskStateBackend(sc), nil
 	case "r1":

@@ -139,6 +139,33 @@ func guardMFGraphProjectRead(project *ProjectHandler, next http.Handler) http.Ha
 	})
 }
 
+// kernelTaskCreateRoleAllowed is the agent-only role gate for the kernel
+// adapter's service-native create lane. Human and external callers must keep
+// using the task/v1 protocol create (which verifies Matrix provenance and
+// returns a receipt); workers are denied here and by the service create
+// contract. Unknown/future roles fail closed.
+func kernelTaskCreateRoleAllowed(caller *authpkg.CallerIdentity) bool {
+	if caller == nil {
+		return false
+	}
+	switch caller.Role {
+	case authpkg.RoleAdmin, authpkg.RoleManager, authpkg.RoleTeamLeader:
+		return true
+	default:
+		return false
+	}
+}
+
+func requireKernelTaskCreateRole(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !kernelTaskCreateRoleAllowed(authpkg.CallerFromContext(r.Context())) {
+			httputil.WriteError(w, http.StatusForbidden, "kernel task create requires a registered Manager, Team Leader or Admin")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *taskforge.Gateway, ownsTaskList, ownsLegacy, ownsCreate bool, claimsAudience string, project *ProjectHandler) {
 	if gw == nil {
 		return
@@ -156,6 +183,16 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 		mux.Handle(pattern, mw.RequireAuthz(action, "task", nameFn)(canonicalReceiptRoute(h, project, receipt)))
 	}
 	reg("GET /api/v1/taskforge/tasks", authpkg.ActionList, "task", nil)
+	// The kernel adapter's service-native create lane is additive and
+	// independent of the legacy route-ownership switches. It never replaces
+	// POST /api/v1/tasks: on R1 stacks the protocol CreateTask handler keeps
+	// that path (provenance/receipt semantics), while this lane forwards the
+	// adapter's agent-authored creates with the caller's claims so the
+	// service still enforces project ACL and caller attribution.
+	//
+	// If the external-agent layer is present, this route must also carry the
+	// same external-assignment guard as the legacy create path.
+	mux.Handle("POST /api/v1/taskforge/kernel/tasks", mw.Authenticate(requireKernelTaskCreateRole(h)))
 	if ownsTaskList {
 		reg("GET /api/v1/tasks", authpkg.ActionList, "task", nil)
 	}

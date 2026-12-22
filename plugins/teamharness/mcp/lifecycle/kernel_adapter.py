@@ -18,6 +18,7 @@ falling back to local meta writes.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import uuid
@@ -27,6 +28,7 @@ from mcp.common.config import _protocol_enforce_enabled
 from mcp.common import refs
 from mcp.lifecycle.review import ProtocolGuardError, _guard_delegate_decision_class
 from mcp.lifecycle.taskforge_client import (
+    KERNEL_TASKS,
     TaskForgeClient,
     TaskForgeConflict,
     TaskForgeError,
@@ -126,6 +128,30 @@ def _client() -> TaskForgeClient:
     if not base or not token:
         raise TaskForgeUnavailable("kernel adapter is not configured")
     return TaskForgeClient(base, token, timeout=15.0)
+
+
+def _create_task(client: TaskForgeClient, body: dict[str, Any]) -> dict[str, Any]:
+    """Create one agent-authored task through the kernel adapter's own lane.
+
+    The adapter must not POST /api/v1/tasks: on R1 stacks that path is the
+    task/v1 protocol CreateTask handler, which verifies Matrix provenance,
+    re-derives the task id and returns a receipt envelope. Kernel planning
+    creates are agent-authored service rows with leader-chosen ids and are
+    served by the controller's dedicated kernel create lane. The caller
+    still keeps its GET-before-create convergence; the stable Idempotency-Key
+    closes the lost-response window for the same task id without changing
+    body semantics. Hashing the id keeps the key bounded and independent of
+    body field order.
+    """
+    task_id = str(body.get("id") or "").strip()
+    if not task_id:
+        raise ValueError("kernel task create requires an explicit id")
+    digest = hashlib.sha256(task_id.encode("utf-8")).hexdigest()
+    return client.post(
+        KERNEL_TASKS,
+        body,
+        idempotency_key=f"kernel-create:{digest}",
+    )
 
 
 def _identity() -> str:
@@ -490,7 +516,7 @@ def _taskflow_delegate(payload: dict[str, Any], role: str, room: str) -> dict[st
             raise
     if existing is not None:
         # The degraded plan_dag may have created this task already; the
-        # kernel's POST /tasks is not idempotent for an existing id, so a
+        # the kernel create lane is a plain insert for an existing id, so a
         # replayed delegate must never re-create.  The kernel assign action
         # is only valid from planned/prepared (state.go transition contract),
         # so mirror the file-backed delegate (taskflow.py): a retry for the
@@ -547,7 +573,7 @@ def _taskflow_delegate(payload: dict[str, Any], role: str, room: str) -> dict[st
         "assignee_type": "worker",
         "assignee_id": assigned,
     }
-    created = client.post("/api/v1/tasks", body)
+    created = _create_task(client, body)
     notification = None
     if assigned:
         client.post(f"/api/v1/tasks/{task_id}/assign", {"assignee_type": "worker", "assignee_id": assigned})
@@ -961,7 +987,7 @@ def _taskflow_start(arguments: dict[str, Any], payload: dict[str, Any], role: st
                 code="invalid_request", status=409,
             )
     else:
-        client.post("/api/v1/tasks", {
+        _create_task(client, {
             "id": main_id,
             "project_uid": project_id,
             "title": str(payload.get("title") or main_id),
@@ -976,7 +1002,7 @@ def _taskflow_start(arguments: dict[str, Any], payload: dict[str, Any], role: st
                 raise
             child = None
         if child is None:
-            client.post("/api/v1/tasks", {
+            _create_task(client, {
                 "id": node["task_id"],
                 "project_uid": project_id,
                 "parent_task_id": main_id,
@@ -1286,7 +1312,7 @@ def _project_action(action: str, payload: dict[str, Any]) -> dict[str, Any] | No
 # to "submitted" (TeamHarness has no revision status; a rejected submission
 # stays submitted until re-reviewed).  Unknown statuses pass through.
 #
-# The kernel's POST /tasks is a plain insert (agentteams-service store.go:
+# The kernel create lane is a plain insert (agentteams-service store.go:
 # Store.Create) -- not idempotent for an existing task id -- so plan_dag only
 # creates tasks missing remotely and delegate_task treats an existing task
 # as create-or-assign (GET first).  plan_dag replays stay safe because the
@@ -1550,7 +1576,7 @@ def _projectflow_start(arguments: dict[str, Any], payload: dict[str, Any], room:
             if str(row.get("parent_task_id") or "") != str(node.get("parent_task_id") or ""):
                 return _error("projectflow", "start_project", "start_project retry must preserve the original plan and requester", code="invalid_request", status=409)
         else:
-            client.post("/api/v1/tasks", {
+            _create_task(client, {
                 "id": node["task_id"],
                 "project_uid": project_id,
                 "title": str(node.get("title") or node["task_id"]),
@@ -1761,7 +1787,7 @@ def _projectflow_create_quick(arguments: dict[str, Any], payload: dict[str, Any]
         row = None
     if row is not None:
         return _error("projectflow", "create_quick_project", f"task already exists: {task_id}", code="conflict", status=409)
-    client.post("/api/v1/tasks", {
+    _create_task(client, {
         "id": task_id,
         "project_uid": project_id,
         "title": str(payload.get("title") or project_id),
@@ -1832,7 +1858,7 @@ def _projectflow_plan_dag(arguments: dict[str, Any], payload: dict[str, Any]) ->
         if assignee:
             body["assignee_type"] = "worker"
             body["assignee_id"] = assignee
-        created = client.post("/api/v1/tasks", body)
+        created = _create_task(client, body)
         if assignee:
             # Mirror delegate_task: the create call persists the assignee
             # fields but stays planned; /assign performs the transition.
@@ -2092,7 +2118,7 @@ def _projectflow_plan_loop(arguments: dict[str, Any], payload: dict[str, Any], r
         except TaskForgeError as exc:
             if exc.status != 404:
                 raise
-            client.post("/api/v1/tasks", {
+            _create_task(client, {
                 "id": node["task_id"],
                 "project_uid": project_id,
                 "title": str(node.get("title") or node["task_id"]),

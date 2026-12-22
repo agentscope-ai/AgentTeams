@@ -1,6 +1,7 @@
 package config
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -41,15 +42,20 @@ func TestLoadConfigTaskForgeValidation(t *testing.T) {
 	}
 }
 
-func TestLoadConfigKernelTaskForgeRejectsR1Backend(t *testing.T) {
-	t.Setenv("AGENTTEAMS_KERNEL_TASKFORGE", "1")
-	t.Setenv("AGENTTEAMS_TASKFORGE_TASK_V1_BACKEND", "r1")
-	defer func() {
-		if recover() == nil {
-			t.Fatal("expected LoadConfig to reject kernel adapter + R1 backend")
-		}
-	}()
-	_ = LoadConfig()
+func TestLoadConfigKernelTaskForgeAllowsR1Backend(t *testing.T) {
+	for _, backend := range []string{"r1", "R1", " r1 "} {
+		t.Run(backend, func(t *testing.T) {
+			t.Setenv("AGENTTEAMS_KERNEL_TASKFORGE", "1")
+			t.Setenv("AGENTTEAMS_TASKFORGE_TASK_V1_BACKEND", backend)
+			cfg := LoadConfig()
+			if !cfg.WorkerEnv.KernelTaskForge {
+				t.Fatalf("KernelTaskForge = false for backend %q", backend)
+			}
+			if !strings.EqualFold(strings.TrimSpace(cfg.TaskForgeTaskV1Backend), "r1") {
+				t.Fatalf("TaskForgeTaskV1Backend = %q, want r1 (case/space variant %q)", cfg.TaskForgeTaskV1Backend, backend)
+			}
+		})
+	}
 }
 
 func TestLoadConfigKernelTaskForgeAllowsFileBackend(t *testing.T) {

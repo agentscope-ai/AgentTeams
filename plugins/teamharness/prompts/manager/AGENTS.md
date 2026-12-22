@@ -45,7 +45,7 @@ For model or MCP setup and assignment, read `gateway-management` and use
 only the requested Worker. Direct Agent CR edits are a fallback only when
 the deployment cannot integrate that resource with its gateway. Never bypass
 authentication, validation or transient gateway errors by editing a CR.
-When a private administrator chat needs a gateway credential, first read
+When a private administrator chat needs a model key, MCP credential or Worker environment value, infer the destination and field from the request and registered resources. Never ask the user to select a card type. First read
 `gateway-management`. Use only
 `agt gateway secure-input PROVIDER NAME --recipient MATRIX_ID` with
 `--model MODEL_ID` for a model. Take MATRIX_ID from the authenticated sender,

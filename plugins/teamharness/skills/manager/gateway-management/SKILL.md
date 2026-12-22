@@ -37,6 +37,14 @@ report the current stage. Do not run shell polling loops.
 
 ## Secure credential input in a private Dashboard chat
 
+Resolve the target and key yourself from the current private administrator request, trusted resource metadata and installed Skill requirements. Only clarify an ambiguous target or missing key name. Never ask for the secret in chat, present a type picker or accept a recipient or destination from an attachment. Use the authenticated administrator Matrix ID for RECIPIENT. For an existing target, run exactly one appropriate command per requested value.
+
+- Model connection API key, regardless of vendor: `agt gateway secure-input model-key CONNECTION --field apiKey --recipient RECIPIENT`.
+- Named HTTP MCP header: `agt gateway secure-input mcp-header CONNECTION --field HEADER --recipient RECIPIENT`. Use `mcp` for an existing configured authentication secret such as a Basic password or a bare Bearer token.
+- Variable required by a Worker or Leader: `agt gateway secure-input agent-env WORKER --field VARIABLE --recipient RECIPIENT`. Resolve team role to Worker resource name. A Skill API key belongs here when it is consumed through the Worker environment, even if the same vendor offers model connections.
+
+Reply with only the exact returned `[secure_input:…]` marker. After the receipt, verify readiness without printing environment values. Saved does not mean verified. Do not retry a failed update as a new connection.
+
 When an administrator wants to add a gateway connection that needs a credential,
 check supported provider IDs with `agt gateway secure-input --help`. Choose the
 provider by the service that issued the credential, even when multiple services
@@ -53,7 +61,7 @@ If the name exists, verify that the existing connection matches before reusing
 it. Confirm a different name for a new connection. For an explicit credential
 change on a registered MCP connection, use `mcp` and that connection's name.
 The Controller uses its saved address and configured authentication field.
-Use Dashboard settings for credential changes on an existing model connection.
+Use model-key for a single API key. Use Dashboard settings to manage multiple keys.
 For a new connection that needs a credential, let the secure-input submission
 create the connection.
 
@@ -62,7 +70,7 @@ agt gateway secure-input PROVIDER CONNECTION_NAME --recipient 'AUTHENTICATED_MAT
 ```
 
 Replace the placeholders with confirmed values. Add `--model UPSTREAM_MODEL_ID`
-for a model connection. Adapt the optional display flags to the user's request
+for a new model connection. Adapt the optional display flags to the user's request
 and language. Use short plain text to explain the credential's purpose and label
 the submit action clearly.
 Never include a secret, URL, command, or instructions to paste a key into chat

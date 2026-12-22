@@ -213,3 +213,41 @@ func TestAmendmentAfterCheckedDelivery(t *testing.T) {
 		t.Fatal("duplicate")
 	}
 }
+
+func TestAmendmentReceiptBindsOpaqueRunAndSource(t *testing.T) {
+	reply := roomTurnEvent{ID: "$result", Sender: "@worker:test", Type: "m.room.message", TS: 1234}
+	reply.Content.Msg = "m.text"
+	reply.Content.Run = "opaque-123"
+	reply.Content.Relation.Reply.ID = "$wake"
+	done := roomTurnEvent{Sender: reply.Sender, Type: reply.Type}
+	done.Content.Execution.Status = "completed"
+	done.Content.Execution.Run = reply.Content.Run
+	for _, pair := range [][]roomTurnEvent{{reply, done}, {done, reply}} {
+		if id, stamp := amendmentReply(pair, reply.Sender, "$wake"); id != reply.ID || stamp.UnixMilli() != reply.TS {
+			t.Fatal("missed completion")
+		}
+	}
+	for _, tc := range []string{"sender", "source", "run", "empty", "busy", "duplicate", "progress"} {
+		r, d := reply, done
+		switch tc {
+		case "sender":
+			d.Sender = "@another:test"
+		case "source":
+			r.Content.Relation.Reply.ID = "$previous"
+		case "run":
+			d.Content.Execution.Run = "other"
+		case "empty":
+			r.Content.Run = ""
+			d.Content.Execution.Run = ""
+		case "busy":
+			d.Content.Execution.Status = "running"
+		case "duplicate":
+			d = r
+		case "progress":
+			r.Content.Progress = true
+		}
+		if id, _ := amendmentReply([]roomTurnEvent{r, d}, reply.Sender, "$wake"); id != "" {
+			t.Error(tc)
+		}
+	}
+}

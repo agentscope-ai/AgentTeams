@@ -33,7 +33,13 @@ type roomTurnEvent struct {
 	} `json:"content"`
 }
 
-func amendmentReply(events []roomTurnEvent, room, worker, source string) (string, time.Time) {
+// The authenticated Matrix query scopes events to the task room. Bind a
+// completion to a direct reply to this amendment by the same assignee.
+// Run IDs are opaque and have different encodings across adapters.
+func amendmentReply(events []roomTurnEvent, worker, source string) (string, time.Time) {
+	if worker == "" || !strings.HasPrefix(source, "$") {
+		return "", time.Time{}
+	}
 	var reply, run string
 	var at time.Time
 	for _, e := range events {
@@ -42,7 +48,7 @@ func amendmentReply(events []roomTurnEvent, room, worker, source string) (string
 		}
 		c := e.Content
 		if c.Execution.Status != "" {
-			if c.Execution.Status != "completed" || !strings.HasSuffix(c.Execution.Run, ":message:"+room+":"+source) {
+			if c.Execution.Status != "completed" || strings.TrimSpace(c.Execution.Run) == "" {
 				break
 			}
 			if run != "" && run != c.Execution.Run {
@@ -59,7 +65,7 @@ func amendmentReply(events []roomTurnEvent, room, worker, source string) (string
 		if c.Progress && c.Msg == "m.notice" && run != "" {
 			continue
 		}
-		if c.Progress || c.Msg != "m.text" || c.Relation.Reply.ID != source || !strings.HasPrefix(e.ID, "$") || e.TS <= 0 || !strings.HasSuffix(c.Run, ":message:"+room+":"+source) {
+		if c.Progress || c.Msg != "m.text" || c.Relation.Reply.ID != source || !strings.HasPrefix(e.ID, "$") || e.TS <= 0 || strings.TrimSpace(c.Run) == "" {
 			break
 		}
 		if reply != "" {
@@ -116,7 +122,7 @@ func (h *ProjectHandler) reviewEvidence(ctx context.Context, task map[string]jso
 	if res.StatusCode != 200 || json.NewDecoder(io.LimitReader(res.Body, 2<<20)).Decode(&page) != nil {
 		return false
 	}
-	id, at := amendmentReply(page.Chunk, room, wake.Recipient, wake.EventID)
+	id, at := amendmentReply(page.Chunk, wake.Recipient, wake.EventID)
 	if id == "" || time.Since(at) < age || intents["submission-check"].CheckedReply == id {
 		return false
 	}

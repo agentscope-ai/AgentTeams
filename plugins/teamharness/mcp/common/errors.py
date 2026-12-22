@@ -59,3 +59,32 @@ def _pull_failed_response(tool: str, action: str) -> dict[str, Any]:
     }
 
 
+def _project_state_missing_response(
+    tool: str, action: str, project_id: str, *,
+    detail: str = "",
+) -> dict[str, Any]:
+    """The project has no shared project state (not a file-backed project).
+
+    Retrying cannot help: shared storage holds no ``shared/projects/{id}/
+    meta.json`` object, so the authoritative pull gate can never succeed.
+    This is distinct from ``_pull_failed_response`` (a storage error, which
+    is retryable). Callers should verify the project id or use a main-task
+    plan (``mainTaskId``) instead of retrying the file-backed pull.
+    """
+    message = (
+        f"project {project_id} has no shared project state "
+        f"(shared/projects/{project_id}/meta.json is absent; not a file-backed project); "
+        "verify projectId or use a main-task plan (mainTaskId); not retryable"
+    )
+    if detail:
+        message += f" ({detail})"
+    return {
+        "ok": False,
+        "tool": tool,
+        "action": action,
+        "error": message,
+        "errorCode": "project_state_missing",
+        "retryable": False,
+    }
+
+

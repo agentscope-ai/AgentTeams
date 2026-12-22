@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 import time
 
-from task_recovery import Recovery, RecoveryConflict
+from task_recovery import Recovery, RecoveryConflict, RecoveryUnavailable
 
 
 def recovery_scanned(*, native_leader_checks=False):
@@ -47,6 +47,7 @@ class SupervisorHandoff:
         # No SDK or model calls. A Controller recheck fences stale evidence
         # and uses the same delivery transaction as delayed compensation.
         snapshot = self.recovery.discover(include_leader_checks=True)
+        failure = None
         for check in snapshot.get("leader_checks", []):
             if self.child.poll() is not None:
                 return
@@ -55,6 +56,11 @@ class SupervisorHandoff:
             except RecoveryConflict:
                 # A changed or removed node must not starve unrelated tasks.
                 continue
+            except RecoveryUnavailable as error:
+                # Surface the outage after checking the rest of this snapshot.
+                failure = error
+        if failure is not None:
+            raise failure
 
     def monitor(self):
         from runtime_observability import event

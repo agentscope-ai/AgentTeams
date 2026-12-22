@@ -64,3 +64,17 @@ def test_scan_interval_and_silent_idle(tmp_path, monkeypatch):
     monitor.monitor()
     assert sleeps == [5, 15, 15]
     monitor.recovery.request.assert_called_once_with("POST", "tasks/submission-check", check)
+
+
+def test_one_unavailable_submission_does_not_starve_other_tasks(tmp_path, monkeypatch):
+    import pytest
+    from task_recovery import RecoveryConflict, RecoveryUnavailable
+
+    monitor = setup_monitor(tmp_path, monkeypatch)
+    checks = [{"task_id": key} for key in ("stale", "unavailable", "ready")]
+    monitor.child.poll = Mock(return_value=None)
+    monitor.recovery.discover = Mock(return_value={"leader_checks": checks})
+    monitor.recovery.request = Mock(side_effect=[RecoveryConflict(), RecoveryUnavailable(), {}])
+    with pytest.raises(RecoveryUnavailable):
+        monitor.scan_pending()
+    assert [call.args[2] for call in monitor.recovery.request.call_args_list] == checks

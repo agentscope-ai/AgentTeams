@@ -1,4 +1,6 @@
+import contextlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -10,6 +12,72 @@ ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('export_debug_log', ROOT / 'scripts/export-debug-log.py')
 exporter = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(exporter)
+
+
+class ExportCommandTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.enterContext(contextlib.chdir(tmp.name))
+
+    def run_export(self, *args):
+        argv = ['export-debug-log.py', '--range', '1h', *args]
+        with patch('sys.argv', argv), contextlib.redirect_stdout(io.StringIO()):
+            exporter.main()
+        return next(Path('debug-log').glob('*/summary.txt'))
+
+    @patch.object(exporter.subprocess, 'run', side_effect=AssertionError('unexpected Docker call'))
+    @patch.object(exporter, 'matrix_api')
+    def test_matrix_only_exports_filtered_messages_without_docker(self, api, run):
+        now = int(exporter.time.time() * 1000)
+        api.side_effect = [
+            {'joined_rooms': ['!one:hs', '!two:hs']},
+            {'name': 'alpha'},
+            {'chunk': [
+                {'type': 'm.room.member', 'origin_server_ts': now},
+                {'type': 'm.room.message', 'origin_server_ts': now,
+                 'content': {'body': 'user@example.org'}},
+            ]},
+            {'name': 'beta'},
+        ]
+        summary = self.run_export('--matrix-only', '--messages-only', '--room', 'alpha',
+                                  '--env-file', 'unused.env', '--homeserver', 'http://hs', '--token', 'test')
+        run.assert_not_called()
+        self.assertEqual({p.name for p in summary.parent.iterdir()}, {'matrix-messages', 'summary.txt'})
+        log, = (summary.parent / 'matrix-messages').glob('*.jsonl')
+        self.assertEqual(json.loads(log.read_text(encoding='utf-8'))['body'], '****')
+        text = summary.read_text()
+        self.assertIn('Matrix messages: 1 messages from 1 rooms', text)
+        self.assertIn('Agent sessions: skipped', text)
+        self.assertIn('Container diagnostics: skipped', text)
+
+    @patch.object(exporter.subprocess, 'run', side_effect=AssertionError('unexpected Docker call'))
+    @patch.object(exporter, 'matrix_api', return_value={'joined_rooms': []})
+    def test_matrix_only_keeps_summary_for_empty_export(self, api, run):
+        summary = self.run_export('--matrix-only', '--env-file', 'unused.env',
+                                  '--homeserver', 'http://hs', '--token', 'test')
+        run.assert_not_called()
+        api.assert_called_once_with('http://hs', 'test', 'joined_rooms')
+        self.assertFalse((summary.parent / 'matrix-messages').exists())
+        self.assertIn('Matrix messages: 0 messages from 0 rooms', summary.read_text())
+
+    @patch.object(exporter, 'export_container_logs', return_value=4)
+    @patch.object(exporter, 'export_agent_sessions', return_value=(2, 3))
+    @patch.object(exporter, 'export_matrix_messages', return_value=(0, 0))
+    def test_messages_only_still_exports_sessions_and_diagnostics(self, matrix, sessions, logs):
+        summary = self.run_export('--messages-only', '-c', 'alice').read_text()
+        self.assertTrue(matrix.call_args.kwargs['messages_only'])
+        self.assertEqual(sessions.call_args.kwargs['container_filter'], 'alice')
+        self.assertEqual(logs.call_args.kwargs['container_filter'], 'alice')
+        self.assertIn('Agent sessions: 3 events from 2 sessions', summary)
+        self.assertIn('Container diagnostics: 4 containers', summary)
+
+    def test_matrix_only_rejects_container_before_export(self):
+        with self.assertRaises(SystemExit) as error, contextlib.redirect_stderr(io.StringIO()) as stderr:
+            self.run_export('--matrix-only', '--container', 'alice')
+        self.assertEqual(error.exception.code, 2)
+        self.assertIn('not allowed with argument', stderr.getvalue())
+        self.assertFalse(Path('debug-log').exists())
 
 
 class RoomMessageExportTests(unittest.TestCase):

@@ -564,3 +564,60 @@ func TestLeaderRecoveryAfterStartedPhase(t *testing.T) {
 		})
 	}
 }
+
+func TestLeaderPhaseReceiptGaps(t *testing.T) {
+	for _, kind := range []string{"task_submitted", "main_task_ready"} {
+		t.Run(kind, func(t *testing.T) {
+			h, store, d := pendingReview(t)
+			if kind == "main_task_ready" {
+				putProject(store, "teams/alpha/shared/tasks/main/meta.json", map[string]any{
+					"task_id": "main", "task_kind": "main", "team_id": "alpha", "status": "in_progress", "room_id": "!task:test",
+					"task_plan": map[string]any{"id": "plan"}, "tasks": []any{map[string]any{"task_id": "t1", "status": "completed"}},
+				})
+				e, err := h.resolve(t.Context(), coordinationEvent{Kind: kind, MainTaskID: "main"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				d.Event = e
+			}
+			check := func(d coordinationDelivery) coordinationDelivery {
+				h.advance(t.Context(), &d, func() error { return nil })
+				return d
+			}
+			if got := check(d); got.Status != "running" || got.Replays != 0 {
+				t.Fatal("retried before receipt deadline")
+			}
+			d.HandoffCheckAt = time.Now().Add(-time.Minute)
+			if got := check(d); got.Status != "queued" || got.Replays != 1 || got.notificationEventType(d.Event) != "org.agentteams.coordination" {
+				t.Errorf("lost wake not recovered internally: %s %d", got.Status, got.Replays)
+			}
+			key := "agents/lead-runtime/runtime/matrix/events/" + service.WorkerMatrixEventKey(d.Event.RoomID, d.MatrixEventID) + ".json"
+			entry := map[string]any{"schema_version": 1, "kind": "WorkerMatrixEvent", "member_prefix": "agents/lead-runtime", "room_id": d.Event.RoomID, "event_id": d.MatrixEventID, "intent": "control"}
+			putProject(store, key, entry)
+			if got := check(d); got.Status != "running" || got.Replays != 0 {
+				t.Fatal("replayed queued work")
+			}
+			start := service.WorkerStart{InstanceID: "instance", ProcessID: "process", Runtime: "qwenpaw"}
+			matrix := service.WorkerMatrixStore{Storage: store}
+			if _, _, err := matrix.Start(t.Context(), "lead-runtime", start, ""); err != nil {
+				t.Fatal(err)
+			}
+			run := taskExecution{Generation: 1, State: "failed", RecoveryFailures: maxMatrixExecutionRetries + 1, InstanceID: start.InstanceID, ProcessID: start.ProcessID, Runtime: start.Runtime}
+			entry["execution"] = run
+			putProject(store, key, entry)
+			if got := check(d); got.Status != "failed" || got.Error == "" {
+				t.Errorf("exhausted inbox before begin: %s", got.Status)
+			}
+			d.NativeStart = &start
+			if got := check(d); got.Status != "failed" || got.Error == "" || got.HandoffRetryable {
+				t.Errorf("exhausted phase after begin: %s", got.Status)
+			}
+			run.State = "active"
+			entry["execution"] = run
+			putProject(store, key, entry)
+			if got := check(d); got.Status != "running" || got.Replays != 0 {
+				t.Fatal("replayed active turn")
+			}
+		})
+	}
+}

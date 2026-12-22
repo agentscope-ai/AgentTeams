@@ -120,3 +120,58 @@ func TestGatewayWorkerModelVerifyWaitsForOwnReport(t *testing.T) {
 		})
 	}
 }
+
+func TestManagerModelSwitchPreflight(t *testing.T) {
+	for _, mode := range []string{"bind", "update", "apply"} {
+		for _, ok := range []bool{false, true} {
+			t.Run(fmt.Sprint(mode, ok), func(t *testing.T) {
+				var checked, written bool
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					var b map[string]any
+					if r.Method != "GET" {
+						_ = json.NewDecoder(r.Body).Decode(&b)
+					}
+					switch {
+					case r.Method == "GET" && r.URL.Path == "/api/v1/workers/alpha":
+						fmt.Fprint(w, `{"name":"alpha","model":"old","modelProvider":"before"}`)
+					case r.URL.Path == "/api/v1/gateway/ai-routes":
+						fmt.Fprint(w, `{"routes":[{"name":"new","upstreams":[{"provider":"remote"}]}]}`)
+					case b["action"] == "list":
+						fmt.Fprint(w, `[{"name":"remote","rawConfigs":{"modelMapping":{"new":"real"}}}]`)
+					case b["action"] == "verify":
+						checked = b["model"] == "new" && b["name"] == "remote"
+						fmt.Fprintf(w, `{"scope":"saved_connection","model":"real","success":%t}`, ok)
+					case b["action"] == "bind" || r.Method == "PUT":
+						if !checked || !ok || b["model"] != "new" || (b["provider"] != "remote" && b["modelProvider"] != "remote") {
+							t.Error("unexpected write", b)
+						}
+						written = true
+						fmt.Fprint(w, `{"success":true}`)
+					default:
+						t.Error(r.Method, r.URL.Path)
+						w.WriteHeader(400)
+					}
+				}))
+				defer srv.Close()
+				t.Setenv("AGENTTEAMS_CONTROLLER_URL", srv.URL)
+				t.Setenv("AGENTTEAMS_AGENT_ROLE", "manager")
+				var err error
+				switch mode {
+				case "update":
+					cmd := updateWorkerCmd()
+					cmd.SetArgs([]string{"--name", "alpha", "--model", "new"})
+					err = cmd.Execute()
+				case "apply":
+					err = applyOneResource(NewAPIClient(), yamlResource{Kind: "Worker", Metadata: yamlMetadata{Name: "alpha"}, Spec: map[string]any{"model": "new"}})
+				case "bind":
+					cmd := gatewayCmd()
+					cmd.SetArgs([]string{"models", "bind", "--worker", "alpha", "--provider", "remote", "--model", "new"})
+					err = cmd.Execute()
+				}
+				if !checked || written != ok || (err == nil) != ok {
+					t.Fatalf("checked=%v written=%v err=%v", checked, written, err)
+				}
+			})
+		}
+	}
+}

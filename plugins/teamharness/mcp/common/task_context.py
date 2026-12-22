@@ -81,6 +81,9 @@ def prepare(kind, event, result):
             raise ValueError("task begin receipt does not match this assignment")
         return {"fact": "Your assignment is acknowledged and inputs are prepared. Do not repeat begin or download supplied inputs. "
                         "Use the original request for context and produce only the deliverables assigned to your node. Upstream inputs contain summaries and verified file paths; read only the reports or files needed for your node. Do not load the whole history or repeat it in a handoff. Start work directly; do not send separate received, starting, or receipt messages. "
+                        "Use shortPath relative to outputDirectory where available. If a read fails, check the current input index "
+                        "and the exact localPath from this preparation; never reconstruct execution IDs or reuse old paths. "
+                        "Use the native task tool with action=get to recheck a missing input, never an MCP resource lookup. "
                         "Prefer native file tools for simple reads and writes. Use shell or patch tools when the assignment needs them. "
                         "Write each deliverable using the exact absolute outputDirectory below plus its filename. "
                         + TASK_FILE_RULE + "Pass files as a JSON array of paths relative to outputDirectory. "
@@ -187,6 +190,8 @@ def _node_index(task, offset, limit):
 def model_context(value, *, offset=0, limit=NODE_PAGE_SIZE):
     """Project prepared evidence as references; preserve the canonical snapshot."""
     projected = copy.deepcopy(value)
+    if index := input_index(projected):
+        projected["inputIndex"] = index
     projected.pop("checkpoint", None)
     projected.pop("generation", None)
     for upstream in projected.get("inputs", []):
@@ -203,3 +208,36 @@ def model_context(value, *, offset=0, limit=NODE_PAGE_SIZE):
         candidate.pop("report", None)
         candidate.pop("reportTruncated", None)
     return projected
+
+
+def input_index(context):
+    """Check this preparation only. Do not search other attempts or expose file bytes."""
+    root = Path(context.get("taskDirectory") or ".")
+    output = Path(context.get("outputDirectory") or ".")
+    if not root.is_absolute() or output != root / "workspace" or root.name != (context.get("task") or {}).get("id"):
+        return []
+    rows = []
+    for upstream in context.get("inputs") or []:
+        if upstream.get("readOnly") is not True:
+            continue
+        for f in upstream.get("files", []):
+            if len(rows) >= 64:
+                return rows
+            path = Path(f.get("localPath") or ".")
+            try:
+                relative = path.relative_to(root / "inputs")
+                if not relative.parts or not relative.parts[0].startswith("prepare-") or ".." in relative.parts:
+                    continue
+                row = {"name": f.get("name"), "taskId": upstream.get("taskId"), "available": False}
+                rows.append(row)
+                if path.resolve(strict=True) != path or not path.is_file() or path.stat().st_size != f.get("size"):
+                    continue
+                row.update(available=True, path=str(path))
+                alias = f.get("shortPath") or ""
+                if re.fullmatch(r"\.\./inputs/prepare-[0-9]+/input-[0-9]+-[0-9]+", alias):
+                    target = output / alias
+                    if target.parent.name == relative.parts[0] and not target.is_symlink() and target.samefile(path):
+                        row["path"] = alias
+            except (OSError, RuntimeError, ValueError):
+                continue
+    return rows

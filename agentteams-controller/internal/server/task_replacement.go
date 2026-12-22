@@ -24,7 +24,7 @@ func taskReviewArchived(main, child map[string]any) bool {
 	}
 	encoded, _ := json.Marshal(record)
 	_ = json.Unmarshal(encoded, &review)
-	return review.ID != "" && !review.Accepted && review.ReplacementSpec != "" &&
+	return review.ID != "" && !review.Accepted && (review.Remove || review.ReplacementSpec != "") &&
 		archived["review_id"] == review.ID && archived["submission_id"] == review.SubmissionID &&
 		archived["assigned_to"] == child["assigned_to"] && archived["status"] == child["status"]
 }
@@ -56,7 +56,7 @@ func applyTaskReplacement(main, child map[string]any, review taskReview) error {
 	if err := validateTaskReplacement(main, child); err != nil {
 		return err
 	}
-	if len(review.ReplacementNodes) > 0 {
+	if review.Remove || len(review.ReplacementNodes) > 0 {
 		return applyTaskReplacementPlan(main, child, review)
 	}
 	oldID, newID := coordinationString(child, "task_id"), taskReplacementID(child, review)
@@ -108,10 +108,17 @@ func applyTaskReplacement(main, child map[string]any, review taskReview) error {
 // stay intact; consumers receive all corrected outputs and wait for the full DAG.
 func applyTaskReplacementPlan(main, child map[string]any, review taskReview) error {
 	plan := taskPlanRequest{Nodes: append([]taskPlanNode(nil), review.ReplacementNodes...)}
-	if err := normalizeTaskPlan(&plan); err != nil {
-		return err
+	if !review.Remove {
+		if err := normalizeTaskPlan(&plan); err != nil {
+			return err
+		}
+	} else if len(plan.Nodes) != 0 || child["task_plan_id"] == nil || child["task_plan_id"] != coordinationMap(main, "task_plan")["id"] {
+		return fmt.Errorf("removal requires the active plan")
 	}
 	nodes, _ := main["tasks"].([]any)
+	if review.Remove && len(nodes) <= 1 {
+		return fmt.Errorf("cannot remove the only remaining step")
+	}
 	if len(nodes)+len(plan.Nodes)-1 > 50 {
 		return fmt.Errorf("replacement exceeds execution node limit")
 	}
@@ -138,6 +145,20 @@ func applyTaskReplacementPlan(main, child map[string]any, review taskReview) err
 		}
 		archived["status"], archived["review_id"], archived["submission_id"] = review.Status, review.ID, review.SubmissionID
 		attempts[oldID] = archived
+		if review.Remove {
+			// Use the active graph: an earlier amendment may have changed these edges.
+			if node["decision_class"] == "r1" || (node["status"] != "planned" && !(node["status"] == "revision" && node["review_id"] == review.ID)) {
+				return fmt.Errorf("cannot remove a protected or active step")
+			}
+			var upstream []string
+			encoded, _ := json.Marshal(node["depends_on"])
+			if json.Unmarshal(encoded, &upstream) != nil {
+				return fmt.Errorf("invalid upstream dependencies")
+			}
+			for _, id := range upstream {
+				ids[id] = id
+			}
+		}
 		for _, correction := range plan.Nodes {
 			replacement := map[string]any{}
 			for key, value := range node {

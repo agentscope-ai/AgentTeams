@@ -190,3 +190,22 @@ def test_review_waits_for_approval_without_changing_candidate_identity():
     assert "ask the Human" in prepared["fact"]
     task["humanApproval"] = "approved"
     assert "Review this exact candidate" in context.prepare("task_submitted", event, {"task": task})["fact"]
+
+
+def test_input_index_rechecks_only_current_preparation(tmp_path):
+    root = tmp_path / 'tasks' / 't1'
+    output = root / 'workspace'
+    output.mkdir(parents=True)
+    source = root / 'inputs/prepare-3/up/file.md'
+    source.parent.mkdir(parents=True)
+    source.write_text("abc")
+    alias = source.parent.parent / "input-1-1"
+    alias.hardlink_to(source)
+    item = dict(name="file.md", size=3, localPath=str(source), shortPath="../inputs/prepare-3/input-1-1")
+    data = dict(taskDirectory=str(root), outputDirectory=str(output), task={"id":"t1"},
+                inputs=[dict(readOnly=True, files=[item], taskId="up")])
+    assert context.model_context(data)["inputIndex"][0]["path"] == item["shortPath"]
+    alias.unlink()
+    assert context.input_index(data)[0]["path"] == str(source)
+    source.unlink()
+    assert not context.input_index(data)[0]["available"]

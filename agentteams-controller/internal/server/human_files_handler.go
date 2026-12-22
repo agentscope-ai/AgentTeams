@@ -911,6 +911,21 @@ func (h *humanFilesHandler) listDirectory(w http.ResponseWriter, r *http.Request
 		if i := strings.IndexByte(rel, '/'); i >= 0 {
 			base, isDir = rel[:i], true
 		}
+		// A deleted descendant must not recreate a directory in its parent listing.
+		if isDir && strings.HasSuffix(rel, "/") {
+			live, err := h.hasLiveChild(ctx, prefix+rel)
+			if err != nil {
+				writeStorageError(w, err, "list directory failed", "list directory failed")
+				return
+			}
+			if !live {
+				continue
+			}
+		} else if isDir && info.Size == 0 {
+			if meta, err := h.oss.StatMeta(ctx, prefix+rel); err == nil && isHumanFileTombstone(meta) {
+				continue
+			}
+		}
 		if base == ".keep" {
 			continue // directory marker object
 		}
@@ -1203,6 +1218,10 @@ func (h *humanFilesHandler) putFile(w http.ResponseWriter, r *http.Request) {
 	var oldSize int64
 	if meta, merr := h.oss.StatMeta(ctx, key); merr == nil {
 		if !isHumanFileTombstone(meta) {
+			if r.Header.Get("If-None-Match") == "*" {
+				httputil.WriteError(w, 412, "file already exists")
+				return
+			}
 			oldSize = meta.Size
 		}
 	} else if !errors.Is(merr, os.ErrNotExist) {
@@ -1428,6 +1447,10 @@ func (h *humanFilesHandler) deleteFile(w http.ResponseWriter, r *http.Request) {
 	}
 	if isHumanFileTombstone(snapMeta) {
 		httputil.WriteError(w, http.StatusNotFound, "file not found")
+		return
+	}
+	if r.Header.Get("X-File-SHA256") != "" && !matchesFileDigest(r, data) {
+		httputil.WriteError(w, 412, "file changed")
 		return
 	}
 	trashID, err := newTrashID()
@@ -2887,4 +2910,38 @@ func (h *humanFilesHandler) finishCommittedRetry(w http.ResponseWriter, r *http.
 	}
 	writeHumanFileCodedError(w, http.StatusConflict, "version_conflict",
 		"the committed version is no longer at this path; issue a presign to upload again")
+}
+
+// S3 delimiter listings retain a common prefix even when every child has
+// been soft deleted. A live .keep or empty file still counts as a child.
+func (h *humanFilesHandler) hasLiveChild(ctx context.Context, prefix string) (bool, error) {
+	cursor := ""
+	for {
+		items, next, err := h.oss.ListObjectsRecursive(ctx, prefix, cursor, 64)
+		if err != nil {
+			return false, err
+		}
+		for _, item := range items {
+			if item.Size > 0 {
+				return true, nil
+			}
+			meta, err := h.oss.StatMeta(ctx, prefix+item.Name)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return false, err
+			}
+			if !isHumanFileTombstone(meta) {
+				return true, nil
+			}
+		}
+		if next == "" {
+			return false, nil
+		}
+		if cursor == next {
+			return false, fmt.Errorf("stalled directory cursor")
+		}
+		cursor = next
+	}
 }

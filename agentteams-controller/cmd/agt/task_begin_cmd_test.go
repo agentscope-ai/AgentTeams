@@ -71,6 +71,7 @@ func TestTaskBeginPreparesAcceptedInputInOneAgentCall(t *testing.T) {
 					} `json:"review"`
 					Files []struct {
 						LocalPath string `json:"localPath"`
+						ShortPath string `json:"shortPath"`
 					} `json:"files"`
 				} `json:"inputs"`
 			}
@@ -85,6 +86,10 @@ func TestTaskBeginPreparesAcceptedInputInOneAgentCall(t *testing.T) {
 				t.Fatalf("incomplete prepared context: requests=%d %s", requests, output.String())
 			}
 			local := response.Inputs[0].Files[0].LocalPath
+			alias := response.Inputs[0].Files[0].ShortPath
+			if b, e := os.ReadFile(filepath.Join(response.OutputDirectory, alias)); e != nil || !bytes.Equal(b, data) || filepath.Base(alias) != "input-1-1" {
+				t.Fatalf("invalid input alias %s %v", alias, e)
+			}
 			got, err := os.ReadFile(local)
 			if err != nil || !bytes.Equal(got, data) {
 				t.Fatalf("input=%q %v", got, err)

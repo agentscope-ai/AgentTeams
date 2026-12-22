@@ -145,3 +145,17 @@ func TestHandoffOnlyNamesNextWork(t *testing.T) {
 		t.Fatalf("unexpected fallback: %s", body)
 	}
 }
+
+func TestParallelAssignmentsKeepDestinationTitle(t *testing.T) {
+	plan := map[string]any{"tasks": []any{
+		map[string]any{"task_id": "a", "title": "独立核查"},
+		map[string]any{"task_id": "b", "title": "修改<图表>"},
+	}}
+	for id, title := range map[string]string{"a": "独立核查", "b": "修改<图表>"} {
+		e := coordinationEvent{Kind: "task_assigned", Protocol: "task/v1", TaskID: id, Recipient: "@" + id + ":test", Handoff: "请参考上游记录。"}
+		content := coordinationMatrixNotification(e, plan)
+		if content["body"] != e.Recipient+" 「"+title+"」"+e.Handoff || strings.Contains(content["formatted_body"].(string), "<图表>") {
+			t.Fatal(content)
+		}
+	}
+}

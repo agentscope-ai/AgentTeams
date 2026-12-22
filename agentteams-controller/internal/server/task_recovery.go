@@ -12,6 +12,7 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"time"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
@@ -199,6 +200,19 @@ func (h *TaskRecoveryHandler) owns(ctx context.Context, caller *authpkg.CallerId
 	return false
 }
 
+// A later chat turn can submit after the execution already sent a progress
+// reply. The handoff flag is cleared atomically with its own acknowledgement,
+// so an older delivered checkpoint cannot satisfy a still-pending handoff.
+func needsHandoffReply(task map[string]json.RawMessage, cp *taskCheckpoint) bool {
+	if cp == nil || cp.Delivery != "delivered" || unresolvedOperation(cp) {
+		return false
+	}
+	var handoff taskHandoff
+	var submissionID string
+	return json.Unmarshal(task["task_handoff"], &handoff) == nil && handoff.AwaitingReply &&
+		json.Unmarshal(task["submission_id"], &submissionID) == nil && submissionID != "" && handoff.SubmissionID == submissionID
+}
+
 func recoveryStatus(task map[string]json.RawMessage) bool {
 	// A main Task belongs to Leader coordination, never Worker execution.
 	var kind string
@@ -241,7 +255,7 @@ func recoveryStatus(task map[string]json.RawMessage) bool {
 		if json.Unmarshal(task["task_handoff"], &handoff) == nil && handoff.SubmissionID != "" && handoff.SubmissionID == submissionID && unresolvedOperation(cp) {
 			return true
 		}
-		if cp.Delivery == "pending" && cp.Result != nil {
+		if (cp.Delivery == "pending" && cp.Result != nil) || needsHandoffReply(task, cp) {
 			return true
 		}
 		if cp.Result != nil || cp.Delivery != "" || unresolvedOperation(cp) {
@@ -275,12 +289,21 @@ func (h *TaskRecoveryHandler) ListRecoverableTasks(w http.ResponseWriter, r *htt
 		writeError(w, 503, err.Error())
 		return
 	}
-	tasks, err := h.discoverRecoverableTasks(r.Context(), caller)
+	var checks []leaderTaskCheck
+	var sink *[]leaderTaskCheck
+	if caller.Role == authpkg.RoleTeamLeader && r.URL.Query().Get("leaderChecks") == "1" {
+		sink = &checks
+	}
+	tasks, err := h.discoverTasks(r.Context(), caller, sink)
 	if err != nil {
 		writeError(w, 503, err.Error())
 		return
 	}
-	httputil.WriteJSON(w, 200, map[string]any{"tasks": tasks, "instance_id": instance, "runtime": runtime})
+	out := map[string]any{"tasks": tasks, "instance_id": instance, "runtime": runtime}
+	if len(checks) > 0 {
+		out["leader_checks"] = checks
+	}
+	httputil.WriteJSON(w, 200, out)
 }
 
 type taskRecoveryItem struct {
@@ -290,6 +313,61 @@ type taskRecoveryItem struct {
 }
 
 func (h *TaskRecoveryHandler) discoverRecoverableTasks(ctx context.Context, caller *authpkg.CallerIdentity) ([]taskRecoveryItem, error) {
+	return h.discoverTasks(ctx, caller, nil)
+}
+
+type leaderTaskCheck struct {
+	TaskID     string `json:"task_id"`
+	MainID     string `json:"main_task_id"`
+	Room       string `json:"room_id"`
+	Generation uint64 `json:"generation"`
+	Reply      string `json:"reply_event"`
+	Amendment  string `json:"amendment,omitempty"`
+}
+
+// Project only references for the owning Leader. Discovery does not claim
+// another Worker's execution, send a message or change a task.
+func (h *TaskRecoveryHandler) leaderCheck(ctx context.Context, key string, task map[string]json.RawMessage, owners []string) *leaderTaskCheck {
+	var intents map[string]taskNotificationIntent
+	if json.Unmarshal(task["task_notifications"], &intents) != nil {
+		return nil
+	}
+	run, saved := pendingTaskReply(key, task, intents)
+	if run == nil || time.Since(saved) < 20*time.Second {
+		return nil
+	}
+	ev := intents["assigned"].Event
+	var planID, room string
+	if json.Unmarshal(task["task_plan_id"], &planID) != nil || planID == "" || json.Unmarshal(task["room_id"], &room) != nil || room == "" {
+		return nil
+	}
+	main, plan, _, err := h.project.readTaskPlan(ctx, path.Join(path.Dir(path.Dir(key)), ev.MainTaskID, "meta.json"), planID)
+	if err != nil || main["status"] != "in_progress" || main["task_id"] != ev.MainTaskID || main["task_cancellation"] != nil || plan.RoomID != room ||
+		coordinationMap(coordinationMap(main, "task_attempts"), ev.TaskID) != nil {
+		return nil
+	}
+	var child map[string]any
+	raw, _ := json.Marshal(task)
+	if json.Unmarshal(raw, &child) != nil || child["main_task_id"] != ev.MainTaskID || !taskReviewMembership(main, child) {
+		return nil
+	}
+	for _, owner := range owners {
+		if owner != "" && owner == main["assigned_to"] {
+			previous := run.Checkpoint.ReplyEvent
+			if !h.project.reviewEvidence(ctx, task, intents, run, room, plan.ActorName, 20*time.Second) {
+				return nil
+			}
+			var amendment string
+			if previous != run.Checkpoint.ReplyEvent {
+				_ = json.Unmarshal(task["amend_notification"], &amendment)
+			}
+			return &leaderTaskCheck{ev.TaskID, ev.MainTaskID, room, run.Generation, run.Checkpoint.ReplyEvent, amendment}
+		}
+	}
+	return nil
+}
+
+func (h *TaskRecoveryHandler) discoverTasks(ctx context.Context, caller *authpkg.CallerIdentity, checks *[]leaderTaskCheck) ([]taskRecoveryItem, error) {
 	prefixes, aliases, err := h.project.taskMetaPrefixes(ctx)
 	if err != nil {
 		return nil, errors.New("task scopes unavailable")
@@ -331,6 +409,11 @@ func (h *TaskRecoveryHandler) discoverRecoverableTasks(ctx context.Context, call
 			_ = json.Unmarshal(task["task_id"], &taskID)
 			if taskID != path.Base(path.Dir(key)) {
 				return nil, errors.New("task identity does not match storage scope")
+			}
+			if checks != nil && caller.Role == authpkg.RoleTeamLeader && !taskAssignedTo(task, owners...) && len(*checks) < 32 {
+				if check := h.leaderCheck(ctx, key, task, owners); check != nil {
+					*checks = append(*checks, *check)
+				}
 			}
 			if !recoveryStatus(task) || !taskAssignedTo(task, owners...) {
 				continue
@@ -560,7 +643,8 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 	// process may stop before its native final-text hook saves delivery.
 	var submissionID string
 	_ = json.Unmarshal(task["submission_id"], &submissionID)
-	if input.Action == "claim" && (status == "submitted" || status == "completed") && (execution.Checkpoint == nil || execution.Checkpoint.Result == nil) {
+	if input.Action == "claim" && (status == "submitted" || status == "completed") &&
+		(execution.Checkpoint == nil || execution.Checkpoint.Result == nil || needsHandoffReply(task, execution.Checkpoint)) {
 		old := execution.Checkpoint
 		if unresolvedOperation(old) || submissionID == "" {
 			writeError(w, 409, "verify the submitted operation and result before delivery")

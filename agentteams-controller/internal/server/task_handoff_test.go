@@ -397,3 +397,47 @@ func TestTaskHandoffWaitsForPublishedReplyAcrossRecovery(t *testing.T) {
 		t.Fatal("missing final notification")
 	}
 }
+
+func TestTaskHandoffAfterEarlierDeliveredProgress(t *testing.T) {
+	h, store, leader, _ := taskPlanFixture(t)
+	plan := planRequest()
+	plan.Nodes = []taskPlanNode{plan.Nodes[0], {ID: "C", AssignedTo: "second-cr", Spec: "Verify A", DependsOn: []string{"A"}}}
+	if w := callPlan(h, leader, plan); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	id := taskPlanExecutionID("alpha", "main", "A")
+	key := "teams/alpha/shared/tasks/" + id + "/meta.json"
+	next := "teams/alpha/shared/tasks/" + taskPlanExecutionID("alpha", "main", "C") + "/meta.json"
+	submitPlannedWithDelivery(t, h, store, id, "worker-cr", "first", false)
+
+	// A follow-up chat turn submitted the task after a progress reply was already acknowledged.
+	child, err := h.coordination.read(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	execution := coordinationMap(child, "execution")
+	execution["checkpoint"] = taskCheckpoint{Version: 5, Delivery: "delivered", ReplyEvent: "$progress", ReplyTxn: "progress",
+		Result: &taskArtifact{Key: "previous-progress", Size: 12}, CompletedSteps: []string{"draft"}}
+	execution["reply_generation"] = execution["generation"]
+	putTask(store, key, child)
+	h.recoverTaskNotifications(t.Context())
+	assertPlannedTaskWaiting(t, store, next)
+	caller := &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "worker-cr", Team: "alpha"}
+	acknowledgePlannedReply(t, h, store, id, caller)
+	updated, err := h.coordination.read(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp := coordinationMap(coordinationMap(updated, "execution"), "checkpoint")
+	if cp["reply_event"] != "$reply-"+id || cp["reply_txn"] == "progress" || coordinationMap(cp, "result")["key"] == "previous-progress" {
+		t.Fatalf("old progress used for submission: %+v", cp)
+	}
+	if dependent, err := h.coordination.read(t.Context(), next); err != nil || dependent["status"] != "assigned" {
+		t.Fatalf("missing dependent after delivery: %v %v", dependent, err)
+	}
+	raw, _ := store.GetObject(t.Context(), key)
+	var task map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &task); err != nil || recoveryStatus(task) {
+		t.Fatal("acknowledged submission must not be replayed")
+	}
+}

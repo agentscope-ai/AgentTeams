@@ -88,6 +88,11 @@ func gatewayCmd() *cobra.Command {
 						body["server"] = args[0]
 					}
 				}
+				if kind == "models" && action == "bind" && worker != "" && model != "" && provider != "" {
+					if err := api.preflightWorkerSwitch(worker, body, "provider"); err != nil {
+						return err
+					}
+				}
 				if err := api.DoJSON("POST", path, body, &result); err != nil {
 					return err
 				}

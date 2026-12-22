@@ -45,7 +45,7 @@ func (c *APIClient) workerModelProvider(model, provider string) (string, error) 
 			// Gateways without the management API use the deployment's existing CR settings.
 			return provider, nil
 		}
-		return "", fmt.Errorf("read model connections before Worker creation: %w", err)
+		return "", fmt.Errorf("read model connections for Worker model selection: %w", err)
 	}
 	var matches []string
 	found := false
@@ -73,7 +73,7 @@ func (c *APIClient) workerModelProvider(model, provider string) (string, error) 
 		Routes []gateway.AIRouteInfo `json:"routes"`
 	}
 	if err := c.DoJSON("GET", "/api/v1/gateway/ai-routes", nil, &list); err != nil {
-		return "", fmt.Errorf("read AI routes before Worker creation: %w", err)
+		return "", fmt.Errorf("read AI routes for Worker model selection: %w", err)
 	}
 	for _, route := range list.Routes {
 		for _, up := range route.Upstreams {
@@ -116,4 +116,53 @@ func (c *APIClient) waitWorkerModel(ctx context.Context, worker string, pending 
 		}
 	}
 	return nil, fmt.Errorf("worker/%s model verification did not complete: %w", worker, ctx.Err())
+}
+
+// Only the Manager's model-switch workflow probes the saved connection.
+// The Controller still validates the exact model route before committing.
+func (c *APIClient) preflightWorkerSwitch(worker string, body map[string]any, providerKey string) error {
+	if os.Getenv("AGENTTEAMS_AGENT_ROLE") != "manager" {
+		return nil
+	}
+	model, hasModel := body["model"].(string)
+	provider, hasProvider := body[providerKey].(string)
+	if (!hasModel || model == "") && !hasProvider {
+		return nil
+	}
+	var prior struct {
+		Model    string `json:"model"`
+		Provider string `json:"modelProvider"`
+	}
+	if err := c.DoJSON("GET", "/api/v1/workers/"+worker, nil, &prior); err != nil {
+		return fmt.Errorf("read worker/%s before model switch: %w", worker, err)
+	}
+	if model == "" {
+		model = prior.Model
+	}
+	if model == prior.Model && (!hasProvider || provider == prior.Provider) {
+		return nil
+	}
+	if hasProvider && provider == "" {
+		return fmt.Errorf("worker/%s: specify a connection for a verified model switch", worker)
+	}
+	selected, err := c.workerModelProvider(model, provider)
+	if err != nil {
+		return err
+	}
+	if selected == "" || strings.TrimSpace(model) == "" {
+		return fmt.Errorf("worker/%s: no verified connection for %q; check the saved model alias and route", worker, model)
+	}
+	var probe struct {
+		Success bool   `json:"success"`
+		Scope   string `json:"scope"`
+		Model   string `json:"model"`
+	}
+	if err = c.DoJSON("POST", "/api/v1/gateway/assets/models", map[string]string{"action": "verify", "name": selected, "model": model}, &probe); err != nil {
+		return fmt.Errorf("worker/%s unchanged: model check failed: %w", worker, err)
+	}
+	if !probe.Success || probe.Model == "" || (probe.Scope != "saved_connection" && probe.Scope != "upstream") {
+		return fmt.Errorf("worker/%s unchanged: connection %q did not verify model %q", worker, selected, model)
+	}
+	body[providerKey] = selected
+	return nil
 }

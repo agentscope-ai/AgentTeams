@@ -859,3 +859,32 @@ def test_leader_can_intervene_from_follow_up_without_a_prepared_review(bridge):
             bridge.invoke({'operation': 'task', 'arguments': {**args, 'action': action},
                            'context': {'role': 'leader' if action == 'approve' else 'worker'}},
                           call=lambda _: pytest.fail('unauthorized intervention'))
+
+
+def test_rework_from_leader_inbox_requires_current_parent_acceptance(bridge, monkeypatch):
+    import task_canonical
+    monkeypatch.setenv('AGENTTEAMS_WORKER_ROOM_ID', '!inbox:test')
+    monkeypatch.setattr(task_canonical, 'admit', lambda _: {'ok': True})
+    child = dict(id='exec-one', kind='execution', roomId='!task:test', mainTaskId='main',
+                 team='alpha', status='completed', submissionId='accepted-one')
+    main = dict(id='main', kind='main', roomId='!task:test', team='alpha', acceptedResults=[child])
+    writes = []
+
+    def call(args):
+        if args['action'] == 'get':
+            return {'task': {'main': main, 'exec-one': child}[args['taskId']]}
+        writes.append(args['action'])
+        return {'ok': False, 'effect': 'none'}
+
+    payload = dict(operation='task', context=dict(role='team_leader', sourceRoom='!inbox:test'),
+                   arguments=dict(action='rework', taskId='exec-one', submissionId='accepted-one',
+                                  spec='Fix result', note='empty file'))
+    bridge.invoke(payload, call=call)
+    for change in [dict(team='other'), dict(roomId='!else:test'), dict(acceptedResults=[]),
+                   dict(acceptedResults=[dict(child, submissionId='stale')])]:
+        original = main.copy()
+        main.update(change)
+        with pytest.raises(ValueError, match='current main Task'):
+            bridge.invoke(payload, call=call)
+        main.update(original)
+    assert writes == ['rework']

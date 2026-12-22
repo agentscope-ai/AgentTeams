@@ -264,7 +264,7 @@ func humanWorkspaceSegmentMatch(pattern, seg string) bool {
 // rule paths inside them (memory/ and digest/ are not files/ paths at
 // all); the set is re-checked at decision time so a hand-written or
 // stale spec can never grant access to them through the files API.
-var humanWorkspacePrivatePrefixes = append([]string{"memory", "digest"}, reservedHumanFilePrefixes...)
+var humanWorkspacePrivatePrefixes = append([]string{"memory", "digest", ".agent-exports"}, reservedHumanFilePrefixes...)
 
 // humanWorkspacePrefixDenied reports whether the files-relative path
 // ("" = the files root) is the prefix itself or lies under it.

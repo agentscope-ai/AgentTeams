@@ -27,6 +27,7 @@ type taskReviewRequest struct {
 
 type taskReview struct {
 	RetryExecution   bool           `json:"retryExecution,omitempty"`
+	Remove           bool           `json:"remove,omitempty"`
 	RunID            string         `json:"run_id,omitempty"`
 	ReplacementNodes []taskPlanNode `json:"replacementNodes,omitempty"`
 	ReplacementSpec  string         `json:"replacementSpec,omitempty"`
@@ -405,7 +406,7 @@ func (h *ProjectHandler) projectTaskOutcome(ctx context.Context, key string, chi
 		if main["task_id"] != mainID || main["task_kind"] != "main" || !taskReviewMembership(main, child) {
 			return nil, fmt.Errorf("main task plan changed")
 		}
-		if outcome.Status == "completed" || (review != nil && review.ReplacementSpec != "") {
+		if outcome.Status == "completed" || (review != nil && (review.Remove || review.ReplacementSpec != "")) {
 			if status, message := h.taskExecutionAdmissionFailure(ctx, mainKey, main); status != 0 {
 				return nil, fmt.Errorf("%s", message)
 			}
@@ -420,7 +421,7 @@ func (h *ProjectHandler) projectTaskOutcome(ctx context.Context, key string, chi
 				return main, nil
 			}
 			blockedReview := coordinationMap(child, "blocked_review")
-			resuming := review != nil && review.ReplacementSpec != "" && node["status"] == "blocked" &&
+			resuming := review != nil && (review.Remove || review.ReplacementSpec != "") && node["status"] == "blocked" &&
 				blockedReview != nil && node["review_id"] == blockedReview["id"] && node["submission_id"] == review.SubmissionID
 			if (main["status"] != "in_progress" && !((main["status"] == "planned" || main["status"] == "assigned") && child["task_revision"] != nil)) || (taskStatusIsTerminal(coordinationString(node, "status")) && !resuming) {
 				return nil, fmt.Errorf("main task or node cannot accept this decision")
@@ -428,7 +429,7 @@ func (h *ProjectHandler) projectTaskOutcome(ctx context.Context, key string, chi
 			plan := coordinationMap(main, "task_plan")
 			// An operator retry has no submission or Leader verdict. Its reason
 			// belongs to the audit record, not a review message in the room.
-			if review != nil && !review.RetryExecution && coordinationString(coordinationMap(plan, "request"), "overview") != "" {
+			if review != nil && !review.RetryExecution && !review.Remove && coordinationString(coordinationMap(plan, "request"), "overview") != "" {
 				// Commit the display reference with the decision. A replacement
 				// can archive the node, but its immutable review stays on the child.
 				pending := coordinationMap(plan, "pending_reviews")
@@ -440,7 +441,7 @@ func (h *ProjectHandler) projectTaskOutcome(ctx context.Context, key string, chi
 			}
 			node["status"], node["review_id"], node["submission_id"] = outcome.Status, outcome.ReviewID, outcome.SubmissionID
 		}
-		if review != nil && review.ReplacementSpec != "" {
+		if review != nil && (review.Remove || review.ReplacementSpec != "") {
 			if err := applyTaskReplacement(main, child, *review); err != nil {
 				return nil, err
 			}

@@ -101,6 +101,11 @@ func applyOneResource(client *APIClient, res yamlResource) error {
 	if exists {
 		// PUT update — send only spec fields (no name in body for PUT)
 		updateBody := buildApplyBody(res, false)
+		if kind == "worker" {
+			if err := client.preflightWorkerSwitch(name, updateBody, "modelProvider"); err != nil {
+				return err
+			}
+		}
 		if err := client.DoJSON("PUT", endpoint+"/"+name, updateBody, &resp); err != nil {
 			return fmt.Errorf("update %s/%s: %w", kind, name, err)
 		}
@@ -253,6 +258,9 @@ func applyWorkerZip(name, zipPath, runtimeOverride string) error {
 			"package": pkgResp.PackageUri,
 		}
 		setIfNotEmpty(updateBody, "runtime", runtime)
+		if err := client.preflightWorkerSwitch(name, updateBody, "modelProvider"); err != nil {
+			return err
+		}
 		if err := client.DoJSON("PUT", "/api/v1/workers/"+name, updateBody, &resp); err != nil {
 			return fmt.Errorf("update worker/%s: %w", name, err)
 		}
@@ -327,6 +335,9 @@ func applyWorkerParams(name, model, runtime, image, identity, soul, soulFile,
 
 	var resp map[string]interface{}
 	if exists {
+		if err := client.preflightWorkerSwitch(name, req, "modelProvider"); err != nil {
+			return err
+		}
 		if err := client.DoJSON("PUT", "/api/v1/workers/"+name, req, &resp); err != nil {
 			return fmt.Errorf("update worker/%s: %w", name, err)
 		}

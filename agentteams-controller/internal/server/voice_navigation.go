@@ -309,58 +309,13 @@ func newVoiceNavigationHandler(gatewayURL, defaultModel, override string, gatewa
 			httputil.WriteError(w, http.StatusServiceUnavailable, "语音导航模型暂不可用")
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-		defer cancel()
-		key, err := gatewayKey(ctx, "default")
-		if err != nil || key == "" {
-			httputil.WriteError(w, http.StatusServiceUnavailable, "语音导航模型暂不可用")
+		content, status, detail := voiceCompletion(r.Context(), client, gatewayURL, gatewayKey, model, prompt, input)
+		if status != 200 {
+			httputil.WriteError(w, status, detail)
 			return
-		}
-		command, _ := json.Marshal(input)
-		budget := "max_tokens"
-		if usesMaxCompletionTokens.MatchString(model) {
-			budget = "max_completion_tokens"
-		}
-		payload, _ := json.Marshal(map[string]any{
-			"model": model, "stream": false, budget: 512,
-			"messages": []map[string]string{{"role": "system", "content": prompt}, {"role": "user", "content": string(command)}},
-		})
-		request, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(gatewayURL, "/")+"/v1/chat/completions", bytes.NewReader(payload))
-		if err != nil {
-			httputil.WriteError(w, http.StatusServiceUnavailable, "语音导航模型暂不可用")
-			return
-		}
-		request.Header.Set("Authorization", "Bearer "+key)
-		request.Header.Set("Content-Type", "application/json")
-		response, err := client.Do(request)
-		if err != nil {
-			status := http.StatusBadGateway
-			if ctx.Err() == context.DeadlineExceeded {
-				status = http.StatusGatewayTimeout
-			}
-			httputil.WriteError(w, status, "语音导航模型请求失败，请重试")
-			return
-		}
-		defer response.Body.Close()
-		if response.StatusCode != http.StatusOK {
-			status := http.StatusBadGateway
-			if response.StatusCode == http.StatusTooManyRequests {
-				status = http.StatusTooManyRequests
-			}
-			httputil.WriteError(w, status, "语音导航模型请求失败，请检查配置或稍后重试")
-			return
-		}
-		var result struct {
-			Choices []struct {
-				Message struct{ Content string } `json:"message"`
-			} `json:"choices"`
 		}
 		var action voiceNavigationAction
-		if json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(&result) == nil && len(result.Choices) > 0 {
-			content := strings.TrimSpace(result.Choices[0].Message.Content)
-			if strings.HasPrefix(content, "```") && strings.HasSuffix(content, "```") {
-				content = strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(content, "```"), "json"), "```")
-			}
+		if content != "" {
 			if json.Unmarshal([]byte(content), &action) == nil {
 				action.Target = strings.TrimSpace(action.Target)
 				action.Scope = strings.TrimSpace(action.Scope)
@@ -383,4 +338,61 @@ func newVoiceNavigationHandler(gatewayURL, defaultModel, override string, gatewa
 		}
 		httputil.WriteError(w, http.StatusBadGateway, "语音导航模型未返回可执行的动作")
 	})
+}
+
+func voiceCompletion(parent context.Context, client *http.Client, gatewayURL string, gatewayKey func(context.Context, string) (string, error), model, prompt string, input any) (string, int, string) {
+	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
+	defer cancel()
+	key, err := gatewayKey(ctx, "default")
+	if err != nil || key == "" {
+		return "", 503, "语音导航模型暂不可用"
+	}
+	command, _ := json.Marshal(input)
+	budget := "max_tokens"
+	if usesMaxCompletionTokens.MatchString(model) {
+		budget = "max_completion_tokens"
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"model": model, "stream": false, budget: 512,
+		"messages": []map[string]string{{"role": "system", "content": prompt}, {"role": "user", "content": string(command)}},
+	})
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(gatewayURL, "/")+"/v1/chat/completions", bytes.NewReader(payload))
+	if err != nil {
+		return "", 503, "语音导航模型暂不可用"
+	}
+	request.Header.Set("Authorization", "Bearer "+key)
+	request.Header.Set("Content-Type", "application/json")
+	response, err := client.Do(request)
+	if err != nil {
+		status := http.StatusBadGateway
+		if ctx.Err() == context.DeadlineExceeded {
+			status = http.StatusGatewayTimeout
+		}
+		return "", status, "语音导航模型请求失败，请重试"
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		status := http.StatusBadGateway
+		if response.StatusCode == http.StatusTooManyRequests {
+			status = http.StatusTooManyRequests
+		}
+		if response.StatusCode == 404 {
+			return "", 502, "模型不存在或当前连接无权使用该模型"
+		}
+		return "", status, "语音导航模型请求失败，请检查配置或稍后重试"
+	}
+	var result struct {
+		Choices []struct {
+			Message struct{ Content string } `json:"message"`
+		} `json:"choices"`
+	}
+
+	if json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(&result) != nil || len(result.Choices) == 0 {
+		return "", 502, "语音导航模型响应无效"
+	}
+	content := strings.TrimSpace(result.Choices[0].Message.Content)
+	if strings.HasPrefix(content, "```") && strings.HasSuffix(content, "```") {
+		content = strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(content, "```"), "json"), "```")
+	}
+	return content, 200, ""
 }

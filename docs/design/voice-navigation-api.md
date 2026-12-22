@@ -4,6 +4,15 @@ AgentTeams clients resolve familiar page commands locally and use `POST /api/v1/
 
 See the [iOS navigation and search inventory](voice-navigation-coverage.md) for the current client coverage and example phrases.
 
+## Navigation model
+
+In Dashboard, open **平台助手设置 → 语音导航**. An administrator can follow the default Manager or choose an existing gateway connection and model alias. This changes intent classification for the instance. It leaves speech recognition and agent chat models unchanged.
+
+* `GET /api/v1/navigation/model` returns `provider`, `model`, `effectiveModel` and `revision`.
+* `PUT /api/v1/navigation/model` accepts the selected `provider`, `model` and the revision from the last read. Send both names as empty strings to resume following the default Manager. Reload after a 409 conflict.
+* Saving a specific model checks its route and sends a short navigation test through the gateway. A failed check leaves the prior selection intact. The Controller stores the selection in the namespace ConfigMap `agentteams-navigation-model`. No credentials are copied. The next resolution uses the saved setting without restarting the service.
+* Before the first save, existing deployments retain their optional environment override. Without an override, the default Manager model takes precedence over the installation default.
+
 ## Request
 
 Send JSON with the signed-in user's Matrix bearer token in `Authorization`.

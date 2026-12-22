@@ -321,6 +321,21 @@ def _invoke(payload, *, call=None, get_json=None, notify=None):
         elif identity and (room := _source_room(context)):
             child = call({"action": "get", "taskId": identity, **({"team": arguments["team"]} if arguments.get("team") else {})}).get("task") or {}
             matches = [child] if child.get("kind") == "execution" and child.get("roomId") == room else []
+            # In the Leader's own inbox there is no prepared Task. Resolve the
+            # active accepted result from the parent, never from chat history.
+            if (not matches and context.get("role") in {"leader", "team_leader"}
+                    and context.get("sourceRoom") == room == os.getenv("AGENTTEAMS_WORKER_ROOM_ID")
+                    and not any(context.get(k) for k in ("planning", "review", "execution"))
+                    and child.get("kind") == "execution" and child.get("id") == identity
+                    and child.get("team") and child.get("mainTaskId")
+                    and child.get("status") == "completed" and arguments.get("submissionId")
+                    and child.get("submissionId") == arguments["submissionId"]):
+                main = call({"action": "get", "taskId": child["mainTaskId"], "team": child["team"]}).get("task") or {}
+                if (main.get("kind") == "main" and main.get("id") == child["mainTaskId"]
+                        and main.get("team") == child["team"] and main.get("roomId")
+                        and main["roomId"] == child.get("roomId")):
+                    matches = [row for row in main.get("acceptedResults") or []
+                               if row.get("mainTaskId") == main["id"]]
         else:
             matches = []
         if not any(child.get("id") == identity and child.get("submissionId") == arguments.get("submissionId")
@@ -348,7 +363,15 @@ def _invoke(payload, *, call=None, get_json=None, notify=None):
     if action in {"plan", "accept", "reject"} and context.get("runId"):
         arguments["_nativeRunId"] = context["runId"]
     if action == "get":
-        return {"result": task_context.model_get(arguments, call), "phaseComplete": False}
+        snapshot = task_context.model_get(arguments, call)
+        prepared = context.get("context") or {}
+        task = snapshot.get("task") or {}
+        if (identity and identity == context.get("execution") == task.get("id")
+                and task.get("status") == "in_progress" and task.get("assignmentId")
+                and task["assignmentId"] == (prepared.get("task") or {}).get("assignmentId")):
+            if index := task_context.input_index(prepared):
+                snapshot["inputIndex"] = index
+        return {"result": snapshot, "phaseComplete": False}
     result = call(arguments)
     response = {"result": result, "phaseComplete": False}
     if action == "create":

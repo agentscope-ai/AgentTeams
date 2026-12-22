@@ -109,8 +109,11 @@ class Recovery:
                     continue
                 raise RecoveryUnavailable("Task recovery connection failed; read the current Task before retrying") from error
 
-    def discover(self, *, include_waiting=False):
-        snapshot = self.request("GET", "tasks/recoverable")
+    def discover(self, *, include_waiting=False, include_leader_checks=False):
+        path = "tasks/recoverable"
+        if include_leader_checks:
+            path += "?leaderChecks=1"
+        snapshot = self.request("GET", path)
         if include_waiting:
             return snapshot
         return {**snapshot, "tasks": [entry for entry in snapshot["tasks"]

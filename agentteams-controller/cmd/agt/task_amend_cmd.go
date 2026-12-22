@@ -11,9 +11,10 @@ import (
 )
 
 func taskAmendCmd() *cobra.Command {
+	var remove bool
 	var spec, note, team, replacementNodes string
 	cmd := &cobra.Command{Use: "amend <task-id>", Short: "Update an execution or add correction steps to a main Task", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		if !taskIdentifier.MatchString(args[0]) || strings.TrimSpace(spec) == "" || strings.TrimSpace(note) == "" {
+		if !taskIdentifier.MatchString(args[0]) || (!remove && strings.TrimSpace(spec) == "") || (remove && (spec != "" || replacementNodes != "")) || strings.TrimSpace(note) == "" {
 			return fmt.Errorf("valid task ID, updated requirements and change note required")
 		}
 		query := url.Values{}
@@ -21,6 +22,9 @@ func taskAmendCmd() *cobra.Command {
 			query.Set("team", team)
 		}
 		body := map[string]any{"spec": spec, "note": note}
+		if remove {
+			body = map[string]any{"remove": true, "note": note}
+		}
 		if replacementNodes != "" {
 			var nodes []map[string]any
 			if json.Unmarshal([]byte(replacementNodes), &nodes) != nil || len(nodes) == 0 {
@@ -42,6 +46,6 @@ func taskAmendCmd() *cobra.Command {
 	cmd.Flags().StringVar(&note, "note", "", "Reason for the change")
 	cmd.Flags().StringVar(&team, "team", "", "Task's owning Team when its ID is ambiguous")
 	cmd.Flags().StringVar(&replacementNodes, "replacement-nodes", "", "DAG to replace an unfinished execution or add correction steps to the main Task")
-	_ = cmd.MarkFlagRequired("spec")
+	cmd.Flags().BoolVar(&remove, "remove", false, "Remove an unstarted planned step and pass its prerequisites to consumers")
 	return cmd
 }

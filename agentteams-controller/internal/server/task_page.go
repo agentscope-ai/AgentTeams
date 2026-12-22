@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"net/http"
 	"strconv"
 	"strings"
@@ -162,7 +163,7 @@ func (p taskQuery) page(tasks []teamTask, states map[string]roomLifecycle, skipp
 			}
 			continue
 		}
-		g.archived = g.archived || state.archived
+		g.archived = g.archived || t.Archived || state.archived
 		g.rows = append(g.rows, t)
 	}
 	total := 0
@@ -196,6 +197,18 @@ func (h *ProjectHandler) writeTaskPage(w http.ResponseWriter, r *http.Request, t
 	}
 	var states map[string]roomLifecycle
 	if h.archives != nil {
+		if p.mode != "active" {
+			teams, e := h.archives.teams(r.Context())
+			if e != nil {
+				writeError(w, 503, "team lookup unavailable")
+				return
+			}
+			for i, t := range tasks {
+				if t.Archived && t.MainTaskID == t.TaskID && t.RoomID == "" {
+					_, tasks[i].CanArchive, tasks[i].CanDelete = taskRoomRights(authpkg.CallerFromContext(r.Context()), map[string]any{"roomKind": "task_room", "teamName": t.TeamID}, teams)
+				}
+			}
+		}
 		states, err = h.archives.taskRoomStates(r.Context(), tasks)
 		if err != nil {
 			httputil.WriteError(w, 503, "task room index unavailable")

@@ -112,3 +112,9 @@ SDK 依赖固定在 shared/lib/telemetry/requirements.txt。完整构建走 Make
 已验证的层次包括：Python 与 Matrix 通道回归、Dashboard API/组件交互、会话分页导出、类型检查、lint、标准生产构建、两种标准 Worker 入口与真实模型/工具、Langfuse/Dashboard 回读。故障夹具能保留 HTTP 429 和随后 200 的两个请求。
 
 已完成本机浏览器视觉验收；权限测试覆盖两个账号的 Controller 凭据、资源下拉联动、越权筛选/详情和受限会话分页。未使用真实组织账号进行线上验收，未发布镜像或改动现有 AT 部署。
+
+### Optional local room usage snapshots
+
+For a trusted, single-user Docker development stack, run `python3 /path/to/local_usage.py STACK_PREFIX` from a private directory dedicated to that stack. This example requires Docker access. It reads local Codex journal counts in containers named STACK_PREFIX-manager or STACK_PREFIX-worker-* and stores hashed room and turn identifiers, timestamps and token deltas in usage.db. Do not reuse the directory across stacks or after a reset. No message text is exported. Restarting the Controller clears the published snapshots until the next run.
+
+The optional GET /api/v1/chat/usage?room_id=… endpoint reads a snapshot after checking the caller's Matrix membership. Missing snapshots return 404. Totals include only attributable turns. Cached tokens are part of input. Missing native telemetry and other runtimes are not counted. These figures are unsuitable for billing.

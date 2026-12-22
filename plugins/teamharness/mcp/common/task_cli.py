@@ -16,7 +16,7 @@ _ACTIONS = {
     "create": (("leader", "title"), ("spec", "inputId"), {"relatedInputIds": "related-input-id"}),
     "plan": (("nodes",), ("team", "overview"), {}),
     "recover_review": (("submissionId", "eventId"), ("team",), {}),
-    "amend": (("spec", "note"), ("team", "replacementNodes"), {}),
+    "amend": (("spec", "note"), ("team", "replacementNodes", "remove"), {}),
     "rework": (("submissionId", "spec", "note"), ("team",), {}),
     "get": ((), ("team",), {}),
     "begin": ((), ("team",), {}),
@@ -51,12 +51,13 @@ TASK_SCHEMA = {
         "type": "object", "required": ["action"], "additionalProperties": False,
         "properties": {
             "action": {"type": "string", "enum": list(_ACTIONS)},
+            "remove": {"type": "boolean", "description": "Leader amend only: use true with execution taskId and note alone to remove an obsolete planned step. Downstream steps inherit its prerequisites. Never remove required work or approval steps."},
             "taskId": {"type": "string", "description": "Required except create. Use the public Task ID. For amend, use an execution ID to update its requirements or the main Task ID with replacementNodes to add missing steps."},
             "leader": {"type": "string", "description": "For create: registered Leader name."},
             "title": {"type": "string", "description": "For create: concise original request title."},
             "inputId": {"type": "string", "description": "For create: source input reference supplied by the framework; required when more than one message could be the original request. This is not a room, Project or storage path."},
             "relatedInputIds": {"type": "array", "items": {"type": "string"}, "description": "For create: later corrections or supplements to this same request, in supplied input order; same Human conversation only. Never use this field to merge distinct work requests merely because their text matches. The task system captures their exact bodies automatically."},
-            "spec": {"type": "string", "description": "For amend: required full updated requirements of this unfinished execution, preserving all unchanged requirements. For create: only necessary earlier context outside the supplied inputs. Bind supplied corrections with relatedInputIds; never put only their paraphrase here. The task system captures original Human bodies automatically."},
+            "spec": {"type": "string", "description": "For amend unless removing: required full updated requirements of this unfinished execution, preserving all unchanged requirements. For create: only necessary earlier context outside the supplied inputs. Bind supplied corrections with relatedInputIds; never put only their paraphrase here. The task system captures original Human bodies automatically."},
             "overview": {"type": "string", "description": "For plan: concise room message with the task goal, requirements, acceptance criteria, planned responsibilities and final deliverables. Publish once after planning, before assigning the first node. Never repeat the full original request or embed tool/control receipts."},
             "nodes": {"type": "array", "description": "For plan: complete execution DAG; no source routes or execution Task IDs.",
                       "items": {"type": "object", "additionalProperties": False, "required": ["id", "assignedTo", "spec", "dependsOn"],
@@ -120,7 +121,7 @@ def schema(role: str) -> dict:
             "Use amend on an unfinished execution in your registered Team: use its execution ID, updated spec and note. To add omitted work such as an independent review, use amend with the main Task ID, spec, note and replacementNodes. This is available in ordinary task-room follow-ups and at final acceptance, including after completion. Entry nodes inherit accepted outputs; the main Task waits for the new steps. Resume a withdrawn Task only on a fresh Human instruction. "
             "With replacementNodes you can reassign or restructure that node before submission, preserving its history and downstream dependencies. Unverified in-flight effects must be resolved before structural replacement. "
             "After structural amendment, continue the replacement nodes, not the retired node. For submitted or blocked candidates use reject with their exact submissionId and correction DAG. "
-            "If an accepted result is itself defective, use rework from its Task room or the prepared final acceptance, with the exact execution taskId, submissionId, correction spec and note. The system reruns the affected steps on the saved graph."
+            "If an accepted result is itself defective, use rework from its Task room, your dedicated Leader inbox or the prepared final acceptance, with the exact execution taskId, submissionId, correction spec and note. The system reruns the affected steps on the saved graph."
         )
     properties = result["inputSchema"]["properties"]
     fields = {"action", "taskId"}
@@ -141,6 +142,11 @@ def command(arguments: dict) -> tuple[list[str], dict[str, str]]:
     if not isinstance(action, str) or action not in _ACTIONS:
         raise ValueError("unknown task action")
     required, optional, repeated = _ACTIONS[action]
+    if action == "amend" and "remove" in arguments:
+        if not isinstance(arguments["remove"], bool):
+            raise ValueError("remove must be boolean")
+        if arguments["remove"]:
+            required, optional = ("note",), ("team", "remove")
     allowed = {"action", *required, *optional, *repeated}
     if action != "create":
         allowed.add("taskId")
@@ -173,6 +179,10 @@ def command(arguments: dict) -> tuple[list[str], dict[str, str]]:
         if field not in arguments:
             continue
         value = arguments[field]
+        if field == "remove":
+            if value:
+                argv.append("--remove")
+            continue
         if field in {"nodes", "replacementNodes"}:
             if not isinstance(value, list):
                 raise ValueError("nodes must be an array")

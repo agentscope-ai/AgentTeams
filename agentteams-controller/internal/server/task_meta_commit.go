@@ -425,6 +425,14 @@ func (h *ProjectHandler) PutTaskMeta(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	for _, field := range []string{"task_archived", "task_deleting"} {
+		prev, had := rawJSONField(current, field)
+		next, has := rawJSONField(body, field)
+		if had != has || (has && !sameJSONValue(prev, next)) {
+			writeError(w, 403, "task archive state is server-owned")
+			return
+		}
+	}
 	// A cancelled task is terminal (the TeamHarness transition table and the
 	// project workflow both treat it that way), so the Controller's
 	// cancellation — and the fields written with it — are server-owned.

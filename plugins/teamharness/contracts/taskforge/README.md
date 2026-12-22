@@ -22,25 +22,31 @@ The following contract files will be mirrored from `core/schemas/`:
 The names track the client's intended path layout and are provisional:
 the mirror step copies the authoritative published files as-is, whatever
 their final names are. Final file names follow the TaskForge 0.1.0 release.
+The kernel adapter additionally uses `KERNEL_TASKS`, a controller-specific
+compatibility route (see below); it is not an upstream TaskForge schema.
 
 ## Controller configuration
 
 The kernel adapter uses the controller's `/api/v1` gateway surface. The
-cutover stack must enable the route and meta cutovers and use the file
-task/v1 backend:
+cutover stack must enable the route and meta cutovers:
 
 - `AGENTTEAMS_KERNEL_TASKFORGE=1` on the controller/worker side;
 - `AGENTTEAMS_TASKFORGE_ROUTES_CUTOVER=1`;
 - `AGENTTEAMS_TASKFORGE_META_CUTOVER=1`;
-- `AGENTTEAMS_TASKFORGE_TASK_V1_BACKEND=file` (default).
+- `AGENTTEAMS_TASKFORGE_TASK_V1_BACKEND=file` (default) or `r1`.
 
-`r1` is not compatible with the adapter's create path: task/v1 R1 create
-requires Matrix provenance headers and a different request contract. The
-controller rejects the mixed `KERNEL_TASKFORGE=1` + `TASK_V1_BACKEND=r1`
-configuration at startup instead of running a broken half-cutover. If the
-flag is enabled without a controller URL or token, the adapter returns
-`kernel_adapter_misconfigured` and never falls back to local `meta.json`
-writes.
+The adapter creates tasks through the dedicated controller route
+`POST /api/v1/taskforge/kernel/tasks`, not `POST /api/v1/tasks`. The
+latter stays owned by the task/v1 protocol `CreateTask` handler on R1
+stacks, where it verifies Matrix provenance, derives the task identity and
+returns the receipt envelope. Kernel creates are agent-authored service
+rows with leader-chosen ids; the controller requires a Manager, Team
+Leader or Admin caller and forwards the create to the service with that
+caller's claims, so project ACL and attribution still apply. The adapter
+sends a stable per-task `Idempotency-Key` and retains its GET-before-create
+reconciliation. If the flag is enabled without a controller URL or token,
+the adapter returns `kernel_adapter_misconfigured` and never falls back to
+local `meta.json` writes.
 
 Task lists are read at `GET /api/v1/tasks?project_uid=...&limit=200`. The
 service returns `next_offset` for a full page; the adapter follows it and

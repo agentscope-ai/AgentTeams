@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
@@ -52,7 +54,17 @@ func (h *ProjectHandler) GetTaskFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.URL.Query().Get("name")
-	if identity := r.URL.Query().Get("artifactId"); identity != "" {
+	if identity := r.URL.Query().Get("artifactId"); strings.HasPrefix(identity, mainInputRef) {
+		prefix := mainInputPrefix(body, candidateTeam(metaKey), id)
+		decoded, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(identity, mainInputRef))
+		if prefix == "" || err != nil || !validTaskFileName(string(decoded)) || (name != "" && name != string(decoded)) || r.URL.Query().Get("version") == "" {
+			writeError(w, 404, "task input not found")
+			return
+		}
+		name = string(decoded)
+		delete(catalog.published, name)
+		catalog.keys[name] = prefix + name
+	} else if identity != "" {
 		artifact, exists := catalog.index.Artifacts[identity]
 		if !exists || (name != "" && name != artifact.Name) {
 			writeError(w, 404, "task artifact not found")

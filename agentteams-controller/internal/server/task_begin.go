@@ -120,6 +120,15 @@ func (h *ProjectHandler) taskBeginInputs(r *http.Request, key string, task map[s
 	if node == nil || node.AssignedTo != coordinationString(task, "assigned_to") {
 		return nil, nil, errors.New("assignment does not match the main task")
 	}
+	if prefix := mainInputPrefix(body, candidateTeam(mainKey), mainID); prefix != "" {
+		files, err := h.mainInputFiles(r.Context(), prefix)
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(files) != 0 {
+			inputs = append(inputs, taskInputContext{TaskID: mainID, Purpose: "mainInput", ReadOnly: true, Files: files})
+		}
+	}
 	for _, dependency := range node.DependsOn {
 		if !isSafeTaskID(dependency) {
 			return nil, nil, errors.New("invalid prerequisite identity")

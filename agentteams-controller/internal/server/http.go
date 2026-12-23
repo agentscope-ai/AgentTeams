@@ -237,6 +237,14 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("PUT /api/v1/teams/{name}/avatar", mw.Authenticate(http.HandlerFunc(teamAvatar.PutTeam)))
 	mux.Handle("DELETE /api/v1/teams/{name}/avatar", mw.Authenticate(http.HandlerFunc(teamAvatar.DeleteTeam)))
 
+	// Shared Manager avatar storage (Controller OSS). Managers are
+	// platform-level resources: reads and writes use the Manager scope and
+	// the handler restricts writes to Controller admins.
+	managerAvatar := newManagerAvatarHandler(deps.Client, deps.Namespace, deps.OSS)
+	mux.Handle("GET /api/v1/managers/{name}/avatar", mw.RequireAuthz(authpkg.ActionGet, "manager", nameFn)(http.HandlerFunc(managerAvatar.GetManager)))
+	mux.Handle("PUT /api/v1/managers/{name}/avatar", mw.RequireAuthz(authpkg.ActionUpdate, "manager", nameFn)(http.HandlerFunc(managerAvatar.PutManager)))
+	mux.Handle("DELETE /api/v1/managers/{name}/avatar", mw.RequireAuthz(authpkg.ActionUpdate, "manager", nameFn)(http.HandlerFunc(managerAvatar.DeleteManager)))
+
 	for _, method := range []string{http.MethodGet, http.MethodPut} {
 		mux.Handle(method+" /api/v1/workers/{name}/prompt", mw.Authenticate(rh.agentPrompt(false)))
 		mux.Handle(method+" /api/v1/managers/{name}/prompt", mw.Authenticate(rh.agentPrompt(true)))

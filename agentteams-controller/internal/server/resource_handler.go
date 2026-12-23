@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"reflect"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -22,6 +23,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/gateway"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/secureenv"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -304,6 +306,18 @@ func (h *ResourceHandler) GetWorker(w http.ResponseWriter, r *http.Request) {
 			!caller.WorkerReadable(resp.Team, name) {
 			httputil.WriteError(w, http.StatusNotFound, "get worker: not found")
 			return
+		}
+		// Expose names only on the privileged detail endpoint, never as editable env.
+		if resp.EnvEditable && worker.Spec.SecureEnvRevision != "" {
+			secret, err := secureenv.Read(r.Context(), h.client, worker.Namespace, worker.Name, worker.UID, worker.Spec.SecureEnvRevision)
+			if err != nil {
+				resp.SecureEnvUnavailable = true
+			} else {
+				for name := range secret.Data {
+					resp.SecureEnvKeys = append(resp.SecureEnvKeys, name)
+				}
+				sort.Strings(resp.SecureEnvKeys)
+			}
 		}
 		// L3 (worker-scoped) readers never receive plaintext credentials:
 		// scrub the MCP endpoint URLs before the response leaves the server.

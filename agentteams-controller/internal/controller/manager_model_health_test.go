@@ -15,7 +15,10 @@ type healthDeployer struct {
 	entered, release, done chan struct{}
 }
 
-func (h *healthDeployer) CheckManagerHealth(context.Context, string, string, string, modelhealth.Notify) error {
+func (h *healthDeployer) CheckManagerHealth(_ context.Context, _, _, room string, send modelhealth.Notify) error {
+	if room != "" || send != nil {
+		panic("health diagnostic must not send Matrix notices")
+	}
 	close(h.entered)
 	<-h.release
 	close(h.done)

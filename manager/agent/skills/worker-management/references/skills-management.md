@@ -1,63 +1,30 @@
-# Worker Skills Management
+# Worker Skills
 
-You centrally manage all Worker Skills. Canonical definitions live in `~/worker-skills/`. Worker status is available via `agt get workers`.
+Run `agt skill install` in your Manager runtime for one named Worker. You install into `agents/<worker>/skills/<skill>/` in Worker storage. This is the common source for every standard Harness of that Worker. Each Harness syncs from there and loads the Skill in its native way. When switching Harnesses, keep the same source and assignment. Do not target a native directory, repeat the installation per Harness or use a deployment-wide directory.
 
-## Commands
-
-```bash
-# Safely import a new Skill ZIP and explicitly assign it to one Worker
-bash /opt/agentteams/agent/skills/worker-management/scripts/install-worker-skill.sh \
-  --worker <name> --archive <local-attachment-path.zip>
-
-# Push all skills for a worker
-bash /opt/agentteams/agent/skills/worker-management/scripts/push-worker-skills.sh --worker <name>
-
-# Push a skill to all workers that have it (e.g., after updating the definition)
-bash /opt/agentteams/agent/skills/worker-management/scripts/push-worker-skills.sh --skill <skill-name>
-
-# Add a new skill to a worker and push
-bash /opt/agentteams/agent/skills/worker-management/scripts/push-worker-skills.sh --worker <name> --add-skill <skill-name>
-
-# Remove a skill from Worker.spec.skills
-bash /opt/agentteams/agent/skills/worker-management/scripts/push-worker-skills.sh --worker <name> --remove-skill <skill-name>
-
-# Skip Matrix notification (e.g., worker not yet running)
-bash /opt/agentteams/agent/skills/worker-management/scripts/push-worker-skills.sh --worker <name> --no-notify
-```
-
-After pushing, the script notifies affected Workers via Matrix @mention to use `file-sync`. Workers' periodic 5-minute sync is a fallback.
-
-## Adding a New Custom Skill
-
-1. Create `~/worker-skills/<skill-name>/SKILL.md`. The `name` and `description` frontmatter fields are required. `assign_when` is optional and only makes the Skill eligible for automatic role matching during Worker creation. Place scripts under `scripts/`.
-2. Assign to worker:
-   ```bash
-   bash /opt/agentteams/agent/skills/worker-management/scripts/push-worker-skills.sh \
-     --worker <name> --add-skill <skill-name>
-   ```
-
-### From a chat attachment
-
-When the admin sends a Worker Skill as a ZIP attachment, the attachment is available to you as a local file. Do not search the entire filesystem for it: use the local path in the incoming `FileContent`. If that path is unavailable, report that the attachment could not be read and ask the admin to resend it.
-
-Pass that path directly to the supported installer:
+Choose exactly one source.
 
 ```bash
-bash /opt/agentteams/agent/skills/worker-management/scripts/install-worker-skill.sh \
-  --worker <name> \
-  --archive <local-path-from-FileContent>
+# A single Skill ZIP from a chat attachment, download or squad role
+agt skill install --worker NAME -f FILE.zip
+
+# An existing shared catalog Skill or a locally available Worker Skill
+agt skill install --worker NAME --name SKILL
 ```
 
-The installer rejects unsafe paths, symlinks, special files, oversized archives, multiple Skill roots, missing `name` or `description`, and name/directory mismatches. It stages the validated complete Skill under `~/worker-skills/`, then delegates upload, Worker CR reconciliation, verification, and notification to `push-worker-skills.sh`.
+For an attachment use the actual FileContent path. For a squad use each complete role ZIP, including scripts and references. Prefer the configured HOME for storage access. Do not execute a host installer such as `install.py`, manually copy storage files or bind an unverified name. Use `--replace` only for an explicitly requested ZIP replacement. Explicit assignments do not require `assign_when`.
 
-An explicit assignment does not require `assign_when`. A missing `assign_when` means only that you must not select that Skill automatically from a Worker's role. If the field is present, the installer preserves it and reports that it is available for automatic matching.
+## Keep the scopes separate
 
-Use `--replace` only when the admin explicitly asks you to replace an existing canonical Skill with the attached version. If the installer fails, report its error; do not manually extract, copy, upload, or update the Worker CR as a fallback.
+- Use `agt skill list` to inspect visible catalog entries. You cannot infer local installation or loading from this list.
+- Use `agt skill publish` only for an explicit deployment-wide catalog request. You still need a separate assignment for a Worker.
+- With `agt create worker --skills` you select existing names at creation. With `agt update worker --skills` you replace the entire desired list. Neither accepts a ZIP. Never use a list replacement to add one Skill.
+- Use market import only for your own runtime when explicitly requested. Never ask a Worker to install a missing assignment itself.
 
-Never install an attached archive into the Manager's own `~/skills/` directory.
+Do not publish a private ZIP to resolve a failed installation. If a team-only publication is required and unavailable, report the scope limitation.
 
-## Key facts
+Check the receipt for the expected Worker, Skill and assignment. A nonzero exit or warnings require investigation. Report the failed stage and do not declare the squad ready. On a pending load, check `agt get workers NAME -o json` for `skills`, `skillWarnings` and `message`. Running, Ready and `runtimeLoad: unconfirmed` do not prove loading. Report only assignment until you verify the runtime can use the Skill.
 
-- **Use `task-execution` for task collaboration**. The controller installs it as a builtin Worker skill.
-- Skills are Manager-controlled: Workers cannot modify their own skills (local→remote sync excludes `skills/**`)
-- After writing any file a Worker needs, always notify them to `file-sync`
+## Maintenance
+
+For an explicit removal use `bash /opt/agentteams/agent/skills/worker-management/scripts/push-worker-skills.sh --worker NAME --remove-skill SKILL`. For a requested resync of existing assignments use the same script with only `--worker NAME`.

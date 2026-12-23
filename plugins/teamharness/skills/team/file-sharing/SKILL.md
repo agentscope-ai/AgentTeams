@@ -106,3 +106,14 @@ Push after writing project-level files:
 
 Do not ask humans or Workers to inspect storage bucket names, access keys, or
 provider-specific prefixes. Use `shared/...` paths in all visible coordination.
+
+## Sending related images in a Matrix room
+
+For team delivery, coordinate presentation with your Leader. You can mix
+individual images and albums. The tools do not choose the grouping for you.
+Use publish_file for one file per message. Use publish_album for one message with
+roomId, an optional common caption and an ordered images array (2–20 PNG, JPEG,
+GIF or WebP images). Each entry has a workspace-relative path and an optional
+caption. The first image is the cover. Keep album files outside outbox/.
+Keep the original audience and approval boundaries. Retry with the same ordered
+selection and publishId. Do not automatically resend as individual files.

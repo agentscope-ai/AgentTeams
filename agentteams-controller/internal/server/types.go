@@ -5,6 +5,7 @@ import (
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/gateway"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/modelhealth"
 )
 
 // --- Worker API types ---
@@ -106,6 +107,8 @@ type WorkerResponse struct {
 	AutonomousChecksEvery     string            `json:"autonomousChecksEvery,omitempty"`
 	AutonomousChecksEnabled   *bool             `json:"autonomousChecksEnabled,omitempty"`
 	LlmHeartbeatEnabled       *bool             `json:"llmHeartbeatEnabled,omitempty"`
+	SecureEnvKeys             []string          `json:"secureEnvKeys,omitempty"`
+	SecureEnvUnavailable      bool              `json:"secureEnvUnavailable,omitempty"`
 	EnvEditable               bool              `json:"envEditable"`
 	Env                       map[string]string `json:"env,omitempty"`
 	Name                      string            `json:"name"`
@@ -772,12 +775,13 @@ type UpdateManagerRequest struct {
 }
 
 type ManagerResponse struct {
-	ApprovalMode string `json:"approvalMode,omitempty"`
-	Ready        bool   `json:"ready"`
-	Name         string `json:"name"`
-	Phase        string `json:"phase"`
-	State        string `json:"state,omitempty"` // desired lifecycle state
-	Model        string `json:"model,omitempty"`
+	ModelHealthReminders []modelhealth.Reminder `json:"modelHealthReminders,omitempty"`
+	ApprovalMode         string                 `json:"approvalMode,omitempty"`
+	Ready                bool                   `json:"ready"`
+	Name                 string                 `json:"name"`
+	Phase                string                 `json:"phase"`
+	State                string                 `json:"state,omitempty"` // desired lifecycle state
+	Model                string                 `json:"model,omitempty"`
 	// ModelProvider mirrors ManagerSpec.ModelProvider (APIG Model API name).
 	ModelProvider string `json:"modelProvider,omitempty"`
 	Runtime       string `json:"runtime,omitempty"`

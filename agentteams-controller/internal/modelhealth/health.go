@@ -37,7 +37,14 @@ type Request struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 type Config struct{ Runtime, Admin, Room string }
+type Reminder struct {
+	ID        string    `json:"id"`
+	Reason    string    `json:"reason"`
+	At        time.Time `json:"at"`
+	Recipient string    `json:"recipient"`
+}
 type State struct {
+	Reminders    []Reminder `json:"reminders,omitempty"`
 	Fingerprint  string     `json:"fingerprint"`
 	Status       string     `json:"status"`
 	Reason       string     `json:"reason"`
@@ -101,7 +108,7 @@ func Check(ctx context.Context, store Store, key string, cfg Config, report Repo
 	previous := s.Status
 	hadFailure := s.Transaction != ""
 	if report.Status != "unknown" && s.Fingerprint != fp {
-		s = State{Fingerprint: fp}
+		s = State{Fingerprint: fp, Reminders: s.Reminders}
 	}
 	s.Status, s.Reason, s.CheckedAt = report.Status, report.Reason, report.CheckedAt
 	if report.Status == "ok" {
@@ -121,7 +128,17 @@ func Check(ctx context.Context, store Store, key string, cfg Config, report Repo
 			}
 			s.Transaction = "model-health-" + hex.EncodeToString(id[:])
 		}
-		if cfg.Room == "" || cfg.Admin == "" {
+		if notify == nil && cfg.Admin != "" {
+			// Commit a single incident and its notification atomically. A
+			// later healthy observation must not erase an unread reminder.
+			if !s.Notified {
+				s.Reminders = append(s.Reminders, Reminder{ID: s.Transaction, Reason: report.Reason, At: report.CheckedAt, Recipient: cfg.Admin})
+				if len(s.Reminders) > 10 {
+					s.Reminders = s.Reminders[len(s.Reminders)-10:]
+				}
+				s.Notified, s.NoticeStatus = true, "inbox"
+			}
+		} else if cfg.Room == "" || cfg.Admin == "" {
 			s.NoticeStatus = "missing_admin_dm"
 		} else if !s.Notified {
 			s.NoticeStatus = "pending"

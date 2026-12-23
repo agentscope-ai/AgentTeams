@@ -1,9 +1,16 @@
 ---
 name: resource-management
-description: Manage AgentTeams resources and publish Skills to the asset center through Controller as Manager.
+description: Create, check, diagnose and optimize Teams, manage AgentTeams resources and publish Skills to the asset center through Controller as Manager.
 ---
 
 # Resource Management
+
+## Team checks
+
+Before creating or importing a Team, and when asked to analyze or optimize an
+existing Team, follow [Team checks](team-checks.md). Run the relevant check
+once. Treat findings as guidance. Keep skills and dependencies specific to
+the requested Team and keep the Leader in charge of business work.
 
 ## Publish a Skill to the asset center
 
@@ -22,14 +29,18 @@ the CLI; do not extract credentials. Report publication only after the command
 returns the Skill name, `scope: deployment`, file count and scan result. If it
 fails, report the error rather than claiming the Skill was published.
 
-Copying a Skill into `shared/skills/`, your own workspace, or a Worker's package
-does not publish it to this catalog. Publishing also does not assign the Skill
-to a Worker. For a squad deployment, check `agt skill list` for each shared
-name before publishing. Use `agt create worker --skills NAME` or include
-`spec.skills` in Worker YAML. Preserve other assignments when updating.
-The Controller scans and copies the shared package. Check `skills` and
-`skillWarnings` on the Running Worker. Never access object storage or
-run a push script to distribute shared packages.
+For Worker Skill installation or assignment, follow `/opt/agentteams/agent/skills/worker-management/references/skills-management.md`.
+
+## Team deletion
+
+Use this order for an authorized deletion, including deletion before a same-name rebuild. Make sure the request covers permanent removal of task messages and files, including completed and archived work. If the scope is unclear, confirm it before cancelling anything. Removing a member or pausing work does not authorize deletion.
+
+1. Identify the exact Team with `agt get teams -o json`. Record its resource name, storage team name and teamRoomID. List `agt get tasks --team <TEAM> --all -o json` using the owning team ID. Follow every `next_from` with `--from` while `has_more` is true. Require a complete result. Check task ownership and collect distinct task `room_id` values. Never target a source room, Team chat, private chat or another team's tasks.
+2. Stop all active main tasks first. For each, run `agt task cancel <MAIN_ID> --team <TEAM> --reason "Team deletion"`. This covers unfinished executions. Recheck main and child states before removing any room. If synchronization is pending, retry with the same reason. A cancellation receipt alone does not prove running tools stopped. If execution continues, wait for the Leader to confirm it has stopped.
+3. Check `agt task-room status <ROOM_ID>` for each task room. Require a task room. If still open, run `agt task-room archive <ROOM_ID>`. Recheck that it is archived and can_delete is true, then run `agt task-room delete <ROOM_ID>` and verify deleted is true. Check `agt task-room list --team <TEAM>` for remaining archived task rooms, including on retries. Only remove rooms with verified ownership. Never delete storage manually.
+4. Repeat the full task and archived room checks. Only when both are empty and the Team identity is unchanged, run `agt delete team <TEAM_NAME>` with the resource name. Verify removal with `agt get teams -o json` before recreating the Team. Keep referenced Workers intact.
+
+If any check fails, ownership is ambiguous, or new work appears, stop before deleting the Team. Report the affected task or room and the failed step.
 
 ## Task room archive
 
@@ -122,15 +133,6 @@ For OpenClaw autonomous checks, use
 `agt update worker --name NAME --llm-heartbeat-enabled=false` to disable or
 `--llm-heartbeat-enabled=true` to enable. This is model-driven polling, separate
 from health reporting and Dreaming. Do not set a second environment override.
-For a custom Skill ZIP attachment, use the bundled safe importer:
-
-```bash
-bash /opt/agentteams/agent/skills/worker-management/scripts/install-worker-skill.sh --worker NAME --archive FILE.zip
-```
-
-Use `--replace` only when updating an existing Skill. The importer validates
-the archive, verifies its upload and updates the Worker's assigned skills.
-
 Use `agt update worker --name NAME --state Sleeping` to sleep a Worker, and
 `--state Running` to wake it. Deletion uses `agt delete worker NAME`.
 

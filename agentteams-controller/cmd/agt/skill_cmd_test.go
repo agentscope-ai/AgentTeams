@@ -84,3 +84,33 @@ func TestSkillListReadsDeploymentMetadata(t *testing.T) {
 		t.Fatalf("list: %v %q", err, out.String())
 	}
 }
+
+func TestSkillCommandRoleScope(t *testing.T) {
+	for _, role := range []string{"", "manager", "admin", "worker", "remote-member", "remote_member", "team_leader", "leader", "human", "unknown"} {
+		t.Run(role, func(t *testing.T) {
+			t.Setenv("AGENTTEAMS_AGENT_ROLE", role)
+			manage := role == "" || role == "manager" || role == "admin"
+			read := manage || role == "team_leader" || role == "leader" || role == "human"
+			for _, sub := range []string{"list", "install", "publish"} {
+				cmd := newRootCommand("agt")
+				cmd.SetOut(io.Discard)
+				cmd.SetErr(io.Discard)
+				args := []string{"skill", sub}
+				if manage || read && sub == "list" {
+					args = append(args, "--help")
+				}
+				cmd.SetArgs(args)
+				err := cmd.Execute()
+				if (err == nil) != (manage || read && sub == "list") {
+					t.Errorf("skill %s: %v", sub, err)
+				}
+			}
+			for _, verb := range []string{"create", "update"} {
+				cmd, _, err := newRootCommand("agt").Find([]string{verb, "worker"})
+				if err != nil || (cmd.Flags().Lookup("skills") != nil) != manage {
+					t.Errorf("%s worker --skills: %v", verb, err)
+				}
+			}
+		})
+	}
+}

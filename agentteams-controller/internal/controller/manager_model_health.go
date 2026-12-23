@@ -20,9 +20,8 @@ func (r *ManagerReconciler) reconcileManagerModelHealth(ctx context.Context, s *
 	if !ok {
 		return
 	}
-	notifier, ok := r.Provisioner.(interface {
+	recipient, ok := r.Provisioner.(interface {
 		ModelHealthAdmin() string
-		SendModelHealthNotice(context.Context, string, string, string, string) error
 	})
 	if !ok {
 		return
@@ -31,15 +30,14 @@ func (r *ManagerReconciler) reconcileManagerModelHealth(ctx context.Context, s *
 		return
 	}
 	runtime := resolveManagerRuntime(s.manager.Spec.Runtime, r.DefaultRuntime)
-	token, room := s.provResult.MatrixToken, s.manager.Status.RoomID
+	admin := recipient.ModelHealthAdmin()
 	go func() {
 		defer r.modelHealthRunning.Store(false)
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
-		send := func(ctx context.Context, room, txn, body string) error {
-			return notifier.SendModelHealthNotice(ctx, room, token, txn, body)
-		}
-		if err := checker.CheckManagerHealth(ctx, runtime, notifier.ModelHealthAdmin(), room, send); err != nil {
+		// Health incidents belong in the administrator's notification feed.
+		// No Matrix access token or direct room is needed.
+		if err := checker.CheckManagerHealth(ctx, runtime, admin, "", nil); err != nil {
 			log.FromContext(ctx).Info("Manager model health diagnostics unavailable", "reason", err.Error())
 		}
 	}()

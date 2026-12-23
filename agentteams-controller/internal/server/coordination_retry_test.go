@@ -473,6 +473,13 @@ func TestLeaderCompletionRecoveryAfterFinalReply(t *testing.T) {
 	wait()
 	cp.SavedAt = time.Now().Add(-2 * time.Minute).Format(time.RFC3339Nano)
 	write()
+	main["persist"] = map[string]any{"generation": "watch"}
+	putProject(store, mainKey, main)
+	if monitored := check(original); monitored.Status != "completed" || monitored.Replays != 0 {
+		t.Fatal("delivered acceptance question must not be replayed alongside a persist watch")
+	}
+	delete(main, "persist")
+	putProject(store, mainKey, main)
 	d := check(original)
 	if d.Status != "queued" || d.Replays != 1 || d.NativeID != "" || d.notificationEventType(event) != "org.agentteams.coordination" {
 		t.Fatalf("missing internal recovery: %+v", d)
@@ -557,6 +564,10 @@ func TestLeaderRecoveryAfterStartedPhase(t *testing.T) {
 				if pending, err := h.coordinationPhasePending(t.Context(), d.Event); err != nil || !pending {
 					t.Fatal("first approval prompt must be admitted", err)
 				}
+				retry := d
+				if queued, err := h.retryAfterNativeFailure(t.Context(), &retry, d.NativeID); err != nil || queued || retry.Status != "completed" || retry.Replays != d.Replays {
+					t.Fatal("approval wait must settle the notice for card delivery", err)
+				}
 				if got := check(d); got.Status != "completed" || got.Replays != d.Replays {
 					t.Fatalf("replayed pending human approval: %s", got.Status)
 				}
@@ -619,5 +630,25 @@ func TestLeaderPhaseReceiptGaps(t *testing.T) {
 				t.Fatal("replayed active turn")
 			}
 		})
+	}
+}
+
+func TestMissingReviewReceiptWaitsForDecisionWithoutAnotherTurn(t *testing.T) {
+	h, store, d := pendingReview(t)
+	key := "teams/alpha/shared/tasks/t1/meta.json"
+	child, err := h.read(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child["decision_class"], child["result_status"] = "r1", "SUCCESS"
+	putProject(store, key, child)
+	d.HandoffCheckAt = time.Now().Add(-time.Minute)
+	h.advance(t.Context(), &d, func() error { return nil })
+	if d.Status != "completed" || d.Replays != 0 {
+		t.Fatalf("missing receipt replayed pending approval: %s %d", d.Status, d.Replays)
+	}
+	child, err = h.read(t.Context(), key)
+	if err != nil || humanReviewState(child) != "pending" {
+		t.Fatalf("settling notification must preserve the approval: %v", err)
 	}
 }

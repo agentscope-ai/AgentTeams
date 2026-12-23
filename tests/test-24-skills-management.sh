@@ -148,9 +148,8 @@ if [ "${TEST_WORKER_RUNTIME}" = "qwenpaw" ]; then
         'import pathlib, sys, zipfile; root=pathlib.Path(sys.argv[1]); archive=zipfile.ZipFile(sys.argv[2], "w"); [archive.write(path, path.relative_to(root)) for path in root.rglob("*") if path.is_file()]; archive.close()' \
         "/tmp/${MANAGER_SKILL}-package" "${MANAGER_SKILL_ARCHIVE}"
 
-    INSTALL_OUTPUT=$(exec_in_agent bash \
-        /opt/agentteams/agent/skills/worker-management/scripts/install-worker-skill.sh \
-        --worker "${TEST_WORKER}" --archive "${MANAGER_SKILL_ARCHIVE}" --no-notify 2>&1)
+    INSTALL_OUTPUT=$(exec_in_agent agt skill install \
+        --worker "${TEST_WORKER}" -f "${MANAGER_SKILL_ARCHIVE}" --no-notify 2>&1)
     INSTALL_EXIT=$?
     if [ "${INSTALL_EXIT}" -eq 0 ]; then
         log_pass "Manager safely installed and distributed a Skill without assign_when"

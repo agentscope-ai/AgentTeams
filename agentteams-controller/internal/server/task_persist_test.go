@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 )
@@ -259,4 +260,34 @@ func TestPersistAcceptsOpaqueTemplate(t *testing.T) {
 	if w := callTaskComplete(h, leader, "finished"); w.Code != 200 {
 		t.Fatal(w.Body.String())
 	}
+}
+
+func TestPersistDefersOnlyActiveReviewAndDeliveredApproval(t *testing.T) {
+	h, store, _, _ := taskSubmitFixture(t)
+	key := "teams/alpha/shared/tasks/main/meta.json"
+	main, _ := h.coordination.read(t.Context(), key)
+	childKey := "teams/alpha/shared/tasks/t1/meta.json"
+	child, _ := h.coordination.read(t.Context(), childKey)
+	child["status"], child["submission_id"], child["decision_class"], child["result_status"] = "submitted", "s", "r1", "SUCCESS"
+	card := map[string]any{"event_id": "$card", "submission_id": "s"}
+	child["task_notifications"] = map[string]any{"submitted": map[string]any{"review_card": card}}
+	now := time.Now().UTC()
+	check := func(want bool) {
+		t.Helper()
+		putProject(store, childKey, child)
+		if h.deferPersistWake(t.Context(), key, main, now) != want {
+			t.Fatalf("wrong wake disposition: %v %v", main, child)
+		}
+	}
+	check(true)
+	card["submission_id"] = "stale"
+	check(false)
+	card["submission_id"] = "s"
+	child["result_status"] = "BLOCKED"
+	check(false)
+	main["tasks"] = []any{map[string]any{"status": "completed", "task_id": "t1"}}
+	main["task_notifications"] = map[string]any{"ready": map[string]any{"status": "queued", "ready_at": now.Format(time.RFC3339Nano)}}
+	check(true)
+	now = now.Add(3 * time.Minute)
+	check(false)
 }

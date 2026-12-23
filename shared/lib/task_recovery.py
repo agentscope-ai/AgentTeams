@@ -7,10 +7,12 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
+from datetime import datetime
 import hashlib
 import http.client
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import time
@@ -117,7 +119,17 @@ class Recovery:
         if include_waiting:
             return snapshot
         return {**snapshot, "tasks": [entry for entry in snapshot["tasks"]
-            if entry["task"].get("session_state") != "waiting_user"]}
+            if entry["task"].get("session_state") != "waiting_user" and self.verification_due(entry["task"])]}
+
+    @staticmethod
+    def verification_due(task):
+        execution = task.get("execution") or {}
+        budget = execution.get("verification") or {}
+        op = (execution.get("checkpoint") or {}).get("operation") or {}
+        if (execution.get("state") != "needs_verification" or not budget.get("next")
+                or budget.get("operation") != op.get("id") or budget.get("assignee") != task.get("assigned_to")):
+            return True
+        return budget["attempts"] < 3 and datetime.fromisoformat(budget["next"].replace("Z", "+00:00")).timestamp() <= time.time()
 
     @staticmethod
     def task_path(task_id, team):
@@ -128,16 +140,48 @@ class Recovery:
             {"action": "claim", "instance_id": snapshot["instance_id"], "process_id": self.process}, entry["etag"])
         task = claimed['task']
         execution = task.get('execution') or {}
-        if (execution.get('checkpoint') or {}).get("delivery") != "delivered":
-            worker_activity.record("task:" + entry["task"]["task_id"], True)
+        # A delivery may already have been committed by another recovery pass.
+        # Reconcile only this execution's marker, leaving parallel claims intact.
+        # A parked verification has no live execution. The Controller owns
+        # escalation even if this adapter exits before it can report.
+        active = execution.get("state") != "needs_verification"
+        worker_activity.record("task:" + entry["task"]["task_id"],
+                               active and (execution.get("checkpoint") or {}).get("delivery") != "delivered")
         operation = (execution.get('checkpoint') or {}).get('operation') or {}
-        if execution.get('state') == 'needs_verification' and operation.get('state') == 'started':
+        if execution.get('state') == 'needs_verification' and operation.get('state') in {'started', 'unknown'}:
+            from task_operation import admitted_calls, result_bytes
+            calls = admitted_calls(operation)
+            if not calls or not re.fullmatch('tools:[0-9a-f]{64}', operation.get('id') or ''):
+                return claimed
             from native_tool_returns import load
             identity = {**execution, 'task_id': task['task_id'], 'team_id': entry['team_id']}
             stored = load(identity, operation['id'])
             if stored:
+                # A staged terminal return can outlive the process and its
+                # acknowledgement. Validate the whole batch before publishing.
+                result_bytes(execution['checkpoint'], operation['id'], stored['results'])
                 self.finish_tools(identity, operation['id'], stored['results'], artifacts=stored.get('artifacts', []))
-                claimed = {**claimed, 'task': self.current(task['task_id'], entry['team_id'])}
+            elif all(call.get('read_only') is True for call in calls):
+                # Only trusted admission flags can prove no side effects.
+                # Return an interruption, never fabricate a successful read.
+                self.finish_tools(identity, operation['id'], [
+                    {'id': call['id'], 'effect': 'none', 'status': 'error', 'isError': True,
+                     'content': 'Read interrupted before delivery. Obtain fresh evidence if still needed.'}
+                    for call in calls])
+            else:
+                budget = execution.get("verification") or {}
+                if (budget.get("replaced") and budget["attempts"] >= 2 and not execution.get("interrupted_operation")
+                        and all(call.get("name") and call.get("arguments_sha256") for call in calls)):
+                    claimed = self.request("POST", self.task_path(task["task_id"], entry["team_id"]),
+                        {"action": "resume_interrupted", "instance_id": snapshot["instance_id"],
+                         "process_id": self.process}, claimed["etag"])
+                    worker_activity.record("task:" + task["task_id"], True)
+                return claimed
+            current = self.current(task['task_id'], entry['team_id'])
+            if current is None:
+                raise RecoveryConflict('Task changed after verification')
+            claimed = {**claimed, 'task': current, 'execution': current['execution']}
+            worker_activity.record("task:" + task['task_id'], current['execution'].get('state') == 'active')
         return claimed
 
     def checkpoint(self, task_id, team, checkpoint, *, release=False, expected_identity=None, expected_digest=None):
@@ -223,6 +267,14 @@ class Recovery:
         from task_operation import begin
         task = self.tools_current(identity)
         original = task['execution'].get('checkpoint')
+        from task_operation import admitted_calls
+        interrupted = admitted_calls(task["execution"].get("interrupted_operation") or {})
+        for previous in interrupted:
+            if previous.get("read_only") is True:
+                continue
+            if any(call.get("name") == previous["name"] and self.digest(call.get("arguments")) ==
+                   previous["arguments_sha256"] for call in calls):
+                raise RecoveryConflict("Interrupted action may have succeeded. Inspect existing work or submit the uncertainty for review.")
         operation, cp = begin(original, [identity['team_id'], identity['task_id']], calls)
         try:
             self.checkpoint(identity['task_id'], identity['team_id'], cp,
@@ -363,12 +415,21 @@ class Recovery:
         checkpoint = execution.get("checkpoint")
         decisions = [record for record in task.get('attention', []) if record.get('answer')]
         decision_context = {'human_decisions': decisions} if decisions else {}
+        interrupted = execution.get("interrupted_operation")
+        if interrupted:
+            decision_context["interrupted_operation"] = interrupted
+            decision_context["recovery"] = (
+                "The previous tool outcome is unknown. Do not repeat the interrupted action. "
+                "Check existing outputs or external status once and continue independent work. "
+                "Submit available results with limitations for Leader review. If blocked, submit BLOCKED now.")
         if task.get('task_plan_id'):
             progress = {key: [step for step in ((checkpoint or {}).get(key) or []) if not step.startswith('tools:')]
                         for key in ('completed_steps', 'remaining_steps')}
             progress = {key: steps for key, steps in progress.items() if steps}
             return ("Continue your existing Task through the common task protocol. Use its prepared inputs and output "
-                "directory; read missing details on demand. Preserve verified work and submit this Task's outputs.\n"
+                "directory; read missing details on demand. Check prior receipts before repeating any external action. "
+                "If its outcome is unclear, verify its status or report the uncertainty to your Leader. "
+                "Preserve verified work and submit this Task's outputs.\n"
                 + json.dumps({'task_id': task['task_id'], 'team_id': task.get('team_id'), 'status': task['status'],
                     **({'progress': progress} if progress else {}), **decision_context}, ensure_ascii=False))
         return ("Recover your existing Task from the authoritative task system. Do not create a new task.\n"

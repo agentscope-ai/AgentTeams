@@ -5,7 +5,9 @@ description: Discover and install agent skills from the open ecosystem. Use when
 
 # Find Skills
 
-This skill helps you discover and install skills from the open agent skills ecosystem.
+Use this skill to search the market. Install only when the user explicitly requests a market import into your own runtime. A local import neither assigns a managed Worker skill nor publishes to the deployment catalog.
+
+If you are missing a managed skill, stop here. Report the affected Worker, skill name and error to your Leader or Manager. If you are the Manager, follow the Worker Skills guide in worker-management instead.
 
 ## Registry Skill Trust
 
@@ -29,7 +31,7 @@ Use this skill when the user:
 
 The Skills CLI (`skills`) is the package manager for the open agent skills ecosystem. Skills are modular packages that extend agent capabilities with specialized knowledge, workflows, and tools.
 
-If `skills` command is not found, install it: `npm install -g skills`
+If a required market tool is missing, report it to your coordinator. Do not install global tooling to repair a missing dependency.
 
 Resolve the script from local skill paths. Do not hardcode container absolute paths in chat or task outputs:
 
@@ -50,9 +52,7 @@ test -n "$FIND_SKILLS_SCRIPT" || { echo "find-skills script not found" >&2; exit
 **Key commands:**
 
 - `"${FIND_SKILLS_SCRIPT}" find [query]` - Search for relevant skills
-- `"${FIND_SKILLS_SCRIPT}" install <skill>` - Install a skill
-- `skills check` - Check for skill updates
-- `skills update` - Update all installed skills
+- `"${FIND_SKILLS_SCRIPT}" install <skill>` - Import a reviewed market skill into your own runtime on explicit request
 
 **Browse skills at:** https://skills.sh/
 
@@ -141,7 +141,7 @@ If the user wants to proceed, you can install the skill for them:
 "${FIND_SKILLS_SCRIPT}" install <skill>
 ```
 
-The default install location for `skills add -g` is runtime-managed. Prefer the install command printed by this skill and then use the `teamharness-file-sharing` skill if your coordinator asks you to sync updates.
+You install into your own runtime. Do not distribute installed files through file sharing.
 
 ## Common Skill Categories
 

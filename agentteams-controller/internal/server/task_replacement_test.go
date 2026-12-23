@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 )
@@ -92,6 +93,33 @@ func TestTaskReplacementPreservesRejectedAttemptAndReleasesOnlyCorrectedInput(t 
 		if artifact.TaskID == oldID {
 			t.Fatal("rejected output included in final delivery")
 		}
+	}
+}
+
+func TestTaskRecoveryBlockerAllowsLeaderContinuationOnFirstReview(t *testing.T) {
+	h, store, leader, _ := taskPlanFixture(t)
+	if w := callPlan(h, leader, planRequest()); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	id := taskPlanExecutionID("alpha", "main", "A")
+	submission := submitPlannedCandidate(t, h, store, id, "worker-cr", "Unknown outcome", "BLOCKED")
+	key := "teams/alpha/shared/tasks/" + id + "/meta.json"
+	task, _ := h.coordination.read(t.Context(), key)
+	task["execution"] = map[string]any{"state": "needs_verification", "checkpoint": map[string]any{"operation": map[string]any{"state": "started", "id": "op"}}}
+	putTask(store, key, task)
+
+	const next = "Collect the existing result using the verified receipt"
+	var decision struct{ ReplacementTaskID string }
+	for range 2 {
+		w := rejectWithReplacement(h, leader, id, submission, next)
+		var result struct{ ReplacementTaskID string }
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.ReplacementTaskID == "" {
+			t.Fatalf("continue on review: %d %s", w.Code, w.Body.String())
+		}
+		if decision.ReplacementTaskID != "" && decision != result {
+			t.Fatal("replaying the same review created another execution")
+		}
+		decision = result
 	}
 }
 
@@ -305,5 +333,38 @@ func TestTaskReviewDisplayFailureDoesNotBlockRework(t *testing.T) {
 	_ = reject()
 	if len(reviewTxns) != 2 || reviewTxns[0] != reviewTxns[1] {
 		t.Fatalf("review publication was not idempotent: %v", reviewTxns)
+	}
+}
+
+func TestLeaderReassignsAfterVerificationTimeoutWithoutLocalOutput(t *testing.T) {
+	h, store, leader, _ := taskPlanFixture(t)
+	if w := callPlan(h, leader, planRequest()); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	id := taskPlanExecutionID("alpha", "main", "A")
+	key := "teams/alpha/shared/tasks/" + id + "/meta.json"
+	child, err := h.coordination.read(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caller := &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "worker-cr", Team: "alpha"}
+	run := taskExecution{Generation: 2, InstanceID: "instance-1", ProcessID: "process-1", State: "needs_verification", Checkpoint: &taskCheckpoint{Version: 3, Operation: &taskOperation{ID: "interrupted", State: "unknown"}}}
+	run.admitVerification(time.Now().Add(-10*time.Minute), caller, "worker-cr")
+	child["status"], child["execution"] = "in_progress", run
+	putTask(store, key, child)
+	// Crash after the child's durable start, before updating the main plan.
+	h.recoverTaskNotifications(t.Context())
+	child, err = h.coordination.read(t.Context(), key)
+	if err != nil || child["result_status"] != "BLOCKED" || child["status"] != "submitted" {
+		t.Fatalf("missing recovery report: %v %v", err, child["status"])
+	}
+	w := rejectWithReplacement(h, leader, id, coordinationString(child, "submission_id"), "Inspect existing work and correct remaining issues")
+	var got struct{ ReplacementTaskID string }
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.ReplacementTaskID == "" {
+		t.Fatalf("reassign: %d %s", w.Code, w.Body)
+	}
+	next, err := h.coordination.read(t.Context(), "teams/alpha/shared/tasks/"+got.ReplacementTaskID+"/meta.json")
+	if err != nil || next["status"] != "assigned" {
+		t.Fatalf("replacement not dispatched: %v %v", err, next["status"])
 	}
 }

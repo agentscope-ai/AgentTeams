@@ -43,7 +43,13 @@ class PersistLoop:
         sequence = int(previous.get("sequence", 0)) if unchanged else 0
         if unchanged and watch.get("lastWake"):
             last = datetime.fromisoformat(watch["lastWake"].replace("Z", "+00:00")).timestamp()
-            if now - last < min(300, 5 * 2 ** min(sequence, 6)):
+            # A running assignment reports its own outcome. Keep checking the
+            # task snapshot, but give it time to progress between model turns.
+            statuses = {step[1] for step in steps}
+            working = (not row["ready"] and "in_progress" in statuses
+                       and statuses <= {"planned", "assigned", "in_progress", "completed"})
+            base = 180 if working else 60
+            if now - last < min(300, base * 2 ** min(sequence, 3)):
                 if watch.get("checkedAt") and now - datetime.fromisoformat(watch["checkedAt"].replace("Z", "+00:00")).timestamp() < 60:
                     return
             else:

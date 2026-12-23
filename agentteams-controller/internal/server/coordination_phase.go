@@ -108,7 +108,7 @@ func (h *CoordinationHandler) NativePhase(w http.ResponseWriter, r *http.Request
 			writeError(w, 503, "coordination task state unavailable")
 			return
 		}
-		if !pending || (archived && event.Kind == "task_submitted" && delivery.Status == "completed") {
+		if !pending || ((event.Kind == "task_submitted" || event.Kind == "main_task_ready") && delivery.Status == "completed") {
 			httputil.WriteJSON(w, 200, map[string]any{"active": false, "settled": true})
 			return
 		}
@@ -143,6 +143,9 @@ func (h *CoordinationHandler) NativePhase(w http.ResponseWriter, r *http.Request
 				return
 			}
 			response = map[string]any{"active": false, "retry_queued": queued}
+			if delivery.Status == "completed" {
+				response["settled"] = true
+			}
 			if delivery.Status == "failed" {
 				response["failed"] = true
 			}

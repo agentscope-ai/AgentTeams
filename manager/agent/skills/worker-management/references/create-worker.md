@@ -26,7 +26,7 @@ agt create worker --name frontend-worker --runtime qwenpaw \
   --wait-timeout 45s -o json
 ```
 
-Add `--model MODEL` and `--skills skill1,skill2` only when needed.
+Add `--model MODEL` only when needed. Use `--skills skill1,skill2` only for existing names at creation. For ZIPs, create the Worker first and follow [Worker Skills](skills-management.md).
 Pass SOUL as one literal argument. Never build an `eval` command with user text;
 dollar signs and backticks execute inside shell double quotes. Use safe literal
 quoting or the CLI's supported `--soul-file` for already available content.

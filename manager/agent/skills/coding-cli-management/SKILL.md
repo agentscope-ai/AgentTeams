@@ -278,11 +278,7 @@ When `coding-cli-config.json` has `enabled: true`:
    ```bash
    agt get workers <worker> -o json | jq '.skills'
    ```
-   If `coding-cli` is missing, distribute it:
-   ```bash
-   bash /opt/agentteams/agent/skills/worker-management/scripts/push-worker-skills.sh \
-     --worker <worker-name> --skill coding-cli
-   ```
+   If `coding-cli` is missing, follow `/opt/agentteams/agent/skills/worker-management/references/skills-management.md`.
 
 2. **Add a "Coding CLI Mode" section to spec.md** (see template below).
 

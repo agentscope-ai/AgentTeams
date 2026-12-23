@@ -34,13 +34,13 @@ import (
 
 // defaultHumanFileMaxBytes is the per-file size limit for human file areas
 // (#1414 P1), overridable via the HUMAN_FILE_MAX_BYTES environment variable.
-const defaultHumanFileMaxBytes = 64 << 20 // 64 MiB
+const defaultHumanFileMaxBytes = 100 << 20 // 100 MiB
 
 // defaultHumanFilePresignMaxBytes is the per-file size limit for direct
 // (presigned) uploads in 1.2.6. Commit still buffers the staged content in
 // the controller, so HUMAN_FILE_PRESIGN_MAX_BYTES may lower this limit but
 // cannot raise it until bounded streaming commits are implemented.
-const defaultHumanFilePresignMaxBytes = defaultHumanFileMaxBytes // 64 MiB
+const defaultHumanFilePresignMaxBytes = defaultHumanFileMaxBytes // 100 MiB
 
 // defaultHumanPresignTTL is the lifetime of an issued presigned URL when
 // the caller does not pass ?ttl=.
@@ -88,7 +88,7 @@ type humanFilesHandler struct {
 
 // NewHumanFilesHandler constructs the handler. The per-file size limit is
 // read from HUMAN_FILE_MAX_BYTES (bytes); an unset or invalid value falls
-// back to the 64 MiB default.
+// back to the 100 MiB default.
 func NewHumanFilesHandler(k8sClient client.Client, namespace string, sc oss.StorageClient, ac *audit.Client) *humanFilesHandler {
 	h := &humanFilesHandler{
 		client:               k8sClient,
@@ -1452,6 +1452,23 @@ func (h *humanFilesHandler) deleteFile(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("X-File-SHA256") != "" && !matchesFileDigest(r, data) {
 		httputil.WriteError(w, 412, "file changed")
 		return
+	}
+	if r.URL.Query().Get("emptyDirectory") == "1" {
+		// Empty folders are zero-byte .keep objects. Only archive the marker,
+		// never delete a prefix. Concurrent child uploads always survive.
+		if !strings.HasSuffix(rel, "/.keep") || len(data) != 0 {
+			writeHumanFileCodedError(w, http.StatusConflict, "invalid_directory_marker", "expected an empty directory marker")
+			return
+		}
+		busy, err := h.hasLiveChildExcept(ctx, strings.TrimSuffix(key, ".keep"), ".keep")
+		if err != nil {
+			writeStorageError(w, err, "check directory failed", "check directory failed")
+			return
+		}
+		if busy {
+			writeHumanFileCodedError(w, http.StatusConflict, "directory_not_empty", "directory is not empty")
+			return
+		}
 	}
 	trashID, err := newTrashID()
 	if err != nil {
@@ -2915,6 +2932,10 @@ func (h *humanFilesHandler) finishCommittedRetry(w http.ResponseWriter, r *http.
 // S3 delimiter listings retain a common prefix even when every child has
 // been soft deleted. A live .keep or empty file still counts as a child.
 func (h *humanFilesHandler) hasLiveChild(ctx context.Context, prefix string) (bool, error) {
+	return h.hasLiveChildExcept(ctx, prefix, "")
+}
+
+func (h *humanFilesHandler) hasLiveChildExcept(ctx context.Context, prefix, except string) (bool, error) {
 	cursor := ""
 	for {
 		items, next, err := h.oss.ListObjectsRecursive(ctx, prefix, cursor, 64)
@@ -2922,6 +2943,9 @@ func (h *humanFilesHandler) hasLiveChild(ctx context.Context, prefix string) (bo
 			return false, err
 		}
 		for _, item := range items {
+			if except != "" && item.Name == except {
+				continue
+			}
 			if item.Size > 0 {
 				return true, nil
 			}

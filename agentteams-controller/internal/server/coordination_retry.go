@@ -104,17 +104,21 @@ func (h *CoordinationHandler) recoverUnfinishedPhase(ctx context.Context, d *coo
 		d.CompletionCheckAt = due
 		return
 	}
-	if e.Kind == "task_submitted" {
-		_, child, err := h.state(ctx, e)
+	if e.Kind == "main_task_ready" {
+		main, _, err := h.state(ctx, e)
 		if err != nil {
 			return
 		}
-		if child["submission_id"] == e.SubmissionID && humanReviewState(child) == "pending" {
-			// The Leader has delivered its response. Only a human decision
-			// should wake another review of this same successful submission.
+		// A delivered reply can request a human decision. With an active
+		// watch, let its private check own follow-up instead of replaying
+		// the public notification. This does not accept or close the task.
+		if persistRunnable(main) {
 			d.Status, d.Error = "completed", ""
 			return
 		}
+	}
+	if settled, err := h.settleHumanReview(ctx, d); err != nil || settled {
+		return
 	}
 	if pending, err := h.coordinationPhasePending(ctx, d.Event); err == nil && pending {
 		d.queueNativeRetry()
@@ -139,7 +143,27 @@ func (h *CoordinationHandler) retryAfterNativeFailure(ctx context.Context, d *co
 	if err != nil || !pending {
 		return false, err
 	}
+	if settled, err := h.settleHumanReview(ctx, d); err != nil || settled {
+		return false, err
+	}
 	return d.queueNativeRetry(), nil
+}
+
+// Only settle the notification. The pending approval remains bound to the
+// submission and a human decision queues a distinct review round.
+func (h *CoordinationHandler) settleHumanReview(ctx context.Context, d *coordinationDelivery) (bool, error) {
+	if d.Event.Kind != "task_submitted" {
+		return false, nil
+	}
+	_, child, err := h.state(ctx, d.Event)
+	if err != nil {
+		return false, err
+	}
+	if child["submission_id"] != d.Event.SubmissionID || humanReviewState(child) != "pending" {
+		return false, nil
+	}
+	d.Status, d.Error = "completed", ""
+	return true, nil
 }
 
 func (d *coordinationDelivery) queueNativeRetry() bool {
@@ -209,6 +233,9 @@ func (h *CoordinationHandler) recoverMissingPhase(ctx context.Context, d *coordi
 	}
 	// The outbox CAS fences a concurrent NativePhase begin on this receipt.
 	if pending, err := h.coordinationPhasePending(ctx, e); err == nil && pending {
+		if settled, err := h.settleHumanReview(ctx, d); err != nil || settled {
+			return
+		}
 		d.queueNativeRetry()
 	}
 }
@@ -292,5 +319,5 @@ func (h *CoordinationHandler) recoverChangedNativeStart(ctx context.Context, d *
 		return false, nil
 	}
 	queued, err := h.retryAfterNativeFailure(ctx, d, d.NativeID)
-	return queued || d.Status == "failed", err
+	return queued || d.Status == "failed" || d.Status == "completed", err
 }

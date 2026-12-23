@@ -39,14 +39,28 @@ def begin(checkpoint, anchor, calls):
 def pending(checkpoint, operation):
     cp = dict(checkpoint or {})
     saved = cp.get('operation') or {}
-    if saved.get('id') != operation or saved.get('state') != 'started':
+    if saved.get('id') != operation or saved.get('state') not in {'started', 'unknown'}:
         raise RecoveryConflict('Native results do not own an outstanding tool operation')
     return cp
 
 
+def admitted_calls(operation):
+    """Unknown legacy operations may not have a native call manifest."""
+    try:
+        calls = json.loads(operation.get('evidence') or '[]')
+    except (ValueError, TypeError):
+        return []
+    if not isinstance(calls, list) or not all(isinstance(call, dict) and
+            isinstance(call.get('id'), str) and call['id'] for call in calls):
+        return []
+    return calls if len({c['id'] for c in calls}) == len(calls) else []
+
+
 def result_bytes(checkpoint, operation, results):
     cp = pending(checkpoint, operation)
-    expected = json.loads(cp['operation']['evidence'])
+    expected = admitted_calls(cp['operation'])
+    if not expected:
+        raise RecoveryConflict('Missing native operation evidence')
     read_only = {call['id'] for call in expected if call.get('read_only') is True}
     pre_effect_codes = {call['id']: call.get('pre_effect_error_codes', []) for call in expected}
     if (not isinstance(results, list) or any(not isinstance(result, dict) or 'id' not in result

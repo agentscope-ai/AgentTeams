@@ -67,7 +67,7 @@ TASK_SCHEMA = {
                       "items": {"type": "object", "additionalProperties": False, "required": ["id", "assignedTo", "spec", "dependsOn"],
                                 "properties": {"id": {"type": "string", "description": "Use a short ASCII ID like compute. Put localized names in title."}, "title": {"type": "string"},
                                                "assignedTo": {"type": "string"}, "spec": {"type": "string", "description": "Only this node responsibility, inputs, outputs and acceptance checks. The original Human request is attached automatically; do not copy it or other nodes into each spec."},
-                                               "requireHumanApproval": {"type": "boolean", "description": "Set true when the Human requires approval before accepting this result. Rework retains existing approval requirements."},
+                                               "requireHumanApproval": {"type": "boolean", "description": "Set true on the step producing a candidate for Human approval. Make later work that needs this approval depend on that step. Rework retains existing approval requirements."},
                                                "dependsOn": {"type": "array", "items": {"type": "string"}, "description": "Required on every node. List all upstream local node IDs whose completed outputs this node needs; use [] only for independent work."}}}},
             "summary": {"type": "string", "description": "For submit: actual result and validation summary."},
             "handoff": {"type": "string", "description": "On successful submit write one short, natural transition from your result to the next action or final review. No @ recipients or list of earlier tasks. The system handles delivery."},

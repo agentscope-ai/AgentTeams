@@ -935,3 +935,70 @@ func acknowledgePlannedReply(t *testing.T, h *ProjectHandler, store *ossfake.Mem
 	cp.ReplyEvent = "$reply-" + id
 	update("checkpoint", cp)
 }
+
+func TestTaskRoomIncludesVerifiedRequesterWithoutGrantingAdmin(t *testing.T) {
+	for _, mode := range []string{"different", "same", "mismatched", "missing", "unregistered"} {
+		t.Run(mode, func(t *testing.T) {
+			h, store, leader, mx := taskPlanFixture(t)
+			ctx := t.Context()
+			var team v1beta1.Team
+			if err := h.client.Get(ctx, client.ObjectKey{Name: "alpha", Namespace: "default"}, &team); err != nil {
+				t.Fatal(err)
+			}
+			team.Spec.Admin = &v1beta1.TeamAdminSpec{Name: "owner", MatrixUserID: "@owner:test"}
+			if err := h.client.Update(ctx, &team); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"owner", "requester", "other"} {
+				human := &v1beta1.Human{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}, Status: v1beta1.HumanStatus{MatrixUserID: "@" + name + ":test"}}
+				human.Spec.PermissionLevel = 1
+				if err := h.client.Create(ctx, human); err != nil {
+					t.Fatal(err)
+				}
+			}
+			key := "teams/alpha/shared/tasks/main/meta.json"
+			main, err := h.coordination.read(ctx, key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			requester := "@requester:test"
+			if mode == "same" {
+				requester = "@owner:test"
+			}
+			if mode == "unregistered" {
+				requester = "@unknown:test"
+			}
+			main["requester"], main["source_room_id"] = requester, "!source:test"
+			if mode != "missing" {
+				main["task_origin"] = map[string]any{"event_id": "$request", "room_id": "!source:test", "requester": requester}
+			}
+			if mode == "mismatched" {
+				main["requester"] = "@other:test"
+			}
+			putTask(store, key, main)
+			w := callPlan(h, leader, planRequest())
+			if w.Code != 200 || !strings.Contains(w.Body.String(), `"progress":"ready"`) {
+				t.Fatalf("%d %s", w.Code, w.Body.String())
+			}
+			if !mx.joined["@owner:test"] || mx.joined["@requester:test"] != (mode == "different") || mx.joined["@other:test"] {
+				t.Fatalf("joined %v", mx.joined)
+			}
+			for _, room := range mx.rooms {
+				if room.PowerLevels["@owner:test"] != 100 || room.PowerLevels["@requester:test"] != 0 {
+					t.Fatalf("power levels %v", room.PowerLevels)
+				}
+				seen := map[string]bool{}
+				for _, id := range room.Invite {
+					if seen[id] || id == "@unknown:test" || id == "@other:test" {
+						t.Fatalf("unexpected invite %v", room.Invite)
+					}
+					seen[id] = true
+				}
+				humans := room.InitialState[0].Content["humanMembers"].([]map[string]any)
+				if len(humans) != 1 && mode != "different" || mode == "different" && len(humans) != 2 {
+					t.Fatalf("human members %v", humans)
+				}
+			}
+		})
+	}
+}

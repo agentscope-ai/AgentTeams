@@ -54,7 +54,7 @@ func createWorkerCmd() *cobra.Command {
 		Long: `Create a new Worker resource via the controller REST API.
 
   agt create worker --name alice --model qwen3.6-plus
-  agt create worker --name alice --soul-file /path/to/SOUL.md --skills github-operations
+  agt create worker --name alice --soul-file /path/to/SOUL.md
   agt create worker --name charlie --runtime qwenpaw --expose 8080,3000
   To configure CPU/memory resources, use a YAML manifest and pass it with 'agt apply -f worker.yaml'.
   To configure mcpServers, use a YAML manifest and pass it with 'agt apply -f worker.yaml'.`,
@@ -147,7 +147,9 @@ func createWorkerCmd() *cobra.Command {
 	cmd.Flags().StringVar(&identity, "identity", "", "Worker identity description")
 	cmd.Flags().StringVar(&soul, "soul", "", "Worker SOUL.md content (inline)")
 	cmd.Flags().StringVar(&soulFile, "soul-file", "", "Path to SOUL.md file (overrides --soul)")
-	cmd.Flags().StringVar(&skills, "skills", "", "Comma-separated skill names (team, shared or built-in)")
+	if canManageWorkerSkills() {
+		cmd.Flags().StringVar(&skills, "skills", "", "Initial list of existing skills, no file upload (comma-separated)")
+	}
 	cmd.Flags().StringVar(&packageURI, "package", "", "Package URI (nacos://[?authType=...], http://, oss://) or shorthand")
 	cmd.Flags().StringVar(&expose, "expose", "", "Comma-separated ports to expose (e.g. 8080,3000)")
 	cmd.Flags().StringVarP(&outputFmt, "output", "o", "", "Output format (json)")

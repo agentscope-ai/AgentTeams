@@ -351,11 +351,14 @@ def _artifact_text_has_sensitive_content(path: Path, mimetype: str) -> bool:
     return False
 
 
-def _matrix_upload_artifact(homeserver: str, token: str, path: Path, filename: str, mimetype: str) -> str:
+def _matrix_upload_artifact(homeserver: str, token: str, path: Path, filename: str, mimetype: str, *, expected_sha: str = "") -> str:
+    payload = path.read_bytes()
+    if expected_sha and hashlib.sha256(payload).hexdigest() != expected_sha:
+        raise ValueError("album image changed during publication")
     url = f"{homeserver}/_matrix/media/v3/upload?filename={urllib.parse.quote(filename)}"
     request = urllib.request.Request(
         url,
-        data=path.read_bytes(),
+        data=payload,
         headers={
             "Authorization": f"Bearer {token}",
             "Content-Type": mimetype,
@@ -420,6 +423,7 @@ def _matrix_send_file_event(
     mentions: list[str] | None = None,
     txn_id: str = "",
     reply_to: str = "",
+    album: list[dict[str, Any]] | None = None,
 ) -> str:
     """Send the media, its caption and mentions as one Matrix event."""
     if mimetype.startswith("video/"):
@@ -441,6 +445,10 @@ def _matrix_send_file_event(
         "url": mxc_uri,
         "info": {"size": size, "mimetype": mimetype},
     })
+    if album:
+        content["com.agentteams.image_album"] = {"version": 1, "images": album}
+        if len(json.dumps(content, ensure_ascii=False).encode()) > 48000:
+            raise ValueError("image album captions are too long")
     if os.getenv("TEAMHARNESS_COORDINATION_URL"):
         content["org.agentteams.progress_only"] = True
     if parent_event_id:
@@ -714,9 +722,72 @@ def _artifact_room_id(arguments: dict[str, Any], current_room: str = "") -> str:
     return target_id
 
 
+def _publish_album(arguments: dict[str, Any], room_reply: tuple[str, str] | None,
+                   outbox: Path | None) -> dict[str, Any]:
+    """One ordered Matrix event. Validate the entire selection before the first upload."""
+    room = _canonical_room_id(_artifact_room_id(arguments, room_reply[0] if room_reply else ""))
+    images = arguments.get("images")
+    if not room or not isinstance(images, list) or not 2 <= len(images) <= 20:
+        raise ValueError("publish_album needs a Matrix room and 2 to 20 images")
+    # An album is a complete message. Only an explicit reply may link it to another
+    # event. A file-child relation would flatten the album into a single cover.
+    parent = _attachment_parent_event_id(arguments)
+    caption = str(arguments.get("caption") or "").strip()
+    prepared = []
+    for item in images:
+        if not isinstance(item, dict) or not isinstance(item.get("path"), str):
+            raise ValueError("each album image needs a workspace path")
+        normalized, path = _resolve_workspace_artifact_path(arguments, item["path"], "")
+        name = str(item.get("filename") or path.name).strip()
+        if not path.is_file() or not name or re.search(r"[/\\\x00-\x1f]", name):
+            raise ValueError("invalid album file or display name")
+        if outbox and path.resolve().is_relative_to(outbox.resolve()):
+            raise ValueError("choose images outside the automatic delivery outbox")
+        mime = _artifact_mimetype(path)
+        if (SENSITIVE_ARTIFACT_NAME_RE.search(normalized) or SENSITIVE_ARTIFACT_NAME_RE.search(name)
+                or _artifact_text_has_sensitive_content(path, mime)):
+            raise ValueError("album contains a sensitive file")
+        with path.open("rb") as stream:
+            head = stream.read(12)
+        valid = {"image/png": head.startswith(b"\x89PNG\r\n\x1a\n"), "image/jpeg": head.startswith(b"\xff\xd8\xff"),
+                 "image/gif": head.startswith((b"GIF87a", b"GIF89a")),
+                 "image/webp": head.startswith(b"RIFF") and head[8:] == b"WEBP"}
+        if not valid.get(mime) or _artifact_mimetype(Path(name)) != mime:
+            raise ValueError("use PNG, JPEG, GIF or WebP images with matching filenames")
+        meta = {"filename": name, "caption": str(item.get("caption") or "").strip(),
+                "info": {"mimetype": mime, "size": path.stat().st_size}}
+        prepared.append((path, meta, hashlib.sha256(path.read_bytes()).hexdigest()))
+    identity = json.dumps([caption, parent, [(meta, digest) for _, meta, digest in prepared]], ensure_ascii=False)
+    if len(identity.encode()) > 32000:
+        raise ValueError("image album captions are too long")
+    publish_id = str(arguments.get("publishId") or arguments.get("publish_id") or "").strip()
+    txn = _artifact_publish_txn(room, "album", hashlib.sha256(identity.encode()).hexdigest(), publish_id)
+    homeserver, token = _matrix_env("artifact publish")
+    mentions = _resolve_artifact_mentions(arguments, room_id=room, parent_event_id=parent,
+        homeserver=homeserver, token=token, task_id=str(arguments.get("taskId") or arguments.get("task_id") or ""))
+    album = []
+    for path, meta, digest in prepared:
+        uri = _matrix_upload_artifact(homeserver, token, path, meta["filename"], meta["info"]["mimetype"],
+                                      expected_sha=digest)
+        if not re.fullmatch(r"mxc://[A-Za-z0-9.:-]+/[A-Za-z0-9_-]+", uri):
+            raise ValueError("invalid album media reference")
+        album.append({**meta, "url": uri})
+    cover = album[0]
+    event = _matrix_send_file_event(homeserver, token, room, cover["filename"], cover["url"],
+        cover["info"]["size"], cover["info"]["mimetype"], reply_to=parent,
+        summary=caption or cover["filename"], mentions=mentions, txn_id=txn, album=album)
+    return {"status": "published", "eventId": event, "imageCount": len(album), "roomId": room}
+
+
 def _artifact(arguments: dict[str, Any], *,
               room_reply: tuple[str, str] | None = None, outbox: Path | None = None) -> dict[str, Any]:
     action = str(arguments.get("action") or "publish_file").strip()
+    if action == "publish_album":
+        try:
+            album = _publish_album(arguments, room_reply, outbox)
+            return {"ok": True, "tool": "artifact", "action": action, "artifact": album, "error": ""}
+        except (OSError, ValueError) as exc:
+            return {"ok": False, "tool": "artifact", "action": action, "error": str(exc)}
     if action != "publish_file":
         return {"ok": False, "tool": "artifact", "action": action, "error": f"unsupported action: {action}"}
     source_path = str(

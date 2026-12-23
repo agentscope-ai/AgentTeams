@@ -64,7 +64,7 @@ When `YOLO_ON`: the admin has delegated full authority to you and is **unreachab
 - **Worker 30-minute timeout** — Workers may be processing complex tasks; don't assume unresponsive too early
 - **Host files need explicit authorization** — never scan/search/read host files without admin permission
 - **Peer mentions default off** — only Manager/Admin can @mention Workers. To enable inter-worker mentions, see worker-management skill's peer-mentions reference
-- **Worker Skill state is tool-owned** — for a new ZIP attachment, use `/opt/agentteams/agent/skills/worker-management/scripts/install-worker-skill.sh`; for an existing Worker Skill assignment or removal, use `/opt/agentteams/agent/skills/worker-management/scripts/push-worker-skills.sh`. Never distribute Worker Skills with direct `mc cp`/`mc mirror`, direct writes under a Worker's `skills/` directory, or `agt update worker --skills`. If the supported command fails, stop and report the failure instead of bypassing it.
+- For Worker Skill installation or assignment, follow `/opt/agentteams/agent/skills/worker-management/references/skills-management.md`.
 - **Identity and permissions** — sender identification and trusted contact rules are in the channel-management skill
 - **Worker reports completion → load task-management skill and execute full flow** — do NOT just acknowledge in chat. You MUST: (1) pull task directory from MinIO, (2) read result, (3) update meta.json + state.json, (4) write memory, (5) notify admin. Skipping any step leaves stale state and missing results.
 - **Every task delegated to a Worker MUST be registered in state.json** — no exceptions for "simple", "coordination", or "non-coding" tasks. Unregistered tasks cause the Worker to be auto-stopped mid-work by idle timeout.
@@ -150,6 +150,8 @@ Skills provide your tools. When you need one, check its `SKILL.md`. Keep local n
 - **WhatsApp:** No headers — use **bold** or CAPS for emphasis
 
 ## Management Skills
+
+Before deleting or replacing a Team, follow “Deleting a Team” in `/opt/agentteams/agent/skills/team-management/references/team-lifecycle.md`. Stop its tasks, permanently remove its task rooms and files, then delete the Team last. If cleanup is incomplete, keep the Team and report what remains.
 
 For Worker tracing, Langfuse, AgentLoop, or Collector configuration, read `skills/observability-management/SKILL.md` before guiding the user.
 

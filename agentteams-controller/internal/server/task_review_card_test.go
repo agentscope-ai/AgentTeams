@@ -12,6 +12,12 @@ import (
 )
 
 func TestReviewCardBackfillAndDecision(t *testing.T) {
+	for _, outcome := range []string{"completed", "failed"} {
+		t.Run(outcome, func(t *testing.T) { checkReviewDecision(t, outcome) })
+	}
+}
+
+func checkReviewDecision(t *testing.T, outcome string) {
 	for _, decision := range []string{"approved", "rejected"} {
 		t.Run(decision, func(t *testing.T) {
 			h, store, leader, _ := taskPlanFixture(t)
@@ -52,7 +58,7 @@ func TestReviewCardBackfillAndDecision(t *testing.T) {
 			if err != nil || json.Unmarshal(data, &d) != nil {
 				t.Fatal("no original event")
 			}
-			d.Status = "completed"
+			d.Status = outcome
 			data, _ = json.Marshal(d)
 			if err := store.PutObject(ctx, coordinationDone+first.EventID+".json", data); err != nil {
 				t.Fatal(err)
@@ -94,6 +100,14 @@ func TestReviewCardBackfillAndDecision(t *testing.T) {
 			c := read().ReviewCard
 			if c == nil || c.EventID != "$pending" {
 				t.Fatalf("pending card missing: %+v room=%v recipient=%v", first, main["room_id"], d.Event.Recipient)
+			}
+			watch := persistCall(t, h, leader, persistInput{Mode: "follow_up"}, 200)
+			probe := persistInput{Mode: "observe", Generation: coordinationString(watch, "generation"), State: "tracking", Fingerprint: strings.Repeat("a", 64)}
+			for range 3 {
+				observation := persistCall(t, h, leader, probe, 200)
+				if observation["delivery"] != nil || observation["nextProbe"] == nil {
+					t.Fatalf("pending human decision woke Leader: %v", observation)
+				}
 			}
 			decide := func(user *authpkg.CallerIdentity, decision, requestID, eventID, submission string, want int) {
 				t.Helper()

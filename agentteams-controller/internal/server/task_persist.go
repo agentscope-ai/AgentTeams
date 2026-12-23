@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -77,9 +78,47 @@ func (h *ProjectHandler) ActivePersist(w http.ResponseWriter, r *http.Request) {
 		if code, _ := h.taskExecutionAdmissionFailure(r.Context(), key, task); code != 0 {
 			continue
 		}
+		watch := coordinationMap(task, "persist")
+		if due, err := time.Parse(time.RFC3339Nano, coordinationString(watch, "nextProbe")); err == nil && time.Now().Before(due) {
+			continue
+		}
 		watches = append(watches, map[string]any{"id": task["task_id"], "persist": task["persist"], "ready": coordinationReady(task), "steps": persistSteps(task)})
 	}
 	httputil.WriteJSON(w, 200, map[string]any{"tasks": watches})
+}
+
+// A normal review wake already owns the first look. Only defer while
+// there is a recent ready notice or all actionable steps await a human.
+// A missing card, failed result or parallel running step needs the Leader.
+func (h *ProjectHandler) deferPersistWake(ctx context.Context, key string, task map[string]any, now time.Time) bool {
+	if coordinationReady(task) {
+		ready := coordinationMap(coordinationMap(task, "task_notifications"), "ready")
+		at, err := time.Parse(time.RFC3339Nano, coordinationString(ready, "ready_at"))
+		return err == nil && (ready["status"] == "queued" || ready["status"] == "pending") && now.Before(at.Add(2*time.Minute))
+	}
+	waiting := false
+	for _, step := range persistSteps(task) {
+		switch step[1] {
+		case "completed", "planned":
+			continue
+		case "in_progress", "assigned", "submitted":
+		default:
+			return false
+		}
+		if !isSafeTaskID(step[0]) {
+			return false
+		}
+		child, err := h.coordination.read(ctx, path.Join(path.Dir(path.Dir(key)), step[0], "meta.json"))
+		if err != nil || child["task_id"] != step[0] || child["main_task_id"] != task["task_id"] || humanReviewState(child) != "pending" {
+			return false
+		}
+		card := coordinationMap(coordinationMap(coordinationMap(child, "task_notifications"), "submitted"), "review_card")
+		if coordinationString(card, "event_id") == "" || card["submission_id"] != child["submission_id"] {
+			return false
+		}
+		waiting = true
+	}
+	return waiting
 }
 
 func persistSteps(task map[string]any) [][]string {
@@ -189,6 +228,14 @@ func (h *ProjectHandler) SetPersist(w http.ResponseWriter, r *http.Request) {
 		// Observation details are opaque to the task lifecycle.
 		p["details"] = in.Details
 		wake = p["fingerprint"] != in.Fingerprint || p["state"] != in.State
+		delete(p, "nextProbe")
+		if wake && h.deferPersistWake(r.Context(), key, task, now) {
+			// Preserve the previous fingerprint so the next observation can
+			// wake immediately once the approval or review window changes.
+			p["nextProbe"] = now.Add(time.Minute).Format(time.RFC3339Nano)
+			wake = false
+			in.Fingerprint = coordinationString(p, "fingerprint")
+		}
 		if wake {
 			notices := coordinationMap(task, "task_notifications")
 			if notices == nil {

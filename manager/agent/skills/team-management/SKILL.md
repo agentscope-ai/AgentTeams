@@ -1,11 +1,23 @@
 ---
 name: team-management
-description: Use when admin requests creating a team, importing a team, managing team composition, adding/removing workers from a team, or delegating tasks to a Team Leader.
+description: Use when admin requests creating or deleting a team, importing a team, managing team composition, adding/removing workers from a team, or delegating tasks to a Team Leader.
 ---
 
 # Team Management
 
 A Team consists of 1 Team Leader + N Workers. The Team Leader is a special Worker with management skills that handles task decomposition and assignment within the team. Manager delegates tasks to Team Leaders, not directly to team workers.
+
+## Team deletion
+
+Before deleting or replacing a Team, follow “Deleting a Team” in `references/team-lifecycle.md`. Complete task cleanup before deleting the Team.
+
+## Team checks
+
+For creation, imports and requested optimization, follow the TeamHarness
+`resource-management` guide at
+`/opt/agentteams/plugins/teamharness/skills/manager/resource-management/team-checks.md`
+when available. Review role ownership, dependencies and handoffs before creation
+and verify readiness afterwards. Use diagnostics only on an explicit request.
 
 ## Quick Create
 
@@ -47,5 +59,5 @@ If admin asks for CPU or memory requests/limits, update `Worker.spec.resources`.
 | Create a new team | `references/create-team.md` | `agt create team` |
 | Understand team lifecycle | `references/team-lifecycle.md` | — |
 | Delegate task to team | `references/team-task-delegation.md` | — |
-| Add/remove worker from team | `references/team-lifecycle.md` | `agt get team` |
+| Add/remove worker from team | `references/team-lifecycle.md` | `agt get teams` |
 | Stop/delete a member Worker | `references/team-lifecycle.md` | `scripts/lifecycle-worker.sh` (per worker) |

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
@@ -575,5 +576,52 @@ func TestCompletedTaskRecoversReportAcceptedBeforeWorkerSavedReply(t *testing.T)
 	}
 	if strings.Contains(discover(), `"task_id":"t1"`) {
 		t.Fatal("completed Task remained recoverable after delivery")
+	}
+}
+
+func TestTaskRecoveryContinuesIndependentWorkAfterLostReceipt(t *testing.T) {
+	h, store, caller, _ := taskSubmitFixture(t)
+	key := "teams/alpha/shared/tasks/t1/meta.json"
+	b, _ := store.GetObject(t.Context(), key)
+	var task map[string]any
+	json.Unmarshal(b, &task)
+	op := taskOperation{ID: "tools:" + strings.Repeat("a", 64), State: "started", Evidence: "original manifest"}
+	run := taskExecution{Generation: 1, InstanceID: "old", ProcessID: "old", State: "needs_verification", Checkpoint: &taskCheckpoint{Version: 3, CompletedSteps: []string{"saved"}, Operation: &op}}
+	task["execution"] = run
+	putTask(store, key, task)
+	call := func(action string, want int) taskExecution {
+		t.Helper()
+		r := httptest.NewRequest("POST", "/api/v1/tasks/t1/execution?team=alpha", strings.NewReader(`{"action":"`+action+`","instance_id":"instance-1","process_id":"process-1"}`))
+		r.SetPathValue("id", "t1")
+		r.Header.Set("If-Match", taskMetaETag(t, store, key))
+		r.Header.Set("X-AgentTeams-Process-ID", "process-1")
+		w := httptest.NewRecorder()
+		h.recovery.UpdateExecution(w, withCaller(r, caller))
+		if w.Code != want {
+			t.Fatalf("%s: %d %s", action, w.Code, w.Body)
+		}
+		var out struct{ Execution taskExecution }
+		json.Unmarshal(w.Body.Bytes(), &out)
+		return out.Execution
+	}
+	run = call("claim", 200)
+	call("resume_interrupted", 409)
+	call("claim", 409)
+	run.Verification.Next = time.Time{}
+	task["execution"] = run
+	putTask(store, key, task)
+	call("claim", 200)
+	run = call("resume_interrupted", 200)
+	if run.State != "active" || run.Verification != nil || run.Interrupted == nil || *run.Interrupted != op || run.Checkpoint.Operation != nil || len(run.Checkpoint.CompletedSteps) != 1 || run.Checkpoint.CompletedSteps[0] != "saved" {
+		t.Fatalf("lost evidence or progress: %+v", run)
+	}
+	call("resume_interrupted", 409)
+	r := httptest.NewRequest("POST", "/api/v1/tasks/t1/submit?team=alpha", strings.NewReader(`{"summary":"Existing partial work for review","status":"REVISION_NEEDED"}`))
+	r.SetPathValue("id", "t1")
+	r.Header.Set("X-AgentTeams-Process-ID", "process-1")
+	w := httptest.NewRecorder()
+	h.SubmitTask(w, withCaller(r, caller))
+	if w.Code != 200 {
+		t.Fatalf("partial submission: %d %s", w.Code, w.Body)
 	}
 }

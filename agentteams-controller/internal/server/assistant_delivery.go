@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"path"
+	"reflect"
 	"time"
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
@@ -22,14 +23,14 @@ func (h *AssistantHandler) deliver(r *http.Request, route assistantRoute, input 
 		return receipt, err
 	}
 	if revision == "" {
-		receipt = assistantReceipt{RequestID: input.RequestID, Text: input.Text, Summary: input.Summary, ContextRevision: input.ContextRevision,
+		receipt = assistantReceipt{Card: input.Card, RequestID: input.RequestID, Text: input.Text, Summary: input.Summary, ContextRevision: input.ContextRevision,
 			Owner: route.owner, RoomID: route.room, Title: route.label, Sender: route.agent, Status: "prepared", Skip: input.Skip, Reason: input.Reason}
 		revision, err = h.save(ctx, key, receipt, "")
 		if err != nil {
 			return receipt, err
 		}
 	}
-	if receipt.Text != input.Text || receipt.Summary != input.Summary || receipt.ContextRevision != input.ContextRevision || receipt.RoomID != route.room || receipt.Skip != input.Skip || receipt.Reason != input.Reason {
+	if !reflect.DeepEqual(receipt.Card, input.Card) || receipt.Text != input.Text || receipt.Summary != input.Summary || receipt.ContextRevision != input.ContextRevision || receipt.RoomID != route.room || receipt.Skip != input.Skip || receipt.Reason != input.Reason {
 		return receipt, assistantConflict("requestId already has different content or room")
 	}
 	if receipt.MessageID != "" || receipt.Status == "skipped" {
@@ -89,9 +90,13 @@ func (h *AssistantHandler) deliver(r *http.Request, route assistantRoute, input 
 	if !state.Enabled {
 		return receipt, assistantConflict("assistant disabled before delivery")
 	}
+	marker := map[string]any{"requestId": receipt.RequestID, "title": route.label, "recipient": route.user, "kind": "daily_digest"}
+	if receipt.Card != nil {
+		marker["card"] = receipt.Card
+	}
 	id, err := h.send(ctx, route.kind, route.name, route.room, "assistant-"+assistantHash(key), map[string]any{
 		"msgtype": "m.text", "body": receipt.Text,
-		"org.agentteams.assistant_reminder": map[string]any{"requestId": receipt.RequestID, "title": route.label, "recipient": route.user, "kind": "daily_digest"},
+		"org.agentteams.assistant_reminder": marker,
 	})
 	if err != nil {
 		return receipt, fmt.Errorf("delivery unconfirmed; retry the unchanged requestId after its lease expires: %w", err)

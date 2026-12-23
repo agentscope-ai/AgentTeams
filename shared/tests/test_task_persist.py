@@ -41,15 +41,35 @@ class PersistTests(unittest.TestCase):
         self.loop.inspect(self.row)
         self.assertNotEqual(first["fingerprint"], self.checks.controller.call_args.args[1]["fingerprint"])
 
+    def test_running_steps_update_progress_without_extra_model_wakes(self):
+        watch = self.row["persist"]
+        self.row["steps"][0][1] = "in_progress"
+        self.loop.inspect(self.row)
+        first = self.checks.controller.call_args.args[1]
+        watch.update(first)
+        watch["lastWake"] = watch["checkedAt"] = "1970-01-01T00:00:00Z"
+        with patch.object(persist.time, "time", return_value=120) as clock:
+            self.loop.inspect(self.row)
+            self.assertEqual(first["fingerprint"], self.checks.controller.call_args.args[1]["fingerprint"])
+            clock.return_value = 180
+            self.loop.inspect(self.row)
+            later = self.checks.controller.call_args.args[1]
+            self.assertNotEqual(first["fingerprint"], later["fingerprint"])
+            watch.update(later)
+            watch["lastWake"] = watch["checkedAt"] = "1970-01-01T00:03:00Z"
+            self.row["steps"][0][1] = "blocked"
+            self.loop.inspect(self.row)
+            self.assertNotEqual(later["fingerprint"], self.checks.controller.call_args.args[1]["fingerprint"])
+
     def test_no_change_backoff_and_progress_reset(self):
         watch = self.row["persist"]
         self.loop.inspect(self.row)
         watch.update(self.checks.controller.call_args.args[1])
         watch["lastWake"] = watch["checkedAt"] = "1970-01-01T00:00:00Z"
-        with patch.object(persist.time, "time", return_value=4):
+        with patch.object(persist.time, "time", return_value=59):
             self.loop.inspect(self.row)
             self.checks.controller.assert_called_once()
-        with patch.object(persist.time, "time", return_value=5):
+        with patch.object(persist.time, "time", return_value=60):
             self.loop.inspect(self.row)
             self.assertEqual(self.checks.controller.call_args.args[1]["details"]["sequence"], 1)
         self.row["steps"][0][1] = "completed"

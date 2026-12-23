@@ -317,7 +317,7 @@ func (h *ProjectHandler) recoverTaskNotifications(ctx context.Context) {
 					}
 					continue
 				}
-				body, _, err := h.taskState.ReadTask(ctx, key)
+				body, version, err := h.taskState.ReadTask(ctx, key)
 				if err != nil {
 					continue
 				}
@@ -366,7 +366,7 @@ func (h *ProjectHandler) recoverTaskNotifications(ctx context.Context) {
 				if h.reconcileVerification(ctx, key, body, task, time.Now().UTC()) {
 					continue
 				}
-				checked := h.checkTaskSubmission(ctx, key, body, task, intents)
+				checked := h.checkTaskSubmission(ctx, key, body, version, task, intents)
 				checked = h.checkStalledExecution(ctx, key, body, task, intents, time.Now()) && checked
 				if submitted, ok := intents["submitted"]; ok && (submitted.ReviewCard != nil || string(task["status"]) == `"submitted"` && (string(task["decision_class"]) == `"r1"` || string(task["decisionClass"]) == `"r1"`)) {
 					checked = h.reconcileReviewCard(ctx, key, body, submitted) && checked

@@ -932,7 +932,7 @@ func (h *TaskRecoveryHandler) RequestSubmissionCheck(w http.ResponseWriter, r *h
 		writeError(w, 503, "leader unavailable")
 		return
 	}
-	data, err := h.project.oss.GetObject(ctx, key)
+	data, version, err := h.project.taskState.ReadTask(ctx, key)
 	var task map[string]json.RawMessage
 	if err != nil || json.Unmarshal(data, &task) != nil {
 		writeError(w, 503, "task unavailable")
@@ -941,7 +941,7 @@ func (h *TaskRecoveryHandler) RequestSubmissionCheck(w http.ResponseWriter, r *h
 	if !taskAssignedTo(task, owners...) {
 		if current := h.leaderCheck(ctx, key, task, owners); current != nil && *current == expected {
 			var intents map[string]taskNotificationIntent
-			if json.Unmarshal(task["task_notifications"], &intents) != nil || !h.project.checkPendingSubmission(ctx, key, data, task, intents, current) {
+			if json.Unmarshal(task["task_notifications"], &intents) != nil || !h.project.checkPendingSubmission(ctx, key, data, version, task, intents, current) {
 				writeError(w, 409, "task changed or check unavailable")
 				return
 			}

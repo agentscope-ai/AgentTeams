@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"path"
@@ -62,13 +61,13 @@ func pendingTaskReply(key string, task map[string]json.RawMessage, intents map[s
 // Only a persisted final delivery can trigger review. A quiet tool call,
 // elapsed task time or a chat message alone says nothing about completion.
 // Return false while the notification scan must revisit this version.
-func (h *ProjectHandler) checkTaskSubmission(ctx context.Context, key string, body []byte, task map[string]json.RawMessage, intents map[string]taskNotificationIntent) bool {
-	return h.checkPendingSubmission(ctx, key, body, task, intents, nil)
+func (h *ProjectHandler) checkTaskSubmission(ctx context.Context, key string, body []byte, version string, task map[string]json.RawMessage, intents map[string]taskNotificationIntent) bool {
+	return h.checkPendingSubmission(ctx, key, body, version, task, intents, nil)
 }
 
 // A Leader can request the same idempotent notification before the delayed
 // fallback. It cannot choose the sender, recipient, room or message.
-func (h *ProjectHandler) checkPendingSubmission(ctx context.Context, key string, body []byte, task map[string]json.RawMessage, intents map[string]taskNotificationIntent, expected *leaderTaskCheck) bool {
+func (h *ProjectHandler) checkPendingSubmission(ctx context.Context, key string, body []byte, version string, task map[string]json.RawMessage, intents map[string]taskNotificationIntent, expected *leaderTaskCheck) bool {
 	age := 2 * time.Minute
 	if expected != nil {
 		age = 20 * time.Second
@@ -83,8 +82,7 @@ func (h *ProjectHandler) checkPendingSubmission(ctx context.Context, key string,
 	if time.Since(saved) < age || h.coordination == nil {
 		return false
 	}
-	strict, ok := h.oss.(conditionalWriter)
-	if !ok {
+	if h.taskState == nil {
 		return false
 	}
 
@@ -120,8 +118,9 @@ func (h *ProjectHandler) checkPendingSubmission(ctx context.Context, key string,
 	if expected != nil && cp.ReplyEvent != expected.Reply {
 		return false
 	}
-	current, err := h.oss.GetObject(ctx, key)
-	if err != nil || !bytes.Equal(current, body) {
+	// Freshness is a version check against the caller's ReadTask: any
+	// concurrent commit moves the token and the scan revisits this version.
+	if _, fresh, err := h.taskState.ReadTask(ctx, key); err != nil || fresh != version {
 		return false
 	}
 	content := map[string]any{
@@ -141,5 +140,8 @@ func (h *ProjectHandler) checkPendingSubmission(ctx context.Context, key string,
 	intents[kind] = taskNotificationIntent{CheckedGeneration: run.Generation, CheckedReply: cp.ReplyEvent, Event: coordinationEvent{DeliveryID: event.DeliveryID}, ActorRole: authpkg.RoleWorker, ActorName: event.RecipientName, Team: assigned.Team, Status: "queued", Recipient: event.ActorName, EventID: id}
 	task["task_notifications"], _ = json.Marshal(intents)
 	next, _ := json.Marshal(task)
-	return strict.PutObjectIfMatchStrict(ctx, key, next, contentETag(body)) == nil
+	if _, commitErr := h.taskState.CommitTaskMeta(ctx, key, next, version); commitErr != nil {
+		return false
+	}
+	return true
 }

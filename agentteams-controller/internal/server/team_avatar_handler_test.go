@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -149,5 +150,59 @@ func TestTeamAvatarValidation(t *testing.T) {
 	h.PutTeam(rec, withAvatarCaller(r, admin))
 	if rec.Code != http.StatusUnsupportedMediaType {
 		t.Fatalf("PUT non-image status = %d, want 415", rec.Code)
+	}
+}
+
+func TestTeamAvatarDeleteRemovesStoredImageAndIsIdempotent(t *testing.T) {
+	h, store := newTeamAvatarTestHandler(t, []*v1beta1.Team{avatarTestTeam("alpha"), avatarTestTeam("beta")})
+	image := avatarTestPNG(t)
+	for _, name := range []string{"alpha", "beta"} {
+		if err := store.PutObject(context.Background(), teamAvatarKey(name), image); err != nil {
+			t.Fatalf("seed %s: %v", name, err)
+		}
+	}
+	admin := &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"}
+
+	del := httptest.NewRecorder()
+	h.DeleteTeam(del, withAvatarCaller(teamAvatarRequest(http.MethodDelete, "alpha"), admin))
+	if del.Code != http.StatusNoContent {
+		t.Fatalf("admin DELETE status = %d body=%s", del.Code, del.Body.String())
+	}
+	if _, err := store.GetObject(context.Background(), teamAvatarKey("alpha")); err == nil {
+		t.Fatal("team avatar still stored after DELETE")
+	}
+	delAgain := httptest.NewRecorder()
+	h.DeleteTeam(delAgain, withAvatarCaller(teamAvatarRequest(http.MethodDelete, "alpha"), admin))
+	if delAgain.Code != http.StatusNoContent {
+		t.Fatalf("idempotent DELETE status = %d", delAgain.Code)
+	}
+	get := httptest.NewRecorder()
+	h.GetTeam(get, withAvatarCaller(teamAvatarRequest(http.MethodGet, "alpha"), admin))
+	if get.Code != http.StatusNotFound {
+		t.Fatalf("GET after DELETE status = %d", get.Code)
+	}
+
+	// An L2 owner may delete their own Team avatar but not another Team's
+	// (hidden as 404, object untouched).
+	owner := &authpkg.CallerIdentity{Role: authpkg.RoleHuman, HumanPermissionLevel: 2, Teams: []string{"alpha"}}
+	denied := httptest.NewRecorder()
+	h.DeleteTeam(denied, withAvatarCaller(teamAvatarRequest(http.MethodDelete, "beta"), owner))
+	if denied.Code != http.StatusNotFound {
+		t.Fatalf("out-of-scope DELETE status = %d", denied.Code)
+	}
+	if _, err := store.GetObject(context.Background(), teamAvatarKey("beta")); err != nil {
+		t.Fatalf("out-of-scope DELETE removed the object: %v", err)
+	}
+
+	// Team leaders and read-only L3 humans cannot delete.
+	for _, forbiddenCaller := range []*authpkg.CallerIdentity{
+		{Role: authpkg.RoleTeamLeader, Team: "beta"},
+		{Role: authpkg.RoleHuman, HumanPermissionLevel: 3, Teams: []string{"beta"}},
+	} {
+		rec := httptest.NewRecorder()
+		h.DeleteTeam(rec, withAvatarCaller(teamAvatarRequest(http.MethodDelete, "beta"), forbiddenCaller))
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("forbidden caller DELETE status = %d", rec.Code)
+		}
 	}
 }

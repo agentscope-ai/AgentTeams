@@ -226,6 +226,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	avatar := newWorkerAvatarHandler(deps.Client, deps.Namespace, deps.OSS, deps.MatrixConfig.ServerURL, avatarTokens)
 	mux.Handle("GET /api/v1/workers/{name}/avatar", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(http.HandlerFunc(avatar.GetWorker)))
 	mux.Handle("PUT /api/v1/workers/{name}/avatar", mw.RequireAuthz(authpkg.ActionUpdate, "worker", nameFn)(http.HandlerFunc(avatar.PutWorker)))
+	mux.Handle("DELETE /api/v1/workers/{name}/avatar", mw.RequireAuthz(authpkg.ActionUpdate, "worker", nameFn)(http.HandlerFunc(avatar.DeleteWorker)))
 
 	// Shared Team avatar storage (Controller OSS). Reads follow the team read
 	// scope; writes are Controller admin or the Team's L2 owner. The authorizer
@@ -234,6 +235,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	teamAvatar := newTeamAvatarHandler(deps.Client, deps.Namespace, deps.OSS)
 	mux.Handle("GET /api/v1/teams/{name}/avatar", mw.RequireAuthz(authpkg.ActionGet, "team", nameFn)(http.HandlerFunc(teamAvatar.GetTeam)))
 	mux.Handle("PUT /api/v1/teams/{name}/avatar", mw.Authenticate(http.HandlerFunc(teamAvatar.PutTeam)))
+	mux.Handle("DELETE /api/v1/teams/{name}/avatar", mw.Authenticate(http.HandlerFunc(teamAvatar.DeleteTeam)))
 
 	for _, method := range []string{http.MethodGet, http.MethodPut} {
 		mux.Handle(method+" /api/v1/workers/{name}/prompt", mw.Authenticate(rh.agentPrompt(false)))

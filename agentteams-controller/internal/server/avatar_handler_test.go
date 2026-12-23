@@ -341,3 +341,70 @@ func TestWorkerAvatarGetRespectsTeamScope(t *testing.T) {
 		t.Fatalf("out-of-scope GET status = %d", denied.Code)
 	}
 }
+
+func TestWorkerAvatarDeleteRemovesStoredImageAndIsIdempotent(t *testing.T) {
+	matrixServer, _ := newAvatarMatrixServer(t)
+	member := avatarTestWorker("worker-a", "team-a")
+	outsider := avatarTestWorker("worker-b", "team-b")
+	teamA := &v1beta1.Team{
+		ObjectMeta: metav1.ObjectMeta{Name: "team-a", Namespace: "default"},
+		Spec:       v1beta1.TeamSpec{WorkerMembers: []v1beta1.TeamWorkerRef{{Name: "worker-a", Role: "worker"}}},
+	}
+	teamB := &v1beta1.Team{
+		ObjectMeta: metav1.ObjectMeta{Name: "team-b", Namespace: "default"},
+		Spec:       v1beta1.TeamSpec{WorkerMembers: []v1beta1.TeamWorkerRef{{Name: "worker-b", Role: "worker"}}},
+	}
+	h, store := newAvatarTestHandler(t, []*v1beta1.Worker{member, outsider}, []*v1beta1.Team{teamA, teamB}, matrixServer.URL, &avatarTokenStub{})
+	image := avatarTestPNG(t)
+	for _, name := range []string{"worker-a", "worker-b"} {
+		if err := store.PutObject(context.Background(), avatarKey(name), image); err != nil {
+			t.Fatalf("seed %s: %v", name, err)
+		}
+	}
+	admin := &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"}
+
+	// Admin deletes worker-a; a second delete of the now-unset avatar is a
+	// no-op success, and a GET afterwards reports "avatar not set".
+	del := httptest.NewRecorder()
+	h.DeleteWorker(del, withAvatarCaller(avatarRequest(http.MethodDelete, "worker-a"), admin))
+	if del.Code != http.StatusNoContent {
+		t.Fatalf("admin DELETE status = %d body=%s", del.Code, del.Body.String())
+	}
+	if _, err := store.GetObject(context.Background(), avatarKey("worker-a")); err == nil {
+		t.Fatal("avatar still stored after DELETE")
+	}
+	delAgain := httptest.NewRecorder()
+	h.DeleteWorker(delAgain, withAvatarCaller(avatarRequest(http.MethodDelete, "worker-a"), admin))
+	if delAgain.Code != http.StatusNoContent {
+		t.Fatalf("idempotent DELETE status = %d", delAgain.Code)
+	}
+	get := httptest.NewRecorder()
+	h.GetWorker(get, withAvatarCaller(avatarRequest(http.MethodGet, "worker-a"), admin))
+	if get.Code != http.StatusNotFound {
+		t.Fatalf("GET after DELETE status = %d", get.Code)
+	}
+
+	// An L2 owner may delete their own team's Worker avatar but not an
+	// out-of-scope one (hidden as 404, object untouched).
+	owner := &authpkg.CallerIdentity{Role: authpkg.RoleHuman, HumanPermissionLevel: 2, Teams: []string{"team-a"}}
+	denied := httptest.NewRecorder()
+	h.DeleteWorker(denied, withAvatarCaller(avatarRequest(http.MethodDelete, "worker-b"), owner))
+	if denied.Code != http.StatusNotFound {
+		t.Fatalf("out-of-scope DELETE status = %d", denied.Code)
+	}
+	if _, err := store.GetObject(context.Background(), avatarKey("worker-b")); err != nil {
+		t.Fatalf("out-of-scope DELETE removed the object: %v", err)
+	}
+
+	// Team leaders and read-only L3 humans cannot delete.
+	for _, forbiddenCaller := range []*authpkg.CallerIdentity{
+		{Role: authpkg.RoleTeamLeader, Team: "team-a"},
+		{Role: authpkg.RoleHuman, HumanPermissionLevel: 3, AccessibleWorkers: []string{"worker-b"}},
+	} {
+		rec := httptest.NewRecorder()
+		h.DeleteWorker(rec, withAvatarCaller(avatarRequest(http.MethodDelete, "worker-b"), forbiddenCaller))
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("forbidden caller DELETE status = %d", rec.Code)
+		}
+	}
+}

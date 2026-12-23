@@ -260,6 +260,34 @@ func (h *workerAvatarHandler) PutWorker(w http.ResponseWriter, r *http.Request) 
 	httputil.WriteJSON(w, http.StatusOK, response)
 }
 
+// DeleteWorker serves DELETE /api/v1/workers/{name}/avatar: removes the
+// shared Worker avatar. The write policy is the same as PutWorker; deleting
+// an unset avatar is a no-op success (idempotent), so clients can safely
+// reset to the letter fallback. The Matrix profile avatar is not cleared:
+// the profile pointer is managed by the harness and may point elsewhere.
+func (h *workerAvatarHandler) DeleteWorker(w http.ResponseWriter, r *http.Request) {
+	if h.oss == nil {
+		httputil.WriteError(w, http.StatusServiceUnavailable, "object storage unavailable")
+		return
+	}
+	worker, status, message := h.workerForRequest(r)
+	if worker == nil {
+		httputil.WriteError(w, status, message)
+		return
+	}
+	if caller := authpkg.CallerFromContext(r.Context()); caller != nil {
+		if status, message := h.authorizeWorkerAvatarWrite(r.Context(), caller, worker); status != 0 {
+			httputil.WriteError(w, status, message)
+			return
+		}
+	}
+	if err := h.oss.DeleteObject(r.Context(), avatarKey(worker.Name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		httputil.WriteError(w, http.StatusInternalServerError, "delete avatar: "+err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // authorizeWorkerAvatarWrite mirrors Worker update scoping. Platform/L1
 // admins may change any Worker; an L2 human may change only a Worker that is
 // a member of one of their accessible teams. Out-of-scope Workers are hidden

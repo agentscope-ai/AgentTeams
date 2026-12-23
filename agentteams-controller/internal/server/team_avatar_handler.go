@@ -192,3 +192,30 @@ func (h *teamAvatarHandler) PutTeam(w http.ResponseWriter, r *http.Request) {
 		Size:        len(data),
 	})
 }
+
+// DeleteTeam serves DELETE /api/v1/teams/{name}/avatar: removes the shared
+// Team avatar. The write policy is the same as PutTeam; deleting an unset
+// avatar is a no-op success (idempotent), so clients can safely reset to the
+// Leader-avatar / letter fallback.
+func (h *teamAvatarHandler) DeleteTeam(w http.ResponseWriter, r *http.Request) {
+	if h.oss == nil {
+		httputil.WriteError(w, http.StatusServiceUnavailable, "object storage unavailable")
+		return
+	}
+	team, status, message := h.teamForRequest(r)
+	if team == nil {
+		httputil.WriteError(w, status, message)
+		return
+	}
+	if caller := authpkg.CallerFromContext(r.Context()); caller != nil {
+		if status, message := authorizeTeamAvatarWrite(caller, team); status != 0 {
+			httputil.WriteError(w, status, message)
+			return
+		}
+	}
+	if err := h.oss.DeleteObject(r.Context(), teamAvatarKey(team.Name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		httputil.WriteError(w, http.StatusInternalServerError, "delete avatar: "+err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

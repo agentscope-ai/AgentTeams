@@ -1539,6 +1539,10 @@ func validateMainTaskAuthority(w http.ResponseWriter, before, after []byte, call
 	var old, next map[string]any
 	_ = json.Unmarshal(before, &old)
 	_ = json.Unmarshal(after, &next)
+	if !reflect.DeepEqual(old["persist"], next["persist"]) {
+		writeError(w, 403, "use the dedicated persist action to change monitoring")
+		return false
+	}
 	if old != nil {
 		for _, key := range []string{"main_task_id", "task_kind"} {
 			if coordinationString(old, key) != coordinationString(next, key) {

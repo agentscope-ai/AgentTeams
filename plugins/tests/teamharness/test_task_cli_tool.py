@@ -19,6 +19,30 @@ def load(monkeypatch):
     return module
 
 
+def test_persist_is_leader_only_and_cannot_report_an_observation(monkeypatch):
+    tool = load(monkeypatch)
+    for role in ("manager", "worker", "remote-member", "leader"):
+        actions = tool.schema(role)["inputSchema"]["properties"]["action"]["enum"]
+        assert ("persist" in actions) == (role == "leader")
+    argv, _ = tool.command({"action": "persist", "taskId": "main", "mode": "off"})
+    assert argv[1:] == ["task", "persist", "main", "--mode", "off"]
+    with pytest.raises(ValueError):
+        tool.command({"action": "persist", "taskId": "main", "mode": "observe"})
+    goal = "等管理员反馈。\n确认新版本后继续。"
+    argv, _ = tool.command({"action": "persist", "taskId": "main", "mode": "follow_up", "goal": goal})
+    assert argv[-2:] == ["--goal", goal]
+
+
+def test_leader_persist_instructions_match_tool_modes(monkeypatch):
+    prompt = (SOURCE.parents[2] / "prompts/agent/leader.md").read_text()
+    instructions = " ".join(prompt.split("开启持续模式", 1)[1].split("You coordinate", 1)[0].split())
+    properties = load(monkeypatch).schema("leader")["inputSchema"]["properties"]
+    assert "goal" in properties and "persist.goal" in instructions
+    for mode in properties["mode"]["enum"]:
+        assert "mode " + mode in instructions
+    assert "github_pr" not in instructions
+
+
 def test_create_does_not_require_model_to_copy_original_message(monkeypatch):
     tool = load(monkeypatch)
     argv, env = tool.command({"action": "create", "leader": "lead", "title": "Request",

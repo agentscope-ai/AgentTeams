@@ -90,7 +90,7 @@ func (h *WorkerMatrixHandler) messageRecoveryMode(ctx context.Context, account s
 			return mode, nil
 		}
 		switch e.Kind {
-		case "handoff", "task_assigned", "task_submitted", "main_task_ready":
+		case "handoff", "task_assigned", "task_submitted", "main_task_ready", "task_persist":
 			switch receipt.Status {
 			case "queued", "dispatching", "running", "completed":
 				return "resume", nil

@@ -120,6 +120,25 @@ def terminal_display(action, arguments, result):
             return summary.strip()
 
 
+def _require_persist_admin(context, identity, get):
+    room = _source_room(context)
+    sources = context.get("sources") or []
+    if not room or not identity or not sources:
+        raise ValueError("Persist requires a current Task room input")
+    binding = get("tasks/room-context?roomId=" + quote(room, safe=""))
+    if binding.get("taskId") != identity or not binding.get("teamId"):
+        raise ValueError("Persist requires the current room's main Task")
+    team = task_roster._leader_resource_name(binding["teamId"])
+    admin = get("teams/" + quote(team, safe="")).get("admin") or {}
+    user = admin.get("matrixUserID") or admin.get("matrixUserId")
+    actor = context.get("actor") or os.getenv("AGENTTEAMS_MATRIX_USER_ID", "")
+    if not user and admin.get("name") and actor.startswith("@") and ":" in actor:
+        user = "@" + admin["name"] + ":" + actor.split(":", 1)[1]
+    if not user or not all(source.get("userId") == user and source.get("roomId") == room
+                           and source.get("eventId") for source in sources):
+        raise ValueError("Persist requires Team Admin input")
+
+
 def _source_room(context):
     if context.get("sourceRoom"):
         return context["sourceRoom"]
@@ -279,6 +298,14 @@ def _invoke(payload, *, call=None, get_json=None, notify=None):
     allowed = task_cli.schema(native_role(context.get("role")))["inputSchema"]["properties"]["action"]["enum"]
     if action not in allowed:
         raise ValueError("task action unavailable to this runtime role")
+    if action == "persist":
+        turn = context.get("persistTurn")
+        if turn:
+            if arguments.get("mode") != "off" or identity != turn.get("taskId") or not turn.get("generation"):
+                raise ValueError("a scheduled turn can only stop its own goal")
+            arguments["generation"] = turn["generation"]
+        else:
+            _require_persist_admin(context, identity, get_json or controller_json)
     if action == "files_read" and context.get("completion") and identity in (None, "", context["completion"]) and arguments.get("artifactId"):
         owners = set()
         for child in context.get("context", {}).get("acceptedResults", []):

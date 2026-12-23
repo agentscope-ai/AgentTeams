@@ -92,6 +92,12 @@ func (h *ProjectHandler) appendMainTasks(ctx context.Context, tasks []teamTask, 
 					node.ParentTaskID = parent
 				}
 				row := teamTask{Archived: main["task_archived"] == true && coordinationString(main, "room_id") == "", Deleted: record["deleted"] == true || coordinationString(record, "deleted_at") != "", projectTaskMeta: node, ProjectID: project, TeamID: team, MainTaskID: id, TaskKind: coordinationString(record, "task_kind"), RoomID: coordinationString(main, "room_id"), SourceRoomID: coordinationString(main, "source_room_id"), CreatedAt: coordinationString(record, "created_at")}
+				if watch := coordinationMap(main, "persist"); parent == "" && watch != nil {
+					row.Persist = map[string]any{"details": watch["details"]}
+					for _, field := range []string{"mode", "state", "generation", "goal"} {
+						row.Persist[field] = coordinationString(watch, field)
+					}
+				}
 				if row.CreatedAt == "" {
 					row.CreatedAt = coordinationString(record, "assigned_at")
 				}

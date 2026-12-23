@@ -90,6 +90,8 @@ func coordinationSession(e coordinationEvent) string {
 	switch e.Kind {
 	case "assistant_digest":
 		return "coordination-assistant:" + e.ID
+	case "task_persist":
+		return "coordination-persist:" + e.ID
 	case "handoff":
 		return "coordination-handoff:" + e.ID
 	case "task_assigned":
@@ -290,6 +292,11 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 		d.Error = "canonical state unavailable"
 		return
 	}
+	if e.Kind == "task_persist" && h.taskNotifications != nil {
+		if code, _ := h.taskNotifications.taskExecutionAdmissionFailure(ctx, coordinationPlanPath(e, "meta.json"), p); code != 0 {
+			return
+		}
+	}
 	if e.Protocol == "task/v1" && e.Kind == "main_task_ready" && (d.NativeID != "" || d.Replays > 0) && d.Transport == "matrix" {
 		if p["task_cancellation"] != nil || !coordinationReady(p) {
 			d.Status, d.Error = "ignored", ""
@@ -449,7 +456,7 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 			}
 		case "main_task_ready":
 			h.recoverUnfinishedPhase(ctx, d, e)
-		case "handoff":
+		case "handoff", "task_persist":
 			d.Status, d.Error = "completed", ""
 		case "task_submitted":
 			if coordinationString(t, "status") == "submitted" {
@@ -655,6 +662,8 @@ func coordinationMatrixNotification(e coordinationEvent, p map[string]any) map[s
 	}
 	caption := ""
 	switch e.Kind {
+	case "task_persist":
+		caption = "持续模式 · 请检查异步进展并继续当前任务。"
 	case "assistant_digest":
 		caption = "请整理关注信息，并通过公共助手接口提交本期提醒。"
 	case "handoff":
@@ -711,7 +720,7 @@ func supportsInternalTaskWake(runtime string) bool {
 
 func (d coordinationDelivery) notificationEventType(e coordinationEvent) string {
 	// A previous dispatch already notified the room. Only wake the restarted recipient.
-	if d.Replays > 0 && e.Protocol == "task/v1" && supportsInternalTaskWake(e.RecipientRuntime) {
+	if (d.Replays > 0 || e.Kind == "task_persist") && e.Protocol == "task/v1" && supportsInternalTaskWake(e.RecipientRuntime) {
 		return "org.agentteams.coordination"
 	}
 	return "m.room.message"

@@ -285,6 +285,7 @@ func (h *ProjectHandler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 			completion.ForceFinishReason, completion.ForcedBy = input.ForceFinishReason, authzActor(caller)
 			task["task_cancellation_applied"] = false
 		}
+		clearPersist(task)
 		task["task_completion"] = completion
 		task["status"], task["summary"], task["result_status"] = "completed", input.Report, "SUCCESS"
 		task["result_path"] = "shared/tasks/" + id + "/artifacts/" + digest

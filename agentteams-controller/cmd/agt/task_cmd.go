@@ -42,7 +42,7 @@ func taskCmd() *cobra.Command {
 	cmd.AddCommand(taskReviewCmd(true))
 	cmd.AddCommand(taskReviewCmd(false))
 	cmd.AddCommand(taskCompleteCmd())
-	cmd.AddCommand(taskCancelCmd())
+	cmd.AddCommand(taskCancelCmd(), taskPersistCmd())
 	cmd.AddCommand(taskRetryHandoffCmd())
 	cmd.AddCommand(taskRetryExecutionCmd())
 	cmd.AddCommand(taskInterventionCmd(false), taskInterventionCmd(true))

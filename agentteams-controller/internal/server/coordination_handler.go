@@ -365,6 +365,18 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 			}
 		}
 		switch e.Kind {
+		case "task_persist":
+			watch := coordinationMap(project, "persist")
+			owner := coordinationString(project, "assigned_to")
+			if caller.Role != authpkg.RoleTeamLeader || !persistRunnable(project) || e.MainTaskID == "" || e.TaskID != "" || e.DeliveryID == "" || watch["delivery"] != e.DeliveryID || !matchesTaskWorker(actor, owner) {
+				return reject()
+			}
+			if err = h.targetWorker(&e, actor); err != nil {
+				return e, err
+			}
+			e.Handoff = ""
+			e.Text = "Persist check for main Task " + e.MainTaskID + "."
+			fence = e.MainTaskID + "\x00" + e.DeliveryID
 		case "task_assigned":
 			e.Handoff = ""
 			var notices map[string]taskNotificationIntent

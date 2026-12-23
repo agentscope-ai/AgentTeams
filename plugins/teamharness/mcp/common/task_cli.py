@@ -24,6 +24,7 @@ _ACTIONS = {
     "accept": (("submissionId", "note"), ("team",), {}),
     "reject": (("submissionId", "note"), ("team", "replacementSpec", "replacementNodes"), {}),
     "complete": (("report",), ("team",), {"artifacts": "artifact"}),
+    "persist": (("mode",), ("team", "goal", "generation"), {}),
     "cancel": (("reason",), ("team",), {}),
     "force_finish": (("report", "reason"), ("team",), {"artifacts": "artifact"}),
     "files_list": ((), ("team",), {}),
@@ -51,6 +52,9 @@ TASK_SCHEMA = {
         "type": "object", "required": ["action"], "additionalProperties": False,
         "properties": {
             "action": {"type": "string", "enum": list(_ACTIONS)},
+            "mode": {"type": "string", "enum": ["follow_up", "off"]},
+            "generation": {"type": "string", "description": "Current persist.generation for stopping a verified goal."},
+            "goal": {"type": "string", "description": "The Human's goal, conditions, scope and restrictions in their own words. Omit when following the existing task."},
             "remove": {"type": "boolean", "description": "Leader amend only: use true with execution taskId and note alone to remove an obsolete planned step. Downstream steps inherit its prerequisites. Never remove required work or approval steps."},
             "taskId": {"type": "string", "description": "Required except create. Use the public Task ID. For amend, use an execution ID to update its requirements or the main Task ID with replacementNodes to add missing steps."},
             "leader": {"type": "string", "description": "For create: registered Leader name."},
@@ -98,7 +102,7 @@ def schema(role: str) -> dict:
     """Present each runtime role's operations; API authorization remains final."""
     allowed = {
         "manager": {"create", "get", "cancel", "files_list", "files_read", "files_get"},
-        "leader": {"recover_review", "amend", "rework", "create", "plan", "get", "accept", "reject", "complete", "cancel", "force_finish", "files_list", "files_read", "files_get"},
+        "leader": {"persist", "recover_review", "amend", "rework", "create", "plan", "get", "accept", "reject", "complete", "cancel", "force_finish", "files_list", "files_read", "files_get"},
         "worker": {"begin", "get", "submit", "files_list", "files_read", "files_get", "files_put"},
         "remote-member": {"begin", "get", "submit", "files_list", "files_read", "files_get", "files_put"},
     }.get(role, set(_ACTIONS))
@@ -112,6 +116,7 @@ def schema(role: str) -> dict:
         )
     elif role == "leader":
         result["description"] = (
+            "In a Task room, enable or update persist on its main taskId only when the Human explicitly requests it. Use follow_up and preserve the original goal and conditions in goal. Never infer permission from monitoring. Use off for an explicit stop or verified goal attainment. Never change the goal from a scheduled turn. "
             "Use create for authorized work from your registered Team Admin in any non-Task conversation. "
             "Set leader to your own registered identity. Omit inputId for one input; for multiple inputs select only a current reference. "
             "Preserve its receipt and wait for the admitted handoff before plan. "
@@ -141,6 +146,11 @@ def command(arguments: dict) -> tuple[list[str], dict[str, str]]:
     action = arguments.get("action")
     if not isinstance(action, str) or action not in _ACTIONS:
         raise ValueError("unknown task action")
+    if action == "persist":
+        if arguments.get("mode") not in ("follow_up", "off"):
+            raise ValueError("persist requires follow_up or off")
+        if arguments["mode"] == "off" and arguments.get("goal"):
+            raise ValueError("stop without a goal")
     required, optional, repeated = _ACTIONS[action]
     if action == "amend" and "remove" in arguments:
         if not isinstance(arguments["remove"], bool):

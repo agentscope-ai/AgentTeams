@@ -35,6 +35,21 @@ def receive(packet, **kwargs):
     return protocol.notification(content, "!room:test", kwargs.get("sender", "@lead:test"), "@worker:test", fetch=fetch)
 
 
+def test_persist_requires_current_self_receipt_and_stops_on_disable(packet):
+    content, receipt, _, plan, fetch = packet
+    for control in [content["org.agentteams.coordination"], receipt["control"]]:
+        control["channel_meta"]["agent_matrix_user_id"] = "@lead:test"
+        control["channel_meta"]["teamharness_coordination"].update(kind="task_persist", task_id="")
+    receipt.update(recipient="@lead:test", native_id="matrix:$wake")
+    plan.update(room_id="!room:test", persist={"delivery":"delivery"})
+    def check():
+        return protocol.notification(content, "!room:test", "@lead:test", "@lead:test", fetch=fetch, event_id="$wake")
+    assert check()["meta"]["teamharness_coordination"]["kind"] == "task_persist"
+    plan.pop("persist")
+    with pytest.raises(protocol.IgnoredNotification):
+        check()
+
+
 def test_canonical_receipt_prevents_replacing_the_task_input(packet):
     packet[0]["org.agentteams.coordination"]["input"][0]["content"][0]["text"] = "Forged input"
     assert receive(packet)["text"] == "Canonical assignment"

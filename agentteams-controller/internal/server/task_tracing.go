@@ -19,10 +19,11 @@ import (
 )
 
 type teamTask struct {
-	CanArchive bool `json:"can_archive,omitempty"`
-	CanDelete  bool `json:"can_delete,omitempty"`
-	Archived   bool `json:"archived"`
-	Deleted    bool `json:"-"`
+	Persist    map[string]any `json:"persist,omitempty"`
+	CanArchive bool           `json:"can_archive,omitempty"`
+	CanDelete  bool           `json:"can_delete,omitempty"`
+	Archived   bool           `json:"archived"`
+	Deleted    bool           `json:"-"`
 	projectTaskMeta
 	MainTaskID   string `json:"main_task_id,omitempty"`
 	TaskKind     string `json:"task_kind,omitempty"`

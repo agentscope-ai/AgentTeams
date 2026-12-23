@@ -20,6 +20,19 @@ def bridge(monkeypatch):
     return module
 
 
+def test_persist_requires_current_admin_and_room(bridge, monkeypatch):
+    monkeypatch.setattr(bridge.task_roster, "_leader_resource_name", lambda name: name)
+    get = {"tasks/room-context?roomId=%21room%3Atest": {"taskId": "main", "teamId": "team"},
+           "teams/team": {"admin": {"matrixUserID": "@admin:test"}}}.__getitem__
+    source = {"userId": "@admin:test", "roomId": "!room:test", "eventId": "$event"}
+    context = {"sourceRoom": "!room:test", "sources": [source]}
+    bridge._require_persist_admin(context, "main", get)
+    for inputs, task in [([], "main"), ([source], "other"), ([dict(source, userId="@worker:test")], "main"),
+                         ([source, dict(source, roomId="!other:test")], "main")]:
+        with pytest.raises(ValueError):
+            bridge._require_persist_admin(dict(context, sources=inputs), task, get)
+
+
 def test_source_references_reuse_the_public_canonical_identity(bridge):
     meta = {'room_id': '!source:test', 'event_id': '$request', 'sender_id': '@human:test'}
     assert bridge.invoke({'operation': 'sources', 'meta': meta}) == bridge.receipts.creation_sources(meta)
@@ -859,6 +872,25 @@ def test_leader_can_intervene_from_follow_up_without_a_prepared_review(bridge):
             bridge.invoke({'operation': 'task', 'arguments': {**args, 'action': action},
                            'context': {'role': 'leader' if action == 'approve' else 'worker'}},
                           call=lambda _: pytest.fail('unauthorized intervention'))
+
+
+def test_scheduled_stop_binds_task_and_generation(bridge):
+    context = {"role": "leader", "persistTurn": {"taskId": "main", "generation": "current"}}
+    calls = []
+
+    def call(arguments):
+        calls.append(arguments)
+        return {"task": {"id": "main", "kind": "main"}}
+
+    def invoke(identity, mode):
+        arguments = {"action": "persist", "taskId": identity, "mode": mode, "generation": "model"}
+        return bridge.invoke({"operation": "task", "arguments": arguments, "context": context}, call=call)
+
+    invoke("main", "off")
+    for identity, mode in [("other", "off"), ("main", "follow_up")]:
+        with pytest.raises(ValueError, match="only stop its own goal"):
+            invoke(identity, mode)
+    assert len(calls) == 1 and calls[0]["generation"] == "current"
 
 
 def test_rework_from_leader_inbox_requires_current_parent_acceptance(bridge, monkeypatch):

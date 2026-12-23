@@ -58,6 +58,7 @@ type ProjectHandler struct {
 	coordination        *CoordinationHandler
 	settledTaskMu       sync.Mutex
 	settledTaskScan     uint64
+	persistKeys         map[string]bool
 	settledTaskVersions map[string]string
 }
 

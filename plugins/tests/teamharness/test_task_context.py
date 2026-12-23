@@ -105,6 +105,14 @@ def closure():
     return event, result
 
 
+def test_persist_guides_the_leader_without_removing_completion():
+    event, result = closure()
+    result["task"]["persist"] = {"mode": "follow_up", "goal": "Wait for external confirmation"}
+    prepared = context.prepare("main_task_ready", event, result)
+    assert prepared["completion"] == "main"
+    assert "explicit authority" in prepared["fact"]
+
+
 def test_closure_requires_all_public_nodes_accepted():
     event, result = closure()
     prepared = context.prepare("main_task_ready", event, result)

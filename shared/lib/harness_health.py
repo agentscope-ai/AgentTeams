@@ -154,6 +154,9 @@ if __name__ == "__main__":
         checks = AutonomousChecks(args.runtime, args.member, parent, COMMAND, readiness)
         if args.runtime in worker_activity.RUNTIMES:
             threading.Thread(target=worker_activity.report, args=(checks,), daemon=True).start()
+        if args.runtime in RUNTIMES | {"openhuman"} and os.getenv("AGENTTEAMS_AGENT_ROLE", os.getenv("AGENTTEAMS_WORKER_ROLE")) in {"leader", "team_leader"}:
+            from task_persist import PersistLoop
+            threading.Thread(target=PersistLoop(checks).run, daemon=True).start()
         if args.runtime in RUNTIMES:
             threading.Thread(target=checks.run, daemon=True).start()
     Reporter(args.runtime, args.member, parent).run()

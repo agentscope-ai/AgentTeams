@@ -93,6 +93,7 @@ func (h *ProjectHandler) CancelMainTask(w http.ResponseWriter, r *http.Request) 
 			identity, _ := json.Marshal([]string{team, id, authzActor(caller), input.Reason})
 			sum := sha256.Sum256(identity)
 			cancellation = mainTaskCancellation{ID: hex.EncodeToString(sum[:]), Reason: input.Reason, Actor: authzActor(caller), CancelledAt: time.Now().UTC().Format(time.RFC3339)}
+			clearPersist(main)
 			main["task_cancellation"], main["status"] = cancellation, "cancelled"
 			main["cancel_reason"], main["cancelled_at"] = cancellation.Reason, cancellation.CancelledAt
 			appendTaskOperationHistory(main, status, "cancelled", "cancel_task", cancellation.Actor)

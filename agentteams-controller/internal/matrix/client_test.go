@@ -194,6 +194,21 @@ func TestEnsureUser_GeneratesPassword(t *testing.T) {
 	}
 }
 
+func TestCreateRoomWithoutInvitesSendsEmptyArray(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || string(body["invite"]) != "[]" {
+			t.Errorf("expected an empty invite array, got %s (%v)", body["invite"], err)
+		}
+		json.NewEncoder(w).Encode(map[string]string{"room_id": "!new:test.domain"})
+	}))
+	defer server.Close()
+	c := NewTuwunelClient(Config{ServerURL: server.URL, Domain: "test.domain"}, server.Client())
+	if _, err := c.CreateRoom(t.Context(), CreateRoomRequest{Name: "new", CreatorToken: "test"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCreateRoom(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/_matrix/client/v3/createRoom" {

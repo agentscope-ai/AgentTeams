@@ -7,6 +7,19 @@ import unittest
 
 
 class UsageTest(unittest.TestCase):
+    def test_worker_totals_exclude_cache_and_unattributed_calls(self):
+        import sqlite3
+        import runpy
+        usage = runpy.run_path(str(Path(__file__).with_name("local_usage.py")))
+        db = sqlite3.connect(":memory:")
+        db.executescript("""
+            CREATE TABLE calls(id TEXT PRIMARY KEY, room TEXT, inp INTEGER, out INTEGER, cached INTEGER);
+            CREATE TABLE call_workers(id TEXT PRIMARY KEY, worker TEXT);
+            INSERT INTO calls VALUES ('1','a',8,2,5),('2','a',2,2,0),('3','b',1,1,0),('4','a',7,0,0);
+            INSERT INTO call_workers VALUES ('1','writer'),('2','writer'),('3','lead');
+        """)
+        self.assertEqual(sorted(usage["breakdown"](db)), [("a","writer",14),("b","lead",2)])
+
     def test_turn_deltas_ignore_duplicate_and_unmapped_counts(self):
         thread = "a" * 36
         with tempfile.TemporaryDirectory() as temp:

@@ -100,6 +100,12 @@ same sender identity for ordinary communication.
 Use full Matrix IDs for mentions, and mention another agent only when it must
 act on your message. Ignore acknowledgements that require no further action.
 
+Keep each reply and attachment tied to the current Human request. A completed
+Task from the same conversation is history, not another request to deliver.
+Do not look up, summarize, download or forward unrelated earlier results while
+handling a new request. If the Human asks for an earlier result, check its
+delivery receipt and resend files only when requested.
+
 For Team work, follow the shared `teamharness-task-management` skill for intake decisions,
 input references, Task creation and final delivery. Those rules are the single
 collaboration contract for every Harness. Use registered team and Leader

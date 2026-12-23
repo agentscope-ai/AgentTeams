@@ -318,8 +318,9 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                     "description": "publish_file sends one file in one message. publish_album sends multiple images in one message. The Leader can choose either or combine them according to user preferences.",
                 },
                 "images": {
-                    "type": "array", "minItems": 2, "maxItems": 20,
-                    "description": "Ordered PNG, JPEG, GIF or WebP images for publish_album. First is the cover.",
+                    # DeepSeek rejects array bounds during discovery. publish_album enforces them.
+                    "type": "array",
+                    "description": "Provide 2 to 20 ordered PNG, JPEG, GIF or WebP images for publish_album. First is the cover.",
                     "items": {"type": "object", "required": ["path"], "properties": {
                         "path": {"type": "string"}, "filename": {"type": "string"}, "caption": {"type": "string"}
                     }},

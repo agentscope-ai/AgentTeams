@@ -38,11 +38,11 @@ type avatarTokenProvider interface {
 	AgentMatrixToken(ctx context.Context, kind, name string) (string, error)
 }
 
-// avatarHandler serves the shared Worker avatar image. It deliberately uses
+// workerAvatarHandler serves the shared Worker avatar image. It deliberately uses
 // the Worker's own Matrix access token (from the credential store) for the
 // media upload + profile update; Controller never needs appservice
 // impersonation to change another user's profile.
-type avatarHandler struct {
+type workerAvatarHandler struct {
 	client          client.Client
 	namespace       string
 	oss             oss.StorageClient
@@ -51,8 +51,8 @@ type avatarHandler struct {
 	httpClient      *http.Client
 }
 
-func newAvatarHandler(c client.Client, namespace string, store oss.StorageClient, matrixServerURL string, tokens avatarTokenProvider) *avatarHandler {
-	return &avatarHandler{
+func newWorkerAvatarHandler(c client.Client, namespace string, store oss.StorageClient, matrixServerURL string, tokens avatarTokenProvider) *workerAvatarHandler {
+	return &workerAvatarHandler{
 		client:          c,
 		namespace:       namespace,
 		oss:             store,
@@ -109,7 +109,7 @@ func avatarFileExtension(contentType string) string {
 	return "bin"
 }
 
-func (h *avatarHandler) workerForRequest(r *http.Request) (*v1beta1.Worker, int, string) {
+func (h *workerAvatarHandler) workerForRequest(r *http.Request) (*v1beta1.Worker, int, string) {
 	name := r.PathValue("name")
 	if name == "" || strings.ContainsAny(name, `/\`) || name == "." || name == ".." {
 		return nil, http.StatusBadRequest, "worker name is required"
@@ -130,7 +130,7 @@ func (h *avatarHandler) workerForRequest(r *http.Request) (*v1beta1.Worker, int,
 // GetWorker serves GET /api/v1/workers/{name}/avatar. Scoped readers are
 // restricted to workers they can already read (team or L3 assignment);
 // existence outside that scope is hidden as 404, matching GetWorker.
-func (h *avatarHandler) GetWorker(w http.ResponseWriter, r *http.Request) {
+func (h *workerAvatarHandler) GetWorker(w http.ResponseWriter, r *http.Request) {
 	if h.oss == nil {
 		httputil.WriteError(w, http.StatusServiceUnavailable, "object storage unavailable")
 		return
@@ -200,20 +200,21 @@ func ifNoneMatch(header, etag string) bool {
 // (PNG/JPEG/GIF/WebP, <= 2 MiB). The avatar is always persisted to shared
 // storage; Matrix profile sync is best-effort and reported via matrixSynced,
 // so a temporary Matrix/credential failure does not lose the uploaded image.
-func (h *avatarHandler) PutWorker(w http.ResponseWriter, r *http.Request) {
+func (h *workerAvatarHandler) PutWorker(w http.ResponseWriter, r *http.Request) {
 	if h.oss == nil {
 		httputil.WriteError(w, http.StatusServiceUnavailable, "object storage unavailable")
-		return
-	}
-	caller := authpkg.CallerFromContext(r.Context())
-	if caller != nil && caller.Role != authpkg.RoleAdmin {
-		httputil.WriteError(w, http.StatusForbidden, "avatar update requires admin permission")
 		return
 	}
 	worker, status, message := h.workerForRequest(r)
 	if worker == nil {
 		httputil.WriteError(w, status, message)
 		return
+	}
+	if caller := authpkg.CallerFromContext(r.Context()); caller != nil {
+		if status, message := h.authorizeWorkerAvatarWrite(r.Context(), caller, worker); status != 0 {
+			httputil.WriteError(w, status, message)
+			return
+		}
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, avatarMaxBytes+1)
 	data, err := io.ReadAll(r.Body)
@@ -259,10 +260,32 @@ func (h *avatarHandler) PutWorker(w http.ResponseWriter, r *http.Request) {
 	httputil.WriteJSON(w, http.StatusOK, response)
 }
 
+// authorizeWorkerAvatarWrite mirrors Worker update scoping. Platform/L1
+// admins may change any Worker; an L2 human may change only a Worker that is
+// a member of one of their accessible teams. Out-of-scope Workers are hidden
+// as 404 (the same anti-probing rule as UpdateWorker). Team leaders, workers
+// and read-only L3 humans cannot change avatars.
+func (h *workerAvatarHandler) authorizeWorkerAvatarWrite(ctx context.Context, caller *authpkg.CallerIdentity, worker *v1beta1.Worker) (int, string) {
+	if caller.Role == authpkg.RoleAdmin {
+		return 0, ""
+	}
+	if caller.Role != authpkg.RoleHuman || caller.HumanPermissionLevel != 2 {
+		return http.StatusForbidden, "avatar update requires admin or team owner permission"
+	}
+	team, _, ok, err := findTeamMember(ctx, h.client, h.namespace, worker.Name)
+	if err != nil {
+		return http.StatusInternalServerError, "resolve worker team: " + err.Error()
+	}
+	if !ok || !caller.TeamMatches(team.Name) {
+		return http.StatusNotFound, "worker: not found"
+	}
+	return 0, ""
+}
+
 // syncWorkerAvatar uploads the image with the Worker's own Matrix token and
 // sets its profile avatar_url. Missing credentials or an unavailable Matrix
 // server are reported as a warning, not as a storage failure.
-func (h *avatarHandler) syncWorkerAvatar(ctx context.Context, worker *v1beta1.Worker, contentType string, data []byte) (bool, error) {
+func (h *workerAvatarHandler) syncWorkerAvatar(ctx context.Context, worker *v1beta1.Worker, contentType string, data []byte) (bool, error) {
 	if h.matrixServerURL == "" {
 		return false, fmt.Errorf("Matrix server URL is not configured")
 	}
@@ -289,7 +312,7 @@ func (h *avatarHandler) syncWorkerAvatar(ctx context.Context, worker *v1beta1.Wo
 	return true, nil
 }
 
-func (h *avatarHandler) uploadMatrixMedia(ctx context.Context, token, contentType string, data []byte) (string, error) {
+func (h *workerAvatarHandler) uploadMatrixMedia(ctx context.Context, token, contentType string, data []byte) (string, error) {
 	filename := "avatar." + avatarFileExtension(contentType)
 	target := h.matrixServerURL + "/_matrix/media/v3/upload?filename=" + url.QueryEscape(filename)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(data))
@@ -319,7 +342,7 @@ func (h *avatarHandler) uploadMatrixMedia(ctx context.Context, token, contentTyp
 	return upload.ContentURI, nil
 }
 
-func (h *avatarHandler) setMatrixAvatarURL(ctx context.Context, token, userID, avatarURL string) error {
+func (h *workerAvatarHandler) setMatrixAvatarURL(ctx context.Context, token, userID, avatarURL string) error {
 	target := h.matrixServerURL + "/_matrix/client/v3/profile/" + url.PathEscape(userID) + "/avatar_url"
 	body, err := json.Marshal(map[string]string{"avatar_url": avatarURL})
 	if err != nil {

@@ -28,9 +28,12 @@ Returns the stored image bytes with the detected `image/png`, `image/jpeg`,
 The body is the raw image (not multipart, not base64 JSON). PNG, JPEG, GIF and
 WebP are accepted by magic-byte validation; the upload size limit is 2 MiB.
 
-- The request must come from a Controller admin (`RoleAdmin`), matching the
-  Dashboard's "only L1 admins can change Worker avatars" rule. L2 team readers
-  can fetch images but cannot replace them.
+- Platform/L1 admins (`RoleAdmin`) may change any Worker. L2 humans may change
+  a Worker only when it is a member of one of their accessible teams (the same
+  scope as `UpdateWorker`; out-of-scope Workers are hidden as 404). Team
+  leaders, Workers and read-only L3 humans cannot write.
+- A human may always change their own Matrix avatar through the existing
+  Matrix profile endpoint; this Worker avatar endpoint is not involved.
 - The image is stored under
   `agentteams-config/avatars/workers/<worker-name>` in the shared OSS bucket.
   Any Controller replica can therefore serve it after the write.

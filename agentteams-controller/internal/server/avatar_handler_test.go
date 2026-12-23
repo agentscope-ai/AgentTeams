@@ -91,7 +91,7 @@ func avatarTestWorker(name, team string) *v1beta1.Worker {
 	}
 }
 
-func newAvatarTestHandler(t *testing.T, workers []*v1beta1.Worker, teams []*v1beta1.Team, matrixURL string, tokens avatarTokenProvider) (*avatarHandler, *ossfake.Memory) {
+func newAvatarTestHandler(t *testing.T, workers []*v1beta1.Worker, teams []*v1beta1.Team, matrixURL string, tokens avatarTokenProvider) (*workerAvatarHandler, *ossfake.Memory) {
 	t.Helper()
 	builder := fake.NewClientBuilder().WithScheme(newServerTestScheme(t))
 	for _, worker := range workers {
@@ -101,7 +101,7 @@ func newAvatarTestHandler(t *testing.T, workers []*v1beta1.Worker, teams []*v1be
 		builder = builder.WithObjects(team)
 	}
 	store := ossfake.NewMemory()
-	return newAvatarHandler(builder.Build(), "default", store, matrixURL, tokens), store
+	return newWorkerAvatarHandler(builder.Build(), "default", store, matrixURL, tokens), store
 }
 
 func avatarRequest(method, name string) *http.Request {
@@ -257,20 +257,59 @@ func TestWorkerAvatarMatrixSyncFailureStillStores(t *testing.T) {
 	}
 }
 
-func TestWorkerAvatarPutRequiresAdmin(t *testing.T) {
+func TestWorkerAvatarPutAllowsL2TeamOwnerAndRejectsOutOfScope(t *testing.T) {
 	matrixServer, _ := newAvatarMatrixServer(t)
-	worker := avatarTestWorker("worker-a", "")
-	h, store := newAvatarTestHandler(t, []*v1beta1.Worker{worker}, nil, matrixServer.URL, &avatarTokenStub{})
-	r := avatarRequest(http.MethodPut, "worker-a")
-	r.Body = io.NopCloser(bytes.NewReader(avatarTestPNG(t)))
-	r = withAvatarCaller(r, &authpkg.CallerIdentity{Role: authpkg.RoleHuman, HumanPermissionLevel: 2, Teams: []string{"team-a"}})
-	rec := httptest.NewRecorder()
-	h.PutWorker(rec, r)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("non-admin PUT status = %d", rec.Code)
+	member := avatarTestWorker("worker-a", "team-a")
+	outsider := avatarTestWorker("worker-b", "team-b")
+	teamA := &v1beta1.Team{
+		ObjectMeta: metav1.ObjectMeta{Name: "team-a", Namespace: "default"},
+		Spec:       v1beta1.TeamSpec{WorkerMembers: []v1beta1.TeamWorkerRef{{Name: "worker-a", Role: "worker"}}},
 	}
-	if _, err := store.GetObject(context.Background(), avatarKey("worker-a")); err == nil {
-		t.Fatal("non-admin upload was stored")
+	teamB := &v1beta1.Team{
+		ObjectMeta: metav1.ObjectMeta{Name: "team-b", Namespace: "default"},
+		Spec:       v1beta1.TeamSpec{WorkerMembers: []v1beta1.TeamWorkerRef{{Name: "worker-b", Role: "worker"}}},
+	}
+	h, store := newAvatarTestHandler(t, []*v1beta1.Worker{member, outsider}, []*v1beta1.Team{teamA, teamB}, matrixServer.URL, &avatarTokenStub{token: "worker-token"})
+	image := avatarTestPNG(t)
+	caller := &authpkg.CallerIdentity{Role: authpkg.RoleHuman, HumanPermissionLevel: 2, Teams: []string{"team-a"}}
+
+	allowed := avatarRequest(http.MethodPut, "worker-a")
+	allowed.Body = io.NopCloser(bytes.NewReader(image))
+	allowed = withAvatarCaller(allowed, caller)
+	allowedRec := httptest.NewRecorder()
+	h.PutWorker(allowedRec, allowed)
+	if allowedRec.Code != http.StatusOK {
+		t.Fatalf("in-scope L2 PUT status = %d body=%s", allowedRec.Code, allowedRec.Body.String())
+	}
+	if stored, err := store.GetObject(context.Background(), avatarKey("worker-a")); err != nil || !bytes.Equal(stored, image) {
+		t.Fatalf("in-scope L2 avatar not stored: err=%v", err)
+	}
+
+	denied := avatarRequest(http.MethodPut, "worker-b")
+	denied.Body = io.NopCloser(bytes.NewReader(image))
+	denied = withAvatarCaller(denied, caller)
+	deniedRec := httptest.NewRecorder()
+	h.PutWorker(deniedRec, denied)
+	if deniedRec.Code != http.StatusNotFound {
+		t.Fatalf("out-of-scope L2 PUT status = %d", deniedRec.Code)
+	}
+	if _, err := store.GetObject(context.Background(), avatarKey("worker-b")); err == nil {
+		t.Fatal("out-of-scope upload was stored")
+	}
+
+	// A team leader / worker role and read-only L3 humans cannot write.
+	for _, forbiddenCaller := range []*authpkg.CallerIdentity{
+		{Role: authpkg.RoleTeamLeader, Team: "team-a"},
+		{Role: authpkg.RoleHuman, HumanPermissionLevel: 3, AccessibleWorkers: []string{"worker-a"}},
+	} {
+		request := avatarRequest(http.MethodPut, "worker-a")
+		request.Body = io.NopCloser(bytes.NewReader(image))
+		request = withAvatarCaller(request, forbiddenCaller)
+		rec := httptest.NewRecorder()
+		h.PutWorker(rec, request)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("forbidden caller %s PUT status = %d", forbiddenCaller.Role+"/"+fmt.Sprint(forbiddenCaller.HumanPermissionLevel), rec.Code)
+		}
 	}
 }
 

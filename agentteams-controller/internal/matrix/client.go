@@ -777,7 +777,7 @@ func (c *TuwunelClient) CreateRoom(ctx context.Context, req CreateRoomRequest) (
 	body := map[string]interface{}{
 		"name":      req.Name,
 		"topic":     req.Topic,
-		"invite":    req.Invite,
+		"invite":    append([]string{}, req.Invite...),
 		"preset":    "trusted_private_chat",
 		"is_direct": req.IsDirect,
 	}

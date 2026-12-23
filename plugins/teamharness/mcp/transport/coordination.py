@@ -39,6 +39,8 @@ def deliver_event(kind: str, **event: Any) -> dict[str, Any] | None:
                 return {"sent": False, "error": "tasks must be an array of task objects, not invalid JSON"}
         if not isinstance(tasks, list) or any(not isinstance(task, dict) for task in tasks):
             return {"sent": False, "error": "tasks must be an array of task objects"}
+        if not 1 <= len(tasks) <= 50:
+            return {"sent": False, "error": "handoff requires 1 to 50 tasks when specified"}
         event["tasks"] = tasks
     actor = _matrix_user_id()
     endpoint = os.getenv("TEAMHARNESS_COORDINATION_URL", "").strip().rstrip("/")

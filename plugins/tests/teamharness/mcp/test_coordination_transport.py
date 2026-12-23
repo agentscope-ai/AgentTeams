@@ -72,6 +72,9 @@ def test_invalid_handoff_tasks_fail_before_http(monkeypatch):
     monkeypatch.setattr(coordination.urllib.request, "urlopen", receive)
     result = coordination.deliver_event("handoff", tasks="not JSON")
     assert not result["sent"] and "tasks" in result["error"]
+    for count in (0, 51):
+        result = coordination.deliver_event("handoff", tasks=[{}] * count)
+        assert not result["sent"] and "1 to 50" in result["error"]
     receive.assert_not_called()
 
 

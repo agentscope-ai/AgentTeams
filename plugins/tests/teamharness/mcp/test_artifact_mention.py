@@ -482,6 +482,15 @@ def test_changed_content_mints_new_txn(matrix: _MatrixState, tmp_path: Path) -> 
     assert first_file["txn"] != second_file["txn"]
 
 
+def test_album_schema_uses_portable_array_and_enforces_bounds(matrix, tmp_path):
+    schema = server.TOOL_SCHEMAS["artifact"]["inputSchema"]["properties"]["images"]
+    assert schema["type"] == "array" and not {"minItems", "maxItems"}.intersection(schema)
+    (tmp_path / "ok.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    for count in (1, 21):
+        assert not _publish(tmp_path, action="publish_album", images=[{"path": "ok.png"}] * count)["ok"]
+    assert not matrix.events and not matrix.uploads
+
+
 def test_album_one_event_order_and_retry(matrix, tmp_path):
     matrix.fresh_mxc_each_upload = True
     images = [{"path": f"{i}.png", "caption": str(i)} for i in range(6)]

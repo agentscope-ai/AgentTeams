@@ -14,3 +14,4 @@ def test_manager_handoff_accepts_runtime_injected_fields(monkeypatch):
     assert injected <= schema["properties"].keys()
     assert schema["additionalProperties"] is False
     assert "sender" not in schema["properties"]
+    assert not {"minItems", "maxItems"}.intersection(schema["properties"]["tasks"])

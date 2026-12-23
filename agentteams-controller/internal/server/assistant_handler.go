@@ -38,21 +38,22 @@ type assistantContext struct {
 const assistantDefaultInterval = 3 * 60 * 60
 
 type assistantReceipt struct {
-	RequestID       string    `json:"requestId"`
-	Text            string    `json:"text"`
-	Title           string    `json:"title"`
-	Summary         string    `json:"summary"`
-	Owner           string    `json:"owner"`
-	ContextRevision string    `json:"contextRevision,omitempty"`
-	RoomID          string    `json:"roomId"`
-	MessageID       string    `json:"messageId,omitempty"`
-	Status          string    `json:"status"`
-	SentAt          string    `json:"sentAt,omitempty"`
-	Sender          string    `json:"sender,omitempty"`
-	LeaseUntil      time.Time `json:"leaseUntil,omitempty"`
-	Skip            bool      `json:"skip,omitempty"`
-	Reason          string    `json:"reason,omitempty"`
-	SkippedAt       string    `json:"skippedAt,omitempty"`
+	Card            *assistantCard `json:"card,omitempty"`
+	RequestID       string         `json:"requestId"`
+	Text            string         `json:"text"`
+	Title           string         `json:"title"`
+	Summary         string         `json:"summary"`
+	Owner           string         `json:"owner"`
+	ContextRevision string         `json:"contextRevision,omitempty"`
+	RoomID          string         `json:"roomId"`
+	MessageID       string         `json:"messageId,omitempty"`
+	Status          string         `json:"status"`
+	SentAt          string         `json:"sentAt,omitempty"`
+	Sender          string         `json:"sender,omitempty"`
+	LeaseUntil      time.Time      `json:"leaseUntil,omitempty"`
+	Skip            bool           `json:"skip,omitempty"`
+	Reason          string         `json:"reason,omitempty"`
+	SkippedAt       string         `json:"skippedAt,omitempty"`
 }
 
 func NewAssistantHandler(deps ServerDeps) *AssistantHandler {
@@ -197,6 +198,10 @@ func (h *AssistantHandler) Send(w http.ResponseWriter, r *http.Request) {
 	var input assistantReceipt
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&input) != nil || !coordinationSafeID.MatchString(input.RequestID) || !input.Skip && strings.TrimSpace(input.Text) == "" || input.Skip && input.Text != "" {
 		httputil.WriteError(w, 400, "requestId and either reminder text or a skip outcome required")
+		return
+	}
+	if !input.Card.valid() || (input.Skip && input.Card != nil) {
+		httputil.WriteError(w, 400, "invalid reminder card: expected version 1, headline, preview, up to five HTTPS sources and one draft action")
 		return
 	}
 	if input.Owner != route.owner {

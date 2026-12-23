@@ -85,6 +85,35 @@ func TestTaskSubmitPublishesFromTaskDirectoryAndReturnsNotificationToTool(t *tes
 	}
 }
 
+func TestTaskSubmitBlockerWithoutLocalWorkspace(t *testing.T) {
+	for _, shared := range []string{"", t.TempDir()} {
+		t.Setenv("TEAMHARNESS_SHARED_DIR", shared)
+		t.Setenv("AGENTTEAMS_SHARED_DIR", "")
+		t.Setenv("AGENTTEAMS_PROCESS_ID", "recreated")
+		t.Setenv("AGENTTEAMS_AUTH_TOKEN", "test-token")
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body struct {
+				Status    string
+				Artifacts []string
+			}
+			if r.URL.Path != "/api/v1/tasks/t1/submit" || r.Header.Get("X-AgentTeams-Process-ID") != "recreated" ||
+				json.NewDecoder(r.Body).Decode(&body) != nil || body.Status != "BLOCKED" || len(body.Artifacts) != 0 {
+				t.Errorf("unexpected submission %s %+v", r.URL.Path, body)
+			}
+			_, _ = w.Write([]byte(`{"task":{"id":"t1","resultStatus":"BLOCKED"}}`))
+		}))
+		t.Setenv("AGENTTEAMS_CONTROLLER_URL", server.URL)
+		cmd := newRootCommand("agt")
+		cmd.SetOut(io.Discard)
+		cmd.SetArgs([]string{"task", "submit", "t1", "--status", "BLOCKED", "--summary", "Pending verification"})
+		err := cmd.Execute()
+		server.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestTaskSubmitOptionalHandoffReachesAPI(t *testing.T) {
 	for _, note := range []string{"", "请独立验证离线交互。"} {
 		t.Run(note, func(t *testing.T) {

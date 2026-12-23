@@ -7,12 +7,14 @@ import (
 	"net/http"
 	"path"
 	"strings"
+	"time"
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 )
 
 type taskNotificationIntent struct {
+	ReadyAt           string            `json:"ready_at,omitempty"`
 	CheckedGeneration uint64            `json:"checked_generation,omitempty"`
 	CheckedReply      string            `json:"checked_reply,omitempty"`
 	ReviewCard        *taskReviewCard   `json:"review_card,omitempty"`
@@ -284,6 +286,9 @@ func (h *ProjectHandler) recoverTaskNotifications(ctx context.Context) {
 					}
 				}
 				if raw, exists := task["task_notifications"]; exists && (json.Unmarshal(raw, &intents) != nil || intents == nil) {
+					continue
+				}
+				if h.reconcileVerification(ctx, key, body, task, time.Now().UTC()) {
 					continue
 				}
 				checked := h.checkTaskSubmission(ctx, key, body, task, intents)

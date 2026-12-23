@@ -52,6 +52,14 @@ agents/global/skills/<name>/...    deployment-wide (existing, dashboard)
 agents/<w>/skills/<name>/...       materialized per worker (existing)
 ```
 
+For managed skills, `agents/<w>/skills/<name>/` is the common source across
+all standard Harnesses for Worker `<w>`. Keep this path and the assignment
+stable when changing Harnesses. The Manager uses `agt skill install` for
+one Worker. Each Harness owns synchronization and native loading. Neither
+the Manager's staging directory nor a Harness's local cache is the handoff
+point. The install receipt's `workerSkillPath` identifies the target.
+An assignment alone does not verify synchronization or runtime loading.
+
 The skill's **name is the zip's single top-level directory**, which must
 equal the `name` in `SKILL.md` frontmatter — the storage key, the catalog
 identity, and the assign reference all agree. Upload is an exact copy

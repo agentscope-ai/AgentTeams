@@ -10,7 +10,34 @@ trap 'rm -rf "${TMPDIR_ROOT}"' EXIT
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-SCRIPT="${PROJECT_ROOT}/manager/agent/skills/worker-management/scripts/install-worker-skill.sh"
+CLI="${TMPDIR_ROOT}/agt"
+HELPERS="${PROJECT_ROOT}/manager/agent/skills/worker-management/scripts"
+(cd "${PROJECT_ROOT}/agentteams-controller" && go build -ldflags "-X 'main.skillHelperDir=${HELPERS}'" -o "${CLI}" ./cmd/agt) || exit 1
+
+# Serve the Worker detail endpoint from the same state that the distribution
+# helper's stub CLI updates. The installer under test is the real agt binary.
+python3 - "${TMPDIR_ROOT}" <<'PYHTTP' &
+import http.server, json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+class WorkerAPI(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def do_GET(self):
+        if self.path != "/api/v1/workers/amy-ai":
+            return self.send_error(404)
+        state = json.loads(pathlib.Path((root / "current").read_text()).read_text())
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(json.dumps(state["workers"][0]).encode())
+server = http.server.HTTPServer(("127.0.0.1",0),WorkerAPI)
+(root / "port").write_text(str(server.server_port))
+server.serve_forever()
+PYHTTP
+HTTP_PID=$!
+trap 'kill "$HTTP_PID" 2>/dev/null || true; wait "$HTTP_PID" 2>/dev/null || true; rm -rf "${TMPDIR_ROOT}"' EXIT
+for _ in {1..100}; do [ -s "${TMPDIR_ROOT}/port" ] && break; sleep 0.05; done
+[ -s "${TMPDIR_ROOT}/port" ] || exit 1
+export AGENTTEAMS_CONTROLLER_URL="http://127.0.0.1:$(cat "${TMPDIR_ROOT}/port")"
+export AGENTTEAMS_AUTH_TOKEN="test-only"
 
 pass() { echo "  PASS: $1"; PASS=$((PASS + 1)); }
 fail() { echo "  FAIL: $1"; echo "       expected: $2"; echo "       got:      $3"; FAIL=$((FAIL + 1)); }
@@ -47,8 +74,12 @@ EOF
 #!/bin/bash
 set -euo pipefail
 printf 'agt %s\n' "$*" >> "${TEST_EVENTS}"
+if [ "${1:-}" = skill ] && [ "${2:-}" = list ]; then
+    echo '{"skills":[{"name":"shared-demo","source":"shared"}]}'
+    exit 0
+fi
 if [ "${1:-}" = get ] && [ "${2:-}" = workers ]; then
-    if [ "${3:-}" = -o ]; then
+    if [ "${3:-}" = -o ] || [ "${3:-}" = --fields=all ]; then
         cat "${TEST_STATE}"
     else
         jq --arg worker "${3:-}" '.workers[] | select(.name == $worker)' "${TEST_STATE}"
@@ -79,6 +110,10 @@ EOF
 #!/bin/bash
 set -euo pipefail
 printf 'mc %s\n' "$*" >> "${TEST_EVENTS}"
+if [ "${1:-}" = alias ]; then
+    echo '{"status":"success","alias":"test","URL":"https://storage.example"}'
+    exit 0
+fi
 if [ "${1:-}" = stat ]; then
     grep -q '^mc mirror ' "${TEST_EVENTS}"
 fi
@@ -126,6 +161,7 @@ PY
 }
 
 run_script() {
+    printf %s "${STATE}" >"${TMPDIR_ROOT}/current"
     HOME="${CASE_DIR}/home" \
     PATH="${CASE_DIR}/bin:${PATH}" \
     TEST_EVENTS="${EVENTS}" \
@@ -135,15 +171,16 @@ run_script() {
     TEST_MC_MIRROR_FAILURE_MARKER="${CASE_DIR}/mc-mirror-failed" \
     TEST_REMOTE_SKILL_DIR="${REMOTE_SKILL_DIR:-}" \
     AGENTTEAMS_STORAGE_PREFIX="test/agentteams-storage" \
-    bash "${SCRIPT}" "$@"
+    "${CLI}" skill install "$@"
 }
 
 echo "=== TC1: explicit installation accepts a Skill without assign_when ==="
 setup_case "${TMPDIR_ROOT}/without-assign-when"
 create_zip "${CASE_DIR}/skill.zip" "direct-skill" "Explicitly assigned test Skill."
-if run_script --worker amy-ai --archive "${CASE_DIR}/skill.zip" --no-notify \
+if AGENTTEAMS_WORKER_HOME="${CASE_DIR}/original" run_script --worker amy-ai -f "${CASE_DIR}/skill.zip" --no-notify \
     >"${CASE_DIR}/output.log" 2>"${CASE_DIR}/error.log"; then
     pass "installation without assign_when exits successfully"
+    assert_contains "alternate HOME is advisory" "HOME differs" "${CASE_DIR}/error.log"
 else
     fail "installation without assign_when exits successfully" "exit 0" "$(cat "${CASE_DIR}/error.log")"
 fi
@@ -152,6 +189,8 @@ if [ -f "${CASE_DIR}/home/worker-skills/direct-skill/SKILL.md" ]; then
 else
     fail "validated Skill is staged in the Manager Worker Skill repository" "SKILL.md exists" "missing"
 fi
+assert_contains "ZIP targets the Harness-independent Worker directory" \
+    '"workerSkillPath":"agents/amy-ai/skills/direct-skill/"' "${CASE_DIR}/output.log"
 assert_contains "standard push script mirrors the imported Skill" \
     "mc mirror ${CASE_DIR}/home/worker-skills/direct-skill/ test/agentteams-storage/agents/amy-ai/skills/direct-skill/ --overwrite" \
     "${EVENTS}"
@@ -163,7 +202,7 @@ assert_contains "result records that assign_when was absent" \
 echo "=== TC2: optional assign_when is preserved when present ==="
 setup_case "${TMPDIR_ROOT}/with-assign-when"
 create_zip "${CASE_DIR}/skill.zip" "auto-skill" "Automatically selectable test Skill." "Use for automated tests."
-if run_script --worker amy-ai --archive "${CASE_DIR}/skill.zip" --no-notify \
+if run_script --worker amy-ai -f "${CASE_DIR}/skill.zip" --no-notify \
     >"${CASE_DIR}/output.log" 2>"${CASE_DIR}/error.log"; then
     pass "installation with assign_when exits successfully"
 else
@@ -175,7 +214,7 @@ assert_contains "result records that assign_when was present" \
 echo "=== TC3: missing required description is rejected before distribution ==="
 setup_case "${TMPDIR_ROOT}/missing-description"
 create_zip "${CASE_DIR}/skill.zip" "invalid-skill" ""
-if run_script --worker amy-ai --archive "${CASE_DIR}/skill.zip" --no-notify \
+if run_script --worker amy-ai -f "${CASE_DIR}/skill.zip" --no-notify \
     >"${CASE_DIR}/output.log" 2>"${CASE_DIR}/error.log"; then
     fail "missing description is rejected" "non-zero" "exit 0"
 else
@@ -195,7 +234,7 @@ import zipfile
 with zipfile.ZipFile(os.environ["ARCHIVE"], "w") as archive:
     archive.writestr("../SKILL.md", "unsafe")
 PY
-if run_script --worker amy-ai --archive "${CASE_DIR}/skill.zip" --no-notify \
+if run_script --worker amy-ai -f "${CASE_DIR}/skill.zip" --no-notify \
     >"${CASE_DIR}/output.log" 2>"${CASE_DIR}/error.log"; then
     fail "path traversal is rejected" "non-zero" "exit 0"
 else
@@ -221,7 +260,7 @@ with zipfile.ZipFile(os.environ["ARCHIVE"], "w") as archive:
     info.external_attr = (stat.S_IFLNK | 0o777) << 16
     archive.writestr(info, "/tmp/target")
 PY
-if run_script --worker amy-ai --archive "${CASE_DIR}/skill.zip" --no-notify \
+if run_script --worker amy-ai -f "${CASE_DIR}/skill.zip" --no-notify \
     >"${CASE_DIR}/output.log" 2>"${CASE_DIR}/error.log"; then
     fail "symlink is rejected" "non-zero" "exit 0"
 else
@@ -241,7 +280,7 @@ with zipfile.ZipFile(os.environ["ARCHIVE"], "w") as archive:
         "---\nname: expected-skill\ndescription: Name mismatch test.\n---\n",
     )
 PY
-if run_script --worker amy-ai --archive "${CASE_DIR}/skill.zip" --no-notify \
+if run_script --worker amy-ai -f "${CASE_DIR}/skill.zip" --no-notify \
     >"${CASE_DIR}/output.log" 2>"${CASE_DIR}/error.log"; then
     fail "directory/name mismatch is rejected" "non-zero" "exit 0"
 else
@@ -266,7 +305,7 @@ with zipfile.ZipFile(os.environ["ARCHIVE"], "w") as archive:
         "---\nname: second-skill\ndescription: Second Skill.\n---\n",
     )
 PY
-if run_script --worker amy-ai --archive "${CASE_DIR}/skill.zip" --no-notify \
+if run_script --worker amy-ai -f "${CASE_DIR}/skill.zip" --no-notify \
     >"${CASE_DIR}/output.log" 2>"${CASE_DIR}/error.log"; then
     fail "multiple Skill roots are rejected" "non-zero" "exit 0"
 else
@@ -280,7 +319,7 @@ setup_case "${TMPDIR_ROOT}/distribution-rollback"
 jq '.workers[0].skills = ["missing-skill"]' "${STATE}" > "${STATE}.tmp"
 mv "${STATE}.tmp" "${STATE}"
 create_zip "${CASE_DIR}/skill.zip" "rollback-skill" "Rollback test Skill."
-if run_script --worker amy-ai --archive "${CASE_DIR}/skill.zip" --no-notify \
+if run_script --worker amy-ai -f "${CASE_DIR}/skill.zip" --no-notify \
     >"${CASE_DIR}/output.log" 2>"${CASE_DIR}/error.log"; then
     fail "distribution failure is reported" "non-zero" "exit 0"
 else
@@ -317,7 +356,7 @@ cp -a "${CASE_DIR}/home/worker-skills/replace-skill/." \
 create_zip "${CASE_DIR}/skill.zip" "replace-skill" "Replacement canonical Skill."
 REMOTE_SKILL_DIR="${CASE_DIR}/remote/replace-skill"
 MC_MIRROR_FAIL_ONCE=1
-if run_script --worker amy-ai --archive "${CASE_DIR}/skill.zip" --replace --no-notify \
+if run_script --worker amy-ai -f "${CASE_DIR}/skill.zip" --replace --no-notify \
     >"${CASE_DIR}/output.log" 2>"${CASE_DIR}/error.log"; then
     fail "failed replacement is reported" "non-zero" "exit 0"
 else
@@ -340,7 +379,7 @@ fi
 echo "=== TC10: failed remote rollback reports both failure phases ==="
 REMOTE_SKILL_DIR="${CASE_DIR}/remote/replace-skill"
 MC_MIRROR_FAIL_ALWAYS=1
-if run_script --worker amy-ai --archive "${CASE_DIR}/skill.zip" --replace --no-notify \
+if run_script --worker amy-ai -f "${CASE_DIR}/skill.zip" --replace --no-notify \
     >"${CASE_DIR}/output.log" 2>"${CASE_DIR}/error.log"; then
     fail "failed remote rollback exits non-zero" "non-zero" "exit 0"
 else
@@ -351,5 +390,35 @@ assert_contains "failed remote rollback is reported with context" \
     "Worker Skill remote rollback failed" "${CASE_DIR}/error.log"
 
 echo
+setup_case "${TMPDIR_ROOT}/shared"
+if run_script --worker amy-ai --name shared-demo --no-notify >"${CASE_DIR}/receipt" 2>"${CASE_DIR}/error.log"; then
+    assert_contains "catalog targets the same Worker directory layout" '"workerSkillPath":"agents/amy-ai/skills/shared-demo/"' "${CASE_DIR}/receipt"
+    assert_contains "shared assignment distinguishes runtime load" '"runtimeLoad":"unconfirmed"' "${CASE_DIR}/receipt"
+else
+    fail "shared assignment" "exit 0" "$(cat "${CASE_DIR}/error.log")"
+fi
+assert_not_contains "Controller distributes shared package" "mc mirror" "${EVENTS}"
+assert_contains "shared binding" "agt update worker --name amy-ai --skills shared-demo" "${EVENTS}"
+if run_script --worker amy-ai --name missing --no-notify >"${CASE_DIR}/receipt" 2>&1; then
+    fail "unknown name rejected" "failure" "success"
+else
+    assert_not_contains "unknown skill is never bound" "shared-demo,missing" "${EVENTS}"
+fi
+if run_script --worker amy-ai -f x.zip --name shared-demo >"${CASE_DIR}/receipt" 2>&1; then
+    fail "two sources rejected" "failure" "success"
+else
+    assert_contains "two sources rejected" "specify one ZIP" "${CASE_DIR}/receipt"
+fi
+setup_case "${TMPDIR_ROOT}/warn"
+jq '.workers[0].skillWarnings=["load failed"]' "$STATE" >"$STATE.tmp" && mv "$STATE.tmp" "$STATE"
+mkdir -p "${CASE_DIR}/home/worker-skills/local-skill"
+echo "local" >"${CASE_DIR}/home/worker-skills/local-skill/SKILL.md"
+if run_script --worker amy-ai --name local-skill --no-notify >"${CASE_DIR}/receipt" 2>&1; then
+    fail "warning prevents success" "failure" "success"
+else
+    assert_contains "existing local skill assigned" "agt update worker --name amy-ai --skills local-skill" "${EVENTS}"
+    assert_contains "runtime warning visible" "load failed" "${CASE_DIR}/receipt"
+fi
+
 echo "Results: ${PASS} passed, ${FAIL} failed"
 [ "${FAIL}" -eq 0 ]

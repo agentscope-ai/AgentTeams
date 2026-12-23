@@ -73,6 +73,16 @@ func TestInputBindings(t *testing.T) {
 	if err != nil || len(secret.Data) != 2 || string(secret.Data["API_KEY"]) != " value API_KEY" || len(w.Spec.Env) != 1 {
 		t.Fatal("incorrect private env", err)
 	}
+	get := httptest.NewRequest("GET", "/", nil)
+	get.SetPathValue("name", "demo")
+	detail := httptest.NewRecorder()
+	h.resources.GetWorker(detail, get)
+	var response WorkerResponse
+	if detail.Code != 200 || json.Unmarshal(detail.Body.Bytes(), &response) != nil ||
+		strings.Join(response.SecureEnvKeys, ",") != "API_KEY,SERVICE_TOKEN" ||
+		len(response.Env) != 1 || strings.Contains(detail.Body.String(), " value ") {
+		t.Fatal("expected only private names on worker detail", detail.Code)
+	}
 	req := httptest.NewRequest("PUT", "/", strings.NewReader(`{"env":{"API_KEY":"shadow"}}`))
 	req.SetPathValue("name", "demo")
 	rec := httptest.NewRecorder()

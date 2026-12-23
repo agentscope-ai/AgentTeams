@@ -31,6 +31,8 @@ def test_prepared_assignment_uses_backend_canonical_identity():
     assert prepared["ack"][2:] == ("canonical-worker-cr", "d1")
     assert "exact absolute outputDirectory" in prepared["fact"]
     assert "submit before ending your turn" in prepared["fact"]
+    assert "Group independent reads" in prepared["fact"]
+    assert "independent review" in prepared["fact"]
     assert "text-only" in prepared["fact"]
     assert "taskId=t1" in prepared["fact"]
     assert "summary" in prepared["fact"] and "files=[]" in prepared["fact"]
@@ -79,6 +81,36 @@ def test_managed_file_writes_use_prepared_directories(tmp_path):
         assert context.task_write_path_allowed(path, output, scratch)
     for path in ("", "../inputs/orders.json", str(neighbor / "report.json"), "outside/report.json"):
         assert not context.task_write_path_allowed(path, output, scratch)
+
+
+def test_scheduled_check_uses_full_progress_without_masking_blockers():
+    event = {"main_task_id": "main", "delivery_id": "d1"}
+    task = {"id": "main", "kind": "main", "status": "in_progress",
+            "persist": {"delivery": "d1", "generation": "g1", "goal": "Check progress"},
+            "nodes": [{"taskId": str(i), "status": "completed"} for i in range(context.NODE_PAGE_SIZE)]}
+    task["nodes"].append({"taskId": "last", "status": "in_progress"})
+    prepared = context.prepare("task_persist", event, {"task": task})
+    assert "1 running step" in prepared["fact"] and "NO_REPLY" in prepared["fact"]
+    assert "external check" in prepared["fact"] and "explicit authority" in prepared["fact"]
+    task["nodes"][-1]["status"] = "completed"
+    fact = context.prepare("task_persist", event, {"task": task})["fact"]
+    assert "NO_REPLY" in fact and "resend files" in fact and "new gap" in fact
+    task["nodes"][0]["status"] = "blocked"
+    assert "NO_REPLY" not in context.prepare("task_persist", event, {"task": task})["fact"]
+
+
+def test_recovery_review_does_not_treat_missing_artifacts_as_failed_work():
+    event = {"task_id": "t1", "main_task_id": "main", "submission_id": "s1"}
+    task = {"id": "t1", "mainTaskId": "main", "status": "submitted", "submissionId": "s1",
+            "resultStatus": "BLOCKED",
+            "candidate": {"id": "s1", "artifacts": [], "reportFile": {"artifactId": "report-s1"}}}
+    prepared = context.prepare("task_submitted", event, {"task": task})
+    assert prepared["review"] == ("t1", "s1")
+    assert "prior receipt" in prepared["fact"]
+    assert "include replacementSpec now" in prepared["fact"]
+    assert "omit replacementSpec" in prepared["fact"]
+    task["humanApproval"] = "rejected"
+    assert "Human declined" in context.prepare("task_submitted", event, {"task": task})["fact"]
 
 
 def test_review_binds_exact_public_candidate_and_does_not_claim_business_validation():

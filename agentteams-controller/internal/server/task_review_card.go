@@ -160,10 +160,12 @@ func (h *ProjectHandler) reconcileReviewCard(ctx context.Context, key string, bo
 		if err != nil {
 			return false
 		}
-		// Wait for the Leader's review message. Do not race an in-flight review.
+		// Wait for a terminal delivery. A failed Leader notification must
+		// not strand a separate, durable request for human approval. The
+		// decision wakes a fresh review and never accepts the node itself.
 		data, err := h.oss.GetObject(ctx, coordinationDone+intent.EventID+".json")
 		var d coordinationDelivery
-		if err != nil || json.Unmarshal(data, &d) != nil || d.Status != "completed" || d.Event.ID != intent.EventID ||
+		if err != nil || json.Unmarshal(data, &d) != nil || (d.Status != "completed" && d.Status != "failed") || d.Event.ID != intent.EventID ||
 			d.Event.TaskID != id || d.Event.SubmissionID != sub || d.Event.RoomID != room || d.Event.Recipient != leader.Status.MatrixUserID {
 			return false
 		}

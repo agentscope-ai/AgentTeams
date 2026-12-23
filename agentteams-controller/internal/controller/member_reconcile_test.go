@@ -17,6 +17,34 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/test/testutil/mocks"
 )
 
+func TestWorkerImageUpgradeWaitsForRunningTaskAfterInboxDrains(t *testing.T) {
+	for _, tc := range []struct {
+		name, status string
+		count        int
+	}{
+		{"running", "running", 0},
+		{"task-count", "idle", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wb := &defaultImageBackend{MockWorkerBackend: mocks.NewMockWorkerBackend(), target: "new"}
+			wb.NameOverride = "docker"
+			wb.StatusFn = func(context.Context, string) (*backend.WorkerResult, error) {
+				return &backend.WorkerResult{Status: backend.StatusRunning, ImageID: "old"}, nil
+			}
+			worker := &v1beta1.Worker{}
+			worker.Status.AgentStatus = tc.status
+			worker.Status.RunningTaskCount = &tc.count
+			member := MemberContext{Name: "alice", RuntimeName: "alice", Namespace: tc.name, Owner: worker, Spec: v1beta1.WorkerSpec{Runtime: "codex"}}
+			defer dockerTokenProjections.Delete(sandboxSetTokenProjectionKey(member))
+			deps := MemberDeps{Backend: backend.NewRegistry([]backend.WorkerBackend{wb}), RuntimeStore: &service.WorkerRuntimeStore{Storage: ossfake.NewMemory()}, Provisioner: mocks.NewMockProvisioner()}
+			result, err := ReconcileMemberContainer(t.Context(), deps, member, &MemberState{ProvResult: &service.WorkerProvisionResult{}})
+			if err != nil || result.RequeueAfter <= 0 || len(wb.Calls.Delete) != 0 || len(wb.Calls.ProjectAuthToken) != 1 {
+				t.Fatalf("busy upgrade: result=%v err=%v deletes=%d token projections=%d", result, err, len(wb.Calls.Delete), len(wb.Calls.ProjectAuthToken))
+			}
+		})
+	}
+}
+
 func TestWorkerImageUpgradeAfterTaskNotification(t *testing.T) {
 	ctx := t.Context()
 	storage := ossfake.NewMemory()

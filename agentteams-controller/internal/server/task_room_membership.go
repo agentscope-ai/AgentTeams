@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"net/http"
+	"path"
 	"strings"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
@@ -91,7 +92,16 @@ func (h *CoordinationHandler) JoinTaskRoomHumans(w http.ResponseWriter, r *http.
 		writeError(w, 503, "team room membership unavailable")
 		return
 	}
-	joined, failed, err := h.acceptTaskRoomHumanInvites(r.Context(), team, room, invited, joinedTeam)
+	// Room metadata locates the task but cannot grant requester access.
+	requester := ""
+	if id := coordinationString(meta, "taskId"); isSafeTaskID(id) && h.deps.OSS != nil {
+		storageTeam := team.Spec.EffectiveTeamName(team.Name)
+		main, err := h.read(r.Context(), path.Join("teams", storageTeam, "shared/tasks", id, "meta.json"))
+		if err == nil && main["task_id"] == id && main["team_id"] == storageTeam && main["room_id"] == room {
+			requester = taskRoomRequester(main)
+		}
+	}
+	joined, failed, err := h.acceptTaskRoomHumanInvites(r.Context(), team, room, invited, joinedTeam, requester)
 	if err != nil {
 		writeError(w, 503, "team Humans unavailable")
 		return
@@ -99,7 +109,7 @@ func (h *CoordinationHandler) JoinTaskRoomHumans(w http.ResponseWriter, r *http.
 	httputil.WriteJSON(w, 200, map[string]any{"joined": joined, "failed": failed})
 }
 
-func (h *CoordinationHandler) acceptTaskRoomHumanInvites(ctx context.Context, team *v1beta1.Team, room string, invited, joinedTeam map[string]bool) ([]string, []string, error) {
+func (h *CoordinationHandler) acceptTaskRoomHumanInvites(ctx context.Context, team *v1beta1.Team, room string, invited, joinedTeam map[string]bool, requester string) ([]string, []string, error) {
 	var humans v1beta1.HumanList
 	var reader client.Reader = h.deps.Client
 	if h.deps.APIReader != nil {
@@ -111,10 +121,7 @@ func (h *CoordinationHandler) acceptTaskRoomHumanInvites(ctx context.Context, te
 	joined, failed := []string{}, []string{}
 	for _, human := range humans.Items {
 		id := human.Status.MatrixUserID
-		if !invited[id] || !human.DeletionTimestamp.IsZero() {
-			continue
-		}
-		if !taskRoomHumanAllowed(team, &human) || (!teamAdminHuman(team, &human) && !joinedTeam[id]) {
+		if !invited[id] || !h.taskRoomParticipant(team, &human, joinedTeam, requester) {
 			continue
 		}
 		localpart := strings.SplitN(strings.TrimPrefix(id, "@"), ":", 2)[0]
@@ -157,6 +164,31 @@ func (h *CoordinationHandler) joinedTeamHumans(ctx context.Context, team *v1beta
 		}
 	}
 	return joined, err
+}
+
+// Use the verified source event, never a display name or the dispatching Agent.
+func taskRoomRequester(main map[string]any) string {
+	origin := coordinationMap(main, "task_origin")
+	id := coordinationString(origin, "requester")
+	if main["task_kind"] != "main" || main["requester"] != id || !strings.HasPrefix(id, "@") ||
+		!strings.HasPrefix(coordinationString(origin, "event_id"), "$") || origin["room_id"] != main["source_room_id"] ||
+		!strings.HasPrefix(coordinationString(origin, "room_id"), "!") {
+		return ""
+	}
+	return id
+}
+
+// The requester belongs to this task only. Team membership and power levels
+// are managed separately. Invitation and automatic acceptance use the same rule.
+func (h *CoordinationHandler) taskRoomParticipant(team *v1beta1.Team, human *v1beta1.Human, joinedTeam map[string]bool, requester string) bool {
+	id := human.Status.MatrixUserID
+	if !human.DeletionTimestamp.IsZero() || !strings.HasPrefix(id, "@") {
+		return false
+	}
+	if id == requester && h.deps.Provisioner.MatrixUserID(strings.SplitN(id[1:], ":", 2)[0]) == id {
+		return true
+	}
+	return teamAdminHuman(team, human) || (joinedTeam[id] && taskRoomHumanAllowed(team, human))
 }
 
 func teamAdminHuman(team *v1beta1.Team, human *v1beta1.Human) bool {

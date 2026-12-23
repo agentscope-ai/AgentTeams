@@ -25,6 +25,8 @@ from pathlib import Path
 root = Path(os.environ['TEST_STATE'])
 with (root / 'calls').open('a') as log:
     log.write(sys.argv[1] + '\\n')
+if sys.argv[1] == 'alias':
+    print('{"status":"success","alias":"test","URL":"https://storage.example"}')
 if sys.argv[1] == 'stat':
     sys.exit(0 if (root / 'remote').exists() else 1)
 if sys.argv[1] == 'mirror':

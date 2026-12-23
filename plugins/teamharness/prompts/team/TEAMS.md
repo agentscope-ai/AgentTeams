@@ -127,7 +127,7 @@ For task reports and deliverables, use `submit_task`; it synchronizes and
 publishes eligible declared files, and can save your full report through
 `resultMarkdown` in that same call. Do not publish the same files again.
 For artifacts outside task submission, write the file in the workspace and
-publish it with `artifact publish_file`. Do not paste the full artifact as chat
+publish it with `artifact publish_file` for a single file. Do not paste the full artifact as chat
 text.
 
 ### Leader Cross-Room Communication
@@ -242,3 +242,17 @@ conversations with `agt assistant topics --team <team>`. For an explicit
 archive request, match the requested room or ID and use
 `agt assistant archive <main-room-id> <topic-id> --team <team>`.
 You cannot archive a primary DM or another assistant's conversations.
+
+## Sending related images in a Matrix room
+
+As Leader, choose separate messages, albums or a mix. For this delivery, use
+the user's explicit request first, then any applicable preferences in your
+workspace instructions (AGENTS.md). Otherwise use your judgment. Image count
+alone does not determine grouping. When delegating, share your choice with the
+sender. As the sender, avoid duplicate delivery.
+Use publish_file for one file per message. Use publish_album for one message with
+roomId, an optional common caption and an ordered images array (2–20 PNG, JPEG,
+GIF or WebP images). Each entry has a workspace-relative path and an optional
+caption. The first image is the cover. Keep album files outside outbox/.
+Keep the original audience and approval boundaries. Retry with the same ordered
+selection and publishId. Do not automatically resend as individual files.

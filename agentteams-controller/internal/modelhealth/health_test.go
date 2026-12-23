@@ -108,3 +108,29 @@ func TestUnreadableHealthStateNeverSends(t *testing.T) {
 		}
 	}
 }
+
+func TestHealthReminderDoesNotNeedRoomAndSurvivesRecovery(t *testing.T) {
+	m := &memory{}
+	cfg := Config{Runtime: "codex", Admin: "@admin:test"}
+	r := Report{Status: "failed", Reason: "network", Configuration: strings.Repeat("a", 64), CheckedAt: time.Now().UTC()}
+	check := func() {
+		t.Helper()
+		if err := Check(t.Context(), m, "health", cfg, r, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check()
+	first := m.state()
+	check()
+	if first.NoticeStatus != "inbox" || len(m.state().Reminders) != 1 || first.Reminders[0].Recipient != cfg.Admin || first.Reminders[0].ID != first.Transaction {
+		t.Fatal(m.state())
+	}
+	r.Status, r.Reason = "ok", "ok"
+	check()
+	r.Status, r.Reason = "failed", "timeout"
+	check()
+	got := m.state().Reminders
+	if len(got) != 2 || got[0].ID != first.Transaction || got[1].ID == got[0].ID {
+		t.Fatal(got)
+	}
+}

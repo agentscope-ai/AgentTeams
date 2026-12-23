@@ -480,3 +480,28 @@ def test_changed_content_mints_new_txn(matrix: _MatrixState, tmp_path: Path) -> 
     first_file = _published_file(matrix, 0)
     second_file = _published_file(matrix)
     assert first_file["txn"] != second_file["txn"]
+
+
+def test_album_one_event_order_and_retry(matrix, tmp_path):
+    matrix.fresh_mxc_each_upload = True
+    images = [{"path": f"{i}.png", "caption": str(i)} for i in range(6)]
+    for item in images:
+        (tmp_path / item["path"]).write_bytes(b"\x89PNG\r\n\x1a\n" + item["caption"].encode())
+    for _ in range(2):
+        result = _publish(tmp_path, action="publish_album", images=images, caption="Set", mentions=[LEADER], parentEventId="$parent")
+        assert result["ok"], result
+    event, = matrix.events
+    content = event["content"]
+    assert content["m.relates_to"] == {"m.in_reply_to": {"event_id":"$parent"}}
+    group = content["com.agentteams.image_album"]["images"]
+    assert content["msgtype"] == "m.image" and content["url"] == group[0]["url"]
+    assert content["m.mentions"]["user_ids"] == [LEADER]
+    assert [x["caption"] for x in group] == [str(i) for i in range(6)]
+
+
+def test_invalid_album_never_publishes_partial_set(matrix, tmp_path):
+    (tmp_path / "ok.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    (tmp_path / "bad.png").write_bytes(b"plain text")
+    for path in ["../secret.png", "missing.png", "bad.png"]:
+        assert not _publish(tmp_path, action="publish_album", images=[{"path":"ok.png"},{"path":path}])["ok"]
+    assert not matrix.events and not matrix.uploads

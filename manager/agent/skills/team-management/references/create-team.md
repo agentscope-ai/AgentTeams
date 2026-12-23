@@ -66,6 +66,6 @@ After `agt create team`, the controller's Team reconciler handles:
 
 ## After Creation
 
-1. Verify team created: `agt get team <TEAM_NAME>`
+1. Verify team created: `agt get teams <TEAM_NAME> -o json`
 2. @mention the Leader in the Leader Room to assign the task
 3. The Leader will handle coordination with team workers from there

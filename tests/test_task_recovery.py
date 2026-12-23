@@ -226,6 +226,17 @@ class RecoveryTests(unittest.TestCase):
         self.assertFalse(self.recovery.session_usable(session, self.task, "codex", now=99))
         self.assertFalse(self.recovery.session_usable(None, self.task, "codex", now=99))
 
+    def test_reclaimed_delivery_clears_only_its_activity(self):
+        self.request.return_value = {"task": self.task}
+        with patch("task_recovery.worker_activity.record") as activity:
+            self.task["execution"]["checkpoint"]["delivery"] = "pending"
+            self.recovery.claim(self.snapshot, self.snapshot["tasks"][0])
+            activity.assert_called_once_with("task:stable-task", True)
+            activity.reset_mock()
+            self.task["execution"]["checkpoint"]["delivery"] = "delivered"
+            self.recovery.claim(self.snapshot, self.snapshot["tasks"][0])
+            activity.assert_called_once_with("task:stable-task", False)
+
     def test_claim_uses_team_and_stable_task_not_project(self):
         self.request.return_value = {'task': self.task}
         self.recovery.claim(self.snapshot, self.snapshot["tasks"][0])
@@ -563,6 +574,7 @@ class RecoveryTests(unittest.TestCase):
     def test_managed_resume_uses_common_protocol_without_changing_legacy_guidance(self):
         managed = {**self.task, 'task_plan_id': 'current-plan'}
         self.assertIn('common task protocol', Recovery.resume_text(managed))
+        self.assertIn('Check prior receipts', Recovery.resume_text(managed))
         self.assertNotIn('taskflow.checkpoint_task', Recovery.resume_text(managed))
         self.assertIn('taskflow.checkpoint_task', Recovery.resume_text(self.task))
 

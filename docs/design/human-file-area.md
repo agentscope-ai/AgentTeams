@@ -134,7 +134,7 @@ directory case above with the empty path).
 ### `PUT /api/v1/humans/{name}/files/{path...}`
 
 - The raw request body is the file content.
-- Per-file size limit: **64 MiB** by default, overridable via the
+- Per-file size limit: **100 MiB** by default, overridable via the
   `HUMAN_FILE_MAX_BYTES` environment variable; over the limit → `413`
   with `{"code":"size_exceeded"}`.
 - Optional `If-Match: <etag>` for optimistic concurrency; a stale etag or

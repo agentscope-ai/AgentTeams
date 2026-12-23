@@ -66,7 +66,7 @@ EOF
 set -euo pipefail
 printf 'agt %s\n' "$*" >> "${TEST_EVENTS}"
 if [ "${1:-}" = get ] && [ "${2:-}" = workers ]; then
-    if [ "${3:-}" = -o ]; then
+    if [ "${3:-}" = -o ] || [ "${3:-}" = --fields=all ]; then
         cat "${TEST_STATE}"
     else
         jq --arg worker "${3:-}" '.workers[] | select(.name == $worker)' "${TEST_STATE}"
@@ -99,6 +99,11 @@ cat > "${CASE_DIR}/bin/mc" <<'EOF'
 #!/bin/bash
 set -euo pipefail
 printf 'mc %s\n' "$*" >> "${TEST_EVENTS}"
+if [ "${1:-}" = alias ]; then
+    if [ "${TEST_MISSING_ALIAS:-0}" = 1 ]; then exit 1; fi
+    echo '{"status":"success","alias":"test","URL":"https://storage.example"}'
+    exit 0
+fi
 if [ "${1:-}" = stat ]; then
     if [ "${TEST_MC_STAT_SUCCESS:-0}" = 1 ] || grep -q '^mc mirror ' "${TEST_EVENTS}"; then
         exit 0
@@ -131,7 +136,8 @@ run_script() {
 
 echo "=== TC1: add-skill distributes files before updating Worker.spec.skills ==="
 setup_case "${TMPDIR_ROOT}/add"
-if run_script --worker amy-ai --add-skill competition-skill; then
+if run_script --worker amy-ai --add-skill competition-skill 2>"${CASE_DIR}/direct.log"; then
+    assert_contains "direct add suggests CLI without blocking" "agt skill install" "${CASE_DIR}/direct.log"
     pass "add-skill exits successfully"
 else
     fail "add-skill exits successfully" "exit 0" "non-zero"
@@ -231,5 +237,23 @@ assert_not_contains "failed verification does not notify the Worker" \
     "curl " "${EVENTS}"
 
 echo
+setup_case "${TMPDIR_ROOT}/missing-alias"
+if TEST_MISSING_ALIAS=1 run_script --worker amy-ai --add-skill competition-skill >"${CASE_DIR}/result" 2>&1; then
+    fail "missing storage alias" "non-zero" "exit 0"
+else
+    assert_contains "missing alias blocks assignment" "storage alias unavailable" "${CASE_DIR}/result"
+fi
+assert_not_contains "no local mirror" "mc mirror" "${EVENTS}"
+assert_not_contains "no local stat" "mc stat" "${EVENTS}"
+assert_not_contains "no assignment on missing alias" "agt update worker" "${EVENTS}"
+
+for role in worker team_leader remote-member; do
+    if AGENTTEAMS_AGENT_ROLE="$role" bash "$SCRIPT" --worker alice --no-notify >"$TMPDIR_ROOT/role.log" 2>&1; then
+        fail "$role cannot distribute skills" "failure" "success"
+    else
+        assert_contains "$role denied before storage access" "cannot distribute Worker skills" "$TMPDIR_ROOT/role.log"
+    fi
+done
+
 echo "Results: ${PASS} passed, ${FAIL} failed"
 [ "${FAIL}" -eq 0 ]

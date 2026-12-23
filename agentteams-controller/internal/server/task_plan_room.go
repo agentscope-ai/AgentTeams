@@ -63,9 +63,10 @@ func (h *CoordinationHandler) ensureTaskPlanRoom(ctx context.Context, main map[s
 	if err != nil {
 		return "", err
 	}
+	requester := taskRoomRequester(main)
 	humanMeta := []map[string]any{}
 	for _, human := range humans.Items {
-		if !human.DeletionTimestamp.IsZero() || !taskRoomHumanAllowed(team, &human) || (!teamAdminHuman(team, &human) && !joinedTeam[human.Status.MatrixUserID]) || !strings.HasPrefix(human.Status.MatrixUserID, "@") {
+		if !h.taskRoomParticipant(team, &human, joinedTeam, requester) {
 			continue
 		}
 		inviteSet[human.Status.MatrixUserID] = true
@@ -159,7 +160,7 @@ func (h *CoordinationHandler) ensureTaskPlanRoom(ctx context.Context, main map[s
 			invited[id] = true
 		}
 	}
-	_, failed, err := h.acceptTaskRoomHumanInvites(ctx, team, room.RoomID, invited, joinedTeam)
+	_, failed, err := h.acceptTaskRoomHumanInvites(ctx, team, room.RoomID, invited, joinedTeam, requester)
 	if err != nil || len(failed) > 0 {
 		return "", fmt.Errorf("task room Human membership pending")
 	}

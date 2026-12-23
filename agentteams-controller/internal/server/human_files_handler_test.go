@@ -3613,7 +3613,7 @@ func TestHumanFiles_PresignIssue(t *testing.T) {
 	ctx := context.Background()
 
 	// Default TTL: the URL targets the STAGING area (never the final
-	// path), the 64 MiB release cap, and an expiry about five minutes out.
+	// path), the 100 MiB release cap, and an expiry about five minutes out.
 	rec := hfPostFile(t, hfh, "alice", "big.bin", hfSelf(), "presign=1")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("presign: %d %s", rec.Code, rec.Body.String())
@@ -4748,5 +4748,59 @@ func TestFileBrowserMutations(t *testing.T) {
 	live, err = h.hasLiveChild(context.Background(), humanFilesPrefix("alice")+"dir/")
 	if err != nil || !live {
 		t.Fatal(live, err)
+	}
+}
+
+func TestDeleteEmptyDirectoryMarker(t *testing.T) {
+	const dir = "资料/p p t/"
+	for _, child := range []string{"", "a.txt", "empty.txt", "nested/.keep", "deleted.txt", ".keep"} {
+		t.Run("child-"+child, func(t *testing.T) {
+			h, store, _ := newHumanFilesRig(t)
+			put := func(name, data string) {
+				t.Helper()
+				if res := hfPutFile(t, h, "alice", dir+name, hfSelf(), data); res.Code >= 300 {
+					t.Fatal(res.Body.String())
+				}
+			}
+			remove := func(name string, directory bool) *httptest.ResponseRecorder {
+				req := hfReq(t, http.MethodDelete, "alice", dir+name, hfSelf(), nil)
+				if directory {
+					req.URL.RawQuery = "emptyDirectory=1"
+				}
+				rec := httptest.NewRecorder()
+				h.deleteFile(rec, req)
+				return rec
+			}
+			put(".keep", "")
+			if child != "" {
+				data := "content"
+				if child == "empty.txt" || child == "nested/.keep" {
+					data = ""
+				}
+				put(child, data)
+				if child == "deleted.txt" && remove(child, false).Code != 200 {
+					t.Fatal("delete child")
+				}
+			}
+			res := remove(".keep", true)
+			if child == "" || child == "deleted.txt" {
+				if res.Code != 200 || !strings.Contains(res.Body.String(), "trashId") {
+					t.Fatal(res.Code, res.Body.String())
+				}
+				if live, err := h.hasLiveChild(t.Context(), humanFilesPrefix("alice")+dir); err != nil || live {
+					t.Fatal(live, err)
+				}
+			} else {
+				if res.Code != 409 {
+					t.Fatal(res.Code, res.Body.String())
+				}
+				for _, name := range []string{child, ".keep"} {
+					meta, err := store.StatMeta(t.Context(), humanFilesPrefix("alice")+dir+name)
+					if err != nil || isHumanFileTombstone(meta) {
+						t.Fatal(name, err)
+					}
+				}
+			}
+		})
 	}
 }

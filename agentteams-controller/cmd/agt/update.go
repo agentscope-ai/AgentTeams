@@ -44,7 +44,6 @@ func updateWorkerCmd() *cobra.Command {
 
   agt update worker --name alice --model claude-sonnet-4-6
   agt update worker --name alice --image agentteams/agentteams-harness-openclaw:v1.2.0
-  agt update worker --name alice --skills github-operations,code-review
   To update CPU/memory resources, use a YAML manifest and pass it with 'agt apply -f worker.yaml'.
   To update mcpServers, use a YAML manifest and pass it with 'agt apply -f worker.yaml'.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -110,7 +109,9 @@ func updateWorkerCmd() *cobra.Command {
 	cmd.Flags().StringVar(&image, "image", "", "Container image override")
 	cmd.Flags().StringVar(&identity, "identity", "", "Worker identity description")
 	cmd.Flags().StringVar(&soul, "soul", "", "Worker SOUL.md content")
-	cmd.Flags().StringVar(&skills, "skills", "", "Comma-separated skill names (team, shared or built-in)")
+	if canManageWorkerSkills() {
+		cmd.Flags().StringVar(&skills, "skills", "", "Replace the entire desired skill list, no file upload (comma-separated)")
+	}
 	cmd.Flags().StringVar(&packageURI, "package", "", "Package URI")
 	cmd.Flags().StringVar(&expose, "expose", "", "Comma-separated ports to expose")
 	cmd.Flags().StringVar(&state, "state", "", "Desired lifecycle state (Running|Sleeping|Stopped)")

@@ -687,7 +687,7 @@ func ensureMemberContainerPresent(ctx context.Context, d MemberDeps, m MemberCon
 	}
 	// The installer changes Docker defaults without editing Worker.spec.
 	// Compare the running digest so pinned images and tag aliases are stable.
-	_, worker := m.Owner.(*v1beta1.Worker)
+	owner, worker := m.Owner.(*v1beta1.Worker)
 	if resolver, ok := wb.(interface {
 		DefaultWorkerImageID(context.Context, string) (string, error)
 	}); ok && worker && m.Spec.Image == "" && result.ImageID != "" && result.Status != backend.StatusNotFound {
@@ -697,8 +697,14 @@ func ensureMemberContainerPresent(ctx context.Context, d MemberDeps, m MemberCon
 			return reconcile.Result{}, fmt.Errorf("prepare default Worker image: %w", err)
 		}
 		if id != "" && id != result.ImageID {
-			if d.RuntimeStore != nil && result.Status != backend.StatusStopped {
-				busy, err := workerImageUpgradeBusy(ctx, d.RuntimeStore, m.RuntimeName)
+			if result.Status != backend.StatusStopped {
+				// An accepted Matrix notification can leave the inbox long before
+				// the execution finishes. Never roll the image over a busy worker.
+				busy := owner.Status.AgentStatus == "running" ||
+					(owner.Status.RunningTaskCount != nil && *owner.Status.RunningTaskCount > 0)
+				if !busy && d.RuntimeStore != nil {
+					busy, err = workerImageUpgradeBusy(ctx, d.RuntimeStore, m.RuntimeName)
+				}
 				if err != nil || busy {
 					state.Message = "Waiting for pending Worker activity before image upgrade"
 					// The old container still needs API access to finish pending work.

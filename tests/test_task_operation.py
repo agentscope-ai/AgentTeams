@@ -117,6 +117,63 @@ class OperationTest(unittest.TestCase):
             self.assertEqual(len(self.writes), 2, 'one begin, one verified return; no native body replay')
             upload.assert_called_once()
 
+    def test_resume_independent_work_keeps_uncertainty_and_prevents_repeat(self):
+        self.recovery.begin_tools(self.identity, self.calls)
+        execution = self.task["execution"]
+        execution["verification"] = {"attempts": 2, "replaced": True}
+        def request(method, path, body=None, etag=None):
+            if body["action"] == "resume_interrupted":
+                self.assertEqual(etag, "new")
+                execution["interrupted_operation"] = execution["checkpoint"].pop("operation")
+                execution["state"] = "active"
+            return {"task": copy.deepcopy(self.task), "etag": "new"}
+        with patch.object(self.recovery, "request", side_effect=request), patch("native_tool_returns.load", return_value=None):
+            result = self.recovery.claim({"instance_id": "instance"}, {"task": self.task, "team_id": "team", "etag": "etag"})
+        self.assertEqual(result["task"]["execution"]["state"], "active")
+        self.assertIn("Do not repeat", self.recovery.resume_text(result["task"]))
+        with self.assertRaisesRegex(RecoveryConflict, "Interrupted action"):
+            self.recovery.begin_tools(self.identity, [dict(self.calls[0], id="new-id")])
+        self.recovery.begin_tools(self.identity, [dict(self.calls[0], arguments={"command": "inspect"})])
+
+    def test_verification_backoff_does_not_hide_task_from_receipt_handler(self):
+        execution = self.task["execution"]
+        execution.update(state="needs_verification", checkpoint={"operation": {"id": "op"}},
+                         verification={"operation": "op", "attempts": 1, "next": "2099-01-01T00:00:00Z"})
+        self.assertFalse(self.recovery.discover()["tasks"])
+        self.assertIsNotNone(self.recovery.current("T", "team"))
+        execution["checkpoint"]["operation"]["id"] = "other"
+        self.assertTrue(self.recovery.discover()["tasks"])
+
+    def test_unknown_claim_reconciles_late_return_or_interrupted_read_only_batch(self):
+        for mode in ('late', 'read', 'mixed', 'absent'):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as root, patch.dict(
+                    os.environ, TEAMHARNESS_RUNTIME_CONFIG=root + '/runtime.yaml'):
+                calls = [dict(self.calls[0], read_only=mode in ('read', 'mixed'))]
+                if mode == 'mixed':
+                    calls.append(dict(self.calls[0], id='write'))
+                op, cp = operation.begin(None, ['team', 'T'], calls)
+                cp['operation']['state'] = 'unknown'
+                self.task['execution'].update(state='needs_verification', checkpoint=cp)
+                original = self.recovery.request
+                def request(method, path, body=None, *args, **kwargs):
+                    if body and body.get('action') == 'claim':
+                        return {'task': copy.deepcopy(self.task)}
+                    return original(method, path, body, *args, **kwargs)
+                entry = {'task': self.task, 'team_id': 'team', 'etag': 'etag'}
+                with patch.object(self.recovery, 'request', side_effect=request), patch('task_recovery.subprocess.run') as upload:
+                    if mode == 'late':
+                        self.assertEqual(self.recovery.claim({'instance_id': 'instance'}, entry)['task']['execution']['state'], 'needs_verification')
+                        self.recovery.stage_tools(self.identity, op, self.results)
+                    saved = self.recovery.claim({'instance_id': 'instance'}, entry)['task']['execution']
+                    if mode in ('mixed', 'absent'):
+                        self.assertEqual(saved['state'], 'needs_verification')
+                        upload.assert_not_called()
+                    else:
+                        self.assertEqual(saved['state'], 'active')
+                        self.assertEqual(saved['checkpoint']['completed_steps'], [op])
+                        upload.assert_called_once()
+                        self.assertIn(b'confirmed output' if mode == 'late' else b'Read interrupted', upload.call_args.kwargs['input'])
+
     def test_stage_tools_rejects_unknown_effect_without_clearing_the_fence(self):
         with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, TEAMHARNESS_RUNTIME_CONFIG=root + '/runtime.yaml'):
             op = self.recovery.begin_tools(self.identity, self.calls)

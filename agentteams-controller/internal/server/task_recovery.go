@@ -32,14 +32,16 @@ type taskRetiredRun struct {
 }
 
 type taskExecution struct {
-	RetiredRuns []taskRetiredRun `json:"retired_runs,omitempty"`
-	Generation  uint64           `json:"generation"`
-	InstanceID  string           `json:"instance_id"`
-	ProcessID   string           `json:"process_id"`
-	Runtime     string           `json:"runtime"`
-	State       string           `json:"state"`
-	Checkpoint  *taskCheckpoint  `json:"checkpoint,omitempty"`
-	HandoffID   string           `json:"handoff_id,omitempty"`
+	Interrupted  *taskOperation    `json:"interrupted_operation,omitempty"`
+	Verification *taskVerification `json:"verification,omitempty"`
+	RetiredRuns  []taskRetiredRun  `json:"retired_runs,omitempty"`
+	Generation   uint64            `json:"generation"`
+	InstanceID   string            `json:"instance_id"`
+	ProcessID    string            `json:"process_id"`
+	Runtime      string            `json:"runtime"`
+	State        string            `json:"state"`
+	Checkpoint   *taskCheckpoint   `json:"checkpoint,omitempty"`
+	HandoffID    string            `json:"handoff_id,omitempty"`
 	// The process generation that saved the current reply. Only its own
 	// acknowledged final callback can seal its native turn.
 	ReplyGeneration  uint64 `json:"reply_generation,omitempty"`
@@ -519,7 +521,8 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 		writeError(w, 409, "invalid authoritative execution record")
 		return
 	}
-	var status string
+	var status, assignee string
+	_ = json.Unmarshal(task["assigned_to"], &assignee)
 	_ = json.Unmarshal(task["status"], &status)
 	if status == "completed" && input.Action != "claim" {
 		cp := execution.Checkpoint
@@ -543,7 +546,11 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 		writeHandoffAdmissionError(w, err)
 		return
 	}
-	if err := checkHandoffExecution(op, start, input.Action); err != nil {
+	admission := input.Action
+	if admission == "resume_interrupted" {
+		admission = "claim"
+	}
+	if err := checkHandoffExecution(op, start, admission); err != nil {
 		writeError(w, 409, err.Error())
 		return
 	}
@@ -563,11 +570,27 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 		}
 		savedResult = string(result)
 	}
-	if input.Action == "claim" && !canClaimSavedReply(r, execution.Checkpoint) {
+	if admission == "claim" && !canClaimSavedReply(r, execution.Checkpoint) {
 		writeError(w, 409, "this saved result requires device-scoped Matrix delivery")
 		return
 	}
 	switch input.Action {
+	case "resume_interrupted":
+		// A replacement Worker can perform independent work after looking for a
+		// receipt. Preserve the original uncertainty outside the active tool slot.
+		v, cp := execution.Verification, execution.Checkpoint
+		if !sameProcess || status != "in_progress" || execution.State != "needs_verification" ||
+			v == nil || !v.Replaced || v.Attempts < 2 || !time.Now().Before(v.Deadline) ||
+			!unresolvedOperation(cp) || cp.Operation.ID != v.Operation || cp.Delivery != "" || cp.Result != nil ||
+			execution.Interrupted != nil || !strings.HasPrefix(v.Operation, "tools:") ||
+			v.Assignee != assignee || task["task_cancellation"] != nil || task["task_submission"] != nil {
+			writeError(w, 409, "interrupted operation changed or still under verification")
+			return
+		}
+		execution.Interrupted = cp.Operation
+		cp.Operation = nil
+		cp.Version++
+		execution.State = "active"
 	case "claim":
 		restart := sameProcess && execution.State == "released" && (status == "assigned" || status == "in_progress") && (execution.Checkpoint == nil || execution.Checkpoint.Result == nil)
 		if !sameProcess || restart {
@@ -633,8 +656,21 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 		writeError(w, 400, "unsupported execution action")
 		return
 	}
-	// submit_task saves result.md before publishing submitted metadata. A
-	// process may stop before its native final-text hook saves delivery.
+	// Only an explicit recovery claim starts the grace period. A running
+	// tool checkpoint, even a very old one, does not establish interruption.
+	if !unresolvedOperation(execution.Checkpoint) {
+		execution.Verification = nil
+	} else if input.Action == "claim" && status == "in_progress" {
+		var main string
+		_ = json.Unmarshal(task["main_task_id"], &main)
+		if main != "" && !execution.admitVerification(time.Now().UTC(), caller, assignee) {
+			writeError(w, 409, "verification already scheduled")
+			return
+		}
+		if main != "" && !sameProcess && execution.Generation > 1 {
+			execution.Verification.Replaced = true
+		}
+	}
 	var submissionID string
 	_ = json.Unmarshal(task["submission_id"], &submissionID)
 	if input.Action == "claim" && (status == "submitted" || status == "completed") &&
@@ -745,7 +781,7 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 			h.project.syncTaskHandoff(r.Context(), key, child)
 		}
 	}
-	if input.Action == "claim" && !handoffClaimStillOpen(w, r, h.project.oss, name, start) {
+	if admission == "claim" && !handoffClaimStillOpen(w, r, h.project.oss, name, start) {
 		return
 	}
 	w.Header().Set("ETag", contentETag(body))

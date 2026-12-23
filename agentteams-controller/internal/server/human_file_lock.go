@@ -48,7 +48,7 @@ import (
 
 const (
 	// humanPathLockTTL bounds a leaked lease; it comfortably covers the
-	// slowest in-protocol operation (a 64 MiB upload) without renewal.
+	// slowest in-protocol operation (a 100 MiB upload) without renewal.
 	humanPathLockTTL = 5 * time.Minute
 	// humanPathLockRetries and humanPathLockBudget cap the acquisition
 	// backoff: up to 10 attempts within a ~1 second total wait budget.

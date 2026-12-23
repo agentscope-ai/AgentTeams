@@ -305,7 +305,7 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
     },
     "artifact": {
         "description": (
-            "Publish a workspace file to a Matrix room (m.video for video, m.file otherwise). "
+            "Publish a workspace file or an ordered image album to a Matrix room. "
             "Use this for explicit user-visible room files, not shared storage sync. "
             "The file path must be relative to workspaceDir and must not escape it."
         ),
@@ -314,8 +314,15 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["publish_file"],
-                    "description": "Upload one local workspace file to Matrix media and send it to the room.",
+                    "enum": ["publish_file", "publish_album"],
+                    "description": "publish_file sends one file in one message. publish_album sends multiple images in one message. The Leader can choose either or combine them according to user preferences.",
+                },
+                "images": {
+                    "type": "array", "minItems": 2, "maxItems": 20,
+                    "description": "Ordered PNG, JPEG, GIF or WebP images for publish_album. First is the cover.",
+                    "items": {"type": "object", "required": ["path"], "properties": {
+                        "path": {"type": "string"}, "filename": {"type": "string"}, "caption": {"type": "string"}
+                    }},
                 },
                 "path": {
                     "type": "string",
@@ -335,7 +342,7 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 },
                 "parentEventId": {
                     "type": "string",
-                    "description": "Optional Matrix text event id that this file should attach to.",
+                    "description": "Optional Matrix text event id. A single file attaches to it. An album replies to it.",
                 },
                 "attachmentParentEventId": {
                     "type": "string",

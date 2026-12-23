@@ -11,11 +11,15 @@ import (
 )
 
 func TestHumanPresignReleaseLimit(t *testing.T) {
-	const capBytes = int64(64 << 20)
-	for _, configured := range []string{"", "5368709120", "67108865", "1024"} {
+	const capBytes = int64(100 << 20)
+	for _, configured := range []string{"", "5368709120", "104857601", "1024"} {
 		t.Run(configured, func(t *testing.T) {
 			t.Setenv("HUMAN_FILE_PRESIGN_MAX_BYTES", configured)
+			t.Setenv("HUMAN_FILE_MAX_BYTES", "")
 			h, _, _ := newHumanFilesRig(t)
+			if h.maxFileBytes != capBytes {
+				t.Fatalf("direct limit=%d", h.maxFileBytes)
+			}
 			pr := hfPresign(t, h, "alice", "limit.bin", "presign=1")
 			want := capBytes
 			if configured == "1024" {
@@ -36,7 +40,7 @@ type oversizedPresignStage struct {
 
 func (s *oversizedPresignStage) StatMeta(ctx context.Context, key string) (oss.ObjectMeta, error) {
 	if key == s.key {
-		return oss.ObjectMeta{Size: (64 << 20) + 1}, nil
+		return oss.ObjectMeta{Size: (100 << 20) + 1}, nil
 	}
 	return s.Memory.StatMeta(ctx, key)
 }

@@ -180,28 +180,13 @@ func (h *ProjectHandler) SubmitTask(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		identity, _ := json.Marshal([]any{team, id, execution.Generation, execution.ProcessID, execution.InstanceID, digest})
-		submissionHash := sha256.Sum256(identity)
-		submissionID := hex.EncodeToString(submissionHash[:])
-		submission := taskSubmission{ID: submissionID, Digest: digest, Request: input, Generation: execution.Generation, ProcessID: execution.ProcessID, InstanceID: execution.InstanceID}
-		if successful && unresolvedOperation(execution.Checkpoint) {
-			submission.PendingOperationID = execution.Checkpoint.Operation.ID
-		}
-		task["task_submission"] = submission
-		task["status"], task["submission_id"], task["summary"], task["result_status"] = "submitted", submissionID, input.Summary, input.Status
-		task["result_path"] = "shared/tasks/" + id + "/artifacts/" + reportDigest
-		task["deliverables"], task["deliverable_refs"] = deliverables, input.Artifacts
-		if successful && (task["decision_class"] == "r1" || task["decisionClass"] == "r1") {
-			if _, err := ensureReviewRequest(task); err != nil {
-				writeError(w, 409, "invalid approval records")
-				return
-			}
-		}
-		task["submitted_at"] = time.Now().UTC().Format(time.RFC3339Nano)
 		caller := authpkg.CallerFromContext(r.Context())
-		event := coordinationEvent{Kind: "task_submitted", TaskID: id, MainTaskID: coordinationString(task, "main_task_id"), ProjectID: coordinationString(task, "project_id"), SubmissionID: submissionID}
-		task["task_notifications"] = map[string]taskNotificationIntent{"submitted": {Event: event, ActorRole: caller.Role, ActorName: caller.Username, Team: caller.Team, Status: "pending"}}
-		appendTaskOperationHistory(task, "in_progress", "submitted", "submit_task", authzActor(caller))
+		submission, err := recordTaskSubmission(task, team, id, execution, input, digest, reportDigest, deliverables, caller)
+		if err != nil {
+			writeError(w, 409, err.Error())
+			return
+		}
+		submissionID := submission.ID
 		if direct && successful {
 			// A report closing an unresolved operation has no recoverable reply
 			// callback. Normal submissions wait for Matrix delivery before dispatch.
@@ -269,4 +254,33 @@ func validateTaskSubmissionCommit(w http.ResponseWriter, current, next []byte) b
 		}
 	}
 	return true
+}
+
+// The execution owner and recovery reconciler use the same immutable
+// candidate identity and transactional notification outbox.
+func recordTaskSubmission(task map[string]any, team, id string, execution taskExecution, input taskSubmitRequest, digest, reportDigest string, deliverables []string, caller *authpkg.CallerIdentity) (taskSubmission, error) {
+	identity, _ := json.Marshal([]any{team, id, execution.Generation, execution.ProcessID, execution.InstanceID, digest})
+	submissionHash := sha256.Sum256(identity)
+	submissionID := hex.EncodeToString(submissionHash[:])
+	submission := taskSubmission{ID: submissionID, Digest: digest, Request: input, Generation: execution.Generation, ProcessID: execution.ProcessID, InstanceID: execution.InstanceID}
+	// An exception report closes this generation too. Keep its operation
+	// evidence for review without scheduling another recovery of that report.
+	if unresolvedOperation(execution.Checkpoint) {
+		submission.PendingOperationID = execution.Checkpoint.Operation.ID
+	}
+	task["task_submission"] = submission
+	task["status"], task["submission_id"], task["summary"], task["result_status"] = "submitted", submissionID, input.Summary, input.Status
+	task["result_path"] = "shared/tasks/" + id + "/artifacts/" + reportDigest
+	task["deliverables"], task["deliverable_refs"] = deliverables, input.Artifacts
+	if (input.Status == "SUCCESS" || input.Status == "SUCCESS_WITH_NOTES") && (task["decision_class"] == "r1" || task["decisionClass"] == "r1") {
+		if _, err := ensureReviewRequest(task); err != nil {
+			return taskSubmission{}, errors.New("invalid approval records")
+		}
+	}
+	task["submitted_at"] = time.Now().UTC().Format(time.RFC3339Nano)
+
+	event := coordinationEvent{Kind: "task_submitted", TaskID: id, MainTaskID: coordinationString(task, "main_task_id"), ProjectID: coordinationString(task, "project_id"), SubmissionID: submissionID}
+	task["task_notifications"] = map[string]taskNotificationIntent{"submitted": {Event: event, ActorRole: caller.Role, ActorName: caller.Username, Team: caller.Team, Status: "pending"}}
+	appendTaskOperationHistory(task, "in_progress", "submitted", "submit_task", authzActor(caller))
+	return submission, nil
 }

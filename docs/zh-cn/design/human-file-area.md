@@ -76,7 +76,7 @@ humans/                              （由初始化器创建）
 ### `PUT /api/v1/humans/{name}/files/{path...}`
 
 - 原始请求体即文件内容。
-- 单文件大小上限：默认 **64 MiB**，可通过环境变量 `HUMAN_FILE_MAX_BYTES` 覆盖；超限 → `413`，`{"code":"size_exceeded"}`。
+- 单文件大小上限：默认 **100 MiB**，可通过环境变量 `HUMAN_FILE_MAX_BYTES` 覆盖；超限 → `413`，`{"code":"size_exceeded"}`。
 - 可选 `If-Match: <etag>` 提供乐观并发控制；etag 过期或目标尚不存在 → `412`，`{"code":"etag_mismatch"}`。
 - 写入前执行工作区配额检查：`usedBytes + size` 超过 `workspaceQuotaBytes` → `413`，`{"code":"quota_exceeded"}`。
 - **跨 Controller 原子预留：** 配额不只用进程内检查；每个 Human 使用

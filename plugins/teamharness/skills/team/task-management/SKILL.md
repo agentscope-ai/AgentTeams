@@ -256,6 +256,12 @@ this correction graph; do not send code changes to the Reviewer or bypass the
 recheck. Omit replacement requirements when no replacement is intended. Do not reopen the rejected
 execution, replace the main task or bypass required Human approval.
 
+For a blocked submission, describe the blocker in your review note. You may
+provide a safe next step in the same review, or omit replacement instructions
+while waiting for a prerequisite. If an earlier action may have taken effect,
+include any available receipt and ask the next Worker to check its status and
+reuse completed work. Missing local files alone do not prove failure.
+
 When a Human resolves a blocker after you have already reviewed the blocked execution,
 use `reject` on that execution with the new context in `replacementSpec` and your
 reason in `note`. You can do this from the follow-up conversation. The system

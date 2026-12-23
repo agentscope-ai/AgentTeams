@@ -3,11 +3,18 @@
 
 set -euo pipefail
 
+case "${AGENTTEAMS_AGENT_ROLE:-}" in
+    ""|manager|admin) ;;
+    *) echo "You cannot distribute Worker skills from this role. Report missing assignments to your Manager." >&2
+       exit 1 ;;
+esac
+
 WORKER_NAME=""
 SKILL_NAME=""
 ADD_SKILL=""
 REMOVE_SKILL=""
 NOTIFY=true
+RECOVER_ONLY=true
 
 if [ -f /opt/agentteams/scripts/lib/agentteams-env.sh ]; then
     # shellcheck disable=SC1091
@@ -38,8 +45,24 @@ mirror_skill() {
     local source
     local recover_only="${3:-false}"
     local destination="${AGENTTEAMS_STORAGE_PREFIX}/agents/${worker}/skills/${skill}"
+    # The Controller already mirrors catalog packages. Do not turn a missing
+    # name into an assignment, or look up the catalog during reconciliation.
+    if [ -n "$ADD_SKILL" ] && ! find_skill_source "$skill" >/dev/null; then
+        if agt skill list | jq -e --arg skill "$skill"             'any(.skills[]?; .name == $skill and .source == "shared")' >/dev/null; then
+            return 0
+        fi
+    fi
     if declare -F ensure_mc_credentials >/dev/null 2>&1; then
         ensure_mc_credentials
+    fi
+    # A missing alias silently turns both mirror and stat into local file
+    # operations. Check the active mc configuration without logging secrets.
+    local storage_alias="${AGENTTEAMS_STORAGE_PREFIX%%/*}"
+    if [[ ! "$storage_alias" =~ ^[A-Za-z][A-Za-z0-9_-]*$ ]] ||
+        ! mc alias list "$storage_alias" --json 2>/dev/null |
+            jq -se --arg alias "$storage_alias" 'any(.[]; .status == "success" and .alias == $alias and (.URL | startswith("http://") or startswith("https://")))' >/dev/null; then
+        echo "Worker skill storage alias unavailable; keep the configured HOME and mc environment" >&2
+        return 1
     fi
     # Reconciliation restores missing files; it must not roll back a newer
     # copy distributed through the public Skill API from a stale workspace.
@@ -103,15 +126,20 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --worker) WORKER_NAME="$2"; shift 2 ;;
         --skill) SKILL_NAME="$2"; shift 2 ;;
-        --add-skill) ADD_SKILL="$2"; shift 2 ;;
+        --add-skill)
+            if [ "${AGT_INTERNAL_SKILL_INSTALL:-}" != 1 ]; then
+                echo "Tip: for routine installs, use agt skill install --worker NAME -f FILE.zip or --name SKILL." >&2
+            fi
+            ADD_SKILL="$2"; shift 2 ;;
         --remove-skill) REMOVE_SKILL="$2"; shift 2 ;;
         --no-notify) NOTIFY=false; shift ;;
+        --restore-previous) RECOVER_ONLY=false; shift ;;
         *) echo "Unknown option: $1" >&2; exit 2 ;;
     esac
 done
 
 if [ -z "${WORKER_NAME}" ] && [ -z "${SKILL_NAME}" ]; then
-    echo "Usage: $0 --worker NAME [--add-skill SKILL|--remove-skill SKILL] | --skill SKILL" >&2
+    echo "Usage: $0 --worker NAME [--remove-skill SKILL] | --skill SKILL" >&2
     exit 2
 fi
 [ -z "${ADD_SKILL}" ] || [ -z "${REMOVE_SKILL}" ] || { echo "--add-skill and --remove-skill are mutually exclusive" >&2; exit 2; }
@@ -122,7 +150,7 @@ fi
 if [ -n "${WORKER_NAME}" ] && [ -n "${SKILL_NAME}" ] \
     && [ -z "${ADD_SKILL}" ] && [ -z "${REMOVE_SKILL}" ] \
     && [ "${NOTIFY}" = false ]; then
-    mirror_skill "${WORKER_NAME}" "${SKILL_NAME}" true
+    mirror_skill "${WORKER_NAME}" "${SKILL_NAME}" "${RECOVER_ONLY}"
     exit 0
 fi
 

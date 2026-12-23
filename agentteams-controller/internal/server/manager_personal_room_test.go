@@ -9,6 +9,7 @@ import (
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss/ossfake"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
@@ -34,7 +35,11 @@ func TestManagerResponsesUseOnlyCallersPrivateRoom(t *testing.T) {
 				human.Labels[v1beta1.LabelSystemAdmin] = "true"
 			}
 			c := fake.NewClientBuilder().WithScheme(newServerTestScheme(t)).WithObjects(manager, human).Build()
-			h := NewResourceHandler(c, "default", nil, "", nil)
+			store := ossfake.NewMemory()
+			if err := store.PutObject(t.Context(), "agents/manager/model-health.json", []byte(`{"reminders":[{"recipient":"@admin:localhost","id":"health-1"},{"recipient":"@other:localhost","id":"other"}]}`)); err != nil {
+				t.Fatal(err)
+			}
+			h := NewResourceHandler(c, "default", nil, "", nil).WithOSS(store)
 			for _, list := range []bool{false, true} {
 				r := httptest.NewRequest(http.MethodGet, "/api/v1/managers/default", nil)
 				r.SetPathValue("name", "default")
@@ -56,6 +61,13 @@ func TestManagerResponsesUseOnlyCallersPrivateRoom(t *testing.T) {
 					if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 						t.Fatal(err)
 					}
+				}
+				if tc.system {
+					if len(got.ModelHealthReminders) != 1 || got.ModelHealthReminders[0].ID != "health-1" {
+						t.Fatal(got.ModelHealthReminders)
+					}
+				} else if len(got.ModelHealthReminders) > 0 {
+					t.Fatal("foreign health reminder")
 				}
 				if w.Code != 200 || got.RoomID != tc.want {
 					t.Fatalf("list=%v room=%q want=%q status=%d", list, got.RoomID, tc.want, w.Code)

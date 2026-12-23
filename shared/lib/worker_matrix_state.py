@@ -200,7 +200,7 @@ class WorkerMatrix:
         """Retain fully decoded rooms and their history gaps while another room awaits decode."""
         return self._commit_sync(snapshot, consumer, None, timelines)
 
-    def _commit_sync(self, snapshot, consumer, next_batch, timelines, *, quarantine=None):
+    def _commit_sync(self, snapshot, consumer, next_batch, timelines, *, quarantine=None, retry=True):
         current = self.consumer(snapshot, account=consumer["account"],
                                 device=consumer.get("device", ""), format=consumer["format"])
         if consumer["runtime"] != self.runtime or consumer["token"] != current["token"]:
@@ -230,6 +230,18 @@ class WorkerMatrix:
         cursor = None if next_batch is None else {**current, "from_token": current["token"], "token": next_batch}
         try:
             saved = self.ingest(snapshot, cursor, inputs, rooms, **({"quarantine": quarantine} if quarantine else {}))
+        except RecoveryConflict as exc:
+            # A completed turn may retire pending work during the long poll.
+            # Rebuild against current coverage only when this exact native
+            # consumer still owns the same cursor. Never re-dispatch a turn.
+            if (not retry or not isinstance(exc.__cause__, urllib.error.HTTPError)
+                    or exc.__cause__.code not in (409, 412)):
+                raise
+            fresh = self.load()
+            if (not fresh.get("etag") or fresh["etag"] == snapshot["etag"]
+                    or fresh["state"]["active_start"] != snapshot["state"]["active_start"]):
+                raise
+            return self._commit_sync(fresh, consumer, next_batch, timelines, quarantine=quarantine, retry=False)
         except MatrixBatchTooLarge:
             # Only a local size rejection proves nothing was sent. Keep each
             # room's ordered window and gap together. Filtered windows and

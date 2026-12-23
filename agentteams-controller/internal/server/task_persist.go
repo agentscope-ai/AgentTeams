@@ -15,7 +15,6 @@ import (
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
-	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 )
 
 var persistLabel = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
@@ -159,12 +158,11 @@ func (h *ProjectHandler) SetPersist(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	strict, ok := h.oss.(conditionalWriter)
-	if !ok {
-		writeError(w, 503, "conditional storage required")
+	if h.taskState == nil {
+		writeError(w, 503, "task state backend required")
 		return
 	}
-	body, err := h.oss.GetObject(r.Context(), key)
+	body, version, err := h.taskState.ReadTask(r.Context(), key)
 	var task map[string]any
 	if err != nil || json.Unmarshal(body, &task) != nil {
 		writeError(w, 503, "task unavailable")
@@ -257,8 +255,8 @@ func (h *ProjectHandler) SetPersist(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 413, "task too large")
 		return
 	}
-	if err = strict.PutObjectIfMatchStrict(r.Context(), key, next, contentETag(body)); err != nil {
-		if errors.Is(err, oss.ErrPreconditionFailed) {
+	if _, err = h.taskState.CommitTaskMeta(r.Context(), key, next, version); err != nil {
+		if errors.Is(err, ErrTaskVersionConflict) {
 			writeError(w, 409, "task changed; refresh and retry")
 			return
 		}

@@ -65,6 +65,13 @@ def docker(*a, data=None):
     return subprocess.check_output(["docker", *a], input=data, timeout=25)
 
 
+def breakdown(db):
+    return db.execute(
+        "SELECT room,worker,sum(inp+out) FROM calls JOIN call_workers USING(id) "
+        "GROUP BY room,worker HAVING sum(inp+out)>0"
+    )
+
+
 def collect(prefix):
     import sqlite3, re
 
@@ -72,6 +79,7 @@ def collect(prefix):
     db.execute(
         "CREATE TABLE IF NOT EXISTS calls(id TEXT PRIMARY KEY,room TEXT,turnid TEXT,stamp TEXT,inp INTEGER,out INTEGER,cached INTEGER)"
     )
+    db.execute("CREATE TABLE IF NOT EXISTS call_workers(id TEXT PRIMARY KEY,worker TEXT)")
     for name in docker("ps", "--format", "{{.Names}}").decode().splitlines():
         if not (name.startswith(prefix + "-worker-") or name == prefix + "-manager"):
             continue
@@ -95,6 +103,11 @@ def collect(prefix):
                 ):
                     continue
                 db.execute("INSERT OR IGNORE INTO calls VALUES(?,?,?,?,?,?,?)", row)
+                if name.startswith(prefix + "-worker-"):
+                    db.execute(
+                        "INSERT OR IGNORE INTO call_workers VALUES(?,?)",
+                        (row[0], name[len(prefix + "-worker-"):]),
+                    )
             db.commit()
         except (subprocess.SubprocessError, ValueError):
             print("collection unavailable", name, file=sys.stderr)
@@ -115,6 +128,8 @@ def collect(prefix):
                 ).timestamp()
             ),
         )
+    for room, worker, tokens in breakdown(db):
+        rows[room].setdefault("workers", {})[worker] = tokens
     code = """set -eu; umask 077; mkdir -p /run/agentteams-usage; cd /run/agentteams-usage
 while read -r key stats;do printf '%s' "$stats" > "$key.tmp"; mv "$key.tmp" "$key.json";done"""
     docker(

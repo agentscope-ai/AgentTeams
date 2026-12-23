@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -16,11 +17,26 @@ import (
 )
 
 type roomTokens struct {
-	Input   int64 `json:"input"`
-	Output  int64 `json:"output"`
-	Cached  int64 `json:"cached"`
-	Turns   int64 `json:"turns"`
-	Updated int64 `json:"updated"`
+	Input   int64            `json:"input"`
+	Output  int64            `json:"output"`
+	Cached  int64            `json:"cached"`
+	Turns   int64            `json:"turns"`
+	Updated int64            `json:"updated"`
+	Workers map[string]int64 `json:"workers,omitempty"`
+}
+
+var usageWorkerName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,252}$`)
+
+// Ignore an inconsistent optional breakdown without discarding the room totals.
+func (u *roomTokens) validateWorkers() {
+	remaining := u.Input + u.Output
+	for name, count := range u.Workers {
+		if !usageWorkerName.MatchString(name) || count <= 0 || count > remaining {
+			u.Workers = nil
+			return
+		}
+		remaining -= count
+	}
 }
 
 func (h *chatContextHandler) roomUsage(w http.ResponseWriter, r *http.Request) {
@@ -57,5 +73,6 @@ func (h *chatContextHandler) roomUsage(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, 404, "usage unavailable")
 		return
 	}
+	u.validateWorkers()
 	httputil.WriteJSON(w, 200, u)
 }

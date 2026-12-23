@@ -100,6 +100,13 @@ class BuildWorkflowTests(unittest.TestCase):
         rc = workflow('build-rc.yml')['jobs']['build-rc']['steps']
         self.assertIn('openhuman-worker', next(s['run'] for s in rc if s.get('name') == 'Build and push multi-arch images'))
 
+    def test_rc_images_identify_the_checkout_and_never_promote_latest(self):
+        steps = workflow('build-rc.yml')['jobs']['build-rc']['steps']
+        command = next(s['run'] for s in steps if s.get('name') == 'Build and push multi-arch images')
+        self.assertIn('VERSION="$VERSION" PUSH_LATEST= ', command)
+        self.assertIn('--label org.opencontainers.image.revision=$GITHUB_SHA', command)
+        self.assertIn('--label org.opencontainers.image.version=$VERSION', command)
+
     def test_release_waits_for_public_chart(self):
         helm = workflow('deploy-helm-to-oss.yml')
         self.assertEqual(set(helm[True]), {'workflow_call', 'workflow_dispatch'})

@@ -361,7 +361,7 @@ func (h *ProjectHandler) nativeOperationAuthority(r *http.Request, operation can
 		if !isSafeTaskID(mainID) {
 			return nil, errors.New("invalid main task")
 		}
-		main, _, _, err := h.readTaskPlan(r.Context(), path.Join(path.Dir(path.Dir(operation.TaskKey)), mainID, "meta.json"), coordinationString(record, "task_plan_id"))
+		main, _, _, _, err := h.readTaskPlan(r.Context(), path.Join(path.Dir(path.Dir(operation.TaskKey)), mainID, "meta.json"), coordinationString(record, "task_plan_id"))
 		if err != nil {
 			return nil, err
 		}

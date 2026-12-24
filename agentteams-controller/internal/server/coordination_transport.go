@@ -943,6 +943,8 @@ func (h *CoordinationHandler) continuationAnnounced(ctx context.Context, e coord
 	text := "已安排续派「" + coordinationTaskTitle(e, main) + "」，由 " + e.RecipientName + " 继续处理。"
 	_, err := h.sendMatrixContent(ctx, e.ActorRole, e.ActorName, e.RoomID, "continuation-"+e.ID, taskBusinessText(text, ""), true)
 	return err == nil
+}
+
 // matrixTaskAssignmentAckTimeout bounds how long a Matrix task assignment
 // notification may stay "running" without the runtime claiming the task.
 // Without it a send API success would be treated as delivery forever.

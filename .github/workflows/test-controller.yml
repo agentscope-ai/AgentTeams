@@ -134,6 +134,10 @@ jobs:
           go-version-file: agentteams-controller/go.mod
           cache-dependency-path: agentteams-controller/go.sum
 
+      - name: Check Go formatting
+        working-directory: agentteams-controller
+        run: make gofmt-check
+
       - name: Unit tests
         working-directory: agentteams-controller
         run: make test-unit

@@ -55,7 +55,6 @@ import (
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
-	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -108,13 +107,9 @@ func NewWorkerSkillsHandler(c client.Client, namespace, kubeMode, containerPrefi
 }
 
 // defaultWorkerBaseURL resolves the worker's qwenpaw app base URL via the
-// effective container prefix and the system-wins console port — identical
-// to the workspace-file and channel proxies, so the dial always targets the
-// port the container listens on (a conflicting spec.env value is discarded
-// at creation time).
+// effective container prefix and the system-wins console port.
 func (h *WorkerSkillsHandler) defaultWorkerBaseURL(name string, env map[string]string) string {
-	port := service.EffectiveWorkerConsolePort(env)
-	return fmt.Sprintf("http://%s%s:%s", h.containerPrefix, name, port)
+	return workerBaseURL(h.containerPrefix, name, env)
 }
 
 // skillScope validates the worker name, enforces embedded mode and the W8
@@ -304,17 +299,6 @@ func (h *WorkerSkillsHandler) serveSkills(w http.ResponseWriter, r *http.Request
 		_, _ = w.Write(upstreamBody)
 	default:
 		httputil.WriteError(w, http.StatusBadGateway,
-			fmt.Sprintf("worker skill API error (status %d): %s", resp.StatusCode, truncateForSkillMessage(string(upstreamBody))))
+			fmt.Sprintf("worker skill API error (status %d): %s", resp.StatusCode, truncateForMessage(string(upstreamBody))))
 	}
-}
-
-// truncateForSkillMessage caps an upstream body embedded in an error
-// message. (Deliberately distinct from the channel proxy's helper so the
-// two files stay independently mergeable.)
-func truncateForSkillMessage(s string) string {
-	const max = 4096
-	if len(s) <= max {
-		return s
-	}
-	return s[:max] + "…(truncated)"
 }

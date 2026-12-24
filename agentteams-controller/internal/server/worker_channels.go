@@ -91,7 +91,6 @@ import (
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
-	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -147,10 +146,10 @@ var reservedChannelSubpaths = map[string]bool{"types": true, "schemas": true}
 
 // ChannelsHandler proxies the worker channel-configuration endpoints.
 type ChannelsHandler struct {
-	client          client.Client
-	namespace       string
-	kubeMode        string
-	http            *http.Client
+	client    client.Client
+	namespace string
+	kubeMode  string
+	http      *http.Client
 	// longPollHTTP is used only for routes whose upstream holds the
 	// connection open (qrcode/status). The generic client's 5s timeout
 	// would cut every iLink status long-poll before it can return.
@@ -201,12 +200,9 @@ func NewChannelsHandler(c client.Client, namespace, kubeMode, containerPrefix st
 }
 
 // defaultWorkerBaseURL resolves the worker's qwenpaw app base URL via the
-// effective container prefix and the system-wins console port — identical to
-// the checkpoint proxy, so the dial always targets the port the container
-// listens on (a conflicting spec.env value is discarded at creation time).
+// effective container prefix and the system-wins console port.
 func (h *ChannelsHandler) defaultWorkerBaseURL(name string, env map[string]string) string {
-	port := service.EffectiveWorkerConsolePort(env)
-	return fmt.Sprintf("http://%s%s:%s", h.containerPrefix, name, port)
+	return workerBaseURL(h.containerPrefix, name, env)
 }
 
 // channelsScope validates the worker name, enforces embedded mode and the W8

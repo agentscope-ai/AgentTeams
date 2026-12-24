@@ -1309,10 +1309,6 @@ func (p *Provisioner) ReconcileRoomMembership(ctx context.Context, roomID string
 	return p.ReconcileRoomMembershipWithActorToken(ctx, roomID, desired, "", "")
 }
 
-func (p *Provisioner) ReconcileRoomMembershipWithInviteToken(ctx context.Context, roomID string, desired []string, inviteToken, inviteActor string) error {
-	return p.ReconcileRoomMembershipWithActorToken(ctx, roomID, desired, inviteToken, inviteActor)
-}
-
 func (p *Provisioner) ReconcileRoomMembershipWithActorToken(ctx context.Context, roomID string, desired []string, actorToken, actorName string) error {
 	logger := log.FromContext(ctx)
 

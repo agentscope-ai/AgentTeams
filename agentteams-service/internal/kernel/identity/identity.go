@@ -18,11 +18,12 @@ import (
 type Role string
 
 const (
-	RoleAdmin      Role = "admin"
-	RoleManager    Role = "manager"
-	RoleHuman      Role = "human"
-	RoleTeamLeader Role = "team-leader"
-	RoleWorker     Role = "worker"
+	RoleAdmin         Role = "admin"
+	RoleManager       Role = "manager"
+	RoleHuman         Role = "human"
+	RoleTeamLeader    Role = "team-leader"
+	RoleWorker        Role = "worker"
+	RoleExternalAgent Role = "external-agent"
 )
 
 // Identity is the JSON shape returned by POST /internal/v1/token-review.
@@ -37,6 +38,9 @@ type Identity struct {
 	Capabilities         []string `json:"capabilities,omitempty"`
 	AccessibleWorkers    []string `json:"accessibleWorkers,omitempty"`
 	WorkerName           string   `json:"workerName,omitempty"`
+	// OwnerHuman is set for an owner-bound external assistant. Read-only
+	// owner-anchor policies (knowledge) use it to follow the owner.
+	OwnerHuman string `json:"ownerHuman,omitempty"`
 }
 
 // TeamMatches mirrors CallerIdentity.TeamMatches: the L2 team set wins,

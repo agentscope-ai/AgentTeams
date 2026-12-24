@@ -24,6 +24,31 @@ channel 或后续事件唤醒时，通过持久化 project/task state 恢复上�
 - 不直接依赖 CoPaw 包；TeamHarness 在 `plugins/teamharness/mcp/` 下维护
   runtime-neutral 的模型、store 和 MCP tool 语义。
 
+## 0. Service 数据面身份契约（R3）
+
+controller/service 数据面启用后（`AGENTTEAMS_KERNEL_TASKFORGE=1`，R1 task
+bridge 走 service 任务行），teamharness 的 caller 字段与 service 权威身份按下
+面映射：
+
+- `project_uid` 由 service 权威生成（26 位 Crockford ULID）。caller 只给可读的
+  `project_key`（即 `projectId`），service 缺省用 `NewID()` 铸 `project_uid` 并在
+  201 / 项目与任务视图中同时返回 `project_uid` + `project_key`。
+- `project_key` 只在 `(owner_scope, owner_team_key)` 内唯一，不是全局身份；
+  `shared/projects/{project_key}` 仍沿用可读 key 作路径。
+- `projectId` / `project_id` 只作 legacy 输入/输出别名：任何入口先解析为
+  `project_uid`（uid → 按调用方/目标 `(owner_scope, owner_team_key)` 限定的
+  `project_key` → 同作用域的 `work.project_aliases`）。同一 key/alias 在可寻址的
+  多个作用域命中时返回 typed `409`（`ambiguous_project_ref`），绝不取第一行；
+  跨 team 不可寻址的 key 返回 `404`。
+- 显式非 ULID `project_uid` 默认拒绝（`400`）；仅当它是目标作用域内已登记的
+  `work.project_aliases` 别名，或部署显式设置 `AGENTTEAMS_ALLOW_LEGACY_PROJECT_UID=true`
+  的 legacy controller/importer 过渡窗口才接受。新部署与 TeamHarness 路径不得
+  依赖该开关。
+- 项目房间在项目行创建前只能写 caller 的 key；项目行创建后 room.meta 迁移为
+  `projectId=project_uid` + `projectKey=project_key`。
+- 任务/项目视图同时带 `project_uid` 与 `project_key`；`project_id` 仅为 legacy
+  兼容字段，不再作为跨 namespace 比较依据。
+
 ## 1. Task/Project 模型定义与存储实现
 
 ### ProjectMeta
@@ -61,7 +86,7 @@ channel 或后续事件唤醒时，通过持久化 project/task state 恢复上�
 
 | Field | 说明 |
 | --- | --- |
-| `project_id` | 项目唯一 ID，也是 project 目录名。 |
+| `project_id` | file-mode 下的项目 ID（也是 project 目录名）；service 数据面下权威身份是 service 铸的 `project_uid`（26 位 ULID），`project_id` 只作 legacy 别名。 |
 | `title` | 项目标题。 |
 | `status` | `active` / `paused` / `completed` / `blocked`。 |
 | `mode` | `quick` 或 `project`，Direct Reply 不创建 Project。 |

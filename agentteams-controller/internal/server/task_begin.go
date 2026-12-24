@@ -437,8 +437,14 @@ func (h *ProjectHandler) readProjectMetaDocument(ctx context.Context, projectID,
 			Audience:  h.taskForgeClaimsAudience,
 			IssuedAt:  time.Now().Unix(),
 		}
-		if data, err := h.taskForgeReader.GetProjectMeta(taskforge.WithClaims(ctx, claims), projectID); err == nil {
+		data, err := h.taskForgeReader.GetProjectMeta(taskforge.WithClaims(ctx, claims), projectID)
+		if err == nil {
 			return data, nil
+		}
+		if taskforge.HTTPStatus(err) == http.StatusConflict {
+			// Same key/alias in two addressable scopes: admission must not
+			// guess which project row the task belongs to.
+			return nil, fmt.Errorf("%w: project %q", ErrProjectRefAmbiguous, projectID)
 		}
 	}
 	return h.oss.GetObject(ctx, projectKey)
@@ -464,6 +470,9 @@ func (h *ProjectHandler) taskExecutionAdmissionFailure(ctx context.Context, key 
 		projectKey := path.Join(path.Dir(path.Dir(path.Dir(key))), "projects", projectID, "meta.json")
 		body, err := h.readProjectMetaDocument(ctx, projectID, projectKey)
 		var project map[string]any
+		if errors.Is(err, ErrProjectRefAmbiguous) {
+			return 409, "project reference is ambiguous"
+		}
 		if err != nil || json.Unmarshal(body, &project) != nil {
 			return 503, "project membership unavailable"
 		}

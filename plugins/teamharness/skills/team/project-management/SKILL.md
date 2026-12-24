@@ -128,6 +128,16 @@ taskId: {projectId}-{seq}
 If a user or test provides explicit IDs, preserve them when they are already
 safe.
 
+`projectId` is the readable project key (unique only inside its owner scope),
+not the global identity. In service/kernel mode the service mints the
+canonical `project_uid` (26-char Crockford ULID) and returns both
+`project_uid` and `project_key` on project/task views. Project references are
+resolved server-side (uid, then owner-scoped key, then alias); a key that
+matches more than one project in your addressable scopes (for example a
+global copy and a team copy) is rejected with 409 — address the project by
+`project_uid` to disambiguate. `shared/projects/{projectId}` keeps using the
+readable key.
+
 ## Tool Payload Rule
 
 When calling `projectflow`, pass `payload` as a JSON object, not as a serialized
@@ -176,7 +186,7 @@ For an explicitly requested Project whose initial owners and acceptance criteria
 `start_project` in the source session. It reuses the existing room creation,
 plan validation and delegation operations in one call; you do not send a
 `PROJECT_REQUESTED` self-trigger for this path. Supply the normal
-`create_project` fields, a safe explicit `projectId`, and `tasks`. Each initially
+`create_project` fields, a safe explicit `projectId` (the readable project key), and `tasks`. Each initially
 ready leaf needs `assignedTo` and a bounded `spec`; later tasks can wait for
 their accepted inputs. Runtime-roster names or full Matrix IDs identify owners.
 
@@ -227,9 +237,13 @@ state. When `requesterNotification.sent` is true, do not send it again or call
 `payload.teamId` explicitly only when the project must belong to a different
 team than the calling Worker's own team.
 
-If `projectId` is omitted, TeamHarness derives one from `title` plus timestamp.
-If the generated ID already exists, TeamHarness appends a numeric suffix.
-Explicit `projectId` collisions are rejected.
+In file-backed mode, if `projectId` is omitted, TeamHarness derives one from
+`title` plus timestamp; a generated ID that already exists gets a numeric
+suffix. In service/kernel mode `projectId` is required: pass the readable
+project key and use the returned `project_uid` (26-char ULID) as the
+canonical identity. `project_key` is unique only per owner scope, so the same
+key may exist in the global namespace and a team namespace; resolve by
+`project_uid` when a key is ambiguous (a 409, never a silent first-row pick).
 
 Use `replyRoute` when the requester came from a runtime channel that may need a
 cross-session final report. `channel`, `targetUser`, and `targetSession` must

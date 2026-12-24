@@ -3,6 +3,8 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -40,11 +42,13 @@ func projectDocIsServiceView(project map[string]any) bool {
 
 // resolveProjectUID resolves a project reference (project_uid, legacy project
 // key, or work.project_aliases alias) to the canonical project_uid through
-// the service-backed project read. It reports ok=false when no service reader
-// is wired or the reference is unknown (the caller then keeps its raw value / fails closed).
-func (h *ProjectHandler) resolveProjectUID(ctx context.Context, ref string) (string, bool) {
+// the service-backed project read. A reference that matches more than one
+// project in the addressable scopes returns ErrProjectRefAmbiguous (the
+// service answers 409); an unavailable reader or an unknown reference returns
+// ("", nil) so the caller keeps its raw value and fails closed on the next gate.
+func (h *ProjectHandler) resolveProjectUID(ctx context.Context, ref string) (string, error) {
 	if h == nil || h.taskForgeReader == nil || strings.TrimSpace(ref) == "" {
-		return "", false
+		return "", nil
 	}
 	claims := taskforge.Claims{
 		ActorType: taskforge.ActorSystem,
@@ -54,13 +58,16 @@ func (h *ProjectHandler) resolveProjectUID(ctx context.Context, ref string) (str
 	}
 	data, err := h.taskForgeReader.GetProjectMeta(taskforge.WithClaims(ctx, claims), strings.TrimSpace(ref))
 	if err != nil {
-		return "", false
+		if taskforge.HTTPStatus(err) == http.StatusConflict {
+			return "", fmt.Errorf("%w: project %q", ErrProjectRefAmbiguous, strings.TrimSpace(ref))
+		}
+		return "", nil
 	}
 	var p struct {
 		ProjectUID string `json:"project_uid"`
 	}
 	if json.Unmarshal(data, &p) != nil || strings.TrimSpace(p.ProjectUID) == "" {
-		return "", false
+		return "", nil
 	}
-	return strings.TrimSpace(p.ProjectUID), true
+	return strings.TrimSpace(p.ProjectUID), nil
 }

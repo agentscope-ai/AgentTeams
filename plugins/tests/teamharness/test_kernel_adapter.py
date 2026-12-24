@@ -970,6 +970,77 @@ def _projectflow(
     return kernel_adapter.projectflow(args, action, payload)
 
 
+def _install_recording_roomflow(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Record roomflow calls: create returns a room, set_room_project succeeds."""
+    from mcp.common import refs
+
+    calls: list[dict[str, Any]] = []
+
+    def fake_roomflow(args: dict[str, Any]) -> dict[str, Any]:
+        calls.append(args)
+        if args.get("action") == "set_room_project":
+            return {"ok": True, "tool": "roomflow", "action": "set_room_project", "updated": True}
+        return {"ok": True, "tool": "roomflow", "action": "create_task_room", "roomId": "!fake:matrix.local"}
+
+    monkeypatch.setattr(refs, "_current", None, raising=False)
+    monkeypatch.setitem(refs._defined, "_roomflow", fake_roomflow)
+    return calls
+
+
+def test_task_view_keeps_project_uid_and_key_distinct(stub: Any) -> None:
+    uid = _STUB_ULID_PREFIX + "01"
+    stub.task_by_id["t1"] = {
+        "id": "t1", "project_uid": uid, "project_key": "proj-key-1",
+        "title": "task", "status": "submitted", "version": 1,
+    }
+    out = _taskflow("ack_task", {"taskId": "t1"}, role="worker")
+    assert out is not None and out["ok"] is True
+    view = out["task"]
+    assert view["project_uid"] == uid
+    assert view["project_key"] == "proj-key-1"
+    # The legacy field stays uid-addressed; it never flips back to the key.
+    assert view["project_id"] == uid
+
+
+def test_projectflow_start_writes_room_meta_project_uid(stub: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    room_calls = _install_recording_roomflow(monkeypatch)
+    out = _projectflow("start_project", {
+        "projectId": "p9",
+        "title": "P9",
+        "spec": "build the thing",
+        "dispatchMode": "automatic",
+        "tasks": [{"taskId": "n1", "title": "A", "assignedTo": "@w1:matrix.local", "spec": "do A"}],
+    })
+    assert out is not None and out["ok"] is True
+    project = _stub_lookup_project(stub, "p9")
+    assert project is not None
+    uid = project["project_uid"]
+    assert len(uid) == 26 and uid != "p9"
+    # The room is created first with the caller key (the row/uid do not exist
+    # yet), then rewritten to projectId=uid + projectKey=key once minted.
+    create = next(c for c in room_calls if c.get("action") == "create_task_room")
+    assert create["payload"]["projectId"] == "p9"
+    sync = next(c for c in room_calls if c.get("action") == "set_room_project")
+    assert sync["payload"] == {"roomId": "!fake:matrix.local", "projectUid": uid, "projectKey": "p9"}
+
+
+def test_projectflow_create_quick_writes_room_meta_project_uid(stub: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    room_calls = _install_recording_roomflow(monkeypatch)
+    out = _projectflow("create_quick_project", {
+        "projectId": "p10",
+        "taskId": "p10-01",
+        "assignedTo": "@w1:matrix.local",
+        "roomId": "!src:matrix.local",
+        "spec": "quick job",
+    })
+    assert out is not None and out["ok"] is True
+    project = _stub_lookup_project(stub, "p10")
+    assert project is not None
+    uid = project["project_uid"]
+    sync = next(c for c in room_calls if c.get("action") == "set_room_project")
+    assert sync["payload"] == {"roomId": "!fake:matrix.local", "projectUid": uid, "projectKey": "p10"}
+
+
 def _task_row(task_id: str, status: str, assignee: str = "") -> dict[str, Any]:
     return {"id": task_id, "project_uid": "p1", "title": task_id, "status": status, "assignee_id": assignee}
 

@@ -43,6 +43,12 @@ import (
 // than the project row and its ACL.
 var ErrProjectRefUnresolved = errors.New("taskstate: project reference does not resolve")
 
+// ErrProjectRefAmbiguous marks a project reference that resolves to more than
+// one project in the scopes the caller may address (for example the same
+// project_key in the global and a team namespace). The bridge fails closed
+// with a typed 409 instead of guessing which row the task belongs to.
+var ErrProjectRefAmbiguous = errors.New("taskstate: project reference is ambiguous")
+
 // R1Dependencies carries the task-service REST dependencies the r1 backend
 // needs beyond object storage . Wired once in app.go where the taskforge
 // client already exists (the same client the taskforge gateway and the
@@ -499,6 +505,9 @@ func (b *r1TaskStateBackend) CreateTaskMeta(ctx context.Context, key string, dat
 	if projectRef != "" {
 		projectUID, rerr := c.ResolveProjectRef(ctx, b.claims(), projectRef)
 		if rerr != nil {
+			if taskforge.HTTPStatus(rerr) == http.StatusConflict {
+				return "", fmt.Errorf("%w: project %q: %v", ErrProjectRefAmbiguous, projectRef, rerr)
+			}
 			return "", fmt.Errorf("%w: project %q: %v", ErrProjectRefUnresolved, projectRef, rerr)
 		}
 		req["project_uid"] = projectUID

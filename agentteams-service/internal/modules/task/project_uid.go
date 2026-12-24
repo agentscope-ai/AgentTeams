@@ -48,19 +48,20 @@ func allowLegacyProjectUID() bool {
 }
 
 // projectAliasExists reports whether aliasKey is already registered in
-// work.project_aliases. An explicit non-ULID uid that already resolves through
-// the alias table is accepted on create for legacy callers; anything else is
-// rejected with a typed 400.
-func (s *Store) projectAliasExists(ctx context.Context, aliasKey string) (bool, error) {
-	var uid string
-	err := s.DB.QueryRowContext(ctx, "SELECT project_uid FROM project_aliases WHERE alias_key = ?", aliasKey).Scan(&uid)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
+// work.project_aliases for the target (owner_scope, owner_team_key) namespace.
+// An explicit non-ULID uid that already resolves through the alias table is
+// accepted on create for legacy callers; anything else is rejected with a
+// typed 400. The lookup is pinned to the target scope: a legacy key owned by
+// another scope must not authorize a create in this one.
+func (s *Store) projectAliasExists(ctx context.Context, aliasKey, ownerScope, ownerTeamKey string) (bool, error) {
+	// The target namespace is an explicit scope: pin the alias lookup there
+	// so a legacy key from another scope can never authorize this create.
+	scope := s.resolveProjectScopeFilter(ctx, ProjectRefScope{Exact: &ProjectScope{OwnerScope: ownerScope, TeamUID: ownerTeamKey}})
+	uids, err := s.projectRefUIDs(ctx, "project_aliases", "alias_key", aliasKey, scope)
 	if err != nil {
 		return false, err
 	}
-	return true, nil
+	return len(uids) > 0, nil
 }
 
 // ResolveProjectUID resolves a project reference to the canonical project_uid.
@@ -68,11 +69,13 @@ func (s *Store) projectAliasExists(ctx context.Context, aliasKey string) (bool, 
 // projects created before the ULID contract), and a work.project_aliases alias
 // (old id -> new uid, written by the legacy corpus importer / future re-key).
 //
-// Resolution order is uid, then key, then alias: the first two are the
-// pre-existing addressing forms and keep every current caller working; the
-// alias lookup is the additive path for refs that no longer match a row.
-// An unknown reference returns ErrProjectNotFound.
-func (s *Store) ResolveProjectUID(ctx context.Context, ref string) (string, error) {
+// Resolution order is uid, then key, then alias. The uid is a global identity;
+// key and alias are owner-scoped namespaces, so those two lookups are limited
+// to the caller/target scope (see ProjectRefScope). A key or alias that matches
+// more than one project in that scope returns ErrProjectAmbiguous instead of
+// silently resolving to the first row. An unknown reference returns
+// ErrProjectNotFound.
+func (s *Store) ResolveProjectUID(ctx context.Context, ref string, scope ProjectRefScope) (string, error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
 		return "", ErrProjectNotFound
@@ -85,19 +88,41 @@ func (s *Store) ResolveProjectUID(ctx context.Context, ref string) (string, erro
 	if !errors.Is(err, sql.ErrNoRows) {
 		return "", fmt.Errorf("task: resolve project ref %q: %w", ref, err)
 	}
-	err = s.DB.QueryRowContext(ctx, "SELECT project_uid FROM projects WHERE project_key = ? LIMIT 1", ref).Scan(&uid)
-	if err == nil {
-		return uid, nil
+	f := s.resolveProjectScopeFilter(ctx, scope)
+	keyUIDs, kerr := s.projectRefUIDs(ctx, "projects", "project_key", ref, f)
+	if kerr != nil {
+		return "", fmt.Errorf("task: resolve project ref %q: %w", ref, kerr)
 	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return "", fmt.Errorf("task: resolve project ref %q: %w", ref, err)
+	if len(keyUIDs) > 1 {
+		return "", projectAmbiguousError(ref, len(keyUIDs))
 	}
-	err = s.DB.QueryRowContext(ctx, "SELECT project_uid FROM project_aliases WHERE alias_key = ?", ref).Scan(&uid)
-	if err == nil {
-		return uid, nil
+	if len(keyUIDs) == 1 {
+		return keyUIDs[0], nil
 	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return "", fmt.Errorf("task: resolve project ref %q: %w", ref, err)
+	aliasUIDs, aerr := s.projectRefUIDs(ctx, "project_aliases", "alias_key", ref, f)
+	if aerr != nil {
+		return "", fmt.Errorf("task: resolve project ref %q: %w", ref, aerr)
+	}
+	aliasUIDs = dedupeProjectUIDs(aliasUIDs)
+	if len(aliasUIDs) > 1 {
+		return "", projectAmbiguousError(ref, len(aliasUIDs))
+	}
+	if len(aliasUIDs) == 1 {
+		// The alias row was matched in scope; the target project row must
+		// still belong to that namespace (a legacy/manual alias row may
+		// point across scopes, which would let a key address another
+		// team's project). Validate, fail closed.
+		targetScope, serr := s.projectScopeOf(ctx, aliasUIDs[0])
+		if serr != nil {
+			if errors.Is(serr, ErrProjectNotFound) {
+				return "", ErrProjectNotFound
+			}
+			return "", fmt.Errorf("task: resolve project ref %q (alias target): %w", ref, serr)
+		}
+		if !f.allows(targetScope.OwnerScope, targetScope.TeamUID) {
+			return "", ErrProjectNotFound
+		}
+		return aliasUIDs[0], nil
 	}
 	return "", ErrProjectNotFound
 }

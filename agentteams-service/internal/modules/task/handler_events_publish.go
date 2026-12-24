@@ -30,20 +30,28 @@ func (h *Handler) publishEvent(w http.ResponseWriter, r *http.Request) {
 	// Accept a project reference (uid, legacy key, or alias): an exact uid
 	// keeps its single lookup, a key/alias resolves to the canonical uid so
 	// the event lands on the right project and the ACL check uses that uid.
+	// Resolution is scoped to the caller's key/alias namespace; an ambiguous
+	// key/alias fails closed with the typed 409 instead of picking a row.
+	caller := CallerFromRequest(r)
 	_, perr := h.Store.GetProject(r.Context(), body.ProjectUID)
 	if errors.Is(perr, ErrProjectNotFound) {
-		if uid, rerr := h.Store.ResolveProjectUID(r.Context(), body.ProjectUID); rerr == nil && uid != body.ProjectUID {
+		uid, rerr := h.Store.ResolveProjectUID(r.Context(), body.ProjectUID, CallerProjectRefScope(caller))
+		switch {
+		case rerr == nil && uid != "" && uid != body.ProjectUID:
 			if _, gerr := h.Store.GetProject(r.Context(), uid); gerr == nil {
 				perr = nil
 				body.ProjectUID = uid
+			} else {
+				perr = gerr
 			}
+		case rerr != nil && !errors.Is(rerr, ErrProjectNotFound):
+			perr = rerr
 		}
 	}
 	if perr != nil {
 		writeTaskError(w, perr)
 		return
 	}
-	caller := CallerFromRequest(r)
 	if h.ACL != nil && !caller.IsAdmin() {
 		if err := h.ACL.Authorize(r.Context(), body.ProjectUID, caller, true); err != nil {
 			writeTaskError(w, err)

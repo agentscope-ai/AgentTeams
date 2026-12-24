@@ -777,6 +777,8 @@ func (h *ProjectHandler) putTaskMetaCreateIfAbsent(
 		switch {
 		case errors.Is(err, ErrTaskVersionConflict):
 			writeMetaConflict(w)
+		case errors.Is(err, ErrProjectRefAmbiguous):
+			writeError(w, http.StatusConflict, "create task meta: "+err.Error())
 		case errors.Is(err, ErrProjectRefUnresolved):
 			writeError(w, http.StatusBadRequest, "create task meta: "+err.Error())
 		case errors.Is(err, oss.ErrConditionalUnsupported):

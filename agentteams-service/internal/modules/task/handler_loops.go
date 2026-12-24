@@ -72,7 +72,12 @@ func (h *Handler) createLoop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.ProjectUID != "" {
-		body.ProjectUID = h.resolveProjectRef(r.Context(), body.ProjectUID)
+		uid, rerr := h.resolveProjectRef(r.Context(), r, body.ProjectUID)
+		if rerr != nil {
+			writeTaskError(w, rerr)
+			return
+		}
+		body.ProjectUID = uid
 		if err := h.authorizeProject(r.Context(), r, body.ProjectUID, true); err != nil {
 			writeTaskError(w, err)
 			return

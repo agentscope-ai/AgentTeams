@@ -58,11 +58,23 @@ var proxyRoutes = []route{
 	{http.MethodPost, seg("/internal/v1/mem/scopes/{scope_id}/artifacts"), seg("/v1/scopes/{scope_id}/artifacts")},
 	{http.MethodGet, seg("/internal/v1/mem/scopes/{scope_id}/artifacts/{family}"), seg("/v1/scopes/{scope_id}/artifacts/{family}")},
 	{http.MethodGet, seg("/internal/v1/mem/scopes/{scope_id}/artifacts/{family}/{artifact_id}"), seg("/v1/scopes/{scope_id}/artifacts/{family}/{artifact_id}")},
+	{http.MethodGet, seg("/internal/v1/mem/scopes/{scope_id}/artifacts/{family}/{artifact_id}/state"), seg("/v1/scopes/{scope_id}/artifacts/{family}/{artifact_id}/state")},
+	{http.MethodPut, seg("/internal/v1/mem/scopes/{scope_id}/artifacts/{family}/{artifact_id}"), seg("/v1/scopes/{scope_id}/artifacts/{family}/{artifact_id}")},
+	{http.MethodPatch, seg("/internal/v1/mem/scopes/{scope_id}/artifacts/{family}/{artifact_id}"), seg("/v1/scopes/{scope_id}/artifacts/{family}/{artifact_id}")},
+	{http.MethodDelete, seg("/internal/v1/mem/scopes/{scope_id}/artifacts/{family}/{artifact_id}"), seg("/v1/scopes/{scope_id}/artifacts/{family}/{artifact_id}")},
 	{http.MethodGet, seg("/internal/v1/mem/scopes/{scope_id}/artifacts/{family}/{artifact_id}/revisions"), seg("/v1/scopes/{scope_id}/artifacts/{family}/{artifact_id}/revisions")},
 	{http.MethodGet, seg("/internal/v1/mem/scopes/{scope_id}/artifacts/{family}/{artifact_id}/tags"), seg("/v1/scopes/{scope_id}/artifacts/{family}/{artifact_id}/tags")},
+	// 1412 §5.3 contribution face (memory promotion flow): capture an
+	// immutable content source, list a scope's sources, read one source.
+	{http.MethodPost, seg("/internal/v1/mem/sources/content"), seg("/v1/sources/content")},
+	{http.MethodGet, seg("/internal/v1/mem/scopes/{scope_id}/sources"), seg("/v1/scopes/{scope_id}/sources")},
+	{http.MethodGet, seg("/internal/v1/mem/scopes/{scope_id}/sources/{source_type}/{source_id}"), seg("/v1/scopes/{scope_id}/sources/{source_type}/{source_id}")},
 	{http.MethodPost, seg("/internal/v1/mem/search"), seg("/v1/atomic-memory/search")},
 	{http.MethodPost, seg("/internal/v1/mem/memory/search"), seg("/v1/memory/search")},
 	{http.MethodPost, seg("/internal/v1/mem/memory/remember"), seg("/v1/memory/remember")},
+	{http.MethodPost, seg("/internal/v1/mem/memory/lifecycle"), seg("/v1/atomic-memory/lifecycle")},
+	{http.MethodPost, seg("/internal/v1/mem/memory/restorations"), seg("/v1/atomic-memory/restorations")},
+	{http.MethodPost, seg("/internal/v1/mem/memory/list"), seg("/v1/atomic-memory/list")},
 	{http.MethodPost, seg("/internal/v1/mem/memory/entries/list"), seg("/v1/memory/entries/list")},
 	{http.MethodPost, seg("/internal/v1/mem/memory/entries/get"), seg("/v1/memory/entries/get")},
 	{http.MethodPost, seg("/internal/v1/mem/candidates/list"), seg("/v1/candidates/list")},
@@ -210,20 +222,24 @@ func (p *Proxy) handle(w http.ResponseWriter, r *http.Request) {
 		scopeID = asString(reqBody["scope_id"])
 	}
 	if p.ScopeGuard != nil {
+		// POST /v1/scopes creates the scope named in the body: there is no
+		// pc_anchors row yet (the gateway registers it right after creation
+		// returns), so the guard must not run. GET /v1/capabilities has no
+		// scope dimension at all.
+		needsScope := true
 		switch rt.up[1] {
 		case "scopes":
 			if len(rt.up) == 2 && rt.method == http.MethodPost {
-				break // scope creation: no scope to guard yet
+				needsScope = false
 			}
 		case "capabilities":
-			// Global capability report: no scope dimension, so no guard.
-		default:
+			needsScope = false
+		}
+		if needsScope {
 			if scopeID == "" {
 				httputil.WriteError(w, http.StatusBadRequest, httputil.CodeInvalidRequest, "scope_id is required")
 				return
 			}
-		}
-		if scopeID != "" {
 			ok, err := p.ScopeGuard.Exists(r.Context(), scopeID)
 			if err != nil {
 				httputil.WriteError(w, http.StatusInternalServerError, httputil.CodeInternal, "scope lookup failed")
@@ -278,6 +294,15 @@ func (p *Proxy) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	if ct := r.Header.Get("Content-Type"); ct != "" {
 		req.Header.Set("Content-Type", ct)
+	}
+	// Forward the conditional-write headers verbatim: the CAS contract
+	// (If-Match naming the current head) is enforced upstream, so the
+	// proxy must not strip them.
+	if v := r.Header.Get("If-Match"); v != "" {
+		req.Header.Set("If-Match", v)
+	}
+	if v := r.Header.Get("If-None-Match"); v != "" {
+		req.Header.Set("If-None-Match", v)
 	}
 	if p.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+p.Token)

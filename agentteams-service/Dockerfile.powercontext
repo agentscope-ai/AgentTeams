@@ -1,0 +1,50 @@
+# syntax=docker/dockerfile:1
+#
+# PowerContext-enabled agentteams-service image. The default Dockerfile now
+# ships the same CPython + pinned PowerContext runtime (PC is the default
+# memory service, D8); this filename is kept for existing build/publish
+# targets and remains byte-compatible with the default image.
+#
+# Pin source: modules/powercontext/powercontext.lock (pypi:powercontext==1.6.3).
+# The top-level wheel sha256 is verified inside the build against the lock
+# value; the extras install pulls the same version's dependencies from PyPI.
+#
+# Base is python:3.12-slim (glibc/Debian): the "builtin" extra depends on
+# sqlite-vec, which publishes manylinux wheels only (no musllinux), so an
+# Alpine base cannot resolve its dependencies.
+
+FROM golang:1.26.11 AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" \
+    -o /out/agentteams-service ./cmd/agentteams-service
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" \
+    -o /out/taskforge ./cmd/taskforge
+
+FROM python:3.12-slim
+ARG POWERCONTEXT_VERSION=1.6.3
+ARG POWERCONTEXT_WHEEL_SHA256=d12235e49f0c023a8f202f10301115d8eef37cb7c3d7c113b93a75277086ce86
+RUN set -eux; \
+    useradd --uid 10001 --system --create-home --home-dir /home/app --shell /usr/sbin/nologin app; \
+    pip download --no-deps --quiet --dest /wheel "powercontext==${POWERCONTEXT_VERSION}"; \
+    echo "${POWERCONTEXT_WHEEL_SHA256}  /wheel/powercontext-${POWERCONTEXT_VERSION}-py3-none-any.whl" | sha256sum -c -; \
+    pip install --no-cache-dir "powercontext[builtin,cli,server]==${POWERCONTEXT_VERSION}"; \
+    rm -rf /wheel
+COPY --from=build /out/agentteams-service /usr/local/bin/agentteams-service
+COPY --from=build /out/taskforge /usr/local/bin/taskforge
+COPY --chown=app:app modules/powercontext/adapter.py modules/powercontext/manifest.json modules/powercontext/allowlist.json modules/powercontext/powercontext.lock /opt/agentteams/powercontext/
+RUN mkdir -p /data/powercontext /run/agentteams/modules/powercontext \
+    && chmod 0700 /run/agentteams/modules/powercontext \
+    && chown -R app:app /data/powercontext /run/agentteams
+ENV POWERCONTEXT_HOME=/data/powercontext \
+    POWERCONTEXT_SERVER_DATABASE_KIND=oceanbase \
+    AGENTTEAMS_SERVICE_POWERCONTEXT_ENABLED=true \
+    AGENTTEAMS_SERVICE_POWERCONTEXT_PROXY_ENABLED=true \
+    AGENTTEAMS_SERVICE_POWERCONTEXT_DIR=/opt/agentteams/powercontext \
+    AGENTTEAMS_SERVICE_POWERCONTEXT_PYTHON=/usr/local/bin/python3 \
+    AGENTTEAMS_SERVICE_POWERCONTEXT_SOCKET=/run/agentteams/modules/powercontext/powercontext.sock
+USER app
+EXPOSE 8080
+ENTRYPOINT ["/usr/local/bin/agentteams-service"]

@@ -605,6 +605,49 @@ func TestNativeForceFinishCanCorrectMissingArtifactBeforeCommit(t *testing.T) {
 	}
 }
 
+func TestOptionalIntermediateCannotFenceSubmission(t *testing.T) {
+	for _, state := range []string{"not-sent", "started", "unknown"} {
+		t.Run(state, func(t *testing.T) {
+			h, store, caller := nativeOperationFixture(t)
+			putTask(store, "teams/alpha/shared/tasks/execution/meta.json", map[string]any{
+				"task_id": "execution", "task_kind": "execution", "status": "in_progress",
+				"assigned_to": caller.Username, "notifyTxn": "assignment", "execution": map[string]any{"generation": 1},
+			})
+			if state != "not-sent" {
+				args := map[string]any{"action": "files_put", "taskId": "execution", "kind": "intermediate", "source": "draft.txt", "name": "draft.txt", "optional": true}
+				start := map[string]any{"mode": "begin", "arguments": args, "optionalIntermediate": true}
+				_, begun := callNativeOperation(h, caller, start)
+				if begun["mode"] != "execute" {
+					t.Fatal(begun)
+				}
+				if state == "unknown" {
+					_, lost := callNativeOperation(h, caller, map[string]any{"mode": "unknown", "arguments": args, "optionalIntermediate": true, "operationId": begun["operationId"]})
+					if lost["mode"] != "unknown" {
+						t.Fatal(lost)
+					}
+				}
+				// A duplicate optional write still cannot be replayed.
+				if _, again := callNativeOperation(h, caller, start); again["mode"] != "verify" {
+					t.Fatal(again)
+				}
+			}
+			_, admission := callNativeOperation(h, caller, map[string]any{"mode": "admit", "arguments": map[string]any{"action": "get", "taskId": "execution"}})
+			if admission["mode"] != "admitted" {
+				t.Fatal(admission)
+			}
+			submit := map[string]any{"mode": "begin", "arguments": map[string]any{"action": "submit", "taskId": "execution", "summary": "done", "files": []string{"result.txt"}}}
+			if _, first := callNativeOperation(h, caller, submit); first["mode"] != "execute" {
+				t.Fatal(first)
+			}
+			// A flag on a final operation cannot escape the original submission fence.
+			submit["optionalIntermediate"] = true
+			if _, again := callNativeOperation(h, caller, submit); again["mode"] != "verify" {
+				t.Fatal(again)
+			}
+		})
+	}
+}
+
 func TestResumeAfterUnpublishedTaskProbe(t *testing.T) {
 	for _, tc := range []struct {
 		name         string

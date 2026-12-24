@@ -38,11 +38,14 @@ type canonicalNativeOperation struct {
 	Result          map[string]any `json:"result,omitempty"`
 }
 type canonicalNativeRequest struct {
-	Mode                string            `json:"mode"`
-	Arguments           map[string]any    `json:"arguments"`
-	ContentFingerprints map[string]string `json:"contentFingerprints,omitempty"`
-	OperationID         string            `json:"operationId,omitempty"`
-	Result              map[string]any    `json:"result,omitempty"`
+	// A separate wire field lets older strict decoders decline this optional
+	// request before opening a ledger entry for the main task.
+	OptionalIntermediate bool              `json:"optionalIntermediate,omitempty"`
+	Mode                 string            `json:"mode"`
+	Arguments            map[string]any    `json:"arguments"`
+	ContentFingerprints  map[string]string `json:"contentFingerprints,omitempty"`
+	OperationID          string            `json:"operationId,omitempty"`
+	Result               map[string]any    `json:"result,omitempty"`
 }
 
 func canonicalNativeHash(value any) string {
@@ -292,6 +295,11 @@ func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Req
 			scope.CompletionRound = task.CorrectionID
 		}
 		actor = append(actor, "task", team, id)
+		// An uncertain optional upload must never reserve the task's submit
+		// or recovery slot. Keep its own receipt and no-replay protection.
+		if input.OptionalIntermediate && scope.Action == "files_put" && input.Arguments["kind"] == "intermediate" {
+			actor = append(actor, "optional-intermediate", canonicalNativeHash(scope.Generation))
+		}
 		if scope.Action == "force_finish" {
 			var main map[string]any
 			if task.Kind != "main" || json.Unmarshal(raw, &main) != nil {

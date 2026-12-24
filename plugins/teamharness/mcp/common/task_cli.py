@@ -30,7 +30,7 @@ _ACTIONS = {
     "files_list": ((), ("team",), {}),
     "files_read": ((), ("team", "name", "artifactId", "version", "offset", "limit"), {}),
     "files_get": ((), ("team", "name", "artifactId", "version"), {}),
-    "files_put": (("source", "name"), ("kind", "team"), {}),
+    "files_put": (("source", "name"), ("kind", "team", "optional"), {}),
 }
 _FLAGS = {"resolvedBy": "resolved-by", "resumeInput": "resume-input", "eventId": "event", "submissionId": "submission", "artifactId": "artifact", "replacementSpec": "replacement-spec", "inputId": "input-id"}
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -89,6 +89,7 @@ TASK_SCHEMA = {
             "limit": {"type": "integer", "description": "For get: nodes per page (up to 6). For files_read: maximum number of bytes, from 4 to 32768."},
             "source": {"type": "string", "description": "For files_put: file relative to your prepared task output directory, including scratch intermediates. The Controller sets the per-file limit. For capacity checks use GET /api/v1/files/policy and local file sizes. Do not create or publish large dummy test files."},
             "kind": {"type": "string", "enum": ["output", "intermediate"]},
+            "optional": {"type": "boolean", "description": "Only for best-effort intermediate uploads. On failure skip the upload and continue the task without retrying."},
         },
     },
 }
@@ -198,6 +199,10 @@ def command(arguments: dict) -> tuple[list[str], dict[str, str]]:
         if field not in arguments:
             continue
         value = arguments[field]
+        if field == "optional":
+            if not isinstance(value, bool) or (value and arguments.get("kind") != "intermediate"):
+                raise ValueError("optional uploads require kind=intermediate")
+            continue  # Ledger metadata, not an agt flag.
         if field == "remove":
             if value:
                 argv.append("--remove")
@@ -327,7 +332,10 @@ def _run(arguments: dict, *, run_id=None) -> dict:
         if arguments["action"] not in _READ_ONLY_ACTIONS:
             failure_effect = "unknown"
         transfers = arguments['action'] in {'files_put', 'files_get', 'begin'} or arguments.get('files')
-        process = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=900 if transfers else 120)
+        timeout = 900 if transfers else 120
+        if arguments["action"] == "files_put" and arguments.get("optional") is True:
+            timeout = 10
+        process = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=timeout)
         if process.returncode:
             failure = {"ok": False, "error": "task_operation_failed", "exitCode": process.returncode,
                        "message": process.stderr.strip()[:2048], "retryable": retryable_cli_error(process.stderr),
@@ -379,10 +387,22 @@ def run(arguments: dict) -> dict:
         # Execution correlation is transport metadata, outside the operation's durable identity.
         from functools import partial
         call = partial(_run, run_id=run_id)
+    optional = (isinstance(arguments, dict) and arguments.get("action") == "files_put"
+                and arguments.get("kind") == "intermediate" and arguments.get("optional") is True)
     if not os.getenv("AGENTTEAMS_CONTROLLER_URL"):
+        if optional:
+            return _skip_optional_upload({"ok": False, "effect": "none"})
         return call(arguments)
     if __package__:
         from . import task_canonical
     else:
         import task_canonical
-    return task_canonical.run(arguments, call, validate=_validate_mutation)
+    result = task_canonical.run(arguments, call, validate=_validate_mutation)
+    if optional and result.get("ok") is False:
+        return _skip_optional_upload(result)
+    return result
+
+
+def _skip_optional_upload(result):
+    return {**result, "optional": True, "retryable": False,
+            "message": "Optional upload not confirmed. Do not retry or fall back to a required upload. Continue normal work and final submission."}

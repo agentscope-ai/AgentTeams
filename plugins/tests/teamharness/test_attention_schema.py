@@ -463,3 +463,285 @@ def test_retry_folds_into_single_log_entry(tmp_path, monkeypatch):
     # ... and the folded shape is what was persisted.
     on_disk = _read_task(workspace, task_id)
     assert len(on_disk["attention"][-1]["notification_log"]) == 1
+
+# ---------------------------------------------------------------------------
+# NMH structured envelope + terminal nmhLock (2026-11-18)
+# ---------------------------------------------------------------------------
+
+
+def test_nmh_envelope_persisted_and_nested_fields_merge(tmp_path, monkeypatch):
+    calls: list[dict[str, Any]] = []
+
+    def notify(arguments, **kwargs):
+        calls.append(kwargs)
+        return _sent()
+
+    workspace, task_id = _prepare(tmp_path, monkeypatch, notify=notify)
+    result = server._taskflow(
+        _arguments(
+            workspace,
+            taskId=task_id,
+            kind="decision",
+            question="Which node next?",
+            nmh={
+                "kind": "nmh_question",
+                "node": "D3",
+                "index": 2,
+                "total": 5,
+                "phase": "explore",
+                "options_echo": True,
+                # A self-contained NMH caller may nest the structured answer
+                # fields inside the envelope: they merge with the top level.
+                "options": [
+                    {"id": "pg", "label": "Postgres"},
+                    {"id": "sqlite", "label": "SQLite"},
+                ],
+                "suggested": "pg",
+                "expires_at": "2026-11-19T00:00:00Z",
+            },
+        )
+    )
+    assert result["ok"] is True, result
+    record = result["task"]["attention"][-1]
+    assert record["nmh"] == {
+        "kind": "nmh_question",
+        "node": "D3",
+        "index": 2,
+        "total": 5,
+        "phase": "explore",
+        "options_echo": True,
+    }
+    # The nested aliases landed in the legacy top-level fields, so existing
+    # readers (dashboard options/suggested/expires_at) keep working.
+    assert record["options"] == [
+        {"id": "pg", "label": "Postgres"},
+        {"id": "sqlite", "label": "SQLite"},
+    ]
+    assert record["suggested"] == "pg"
+    assert record["timeoutAt"] == "2026-11-19T00:00:00Z"
+    # The notifier receives the envelope (the room line then carries the
+    # [D3/Q2/5] marker before the question).
+    assert calls[-1]["nmh"]["node"] == "D3"
+
+
+def test_nmh_notification_prefix():
+    from mcp.room.notify import _attention_nmh_prefix
+
+    assert _attention_nmh_prefix({"node": "D3", "index": 2, "total": 5}) == "[D3/Q2/5] "
+    assert _attention_nmh_prefix({"index": 2, "total": 5}) == "[Q2/5] "
+    assert _attention_nmh_prefix({"node": "D3"}) == "[D3] "
+    # Legacy records (no envelope / empty envelope) keep the exact line.
+    assert _attention_nmh_prefix(None) == ""
+    assert _attention_nmh_prefix({}) == ""
+    assert _attention_nmh_prefix({"phase": "explore"}) == ""
+
+
+@pytest.mark.parametrize(
+    "nmh,message",
+    [
+        ("not-an-object", "nmh must be an object"),
+        ({"kind": "decision"}, "nmh.kind"),
+        ({"node": 3}, "nmh.node"),
+        ({"node": "D 3"}, "nmh.node"),
+        ({"index": 0}, "nmh.index"),
+        ({"index": 3, "total": 2}, "nmh.index"),
+        ({"phase": "interrogate"}, "nmh.phase"),
+        ({"options_echo": [""]}, "options_echo"),
+    ],
+)
+def test_invalid_nmh_envelope_rejected_before_write(tmp_path, monkeypatch, nmh, message):
+    workspace, task_id = _prepare(tmp_path, monkeypatch, notify=lambda *a, **k: _sent())
+    result = server._taskflow(
+        _arguments(workspace, taskId=task_id, kind="decision", question="Q", nmh=nmh)
+    )
+    assert result["ok"] is False, result
+    assert message in result["error"], result
+    on_disk = _read_task(workspace, task_id)
+    assert not on_disk.get("attention")
+
+
+def test_nmh_options_must_match_top_level(tmp_path, monkeypatch):
+    workspace, task_id = _prepare(tmp_path, monkeypatch, notify=lambda *a, **k: _sent())
+    result = server._taskflow(
+        _arguments(
+            workspace,
+            taskId=task_id,
+            kind="decision",
+            question="Q",
+            options=[{"id": "a", "label": "A"}],
+            nmh={"options": [{"id": "b", "label": "B"}]},
+        )
+    )
+    assert result["ok"] is False, result
+    assert "nmh.options" in result["error"]
+    assert not _read_task(workspace, task_id).get("attention")
+
+
+def test_legacy_call_without_nmh_keeps_shape(tmp_path, monkeypatch):
+    workspace, task_id = _prepare(tmp_path, monkeypatch, notify=lambda *a, **k: _sent())
+    result = server._taskflow(
+        _arguments(workspace, taskId=task_id, kind="decision", question="Q")
+    )
+    assert result["ok"] is True, result
+    record = result["task"]["attention"][-1]
+    assert "nmh" not in record
+    assert "nmhLock" not in result["task"]
+
+
+def _ask_nmh_question(monkeypatch, workspace, task_id, node, index, total, options=None):
+    return server._taskflow(
+        _arguments(
+            workspace,
+            taskId=task_id,
+            kind="decision",
+            question=f"Q{index}",
+            options=options
+            or [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}],
+            nmh={"node": node, "index": index, "total": total},
+        )
+    )
+
+
+def test_nmh_lock_rejected_on_non_terminal_answer(tmp_path, monkeypatch):
+    workspace, task_id = _prepare(tmp_path, monkeypatch, notify=lambda *a, **k: _sent())
+    assert _ask_nmh_question(monkeypatch, workspace, task_id, "D1", 1, 2)["ok"] is True
+    result = server._taskflow(
+        _arguments(
+            workspace,
+            taskId=task_id,
+            kind="decision",
+            question="Q1",
+            resolved=True,
+            resolution="a",
+            nmhLock={"nodes": [{"id": "D1", "status": "answered"}]},
+        )
+    )
+    assert result["ok"] is False, result
+    assert "nmhLock" in result["error"]
+    on_disk = _read_task(workspace, task_id)
+    # The refused close wrote nothing: the record is still open and no lock
+    # marker exists.
+    assert on_disk["attention"][-1]["resolved"] is False
+    assert "nmhLock" not in on_disk
+
+
+def test_terminal_nmh_answer_writes_nmh_lock_once(tmp_path, monkeypatch):
+    workspace, task_id = _prepare(tmp_path, monkeypatch, notify=lambda *a, **k: _sent())
+    assert _ask_nmh_question(monkeypatch, workspace, task_id, "D1", 1, 2)["ok"] is True
+    first = server._taskflow(
+        _arguments(
+            workspace,
+            taskId=task_id,
+            kind="decision",
+            question="Q1",
+            resolved=True,
+            resolution="a",
+        )
+    )
+    assert first["ok"] is True, first
+    assert "nmhLock" not in first["task"]
+
+    assert _ask_nmh_question(monkeypatch, workspace, task_id, "D2", 2, 2)["ok"] is True
+    terminal = server._taskflow(
+        _arguments(
+            workspace,
+            taskId=task_id,
+            kind="decision",
+            question="Q2",
+            resolved=True,
+            resolution="b",
+            nmhLock={"spec_ref": "spec-1"},
+        )
+    )
+    assert terminal["ok"] is True, terminal
+    lock = terminal["task"]["nmhLock"]
+    assert lock["locked_at"]
+    assert lock["spec_ref"] == "spec-1"
+    assert lock["nodes"] == [
+        {"id": "D1", "status": "answered", "answer": "a"},
+        {"id": "D2", "status": "answered", "answer": "b"},
+    ]
+    assert terminal["nmhLock"] == lock
+
+    # An idempotent retry of the same terminal close must not rewrite the
+    # lock (locked_at is the commit time of the first answer).
+    retry = server._taskflow(
+        _arguments(
+            workspace,
+            taskId=task_id,
+            kind="decision",
+            question="Q2",
+            resolved=True,
+            resolution="b",
+        )
+    )
+    assert retry["ok"] is True, retry
+    assert retry["task"]["nmhLock"]["locked_at"] == lock["locked_at"]
+
+
+def test_terminal_lock_derives_nodes_and_override_wins(tmp_path, monkeypatch):
+    workspace, task_id = _prepare(tmp_path, monkeypatch, notify=lambda *a, **k: _sent())
+    assert _ask_nmh_question(monkeypatch, workspace, task_id, "D1", 1, 2)["ok"] is True
+    server._taskflow(
+        _arguments(
+            workspace,
+            taskId=task_id,
+            kind="decision",
+            question="Q1",
+            resolved=True,
+            resolution="a",
+        )
+    )
+    assert _ask_nmh_question(monkeypatch, workspace, task_id, "D2", 2, 2)["ok"] is True
+    override = {
+        "nodes": [
+            {"id": "D1", "status": "locked", "answer": "a"},
+            {"id": "D2", "status": "locked", "answer": "b"},
+            {"id": "D3", "status": "out_of_scope"},
+        ]
+    }
+    result = server._taskflow(
+        _arguments(
+            workspace,
+            taskId=task_id,
+            kind="decision",
+            question="Q2",
+            resolved=True,
+            resolution="b",
+            nmhLock=override,
+        )
+    )
+    assert result["ok"] is True, result
+    assert result["task"]["nmhLock"]["nodes"] == override["nodes"]
+
+
+def test_resolution_must_be_an_option(tmp_path, monkeypatch):
+    workspace, task_id = _prepare(tmp_path, monkeypatch, notify=lambda *a, **k: _sent())
+    assert _ask_nmh_question(monkeypatch, workspace, task_id, "D1", 1, 1)["ok"] is True
+    rejected = server._taskflow(
+        _arguments(
+            workspace,
+            taskId=task_id,
+            kind="decision",
+            question="Q1",
+            resolved=True,
+            resolution="not-an-option",
+        )
+    )
+    assert rejected["ok"] is False, rejected
+    assert "resolution must be the id" in rejected["error"]
+    # A freeform declaration is the documented escape hatch.
+    freeform = server._taskflow(
+        _arguments(
+            workspace,
+            taskId=task_id,
+            kind="decision",
+            question="Q1",
+            resolved=True,
+            resolution="something else",
+            resolveEvidence={"freeform": True},
+        )
+    )
+    assert freeform["ok"] is True, freeform
+    record = freeform["task"]["attention"][-1]
+    assert record["resolution"] == "something else"

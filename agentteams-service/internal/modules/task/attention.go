@@ -336,9 +336,10 @@ func (s *Store) RequestAttention(ctx context.Context, taskID string, req Attenti
 }
 
 // ResolveAttention closes the task's latest pending attention record with a
-// structured human answer (the service half of the TH-4 dashboard resolve;
-// the controller's project-scoped endpoint writes the TeamHarness task meta
-// while this endpoint owns the TaskForge work.attention_records row).
+// structured human answer (the service half of the dashboard resolve; the
+// earlier project-scoped controller endpoint is retired, and the task-level
+// resolve route forwards to the service, where this store method owns the
+// TaskForge work.attention_records row).
 //
 // Validation order (mirrors the dashboard contract):
 //

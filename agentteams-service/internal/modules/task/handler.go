@@ -1962,9 +1962,9 @@ func (h *Handler) listAttention(w http.ResponseWriter, r *http.Request) {
 
 // resolveAttention serves POST /tasks/{id}/attention/resolve: the structured
 // human answer that closes the task's latest pending attention record (the
-// service half of the dashboard resolve; the controller's project-scoped
-// endpoint writes the TeamHarness task meta instead). Body: {resolution,
-// comment?, evidence?, kind?, resolved_via?}.
+// service half of the dashboard resolve; the earlier project-scoped
+// controller endpoint is retired, so the task-level route is the single
+// resolve face). Body: {resolution, comment?, evidence?, kind?, resolved_via?}.
 func (h *Handler) resolveAttention(w http.ResponseWriter, r *http.Request) {
 	taskID := r.PathValue("id")
 	if err := h.authorizeTask(r.Context(), r, taskID, true); err != nil {

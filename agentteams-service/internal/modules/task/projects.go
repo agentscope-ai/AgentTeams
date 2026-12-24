@@ -132,13 +132,20 @@ func (s *Store) CreateProject(ctx context.Context, p *Project, a Actor) (*Projec
 	if strings.TrimSpace(p.UID) == "" {
 		p.UID = NewID()
 	}
-	if !IsProjectULID(p.UID) && !allowLegacyProjectUID() {
-		known, kerr := s.projectAliasExists(ctx, p.UID)
-		if kerr != nil {
-			return nil, fmt.Errorf("task: project create: project_uid check: %w", kerr)
+	if !IsProjectULID(p.UID) {
+		// Legacy ids are still bounded by CHAR(26): a 41-char legacy controller
+		// id must move to project_key, not into project_uid.
+		if len(p.UID) > projectUIDMaxLength {
+			return nil, invalidRequest("task: project create: project_uid must be 1-26 characters")
 		}
-		if !known {
-			return nil, invalidRequest("task: project create: project_uid must be a 26-character Crockford ULID (set AGENTTEAMS_ALLOW_LEGACY_PROJECT_UID=true only for a legacy controller/importer transition)")
+		if !allowLegacyProjectUID() {
+			known, kerr := s.projectAliasExists(ctx, p.UID)
+			if kerr != nil {
+				return nil, fmt.Errorf("task: project create: project_uid check: %w", kerr)
+			}
+			if !known {
+				return nil, invalidRequest("task: project create: project_uid must be a 26-character Crockford ULID (set AGENTTEAMS_ALLOW_LEGACY_PROJECT_UID=true only for a legacy controller/importer transition)")
+			}
 		}
 	}
 	if p.OwnerScope == "" {

@@ -142,6 +142,24 @@ func TestCreateProjectLegacyGateAllowsNonULID(t *testing.T) {
 	}
 }
 
+func TestCreateProjectLegacyGateStillRejectsOverlongUID(t *testing.T) {
+	t.Setenv("AGENTTEAMS_ALLOW_LEGACY_PROJECT_UID", "true")
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	// 41-char legacy controller id: rejected before any DB write (CHAR(26)).
+	s := NewStore(db)
+	_, err = s.CreateProject(context.Background(), newTestProject("proj-00000000-0000-0000-0000-000000000000", "key-41"), Actor{Type: "system", ID: "svc"})
+	if !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("err = %v, want ErrInvalidRequest", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet expectations: %v", err)
+	}
+}
+
 func TestCreateProjectAcceptsUIDKnownAsAlias(t *testing.T) {
 	t.Setenv("AGENTTEAMS_ALLOW_LEGACY_PROJECT_UID", "")
 	db, mock, err := sqlmock.New()

@@ -139,7 +139,11 @@ the aggregation node depend on every required upstream result. Choose the
 smallest plan that meets these requirements. Schedule every independent review
 the requester explicitly needs, with final verification waiting for its result.
 Add correction nodes when actual evidence or follow-up requirements call for
-them. Keep correction graph IDs local, with entry `dependsOn: []`,
+them. Amending the main Task appends steps. Never resubmit the existing plan to
+remove or revise a step. Target the execution ID directly. For an obsolete,
+unstarted planned step without an approval gate, use remove=true with a note.
+Read back the current nodes, dependencies and statuses before reporting what
+changed. Keep correction graph IDs fresh and local, with entry `dependsOn: []`,
 then refer only to other replacement node IDs. Respect the original scope, any explicit
 node count, and the acceptance criteria. Keep closely related implementation,
 tests and documentation together when one Worker can meet those requirements.

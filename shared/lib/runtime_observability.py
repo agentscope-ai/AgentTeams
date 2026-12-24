@@ -65,6 +65,12 @@ def write_record(filename, text):
 
 
 def event(name, **fields):
+    if name in ("tool.begin", "tool.end"):
+        try:
+            import worker_activity
+            worker_activity.progress()
+        except ImportError:
+            pass  # Some standalone images only ship the logging library.
     # Only callers' explicit metadata is serialized; never dump requests/responses.
     record = {'timestamp': datetime.datetime.now(datetime.timezone.utc).isoformat(),
               'runtime': os.getenv('AGENTTEAMS_LOG_RUNTIME', os.getenv('AGENTTEAMS_MANAGER_RUNTIME', 'unknown')),

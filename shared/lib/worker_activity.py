@@ -17,7 +17,7 @@ def _directory():
 
 def record(key, active):
     # Native bridges and short-lived RPC helpers share a process generation.
-    # Only creating/removing a turn changes the directory timestamp.
+    # The directory timestamp also tracks tool progress during long turns.
     if os.getenv("AGENTTEAMS_LOG_RUNTIME") not in RUNTIMES or not os.getenv("AGENTTEAMS_PROCESS_ID"):
         return
     try:
@@ -31,6 +31,19 @@ def record(key, active):
     except OSError:
         # A duplicate claim or unavailable telemetry must not replay a turn.
         return
+
+
+def progress():
+    """Refresh an active generation without creating or extending a claim."""
+    if os.getenv("AGENTTEAMS_LOG_RUNTIME") not in RUNTIMES or not os.getenv("AGENTTEAMS_PROCESS_ID"):
+        return
+    try:
+        directory = _directory()
+        # Bound Controller writes even during bursts of parallel tool calls.
+        if time.time() - directory.stat().st_mtime >= 15 and any(directory.iterdir()):
+            os.utime(directory, None)
+    except OSError:
+        pass
 
 
 def snapshot():

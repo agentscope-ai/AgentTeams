@@ -96,7 +96,7 @@ TASK_SCHEMA = {
 
 TASK_SCHEMA["inputSchema"]["properties"]["replacementNodes"] = {
     **copy.deepcopy(TASK_SCHEMA["inputSchema"]["properties"]["nodes"]),
-    "description": "Use local IDs only. With an execution ID, amend or reject can replace that unfinished or failed step. With a main Task ID, amend adds missing correction nodes and their entries inherit the current accepted outputs. For amend provide spec; for reject provide replacementSpec. The Task retains its prior attempts.",
+    "description": "Use local IDs only. With an execution ID, amend or reject can replace that unfinished or failed step. With a main Task ID, amend only appends missing steps with fresh IDs. It never replaces the active plan. Entries inherit accepted outputs. To drop an obsolete planned step use its execution ID with remove=true and note only. Read back the plan before reporting changes. For amend provide spec; for reject provide replacementSpec. The Task retains its prior attempts.",
 }
 
 

@@ -12,6 +12,30 @@ from worker_matrix_state import WorkerMatrix
 
 
 class WorkerActivityTest(unittest.TestCase):
+    def test_tool_progress_updates_only_live_turns(self):
+        from runtime_observability import event
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+            "AGENTTEAMS_PROCESS_ID": "worker-1", "AGENTTEAMS_LOG_RUNTIME": "codex"
+        }), patch.object(activity, "ROOT", Path(tmp)), patch("runtime_observability.write_record"), patch("runtime_observability.log_dir", return_value=Path(tmp)):
+            event("tool.begin")
+            self.assertIsNone(activity.snapshot())
+            activity.record("a", True)
+            os.utime(activity._directory(), (1, 1))
+            before = activity.snapshot()
+            event("message.received")
+            self.assertEqual(activity.snapshot(), before)
+            event("tool.end")
+            after = activity.snapshot()
+            self.assertGreater(after["lastActiveAt"], before["lastActiveAt"])
+            self.assertEqual(after["runningTaskCount"], 1)
+            event("tool.begin")
+            self.assertEqual(activity.snapshot(), after)
+            activity.record("a", False)
+            os.utime(activity._directory(), (1, 1))
+            idle = activity.snapshot()
+            event("tool.end")
+            self.assertEqual(activity.snapshot(), idle)
+
     def test_task_and_chat_share_one_busy_count(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
             "AGENTTEAMS_PROCESS_ID": "worker-1", "AGENTTEAMS_LOG_RUNTIME": "codex"

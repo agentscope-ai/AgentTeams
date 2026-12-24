@@ -353,6 +353,11 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 	reg("GET /api/v1/events", authpkg.ActionList, "task", nil)
 	reg("GET /api/v1/approvals", authpkg.ActionList, "task", nil)
 	reg("GET /api/v1/approvals/{id}", authpkg.ActionGet, "task", id)
+	// Per-human workbench project organization: the route exists whenever the
+	// TaskForge gateway is configured, independent of the legacy route
+	// cutover flags. The service owns owner derivation, visibility and If-Match.
+	reg("GET /api/v1/project-org", authpkg.ActionGet, "project-org", nil)
+	reg("PUT /api/v1/project-org", authpkg.ActionUpdate, "project-org", nil)
 	// Legacy import is an upgrade/migration tool, not a project business
 	// route: it must be reachable in the pre-cutover window (the migration
 	// order is import -> room/ACL backfill -> routes cutover). The design

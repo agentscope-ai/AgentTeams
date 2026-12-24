@@ -24,6 +24,7 @@ from mcp.common.constants import (
 )
 from mcp.common.errors import (
     _persisted_state_failure_result,
+    _project_state_missing_response,
     _pull_failed_response,
     _sync_failure_result,
     _uncommitted_state_failure_result,
@@ -73,6 +74,7 @@ from .state import (
 # time, so test monkeypatches of server attributes stay visible.
 _publish_project_artifacts = refs.proxy("_publish_project_artifacts")
 _pull_project = refs.proxy("_pull_project")
+_pull_project_missing = refs.proxy("_pull_project_missing")
 _role = refs.proxy("_role")
 _sync_project = refs.proxy("_sync_project")
 _sync_task = refs.proxy("_sync_task")
@@ -866,8 +868,12 @@ def _projectflow(arguments: dict[str, Any]) -> dict[str, Any]:
             # Mutating actions must not continue from stale local state:
             # their write-back (_sync_project) could clobber a Controller
             # pause/resume/replan that this worker has not seen. Fail with a
-            # retryable error; read actions tolerate the stale state.
+            # retryable error; read actions tolerate the stale state. A
+            # project with no shared project state at all (not file-backed)
+            # cannot be fixed by retrying; report it as terminal.
             if action in _PROJECTFLOW_MUTATING_ACTIONS or (action == "start_project" and _project_state_path(arguments, pid).exists()):
+                if _pull_project_missing(arguments, pid):
+                    return _project_state_missing_response("projectflow", action, pid)
                 return _pull_failed_response("projectflow", action)
         if action == "start_project":
             return _start_project(arguments, payload)

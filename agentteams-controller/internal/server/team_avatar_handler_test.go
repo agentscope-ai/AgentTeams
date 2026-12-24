@@ -3,13 +3,17 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/matrix"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss/ossfake"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -29,7 +33,7 @@ func newTeamAvatarTestHandler(t *testing.T, teams []*v1beta1.Team) (*teamAvatarH
 		builder = builder.WithObjects(team)
 	}
 	store := ossfake.NewMemory()
-	return newTeamAvatarHandler(builder.Build(), "default", store), store
+	return newTeamAvatarHandler(builder.Build(), "default", store, "", nil), store
 }
 
 func teamAvatarRequest(method, name string) *http.Request {
@@ -165,15 +169,18 @@ func TestTeamAvatarDeleteRemovesStoredImageAndIsIdempotent(t *testing.T) {
 
 	del := httptest.NewRecorder()
 	h.DeleteTeam(del, withAvatarCaller(teamAvatarRequest(http.MethodDelete, "alpha"), admin))
-	if del.Code != http.StatusNoContent {
+	if del.Code != http.StatusOK {
 		t.Fatalf("admin DELETE status = %d body=%s", del.Code, del.Body.String())
+	}
+	if body := decodeTeamAvatarDelete(t, del); !body.OK || body.MatrixSynced || body.MatrixError == "" {
+		t.Fatalf("DELETE response without Matrix = %+v", body)
 	}
 	if _, err := store.GetObject(context.Background(), teamAvatarKey("alpha")); err == nil {
 		t.Fatal("team avatar still stored after DELETE")
 	}
 	delAgain := httptest.NewRecorder()
 	h.DeleteTeam(delAgain, withAvatarCaller(teamAvatarRequest(http.MethodDelete, "alpha"), admin))
-	if delAgain.Code != http.StatusNoContent {
+	if delAgain.Code != http.StatusOK {
 		t.Fatalf("idempotent DELETE status = %d", delAgain.Code)
 	}
 	get := httptest.NewRecorder()
@@ -204,5 +211,212 @@ func TestTeamAvatarDeleteRemovesStoredImageAndIsIdempotent(t *testing.T) {
 		if rec.Code != http.StatusForbidden {
 			t.Fatalf("forbidden caller DELETE status = %d", rec.Code)
 		}
+	}
+}
+
+// teamAvatarMatrix captures the room state events written for Team avatars.
+type teamAvatarMatrix struct {
+	matrix.Client
+	states   []teamRoomAvatarState
+	token    string
+	tokenErr error
+	setErr   error
+}
+
+type teamRoomAvatarState struct {
+	roomID    string
+	eventType string
+	stateKey  string
+	content   map[string]any
+	token     string
+}
+
+func (m *teamAvatarMatrix) ControllerAdminToken(context.Context) (string, error) {
+	if m.tokenErr != nil {
+		return "", m.tokenErr
+	}
+	if m.token == "" {
+		return "admin-token", nil
+	}
+	return m.token, nil
+}
+
+func (m *teamAvatarMatrix) SetRoomState(_ context.Context, roomID, eventType, stateKey string, content map[string]any, token string) error {
+	if m.setErr != nil {
+		return m.setErr
+	}
+	copied := map[string]any{}
+	for k, v := range content {
+		copied[k] = v
+	}
+	m.states = append(m.states, teamRoomAvatarState{roomID: roomID, eventType: eventType, stateKey: stateKey, content: copied, token: token})
+	return nil
+}
+
+func teamAvatarWithRoom(name, roomID string) *v1beta1.Team {
+	team := avatarTestTeam(name)
+	team.Status.TeamRoomID = roomID
+	return team
+}
+
+func newTeamAvatarMatrixTestHandler(t *testing.T, teams []*v1beta1.Team, matrixURL string, matrixClient matrix.Client) (*teamAvatarHandler, *ossfake.Memory) {
+	t.Helper()
+	builder := fake.NewClientBuilder().WithScheme(newServerTestScheme(t))
+	for _, team := range teams {
+		builder = builder.WithObjects(team)
+	}
+	store := ossfake.NewMemory()
+	return newTeamAvatarHandler(builder.Build(), "default", store, matrixURL, matrixClient), store
+}
+
+func decodeTeamAvatarDelete(t *testing.T, rec *httptest.ResponseRecorder) avatarDeleteResponse {
+	t.Helper()
+	var body avatarDeleteResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode DELETE response: %v (body=%s)", err, rec.Body.String())
+	}
+	return body
+}
+
+// A Team avatar write must upload the bytes to Matrix media and write the mxc
+// URI into the Team main room's m.room.avatar state event; a reset must clear
+// that state. Only the main room is touched.
+func TestTeamAvatarPutReplaceResetSyncsMainRoomAvatar(t *testing.T) {
+	matrixServer, capture := newAvatarMatrixServer(t)
+	mainRoom := "!team-alpha:matrix.example.test"
+	team := teamAvatarWithRoom("alpha", mainRoom)
+	fake := &teamAvatarMatrix{}
+	h, store := newTeamAvatarMatrixTestHandler(t, []*v1beta1.Team{team}, matrixServer.URL, fake)
+	image := avatarTestPNG(t)
+	admin := &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"}
+
+	put := func() avatarPutResponse {
+		t.Helper()
+		r := teamAvatarRequest(http.MethodPut, "alpha")
+		r.Body = io.NopCloser(bytes.NewReader(image))
+		rec := httptest.NewRecorder()
+		h.PutTeam(rec, withAvatarCaller(r, admin))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("PUT team avatar status = %d body=%s", rec.Code, rec.Body.String())
+		}
+		return decodeAvatarPut(t, rec)
+	}
+
+	set := put()
+	if !set.MatrixSynced || set.MatrixError != "" {
+		t.Fatalf("set sync = %+v", set)
+	}
+	replace := put()
+	if !replace.MatrixSynced || replace.MatrixError != "" {
+		t.Fatalf("replace sync = %+v", replace)
+	}
+	if capture.uploads != 2 {
+		t.Fatalf("matrix uploads = %d, want 2 (set + replace)", capture.uploads)
+	}
+	if len(fake.states) != 2 {
+		t.Fatalf("room state writes = %d, want 2", len(fake.states))
+	}
+	for i, state := range fake.states {
+		if state.roomID != mainRoom || state.eventType != "m.room.avatar" || state.stateKey != "" {
+			t.Fatalf("state[%d] = %+v", i, state)
+		}
+		if state.token != "admin-token" {
+			t.Fatalf("state[%d] token = %q", i, state.token)
+		}
+		url, _ := state.content["url"].(string)
+		if !strings.HasPrefix(url, "mxc://") {
+			t.Fatalf("state[%d] content = %+v", i, state.content)
+		}
+	}
+
+	del := httptest.NewRecorder()
+	h.DeleteTeam(del, withAvatarCaller(teamAvatarRequest(http.MethodDelete, "alpha"), admin))
+	if del.Code != http.StatusOK {
+		t.Fatalf("DELETE team avatar status = %d body=%s", del.Code, del.Body.String())
+	}
+	body := decodeTeamAvatarDelete(t, del)
+	if !body.OK || !body.MatrixSynced || body.MatrixError != "" {
+		t.Fatalf("DELETE sync = %+v", body)
+	}
+	if len(fake.states) != 3 {
+		t.Fatalf("room state writes after reset = %d, want 3", len(fake.states))
+	}
+	cleared := fake.states[2]
+	if cleared.roomID != mainRoom || cleared.eventType != "m.room.avatar" || cleared.stateKey != "" {
+		t.Fatalf("clear state = %+v", cleared)
+	}
+	if _, ok := cleared.content["url"]; ok {
+		t.Fatalf("reset must clear the avatar url: %+v", cleared.content)
+	}
+	if _, err := store.GetObject(context.Background(), teamAvatarKey("alpha")); err == nil {
+		t.Fatal("team avatar still stored after reset")
+	}
+}
+
+// Matrix sync problems must not lose the stored avatar; they are reported via
+// matrixSynced/matrixError so clients can prompt and retry.
+func TestTeamAvatarMatrixSyncFailureStillStores(t *testing.T) {
+	matrixServer, _ := newAvatarMatrixServer(t)
+	team := teamAvatarWithRoom("alpha", "!team-alpha:matrix.example.test")
+	fake := &teamAvatarMatrix{setErr: errors.New("M_FORBIDDEN: not allowed to set m.room.avatar")}
+	h, store := newTeamAvatarMatrixTestHandler(t, []*v1beta1.Team{team}, matrixServer.URL, fake)
+	image := avatarTestPNG(t)
+	admin := &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"}
+
+	r := teamAvatarRequest(http.MethodPut, "alpha")
+	r.Body = io.NopCloser(bytes.NewReader(image))
+	rec := httptest.NewRecorder()
+	h.PutTeam(rec, withAvatarCaller(r, admin))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT team avatar status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	put := decodeAvatarPut(t, rec)
+	if !put.OK || put.MatrixSynced || put.MatrixError == "" {
+		t.Fatalf("response = %+v", put)
+	}
+	if stored, err := store.GetObject(context.Background(), teamAvatarKey("alpha")); err != nil || !bytes.Equal(stored, image) {
+		t.Fatalf("stored team avatar lost on Matrix failure: err=%v", err)
+	}
+
+	del := httptest.NewRecorder()
+	h.DeleteTeam(del, withAvatarCaller(teamAvatarRequest(http.MethodDelete, "alpha"), admin))
+	if del.Code != http.StatusOK {
+		t.Fatalf("DELETE status = %d body=%s", del.Code, del.Body.String())
+	}
+	body := decodeTeamAvatarDelete(t, del)
+	if !body.OK || body.MatrixSynced || body.MatrixError == "" {
+		t.Fatalf("DELETE response = %+v", body)
+	}
+	if _, err := store.GetObject(context.Background(), teamAvatarKey("alpha")); err == nil {
+		t.Fatal("team avatar still stored after DELETE")
+	}
+}
+
+// A Team without a main room still stores the avatar and reports the missing
+// room as the Matrix warning.
+func TestTeamAvatarWithoutMainRoomStillStores(t *testing.T) {
+	matrixServer, capture := newAvatarMatrixServer(t)
+	team := avatarTestTeam("alpha")
+	fake := &teamAvatarMatrix{}
+	h, store := newTeamAvatarMatrixTestHandler(t, []*v1beta1.Team{team}, matrixServer.URL, fake)
+	image := avatarTestPNG(t)
+	admin := &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"}
+
+	r := teamAvatarRequest(http.MethodPut, "alpha")
+	r.Body = io.NopCloser(bytes.NewReader(image))
+	rec := httptest.NewRecorder()
+	h.PutTeam(rec, withAvatarCaller(r, admin))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT team avatar status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	put := decodeAvatarPut(t, rec)
+	if !put.OK || put.MatrixSynced || !strings.Contains(put.MatrixError, "main room") {
+		t.Fatalf("response = %+v", put)
+	}
+	if capture.uploads != 0 || len(fake.states) != 0 {
+		t.Fatalf("missing main room must not upload/write state: uploads=%d states=%d", capture.uploads, len(fake.states))
+	}
+	if stored, err := store.GetObject(context.Background(), teamAvatarKey("alpha")); err != nil || !bytes.Equal(stored, image) {
+		t.Fatalf("stored team avatar lost: err=%v", err)
 	}
 }

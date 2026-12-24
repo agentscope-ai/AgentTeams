@@ -232,7 +232,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// scope; writes are Controller admin or the Team's L2 owner. The authorizer
 	// only allows admins to update a Team spec, so the write policy is enforced
 	// by the handler (authenticated callers only).
-	teamAvatar := newTeamAvatarHandler(deps.Client, deps.Namespace, deps.OSS)
+	teamAvatar := newTeamAvatarHandler(deps.Client, deps.Namespace, deps.OSS, deps.MatrixConfig.ServerURL, deps.MatrixClient)
 	mux.Handle("GET /api/v1/teams/{name}/avatar", mw.RequireAuthz(authpkg.ActionGet, "team", nameFn)(http.HandlerFunc(teamAvatar.GetTeam)))
 	mux.Handle("PUT /api/v1/teams/{name}/avatar", mw.Authenticate(http.HandlerFunc(teamAvatar.PutTeam)))
 	mux.Handle("DELETE /api/v1/teams/{name}/avatar", mw.Authenticate(http.HandlerFunc(teamAvatar.DeleteTeam)))

@@ -1,17 +1,21 @@
 package server
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/matrix"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -29,13 +33,22 @@ func teamAvatarKey(name string) string { return teamAvatarStoragePrefix + name }
 // humans whose accessibleTeams include the Team (the same audience that may
 // update the Team's workers); reads follow the Team read scope.
 type teamAvatarHandler struct {
-	client    client.Client
-	namespace string
-	oss       oss.StorageClient
+	client          client.Client
+	namespace       string
+	oss             oss.StorageClient
+	matrixServerURL string
+	matrix          matrix.Client
+	httpClient      *http.Client
 }
 
-func newTeamAvatarHandler(c client.Client, namespace string, store oss.StorageClient) *teamAvatarHandler {
-	return &teamAvatarHandler{client: c, namespace: namespace, oss: store}
+func newTeamAvatarHandler(c client.Client, namespace string, store oss.StorageClient, matrixServerURL string, matrixClient matrix.Client) *teamAvatarHandler {
+	h := &teamAvatarHandler{
+		client: c, namespace: namespace, oss: store,
+		matrixServerURL: strings.TrimRight(matrixServerURL, "/"),
+		matrix:          matrixClient,
+		httpClient:      &http.Client{Timeout: 15 * time.Second},
+	}
+	return h
 }
 
 func (h *teamAvatarHandler) teamForRequest(r *http.Request) (*v1beta1.Team, int, string) {
@@ -184,13 +197,19 @@ func (h *teamAvatarHandler) PutTeam(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	version := avatarVersion(data)
-	httputil.WriteJSON(w, http.StatusOK, avatarPutResponse{
+	response := avatarPutResponse{
 		OK:          true,
 		AvatarURL:   "/api/v1/teams/" + url.PathEscape(team.Name) + "/avatar?v=" + version,
 		Version:     version,
 		ContentType: contentType,
 		Size:        len(data),
-	})
+	}
+	synced, syncErr := h.syncTeamAvatar(r.Context(), team, contentType, data)
+	response.MatrixSynced = synced
+	if syncErr != nil {
+		response.MatrixError = syncErr.Error()
+	}
+	httputil.WriteJSON(w, http.StatusOK, response)
 }
 
 // DeleteTeam serves DELETE /api/v1/teams/{name}/avatar: removes the shared
@@ -217,5 +236,98 @@ func (h *teamAvatarHandler) DeleteTeam(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, http.StatusInternalServerError, "delete avatar: "+err.Error())
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	response := avatarDeleteResponse{OK: true}
+	synced, syncErr := h.clearTeamAvatar(r.Context(), team)
+	response.MatrixSynced = synced
+	if syncErr != nil {
+		response.MatrixError = syncErr.Error()
+	}
+	httputil.WriteJSON(w, http.StatusOK, response)
+}
+
+// avatarDeleteResponse reports the best-effort Matrix room avatar clear after a
+// shared Team avatar reset. The stored avatar is already removed when this is
+// returned; clients can retry the reset or surface matrixError.
+type avatarDeleteResponse struct {
+	OK           bool   `json:"ok"`
+	MatrixSynced bool   `json:"matrixSynced"`
+	MatrixError  string `json:"matrixError,omitempty"`
+}
+
+// syncTeamAvatar uploads the image to Matrix media and writes the returned
+// mxc:// URI into the Team main room's m.room.avatar state event (empty
+// state_key). Only the Team main room (Status.TeamRoomID) is touched: Leader
+// personal avatars, DMs and task rooms keep their own state.
+func (h *teamAvatarHandler) syncTeamAvatar(ctx context.Context, team *v1beta1.Team, contentType string, data []byte) (bool, error) {
+	if h.matrixServerURL == "" {
+		return false, fmt.Errorf("Matrix server URL is not configured")
+	}
+	if h.matrix == nil {
+		return false, fmt.Errorf("Matrix client is unavailable")
+	}
+	roomID := team.Status.TeamRoomID
+	if !strings.HasPrefix(roomID, "!") {
+		return false, fmt.Errorf("team main room is not available")
+	}
+	token, err := h.adminMatrixToken(ctx)
+	if err != nil {
+		return false, err
+	}
+	mxc, err := uploadAvatarMedia(ctx, h.httpClient, h.matrixServerURL, token, contentType, data)
+	if err != nil {
+		return false, err
+	}
+	if err := h.setTeamRoomAvatar(ctx, roomID, map[string]interface{}{"url": mxc}, token); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// clearTeamAvatar resets the Team main room avatar state event so Matrix
+// clients fall back to the default room avatar.
+func (h *teamAvatarHandler) clearTeamAvatar(ctx context.Context, team *v1beta1.Team) (bool, error) {
+	if h.matrixServerURL == "" {
+		return false, fmt.Errorf("Matrix server URL is not configured")
+	}
+	if h.matrix == nil {
+		return false, fmt.Errorf("Matrix client is unavailable")
+	}
+	roomID := team.Status.TeamRoomID
+	if !strings.HasPrefix(roomID, "!") {
+		return false, fmt.Errorf("team main room is not available")
+	}
+	token, err := h.adminMatrixToken(ctx)
+	if err != nil {
+		return false, err
+	}
+	if err := h.setTeamRoomAvatar(ctx, roomID, map[string]interface{}{}, token); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (h *teamAvatarHandler) setTeamRoomAvatar(ctx context.Context, roomID string, content map[string]interface{}, token string) error {
+	if err := h.matrix.SetRoomState(ctx, roomID, "m.room.avatar", "", content, token); err != nil {
+		return fmt.Errorf("set team room avatar: %w", err)
+	}
+	return nil
+}
+
+// adminMatrixToken resolves the Controller admin Matrix identity used for the
+// team room avatar state; Team room metadata is Controller-owned state.
+func (h *teamAvatarHandler) adminMatrixToken(ctx context.Context) (string, error) {
+	provider, ok := h.matrix.(interface {
+		ControllerAdminToken(context.Context) (string, error)
+	})
+	if !ok {
+		return "", fmt.Errorf("Matrix administration is unavailable")
+	}
+	token, err := provider.ControllerAdminToken(ctx)
+	if err != nil {
+		return "", fmt.Errorf("load Matrix administration token: %w", err)
+	}
+	if token == "" {
+		return "", fmt.Errorf("Matrix administration token is empty")
+	}
+	return token, nil
 }

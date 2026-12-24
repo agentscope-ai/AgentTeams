@@ -330,7 +330,7 @@ func (h *workerAvatarHandler) syncWorkerAvatar(ctx context.Context, worker *v1be
 	if token == "" {
 		return false, fmt.Errorf("worker Matrix credentials are empty")
 	}
-	mxc, err := h.uploadMatrixMedia(ctx, token, contentType, data)
+	mxc, err := uploadAvatarMedia(ctx, h.httpClient, h.matrixServerURL, token, contentType, data)
 	if err != nil {
 		return false, err
 	}
@@ -338,36 +338,6 @@ func (h *workerAvatarHandler) syncWorkerAvatar(ctx context.Context, worker *v1be
 		return false, err
 	}
 	return true, nil
-}
-
-func (h *workerAvatarHandler) uploadMatrixMedia(ctx context.Context, token, contentType string, data []byte) (string, error) {
-	filename := "avatar." + avatarFileExtension(contentType)
-	target := h.matrixServerURL + "/_matrix/media/v3/upload?filename=" + url.QueryEscape(filename)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(data))
-	if err != nil {
-		return "", fmt.Errorf("build media upload request: %w", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Content-Type", contentType)
-	resp, err := h.httpClient.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("upload worker avatar to Matrix: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return "", fmt.Errorf("Matrix media upload rejected (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
-	}
-	var upload struct {
-		ContentURI string `json:"content_uri"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&upload); err != nil {
-		return "", fmt.Errorf("decode Matrix media upload: %w", err)
-	}
-	if !strings.HasPrefix(upload.ContentURI, "mxc://") {
-		return "", fmt.Errorf("Matrix media upload returned no content URI")
-	}
-	return upload.ContentURI, nil
 }
 
 func (h *workerAvatarHandler) setMatrixAvatarURL(ctx context.Context, token, userID, avatarURL string) error {

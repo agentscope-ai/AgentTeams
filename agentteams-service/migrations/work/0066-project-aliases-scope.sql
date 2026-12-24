@@ -4,11 +4,18 @@
 -- old key must coexist and resolve only inside their own scope instead of
 -- colliding on the old global alias_key primary key.
 -- Forward-only, MySQL 8 / seekdb compatible. No cross-schema FK.
+-- The runner splits this file and runs each statement in order; seekdb rejects
+-- a combined ADD COLUMN + primary-key swap as "Multiple complex DDLs about
+-- primary in single stmt" (1235), so the column add and PK swap are separate.
 ALTER TABLE project_aliases
   ADD COLUMN owner_scope VARCHAR(16) NOT NULL DEFAULT 'global',
-  ADD COLUMN owner_team_key CHAR(26) NOT NULL DEFAULT '',
+  ADD COLUMN owner_team_key CHAR(26) NOT NULL DEFAULT '';
+
+ALTER TABLE project_aliases
   DROP PRIMARY KEY,
-  ADD PRIMARY KEY (owner_scope, owner_team_key, alias_key),
+  ADD PRIMARY KEY (owner_scope, owner_team_key, alias_key);
+
+ALTER TABLE project_aliases
   ADD KEY idx_project_aliases_alias (alias_key);
 
 -- Existing aliases inherit their target project's namespace (rows written

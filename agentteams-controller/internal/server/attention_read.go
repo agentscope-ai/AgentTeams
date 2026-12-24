@@ -77,27 +77,22 @@ func (h *ProjectHandler) GetProjectAttention(w http.ResponseWriter, r *http.Requ
 	}
 	caller := authpkg.CallerFromContext(r.Context())
 	teamFilter := r.URL.Query().Get("team")
+	if !h.authorizeProjectRead(w, r, caller, projectID) {
+		return
+	}
 
 	prefixes, crToEffective, err := h.teamProjectPrefixes(r.Context())
 	if err != nil {
 		writeK8sError(w, "get attention: resolve prefixes", err)
 		return
 	}
-	matches, err := h.resolveProjectMeta(r.Context(), projectID, prefixes, teamFilter, caller, crToEffective)
+	matches, err := h.resolveProjectMeta(r.Context(), projectID, prefixes, teamFilter, projectReadResolutionCaller(caller), crToEffective)
 	if err != nil {
 		writeK8sError(w, "get attention", err)
 		return
 	}
 	match, ok := h.resolveSingleProjectMatch(w, matches)
 	if !ok {
-		return
-	}
-	if err := h.checkProjectAccess(caller, match.team, crToEffective); err != nil {
-		if _, ok := err.(*accessDeniedError); ok {
-			httputil.WriteError(w, http.StatusNotFound, "project not found")
-			return
-		}
-		httputil.WriteError(w, http.StatusForbidden, err.Error())
 		return
 	}
 

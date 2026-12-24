@@ -711,6 +711,43 @@ func TestAuthorizer_ProjectMetaCommit(t *testing.T) {
 	}
 }
 
+// TestAuthorizer_ProjectReadKind pins the narrow route kind used by the
+// legacy project-scoped read routes: workers may reach the handler gate for a
+// same-team read (where the service project ACL and D11 decide), while the
+// legacy "project" kind stays closed so lifecycle writes are unaffected.
+func TestAuthorizer_ProjectReadKind(t *testing.T) {
+	az := NewAuthorizer()
+	allowed := []*CallerIdentity{
+		{Role: RoleAdmin, Username: "admin"},
+		{Role: RoleManager, Username: "manager"},
+		{Role: RoleTeamLeader, Username: "alpha-lead", Team: "alpha-team"},
+		{Role: RoleHuman, Username: "alice", Teams: []string{"alpha-team"}},
+		{Role: RoleWorker, Username: "worker-cr", WorkerName: "worker-cr", Team: "alpha-team"},
+	}
+	for _, caller := range allowed {
+		req := AuthzRequest{Action: ActionGet, ResourceKind: "project-read", ResourceName: "p1"}
+		if err := az.Authorize(caller, req); err != nil {
+			t.Errorf("%s %s project-read get: want allow, got %v", caller.Role, caller.Username, err)
+		}
+	}
+	denied := []struct {
+		name   string
+		caller *CallerIdentity
+		req    AuthzRequest
+	}{
+		{name: "teamless worker", caller: &CallerIdentity{Role: RoleWorker, Username: "solo"}, req: AuthzRequest{Action: ActionGet, ResourceKind: "project-read", ResourceName: "p1"}},
+		{name: "worker cross-team", caller: &CallerIdentity{Role: RoleWorker, Username: "worker-cr", Team: "alpha-team"}, req: AuthzRequest{Action: ActionGet, ResourceKind: "project-read", ResourceName: "p2", ResourceTeam: "beta-team"}},
+		{name: "worker project-read update", caller: &CallerIdentity{Role: RoleWorker, Username: "worker-cr", Team: "alpha-team"}, req: AuthzRequest{Action: ActionUpdate, ResourceKind: "project-read", ResourceName: "p1"}},
+		{name: "worker project get", caller: &CallerIdentity{Role: RoleWorker, Username: "worker-cr", Team: "alpha-team"}, req: AuthzRequest{Action: ActionGet, ResourceKind: "project", ResourceName: "p1"}},
+		{name: "worker project update", caller: &CallerIdentity{Role: RoleWorker, Username: "worker-cr", Team: "alpha-team"}, req: AuthzRequest{Action: ActionUpdate, ResourceKind: "project", ResourceName: "p1"}},
+	}
+	for _, tc := range denied {
+		if err := az.Authorize(tc.caller, tc.req); err == nil {
+			t.Errorf("%s: want deny, got allow", tc.name)
+		}
+	}
+}
+
 func TestAuthorizer_WorkerReadsCoordinationStateWithinTeam(t *testing.T) {
 	az := NewAuthorizer()
 	worker := &CallerIdentity{Role: RoleWorker, Username: "alpha-dev", Team: "alpha"}

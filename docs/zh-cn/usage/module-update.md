@@ -49,7 +49,7 @@ releases/
 | `source` | 是 | — | `github` 或 `gitcode` |
 | `repo` | 否 | `LUOSENGWA/millforge` | 必须是 `org/name` |
 | `ref` | 否 | `main` | 分支、tag 或提交 |
-| `channel` | 否 | `beta` | `alpha`、`beta` 或 `stable` |
+| `channel` | 否 | `stable` | `alpha`、`beta` 或 `stable`（预发布需显式选择） |
 
 响应：
 

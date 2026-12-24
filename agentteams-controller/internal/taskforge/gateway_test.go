@@ -207,6 +207,7 @@ func TestGatewayResponseHeaderHygiene(t *testing.T) {
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("WWW-Authenticate", "Basic realm=taskforge")
+		w.Header().Set("X-Atf-ACL-Hidden", "1")
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 	}))
 	defer upstream.Close()
@@ -223,7 +224,7 @@ func TestGatewayResponseHeaderHygiene(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d %s", rec.Code, rec.Body.String())
 	}
-	for _, h := range []string{"Set-Cookie", "Location", "X-Frame-Options", "Access-Control-Allow-Origin", "WWW-Authenticate"} {
+	for _, h := range []string{"Set-Cookie", "Location", "X-Frame-Options", "Access-Control-Allow-Origin", "WWW-Authenticate", "X-Atf-ACL-Hidden"} {
 		if v := rec.Header().Get(h); v != "" {
 			t.Fatalf("%s leaked to the caller: %q", h, v)
 		}

@@ -87,7 +87,7 @@ func newMillforgeIndexTestHandler(t *testing.T, upstream http.HandlerFunc) *Mill
 // The sentinel must never survive into a non-200 response (echo-free
 // contract).
 func TestMillforgeIndexHandler(t *testing.T) {
-	validBody := `{"schema":1,"channel":"beta","modules":{"core":{"version":"1.4.2"},"ui":{"version":"0.9.0"}}}`
+	validBody := `{"schema":1,"channel":"stable","modules":{"core":{"version":"1.4.2"},"ui":{"version":"0.9.0"}}}`
 	sentinel := "upstream-body-must-never-echo"
 
 	tests := []struct {
@@ -122,8 +122,8 @@ func TestMillforgeIndexHandler(t *testing.T) {
 			name:  "gitcode layout reaches the right path",
 			query: "source=gitcode",
 			upstream: func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/LUOSENGWA/millforge/raw/main/releases/beta/channels.json" {
-					t.Errorf("upstream path: got %q, want /LUOSENGWA/millforge/raw/main/releases/beta/channels.json", r.URL.Path)
+				if r.URL.Path != "/LUOSENGWA/millforge/raw/main/releases/stable/channels.json" {
+					t.Errorf("upstream path: got %q, want /LUOSENGWA/millforge/raw/main/releases/stable/channels.json", r.URL.Path)
 				}
 				io.WriteString(w, validBody)
 			},
@@ -190,8 +190,8 @@ func assertMillforgeEnvelope(t *testing.T, query string, body []byte) {
 	if strings.Contains(query, "source=gitcode") {
 		wantSource = "gitcode"
 	}
-	wantChannel := "beta"
-	for _, c := range []string{"alpha", "stable"} {
+	wantChannel := "stable"
+	for _, c := range []string{"alpha", "beta", "stable"} {
 		if strings.Contains(query, "channel="+c) {
 			wantChannel = c
 		}

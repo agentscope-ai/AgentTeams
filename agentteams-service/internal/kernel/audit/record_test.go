@@ -22,7 +22,7 @@ func TestRecordAllow(t *testing.T) {
 
 	rv := int64(4)
 	mock.ExpectBegin()
-	mock.ExpectExec(regexp.QuoteMeta(insertSQL)).WithArgs(
+	mock.ExpectExec(regexp.QuoteMeta(insertSQL())).WithArgs(
 		"req-1",
 		nil, // trace_id
 		"human",
@@ -84,7 +84,7 @@ func TestRecordDefaultsDecisionAndNullOptionals(t *testing.T) {
 	defer db.Close()
 
 	mock.ExpectBegin()
-	mock.ExpectExec(regexp.QuoteMeta(insertSQL)).WithArgs(
+	mock.ExpectExec(regexp.QuoteMeta(insertSQL())).WithArgs(
 		"req-2",
 		nil,
 		"system",
@@ -136,7 +136,7 @@ func TestRecordDeny(t *testing.T) {
 	defer db.Close()
 
 	mock.ExpectBegin()
-	mock.ExpectExec(regexp.QuoteMeta(insertSQL)).WithArgs(
+	mock.ExpectExec(regexp.QuoteMeta(insertSQL())).WithArgs(
 		"req-3", nil, "worker", "worker-a", nil, nil, nil, nil, nil,
 		"worker.delete", nil, "deny", "forbidden", nil, nil, "service", nil, nil, auditNow,
 	).WillReturnResult(sqlmock.NewResult(1, 1))
@@ -180,7 +180,7 @@ func TestRecordExecError(t *testing.T) {
 	defer db.Close()
 
 	mock.ExpectBegin()
-	mock.ExpectExec(regexp.QuoteMeta(insertSQL)).WillReturnError(errors.New("insert failed"))
+	mock.ExpectExec(regexp.QuoteMeta(insertSQL())).WillReturnError(errors.New("insert failed"))
 	mock.ExpectRollback()
 
 	tx, err := db.Begin()

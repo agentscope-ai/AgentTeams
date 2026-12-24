@@ -33,16 +33,13 @@ func taskForgeClaims(c *authpkg.CallerIdentity, r *http.Request, audience string
 		actorID = c.MatrixUserID
 	}
 	// L2 humans authenticate via Matrix with the multi-team set from the Human
-	// CR (accessibleTeams); the single Team field is never filled for them, so a
-	// team-less claim would make the service deny every team-scoped list call
-	// (403 on GET /projects for a team-scoped L2 account). The claim wire
-	// format carries one team per call (X-Atf-Team), so a single-team L2 human
-	// is scoped to that team (the union of a one-element set). Multi-team L2
-	// humans stay unscoped: picking any single team would hide the others, and
-	// team-less non-admin list denial is the pre-existing baseline.
+	// CR (accessibleTeams). The claim carries the set in the existing team
+	// field (comma-separated) so the service can evaluate the highest project
+	// grant across all memberships; single-team humans keep the same one-team
+	// value they had before.
 	teamID := c.Team
-	if teamID == "" && c.Role == authpkg.RoleHuman && len(c.Teams) == 1 {
-		teamID = c.Teams[0]
+	if teamID == "" && c.Role == authpkg.RoleHuman && len(c.Teams) > 0 {
+		teamID = strings.Join(c.Teams, ",")
 	}
 	projectUID := r.URL.Query().Get("project_uid")
 	if projectUID == "" {
@@ -53,7 +50,13 @@ func taskForgeClaims(c *authpkg.CallerIdentity, r *http.Request, audience string
 		ProjectUID: projectUID, Audience: audience,
 		RequestID: r.Header.Get("X-Request-Id"), TraceID: r.Header.Get("X-Trace-Id"),
 		IssuedAt: time.Now().Unix(),
-		Human:    c.HumanPermissionLevel > 0,
+		// Privileged-human attestation is for L1 humans ONLY (Human CR
+		// permissionLevel 1 = admin). The service-side memory actor policy
+		// treats `X-Atf-Human: 1` as L1-equivalent (every anchor); an L2
+		// (level 2) or L3 (level 3) human carrying the attestation would
+		// bypass the own-human/team/project anchor policy entirely.
+		// Levels 2/3 flow as ordinary human actors.
+		Human: c.HumanPermissionLevel == 1,
 	}
 }
 
@@ -66,6 +69,73 @@ func withTaskForgeClaims(next http.Handler, audience string) http.Handler {
 		}
 		ctx := taskforge.WithClaims(r.Context(), taskForgeClaims(caller, r, audience))
 		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+// mfgraphReadProject extracts the project that an MFGraph read request will
+// bind to. Explicit query/header context wins, matching taskForgeClaims; the
+// projects/{uid}/... path form is used only when neither is present. A
+// disagreement between the two is rejected rather than guessing, so the ACL
+// gate and the gateway always authorize the same project.
+func mfgraphReadProject(r *http.Request) (project string, conflict bool) {
+	explicit := strings.TrimSpace(r.URL.Query().Get("project_uid"))
+	if explicit == "" {
+		explicit = strings.TrimSpace(r.Header.Get("X-Atf-Project"))
+	}
+	pathProject := ""
+	const prefix = "/api/v1/mfgraph/"
+	if strings.HasPrefix(r.URL.Path, prefix) {
+		rest := strings.TrimPrefix(r.URL.Path, prefix)
+		parts := strings.Split(rest, "/")
+		if len(parts) >= 2 && parts[0] == "projects" {
+			pathProject = strings.TrimSpace(parts[1])
+		}
+	}
+	if pathProject != "" {
+		if explicit != "" && explicit != pathProject {
+			return "", true
+		}
+		return pathProject, false
+	}
+	return explicit, false
+}
+
+// guardMFGraphProjectRead enforces the project read ACL before the
+// controller forwards an MFGraph read. The service module proxy still applies
+// MFGraph's own checks, but it trusts the project claim signed here; the
+// caller-supplied project must not become the authorization source.
+func guardMFGraphProjectRead(project *ProjectHandler, next http.Handler) http.Handler {
+	if project == nil {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		caller := authpkg.CallerFromContext(r.Context())
+		if caller == nil {
+			next.ServeHTTP(w, r)
+			return
+		}
+		projectID, conflict := mfgraphReadProject(r)
+		if conflict {
+			httputil.WriteError(w, http.StatusBadRequest, "project_uid does not match the MFGraph project path")
+			return
+		}
+		if projectID == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		// The path form has no query/header context to feed serviceProjectRead.
+		// Give the ACL read the same project context without mutating the
+		// caller's request.
+		aclReq := r
+		if strings.TrimSpace(r.URL.Query().Get("project_uid")) == "" &&
+			strings.TrimSpace(r.Header.Get("X-Atf-Project")) == "" {
+			aclReq = r.Clone(r.Context())
+			aclReq.Header.Set("X-Atf-Project", projectID)
+		}
+		if !project.authorizeProjectRead(w, aclReq, caller, projectID) {
+			return
+		}
+		next.ServeHTTP(w, r)
 	})
 }
 
@@ -131,6 +201,13 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 	reg("GET /api/v1/events", authpkg.ActionList, "task", nil)
 	reg("GET /api/v1/approvals", authpkg.ActionList, "task", nil)
 	reg("GET /api/v1/approvals/{id}", authpkg.ActionGet, "task", id)
+	// Legacy import is an upgrade/migration tool, not a project business
+	// route: it must be reachable in the pre-cutover window (the migration
+	// order is import -> room/ACL backfill -> routes cutover). The design
+	// contract is global admin only (docs/design/task-contract-extensions.md
+	// §5), so the controller gate is stricter than the generic project
+	// create permission used by the old cutover-only registration.
+	mux.Handle("POST /api/v1/imports/legacy", mw.RequireAuthz(authpkg.ActionCreate, "project", nil)(legacyImportAdminOnly(h)))
 	if ownsLegacy {
 		reg("GET /api/v1/projects", authpkg.ActionList, "project", nil)
 		// Project create must not register a runtime room (DM/team/worker)
@@ -151,6 +228,11 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 		reg("DELETE /api/v1/projects/{id}/nodes/{nodeId}", authpkg.ActionUpdate, "project", id)
 		reg("GET /api/v1/projects/{id}/acl", authpkg.ActionGet, "project", id)
 		reg("PUT /api/v1/projects/{id}/acl", authpkg.ActionUpdate, "project", id)
+		reg("POST /api/v1/projects/{id}/acl", authpkg.ActionUpdate, "project", id)
+		reg("PATCH /api/v1/projects/{id}/acl/{principal_type}/{principal_uid}", authpkg.ActionUpdate, "project", id)
+		reg("DELETE /api/v1/projects/{id}/acl/{principal_type}/{principal_uid}", authpkg.ActionUpdate, "project", id)
+		reg("POST /api/v1/projects/{id}/acl/transfer-owner", authpkg.ActionUpdate, "project", id)
+		reg("POST /api/v1/projects/{id}/acl/leave", authpkg.ActionUpdate, "project", id)
 		reg("POST /api/v1/projects/{id}/pause", authpkg.ActionUpdate, "project", id)
 		reg("POST /api/v1/projects/{id}/resume", authpkg.ActionUpdate, "project", id)
 		reg("POST /api/v1/projects/{id}/complete", authpkg.ActionUpdate, "project", id)
@@ -210,18 +292,20 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 		reg("POST /api/v1/loops/{name}/occurrences/{oid}/status", authpkg.ActionUpdate, "loop", name)
 		reg("GET /api/v1/loops/{name}/iterations", authpkg.ActionList, "loop", name)
 		reg("GET /api/v1/occurrences/{oid}", authpkg.ActionGet, "loop", nil)
-		// event publish + legacy import surface.
+		// event publish surface. Legacy import is registered above (pre-cutover)
+		// with an admin-only gate; registering it here too would panic the mux.
 		reg("POST /api/v1/events", authpkg.ActionUpdate, "task", nil)
-		reg("POST /api/v1/imports/legacy", authpkg.ActionCreate, "project", nil)
 		reg("GET /api/v1/imports", authpkg.ActionList, "project", nil)
 		reg("GET /api/v1/imports/{id}", authpkg.ActionGet, "project", id)
 		reg("POST /api/v1/imports/{id}/rollback", authpkg.ActionDelete, "project", id)
 		reg("GET /api/v1/imports/{id}/conflicts", authpkg.ActionGet, "project", id)
-		// MFGraph read surface (artifacts). Team-level project read
-		// gate; the service-side module proxy applies the MFGraph authz
-		// end to end (opaque backend path, no controller-side lookup).
-		reg("GET /api/v1/mfgraph/events", authpkg.ActionGet, "project", nil)
-		reg("GET /api/v1/mfgraph/{rest...}", authpkg.ActionGet, "project", nil)
+		// MFGraph read surface (artifacts). The controller must resolve the
+		// caller's project ACL before forwarding: the service module proxy
+		// trusts the project claim signed here, so a caller-supplied project
+		// must never be the authorization source.
+		mfgraphRead := guardMFGraphProjectRead(project, h)
+		mux.Handle("GET /api/v1/mfgraph/events", mw.RequireAuthz(authpkg.ActionGet, "project", nil)(mfgraphRead))
+		mux.Handle("GET /api/v1/mfgraph/{rest...}", mw.RequireAuthz(authpkg.ActionGet, "project", nil)(mfgraphRead))
 		// task checklist + review-gate + reopen (/ parity).
 		reg("POST /api/v1/tasks/{id}/checklist", authpkg.ActionUpdate, "task", id)
 		reg("GET /api/v1/tasks/{id}/checklist", authpkg.ActionGet, "task", id)
@@ -257,6 +341,20 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 	reg("GET /api/v1/operations", authpkg.ActionList, "task", nil)
 	reg("GET /api/v1/runner-modules/{name}/modules", authpkg.ActionGet, "runner-module", name)
 	reg("POST /api/v1/runner-modules/{name}/rollback", authpkg.ActionUpdate, "runner-module", name)
+}
+
+// legacyImportAdminOnly enforces the documented global-admin contract for
+// legacy imports. RequireAuthz has already authenticated and set the caller
+// context; manager/team/human callers are denied before the gateway forward.
+func legacyImportAdminOnly(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		caller := authpkg.CallerFromContext(r.Context())
+		if caller == nil || caller.Role != authpkg.RoleAdmin {
+			httputil.WriteError(w, http.StatusForbidden, "legacy import requires an admin")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // projectCreateRoomGuard verifies a project-create request's room against the

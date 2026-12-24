@@ -2,7 +2,8 @@ name: Test agentteams-service
 
 # R1 service module CI: independent Go module, independent gates.
 # The repository-wide workflows are untouched (the service is additive).
-# Database = seekdb / OceanBase (MySQL-compatible protocol); no MySQL server is provisioned.
+# Acceptance engines: seekdb and OceanBase 4.4.2 (MySQL mode).
+# MySQL 8 is a SQL-dialect pre-check only, not a deployment/acceptance engine.
 on:
   pull_request:
     paths:
@@ -44,7 +45,7 @@ jobs:
       - run: go test -race -count=1 ./...
 
   integration:
-    name: real seekdb / OceanBase (integration tag)
+    name: real seekdb (integration tag)
     needs: unit
     runs-on: ubuntu-latest
     services:
@@ -71,10 +72,91 @@ jobs:
         env:
           AGENTTEAMS_TEST_RES_DSN: 'root:@tcp(127.0.0.1:2881)/res?parseTime=true&loc=UTC'
           AGENTTEAMS_TEST_OPS_DSN: 'root:@tcp(127.0.0.1:2881)/ops?parseTime=true&loc=UTC'
-        run: go test -tags integration -count=1 ./test/integration/...
+        run: go test -tags integration -count=1 -timeout 30m ./test/integration/...
+
+  integration-oceanbase:
+    name: real OceanBase 4.4.2 (integration tag)
+    needs: unit
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: agentteams-service/go.mod
+          cache-dependency-path: agentteams-service/go.sum
+      - name: start OceanBase CE 4.4.2 (MODE=mini)
+        run: |
+          docker run -d --name agentteams-ob-integration \
+            --ulimit nofile=20000:20000 \
+            -e MODE=mini \
+            -p 2881:2881 \
+            oceanbase/oceanbase-ce:4.4.2-lts
+      - name: wait for OceanBase test tenant and create res/ops schema
+        run: |
+          ready=0
+          for i in $(seq 1 90); do
+            if mysql --protocol=TCP -h127.0.0.1 -P2881 -uroot@test \
+              -e 'CREATE DATABASE IF NOT EXISTS res; CREATE DATABASE IF NOT EXISTS ops;' >/dev/null 2>&1; then
+              echo oceanbase-ready
+              ready=1
+              break
+            fi
+            sleep 2
+          done
+          if [ "$ready" -ne 1 ]; then
+            echo "OceanBase test tenant did not become ready within 180s" >&2
+            docker logs --tail 200 agentteams-ob-integration >&2 || true
+            exit 1
+          fi
+          mysql --protocol=TCP -h127.0.0.1 -P2881 -uroot@test -e 'SELECT VERSION()'
+      - name: integration tests (OceanBase)
+        env:
+          AGENTTEAMS_TEST_RES_DSN: 'root@test:@tcp(127.0.0.1:2881)/res?parseTime=true&loc=UTC'
+          AGENTTEAMS_TEST_OPS_DSN: 'root@test:@tcp(127.0.0.1:2881)/ops?parseTime=true&loc=UTC'
+        run: go test -tags integration -count=1 -timeout 30m ./test/integration/...
+      - name: clean up OceanBase container
+        if: always()
+        run: docker rm -f agentteams-ob-integration >/dev/null 2>&1 || true
+
+  # MySQL 8 is only a SQL-dialect pre-check (design 63); it is not an acceptance engine.
+  dialect-mysql8:
+    name: MySQL 8 dialect pre-check (not an acceptance engine)
+    needs: unit
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: rootpw
+        ports:
+          - 3306:3306
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: agentteams-service/go.mod
+          cache-dependency-path: agentteams-service/go.sum
+      - name: wait for MySQL 8 and create res/ops schema
+        run: |
+          for i in $(seq 1 60); do
+            if mysql --protocol=TCP -h127.0.0.1 -P3306 -uroot -prootpw -e 'SELECT 1' >/dev/null 2>&1; then
+              echo mysql-ready
+              break
+            fi
+            sleep 2
+          done
+          mysql --protocol=TCP -h127.0.0.1 -P3306 -uroot -prootpw -e 'SELECT VERSION()'
+          mysql --protocol=TCP -h127.0.0.1 -P3306 -uroot -prootpw -e 'CREATE DATABASE IF NOT EXISTS res; CREATE DATABASE IF NOT EXISTS ops;'
+      - name: integration tests (dialect pre-check, not acceptance)
+        env:
+          AGENTTEAMS_TEST_RES_DSN: 'root:rootpw@tcp(127.0.0.1:3306)/res?parseTime=true&loc=UTC'
+          AGENTTEAMS_TEST_OPS_DSN: 'root:rootpw@tcp(127.0.0.1:3306)/ops?parseTime=true&loc=UTC'
+        run: go test -tags integration -count=1 -timeout 25m ./test/integration/...
 
   e2e:
-    name: real binary against fake controller
+    name: "real seekdb e2e: real binary against fake controller"
     needs: unit
     runs-on: ubuntu-latest
     services:
@@ -88,6 +170,41 @@ jobs:
         with:
           go-version-file: agentteams-service/go.mod
           cache-dependency-path: agentteams-service/go.sum
+      - name: wait for seekdb and create res/ops/work schemas
+        run: |
+          for i in $(seq 1 60); do
+            if mysql --protocol=TCP -h127.0.0.1 -P2881 -uroot -e 'SELECT 1' >/dev/null 2>&1; then break; fi
+            sleep 2
+          done
+          mysql --protocol=TCP -h127.0.0.1 -P2881 -uroot -e 'CREATE DATABASE IF NOT EXISTS res; CREATE DATABASE IF NOT EXISTS ops; CREATE DATABASE IF NOT EXISTS work;'
+      - name: e2e (boot, auth, create/list, SIGTERM)
+        env:
+          AGENTTEAMS_TEST_RES_DSN: 'root:@tcp(127.0.0.1:2881)/res?parseTime=true&loc=UTC'
+          AGENTTEAMS_TEST_OPS_DSN: 'root:@tcp(127.0.0.1:2881)/ops?parseTime=true&loc=UTC'
+        run: go test -tags e2e -count=1 -timeout 30m ./test/e2e/...
+
+  mfgraph-host:
+    name: MFGraph host integration (real module binary)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      seekdb:
+        image: oceanbase/seekdb:latest
+        ports:
+          - 2881:2881
+    steps:
+      - uses: actions/checkout@v4
+      - name: "Check out MFGraph at PR #10 head (150bb69)"
+        uses: actions/checkout@v4
+        with:
+          repository: LUOSENGWA/MFGraph
+          ref: 150bb693dc92830531c5a21562edbd8ce1b97668
+          path: mfgraph
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: agentteams-service/go.mod
+          cache-dependency-path: agentteams-service/go.sum
       - name: wait for seekdb
         run: |
           for i in $(seq 1 60); do
@@ -95,13 +212,81 @@ jobs:
             sleep 2
           done
           mysql --protocol=TCP -h127.0.0.1 -P2881 -uroot -e 'SELECT VERSION()'
-      - name: create res/ops schema
-        run: mysql --protocol=TCP -h127.0.0.1 -P2881 -uroot -e 'CREATE DATABASE IF NOT EXISTS res; CREATE DATABASE IF NOT EXISTS ops;'
-      - name: e2e (boot, auth, create/list, SIGTERM)
+      - name: build MFGraph module bundle and stage the host release
+        working-directory: mfgraph
         env:
-          AGENTTEAMS_TEST_RES_DSN: 'root:@tcp(127.0.0.1:2881)/res?parseTime=true&loc=UTC'
-          AGENTTEAMS_TEST_OPS_DSN: 'root:@tcp(127.0.0.1:2881)/ops?parseTime=true&loc=UTC'
-        run: go test -tags e2e -count=1 ./test/e2e/...
+          GOTOOLCHAIN: go1.26.1
+        run: |
+          version=$(cat packaging/host-module/VERSION)
+          out="$RUNNER_TEMP/mfgraph-dist"
+          release="$RUNNER_TEMP/mfgraph-release"
+          make bundle BUNDLE_PLATFORMS=linux/amd64 BUNDLE_OUT="$out"
+          rm -rf "$release"
+          mkdir -p "$release/unpack"
+          go run ./tools/bundle extract "$out/mfgraph-${version}-linux-amd64.tar.zst" "$release/unpack"
+          cp "$out/sha256sums.txt" "$out/BUILDINFO.txt" "$out/mfgraph-${version}-linux-amd64.tar.zst" "$release/"
+      - name: start disposable MinIO
+        run: |
+          docker run -d --rm --name mfgraph-minio \
+            -p 9000:9000 \
+            -e MINIO_ROOT_USER=mfgraph-test \
+            -e MINIO_ROOT_PASSWORD=mfgraph-test-storage \
+            --tmpfs /data \
+            cgr.dev/chainguard/minio:latest server /data
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:9000/minio/health/live >/dev/null 2>&1; then echo minio-ready; break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:9000/minio/health/live >/dev/null
+      - name: Install mc
+        working-directory: .
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 hack/install-mc.py "$RUNNER_TEMP/mc"
+          sudo install -m 755 "$RUNNER_TEMP/mc" /usr/local/bin/mc
+          mc --version
+      - name: create MinIO bucket
+        env:
+          MC_HOST_mfgraph: http://mfgraph-test:mfgraph-test-storage@127.0.0.1:9000
+        run: |
+          mc mb --ignore-existing mfgraph/mfgraph-it
+          mc version enable mfgraph/mfgraph-it
+      - name: MFGraph host integration (must run, not skip)
+        env:
+          MFGRAPH_IT_RELEASE_DIR: ${{ runner.temp }}/mfgraph-release
+          MFGRAPH_IT_DB_DSN: 'root:@tcp(127.0.0.1:2881)/?parseTime=true'
+          MFGRAPH_IT_REQUIRE: '1'
+          MFGRAPH_IT_STORAGE: 'posix'
+        run: |
+          set -o pipefail
+          go test -count=1 -run '^TestMFGraphHostIntegration$' -v ./cmd/agentteams-service | tee "$RUNNER_TEMP/mfgraph-host.log"
+          grep -q -- '--- PASS: TestMFGraphHostIntegration' "$RUNNER_TEMP/mfgraph-host.log"
+          grep -q 'host integration storage mode: posix' "$RUNNER_TEMP/mfgraph-host.log"
+      - name: MFGraph host integration (S3, must run, not skip)
+        env:
+          MFGRAPH_IT_RELEASE_DIR: ${{ runner.temp }}/mfgraph-release
+          MFGRAPH_IT_DB_DSN: 'root:@tcp(127.0.0.1:2881)/?parseTime=true'
+          MFGRAPH_IT_REQUIRE: '1'
+          MFGRAPH_IT_STORAGE: 's3'
+          MFGRAPH_BLOB_BACKEND: 's3'
+          MFGRAPH_S3_ENDPOINT: 'http://127.0.0.1:9000'
+          MFGRAPH_S3_BUCKET: 'mfgraph-it'
+          AWS_REGION: 'us-east-1'
+          AWS_ACCESS_KEY_ID: 'mfgraph-test'
+          AWS_SECRET_ACCESS_KEY: 'mfgraph-test-storage'
+        run: |
+          set -o pipefail
+          go test -count=1 -run '^TestMFGraphHostIntegration$' -v ./cmd/agentteams-service | tee "$RUNNER_TEMP/mfgraph-host-s3.log"
+          grep -q -- '--- PASS: TestMFGraphHostIntegration' "$RUNNER_TEMP/mfgraph-host-s3.log"
+          grep -q 'host integration storage mode: s3' "$RUNNER_TEMP/mfgraph-host-s3.log"
+      - name: verify MFGraph wrote objects to MinIO
+        env:
+          MC_HOST_mfgraph: http://mfgraph-test:mfgraph-test-storage@127.0.0.1:9000
+        run: |
+          objects=$(mc ls --recursive mfgraph/mfgraph-it | wc -l)
+          echo "MFGraph S3 objects: $objects"
+          test "$objects" -gt 0
 
   image:
     name: container image builds

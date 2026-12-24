@@ -266,9 +266,8 @@ func (w *Worker) Response(caller *identity.Identity) WorkerResponse {
 		// from spec.expose made create responses diverge from the controller
 		// and poisoned the spec ETag. R2 adds the observed column.
 		ExposedPorts: nil,
-		Team:         w.TeamSlug,
-		// Role: see the doc comment — no R1 column.
-		Role: "",
+		Team:         w.EffectiveTeam(),
+		Role:         w.MemberRole,
 	}
 	if canManageEnv {
 		resp.Env = w.Env

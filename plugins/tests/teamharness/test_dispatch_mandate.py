@@ -11,6 +11,11 @@ current workspace governance state:
 - unchanged policy -> proceed
 - no dispatch mandate / version-0 baseline (pre-fence) -> legacy
   behavior, never rejected
+
+Follow-up (same-assignee re-anchor): a same-assignee re-delegate whose
+residual mandate is missing or stale rewrites the dispatch block under the
+current policy without re-notifying or rotating notifyTxn; an unchanged
+mandate stays a pure no-op (no task write, no sync, no notification).
 """
 
 from __future__ import annotations
@@ -209,3 +214,124 @@ def test_version_zero_baseline_is_never_rejected(tmp_path, side_effects):
     acked = _ack(tmp_path, "mandate-t")
     assert acked["ok"] is True, acked
     assert _read_task(tmp_path, "mandate-t")["status"] == "in_progress"
+
+
+def test_same_assignee_redelegate_reanchors_after_policy_change(
+    tmp_path, side_effects, monkeypatch
+):
+    # TH-21 follow-up: a same-assignee re-delegate must re-anchor a stale
+    # mandate (the policy moved since dispatch) instead of returning a
+    # silent no-op that leaves ack blocked. No duplicate notification and
+    # no notifyTxn rotation; the repaired residual reaches shared storage.
+    (tmp_path / "SOUL.md").write_text("governance v1", encoding="utf-8")
+    _write_project(tmp_path, "mandate-p", "mandate-t")
+    sends: list[dict[str, Any]] = []
+    syncs: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        server,
+        "_send_delegate_notification",
+        lambda *a, **k: sends.append(k) or {
+            "sent": True,
+            "eventId": "$evt-reanchor",
+            "roomId": ROOM,
+            "assignee": WORKER,
+        },
+    )
+    monkeypatch.setattr(server, "_sync_task", lambda *a, **k: syncs.append(k) or True)
+    delegated = _delegate(tmp_path, "mandate-p", "mandate-t")
+    assert delegated["ok"] is True, delegated
+    assert len(sends) == 1
+    original = _read_task(tmp_path, "mandate-t")
+    txn = original["notifyTxn"]
+    event_id = original["eventId"]
+    assert original["dispatch"]["policy_version"] == server.policy_effects.policy_fingerprint(tmp_path)
+    synced_before = len(syncs)
+    (tmp_path / "SOUL.md").write_text("governance v2", encoding="utf-8")
+    blocked = _ack(tmp_path, "mandate-t")
+    assert blocked["ok"] is False, blocked
+    for hint in ("same assignee", "reassign to a new assignee", "cancel+redelegate", "delegate_task"):
+        assert hint in blocked["error"], blocked["error"]
+    repaired = _delegate(tmp_path, "mandate-p", "mandate-t")
+    assert repaired["ok"] is True, repaired
+    task = _read_task(tmp_path, "mandate-t")
+    assert task["dispatch"]["policy_version"] == server.policy_effects.policy_fingerprint(tmp_path)
+    assert task["notifyTxn"] == txn
+    assert task["eventId"] == event_id
+    assert task["status"] == "assigned"
+    assert len(sends) == 1  # no duplicate notification
+    assert len(syncs) == synced_before + 1  # repaired residual was synced
+    acked = _ack(tmp_path, "mandate-t")
+    assert acked["ok"] is True, acked
+    assert _read_task(tmp_path, "mandate-t")["status"] == "in_progress"
+
+
+def test_same_assignee_redelegate_repairs_missing_mandate(
+    tmp_path, side_effects, monkeypatch
+):
+    # TH-21 follow-up: a residual that never recorded its dispatch mandate
+    # (partial write / pre-fence record) is re-anchored by the next
+    # same-assignee retry; the existing attempt's notification is reused.
+    (tmp_path / "SOUL.md").write_text("governance v1", encoding="utf-8")
+    _write_project(tmp_path, "mandate-p", "mandate-t")
+    sends: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        server,
+        "_send_delegate_notification",
+        lambda *a, **k: sends.append(k) or {
+            "sent": True,
+            "eventId": "$evt-repair",
+            "roomId": ROOM,
+            "assignee": WORKER,
+        },
+    )
+    delegated = _delegate(tmp_path, "mandate-p", "mandate-t")
+    assert delegated["ok"] is True, delegated
+    assert len(sends) == 1
+    task = _read_task(tmp_path, "mandate-t")
+    txn = task["notifyTxn"]
+    event_id = task["eventId"]
+    task.pop("dispatch", None)  # residual lacks the mandate
+    _write_task(tmp_path, "mandate-t", task)
+    repaired = _delegate(tmp_path, "mandate-p", "mandate-t")
+    assert repaired["ok"] is True, repaired
+    task = _read_task(tmp_path, "mandate-t")
+    assert task["dispatch"]["policy_version"] == server.policy_effects.policy_fingerprint(tmp_path)
+    assert task["notifyTxn"] == txn
+    assert task["eventId"] == event_id
+    assert len(sends) == 1
+    acked = _ack(tmp_path, "mandate-t")
+    assert acked["ok"] is True, acked
+
+
+def test_same_assignee_redelegate_keeps_unchanged_mandate_a_noop(
+    tmp_path, side_effects, monkeypatch
+):
+    # Unchanged policy + present mandate: the same-assignee re-delegate is
+    # the exact pre-existing no-op (no task write, no sync, no notification).
+    (tmp_path / "SOUL.md").write_text("governance v1", encoding="utf-8")
+    _write_project(tmp_path, "mandate-p", "mandate-t")
+    sends: list[dict[str, Any]] = []
+    syncs: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        server,
+        "_send_delegate_notification",
+        lambda *a, **k: sends.append(k) or {
+            "sent": True,
+            "eventId": "$evt-noop",
+            "roomId": ROOM,
+            "assignee": WORKER,
+        },
+    )
+    monkeypatch.setattr(server, "_sync_task", lambda *a, **k: syncs.append(k) or True)
+    delegated = _delegate(tmp_path, "mandate-p", "mandate-t")
+    assert delegated["ok"] is True, delegated
+    meta_path = tmp_path / "shared" / "tasks" / "mandate-t" / "meta.json"
+    before = meta_path.read_bytes()
+    before_mtime = meta_path.stat().st_mtime_ns
+    synced_before = len(syncs)
+    again = _delegate(tmp_path, "mandate-p", "mandate-t")
+    assert again["ok"] is True, again
+    assert meta_path.read_bytes() == before
+    assert meta_path.stat().st_mtime_ns == before_mtime
+    assert len(syncs) == synced_before
+    assert len(sends) == 1

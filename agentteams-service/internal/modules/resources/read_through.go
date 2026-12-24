@@ -44,3 +44,23 @@ func (h *Handler) refreshHuman(r *http.Request, name string) {
 		h.logger().Warn("human read-through refresh failed", "human", name, "err", err)
 	}
 }
+
+func (h *Handler) refreshManagers(r *http.Request) {
+	if h.ManagerRefresh == nil {
+		return
+	}
+	token, _ := bearerToken(r.Header.Get("Authorization"))
+	if err := h.ManagerRefresh.RefreshManagers(r.Context(), token); err != nil {
+		h.logger().Warn("manager read-through refresh failed", "err", err)
+	}
+}
+
+func (h *Handler) refreshManager(r *http.Request, name string) {
+	if h.ManagerRefresh == nil {
+		return
+	}
+	token, _ := bearerToken(r.Header.Get("Authorization"))
+	if err := h.ManagerRefresh.RefreshManager(r.Context(), name, token); err != nil {
+		h.logger().Warn("manager read-through refresh failed", "manager", name, "err", err)
+	}
+}

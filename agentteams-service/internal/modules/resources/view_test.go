@@ -20,7 +20,7 @@ func TestStructFieldCounts(t *testing.T) {
 		typ  reflect.Type
 		want int
 	}{
-		{"WorkerResponse", reflect.TypeOf(WorkerResponse{}), 43},
+		{"WorkerResponse", reflect.TypeOf(WorkerResponse{}), 47},
 		{"WorkerSpecView", reflect.TypeOf(WorkerSpecView{}), 27},
 		{"WorkerStatusView", reflect.TypeOf(WorkerStatusView{}), 12},
 		{"WorkerSpecStatusView", reflect.TypeOf(WorkerSpecStatusView{}), 35},

@@ -625,6 +625,7 @@ func (a *App) initAuth(ctx context.Context) error {
 		// triggers a homeserver round-trip.
 		externalAgentAuth := authpkg.NewExternalAgentTokenAuthenticator(a.mgr.GetClient(), a.namespace)
 		composite := authpkg.NewCompositeAuthenticator(authenticator, externalAgentAuth, matrixAuth)
+		a.authCache = composite
 		enricher := authpkg.NewCREnricher(a.mgr.GetClient(), a.namespace)
 		authorizer := authpkg.NewAuthorizer()
 		a.authMw = authpkg.NewMiddleware(composite, enricher, authorizer, a.mgr.GetClient(), a.namespace).WithDenyHook(denyHook)
@@ -975,6 +976,7 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		OSS:                   a.oss,
 		STS:                   a.stsService,
 		AuthMw:                a.authMw,
+		AuthCache:             a.authCache,
 		KubeMode:              a.cfg.KubeMode,
 		Version:               a.cfg.Version,
 		Namespace:             a.namespace,
@@ -989,8 +991,17 @@ func (a *App) initHTTPServer(_ context.Context) error {
 
 		AdminPasswordRotation:          a.adminPasswordRotation(),
 		InternalToken:                  a.cfg.InternalToken,
+		ServiceURL:                     a.cfg.ServiceURL,
 		ReMeServiceURL:                 a.cfg.ReMeServiceURL,
 		ReMeAutoProvision:              a.cfg.ReMeAutoProvision,
+		ServiceManagerCutover:          a.cfg.ServiceManagerCutover,
+		ServiceWorkerReadCutover:       a.cfg.ServiceWorkerReadCutover,
+		ServiceTeamReadCutover:         a.cfg.ServiceTeamReadCutover,
+		ServiceHumanReadCutover:        a.cfg.ServiceHumanReadCutover,
+		ServiceHumanWriteCutover:       a.cfg.ServiceHumanWriteCutover,
+		ServiceTeamWriteCutover:        a.cfg.ServiceTeamWriteCutover,
+		ServiceWorkerWriteCutover:      a.cfg.ServiceWorkerWriteCutover,
+		ServiceModelAccessTableCutover: a.cfg.ServiceModelAccessTableCutover,
 		TaskForgeURL:                   a.cfg.TaskForgeURL,
 		TaskForgeToken:                 a.cfg.TaskForgeToken,
 		TaskForgeEnabled:               a.cfg.TaskForgeEnabled,

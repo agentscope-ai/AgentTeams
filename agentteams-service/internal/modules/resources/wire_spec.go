@@ -48,8 +48,11 @@ type wireSpec struct {
 
 	// ContainerManaged is always emitted: false is meaningful (external
 	// container) and the controller's *bool must receive it explicitly.
-	ContainerManaged bool   `json:"containerManaged"`
-	State            string `json:"state,omitempty"`
+	ApprovalMode        string `json:"approvalMode,omitempty"`
+	LlmHeartbeatEnabled *bool  `json:"llmHeartbeatEnabled,omitempty"`
+	IdleTimeout         string `json:"idleTimeout,omitempty"`
+	ContainerManaged    bool   `json:"containerManaged"`
+	State               string `json:"state,omitempty"`
 }
 
 // WireSpec renders the spec as the controller-API JSON carried in the
@@ -88,8 +91,11 @@ func WireSpec(s Spec) (json.RawMessage, error) {
 		Resources:     s.Resources,
 		Env:           s.Env,
 
-		ContainerManaged: s.ContainerManaged,
-		State:            s.DesiredState,
+		ApprovalMode:        s.ApprovalMode,
+		LlmHeartbeatEnabled: s.LlmHeartbeatEnabled,
+		IdleTimeout:         s.IdleTimeout,
+		ContainerManaged:    s.ContainerManaged,
+		State:               s.DesiredState,
 	}
 	for name, raw := range map[string]json.RawMessage{
 		"remoteSkills":  ws.RemoteSkills,

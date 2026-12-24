@@ -362,6 +362,9 @@ func (a *Authorizer) authorizeHuman(caller *CallerIdentity, req AuthzRequest) er
 		if req.Action == ActionGet || req.Action == ActionList {
 			return nil // handler filters by accessibleTeams
 		}
+		if req.Action == ActionCreate && caller.CanCreateTeams {
+			return nil // quota is enforced in the create handler
+		}
 		return deny(caller, req)
 
 	case "mcp-server":
@@ -378,6 +381,9 @@ func (a *Authorizer) authorizeHuman(caller *CallerIdentity, req AuthzRequest) er
 	case "worker":
 		if req.Action == ActionGet || req.Action == ActionList {
 			return nil // handler filters by accessibleTeams
+		}
+		if req.Action == ActionCreate && caller.CanCreateWorkers {
+			return nil // quota is enforced in the create handler
 		}
 		// L2 humans may update workers within their accessibleTeams scope
 		// (self-service skill / MCP configuration). The middleware cannot

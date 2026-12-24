@@ -22,14 +22,16 @@ import (
 // controller API package (separate Go modules), and raw passthrough keeps
 // the controller's bytes intact.
 type WorkerResponse struct {
-	EnvEditable      bool              `json:"envEditable"`
-	Env              map[string]string `json:"env,omitempty"`
-	Name             string            `json:"name"`
-	WorkerName       string            `json:"workerName,omitempty"`
-	Phase            string            `json:"phase"`
-	ContainerManaged bool              `json:"containerManaged"`
-	State            string            `json:"state,omitempty"` // desired lifecycle state
-	Model            string            `json:"model,omitempty"`
+	ApprovalMode        string            `json:"approvalMode,omitempty"`
+	LlmHeartbeatEnabled *bool             `json:"llmHeartbeatEnabled,omitempty"`
+	EnvEditable         bool              `json:"envEditable"`
+	Env                 map[string]string `json:"env,omitempty"`
+	Name                string            `json:"name"`
+	WorkerName          string            `json:"workerName,omitempty"`
+	Phase               string            `json:"phase"`
+	ContainerManaged    bool              `json:"containerManaged"`
+	State               string            `json:"state,omitempty"` // desired lifecycle state
+	Model               string            `json:"model,omitempty"`
 	// ModelProvider is the worker's LLM provider (an APIG Model API name).
 	ModelProvider string `json:"modelProvider,omitempty"`
 	// SubagentModel is the model used by spawned subagents ("" = inherit
@@ -37,6 +39,7 @@ type WorkerResponse struct {
 	SubagentModel                string `json:"subagentModel,omitempty"`
 	LlmStreamFirstContentTimeout string `json:"llmStreamFirstContentTimeout,omitempty"`
 	LlmStreamIdleTimeout         string `json:"llmStreamIdleTimeout,omitempty"`
+	IdleTimeout                  string `json:"idleTimeout,omitempty"`
 	LlmMaxRetries                string `json:"llmMaxRetries,omitempty"`
 	LlmBackoffBase               string `json:"llmBackoffBase,omitempty"`
 	LlmBackoffCap                string `json:"llmBackoffCap,omitempty"`
@@ -72,6 +75,7 @@ type WorkerResponse struct {
 	RunningTaskCount *int              `json:"runningTaskCount,omitempty"`
 	LastRunAt        string            `json:"lastRunAt,omitempty"`
 	LastFinishAt     string            `json:"lastFinishAt,omitempty"`
+	SkillWarnings    []string          `json:"skillWarnings,omitempty"`
 	ExposedPorts     []ExposedPortInfo `json:"exposedPorts,omitempty"`
 	Team             string            `json:"team,omitempty"`
 	Role             string            `json:"role,omitempty"`
@@ -221,6 +225,8 @@ func (w *Worker) Response(caller *identity.Identity) WorkerResponse {
 
 	resp := WorkerResponse{
 		EnvEditable:                  canManageEnv,
+		ApprovalMode:                 w.ApprovalMode,
+		LlmHeartbeatEnabled:          w.LlmHeartbeatEnabled,
 		Name:                         w.Name,
 		WorkerName:                   w.WorkerName,
 		Phase:                        phase,
@@ -231,6 +237,7 @@ func (w *Worker) Response(caller *identity.Identity) WorkerResponse {
 		SubagentModel:                w.SubagentModel,
 		LlmStreamFirstContentTimeout: w.LLMStreamFirstContentTimeout,
 		LlmStreamIdleTimeout:         w.LLMStreamIdleTimeout,
+		IdleTimeout:                  w.IdleTimeout,
 		LlmMaxRetries:                w.LLMMaxRetries,
 		LlmBackoffBase:               w.LLMBackoffBase,
 		LlmBackoffCap:                w.LLMBackoffCap,
@@ -261,6 +268,7 @@ func (w *Worker) Response(caller *identity.Identity) WorkerResponse {
 		RunningTaskCount: w.RunningTaskCount,
 		LastRunAt:        formatTime(w.LastRunAt),
 		LastFinishAt:     formatTime(w.LastFinishAt),
+		SkillWarnings:    w.SkillWarnings,
 		// ExposedPorts has no R1 column: the controller reports it only in
 		// status (populated by reconcile), never from the request. Deriving it
 		// from spec.expose made create responses diverge from the controller

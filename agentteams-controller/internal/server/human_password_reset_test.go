@@ -3,14 +3,17 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	audit "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/audit"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/credentials"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/matrix"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss/ossfake"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -93,5 +96,67 @@ func TestResetHumanPassword(t *testing.T) {
 				t.Fatal("unsuccessful reset changed the initial password")
 			}
 		})
+	}
+}
+
+type selfPasswordFake struct {
+	verified, reset int
+	rateLimit       bool
+}
+
+type countingAuthCache struct{ clears int }
+
+func (c *countingAuthCache) InvalidateCache() { c.clears++ }
+
+func (f *selfPasswordFake) UserID(localpart string) string { return "@" + localpart + ":test" }
+func (f *selfPasswordFake) ChangeUserPassword(_ context.Context, token, username, current, next string) error {
+	f.verified++
+	if f.rateLimit {
+		return &credentials.RateLimitError{RetryAfter: 2 * time.Second}
+	}
+	if token != "test-token" || current != "current-password" {
+		return errors.New("invalid password")
+	}
+	return nil
+}
+func (f *selfPasswordFake) ResetUserPassword(_ context.Context, userID, password string) error {
+	f.reset++
+	return nil
+}
+
+func TestChangeOwnPassword(t *testing.T) {
+	human := &v1beta1.Human{ObjectMeta: metav1.ObjectMeta{Name: "target", Namespace: "default"},
+		Status: v1beta1.HumanStatus{MatrixUserID: "@target:test", InitialPassword: "initial"}}
+	k8s := fake.NewClientBuilder().WithScheme(newServerTestScheme(t)).WithStatusSubresource(human).WithObjects(human).Build()
+	handler := NewResourceHandler(k8s, "default", nil, "", nil)
+	handler.passwordResetEnabled = true
+	fakeResetter := &selfPasswordFake{}
+	handler.passwordResetter = fakeResetter
+	cache := &countingAuthCache{}
+	handler.authCache = cache
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/me/password", strings.NewReader(`{"currentPassword":"current-password","newPassword":"new-password"}`))
+	req.Header.Set("Authorization", "Bearer test-token")
+	req = req.WithContext(context.WithValue(req.Context(), authpkg.CallerKeyForTest(), &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "target", MatrixUserID: "@target:test"}))
+	res := httptest.NewRecorder()
+	handler.ChangeOwnPassword(res, req)
+	if res.Code != http.StatusNoContent || fakeResetter.verified != 1 || fakeResetter.reset != 0 || cache.clears != 1 {
+		t.Fatalf("self password change: status=%d verified=%d reset=%d clears=%d body=%s", res.Code, fakeResetter.verified, fakeResetter.reset, cache.clears, res.Body.String())
+	}
+}
+
+func TestChangeOwnPasswordRateLimited(t *testing.T) {
+	human := &v1beta1.Human{ObjectMeta: metav1.ObjectMeta{Name: "target", Namespace: "default"},
+		Status: v1beta1.HumanStatus{MatrixUserID: "@target:test"}}
+	k8s := fake.NewClientBuilder().WithScheme(newServerTestScheme(t)).WithStatusSubresource(human).WithObjects(human).Build()
+	handler := NewResourceHandler(k8s, "default", nil, "", nil)
+	handler.passwordResetEnabled = true
+	handler.passwordResetter = &selfPasswordFake{rateLimit: true}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/me/password", strings.NewReader(`{"currentPassword":"current-password","newPassword":"new-password"}`))
+	req.Header.Set("Authorization", "Bearer test-token")
+	req = req.WithContext(context.WithValue(req.Context(), authpkg.CallerKeyForTest(), &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "target", MatrixUserID: "@target:test"}))
+	res := httptest.NewRecorder()
+	handler.ChangeOwnPassword(res, req)
+	if res.Code != http.StatusTooManyRequests || res.Header().Get("Retry-After") != "2" {
+		t.Fatalf("rate limit: status=%d retry=%q body=%s", res.Code, res.Header().Get("Retry-After"), res.Body.String())
 	}
 }

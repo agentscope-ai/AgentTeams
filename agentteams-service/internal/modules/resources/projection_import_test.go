@@ -17,21 +17,46 @@ import (
 )
 
 type fakeProjectionImporter struct {
-	humanBatches   [][]json.RawMessage
-	teamBatches    [][]json.RawMessage
-	humanResult    HumanImportResult
-	teamResult     TeamImportResult
-	humanErr       error
-	teamErr        error
-	deletedHumans  []string
-	deletedTeams   []string
-	humanDeleteErr error
-	teamDeleteErr  error
+	humanBatches     [][]json.RawMessage
+	managerBatches   [][]json.RawMessage
+	workerBatches    [][]json.RawMessage
+	teamBatches      [][]json.RawMessage
+	humanResult      HumanImportResult
+	managerResult    ManagerImportResult
+	workerResult     WorkerImportResult
+	teamResult       TeamImportResult
+	humanErr         error
+	managerErr       error
+	workerErr        error
+	teamErr          error
+	deletedHumans    []string
+	deletedManagers  []string
+	deletedWorkers   []string
+	deletedTeams     []string
+	humanDeleteErr   error
+	managerDeleteErr error
+	workerDeleteErr  error
+	teamDeleteErr    error
 }
 
 func (f *fakeProjectionImporter) ImportHumans(_ context.Context, docs []json.RawMessage) (HumanImportResult, error) {
 	f.humanBatches = append(f.humanBatches, docs)
 	return f.humanResult, f.humanErr
+}
+
+func (f *fakeProjectionImporter) ImportManagers(_ context.Context, docs []json.RawMessage) (ManagerImportResult, error) {
+	f.managerBatches = append(f.managerBatches, docs)
+	return f.managerResult, f.managerErr
+}
+
+func (f *fakeProjectionImporter) ImportManagersForProjection(_ context.Context, docs []json.RawMessage) (ManagerImportResult, error) {
+	f.managerBatches = append(f.managerBatches, docs)
+	return f.managerResult, f.managerErr
+}
+
+func (f *fakeProjectionImporter) ImportWorkersForProjection(_ context.Context, docs []json.RawMessage) (WorkerImportResult, error) {
+	f.workerBatches = append(f.workerBatches, docs)
+	return f.workerResult, f.workerErr
 }
 
 func (f *fakeProjectionImporter) ImportTeams(_ context.Context, docs []json.RawMessage) (TeamImportResult, error) {
@@ -42,6 +67,16 @@ func (f *fakeProjectionImporter) ImportTeams(_ context.Context, docs []json.RawM
 func (f *fakeProjectionImporter) MarkHumanDeleted(_ context.Context, username string) error {
 	f.deletedHumans = append(f.deletedHumans, username)
 	return f.humanDeleteErr
+}
+
+func (f *fakeProjectionImporter) MarkManagerDeleted(_ context.Context, name string) error {
+	f.deletedManagers = append(f.deletedManagers, name)
+	return f.managerDeleteErr
+}
+
+func (f *fakeProjectionImporter) MarkWorkerDeleted(_ context.Context, name string) error {
+	f.deletedWorkers = append(f.deletedWorkers, name)
+	return f.workerDeleteErr
 }
 
 func (f *fakeProjectionImporter) MarkTeamDeleted(_ context.Context, slug string) error {
@@ -180,10 +215,14 @@ func TestProjectionImportInternalAuth(t *testing.T) {
 	}
 }
 
-func TestProjectionImportDeletesRemovedResources(t *testing.T) {
-	store := &fakeProjectionImporter{}
+func TestProjectionImportProcessesManagers(t *testing.T) {
+	store := &fakeProjectionImporter{
+		managerResult: ManagerImportResult{Created: 1, Updated: 2, Unchanged: 3, Errors: []string{"item 0: bad manager"}},
+	}
 	h := newProjectionImportHandler(store)
-	body := `{"deleted_humans":["alice"," "],"deleted_teams":["team-a"]}`
+	body := `{"managers":[` +
+		`{"metadata":{"name":"manager"},"spec":{"model":"m1"}},` +
+		`{"metadata":{"name":"manager-2"},"spec":{"model":"m2"}}]}`
 	rec := serveProjectionImport(h, body)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %q", rec.Code, rec.Body.String())
@@ -192,11 +231,61 @@ func TestProjectionImportDeletesRemovedResources(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if got.Humans.Deleted != 1 || got.Teams.Deleted != 1 {
-		t.Fatalf("deleted counts = humans %d teams %d", got.Humans.Deleted, got.Teams.Deleted)
+	if got.Managers.Created != 1 || got.Managers.Updated != 2 || got.Managers.Unchanged != 3 || len(got.Managers.Errors) != 1 {
+		t.Fatalf("manager result = %+v", got.Managers)
 	}
-	if len(store.deletedHumans) != 1 || store.deletedHumans[0] != "alice" || len(store.deletedTeams) != 1 || store.deletedTeams[0] != "team-a" {
-		t.Fatalf("delete calls = humans %v teams %v", store.deletedHumans, store.deletedTeams)
+	if len(store.managerBatches) != 1 || len(store.managerBatches[0]) != 2 {
+		t.Fatalf("manager batches = %d (first %d docs)", len(store.managerBatches), len(store.managerBatches[0]))
+	}
+	if got.Humans.Errors == nil || got.Teams.Errors == nil {
+		t.Fatalf("empty result errors must stay arrays")
+	}
+}
+
+func TestProjectionImportProcessesWorkers(t *testing.T) {
+	store := &fakeProjectionImporter{
+		workerResult: WorkerImportResult{Created: 1, Updated: 2, Skipped: 3, Errors: []string{"item 0: bad worker"}},
+	}
+	h := newProjectionImportHandler(store)
+	body := `{"workers":[` +
+		`{"metadata":{"name":"w1"},"spec":{"model":"m1"}},` +
+		`{"metadata":{"name":"w2"},"spec":{"model":"m2"}}]}`
+	rec := serveProjectionImport(h, body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %q", rec.Code, rec.Body.String())
+	}
+	var got ImportResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if got.Workers.Created != 1 || got.Workers.Updated != 2 || got.Workers.Skipped != 3 || len(got.Workers.Errors) != 1 {
+		t.Fatalf("worker result = %+v", got.Workers)
+	}
+	if len(store.workerBatches) != 1 || len(store.workerBatches[0]) != 2 {
+		t.Fatalf("worker batches = %d (first %d docs)", len(store.workerBatches), len(store.workerBatches[0]))
+	}
+}
+
+func TestProjectionImportDeletesRemovedResources(t *testing.T) {
+	store := &fakeProjectionImporter{}
+	h := newProjectionImportHandler(store)
+	body := `{"deleted_humans":["alice"," "],"deleted_managers":["manager"," "],"deleted_workers":["w1"," "],"deleted_teams":["team-a"]}`
+	rec := serveProjectionImport(h, body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %q", rec.Code, rec.Body.String())
+	}
+	var got ImportResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if got.Humans.Deleted != 1 || got.Managers.Deleted != 1 || got.Workers.Deleted != 1 || got.Teams.Deleted != 1 {
+		t.Fatalf("deleted counts = humans %d managers %d workers %d teams %d", got.Humans.Deleted, got.Managers.Deleted, got.Workers.Deleted, got.Teams.Deleted)
+	}
+	if len(store.deletedHumans) != 1 || store.deletedHumans[0] != "alice" ||
+		len(store.deletedManagers) != 1 || store.deletedManagers[0] != "manager" ||
+		len(store.deletedWorkers) != 1 || store.deletedWorkers[0] != "w1" ||
+		len(store.deletedTeams) != 1 || store.deletedTeams[0] != "team-a" {
+		t.Fatalf("delete calls = humans %v managers %v workers %v teams %v", store.deletedHumans, store.deletedManagers, store.deletedWorkers, store.deletedTeams)
 	}
 }
 

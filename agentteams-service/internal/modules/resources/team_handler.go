@@ -1,6 +1,7 @@
 package resources
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -141,5 +142,63 @@ func (h *Handler) getTeam(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, caller, "team.get", http.StatusNotFound, httputil.CodeNotFound, "get team: not found")
 		return
 	}
-	httputil.WriteJSON(w, http.StatusOK, rec.Response())
+	response := rec.Response()
+	response.Members = h.teamMemberViews(r.Context(), response.WorkerMembers)
+	httputil.WriteJSON(w, http.StatusOK, response)
+}
+
+// workerBatchReader is the optional batch read face used by Team detail
+// member views. Keeping it optional preserves small test stores that only
+// implement Store.
+type workerBatchReader interface {
+	GetWorkersByNames(ctx context.Context, names []string) (map[string]*WorkerMemberSummary, error)
+}
+
+func (h *Handler) teamMemberViews(ctx context.Context, refs []TeamWorkerRef) []TeamMemberView {
+	if len(refs) == 0 {
+		return nil
+	}
+	workers := make(map[string]*WorkerMemberSummary, len(refs))
+	if h.Store != nil {
+		if batch, ok := h.Store.(workerBatchReader); ok {
+			names := make([]string, 0, len(refs))
+			for _, ref := range refs {
+				names = append(names, ref.Name)
+			}
+			if got, err := batch.GetWorkersByNames(ctx, names); err == nil {
+				workers = got
+			} else {
+				h.logger().Warn("load team members failed", "err", err)
+			}
+		} else {
+			for _, ref := range refs {
+				if w, err := h.Store.Get(ctx, ref.Name); err == nil {
+					workers[ref.Name] = &WorkerMemberSummary{
+						Name: w.Name, MatrixUserID: w.MatrixUserID, Runtime: w.Runtime,
+						ObservedPhase: w.ObservedPhase, DesiredState: w.DesiredState, Skills: w.Skills,
+					}
+				}
+			}
+		}
+	}
+	out := make([]TeamMemberView, 0, len(refs))
+	for _, ref := range refs {
+		view := TeamMemberView{Name: ref.Name, Role: ref.Role, Phase: "Missing"}
+		if w := workers[ref.Name]; w != nil {
+			phase := w.ObservedPhase
+			if phase == "" {
+				phase = "Pending"
+			}
+			state := w.DesiredState
+			if state == "" {
+				state = "Running"
+			}
+			view.MatrixUserID = w.MatrixUserID
+			view.Runtime, view.Phase, view.State = w.Runtime, phase, state
+			view.Skills = w.Skills
+			view.NativeCoordinationSupported = nativeCoordinationSupported(w.Runtime)
+		}
+		out = append(out, view)
+	}
+	return out
 }

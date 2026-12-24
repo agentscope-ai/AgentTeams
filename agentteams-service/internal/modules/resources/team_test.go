@@ -45,6 +45,43 @@ func TestTeamResponseControllerShape(t *testing.T) {
 	}
 }
 
+// TestTeamResponseCarriesExternalAgentMembers: the roster survives the
+// service projection and serializes right after workerMembers, matching the
+// controller TeamResponse field order.
+func TestTeamResponseCarriesExternalAgentMembers(t *testing.T) {
+	doc := `{
+  "metadata": {"name": "alpha"},
+  "spec": {
+    "workerMembers": [{"name": "leader", "role": "team_leader"}],
+    "externalAgentMembers": [{"name": "ext-w", "role": "worker"}, {"name": "ext-a", "role": "assistant"}]
+  },
+  "status": {"phase": "Active"}
+}`
+	rec := &TeamRecord{Slug: "alpha", Document: []byte(doc)}
+	got, err := json.Marshal(rec.Response())
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	want := `{"name":"alpha","teamName":"alpha","phase":"Active","workerMembers":[{"name":"leader","role":"team_leader"}],"externalAgentMembers":[{"name":"ext-w","role":"worker"},{"name":"ext-a","role":"assistant"}],"leaderName":"leader","leaderReady":false,"readyWorkers":0,"totalWorkers":0}`
+	if string(got) != want {
+		t.Fatalf("response mismatch: got=%s want=%s", string(got), want)
+	}
+}
+
+// TestTeamDocumentFromResponseKeepsExternalAgentMembers: the controller
+// response round-trips the roster through the projection importer.
+func TestTeamDocumentFromResponseKeepsExternalAgentMembers(t *testing.T) {
+	resp := TeamResponse{
+		Name:                 "alpha",
+		WorkerMembers:        []TeamWorkerRef{{Name: "leader", Role: "team_leader"}},
+		ExternalAgentMembers: []TeamExternalAgentRef{{Name: "ext-a", Role: "assistant"}},
+	}
+	doc := teamDocumentFromResponse(resp)
+	if len(doc.Spec.ExternalAgentMembers) != 1 || doc.Spec.ExternalAgentMembers[0].Name != "ext-a" {
+		t.Fatalf("external agents dropped: %#v", doc.Spec.ExternalAgentMembers)
+	}
+}
+
 // TestTeamResponseFallbacks covers a team without an imported projection and
 // a malformed projection: both must render a minimal, valid response.
 func TestTeamResponseFallbacks(t *testing.T) {

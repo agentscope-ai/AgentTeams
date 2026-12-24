@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"strings"
 	"time"
 
@@ -179,6 +180,35 @@ func (s *SQLStore) UpsertTeamFromResponse(ctx context.Context, resp TeamResponse
 	if err != nil {
 		return fmt.Errorf("resources: encode team %q: %w", resp.Name, err)
 	}
+	if existing, getErr := s.GetTeam(ctx, resp.Name); getErr == nil && len(existing.Document) > 0 {
+		merged, mergeErr := mergeProjectionDocument(existing.Document, raw,
+			reflect.TypeOf(doc.Spec), reflect.TypeOf(doc.Status), nil, nil)
+		if mergeErr != nil {
+			return fmt.Errorf("resources: merge team %q: %w", resp.Name, mergeErr)
+		}
+		// A service-native Team owns spec + metadata. Keep the service row's
+		// spec/annotations when a controller response refreshes status.
+		if existingGen, _ := teamGeneration(existing.Document); existingGen > 0 {
+			var mergedMap, existingMap map[string]json.RawMessage
+			if err := json.Unmarshal(merged, &mergedMap); err != nil {
+				return fmt.Errorf("resources: decode merged team %q: %w", resp.Name, err)
+			}
+			if err := json.Unmarshal(existing.Document, &existingMap); err != nil {
+				return fmt.Errorf("resources: decode existing team %q: %w", resp.Name, err)
+			}
+			if rawSpec, ok := existingMap["spec"]; ok {
+				mergedMap["spec"] = rawSpec
+			}
+			if meta, ok := existingMap["metadata"]; ok {
+				mergedMap["metadata"] = meta
+			}
+			merged, err = json.Marshal(mergedMap)
+			if err != nil {
+				return fmt.Errorf("resources: encode merged team %q: %w", resp.Name, err)
+			}
+		}
+		raw = merged
+	}
 	_, _, err = s.importTeam(ctx, raw, s.now())
 	if err != nil {
 		return fmt.Errorf("resources: upsert team %q: %w", resp.Name, err)
@@ -219,9 +249,13 @@ func teamDocumentFromResponse(resp TeamResponse) TeamDocument {
 	doc.Spec = TeamSpec{
 		Description:                  resp.Description,
 		TeamName:                     resp.TeamName,
+		GitHubRepository:             resp.GitHubRepository,
+		LeaderResponsibilities:       resp.LeaderResponsibilities,
+		AllowLeaderPromptEdit:        resp.AllowLeaderPromptEdit,
 		Admin:                        resp.Admin,
 		HumanMembers:                 resp.HumanMembers,
 		WorkerMembers:                resp.WorkerMembers,
+		ExternalAgentMembers:         resp.ExternalAgentMembers,
 		HeartbeatEvery:               resp.HeartbeatEvery,
 		SubagentModel:                resp.SubagentModel,
 		LlmStreamFirstContentTimeout: resp.LlmStreamFirstContentTimeout,

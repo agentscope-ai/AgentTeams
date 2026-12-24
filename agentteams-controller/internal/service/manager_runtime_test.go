@@ -287,6 +287,7 @@ func TestQwenPawManagerRuntimeDocumentProjectsMatrixTransport(t *testing.T) {
 	if err := s.UpdateManagerGroupAllowFrom("@new-leader:matrix.local", true); err != nil {
 		t.Fatal(err)
 	}
+	assertAllow(load().Matrix.Transport, "@new-leader:matrix.local")
 	if err := d.DeployManagerConfig(ctx, req); err != nil {
 		t.Fatal(err)
 	}
@@ -304,4 +305,26 @@ func TestQwenPawManagerRuntimeDocumentProjectsMatrixTransport(t *testing.T) {
 	if got := load().Metadata.Generation; got != generation {
 		t.Fatalf("generation churned on a no-op reconcile: %d -> %d", generation, got)
 	}
+	if err := s.UpdateManagerGroupAllowFrom("@new-leader:matrix.local", false); err != nil {
+		t.Fatal(err)
+	}
+	doc = load()
+	if containsString(extractStringSlice(doc.Matrix.Transport["groupAllowFrom"]), "@new-leader:matrix.local") || containsString(doc.Desired.ChannelPolicy.GroupAllowExtra, "@new-leader:matrix.local") {
+		t.Fatal("removed Leader still present before reconcile")
+	}
+	assertAllow(doc.Matrix.Transport, "@admin:matrix.local")
+	const human = "@member:matrix.local"
+	for _, add := range []bool{true, false} {
+		if err := s.UpdateManagerHumanAllowFrom(human, add); err != nil {
+			t.Fatal(err)
+		}
+		doc = load()
+		dm, _ := doc.Matrix.Transport["dm"].(map[string]any)
+		for _, ids := range [][]string{doc.Desired.ChannelPolicy.GroupAllowExtra, doc.Desired.ChannelPolicy.DmAllowExtra, extractStringSlice(doc.Matrix.Transport["groupAllowFrom"]), extractStringSlice(dm["allowFrom"])} {
+			if containsString(ids, human) != add {
+				t.Fatalf("human add=%t, stale membership: %v", add, ids)
+			}
+		}
+	}
+
 }

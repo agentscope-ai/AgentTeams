@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
@@ -134,14 +136,23 @@ func writeManagerLocalConfigAtomic(path string, data []byte) error {
 // PutManagerRuntimeConfig preserves Controller-managed communication policy
 // across model/package reconciles, using the same lock as membership updates.
 func (l *ManagerConfigStore) PutManagerRuntimeConfig(ctx context.Context, doc memberRuntimeConfigDocument) error {
+	return l.putManagerRuntimeConfig(ctx, doc, nil)
+}
+
+func (l *ManagerConfigStore) putManagerRuntimeConfig(ctx context.Context, doc memberRuntimeConfigDocument, project func(*memberRuntimeConfigDocument) error) error {
 	if !l.Enabled() {
 		return fmt.Errorf("manager runtime storage is not configured")
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	key := memberRuntimeConfigObjectKey(l.ManagerName)
-	if err := l.PreserveChannelPolicy(ctx, &doc); err != nil {
+	if err := l.preserveChannelPolicy(ctx, &doc); err != nil {
 		return err
+	}
+	if project != nil {
+		if err := project(&doc); err != nil {
+			return err
+		}
 	}
 	if err := preserveRuntimeConfigGeneration(ctx, l.OSS, key, &doc); err != nil {
 		return err
@@ -153,13 +164,13 @@ func (l *ManagerConfigStore) PutManagerRuntimeConfig(ctx context.Context, doc me
 	return l.OSS.PutObject(ctx, key, payload)
 }
 
-// PreserveChannelPolicy copies the Controller-managed communication policy of
+// preserveChannelPolicy copies the Controller-managed communication policy of
 // the stored Manager runtime document onto doc, falling back to the legacy
 // openclaw.json group allowlist for an install that has not migrated yet.
 // Membership updates (UpdateManagerGroupAllowFrom) write the stored policy, so
 // every reconcile-originated document must carry it before its Matrix
 // transport block is projected from that policy.
-func (l *ManagerConfigStore) PreserveChannelPolicy(ctx context.Context, doc *memberRuntimeConfigDocument) error {
+func (l *ManagerConfigStore) preserveChannelPolicy(ctx context.Context, doc *memberRuntimeConfigDocument) error {
 	key := memberRuntimeConfigObjectKey(l.ManagerName)
 	data, err := l.OSS.GetObject(ctx, key)
 	if err == nil {
@@ -185,6 +196,29 @@ func (l *ManagerConfigStore) PreserveChannelPolicy(ctx context.Context, doc *mem
 	return nil
 }
 
+// Channel policy accepts local names as well as full Matrix IDs.
+func (l *ManagerConfigStore) memberDenied(id string, deny []string) bool {
+	for _, entry := range deny {
+		if entry == id || (!strings.HasPrefix(entry, "@") && l.MatrixUserID(entry) == id) {
+			return true
+		}
+	}
+	return false
+}
+
+func updateManagerMember(ids *[]string, id string, add bool) bool {
+	if add {
+		if containsString(*ids, id) {
+			return false
+		}
+		*ids = append(*ids, id)
+		return true
+	}
+	before := len(*ids)
+	*ids = slices.DeleteFunc(*ids, func(current string) bool { return current == id })
+	return len(*ids) != before
+}
+
 func (l *ManagerConfigStore) updateManagerRuntimeAllowFrom(ctx context.Context, matrixID string, add, human bool) (bool, error) {
 	key := memberRuntimeConfigObjectKey(l.ManagerName)
 	data, err := l.OSS.GetObject(ctx, key)
@@ -201,41 +235,25 @@ func (l *ManagerConfigStore) updateManagerRuntimeAllowFrom(ctx context.Context, 
 	if doc.Desired.ChannelPolicy == nil {
 		doc.Desired.ChannelPolicy = &v1beta1.ChannelPolicySpec{}
 	}
-	ids := doc.Desired.ChannelPolicy.GroupAllowExtra
-	if human && add {
-		groupPresent, dmPresent := false, false
-		for _, id := range ids {
-			groupPresent = groupPresent || id == matrixID
-		}
-		for _, id := range doc.Desired.ChannelPolicy.DmAllowExtra {
-			dmPresent = dmPresent || id == matrixID
-		}
-		if groupPresent && dmPresent {
-			return backend.UsesMemberRuntimeConfig(doc.Member.Runtime), nil
-		}
+	policy := doc.Desired.ChannelPolicy
+	// Keep the live transport and desired membership in the same write.
+	// Older documents without transport are populated at the next deploy.
+	var transport map[string]any
+	if doc.Matrix != nil {
+		transport = doc.Matrix.Transport
 	}
-	next := make([]string, 0, len(ids)+1)
-	for _, id := range ids {
-		if id != matrixID {
-			next = append(next, id)
-		}
+	changed := updateManagerMember(&policy.GroupAllowExtra, matrixID, add)
+	if transport != nil {
+		changed = updateGroupAllowFrom(transport, matrixID, add && !l.memberDenied(matrixID, policy.GroupDenyExtra)) || changed
 	}
-	if add {
-		next = append(next, matrixID)
-	}
-	doc.Desired.ChannelPolicy.GroupAllowExtra = next
 	if human {
-		ids := doc.Desired.ChannelPolicy.DmAllowExtra
-		next := make([]string, 0, len(ids)+1)
-		for _, id := range ids {
-			if id != matrixID {
-				next = append(next, id)
-			}
+		changed = updateManagerMember(&policy.DmAllowExtra, matrixID, add) || changed
+		if transport != nil {
+			changed = updateHumanDMAllowFrom(transport, matrixID, add && !l.memberDenied(matrixID, policy.DmDenyExtra)) || changed
 		}
-		if add {
-			next = append(next, matrixID)
-		}
-		doc.Desired.ChannelPolicy.DmAllowExtra = next
+	}
+	if !changed {
+		return backend.UsesMemberRuntimeConfig(doc.Member.Runtime), nil
 	}
 	if err := preserveRuntimeConfigGeneration(ctx, l.OSS, key, &doc); err != nil {
 		return true, err

@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Enforce a pinned Node.js 24.22.1+ (Node 24 LTS) across AgentTeams images.
+# Enforce a pinned Node.js 24.22.1+ (Node 24 LTS) across AgentTeams images. The
+# pinned submodule may move the floor ahead within 24.22.x (DeepSeek Harness
+# 0.3.0-rc.4 uses 24.22.3), so the floor is parsed and compared, not grepped.
 #
 # Fails when:
 #   - a Dockerfile uses a floating Node 24 reference (node:24, node:24-*), or NodeSource setup_24.x
@@ -7,6 +9,16 @@
 #   - the DeepSeek Harness base image is not the pinned tag
 #   - the live SHASUMS256.txt extraction yields no valid checksum for x64/arm64 (set SKIP_NODE_LIVE=1 to skip in offline environments)
 set -euo pipefail
+
+# Node floor: the pinned submodule may move ahead (DeepSeek Harness 0.3.0-rc.4 pins
+# 24.22.3) — accept any Node 24 >= 24.22.1, e.g. 24.22.3 or a newer 24.x minor.
+node_floor_ok() {
+  local version major minor patch
+  version="$(grep -oE 'NODE_MIN_VERSION=24\.[0-9]+\.[0-9]+' "$1" | head -1 | cut -d= -f2)"
+  [ -n "$version" ] || return 1
+  IFS=. read -r major minor patch <<< "$version"
+  [ "$major" = "24" ] && { [ "$minor" -gt 22 ] || { [ "$minor" = "22" ] && [ "$patch" -ge 1 ]; }; }
+}
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
@@ -28,8 +40,8 @@ if ! grep -q '^FROM ${QWENPAW_HARNESS_IMAGE}$' manager/Dockerfile.qwenpaw || \
 fi
 
 for f in openclaw-base/Dockerfile qwenpaw/Dockerfile hermes/Dockerfile; do
-  if ! grep -q 'NODE_MIN_VERSION=24\.22\.1' "$f"; then
-    echo "ERROR: $f must set NODE_MIN_VERSION=24.22.1" >&2
+  if ! node_floor_ok "$f"; then
+    echo "ERROR: $f must set NODE_MIN_VERSION=24.22.1 (or a newer 24.22.x)" >&2
     fail=1
   fi
   if ! grep -q 'nodejs.org/dist/index.json' "$f"; then
@@ -50,8 +62,8 @@ if ! grep -q 'FROM node:24-bookworm-slim' deepseek-harness/Dockerfile; then
   echo "ERROR: deepseek-harness/Dockerfile must use node:24-bookworm-slim" >&2
   fail=1
 fi
-if ! grep -q 'NODE_MIN_VERSION=24\.22\.1' deepseek-harness/Dockerfile; then
-  echo "ERROR: deepseek-harness/Dockerfile must enforce NODE_MIN_VERSION=24.22.1" >&2
+if ! node_floor_ok deepseek-harness/Dockerfile; then
+  echo "ERROR: deepseek-harness/Dockerfile must enforce NODE_MIN_VERSION=24.22.1 (or a newer 24.22.x)" >&2
   fail=1
 fi
 if ! grep -q 'requiredMajor=24' deepseek-harness/Dockerfile; then
@@ -96,4 +108,4 @@ if [ "$fail" -ne 0 ]; then
   echo "Node pin check failed." >&2
   exit 1
 fi
-echo "Node pins OK (24.22.1)."
+echo "Node pins OK (24.22.x >= 24.22.1)."

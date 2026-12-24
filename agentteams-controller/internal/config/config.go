@@ -330,6 +330,11 @@ type Config struct {
 	WorkerEnv WorkerEnvDefaults
 }
 
+// DefaultHarnessWorkspaceBaseDir is the default base for per-agent harness
+// workspace roots inside worker containers; it matches the historical
+// HOME=/root/agentteams-fs/agents/<name> layout.
+const DefaultHarnessWorkspaceBaseDir = "/root/agentteams-fs/agents"
+
 // WorkerEnvDefaults holds environment variable defaults injected into worker and manager containers.
 // All values are resolved once at config load time from the controller's own environment.
 type WorkerEnvDefaults struct {
@@ -377,6 +382,16 @@ type WorkerEnvDefaults struct {
 	// traffic (controller exec installs and the worker bridge) to an
 	// internal registry mirror or offline-capable registry.
 	NPMRegistry string
+
+	// HarnessWorkspaceBaseDir is the controller-side base for per-agent
+	// harness roots. Injected per worker as AGENTTEAMS_HARNESS_WORKSPACE_DIR
+	// = <base>/<workerName> (and HOME/AGENTTEAMS_WORKER_HOME when the base
+	// is non-default), and read by the TeamHarness plugin so the runtime
+	// workspace is pinned explicitly. Sourced from
+	// AGENTTEAMS_HARNESS_WORKSPACE_BASE_DIR, falling back to
+	// AGENTTEAMS_AGENT_FS_DIR, then /root/agentteams-fs/agents (the default
+	// that matches the runtime HOME/WorkingDir layout).
+	HarnessWorkspaceBaseDir string
 }
 
 type managerSpecEnv struct {
@@ -643,6 +658,11 @@ func LoadConfig() *Config {
 			SkillsAPIURL:      envOrDefault("SKILLS_API_URL", os.Getenv("AGENTTEAMS_SKILLS_API_URL")),
 			NacosAuthType:     os.Getenv("NACOS_AUTH_TYPE"),
 			NPMRegistry:       strings.TrimSpace(os.Getenv("AGENTTEAMS_NPM_REGISTRY")),
+			HarnessWorkspaceBaseDir: firstNonEmpty(
+				strings.TrimSpace(os.Getenv("AGENTTEAMS_HARNESS_WORKSPACE_BASE_DIR")),
+				strings.TrimSpace(os.Getenv("AGENTTEAMS_AGENT_FS_DIR")),
+				DefaultHarnessWorkspaceBaseDir,
+			),
 		},
 	}
 

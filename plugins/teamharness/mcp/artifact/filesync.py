@@ -23,6 +23,7 @@ from mcp.common import refs
 from mcp.common.paths import (
     _default_global_shared_prefix,
     _default_shared_prefix,
+    _shared_root,
     _storage_root_prefix,
     _with_storage_root,
     _workspace_dir,
@@ -158,8 +159,13 @@ def _resolve_filesync(arguments: dict[str, Any]) -> tuple[str, str, Path, str, b
     if kind == "global-shared":
         global_shared_prefix = str(storage.get("globalSharedPrefix") or "").strip() or _default_global_shared_prefix()
         global_root = _remote_root(global_shared_prefix)
-    workspace = _workspace_dir(arguments)
-    local = workspace / Path(*parts)
+    if kind == "shared":
+        # "shared/..." is local to the runtime shared root (the per-agent
+        # harness workspace may be a different directory; team-scoped
+        # runtimes point shared at teams/<team>/shared).
+        local = _shared_root(arguments) / Path(*parts[1:])
+    else:
+        local = _workspace_dir(arguments) / Path(*parts)
     remote_root = shared_root if kind == "shared" else global_root
     remote = remote_root + "/".join(parts[1:])
     if is_directory:
@@ -464,5 +470,4 @@ def _filesync_command_error(completed: subprocess.CompletedProcess[str]) -> str:
     if "<ERROR>" in output or "Access Denied" in output:
         return output
     return ""
-
 

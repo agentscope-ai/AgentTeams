@@ -21,7 +21,7 @@ from typing import Any
 from mcp.common import refs
 from mcp.common.config import _load_runtime_config, _runtime_team_name, _section
 from mcp.common.io import _utc_timestamp, _write_json
-from mcp.common.paths import _workspace_dir
+from mcp.common.paths import _shared_root
 
 _filesync = refs.proxy("_filesync")
 
@@ -201,7 +201,7 @@ def _project_last_activity(meta: dict[str, Any], meta_path: Path) -> datetime.da
         return None
 
 
-def _event_project_id(workspace: Path, ev: dict[str, Any], task_project_cache: dict[str, str]) -> str:
+def _event_project_id(shared_root: Path, ev: dict[str, Any], task_project_cache: dict[str, str]) -> str:
     """Best-effort project attribution for one live event object.
 
     Order: payload.project_id (every Python emitter stamps it), then the
@@ -221,7 +221,7 @@ def _event_project_id(workspace: Path, ev: dict[str, Any], task_project_cache: d
         if task_id in task_project_cache:
             return task_project_cache[task_id]
         project_id = ""
-        meta_path = workspace / "shared" / "tasks" / task_id / "meta.json"
+        meta_path = shared_root / "tasks" / task_id / "meta.json"
         try:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -269,8 +269,8 @@ def _retention_sweep(arguments: dict[str, Any], team_id: str) -> None:
     files. When the archive push fails, the local source files are kept
     (nothing is ever lost; the next sweep retries).
     """
-    workspace = _workspace_dir(arguments)
-    events_dir = workspace / "shared" / "events" / team_id
+    shared_root = _shared_root(arguments)
+    events_dir = shared_root / "events" / team_id
     if not events_dir.is_dir():
         return
     days = _retention_days()
@@ -278,7 +278,7 @@ def _retention_sweep(arguments: dict[str, Any], team_id: str) -> None:
 
     # Candidate projects from the local project metas.
     candidates: dict[str, str] = {}
-    projects_root = workspace / "shared" / "projects"
+    projects_root = shared_root / "projects"
     if projects_root.is_dir():
         for meta_path in sorted(projects_root.glob("*/meta.json")):
             try:
@@ -317,7 +317,7 @@ def _retention_sweep(arguments: dict[str, Any], team_id: str) -> None:
     by_project: dict[str, list[tuple[Path, dict[str, Any]]]] = {pid: [] for pid in candidates}
     task_project_cache: dict[str, str] = {}
     for path, ev in live_files:
-        project_id = _event_project_id(workspace, ev, task_project_cache)
+        project_id = _event_project_id(shared_root, ev, task_project_cache)
         if project_id in by_project:
             by_project[project_id].append((path, ev))
 
@@ -330,7 +330,7 @@ def _retention_sweep(arguments: dict[str, Any], team_id: str) -> None:
             # active stream when any of its events or tasks is still recent.
             activity = [_project_last_activity({"updated_at": e.get("occurred_at")}, p) for p, e in items]
             for task_id in {str(e.get("task_id") or "") for _, e in items} - {""}:
-                task_path = workspace / "shared" / "tasks" / task_id / "meta.json"
+                task_path = shared_root / "tasks" / task_id / "meta.json"
                 try:
                     task = json.loads(task_path.read_text(encoding="utf-8"))
                 except (OSError, ValueError):
@@ -403,7 +403,7 @@ def _maybe_run_retention(arguments: dict[str, Any], team_id: str, *, emit_occurr
     flow.
     """
     try:
-        events_dir = _workspace_dir(arguments) / "shared" / "events" / team_id
+        events_dir = _shared_root(arguments) / "events" / team_id
         if not events_dir.is_dir():
             return
         state = _read_retention_state(events_dir)
@@ -518,7 +518,7 @@ def _emit_signal_event(
             audit_seq,
             discriminator,
         )
-        path = _workspace_dir(arguments) / "shared" / "events" / team_id / f"{event_id}.json"
+        path = _shared_root(arguments) / "events" / team_id / f"{event_id}.json"
         if path.exists():
             return False  # idempotent re-emit: keep the original object
         event = {
@@ -627,7 +627,7 @@ def _list_events(arguments: dict[str, Any], payload: dict[str, Any]) -> dict[str
                 "error": "invalid cursor",
             }
     events: list[dict[str, Any]] = []
-    events_dir = _workspace_dir(arguments) / "shared" / "events" / team
+    events_dir = _shared_root(arguments) / "events" / team
     live_files_total = 0
     window_files_read = 0
     if events_dir.is_dir():
@@ -806,5 +806,4 @@ def aggregate_signal_events(entries: list[str] | list[dict[str, Any]]) -> dict[s
         "by_code": by_code,
         "unknown": unknown,
     }
-
 

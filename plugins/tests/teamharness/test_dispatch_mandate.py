@@ -67,6 +67,16 @@ def _read_task(workspace: Path, task_id: str) -> dict[str, Any]:
 
 @pytest.fixture
 def side_effects(monkeypatch: pytest.MonkeyPatch) -> None:
+    # These tests pass an explicit workspaceDir and assert the governance
+    # fingerprint of that directory. Clear a controller-pinned harness root:
+    # it wins over a divergent workspaceDir by design (covered by
+    # test_harness_workspace_env.py), so keep the file hermetic.
+    for key in (
+        "AGENTTEAMS_HARNESS_WORKSPACE_DIR",
+        "AGENT_WORKSPACE",
+        "TEAMHARNESS_WORKSPACE",
+    ):
+        monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("AGENTTEAMS_MATRIX_URL", "http://matrix.example.test")
     monkeypatch.setenv("AGENTTEAMS_WORKER_MATRIX_TOKEN", "test-token")
     monkeypatch.setattr(server, "_pull_project", lambda *_a, **_k: True)

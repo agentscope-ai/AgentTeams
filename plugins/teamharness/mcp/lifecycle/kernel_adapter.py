@@ -31,8 +31,8 @@ from mcp.common.config import (
     _protocol_enforce_enabled,
     _section,
 )
-from mcp.common.paths import _optional_workspace_dir
-from mcp.lifecycle.policy_effects import policy_fingerprint
+from mcp.common.paths import _optional_governance_root
+from mcp.lifecycle.policy_effects import policy_fingerprint, policy_warning_marker
 from mcp.lifecycle.review import ProtocolGuardError, _guard_delegate_decision_class
 from mcp.lifecycle.taskforge_client import (
     KERNEL_TASKS,
@@ -196,8 +196,16 @@ def _residual_doc(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def _mandate_workspace(arguments: dict[str, Any]) -> Any:
+    """Governance root of the current harness workspace (None when unresolved).
+
+    A per-agent harness root is resolved to the runtime's governance
+    directory (QwenPaw's agent workspace, DSH/Pi's ``TEAMHARNESS_WORKSPACE``)
+    so the fingerprint hashes the files the runtime actually reads; legacy
+    calls passing ``workspaceDir`` keep pointing at that directory when the
+    controller did not pin the harness root.
+    """
     try:
-        return _optional_workspace_dir(arguments)
+        return _optional_governance_root(arguments)
     except (OSError, ValueError):
         return None
 
@@ -243,14 +251,17 @@ def _dispatch_mandate(
     cannot compute, so the plugin stamps it into the task's residual meta
     document at dispatch; ack_task revalidates it against the current
     workspace. No workspace (or no governance files) records version 0, the
-    pre-fence baseline that is never rejected.
+    pre-fence baseline that is never rejected; a pinned harness workspace
+    with no governance files at its governance root also records a
+    ``policy_warning`` audit marker (fail-open kept).
     """
     root = _mandate_workspace(arguments)
     account = _mandate_account()
     if not account:
         account = str(arguments.get("account_id") or "default").strip() or "default"
-    return {
-        "policy_version": policy_fingerprint(root) if root is not None else 0,
+    version = policy_fingerprint(root) if root is not None else 0
+    mandate = {
+        "policy_version": version,
         "basis": "taskflow.delegate_task",
         "actor": f"{role or 'unknown'}:{account}",
         "scope": {
@@ -259,6 +270,10 @@ def _dispatch_mandate(
             "assigned_to": assigned_to or "",
         },
     }
+    warning = policy_warning_marker(root, version)
+    if warning:
+        mandate["policy_warning"] = warning
+    return mandate
 
 
 def _dispatch_mandate_error(

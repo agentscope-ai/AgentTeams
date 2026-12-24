@@ -64,7 +64,15 @@ func (h *Handler) createLoop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := CallerFromRequest(r)
+	// Keep the field-level scope violation a pre-DB 400 (the store enforces the
+	// same rule); then resolve a project ref (uid/key/alias) to the canonical
+	// uid before the ACL and the loop insert.
+	if body.ProjectUID != "" && body.TeamUID == "" {
+		writeTaskError(w, invalidRequest("task: loop create: project_uid requires team_uid"))
+		return
+	}
 	if body.ProjectUID != "" {
+		body.ProjectUID = h.resolveProjectRef(r.Context(), body.ProjectUID)
 		if err := h.authorizeProject(r.Context(), r, body.ProjectUID, true); err != nil {
 			writeTaskError(w, err)
 			return

@@ -1,6 +1,8 @@
 import copy
 import importlib.util
+import json
 from pathlib import Path
+import urllib.error
 from unittest.mock import Mock
 
 import pytest
@@ -223,3 +225,21 @@ def test_task_room_discovery_keeps_foreign_rooms_out_and_retries_unavailable_aut
     with pytest.raises(HTTPError):
         protocol.include_task_rooms(rooms, ["!retry:at"], fetch=Mock(side_effect=HTTPError("http://controller", 503, "unavailable", {}, None)))
     assert not rooms
+
+
+def test_receipt_404_is_tombstoned_and_not_reprobed(packet, tmp_path, monkeypatch):
+    content, _, _, _, _ = packet
+    monkeypatch.setattr(protocol, "_TOMBSTONE_FILE", str(tmp_path / "tombstones.json"))
+    calls = {"n": 0}
+    def fetch_404(path):
+        calls["n"] += 1
+        raise urllib.error.HTTPError("http://x/api/v1/" + path, 404, "Not Found", {}, None)
+    with pytest.raises(protocol.IgnoredNotification):
+        receive((content, None, None, None, fetch_404))
+    assert calls["n"] == 1
+    store = json.loads((tmp_path / "tombstones.json").read_text(encoding="utf-8"))
+    assert list(store) == ["a" * 32]
+    def fetch_loud(path):
+        raise AssertionError("network called after tombstone: " + path)
+    with pytest.raises(protocol.IgnoredNotification, match="negative cache"):
+        receive((content, None, None, None, fetch_loud))

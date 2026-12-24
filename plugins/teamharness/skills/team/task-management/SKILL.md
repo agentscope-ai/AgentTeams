@@ -152,11 +152,10 @@ allocates execution IDs and dispatches ready steps. End your turn after planning
 
 ## Execute as Worker
 
-When testing a preview server, run it as a supervised child with bounded
-startup, probes and a total deadline. In a finally block stop only the process
-group you started. Do not wait in the foreground for a server or log stream
-to exit. If a required tool stays unavailable, report the failed check and
-evidence as blocked, keeping unverified requirements explicit.
+Give external operations a deadline and a completion condition. Supervise
+long-lived processes separately from the call that needs their output. On
+exit clean up only resources you started. If a prerequisite remains unavailable,
+preserve evidence, report the blocked outcome and identify unverified work.
 
 Use the framework-prepared `begin` context. If none is supplied, call `begin`
 with your execution Task ID. Use its spec, input previews and actual local
@@ -397,26 +396,40 @@ Start admitted work directly. Do not send separate received, starting, submissio
 
 ## Retry a stalled execution as its Leader
 
-When an execution stops progressing, inspect the current owner,
-generation, last tool, outstanding approvals and checkpoints. Match evidence
-to this execution and generation. Separate an unreturned call from a reported
-failure. Check executable availability and permissions in the actual Worker,
-and test dependencies from that Worker with a short deadline. If evidence is
-missing, report what is unknown. Do not infer a specific fault from silence,
-a different agent’s network probe or a queue receipt. Do not queue
-more amendments to wake the same silent turn. A running container or an
-accepted restart request alone does not prove that the Worker resumed.
-If a restart is necessary, ask an authorized operator to verify shutdown and
-the new process identity. Recheck the original node before any retry. If you
-cannot establish safety, report the specific missing evidence and wait.
+Own recovery through acceptance and main Task completion, including when
+persist is off. Use these checks whenever execution stops progressing.
 
-Use `agt task get <execution-id> --team <team>` to confirm the main task and
-current `task.executionGeneration`. Verify that repeating the work is safe.
-A retry cannot stop external tools or undo prior effects. Resolve uncertain
-effects, saved results and required human decisions first. Keep the existing
-approval policy. Do not retry solely because a task is slow.
+1. Read both `agt task get <main-id> --team <team>` and
+   `agt task get <execution-id> --team <team>`. Match the active plan node,
+   assignee, current spec and executionGeneration. Follow revisionOf to
+   compare prior attempts. Check dependsOn, acceptedResults and the upstream
+   submission and artifact IDs. Preserve the original scope and approvals.
+2. Inspect recovery.state, claimedAt, checkpointAt, observedProgress,
+   operationPending, resultSaved and delivery when available. Match evidence
+   to the current generation. A queue receipt or running container cannot
+   establish progress. Separate an unreturned call from a reported error.
+   Verify missing capabilities, credentials and service reachability in the
+   executing environment. Do not infer a root cause from silence or a probe
+   elsewhere. Never request credentials or expose private tool output.
+3. If activity is advancing, wait. If the current Worker can continue and
+   requirements changed, amend the original execution once. If a result was
+   saved, recover delivery or review it. Resolve unknown effects and pending
+   human decisions first. If a process must stop, verify its exit with an
+   authorized operator. A requested restart is not proof of a new process.
+4. When the old execution has stopped, the blocker is removed and replay is
+   safe, use one command to replace only the affected node. Include verified
+   inputs, what succeeded, what to avoid repeating, the changed method,
+   bounded checks, acceptance evidence and an exit condition. Keep the audit
+   reason separate from the instructions passed to the new Worker.
 
-Run `agt task retry-execution <execution-id> --team <team> --main <main-id> --generation <observed-generation> --reason "<reason>"`.
-Check the replacement ID and dispatch status. Pending synchronization does
-not mean the replacement has started. On conflict, re-read the task and
-reassess before taking further action.
+   `agt task retry-execution <execution-id> --team <team> --main <main-id> --generation <observed-generation> --reason "<verified reason>" --instructions "<recovery instructions>"`
+
+5. Record replacementTaskId and dispatchStatus. On pending synchronization or
+   conflict, reread the plan and follow the active replacement. Do not create
+   another Task, issue a second assignment or repeat the same failed method.
+   Check that the new Worker claimed the node and received its inputs. Verify
+   the submission, review against the original criteria, preserve human gates
+   and ensure each dependent receives the accepted result. Close the main
+   Task and report through the original route only when all required work
+   has passed. If recovery cannot proceed safely, report the precise missing
+   evidence or decision and retain the completed work.

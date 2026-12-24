@@ -120,7 +120,7 @@ func (h *ProjectHandler) checkStalledExecution(ctx context.Context, key string, 
 	if err != nil || id == "" {
 		return false
 	}
-	intents[stallCheckKind] = taskNotificationIntent{CheckedGeneration: run.Generation, Event: coordinationEvent{DeliveryID: event.DeliveryID}, ActorRole: authpkg.RoleWorker, ActorName: event.RecipientName, Team: assigned.Team, Status: "queued", Recipient: event.ActorName, EventID: id}
+	intents[stallCheckKind] = taskNotificationIntent{ProgressEvidence: evidence, CheckedGeneration: run.Generation, Event: coordinationEvent{DeliveryID: event.DeliveryID}, ActorRole: authpkg.RoleWorker, ActorName: event.RecipientName, Team: assigned.Team, Status: "queued", Recipient: event.ActorName, EventID: id}
 	task["task_notifications"], _ = json.Marshal(intents)
 	next, _ := json.Marshal(task)
 	return strict.PutObjectIfMatchStrict(ctx, key, next, contentETag(body)) == nil

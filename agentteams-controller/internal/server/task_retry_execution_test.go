@@ -89,10 +89,14 @@ func TestRetryExecutionTopology(t *testing.T) {
 	old := id("testing")
 	retryClaim(t, h, store, old)
 	before := retryRecord(t, h, old)
-	mux := retryExecutionMux(t, h, authpkg.RoleAdmin)
+	body := strings.Replace(retryExecutionBody, "{", `{"instructions":"resume from verified inputs",`, 1)
+	if w := postExecutionRetry(retryExecutionMux(t, h, authpkg.RoleAdmin), old, body); w.Code != 403 {
+		t.Fatal("operator changed requirements", w.Code)
+	}
+	mux := retryIdentityMux(t, h, leader)
 	var replacement string
 	for i := 0; i < 2; i++ {
-		w := postExecutionRetry(mux, old, retryExecutionBody)
+		w := postExecutionRetry(mux, old, body)
 		var result struct{ ReplacementTaskID, DispatchStatus string }
 		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.ReplacementTaskID == "" || result.DispatchStatus != "ready" {
 			t.Fatalf("attempt %d: %d %s", i, w.Code, w.Body.String())
@@ -104,7 +108,7 @@ func TestRetryExecutionTopology(t *testing.T) {
 	}
 	retired := retryRecord(t, h, old)
 	fresh := retryRecord(t, h, replacement)
-	if retired["status"] != "revision" || retired["task_submission"] != nil || fresh["assigned_to"] != before["assigned_to"] || fresh["status"] != "assigned" || fresh["notifyTxn"] == before["notifyTxn"] || fresh["spec"] != before["spec"] || fresh["execution"] != nil {
+	if retired["status"] != "revision" || retired["task_submission"] != nil || fresh["assigned_to"] != before["assigned_to"] || fresh["status"] != "assigned" || fresh["notifyTxn"] == before["notifyTxn"] || !strings.HasPrefix(coordinationString(fresh, "spec"), coordinationString(before, "spec")) || !strings.HasSuffix(coordinationString(fresh, "spec"), "resume from verified inputs") || strings.Contains(coordinationString(fresh, "spec"), "test run stalled") || fresh["execution"] != nil {
 		t.Fatalf("retired=%v fresh=%v", retired["status"], fresh["status"])
 	}
 	main := retryRecord(t, h, "main")
@@ -145,6 +149,17 @@ func TestRetryExecutionTopology(t *testing.T) {
 	if consumer["status"] != "assigned" {
 		t.Fatal("review did not start after retry")
 	}
+	reviewID := id("review")
+	final := submitPlannedCandidate(t, h, store, reviewID, "worker-cr", "accepted downstream evidence")
+	if retryRecord(t, h, reviewID)["status"] == "submitted" {
+		acceptPlannedCandidate(t, h, leader, reviewID, final)
+	}
+	if w := callTaskCompleteWithOutputs(t, h, leader, "Verified after recovery"); w.Code != 200 {
+		t.Fatalf("close: %d %s", w.Code, w.Body.String())
+	}
+	if retryRecord(t, h, "main")["status"] != "completed" {
+		t.Fatal("main task did not close")
+	}
 }
 
 func newExecutionRetryFixture(t *testing.T) (*ProjectHandler, *ossfake.Memory, string) {
@@ -173,6 +188,7 @@ func TestRetryExecutionGuards(t *testing.T) {
 		{"generation changed", 409},
 		{"submitted", 409},
 		{"unresolved operation", 409},
+		{"waiting", 409}, {"paused", 409},
 		{"result awaiting delivery", 409},
 		{"cancelled main", 409},
 		{"activated consumer", 409},
@@ -204,6 +220,10 @@ func TestRetryExecutionGuards(t *testing.T) {
 			case "submitted":
 				task["status"] = "submitted"
 				task["submission_id"] = "s"
+			case "waiting":
+				task["session_state"] = "waiting_approval"
+			case "paused":
+				task["session_state"] = "paused"
 			case "unresolved operation":
 				exec["checkpoint"] = map[string]any{"operation": map[string]any{"id": "write", "state": "unknown"}}
 			case "result awaiting delivery":

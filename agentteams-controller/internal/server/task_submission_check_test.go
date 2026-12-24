@@ -415,3 +415,17 @@ func TestExecutionEvidenceScopeAndRedaction(t *testing.T) {
 		}
 	}
 }
+
+func TestExecutionRecoveryContextIsScoped(t *testing.T) {
+	record := map[string]any{"task_notifications": map[string]any{stallCheckKind: map[string]any{"checked_generation": 7, "progress_evidence": "reported timeout"}}}
+	run := taskExecution{Generation: 7, ProcessID: "secret-process", State: "active", Checkpoint: &taskCheckpoint{Operation: &taskOperation{ID: "secret-op", State: "unknown"}, Result: &taskArtifact{Key: "secret-key"}}}
+	view := executionRecoveryContext(record, run)
+	raw, _ := json.Marshal(view)
+	if !view.OperationPending || !view.ResultSaved || view.ObservedProgress != "reported timeout" || strings.Contains(string(raw), "secret") {
+		t.Fatalf("bad recovery view %s", raw)
+	}
+	run.Generation++
+	if executionRecoveryContext(record, run).ObservedProgress != "" {
+		t.Fatal("inherited obsolete progress")
+	}
+}

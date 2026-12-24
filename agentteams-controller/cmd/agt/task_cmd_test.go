@@ -57,11 +57,12 @@ func TestTaskRetryExecution(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests++
 		var data struct {
-			MainTaskID string
-			Generation uint64
-			Reason     string
+			MainTaskID   string
+			Generation   uint64
+			Instructions string
+			Reason       string
 		}
-		if r.Method != "POST" || r.URL.Path != "/api/v1/tasks/node/retry-execution" || r.URL.Query().Get("team") != "alpha" || r.Header.Get("Authorization") != "Bearer leader" || json.NewDecoder(r.Body).Decode(&data) != nil || data.MainTaskID != "main" || data.Generation != 2 || data.Reason != "stalled" {
+		if r.Method != "POST" || r.URL.Path != "/api/v1/tasks/node/retry-execution" || r.URL.Query().Get("team") != "alpha" || r.Header.Get("Authorization") != "Bearer leader" || json.NewDecoder(r.Body).Decode(&data) != nil || data.MainTaskID != "main" || data.Generation != 2 || data.Reason != "stalled" || data.Instructions != "resume from verified inputs" {
 			t.Error("invalid retry request")
 		}
 		w.Write([]byte(`{"replacementTaskId":"new-id","dispatchStatus":"ready"}`))
@@ -71,7 +72,7 @@ func TestTaskRetryExecution(t *testing.T) {
 	t.Setenv("AGENTTEAMS_AUTH_TOKEN", "leader")
 	for _, gen := range []string{"0", "2"} {
 		cmd := newRootCommand("agt")
-		cmd.SetArgs([]string{"task", "retry-execution", "node", "--team", "alpha", "--main", "main", "--generation", gen, "--reason", "stalled"})
+		cmd.SetArgs([]string{"task", "retry-execution", "node", "--team", "alpha", "--main", "main", "--generation", gen, "--reason", "stalled", "--instructions", "resume from verified inputs"})
 		if err := cmd.Execute(); (err == nil) != (gen == "2") {
 			t.Fatalf("generation %s: %v", gen, err)
 		}

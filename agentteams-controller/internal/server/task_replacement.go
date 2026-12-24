@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 )
 
 func taskReplacementID(child map[string]any, review taskReview) string {
@@ -52,6 +53,16 @@ func validateTaskReplacement(main, child map[string]any) error {
 	return nil
 }
 
+// Use the latest execution requirements, including any in-place amendments.
+// Audit reasons are never executable instructions.
+func retryAssignmentSpec(base map[string]any, review taskReview) string {
+	spec := coordinationString(base, "spec")
+	if review.RetryInstructions != "" && strings.HasPrefix(review.Actor, "leader:") {
+		spec += "\n\n# Recovery instructions from the owning Leader\n" + review.RetryInstructions
+	}
+	return spec
+}
+
 func applyTaskReplacement(main, child map[string]any, review taskReview) error {
 	if err := validateTaskReplacement(main, child); err != nil {
 		return err
@@ -79,7 +90,7 @@ func applyTaskReplacement(main, child map[string]any, review taskReview) error {
 			if review.RetryExecution {
 				// A retry reuses the current execution spec, including any in-place
 				// amendments, without appending the operator's reason to the prompt.
-				replacement["spec"] = child["spec"]
+				replacement["spec"] = retryAssignmentSpec(child, review)
 			} else {
 				replacement["spec"] = coordinationString(node, "spec") + "\n\n# Revision requirements\n" + review.ReplacementSpec
 			}

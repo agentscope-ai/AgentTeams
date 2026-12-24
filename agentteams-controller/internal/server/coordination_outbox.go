@@ -41,6 +41,10 @@ type coordinationDelivery struct {
 	LeaseUntil        time.Time            `json:"lease_until"`
 	Attempts          int                  `json:"attempts"`
 	Error             string               `json:"error,omitempty"`
+	HTTPStatus        int                  `json:"http_status,omitempty"`
+	PDUBytes          int                  `json:"pdu_bytes,omitempty"`
+	FailureKind       string               `json:"failure_kind,omitempty"`
+	LastErrorDetail   string               `json:"last_error_detail,omitempty"`
 	MatrixEventID     string               `json:"matrix_event_id,omitempty"`
 	AckEventID        string               `json:"ack_event_id,omitempty"`
 	UserEventID       string               `json:"user_event_id,omitempty"`
@@ -278,7 +282,7 @@ func (h *CoordinationHandler) GetEvent(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 404, "coordination receipt not found")
 			return
 		}
-		httputil.WriteJSON(w, 200, map[string]any{"protocol": d.Event.Protocol, "event_id": id, "kind": d.Event.Kind, "project_id": d.Event.ProjectID, "main_task_id": d.Event.MainTaskID, "task_id": d.Event.TaskID, "status": d.Status, "created": d.Created, "error": d.Error, "native_id": d.NativeID, "previous_native_ids": d.PreviousNativeIDs, "replays": d.Replays, "user_event_id": d.UserEventID, "artifact_events": d.ArtifactEvents, "artifacts": d.Event.Artifacts, "requester_room_id": coordinationString(d.Event.RequesterRoute, "target_session"), "failure_event_id": d.FailureEventID, "actor": d.Event.Actor, "recipient": d.Event.Recipient, "delivery_id": d.Event.DeliveryID, "submission_id": d.Event.SubmissionID, "room_id": d.Event.RoomID, "transport": d.Transport, "control": coordinationPayload(d.Event)})
+		httputil.WriteJSON(w, 200, map[string]any{"protocol": d.Event.Protocol, "event_id": id, "kind": d.Event.Kind, "project_id": d.Event.ProjectID, "main_task_id": d.Event.MainTaskID, "task_id": d.Event.TaskID, "status": d.Status, "created": d.Created, "error": d.Error, "http_status": d.HTTPStatus, "pdu_bytes": d.PDUBytes, "failure_kind": d.FailureKind, "last_error_detail": d.LastErrorDetail, "native_id": d.NativeID, "previous_native_ids": d.PreviousNativeIDs, "replays": d.Replays, "user_event_id": d.UserEventID, "artifact_events": d.ArtifactEvents, "artifacts": d.Event.Artifacts, "requester_room_id": coordinationString(d.Event.RequesterRoute, "target_session"), "failure_event_id": d.FailureEventID, "actor": d.Event.Actor, "recipient": d.Event.Recipient, "delivery_id": d.Event.DeliveryID, "submission_id": d.Event.SubmissionID, "room_id": d.Event.RoomID, "transport": d.Transport, "control": coordinationPayload(d.Event)})
 		return
 	}
 	writeError(w, 404, "coordination receipt not found")

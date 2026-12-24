@@ -1,3 +1,13 @@
+"""TH-20 approval lifecycle library: bounded wait, audit pair, callId dedup.
+
+Wiring status: this module is the library half of the long-wait approval
+flow. ``mcp/server.py`` imports it so callers and tests reach it as
+``server.approval``, but no taskflow request_attention / resolve dispatch
+calls it yet — wiring it into the dispatch is a behavior change left to its
+owner, and importing the module adds no behavior. The TH-20 regression tests
+call the functions here directly.
+"""
+
 # Approval lifecycle: bounded wait, asked/decided audit pair, and callId
 # resolve dedup (TH-20, the three approval items).
 #

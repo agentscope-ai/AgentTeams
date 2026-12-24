@@ -19,6 +19,7 @@ import (
 )
 
 type taskReviewRequest struct {
+	ResumeInput      string         `json:"resumeInput,omitempty"`
 	ReplacementNodes []taskPlanNode `json:"replacementNodes,omitempty"`
 	ReplacementSpec  string         `json:"replacementSpec,omitempty"`
 	SubmissionID     string         `json:"submissionId"`
@@ -26,6 +27,9 @@ type taskReviewRequest struct {
 }
 
 type taskReview struct {
+	ResumeRound      string         `json:"resumeRound,omitempty"`
+	ResumeInput      string         `json:"resumeInput,omitempty"`
+	ResumeVersion    string         `json:"resumeVersion,omitempty"`
 	RetryExecution   bool           `json:"retryExecution,omitempty"`
 	Remove           bool           `json:"remove,omitempty"`
 	RunID            string         `json:"run_id,omitempty"`
@@ -62,6 +66,10 @@ func (h *ProjectHandler) ReviewTask(accepted bool) http.HandlerFunc {
 		}
 		input.Note = strings.TrimSpace(input.Note)
 		input.ReplacementSpec = strings.TrimSpace(input.ReplacementSpec)
+		if input.ResumeInput != "" && (accepted || input.ReplacementSpec != "" || !validTaskFileName(input.ResumeInput) || artifactSensitiveName.MatchString(input.ResumeInput)) {
+			writeError(w, 400, "input continuation requires a non-sensitive main input and a blocked rejection")
+			return
+		}
 		if accepted && (input.ReplacementSpec != "" || len(input.ReplacementNodes) > 0) {
 			writeError(w, 400, "acceptance cannot request replacement work")
 			return
@@ -130,6 +138,10 @@ func (h *ProjectHandler) ReviewTask(accepted bool) http.HandlerFunc {
 					return
 				}
 			}
+			if input.ResumeInput != "" && (task["result_status"] != "BLOCKED" || main["task_plan"] == nil || mainInputPrefix(mainBody, candidateTeam(mainKey), mainID) == "") {
+				writeError(w, 409, "input continuation requires a blocked execution with a managed attachment source")
+				return
+			}
 			actor := "leader:" + caller.Username
 			previousStatus := coordinationString(task, "status")
 			var saved taskReview
@@ -140,7 +152,8 @@ func (h *ProjectHandler) ReviewTask(accepted bool) http.HandlerFunc {
 				}
 				savedNodes, _ := json.Marshal(saved.ReplacementNodes)
 				inputNodes, _ := json.Marshal(input.ReplacementNodes)
-				if saved.SubmissionID == input.SubmissionID && saved.Note == input.Note && saved.Accepted == accepted && saved.Actor == actor && saved.ReplacementSpec == input.ReplacementSpec && sameJSONValue(savedNodes, inputNodes) {
+				sameSpec := saved.ReplacementSpec == input.ReplacementSpec || (saved.ResumeVersion != "" && input.ReplacementSpec == "")
+				if saved.ResumeInput == input.ResumeInput && saved.SubmissionID == input.SubmissionID && saved.Note == input.Note && saved.Accepted == accepted && saved.Actor == actor && sameSpec && sameJSONValue(savedNodes, inputNodes) {
 					h.writeTaskReview(w, r, key, id, team, task, saved)
 					return
 				}
@@ -198,7 +211,10 @@ func (h *ProjectHandler) ReviewTask(accepted bool) http.HandlerFunc {
 			}
 			identity, _ := json.Marshal([]any{team, id, input, accepted, actor})
 			sum := sha256.Sum256(identity)
-			review := taskReview{RunID: r.Header.Get("X-AgentTeams-Run-ID"), ReplacementSpec: input.ReplacementSpec, ReplacementNodes: input.ReplacementNodes, ID: hex.EncodeToString(sum[:]), SubmissionID: input.SubmissionID, Note: input.Note, Accepted: accepted, Status: status, Actor: actor}
+			review := taskReview{ResumeInput: input.ResumeInput, RunID: r.Header.Get("X-AgentTeams-Run-ID"), ReplacementSpec: input.ReplacementSpec, ReplacementNodes: input.ReplacementNodes, ID: hex.EncodeToString(sum[:]), SubmissionID: input.SubmissionID, Note: input.Note, Accepted: accepted, Status: status, Actor: actor}
+			if review.ResumeInput != "" {
+				review.ResumeRound = coordinationString(main, "task_correction_id")
+			}
 			if review.ReplacementSpec != "" {
 				var preview map[string]any
 				_ = json.Unmarshal(mainBody, &preview)
@@ -429,7 +445,7 @@ func (h *ProjectHandler) projectTaskOutcome(ctx context.Context, key string, chi
 			plan := coordinationMap(main, "task_plan")
 			// An operator retry has no submission or Leader verdict. Its reason
 			// belongs to the audit record, not a review message in the room.
-			if review != nil && !review.RetryExecution && !review.Remove && coordinationString(coordinationMap(plan, "request"), "overview") != "" {
+			if review != nil && review.ResumeVersion == "" && !review.RetryExecution && !review.Remove && coordinationString(coordinationMap(plan, "request"), "overview") != "" {
 				// Commit the display reference with the decision. A replacement
 				// can archive the node, but its immutable review stays on the child.
 				pending := coordinationMap(plan, "pending_reviews")
@@ -447,24 +463,9 @@ func (h *ProjectHandler) projectTaskOutcome(ctx context.Context, key string, chi
 			}
 		}
 		if coordinationReady(main) {
-			var notices map[string]taskNotificationIntent
-			encoded, _ := json.Marshal(main["task_notifications"])
-			_ = json.Unmarshal(encoded, &notices)
-			if notices == nil {
-				notices = map[string]taskNotificationIntent{}
-			}
-			name := coordinationString(coordinationMap(main, "task_plan"), "actor_name")
-			if name == "" && review != nil {
-				_, name = parseActor(review.Actor)
-			}
-			role := authpkg.RoleTeamLeader
-			handoffNote := ""
-			if handoff := taskHandoffOf(child); handoff != nil {
-				role, name = handoff.ActorRole, handoff.ActorName
-				handoffNote = handoff.Note
-			}
-			notices["ready"] = taskNotificationIntent{ReadyAt: time.Now().UTC().Format(time.RFC3339Nano), Event: coordinationEvent{Kind: "main_task_ready", MainTaskID: mainID, ProjectID: coordinationString(main, "project_id"), DeliveryID: coordinationString(main, "task_rework_id"), Handoff: handoffNote}, ActorRole: role, ActorName: name, Team: coordinationString(main, "team_id"), Status: "pending"}
-			main["task_notifications"] = notices
+			recordReadyNotice(main, child, review)
+		} else if outcome.Status == "completed" {
+			recordBlockerCheck(main, child)
 		}
 		next, _ := json.Marshal(main)
 		if len(next) > taskMetaCommitMaxBytes {
@@ -596,4 +597,26 @@ func validateTaskReviewCommit(w http.ResponseWriter, current, next []byte) bool 
 		}
 	}
 	return true
+}
+
+func recordReadyNotice(main, child map[string]any, review *taskReview) {
+	mainID := coordinationString(main, "task_id")
+	var notices map[string]taskNotificationIntent
+	encoded, _ := json.Marshal(main["task_notifications"])
+	_ = json.Unmarshal(encoded, &notices)
+	if notices == nil {
+		notices = map[string]taskNotificationIntent{}
+	}
+	name := coordinationString(coordinationMap(main, "task_plan"), "actor_name")
+	if name == "" && review != nil {
+		_, name = parseActor(review.Actor)
+	}
+	role := authpkg.RoleTeamLeader
+	handoffNote := ""
+	if handoff := taskHandoffOf(child); handoff != nil {
+		role, name = handoff.ActorRole, handoff.ActorName
+		handoffNote = handoff.Note
+	}
+	notices["ready"] = taskNotificationIntent{ReadyAt: time.Now().UTC().Format(time.RFC3339Nano), Event: coordinationEvent{Kind: "main_task_ready", MainTaskID: mainID, ProjectID: coordinationString(main, "project_id"), DeliveryID: coordinationString(main, "task_rework_id"), Handoff: handoffNote}, ActorRole: role, ActorName: name, Team: coordinationString(main, "team_id"), Status: "pending"}
+	main["task_notifications"] = notices
 }

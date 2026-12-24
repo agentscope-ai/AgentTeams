@@ -401,6 +401,9 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 				d.Status, d.Error = "completed", ""
 				return
 			}
+			if !h.continuationAnnounced(ctx, e, p, t, d.Created) {
+				return
+			}
 			// Matrix transaction IDs make an uncertain send safe to retry.
 			id, sendErr := h.sendMatrixEvent(ctx, e.ActorRole, e.ActorName, e.RoomID, d.matrixTransactionID(), d.notificationEventType(e), coordinationMatrixNotification(e, p), false)
 			if sendErr != nil {
@@ -810,4 +813,32 @@ func (h *CoordinationHandler) projectApprovals(ctx context.Context, e coordinati
 			d.Approvals[id] = status
 		}
 	}
+}
+
+// A correction can be queued while the Leader is still composing its room
+// reply. Wait for the actual business message, never a streaming preview.
+// Unattended continuations and missing replies use a stable Matrix transaction.
+func (h *CoordinationHandler) continuationAnnounced(ctx context.Context, e coordinationEvent, main, child map[string]any, created time.Time) bool {
+	round := coordinationString(child, "continuation_id")
+	if e.Kind != "task_assigned" || e.ActorRole != authpkg.RoleTeamLeader || e.MainTaskID == "" || round == "" {
+		return true
+	}
+	run := coordinationString(coordinationMap(coordinationMap(main, "task_plan_amendments"), round), "run_id")
+	if run == "" {
+		run = coordinationString(child, "continuation_run")
+	}
+	if run != "" {
+		for _, event := range h.recentTaskMessages(ctx, e.RoomID, e.ActorRole, e.ActorName, e.Actor) {
+			c := event.Content
+			if event.Sender == e.Actor && event.Type == "m.room.message" && strings.HasPrefix(event.ID, "$") && c.Msg == "m.text" && !c.Progress && c.Run == run {
+				return true
+			}
+		}
+		if time.Since(created) < 30*time.Second {
+			return false
+		}
+	}
+	text := "已安排续派「" + coordinationTaskTitle(e, main) + "」，由 " + e.RecipientName + " 继续处理。"
+	_, err := h.sendMatrixContent(ctx, e.ActorRole, e.ActorName, e.RoomID, "continuation-"+e.ID, taskBusinessText(text, ""), true)
+	return err == nil
 }

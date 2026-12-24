@@ -70,6 +70,9 @@ func (h *ProjectHandler) amendMainTask(w http.ResponseWriter, r *http.Request, k
 				writeError(w, 400, "correction exceeds execution node limit")
 				return
 			}
+			if run := r.Header.Get("X-AgentTeams-Run-ID"); run != "" {
+				coordinationMap(coordinationMap(main, "task_plan_amendments"), correctionID)["run_id"] = run
+			}
 			appendTaskOperationHistory(main, status, "in_progress", "amend: "+input.Note, authzActor(caller))
 			next, err := json.Marshal(main)
 			if err != nil || len(next) > taskMetaCommitMaxBytes {
@@ -134,6 +137,9 @@ func appendMainTaskCorrection(main map[string]any, id, status, round string, inp
 			"title": node.Title, "assigned_to": node.AssignedTo, "depends_on": dependencies,
 			"status": "planned", "task_kind": "execution", "parent_task_id": id,
 			"spec": "# Original request\n" + coordinationString(main, "spec") + "\n\n# Correction\n" + input.Spec + "\n\n# Your assignment\n" + node.Spec}
+		if len(node.DependsOn) == 0 {
+			assignment["continuation_id"] = round
+		}
 		if node.RequireHumanApproval {
 			assignment["decision_class"] = "r1"
 		}

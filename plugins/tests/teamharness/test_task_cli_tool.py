@@ -421,3 +421,21 @@ def test_leader_can_recover_only_an_exact_failed_review(monkeypatch):
     assert argv == ["/usr/local/bin/agt", "task", "recover-review", "step", "--submission", "candidate", "--event", "failed"]
     with pytest.raises(ValueError):
         tool.command({**args, "eventId": ""})
+
+
+def test_blocked_resolution_is_explicit_and_exclusive(monkeypatch):
+    tool = load(monkeypatch)
+    assert {"resolvedBy", "resumeInput"} <= set(tool.schema("leader")["inputSchema"]["properties"])
+    assert "resolvedBy" not in tool.schema("worker")["inputSchema"]["properties"]
+    amend = {"action": "amend", "taskId": "old", "note": "scope changed"}
+    argv, _ = tool.command({**amend, "resolvedBy": "new"})
+    assert argv[-2:] == ["--resolved-by", "new"]
+    argv, _ = tool.command({**amend, "remove": True})
+    assert "--remove" in argv
+    with pytest.raises(ValueError):
+        tool.command({**amend, "resolvedBy": "new", "remove": True})
+    reject = {"action": "reject", "taskId": "old", "note": "missing", "submissionId": "candidate", "resumeInput": "input.pdf"}
+    argv, _ = tool.command(reject)
+    assert argv[-2:] == ["--resume-input", "input.pdf"]
+    with pytest.raises(ValueError):
+        tool.command({**reject, "replacementSpec": "retry"})

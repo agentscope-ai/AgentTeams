@@ -247,6 +247,10 @@ func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Req
 				}
 				scope.RevisionID = taskRevisionID(team, id, caller.Username, amendment)
 			}
+			resolution := task.Kind == "execution" && task.Status == "blocked" && task.PlanID != "" && caller.Role == authpkg.RoleTeamLeader && (amendment.Remove || amendment.ResolvedBy != "")
+			if resolution {
+				scope.RevisionID = taskRevisionID(team, id, caller.Username, amendment)
+			}
 			replay := task.Status == "revision" && task.Revision != nil && scope.RevisionID != "" && task.Revision.ID == scope.RevisionID && caller.Role == authpkg.RoleTeamLeader
 			if task.Kind == "execution" && !replay && task.PlanID != "" && isSafeTaskID(task.MainTaskID) {
 				main, _, _, err := h.readTaskPlan(r.Context(), path.Join(path.Dir(path.Dir(key)), task.MainTaskID, "meta.json"), task.PlanID)
@@ -255,16 +259,19 @@ func (h *ProjectHandler) nativeOperationScope(w http.ResponseWriter, r *http.Req
 					writeError(w, 503, "current plan unavailable")
 					return "", scope, false
 				}
-				if amendment.Remove && !canRemoveUnstartedTask(child) {
+				if resolution {
+					replay = coordinationMap(coordinationMap(coordinationMap(main, "task_attempts"), id), "resolution")["id"] == scope.RevisionID
+				}
+				if amendment.Remove && !resolution && !canRemoveUnstartedTask(child) {
 					httputil.WriteJSON(w, 409, map[string]any{"ok": false, "effect": "none", "error": "invalid_task_target", "message": "only unstarted planned nodes without human approval can be removed"})
 					return "", scope, false
 				}
-				if !taskReviewMembership(main, child) {
+				if !replay && !taskReviewMembership(main, child) {
 					httputil.WriteJSON(w, 409, map[string]any{"ok": false, "effect": "none", "error": "invalid_task_target", "message": "execution is no longer in the current plan; refresh the task"})
 					return "", scope, false
 				}
 			}
-			if task.Kind == "execution" && !replay && (task.Status == "submitted" || taskStatusIsTerminal(task.Status)) {
+			if task.Kind == "execution" && !replay && !resolution && (task.Status == "submitted" || taskStatusIsTerminal(task.Status)) {
 				httputil.WriteJSON(w, http.StatusConflict, map[string]any{"ok": false, "effect": "none", "error": "invalid_task_target",
 					"message": "execution already submitted or closed; use an exact candidate review, rework, or amend the main Task with correction nodes"})
 				return "", scope, false
@@ -328,6 +335,20 @@ func (h *ProjectHandler) nativeOperationAuthority(r *http.Request, operation can
 		return map[string]any{"task": publicTaskResource(mainID, operation.Team, main), "reworkId": coordinationString(attempt, "rework_id")}, nil
 	}
 	authority := map[string]any{"task": publicTaskResource(operation.TaskID, operation.Team, record)}
+	if operation.RevisionID != "" && record["status"] == "blocked" {
+		mainID := coordinationString(record, "main_task_id")
+		if !isSafeTaskID(mainID) {
+			return nil, errors.New("invalid main task")
+		}
+		main, _, _, err := h.readTaskPlan(r.Context(), path.Join(path.Dir(path.Dir(operation.TaskKey)), mainID, "meta.json"), coordinationString(record, "task_plan_id"))
+		if err != nil {
+			return nil, err
+		}
+		resolution := coordinationMap(coordinationMap(coordinationMap(main, "task_attempts"), operation.TaskID), "resolution")
+		if resolution["id"] == operation.RevisionID {
+			authority["amendment"] = resolution
+		}
+	}
 	if operation.RevisionID != "" && coordinationMap(record, "task_revision")["id"] == operation.RevisionID && record["status"] == "revision" {
 		authority["amendment"] = record["task_revision"]
 	}

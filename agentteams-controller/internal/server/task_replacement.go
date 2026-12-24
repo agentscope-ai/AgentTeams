@@ -86,6 +86,12 @@ func applyTaskReplacement(main, child map[string]any, review taskReview) error {
 			if class := coordinationString(child, "decision_class"); class != "" {
 				replacement["decision_class"] = class
 			}
+			delete(replacement, "continuation_id")
+			delete(replacement, "continuation_run")
+			if review.Status == "blocked" && !review.RetryExecution {
+				replacement["continuation_run"] = review.RunID
+				replacement["continuation_id"] = review.ID
+			}
 			delete(replacement, "review_id")
 			delete(replacement, "submission_id")
 			nodes[i] = replacement

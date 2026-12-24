@@ -129,7 +129,7 @@ def task_operation_command(command: str) -> tuple[str, str] | None:
     flags = {"submit": {"--summary", "--report", "--status", "--file", "--team"},
              "complete": {"--report", "--team", "--artifact"},
              "accept": {"--submission", "--note", "--team"},
-             "reject": {"--submission", "--note", "--team", "--replacement-spec"},
+             "reject": {"--submission", "--note", "--team", "--replacement-spec", "--resume-input"},
              "plan": {"--file", "--json", "--team"}}[words[2]]
     return (words[2], words[3]) if _task_flags(words[4:], flags) else None
 

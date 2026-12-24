@@ -8,9 +8,13 @@ import (
 )
 
 func TestTaskAmendPassesReplacementPlanToAuthorizedAPI(t *testing.T) {
+	t.Setenv("AGENTTEAMS_RUN_ID", "leader-turn")
 	calls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
+		if r.Header.Get("X-AgentTeams-Run-ID") != "leader-turn" {
+			t.Error("missing leader turn")
+		}
 		var input map[string]any
 		if json.NewDecoder(r.Body).Decode(&input) != nil || r.URL.Path != "/api/v1/tasks/child/amend" || input["spec"] != "updated" || len(input["replacementNodes"].([]any)) != 1 {
 			t.Errorf("invalid amendment: %+v", input)

@@ -182,6 +182,17 @@ func (h *ProjectHandler) taskBeginInputs(r *http.Request, key string, task map[s
 			if json.Unmarshal(encoded, &review) != nil || review.ID != attempt.ReviewID || review.Accepted || review.Status != attempt.Status || review.ReplacementSpec == "" || review.SubmissionID != attempt.SubmissionID || candidate == nil || candidate.ID != review.SubmissionID {
 				return nil, nil, errors.New("rejected revision candidate or review identity changed")
 			}
+			if review.ResumeVersion != "" {
+				found := false
+				for _, input := range inputs {
+					if input.Purpose == "mainInput" && readyInputVersion(input.Files, review.ResumeInput) == review.ResumeVersion {
+						found = true
+					}
+				}
+				if !found {
+					return nil, nil, errors.New("resumed main input missing or changed")
+				}
+			}
 			inputs = append(inputs, taskInputContext{TaskID: previous, SubmissionID: candidate.ID, Summary: candidate.Summary, Purpose: "revisionBase", Review: &review, ReadOnly: true, Files: candidate.Artifacts})
 		}
 	}

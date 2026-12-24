@@ -309,8 +309,14 @@ Task 工具准备 `begin` 或 `get`，由公共校验器生成事实并绑定当
 
 Leader 可以在 `reject` 的同一次决定中提供可选 `replacementSpec`，CLI 对应
 `agt task reject EXEC --submission S --note "验收不通过的证据" --replacement-spec "明确修正要求"`。
-不提供该字段时，仍只保存原有终态退回，不推测返工需求；已经保存的决定不能通过改写
-重试参数来变更。当前不支持对既有纯退回决定事后追加返工要求。
+若 BLOCKED 的唯一原因是缺少一个已知主任务附件，Leader 可改用
+`agt task reject EXEC --submission S --note "缺少指定输入" --resume-input "文件名"`。
+Controller 在常规通知恢复中检查原任务绑定的非空文件，按版本续派一次，无需开启持续模式。
+取消、人工审批、计划变更和文件版本变化均会限制自动执行。不从自由文本推断续派授权。
+普通退回不自动重试，已阻塞的原提交仍可显式指定 replacementSpec 继续。
+
+主任务补派的首批节点先等同一房间内 Leader 本轮的正式说明，再发 Worker 提及。
+无关联回合或等待达 30 秒时，系统先发送简短续派说明。
 
 带返工要求的决定与候选终态一起持久化。主任务通过 CAS 保留旧节点到 `task_attempts`，
 将原步骤替换为确定新 ID 的执行，并把尚未启动消费者的依赖改接到该 ID；原始主任务、

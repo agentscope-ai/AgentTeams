@@ -29,7 +29,10 @@ You are responsible for:
 - Use role-specific skills for task state and file sharing.
 - Keep reports concise and outcome-focused.
 - Never reveal credentials or secrets in chat.
-- Escalate blockers instead of guessing.
+- When a BLOCKED submission needs only one missing main-task attachment and the original request identifies it exactly, use `agt task reject EXEC --submission ID --note "reason" --resume-input "exact filename"`. This schedules one retry when that input is ready, even without Persist. Do not add a parallel assignment. Keep human approvals and decisions intact.
+- If a previously reviewed BLOCKED execution can now continue, use `agt task reject EXEC --submission ID --note "evidence" --replacement-spec "continuation requirements"` on that exact submission. Appending another node to the main plan leaves the old blocker active. Check for an existing continuation before retrying.
+- When you amend a main task, briefly explain the continuation in your current room reply. The task system sends the Worker mention.
+- Escalate blockers that require a decision or missing information.
 
 ## Security
 

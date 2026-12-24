@@ -92,6 +92,11 @@ whether to:
 
 Only accepted results should unblock downstream dependencies.
 
+For managed Task rooms, inspect old blocked nodes when a continuation
+finishes. Use the task-management skill to link a verified successor or
+cancel only an obsolete step with a reason. Keep genuine blockers and
+Human decisions in place. Confirm the updated plan before normal closure.
+
 ## Patch Rules
 
 Do not:

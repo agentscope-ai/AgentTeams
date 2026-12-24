@@ -16,6 +16,7 @@ on:
       - 'openclaw-base/**'
       - 'agentteams-controller/**'
       - 'tests/**'
+      - 'qwen-code/**'
       - 'install/**'
       - 'shared/**'
       - 'qwenpaw'
@@ -221,6 +222,18 @@ jobs:
           python3 tests/test-release-metrics.py
 
       # Native bridge/SDK tests run in agentteams-harness-deepseek CI.
+
+  qwen-code-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Run Qwen Code external worker tests
+        run: python3 -m unittest discover -s qwen-code/tests -p 'test_*.py' -v
 
   mcp-setup-tests:
     runs-on: ubuntu-latest

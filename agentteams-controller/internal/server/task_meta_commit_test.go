@@ -538,6 +538,42 @@ func TestPutTaskMeta_WorkerCannotForgeApprovalResolution(t *testing.T) {
 	}
 }
 
+// A structured dashboard answer records the resolution on the approval record,
+// and the approval gate requires an affirmative "approve" whenever that field
+// is present. The worker commit must not be able to flip a recorded decline
+// into an affirmation.
+func TestPutTaskMeta_WorkerCannotFlipApprovalResolution(t *testing.T) {
+	base := approvalTaskMetaOpen()
+	stored := closedApprovalBody(t, base, "human:@luo:example.test", "dashboard")
+	stored["attention"].([]any)[0].(map[string]any)["resolution"] = "deny"
+	forged := closedApprovalBody(t, base, "human:@luo:example.test", "dashboard")
+	forged["attention"].([]any)[0].(map[string]any)["resolution"] = "approve"
+
+	store := ossfake.NewMemory()
+	putTask(store, taskMetaKey, stored)
+	h := newProjectTestHandler(t, store, teamWithRoster("alpha-team"))
+	original, err := store.GetObject(context.Background(), taskMetaKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	worker := &authpkg.CallerIdentity{Role: authpkg.RoleWorker, Username: "alpha-dev", Team: "alpha-team"}
+	rec := putTaskMetaRequest(t, h, "t1", taskMetaETag(t, store, taskMetaKey), taskMetaBody(forged), worker)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status=%d, want 403; body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "worker may not resolve an approval record") {
+		t.Fatalf("body=%s, want the worker approval-resolution refusal", rec.Body.String())
+	}
+	after, err := store.GetObject(context.Background(), taskMetaKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(after, original) {
+		t.Fatalf("stored meta changed after the refused commit:\nbefore=%s\nafter =%s", original, after)
+	}
+}
+
 // 2. A worker may raise (add) an OPEN approval record, never a resolved one.
 func TestPutTaskMeta_WorkerApprovalRecordAddRules(t *testing.T) {
 	base := approvalTaskMeta()

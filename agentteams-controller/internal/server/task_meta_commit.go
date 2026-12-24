@@ -694,6 +694,11 @@ var approvalAuthorityFields = []string{
 	"resolvedAt",
 	"resolvedBy",
 	"resolveEvidence",
+	// A structured dashboard answer records the option id / free text here;
+	// the approval gate requires an affirmative "approve" whenever the field
+	// is present, so it is part of the authority surface a worker must not
+	// rewrite after the close.
+	"resolution",
 }
 
 // humanResolveChannels are the only channels through which a human approval

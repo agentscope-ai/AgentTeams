@@ -24,8 +24,14 @@ import os
 import uuid
 from typing import Any
 
-from mcp.common.config import _protocol_enforce_enabled
 from mcp.common import refs
+from mcp.common.config import (
+    _load_runtime_config,
+    _protocol_enforce_enabled,
+    _section,
+)
+from mcp.common.paths import _optional_workspace_dir
+from mcp.lifecycle.policy_effects import policy_fingerprint
 from mcp.lifecycle.review import ProtocolGuardError, _guard_delegate_decision_class
 from mcp.lifecycle.taskforge_client import (
     KERNEL_TASKS,
@@ -173,6 +179,128 @@ def _room(arguments: dict[str, Any], payload: dict[str, Any]) -> str:
     return str(arguments.get("roomId") or payload.get("roomId") or payload.get("room_id") or "").strip()
 
 
+def _residual_doc(row: dict[str, Any]) -> dict[str, Any]:
+    """Decode a task row's opaque residual meta document (metadata_json)."""
+    raw = row.get("metadata_json") if isinstance(row, dict) else None
+    if isinstance(raw, dict):
+        return dict(raw)
+    if isinstance(raw, (bytes, str)) and raw:
+        try:
+            decoded = json.loads(raw)
+        except (TypeError, ValueError):
+            decoded = None
+        if isinstance(decoded, dict):
+            return dict(decoded)
+    return {}
+
+
+def _mandate_workspace(arguments: dict[str, Any]) -> Any:
+    try:
+        return _optional_workspace_dir(arguments)
+    except (OSError, ValueError):
+        return None
+
+
+def _mandate_account() -> str:
+    """Trusted runtime member identity, mirroring server._runtime_identity.
+
+    The kernel adapter runs outside ``mcp/server.py`` (and its tests import it
+    without binding the server refs), so it reads the same operator-set
+    runtime data directly: AGENTTEAMS_WORKER_NAME, then the runtime config
+    member block. A payload ``account_id`` is only a provenance fallback.
+    """
+    identity = os.getenv("AGENTTEAMS_WORKER_NAME", "").strip()
+    if identity:
+        return identity
+    try:
+        member = _section(_load_runtime_config(), "member")
+    except Exception:
+        member = {}
+    identity = (
+        str(member.get("name") or "").strip()
+        or str(member.get("runtimeName") or member.get("runtime_name") or "").strip()
+    )
+    if identity:
+        return identity
+    matrix = str(member.get("matrixUserId") or member.get("matrix_user_id") or "").strip()
+    if matrix.startswith("@") and ":" in matrix:
+        return matrix[1:].partition(":")[0]
+    return ""
+
+
+def _dispatch_mandate(
+    arguments: dict[str, Any],
+    *,
+    role: str,
+    task_id: str,
+    project_id: str,
+    assigned_to: str,
+) -> dict[str, Any]:
+    """TH-21 mandate quadruple for the kernel dispatch path.
+
+    The governance fingerprint is a plugin-workspace concept the service
+    cannot compute, so the plugin stamps it into the task's residual meta
+    document at dispatch; ack_task revalidates it against the current
+    workspace. No workspace (or no governance files) records version 0, the
+    pre-fence baseline that is never rejected.
+    """
+    root = _mandate_workspace(arguments)
+    account = _mandate_account()
+    if not account:
+        account = str(arguments.get("account_id") or "default").strip() or "default"
+    return {
+        "policy_version": policy_fingerprint(root) if root is not None else 0,
+        "basis": "taskflow.delegate_task",
+        "actor": f"{role or 'unknown'}:{account}",
+        "scope": {
+            "task_id": task_id,
+            "project_id": project_id,
+            "assigned_to": assigned_to or "",
+        },
+    }
+
+
+def _dispatch_mandate_error(
+    arguments: dict[str, Any], task: dict[str, Any], task_id: str
+) -> dict[str, Any] | None:
+    """Reject a resume when governance moved since dispatch (TH-21 parity).
+
+    Mirrors taskflow._revalidate_dispatch_mandate: only a recorded
+    ``dispatch.policy_version`` > 0 is enforced; records without a mandate or
+    with the version-0 baseline keep the legacy behavior. Returns a typed
+    policy_changed envelope, or None when the resume is covered.
+    """
+    dispatch = _residual_doc(task).get("dispatch")
+    if not isinstance(dispatch, dict):
+        return None
+    try:
+        recorded = int(dispatch.get("policy_version") or 0)
+    except (TypeError, ValueError):
+        recorded = 0
+    if recorded <= 0:
+        return None
+    root = _mandate_workspace(arguments)
+    if root is None:
+        return _error(
+            "taskflow", "ack_task",
+            f"policy_changed: cannot verify the dispatch mandate because "
+            f"workspaceDir is unavailable (recorded policy_version {recorded}); "
+            f"ack from the task workspace or re-dispatch {task_id} "
+            f"(delegate_task) under the current policy",
+            code="policy_changed", status=409,
+        )
+    current = policy_fingerprint(root)
+    if current != recorded:
+        return _error(
+            "taskflow", "ack_task",
+            f"policy_changed: the governance policy moved since dispatch "
+            f"(recorded policy_version {recorded}, current {current}); "
+            f"re-dispatch {task_id} (delegate_task) under the current policy",
+            code="policy_changed", status=409,
+        )
+    return None
+
+
 def _task_view(task: dict[str, Any], room_id: str = "") -> dict[str, Any]:
     """Shape a kernel task into the TeamHarness task-meta vocabulary."""
     view: dict[str, Any] = {
@@ -196,6 +324,9 @@ def _task_view(task: dict[str, Any], room_id: str = "") -> dict[str, Any]:
     result = task.get("result")
     if isinstance(result, dict):
         view["result"] = result
+    dispatch = _residual_doc(task).get("dispatch")
+    if isinstance(dispatch, dict):
+        view["dispatch"] = dispatch
     return view
 
 
@@ -298,6 +429,8 @@ def _taskflow_check(arguments: dict[str, Any], payload: dict[str, Any], room: st
 def _delegate_coordination(
     client: TaskForgeClient,
     payload: dict[str, Any],
+    arguments: dict[str, Any],
+    role: str,
     *,
     task_id: str,
     project_id: str,
@@ -317,6 +450,8 @@ def _delegate_coordination(
        residual keys) under the row's version; the controller's
        coordination admission reads this row. REPLACE semantics: the
        whole residual is carried, so nothing pre-existing is lost.
+       TH-21: the residual also carries the dispatch mandate
+       (policy_version/basis/actor/scope), which ack_task revalidates.
     3. Room membership - the assignee is invited into the task room
        before any notification (F5 root fix).
     4. Notification - the file-mode delegate notification path
@@ -324,17 +459,7 @@ def _delegate_coordination(
        direct send with the same txid otherwise); failures surface in
        the tool result envelope instead of aborting the assignment.
     """
-    residual: dict[str, Any] = {}
-    raw = row.get("metadata_json")
-    if isinstance(raw, dict):
-        residual = dict(raw)
-    elif isinstance(raw, (bytes, str)) and raw:
-        try:
-            decoded = json.loads(raw)
-        except (TypeError, ValueError):
-            decoded = None
-        if isinstance(decoded, dict):
-            residual = decoded
+    residual = _residual_doc(row)
     previous_txn = str(residual.get("notifyTxn") or "").strip()
     redelegate = bool(previous_assignee) and previous_assignee != assigned
     if not previous_txn or redelegate:
@@ -346,12 +471,22 @@ def _delegate_coordination(
         "assigned_to": assigned,
         "status": "assigned",
         "notifyTxn": previous_txn,
+        "dispatch": _dispatch_mandate(
+            arguments,
+            role=role,
+            task_id=task_id,
+            project_id=project_id,
+            assigned_to=assigned,
+        ),
     })
     main_task_id = str(payload.get("mainTaskId") or payload.get("main_task_id") or "").strip()
     if main_task_id:
         doc["main_task_id"] = main_task_id
     version = str(row.get("version") or "").strip()
     client.put(f"/api/v1/tasks/{task_id}/meta", doc, if_match=version or None)
+    # Reflect the committed residual in the caller's task view without an
+    # extra GET (the meta commit is the last write before the response).
+    row["metadata_json"] = doc
     if room and assigned:
         try:
             _ensure_matrix_room_members(room, [assigned])
@@ -472,7 +607,9 @@ def _delegate_loop_veto(
     return error
 
 
-def _taskflow_delegate(payload: dict[str, Any], role: str, room: str) -> dict[str, Any] | None:
+def _taskflow_delegate(
+    payload: dict[str, Any], role: str, room: str, arguments: dict[str, Any]
+) -> dict[str, Any] | None:
     if role != "leader":
         return _error("taskflow", "delegate_task", "delegate_task requires leader role")
     task_id = str(payload.get("taskId") or payload.get("task_id") or "").strip()
@@ -568,14 +705,14 @@ def _taskflow_delegate(payload: dict[str, Any], role: str, room: str) -> dict[st
             client.post(f"/api/v1/tasks/{task_id}/assign", {"assignee_type": "worker", "assignee_id": assigned})
             existing = _get_task(client, task_id)
             notification = _delegate_coordination(
-                client, payload, task_id=task_id, project_id=project_id,
+                client, payload, arguments, role, task_id=task_id, project_id=project_id,
                 assigned=assigned, room=room, row=existing,
                 previous_assignee=current)
         elif assigned and status == "assigned" and current != assigned:
             client.post(f"/api/v1/tasks/{task_id}/reassign", {"assignee_type": "worker", "assignee_id": assigned})
             existing = _get_task(client, task_id)
             notification = _delegate_coordination(
-                client, payload, task_id=task_id, project_id=project_id,
+                client, payload, arguments, role, task_id=task_id, project_id=project_id,
                 assigned=assigned, room=room, row=existing,
                 previous_assignee=current)
         elif assigned and status not in {"planned", "prepared", "assigned"}:
@@ -609,7 +746,7 @@ def _taskflow_delegate(payload: dict[str, Any], role: str, room: str) -> dict[st
         client.post(f"/api/v1/tasks/{task_id}/assign", {"assignee_type": "worker", "assignee_id": assigned})
         created = _get_task(client, task_id)
         notification = _delegate_coordination(
-            client, payload, task_id=task_id, project_id=project_id,
+            client, payload, arguments, role, task_id=task_id, project_id=project_id,
             assigned=assigned, room=room, row=created, previous_assignee="")
     result = {
         "ok": True, "tool": "taskflow", "action": "delegate_task",
@@ -620,7 +757,9 @@ def _taskflow_delegate(payload: dict[str, Any], role: str, room: str) -> dict[st
     return result
 
 
-def _taskflow_ack(payload: dict[str, Any], room: str, role: str) -> dict[str, Any] | None:
+def _taskflow_ack(
+    payload: dict[str, Any], room: str, role: str, arguments: dict[str, Any]
+) -> dict[str, Any] | None:
     if role not in _WORKER_ROLES:
         return _error("taskflow", "ack_task", "ack_task requires worker or remote-member role", code="invalid_role", status=403)
     task_id = str(payload.get("taskId") or payload.get("task_id") or "").strip()
@@ -642,6 +781,13 @@ def _taskflow_ack(payload: dict[str, Any], room: str, role: str) -> dict[str, An
     identity = _explicit_identity()
     if assignee and identity and assignee != identity:
         return _error("taskflow", "ack_task", "task is assigned to %s, not runtime member %s" % (assignee, identity), code="assignee_mismatch", status=409)
+    # TH-21: assigned -> in_progress is the resume point; revalidate the
+    # recorded dispatch mandate before the claim moves the task. A re-ack of
+    # an already in_progress task stays an idempotent no-op (file-mode parity).
+    if cur == "assigned":
+        mandate_error = _dispatch_mandate_error(arguments, task, task_id)
+        if mandate_error is not None:
+            return mandate_error
     client.post(f"/api/v1/tasks/{task_id}/claim", {"holder_type": "worker", "holder_id": _identity(), "ttl_seconds": 300})
     task = _get_task(client, task_id)
     return {"ok": True, "tool": "taskflow", "action": "ack_task", "task": _task_view(task, room), "remote": True}
@@ -806,8 +952,8 @@ def taskflow(arguments: dict[str, Any], action: str, payload: dict[str, Any], ro
     room = _room(arguments, payload)
     handlers = {
         "check_task": lambda: _taskflow_check(arguments, payload, room),
-        "delegate_task": lambda: _taskflow_delegate(payload, role, room),
-        "ack_task": lambda: _taskflow_ack(payload, room, role),
+        "delegate_task": lambda: _taskflow_delegate(payload, role, room, arguments),
+        "ack_task": lambda: _taskflow_ack(payload, room, role, arguments),
         "submit_task": lambda: _taskflow_submit(payload, room, role),
         "cancel_task": lambda: _taskflow_cancel(payload, room, role),
         "request_attention": lambda: _taskflow_attention(payload, room),
@@ -1100,7 +1246,7 @@ def _taskflow_start(arguments: dict[str, Any], payload: dict[str, Any], role: st
             "roomId": room_id,
             "spec": node["spec"],
             "decisionClass": "r3",
-        }, role, room)
+        }, role, room, arguments)
         assignments.append(result)
         if not result.get("ok"):
             return {
@@ -1221,7 +1367,7 @@ def _taskflow_advance(arguments: dict[str, Any], payload: dict[str, Any], role: 
             "roomId": room,
             "spec": node["spec"],
             "decisionClass": "r3",
-        }, role, room)
+        }, role, room, arguments)
         assignments.append(result)
         if not result.get("ok"):
             return {"ok": False, "tool": "taskflow", "action": "advance_task", "assignments": assignments, "retryable": True, "error": result.get("error"), "remote": True}
@@ -1650,7 +1796,7 @@ def _projectflow_start(arguments: dict[str, Any], payload: dict[str, Any], room:
             "roomId": room,
             "spec": specs[task_id],
             "decisionClass": "r3",
-        }, "leader", room)
+        }, "leader", room, arguments)
         assignments.append(result)
         if not result.get("ok"):
             return {"ok": False, "tool": "projectflow", "action": "start_project", "roomId": room,
@@ -1747,7 +1893,7 @@ def _projectflow_advance(arguments: dict[str, Any], payload: dict[str, Any], roo
             "roomId": room,
             "spec": node["spec"],
             "decisionClass": "r3",
-        }, "leader", room)
+        }, "leader", room, arguments)
         assignments.append(result)
         if not result.get("ok"):
             return {"ok": False, "tool": "projectflow", "action": "advance_project",
@@ -2191,7 +2337,7 @@ def _projectflow_plan_loop(arguments: dict[str, Any], payload: dict[str, Any], r
                 "roomId": room,
                 "spec": str(anchor_node.get("spec") or payload.get("iterationTemplate") or ""),
                 "decisionClass": str(anchor_node.get("decision_class") or "r3"),
-            }, "leader", room)
+            }, "leader", room, arguments)
             if not anchor_dispatch.get("ok"):
                 return {
                     "ok": False, "tool": "projectflow", "action": "plan_loop",

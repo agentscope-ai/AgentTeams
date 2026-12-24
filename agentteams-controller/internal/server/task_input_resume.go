@@ -47,7 +47,7 @@ func (h *ProjectHandler) resumeBlockedInput(ctx context.Context, key string, bod
 		return
 	}
 	mainKey := path.Join(path.Dir(path.Dir(key)), id, "meta.json")
-	main, plan, data, err := h.readTaskPlan(ctx, mainKey, coordinationString(child, "task_plan_id"))
+	main, plan, _, data, err := h.readTaskPlan(ctx, mainKey, coordinationString(child, "task_plan_id"))
 	if err != nil || plan.ID != child["task_plan_id"] || plan.ActorName == "" || review.Actor != "leader:"+plan.ActorName ||
 		review.ResumeRound != coordinationString(main, "task_correction_id") || main["status"] != "in_progress" || !inputResumeAllowed(main) || validateTaskReplacement(main, child) != nil {
 		return

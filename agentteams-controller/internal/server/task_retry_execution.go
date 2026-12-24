@@ -11,7 +11,6 @@ import (
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
-	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -49,9 +48,8 @@ func (h *ProjectHandler) RetryTaskExecution(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	strict, ok := h.oss.(conditionalWriter)
-	if !ok || h.coordination == nil {
-		writeError(w, 503, "conditional task storage and coordination required")
+	if h.taskState == nil || h.coordination == nil {
+		writeError(w, 503, "task state backend and coordination required")
 		return
 	}
 	actor := "admin:" + authzActor(caller)
@@ -104,7 +102,7 @@ func (h *ProjectHandler) RetryTaskExecution(w http.ResponseWriter, r *http.Reque
 		Actor: actor, Status: "revision", Note: input.Reason,
 		RetryExecution: true, RetryInstructions: input.Instructions, ReplacementSpec: "Retry the existing assignment",
 	}
-	body, err := h.oss.GetObject(r.Context(), key)
+	body, version, err := h.taskState.ReadTask(r.Context(), key)
 	var task map[string]any
 	if err != nil || json.Unmarshal(body, &task) != nil {
 		writeError(w, 503, "execution snapshot unavailable")
@@ -134,7 +132,7 @@ func (h *ProjectHandler) RetryTaskExecution(w http.ResponseWriter, r *http.Reque
 			writeError(w, 409, "verify tool effects or resolve saved results before retrying")
 			return
 		}
-		main, plan, _, err := h.readTaskPlan(r.Context(), mainKey, coordinationString(task, "task_plan_id"))
+		main, plan, _, _, err := h.readTaskPlan(r.Context(), mainKey, coordinationString(task, "task_plan_id"))
 		if err != nil {
 			writeError(w, 503, "main plan unavailable or changed")
 			return
@@ -173,8 +171,8 @@ func (h *ProjectHandler) RetryTaskExecution(w http.ResponseWriter, r *http.Reque
 		}
 		// Compete with the Worker's submission/checkpoint on the exact same bytes.
 		// Never apply stale operator consent to a newer snapshot after a conflict.
-		if err := strict.PutObjectIfMatchStrict(r.Context(), key, next, contentETag(body)); err != nil {
-			if errors.Is(err, oss.ErrPreconditionFailed) {
+		if _, err := h.taskState.CommitTaskMeta(r.Context(), key, next, version); err != nil {
+			if errors.Is(err, ErrTaskVersionConflict) {
 				writeError(w, 409, "execution changed; refresh before retrying")
 			} else {
 				writeError(w, 503, "retry outcome uncertain; repeat the unchanged request")

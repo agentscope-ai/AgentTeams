@@ -67,6 +67,12 @@ type coordinationEvent struct {
 	FinalReport       string              `json:"final_report,omitempty"`
 	PlanType          string              `json:"-"`
 	DispatchMode      string              `json:"-"`
+	// ProjectTasks/ProjectRoomID carry a controller-built project snapshot
+	// for explicit-project closure (H-7 B). They are never parsed from the
+	// wire; resolve() uses them instead of re-reading a project meta document
+	// that task/v1 projects do not maintain.
+	ProjectTasks  []any  `json:"project_tasks,omitempty"`
+	ProjectRoomID string `json:"project_room_id,omitempty"`
 }
 
 var coordinationSafeID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
@@ -106,25 +112,54 @@ func (h *CoordinationHandler) read(ctx context.Context, key string) (map[string]
 }
 
 // readTaskDocument reads a task protocol document from the key form
-// teams/{storageTeam}/shared/tasks/{id}/meta.json. When the object store
-// reports the document missing, the error is wrapped with
-// errCoordinationTaskAbsent while keeping os.ErrNotExist in the chain for
-// callers that branch on optional documents.
+// teams/{storageTeam}/shared/tasks/{id}/meta.json. When task state is
+// service-authoritative (TaskStateBackend configured), the backend row is
+// read first; a missing row falls back to the classic object-store read so
+// pre-cutover file-only tasks remain resolvable. A document that does not
+// exist anywhere is wrapped with errCoordinationTaskAbsent while keeping
+// os.ErrNotExist in the chain for callers that branch on optional documents.
 func (h *CoordinationHandler) readTaskDocument(ctx context.Context, storageTeam, taskID string) (map[string]any, error) {
-	doc, err := h.read(ctx, path.Join("teams", storageTeam, "shared/tasks", taskID, "meta.json"))
+	key := path.Join("teams", storageTeam, "shared/tasks", taskID, "meta.json")
+	if h.deps.TaskStateBackend != nil {
+		data, _, err := h.deps.TaskStateBackend.ReadTask(ctx, key)
+		switch {
+		case err == nil:
+			var doc map[string]any
+			if jerr := json.Unmarshal(data, &doc); jerr != nil {
+				return nil, fmt.Errorf("coordination: task document %s is not a JSON object: %w", taskID, jerr)
+			}
+			return doc, nil
+		case !errors.Is(err, os.ErrNotExist):
+			return nil, err
+		}
+	}
+	doc, err := h.read(ctx, key)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("%w: %s: %w", errCoordinationTaskAbsent, taskID, err)
 	}
 	return doc, err
 }
 
+// readPlanDocument resolves the project/plan document for an event: an explicit
+// project-closure snapshot is controller-built (task authority is the service),
+// the main-task form reads the task document, and the project form stays on the
+// classic object store.
 func (h *CoordinationHandler) readPlanDocument(ctx context.Context, e coordinationEvent) (map[string]any, error) {
+	if e.ProjectTasks != nil && e.MainTaskID == "" {
+		return map[string]any{
+			"project_id":            e.ProjectID,
+			"team_id":               e.Team,
+			"room_id":               e.ProjectRoomID,
+			"status":                "active",
+			"tasks":                 e.ProjectTasks,
+			"requester_reply_route": e.RequesterRoute,
+		}, nil
+	}
 	if e.MainTaskID != "" {
 		return h.readTaskDocument(ctx, e.StorageTeam, e.MainTaskID)
 	}
 	return h.read(ctx, coordinationPlanPath(e, "meta.json"))
 }
-
 func coordinationString(x map[string]any, key string) string { v, _ := x[key].(string); return v }
 func coordinationMap(x map[string]any, key string) map[string]any {
 	v, _ := x[key].(map[string]any)
@@ -257,6 +292,11 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 		if caller.Role == authpkg.RoleTeamLeader {
 			route, err := NewAssistantHandler(h.deps).routeFor(ctx, caller, tm.Name)
 			room, user := coordinationString(e.SourceRoute, "target_session"), coordinationString(e.SourceRoute, "target_user")
+			// A Leader may start a handoff from any conversation it can read
+			// with the same requester (e.g. a legacy DM room beside the
+			// assistant room); the authoritative source event is fetched
+			// from `room` below with the Leader token, so identity and
+			// requester still gate the handoff.
 			if err != nil || caller.Team != tm.Name || route.name != recipient.Name || route.user != user || len(e.Tasks) > 1 {
 				return reject()
 			}
@@ -277,7 +317,7 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 					return reject()
 				}
 				request := e.Tasks[0]
-				main, err := h.read(ctx, path.Join("teams", e.StorageTeam, "shared/tasks", request.TaskID, "meta.json"))
+				main, err := h.readTaskDocument(ctx, e.StorageTeam, request.TaskID)
 				origin := coordinationMap(main, "task_origin")
 				if err != nil || main["task_kind"] != "main" || main["room_id"] != e.RoomID || main["title"] != request.Title || main["spec"] != request.Spec || main["assigned_to"] != recipient.Status.MatrixUserID || origin["event_id"] != e.OriginEventID || origin["room_id"] != room || origin["requester"] != user || origin["dispatch_agent"] != recipient.Name {
 					return reject()
@@ -344,7 +384,7 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 		if !coordinationStorageTeamSafe(e.StorageTeam) {
 			return reject()
 		}
-		project, err := h.readPlanDocument(ctx, e)
+project, err := h.readPlanDocument(ctx, e)
 		if err != nil {
 			return e, err
 		}
@@ -516,7 +556,7 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 				if !coordinationSafeID.MatchString(id) {
 					return reject()
 				}
-				result, readErr := h.read(ctx, path.Join("teams", e.StorageTeam, "shared/tasks", id, "meta.json"))
+				result, readErr := h.readTaskDocument(ctx, e.StorageTeam, id)
 				if readErr != nil {
 					if parents[id] && errors.Is(readErr, os.ErrNotExist) {
 						continue // Coordinating parents have no execution record.
@@ -663,7 +703,7 @@ func coordinationClip(text string, limit int) string {
 // Each managed Harness consumes authenticated Task notifications over Matrix.
 func coordinationRuntimeSupported(runtime string) bool {
 	switch runtime {
-	case "qwenpaw", "openclaw", "hermes", "deepseek-harness", "openhuman", "codex", "opencode", "qoder", "claudecode":
+	case "qwenpaw", "openclaw", "hermes", "deepseek-harness", "openhuman", "codex", "opencode", "qoder", "claudecode", "pi":
 		return true
 	default:
 		return false

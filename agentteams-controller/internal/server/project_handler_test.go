@@ -25,6 +25,7 @@ import (
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss/ossfake"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskforge"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -4107,12 +4108,6 @@ func TestPauseProject_WorkerDenied(t *testing.T) {
 
 // newProjectTestHandlerWithOSS builds a handler with a custom StorageClient
 // (e.g. a wrapper that injects concurrent writes).
-func newProjectTestHandlerWithOSS(t *testing.T, o oss.StorageClient) *ProjectHandler {
-	t.Helper()
-	k8s := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).Build()
-	return NewProjectHandler(k8s, "default", o)
-}
-
 // conflictInjectingOSS wraps a Memory store (via mcLikeOSS for ListObjects
 // semantics) and, after the Nth GetObject call, writes a concurrent version
 // of the object — simulating a worker _sync_project push landing between the
@@ -4214,57 +4209,6 @@ func (c *conflictInjectingOSS) StatMeta(ctx context.Context, key string) (oss.Ob
 // bareLikeOSS mimics mc ls returning bare child names for BOTH files and
 // directories (mcLikeOSS only surfaces directories, which history gc needs
 // files for).
-type bareLikeOSS struct {
-	*ossfake.Memory
-}
-
-func (m *bareLikeOSS) ListObjects(_ context.Context, prefix string) ([]string, error) {
-	infos, err := m.ListObjectsDetailed(context.Background(), prefix)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]string, 0, len(infos))
-	for _, info := range infos {
-		out = append(out, info.Name)
-	}
-	return out, nil
-}
-
-func (m *bareLikeOSS) ListObjectsDetailed(_ context.Context, prefix string) ([]oss.ObjectInfo, error) {
-	keys, err := m.Memory.ListObjects(context.Background(), prefix)
-	if err != nil {
-		return nil, err
-	}
-	// mc ls semantics: direct children only — directory children keep the
-	// trailing slash ("p1/"), file children stay bare ("t1.json").
-	seen := map[string]bool{}
-	out := make([]oss.ObjectInfo, 0)
-	for _, k := range keys {
-		rest := strings.TrimPrefix(k, prefix)
-		if rest == "" {
-			continue
-		}
-		parts := strings.SplitN(rest, "/", 2)
-		child := parts[0]
-		if len(parts) > 1 && parts[1] != "" {
-			child = parts[0] + "/"
-		}
-		if !seen[child] {
-			seen[child] = true
-			out = append(out, oss.ObjectInfo{Name: child, UpdatedAt: m.Memory.LastWriteTime().UTC().Format(time.RFC3339)})
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out, nil
-}
-
-func newSnapshotTestHandler(t *testing.T, store *ossfake.Memory, objs ...runtime.Object) *ProjectHandler {
-	t.Helper()
-	k8s := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithRuntimeObjects(objs...).Build()
-	var o oss.StorageClient = &bareLikeOSS{Memory: store}
-	return NewProjectHandler(k8s, "default", o)
-}
-
 func historyPrefixFor(key string) string {
 	return strings.TrimSuffix(key, "meta.json") + "history/"
 }
@@ -5981,65 +5925,6 @@ func TestCancelTask_LeavesHistoryTrace(t *testing.T) {
 // into the underlying store at a scripted StatMeta call — simulating a
 // filesync mirror advance landing between the two stats of a
 // strong-consistency read so the re-read observes the new version.
-type freshnessScriptedOSS struct {
-	*mcLikeOSS
-	statOverrides map[string]time.Time
-	getCounts     map[string]int
-	advanceKey    string
-	advanceData   []byte
-	advanceAt     int // 1-based: fire on this Nth StatMeta call for advanceKey
-	// races + advanceDataRace model a mirror advance landing between the
-	// re-read GetObject and its verifying stat: after every non-first
-	// successful GetObject of advanceKey, put advanceDataRace (or
-	// advanceData when unset) into the store.
-	races           bool
-	advanceDataRace []byte
-	// failReGet fails the second and subsequent GetObject calls — the
-	// bounded re-read — to model a re-read storage failure.
-	failReGet bool
-}
-
-func (f *freshnessScriptedOSS) GetObject(ctx context.Context, key string) ([]byte, error) {
-	f.getCounts[key]++
-	if f.failReGet && f.getCounts[key] > 1 {
-		return nil, errors.New("oss re-read failed (scripted)")
-	}
-	data, err := f.mcLikeOSS.GetObject(ctx, key)
-	if err != nil {
-		return nil, err
-	}
-	if f.races && key == f.advanceKey && f.getCounts[key] > 1 {
-		race := f.advanceDataRace
-		if len(race) == 0 {
-			race = f.advanceData
-		}
-		if err := f.Memory.PutObject(ctx, f.advanceKey, race); err != nil {
-			return nil, err
-		}
-	}
-	return data, nil
-}
-
-func (f *freshnessScriptedOSS) StatMeta(ctx context.Context, key string) (oss.ObjectMeta, error) {
-	if key == f.advanceKey && f.advanceAt > 0 {
-		f.advanceAt--
-		if f.advanceAt == 0 {
-			if err := f.Memory.PutObject(ctx, f.advanceKey, f.advanceData); err != nil {
-				return oss.ObjectMeta{}, err
-			}
-		}
-	}
-	if tm, ok := f.statOverrides[key]; ok {
-		base, err := f.Memory.StatMeta(ctx, key)
-		if err != nil {
-			return oss.ObjectMeta{}, err
-		}
-		base.ModTime = tm
-		return base, nil
-	}
-	return f.Memory.StatMeta(ctx, key)
-}
-
 // TestWorkflowProjectionAgePresent covers INT-8 hard gate #13a: the default
 // workflow response carries projection_age_ms (int>=0) and is_stale (bool);
 // with the mirror mtimes 5s in the past the age is ~5000ms and not stale,
@@ -6840,6 +6725,469 @@ func TestWorkflowNextEmptyWhileLoopVetoHeld(t *testing.T) {
 			}
 			if !sameSet(wf.Next, tc.want) {
 				t.Fatalf("next=%v, want %v", wf.Next, tc.want)
+			}
+		})
+	}
+}
+
+func TestGetProjectWorkflow_ReadCutover(t *testing.T) {
+	store := ossfake.NewMemory()
+	key := "teams/alpha-team/shared/projects/p1/meta.json"
+	putProject(store, key, map[string]any{
+		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag", "team_id": "alpha-team",
+		"tasks": []any{
+			map[string]any{"task_id": "m1", "title": "M1", "status": "planned", "assigned_to": "w1"},
+			map[string]any{"task_id": "m2", "title": "M2", "status": "planned"},
+		},
+	})
+	h := newSnapshotTestHandler(t, store, team("alpha-team"))
+	h.SetWorkflowRead(func(_ context.Context, uid string) (*DBWorkflowView, error) {
+		if uid != "p1" {
+			t.Fatalf("uid = %q", uid)
+		}
+		return &DBWorkflowView{InstanceID: "wf-1", Status: "active", Nodes: []DBWorkflowNode{{NodeKey: "n1", Title: "N1", Status: "planned"}}, Edges: []DBWorkflowEdge{{From: "n1", To: "n2"}}}, nil
+	})
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/p1/workflow", nil)
+	req.SetPathValue("id", "p1")
+	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
+	rec := httptest.NewRecorder()
+	h.GetProjectWorkflow(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("X-Workflow-Source") != "db" {
+		t.Fatalf("source = %q", rec.Header().Get("X-Workflow-Source"))
+	}
+	var resp struct {
+		Nodes []workflowNode `json:"nodes"`
+		Edges []workflowEdge `json:"edges"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Nodes) != 1 || resp.Nodes[0].ID != "n1" || len(resp.Edges) != 1 {
+		t.Fatalf("nodes/edges = %+v/%+v", resp.Nodes, resp.Edges)
+	}
+	// a read failure falls back to meta
+	h.SetWorkflowRead(func(context.Context, string) (*DBWorkflowView, error) {
+		return nil, context.DeadlineExceeded
+	})
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/projects/p1/workflow", nil)
+	req.SetPathValue("id", "p1")
+	req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
+	h.GetProjectWorkflow(rec, req)
+	if rec.Code != http.StatusOK || rec.Header().Get("X-Workflow-Source") != "meta" {
+		t.Fatalf("fallback = %d %q", rec.Code, rec.Header().Get("X-Workflow-Source"))
+	}
+}
+
+// --- L1 rooms/workflow cutover (service-first, 404-fallback-legacy) ---
+
+const d1SvcRoomsRow = `{"project_id":"pm1","team_id":"alpha-team","rooms":[{"room_id":"!svc-room:matrix.local","kind":"project","title":"Service Row"}]}`
+
+func d1RoomsReq(id string) *http.Request {
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+id+"/rooms", nil)
+	req.SetPathValue("id", id)
+	return withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
+}
+
+func d1WfReq(id string) *http.Request {
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+id+"/workflow", nil)
+	req.SetPathValue("id", id)
+	return withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"})
+}
+
+// TestGetProjectRooms_CutoverServesServiceRow guards L1 state 1: a
+// service reader hit serves the service row verbatim with
+// X-Workflow-Source: service and never touches legacy storage.
+func TestGetProjectRooms_CutoverServesServiceRow(t *testing.T) {
+	store := seedProjectRoomsStore(t) // legacy data exists but must be ignored
+	svc := []byte(d1SvcRoomsRow)
+	r := &stubTaskForgeReader{rooms: svc}
+	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h.SetTaskForgeReader(r, "agentteams-service")
+
+	rec := httptest.NewRecorder()
+	h.GetProjectRooms(rec, d1RoomsReq("p1"))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	if rec.Body.String() != string(svc) {
+		t.Fatalf("body = %s, want the service row verbatim", rec.Body.String())
+	}
+	if got := rec.Header().Get("X-Workflow-Source"); got != "service" {
+		t.Fatalf("X-Workflow-Source = %q, want service", got)
+	}
+	if rec.Header().Get("ETag") == "" {
+		t.Fatal("service row must carry an ETag")
+	}
+	if r.roomsCalls != 1 || r.lastRoomsUID != "p1" {
+		t.Fatalf("reader calls=%d uid=%q, want 1/p1", r.roomsCalls, r.lastRoomsUID)
+	}
+}
+
+// TestGetProjectRooms_CutoverFallsBackOnNotFound guards L1 state 2: a
+// service ErrNotFound must produce the legacy response byte-identical to
+// the pre-change (no-reader) response, with no source header.
+func TestGetProjectRooms_CutoverFallsBackOnNotFound(t *testing.T) {
+	store := seedProjectRoomsStore(t)
+	r := &stubTaskForgeReader{roomsErr: taskforge.ErrNotFound}
+	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h.SetTaskForgeReader(r, "agentteams-service")
+
+	rec := httptest.NewRecorder()
+	h.GetProjectRooms(rec, d1RoomsReq("p1"))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("X-Workflow-Source"); got != "" {
+		t.Fatalf("legacy fallback must not set X-Workflow-Source, got %q", got)
+	}
+	if r.roomsCalls != 1 {
+		t.Fatalf("reader calls=%d, want 1 (service tried before legacy)", r.roomsCalls)
+	}
+
+	store2 := seedProjectRoomsStore(t)
+	h2 := newProjectTestHandler(t, store2, team("alpha-team"))
+	rec2 := httptest.NewRecorder()
+	h2.GetProjectRooms(rec2, d1RoomsReq("p1"))
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("reference status=%d, want 200", rec2.Code)
+	}
+	if rec.Body.String() != rec2.Body.String() {
+		t.Fatalf("fallback body %s != pre-change legacy body %s", rec.Body.String(), rec2.Body.String())
+	}
+}
+
+// TestGetProjectRooms_CutoverKeyAddressedHit guards L1 state 3: a key
+// reference (e.g. "f1s8-proj-1795323976") is passed raw to the service,
+// which resolves it; legacy addressing knows no keys, so a key absent from
+// OSS still yields 200 from the service row.
+func TestGetProjectRooms_CutoverKeyAddressedHit(t *testing.T) {
+	store := seedProjectRoomsStore(t) // no "pm1-key" project in OSS
+	svc := []byte(d1SvcRoomsRow)
+	r := &stubTaskForgeReader{rooms: svc}
+	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h.SetTaskForgeReader(r, "agentteams-service")
+
+	rec := httptest.NewRecorder()
+	h.GetProjectRooms(rec, d1RoomsReq("pm1-key"))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	if rec.Body.String() != string(svc) {
+		t.Fatalf("body = %s, want the service row", rec.Body.String())
+	}
+	if got := rec.Header().Get("X-Workflow-Source"); got != "service" {
+		t.Fatalf("X-Workflow-Source = %q, want service", got)
+	}
+	if r.lastRoomsUID != "pm1-key" {
+		t.Fatalf("reader received %q, want the raw key", r.lastRoomsUID)
+	}
+}
+
+// TestGetProjectRooms_CutoverNeitherServiceNorLegacy404 guards L1
+// state 4: a service 404 with nothing in legacy yields the legacy
+// 0-match 404 body unchanged.
+func TestGetProjectRooms_CutoverNeitherServiceNorLegacy404(t *testing.T) {
+	store := seedProjectRoomsStore(t)
+	r := &stubTaskForgeReader{roomsErr: taskforge.ErrNotFound}
+	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h.SetTaskForgeReader(r, "agentteams-service")
+
+	rec := httptest.NewRecorder()
+	h.GetProjectRooms(rec, d1RoomsReq("no-such-project"))
+
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status=%d, want 404; body=%s", rec.Code, rec.Body.String())
+	}
+	if rec.Body.String() != `{"message":"project not found"}`+"\n" {
+		t.Fatalf("body = %q, want the legacy 404 body", rec.Body.String())
+	}
+}
+
+const d1SvcEventsRow = `{"project_id":"p1","events":[{"ts":"2026-09-09T10:00:00Z","task_id":"t1","from":"planned","to":"prepared","action":"delegate_task","actor":"leader:default","seq":1}]}`
+
+// TestGetProjectEvents_CutoverServesServiceRow guards the L1 events
+// state 1: a service reader hit serves the service feed verbatim with
+// X-Workflow-Source: service and never touches the legacy ledger.
+func TestGetProjectEvents_CutoverServesServiceRow(t *testing.T) {
+	store := ossfake.NewMemory()
+	putEventsProject(t, store) // legacy events exist but must be ignored
+	svc := []byte(d1SvcEventsRow)
+	r := &stubTaskForgeReader{events: svc}
+	h := newProjectTestHandler(t, store)
+	h.SetTaskForgeReader(r, "agentteams-service")
+
+	rec := doGetProjectEvents(t, h, "/api/v1/projects/p1/events")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	if rec.Body.String() != string(svc) {
+		t.Fatalf("body = %s, want the service feed verbatim", rec.Body.String())
+	}
+	if got := rec.Header().Get("X-Workflow-Source"); got != "service" {
+		t.Fatalf("X-Workflow-Source = %q, want service", got)
+	}
+	if r.eventsCalls != 1 || r.lastEventsUID != "p1" {
+		t.Fatalf("reader calls=%d uid=%q, want 1/p1", r.eventsCalls, r.lastEventsUID)
+	}
+}
+
+// TestGetProjectEvents_CutoverFallsBackOnNotFound guards the L1
+// events state 2: a service ErrNotFound produces the legacy response
+// byte-identical to the pre-change (no-reader) response, with no
+// source header.
+func TestGetProjectEvents_CutoverFallsBackOnNotFound(t *testing.T) {
+	store := ossfake.NewMemory()
+	putEventsProject(t, store)
+	r := &stubTaskForgeReader{eventsErr: taskforge.ErrNotFound}
+	h := newProjectTestHandler(t, store)
+	h.SetTaskForgeReader(r, "agentteams-service")
+
+	rec := doGetProjectEvents(t, h, "/api/v1/projects/p1/events?limit=2")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("X-Workflow-Source"); got != "" {
+		t.Fatalf("legacy fallback must not set X-Workflow-Source, got %q", got)
+	}
+	if r.eventsCalls != 1 {
+		t.Fatalf("reader calls=%d, want 1 (service tried before legacy)", r.eventsCalls)
+	}
+
+	store2 := ossfake.NewMemory()
+	putEventsProject(t, store2)
+	h2 := newProjectTestHandler(t, store2)
+	rec2 := doGetProjectEvents(t, h2, "/api/v1/projects/p1/events?limit=2")
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("reference status=%d, want 200", rec2.Code)
+	}
+	if rec.Body.String() != rec2.Body.String() {
+		t.Fatalf("fallback body %s != pre-change legacy body %s", rec.Body.String(), rec2.Body.String())
+	}
+}
+
+// TestGetProjectEvents_CutoverControlActionFamilySkipsService guards
+// the family divergence: the control_action family is local-plane
+// semantics (no service-plane equivalent), so the cutover block must
+// never consult the reader for it.
+func TestGetProjectEvents_CutoverControlActionFamilySkipsService(t *testing.T) {
+	store := ossfake.NewMemory()
+	putEventsProject(t, store)
+	r := &stubTaskForgeReader{events: []byte(d1SvcEventsRow)}
+	h := newProjectTestHandler(t, store)
+	h.SetTaskForgeReader(r, "agentteams-service")
+
+	rec := doGetProjectEvents(t, h, "/api/v1/projects/p1/events?kind=control_action")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("X-Workflow-Source"); got != "" {
+		t.Fatalf("control_action family must stay legacy, X-Workflow-Source=%q", got)
+	}
+	if r.eventsCalls != 0 {
+		t.Fatalf("reader calls=%d, want 0 (control_action family is local-only)", r.eventsCalls)
+	}
+}
+
+const d1SvcWorkflowRow = `{"project_uid":"wf1","owner_team_id":"alpha-team","name":"Workflow Svc","status":"active","tasks":[{"task_id":"t1","title":"Task One","status":"planned"}]}`
+
+// TestGetProjectWorkflow_CutoverServesServiceRow guards the L1
+// workflow path: the service row is both the existence probe and the data
+// source; buildWorkflow renders the legacy projectMeta shape with
+// X-Workflow-Source: service even when legacy storage has nothing at all.
+func TestGetProjectWorkflow_CutoverServesServiceRow(t *testing.T) {
+	store := ossfake.NewMemory() // deliberately empty: service-only project
+	r := &stubTaskForgeReader{project: []byte(d1SvcWorkflowRow)}
+	h := newProjectTestHandler(t, store, team("alpha-team"))
+	h.SetTaskForgeReader(r, "agentteams-service")
+
+	rec := httptest.NewRecorder()
+	h.GetProjectWorkflow(rec, d1WfReq("wf1"))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("X-Workflow-Source"); got != "service" {
+		t.Fatalf("X-Workflow-Source = %q, want service", got)
+	}
+	var wf workflowResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &wf); err != nil {
+		t.Fatalf("decode: %v (body=%s)", err, rec.Body.String())
+	}
+	if wf.ProjectID != "wf1" || wf.TeamID != "alpha-team" || wf.Title != "Workflow Svc" {
+		t.Fatalf("identity = %+v", wf)
+	}
+	if len(wf.Nodes) != 1 || wf.Nodes[0].ID != "t1" {
+		t.Fatalf("nodes = %+v, want one node t1", wf.Nodes)
+	}
+	if r.projectCalls != 1 || r.lastUID != "wf1" {
+		t.Fatalf("reader calls=%d uid=%q, want 1/wf1", r.projectCalls, r.lastUID)
+	}
+}
+
+// TestGetProjectWorkflow_CutoverFallsBackOnNotFound guards the L1
+// workflow fallback: a service 404 must produce the legacy workflow
+// response byte-identical to the pre-change (no-reader) response.
+func TestGetProjectWorkflow_CutoverFallsBackOnNotFound(t *testing.T) {
+	legacy := map[string]any{
+		"project_id": "w1", "title": "Legacy Wf", "status": "active", "plan_type": "dag", "team_id": "alpha-team",
+		"tasks": []map[string]any{{"task_id": "t1", "title": "Legacy Task", "status": "planned"}},
+	}
+	store1 := ossfake.NewMemory()
+	putProject(store1, "teams/alpha-team/shared/projects/w1/meta.json", legacy)
+	r := &stubTaskForgeReader{projectErr: taskforge.ErrNotFound}
+	h := newProjectTestHandler(t, store1, team("alpha-team"))
+	h.SetTaskForgeReader(r, "agentteams-service")
+
+	rec := httptest.NewRecorder()
+	h.GetProjectWorkflow(rec, d1WfReq("w1"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+
+	store2 := ossfake.NewMemory()
+	putProject(store2, "teams/alpha-team/shared/projects/w1/meta.json", legacy)
+	h2 := newProjectTestHandler(t, store2, team("alpha-team"))
+	rec2 := httptest.NewRecorder()
+	h2.GetProjectWorkflow(rec2, d1WfReq("w1"))
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("reference status=%d, want 200", rec2.Code)
+	}
+	// projection_age_ms / is_stale are wall-clock dependent (the anchor
+	// samples the mirror mtime against now), so the byte comparison
+	// excludes them; everything else must be identical.
+	var a, b workflowResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &a); err != nil {
+		t.Fatalf("decode fallback: %v", err)
+	}
+	if err := json.Unmarshal(rec2.Body.Bytes(), &b); err != nil {
+		t.Fatalf("decode legacy: %v", err)
+	}
+	a.ProjectionAgeMs, a.IsStale = 0, false
+	b.ProjectionAgeMs, b.IsStale = 0, false
+	aj, _ := json.Marshal(&a)
+	bj, _ := json.Marshal(&b)
+	if string(aj) != string(bj) {
+		t.Fatalf("fallback body %s != pre-change legacy body %s (volatile fields excluded)", string(aj), string(bj))
+	}
+}
+
+// TestProjectReadCutover_FailsClosedOnServiceFailure guards the ACL
+// authority contract for every service-first project read: only a service 404
+// may fall through to legacy storage. A denial is hidden as 404 and a service
+// fault is 503, and neither may be answered from the legacy team-prefix read.
+func TestProjectReadCutover_FailsClosedOnServiceFailure(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want int
+	}{
+		{name: "forbidden", err: &taskforge.StatusError{StatusCode: http.StatusForbidden}, want: http.StatusNotFound},
+		{name: "server error", err: &taskforge.StatusError{StatusCode: http.StatusInternalServerError}, want: http.StatusServiceUnavailable},
+		{name: "transport", err: errors.New("dial tcp: connection refused"), want: http.StatusServiceUnavailable},
+	}
+	for _, tc := range cases {
+		t.Run("workflow/"+tc.name, func(t *testing.T) {
+			store := ossfake.NewMemory()
+			putProject(store, "teams/alpha-team/shared/projects/w1/meta.json", map[string]any{
+				"project_id": "w1", "title": "LEGACY WORKFLOW", "status": "active", "plan_type": "dag", "team_id": "alpha-team",
+			})
+			r := &stubTaskForgeReader{projectErr: tc.err}
+			h := newProjectTestHandler(t, store, team("alpha-team"))
+			h.SetTaskForgeReader(r, "agentteams-service")
+
+			rec := httptest.NewRecorder()
+			h.GetProjectWorkflow(rec, d1WfReq("w1"))
+			if rec.Code != tc.want {
+				t.Fatalf("status=%d, want %d; body=%s", rec.Code, tc.want, rec.Body.String())
+			}
+			if strings.Contains(rec.Body.String(), "LEGACY WORKFLOW") {
+				t.Fatalf("legacy workflow leaked after service failure: %s", rec.Body.String())
+			}
+			if r.projectCalls != 1 {
+				t.Fatalf("reader calls=%d, want 1", r.projectCalls)
+			}
+			if got := rec.Header().Get("X-Workflow-Source"); got != "" {
+				t.Fatalf("X-Workflow-Source = %q, want unset", got)
+			}
+		})
+		t.Run("rooms/"+tc.name, func(t *testing.T) {
+			store := seedProjectRoomsStore(t)
+			r := &stubTaskForgeReader{roomsErr: tc.err}
+			h := newProjectTestHandler(t, store, team("alpha-team"))
+			h.SetTaskForgeReader(r, "agentteams-service")
+
+			rec := httptest.NewRecorder()
+			h.GetProjectRooms(rec, d1RoomsReq("p1"))
+			if rec.Code != tc.want {
+				t.Fatalf("status=%d, want %d; body=%s", rec.Code, tc.want, rec.Body.String())
+			}
+			if strings.Contains(rec.Body.String(), "!proj:matrix.local") {
+				t.Fatalf("legacy rooms leaked after service failure: %s", rec.Body.String())
+			}
+			if r.roomsCalls != 1 {
+				t.Fatalf("reader calls=%d, want 1", r.roomsCalls)
+			}
+		})
+		t.Run("events/"+tc.name, func(t *testing.T) {
+			store := ossfake.NewMemory()
+			putEventsProject(t, store)
+			r := &stubTaskForgeReader{eventsErr: tc.err}
+			h := newProjectTestHandler(t, store)
+			h.SetTaskForgeReader(r, "agentteams-service")
+
+			rec := doGetProjectEvents(t, h, "/api/v1/projects/p1/events")
+			if rec.Code != tc.want {
+				t.Fatalf("status=%d, want %d; body=%s", rec.Code, tc.want, rec.Body.String())
+			}
+			if strings.Contains(rec.Body.String(), "delegate_task") {
+				t.Fatalf("legacy events leaked after service failure: %s", rec.Body.String())
+			}
+			if r.eventsCalls != 1 {
+				t.Fatalf("reader calls=%d, want 1", r.eventsCalls)
+			}
+		})
+	}
+}
+
+// TestProjectReadCutover_NonMemberDeniedIsHidden pins the anti-probing
+// contract: a non-member still gets 404 whether the service hides the project
+// (403 mapped to 404) or the service does not know it (404 falls back to the
+// legacy team check, which hides the cross-team project as 404).
+func TestProjectReadCutover_NonMemberDeniedIsHidden(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{name: "service forbidden", err: &taskforge.StatusError{StatusCode: http.StatusForbidden}},
+		{name: "service not found", err: taskforge.ErrNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := ossfake.NewMemory()
+			putProject(store, "teams/beta-team/shared/projects/p2/meta.json", map[string]any{
+				"project_id": "p2", "title": "Beta", "status": "active", "plan_type": "dag", "team_id": "beta-team",
+			})
+			r := &stubTaskForgeReader{projectErr: tc.err}
+			h := newProjectTestHandler(t, store, team("beta-team"))
+			h.SetTaskForgeReader(r, "agentteams-service")
+
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/p2/workflow", nil)
+			req.SetPathValue("id", "p2")
+			req = withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "l2-alpha", Team: "alpha-team"})
+			rec := httptest.NewRecorder()
+			h.GetProjectWorkflow(rec, req)
+
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("status=%d, want 404 (non-member must not learn the project exists); body=%s", rec.Code, rec.Body.String())
+			}
+			if strings.Contains(rec.Body.String(), "Beta") {
+				t.Fatalf("project data leaked to non-member: %s", rec.Body.String())
 			}
 		})
 	}

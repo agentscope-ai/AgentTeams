@@ -1,7 +1,8 @@
 // Package contracts embeds the upstream TeamHarness contract files
 // (plugins/teamharness/contracts) so the kernel can test its behavior against
-// the canonical data rather than prose. The copies are byte-identical to
-// upstream @ 3575b471e; see UPSTREAM-CONFORMANCE.md.
+// the canonical data rather than prose. The copies under data/ are full
+// mirrors of plugins/teamharness/contracts (JSON-identical; re-copy them
+// rather than hand-editing) and TestPluginContractParity fails on any drift.
 package contracts
 
 import (

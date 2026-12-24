@@ -680,6 +680,61 @@ def test_cancel_and_attention_and_review(stub: Any) -> None:
     assert _taskflow("review_task", {"taskId": "t1", "verdict": "pass"})["ok"]
 
 
+def test_attention_forwards_nmh_and_keeps_absent_options_absent(stub: Any) -> None:
+    # A self-contained NMH caller nests options / suggested / expires_at in
+    # the envelope. The adapter must forward nmh verbatim and must NOT send a
+    # top-level options: [] that the service would compare against the nested
+    # echo (and reject as a mismatch); the service's guard sees the nested
+    # options through nmh.
+    stub.task_by_id["t1"] = {"id": "t1", "project_uid": "p1", "title": "task", "status": "in_flight"}
+    out = _taskflow(
+        "request_attention",
+        {
+            "taskId": "t1",
+            "kind": "decision",
+            "question": "Which node next?",
+            "nmh": {
+                "kind": "nmh_question",
+                "node": "D3",
+                "index": 2,
+                "total": 5,
+                "options": [{"id": "pg", "label": "Postgres"}],
+                "suggested": "pg",
+                "expires_at": "2026-11-19T00:00:00Z",
+            },
+            "expiresAt": "2026-11-19T00:00:00Z",
+            "resolvedBy": "alice",
+        },
+    )
+    assert out and out["ok"]
+    call = next(
+        c for c in stub.calls
+        if c["method"] == "POST" and c["path"] == "/api/v1/tasks/t1/attention"
+    )
+    body = json.loads(call["body"])
+    assert body["nmh"]["node"] == "D3"
+    assert body["nmh"]["options"] == [{"id": "pg", "label": "Postgres"}]
+    assert "options" not in body
+    assert body["resolved_by"] == "alice"
+    # The top-level expiresAt alias is forwarded as the canonical deadline.
+    assert body["timeout_at"] == "2026-11-19T00:00:00Z"
+
+    # An explicit top-level options[] stays on the wire (the service compares
+    # it with any nested nmh.options echo).
+    out = _taskflow(
+        "request_attention",
+        {"taskId": "t1", "kind": "decision", "options": [{"id": "a", "label": "A"}]},
+    )
+    assert out and out["ok"]
+    calls = [
+        c for c in stub.calls
+        if c["method"] == "POST" and c["path"] == "/api/v1/tasks/t1/attention"
+    ]
+    body = json.loads(calls[-1]["body"])
+    assert body["options"] == [{"id": "a", "label": "A"}]
+    assert "nmh" not in body
+
+
 def test_ack_requires_worker_role(stub: Any) -> None:
     out = _taskflow("ack_task", {"taskId": "t1"}, role="leader")
     assert out is not None and out["ok"] is False

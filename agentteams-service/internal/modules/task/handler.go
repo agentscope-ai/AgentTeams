@@ -2007,6 +2007,11 @@ func attentionView(a *AttentionRecord) map[string]any {
 	if a.Suggested != "" {
 		v["suggested"] = a.Suggested
 	}
+	if len(a.NMH) > 0 {
+		// Optional NMH envelope (contracts/attention.json nmh): returned as
+		// stored on the record so the kernel path round-trips it.
+		v["nmh"] = json.RawMessage(a.NMH)
+	}
 	if !a.TimeoutAt.IsZero() {
 		v["timeout_at"] = a.TimeoutAt
 	}

@@ -31,6 +31,23 @@ from mcp.lifecycle.taskforge_client import (  # noqa: E402
 )
 
 
+@pytest.fixture(autouse=True)
+def _unpinned_harness_workspace(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep this file hermetic under a worker-like shell env.
+
+    These adapter tests exercise explicit ``workspaceDir`` / legacy
+    resolution. A controller-pinned harness root wins over a divergent
+    workspaceDir argument by design (covered by
+    ``test_harness_workspace_env.py``), so clear the pin here.
+    """
+    for key in (
+        "AGENTTEAMS_HARNESS_WORKSPACE_DIR",
+        "AGENT_WORKSPACE",
+        "TEAMHARNESS_WORKSPACE",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+
 class _Stub(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -1882,8 +1899,11 @@ def test_kernel_without_workspace_records_zero_baseline(
     # Kernel deployments that never resolve a workspace keep the legacy
     # behavior: version 0 is recorded and never enforced.
     for key in (
+        "AGENTTEAMS_HARNESS_WORKSPACE_DIR",
         "TEAMHARNESS_SHARED_DIR",
         "AGENTTEAMS_SHARED_DIR",
+        "AGENT_WORKSPACE",
+        "TEAMHARNESS_WORKSPACE",
         "QWENPAW_WORKING_DIR",
         "COPAW_WORKING_DIR",
     ):

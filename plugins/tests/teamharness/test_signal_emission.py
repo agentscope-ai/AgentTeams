@@ -981,7 +981,7 @@ def test_live_readers_skip_archive_payloads(server: Any, tmp_path: Path, monkeyp
         return original(path, *args, **kwargs)
     monkeypatch.setattr(Path, "read_text", read)
     server._projectflow(_arguments(workspace, "list_events", team=_team(server)))
-    server.review_context._review_signals(workspace, _team(server), "t1")
+    server.review_context._review_signals(workspace / "shared", _team(server), "t1")
     assert reads == []
 
 

@@ -14,7 +14,7 @@ from mcp.artifact.publish import _normalize_workspace_artifact_path, _path_is_un
 from mcp.common.config import _runtime_team_name
 from mcp.common.io import _read_json
 from mcp.common.payload import _payload, _safe_id
-from mcp.common.paths import _optional_workspace_dir, _task_state_path
+from mcp.common.paths import _optional_shared_root, _task_state_path
 from mcp.lifecycle.signal_events import _ARCHIVE_NAME_RE
 
 # Closed SIG-* event_type set, single-sourced at
@@ -43,17 +43,17 @@ _SIGNAL_REF_KEYS = (
 )
 
 
-def _review_signals(workspace_dir: Path, team: str, task_id: str) -> list[dict[str, Any]]:
+def _review_signals(shared_root: Path, team: str, task_id: str) -> list[dict[str, Any]]:
     """S2 signal refs for one task, read from the local events mirror.
 
-    Reads shared/events/{team}/*.json with the same pattern as
+    Reads <shared_root>/events/{team}/*.json with the same pattern as
     projectflow list_events. Only events that carry a closed SIG-*
     event type AND belong to this task are returned, so group history,
     non-signal events, and other tasks' events never enter the review
     context.
     """
     signals: list[dict[str, Any]] = []
-    events_dir = workspace_dir / "shared" / "events" / team
+    events_dir = shared_root / "events" / team
     if events_dir.is_dir():
         for path in sorted(events_dir.glob("*.json")):
             if _ARCHIVE_NAME_RE.match(path.name):
@@ -130,7 +130,7 @@ def build_review_context(arguments: dict[str, Any]) -> dict[str, Any]:
         or _runtime_team_name()
         or ""
     ).strip() or "global"
-    workspace_dir = _optional_workspace_dir(arguments)
+    shared_root = _optional_shared_root(arguments)
     base: dict[str, Any] = {
         "ok": True,
         "tool": "build_review_context",
@@ -139,8 +139,8 @@ def build_review_context(arguments: dict[str, Any]) -> dict[str, Any]:
         "signals": [],
         "artifacts": [],
     }
-    if workspace_dir is None:
+    if shared_root is None:
         return base
-    base["signals"] = _review_signals(workspace_dir, team, task_id)
+    base["signals"] = _review_signals(shared_root, team, task_id)
     base["artifacts"] = _review_artifacts(arguments, task_id)
     return base

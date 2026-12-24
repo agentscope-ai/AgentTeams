@@ -111,7 +111,15 @@ def _prepare(
 ) -> _SendCapture | None:
     capture: _SendCapture | None = None
     monkeypatch.setenv("AGENTTEAMS_SHARED_STORAGE_PREFIX", "teams/test/shared")
-    for key in ("TEAMHARNESS_SHARED_DIR", "AGENTTEAMS_SHARED_DIR", "QWENPAW_WORKING_DIR", "COPAW_WORKING_DIR"):
+    for key in (
+        "AGENTTEAMS_HARNESS_WORKSPACE_DIR",
+        "AGENT_WORKSPACE",
+        "TEAMHARNESS_WORKSPACE",
+        "TEAMHARNESS_SHARED_DIR",
+        "AGENTTEAMS_SHARED_DIR",
+        "QWENPAW_WORKING_DIR",
+        "COPAW_WORKING_DIR",
+    ):
         monkeypatch.delenv(key, raising=False)
     if with_workspace:
         monkeypatch.setenv("AGENTTEAMS_MATRIX_URL", "http://matrix.local")

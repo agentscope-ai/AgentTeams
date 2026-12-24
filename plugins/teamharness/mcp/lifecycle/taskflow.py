@@ -27,7 +27,7 @@ from mcp.common.errors import (
 from mcp.common.identity import _canonical_account, _canonical_assignee
 from mcp.common.io import _atomic_write_text, _read_json, _safe_read_bytes, _utc_timestamp
 from mcp.common.payload import _first_text, _payload, _safe_id
-from mcp.common.paths import _project_state_path, _task_dir, _task_state_path, _task_result_path, _workspace_dir
+from mcp.common.paths import _governance_root, _project_state_path, _task_dir, _task_state_path, _task_result_path
 from mcp.artifact import sync as artifact_sync
 from mcp.artifact.publish import (
     _attachment_parent_event_id,
@@ -43,7 +43,7 @@ from mcp.artifact.sync import (
 from mcp.project.state import _loop_pause_state
 from mcp.room.matrix import _assignee_matrix_id, _matrix_user_id, _team_human_matrix_ids, _team_leader_matrix_id
 from mcp.room.notify import _send_attention_notification, _task_completion_notification
-from .policy_effects import policy_fingerprint
+from .policy_effects import policy_fingerprint, policy_warning_marker
 from .review import (
     ProtocolGuardError,
     _account_of,
@@ -233,7 +233,7 @@ def _revalidate_dispatch_mandate(
         recorded = 0
     if recorded <= 0:
         return
-    current = policy_fingerprint(_workspace_dir(arguments))
+    current = policy_fingerprint(_governance_root(arguments))
     if current != recorded:
         raise ValueError(
             f"policy_changed: the governance policy moved since dispatch "
@@ -247,7 +247,7 @@ def _revalidate_dispatch_mandate(
 def _current_policy_version(arguments: dict[str, Any]) -> int | None:
     """Workspace governance fingerprint, or None when no workspace resolves."""
     try:
-        return policy_fingerprint(_workspace_dir(arguments))
+        return policy_fingerprint(_governance_root(arguments))
     except (OSError, ValueError):
         return None
 
@@ -257,11 +257,17 @@ def _build_dispatch_mandate(
 ) -> dict[str, Any]:
     """TH-21 mandate quadruple anchored to the current workspace policy.
 
-    No resolvable workspace keeps the established version-0 baseline.
+    No resolvable workspace keeps the established version-0 baseline; a
+    pinned harness workspace with no governance files at its governance root
+    also records a ``policy_warning`` audit marker (fail-open kept).
     """
-    current = _current_policy_version(arguments)
-    return {
-        "policy_version": current if current is not None else 0,
+    try:
+        policy_root = _governance_root(arguments)
+    except (OSError, ValueError):
+        policy_root = None
+    version = policy_fingerprint(policy_root) if policy_root is not None else 0
+    mandate = {
+        "policy_version": version,
         "basis": "taskflow.delegate_task",
         "actor": _transition_actor(arguments),
         "scope": {
@@ -270,6 +276,10 @@ def _build_dispatch_mandate(
             "assigned_to": assigned_to or "",
         },
     }
+    warning = policy_warning_marker(policy_root, version)
+    if warning:
+        mandate["policy_warning"] = warning
+    return mandate
 
 
 def _dispatch_reanchor_needed(arguments: dict[str, Any], task: dict[str, Any]) -> bool:
@@ -2862,4 +2872,3 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "tool": "taskflow", "action": action, "error": str(exc)}
 
     return {"ok": False, "tool": "taskflow", "action": action, "error": f"unsupported action: {action}"}
-

@@ -15,7 +15,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from mcp.common.paths import _default_global_shared_prefix, _default_shared_prefix, _optional_workspace_dir, _with_storage_root
+from mcp.common.paths import _default_global_shared_prefix, _default_shared_prefix, _optional_shared_root, _with_storage_root
 from mcp.room.matrix import _matrix_user_id
 from mcp.transport.coordination import deliver_event
 from mcp.common import refs
@@ -565,8 +565,8 @@ def message(arguments: dict[str, Any], deps: MessageToolDeps, *,
     if _message_type(arguments) not in SELF_TRIGGER_MESSAGE_TYPES:
         lines = message_text.splitlines()
         if len(lines) > 5:
-            workspace_dir = _optional_workspace_dir(arguments)
-            if workspace_dir is not None:
+            shared_root = _optional_shared_root(arguments)
+            if shared_root is not None:
                 digest = hashlib.sha256(f"{target_id}\0{message_text}".encode("utf-8")).hexdigest()[:16]
                 storage = arguments.get("storage") if isinstance(arguments.get("storage"), dict) else {}
                 shared_prefix = str(storage.get("sharedPrefix") or _default_shared_prefix()).strip("/")
@@ -575,7 +575,7 @@ def message(arguments: dict[str, Any], deps: MessageToolDeps, *,
                 except (OSError, ValueError, KeyError) as exc:
                     return {"ok": False, "tool": "message", "error": f"report task unavailable: {exc}"}
                 report_relpath = f"{report_directory}/{digest}/report.md"
-                report_path = workspace_dir / report_relpath
+                report_path = shared_root / report_relpath.removeprefix("shared/")
                 global_prefix = str(storage.get("globalSharedPrefix") or _default_global_shared_prefix()).strip("/")
                 # A Manager's shared tree is global; a Team receiver's shared
                 # tree is not. Use the existing read-only global namespace.
@@ -686,7 +686,10 @@ def message(arguments: dict[str, Any], deps: MessageToolDeps, *,
     if trigger is not None:
         base["trigger"] = trigger
     if report_path is not None:
-        base["fullReportPath"] = str(report_path.relative_to(workspace_dir).as_posix())
+        # The pointer is shared-prefix-relative ("shared/reports/..."), which
+        # filesync resolves through the runtime shared root (a team-scoped
+        # shared tree for team members, the global tree for a Manager).
+        base["fullReportPath"] = report_relpath
         base["reportDelivery"] = {"status": "planned", "readerPath": "room_attachment" if attach_report else read_path}
     if arguments.get("dryRun"):
         base["dryRun"] = True

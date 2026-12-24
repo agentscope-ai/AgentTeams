@@ -201,6 +201,51 @@ def test_invalid_input_fails_before_process_execution(monkeypatch,arguments):
     assert tool.run(arguments)["ok"] is False
 
 
+@pytest.mark.parametrize("failure", ["legacy", "lost", "timeout", "success"])
+def test_optional_intermediate_is_isolated_and_never_retried(monkeypatch, tmp_path, failure):
+    tool = load(monkeypatch)
+    monkeypatch.syspath_prepend(str(SOURCE.parent))
+    import task_canonical
+    monkeypatch.setenv("TEAMHARNESS_SHARED_DIR", str(tmp_path))
+    monkeypatch.setenv("AGENTTEAMS_CONTROLLER_URL", "http://controller.test")
+    monkeypatch.setattr(task_canonical, "_file_limit", lambda timeout: 1000)
+    draft = tmp_path / "tasks/a/workspace/draft"
+    draft.parent.mkdir(parents=True)
+    draft.write_text("draft")
+    args = dict(action="files_put", taskId="a", source="draft", name="draft", kind="intermediate", optional=True)
+    assert "--optional" not in tool.command(args)[0]
+    with pytest.raises(ValueError):
+        tool.command(dict(args, kind="output"))
+    calls, uploads = [], []
+
+    def rpc(payload):
+        assert payload["optionalIntermediate"] is True
+        calls.append(payload["mode"])
+        if failure == "legacy" or (failure == "lost" and payload["mode"] == "finish"):
+            raise OSError("no acknowledgement")
+        if payload["mode"] == "begin":
+            return {"mode": "execute", "operationId": "a"}
+        return {"mode": "verified" if payload["mode"] == "finish" else "unknown"}
+
+    def upload(argv, **kwargs):
+        uploads.append(argv)
+        assert kwargs["timeout"] == 10
+        if failure == "timeout":
+            raise tool.subprocess.TimeoutExpired(argv, kwargs["timeout"])
+        return SimpleNamespace(returncode=0, stdout='{"version":"v","artifactId":"a"}')
+
+    monkeypatch.setattr(task_canonical, "request", rpc)
+    monkeypatch.setattr(tool.subprocess, "run", upload)
+    result = tool.run(args)
+    assert len(uploads) == (0 if failure == "legacy" else 1)
+    assert calls.count("begin") == 1
+    if failure == "success":
+        assert result == {"version": "v", "artifactId": "a"}
+    else:
+        assert result["retryable"] is False and result["optional"] is True
+        assert result["ok"] is False and "Continue" in result["message"]
+
+
 def test_file_publication_resolves_only_prepared_outputs(monkeypatch,tmp_path):
     tool=load(monkeypatch);monkeypatch.setenv("TEAMHARNESS_SHARED_DIR",str(tmp_path))
     outputs=tmp_path/"tasks/a/workspace";outputs.mkdir(parents=True)

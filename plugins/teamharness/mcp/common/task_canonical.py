@@ -34,7 +34,7 @@ def request(payload):
         headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json',
                  'X-AgentTeams-Process-ID': os.getenv('AGENTTEAMS_PROCESS_ID', '')})
     try:
-        with urllib.request.urlopen(req, timeout=15) as response:
+        with urllib.request.urlopen(req, timeout=2 if payload.get('optionalIntermediate') else 15) as response:
             result = json.load(response)
     except urllib.error.HTTPError as error:
         # Only this Controller's explicit pre-ledger rejection is correctable.
@@ -109,12 +109,12 @@ def confirmed(arguments, result):
     return arguments['action'] == 'files_put' and bool(result.get('artifactId')) and bool(result.get('version'))
 
 
-def _file_limit():
+def _file_limit(timeout=10):
     """Only a missing endpoint identifies a legacy Controller."""
     url = os.environ['AGENTTEAMS_CONTROLLER_URL'].rstrip('/') + '/api/v1/files/policy'
     req = urllib.request.Request(url, headers={'Authorization': 'Bearer ' + _token()})
     try:
-        with urllib.request.urlopen(req, timeout=10) as response:
+        with urllib.request.urlopen(req, timeout=timeout) as response:
             policy = json.load(response)
     except urllib.error.HTTPError as error:
         if error.code == 404:
@@ -126,12 +126,17 @@ def _file_limit():
     return limit
 
 
+def _optional_intermediate(arguments):
+    return (arguments.get('action') == 'files_put' and arguments.get('kind') == 'intermediate'
+            and arguments.get('optional') is True)
+
+
 def fingerprints(arguments):
     names = arguments.get('files', []) if arguments.get('action') == 'submit' else [arguments['source']] if arguments.get('action') == 'files_put' else []
     if not names:
         return {}
     root = Path(os.environ.get('TEAMHARNESS_SHARED_DIR') or os.environ['AGENTTEAMS_SHARED_DIR']).resolve() / 'tasks' / arguments['taskId'] / 'workspace'
-    limit = _file_limit()
+    limit = _file_limit(timeout=2) if _optional_intermediate(arguments) else _file_limit()
     label = f'{limit >> 20} MiB' if limit % (1 << 20) == 0 else f'{limit} bytes'
     found = {}
     for name in names:
@@ -167,6 +172,8 @@ def run(arguments, call, *, validate=None, rpc=None):
         return {'ok': False, 'effect': 'none', 'error': 'invalid_task_arguments', 'message': f'{error}. No change was made. Correct the arguments and retry the same operation.'}
     rpc = rpc or request
     payload = {'arguments': arguments, 'contentFingerprints': content}
+    if _optional_intermediate(arguments):
+        payload['optionalIntermediate'] = True
     try:
         admission = rpc(dict(payload, mode='begin'))
     except (OSError, ValueError) as error:

@@ -3292,30 +3292,6 @@ func exactPauseSources(meta []byte) (sources []string, hasAlias bool) {
 	return sources, hasAlias
 }
 
-// exactProjectStatus returns the exact-key top-level “status“ and whether
-// the key is present at all. A case-variant alias is reported separately:
-// the handler treats an alias-only status as "no status", the same way the
-// task runtime does (it reads the exact lowercase key).
-func exactProjectStatus(meta []byte) (status string, present bool, hasAlias bool) {
-	if len(meta) == 0 {
-		return "", false, false
-	}
-	var top map[string]json.RawMessage
-	if err := json.Unmarshal(meta, &top); err != nil {
-		return "", false, false
-	}
-	for key, raw := range top {
-		switch {
-		case key == "status":
-			present = true
-			_ = json.Unmarshal(raw, &status)
-		case strings.EqualFold(key, "status"):
-			hasAlias = true
-		}
-	}
-	return status, present, hasAlias
-}
-
 // canonicalProjectStatuses are the exact project-status values the rest of
 // the system reads: the Controller's own PauseProject / ResumeProject /
 // ReplanProject compare with ==, and the TeamHarness gate treats exactly
@@ -3519,7 +3495,7 @@ func (h *ProjectHandler) PutProjectMeta(w http.ResponseWriter, r *http.Request) 
 	caller := authpkg.CallerFromContext(r.Context())
 	isAdmin := caller != nil && caller.Role == authpkg.RoleAdmin
 	bodySources, bodySourcesAlias := exactPauseSources(body)
-	bodyStatus, bodyStatusPresent, bodyStatusAlias := exactProjectStatus(body)
+	bodyStatus, bodyStatusPresent, bodyStatusAlias := exactStatus(body)
 	if bodySourcesAlias {
 		writeError(w, http.StatusBadRequest,
 			"ambiguous case alias for loop."+pauseSourcesField+
@@ -3550,7 +3526,7 @@ func (h *ProjectHandler) PutProjectMeta(w http.ResponseWriter, r *http.Request) 
 		current, readErr := h.oss.GetObject(r.Context(), pwc.key)
 		switch {
 		case readErr == nil:
-			currentStatus, currentStatusPresent, _ := exactProjectStatus(current)
+			currentStatus, currentStatusPresent, _ := exactStatus(current)
 			currentSources, _ := exactPauseSources(current)
 			if !statusCanonical {
 				if !(currentStatusPresent && bodyStatus == currentStatus) {

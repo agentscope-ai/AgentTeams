@@ -79,10 +79,12 @@ var taskCancellationFields = []string{
 	"replacement_task_id",
 }
 
-// exactTaskStatus returns the exact-key top-level "status" of a task meta and
-// whether the key is present at all (raw value: the endpoint stores bytes
-// verbatim, so validation must not normalize).
-func exactTaskStatus(meta []byte) (status string, present bool, hasAlias bool) {
+// exactStatus returns the exact-key top-level "status" of a project or task
+// meta and whether the key is present at all (raw value: the endpoints store
+// bytes verbatim, so validation must not normalize). A case-variant alias is
+// reported separately: the handlers treat an alias-only status as "no status",
+// the same way the task runtime does (it reads the exact lowercase key).
+func exactStatus(meta []byte) (status string, present bool, hasAlias bool) {
 	if len(meta) == 0 {
 		return "", false, false
 	}
@@ -380,7 +382,7 @@ func (h *ProjectHandler) PutTaskMeta(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	bodyStatus, bodyStatusPresent, statusAlias := exactTaskStatus(body)
+	bodyStatus, bodyStatusPresent, statusAlias := exactStatus(body)
 	if statusAlias {
 		writeError(w, http.StatusBadRequest,
 			`ambiguous case alias for "status": the runtimes persist and read the exact lowercase key`)
@@ -400,7 +402,7 @@ func (h *ProjectHandler) PutTaskMeta(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "read task meta: "+readErr.Error())
 		return
 	}
-	currentStatus, currentStatusPresent, _ := exactTaskStatus(current)
+	currentStatus, currentStatusPresent, _ := exactStatus(current)
 	if !validateTaskCancellationCommit(w, current, body) || !validateTaskPlanCommit(w, current, body) || !validateTaskReviewCommit(w, current, body) || !validateTaskNotificationsCommit(w, current, body) || !validateTaskSubmissionCommit(w, current, body) || !validateTaskCompletionCommit(w, current, body) || !validateTaskOriginCommit(w, current, body) {
 		return
 	}
@@ -590,7 +592,7 @@ func (h *ProjectHandler) putTaskMetaCreateIfAbsent(
 		}
 	}
 
-	bodyStatus, bodyStatusPresent, statusAlias := exactTaskStatus(body)
+	bodyStatus, bodyStatusPresent, statusAlias := exactStatus(body)
 	if statusAlias {
 		writeError(w, http.StatusBadRequest,
 			`ambiguous case alias for "status": the runtimes persist and read the exact lowercase key`)

@@ -467,13 +467,18 @@ func (h *ProjectHandler) taskExecutionAdmissionFailure(ctx context.Context, key 
 		if err != nil || json.Unmarshal(body, &project) != nil {
 			return 503, "project membership unavailable"
 		}
-		// Service project rows carry project_uid; legacy documents carry
-		// project_id. Accept either identity so both backends agree.
-		projectIdentity := coordinationString(project, "project_id")
-		if projectIdentity == "" {
-			projectIdentity = coordinationString(project, "project_uid")
+		// Service project views carry project_uid (canonical) + project_key;
+		// legacy documents carry project_id. The read above was addressed by
+		// the task's project_id and the service resolved it (uid, key, or
+		// alias), so a service view returned for that ref belongs to the same
+		// project even when an alias does not string-equal project_uid. A
+		// legacy document must still match by project_id/project_key — never
+		// compare across namespaces.
+		matched := projectDocMatchesRef(project, projectID)
+		if !matched && projectDocIsServiceView(project) {
+			matched = true
 		}
-		if projectIdentity != projectID || coordinationString(project, "status") != "active" {
+		if !matched || coordinationString(project, "status") != "active" {
 			return 409, "project membership is not active"
 		}
 	}

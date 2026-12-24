@@ -4360,14 +4360,18 @@ func TestCreateProject_NoSnapshot(t *testing.T) {
 }
 
 func TestTeamHarnessSafeProjectID_Contract(t *testing.T) {
-	// Contract with TeamHarness _safe_id: [A-Za-z0-9][A-Za-z0-9._-]*.
-	// An RFC3339 timestamp (with ':') would be rejected upstream.
+	// Contract with TeamHarness _safe_id: [A-Za-z0-9][A-Za-z0-9._-]* and with
+	// the service/MFGraph 26-character Crockford ULID project identity. An
+	// RFC3339 timestamp (with ':') would be rejected upstream.
 	re := regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 	seen := map[string]bool{}
 	for i := 0; i < 100; i++ {
 		id := teamHarnessSafeProjectID()
 		if !re.MatchString(id) {
 			t.Fatalf("generated id %q does not match TeamHarness _safe_id contract", id)
+		}
+		if !isProjectULID(id) {
+			t.Fatalf("generated id %q is not a 26-char Crockford ULID", id)
 		}
 		if seen[id] {
 			t.Fatalf("generated id %q collided", id)

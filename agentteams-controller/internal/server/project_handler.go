@@ -4633,13 +4633,14 @@ func (h *ProjectHandler) interventionNotify(ctx context.Context, meta *projectMe
 	}
 }
 
-// teamHarnessSafeProjectID generates a default project id accepted by
-// TeamHarness _safe_id ([A-Za-z0-9][A-Za-z0-9._-]*). A UUID guarantees
-// uniqueness (crypto/rand), unlike a clock-based suffix whose resolution can
-// repeat across consecutive calls. RFC3339 timestamps contain ':' and are
-// rejected upstream, so the default cannot use utcTimestamp.
+// teamHarnessSafeProjectID generates the default project id. New projects use
+// the platform-wide 26-character Crockford ULID (the same identity the service
+// mints for work.projects.project_uid), which is also accepted by TeamHarness
+// _safe_id ([A-Za-z0-9][A-Za-z0-9._-]*) and by isPlainToken. The 80 random
+// bits keep consecutive calls distinct (an RFC3339 timestamp would contain
+// ':' and be rejected upstream).
 func teamHarnessSafeProjectID() string {
-	return "proj-" + uuid.NewString()
+	return newProjectULID()
 }
 
 // contentETag returns the MD5 hex digest of data — the ETag MinIO assigns

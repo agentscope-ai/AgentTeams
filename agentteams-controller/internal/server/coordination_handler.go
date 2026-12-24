@@ -102,6 +102,21 @@ func NewCoordinationHandler(deps ServerDeps) *CoordinationHandler {
 	return h
 }
 
+// resolveProjectRef resolves a project reference (uid, legacy key, or alias)
+// to the canonical project_uid through the service project read when one is
+// wired. It returns ref unchanged when the reader is unavailable or the ref
+// is unknown, so legacy object-store documents keep their key addressing.
+func (h *CoordinationHandler) resolveProjectRef(ctx context.Context, ref string) string {
+	ref = strings.TrimSpace(ref)
+	if ref == "" || h.taskNotifications == nil {
+		return ref
+	}
+	if uid, ok := h.taskNotifications.resolveProjectUID(ctx, ref); ok {
+		return uid
+	}
+	return ref
+}
+
 func (h *CoordinationHandler) read(ctx context.Context, key string) (map[string]any, error) {
 	b, err := h.deps.OSS.GetObject(ctx, key)
 	if err != nil {
@@ -424,17 +439,38 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 		if !coordinationStorageTeamSafe(e.StorageTeam) {
 			return reject()
 		}
-project, err := h.readPlanDocument(ctx, e)
+		project, err := h.readPlanDocument(ctx, e)
 		if err != nil {
 			return e, err
 		}
-		identityMatches := coordinationString(project, "project_id") == e.ProjectID
+		// The protocol document carries project_id; on the R1 backend that is
+		// the row's canonical project_uid, while the event may still address
+		// the project by its legacy key. Resolve before comparing so key!=uid
+		// projects are not rejected as a namespace mismatch.
+		ref := e.ProjectID
+		identityMatches := projectDocMatchesRef(project, ref)
+		if !identityMatches && projectDocIsServiceView(project) {
+			identityMatches = true
+		}
+		if !identityMatches && ref != "" {
+			if resolved := h.resolveProjectRef(ctx, ref); resolved != ref {
+				ref = resolved
+				identityMatches = projectDocMatchesRef(project, ref) || projectDocIsServiceView(project)
+			}
+		}
 		if e.MainTaskID != "" {
 			identityMatches = coordinationString(project, "task_id") == e.MainTaskID && coordinationString(project, "task_kind") == "main"
-			if e.ProjectID != "" && coordinationString(project, "project_id") != e.ProjectID {
+			if e.ProjectID != "" && !projectDocMatchesRef(project, ref) && !projectDocIsServiceView(project) {
 				return reject()
 			}
-			e.ProjectID = coordinationString(project, "project_id")
+			// The R1 read-back fills project_id with the canonical project_uid;
+			// prefer it (then project_uid) so downstream closure compares one
+			// namespace.
+			if canonical := coordinationString(project, "project_id"); canonical != "" {
+				e.ProjectID = canonical
+			} else if canonical := coordinationString(project, "project_uid"); canonical != "" {
+				e.ProjectID = canonical
+			}
 		}
 		if !identityMatches || (coordinationString(project, "team_id") != tm.Name && coordinationString(project, "team_id") != e.StorageTeam) {
 			return reject()

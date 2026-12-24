@@ -105,8 +105,8 @@ func TestCreateProjectRejectsNonULIDUID(t *testing.T) {
 	}
 	defer db.Close()
 	// The only query the rejected create may run is the alias probe.
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT project_uid FROM project_aliases WHERE alias_key = ?")).
-		WithArgs("proj-legacy-1").
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT project_uid FROM project_aliases WHERE alias_key = ? AND owner_scope = ? AND owner_team_key = ? LIMIT 2")).
+		WithArgs("proj-legacy-1", "global", "").
 		WillReturnRows(sqlmock.NewRows([]string{"project_uid"}))
 	s := NewStore(db)
 	_, err = s.CreateProject(context.Background(), newTestProject("proj-legacy-1", "key-legacy"), Actor{Type: "system", ID: "svc"})
@@ -167,8 +167,8 @@ func TestCreateProjectAcceptsUIDKnownAsAlias(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT project_uid FROM project_aliases WHERE alias_key = ?")).
-		WithArgs("legacy-key-1").
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT project_uid FROM project_aliases WHERE alias_key = ? AND owner_scope = ? AND owner_team_key = ? LIMIT 2")).
+		WithArgs("legacy-key-1", "global", "").
 		WillReturnRows(sqlmock.NewRows([]string{"project_uid"}).AddRow(testProjectULID))
 	expectCreateProjectTx(mock)
 	s := NewStore(db)
@@ -191,16 +191,22 @@ func TestResolveProjectUIDAlias(t *testing.T) {
 	}
 	defer db.Close()
 	s := NewStore(db)
+	scope := ProjectRefScope{Unrestricted: true}
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT project_uid FROM projects WHERE project_uid = ?")).
 		WithArgs("old-project-key").
 		WillReturnRows(sqlmock.NewRows([]string{"project_uid"}))
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT project_uid FROM projects WHERE project_key = ? LIMIT 1")).
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT project_uid FROM projects WHERE project_key = ? LIMIT 2")).
 		WithArgs("old-project-key").
 		WillReturnRows(sqlmock.NewRows([]string{"project_uid"}))
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT project_uid FROM project_aliases WHERE alias_key = ?")).
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT project_uid FROM project_aliases WHERE alias_key = ? LIMIT 2")).
 		WithArgs("old-project-key").
 		WillReturnRows(sqlmock.NewRows([]string{"project_uid"}).AddRow(testProjectULID))
-	uid, err := s.ResolveProjectUID(context.Background(), "old-project-key")
+	// The alias target's owner-scope namespace is validated (unrestricted
+	// callers accept any namespace).
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT owner_scope, COALESCE(owner_team_id, '') FROM projects WHERE project_uid = ?")).
+		WithArgs(testProjectULID).
+		WillReturnRows(sqlmock.NewRows([]string{"owner_scope", "owner_team_id"}).AddRow("team", "team-1"))
+	uid, err := s.ResolveProjectUID(context.Background(), "old-project-key", scope)
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
@@ -222,7 +228,7 @@ func TestResolveProjectUIDExactUIDHasSingleLookup(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT project_uid FROM projects WHERE project_uid = ?")).
 		WithArgs(testProjectULID).
 		WillReturnRows(sqlmock.NewRows([]string{"project_uid"}).AddRow(testProjectULID))
-	uid, err := s.ResolveProjectUID(context.Background(), testProjectULID)
+	uid, err := s.ResolveProjectUID(context.Background(), testProjectULID, ProjectRefScope{})
 	if err != nil || uid != testProjectULID {
 		t.Fatalf("resolve = %q, %v; want %q, nil", uid, err, testProjectULID)
 	}
@@ -254,7 +260,7 @@ func TestGetProjectByRefResolvesLegacyAlias(t *testing.T) {
 		WithArgs(testProjectULID).
 		WillReturnRows(sqlmock.NewRows(projectRowCols).
 			AddRow(testProjectULID, "new-key", "team", "team-1", "N", "active", "human", "alice", []byte{}, int64(1), now, now, []byte("{}"), ""))
-	p, err := s.GetProjectByRef(context.Background(), "old-key")
+	p, err := s.GetProjectByRef(context.Background(), "old-key", ProjectRefScope{Unrestricted: true})
 	if err != nil {
 		t.Fatalf("get by ref: %v", err)
 	}
@@ -292,7 +298,7 @@ func TestCreateTaskResolvesProjectKey(t *testing.T) {
 	workMock.ExpectQuery(regexp.QuoteMeta("SELECT project_uid FROM projects WHERE project_uid = ?")).
 		WithArgs("p-key").
 		WillReturnRows(sqlmock.NewRows([]string{"project_uid"}))
-	workMock.ExpectQuery(regexp.QuoteMeta("SELECT project_uid FROM projects WHERE project_key = ? LIMIT 1")).
+	workMock.ExpectQuery(regexp.QuoteMeta("SELECT project_uid FROM projects WHERE project_key = ? LIMIT 2")).
 		WithArgs("p-key").
 		WillReturnRows(sqlmock.NewRows([]string{"project_uid"}).AddRow(testProjectULID))
 	// 3) canonical row load

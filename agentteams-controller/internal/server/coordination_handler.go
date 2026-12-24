@@ -105,16 +105,22 @@ func NewCoordinationHandler(deps ServerDeps) *CoordinationHandler {
 // resolveProjectRef resolves a project reference (uid, legacy key, or alias)
 // to the canonical project_uid through the service project read when one is
 // wired. It returns ref unchanged when the reader is unavailable or the ref
-// is unknown, so legacy object-store documents keep their key addressing.
-func (h *CoordinationHandler) resolveProjectRef(ctx context.Context, ref string) string {
+// is unknown, so legacy object-store documents keep their key addressing. A
+// reference that matches more than one addressable project returns
+// ErrProjectRefAmbiguous so admission answers 409 instead of guessing.
+func (h *CoordinationHandler) resolveProjectRef(ctx context.Context, ref string) (string, error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" || h.taskNotifications == nil {
-		return ref
+		return ref, nil
 	}
-	if uid, ok := h.taskNotifications.resolveProjectUID(ctx, ref); ok {
-		return uid
+	uid, err := h.taskNotifications.resolveProjectUID(ctx, ref)
+	if err != nil {
+		return "", err
 	}
-	return ref
+	if uid != "" {
+		return uid, nil
+	}
+	return ref, nil
 }
 
 func (h *CoordinationHandler) read(ctx context.Context, key string) (map[string]any, error) {
@@ -453,7 +459,11 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 			identityMatches = true
 		}
 		if !identityMatches && ref != "" {
-			if resolved := h.resolveProjectRef(ctx, ref); resolved != ref {
+			resolved, rerr := h.resolveProjectRef(ctx, ref)
+			if rerr != nil {
+				return e, rerr
+			}
+			if resolved != ref {
 				ref = resolved
 				identityMatches = projectDocMatchesRef(project, ref) || projectDocIsServiceView(project)
 			}

@@ -205,7 +205,7 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 },
                 "projectId": {
                     "type": "string",
-                    "description": "Safe project id. Project task rooms are named from the human title plus a short project id (localized) and reused only by this id.",
+                    "description": "Project reference: the readable project key on create (shared/projects/{projectId}), or the service-minted project_uid. Project task rooms are named from the human title plus a short project id (localized) and reused only by this id; after project create room.meta stores projectId=project_uid and projectKey=the readable key.",
                 },
                 "name": {
                     "type": "string",
@@ -461,7 +461,7 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 },
                 "projectId": {
                     "type": "string",
-                    "description": "Safe project id used under shared/projects/{projectId}.",
+                    "description": "Readable project key (shared/projects/{projectId}) used on create; the service mints the canonical project_uid (26-char Crockford ULID). project uid/key/alias references are resolved server-side before use.",
                 },
                 "payload": {
                     "type": "object",
@@ -601,7 +601,7 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 },
                 "projectId": {
                     "type": "string",
-                    "description": "Safe project id associated with a delegated task.",
+                    "description": "Project reference for the delegated task: project_uid or owner-scoped project key. The service resolves it within the caller's scope (ambiguous key/alias in two addressable scopes -> 409) and the task joins the canonical project_uid.",
                 },
                 "taskId": {
                     "type": "string",
@@ -780,5 +780,4 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
         },
     },
 }
-
 

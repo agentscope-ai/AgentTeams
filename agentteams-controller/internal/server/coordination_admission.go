@@ -40,6 +40,9 @@ func (h *CoordinationHandler) enqueue(ctx context.Context, event coordinationEve
 	event.External, event.EligibleAssignees = false, nil
 	resolved, err := h.resolve(ctx, event, caller)
 	if err != nil {
+		if errors.Is(err, ErrProjectRefAmbiguous) {
+			return fail(409, "project reference is ambiguous")
+		}
 		if errors.Is(err, errCoordinationRejected) {
 			return fail(403, "coordination event rejected")
 		}

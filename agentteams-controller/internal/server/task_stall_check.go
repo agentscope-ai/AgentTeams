@@ -114,7 +114,7 @@ func (h *TaskHandler) checkStalledExecution(ctx context.Context, key string, bod
 		return false
 	}
 	mainKey := path.Join(path.Dir(path.Dir(key)), ev.MainTaskID, "meta.json")
-	main, plan, _, err := h.readTaskPlan(ctx, mainKey, coordinationString(child, "task_plan_id"))
+	main, plan, _, _, err := h.readTaskPlan(ctx, mainKey, coordinationString(child, "task_plan_id"))
 	if err != nil || room == "" || plan.RoomID != room || main["task_id"] != ev.MainTaskID ||
 		(main["status"] != "in_progress" && !(preparing && (main["status"] == "planned" || main["status"] == "assigned"))) || main["task_cancellation"] != nil || main["task_completion"] != nil ||
 		!taskReviewMembership(main, child) || coordinationMap(coordinationMap(main, "task_attempts"), ev.TaskID) != nil {

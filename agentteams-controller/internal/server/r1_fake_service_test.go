@@ -297,6 +297,8 @@ func (s *fakeR1Service) statusCount(id string, code int) int {
 func (s *fakeR1Service) route(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Path
 	switch {
+	case r.Method == http.MethodGet && p == "/internal/v1/healthz":
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 	case r.Method == http.MethodGet && strings.HasPrefix(p, "/internal/v1/tasks/"):
 		s.handleGet(w, strings.TrimPrefix(p, "/internal/v1/tasks/"))
 	case r.Method == http.MethodPut && strings.HasPrefix(p, "/internal/v1/tasks/") && strings.HasSuffix(p, "/meta"):

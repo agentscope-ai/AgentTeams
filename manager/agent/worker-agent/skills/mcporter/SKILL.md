@@ -5,7 +5,31 @@ description: Discover and call MCP Server tools via the mcporter CLI. Use when y
 
 # mcporter — MCP Tool CLI
 
-You call MCP Server tools via `mcporter`. Your config is at `./config/mcporter.json` (mcporter's default path — no `--config` flag needed).
+First check your current runtime tool list. If your runtime exposes a configured
+MCP server natively (including QwenPaw), call that native tool directly. Your
+Controller synchronizes assigned MCP servers into your runtime; you do not need
+to create a separate CLI configuration or copy gateway credentials.
+
+## Bundled TeamHarness tools
+
+If your native tool list does not expose TeamHarness but your image contains
+`/opt/agentteams/plugins/teamharness/mcp/server.py`, use that bundled MCP server
+through the supported stdio client. This does not need an external MCP config:
+
+```bash
+mcporter list --stdio python3 --stdio-arg /opt/agentteams/plugins/teamharness/mcp/server.py --json
+mcporter call --stdio python3 --stdio-arg /opt/agentteams/plugins/teamharness/mcp/server.py health --output json
+mcporter call --stdio python3 --stdio-arg /opt/agentteams/plugins/teamharness/mcp/server.py taskflow --args '{"action":"check_task","payload":{"taskId":"your-assigned-task"}}'
+```
+
+Use the discovered taskflow schema for start/ACK/submit/accept/complete actions.
+Your runtime supplies its scope and credentials; do not import implementation
+modules or create credentials to bypass MCP.
+
+For other configured servers, use `mcporter` when your workspace already has `./config/mcporter.json`.
+An empty mcporter list does not mean a native MCP server is missing. If a newly
+assigned native tool is not visible yet, report that runtime synchronization is
+pending and retry on the next turn; do not extract credentials or invent config.
 
 ## Commands
 
@@ -31,10 +55,13 @@ When your coordinator @mentions you saying a new MCP server has been configured,
 
 ### Step 1: Pull the updated config
 
-Run your file-sync skill to get the latest config:
+Use the `filesync` tool to pull the latest config files:
 
-```bash
-agentteams-sync
+```json
+{
+  "action": "pull",
+  "path": "shared/"
+}
 ```
 
 ### Step 2: Discover the new server and its tools
@@ -103,7 +130,8 @@ After generating the skill, reply to your coordinator confirming:
 
 ## Important Notes
 
-- **Transport**: MCP Servers use HTTP transport (configured in config/mcporter.json)
+- **Not installed?** If `mcporter` command is not found, install it: `npm install -g mcporter`
+- **Transport**: MCP Servers are configured in `config/mcporter.json`; HTTP, SSE, and local stdio command entries are supported when present in that file.
 - **Auth**: Authorization header with Bearer token is auto-configured — you don't need to manage credentials
 - **Permissions**: Your MCP access is controlled by your coordinator. If you get 403 from the MCP Server, ask your coordinator to re-authorize your access
-- **Config not found**: If `./config/mcporter.json` doesn't exist yet, run `agentteams-sync` first — your coordinator pushes the config to MinIO after setting up MCP servers
+- **Config not found**: If `./config/mcporter.json` doesn't exist yet, use your `file-sharing` skill first; your coordinator publishes the config after setting up MCP servers

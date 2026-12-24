@@ -142,8 +142,12 @@ type ServerDeps struct {
 	// (task discovery + execution commit) onto the task/v1 state backend seam.
 	// Effective only when TaskStateBackend is wired; off by default.
 	TaskForgeRecoveryCutover bool
-	WorkerAgentDir           string // source of builtin agent templates (skill catalog)
-	PluginDir                string // bundled plugin packages (skill catalog plugin source); empty = no plugin entries
+	// TaskDispatchRequireMatrixReady gates handoff creation and Matrix
+	// assignment delivery on the recipient Harness having reported
+	// matrixSyncReady for its current runtime start. Off by default.
+	TaskDispatchRequireMatrixReady bool
+	WorkerAgentDir                 string // source of builtin agent templates (skill catalog)
+	PluginDir                      string // bundled plugin packages (skill catalog plugin source); empty = no plugin entries
 }
 
 // HTTPServer serves the unified controller REST API.
@@ -522,6 +526,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	projh.SetWorkflowRead(deps.WorkflowRead)
 	projh.SetTaskForgeReader(deps.TaskForgeMetaReader, deps.TaskForgeClaimsAudience)
 	projh.SetStopMetaWrites(deps.TaskForgeStopMetaWrites)
+	projh.requireMatrixReady = deps.TaskDispatchRequireMatrixReady
 	projh.coordination = s.coordination
 	s.coordination.taskNotifications = projh
 	recovery := NewTaskRecoveryHandler(projh, deps)

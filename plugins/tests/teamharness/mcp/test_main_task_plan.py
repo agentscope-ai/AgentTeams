@@ -482,9 +482,20 @@ def test_assignment_retry_requires_a_durable_child_before_skipping(plan, monkeyp
     def sync(arguments, key, **kwargs):
         row = json.loads(path(arguments, key).read_text())
         target = "parent" if key == "main-a" else "child"
-        if row["status"] == "assigned" and (
-            (failure == target and not failures) or (failure == "persistent" and target == "child")
-        ):
+        if failure == "parent" and target == "parent":
+            # The main task is active from plan commit, so its pre-dispatch
+            # sync succeeds; fail the parent update after the child exists.
+            child = path(arguments, "analysis-a")
+            child_status = (
+                json.loads(child.read_text()).get("status") if child.exists() else ""
+            )
+            fail = child_status == "assigned" and not failures
+        else:
+            fail = row["status"] == "assigned" and (
+                (failure == target and not failures)
+                or (failure == "persistent" and target == "child")
+            )
+        if fail:
             failures.append(key)
             return False
         remote[key] = row

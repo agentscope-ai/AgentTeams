@@ -467,6 +467,39 @@ def _send_task_completion_notification(
         return {"sent": False, "error": f"Matrix API error: {exc}"}
 
 
+def _attention_nmh_prefix(nmh: Any) -> str:
+    """The NMH question's machine-readable position marker for the attention
+    notification's first line: [D3/Q2/5] for node/index/total, [Q2/5] for a
+    node-less sequence, [D3] for a node without a sequence. Empty string for
+    records without a valid NMH envelope, so legacy notifications keep their
+    exact first line (the prefix is additive, never a re-format)."""
+    if not isinstance(nmh, dict):
+        return ""
+    node = str(nmh.get("node") or "").strip()
+    index = nmh.get("index")
+    total = nmh.get("total")
+    index_text = (
+        str(index)
+        if isinstance(index, int) and not isinstance(index, bool)
+        else ""
+    )
+    total_text = (
+        str(total)
+        if isinstance(total, int) and not isinstance(total, bool)
+        else ""
+    )
+    parts: list[str] = []
+    if node:
+        parts.append(node)
+    if index_text and total_text:
+        parts.append(f"Q{index_text}/{total_text}")
+    elif index_text:
+        parts.append(f"Q{index_text}")
+    if not parts:
+        return ""
+    return "[" + "/".join(parts) + "] "
+
+
 def _send_attention_notification(
     arguments: dict[str, Any],
     *,
@@ -479,6 +512,7 @@ def _send_attention_notification(
     humans: list[str] | None = None,
     attempt: int = 1,
     record: dict[str, Any] | None = None,
+    nmh: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Send an in-flight attention request to the Task room.
 
@@ -552,7 +586,10 @@ def _send_attention_notification(
     question_preview = (question or "")[:500]
     if len(question or "") > 500:
         question_preview += "..."
-    notification_text = f"{leader} ATTENTION_{kind.upper()}: {task_id} - {question_preview}".rstrip()
+    nmh_prefix = _attention_nmh_prefix(nmh)
+    notification_text = (
+        f"{leader} ATTENTION_{kind.upper()}: {task_id} - {nmh_prefix}{question_preview}"
+    ).rstrip()
     if worker:
         notification_text += f"\n- Worker: {worker}"
     mentions = [leader]

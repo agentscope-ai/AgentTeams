@@ -268,6 +268,16 @@
       "code": "frozen_unfreeze_requires_approval",
       "message": "task is frozen; only a resolved approval record (kind=approval) can unfreeze it",
       "hint": "W2 stall chain: the task reached decision_status frozen (3 unanswered stalls); resolve the open approval record to unfreeze"
+    },
+    {
+      "code": "kernel_adapter_misconfigured",
+      "message": "kernel TaskForge adapter is enabled but misconfigured",
+      "hint": "AGENTTEAMS_KERNEL_TASKFORGE requires a controller URL and an auth token (or readable token file); fail closed instead of falling back to meta.json"
+    },
+    {
+      "code": "task_list_truncated",
+      "message": "task list was truncated",
+      "hint": "the service did not return next_offset for a full page; use a service version that supports task-list pagination"
     }
   ]
 }

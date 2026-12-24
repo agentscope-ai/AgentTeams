@@ -2102,6 +2102,8 @@ func workerToResponse(w *v1beta1.Worker) WorkerResponse {
 		SkillHotReload: w.Status.Phase == "Running" && w.Status.SpecHash != "" &&
 			w.Status.SpecHash == w.Status.SkillHotReloadSpecHash &&
 			((w.Spec.Runtime != backend.RuntimeHermes && w.Spec.Runtime != backend.RuntimeOpenHuman) || w.Status.SkillHotReloadBaseHash != ""),
+		MatrixSyncReady:   w.Status.MatrixSyncReady,
+		MatrixSyncReadyAt: w.Status.MatrixSyncReadyAt,
 	}
 	if backend.SupportsAutonomousChecks(w.Spec.Runtime) {
 		setAutonomousChecks(&resp, agentconfig.ResolveLLMHeartbeat(w.Spec.LlmHeartbeatEnabled, nil))

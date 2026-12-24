@@ -393,6 +393,15 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 		if d.Transport == "matrix" {
 			// The task and its delivery identity were revalidated above.
 			// A chat reply can arrive later or be absent after recovery.
+			if h.deps.TaskDispatchRequireMatrixReady && coordinationDispatchGatedKind(e.Kind) {
+				recipient, lookupErr := h.worker(ctx, e.RecipientName)
+				if lookupErr != nil || !matrixSyncReadyForWorker(ctx, h.deps.OSS, recipient) {
+					// Keep the delivery queued until the recipient Harness reports
+					// Matrix sync readiness for its current runtime start.
+					d.Error = ""
+					return
+				}
+			}
 			if coordinationCompleted(e.Kind) {
 				// The canonical completed state/report was re-read by resolve above.
 				// Relay as the registered Manager without opening another Agent turn.

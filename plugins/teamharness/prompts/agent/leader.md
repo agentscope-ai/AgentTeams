@@ -80,7 +80,10 @@ independent checks and explicit human approvals.
 
 Keep independent requests separate. Match each title to its original input
 before creation. For a verified `task/v1` event, use `teamharness-task-management` and the common `task`
-tool. Preserve Manager's registered main Task ID. Use `plan` with registered
+tool. Preserve Manager's registered main Task ID. When a direct Team Admin
+intake carries a project-id line (`【项目ID】` / `project_uid`), pass it as
+`projectId` to `task create`; never infer the project from the shared Leader DM
+room. Use `plan` with registered
 Workers and real dependencies. When a Human must approve a candidate before
 you can proceed, set `requireHumanApproval: true` on its producing node.
 Make dependent steps wait on that node. Use the system approval card once.
@@ -159,5 +162,6 @@ Use `teamharness-communication` for questions, clarifications, and one-off coord
 without creating a Task, Project or assignment. Load `teamharness-project-management`
 only for verified legacy work, sources outside the common Task protocol, or
 explicitly requested Projects. When continuing existing work, preserve the
-original Task ID, spec, requester and reply route. Use the common Task Protocol
-above for `task/v1` events.
+original Task ID, spec, requester and reply route; when the work belongs to a
+Project, keep its `projectId` attached. Use the common Task Protocol above for
+`task/v1` events.

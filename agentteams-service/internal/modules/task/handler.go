@@ -330,6 +330,15 @@ func toView(t *Task) taskView {
 
 func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	offset := 0
+	if raw := strings.TrimSpace(r.URL.Query().Get("offset")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 {
+			writeTaskError(w, invalidRequest("offset must be a non-negative integer"))
+			return
+		}
+		offset = n
+	}
 	// Project refs are uid-or-key across the service surface (the rooms
 	// endpoint resolves both); resolve the filter before the ACL check and
 	// the query so a project-key filter does not 404 an existing project.
@@ -414,6 +423,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 		TeamID:       r.URL.Query().Get("team_id"),
 		RootsOnly:    rootsOnly,
 		Limit:        limit,
+		Offset:       offset,
 	}
 	if workerList {
 		query.SelfActorID = caller.ActorID
@@ -424,6 +434,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 		writeTaskError(w, err)
 		return
 	}
+	rawCount := len(list)
 	if workerList {
 		filtered := make([]*Task, 0, len(list))
 		for _, t := range list {
@@ -446,7 +457,11 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	for _, t := range list {
 		out = append(out, toView(t))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"tasks": out})
+	body := map[string]any{"tasks": out}
+	if rawCount == EffectiveListLimit(limit) {
+		body["next_offset"] = offset + rawCount
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 // taskRelatedToActor reports whether the task is "self-related" for the D11

@@ -773,6 +773,16 @@ func run(args []string) int {
 	// its own 4 MiB batch cap, so the kernel exempts this exact path above.
 	api.Mount("POST "+resources.ProjectionImportPath,
 		httpapi.InternalAuth(cfg.InternalToken, config.ReplayWindow, nil, resourceImport.ReceiveHTTP()))
+	// R3 native ExternalAgent: the controller persists EA documents here when
+	// AGENTTEAMS_EXTERNAL_AGENT_BACKEND=service. Same shared-bearer +
+	// replay-window guard as the other controller -> service internal routes.
+	externalAgentHandler := &resources.ExternalAgentHandler{Store: store, Log: lg.With("component", "external-agents")}
+	externalAgentMux := http.NewServeMux()
+	externalAgentHandler.Register(externalAgentMux)
+	for _, route := range resources.ExternalAgentRoutes {
+		api.Mount(route.Method+" "+route.Pattern,
+			httpapi.InternalAuth(cfg.InternalToken, config.ReplayWindow, nil, externalAgentMux))
+	}
 
 	// Module internal faces: the controller gateway forwards task calls
 	// with the shared bearer and HMAC claims; config namespaces share the

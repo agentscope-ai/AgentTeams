@@ -76,6 +76,12 @@ type internalAPI struct {
 	notified       sync.Map
 	project        *ProjectHandler
 
+	// externalAgents is the R3 ExternalAgent inventory source for
+	// /internal/v1/resources/export: the service-backed store when configured,
+	// otherwise the CR-backed lookup. It is the same instance the public EA
+	// handler uses, so the export reflects the persistence authority.
+	externalAgents authpkg.ExternalAgentLookup
+
 	// TaskForge proxy (P0 foundation): /internal/v1/taskforge/* pass-through.
 	// taskforgeEnabled mirrors the derived config flag (URL non-empty) and is
 	// what decides 503 vs proxy.
@@ -101,10 +107,17 @@ func registerInternalRoutes(mux *http.ServeMux, deps ServerDeps, project *Projec
 	if reader == nil {
 		reader = deps.Client
 	}
+	eaLookup := authpkg.ExternalAgentLookup(nil)
+	if deps.ExternalAgentBackend != nil {
+		eaLookup = deps.ExternalAgentBackend
+	} else {
+		eaLookup = authpkg.NewCRExternalAgentLookup(reader, deps.Namespace)
+	}
 	api := &internalAPI{
 		client:         deps.Client,
 		reader:         reader,
 		namespace:      deps.Namespace,
+		externalAgents: eaLookup,
 		auth:           deps.AuthMw,
 		token:          token,
 		controllerName: deps.ControllerName,
@@ -208,6 +221,9 @@ type internalIdentity struct {
 	MaxWorkers           int      `json:"maxWorkers,omitempty"`
 	WorkerName           string   `json:"workerName,omitempty"`
 	OwnerHuman           string   `json:"ownerHuman,omitempty"`
+	// ExternalAgentRole is the canonical worker|secretary role for a
+	// RoleExternalAgent caller (empty for every other role).
+	ExternalAgentRole string `json:"externalAgentRole,omitempty"`
 }
 
 func wireIdentity(c *authpkg.CallerIdentity) internalIdentity {
@@ -229,6 +245,7 @@ func wireIdentity(c *authpkg.CallerIdentity) internalIdentity {
 		MaxWorkers:           c.MaxWorkers,
 		WorkerName:           c.WorkerName,
 		OwnerHuman:           c.OwnerHuman,
+		ExternalAgentRole:    authpkg.CanonicalExternalAgentRole(c.ExternalAgentRole),
 	}
 }
 
@@ -270,6 +287,25 @@ func (a *internalAPI) exportResources(w http.ResponseWriter, r *http.Request) {
 		}
 		counts[item.key] = len(objects)
 		out[item.key] = item.list
+	}
+	// R3: ExternalAgent inventory joins the six legacy CR kinds. It is read
+	// from the configured EA backend (service in R3, CR otherwise) so the
+	// export follows the persistence authority rather than a possibly empty
+	// CR list.
+	if a.externalAgents != nil {
+		eaItems, eaErr := a.externalAgents.ListExternalAgents(r.Context())
+		if eaErr != nil {
+			httputil.WriteError(w, http.StatusInternalServerError, "export externalAgents: "+eaErr.Error())
+			return
+		}
+		if eaItems == nil {
+			eaItems = []v1beta1.ExternalAgent{}
+		}
+		counts["externalAgents"] = len(eaItems)
+		out["externalAgents"] = &v1beta1.ExternalAgentList{
+			TypeMeta: metav1.TypeMeta{APIVersion: "agentteams.io/v1beta1", Kind: "ExternalAgentList"},
+			Items:    eaItems,
+		}
 	}
 	out["counts"] = counts
 	httputil.WriteJSON(w, http.StatusOK, out)

@@ -8,29 +8,35 @@ import (
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// externalAgentReader returns the uncached API reader when available so a
+// externalAgentReader returns the EA persistence backend configured for this
+// server: the shared service-backed store when
+// AGENTTEAMS_EXTERNAL_AGENT_BACKEND=service, otherwise the CR-backed lookup.
+// The CR lookup prefers the uncached API reader when available so a
 // just-created binding/assignment is visible in the same request chain.
-func externalAgentReader(deps ServerDeps) client.Reader {
-	if deps.APIReader != nil {
-		return deps.APIReader
+func externalAgentReader(deps ServerDeps) authpkg.ExternalAgentLookup {
+	if deps.ExternalAgentBackend != nil {
+		return deps.ExternalAgentBackend
 	}
-	return deps.Client
+	reader := deps.APIReader
+	if reader == nil {
+		reader = deps.Client
+	}
+	return authpkg.NewCRExternalAgentLookup(reader, deps.Namespace)
 }
 
 // externalAgentByRef resolves an ExternalAgent by CR name, Matrix user id or
 // Matrix localpart. Workers and external agents share one assignee identity
 // namespace; callers use this only after the target is known not to be a
 // Worker CR.
-func externalAgentByRef(ctx context.Context, reader client.Reader, namespace, ref string) (*v1beta1.ExternalAgent, error) {
+func externalAgentByRef(ctx context.Context, lookup authpkg.ExternalAgentLookup, ref string) (*v1beta1.ExternalAgent, error) {
 	ref = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(ref), "user:"))
-	if ref == "" || reader == nil {
+	if ref == "" || lookup == nil {
 		return nil, nil
 	}
-	var list v1beta1.ExternalAgentList
-	if err := reader.List(ctx, &list, client.InNamespace(namespace)); err != nil {
+	items, err := lookup.ListExternalAgents(ctx)
+	if err != nil {
 		return nil, err
 	}
 	localpart := ref
@@ -40,8 +46,8 @@ func externalAgentByRef(ctx context.Context, reader client.Reader, namespace, re
 		}
 	}
 	var found *v1beta1.ExternalAgent
-	for i := range list.Items {
-		a := &list.Items[i]
+	for i := range items {
+		a := &items[i]
 		match := ref == a.Name || ref == a.Status.MatrixUserID ||
 			(strings.HasPrefix(ref, "@") && ref == a.Status.MatrixUserID) ||
 			(strings.HasPrefix(ref, "@") && localpart != "" && localpart == a.Spec.MatrixHandle) ||
@@ -79,11 +85,11 @@ func externalAgentBound(agent *v1beta1.ExternalAgent, now time.Time) bool {
 
 // teamHasExternalAgent reports whether teamName is in the agent's effective
 // owner-derived (and optionally delegated) team scope.
-func teamHasExternalAgent(ctx context.Context, reader client.Reader, namespace string, agent *v1beta1.ExternalAgent, teamName string) (bool, error) {
+func teamHasExternalAgent(ctx context.Context, lookup authpkg.ExternalAgentLookup, agent *v1beta1.ExternalAgent, teamName string) (bool, error) {
 	if agent == nil || strings.TrimSpace(teamName) == "" {
 		return false, nil
 	}
-	teams, err := authpkg.ExternalAgentTeamScope(ctx, reader, namespace, agent)
+	teams, err := lookup.ExternalAgentTeamScope(ctx, agent)
 	if err != nil {
 		return false, err
 	}
@@ -103,14 +109,14 @@ func teamHasExternalAgent(ctx context.Context, reader client.Reader, namespace s
 // assignment authority over a worker. External agents themselves, unrelated
 // humans/leaders and other admins are denied. The agent must be bound and the
 // target team must be in its effective team scope.
-func externalAgentAssignableBy(ctx context.Context, reader client.Reader, namespace string, caller *authpkg.CallerIdentity, team string, agent *v1beta1.ExternalAgent) bool {
+func externalAgentAssignableBy(ctx context.Context, lookup authpkg.ExternalAgentLookup, caller *authpkg.CallerIdentity, team string, agent *v1beta1.ExternalAgent) bool {
 	if caller == nil || agent == nil || caller.Role == authpkg.RoleExternalAgent {
 		return false
 	}
 	if !externalAgentBound(agent, time.Now()) {
 		return false
 	}
-	effective, err := authpkg.ExternalAgentTeamScope(ctx, reader, namespace, agent)
+	effective, err := lookup.ExternalAgentTeamScope(ctx, agent)
 	if err != nil {
 		return false
 	}
@@ -174,18 +180,18 @@ func externalAgentAssignableBy(ctx context.Context, reader client.Reader, namesp
 // them), plus workers whose authoritative spec.team is this Team and whose
 // roster entry is valid. Team.spec.externalAgentMembers is authoritative for
 // workers and optional/display-only for assistants.
-func externalAgentsForTeam(ctx context.Context, reader client.Reader, namespace, teamName string) ([]v1beta1.ExternalAgent, error) {
-	if reader == nil || strings.TrimSpace(teamName) == "" {
+func externalAgentsForTeam(ctx context.Context, lookup authpkg.ExternalAgentLookup, teamName string) ([]v1beta1.ExternalAgent, error) {
+	if lookup == nil || strings.TrimSpace(teamName) == "" {
 		return nil, nil
 	}
-	var list v1beta1.ExternalAgentList
-	if err := reader.List(ctx, &list, client.InNamespace(namespace)); err != nil {
+	items, err := lookup.ListExternalAgents(ctx)
+	if err != nil {
 		return nil, err
 	}
 	out := make([]v1beta1.ExternalAgent, 0)
-	for i := range list.Items {
-		agent := &list.Items[i]
-		teams, err := authpkg.ExternalAgentTeamScope(ctx, reader, namespace, agent)
+	for i := range items {
+		agent := &items[i]
+		teams, err := lookup.ExternalAgentTeamScope(ctx, agent)
 		if err != nil {
 			continue // fail closed: missing/invalid owner means no team scope
 		}

@@ -87,6 +87,9 @@ func (c *Client) DoWithHeaders(ctx context.Context, cl Claims, method, path stri
 	if cl.OwnerHuman != "" {
 		req.Header.Set("X-Atf-Owner-Human", cl.OwnerHuman)
 	}
+	if cl.ExternalAgentRole != "" {
+		req.Header.Set("X-Atf-External-Agent-Role", cl.ExternalAgentRole)
+	}
 	if cl.Human {
 		req.Header.Set("X-Atf-Human", "1")
 	}

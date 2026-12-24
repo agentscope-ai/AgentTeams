@@ -45,6 +45,9 @@ type ProjectRoomInviteSyncer struct {
 	// the direct-human-only behavior.
 	Reader    client.Reader
 	Namespace string
+	// ExternalAgents is the R3 EA lookup shared with the server. Nil keeps
+	// the CR-backed list/scope over Reader.
+	ExternalAgents authpkg.ExternalAgentLookup
 }
 
 // NewProjectRoomInviteSyncer builds the sync runnable with the controller's
@@ -192,8 +195,12 @@ func (s *ProjectRoomInviteSyncer) SyncOnce(ctx context.Context) error {
 // Invitations are idempotent and retried on the next cycle; revocation
 // cleanup is left to Matrix room administration.
 func (s *ProjectRoomInviteSyncer) inviteExternalAgents(ctx context.Context, seen map[string]bool) error {
-	if s.Reader == nil || strings.TrimSpace(s.Namespace) == "" {
-		return nil
+	lookup := s.ExternalAgents
+	if lookup == nil {
+		if s.Reader == nil || strings.TrimSpace(s.Namespace) == "" {
+			return nil
+		}
+		lookup = authpkg.NewCRExternalAgentLookup(s.Reader, s.Namespace)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
 		trimTrailingSlash(s.BaseURL)+projectRoomAccessPath, nil)
@@ -223,8 +230,8 @@ func (s *ProjectRoomInviteSyncer) inviteExternalAgents(ctx context.Context, seen
 	if err := json.Unmarshal(body, &access); err != nil {
 		return fmt.Errorf("decode project room access: %w", err)
 	}
-	var agents v1beta1.ExternalAgentList
-	if err := s.Reader.List(ctx, &agents, client.InNamespace(s.Namespace)); err != nil {
+	agents, err := lookup.ListExternalAgents(ctx)
+	if err != nil {
 		return fmt.Errorf("list external agents for project room invites: %w", err)
 	}
 	logger := log.FromContext(ctx).WithName("project-room-invites")
@@ -246,8 +253,8 @@ func (s *ProjectRoomInviteSyncer) inviteExternalAgents(ctx context.Context, seen
 				teams[team] = true
 			}
 		}
-		for i := range agents.Items {
-			agent := &agents.Items[i]
+		for i := range agents {
+			agent := &agents[i]
 			if !externalAgentBound(agent, now) {
 				continue
 			}
@@ -255,7 +262,7 @@ func (s *ProjectRoomInviteSyncer) inviteExternalAgents(ctx context.Context, seen
 			if !strings.HasPrefix(matrixUserID, "@") {
 				continue
 			}
-			effective, err := authpkg.ExternalAgentTeamScope(ctx, s.Reader, s.Namespace, agent)
+			effective, err := lookup.ExternalAgentTeamScope(ctx, agent)
 			if err != nil {
 				continue // fail closed: invalid role/team/roster binding
 			}

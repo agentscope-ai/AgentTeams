@@ -144,29 +144,29 @@ func TestExternalAgentAssignmentRulesByRole(t *testing.T) {
 	leaderB := &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-b", Team: "beta"}
 	ownerAlice := &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "alice", Teams: []string{"alpha"}}
 
-	if !externalAgentAssignableBy(context.Background(), k, "default", leaderA, "alpha", workerA) {
+	if !externalAgentAssignableBy(context.Background(), authpkg.NewCRExternalAgentLookup(k, "default"), leaderA, "alpha", workerA) {
 		t.Fatal("worker's own team leader must be able to assign it")
 	}
-	if externalAgentAssignableBy(context.Background(), k, "default", leaderB, "beta", workerA) {
+	if externalAgentAssignableBy(context.Background(), authpkg.NewCRExternalAgentLookup(k, "default"), leaderB, "beta", workerA) {
 		t.Fatal("another team's leader must not assign the worker")
 	}
-	if externalAgentAssignableBy(context.Background(), k, "default", ownerAlice, "alpha", workerA) {
+	if externalAgentAssignableBy(context.Background(), authpkg.NewCRExternalAgentLookup(k, "default"), ownerAlice, "alpha", workerA) {
 		t.Fatal("ownerHuman must not grant assignment authority over a worker")
 	}
-	if !externalAgentAssignableBy(context.Background(), k, "default", leaderB, "beta", workerB) {
+	if !externalAgentAssignableBy(context.Background(), authpkg.NewCRExternalAgentLookup(k, "default"), leaderB, "beta", workerB) {
 		t.Fatal("worker-b belongs to beta and must be assignable by its leader")
 	}
-	if externalAgentAssignableBy(context.Background(), k, "default", ownerAlice, "alpha", workerB) {
+	if externalAgentAssignableBy(context.Background(), authpkg.NewCRExternalAgentLookup(k, "default"), ownerAlice, "alpha", workerB) {
 		t.Fatal("worker-b's ownerHuman (alice) must not grant assignment authority")
 	}
 	// The assistant keeps owner + owner-team-leader assignment.
-	if !externalAgentAssignableBy(context.Background(), k, "default", ownerAlice, "alpha", assistant) {
+	if !externalAgentAssignableBy(context.Background(), authpkg.NewCRExternalAgentLookup(k, "default"), ownerAlice, "alpha", assistant) {
 		t.Fatal("owner must be able to assign its assistant")
 	}
-	if !externalAgentAssignableBy(context.Background(), k, "default", leaderA, "alpha", assistant) {
+	if !externalAgentAssignableBy(context.Background(), authpkg.NewCRExternalAgentLookup(k, "default"), leaderA, "alpha", assistant) {
 		t.Fatal("owner-team leader must be able to assign the assistant")
 	}
-	if externalAgentAssignableBy(context.Background(), k, "default", leaderB, "beta", assistant) {
+	if externalAgentAssignableBy(context.Background(), authpkg.NewCRExternalAgentLookup(k, "default"), leaderB, "beta", assistant) {
 		t.Fatal("non-owner-team leader must not assign the assistant")
 	}
 
@@ -175,14 +175,14 @@ func TestExternalAgentAssignmentRulesByRole(t *testing.T) {
 	alphaNoRoster := alpha.DeepCopy()
 	alphaNoRoster.Spec.ExternalAgentMembers = nil
 	k2 := externalAssignmentClient(t, owner, alphaNoRoster, workerA)
-	if externalAgentAssignableBy(context.Background(), k2, "default", leaderA, "alpha", workerA) {
+	if externalAgentAssignableBy(context.Background(), authpkg.NewCRExternalAgentLookup(k2, "default"), leaderA, "alpha", workerA) {
 		t.Fatal("worker outside the Team roster must not be assignable")
 	}
 	// A worker in a Team without a human anchor is rejected.
 	alphaNoHuman := alpha.DeepCopy()
 	alphaNoHuman.Spec.Admin = nil
 	k3 := externalAssignmentClient(t, owner, alphaNoHuman, workerA)
-	if externalAgentAssignableBy(context.Background(), k3, "default", leaderA, "alpha", workerA) {
+	if externalAgentAssignableBy(context.Background(), authpkg.NewCRExternalAgentLookup(k3, "default"), leaderA, "alpha", workerA) {
 		t.Fatal("worker in a team without humans must not be assignable")
 	}
 }
@@ -217,7 +217,7 @@ func TestExternalAgentsForTeamByRole(t *testing.T) {
 	workerStale := permAssignmentAgent("worker-stale", v1beta1.ExternalAgentRoleWorker, "beta", "")
 	k := externalAssignmentClient(t, owner, alpha, beta, assistant, workerA, workerB, workerStale)
 
-	alphaAgents, err := externalAgentsForTeam(context.Background(), k, "default", "alpha")
+	alphaAgents, err := externalAgentsForTeam(context.Background(), authpkg.NewCRExternalAgentLookup(k, "default"), "alpha")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +232,7 @@ func TestExternalAgentsForTeamByRole(t *testing.T) {
 	if !gotAlpha["assistant"] || !gotAlpha["worker-a"] || len(gotAlpha) != 2 {
 		t.Fatalf("alpha roster = %v, want assistant + worker-a", gotAlpha)
 	}
-	betaAgents, err := externalAgentsForTeam(context.Background(), k, "default", "beta")
+	betaAgents, err := externalAgentsForTeam(context.Background(), authpkg.NewCRExternalAgentLookup(k, "default"), "beta")
 	if err != nil {
 		t.Fatal(err)
 	}

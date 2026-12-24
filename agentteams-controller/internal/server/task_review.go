@@ -15,7 +15,6 @@ import (
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 type taskReviewRequest struct {
@@ -200,11 +199,7 @@ func (h *ProjectHandler) ReviewTask(accepted bool) http.HandlerFunc {
 					// reviewer; identity lookup does not require current
 					// binding so submitted in-flight work can still be
 					// accepted after an unbind/revoke.
-					reader := client.Reader(h.configReader)
-					if reader == nil {
-						reader = h.client
-					}
-					agent, aerr := externalAgentByRef(r.Context(), reader, h.namespace, assignedRef)
+					agent, aerr := externalAgentByRef(r.Context(), h.externalAgentLookup(), assignedRef)
 					if aerr != nil || agent == nil {
 						writeError(w, 403, "a registered independent Leader must review this candidate")
 						return

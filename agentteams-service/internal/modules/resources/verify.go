@@ -83,8 +83,7 @@ type VerifyLoops struct {
 	Items         []VerifyLoop `json:"items"`
 }
 
-// VerifyExternalAgent is one ExternalAgent CR found in an optional export
-// file. The current agentteams-export does not create this file.
+// VerifyExternalAgent is one ExternalAgent CR found in external-agents.json.
 type VerifyExternalAgent struct {
 	Name       string `json:"name"`
 	OwnerHuman string `json:"ownerHuman,omitempty"`
@@ -93,13 +92,16 @@ type VerifyExternalAgent struct {
 	Status     string `json:"status,omitempty"`
 }
 
-// VerifyExternalAgents reports whether ExternalAgent inventory was available.
-// ExternalAgent has no service database table and is not part of the six
-// business resource types handled by the current export endpoint.
+// VerifyExternalAgents reports ExternalAgent migration coverage. R3 stores
+// EAs in res.external_agents, so the verify gate compares the exported
+// inventory against that table (name presence plus the persisted binding,
+// roster and join-code fields) in every mode. Status is "none" when the
+// export and DB are both empty, "ok" when they match, "mismatch" otherwise.
 type VerifyExternalAgents struct {
-	Status string                `json:"status"`
-	Count  int                   `json:"count"`
-	Items  []VerifyExternalAgent `json:"items"`
+	Status  string                `json:"status"`
+	Count   int                   `json:"count"`
+	DBCount int                   `json:"dbCount"`
+	Items   []VerifyExternalAgent `json:"items"`
 }
 
 // VerifySummary is the count summary of a verification report.
@@ -174,9 +176,17 @@ func LoadMigrationExport(dir string) (*MigrationExport, error) {
 	if exp.ModelAccessTables, err = load("model-access-tables.json", "modelAccessTables"); err != nil {
 		return nil, err
 	}
-	exp.ExternalAgents, exp.ExternalAgentsPresent, err = loadOptionalVerifyItems(dir, "externalagents.json")
-	if err != nil {
+	// R3: ExternalAgent inventory is part of the export now. Older exports
+	// have neither the file nor the manifest key; they stay present=false so
+	// verify reports EA coverage as "none" instead of a false mismatch.
+	if _, ok := exp.Counts["externalAgents"]; ok {
+		exp.ExternalAgentsPresent = true
+	}
+	if exp.ExternalAgents, err = load("external-agents.json", "externalAgents"); err != nil {
 		return nil, err
+	}
+	if exp.ExternalAgents != nil {
+		exp.ExternalAgentsPresent = true
 	}
 	return exp, nil
 }
@@ -197,21 +207,6 @@ func loadVerifyItems(dir, file, manifestKey string, counts map[string]int) ([]js
 		return nil, fmt.Errorf("%s: %w", file, err)
 	}
 	return items, nil
-}
-
-func loadOptionalVerifyItems(dir, file string) ([]json.RawMessage, bool, error) {
-	raw, err := os.ReadFile(filepath.Join(dir, file))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, false, nil
-	}
-	if err != nil {
-		return nil, false, fmt.Errorf("read %s: %w", file, err)
-	}
-	items, err := decodeVerifyItems(raw)
-	if err != nil {
-		return nil, false, fmt.Errorf("%s: %w", file, err)
-	}
-	return items, true, nil
 }
 
 // decodeVerifyItems accepts the three shapes emitted by kubectl and
@@ -250,13 +245,14 @@ func decodeVerifyItems(raw []byte) ([]json.RawMessage, error) {
 }
 
 type verifySnapshot struct {
-	workers     map[string]*Worker
-	teams       map[string]*TeamRecord
-	humans      map[string]*HumanRecord
-	managers    map[string]*ManagerRecord
-	tables      map[string]*ModelAccessTableRecord
-	memberships map[string]*WorkerMembership
-	humanAccess map[string]*HumanAccess
+	workers        map[string]*Worker
+	teams          map[string]*TeamRecord
+	humans         map[string]*HumanRecord
+	managers       map[string]*ManagerRecord
+	tables         map[string]*ModelAccessTableRecord
+	externalAgents map[string]*ExternalAgentRecord
+	memberships    map[string]*WorkerMembership
+	humanAccess    map[string]*HumanAccess
 }
 
 // VerifyMigration compares the export with the service resource tables and
@@ -301,14 +297,19 @@ func loadVerifySnapshot(ctx context.Context, s *SQLStore) (*verifySnapshot, erro
 	if err != nil {
 		return nil, fmt.Errorf("list human access: %w", err)
 	}
+	externalAgents, err := s.ListExternalAgents(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list external agents: %w", err)
+	}
 	snap := &verifySnapshot{
-		workers:     make(map[string]*Worker, len(workers)),
-		teams:       make(map[string]*TeamRecord, len(teams)),
-		humans:      make(map[string]*HumanRecord, len(humans)),
-		managers:    make(map[string]*ManagerRecord, len(managers)),
-		tables:      make(map[string]*ModelAccessTableRecord, len(tables)),
-		memberships: memberships,
-		humanAccess: humanAccess,
+		workers:        make(map[string]*Worker, len(workers)),
+		teams:          make(map[string]*TeamRecord, len(teams)),
+		humans:         make(map[string]*HumanRecord, len(humans)),
+		managers:       make(map[string]*ManagerRecord, len(managers)),
+		tables:         make(map[string]*ModelAccessTableRecord, len(tables)),
+		externalAgents: make(map[string]*ExternalAgentRecord, len(externalAgents)),
+		memberships:    memberships,
+		humanAccess:    humanAccess,
 	}
 	for _, w := range workers {
 		snap.workers[w.Name] = w
@@ -324,6 +325,9 @@ func loadVerifySnapshot(ctx context.Context, s *SQLStore) (*verifySnapshot, erro
 	}
 	for _, t := range tables {
 		snap.tables[t.Name] = t
+	}
+	for _, a := range externalAgents {
+		snap.externalAgents[a.Name] = a
 	}
 	return snap, nil
 }
@@ -345,15 +349,41 @@ type verifyLoopDocument struct {
 
 type verifyExternalAgentDocument struct {
 	Metadata struct {
-		Name string `json:"name"`
+		Name            string `json:"name"`
+		UID             string `json:"uid"`
+		ResourceVersion string `json:"resourceVersion"`
 	} `json:"metadata"`
 	Spec struct {
-		OwnerHuman string `json:"ownerHuman"`
-		Role       string `json:"role"`
-		Type       string `json:"type"`
+		OwnerHuman     string   `json:"ownerHuman"`
+		Role           string   `json:"role"`
+		Type           string   `json:"type"`
+		Runtime        string   `json:"runtime"`
+		Team           string   `json:"team"`
+		MatrixHandle   string   `json:"matrixHandle"`
+		DisplayName    string   `json:"displayName"`
+		DelegatedTeams []string `json:"delegatedTeams"`
+		JoinCodes      []struct {
+			CodeID     string `json:"codeId"`
+			CodeHash   string `json:"codeHash"`
+			State      string `json:"state"`
+			TTLHours   int    `json:"ttlHours"`
+			CreatedAt  string `json:"createdAt"`
+			ExpiresAt  string `json:"expiresAt"`
+			ConsumedAt string `json:"consumedAt"`
+			RevokedAt  string `json:"revokedAt"`
+			ConsumedBy string `json:"consumedBy"`
+		} `json:"joinCodes"`
 	} `json:"spec"`
 	Status struct {
-		Status string `json:"status"`
+		Status            string   `json:"status"`
+		MatrixUserID      string   `json:"matrixUserId"`
+		BindingTokenHash  string   `json:"bindingTokenHash"`
+		BoundAt           string   `json:"boundAt"`
+		LastSeenAt        string   `json:"lastSeenAt"`
+		BindingExpiresAt  string   `json:"bindingExpiresAt"`
+		RoomIDs           []string `json:"roomIds"`
+		ExchangeCodeID    string   `json:"exchangeCodeId"`
+		ExchangeStartedAt string   `json:"exchangeStartedAt"`
 	} `json:"status"`
 }
 
@@ -365,7 +395,7 @@ func buildVerifyReport(exp *MigrationExport, snap *verifySnapshot, opts VerifyOp
 		Namespace:      exp.Namespace,
 		Counts:         map[string]VerifyCount{},
 		Loops:          VerifyLoops{Status: "none", Items: []VerifyLoop{}},
-		ExternalAgents: VerifyExternalAgents{Status: "not_covered", Items: []VerifyExternalAgent{}},
+		ExternalAgents: VerifyExternalAgents{Status: "none", Items: []VerifyExternalAgent{}},
 		Differences:    []VerifyDifference{},
 		Warnings:       []VerifyWarning{},
 	}
@@ -464,6 +494,7 @@ func buildVerifyReport(exp *MigrationExport, snap *verifySnapshot, opts VerifyOp
 	checkManifest("managers", len(managerRaws))
 	checkManifest("loops", len(loopRaws))
 	checkManifest("modelAccessTables", len(tableRaws))
+	checkManifest("externalAgents", len(externalRaws))
 
 	setCount := func(key string, exportCount, dbCount int) {
 		report.Counts[key] = VerifyCount{
@@ -477,6 +508,7 @@ func buildVerifyReport(exp *MigrationExport, snap *verifySnapshot, opts VerifyOp
 	setCount("humans", len(humanRaws), len(snap.humans))
 	setCount("managers", len(managerRaws), len(snap.managers))
 	setCount("modelAccessTables", len(tableRaws), len(snap.tables))
+	setCount("externalAgents", len(externalRaws), len(snap.externalAgents))
 	report.Loops.Count = len(loopRaws)
 	report.Loops.ManifestCount = exp.Counts["loops"]
 
@@ -497,6 +529,7 @@ func buildVerifyReport(exp *MigrationExport, snap *verifySnapshot, opts VerifyOp
 	compareNames("humans", humanRaws, boolOf(snap.humans))
 	compareNames("managers", managerRaws, boolOf(snap.managers))
 	compareNames("modelAccessTables", tableRaws, boolOf(snap.tables))
+	compareNames("externalAgents", externalRaws, boolOf(snap.externalAgents))
 
 	for _, name := range sortedMapKeys(teamRaws) {
 		rec, ok := snap.teams[name]
@@ -747,37 +780,40 @@ func buildVerifyReport(exp *MigrationExport, snap *verifySnapshot, opts VerifyOp
 		report.ExternalAgents.Items = append(report.ExternalAgents.Items, VerifyExternalAgent{
 			Name:       name,
 			OwnerHuman: doc.Spec.OwnerHuman,
-			Role:       doc.Spec.Role,
+			Role:       normalizeVerifyExternalAgentRole(doc.Spec.Role),
 			Type:       doc.Spec.Type,
 			Status:     doc.Status.Status,
 		})
+		rec, ok := snap.externalAgents[name]
+		if !ok {
+			continue // missing_in_db was already reported by compareNames
+		}
+		for _, path := range externalAgentFieldDiffs(&doc, rec) {
+			addDiff("externalAgents", "field_mismatch", name, path)
+		}
 	}
 	sort.Slice(report.ExternalAgents.Items, func(i, j int) bool {
 		return report.ExternalAgents.Items[i].Name < report.ExternalAgents.Items[j].Name
 	})
-	if exp.ExternalAgentsPresent {
-		report.ExternalAgents.Count = len(report.ExternalAgents.Items)
-		if len(report.ExternalAgents.Items) > 0 {
-			report.ExternalAgents.Status = "unmigrated"
-			if opts.Strict {
-				for _, item := range report.ExternalAgents.Items {
-					addDiff("externalAgents", "unmigrated", item.Name,
-						"ExternalAgent CR is not migrated into service storage")
-				}
-			} else {
-				addWarning("externalAgents", "unmigrated", "",
-					fmt.Sprintf("%d ExternalAgent CR(s) are not migrated into service storage", len(report.ExternalAgents.Items)))
-			}
-		} else {
-			report.ExternalAgents.Status = "none"
+	report.ExternalAgents.Count = len(report.ExternalAgents.Items)
+	report.ExternalAgents.DBCount = len(snap.externalAgents)
+	eaHasDiff := false
+	for _, d := range report.Differences {
+		if d.Resource == "externalAgents" || (d.Resource == "manifest" && d.Name == "externalAgents") {
+			eaHasDiff = true
+			break
 		}
+	}
+	if len(report.ExternalAgents.Items) == 0 && len(snap.externalAgents) == 0 {
+		report.ExternalAgents.Status = "none"
+	} else if eaHasDiff {
+		report.ExternalAgents.Status = "mismatch"
 	} else {
-		detail := "agentteams-export does not include ExternalAgent inventory; ExternalAgent migration coverage cannot be verified"
-		if opts.Strict {
-			addDiff("externalAgents", "not_covered", "", detail)
-		} else {
-			addWarning("externalAgents", "not_covered", "", detail)
-		}
+		report.ExternalAgents.Status = "ok"
+	}
+	if len(report.ExternalAgents.Items) > 0 {
+		addWarning("externalAgents", "uid_verification_unavailable", "",
+			"res.external_agents.agent_uid is service-owned; the export CR uid is not compared")
 	}
 
 	sort.Slice(report.Differences, func(i, j int) bool {
@@ -811,7 +847,7 @@ func buildVerifyReport(exp *MigrationExport, snap *verifySnapshot, opts VerifyOp
 		Differences:   len(report.Differences),
 		Warnings:      len(report.Warnings),
 		ExportItems:   len(workerRaws) + len(teamRaws) + len(humanRaws) + len(managerRaws) + len(tableRaws) + len(loopRaws) + len(externalRaws),
-		DBActiveItems: len(snap.workers) + len(snap.teams) + len(snap.humans) + len(snap.managers) + len(snap.tables),
+		DBActiveItems: len(snap.workers) + len(snap.teams) + len(snap.humans) + len(snap.managers) + len(snap.tables) + len(snap.externalAgents),
 	}
 	return report, nil
 }
@@ -845,6 +881,156 @@ func (r *VerifyReport) Digest() (string, error) {
 	}
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:]), nil
+}
+
+// normalizeVerifyExternalAgentRole maps the export's CR vocabulary
+// ("assistant") and the DB's canonical vocabulary ("secretary") onto the same
+// value so the role comparison is vocabulary-independent. Unknown/reserved
+// values are returned lowercased and therefore mismatch the DB.
+func normalizeVerifyExternalAgentRole(role string) string {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case ExternalAgentRoleAssistant, ExternalAgentRoleSecretary:
+		return ExternalAgentRoleSecretary
+	default:
+		return strings.ToLower(strings.TrimSpace(role))
+	}
+}
+
+// externalAgentFieldDiffs compares the exported EA document with the
+// res.external_agents row. Only field paths are returned; values (especially
+// binding-token hashes) never reach the report. Service-owned fields (uid,
+// version, timestamps) are intentionally not compared.
+func externalAgentFieldDiffs(doc *verifyExternalAgentDocument, rec *ExternalAgentRecord) []string {
+	if doc == nil || rec == nil {
+		return nil
+	}
+	var diffs []string
+	add := func(path, exportValue, dbValue string) {
+		if exportValue != dbValue {
+			diffs = append(diffs, path)
+		}
+	}
+	add("spec.role", normalizeVerifyExternalAgentRole(doc.Spec.Role), rec.Role)
+	eaType := strings.TrimSpace(doc.Spec.Type)
+	if eaType == "" {
+		eaType = externalAgentTypeExternal
+	}
+	add("spec.type", eaType, rec.Metadata.Type)
+	add("spec.runtime", strings.TrimSpace(doc.Spec.Runtime), rec.Runtime)
+	add("spec.team", strings.TrimSpace(doc.Spec.Team), rec.TeamKey)
+	add("spec.ownerHuman", strings.TrimSpace(doc.Spec.OwnerHuman), rec.OwnerHuman)
+	add("spec.matrixHandle", strings.TrimSpace(doc.Spec.MatrixHandle), rec.Metadata.MatrixHandle)
+	add("spec.displayName", strings.TrimSpace(doc.Spec.DisplayName), rec.DisplayName)
+	if !equalSortedStrings(doc.Spec.DelegatedTeams, rec.DelegatedTeams) {
+		diffs = append(diffs, "spec.delegatedTeams")
+	}
+	status := strings.TrimSpace(doc.Status.Status)
+	if status == "" {
+		status = ExternalAgentStatusUnbound
+	}
+	add("status.status", status, rec.Status)
+	add("status.matrixUserId", strings.TrimSpace(doc.Status.MatrixUserID), rec.MatrixUserID)
+	add("status.bindingTokenHash", strings.TrimSpace(doc.Status.BindingTokenHash), rec.BindingTokenHash)
+	add("status.boundAt", strings.TrimSpace(doc.Status.BoundAt), rec.Binding.BoundAt)
+	add("status.lastSeenAt", strings.TrimSpace(doc.Status.LastSeenAt), rec.Binding.LastSeenAt)
+	add("status.bindingExpiresAt", strings.TrimSpace(doc.Status.BindingExpiresAt), rec.Binding.BindingExpiresAt)
+	add("status.exchangeCodeId", strings.TrimSpace(doc.Status.ExchangeCodeID), rec.Binding.ExchangeCodeID)
+	add("status.exchangeStartedAt", strings.TrimSpace(doc.Status.ExchangeStartedAt), rec.Binding.ExchangeStartedAt)
+	if !equalSortedStrings(doc.Status.RoomIDs, rec.Rooms) {
+		diffs = append(diffs, "status.roomIds")
+	}
+
+	type joinCode struct {
+		CodeID     string
+		CodeHash   string
+		State      string
+		TTLHours   int
+		CreatedAt  string
+		ExpiresAt  string
+		ConsumedAt string
+		RevokedAt  string
+		ConsumedBy string
+	}
+	exportCodes := make([]joinCode, 0, len(doc.Spec.JoinCodes))
+	for _, jc := range doc.Spec.JoinCodes {
+		exportCodes = append(exportCodes, joinCode{
+			CodeID: jc.CodeID, CodeHash: jc.CodeHash, State: jc.State, TTLHours: jc.TTLHours,
+			CreatedAt: jc.CreatedAt, ExpiresAt: jc.ExpiresAt, ConsumedAt: jc.ConsumedAt,
+			RevokedAt: jc.RevokedAt, ConsumedBy: jc.ConsumedBy,
+		})
+	}
+	dbCodes := make([]joinCode, 0, len(rec.JoinCodes))
+	for _, jc := range rec.JoinCodes {
+		dbCodes = append(dbCodes, joinCode{
+			CodeID: jc.CodeID, CodeHash: jc.CodeHash, State: jc.State, TTLHours: jc.TTLHours,
+			CreatedAt: jc.CreatedAt, ExpiresAt: jc.ExpiresAt, ConsumedAt: jc.ConsumedAt,
+			RevokedAt: jc.RevokedAt, ConsumedBy: jc.ConsumedBy,
+		})
+	}
+	sort.Slice(exportCodes, func(i, j int) bool { return exportCodes[i].CodeID < exportCodes[j].CodeID })
+	sort.Slice(dbCodes, func(i, j int) bool { return dbCodes[i].CodeID < dbCodes[j].CodeID })
+	if len(exportCodes) != len(dbCodes) {
+		diffs = append(diffs, "spec.joinCodes")
+	} else {
+		for i := range exportCodes {
+			e, d := exportCodes[i], dbCodes[i]
+			prefix := fmt.Sprintf("spec.joinCodes[%s].", e.CodeID)
+			if e.CodeID != d.CodeID {
+				diffs = append(diffs, fmt.Sprintf("spec.joinCodes[%d].codeId", i))
+				continue
+			}
+			if e.CodeHash != d.CodeHash {
+				diffs = append(diffs, prefix+"codeHash")
+			}
+			if e.State != d.State {
+				diffs = append(diffs, prefix+"state")
+			}
+			if e.TTLHours != d.TTLHours {
+				diffs = append(diffs, prefix+"ttlHours")
+			}
+			if e.CreatedAt != d.CreatedAt {
+				diffs = append(diffs, prefix+"createdAt")
+			}
+			if e.ExpiresAt != d.ExpiresAt {
+				diffs = append(diffs, prefix+"expiresAt")
+			}
+			if e.ConsumedAt != d.ConsumedAt {
+				diffs = append(diffs, prefix+"consumedAt")
+			}
+			if e.RevokedAt != d.RevokedAt {
+				diffs = append(diffs, prefix+"revokedAt")
+			}
+			if e.ConsumedBy != d.ConsumedBy {
+				diffs = append(diffs, prefix+"consumedBy")
+			}
+		}
+	}
+	return diffs
+}
+
+// equalSortedStrings compares two string slices as sorted, trimmed sets so a
+// reordered JSON array is not reported as a field difference.
+func equalSortedStrings(a, b []string) bool {
+	norm := func(in []string) []string {
+		out := make([]string, 0, len(in))
+		for _, item := range in {
+			if item = strings.TrimSpace(item); item != "" {
+				out = append(out, item)
+			}
+		}
+		sort.Strings(out)
+		return out
+	}
+	na, nb := norm(a), norm(b)
+	if len(na) != len(nb) {
+		return false
+	}
+	for i := range na {
+		if na[i] != nb[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func indexVerifyItems(resource string, items []json.RawMessage) (map[string]json.RawMessage, error) {

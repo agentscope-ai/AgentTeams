@@ -1,7 +1,8 @@
-// Command agentteams-export captures the six business CR types from the
-// controller internal export endpoint and writes kubectl-List files that the
-// offline agentteams-import tool can consume. It is the migration-side
-// counterpart to -managers/-workers/-teams/-humans.
+// Command agentteams-export captures the six legacy business CR types plus
+// the R3 native ExternalAgent inventory from the controller internal export
+// endpoint and writes kubectl-List files that the offline import tools can
+// consume (agentteams-import for workers/teams/humans/managers/tables,
+// agentteams-ea-import for external-agents.json).
 package main
 
 import (
@@ -49,15 +50,16 @@ func main() {
 		log.Fatalf("agentteams-export: controller status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	var bundle struct {
-		ExportedAt string          `json:"exportedAt"`
-		Namespace  string          `json:"namespace"`
-		Counts     map[string]int  `json:"counts"`
-		Workers    json.RawMessage `json:"workers"`
-		Teams      json.RawMessage `json:"teams"`
-		Humans     json.RawMessage `json:"humans"`
-		Managers   json.RawMessage `json:"managers"`
-		Loops      json.RawMessage `json:"loops"`
-		Tables     json.RawMessage `json:"modelAccessTables"`
+		ExportedAt     string          `json:"exportedAt"`
+		Namespace      string          `json:"namespace"`
+		Counts         map[string]int  `json:"counts"`
+		Workers        json.RawMessage `json:"workers"`
+		Teams          json.RawMessage `json:"teams"`
+		Humans         json.RawMessage `json:"humans"`
+		Managers       json.RawMessage `json:"managers"`
+		Loops          json.RawMessage `json:"loops"`
+		Tables         json.RawMessage `json:"modelAccessTables"`
+		ExternalAgents json.RawMessage `json:"externalAgents"`
 	}
 	if err := json.Unmarshal(body, &bundle); err != nil {
 		log.Fatalf("agentteams-export: decode bundle: %v", err)
@@ -75,6 +77,7 @@ func main() {
 		{name: "managers.json", data: bundle.Managers},
 		{name: "loops.json", data: bundle.Loops},
 		{name: "model-access-tables.json", data: bundle.Tables},
+		{name: "external-agents.json", data: bundle.ExternalAgents},
 	}
 	for _, f := range files {
 		if len(f.data) == 0 {
@@ -103,7 +106,7 @@ func main() {
 	if err := os.WriteFile(filepath.Join(*outDir, "manifest.json"), append(manifest, '\n'), 0o644); err != nil {
 		log.Fatalf("agentteams-export: write manifest: %v", err)
 	}
-	fmt.Printf("exported %d workers, %d teams, %d humans, %d managers, %d loops, %d model access tables to %s\n",
+	fmt.Printf("exported %d workers, %d teams, %d humans, %d managers, %d loops, %d model access tables, %d external agents to %s\n",
 		bundle.Counts["workers"], bundle.Counts["teams"], bundle.Counts["humans"], bundle.Counts["managers"],
-		bundle.Counts["loops"], bundle.Counts["modelAccessTables"], *outDir)
+		bundle.Counts["loops"], bundle.Counts["modelAccessTables"], bundle.Counts["externalAgents"], *outDir)
 }

@@ -117,6 +117,30 @@ class OperationTest(unittest.TestCase):
             self.assertEqual(len(self.writes), 2, 'one begin, one verified return; no native body replay')
             upload.assert_called_once()
 
+    def test_claim_does_not_adopt_a_successor_after_verifying_a_return(self):
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, TEAMHARNESS_RUNTIME_CONFIG=root + '/runtime.yaml'):
+            op = self.recovery.begin_tools(self.identity, self.calls)
+            self.recovery.stage_tools(self.identity, op, self.results)
+            entry = {'task': copy.deepcopy(self.task), 'team_id': 'team', 'etag': 'etag'}
+            finish = self.recovery.finish_tools
+
+            def finish_then_reclaim(*args, **kwargs):
+                result = finish(*args, **kwargs)
+                self.task['execution']['generation'] += 1
+                return result
+
+            def request(method, path, body=None, *args, **kwargs):
+                if body and body.get('action') == 'claim':
+                    return entry
+                return self.transport(method, path, body, *args, **kwargs)
+
+            with patch.object(self.recovery, 'request', side_effect=request), \
+                    patch.object(self.recovery, 'finish_tools', side_effect=finish_then_reclaim), \
+                    patch('task_recovery.subprocess.run') as upload, self.assertRaises(RecoveryConflict):
+                self.recovery.claim({'instance_id': 'instance'}, entry)
+            upload.assert_called_once()
+            self.assertEqual(self.writes[-1]['operation']['state'], 'verified')
+
     def test_resume_independent_work_keeps_uncertainty_and_prevents_repeat(self):
         self.recovery.begin_tools(self.identity, self.calls)
         execution = self.task["execution"]

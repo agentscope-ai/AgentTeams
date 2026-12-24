@@ -387,7 +387,7 @@ def _invoke(payload, *, call=None, get_json=None, notify=None):
     admission = task_canonical.admit(context)
     if admission.get('ok') is not True:
         return admission
-    if action in {"plan", "accept", "reject"} and context.get("runId"):
+    if action in {"plan", "accept", "reject", "amend"} and context.get("runId"):
         arguments["_nativeRunId"] = context["runId"]
     if action == "get":
         snapshot = task_context.model_get(arguments, call)

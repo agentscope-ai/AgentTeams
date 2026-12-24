@@ -463,24 +463,9 @@ func (h *ProjectHandler) projectTaskOutcome(ctx context.Context, key string, chi
 			}
 		}
 		if coordinationReady(main) {
-			var notices map[string]taskNotificationIntent
-			encoded, _ := json.Marshal(main["task_notifications"])
-			_ = json.Unmarshal(encoded, &notices)
-			if notices == nil {
-				notices = map[string]taskNotificationIntent{}
-			}
-			name := coordinationString(coordinationMap(main, "task_plan"), "actor_name")
-			if name == "" && review != nil {
-				_, name = parseActor(review.Actor)
-			}
-			role := authpkg.RoleTeamLeader
-			handoffNote := ""
-			if handoff := taskHandoffOf(child); handoff != nil {
-				role, name = handoff.ActorRole, handoff.ActorName
-				handoffNote = handoff.Note
-			}
-			notices["ready"] = taskNotificationIntent{ReadyAt: time.Now().UTC().Format(time.RFC3339Nano), Event: coordinationEvent{Kind: "main_task_ready", MainTaskID: mainID, ProjectID: coordinationString(main, "project_id"), DeliveryID: coordinationString(main, "task_rework_id"), Handoff: handoffNote}, ActorRole: role, ActorName: name, Team: coordinationString(main, "team_id"), Status: "pending"}
-			main["task_notifications"] = notices
+			recordReadyNotice(main, child, review)
+		} else if outcome.Status == "completed" {
+			recordBlockerCheck(main, child)
 		}
 		next, _ := json.Marshal(main)
 		if len(next) > taskMetaCommitMaxBytes {
@@ -612,4 +597,26 @@ func validateTaskReviewCommit(w http.ResponseWriter, current, next []byte) bool 
 		}
 	}
 	return true
+}
+
+func recordReadyNotice(main, child map[string]any, review *taskReview) {
+	mainID := coordinationString(main, "task_id")
+	var notices map[string]taskNotificationIntent
+	encoded, _ := json.Marshal(main["task_notifications"])
+	_ = json.Unmarshal(encoded, &notices)
+	if notices == nil {
+		notices = map[string]taskNotificationIntent{}
+	}
+	name := coordinationString(coordinationMap(main, "task_plan"), "actor_name")
+	if name == "" && review != nil {
+		_, name = parseActor(review.Actor)
+	}
+	role := authpkg.RoleTeamLeader
+	handoffNote := ""
+	if handoff := taskHandoffOf(child); handoff != nil {
+		role, name = handoff.ActorRole, handoff.ActorName
+		handoffNote = handoff.Note
+	}
+	notices["ready"] = taskNotificationIntent{ReadyAt: time.Now().UTC().Format(time.RFC3339Nano), Event: coordinationEvent{Kind: "main_task_ready", MainTaskID: mainID, ProjectID: coordinationString(main, "project_id"), DeliveryID: coordinationString(main, "task_rework_id"), Handoff: handoffNote}, ActorRole: role, ActorName: name, Team: coordinationString(main, "team_id"), Status: "pending"}
+	main["task_notifications"] = notices
 }

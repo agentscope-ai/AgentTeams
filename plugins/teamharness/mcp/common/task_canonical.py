@@ -93,6 +93,11 @@ def confirmed(arguments, result):
     if arguments['action'] == 'begin':
         return task.get('id') == arguments.get('taskId') and task.get('status') == 'in_progress'
     if arguments['action'] == 'amend':
+        if task.get('status') == 'blocked':
+            resolution = result.get('amendment') or {}
+            return (result.get('effect') == 'committed' and task.get('id') == arguments.get('taskId')
+                    and bool(resolution.get('id')) and (arguments.get('remove') is True and resolution.get('remove') is True
+                    or bool(arguments.get('resolvedBy')) and resolution.get('resolvedBy') == arguments['resolvedBy']))
         if arguments.get('remove') is True:
             return (result.get('effect') == 'committed' and task.get('id') == arguments.get('taskId')
                     and task.get('status') == 'revision' and (result.get('amendment') or {}).get('remove') is True)

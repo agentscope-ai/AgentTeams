@@ -22,7 +22,7 @@ _ACTIONS = {
     "begin": ((), ("team",), {}),
     "submit": (("summary",), ("report", "status", "team", "handoff"), {"files": "file"}),
     "accept": (("submissionId", "note"), ("team",), {}),
-    "reject": (("submissionId", "note"), ("team", "replacementSpec", "replacementNodes"), {}),
+    "reject": (("submissionId", "note"), ("team", "replacementSpec", "replacementNodes", "resumeInput"), {}),
     "complete": (("report",), ("team",), {"artifacts": "artifact"}),
     "persist": (("mode",), ("team", "goal", "generation"), {}),
     "cancel": (("reason",), ("team",), {}),
@@ -32,7 +32,7 @@ _ACTIONS = {
     "files_get": ((), ("team", "name", "artifactId", "version"), {}),
     "files_put": (("source", "name"), ("kind", "team"), {}),
 }
-_FLAGS = {"eventId": "event", "submissionId": "submission", "artifactId": "artifact", "replacementSpec": "replacement-spec", "inputId": "input-id"}
+_FLAGS = {"resolvedBy": "resolved-by", "resumeInput": "resume-input", "eventId": "event", "submissionId": "submission", "artifactId": "artifact", "replacementSpec": "replacement-spec", "inputId": "input-id"}
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _READ_ONLY_ACTIONS = {"get", "files_list", "files_read"}
 
@@ -55,7 +55,9 @@ TASK_SCHEMA = {
             "mode": {"type": "string", "enum": ["follow_up", "off"]},
             "generation": {"type": "string", "description": "Current persist.generation for stopping a verified goal."},
             "goal": {"type": "string", "description": "The Human's goal, conditions, scope and restrictions in their own words. Omit when following the existing task."},
-            "remove": {"type": "boolean", "description": "Leader amend only: use true with execution taskId and note alone to remove an obsolete planned step. Downstream steps inherit its prerequisites. Never remove required work or approval steps."},
+            "resolvedBy": {"type": "string", "description": "Leader amend only. For an already reviewed obsolete blocker, provide a completed successor execution ID from the same plan and a note explaining coverage. Omit spec."},
+            "resumeInput": {"type": "string", "description": "Leader reject only. If the only blocker is one named main attachment, wait for that exact file and retry once. Omit replacementSpec."},
+            "remove": {"type": "boolean", "description": "Leader amend only: use true with execution taskId and note alone to remove an obsolete planned step or cancel an already reviewed obsolete blocked step. Downstream steps inherit its prerequisites. Never remove required work or approval steps."},
             "taskId": {"type": "string", "description": "Required except create. Use the public Task ID. For amend, use an execution ID to update its requirements or the main Task ID with replacementNodes to add missing steps."},
             "leader": {"type": "string", "description": "For create: registered Leader name."},
             "title": {"type": "string", "description": "For create: concise original request title."},
@@ -126,6 +128,7 @@ def schema(role: str) -> dict:
             "Use amend on an unfinished execution in your registered Team: use its execution ID, updated spec and note. To add omitted work such as an independent review, use amend with the main Task ID, spec, note and replacementNodes. This is available in ordinary task-room follow-ups and at final acceptance, including after completion. Entry nodes inherit accepted outputs; the main Task waits for the new steps. Resume a withdrawn Task only on a fresh Human instruction. "
             "With replacementNodes you can reassign or restructure that node before submission, preserving its history and downstream dependencies. Unverified in-flight effects must be resolved before structural replacement. "
             "After structural amendment, continue the replacement nodes, not the retired node. For submitted or blocked candidates use reject with their exact submissionId and correction DAG. "
+            "For a reviewed obsolete blocker, use amend on its execution ID with note and either resolvedBy for verified replacement evidence or remove=true when the step is no longer required. Omit spec. Preserve mandatory dependencies and approvals. "
             "If an accepted result is itself defective, use rework from its Task room, your dedicated Leader inbox or the prepared final acceptance, with the exact execution taskId, submissionId, correction spec and note. The system reruns the affected steps on the saved graph."
         )
     properties = result["inputSchema"]["properties"]
@@ -133,6 +136,8 @@ def schema(role: str) -> dict:
     for action in allowed:
         required, optional, repeated = _ACTIONS[action]
         fields.update((*required, *optional, *repeated))
+    if "amend" in allowed:
+        fields.add("resolvedBy")
     result["inputSchema"]["properties"] = {key: value for key, value in properties.items() if key in fields}
     result["inputSchema"]["properties"]["action"]["enum"] = [action for action in _ACTIONS if action in allowed]
     if "create" not in allowed:
@@ -157,6 +162,10 @@ def command(arguments: dict) -> tuple[list[str], dict[str, str]]:
             raise ValueError("remove must be boolean")
         if arguments["remove"]:
             required, optional = ("note",), ("team", "remove")
+    if action == "amend" and "resolvedBy" in arguments:
+        required, optional = ("note", "resolvedBy"), ("team",)
+    if action == "reject" and "resumeInput" in arguments and ("replacementNodes" in arguments or "replacementSpec" in arguments):
+        raise ValueError("resumeInput cannot be combined with immediate replacement")
     allowed = {"action", *required, *optional, *repeated}
     if action != "create":
         allowed.add("taskId")
@@ -364,7 +373,7 @@ def run(arguments: dict) -> dict:
     if isinstance(arguments, dict) and "_nativeRunId" in arguments:
         arguments = dict(arguments)
         run_id = arguments.pop("_nativeRunId")
-        if (arguments.get("action") not in {"plan", "accept", "reject"} or not isinstance(run_id, str)
+        if (arguments.get("action") not in {"plan", "accept", "reject", "amend"} or not isinstance(run_id, str)
                 or not re.fullmatch(r"[!-~]{1,1024}", run_id)):
             return {"ok": False, "effect": "none", "error": "invalid_native_run_id"}
         # Execution correlation is transport metadata, outside the operation's durable identity.

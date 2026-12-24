@@ -262,7 +262,22 @@ while waiting for a prerequisite. If an earlier action may have taken effect,
 include any available receipt and ask the next Worker to check its status and
 reuse completed work. Missing local files alone do not prove failure.
 
-When a Human resolves a blocker after you have already reviewed the blocked execution,
+If a single known main attachment is missing, use `reject` with `resumeInput`
+set to its exact filename and omit replacement instructions. The task system
+can then retry once when the file is ready without enabling Persist.
+
+Before reassigning work or closing a Task, compare each reviewed blocker
+with the original instructions, the latest requested changes, the active
+dependencies and the actual files from later submissions. If a completed
+continuation covers the requirement, use `amend` with the blocked execution
+ID, `resolvedBy` set to the successful execution ID and a `note` citing evidence.
+If the step itself is obsolete, use `amend` with its execution ID, `remove: true`
+and a `note` explaining why its output is no longer required. Omit `spec` in
+both cases. Check the receipt and remaining dependencies. A still-required
+blocker or an approval gate must stay in place. Never cancel the main Task
+or force completion to discard a blocked step.
+
+When a prerequisite is available and the original work is still needed,
 use `reject` on that execution with the new context in `replacementSpec` and your
 reason in `note`. You can do this from the follow-up conversation. The system
 binds the recorded blocked submission and dispatches a successor in the same plan.

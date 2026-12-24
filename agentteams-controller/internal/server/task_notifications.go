@@ -151,7 +151,19 @@ func (h *ProjectHandler) flushTaskNotification(ctx context.Context, key, kind st
 		}
 		caller := &authpkg.CallerIdentity{Role: intent.ActorRole, Username: intent.ActorName, Team: intent.Team}
 		var admitted coordinationAdmission
-		if strings.HasPrefix(kind, "amended-") {
+		if strings.HasPrefix(kind, "blocker-check-") {
+			var main map[string]any
+			if json.Unmarshal(body, &main) != nil {
+				return taskNotificationStatus{Status: "pending", Error: "invalid plan"}
+			}
+			admitted, err = h.sendBlockerCheck(ctx, key, main, intent)
+			if errors.Is(err, errCoordinationRejected) {
+				if result := supersede(); result != nil {
+					return *result
+				}
+				continue
+			}
+		} else if strings.HasPrefix(kind, "amended-") {
 			// Reuse canonical assignment routing solely to authenticate the sender
 			// and recipient. Deliver ordinary directed text so the common room
 			// supplement path steers an active run or resumes the existing task.

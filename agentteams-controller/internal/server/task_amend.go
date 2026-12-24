@@ -16,6 +16,7 @@ import (
 )
 
 type taskAmendRequest struct {
+	ResolvedBy       string         `json:"resolvedBy,omitempty"`
 	Remove           bool           `json:"remove,omitempty"`
 	Spec             string         `json:"spec"`
 	Note             string         `json:"note"`
@@ -30,8 +31,12 @@ func (h *ProjectHandler) AmendTask(w http.ResponseWriter, r *http.Request) {
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, taskMetaCommitMaxBytes))
 	decoder.DisallowUnknownFields()
 	var extra any
-	if !isSafeTaskID(id) || decoder.Decode(&input) != nil || decoder.Decode(&extra) != io.EOF || (!input.Remove && strings.TrimSpace(input.Spec) == "") || strings.TrimSpace(input.Note) == "" {
+	if !isSafeTaskID(id) || decoder.Decode(&input) != nil || decoder.Decode(&extra) != io.EOF || (!input.Remove && input.ResolvedBy == "" && strings.TrimSpace(input.Spec) == "") || strings.TrimSpace(input.Note) == "" {
 		writeError(w, 400, "execution task id, spec and change note required")
+		return
+	}
+	if input.ResolvedBy != "" && (!isSafeTaskID(input.ResolvedBy) || input.ResolvedBy == id || input.Remove || input.Spec != "" || input.ReplacementNodes != nil) {
+		writeError(w, 400, "resolution requires a distinct completed execution and a note only")
 		return
 	}
 	if input.Remove && (input.Spec != "" || input.ReplacementNodes != nil) {
@@ -83,6 +88,55 @@ func (h *ProjectHandler) AmendTask(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !h.ownsMainTask(w, r, main) {
+			return
+		}
+		if input.ResolvedBy != "" || (input.Remove && task["status"] == "blocked") {
+			mainKey := path.Join(path.Dir(path.Dir(key)), mainID, "meta.json")
+			if main["task_id"] != mainID || task["task_id"] != id {
+				writeError(w, 409, "invalid task identity")
+				return
+			}
+			archived := coordinationMap(coordinationMap(main, "task_attempts"), id)
+			resolution := map[string]any{"id": taskRevisionID(team, id, caller.Username, input), "remove": input.Remove, "resolvedBy": input.ResolvedBy}
+			if coordinationMap(archived, "resolution")["id"] != resolution["id"] {
+				if !h.taskExecutionAdmission(w, r, mainKey, main) || !h.taskExecutionAdmission(w, r, key, task) {
+					return
+				}
+				var next map[string]any
+				if !input.Remove {
+					nextKey := path.Join(path.Dir(path.Dir(key)), input.ResolvedBy, "meta.json")
+					data, err := h.oss.GetObject(r.Context(), nextKey)
+					if err != nil || json.Unmarshal(data, &next) != nil || next["task_id"] != input.ResolvedBy {
+						writeError(w, 409, "completed successor unavailable")
+						return
+					}
+					if !h.taskExecutionAdmission(w, r, nextKey, next) {
+						return
+					}
+				}
+				if !resolveBlockedAttempt(main, task, next, input.Note, authzActor(caller)) {
+					writeError(w, 409, "expected an unprotected reviewed blocker and valid resolution in the same active plan")
+					return
+				}
+				coordinationMap(coordinationMap(main, "task_attempts"), id)["resolution"] = resolution
+				updated, err := json.Marshal(main)
+				if err != nil || len(updated) > taskMetaCommitMaxBytes {
+					writeError(w, 413, "resolution exceeds task record limit")
+					return
+				}
+				if err = strict.PutObjectIfMatchStrict(r.Context(), mainKey, updated, contentETag(mainBody)); errors.Is(err, oss.ErrPreconditionFailed) {
+					continue
+				} else if err != nil {
+					writeError(w, 503, "resolution write uncertain")
+					return
+				}
+			}
+			if coordinationReady(main) {
+				h.flushTaskNotification(r.Context(), mainKey, "ready")
+			} else if main["status"] == "in_progress" {
+				_ = h.reconcileTaskPlan(r.Context(), mainKey)
+			}
+			httputil.WriteJSON(w, 200, map[string]any{"effect": "committed", "task": publicTaskResource(id, team, task), "amendment": resolution, "ready": coordinationReady(main)})
 			return
 		}
 		if main["status"] == "completed" || main["status"] == "cancelled" {

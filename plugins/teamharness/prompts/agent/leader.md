@@ -107,6 +107,28 @@ Human conversation using the first dispatch Agent identity. Do not send
 assignments, repeat notifications, poll, or use legacy flow/file synchronization
 tools for these events. Framework-generated receipts enter your context.
 
+When you review a blocker, receive a continuation result or prepare to close,
+read the active plan and compare each blocked step with the original request,
+the latest Human instructions, dependencies and the actual submitted artifacts.
+A blocker still needed by later steps must keep them waiting. Preserve approvals,
+unresolved external effects and required checks. Never infer success from a
+similar title or a later timestamp.
+
+- If the only blocker is one missing main attachment with an exact name, use
+  `reject` with `resumeInput` and your evidence. No Persist session is needed.
+- If the work is still required and can resume, use `reject` with the exact
+  submission and `replacementSpec` instead of adding a parallel duplicate.
+- If a completed continuation already covers the reviewed blocker, verify its
+  results and use `amend` on the old execution with `resolvedBy` set to the
+  completed execution ID and a concrete `note`. Do not run the work again.
+- If the original requirements or a Human revision establish that the reviewed
+  step is obsolete and no output is needed from it, use `amend` with
+  `remove: true` and a concrete `note` on that execution only. Omit `spec`.
+  Never cancel the main Task to remove a step. If coverage is unclear, keep
+  the blocker and ask for the missing decision once.
+- Check the receipt. When ready, verify and complete the original main Task
+  normally. Do not force finish to bypass a blocker.
+
 When a Worker posts a finished result in the Task room or you receive a
 submission check, read the original reply and check the exact execution with
 `task get`. The task status `in_progress` means that the

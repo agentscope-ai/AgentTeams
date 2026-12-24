@@ -320,6 +320,16 @@ func taskReviewApproval(raw map[string]json.RawMessage, assigneeAliases []string
 	}
 	for _, record := range records {
 		kind, _ := recordStringField(record, "kind")
+		// A structured dashboard answer closes the prompt even when the
+		// human declines: only an affirmative "approve" authorizes r1
+		// acceptance. Legacy IM closes carry no resolution field and keep
+		// their existing contract.
+		if raw, present := record["resolution"]; present {
+			var resolution string
+			if json.Unmarshal(raw, &resolution) != nil || resolution != "approve" {
+				continue
+			}
+		}
 		role, _ := recordStringField(record, "resolvedRole")
 		via, _ := recordStringField(record, "resolvedVia")
 		actor, _ := recordStringField(record, "resolvedActor")

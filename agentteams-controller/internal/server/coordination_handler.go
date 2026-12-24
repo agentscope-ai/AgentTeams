@@ -117,6 +117,14 @@ func (h *CoordinationHandler) readTaskDocument(ctx context.Context, storageTeam,
 	}
 	return doc, err
 }
+
+func (h *CoordinationHandler) readPlanDocument(ctx context.Context, e coordinationEvent) (map[string]any, error) {
+	if e.MainTaskID != "" {
+		return h.readTaskDocument(ctx, e.StorageTeam, e.MainTaskID)
+	}
+	return h.read(ctx, coordinationPlanPath(e, "meta.json"))
+}
+
 func coordinationString(x map[string]any, key string) string { v, _ := x[key].(string); return v }
 func coordinationMap(x map[string]any, key string) map[string]any {
 	v, _ := x[key].(map[string]any)
@@ -336,12 +344,7 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 		if !coordinationStorageTeamSafe(e.StorageTeam) {
 			return reject()
 		}
-		var project map[string]any
-		if e.MainTaskID != "" {
-			project, err = h.readTaskDocument(ctx, e.StorageTeam, e.MainTaskID)
-		} else {
-			project, err = h.read(ctx, coordinationPlanPath(e, "meta.json"))
-		}
+		project, err := h.readPlanDocument(ctx, e)
 		if err != nil {
 			return e, err
 		}

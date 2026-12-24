@@ -66,3 +66,26 @@ func TestCoordinationTransientTaskReadKeepsRetrying(t *testing.T) {
 		t.Fatalf("transient read error = %q", d.Error)
 	}
 }
+
+func TestCoordinationDeliveredClosureTaskRead(t *testing.T) {
+	for _, transient := range []bool{false, true} {
+		h, store := coordinationFixture(t)
+		if transient {
+			h.deps.OSS = &failingTaskReadStore{Memory: store}
+		} else if err := store.DeleteObject(t.Context(), "teams/alpha/shared/tasks/t1/meta.json"); err != nil {
+			t.Fatal(err)
+		}
+		d := coordinationDelivery{
+			Event:     coordinationEvent{Kind: "main_task_ready", Protocol: "task/v1", StorageTeam: "alpha", MainTaskID: "t1"},
+			Transport: "matrix", Status: "running", NativeID: "matrix:$sent",
+		}
+		h.advance(t.Context(), &d, func() error { return nil })
+		if transient {
+			if d.Status != "running" || d.Error != "closure state unavailable" {
+				t.Fatalf("transient closure read: %s %s", d.Status, d.Error)
+			}
+		} else if d.Status != "ignored" || d.Error != "referenced task no longer exists" {
+			t.Fatalf("deleted closure task: %s %s", d.Status, d.Error)
+		}
+	}
+}

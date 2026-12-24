@@ -23,6 +23,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from mcp.lifecycle import kernel_adapter  # noqa: E402
+from mcp.lifecycle.policy_effects import policy_fingerprint  # noqa: E402
 from mcp.lifecycle.taskforge_client import KERNEL_TASKS, TaskForgeError  # noqa: E402
 
 
@@ -390,8 +391,17 @@ def stub(monkeypatch: pytest.MonkeyPatch):
     server.server_close()
 
 
-def _taskflow(action: str, payload: dict[str, Any], role: str = "worker") -> dict[str, Any]:
-    return kernel_adapter.taskflow({"action": action, "payload": payload}, action, payload, role)
+def _taskflow(
+    action: str,
+    payload: dict[str, Any],
+    role: str = "worker",
+    *,
+    arguments: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    args: dict[str, Any] = {"action": action, "payload": payload}
+    if arguments:
+        args.update(arguments)
+    return kernel_adapter.taskflow(args, action, payload, role)
 
 
 def _create_calls(stub: Any) -> list[dict[str, Any]]:
@@ -851,8 +861,17 @@ def test_conflict_maps_to_tool_error(stub: Any) -> None:
     assert out["code"] == "cancellation_conflict"
 
 
-def _projectflow(action: str, payload: dict[str, Any], role: str = "leader") -> dict[str, Any]:
-    return kernel_adapter.projectflow({"action": action, "payload": payload, "role": role}, action, payload)
+def _projectflow(
+    action: str,
+    payload: dict[str, Any],
+    role: str = "leader",
+    *,
+    arguments: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    args: dict[str, Any] = {"action": action, "payload": payload, "role": role}
+    if arguments:
+        args.update(arguments)
+    return kernel_adapter.projectflow(args, action, payload)
 
 
 def _task_row(task_id: str, status: str, assignee: str = "") -> dict[str, Any]:
@@ -1703,3 +1722,226 @@ def test_delegate_hidden_project_falls_back_to_task_paused_loop(stub: Any) -> No
     assert out is not None and out["ok"] is False
     assert out["code"] == "loop_paused" and out["status"] == 409
     assert [c["path"] for c in stub.calls if c["method"] == "POST"] == []
+
+
+# ---------------------------------------------------------------------------
+# TH-21 dispatch mandate parity on the kernel path
+# ---------------------------------------------------------------------------
+
+
+def _mandate_workspace(tmp_path: Path) -> Path:
+    (tmp_path / "SOUL.md").write_text("governance v1", encoding="utf-8")
+    return tmp_path
+
+
+def _kernel_delegate(
+    tmp_path: Path,
+    *,
+    task_id: str = "tx",
+    assigned: str = "w1",
+    account: str = "leader1",
+) -> dict[str, Any]:
+    return _taskflow(
+        "delegate_task",
+        {
+            "taskId": task_id,
+            "projectId": "p1",
+            "assignedTo": assigned,
+            "title": "do it",
+            "spec": "the spec",
+        },
+        role="leader",
+        arguments={"workspaceDir": str(tmp_path), "account_id": account},
+    )
+
+
+def _kernel_ack(
+    tmp_path: Path, task_id: str = "tx", *, account: str = "worker1"
+) -> dict[str, Any]:
+    return _taskflow(
+        "ack_task",
+        {"taskId": task_id},
+        role="worker",
+        arguments={"workspaceDir": str(tmp_path), "account_id": account},
+    )
+
+
+def test_kernel_delegate_records_dispatch_mandate(stub: Any, tmp_path: Path) -> None:
+    _mandate_workspace(tmp_path)
+    out = _kernel_delegate(tmp_path)
+    assert out is not None and out["ok"], out
+    expected = policy_fingerprint(tmp_path)
+    assert expected > 0
+    dispatch = stub.created_tasks["tx"]["metadata_json"]["dispatch"]
+    assert dispatch["policy_version"] == expected
+    assert dispatch["basis"] == "taskflow.delegate_task"
+    assert dispatch["actor"].startswith("leader:")
+    assert dispatch["scope"] == {
+        "task_id": "tx",
+        "project_id": "p1",
+        "assigned_to": "w1",
+    }
+    # The response view carries the mandate, like the file-mode task meta.
+    assert out["task"]["dispatch"] == dispatch
+
+
+def test_kernel_policy_change_blocks_resume(stub: Any, tmp_path: Path) -> None:
+    _mandate_workspace(tmp_path)
+    delegated = _kernel_delegate(tmp_path)
+    assert delegated is not None and delegated["ok"], delegated
+    (tmp_path / "SOUL.md").write_text("governance v2", encoding="utf-8")
+    acked = _kernel_ack(tmp_path)
+    assert acked is not None and acked["ok"] is False
+    assert acked["code"] == "policy_changed" and acked["status"] == 409
+    assert "policy" in acked["error"] and "delegate_task" in acked["error"]
+    # The task was not resumed: no claim was sent.
+    assert not [c for c in stub.calls if c["path"] == "/api/v1/tasks/tx/claim"]
+    assert stub.created_tasks["tx"]["status"] == "assigned"
+
+
+def test_kernel_unchanged_policy_allows_resume(stub: Any, tmp_path: Path) -> None:
+    _mandate_workspace(tmp_path)
+    assert _kernel_delegate(tmp_path)["ok"]
+    acked = _kernel_ack(tmp_path)
+    assert acked is not None and acked["ok"], acked
+    assert acked["task"]["status"] == "in_progress"
+    assert [c for c in stub.calls if c["path"] == "/api/v1/tasks/tx/claim"]
+
+
+def test_kernel_legacy_record_without_dispatch_allows_resume(
+    stub: Any, tmp_path: Path
+) -> None:
+    _mandate_workspace(tmp_path)
+    stub.task_by_id["t1"] = _assigned_row("t1", "w1")
+    acked = _kernel_ack(tmp_path, "t1")
+    assert acked is not None and acked["ok"], acked
+    assert "dispatch" not in acked["task"]
+
+
+def test_kernel_version_zero_baseline_is_never_rejected(
+    stub: Any, tmp_path: Path
+) -> None:
+    _mandate_workspace(tmp_path)
+    row = _assigned_row("t1", "w1")
+    row["metadata_json"] = {
+        "dispatch": {
+            "policy_version": 0,
+            "basis": "taskflow.delegate_task",
+            "actor": "leader:default",
+            "scope": {"task_id": "t1", "project_id": "p1", "assigned_to": "w1"},
+        }
+    }
+    stub.task_by_id["t1"] = row
+    acked = _kernel_ack(tmp_path, "t1")
+    assert acked is not None and acked["ok"], acked
+    assert acked["task"]["status"] == "in_progress"
+
+
+def test_kernel_without_workspace_records_zero_baseline(
+    stub: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Kernel deployments that never resolve a workspace keep the legacy
+    # behavior: version 0 is recorded and never enforced.
+    for key in (
+        "TEAMHARNESS_SHARED_DIR",
+        "AGENTTEAMS_SHARED_DIR",
+        "QWENPAW_WORKING_DIR",
+        "COPAW_WORKING_DIR",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    delegated = _taskflow(
+        "delegate_task",
+        {"taskId": "tx", "projectId": "p1", "assignedTo": "w1", "title": "do it"},
+        role="leader",
+    )
+    assert delegated is not None and delegated["ok"], delegated
+    dispatch = stub.created_tasks["tx"]["metadata_json"]["dispatch"]
+    assert dispatch["policy_version"] == 0
+    acked = _taskflow("ack_task", {"taskId": "tx"}, role="worker")
+    assert acked is not None and acked["ok"], acked
+
+
+def test_kernel_redelegate_to_new_assignee_reanchors_mandate(
+    stub: Any, tmp_path: Path
+) -> None:
+    _mandate_workspace(tmp_path)
+    assert _kernel_delegate(tmp_path)["ok"]
+    (tmp_path / "SOUL.md").write_text("governance v2", encoding="utf-8")
+    out = _kernel_delegate(tmp_path, assigned="w2")
+    assert out is not None and out["ok"], out
+    assert out["task"]["assigned_to"] == "w2"
+    dispatch = stub.created_tasks["tx"]["metadata_json"]["dispatch"]
+    assert dispatch["policy_version"] == policy_fingerprint(tmp_path)
+    assert dispatch["scope"]["assigned_to"] == "w2"
+    # Re-anchored under the current policy, so the resume is allowed again.
+    acked = _kernel_ack(tmp_path)
+    assert acked is not None and acked["ok"], acked
+    assert acked["task"]["status"] == "in_progress"
+
+
+def test_kernel_advance_auto_dispatch_records_mandate(
+    stub: Any, tmp_path: Path
+) -> None:
+    _mandate_workspace(tmp_path)
+    _seed_main(stub, "in_progress", [("c1", "planned", "@w1:matrix.local")])
+    out = _taskflow(
+        "advance_task",
+        {"mainTaskId": "m1"},
+        role="leader",
+        arguments={"workspaceDir": str(tmp_path)},
+    )
+    assert out is not None and out["ok"], out
+    dispatch = stub.created_tasks["c1"]["metadata_json"]["dispatch"]
+    assert dispatch["policy_version"] == policy_fingerprint(tmp_path)
+    assert dispatch["scope"]["task_id"] == "c1"
+
+
+def test_kernel_start_task_auto_dispatch_records_mandate(
+    stub: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _mandate_workspace(tmp_path)
+    _install_fake_roomflow(monkeypatch)
+    out = _taskflow(
+        "start_task",
+        {
+            "taskId": "m1",
+            "projectId": "p1",
+            "spec": "build X",
+            "roomId": "!src:matrix.local",
+            "tasks": [
+                {"taskId": "c1", "title": "A", "assignedTo": "@w1:matrix.local", "spec": "do A"},
+            ],
+        },
+        role="leader",
+        arguments={"workspaceDir": str(tmp_path)},
+    )
+    assert out is not None and out["ok"], out
+    dispatch = stub.created_tasks["c1"]["metadata_json"]["dispatch"]
+    assert dispatch["policy_version"] == policy_fingerprint(tmp_path)
+    assert dispatch["scope"]["task_id"] == "c1"
+
+
+def test_projectflow_advance_auto_dispatch_records_mandate(
+    stub: Any, tmp_path: Path
+) -> None:
+    _mandate_workspace(tmp_path)
+    stub.task_list = [
+        {
+            "id": "n1",
+            "project_uid": "p1",
+            "title": "N1",
+            "status": "planned",
+            "assignee_id": "@w1:matrix.local",
+            "description": "spec n1",
+            "version": 1,
+        }
+    ]
+    out = _projectflow(
+        "advance_project",
+        {"projectId": "p1", "dispatchMode": "automatic", "roomId": "!r1:matrix.local"},
+        arguments={"workspaceDir": str(tmp_path)},
+    )
+    assert out is not None and out["ok"], out
+    dispatch = stub.created_tasks["n1"]["metadata_json"]["dispatch"]
+    assert dispatch["policy_version"] == policy_fingerprint(tmp_path)
+    assert dispatch["scope"]["task_id"] == "n1"

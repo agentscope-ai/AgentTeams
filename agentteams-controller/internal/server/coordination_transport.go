@@ -261,6 +261,12 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 				d.Status = "ignored"
 				d.Error = "recipient or execution identity changed"
 			}
+		} else if errors.Is(err, errCoordinationTaskAbsent) {
+			// The task a queued delivery references no longer exists; no retry
+			// can make it resolvable. Archive the delivery as ignored (no
+			// failure notice: there is no task left to notify about).
+			d.Status = "ignored"
+			d.Error = "referenced task no longer exists"
 		} else {
 			d.Error = "canonical routing unavailable"
 		}

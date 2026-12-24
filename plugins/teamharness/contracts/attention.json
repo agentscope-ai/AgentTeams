@@ -19,9 +19,9 @@
     },
     "resolve_paths": {
       "matrix": "the human answers in the task room; the room reply or command closes the record with resolvedVia=im_reply or im_command, resolvedBy, and resolveEvidence citing the room message. kind=approval additionally requires the trusted human runtime role (approval_requires_human) while the switch is on",
-      "dashboard": "TH-4 POST /api/v1/projects/{id}/attention/{taskId}/resolve — resolution is an option id OR free text (a legacy record can only be free text); free text requires evidence {\"freeform\": true} and a record that carries options rejects a text that matches no option id (resolution_not_an_option, 400); the close is recorded with resolvedVia=dashboard"
+      "dashboard": "POST /api/v1/tasks/{id}/attention/resolve — resolution is an option id OR free text (a legacy record can only be free text); free text requires evidence {\"freeform\": true} and a record that carries options rejects a text that matches no option id (resolution_not_an_option, 400); the close is recorded with resolvedVia=dashboard"
     },
-    "event_identity": "the attention_raised event id fingerprints the record's stable identity (the creation-time fields as canonical JSON), not the post-write meta bytes — see signal-mapping.json id_rule, attention family (#1506)"
+    "event_identity": "the py:attention_raised event id fingerprints the record's stable identity (the creation-time fields as canonical JSON), not the post-write meta bytes — see signal-mapping.json id_rule, attention family (#1506); the Go-side attention emitters (attention_resolved, attention_overdue, and the service's outbox mapping onto attention_raised) keep the standard ten-field rule"
   },
   "stall_thresholds": {
     "blocked": 2,

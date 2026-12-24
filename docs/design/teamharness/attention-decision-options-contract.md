@@ -83,11 +83,13 @@ requires the trusted human runtime role; closing a `kind=decision` record
 (legacy or option-carrying) needs no trusted role — the provenance is
 recorded, authority rules only bind the approval channel.
 
-### 4.2 Dashboard (TH-4)
+### 4.2 Dashboard (task-level resolve)
 
-`POST /api/v1/projects/{id}/attention/{taskId}/resolve`
-(landing in PR #1515; contract in
-`方案与设计/AgentTeams/下版本1.2.6-1.2.7/11-团协线-TeamHarness-千锻-Matrix/06-前端契约-20261103.md` §4):
+`POST /api/v1/tasks/{id}/attention/resolve` (`{id}` is the task id; the
+controller gateway registers the task-level route and forwards it to the
+service's resolve handler. The earlier project-scoped
+`POST /api/v1/projects/{id}/attention/{taskId}/resolve` route is retired
+with the task-module move):
 
 ```
 Body: {"resolution": "<option id 或自由文本>", "comment"?: "≤500", "evidence"?: {…} ≤4KB}
@@ -103,16 +105,21 @@ Body: {"resolution": "<option id 或自由文本>", "comment"?: "≤500", "evide
   `resolution_not_an_option`(400) / `attention_already_resolved`(409) /
   `task_changed_during_resolve`(409).
 
-Until TH-4 lands, the dashboard close is not exercisable end-to-end; the
-shared runtime choke point (this document's §4 Matrix/`resolvedVia`
-semantics) is what the tests in `test_protocol_guard.py` cover for both
-surfaces.
+The task-level route is wired through the controller gateway into the
+service's resolve handler in the current stack. The shared runtime choke
+point (this document's §4 Matrix/`resolvedVia` semantics) is what the tests
+in `test_protocol_guard.py` cover for both surfaces.
 
-## 5. Event identity (attention_raised, #1506)
+## 5. Event identity (`py:attention_raised`, #1506)
 
-`SIG-ATTENTION` (emitter `py:attention_raised`) is Python-only — the Go
-controller emits no attention event. Its event id fingerprints the raised
-record's **stable identity** — the creation-time fields
+The Python plugin's raised event (`py:attention_raised`) uses a
+stable-identity rule; the Go side also emits attention signals
+(`attention_resolved`, `attention_overdue`, and the service's outbox mapping
+of `task.block` / `task.approval_requested` / `loop.trigger` onto
+`attention_raised`), and those keep the standard fixed ten-field input in
+`contracts/signal-mapping.json` `id_rule` unchanged. The Python emitter's
+event id fingerprints the raised record's **stable identity** — the
+creation-time fields
 `{kind, attempt, question, options, suggested, timeoutAt, expiresAt}` as
 canonical JSON (sorted keys, compact separators, raw unicode) — **not** the
 post-write meta bytes: the S4a notification-outcome write

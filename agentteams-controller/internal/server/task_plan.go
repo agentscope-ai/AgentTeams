@@ -381,12 +381,12 @@ func (h *ProjectHandler) validatePlanAssignees(w http.ResponseWriter, r *http.Re
 		// owner's teams, within the delegated scope. No Team CR membership
 		// is required; room membership is handled by the plan room flow.
 		reader := externalAgentReader(h.coordination.deps)
-		agent, aerr := externalAgentByRef(r.Context(), reader, h.coordination.deps.Namespace, nodes[i].AssignedTo)
+		agent, aerr := externalAgentByRef(r.Context(), reader, nodes[i].AssignedTo)
 		if aerr != nil || agent == nil || agent.Name == leader {
 			writeError(w, 403, "execution must target an independent registered Worker")
 			return false
 		}
-		if !externalAgentAssignableBy(r.Context(), reader, h.coordination.deps.Namespace, caller, caller.Team, agent) {
+		if !externalAgentAssignableBy(r.Context(), reader, caller, caller.Team, agent) {
 			writeError(w, 403, "execution assignee is outside your Team")
 			return false
 		}

@@ -52,8 +52,13 @@ const (
 // a team through a one-time join code; the controller never creates a
 // container for it.
 type ExternalAgentHandler struct {
-	client         client.Client
-	namespace      string
+	client    client.Client
+	namespace string
+	// store is the EA persistence authority. The constructor wires the
+	// CR-backed store; SetExternalAgentStore swaps in the service-backed
+	// store (AGENTTEAMS_EXTERNAL_AGENT_BACKEND=service). nil/CR keeps the
+	// legacy behavior and all existing handler tests unchanged.
+	store          authpkg.ExternalAgentStore
 	matrix         matrix.Client
 	homeserverURL  string
 	appServiceMode bool
@@ -85,6 +90,7 @@ func NewExternalAgentHandler(c client.Client, namespace string, m matrix.Client,
 	return &ExternalAgentHandler{
 		client:         c,
 		namespace:      namespace,
+		store:          authpkg.NewCRExternalAgentStore(c, namespace),
 		matrix:         m,
 		homeserverURL:  strings.TrimRight(matrixURL, "/"),
 		appServiceMode: appServiceMode,
@@ -96,6 +102,23 @@ func NewExternalAgentHandler(c client.Client, namespace string, m matrix.Client,
 		rlLimit:        externalAgentRateLimitMax,
 		rlHits:         make(map[string][]time.Time),
 	}
+}
+
+// SetExternalAgentStore swaps the EA persistence authority after
+// construction. The HTTP server calls it with the shared service-backed store
+// when AGENTTEAMS_EXTERNAL_AGENT_BACKEND=service; a nil store restores the
+// CR-backed path.
+func (h *ExternalAgentHandler) SetExternalAgentStore(store authpkg.ExternalAgentStore) {
+	h.store = store
+}
+
+// externalAgentStore returns the configured EA store, falling back to the
+// CR-backed store for handlers built directly in tests.
+func (h *ExternalAgentHandler) externalAgentStore() authpkg.ExternalAgentStore {
+	if h.store != nil {
+		return h.store
+	}
+	return authpkg.NewCRExternalAgentStore(h.client, h.namespace)
 }
 
 // externalAgentHTTPError carries an API status and client-facing message
@@ -149,13 +172,20 @@ func (h *ExternalAgentHandler) CreateExternalAgent(w http.ResponseWriter, r *htt
 		writeExternalAgentError(w, http.StatusBadRequest, "name must be 1-32 chars of [a-z0-9-]")
 		return
 	}
-	req.Role = strings.TrimSpace(req.Role)
+	req.Role = strings.ToLower(strings.TrimSpace(req.Role))
+	// The CRD/public API slot for the secretary role is "assistant"; accept
+	// the canonical role-model spelling "secretary" as an input alias and
+	// normalize it to the CR slot. The service records the canonical
+	// "secretary" value (the controller<->service store maps it back).
+	if req.Role == "secretary" {
+		req.Role = v1beta1.ExternalAgentRoleAssistant
+	}
 	if req.Role == "" {
 		writeExternalAgentError(w, http.StatusBadRequest, "role is required (worker or assistant)")
 		return
 	}
 	if req.Role != v1beta1.ExternalAgentRoleWorker && req.Role != v1beta1.ExternalAgentRoleAssistant {
-		writeExternalAgentError(w, http.StatusBadRequest, "role must be worker or assistant")
+		writeExternalAgentError(w, http.StatusBadRequest, "role must be worker or assistant (secretary)")
 		return
 	}
 	req.MatrixHandle = strings.ToLower(strings.TrimSpace(req.MatrixHandle))
@@ -289,7 +319,7 @@ func (h *ExternalAgentHandler) CreateExternalAgent(w http.ResponseWriter, r *htt
 	conflict, conflictErr := h.matrixHandleConflict(r.Context(), req.MatrixHandle, "")
 	var createErr error
 	if conflictErr == nil && conflict == "" {
-		createErr = h.client.Create(r.Context(), obj)
+		createErr = h.externalAgentStore().CreateExternalAgent(r.Context(), obj)
 	}
 	h.handleMu.Unlock()
 
@@ -315,7 +345,7 @@ func (h *ExternalAgentHandler) CreateExternalAgent(w http.ResponseWriter, r *htt
 		if err := h.addWorkerToTeamRoster(r.Context(), req.Team, req.Name); err != nil {
 			// Do not leave an unbound worker without its authoritative team
 			// roster entry: roll the just-created record back and fail.
-			_ = h.client.Delete(r.Context(), obj)
+			_ = h.externalAgentStore().DeleteExternalAgent(r.Context(), obj)
 			logger.Error(err, "add external worker to team roster", "team", req.Team, "name", req.Name)
 			writeExternalAgentError(w, http.StatusInternalServerError, "add worker to team roster failed")
 			return
@@ -331,28 +361,10 @@ func (h *ExternalAgentHandler) CreateExternalAgent(w http.ResponseWriter, r *htt
 // caller (exists, not deleting, has a human anchor); the update is retried on
 // optimistic-concurrency conflicts.
 func (h *ExternalAgentHandler) addWorkerToTeamRoster(ctx context.Context, teamName, agentName string) error {
-	for attempt := 0; attempt < 5; attempt++ {
-		var team v1beta1.Team
-		if err := h.client.Get(ctx, types.NamespacedName{Name: teamName, Namespace: h.namespace}, &team); err != nil {
-			return err
-		}
-		for _, ref := range team.Spec.ExternalAgentMembers {
-			if ref.Name == agentName {
-				return nil
-			}
-		}
-		team.Spec.ExternalAgentMembers = append(team.Spec.ExternalAgentMembers, v1beta1.TeamExternalAgentRef{
-			Name: agentName, Role: v1beta1.ExternalAgentRoleWorker,
-		})
-		if err := h.client.Update(ctx, &team); err != nil {
-			if apierrors.IsConflict(err) {
-				continue
-			}
-			return err
-		}
-		return nil
-	}
-	return fmt.Errorf("update team %q roster: too many conflicts", teamName)
+	// CR mode appends to Team.spec.externalAgentMembers (retried on
+	// conflicts); service mode appends to res.team_projections.team_json
+	// behind the same interface.
+	return h.externalAgentStore().AddExternalAgentToTeamRoster(ctx, teamName, agentName)
 }
 
 // GetExternalAgent handles GET /api/v1/agents/{id}.
@@ -420,7 +432,7 @@ func (h *ExternalAgentHandler) CreateJoinCode(w http.ResponseWriter, r *http.Req
 			CreatedAt: now.UTC().Format(time.RFC3339),
 			ExpiresAt: expiresAt,
 		})
-		return h.client.Update(r.Context(), obj)
+		return h.externalAgentStore().UpdateExternalAgent(r.Context(), obj)
 	})
 	if err != nil {
 		if status, msg, ok := externalAgentErrorStatus(err); ok {
@@ -516,7 +528,7 @@ func (h *ExternalAgentHandler) RevokeJoinCode(w http.ResponseWriter, r *http.Req
 		case v1beta1.JoinCodeStateIssued:
 			if !h.now().Before(parseExternalAgentTime(jc.ExpiresAt)) {
 				jc.State = v1beta1.JoinCodeStateExpired
-				if err := h.client.Update(r.Context(), obj); err != nil {
+				if err := h.externalAgentStore().UpdateExternalAgent(r.Context(), obj); err != nil {
 					return err
 				}
 				return newExternalAgentHTTPError(http.StatusGone, "join code expired")
@@ -527,7 +539,7 @@ func (h *ExternalAgentHandler) RevokeJoinCode(w http.ResponseWriter, r *http.Req
 		default:
 			return newExternalAgentHTTPError(http.StatusConflict, "join code is not active")
 		}
-		return h.client.Update(r.Context(), obj)
+		return h.externalAgentStore().UpdateExternalAgent(r.Context(), obj)
 	})
 	if err != nil {
 		if status, msg, ok := externalAgentErrorStatus(err); ok {
@@ -603,7 +615,7 @@ func (h *ExternalAgentHandler) UnbindAgent(w http.ResponseWriter, r *http.Reques
 		cur.Status.RoomIDs = nil
 		cur.Status.BindingExpiresAt = ""
 		cur.Status.BoundAt = ""
-		return h.client.Update(r.Context(), cur)
+		return h.externalAgentStore().UpdateExternalAgent(r.Context(), cur)
 	})
 	if err != nil {
 		if status, msg, ok := externalAgentErrorStatus(err); ok {
@@ -662,16 +674,16 @@ func (h *ExternalAgentHandler) ExchangeJoin(w http.ResponseWriter, r *http.Reque
 	codeHash := sha256Hex(code)
 	hashPrefix := shortHash(codeHash)
 
-	list := &v1beta1.ExternalAgentList{}
-	if err := h.client.List(ctx, list, client.InNamespace(h.namespace)); err != nil {
+	items, err := h.externalAgentStore().ListExternalAgents(ctx)
+	if err != nil {
 		logger.Error(err, "list external agents for join")
 		writeExternalAgentError(w, http.StatusInternalServerError, "lookup failed")
 		return
 	}
 	var target *v1beta1.ExternalAgent
-	for i := range list.Items {
-		if stateIndex(&list.Items[i], codeHash) >= 0 {
-			target = &list.Items[i]
+	for i := range items {
+		if stateIndex(&items[i], codeHash) >= 0 {
+			target = &items[i]
 			break
 		}
 	}
@@ -729,7 +741,7 @@ func (h *ExternalAgentHandler) ExchangeJoin(w http.ResponseWriter, r *http.Reque
 	// for a worker, its authoritative Team (roster and human anchor
 	// validated). Invite the agent, then join with its own access token
 	// (team rooms are invite-only).
-	teamNames, scopeErr := authpkg.ExternalAgentTeamScope(ctx, h.client, h.namespace, claimed)
+	teamNames, scopeErr := h.externalAgentStore().ExternalAgentTeamScope(ctx, claimed)
 	if scopeErr != nil {
 		logger.Info("external agent owner team scope unavailable; no team rooms joined", "agent", claimed.Name, "err", scopeErr)
 		teamNames = nil
@@ -830,7 +842,7 @@ func (h *ExternalAgentHandler) JoinStatus(w http.ResponseWriter, r *http.Request
 		return
 	}
 	h.touchLastSeen(r.Context(), agent.Name)
-	teams, _ := authpkg.ExternalAgentTeamScope(r.Context(), h.client, h.namespace, agent)
+	teams, _ := h.externalAgentStore().ExternalAgentTeamScope(r.Context(), agent)
 	if teams == nil {
 		teams = []string{}
 	}
@@ -898,7 +910,7 @@ func (h *ExternalAgentHandler) RevokeJoin(w http.ResponseWriter, r *http.Request
 		cur.Status.RoomIDs = nil
 		cur.Status.BindingExpiresAt = ""
 		cur.Status.BoundAt = ""
-		return h.client.Update(r.Context(), cur)
+		return h.externalAgentStore().UpdateExternalAgent(r.Context(), cur)
 	})
 	if err != nil {
 		if status, msg, ok := externalAgentErrorStatus(err); ok {
@@ -971,24 +983,19 @@ func exchangeFailureResult(status int) string {
 }
 
 func (h *ExternalAgentHandler) getAgent(ctx context.Context, name string) *v1beta1.ExternalAgent {
-	obj := &v1beta1.ExternalAgent{}
-	if err := h.client.Get(ctx, types.NamespacedName{Namespace: h.namespace, Name: name}, obj); err != nil {
+	obj, err := h.externalAgentStore().GetExternalAgent(ctx, name)
+	if err != nil {
 		return nil
 	}
 	return obj
 }
 
 func (h *ExternalAgentHandler) findAgentByBindingToken(ctx context.Context, hash string) *v1beta1.ExternalAgent {
-	list := &v1beta1.ExternalAgentList{}
-	if err := h.client.List(ctx, list, client.InNamespace(h.namespace)); err != nil {
+	agent, err := h.externalAgentStore().FindExternalAgentByBindingToken(ctx, hash)
+	if err != nil || agent == nil || agent.Status.Status != v1beta1.ExternalAgentStatusBound {
 		return nil
 	}
-	for i := range list.Items {
-		if list.Items[i].Status.BindingTokenHash == hash && list.Items[i].Status.Status == v1beta1.ExternalAgentStatusBound {
-			return &list.Items[i]
-		}
-	}
-	return nil
+	return agent
 }
 
 // matrixHandleConflict reports which controller-managed identity already
@@ -1002,12 +1009,12 @@ func (h *ExternalAgentHandler) matrixHandleConflict(ctx context.Context, handle,
 	if h.adminUser != "" && handle == h.adminUser {
 		return h.adminUser, nil
 	}
-	agents := &v1beta1.ExternalAgentList{}
-	if err := h.client.List(ctx, agents, client.InNamespace(h.namespace)); err != nil {
+	agents, err := h.externalAgentStore().ListExternalAgents(ctx)
+	if err != nil {
 		return "", err
 	}
-	for i := range agents.Items {
-		a := &agents.Items[i]
+	for i := range agents {
+		a := &agents[i]
 		if a.Name == self {
 			continue
 		}
@@ -1056,7 +1063,7 @@ func (h *ExternalAgentHandler) expireJoinCodes(ctx context.Context, name string)
 		if !changed {
 			return nil
 		}
-		return h.client.Update(ctx, obj)
+		return h.externalAgentStore().UpdateExternalAgent(ctx, obj)
 	})
 }
 
@@ -1082,7 +1089,7 @@ func (h *ExternalAgentHandler) claimExchange(ctx context.Context, agentName, cod
 		case v1beta1.JoinCodeStateIssued:
 			if !now.Before(parseExternalAgentTime(jc.ExpiresAt)) {
 				jc.State = v1beta1.JoinCodeStateExpired
-				if err := h.client.Update(ctx, obj); err != nil {
+				if err := h.externalAgentStore().UpdateExternalAgent(ctx, obj); err != nil {
 					return err
 				}
 				return newExternalAgentHTTPError(http.StatusGone, "join code expired")
@@ -1111,7 +1118,7 @@ func (h *ExternalAgentHandler) claimExchange(ctx context.Context, agentName, cod
 		jc.ConsumedBy = h.expectedMatrixUserID(obj.Spec.MatrixHandle)
 		obj.Status.ExchangeCodeID = jc.CodeID
 		obj.Status.ExchangeStartedAt = now.UTC().Format(time.RFC3339)
-		if err := h.client.Update(ctx, obj); err != nil {
+		if err := h.externalAgentStore().UpdateExternalAgent(ctx, obj); err != nil {
 			return err
 		}
 		claimed = obj.DeepCopy()
@@ -1147,7 +1154,7 @@ func (h *ExternalAgentHandler) persistBinding(ctx context.Context, agentName, co
 		obj.Status.BindingExpiresAt = bindingExpiry
 		obj.Status.RoomIDs = rooms
 		clearExternalAgentExchangeClaim(obj)
-		return h.client.Update(ctx, obj)
+		return h.externalAgentStore().UpdateExternalAgent(ctx, obj)
 	})
 }
 
@@ -1175,7 +1182,7 @@ func (h *ExternalAgentHandler) rollbackExchange(ctx context.Context, agentName, 
 		if userID != "" {
 			obj.Status.MatrixUserID = userID
 		}
-		return h.client.Update(ctx, obj)
+		return h.externalAgentStore().UpdateExternalAgent(ctx, obj)
 	})
 }
 
@@ -1282,7 +1289,7 @@ func (h *ExternalAgentHandler) touchLastSeen(ctx context.Context, name string) {
 			return nil
 		}
 		obj.Status.LastSeenAt = h.now().UTC().Format(time.RFC3339)
-		return h.client.Update(ctx, obj)
+		return h.externalAgentStore().UpdateExternalAgent(ctx, obj)
 	})
 }
 

@@ -64,7 +64,7 @@ func TestExternalAgentAssignableByOwnerAndOwnerTeamLeaderOnly(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := externalAgentAssignableBy(context.Background(), k, "default", tc.caller, tc.team, agent)
+			got := externalAgentAssignableBy(context.Background(), authpkg.NewCRExternalAgentLookup(k, "default"), tc.caller, tc.team, agent)
 			if got != tc.want {
 				t.Fatalf("assignable = %v, want %v", got, tc.want)
 			}
@@ -73,7 +73,7 @@ func TestExternalAgentAssignableByOwnerAndOwnerTeamLeaderOnly(t *testing.T) {
 	revoked := agent.DeepCopy()
 	revoked.Status.Status = v1beta1.ExternalAgentStatusRevoked
 	revoked.Status.BindingTokenHash = ""
-	if externalAgentAssignableBy(context.Background(), k, "default", cases[0].caller, "alpha", revoked) {
+	if externalAgentAssignableBy(context.Background(), authpkg.NewCRExternalAgentLookup(k, "default"), cases[0].caller, "alpha", revoked) {
 		t.Fatal("revoked external agent must not be assignable")
 	}
 	// DelegatedTeams narrows the owner's team scope.
@@ -81,16 +81,16 @@ func TestExternalAgentAssignableByOwnerAndOwnerTeamLeaderOnly(t *testing.T) {
 	delegated := agent.DeepCopy()
 	delegated.Spec.DelegatedTeams = []string{"beta"}
 	k2 := externalAssignmentClient(t, ownerBoth, delegated)
-	if externalAgentAssignableBy(context.Background(), k2, "default", &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-a", Team: "alpha"}, "alpha", delegated) {
+	if externalAgentAssignableBy(context.Background(), authpkg.NewCRExternalAgentLookup(k2, "default"), &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-a", Team: "alpha"}, "alpha", delegated) {
 		t.Fatal("delegatedTeams must exclude the alpha leader")
 	}
-	if !externalAgentAssignableBy(context.Background(), k2, "default", &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-b", Team: "beta"}, "beta", delegated) {
+	if !externalAgentAssignableBy(context.Background(), authpkg.NewCRExternalAgentLookup(k2, "default"), &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-b", Team: "beta"}, "beta", delegated) {
 		t.Fatal("delegated team leader should be allowed")
 	}
 	// The assistant (secretary) stays assignable by the owner-team leader.
 	assistant := externalAssignmentAgent(v1beta1.ExternalAgentRoleAssistant)
 	k3 := externalAssignmentClient(t, owner, assistant)
-	if !externalAgentAssignableBy(context.Background(), k3, "default", cases[2].caller, "alpha", assistant) {
+	if !externalAgentAssignableBy(context.Background(), authpkg.NewCRExternalAgentLookup(k3, "default"), cases[2].caller, "alpha", assistant) {
 		t.Fatal("assistant must be assignable by the owner-team leader")
 	}
 	// A worker is team-owned: only the Leader of its own Team may assign it.
@@ -106,10 +106,10 @@ func TestExternalAgentAssignableByOwnerAndOwnerTeamLeaderOnly(t *testing.T) {
 	worker.Spec.Team = "alpha"
 	worker.Spec.OwnerHuman = ""
 	k4 := externalAssignmentClient(t, owner, workerTeam, worker)
-	if externalAgentAssignableBy(context.Background(), k4, "default", cases[0].caller, "alpha", worker) {
+	if externalAgentAssignableBy(context.Background(), authpkg.NewCRExternalAgentLookup(k4, "default"), cases[0].caller, "alpha", worker) {
 		t.Fatal("the owner must not assign another team's external worker")
 	}
-	if !externalAgentAssignableBy(context.Background(), k4, "default", cases[2].caller, "alpha", worker) {
+	if !externalAgentAssignableBy(context.Background(), authpkg.NewCRExternalAgentLookup(k4, "default"), cases[2].caller, "alpha", worker) {
 		t.Fatal("the worker's own team leader must be able to assign it")
 	}
 }
@@ -118,11 +118,11 @@ func TestExternalAgentRosterVisibleOnlyInOwnerTeams(t *testing.T) {
 	owner := externalAssignmentOwner("alpha")
 	agent := externalAssignmentAgent(v1beta1.ExternalAgentRoleAssistant)
 	k := externalAssignmentClient(t, owner, agent)
-	alpha, err := externalAgentsForTeam(context.Background(), k, "default", "alpha")
+	alpha, err := externalAgentsForTeam(context.Background(), authpkg.NewCRExternalAgentLookup(k, "default"), "alpha")
 	if err != nil || len(alpha) != 1 || alpha[0].Name != "assistant" {
 		t.Fatalf("alpha roster = %+v err=%v, want assistant", alpha, err)
 	}
-	beta, err := externalAgentsForTeam(context.Background(), k, "default", "beta")
+	beta, err := externalAgentsForTeam(context.Background(), authpkg.NewCRExternalAgentLookup(k, "default"), "beta")
 	if err != nil || len(beta) != 0 {
 		t.Fatalf("beta roster = %+v err=%v, want empty", beta, err)
 	}

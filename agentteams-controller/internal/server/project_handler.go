@@ -69,6 +69,10 @@ type ProjectHandler struct {
 	taskForgeReader         TaskForgeReader
 	taskForgeClaimsAudience string
 
+	// externalAgents is the R3 ExternalAgent persistence/scope backend shared
+	// with the server (nil keeps the CR-backed lookup over client/configReader).
+	externalAgents authpkg.ExternalAgentLookup
+
 	// stopMetaWrites is the stop window : while the task module is
 	// the write authority, PutTaskMeta refuses every commit with
 	// 409/meta_writes_stopped. This line has no legacy project-meta PUT, so
@@ -268,6 +272,19 @@ func (h *ProjectHandler) SetStopMetaWrites(stop bool) { h.stopMetaWrites = stop 
 func (h *ProjectHandler) SetMetaWritePolicy(dualWriteRequired, stopMetaWrites bool) {
 	_ = dualWriteRequired
 	h.stopMetaWrites = stopMetaWrites
+}
+
+// externalAgentLookup returns the configured EA lookup (service-backed in R3)
+// or a CR-backed lookup over this handler's readers.
+func (h *ProjectHandler) externalAgentLookup() authpkg.ExternalAgentLookup {
+	if h.externalAgents != nil {
+		return h.externalAgents
+	}
+	reader := client.Reader(h.configReader)
+	if reader == nil {
+		reader = h.client
+	}
+	return authpkg.NewCRExternalAgentLookup(reader, h.namespace)
 }
 
 // NewProjectHandler creates a handler reading project state from object storage.

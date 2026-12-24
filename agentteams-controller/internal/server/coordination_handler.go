@@ -278,7 +278,7 @@ func (h *CoordinationHandler) targetWorker(e *coordinationEvent, w *v1beta1.Work
 // controller delivers to it over Matrix only: there is no managed container
 // or native HTTP endpoint.
 func (h *CoordinationHandler) externalAgent(ctx context.Context, ref string) (*v1beta1.ExternalAgent, error) {
-	agent, err := externalAgentByRef(ctx, externalAgentReader(h.deps), h.deps.Namespace, ref)
+	agent, err := externalAgentByRef(ctx, externalAgentReader(h.deps), ref)
 	if err != nil {
 		return nil, err
 	}
@@ -399,7 +399,7 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 		// External agents owned by members of this Team are assignable
 		// roster entries even without Team CR membership. Other teams do
 		// not see them here.
-		if agents, aerr := externalAgentsForTeam(ctx, externalAgentReader(h.deps), h.deps.Namespace, tm.Name); aerr == nil {
+		if agents, aerr := externalAgentsForTeam(ctx, externalAgentReader(h.deps), tm.Name); aerr == nil {
 			for i := range agents {
 				agent := &agents[i]
 				if !externalAgentBound(agent, time.Now()) || !strings.HasPrefix(agent.Status.MatrixUserID, "@") {
@@ -562,7 +562,7 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 				// team. Assignment delivery is the point where eligibility is
 				// re-checked, not just at plan time.
 				leaderCaller := &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: caller.Username, Team: tm.Name}
-				if !externalAgentAssignableBy(ctx, externalAgentReader(h.deps), h.deps.Namespace, leaderCaller, tm.Name, agent) {
+				if !externalAgentAssignableBy(ctx, externalAgentReader(h.deps), leaderCaller, tm.Name, agent) {
 					return e, errCoordinationRejected
 				}
 				if err = h.targetExternalAgent(&e, agent); err != nil {

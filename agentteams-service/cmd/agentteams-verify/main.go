@@ -4,7 +4,9 @@
 // CRD-to-DB migration.
 //
 // Exit codes: 0 consistent, 1 differences found, 2 input/database/audit error.
-// -strict promotes unmigrated Loop and ExternalAgent inventory to differences.
+// ExternalAgent inventory (external-agents.json) is compared against
+// res.external_agents in every mode; -strict promotes the remaining unmigrated
+// Loop inventory to differences.
 package main
 
 import (
@@ -33,7 +35,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	opsDSN := fs.String("ops-dsn", os.Getenv("AGENTTEAMS_SERVICE_OPS_DSN"), "ops schema DSN (required with -record-audit)")
 	jsonOut := fs.String("json-out", "", "write the JSON report to this file instead of stdout")
 	recordAudit := fs.Bool("record-audit", false, "record one resource.reconcile audit row in ops.audit_events when differences are found")
-	strict := fs.Bool("strict", false, "treat unmigrated Loop and ExternalAgent inventory as differences")
+	strict := fs.Bool("strict", false, "treat unmigrated Loop inventory as differences (ExternalAgent is always verified)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0

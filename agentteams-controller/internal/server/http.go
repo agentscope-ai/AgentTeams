@@ -86,6 +86,13 @@ type ServerDeps struct {
 	// ServiceURL is the agentteams-service root. Required for the resource
 	// cutover flags below.
 	ServiceURL string
+	// ExternalAgentBackend is the R3 ExternalAgent persistence/scope backend
+	// (CR-backed by default, service-backed when
+	// AGENTTEAMS_EXTERNAL_AGENT_BACKEND=service/auto). One instance is shared
+	// by the EA handler, the bt- authenticator, the grant helpers, the
+	// project-room invite syncer and the internal export. Nil falls back to
+	// the CR-backed lookup.
+	ExternalAgentBackend authpkg.ExternalAgentStore
 	// ServiceManagerCutover forwards public Manager CRUD/read endpoints to the
 	// service API. Off keeps the legacy CRD path.
 	ServiceManagerCutover bool
@@ -331,6 +338,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// changes) and approval OFF transitions append to the same durable trail.
 	auditClient := audit.NewClient(deps.OSS)
 	rh := NewResourceHandler(deps.Client, deps.Namespace, deps.Backend, deps.ControllerName, auditClient).WithOSS(deps.OSS).WithAPIReader(deps.APIReader)
+	rh.externalAgents = deps.ExternalAgentBackend
 	if deps.ReMeServiceURL != "" && deps.InternalToken != "" && deps.OSS != nil {
 		rh.remeReplayer = NewReMeReplayer(deps.ReMeServiceURL, deps.InternalToken, deps.OSS, deps.ReMeAutoProvision, nil)
 	}
@@ -434,6 +442,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	// management surface is standard authz; the /api/v1/join exchange path
 	// carries no pre-auth by design — the join code is the credential.
 	eah := NewExternalAgentHandler(deps.Client, deps.Namespace, deps.MatrixClient, deps.MatrixConfig.ServerURL, deps.MatrixConfig.AppServiceEnabled, deps.MatrixConfig.AdminUser, auditClient)
+	eah.SetExternalAgentStore(deps.ExternalAgentBackend)
 	mux.Handle("POST /api/v1/agents", mw.RequireAuthz(authpkg.ActionCreate, "externalagent", nil)(http.HandlerFunc(eah.CreateExternalAgent)))
 	mux.Handle("GET /api/v1/agents/{id}", mw.RequireAuthz(authpkg.ActionGet, "externalagent", nameFn)(http.HandlerFunc(eah.GetExternalAgent)))
 	mux.Handle("POST /api/v1/agents/{id}/join-codes", mw.RequireAuthz(authpkg.ActionCreate, "externalagent", nameFn)(http.HandlerFunc(eah.CreateJoinCode)))
@@ -675,6 +684,7 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 
 	// --- Projects (workflow inspection; read from object storage) ---
 	projh := NewProjectHandler(deps.Client, deps.Namespace, deps.OSS, deps.MatrixClient)
+	projh.externalAgents = deps.ExternalAgentBackend
 	projh.archives = archives
 	if deps.TaskStateBackend != nil {
 		projh.taskState = deps.TaskStateBackend

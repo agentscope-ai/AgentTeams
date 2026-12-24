@@ -43,16 +43,18 @@ func newVerifyCleanFixture(t *testing.T) (string, *verifySnapshot) {
 	humanRaw := fmt.Sprintf(`{"metadata":{"name":"alice","annotations":{"agentteams.io/human-id":%q}},"spec":{"displayName":"Alice","accessibleTeams":["team-a"],"accessibleWorkers":["w1"]}}`, humanUID)
 	managerRaw := `{"metadata":{"name":"default"},"spec":{"model":"m"}}`
 	tableRaw := fmt.Sprintf(`{"metadata":{"name":"tab-1","annotations":{"agentteams.io/table-id":%q}},"spec":{"main":{"entries":[{"provider":"p","model":"m"}]}}}`, tableUID)
+	eaRaw := `{"apiVersion":"agentteams.io/v1beta1","kind":"ExternalAgent","metadata":{"name":"ea1"},"spec":{"name":"ea1","type":"external","runtime":"qwen-code","team":"team-a","role":"worker","matrixHandle":"ea1","displayName":"EA One","joinCodes":[{"codeId":"c1","codeHash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","state":"CONSUMED","ttlHours":168,"createdAt":"2026-12-19T00:00:00Z","expiresAt":"2026-12-26T00:00:00Z"}]},"status":{"status":"bound","matrixUserId":"@ea1:matrix","bindingTokenHash":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","boundAt":"2026-12-19T00:00:00Z","bindingExpiresAt":"2027-01-18T00:00:00Z","roomIds":["!r1:matrix"]}}`
 
 	dir := t.TempDir()
 	writeVerifyFile(t, dir, "manifest.json",
-		`{"exportedAt":"2026-12-21T00:00:00Z","namespace":"default","counts":{"workers":1,"teams":1,"humans":1,"managers":1,"loops":0,"modelAccessTables":1}}`)
+		`{"exportedAt":"2026-12-21T00:00:00Z","namespace":"default","counts":{"workers":1,"teams":1,"humans":1,"managers":1,"loops":0,"modelAccessTables":1,"externalAgents":1}}`)
 	writeVerifyFile(t, dir, "workers.json", `{"items":[`+workerRaw+`]}`)
 	writeVerifyFile(t, dir, "teams.json", `{"items":[`+teamRaw+`]}`)
 	writeVerifyFile(t, dir, "humans.json", `{"items":[`+humanRaw+`]}`)
 	writeVerifyFile(t, dir, "managers.json", `{"items":[`+managerRaw+`]}`)
 	writeVerifyFile(t, dir, "loops.json", `{"items":[]}`)
 	writeVerifyFile(t, dir, "model-access-tables.json", `{"items":[`+tableRaw+`]}`)
+	writeVerifyFile(t, dir, "external-agents.json", `{"items":[`+eaRaw+`]}`)
 
 	snap := &verifySnapshot{
 		workers: map[string]*Worker{
@@ -70,6 +72,20 @@ func newVerifyCleanFixture(t *testing.T) (string, *verifySnapshot) {
 		tables: map[string]*ModelAccessTableRecord{
 			"tab-1": {TableUID: tableUID, Name: "tab-1", Document: []byte(tableRaw)},
 		},
+		externalAgents: map[string]*ExternalAgentRecord{
+			"ea1": {
+				AgentUID: "ea-uid-1", Name: "ea1", TeamKey: "team-a", Runtime: "qwen-code",
+				Role: "worker", DisplayName: "EA One", Status: "bound",
+				MatrixUserID: "@ea1:matrix", BindingTokenHash: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+				JoinCodes: []ExternalAgentJoinCode{{
+					CodeID: "c1", CodeHash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+					State: "CONSUMED", TTLHours: 168, CreatedAt: "2026-12-19T00:00:00Z", ExpiresAt: "2026-12-26T00:00:00Z",
+				}},
+				Binding:  ExternalAgentBinding{BoundAt: "2026-12-19T00:00:00Z", BindingExpiresAt: "2027-01-18T00:00:00Z"},
+				Metadata: ExternalAgentMetadata{Type: "external", MatrixHandle: "ea1"},
+				Rooms:    []string{"!r1:matrix"},
+			},
+		},
 		memberships: map[string]*WorkerMembership{
 			"w1": {WorkerName: "w1", TeamUID: teamUID, TeamSlug: "team-a", Role: "team_leader"},
 		},
@@ -83,10 +99,10 @@ func newVerifyCleanFixture(t *testing.T) (string, *verifySnapshot) {
 func TestLoadMigrationExport(t *testing.T) {
 	dir := t.TempDir()
 	writeVerifyFile(t, dir, "manifest.json",
-		`{"exportedAt":"2026-12-21T00:00:00Z","namespace":"default","counts":{"workers":0,"teams":0,"humans":0,"managers":0,"loops":1,"modelAccessTables":0}}`)
+		`{"exportedAt":"2026-12-21T00:00:00Z","namespace":"default","counts":{"workers":0,"teams":0,"humans":0,"managers":0,"loops":1,"modelAccessTables":0,"externalAgents":1}}`)
 	writeVerifyFile(t, dir, "loops.json",
 		`{"items":[{"metadata":{"name":"loop-a"},"spec":{"taskID":"t1","teamName":"team-a","loopType":"cron","schedule":"* * * * *"},"status":{"state":"active"}}]}`)
-	writeVerifyFile(t, dir, "externalagents.json",
+	writeVerifyFile(t, dir, "external-agents.json",
 		`[{"metadata":{"name":"assistant"},"spec":{"ownerHuman":"alice","role":"assistant","type":"external"},"status":{"status":"bound"}}]`)
 	exp, err := LoadMigrationExport(dir)
 	if err != nil {
@@ -119,10 +135,13 @@ func TestBuildVerifyReportClean(t *testing.T) {
 	if !report.OK || len(report.Differences) != 0 {
 		t.Fatalf("report not clean: ok=%v diffs=%+v", report.OK, report.Differences)
 	}
-	if report.Loops.Status != "none" || report.ExternalAgents.Status != "not_covered" {
+	if report.Loops.Status != "none" || report.ExternalAgents.Status != "ok" {
 		t.Fatalf("loop/external status = %q/%q", report.Loops.Status, report.ExternalAgents.Status)
 	}
-	if report.Summary.ExportItems != 5 || report.Summary.DBActiveItems != 5 {
+	if report.ExternalAgents.Count != 1 || report.ExternalAgents.DBCount != 1 || report.Counts["externalAgents"].Export != 1 {
+		t.Fatalf("external agents report = %+v counts=%+v", report.ExternalAgents, report.Counts["externalAgents"])
+	}
+	if report.Summary.ExportItems != 6 || report.Summary.DBActiveItems != 6 {
 		t.Fatalf("summary = %+v", report.Summary)
 	}
 }
@@ -202,7 +221,7 @@ func TestBuildVerifyReportStrictPromotesUnmigrated(t *testing.T) {
 		t.Fatalf("buildVerifyReport non-strict: %v", err)
 	}
 	if !nonStrict.OK || nonStrict.Loops.Status != "unmigrated" {
-		t.Fatalf("non-strict report = ok=%v loops=%+v", nonStrict.OK, nonStrict.Loops)
+		t.Fatalf("non-strict report = ok=%v loops=%+v diffs=%+v", nonStrict.OK, nonStrict.Loops, nonStrict.Differences)
 	}
 	strict, err := buildVerifyReport(exp, snap, VerifyOptions{Strict: true})
 	if err != nil {
@@ -211,31 +230,90 @@ func TestBuildVerifyReportStrictPromotesUnmigrated(t *testing.T) {
 	if strict.OK {
 		t.Fatal("strict report unexpectedly ok")
 	}
-	var sawLoop, sawExternal bool
+	var sawLoop bool
 	for _, d := range strict.Differences {
 		if d.Resource == "loops" && d.Kind == "unmigrated" && d.Name == "loop-a" {
 			sawLoop = true
 		}
 		if d.Resource == "externalAgents" && d.Kind == "not_covered" {
-			sawExternal = true
+			t.Fatalf("EA is migrated and must not be reported not_covered: %+v", d)
 		}
 	}
-	if !sawLoop || !sawExternal {
+	if !sawLoop {
 		t.Fatalf("strict differences = %+v", strict.Differences)
 	}
 
+	// R3: an EA present in the export but missing from res.external_agents is
+	// a difference in BOTH modes (not just -strict), and the EA report flips
+	// to mismatch with the DB count.
 	exp.ExternalAgents = append(exp.ExternalAgents, json.RawMessage(`{"metadata":{"name":"assistant"},"spec":{"ownerHuman":"alice","role":"assistant","type":"external"},"status":{"status":"bound"}}`))
-	exp.ExternalAgentsPresent = true
-	strictWithAgents, err := buildVerifyReport(exp, snap, VerifyOptions{Strict: true})
+	exp.Counts["externalAgents"] = 2
+	nonStrictEA, err := buildVerifyReport(exp, snap, VerifyOptions{})
 	if err != nil {
-		t.Fatalf("buildVerifyReport strict with agents: %v", err)
+		t.Fatalf("buildVerifyReport non-strict EA: %v", err)
 	}
-	if strictWithAgents.ExternalAgents.Status != "unmigrated" || strictWithAgents.ExternalAgents.Count != 1 {
-		t.Fatalf("external agents report = %+v", strictWithAgents.ExternalAgents)
+	if nonStrictEA.OK || nonStrictEA.ExternalAgents.Status != "mismatch" || nonStrictEA.ExternalAgents.Count != 2 || nonStrictEA.ExternalAgents.DBCount != 1 {
+		t.Fatalf("EA report = ok=%v ea=%+v", nonStrictEA.OK, nonStrictEA.ExternalAgents)
 	}
-	for _, d := range strictWithAgents.Differences {
+	var sawMissing bool
+	for _, d := range nonStrictEA.Differences {
+		if d.Resource == "externalAgents" && d.Kind == "missing_in_db" && d.Name == "assistant" {
+			sawMissing = true
+		}
 		if d.Resource == "externalAgents" && d.Kind == "not_covered" {
-			t.Fatalf("covered external agents still reported not_covered: %+v", strictWithAgents.Differences)
+			t.Fatalf("covered external agents still reported not_covered: %+v", nonStrictEA.Differences)
+		}
+	}
+	if !sawMissing {
+		t.Fatalf("missing EA difference not reported: %+v", nonStrictEA.Differences)
+	}
+}
+
+func TestBuildVerifyReportExternalAgentFieldMismatch(t *testing.T) {
+	dir, snap := newVerifyCleanFixture(t)
+	exp, err := LoadMigrationExport(dir)
+	if err != nil {
+		t.Fatalf("LoadMigrationExport: %v", err)
+	}
+	// Mutate the DB row: binding hash, status and a join code state differ.
+	ea := snap.externalAgents["ea1"]
+	ea.Status = "unbound"
+	ea.BindingTokenHash = ""
+	ea.JoinCodes[0].State = "REVOKED"
+	ea.Rooms = nil
+	report, err := buildVerifyReport(exp, snap, VerifyOptions{})
+	if err != nil {
+		t.Fatalf("buildVerifyReport: %v", err)
+	}
+	if report.OK || report.ExternalAgents.Status != "mismatch" {
+		t.Fatalf("report = ok=%v ea=%+v", report.OK, report.ExternalAgents)
+	}
+	want := map[string]bool{
+		"externalAgents|field_mismatch|ea1": true,
+	}
+	got := map[string]bool{}
+	for _, d := range report.Differences {
+		got[d.Resource+"|"+d.Kind+"|"+d.Name] = true
+	}
+	for key := range want {
+		if !got[key] {
+			t.Fatalf("missing difference %s; got %+v", key, report.Differences)
+		}
+	}
+	var details []string
+	for _, d := range report.Differences {
+		details = append(details, d.Detail)
+	}
+	joined := strings.Join(details, " ")
+	for _, path := range []string{"status.status", "status.bindingTokenHash", "spec.joinCodes[c1].state", "status.roomIds"} {
+		if !strings.Contains(joined, path) {
+			t.Errorf("field mismatch detail missing %q: %s", path, joined)
+		}
+	}
+	// The report must never leak the token hash value.
+	for _, d := range report.Differences {
+		if strings.Contains(d.Detail, "bbbbbbbb") {
+			t.Fatalf("report leaked binding token hash: %+v", d)
 		}
 	}
 }
@@ -264,6 +342,8 @@ func TestVerifyMigrationEmptySnapshot(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"human_uid", "team_slug"}))
 	mock.ExpectQuery("SELECT human_uid, worker_name FROM human_workers ORDER BY human_uid, worker_name").
 		WillReturnRows(sqlmock.NewRows([]string{"human_uid", "worker_name"}))
+	mock.ExpectQuery("SELECT .* FROM external_agents WHERE deleted_at IS NULL ORDER BY name ASC").
+		WillReturnRows(sqlmock.NewRows([]string{"agent_uid", "name", "team_uid", "team_key", "runtime", "role", "display_name", "status", "bound_until", "matrix_user_id", "binding_token_hash", "owner_human", "join_codes_json", "binding_json", "rooms_json", "metadata_json", "version", "created_at", "updated_at", "deleted_at"}))
 
 	report, err := store.VerifyMigration(context.Background(), exp, VerifyOptions{})
 	if err != nil {

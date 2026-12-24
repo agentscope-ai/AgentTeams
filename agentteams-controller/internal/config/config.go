@@ -65,6 +65,18 @@ type Config struct {
 	// Internal API: shared bearer for service→controller calls.
 	// Empty disables the /internal/v1 surface entirely.
 	InternalToken string
+	// ExternalAgentBackend selects the ExternalAgent persistence authority:
+	//
+	//	"cr"      (default) legacy ExternalAgent CRDs, the rollback path;
+	//	"service" res.external_agents through the service internal API. R3
+	//	          sets this. If the service is unreachable every EA read/write
+	//	          and bt- authentication fails closed; there is no CR fallback.
+	//	"auto"    service when AGENTTEAMS_SERVICE_URL and
+	//	          AGENTTEAMS_INTERNAL_TOKEN are both set, otherwise cr.
+	//
+	// The public /api/v1/agents contract (authz, Matrix registration/rooms,
+	// join-code minting) stays in the controller in every mode.
+	ExternalAgentBackend string
 	// ServiceURL is the agentteams-service root used for observation
 	// writeback. Empty disables the status pusher. When unified entry is
 	// enabled it also selects the service as the /api backend (see the
@@ -486,9 +498,10 @@ func LoadConfig() *Config {
 		AuthTokenExpirationSeconds: int64(envOrDefaultInt("AGENTTEAMS_AUTH_TOKEN_EXPIRATION_SECONDS", int(backend.DefaultAuthTokenExpirationSeconds))),
 		PromptOriginPublicKey:      os.Getenv("AGENTTEAMS_PROMPT_ORIGIN_PUBLIC_KEY"),
 
-		InternalToken:  os.Getenv("AGENTTEAMS_INTERNAL_TOKEN"),
-		ServiceURL:     os.Getenv("AGENTTEAMS_SERVICE_URL"),
-		ReMeServiceURL: os.Getenv("AGENTTEAMS_CONTROLLER_REME_SERVICE_URL"),
+		InternalToken:        os.Getenv("AGENTTEAMS_INTERNAL_TOKEN"),
+		ExternalAgentBackend: strings.ToLower(strings.TrimSpace(os.Getenv("AGENTTEAMS_EXTERNAL_AGENT_BACKEND"))),
+		ServiceURL:           os.Getenv("AGENTTEAMS_SERVICE_URL"),
+		ReMeServiceURL:       os.Getenv("AGENTTEAMS_CONTROLLER_REME_SERVICE_URL"),
 
 		ReMeAutoProvision:              envBoolDefault("AGENTTEAMS_CONTROLLER_REME_AUTO_PROVISION", false),
 		ServiceManagerCutover:          envBoolDefault("AGENTTEAMS_SERVICE_MANAGER_CUTOVER", false),

@@ -82,6 +82,10 @@ type ResourceHandler struct {
 	// audit records sensitive-surface events (#1220 §8); nil disables the
 	// durable layer (tests).
 	audit *audit.Client
+
+	// externalAgents is the R3 ExternalAgent persistence/scope backend shared
+	// with the server (nil keeps the CR-backed lookup over apiReader/client).
+	externalAgents authpkg.ExternalAgentLookup
 }
 
 // NewResourceHandler creates a handler. backend may be nil, in which case
@@ -123,6 +127,15 @@ func (h *ResourceHandler) referenceReader() client.Reader {
 		return h.apiReader
 	}
 	return h.client
+}
+
+// externalAgentLookup returns the configured EA lookup (service-backed in R3)
+// or a CR-backed lookup over this handler's reference reader.
+func (h *ResourceHandler) externalAgentLookup() authpkg.ExternalAgentLookup {
+	if h.externalAgents != nil {
+		return h.externalAgents
+	}
+	return authpkg.NewCRExternalAgentLookup(h.referenceReader(), h.namespace)
 }
 
 // referenceOutOfScope reports whether a reference read through the DIRECT
@@ -1055,7 +1068,7 @@ func (h *ResourceHandler) GetTeam(w http.ResponseWriter, r *http.Request) {
 	for _, member := range team.Spec.ExternalAgentMembers {
 		explicitRoles[member.Name] = member.Role
 	}
-	teamAgents, err := externalAgentsForTeam(r.Context(), h.referenceReader(), h.namespace, team.Name)
+	teamAgents, err := externalAgentsForTeam(r.Context(), h.externalAgentLookup(), team.Name)
 	if err != nil {
 		writeK8sError(w, "get team external members", err)
 		return
@@ -2738,8 +2751,8 @@ func (h *ResourceHandler) validateTeamExternalAgentMembers(ctx context.Context, 
 		default:
 			return fmt.Errorf("ExternalAgent %s has invalid role %q", ref.Name, ref.Role)
 		}
-		var agent v1beta1.ExternalAgent
-		if err := h.referenceReader().Get(ctx, client.ObjectKey{Name: ref.Name, Namespace: h.namespace}, &agent); err != nil {
+		agent, err := h.externalAgentLookup().GetExternalAgent(ctx, ref.Name)
+		if err != nil {
 			if apierrors.IsNotFound(err) {
 				return fmt.Errorf("referenced ExternalAgent %s does not exist", ref.Name)
 			}
@@ -2768,7 +2781,7 @@ func (h *ResourceHandler) validateTeamExternalAgentMembers(ctx context.Context, 
 		// The assistant's roster entry is optional metadata; it is valid only
 		// when the owner Human currently belongs to this team (with
 		// delegatedTeams applied).
-		teams, err := authpkg.ExternalAgentTeamScope(ctx, h.referenceReader(), h.namespace, &agent)
+		teams, err := h.externalAgentLookup().ExternalAgentTeamScope(ctx, agent)
 		if err != nil {
 			return fmt.Errorf("referenced ExternalAgent %s owner team scope: %w", ref.Name, err)
 		}

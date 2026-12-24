@@ -51,11 +51,11 @@ func (h *CoordinationHandler) ensureTaskPlanRoom(ctx context.Context, main map[s
 			// this Team (delegated scope applied) is a valid execution
 			// assignee. Team CR membership is not required; invite the agent
 			// to the task room so it can receive/execute the assignment.
-			agent, agentErr := externalAgentByRef(ctx, agentReader, h.deps.Namespace, node.AssignedTo)
+			agent, agentErr := externalAgentByRef(ctx, agentReader, node.AssignedTo)
 			if agentErr != nil || agent == nil {
 				return "", workerErr
 			}
-			if !externalAgentAssignableBy(ctx, agentReader, h.deps.Namespace, leaderCaller, team.Name, agent) {
+			if !externalAgentAssignableBy(ctx, agentReader, leaderCaller, team.Name, agent) {
 				return "", fmt.Errorf("task room external member is outside the owner team scope")
 			}
 			if !strings.HasPrefix(agent.Status.MatrixUserID, "@") {
@@ -309,7 +309,7 @@ func (h *CoordinationHandler) ensureTaskPlanWorkerInRoom(ctx context.Context, ma
 		// with its own Matrix token; until it has joined, assignment delivery
 		// stays pending (no silent delivery to a non-member).
 		agentReader := externalAgentReader(h.deps)
-		agent, agentErr := externalAgentByRef(ctx, agentReader, h.deps.Namespace, name)
+		agent, agentErr := externalAgentByRef(ctx, agentReader, name)
 		if agentErr != nil || agent == nil {
 			return workerErr
 		}
@@ -318,7 +318,7 @@ func (h *CoordinationHandler) ensureTaskPlanWorkerInRoom(ctx context.Context, ma
 			return terr
 		}
 		leaderCaller := &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: plan.ActorName, Team: team.Name}
-		if !externalAgentAssignableBy(ctx, agentReader, h.deps.Namespace, leaderCaller, team.Name, agent) {
+		if !externalAgentAssignableBy(ctx, agentReader, leaderCaller, team.Name, agent) {
 			return fmt.Errorf("task room external member is outside the owner team scope")
 		}
 		id := agent.Status.MatrixUserID

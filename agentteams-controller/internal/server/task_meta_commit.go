@@ -389,19 +389,15 @@ func (h *ProjectHandler) validateExternalAgentAssignmentCommit(
 		writeError(w, http.StatusForbidden, "external agent may not assign or reassign tasks")
 		return false
 	}
-	reader := client.Reader(h.configReader)
-	if reader == nil {
-		reader = h.client
-	}
 	for _, target := range []string{oldTarget, newTarget} {
 		if strings.TrimSpace(target) == "" {
 			continue
 		}
-		agent, err := externalAgentByRef(r.Context(), reader, h.namespace, target)
+		agent, err := externalAgentByRef(r.Context(), h.externalAgentLookup(), target)
 		if err != nil || agent == nil {
 			continue
 		}
-		if !externalAgentAssignableBy(r.Context(), reader, h.namespace, caller, team, agent) {
+		if !externalAgentAssignableBy(r.Context(), h.externalAgentLookup(), caller, team, agent) {
 			writeError(w, http.StatusForbidden, "only the owner or a Leader of the owner's team may assign this external agent")
 			return false
 		}

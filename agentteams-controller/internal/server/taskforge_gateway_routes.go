@@ -12,7 +12,6 @@ import (
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskforge"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // mainTaskCancelForRequest reports whether the request names a main task,
@@ -81,10 +80,15 @@ func taskForgeClaims(c *authpkg.CallerIdentity, r *http.Request, audience string
 	if c.Role == authpkg.RoleExternalAgent && c.ExternalAgentRole == v1beta1.ExternalAgentRoleAssistant {
 		ownerHuman = c.OwnerHuman
 	}
+	externalAgentRole := ""
+	if c.Role == authpkg.RoleExternalAgent {
+		externalAgentRole = authpkg.CanonicalExternalAgentRole(c.ExternalAgentRole)
+	}
 	return taskforge.Claims{
 		ActorType: actorType, ActorID: actorID, TeamID: teamID, Teams: teams,
 		OnBehalfOf: c.OnBehalfOf, OwnerHuman: ownerHuman,
-		ProjectUID: projectUID, Audience: audience,
+		ExternalAgentRole: externalAgentRole,
+		ProjectUID:        projectUID, Audience: audience,
 		RequestID: r.Header.Get("X-Request-Id"), TraceID: r.Header.Get("X-Trace-Id"),
 		IssuedAt: time.Now().Unix(),
 		// Privileged-human attestation is for L1 humans ONLY (Human CR
@@ -233,11 +237,8 @@ func guardExternalAgentAssignment(project *ProjectHandler, next http.Handler) ht
 			next.ServeHTTP(w, r)
 			return
 		}
-		reader := client.Reader(project.configReader)
-		if reader == nil {
-			reader = project.client
-		}
-		agent, aerr := externalAgentByRef(r.Context(), reader, project.namespace, target)
+		lookup := project.externalAgentLookup()
+		agent, aerr := externalAgentByRef(r.Context(), lookup, target)
 		if aerr != nil || agent == nil {
 			next.ServeHTTP(w, r)
 			return
@@ -253,7 +254,7 @@ func guardExternalAgentAssignment(project *ProjectHandler, next http.Handler) ht
 			next.ServeHTTP(w, r)
 			return
 		}
-		if !externalAgentAssignableBy(r.Context(), reader, project.namespace, caller, caller.Team, agent) {
+		if !externalAgentAssignableBy(r.Context(), lookup, caller, caller.Team, agent) {
 			httputil.WriteError(w, http.StatusForbidden, "only the owner or a Leader of the owner's team may assign this external agent")
 			return
 		}

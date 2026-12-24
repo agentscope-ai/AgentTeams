@@ -45,6 +45,10 @@ type Identity struct {
 	// OwnerHuman is set for an owner-bound external assistant. Read-only
 	// owner-anchor policies (knowledge) use it to follow the owner.
 	OwnerHuman string `json:"ownerHuman,omitempty"`
+	// ExternalAgentRole is the canonical worker|secretary role of a
+	// RoleExternalAgent caller. The controller maps the CR slot "assistant" to
+	// "secretary" before token-review; empty for every other role.
+	ExternalAgentRole string `json:"externalAgentRole,omitempty"`
 }
 
 // TeamMatches mirrors CallerIdentity.TeamMatches: the L2 team set wins,

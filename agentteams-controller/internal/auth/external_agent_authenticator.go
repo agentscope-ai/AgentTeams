@@ -9,9 +9,6 @@ import (
 	"time"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/fields"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -30,22 +27,35 @@ const (
 // (bt-…) to a RoleExternalAgent identity. The token is only ever supplied in
 // the Authorization header; it is hashed before lookup and never logged.
 //
-// The identity is re-resolved from CRs on every request: owner Human scope,
-// binding state and binding expiry are all checked live so unbind/revoke and
-// owner scope changes take effect immediately (no token cache).
+// The identity is re-resolved on every request: owner Human scope, binding
+// state and binding expiry are all checked live so unbind/revoke and owner
+// scope changes take effect immediately (no token cache). Persistence and
+// scope come from the configured ExternalAgentLookup: the CR-backed lookup by
+// default, or the service-backed lookup when
+// AGENTTEAMS_EXTERNAL_AGENT_BACKEND=service. A service failure fails the
+// request closed; it never falls back to CRs.
 type ExternalAgentTokenAuthenticator struct {
-	k8s       client.Client
-	namespace string
-	now       func() time.Time
+	lookup ExternalAgentLookup
+	now    func() time.Time
 }
 
-// NewExternalAgentTokenAuthenticator builds the binding-token authenticator.
+// NewExternalAgentTokenAuthenticator builds the CR-backed binding-token
+// authenticator.
 func NewExternalAgentTokenAuthenticator(c client.Client, namespace string) *ExternalAgentTokenAuthenticator {
 	return &ExternalAgentTokenAuthenticator{
-		k8s:       c,
-		namespace: namespace,
-		now:       time.Now,
+		lookup: NewCRExternalAgentLookup(c, namespace),
+		now:    time.Now,
 	}
+}
+
+// NewExternalAgentTokenAuthenticatorWithLookup builds the authenticator over
+// an explicit EA lookup (the service-backed store in R3, or the shared CR
+// store). The lookup owns the persistence authority and namespace.
+func NewExternalAgentTokenAuthenticatorWithLookup(lookup ExternalAgentLookup) *ExternalAgentTokenAuthenticator {
+	if lookup == nil {
+		panic("auth: nil ExternalAgentLookup")
+	}
+	return &ExternalAgentTokenAuthenticator{lookup: lookup, now: time.Now}
 }
 
 // Authenticate validates an ExternalAgent binding token and resolves the
@@ -92,7 +102,7 @@ func (a *ExternalAgentTokenAuthenticator) Authenticate(ctx context.Context, toke
 		ExternalAgentRole: role,
 	}
 	if role == v1beta1.ExternalAgentRoleWorker {
-		teams, err := ExternalAgentTeamScope(ctx, a.k8s, a.namespace, agent)
+		teams, err := a.lookup.ExternalAgentTeamScope(ctx, agent)
 		if err != nil {
 			return nil, err
 		}
@@ -102,58 +112,20 @@ func (a *ExternalAgentTokenAuthenticator) Authenticate(ctx context.Context, toke
 		identity.OnBehalfOf = strings.TrimSpace(agent.Spec.Team)
 		return identity, nil
 	}
-	owner, err := a.resolveOwner(ctx, agent.Spec.OwnerHuman)
+	ownerName, err := a.lookup.ResolveExternalAgentOwner(ctx, agent)
 	if err != nil {
 		return nil, err
 	}
-	ownerTeams, err := HumanAccessibleTeams(ctx, a.k8s, a.namespace, owner)
+	teams, err := a.lookup.ExternalAgentTeamScope(ctx, agent)
 	if err != nil {
 		return nil, err
 	}
-	teams := DelegatedTeamScope(ownerTeams, agent.Spec.DelegatedTeams)
 	identity.Teams = teams
-	identity.OwnerHuman = owner.Name
-	identity.OnBehalfOf = owner.Name
+	identity.OwnerHuman = ownerName
+	identity.OnBehalfOf = ownerName
 	return identity, nil
 }
 
 func (a *ExternalAgentTokenAuthenticator) findAgentByBindingToken(ctx context.Context, hash string) (*v1beta1.ExternalAgent, error) {
-	var list v1beta1.ExternalAgentList
-	err := a.k8s.List(ctx, &list, client.InNamespace(a.namespace),
-		client.MatchingFieldsSelector{Selector: fields.OneTermEqualSelector(ExternalAgentBindingTokenField, hash)})
-	if err != nil {
-		// The fake client and any deployment without the index fall back to a
-		// namespace list. The index is an optimization, not a correctness
-		// requirement.
-		if listErr := a.k8s.List(ctx, &list, client.InNamespace(a.namespace)); listErr != nil {
-			return nil, fmt.Errorf("list external agents: %w", listErr)
-		}
-	}
-	for i := range list.Items {
-		if list.Items[i].Status.BindingTokenHash == hash {
-			return &list.Items[i], nil
-		}
-	}
-	return nil, nil
-}
-
-func (a *ExternalAgentTokenAuthenticator) resolveOwner(ctx context.Context, name string) (*v1beta1.Human, error) {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return nil, fmt.Errorf("external agent has no ownerHuman binding")
-	}
-	var owner v1beta1.Human
-	if err := a.k8s.Get(ctx, types.NamespacedName{Namespace: a.namespace, Name: name}, &owner); err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil, fmt.Errorf("external agent owner human %q not found", name)
-		}
-		return nil, fmt.Errorf("get external agent owner human %q: %w", name, err)
-	}
-	if !owner.DeletionTimestamp.IsZero() {
-		return nil, fmt.Errorf("external agent owner human %q is being deleted", name)
-	}
-	if owner.Spec.PermissionLevel != 1 && owner.Spec.PermissionLevel != 2 {
-		return nil, fmt.Errorf("external agent owner human %q has unsupported permissionLevel %d (1=admin, 2=team)", name, owner.Spec.PermissionLevel)
-	}
-	return &owner, nil
+	return a.lookup.FindExternalAgentByBindingToken(ctx, hash)
 }

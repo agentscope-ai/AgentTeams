@@ -72,6 +72,11 @@ type coordinationEvent struct {
 var coordinationSafeID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 var errCoordinationRejected = errors.New("coordination event does not match current task ownership or execution identity")
 
+// errCoordinationTaskAbsent marks a task document the object store cannot
+// serve. Unlike a transient read failure, retrying the delivery cannot
+// resolve it: the queue archives such deliveries as ignored.
+var errCoordinationTaskAbsent = errors.New("coordination: referenced task does not exist")
+
 func coordinationStorageTeamSafe(team string) bool {
 	return team != "" && team != "." && team != ".." && strings.TrimSpace(team) == team &&
 		!strings.ContainsAny(team, "/\\") && strings.IndexFunc(team, unicode.IsControl) < 0
@@ -99,6 +104,27 @@ func (h *CoordinationHandler) read(ctx context.Context, key string) (map[string]
 	err = json.Unmarshal(b, &x)
 	return x, err
 }
+
+// readTaskDocument reads a task protocol document from the key form
+// teams/{storageTeam}/shared/tasks/{id}/meta.json. When the object store
+// reports the document missing, the error is wrapped with
+// errCoordinationTaskAbsent while keeping os.ErrNotExist in the chain for
+// callers that branch on optional documents.
+func (h *CoordinationHandler) readTaskDocument(ctx context.Context, storageTeam, taskID string) (map[string]any, error) {
+	doc, err := h.read(ctx, path.Join("teams", storageTeam, "shared/tasks", taskID, "meta.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("%w: %s: %w", errCoordinationTaskAbsent, taskID, err)
+	}
+	return doc, err
+}
+
+func (h *CoordinationHandler) readPlanDocument(ctx context.Context, e coordinationEvent) (map[string]any, error) {
+	if e.MainTaskID != "" {
+		return h.readTaskDocument(ctx, e.StorageTeam, e.MainTaskID)
+	}
+	return h.read(ctx, coordinationPlanPath(e, "meta.json"))
+}
+
 func coordinationString(x map[string]any, key string) string { v, _ := x[key].(string); return v }
 func coordinationMap(x map[string]any, key string) map[string]any {
 	v, _ := x[key].(map[string]any)
@@ -318,7 +344,7 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 		if !coordinationStorageTeamSafe(e.StorageTeam) {
 			return reject()
 		}
-		project, err := h.read(ctx, coordinationPlanPath(e, "meta.json"))
+		project, err := h.readPlanDocument(ctx, e)
 		if err != nil {
 			return e, err
 		}
@@ -342,7 +368,7 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 		e.RequesterRoute = coordinationMap(project, "requester_reply_route")
 		var task map[string]any
 		if e.TaskID != "" {
-			task, err = h.read(ctx, path.Join("teams", e.StorageTeam, "shared/tasks", e.TaskID, "meta.json"))
+			task, err = h.readTaskDocument(ctx, e.StorageTeam, e.TaskID)
 			if err != nil {
 				return e, err
 			}

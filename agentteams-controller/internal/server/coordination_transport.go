@@ -68,17 +68,28 @@ func coordinationClosing(kind string) bool {
 func coordinationCompleted(kind string) bool {
 	return kind == "project_completed" || kind == "main_task_completed"
 }
+
+// A task may disappear between routing and any subsequent state read,
+// including a closure check for an already delivered notification.
+func (d *coordinationDelivery) recordStateReadError(err error, retryMessage string) {
+	if errors.Is(err, errCoordinationTaskAbsent) {
+		d.Status, d.Error = "ignored", "referenced task no longer exists"
+		return
+	}
+	d.Error = retryMessage
+}
+
 func (h *CoordinationHandler) state(ctx context.Context, e coordinationEvent) (map[string]any, map[string]any, error) {
 	if e.Kind == "handoff" {
 		return map[string]any{}, map[string]any{}, nil
 	}
-	p, err := h.read(ctx, coordinationPlanPath(e, "meta.json"))
+	p, err := h.readPlanDocument(ctx, e)
 	if err != nil {
 		return nil, nil, err
 	}
 	t := map[string]any{}
 	if e.TaskID != "" {
-		t, err = h.read(ctx, path.Join("teams", e.StorageTeam, "shared/tasks", e.TaskID, "meta.json"))
+		t, err = h.readTaskDocument(ctx, e.StorageTeam, e.TaskID)
 	}
 	return p, t, err
 }
@@ -230,7 +241,7 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 	if d.NativeID != "" && coordinationClosing(d.Event.Kind) {
 		p, _, err := h.state(ctx, d.Event)
 		if err != nil {
-			d.Error = "closure state unavailable"
+			d.recordStateReadError(err, "closure state unavailable")
 			return
 		}
 		if coordinationString(p, "status") == "completed" {
@@ -262,7 +273,7 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 				d.Error = "recipient or execution identity changed"
 			}
 		} else {
-			d.Error = "canonical routing unavailable"
+			d.recordStateReadError(err, "canonical routing unavailable")
 		}
 		return
 	}
@@ -289,7 +300,7 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 	d.Event.ActorName = e.ActorName
 	p, t, err := h.state(ctx, e)
 	if err != nil {
-		d.Error = "canonical state unavailable"
+		d.recordStateReadError(err, "canonical state unavailable")
 		return
 	}
 	if e.Kind == "task_persist" && h.taskNotifications != nil {
@@ -563,7 +574,7 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 	// A native turn ending is not business acceptance.
 	latestProject, latest, err := h.state(ctx, e)
 	if err != nil {
-		d.Error = "canonical result unavailable"
+		d.recordStateReadError(err, "canonical result unavailable")
 		return
 	}
 	if e.Kind == "task_assigned" {
@@ -609,7 +620,7 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 	if e.Kind == "task_submitted" {
 		latestProject, _, readErr := h.state(ctx, e)
 		if readErr != nil {
-			d.Error = "closure state unavailable"
+			d.recordStateReadError(readErr, "closure state unavailable")
 			return
 		}
 		if err := h.queueClosure(ctx, e, latestProject); err != nil {

@@ -283,3 +283,84 @@ func TestAmendmentReceiptBindsOpaqueRunAndSource(t *testing.T) {
 		}
 	}
 }
+
+func TestStalledExecutionNotifiesOwningLeaderOnce(t *testing.T) {
+	h, store, leader, _ := taskPlanFixture(t)
+	if r := callPlan(h, leader, planRequest()); r.Code != 200 {
+		t.Fatal(r.Body.String())
+	}
+	root := "teams/alpha/shared/tasks/"
+	key := root + taskPlanExecutionID("alpha", "main", "A") + "/meta.json"
+	load := func(k string) map[string]any {
+		b, _ := store.GetObject(t.Context(), k)
+		var v map[string]any
+		_ = json.Unmarshal(b, &v)
+		return v
+	}
+	main := load(root + "main/meta.json")
+	main["status"] = "in_progress"
+	putTask(store, root+"main/meta.json", main)
+	n := load(key)
+	n["status"] = "in_progress"
+	old := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	fresh := time.Now().UTC().Format(time.RFC3339)
+	run := &taskExecution{State: "active", Generation: 7}
+	n["execution"] = run
+	n["history"] = []any{map[string]any{"action": "amend: bounded tests", "ts": old}, map[string]any{"action": "amend: check again", "ts": fresh}}
+	n["amend_notification"] = "amended-new"
+	intents := coordinationMap(n, "task_notifications")
+	event := coordinationMap(coordinationMap(intents, "assigned"), "event")
+	intents["amended-new"] = map[string]any{"event": event, "event_id": "$wake", "actor_name": "lead-cr", "actor_role": "team-leader", "status": "queued", "recipient": "@worker:test"}
+	worker, err := h.coordination.worker(t.Context(), "worker-cr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 1
+	worker.Status.AgentStatus = "running"
+	worker.Status.RunningTaskCount = &count
+	setActive := func(ts string) {
+		worker.Status.LastActiveAt = ts
+		if err := h.coordination.deps.Client.Update(t.Context(), worker); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		var content map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&content)
+		mentions, _ := coordinationMap(content, "m.mentions")["user_ids"].([]any)
+		if len(mentions) != 1 || mentions[0] != "@lead:test" || !strings.Contains(coordinationString(content, "body"), "retry-execution") || !strings.Contains(coordinationString(content, "body"), "第 7 代") {
+			t.Errorf("wrong escalation %+v", content)
+		}
+		_, _ = w.Write([]byte(`{"event_id":"$stall"}`))
+	}))
+	defer server.Close()
+	h.coordination.deps.MatrixConfig.ServerURL = server.URL
+	scan := func() {
+		putTask(store, key, n)
+		h.recoverTaskNotifications(t.Context())
+	}
+	setActive(fresh)
+	scan()
+	setActive(old)
+	for k, v := range map[string]any{"session_state": "waiting_approval", "decision_status": "pending", "submission_id": "done", "task_cancellation": map[string]any{"id": "stop"}} {
+		n[k] = v
+		scan()
+		delete(n, k)
+	}
+	run.Checkpoint = &taskCheckpoint{SavedAt: fresh}
+	scan()
+	run.Checkpoint = &taskCheckpoint{SavedAt: old, Operation: &taskOperation{State: "started"}}
+	scan()
+	if calls.Load() != 0 {
+		t.Fatal("unsafe escalation")
+	}
+	run.Checkpoint = nil
+	scan()
+	h.recoverTaskNotifications(t.Context())
+	after := load(key)
+	if calls.Load() != 1 || after["status"] != "in_progress" || coordinationMap(after, "execution")["generation"] != float64(7) || coordinationMap(coordinationMap(after, "task_notifications"), stallCheckKind)["checked_generation"] != float64(7) {
+		t.Fatalf("calls=%d intents=%v", calls.Load(), after["task_notifications"])
+	}
+}

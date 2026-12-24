@@ -152,6 +152,12 @@ allocates execution IDs and dispatches ready steps. End your turn after planning
 
 ## Execute as Worker
 
+When testing a preview server, run it as a supervised child with bounded
+startup, probes and a total deadline. In a finally block stop only the process
+group you started. Do not wait in the foreground for a server or log stream
+to exit. If a required tool stays unavailable, report the failed check and
+evidence as blocked, keeping unverified requirements explicit.
+
 Use the framework-prepared `begin` context. If none is supplied, call `begin`
 with your execution Task ID. Use its spec, input previews and actual local
 paths. Do not ACK again, reconstruct paths, or download supplied inputs again.
@@ -390,6 +396,14 @@ explicitly requires those operations, never for a `task/v1` event.
 Start admitted work directly. Do not send separate received, starting, submission-receipt or duplicate handoff messages. The Task system routes normal dependency transitions; communicate a concrete blocker, correction decision or business result when needed.
 
 ## Retry a stalled execution as its Leader
+
+When a queued amendment has no observed progress, inspect the current owner,
+generation, last tool, outstanding approvals and checkpoints. Do not queue
+more amendments to wake the same silent turn. A running container or an
+accepted restart request alone does not prove that the Worker resumed.
+If a restart is necessary, ask an authorized operator to verify shutdown and
+the new process identity. Recheck the original node before any retry. If you
+cannot establish safety, report the specific missing evidence and wait.
 
 Use `agt task get <execution-id> --team <team>` to confirm the main task and
 current `task.executionGeneration`. Verify that repeating the work is safe.

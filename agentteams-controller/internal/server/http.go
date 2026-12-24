@@ -215,6 +215,36 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 		rh.promptOrigin = newPromptOriginVerifier(deps.PromptOriginPublicKey, events, deps.Provisioner.AgentMatrixToken)
 	}
 	nameFn := authpkg.NameFromPath
+
+	// Shared Worker avatar storage (Controller OSS) + Matrix profile mirror.
+	// Reads follow the worker read scope; writes are restricted to Controller
+	// admin (L1) by the handler, matching the Dashboard avatar permission.
+	var avatarTokens avatarTokenProvider
+	if deps.Provisioner != nil {
+		avatarTokens = deps.Provisioner
+	}
+	avatar := newWorkerAvatarHandler(deps.Client, deps.Namespace, deps.OSS, deps.MatrixConfig.ServerURL, avatarTokens)
+	mux.Handle("GET /api/v1/workers/{name}/avatar", mw.RequireAuthz(authpkg.ActionGet, "worker", nameFn)(http.HandlerFunc(avatar.GetWorker)))
+	mux.Handle("PUT /api/v1/workers/{name}/avatar", mw.RequireAuthz(authpkg.ActionUpdate, "worker", nameFn)(http.HandlerFunc(avatar.PutWorker)))
+	mux.Handle("DELETE /api/v1/workers/{name}/avatar", mw.RequireAuthz(authpkg.ActionUpdate, "worker", nameFn)(http.HandlerFunc(avatar.DeleteWorker)))
+
+	// Shared Team avatar storage (Controller OSS). Reads follow the team read
+	// scope; writes are Controller admin or the Team's L2 owner. The authorizer
+	// only allows admins to update a Team spec, so the write policy is enforced
+	// by the handler (authenticated callers only).
+	teamAvatar := newTeamAvatarHandler(deps.Client, deps.Namespace, deps.OSS, deps.MatrixConfig.ServerURL, deps.MatrixClient)
+	mux.Handle("GET /api/v1/teams/{name}/avatar", mw.RequireAuthz(authpkg.ActionGet, "team", nameFn)(http.HandlerFunc(teamAvatar.GetTeam)))
+	mux.Handle("PUT /api/v1/teams/{name}/avatar", mw.Authenticate(http.HandlerFunc(teamAvatar.PutTeam)))
+	mux.Handle("DELETE /api/v1/teams/{name}/avatar", mw.Authenticate(http.HandlerFunc(teamAvatar.DeleteTeam)))
+
+	// Shared Manager avatar storage (Controller OSS). Managers are
+	// platform-level resources: reads and writes use the Manager scope and
+	// the handler restricts writes to Controller admins.
+	managerAvatar := newManagerAvatarHandler(deps.Client, deps.Namespace, deps.OSS)
+	mux.Handle("GET /api/v1/managers/{name}/avatar", mw.RequireAuthz(authpkg.ActionGet, "manager", nameFn)(http.HandlerFunc(managerAvatar.GetManager)))
+	mux.Handle("PUT /api/v1/managers/{name}/avatar", mw.RequireAuthz(authpkg.ActionUpdate, "manager", nameFn)(http.HandlerFunc(managerAvatar.PutManager)))
+	mux.Handle("DELETE /api/v1/managers/{name}/avatar", mw.RequireAuthz(authpkg.ActionUpdate, "manager", nameFn)(http.HandlerFunc(managerAvatar.DeleteManager)))
+
 	for _, method := range []string{http.MethodGet, http.MethodPut} {
 		mux.Handle(method+" /api/v1/workers/{name}/prompt", mw.Authenticate(rh.agentPrompt(false)))
 		mux.Handle(method+" /api/v1/managers/{name}/prompt", mw.Authenticate(rh.agentPrompt(true)))

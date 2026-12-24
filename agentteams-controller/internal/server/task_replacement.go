@@ -87,7 +87,9 @@ func applyTaskReplacement(main, child map[string]any, review taskReview) error {
 				replacement["decision_class"] = class
 			}
 			delete(replacement, "continuation_id")
-			if review.ResumeVersion != "" {
+			delete(replacement, "continuation_run")
+			if review.Status == "blocked" && !review.RetryExecution {
+				replacement["continuation_run"] = review.RunID
 				replacement["continuation_id"] = review.ID
 			}
 			delete(replacement, "review_id")

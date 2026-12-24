@@ -87,4 +87,10 @@ func TestLeaderInputResumeWithoutPersist(t *testing.T) {
 	if _, _, err := h.taskBeginInputs(r, key, child, nil); err == nil {
 		t.Fatal("allowed swapped input")
 	}
+	store.PutObject(ctx, prefix+"input.txt", []byte("correct"))
+	submitPlannedCandidate(t, h, store, coordinationString(n, "task_id"), "worker-cr", "Reviewed original attachment")
+	final, err := h.coordination.read(ctx, mainKey)
+	if err != nil || !coordinationReady(final) || coordinationMap(coordinationMap(final, "task_attempts"), id)["status"] != "blocked" {
+		t.Fatal("old blocker prevented closure or lost its evidence", err)
+	}
 }

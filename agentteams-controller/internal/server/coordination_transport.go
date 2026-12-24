@@ -824,6 +824,9 @@ func (h *CoordinationHandler) continuationAnnounced(ctx context.Context, e coord
 		return true
 	}
 	run := coordinationString(coordinationMap(coordinationMap(main, "task_plan_amendments"), round), "run_id")
+	if run == "" {
+		run = coordinationString(child, "continuation_run")
+	}
 	if run != "" {
 		for _, event := range h.recentTaskMessages(ctx, e.RoomID, e.ActorRole, e.ActorName, e.Actor) {
 			c := event.Content

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -26,6 +27,7 @@ type WorkerMatrixHandler struct {
 	store         *service.WorkerMatrixStore
 	historySweeps sync.Map
 	starts        *cache.LRUExpireCache
+	probes        *cache.LRUExpireCache
 }
 
 func NewWorkerMatrixHandler(deps ServerDeps, recovery *TaskRecoveryHandler) *WorkerMatrixHandler {
@@ -33,6 +35,7 @@ func NewWorkerMatrixHandler(deps ServerDeps, recovery *TaskRecoveryHandler) *Wor
 		deps: deps, recovery: recovery,
 		store:  &service.WorkerMatrixStore{Storage: deps.OSS},
 		starts: cache.NewLRUExpireCache(1000),
+		probes: cache.NewLRUExpireCache(8192),
 	}
 }
 
@@ -117,6 +120,7 @@ func (h *WorkerMatrixHandler) Get(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, err)
 		return
 	}
+	h.settleAbsentTaskPending(r.Context(), name, state)
 	w.Header().Set("ETag", etag)
 	httputil.WriteJSON(w, 200, map[string]any{"state": state, "etag": etag, "instance_id": instance, "runtime": runtime, "group_control_version": 1, "group_control_recovery": true, "intake_quarantine": 1, "input_batch": true, "task_supplements": true})
 }
@@ -252,8 +256,82 @@ func (h *WorkerMatrixHandler) Update(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, err)
 		return
 	}
+	h.settleAbsentTaskPending(r.Context(), name, state)
 	w.Header().Set("ETag", etag)
 	httputil.WriteJSON(w, 200, map[string]any{"state": state, "etag": etag})
+}
+
+// settleAbsentTaskPending hides pending task work whose Task no longer exists.
+// A task notification stays pending until its Task is settled; when the Task is
+// deleted first, the Worker runtime keeps re-reading work it can never
+// acknowledge. Only a definitive absence (task state backend and object store
+// both report no task document) settles the entry; unreadable inputs and
+// transient storage errors keep it pending so a later sync can still succeed.
+// The persisted index is left untouched: this is a read-side view, matching
+// how a missing Task already surfaces as "definitively absent" in coordination.
+func (h *WorkerMatrixHandler) settleAbsentTaskPending(ctx context.Context, name string, state *service.WorkerMatrixState) {
+	if state == nil || len(state.Pending) == 0 {
+		return
+	}
+	kept := make([]string, 0, len(state.Pending))
+	for _, key := range state.Pending {
+		verdict, cached := h.probes.Get(key)
+		if !cached {
+			absent, ttl := h.probePendingTask(ctx, name, key)
+			h.probes.Add(key, absent, ttl)
+			verdict = absent
+		}
+		if !verdict.(bool) {
+			kept = append(kept, key)
+		}
+	}
+	if len(kept) != len(state.Pending) {
+		state.Pending = kept
+	}
+}
+
+// probePendingTask classifies one pending entry for the Worker-visible view:
+// task work whose Task is definitively gone is hidden, everything else stays
+// visible. Input bytes are immutable, so the classification is cached; only
+// Task existence is re-verified while the entry remains pending.
+func (h *WorkerMatrixHandler) probePendingTask(ctx context.Context, name, key string) (bool, time.Duration) {
+	input, err := h.store.Input(ctx, name, key)
+	if err != nil || input == nil || input.Work == nil || input.Work.Kind != "task" {
+		return false, pendingProbeTTL
+	}
+	absent, err := h.taskAbsent(ctx, input.Work)
+	if err != nil || !absent {
+		return false, pendingTaskRecheck
+	}
+	return true, pendingAbsentTTL
+}
+
+const (
+	// pendingProbeTTL covers immutable inputs that are not task work.
+	pendingProbeTTL = time.Hour
+	// pendingTaskRecheck bounds how long an existing Task is trusted before
+	// its pending entry is re-verified.
+	pendingTaskRecheck = 30 * time.Second
+	// pendingAbsentTTL bounds how long a deleted Task keeps its pending
+	// entry hidden. A settled entry is only re-probed when its Task
+	// reappears, which does not happen for one Task identity.
+	pendingAbsentTTL = 5 * time.Minute
+)
+
+// taskAbsent reports whether the Task referenced by work has no task document.
+// The object store is the task authority here: a missing document is the
+// definitive absence, while any other storage error keeps the entry pending.
+func (h *WorkerMatrixHandler) taskAbsent(ctx context.Context, work *service.WorkerMatrixWork) (bool, error) {
+	for _, key := range taskMetaKeys(work.TaskID, work.TeamID) {
+		if _, err := h.deps.OSS.GetObject(ctx, key); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return false, err
+		}
+		return false, nil
+	}
+	return true, nil
 }
 
 func (h *WorkerMatrixHandler) writeError(w http.ResponseWriter, err error) {

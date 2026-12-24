@@ -655,6 +655,30 @@
    "params": []
   },
   {
+   "name": "project.artifacts",
+   "group": "projects",
+   "method": "GET",
+   "path": "/api/v1/projects/{id}/artifacts",
+   "action": "get",
+   "kind": "project",
+   "audit": false,
+   "description": "List the project's artifact declarations (project-scope + task-scope, newest first; uid or key addressed)",
+   "params": [
+    {
+     "name": "limit",
+     "in": "query",
+     "required": false,
+     "description": "Page size (1..200, default 50)"
+    },
+    {
+     "name": "offset",
+     "in": "query",
+     "required": false,
+     "description": "Page offset (default 0)"
+    }
+   ]
+  },
+  {
    "name": "project.history",
    "group": "projects",
    "method": "GET",

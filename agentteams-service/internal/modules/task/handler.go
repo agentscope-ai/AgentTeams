@@ -117,6 +117,9 @@ func (h *Handler) RegisterAt(m *http.ServeMux, prefix string) {
 	add("DELETE "+prefix+"/projects/{uid}/rooms/{roomId}", h.deleteProjectRoom)
 	// L1: service-side task event feed of one project (uid or key addressed).
 	add("GET "+prefix+"/projects/{uid}/events", h.getProjectEvents)
+	// R3 artifact registry: project-scope + task-scope declarations, newest
+	// first (read-only; no write/import path yet).
+	add("GET "+prefix+"/projects/{uid}/artifacts", h.getProjectArtifacts)
 	// C① new feature: project lifecycle history (service-plane snapshots).
 	add("GET "+prefix+"/projects/{uid}/history", h.getProjectHistory)
 	add("POST "+prefix+"/projects/{uid}/pause", func(w http.ResponseWriter, r *http.Request) { h.projectAction(w, r, "pause") })

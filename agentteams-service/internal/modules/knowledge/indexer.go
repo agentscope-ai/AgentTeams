@@ -73,6 +73,9 @@ type Indexer struct {
 	Bucket string
 	// PC is the PowerContext proxy reader (nil = PC projection unavailable).
 	PC PCProbe
+	// Graph is the agent graph authority (ReMe graph_snapshot). Nil or a
+	// failed call falls back to the S3 Markdown wikilink extraction.
+	Graph GraphSnapshotSource
 	// StoragePrefix optionally prefixes the agents/<owner>/... keys inside
 	// the bucket.
 	StoragePrefix string
@@ -99,6 +102,15 @@ type nodeMeta struct {
 	Family       string `json:"family,omitempty"`
 	ArtifactID   string `json:"artifact_id,omitempty"`
 	Revision     int64  `json:"revision,omitempty"`
+	// Graph provenance / membership (agent scopes). GraphSource is
+	// "reme-graph-snapshot" or "s3-wikilink"; GraphExclude keeps a tree-only
+	// S3 node out of the authoritative graph; Virtual/Unresolved/NotIndexed
+	// preserve the graph-only node flags across DB round-trips.
+	GraphSource  string `json:"graph_source,omitempty"`
+	GraphExclude bool   `json:"graph_exclude,omitempty"`
+	Virtual      bool   `json:"virtual,omitempty"`
+	Unresolved   bool   `json:"unresolved,omitempty"`
+	NotIndexed   bool   `json:"not_indexed,omitempty"`
 }
 
 // builtNode is one projection node plus its meta column payload.
@@ -253,7 +265,24 @@ func (ix *Indexer) agentProjection(ctx context.Context, owner string) ([]builtNo
 		})
 	}
 
-	edges := ix.agentEdges(built, bodies)
+	var edges []Edge
+	snapshotApplied := false
+	if len(built) > 0 && ix.Graph != nil {
+		snapshot, err := ix.Graph.GraphSnapshot(ctx, owner)
+		if err != nil {
+			ix.logf("reme graph snapshot unavailable; falling back to S3 wikilink extraction",
+				"owner", owner, "err", err)
+		} else {
+			built, edges = ix.applyReMeGraphSnapshot(owner, scopeID, now, built, snapshot)
+			snapshotApplied = true
+		}
+	}
+	if !snapshotApplied {
+		for i := range built {
+			setBuiltNodeGraphMeta(&built[i], graphSourceS3Wikilink, false)
+		}
+		edges = ix.agentEdges(built, bodies)
+	}
 	sort.Slice(built, func(i, j int) bool { return built[i].node.ID < built[j].node.ID })
 	sortNodesAndEdges(scopeID, nodesOf(built), edges)
 	return built, edges, nil
@@ -805,6 +834,14 @@ func nodeFromRow(scopeID, nodeID, kindStr, path, title string, version int64, me
 		}
 		node.Group = m.Group
 		node.OriginAgent = m.OriginAgent
+		node.Virtual = m.Virtual
+		node.GraphExclude = m.GraphExclude
+		if m.Unresolved {
+			node.Resolved = false
+		}
+		if m.NotIndexed {
+			node.Indexed = false
+		}
 		switch {
 		case m.URI != "":
 			node.ContentRef = &ContentRef{Kind: "external", URI: m.URI, SHA256: m.SHA256}

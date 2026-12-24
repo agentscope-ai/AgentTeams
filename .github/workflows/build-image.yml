@@ -91,6 +91,7 @@ jobs:
 
       - uses: actions/checkout@v4
         with:
+          ref: 96724b237c49bc0e2920f226f236c01fca26b8bc
           submodules: recursive
         if: steps.existing.outputs.ready != 'true'
       - uses: docker/setup-qemu-action@v3
@@ -103,7 +104,9 @@ jobs:
         run: |
           # The caller has already published the Controller dependency.
           # Preserve Makefile dependencies for local builds, but do not rebuild it here.
-          args=()
+          [[ "$TARGET" == embedded && "$VERSION" == harness-v1.3.1-96724b237c49 ]]
+          [[ "$(git rev-parse HEAD)" == 96724b237c49bc0e2920f226f236c01fca26b8bc ]]
+          args=("CONTROLLER_TAG=higress-registry.cn-hangzhou.cr.aliyuncs.com/agentteams/agentteams-controller@sha256:baad059664bb57daab6b8be2d2be972c70f3a20e9e68d5291cae5007a6a8c7fd")
           if [[ "$GITHUB_REF_TYPE" != tag ]]; then
             args+=(PUSH_LATEST=)
           fi
@@ -116,7 +119,7 @@ jobs:
             REGISTRY="$REGISTRY" \
             REPO="$REPO" \
             HIGRESS_REGISTRY=higress-registry.us-west-1.cr.aliyuncs.com \
-            DOCKER_BUILD_ARGS="--label org.opencontainers.image.revision=$GITHUB_SHA --label org.opencontainers.image.version=$VERSION --build-arg APT_MIRROR= --build-arg PIP_INDEX_URL=https://pypi.org/simple/"
+            DOCKER_BUILD_ARGS="--label org.opencontainers.image.revision=$(git rev-parse HEAD) --label org.opencontainers.image.version=v1.3.1 --build-arg APT_MIRROR= --build-arg PIP_INDEX_URL=https://pypi.org/simple/"
 
       - name: Summary
         env:

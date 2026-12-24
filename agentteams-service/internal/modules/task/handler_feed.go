@@ -82,7 +82,11 @@ func (h *Handler) listLoops(w http.ResponseWriter, r *http.Request) {
 			callerTeam, callerID = c.TeamUID, c.ActorID
 		}
 	}
-	list, err := h.Store.ListLoops(r.Context(), r.URL.Query().Get("project_uid"), r.URL.Query().Get("team_uid"), r.URL.Query().Get("status"), callerTeam, callerID, limit)
+	// A project filter may be a uid, legacy key, or alias; resolve it to the
+	// canonical uid so key-addressed loop queries (TeamHarness loopflow) see
+	// the loop rows created under the project's ULID.
+	projectRef := h.resolveProjectRef(r.Context(), r.URL.Query().Get("project_uid"))
+	list, err := h.Store.ListLoops(r.Context(), projectRef, r.URL.Query().Get("team_uid"), r.URL.Query().Get("status"), callerTeam, callerID, limit)
 	if err != nil {
 		writeTaskError(w, err)
 		return

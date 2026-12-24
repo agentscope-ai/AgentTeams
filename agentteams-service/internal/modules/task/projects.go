@@ -101,6 +101,11 @@ const projectColumns = "project_uid, project_key, owner_scope, COALESCE(owner_te
 // database length error as a 500.
 const projectUIDMaxLength = 26
 
+// validProjectUID reports whether uid has the shape of a project reference
+// the service can address (1-26 bytes, i.e. it fits the CHAR(26) columns).
+// It intentionally still accepts legacy ids: old project rows keep their
+// non-ULID uids and the read paths must keep resolving them. New UID
+// issuance is governed by IsProjectULID, not by this helper.
 func validProjectUID(uid string) bool {
 	return uid != "" && len(uid) <= projectUIDMaxLength
 }
@@ -116,11 +121,25 @@ func projectRoomKind(kind string) string {
 }
 
 func (s *Store) CreateProject(ctx context.Context, p *Project, a Actor) (*Project, error) {
-	if p == nil || strings.TrimSpace(p.UID) == "" || strings.TrimSpace(p.Key) == "" || strings.TrimSpace(p.Name) == "" {
-		return nil, invalidRequest("task: project create: uid, key and name are required")
+	if p == nil || strings.TrimSpace(p.Key) == "" || strings.TrimSpace(p.Name) == "" {
+		return nil, invalidRequest("task: project create: key and name are required")
 	}
-	if !validProjectUID(p.UID) {
-		return nil, invalidRequest("task: project create: project_uid must be 1-26 characters")
+	// New projects always get a 26-character Crockford ULID: the server mints
+	// it when the caller omits project_uid, and an explicit uid is accepted
+	// only when it already is a ULID. The two transition allowances are the
+	// env gate (legacy controller/importer window) and a uid that already
+	// resolves through work.project_aliases.
+	if strings.TrimSpace(p.UID) == "" {
+		p.UID = NewID()
+	}
+	if !IsProjectULID(p.UID) && !allowLegacyProjectUID() {
+		known, kerr := s.projectAliasExists(ctx, p.UID)
+		if kerr != nil {
+			return nil, fmt.Errorf("task: project create: project_uid check: %w", kerr)
+		}
+		if !known {
+			return nil, invalidRequest("task: project create: project_uid must be a 26-character Crockford ULID (set AGENTTEAMS_ALLOW_LEGACY_PROJECT_UID=true only for a legacy controller/importer transition)")
+		}
 	}
 	if p.OwnerScope == "" {
 		p.OwnerScope = "team"
@@ -476,10 +495,26 @@ func (s *Store) GetProjectByRef(ctx context.Context, ref string) (*Project, erro
 		return nil, fmt.Errorf("task: get project by ref %q: %w", ref, err)
 	}
 	if err := scan(s.DB.QueryRowContext(ctx, "SELECT "+projectColumnsRoom+" FROM projects WHERE project_key = ?", ref)); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, ErrProjectNotFound
+		if !errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("task: get project by ref %q: %w", ref, err)
 		}
-		return nil, fmt.Errorf("task: get project by ref %q: %w", ref, err)
+		// Legacy alias: work.project_aliases maps an old project id/key to the
+		// canonical uid (written by the legacy corpus importer, and by any
+		// future re-key). It is consulted only after the uid and key passes so
+		// every pre-existing ref keeps its exact resolution order.
+		var aliasUID string
+		if aerr := s.DB.QueryRowContext(ctx, "SELECT project_uid FROM project_aliases WHERE alias_key = ?", ref).Scan(&aliasUID); aerr != nil {
+			if errors.Is(aerr, sql.ErrNoRows) {
+				return nil, ErrProjectNotFound
+			}
+			return nil, fmt.Errorf("task: get project by ref %q (alias lookup): %w", ref, aerr)
+		}
+		if aerr := scan(s.DB.QueryRowContext(ctx, "SELECT "+projectColumnsRoom+" FROM projects WHERE project_uid = ?", aliasUID)); aerr != nil {
+			if errors.Is(aerr, sql.ErrNoRows) {
+				return nil, ErrProjectNotFound
+			}
+			return nil, fmt.Errorf("task: get project by ref %q (alias %q): %w", ref, aliasUID, aerr)
+		}
 	}
 	scanProjectRowWithRoom(&p, raw, metaRaw, cbType, cbID)
 	return &p, nil

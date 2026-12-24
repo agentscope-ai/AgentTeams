@@ -1,6 +1,7 @@
 package task
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -10,6 +11,23 @@ import (
 	"strings"
 	"time"
 )
+
+// resolveProjectRef resolves a project path reference (uid, legacy project
+// key, or work.project_aliases alias) to the canonical project_uid. An
+// unknown reference is returned unchanged so each handler keeps its existing
+// 404 / hidden-denial behaviour. Handlers use this where the route addresses
+// a project (lifecycle actions, history, meta commit); read routes already
+// resolve through Store.GetProjectByRef.
+func (h *Handler) resolveProjectRef(ctx context.Context, ref string) string {
+	ref = strings.TrimSpace(ref)
+	if ref == "" || h == nil || h.Store == nil || h.Store.DB == nil {
+		return ref
+	}
+	if uid, err := h.Store.ResolveProjectUID(ctx, ref); err == nil && uid != "" {
+		return uid
+	}
+	return ref
+}
 
 type projectView struct {
 	UID          string   `json:"project_uid"`
@@ -170,6 +188,24 @@ func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 	c := CallerFromRequest(r)
 	var ownerTeam string
 	if body.ProjectUID != "" {
+		// Accept a project reference (uid, legacy project key, or alias). An
+		// exact uid keeps its single lookup; a key/alias resolves through
+		// ResolveProjectUID and the task joins the canonical project. The
+		// row load happens before the ACL check so the ACL is evaluated on
+		// the canonical uid a key-addressed create resolves to.
+		p, perr := h.Store.GetProject(r.Context(), body.ProjectUID)
+		if errors.Is(perr, ErrProjectNotFound) {
+			if uid, rerr := h.Store.ResolveProjectUID(r.Context(), body.ProjectUID); rerr == nil && uid != body.ProjectUID {
+				if got, gerr := h.Store.GetProject(r.Context(), uid); gerr == nil {
+					p, perr = got, nil
+					body.ProjectUID = uid
+				}
+			}
+		}
+		if perr != nil {
+			writeTaskError(w, perr)
+			return
+		}
 		// The standalone project was materialised by this call, so the caller
 		// has no pre-existing ACL row yet; its creation is the authorization.
 		if !ensuredStandalone {
@@ -177,11 +213,6 @@ func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 				writeTaskError(w, err)
 				return
 			}
-		}
-		p, err := h.Store.GetProject(r.Context(), body.ProjectUID)
-		if err != nil {
-			writeTaskError(w, err)
-			return
 		}
 		ownerTeam = p.OwnerTeamID
 	} else if body.TeamID != "" && !c.IsAdmin() && body.TeamID != c.TeamUID {
@@ -672,7 +703,7 @@ func (h *Handler) projectAction(w http.ResponseWriter, r *http.Request, action s
 		writeTaskError(w, err)
 		return
 	}
-	uid := r.PathValue("uid")
+	uid := h.resolveProjectRef(r.Context(), r.PathValue("uid"))
 	switch action {
 	case "pause", "resume", "complete", "cancel", "replan":
 		// Project-level lifecycle transitions are owner/admin only; generic
@@ -697,7 +728,7 @@ func (h *Handler) projectAction(w http.ResponseWriter, r *http.Request, action s
 // Returns the project lifecycle snapshot list (newest first). Pre-feature
 // projects have zero snapshots = honest empty list, not 404.
 func (h *Handler) getProjectHistory(w http.ResponseWriter, r *http.Request) {
-	uid := r.PathValue("uid")
+	uid := h.resolveProjectRef(r.Context(), r.PathValue("uid"))
 	if uid == "" {
 		writeTaskError(w, invalidRequest("task: history: uid is required"))
 		return

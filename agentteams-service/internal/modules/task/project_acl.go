@@ -525,7 +525,7 @@ func (e *ACLEvaluator) AuthorizeAdmin(ctx context.Context, projectUID string, c 
 }
 
 func (h *Handler) getProjectACL(w http.ResponseWriter, r *http.Request) {
-	uid := r.PathValue("uid")
+	uid := h.resolveProjectRef(r.Context(), r.PathValue("uid"))
 	if err := h.authorizeProject(r.Context(), r, uid, false); err != nil {
 		writeTaskError(w, err)
 		return
@@ -540,7 +540,7 @@ func (h *Handler) getProjectACL(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) putProjectACL(w http.ResponseWriter, r *http.Request) {
-	uid := r.PathValue("uid")
+	uid := h.resolveProjectRef(r.Context(), r.PathValue("uid"))
 	if h.ACL != nil {
 		if err := h.ACL.AuthorizeAdmin(r.Context(), uid, CallerFromRequest(r)); err != nil {
 			writeTaskError(w, err)

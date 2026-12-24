@@ -82,6 +82,36 @@ func (h *Handler) validateTeamSpecMap(w http.ResponseWriter, r *http.Request, ca
 			}
 		}
 	}
+	if raw, ok := spec["externalAgentMembers"]; ok && !jsonNull(raw) {
+		var refs []TeamExternalAgentRef
+		if err := json.Unmarshal(raw, &refs); err != nil {
+			h.fail(w, r, caller, action, http.StatusBadRequest, httputil.CodeInvalidRequest, "invalid externalAgentMembers")
+			return false
+		}
+		seen := make(map[string]struct{}, len(refs))
+		for i, ref := range refs {
+			name := strings.TrimSpace(ref.Name)
+			if name == "" {
+				h.fail(w, r, caller, action, http.StatusBadRequest, httputil.CodeInvalidRequest, fmt.Sprintf("externalAgentMembers[%d].name must not be empty", i))
+				return false
+			}
+			if _, dup := seen[name]; dup {
+				h.fail(w, r, caller, action, http.StatusBadRequest, httputil.CodeInvalidRequest, fmt.Sprintf("duplicate externalAgentMembers name %q", name))
+				return false
+			}
+			seen[name] = struct{}{}
+			if ref.Role != "" && ref.Role != "worker" && ref.Role != "assistant" {
+				h.fail(w, r, caller, action, http.StatusBadRequest, httputil.CodeInvalidRequest, fmt.Sprintf("external agent %q has invalid role %q", name, ref.Role))
+				return false
+			}
+			for _, m := range members {
+				if m.Name == name {
+					h.fail(w, r, caller, action, http.StatusBadRequest, httputil.CodeInvalidRequest, fmt.Sprintf("externalAgentMembers name %q collides with workerMembers", name))
+					return false
+				}
+			}
+		}
+	}
 	if raw, ok := spec["admin"]; ok {
 		if jsonNull(raw) {
 			if create {
@@ -215,7 +245,7 @@ func (h *Handler) updateTeam(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, caller, "team.update", http.StatusInternalServerError, httputil.CodeInternal, "update team: internal error")
 		return
 	}
-	for _, key := range []string{"description", "teamName", "githubRepository", "leaderResponsibilities", "humanMembers", "workerMembers", "allowLeaderPromptEdit", "heartbeatEvery", "subagentModel", "llmStreamFirstContentTimeout", "llmStreamIdleTimeout", "llmMaxRetries", "llmBackoffBase", "llmBackoffCap", "llmMaxConcurrent", "llmMaxQpm", "llmRateLimitPause", "llmRateLimitJitter", "llmAcquireTimeout", "peerMentions", "channelPolicy"} {
+	for _, key := range []string{"description", "teamName", "githubRepository", "leaderResponsibilities", "humanMembers", "workerMembers", "externalAgentMembers", "allowLeaderPromptEdit", "heartbeatEvery", "subagentModel", "llmStreamFirstContentTimeout", "llmStreamIdleTimeout", "llmMaxRetries", "llmBackoffBase", "llmBackoffCap", "llmMaxConcurrent", "llmMaxQpm", "llmRateLimitPause", "llmRateLimitJitter", "llmAcquireTimeout", "peerMentions", "channelPolicy"} {
 		if raw, ok := body[key]; ok && !jsonNull(raw) {
 			spec[key] = raw
 		}

@@ -35,7 +35,10 @@ KUBEBUILDER_ASSETS ?= $(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --arch=$(ENV
 
 test: test-unit
 
-test-unit:
+gofmt-check:
+	@out="$$(gofmt -l .)"; if [ -n "$$out" ]; then echo "gofmt required for:"; echo "$$out"; exit 1; fi
+
+test-unit: gofmt-check
 	go test ./api/... ./internal/... ./cmd/...
 
 test-integration: setup-envtest

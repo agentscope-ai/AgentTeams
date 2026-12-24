@@ -264,9 +264,9 @@ func (h *WorkerMatrixHandler) Update(w http.ResponseWriter, r *http.Request) {
 // settleAbsentTaskPending hides pending task work whose Task no longer exists.
 // A task notification stays pending until its Task is settled; when the Task is
 // deleted first, the Worker runtime keeps re-reading work it can never
-// acknowledge. Only a definitive absence (task state backend and object store
-// both report no task document) settles the entry; unreadable inputs and
-// transient storage errors keep it pending so a later sync can still succeed.
+// acknowledge. Only a definitive absence — the object store reports no task
+// document — settles the entry; unreadable inputs and transient storage errors
+// keep it pending so a later sync can still succeed.
 // The persisted index is left untouched: this is a read-side view, matching
 // how a missing Task already surfaces as "definitively absent" in coordination.
 func (h *WorkerMatrixHandler) settleAbsentTaskPending(ctx context.Context, name string, state *service.WorkerMatrixState) {

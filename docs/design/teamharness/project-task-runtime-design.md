@@ -441,7 +441,9 @@ CoPaw 返回中没有 pending marker 时，也不能据此省略应发送的 req
 `taskflow(action=cancel_task)`。两者都只允许可信 Leader；只要 task 已有
 `submission_id`，两者都必须携带当前 `submissionId`。调用方不得因为工具名不同而
 绕过 submission fence。经 Controller 授权的调用方还可以使用
-`POST /api/v1/projects/{id}/tasks/{taskId}/cancel`。该入口不是 result acceptance；它
+`POST /api/v1/tasks/{taskId}/cancel`（全局 task 形；路由表中不存在
+`/api/v1/projects/{id}/tasks/{taskId}/cancel` 的 project-scope 前缀形 = R226 docs-route-audit
+OBS-DOC-DEADROUTE-1 回写）。该入口不是 result acceptance；它
 不得自动验收 Worker 输出，并且在 TaskMeta 已有 identity 时也必须携带当前 `submissionId`，
 保留原 `delivery_id` 并把 pending continuation 解决为 `cancelled`。
 
@@ -672,3 +674,9 @@ Controller 或 channel 不得自行放宽这些条件，也不得重新定义 Ta
 4. 调整 TEAMS 和 skills 分层：TEAMS 做总索引，skills 展开步骤。
 5. 最后补 DingTalk 手动 E2E：Direct Reply 不创建 state；Quick/Project Task 跨
    session 能从 task id 恢复 project context，并最终回 DingTalk。
+
+### Cancellation entry (legacy path note)
+
+经 Controller 授权的调用方取消 task 的旧入口为
+`POST /api/v1/projects/{id}/tasks/{taskId}/cancel`；cutover 后等价能力由 service 面提供，
+且不得自动验收 Worker 输出。

@@ -296,6 +296,10 @@ class Recovery:
 
     def finish_tools(self, identity, operation, results, *, artifacts=()):
         from native_tool_returns import stage
+        from secret_redaction import redact_results
+        # The digest-addressed checkpoint is another durable copy of the raw
+        # results; redact it with the same rules as the native return.
+        results = redact_results(results)
         stage(identity, operation, results, artifacts=list(artifacts))
         from task_operation import result_bytes, finish, verified_return
         task = self.tools_current(identity, verification=True)

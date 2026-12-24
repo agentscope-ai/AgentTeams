@@ -11,6 +11,7 @@ import re
 import subprocess
 import tempfile
 
+from secret_redaction import redact_results
 from task_recovery import RecoveryConflict, RecoveryUnavailable
 
 
@@ -49,6 +50,10 @@ def load(identity, operation):
         raise RecoveryConflict('Stored native return belongs to a different operation')
     if not 0 < record['identity'].get('generation', 0) <= identity['generation']:
         raise RecoveryConflict('Stored native return has a different generation')
+    # Returns written before redaction existed may still hold literal secrets;
+    # keep the local cache bytes intact but never hand raw credentials upward.
+    if isinstance(record.get('results'), list):
+        record['results'] = redact_results(record['results'])
     cache(path, data)
     return record
 
@@ -59,6 +64,9 @@ def stage(identity, operation, results, **options):
                    or 'content' not in result or result.get('effect') == 'unknown'
                    for result in results)):
         raise RecoveryConflict('Only confirmed native tool returns can be staged')
+    # Native tool output commonly contains env dumps or `mc alias list` output;
+    # redact literal credentials before they reach the private cache or S3.
+    results = redact_results(results)
     path = location(identity, operation)
     if path is None:
         return

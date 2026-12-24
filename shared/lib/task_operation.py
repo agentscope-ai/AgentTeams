@@ -80,6 +80,7 @@ def verified_return(checkpoint, operation, results):
     import hashlib
     import os
     from native_tool_returns import storage
+    from secret_redaction import redact_results
     cp = checkpoint or {}
     saved = cp.get('operation') or {}
     if (saved.get('id') != operation or saved.get('state') != 'verified'
@@ -92,7 +93,9 @@ def verified_return(checkpoint, operation, results):
     data = storage(['cat', os.environ['AGENTTEAMS_STORAGE_PREFIX'].rstrip('/') + '/' + artifact['key']])
     if len(data) != artifact['size'] or hashlib.sha256(data).hexdigest() != artifact['sha256']:
         raise RecoveryConflict('Verified native return evidence changed')
-    if json.loads(data).get('results') != results:
+    # Old artifacts may still carry raw output from before redaction existed;
+    # compare the redacted form so a replay of the same return stays idempotent.
+    if redact_results(json.loads(data).get('results')) != redact_results(results):
         raise RecoveryConflict('Native operation already has a different verified return')
     return True
 

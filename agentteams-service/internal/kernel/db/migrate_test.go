@@ -157,8 +157,8 @@ func TestMigrationsEmbedded(t *testing.T) {
 			t.Errorf("res[%d] = %q, want %q", i, res[i], wantRes[i])
 		}
 	}
-	if len(ops) != 21 {
-		t.Errorf("ops files = %v, want 21", ops)
+	if len(ops) != 22 {
+		t.Errorf("ops files = %v, want 22", ops)
 	}
 
 	if _, err := migrations.SQL(migrations.ResSQL, "res", "0001-workers.sql"); err != nil {
@@ -240,6 +240,9 @@ func freshOpsNamespace(mock sqlmock.Sqlmock) {
 	mock.ExpectExec(regexp.QuoteMeta(recordSQL)).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectCommit()
+	// 0040-reme-agent-config adds the per-agent ReMe manager config table
+	// (the number leaves 0039 to the open model-catalog PR).
+	applyCycles(mock, "reme_agent_config")
 }
 
 func newTestRunner(resDB, opsDB *sql.DB) *Runner {

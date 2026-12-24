@@ -1612,6 +1612,49 @@ func TestGetWorker_L3MCPCredentialsSanitized(t *testing.T) {
 	}
 }
 
+// Per-server MCP headers may carry credentials (the platform ReMe wiring
+// puts the per-agent bearer there). Only admin/manager (the env-managing
+// gate) may read them; humans and L3 readers get the headers stripped.
+func TestGetWorker_MCPHeadersOnlyForManagers(t *testing.T) {
+	scheme := newServerTestScheme(t)
+	w := &v1beta1.Worker{}
+	w.Name = "hdr-dev"
+	w.Namespace = "default"
+	w.Spec.McpServers = []v1beta1.MCPServer{{
+		Name: "reme", URL: "http://svc:18080/internal/v1/reme/hdr-dev/mcp", Transport: "http",
+		Headers: map[string]string{"Authorization": "Bearer HDR_SENTINEL_TOKEN"},
+	}}
+	team := &v1beta1.Team{}
+	team.Name = "hdr-team"
+	team.Namespace = "default"
+	team.Spec.WorkerMembers = []v1beta1.TeamWorkerRef{{Name: "hdr-dev"}}
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(w, team).Build()
+	handler := NewResourceHandler(k8sClient, "default", nil, "", nil)
+
+	for _, tc := range []struct {
+		name    string
+		caller  *authpkg.CallerIdentity
+		present bool
+	}{
+		{"admin", &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"}, true},
+		{"manager", &authpkg.CallerIdentity{Role: authpkg.RoleManager, Username: "manager"}, true},
+		{"L2 human", &authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "l2", Teams: []string{"hdr-team"}, HumanPermissionLevel: 2}, false},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/workers/hdr-dev", nil)
+		req.SetPathValue("name", "hdr-dev")
+		req = req.WithContext(context.WithValue(req.Context(), authpkg.CallerKeyForTest(), tc.caller))
+		rec := httptest.NewRecorder()
+		handler.GetWorker(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: status=%d body=%s", tc.name, rec.Code, rec.Body.String())
+		}
+		body := rec.Body.String()
+		if got := strings.Contains(body, "HDR_SENTINEL_TOKEN"); got != tc.present {
+			t.Fatalf("%s: token present=%v want %v: %s", tc.name, got, tc.present, body)
+		}
+	}
+}
+
 // TestListWorkers_L3MCPCredentialsSanitized pins the same contract on the
 // list surface: the sentinel must be absent from the raw list JSON for an
 // L3 viewer, with the non-credential metadata retained.

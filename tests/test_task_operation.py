@@ -1,5 +1,6 @@
 """The same operation contract fences both native Task and Matrix tools."""
 import copy
+import json
 import os
 from pathlib import Path
 import sys
@@ -71,6 +72,33 @@ class OperationTest(unittest.TestCase):
             with self.assertRaises(RecoveryConflict):
                 self.recovery.finish_tools(self.identity, op, [{'id':'call-1','content':'different result'}])
         self.assertEqual(len(saved), 1)
+
+
+    def test_checkpoint_and_native_return_redact_secret_tool_output(self):
+        from types import SimpleNamespace
+        from native_tool_returns import load
+        secret = '0123456789abcdef' * 3
+        results = [{'id': 'call-1', 'content': [{'type': 'text', 'text':
+            'AGENTTEAMS_FS_SECRET_KEY=' + secret + '\nAGENTTEAMS_WORKER_NAME=deepworker'}]}]
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, TEAMHARNESS_RUNTIME_CONFIG=root + '/runtime.yaml'):
+            op = self.recovery.begin_tools(self.identity, self.calls)
+            saved = []
+            def storage(command, **kwargs):
+                if command[1] == 'pipe':
+                    saved.append(kwargs['input'])
+                return SimpleNamespace(stdout=saved[-1] if saved else b'')
+            with patch('task_recovery.subprocess.run', side_effect=storage):
+                self.recovery.finish_tools(self.identity, op, results)
+                repeated = self.recovery.finish_tools(self.identity, op, results)
+            stored = load(self.identity, op)['results']
+        self.assertTrue(repeated['idempotent_hit'])
+        self.assertEqual(len(saved), 1, 'the redacted checkpoint must replay idempotently')
+        payload = json.loads(saved[0])
+        self.assertNotIn(secret, saved[0].decode())
+        self.assertIn('<redacted>', payload['results'][0]['content'][0]['text'])
+        self.assertIn('AGENTTEAMS_WORKER_NAME=deepworker', payload['results'][0]['content'][0]['text'])
+        self.assertEqual(payload['calls'][0]['arguments_sha256'], operation.Recovery.digest(self.calls[0]['arguments']))
+        self.assertEqual(stored, payload['results'])
 
     def test_confirmed_return_survives_receipt_connection_failure_and_claim_settles_without_tool_replay(self):
         from native_tool_returns import load

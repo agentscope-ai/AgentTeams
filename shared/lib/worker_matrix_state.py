@@ -556,6 +556,10 @@ class WorkerMatrix:
     def message_finish_tools(self, identity, operation_id, results, *, deliver_result=False):
         """Call only for confirmed tool returns. Uncertain effects remain fenced."""
         from native_tool_returns import stage
+        from secret_redaction import redact_results
+        # The message artifact is another durable copy of the raw results;
+        # redact it before it is hashed, uploaded and recorded as evidence.
+        results = redact_results(results)
         stage(identity, operation_id, results, deliver_result=deliver_result)
         entry = self.message_pending_tools(identity, operation_id, allow_verified=True)
         from task_operation import result_bytes, finish, verified_return

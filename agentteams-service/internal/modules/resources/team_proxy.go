@@ -255,6 +255,7 @@ func teamDocumentFromResponse(resp TeamResponse) TeamDocument {
 		Admin:                        resp.Admin,
 		HumanMembers:                 resp.HumanMembers,
 		WorkerMembers:                resp.WorkerMembers,
+		ExternalAgentMembers:         resp.ExternalAgentMembers,
 		HeartbeatEvery:               resp.HeartbeatEvery,
 		SubagentModel:                resp.SubagentModel,
 		LlmStreamFirstContentTimeout: resp.LlmStreamFirstContentTimeout,

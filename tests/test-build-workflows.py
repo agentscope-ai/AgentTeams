@@ -107,6 +107,12 @@ class BuildWorkflowTests(unittest.TestCase):
         self.assertIn('--label org.opencontainers.image.revision=$GITHUB_SHA', command)
         self.assertIn('--label org.opencontainers.image.version=$VERSION', command)
 
+    def test_release_images_identify_the_checkout_and_version(self):
+        steps = next(iter(IMAGE['jobs'].values()))['steps']
+        command = next(s['run'] for s in steps if 'DOCKER_BUILD_ARGS=' in s.get('run', ''))
+        self.assertIn('--label org.opencontainers.image.revision=$GITHUB_SHA', command)
+        self.assertIn('--label org.opencontainers.image.version=$VERSION', command)
+
     def test_release_waits_for_public_chart(self):
         helm = workflow('deploy-helm-to-oss.yml')
         self.assertEqual(set(helm[True]), {'workflow_call', 'workflow_dispatch'})

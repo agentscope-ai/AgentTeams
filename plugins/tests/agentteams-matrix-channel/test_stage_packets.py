@@ -1,5 +1,7 @@
 """Exercise the packaged channel entrypoint against stage handoff packets."""
 import asyncio
+from copy import deepcopy
+from functools import partial
 import importlib.util
 from pathlib import Path
 import sys
@@ -34,7 +36,7 @@ class StagePacketTest(unittest.TestCase):
             spec.loader.exec_module(module)
         cls.channel_type = module.AgentTeamsMatrixChannel
 
-    def receive(self, full, body, extra=None, sender="@leader:test"):
+    def receive(self, full, body, extra=None, sender="@leader:test", native_id="matrix:$event"):
         channel = self.channel_type(process=lambda *args, **kwargs: None)
         channel._user_id = "@receiver:test"
         channel._session_receipts = SimpleNamespace(was_completed=AsyncMock(return_value=False))
@@ -46,7 +48,38 @@ class StagePacketTest(unittest.TestCase):
             "org.agentteams.requester_route": {"channel": "matrix", "target_session": "!human:test"},
         }})
         event.source["content"].update(extra or {})
-        with patch.object(channel, "_is_dm_room", AsyncMock(return_value=True)), \
+        # Only the Controller has the full packet. Exercise the real receipt
+        # verifier against a compact Matrix event and isolated HTTP responses.
+        import task_coordination
+        key = "org.agentteams.coordination"
+        responses = {}
+        if key in event.source["content"]:
+            wire = deepcopy(event.source["content"][key])
+            wire.pop("input")
+            event.source["content"][key] = wire
+            context = wire["channel_meta"]["teamharness_coordination"]
+            responses["coordination/events/" + context["id"]] = {
+                "status": "completed", "native_id": native_id, "actor": sender,
+                "recipient": "@receiver:test", "room_id": "!room:test",
+                "control": extra[key],
+            }
+            responses["tasks/t/meta"] = (
+                {"status": "submitted", "project_id": "p", "submission_id": "s1"}
+                if context["kind"] == "task_submitted" else
+                {"status": "assigned", "project_id": "p", "assigned_to": "@receiver:test",
+                 "notifyTxn": "dispatch-1"}
+            )
+            completed = [{"task_id": "t", "status": "completed"}]
+            responses["tasks/m/meta"] = {"task_kind": "main", "status": "in_progress", "tasks": completed}
+            responses["projects/p/meta"] = {"status": "active", "tasks": completed}
+
+        def fetch(path):
+            self.assertIn(path, responses)
+            return responses[path]
+
+        verify = partial(task_coordination.notification, fetch=fetch)
+        with patch.object(task_coordination, "notification", verify), \
+             patch.object(channel, "_is_dm_room", AsyncMock(return_value=True)), \
              patch.object(channel, "_announce_session_receipts", AsyncMock()), \
              patch.object(channel, "_send_typing", AsyncMock()), \
              patch.object(channel, "_is_channel_disabled", return_value=False), \
@@ -60,7 +93,21 @@ class StagePacketTest(unittest.TestCase):
     def assignment(self):
         return {"session_id": "coordination-task:t:dispatch-1", "input": [{"content": [{"text": "Read the bounded task spec and ACK t."}]}], "channel_meta": {
             "room_id": "!room:test", "sender_id": "@leader:test", "agent_matrix_user_id": "@receiver:test",
-            "task_id": "t", "project_id": "p", "teamharness_coordination": {"kind": "task_assigned", "task_id": "t", "project_id": "p", "delivery_id": "dispatch-1"}}}
+            "task_id": "t", "project_id": "p", "teamharness_coordination": {"id": "a" * 32, "kind": "task_assigned", "task_id": "t", "project_id": "p", "delivery_id": "dispatch-1"}}}
+
+    def test_compact_handoff_reaches_request_only_for_current_receipt(self):
+        control = self.assignment()
+        identity = "b" * 32
+        control["session_id"] = "coordination-handoff:" + identity
+        control["channel_meta"]["teamharness_coordination"] = {"kind": "handoff", "id": identity}
+        text = "task spec " * 7000
+        control["input"][0]["content"][0]["text"] = text
+        extra = {"org.agentteams.coordination": control}
+        self.assertIsNone(self.receive("", "projection", extra, native_id="matrix:$old"))
+        packet = self.receive("", "projection", extra)
+        self.assertEqual(packet["content_parts"][0].text, text)
+        channel = self.channel_type(process=lambda *args, **kwargs: None)
+        self.assertEqual(channel.build_agent_request_from_native(packet).session_id, control["session_id"])
 
     def test_matrix_assignment_uses_bounded_context_and_isolated_session(self):
         packet = self.receive("", "@receiver 前置环节已验收，请继续任务。", {"org.agentteams.coordination": self.assignment()})
@@ -80,8 +127,8 @@ class StagePacketTest(unittest.TestCase):
             control["channel_meta"]["teamharness_coordination"].update(kind=kind, submission_id="s1")
             if kind == "main_task_ready":
                 control["channel_meta"]["teamharness_coordination"]["main_task_id"] = "m"
-                if control["channel_meta"]["teamharness_coordination"].get("id"):
-                    control["session_id"] += ":" + control["channel_meta"]["teamharness_coordination"]["id"]
+                session += ":" + control["channel_meta"]["teamharness_coordination"]["id"]
+                control["session_id"] = session
             sender = "@receiver:test" if kind in {"project_ready", "main_task_ready"} else "@leader:test"
             control["channel_meta"]["sender_id"] = sender
             packet = self.receive("", "Please verify and continue", {"org.agentteams.coordination": control}, sender=sender)

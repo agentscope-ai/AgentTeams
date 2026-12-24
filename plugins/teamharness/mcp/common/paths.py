@@ -1,4 +1,4 @@
-# workspace/project/task path computation (W1-a2: real module)
+# workspace/project/task path computation (-a2: real module)
 from __future__ import annotations
 
 import os

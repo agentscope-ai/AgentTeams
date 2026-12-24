@@ -3,7 +3,7 @@ package server
 // PR-M2 (issue #1704): a store that does not answer is 503
 // storage_unavailable at every projects-API surface that could otherwise
 // surface the fault as a 500 (or, on the list endpoint, as a 200 whose
-// shorter body reads as absence — the D1 failure mode) — while the
+// shorter body reads as absence — the failure mode) — while the
 // semantics the mapping must never disturb (genuine absence 404, malformed
 // meta skip, If-Match conflict 409) stay put. The fault is injected at the
 // storage layer on the in-memory fake (one storage operation per endpoint),
@@ -122,7 +122,7 @@ func TestProjectStorageFault_ListProjects_ListFault(t *testing.T) {
 	assertStorageUnavailable(t, rec, "list projects (ListObjects fault)")
 }
 
-// TestProjectStorageFault_ListProjects_MetaReadFault is the D1 guard: every
+// TestProjectStorageFault_ListProjects_MetaReadFault is the guard: every
 // meta.json read hit a store-availability fault, so the list must NOT come
 // back as a 200 with a (possibly empty) projects array — that shorter body
 // reads as "these projects were deleted" and a sync client would delete its
@@ -165,7 +165,7 @@ func TestProjectStorageFault_GetTaskInspection_TaskMetaReadFault(t *testing.T) {
 	store := ossfake.NewMemory()
 	putProject(store, "teams/alpha-team/shared/projects/p1/meta.json", map[string]any{
 		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag", "team_id": "alpha-team",
-		"tasks":    []map[string]any{{"task_id": "t1", "status": "planned"}},
+		"tasks": []map[string]any{{"task_id": "t1", "status": "planned"}},
 	})
 	h := newProjectTestHandler(t, store, team("alpha-team"))
 	h.oss = newProjectFaultOSS(t, store, "teams/alpha-team/shared/tasks/", "GetObject")
@@ -188,7 +188,7 @@ func TestProjectStorageFault_GetTaskArtifact_ScopeReadFault(t *testing.T) {
 	store := ossfake.NewMemory()
 	putProject(store, "teams/alpha-team/shared/projects/p1/meta.json", map[string]any{
 		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag", "team_id": "alpha-team",
-		"tasks":    []map[string]any{{"task_id": "t1", "status": "in_progress"}},
+		"tasks": []map[string]any{{"task_id": "t1", "status": "in_progress"}},
 	})
 	putTaskMeta(store, "alpha-team", "t1", map[string]any{
 		"project_id": "p1", "status": "in_progress", "result_path": "shared/projects/p1/result.md",
@@ -227,7 +227,7 @@ func TestProjectStorageFault_GetProjectHistory_ListFault(t *testing.T) {
 
 // TestProjectStorageFault_SpawnMessages_HistoryDBFault: the worker's
 // history.db read hit a store fault. Before the fix the endpoint answered
-// 404 "spawn messages unavailable" — absence, the D1 failure mode; now it
+// 404 "spawn messages unavailable" — absence, the failure mode; now it
 // answers the stable 503 storage_unavailable.
 func TestProjectStorageFault_SpawnMessages_HistoryDBFault(t *testing.T) {
 	rows := []historyRow{

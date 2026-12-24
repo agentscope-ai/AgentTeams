@@ -1,4 +1,4 @@
-# matrix mention parsing and markdown-to-matrix rendering (W1-a2: real module)
+# matrix mention parsing and markdown-to-matrix rendering (-a2: real module)
 from __future__ import annotations
 
 import html

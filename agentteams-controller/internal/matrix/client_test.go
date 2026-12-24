@@ -876,6 +876,33 @@ func TestKickFromRoom_Idempotent(t *testing.T) {
 	}
 }
 
+// Tuwunel reports a target that is not a room member as "Cannot kick a user
+// who is not apart of the room" (sic). That wording must stay idempotent.
+func TestKickFromRoom_IdempotentNotApartOfRoom(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/_matrix/client/v3/login":
+			adminLoginHandler(t, w)
+		case "/_matrix/client/v3/rooms/!room:d/kick":
+			w.WriteHeader(http.StatusForbidden)
+			json.NewEncoder(w).Encode(map[string]string{
+				"errcode": "M_FORBIDDEN",
+				"error":   "Cannot kick a user who is not apart of the room",
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	c := NewTuwunelClient(Config{
+		ServerURL: server.URL, Domain: "d", AdminUser: "admin", AdminPassword: "pw",
+	}, server.Client())
+	if err := c.KickFromRoom(context.Background(), "!room:d", "@alice:d", ""); err != nil {
+		t.Errorf("expected nil for not-apart-of-room, got %v", err)
+	}
+}
+
 func TestUserID(t *testing.T) {
 	c := NewTuwunelClient(Config{Domain: "matrix.example.com:8080"}, nil)
 	got := c.UserID("alice")

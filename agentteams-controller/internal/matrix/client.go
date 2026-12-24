@@ -1370,7 +1370,12 @@ func (c *TuwunelClient) KickFromRoomWithToken(ctx context.Context, roomID, userI
 	}
 	if statusCode == http.StatusForbidden && resp.ErrCode == "M_FORBIDDEN" {
 		lower := strings.ToLower(resp.Error)
-		if strings.Contains(lower, "not in") || strings.Contains(lower, "not a member") {
+		// Tuwunel answers "Cannot kick a user who is not apart of the room"
+		// (sic) when the target is not a member; treat the "not apart"/"not
+		// a part" spellings as the same idempotent no-op as "not in"/"not a
+		// member", otherwise every reconcile logs a spurious kick failure.
+		if strings.Contains(lower, "not in") || strings.Contains(lower, "not a member") ||
+			strings.Contains(lower, "not apart") || strings.Contains(lower, "not a part") {
 			return nil
 		}
 	}

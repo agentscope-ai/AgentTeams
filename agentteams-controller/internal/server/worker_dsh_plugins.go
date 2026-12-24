@@ -611,36 +611,14 @@ func (h *dshPluginHandler) upsertDshPatchEntry(ctx context.Context, eb dshPlugin
 	lock.Lock()
 	defer lock.Unlock()
 
-	read := []string{"sh", "-c", dshProfileDirShell + `; cat "$D/cordis.patch.yml" 2>/dev/null; exit 0`}
-	out, _, _, err := eb.Exec(ctx, name, read, dshPluginsExecTimeout)
+	entries, err := dshPatchReadEntries(ctx, eb, name)
 	if err != nil {
-		return fmt.Errorf("worker exec failed: %w", err)
+		return err
 	}
-	entries := []map[string]any{}
-	if strings.TrimSpace(out) != "" {
-		if err := yaml.Unmarshal([]byte(out), &entries); err != nil {
-			return fmt.Errorf("unparseable patch layer: %w", err)
-		}
-	}
-	found := false
-	for i := range entries {
-		if entries[i]["id"] == entryID {
-			entries[i]["config"] = cfg
-			found = true
-			break
-		}
-	}
-	if !found {
-		entries = append(entries, map[string]any{"id": entryID, "config": cfg})
-	}
-	encoded, err := yaml.Marshal(entries)
+	entries = dshPatchUpsertEntry(entries, entryID, cfg)
+	encoded, err := dshPatchWriteEntries(ctx, eb, name, entries)
 	if err != nil {
-		return errDshPatchEncode
-	}
-	payload := base64.StdEncoding.EncodeToString(encoded)
-	write := []string{"sh", "-c", dshProfileDirShell + `; printf %s "$1" | base64 -d > "$D/cordis.patch.yml"`, "--", payload}
-	if _, stderr, exit, err := eb.Exec(ctx, name, write, dshPluginsExecTimeout); err != nil || exit != 0 {
-		return fmt.Errorf("write patch layer failed: %s", stderr)
+		return err
 	}
 	if h.store == nil {
 		return errDshPatchStoreUnavailable
@@ -649,6 +627,52 @@ func (h *dshPluginHandler) upsertDshPatchEntry(ctx context.Context, eb dshPlugin
 		return fmt.Errorf("persist patch layer failed: %v", err)
 	}
 	return nil
+}
+
+// dshPatchReadEntries reads the worker's cordis.patch.yml loader patch layer
+// from the running container. A missing file is an empty layer (the profile
+// template always seeds one, but a cleared layer is not an error).
+func dshPatchReadEntries(ctx context.Context, eb dshPluginExecer, name string) ([]map[string]any, error) {
+	read := []string{"sh", "-c", dshProfileDirShell + `; cat "$D/cordis.patch.yml" 2>/dev/null; exit 0`}
+	out, _, _, err := eb.Exec(ctx, name, read, dshPluginsExecTimeout)
+	if err != nil {
+		return nil, fmt.Errorf("worker exec failed: %w", err)
+	}
+	entries := []map[string]any{}
+	if strings.TrimSpace(out) != "" {
+		if err := yaml.Unmarshal([]byte(out), &entries); err != nil {
+			return nil, fmt.Errorf("unparseable patch layer: %w", err)
+		}
+	}
+	return entries, nil
+}
+
+// dshPatchUpsertEntry replaces (or appends) one {id, config} loader patch
+// entry, preserving the order of every other entry.
+func dshPatchUpsertEntry(entries []map[string]any, entryID string, cfg map[string]any) []map[string]any {
+	for i := range entries {
+		if entries[i]["id"] == entryID {
+			entries[i]["config"] = cfg
+			return entries
+		}
+	}
+	return append(entries, map[string]any{"id": entryID, "config": cfg})
+}
+
+// dshPatchWriteEntries encodes and writes the loader patch layer into the
+// running container. It returns the encoded bytes so the caller can persist
+// the identical document to OSS.
+func dshPatchWriteEntries(ctx context.Context, eb dshPluginExecer, name string, entries []map[string]any) ([]byte, error) {
+	encoded, err := yaml.Marshal(entries)
+	if err != nil {
+		return nil, errDshPatchEncode
+	}
+	payload := base64.StdEncoding.EncodeToString(encoded)
+	write := []string{"sh", "-c", dshProfileDirShell + `; printf %s "$1" | base64 -d > "$D/cordis.patch.yml"`, "--", payload}
+	if _, stderr, exit, err := eb.Exec(ctx, name, write, dshPluginsExecTimeout); err != nil || exit != 0 {
+		return nil, fmt.Errorf("write patch layer failed: %s", stderr)
+	}
+	return encoded, nil
 }
 
 // patchWriteLock returns the mutex serializing patch-layer writes for one

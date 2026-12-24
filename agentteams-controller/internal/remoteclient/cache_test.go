@@ -336,3 +336,66 @@ func TestCache_Maintain_SkipsHealthy(t *testing.T) {
 		t.Error("healthy entry must remain in the cache")
 	}
 }
+
+// blockingCredClient blocks GetKubeconfig for the "slow" cluster until released.
+type blockingCredClient struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (f *blockingCredClient) Issue(ctx context.Context, req credprovider.IssueRequest) (*credprovider.IssueResponse, error) {
+	return nil, errors.New("not implemented")
+}
+
+func (f *blockingCredClient) GetKubeconfig(ctx context.Context, clusterID string) (*credprovider.KubeconfigResponse, error) {
+	if clusterID == "slow" {
+		close(f.entered)
+		<-f.release
+	}
+	return &credprovider.KubeconfigResponse{
+		ClusterID:  clusterID,
+		Kubeconfig: testKubeconfig,
+		Expiration: futureRFC3339(24 * time.Hour),
+	}, nil
+}
+
+func TestCache_GetOrCreate_SlowClusterDoesNotBlockOthers(t *testing.T) {
+	cred := &blockingCredClient{entered: make(chan struct{}), release: make(chan struct{})}
+	scheme := newTestScheme(t)
+	c := NewCache(CacheConfig{
+		CredClient: cred,
+		CtrlClient: fake.NewClientBuilder().WithScheme(scheme).Build(),
+		Scheme:     scheme,
+	})
+	c.skipHealthCheck = true
+
+	slowDone := make(chan error, 1)
+	go func() {
+		_, err := c.GetOrCreate(context.Background(), "slow")
+		slowDone <- err
+	}()
+	select {
+	case <-cred.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("slow cluster build never started")
+	}
+
+	fastDone := make(chan error, 1)
+	go func() {
+		_, err := c.GetOrCreate(context.Background(), "fast")
+		fastDone <- err
+	}()
+	select {
+	case err := <-fastDone:
+		if err != nil {
+			t.Fatalf("fast GetOrCreate: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("fast cluster was blocked by the slow cluster build")
+	}
+
+	close(cred.release)
+	if err := <-slowDone; err != nil {
+		t.Fatalf("slow GetOrCreate: %v", err)
+	}
+}

@@ -33,6 +33,7 @@ type CoordinationHandler struct {
 	projectArtifact   func(context.Context, coordinationEvent, taskFinalArtifact, string, string) (string, error)
 	taskNotifications *ProjectHandler
 	assistant         *AssistantHandler
+	outboxDefer       outboxDeferral
 }
 
 type coordinationEvent struct {

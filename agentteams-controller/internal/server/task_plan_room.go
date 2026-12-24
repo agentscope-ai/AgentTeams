@@ -13,6 +13,7 @@ import (
 	"time"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
+	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/matrix"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/taskforge"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -38,11 +39,34 @@ func (h *CoordinationHandler) ensureTaskPlanRoom(ctx context.Context, main map[s
 	}
 	inviteSet := map[string]bool{}
 	workerIDs := map[string]bool{}
+	externalNames := map[string]string{}
 	workers := []map[string]any{}
+	externalMembers := []map[string]any{}
+	agentReader := externalAgentReader(h.deps)
+	leaderCaller := &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: leader.Name, Team: team.Name}
 	for _, node := range plan.Request.Nodes {
-		worker, err := h.worker(ctx, node.AssignedTo)
-		if err != nil {
-			return "", err
+		worker, workerErr := h.worker(ctx, node.AssignedTo)
+		if workerErr != nil {
+			// Non-Worker assignee: only an ExternalAgent owned by a member of
+			// this Team (delegated scope applied) is a valid execution
+			// assignee. Team CR membership is not required; invite the agent
+			// to the task room so it can receive/execute the assignment.
+			agent, agentErr := externalAgentByRef(ctx, agentReader, h.deps.Namespace, node.AssignedTo)
+			if agentErr != nil || agent == nil {
+				return "", workerErr
+			}
+			if !externalAgentAssignableBy(ctx, agentReader, h.deps.Namespace, leaderCaller, team.Name, agent) {
+				return "", fmt.Errorf("task room external member is outside the owner team scope")
+			}
+			if !strings.HasPrefix(agent.Status.MatrixUserID, "@") {
+				return "", fmt.Errorf("task room external member unavailable")
+			}
+			if !inviteSet[agent.Status.MatrixUserID] {
+				inviteSet[agent.Status.MatrixUserID] = true
+				externalNames[agent.Status.MatrixUserID] = agent.Name
+				externalMembers = append(externalMembers, map[string]any{"userId": agent.Status.MatrixUserID, "agentName": agent.Name, "ownerHuman": agent.Spec.OwnerHuman})
+			}
+			continue
 		}
 		if _, err := h.memberTeam(ctx, worker.Name, "worker", team.Name); err != nil {
 			return "", err
@@ -81,6 +105,9 @@ func (h *CoordinationHandler) ensureTaskPlanRoom(ctx context.Context, main map[s
 		"taskId": main["task_id"], "planId": plan.ID, "teamName": team.Spec.EffectiveTeamName(team.Name),
 		"leaderWorker":  map[string]any{"userId": leader.Status.MatrixUserID, "workerName": leader.Spec.EffectiveWorkerName(leader.Name)},
 		"workerMembers": workers, "humanMembers": humanMeta}
+	if len(externalMembers) > 0 {
+		meta["externalMembers"] = externalMembers
+	}
 	powers := map[string]int{leader.Status.MatrixUserID: 100}
 	admin, adminName := "", ""
 	explicitAdmin := team.Spec.Admin != nil && (team.Spec.Admin.Name != "" || team.Spec.Admin.MatrixUserID != "")
@@ -148,6 +175,19 @@ func (h *CoordinationHandler) ensureTaskPlanRoom(ctx context.Context, main map[s
 			return "", err
 		}
 		membership[id] = "invite"
+	}
+	// External agents join with their own Matrix credentials; the controller
+	// never holds their access token. The room is not usable for assignment
+	// delivery until each invited external member has accepted (fail closed,
+	// retried by the task notification reconciliation).
+	for id, name := range externalNames {
+		if membership[id] == "join" {
+			continue
+		}
+		if membership[id] == "ban" {
+			return "", fmt.Errorf("task room external member %q is banned", name)
+		}
+		return "", fmt.Errorf("task room external member membership pending")
 	}
 	if !explicitAdmin && admin != "" && membership[admin] != "join" {
 		password, err := h.deps.MatrixConfig.CurrentAdminPassword(ctx)
@@ -246,22 +286,11 @@ func (h *CoordinationHandler) ensureTaskPlanWorkerInRoom(ctx context.Context, ma
 	if h.deps.MatrixClient == nil || h.deps.Provisioner == nil || !strings.HasPrefix(plan.RoomID, "!") || plan.RoomID != main["room_id"] {
 		return fmt.Errorf("task room unavailable")
 	}
-	worker, err := h.worker(ctx, name)
-	if err != nil {
-		return err
-	}
-	if _, err := h.memberTeam(ctx, worker.Name, "worker", coordinationString(main, "team_id")); err != nil {
-		return err
-	}
-	id := worker.Status.MatrixUserID
-	if !strings.HasPrefix(id, "@") {
-		return fmt.Errorf("task room member unavailable")
-	}
 	leaderToken, err := h.deps.Provisioner.AgentMatrixToken(ctx, "worker", plan.ActorName)
 	if err != nil || leaderToken == "" {
 		return fmt.Errorf("task room creator unavailable")
 	}
-	membership := func() (string, error) {
+	membership := func(id string) (string, error) {
 		members, err := h.deps.MatrixClient.ListRoomMembersWithToken(ctx, plan.RoomID, leaderToken)
 		if err != nil {
 			return "", err
@@ -273,7 +302,54 @@ func (h *CoordinationHandler) ensureTaskPlanWorkerInRoom(ctx context.Context, ma
 		}
 		return "", nil
 	}
-	state, err := membership()
+	worker, workerErr := h.worker(ctx, name)
+	if workerErr != nil {
+		// External worker-capable assignee: verify the owner/team authority
+		// still holds, then converge an invite. The agent accepts the invite
+		// with its own Matrix token; until it has joined, assignment delivery
+		// stays pending (no silent delivery to a non-member).
+		agentReader := externalAgentReader(h.deps)
+		agent, agentErr := externalAgentByRef(ctx, agentReader, h.deps.Namespace, name)
+		if agentErr != nil || agent == nil {
+			return workerErr
+		}
+		team, terr := h.memberTeam(ctx, plan.ActorName, "team_leader", coordinationString(main, "team_id"))
+		if terr != nil {
+			return terr
+		}
+		leaderCaller := &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: plan.ActorName, Team: team.Name}
+		if !externalAgentAssignableBy(ctx, agentReader, h.deps.Namespace, leaderCaller, team.Name, agent) {
+			return fmt.Errorf("task room external member is outside the owner team scope")
+		}
+		id := agent.Status.MatrixUserID
+		if !strings.HasPrefix(id, "@") {
+			return fmt.Errorf("task room member unavailable")
+		}
+		state, err := membership(id)
+		if err != nil {
+			return err
+		}
+		if state == "join" {
+			return nil
+		}
+		if state == "ban" {
+			return fmt.Errorf("task room member is banned")
+		}
+		if state != "invite" {
+			if err := h.deps.MatrixClient.InviteToRoomWithToken(ctx, plan.RoomID, id, leaderToken); err != nil {
+				return err
+			}
+		}
+		return fmt.Errorf("task room external member membership pending")
+	}
+	if _, err := h.memberTeam(ctx, worker.Name, "worker", coordinationString(main, "team_id")); err != nil {
+		return err
+	}
+	id := worker.Status.MatrixUserID
+	if !strings.HasPrefix(id, "@") {
+		return fmt.Errorf("task room member unavailable")
+	}
+	state, err := membership(id)
 	if err != nil || state == "join" {
 		return err
 	}
@@ -289,7 +365,7 @@ func (h *CoordinationHandler) ensureTaskPlanWorkerInRoom(ctx context.Context, ma
 	if err != nil || workerToken == "" || h.deps.Provisioner.JoinRoomAs(ctx, plan.RoomID, workerToken) != nil {
 		return fmt.Errorf("task room worker membership pending")
 	}
-	if state, err := membership(); err != nil || state != "join" {
+	if state, err := membership(id); err != nil || state != "join" {
 		return fmt.Errorf("task room worker membership pending")
 	}
 	return nil

@@ -248,6 +248,9 @@ func resolveTaskOriginRoom(explicit string, metaJSON json.RawMessage) string {
 }
 
 func (h *Handler) reassign(w http.ResponseWriter, r *http.Request) {
+	if rejectExternalActor(w, r) {
+		return
+	}
 	var body struct {
 		AssigneeType string `json:"assignee_type"`
 		AssigneeID   string `json:"assignee_id"`

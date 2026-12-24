@@ -323,7 +323,7 @@ func (h *ResourceHandler) GetWorker(w http.ResponseWriter, r *http.Request) {
 		// .
 		caller := authpkg.CallerFromContext(r.Context())
 		if caller != nil &&
-			(caller.Role == authpkg.RoleTeamLeader || caller.Role == authpkg.RoleHuman) &&
+			(caller.Role == authpkg.RoleTeamLeader || caller.Role == authpkg.RoleHuman || caller.Role == authpkg.RoleExternalAgent) &&
 			!caller.WorkerReadable(resp.Team, name) {
 			httputil.WriteError(w, http.StatusNotFound, "get worker: not found")
 			return
@@ -343,7 +343,7 @@ func (h *ResourceHandler) GetWorker(w http.ResponseWriter, r *http.Request) {
 		// L3 (worker-scoped) readers never receive plaintext credentials:
 		// scrub the MCP endpoint URLs before the response leaves the server.
 		// Other callers get the verbatim spec.
-		if caller != nil && caller.IsWorkerScoped() {
+		if caller != nil && (caller.IsWorkerScoped() || caller.Role == authpkg.RoleExternalAgent) {
 			sanitizeWorkerResponseForL3(&resp)
 		}
 		httputil.WriteJSON(w, http.StatusOK, resp)
@@ -571,7 +571,7 @@ func (h *ResourceHandler) ListWorkers(w http.ResponseWriter, r *http.Request) {
 		// Scoped readers (team leaders or humans) only see the workers in
 		// the teams they control; L3 (worker-scoped) humans only see their
 		// explicitly assigned workers (standalone or team members).
-		if caller != nil && (caller.Role == authpkg.RoleTeamLeader || caller.Role == authpkg.RoleHuman) && !caller.WorkerReadable(resp.Team, list.Items[i].Name) {
+		if caller != nil && (caller.Role == authpkg.RoleTeamLeader || caller.Role == authpkg.RoleHuman || caller.Role == authpkg.RoleExternalAgent) && !caller.WorkerReadable(resp.Team, list.Items[i].Name) {
 			continue
 		}
 		if teamFilter != "" && resp.Team != teamFilter {
@@ -580,7 +580,7 @@ func (h *ResourceHandler) ListWorkers(w http.ResponseWriter, r *http.Request) {
 		// L3 (worker-scoped) readers never receive plaintext credentials:
 		// scrub the MCP endpoint URLs before the response leaves the server.
 		// Other callers get the verbatim spec.
-		if caller != nil && caller.IsWorkerScoped() {
+		if caller != nil && (caller.IsWorkerScoped() || caller.Role == authpkg.RoleExternalAgent) {
 			sanitizeWorkerResponseForL3(&resp)
 		}
 		workers = append(workers, resp)
@@ -907,6 +907,10 @@ func (h *ResourceHandler) CreateTeam(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if err := h.validateTeamExternalAgentMembers(r.Context(), req.Name, req.ExternalAgentMembers, req.WorkerMembers); err != nil {
+		httputil.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	var admin v1beta1.Human
 	err := h.referenceReader().Get(r.Context(), client.ObjectKey{Name: req.Admin.Name, Namespace: h.namespace}, &admin)
@@ -932,6 +936,7 @@ func (h *ResourceHandler) CreateTeam(w http.ResponseWriter, r *http.Request) {
 			Admin:                        req.Admin,
 			HumanMembers:                 req.HumanMembers,
 			WorkerMembers:                req.WorkerMembers,
+			ExternalAgentMembers:         req.ExternalAgentMembers,
 			AllowLeaderPromptEdit:        req.AllowLeaderPromptEdit,
 			HeartbeatEvery:               req.HeartbeatEvery,
 			LlmStreamFirstContentTimeout: req.LlmStreamFirstContentTimeout,
@@ -982,7 +987,7 @@ func (h *ResourceHandler) GetTeam(w http.ResponseWriter, r *http.Request) {
 	// . The team exists but is out of scope, so it is hidden the same
 	// way a non-existent team is.
 	if caller := authpkg.CallerFromContext(r.Context()); caller != nil &&
-		(caller.Role == authpkg.RoleTeamLeader || caller.Role == authpkg.RoleHuman) &&
+		(caller.Role == authpkg.RoleTeamLeader || caller.Role == authpkg.RoleHuman || caller.Role == authpkg.RoleExternalAgent) &&
 		!caller.TeamMatches(name) {
 		httputil.WriteError(w, http.StatusNotFound, "get team: not found")
 		return
@@ -1005,6 +1010,33 @@ func (h *ResourceHandler) GetTeam(w http.ResponseWriter, r *http.Request) {
 			view.Runtime, view.Phase, view.State = worker.Spec.Runtime, worker.Status.Phase, worker.Spec.DesiredState()
 			view.Skills = worker.Spec.Skills
 			view.NativeCoordinationSupported = coordinationRuntimeSupported(worker.Spec.Runtime)
+		}
+		response.Members = append(response.Members, view)
+	}
+	// Roster visibility follows the owner Human's current team membership
+	// (delegated scope applied), not Team.spec.externalAgentMembers: the
+	// optional list is only a display hint and never gates assignment or
+	// visibility. Other teams' users only see their own team's roster.
+	explicitRoles := map[string]string{}
+	for _, member := range team.Spec.ExternalAgentMembers {
+		explicitRoles[member.Name] = member.Role
+	}
+	teamAgents, err := externalAgentsForTeam(r.Context(), h.referenceReader(), h.namespace, team.Name)
+	if err != nil {
+		writeK8sError(w, "get team external members", err)
+		return
+	}
+	for i := range teamAgents {
+		agent := &teamAgents[i]
+		role := effectiveExternalMemberRole(agent, explicitRoles[agent.Name])
+		view := TeamMemberView{Name: agent.Name, Role: role, Kind: "external", Phase: "Pending", BindingStatus: v1beta1.ExternalAgentStatusUnbound}
+		view.MatrixUserID = agent.Status.MatrixUserID
+		view.OwnerHuman = agent.Spec.OwnerHuman
+		if agent.Status.Status != "" {
+			view.BindingStatus = agent.Status.Status
+		}
+		if agent.Status.Status == v1beta1.ExternalAgentStatusBound {
+			view.Phase = "Running"
 		}
 		response.Members = append(response.Members, view)
 	}
@@ -1032,7 +1064,7 @@ func (h *ResourceHandler) ListTeams(w http.ResponseWriter, r *http.Request) {
 	for i := range list.Items {
 		// Scoped readers (team leaders or L2 humans) only see the teams they
 		// control; admin/manager see everything.
-		if caller != nil && (caller.Role == authpkg.RoleTeamLeader || caller.Role == authpkg.RoleHuman) && !caller.TeamMatches(list.Items[i].Name) {
+		if caller != nil && (caller.Role == authpkg.RoleTeamLeader || caller.Role == authpkg.RoleHuman || caller.Role == authpkg.RoleExternalAgent) && !caller.TeamMatches(list.Items[i].Name) {
 			continue
 		}
 		teams = append(teams, teamToResponse(&list.Items[i]))
@@ -1085,6 +1117,16 @@ func (h *ResourceHandler) UpdateTeam(w http.ResponseWriter, r *http.Request) {
 			writeK8sError(w, "get team for update", err)
 			return
 		}
+		if req.ExternalAgentMembers != nil {
+			workers := team.Spec.WorkerMembers
+			if req.WorkerMembers != nil {
+				workers = req.WorkerMembers
+			}
+			if err := h.validateTeamExternalAgentMembers(ctx, name, req.ExternalAgentMembers, workers); err != nil {
+				httputil.WriteError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+		}
 
 		if req.Description != "" {
 			team.Spec.Description = req.Description
@@ -1112,6 +1154,9 @@ func (h *ResourceHandler) UpdateTeam(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.WorkerMembers != nil {
 			team.Spec.WorkerMembers = req.WorkerMembers
+		}
+		if req.ExternalAgentMembers != nil {
+			team.Spec.ExternalAgentMembers = req.ExternalAgentMembers
 		}
 		if req.AllowLeaderPromptEdit != nil {
 			team.Spec.AllowLeaderPromptEdit = *req.AllowLeaderPromptEdit
@@ -2230,6 +2275,7 @@ func teamToResponse(t *v1beta1.Team) TeamResponse {
 		Admin:                        t.Spec.Admin,
 		HumanMembers:                 t.Spec.HumanMembers,
 		WorkerMembers:                t.Spec.WorkerMembers,
+		ExternalAgentMembers:         t.Spec.ExternalAgentMembers,
 		AllowLeaderPromptEdit:        t.Spec.AllowLeaderPromptEdit,
 		HeartbeatEvery:               t.Spec.HeartbeatEvery,
 		TeamRoomID:                   t.Status.TeamRoomID,
@@ -2557,6 +2603,83 @@ func (h *ResourceHandler) validateTeamWorkerMembers(ctx context.Context, teamNam
 			if _, ok := seen[ref.Name]; ok {
 				return fmt.Errorf("Worker %s is already a member of Team %s", ref.Name, team.Name)
 			}
+		}
+	}
+	return nil
+}
+
+// validateTeamExternalAgentMembers validates the Team.Spec.ExternalAgentMembers
+// roster at the API edge (the TeamReconciler repeats the checks for out-of-band
+// CR edits): names are unique and do not collide with workers; the referenced
+// ExternalAgent exists and is not deleting. For an assistant the roster is
+// optional metadata and its owner Human must currently belong to this Team.
+// For a worker the roster is authoritative: the worker's spec.team must name
+// this Team.
+func (h *ResourceHandler) validateTeamExternalAgentMembers(ctx context.Context, teamName string, members []v1beta1.TeamExternalAgentRef, workers []v1beta1.TeamWorkerRef) error {
+	workerNames := make(map[string]struct{}, len(workers))
+	for _, ref := range workers {
+		workerNames[ref.Name] = struct{}{}
+	}
+	seen := make(map[string]struct{}, len(members))
+	for _, ref := range members {
+		if ref.Name == "" {
+			return fmt.Errorf("externalAgentMembers.name is required")
+		}
+		if _, ok := seen[ref.Name]; ok {
+			return fmt.Errorf("ExternalAgent %s is listed more than once", ref.Name)
+		}
+		seen[ref.Name] = struct{}{}
+		if _, ok := workerNames[ref.Name]; ok {
+			return fmt.Errorf("ExternalAgent %s conflicts with a Worker member of the same name", ref.Name)
+		}
+		switch ref.Role {
+		case "", v1beta1.ExternalAgentRoleWorker, v1beta1.ExternalAgentRoleAssistant:
+		default:
+			return fmt.Errorf("ExternalAgent %s has invalid role %q", ref.Name, ref.Role)
+		}
+		var agent v1beta1.ExternalAgent
+		if err := h.referenceReader().Get(ctx, client.ObjectKey{Name: ref.Name, Namespace: h.namespace}, &agent); err != nil {
+			if apierrors.IsNotFound(err) {
+				return fmt.Errorf("referenced ExternalAgent %s does not exist", ref.Name)
+			}
+			return fmt.Errorf("get referenced ExternalAgent %s: %w", ref.Name, err)
+		}
+		if h.referenceOutOfScope(agent.Labels) {
+			return fmt.Errorf("referenced ExternalAgent %s does not exist", ref.Name)
+		}
+		if !agent.DeletionTimestamp.IsZero() {
+			return fmt.Errorf("referenced ExternalAgent %s is being deleted", ref.Name)
+		}
+		role := agent.Spec.EffectiveRole()
+		if ref.Role != "" && ref.Role != role {
+			return fmt.Errorf("referenced ExternalAgent %s role %q does not match roster role %q", ref.Name, role, ref.Role)
+		}
+		if role == v1beta1.ExternalAgentRoleWorker {
+			// A worker's authoritative team pointer must be this Team.
+			if strings.TrimSpace(agent.Spec.Team) != teamName {
+				return fmt.Errorf("referenced ExternalAgent %s is a worker whose team is %q, not %q", ref.Name, agent.Spec.Team, teamName)
+			}
+			continue
+		}
+		if strings.TrimSpace(agent.Spec.OwnerHuman) == "" {
+			return fmt.Errorf("referenced ExternalAgent %s has no ownerHuman binding", ref.Name)
+		}
+		// The assistant's roster entry is optional metadata; it is valid only
+		// when the owner Human currently belongs to this team (with
+		// delegatedTeams applied).
+		teams, err := authpkg.ExternalAgentTeamScope(ctx, h.referenceReader(), h.namespace, &agent)
+		if err != nil {
+			return fmt.Errorf("referenced ExternalAgent %s owner team scope: %w", ref.Name, err)
+		}
+		ownerMember := false
+		for _, team := range teams {
+			if team == teamName {
+				ownerMember = true
+				break
+			}
+		}
+		if !ownerMember {
+			return fmt.Errorf("referenced ExternalAgent %s owner Human %q is not a member of team %q", ref.Name, agent.Spec.OwnerHuman, teamName)
 		}
 	}
 	return nil

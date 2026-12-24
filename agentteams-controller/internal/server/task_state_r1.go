@@ -491,7 +491,13 @@ func (b *r1TaskStateBackend) CreateTaskMeta(ctx context.Context, key string, dat
 	// the worker and ends in RecoveryConflict).
 	if v, ok := doc["assigned_to"].(string); ok && strings.TrimSpace(v) != "" {
 		req["assignee_id"] = strings.TrimSpace(v)
-		req["assignee_type"] = "worker"
+		// External worker-capable assignees carry the explicit type; managed
+		// Workers keep the legacy default.
+		assigneeType := "worker"
+		if at, ok := doc["assignee_type"].(string); ok && strings.TrimSpace(at) != "" {
+			assigneeType = strings.TrimSpace(at)
+		}
+		req["assignee_type"] = assigneeType
 	}
 	// json.RawMessage (not []byte) keeps the document as embedded JSON;
 	// a bare []byte would marshal as a base64 string and corrupt the

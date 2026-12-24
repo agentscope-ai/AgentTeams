@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -252,6 +253,32 @@ func (h *CoordinationHandler) targetWorker(e *coordinationEvent, w *v1beta1.Work
 	return nil
 }
 
+// externalAgent resolves a registered ExternalAgent by CR name / MXID. The
+// controller delivers to it over Matrix only: there is no managed container
+// or native HTTP endpoint.
+func (h *CoordinationHandler) externalAgent(ctx context.Context, ref string) (*v1beta1.ExternalAgent, error) {
+	agent, err := externalAgentByRef(ctx, externalAgentReader(h.deps), h.deps.Namespace, ref)
+	if err != nil {
+		return nil, err
+	}
+	if agent == nil {
+		return nil, errCoordinationRejected
+	}
+	return agent, nil
+}
+
+func (h *CoordinationHandler) targetExternalAgent(e *coordinationEvent, agent *v1beta1.ExternalAgent) error {
+	if agent == nil || !externalAgentBound(agent, time.Now()) || !strings.HasPrefix(agent.Status.MatrixUserID, "@") {
+		return fmt.Errorf("external agent coordination identity unavailable")
+	}
+	e.RecipientRuntime = "external"
+	e.Recipient = agent.Status.MatrixUserID
+	e.RecipientName = agent.Name
+	e.RecipientKind = "external"
+	e.TargetURL = ""
+	return nil
+}
+
 func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, caller *authpkg.CallerIdentity) (coordinationEvent, error) {
 	if e.Kind == "assistant_digest" {
 		return h.resolveAssistant(ctx, e, caller)
@@ -348,6 +375,19 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 				e.EligibleAssignees = append(e.EligibleAssignees, w.Name)
 			}
 		}
+		// External agents owned by members of this Team are assignable
+		// roster entries even without Team CR membership. Other teams do
+		// not see them here.
+		if agents, aerr := externalAgentsForTeam(ctx, externalAgentReader(h.deps), h.deps.Namespace, tm.Name); aerr == nil {
+			for i := range agents {
+				agent := &agents[i]
+				if !externalAgentBound(agent, time.Now()) || !strings.HasPrefix(agent.Status.MatrixUserID, "@") {
+					continue
+				}
+				e.EligibleAssignees = append(e.EligibleAssignees, agent.Name)
+			}
+		}
+		sort.Strings(e.EligibleAssignees)
 		if e.RoomID == "" {
 			e.RoomID = coordinationString(e.SourceRoute, "target_session")
 		}
@@ -464,9 +504,26 @@ project, err := h.readPlanDocument(ctx, e)
 			if status == "" {
 				return reject()
 			}
-			recipient, err := h.worker(ctx, coordinationString(task, "assigned_to"))
-			if err != nil {
-				return e, err
+			assignedRef := coordinationString(task, "assigned_to")
+			recipient, workerErr := h.worker(ctx, assignedRef)
+			if workerErr != nil {
+				agent, agentErr := h.externalAgent(ctx, assignedRef)
+				if agentErr != nil {
+					return e, workerErr
+				}
+				// Fail closed if the assigning Leader/team no longer has
+				// authority over this external agent or the owner lost the
+				// team. Assignment delivery is the point where eligibility is
+				// re-checked, not just at plan time.
+				leaderCaller := &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: caller.Username, Team: tm.Name}
+				if !externalAgentAssignableBy(ctx, externalAgentReader(h.deps), h.deps.Namespace, leaderCaller, tm.Name, agent) {
+					return e, errCoordinationRejected
+				}
+				if err = h.targetExternalAgent(&e, agent); err != nil {
+					return e, err
+				}
+				fence = e.TaskID + "\x00" + e.DeliveryID
+				break
 			}
 			if _, err = h.memberTeam(ctx, recipient.Name, "", tm.Name); err != nil {
 				return e, err

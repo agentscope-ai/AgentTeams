@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import datetime
 
+import json
+
 import os
 
 import uuid
@@ -25,7 +27,7 @@ from mcp.common.errors import (
 from mcp.common.identity import _canonical_account, _canonical_assignee
 from mcp.common.io import _atomic_write_text, _read_json, _safe_read_bytes, _utc_timestamp
 from mcp.common.payload import _first_text, _payload, _safe_id
-from mcp.common.paths import _project_state_path, _task_dir, _task_state_path, _task_result_path, _workspace_dir
+from mcp.common.paths import _governance_root, _project_state_path, _task_dir, _task_state_path, _task_result_path
 from mcp.artifact import sync as artifact_sync
 from mcp.artifact.publish import (
     _attachment_parent_event_id,
@@ -41,7 +43,7 @@ from mcp.artifact.sync import (
 from mcp.project.state import _loop_pause_state
 from mcp.room.matrix import _assignee_matrix_id, _matrix_user_id, _team_human_matrix_ids, _team_leader_matrix_id
 from mcp.room.notify import _send_attention_notification, _task_completion_notification
-from .policy_effects import policy_fingerprint
+from .policy_effects import policy_fingerprint, policy_warning_marker
 from .review import (
     ProtocolGuardError,
     _account_of,
@@ -231,13 +233,74 @@ def _revalidate_dispatch_mandate(
         recorded = 0
     if recorded <= 0:
         return
-    current = policy_fingerprint(_workspace_dir(arguments))
+    current = policy_fingerprint(_governance_root(arguments))
     if current != recorded:
         raise ValueError(
             f"policy_changed: the governance policy moved since dispatch "
             f"(recorded policy_version {recorded}, current {current}); "
-            f"re-dispatch {task_id} (delegate_task) under the current policy"
+            f"re-delegate {task_id} (delegate_task) to the same assignee to "
+            f"re-anchor under the current policy, or reassign to a new "
+            f"assignee, or cancel+redelegate"
         )
+
+
+def _current_policy_version(arguments: dict[str, Any]) -> int | None:
+    """Workspace governance fingerprint, or None when no workspace resolves."""
+    try:
+        return policy_fingerprint(_governance_root(arguments))
+    except (OSError, ValueError):
+        return None
+
+
+def _build_dispatch_mandate(
+    arguments: dict[str, Any], *, task_id: str, project_id: str, assigned_to: str
+) -> dict[str, Any]:
+    """TH-21 mandate quadruple anchored to the current workspace policy.
+
+    No resolvable workspace keeps the established version-0 baseline; a
+    pinned harness workspace with no governance files at its governance root
+    also records a ``policy_warning`` audit marker (fail-open kept).
+    """
+    try:
+        policy_root = _governance_root(arguments)
+    except (OSError, ValueError):
+        policy_root = None
+    version = policy_fingerprint(policy_root) if policy_root is not None else 0
+    mandate = {
+        "policy_version": version,
+        "basis": "taskflow.delegate_task",
+        "actor": _transition_actor(arguments),
+        "scope": {
+            "task_id": task_id,
+            "project_id": project_id,
+            "assigned_to": assigned_to or "",
+        },
+    }
+    warning = policy_warning_marker(policy_root, version)
+    if warning:
+        mandate["policy_warning"] = warning
+    return mandate
+
+
+def _dispatch_reanchor_needed(arguments: dict[str, Any], task: dict[str, Any]) -> bool:
+    """TH-21 follow-up: True when the recorded mandate is absent or stale.
+
+    A missing mandate is always re-anchored (a failed residual write or a
+    pre-fence record must not be stranded). With a mandate present but no
+    resolvable workspace, keep the recorded version and its enforcement
+    instead of downgrading it to the version-0 baseline.
+    """
+    dispatch = task.get("dispatch")
+    if not isinstance(dispatch, dict):
+        return True
+    current = _current_policy_version(arguments)
+    if current is None:
+        return False
+    try:
+        recorded = int(dispatch.get("policy_version") or 0)
+    except (TypeError, ValueError):
+        recorded = 0
+    return recorded != current
 
 
 def _project_task_for_meta(arguments: dict[str, Any], task: dict[str, Any]) -> dict[str, Any]:
@@ -864,13 +927,37 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                     "assignee": assignment_mxid,
                     "reused": True,
                 }
+                # TH-21 follow-up: a same-assignee retry also repairs a
+                # missing or stale dispatch mandate (a failed residual write
+                # leaves the task assigned without it; a policy move makes
+                # it stale). Re-anchor under the current policy without
+                # re-notifying or rotating the notifyTxn. An unchanged
+                # mandate stays a pure no-op: no task write, no sync.
+                mandate_reanchored = _dispatch_reanchor_needed(arguments, existing_task)
+                if mandate_reanchored:
+                    existing_task["dispatch"] = _build_dispatch_mandate(
+                        arguments,
+                        task_id=task_id,
+                        project_id=project_id,
+                        assigned_to=assigned_to or existing_assignee,
+                    )
+                    if not str(existing_task.get("notifyTxn") or "").strip():
+                        # Only a record that never persisted a txn gets one;
+                        # an existing txn is never bumped by a repair.
+                        existing_task["notifyTxn"] = f"delegate-{task_id}-{uuid.uuid4().hex[:12]}"
+                    _write_task(arguments, existing_task)
                 existing_task["notification"] = notification_reused
                 # A durable receipt already proves delivery. Replaying it must
                 # not overwrite an ACK or a cancellation that raced the pull.
                 repairing = not main_task_id and "project_assignment_base" in existing_task
                 if repairing and not pulled_assignment:
                     raise ValueError("cannot repair a project from a local assignment receipt")
-                synced = (pulled_assignment and not main_task_id) or _sync_task(arguments, task_id)
+                # A re-anchored mandate is a local write that must reach
+                # shared storage even when the assignment itself was already
+                # pulled (the repaired residual cannot rely on the old copy).
+                synced = (
+                    pulled_assignment and not main_task_id and not mandate_reanchored
+                ) or _sync_task(arguments, task_id)
                 if not synced:
                     return {
                         "ok": False,
@@ -1007,16 +1094,12 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
             # dispatch forces a re-dispatch instead of a silent resume.
             # A re-delegate re-anchors the mandate under the policy that
             # is in effect when the re-dispatch happens.
-            task["dispatch"] = {
-                "policy_version": policy_fingerprint(_workspace_dir(arguments)),
-                "basis": "taskflow.delegate_task",
-                "actor": _transition_actor(arguments),
-                "scope": {
-                    "task_id": task_id,
-                    "project_id": project_id,
-                    "assigned_to": assigned_to or "",
-                },
-            }
+            task["dispatch"] = _build_dispatch_mandate(
+                arguments,
+                task_id=task_id,
+                project_id=project_id,
+                assigned_to=assigned_to,
+            )
             if not _delegate_from:
                 # Creation is recorded with from="planned" (the project-node
                 # view at this moment); prepared -> prepared retries are
@@ -1974,6 +2057,39 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
             # submit_task: the resolved state must land in shared storage
             # before the caller is told the loop is closed.
             explicit_resolve = bool(payload.get("resolved", False))
+            if (
+                kind == "decision"
+                and _protocol_enforce_enabled()
+                and not explicit_resolve
+                and not attention_options
+            ):
+                # W2 decision answerability: a decision is answerable only
+                # when the record carries the option set a human answer
+                # echoes, so it must arrive at raise time — before any
+                # write, notification or event.
+                #
+                # Pinned contract (#1506; contracts/attention.json
+                # decision_options; docs/design/teamharness/
+                # attention-decision-options-contract.md): the deployment
+                # default is OFF (protocol.enforce defaults to false; the
+                # TEAMHARNESS_PROTOCOL_ENFORCE env wins when set). With
+                # the switch OFF a decision may be raised without options
+                # (pre-W2 behaviour, backward compatible) and is answered
+                # in free text. With the switch ON every NEW decision
+                # raise must carry options[]. The resolved=true close is
+                # exempt in BOTH switch states: it answers the record it
+                # closes, and its options (when present) already live on
+                # that record. Legacy records (unresolved, no options —
+                # raised switch-off or before this guard) are answered in
+                # place with free text (Matrix im_reply/im_command, or the
+                # Dashboard TH-4 resolution), recorded as resolve
+                # provenance; they are never migrated, marked or
+                # options-backfilled.
+                raise ValueError(
+                    "request_attention kind=decision requires options[] "
+                    "(a decision without options cannot be answered); "
+                    "pass at least one {id,label} entry"
+                )
             if explicit_resolve:
                 # Target the most recent unresolved same-kind record. If
                 # every same-kind record is already resolved, re-affirm the
@@ -2336,6 +2452,57 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                             "is recorded — retry request_attention (idempotent)."
                         ),
                     }
+            # S2 signal emission (#1394): SIG-ATTENTION, after the raised
+            # record is committed to shared storage — the new-record
+            # write's sync above, or the pending record's re-sync on a
+            # retry; every sync-failure return happens before this line,
+            # so the raised event follows the write (the same
+            # commit-first policy as SIG-COMPLETE).
+            #
+            # The event id fingerprints the record's STABLE IDENTITY, not
+            # the post-write meta bytes (#1506): the S4a outcome write
+            # below (notification_log, and eventId once the send
+            # succeeds) rewrites the meta file after this emit, so a
+            # same-payload retry of the pending record (no eventId after
+            # a failed first send) would hash a different meta state and
+            # drop a second SIG-ATTENTION object for the same logical
+            # raise. The identity fields are fixed at record creation
+            # and never rewritten — the outcome write only wraps the
+            # record — so the same pending record re-hashes the same id
+            # and _emit_signal_event skips it (one object per raise,
+            # consumer dedupe by event_id), while a fresh raise
+            # (attempt + 1) hashes a distinct id. Canonical JSON
+            # (sorted keys, compact separators, raw unicode) pins the
+            # byte form cross-process.
+            raise_identity = json.dumps(
+                {
+                    "kind": str(record.get("kind") or ""),
+                    "attempt": attempt,
+                    "question": str(record.get("question") or ""),
+                    "options": [dict(o) for o in record.get("options") or []],
+                    "suggested": str(record.get("suggested") or ""),
+                    "timeoutAt": str(record.get("timeoutAt") or ""),
+                    "expiresAt": str(record.get("expiresAt") or ""),
+                },
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+            _emit_signal_event(
+                arguments,
+                "attention_raised",
+                task_id=task_id,
+                project_id=str(task.get("project_id") or ""),
+                ref=f"shared/tasks/{task_id}/meta.json",
+                ref_bytes=raise_identity,
+                attempt=attempt,
+                payload={
+                    "kind": kind,
+                    "attempt": attempt,
+                    "timeoutAt": str(record.get("timeoutAt") or ""),
+                    "status": str(task.get("status") or ""),
+                },
+            )
             # Every skip path carries an explicit delivery receipt
             # (recipients/gaps, NOTIFICATION_GAP_REASONS vocabulary) so
             # the notification_log entry below is never "sent without a
@@ -2705,5 +2872,3 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "tool": "taskflow", "action": action, "error": str(exc)}
 
     return {"ok": False, "tool": "taskflow", "action": action, "error": f"unsupported action: {action}"}
-
-

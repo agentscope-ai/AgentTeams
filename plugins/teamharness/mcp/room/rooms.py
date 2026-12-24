@@ -25,7 +25,7 @@ from mcp.common.config import _load_runtime_config, _runtime_team_admin_user_id,
 from mcp.common.identity import _canonical_room_id
 from mcp.common.io import _read_json
 from mcp.common.payload import _payload, _safe_id, _string_list
-from mcp.common.paths import _optional_workspace_dir
+from mcp.common.paths import _optional_shared_root
 from mcp.roomflow_tool import RoomDescribeDeps, describe_room as _describe_room_impl
 from .matrix import (
     _auto_join_task_humans,
@@ -377,11 +377,11 @@ def _roomflow_project_room_binding(arguments: dict[str, Any], payload: dict[str,
     }
     if sender:
         binding["sender"] = sender
-    workspace_dir = _optional_workspace_dir(arguments)
-    if not workspace_dir:
+    shared_root = _optional_shared_root(arguments)
+    if not shared_root:
         return binding
     digest = hashlib.sha256(project_room_key.encode("utf-8")).hexdigest()[:16]
-    path = workspace_dir / "shared" / "roomflow" / "project-rooms" / f"{project_id}-{digest}.json"
+    path = shared_root / "roomflow" / "project-rooms" / f"{project_id}-{digest}.json"
     record = _read_json(path)
     binding["path"] = path
     binding["record"] = record
@@ -522,4 +522,3 @@ def _archive_room(arguments: dict[str, Any], payload: dict[str, Any]) -> dict[st
 def _runtime_team_room_id() -> str:
     team = _section(_load_runtime_config(), "team")
     return str(team.get("teamRoomId") or team.get("team_room_id") or "").strip()
-

@@ -32,7 +32,7 @@ import urllib.request
 from mcp.common import refs
 from mcp.common.identity import _canonical_room_id
 from mcp.common.io import _read_json
-from mcp.common.paths import _default_shared_prefix, _storage_root_prefix, _task_state_path, _workspace_dir, _task_result_path
+from mcp.common.paths import _default_shared_prefix, _shared_root, _storage_root_prefix, _task_state_path, _workspace_dir, _task_result_path
 from mcp.common.payload import _string_list
 from mcp.room.matrix import _matrix_env, _team_leader_matrix_id
 from mcp.room.mention import MATRIX_MENTION_MXID_RE, MATRIX_ROOM_RE, _matrix_content, _matrix_target
@@ -283,9 +283,17 @@ def _resolve_workspace_artifact_path(arguments: dict[str, Any], source_path: str
         raise ValueError(f"artifact path must be under {expected_prefix}/")
     workspace = _workspace_dir(arguments)
     parts = normalized.split("/")
-    local_path = workspace / Path(*parts)
+    # "shared/..." names the shared tree, which may live outside the harness
+    # workspace root (team-scoped teams/<team>/shared, or a shared/ symlink
+    # under the QwenPaw agent workspace). Other paths stay workspace-relative.
+    if parts[0] == "shared":
+        base = _shared_root(arguments)
+        local_path = base.joinpath(*parts[1:]) if len(parts) > 1 else base
+    else:
+        base = workspace
+        local_path = workspace.joinpath(*parts)
     try:
-        local_path.resolve().relative_to(workspace.resolve())
+        local_path.resolve().relative_to(base.resolve())
     except ValueError as exc:
         if _artifact_is_under_runtime_shared(workspace, local_path, normalized):
             return normalized, local_path
@@ -1088,4 +1096,3 @@ def _publish_project_artifacts(
 
 
 refs.define("_publish_project_artifacts", _publish_project_artifacts)
-

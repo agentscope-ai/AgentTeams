@@ -303,25 +303,22 @@ func (k *K8sBackend) Create(ctx context.Context, req CreateRequest) (*WorkerResu
 	}
 
 	if req.WorkingDir == "" {
-		switch {
-		case req.Runtime == RuntimeCopaw:
+		// Every runtime shares the HOME == WorkingDir ==
+		// /root/agentteams-fs/agents/<name> layout (== MinIO mirror root) by
+		// default. The controller derives HOME from the harness workspace
+		// base (AGENTTEAMS_HARNESS_WORKSPACE_BASE_DIR /
+		// AGENTTEAMS_AGENT_FS_DIR), so a base override keeps WorkingDir
+		// aligned with the injected AGENTTEAMS_HARNESS_WORKSPACE_DIR. The
+		// hermes entrypoint anchors its install_dir to the same location so
+		// workspace_dir == HOME and HERMES_HOME == $HOME/.hermes.
+		if home := req.Env["HOME"]; home != "" {
+			req.WorkingDir = home
+		} else {
 			req.WorkingDir = fmt.Sprintf("/root/agentteams-fs/agents/%s", req.Name)
 			if req.Env == nil {
 				req.Env = map[string]string{}
 			}
 			req.Env["HOME"] = req.WorkingDir
-		default:
-			// Both openclaw and hermes use the same workspace layout:
-			// HOME == WorkingDir == /root/agentteams-fs/agents/<name> (== MinIO
-			// mirror root). The hermes entrypoint anchors its install_dir to
-			// the same location so workspace_dir == HOME and HERMES_HOME ==
-			// $HOME/.hermes.
-			if home := req.Env["HOME"]; home != "" {
-				req.WorkingDir = home
-			} else {
-				req.WorkingDir = fmt.Sprintf("/root/agentteams-fs/agents/%s", req.Name)
-				req.Env["HOME"] = req.WorkingDir
-			}
 		}
 	}
 

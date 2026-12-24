@@ -125,7 +125,15 @@ def _prepare(
         monkeypatch.setenv("TEAMHARNESS_RUNTIME_CONFIG", str(config_path))
     else:
         monkeypatch.delenv("TEAMHARNESS_RUNTIME_CONFIG", raising=False)
-    for key in ("TEAMHARNESS_SHARED_DIR", "AGENTTEAMS_SHARED_DIR", "QWENPAW_WORKING_DIR", "COPAW_WORKING_DIR"):
+    for key in (
+        "AGENTTEAMS_HARNESS_WORKSPACE_DIR",
+        "AGENT_WORKSPACE",
+        "TEAMHARNESS_WORKSPACE",
+        "TEAMHARNESS_SHARED_DIR",
+        "AGENTTEAMS_SHARED_DIR",
+        "QWENPAW_WORKING_DIR",
+        "COPAW_WORKING_DIR",
+    ):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("AGENTTEAMS_MATRIX_URL", "http://matrix.local")
     monkeypatch.setenv("AGENTTEAMS_WORKER_MATRIX_TOKEN", "test-token")

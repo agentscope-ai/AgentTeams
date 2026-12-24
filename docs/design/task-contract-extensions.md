@@ -10,7 +10,7 @@ it is marked under "Open semantics".
 
 ```
 POST /tasks/{id}/attention
-POST /tasks/{id}/attention/{aid}/resolve
+POST /api/v1/tasks/{id}/attention/resolve
 GET  /tasks/{id}/attention
 ```
 

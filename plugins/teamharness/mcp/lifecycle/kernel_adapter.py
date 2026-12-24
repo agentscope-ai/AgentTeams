@@ -21,11 +21,18 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import time
 import uuid
 from typing import Any
 
-from mcp.common.config import _protocol_enforce_enabled
 from mcp.common import refs
+from mcp.common.config import (
+    _load_runtime_config,
+    _protocol_enforce_enabled,
+    _section,
+)
+from mcp.common.paths import _optional_governance_root
+from mcp.lifecycle.policy_effects import policy_fingerprint, policy_warning_marker
 from mcp.lifecycle.review import ProtocolGuardError, _guard_delegate_decision_class
 from mcp.lifecycle.taskforge_client import (
     KERNEL_TASKS,
@@ -173,6 +180,238 @@ def _room(arguments: dict[str, Any], payload: dict[str, Any]) -> str:
     return str(arguments.get("roomId") or payload.get("roomId") or payload.get("room_id") or "").strip()
 
 
+def _residual_doc(row: dict[str, Any]) -> dict[str, Any]:
+    """Decode a task row's opaque residual meta document (metadata_json)."""
+    raw = row.get("metadata_json") if isinstance(row, dict) else None
+    if isinstance(raw, dict):
+        return dict(raw)
+    if isinstance(raw, (bytes, str)) and raw:
+        try:
+            decoded = json.loads(raw)
+        except (TypeError, ValueError):
+            decoded = None
+        if isinstance(decoded, dict):
+            return dict(decoded)
+    return {}
+
+
+def _mandate_workspace(arguments: dict[str, Any]) -> Any:
+    """Governance root of the current harness workspace (None when unresolved).
+
+    A per-agent harness root is resolved to the runtime's governance
+    directory (QwenPaw's agent workspace, DSH/Pi's ``TEAMHARNESS_WORKSPACE``)
+    so the fingerprint hashes the files the runtime actually reads; legacy
+    calls passing ``workspaceDir`` keep pointing at that directory when the
+    controller did not pin the harness root.
+    """
+    try:
+        return _optional_governance_root(arguments)
+    except (OSError, ValueError):
+        return None
+
+
+def _mandate_account() -> str:
+    """Trusted runtime member identity, mirroring server._runtime_identity.
+
+    The kernel adapter runs outside ``mcp/server.py`` (and its tests import it
+    without binding the server refs), so it reads the same operator-set
+    runtime data directly: AGENTTEAMS_WORKER_NAME, then the runtime config
+    member block. A payload ``account_id`` is only a provenance fallback.
+    """
+    identity = os.getenv("AGENTTEAMS_WORKER_NAME", "").strip()
+    if identity:
+        return identity
+    try:
+        member = _section(_load_runtime_config(), "member")
+    except Exception:
+        member = {}
+    identity = (
+        str(member.get("name") or "").strip()
+        or str(member.get("runtimeName") or member.get("runtime_name") or "").strip()
+    )
+    if identity:
+        return identity
+    matrix = str(member.get("matrixUserId") or member.get("matrix_user_id") or "").strip()
+    if matrix.startswith("@") and ":" in matrix:
+        return matrix[1:].partition(":")[0]
+    return ""
+
+
+def _dispatch_mandate(
+    arguments: dict[str, Any],
+    *,
+    role: str,
+    task_id: str,
+    project_id: str,
+    assigned_to: str,
+) -> dict[str, Any]:
+    """TH-21 mandate quadruple for the kernel dispatch path.
+
+    The governance fingerprint is a plugin-workspace concept the service
+    cannot compute, so the plugin stamps it into the task's residual meta
+    document at dispatch; ack_task revalidates it against the current
+    workspace. No workspace (or no governance files) records version 0, the
+    pre-fence baseline that is never rejected; a pinned harness workspace
+    with no governance files at its governance root also records a
+    ``policy_warning`` audit marker (fail-open kept).
+    """
+    root = _mandate_workspace(arguments)
+    account = _mandate_account()
+    if not account:
+        account = str(arguments.get("account_id") or "default").strip() or "default"
+    version = policy_fingerprint(root) if root is not None else 0
+    mandate = {
+        "policy_version": version,
+        "basis": "taskflow.delegate_task",
+        "actor": f"{role or 'unknown'}:{account}",
+        "scope": {
+            "task_id": task_id,
+            "project_id": project_id,
+            "assigned_to": assigned_to or "",
+        },
+    }
+    warning = policy_warning_marker(root, version)
+    if warning:
+        mandate["policy_warning"] = warning
+    return mandate
+
+
+def _dispatch_mandate_error(
+    arguments: dict[str, Any], task: dict[str, Any], task_id: str
+) -> dict[str, Any] | None:
+    """Reject a resume when governance moved since dispatch (TH-21 parity).
+
+    Mirrors taskflow._revalidate_dispatch_mandate: only a recorded
+    ``dispatch.policy_version`` > 0 is enforced; records without a mandate or
+    with the version-0 baseline keep the legacy behavior. Returns a typed
+    policy_changed envelope, or None when the resume is covered.
+    """
+    dispatch = _residual_doc(task).get("dispatch")
+    if not isinstance(dispatch, dict):
+        return None
+    try:
+        recorded = int(dispatch.get("policy_version") or 0)
+    except (TypeError, ValueError):
+        recorded = 0
+    if recorded <= 0:
+        return None
+    root = _mandate_workspace(arguments)
+    if root is None:
+        return _error(
+            "taskflow", "ack_task",
+            f"policy_changed: cannot verify the dispatch mandate because "
+            f"workspaceDir is unavailable (recorded policy_version {recorded}); "
+            f"ack from the task workspace, or re-delegate {task_id} "
+            f"(delegate_task) to the same assignee to re-anchor under the "
+            f"current policy, or reassign to a new assignee, or cancel+redelegate",
+            code="policy_changed", status=409,
+        )
+    current = policy_fingerprint(root)
+    if current != recorded:
+        return _error(
+            "taskflow", "ack_task",
+            f"policy_changed: the governance policy moved since dispatch "
+            f"(recorded policy_version {recorded}, current {current}); "
+            f"re-delegate {task_id} (delegate_task) to the same assignee to "
+            f"re-anchor under the current policy, or reassign to a new "
+            f"assignee, or cancel+redelegate",
+            code="policy_changed", status=409,
+        )
+    return None
+
+
+def _dispatch_reanchor_needed(arguments: dict[str, Any], task: dict[str, Any]) -> bool:
+    """TH-21 follow-up: is the recorded dispatch mandate absent or stale?
+
+    A missing residual dispatch is always re-anchored (a failed residual
+    write or a pre-fence record must not be stranded; without a workspace
+    the established version-0 baseline is recorded). When a mandate is
+    already present but the workspace cannot be resolved, never downgrade
+    it: keep the recorded version and its ack enforcement untouched.
+    """
+    dispatch = _residual_doc(task).get("dispatch")
+    if not isinstance(dispatch, dict):
+        return True
+    root = _mandate_workspace(arguments)
+    if root is None:
+        return False
+    try:
+        recorded = int(dispatch.get("policy_version") or 0)
+    except (TypeError, ValueError):
+        recorded = 0
+    return recorded != policy_fingerprint(root)
+
+
+# TH-21 follow-up: the residual dispatch-mandate commit is retried on
+# transient failures; a still-failing write surfaces as a typed error so
+# delegate never returns OK without the residual.  A CAS conflict is not
+# transient (the row moved) and is surfaced immediately.
+_META_COMMIT_ATTEMPTS = 3
+_META_COMMIT_DELAY_SECONDS = 0.05
+
+
+class DispatchMandateNotRecorded(TaskForgeError):
+    """The task was assigned but its residual dispatch mandate was not
+    committed. Callers must not report success; a same-assignee delegate
+    retry re-anchors the residual (without re-notifying)."""
+
+
+def _meta_put_is_transient(exc: BaseException) -> bool:
+    if isinstance(exc, TaskForgeUnavailable):
+        return True
+    if isinstance(exc, TaskForgeConflict):
+        return False
+    if isinstance(exc, TaskForgeError):
+        return exc.status is None or exc.status >= 500
+    return isinstance(exc, OSError)
+
+
+def _commit_task_meta(
+    client: TaskForgeClient, task_id: str, doc: dict[str, Any], version: str
+) -> None:
+    """Commit the residual under the row version, retrying transient errors.
+
+    ``If-Match`` is kept across attempts.  When an earlier attempt failed
+    transiently, a later 409 may mean the commit landed before its
+    response was lost; in that case the row is re-read and an already
+    matching mandate is accepted as success (idempotent repair).  Every
+    other non-success surfaces; exhausting the retries raises the typed
+    :class:`DispatchMandateNotRecorded`.
+    """
+    last: BaseException | None = None
+    for attempt in range(_META_COMMIT_ATTEMPTS):
+        try:
+            client.put(f"/api/v1/tasks/{task_id}/meta", doc, if_match=version or None)
+            return
+        except TaskForgeConflict:
+            if last is not None:
+                try:
+                    current = _get_task(client, task_id)
+                except TaskForgeError:
+                    current = None
+                if (
+                    isinstance(current, dict)
+                    and _residual_doc(current).get("dispatch") == doc.get("dispatch")
+                ):
+                    return
+            raise
+        except (TaskForgeError, OSError) as exc:
+            if not _meta_put_is_transient(exc):
+                raise
+            last = exc
+        if attempt + 1 < _META_COMMIT_ATTEMPTS and _META_COMMIT_DELAY_SECONDS > 0:
+            time.sleep(_META_COMMIT_DELAY_SECONDS * (attempt + 1))
+    status = last.status if isinstance(last, TaskForgeError) else None
+    raise DispatchMandateNotRecorded(
+        "dispatch_mandate_not_recorded: the task was assigned but its dispatch "
+        f"mandate could not be recorded after {_META_COMMIT_ATTEMPTS} attempts "
+        f"({last}); retry delegate_task to the same assignee to re-anchor the "
+        "residual (no duplicate notification)",
+        status=status,
+        code="dispatch_mandate_not_recorded",
+    )
+
+
 def _task_view(task: dict[str, Any], room_id: str = "") -> dict[str, Any]:
     """Shape a kernel task into the TeamHarness task-meta vocabulary."""
     view: dict[str, Any] = {
@@ -196,6 +435,9 @@ def _task_view(task: dict[str, Any], room_id: str = "") -> dict[str, Any]:
     result = task.get("result")
     if isinstance(result, dict):
         view["result"] = result
+    dispatch = _residual_doc(task).get("dispatch")
+    if isinstance(dispatch, dict):
+        view["dispatch"] = dispatch
     return view
 
 
@@ -295,9 +537,45 @@ def _taskflow_check(arguments: dict[str, Any], payload: dict[str, Any], room: st
     return {"ok": True, "tool": "taskflow", "action": "check_task", "task": view, "remote": True}
 
 
+def _delegation_residual(
+    arguments: dict[str, Any],
+    payload: dict[str, Any],
+    *,
+    role: str,
+    task_id: str,
+    project_id: str,
+    assigned: str,
+    residual: dict[str, Any],
+    txn: str,
+) -> dict[str, Any]:
+    """Build the full residual document (REPLACE semantics: existing keys
+    are carried, the coordination contract and dispatch mandate are set)."""
+    doc = dict(residual)
+    doc.update({
+        "task_id": task_id,
+        "project_id": project_id,
+        "assigned_to": assigned,
+        "status": "assigned",
+        "notifyTxn": txn,
+        "dispatch": _dispatch_mandate(
+            arguments,
+            role=role,
+            task_id=task_id,
+            project_id=project_id,
+            assigned_to=assigned,
+        ),
+    })
+    main_task_id = str(payload.get("mainTaskId") or payload.get("main_task_id") or "").strip()
+    if main_task_id:
+        doc["main_task_id"] = main_task_id
+    return doc
+
+
 def _delegate_coordination(
     client: TaskForgeClient,
     payload: dict[str, Any],
+    arguments: dict[str, Any],
+    role: str,
     *,
     task_id: str,
     project_id: str,
@@ -317,6 +595,11 @@ def _delegate_coordination(
        residual keys) under the row's version; the controller's
        coordination admission reads this row. REPLACE semantics: the
        whole residual is carried, so nothing pre-existing is lost.
+       TH-21: the residual also carries the dispatch mandate
+       (policy_version/basis/actor/scope), which ack_task revalidates.
+       The commit retries transient failures and raises the typed
+       DispatchMandateNotRecorded when the residual still cannot be
+       recorded, so delegate never reports OK without it.
     3. Room membership - the assignee is invited into the task room
        before any notification (F5 root fix).
     4. Notification - the file-mode delegate notification path
@@ -324,34 +607,20 @@ def _delegate_coordination(
        direct send with the same txid otherwise); failures surface in
        the tool result envelope instead of aborting the assignment.
     """
-    residual: dict[str, Any] = {}
-    raw = row.get("metadata_json")
-    if isinstance(raw, dict):
-        residual = dict(raw)
-    elif isinstance(raw, (bytes, str)) and raw:
-        try:
-            decoded = json.loads(raw)
-        except (TypeError, ValueError):
-            decoded = None
-        if isinstance(decoded, dict):
-            residual = decoded
+    residual = _residual_doc(row)
     previous_txn = str(residual.get("notifyTxn") or "").strip()
     redelegate = bool(previous_assignee) and previous_assignee != assigned
     if not previous_txn or redelegate:
         previous_txn = f"delegate-{task_id}-{uuid.uuid4().hex[:12]}"
-    doc = dict(residual)
-    doc.update({
-        "task_id": task_id,
-        "project_id": project_id,
-        "assigned_to": assigned,
-        "status": "assigned",
-        "notifyTxn": previous_txn,
-    })
-    main_task_id = str(payload.get("mainTaskId") or payload.get("main_task_id") or "").strip()
-    if main_task_id:
-        doc["main_task_id"] = main_task_id
+    doc = _delegation_residual(
+        arguments, payload, role=role, task_id=task_id, project_id=project_id,
+        assigned=assigned, residual=residual, txn=previous_txn,
+    )
     version = str(row.get("version") or "").strip()
-    client.put(f"/api/v1/tasks/{task_id}/meta", doc, if_match=version or None)
+    _commit_task_meta(client, task_id, doc, version)
+    # Reflect the committed residual in the caller's task view without an
+    # extra GET (the meta commit is the last write before the response).
+    row["metadata_json"] = doc
     if room and assigned:
         try:
             _ensure_matrix_room_members(room, [assigned])
@@ -376,6 +645,56 @@ def _delegate_coordination(
     if not isinstance(notification, dict):
         notification = {"sent": False, "error": "notification result malformed"}
     return notification
+
+
+def _reanchor_dispatch_mandate(
+    client: TaskForgeClient,
+    payload: dict[str, Any],
+    arguments: dict[str, Any],
+    role: str,
+    *,
+    task_id: str,
+    project_id: str,
+    assigned: str,
+    row: dict[str, Any],
+) -> dict[str, Any]:
+    """Rewrite the residual with a mandate anchored under the current policy.
+
+    Same-assignee repair path: keeps the existing notifyTxn (minting one
+    only when the record has none), never re-notifies, and commits through
+    the same retrying meta write as a fresh dispatch. Returns the committed
+    residual; the caller's row is refreshed in place.
+    """
+    residual = _residual_doc(row)
+    txn = str(residual.get("notifyTxn") or "").strip()
+    if not txn:
+        txn = f"delegate-{task_id}-{uuid.uuid4().hex[:12]}"
+    doc = _delegation_residual(
+        arguments, payload, role=role, task_id=task_id, project_id=project_id,
+        assigned=assigned, residual=residual, txn=txn,
+    )
+    version = str(row.get("version") or "").strip()
+    _commit_task_meta(client, task_id, doc, version)
+    row["metadata_json"] = doc
+    return doc
+
+
+def _delegate_coordination_checked(
+    client: TaskForgeClient,
+    payload: dict[str, Any],
+    arguments: dict[str, Any],
+    role: str,
+    **kwargs: Any,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """Run ``_delegate_coordination`` and convert a failed residual commit
+    into a typed tool error (delegate must never report OK without it)."""
+    try:
+        return _delegate_coordination(client, payload, arguments, role, **kwargs), None
+    except DispatchMandateNotRecorded as exc:
+        return None, _error(
+            "taskflow", "delegate_task", str(exc),
+            code="dispatch_mandate_not_recorded", status=exc.status,
+        )
 
 
 def _loop_pause_sources(loop: dict[str, Any]) -> list[str]:
@@ -472,7 +791,9 @@ def _delegate_loop_veto(
     return error
 
 
-def _taskflow_delegate(payload: dict[str, Any], role: str, room: str) -> dict[str, Any] | None:
+def _taskflow_delegate(
+    payload: dict[str, Any], role: str, room: str, arguments: dict[str, Any]
+) -> dict[str, Any] | None:
     if role != "leader":
         return _error("taskflow", "delegate_task", "delegate_task requires leader role")
     task_id = str(payload.get("taskId") or payload.get("task_id") or "").strip()
@@ -567,26 +888,49 @@ def _taskflow_delegate(payload: dict[str, Any], role: str, room: str) -> dict[st
                             {"assignee_type": "worker", "assignee_id": assigned})
             client.post(f"/api/v1/tasks/{task_id}/assign", {"assignee_type": "worker", "assignee_id": assigned})
             existing = _get_task(client, task_id)
-            notification = _delegate_coordination(
-                client, payload, task_id=task_id, project_id=project_id,
+            notification, failure = _delegate_coordination_checked(
+                client, payload, arguments, role, task_id=task_id, project_id=project_id,
                 assigned=assigned, room=room, row=existing,
                 previous_assignee=current)
+            if failure is not None:
+                return failure
         elif assigned and status == "assigned" and current != assigned:
             client.post(f"/api/v1/tasks/{task_id}/reassign", {"assignee_type": "worker", "assignee_id": assigned})
             existing = _get_task(client, task_id)
-            notification = _delegate_coordination(
-                client, payload, task_id=task_id, project_id=project_id,
+            notification, failure = _delegate_coordination_checked(
+                client, payload, arguments, role, task_id=task_id, project_id=project_id,
                 assigned=assigned, room=room, row=existing,
                 previous_assignee=current)
+            if failure is not None:
+                return failure
+        elif assigned and status == "assigned" and current == assigned:
+            # TH-21 follow-up: a same-assignee retry is a no-op only while
+            # the residual dispatch mandate is present and covers the
+            # current policy. A missing mandate (the previous delegate's
+            # residual commit after /assign failed, or a pre-fence record)
+            # or one recorded under an older policy is re-anchored here
+            # without re-notifying or rotating the notifyTxn.
+            if _dispatch_reanchor_needed(arguments, existing):
+                try:
+                    _reanchor_dispatch_mandate(
+                        client, payload, arguments, role, task_id=task_id,
+                        project_id=project_id, assigned=assigned, row=existing)
+                except DispatchMandateNotRecorded as exc:
+                    return _error(
+                        "taskflow", "delegate_task", str(exc),
+                        code="dispatch_mandate_not_recorded", status=exc.status,
+                    )
         elif assigned and status not in {"planned", "prepared", "assigned"}:
             return _error(
                 "taskflow", "delegate_task",
                 f"task is '{status}'; delegate_task can only prepare, assign or reassign it",
                 code="invalid_transition", status=409,
             )
-        # same-assignee retry on an assigned task: idempotent no-op (no
-        # POST, no re-notification: the attempt's notification already
-        # went out - file-mode "auto notification already sent" semantics)
+        # same-assignee retry on an assigned task: idempotent no-op when the
+        # residual mandate is present and current (no POST, no re-notify, no
+        # meta re-commit: file-mode "auto notification already sent"). A
+        # missing/stale mandate is repaired by the re-anchor above, still
+        # without re-notifying.
         result = {
             "ok": True, "tool": "taskflow", "action": "delegate_task",
             "task": _task_view(existing, room), "synced": True, "remote": True,
@@ -608,9 +952,11 @@ def _taskflow_delegate(payload: dict[str, Any], role: str, room: str) -> dict[st
     if assigned:
         client.post(f"/api/v1/tasks/{task_id}/assign", {"assignee_type": "worker", "assignee_id": assigned})
         created = _get_task(client, task_id)
-        notification = _delegate_coordination(
-            client, payload, task_id=task_id, project_id=project_id,
+        notification, failure = _delegate_coordination_checked(
+            client, payload, arguments, role, task_id=task_id, project_id=project_id,
             assigned=assigned, room=room, row=created, previous_assignee="")
+        if failure is not None:
+            return failure
     result = {
         "ok": True, "tool": "taskflow", "action": "delegate_task",
         "task": _task_view(created, room), "synced": True, "remote": True,
@@ -620,7 +966,9 @@ def _taskflow_delegate(payload: dict[str, Any], role: str, room: str) -> dict[st
     return result
 
 
-def _taskflow_ack(payload: dict[str, Any], room: str, role: str) -> dict[str, Any] | None:
+def _taskflow_ack(
+    payload: dict[str, Any], room: str, role: str, arguments: dict[str, Any]
+) -> dict[str, Any] | None:
     if role not in _WORKER_ROLES:
         return _error("taskflow", "ack_task", "ack_task requires worker or remote-member role", code="invalid_role", status=403)
     task_id = str(payload.get("taskId") or payload.get("task_id") or "").strip()
@@ -642,6 +990,13 @@ def _taskflow_ack(payload: dict[str, Any], room: str, role: str) -> dict[str, An
     identity = _explicit_identity()
     if assignee and identity and assignee != identity:
         return _error("taskflow", "ack_task", "task is assigned to %s, not runtime member %s" % (assignee, identity), code="assignee_mismatch", status=409)
+    # TH-21: assigned -> in_progress is the resume point; revalidate the
+    # recorded dispatch mandate before the claim moves the task. A re-ack of
+    # an already in_progress task stays an idempotent no-op (file-mode parity).
+    if cur == "assigned":
+        mandate_error = _dispatch_mandate_error(arguments, task, task_id)
+        if mandate_error is not None:
+            return mandate_error
     client.post(f"/api/v1/tasks/{task_id}/claim", {"holder_type": "worker", "holder_id": _identity(), "ttl_seconds": 300})
     task = _get_task(client, task_id)
     return {"ok": True, "tool": "taskflow", "action": "ack_task", "task": _task_view(task, room), "remote": True}
@@ -720,12 +1075,32 @@ def _taskflow_attention(payload: dict[str, Any], room: str) -> dict[str, Any] | 
     body = {
         "kind": str(payload.get("kind") or "decision"),
         "question": str(payload.get("question") or payload.get("summary") or ""),
-        "options": payload.get("options") or [],
         "suggested": str(payload.get("suggested") or ""),
-        "timeout_at": str(payload.get("timeoutAt") or payload.get("timeout_at") or ""),
+        "timeout_at": str(
+            payload.get("timeoutAt")
+            or payload.get("timeout_at")
+            or payload.get("expiresAt")
+            or payload.get("expires_at")
+            or ""
+        ),
         "resolved": bool(payload.get("resolved", False)),
         "resolved_via": str(payload.get("resolvedVia") or payload.get("resolved_via") or ""),
+        "resolved_by": str(payload.get("resolvedBy") or payload.get("resolved_by") or "").strip(),
     }
+    # options[] is forwarded only when the caller supplied it. The service's
+    # raise-time guard owns the decision-options rule, so an absent list must
+    # stay absent (not become [] and reject a self-contained NMH caller that
+    # nests its options inside nmh.options).
+    raw_options = payload.get("options")
+    if raw_options is not None:
+        body["options"] = raw_options
+    # NMH structured envelope (contracts/attention.json nmh): forward it
+    # verbatim. The service validates the envelope, merges the nested
+    # options / suggested / expires_at aliases with the top-level fields and
+    # returns the envelope as attention[].nmh.
+    raw_nmh = payload.get("nmh")
+    if raw_nmh is not None:
+        body["nmh"] = raw_nmh
     client = _client()
     out = client.post(f"/api/v1/tasks/{task_id}/attention", body)
     return {"ok": True, "tool": "taskflow", "action": "request_attention", "attention": out.get("attention"), "task": _task_view(out.get("task") or {}, room), "remote": True}
@@ -786,8 +1161,8 @@ def taskflow(arguments: dict[str, Any], action: str, payload: dict[str, Any], ro
     room = _room(arguments, payload)
     handlers = {
         "check_task": lambda: _taskflow_check(arguments, payload, room),
-        "delegate_task": lambda: _taskflow_delegate(payload, role, room),
-        "ack_task": lambda: _taskflow_ack(payload, room, role),
+        "delegate_task": lambda: _taskflow_delegate(payload, role, room, arguments),
+        "ack_task": lambda: _taskflow_ack(payload, room, role, arguments),
         "submit_task": lambda: _taskflow_submit(payload, room, role),
         "cancel_task": lambda: _taskflow_cancel(payload, room, role),
         "request_attention": lambda: _taskflow_attention(payload, room),
@@ -1080,7 +1455,7 @@ def _taskflow_start(arguments: dict[str, Any], payload: dict[str, Any], role: st
             "roomId": room_id,
             "spec": node["spec"],
             "decisionClass": "r3",
-        }, role, room)
+        }, role, room, arguments)
         assignments.append(result)
         if not result.get("ok"):
             return {
@@ -1201,7 +1576,7 @@ def _taskflow_advance(arguments: dict[str, Any], payload: dict[str, Any], role: 
             "roomId": room,
             "spec": node["spec"],
             "decisionClass": "r3",
-        }, role, room)
+        }, role, room, arguments)
         assignments.append(result)
         if not result.get("ok"):
             return {"ok": False, "tool": "taskflow", "action": "advance_task", "assignments": assignments, "retryable": True, "error": result.get("error"), "remote": True}
@@ -1630,7 +2005,7 @@ def _projectflow_start(arguments: dict[str, Any], payload: dict[str, Any], room:
             "roomId": room,
             "spec": specs[task_id],
             "decisionClass": "r3",
-        }, "leader", room)
+        }, "leader", room, arguments)
         assignments.append(result)
         if not result.get("ok"):
             return {"ok": False, "tool": "projectflow", "action": "start_project", "roomId": room,
@@ -1727,7 +2102,7 @@ def _projectflow_advance(arguments: dict[str, Any], payload: dict[str, Any], roo
             "roomId": room,
             "spec": node["spec"],
             "decisionClass": "r3",
-        }, "leader", room)
+        }, "leader", room, arguments)
         assignments.append(result)
         if not result.get("ok"):
             return {"ok": False, "tool": "projectflow", "action": "advance_project",
@@ -2171,7 +2546,7 @@ def _projectflow_plan_loop(arguments: dict[str, Any], payload: dict[str, Any], r
                 "roomId": room,
                 "spec": str(anchor_node.get("spec") or payload.get("iterationTemplate") or ""),
                 "decisionClass": str(anchor_node.get("decision_class") or "r3"),
-            }, "leader", room)
+            }, "leader", room, arguments)
             if not anchor_dispatch.get("ok"):
                 return {
                     "ok": False, "tool": "projectflow", "action": "plan_loop",

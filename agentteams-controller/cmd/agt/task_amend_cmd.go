@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -32,7 +33,11 @@ func taskAmendCmd() *cobra.Command {
 			}
 			body["replacementNodes"] = nodes
 		}
-		response, err := NewAPIClient().doWithHeadersContext(cmd.Context(), http.MethodPost, "/api/v1/tasks/"+url.PathEscape(args[0])+"/amend?"+query.Encode(), body, nil)
+		headers := http.Header{}
+		if run := os.Getenv("AGENTTEAMS_RUN_ID"); run != "" {
+			headers.Set("X-AgentTeams-Run-ID", run)
+		}
+		response, err := NewAPIClient().doWithHeadersContext(cmd.Context(), http.MethodPost, "/api/v1/tasks/"+url.PathEscape(args[0])+"/amend?"+query.Encode(), body, headers)
 		if err != nil {
 			return err
 		}

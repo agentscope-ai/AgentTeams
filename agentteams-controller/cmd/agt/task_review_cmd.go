@@ -16,7 +16,7 @@ func taskReviewCmd(accepted bool) *cobra.Command {
 	if accepted {
 		action = "accept"
 	}
-	var submission, note, team, replacement, replacementNodes string
+	var submission, note, team, replacement, replacementNodes, resumeInput string
 	cmd := &cobra.Command{Use: action + " <task-id>", Short: "Record your business review of an exact submitted candidate", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		if !taskIdentifier.MatchString(args[0]) || strings.TrimSpace(submission) == "" || strings.TrimSpace(note) == "" {
 			return fmt.Errorf("valid task id, exact submission identity and business review note required")
@@ -26,6 +26,12 @@ func taskReviewCmd(accepted bool) *cobra.Command {
 			query.Set("team", team)
 		}
 		body := map[string]any{"submissionId": submission, "note": note}
+		if resumeInput != "" {
+			if replacement != "" || replacementNodes != "" {
+				return fmt.Errorf("cannot combine --resume-input with immediate replacement")
+			}
+			body["resumeInput"] = resumeInput
+		}
 		if replacement != "" {
 			if strings.TrimSpace(replacement) == "" {
 				return fmt.Errorf("replacement spec must not be blank")
@@ -57,6 +63,7 @@ func taskReviewCmd(accepted bool) *cobra.Command {
 	cmd.Flags().StringVar(&submission, "submission", "", "Exact candidate submission ID from the task-system notification")
 	cmd.Flags().StringVar(&note, "note", "", "Your business validation evidence or rejection reason")
 	if !accepted {
+		cmd.Flags().StringVar(&resumeInput, "resume-input", "", "Retry a BLOCKED execution once when this exact main attachment is available")
 		cmd.Flags().StringVar(&replacement, "replacement-spec", "", "Explicit correction requirements for a new execution in the same main task")
 		cmd.Flags().StringVar(&replacementNodes, "replacement-nodes", "", "JSON execution DAG replacing the failed step (for example correction then independent review)")
 	}

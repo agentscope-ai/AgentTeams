@@ -281,6 +281,9 @@ func (h *ProjectHandler) recoverTaskNotifications(ctx context.Context) {
 					if json.Unmarshal(body, &child) == nil {
 						main, err := h.projectTaskReview(ctx, key, child, review)
 						if err == nil && main["task_plan"] != nil {
+							if review.ResumeInput != "" && review.ReplacementSpec == "" {
+								h.resumeBlockedInput(ctx, key, body, child, review)
+							}
 							plans[path.Join(prefix, coordinationString(child, "main_task_id"), "meta.json")] = struct{}{}
 						}
 					}

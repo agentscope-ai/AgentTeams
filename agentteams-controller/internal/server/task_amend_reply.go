@@ -95,37 +95,42 @@ func (h *ProjectHandler) reviewEvidence(ctx context.Context, task map[string]jso
 		return false
 	}
 	hdl := h.coordination
-	if hdl.deps.Provisioner == nil || hdl.http == nil {
+	events := hdl.recentTaskMessages(ctx, room, wake.ActorRole, leader, wake.Recipient)
+	id, at := amendmentReply(events, wake.Recipient, wake.EventID)
+	if id == "" || time.Since(at) < age || intents["submission-check"].CheckedReply == id {
 		return false
+	}
+	run.Checkpoint.ReplyEvent = id
+	return true
+}
+
+func (hdl *CoordinationHandler) recentTaskMessages(ctx context.Context, room, role, leader, sender string) []roomTurnEvent {
+	if hdl.deps.Provisioner == nil || hdl.http == nil {
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	token, err := hdl.deps.Provisioner.AgentMatrixToken(ctx, wake.ActorRole, leader)
+	token, err := hdl.deps.Provisioner.AgentMatrixToken(ctx, role, leader)
 	if err != nil || token == "" {
-		return false
+		return nil
 	}
-	filter, _ := json.Marshal(map[string][]string{"types": {"m.room.message"}, "senders": {wake.Recipient}})
+	filter, _ := json.Marshal(map[string][]string{"types": {"m.room.message"}, "senders": {sender}})
 	target := strings.TrimRight(hdl.deps.MatrixConfig.ServerURL, "/") + "/_matrix/client/v3/rooms/" + url.PathEscape(room) + "/messages?dir=b&limit=12&filter=" + url.QueryEscape(string(filter))
 	req, err := http.NewRequestWithContext(ctx, "GET", target, nil)
 	if err != nil {
-		return false
+		return nil
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	res, err := hdl.http.Do(req)
 	if err != nil {
-		return false
+		return nil
 	}
 	defer res.Body.Close()
 	var page struct {
 		Chunk []roomTurnEvent `json:"chunk"`
 	}
 	if res.StatusCode != 200 || json.NewDecoder(io.LimitReader(res.Body, 2<<20)).Decode(&page) != nil {
-		return false
+		return nil
 	}
-	id, at := amendmentReply(page.Chunk, wake.Recipient, wake.EventID)
-	if id == "" || time.Since(at) < age || intents["submission-check"].CheckedReply == id {
-		return false
-	}
-	run.Checkpoint.ReplyEvent = id
-	return true
+	return page.Chunk
 }

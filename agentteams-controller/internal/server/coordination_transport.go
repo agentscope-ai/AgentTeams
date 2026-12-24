@@ -84,7 +84,7 @@ func (h *CoordinationHandler) state(ctx context.Context, e coordinationEvent) (m
 	if e.Kind == "handoff" {
 		return map[string]any{}, map[string]any{}, nil
 	}
-p, err := h.readPlanDocument(ctx, e)
+	p, err := h.readPlanDocument(ctx, e)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -750,11 +750,27 @@ func coordinationHandoffTaskIDs(e coordinationEvent) string {
 	return strings.Join(ids, ", ")
 }
 
+// coordinationHandoffTaskTitles lists the handoff task titles alongside the
+// IDs from coordinationHandoffTaskIDs so a handoff notification names both
+// the task id and the human-readable title.
+func coordinationHandoffTaskTitles(e coordinationEvent) string {
+	titles := make([]string, 0, len(e.Tasks))
+	for _, task := range e.Tasks {
+		if title := strings.TrimSpace(task.Title); title != "" {
+			titles = append(titles, title)
+		}
+	}
+	return strings.Join(titles, ", ")
+}
+
 func coordinationMatrixNotification(e coordinationEvent, p map[string]any) map[string]any {
 	content := coordinationMatrixAssignment(e, p)
 	if e.Kind == "handoff" && e.Protocol == "task/v1" && e.Actor == e.Recipient {
 		content["msgtype"] = "m.notice"
 		content["body"] = "任务房间已创建，请在这里规划并执行已受理的需求。"
+		if len(e.Tasks) > 0 && e.Tasks[0].TaskID != "" {
+			content["body"] = "任务房间已创建（taskId: " + e.Tasks[0].TaskID + "），请在这里规划并执行已受理的需求。"
+		}
 		content["m.mentions"] = map[string]any{"user_ids": []string{}}
 		delete(content, "formatted_body")
 		return content
@@ -769,6 +785,9 @@ func coordinationMatrixNotification(e coordinationEvent, p map[string]any) map[s
 		caption = "请接收这项需求，创建主任务并安排执行。"
 		if ids := coordinationHandoffTaskIDs(e); ids != "" {
 			caption = "任务 " + ids + " 已交接；完整要求见任务元数据（task get），请接收并规划执行。"
+			if titles := coordinationHandoffTaskTitles(e); titles != "" {
+				caption = "任务 " + ids + "（" + titles + "）已交接；完整要求见任务元数据（task get），请接收并规划执行。"
+			}
 		}
 	case "task_submitted":
 		caption = "「" + coordinationTaskTitle(e, p) + "」已提交结果，请检查本次提交并验收。"

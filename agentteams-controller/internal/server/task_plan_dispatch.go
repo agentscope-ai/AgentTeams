@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"path"
 	"strings"
@@ -28,6 +29,41 @@ func (h *ProjectHandler) readTaskPlan(ctx context.Context, key, planID string) (
 		return nil, plan, "", nil, fmt.Errorf("invalid planned main task")
 	}
 	return main, plan, version, body, nil
+}
+
+// mirrorSharedTaskMeta writes the planned execution document into the team
+// shared tree immediately. The R1 backend stores the row only; without this
+// mirror, TeamHarness workers receive task_assigned before shared/tasks/<id>/
+// meta.json exists and their native execution admission cannot engage.
+func (h *ProjectHandler) mirrorSharedTaskMeta(ctx context.Context, key string, data []byte) {
+	if h.oss == nil {
+		return
+	}
+	if err := h.oss.PutObject(ctx, key, data); err != nil {
+		log.Printf("mirror shared task meta %s: %v", key, err)
+	}
+}
+
+// mirrorAuthoritativeTaskMeta mirrors the authoritative execution record at
+// key to the shared tree. The caller passes the snapshot it just tried to
+// create, but a planned execution may already have been amended by the Leader
+// (or be an existing record that won the create conflict), so a stored record
+// always wins over that snapshot. On a read error, skip the mirror instead of
+// falling back to the snapshot: the unreadable record may contain exactly the
+// Leader's amendment, and mirroring the old snapshot would roll it back.
+// Mirroring is a best-effort copy for workers; the task backend remains the
+// write authority, and dispatch re-reads it before acting on the record.
+func (h *ProjectHandler) mirrorAuthoritativeTaskMeta(ctx context.Context, key string, fallback []byte) {
+	current, _, err := h.taskState.ReadTask(ctx, key)
+	if err != nil {
+		log.Printf("mirror shared task meta %s: read authoritative record: %v (skipping mirror)", key, err)
+		return
+	}
+	mirror := fallback
+	if len(current) > 0 {
+		mirror = current
+	}
+	h.mirrorSharedTaskMeta(ctx, key, mirror)
 }
 
 func (h *ProjectHandler) reconcileTaskPlan(ctx context.Context, key string) error {
@@ -120,9 +156,14 @@ func (h *ProjectHandler) reconcileTaskPlanNode(ctx context.Context, key string, 
 	if len(data) > taskMetaCommitMaxBytes {
 		return fmt.Errorf("execution record limit exceeded")
 	}
-	if _, err := h.taskState.CreateTaskMeta(ctx, path.Join(path.Dir(path.Dir(key)), id, "meta.json"), data); err != nil && !errors.Is(err, ErrTaskVersionConflict) {
+	childKey := path.Join(path.Dir(path.Dir(key)), id, "meta.json")
+	if _, err := h.taskState.CreateTaskMeta(ctx, childKey, data); err != nil && !errors.Is(err, ErrTaskVersionConflict) {
 		return err
 	}
+	// Mirror the authoritative record rather than the plan snapshot: the
+	// Leader may already have amended the planned execution, and mirroring
+	// the node snapshot would roll that amendment back on file backends.
+	h.mirrorAuthoritativeTaskMeta(ctx, childKey, data)
 	encoded, _ := json.Marshal(node["depends_on"])
 	var dependencies []string
 	if json.Unmarshal(encoded, &dependencies) != nil {
@@ -228,6 +269,7 @@ func (h *ProjectHandler) dispatchTaskPlanNode(ctx context.Context, mainKey strin
 				}
 				return err
 			}
+			h.mirrorSharedTaskMeta(ctx, key, next)
 			continue
 		}
 		if state == "in_progress" || state == "submitted" || state == "completed" || state == "revision" || state == "blocked" {
@@ -266,6 +308,7 @@ func (h *ProjectHandler) dispatchTaskPlanNode(ctx context.Context, mainKey strin
 			}
 			return err
 		}
+		h.mirrorSharedTaskMeta(ctx, key, next)
 		h.coordination.wakeRunner()
 		return nil
 	}

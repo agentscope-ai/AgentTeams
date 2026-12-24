@@ -865,6 +865,45 @@ func TestLeaderCanAmendPlannedDependencyBeforeDispatch(t *testing.T) {
 	}
 }
 
+// failingReadTaskBackend injects a ReadTask failure for one key while
+// otherwise delegating to the real backend (the seam tests mirroring on a
+// transient read error).
+type failingReadTaskBackend struct {
+	TaskStateBackend
+	failKey string
+}
+
+func (b failingReadTaskBackend) ReadTask(ctx context.Context, key string) ([]byte, string, error) {
+	if key == b.failKey {
+		return nil, "", errors.New("injected read failure")
+	}
+	return b.TaskStateBackend.ReadTask(ctx, key)
+}
+
+func TestMirrorAuthoritativeTaskMetaSkipsOnReadFailure(t *testing.T) {
+	h, store, _, _ := taskPlanFixture(t)
+	key := "teams/alpha/shared/tasks/child/meta.json"
+	h.taskState = failingReadTaskBackend{TaskStateBackend: h.taskState, failKey: key}
+	h.mirrorAuthoritativeTaskMeta(t.Context(), key, []byte(`{"task_id":"child","spec":"stale snapshot"}`))
+	if _, err := store.GetObject(t.Context(), key); err == nil {
+		t.Fatalf("read failure fell back to the stale snapshot mirror")
+	}
+}
+
+func TestMirrorAuthoritativeTaskMetaPrefersStoredRecord(t *testing.T) {
+	h, store, _, _ := taskPlanFixture(t)
+	key := "teams/alpha/shared/tasks/child/meta.json"
+	putTask(store, key, map[string]any{"task_id": "child", "spec": "Leader amendment"})
+	h.mirrorAuthoritativeTaskMeta(t.Context(), key, []byte(`{"task_id":"child","spec":"plan snapshot"}`))
+	raw, err := store.GetObject(t.Context(), key)
+	if err != nil {
+		t.Fatalf("read mirrored record: %v", err)
+	}
+	if !strings.Contains(string(raw), "Leader amendment") {
+		t.Fatalf("mirror preferred the snapshot over the stored record: %s", raw)
+	}
+}
+
 func assertPlannedTaskWaiting(t *testing.T, store *ossfake.Memory, key string) {
 	t.Helper()
 	data, err := store.GetObject(t.Context(), key)

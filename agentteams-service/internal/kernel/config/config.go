@@ -46,6 +46,11 @@ const (
 	EnvClaimsSecretPrevious = EnvPrefix + "_CLAIMS_SECRET_PREVIOUS"
 	EnvClaimsAudience       = EnvPrefix + "_CLAIMS_AUDIENCE"
 	EnvClaimsV0Disabled     = EnvPrefix + "_CLAIMS_V0_DISABLED"
+	// Session plane (sess schema): the feature flag keeps the first slice
+	// rollback-safe; enabling it requires SESS_DSN (same DB instance, new
+	// schema, separate pool/migration line).
+	EnvSessEnabled          = EnvPrefix + "_SESS_ENABLED"
+	EnvSessDSN              = EnvPrefix + "_SESS_DSN"
 	EnvControllerURL        = EnvPrefix + "_CONTROLLER_URL"
 	EnvInternalToken        = EnvPrefix + "_INTERNAL_TOKEN"
 	EnvDefaultWorkerRuntime = EnvPrefix + "_DEFAULT_WORKER_RUNTIME"
@@ -171,6 +176,13 @@ type Config struct {
 	// fallback for emitters still signing v0; set true once every emitter
 	// signs v1 (AGENTTEAMS_CLAIMS_V0_DISABLED).
 	ClaimsV0Disabled bool
+	// SessEnabled enables the session plane (sess schema + migrations).
+	// Default false keeps the boot path unchanged; when true SessDSN is
+	// required and boot fails closed when it is missing.
+	SessEnabled bool
+	// SessDSN is the MySQL/OceanBase DSN for the sess schema (session
+	// transcript ledger). Ignored while SessEnabled is false.
+	SessDSN string
 	// ControllerURL is the base URL of agentteams-controller's internal
 	// API (token-review / provision / deprovision / execution).
 	// Required when Enabled.
@@ -320,6 +332,8 @@ func Load(args []string) (*Config, error) {
 	fs.StringVar(&cfg.ClaimsSecretPrevious, "claims-secret-previous", cfg.ClaimsSecretPrevious, "previous HMAC secret during rotation (env "+EnvClaimsSecretPrevious+")")
 	fs.StringVar(&cfg.ClaimsAudience, "claims-audience", cfg.ClaimsAudience, "v1 claims audience, default agentteams-service (env "+EnvClaimsAudience+")")
 	fs.BoolVar(&cfg.ClaimsV0Disabled, "claims-v0-disabled", cfg.ClaimsV0Disabled, "reject legacy v0 claims fallback (env "+EnvClaimsV0Disabled+")")
+	fs.BoolVar(&cfg.SessEnabled, "sess-enabled", cfg.SessEnabled, "enable the session plane sess schema (env "+EnvSessEnabled+")")
+	fs.StringVar(&cfg.SessDSN, "sess-dsn", cfg.SessDSN, "MySQL DSN for the sess schema, required with --sess-enabled (env "+EnvSessDSN+")")
 	fs.StringVar(&cfg.ControllerURL, "controller-url", cfg.ControllerURL, "controller internal API base URL, required when enabled (env "+EnvControllerURL+")")
 	fs.StringVar(&cfg.InternalToken, "internal-token", cfg.InternalToken, "service<->controller shared secret, required when enabled (env "+EnvInternalToken+")")
 	fs.StringVar(&cfg.DefaultWorkerRuntime, "default-worker-runtime", cfg.DefaultWorkerRuntime, "runtime applied when a create request omits it (env "+EnvDefaultWorkerRuntime+")")
@@ -413,6 +427,16 @@ func Load(args []string) (*Config, error) {
 			return nil, fmt.Errorf("%s=%q: %w", EnvClaimsV0Disabled, v, err)
 		}
 		cfg.ClaimsV0Disabled = b
+	}
+	if v, ok := envIfNotSet(explicit, "sess-enabled", EnvSessEnabled); ok {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return nil, fmt.Errorf("%s=%q: %w", EnvSessEnabled, v, err)
+		}
+		cfg.SessEnabled = b
+	}
+	if v, ok := envIfNotSet(explicit, "sess-dsn", EnvSessDSN); ok {
+		cfg.SessDSN = v
 	}
 	if v, ok := envIfNotSet(explicit, "controller-url", EnvControllerURL); ok {
 		cfg.ControllerURL = v
@@ -666,6 +690,9 @@ func (c *Config) Validate() error {
 	}
 	if (c.WorkDSN != "" || c.CfgDSN != "") && c.ClaimsSecret == "" {
 		return fmt.Errorf("claims secret is required with a work/cfg DSN: %s", EnvClaimsSecret)
+	}
+	if c.SessEnabled && c.SessDSN == "" {
+		return fmt.Errorf("session plane enabled but database DSN is missing: %s", EnvSessDSN)
 	}
 	switch c.LogLevel {
 	case "debug", "info", "warn", "error":

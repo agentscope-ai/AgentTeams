@@ -66,6 +66,59 @@ func TestClientGetProjectMetaServerErrorIsNotNotFound(t *testing.T) {
 	}
 }
 
+func TestClientListProjectNodesReadsServiceNodes(t *testing.T) {
+	const secret = "0123456789abcdef"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/internal/v1/projects/p1/nodes" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"project_id":"p1","nodes":[{"node_id":"n1","node_kind":"phase","name":"Phase 1"}]}`))
+	}))
+	defer srv.Close()
+	client, err := NewClient(srv.URL, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := client.ListProjectNodes(context.Background(), u43Claims(), "p1")
+	if err != nil {
+		t.Fatalf("ListProjectNodes: %v", err)
+	}
+	if string(body) != `{"project_id":"p1","nodes":[{"node_id":"n1","node_kind":"phase","name":"Phase 1"}]}` {
+		t.Fatalf("body = %s", body)
+	}
+}
+
+func TestClientListProjectNodesNotFoundAndACLHidden(t *testing.T) {
+	const secret = "0123456789abcdef"
+	for _, tc := range []struct {
+		name string
+		want error
+		body string
+	}{
+		{name: "not found", want: ErrNotFound},
+		{name: "acl hidden", want: ErrACLHidden, body: `{"error":"not_found"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.want == ErrACLHidden {
+					w.Header().Set("X-Atf-ACL-Hidden", "1")
+				}
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			client, err := NewClient(srv.URL, secret)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := client.ListProjectNodes(context.Background(), u43Claims(), "missing"); !errors.Is(err, tc.want) {
+				t.Fatalf("err = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestClientReadPreservesServiceStatus(t *testing.T) {
 	const secret = "0123456789abcdef"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

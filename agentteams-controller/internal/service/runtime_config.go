@@ -126,7 +126,11 @@ func (d *Deployer) deployManagerRuntimeConfig(ctx context.Context, req ManagerDe
 	if store == nil {
 		store = NewManagerConfigStore(ManagerConfigStoreConfig{OSS: d.oss})
 	}
-	return store.PutManagerRuntimeConfig(ctx, doc)
+	// Read the policy, derive its transport and persist both under the
+	// same lock as membership changes.
+	return store.putManagerRuntimeConfig(ctx, doc, func(current *memberRuntimeConfigDocument) error {
+		return d.projectRuntimeMatrixTransport(ctx, "manager", current, nil)
+	})
 }
 
 type memberRuntimeConfigDocument struct {

@@ -226,3 +226,105 @@ func TestManagerRoleProjectionAcrossHarnesses(t *testing.T) {
 		})
 	}
 }
+
+// The Manager runtime document must carry the same matrix.transport block as
+// Worker documents: the shared Harnesses read the homeserver and channel policy
+// from matrix.transport and the token from the credential env binding, so an
+// omitted transport leaves group Matrix delivery without credentials.
+func TestQwenPawManagerRuntimeDocumentProjectsMatrixTransport(t *testing.T) {
+	ctx := context.Background()
+	store := ossfake.NewMemory()
+	d := NewDeployer(DeployerConfig{
+		OSS: store,
+		AgentConfig: agentconfig.NewGenerator(agentconfig.Config{
+			MatrixDomain:    "matrix.local",
+			MatrixServerURL: "http://matrix.local:6167",
+			AdminUser:       "admin",
+		}),
+	})
+	req := ManagerDeployRequest{
+		Name: "default", MatrixUserID: "@manager:matrix.local", RoomID: "!manager:matrix.local",
+		Spec: v1beta1.ManagerSpec{Runtime: "qwenpaw", Model: "qwen-test"},
+	}
+	if err := d.DeployManagerConfig(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	load := func() memberRuntimeConfigDocument {
+		t.Helper()
+		data, err := store.GetObject(ctx, "agents/manager/runtime/runtime.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc memberRuntimeConfigDocument
+		if err := yaml.Unmarshal(data, &doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc
+	}
+	assertAllow := func(transport map[string]interface{}, want string) {
+		t.Helper()
+		if got := extractStringSlice(transport["groupAllowFrom"]); !containsString(got, want) {
+			t.Fatalf("transport groupAllowFrom = %v, want %s", got, want)
+		}
+	}
+	doc := load()
+	if doc.Matrix == nil || doc.Matrix.Transport == nil {
+		t.Fatalf("manager runtime document has no matrix transport: %+v", doc.Matrix)
+	}
+	if got := doc.Matrix.Transport["homeserver"]; got != "http://matrix.local:6167" {
+		t.Fatalf("transport homeserver = %v", got)
+	}
+	if got := doc.Matrix.Transport["groupPolicy"]; got != "allowlist" {
+		t.Fatalf("transport groupPolicy = %v", got)
+	}
+	assertAllow(doc.Matrix.Transport, "@manager:matrix.local")
+	assertAllow(doc.Matrix.Transport, "@admin:matrix.local")
+
+	// Membership updates write the preserved channel policy; the next reconcile
+	// must derive the transport allowlist from that policy instead of leaving
+	// the manager-only default in place.
+	s := NewManagerConfigStore(ManagerConfigStoreConfig{OSS: store})
+	if err := s.UpdateManagerGroupAllowFrom("@new-leader:matrix.local", true); err != nil {
+		t.Fatal(err)
+	}
+	assertAllow(load().Matrix.Transport, "@new-leader:matrix.local")
+	if err := d.DeployManagerConfig(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	doc = load()
+	assertAllow(doc.Matrix.Transport, "@new-leader:matrix.local")
+	if doc.Desired.ChannelPolicy == nil || !containsString(doc.Desired.ChannelPolicy.GroupAllowExtra, "@new-leader:matrix.local") {
+		t.Fatalf("policy = %+v", doc.Desired.ChannelPolicy)
+	}
+
+	// A no-op reconcile keeps the generation stable (no config churn).
+	generation := doc.Metadata.Generation
+	if err := d.DeployManagerConfig(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	if got := load().Metadata.Generation; got != generation {
+		t.Fatalf("generation churned on a no-op reconcile: %d -> %d", generation, got)
+	}
+	if err := s.UpdateManagerGroupAllowFrom("@new-leader:matrix.local", false); err != nil {
+		t.Fatal(err)
+	}
+	doc = load()
+	if containsString(extractStringSlice(doc.Matrix.Transport["groupAllowFrom"]), "@new-leader:matrix.local") || containsString(doc.Desired.ChannelPolicy.GroupAllowExtra, "@new-leader:matrix.local") {
+		t.Fatal("removed Leader still present before reconcile")
+	}
+	assertAllow(doc.Matrix.Transport, "@admin:matrix.local")
+	const human = "@member:matrix.local"
+	for _, add := range []bool{true, false} {
+		if err := s.UpdateManagerHumanAllowFrom(human, add); err != nil {
+			t.Fatal(err)
+		}
+		doc = load()
+		dm, _ := doc.Matrix.Transport["dm"].(map[string]any)
+		for _, ids := range [][]string{doc.Desired.ChannelPolicy.GroupAllowExtra, doc.Desired.ChannelPolicy.DmAllowExtra, extractStringSlice(doc.Matrix.Transport["groupAllowFrom"]), extractStringSlice(dm["allowFrom"])} {
+			if containsString(ids, human) != add {
+				t.Fatalf("human add=%t, stale membership: %v", add, ids)
+			}
+		}
+	}
+
+}

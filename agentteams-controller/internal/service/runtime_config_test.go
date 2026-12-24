@@ -256,11 +256,11 @@ func TestManagerRuntimeVersionTracksPolicyInsteadOfCRGeneration(t *testing.T) {
 	doc := memberRuntimeConfigDocument{APIVersion: "agentteams.io/v1beta1", Kind: memberRuntimeConfigKind,
 		Metadata: memberRuntimeConfigMetadata{Generation: 5}, Member: memberRuntimeConfigMember{RuntimeName: "manager", Runtime: "hermes"},
 		Storage: memberRuntimeConfigStorage{MemberPrefix: "agents/manager"}}
-	if err := l.PutManagerRuntimeConfig(t.Context(), doc); err != nil {
+	if err := l.putManagerRuntimeConfig(t.Context(), doc, nil); err != nil {
 		t.Fatal(err)
 	}
 	doc.Metadata.Generation = 6
-	if err := l.PutManagerRuntimeConfig(t.Context(), doc); err != nil {
+	if err := l.putManagerRuntimeConfig(t.Context(), doc, nil); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := WorkerRuntimeConfigGeneration(t.Context(), store, "manager", "hermes")

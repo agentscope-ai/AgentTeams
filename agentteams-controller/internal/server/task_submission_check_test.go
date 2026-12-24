@@ -326,6 +326,13 @@ func TestStalledExecutionNotifiesOwningLeaderOnce(t *testing.T) {
 	}
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "GET" {
+			if r.Header.Get("Authorization") != "Bearer leader-token" {
+				t.Error("wrong evidence reader")
+			}
+			_, _ = w.Write([]byte(`{"chunk":[]}`))
+			return
+		}
 		calls.Add(1)
 		var content map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&content)
@@ -357,10 +364,54 @@ func TestStalledExecutionNotifiesOwningLeaderOnce(t *testing.T) {
 		t.Fatal("unsafe escalation")
 	}
 	run.Checkpoint = nil
+	run.ClaimedAt = fresh
+	scan()
+	if calls.Load() != 0 {
+		t.Fatal("new generation inherited the prior timeout")
+	}
+	run.ClaimedAt = old
+	delete(n, "amend_notification")
+	delete(intents, "amended-new")
+	n["history"] = []any{map[string]any{"action": "ack_task", "ts": old}}
 	scan()
 	h.recoverTaskNotifications(t.Context())
 	after := load(key)
 	if calls.Load() != 1 || after["status"] != "in_progress" || coordinationMap(after, "execution")["generation"] != float64(7) || coordinationMap(coordinationMap(after, "task_notifications"), stallCheckKind)["checked_generation"] != float64(7) {
 		t.Fatalf("calls=%d intents=%v", calls.Load(), after["task_notifications"])
+	}
+}
+
+func TestExecutionEvidenceScopeAndRedaction(t *testing.T) {
+	const worker = "@worker:test"
+	const run = "task:alpha:exec-1:7"
+	cutoff := time.UnixMilli(10000)
+	for _, tc := range []struct{ status, result, want string }{
+		{"running", `null`, "未见结束"},
+		{"failed", `{"exit_code":127,"output":"private"}`, "PATH"},
+		{"failed", `{"exit_code":126}`, "执行权限"},
+		{"failed", `{"code":"ECONNREFUSED"}`, "连接被拒绝"},
+		{"failed", `{"code":"ETIMEDOUT"}`, "超时"},
+		{"failed", `{"code":"EACCES"}`, "权限不足"},
+		{"failed", `{"error":"private"}`, "具体原因"},
+		{"succeeded", `{}`, "已成功"},
+	} {
+		var e roomTurnEvent
+		raw := `{"type":"m.room.message","sender":"@worker:test","origin_server_ts":5000,"content":{"org.agentteams.run":{"run_id":"task:alpha:exec-1:7","blocks":[{"type":"tool_call","tool_name":"execute_command","arguments":{"command":"private"},"status":"` + tc.status + `","result":` + tc.result + `} ]}}}`
+		if err := json.Unmarshal([]byte(raw), &e); err != nil {
+			t.Fatal(err)
+		}
+		events := []roomTurnEvent{e}
+		if got, active := executionEvidence(events, worker, run, cutoff); active || !strings.Contains(got, tc.want) || strings.Contains(got, "private") {
+			t.Fatal(got)
+		}
+		if got, _ := executionEvidence(events, worker, "task:alpha:exec-1:8", cutoff); !strings.Contains(got, "未确认") {
+			t.Fatal(got)
+		}
+		if got, _ := executionEvidence(events, "@other:test", run, cutoff); !strings.Contains(got, "未确认") {
+			t.Fatal(got)
+		}
+		if _, active := executionEvidence(events, worker, run, time.UnixMilli(1000)); !active {
+			t.Fatal("recent tool ignored")
+		}
 	}
 }

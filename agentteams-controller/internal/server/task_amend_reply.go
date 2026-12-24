@@ -18,10 +18,11 @@ type roomTurnEvent struct {
 	Type    string `json:"type"`
 	TS      int64  `json:"origin_server_ts"`
 	Content struct {
-		Progress bool   `json:"org.agentteams.progress_only"`
-		Run      string `json:"org.agentteams.run_id"`
-		Msg      string `json:"msgtype"`
-		Relation struct {
+		RunProgress *taskRunProgress `json:"org.agentteams.run"`
+		Progress    bool             `json:"org.agentteams.progress_only"`
+		Run         string           `json:"org.agentteams.run_id"`
+		Msg         string           `json:"msgtype"`
+		Relation    struct {
 			Reply struct {
 				ID string `json:"event_id"`
 			} `json:"m.in_reply_to"`

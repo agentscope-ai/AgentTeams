@@ -14,11 +14,11 @@ import (
 
 const stallCheckKind = "execution-check"
 
-// Queued is a transport receipt, not proof of progress. Ask for inspection
+// Inspect quiet executions independently of reminders. Ask for inspection
 // once per active generation. Never revoke a lease or infer completion here.
 // False keeps a changing or not-yet-due snapshot out of the settled cache.
 func (h *ProjectHandler) checkStalledExecution(ctx context.Context, key string, body []byte, task map[string]json.RawMessage, intents map[string]taskNotificationIntent, now time.Time) bool {
-	if string(task["task_kind"]) != `"execution"` || string(task["status"]) != `"in_progress"` || len(task["amend_notification"]) == 0 {
+	if string(task["task_kind"]) != `"execution"` || string(task["status"]) != `"in_progress"` {
 		return true
 	}
 	for _, k := range []string{"submission_id", "task_submission", "task_revision", "task_review", "task_cancellation", "task_handoff"} {
@@ -39,11 +39,7 @@ func (h *ProjectHandler) checkStalledExecution(ctx context.Context, key string, 
 	}
 	assigned := intents["assigned"]
 	ev := assigned.Event
-	amend := coordinationString(child, "amend_notification")
-	latest := intents[amend]
-	if !strings.HasPrefix(amend, "amended-") || latest.Status != "queued" ||
-		latest.Event.TaskID != ev.TaskID || latest.Event.DeliveryID != ev.DeliveryID ||
-		assigned.Status != "queued" || ev.Kind != "task_assigned" || ev.DeliveryID == "" ||
+	if assigned.Status != "queued" || ev.Kind != "task_assigned" || ev.DeliveryID == "" ||
 		!isSafeTaskID(ev.MainTaskID) || !isSafeTaskID(ev.TaskID) || path.Base(path.Dir(key)) != ev.TaskID ||
 		child["task_id"] != ev.TaskID || child["main_task_id"] != ev.MainTaskID {
 		return true
@@ -71,7 +67,7 @@ func (h *ProjectHandler) checkStalledExecution(ctx context.Context, key string, 
 	for last > 0 && strings.HasPrefix(history[last].Action, "amend:") && strings.HasPrefix(history[last-1].Action, "amend:") {
 		last--
 	}
-	if !quiet(history[last].TS) || h.coordination == nil {
+	if !quiet(history[last].TS) || (run.ClaimedAt != "" && !quiet(run.ClaimedAt)) || h.coordination == nil {
 		return false
 	}
 	strict, ok := h.oss.(conditionalWriter)
@@ -106,13 +102,18 @@ func (h *ProjectHandler) checkStalledExecution(ctx context.Context, key string, 
 		event.Actor == event.Recipient || event.Protocol != "task/v1" || event.RoomID != room {
 		return false
 	}
+	events := h.coordination.recentTaskMessages(ctx, room, authpkg.RoleTeamLeader, plan.ActorName, event.Recipient)
+	evidence, active := executionEvidence(events, event.Recipient, fmt.Sprintf("task:%s:%s:%d", assigned.Team, ev.TaskID, run.Generation), cutoff)
+	if active {
+		return false
+	}
 	current, err := h.oss.GetObject(ctx, key)
 	if err != nil || !bytes.Equal(current, body) {
 		return false
 	}
 	content := map[string]any{
 		"msgtype": "m.text", "m.mentions": map[string]any{"user_ids": []string{event.Actor}},
-		"body": fmt.Sprintf("%s 系统核对请求：执行节点 %s 第 %d 代已排队补充通知，至少 15 分钟未观察到新的成员活动或检查点。请核对当前代次、工具进程、审批和副作用，勿重复催办或仅凭静默重试。正常运行则等待。确有阻塞时先解除依赖，确认旧执行已结束且可安全重试后，仅对该节点使用 agt task retry-execution。需要重启时请有权限的管理员处理并确认结果。", event.Actor, event.TaskID, run.Generation),
+		"body": fmt.Sprintf("%s 系统核对请求：执行节点 %s 第 %d 代至少 15 分钟未观察到新进展。%s 请核对当前代次、工具进程、审批和副作用。正常运行则等待，勿重复催办。确认旧执行已结束、依赖已恢复且可安全重试后，仅对该节点使用 agt task retry-execution。需要重启时由有权限的管理员处理并确认结果。", event.Actor, event.TaskID, run.Generation, evidence),
 	}
 	txn := fmt.Sprintf("%s-%s-%d", stallCheckKind, event.ID, run.Generation)
 	id, err := h.coordination.sendMatrixContent(ctx, authpkg.RoleWorker, event.RecipientName, room, txn, content, false)
@@ -123,4 +124,76 @@ func (h *ProjectHandler) checkStalledExecution(ctx context.Context, key string, 
 	task["task_notifications"], _ = json.Marshal(intents)
 	next, _ := json.Marshal(task)
 	return strict.PutObjectIfMatchStrict(ctx, key, next, contentETag(body)) == nil
+}
+
+// Read only the common run envelope. Never include arbitrary commands,
+// arguments, output or error strings in a system-generated Leader request.
+type taskRunProgress struct {
+	ID     string `json:"run_id"`
+	Blocks []struct {
+		Type   string          `json:"type"`
+		Tool   string          `json:"tool_name"`
+		Status string          `json:"status"`
+		Result json.RawMessage `json:"result"`
+	} `json:"blocks"`
+}
+
+// Matrix returns newest first. A stale start is not proof of a live process.
+// Never attribute another room participant, generation or unrelated run to it.
+func executionEvidence(events []roomTurnEvent, worker, run string, cutoff time.Time) (string, bool) {
+	for _, e := range events {
+		p := e.Content.RunProgress
+		if e.Type != "m.room.message" || e.Sender != worker || p == nil || p.ID != run || e.TS <= 0 {
+			continue
+		}
+		at := time.UnixMilli(e.TS).UTC()
+		if at.After(cutoff) {
+			return "", true
+		}
+		prefix := "最近进度 " + at.Format(time.RFC3339) + "。"
+		for i := len(p.Blocks) - 1; i >= 0; i-- {
+			b := p.Blocks[i]
+			if b.Type != "tool_call" {
+				continue
+			}
+			kind := "工具"
+			if b.Tool == "execute_command" {
+				kind = "命令"
+			}
+			switch b.Status {
+			case "running":
+				return prefix + kind + "已启动，未见结束回执。请查进程及超时记录。", false
+			case "failed":
+				var result struct {
+					Code string `json:"code"`
+					Exit *int   `json:"exit_code"`
+				}
+				if json.Unmarshal(b.Result, &result) == nil {
+					if b.Tool == "execute_command" && result.Exit != nil {
+						switch *result.Exit {
+						case 127:
+							return prefix + "命令退出码 127，请检查可执行文件和 PATH。", false
+						case 126:
+							return prefix + "命令退出码 126，请检查执行权限和文件格式。", false
+						default:
+							return prefix + fmt.Sprintf("命令退出码 %d，请查工具失败记录。", *result.Exit), false
+						}
+					}
+					switch result.Code {
+					case "ECONNREFUSED":
+						return prefix + "工具连接被拒绝，请从执行环境核对服务端点。", false
+					case "ETIMEDOUT":
+						return prefix + "工具报告超时，请核对依赖和调用期限。", false
+					case "EACCES":
+						return prefix + "工具报告权限不足，请核对授权。", false
+					}
+				}
+				return prefix + kind + "失败，具体原因需查原始工具记录。", false
+			case "succeeded":
+				return prefix + kind + "已成功，后续步骤未确认。", false
+			}
+		}
+		return prefix + "未见可归因的工具状态。", false
+	}
+	return "缺少本代工具证据，原因未确认。", false
 }

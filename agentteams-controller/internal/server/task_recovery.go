@@ -32,6 +32,7 @@ type taskRetiredRun struct {
 }
 
 type taskExecution struct {
+	ClaimedAt    string            `json:"claimed_at,omitempty"`
 	Interrupted  *taskOperation    `json:"interrupted_operation,omitempty"`
 	Verification *taskVerification `json:"verification,omitempty"`
 	RetiredRuns  []taskRetiredRun  `json:"retired_runs,omitempty"`
@@ -615,6 +616,7 @@ func (h *TaskRecoveryHandler) UpdateExecution(w http.ResponseWriter, r *http.Req
 				execution.RetiredRuns = append(execution.RetiredRuns, taskRetiredRun{Generation: execution.Generation, Kind: kind})
 			}
 			execution.Generation++
+			execution.ClaimedAt = time.Now().UTC().Format(time.RFC3339Nano)
 			execution.InstanceID, execution.ProcessID, execution.Runtime = instance, input.ProcessID, runtime
 		}
 		execution.State = "active"

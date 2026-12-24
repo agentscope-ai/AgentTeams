@@ -397,8 +397,13 @@ Start admitted work directly. Do not send separate received, starting, submissio
 
 ## Retry a stalled execution as its Leader
 
-When a queued amendment has no observed progress, inspect the current owner,
-generation, last tool, outstanding approvals and checkpoints. Do not queue
+When an execution stops progressing, inspect the current owner,
+generation, last tool, outstanding approvals and checkpoints. Match evidence
+to this execution and generation. Separate an unreturned call from a reported
+failure. Check executable availability and permissions in the actual Worker,
+and test dependencies from that Worker with a short deadline. If evidence is
+missing, report what is unknown. Do not infer a specific fault from silence,
+a different agent’s network probe or a queue receipt. Do not queue
 more amendments to wake the same silent turn. A running container or an
 accepted restart request alone does not prove that the Worker resumed.
 If a restart is necessary, ask an authorized operator to verify shutdown and

@@ -2,6 +2,8 @@ package auth
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -320,5 +322,87 @@ func TestServiceExternalAgentStoreDecodesWithoutLeaking(t *testing.T) {
 	store := NewServiceExternalAgentStore(srv.URL, "token")
 	if _, err := store.GetExternalAgent(context.Background(), "ea1"); err == nil {
 		t.Fatal("malformed body must error")
+	}
+}
+
+func TestServiceBackedBindingTokenAuthenticator(t *testing.T) {
+	f, store := newServiceEAStore(t)
+	ctx := context.Background()
+	hashOf := func(token string) string {
+		sum := sha256.Sum256([]byte(token))
+		return hex.EncodeToString(sum[:])
+	}
+	workerToken := "bt-worker-token"
+	worker := &v1beta1.ExternalAgent{}
+	worker.Name = "android-dev"
+	worker.ResourceVersion = "1"
+	worker.Spec = v1beta1.ExternalAgentSpec{Name: "android-dev", Type: "external", Role: v1beta1.ExternalAgentRoleWorker, Team: "team1"}
+	worker.Status = v1beta1.ExternalAgentStatus{
+		Status: v1beta1.ExternalAgentStatusBound, MatrixUserID: "@android-dev:matrix",
+		BindingTokenHash: hashOf(workerToken), BindingExpiresAt: "2099-01-01T00:00:00Z",
+	}
+	f.agents[worker.Name] = worker
+
+	secretaryToken := "bt-secretary-token"
+	sec := &v1beta1.ExternalAgent{}
+	sec.Name = "sec-1"
+	sec.ResourceVersion = "1"
+	sec.Spec = v1beta1.ExternalAgentSpec{Name: "sec-1", Type: "external", Role: v1beta1.ExternalAgentRoleAssistant, OwnerHuman: "alice"}
+	sec.Status = v1beta1.ExternalAgentStatus{
+		Status: v1beta1.ExternalAgentStatusBound, MatrixUserID: "@sec-1:matrix",
+		BindingTokenHash: hashOf(secretaryToken), BindingExpiresAt: "2099-01-01T00:00:00Z",
+	}
+	f.agents[sec.Name] = sec
+
+	auth := NewExternalAgentTokenAuthenticatorWithLookup(store)
+
+	// Worker: bt- resolves through the service; scope comes from the service
+	// scope endpoint; the principal is the team-owned worker, not the owner.
+	id, err := auth.Authenticate(ctx, workerToken)
+	if err != nil {
+		t.Fatalf("worker authenticate: %v", err)
+	}
+	if id.Role != RoleExternalAgent || id.Username != "android-dev" || id.ExternalAgentRole != "worker" {
+		t.Fatalf("worker identity = %+v", id)
+	}
+	if len(id.Teams) != 1 || id.Teams[0] != "team1" || id.OnBehalfOf != "team1" || id.OwnerHuman != "" {
+		t.Fatalf("worker scope = %+v", id)
+	}
+
+	// Secretary: owner comes from the service scope response; the role stays
+	// the controller's assistant slot for the permission matrix.
+	id, err = auth.Authenticate(ctx, secretaryToken)
+	if err != nil {
+		t.Fatalf("secretary authenticate: %v", err)
+	}
+	if id.ExternalAgentRole != v1beta1.ExternalAgentRoleAssistant || id.OwnerHuman != "alice" || id.OnBehalfOf != "alice" {
+		t.Fatalf("secretary identity = %+v", id)
+	}
+	if len(id.Teams) != 1 || id.Teams[0] != "team1" {
+		t.Fatalf("secretary scope = %+v", id)
+	}
+
+	// Invalid token, unbound state, expired binding and service failure all
+	// fail closed.
+	if _, err := auth.Authenticate(ctx, "bt-unknown"); err == nil {
+		t.Fatal("unknown bt- token must fail")
+	}
+	expired := worker.DeepCopy()
+	expired.Status.BindingExpiresAt = "2000-01-01T00:00:00Z"
+	f.agents[worker.Name] = expired
+	if _, err := auth.Authenticate(ctx, workerToken); err == nil {
+		t.Fatal("expired binding must fail")
+	}
+	unbound := worker.DeepCopy()
+	unbound.Status.Status = v1beta1.ExternalAgentStatusUnbound
+	unbound.Status.BindingTokenHash = ""
+	f.agents[worker.Name] = unbound
+	if _, err := auth.Authenticate(ctx, workerToken); err == nil {
+		t.Fatal("unbound agent must fail")
+	}
+	// Service unreachable: no CR fallback, the request fails.
+	dead := NewExternalAgentTokenAuthenticatorWithLookup(NewServiceExternalAgentStore("http://127.0.0.1:1", "token"))
+	if _, err := dead.Authenticate(ctx, secretaryToken); err == nil {
+		t.Fatal("unreachable service must fail closed for bt- auth")
 	}
 }

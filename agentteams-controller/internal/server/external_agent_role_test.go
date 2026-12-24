@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
+	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"k8s.io/apimachinery/pkg/types"
 )
 
@@ -43,5 +44,28 @@ func TestCreateExternalAgentRoleVocabulary(t *testing.T) {
 		if rec.Code != http.StatusBadRequest {
 			t.Errorf("%s: status = %d %s, want 400", name, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+func TestWireIdentityCanonicalExternalAgentRole(t *testing.T) {
+	// token-review identity carries the role-model vocabulary, so the service
+	// can distinguish a secretary (owner scope, project cap write) from a
+	// worker (team rules) without inferring it from OwnerHuman.
+	sec := wireIdentity(&authpkg.CallerIdentity{
+		Role: authpkg.RoleExternalAgent, Username: "sec-1", OwnerHuman: "alice",
+		ExternalAgentRole: v1beta1.ExternalAgentRoleAssistant,
+	})
+	if sec.ExternalAgentRole != "secretary" || sec.OwnerHuman != "alice" {
+		t.Fatalf("secretary wire identity = %+v", sec)
+	}
+	worker := wireIdentity(&authpkg.CallerIdentity{
+		Role: authpkg.RoleExternalAgent, Username: "w1", ExternalAgentRole: v1beta1.ExternalAgentRoleWorker,
+	})
+	if worker.ExternalAgentRole != "worker" || worker.OwnerHuman != "" {
+		t.Fatalf("worker wire identity = %+v", worker)
+	}
+	human := wireIdentity(&authpkg.CallerIdentity{Role: authpkg.RoleHuman, Username: "bob"})
+	if human.ExternalAgentRole != "" {
+		t.Fatalf("non-EA identity must not carry an EA role: %+v", human)
 	}
 }

@@ -26,6 +26,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"reflect"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -140,6 +141,43 @@ func (r *ReMeReplayer) EnsureWiring(ctx context.Context, workerName, runtime str
 		r.Logf("reme wiring replayed for worker %s (endpoint=%s)", workerName, endpoint)
 	}
 	return &ReMeWiring{Endpoint: endpoint, AuthToken: view.AuthToken}, nil
+}
+
+// RefreshWiring re-applies the live ReMe wiring to an EXISTING worker's
+// durable profile-patch object. Unlike EnsureWiring it never provisions or
+// activates the service-side agent: a controller start must not wake every
+// reclaimed ReMe process just to reconcile an endpoint. The proxy activates
+// a reclaimed process lazily on its first authenticated request.
+//
+// Only the controller-owned fields (endpoint, authToken) are rewritten; any
+// other reme-memory config an operator set (autoMemoryEnabled, language,
+// ...) is preserved. Returns changed=true when the durable object changed.
+func (r *ReMeReplayer) RefreshWiring(ctx context.Context, workerName string) (*ReMeWiring, bool, error) {
+	if !r.enabled() {
+		return nil, false, nil
+	}
+	view, status, err := r.fetchAgent(ctx, workerName)
+	if err != nil {
+		return nil, false, err
+	}
+	if status == http.StatusNotFound {
+		return nil, false, nil // no agent row: nothing to refresh
+	}
+	if status != http.StatusOK {
+		return nil, false, fmt.Errorf("reme agent %s lookup: HTTP %d", workerName, status)
+	}
+	endpoint := r.ServiceBaseURL + view.Endpoint
+	changed, err := r.refreshPatchEntry(ctx, workerName, "reme-memory", map[string]any{
+		"endpoint":  endpoint,
+		"authToken": view.AuthToken,
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	if changed {
+		r.Logf("reme wiring refreshed for worker %s (endpoint=%s)", workerName, endpoint)
+	}
+	return &ReMeWiring{Endpoint: endpoint, AuthToken: view.AuthToken}, changed, nil
 }
 
 // ReMeMCPServerName is the mcp.servers entry name the Pi wiring uses (the
@@ -260,4 +298,61 @@ func (r *ReMeReplayer) mergePatchEntry(ctx context.Context, workerName, entryID 
 		return fmt.Errorf("write profile-patch object %s: %w", key, err)
 	}
 	return nil
+}
+
+// refreshPatchEntry merges only fields into an existing durable loader patch
+// entry, preserving any other config keys. A missing object or entry starts
+// from an empty list/entry. It returns true when the object was rewritten.
+func (r *ReMeReplayer) refreshPatchEntry(ctx context.Context, workerName, entryID string, fields map[string]any) (bool, error) {
+	key := "agents/" + workerName + "/runtime/dsh/profile-patch.yml"
+	entries := []map[string]any{}
+	raw, err := r.OSS.GetObject(ctx, key)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			// Same fail-closed rule as mergePatchEntry: never write over an
+			// unknown state.
+			return false, fmt.Errorf("read profile-patch object %s: %w", key, err)
+		}
+	} else if err := yaml.Unmarshal(raw, &entries); err != nil {
+		return false, fmt.Errorf("unparseable profile-patch object %s: %w", key, err)
+	}
+	changed := false
+	found := false
+	for i := range entries {
+		if entries[i]["id"] != entryID {
+			continue
+		}
+		found = true
+		cfg, ok := entries[i]["config"].(map[string]any)
+		if !ok || cfg == nil {
+			cfg = map[string]any{}
+		}
+		for k, v := range fields {
+			if !reflect.DeepEqual(cfg[k], v) {
+				cfg[k] = v
+				changed = true
+			}
+		}
+		entries[i]["config"] = cfg
+		break
+	}
+	if !found {
+		cfg := map[string]any{}
+		for k, v := range fields {
+			cfg[k] = v
+		}
+		entries = append(entries, map[string]any{"id": entryID, "config": cfg})
+		changed = true
+	}
+	if !changed {
+		return false, nil
+	}
+	encoded, err := yaml.Marshal(entries)
+	if err != nil {
+		return false, fmt.Errorf("encode profile-patch entry: %w", err)
+	}
+	if err := r.OSS.PutObject(ctx, key, encoded); err != nil {
+		return false, fmt.Errorf("write profile-patch object %s: %w", key, err)
+	}
+	return true, nil
 }

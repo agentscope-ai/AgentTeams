@@ -176,6 +176,17 @@ func (s *Store) RequestAttention(ctx context.Context, taskID string, req Attenti
 	if req.Suggested != "" && !seen[req.Suggested] {
 		return nil, ErrAttentionOptionsInvalid
 	}
+	// W2 decision answerability (#1506, contracts/attention.json
+	// decision_options): while protocol enforcement is on, a new
+	// kind=decision raise must carry options[] so a human answer can echo a
+	// choice. The check runs before any write, event or outbox row, so no
+	// half record is persisted. An explicit resolved=true close is exempt in
+	// both switch states: it answers the record it closes, and a legacy
+	// decision record without options stays answerable. With the switch off
+	// a decision without options keeps its pre-W2 behaviour.
+	if enforce && req.Kind == AttentionKindDecision && !req.Resolved && len(req.Options) == 0 {
+		return nil, fmt.Errorf("%w: request_attention kind=decision requires options[] (a decision without options cannot be answered); pass at least one {id,label} entry", ErrAttentionOptionsInvalid)
+	}
 	deadline := req.TimeoutAt
 	if deadline == "" {
 		deadline = req.ExpiresAt

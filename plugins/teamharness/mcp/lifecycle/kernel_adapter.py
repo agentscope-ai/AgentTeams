@@ -720,12 +720,32 @@ def _taskflow_attention(payload: dict[str, Any], room: str) -> dict[str, Any] | 
     body = {
         "kind": str(payload.get("kind") or "decision"),
         "question": str(payload.get("question") or payload.get("summary") or ""),
-        "options": payload.get("options") or [],
         "suggested": str(payload.get("suggested") or ""),
-        "timeout_at": str(payload.get("timeoutAt") or payload.get("timeout_at") or ""),
+        "timeout_at": str(
+            payload.get("timeoutAt")
+            or payload.get("timeout_at")
+            or payload.get("expiresAt")
+            or payload.get("expires_at")
+            or ""
+        ),
         "resolved": bool(payload.get("resolved", False)),
         "resolved_via": str(payload.get("resolvedVia") or payload.get("resolved_via") or ""),
+        "resolved_by": str(payload.get("resolvedBy") or payload.get("resolved_by") or "").strip(),
     }
+    # options[] is forwarded only when the caller supplied it. The service's
+    # raise-time guard owns the decision-options rule, so an absent list must
+    # stay absent (not become [] and reject a self-contained NMH caller that
+    # nests its options inside nmh.options).
+    raw_options = payload.get("options")
+    if raw_options is not None:
+        body["options"] = raw_options
+    # NMH structured envelope (contracts/attention.json nmh): forward it
+    # verbatim. The service validates the envelope, merges the nested
+    # options / suggested / expires_at aliases with the top-level fields and
+    # returns the envelope as attention[].nmh.
+    raw_nmh = payload.get("nmh")
+    if raw_nmh is not None:
+        body["nmh"] = raw_nmh
     client = _client()
     out = client.post(f"/api/v1/tasks/{task_id}/attention", body)
     return {"ok": True, "tool": "taskflow", "action": "request_attention", "attention": out.get("attention"), "task": _task_view(out.get("task") or {}, room), "remote": True}

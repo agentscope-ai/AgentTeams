@@ -23,6 +23,13 @@ the answer arrives as free text. With the switch **on**, every **new**
 entry, at most 10); the rejection happens at raise time, before any write,
 notification or signal event, so no half record is ever persisted.
 
+An NMH caller may keep the whole question inside `payload.nmh`
+(`contracts/attention.json` `nmh.fields.options`): the nested `nmh.options`
+alias counts as `options[]` for this rule and must equal the top-level list
+when both are provided. The validated envelope and the merged options land on
+the record (`attention[].nmh` / `attention[].options`). The Go kernel guard
+applies the same merged-option rule.
+
 Flipping the switch on enforces new raises only: already-open records keep
 their shape and stay answerable.
 

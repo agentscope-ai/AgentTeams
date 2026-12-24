@@ -1,13 +1,16 @@
 package task
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -31,6 +34,10 @@ const (
 	AttentionKindOther      = "other"
 	AttentionStallBlocked   = 2
 	AttentionStallFrozen    = 3
+	// AttentionNMHQuestionKind is the canonical kind carried INSIDE the
+	// optional nmh envelope (contracts/attention.json nmh.kind); the
+	// attention kind itself stays one of the four above.
+	AttentionNMHQuestionKind = "nmh_question"
 )
 
 var attentionKinds = map[string]bool{AttentionKindApproval: true, AttentionKindDecision: true, AttentionKindEscalation: true, AttentionKindOther: true}
@@ -40,6 +47,21 @@ var decisionStatuses = map[string]bool{"open": true, "blocked": true, "frozen": 
 type AttentionOption struct {
 	ID    string `json:"id"`
 	Label string `json:"label"`
+}
+
+// AttentionNMH is the optional machine-readable NMH envelope carried by
+// request_attention (contracts/attention.json nmh). The record persists the
+// canonical kind plus the keys the caller provided (unknown keys are
+// tolerated and dropped, mirroring the Python writer). Nested aliases
+// (options / suggested / expires_at) merge into the record's top-level
+// fields at raise time and are not echoed inside nmh.
+type AttentionNMH struct {
+	Kind        string          `json:"kind"`
+	Node        string          `json:"node,omitempty"`
+	Index       *int            `json:"index,omitempty"`
+	Total       *int            `json:"total,omitempty"`
+	Phase       string          `json:"phase,omitempty"`
+	OptionsEcho json.RawMessage `json:"options_echo,omitempty"`
 }
 
 // AttentionRecord is one work.attention_records row.
@@ -53,6 +75,7 @@ type AttentionRecord struct {
 	Options       []AttentionOption
 	Suggested     string
 	TimeoutAt     time.Time
+	NMH           json.RawMessage
 	Resolved      bool
 	ResolvedVia   string
 	ResolvedBy    string
@@ -88,6 +111,7 @@ type AttentionRequest struct {
 	Question    string            `json:"question"`
 	Options     []AttentionOption `json:"options"`
 	Suggested   string            `json:"suggested"`
+	NMH         json.RawMessage   `json:"nmh"`
 	TimeoutAt   string            `json:"timeout_at"`
 	ExpiresAt   string            `json:"expires_at"`
 	Resolved    bool              `json:"resolved"`
@@ -102,19 +126,23 @@ type AttentionResult struct {
 	Reused bool
 }
 
-const attentionColumns = "attention_id, task_id, COALESCE(project_uid,''), kind, question, attempt, COALESCE(options_json,'null'), COALESCE(suggested,''), timeout_at, resolved, COALESCE(resolved_via,''), COALESCE(resolved_by,''), COALESCE(resolved_actor,''), COALESCE(resolved_role,''), resolved_at, COALESCE(resolution,''), COALESCE(comment,''), COALESCE(evidence_json,'null'), stall_count, created_at, updated_at"
+const attentionColumns = "attention_id, task_id, COALESCE(project_uid,''), kind, question, attempt, COALESCE(options_json,'null'), COALESCE(suggested,''), timeout_at, resolved, COALESCE(resolved_via,''), COALESCE(resolved_by,''), COALESCE(resolved_actor,''), COALESCE(resolved_role,''), resolved_at, COALESCE(resolution,''), COALESCE(comment,''), COALESCE(evidence_json,'null'), stall_count, created_at, updated_at, COALESCE(nmh_json,'null')"
 
 func scanAttention(r rowScanner) (*AttentionRecord, error) {
 	var a AttentionRecord
 	var options []byte
+	var nmh []byte
 	var timeoutAt, resolvedAt sql.NullTime
 	var resolved sql.NullBool
 	var evidence []byte
-	if err := r.Scan(&a.AttentionID, &a.TaskID, &a.ProjectUID, &a.Kind, &a.Question, &a.Attempt, &options, &a.Suggested, &timeoutAt, &resolved, &a.ResolvedVia, &a.ResolvedBy, &a.ResolvedActor, &a.ResolvedRole, &resolvedAt, &a.Resolution, &a.Comment, &evidence, &a.StallCount, &a.CreatedAt, &a.UpdatedAt); err != nil {
+	if err := r.Scan(&a.AttentionID, &a.TaskID, &a.ProjectUID, &a.Kind, &a.Question, &a.Attempt, &options, &a.Suggested, &timeoutAt, &resolved, &a.ResolvedVia, &a.ResolvedBy, &a.ResolvedActor, &a.ResolvedRole, &resolvedAt, &a.Resolution, &a.Comment, &evidence, &a.StallCount, &a.CreatedAt, &a.UpdatedAt, &nmh); err != nil {
 		return nil, err
 	}
 	if len(evidence) > 0 && string(evidence) != "null" {
 		a.EvidenceJSON = evidence
+	}
+	if len(nmh) > 0 && string(nmh) != "null" {
+		a.NMH = nmh
 	}
 	a.Resolved = resolved.Bool
 	if len(options) > 0 && string(options) != "null" {
@@ -154,6 +182,224 @@ func (s *Store) ListAttention(ctx context.Context, taskID string) ([]*AttentionR
 	return out, rows.Err()
 }
 
+// jsonNull reports whether a raw JSON token is the null literal.
+func jsonNull(raw json.RawMessage) bool {
+	return string(bytes.TrimSpace(raw)) == "null"
+}
+
+// nmhPositiveInt parses one positive JSON integer for nmh.index / nmh.total.
+// JSON booleans and fractional numbers are rejected, matching the Python
+// validator (which accepts only real ints).
+func nmhPositiveInt(raw json.RawMessage, field string) (int, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return 0, fmt.Errorf("%w: %s must be a positive integer", ErrAttentionOptionsInvalid, field)
+	}
+	n, ok := v.(json.Number)
+	if !ok || strings.ContainsAny(n.String(), ".eE") {
+		return 0, fmt.Errorf("%w: %s must be a positive integer", ErrAttentionOptionsInvalid, field)
+	}
+	i, err := strconv.Atoi(n.String())
+	if err != nil || i < 1 {
+		return 0, fmt.Errorf("%w: %s must be a positive integer", ErrAttentionOptionsInvalid, field)
+	}
+	return i, nil
+}
+
+// normalizeAttentionOptions applies the S0 options[] validation shared by the
+// top-level list and the NMH envelope's nested alias: at most 10 entries,
+// each a {id,label} pair with non-empty unique ids. It returns the trimmed
+// list; a nil input stays nil (absent), an explicit [] stays an empty list.
+func normalizeAttentionOptions(raw []AttentionOption) ([]AttentionOption, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	if len(raw) > 10 {
+		return nil, fmt.Errorf("%w: options must be a list of {id, label} objects with at most 10 entries", ErrAttentionOptionsInvalid)
+	}
+	out := make([]AttentionOption, 0, len(raw))
+	seen := map[string]bool{}
+	for _, o := range raw {
+		o.ID, o.Label = strings.TrimSpace(o.ID), strings.TrimSpace(o.Label)
+		if o.ID == "" || o.Label == "" {
+			return nil, fmt.Errorf("%w: options entries require non-empty string id and label", ErrAttentionOptionsInvalid)
+		}
+		if seen[o.ID] {
+			return nil, fmt.Errorf("%w: options ids must be unique", ErrAttentionOptionsInvalid)
+		}
+		seen[o.ID] = true
+		out = append(out, o)
+	}
+	return out, nil
+}
+
+// attentionOptionsEqual compares two normalized option lists.
+func attentionOptionsEqual(a, b []AttentionOption) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// nmhRequest is one validated NMH envelope plus the nested aliases a
+// self-contained NMH caller may put inside it. raw is the canonical envelope
+// persisted as attention[].nmh.
+type nmhRequest struct {
+	raw        json.RawMessage
+	options    []AttentionOption
+	hasOptions bool
+	suggested  string
+	deadline   string
+}
+
+// parseAttentionNMH validates the optional request_attention nmh payload
+// against contracts/attention.json nmh. It returns nil when the envelope is
+// absent or null. Malformed known keys fail closed with
+// ErrAttentionOptionsInvalid; unknown keys are tolerated and dropped, and the
+// nested options / suggested / expires_at aliases are returned for merging
+// with the top-level fields (mirroring the Python writer).
+func parseAttentionNMH(raw json.RawMessage) (*nmhRequest, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || string(trimmed) == "null" {
+		return nil, nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &fields); err != nil {
+		return nil, fmt.Errorf("%w: nmh must be an object", ErrAttentionOptionsInvalid)
+	}
+	out := &nmhRequest{}
+	env := AttentionNMH{Kind: AttentionNMHQuestionKind}
+	if rawKind, ok := fields["kind"]; ok && !jsonNull(rawKind) {
+		var kind string
+		if err := json.Unmarshal(rawKind, &kind); err != nil || strings.TrimSpace(kind) != AttentionNMHQuestionKind {
+			return nil, fmt.Errorf("%w: nmh.kind must be '%s'", ErrAttentionOptionsInvalid, AttentionNMHQuestionKind)
+		}
+	}
+	if rawNode, ok := fields["node"]; ok && !jsonNull(rawNode) {
+		var node string
+		if err := json.Unmarshal(rawNode, &node); err != nil {
+			return nil, fmt.Errorf("%w: nmh.node must be a string", ErrAttentionOptionsInvalid)
+		}
+		node = strings.TrimSpace(node)
+		if node == "" {
+			return nil, fmt.Errorf("%w: nmh.node must be non-empty", ErrAttentionOptionsInvalid)
+		}
+		if utf8.RuneCountInString(node) > 64 || strings.ContainsAny(node, "[]/\\") || strings.IndexFunc(node, unicode.IsSpace) >= 0 {
+			return nil, fmt.Errorf("%w: nmh.node must be at most 64 chars without whitespace, brackets or slashes", ErrAttentionOptionsInvalid)
+		}
+		env.Node = node
+	}
+	if rawIndex, ok := fields["index"]; ok && !jsonNull(rawIndex) {
+		v, err := nmhPositiveInt(rawIndex, "nmh.index")
+		if err != nil {
+			return nil, err
+		}
+		env.Index = &v
+	}
+	if rawTotal, ok := fields["total"]; ok && !jsonNull(rawTotal) {
+		v, err := nmhPositiveInt(rawTotal, "nmh.total")
+		if err != nil {
+			return nil, err
+		}
+		env.Total = &v
+	}
+	if env.Index != nil && env.Total != nil && *env.Index > *env.Total {
+		return nil, fmt.Errorf("%w: nmh.index must be less than or equal to nmh.total", ErrAttentionOptionsInvalid)
+	}
+	if rawPhase, ok := fields["phase"]; ok && !jsonNull(rawPhase) {
+		var phase string
+		if err := json.Unmarshal(rawPhase, &phase); err != nil {
+			return nil, fmt.Errorf("%w: nmh.phase must be one of explore, lock", ErrAttentionOptionsInvalid)
+		}
+		phase = strings.ToLower(strings.TrimSpace(phase))
+		if phase != "explore" && phase != "lock" {
+			return nil, fmt.Errorf("%w: nmh.phase must be one of explore, lock", ErrAttentionOptionsInvalid)
+		}
+		env.Phase = phase
+	}
+	if rawEcho, ok := fields["options_echo"]; ok && !jsonNull(rawEcho) {
+		var echoedBool bool
+		if err := json.Unmarshal(rawEcho, &echoedBool); err == nil {
+			env.OptionsEcho, _ = json.Marshal(echoedBool)
+		} else {
+			var echoed []string
+			if err := json.Unmarshal(rawEcho, &echoed); err != nil {
+				return nil, fmt.Errorf("%w: nmh.options_echo must be a boolean or a list of option ids", ErrAttentionOptionsInvalid)
+			}
+			seen := map[string]bool{}
+			normalized := make([]string, 0, len(echoed))
+			for _, item := range echoed {
+				id := strings.TrimSpace(item)
+				if id == "" {
+					return nil, fmt.Errorf("%w: nmh.options_echo entries must be non-empty strings", ErrAttentionOptionsInvalid)
+				}
+				if seen[id] {
+					return nil, fmt.Errorf("%w: nmh.options_echo ids must be unique", ErrAttentionOptionsInvalid)
+				}
+				seen[id] = true
+				normalized = append(normalized, id)
+			}
+			env.OptionsEcho, _ = json.Marshal(normalized)
+		}
+	}
+	if rawSuggested, ok := fields["suggested"]; ok && !jsonNull(rawSuggested) {
+		var s string
+		if err := json.Unmarshal(rawSuggested, &s); err != nil {
+			return nil, fmt.Errorf("%w: nmh.suggested must be a string", ErrAttentionOptionsInvalid)
+		}
+		if s = strings.TrimSpace(s); s != "" {
+			out.suggested = s
+		}
+	}
+	// expires_at wins over the expiresAt alias when both keys exist (the same
+	// precedence as the Python writer's dict.get).
+	rawExpires, hasExpires := fields["expires_at"]
+	if !hasExpires {
+		rawExpires, hasExpires = fields["expiresAt"]
+	}
+	if hasExpires && !jsonNull(rawExpires) {
+		var expires string
+		if err := json.Unmarshal(rawExpires, &expires); err != nil {
+			return nil, fmt.Errorf("%w: nmh.expires_at must be a string", ErrAttentionOptionsInvalid)
+		}
+		expires = strings.TrimSpace(expires)
+		if expires != "" {
+			if _, err := time.Parse(time.RFC3339, expires); err != nil {
+				return nil, fmt.Errorf("%w: nmh.expires_at must be an ISO-8601 timestamp", ErrAttentionOptionsInvalid)
+			}
+			out.deadline = expires
+		}
+	}
+	if rawOptions, ok := fields["options"]; ok && !jsonNull(rawOptions) {
+		var opts []AttentionOption
+		if err := json.Unmarshal(rawOptions, &opts); err != nil {
+			return nil, fmt.Errorf("%w: options must be a list of {id, label} objects with at most 10 entries", ErrAttentionOptionsInvalid)
+		}
+		if opts == nil {
+			opts = []AttentionOption{}
+		}
+		normalized, err := normalizeAttentionOptions(opts)
+		if err != nil {
+			return nil, err
+		}
+		out.options = normalized
+		out.hasOptions = true
+	}
+	encoded, err := json.Marshal(env)
+	if err != nil {
+		return nil, fmt.Errorf("%w: nmh: %v", ErrAttentionOptionsInvalid, err)
+	}
+	out.raw = encoded
+	return out, nil
+}
+
 // RequestAttention implements the upstream request_attention loop: one open
 // record per kind, idempotent reuse with a stall increment, explicit
 // resolved=true close with the frozen-approval invariant.
@@ -162,19 +408,56 @@ func (s *Store) RequestAttention(ctx context.Context, taskID string, req Attenti
 	if !attentionKinds[req.Kind] {
 		return nil, ErrAttentionKindInvalid
 	}
-	if len(req.Options) > 10 {
-		return nil, ErrAttentionOptionsInvalid
+	// Optional NMH envelope (contracts/attention.json nmh): validate it and
+	// merge its nested aliases before the guard, so a self-contained NMH
+	// raise (options nested in nmh) is answerable instead of being rejected
+	// as option-less. A top-level value always wins; a conflicting nested
+	// alias fails closed.
+	nmh, err := parseAttentionNMH(req.NMH)
+	if err != nil {
+		return nil, err
+	}
+	topOptionsProvided := req.Options != nil
+	options, err := normalizeAttentionOptions(req.Options)
+	if err != nil {
+		return nil, err
+	}
+	if nmh != nil && nmh.hasOptions {
+		if !topOptionsProvided {
+			options = nmh.options
+		} else if !attentionOptionsEqual(nmh.options, options) {
+			return nil, fmt.Errorf("%w: nmh.options must match the top-level options when both are provided", ErrAttentionOptionsInvalid)
+		}
 	}
 	seen := map[string]bool{}
-	for _, o := range req.Options {
-		o.ID, o.Label = strings.TrimSpace(o.ID), strings.TrimSpace(o.Label)
-		if o.ID == "" || o.Label == "" || seen[o.ID] {
-			return nil, ErrAttentionOptionsInvalid
-		}
+	for _, o := range options {
 		seen[o.ID] = true
 	}
-	if req.Suggested != "" && !seen[req.Suggested] {
-		return nil, ErrAttentionOptionsInvalid
+	suggested := strings.TrimSpace(req.Suggested)
+	if nmh != nil && nmh.suggested != "" {
+		if suggested != "" && suggested != nmh.suggested {
+			return nil, fmt.Errorf("%w: nmh.suggested must match the top-level suggested when both are provided", ErrAttentionOptionsInvalid)
+		}
+		if suggested == "" {
+			suggested = nmh.suggested
+		}
+	}
+	if suggested != "" && !seen[suggested] {
+		return nil, fmt.Errorf("%w: suggested must be the id of one of the provided options", ErrAttentionOptionsInvalid)
+	}
+	deadline := req.TimeoutAt
+	if deadline == "" {
+		deadline = req.ExpiresAt
+	} else if req.ExpiresAt != "" && req.ExpiresAt != req.TimeoutAt {
+		return nil, fmt.Errorf("%w: timeout_at and expires_at must match", ErrAttentionOptionsInvalid)
+	}
+	if nmh != nil && nmh.deadline != "" {
+		if deadline != "" && deadline != nmh.deadline {
+			return nil, fmt.Errorf("%w: nmh.expires_at must match the top-level deadline when both are provided", ErrAttentionOptionsInvalid)
+		}
+		if deadline == "" {
+			deadline = nmh.deadline
+		}
 	}
 	// W2 decision answerability (#1506, contracts/attention.json
 	// decision_options): while protocol enforcement is on, a new
@@ -183,15 +466,11 @@ func (s *Store) RequestAttention(ctx context.Context, taskID string, req Attenti
 	// half record is persisted. An explicit resolved=true close is exempt in
 	// both switch states: it answers the record it closes, and a legacy
 	// decision record without options stays answerable. With the switch off
-	// a decision without options keeps its pre-W2 behaviour.
-	if enforce && req.Kind == AttentionKindDecision && !req.Resolved && len(req.Options) == 0 {
+	// a decision without options keeps its pre-W2 behaviour. The option set
+	// checked here is the merged one: nmh.options counts exactly like
+	// top-level options.
+	if enforce && req.Kind == AttentionKindDecision && !req.Resolved && len(options) == 0 {
 		return nil, fmt.Errorf("%w: request_attention kind=decision requires options[] (a decision without options cannot be answered); pass at least one {id,label} entry", ErrAttentionOptionsInvalid)
-	}
-	deadline := req.TimeoutAt
-	if deadline == "" {
-		deadline = req.ExpiresAt
-	} else if req.ExpiresAt != "" && req.ExpiresAt != req.TimeoutAt {
-		return nil, fmt.Errorf("%w: timeout_at and expires_at must match", ErrAttentionOptionsInvalid)
 	}
 	var timeoutAt time.Time
 	if deadline != "" {
@@ -212,7 +491,7 @@ func (s *Store) RequestAttention(ctx context.Context, taskID string, req Attenti
 	}
 	var result *AttentionResult
 	var frozenErr error
-	err := s.withTx(ctx, func(tx *sql.Tx) error {
+	err = s.withTx(ctx, func(tx *sql.Tx) error {
 		t, err := scanTask(tx.QueryRowContext(ctx, "SELECT "+taskColumns+" FROM tasks WHERE id = ? FOR UPDATE", taskID))
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("task: attention %q: %w", taskID, ErrNotFound)
@@ -308,10 +587,18 @@ func (s *Store) RequestAttention(ctx context.Context, taskID string, req Attenti
 		if len(question) > 500 {
 			question = question[:500]
 		}
-		opts, _ := json.Marshal(req.Options)
-		rec = &AttentionRecord{AttentionID: NewID(), TaskID: taskID, ProjectUID: t.ProjectUID, Kind: req.Kind, Question: question, Attempt: attempt, Options: req.Options, Suggested: req.Suggested, TimeoutAt: timeoutAt, CreatedAt: now, UpdatedAt: now}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO attention_records (attention_id, task_id, project_uid, kind, question, attempt, options_json, suggested, timeout_at, resolved, stall_count, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)",
-			rec.AttentionID, taskID, nullStr(t.ProjectUID), rec.Kind, question, attempt, []byte(opts), nullStr(req.Suggested), nullTime(timeoutAt), now, now); err != nil {
+		opts, _ := json.Marshal(options)
+		var nmhRaw json.RawMessage
+		if nmh != nil {
+			nmhRaw = nmh.raw
+		}
+		rec = &AttentionRecord{AttentionID: NewID(), TaskID: taskID, ProjectUID: t.ProjectUID, Kind: req.Kind, Question: question, Attempt: attempt, Options: options, Suggested: suggested, TimeoutAt: timeoutAt, NMH: nmhRaw, CreatedAt: now, UpdatedAt: now}
+		var nmhArg any
+		if len(nmhRaw) > 0 {
+			nmhArg = []byte(nmhRaw)
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO attention_records (attention_id, task_id, project_uid, kind, question, attempt, options_json, suggested, timeout_at, nmh_json, resolved, stall_count, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)",
+			rec.AttentionID, taskID, nullStr(t.ProjectUID), rec.Kind, question, attempt, []byte(opts), nullStr(suggested), nullTime(timeoutAt), nmhArg, now, now); err != nil {
 			return fmt.Errorf("task: attention create: %w", err)
 		}
 		if err := insertEvent(ctx, tx, t, t.Status, t.Status, "task.attention_requested", Action("attention_request"), a, "", now); err != nil {

@@ -29,6 +29,8 @@ COPY . .
 ARG CONTROLLER_VERSION=dev
 RUN CGO_ENABLED=1 go build -ldflags "-X main.version=${CONTROLLER_VERSION} -extldflags '-static'" -o /agentteams-controller ./cmd/controller/
 RUN CGO_ENABLED=0 go build -o /agt ./cmd/agt/
+RUN CGO_ENABLED=0 go build -o /agentteams-kine-backup ./cmd/agentteams-kine-backup/
+RUN CGO_ENABLED=0 go build -o /agentteams-kine-restore ./cmd/agentteams-kine-restore/
 
 # ============ Stage 2: mc (MinIO Client) ============
 FROM ${HIGRESS_REGISTRY}/higress/mc:20260216 AS mc
@@ -55,6 +57,8 @@ RUN apk add --no-cache bash jq curl unzip kubectl
 COPY --from=mc /usr/bin/mc /usr/local/bin/mc
 COPY --from=builder /agentteams-controller /usr/local/bin/agentteams-controller
 COPY --from=builder /agt /usr/local/bin/agt
+COPY --from=builder /agentteams-kine-backup /usr/local/bin/agentteams-kine-backup
+COPY --from=builder /agentteams-kine-restore /usr/local/bin/agentteams-kine-restore
 COPY --from=kube-bin /kube-apiserver /usr/local/bin/kube-apiserver
 COPY config/crd/ /opt/agentteams/config/crd/
 COPY config/apparmor/ /opt/agentteams/config/apparmor/

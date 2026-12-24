@@ -54,6 +54,8 @@ var queryWhitelist = map[string]bool{
 	"roots_only": true, "task_id": true, "team_uid": true, "recursive": true,
 	"group": true, "depth": true, "kinds": true, "path": true, "q": true, "mode": true,
 	"tasks": true, "caller_team_uid": true, "cursor": true,
+	// R3 artifact registry project read: offset paging alongside limit.
+	"offset": true,
 	// 1412 §4.4 outbox cursor face: since resumes the memory
 	// event stream at the caller's last consumed seq.
 	"since": true,
@@ -193,6 +195,9 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/project-org", g.forward("GET", "/internal/v1/project-org"))
 	mux.HandleFunc("PUT /api/v1/project-org", g.forward("PUT", "/internal/v1/project-org"))
 	mux.HandleFunc("GET /api/v1/projects/{id}/nodes", g.forward("GET", "/internal/v1/projects/%s/nodes"))
+	// R3 artifact registry: project-scope + task-scope declarations, newest
+	// first, limit/offset paged (read-only; service-enabled on cutover stacks).
+	mux.HandleFunc("GET /api/v1/projects/{id}/artifacts", g.forward("GET", "/internal/v1/projects/%s/artifacts"))
 	mux.HandleFunc("POST /api/v1/projects/{id}/nodes", g.forward("POST", "/internal/v1/projects/%s/nodes"))
 	mux.HandleFunc("DELETE /api/v1/projects/{id}/nodes/{nodeId}", g.forward("DELETE", "/internal/v1/projects/%s/nodes/%s"))
 	mux.HandleFunc("GET /api/v1/projects/{id}/acl", g.forward("GET", "/internal/v1/projects/%s/acl"))

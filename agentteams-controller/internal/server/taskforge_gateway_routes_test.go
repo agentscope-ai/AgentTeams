@@ -236,3 +236,48 @@ func TestTaskForgeClaimsDerivation(t *testing.T) {
 		})
 	}
 }
+
+// TestTaskForgeGatewayProjectArtifactsRoute pins the external
+// GET /api/v1/projects/{id}/artifacts route on a routes-cutover stack: the
+// controller registers the project Get gate and forwards to the service
+// project aggregate with the paging query intact.
+func TestTaskForgeGatewayProjectArtifactsRoute(t *testing.T) {
+	var gotPath, gotQuery string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/internal/v1/healthz" {
+			_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+			return
+		}
+		gotPath, gotQuery = r.URL.Path, r.URL.RawQuery
+		_ = json.NewEncoder(w).Encode(map[string]any{"project_id": "p1", "artifacts": []any{}})
+	}))
+	defer upstream.Close()
+	client, err := taskforge.NewClient(upstream.URL, "0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	k8s := fake.NewClientBuilder().WithScheme(newServerTestScheme(t)).Build()
+	mw := authpkg.NewMiddleware(&alwaysAdminAuth{}, authpkg.NewCREnricher(k8s, "default"), authpkg.NewAuthorizer(), k8s, "default")
+	srv := NewHTTPServer(":0", ServerDeps{
+		Client: k8s, Namespace: "default", AuthMw: mw,
+		TaskForgeGateway:       taskforge.NewGateway(client),
+		TaskForgeRoutesCutover: true,
+	})
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/p1/artifacts?limit=2&offset=2", nil)
+	req.Header.Set("Authorization", "Bearer sa-token")
+	rec := httptest.NewRecorder()
+	srv.Mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("project artifacts route = %d %s", rec.Code, rec.Body.String())
+	}
+	if gotPath != "/internal/v1/projects/p1/artifacts" {
+		t.Fatalf("upstream path = %q", gotPath)
+	}
+	uq, err := url.ParseQuery(gotQuery)
+	if err != nil {
+		t.Fatalf("upstream query %q: %v", gotQuery, err)
+	}
+	if uq.Get("limit") != "2" || uq.Get("offset") != "2" {
+		t.Fatalf("upstream query = %q, want limit=2&offset=2", gotQuery)
+	}
+}

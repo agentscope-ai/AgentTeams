@@ -63,12 +63,22 @@ func (s *Store) RegisterArtifact(ctx context.Context, taskID string, in Artifact
 	in.ETag = strings.TrimSpace(in.ETag)
 	in.SnapshotID = strings.TrimSpace(in.SnapshotID)
 	now := s.now()
-	a2 := &Artifact{ArtifactID: NewID(), Name: in.Name, ObjectKey: in.ObjectKey, Provider: in.Provider, Bucket: in.Bucket, VersionID: in.VersionID, ETag: in.ETag, SnapshotID: in.SnapshotID, Size: in.Size, Version: 1, Sha256: in.Sha256, CreatedAt: now}
+	// R3 registry extension (0065): an existing task artifact writer declares
+	// a task-scope, file-kind, active-state row; scope_id mirrors task_id so
+	// the new scope read paths and the migration backfill agree. The request
+	// shape and the response shape are unchanged.
+	a2 := &Artifact{
+		ArtifactID: NewID(), Name: in.Name, ObjectKey: in.ObjectKey,
+		Provider: in.Provider, Bucket: in.Bucket, VersionID: in.VersionID, ETag: in.ETag, SnapshotID: in.SnapshotID,
+		Size: in.Size, Version: 1, Sha256: in.Sha256, CreatedAt: now,
+		TaskID: taskID, ProjectUID: t.ProjectUID, ContentType: in.ContentType, Source: "worker",
+		ScopeKind: ArtifactScopeTask, ScopeID: taskID, Kind: ArtifactKindFile, State: ArtifactStateActive,
+	}
 	err = s.withTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, "INSERT INTO task_artifacts (artifact_id, task_id, team_uid, project_uid, name, object_key, provider, bucket, version_id, etag, snapshot_id, size, version, sha256, content_type, source, registered_by_type, registered_by_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 'worker', ?, ?, ?)",
+		if _, err := tx.ExecContext(ctx, "INSERT INTO task_artifacts (artifact_id, task_id, team_uid, project_uid, name, object_key, provider, bucket, version_id, etag, snapshot_id, size, version, sha256, content_type, source, registered_by_type, registered_by_id, created_at, scope_kind, scope_id, kind, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 'worker', ?, ?, ?, 'task', ?, 'file', 'active')",
 			a2.ArtifactID, taskID, nullStr(t.ExecutingTeamID), t.ProjectUID, in.Name, in.ObjectKey,
 			nullStr(in.Provider), nullStr(in.Bucket), nullStr(in.VersionID), nullStr(in.ETag), nullStr(in.SnapshotID),
-			in.Size, in.Sha256, nullStr(in.ContentType), a.ActorTypeOrSystem(), nullStr(a.ID), now); err != nil {
+			in.Size, in.Sha256, nullStr(in.ContentType), a.ActorTypeOrSystem(), nullStr(a.ID), now, taskID); err != nil {
 			return fmt.Errorf("task: register artifact: %w", err)
 		}
 		if err := insertEvent(ctx, tx, t, t.Status, t.Status, "task.artifact_registered", Action("artifact.register"), a, "", now); err != nil {

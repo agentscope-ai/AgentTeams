@@ -416,6 +416,10 @@ func registerTaskForgeGateway(mux *http.ServeMux, mw *authpkg.Middleware, gw *ta
 		reg("GET /api/v1/ops/memory/anchors/{anchor}", authpkg.ActionGet, "memory", nil)
 		reg("POST /api/v1/ops/memory/upgrade-check", authpkg.ActionGet, "memory", nil)
 		reg("GET /api/v1/projects/{id}/nodes", authpkg.ActionGet, "project", id)
+		// R3 artifact registry read: project-scope + task-scope declarations.
+		// The service owns the ACL/hiding contract; the generic project Get
+		// gate admits the authenticated caller and the forward carries claims.
+		reg("GET /api/v1/projects/{id}/artifacts", authpkg.ActionGet, "project", id)
 		reg("POST /api/v1/projects/{id}/nodes", authpkg.ActionUpdate, "project", id)
 		reg("DELETE /api/v1/projects/{id}/nodes/{nodeId}", authpkg.ActionUpdate, "project", id)
 		reg("GET /api/v1/projects/{id}/acl", authpkg.ActionGet, "project", id)

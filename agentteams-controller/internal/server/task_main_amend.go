@@ -66,6 +66,10 @@ func (h *ProjectHandler) amendMainTask(w http.ResponseWriter, r *http.Request, k
 				}
 				continue
 			}
+			if existing := conflictingCorrectionStep(main, status, input.ReplacementNodes); existing != "" {
+				writeError(w, 409, "main Task amendments only add steps; step "+existing+" is already active. No changes made. Read the current plan and amend the execution ID directly, use remove for an obsolete planned step, or use fresh IDs for genuinely new work")
+				return
+			}
 			if !appendMainTaskCorrection(main, id, status, correctionID, input, amendments) {
 				writeError(w, 400, "correction exceeds execution node limit")
 				return
@@ -133,7 +137,7 @@ func appendMainTaskCorrection(main map[string]any, id, status, round string, inp
 			}
 		}
 		executionID := reworkExecutionID(round, node.ID)
-		assignment := map[string]any{"task_id": executionID, "step_id": executionID,
+		assignment := map[string]any{"task_id": executionID, "step_id": executionID, "correction_local_id": node.ID,
 			"title": node.Title, "assigned_to": node.AssignedTo, "depends_on": dependencies,
 			"status": "planned", "task_kind": "execution", "parent_task_id": id,
 			"spec": "# Original request\n" + coordinationString(main, "spec") + "\n\n# Correction\n" + input.Spec + "\n\n# Your assignment\n" + node.Spec}
@@ -162,4 +166,27 @@ func appendMainTaskCorrection(main map[string]any, id, status, round string, inp
 		delete(coordinationMap(main, "task_notifications"), kind)
 	}
 	return true
+}
+
+// Main amendments append work. Replaying the old DAG would dispatch a
+// second copy without removing any of the original steps.
+func conflictingCorrectionStep(main map[string]any, status string, added []taskPlanNode) string {
+	if taskStatusIsTerminal(status) {
+		return ""
+	}
+	active := map[string]bool{}
+	nodes, _ := main["tasks"].([]any)
+	for _, raw := range nodes {
+		step, _ := raw.(map[string]any)
+		if !taskStatusIsTerminal(coordinationString(step, "status")) {
+			active[coordinationString(step, "step_id")] = true
+			active[coordinationString(step, "correction_local_id")] = true
+		}
+	}
+	for _, node := range added {
+		if active[node.ID] {
+			return node.ID
+		}
+	}
+	return ""
 }

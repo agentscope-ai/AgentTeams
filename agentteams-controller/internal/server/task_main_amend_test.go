@@ -184,3 +184,27 @@ func TestLeaderCanContinueTaskWithdrawnBeforePlanning(t *testing.T) {
 		t.Fatalf("resumed Task did not complete: %d %s", w.Code, w.Body.String())
 	}
 }
+
+func TestMainCorrectionCannotRedispatchActiveSteps(t *testing.T) {
+	h, _, leader, _ := taskPlanFixture(t)
+	plan := planRequest()
+	if w := callPlan(h, leader, plan); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	input := taskAmendRequest{Spec: "Change the existing plan", Note: "Drop the final step", ReplacementNodes: plan.Nodes[:1]}
+	conflict := func() {
+		t.Helper()
+		if w := callMainAmend(h, leader, input); w.Code != 409 || !strings.Contains(w.Body.String(), "only add steps") {
+			t.Fatalf("expected no duplicate dispatch, got %d %s", w.Code, w.Body.String())
+		}
+	}
+	conflict()
+	input.ReplacementNodes[0].ID = "extra"
+	for i := 0; i < 2; i++ {
+		if w := callMainAmend(h, leader, input); w.Code != 200 {
+			t.Fatal(w.Body.String())
+		}
+	}
+	input.Note = "Different request for the same active step"
+	conflict()
+}

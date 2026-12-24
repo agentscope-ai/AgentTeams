@@ -238,8 +238,59 @@ def _revalidate_dispatch_mandate(
         raise ValueError(
             f"policy_changed: the governance policy moved since dispatch "
             f"(recorded policy_version {recorded}, current {current}); "
-            f"re-dispatch {task_id} (delegate_task) under the current policy"
+            f"re-delegate {task_id} (delegate_task) to the same assignee to "
+            f"re-anchor under the current policy, or reassign to a new "
+            f"assignee, or cancel+redelegate"
         )
+
+
+def _current_policy_version(arguments: dict[str, Any]) -> int | None:
+    """Workspace governance fingerprint, or None when no workspace resolves."""
+    try:
+        return policy_fingerprint(_workspace_dir(arguments))
+    except (OSError, ValueError):
+        return None
+
+
+def _build_dispatch_mandate(
+    arguments: dict[str, Any], *, task_id: str, project_id: str, assigned_to: str
+) -> dict[str, Any]:
+    """TH-21 mandate quadruple anchored to the current workspace policy.
+
+    No resolvable workspace keeps the established version-0 baseline.
+    """
+    current = _current_policy_version(arguments)
+    return {
+        "policy_version": current if current is not None else 0,
+        "basis": "taskflow.delegate_task",
+        "actor": _transition_actor(arguments),
+        "scope": {
+            "task_id": task_id,
+            "project_id": project_id,
+            "assigned_to": assigned_to or "",
+        },
+    }
+
+
+def _dispatch_reanchor_needed(arguments: dict[str, Any], task: dict[str, Any]) -> bool:
+    """TH-21 follow-up: True when the recorded mandate is absent or stale.
+
+    A missing mandate is always re-anchored (a failed residual write or a
+    pre-fence record must not be stranded). With a mandate present but no
+    resolvable workspace, keep the recorded version and its enforcement
+    instead of downgrading it to the version-0 baseline.
+    """
+    dispatch = task.get("dispatch")
+    if not isinstance(dispatch, dict):
+        return True
+    current = _current_policy_version(arguments)
+    if current is None:
+        return False
+    try:
+        recorded = int(dispatch.get("policy_version") or 0)
+    except (TypeError, ValueError):
+        recorded = 0
+    return recorded != current
 
 
 def _project_task_for_meta(arguments: dict[str, Any], task: dict[str, Any]) -> dict[str, Any]:
@@ -866,13 +917,37 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
                     "assignee": assignment_mxid,
                     "reused": True,
                 }
+                # TH-21 follow-up: a same-assignee retry also repairs a
+                # missing or stale dispatch mandate (a failed residual write
+                # leaves the task assigned without it; a policy move makes
+                # it stale). Re-anchor under the current policy without
+                # re-notifying or rotating the notifyTxn. An unchanged
+                # mandate stays a pure no-op: no task write, no sync.
+                mandate_reanchored = _dispatch_reanchor_needed(arguments, existing_task)
+                if mandate_reanchored:
+                    existing_task["dispatch"] = _build_dispatch_mandate(
+                        arguments,
+                        task_id=task_id,
+                        project_id=project_id,
+                        assigned_to=assigned_to or existing_assignee,
+                    )
+                    if not str(existing_task.get("notifyTxn") or "").strip():
+                        # Only a record that never persisted a txn gets one;
+                        # an existing txn is never bumped by a repair.
+                        existing_task["notifyTxn"] = f"delegate-{task_id}-{uuid.uuid4().hex[:12]}"
+                    _write_task(arguments, existing_task)
                 existing_task["notification"] = notification_reused
                 # A durable receipt already proves delivery. Replaying it must
                 # not overwrite an ACK or a cancellation that raced the pull.
                 repairing = not main_task_id and "project_assignment_base" in existing_task
                 if repairing and not pulled_assignment:
                     raise ValueError("cannot repair a project from a local assignment receipt")
-                synced = (pulled_assignment and not main_task_id) or _sync_task(arguments, task_id)
+                # A re-anchored mandate is a local write that must reach
+                # shared storage even when the assignment itself was already
+                # pulled (the repaired residual cannot rely on the old copy).
+                synced = (
+                    pulled_assignment and not main_task_id and not mandate_reanchored
+                ) or _sync_task(arguments, task_id)
                 if not synced:
                     return {
                         "ok": False,
@@ -1009,16 +1084,12 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
             # dispatch forces a re-dispatch instead of a silent resume.
             # A re-delegate re-anchors the mandate under the policy that
             # is in effect when the re-dispatch happens.
-            task["dispatch"] = {
-                "policy_version": policy_fingerprint(_workspace_dir(arguments)),
-                "basis": "taskflow.delegate_task",
-                "actor": _transition_actor(arguments),
-                "scope": {
-                    "task_id": task_id,
-                    "project_id": project_id,
-                    "assigned_to": assigned_to or "",
-                },
-            }
+            task["dispatch"] = _build_dispatch_mandate(
+                arguments,
+                task_id=task_id,
+                project_id=project_id,
+                assigned_to=assigned_to,
+            )
             if not _delegate_from:
                 # Creation is recorded with from="planned" (the project-node
                 # view at this moment); prepared -> prepared retries are
@@ -2791,5 +2862,4 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "tool": "taskflow", "action": action, "error": str(exc)}
 
     return {"ok": False, "tool": "taskflow", "action": action, "error": f"unsupported action: {action}"}
-
 

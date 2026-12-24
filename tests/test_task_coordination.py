@@ -243,3 +243,25 @@ def test_receipt_404_is_tombstoned_and_not_reprobed(packet, tmp_path, monkeypatc
         raise AssertionError("network called after tombstone: " + path)
     with pytest.raises(protocol.IgnoredNotification, match="negative cache"):
         receive((content, None, None, None, fetch_loud))
+
+
+def test_only_the_receipt_404_is_tombstoned(packet, tmp_path, monkeypatch):
+    content, receipt, task, plan, _ = packet
+    monkeypatch.setattr(protocol, "_TOMBSTONE_FILE", str(tmp_path / "tombstones.json"))
+    def http(code):
+        def fetch(path):
+            raise urllib.error.HTTPError("http://x/api/v1/" + path, code, "x", {}, None)
+        return fetch
+    for code, error in ((403, protocol.IgnoredNotification), (503, protocol.NotificationUnavailable)):
+        for _ in range(2):
+            with pytest.raises(error):
+                receive((content, None, None, None, http(code)))
+        assert not (tmp_path / "tombstones.json").exists(), code
+    def fetch_task_404(path):
+        if path.startswith("coordination/"):
+            return receipt
+        raise urllib.error.HTTPError("http://x/api/v1/" + path, 404, "x", {}, None)
+    for _ in range(2):
+        with pytest.raises(protocol.IgnoredNotification, match="receipt absent"):
+            receive((content, receipt, task, plan, fetch_task_404))
+    assert not (tmp_path / "tombstones.json").exists()

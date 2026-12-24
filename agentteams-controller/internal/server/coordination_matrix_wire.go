@@ -3,10 +3,10 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"net/http"
 	"strings"
-
-	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
+	"unicode/utf8"
 )
 
 // Matrix/Tuwunel rejects PDUs above 65,535 bytes. Leave headroom for the
@@ -19,6 +19,9 @@ const (
 // matrixSendError preserves the HTTP-level cause that used to be collapsed
 // into a generic "notification unavailable" error.
 type matrixSendError struct {
+	// TokenFetch marks a failure to read the local Matrix credential before any
+	// HTTP call; it is transient and must not be classified as a remote auth error.
+	TokenFetch bool
 	StatusCode int
 	ErrCode    string
 	ErrorText  string
@@ -35,10 +38,23 @@ func (e *matrixSendError) Error() string {
 	if text == "" {
 		text = strings.TrimSpace(e.Body)
 	}
-	if len(text) > 240 {
-		text = text[:240] + "..."
+	if e.TokenFetch {
+		return "matrix token unavailable: " + truncateUTF8(text, 240)
 	}
-	return fmt.Sprintf("matrix send failed status=%d errcode=%s pdu_bytes=%d: %s", status, e.ErrCode, e.PDUBytes, text)
+	return fmt.Sprintf("matrix send failed status=%d errcode=%s pdu_bytes=%d: %s", status, e.ErrCode, e.PDUBytes, truncateUTF8(text, 240))
+}
+
+// truncateUTF8 shortens text to at most limit bytes without splitting a rune, so
+// persisted error details stay valid UTF-8.
+func truncateUTF8(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return strings.ToValidUTF8(text[:cut], "") + "..."
 }
 
 func matrixContentBytes(content map[string]any) int {
@@ -97,7 +113,8 @@ func fitMatrixNotification(e coordinationEvent, content map[string]any) map[stri
 
 func matrixSendFailurePermanent(err error) bool {
 	me, ok := err.(*matrixSendError)
-	if !ok {
+	if !ok || me.TokenFetch {
+		// A local credential read failure never proves the request is invalid.
 		return false
 	}
 	switch me.StatusCode {
@@ -114,7 +131,7 @@ func matrixSendFailurePermanent(err error) bool {
 // once before the failure is treated as permanent.
 func matrixAuthRefreshable(err error, role string) bool {
 	me, ok := err.(*matrixSendError)
-	if !ok || role != authpkg.RoleManager {
+	if !ok || me.TokenFetch || role != authpkg.RoleManager {
 		return false
 	}
 	return me.StatusCode == http.StatusUnauthorized || me.StatusCode == http.StatusForbidden || me.ErrCode == "M_UNKNOWN_TOKEN" || me.ErrCode == "M_USER_DEACTIVATED"

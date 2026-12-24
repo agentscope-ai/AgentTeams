@@ -823,7 +823,9 @@ func (h *CoordinationHandler) sendMatrixEvent(ctx context.Context, kind, name, r
 	}
 	token, err := h.deps.Provisioner.AgentMatrixToken(ctx, kind, name)
 	if err != nil {
-		return "", &matrixSendError{StatusCode: http.StatusUnauthorized, ErrorText: err.Error()}
+		// Reading the local credential can fail transiently; keep the outbox
+		// retrying instead of reporting a remote 401 as permanent.
+		return "", &matrixSendError{TokenFetch: true, ErrorText: err.Error()}
 	}
 	packet := coordinationMap(content, "org.agentteams.coordination")
 	meta := coordinationMap(packet, "channel_meta")

@@ -63,13 +63,13 @@ RUN if [ -n "${APT_MIRROR}" ]; then \
     jq gettext-base openssh-client ca-certificates procps tzdata \
     && rm -rf /var/lib/apt/lists/*
 
-# Install the latest Node.js 24 LTS (floor: 24.22.1 for the 2026-10-21 security release).
+# Install the latest Node.js 24 LTS (floor: 24.24.0 for the 2026-12-09 security release).
 # By default the build resolves the latest 24.x LTS from nodejs.org and verifies its SHA-256.
-# For a byte-reproducible build, pass --build-arg NODE_VERSION=24.22.1 (or any 24.x >= floor).
+# For a byte-reproducible build, pass --build-arg NODE_VERSION=24.24.0 (or any 24.x >= floor).
 # NODE_MAJOR is fixed to 24: a 25.x/26.x override is rejected even if NODE_MAJOR=24 is passed.
 # Docker may reuse this layer: use --no-cache for a forced refresh to the latest 24 LTS.
 ARG NODE_MAJOR=24
-ARG NODE_MIN_VERSION=24.22.1
+ARG NODE_MIN_VERSION=24.24.0
 ARG NODE_VERSION=
 ARG NODE_SHA256=
 RUN set -eux; \
@@ -126,7 +126,7 @@ RUN set -eux; \
 # Match OpenClaw's packageManager (v2026.10.9 declares pnpm@12.15.0) to avoid
 # switching to a standalone pnpm binary, which its build scripts incorrectly
 # invoke through Node.js. The Node floor itself is enforced by the pinned
-# tarball block above (NODE_MIN_VERSION=24.22.1).
+# tarball block above (NODE_MIN_VERSION=24.24.0).
 RUN npm install -g pnpm@12.15.0
 
 COPY session-read-audience.patch /tmp/session-read-audience.patch

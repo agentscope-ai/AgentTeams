@@ -22,6 +22,15 @@ class HarnessPublicationTest(unittest.TestCase):
         self.assertNotIn('qoder', options)
         self.assertEqual(options[-1], 'openclaw')
 
+    def test_docker_manifest_list_uses_verified_child_labels(self):
+        workflow = yaml.safe_load((SCRIPT.parents[2] / '.github/workflows/publish-harnesses.yml').read_text())
+        script = next(step['run'] for step in workflow['jobs']['publish']['steps'] if 'run' in step)
+        self.assertNotIn('--annotation', script)
+        verify = script.index('verify-harness-image.sh "$locked" "$GITHUB_SHA" "$VERSION"')
+        publish = script.index('imagetools create -t "$final" "$locked"')
+        self.assertLess(verify, publish)
+        self.assertIn('verify-harness-image.sh "$final"', script[publish:])
+
     def test_staging_only_build_cannot_publish_release_tags(self):
         workflow = yaml.safe_load((SCRIPT.parents[2] / '.github/workflows/publish-harnesses.yml').read_text())
         inputs = workflow[True]['workflow_dispatch']['inputs']

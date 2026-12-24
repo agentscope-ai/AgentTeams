@@ -212,10 +212,14 @@ jobs:
             cat existing-error.txt >&2
             exit 1
           fi
-          docker buildx imagetools create \
-            --annotation "index:org.opencontainers.image.revision=$GITHUB_SHA" \
-            --annotation "index:org.opencontainers.image.version=$VERSION" \
-            -t "$final" "${image}:${CANDIDATE}-amd64" "${image}:${CANDIDATE}-arm64"
+          # Docker manifest lists cannot carry OCI annotations. Validate both
+          # child configs before publishing the exact verified index.
+          staging="${image}:${CANDIDATE}-index"
+          docker buildx imagetools create -t "$staging" "${image}:${CANDIDATE}-amd64" "${image}:${CANDIDATE}-arm64"
+          docker buildx imagetools inspect "$staging" --raw > staging.json
+          locked="${image}@sha256:$(sha256sum staging.json | cut -d' ' -f1)"
+          scripts/release/verify-harness-image.sh "$locked" "$GITHUB_SHA" "$VERSION" < staging.json
+          docker buildx imagetools create -t "$final" "$locked"
           docker buildx imagetools inspect "$final" --raw > manifest.json
           scripts/release/verify-harness-image.sh "$final" "$GITHUB_SHA" "$VERSION" < manifest.json
           docker buildx imagetools inspect "$final" >> "$GITHUB_STEP_SUMMARY"

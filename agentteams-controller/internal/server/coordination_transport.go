@@ -441,10 +441,12 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 					d.HTTPStatus = me.StatusCode
 				}
 				d.Error = "Matrix coordination notification failed: " + sendErr.Error()
-				if h.taskNotifications != nil {
-					h.taskNotifications.updateTaskNotificationState(ctx, e, "failed", d.Error)
-				}
+				// A failed intent is terminal. Leave it queued while the outbox
+				// can still deliver this same event on a later attempt.
 				if matrixSendFailurePermanent(sendErr) {
+					if h.taskNotifications != nil {
+						h.taskNotifications.updateTaskNotificationState(ctx, e, "failed", d.Error)
+					}
 					d.FailureKind = "permanent"
 					d.Status = "failed"
 				} else {

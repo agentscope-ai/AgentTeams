@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 )
@@ -79,5 +80,45 @@ func TestTaskNotificationStateReflectsOutboxOutcome(t *testing.T) {
 	}
 	if status := h.flushTaskNotification(ctx, key, "handoff"); status.Status != "delivered" || status.Error != "" {
 		t.Fatalf("flush must report delivered without re-queueing: %+v", status)
+	}
+}
+
+func TestMatrixHandoffRetryKeepsIntentDeliverable(t *testing.T) {
+	h, store, d := pendingHandoff(t)
+	d.NativeID, d.MatrixEventID, d.Status = "", "", "queued"
+	p := &ProjectHandler{coordination: h, oss: store}
+	h.taskNotifications = p
+	const key = "teams/alpha/shared/tasks/main/meta.json"
+	putProject(store, key, map[string]any{
+		"task_id": "main", "task_kind": "main", "status": "planned",
+		"task_notifications": map[string]any{"handoff": map[string]any{"status": "queued", "event_id": d.Event.ID}},
+	})
+	read := func() taskNotificationIntent {
+		t.Helper()
+		var task struct {
+			Notifications map[string]taskNotificationIntent `json:"task_notifications"`
+		}
+		body, err := store.GetObject(t.Context(), key)
+		if err != nil || json.Unmarshal(body, &task) != nil {
+			t.Fatalf("read task: %s %v", body, err)
+		}
+		return task.Notifications["handoff"]
+	}
+	attempts := 0
+	taskCreateSourceServer(t, p, func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		if attempts == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"event_id": "$retry"})
+	})
+	h.advance(t.Context(), &d, func() error { return nil })
+	if got := read(); d.FailureKind != "retry" || got.Status != "queued" {
+		t.Fatalf("transient error: %s, intent=%+v", d.Error, got)
+	}
+	h.advance(t.Context(), &d, func() error { return nil })
+	if got := read(); d.NativeID != "matrix:$retry" || got.Status != "delivered" || got.Error != "" {
+		t.Fatalf("retry: %s, intent=%+v", d.NativeID, got)
 	}
 }

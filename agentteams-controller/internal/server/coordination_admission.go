@@ -76,6 +76,9 @@ func (h *CoordinationHandler) enqueue(ctx context.Context, event coordinationEve
 		return receipt, err
 	}
 	if err := h.registerHandoffTasks(ctx, resolved); err != nil {
+		if errors.Is(err, ErrProjectRefUnresolved) {
+			return fail(400, "project id does not resolve to a project")
+		}
 		if errors.Is(err, errCoordinationRejected) {
 			return fail(400, "invalid main task requests")
 		}

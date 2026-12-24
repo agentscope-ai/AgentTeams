@@ -416,6 +416,13 @@ def _task_view(task: dict[str, Any], room_id: str = "") -> dict[str, Any]:
     """Shape a kernel task into the TeamHarness task-meta vocabulary."""
     view: dict[str, Any] = {
         "task_id": task.get("id") or task.get("task_id") or "",
+        # project_uid is the canonical service identity (26-char ULID);
+        # project_key (when present) is the readable owner-scoped key. The
+        # legacy project_id field stays populated for existing consumers, but
+        # new code should address the project by project_uid (or by
+        # project_key for shared/projects/<key> paths).
+        "project_uid": task.get("project_uid") or task.get("project_id") or "",
+        "project_key": task.get("project_key") or "",
         "project_id": task.get("project_uid") or task.get("project_id") or "",
         "parent_task_id": task.get("parent_task_id") or "",
         "status": task.get("status") or "",
@@ -1253,8 +1260,11 @@ def _project_create(arguments: dict[str, Any], payload: dict[str, Any]) -> dict[
         return _error("projectflow", "create_project", "projectId is required")
     team_id = str(payload.get("teamId") or payload.get("team_id") or "").strip()
     client = _client()
+    # The server mints the canonical project_uid (26-char ULID); the caller's
+    # projectId stays the human-readable project_key so shared/projects/<key>
+    # paths keep working. Sending project_uid here would mint an id client-side
+    # (and could exceed the CHAR(26) project_uid column).
     body: dict[str, Any] = {
-        "project_uid": project_id,
         "project_key": project_id,
         "name": str(payload.get("title") or payload.get("name") or project_id),
         "owner_scope": "team" if team_id else "global",
@@ -1828,8 +1838,11 @@ def _kernel_project_primary_room(client: Any, project_id: str) -> str:
 
 def _kernel_create_project_row(client: Any, project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     team_id = str(payload.get("teamId") or payload.get("team_id") or "").strip()
+    # Let the server mint project_uid (26-char ULID). The caller's projectId is
+    # sent as project_key, which the service resolves on every project-scoped
+    # read/write (GetProjectByRef, task create, loops, lifecycle actions) while
+    # shared/projects/<project_key> stays the readable path.
     body: dict[str, Any] = {
-        "project_uid": project_id,
         "project_key": project_id,
         "name": str(payload.get("title") or payload.get("name") or project_id),
         "owner_scope": "team" if team_id else "global",

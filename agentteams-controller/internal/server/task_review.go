@@ -27,20 +27,21 @@ type taskReviewRequest struct {
 }
 
 type taskReview struct {
-	ResumeRound      string         `json:"resumeRound,omitempty"`
-	ResumeInput      string         `json:"resumeInput,omitempty"`
-	ResumeVersion    string         `json:"resumeVersion,omitempty"`
-	RetryExecution   bool           `json:"retryExecution,omitempty"`
-	Remove           bool           `json:"remove,omitempty"`
-	RunID            string         `json:"run_id,omitempty"`
-	ReplacementNodes []taskPlanNode `json:"replacementNodes,omitempty"`
-	ReplacementSpec  string         `json:"replacementSpec,omitempty"`
-	ID               string         `json:"id"`
-	SubmissionID     string         `json:"submissionId"`
-	Note             string         `json:"note"`
-	Accepted         bool           `json:"accepted"`
-	Status           string         `json:"status"`
-	Actor            string         `json:"actor"`
+	ResumeRound       string         `json:"resumeRound,omitempty"`
+	ResumeInput       string         `json:"resumeInput,omitempty"`
+	ResumeVersion     string         `json:"resumeVersion,omitempty"`
+	RetryInstructions string         `json:"retryInstructions,omitempty"`
+	RetryExecution    bool           `json:"retryExecution,omitempty"`
+	Remove            bool           `json:"remove,omitempty"`
+	RunID             string         `json:"run_id,omitempty"`
+	ReplacementNodes  []taskPlanNode `json:"replacementNodes,omitempty"`
+	ReplacementSpec   string         `json:"replacementSpec,omitempty"`
+	ID                string         `json:"id"`
+	SubmissionID      string         `json:"submissionId"`
+	Note              string         `json:"note"`
+	Accepted          bool           `json:"accepted"`
+	Status            string         `json:"status"`
+	Actor             string         `json:"actor"`
 }
 
 func taskReviewCanAcceptResult(status string) bool {

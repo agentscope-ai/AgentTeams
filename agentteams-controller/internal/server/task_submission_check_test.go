@@ -283,3 +283,149 @@ func TestAmendmentReceiptBindsOpaqueRunAndSource(t *testing.T) {
 		}
 	}
 }
+
+func TestStalledExecutionNotifiesOwningLeaderOnce(t *testing.T) {
+	h, store, leader, _ := taskPlanFixture(t)
+	if r := callPlan(h, leader, planRequest()); r.Code != 200 {
+		t.Fatal(r.Body.String())
+	}
+	root := "teams/alpha/shared/tasks/"
+	key := root + taskPlanExecutionID("alpha", "main", "A") + "/meta.json"
+	load := func(k string) map[string]any {
+		b, _ := store.GetObject(t.Context(), k)
+		var v map[string]any
+		_ = json.Unmarshal(b, &v)
+		return v
+	}
+	main := load(root + "main/meta.json")
+	main["status"] = "in_progress"
+	putTask(store, root+"main/meta.json", main)
+	n := load(key)
+	n["status"] = "in_progress"
+	old := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	fresh := time.Now().UTC().Format(time.RFC3339)
+	run := &taskExecution{State: "active", Generation: 7}
+	n["execution"] = run
+	n["history"] = []any{map[string]any{"action": "amend: bounded tests", "ts": old}, map[string]any{"action": "amend: check again", "ts": fresh}}
+	n["amend_notification"] = "amended-new"
+	intents := coordinationMap(n, "task_notifications")
+	event := coordinationMap(coordinationMap(intents, "assigned"), "event")
+	intents["amended-new"] = map[string]any{"event": event, "event_id": "$wake", "actor_name": "lead-cr", "actor_role": "team-leader", "status": "queued", "recipient": "@worker:test"}
+	worker, err := h.coordination.worker(t.Context(), "worker-cr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 1
+	worker.Status.AgentStatus = "running"
+	worker.Status.RunningTaskCount = &count
+	setActive := func(ts string) {
+		worker.Status.LastActiveAt = ts
+		if err := h.coordination.deps.Client.Update(t.Context(), worker); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "GET" {
+			if r.Header.Get("Authorization") != "Bearer leader-token" {
+				t.Error("wrong evidence reader")
+			}
+			_, _ = w.Write([]byte(`{"chunk":[]}`))
+			return
+		}
+		calls.Add(1)
+		var content map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&content)
+		mentions, _ := coordinationMap(content, "m.mentions")["user_ids"].([]any)
+		if len(mentions) != 1 || mentions[0] != "@lead:test" || !strings.Contains(coordinationString(content, "body"), "retry-execution") || !strings.Contains(coordinationString(content, "body"), "第 7 代") {
+			t.Errorf("wrong escalation %+v", content)
+		}
+		_, _ = w.Write([]byte(`{"event_id":"$stall"}`))
+	}))
+	defer server.Close()
+	h.coordination.deps.MatrixConfig.ServerURL = server.URL
+	scan := func() {
+		putTask(store, key, n)
+		h.recoverTaskNotifications(t.Context())
+	}
+	setActive(fresh)
+	scan()
+	setActive(old)
+	for k, v := range map[string]any{"session_state": "waiting_approval", "decision_status": "pending", "submission_id": "done", "task_cancellation": map[string]any{"id": "stop"}} {
+		n[k] = v
+		scan()
+		delete(n, k)
+	}
+	run.Checkpoint = &taskCheckpoint{SavedAt: fresh}
+	scan()
+	run.Checkpoint = &taskCheckpoint{SavedAt: old, Operation: &taskOperation{State: "started"}}
+	scan()
+	if calls.Load() != 0 {
+		t.Fatal("unsafe escalation")
+	}
+	run.Checkpoint = nil
+	run.ClaimedAt = fresh
+	scan()
+	if calls.Load() != 0 {
+		t.Fatal("new generation inherited the prior timeout")
+	}
+	run.ClaimedAt = old
+	delete(n, "amend_notification")
+	delete(intents, "amended-new")
+	n["history"] = []any{map[string]any{"action": "ack_task", "ts": old}}
+	scan()
+	h.recoverTaskNotifications(t.Context())
+	after := load(key)
+	if calls.Load() != 1 || after["status"] != "in_progress" || coordinationMap(after, "execution")["generation"] != float64(7) || coordinationMap(coordinationMap(after, "task_notifications"), stallCheckKind)["checked_generation"] != float64(7) {
+		t.Fatalf("calls=%d intents=%v", calls.Load(), after["task_notifications"])
+	}
+}
+
+func TestExecutionEvidenceScopeAndRedaction(t *testing.T) {
+	const worker = "@worker:test"
+	const run = "task:alpha:exec-1:7"
+	cutoff := time.UnixMilli(10000)
+	for _, tc := range []struct{ status, result, want string }{
+		{"running", `null`, "未见结束"},
+		{"failed", `{"exit_code":127,"output":"private"}`, "PATH"},
+		{"failed", `{"exit_code":126}`, "执行权限"},
+		{"failed", `{"code":"ECONNREFUSED"}`, "连接被拒绝"},
+		{"failed", `{"code":"ETIMEDOUT"}`, "超时"},
+		{"failed", `{"code":"EACCES"}`, "权限不足"},
+		{"failed", `{"error":"private"}`, "具体原因"},
+		{"succeeded", `{}`, "已成功"},
+	} {
+		var e roomTurnEvent
+		raw := `{"type":"m.room.message","sender":"@worker:test","origin_server_ts":5000,"content":{"org.agentteams.run":{"run_id":"task:alpha:exec-1:7","blocks":[{"type":"tool_call","tool_name":"execute_command","arguments":{"command":"private"},"status":"` + tc.status + `","result":` + tc.result + `} ]}}}`
+		if err := json.Unmarshal([]byte(raw), &e); err != nil {
+			t.Fatal(err)
+		}
+		events := []roomTurnEvent{e}
+		if got, active := executionEvidence(events, worker, run, cutoff); active || !strings.Contains(got, tc.want) || strings.Contains(got, "private") {
+			t.Fatal(got)
+		}
+		if got, _ := executionEvidence(events, worker, "task:alpha:exec-1:8", cutoff); !strings.Contains(got, "未确认") {
+			t.Fatal(got)
+		}
+		if got, _ := executionEvidence(events, "@other:test", run, cutoff); !strings.Contains(got, "未确认") {
+			t.Fatal(got)
+		}
+		if _, active := executionEvidence(events, worker, run, time.UnixMilli(1000)); !active {
+			t.Fatal("recent tool ignored")
+		}
+	}
+}
+
+func TestExecutionRecoveryContextIsScoped(t *testing.T) {
+	record := map[string]any{"task_notifications": map[string]any{stallCheckKind: map[string]any{"checked_generation": 7, "progress_evidence": "reported timeout"}}}
+	run := taskExecution{Generation: 7, ProcessID: "secret-process", State: "active", Checkpoint: &taskCheckpoint{Operation: &taskOperation{ID: "secret-op", State: "unknown"}, Result: &taskArtifact{Key: "secret-key"}}}
+	view := executionRecoveryContext(record, run)
+	raw, _ := json.Marshal(view)
+	if !view.OperationPending || !view.ResultSaved || view.ObservedProgress != "reported timeout" || strings.Contains(string(raw), "secret") {
+		t.Fatalf("bad recovery view %s", raw)
+	}
+	run.Generation++
+	if executionRecoveryContext(record, run).ObservedProgress != "" {
+		t.Fatal("inherited obsolete progress")
+	}
+}

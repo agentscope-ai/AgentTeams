@@ -430,7 +430,7 @@ func matchesAmendedAssignment(base, task map[string]any, room string, node proje
 		authorized := strings.HasPrefix(change.Actor, "admin:") || strings.HasPrefix(change.Actor, "team-admin:") || strings.HasPrefix(change.Actor, "leader:")
 		return authorized && len(change.ReplacementNodes) == 0 &&
 			node.AssignedTo == attempt.AssignedTo && node.StepID == coordinationString(base, "step_id") &&
-			node.TaskID == taskReplacementID(base, change) && node.Spec == coordinationString(base, "spec")
+			node.TaskID == taskReplacementID(base, change) && node.Spec == retryAssignmentSpec(base, change)
 	}
 	if !strings.HasPrefix(change.Actor, "leader:") {
 		return false

@@ -15,8 +15,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// RetryTaskExecution retires one running assignment. Unlike a Leader amendment,
-// the operator cannot change requirements, dependencies, assignee or approval.
+// RetryTaskExecution retires one running assignment. Only the owning Leader
+// can append recovery instructions. Dependencies, assignee and approvals stay fixed.
 func (h *ProjectHandler) RetryTaskExecution(w http.ResponseWriter, r *http.Request) {
 	caller := authpkg.CallerFromContext(r.Context())
 	if caller == nil || (caller.Role != authpkg.RoleAdmin && caller.Role != authpkg.RoleHuman && caller.Role != authpkg.RoleTeamLeader) {
@@ -25,9 +25,10 @@ func (h *ProjectHandler) RetryTaskExecution(w http.ResponseWriter, r *http.Reque
 	}
 	id := r.PathValue("id")
 	var input struct {
-		MainTaskID string `json:"mainTaskId"`
-		Generation uint64 `json:"generation"`
-		Reason     string `json:"reason"`
+		MainTaskID   string `json:"mainTaskId"`
+		Generation   uint64 `json:"generation"`
+		Instructions string `json:"instructions,omitempty"`
+		Reason       string `json:"reason"`
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, taskMetaCommitMaxBytes))
 	decoder.DisallowUnknownFields()
@@ -39,6 +40,11 @@ func (h *ProjectHandler) RetryTaskExecution(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	input.Reason = strings.TrimSpace(input.Reason)
+	input.Instructions = strings.TrimSpace(input.Instructions)
+	if input.Instructions != "" && caller.Role != authpkg.RoleTeamLeader {
+		writeError(w, 403, "only the owning leader may add recovery instructions")
+		return
+	}
 	key, team, ok := h.resolveTaskMetaCommitKey(w, r, id)
 	if !ok {
 		return
@@ -96,7 +102,7 @@ func (h *ProjectHandler) RetryTaskExecution(w http.ResponseWriter, r *http.Reque
 	revision := taskReview{
 		ID:    canonicalNativeHash([]any{"retry-execution", team, id, actor, input}),
 		Actor: actor, Status: "revision", Note: input.Reason,
-		RetryExecution: true, ReplacementSpec: "Retry the existing assignment",
+		RetryExecution: true, RetryInstructions: input.Instructions, ReplacementSpec: "Retry the existing assignment",
 	}
 	body, err := h.oss.GetObject(r.Context(), key)
 	var task map[string]any
@@ -119,7 +125,8 @@ func (h *ProjectHandler) RetryTaskExecution(w http.ResponseWriter, r *http.Reque
 		var execution taskExecution
 		data, _ := json.Marshal(task["execution"])
 		if task["status"] != "in_progress" || task["task_submission"] != nil || task["task_review"] != nil || coordinationString(task, "submission_id") != "" ||
-			json.Unmarshal(data, &execution) != nil || execution.Generation != input.Generation || execution.State != "active" {
+			json.Unmarshal(data, &execution) != nil || execution.Generation != input.Generation || execution.State != "active" || execution.Interrupted != nil || execution.Verification != nil ||
+			strings.HasPrefix(coordinationString(task, "session_state"), "waiting") || coordinationString(task, "session_state") == "paused" {
 			writeError(w, 409, "execution changed or no longer running")
 			return
 		}

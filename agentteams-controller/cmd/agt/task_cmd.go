@@ -53,7 +53,7 @@ func taskCmd() *cobra.Command {
 }
 
 func taskRetryExecutionCmd() *cobra.Command {
-	var team, mainID, reason string
+	var team, mainID, reason, instructions string
 	var generation uint64
 	cmd := &cobra.Command{
 		Use: "retry-execution <execution-id>", Short: "Retry one stalled execution after verifying prior effects and approvals", Args: cobra.ExactArgs(1),
@@ -63,7 +63,11 @@ func taskRetryExecutionCmd() *cobra.Command {
 			}
 			endpoint := "/api/v1/tasks/" + url.PathEscape(args[0]) + "/retry-execution?" + url.Values{"team": {team}}.Encode()
 			var result json.RawMessage
-			if err := NewAPIClient().DoJSON(http.MethodPost, endpoint, map[string]any{"mainTaskId": mainID, "generation": generation, "reason": reason}, &result); err != nil {
+			payload := map[string]any{"mainTaskId": mainID, "generation": generation, "reason": reason}
+			if strings.TrimSpace(instructions) != "" {
+				payload["instructions"] = instructions
+			}
+			if err := NewAPIClient().DoJSON(http.MethodPost, endpoint, payload, &result); err != nil {
 				return err
 			}
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(result)
@@ -73,5 +77,6 @@ func taskRetryExecutionCmd() *cobra.Command {
 	cmd.Flags().StringVar(&mainID, "main", "", "Main task ID")
 	cmd.Flags().Uint64Var(&generation, "generation", 0, "Observed executionGeneration from agt task get")
 	cmd.Flags().StringVar(&reason, "reason", "", "Reason for the retry")
+	cmd.Flags().StringVar(&instructions, "instructions", "", "Owning Leader only: append recovery context to the replacement assignment")
 	return cmd
 }

@@ -637,6 +637,70 @@ func TestDockerStatusReadsActualCollaborationIdentity(t *testing.T) {
 	}
 }
 
+func TestDockerStatusDerivesRuntimeFromUnlabeledDSHImage(t *testing.T) {
+	// Live regression: r185-worker-dsh-lab-lead (image
+	// agentteams/agentteams-harness-deepseek:allinone-r3-20261225b) was
+	// created without the agentteams.io/runtime label, so Status reported
+	// Runtime="" and every GET /api/v1/tasks/recoverable 503'd.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"Id":"df02301c25b1","Image":"agentteams/agentteams-harness-deepseek:allinone-r3-20261225b","Config":{"Labels":{"io.agentteams.agentteams.commit":"8b05cc5ac"}},"State":{"Status":"running","StartedAt":"2026-12-25T00:13:03Z","Running":true}}`))
+	}))
+	defer srv.Close()
+	b := newTestDockerBackend(t, srv.URL)
+
+	result, err := b.Status(t.Context(), "dsh-lab-lead")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Runtime != RuntimeDeepSeekHarness {
+		t.Fatalf("Runtime = %q, want %q (derived from running image, not label)", result.Runtime, RuntimeDeepSeekHarness)
+	}
+	if result.InstanceID == "" {
+		t.Fatal("InstanceID empty")
+	}
+}
+
+func TestDockerStatusDerivesRuntimeFromConfigImageWhenTopLevelIsID(t *testing.T) {
+	// Real Docker inspect shape: the top-level Image field is the image ID
+	// (sha256:75da3103af8d...), while the human-readable image name is in
+	// Config.Image. Passing the top-level field to runtimeFromActualStart
+	// parsed "sha256" and returned "", 503-ing every recovery poll.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"Id":"df02301c25b1","Image":"sha256:75da3103af8d5f5f398293b94c63575a21f39b0fd783006773c665a508b42f55","Config":{"Image":"agentteams/agentteams-harness-deepseek:allinone-r3-20261225b","Labels":{"io.agentteams.agentteams.commit":"8b05cc5ac"}},"State":{"Status":"running","StartedAt":"2026-12-25T00:13:03Z","Running":true}}`))
+	}))
+	defer srv.Close()
+	b := newTestDockerBackend(t, srv.URL)
+
+	result, err := b.Status(t.Context(), "dsh-lab-lead")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Runtime != RuntimeDeepSeekHarness {
+		t.Fatalf("Runtime = %q, want %q (derived from Config.Image, not top-level image ID)", result.Runtime, RuntimeDeepSeekHarness)
+	}
+	if result.ImageID != "sha256:75da3103af8d5f5f398293b94c63575a21f39b0fd783006773c665a508b42f55" {
+		t.Fatalf("ImageID = %q, want top-level inspect Image (image ID) unchanged", result.ImageID)
+	}
+}
+
+func TestRuntimeFromActualStart(t *testing.T) {
+	cfg := DockerConfig{DeepSeekHarnessWorkerImage: "agentteams/deepseek-harness-worker:latest", QwenPawWorkerImage: "agentteams/harness-qwenpaw:v1"}
+	for _, tc := range []struct{ labeled, image, want string }{
+		{"hermes", "agentteams/agentteams-harness-deepseek:v1", "hermes"},     // label wins
+		{"", "agentteams/deepseek-harness-worker:latest", "deepseek-harness"}, // configured image
+		{"", "agentteams/agentteams-harness-deepseek:allinone-r3-20261225b", "deepseek-harness"},
+		{"", "agentteams/agentteams-harness-qwenpaw:allinone-r3-20261225b", "qwenpaw"},
+		{"", "agentteams/agentteams-harness-pi:allinone-20261222b", "pi"},
+		{"", "agentteams/harness-qwenpaw:v1", "qwenpaw"},
+		{"", "registry.example:5000/custom/my-worker:latest", ""}, // unknown stays unverified
+		{"", "", ""},
+	} {
+		if got := runtimeFromActualStart(tc.labeled, tc.image, cfg); got != tc.want {
+			t.Errorf("runtimeFromActualStart(%q, %q) = %q, want %q", tc.labeled, tc.image, got, tc.want)
+		}
+	}
+}
+
 func TestDockerStatusReportsOOMKill(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"State":{"Status":"exited","OOMKilled":true,"ExitCode":137,"Pid":0,"Running":false}}`))

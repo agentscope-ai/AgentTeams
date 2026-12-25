@@ -186,7 +186,7 @@ func TestTeamHumanWorkerGrantsRespectDenyAndRuntimeOwnership(t *testing.T) {
 
 	member := teamWorkerMember{ref: v1beta1.TeamWorkerRef{Name: "dev"}, runtimeName: "dev", humanMatrixIDs: []string{human.Status.MatrixUserID}}
 	member.worker.Spec.ChannelPolicy = &v1beta1.ChannelPolicySpec{DmDenyExtra: []string{human.Status.MatrixUserID}}
-	policy := rig.r.teamChannelPolicy(team, []teamWorkerMember{member}, "lead", member, RoleTeamWorker)
+	policy := rig.r.teamChannelPolicy(team, []teamWorkerMember{member}, "lead", member, RoleTeamWorker, nil)
 	if stringSliceContains(policy.DMAllowFrom, human.Status.MatrixUserID) {
 		t.Fatal("direct Human grant overrode explicit DM deny")
 	}

@@ -476,6 +476,13 @@ func (r *TeamReconciler) reconcileTeam(ctx context.Context, t *v1beta1.Team, pat
 	for i := range members {
 		members[i].humanMatrixIDs = grants[members[i].ref.Name]
 	}
+	// Every L1 human may open a private Leader DM; compute the set once per
+	// reconcile and reuse it for both the file-based and member-runtime policy
+	// projections below.
+	l1HumanIDs, err := l1HumanMatrixIDs(ctx, r.Client, t.Namespace)
+	if err != nil {
+		return r.failTeam(ctx, t, patchBase, err.Error())
+	}
 
 	// Worker coordination context
 	for _, rm := range members {
@@ -548,7 +555,7 @@ func (r *TeamReconciler) reconcileTeam(ctx context.Context, t *v1beta1.Team, pat
 			role = RoleTeamLeader
 		}
 		if !backend.UsesMemberRuntimeConfig(r.teamMemberRuntime(rm)) {
-			policy := r.teamChannelPolicy(derivedTeam, members, leaderRef.Name, rm, role)
+			policy := r.teamChannelPolicy(derivedTeam, members, leaderRef.Name, rm, role, l1HumanIDs)
 			if err := r.Deployer.InjectChannelPolicy(ctx, service.InjectChannelPolicyRequest{
 				WorkerName:     rm.runtimeName,
 				GroupAllowFrom: policy.GroupAllowFrom,
@@ -560,7 +567,7 @@ func (r *TeamReconciler) reconcileTeam(ctx context.Context, t *v1beta1.Team, pat
 	}
 
 	// Publish the standard transport after the current Team policy is applied.
-	if err := r.deployTeamRuntimeConfigs(ctx, derivedTeam, members, externalMembers, leaderRef.Name, teamRuntimeName, leaderRuntimeName, rooms); err != nil {
+	if err := r.deployTeamRuntimeConfigs(ctx, derivedTeam, members, externalMembers, leaderRef.Name, teamRuntimeName, leaderRuntimeName, rooms, l1HumanIDs); err != nil {
 		return r.failTeam(ctx, t, patchBase, err.Error())
 	}
 
@@ -917,6 +924,7 @@ func (r *TeamReconciler) deployTeamRuntimeConfigs(
 	teamRuntimeName string,
 	leaderRuntimeName string,
 	rooms *service.TeamRoomResult,
+	l1HumanIDs []string,
 ) error {
 	roster := runtimeConfigTeamMembers(t, members, externalMembers, leaderName)
 	tracing, err := observability.ReadRuntimeSettings(ctx, r.ObservabilityReader, t.Namespace)
@@ -987,7 +995,7 @@ func (r *TeamReconciler) deployTeamRuntimeConfigs(
 			TeamMembers:       roster,
 		}
 		if backend.UsesMemberRuntimeConfig(runtime) && deployMode != v1beta1.DeployModeEdge {
-			policy := r.teamChannelPolicy(t, members, leaderName, member, role)
+			policy := r.teamChannelPolicy(t, members, leaderName, member, role, l1HumanIDs)
 			req.MatrixAllowLists = &policy
 		}
 		if role == RoleTeamLeader {
@@ -1184,7 +1192,7 @@ func (r *TeamReconciler) detachTeamMember(ctx context.Context, t *v1beta1.Team, 
 	return nil
 }
 
-func (r *TeamReconciler) teamChannelPolicy(t *v1beta1.Team, members []teamWorkerMember, leaderName string, current teamWorkerMember, role MemberRole) teamChannelAllowLists {
+func (r *TeamReconciler) teamChannelPolicy(t *v1beta1.Team, members []teamWorkerMember, leaderName string, current teamWorkerMember, role MemberRole, l1HumanIDs []string) teamChannelAllowLists {
 	resolve := func(value string) string {
 		if value == "" || strings.HasPrefix(value, "@") {
 			return value
@@ -1223,6 +1231,10 @@ func (r *TeamReconciler) teamChannelPolicy(t *v1beta1.Team, members []teamWorker
 		}
 		dmAllow = append(dmAllow, managerMatrixID, systemAdminID)
 		dmAllow = appendResolved(dmAllow, resolve, coordinatorIDs...)
+		// Every L1 human may open a private Leader DM, even without an
+		// accessibleTeams/admin/humanMembers relationship to this Team. This
+		// stays DM-only: group rooms keep their Team-scoped allowlist.
+		dmAllow = appendResolved(dmAllow, resolve, l1HumanIDs...)
 	default:
 		leaderMatrixID := resolve(leaderRuntimeName)
 		groupAllow = append(groupAllow, leaderMatrixID, systemAdminID)

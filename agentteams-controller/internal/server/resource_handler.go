@@ -1940,6 +1940,45 @@ func (h *ResourceHandler) auditModelAccessChange(ctx context.Context, name strin
 	})
 }
 
+// leaderHumanListAllowed reports whether a Team Leader may see a Human in
+// their scoped GET /api/v1/humans: deployment admins (L1), humans whose
+// accessibleTeams names the leader's Team (resource or display name), and
+// the Team's own admin/humanMembers. Roster entries match by name or Matrix
+// user id, mirroring the Team admin/member identity fields.
+func leaderHumanListAllowed(team *v1beta1.Team, human *v1beta1.Human) bool {
+	if human == nil {
+		return false
+	}
+	if human.Spec.PermissionLevel == 1 {
+		return true
+	}
+	if team == nil {
+		return false
+	}
+	teamName := team.Spec.EffectiveTeamName(team.Name)
+	for _, name := range human.Spec.AccessibleTeams {
+		if name == team.Name || name == teamName {
+			return true
+		}
+	}
+	humanID := human.Status.MatrixUserID
+	matches := func(name, matrixUserID string) bool {
+		if name != "" && name == human.Name {
+			return true
+		}
+		return matrixUserID != "" && humanID != "" && matrixUserID == humanID
+	}
+	if admin := team.Spec.Admin; admin != nil && matches(admin.Name, admin.MatrixUserID) {
+		return true
+	}
+	for _, member := range team.Spec.HumanMembers {
+		if matches(member.Name, member.MatrixUserID) {
+			return true
+		}
+	}
+	return false
+}
+
 func (h *ResourceHandler) ListHumans(w http.ResponseWriter, r *http.Request) {
 	// fields selects a slim projection of each list row (issue #1475);
 	// parsed before any cluster access (fail-closed 400). Absent (or
@@ -1956,9 +1995,30 @@ func (h *ResourceHandler) ListHumans(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Team leaders list only the humans who can open a Leader DM in their
+	// own Team: L1 humans, humans whose accessibleTeams covers the Team,
+	// and the Team's admin/humanMembers. The Human registry is otherwise
+	// admin/manager-only, so a leader must never enumerate other Teams'
+	// people. Fail closed: an unresolved or unreadable Team yields an empty
+	// list rather than the full registry.
+	caller := authpkg.CallerFromContext(r.Context())
+	leaderScoped := caller != nil && caller.Role == authpkg.RoleTeamLeader
+	var leaderTeam *v1beta1.Team
+	if leaderScoped && caller.Team != "" {
+		team := &v1beta1.Team{}
+		if err := h.client.Get(r.Context(), client.ObjectKey{Namespace: h.namespace, Name: caller.Team}, team); err == nil {
+			leaderTeam = team
+		} else if !apierrors.IsNotFound(err) {
+			log.Printf("list humans: resolve leader team %q: %v", caller.Team, err)
+		}
+	}
+
 	humans := make([]HumanResponse, 0, len(list.Items))
 	for i := range list.Items {
 		human := &list.Items[i]
+		if leaderScoped && (leaderTeam == nil || !leaderHumanListAllowed(leaderTeam, human)) {
+			continue
+		}
 		response := humanListToResponse(human)
 		response.PasswordResetAvailable = h.passwordResetEnabled && h.passwordResetter != nil && canResetHumanPassword(human)
 		humans = append(humans, response)

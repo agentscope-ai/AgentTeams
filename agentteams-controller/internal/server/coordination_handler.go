@@ -262,6 +262,31 @@ func (h *CoordinationHandler) memberTeam(ctx context.Context, worker, role, scop
 	}
 	return found, nil
 }
+
+// leaderRequesterAllowed reports whether a human who is not the Team Admin
+// may start a Leader handoff: L1 humans and humans whose accessibleTeams
+// covers this Team (plus the Team's admin/humanMembers) are admitted, using
+// the same rule as the Team Leader's scoped GET /humans. The source event is
+// still fetched with the Leader's own Matrix token and must be authored by
+// this exact requester, so model-supplied arguments cannot impersonate one.
+func (h *CoordinationHandler) leaderRequesterAllowed(ctx context.Context, team *v1beta1.Team, matrixUserID string) bool {
+	if team == nil || matrixUserID == "" {
+		return false
+	}
+	var humans v1beta1.HumanList
+	if err := h.deps.Client.List(ctx, &humans, client.InNamespace(h.deps.Namespace)); err != nil {
+		return false
+	}
+	for i := range humans.Items {
+		human := &humans.Items[i]
+		if !human.DeletionTimestamp.IsZero() || human.Status.MatrixUserID != matrixUserID {
+			continue
+		}
+		return leaderHumanListAllowed(team, human)
+	}
+	return false
+}
+
 func (h *CoordinationHandler) targetWorker(e *coordinationEvent, w *v1beta1.Worker) error {
 	if !coordinationRuntimeSupported(w.Spec.Runtime) || w.Status.MatrixUserID == "" {
 		return fmt.Errorf("coordination runtime adapter unavailable")
@@ -345,7 +370,14 @@ func (h *CoordinationHandler) resolve(ctx context.Context, e coordinationEvent, 
 			// assistant room); the authoritative source event is fetched
 			// from `room` below with the Leader token, so identity and
 			// requester still gate the handoff.
-			if err != nil || caller.Team != tm.Name || route.name != recipient.Name || route.user != user || len(e.Tasks) > 1 {
+			if err != nil || caller.Team != tm.Name || route.name != recipient.Name || len(e.Tasks) > 1 {
+				return reject()
+			}
+			// The Team Admin remains the route owner, but any L1 or
+			// team-scoped human may be the requester (same scope as the
+			// Leader's human_ids / scoped /humans); task_origin and the
+			// source-event lookup keep the actual requester authoritative.
+			if route.user != user && !h.leaderRequesterAllowed(ctx, tm, user) {
 				return reject()
 			}
 			taskRoom, err := h.isTaskRoom(ctx, recipient.Name, room)

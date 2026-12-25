@@ -82,6 +82,10 @@ type ResourceHandler struct {
 	// audit records sensitive-surface events (#1220 §8); nil disables the
 	// durable layer (tests).
 	audit *audit.Client
+
+	// externalAgents is the R3 ExternalAgent persistence/scope backend shared
+	// with the server (nil keeps the CR-backed lookup over apiReader/client).
+	externalAgents authpkg.ExternalAgentLookup
 }
 
 // NewResourceHandler creates a handler. backend may be nil, in which case
@@ -123,6 +127,15 @@ func (h *ResourceHandler) referenceReader() client.Reader {
 		return h.apiReader
 	}
 	return h.client
+}
+
+// externalAgentLookup returns the configured EA lookup (service-backed in R3)
+// or a CR-backed lookup over this handler's reference reader.
+func (h *ResourceHandler) externalAgentLookup() authpkg.ExternalAgentLookup {
+	if h.externalAgents != nil {
+		return h.externalAgents
+	}
+	return authpkg.NewCRExternalAgentLookup(h.referenceReader(), h.namespace)
 }
 
 // referenceOutOfScope reports whether a reference read through the DIRECT
@@ -1055,7 +1068,7 @@ func (h *ResourceHandler) GetTeam(w http.ResponseWriter, r *http.Request) {
 	for _, member := range team.Spec.ExternalAgentMembers {
 		explicitRoles[member.Name] = member.Role
 	}
-	teamAgents, err := externalAgentsForTeam(r.Context(), h.referenceReader(), h.namespace, team.Name)
+	teamAgents, err := externalAgentsForTeam(r.Context(), h.externalAgentLookup(), team.Name)
 	if err != nil {
 		writeK8sError(w, "get team external members", err)
 		return
@@ -1927,6 +1940,45 @@ func (h *ResourceHandler) auditModelAccessChange(ctx context.Context, name strin
 	})
 }
 
+// leaderHumanListAllowed reports whether a Team Leader may see a Human in
+// their scoped GET /api/v1/humans: deployment admins (L1), humans whose
+// accessibleTeams names the leader's Team (resource or display name), and
+// the Team's own admin/humanMembers. Roster entries match by name or Matrix
+// user id, mirroring the Team admin/member identity fields.
+func leaderHumanListAllowed(team *v1beta1.Team, human *v1beta1.Human) bool {
+	if human == nil {
+		return false
+	}
+	if human.Spec.PermissionLevel == 1 {
+		return true
+	}
+	if team == nil {
+		return false
+	}
+	teamName := team.Spec.EffectiveTeamName(team.Name)
+	for _, name := range human.Spec.AccessibleTeams {
+		if name == team.Name || name == teamName {
+			return true
+		}
+	}
+	humanID := human.Status.MatrixUserID
+	matches := func(name, matrixUserID string) bool {
+		if name != "" && name == human.Name {
+			return true
+		}
+		return matrixUserID != "" && humanID != "" && matrixUserID == humanID
+	}
+	if admin := team.Spec.Admin; admin != nil && matches(admin.Name, admin.MatrixUserID) {
+		return true
+	}
+	for _, member := range team.Spec.HumanMembers {
+		if matches(member.Name, member.MatrixUserID) {
+			return true
+		}
+	}
+	return false
+}
+
 func (h *ResourceHandler) ListHumans(w http.ResponseWriter, r *http.Request) {
 	// fields selects a slim projection of each list row (issue #1475);
 	// parsed before any cluster access (fail-closed 400). Absent (or
@@ -1943,9 +1995,30 @@ func (h *ResourceHandler) ListHumans(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Team leaders list only the humans who can open a Leader DM in their
+	// own Team: L1 humans, humans whose accessibleTeams covers the Team,
+	// and the Team's admin/humanMembers. The Human registry is otherwise
+	// admin/manager-only, so a leader must never enumerate other Teams'
+	// people. Fail closed: an unresolved or unreadable Team yields an empty
+	// list rather than the full registry.
+	caller := authpkg.CallerFromContext(r.Context())
+	leaderScoped := caller != nil && caller.Role == authpkg.RoleTeamLeader
+	var leaderTeam *v1beta1.Team
+	if leaderScoped && caller.Team != "" {
+		team := &v1beta1.Team{}
+		if err := h.client.Get(r.Context(), client.ObjectKey{Namespace: h.namespace, Name: caller.Team}, team); err == nil {
+			leaderTeam = team
+		} else if !apierrors.IsNotFound(err) {
+			log.Printf("list humans: resolve leader team %q: %v", caller.Team, err)
+		}
+	}
+
 	humans := make([]HumanResponse, 0, len(list.Items))
 	for i := range list.Items {
 		human := &list.Items[i]
+		if leaderScoped && (leaderTeam == nil || !leaderHumanListAllowed(leaderTeam, human)) {
+			continue
+		}
 		response := humanListToResponse(human)
 		response.PasswordResetAvailable = h.passwordResetEnabled && h.passwordResetter != nil && canResetHumanPassword(human)
 		humans = append(humans, response)
@@ -2738,8 +2811,8 @@ func (h *ResourceHandler) validateTeamExternalAgentMembers(ctx context.Context, 
 		default:
 			return fmt.Errorf("ExternalAgent %s has invalid role %q", ref.Name, ref.Role)
 		}
-		var agent v1beta1.ExternalAgent
-		if err := h.referenceReader().Get(ctx, client.ObjectKey{Name: ref.Name, Namespace: h.namespace}, &agent); err != nil {
+		agent, err := h.externalAgentLookup().GetExternalAgent(ctx, ref.Name)
+		if err != nil {
 			if apierrors.IsNotFound(err) {
 				return fmt.Errorf("referenced ExternalAgent %s does not exist", ref.Name)
 			}
@@ -2768,7 +2841,7 @@ func (h *ResourceHandler) validateTeamExternalAgentMembers(ctx context.Context, 
 		// The assistant's roster entry is optional metadata; it is valid only
 		// when the owner Human currently belongs to this team (with
 		// delegatedTeams applied).
-		teams, err := authpkg.ExternalAgentTeamScope(ctx, h.referenceReader(), h.namespace, &agent)
+		teams, err := h.externalAgentLookup().ExternalAgentTeamScope(ctx, agent)
 		if err != nil {
 			return fmt.Errorf("referenced ExternalAgent %s owner team scope: %w", ref.Name, err)
 		}

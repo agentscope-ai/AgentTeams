@@ -776,10 +776,19 @@ func (s *Store) ensureProjectRow(ctx context.Context, tx *sql.Tx, projectUID, pr
 	}
 	// The alias always points at the converged (live) uid — a second writer
 	// never redirects the key to its own fresh uid (the dangling-alias bug
-	// behind F-D).
+	// behind F-D). The alias is stored in the target project's owner scope:
+	// work.project_aliases is keyed by (owner_scope, owner_team_key,
+	// alias_key), so a global and a team copy of the same legacy key can
+	// coexist and resolve only inside their own namespace.
+	var aliasScope, aliasTeamKey string
+	if err := tx.QueryRowContext(ctx,
+		"SELECT owner_scope, owner_team_key FROM projects WHERE project_uid = ?", uid).
+		Scan(&aliasScope, &aliasTeamKey); err != nil {
+		return "", fmt.Errorf("task: ensure project alias %q: read scope: %w", projectKey, err)
+	}
 	if _, err := tx.ExecContext(ctx,
-		"INSERT INTO project_aliases (alias_key, project_uid, source, created_at) VALUES (?, ?, 'legacy', ?) ON DUPLICATE KEY UPDATE project_uid = VALUES(project_uid), created_at = VALUES(created_at)",
-		projectKey, uid, now); err != nil {
+		"INSERT INTO project_aliases (owner_scope, owner_team_key, alias_key, project_uid, source, created_at) VALUES (?, ?, ?, ?, 'legacy', ?) ON DUPLICATE KEY UPDATE project_uid = VALUES(project_uid), created_at = VALUES(created_at)",
+		aliasScope, aliasTeamKey, projectKey, uid, now); err != nil {
 		return "", fmt.Errorf("task: ensure project alias %q: %w", projectKey, err)
 	}
 	return uid, nil

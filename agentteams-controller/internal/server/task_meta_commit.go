@@ -389,19 +389,15 @@ func (h *ProjectHandler) validateExternalAgentAssignmentCommit(
 		writeError(w, http.StatusForbidden, "external agent may not assign or reassign tasks")
 		return false
 	}
-	reader := client.Reader(h.configReader)
-	if reader == nil {
-		reader = h.client
-	}
 	for _, target := range []string{oldTarget, newTarget} {
 		if strings.TrimSpace(target) == "" {
 			continue
 		}
-		agent, err := externalAgentByRef(r.Context(), reader, h.namespace, target)
+		agent, err := externalAgentByRef(r.Context(), h.externalAgentLookup(), target)
 		if err != nil || agent == nil {
 			continue
 		}
-		if !externalAgentAssignableBy(r.Context(), reader, h.namespace, caller, team, agent) {
+		if !externalAgentAssignableBy(r.Context(), h.externalAgentLookup(), caller, team, agent) {
 			writeError(w, http.StatusForbidden, "only the owner or a Leader of the owner's team may assign this external agent")
 			return false
 		}
@@ -777,6 +773,10 @@ func (h *ProjectHandler) putTaskMetaCreateIfAbsent(
 		switch {
 		case errors.Is(err, ErrTaskVersionConflict):
 			writeMetaConflict(w)
+		case errors.Is(err, ErrProjectRefAmbiguous):
+			writeError(w, http.StatusConflict, "create task meta: "+err.Error())
+		case errors.Is(err, ErrProjectRefUnresolved):
+			writeError(w, http.StatusBadRequest, "create task meta: "+err.Error())
 		case errors.Is(err, oss.ErrConditionalUnsupported):
 			writeError(w, http.StatusServiceUnavailable,
 				"backend cannot provide create-if-absent writes: "+oss.ErrConditionalUnsupported.Error())

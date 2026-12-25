@@ -69,6 +69,10 @@ type ProjectHandler struct {
 	taskForgeReader         TaskForgeReader
 	taskForgeClaimsAudience string
 
+	// externalAgents is the R3 ExternalAgent persistence/scope backend shared
+	// with the server (nil keeps the CR-backed lookup over client/configReader).
+	externalAgents authpkg.ExternalAgentLookup
+
 	// stopMetaWrites is the stop window : while the task module is
 	// the write authority, PutTaskMeta refuses every commit with
 	// 409/meta_writes_stopped. This line has no legacy project-meta PUT, so
@@ -268,6 +272,19 @@ func (h *ProjectHandler) SetStopMetaWrites(stop bool) { h.stopMetaWrites = stop 
 func (h *ProjectHandler) SetMetaWritePolicy(dualWriteRequired, stopMetaWrites bool) {
 	_ = dualWriteRequired
 	h.stopMetaWrites = stopMetaWrites
+}
+
+// externalAgentLookup returns the configured EA lookup (service-backed in R3)
+// or a CR-backed lookup over this handler's readers.
+func (h *ProjectHandler) externalAgentLookup() authpkg.ExternalAgentLookup {
+	if h.externalAgents != nil {
+		return h.externalAgents
+	}
+	reader := client.Reader(h.configReader)
+	if reader == nil {
+		reader = h.client
+	}
+	return authpkg.NewCRExternalAgentLookup(reader, h.namespace)
 }
 
 // NewProjectHandler creates a handler reading project state from object storage.
@@ -4633,13 +4650,14 @@ func (h *ProjectHandler) interventionNotify(ctx context.Context, meta *projectMe
 	}
 }
 
-// teamHarnessSafeProjectID generates a default project id accepted by
-// TeamHarness _safe_id ([A-Za-z0-9][A-Za-z0-9._-]*). A UUID guarantees
-// uniqueness (crypto/rand), unlike a clock-based suffix whose resolution can
-// repeat across consecutive calls. RFC3339 timestamps contain ':' and are
-// rejected upstream, so the default cannot use utcTimestamp.
+// teamHarnessSafeProjectID generates the default project id. New projects use
+// the platform-wide 26-character Crockford ULID (the same identity the service
+// mints for work.projects.project_uid), which is also accepted by TeamHarness
+// _safe_id ([A-Za-z0-9][A-Za-z0-9._-]*) and by isPlainToken. The 80 random
+// bits keep consecutive calls distinct (an RFC3339 timestamp would contain
+// ':' and be rejected upstream).
 func teamHarnessSafeProjectID() string {
-	return "proj-" + uuid.NewString()
+	return newProjectULID()
 }
 
 // contentETag returns the MD5 hex digest of data — the ETag MinIO assigns

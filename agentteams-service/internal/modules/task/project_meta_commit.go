@@ -244,7 +244,11 @@ func (h *Handler) putProjectMeta(w http.ResponseWriter, r *http.Request) {
 		writeTaskError(w, invalidRequest("task: project meta commit: body must be a non-empty JSON object"))
 		return
 	}
-	uid := r.PathValue("uid")
+	uid, rerr := h.resolveProjectRef(r.Context(), r, r.PathValue("uid"))
+	if rerr != nil {
+		writeTaskError(w, rerr)
+		return
+	}
 	if err := h.authorizeProjectAdmin(r.Context(), uid, CallerFromRequest(r)); err != nil {
 		writeTaskError(w, err)
 		return

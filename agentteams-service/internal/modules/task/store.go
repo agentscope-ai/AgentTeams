@@ -1088,7 +1088,15 @@ func (s *Store) Checkpoints(ctx context.Context, id string, limit int) ([]Checkp
 	return out, rows.Err()
 }
 
-// Artifact is one row of task_artifacts.
+// Artifact is one row of task_artifacts, the artifact-declaration registry
+// (0007 + 0041 storage refs + 0065 scope/kind/state/provenance).
+//
+// The first block keeps its historical Go field names and JSON encoding:
+// GET /tasks/{id}/artifacts has always serialized those fields as
+// ArtifactID / Name / ObjectKey / ... and the controller's completion
+// flow decodes exactly those keys. The 0065 registry fields are additive
+// snake_case fields; content_ref_json / provenance_json pass through as
+// the raw JSON stored in the column (omitted while NULL).
 type Artifact struct {
 	ArtifactID string
 	Name       string
@@ -1102,20 +1110,87 @@ type Artifact struct {
 	Version    int64
 	Sha256     string
 	CreatedAt  time.Time
+
+	// Registry extension (0065), additive and backward compatible. task_id /
+	// project_uid / content_type / source are existing columns exposed for
+	// the project aggregate (grouping by task) and provenance display.
+	TaskID       string          `json:"task_id,omitempty"`
+	ProjectUID   string          `json:"project_uid,omitempty"`
+	ContentType  string          `json:"content_type,omitempty"`
+	Source       string          `json:"source,omitempty"`
+	ScopeKind    string          `json:"scope_kind,omitempty"`
+	ScopeID      string          `json:"scope_id,omitempty"`
+	Kind         string          `json:"kind,omitempty"`
+	State        string          `json:"state,omitempty"`
+	ContentRef   json.RawMessage `json:"content_ref_json,omitempty"`
+	Provenance   json.RawMessage `json:"provenance_json,omitempty"`
+	DeclaredFlag bool            `json:"declared_flag"`
 }
 
-// Artifacts lists artifacts for a task (newest first).
+// artifactColumns is the shared read projection for the registry. The
+// leading columns keep the historical order; the 0065 fields follow.
+const artifactColumns = "artifact_id, name, object_key, COALESCE(provider, ''), COALESCE(bucket, ''), COALESCE(version_id, ''), COALESCE(etag, ''), COALESCE(snapshot_id, ''), size, version, COALESCE(sha256, ''), created_at, COALESCE(task_id, ''), COALESCE(project_uid, ''), COALESCE(content_type, ''), COALESCE(source, ''), scope_kind, COALESCE(scope_id, ''), kind, state, content_ref_json, provenance_json, COALESCE(declared_flag, 0)"
+
+// scanArtifact scans one artifactColumns row. JSON columns are read as
+// bytes because MySQL returns NULL for rows without a content ref or
+// provenance; nil stays nil (omitted from the API response).
+func scanArtifact(row interface{ Scan(dest ...any) error }) (Artifact, error) {
+	var a Artifact
+	var contentRef, provenance []byte
+	if err := row.Scan(&a.ArtifactID, &a.Name, &a.ObjectKey, &a.Provider, &a.Bucket, &a.VersionID, &a.ETag, &a.SnapshotID, &a.Size, &a.Version, &a.Sha256, &a.CreatedAt, &a.TaskID, &a.ProjectUID, &a.ContentType, &a.Source, &a.ScopeKind, &a.ScopeID, &a.Kind, &a.State, &contentRef, &provenance, &a.DeclaredFlag); err != nil {
+		return Artifact{}, err
+	}
+	if len(contentRef) > 0 {
+		a.ContentRef = json.RawMessage(append([]byte(nil), contentRef...))
+	}
+	if len(provenance) > 0 {
+		a.Provenance = json.RawMessage(append([]byte(nil), provenance...))
+	}
+	return a, nil
+}
+
+// Artifacts lists artifacts for a task (newest first). Existing task-scope
+// writers keep inserting with task_id and the 0065 defaults, so this query
+// is unchanged apart from the added registry columns.
 func (s *Store) Artifacts(ctx context.Context, id string) ([]Artifact, error) {
-	rows, err := s.DB.QueryContext(ctx, "SELECT artifact_id, name, object_key, COALESCE(provider, ''), COALESCE(bucket, ''), COALESCE(version_id, ''), COALESCE(etag, ''), COALESCE(snapshot_id, ''), size, version, COALESCE(sha256, ''), created_at FROM task_artifacts WHERE task_id = ? ORDER BY created_at DESC", id)
+	rows, err := s.DB.QueryContext(ctx, "SELECT "+artifactColumns+" FROM task_artifacts WHERE task_id = ? ORDER BY created_at DESC, artifact_id DESC", id)
 	if err != nil {
 		return nil, fmt.Errorf("task: artifacts: %w", err)
 	}
 	defer rows.Close()
 	out := make([]Artifact, 0, 8)
 	for rows.Next() {
-		var a Artifact
-		if err := rows.Scan(&a.ArtifactID, &a.Name, &a.ObjectKey, &a.Provider, &a.Bucket, &a.VersionID, &a.ETag, &a.SnapshotID, &a.Size, &a.Version, &a.Sha256, &a.CreatedAt); err != nil {
+		a, err := scanArtifact(rows)
+		if err != nil {
 			return nil, fmt.Errorf("task: artifacts scan: %w", err)
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// ArtifactsByProject lists the artifacts declared in one project (newest
+// first, limit/offset paginated, same 50/200 bounds as the task list):
+// task-scope rows carried by project_uid plus project-scope rows
+// (scope_kind='project', scope_id=project_uid). The caller resolves the
+// project ref and enforces the project read ACL before calling this.
+func (s *Store) ArtifactsByProject(ctx context.Context, projectUID string, limit, offset int) ([]Artifact, error) {
+	limit = EffectiveListLimit(limit)
+	if offset < 0 {
+		offset = 0
+	}
+	rows, err := s.DB.QueryContext(ctx,
+		"SELECT "+artifactColumns+" FROM task_artifacts WHERE project_uid = ? OR (scope_kind = 'project' AND scope_id = ?) ORDER BY created_at DESC, artifact_id DESC LIMIT ? OFFSET ?",
+		projectUID, projectUID, limit, offset)
+	if err != nil {
+		return nil, fmt.Errorf("task: project artifacts: %w", err)
+	}
+	defer rows.Close()
+	out := make([]Artifact, 0, limit)
+	for rows.Next() {
+		a, err := scanArtifact(rows)
+		if err != nil {
+			return nil, fmt.Errorf("task: project artifacts scan: %w", err)
 		}
 		out = append(out, a)
 	}

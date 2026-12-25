@@ -74,6 +74,10 @@ type App struct {
 	authMw    *authpkg.Middleware
 	authCache interface{ InvalidateCache() }
 	namespace string
+	// externalAgentStore is the shared R3 ExternalAgent persistence/scope
+	// backend (CR or service), consumed by the authenticator, the /api/v1
+	// handlers, the project-room invite syncer and the internal export.
+	externalAgentStore authpkg.ExternalAgentStore
 
 	// Executors
 	shell    *executor.Shell
@@ -583,8 +587,52 @@ func (a *App) initFieldIndexers(ctx context.Context) error {
 	return nil
 }
 
+// buildExternalAgentStore resolves AGENTTEAMS_EXTERNAL_AGENT_BACKEND:
+//
+//	""/"cr"  -> CR-backed store (default, rollback path)
+//	"service" -> service-backed store; requires ServiceURL + InternalToken and
+//	             fails startup when either is missing (never silently CR)
+//	"auto"    -> service when ServiceURL + InternalToken are both set, else CR
+func buildExternalAgentStore(cfg *config.Config, c crclient.Client, namespace string) (authpkg.ExternalAgentStore, error) {
+	mode := strings.ToLower(strings.TrimSpace(cfg.ExternalAgentBackend))
+	if mode == "" {
+		mode = "cr"
+	}
+	switch mode {
+	case "cr":
+		return authpkg.NewCRExternalAgentStore(c, namespace), nil
+	case "service":
+		if strings.TrimSpace(cfg.ServiceURL) == "" || strings.TrimSpace(cfg.InternalToken) == "" {
+			return nil, fmt.Errorf("AGENTTEAMS_EXTERNAL_AGENT_BACKEND=service requires AGENTTEAMS_SERVICE_URL and AGENTTEAMS_INTERNAL_TOKEN")
+		}
+		return authpkg.NewServiceExternalAgentStore(cfg.ServiceURL, cfg.InternalToken), nil
+	case "auto":
+		if strings.TrimSpace(cfg.ServiceURL) != "" && strings.TrimSpace(cfg.InternalToken) != "" {
+			return authpkg.NewServiceExternalAgentStore(cfg.ServiceURL, cfg.InternalToken), nil
+		}
+		return authpkg.NewCRExternalAgentStore(c, namespace), nil
+	default:
+		return nil, fmt.Errorf("unsupported AGENTTEAMS_EXTERNAL_AGENT_BACKEND %q (want cr, service or auto)", cfg.ExternalAgentBackend)
+	}
+}
+
 func (a *App) initAuth(ctx context.Context) error {
 	logger := ctrl.Log.WithName("app")
+
+	// R3 native ExternalAgent backend: one shared store for the bt-
+	// authenticator, the EA handler, the grant helpers, the invite syncer and
+	// the internal export. Validation happens even when auth is disabled so a
+	// misconfigured service mode never boots.
+	var eaClient crclient.Client
+	if a.mgr != nil {
+		eaClient = a.mgr.GetClient()
+	}
+	eaStore, eaErr := buildExternalAgentStore(a.cfg, eaClient, a.namespace)
+	if eaErr != nil {
+		return eaErr
+	}
+	a.externalAgentStore = eaStore
+	logger.Info("external agent backend configured", "backend", a.cfg.ExternalAgentBackend)
 
 	// Deny-audit sink shared by both middleware arms: controller-side
 	// authorization denials land in the controller dual-layer audit trail.
@@ -623,7 +671,7 @@ func (a *App) initAuth(ctx context.Context) error {
 		// #1681: the ExternalAgent binding token is a first-class platform
 		// API bearer. It resolves before Matrix whoami so a bt- token never
 		// triggers a homeserver round-trip.
-		externalAgentAuth := authpkg.NewExternalAgentTokenAuthenticator(a.mgr.GetClient(), a.namespace)
+		externalAgentAuth := authpkg.NewExternalAgentTokenAuthenticatorWithLookup(a.externalAgentStore)
 		composite := authpkg.NewCompositeAuthenticator(authenticator, externalAgentAuth, matrixAuth)
 		a.authCache = composite
 		enricher := authpkg.NewCREnricher(a.mgr.GetClient(), a.namespace)
@@ -1002,6 +1050,7 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		ServiceTeamWriteCutover:        a.cfg.ServiceTeamWriteCutover,
 		ServiceWorkerWriteCutover:      a.cfg.ServiceWorkerWriteCutover,
 		ServiceModelAccessTableCutover: a.cfg.ServiceModelAccessTableCutover,
+		ExternalAgentBackend:           a.externalAgentStore,
 		TaskForgeURL:                   a.cfg.TaskForgeURL,
 		TaskForgeToken:                 a.cfg.TaskForgeToken,
 		TaskForgeEnabled:               a.cfg.TaskForgeEnabled,
@@ -1035,6 +1084,20 @@ func (a *App) initHTTPServer(_ context.Context) error {
 	// The manager runs this job only on the elected controller replica.
 	if err := a.mgr.Add(manager.RunnableFunc(a.httpServer.RunTaskRoomAutoArchive)); err != nil {
 		return err
+	}
+
+	// ReMe wiring refresh for existing workers. CreateWorker / UpdateWorker
+	// only converge workers touched through the API; a worker recreated by the
+	// reconciler (raw CR patch, image rollout) or left running across a ReMe
+	// service-URL cutover keeps the endpoint baked into its durable
+	// profile-patch object. Converge every DSH worker onto the live
+	// ReMeServiceURL once at controller start (leader replica only).
+	if a.cfg.ReMeServiceURL != "" && a.cfg.InternalToken != "" && a.oss != nil {
+		replayer := server.NewReMeReplayer(a.cfg.ReMeServiceURL, a.cfg.InternalToken, a.oss, a.cfg.ReMeAutoProvision, nil)
+		refresher := server.NewReMeWiringRefresher(a.mgr.GetClient(), a.namespace, replayer, a.registry, a.cfg.KubeMode)
+		if err := a.mgr.Add(refresher); err != nil {
+			return fmt.Errorf("setup reme wiring refresher: %w", err)
+		}
 	}
 
 	// Optional controller → service observation writeback. Opt-in via
@@ -1071,6 +1134,7 @@ func (a *App) initHTTPServer(_ context.Context) error {
 	// client, and is skipped when either side is unavailable.
 	if projectionURL != "" && projectionToken != "" && a.matrix != nil {
 		inviteSync := server.NewProjectRoomInviteSyncerWithAgents(a.mgr.GetClient(), a.namespace, a.matrix, projectionURL, projectionToken)
+		inviteSync.ExternalAgents = a.externalAgentStore
 		if err := a.mgr.Add(inviteSync); err != nil {
 			return fmt.Errorf("setup project room invite sync: %w", err)
 		}

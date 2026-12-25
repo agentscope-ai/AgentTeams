@@ -458,7 +458,11 @@ func writeProjectACLDetail(w http.ResponseWriter, d *ProjectACLDetail) {
 }
 
 func (h *Handler) postProjectACL(w http.ResponseWriter, r *http.Request) {
-	uid := r.PathValue("uid")
+	uid, rerr := h.resolveProjectRef(r.Context(), r, r.PathValue("uid"))
+	if rerr != nil {
+		writeTaskError(w, rerr)
+		return
+	}
 	if h.ACL != nil {
 		if err := h.ACL.AuthorizeAdmin(r.Context(), uid, CallerFromRequest(r)); err != nil {
 			writeTaskError(w, err)
@@ -479,7 +483,11 @@ func (h *Handler) postProjectACL(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) patchProjectACL(w http.ResponseWriter, r *http.Request) {
-	uid := r.PathValue("uid")
+	uid, rerr := h.resolveProjectRef(r.Context(), r, r.PathValue("uid"))
+	if rerr != nil {
+		writeTaskError(w, rerr)
+		return
+	}
 	if h.ACL != nil {
 		if err := h.ACL.AuthorizeAdmin(r.Context(), uid, CallerFromRequest(r)); err != nil {
 			writeTaskError(w, err)
@@ -500,7 +508,11 @@ func (h *Handler) patchProjectACL(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) deleteProjectACL(w http.ResponseWriter, r *http.Request) {
-	uid := r.PathValue("uid")
+	uid, rerr := h.resolveProjectRef(r.Context(), r, r.PathValue("uid"))
+	if rerr != nil {
+		writeTaskError(w, rerr)
+		return
+	}
 	if h.ACL != nil {
 		if err := h.ACL.AuthorizeAdmin(r.Context(), uid, CallerFromRequest(r)); err != nil {
 			writeTaskError(w, err)
@@ -516,7 +528,11 @@ func (h *Handler) deleteProjectACL(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) postTransferProjectOwner(w http.ResponseWriter, r *http.Request) {
-	uid := r.PathValue("uid")
+	uid, rerr := h.resolveProjectRef(r.Context(), r, r.PathValue("uid"))
+	if rerr != nil {
+		writeTaskError(w, rerr)
+		return
+	}
 	if h.ACL != nil {
 		if err := h.ACL.AuthorizeOwner(r.Context(), uid, CallerFromRequest(r)); err != nil {
 			writeTaskError(w, err)
@@ -537,7 +553,11 @@ func (h *Handler) postTransferProjectOwner(w http.ResponseWriter, r *http.Reques
 }
 
 func (h *Handler) postLeaveProjectACL(w http.ResponseWriter, r *http.Request) {
-	uid := r.PathValue("uid")
+	uid, rerr := h.resolveProjectRef(r.Context(), r, r.PathValue("uid"))
+	if rerr != nil {
+		writeTaskError(w, rerr)
+		return
+	}
 	d, err := h.Store.LeaveProjectACL(r.Context(), uid, actorOf(r), CallerFromRequest(r), strings.TrimSpace(r.Header.Get("If-Match")))
 	if err != nil {
 		writeTaskError(w, err)

@@ -35,6 +35,28 @@ func humanWorkerGrants(ctx context.Context, reader client.Reader, namespace stri
 	return grants, nil
 }
 
+// l1HumanMatrixIDs returns the provisioned Matrix IDs of deployment admins
+// (Human permissionLevel=1). Every Team Leader may receive private DMs from
+// these humans regardless of Team membership: the Leader DM allowlist is
+// shared by the allowlist-driven harnesses, while qwenpaw enforces the same
+// L1 rule in its own request setup. Deleted and not-yet-provisioned humans
+// are skipped, matching humanWorkerGrants.
+func l1HumanMatrixIDs(ctx context.Context, reader client.Reader, namespace string) ([]string, error) {
+	var humans v1beta1.HumanList
+	if err := reader.List(ctx, &humans, client.InNamespace(namespace)); err != nil {
+		return nil, fmt.Errorf("list L1 Human DM allowlist: %w", err)
+	}
+	ids := make([]string, 0)
+	for _, human := range humans.Items {
+		if !human.DeletionTimestamp.IsZero() || human.Spec.PermissionLevel != 1 || human.Status.MatrixUserID == "" {
+			continue
+		}
+		ids = append(ids, human.Status.MatrixUserID)
+	}
+	sort.Strings(ids)
+	return uniqueTeamStrings(ids), nil
+}
+
 func withHumanWorkerGrants(spec v1beta1.WorkerSpec, matrixIDs []string) v1beta1.WorkerSpec {
 	if len(matrixIDs) == 0 {
 		return spec

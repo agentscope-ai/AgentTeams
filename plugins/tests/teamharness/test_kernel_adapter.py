@@ -48,6 +48,29 @@ def _unpinned_harness_workspace(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(key, raising=False)
 
 
+_STUB_ULID_CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+_STUB_ULID_PREFIX = "01ARZ3NDEKTSV4RRFFQ69G5F"
+
+
+def _stub_project_ulid(server: Any) -> str:
+    """Mint a deterministic 26-char Crockford ULID like the service would."""
+    server.project_ulid_seq = getattr(server, "project_ulid_seq", 0) + 1
+    seq = server.project_ulid_seq
+    suffix = _STUB_ULID_CROCKFORD[(seq // 32) % 32] + _STUB_ULID_CROCKFORD[seq % 32]
+    return _STUB_ULID_PREFIX + suffix
+
+
+def _stub_lookup_project(server: Any, ref: str) -> dict[str, Any] | None:
+    """Resolve a project by uid or by project_key, like the service."""
+    project = server.projects.get(ref)
+    if project is not None:
+        return project
+    uid = server.projects_by_key.get(ref)
+    if uid is not None:
+        return server.projects.get(uid)
+    return None
+
+
 class _Stub(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -107,7 +130,7 @@ class _Stub(BaseHTTPRequestHandler):
             return
         if self.path.startswith("/api/v1/projects/"):
             uid = self.path.rsplit("/", 1)[-1]
-            project = getattr(self.server, "projects", {}).get(uid)
+            project = _stub_lookup_project(self.server, uid)
             if project is None:
                 self._send(404, {"error": {"code": "project_not_found"}})
                 return
@@ -280,16 +303,21 @@ class _Stub(BaseHTTPRequestHandler):
             return
         if path == "/api/v1/projects":
             payload = json.loads(body or b"{}")
-            uid = payload.get("project_uid")
+            # Mirror the service: project_uid is server-minted (26-char ULID)
+            # when omitted; project_key stays the caller's readable key.
+            uid = payload.get("project_uid") or _stub_project_ulid(self.server)
+            project_key = payload.get("project_key")
             project = {
                 "project_uid": uid,
-                "project_key": payload.get("project_key"),
+                "project_key": project_key,
                 "name": payload.get("name"),
                 "owner_scope": payload.get("owner_scope"),
                 "owner_team_id": payload.get("owner_team_id", ""),
                 "status": "active",
             }
             self.server.projects[uid] = project
+            if project_key:
+                self.server.projects_by_key[project_key] = uid
             self._send(201, project)
             return
         if path == "/api/v1/loops":
@@ -397,6 +425,8 @@ def stub(monkeypatch: pytest.MonkeyPatch):
     server.last_project_action = None
     server.artifacts: dict[str, list[dict[str, Any]]] = {}
     server.projects: dict[str, dict[str, Any]] = {}
+    server.projects_by_key: dict[str, str] = {}
+    server.project_ulid_seq = 0
     server.events: list[dict[str, Any]] = []
     server.last_events_query: str = ""
     server.loops: dict[str, dict[str, Any]] = {}
@@ -899,7 +929,17 @@ def test_delegate_w2_decision_class_guard(stub: Any, monkeypatch: pytest.MonkeyP
 
 def test_projectflow_create_and_accept(stub: Any) -> None:
     created = kernel_adapter.projectflow({"action": "create_project"}, "create_project", {"projectId": "p1", "title": "P", "teamId": "team-a"})
-    assert created and created["ok"] and created["project"]["project_uid"] == "p1"
+    assert created and created["ok"]
+    # The server mints project_uid (26-char ULID); the caller's projectId is
+    # the readable project_key. The create body must not pre-mint a uid.
+    project = created["project"]
+    assert project["project_key"] == "p1"
+    assert len(project["project_uid"]) == 26
+    create_body = json.loads(next(
+        c["body"] for c in stub.calls
+        if c["method"] == "POST" and c["path"] == "/api/v1/projects"
+    ))
+    assert "project_uid" not in create_body and create_body["project_key"] == "p1"
     accepted = kernel_adapter.projectflow({"action": "accept_task_result"}, "accept_task_result", {"taskId": "t1", "submissionId": "s1", "resultStatus": "SUCCESS"})
     assert accepted and accepted["ok"] and accepted["accepted"] is True
 
@@ -928,6 +968,77 @@ def _projectflow(
     if arguments:
         args.update(arguments)
     return kernel_adapter.projectflow(args, action, payload)
+
+
+def _install_recording_roomflow(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Record roomflow calls: create returns a room, set_room_project succeeds."""
+    from mcp.common import refs
+
+    calls: list[dict[str, Any]] = []
+
+    def fake_roomflow(args: dict[str, Any]) -> dict[str, Any]:
+        calls.append(args)
+        if args.get("action") == "set_room_project":
+            return {"ok": True, "tool": "roomflow", "action": "set_room_project", "updated": True}
+        return {"ok": True, "tool": "roomflow", "action": "create_task_room", "roomId": "!fake:matrix.local"}
+
+    monkeypatch.setattr(refs, "_current", None, raising=False)
+    monkeypatch.setitem(refs._defined, "_roomflow", fake_roomflow)
+    return calls
+
+
+def test_task_view_keeps_project_uid_and_key_distinct(stub: Any) -> None:
+    uid = _STUB_ULID_PREFIX + "01"
+    stub.task_by_id["t1"] = {
+        "id": "t1", "project_uid": uid, "project_key": "proj-key-1",
+        "title": "task", "status": "submitted", "version": 1,
+    }
+    out = _taskflow("ack_task", {"taskId": "t1"}, role="worker")
+    assert out is not None and out["ok"] is True
+    view = out["task"]
+    assert view["project_uid"] == uid
+    assert view["project_key"] == "proj-key-1"
+    # The legacy field stays uid-addressed; it never flips back to the key.
+    assert view["project_id"] == uid
+
+
+def test_projectflow_start_writes_room_meta_project_uid(stub: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    room_calls = _install_recording_roomflow(monkeypatch)
+    out = _projectflow("start_project", {
+        "projectId": "p9",
+        "title": "P9",
+        "spec": "build the thing",
+        "dispatchMode": "automatic",
+        "tasks": [{"taskId": "n1", "title": "A", "assignedTo": "@w1:matrix.local", "spec": "do A"}],
+    })
+    assert out is not None and out["ok"] is True
+    project = _stub_lookup_project(stub, "p9")
+    assert project is not None
+    uid = project["project_uid"]
+    assert len(uid) == 26 and uid != "p9"
+    # The room is created first with the caller key (the row/uid do not exist
+    # yet), then rewritten to projectId=uid + projectKey=key once minted.
+    create = next(c for c in room_calls if c.get("action") == "create_task_room")
+    assert create["payload"]["projectId"] == "p9"
+    sync = next(c for c in room_calls if c.get("action") == "set_room_project")
+    assert sync["payload"] == {"roomId": "!fake:matrix.local", "projectUid": uid, "projectKey": "p9"}
+
+
+def test_projectflow_create_quick_writes_room_meta_project_uid(stub: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    room_calls = _install_recording_roomflow(monkeypatch)
+    out = _projectflow("create_quick_project", {
+        "projectId": "p10",
+        "taskId": "p10-01",
+        "assignedTo": "@w1:matrix.local",
+        "roomId": "!src:matrix.local",
+        "spec": "quick job",
+    })
+    assert out is not None and out["ok"] is True
+    project = _stub_lookup_project(stub, "p10")
+    assert project is not None
+    uid = project["project_uid"]
+    sync = next(c for c in room_calls if c.get("action") == "set_room_project")
+    assert sync["payload"] == {"roomId": "!fake:matrix.local", "projectUid": uid, "projectKey": "p10"}
 
 
 def _task_row(task_id: str, status: str, assignee: str = "") -> dict[str, Any]:
@@ -1489,6 +1600,13 @@ def test_projectflow_start_creates_project_and_dispatches(stub: Any, monkeypatch
     def _body(c: dict[str, Any]) -> dict[str, Any]:
         return json.loads(c["body"]) if isinstance(c["body"], (bytes, str)) else c["body"]
 
+    # start_project no longer mints a project id client-side: the server mints
+    # project_uid and the caller's projectId becomes project_key.
+    create_body = _body(next(
+        c for c in stub.calls if c["method"] == "POST" and c["path"] == "/api/v1/projects"
+    ))
+    assert "project_uid" not in create_body
+    assert create_body["project_key"] == "p9"
     n4_body = next(_body(c) for c in stub.calls if c["method"] == "POST" and c["path"] == KERNEL_TASKS and _body(c).get("id") == "n4")
     assert n4_body["parent_task_id"] == "n3"
     assert n4_body["description"].startswith("# Original request")
@@ -1597,7 +1715,14 @@ def test_projectflow_create_quick_project(stub: Any, monkeypatch: pytest.MonkeyP
     assert out is not None and out["ok"] is True
     assert out["task"]["status"] == "assigned"
     assert out["task"]["room_id"] == "!src:matrix.local"
-    assert stub.projects["p9"]["status"] == "active"
+    quick_project = _stub_lookup_project(stub, "p9")
+    assert quick_project is not None and quick_project["status"] == "active"
+    assert quick_project["project_key"] == "p9"
+    quick_body = json.loads(next(
+        c["body"] for c in stub.calls
+        if c["method"] == "POST" and c["path"] == "/api/v1/projects"
+    ))
+    assert "project_uid" not in quick_body and quick_body["project_key"] == "p9"
     _assert_create_idempotency(_create_calls(stub))
     assert "/api/v1/tasks/p9-01/assign" in [c["path"] for c in stub.calls if c["method"] == "POST"]
     out = _projectflow("create_quick_project", payload)

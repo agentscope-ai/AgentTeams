@@ -65,18 +65,29 @@ func newHarness(t *testing.T) *harness {
 	}
 	t.Cleanup(func() { res.Close(); ops.Close() })
 
-	// ops tables are schema-qualified: the res pool's default database is
-	// res, so an unqualified name would look for res.outbox.
-	for _, stmt := range []string{
+	reset := []string{
 		"DELETE FROM workers",
 		"DELETE FROM ops.outbox",
 		"DELETE FROM ops.audit_events",
 		"DELETE FROM ops.idempotency_keys",
-	} {
+	}
+	// ops tables are schema-qualified: the res pool's default database is
+	// res, so an unqualified name would look for res.outbox.
+	for _, stmt := range reset {
 		if _, err := res.ExecContext(ctx, stmt); err != nil {
 			t.Fatalf("truncate %q: %v", stmt, err)
 		}
 	}
+	// Leave the shared integration database clean for tests that run after
+	// this one and compare the whole resource inventory (e.g. the migration
+	// verify gate). Cleanup runs before the deferred close registered above.
+	t.Cleanup(func() {
+		for _, stmt := range reset {
+			if _, err := res.ExecContext(context.Background(), stmt); err != nil {
+				t.Logf("cleanup %q: %v", stmt, err)
+			}
+		}
+	})
 	return &harness{res: res, ops: ops, store: resources.NewSQLStore(res), idem: idem.NewSQLStore(res)}
 }
 

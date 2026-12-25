@@ -226,6 +226,7 @@ func TestGetProjectEvents_UnknownProject404(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta(projectRowQueryKey)).
 		WithArgs("zz-miss").
 		WillReturnRows(sqlmock.NewRows(projectRowCols))
+	expectProjectAliasMiss(mock, "zz-miss")
 
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, systemEventsRequest("zz-miss", ""))

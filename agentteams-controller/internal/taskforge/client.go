@@ -87,6 +87,9 @@ func (c *Client) DoWithHeaders(ctx context.Context, cl Claims, method, path stri
 	if cl.OwnerHuman != "" {
 		req.Header.Set("X-Atf-Owner-Human", cl.OwnerHuman)
 	}
+	if cl.ExternalAgentRole != "" {
+		req.Header.Set("X-Atf-External-Agent-Role", cl.ExternalAgentRole)
+	}
 	if cl.Human {
 		req.Header.Set("X-Atf-Human", "1")
 	}
@@ -276,6 +279,33 @@ func (c *Client) readJSON(ctx context.Context, cl Claims, path string, query url
 		return nil, &StatusError{StatusCode: resp.StatusCode, Path: path, Body: strings.TrimSpace(string(raw))}
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, metaReadLimit))
+}
+
+// ResolveProjectRef resolves a project reference to the service's canonical
+// project_uid. The service accepts a project_uid, a legacy project key, or a
+// work.project_aliases alias on this read, so the controller never has to
+// guess which namespace a protocol document's project_id belongs to. An
+// unknown reference returns ErrNotFound (or ErrACLHidden when the service
+// hides it) — callers must fail closed, never write the raw ref as a uid.
+func (c *Client) ResolveProjectRef(ctx context.Context, cl Claims, ref string) (string, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return "", fmt.Errorf("taskforge: resolve project ref requires a project uid, key or alias")
+	}
+	body, err := c.readJSON(ctx, cl, "/internal/v1/projects/"+url.PathEscape(ref), nil)
+	if err != nil {
+		return "", err
+	}
+	var p struct {
+		ProjectUID string `json:"project_uid"`
+	}
+	if jerr := json.Unmarshal(body, &p); jerr != nil {
+		return "", fmt.Errorf("taskforge: resolve project ref %q: decode: %w", ref, jerr)
+	}
+	if strings.TrimSpace(p.ProjectUID) == "" {
+		return "", fmt.Errorf("taskforge: resolve project ref %q: service returned no project_uid", ref)
+	}
+	return p.ProjectUID, nil
 }
 
 // GetProjectMeta reads the service project row (detail cutover). The

@@ -1,6 +1,7 @@
 """Shared ordinary-message recovery controls; no native model execution."""
 import copy
 import hashlib
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -333,3 +334,39 @@ def test_recovery_failure_reports_only_actionable_message_errors(runtime):
             assert recovery.request.call_count == 1
     recovery.request.side_effect = RecoveryUnavailable("offline")
     matrix.message_recovery_failed("event-key")
+
+
+def test_message_artifact_and_native_return_redact_secret_tool_output(tmp_path):
+    from types import SimpleNamespace
+    from native_tool_returns import load
+    source, uploads, writes = entry(), [], []
+    def request(method, path, body=None, *args):
+        if body and body.get('action') == 'checkpoint':
+            writes.append(body['checkpoint'])
+            source['execution']['checkpoint'] = body['checkpoint']
+            pending = body['checkpoint']['operation']['state'] == 'started'
+            source['execution']['state'] = 'needs_verification' if pending else 'active'
+            source['recovery'] = 'verify' if pending else 'resume'
+        return copy.deepcopy(source)
+    matrix = WorkerMatrix('hermes', recovery=Mock(process='current-process', request=Mock(side_effect=request)))
+    operation = matrix.message_begin_tools(identity(), [{'id': 'call', 'name': 'native', 'arguments': {}}])
+    secret = '0123456789abcdef' * 3
+    results = [{'id': 'call', 'content': [{'type': 'text', 'text':
+        'AGENTTEAMS_FS_SECRET_KEY=' + secret + '\nAGENTTEAMS_WORKER_NAME=deepworker'}]}]
+    def upload(source, data):
+        uploads.append(data)
+        return {'key': 'agents/worker/receipt', 'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data)}
+    with patch.dict(os.environ, AGENTTEAMS_STORAGE_PREFIX='storage',
+                    TEAMHARNESS_RUNTIME_CONFIG=str(tmp_path / 'runtime.yaml')), \
+            patch.object(matrix, '_message_artifact', side_effect=upload), \
+            patch('native_tool_returns.subprocess.run', side_effect=lambda *a, **kw: SimpleNamespace(stdout=uploads[0])):
+        matrix.message_finish_tools(identity(), operation, results)
+        repeated = matrix.message_finish_tools(identity(), operation, results)
+        stored = load(identity(), operation)['results']
+    assert repeated['idempotent_hit'] is True
+    assert len(uploads) == 1 and len(writes) == 2
+    assert secret.encode() not in uploads[0]
+    payload = json.loads(uploads[0])
+    text = payload['results'][0]['content'][0]['text']
+    assert '<redacted>' in text and 'AGENTTEAMS_WORKER_NAME=deepworker' in text
+    assert secret not in json.dumps(stored)

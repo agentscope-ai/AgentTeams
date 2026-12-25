@@ -939,6 +939,7 @@ func (d *DockerBackend) Status(ctx context.Context, name string) (*WorkerResult,
 		ID     string `json:"Id"`
 		Image  string `json:"Image"`
 		Config struct {
+			Image  string            `json:"Image"`
 			Labels map[string]string `json:"Labels"`
 			Env    []string          `json:"Env"`
 		} `json:"Config"`
@@ -978,6 +979,14 @@ func (d *DockerBackend) Status(ctx context.Context, name string) (*WorkerResult,
 			teamName = value
 		}
 	}
+	// Docker inspect's top-level Image is the image ID (sha256:...), not a
+	// human-readable name; the name lives in Config.Image. Derive the
+	// runtime from Config.Image, falling back to the top-level field only
+	// when Config.Image is empty (e.g. hand-built inspect fixtures).
+	actualImage := inspectResp.Config.Image
+	if actualImage == "" {
+		actualImage = inspectResp.Image
+	}
 	return &WorkerResult{
 		Name:                name,
 		Backend:             "docker",
@@ -987,7 +996,7 @@ func (d *DockerBackend) Status(ctx context.Context, name string) (*WorkerResult,
 		Message:             message,
 		ContainerID:         inspectResp.ID,
 		InstanceID:          instanceID,
-		Runtime:             inspectResp.Config.Labels[v1beta1.LabelRuntime],
+		Runtime:             runtimeFromActualStart(inspectResp.Config.Labels[v1beta1.LabelRuntime], actualImage, d.config),
 		AgentRole:           agentRole,
 		TeamName:            teamName,
 		HandoffLabel:        inspectResp.Config.Labels[RuntimeHandoffLabel],
@@ -995,6 +1004,69 @@ func (d *DockerBackend) Status(ctx context.Context, name string) (*WorkerResult,
 		dockerProcessExited: inspectResp.State.PID != nil && *inspectResp.State.PID == 0 && inspectResp.State.Running != nil && !*inspectResp.State.Running,
 		RawStatus:           inspectResp.State.Status,
 	}, nil
+}
+
+// runtimeFromActualStart reports the runtime of a running container. The
+// agentteams.io/runtime label is authoritative when present. Containers
+// created outside DockerBackend.Create (e.g. a deploy-time image swap)
+// may lack it; the image actually running is still start evidence, so
+// derive the runtime from it instead of returning "". Callers such as
+// TaskRecoveryHandler.runningWorkerInstance reject an empty runtime,
+// which otherwise 503s every recovery poll for that worker. The desired
+// Worker spec is never consulted here: only evidence from the actual
+// container start (label, then image) may prove the runtime.
+func runtimeFromActualStart(labeled, image string, config DockerConfig) string {
+	if labeled != "" {
+		return labeled
+	}
+	if image == "" {
+		return ""
+	}
+	for runtime, configured := range map[string]string{
+		RuntimeOpenClaw:        config.WorkerImage,
+		RuntimeCopaw:           config.CopawWorkerImage,
+		RuntimeHermes:          config.HermesWorkerImage,
+		RuntimeOpenHuman:       config.OpenHumanWorkerImage,
+		RuntimeQwenPaw:         config.QwenPawWorkerImage,
+		RuntimeDeepSeekHarness: config.DeepSeekHarnessWorkerImage,
+		RuntimeCodex:           config.CodexWorkerImage,
+		RuntimeOpenCode:        config.OpenCodeWorkerImage,
+		RuntimeClaudeCode:      config.ClaudeCodeWorkerImage,
+		RuntimePI:              config.PIWorkerImage,
+	} {
+		if configured != "" && configured == image {
+			return runtime
+		}
+	}
+	base := image
+	if i := strings.LastIndex(base, "/"); i >= 0 {
+		base = base[i+1:]
+	}
+	if i := strings.IndexAny(base, ":@"); i >= 0 {
+		base = base[:i]
+	}
+	switch {
+	case strings.Contains(base, "deepseek"):
+		return RuntimeDeepSeekHarness
+	case strings.Contains(base, "qwenpaw"):
+		return RuntimeQwenPaw
+	case strings.Contains(base, "harness-pi") || strings.HasSuffix(base, "-pi"):
+		return RuntimePI
+	case strings.Contains(base, "hermes"):
+		return RuntimeHermes
+	case strings.Contains(base, "openhuman"):
+		return RuntimeOpenHuman
+	case strings.Contains(base, "claudecode"):
+		return RuntimeClaudeCode
+	case strings.Contains(base, "opencode"):
+		return RuntimeOpenCode
+	case strings.Contains(base, "codex"):
+		return RuntimeCodex
+	case strings.Contains(base, "copaw"):
+		return RuntimeCopaw
+	default:
+		return ""
+	}
 }
 
 // --- internal helpers ---

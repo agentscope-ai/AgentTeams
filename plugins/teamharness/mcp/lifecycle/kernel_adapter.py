@@ -416,6 +416,13 @@ def _task_view(task: dict[str, Any], room_id: str = "") -> dict[str, Any]:
     """Shape a kernel task into the TeamHarness task-meta vocabulary."""
     view: dict[str, Any] = {
         "task_id": task.get("id") or task.get("task_id") or "",
+        # project_uid is the canonical service identity (26-char ULID);
+        # project_key (when present) is the readable owner-scoped key. The
+        # legacy project_id field stays populated for existing consumers, but
+        # new code should address the project by project_uid (or by
+        # project_key for shared/projects/<key> paths).
+        "project_uid": task.get("project_uid") or task.get("project_id") or "",
+        "project_key": task.get("project_key") or "",
         "project_id": task.get("project_uid") or task.get("project_id") or "",
         "parent_task_id": task.get("parent_task_id") or "",
         "status": task.get("status") or "",
@@ -1253,8 +1260,11 @@ def _project_create(arguments: dict[str, Any], payload: dict[str, Any]) -> dict[
         return _error("projectflow", "create_project", "projectId is required")
     team_id = str(payload.get("teamId") or payload.get("team_id") or "").strip()
     client = _client()
+    # The server mints the canonical project_uid (26-char ULID); the caller's
+    # projectId stays the human-readable project_key so shared/projects/<key>
+    # paths keep working. Sending project_uid here would mint an id client-side
+    # (and could exceed the CHAR(26) project_uid column).
     body: dict[str, Any] = {
-        "project_uid": project_id,
         "project_key": project_id,
         "name": str(payload.get("title") or payload.get("name") or project_id),
         "owner_scope": "team" if team_id else "global",
@@ -1275,6 +1285,14 @@ def _project_create(arguments: dict[str, Any], payload: dict[str, Any]) -> dict[
     if payload.get("projectType") or payload.get("project_type"):
         body["project_type"] = str(payload.get("projectType") or payload.get("project_type")).strip()
     project = client.post("/api/v1/projects", body)
+    sync_error = _sync_room_project_identity(
+        arguments,
+        str(payload.get("roomId") or payload.get("room_id") or ""),
+        payload,
+        project,
+    )
+    if sync_error is not None:
+        return {**sync_error, "tool": "projectflow", "action": "create_project", "project": project, "remote": True}
     return {"ok": True, "tool": "projectflow", "action": "create_project", "project": project, "synced": True, "remote": True}
 
 
@@ -1828,8 +1846,11 @@ def _kernel_project_primary_room(client: Any, project_id: str) -> str:
 
 def _kernel_create_project_row(client: Any, project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     team_id = str(payload.get("teamId") or payload.get("team_id") or "").strip()
+    # Let the server mint project_uid (26-char ULID). The caller's projectId is
+    # sent as project_key, which the service resolves on every project-scoped
+    # read/write (GetProjectByRef, task create, loops, lifecycle actions) while
+    # shared/projects/<project_key> stays the readable path.
     body: dict[str, Any] = {
-        "project_uid": project_id,
         "project_key": project_id,
         "name": str(payload.get("title") or payload.get("name") or project_id),
         "owner_scope": "team" if team_id else "global",
@@ -1845,6 +1866,53 @@ def _kernel_create_project_row(client: Any, project_id: str, payload: dict[str, 
     if source_room_id:
         body["source_room_id"] = source_room_id
     return client.post("/api/v1/projects", body)
+
+
+def _sync_room_project_identity(
+    arguments: dict[str, Any],
+    room_id: str,
+    payload: dict[str, Any],
+    project: Any,
+) -> dict[str, Any] | None:
+    """Make a project room's room.meta point at the canonical project_uid.
+
+    The project room is created before the project row exists (the room id is
+    part of the create request), so create_task_room can only write the
+    caller's readable key. Once the service has minted the 26-char ULID, the
+    room.meta must match the row: projectId=project_uid and projectKey=the
+    readable key. Returns an error envelope on failure; None on success or
+    when there is no project room / no minted uid (standalone rooms and
+    caller-owned rooms are never rewritten).
+    """
+    room_id = str(room_id or "").strip()
+    project = project if isinstance(project, dict) else {}
+    project_uid = str(project.get("project_uid") or "").strip()
+    if not room_id.startswith("!") or not project_uid:
+        return None
+    project_key = str(
+        project.get("project_key")
+        or payload.get("projectId")
+        or payload.get("project_id")
+        or ""
+    ).strip()
+    from mcp.common import refs
+
+    try:
+        result = refs.resolve("_roomflow")({
+            **arguments,
+            "action": "set_room_project",
+            "payload": {
+                "roomId": room_id,
+                "projectUid": project_uid,
+                "projectKey": project_key,
+            },
+        })
+    except Exception as exc:  # noqa: BLE001 - surfaced as a retryable failure
+        return {"ok": False, "error": f"room meta sync failed: {exc}", "retryable": True}
+    if not isinstance(result, dict) or not result.get("ok"):
+        error = result.get("error") if isinstance(result, dict) else "room meta sync failed"
+        return {"ok": False, "error": f"project created but room meta sync failed: {error}", "retryable": True}
+    return None
 
 
 def _projectflow_list_events(payload: dict[str, Any]) -> dict[str, Any] | None:
@@ -1960,6 +2028,9 @@ def _projectflow_start(arguments: dict[str, Any], payload: dict[str, Any], room:
 
     if not reused:
         existing = _kernel_create_project_row(client, project_id, {**payload, "roomId": room})
+    sync_error = _sync_room_project_identity(arguments, room, payload, existing)
+    if sync_error is not None:
+        return {**sync_error, "tool": "projectflow", "action": "start_project", "roomId": room, "project": existing, "remote": True}
     if not room:
         # Standalone project: no project room is required; reuse the caller's
         # room as the execution/session room, never as a project_rooms binding.
@@ -2184,6 +2255,14 @@ def _projectflow_create_quick(arguments: dict[str, Any], payload: dict[str, Any]
             return {**room_result, "action": "create_quick_project"}
         project_room = room_result["roomId"]
         project = _kernel_create_project_row(client, project_id, {**payload, "roomId": project_room})
+    else:
+        # A retried quick start may find a project whose room meta still
+        # carries the old projectId=key; resolve the primary room so the
+        # identity sync below can migrate it (no write when already correct).
+        project_room = _kernel_project_primary_room(client, project_id)
+    sync_error = _sync_room_project_identity(arguments, project_room, payload, project)
+    if sync_error is not None:
+        return {**sync_error, "tool": "projectflow", "action": "create_quick_project", "roomId": project_room, "project": project, "remote": True}
     try:
         row = client.get(f"/api/v1/tasks/{task_id}")
     except TaskForgeError as exc:

@@ -148,18 +148,21 @@ func (r *ModelAccessTableRecord) Response() ModelAccessTableResponse {
 }
 
 func (s *SQLStore) ListModelAccessTables(ctx context.Context) ([]*ModelAccessTableRecord, error) {
-	rows, err := s.DB.QueryContext(ctx, "SELECT table_json FROM model_access_tables WHERE deleted_at IS NULL ORDER BY name ASC")
+	rows, err := s.DB.QueryContext(ctx, "SELECT table_uid, name, table_json FROM model_access_tables WHERE deleted_at IS NULL ORDER BY name ASC")
 	if err != nil {
 		return nil, fmt.Errorf("resources: list model access tables: %w", err)
 	}
 	defer rows.Close()
 	var out []*ModelAccessTableRecord
 	for rows.Next() {
+		var uid, name string
 		var raw []byte
-		if err := rows.Scan(&raw); err != nil {
+		if err := rows.Scan(&uid, &name, &raw); err != nil {
 			return nil, err
 		}
 		if rec := modelAccessTableFromDocument(raw); rec != nil {
+			rec.TableUID = uid
+			rec.Name = name
 			out = append(out, rec)
 		}
 	}

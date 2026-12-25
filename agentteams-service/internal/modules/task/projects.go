@@ -101,6 +101,11 @@ const projectColumns = "project_uid, project_key, owner_scope, COALESCE(owner_te
 // database length error as a 500.
 const projectUIDMaxLength = 26
 
+// validProjectUID reports whether uid has the shape of a project reference
+// the service can address (1-26 bytes, i.e. it fits the CHAR(26) columns).
+// It intentionally still accepts legacy ids: old project rows keep their
+// non-ULID uids and the read paths must keep resolving them. New UID
+// issuance is governed by IsProjectULID, not by this helper.
 func validProjectUID(uid string) bool {
 	return uid != "" && len(uid) <= projectUIDMaxLength
 }
@@ -116,11 +121,8 @@ func projectRoomKind(kind string) string {
 }
 
 func (s *Store) CreateProject(ctx context.Context, p *Project, a Actor) (*Project, error) {
-	if p == nil || strings.TrimSpace(p.UID) == "" || strings.TrimSpace(p.Key) == "" || strings.TrimSpace(p.Name) == "" {
-		return nil, invalidRequest("task: project create: uid, key and name are required")
-	}
-	if !validProjectUID(p.UID) {
-		return nil, invalidRequest("task: project create: project_uid must be 1-26 characters")
+	if p == nil || strings.TrimSpace(p.Key) == "" || strings.TrimSpace(p.Name) == "" {
+		return nil, invalidRequest("task: project create: key and name are required")
 	}
 	if p.OwnerScope == "" {
 		p.OwnerScope = "team"
@@ -139,6 +141,37 @@ func (s *Store) CreateProject(ctx context.Context, p *Project, a Actor) (*Projec
 	}
 	if p.Standalone {
 		p.OwnerScope, p.OwnerTeamID = "global", ""
+	}
+	// New projects always get a 26-character Crockford ULID: the server mints
+	// it when the caller omits project_uid, and an explicit uid is accepted
+	// only when it already is a ULID. The two transition allowances are the
+	// env gate (legacy controller/importer window) and a uid that already
+	// resolves through work.project_aliases in the target scope.
+	if strings.TrimSpace(p.UID) == "" {
+		p.UID = NewID()
+	}
+	if !IsProjectULID(p.UID) {
+		// Legacy ids are still bounded by CHAR(26): a 41-char legacy controller
+		// id must move to project_key, not into project_uid.
+		if len(p.UID) > projectUIDMaxLength {
+			return nil, invalidRequest("task: project create: project_uid must be 1-26 characters")
+		}
+		if !allowLegacyProjectUID() {
+			aliasTeam := ""
+			if p.OwnerScope != "global" {
+				aliasTeam = strings.TrimSpace(p.OwnerTeamID)
+				if resolved := s.resolveTeamUIDFromRes(ctx, aliasTeam); resolved != "" {
+					aliasTeam = resolved
+				}
+			}
+			known, kerr := s.projectAliasExists(ctx, p.UID, p.OwnerScope, aliasTeam)
+			if kerr != nil {
+				return nil, fmt.Errorf("task: project create: project_uid check: %w", kerr)
+			}
+			if !known {
+				return nil, invalidRequest("task: project create: project_uid must be a 26-character Crockford ULID (set AGENTTEAMS_ALLOW_LEGACY_PROJECT_UID=true only for a legacy controller/importer transition)")
+			}
+		}
 	}
 	if p.Metadata == nil {
 		p.Metadata = map[string]any{}
@@ -453,12 +486,18 @@ func scanProjectRowWithRoom(p *Project, raw, metaRaw []byte, cbType, cbID sql.Nu
 	unmarshalMetadata(metaRaw, &p.Metadata)
 }
 
-// GetProjectByRef resolves a project reference that may be either the
-// project UID or the project key (L1: the rooms endpoint — and the
-// detail endpoint — accept both addressing forms). The UID lookup wins;
-// only on a miss is the key addressed, so a UID-addressed request behaves
-// exactly like GetProject. An unknown ref returns ErrProjectNotFound.
-func (s *Store) GetProjectByRef(ctx context.Context, ref string) (*Project, error) {
+// GetProjectByRef resolves a project reference that may be the project UID,
+// the project key, or a work.project_aliases alias (L1: the rooms endpoint —
+// and the detail endpoint — accept all addressing forms). The UID lookup
+// wins; only on a miss are the owner-scoped key and alias namespaces
+// addressed, so a UID-addressed request behaves exactly like GetProject.
+//
+// Key and alias lookups are scoped: projects.project_key is unique only per
+// (owner_scope, owner_team_key), so the key pass and the alias pass are
+// restricted to the caller/target scope. A ref matching several rows in that
+// scope returns ErrProjectAmbiguous (typed 409) instead of silently picking
+// the first row. An unknown ref returns ErrProjectNotFound.
+func (s *Store) GetProjectByRef(ctx context.Context, ref string, scope ProjectRefScope) (*Project, error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
 		return nil, ErrProjectNotFound
@@ -475,11 +514,67 @@ func (s *Store) GetProjectByRef(ctx context.Context, ref string) (*Project, erro
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("task: get project by ref %q: %w", ref, err)
 	}
-	if err := scan(s.DB.QueryRowContext(ctx, "SELECT "+projectColumnsRoom+" FROM projects WHERE project_key = ?", ref)); err != nil {
+	f := s.resolveProjectScopeFilter(ctx, scope)
+	pred, args := f.predicate()
+	keyQuery := "SELECT " + projectColumnsRoom + " FROM projects WHERE project_key = ?"
+	keyArgs := []any{ref}
+	if pred != "" {
+		keyQuery += " AND " + pred
+		keyArgs = append(keyArgs, args...)
+	}
+	keyQuery += " LIMIT 2"
+	rows, err := s.DB.QueryContext(ctx, keyQuery, keyArgs...)
+	if err != nil {
+		return nil, fmt.Errorf("task: get project by ref %q: %w", ref, err)
+	}
+	matches := make([]*Project, 0, 2)
+	for rows.Next() {
+		var mp Project
+		var mraw, mmetaRaw []byte
+		var mcbType, mcbID sql.NullString
+		if err := rows.Scan(&mp.UID, &mp.Key, &mp.OwnerScope, &mp.OwnerTeamID, &mp.Name, &mp.Status, &mcbType, &mcbID, &mraw, &mp.Version, &mp.CreatedAt, &mp.UpdatedAt, &mmetaRaw, &mp.OriginRoomID); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("task: get project by ref %q: %w", ref, err)
+		}
+		scanProjectRowWithRoom(&mp, mraw, mmetaRaw, mcbType, mcbID)
+		matches = append(matches, &mp)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, fmt.Errorf("task: get project by ref %q: %w", ref, err)
+	}
+	rows.Close()
+	if len(matches) > 1 {
+		return nil, projectAmbiguousError(ref, len(matches))
+	}
+	if len(matches) == 1 {
+		return matches[0], nil
+	}
+	// Legacy alias: work.project_aliases maps an old project id/key to the
+	// canonical uid (written by the legacy corpus importer, and by any future
+	// re-key). It is consulted only after the uid and key passes so every
+	// pre-existing ref keeps its exact resolution order. The alias rows are
+	// scoped like the key rows; the target project must belong to the same
+	// namespace (a stale/manual alias row must not address another scope).
+	aliasUIDs, aerr := s.projectRefUIDs(ctx, "project_aliases", "alias_key", ref, f)
+	if aerr != nil {
+		return nil, fmt.Errorf("task: get project by ref %q (alias lookup): %w", ref, aerr)
+	}
+	aliasUIDs = dedupeProjectUIDs(aliasUIDs)
+	if len(aliasUIDs) > 1 {
+		return nil, projectAmbiguousError(ref, len(aliasUIDs))
+	}
+	if len(aliasUIDs) == 0 {
+		return nil, ErrProjectNotFound
+	}
+	if err := scan(s.DB.QueryRowContext(ctx, "SELECT "+projectColumnsRoom+" FROM projects WHERE project_uid = ?", aliasUIDs[0])); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrProjectNotFound
 		}
-		return nil, fmt.Errorf("task: get project by ref %q: %w", ref, err)
+		return nil, fmt.Errorf("task: get project by ref %q (alias %q): %w", ref, aliasUIDs[0], err)
+	}
+	if !f.allows(p.OwnerScope, p.OwnerTeamID) {
+		return nil, ErrProjectNotFound
 	}
 	scanProjectRowWithRoom(&p, raw, metaRaw, cbType, cbID)
 	return &p, nil

@@ -59,6 +59,8 @@ COPY --from=element-web /app /opt/element-web
 COPY --from=agentteams-controller /usr/local/bin/agentteams-controller /usr/local/bin/agentteams-controller
 RUN ln -s agentteams-controller /usr/local/bin/agentteams-local-admin-password
 COPY --from=agentteams-controller /usr/local/bin/agt /usr/local/bin/agt
+COPY --from=agentteams-controller /usr/local/bin/agentteams-kine-backup /usr/local/bin/agentteams-kine-backup
+COPY --from=agentteams-controller /usr/local/bin/agentteams-kine-restore /usr/local/bin/agentteams-kine-restore
 COPY --from=agentteams-controller /usr/local/bin/kube-apiserver /usr/local/bin/kube-apiserver
 COPY --from=agentteams-controller /opt/agentteams/config/crd/ /opt/agentteams/config/crd/
 COPY --from=agentteams-controller /opt/agentteams/config/apparmor/ /opt/agentteams/config/apparmor/

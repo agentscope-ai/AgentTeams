@@ -38,6 +38,7 @@ Regenerate with: go run ./cmd/gen-operations -module task
 | `project.acl.remove` | DELETE | `/api/v1/projects/{id}/acl/{principal_type}/{principal_uid}` | delete/project | yes | Remove one human or team grant from the project ACL (owner/admin) |
 | `project.acl.transfer_owner` | POST | `/api/v1/projects/{id}/acl/transfer-owner` | update/project | yes | Transfer project ownership to an existing direct member (owner only) |
 | `project.acl.update` | PUT | `/api/v1/projects/{id}/acl` | update/project | yes | Replace project ACL members/teams (admin) |
+| `project.artifacts` | GET | `/api/v1/projects/{id}/artifacts` | get/project | no | List the project's artifact declarations (project-scope + task-scope, newest first; uid or key addressed) |
 | `project.bindRoom` | PUT | `/api/v1/projects/{id}/rooms` | update/project | yes | Bind one Matrix room to a project (res.project_rooms; room_id strict - an already-bound room or a second primary room answers 409) |
 | `project.cancel` | POST | `/api/v1/projects/{id}/cancel` | update/project | yes | Cancel a project |
 | `project.complete` | POST | `/api/v1/projects/{id}/complete` | update/project | yes | Complete a project |
@@ -215,6 +216,11 @@ Regenerate with: go run ./cmd/gen-operations -module task
 
 - `members` (body) — principal_uid + role (owner/admin/reviewer/member/viewer)
 - `teams` (body) — team_uid + access_mode rw/ro + workspace_scope
+
+### project.artifacts
+
+- `limit` (query) — Page size (1..200, default 50)
+- `offset` (query) — Page offset (default 0)
 
 ### project.bindRoom
 

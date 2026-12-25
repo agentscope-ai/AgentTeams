@@ -196,8 +196,12 @@ type Config struct {
 	// DefaultModel mirrors the controller's defaultWorkerModel (applied
 	// when the create request omits model). Empty = no service-side default.
 	DefaultModel string
-	// ReadThrough refreshes teams/humans from the controller on GET/list
-	// (the controller is authoritative; projections can lag reconcile).
+	// ReadThrough is a dormant transition escape hatch: reads are served from
+	// the service DB (the business read authority under R2/R3), and this is
+	// false by default. Setting it true only asks the GET/list paths to
+	// refresh teams/humans from the controller first; it has no effect unless
+	// cmd/agentteams-service explicitly wires the refresh hooks (it currently
+	// does not, to avoid a controller loop after the read cutover).
 	ReadThrough bool
 	// OutboxInterval is the outbox dispatcher poll period.
 	OutboxInterval time.Duration
@@ -297,7 +301,7 @@ func Load(args []string) (*Config, error) {
 		ListenAddr:               DefaultListenAddr,
 		LogLevel:                 DefaultLogLevel,
 		ShutdownTimeout:          DefaultShutdownTimeout,
-		ReadThrough:              true,
+		ReadThrough:              false,
 		PowerContextEnabled:      true,
 		PowerContextProxyEnabled: true,
 		PowerContextDir:          DefaultPowerContextDir,
@@ -338,7 +342,7 @@ func Load(args []string) (*Config, error) {
 	fs.StringVar(&cfg.InternalToken, "internal-token", cfg.InternalToken, "service<->controller shared secret, required when enabled (env "+EnvInternalToken+")")
 	fs.StringVar(&cfg.DefaultWorkerRuntime, "default-worker-runtime", cfg.DefaultWorkerRuntime, "runtime applied when a create request omits it (env "+EnvDefaultWorkerRuntime+")")
 	fs.StringVar(&cfg.DefaultModel, "default-model", cfg.DefaultModel, "model applied when a create request omits it (env "+EnvDefaultModel+")")
-	fs.BoolVar(&cfg.ReadThrough, "read-through", cfg.ReadThrough, "refresh teams/humans from controller on reads (env "+EnvReadThrough+")")
+	fs.BoolVar(&cfg.ReadThrough, "read-through", cfg.ReadThrough, "dormant transition escape hatch: refresh teams/humans from controller on reads; reads are DB-only by default (env "+EnvReadThrough+")")
 	fs.DurationVar(&cfg.OutboxInterval, "outbox-interval", cfg.OutboxInterval, "outbox dispatcher poll period (env "+EnvOutboxInterval+")")
 	fs.BoolVar(&cfg.SchedulerEnabled, "scheduler-enabled", cfg.SchedulerEnabled, "start the task scheduler/scanner (env "+EnvSchedulerEnabled+")")
 	fs.DurationVar(&cfg.SchedulerInterval, "scheduler-interval", cfg.SchedulerInterval, "scheduler tick period (env "+EnvSchedulerInterval+")")

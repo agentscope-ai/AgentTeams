@@ -456,3 +456,30 @@ func TestGatewayRejectsInvalidMemoryAnchor(t *testing.T) {
 		t.Fatalf("status=%d %s", rec.Code, rec.Body.String())
 	}
 }
+
+// TestGatewayForwardsProjectArtifactsPaging pins the R3 artifact registry
+// read face through the gateway: /api/v1/projects/{id}/artifacts forwards to
+// the service project aggregate, and both limit and offset reach it.
+func TestGatewayForwardsProjectArtifactsPaging(t *testing.T) {
+	g, upstream := newTestGateway(t, true)
+	defer upstream.Close()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/p1/artifacts?limit=2&offset=2&evil=1", nil)
+	req = req.WithContext(WithClaims(req.Context(), Claims{ActorType: ActorHuman, ActorID: "h1", IssuedAt: time.Now().Unix()}))
+	rec := httptest.NewRecorder()
+	g.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d %s", rec.Code, rec.Body.String())
+	}
+	var out map[string]string
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	if out["path"] != "/internal/v1/projects/p1/artifacts" {
+		t.Fatalf("upstream path = %q", out["path"])
+	}
+	uq, err := url.ParseQuery(out["query"])
+	if err != nil {
+		t.Fatalf("upstream query %q: %v", out["query"], err)
+	}
+	if uq.Get("limit") != "2" || uq.Get("offset") != "2" || uq.Get("evil") != "" {
+		t.Fatalf("upstream query = %q, want limit=2&offset=2 only", out["query"])
+	}
+}

@@ -240,9 +240,14 @@ func (h *ProjectHandler) CreateTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		var failure *coordinationAdmissionError
-		if errors.As(err, &failure) {
+		switch {
+		case errors.Is(err, ErrProjectRefAmbiguous):
+			writeError(w, http.StatusConflict, "project id is ambiguous: "+err.Error())
+		case errors.Is(err, ErrProjectRefUnresolved):
+			writeError(w, http.StatusBadRequest, "project id does not resolve to a project: "+err.Error())
+		case errors.As(err, &failure):
 			writeError(w, failure.Status, failure.Message)
-		} else {
+		default:
 			writeError(w, 503, "task handoff unavailable")
 		}
 		return

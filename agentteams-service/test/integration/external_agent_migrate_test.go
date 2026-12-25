@@ -99,8 +99,9 @@ func TestExternalAgentMigrateImportVerify(t *testing.T) {
 	store := resources.NewSQLStore(res)
 
 	// Idempotent reruns: remove only this test's six EA rows and its two
-	// team/two human fixtures (never other tests' data).
-	for _, stmt := range []string{
+	// team/two human fixtures (never other tests' data). The same reset runs
+	// at the end so later tests do not inherit this fixture.
+	reset := []string{
 		`DELETE FROM external_agents WHERE name IN ('android-dev','e2e-worker-1217','e2e-secretary-qp002','e2e-secretary-qp002b','e2e-secretary-qp003','e2e-secretary-1217')`,
 		`DELETE FROM human_teams WHERE human_uid IN (SELECT human_uid FROM humans WHERE username IN ('admin','l2-tester'))`,
 		`DELETE FROM human_workers WHERE human_uid IN (SELECT human_uid FROM humans WHERE username IN ('admin','l2-tester'))`,
@@ -108,11 +109,19 @@ func TestExternalAgentMigrateImportVerify(t *testing.T) {
 		`DELETE FROM team_projections WHERE team_uid IN (SELECT team_uid FROM teams WHERE team_slug IN ('mobiledev','deepteam'))`,
 		`DELETE FROM team_deletions WHERE team_uid IN (SELECT team_uid FROM teams WHERE team_slug IN ('mobiledev','deepteam'))`,
 		`DELETE FROM teams WHERE team_slug IN ('mobiledev','deepteam')`,
-	} {
+	}
+	for _, stmt := range reset {
 		if _, err := res.ExecContext(ctx, stmt); err != nil {
 			t.Fatalf("reset fixture: %v", err)
 		}
 	}
+	t.Cleanup(func() {
+		for _, stmt := range reset {
+			if _, err := res.ExecContext(context.Background(), stmt); err != nil {
+				t.Logf("cleanup fixture %q: %v", stmt, err)
+			}
+		}
+	})
 
 	// DDL: role is NOT NULL with no default (role is explicit, no implicit
 	// worker/assistant default). delegated_teams_json is its own column.

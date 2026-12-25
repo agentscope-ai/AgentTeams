@@ -586,7 +586,7 @@ func TestDeployTeamRuntimeConfigsHermesPublishesTaskToolScope(t *testing.T) {
 		},
 		runtimeName: "hermes-worker",
 	}}
-	err := r.deployTeamRuntimeConfigs(context.Background(), &v1beta1.Team{}, members, nil, "leader", "team-a", "leader", &service.TeamRoomResult{TeamRoomID: "!team:matrix.local"})
+	err := r.deployTeamRuntimeConfigs(context.Background(), &v1beta1.Team{}, members, nil, "leader", "team-a", "leader", &service.TeamRoomResult{TeamRoomID: "!team:matrix.local"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -625,7 +625,7 @@ func TestDeployTeamRuntimeConfigsDeepSeekHarnessUsesProjectedContract(t *testing
 	err := r.deployTeamRuntimeConfigs(context.Background(), team, members, nil, "dsh-lead", "team-a", "dsh-lead", &service.TeamRoomResult{
 		TeamRoomID:     "!team:matrix.local",
 		LeaderDMRoomID: "!leader-dm:matrix.local",
-	})
+	}, []string{"@l1:matrix.local"})
 	if err != nil {
 		t.Fatalf("deployTeamRuntimeConfigs: %v", err)
 	}
@@ -640,6 +640,13 @@ func TestDeployTeamRuntimeConfigsDeepSeekHarnessUsesProjectedContract(t *testing
 		!stringSliceContains(req.Spec.ChannelPolicy.GroupAllowExtra, "team-bot") ||
 		!stringSliceContains(req.Spec.ChannelPolicy.DmAllowExtra, "admin") {
 		t.Fatalf("DeepSeek Harness merged channel policy=%+v", req.Spec.ChannelPolicy)
+	}
+	if req.MatrixAllowLists == nil ||
+		!stringSliceContains(req.MatrixAllowLists.DMAllowFrom, "@l1:matrix.local") {
+		t.Fatalf("DeepSeek Harness leader DM allowlist=%+v, want all L1 humans", req.MatrixAllowLists)
+	}
+	if stringSliceContains(req.MatrixAllowLists.GroupAllowFrom, "@l1:matrix.local") {
+		t.Fatalf("DeepSeek Harness leader group allowlist=%+v, L1 rule must stay DM-only", req.MatrixAllowLists)
 	}
 }
 
@@ -917,6 +924,46 @@ func TestReconcileTeamTeamReferences_RoleAwareChannelPolicy(t *testing.T) {
 			InitialPassword: "pw",
 		},
 	}
+	// L1 with no accessibleTeams/admin/humanMembers relationship: every L1
+	// human may still open a private Leader DM.
+	l1Human := &v1beta1.Human{
+		ObjectMeta: metav1.ObjectMeta{Name: "root", Namespace: "default"},
+		Spec: v1beta1.HumanSpec{
+			DisplayName:     "Root",
+			PermissionLevel: 1,
+		},
+		Status: v1beta1.HumanStatus{
+			Phase:        "Active",
+			MatrixUserID: "@root:matrix.local",
+		},
+	}
+	// L2 scoped only to another Team must not be added to this Team's Leader DM.
+	otherHuman := &v1beta1.Human{
+		ObjectMeta: metav1.ObjectMeta{Name: "bob", Namespace: "default"},
+		Spec: v1beta1.HumanSpec{
+			DisplayName:     "Bob",
+			PermissionLevel: 2,
+			AccessibleTeams: []string{"other-team"},
+		},
+		Status: v1beta1.HumanStatus{
+			Phase:        "Active",
+			MatrixUserID: "@bob:matrix.local",
+		},
+	}
+	// carol is Team-scoped via accessibleTeams only: appendAccessibleTeamHumans
+	// promotes her to a coordinator, so the existing allowlist admission stays.
+	accessibleHuman := &v1beta1.Human{
+		ObjectMeta: metav1.ObjectMeta{Name: "carol", Namespace: "default"},
+		Spec: v1beta1.HumanSpec{
+			DisplayName:     "Carol",
+			PermissionLevel: 2,
+			AccessibleTeams: []string{"team-a"},
+		},
+		Status: v1beta1.HumanStatus{
+			Phase:        "Active",
+			MatrixUserID: "@carol:matrix.local",
+		},
+	}
 	team := &v1beta1.Team{
 		ObjectMeta: metav1.ObjectMeta{Name: "team-a", Namespace: "default"},
 		Spec: v1beta1.TeamSpec{
@@ -941,8 +988,8 @@ func TestReconcileTeamTeamReferences_RoleAwareChannelPolicy(t *testing.T) {
 	}
 	c := fake.NewClientBuilder().
 		WithScheme(scheme).
-		WithObjects(team.DeepCopy(), leaderWorker.DeepCopy(), worker1.DeepCopy(), worker2.DeepCopy(), admin.DeepCopy()).
-		WithStatusSubresource(&v1beta1.Team{}).
+		WithObjects(team.DeepCopy(), leaderWorker.DeepCopy(), worker1.DeepCopy(), worker2.DeepCopy(), admin.DeepCopy(), l1Human.DeepCopy(), otherHuman.DeepCopy(), accessibleHuman.DeepCopy()).
+		WithStatusSubresource(&v1beta1.Team{}, &v1beta1.Human{}).
 		Build()
 
 	deployer := mocks.NewMockDeployer()
@@ -1048,6 +1095,19 @@ func TestReconcileTeamTeamReferences_RoleAwareChannelPolicy(t *testing.T) {
 	if !stringSliceContains(leaderPolicy.GroupAllowFrom, "@external-bot:matrix.local") {
 		t.Errorf("leader groupAllowFrom=%v, want team-level external bot", leaderPolicy.GroupAllowFrom)
 	}
+	if !stringSliceContains(leaderPolicy.DMAllowFrom, "@root:matrix.local") {
+		t.Errorf("leader dmAllowFrom=%v, want all L1 humans even without team access", leaderPolicy.DMAllowFrom)
+	}
+	if stringSliceContains(leaderPolicy.GroupAllowFrom, "@root:matrix.local") {
+		t.Errorf("leader groupAllowFrom=%v, L1-only human must not enter the group allowlist", leaderPolicy.GroupAllowFrom)
+	}
+	if stringSliceContains(leaderPolicy.DMAllowFrom, "@bob:matrix.local") {
+		t.Errorf("leader dmAllowFrom=%v, L2 other-team human must not be added", leaderPolicy.DMAllowFrom)
+	}
+	if !stringSliceContains(leaderPolicy.GroupAllowFrom, "@carol:matrix.local") ||
+		!stringSliceContains(leaderPolicy.DMAllowFrom, "@carol:matrix.local") {
+		t.Errorf("leader policy=%+v, accessibleTeams human must stay in group and dm allow", leaderPolicy)
+	}
 
 	devPolicy := policies["dev"]
 	if !stringSliceContains(devPolicy.GroupAllowFrom, "@lead:matrix.local") {
@@ -1061,6 +1121,14 @@ func TestReconcileTeamTeamReferences_RoleAwareChannelPolicy(t *testing.T) {
 	}
 	if !stringSliceContains(devPolicy.GroupAllowFrom, "@external-bot:matrix.local") {
 		t.Errorf("dev groupAllowFrom=%v, want team-level external bot", devPolicy.GroupAllowFrom)
+	}
+	if stringSliceContains(devPolicy.DMAllowFrom, "@root:matrix.local") ||
+		stringSliceContains(devPolicy.GroupAllowFrom, "@root:matrix.local") {
+		t.Errorf("dev policy=%+v, the all-L1 Leader DM rule must not apply to workers", devPolicy)
+	}
+	if !stringSliceContains(devPolicy.GroupAllowFrom, "@carol:matrix.local") ||
+		!stringSliceContains(devPolicy.DMAllowFrom, "@carol:matrix.local") {
+		t.Errorf("dev policy=%+v, accessibleTeams coordinator admission must stay", devPolicy)
 	}
 
 	qaPolicy := policies["qa"]

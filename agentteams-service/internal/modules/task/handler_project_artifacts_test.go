@@ -276,3 +276,52 @@ func TestGetProjectArtifacts_RejectsBadPaging(t *testing.T) {
 		})
 	}
 }
+
+// TestGetProjectArtifacts_ResolvesKeyWithinCallerScope pins the scope passed
+// to GetProjectByRef: a key-addressed artifacts read must resolve the project
+// key inside the caller's accessible team namespace (same scope as rooms and
+// events), not in the unrestricted global namespace.
+func TestGetProjectArtifacts_ResolvesKeyWithinCallerScope(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	h := &Handler{Store: NewStore(db)}
+	mux := http.NewServeMux()
+	h.RegisterAt(mux, "/internal/v1")
+
+	const key = "svc-art-key"
+	const uid = scopeULIDTeamA
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT " + projectColumnsRoom + " FROM projects WHERE project_uid = ?")).
+		WithArgs(key).WillReturnRows(sqlmock.NewRows(projectRowCols))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT "+projectColumnsRoom+" FROM projects WHERE project_key = ? AND "+teamScopePredicate+" LIMIT 2")).
+		WithArgs(key, "team-a").
+		WillReturnRows(sqlmock.NewRows(projectRowCols).AddRow(projectRowValues(t, uid, key, "team", "team-a")...))
+	mock.ExpectQuery(regexp.QuoteMeta(projectArtifactsQuery)).
+		WithArgs(uid, uid, 2, 0).
+		WillReturnRows(artifactMockRows(artifactRowSpec{id: "art-key", name: "report.md", taskID: "task-1", projectUID: uid}))
+
+	req := httptest.NewRequest(http.MethodGet, "/internal/v1/projects/"+key+"/artifacts?limit=2", nil)
+	req.Header.Set("X-Atf-Actor-Type", "human")
+	req.Header.Set("X-Atf-Actor", "human-1")
+	req.Header.Set("X-Atf-Team", "team-a")
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d, want 200; body=%s", w.Code, w.Body.String())
+	}
+	var page struct {
+		ProjectID string           `json:"project_id"`
+		Artifacts []map[string]any `json:"artifacts"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil {
+		t.Fatalf("unmarshal: %v; body=%s", err, w.Body.String())
+	}
+	if page.ProjectID != uid || len(page.Artifacts) != 1 || page.Artifacts[0]["ArtifactID"] != "art-key" {
+		t.Fatalf("page = %s, want project %s + art-key", w.Body.String(), uid)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet expectations: %v", err)
+	}
+}

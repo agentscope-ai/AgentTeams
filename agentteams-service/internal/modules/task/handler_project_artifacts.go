@@ -33,7 +33,7 @@ func (h *Handler) getProjectArtifacts(w http.ResponseWriter, r *http.Request) {
 		writeTaskError(w, invalidRequest("task: artifacts requires a project uid or key"))
 		return
 	}
-	p, err := h.Store.GetProjectByRef(r.Context(), ref)
+	p, err := h.Store.GetProjectByRef(r.Context(), ref, CallerProjectRefScope(CallerFromRequest(r)))
 	if err != nil {
 		writeTaskError(w, err)
 		return

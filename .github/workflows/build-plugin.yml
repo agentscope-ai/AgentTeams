@@ -58,10 +58,30 @@ jobs:
       - name: Validate plugin manifest
         run: ruby plugins/scripts/validate-plugin.rb "${{ steps.resolve.outputs.manifest }}"
 
+      - name: Resolve native Harness
+        id: native
+        run: |
+          set -euo pipefail
+          HARNESS=$(python3 - "${{ steps.resolve.outputs.manifest }}" <<'PY'
+          import sys, yaml
+          with open(sys.argv[1], encoding="utf-8") as fh:
+              package = (yaml.safe_load(fh) or {}).get("package") or {}
+          native = package.get("native") if isinstance(package, dict) else None
+          print((native or {}).get("harness", "") if isinstance(native, dict) else "")
+          PY
+          )
+          echo "harness=${HARNESS}" >> "$GITHUB_OUTPUT"
+
       - name: Package plugin
         env:
           OUT_DIR: dist
-        run: ruby plugins/scripts/package-plugin.rb "${{ steps.resolve.outputs.manifest }}"
+        run: |
+          set -euo pipefail
+          args=()
+          if [ -n "${{ steps.native.outputs.harness }}" ]; then
+            args+=(--native --harness "${{ steps.native.outputs.harness }}")
+          fi
+          ruby plugins/scripts/package-plugin.rb "${args[@]}" "${{ steps.resolve.outputs.manifest }}"
 
       - name: Upload plugin artifact
         uses: actions/upload-artifact@v4

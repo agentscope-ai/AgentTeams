@@ -26,7 +26,7 @@ on:
       - 'deepseek-harness'
       - 'deepseek-harness/**'
       - 'plugins/teamharness/**'
-      - 'plugins/workerflow/adapters/qwenpaw/**'
+      - 'plugins/workerflow/plugin.yaml'
       - 'Makefile'
       - 'hack/versions.env'
       - 'hack/ci-*.py'

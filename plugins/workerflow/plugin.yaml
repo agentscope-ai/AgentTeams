@@ -24,14 +24,13 @@ mcp:
         - mcp/server.py
       tools:
         - worker_agentflow
-adapters:
-  - id: qwenpaw
-    path: adapters/qwenpaw
+adapters: []
 package:
   include:
     - plugin.yaml
     - prompts/
     - skills/
     - mcp/
-    - adapters/
     - scripts/
+  native:
+    harness: qwenpaw

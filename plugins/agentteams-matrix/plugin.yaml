@@ -18,3 +18,5 @@ package:
     - adapters
     - scripts
     - DEDUPE.md
+  native:
+    harness: qwenpaw

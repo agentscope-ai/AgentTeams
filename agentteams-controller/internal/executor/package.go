@@ -764,11 +764,8 @@ func (p *PackageResolver) resolveFile(u *url.URL) (string, error) {
 }
 
 func (p *PackageResolver) resolveHTTP(ctx context.Context, uri string) (string, error) {
-	filename := filepath.Base(uri)
-	if !strings.HasSuffix(filename, ".zip") {
-		filename += ".zip"
-	}
-	destPath := filepath.Join(p.ImportDir, filename)
+	// Hash the full URI, different packages can have the same file name.
+	destPath := filepath.Join(p.ImportDir, fmt.Sprintf("%x.zip", sha256.Sum256([]byte(uri))))
 
 	if _, err := os.Stat(destPath); err == nil {
 		return destPath, nil

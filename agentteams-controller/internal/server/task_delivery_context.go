@@ -1,6 +1,7 @@
 package server
 
 import (
+	"sync"
 	"encoding/json"
 	"net/http"
 	"path"
@@ -10,6 +11,7 @@ import (
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 )
 
 type taskDeliveredArtifact struct {
@@ -67,15 +69,39 @@ func (h *CoordinationHandler) ListTaskDeliveries(w http.ResponseWriter, r *http.
 			writeError(w, 503, "task delivery records unavailable")
 			return
 		}
-		for _, entry := range entries {
+		// Fetch this page's records with bounded concurrency (same bound
+		// as the outbox drain); filtering stays sequential and in entry
+		// order so error handling is unchanged.
+		type fetched struct {
+			data []byte
+			err  error
+		}
+		pending := make([]fetched, len(entries))
+		sem := make(chan struct{}, 12)
+		var wg sync.WaitGroup
+		for i, entry := range entries {
 			if strings.Contains(entry.Name, "/") || !strings.HasSuffix(entry.Name, ".json") {
 				continue
 			}
-			data, err := h.deps.OSS.GetObject(r.Context(), path.Join(coordinationDone, entry.Name))
-			if err != nil {
+			wg.Add(1)
+			sem <- struct{}{}
+			go func(i int, entry oss.ObjectInfo) {
+				defer wg.Done()
+				defer func() { <-sem }()
+				data, err := h.deps.OSS.GetObject(r.Context(), path.Join(coordinationDone, entry.Name))
+				pending[i] = fetched{data, err}
+			}(i, entry)
+		}
+		wg.Wait()
+		for i, entry := range entries {
+			if strings.Contains(entry.Name, "/") || !strings.HasSuffix(entry.Name, ".json") {
+				continue
+			}
+			if pending[i].err != nil {
 				writeError(w, 503, "task delivery record unavailable")
 				return
 			}
+			data := pending[i].data
 			var d coordinationDelivery
 			if json.Unmarshal(data, &d) != nil {
 				writeError(w, 503, "invalid task delivery record")

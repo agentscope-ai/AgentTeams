@@ -97,6 +97,23 @@ func TestComposerContextScope(t *testing.T) {
 	}
 }
 
+func TestComposerConversation(t *testing.T) {
+	for _, c := range []*voiceContext{nil, {Language: "zh", Task: "会议纪要"}} {
+		input := voiceInput{Mode: "composer", Context: c, Text: "你晚上想吃什么"}
+		input.Conversation = "assistant"
+		if p := input.composerInstructions(); !strings.Contains(p, assistantConversation) || strings.Contains(p, taskConversation) {
+			t.Fatal("assistant conversation inherited task filtering")
+		}
+		input.Conversation = "task"
+		if p := input.composerInstructions(); !strings.Contains(p, taskConversation) || strings.Contains(p, assistantConversation) {
+			t.Fatal("task room inherited assistant behavior")
+		}
+	}
+	if voiceDraft("把输入框的边框改成圆角") || !voiceDraft("在输入框里写上明天再说") || !voiceDraft("把内容放到助手输入框") {
+		t.Fatal("draft handling must distinguish the destination from the subject")
+	}
+}
+
 func TestVoiceComposerHTTP(t *testing.T) {
 	var calls atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

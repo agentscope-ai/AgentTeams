@@ -240,6 +240,7 @@ func managerVoiceModel(reader client.Reader, namespace string) func(context.Cont
 }
 
 type voiceInput struct {
+	Conversation   string        `json:"conversation,omitempty"`
 	Context        *voiceContext `json:"context,omitempty"`
 	Mode           string        `json:"mode,omitempty"`
 	Running        bool          `json:"running,omitempty"`
@@ -292,6 +293,12 @@ func newVoiceNavigationHandler(gatewayURL, defaultModel, override string, gatewa
 			return
 		}
 		input.Context = input.composerContext()
+		if input.Mode != "composer" {
+			input.Conversation = ""
+		} else if input.Conversation != "" && input.Conversation != "task" && input.Conversation != "assistant" {
+			httputil.WriteError(w, 400, "invalid conversation")
+			return
+		}
 		model := configured
 		if model == "" && len(current) > 0 {
 			model = current[0](r.Context())
@@ -355,12 +362,11 @@ func voiceCompletion(parent context.Context, client *http.Client, gatewayURL str
 	prompt := voiceNavigationPrompt
 	switch input.Mode {
 	case "continuous":
-		prompt += continuousPrompt
+		prompt += continuousPrompt + " In assistant chat, casual conversation, greetings, personal questions and topic changes are valid messages. Do not require a work request. Distinguish speech addressed to someone else from speech addressed to the assistant."
 	case "composer":
-		prompt = composerPrompt
+		prompt = input.composerInstructions()
 		configureComposerInference(body, model)
 		if input.Context != nil {
-			prompt = chineseComposerPrompt
 			body[budget] = 512
 		}
 	}

@@ -64,8 +64,12 @@ verification. Do not select this runtime on Kubernetes or sandbox backends.
 
 ## Per-member preferences
 
-In Dashboard, select Google Antigravity when creating or editing a Manager,
-Worker or team Leader. Leave either preference at **跟随账号** to follow the
+In Dashboard, choose **Google Antigravity · 账号订阅** under **模型连接**
+when creating a Worker. Select **订阅模型** and **思考强度** for that member.
+Use the same controls in Manager settings, or choose **改模型** on a team
+Leader or Worker row. Switching an existing Worker to the subscription
+applies the preferences to the target when the runtime handoff succeeds.
+Leave either preference at **跟随账号** to follow the
 account. Before sign-in the form offers presets. After sign-in the edit
 form can query that member's available models. Changes apply on the next
 turn after configuration synchronization. Unsupported choices stop the
@@ -73,6 +77,8 @@ turn and you can reset them without signing in again.
 
 You can also ask your Manager in a private conversation to create or
 update a member, for example “把 reviewer 的思考强度改为低，模型保持不变”.
+To choose interactively, ask “帮我给 reviewer 选订阅模型和思考强度”.
+Choose a model first, then select a supported thinking level if available.
 For the CLI, use the Worker name for a Leader and replace `worker` with
 `manager` for a Manager.
 

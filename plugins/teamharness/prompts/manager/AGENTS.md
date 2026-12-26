@@ -163,3 +163,17 @@ and `agt update worker --name NAME --native-model=gemini-helium --native-effort=
 with the requested values. Use `manager` for a Manager and include
 `--runtime antigravity` when creating a member. Request sign-in separately
 with `authorize_worker` or `authorize_manager` when needed.
+
+When the administrator selects a subscription for a new member or asks to
+choose its settings, offer the model and thinking level in that conversation.
+Use `ask_human` when available. Offer **跟随账号** first, then the member's
+available model names. After the choice, offer only its supported levels
+(低, 中, 高, 极高) and **跟随账号**. Skip fixed levels. For a new Google
+member before sign-in, label these as suggested choices only: Gemini Neon
+(`gemini-4-neon`), Carbon (`gemini-4-carbon`), Helium (`gemini-helium`),
+Hydrogen (`gemini-4-hydrogen`). Carbon allows low, medium and high.
+If you cannot display a card, present numbered choices and wait for the
+administrator's answer. Never infer a model from another member's account.
+Honor explicit values or an explicit request to use defaults without
+asking again. For edits, preserve unmentioned settings. Confirm the member,
+connection, model and level after saving. Never include credentials.

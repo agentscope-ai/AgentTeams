@@ -377,3 +377,46 @@ func (b *operatorHandoffBackend) StopRuntimeInstance(context.Context, string, st
 func (b *operatorHandoffBackend) RemoveStoppedRuntime(context.Context, string, string) (bool, error) {
 	panic("operator request must not directly remove containers")
 }
+
+func TestAccountHandoffPreservesTargetPreferences(t *testing.T) {
+	store := ossfake.NewMemory()
+	worker := &v1beta1.Worker{ObjectMeta: metav1.ObjectMeta{Name: "member", Namespace: "test-ns"}, Spec: v1beta1.WorkerSpec{WorkerName: "member", Runtime: "hermes", Model: "old"}}
+	k8s := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithObjects(worker).Build()
+	b := &operatorHandoffBackend{MockWorkerBackend: mocks.NewMockWorkerBackend()}
+	b.StatusFn = func(context.Context, string) (*backend.WorkerResult, error) {
+		return &backend.WorkerResult{Status: backend.StatusRunning, Runtime: "hermes", InstanceID: "current"}, nil
+	}
+	mw := authpkg.NewMiddleware(&roleAuthenticator{identity: &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "operator"}}, nil, authpkg.NewAuthorizer(), k8s, "test-ns")
+	deps := ServerDeps{Client: k8s, Namespace: "test-ns", OSS: store, Backend: backend.NewRegistry([]backend.WorkerBackend{b}), AuthMw: mw}
+	deps.HandoffMatrix.CheckPlaintextRooms = func(context.Context, string) error { return nil }
+	h := NewHTTPServer(":0", deps)
+	t.Cleanup(h.coordinationCancel)
+	start := service.WorkerStart{InstanceID: "mock/current", Runtime: "hermes", ProcessID: "registered-process"}
+	if _, _, err := (&service.WorkerMatrixStore{Storage: store}).Start(t.Context(), "member", start, ""); err != nil {
+		t.Fatal(err)
+	}
+	post := func(body string, want int) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/workers/member/runtime-handoff", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer fixture")
+		req.Header.Set("If-None-Match", "*")
+		w := httptest.NewRecorder()
+		h.Mux.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Fatalf("status %d, want %d: %s", w.Code, want, w.Body)
+		}
+	}
+	const body = `{"request_id":"switch","target_runtime":"antigravity","nativeModel":"gemini-helium","nativeEffort":"low"}`
+	post(strings.Replace(body, "antigravity", "codex", 1), 400)
+	post(strings.Replace(body, "low", "unknown", 1), 400)
+	post(body, 200)
+	post(body, 200)
+	post(strings.Replace(body, "low", "high", 1), 409)
+	state, _, err := (service.WorkerRuntimeStore{Storage: store}).Load(t.Context(), "member")
+	if err != nil || state.Handoff == nil || state.Handoff.NativeModel != "gemini-helium" || state.Handoff.NativeEffort != "low" {
+		t.Fatalf("unexpected stored selection: %+v %v", state, err)
+	}
+	if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(worker), worker); err != nil || worker.Spec.NativeModel != "" || worker.Spec.Model != "old" {
+		t.Fatal("changed source before stopping", err)
+	}
+}

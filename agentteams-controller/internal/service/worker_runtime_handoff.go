@@ -37,7 +37,15 @@ type WorkerRuntimeStatus struct {
 	TargetFailure string `json:"target_failure,omitempty"`
 }
 
+// HandoffSelection belongs to the target instance. Keep overrides off the
+// source Worker until the existing conditional handoff commits its new spec.
+type HandoffSelection struct {
+	NativeModel  string `json:"nativeModel,omitempty"`
+	NativeEffort string `json:"nativeEffort,omitempty"`
+}
+
 type WorkerHandoff struct {
+	HandoffSelection
 	ID                   string          `json:"id"`
 	Phase                string          `json:"phase"`
 	Source               WorkerStart     `json:"source"`
@@ -217,6 +225,10 @@ func validHandoffTarget(runtime string) bool {
 // Preflight records a planned switch before either instance is modified. An
 // exact retry after a lost response returns the current phase of that operation.
 func (s WorkerRuntimeStore) Preflight(ctx context.Context, name, id, target, image string, source WorkerStart, expected string) (*WorkerRuntimeState, string, error) {
+	return s.PreflightWithSelection(ctx, name, id, target, image, source, expected, HandoffSelection{})
+}
+
+func (s WorkerRuntimeStore) PreflightWithSelection(ctx context.Context, name, id, target, image string, source WorkerStart, expected string, selection HandoffSelection) (*WorkerRuntimeState, string, error) {
 	if !validHandoffSource(source) || !validHandoffTarget(target) || !validHandoffID(id) || image == "" {
 		return nil, "", fmt.Errorf("%w: a backend source identity, request ID and supported target Harness are required", ErrWorkerStateInvalid)
 	}
@@ -224,9 +236,9 @@ func (s WorkerRuntimeStore) Preflight(ctx context.Context, name, id, target, ima
 	if err != nil {
 		return nil, "", err
 	}
-	handoff := WorkerHandoff{ID: id, Phase: "stopping", Source: source, TargetRuntime: target, TargetImage: image}
+	handoff := WorkerHandoff{HandoffSelection: selection, ID: id, Phase: "stopping", Source: source, TargetRuntime: target, TargetImage: image}
 	if h := state.Handoff; h != nil {
-		if h.ID == id && h.Source == source && h.TargetRuntime == target {
+		if h.ID == id && h.Source == source && h.TargetRuntime == target && h.HandoffSelection == selection {
 			return state, etag, nil
 		}
 		replacingTarget := (h.Phase == "creating" || h.Phase == "recovering") && source.InstanceID != h.Source.InstanceID && source.Runtime == h.TargetRuntime
@@ -344,5 +356,13 @@ func SetWorkerRuntime(w *v1beta1.Worker, runtime string) {
 		w.Spec.Model, w.Spec.ModelProvider, w.Spec.SubagentModel = "", "", ""
 	} else {
 		w.Spec.NativeModel, w.Spec.NativeEffort = "", ""
+	}
+}
+
+// Apply changes both the runtime and its account settings in one optimistic patch.
+func (selection HandoffSelection) Apply(w *v1beta1.Worker, target string) {
+	SetWorkerRuntime(w, target)
+	if target == backend.RuntimeAntigravity {
+		w.Spec.NativeModel, w.Spec.NativeEffort = selection.NativeModel, selection.NativeEffort
 	}
 }

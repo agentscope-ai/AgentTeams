@@ -187,7 +187,7 @@ func (r *WorkerReconciler) applyHandoffTargetSpec(ctx context.Context, w *v1beta
 	if op.TargetRuntime != op.Source.Runtime {
 		w.Spec.Image = ""
 	}
-	service.SetWorkerRuntime(w, op.TargetRuntime)
+	op.HandoffSelection.Apply(w, op.TargetRuntime)
 	return r.Patch(ctx, w, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}))
 }
 

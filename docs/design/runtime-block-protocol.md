@@ -145,6 +145,45 @@ wire input.
 5. Adoption is per-runtime and per-block-type; there is no all-or-nothing
    requirement.
 
+### File activity
+
+A native file write may include an optional `file_activity` object on its
+`tool_call` block, for example
+`{"path":"src/login.ts","workspace":"web-02","branch":"feat/login"}`.
+For a multi-target call, put up to 31 more objects of the same shape in
+`additional_files` on that block. Keep a single tool ID and status for all
+targets. Adapters supply native mutation targets to `shared/lib/run_file_activity.py`
+with the native working directory when available. Never infer writes from
+shell text, a filename extension or a runtime name. Preserve a safe relative
+path when no checkout is known.
+Use the checkout-relative path and worktree directory name. Omit unknown
+fields and use only a basename if the root cannot be established. Never put
+file contents, absolute host paths, or remote URLs in this object.
+For native edits, snapshot the target at tool start and keep it on the terminal revision.
+For commands, an adapter may use `FileActivity.watch_output` on an isolated task
+output directory. Bracket commands and native edits with `start` and `finish`
+on the same per-run tracker. Only attach newly created or modified regular files
+to the existing successful completion block. Resolve checkout metadata at completion.
+Skip concurrent operations with ambiguous attribution, links, hidden directories,
+incomplete scans and over-budget trees. This is an observation at command completion,
+not keystroke progress. Do not start a poller or publish a separate event.
+For truncated text writes, adapters may include `line_count` and `line_widths`
+in `file_activity`. Count the lines in the replacement text (a final newline
+terminates the last line). Report up to 24 leading line lengths, excluding
+CRLF or LF and capped at 120 characters each. This describes the input,
+independent of task, file format and language. It conveys no write progress.
+The Matrix sender identifies the worker. Only a successful terminal revision
+confirms the tool reported success. Branch labels do not establish ancestry.
+Optional `base_branch` names the verified source branch at branch creation.
+Omit it when creation evidence is unavailable. Never infer it from the default
+branch or upstream. In a Matrix replacement, read the run from `m.new_content`
+before falling back to the outer event.
+After successful delivery of the start event, the terminal revision may carry
+only the target in `arguments`. For input previews, retain the original
+arguments keyed by sender, run and tool call. Never fetch a working copy for a preview.
+A public command may be labeled as the command that wrote the file. A separate
+successful task submission can provide a versioned, authorized artifact preview.
+
 ## References
 
 Ask User and Tool Approval are distinct HITL contracts. Questions use the

@@ -70,6 +70,9 @@ func TestTaskPlanOverviewUsesTheFrameworkRunIdentity(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
+		if labels, ok := body["workbenches"].([]any); !ok || len(labels) != 1 || labels[0] != "development" {
+			t.Errorf("lost workbench selection: %v", body)
+		}
 		if body["overview"] != overview || r.Header.Get("X-AgentTeams-Run-ID") != "native-run" {
 			t.Errorf("lost overview or native run: %v", body)
 		}
@@ -81,7 +84,7 @@ func TestTaskPlanOverviewUsesTheFrameworkRunIdentity(t *testing.T) {
 	t.Setenv("AGENTTEAMS_RUN_ID", "native-run")
 	cmd := newRootCommand("agt")
 	cmd.SetOut(&bytes.Buffer{})
-	cmd.SetArgs([]string{"task", "plan", "main", "--json", `{"nodes":[]}`, "--overview", overview})
+	cmd.SetArgs([]string{"task", "plan", "main", "--json", `{"nodes":[],"workbenches":["development"]}`, "--overview", overview})
 	if err := cmd.Execute(); err != nil {
 		t.Fatal(err)
 	}

@@ -41,3 +41,20 @@ def test_task_result_is_preserved_and_errors_use_mcp_error_status(monkeypatch):
     assert json.loads(response["content"][0]["text"])==result and calls==[arguments]
     monkeypatch.setattr(server,"_task",lambda args:{"ok":False,"error":"task_operation_failed"})
     assert server.call_tool("task",arguments)["isError"] is True
+
+
+def test_workbenches_are_leader_plan_metadata(monkeypatch):
+    import pytest
+    from common import task_cli
+    monkeypatch.setattr(task_cli.shutil, "which", lambda _: "/bin/agt")
+    for role in ["worker", "manager", "remote-member"]:
+        assert "workbenches" not in task_cli.schema(role)["inputSchema"]["properties"]
+    assert "workbenches" in task_cli.schema("leader")["inputSchema"]["properties"]
+    args = {"action": "plan", "taskId": "main", "nodes": [{"id": "a"}]}
+    for labels in [[], ["development"], ["video", "ppt", "ppt"]]:
+        argv, _ = task_cli.command({**args, "workbenches": labels})
+        assert json.loads(argv[argv.index("--json")+1]) == {"nodes": args["nodes"], "workbenches": sorted(set(labels))}
+    with pytest.raises(ValueError):
+        task_cli.command({**args, "workbenches": ["other"]})
+    with pytest.raises(ValueError):
+        task_cli.command({"action": "get", "taskId": "main", "workbenches": []})

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 
@@ -188,13 +189,27 @@ func (h *ProjectHandler) PlanTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "invalid main task id")
 		return
 	}
-	var input taskPlanRequest
+	var request struct {
+		taskPlanRequest
+		Workbenches []string `json:"workbenches"`
+	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, taskMetaCommitMaxBytes))
 	decoder.DisallowUnknownFields()
 	var extra any
-	if decoder.Decode(&input) != nil || decoder.Decode(&extra) != io.EOF {
+	if decoder.Decode(&request) != nil || decoder.Decode(&extra) != io.EOF {
 		writeError(w, 400, "invalid task plan")
 		return
+	}
+	// Presentation belongs to the main task. A retry must not change the DAG
+	// identity or replace the first committed selection.
+	input := request.taskPlanRequest
+	for _, name := range request.Workbenches {
+		switch name {
+		case "ppt", "video", "development":
+		default:
+			writeError(w, 400, "unknown workbench")
+			return
+		}
 	}
 	if err := normalizeTaskPlan(&input); err != nil {
 		writeError(w, 400, err.Error())
@@ -269,6 +284,10 @@ func (h *ProjectHandler) PlanTask(w http.ResponseWriter, r *http.Request) {
 			}
 			nodes = append(nodes, assignment)
 		}
+		if request.Workbenches != nil {
+			sort.Strings(request.Workbenches)
+			main["workbenches"] = slices.Compact(request.Workbenches)
+		}
 		main["task_plan"], main["tasks"], main["plan_type"], main["dispatch_mode"] = plan, nodes, "dag", "automatic"
 		next, _ := json.Marshal(main)
 		if len(next) > taskMetaCommitMaxBytes {
@@ -321,7 +340,7 @@ func (h *ProjectHandler) writeTaskPlan(w http.ResponseWriter, r *http.Request, k
 }
 
 func validateTaskPlanCommit(w http.ResponseWriter, current, next []byte) bool {
-	for _, field := range []string{"task_plan", "task_plan_id", "task_plan_amendments", "task_correction_id", "task_rework_id"} {
+	for _, field := range []string{"workbenches", "task_plan", "task_plan_id", "task_plan_amendments", "task_correction_id", "task_rework_id"} {
 		a, had := rawJSONField(current, field)
 		b, has := rawJSONField(next, field)
 		if had != has || (had && !sameJSONValue(a, b)) {

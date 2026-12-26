@@ -52,6 +52,7 @@ case "$runtime" in
   deepseek) make -C deepseek-harness smoke IMAGE="${image%:*}" VERSION="$version" ;;
   openhuman) docker run --rm --platform "$platform" --entrypoint openhuman-core "$image" --help ;;
   antigravity)
+    bash antigravity-harness/test_startup.sh "$image" "$platform"
     docker run --rm --network none --platform "$platform" --tmpfs /var/lib/antigravity \
       -v "$PWD/antigravity-harness/test_offline.py:/tmp/test_offline.py:ro" \
       --entrypoint sh "$image" -ec '/opt/venv/bin/python - -v < /tmp/test_offline.py'

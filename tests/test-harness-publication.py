@@ -56,13 +56,17 @@ if os.environ.get('FAIL_HARNESS_SMOKE') == '1' and sys.argv[1:4] == ['-C', 'deep
             for name in ['docker', 'make', 'git']:
                 (root / name).write_text(tool)
                 (root / name).chmod(0o755)
+            if runtime == 'antigravity':
+                (root / 'antigravity-harness').mkdir()
+                (root / 'antigravity-harness/test_startup.sh').write_text('docker run "$1" startup\n')
             env = {**os.environ, 'PATH': str(root) + ':' + os.environ['PATH'],
                    'BWRAP': str(int(bwrap)), 'CALL_LOG': str(log), 'REGISTRY': 'registry.test',
                    'RELEASE_VERSION': 'v1.2.7', 'FAIL_SMOKE': str(int(fail_smoke)),
                    'FAIL_HARNESS_SMOKE': str(int(fail_harness_smoke))}
             result = subprocess.run(['bash', str(SCRIPT), runtime, 'candidate-arm64',
                                      'linux/arm64', 'registry.test/controller@sha256:123'],
-                                    env=env, capture_output=True, text=True)
+                                    env=env, capture_output=True, text=True,
+                                    cwd=root if runtime == 'antigravity' else None)
             calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
             return result.returncode, calls
 
@@ -70,6 +74,7 @@ if os.environ.get('FAIL_HARNESS_SMOKE') == '1' and sys.argv[1:4] == ['-C', 'deep
         code, calls = self.exercise('antigravity')
         self.assertEqual(code, 0)
         self.assertTrue(any(call[-1] == 'antigravity-harness' and 'at=.' in call for call in calls))
+        self.assertTrue(any(call[-1] == 'startup' for call in calls[:-1]))
         self.assertTrue(any('none' in call and '/var/lib/antigravity' in call and
                             'test_offline.py' in call[-1] for call in calls[:-1]))
         self.assertEqual(calls[-1][:2], ['docker', 'push'])

@@ -14,6 +14,9 @@ case "$runtime" in
   hermes) target=hermes-worker; output=LOCAL_HERMES_WORKER ;;
   deepseek) target=deepseek-harness-worker; output=LOCAL_DEEPSEEK_HARNESS_WORKER ;;
   openhuman) target=openhuman-worker; output=LOCAL_OPENHUMAN_WORKER ;;
+  antigravity)
+    docker build --platform "$platform" --build-context at=. "${common[@]}" -t "$image" antigravity-harness
+    ;;
   claudecode)
     docker build --platform "$platform" --build-context agentteams=. "${common[@]}" \
       --build-arg "AGENTTEAMS_CONTROLLER_IMAGE=$controller" -t "$image" claudecode-harness
@@ -28,7 +31,7 @@ case "$runtime" in
     ;;
   *) echo "Unknown runtime: $runtime" >&2; exit 1 ;;
 esac
-if [[ "$runtime" != codex && "$runtime" != opencode && "$runtime" != claudecode ]]; then
+if [[ "$runtime" != antigravity && "$runtime" != codex && "$runtime" != opencode && "$runtime" != claudecode ]]; then
   make -o build-agentteams-controller "build-${target}" \
     "$output=$image" "LOCAL_CONTROLLER_BUILD_IMAGE=$controller" "OPENCLAW_BASE_VERSION=v1.2.8" \
     "DOCKER_PLATFORM=$platform" HIGRESS_REGISTRY=higress-registry.us-west-1.cr.aliyuncs.com \
@@ -48,6 +51,11 @@ case "$runtime" in
   hermes) docker run --rm --platform "$platform" --entrypoint /opt/venv/hermes/bin/python "$image" -c 'import hermes_worker' ;;
   deepseek) make -C deepseek-harness smoke IMAGE="${image%:*}" VERSION="$version" ;;
   openhuman) docker run --rm --platform "$platform" --entrypoint openhuman-core "$image" --help ;;
+  antigravity)
+    docker run --rm --network none --platform "$platform" --tmpfs /var/lib/antigravity \
+      -v "$PWD/antigravity-harness/test_offline.py:/tmp/test_offline.py:ro" \
+      --entrypoint sh "$image" -ec '/opt/venv/bin/python - -v < /tmp/test_offline.py'
+    ;;
   claudecode)
     docker run --rm --platform "$platform" --network none --entrypoint python3 \
       --workdir /opt/agentteams/claude-code "$image" -c 'import bridge, claude_agent_sdk'

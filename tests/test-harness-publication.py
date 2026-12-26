@@ -18,6 +18,8 @@ class HarnessPublicationTest(unittest.TestCase):
         expected = ['qwenpaw', 'hermes', 'deepseek', 'openhuman', 'codex', 'claudecode']
         self.assertIn("runtimes='" + json.dumps(expected, separators=(',', ':')) + "'", script)
         options = workflow[True]['workflow_dispatch']['inputs']['runtime']['options']
+        self.assertIn('antigravity', options)
+        self.assertRegex(workflow['env']['ANTIGRAVITY_REF'], r'^[a-f0-9]{40}$')
         self.assertNotIn('opencode', options)
         self.assertNotIn('qoder', options)
         self.assertEqual(options[-1], 'openclaw')
@@ -63,6 +65,14 @@ if os.environ.get('FAIL_HARNESS_SMOKE') == '1' and sys.argv[1:4] == ['-C', 'deep
                                     env=env, capture_output=True, text=True)
             calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
             return result.returncode, calls
+
+    def test_antigravity_uses_isolated_cli_smoke(self):
+        code, calls = self.exercise('antigravity')
+        self.assertEqual(code, 0)
+        self.assertTrue(any(call[-1] == 'antigravity-harness' and 'at=.' in call for call in calls))
+        self.assertTrue(any('none' in call and '/var/lib/antigravity' in call and
+                            'test_offline.py' in call[-1] for call in calls[:-1]))
+        self.assertEqual(calls[-1][:2], ['docker', 'push'])
 
     def test_all_six_names_and_smoke_before_push(self):
         for runtime in ['openclaw', 'qwenpaw', 'hermes', 'deepseek', 'openhuman', 'codex', 'claudecode']:

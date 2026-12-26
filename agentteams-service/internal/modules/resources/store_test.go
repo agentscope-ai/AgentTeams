@@ -215,7 +215,7 @@ func boolPtrV(p *bool) driver.Value {
 
 // workerInsertValues mirrors insertWorkerArgs for assertions.
 func workerInsertValues(w *Worker) []driver.Value {
-	vals := make([]driver.Value, 0, 50)
+	vals := make([]driver.Value, 0, 52)
 	vals = append(vals, w.Name)
 	vals = append(vals, workerSpecValues(w.Spec())...)
 	vals = append(vals,
@@ -236,6 +236,7 @@ func workerInsertValues(w *Worker) []driver.Value {
 		w.CreatedAt,
 		w.UpdatedAt,
 		timeV(w.DeletedAt),
+		strV(w.WorkerUID),
 	)
 	return vals
 }

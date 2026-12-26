@@ -133,6 +133,11 @@ const (
 	workerImportUpdated
 )
 
+// WorkerIDAnnotation optionally pins worker_uid (identity model §2.1,
+// R4b grants G1 / B+); the service generates one at first import when
+// absent, mirroring human_uid / team_uid.
+const WorkerIDAnnotation = "agentteams.io/worker-id"
+
 func (s *SQLStore) importWorker(ctx context.Context, raw json.RawMessage, force, restoreDeleted bool, now time.Time) (workerImportOutcome, error) {
 	var doc workerDocument
 	if err := json.Unmarshal(raw, &doc); err != nil {
@@ -146,6 +151,17 @@ func (s *SQLStore) importWorker(ctx context.Context, raw json.RawMessage, force,
 	if err != nil {
 		return 0, err
 	}
+	annotatedUID := strings.TrimSpace(doc.Metadata.Annotations[WorkerIDAnnotation])
+	if annotatedUID != "" && !ValidTeamUID(annotatedUID) {
+		return 0, fmt.Errorf("annotation %s=%q is not a 26-char ULID", WorkerIDAnnotation, annotatedUID)
+	}
+	if annotatedUID == "" {
+		if uid, gerr := NewTeamUID(); gerr == nil {
+			worker.WorkerUID = uid
+		}
+	} else {
+		worker.WorkerUID = annotatedUID
+	}
 
 	var outcome workerImportOutcome
 	err = s.withTx(ctx, func(tx *sql.Tx) error {
@@ -153,10 +169,11 @@ func (s *SQLStore) importWorker(ctx context.Context, raw json.RawMessage, force,
 			generation int64
 			version    int64
 			deleted    sql.NullTime
+			storedUID  sql.NullString
 		)
 		lerr := tx.QueryRowContext(ctx,
-			"SELECT generation, version, deleted_at FROM workers WHERE name = ? FOR UPDATE", name).
-			Scan(&generation, &version, &deleted)
+			"SELECT generation, version, deleted_at, worker_uid FROM workers WHERE name = ? FOR UPDATE", name).
+			Scan(&generation, &version, &deleted, &storedUID)
 		switch {
 		case lerr == nil:
 			if !force || (deleted.Valid && !restoreDeleted) {
@@ -200,6 +217,18 @@ func (s *SQLStore) importWorker(ctx context.Context, raw json.RawMessage, force,
 			}
 			if _, err := tx.ExecContext(ctx, updateSQL, args...); err != nil {
 				return fmt.Errorf("update worker %q: %w", name, err)
+			}
+			// worker_uid is issued once (B+); backfill legacy rows on the
+			// next import. A pinned annotation conflicting with a stored
+			// UID is an error, never a silent overwrite.
+			if storedUID.Valid && storedUID.String != "" {
+				if annotatedUID != "" && annotatedUID != storedUID.String {
+					return fmt.Errorf("annotation %s=%q conflicts with stored worker_uid %q", WorkerIDAnnotation, annotatedUID, storedUID.String)
+				}
+			} else if worker.WorkerUID != "" {
+				if _, err := tx.ExecContext(ctx, "UPDATE workers SET worker_uid = ? WHERE name = ? AND worker_uid IS NULL", worker.WorkerUID, name); err != nil {
+					return fmt.Errorf("backfill worker_uid for %q: %w", name, err)
+				}
 			}
 			outcome = workerImportUpdated
 			return nil

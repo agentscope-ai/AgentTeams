@@ -36,6 +36,10 @@ var (
 type Worker struct {
 	Name       string
 	WorkerName string
+	// WorkerUID is the service-issued, immutable platform id for this
+	// worker (R4b grants G1 / B+). Pinned by the agentteams.io/worker-id
+	// annotation when present, else generated once at first import.
+	WorkerUID  string
 	// CreatedBy is the L2 human that created this worker; it is kept in
 	// resource_creators rather than res.workers (service-native quota).
 	CreatedBy string

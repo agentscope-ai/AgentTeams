@@ -697,6 +697,40 @@ def _build_nmh_lock(
     return lock
 
 
+def _validate_artifact_contract(arguments: dict[str, Any], task_id: str) -> None:
+    """Binding-level gate: enforce an operator-provided artifact contract."""
+    contract_path = _task_dir(arguments, task_id) / _TASK_WORKSPACE_DIR / ".artifact-contract.json"
+    if not contract_path.is_file():
+        return
+    try:
+        contract = json.loads(contract_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError("artifact contract is unreadable: %s" % exc) from exc
+    expected = [str(item) for item in (contract.get("expected_artifacts") or [])]
+    allowed = set(str(item) for item in (contract.get("allowed_changed_paths") or []))
+    inputs = set(str(item) for item in (contract.get("inputs") or []))
+    expected_set = set(expected)
+    root = _task_dir(arguments, task_id) / _TASK_WORKSPACE_DIR
+    present = set()
+    for current, dirnames, filenames in os.walk(root, followlinks=False):
+        current_path = Path(current)
+        if current_path == root:
+            dirnames[:] = [name for name in dirnames if name != _TASK_WORKSPACE_SCRATCH_DIR]
+        for name in filenames:
+            relative = (current_path / name).relative_to(root).as_posix()
+            if relative == ".artifact-contract.json" or relative.startswith("protocol/"):
+                continue
+            present.add(relative)
+    missing = sorted(expected_set - present)
+    extra = sorted(present - expected_set - allowed - inputs)
+    if missing or extra:
+        raise ValueError(
+            "artifact contract violation: missing %s; unexpected %s. "
+            "Write every expected deliverable at the exact path, remove scratch/renamed/extra files, "
+            "and retry submit_task." % (missing, extra)
+        )
+
+
 def _validate_task_deliverables(task_id: str, deliverables: list[Any]) -> list[str]:
     expected_prefix = f"shared/tasks/{task_id}"
     normalized_deliverables: list[str] = []
@@ -1471,6 +1505,7 @@ def _taskflow(arguments: dict[str, Any]) -> dict[str, Any]:
             if not isinstance(deliverables, list):
                 raise ValueError("deliverables must be a list")
             deliverables = _validate_task_deliverables(task_id, deliverables)
+            _validate_artifact_contract(arguments, task_id)
             # b2: validate the conventional output directory before any
             # write. A refused tree (symbolic link, redirected directory,
             # non-regular entry, over the automatic-sync bounds) leaves the

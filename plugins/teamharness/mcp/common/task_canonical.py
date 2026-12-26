@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 from pathlib import Path
 import urllib.request
 import urllib.error
@@ -41,6 +42,7 @@ def request(payload):
         # A status code alone says nothing about an earlier durable operation; the
         # mode gate is not needed because the effect/error tuple below is the
         # authoritative marker that nothing was durably applied (plan included).
+        print('CANONICAL_HTTP', error.code, file=sys.stderr)
         if error.code in {403, 409}:
             result = json.load(error)
             if (isinstance(result, dict) and result.get('ok') is False

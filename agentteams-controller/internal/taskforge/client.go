@@ -48,6 +48,14 @@ func (c *Client) DoWithHeaders(ctx context.Context, cl Claims, method, path stri
 	if c == nil || c.BaseURL == nil {
 		return nil, fmt.Errorf("taskforge: client is not configured")
 	}
+	// R4b grants G1 / B+: resolve a worker actor's service-issued
+	// worker_uid before signing. The lookup uses a system claim, so it
+	// never recurses into this resolution.
+	if cl.ActorType == ActorWorker && cl.PrincipalUID == "" && cl.ActorID != "" {
+		if uid, err := c.GetWorkerUID(ctx, Claims{ActorType: ActorSystem, ActorID: "controller-principal-resolve", Audience: cl.Audience, IssuedAt: cl.IssuedAt}, cl.ActorID); err == nil && uid != "" {
+			cl.PrincipalUID = uid
+		}
+	}
 	if err := cl.Validate(); err != nil {
 		return nil, err
 	}
@@ -83,6 +91,9 @@ func (c *Client) DoWithHeaders(ctx context.Context, cl Claims, method, path stri
 	req.Header.Set("X-Atf-Team", cl.TeamID)
 	if len(cl.Teams) > 0 {
 		req.Header.Set("X-Atf-Teams", strings.Join(cl.Teams, ","))
+	}
+	if cl.PrincipalUID != "" {
+		req.Header.Set("X-Atf-Principal-UID", cl.PrincipalUID)
 	}
 	if cl.OwnerHuman != "" {
 		req.Header.Set("X-Atf-Owner-Human", cl.OwnerHuman)
@@ -319,6 +330,22 @@ func (c *Client) GetProjectMeta(ctx context.Context, cl Claims, projectUID strin
 }
 
 // GetTaskMeta reads the service task row (detail cutover).
+// GetWorkerUID resolves a worker name to its service-issued worker_uid
+// (R4b grants G1 / B+). Returns "" when the worker has no UID yet.
+func (c *Client) GetWorkerUID(ctx context.Context, cl Claims, name string) (string, error) {
+	data, err := c.readJSON(ctx, cl, "/internal/v1/workers/"+url.PathEscape(name)+"/uid", nil)
+	if err != nil {
+		return "", err
+	}
+	var resp struct {
+		WorkerUID string `json:"worker_uid"`
+	}
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return "", err
+	}
+	return resp.WorkerUID, nil
+}
+
 func (c *Client) GetTaskMeta(ctx context.Context, cl Claims, taskID string) ([]byte, error) {
 	if strings.TrimSpace(taskID) == "" {
 		return nil, fmt.Errorf("taskforge: get task meta requires a task id")

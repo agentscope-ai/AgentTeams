@@ -48,7 +48,11 @@ type Claims struct {
 	// worker: team rules) without inferring from OwnerHuman. Appended to the
 	// canonical only when non-empty so existing claims stay byte-identical.
 	ExternalAgentRole string
-	ProjectUID        string
+	// PrincipalUID is the service-issued worker_uid for a worker actor
+	// (R4b grants G1 / B+). Appended to the canonical only when
+	// non-empty so existing claims stay byte-identical.
+	PrincipalUID string
+	ProjectUID   string
 	// Audience scopes v1 claims to one module (e.g. agentteams-service).
 	// Empty keeps the legacy v0 canonical for rollout compatibility.
 	Audience  string
@@ -100,11 +104,14 @@ func (c Claims) Canonical() string {
 	if c.ExternalAgentRole != "" {
 		base += "\nea-role:" + c.ExternalAgentRole
 	}
+	if c.PrincipalUID != "" {
+		base += "\nprincipal:" + c.PrincipalUID
+	}
 	return base
 }
 
 func (c Claims) Validate() error {
-	for _, field := range append([]string{string(c.ActorType), c.ActorID, c.OnBehalfOf, c.TeamID, c.ProjectUID, c.Audience, c.RequestID, c.TraceID, c.TokenJTI, c.OwnerHuman, c.ExternalAgentRole}, c.Teams...) {
+	for _, field := range append([]string{string(c.ActorType), c.ActorID, c.OnBehalfOf, c.TeamID, c.ProjectUID, c.Audience, c.RequestID, c.TraceID, c.TokenJTI, c.OwnerHuman, c.PrincipalUID, c.ExternalAgentRole}, c.Teams...) {
 		if strings.ContainsAny(field, "\r\n,") {
 			return ErrInvalidClaims
 		}

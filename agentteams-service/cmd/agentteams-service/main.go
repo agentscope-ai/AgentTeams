@@ -853,6 +853,7 @@ func run(args []string) int {
 		internalMux.Handle("GET /internal/v1/knowledge/{scope}/content", internalClaimsIdentity(knowledgeHandler.ContentHTTP()))
 		internalMux.Handle("GET /internal/v1/knowledge/{scope}/search", internalClaimsIdentity(knowledgeHandler.SearchHTTP()))
 		internalMux.Handle("POST /internal/v1/knowledge/{scope}/reindex", internalClaimsIdentity(knowledgeHandler.ReindexHTTP()))
+		internalMux.Handle("GET /internal/v1/workers/{name}/uid", internalClaimsIdentity(handler.WorkerUIDHTTP()))
 		if pools.Work != nil {
 			taskStore := task.NewStore(pools.Work)
 			taskStore.Ops = pools.Ops

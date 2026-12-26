@@ -30,7 +30,7 @@ const workerColumns = "name, worker_name, team_slug, model, model_provider, suba
 	"observed_phase, observed_container_state, matrix_user_id, " +
 	"room_id, last_active_at, agent_status, running_task_count, last_run_at, " +
 	"last_finish_at, message, skill_warnings_json, generation, spec_hash, version, created_at, " +
-	"updated_at, deleted_at"
+	"updated_at, deleted_at, worker_uid"
 
 // workerSpecColumns are the columns that carry Spec: everything
 // between name and observed_phase, i.e. spec_hash/generation/version and
@@ -60,7 +60,7 @@ var workerSpecAssignments = func() string {
 	return strings.Join(cols, ", ")
 }()
 
-const workerInsertPlaceholders = "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?"
+const workerInsertPlaceholders = "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?"
 
 // workerInsertSQL inserts a full row. NULL is passed as nil for every
 // nullable column.
@@ -74,7 +74,7 @@ const workerInsertSQL = "INSERT INTO workers (" + workerColumns + ") VALUES (" +
 var resurrectWorkerSQL = buildResurrectWorkerSQL()
 
 func buildResurrectWorkerSQL() string {
-	assigns := make([]string, 0, 47)
+	assigns := make([]string, 0, 52)
 	for _, raw := range strings.Split(workerColumns, ",") {
 		col := strings.TrimSpace(raw)
 		switch col {
@@ -677,13 +677,13 @@ func createWriteError(name string, err error) error {
 	}
 }
 
-// insertWorkerArgs builds the 47 INSERT arguments in workerColumns order.
+// insertWorkerArgs builds the 52 INSERT arguments in workerColumns order.
 func insertWorkerArgs(w *Worker) ([]any, error) {
 	specArgs, err := workerSpecArgs(w.Spec())
 	if err != nil {
 		return nil, err
 	}
-	args := make([]any, 0, 47)
+	args := make([]any, 0, 52)
 	args = append(args, w.Name)
 	args = append(args, specArgs...)
 	args = append(args,
@@ -704,6 +704,7 @@ func insertWorkerArgs(w *Worker) ([]any, error) {
 		w.CreatedAt.UTC(),
 		w.UpdatedAt.UTC(),
 		nullableTime(w.DeletedAt),
+		nullableString(w.WorkerUID),
 	)
 	return args, nil
 }
@@ -898,6 +899,7 @@ func scanWorker(sc rowScanner) (*Worker, error) {
 		createdAt  time.Time
 		updatedAt  time.Time
 		deletedAt  sql.NullTime
+		workerUID  sql.NullString
 	)
 
 	if err := sc.Scan(
@@ -958,10 +960,12 @@ func scanWorker(sc rowScanner) (*Worker, error) {
 		&createdAt,
 		&updatedAt,
 		&deletedAt,
+		&workerUID,
 	); err != nil {
 		return nil, err
 	}
 
+	w.WorkerUID = workerUID.String
 	w.WorkerName = workerName.String
 	w.TeamSlug = teamSlug.String
 	w.Model = model.String

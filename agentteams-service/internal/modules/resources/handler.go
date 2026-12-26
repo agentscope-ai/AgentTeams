@@ -565,6 +565,25 @@ func (h *Handler) listWorkersCore(w http.ResponseWriter, r *http.Request, caller
 	httputil.WriteJSON(w, http.StatusOK, workerListProjection{Workers: projected, Total: len(projected)})
 }
 
+// WorkerUIDHTTP serves GET /internal/v1/workers/{name}/uid: the
+// service-issued worker_uid for the controller's X-Atf-Principal-UID
+// resolution (R4b grants G1 / B+). Internal callers only.
+func (h *Handler) WorkerUIDHTTP() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		if name == "" {
+			httputil.WriteJSON(w, http.StatusBadRequest, map[string]any{"error": "worker name required"})
+			return
+		}
+		worker, err := h.Store.Get(r.Context(), name)
+		if err != nil {
+			httputil.WriteJSON(w, http.StatusNotFound, map[string]any{"error": "worker not found"})
+			return
+		}
+		httputil.WriteJSON(w, http.StatusOK, map[string]any{"worker_uid": worker.WorkerUID})
+	}
+}
+
 func (h *Handler) getWorker(w http.ResponseWriter, r *http.Request) {
 	caller := identity.FromContext(r.Context())
 	if caller == nil {

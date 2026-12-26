@@ -152,39 +152,42 @@ func (s *secureInputs) create(w http.ResponseWriter, r *http.Request) {
 	}
 	var binding inputBinding
 	var endpoint string
-	switch spec.Provider {
-	case "antigravity-worker", "antigravity-manager":
+	if adapter := subscriptionFor(spec.Provider); adapter != nil {
 		var err error
 		binding, _, err = s.nativeTarget(r.Context(), spec)
 		if err != nil {
-			httputil.WriteError(w, 409, "select an existing Antigravity member")
+			httputil.WriteError(w, 409, "select an existing compatible member")
 			return
 		}
 		endpoint = binding.endpoint
-		spec.Display = &secureInputDisplay{Title: "Google Antigravity", Description: "使用个人 Google 账号登录。请将 Google 返回的一次性授权码填在下方。", Label: "授权码", SubmitLabel: "完成授权"}
-	case "github":
-		endpoint = "https://api.githubcopilot.com/mcp/"
-	case "bailian":
-		endpoint = "https://dashscope.aliyuncs.com/compatible-mode/v1"
-	case "openai":
-		endpoint = "https://api.openai.com/v1"
-	case "agent-env", "model-key", "mcp-header":
-		var err error
-		binding, err = s.bindInput(r.Context(), &spec)
-		if err != nil {
-			var a *gatewayAssetError
-			if errors.As(err, &a) {
-				httputil.WriteError(w, a.status, a.message)
-			} else {
-				httputil.WriteError(w, 503, "cannot check secure input destination")
+		display := adapter.display
+		spec.Display = &display
+	} else {
+		switch spec.Provider {
+		case "github":
+			endpoint = "https://api.githubcopilot.com/mcp/"
+		case "bailian":
+			endpoint = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+		case "openai":
+			endpoint = "https://api.openai.com/v1"
+		case "agent-env", "model-key", "mcp-header":
+			var err error
+			binding, err = s.bindInput(r.Context(), &spec)
+			if err != nil {
+				var a *gatewayAssetError
+				if errors.As(err, &a) {
+					httputil.WriteError(w, a.status, a.message)
+				} else {
+					httputil.WriteError(w, 503, "cannot check secure input destination")
+				}
+				return
 			}
+			endpoint = binding.endpoint
+		case "mcp":
+		default:
+			httputil.WriteError(w, 400, "unsupported provider; use model-key, mcp-header, agent-env, bailian, openai, github or mcp")
 			return
 		}
-		endpoint = binding.endpoint
-	case "mcp":
-	default:
-		httputil.WriteError(w, 400, "unsupported provider; use model-key, mcp-header, agent-env, bailian, openai, github or mcp")
-		return
 	}
 	modelConnection := spec.Provider == "bailian" || spec.Provider == "openai"
 	if modelConnection && !inputModel.MatchString(spec.Model) {
@@ -255,11 +258,14 @@ func (s *secureInputs) create(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *secureInputs) checkConnection(ctx context.Context, spec secureInputSpec) (secureMCPTarget, error) {
+	if nativeInput(spec.Provider) {
+		return secureMCPTarget{}, nil
+	}
 	h := s.assets
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	switch spec.Provider {
-	case "agent-env", "mcp-header", "model-key", "antigravity-manager", "antigravity-worker":
+	case "agent-env", "mcp-header", "model-key":
 		return secureMCPTarget{}, nil
 	case "github", "mcp":
 		record, err := h.readMCP(ctx, spec.Name)

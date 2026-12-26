@@ -42,6 +42,18 @@ func TestNativeLoginRecipientAndResourceFence(t *testing.T) {
 	}
 	ctx := context.Background()
 	spec := secureInputSpec{Name: w.Name, Provider: "antigravity-worker"}
+	for _, invalid := range []string{"", "codex-worker", "antigravity", "antigravity-manager-extra"} {
+		if _, _, err := s.nativeTarget(ctx, secureInputSpec{Name: w.Name, Provider: invalid}); err == nil {
+			t.Fatal("unregistered provider accepted", invalid)
+		}
+	}
+	w.Spec.Runtime = "codex"
+	s.reader = fake.NewClientBuilder().WithScheme(newServerTestScheme(t)).WithObjects(w).Build()
+	if _, _, err := s.nativeTarget(ctx, spec); err == nil {
+		t.Fatal("incompatible runtime accepted")
+	}
+	w.Spec.Runtime = "antigravity"
+	s.reader = reader
 	before, _, err := s.nativeTarget(ctx, spec)
 	if err != nil {
 		t.Fatal(err)

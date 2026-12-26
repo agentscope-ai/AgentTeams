@@ -9,9 +9,31 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-func nativeInput(provider string) bool {
-	return provider == "antigravity-manager" || provider == "antigravity-worker"
+// Each adapter declares its exact runtime, supported resource kinds and trusted
+// Docker entry point. Never infer compatibility from a provider name supplied by a client.
+type subscriptionAdapter struct {
+	runtime, manager, worker string
+	display                  secureInputDisplay
+	login                    func(*backend.DockerBackend, context.Context, string, string, string, string, string) (backend.LoginResult, error)
 }
+
+var subscriptions = []subscriptionAdapter{{
+	runtime: backend.RuntimeAntigravity, manager: "antigravity-manager", worker: "antigravity-worker",
+	display: secureInputDisplay{Title: "Google Antigravity", Description: "使用个人 Google 账号登录。请将 Google 返回的一次性授权码填在下方。", Label: "授权码", SubmitLabel: "完成授权"},
+	login:   (*backend.DockerBackend).NativeLogin,
+}}
+
+func subscriptionFor(provider string) *subscriptionAdapter {
+	for i := range subscriptions {
+		a := &subscriptions[i]
+		if provider != "" && (provider == a.manager || provider == a.worker) {
+			return a
+		}
+	}
+	return nil
+}
+
+func nativeInput(provider string) bool { return subscriptionFor(provider) != nil }
 
 type nativeDestination struct{ container, uid string }
 
@@ -20,7 +42,11 @@ func (s *secureInputs) nativeTarget(ctx context.Context, spec secureInputSpec) (
 	var dest nativeDestination
 	var runtime string
 	var obj client.Object
-	if spec.Provider == "antigravity-manager" {
+	adapter := subscriptionFor(spec.Provider)
+	if adapter == nil {
+		return inputBinding{}, dest, errors.New("unsupported subscription")
+	}
+	if spec.Provider == adapter.manager {
 		var m v1.Manager
 		obj = &m
 		if err := s.reader.Get(ctx, key, obj); err != nil {
@@ -38,8 +64,8 @@ func (s *secureInputs) nativeTarget(ctx context.Context, spec secureInputSpec) (
 		dest.container = s.prefix.WorkerNamePrefix() + w.Name
 	}
 	dest.uid = string(obj.GetUID())
-	if runtime != backend.RuntimeAntigravity || dest.uid == "" || obj.GetDeletionTimestamp() != nil {
-		return inputBinding{}, dest, errors.New("not an active Antigravity member")
+	if runtime != adapter.runtime || dest.uid == "" || obj.GetDeletionTimestamp() != nil {
+		return inputBinding{}, dest, errors.New("member does not support this subscription")
 	}
 	endpoint := "native://" + spec.Provider + "/" + spec.Name
 	return bindTarget(endpoint, []any{dest.uid, dest.container, obj.GetGeneration()}), dest, nil
@@ -58,5 +84,5 @@ func (s *secureInputs) nativeAction(ctx context.Context, req *secureInput, actio
 	if !ok {
 		return backend.LoginResult{}, errors.New("native login requires Docker")
 	}
-	return docker.NativeLogin(ctx, dest.container, dest.uid, action, req.ID, code)
+	return subscriptionFor(req.Provider).login(docker, ctx, dest.container, dest.uid, action, req.ID, code)
 }

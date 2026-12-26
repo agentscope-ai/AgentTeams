@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/url"
 	"os"
+	"strconv"
+	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 )
@@ -18,8 +21,9 @@ import (
 func projectCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "project",
-		Short: "Intervene in or manage a project (pause/resume/replan/create/cancel/complete)",
+		Short: "Inspect or manage a project (attention/pause/resume/replan/create/cancel/complete)",
 	}
+	cmd.AddCommand(projectAttentionCmd())
 	cmd.AddCommand(projectPauseCmd())
 	cmd.AddCommand(projectResumeCmd())
 	cmd.AddCommand(projectReplanCmd())
@@ -195,4 +199,93 @@ func projectWrite(method, path string, body map[string]any) error {
 	}
 	fmt.Println(string(out))
 	return nil
+}
+
+func projectAttentionCmd() *cobra.Command {
+	var (
+		team            string
+		limit           int
+		includeResolved bool
+		output          string
+	)
+	cmd := &cobra.Command{
+		Use:   "attention <project-id>",
+		Short: "List task attention requests waiting for a human decision",
+		Long: `List the attention requests recorded on a project's tasks.
+
+  agt project attention demo-project
+  agt project attention demo-project --team alpha --limit 10
+  agt project attention demo-project --include-resolved -o json
+
+The command is read-only and calls GET /api/v1/projects/{id}/attention with
+the configured Controller identity. By default the server returns unresolved
+requests only; --include-resolved also returns resolved records. JSON output
+is the server response verbatim (re-indented), so additional fields survive.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if output != "table" && output != "json" {
+				return fmt.Errorf("output must be table or json")
+			}
+			if cmd.Flags().Changed("limit") && limit < 1 {
+				return fmt.Errorf("limit must be a positive integer")
+			}
+			query := url.Values{}
+			if team != "" {
+				query.Set("team", team)
+			}
+			if limit > 0 {
+				query.Set("limit", strconv.Itoa(limit))
+			}
+			if includeResolved {
+				query.Set("include_resolved", "1")
+			}
+			path := "/api/v1/projects/" + url.PathEscape(args[0]) + "/attention"
+			if encoded := query.Encode(); encoded != "" {
+				path += "?" + encoded
+			}
+			data, err := NewAPIClient().DoRaw("GET", path)
+			if err != nil {
+				return fmt.Errorf("list project attention: %w", err)
+			}
+			if output == "json" {
+				var formatted bytes.Buffer
+				if err := json.Indent(&formatted, data, "", "  "); err != nil {
+					return fmt.Errorf("decode attention response: %w", err)
+				}
+				_, err := fmt.Fprintln(cmd.OutOrStdout(), formatted.String())
+				return err
+			}
+			var resp struct {
+				Items []struct {
+					TaskID   string `json:"task_id"`
+					Kind     string `json:"kind"`
+					Question string `json:"question"`
+					Resolved bool   `json:"resolved"`
+				} `json:"items"`
+			}
+			if err := json.Unmarshal(data, &resp); err != nil {
+				return fmt.Errorf("decode attention response: %w", err)
+			}
+			out := cmd.OutOrStdout()
+			if len(resp.Items) == 0 {
+				_, err := fmt.Fprintln(out, "No attention requests found.")
+				return err
+			}
+			w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+			fmt.Fprintln(w, "TASK ID\tKIND\tSTATE\tQUESTION")
+			for _, item := range resp.Items {
+				state := "pending"
+				if item.Resolved {
+					state = "resolved"
+				}
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", traceCell(item.TaskID), traceCell(item.Kind), state, traceCell(item.Question))
+			}
+			return w.Flush()
+		},
+	}
+	cmd.Flags().StringVar(&team, "team", "", "owning team for an ambiguous project id")
+	cmd.Flags().IntVar(&limit, "limit", 0, "maximum number of attention requests (server default: 200, max: 500)")
+	cmd.Flags().BoolVar(&includeResolved, "include-resolved", false, "include resolved attention requests")
+	cmd.Flags().StringVarP(&output, "output", "o", "table", "Output format: table or json")
+	return cmd
 }

@@ -387,6 +387,7 @@ func (s *secureInputs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, 409, "request already handled")
 		return
 	}
+	var verificationURL string
 	switch action {
 	case "cancel":
 		req.Status, req.key = "cancelled", nil
@@ -402,7 +403,24 @@ func (s *secureInputs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// A disconnected browser must not cause a second save on retry.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 60*time.Second)
 		defer cancel()
-		status := s.save(ctx, req, secret)
+		var status string
+		if nativeInput(req.Provider) {
+			result, err := s.nativeAction(ctx, req, "submit", secret)
+			switch {
+			case err != nil:
+				status = "failed"
+			case result.Reason == "verification_required":
+				status, verificationURL = result.Reason, result.URL
+			case result.Reason == "region_unavailable":
+				status = result.Reason
+			case result.Authenticated:
+				status = "saved"
+			default:
+				status = "failed"
+			}
+		} else {
+			status = s.save(ctx, req, secret)
+		}
 		s.mu.Lock()
 		req.Status = status
 	default:
@@ -415,22 +433,16 @@ func (s *secureInputs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if action == "cancel" && nativeInput(result.Provider) {
 		_, _ = s.nativeAction(r.Context(), &result, "cancel", "")
 	}
-	httputil.WriteJSON(w, 200, result)
+	// Only return the challenge to the submitting human. Never persist it in the ticket.
+	httputil.WriteJSON(w, 200, struct {
+		secureInput
+		VerificationURL string `json:"verificationURL,omitempty"`
+	}{result, verificationURL})
 }
 
 // The existing gateway handlers own persistence. Do not echo their response
 // bodies or upstream errors, which may contain credential material.
 func (s *secureInputs) save(ctx context.Context, req *secureInput, secret string) string {
-	if nativeInput(req.Provider) {
-		result, err := s.nativeAction(ctx, req, "submit", secret)
-		if err == nil && result.Reason == "region_unavailable" {
-			return "region_unavailable"
-		}
-		if err != nil || !result.Authenticated {
-			return "failed"
-		}
-		return "saved"
-	}
 	h := s.assets
 	h.mu.Lock()
 	defer h.mu.Unlock()

@@ -131,6 +131,13 @@ func (d *DockerBackend) NativeLogin(ctx context.Context, name, uid, action, tick
 	if err != nil || status != 0 || json.Unmarshal([]byte(out), &result) != nil {
 		return LoginResult{}, unavailable
 	}
+	if action == "submit" && result.Reason == "verification_required" && !result.Authenticated {
+		u, err := url.Parse(result.URL)
+		if err != nil || u.Scheme != "https" || u.User != nil || u.Host != "accounts.google.com" || !strings.HasPrefix(u.EscapedPath(), "/v3/signin/") || len(result.URL) > 8192 {
+			result.URL = ""
+		}
+		return result, nil
+	}
 	if action != "start" {
 		result.URL = ""
 	}

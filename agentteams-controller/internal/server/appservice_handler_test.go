@@ -50,6 +50,7 @@ func mentionEvent(roomID, eventID, sender string, userIDs []string) matrixEvent 
 	}
 	ev.Content.Mentions = &struct {
 		UserIDs []string `json:"user_ids"`
+		Room    bool     `json:"room,omitempty"`
 	}{UserIDs: userIDs}
 	return ev
 }
@@ -1200,7 +1201,7 @@ func TestAppserviceDedupMapBounded(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d, want 200", rec.Code)
 	}
-	if got := len(handler.seen); got >= appserviceDedupFlood {
+	if got := handler.seen.Len(); got >= appserviceDedupFlood {
 		t.Fatalf("dedup map holds %d entries after %d distinct events; it must be bounded, not grow with every mention",
 			got, appserviceDedupFlood)
 	}

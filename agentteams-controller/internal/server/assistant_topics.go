@@ -33,6 +33,10 @@ type assistantTopic struct {
 
 var topicRequestID = regexp.MustCompile("^[a-zA-Z0-9_-]{16,80}$")
 
+func assistantTopicKey(prefix, room, agent, uid string) string {
+	return path.Join(prefix, "topics", fmt.Sprintf("%x.json", sha256.Sum256([]byte(room+"|"+agent+"|"+uid))))
+}
+
 func topicTitle(input string) string {
 	text := strings.Join(strings.Fields(input), " ")
 	if text == "" {
@@ -76,7 +80,7 @@ func (h *AssistantHandler) Topics(w http.ResponseWriter, r *http.Request) {
 		fail(409, "assistant runtime does not support private conversations")
 		return
 	}
-	key := path.Join(a.prefix, "topics", fmt.Sprintf("%x.json", sha256.Sum256([]byte(a.room+"|"+a.agent+"|"+strings.Split(a.owner, ":")[0]))))
+	key := assistantTopicKey(a.prefix, a.room, a.agent, strings.Split(a.owner, ":")[0])
 	topics := []assistantTopic{}
 	rev, err := h.load(ctx, key, &topics)
 	if err != nil {

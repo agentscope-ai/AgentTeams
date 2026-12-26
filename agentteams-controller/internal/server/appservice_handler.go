@@ -6,12 +6,11 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
-	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/util/retry"
+	"golang.org/x/sync/singleflight"
+	"k8s.io/utils/lru"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
@@ -20,15 +19,9 @@ const roleTeamWorker = "worker"
 const roleTeamLeader = "team_leader"
 
 const (
-	// appserviceDedupTTL is how long a processed mention event stays in the
-	// dedup map. The homeserver re-pushes a failed transaction within its
-	// sending queue's retry window (minutes), so one hour comfortably covers
-	// every realistic redelivery while entries cannot accumulate forever.
-	appserviceDedupTTL = time.Hour
-	// appserviceDedupMaxEntries bounds the dedup map independently of the
-	// TTL: more distinct mention events than this inside a single TTL window
-	// would each cost at most one idempotent re-wake (Running is set only
-	// from Sleeping), never a double-apply.
+	// Best-effort replay protection across successful AppService pushes.
+	// Retries after eviction or a process restart recheck the current state.
+	appserviceDedupTTL        = time.Hour
 	appserviceDedupMaxEntries = 8192
 )
 
@@ -43,9 +36,13 @@ type AppserviceHandler struct {
 	client    client.Client // K8s client
 	namespace string
 	now       func() time.Time
+	indexed   bool
+	archives  *TaskRoomArchiveHandler
+	rooms     *lru.Cache
+	woken     *lru.Cache // successful writes by Worker UID and observed resource version
+	flight    singleflight.Group
 
-	mu   sync.Mutex
-	seen map[string]time.Time // event dedup: "roomID/eventID/userID" -> expiry
+	seen *lru.Cache // event identity -> expiry, constant-time eviction at capacity
 }
 
 // NewAppserviceHandler creates a handler for Matrix appservice transaction pushes.
@@ -55,7 +52,9 @@ func NewAppserviceHandler(hsToken string, c client.Client, namespace string) *Ap
 		client:    c,
 		namespace: namespace,
 		now:       time.Now,
-		seen:      make(map[string]time.Time),
+		rooms:     lru.New(4096),
+		woken:     lru.New(1024),
+		seen:      lru.New(appserviceDedupMaxEntries),
 	}
 }
 
@@ -68,8 +67,17 @@ type matrixEvent struct {
 	EventID string `json:"event_id"`
 	Sender  string `json:"sender"`
 	Content struct {
+		Body     string          `json:"body"`
+		MsgType  string          `json:"msgtype"`
+		Edit     json.RawMessage `json:"m.new_content,omitempty"`
+		Progress json.RawMessage `json:"org.agentteams.progress_only,omitempty"`
+		Internal json.RawMessage `json:"org.agentteams.coordination,omitempty"`
+		Control  json.RawMessage `json:"com.agentteams.control,omitempty"`
+		Answer   json.RawMessage `json:"com.agentteams.answer,omitempty"`
+		Trigger  json.RawMessage `json:"m.teamharness.trigger,omitempty"`
 		Mentions *struct {
 			UserIDs []string `json:"user_ids"`
+			Room    bool     `json:"room,omitempty"`
 		} `json:"m.mentions"`
 	} `json:"content"`
 }
@@ -80,7 +88,7 @@ type transactionBody struct {
 
 // HandleTransactions handles PUT /_matrix/app/v1/transactions/{txnId}.
 // The homeserver pushes batches of events here; we filter for m.room.message
-// events with m.mentions, then wake matching sleeping workers.
+// events addressed to Workers or eligible for Leader intake.
 func (h *AppserviceHandler) HandleTransactions(w http.ResponseWriter, r *http.Request) {
 	logger := log.FromContext(r.Context()).WithName("appservice")
 	txnID := txnIDFromPath(r.URL.Path)
@@ -122,10 +130,19 @@ func (h *AppserviceHandler) HandleTransactions(w http.ResponseWriter, r *http.Re
 			continue
 		}
 		if event.Content.Mentions == nil || len(event.Content.Mentions.UserIDs) == 0 {
+			if event.implicitInput() {
+				if err := h.handleMention(r.Context(), event.RoomID, event.EventID, event.Sender, ""); err != nil {
+					logger.Error(err, "resolve human room input", "roomID", event.RoomID)
+					mentionFailed = true
+				}
+			}
 			continue
 		}
 		mentionCount++
 		for _, userID := range event.Content.Mentions.UserIDs {
+			if userID == "" {
+				continue
+			}
 			if err := h.handleMention(r.Context(), event.RoomID, event.EventID, event.Sender, userID); err != nil {
 				logger.Error(err, "handle mention event",
 					"txnID", txnID, "roomID", event.RoomID, "eventID", event.EventID,
@@ -136,7 +153,7 @@ func (h *AppserviceHandler) HandleTransactions(w http.ResponseWriter, r *http.Re
 	}
 
 	if mentionCount > 0 {
-		logger.Info("appservice transaction processed",
+		logger.V(1).Info("appservice transaction processed",
 			"txnID", txnID,
 			"totalEvents", len(body.Events), "mentionEvents", mentionCount)
 	}
@@ -199,7 +216,7 @@ func (h *AppserviceHandler) handleMention(ctx context.Context, roomID, eventID, 
 	logger := log.FromContext(ctx).WithName("appservice")
 
 	// Dedup by roomID/eventID/userID, with entries expiring after
-	// appserviceDedupTTL (the map is bounded, see markSeen).
+	// appserviceDedupTTL or earlier on LRU eviction.
 	//
 	// Mark-after-confirm: we record the event as seen only AFTER a
 	// successful wake. Marking before the wake (the historical behavior)
@@ -218,270 +235,26 @@ func (h *AppserviceHandler) handleMention(ctx context.Context, roomID, eventID, 
 	if eventID != "" {
 		key = fmt.Sprintf("%s/%s/%s", roomID, eventID, userID)
 		now := h.now()
-		h.mu.Lock()
-		if exp, ok := h.seen[key]; ok && !now.After(exp) {
-			h.mu.Unlock()
+		if exp, ok := h.seen.Get(key); ok && !now.After(exp.(time.Time)) {
 			logger.V(1).Info("mention skipped: duplicate event",
 				"roomID", roomID, "eventID", eventID, "mentionedUser", userID)
 			return nil
 		}
-		h.mu.Unlock()
 	}
 
 	logger.V(1).Info("mention dispatch",
 		"roomID", roomID, "eventID", eventID,
 		"sender", sender, "mentionedUser", userID)
 
-	if err := h.wakeStandaloneWorker(ctx, roomID, userID); err != nil {
-		return fmt.Errorf("wake standalone worker: %w", err)
-	}
-	if err := h.wakeTeamWorker(ctx, roomID, userID); err != nil {
-		return fmt.Errorf("wake team worker: %w", err)
+	_, err, _ := h.flight.Do(fmt.Sprintf("route:%q:%q:%q", roomID, sender, userID), func() (any, error) {
+		return nil, h.routeWake(ctx, roomID, sender, userID)
+	})
+	if err != nil {
+		return err
 	}
 
 	if key != "" {
-		h.mu.Lock()
-		h.markSeen(key, h.now())
-		h.mu.Unlock()
-	}
-	return nil
-}
-
-// markSeen records key as processed until now+appserviceDedupTTL. Expired
-// entries are dropped first so the map cannot grow without bound over the
-// process lifetime: it holds at most appserviceDedupMaxEntries live or
-// expired entries, even under a flood of distinct mention events. If a
-// single TTL window still fills the map past the cap, an arbitrary entry is
-// evicted to keep memory bounded; the only cost is an idempotent re-wake.
-// Callers must hold h.mu.
-func (h *AppserviceHandler) markSeen(key string, now time.Time) {
-	if len(h.seen) >= appserviceDedupMaxEntries {
-		for k, exp := range h.seen {
-			if now.After(exp) {
-				delete(h.seen, k)
-			}
-		}
-		for len(h.seen) >= appserviceDedupMaxEntries {
-			for k := range h.seen {
-				delete(h.seen, k)
-				break
-			}
-		}
-	}
-	h.seen[key] = now.Add(appserviceDedupTTL)
-}
-
-// wakeStandaloneWorker wakes a standalone Worker whose MatrixUserID matches
-// the mentioned user, provided the mention occurred in the worker's own room.
-func (h *AppserviceHandler) wakeStandaloneWorker(ctx context.Context, roomID, userID string) error {
-	logger := log.FromContext(ctx).WithName("appservice")
-
-	var workers v1beta1.WorkerList
-	if err := h.client.List(ctx, &workers, client.InNamespace(h.namespace)); err != nil {
-		logger.Error(err, "list standalone Worker CRs failed",
-			"namespace", h.namespace, "mentionedUser", userID)
-		return err
-	}
-	var (
-		matchedUser  int // CRs whose Status.MatrixUserID equals the mentioned user
-		notSleeping  int // matched but already Running/Stopped
-		roomMismatch int // matched + Sleeping but mention came from foreign room
-		wokenUp      int
-	)
-	for _, worker := range workers.Items {
-		if worker.Status.MatrixUserID != userID {
-			continue
-		}
-		matchedUser++
-		if worker.Spec.DesiredState() != "Sleeping" {
-			notSleeping++
-			logger.V(1).Info("mention skipped: standalone worker not Sleeping",
-				"worker", worker.Name, "desiredState", worker.Spec.DesiredState())
-			continue
-		}
-		// Permission: mention must come from worker's own room.
-		if worker.Status.RoomID != "" && roomID != "" && worker.Status.RoomID != roomID {
-			roomMismatch++
-			logger.V(1).Info("mention rejected: not worker own room",
-				"worker", worker.Name, "workerRoom", worker.Status.RoomID,
-				"mentionRoom", roomID)
-			continue
-		}
-		now := h.now().UTC().Format(time.RFC3339)
-		if err := h.setStandaloneWorkerRunning(ctx, worker.Name, now); err != nil {
-			logger.Error(err, "set standalone worker Running failed",
-				"worker", worker.Name, "room", roomID)
-			return err
-		}
-		wokenUp++
-		logger.Info("worker woken by mention",
-			"worker", worker.Name, "room", roomID, "type", "standalone")
-	}
-	if matchedUser == 0 {
-		// No standalone Worker advertises this Matrix user. Could be a
-		// team worker (handled by wakeTeamWorker next) or a stale mention
-		// for a deleted CR — verbose only to avoid log spam.
-		logger.V(1).Info("no standalone worker matched mention",
-			"mentionedUser", userID, "scanned", len(workers.Items))
-	} else if wokenUp == 0 {
-		logger.V(1).Info("standalone mention had no effect",
-			"mentionedUser", userID,
-			"matched", matchedUser, "notSleeping", notSleeping, "roomMismatch", roomMismatch)
-	}
-	return nil
-}
-
-// wakeTeamWorker wakes a team member (worker or team leader) whose
-// MatrixUserID matches the mentioned user. Permission boundary: the mention
-// must occur in either the member's own DM room, the team's shared room,
-// or — for the leader — the Leader↔Admin DM room. Mentions from other rooms
-// (e.g. another team's room) are rejected — this prevents cross-team wake.
-func (h *AppserviceHandler) wakeTeamWorker(ctx context.Context, roomID, userID string) error {
-	logger := log.FromContext(ctx).WithName("appservice")
-
-	var teams v1beta1.TeamList
-	if err := h.client.List(ctx, &teams, client.InNamespace(h.namespace)); err != nil {
-		logger.Error(err, "list Team CRs failed",
-			"namespace", h.namespace, "mentionedUser", userID)
-		return err
-	}
-	var (
-		matchedUser  int
-		notSleeping  int
-		roomMismatch int
-		noSpec       int
-		wokenUp      int
-	)
-	for _, team := range teams.Items {
-		teamRoomID := team.Status.TeamRoomID
-		leaderDMRoomID := team.Status.LeaderDMRoomID
-		for _, member := range team.Status.Members {
-			isLeader := member.Role == roleTeamLeader
-			if (member.Role != roleTeamWorker && !isLeader) || member.MatrixUserID != userID {
-				continue
-			}
-			matchedUser++
-
-			// === Permission boundary ===
-			// Mention must come from one of:
-			//   1. member.RoomID   — member's own DM room
-			//   2. teamRoomID      — team's shared room
-			//   3. leaderDMRoomID  — Leader↔Admin DM (leader members only)
-			// Anything else (e.g. another team's room) is rejected.
-			if roomID != "" {
-				allowed := false
-				if member.RoomID != "" && member.RoomID == roomID {
-					allowed = true
-				}
-				if teamRoomID != "" && teamRoomID == roomID {
-					allowed = true
-				}
-				if isLeader && leaderDMRoomID != "" && leaderDMRoomID == roomID {
-					allowed = true
-				}
-				// When both are empty, allow as fallback (bootstrapping).
-				// The fallback is only for a member whose known room set is
-				// fully empty: a leader whose Leader↔Admin DM is already
-				// populated has a partial room set, and the fallback must
-				// not widen that back to "any room".
-				if member.RoomID == "" && teamRoomID == "" && !(isLeader && leaderDMRoomID != "") {
-					allowed = true
-				}
-				if !allowed {
-					roomMismatch++
-					logger.V(1).Info("mention rejected: room not in allowed set",
-						"roomID", roomID, "worker", member.Name,
-						"team", team.Name, "workerRoom", member.RoomID,
-						"teamRoom", teamRoomID)
-					continue
-				}
-			}
-
-			if !isTeamMemberRef(&team, member.Name) {
-				noSpec++
-				logger.V(1).Info("mention skipped: team member ref not found",
-					"worker", member.Name, "team", team.Name)
-				continue
-			}
-			var worker v1beta1.Worker
-			if err := h.client.Get(ctx, types.NamespacedName{Name: member.Name, Namespace: h.namespace}, &worker); err != nil {
-				noSpec++
-				logger.V(1).Info("mention skipped: worker CR not found",
-					"worker", member.Name, "team", team.Name)
-				continue
-			}
-			if worker.Spec.DesiredState() != "Sleeping" {
-				notSleeping++
-				logger.V(1).Info("mention skipped: team member not Sleeping",
-					"worker", member.Name, "team", team.Name,
-					"desiredState", worker.Spec.DesiredState())
-				continue
-			}
-			now := h.now().UTC().Format(time.RFC3339)
-			if err := h.setStandaloneWorkerRunning(ctx, member.Name, now); err != nil {
-				logger.Error(err, "set team member Running failed",
-					"team", team.Name, "worker", member.Name, "room", roomID)
-				return err
-			}
-			wokenUp++
-			logger.Info("worker woken by mention",
-				"worker", member.Name, "team", team.Name,
-				"room", roomID, "type", "team")
-		}
-	}
-	if matchedUser == 0 {
-		logger.V(1).Info("no team member matched mention",
-			"mentionedUser", userID, "scannedTeams", len(teams.Items))
-	} else if wokenUp == 0 {
-		logger.V(1).Info("team mention had no effect",
-			"mentionedUser", userID,
-			"matched", matchedUser, "notSleeping", notSleeping,
-			"roomMismatch", roomMismatch, "noSpec", noSpec)
-	}
-	return nil
-}
-
-// --- CR mutation helpers (mirrored from mention_watcher.go) ---
-
-func (h *AppserviceHandler) setStandaloneWorkerRunning(ctx context.Context, name, lastActiveAt string) error {
-	logger := log.FromContext(ctx).WithName("appservice")
-	running := "Running"
-	specPatched := false
-	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		var worker v1beta1.Worker
-		if err := h.client.Get(ctx, types.NamespacedName{Name: name, Namespace: h.namespace}, &worker); err != nil {
-			return client.IgnoreNotFound(err)
-		}
-		if worker.Spec.DesiredState() != "Sleeping" {
-			return nil
-		}
-		worker.Spec.State = &running
-		if err := h.client.Update(ctx, &worker); err != nil {
-			return err
-		}
-		specPatched = true
-		return nil
-	}); err != nil {
-		return err
-	}
-	if specPatched {
-		logger.Info("standalone worker spec.state patched to Running by mention",
-			"worker", name)
-	}
-	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		var worker v1beta1.Worker
-		if err := h.client.Get(ctx, types.NamespacedName{Name: name, Namespace: h.namespace}, &worker); err != nil {
-			return client.IgnoreNotFound(err)
-		}
-		if !isLastActiveNewer(lastActiveAt, worker.Status.LastActiveAt) {
-			return nil
-		}
-		worker.Status.LastActiveAt = lastActiveAt
-		return h.client.Status().Update(ctx, &worker)
-	}); err != nil {
-		logger.Error(err, "update standalone worker status.lastActiveAt failed (non-fatal)",
-			"worker", name)
-		return err
+		h.seen.Add(key, h.now().Add(appserviceDedupTTL))
 	}
 	return nil
 }

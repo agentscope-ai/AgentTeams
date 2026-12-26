@@ -14,6 +14,10 @@
 
 ARG HIGRESS_REGISTRY=higress-registry.cn-hangzhou.cr.aliyuncs.com
 ARG AGENTTEAMS_CONTROLLER_IMAGE=agentteams/agentteams-controller:latest
+# HIGRESS_VERSION is the Higress release bundled by the all-in-one base. It is
+# exported as an env var and written to /etc/higress_version so deployment
+# tooling (the workbench cluster-info probe) can report the Higress version.
+ARG HIGRESS_VERSION=2.2.8
 
 # ============ Stage 1: Tuwunel Matrix Server ============
 ARG TUWUNEL_IMAGE=higress-registry.cn-hangzhou.cr.aliyuncs.com/higress/tuwunel:2.0.0-agentteams.1
@@ -35,11 +39,13 @@ FROM ${AGENTTEAMS_CONTROLLER_IMAGE} AS agentteams-controller
 FROM ${HIGRESS_REGISTRY}/higress/all-in-one:2.2.5 AS higress-v129
 
 # ============ Final Image: Based on Higress all-in-one ============
-FROM ${HIGRESS_REGISTRY}/higress/all-in-one:2.2.8
+FROM ${HIGRESS_REGISTRY}/higress/all-in-one:${HIGRESS_VERSION}
 
+ARG HIGRESS_VERSION
+ENV HIGRESS_VERSION=${HIGRESS_VERSION}
 LABEL io.agentteams.unified-entry="1"
 
-RUN mkdir -p /var/log/agentteams
+RUN mkdir -p /var/log/agentteams && printf '%s\n' "${HIGRESS_VERSION}" > /etc/higress_version
 
 # ---- Stable binaries from build stages ----
 

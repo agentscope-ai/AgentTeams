@@ -76,6 +76,27 @@ jobs:
             }
           done
 
+      - name: Verify controller version stamps
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          case "${VERSION}" in
+            dev|latest)
+              echo "ERROR: refusing ${VERSION} as a release version"
+              exit 1
+              ;;
+          esac
+          for image in agentteams-controller agentteams-embedded; do
+            ref="${REGISTRY}/${REPO}/${image}:${VERSION}"
+            docker pull --platform linux/amd64 "${ref}"
+            got="$(docker run --rm --platform linux/amd64 --entrypoint /usr/local/bin/agentteams-controller "${ref}" --version | tail -1)"
+            if [ "${got}" != "${VERSION}" ]; then
+              echo "ERROR: ${image} reports controller version '${got}', expected '${VERSION}'"
+              exit 1
+            fi
+            echo "OK: ${image} --version = ${got}"
+          done
+
       - name: Verify and smoke-test DeepSeek Harness runtime image
         run: |
           IMAGE="${{ env.REGISTRY }}/${{ env.REPO }}/agentteams-harness-deepseek:${{ env.DEEPSEEK_HARNESS_WORKER_VERSION }}"

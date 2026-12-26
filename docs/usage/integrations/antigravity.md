@@ -10,6 +10,9 @@ model mapping or automatic fallback. Each member has an independent sign-in.
    against the same Core revision. Configure `AGENTTEAMS_ANTIGRAVITY_IMAGE`
    on the Docker Controller to point to the trusted image. Pin a digest for
    deployment. Use a Dashboard revision that supports native sign-in.
+   For first installation, use the [Docker installer settings](https://github.com/agentteams-group/agentteams-group.github.io/blob/e200197/docs/antigravity-docker.md)
+   with the matching embedded and Dashboard images. Set
+   `AGENTTEAMS_MANAGER_RUNTIME=antigravity` and disable Matrix E2EE.
 2. Create a Manager or Worker with runtime `antigravity` and omit model fields.
    For example, run `agt create worker --name reviewer --runtime antigravity`.
    You can assign an existing Worker as Leader when creating a team.
@@ -22,6 +25,10 @@ model mapping or automatic fallback. Each member has an independent sign-in.
    does not establish model availability. For location errors, check the
    [official FAQ](https://antigravity.google/docs/faq/) and your signed-in
    [Terms country version](https://policies.google.com/terms).
+
+If the CLI reports expired authentication or exhausted quota, the runtime
+pauses further calls, including after a restart. Wait for quota to reset
+if needed, then reconnect the member in Model Connections.
 
 ## Isolation and lifecycle
 

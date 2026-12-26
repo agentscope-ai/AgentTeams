@@ -746,6 +746,20 @@ func (p *Provisioner) loadWorkerCredentials(ctx context.Context, credentialName 
 func (p *Provisioner) ensureWorkerStoragePolicy(ctx context.Context, credentialName, workerName, teamName string) error {
 	req := oss.PolicyRequest{WorkerName: workerName, TeamName: teamName}
 	if p.workerReader != nil {
+		// Team Leaders (TeamWorkerRef role team_leader) get shared/projects/
+		// (project reports); ordinary workers do not (T-55 option A).
+		var teams v1beta1.TeamList
+		if err := p.workerReader.List(ctx, &teams); err == nil {
+			for _, t := range teams.Items {
+				for _, m := range t.Spec.WorkerMembers {
+					if m.Name == workerName && m.Role == "team_leader" {
+						req.IsLeader = true
+					}
+				}
+			}
+		}
+	}
+	if p.workerReader != nil {
 		var worker v1beta1.Worker
 		err := p.workerReader.Get(ctx, client.ObjectKey{Namespace: p.namespace, Name: credentialName}, &worker)
 		if err != nil && !apierrors.IsNotFound(err) {

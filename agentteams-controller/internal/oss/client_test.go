@@ -165,7 +165,7 @@ func TestMinIOClient_MirrorPassesOverwriteAndRemove(t *testing.T) {
 func TestMinIOAdminClient_BuildWorkerPolicy(t *testing.T) {
 	c := NewMinIOAdminClient(Config{Bucket: "agentteams-storage"})
 
-	policy := c.buildWorkerPolicy("worker-1", "agentteams-storage", "team-dev", false)
+	policy := c.buildWorkerPolicy("worker-1", "agentteams-storage", "team-dev", false, false)
 
 	if policy.Version != "2012-10-17" {
 		t.Errorf("Version = %q", policy.Version)
@@ -266,10 +266,10 @@ func TestMinIOAdminClient_BuildWorkerPolicy(t *testing.T) {
 		if r == "arn:aws:s3:::agentteams-storage/agents/worker-1/" {
 			hasWorkerDirResource = true
 		}
-		if r == "arn:aws:s3:::agentteams-storage/shared" {
+		if r == "arn:aws:s3:::agentteams-storage/shared/tasks" {
 			hasSharedExactResource = true
 		}
-		if r == "arn:aws:s3:::agentteams-storage/shared/" {
+		if r == "arn:aws:s3:::agentteams-storage/shared/tasks/" {
 			hasSharedDirResource = true
 		}
 		if r == "arn:aws:s3:::agentteams-storage/teams/team-dev/" {
@@ -314,7 +314,7 @@ func TestMinIOAdminClient_BuildWorkerPolicy(t *testing.T) {
 func TestMinIOAdminClient_BuildWorkerPolicyNoTeam(t *testing.T) {
 	c := NewMinIOAdminClient(Config{Bucket: "agentteams-storage"})
 
-	policy := c.buildWorkerPolicy("worker-solo", "agentteams-storage", "", false)
+	policy := c.buildWorkerPolicy("worker-solo", "agentteams-storage", "", false, false)
 
 	rwStmt := policy.Statement[2]
 	for _, r := range rwStmt.Resource {
@@ -330,7 +330,7 @@ func TestMinIOAdminClient_BuildWorkerPolicyNoTeam(t *testing.T) {
 func TestMinIOAdminClient_BuildManagerPolicy(t *testing.T) {
 	c := NewMinIOAdminClient(Config{Bucket: "agentteams-storage"})
 
-	policy := c.buildWorkerPolicy("default", "agentteams-storage", "", true)
+	policy := c.buildWorkerPolicy("default", "agentteams-storage", "", true, false)
 
 	if len(policy.Statement) != 4 {
 		t.Fatalf("expected 4 statements, got %d", len(policy.Statement))
@@ -443,4 +443,44 @@ func stringSliceContains(values []string, want string) bool {
 		}
 	}
 	return false
+}
+
+func TestWorkerPolicySharedNarrowing(t *testing.T) {
+	c := NewMinIOAdminClient(Config{})
+	allowResources := func(policy s3Policy) []string {
+		var out []string
+		for _, st := range policy.Statement {
+			if st.Effect == "Allow" {
+				out = append(out, st.Resource...)
+			}
+		}
+		return out
+	}
+	plain := c.buildWorkerPolicy("worker-1", "agentteams-storage", "team-dev", false, false)
+	for _, r := range allowResources(plain) {
+		if r == "arn:aws:s3:::agentteams-storage/shared/*" || r == "arn:aws:s3:::agentteams-storage/shared/projects/*" || r == "arn:aws:s3:::agentteams-storage/shared/reports/*" {
+			t.Errorf("non-leader policy must not grant %s (T-55 option A)", r)
+		}
+	}
+	for _, want := range []string{"arn:aws:s3:::agentteams-storage/shared/tasks/*", "arn:aws:s3:::agentteams-storage/shared/events/*"} {
+		found := false
+		for _, r := range allowResources(plain) {
+			if r == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("non-leader policy must grant %s", want)
+		}
+	}
+	leader := c.buildWorkerPolicy("leader-1", "agentteams-storage", "team-dev", false, true)
+	found := false
+	for _, r := range allowResources(leader) {
+		if r == "arn:aws:s3:::agentteams-storage/shared/projects/*" {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("leader policy must grant shared/projects/* (project reports)")
+	}
 }

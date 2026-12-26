@@ -120,7 +120,7 @@ func (c *MinIOAdminClient) EnsurePolicy(ctx context.Context, req PolicyRequest) 
 		bucket = c.config.Bucket
 	}
 
-	policy := c.buildWorkerPolicy(req.WorkerName, bucket, req.TeamName, req.IsManager)
+	policy := c.buildWorkerPolicy(req.WorkerName, bucket, req.TeamName, req.IsManager, req.IsLeader)
 	promptNames := req.ProtectedPromptNames
 	if req.ProtectWorkspacePrompt {
 		promptNames = append(append([]string(nil), promptNames...), req.WorkerName)
@@ -245,7 +245,7 @@ type s3PolicyStatement struct {
 	Condition map[string]interface{} `json:"Condition,omitempty"`
 }
 
-func (c *MinIOAdminClient) buildWorkerPolicy(workerName, bucket, teamName string, isManager bool) s3Policy {
+func (c *MinIOAdminClient) buildWorkerPolicy(workerName, bucket, teamName string, isManager, isLeader bool) s3Policy {
 	listPrefixes := []string{
 		"agents",
 		"agents/",
@@ -261,15 +261,23 @@ func (c *MinIOAdminClient) buildWorkerPolicy(workerName, bucket, teamName string
 		fmt.Sprintf("agents/%s/config/*", workerName),
 		"shared",
 		"shared/",
-		"shared/*",
+		"shared/tasks",
+		"shared/tasks/",
+		"shared/tasks/*",
+		"shared/events",
+		"shared/events/",
+		"shared/events/*",
 	}
 	rwResources := []string{
 		fmt.Sprintf("arn:aws:s3:::%s/agents/%s", bucket, workerName),
 		fmt.Sprintf("arn:aws:s3:::%s/agents/%s/", bucket, workerName),
 		fmt.Sprintf("arn:aws:s3:::%s/agents/%s/*", bucket, workerName),
-		fmt.Sprintf("arn:aws:s3:::%s/shared", bucket),
-		fmt.Sprintf("arn:aws:s3:::%s/shared/", bucket),
-		fmt.Sprintf("arn:aws:s3:::%s/shared/*", bucket),
+		fmt.Sprintf("arn:aws:s3:::%s/shared/tasks", bucket),
+		fmt.Sprintf("arn:aws:s3:::%s/shared/tasks/", bucket),
+		fmt.Sprintf("arn:aws:s3:::%s/shared/tasks/*", bucket),
+		fmt.Sprintf("arn:aws:s3:::%s/shared/events", bucket),
+		fmt.Sprintf("arn:aws:s3:::%s/shared/events/", bucket),
+		fmt.Sprintf("arn:aws:s3:::%s/shared/events/*", bucket),
 	}
 
 	if isManager {
@@ -295,6 +303,20 @@ func (c *MinIOAdminClient) buildWorkerPolicy(workerName, bucket, teamName string
 		)
 	}
 
+	if isLeader {
+		// Team Leaders write project reports (shared/projects/<key>/result.md);
+		// ordinary workers do not get shared/projects/ or shared/reports/.
+		listPrefixes = append(listPrefixes,
+			"shared/projects",
+			"shared/projects/",
+			"shared/projects/*",
+		)
+		rwResources = append(rwResources,
+			fmt.Sprintf("arn:aws:s3:::%s/shared/projects", bucket),
+			fmt.Sprintf("arn:aws:s3:::%s/shared/projects/", bucket),
+			fmt.Sprintf("arn:aws:s3:::%s/shared/projects/*", bucket),
+		)
+	}
 	if teamName != "" {
 		listPrefixes = append(listPrefixes,
 			"teams",

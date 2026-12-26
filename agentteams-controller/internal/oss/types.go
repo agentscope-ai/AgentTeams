@@ -65,6 +65,7 @@ type PolicyRequest struct {
 	Bucket                 string   // bucket name, e.g. "agentteams-storage"
 	TeamName               string   // optional: grants additional access to teams/<teamName>/ prefix
 	IsManager              bool     // when true, grants additional access to manager/ prefix for workspace sync
+	IsLeader               bool     // when true, grants shared/projects/ (Team Leaders write project reports)
 	ProtectWorkspacePrompt bool     // restrict writes to the canonical prompt object
 	ProtectedPromptNames   []string // storage identities whose canonical prompts this user may only read
 }

@@ -506,6 +506,11 @@ func LoadConfig() *Config {
 		}
 	}
 
+	// Native sign-in chooses the model. Keep the gateway default for other runtimes.
+	if cfg.ManagerRuntime == backend.RuntimeAntigravity {
+		cfg.ManagerModel = ""
+	}
+
 	// Validate AppService tokens when AS mode is enabled.
 	// Tokens must be provided via env vars (set by install script or manually).
 	// We do NOT auto-generate at runtime to prevent token drift across restarts.

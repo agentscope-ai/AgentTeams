@@ -336,3 +336,11 @@ func (s WorkerRuntimeStore) save(ctx context.Context, state *WorkerRuntimeState,
 	}
 	return state, workerMatrixETag(data), nil
 }
+
+// SetWorkerRuntime drops gateway selections on both direct and reconciled native switches.
+func SetWorkerRuntime(w *v1beta1.Worker, runtime string) {
+	w.Spec.Runtime = runtime
+	if runtime == backend.RuntimeAntigravity {
+		w.Spec.Model, w.Spec.ModelProvider, w.Spec.SubagentModel = "", "", ""
+	}
+}

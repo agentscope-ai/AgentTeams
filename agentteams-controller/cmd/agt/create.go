@@ -66,7 +66,7 @@ func createWorkerCmd() *cobra.Command {
 			if err := validateWorkerName(name); err != nil {
 				return err
 			}
-			if model == "" && runtime != "antigravity" {
+			if model == "" && runtime != "" && runtime != "antigravity" {
 				model = defaultWorkerModel()
 			}
 			if soulFile != "" {
@@ -120,6 +120,15 @@ func createWorkerCmd() *cobra.Command {
 				return fmt.Errorf("create worker: %w", err)
 			}
 
+			// Account setup requires the member to exist before it can become Ready.
+			if runtime == "antigravity" || createResp["runtime"] == "antigravity" {
+				if outputFmt == "json" {
+					printJSON(createResp)
+				} else {
+					fmt.Printf("worker/%s create accepted. Authorize in Dashboard → Model Connections.\n", name)
+				}
+				return nil
+			}
 			if noWait {
 				if outputFmt == "json" {
 					printJSON(createResp)

@@ -188,3 +188,33 @@ func TestManagerModelSwitchPreflight(t *testing.T) {
 		}
 	}
 }
+
+func TestManagerCreatesNativeWorkerWithoutGatewayOrReadyPoll(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/workers" || r.Method != "POST" {
+			t.Errorf("unexpected request %s", r.URL.Path)
+			w.WriteHeader(400)
+			return
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		if body["model"] != "" || body["modelProvider"] != nil {
+			t.Error("unexpected model binding")
+		}
+		fmt.Fprint(w, `{"name":"alpha","phase":"Pending","runtime":"antigravity"}`)
+	}))
+	defer srv.Close()
+	t.Setenv("AGENTTEAMS_CONTROLLER_URL", srv.URL)
+	t.Setenv("AGENTTEAMS_AGENT_ROLE", "manager")
+	t.Setenv("AGENTTEAMS_DEFAULT_MODEL", "gateway-only")
+	t.Setenv("AGENTTEAMS_DEFAULT_WORKER_RUNTIME", "antigravity")
+	for _, args := range [][]string{{"--name", "alpha", "--runtime", "antigravity"}, {"--name", "alpha"}} {
+		cmd := createWorkerCmd()
+		cmd.SetArgs(args)
+		if err := cmd.Execute(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

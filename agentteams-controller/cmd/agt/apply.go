@@ -247,7 +247,7 @@ func applyWorkerZip(name, zipPath, runtimeOverride string) error {
 		if err := client.preflightWorkerSwitch(name, updateBody, "modelProvider"); err != nil {
 			return err
 		}
-	} else if model == "" {
+	} else if model == "" && runtime != "" && runtime != "antigravity" {
 		model = defaultWorkerModel()
 	}
 
@@ -317,7 +317,7 @@ func applyWorkerParams(name, model, runtime, image, identity, soul, soulFile,
 		return fmt.Errorf("check worker/%s: %w", name, err)
 	}
 
-	if !exists && model == "" {
+	if !exists && model == "" && runtime != "" && runtime != "antigravity" {
 		model = defaultWorkerModel()
 	}
 	req := map[string]interface{}{}

@@ -652,6 +652,43 @@ func TestUpdateTeamAdmin(t *testing.T) {
 	}
 }
 
+func TestNativeRuntimeModelSwitch(t *testing.T) {
+	scheme := newServerTestScheme(t)
+	worker := &v1beta1.Worker{}
+	mgr := &v1beta1.Manager{}
+	worker.Name, worker.Namespace, mgr.Name, mgr.Namespace = "dev", "default", "default", "default"
+	worker.Spec.Model, worker.Spec.ModelProvider, worker.Spec.SubagentModel = "old", "gw", "old-sub"
+	mgr.Spec.Model, mgr.Spec.ModelProvider = "old", "gw"
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worker, mgr).Build()
+	h := NewResourceHandler(c, "default", nil, "", nil)
+	for _, tc := range []struct {
+		name   string
+		update http.HandlerFunc
+	}{{"dev", h.UpdateWorker}, {"default", h.UpdateManager}} {
+		for _, step := range []struct {
+			body string
+			code int
+		}{{`{"runtime":"antigravity"}`, 200}, {`{"model":"other"}`, 400}, {`{"modelProvider":"gw"}`, 400}} {
+			req := httptest.NewRequest(http.MethodPut, "/", bytes.NewBufferString(step.body))
+			req.SetPathValue("name", tc.name)
+			rec := httptest.NewRecorder()
+			tc.update(rec, req)
+			if rec.Code != step.code {
+				t.Fatalf("%s %s: %d %s", tc.name, step.body, rec.Code, rec.Body.String())
+			}
+		}
+	}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(worker), worker); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(mgr), mgr); err != nil {
+		t.Fatal(err)
+	}
+	if worker.Spec.Model != "" || worker.Spec.ModelProvider != "" || worker.Spec.SubagentModel != "" || mgr.Spec.Model != "" || mgr.Spec.ModelProvider != "" {
+		t.Fatal("stale gateway binding")
+	}
+}
+
 func TestUpdateTeamHumanMembers(t *testing.T) {
 	initial := []v1beta1.TeamMemberSpec{{Name: "alice", Role: "member"}}
 	for _, tc := range []struct {

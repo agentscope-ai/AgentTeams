@@ -240,11 +240,12 @@ func managerVoiceModel(reader client.Reader, namespace string) func(context.Cont
 }
 
 type voiceInput struct {
-	Mode           string `json:"mode,omitempty"`
-	Running        bool   `json:"running,omitempty"`
-	Text           string `json:"text"`
-	Page           string `json:"page"`
-	HasCurrentTask bool   `json:"hasCurrentTask"`
+	Context        *voiceContext `json:"context,omitempty"`
+	Mode           string        `json:"mode,omitempty"`
+	Running        bool          `json:"running,omitempty"`
+	Text           string        `json:"text"`
+	Page           string        `json:"page"`
+	HasCurrentTask bool          `json:"hasCurrentTask"`
 }
 
 func newVoiceNavigationHandler(gatewayURL, defaultModel, override string, gatewayKey func(context.Context, string) (string, error), current ...func(context.Context) string) http.Handler {
@@ -281,23 +282,16 @@ func newVoiceNavigationHandler(gatewayURL, defaultModel, override string, gatewa
 				return
 			}
 			// Draft commands are local to the composer. Never classify their payload as a chat request.
-			compact := strings.Map(func(r rune) rune {
-				if unicode.IsSpace(r) || unicode.IsPunct(r) {
-					return -1
-				}
-				return r
-			}, input.Text)
-			for _, marker := range strings.Fields("输入框 填入 只填 仅填 只输入 只写草稿 不要发送 不发送 先别发 别发出去") {
-				if strings.Contains(compact, marker) {
-					w.Header().Set("Cache-Control", "no-store")
-					httputil.WriteJSON(w, http.StatusOK, voiceNavigationAction{Action: "ignore"})
-					return
-				}
+			if voiceDraft(input.Text) {
+				w.Header().Set("Cache-Control", "no-store")
+				httputil.WriteJSON(w, http.StatusOK, voiceNavigationAction{Action: "ignore"})
+				return
 			}
 		default:
 			httputil.WriteError(w, 400, "invalid mode")
 			return
 		}
+		input.Context = input.composerContext()
 		model := configured
 		if model == "" && len(current) > 0 {
 			model = current[0](r.Context())
@@ -316,7 +310,7 @@ func newVoiceNavigationHandler(gatewayURL, defaultModel, override string, gatewa
 		}
 		if input.Mode == "composer" {
 			w.Header().Set("Cache-Control", "no-store")
-			httputil.WriteJSON(w, http.StatusOK, composerAction(input.Text, input.Running, content))
+			httputil.WriteJSON(w, http.StatusOK, composerAction(input, content))
 			return
 		}
 		var action voiceNavigationAction
@@ -365,6 +359,10 @@ func voiceCompletion(parent context.Context, client *http.Client, gatewayURL str
 	case "composer":
 		prompt = composerPrompt
 		configureComposerInference(body, model)
+		if input.Context != nil {
+			prompt = chineseComposerPrompt
+			body[budget] = 512
+		}
 	}
 	body["messages"] = []map[string]string{{"role": "system", "content": prompt}, {"role": "user", "content": string(command)}}
 	payload, _ := json.Marshal(body)

@@ -17,7 +17,11 @@ In Dashboard, open **平台助手设置 → 语音导航**. An administrator can
 
 Long-pressing the composer microphone uses the same voice model setting and endpoint as navigation. Send `mode: "composer"`, `page: "chat"`, the original transcript in `text` and the current execution state in `running`. Keep explicit draft commands local. The global navigation microphone continues to use `mode: "continuous"`.
 
-The composer classifier evaluates transcript quality and intent in one request. The Controller returns only an action. Keep unfinished speech for the next utterance (`hold`), discard background speech and navigation (`ignore`), and ask for review on uncertain transcripts or invalid model output (`confirm`). A clear request can be sent (`send`), added to an active execution (`supplement`), or queued as a separate task (`queue`). Only the original transcript can be sent. On API failure, pause without sending. Upgrade the Controller first because older versions reject the new mode.
+The composer classifier evaluates transcript quality and intent in one request. Keep unfinished speech for the next utterance (`hold`), discard background speech and navigation (`ignore`), and ask for review on uncertain transcripts or invalid model output (`confirm`). A clear request can be sent (`send`), added to an active execution (`supplement`), or queued as a separate task (`queue`). On API failure, pause without sending. Upgrade the Controller first because older versions reject the new mode.
+
+For Chinese composer speech, clients can include `"context":{"language":"zh","task":"产品介绍","focus":"PPT 第3页","recent":["缩短标题"]}`. Build this brief from the active room on each turn. Limit the title to 160 characters, the active location to 80, and recent messages to two short excerpts of the speaker's own sent text (80 characters each). Exclude encrypted conversations, threads and drafts. The configured voice model receives this brief alongside the transcript. The Controller keeps no conversation history.
+
+For these requests only, an automatic delivery action may include `correctedText`. The Controller limits edits to same-sounding Chinese character substitutions and checks both versions for sensitive commands. Dotted numeric identifiers with three or more parts require review unless the exact identifier appears in the brief. If review is needed, always show the original transcript. Without a correction, use the original transcript as before.
 
 ## Request
 

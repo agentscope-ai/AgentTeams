@@ -48,3 +48,21 @@ func TestNativeAccountRejectsUnsupportedBackends(t *testing.T) {
 		t.Fatal("foreign native account mounted")
 	}
 }
+
+func TestNativeGoogleLoginURL(t *testing.T) {
+	const prefix = "/v3/signin/"
+	const base = "https://accounts.google.com"
+	if !validGoogleLoginURL(base+prefix+"accountchooser?continue=https%3A%2F%2Fantigravity.google", prefix) ||
+		!validGoogleLoginURL(base+"/o/oauth2/v2/auth?state=opaque", "/o/oauth2/") {
+		t.Fatal("expected official sign-in links")
+	}
+	for _, raw := range []string{
+		base + "/o/oauth2/v2/auth", base + ".invalid/v3/signin/check", base + "@invalid.test/v3/signin/check",
+		"https://other@accounts.google.com/v3/signin/check", "http://accounts.google.com/v3/signin/check",
+		base + prefix + "../../other", base + prefix + "%2e%2e/other", base + prefix + "check\\other",
+	} {
+		if validGoogleLoginURL(raw, prefix) {
+			t.Errorf("accepted unexpected verification link %q", raw)
+		}
+	}
+}

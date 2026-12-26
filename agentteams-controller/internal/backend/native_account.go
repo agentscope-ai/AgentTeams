@@ -132,8 +132,7 @@ func (d *DockerBackend) NativeLogin(ctx context.Context, name, uid, action, tick
 		return LoginResult{}, unavailable
 	}
 	if action == "submit" && result.Reason == "verification_required" && !result.Authenticated {
-		u, err := url.Parse(result.URL)
-		if err != nil || u.Scheme != "https" || u.User != nil || u.Host != "accounts.google.com" || !strings.HasPrefix(u.EscapedPath(), "/v3/signin/") || len(result.URL) > 8192 {
+		if !validGoogleLoginURL(result.URL, "/v3/signin/") {
 			result.URL = ""
 		}
 		return result, nil
@@ -144,11 +143,18 @@ func (d *DockerBackend) NativeLogin(ctx context.Context, name, uid, action, tick
 	if result.Reason != "region_unavailable" {
 		result.Reason = ""
 	}
-	if action == "start" {
-		u, err := url.Parse(result.URL)
-		if err != nil || u.Scheme != "https" || u.User != nil || u.Host != "accounts.google.com" || !strings.HasPrefix(u.Path, "/o/oauth2/") {
-			return LoginResult{}, unavailable
-		}
+	if action == "start" && !validGoogleLoginURL(result.URL, "/o/oauth2/") {
+		return LoginResult{}, unavailable
 	}
 	return result, nil
+}
+
+// Check the same path the browser will navigate to, before exposing the link.
+func validGoogleLoginURL(raw, prefix string) bool {
+	if len(raw) > 8192 || strings.ContainsAny(raw, "\\\r\n\t") {
+		return false
+	}
+	u, err := url.Parse(raw)
+	return err == nil && u.Scheme == "https" && u.User == nil && u.Host == "accounts.google.com" &&
+		u.EscapedPath() == u.Path && strings.HasPrefix(u.Path, prefix) && path.Clean(u.Path) == strings.TrimSuffix(u.Path, "/")
 }

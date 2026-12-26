@@ -350,6 +350,16 @@ func workerChannelPolicy(spec *v1beta1.ChannelPolicySpec) *agentconfig.ChannelPo
 // DeployWorkerConfig generates and pushes all configuration files to OSS:
 // openclaw.json, SOUL.md, mcporter config, Matrix password, agent file sync,
 // AGENTS.md merge with builtin section + coordination context, builtin skills.
+
+// governanceSeedRuntime reports whether the controller is the single writer
+// of governance files (SOUL.md / AGENTS.md / HEARTBEAT.md) for this runtime.
+// DSH and Pi entrypoints pull those files from object storage when missing
+// (T-54 FileSync), so the deployer must seed them even under workspace-prompt
+// mode; other workspace-prompt runtimes keep their worker-owned prompt.
+func governanceSeedRuntime(runtime string) bool {
+	return runtime == backend.RuntimeDeepSeekHarness || runtime == backend.RuntimePI
+}
+
 func (d *Deployer) DeployWorkerConfig(ctx context.Context, req WorkerDeployRequest) error {
 	workspacePrompt := req.PromptSource == v1beta1.PromptSourceWorkspace
 	logger := log.FromContext(ctx)
@@ -474,7 +484,7 @@ func (d *Deployer) DeployWorkerConfig(ctx context.Context, req WorkerDeployReque
 	// Written once on first deploy; never overwritten so the agent owns it
 	// after startup. Team leaders are handled by renderAndPushSoulTemplate
 	// in InjectCoordinationContext, so skip here.
-	if req.Role != "team_leader" && !workspacePrompt {
+	if req.Role != "team_leader" && (!workspacePrompt || governanceSeedRuntime(req.Spec.Runtime)) {
 		soulKey := agentPrefix + "/SOUL.md"
 		inlineOwnsSoul := req.Spec.Soul != "" || ((strings.EqualFold(req.Spec.Runtime, "copaw") || strings.EqualFold(req.Spec.Runtime, "hermes")) && req.Spec.Identity != "")
 		// Try external config ref if no inline soul
@@ -536,12 +546,12 @@ func (d *Deployer) DeployWorkerConfig(ctx context.Context, req WorkerDeployReque
 	}
 
 	// --- AGENTS.md: merge builtin section + inject coordination context ---
-	if !workspacePrompt {
+	if !workspacePrompt || governanceSeedRuntime(req.Spec.Runtime) {
 		if err := d.prepareAndPushAgentsMD(ctx, req.Name, agentPrefix, req.Role, req.Spec.Runtime, req.TeamName, req.TeamLeaderName, req.TeamAdminMatrixID, req.TeamCoordinatorIDs, req.Spec.Agents); err != nil {
 			logger.Error(err, "AGENTS.md prepare failed (non-fatal)")
 		}
 	}
-	if !workspacePrompt && req.Role == "team_leader" && req.TeamName != "" && req.TeamRoomID != "" {
+	if (!workspacePrompt || governanceSeedRuntime(req.Spec.Runtime)) && req.Role == "team_leader" && req.TeamName != "" && req.TeamRoomID != "" {
 		teamWorkers := make([]TeamWorkerEntry, 0, len(req.TeamMembers))
 		for _, member := range req.TeamMembers {
 			if member.Role != "worker" {

@@ -26,3 +26,15 @@ func TestNativeAccountIsolation(t *testing.T) {
 		t.Fatal("credential mount or launch environment overridden")
 	}
 }
+
+func TestNativeAccountRejectsUnsupportedBackends(t *testing.T) {
+	for _, b := range []WorkerBackend{&SandboxBackend{}, &K8sBackend{}} {
+		if _, err := b.Create(context.Background(), CreateRequest{RuntimeFallback: RuntimeAntigravity}); err == nil {
+			t.Fatal("native account accepted without Docker isolation")
+		}
+	}
+	req := CreateRequest{Runtime: RuntimeCodex, Volumes: []VolumeMount{{HostPath: nativeVolume(RuntimeAntigravity, "other")}}}
+	if _, err := (&DockerBackend{}).Create(context.Background(), req); err == nil {
+		t.Fatal("foreign native account mounted")
+	}
+}

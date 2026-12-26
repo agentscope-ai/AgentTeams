@@ -123,6 +123,11 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 	// right env var for RuntimeFallback (AGENTTEAMS_DEFAULT_WORKER_RUNTIME for
 	// workers, AGENTTEAMS_MANAGER_RUNTIME for managers).
 	req.Runtime = ResolveRuntime(req.Runtime, req.RuntimeFallback)
+	for _, mount := range req.Volumes {
+		if strings.HasPrefix(mount.HostPath, "agentteams-native-") {
+			return nil, fmt.Errorf("reserved native volume")
+		}
+	}
 	if req.Runtime == RuntimeAntigravity {
 		if err := d.prepareNativeAccount(ctx, &req); err != nil {
 			return nil, err

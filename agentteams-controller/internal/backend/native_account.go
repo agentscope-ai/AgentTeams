@@ -41,7 +41,7 @@ func (d *DockerBackend) prepareNativeAccount(ctx context.Context, req *CreateReq
 	for _, mount := range req.Volumes {
 		target := path.Clean(mount.ContainerPath)
 		if target == "/" || target == "/var" || target == "/var/lib" || target == "/var/lib/antigravity" ||
-			strings.HasPrefix(target, "/var/lib/antigravity/") || strings.HasPrefix(mount.HostPath, "agentteams-native-") {
+			strings.HasPrefix(target, "/var/lib/antigravity/") {
 			return fmt.Errorf("native account volume cannot be overridden")
 		}
 	}

@@ -106,7 +106,11 @@ spec:
 | `spec.expose` | []object | No | — | Ports to expose via Higress gateway (see [Service Publishing](#service-publishing)) |
 | `spec.channelPolicy` | object | No | — | Additive/deny-list overrides for group @mentions and DMs (see [Channel policy](#channel-policy-worker-and-team)) |
 | `spec.state` | string | No | `Running` | Desired lifecycle: `Running`, `Sleeping`, or `Stopped` — controller reconciles containers toward this |
-| `spec.idleTimeout` | string | No | disabled | Set `30m` or `2h` per managed, non-edge Worker. Once a minute the Controller checks for idle status, zero running tasks and a timeout since both last activity and any wake. It sets the Worker to Sleeping and keeps its configuration. Use `agt update worker --name alice --idle-timeout 30m` to enable or `--idle-timeout=` to disable. |
+| `spec.idleTimeout` | string | No | inherited (30m) | Override with `agt update worker --name alice --idle-timeout 1h`. Use `0` to disable or `inherit` to clear the override. |
+
+The default Manager's `spec.config.workerIdleTimeout` applies to new and existing Workers without overrides. Empty means 30 minutes. Set it to `"0"` to disable inherited sleep. Once a minute the Controller checks managed, non-edge Workers for idle status, zero running tasks and a timeout since both last activity and any wake. Sleep preserves the Worker configuration.
+
+With Matrix AppService delivery, an explicit mention in an allowed room can wake a sleeping Worker. Ordinary messages without mentions may not wake it. Task dispatch requests a wake before sending a new assignment. For manual recovery use `agt worker wake --name alice`.
 | `spec.resources` | object | No | install/backend defaults | CPU/memory requests and limits for this Worker Pod. Shape: `requests.cpu`, `requests.memory`, `limits.cpu`, `limits.memory` using Kubernetes quantity strings |
 
 Changing `spec.resources` updates the Worker spec and recreates the managed container/Pod. Avoid resource changes while a Worker is actively processing a task.

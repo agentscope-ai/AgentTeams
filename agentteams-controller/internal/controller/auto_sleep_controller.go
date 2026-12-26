@@ -5,6 +5,7 @@ import (
 	"time"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -50,8 +51,13 @@ func (c *AutoSleepController) reconcile(ctx context.Context) {
 		logger.Error(err, "list workers")
 		return
 	}
+	fallback, err := c.defaultTimeout(ctx)
+	if err != nil {
+		logger.Error(err, "read default Worker idle timeout")
+		return
+	}
 	for _, worker := range workers.Items {
-		if !c.canSleep(&worker) {
+		if !c.canSleep(&worker, fallback) {
 			continue
 		}
 		if err := c.setWorkerState(ctx, worker.Name, "Sleeping"); err != nil {
@@ -63,7 +69,19 @@ func (c *AutoSleepController) reconcile(ctx context.Context) {
 	// Worker loop above covers both standalone and team-bound workers.
 }
 
-func (c *AutoSleepController) canSleep(w *v1beta1.Worker) bool {
+func (c *AutoSleepController) defaultTimeout(ctx context.Context) (string, error) {
+	var manager v1beta1.Manager
+	err := c.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: "default"}, &manager)
+	if err != nil && !apierrors.IsNotFound(err) {
+		return "", err
+	}
+	if value := manager.Spec.Config.WorkerIdleTimeout; value != "" {
+		return value, nil
+	}
+	return "30m", nil
+}
+
+func (c *AutoSleepController) canSleep(w *v1beta1.Worker, fallback string) bool {
 	if !w.DeletionTimestamp.IsZero() || !w.Spec.DesiredContainerMan() || isEdgeWorker(w) {
 		return false
 	}
@@ -72,6 +90,9 @@ func (c *AutoSleepController) canSleep(w *v1beta1.Worker) bool {
 		return false
 	}
 	now, state, timeout := c.Now(), w.Spec.DesiredState(), w.Spec.IdleTimeout
+	if timeout == "" {
+		timeout = fallback
+	}
 	return shouldSleep(now, state, timeout, w.Status.LastActiveAt) &&
 		(w.Status.LastWakeAt == "" || shouldSleep(now, state, timeout, w.Status.LastWakeAt))
 }
@@ -98,7 +119,11 @@ func (c *AutoSleepController) setWorkerState(ctx context.Context, name, state st
 			return client.IgnoreNotFound(err)
 		}
 		// Heartbeats and policy changes can race the scan or a conflict retry.
-		if !c.canSleep(&worker) {
+		fallback, err := c.defaultTimeout(ctx)
+		if err != nil {
+			return err
+		}
+		if !c.canSleep(&worker, fallback) {
 			return nil
 		}
 		worker.Spec.State = &state

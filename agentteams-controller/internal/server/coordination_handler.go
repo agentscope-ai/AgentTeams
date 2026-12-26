@@ -67,6 +67,9 @@ type coordinationEvent struct {
 	FinalReport       string              `json:"final_report,omitempty"`
 	PlanType          string              `json:"-"`
 	DispatchMode      string              `json:"-"`
+
+	// Only the current resolution can authorize a wake. Never persist a CR.
+	recipientWorker *v1beta1.Worker
 }
 
 var coordinationSafeID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
@@ -213,6 +216,7 @@ func (h *CoordinationHandler) targetWorker(e *coordinationEvent, w *v1beta1.Work
 	e.Recipient = w.Status.MatrixUserID
 	e.RecipientName = w.Name
 	e.RecipientKind = "worker"
+	e.recipientWorker = w
 	e.TargetURL = h.workerURL(w.Spec.EffectiveWorkerName(w.Name), w.Spec.Env)
 	return nil
 }

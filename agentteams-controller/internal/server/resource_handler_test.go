@@ -78,7 +78,8 @@ func TestWorkerIdleTimeout(t *testing.T) {
 		{"PUT", `{"idleTimeout":"-1m"}`, "15m", 400},
 		{"PUT", `{"idleTimeout":"1h"}`, "1h", 200},
 		{"PUT", `{}`, "1h", 200},
-		{"PUT", `{"idleTimeout":""}`, "", 200},
+		{"PUT", `{"idleTimeout":""}`, "0", 200},
+		{"PUT", `{"idleTimeout":"inherit"}`, "", 200},
 	} {
 		req := httptest.NewRequest(tc.method, "/api/v1/workers", bytes.NewBufferString(tc.body))
 		rec := httptest.NewRecorder()
@@ -733,6 +734,26 @@ func TestCreateTeamResponseDerivesNamesFromWorkerReferences(t *testing.T) {
 	}
 	if resp.LeaderName != "lead-cr" || !reflect.DeepEqual(resp.WorkerNames, []string{"dev-cr"}) {
 		t.Fatalf("unexpected response membership: %+v", resp)
+	}
+}
+
+func TestManagerIdleTimeoutRoundTrip(t *testing.T) {
+	m := &v1beta1.Manager{}
+	m.Name, m.Namespace = "default", "default"
+	k := fake.NewClientBuilder().WithScheme(newServerTestScheme(t)).WithObjects(m).Build()
+	h := NewResourceHandler(k, "default", nil, "", nil)
+	for _, value := range []string{"45m", "bad", "0", ""} {
+		req := httptest.NewRequest("PUT", "/api/v1/managers/default", bytes.NewBufferString(`{"config":{"workerIdleTimeout":"`+value+`"}}`))
+		req.SetPathValue("name", "default")
+		rec := httptest.NewRecorder()
+		h.UpdateManager(rec, req)
+		if value == "bad" && rec.Code == 400 {
+			continue
+		}
+		var got ManagerResponse
+		if value == "bad" || rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &got) != nil || got.Config.WorkerIdleTimeout != value {
+			t.Fatalf("timeout=%q: %d %s", value, rec.Code, rec.Body)
+		}
 	}
 }
 

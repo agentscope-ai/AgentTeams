@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 )
@@ -233,6 +234,34 @@ func (h *CoordinationHandler) recipientIdentityDrifted(ctx context.Context, queu
 	return w.Status.MatrixUserID, true
 }
 
+// Wait for a fresh dispatch pass after waking. The optimistic writes use the
+// exact recipient validated by resolve, so a concurrent stop or reassignment
+// cannot be overwritten. Never admit a native operation before the wake.
+func (h *CoordinationHandler) waitForTaskWake(ctx context.Context, e coordinationEvent, d *coordinationDelivery) bool {
+	w := e.recipientWorker
+	if e.RecipientKind != "worker" || w == nil || !w.Spec.DesiredContainerMan() ||
+		(w.Spec.DeployMode != nil && *w.Spec.DeployMode == v1beta1.DeployModeEdge) {
+		return false
+	}
+	if w.Spec.DesiredState() != "Sleeping" {
+		return w.Spec.DesiredState() == "Running" && w.Status.Phase == "Sleeping"
+	}
+	worker := w.DeepCopy()
+	worker.Status.LastWakeAt = time.Now().UTC().Format(time.RFC3339)
+	if err := h.deps.Client.Status().Update(ctx, worker); err != nil {
+		d.Error = "could not record recipient wake time"
+		return true
+	}
+	running := "Running"
+	worker.Spec.State = &running
+	if err := h.deps.Client.Update(ctx, worker); err != nil {
+		d.Error = "could not wake task recipient"
+		return true
+	}
+	d.Error = ""
+	return true
+}
+
 func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelivery, persist func() error) {
 	if d.Event.Kind == "assistant_digest" {
 		h.advanceAssistant(ctx, d)
@@ -387,6 +416,9 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 		}
 		if e.Kind == "task_submitted" && taskStatus != "submitted" {
 			d.Status = "ignored"
+			return
+		}
+		if !coordinationCompleted(e.Kind) && h.waitForTaskWake(ctx, e, d) {
 			return
 		}
 		if d.Transport == "matrix" {

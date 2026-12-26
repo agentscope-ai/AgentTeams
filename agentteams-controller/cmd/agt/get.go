@@ -647,6 +647,8 @@ type humanListResp struct {
 }
 
 type managerResp struct {
+	Config map[string]string `json:"config,omitempty"`
+
 	Ready        bool   `json:"ready"`
 	Name         string `json:"name"`
 	Phase        string `json:"phase"`
@@ -699,7 +701,7 @@ func workerDetail(w workerResp) []KeyValue {
 		{"Model", w.Model},
 		{"Runtime", or(w.Runtime, "openclaw")},
 		{"ContainerState", w.ContainerState},
-		{"IdleTimeout", or(w.IdleTimeout, "disabled")},
+		{"IdleTimeout", or(w.IdleTimeout, "inherited")},
 		{"Image", w.Image},
 		{"Team", w.Team},
 		{"Role", w.Role},

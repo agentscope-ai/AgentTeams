@@ -133,11 +133,19 @@ For OpenClaw autonomous checks, use
 `agt update worker --name NAME --llm-heartbeat-enabled=false` to disable or
 `--llm-heartbeat-enabled=true` to enable. This is model-driven polling, separate
 from health reporting and Dreaming. Do not set a second environment override.
-When the admin asks for automatic sleep, set a positive duration with
-`agt update worker --name NAME --idle-timeout 30m` or pass the same flag
-on creation. Use `--idle-timeout=` to disable it. Only managed, non-edge
-Workers reporting idle with zero running tasks qualify. Pod age alone
-does not show idle time. Apply the policy to each requested Worker.
+To audit idle sleep, use `agt get managers default -o json` for
+`config.workerIdleTimeout` (empty defaults to 30m) and `agt get workers -o json`
+for the fleet. Group Workers by inherited (no `idleTimeout`), overridden
+(positive duration), and disabled (`0`). Only managed, non-edge Workers
+reporting idle with zero running tasks qualify. Pod age alone does not show
+idle time. Report only names, status and policy, never the raw responses.
+
+When the admin requests a batch change, select only the requested Workers.
+Skip existing overrides and opt-outs unless expressly included. Use
+`agt update worker --name NAME --idle-timeout 1h` per target, or pass the
+flag on creation. Use `--idle-timeout=0` to disable or `--idle-timeout=inherit`
+to restore inheritance. Read the list again and report successes, skipped
+Workers and failures separately. Do not sleep or restart Workers manually.
 
 Use `agt update worker --name NAME --state Sleeping` to sleep a Worker, and
 `--state Running` to wake it. Deletion uses `agt delete worker NAME`.

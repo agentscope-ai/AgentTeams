@@ -90,9 +90,7 @@ func (h *LifecycleHandler) Wake(w http.ResponseWriter, r *http.Request) {
 	_ = h.k8s.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &worker)
 	worker.Status.Phase = "Running"
 	worker.Status.Message = ""
-	if worker.Spec.IdleTimeout != "" {
-		worker.Status.LastWakeAt = time.Now().UTC().Format(time.RFC3339)
-	}
+	worker.Status.LastWakeAt = time.Now().UTC().Format(time.RFC3339)
 	_ = h.k8s.Status().Update(r.Context(), &worker)
 
 	httputil.WriteJSON(w, http.StatusOK, WorkerLifecycleResponse{Name: name, Phase: "Running"})
@@ -329,6 +327,7 @@ func (h *LifecycleHandler) EnsureReady(w http.ResponseWriter, r *http.Request) {
 		}
 		if missing {
 			// The Worker watch also sees status changes when spec.state was already Running.
+			worker.Status.LastWakeAt = time.Now().UTC().Format(time.RFC3339)
 			worker.Status.Phase = "Pending"
 			worker.Status.ContainerState = string(backend.StatusNotFound)
 			if err := h.k8s.Status().Update(r.Context(), &worker); err != nil {
@@ -341,6 +340,7 @@ func (h *LifecycleHandler) EnsureReady(w http.ResponseWriter, r *http.Request) {
 
 		// Refresh and update status
 		_ = h.k8s.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &worker)
+		worker.Status.LastWakeAt = time.Now().UTC().Format(time.RFC3339)
 		worker.Status.Phase = "Running"
 		worker.Status.Message = ""
 		_ = h.k8s.Status().Update(r.Context(), &worker)

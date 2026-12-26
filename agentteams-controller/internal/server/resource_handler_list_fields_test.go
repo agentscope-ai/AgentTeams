@@ -513,3 +513,30 @@ func TestWorkerStatusProjectionsReportCurrentChange(t *testing.T) {
 		t.Fatal("a reconciled worker should not show an update in progress")
 	}
 }
+
+func TestWorkerListIncludesSubscriptionPreferencesOnlyWithSpec(t *testing.T) {
+	full, _, team := listFieldsFixtures()
+	full.Spec.Runtime = "antigravity"
+	full.Spec.Model, full.Spec.SubagentModel = "", ""
+	full.Spec.NativeModel, full.Spec.NativeEffort = "gemini-helium", "low"
+	for _, fields := range []string{"spec", "status", "spec,status", "all"} {
+		t.Run(fields, func(t *testing.T) {
+			handler := NewResourceHandler(&listFixtureClient{
+				workers: []v1beta1.Worker{*full}, teams: []v1beta1.Team{*team},
+			}, "default", nil, "", nil)
+			rec := httptest.NewRecorder()
+			handler.ListWorkers(rec, httptest.NewRequest(http.MethodGet, "/api/v1/workers?fields="+fields, nil))
+			var page struct {
+				Workers []map[string]any `json:"workers"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil || rec.Code != http.StatusOK || len(page.Workers) != 1 {
+				t.Fatalf("unexpected list: %d %s", rec.Code, rec.Body)
+			}
+			for key, want := range map[string]string{"nativeModel": full.Spec.NativeModel, "nativeEffort": full.Spec.NativeEffort} {
+				if got, present := page.Workers[0][key]; present != (fields != "status") || (present && got != want) {
+					t.Errorf("unexpected %s: %v (present=%v)", key, got, present)
+				}
+			}
+		})
+	}
+}

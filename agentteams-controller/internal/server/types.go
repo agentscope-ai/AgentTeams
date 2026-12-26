@@ -231,6 +231,8 @@ type WorkerSpecView struct {
 	ContainerManaged             bool              `json:"containerManaged"`
 	State                        string            `json:"state,omitempty"`
 	Model                        string            `json:"model,omitempty"`
+	NativeModel                  string            `json:"nativeModel,omitempty"`
+	NativeEffort                 string            `json:"nativeEffort,omitempty"`
 	SubagentModel                string            `json:"subagentModel,omitempty"`
 	ApprovalMode                 string            `json:"approvalMode,omitempty"`
 	LlmStreamFirstContentTimeout string            `json:"llmStreamFirstContentTimeout,omitempty"`
@@ -296,6 +298,8 @@ type WorkerSpecStatusView struct {
 	ContainerManaged             bool              `json:"containerManaged"`
 	State                        string            `json:"state,omitempty"`
 	Model                        string            `json:"model,omitempty"`
+	NativeModel                  string            `json:"nativeModel,omitempty"`
+	NativeEffort                 string            `json:"nativeEffort,omitempty"`
 	SubagentModel                string            `json:"subagentModel,omitempty"`
 	ApprovalMode                 string            `json:"approvalMode,omitempty"`
 	LlmStreamFirstContentTimeout string            `json:"llmStreamFirstContentTimeout,omitempty"`
@@ -344,6 +348,8 @@ func (r WorkerResponse) SpecView() WorkerSpecView {
 		ContainerManaged:             r.ContainerManaged,
 		State:                        r.State,
 		Model:                        r.Model,
+		NativeModel:                  r.NativeModel,
+		NativeEffort:                 r.NativeEffort,
 		SubagentModel:                r.SubagentModel,
 		ApprovalMode:                 r.ApprovalMode,
 		LlmStreamFirstContentTimeout: r.LlmStreamFirstContentTimeout,
@@ -412,6 +418,8 @@ func (r WorkerResponse) SpecStatusView() WorkerSpecStatusView {
 		ContainerManaged:             r.ContainerManaged,
 		State:                        r.State,
 		Model:                        r.Model,
+		NativeModel:                  r.NativeModel,
+		NativeEffort:                 r.NativeEffort,
 		SubagentModel:                r.SubagentModel,
 		ApprovalMode:                 r.ApprovalMode,
 		LlmStreamFirstContentTimeout: r.LlmStreamFirstContentTimeout,

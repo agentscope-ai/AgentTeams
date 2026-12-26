@@ -25,6 +25,16 @@ func TestNativeAccountIsolation(t *testing.T) {
 	if d.prepareNativeAccount(context.Background(), &req) == nil || len(req.Env) != 1 || req.Env["AGENTTEAMS_WORKER_NAME"] != "ok" {
 		t.Fatal("credential mount or launch environment overridden")
 	}
+	req.Env = map[string]string{
+		"AGENTTEAMS_AGENT_ROLE": "manager", "AGENTTEAMS_WORKER_MATRIX_TOKEN": "matrix",
+		"AGENTTEAMS_WORKER_GATEWAY_KEY": "member", "AGENTTEAMS_AI_GATEWAY_URL": "http://gw",
+		"AGENTTEAMS_OTEL_ENABLED": "true", "GEMINI_API_KEY": "forbidden",
+	}
+	if d.prepareNativeAccount(context.Background(), &req) == nil || req.Env["AGENTTEAMS_MANAGER_MATRIX_TOKEN"] != "matrix" ||
+		req.Env["AGENTTEAMS_MCP_CONSUMER"] != "member" || req.Env["AGENTTEAMS_WORKER_GATEWAY_KEY"] != "" ||
+		req.Env["GEMINI_API_KEY"] != "" || req.Env["AGENTTEAMS_OTEL_ENABLED"] != "true" {
+		t.Fatal("incorrect Manager Matrix, MCP or telemetry projection")
+	}
 }
 
 func TestNativeAccountRejectsUnsupportedBackends(t *testing.T) {

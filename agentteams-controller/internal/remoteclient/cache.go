@@ -67,8 +67,11 @@ type remoteWatch struct {
 
 // Cache manages remote k8s clients keyed by cluster ID.
 type Cache struct {
-	mu             sync.RWMutex
-	entries        map[string]*ClusterEntry
+	mu      sync.RWMutex
+	entries map[string]*ClusterEntry
+	// clusterLocks serializes builds and renewals per cluster so a slow remote
+	// cluster never blocks operations for the others. Guarded by mu.
+	clusterLocks   map[string]*sync.Mutex
 	credClient     credprovider.Client
 	scheme         *runtime.Scheme
 	ctrlClient     client.Client
@@ -83,6 +86,7 @@ type Cache struct {
 func NewCache(cfg CacheConfig) *Cache {
 	return &Cache{
 		entries:        make(map[string]*ClusterEntry),
+		clusterLocks:   make(map[string]*sync.Mutex),
 		credClient:     cfg.CredClient,
 		scheme:         cfg.Scheme,
 		ctrlClient:     cfg.CtrlClient,
@@ -98,8 +102,23 @@ func (c *Cache) RegisterWatch(ctrl controller.Controller, obj client.Object, h h
 	c.watches = append(c.watches, remoteWatch{ctrl: ctrl, object: obj, handler: h, predicates: preds})
 }
 
+// lockCluster serializes builds and renewals for one cluster. The global map
+// lock is only held to look the per-cluster mutex up, never across network I/O.
+func (c *Cache) lockCluster(clusterID string) *sync.Mutex {
+	c.mu.Lock()
+	lock, ok := c.clusterLocks[clusterID]
+	if !ok {
+		lock = &sync.Mutex{}
+		c.clusterLocks[clusterID] = lock
+	}
+	c.mu.Unlock()
+	lock.Lock()
+	return lock
+}
+
 // GetOrCreate returns the cached client for the cluster, or creates one
-// by calling the STS provider.
+// by calling the STS provider. The build runs outside the global lock, so a
+// slow or unreachable cluster cannot stall lookups for the others.
 func (c *Cache) GetOrCreate(ctx context.Context, clusterID string) (*ClusterEntry, error) {
 	// Fast path: read-lock, return if valid.
 	c.mu.RLock()
@@ -109,13 +128,16 @@ func (c *Cache) GetOrCreate(ctx context.Context, clusterID string) (*ClusterEntr
 	}
 	c.mu.RUnlock()
 
-	// Slow path: acquire write lock and double-check.
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	lock := c.lockCluster(clusterID)
+	defer lock.Unlock()
 
+	// Another caller may have built the entry while this one waited.
+	c.mu.RLock()
 	if entry, ok := c.entries[clusterID]; ok && time.Now().Before(entry.Expiration) {
+		c.mu.RUnlock()
 		return entry, nil
 	}
+	c.mu.RUnlock()
 
 	c.logger.Info("initializing remote cluster client", "clusterID", clusterID)
 	entry, err := c.buildEntry(ctx, clusterID)
@@ -123,7 +145,9 @@ func (c *Cache) GetOrCreate(ctx context.Context, clusterID string) (*ClusterEntr
 		c.logger.Error(err, "failed to initialize remote cluster client", "clusterID", clusterID)
 		return nil, err
 	}
+	c.mu.Lock()
 	c.entries[clusterID] = entry
+	c.mu.Unlock()
 	c.logger.Info("remote cluster client ready", "clusterID", clusterID, "expiration", entry.Expiration, "apiServer", entry.RestConfig.Host)
 	return entry, nil
 }
@@ -205,13 +229,16 @@ func (c *Cache) maintain(ctx context.Context) {
 }
 
 // renewEntry rebuilds the k8s client for the given cluster using a fresh
-// kubeconfig from the STS provider.
+// kubeconfig from the STS provider. Like GetOrCreate it builds outside the
+// global lock so other clusters are not blocked by a slow renewal.
 func (c *Cache) renewEntry(ctx context.Context, clusterID string) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	lock := c.lockCluster(clusterID)
+	defer lock.Unlock()
 
-	entry, ok := c.entries[clusterID]
-	if !ok {
+	c.mu.RLock()
+	_, tracked := c.entries[clusterID]
+	c.mu.RUnlock()
+	if !tracked {
 		return nil // removed between snapshot and renewal
 	}
 
@@ -221,18 +248,32 @@ func (c *Cache) renewEntry(ctx context.Context, clusterID string) error {
 		return err
 	}
 
-	// Stop old informer before replacing.
-	if entry.cancel != nil {
-		entry.cancel()
+	c.mu.Lock()
+	previous, stillTracked := c.entries[clusterID]
+	if stillTracked {
+		c.entries[clusterID] = newEntry
+	}
+	c.mu.Unlock()
+	if !stillTracked {
+		// Removed while the renewal was in flight: drop the fresh entry.
+		if newEntry.cancel != nil {
+			newEntry.cancel()
+		}
+		return nil
 	}
 
-	c.entries[clusterID] = newEntry
+	// Stop old informer before the replacement takes effect.
+	if previous.cancel != nil {
+		previous.cancel()
+	}
+
 	c.logger.Info("remote cluster credentials renewed", "clusterID", clusterID, "newExpiration", newEntry.Expiration)
 	return nil
 }
 
 // buildEntry fetches a kubeconfig from the STS provider and constructs a
-// ClusterEntry. Caller must hold c.mu (write).
+// ClusterEntry. Callers serialize per cluster via lockCluster and must not
+// hold c.mu while it runs.
 func (c *Cache) buildEntry(ctx context.Context, clusterID string) (*ClusterEntry, error) {
 	resp, err := c.credClient.GetKubeconfig(ctx, clusterID)
 	if err != nil {

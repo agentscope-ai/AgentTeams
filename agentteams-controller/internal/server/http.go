@@ -218,8 +218,9 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	nameFn := authpkg.NameFromPath
 
 	// Shared Worker avatar storage (Controller OSS) + Matrix profile mirror.
-	// Reads follow the worker read scope; writes are restricted to Controller
-	// admin (L1) by the handler, matching the Dashboard avatar permission.
+	// Reads follow the worker read scope; writes are limited to Controller admins
+	// and L2 humans (see authorizeWorkerAvatarWrite), matching the Dashboard
+	// avatar permission.
 	var avatarTokens avatarTokenProvider
 	if deps.Provisioner != nil {
 		avatarTokens = deps.Provisioner

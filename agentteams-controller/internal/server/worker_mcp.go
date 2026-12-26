@@ -44,7 +44,6 @@ package server
 
 import (
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"time"
@@ -52,7 +51,6 @@ import (
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
-	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -118,13 +116,9 @@ func (h *ResourceHandler) WorkerMCP(kubeMode, containerPrefix string) http.Handl
 }
 
 // defaultWorkerBaseURL resolves the worker's qwenpaw app base URL via the
-// effective container prefix and the system-wins console port — identical
-// to the channels/checkpoint proxies, so the dial always targets the port
-// the container listens on (a conflicting spec.env value is discarded at
-// creation time).
+// effective container prefix and the system-wins console port.
 func (p *workerMCPProxy) defaultWorkerBaseURL(name string, env map[string]string) string {
-	port := service.EffectiveWorkerConsolePort(env)
-	return fmt.Sprintf("http://%s%s:%s", p.containerPrefix, name, port)
+	return workerBaseURL(p.containerPrefix, name, env)
 }
 
 // serve performs the shared request pipeline for the MCP registry route:

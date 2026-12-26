@@ -169,7 +169,7 @@ func TestManagerHarnessSwitchPreservesActiveCommunicationPolicy(t *testing.T) {
 		t.Fatalf("switch restored stale membership: %v", ids)
 	}
 	doc.Member.Runtime = "openclaw"
-	if err := s.PutManagerRuntimeConfig(ctx, doc); err != nil {
+	if err := s.putManagerRuntimeConfig(ctx, doc, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.UpdateManagerGroupAllowFrom("@leader:matrix.local", false); err != nil {

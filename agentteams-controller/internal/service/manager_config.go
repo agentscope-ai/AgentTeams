@@ -133,12 +133,6 @@ func writeManagerLocalConfigAtomic(path string, data []byte) error {
 
 // --- Manager Config ---
 
-// PutManagerRuntimeConfig preserves Controller-managed communication policy
-// across model/package reconciles, using the same lock as membership updates.
-func (l *ManagerConfigStore) PutManagerRuntimeConfig(ctx context.Context, doc memberRuntimeConfigDocument) error {
-	return l.putManagerRuntimeConfig(ctx, doc, nil)
-}
-
 func (l *ManagerConfigStore) putManagerRuntimeConfig(ctx context.Context, doc memberRuntimeConfigDocument, project func(*memberRuntimeConfigDocument) error) error {
 	if !l.Enabled() {
 		return fmt.Errorf("manager runtime storage is not configured")

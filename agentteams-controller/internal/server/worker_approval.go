@@ -51,7 +51,6 @@ import (
 	audit "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/audit"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
-	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -143,12 +142,9 @@ func NewApprovalHandler(c client.Client, namespace, kubeMode, containerPrefix st
 }
 
 // defaultWorkerBaseURL resolves the worker's qwenpaw app base URL via the
-// effective container prefix and the system-wins console port — identical
-// to the checkpoint proxy, so the proxy always dials the port the
-// container listens on.
+// effective container prefix and the system-wins console port.
 func (h *ApprovalHandler) defaultWorkerBaseURL(name string, env map[string]string) string {
-	port := service.EffectiveWorkerConsolePort(env)
-	return fmt.Sprintf("http://%s%s:%s", h.containerPrefix, name, port)
+	return workerBaseURL(h.containerPrefix, name, env)
 }
 
 // approvalScope resolves the worker and its owning team, enforcing the

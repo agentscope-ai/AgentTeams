@@ -170,8 +170,8 @@ func TestMinIOAdminClient_BuildWorkerPolicy(t *testing.T) {
 	if policy.Version != "2012-10-17" {
 		t.Errorf("Version = %q", policy.Version)
 	}
-	if len(policy.Statement) != 5 {
-		t.Fatalf("expected 5 statements, got %d", len(policy.Statement))
+	if len(policy.Statement) != 6 {
+		t.Fatalf("expected 6 statements, got %d", len(policy.Statement))
 	}
 
 	locationStmt := policy.Statement[0]
@@ -303,7 +303,20 @@ func TestMinIOAdminClient_BuildWorkerPolicy(t *testing.T) {
 		t.Errorf("AgentSpec packages must not be writable: %v", rwStmt.Resource)
 	}
 
-	readStmt := policy.Statement[3]
+	sharedReadStmt := policy.Statement[3]
+	if len(sharedReadStmt.Action) != 1 || sharedReadStmt.Action[0] != "s3:GetObject" {
+		t.Errorf("shared read statement actions = %v, want GetObject only", sharedReadStmt.Action)
+	}
+	for _, want := range []string{
+		"arn:aws:s3:::agentteams-storage/shared/reports/*",
+		"arn:aws:s3:::agentteams-storage/shared/knowledge/*",
+	} {
+		if !stringSliceContains(sharedReadStmt.Resource, want) {
+			t.Errorf("expected read-only shared resource %s: %v", want, sharedReadStmt.Resource)
+		}
+	}
+
+	readStmt := policy.Statement[4]
 	if len(readStmt.Action) != 1 || readStmt.Action[0] != "s3:GetObject" {
 		t.Errorf("AgentSpec package statement actions = %v, want GetObject only", readStmt.Action)
 	}
@@ -333,8 +346,8 @@ func TestMinIOAdminClient_BuildManagerPolicy(t *testing.T) {
 
 	policy := c.buildWorkerPolicy("default", "agentteams-storage", "", true, false)
 
-	if len(policy.Statement) != 4 {
-		t.Fatalf("expected 4 statements, got %d", len(policy.Statement))
+	if len(policy.Statement) != 5 {
+		t.Fatalf("expected 5 statements, got %d", len(policy.Statement))
 	}
 
 	// Verify manager prefix in list conditions
@@ -360,6 +373,9 @@ func TestMinIOAdminClient_BuildManagerPolicy(t *testing.T) {
 	if !stringSliceContains(prefixes, "agents/*") {
 		t.Errorf("expected Manager to list Worker agent prefixes: %v", prefixes)
 	}
+	if !stringSliceContains(prefixes, "shared/*") {
+		t.Errorf("expected Manager to keep listing shared/* (design 13 §3): %v", prefixes)
+	}
 
 	// Verify manager resource in RW statement
 	rwStmt := policy.Statement[2]
@@ -381,6 +397,15 @@ func TestMinIOAdminClient_BuildManagerPolicy(t *testing.T) {
 	}
 	if !stringSliceContains(rwStmt.Resource, "arn:aws:s3:::agentteams-storage/agents/*") {
 		t.Errorf("expected Manager to manage Worker agent objects: %v", rwStmt.Resource)
+	}
+	for _, want := range []string{
+		"arn:aws:s3:::agentteams-storage/shared",
+		"arn:aws:s3:::agentteams-storage/shared/",
+		"arn:aws:s3:::agentteams-storage/shared/*",
+	} {
+		if !stringSliceContains(rwStmt.Resource, want) {
+			t.Errorf("Manager must keep the pre-T-55 shared/* write surface, missing %s: %v", want, rwStmt.Resource)
+		}
 	}
 }
 
@@ -448,41 +473,64 @@ func stringSliceContains(values []string, want string) bool {
 
 func TestWorkerPolicySharedNarrowing(t *testing.T) {
 	c := NewMinIOAdminClient(Config{})
-	allowResources := func(policy s3Policy) []string {
-		var out []string
+	anyAllow := func(policy s3Policy, action, resource string) bool {
 		for _, st := range policy.Statement {
-			if st.Effect == "Allow" {
-				out = append(out, st.Resource...)
+			if st.Effect == "Allow" && stringSliceContains(st.Action, action) && stringSliceContains(st.Resource, resource) {
+				return true
 			}
 		}
-		return out
+		return false
 	}
+
 	plain := c.buildWorkerPolicy("worker-1", "agentteams-storage", "team-dev", false, false)
-	for _, r := range allowResources(plain) {
-		if r == "arn:aws:s3:::agentteams-storage/shared/*" || r == "arn:aws:s3:::agentteams-storage/shared/projects/*" || r == "arn:aws:s3:::agentteams-storage/shared/reports/*" {
-			t.Errorf("non-leader policy must not grant %s (T-55 option A)", r)
-		}
-	}
-	for _, want := range []string{"arn:aws:s3:::agentteams-storage/shared/tasks/*", "arn:aws:s3:::agentteams-storage/shared/events/*"} {
-		found := false
-		for _, r := range allowResources(plain) {
-			if r == want {
-				found = true
+	for _, action := range []string{"s3:GetObject", "s3:PutObject", "s3:DeleteObject"} {
+		for _, resource := range []string{
+			"arn:aws:s3:::agentteams-storage/shared/projects/*",
+			"arn:aws:s3:::agentteams-storage/shared/projects/",
+		} {
+			if anyAllow(plain, action, resource) {
+				t.Errorf("non-leader policy must not grant %s on %s (T-55 option A: project bytes are Leader-only)", action, resource)
 			}
 		}
-		if !found {
-			t.Errorf("non-leader policy must grant %s", want)
+	}
+	for _, action := range []string{"s3:PutObject", "s3:DeleteObject"} {
+		if anyAllow(plain, action, "arn:aws:s3:::agentteams-storage/shared/reports/*") {
+			t.Errorf("non-leader policy must not write shared/reports/* (%s)", action)
 		}
 	}
+	// Long-message reports and team knowledge stay readable (read-only).
+	for _, want := range []string{
+		"arn:aws:s3:::agentteams-storage/shared/reports/*",
+		"arn:aws:s3:::agentteams-storage/shared/knowledge/*",
+	} {
+		if !anyAllow(plain, "s3:GetObject", want) {
+			t.Errorf("non-leader policy must read %s", want)
+		}
+	}
+	for _, want := range []string{
+		"arn:aws:s3:::agentteams-storage/shared/tasks/*",
+		"arn:aws:s3:::agentteams-storage/shared/events/*",
+	} {
+		for _, action := range []string{"s3:GetObject", "s3:PutObject", "s3:DeleteObject"} {
+			if !anyAllow(plain, action, want) {
+				t.Errorf("non-leader policy must grant %s on %s", action, want)
+			}
+		}
+	}
+
 	leader := c.buildWorkerPolicy("leader-1", "agentteams-storage", "team-dev", false, true)
-	found := false
-	for _, r := range allowResources(leader) {
-		if r == "arn:aws:s3:::agentteams-storage/shared/projects/*" {
-			found = true
+	for _, action := range []string{"s3:GetObject", "s3:PutObject", "s3:DeleteObject"} {
+		if !anyAllow(leader, action, "arn:aws:s3:::agentteams-storage/shared/projects/*") {
+			t.Errorf("leader policy must grant %s on shared/projects/* (project reports)", action)
 		}
 	}
-	if !found {
-		t.Error("leader policy must grant shared/projects/* (project reports)")
+
+	// Manager keeps the pre-T-55 shared/* write surface (design 13 §3).
+	manager := c.buildWorkerPolicy("default", "agentteams-storage", "", true, false)
+	for _, action := range []string{"s3:GetObject", "s3:PutObject", "s3:DeleteObject"} {
+		if !anyAllow(manager, action, "arn:aws:s3:::agentteams-storage/shared/*") {
+			t.Errorf("manager policy must grant %s on shared/*", action)
+		}
 	}
 }
 

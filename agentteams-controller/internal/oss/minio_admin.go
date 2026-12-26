@@ -297,6 +297,12 @@ func (c *MinIOAdminClient) buildWorkerPolicy(workerName, bucket, teamName string
 		"shared/events",
 		"shared/events/",
 		"shared/events/*",
+		"shared/reports",
+		"shared/reports/",
+		"shared/reports/*",
+		"shared/knowledge",
+		"shared/knowledge/",
+		"shared/knowledge/*",
 	}
 	rwResources := []string{
 		fmt.Sprintf("arn:aws:s3:::%s/agents/%s", bucket, workerName),
@@ -309,6 +315,17 @@ func (c *MinIOAdminClient) buildWorkerPolicy(workerName, bucket, teamName string
 		fmt.Sprintf("arn:aws:s3:::%s/shared/events/", bucket),
 		fmt.Sprintf("arn:aws:s3:::%s/shared/events/*", bucket),
 	}
+	// T-55 removed the blanket shared/* write, but long-message reports and
+	// team knowledge stay readable (mirrors and report pointers); project
+	// bytes under shared/projects/ remain Leader-only.
+	readOnlyResources := []string{
+		fmt.Sprintf("arn:aws:s3:::%s/shared/reports", bucket),
+		fmt.Sprintf("arn:aws:s3:::%s/shared/reports/", bucket),
+		fmt.Sprintf("arn:aws:s3:::%s/shared/reports/*", bucket),
+		fmt.Sprintf("arn:aws:s3:::%s/shared/knowledge", bucket),
+		fmt.Sprintf("arn:aws:s3:::%s/shared/knowledge/", bucket),
+		fmt.Sprintf("arn:aws:s3:::%s/shared/knowledge/*", bucket),
+	}
 
 	if isManager {
 		listPrefixes = append(listPrefixes,
@@ -316,12 +333,18 @@ func (c *MinIOAdminClient) buildWorkerPolicy(workerName, bucket, teamName string
 			"manager",
 			"manager/",
 			"manager/*",
+			"shared/*",
 		)
 		rwResources = append(rwResources,
 			fmt.Sprintf("arn:aws:s3:::%s/agents/*", bucket),
 			fmt.Sprintf("arn:aws:s3:::%s/manager", bucket),
 			fmt.Sprintf("arn:aws:s3:::%s/manager/", bucket),
 			fmt.Sprintf("arn:aws:s3:::%s/manager/*", bucket),
+			// The Manager's shared tree is the global one; design 13 §3 keeps
+			// the Manager policy unchanged (T-55 option A narrows workers).
+			fmt.Sprintf("arn:aws:s3:::%s/shared", bucket),
+			fmt.Sprintf("arn:aws:s3:::%s/shared/", bucket),
+			fmt.Sprintf("arn:aws:s3:::%s/shared/*", bucket),
 		)
 	} else {
 		listPrefixes = append(listPrefixes,
@@ -335,7 +358,7 @@ func (c *MinIOAdminClient) buildWorkerPolicy(workerName, bucket, teamName string
 
 	if isLeader {
 		// Team Leaders write project reports (shared/projects/<key>/result.md);
-		// ordinary workers do not get shared/projects/ or shared/reports/.
+		// ordinary workers keep no access to shared/projects/ (project bytes).
 		listPrefixes = append(listPrefixes,
 			"shared/projects",
 			"shared/projects/",
@@ -439,6 +462,11 @@ func (c *MinIOAdminClient) buildWorkerPolicy(workerName, bucket, teamName string
 			Effect:   "Allow",
 			Action:   []string{"s3:GetObject", "s3:PutObject", "s3:DeleteObject"},
 			Resource: rwResources,
+		},
+		{
+			Effect:   "Allow",
+			Action:   []string{"s3:GetObject"},
+			Resource: readOnlyResources,
 		},
 	}
 	if !isManager {

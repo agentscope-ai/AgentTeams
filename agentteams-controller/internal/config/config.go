@@ -152,6 +152,13 @@ type Config struct {
 	HostShareDir        string // e.g. ~/ — mounted as /host-share
 	ManagerConsolePort  string // host port for manager console (default: 18888)
 
+	// Docker worker console host ports (embedded mode). The controller picks a
+	// random host port in this inclusive range for each worker console binding
+	// (AGENTTEAMS_CONSOLE_PORT). Defaults: 10000..20000. Sourced from
+	// AGENTTEAMS_CONSOLE_HOST_PORT_MIN / AGENTTEAMS_CONSOLE_HOST_PORT_MAX.
+	ConsoleHostPortMin int
+	ConsoleHostPortMax int
+
 	// Pre-generated Manager secrets (from install script env)
 	ManagerPassword   string // Matrix password for manager user
 	ManagerGatewayKey string // Gateway API key for manager consumer
@@ -314,6 +321,11 @@ func LoadConfig() *Config {
 	storageBucket := envOrDefault("AGENTTEAMS_FS_BUCKET", "agentteams-storage")
 	defaultStoragePrefix := "agentteams/" + storageBucket
 
+	consoleHostPortMin, consoleHostPortMax, rangeErr := consoleHostPortRange()
+	if rangeErr != nil {
+		panic(fmt.Sprintf("invalid worker console host port range: %v", rangeErr))
+	}
+
 	cfg := &Config{
 		KubeMode:        kubeMode,
 		DataDir:         dataDir,
@@ -326,8 +338,10 @@ func LoadConfig() *Config {
 		ResourcePrefix:     resourcePrefix,
 		ResourceAutoPrefix: resourceAutoPrefix,
 
-		SocketPath:      envOrDefault("AGENTTEAMS_PROXY_SOCKET", "/var/run/docker.sock"),
-		ContainerPrefix: containerPrefix,
+		SocketPath:         envOrDefault("AGENTTEAMS_PROXY_SOCKET", "/var/run/docker.sock"),
+		ContainerPrefix:    containerPrefix,
+		ConsoleHostPortMin: consoleHostPortMin,
+		ConsoleHostPortMax: consoleHostPortMax,
 
 		AuthAudience: firstNonEmpty(
 			os.Getenv("AGENTTEAMS_AUTH_AUDIENCE"),
@@ -600,6 +614,8 @@ func (c *Config) DockerConfig() backend.DockerConfig {
 		OpenCodeWorkerImage:        envOrDefault("AGENTTEAMS_OPENCODE_WORKER_IMAGE", ""),
 		ClaudeCodeWorkerImage:      os.Getenv("AGENTTEAMS_CLAUDECODE_WORKER_IMAGE"),
 		DefaultNetwork:             envOrDefault("AGENTTEAMS_DOCKER_NETWORK", "agentteams-net"),
+		ConsoleHostPortMin:         c.ConsoleHostPortMin,
+		ConsoleHostPortMax:         c.ConsoleHostPortMax,
 	}
 }
 
@@ -713,6 +729,40 @@ func envOrDefaultInt(key string, defaultVal int) int {
 		}
 	}
 	return defaultVal
+}
+
+// consoleHostPortRange reads and validates the deployment-level Docker worker
+// console host-port range. Missing values keep the historical 10000..20000
+// range; malformed or out-of-range values fail Controller startup instead of
+// silently returning to the defaults.
+func consoleHostPortRange() (int, int, error) {
+	minPort, err := consoleHostPortEnv("AGENTTEAMS_CONSOLE_HOST_PORT_MIN", backend.DefaultConsoleHostPortMin)
+	if err != nil {
+		return 0, 0, err
+	}
+	maxPort, err := consoleHostPortEnv("AGENTTEAMS_CONSOLE_HOST_PORT_MAX", backend.DefaultConsoleHostPortMax)
+	if err != nil {
+		return 0, 0, err
+	}
+	if minPort > maxPort {
+		return 0, 0, fmt.Errorf("AGENTTEAMS_CONSOLE_HOST_PORT_MIN (%d) must be <= AGENTTEAMS_CONSOLE_HOST_PORT_MAX (%d)", minPort, maxPort)
+	}
+	return minPort, maxPort, nil
+}
+
+func consoleHostPortEnv(key string, defaultVal int) (int, error) {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return defaultVal, nil
+	}
+	port, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, fmt.Errorf("%s must be an integer, got %q", key, raw)
+	}
+	if port < 1 || port > 65535 {
+		return 0, fmt.Errorf("%s must be within 1..65535, got %d", key, port)
+	}
+	return port, nil
 }
 
 func envBool(key string) bool {

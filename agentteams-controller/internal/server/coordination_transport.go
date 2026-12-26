@@ -17,6 +17,7 @@ import (
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 )
 
 var errNativeReceiptMissing = errors.New("native execution receipt is missing")
@@ -233,6 +234,22 @@ func (h *CoordinationHandler) recipientIdentityDrifted(ctx context.Context, queu
 	return w.Status.MatrixUserID, true
 }
 
+// Wait for a fresh dispatch pass after waking. The optimistic writes use the
+// exact recipient validated by resolve, so a concurrent stop or reassignment
+// cannot be overwritten. Never admit a native operation before the wake.
+func (h *CoordinationHandler) waitForTaskWake(ctx context.Context, e coordinationEvent, d *coordinationDelivery) bool {
+	if e.RecipientKind != "worker" {
+		return false
+	}
+	wait, err := service.WakeForTask(ctx, h.deps.Client, e.recipientWorker, time.Now())
+	if err != nil {
+		d.Error = "could not wake task recipient"
+	} else if wait {
+		d.Error = ""
+	}
+	return wait
+}
+
 func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelivery, persist func() error) {
 	if d.Event.Kind == "assistant_digest" {
 		h.advanceAssistant(ctx, d)
@@ -387,6 +404,9 @@ func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelive
 		}
 		if e.Kind == "task_submitted" && taskStatus != "submitted" {
 			d.Status = "ignored"
+			return
+		}
+		if !coordinationCompleted(e.Kind) && h.waitForTaskWake(ctx, e, d) {
 			return
 		}
 		if d.Transport == "matrix" {

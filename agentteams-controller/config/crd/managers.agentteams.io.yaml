@@ -123,7 +123,7 @@ spec:
                       description: "Heartbeat check interval (default: 15m)"
                     workerIdleTimeout:
                       type: string
-                      description: "Worker idle timeout before auto-sleep (default: 720m)"
+                      description: "Default Manager's Worker idle timeout (default: 30m, 0 disables inherited sleep)"
                     notifyChannel:
                       type: string
                       description: "Notification channel (default: admin-dm)"

@@ -21,7 +21,7 @@ type CreateWorkerRequest struct {
 	SubagentModel                string                             `json:"subagentModel,omitempty"`
 	LlmStreamFirstContentTimeout string                             `json:"llmStreamFirstContentTimeout,omitempty"`
 	LlmStreamIdleTimeout         string                             `json:"llmStreamIdleTimeout,omitempty"`
-	IdleTimeout                  string                             `json:"idleTimeout,omitempty"`
+	IdleTimeout                  *string                            `json:"idleTimeout,omitempty"`
 	ModelProvider                string                             `json:"modelProvider,omitempty"`
 	Runtime                      string                             `json:"runtime,omitempty"`
 	Image                        string                             `json:"image,omitempty"`
@@ -775,6 +775,7 @@ type UpdateManagerRequest struct {
 }
 
 type ManagerResponse struct {
+	Config               v1beta1.ManagerConfig  `json:"config"`
 	ModelHealthReminders []modelhealth.Reminder `json:"modelHealthReminders,omitempty"`
 	ApprovalMode         string                 `json:"approvalMode,omitempty"`
 	Ready                bool                   `json:"ready"`

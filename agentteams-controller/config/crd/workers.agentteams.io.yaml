@@ -321,7 +321,7 @@ spec:
                           description: Kubernetes memory quantity, e.g. 3Gi
                 idleTimeout:
                   type: string
-                  description: "Idle duration after lastActiveAt before the controller sets state to Sleeping, e.g. 15m."
+                  description: "Idle duration before Sleeping, e.g. 15m. Omit to inherit the default Manager policy (30m). Set '0' to disable."
                 state:
                   type: string
                   enum: [Running, Sleeping, Stopped]

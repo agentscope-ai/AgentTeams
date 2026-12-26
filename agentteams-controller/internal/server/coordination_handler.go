@@ -10,10 +10,8 @@ import (
 	"net/http"
 	"os"
 	"path"
-	"regexp"
 	"strings"
 	"time"
-	"unicode"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
@@ -67,9 +65,12 @@ type coordinationEvent struct {
 	FinalReport       string              `json:"final_report,omitempty"`
 	PlanType          string              `json:"-"`
 	DispatchMode      string              `json:"-"`
+
+	// Only the current resolution can authorize a wake. Never persist a CR.
+	recipientWorker *v1beta1.Worker
 }
 
-var coordinationSafeID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+var coordinationSafeID = service.CoordinationSafeID
 var errCoordinationRejected = errors.New("coordination event does not match current task ownership or execution identity")
 
 // errCoordinationTaskAbsent marks a task document the object store cannot
@@ -78,8 +79,7 @@ var errCoordinationRejected = errors.New("coordination event does not match curr
 var errCoordinationTaskAbsent = errors.New("coordination: referenced task does not exist")
 
 func coordinationStorageTeamSafe(team string) bool {
-	return team != "" && team != "." && team != ".." && strings.TrimSpace(team) == team &&
-		!strings.ContainsAny(team, "/\\") && strings.IndexFunc(team, unicode.IsControl) < 0
+	return service.StorageTeamSafe(team)
 }
 
 func NewCoordinationHandler(deps ServerDeps) *CoordinationHandler {
@@ -213,6 +213,7 @@ func (h *CoordinationHandler) targetWorker(e *coordinationEvent, w *v1beta1.Work
 	e.Recipient = w.Status.MatrixUserID
 	e.RecipientName = w.Name
 	e.RecipientKind = "worker"
+	e.recipientWorker = w
 	e.TargetURL = h.workerURL(w.Spec.EffectiveWorkerName(w.Name), w.Spec.Env)
 	return nil
 }

@@ -1002,7 +1002,7 @@ func (s ManagerSpec) DesiredState() string {
 
 type ManagerConfig struct {
 	HeartbeatInterval string `json:"heartbeatInterval,omitempty"` // default: 15m
-	WorkerIdleTimeout string `json:"workerIdleTimeout,omitempty"` // default: 720m
+	WorkerIdleTimeout string `json:"workerIdleTimeout,omitempty"` // default: 30m, 0 disables inherited sleep
 	NotifyChannel     string `json:"notifyChannel,omitempty"`     // default: admin-dm
 }
 

@@ -158,7 +158,7 @@ func (h *ResourceHandler) CreateWorker(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.IdleTimeout != "" && !validateWorkerIdleTimeout(w, r, req.IdleTimeout) {
+	if req.IdleTimeout != nil && !validateWorkerIdleTimeout(w, r, *req.IdleTimeout) {
 		return
 	}
 	if !h.validateWorkerEnvRequest(w, r, req.Env) {
@@ -209,7 +209,7 @@ func (h *ResourceHandler) CreateWorker(w http.ResponseWriter, r *http.Request) {
 			SubagentModel:                req.SubagentModel,
 			LlmStreamFirstContentTimeout: req.LlmStreamFirstContentTimeout,
 			LlmStreamIdleTimeout:         req.LlmStreamIdleTimeout,
-			IdleTimeout:                  req.IdleTimeout,
+			IdleTimeout:                  workerIdlePolicy(req.IdleTimeout),
 			LlmMaxRetries:                req.LlmMaxRetries,
 			LlmBackoffBase:               req.LlmBackoffBase,
 			LlmBackoffCap:                req.LlmBackoffCap,
@@ -665,7 +665,7 @@ func (h *ResourceHandler) UpdateWorker(w http.ResponseWriter, r *http.Request) {
 			worker.Spec.LlmStreamFirstContentTimeout = *req.LlmStreamFirstContentTimeout
 		}
 		if req.IdleTimeout != nil {
-			worker.Spec.IdleTimeout = *req.IdleTimeout
+			worker.Spec.IdleTimeout = workerIdlePolicy(req.IdleTimeout)
 		}
 		if req.LlmStreamIdleTimeout != nil {
 			worker.Spec.LlmStreamIdleTimeout = *req.LlmStreamIdleTimeout
@@ -1862,6 +1862,9 @@ func (h *ResourceHandler) CreateManager(w http.ResponseWriter, r *http.Request) 
 		},
 	}
 	if req.Config != nil {
+		if !validateManagerIdleTimeout(w, req.Config.WorkerIdleTimeout) {
+			return
+		}
 		mgr.Spec.Config = *req.Config
 	}
 
@@ -1993,6 +1996,9 @@ func (h *ResourceHandler) UpdateManager(w http.ResponseWriter, r *http.Request) 
 			mgr.Spec.Package = req.Package
 		}
 		if req.Config != nil {
+			if !validateManagerIdleTimeout(w, req.Config.WorkerIdleTimeout) {
+				return
+			}
 			mgr.Spec.Config = *req.Config
 		}
 		if req.State != nil {
@@ -2230,6 +2236,7 @@ func teamToResponse(t *v1beta1.Team) TeamResponse {
 
 func managerToResponse(m *v1beta1.Manager) ManagerResponse {
 	resp := ManagerResponse{
+		Config:        m.Spec.Config,
 		ApprovalMode:  m.Spec.ApprovalMode,
 		Ready:         m.Status.Ready,
 		Name:          m.Name,
@@ -2602,12 +2609,35 @@ func validApprovalMode(mode string) bool {
 	return mode == "" || mode == "ask" || mode == "allow"
 }
 
+// An omitted policy inherits the Manager default. Preserve the API's explicit
+// empty-string opt-out across omitempty serialization of the Worker CR.
+func workerIdlePolicy(value *string) string {
+	if value == nil || *value == "inherit" {
+		return ""
+	}
+	if *value == "" {
+		return "0"
+	}
+	return *value
+}
+
+func validateManagerIdleTimeout(w http.ResponseWriter, value string) bool {
+	if value == "" || value == "0" {
+		return true
+	}
+	if d, err := time.ParseDuration(value); err != nil || d <= 0 {
+		httputil.WriteError(w, http.StatusBadRequest, "workerIdleTimeout must be a positive duration, 0 to disable, or empty for 30m")
+		return false
+	}
+	return true
+}
+
 func validateWorkerIdleTimeout(w http.ResponseWriter, r *http.Request, value string) bool {
 	if !canManageWorkerEnv(r) {
 		httputil.WriteError(w, http.StatusForbidden, "only Manager or platform Admin can change worker idle timeout")
 		return false
 	}
-	if value != "" {
+	if value != "" && value != "0" && value != "inherit" {
 		if d, err := time.ParseDuration(value); err != nil || d <= 0 {
 			httputil.WriteError(w, http.StatusBadRequest, "idleTimeout must be a positive duration or empty to disable auto-sleep")
 			return false

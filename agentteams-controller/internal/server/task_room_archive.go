@@ -1,12 +1,10 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -17,6 +15,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/audit"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/matrix"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -24,7 +23,7 @@ import (
 // ownership before invoking the homeserver's privileged lifecycle operations.
 type TaskRoomArchiveHandler struct {
 	deps       ServerDeps
-	http       *http.Client
+	rooms      *matrix.RoomLifecycleClient
 	adminToken func(context.Context) (string, error)
 	actorToken func(context.Context, *http.Request, *authpkg.CallerIdentity) (string, error)
 	audit      *audit.Client
@@ -33,17 +32,13 @@ type TaskRoomArchiveHandler struct {
 }
 
 func NewTaskRoomArchiveHandler(deps ServerDeps) *TaskRoomArchiveHandler {
-	h := &TaskRoomArchiveHandler{deps: deps, http: &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, audit: audit.NewClient(deps.OSS)}
+	return newTaskRoomArchiveHandler(deps, matrix.NewRoomLifecycleClient(deps.MatrixConfig.ServerURL, deps.MatrixClient))
+}
+
+func newTaskRoomArchiveHandler(deps ServerDeps, rooms *matrix.RoomLifecycleClient) *TaskRoomArchiveHandler {
+	h := &TaskRoomArchiveHandler{deps: deps, rooms: rooms, audit: audit.NewClient(deps.OSS)}
 	h.restores = make(map[string]time.Time)
-	h.adminToken = func(ctx context.Context) (string, error) {
-		provider, ok := deps.MatrixClient.(interface {
-			ControllerAdminToken(context.Context) (string, error)
-		})
-		if !ok {
-			return "", fmt.Errorf("Matrix administration is unavailable")
-		}
-		return provider.ControllerAdminToken(ctx)
-	}
+	h.adminToken = h.rooms.AdminToken
 	h.actorToken = func(ctx context.Context, r *http.Request, caller *authpkg.CallerIdentity) (string, error) {
 		if caller.MatrixUserID != "" {
 			fields := strings.Fields(r.Header.Get("Authorization"))
@@ -78,26 +73,11 @@ func NewTaskRoomArchiveHandler(deps ServerDeps) *TaskRoomArchiveHandler {
 }
 
 func (h *TaskRoomArchiveHandler) request(ctx context.Context, token, method, path string) (int, []byte, error) {
-	if token == "" || h.deps.MatrixConfig.ServerURL == "" {
-		return 0, nil, fmt.Errorf("Matrix is not configured")
-	}
-	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(h.deps.MatrixConfig.ServerURL, "/")+path, bytes.NewBufferString("{}"))
-	if err != nil {
-		return 0, nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Content-Type", "application/json")
-	res, err := h.http.Do(req)
-	if err != nil {
-		return 0, nil, err
-	}
-	defer res.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(res.Body, 8<<20))
-	return res.StatusCode, body, err
+	return h.rooms.Request(ctx, token, method, path)
 }
 
 func taskRoomPath(room, action string) string {
-	return "/_matrix/client/unstable/org.agentteams/rooms/" + url.PathEscape(room) + "/" + action
+	return matrix.RoomLifecyclePath(room, action)
 }
 
 func (h *TaskRoomArchiveHandler) teams(ctx context.Context) ([]v1beta1.Team, error) {

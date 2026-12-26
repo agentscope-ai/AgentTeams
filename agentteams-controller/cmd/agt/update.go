@@ -33,6 +33,7 @@ func updateWorkerCmd() *cobra.Command {
 		packageURI              string
 		expose                  string
 		state                   string
+		idleTimeout             string
 		llmHeartbeatEnabled     bool
 		autonomousChecksEnabled bool
 	)
@@ -60,6 +61,9 @@ func updateWorkerCmd() *cobra.Command {
 			}
 
 			req := map[string]interface{}{}
+			if cmd.Flags().Changed("idle-timeout") {
+				req["idleTimeout"] = idleTimeout
+			}
 			if cmd.Flags().Changed("llm-heartbeat-enabled") {
 				req["llmHeartbeatEnabled"] = llmHeartbeatEnabled
 			}
@@ -103,6 +107,7 @@ func updateWorkerCmd() *cobra.Command {
 
 	cmd.Flags().StringVar(&name, "name", "", "Worker name (required)")
 	cmd.Flags().BoolVar(&autonomousChecksEnabled, "autonomous-checks-enabled", false, "Enable or disable model-driven autonomous checks")
+	cmd.Flags().StringVar(&idleTimeout, "idle-timeout", "", "Auto-sleep after an idle duration (e.g. 30m, 2h). Use --idle-timeout= to disable")
 	cmd.Flags().BoolVar(&llmHeartbeatEnabled, "llm-heartbeat-enabled", false, "Compatibility alias for autonomous checks")
 	cmd.Flags().StringVar(&model, "model", "", "LLM model ID")
 	cmd.Flags().StringVar(&runtime, "runtime", "", "Agent runtime (qwenpaw|codex|claudecode|hermes|deepseek-harness|openhuman|copaw|openclaw); OpenClaw is legacy and not recommended")

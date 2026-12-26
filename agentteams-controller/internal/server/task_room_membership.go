@@ -9,6 +9,7 @@ import (
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -192,7 +193,7 @@ func (h *CoordinationHandler) taskRoomParticipant(team *v1beta1.Team, human *v1b
 }
 
 func teamAdminHuman(team *v1beta1.Team, human *v1beta1.Human) bool {
-	return team.Spec.Admin != nil && team.Spec.Admin.Name == human.Name && (team.Spec.Admin.MatrixUserID == "" || team.Spec.Admin.MatrixUserID == human.Status.MatrixUserID)
+	return service.TeamAdminHuman(team, human)
 }
 
 func taskRoomHumanAllowed(team *v1beta1.Team, human *v1beta1.Human) bool {

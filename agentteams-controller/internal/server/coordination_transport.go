@@ -15,9 +15,9 @@ import (
 	"strings"
 	"time"
 
-	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 )
 
 var errNativeReceiptMissing = errors.New("native execution receipt is missing")
@@ -238,28 +238,16 @@ func (h *CoordinationHandler) recipientIdentityDrifted(ctx context.Context, queu
 // exact recipient validated by resolve, so a concurrent stop or reassignment
 // cannot be overwritten. Never admit a native operation before the wake.
 func (h *CoordinationHandler) waitForTaskWake(ctx context.Context, e coordinationEvent, d *coordinationDelivery) bool {
-	w := e.recipientWorker
-	if e.RecipientKind != "worker" || w == nil || !w.Spec.DesiredContainerMan() ||
-		(w.Spec.DeployMode != nil && *w.Spec.DeployMode == v1beta1.DeployModeEdge) {
+	if e.RecipientKind != "worker" {
 		return false
 	}
-	if w.Spec.DesiredState() != "Sleeping" {
-		return w.Spec.DesiredState() == "Running" && w.Status.Phase == "Sleeping"
-	}
-	worker := w.DeepCopy()
-	worker.Status.LastWakeAt = time.Now().UTC().Format(time.RFC3339)
-	if err := h.deps.Client.Status().Update(ctx, worker); err != nil {
-		d.Error = "could not record recipient wake time"
-		return true
-	}
-	running := "Running"
-	worker.Spec.State = &running
-	if err := h.deps.Client.Update(ctx, worker); err != nil {
+	wait, err := service.WakeForTask(ctx, h.deps.Client, e.recipientWorker, time.Now())
+	if err != nil {
 		d.Error = "could not wake task recipient"
-		return true
+	} else if wait {
+		d.Error = ""
 	}
-	d.Error = ""
-	return true
+	return wait
 }
 
 func (h *CoordinationHandler) advance(ctx context.Context, d *coordinationDelivery, persist func() error) {

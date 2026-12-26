@@ -30,6 +30,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/matrix"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/workflow"
 	"github.com/google/uuid"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -1837,7 +1838,7 @@ func errStr(err error) string {
 // verified, not guessed across scopes).
 func taskMetaKeys(taskID, team string) []string {
 	if team != "" {
-		return []string{"teams/" + team + "/shared/tasks/" + taskID + "/meta.json"}
+		return []string{service.TeamTaskMetaKey(team, taskID)}
 	}
 	return []string{"shared/tasks/" + taskID + "/meta.json"}
 }

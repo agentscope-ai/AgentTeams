@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,13 +12,36 @@ import (
 	"time"
 
 	v1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/matrix"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss/ossfake"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
+
+func TestWakeTargetsRejectImplicitSystemAndMalformedMessages(t *testing.T) {
+	for _, content := range []string{
+		`{"msgtype":"m.text","body":"/status"}`,
+		`{"msgtype":"m.text","body":"update","m.new_content":{}}`,
+		`{"msgtype":"m.text","body":"progress","org.agentteams.progress_only":true}`,
+		`{"msgtype":"m.text","body":"internal","org.agentteams.coordination":{}}`,
+		`{"msgtype":"m.text","body":"everyone","m.mentions":{"room":true}}`,
+		`{"msgtype":"m.text","body":"invalid","m.mentions":{"user_ids":[""]}}`,
+	} {
+		event := matrixEvent{Type: "m.room.message"}
+		if err := json.Unmarshal([]byte(content), &event.Content); err != nil {
+			t.Fatal(err)
+		}
+		if targets := event.wakeTargets(); len(targets) != 0 {
+			t.Errorf("unexpected targets %q for %s", targets, content)
+		}
+	}
+}
+
+type wakeMatrix struct{ matrix.Client }
+
+func (wakeMatrix) ControllerAdminToken(context.Context) (string, error) { return "test", nil }
 
 type wakeStore struct {
 	*ossfake.Memory
@@ -48,7 +72,7 @@ func TestIndexedWakeBurst(t *testing.T) {
 	defer api.Close()
 	store := &wakeStore{Memory: ossfake.NewMemory()}
 	recipient := service.TeamAssistantRecipient("@alice:test", "human-id")
-	key := assistantTopicKey("teams/alpha/roles/leader/users/"+recipient, "!dm:test", "@lead:test", "worker-id")
+	key := service.AssistantTopicKey("teams/alpha/roles/leader/users/"+recipient, "!dm:test", "@lead:test", "worker-id")
 	if err := store.PutObject(ctx, key, []byte(`[{"roomId":"!topic:test"}]`)); err != nil {
 		t.Fatal(err)
 	}
@@ -58,18 +82,26 @@ func TestIndexedWakeBurst(t *testing.T) {
 	sleeping := "Sleeping"
 	worker := &v1.Worker{ObjectMeta: metav1.ObjectMeta{Name: "lead", Namespace: "default", UID: "worker-id"}}
 	worker.Status.MatrixUserID, worker.Spec.State = "@lead:test", &sleeping
+	worker.Status.RoomID = "!private:test"
 	human := &v1.Human{ObjectMeta: metav1.ObjectMeta{Name: "alice", Namespace: "default", UID: "human-id"}}
 	human.Status.MatrixUserID = "@alice:test"
 	team := &v1.Team{ObjectMeta: metav1.ObjectMeta{Name: "alpha", Namespace: "default"}}
 	team.Spec.Admin = &v1.TeamAdminSpec{Name: "alice"}
-	team.Spec.WorkerMembers = []v1.TeamWorkerRef{{Name: "lead", Role: roleTeamLeader}}
+	team.Spec.WorkerMembers = []v1.TeamWorkerRef{{Name: "lead", Role: "team_leader"}}
 	team.Status.TeamRoomID, team.Status.LeaderDMRoomID = "!team:test", "!dm:test"
 	team.Status.AssistantRecipient = recipient
-	team.Status.Members = []v1.TeamMemberStatus{{Name: "lead", Role: roleTeamLeader, MatrixUserID: "@lead:test"}}
-	k := fake.NewClientBuilder().WithScheme(newAppserviceTestScheme(t)).WithStatusSubresource(worker).
-		WithObjects(team, human, worker).WithIndex(worker, wakeIndex, wakeKeys).
-		WithIndex(team, wakeIndex, wakeKeys).WithIndex(human, wakeIndex, wakeKeys).
+	team.Status.Members = []v1.TeamMemberStatus{{Name: "lead", Role: "team_leader", MatrixUserID: "@lead:test"}}
+	var stale atomic.Pointer[v1.Worker]
+	k := wakeTestClient(newAppserviceTestScheme(t)).WithStatusSubresource(worker).
+		WithObjects(team, human, worker).
 		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if snapshot := stale.Load(); snapshot != nil {
+					snapshot.DeepCopyInto(obj.(*v1.Worker))
+					return nil
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
 			Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
 				if obj.(*v1.Worker).Spec.DesiredState() == "Running" {
 					writes.Add(1)
@@ -83,11 +115,8 @@ func TestIndexedWakeBurst(t *testing.T) {
 				return c.List(ctx, list, opts...)
 			},
 		}).Build()
-	deps := ServerDeps{Client: k, Namespace: "default", OSS: store}
-	deps.MatrixConfig.ServerURL = api.URL
-	h := NewAppserviceHandler("token", k, "default")
-	h.indexed, h.archives = true, NewTaskRoomArchiveHandler(deps)
-	h.archives.adminToken = func(context.Context) (string, error) { return "test", nil }
+	rooms := matrix.NewRoomLifecycleClient(api.URL, wakeMatrix{})
+	h := NewAppserviceHandler("token", service.NewMessageWakeRouter(k, "default", rooms, store))
 	now := time.Now()
 	h.now = func() time.Time { return now }
 	deliver := func(room, sender, id string, status int) {
@@ -117,8 +146,8 @@ func TestIndexedWakeBurst(t *testing.T) {
 	unavailable.Store(true)
 	deliver("!task:test", "@alice:test", "$retry", 503)
 	unavailable.Store(false)
-	stale := &v1.Worker{}
-	if err := k.Get(ctx, client.ObjectKeyFromObject(worker), stale); err != nil {
+	snapshot := &v1.Worker{}
+	if err := k.Get(ctx, client.ObjectKeyFromObject(worker), snapshot); err != nil {
 		t.Fatal(err)
 	}
 	var wg sync.WaitGroup
@@ -126,9 +155,9 @@ func TestIndexedWakeBurst(t *testing.T) {
 		wg.Go(func() { deliver("!task:test", "@alice:test", fmt.Sprintf("$burst%d", i), 200) })
 	}
 	wg.Wait()
-	if err := h.wake(ctx, stale); err != nil {
-		t.Fatal(err)
-	}
+	stale.Store(snapshot)
+	deliver("!task:test", "@alice:test", "$stale", 200)
+	stale.Store(nil)
 	for i := range 60 {
 		now = now.Add(3 * time.Second)
 		deliver("!task:test", "@alice:test", fmt.Sprintf("$follow%d", i), 200)
@@ -136,6 +165,14 @@ func TestIndexedWakeBurst(t *testing.T) {
 	if lookups.Load() != 2 || writes.Load() != 1 || store.reads.Load() != 1 {
 		t.Fatalf("including one injected failure: Matrix=%d writes=%d OSS=%d", lookups.Load(), writes.Load(), store.reads.Load())
 	}
+	unavailable.Store(true)
+	for _, room := range []string{"!private:test", "!team:test", "!dm:test"} {
+		deliver(room, "@alice:test", "$awake"+room, 200)
+	}
+	if lookups.Load() != 2 || writes.Load() != 1 || store.reads.Load() != 1 {
+		t.Fatal("awake Worker in a known room caused remote I/O")
+	}
+	unavailable.Store(false)
 	sleep()
 	deliver("!task:test", "@alice:test", "$burst1", 200)
 	if writes.Load() != 1 {
@@ -155,7 +192,7 @@ func TestIndexedWakeBurst(t *testing.T) {
 	if writes.Load() != 2 {
 		t.Fatal("untrusted room metadata bypassed task ownership")
 	}
-	for i, room := range []string{"!team:test", "!dm:test", "!topic:test"} {
+	for i, room := range []string{"!team:test", "!dm:test", "!topic:test", "!private:test"} {
 		sleep()
 		deliver(room, "@alice:test", "$"+room, 200)
 		if writes.Load() != int32(3+i) {

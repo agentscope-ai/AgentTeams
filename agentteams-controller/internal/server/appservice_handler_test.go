@@ -15,12 +15,20 @@ import (
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/matrix"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
+
+func wakeTestClient(scheme *runtime.Scheme) *fake.ClientBuilder {
+	return fake.NewClientBuilder().WithScheme(scheme).
+		WithIndex(&v1beta1.Worker{}, service.WakeIndex, service.WakeKeys).
+		WithIndex(&v1beta1.Team{}, service.WakeIndex, service.WakeKeys).
+		WithIndex(&v1beta1.Human{}, service.WakeIndex, service.WakeKeys)
+}
 
 func newAppserviceTestScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
@@ -56,7 +64,7 @@ func mentionEvent(roomID, eventID, sender string, userIDs []string) matrixEvent 
 }
 
 func TestNewHTTPServerRegistersAppserviceTransactionRoute(t *testing.T) {
-	k8s := fake.NewClientBuilder().WithScheme(newAppserviceTestScheme(t)).Build()
+	k8s := wakeTestClient(newAppserviceTestScheme(t)).Build()
 	pushURL := "http://controller.example.com:8090"
 	reg := matrix.RenderAppServiceRegistration(matrix.Config{
 		AppServiceID:              "agentteams-controller",
@@ -98,13 +106,12 @@ func TestAppserviceWakesStandaloneWorkerFromOwnRoom(t *testing.T) {
 			RoomID:       "!worker-dm:example.com",
 		},
 	}
-	k8sClient := fake.NewClientBuilder().
-		WithScheme(scheme).
+	k8sClient := wakeTestClient(scheme).
 		WithStatusSubresource(&v1beta1.Worker{}).
 		WithObjects(worker).
 		Build()
 
-	handler := NewAppserviceHandler("test-hs-token", k8sClient, "default")
+	handler := NewAppserviceHandler("test-hs-token", service.NewMessageWakeRouter(k8sClient, "default", nil, nil))
 	handler.now = func() time.Time {
 		t, _ := time.Parse(time.RFC3339, "2026-05-12T10:20:00Z")
 		return t
@@ -146,13 +153,12 @@ func TestAppserviceRejectsStandaloneFromWrongRoom(t *testing.T) {
 			RoomID:       "!worker-dm:example.com",
 		},
 	}
-	k8sClient := fake.NewClientBuilder().
-		WithScheme(scheme).
+	k8sClient := wakeTestClient(scheme).
 		WithStatusSubresource(&v1beta1.Worker{}).
 		WithObjects(worker).
 		Build()
 
-	handler := NewAppserviceHandler("test-hs-token", k8sClient, "default")
+	handler := NewAppserviceHandler("test-hs-token", service.NewMessageWakeRouter(k8sClient, "default", nil, nil))
 
 	body := txnBody(t, []matrixEvent{
 		mentionEvent("!other-room:example.com", "$ev2", "@human:example.com", []string{"@alpha-dev:example.com"}),
@@ -208,13 +214,12 @@ func TestAppserviceWakesTeamWorkerFromDMRoom(t *testing.T) {
 			}},
 		},
 	}
-	k8sClient := fake.NewClientBuilder().
-		WithScheme(scheme).
+	k8sClient := wakeTestClient(scheme).
 		WithStatusSubresource(&v1beta1.Worker{}, &v1beta1.Team{}).
 		WithObjects(worker, team).
 		Build()
 
-	handler := NewAppserviceHandler("test-hs-token", k8sClient, "default")
+	handler := NewAppserviceHandler("test-hs-token", service.NewMessageWakeRouter(k8sClient, "default", nil, nil))
 	handler.now = func() time.Time {
 		t, _ := time.Parse(time.RFC3339, "2026-05-12T10:20:00Z")
 		return t
@@ -272,13 +277,12 @@ func TestAppserviceWakesTeamReferencesTeamWorkerFromTeamRoom(t *testing.T) {
 			}},
 		},
 	}
-	k8sClient := fake.NewClientBuilder().
-		WithScheme(scheme).
+	k8sClient := wakeTestClient(scheme).
 		WithStatusSubresource(&v1beta1.Worker{}, &v1beta1.Team{}).
 		WithObjects(worker, team).
 		Build()
 
-	handler := NewAppserviceHandler("test-hs-token", k8sClient, "default")
+	handler := NewAppserviceHandler("test-hs-token", service.NewMessageWakeRouter(k8sClient, "default", nil, nil))
 	handler.now = func() time.Time {
 		t, _ := time.Parse(time.RFC3339, "2026-05-12T10:20:00Z")
 		return t
@@ -353,13 +357,12 @@ func TestAppserviceWakesTeamLeaderFromTeamRoom(t *testing.T) {
 			},
 		},
 	}
-	k8sClient := fake.NewClientBuilder().
-		WithScheme(scheme).
+	k8sClient := wakeTestClient(scheme).
 		WithStatusSubresource(&v1beta1.Worker{}, &v1beta1.Team{}).
 		WithObjects(leader, team).
 		Build()
 
-	handler := NewAppserviceHandler("test-hs-token", k8sClient, "default")
+	handler := NewAppserviceHandler("test-hs-token", service.NewMessageWakeRouter(k8sClient, "default", nil, nil))
 	handler.now = func() time.Time {
 		t, _ := time.Parse(time.RFC3339, "2026-05-12T10:20:00Z")
 		return t
@@ -426,13 +429,12 @@ func TestAppserviceWakesTeamLeaderFromLeaderDMRoom(t *testing.T) {
 			},
 		},
 	}
-	k8sClient := fake.NewClientBuilder().
-		WithScheme(scheme).
+	k8sClient := wakeTestClient(scheme).
 		WithStatusSubresource(&v1beta1.Worker{}, &v1beta1.Team{}).
 		WithObjects(leader, team).
 		Build()
 
-	handler := NewAppserviceHandler("test-hs-token", k8sClient, "default")
+	handler := NewAppserviceHandler("test-hs-token", service.NewMessageWakeRouter(k8sClient, "default", nil, nil))
 	handler.now = func() time.Time {
 		t, _ := time.Parse(time.RFC3339, "2026-05-12T10:20:00Z")
 		return t
@@ -495,13 +497,12 @@ func TestAppserviceRejectsTeamLeaderFromForeignRoom(t *testing.T) {
 			},
 		},
 	}
-	k8sClient := fake.NewClientBuilder().
-		WithScheme(scheme).
+	k8sClient := wakeTestClient(scheme).
 		WithStatusSubresource(&v1beta1.Worker{}, &v1beta1.Team{}).
 		WithObjects(leader, team).
 		Build()
 
-	handler := NewAppserviceHandler("test-hs-token", k8sClient, "default")
+	handler := NewAppserviceHandler("test-hs-token", service.NewMessageWakeRouter(k8sClient, "default", nil, nil))
 
 	// Mention from an unrelated room — the room boundary must keep
 	// rejecting leader wakes too.
@@ -563,13 +564,12 @@ func TestAppserviceRejectsLeaderForeignRoomWithOnlyLeaderDMKnown(t *testing.T) {
 			},
 		},
 	}
-	k8sClient := fake.NewClientBuilder().
-		WithScheme(scheme).
+	k8sClient := wakeTestClient(scheme).
 		WithStatusSubresource(&v1beta1.Worker{}, &v1beta1.Team{}).
 		WithObjects(leader, team).
 		Build()
 
-	handler := NewAppserviceHandler("test-hs-token", k8sClient, "default")
+	handler := NewAppserviceHandler("test-hs-token", service.NewMessageWakeRouter(k8sClient, "default", nil, nil))
 
 	// Mention from an unrelated room — the partially populated room set
 	// (leader DM known) must not widen back to "any room" via the
@@ -630,13 +630,12 @@ func TestAppserviceWakesLeaderFromLeaderDMOnlyStatus(t *testing.T) {
 			},
 		},
 	}
-	k8sClient := fake.NewClientBuilder().
-		WithScheme(scheme).
+	k8sClient := wakeTestClient(scheme).
 		WithStatusSubresource(&v1beta1.Worker{}, &v1beta1.Team{}).
 		WithObjects(leader, team).
 		Build()
 
-	handler := NewAppserviceHandler("test-hs-token", k8sClient, "default")
+	handler := NewAppserviceHandler("test-hs-token", service.NewMessageWakeRouter(k8sClient, "default", nil, nil))
 	handler.now = func() time.Time {
 		t, _ := time.Parse(time.RFC3339, "2026-05-12T10:20:00Z")
 		return t
@@ -700,13 +699,12 @@ func TestAppserviceRejectsLeaderMentionWithoutTeamRef(t *testing.T) {
 			},
 		},
 	}
-	k8sClient := fake.NewClientBuilder().
-		WithScheme(scheme).
+	k8sClient := wakeTestClient(scheme).
 		WithStatusSubresource(&v1beta1.Worker{}, &v1beta1.Team{}).
 		WithObjects(leader, team).
 		Build()
 
-	handler := NewAppserviceHandler("test-hs-token", k8sClient, "default")
+	handler := NewAppserviceHandler("test-hs-token", service.NewMessageWakeRouter(k8sClient, "default", nil, nil))
 
 	body := txnBody(t, []matrixEvent{
 		mentionEvent("!team-room:example.com", "$ev-leader-no-ref", "@human:example.com", []string{"@lead:example.com"}),
@@ -759,13 +757,12 @@ func TestAppserviceRejectsCrossTeamMention(t *testing.T) {
 			}},
 		},
 	}
-	k8sClient := fake.NewClientBuilder().
-		WithScheme(scheme).
+	k8sClient := wakeTestClient(scheme).
 		WithStatusSubresource(&v1beta1.Worker{}, &v1beta1.Team{}).
 		WithObjects(worker, team).
 		Build()
 
-	handler := NewAppserviceHandler("test-hs-token", k8sClient, "default")
+	handler := NewAppserviceHandler("test-hs-token", service.NewMessageWakeRouter(k8sClient, "default", nil, nil))
 
 	// Mention from a DIFFERENT team's room — should be rejected.
 	body := txnBody(t, []matrixEvent{
@@ -795,8 +792,8 @@ func TestAppserviceRejectsCrossTeamMention(t *testing.T) {
 
 func TestAppserviceRejectsInvalidHSToken(t *testing.T) {
 	scheme := newAppserviceTestScheme(t)
-	k8sClient := fake.NewClientBuilder().WithScheme(scheme).Build()
-	handler := NewAppserviceHandler("correct-token", k8sClient, "default")
+	k8sClient := wakeTestClient(scheme).Build()
+	handler := NewAppserviceHandler("correct-token", service.NewMessageWakeRouter(k8sClient, "default", nil, nil))
 
 	body := txnBody(t, []matrixEvent{
 		mentionEvent("!room:example.com", "$ev", "@sender:example.com", []string{"@target:example.com"}),
@@ -814,8 +811,8 @@ func TestAppserviceRejectsInvalidHSToken(t *testing.T) {
 
 func TestAppserviceAcceptsQueryParamToken(t *testing.T) {
 	scheme := newAppserviceTestScheme(t)
-	k8sClient := fake.NewClientBuilder().WithScheme(scheme).Build()
-	handler := NewAppserviceHandler("correct-token", k8sClient, "default")
+	k8sClient := wakeTestClient(scheme).Build()
+	handler := NewAppserviceHandler("correct-token", service.NewMessageWakeRouter(k8sClient, "default", nil, nil))
 
 	body := txnBody(t, []matrixEvent{})
 	req := httptest.NewRequest(http.MethodPut, "/_matrix/app/v1/transactions/txn?access_token=correct-token", body)
@@ -841,13 +838,12 @@ func TestAppserviceDeduplicatesEvents(t *testing.T) {
 			RoomID:       "!worker-dm:example.com",
 		},
 	}
-	k8sClient := fake.NewClientBuilder().
-		WithScheme(scheme).
+	k8sClient := wakeTestClient(scheme).
 		WithStatusSubresource(&v1beta1.Worker{}).
 		WithObjects(worker).
 		Build()
 
-	handler := NewAppserviceHandler("test-hs-token", k8sClient, "default")
+	handler := NewAppserviceHandler("test-hs-token", service.NewMessageWakeRouter(k8sClient, "default", nil, nil))
 	handler.now = func() time.Time {
 		t, _ := time.Parse(time.RFC3339, "2026-05-12T10:20:00Z")
 		return t
@@ -907,13 +903,12 @@ func TestAppserviceIgnoresRunningWorker(t *testing.T) {
 			RoomID:       "!worker-dm:example.com",
 		},
 	}
-	k8sClient := fake.NewClientBuilder().
-		WithScheme(scheme).
+	k8sClient := wakeTestClient(scheme).
 		WithStatusSubresource(&v1beta1.Worker{}).
 		WithObjects(worker).
 		Build()
 
-	handler := NewAppserviceHandler("test-hs-token", k8sClient, "default")
+	handler := NewAppserviceHandler("test-hs-token", service.NewMessageWakeRouter(k8sClient, "default", nil, nil))
 
 	body := txnBody(t, []matrixEvent{
 		mentionEvent("!worker-dm:example.com", "$ev", "@human:example.com", []string{"@alpha-dev:example.com"}),
@@ -951,13 +946,12 @@ func TestAppserviceIgnoresNonMessageEvents(t *testing.T) {
 			RoomID:       "!worker-dm:example.com",
 		},
 	}
-	k8sClient := fake.NewClientBuilder().
-		WithScheme(scheme).
+	k8sClient := wakeTestClient(scheme).
 		WithStatusSubresource(&v1beta1.Worker{}).
 		WithObjects(worker).
 		Build()
 
-	handler := NewAppserviceHandler("test-hs-token", k8sClient, "default")
+	handler := NewAppserviceHandler("test-hs-token", service.NewMessageWakeRouter(k8sClient, "default", nil, nil))
 
 	// Send a non-message event type — should be ignored.
 	ev := matrixEvent{
@@ -1001,8 +995,7 @@ func TestAppserviceDedupMarkedAfterConfirm(t *testing.T) {
 			RoomID:       "!worker-dm:example.com",
 		},
 	}
-	fakeBuilder := fake.NewClientBuilder().
-		WithScheme(scheme).
+	fakeBuilder := wakeTestClient(scheme).
 		WithStatusSubresource(&v1beta1.Worker{}).
 		WithObjects(worker).
 		WithInterceptorFuncs(interceptor.Funcs{
@@ -1012,7 +1005,7 @@ func TestAppserviceDedupMarkedAfterConfirm(t *testing.T) {
 		})
 	failClient := fakeBuilder.Build()
 
-	handler := NewAppserviceHandler("test-hs-token", failClient, "default")
+	handler := NewAppserviceHandler("test-hs-token", service.NewMessageWakeRouter(failClient, "default", nil, nil))
 
 	body := txnBody(t, []matrixEvent{
 		mentionEvent("!worker-dm:example.com", "$ev-fail", "@human:example.com", []string{"@alpha-dev:example.com"}),
@@ -1037,12 +1030,11 @@ func TestAppserviceDedupMarkedAfterConfirm(t *testing.T) {
 	// Swap in a healthy client on the SAME handler (the seen map carries
 	// over) and redeliver the identical event: with mark-after-confirm it
 	// must now be processed and wake the worker.
-	healthyClient := fake.NewClientBuilder().
-		WithScheme(scheme).
+	healthyClient := wakeTestClient(scheme).
 		WithStatusSubresource(&v1beta1.Worker{}).
 		WithObjects(worker).
 		Build()
-	handler.client = healthyClient
+	handler.router = service.NewMessageWakeRouter(healthyClient, "default", nil, nil)
 
 	req2 := httptest.NewRequest(http.MethodPut, "/_matrix/app/v1/transactions/txn-retry", txnBody(t, []matrixEvent{
 		mentionEvent("!worker-dm:example.com", "$ev-fail", "@human:example.com", []string{"@alpha-dev:example.com"}),
@@ -1086,8 +1078,7 @@ func TestAppserviceRetryableFailureBatch(t *testing.T) {
 	var failBeta atomic.Bool
 	failBeta.Store(true)
 	var alphaUpdates int32
-	kl := fake.NewClientBuilder().
-		WithScheme(scheme).
+	kl := wakeTestClient(scheme).
 		WithStatusSubresource(&v1beta1.Worker{}).
 		WithObjects(workers...).
 		WithInterceptorFuncs(interceptor.Funcs{
@@ -1109,7 +1100,7 @@ func TestAppserviceRetryableFailureBatch(t *testing.T) {
 			},
 		}).
 		Build()
-	handler := NewAppserviceHandler("test-hs-token", kl, "default")
+	handler := NewAppserviceHandler("test-hs-token", service.NewMessageWakeRouter(kl, "default", nil, nil))
 
 	body := txnBody(t, []matrixEvent{
 		mentionEvent(room, "$ev-batch", "@human:example.com",
@@ -1178,13 +1169,12 @@ func TestAppserviceDedupMapBounded(t *testing.T) {
 			RoomID:       "!worker-dm:example.com",
 		},
 	}
-	k8sClient := fake.NewClientBuilder().
-		WithScheme(scheme).
+	k8sClient := wakeTestClient(scheme).
 		WithStatusSubresource(&v1beta1.Worker{}).
 		WithObjects(worker).
 		Build()
 
-	handler := NewAppserviceHandler("test-hs-token", k8sClient, "default")
+	handler := NewAppserviceHandler("test-hs-token", service.NewMessageWakeRouter(k8sClient, "default", nil, nil))
 
 	room := "!worker-dm:example.com"
 	events := make([]matrixEvent, 0, appserviceDedupFlood)
@@ -1223,15 +1213,14 @@ func TestAppserviceDedupExpiresAfterTTL(t *testing.T) {
 			RoomID:       "!worker-dm:example.com",
 		},
 	}
-	k8sClient := fake.NewClientBuilder().
-		WithScheme(scheme).
+	k8sClient := wakeTestClient(scheme).
 		WithStatusSubresource(&v1beta1.Worker{}).
 		WithObjects(worker).
 		Build()
 
 	base := time.Date(2026, 11, 8, 10, 0, 0, 0, time.UTC)
 	var offset atomic.Int64 // minutes after base
-	handler := NewAppserviceHandler("test-hs-token", k8sClient, "default")
+	handler := NewAppserviceHandler("test-hs-token", service.NewMessageWakeRouter(k8sClient, "default", nil, nil))
 	handler.now = func() time.Time { return base.Add(time.Duration(offset.Load()) * time.Minute) }
 
 	room := "!worker-dm:example.com"

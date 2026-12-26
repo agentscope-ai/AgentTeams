@@ -14,6 +14,7 @@ import (
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/backend"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -460,7 +461,7 @@ func (h *LifecycleHandler) updateWorkerRuntimeReport(name string, report workerR
 			worker.Status.SkillWarnings = slices.Clone(*report.SkillWarnings)
 			changed = true
 		}
-		if report.LastActiveAt != "" && isLastActiveNewer(report.LastActiveAt, worker.Status.LastActiveAt) {
+		if report.LastActiveAt != "" && service.IsLastActiveNewer(report.LastActiveAt, worker.Status.LastActiveAt) {
 			worker.Status.LastActiveAt = report.LastActiveAt
 			changed = true
 		}

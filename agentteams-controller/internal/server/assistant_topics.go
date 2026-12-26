@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -17,25 +16,9 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 )
 
-// Topics are indexed by the verified primary DM incarnation. Only the
-// controller assigns room IDs. Keep role context and task records separate.
-type assistantTopic struct {
-	ID            string `json:"id"`
-	RoomID        string `json:"roomId"`
-	Title         string `json:"title"`
-	CreatedAt     int64  `json:"createdAt"`
-	SessionPurged bool   `json:"sessionPurged,omitempty"`
-	Deleting      bool   `json:"deleting,omitempty"`
-	Deleted       bool   `json:"deleted,omitempty"`
-	RestoredAt    int64  `json:"restoredAt,omitempty"`
-	ArchivedAt    int64  `json:"archivedAt,omitempty"`
-}
+type assistantTopic = service.AssistantTopic
 
 var topicRequestID = regexp.MustCompile("^[a-zA-Z0-9_-]{16,80}$")
-
-func assistantTopicKey(prefix, room, agent, uid string) string {
-	return path.Join(prefix, "topics", fmt.Sprintf("%x.json", sha256.Sum256([]byte(room+"|"+agent+"|"+uid))))
-}
 
 func topicTitle(input string) string {
 	text := strings.Join(strings.Fields(input), " ")
@@ -80,7 +63,7 @@ func (h *AssistantHandler) Topics(w http.ResponseWriter, r *http.Request) {
 		fail(409, "assistant runtime does not support private conversations")
 		return
 	}
-	key := assistantTopicKey(a.prefix, a.room, a.agent, strings.Split(a.owner, ":")[0])
+	key := service.AssistantTopicKey(a.prefix, a.room, a.agent, strings.Split(a.owner, ":")[0])
 	topics := []assistantTopic{}
 	rev, err := h.load(ctx, key, &topics)
 	if err != nil {

@@ -8,15 +8,10 @@ import (
 	"strings"
 	"time"
 
-	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
-	"golang.org/x/sync/singleflight"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 	"k8s.io/utils/lru"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
-
-const roleTeamWorker = "worker"
-const roleTeamLeader = "team_leader"
 
 const (
 	// Best-effort replay protection across successful AppService pushes.
@@ -32,30 +27,14 @@ const (
 // Security: transactions are authenticated by verifying the hs_token
 // supplied at registration time. No K8s auth middleware is involved.
 type AppserviceHandler struct {
-	hsToken   string        // expected hs_token from homeserver
-	client    client.Client // K8s client
-	namespace string
-	now       func() time.Time
-	indexed   bool
-	archives  *TaskRoomArchiveHandler
-	rooms     *lru.Cache
-	woken     *lru.Cache // successful writes by Worker UID and observed resource version
-	flight    singleflight.Group
-
-	seen *lru.Cache // event identity -> expiry, constant-time eviction at capacity
+	hsToken string
+	router  *service.MessageWakeRouter
+	now     func() time.Time
+	seen    *lru.Cache // event identity -> expiry, constant-time eviction at capacity
 }
 
-// NewAppserviceHandler creates a handler for Matrix appservice transaction pushes.
-func NewAppserviceHandler(hsToken string, c client.Client, namespace string) *AppserviceHandler {
-	return &AppserviceHandler{
-		hsToken:   hsToken,
-		client:    c,
-		namespace: namespace,
-		now:       time.Now,
-		rooms:     lru.New(4096),
-		woken:     lru.New(1024),
-		seen:      lru.New(appserviceDedupMaxEntries),
-	}
+func NewAppserviceHandler(hsToken string, router *service.MessageWakeRouter) *AppserviceHandler {
+	return &AppserviceHandler{hsToken: hsToken, router: router, now: time.Now, seen: lru.New(appserviceDedupMaxEntries)}
 }
 
 // --- Transaction push endpoint ---
@@ -84,6 +63,31 @@ type matrixEvent struct {
 
 type transactionBody struct {
 	Events []matrixEvent `json:"events"`
+}
+
+// A single empty target routes eligible human input by room. A malformed
+// explicit mention must never fall back to the room's default recipient.
+func (e matrixEvent) wakeTargets() []string {
+	if e.Type != "m.room.message" {
+		return nil
+	}
+	if m := e.Content.Mentions; m != nil && len(m.UserIDs) > 0 {
+		var targets []string
+		for _, id := range m.UserIDs {
+			if strings.HasPrefix(id, "@") {
+				targets = append(targets, id)
+			}
+		}
+		return targets
+	}
+	c := e.Content
+	body := strings.TrimSpace(c.Body)
+	if c.MsgType == "m.text" && body != "" && !strings.HasPrefix(body, "/") &&
+		c.Edit == nil && c.Internal == nil && c.Progress == nil && c.Trigger == nil &&
+		c.Control == nil && c.Answer == nil && (c.Mentions == nil || !c.Mentions.Room) {
+		return []string{""}
+	}
+	return nil
 }
 
 // HandleTransactions handles PUT /_matrix/app/v1/transactions/{txnId}.
@@ -123,51 +127,21 @@ func (h *AppserviceHandler) HandleTransactions(w http.ResponseWriter, r *http.Re
 	logger.V(1).Info("appservice transaction received",
 		"txnID", txnID, "totalEvents", len(body.Events))
 
-	mentionCount := 0
-	mentionFailed := false
+	wakeFailed := false
 	for _, event := range body.Events {
-		if event.Type != "m.room.message" {
-			continue
-		}
-		if event.Content.Mentions == nil || len(event.Content.Mentions.UserIDs) == 0 {
-			if event.implicitInput() {
-				if err := h.handleMention(r.Context(), event.RoomID, event.EventID, event.Sender, ""); err != nil {
-					logger.Error(err, "resolve human room input", "roomID", event.RoomID)
-					mentionFailed = true
-				}
-			}
-			continue
-		}
-		mentionCount++
-		for _, userID := range event.Content.Mentions.UserIDs {
-			if userID == "" {
-				continue
-			}
-			if err := h.handleMention(r.Context(), event.RoomID, event.EventID, event.Sender, userID); err != nil {
-				logger.Error(err, "handle mention event",
-					"txnID", txnID, "roomID", event.RoomID, "eventID", event.EventID,
-					"sender", event.Sender, "mentionedUser", userID)
-				mentionFailed = true
+		for _, target := range event.wakeTargets() {
+			if err := h.dispatchWake(r.Context(), event, target); err != nil {
+				logger.Error(err, "route message wake", "txnID", txnID, "roomID", event.RoomID,
+					"eventID", event.EventID, "sender", event.Sender, "target", target)
+				wakeFailed = true
 			}
 		}
-	}
-
-	if mentionCount > 0 {
-		logger.V(1).Info("appservice transaction processed",
-			"txnID", txnID,
-			"totalEvents", len(body.Events), "mentionEvents", mentionCount)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	if mentionFailed {
-		// At least one wake in this batch failed (e.g. a transient K8s
-		// List/Update error). That mention was left unmarked
-		// (mark-after-confirm), so answer 503: the homeserver's appservice
-		// sending queue treats a non-2xx as a failed transaction and
-		// re-pushes it (the transaction id is derived from the event ids,
-		// so the same events arrive again). Mentions that already succeeded
-		// in this batch stay marked and are deduplicated on the redelivery;
-		// the wake itself is idempotent (Running is set only from Sleeping).
+	if wakeFailed {
+		// Ask the homeserver to redeliver the batch. Successful targets
+		// remain in the bounded replay cache.
 		w.WriteHeader(http.StatusServiceUnavailable)
 		fmt.Fprint(w, `{"errcode":"M_UNKNOWN","error":"mention wake failed; please retry"}`)
 		return
@@ -212,80 +186,26 @@ func (h *AppserviceHandler) verifyHSToken(r *http.Request) bool {
 	return strings.TrimPrefix(auth, "Bearer ") == h.hsToken
 }
 
-func (h *AppserviceHandler) handleMention(ctx context.Context, roomID, eventID, sender, userID string) error {
-	logger := log.FromContext(ctx).WithName("appservice")
+type wakeEventKey struct {
+	room, event, target string
+}
 
-	// Dedup by roomID/eventID/userID, with entries expiring after
-	// appserviceDedupTTL or earlier on LRU eviction.
-	//
-	// Mark-after-confirm: we record the event as seen only AFTER a
-	// successful wake. Marking before the wake (the historical behavior)
-	// meant a transient failure (e.g. a K8s List/Update error) permanently
-	// swallowed the mention — the homeserver's redelivery of the same
-	// eventID hit the dedup and was dropped, so the worker was never woken.
-	// Leaving a failed wake unmarked lets the redelivery be processed, and
-	// HandleTransactions answers 503 when any wake in the batch failed so
-	// the homeserver's appservice sending queue actually re-pushes the
-	// transaction (its transaction id is derived from the event ids, so the
-	// same events arrive again). Wake is idempotent (Running is set only
-	// from Sleeping, under retry), so a concurrent duplicate push cannot
-	// double-apply the state change — including a duplicate that arrives
-	// after the dedup window and is processed again.
-	key := ""
-	if eventID != "" {
-		key = fmt.Sprintf("%s/%s/%s", roomID, eventID, userID)
-		now := h.now()
+func (h *AppserviceHandler) dispatchWake(ctx context.Context, e matrixEvent, target string) error {
+	key := wakeEventKey{e.RoomID, e.EventID, target}
+	now := h.now()
+	if e.EventID != "" {
 		if exp, ok := h.seen.Get(key); ok && !now.After(exp.(time.Time)) {
-			logger.V(1).Info("mention skipped: duplicate event",
-				"roomID", roomID, "eventID", eventID, "mentionedUser", userID)
 			return nil
 		}
 	}
-
-	logger.V(1).Info("mention dispatch",
-		"roomID", roomID, "eventID", eventID,
-		"sender", sender, "mentionedUser", userID)
-
-	_, err, _ := h.flight.Do(fmt.Sprintf("route:%q:%q:%q", roomID, sender, userID), func() (any, error) {
-		return nil, h.routeWake(ctx, roomID, sender, userID)
-	})
-	if err != nil {
+	log.FromContext(ctx).V(1).Info("dispatch message wake", "roomID", e.RoomID,
+		"eventID", e.EventID, "sender", e.Sender, "target", target)
+	if err := h.router.Route(ctx, e.RoomID, e.Sender, target, now); err != nil {
 		return err
 	}
-
-	if key != "" {
+	// Never mark a failed target. It must be eligible on redelivery.
+	if e.EventID != "" {
 		h.seen.Add(key, h.now().Add(appserviceDedupTTL))
 	}
 	return nil
-}
-
-// --- Appservice-local helpers ---
-
-// isTeamMemberRef reports whether name is a referenced member of the team
-// with a wakeable role: "team_leader", "worker", or a legacy empty role.
-func isTeamMemberRef(team *v1beta1.Team, name string) bool {
-	for _, ref := range team.Spec.WorkerMembers {
-		if ref.Name == name {
-			return ref.Role == "" || ref.Role == roleTeamWorker || ref.Role == roleTeamLeader
-		}
-	}
-	return false
-}
-
-func isLastActiveNewer(next, current string) bool {
-	if next == "" {
-		return false
-	}
-	if current == "" {
-		return true
-	}
-	nextTime, err := time.Parse(time.RFC3339, next)
-	if err != nil {
-		return false
-	}
-	currentTime, err := time.Parse(time.RFC3339, current)
-	if err != nil {
-		return true
-	}
-	return nextTime.After(currentTime)
 }

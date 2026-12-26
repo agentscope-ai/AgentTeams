@@ -538,7 +538,7 @@ func (a *App) initFieldIndexers(ctx context.Context) error {
 		return nil
 	}
 	idx := a.mgr.GetFieldIndexer()
-	if err := server.IndexWakeRoutes(ctx, idx); err != nil {
+	if err := service.IndexWakeRoutes(ctx, idx); err != nil {
 		return fmt.Errorf("index Matrix wake routes: %w", err)
 	}
 	if err := idx.IndexField(ctx, &v1beta1.Team{}, controller.TeamWorkerMembersField, func(obj crclient.Object) []string {

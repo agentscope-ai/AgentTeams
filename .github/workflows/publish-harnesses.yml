@@ -35,7 +35,7 @@ concurrency:
 
 env:
   REGISTRY: higress-registry.cn-hangzhou.cr.aliyuncs.com
-  ANTIGRAVITY_REF: b7ba2d5f93246eb6e949a151ab3c8f3ea05b2943
+  ANTIGRAVITY_REF: 76bbb9b15f513170234fbe763c26a340f8b0daec
   CODEX_REF: b06f5a2628048901a4631ec8439e20ae150f68ef
   CLAUDECODE_REF: 5513dbcb1e69c3b5f48d723980964b177a827079
 

@@ -205,7 +205,7 @@ func (h *ProjectHandler) PlanTask(w http.ResponseWriter, r *http.Request) {
 	input := request.taskPlanRequest
 	for _, name := range request.Workbenches {
 		switch name {
-		case "ppt", "video", "development":
+		case "ppt", "video", "music", "development":
 		default:
 			writeError(w, 400, "unknown workbench")
 			return

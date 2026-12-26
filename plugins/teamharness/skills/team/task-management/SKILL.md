@@ -110,7 +110,7 @@ precedence over supplementary context and execution assignments.
 
 When you call `plan`, pass `workbenches` beside `nodes` on the main Task.
 Choose by the Human’s intended outputs. Use `["ppt"]` for a slide deck,
-`["video"]` for video production and `["development"]` for a software change
+`["video"]` for video production, `["music"]` for songs, scoring or music edits, and `["development"]` for a software change
 on any repository. Combine applicable values, for example `["ppt","video"]`
 for slides and a video. Use `[]` when none applies. If you write a helper
 script just to generate slides, choose only `ppt`. Keep the same selection

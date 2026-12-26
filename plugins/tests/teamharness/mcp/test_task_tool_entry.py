@@ -51,7 +51,7 @@ def test_workbenches_are_leader_plan_metadata(monkeypatch):
         assert "workbenches" not in task_cli.schema(role)["inputSchema"]["properties"]
     assert "workbenches" in task_cli.schema("leader")["inputSchema"]["properties"]
     args = {"action": "plan", "taskId": "main", "nodes": [{"id": "a"}]}
-    for labels in [[], ["development"], ["video", "ppt", "ppt"]]:
+    for labels in [[], ["development"], ["music"], ["music", "video", "ppt", "ppt"]]:
         argv, _ = task_cli.command({**args, "workbenches": labels})
         assert json.loads(argv[argv.index("--json")+1]) == {"nodes": args["nodes"], "workbenches": sorted(set(labels))}
     with pytest.raises(ValueError):

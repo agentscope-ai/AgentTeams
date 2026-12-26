@@ -50,8 +50,8 @@ if ! grep -q 'FROM node:24-bookworm-slim' deepseek-harness/Dockerfile; then
   echo "ERROR: deepseek-harness/Dockerfile must use node:24-bookworm-slim" >&2
   fail=1
 fi
-if ! grep -q 'NODE_MIN_VERSION=24\.22\.1' deepseek-harness/Dockerfile; then
-  echo "ERROR: deepseek-harness/Dockerfile must enforce NODE_MIN_VERSION=24.22.1" >&2
+if ! grep -Fxq 'ARG NODE_MIN_VERSION=24.22.3' deepseek-harness/Dockerfile; then
+  echo "ERROR: deepseek-harness/Dockerfile must enforce NODE_MIN_VERSION=24.22.3" >&2
   fail=1
 fi
 if ! grep -q 'requiredMajor=24' deepseek-harness/Dockerfile; then

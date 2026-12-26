@@ -13,7 +13,7 @@ import (
 
 func gatewayCmd() *cobra.Command {
 	root := &cobra.Command{Use: "gateway", Short: "Manage gateway model and MCP assets before assigning them to Agents"}
-	root.AddCommand(secureInputCmd())
+	root.AddCommand(secureInputCmd(), nativeModelsCmd())
 	for _, kind := range []string{"models", "mcps"} {
 		kind := kind
 		group := &cobra.Command{Use: kind, Short: "Manage " + kind + " through Controller"}

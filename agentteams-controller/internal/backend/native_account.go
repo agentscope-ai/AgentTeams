@@ -72,10 +72,16 @@ func nativeVolume(runtime, uid string) string {
 	return fmt.Sprintf("agentteams-native-%x", id[:16])
 }
 
+type NativeModelOption struct {
+	ID      string   `json:"id"`
+	Name    string   `json:"name"`
+	Efforts []string `json:"efforts"`
+}
 type LoginResult struct {
-	Reason        string `json:"reason,omitempty"`
-	URL           string `json:"url,omitempty"`
-	Authenticated bool   `json:"authenticated"`
+	Models        []NativeModelOption `json:"models,omitempty"`
+	Reason        string              `json:"reason,omitempty"`
+	URL           string              `json:"url,omitempty"`
+	Authenticated bool                `json:"authenticated"`
 }
 
 var ticketID = regexp.MustCompile("^[0-9a-f]{32}$")
@@ -89,7 +95,7 @@ func (d *DockerBackend) NativeLogin(ctx context.Context, name, uid, action, tick
 		return result, unavailable
 	}
 	switch action {
-	case "start", "submit", "cancel", "status", "logout":
+	case "start", "submit", "cancel", "status", "logout", "models":
 	default:
 		return result, unavailable
 	}

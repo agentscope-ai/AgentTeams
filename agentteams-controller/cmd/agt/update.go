@@ -71,6 +71,7 @@ func updateWorkerCmd() *cobra.Command {
 				req["autonomousChecksEnabled"] = autonomousChecksEnabled
 			}
 			setIfNotEmpty(req, "model", model)
+			nativeFlagsToRequest(cmd, req)
 			setIfNotEmpty(req, "runtime", runtime)
 			setIfNotEmpty(req, "image", image)
 			setIfNotEmpty(req, "identity", identity)
@@ -120,6 +121,7 @@ func updateWorkerCmd() *cobra.Command {
 	cmd.Flags().StringVar(&packageURI, "package", "", "Package URI")
 	cmd.Flags().StringVar(&expose, "expose", "", "Comma-separated ports to expose")
 	cmd.Flags().StringVar(&state, "state", "", "Desired lifecycle state (Running|Sleeping|Stopped)")
+	addNativeFlags(cmd)
 	return cmd
 }
 
@@ -235,6 +237,7 @@ func updateManagerCmd() *cobra.Command {
 			if cmd.Flags().Changed("model-provider") {
 				req["modelProvider"] = modelProvider
 			}
+			nativeFlagsToRequest(cmd, req)
 			setIfNotEmpty(req, "runtime", runtime)
 			setIfNotEmpty(req, "image", image)
 			setIfNotEmpty(req, "soul", soul)
@@ -259,5 +262,6 @@ func updateManagerCmd() *cobra.Command {
 	cmd.Flags().StringVar(&runtime, "runtime", "", "Agent runtime (openclaw|copaw|qwenpaw|hermes|deepseek-harness|openhuman|codex|antigravity|claudecode)")
 	cmd.Flags().StringVar(&image, "image", "", "Container image override")
 	cmd.Flags().StringVar(&soul, "soul", "", "Manager SOUL.md content")
+	addNativeFlags(cmd)
 	return cmd
 }

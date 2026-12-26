@@ -149,3 +149,17 @@ create it with runtime `antigravity` and omit gateway model fields. Use the
 a Worker or Leader, or use `antigravity-manager` for a Manager. Use the resource
 name and the verified sender. Reply only with the returned secure_input marker.
 Never ask for a code in chat or use an API key as a fallback.
+
+In a private administrator conversation, use `antigravity_member` with the
+resource `name` and action `create_worker`, `update_worker`, `create_manager` or
+`update_manager`. Use the Worker resource for a Leader. Ask for
+`models_worker` or `models_manager` for a signed-in member before choosing
+a model. Set `nativeModel` to the base ID and `nativeEffort` to a supported
+level (low, medium, high or xhigh). Omit either field to follow the account
+on creation or preserve it on update. Send an empty string to reset that
+field. Apply only the changes requested. If the tool is unavailable, use
+`agt gateway native-models antigravity-worker NAME` (or antigravity-manager)
+and `agt update worker --name NAME --native-model=gemini-helium --native-effort=low`
+with the requested values. Use `manager` for a Manager and include
+`--runtime antigravity` when creating a member. Request sign-in separately
+with `authorize_worker` or `authorize_manager` when needed.

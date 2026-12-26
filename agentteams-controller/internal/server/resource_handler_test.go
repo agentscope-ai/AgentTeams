@@ -668,7 +668,15 @@ func TestNativeRuntimeModelSwitch(t *testing.T) {
 		for _, step := range []struct {
 			body string
 			code int
-		}{{`{"runtime":"antigravity"}`, 200}, {`{"model":"other"}`, 400}, {`{"modelProvider":"gw"}`, 400}} {
+		}{
+			{`{"nativeEffort":"low"}`, 400},
+			{`{"runtime":"antigravity","nativeModel":"gemini-helium","nativeEffort":"low"}`, 200},
+			{`{"nativeModel":"--role"}`, 400},
+			{`{"nativeEffort":"max"}`, 400},
+			{`{"nativeModel":"gemini-4-carbon"}`, 200},
+			{`{"nativeEffort":""}`, 200},
+			{`{"model":"other"}`, 400}, {`{"modelProvider":"gw"}`, 400},
+		} {
 			req := httptest.NewRequest(http.MethodPut, "/", bytes.NewBufferString(step.body))
 			req.SetPathValue("name", tc.name)
 			rec := httptest.NewRecorder()
@@ -686,6 +694,9 @@ func TestNativeRuntimeModelSwitch(t *testing.T) {
 	}
 	if worker.Spec.Model != "" || worker.Spec.ModelProvider != "" || worker.Spec.SubagentModel != "" || mgr.Spec.Model != "" || mgr.Spec.ModelProvider != "" {
 		t.Fatal("stale gateway binding")
+	}
+	if worker.Spec.NativeModel != "gemini-4-carbon" || mgr.Spec.NativeModel != "gemini-4-carbon" || worker.Spec.NativeEffort != "" || mgr.Spec.NativeEffort != "" {
+		t.Fatal("native selection update or explicit reset was lost")
 	}
 }
 
@@ -2015,5 +2026,52 @@ func TestCreateTeamRequiresAdmin(t *testing.T) {
 				t.Fatalf("unexpected team lookup: %v", err)
 			}
 		})
+	}
+}
+
+func TestNativeMemberPreferences(t *testing.T) {
+	c := fake.NewClientBuilder().WithScheme(newServerTestScheme(t)).Build()
+	h := NewResourceHandler(c, "default", nil, "", nil)
+	for _, member := range []struct {
+		name           string
+		create, update http.HandlerFunc
+	}{
+		{"manager-a", h.CreateManager, h.UpdateManager}, {"lead", h.CreateWorker, h.UpdateWorker}, {"dev", h.CreateWorker, h.UpdateWorker},
+	} {
+		t.Run(member.name, func(t *testing.T) {
+			for _, step := range []struct {
+				method, body, model, effort string
+				status                      int
+				handler                     http.HandlerFunc
+			}{
+				{"POST", `{"name":"` + member.name + `","runtime":"antigravity","nativeModel":"gemini-helium","nativeEffort":"low"}`, "gemini-helium", "low", 201, member.create},
+				{"PUT", `{"nativeEffort":"medium"}`, "gemini-helium", "medium", 200, member.update},
+				{"PUT", `{"nativeModel":""}`, "", "medium", 200, member.update},
+				{"PUT", `{"nativeEffort":""}`, "", "", 200, member.update},
+			} {
+				req := httptest.NewRequest(step.method, "/", strings.NewReader(step.body))
+				req.SetPathValue("name", member.name)
+				rec := httptest.NewRecorder()
+				step.handler(rec, req)
+				var got map[string]any
+				if rec.Code != step.status || json.Unmarshal(rec.Body.Bytes(), &got) != nil {
+					t.Fatal(rec.Code, rec.Body)
+				}
+				model, _ := got["nativeModel"].(string)
+				effort, _ := got["nativeEffort"].(string)
+				if model != step.model || effort != step.effort {
+					t.Fatalf("after %s got %q %q", step.body, model, effort)
+				}
+			}
+		})
+	}
+	for _, role := range []string{authpkg.RoleWorker, authpkg.RoleTeamLeader} {
+		req := httptest.NewRequest("GET", "/", nil)
+		req = req.WithContext(context.WithValue(req.Context(), authpkg.CallerKeyForTest(), &authpkg.CallerIdentity{Role: role}))
+		rec := httptest.NewRecorder()
+		(&secureInputs{}).nativeModels(rec, req)
+		if rec.Code != 403 {
+			t.Errorf("catalog status = %d for %v", rec.Code, role)
+		}
 	}
 }

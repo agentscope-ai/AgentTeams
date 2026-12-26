@@ -89,6 +89,7 @@ func createWorkerCmd() *cobra.Command {
 				"model": model,
 			}
 			setIfNotEmpty(req, "modelProvider", modelProvider)
+			nativeFlagsToRequest(cmd, req)
 			setIfNotEmpty(req, "runtime", runtime)
 			setIfNotEmpty(req, "image", image)
 			setIfNotEmpty(req, "identity", identity)
@@ -171,6 +172,7 @@ func createWorkerCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&autonomousChecksEnabled, "autonomous-checks-enabled", false, "Enable or disable model-driven autonomous checks")
 	cmd.Flags().StringVar(&idleTimeout, "idle-timeout", "", "Auto-sleep after an idle duration (e.g. 30m, 2h). Use --idle-timeout= to disable")
 	cmd.Flags().BoolVar(&llmHeartbeatEnabled, "llm-heartbeat-enabled", false, "Compatibility alias for autonomous checks")
+	addNativeFlags(cmd)
 	return cmd
 }
 
@@ -425,6 +427,7 @@ func createManagerCmd() *cobra.Command {
 				"name":  name,
 				"model": model,
 			}
+			nativeFlagsToRequest(cmd, req)
 			setIfNotEmpty(req, "runtime", runtime)
 			setIfNotEmpty(req, "image", image)
 			setIfNotEmpty(req, "soul", soul)
@@ -444,6 +447,7 @@ func createManagerCmd() *cobra.Command {
 	cmd.Flags().StringVar(&runtime, "runtime", "", "Agent runtime (openclaw|copaw|qwenpaw|hermes|deepseek-harness|openhuman|codex|antigravity|claudecode)")
 	cmd.Flags().StringVar(&image, "image", "", "Container image override")
 	cmd.Flags().StringVar(&soul, "soul", "", "Manager SOUL.md content")
+	addNativeFlags(cmd)
 	return cmd
 }
 

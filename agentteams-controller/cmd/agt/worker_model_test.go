@@ -218,3 +218,49 @@ func TestManagerCreatesNativeWorkerWithoutGatewayOrReadyPoll(t *testing.T) {
 		}
 	}
 }
+
+func TestNativeMemberCLISelection(t *testing.T) {
+	t.Setenv("AGENTTEAMS_AGENT_ROLE", "manager")
+	for _, role := range []string{"manager", "worker"} {
+		for _, op := range []string{"create", "update"} {
+			t.Run(op+"-"+role, func(t *testing.T) {
+				var body map[string]any
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					path := "/api/v1/" + role + "s"
+					if op == "update" {
+						path += "/dev"
+					}
+					if r.URL.Path != path {
+						t.Errorf("unexpected gateway request %q", r.URL.Path)
+						w.WriteHeader(400)
+						return
+					}
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						t.Error(err)
+					}
+					fmt.Fprint(w, `{"runtime":"antigravity","name":"dev"}`)
+				}))
+				defer server.Close()
+				t.Setenv("AGENTTEAMS_CONTROLLER_URL", server.URL)
+				cmd := createCmd()
+				args := []string{role, "--name", "dev"}
+				if op == "create" {
+					args = append(args, "--runtime", "antigravity", "--native-model=gemini-helium", "--native-effort=low")
+				} else {
+					cmd = updateCmd()
+					args = append(args, "--native-effort=")
+				}
+				cmd.SetArgs(args)
+				if err := cmd.Execute(); err != nil {
+					t.Fatal(err)
+				}
+				if op == "create" && (body["nativeModel"] != "gemini-helium" || body["nativeEffort"] != "low" || body["model"] != "") {
+					t.Fatal(body)
+				}
+				if op == "update" && (len(body) != 1 || body["nativeEffort"] != "") {
+					t.Fatal(body)
+				}
+			})
+		}
+	}
+}

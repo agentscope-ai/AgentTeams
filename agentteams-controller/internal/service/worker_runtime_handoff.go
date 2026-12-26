@@ -342,5 +342,7 @@ func SetWorkerRuntime(w *v1beta1.Worker, runtime string) {
 	w.Spec.Runtime = runtime
 	if runtime == backend.RuntimeAntigravity {
 		w.Spec.Model, w.Spec.ModelProvider, w.Spec.SubagentModel = "", "", ""
+	} else {
+		w.Spec.NativeModel, w.Spec.NativeEffort = "", ""
 	}
 }

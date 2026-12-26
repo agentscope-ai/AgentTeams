@@ -189,6 +189,9 @@ func (h *ResourceHandler) CreateWorker(w http.ResponseWriter, r *http.Request) {
 				"and can be migrated to QwenPaw — see issue #1310)")
 		return
 	}
+	if !validateNativeSelection(w, runtime, req.NativeModel, req.NativeEffort) {
+		return
+	}
 	if runtime == backend.RuntimeAntigravity {
 		if req.Model != "" || req.ModelProvider != "" || req.SubagentModel != "" {
 			httputil.WriteError(w, http.StatusBadRequest, "antigravity uses native account authorization; omit gateway model settings")
@@ -224,6 +227,8 @@ func (h *ResourceHandler) CreateWorker(w http.ResponseWriter, r *http.Request) {
 			LlmRateLimitJitter:           req.LlmRateLimitJitter,
 			LlmAcquireTimeout:            req.LlmAcquireTimeout,
 			ModelProvider:                req.ModelProvider,
+			NativeModel:                  req.NativeModel,
+			NativeEffort:                 req.NativeEffort,
 			WorkerName:                   req.WorkerName,
 			Runtime:                      runtime,
 			Image:                        req.Image,
@@ -641,7 +646,11 @@ func (h *ResourceHandler) UpdateWorker(w http.ResponseWriter, r *http.Request) {
 		oldModel := worker.Spec.Model
 		oldProvider := worker.Spec.ModelProvider
 
-		if backend.ResolveRuntime(req.Runtime, backend.ResolveRuntime(worker.Spec.Runtime, h.defaultWorkerRuntime)) == backend.RuntimeAntigravity {
+		targetRuntime := backend.ResolveRuntime(req.Runtime, backend.ResolveRuntime(worker.Spec.Runtime, h.defaultWorkerRuntime))
+		if !patchNativeSelection(w, targetRuntime, &worker.Spec.NativeModel, &worker.Spec.NativeEffort, req.NativeModel, req.NativeEffort) {
+			return
+		}
+		if targetRuntime == backend.RuntimeAntigravity {
 			if req.Model != "" || (req.ModelProvider != nil && *req.ModelProvider != "") || (req.SubagentModel != nil && *req.SubagentModel != "") {
 				httputil.WriteError(w, http.StatusBadRequest, "antigravity uses native account authorization; omit gateway model settings")
 				return
@@ -1846,7 +1855,11 @@ func (h *ResourceHandler) CreateManager(w http.ResponseWriter, r *http.Request) 
 		httputil.WriteError(w, http.StatusBadRequest, "name is required")
 		return
 	}
-	if backend.ResolveRuntime(req.Runtime, h.defaultManagerRuntime) == backend.RuntimeAntigravity {
+	runtime := backend.ResolveRuntime(req.Runtime, h.defaultManagerRuntime)
+	if !validateNativeSelection(w, runtime, req.NativeModel, req.NativeEffort) {
+		return
+	}
+	if runtime == backend.RuntimeAntigravity {
 		req.Runtime = backend.RuntimeAntigravity
 		if req.Model != "" || req.ModelProvider != "" {
 			httputil.WriteError(w, http.StatusBadRequest, "antigravity uses native account authorization")
@@ -1869,6 +1882,8 @@ func (h *ResourceHandler) CreateManager(w http.ResponseWriter, r *http.Request) 
 		Spec: v1beta1.ManagerSpec{
 			Model:         req.Model,
 			ModelProvider: req.ModelProvider,
+			NativeModel:   req.NativeModel,
+			NativeEffort:  req.NativeEffort,
 			Runtime:       req.Runtime,
 			Image:         req.Image,
 			Soul:          req.Soul,
@@ -1975,7 +1990,11 @@ func (h *ResourceHandler) UpdateManager(w http.ResponseWriter, r *http.Request) 
 		}
 
 		oldModel, oldProvider := mgr.Spec.Model, mgr.Spec.ModelProvider
-		if backend.ResolveRuntime(req.Runtime, backend.ResolveRuntime(mgr.Spec.Runtime, h.defaultManagerRuntime)) == backend.RuntimeAntigravity {
+		targetRuntime := backend.ResolveRuntime(req.Runtime, backend.ResolveRuntime(mgr.Spec.Runtime, h.defaultManagerRuntime))
+		if !patchNativeSelection(w, targetRuntime, &mgr.Spec.NativeModel, &mgr.Spec.NativeEffort, req.NativeModel, req.NativeEffort) {
+			return
+		}
+		if targetRuntime == backend.RuntimeAntigravity {
 			if req.Model != "" || (req.ModelProvider != nil && *req.ModelProvider != "") {
 				httputil.WriteError(w, http.StatusBadRequest, "antigravity uses native account authorization")
 				return
@@ -2095,6 +2114,8 @@ func workerToResponse(w *v1beta1.Worker) WorkerResponse {
 		State:                        w.Spec.DesiredState(),
 		Model:                        w.Spec.Model,
 		ModelProvider:                w.Spec.ModelProvider,
+		NativeModel:                  w.Spec.NativeModel,
+		NativeEffort:                 w.Spec.NativeEffort,
 		SubagentModel:                w.Spec.SubagentModel,
 		LlmStreamFirstContentTimeout: w.Spec.LlmStreamFirstContentTimeout,
 		LlmStreamIdleTimeout:         w.Spec.LlmStreamIdleTimeout,
@@ -2271,6 +2292,8 @@ func managerToResponse(m *v1beta1.Manager) ManagerResponse {
 		State:         m.Spec.DesiredState(),
 		Model:         m.Spec.Model,
 		ModelProvider: m.Spec.ModelProvider,
+		NativeModel:   m.Spec.NativeModel,
+		NativeEffort:  m.Spec.NativeEffort,
 		Runtime:       m.Spec.Runtime,
 		Image:         m.Spec.Image,
 		MatrixUserID:  m.Status.MatrixUserID,
@@ -2374,6 +2397,12 @@ func (h *ResourceHandler) checkScopedWorkerUpdate(ctx context.Context, caller *a
 		return http.StatusForbidden, "team leaders cannot update Worker resources; ask Manager or platform Admin"
 	}
 	var forbidden []string
+	if req.NativeModel != nil {
+		forbidden = append(forbidden, "nativeModel")
+	}
+	if req.NativeEffort != nil {
+		forbidden = append(forbidden, "nativeEffort")
+	}
 	if req.IdleTimeout != nil {
 		forbidden = append(forbidden, "idleTimeout")
 	}

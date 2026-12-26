@@ -1,7 +1,7 @@
 # Google Antigravity on Docker (experimental)
 
 Use the official Antigravity CLI with an eligible Google account. The runtime
-uses the account's default model and quota. There is no model API key, gateway
+uses the account's quota and follows its model and thinking level by default. There is no model API key, gateway
 model mapping or automatic fallback. Each member has an independent sign-in.
 
 ## Deployment
@@ -13,7 +13,7 @@ model mapping or automatic fallback. Each member has an independent sign-in.
    For first installation, use the [Docker installer settings](https://github.com/agentteams-group/agentteams-group.github.io/blob/1d48ada/docs/antigravity-docker.md)
    with the matching embedded and Dashboard images. Set
    `AGENTTEAMS_MANAGER_RUNTIME=antigravity` and disable Matrix E2EE.
-2. Create a Manager or Worker with runtime `antigravity` and omit model fields.
+2. Create a Manager or Worker with runtime `antigravity` and omit gateway model fields.
    For example, run `agt create worker --name reviewer --runtime antigravity`.
    You can assign an existing Worker as Leader when creating a team.
 3. As an administrator, open **Model Connections** and select the member under
@@ -61,3 +61,23 @@ require their own compatible login implementation.
 The integration is under development. The installer, interactive approvals,
 file delivery, live collaboration and account lifecycle need end-to-end
 verification. Do not select this runtime on Kubernetes or sandbox backends.
+
+## Per-member preferences
+
+In Dashboard, select Google Antigravity when creating or editing a Manager,
+Worker or team Leader. Leave either preference at **跟随账号** to follow the
+account. Before sign-in the form offers presets. After sign-in the edit
+form can query that member's available models. Changes apply on the next
+turn after configuration synchronization. Unsupported choices stop the
+turn and you can reset them without signing in again.
+
+You can also ask your Manager in a private conversation to create or
+update a member, for example “把 reviewer 的思考强度改为低，模型保持不变”.
+For the CLI, use the Worker name for a Leader and replace `worker` with
+`manager` for a Manager.
+
+```bash
+agt gateway native-models antigravity-worker reviewer
+agt update worker --name reviewer --native-model=gemini-helium --native-effort=low
+agt update worker --name reviewer --native-model= --native-effort=
+```

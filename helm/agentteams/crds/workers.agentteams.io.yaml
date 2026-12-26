@@ -19,6 +19,13 @@ spec:
                 model:
                   type: string
                   description: LLM model ID (e.g. claude-sonnet-4-6, qwen3.6-plus)
+                nativeModel:
+                  type: string
+                  maxLength: 96
+                  pattern: '^([a-z0-9][a-z0-9._-]*)?$'
+                nativeEffort:
+                  type: string
+                  enum: ["", low, medium, high, xhigh]
                 modelProvider:
                   type: string
                   description: Name of the AI gateway Model API to use as the LLM provider.

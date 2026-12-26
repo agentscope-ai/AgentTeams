@@ -1,12 +1,53 @@
 #!/usr/bin/env bash
-# Enforce a pinned Node.js 24.22.1+ (Node 24 LTS) across AgentTeams images.
+# Enforce a pinned Node.js LTS floor across AgentTeams images. The floor is the fixed
+# version of the latest security releases (Node.js 2026-12-09: 24.24.0 / 26.15.0; 26.15.1
+# also carries the 2026-12-17 critical JSON.parse fix, CVE-2026-143945). Any version at or
+# after the floor for its line is accepted, so newer patches keep passing; the pin itself
+# is still required (builds resolve the latest LTS and verify its SHA-256).
 #
 # Fails when:
 #   - a Dockerfile uses a floating Node 24 reference (node:24, node:24-*), or NodeSource setup_24.x
-#   - a Node-bearing Dockerfile does not pin 24.22.1
+#   - a Node-bearing Dockerfile pins a floor below the current security floor for its line
 #   - the DeepSeek Harness base image is not the pinned tag
-#   - the live SHASUMS256.txt extraction yields no valid checksum for x64/arm64 (set SKIP_NODE_LIVE=1 to skip in offline environments)
+#   - the live SHASUMS256.txt extraction yields no valid checksum for x64/arm64 (set SKIP_NODE_LIVE=1 to skip in offline environments
 set -euo pipefail
+
+# Floors = fixed versions of the latest security releases for the two LTS lines.
+NODE_FLOOR_24=24.24.0
+NODE_FLOOR_26=26.15.1
+# Pinned harness submodules (qwenpaw / hermes / deepseek-harness) still declare their own
+# older security floors; their images resolve the latest Node LTS at build time. Accept
+# the floor they pin and warn while it is behind the current line floor (bump upstream).
+NODE_SUBMODULE_MIN_24=24.22.1
+NODE_SUBMODULE_MIN_DSH_24=24.22.3
+
+node_version_ge() { [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n1)" = "$2" ]; }
+
+# Major a Dockerfile pins: guard `required_major="N"` / `requiredMajor=N`, else `FROM node:N`.
+node_major_of() {
+  local major
+  major="$(grep -oE 'required_major="?[0-9]+' "$1" | head -1 | grep -oE '[0-9]+')"
+  [ -n "$major" ] || major="$(grep -oE 'requiredMajor=[0-9]+' "$1" | head -1 | cut -d= -f2)"
+  [ -n "$major" ] || major="$(grep -oE '^FROM node:[0-9]+' "$1" | head -1 | cut -d: -f2)"
+  printf '%s' "$major"
+}
+
+# node_floor_ok FILE [LENIENT_FLOOR] — the declared NODE_MIN_VERSION must be at or after the
+# floor for its line (or the lenient floor for a pinned submodule) and match the major.
+node_floor_ok() {
+  local file="$1" lenient="${2:-}" major ver floor
+  major="$(node_major_of "$file")"
+  ver="$(grep -oE 'NODE_MIN_VERSION=[0-9]+\.[0-9]+\.[0-9]+' "$file" | head -1 | cut -d= -f2)"
+  [ -n "$ver" ] || return 1
+  case "$major" in
+    24) floor="$NODE_FLOOR_24" ;;
+    26) floor="$NODE_FLOOR_26" ;;
+    *) return 1 ;;
+  esac
+  [ -n "$lenient" ] && floor="$lenient"
+  [ "${ver%%.*}" = "$major" ] || return 1
+  node_version_ge "$ver" "$floor"
+}
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
@@ -14,7 +55,7 @@ fail=0
 
 while IFS= read -r f; do
   if grep -nE 'node:24([^-.]|$)|setup_24\.x' "$f"; then
-    echo "ERROR: floating Node 24 reference in $f (pin 24.22.1)" >&2
+    echo "ERROR: floating Node 24 reference in $f (pin the latest Node 24 LTS; current floor ${NODE_FLOOR_24})" >&2
     fail=1
   fi
 done < <(git ls-files '*Dockerfile*' 'hack/mirror-images.sh')
@@ -28,9 +69,15 @@ if ! grep -q '^FROM ${QWENPAW_HARNESS_IMAGE}$' manager/Dockerfile.qwenpaw || \
 fi
 
 for f in openclaw-base/Dockerfile qwenpaw/Dockerfile hermes/Dockerfile; do
-  if ! grep -q 'NODE_MIN_VERSION=24\.22\.1' "$f"; then
-    echo "ERROR: $f must set NODE_MIN_VERSION=24.22.1" >&2
+  case "$f" in
+    qwenpaw/Dockerfile|hermes/Dockerfile) lenient="$NODE_SUBMODULE_MIN_24" ;;
+    *) lenient="" ;;
+  esac
+  if ! node_floor_ok "$f" "$lenient"; then
+    echo "ERROR: $f must set NODE_MIN_VERSION>=${NODE_FLOOR_24} (Node 24 LTS security floor)" >&2
     fail=1
+  elif [ -n "$lenient" ] && ! node_floor_ok "$f"; then
+    echo "WARN: $f floor is behind the current Node 24 security floor ${NODE_FLOOR_24} (pinned submodule; bump upstream)" >&2
   fi
   if ! grep -q 'nodejs.org/dist/index.json' "$f"; then
     echo "ERROR: $f must resolve Node 24 LTS from nodejs.org dist index" >&2
@@ -50,9 +97,11 @@ if ! grep -q 'FROM node:24-bookworm-slim' deepseek-harness/Dockerfile; then
   echo "ERROR: deepseek-harness/Dockerfile must use node:24-bookworm-slim" >&2
   fail=1
 fi
-if ! grep -q 'NODE_MIN_VERSION=24\.22\.1' deepseek-harness/Dockerfile; then
-  echo "ERROR: deepseek-harness/Dockerfile must enforce NODE_MIN_VERSION=24.22.1" >&2
+if ! node_floor_ok deepseek-harness/Dockerfile "$NODE_SUBMODULE_MIN_DSH_24"; then
+  echo "ERROR: deepseek-harness/Dockerfile must enforce NODE_MIN_VERSION>=${NODE_SUBMODULE_MIN_DSH_24} (pinned submodule) / ${NODE_FLOOR_24} (current Node 24 security floor)" >&2
   fail=1
+elif ! node_floor_ok deepseek-harness/Dockerfile; then
+  echo "WARN: deepseek-harness/Dockerfile floor is behind the current Node 24 security floor ${NODE_FLOOR_24} (pinned submodule; bump upstream)" >&2
 fi
 if ! grep -q 'requiredMajor=24' deepseek-harness/Dockerfile; then
   echo "ERROR: deepseek-harness/Dockerfile must reject a non-24 major" >&2
@@ -96,4 +145,4 @@ if [ "$fail" -ne 0 ]; then
   echo "Node pin check failed." >&2
   exit 1
 fi
-echo "Node pins OK (24.22.1)."
+echo "Node pins OK (Node 24 >= ${NODE_FLOOR_24}, Node 26 >= ${NODE_FLOOR_26}; pinned-submodule floors accepted with a warning)."

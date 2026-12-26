@@ -239,6 +239,14 @@ func managerVoiceModel(reader client.Reader, namespace string) func(context.Cont
 	}
 }
 
+type voiceInput struct {
+	Mode           string `json:"mode,omitempty"`
+	Running        bool   `json:"running,omitempty"`
+	Text           string `json:"text"`
+	Page           string `json:"page"`
+	HasCurrentTask bool   `json:"hasCurrentTask"`
+}
+
 func newVoiceNavigationHandler(gatewayURL, defaultModel, override string, gatewayKey func(context.Context, string) (string, error), current ...func(context.Context) string) http.Handler {
 	configured := strings.TrimSpace(override)
 
@@ -248,13 +256,7 @@ func newVoiceNavigationHandler(gatewayURL, defaultModel, override string, gatewa
 			httputil.WriteError(w, http.StatusUnauthorized, "a Human Matrix identity is required")
 			return
 		}
-		var input struct {
-			Mode           string `json:"mode,omitempty"`
-			Running        bool   `json:"running,omitempty"`
-			Text           string `json:"text"`
-			Page           string `json:"page"`
-			HasCurrentTask bool   `json:"hasCurrentTask"`
-		}
+		var input voiceInput
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4096))
 		if err != nil || json.Unmarshal(body, &input) != nil {
 			httputil.WriteError(w, http.StatusBadRequest, "invalid navigation request")
@@ -271,10 +273,9 @@ func newVoiceNavigationHandler(gatewayURL, defaultModel, override string, gatewa
 			httputil.WriteError(w, http.StatusBadRequest, "invalid navigation page")
 			return
 		}
-		prompt := voiceNavigationPrompt
 		switch input.Mode {
 		case "":
-		case "continuous":
+		case "continuous", "composer":
 			if input.Page != "chat" {
 				httputil.WriteError(w, 400, "continuous mode requires chat")
 				return
@@ -293,7 +294,6 @@ func newVoiceNavigationHandler(gatewayURL, defaultModel, override string, gatewa
 					return
 				}
 			}
-			prompt += continuousPrompt
 		default:
 			httputil.WriteError(w, 400, "invalid mode")
 			return
@@ -309,9 +309,14 @@ func newVoiceNavigationHandler(gatewayURL, defaultModel, override string, gatewa
 			httputil.WriteError(w, http.StatusServiceUnavailable, "语音导航模型暂不可用")
 			return
 		}
-		content, status, detail := voiceCompletion(r.Context(), client, gatewayURL, gatewayKey, model, prompt, input)
+		content, status, detail := voiceCompletion(r.Context(), client, gatewayURL, gatewayKey, model, input)
 		if status != 200 {
 			httputil.WriteError(w, status, detail)
+			return
+		}
+		if input.Mode == "composer" {
+			w.Header().Set("Cache-Control", "no-store")
+			httputil.WriteJSON(w, http.StatusOK, composerAction(input.Text, input.Running, content))
 			return
 		}
 		var action voiceNavigationAction
@@ -340,7 +345,7 @@ func newVoiceNavigationHandler(gatewayURL, defaultModel, override string, gatewa
 	})
 }
 
-func voiceCompletion(parent context.Context, client *http.Client, gatewayURL string, gatewayKey func(context.Context, string) (string, error), model, prompt string, input any) (string, int, string) {
+func voiceCompletion(parent context.Context, client *http.Client, gatewayURL string, gatewayKey func(context.Context, string) (string, error), model string, input voiceInput) (string, int, string) {
 	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	defer cancel()
 	key, err := gatewayKey(ctx, "default")
@@ -352,10 +357,17 @@ func voiceCompletion(parent context.Context, client *http.Client, gatewayURL str
 	if usesMaxCompletionTokens.MatchString(model) {
 		budget = "max_completion_tokens"
 	}
-	payload, _ := json.Marshal(map[string]any{
-		"model": model, "stream": false, budget: 512,
-		"messages": []map[string]string{{"role": "system", "content": prompt}, {"role": "user", "content": string(command)}},
-	})
+	body := map[string]any{"model": model, "stream": false, budget: 512}
+	prompt := voiceNavigationPrompt
+	switch input.Mode {
+	case "continuous":
+		prompt += continuousPrompt
+	case "composer":
+		prompt = composerPrompt
+		configureComposerInference(body, model)
+	}
+	body["messages"] = []map[string]string{{"role": "system", "content": prompt}, {"role": "user", "content": string(command)}}
+	payload, _ := json.Marshal(body)
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(gatewayURL, "/")+"/v1/chat/completions", bytes.NewReader(payload))
 	if err != nil {
 		return "", 503, "语音导航模型暂不可用"

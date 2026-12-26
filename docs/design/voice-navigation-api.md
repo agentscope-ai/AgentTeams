@@ -13,6 +13,12 @@ In Dashboard, open **平台助手设置 → 语音导航**. An administrator can
 * Saving a specific model checks its route and sends a short navigation test through the gateway. A failed check leaves the prior selection intact. The Controller stores the selection in the namespace ConfigMap `agentteams-navigation-model`. No credentials are copied. The next resolution uses the saved setting without restarting the service.
 * Before the first save, existing deployments retain their optional environment override. Without an override, the default Manager model takes precedence over the installation default.
 
+## Continuous speech in the message composer
+
+Long-pressing the composer microphone uses the same voice model setting and endpoint as navigation. Send `mode: "composer"`, `page: "chat"`, the original transcript in `text` and the current execution state in `running`. Keep explicit draft commands local. The global navigation microphone continues to use `mode: "continuous"`.
+
+The composer classifier evaluates transcript quality and intent in one request. The Controller returns only an action. Keep unfinished speech for the next utterance (`hold`), discard background speech and navigation (`ignore`), and ask for review on uncertain transcripts or invalid model output (`confirm`). A clear request can be sent (`send`), added to an active execution (`supplement`), or queued as a separate task (`queue`). Only the original transcript can be sent. On API failure, pause without sending. Upgrade the Controller first because older versions reject the new mode.
+
 ## Request
 
 Send JSON with the signed-in user's Matrix bearer token in `Authorization`.

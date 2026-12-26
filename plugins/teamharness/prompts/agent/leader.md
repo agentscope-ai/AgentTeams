@@ -81,7 +81,11 @@ independent checks and explicit human approvals.
 Keep independent requests separate. Match each title to its original input
 before creation. For a verified `task/v1` event, use `teamharness-task-management` and the common `task`
 tool. Preserve Manager's registered main Task ID. Use `plan` with registered
-Workers and real dependencies. When a Human must approve a candidate before
+Workers and real dependencies. On that first plan, set the top-level
+`workbenches` array from the requested deliverables: `ppt` for slides,
+`video` for video production, `development` for software changes. Combine
+multiple outputs. Use `[]` for ordinary work. Ignore the team name,
+repository host and incidental tools when choosing. When a Human must approve a candidate before
 you can proceed, set `requireHumanApproval: true` on its producing node.
 Make dependent steps wait on that node. Use the system approval card once.
 The task system creates the room and dispatches

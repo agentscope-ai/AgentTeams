@@ -14,7 +14,7 @@ import subprocess
 # executable, shell, environment, storage path, recipient or Project routing.
 _ACTIONS = {
     "create": (("leader", "title"), ("spec", "inputId"), {"relatedInputIds": "related-input-id"}),
-    "plan": (("nodes",), ("team", "overview"), {}),
+    "plan": (("nodes",), ("team", "overview", "workbenches"), {}),
     "recover_review": (("submissionId", "eventId"), ("team",), {}),
     "amend": (("spec", "note"), ("team", "replacementNodes", "remove"), {}),
     "rework": (("submissionId", "spec", "note"), ("team",), {}),
@@ -64,6 +64,8 @@ TASK_SCHEMA = {
             "inputId": {"type": "string", "description": "For create: source input reference supplied by the framework; required when more than one message could be the original request. This is not a room, Project or storage path."},
             "relatedInputIds": {"type": "array", "items": {"type": "string"}, "description": "For create: later corrections or supplements to this same request, in supplied input order; same Human conversation only. Never use this field to merge distinct work requests merely because their text matches. The task system captures their exact bodies automatically."},
             "spec": {"type": "string", "description": "For amend unless removing: required full updated requirements of this unfinished execution, preserving all unchanged requirements. For create: only necessary earlier context outside the supplied inputs. Bind supplied corrections with relatedInputIds; never put only their paraphrase here. The task system captures original Human bodies automatically."},
+            "workbenches": {"type": "array", "items": {"type": "string", "enum": ["ppt", "video", "development"]},
+                            "description": "Leader plan only. Choose all requested outputs: ppt for slides, video for video production, development for software changes. Use [] for ordinary tasks."},
             "overview": {"type": "string", "description": "For plan: concise room message with the task goal, requirements, acceptance criteria, planned responsibilities and final deliverables. Publish once after planning, before assigning the first node. Never repeat the full original request or embed tool/control receipts."},
             "nodes": {"type": "array", "description": "For plan: complete execution DAG; no source routes or execution Task IDs.",
                       "items": {"type": "object", "additionalProperties": False, "required": ["id", "assignedTo", "spec", "dependsOn"],
@@ -125,7 +127,7 @@ def schema(role: str) -> dict:
             "Preserve its receipt and wait for the admitted handoff before plan. "
             "Use force_finish on your main Task only after you diagnose an abnormal state that cannot reasonably be corrected. Include the evidence, unfinished steps and missing outputs in reason. Use the normal final report and optional accepted artifacts. The Task succeeds with a forced completion note. Use complete for verified delivery and cancel for explicit withdrawal. "
             "When notifications.submitted.status is failed, use recover_review with that execution taskId, submissionId and eventId to restart only the review. When humanApproval is pending, present the candidate and wait for independent approval. Never use force_finish to bypass approval. "
-            "With plan, include the room overview alongside nodes. In the assigned Task room you may supply the first plan if none was saved, review a submitted node by exact submissionId or complete verified work after the notification turn ends. "
+            "With plan, include workbenches and the room overview alongside nodes. In the assigned Task room you may supply the first plan if none was saved, review a submitted node by exact submissionId or complete verified work after the notification turn ends. "
             "Use amend on an unfinished execution in your registered Team: use its execution ID, updated spec and note. To add omitted work such as an independent review, use amend with the main Task ID, spec, note and replacementNodes. This is available in ordinary task-room follow-ups and at final acceptance, including after completion. Entry nodes inherit accepted outputs; the main Task waits for the new steps. Resume a withdrawn Task only on a fresh Human instruction. "
             "With replacementNodes you can reassign or restructure that node before submission, preserving its history and downstream dependencies. Unverified in-flight effects must be resolved before structural replacement. "
             "After structural amendment, continue the replacement nodes, not the retired node. For submitted or blocked candidates use reject with their exact submissionId and correction DAG. "
@@ -199,6 +201,8 @@ def command(arguments: dict) -> tuple[list[str], dict[str, str]]:
         if field not in arguments:
             continue
         value = arguments[field]
+        if field == "workbenches":
+            continue  # Included in --json alongside nodes, including explicit [].
         if field == "optional":
             if not isinstance(value, bool) or (value and arguments.get("kind") != "intermediate"):
                 raise ValueError("optional uploads require kind=intermediate")
@@ -244,8 +248,17 @@ def command(arguments: dict) -> tuple[list[str], dict[str, str]]:
                     if not ready:
                         raise ValueError("replacementNodes must be acyclic")
                     pending = {identity: dependencies - ready for identity, dependencies in pending.items() if identity not in ready}
-            argv += (["--json", json.dumps({"nodes": value}, ensure_ascii=False)] if field == "nodes"
-                     else ["--replacement-nodes", json.dumps(value, ensure_ascii=False)])
+            if field == "nodes":
+                plan = {"nodes": value}
+                if "workbenches" in arguments:
+                    labels = arguments["workbenches"]
+                    choices = TASK_SCHEMA["inputSchema"]["properties"]["workbenches"]["items"]["enum"]
+                    if not isinstance(labels, list) or any(label not in choices for label in labels):
+                        raise ValueError("workbenches must be an array of ppt, video or development")
+                    plan["workbenches"] = sorted(set(labels))
+                argv += ["--json", json.dumps(plan, ensure_ascii=False)]
+            else:
+                argv += ["--replacement-nodes", json.dumps(value, ensure_ascii=False)]
         elif field in {"offset", "limit"}:
             if type(value) is not int:
                 raise ValueError(field + " must be an integer")

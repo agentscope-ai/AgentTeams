@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -8,6 +9,21 @@ import run_file_activity as activity
 
 
 class FileActivityTests(unittest.TestCase):
+    def test_same_time_batch_orders_paths_before_truncating(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = activity.Path(directory).resolve()
+            watch = activity.FileActivity().watch_output(root)
+            if not watch:
+                self.skipTest('requires fd observation')
+            watch.start('batch', command=True)
+            names = [f'f{i:02d}' for i in range(38)] + ['中文', 'Ａ', '𐐀']
+            for name in reversed(names):
+                (root / name).touch()
+                os.utime(root / name, (1700000000, 1700000000))
+            (root / '00-newest').touch()
+            os.utime(root / '00-newest', (1700000001, 1700000001))
+            self.assertEqual(watch.finish('batch', succeeded=True), names[-31:] + ['00-newest'])
+
     def test_tool_receipt(self):
         with tempfile.TemporaryDirectory() as directory:
             root = activity.Path(directory).resolve()

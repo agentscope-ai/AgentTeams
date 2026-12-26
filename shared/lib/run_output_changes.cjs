@@ -51,7 +51,11 @@ module.exports = function outputChanges(root) {
       const after = success && previous && scan()
       if (!after) return []
       return [...after].filter(([p, v]) => v.some((x, i) => previous.get(p)?.[i] !== x))
-        .sort((a, b) => Number(a[1][2] - b[1][2])).slice(-32).map(([p]) => p)
+        // Match Python's (mtime_ns, path) order before truncation. UTF-8 byte
+        // order follows Unicode code points, unlike JavaScript's UTF-16 order.
+        .sort(([pathA, a], [pathB, b]) => Number(a[2] - b[2]) ||
+          Buffer.compare(Buffer.from(pathA), Buffer.from(pathB)))
+        .slice(-32).map(([p]) => p)
     },
   }
 }

@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -20,6 +21,42 @@ class IgnoredNotification(ValueError):
 
 class NotificationUnavailable(RuntimeError):
     """The receipt could not be verified yet. Keep the source event pending."""
+
+
+# Negative cache for receipts the Controller reports definitively absent (HTTP 404).
+# A coordination receipt is admitted once and archived append-only; a 404 on
+# /api/v1/coordination/events/{id} therefore cannot become a 200 later. The
+# cache is local to this Worker and persists across process restarts so a
+# superseded or deleted receipt is not re-queried on every dispatch cycle.
+_TOMBSTONE_FILE = os.environ.get(
+    "AGENTTEAMS_RECEIPT_TOMBSTONE_FILE", "/root/.agentteams-receipt-tombstones.json")
+_TOMBSTONE_CAP = 1000
+
+
+def _tombstones_loaded():
+    try:
+        with open(_TOMBSTONE_FILE, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _receipt_tombstoned(identity):
+    return identity in _tombstones_loaded()
+
+
+def _receipt_tombstone(identity):
+    store = _tombstones_loaded()
+    store[identity] = time.time()
+    if len(store) > _TOMBSTONE_CAP:
+        for key in sorted(store, key=lambda item: store[item])[:len(store) - _TOMBSTONE_CAP]:
+            del store[key]
+    path = Path(_TOMBSTONE_FILE)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(store, indent=1), encoding="utf-8")
+    temporary.replace(path)
 
 
 def controller_json(path):
@@ -86,7 +123,9 @@ def notification(content, room, sender, own, *, fetch=controller_json, event_id=
             return fetch(path)
         except urllib.error.HTTPError as exc:
             if exc.code in {403, 404}:
-                raise IgnoredNotification("receipt absent or outside recipient scope") from exc
+                absent = IgnoredNotification("receipt absent or outside recipient scope")
+                absent.receipt_absent = exc.code == 404 and path.startswith("coordination/events/")
+                raise absent from exc
             raise NotificationUnavailable("Controller lookup failed") from exc
         except (OSError, json.JSONDecodeError) as exc:
             raise NotificationUnavailable("Controller lookup unavailable") from exc
@@ -98,7 +137,16 @@ def notification(content, room, sender, own, *, fetch=controller_json, event_id=
         identity = event["id"]
         if not isinstance(identity, str) or len(identity) != 32 or any(c not in "0123456789abcdef" for c in identity):
             raise IgnoredNotification("invalid receipt identity")
-        receipt = verified_get("coordination/events/" + identity)
+        if _receipt_tombstoned(identity):
+            raise IgnoredNotification("receipt definitively absent (negative cache)")
+        try:
+            receipt = verified_get("coordination/events/" + identity)
+        except IgnoredNotification as exc:
+            # A 404 on the receipt itself is a definitive absence; remember it
+            # so later dispatch cycles skip the lookup instead of re-polling.
+            if getattr(exc, "receipt_absent", False):
+                _receipt_tombstone(identity)
+            raise
         if event_id is not None:
             if not receipt.get("native_id"):
                 raise NotificationUnavailable("native delivery receipt is not committed yet")

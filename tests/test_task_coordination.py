@@ -1,6 +1,8 @@
 import copy
 import importlib.util
+import json
 from pathlib import Path
+import urllib.error
 from unittest.mock import Mock
 
 import pytest
@@ -223,3 +225,43 @@ def test_task_room_discovery_keeps_foreign_rooms_out_and_retries_unavailable_aut
     with pytest.raises(HTTPError):
         protocol.include_task_rooms(rooms, ["!retry:at"], fetch=Mock(side_effect=HTTPError("http://controller", 503, "unavailable", {}, None)))
     assert not rooms
+
+
+def test_receipt_404_is_tombstoned_and_not_reprobed(packet, tmp_path, monkeypatch):
+    content, _, _, _, _ = packet
+    monkeypatch.setattr(protocol, "_TOMBSTONE_FILE", str(tmp_path / "tombstones.json"))
+    calls = {"n": 0}
+    def fetch_404(path):
+        calls["n"] += 1
+        raise urllib.error.HTTPError("http://x/api/v1/" + path, 404, "Not Found", {}, None)
+    with pytest.raises(protocol.IgnoredNotification):
+        receive((content, None, None, None, fetch_404))
+    assert calls["n"] == 1
+    store = json.loads((tmp_path / "tombstones.json").read_text(encoding="utf-8"))
+    assert list(store) == ["a" * 32]
+    def fetch_loud(path):
+        raise AssertionError("network called after tombstone: " + path)
+    with pytest.raises(protocol.IgnoredNotification, match="negative cache"):
+        receive((content, None, None, None, fetch_loud))
+
+
+def test_only_the_receipt_404_is_tombstoned(packet, tmp_path, monkeypatch):
+    content, receipt, task, plan, _ = packet
+    monkeypatch.setattr(protocol, "_TOMBSTONE_FILE", str(tmp_path / "tombstones.json"))
+    def http(code):
+        def fetch(path):
+            raise urllib.error.HTTPError("http://x/api/v1/" + path, code, "x", {}, None)
+        return fetch
+    for code, error in ((403, protocol.IgnoredNotification), (503, protocol.NotificationUnavailable)):
+        for _ in range(2):
+            with pytest.raises(error):
+                receive((content, None, None, None, http(code)))
+        assert not (tmp_path / "tombstones.json").exists(), code
+    def fetch_task_404(path):
+        if path.startswith("coordination/"):
+            return receipt
+        raise urllib.error.HTTPError("http://x/api/v1/" + path, 404, "x", {}, None)
+    for _ in range(2):
+        with pytest.raises(protocol.IgnoredNotification, match="receipt absent"):
+            receive((content, receipt, task, plan, fetch_task_404))
+    assert not (tmp_path / "tombstones.json").exists()

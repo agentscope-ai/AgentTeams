@@ -245,16 +245,20 @@ class FileActivity:
             return checkout(directory)
 
         targets = []
-        remaining = 8192
         for path in islice(paths, 32):
             info = self.snapshot(path, project, lookup=lookup)
             if info and info not in targets:
-                size = len(json.dumps(info))
-                if size > remaining:
-                    break
-                remaining -= size
                 targets.append(info)
-        return targets
+        # Changes arrive oldest first. Keep the newest complete records
+        # under the same byte budget without reordering the displayed paths.
+        remaining = 8192
+        kept = []
+        for info in reversed(targets):
+            size = len(json.dumps(info))
+            if size <= remaining:
+                remaining -= size
+                kept.append(info)
+        return kept[::-1]
 
     def snapshot(self, path, project=None, truncated_input=None, *, lookup=checkout):
         try:

@@ -95,4 +95,6 @@ class FileActivityTests(unittest.TestCase):
         self.assertEqual(len(files.snapshots(map(str, range(50)))), 32)
         targets = files.snapshots(['目录/' + '长' * 200 + str(i) for i in range(40)])
         self.assertLess(len(json.dumps(targets)), 8300)
+        self.assertEqual([t['path'] for t in targets],
+                         ['目录/' + '长' * 200 + str(i) for i in range(32 - len(targets), 32)])
         self.assertNotIn('branch', targets[0])

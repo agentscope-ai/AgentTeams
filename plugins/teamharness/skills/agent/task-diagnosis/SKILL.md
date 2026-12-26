@@ -16,6 +16,14 @@ Leader/Worker acknowledgements, completion reports or blocker notifications
 are not diagnosis requests. For an ordinary progress question, query the
 relevant task/project once and report its state without reading Tracing.
 
+## Report incident times
+
+Convert checkpoint, activity and container timestamps together with
+`agt time --room '<room ID>' --sender '<human MXID>' <RFC3339> ...`
+using this turn's trusted human sender and room. Honor explicit timezone
+requests with `agt time --zone <IANA> <RFC3339> ...`. Keep original logs
+intact. A UTC offset alone does not indicate clock drift.
+
 ## Inspect Runtime Health as Manager
 
 When a user asks about component CPU/memory, container logs, an Agent that

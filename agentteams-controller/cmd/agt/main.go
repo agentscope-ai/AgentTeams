@@ -37,6 +37,7 @@ Environment variables:
 	rootCmd.AddCommand(deleteCmd())
 	rootCmd.AddCommand(projectCmd())
 	rootCmd.AddCommand(taskCmd())
+	rootCmd.AddCommand(timeCmd())
 	rootCmd.AddCommand(taskRoomCmd())
 	rootCmd.AddCommand(tracingCmd())
 	rootCmd.AddCommand(monitoringCmd())

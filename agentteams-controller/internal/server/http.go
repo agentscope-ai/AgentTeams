@@ -64,6 +64,7 @@ type ServerDeps struct {
 	DefaultManagerRuntime string // install-time default for Manager prompt requests
 	DefaultModel          string // install-time model for Worker create requests without a model
 	VoiceNavigationModel  string // optional override for voice navigation intent resolution
+	DefaultTimezone       string
 	WorkerAgentDir        string // source of builtin agent templates (skill catalog)
 	PluginDir             string // bundled plugin packages (skill catalog plugin source); empty = no plugin entries
 }
@@ -151,6 +152,9 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	rooms := matrix.NewRoomLifecycleClient(deps.MatrixConfig.ServerURL, deps.MatrixClient)
 	archives := newTaskRoomArchiveHandler(deps, rooms)
 	s.archives = archives
+	timezones := mw.Authenticate(&timezoneHandler{deps: deps, actorToken: archives.actorToken})
+	mux.Handle("GET /api/v1/chat/timezone", timezones)
+	mux.Handle("PUT /api/v1/chat/timezone", timezones)
 	mux.Handle("POST /api/v1/projects/rooms/{roomId}/join-admin", mw.Authenticate(joinProjectAdmin(deps, archives)))
 	mux.Handle("GET /api/v1/task-rooms/archived", mw.Authenticate(http.HandlerFunc(archives.List)))
 	mux.Handle("GET /api/v1/task-rooms/{roomId}/archive", mw.Authenticate(http.HandlerFunc(archives.Status)))

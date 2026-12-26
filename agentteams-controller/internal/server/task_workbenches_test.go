@@ -22,8 +22,8 @@ func TestTaskPlanWorkbenchSelection(t *testing.T) {
 	if got := plan([]string{"unregistered"}); got.Code != 400 {
 		t.Fatal(got.Code)
 	}
-	first := plan([]string{"video", "ppt", "ppt"})
-	if first.Code != 200 || !bytes.Contains(first.Body.Bytes(), []byte(`"workbenches":["ppt","video"]`)) {
+	first := plan([]string{"video", "music", "ppt", "ppt"})
+	if first.Code != 200 || !bytes.Contains(first.Body.Bytes(), []byte(`"workbenches":["music","ppt","video"]`)) {
 		t.Fatal(first.Body.String())
 	}
 	again := callPlan(h, caller, planRequest())
@@ -31,10 +31,10 @@ func TestTaskPlanWorkbenchSelection(t *testing.T) {
 		t.Fatal(again.Body.String())
 	}
 	saved, err := store.GetObject(context.Background(), "teams/alpha/shared/tasks/main/meta.json")
-	if err != nil || !bytes.Contains(saved, []byte(`"workbenches":["ppt","video"]`)) {
+	if err != nil || !bytes.Contains(saved, []byte(`"workbenches":["music","ppt","video"]`)) {
 		t.Fatal(err, string(saved))
 	}
-	if validateTaskPlanCommit(httptest.NewRecorder(), saved, bytes.Replace(saved, []byte(`["ppt","video"]`), []byte(`[]`), 1)) {
+	if validateTaskPlanCommit(httptest.NewRecorder(), saved, bytes.Replace(saved, []byte(`["music","ppt","video"]`), []byte(`[]`), 1)) {
 		t.Fatal("direct edit accepted")
 	}
 	h, _, caller, _ = taskPlanFixture(t)

@@ -33,6 +33,11 @@ assign_when: <可选；描述什么样的 Worker 应该拥有此 Skill，Manager
 
 请统一按 `/opt/agentteams/agent/skills/worker-management/references/skills-management.md` 操作。
 
+当你为写歌、配乐或局部改歌分配制作人员时，可按需分配
+[`happyshrimp-music`](happyshrimp-music/SKILL.md)。你需要为制作人员配置北京业务空间的
+`HAPPYSHRIMP_BASE_URL` 和凭据引用 `HAPPYSHRIMP_API_KEY`，并确认该地域已开通 HappyShrimp 2.0。
+工作台标签 `music` 只控制展示，不会自动授权或开通模型。
+
 ## 注意
 
 - 内置 skills（`task-execution`、`mcporter`、`find-skills`）由 Controller 自动分配，无需通过此目录管理

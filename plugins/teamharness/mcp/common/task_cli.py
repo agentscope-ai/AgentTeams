@@ -64,8 +64,8 @@ TASK_SCHEMA = {
             "inputId": {"type": "string", "description": "For create: source input reference supplied by the framework; required when more than one message could be the original request. This is not a room, Project or storage path."},
             "relatedInputIds": {"type": "array", "items": {"type": "string"}, "description": "For create: later corrections or supplements to this same request, in supplied input order; same Human conversation only. Never use this field to merge distinct work requests merely because their text matches. The task system captures their exact bodies automatically."},
             "spec": {"type": "string", "description": "For amend unless removing: required full updated requirements of this unfinished execution, preserving all unchanged requirements. For create: only necessary earlier context outside the supplied inputs. Bind supplied corrections with relatedInputIds; never put only their paraphrase here. The task system captures original Human bodies automatically."},
-            "workbenches": {"type": "array", "items": {"type": "string", "enum": ["ppt", "video", "development"]},
-                            "description": "Leader plan only. Choose all requested outputs: ppt for slides, video for video production, development for software changes. Use [] for ordinary tasks."},
+            "workbenches": {"type": "array", "items": {"type": "string", "enum": ["ppt", "video", "music", "development"]},
+                            "description": "Leader plan only. Choose all requested outputs: ppt for slides, video for video production, music for songs or scores, development for software changes. Use [] for ordinary tasks."},
             "overview": {"type": "string", "description": "For plan: concise room message with the task goal, requirements, acceptance criteria, planned responsibilities and final deliverables. Publish once after planning, before assigning the first node. Never repeat the full original request or embed tool/control receipts."},
             "nodes": {"type": "array", "description": "For plan: complete execution DAG; no source routes or execution Task IDs.",
                       "items": {"type": "object", "additionalProperties": False, "required": ["id", "assignedTo", "spec", "dependsOn"],
@@ -254,7 +254,7 @@ def command(arguments: dict) -> tuple[list[str], dict[str, str]]:
                     labels = arguments["workbenches"]
                     choices = TASK_SCHEMA["inputSchema"]["properties"]["workbenches"]["items"]["enum"]
                     if not isinstance(labels, list) or any(label not in choices for label in labels):
-                        raise ValueError("workbenches must be an array of ppt, video or development")
+                        raise ValueError("workbenches must be an array of ppt, video, music or development")
                     plan["workbenches"] = sorted(set(labels))
                 argv += ["--json", json.dumps(plan, ensure_ascii=False)]
             else:

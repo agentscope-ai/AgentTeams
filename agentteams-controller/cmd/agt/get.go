@@ -567,6 +567,7 @@ type workerResp struct {
 	Phase                     string                   `json:"phase"`
 	ContainerManaged          bool                     `json:"containerManaged"`
 	State                     string                   `json:"state,omitempty"`
+	IdleTimeout               string                   `json:"idleTimeout,omitempty"`
 	Model                     string                   `json:"model,omitempty"`
 	Runtime                   string                   `json:"runtime,omitempty"`
 	Image                     string                   `json:"image,omitempty"`
@@ -698,6 +699,7 @@ func workerDetail(w workerResp) []KeyValue {
 		{"Model", w.Model},
 		{"Runtime", or(w.Runtime, "openclaw")},
 		{"ContainerState", w.ContainerState},
+		{"IdleTimeout", or(w.IdleTimeout, "disabled")},
 		{"Image", w.Image},
 		{"Team", w.Team},
 		{"Role", w.Role},

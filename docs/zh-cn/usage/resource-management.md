@@ -106,6 +106,7 @@ spec:
 | `spec.expose` | []object | 否 | — | 通过 Higress 网关暴露的端口列表（见 [服务发布](#服务发布)） |
 | `spec.channelPolicy` | object | 否 | — | 在默认策略之上增减群聊 @mention 与 DM 的允许/拒绝列表（详见下文「通信策略（Worker 与 Team）」） |
 | `spec.state` | string | 否 | `Running` | 期望生命周期：`Running`、`Sleeping`、`Stopped`，Controller 将实际容器状态调和到此目标 |
+| `spec.idleTimeout` | string | 否 | 关闭 | 受管的非边缘 Worker 可分别设置 `30m`、`2h` 等时长。Controller 每分钟检查一次，确认状态为空闲、运行任务数为零、距最近活动和唤醒均超过设定时长后，将 Worker 置为 Sleeping 并保留配置。用 `agt update worker --name alice --idle-timeout 30m` 开启，传 `--idle-timeout=` 关闭。 |
 | `spec.resources` | object | 否 | 安装或后端默认值 | Worker Pod 的 CPU/内存 request 和 limit，字段为 `requests.cpu`、`requests.memory`、`limits.cpu`、`limits.memory`，使用 Kubernetes quantity 字符串。 |
 
 修改 `spec.resources` 会更新 Worker 规格并重建受管容器或 Pod。不要在 Worker 正在处理任务时修改资源配置。

@@ -133,6 +133,12 @@ For OpenClaw autonomous checks, use
 `agt update worker --name NAME --llm-heartbeat-enabled=false` to disable or
 `--llm-heartbeat-enabled=true` to enable. This is model-driven polling, separate
 from health reporting and Dreaming. Do not set a second environment override.
+When the admin asks for automatic sleep, set a positive duration with
+`agt update worker --name NAME --idle-timeout 30m` or pass the same flag
+on creation. Use `--idle-timeout=` to disable it. Only managed, non-edge
+Workers reporting idle with zero running tasks qualify. Pod age alone
+does not show idle time. Apply the policy to each requested Worker.
+
 Use `agt update worker --name NAME --state Sleeping` to sleep a Worker, and
 `--state Running` to wake it. Deletion uses `agt delete worker NAME`.
 

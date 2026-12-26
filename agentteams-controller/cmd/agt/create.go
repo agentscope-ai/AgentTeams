@@ -44,6 +44,7 @@ func createWorkerCmd() *cobra.Command {
 		outputFmt               string
 		waitTimeout             time.Duration
 		noWait                  bool
+		idleTimeout             string
 		llmHeartbeatEnabled     bool
 		autonomousChecksEnabled bool
 	)
@@ -93,6 +94,9 @@ func createWorkerCmd() *cobra.Command {
 			setIfNotEmpty(req, "identity", identity)
 			setIfNotEmpty(req, "soul", soul)
 			setIfNotEmpty(req, "package", packageURI)
+			if cmd.Flags().Changed("idle-timeout") {
+				req["idleTimeout"] = idleTimeout
+			}
 			if cmd.Flags().Changed("llm-heartbeat-enabled") {
 				req["llmHeartbeatEnabled"] = llmHeartbeatEnabled
 			}
@@ -156,6 +160,7 @@ func createWorkerCmd() *cobra.Command {
 	cmd.Flags().DurationVar(&waitTimeout, "wait-timeout", 3*time.Minute, "Maximum time to wait for the Worker to report Ready")
 	cmd.Flags().BoolVar(&noWait, "no-wait", false, "Return immediately after the controller accepts the create request, without polling for Ready")
 	cmd.Flags().BoolVar(&autonomousChecksEnabled, "autonomous-checks-enabled", false, "Enable or disable model-driven autonomous checks")
+	cmd.Flags().StringVar(&idleTimeout, "idle-timeout", "", "Auto-sleep after an idle duration (e.g. 30m, 2h). Use --idle-timeout= to disable")
 	cmd.Flags().BoolVar(&llmHeartbeatEnabled, "llm-heartbeat-enabled", false, "Compatibility alias for autonomous checks")
 	return cmd
 }

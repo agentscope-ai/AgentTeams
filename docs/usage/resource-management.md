@@ -106,6 +106,7 @@ spec:
 | `spec.expose` | []object | No | — | Ports to expose via Higress gateway (see [Service Publishing](#service-publishing)) |
 | `spec.channelPolicy` | object | No | — | Additive/deny-list overrides for group @mentions and DMs (see [Channel policy](#channel-policy-worker-and-team)) |
 | `spec.state` | string | No | `Running` | Desired lifecycle: `Running`, `Sleeping`, or `Stopped` — controller reconciles containers toward this |
+| `spec.idleTimeout` | string | No | disabled | Set `30m` or `2h` per managed, non-edge Worker. Once a minute the Controller checks for idle status, zero running tasks and a timeout since both last activity and any wake. It sets the Worker to Sleeping and keeps its configuration. Use `agt update worker --name alice --idle-timeout 30m` to enable or `--idle-timeout=` to disable. |
 | `spec.resources` | object | No | install/backend defaults | CPU/memory requests and limits for this Worker Pod. Shape: `requests.cpu`, `requests.memory`, `limits.cpu`, `limits.memory` using Kubernetes quantity strings |
 
 Changing `spec.resources` updates the Worker spec and recreates the managed container/Pod. Avoid resource changes while a Worker is actively processing a task.

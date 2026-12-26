@@ -9,6 +9,35 @@ import run_file_activity as activity
 
 
 class FileActivityTests(unittest.TestCase):
+    def test_depth_limit_still_disables_observer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = activity.Path(directory).resolve()
+            watch = activity.FileActivity().watch_output(root)
+            if not watch:
+                self.skipTest('directory descriptors unavailable')
+            root.joinpath(*(['x'] * 17)).mkdir(parents=True)
+            with patch.object(activity.time, 'monotonic', return_value=0):
+                watch.start('deep', command=True)
+            self.assertEqual(watch.finish('deep', succeeded=True), [])
+            (root / 'x').rename(root / '.ignored')
+            watch.start('next', command=True)
+            (root / 'new').write_text('current')
+            self.assertEqual(watch.finish('next', succeeded=True), [])
+
+    def test_timed_out_snapshot_does_not_poison_later_commands(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = activity.Path(directory).resolve()
+            watch = activity.FileActivity().watch_output(root)
+            if not watch:
+                self.skipTest('directory descriptors unavailable')
+            watch.start('slow', command=True)
+            (root / 'old').write_text('previous')
+            with patch.object(activity.time, 'monotonic', side_effect=[0, 1]):
+                self.assertEqual(watch.finish('slow', succeeded=True), [])
+            watch.start('next', command=True)
+            (root / 'new').write_text('current')
+            self.assertEqual(watch.finish('next', succeeded=True), ['new'])
+
     def test_same_time_batch_orders_paths_before_truncating(self):
         with tempfile.TemporaryDirectory() as directory:
             root = activity.Path(directory).resolve()

@@ -6,6 +6,7 @@ const { isAbsolute, resolve } = require('node:path')
 module.exports = function outputChanges(root) {
   if (!root || !isAbsolute(root) || resolve(root) === '/' || process.platform !== 'linux') return
   const active = new Set()
+  const oversized = Symbol('oversized output tree')
   let before, disabled = false
   function scan() {
     if (disabled) return
@@ -13,14 +14,15 @@ module.exports = function outputChanges(root) {
     const files = new Map()
     let count = 0
     function visit(dir, prefix, depth) {
-      if (depth > 16) throw Error('depth')
+      if (depth > 16) throw oversized
       const fd = fs.openSync(dir, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW)
       try {
         const parent = '/proc/self/fd/' + fd
         const stream = fs.opendirSync(parent)
         try {
           for (let entry; (entry = stream.readSync());) {
-            if (++count > 512 || performance.now() >= deadline) throw Error('budget')
+            if (++count > 512) throw oversized
+            if (performance.now() >= deadline) throw Error('timeout')
             const name = entry.name
             if (/^\.|[\x00-\x1f\uFFFD]|(?:~|\.tmp|\.pyc|\.swp)$/.test(name)) continue
             const path = prefix + name
@@ -36,7 +38,10 @@ module.exports = function outputChanges(root) {
         } finally { stream.closeSync() }
       } finally { fs.closeSync(fd) }
     }
-    try { visit(root, '', 0); return files } catch { disabled = true }
+    try { visit(root, '', 0); return files } catch (error) {
+      // A timeout or a missing output directory can recover on the next command.
+      if (error === oversized) disabled = true
+    }
   }
   return {
     start(key, command) {

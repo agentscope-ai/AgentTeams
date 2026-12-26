@@ -145,9 +145,12 @@ class OutputChanges:
                 with os.scandir(fd) as entries:
                     for entry in entries:
                         count += 1
-                        if count > 512 or time.monotonic() >= deadline:
+                        if count > 512:
                             self.disabled = True
                             return
+                        if time.monotonic() >= deadline:
+                            # Drop this scan without disabling subsequent commands.
+                            raise TimeoutError
                         child = entry.name
                         if child.startswith('.') or child.endswith(('~', '.tmp', '.pyc', '.swp')):
                             continue

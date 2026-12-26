@@ -506,6 +506,11 @@ func LoadConfig() *Config {
 		}
 	}
 
+	// Native sign-in chooses the model. Keep the gateway default for other runtimes.
+	if cfg.ManagerRuntime == backend.RuntimeAntigravity {
+		cfg.ManagerModel = ""
+	}
+
 	// Validate AppService tokens when AS mode is enabled.
 	// Tokens must be provided via env vars (set by install script or manually).
 	// We do NOT auto-generate at runtime to prevent token drift across restarts.
@@ -597,6 +602,7 @@ func (c *Config) DockerConfig() backend.DockerConfig {
 		QwenPawWorkerImage:         envOrDefault("AGENTTEAMS_QWENPAW_WORKER_IMAGE", "agentteams/agentteams-harness-qwenpaw:latest"),
 		DeepSeekHarnessWorkerImage: envOrDefault("AGENTTEAMS_DEEPSEEK_HARNESS_WORKER_IMAGE", "agentteams/agentteams-harness-deepseek:v0.1.2"),
 		CodexWorkerImage:           c.codexWorkerImage(),
+		AntigravityImage:           os.Getenv("AGENTTEAMS_ANTIGRAVITY_IMAGE"),
 		OpenCodeWorkerImage:        envOrDefault("AGENTTEAMS_OPENCODE_WORKER_IMAGE", ""),
 		ClaudeCodeWorkerImage:      os.Getenv("AGENTTEAMS_CLAUDECODE_WORKER_IMAGE"),
 		DefaultNetwork:             envOrDefault("AGENTTEAMS_DOCKER_NETWORK", "agentteams-net"),

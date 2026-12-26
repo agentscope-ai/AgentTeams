@@ -189,7 +189,12 @@ func (h *ResourceHandler) CreateWorker(w http.ResponseWriter, r *http.Request) {
 				"and can be migrated to QwenPaw — see issue #1310)")
 		return
 	}
-	if strings.TrimSpace(req.Model) == "" {
+	if runtime == backend.RuntimeAntigravity {
+		if req.Model != "" || req.ModelProvider != "" || req.SubagentModel != "" {
+			httputil.WriteError(w, http.StatusBadRequest, "antigravity uses native account authorization; omit gateway model settings")
+			return
+		}
+	} else if strings.TrimSpace(req.Model) == "" {
 		req.Model = h.defaultWorkerModel
 	}
 	if req.LlmHeartbeatEnabled != nil && !backend.SupportsAutonomousChecks(runtime) {
@@ -636,6 +641,15 @@ func (h *ResourceHandler) UpdateWorker(w http.ResponseWriter, r *http.Request) {
 		oldModel := worker.Spec.Model
 		oldProvider := worker.Spec.ModelProvider
 
+		if backend.ResolveRuntime(req.Runtime, backend.ResolveRuntime(worker.Spec.Runtime, h.defaultWorkerRuntime)) == backend.RuntimeAntigravity {
+			if req.Model != "" || (req.ModelProvider != nil && *req.ModelProvider != "") || (req.SubagentModel != nil && *req.SubagentModel != "") {
+				httputil.WriteError(w, http.StatusBadRequest, "antigravity uses native account authorization; omit gateway model settings")
+				return
+			}
+			if req.Runtime == "" {
+				worker.Spec.Model, worker.Spec.ModelProvider, worker.Spec.SubagentModel = "", "", ""
+			}
+		}
 		if req.Env != nil {
 			if !h.checkPrivateEnvCollision(w, r, &worker, req.Env) {
 				return
@@ -720,7 +734,7 @@ func (h *ResourceHandler) UpdateWorker(w http.ResponseWriter, r *http.Request) {
 				// in this request still wins (applied below).
 				worker.Spec.Image = ""
 			}
-			worker.Spec.Runtime = req.Runtime
+			service.SetWorkerRuntime(&worker, req.Runtime)
 		}
 		if req.Image != "" {
 			worker.Spec.Image = req.Image
@@ -1832,7 +1846,13 @@ func (h *ResourceHandler) CreateManager(w http.ResponseWriter, r *http.Request) 
 		httputil.WriteError(w, http.StatusBadRequest, "name is required")
 		return
 	}
-	if req.Model == "" {
+	if backend.ResolveRuntime(req.Runtime, h.defaultManagerRuntime) == backend.RuntimeAntigravity {
+		req.Runtime = backend.RuntimeAntigravity
+		if req.Model != "" || req.ModelProvider != "" {
+			httputil.WriteError(w, http.StatusBadRequest, "antigravity uses native account authorization")
+			return
+		}
+	} else if req.Model == "" {
 		httputil.WriteError(w, http.StatusBadRequest, "model is required")
 		return
 	}
@@ -1955,6 +1975,13 @@ func (h *ResourceHandler) UpdateManager(w http.ResponseWriter, r *http.Request) 
 		}
 
 		oldModel, oldProvider := mgr.Spec.Model, mgr.Spec.ModelProvider
+		if backend.ResolveRuntime(req.Runtime, backend.ResolveRuntime(mgr.Spec.Runtime, h.defaultManagerRuntime)) == backend.RuntimeAntigravity {
+			if req.Model != "" || (req.ModelProvider != nil && *req.ModelProvider != "") {
+				httputil.WriteError(w, http.StatusBadRequest, "antigravity uses native account authorization")
+				return
+			}
+			mgr.Spec.Model, mgr.Spec.ModelProvider = "", ""
+		}
 		if req.Env != nil {
 			mgr.Spec.Env = req.Env
 		}

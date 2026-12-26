@@ -220,7 +220,7 @@ func (h *WorkerMatrixHandler) RuntimeHandoff(w http.ResponseWriter, r *http.Requ
 		if runtime != input.Target {
 			worker.Spec.Image = ""
 		}
-		worker.Spec.Runtime = input.Target
+		service.SetWorkerRuntime(&worker, input.Target)
 		running := "Running"
 		worker.Spec.State = &running
 		if err := h.deps.Client.Patch(r.Context(), &worker, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {

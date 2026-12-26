@@ -345,6 +345,29 @@ func validateTaskOriginCommit(w http.ResponseWriter, current, next []byte) bool 
 	return true
 }
 
+// A structured tool decision authorizes the pending call. Counting its
+// own receipt as a new instruction would invalidate every approved create.
+// Preserve edits, free text and malformed controls as ordinary inputs.
+func taskApprovalReceipt(raw json.RawMessage, sender, body string) bool {
+	var a struct {
+		Kind    string
+		Actor   string
+		Answer  string
+		Agent   string `json:"agent_id"`
+		Tool    string `json:"tool_name"`
+		ID      string `json:"confirmation_id"`
+		Context string `json:"context_id"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &a) != nil || a.Kind != "tool_approval" || a.Actor != sender || a.Tool != "task" || a.Context == "" || a.ID == "" {
+		return false
+	}
+	local, _, ok := strings.Cut(a.Agent, ":")
+	if !ok || !strings.HasPrefix(local, "@") || strings.ContainsAny(a.ID, " \n\t\r") {
+		return false
+	}
+	return a.Answer == "approved" && (body == "批准请求 "+a.ID || body == local+" 批准请求 "+a.ID)
+}
+
 // taskNewerInputsFor compares a native input frontier against the Matrix room's
 // current timeline. It never classifies request intent or creates a task.
 func (h *CoordinationHandler) taskNewerInputsFor(ctx context.Context, kind, actor, room, requester, frontier string) ([]map[string]string, int) {
@@ -381,8 +404,9 @@ func (h *CoordinationHandler) taskNewerInputsFor(ctx context.Context, kind, acto
 			Sender  string `json:"sender"`
 			Type    string `json:"type"`
 			Content struct {
-				Body    string `json:"body"`
-				Msgtype string `json:"msgtype"`
+				Body    string          `json:"body"`
+				Answer  json.RawMessage `json:"com.agentteams.answer"`
+				Msgtype string          `json:"msgtype"`
 			} `json:"content"`
 		} `json:"chunk"`
 	}
@@ -413,6 +437,9 @@ func (h *CoordinationHandler) taskNewerInputsFor(ctx context.Context, kind, acto
 		}
 		if (event.Type == "m.room.message" && event.Content.Msgtype == "") || strings.TrimSpace(event.Content.Body) == "" || len(event.Content.Body) > 64<<10 || len(updates) >= 50 {
 			return nil, http.StatusServiceUnavailable
+		}
+		if event.Type == "m.room.message" && event.Content.Msgtype == "m.text" && taskApprovalReceipt(event.Content.Answer, requester, event.Content.Body) {
+			continue
 		}
 		updates = append(updates, map[string]string{"eventId": event.ID, "userId": requester, "roomId": room, "body": event.Content.Body})
 	}

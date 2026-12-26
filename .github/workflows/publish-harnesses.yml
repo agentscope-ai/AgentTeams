@@ -19,7 +19,7 @@ on:
         description: 'Build only one runtime when recovering a failed platform'
         type: choice
         default: all
-        options: [all, qwenpaw, hermes, deepseek, openhuman, codex, claudecode, openclaw]
+        options: [all, qwenpaw, hermes, deepseek, openhuman, codex, claudecode, antigravity, openclaw]
       architecture:
         description: 'Build only one architecture; partial builds require publish=false'
         type: choice
@@ -35,6 +35,7 @@ concurrency:
 
 env:
   REGISTRY: higress-registry.cn-hangzhou.cr.aliyuncs.com
+  ANTIGRAVITY_REF: d5440dc667cc51552efe1f5b9b4b7b6b0dc387ce
   CODEX_REF: b06f5a2628048901a4631ec8439e20ae150f68ef
   CLAUDECODE_REF: 5513dbcb1e69c3b5f48d723980964b177a827079
 
@@ -56,9 +57,10 @@ jobs:
           PUBLISH: ${{ inputs.publish }}
         run: |
           [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
-          [[ "$RUNTIME" =~ ^(all|openclaw|qwenpaw|hermes|deepseek|openhuman|codex|claudecode)$ ]] || exit 1
+          [[ "$RUNTIME" =~ ^(all|openclaw|qwenpaw|hermes|deepseek|openhuman|codex|claudecode|antigravity)$ ]] || exit 1
           [[ "$ARCHITECTURE" =~ ^(all|amd64|arm64)$ ]] || exit 1
           [[ "$PUBLISH" != true || "$ARCHITECTURE" == all ]] || exit 1
+          # Antigravity is opt-in pending live admission.
           # OpenClaw is manual compatibility only; OpenCode and Qoder are not released.
           runtimes='["qwenpaw","hermes","deepseek","openhuman","codex","claudecode"]'
           architectures='["amd64","arm64"]'
@@ -145,6 +147,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+      - uses: actions/checkout@v4
+        if: matrix.runtime == 'antigravity'
+        with:
+          repository: agentteams-group/agentteams-harness-antigravity
+          ref: ${{ env.ANTIGRAVITY_REF }}
+          path: antigravity-harness
+          persist-credentials: false
       - uses: actions/checkout@v4
         if: matrix.runtime == 'codex'
         with:

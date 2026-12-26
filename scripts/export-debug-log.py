@@ -509,15 +509,16 @@ def export_openclaw_sessions(container: str, sessions_dir: str, since_epoch: flo
         if not first_line:
             continue
         try:
-            header = json.loads(first_line)
+            json.loads(first_line)
         except json.JSONDecodeError:
             continue
 
         last_line = docker_exec(container, f"tail -1 '{session_path}'").strip()
         try:
             last_ts = parse_ts(json.loads(last_line).get("timestamp", ""))
-        except Exception:
-            last_ts = parse_ts(header.get("timestamp", ""))
+        except (ValueError, AttributeError):
+            # The header only records the session start. Check individual events instead.
+            last_ts = 0
 
         if last_ts < since_epoch and last_ts > 0:
             continue
@@ -533,9 +534,9 @@ def export_openclaw_sessions(container: str, sessions_dir: str, since_epoch: flo
                 continue
             try:
                 event = json.loads(line)
-            except json.JSONDecodeError:
+                event_ts = parse_ts(event.get("timestamp", ""))
+            except (ValueError, AttributeError):
                 continue
-            event_ts = parse_ts(event.get("timestamp", ""))
             if event.get("type") != "session" and event_ts < since_epoch and event_ts > 0:
                 continue
             if redact:

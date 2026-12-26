@@ -107,13 +107,13 @@ spec:
 | `spec.channelPolicy` | object | No | — | Additive/deny-list overrides for group @mentions and DMs (see [Channel policy](#channel-policy-worker-and-team)) |
 | `spec.state` | string | No | `Running` | Desired lifecycle: `Running`, `Sleeping`, or `Stopped` — controller reconciles containers toward this |
 | `spec.idleTimeout` | string | No | inherited (30m) | Override with `agt update worker --name alice --idle-timeout 1h`. Use `0` to disable or `inherit` to clear the override. |
+| `spec.resources` | object | No | install/backend defaults | CPU/memory requests and limits for this Worker Pod. Shape: `requests.cpu`, `requests.memory`, `limits.cpu`, `limits.memory` using Kubernetes quantity strings |
 
 The default Manager's `spec.config.workerIdleTimeout` applies to new and existing Workers without overrides. Empty means 30 minutes. Set it to `"0"` to disable inherited sleep. Once a minute the Controller checks managed, non-edge Workers for idle status, zero running tasks and a timeout since both last activity and any wake. Sleep preserves the Worker configuration.
 
 With Matrix AppService delivery, a registered human's ordinary text in a Team room, bound Task room or team assistant DM can wake the sleeping Leader without a mention. Private topics also require a matching owner and conversation directory entry. Explicit mentions only target the named recipients. The Harness still decides whether to respond. Task dispatch requests a wake before sending a new assignment. For manual recovery use `agt worker wake --name alice`.
 
 The Controller checks local indexes for sleeping Workers. It caches Task and topic room hints for up to five minutes and verifies ownership in storage before waking the Leader. Concurrent requests share work. Transient failures return 503 for homeserver redelivery. Chat does not start manually stopped Workers.
-| `spec.resources` | object | No | install/backend defaults | CPU/memory requests and limits for this Worker Pod. Shape: `requests.cpu`, `requests.memory`, `limits.cpu`, `limits.memory` using Kubernetes quantity strings |
 
 Changing `spec.resources` updates the Worker spec and recreates the managed container/Pod. Avoid resource changes while a Worker is actively processing a task.
 

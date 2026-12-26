@@ -107,13 +107,13 @@ spec:
 | `spec.channelPolicy` | object | 否 | — | 在默认策略之上增减群聊 @mention 与 DM 的允许/拒绝列表（详见下文「通信策略（Worker 与 Team）」） |
 | `spec.state` | string | 否 | `Running` | 期望生命周期：`Running`、`Sleeping`、`Stopped`，Controller 将实际容器状态调和到此目标 |
 | `spec.idleTimeout` | string | 否 | 继承（30m） | 用 `agt update worker --name alice --idle-timeout 1h` 单独设置。传 `0` 关闭，传 `inherit` 恢复继承。 |
+| `spec.resources` | object | 否 | 安装或后端默认值 | Worker Pod 的 CPU/内存 request 和 limit，字段为 `requests.cpu`、`requests.memory`、`limits.cpu`、`limits.memory`，使用 Kubernetes quantity 字符串。 |
 
 默认 Manager 的 `spec.config.workerIdleTimeout` 对未单独配置的存量和新 Worker 生效。留空默认 30 分钟，填 `"0"` 可关闭继承的休眠策略。Controller 每分钟检查一次受管的非边缘 Worker，确认状态为空闲、运行任务数为零、距最近活动和唤醒均超过设定时长后，置为 Sleeping 并保留配置。
 
 Matrix AppService 正常推送时，已注册用户在团队房间、已绑定的任务房间或团队助手私聊中发送普通文本，无需 @ 即可唤醒休眠的 Leader。独立会话还会核对当前负责人和会话目录。明确 @ 时只检查指定对象。唤醒后仍由 Harness 判断是否需要回复。派发新任务前，Controller 会先请求唤醒休眠中的接收者。也可用 `agt worker wake --name alice` 手动唤醒。
 
 Controller 使用本地索引检查休眠状态。任务和独立会话的房间信息最多缓存 5 分钟，实际唤醒前重新核对存储中的归属。并发请求会合并，临时失败时 AppService 返回 503 等待重投。手动停止的 Worker 不会因聊天自动启动。
-| `spec.resources` | object | 否 | 安装或后端默认值 | Worker Pod 的 CPU/内存 request 和 limit，字段为 `requests.cpu`、`requests.memory`、`limits.cpu`、`limits.memory`，使用 Kubernetes quantity 字符串。 |
 
 修改 `spec.resources` 会更新 Worker 规格并重建受管容器或 Pod。不要在 Worker 正在处理任务时修改资源配置。
 

@@ -50,10 +50,22 @@ func TestVoiceComposerDecision(t *testing.T) {
 func TestChineseComposer(t *testing.T) {
 	for _, tc := range []struct{ original, candidate, action string }{
 		{"把第三夜的标题改成蓝色", "把第三页的标题改成蓝色", "send"},
+		{"把标题改成《第三夜》", "把标题改成《第三页》", "confirm"},
+		{"把标题改成“第三夜”", "把标题改成“第三页”", "confirm"},
+		{"把标题改成「第三夜」", "把标题改成「第三页」", "confirm"},
+		{"把标题改成‘第三夜’", "把标题改成‘第三页’", "confirm"},
+		{"把标题改成『第三夜』", "把标题改成『第三页』", "confirm"},
+		{"把标题改成\"第三夜\"", "把标题改成\"第三页\"", "confirm"},
+		{"把标题改成'第三夜'", "把标题改成'第三页'", "confirm"},
+		{"把“故事”改成“第三夜”", "把“故事”改成“第三页”", "confirm"},
+		{"把第三夜标题改成《第三夜》", "把第三页标题改成《第三夜》", "send"},
 		{"按钮网友仪一点", "按钮往右移一点", "send"},
 		{"字号掉大", "字号调大", "send"},
 		{"镜头时常", "镜头时长", "send"},
 		{"改第五页", "改第三页", "confirm"},
+		{"把第三页标题居中", "把第三夜标题居中", "confirm"},
+		{"把第3页标题居中", "把第3夜标题居中", "confirm"},
+		{"把第三页标题掉大", "把第三页标题调大", "send"},
 		{"改第3页", "改第5页", "confirm"},
 		{"不要改", "布要改", "confirm"},
 		{"向右移", "向又移", "confirm"},
@@ -70,6 +82,20 @@ func TestChineseComposer(t *testing.T) {
 		got := composerAction(input, raw)
 		if got.Action != tc.action || (tc.action == "send" && got.CorrectedText != tc.candidate) ||
 			(tc.action == "confirm" && got.CorrectedText != "") {
+			t.Errorf("%+v got %+v", tc, got)
+		}
+	}
+}
+
+func TestQuotedTitleDuringExecution(t *testing.T) {
+	input := voiceInput{Text: "标题改成《第三夜》", Running: true, Mode: "composer", Context: &voiceContext{Language: "zh", Task: "演示"}}
+	for _, tc := range []struct{ intent, title, action string }{
+		{"request", "第三夜", "supplement"},
+		{"request", "第三页", "confirm"},
+		{"new_task", "第三页", "confirm"},
+	} {
+		raw := fmt.Sprintf(`{"quality":"clear","intent":%q,"text":"标题改成《%s》"}`, tc.intent, tc.title)
+		if got := composerAction(input, raw); got.Action != tc.action || got.CorrectedText != "" {
 			t.Errorf("%+v got %+v", tc, got)
 		}
 	}

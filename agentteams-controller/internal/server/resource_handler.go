@@ -189,7 +189,12 @@ func (h *ResourceHandler) CreateWorker(w http.ResponseWriter, r *http.Request) {
 				"and can be migrated to QwenPaw — see issue #1310)")
 		return
 	}
-	if strings.TrimSpace(req.Model) == "" {
+	if runtime == backend.RuntimeAntigravity {
+		if req.Model != "" || req.ModelProvider != "" || req.SubagentModel != "" {
+			httputil.WriteError(w, http.StatusBadRequest, "antigravity uses native account authorization; omit gateway model settings")
+			return
+		}
+	} else if strings.TrimSpace(req.Model) == "" {
 		req.Model = h.defaultWorkerModel
 	}
 	if req.LlmHeartbeatEnabled != nil && !backend.SupportsAutonomousChecks(runtime) {
@@ -1832,7 +1837,12 @@ func (h *ResourceHandler) CreateManager(w http.ResponseWriter, r *http.Request) 
 		httputil.WriteError(w, http.StatusBadRequest, "name is required")
 		return
 	}
-	if req.Model == "" {
+	if backend.ResolveRuntime(req.Runtime, h.defaultManagerRuntime) == backend.RuntimeAntigravity {
+		if req.Model != "" || req.ModelProvider != "" {
+			httputil.WriteError(w, http.StatusBadRequest, "antigravity uses native account authorization")
+			return
+		}
+	} else if req.Model == "" {
 		httputil.WriteError(w, http.StatusBadRequest, "model is required")
 		return
 	}

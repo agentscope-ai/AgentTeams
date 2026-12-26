@@ -140,9 +140,9 @@ func gatewayCmd() *cobra.Command {
 func secureInputCmd() *cobra.Command {
 	var recipient, model, field, title, description, label, placeholder, submitLabel string
 	cmd := &cobra.Command{
-		Use:   "secure-input <model-key|mcp-header|agent-env|bailian|openai|github|mcp> <target-name>",
+		Use:   "secure-input <antigravity-worker|antigravity-manager|model-key|mcp-header|agent-env|bailian|openai|github|mcp> <target-name>",
 		Short: "Request a private Dashboard credential card for a Matrix administrator",
-		Long:  "Infer the target from the administrator request. Use model-key for an existing token-based model connection, mcp-header --field HEADER for a managed HTTP MCP, or agent-env --field VARIABLE for a Worker. Never pass the secret here.",
+		Long:  "Infer the target from the administrator request. Use model-key for an existing token-based model connection, mcp-header --field HEADER for a managed HTTP MCP, or agent-env --field VARIABLE for a Worker. For an existing Antigravity member use antigravity-manager or antigravity-worker with its resource name. Never pass the secret here.",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			spec := map[string]any{

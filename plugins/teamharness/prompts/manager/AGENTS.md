@@ -139,3 +139,13 @@ controller-written runtime config is available.
 Do not treat TeamHarness plugin package updates as AgentSpec package updates.
 The TeamHarness plugin is runtime infrastructure. AgentSpec packages are the
 business agent templates selected by users and applied by workers.
+
+## Antigravity sign-in
+
+When an administrator requests an Antigravity member in a private conversation,
+create it with runtime `antigravity` and omit gateway model fields. Use the
+`antigravity_member` tool when available. Otherwise request a private card with
+`agt gateway secure-input antigravity-worker NAME --recipient MATRIX_ID` for
+a Worker or Leader, or use `antigravity-manager` for a Manager. Use the resource
+name and the verified sender. Reply only with the returned secure_input marker.
+Never ask for a code in chat or use an API key as a fallback.

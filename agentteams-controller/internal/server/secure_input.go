@@ -91,6 +91,7 @@ func registeredSecureMCPTarget(record *managedMCP) secureMCPTarget {
 }
 
 type secureInputs struct {
+	prefix    auth.ResourcePrefix
 	reader    client.Reader
 	namespace string
 	assets    *gatewayAssets
@@ -133,6 +134,11 @@ func (s *secureInputs) create(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, 400, "invalid secure input request")
 		return
 	}
+	caller := auth.CallerFromContext(r.Context())
+	if caller != nil && caller.Role == auth.RoleAdmin && (!nativeInput(spec.Provider) || spec.Recipient != caller.MatrixUserID) {
+		httputil.WriteError(w, 403, "administrator may only request personal native sign-in")
+		return
+	}
 	if spec.Provider == "model-key" && spec.Field == "" {
 		spec.Field = "apiKey"
 	}
@@ -147,6 +153,15 @@ func (s *secureInputs) create(w http.ResponseWriter, r *http.Request) {
 	var binding inputBinding
 	var endpoint string
 	switch spec.Provider {
+	case "antigravity-worker", "antigravity-manager":
+		var err error
+		binding, _, err = s.nativeTarget(r.Context(), spec)
+		if err != nil {
+			httputil.WriteError(w, 409, "select an existing Antigravity member")
+			return
+		}
+		endpoint = binding.endpoint
+		spec.Display = &secureInputDisplay{Title: "Google Antigravity", Description: "使用个人 Google 账号登录。请将 Google 返回的一次性授权码填在下方。", Label: "授权码", SubmitLabel: "完成授权"}
 	case "github":
 		endpoint = "https://api.githubcopilot.com/mcp/"
 	case "bailian":
@@ -244,7 +259,7 @@ func (s *secureInputs) checkConnection(ctx context.Context, spec secureInputSpec
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	switch spec.Provider {
-	case "agent-env", "mcp-header", "model-key":
+	case "agent-env", "mcp-header", "model-key", "antigravity-manager", "antigravity-worker":
 		return secureMCPTarget{}, nil
 	case "github", "mcp":
 		record, err := h.readMCP(ctx, spec.Name)
@@ -320,7 +335,7 @@ func (s *secureInputs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	id, action := r.PathValue("id"), r.PathValue("action")
 	if id == "" {
-		if caller.Role != auth.RoleManager {
+		if caller.Role != auth.RoleManager && caller.Role != auth.RoleAdmin {
 			httputil.WriteError(w, 403, "manager required")
 			return
 		}
@@ -356,6 +371,17 @@ func (s *secureInputs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteJSON(w, 200, view)
 		return
 	}
+	if nativeInput(req.Provider) && req.Status == "pending" && (action == "start" || action == "status" || action == "logout") {
+		view := *req
+		s.mu.Unlock()
+		result, err := s.nativeAction(r.Context(), &view, action, "")
+		if err != nil {
+			httputil.WriteError(w, 409, "native login unavailable")
+			return
+		}
+		httputil.WriteJSON(w, 200, result)
+		return
+	}
 	if req.Status != "pending" {
 		s.mu.Unlock()
 		httputil.WriteError(w, 409, "request already handled")
@@ -386,12 +412,25 @@ func (s *secureInputs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	result := *req
 	s.mu.Unlock()
+	if action == "cancel" && nativeInput(result.Provider) {
+		_, _ = s.nativeAction(r.Context(), &result, "cancel", "")
+	}
 	httputil.WriteJSON(w, 200, result)
 }
 
 // The existing gateway handlers own persistence. Do not echo their response
 // bodies or upstream errors, which may contain credential material.
 func (s *secureInputs) save(ctx context.Context, req *secureInput, secret string) string {
+	if nativeInput(req.Provider) {
+		result, err := s.nativeAction(ctx, req, "submit", secret)
+		if err == nil && result.Reason == "region_unavailable" {
+			return "region_unavailable"
+		}
+		if err != nil || !result.Authenticated {
+			return "failed"
+		}
+		return "saved"
+	}
 	h := s.assets
 	h.mu.Lock()
 	defer h.mu.Unlock()

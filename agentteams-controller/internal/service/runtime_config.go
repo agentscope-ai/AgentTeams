@@ -497,7 +497,7 @@ func (d *Deployer) memberRuntimeConfigDocument(req MemberRuntimeConfigDeployRequ
 		desired.Heartbeat = &memberRuntimeConfigHeartbeat{Enabled: heartbeat.Enabled, Every: heartbeat.Every}
 		desired.AutonomousChecks = desired.Heartbeat
 	}
-	if req.Spec.Model != "" && !isNativeConfigModel(req.Spec.Model) {
+	if runtime != backend.RuntimeAntigravity && req.Spec.Model != "" && !isNativeConfigModel(req.Spec.Model) {
 		gatewayURL := strings.TrimSpace(req.AIGatewayURL)
 		if gatewayURL == "" {
 			gatewayURL = d.runtimeProjection.AIGatewayURL
@@ -514,7 +514,7 @@ func (d *Deployer) memberRuntimeConfigDocument(req MemberRuntimeConfigDeployRequ
 	// over the team default). Mirrors the openclaw.json projection so
 	// runtimes that consume this document apply the override at
 	// startup/recreation, not only through the controller hot apply.
-	if req.SubagentModel != "" {
+	if runtime != backend.RuntimeAntigravity && req.SubagentModel != "" {
 		desired.SubagentModel = &memberRuntimeConfigModel{
 			ProviderID: providerIDFromSpec(req.Spec.ModelProvider),
 			Model:      req.SubagentModel,

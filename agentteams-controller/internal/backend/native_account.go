@@ -1,0 +1,134 @@
+package backend
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"path"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// A native account belongs to the resource instance, never its reusable name.
+// Container replacement preserves the volume. A newly created member gets a
+// different volume, even if a previous account has not been cleaned up yet.
+func (d *DockerBackend) prepareNativeAccount(ctx context.Context, req *CreateRequest) error {
+	if req.Owner == nil || req.Owner.GetUID() == "" {
+		return fmt.Errorf("native account requires a persistent member UID")
+	}
+	if d.config.AntigravityImage == "" || (req.Image != "" && req.Image != d.config.AntigravityImage) {
+		return fmt.Errorf("native account requires the operator-configured AGENTTEAMS_ANTIGRAVITY_IMAGE")
+	}
+	req.Image = d.config.AntigravityImage
+	// Never pass generic launch overrides into a process that holds login state.
+	for key := range req.Env {
+		switch key {
+		case "AGENTTEAMS_WORKER_NAME", "AGENTTEAMS_WORKER_CR_NAME", "AGENTTEAMS_WORKER_MATRIX_TOKEN",
+			"AGENTTEAMS_WORKER_ROOM_ID", "AGENTTEAMS_FS_ACCESS_KEY", "AGENTTEAMS_FS_SECRET_KEY",
+			"AGENTTEAMS_FS_ENDPOINT", "AGENTTEAMS_FS_BUCKET", "AGENTTEAMS_STORAGE_PREFIX",
+			"AGENTTEAMS_STORAGE_PROVIDER", "AGENTTEAMS_ADMIN_USER", "AGENTTEAMS_MATRIX_DOMAIN",
+			"AGENTTEAMS_MATRIX_URL", "AGENTTEAMS_PROCESS_ID", "AGENTTEAMS_INSTANCE_ID",
+			"AGENTTEAMS_AGENT_ROLE", "AGENTTEAMS_WORKER_ROLE", "AGENTTEAMS_MANAGER_NAME",
+			"AGENTTEAMS_CONTROLLER_URL", "AGENTTEAMS_RUNTIME", "AGENTTEAMS_TEAM_NAME":
+		default:
+			delete(req.Env, key)
+		}
+	}
+	for _, mount := range req.Volumes {
+		target := path.Clean(mount.ContainerPath)
+		if target == "/" || target == "/var" || target == "/var/lib" || target == "/var/lib/antigravity" ||
+			strings.HasPrefix(target, "/var/lib/antigravity/") || strings.HasPrefix(mount.HostPath, "agentteams-native-") {
+			return fmt.Errorf("native account volume cannot be overridden")
+		}
+	}
+	name := nativeVolume(req.Runtime, string(req.Owner.GetUID()))
+
+	if err := d.ensureWorkerVolume(ctx, name); err != nil {
+		return fmt.Errorf("native account storage unavailable: %w", err)
+	}
+	req.Volumes = append(req.Volumes, VolumeMount{HostPath: name, ContainerPath: "/var/lib/antigravity"})
+	return nil
+}
+
+func nativeVolume(runtime, uid string) string {
+	id := sha256.Sum256([]byte(runtime + "/" + uid))
+	return fmt.Sprintf("agentteams-native-%x", id[:16])
+}
+
+type LoginResult struct {
+	Reason        string `json:"reason,omitempty"`
+	URL           string `json:"url,omitempty"`
+	Authenticated bool   `json:"authenticated"`
+}
+
+var ticketID = regexp.MustCompile("^[0-9a-f]{32}$")
+
+// NativeLogin pins inspection, private stdin delivery and exec to the same
+// Docker ID. A replacement cannot receive a code meant for another member.
+func (d *DockerBackend) NativeLogin(ctx context.Context, name, uid, action, ticket, code string) (LoginResult, error) {
+	var result LoginResult
+	unavailable := fmt.Errorf("native authorization unavailable")
+	if !ticketID.MatchString(ticket) || uid == "" || d.config.AntigravityImage == "" {
+		return result, unavailable
+	}
+	switch action {
+	case "start", "submit", "cancel", "status", "logout":
+	default:
+		return result, unavailable
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://localhost/containers/"+url.PathEscape(name)+"/json", nil)
+	if err != nil {
+		return result, unavailable
+	}
+	res, err := d.client.Do(req)
+	if err != nil {
+		return result, unavailable
+	}
+	defer res.Body.Close()
+	var info struct {
+		ID     string
+		Config struct{ Image string }
+		Mounts []struct{ Name, Destination string }
+	}
+	if res.StatusCode != 200 || json.NewDecoder(res.Body).Decode(&info) != nil || info.ID == "" || info.Config.Image != d.config.AntigravityImage {
+		return result, unavailable
+	}
+	trusted := false
+	for _, m := range info.Mounts {
+		if m.Destination == "/var/lib/antigravity" && m.Name == nativeVolume(RuntimeAntigravity, uid) {
+			trusted = true
+		}
+	}
+	if !trusted {
+		return result, unavailable
+	}
+	if action == "submit" {
+		if code == "" || len(code) > 4096 || strings.ContainsAny(code, "\r\n") {
+			return result, unavailable
+		}
+	} else {
+		code = ""
+	}
+	cmd := []string{"/opt/venv/bin/python", "-I", "/opt/at/account.py", action, ticket}
+	out, _, status, err := d.execByID(ctx, info.ID, cmd, 55*time.Second, code)
+	if err != nil || status != 0 || json.Unmarshal([]byte(out), &result) != nil {
+		return LoginResult{}, unavailable
+	}
+	if action != "start" {
+		result.URL = ""
+	}
+	if result.Reason != "region_unavailable" {
+		result.Reason = ""
+	}
+	if action == "start" {
+		u, err := url.Parse(result.URL)
+		if err != nil || u.Scheme != "https" || u.User != nil || u.Host != "accounts.google.com" || !strings.HasPrefix(u.Path, "/o/oauth2/") {
+			return LoginResult{}, unavailable
+		}
+	}
+	return result, nil
+}

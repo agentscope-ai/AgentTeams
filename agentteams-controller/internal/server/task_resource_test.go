@@ -11,6 +11,65 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss/ossfake"
 )
 
+func TestMainTaskNotificationReceipts(t *testing.T) {
+	store := ossfake.NewMemory()
+	h := newProjectTestHandler(t, store, team("alpha-team"))
+	putTask(store, taskMetaKey, map[string]any{
+		"task_id": "t1", "task_kind": "main", "status": "completed",
+		"task_notifications": map[string]taskNotificationIntent{
+			"ready":     {Status: "queued", EventID: "review1", Recipient: "leader"},
+			"completed": {Status: "queued", EventID: "report1", Recipient: "manager"},
+		},
+	})
+	read := func(ready, completed string) string {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/tasks/t1?team=alpha-team", nil)
+		req.SetPathValue("id", "t1")
+		w := httptest.NewRecorder()
+		h.GetTaskResource(w, withCaller(req, &authpkg.CallerIdentity{Role: authpkg.RoleAdmin, Username: "admin"}))
+		var response struct {
+			Task    taskResource
+			Version string
+		}
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &response) != nil {
+			t.Fatalf("GET: %d %s", w.Code, w.Body.String())
+		}
+		n := response.Task.Notifications
+		if n["ready"].Status != ready || n["completed"].Status != completed || n["completed"].Recipient != "manager" ||
+			n["completed"].EventID != "report1" || strings.Contains(w.Body.String(), "private") {
+			t.Fatalf("unexpected notification view: %s", w.Body.String())
+		}
+		return response.Version
+	}
+	save := func(d coordinationDelivery) {
+		data, _ := json.Marshal(d)
+		if err := store.PutObject(t.Context(), coordinationDone+d.Event.ID+".json", data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := read("queued", "queued")
+	d := coordinationDelivery{Event: coordinationEvent{ID: "report1", Kind: "main_task_completed", StorageTeam: "alpha-team", MainTaskID: "t1"}, Status: "completed", ReportSnapshot: "private"}
+	save(d)
+	read("queued", "queued")
+	d.UserEventID = "$private"
+	for _, field := range []*string{&d.Event.StorageTeam, &d.Event.MainTaskID, &d.Event.Kind} {
+		old := *field
+		*field = "other"
+		save(d)
+		read("queued", "queued")
+		*field = old
+	}
+	save(d)
+	if read("queued", "delivered") == before {
+		t.Fatal("receipt did not change resource version")
+	}
+	save(coordinationDelivery{Event: coordinationEvent{ID: "review1", Kind: "main_task_ready", StorageTeam: "alpha-team", MainTaskID: "t1"}, Status: "completed", MatrixEventID: "$private"})
+	read("delivered", "delivered")
+	d.Status, d.Error = "failed", "private"
+	save(d)
+	read("delivered", "failed")
+}
+
 func TestTaskResourceHidesStorageLayoutAndPreservesSubmissionIdentity(t *testing.T) {
 	store := ossfake.NewMemory()
 	meta := `{"task_id":"t1","task_kind":"execution","title":"Analyse input","status":"submitted","assigned_to":"dev","spec":"Produce the report","summary":"Report ready","submission_id":"s1","main_task_id":"main","deliverables":["shared/tasks/t1/workspace/report.md"],"storagePrefix":"internal-bucket/teams/alpha-team","reply_route":{"target_session":"!private:test"}}`

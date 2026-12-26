@@ -213,22 +213,19 @@ class Recovery:
                 # generation, owner and unchanged original checkpoint.
                 continue
             except RecoveryUnavailable:
-                # The conditional write may have committed before its response
-                # was lost. Confirm that exact checkpoint without replaying it.
-                if not release:
-                    confirmed = self.discover(include_waiting=True)
-                    saved = next((e for e in confirmed["tasks"]
-                        if e["task"]["task_id"] == task_id and e["team_id"] == team), None)
-                    actual = saved["task"].get("execution", {}) if saved else {}
-                    if (saved and confirmed["instance_id"] == expected_identity.get("instance_id")
-                            and all(actual.get(key) == expected_identity.get(key)
-                                    for key in ("generation", "instance_id", "process_id"))
-                            and self.checkpoint_committed(actual.get("checkpoint"), checkpoint)):
-                        result = {**saved, "execution": actual, "idempotent_hit": True}
-                    else:
-                        raise
-                else:
+                # A checkpoint and a release can carry identical progress.
+                # Confirm the ownership transition as well, without replaying the POST.
+                confirmed = self.discover(include_waiting=True)
+                saved = next((e for e in confirmed["tasks"]
+                    if e["task"]["task_id"] == task_id and e["team_id"] == team), None)
+                actual = saved["task"].get("execution", {}) if saved else {}
+                if (not saved or confirmed["instance_id"] != expected_identity.get("instance_id")
+                        or any(actual.get(key) != expected_identity.get(key)
+                               for key in ("generation", "instance_id", "process_id"))
+                        or (actual.get("state") == "released") != release
+                        or not self.checkpoint_committed(actual.get("checkpoint"), checkpoint)):
                     raise
+                result = {**saved, "execution": actual, "idempotent_hit": True}
             if release or checkpoint.get("delivery") == "delivered":
                 worker_activity.record("task:" + task_id, False)
             return result

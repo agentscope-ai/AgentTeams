@@ -73,10 +73,15 @@ docker() {
     result = subprocess.run(["bash", "-e", "-c", stub + script], capture_output=True, text=True,
         env={**os.environ, "VERSION": version, "REGISTRY": "registry.test", "REPO": "agentteams",
              "MISSING": missing, "PARTIAL": str(partial), "CALLS": str(calls),
-             "GITHUB_ENV": str(tmp_path / "env")})
+             "GITHUB_OUTPUT": str(tmp_path / "output")})
     if count == 8 or not missing:
         assert result.returncode == 0, result.stderr
         assert len(set(calls.read_text().splitlines())) == count
+        output = tmp_path / "output"
+        if count == 10:
+            assert output.read_text().strip() == "subscription_images=true"
+        else:
+            assert not output.exists()
     else:
         assert result.returncode != 0
         assert "harness-" + missing in result.stdout

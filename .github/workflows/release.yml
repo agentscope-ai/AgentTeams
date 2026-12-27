@@ -24,6 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       prerelease: ${{ steps.version.outputs.prerelease }}
+      subscription_images: ${{ steps.images.outputs.subscription_images }}
     permissions:
       contents: write
 
@@ -50,6 +51,7 @@ jobs:
           fi
 
       - name: Verify versioned multi-architecture images
+        id: images
         env:
           VERSION: ${{ inputs.version }}
         run: |
@@ -63,7 +65,7 @@ jobs:
           major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]} patch=${BASH_REMATCH[3]}
           if (( 10#$major > 1 || (10#$major == 1 && (10#$minor > 3 || (10#$minor == 3 && 10#$patch >= 2))) )); then
             images+=(agentteams-harness-antigravity agentteams-harness-qoder)
-            echo "SUBSCRIPTION_IMAGES=true" >> "$GITHUB_ENV"
+            echo "subscription_images=true" >> "$GITHUB_OUTPUT"
           fi
           for image in "${images[@]}"; do
             ref="${REGISTRY}/${REPO}/${image}:${VERSION}"
@@ -177,6 +179,7 @@ jobs:
     steps:
       - name: Build release body
         env:
+          SUBSCRIPTION_IMAGES: ${{ needs.release.outputs.subscription_images }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           VERSION="${{ inputs.version }}"

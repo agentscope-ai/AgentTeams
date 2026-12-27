@@ -9,7 +9,11 @@
 | Google Antigravity | `antigravity` | Manager、负责人、成员 | 通过官方 CLI 提供的链接登录 Google，将一次性验证码填回安全卡片 |
 | Qoder | `qoder-subscription` | 负责人、成员 | 打开 Qoder 官方链接，确认设备授权 |
 
-## 本地构建
+## Docker 安装与升级
+
+v1.3.2 镜像发布后，使用配套安装器新装或升级，控制端会为两种运行时选择与 Core 同版本的镜像。自定义镜像仍按原配置使用。Qoder 仅支持负责人和成员。请使用未启用 Matrix 端到端加密的 Docker 实例。
+
+## 发布前本地构建
 
 当前本地测试需要自行构建镜像，搭配支持对应登录卡片的 Dashboard 和 Docker 控制端，使用未开启端到端加密的 Matrix 房间。将两个 Harness 仓库与 Core 放在同级目录，按 [Core 构建配置](../../../.github/workflows/publish-harnesses.yml) 选择对应版本，在 Core 根目录执行以下命令。
 

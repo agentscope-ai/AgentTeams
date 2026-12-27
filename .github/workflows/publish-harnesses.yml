@@ -36,7 +36,7 @@ concurrency:
 env:
   REGISTRY: higress-registry.cn-hangzhou.cr.aliyuncs.com
   QODER_REF: cf9b53827e4897bc0dac071a752eaaefff5422a3
-  ANTIGRAVITY_REF: 5c7e1188d4f760d5eea9d3e4fe26da3c317ada59
+  ANTIGRAVITY_REF: fdb796b9f9512d456717e4671c7a72bd7c76221a
   CODEX_REF: d36578dfaae746f3016402895e07242b6f73bbdb
   CLAUDECODE_REF: 5513dbcb1e69c3b5f48d723980964b177a827079
 
@@ -61,10 +61,15 @@ jobs:
           [[ "$RUNTIME" =~ ^(all|openclaw|qwenpaw|hermes|deepseek|openhuman|codex|claudecode|antigravity|qoder)$ ]] || exit 1
           [[ "$ARCHITECTURE" =~ ^(all|amd64|arm64)$ ]] || exit 1
           [[ "$PUBLISH" != true || "$ARCHITECTURE" == all ]] || exit 1
-          # Qoder is staging-only until live admission. Antigravity remains opt-in.
-          [[ "$RUNTIME" != qoder || "$PUBLISH" != true ]] || exit 1
-          # OpenClaw is manual compatibility only; OpenCode and Qoder are not released.
-          runtimes='["qwenpaw","hermes","deepseek","openhuman","codex","claudecode"]'
+          # Preserve the original set when rebuilding older versions.
+          [[ "$VERSION" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+) ]] || exit 1
+          major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]} patch=${BASH_REMATCH[3]}
+          if (( 10#$major > 1 || (10#$major == 1 && (10#$minor > 3 || (10#$minor == 3 && 10#$patch >= 2))) )); then
+            runtimes='["qwenpaw","hermes","deepseek","openhuman","codex","claudecode","antigravity","qoder"]'
+          else
+            runtimes='["qwenpaw","hermes","deepseek","openhuman","codex","claudecode"]'
+            [[ "$RUNTIME" != qoder || "$PUBLISH" != true ]] || exit 1
+          fi
           architectures='["amd64","arm64"]'
           if [[ "$RUNTIME" != all ]]; then runtimes="[\"$RUNTIME\"]"; fi
           if [[ "$ARCHITECTURE" != all ]]; then architectures="[\"$ARCHITECTURE\"]"; fi

@@ -389,7 +389,7 @@ AgentTeams provides multiple Worker runtime families that can **coexist in the s
 - **Google Antigravity** uses the official CLI for Google sign-in and supports Managers, Leaders and Workers.
 - **Qoder** uses a Qoder account subscription for Leaders and Workers.
 
-Both Docker runtimes require separate image builds. See [local builds and mobile sign-in](docs/usage/integrations/subscription-harnesses.md).
+Starting with v1.3.2, Docker installs select matching images for both runtimes. Until the images are published, see [local builds and mobile sign-in](docs/usage/integrations/subscription-harnesses.md).
 
 The `copaw` value remains available for compatibility with existing CoPaw Workers; the current CRD accepts both `copaw` and `qwenpaw`. Each runtime excels at different tasks. A common pattern is to use deterministic agents (OpenClaw/QwenPaw) as Leaders to decompose and assign work, and Hermes Workers for autonomous code execution. All runtimes communicate through Matrix rooms—fully visible and fully intervenable.
 

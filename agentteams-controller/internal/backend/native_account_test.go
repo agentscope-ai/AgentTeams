@@ -2,6 +2,8 @@ package backend
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -164,5 +166,31 @@ func TestQoderAccountBoundary(t *testing.T) {
 		if _, ok := req.Env[k]; ok {
 			t.Fatal("unsafe environment", k)
 		}
+	}
+}
+
+func TestAntigravityPinnedAccountImage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path != "/images/operator/antigravity:release/json" {
+			http.NotFound(w, req)
+			return
+		}
+		_, _ = w.Write([]byte(`{"Id":"sha256:expected"}`))
+	}))
+	defer server.Close()
+	d := newTestDockerBackend(t, server.URL)
+	d.config.AntigravityImage = "operator/antigravity:release"
+	ctx := context.Background()
+	if !d.trustedSubscriptionDigest(ctx, RuntimeAntigravity, "sha256:expected") {
+		t.Fatal("configured Antigravity image rejected after migration")
+	}
+	for _, ref := range []string{"sha256:other", "other:release", ""} {
+		if d.trustedSubscriptionDigest(ctx, RuntimeAntigravity, ref) {
+			t.Fatalf("unexpected trust for %q", ref)
+		}
+	}
+	d.config.AntigravityImage = "operator/antigravity:missing"
+	if d.trustedSubscriptionDigest(ctx, RuntimeAntigravity, "sha256:expected") {
+		t.Fatal("an unresolved image must fail closed")
 	}
 }

@@ -1,10 +1,10 @@
-# Experimental Qoder Harness registration
+# Qoder subscription Harness
 
-The native adapter lives in [agentteams-group/agentteams-harness-qoder](https://github.com/agentteams-group/agentteams-harness-qoder). The candidate targets Leader and Worker roles through the Qoder Agent SDK. Manager support is not implemented.
+The native adapter lives in [agentteams-group/agentteams-harness-qoder](https://github.com/agentteams-group/agentteams-harness-qoder). The adapter supports Leader and Worker roles through the Qoder Agent SDK. Manager support is not implemented.
 
 Use `runtime: qoder-subscription` for Docker Workers and Leaders. The CLI registers the process as `qoder`. That name only identifies the running Harness for Matrix state, checkpoints and recovery. The Controller rejects it as a deployment target, including with an explicit image. Existing gateway configurations require a deliberate switch to subscription mode and individual login.
 
-Build the adapter against this Core candidate and an `agt`/role-assets image from the same source. The independent repository supplies its Dockerfile, build entrypoint, native tests and opt-in real SDK probes. Pin the actual Core/Harness commits and built image digest before deploying. The local installer and default shared release matrix are not changed by this experimental registration.
+Build the adapter against this Core candidate and an `agt`/role-assets image from the same source. The independent repository supplies its Dockerfile, build entrypoint, native tests and opt-in real SDK probes. Pin the actual Core/Harness commits and built image digest before deploying. Starting with v1.3.2 the shared release matrix includes Qoder and Google Antigravity on both native architectures. See the [Docker setup guide](../usage/integrations/subscription-harnesses.md).
 
 Use unencrypted Matrix rooms for Qoder subscription Workers and Leaders.
 

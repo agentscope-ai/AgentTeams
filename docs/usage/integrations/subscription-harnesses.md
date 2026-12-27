@@ -9,9 +9,13 @@ Choose the runtime when creating a Worker. Each member signs in separately and u
 | Google Antigravity | `antigravity` | Manager, Leader, Worker | Sign in through the official CLI flow and paste the one-time code into the secure card |
 | Qoder | `qoder-subscription` | Leader, Worker | Open the official Qoder link and approve the device |
 
-## Try a local build
+## Docker installation and upgrades
 
-Use a compatible Dashboard and Docker Controller with unencrypted Matrix rooms. These optional images require a source build for local testing. Use matching source revisions from Core's [Harness workflow](../../../.github/workflows/publish-harnesses.yml). With the two Harness repositories checked out next to Core, run these commands from Core.
+Once the v1.3.2 images are published, the matching installer selects both images at the Core version for new installations and upgrades. Custom images remain pinned. Use a Docker instance with Matrix end-to-end encryption disabled.
+
+## Build before publication
+
+Use a compatible Dashboard and Docker Controller with unencrypted Matrix rooms. Build from source for local testing before publication. Use matching source revisions from Core's [Harness workflow](../../../.github/workflows/publish-harnesses.yml). With the two Harness repositories checked out next to Core, run these commands from Core.
 
 ```sh
 git submodule update --init deepseek-harness

@@ -20,6 +20,11 @@ def _prefix(team, task):
     return f'teams/{team}/shared/tasks/{task}/checkpoints/outputs-'
 
 
+def _antigravity_worker():
+    return (os.getenv('AGENTTEAMS_OTEL_RUNTIME') == 'antigravity'
+            and os.getenv('AGENTTEAMS_AGENT_ROLE') == 'worker')
+
+
 @contextmanager
 def _workspace(task, create=False):
     with ExitStack() as stack:
@@ -28,14 +33,21 @@ def _workspace(task, create=False):
             os.makedirs(root, mode=0o700, exist_ok=True)
         fd = os.open(root, DIR)
         stack.callback(os.close, fd)
+        # The Antigravity bridge restores as root before its unprivileged
+        # tool process opens the outputs. Only assign newly created entries.
+        owner = os.fstat(fd) if create and _antigravity_worker() and os.geteuid() == 0 else None
         for part in ('tasks', task, 'workspace'):
+            created = False
             if create:
                 try:
                     os.mkdir(part, 0o700, dir_fd=fd)
+                    created = True
                 except FileExistsError:
                     pass
             fd = os.open(part, DIR, dir_fd=fd)
             stack.callback(os.close, fd)
+            if created and owner:
+                os.fchown(fd, owner.st_uid, owner.st_gid)
         yield fd
 
 
@@ -55,7 +67,9 @@ def save(identity, cp):
     if not os.getenv('TEAMHARNESS_SHARED_DIR'):
         return
     task = identity['task_id']
-    if os.getenv('AGENTTEAMS_QODER_SUBSCRIPTION') != '1' and not any(isinstance(a, dict) and '/checkpoints/outputs-' in a.get('key', '') for a in cp['artifacts']):
+    if (os.getenv('AGENTTEAMS_QODER_SUBSCRIPTION') != '1' and not _antigravity_worker()
+            and not any(isinstance(a, dict) and '/checkpoints/outputs-' in a.get('key', '')
+                        for a in cp['artifacts'])):
         return
     prefix = _prefix(identity['team_id'], task)
     previous = [a for a in cp['artifacts'] if isinstance(a, dict) and a.get('key', '').startswith(prefix)]
@@ -118,6 +132,9 @@ def restore(team, task, cp):
                 try:
                     with stream:
                         stream.write(text.encode())
+                        if _antigravity_worker() and os.geteuid() == 0:
+                            owner = os.fstat(fd)
+                            os.fchown(stream.fileno(), owner.st_uid, owner.st_gid)
                     os.link(temp, name, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
                 finally:
                     os.unlink(temp, dir_fd=fd)

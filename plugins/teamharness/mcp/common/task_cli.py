@@ -78,7 +78,7 @@ TASK_SCHEMA = {
             "report": {"type": "string", "description": "For submit: optional detailed report. For complete or force_finish: final report of verified findings."},
             "status": {"type": "string", "enum": ["SUCCESS", "SUCCESS_WITH_NOTES", "REVISION_NEEDED", "BLOCKED", "INTERRUPTED"]},
             "files": {"type": "array", "items": {"type": "string"}, "description": "For submit: JSON array of filenames relative to this task's prepared output directory, even for one file."},
-            "artifacts": {"type": "array", "items": {"type": "string"}, "description": "For complete or force_finish, omit artifacts or pass [] to send only the final acceptance report. Only for files requested in chat, select their accepted artifactId values. Keep internal evidence in task storage."},
+            "artifacts": {"type": "array", "items": {"type": "string"}, "description": "For complete with accepted files, explicitly select artifacts or pass [] for report-only delivery. For force_finish, selection is optional. Only for files requested in chat, select their accepted artifactId values. Keep internal evidence in task storage."},
             "submissionId": {"type": "string", "description": "For accept/reject: exact candidate ID. For rework: exact accepted submission ID of the selected execution."},
             "replacementSpec": {"type": "string", "description": "For reject only: optional explicit corrections to dispatch a new execution of the same step, preserving the rejected attempt."},
             "note": {"type": "string", "description": "For amend: required explanation of the requirements change. For accept/reject: your independent business validation evidence or rejection reason."},

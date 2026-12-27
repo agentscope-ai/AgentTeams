@@ -84,3 +84,24 @@ class ReviewReadTests(unittest.TestCase):
         self.read(taskId="exec-2")
         self.assertNotIn("artifactId", self.calls[0])
         self.assertEqual(self.calls[0]["taskId"], "exec-2")
+
+
+class AttachmentDecisionTests(unittest.TestCase):
+    def test_explicit_selection_when_files_exist(self):
+        context = dict(role="team_leader", completion="main", context={"acceptedResults": [
+            {"candidate": {"artifacts": [{"artifactId": "selected"}, {"artifactId": "private"}]}}]})
+        def complete(**kwargs):
+            args = dict(action="complete", taskId="main", report="done", **kwargs)
+            task_native.invoke(dict(operation="task", arguments=args, context=context),
+                               call=lambda request: sent.append(request) or {"ok": False})
+        sent = []
+        with self.assertRaisesRegex(task_native.NativeTaskValidationError, "No files selected"):
+            complete()
+        self.assertEqual(sent, [])
+        complete(artifacts=["selected"])
+        self.assertEqual(sent[-1]["artifacts"], ["selected"])
+        complete(artifacts=[])
+        self.assertEqual(sent[-1]["artifacts"], [])
+        context["context"]["acceptedResults"].clear()
+        complete()
+        self.assertNotIn("artifacts", sent[-1])

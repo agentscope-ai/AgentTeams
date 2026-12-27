@@ -361,6 +361,15 @@ def _invoke(payload, *, call=None, get_json=None, notify=None):
             raise ValueError("plan requires overview: summarize the goal, acceptance criteria, responsibilities and final files before dispatch")
     if action == "complete" and (not context.get("completion") or identity != context["completion"]):
         raise ValueError("task completion does not match the accepted main task")
+    if action == "complete" and "artifacts" not in arguments:
+        accepted = (context.get("context") or {}).get("acceptedResults") or []
+        if any((child.get("candidate") or {}).get("artifacts") for child in accepted):
+            raise NativeTaskValidationError(
+                "No files selected. Completion sends only your report unless you select files. "
+                "Check the original request and retry complete with artifacts containing the exact "
+                "requested artifactId values from nodes[].artifacts. For report-only delivery "
+                "explicitly pass artifacts: []. Never include internal evidence by default."
+            )
     if action == "rework":
         if context.get("completion"):
             candidates = (context.get("context") or {}).get("acceptedResults", [])

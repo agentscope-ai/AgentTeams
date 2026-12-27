@@ -210,13 +210,13 @@ func ValidWorkerHandoffRequest(id, target string) bool {
 }
 
 func validRuntimeStart(start WorkerStart) bool {
-	return start.InstanceID != "" && start.ProcessID != "" && start.Runtime != "" && backend.ValidRuntime(start.Runtime)
+	return start.InstanceID != "" && start.ProcessID != "" && start.Runtime != "" && backend.ValidProcessRuntime(start.Runtime)
 }
 
 // An offline source may have failed before process registration. Its backend
 // identity still fences stop/removal; the replacement must register normally.
 func validHandoffSource(start WorkerStart) bool {
-	return start.InstanceID != "" && start.Runtime != "" && backend.ValidRuntime(start.Runtime)
+	return start.InstanceID != "" && start.Runtime != "" && backend.ValidProcessRuntime(start.Runtime)
 }
 func validHandoffID(id string) bool { return len(id) <= 128 && workerStateName.MatchString(id) }
 func validHandoffTarget(runtime string) bool {

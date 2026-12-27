@@ -9,7 +9,7 @@ description: Create Workers with ChatGPT subscription sign-in, create, check, di
 
 For a Qoder subscription (Qoder 订阅), use `qoder-subscription` with the account default model.
 Use `qoder-subscription-worker` for card recovery. Never copy the login URL into chat.
-You can open the Qoder card on a phone. If creation fails, report the error. Never retry with the gateway runtime `qoder`.
+You can open the Qoder card on a phone. If creation fails, report the error. Qoder only supports account subscriptions. Do not request gateway keys for this Harness.
 
 When asked for a QwenPaw or DeepSeek Harness Worker with a ChatGPT subscription
 (包括“GPT 订阅”), select `qwenpaw-chatgpt` or `deepseek-harness-chatgpt` respectively.

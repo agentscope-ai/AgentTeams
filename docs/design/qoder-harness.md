@@ -2,7 +2,7 @@
 
 The native adapter lives in [agentteams-group/agentteams-harness-qoder](https://github.com/agentteams-group/agentteams-harness-qoder). The candidate targets Leader and Worker roles through the Qoder Agent SDK. Manager support is not implemented.
 
-Core recognizes `runtime: qoder`, projects the standard member configuration, routes public Task notifications, and retains the existing execution and Matrix recovery contracts. For gateway mode, Docker, Kubernetes and Sandbox creation require an explicit `spec.image`; there is no fallback to another Harness's image or an unpublished default tag. Qoder reads projected model configuration at turn boundaries instead of using the QwenPaw console hot-apply endpoints.
+Use `runtime: qoder-subscription` for Docker Workers and Leaders. The CLI registers the process as `qoder`. That name only identifies the running Harness for Matrix state, checkpoints and recovery. The Controller rejects it as a deployment target, including with an explicit image. Existing gateway configurations require a deliberate switch to subscription mode and individual login.
 
 Build the adapter against this Core candidate and an `agt`/role-assets image from the same source. The independent repository supplies its Dockerfile, build entrypoint, native tests and opt-in real SDK probes. Pin the actual Core/Harness commits and built image digest before deploying. The local installer and default shared release matrix are not changed by this experimental registration.
 
@@ -16,11 +16,7 @@ The official CLI stores its profile in a private volume scoped to the Worker UID
 
 Shell execution is disabled in subscription mode even when tool approvals are automatic. Assign builds, test commands and other shell-dependent work to a teammate with that capability. File tools can access the workspace and prepared Task paths. A switch to a gateway runtime requires an available gateway model.
 
-## Gateway mode
-
-For `qoder` the model route is Qoder → Higress → the configured upstream model using the standard OpenAI Chat Completions protocol. It automatically maps the projected gateway URL, model and consumer key into the pinned CLI's native direct-provider settings. Model-policy callbacks return the direct model identifier for every purpose. No catalog provider selection, manual BYOK configuration, inline server-side custom-model payload or Qoder-service fallback is used. Ordinary Model Studio Qwen models and their credentials remain behind Higress.
-
-Qoder authentication and model-gateway authentication are separate. The pinned SDK still performs Qoder account and custom-endpoint permission checks. The tested account did not expose the selected direct model as enabled, and the latest real SDK probe failed before any request reached the localhost gateway fixture. The runtime rejects that unavailable model before submitting input. This registration does not establish successful Higress inference; see the adapter's acceptance record for exact probes and the remaining SDK/account compatibility gate.
+Qoder model calls use the official account directly. A configured MCP tool can still use the AgentTeams gateway. Its credential does not select a model or authorize Qoder inference. Other Harnesses keep their own model routes.
 
 Registration, native SDK tests and image smoke are not admission certification. Run the [Harness integration and acceptance guide](harness-integration-guide.md) against the same frozen candidate before claiming supported role combinations, full Task collaboration, restart recovery or bidirectional switching. Keep failed gateway probes and other incomplete evidence in the adapter's acceptance record.
 

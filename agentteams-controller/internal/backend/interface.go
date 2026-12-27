@@ -40,7 +40,7 @@ const (
 	RuntimeDeepSeekHarness   = "deepseek-harness"
 	RuntimeCodex             = "codex"
 	RuntimeOpenCode          = "opencode"
-	RuntimeQoder             = "qoder"
+	RuntimeQoder             = "qoder" // Internal process identity only. Worker specs use RuntimeQoderSubscription.
 	RuntimeQoderSubscription = "qoder-subscription"
 	RuntimeClaudeCode        = "claudecode"
 	RuntimeQwenChatGPT       = "qwenpaw-chatgpt"
@@ -71,7 +71,13 @@ func NormalizeAuthTokenExpirationSeconds(seconds int64) int64 {
 // ValidRuntime reports whether r is a recognized runtime value.
 // An empty string is valid — backends resolve it via ResolveRuntime.
 func ValidRuntime(r string) bool {
-	return r == "" || r == RuntimeOpenClaw || r == RuntimeCopaw || r == RuntimeHermes || r == RuntimeOpenHuman || r == RuntimeQwenPaw || r == RuntimeDeepSeekHarness || r == RuntimeCodex || r == RuntimeOpenCode || r == RuntimeQoder || r == RuntimeClaudeCode || IsSubscription(r)
+	return r == "" || r == RuntimeOpenClaw || r == RuntimeCopaw || r == RuntimeHermes || r == RuntimeOpenHuman || r == RuntimeQwenPaw || r == RuntimeDeepSeekHarness || r == RuntimeCodex || r == RuntimeOpenCode || r == RuntimeClaudeCode || IsSubscription(r)
+}
+
+// ValidProcessRuntime accepts the native identity reported by a subscription
+// process. Never use it for Worker specs or runtime switch targets.
+func ValidProcessRuntime(runtime string) bool {
+	return runtime == RuntimeQoder || ValidRuntime(runtime)
 }
 
 // SupportsAutonomousChecks reports whether the runtime implements model-driven patrols.

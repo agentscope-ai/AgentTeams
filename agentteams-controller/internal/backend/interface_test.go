@@ -62,7 +62,8 @@ func TestValidRuntime(t *testing.T) {
 		{RuntimeQwenPaw, true},
 		{RuntimeDeepSeekHarness, true},
 		{RuntimeCodex, true},
-		{RuntimeQoder, true},
+		{RuntimeQoder, false},
+		{RuntimeQoderSubscription, true},
 		{RuntimeClaudeCode, true},
 		{"unknown", false},
 	}

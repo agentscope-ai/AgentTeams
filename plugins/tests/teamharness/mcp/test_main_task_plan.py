@@ -655,3 +655,62 @@ def test_completion_rechecks_the_child_that_supplies_the_artifact(plan, monkeypa
         assert main.read_bytes() == before
         assert not main.with_name("result.md").exists()
         assert not commits and not sent
+def test_main_row_is_assigned_at_plan_commit_before_dispatch(plan, monkeypatch):
+    """Agent-layer deadlock regression: the main document must already be
+    active when the leader commits the plan, so a worker acknowledgement
+    is never rejected by the main-active precondition while the delegate
+    write-back chain is still advancing the status."""
+    args, _ = plan
+    captured = {}
+
+    def spy_notify(*a, **k):
+        if not captured:
+            meta = Path(args["workspaceDir"]) / "shared/tasks/main-a/meta.json"
+            captured["status"] = json.loads(meta.read_text())["status"]
+        return {"sent": True, "eventId": "$" + k["task_id"]}
+
+    monkeypatch.setattr(server, "_send_delegate_notification", spy_notify)
+    assert invoke(args)["ok"]
+    assert captured.get("status") == "assigned"
+
+
+def test_start_task_retry_activates_a_stuck_planned_main_document(plan):
+    """A legacy main document recorded before plan-commit activation may
+    sit in planned when the delegate write-back chain dropped its
+    advance. Re-submitting the unchanged plan activates it (self-heal),
+    recording the transition in history."""
+    args, _ = plan
+    assert invoke(args)["ok"]
+    path = Path(args["workspaceDir"]) / "shared/tasks/main-a/meta.json"
+    main = json.loads(path.read_text())
+    main["status"] = "planned"  # Simulate the dropped advance.
+    path.write_text(json.dumps(main))
+    result = invoke(args)
+    assert result["ok"], result
+    healed = json.loads(path.read_text())
+    assert healed["status"] == "assigned"
+    entry = healed["history"][-1]
+    assert (entry["from"], entry["to"], entry["action"]) == (
+        "planned", "assigned", "start_task",
+    )
+
+
+def test_start_task_retry_with_echoed_bannered_spec_is_accepted(plan):
+    """An LLM retry that echoes the already bannered spec back must not
+    double-stack the original request; the preserve gate then sees an
+    unchanged plan (the smoke-incident failure mode that rejected four
+    consecutive retries with an unhelpful error message)."""
+    args, _ = plan
+    assert invoke(args)["ok"]
+    root = Path(args["workspaceDir"]) / "shared/tasks"
+    main = json.loads((root / "main-a/meta.json").read_text())
+    bannered = next(
+        n["spec"] for n in main["tasks"] if n["task_id"] == "analysis-a"
+    )
+    assert bannered.startswith("# Original request")
+    args["payload"]["tasks"][0]["spec"] = bannered
+    result = invoke(args)
+    assert result["ok"], result
+    main = json.loads((root / "main-a/meta.json").read_text())
+    node = next(n for n in main["tasks"] if n["task_id"] == "analysis-a")
+    assert node["spec"].count("# Original request") == 1

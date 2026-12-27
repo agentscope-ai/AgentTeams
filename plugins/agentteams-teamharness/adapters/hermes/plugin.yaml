@@ -13,9 +13,9 @@ apiVersion: agentteams.agentteam/v1alpha1
 kind: mcp
 metadata:
   name: agentteams-teamharness
-  version: 0.1.0
+  version: 0.1.2-alpha.5
 name: agentteams-teamharness
-version: 0.1.0
+version: 0.1.2-alpha.5
 description: >-
   AgentTeams TeamHarness runtime plugin for Hermes. register(ctx) registers
   the bundle's skills; the MCP server itself is projected into

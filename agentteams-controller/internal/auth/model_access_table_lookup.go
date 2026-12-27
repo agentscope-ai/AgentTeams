@@ -42,9 +42,16 @@ import (
 // access table" dangling-reference semantics the CR path used.
 var ErrModelAccessTableNotFound = errors.New("model access table not found")
 
+// ModelAccessTableSummary is one service-owned table in list form.
+type ModelAccessTableSummary struct {
+	Name string
+	Spec *v1beta1.ModelAccessTableSpec
+}
+
 // ModelAccessTableLookup is the read face of the service-owned grant tables.
 type ModelAccessTableLookup interface {
 	GetModelAccessTableSpec(ctx context.Context, name string) (*v1beta1.ModelAccessTableSpec, error)
+	ListModelAccessTableSummaries(ctx context.Context) ([]ModelAccessTableSummary, error)
 }
 
 type serviceModelAccessTableLookup struct {
@@ -85,6 +92,10 @@ func NewUnavailableModelAccessTableLookup(reason string) ModelAccessTableLookup 
 }
 
 func (u *unavailableModelAccessTableLookup) GetModelAccessTableSpec(context.Context, string) (*v1beta1.ModelAccessTableSpec, error) {
+	return nil, errors.New(u.reason)
+}
+
+func (u *unavailableModelAccessTableLookup) ListModelAccessTableSummaries(context.Context) ([]ModelAccessTableSummary, error) {
 	return nil, errors.New(u.reason)
 }
 
@@ -148,4 +159,48 @@ func (s *serviceModelAccessTableLookup) GetModelAccessTableSpec(ctx context.Cont
 		}
 		return nil, fmt.Errorf("model access table service get %q: HTTP %d: %s", name, status, detail)
 	}
+}
+
+// ListModelAccessTableSummaries reads all tables from the service internal
+// list face. A non-200 is an error (never an empty list): the service is
+// authoritative under the read cutover.
+func (s *serviceModelAccessTableLookup) ListModelAccessTableSummaries(ctx context.Context) ([]ModelAccessTableSummary, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.baseURL+"/internal/v1/model-access-tables", nil)
+	if err != nil {
+		return nil, fmt.Errorf("build model access table list request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+s.token)
+	req.Header.Set("X-AT-Timestamp", s.now().UTC().Format(time.RFC3339))
+	req.Header.Set("X-AT-Request-Id", s.requestID())
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("model access table service list request: %w", err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, fmt.Errorf("read model access table list response: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("model access table service list: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var body struct {
+		Tables []struct {
+			Name      string                      `json:"name"`
+			Main      *v1beta1.ModelAccessSurface `json:"main"`
+			Spawn     *v1beta1.ModelAccessSurface `json:"spawn"`
+			CodingCli []v1beta1.ModelAccessCli    `json:"codingCli"`
+		} `json:"tables"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return nil, fmt.Errorf("decode model access table list response: %w", err)
+	}
+	out := make([]ModelAccessTableSummary, 0, len(body.Tables))
+	for _, t := range body.Tables {
+		out = append(out, ModelAccessTableSummary{
+			Name: t.Name,
+			Spec: &v1beta1.ModelAccessTableSpec{Main: t.Main, Spawn: t.Spawn, CodingCli: t.CodingCli},
+		})
+	}
+	return out, nil
 }

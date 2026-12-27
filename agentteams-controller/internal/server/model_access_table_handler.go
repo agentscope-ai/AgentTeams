@@ -28,6 +28,21 @@ import (
 // flag to false and return to the CRD projection.
 
 func (h *ResourceHandler) ListModelAccessTables(w http.ResponseWriter, r *http.Request) {
+	// Service-first read (R3-2 P5) when a MAT service reader is wired
+	// (ServiceURL + internal token); the CRD list stays the fallback.
+	if h.matReader != nil {
+		summaries, err := h.matReader.ListModelAccessTableSummaries(r.Context())
+		if err != nil {
+			writeK8sError(w, "list model access tables", err)
+			return
+		}
+		tables := make([]ModelAccessTableResponse, 0, len(summaries))
+		for _, s := range summaries {
+			tables = append(tables, ModelAccessTableResponse{Name: s.Name, Main: s.Spec.Main, Spawn: s.Spec.Spawn, CodingCli: s.Spec.CodingCli})
+		}
+		httputil.WriteJSON(w, http.StatusOK, ModelAccessTableListResponse{Tables: tables, Total: len(tables)})
+		return
+	}
 	var list v1beta1.ModelAccessTableList
 	if err := h.client.List(r.Context(), &list, client.InNamespace(h.namespace)); err != nil {
 		writeK8sError(w, "list model access tables", err)
@@ -49,6 +64,15 @@ func (h *ResourceHandler) GetModelAccessTable(w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	if h.matReader != nil {
+		spec, err := h.matReader.GetModelAccessTableSpec(r.Context(), name)
+		if err != nil {
+			writeK8sError(w, "get model access table", err)
+			return
+		}
+		httputil.WriteJSON(w, http.StatusOK, ModelAccessTableResponse{Name: name, Main: spec.Main, Spawn: spec.Spawn, CodingCli: spec.CodingCli})
+		return
+	}
 	var table v1beta1.ModelAccessTable
 	if err := h.client.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &table); err != nil {
 		writeK8sError(w, "get model access table", err)

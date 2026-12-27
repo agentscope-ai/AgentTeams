@@ -812,6 +812,8 @@ func run(args []string) int {
 	// public CRUD routes own, behind the shared internal bearer + replay
 	// window. Exact pattern, so it beats the /internal/v1/ subtree mount.
 	matInternal := &resources.ModelAccessTableInternalHandler{Store: store}
+	api.Mount("GET /internal/v1/model-access-tables",
+		httpapi.InternalAuth(cfg.InternalToken, config.ReplayWindow, nil, matInternal.ListHTTP()))
 	api.Mount("GET /internal/v1/model-access-tables/{name}",
 		httpapi.InternalAuth(cfg.InternalToken, config.ReplayWindow, nil, matInternal.GetHTTP()))
 	// R3 native ExternalAgent: the controller persists EA documents here when

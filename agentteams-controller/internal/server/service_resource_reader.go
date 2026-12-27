@@ -203,6 +203,16 @@ func (r *serviceFirstReader) Get(ctx context.Context, key client.ObjectKey, obj 
 
 func (r *serviceFirstReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
 	if r.svc != nil && r.svc.Configured() {
+		// The service internal list face has no label-selector parameter:
+		// a selected List must not return the unfiltered set. Delegate
+		// selector-bearing Lists to the fallback CR reader.
+		lo := &client.ListOptions{}
+		for _, opt := range opts {
+			opt.ApplyToList(lo)
+		}
+		if !lo.LabelSelector.Empty() {
+			goto fallback
+		}
 		switch o := list.(type) {
 		case *v1beta1.WorkerList:
 			return r.svc.ListWorkers(ctx, o)
@@ -214,6 +224,7 @@ func (r *serviceFirstReader) List(ctx context.Context, list client.ObjectList, o
 			return r.svc.ListManagers(ctx, o)
 		}
 	}
+fallback:
 	if r.fallback == nil {
 		return fmt.Errorf("serviceFirstReader: no fallback reader")
 	}

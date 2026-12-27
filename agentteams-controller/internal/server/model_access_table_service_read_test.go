@@ -25,6 +25,17 @@ type fakeMATLookup struct {
 	calls  []string
 }
 
+func (f *fakeMATLookup) ListModelAccessTableSummaries(_ context.Context) ([]authpkg.ModelAccessTableSummary, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	out := make([]authpkg.ModelAccessTableSummary, 0, len(f.tables))
+	for name, spec := range f.tables {
+		out = append(out, authpkg.ModelAccessTableSummary{Name: name, Spec: spec})
+	}
+	return out, nil
+}
+
 func (f *fakeMATLookup) GetModelAccessTableSpec(_ context.Context, name string) (*v1beta1.ModelAccessTableSpec, error) {
 	f.calls = append(f.calls, name)
 	if f.err != nil {

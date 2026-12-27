@@ -760,6 +760,7 @@ func (a *App) initServiceLayer(_ context.Context) error {
 			gatewayID = cfg.GWGatewayID
 		}
 		resolver := accessresolver.New(a.mgr.GetClient(), a.namespace, cfg.OSSBucket, gatewayID, authpkg.ResourcePrefix(cfg.ResourcePrefix))
+		resolver.WithServiceReader(resourcereader.New(a.cfg.ServiceURL, a.cfg.InternalToken))
 		a.stsService = credentials.NewSTSService(cfg.STSConfig(), resolver, a.credProvider)
 	}
 

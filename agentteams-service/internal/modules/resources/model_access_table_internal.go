@@ -21,9 +21,28 @@ import (
 )
 
 // ModelAccessTableInternalHandler serves GET
-// /internal/v1/model-access-tables/{name}.
+// /internal/v1/model-access-tables and /internal/v1/model-access-tables/{name}.
 type ModelAccessTableInternalHandler struct {
 	Store ModelAccessTableStore
+}
+
+// ListHTTP serves the internal list read (R3-2 P5): the controller's
+// ListModelAccessTables handler reads the same rows through the internal
+// face instead of the CRD projection when a service reader is configured.
+// Same body shape as the public list.
+func (h *ModelAccessTableInternalHandler) ListHTTP() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		records, err := h.Store.ListModelAccessTables(r.Context())
+		if err != nil {
+			httputil.WriteError(w, http.StatusInternalServerError, httputil.CodeInternal, "list model access tables: internal error")
+			return
+		}
+		out := make([]ModelAccessTableResponse, 0, len(records))
+		for _, rec := range records {
+			out = append(out, rec.Response())
+		}
+		httputil.WriteJSON(w, http.StatusOK, ModelAccessTableListResponse{Tables: out, Total: len(out)})
+	}
 }
 
 // GetHTTP serves the internal read. The route is mounted behind

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -18,7 +19,19 @@ type fakeMATStore struct {
 }
 
 func (f *fakeMATStore) ListModelAccessTables(context.Context) ([]*ModelAccessTableRecord, error) {
-	return nil, f.err
+	if f.err != nil {
+		return nil, f.err
+	}
+	names := make([]string, 0, len(f.records))
+	for name := range f.records {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := make([]*ModelAccessTableRecord, 0, len(names))
+	for _, name := range names {
+		out = append(out, f.records[name])
+	}
+	return out, nil
 }
 
 func (f *fakeMATStore) GetModelAccessTable(_ context.Context, name string) (*ModelAccessTableRecord, error) {
@@ -104,4 +117,32 @@ func TestModelAccessTableInternalReadErrors(t *testing.T) {
 			t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
 		}
 	})
+}
+
+func TestModelAccessTableInternalList(t *testing.T) {
+	store := &fakeMATStore{records: map[string]*ModelAccessTableRecord{
+		"shared": newMATInternalTestRecord(t, "shared", `{"main":{"entries":[{"provider":"openai","model":"gpt-x"}]}}`),
+		"other":  newMATInternalTestRecord(t, "other", `{"spawn":{"entries":[]}}`),
+	}}
+	h := &ModelAccessTableInternalHandler{Store: store}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /internal/v1/model-access-tables", h.ListHTTP())
+	req := httptest.NewRequest(http.MethodGet, "/internal/v1/model-access-tables", nil)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var got struct {
+		Tables []struct {
+			Name string `json:"name"`
+		} `json:"tables"`
+		Total int `json:"total"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if got.Total != 2 || len(got.Tables) != 2 || got.Tables[0].Name != "other" || got.Tables[1].Name != "shared" {
+		t.Fatalf("list response = %s", rec.Body.String())
+	}
 }

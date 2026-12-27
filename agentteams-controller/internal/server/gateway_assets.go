@@ -275,8 +275,11 @@ func (h *gatewayAssets) models(ctx context.Context, req gatewayAssetRequest) (an
 		if err != nil || info == nil {
 			return nil, assetError(409, "model provider has no usable gateway route")
 		}
+		// Existence check only (R3-2 P5): service-first read. The
+		// RetryOnConflict loop below re-reads through the CR reader
+		// because the Update needs a fresh ResourceVersion.
 		var worker v1beta1.Worker
-		if err = h.resources.reader().Get(ctx, client.ObjectKey{Name: req.Worker, Namespace: h.resources.namespace}, &worker); err != nil {
+		if err = h.resources.getWorkerCR(ctx, req.Worker, &worker); err != nil {
 			return nil, assetError(404, "worker not found")
 		}
 		if validator, ok := h.gateway.(gateway.ModelBindingValidator); ok {

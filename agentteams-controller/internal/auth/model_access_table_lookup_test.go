@@ -136,3 +136,21 @@ func TestServiceModelAccessTableLookupNameEscaped(t *testing.T) {
 		t.Fatalf("path = %q", got)
 	}
 }
+
+func TestServiceModelAccessTableLookupList(t *testing.T) {
+	f := &fakeMATService{body: `{"tables":[{"name":"a","main":{"entries":[]}},{"name":"b","codingCli":[]}],"total":2}`}
+	srv := httptest.NewServer(f.handler())
+	defer srv.Close()
+
+	lookup := NewServiceModelAccessTableLookup(srv.URL, "internal-token")
+	got, err := lookup.ListModelAccessTableSummaries(context.Background())
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(got) != 2 || got[0].Name != "a" || got[1].Name != "b" {
+		t.Fatalf("summaries = %+v", got)
+	}
+	if len(f.paths) != 1 || f.paths[0] != "/internal/v1/model-access-tables" {
+		t.Fatalf("paths = %v", f.paths)
+	}
+}

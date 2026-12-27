@@ -93,6 +93,12 @@ type ResourceHandler struct {
 	// legacy ModelAccessTable CRD read (rollback path).
 	modelAccessTables authpkg.ModelAccessTableLookup
 
+	// matReader is the R3-2 P5 service-first read face for the
+	// List/GetModelAccessTable handlers. Non-nil when ServiceURL +
+	// internal token are set (independent of the cutover flag); nil keeps
+	// the CRD read. Writes (Create/Update/Delete) stay on the CRD.
+	matReader authpkg.ModelAccessTableLookup
+
 	// serviceResourceReader reads res.* documents from the service
 	// internal face (R3-2 P5). Non-nil while AGENTTEAMS_SERVICE_URL +
 	// AGENTTEAMS_INTERNAL_TOKEN are set; nil keeps the CR read fallback.
@@ -132,7 +138,10 @@ func (h *ResourceHandler) WithAPIReader(reader client.Reader) *ResourceHandler {
 
 // referenceReader is the read path for references validated while writing:
 // the API server (authoritative for a create the same request chain just
-// completed) rather than the lagging informer cache.
+// completed) rather than the lagging informer cache. It deliberately does
+// not go through the service internal read face (R3-2 P5): write-precondition
+// reads need API-server freshness plus the controller-label scope guard in
+// referenceOutOfScope, and the service Worker projection omits labels.
 func (h *ResourceHandler) referenceReader() client.Reader {
 	if h.apiReader != nil {
 		return h.apiReader
@@ -3096,6 +3105,24 @@ func (h *ResourceHandler) checkL2CreateQuota(ctx context.Context, caller *authpk
 	selector := client.MatchingLabels{labelCreatedBy: caller.Username}
 	switch kind {
 	case "team":
+		// Team documents carry labels, so the label filter can be applied
+		// in memory over the service-first list (R3-2 P5).
+		if h.serviceResourceReader != nil && h.serviceResourceReader.Configured() {
+			var list v1beta1.TeamList
+			if err := h.listTeamsCR(ctx, &list); err != nil {
+				return fmt.Errorf("count teams created by %s: %w", caller.Username, err)
+			}
+			count := 0
+			for i := range list.Items {
+				if list.Items[i].Labels[labelCreatedBy] == caller.Username {
+					count++
+				}
+			}
+			if count >= max {
+				return fmt.Errorf("team creation quota exceeded (%d/%d)", count, max)
+			}
+			return nil
+		}
 		var list v1beta1.TeamList
 		if err := h.client.List(ctx, &list, client.InNamespace(h.namespace), selector); err != nil {
 			return fmt.Errorf("count teams created by %s: %w", caller.Username, err)
@@ -3104,6 +3131,8 @@ func (h *ResourceHandler) checkL2CreateQuota(ctx context.Context, caller *authpk
 			return fmt.Errorf("team creation quota exceeded (%d/%d)", len(list.Items), max)
 		}
 	case "worker":
+		// Worker documents from the service omit labels, so the
+		// created-by selector can only be applied by the CR client.
 		var list v1beta1.WorkerList
 		if err := h.client.List(ctx, &list, client.InNamespace(h.namespace), selector); err != nil {
 			return fmt.Errorf("count workers created by %s: %w", caller.Username, err)

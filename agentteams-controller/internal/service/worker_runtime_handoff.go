@@ -143,7 +143,7 @@ type WorkerHandoffMatrix struct {
 }
 
 func (m WorkerHandoffMatrix) Validate(ctx context.Context, w *v1beta1.Worker, target string) error {
-	if target != backend.RuntimeAntigravity && target != backend.RuntimeCodex && target != backend.RuntimeDeepSeekHarness && target != backend.RuntimeOpenCode && target != backend.RuntimeClaudeCode {
+	if !backend.IsSubscription(target) && target != backend.RuntimeCodex && target != backend.RuntimeDeepSeekHarness && target != backend.RuntimeOpenCode && target != backend.RuntimeClaudeCode {
 		return nil
 	}
 	value := w.Spec.Env["AGENTTEAMS_MATRIX_E2EE"]
@@ -351,8 +351,11 @@ func (s WorkerRuntimeStore) save(ctx context.Context, state *WorkerRuntimeState,
 
 // SetWorkerRuntime drops gateway selections on both direct and reconciled native switches.
 func SetWorkerRuntime(w *v1beta1.Worker, runtime string) {
+	if w.Spec.Runtime != runtime {
+		w.Spec.NativeModel, w.Spec.NativeEffort = "", ""
+	}
 	w.Spec.Runtime = runtime
-	if runtime == backend.RuntimeAntigravity {
+	if backend.IsSubscription(runtime) {
 		w.Spec.Model, w.Spec.ModelProvider, w.Spec.SubagentModel = "", "", ""
 	} else {
 		w.Spec.NativeModel, w.Spec.NativeEffort = "", ""
@@ -362,7 +365,7 @@ func SetWorkerRuntime(w *v1beta1.Worker, runtime string) {
 // Apply changes both the runtime and its account settings in one optimistic patch.
 func (selection HandoffSelection) Apply(w *v1beta1.Worker, target string) {
 	SetWorkerRuntime(w, target)
-	if target == backend.RuntimeAntigravity {
+	if backend.IsSubscription(target) {
 		w.Spec.NativeModel, w.Spec.NativeEffort = selection.NativeModel, selection.NativeEffort
 	}
 }

@@ -98,7 +98,7 @@ def project(record, harness, worker, compatibility=None):
     if record.get("apiVersion") != "agentteams.io/v1beta1" or record.get("kind") != "MemberRuntimeConfig":
         raise ValueError("Unsupported Worker runtime configuration format")
     member = record.get("member", {})
-    if harness not in {"codex", "hermes", "qwenpaw", "deepseek-harness", "openclaw", "openhuman", "opencode", "qoder", "claudecode", "antigravity"}:
+    if harness not in {"codex", "hermes", "qwenpaw", "deepseek-harness", "openclaw", "openhuman", "opencode", "qoder", "claudecode", "antigravity", "codex-chatgpt"}:
         raise ValueError("Unsupported Worker Harness")
     if member.get("runtime") != harness or member.get("runtimeName") != worker:
         raise ValueError("Worker runtime configuration identity does not match this process")
@@ -120,7 +120,7 @@ def project(record, harness, worker, compatibility=None):
     matrix.pop("deviceId", None)
     matrix.update(userId=member["matrixUserId"], homeRoomId=member.get("personalRoomId", ""),
                   accessToken=credential("matrixTokenEnv", "AGENTTEAMS_WORKER_MATRIX_TOKEN", record.get("matrix", {}).get("accessToken")))
-    if harness == "antigravity":
+    if harness in {"antigravity", "codex-chatgpt"}:
         return {"channels": {"matrix": matrix}}
     output = copy.deepcopy(compatibility or {})
     output.setdefault("channels", {})["matrix"] = matrix

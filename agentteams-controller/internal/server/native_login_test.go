@@ -11,15 +11,20 @@ import (
 )
 
 func TestNativeLoginRecipientAndResourceFence(t *testing.T) {
+	t.Run("ChatGPT", func(t *testing.T) { checkLoginFence(t, "codex-chatgpt", "chatgpt") })
+	t.Run("Google", func(t *testing.T) { checkLoginFence(t, "antigravity", "antigravity") })
+}
+
+func checkLoginFence(t *testing.T, runtime, prefix string) {
 	h := &v1.Human{}
 	h.Name, h.Namespace, h.Status.MatrixUserID, h.Spec.PermissionLevel = "alice", "default", siAdmin.MatrixUserID, 1
 	m := &v1.Manager{}
-	m.Name, m.Namespace, m.UID, m.Spec.Runtime = "default", "default", "first", "antigravity"
+	m.Name, m.Namespace, m.UID, m.Spec.Runtime = "default", "default", "first", runtime
 	w := &v1.Worker{}
-	w.Name, w.Namespace, w.UID, w.Spec.Runtime = "member", "default", "second", "antigravity"
+	w.Name, w.Namespace, w.UID, w.Spec.Runtime = "default", "default", "second", runtime
 	reader := fake.NewClientBuilder().WithScheme(newServerTestScheme(t)).WithObjects(h, m, w).Build()
 	s := newSecureInputs(&gatewayAssets{resources: &ResourceHandler{}}, reader, "default")
-	for provider, name := range map[string]string{"antigravity-manager": "default", "antigravity-worker": "member"} {
+	for provider, name := range map[string]string{prefix + "-manager": "default", prefix + "-worker": "default"} {
 		spec := map[string]string{"provider": provider, "name": name, "recipient": siAdmin.MatrixUserID}
 		for _, caller := range []auth.CallerIdentity{siAdmin, siManager} {
 			res := siCall(s, caller, "POST", "", "", spec)
@@ -41,7 +46,7 @@ func TestNativeLoginRecipientAndResourceFence(t *testing.T) {
 		}
 	}
 	ctx := context.Background()
-	spec := secureInputSpec{Name: w.Name, Provider: "antigravity-worker"}
+	spec := secureInputSpec{Name: w.Name, Provider: prefix + "-worker"}
 	for _, invalid := range []string{"", "codex-worker", "antigravity", "antigravity-manager-extra"} {
 		if _, _, err := s.nativeTarget(ctx, secureInputSpec{Name: w.Name, Provider: invalid}); err == nil {
 			t.Fatal("unregistered provider accepted", invalid)
@@ -52,7 +57,7 @@ func TestNativeLoginRecipientAndResourceFence(t *testing.T) {
 	if _, _, err := s.nativeTarget(ctx, spec); err == nil {
 		t.Fatal("incompatible runtime accepted")
 	}
-	w.Spec.Runtime = "antigravity"
+	w.Spec.Runtime = runtime
 	s.reader = reader
 	before, _, err := s.nativeTarget(ctx, spec)
 	if err != nil {

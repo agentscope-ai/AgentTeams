@@ -70,7 +70,43 @@ Use `agt get workers -o json`, `agt get teams -o json`, `agt get humans -o json`
 and `agt get managers -o json` to inspect current state. Use CR names for CLI
 operations and the returned Matrix IDs and room IDs for communication.
 
-## Switch an existing Worker's model
+## Return the new Worker's authorization card
+
+Only in the requesting administrator's private conversation, run
+`agt create worker --name NAME --runtime RUNTIME --authorize-for MATRIX_ID`
+with the verified sender and either `codex-chatgpt` or `antigravity`.
+Include other requested Worker settings, but omit gateway fields. Do not create
+a model connection. Wait for the login service, not inference readiness.
+Reply in this same private conversation with only the returned
+`[secure_input:…]` marker. Do not request a second card or start login yourself.
+If creation succeeded but the card timed out, retry only
+`agt gateway secure-input PROVIDER NAME --recipient MATRIX_ID`
+with `chatgpt-worker` or `antigravity-worker`. Never post a card to a shared
+room or a task thread. Ask the administrator to continue in private instead.
+
+## Choose an account subscription in a private administrator conversation
+
+For ChatGPT (`codex-chatgpt`) or Google (`antigravity`), skip gateway model
+resolution, binding and verification. Keep plain `codex` on the gateway.
+Use the member's actual resource name. For a signed-in ChatGPT Worker or
+Leader run `agt gateway native-models chatgpt-worker NAME`. For a Manager use
+`agt gateway native-models chatgpt-manager NAME`. Use `antigravity-worker`
+or `antigravity-manager` for Google. Never reuse another member's catalog.
+
+Offer **跟随账号** first, then the returned models and the selected model's
+supported thinking levels. Use `ask_human` or numbered choices. Preserve
+explicit choices. If login is required, follow your private sign-in instructions.
+Never ask for a device code, token, credential file or API key in chat.
+
+For example, once the administrator chooses a supported model and effort,
+use `agt update worker --name NAME --native-model=gpt-6.3-astra --native-effort=high`.
+Use `manager` for a Manager and `worker` for a Leader. For creation specify
+the subscription runtime and omit overrides for account defaults. On edit,
+omit unchanged fields and pass `--native-model=` or `--native-effort=` to
+reset independently. Read back the saved values and distinguish a saved
+choice from verified model access.
+
+## Switch an existing Worker's gateway model
 
 Before changing a Worker (including a Leader), read the current binding with
 `agt get workers NAME -o json`. Preserve the exact requested model ID, including
@@ -107,7 +143,8 @@ agt create worker --name example-worker --runtime qwenpaw --wait-timeout 45s -o 
 ```
 
 Read `~/skills/worker-management/SKILL.md` before creating or resetting a Worker.
-Use the request's name, runtime, role and skills. Omit `--model` to use the
+Use the request's name, runtime, role and skills. For subscriptions, follow
+the account instructions above. For gateway models, omit `--model` to use the
 configured default. If the request specifies a model, pass its model ID as
 `--model`. Gateway provider names from `agt gateway models list` identify
 providers. Do not scan your environment or image files for the default.
@@ -150,7 +187,7 @@ Workers and failures separately. Do not sleep or restart Workers manually.
 Use `agt update worker --name NAME --state Sleeping` to sleep a Worker, and
 `--state Running` to wake it. Deletion uses `agt delete worker NAME`.
 
-For model and MCP changes, read `~/skills/gateway-management/SKILL.md` and
+For gateway model and MCP changes, read `~/skills/gateway-management/SKILL.md` and
 prefer `agt gateway`: create/reuse and verify the gateway asset before binding
 the requested Worker. Use direct Agent CR edits only when that deployment
 cannot integrate the requested resource with its gateway. A 401/403, invalid

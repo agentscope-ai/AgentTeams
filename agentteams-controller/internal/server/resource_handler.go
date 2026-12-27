@@ -192,9 +192,9 @@ func (h *ResourceHandler) CreateWorker(w http.ResponseWriter, r *http.Request) {
 	if !validateNativeSelection(w, runtime, req.NativeModel, req.NativeEffort) {
 		return
 	}
-	if runtime == backend.RuntimeAntigravity {
+	if backend.IsSubscription(runtime) {
 		if req.Model != "" || req.ModelProvider != "" || req.SubagentModel != "" {
-			httputil.WriteError(w, http.StatusBadRequest, "antigravity uses native account authorization; omit gateway model settings")
+			httputil.WriteError(w, http.StatusBadRequest, "subscription uses native account authorization; omit gateway model settings")
 			return
 		}
 	} else if strings.TrimSpace(req.Model) == "" {
@@ -647,12 +647,16 @@ func (h *ResourceHandler) UpdateWorker(w http.ResponseWriter, r *http.Request) {
 		oldProvider := worker.Spec.ModelProvider
 
 		targetRuntime := backend.ResolveRuntime(req.Runtime, backend.ResolveRuntime(worker.Spec.Runtime, h.defaultWorkerRuntime))
-		if !patchNativeSelection(w, targetRuntime, &worker.Spec.NativeModel, &worker.Spec.NativeEffort, req.NativeModel, req.NativeEffort) {
+		nativeModel, nativeEffort := worker.Spec.NativeModel, worker.Spec.NativeEffort
+		if targetRuntime != backend.ResolveRuntime(worker.Spec.Runtime, h.defaultWorkerRuntime) {
+			nativeModel, nativeEffort = "", ""
+		}
+		if !patchNativeSelection(w, targetRuntime, &nativeModel, &nativeEffort, req.NativeModel, req.NativeEffort) {
 			return
 		}
-		if targetRuntime == backend.RuntimeAntigravity {
+		if backend.IsSubscription(targetRuntime) {
 			if req.Model != "" || (req.ModelProvider != nil && *req.ModelProvider != "") || (req.SubagentModel != nil && *req.SubagentModel != "") {
-				httputil.WriteError(w, http.StatusBadRequest, "antigravity uses native account authorization; omit gateway model settings")
+				httputil.WriteError(w, http.StatusBadRequest, "subscription uses native account authorization; omit gateway model settings")
 				return
 			}
 			if req.Runtime == "" {
@@ -745,6 +749,7 @@ func (h *ResourceHandler) UpdateWorker(w http.ResponseWriter, r *http.Request) {
 			}
 			service.SetWorkerRuntime(&worker, req.Runtime)
 		}
+		worker.Spec.NativeModel, worker.Spec.NativeEffort = nativeModel, nativeEffort
 		if req.Image != "" {
 			worker.Spec.Image = req.Image
 		}
@@ -1859,10 +1864,10 @@ func (h *ResourceHandler) CreateManager(w http.ResponseWriter, r *http.Request) 
 	if !validateNativeSelection(w, runtime, req.NativeModel, req.NativeEffort) {
 		return
 	}
-	if runtime == backend.RuntimeAntigravity {
-		req.Runtime = backend.RuntimeAntigravity
+	if backend.IsSubscription(runtime) {
+		req.Runtime = runtime
 		if req.Model != "" || req.ModelProvider != "" {
-			httputil.WriteError(w, http.StatusBadRequest, "antigravity uses native account authorization")
+			httputil.WriteError(w, http.StatusBadRequest, "subscription uses native account authorization")
 			return
 		}
 	} else if req.Model == "" {
@@ -1991,12 +1996,15 @@ func (h *ResourceHandler) UpdateManager(w http.ResponseWriter, r *http.Request) 
 
 		oldModel, oldProvider := mgr.Spec.Model, mgr.Spec.ModelProvider
 		targetRuntime := backend.ResolveRuntime(req.Runtime, backend.ResolveRuntime(mgr.Spec.Runtime, h.defaultManagerRuntime))
+		if targetRuntime != backend.ResolveRuntime(mgr.Spec.Runtime, h.defaultManagerRuntime) {
+			mgr.Spec.NativeModel, mgr.Spec.NativeEffort = "", ""
+		}
 		if !patchNativeSelection(w, targetRuntime, &mgr.Spec.NativeModel, &mgr.Spec.NativeEffort, req.NativeModel, req.NativeEffort) {
 			return
 		}
-		if targetRuntime == backend.RuntimeAntigravity {
+		if backend.IsSubscription(targetRuntime) {
 			if req.Model != "" || (req.ModelProvider != nil && *req.ModelProvider != "") {
-				httputil.WriteError(w, http.StatusBadRequest, "antigravity uses native account authorization")
+				httputil.WriteError(w, http.StatusBadRequest, "subscription uses native account authorization")
 				return
 			}
 			mgr.Spec.Model, mgr.Spec.ModelProvider = "", ""

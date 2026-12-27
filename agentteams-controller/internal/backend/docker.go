@@ -128,7 +128,7 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 			return nil, fmt.Errorf("reserved native volume")
 		}
 	}
-	if req.Runtime == RuntimeAntigravity {
+	if IsSubscription(req.Runtime) {
 		if err := d.prepareNativeAccount(ctx, &req); err != nil {
 			return nil, err
 		}
@@ -385,10 +385,18 @@ func (d *DockerBackend) containerAuthOwner(ctx context.Context, container string
 		return 0, 0, fmt.Errorf("inspect container user: HTTP %d", response.StatusCode)
 	}
 	var inspect struct {
-		Config struct{ User string }
+		Config struct {
+			User   string
+			Labels map[string]string
+		}
 	}
 	if err := json.NewDecoder(response.Body).Decode(&inspect); err != nil {
 		return 0, 0, err
+	}
+	// The subscription supervisor runs as root, but the bridge and agt run
+	// as the member. Project both initial and rotated SA tokens for that UID.
+	if inspect.Config.Labels[v1beta1.LabelRuntime] == RuntimeChatGPT {
+		return 10302, 10302, nil
 	}
 	if inspect.Config.User == "" {
 		return 0, 0, nil
@@ -1258,7 +1266,7 @@ func (d *DockerBackend) buildCreatePayload(req CreateRequest, consolePort string
 		ExtraHosts:  req.ExtraHosts,
 	}
 	runtime := ResolveRuntime(req.Runtime, req.RuntimeFallback)
-	if runtime == RuntimeCodex {
+	if runtime == RuntimeCodex || runtime == RuntimeChatGPT {
 		// Codex's native bubblewrap sandbox needs unprivileged user namespaces;
 		// Docker's default seccomp blocks them before any command can run.
 		hc.SecurityOpt = []string{"seccomp=unconfined"}

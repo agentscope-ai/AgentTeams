@@ -822,7 +822,7 @@ func (h *CoordinationHandler) projectContent(ctx context.Context, kind, name, ro
 	return h.sendMatrixContent(ctx, kind, name, room, txn, content, true)
 }
 func supportsInternalTaskWake(runtime string) bool {
-	return runtime == "codex" || runtime == "qwenpaw" || runtime == "claudecode" || runtime == "deepseek-harness" || runtime == "hermes" || runtime == "openhuman" || runtime == "antigravity"
+	return runtime == "codex" || runtime == "qwenpaw" || runtime == "claudecode" || runtime == "deepseek-harness" || runtime == "hermes" || runtime == "openhuman" || runtime == "antigravity" || runtime == "codex-chatgpt"
 }
 
 func (d coordinationDelivery) notificationEventType(e coordinationEvent) string {

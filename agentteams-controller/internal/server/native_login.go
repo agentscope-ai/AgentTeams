@@ -21,6 +21,10 @@ var subscriptions = []subscriptionAdapter{{
 	runtime: backend.RuntimeAntigravity, manager: "antigravity-manager", worker: "antigravity-worker",
 	display: secureInputDisplay{Title: "Google Antigravity", Description: "使用个人 Google 账号登录。请将 Google 返回的一次性授权码填在下方。", Label: "授权码", SubmitLabel: "完成授权"},
 	login:   (*backend.DockerBackend).NativeLogin,
+}, {
+	runtime: backend.RuntimeChatGPT, manager: "chatgpt-manager", worker: "chatgpt-worker",
+	display: secureInputDisplay{Title: "ChatGPT", Description: "使用 ChatGPT 账号登录 Codex。请先在 ChatGPT 安全设置或工作区中启用设备码登录。"},
+	login:   (*backend.DockerBackend).ChatGPTLogin,
 }}
 
 func subscriptionFor(provider string) *subscriptionAdapter {

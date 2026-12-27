@@ -379,19 +379,27 @@ func TestManagerRuntimeConfigRetainsCommonObservability(t *testing.T) {
 }
 
 func TestAntigravityMemberSelectionProjection(t *testing.T) {
+	checkSubscriptionProjection(t, "antigravity", "gemini-helium")
+}
+
+func TestChatGPTMemberSelectionProjection(t *testing.T) {
+	checkSubscriptionProjection(t, "codex-chatgpt", "gpt-5.4")
+}
+
+func checkSubscriptionProjection(t *testing.T, runtime, selected string) {
 	store := ossfake.NewMemory()
 	d := NewDeployer(DeployerConfig{OSS: store, AgentConfig: agentconfig.NewGenerator(agentconfig.Config{MatrixDomain: "matrix.local"})})
 	for _, role := range []string{"manager", "team_leader", "worker"} {
-		for _, model := range []string{"gemini-helium", ""} {
+		for _, model := range []string{"", selected, ""} {
 			level := ""
 			if model != "" {
 				level = "low"
 			}
 			var err error
 			if role == "manager" {
-				err = d.DeployManagerConfig(t.Context(), ManagerDeployRequest{Name: "default", Spec: v1beta1.ManagerSpec{Runtime: "antigravity", NativeModel: model, NativeEffort: level}})
+				err = d.DeployManagerConfig(t.Context(), ManagerDeployRequest{Name: "default", Spec: v1beta1.ManagerSpec{Runtime: runtime, NativeModel: model, NativeEffort: level}})
 			} else {
-				err = d.DeployMemberRuntimeConfig(t.Context(), MemberRuntimeConfigDeployRequest{Name: role, Role: role, Runtime: "antigravity", Spec: v1beta1.WorkerSpec{Runtime: "antigravity", NativeModel: model, NativeEffort: level}})
+				err = d.DeployMemberRuntimeConfig(t.Context(), MemberRuntimeConfigDeployRequest{Name: role, Role: role, Runtime: runtime, Spec: v1beta1.WorkerSpec{Runtime: runtime, NativeModel: model, NativeEffort: level}})
 			}
 			if err != nil {
 				t.Fatal(err)

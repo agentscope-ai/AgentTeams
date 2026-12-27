@@ -246,6 +246,23 @@ func TestRuntimeHandoffPlaintextOnlyTargetChecksJoinedRoomsAsWorker(t *testing.T
 	}
 }
 
+func TestChatGPTHandoffSelection(t *testing.T) {
+	w := &v1beta1.Worker{}
+	w.Spec.Runtime, w.Spec.NativeModel, w.Spec.NativeEffort = "antigravity", "gemini-helium", "low"
+	want := HandoffSelection{NativeModel: "gpt-6.3-astra", NativeEffort: "persistent"}
+	want.Apply(w, "codex-chatgpt")
+	if w.Spec.NativeModel != want.NativeModel || w.Spec.NativeEffort != want.NativeEffort {
+		t.Fatal("ChatGPT preferences lost")
+	}
+	for _, target := range []string{"antigravity", "codex"} {
+		want.Apply(w, "codex-chatgpt")
+		HandoffSelection{}.Apply(w, target)
+		if w.Spec.NativeModel != "" || w.Spec.NativeEffort != "" {
+			t.Fatalf("ChatGPT preferences leaked into %s", target)
+		}
+	}
+}
+
 func TestHandoffSelectionIsDurableAndScopedToRequest(t *testing.T) {
 	store := WorkerRuntimeStore{Storage: ossfake.NewMemory()}
 	source := WorkerStart{InstanceID: "docker/source", ProcessID: "boot", Runtime: "qwenpaw"}

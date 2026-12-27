@@ -409,6 +409,8 @@ func TestAccountHandoffPreservesTargetPreferences(t *testing.T) {
 	const body = `{"request_id":"switch","target_runtime":"antigravity","nativeModel":"gemini-helium","nativeEffort":"low"}`
 	post(strings.Replace(body, "antigravity", "codex", 1), 400)
 	post(strings.Replace(body, "low", "unknown", 1), 400)
+	post(strings.Replace(body, "antigravity", "codex-chatgpt", 1), 400)
+	post(strings.Replace(body, "gemini-helium", "gpt-6.3-astra", 1), 400)
 	post(body, 200)
 	post(body, 200)
 	post(strings.Replace(body, "low", "high", 1), 409)

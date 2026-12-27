@@ -13,6 +13,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -62,11 +63,16 @@ const maxHumanPresignTTL = 60 * time.Minute
 // admin-only operation (trash purge) receive 403. That split can only be
 // made in the handler, after the Human CR is resolved.
 type humanFilesHandler struct {
-	client       client.Client
-	namespace    string
-	oss          oss.StorageClient
-	auditClient  *audit.Client
-	maxFileBytes int64
+	client      client.Client
+	namespace   string
+	oss         oss.StorageClient
+	auditClient *audit.Client
+	// When humanWriteCutover is set, quota metadata writes go through the
+	// service authority instead of editing the Human CR directly. Usage and
+	// the quota ledger remain controller-owned (object storage).
+	serviceURL        string
+	humanWriteCutover bool
+	maxFileBytes      int64
 	// presignMaxBytes caps direct (presigned) uploads; the gate is checked
 	// at commit against the bytes that actually landed.
 	presignMaxBytes int64
@@ -2241,43 +2247,89 @@ func (h *humanFilesHandler) putQuota(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, http.StatusBadRequest, "quotaBytes must not be negative")
 		return
 	}
-	for attempt := 0; attempt < k8sUpdateMaxRetries; attempt++ {
-		var human v1beta1.Human
-		if err := h.client.Get(ctx, client.ObjectKey{Name: name, Namespace: h.namespace}, &human); err != nil {
-			httputil.WriteError(w, http.StatusInternalServerError, "human lookup failed")
+	updated := false
+	if h.humanWriteCutover && h.serviceURL != "" {
+		status, err := h.putQuotaService(ctx, r, name, body.QuotaBytes)
+		if err != nil {
+			httputil.WriteError(w, status, "update human quota via service failed: "+err.Error())
 			return
 		}
-		human.Spec.WorkspaceQuotaBytes = body.QuotaBytes
-		if err := h.client.Update(ctx, &human); err != nil {
-			if apierrors.IsConflict(err) && attempt+1 < k8sUpdateMaxRetries {
-				time.Sleep(time.Duration(attempt+1) * 100 * time.Millisecond)
-				continue
-			}
-			writeK8sError(w, "update human quota", err)
-			return
-		}
-		if body.QuotaBytes != nil {
-			// Writes made while the quota was disabled may not have advanced
-			// the ledger (or the workspace may predate it). Rebuild from live
-			// usage before enforcing the new limit.
-			if err := h.reconcileQuotaLedger(ctx, name); err != nil {
-				if errors.Is(err, oss.ErrConditionalUnsupported) {
-					writeHumanFileCodedError(w, http.StatusServiceUnavailable, "conditional_write_unsupported",
-						"storage provider does not support conditional writes; the quota ledger cannot be reconciled (fail closed)")
-					return
-				}
-				if errors.Is(err, oss.ErrStorageUnavailable) {
-					writeStorageUnavailable(w)
-					return
-				}
-				httputil.WriteError(w, http.StatusInternalServerError, "quota ledger reconciliation failed")
+		updated = true
+	}
+	if !updated {
+		for attempt := 0; attempt < k8sUpdateMaxRetries; attempt++ {
+			var human v1beta1.Human
+			if err := h.client.Get(ctx, client.ObjectKey{Name: name, Namespace: h.namespace}, &human); err != nil {
+				httputil.WriteError(w, http.StatusInternalServerError, "human lookup failed")
 				return
 			}
+			human.Spec.WorkspaceQuotaBytes = body.QuotaBytes
+			if err := h.client.Update(ctx, &human); err != nil {
+				if apierrors.IsConflict(err) && attempt+1 < k8sUpdateMaxRetries {
+					time.Sleep(time.Duration(attempt+1) * 100 * time.Millisecond)
+					continue
+				}
+				writeK8sError(w, "update human quota", err)
+				return
+			}
+			updated = true
+			break
 		}
-		h.recordAudit(ctx, a, "human_quota_set", "quotaBytes", body.QuotaBytes)
-		httputil.WriteJSON(w, http.StatusOK, map[string]any{"quotaBytes": body.QuotaBytes})
+	}
+	if !updated {
+		httputil.WriteError(w, http.StatusConflict, "human quota update did not converge")
 		return
 	}
+	if body.QuotaBytes != nil {
+		// Writes made while the quota was disabled may not have advanced
+		// the ledger (or the workspace may predate it). Rebuild from live
+		// usage before enforcing the new limit.
+		if err := h.reconcileQuotaLedger(ctx, name); err != nil {
+			if errors.Is(err, oss.ErrConditionalUnsupported) {
+				writeHumanFileCodedError(w, http.StatusServiceUnavailable, "conditional_write_unsupported",
+					"storage provider does not support conditional writes; the quota ledger cannot be reconciled (fail closed)")
+				return
+			}
+			if errors.Is(err, oss.ErrStorageUnavailable) {
+				writeStorageUnavailable(w)
+				return
+			}
+			httputil.WriteError(w, http.StatusInternalServerError, "quota ledger reconciliation failed")
+			return
+		}
+	}
+	h.recordAudit(ctx, a, "human_quota_set", "quotaBytes", body.QuotaBytes)
+	httputil.WriteJSON(w, http.StatusOK, map[string]any{"quotaBytes": body.QuotaBytes})
+}
+
+// putQuotaService forwards the quota metadata write to the service Human
+// authority, preserving the caller's bearer token. The service stores the
+// Human raw spec and emits human_provision for the controller projection;
+// usage accounting stays local to this handler.
+func (h *humanFilesHandler) putQuotaService(ctx context.Context, r *http.Request, name string, quota *int64) (int, error) {
+	payload, err := json.Marshal(map[string]any{"quotaBytes": quota})
+	if err != nil {
+		return http.StatusInternalServerError, err
+	}
+	target := strings.TrimRight(h.serviceURL, "/") + "/api/v1/humans/" + url.PathEscape(name) + "/quota"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, target, bytes.NewReader(payload))
+	if err != nil {
+		return http.StatusInternalServerError, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if auth := r.Header.Get("Authorization"); auth != "" {
+		req.Header.Set("Authorization", auth)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return http.StatusBadGateway, err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return resp.StatusCode, fmt.Errorf("service status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	return resp.StatusCode, nil
 }
 
 // --- Presigned (direct) uploads, #P4a ---------------------------------------

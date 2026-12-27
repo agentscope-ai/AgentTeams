@@ -335,9 +335,21 @@ func TestServiceBinaryEndToEnd(t *testing.T) {
 		t.Fatalf("teams get missing = %d %s", code, body)
 	}
 
+	// Team creation validates the admin Human and workerMembers. Seed the
+	// Human through the same write-through path the later human assertions
+	// exercise, then remove it after the team is deleted.
+	req, _ = http.NewRequest(http.MethodPost, base+"/api/v1/humans", strings.NewReader(`{"name":"e2e-human","displayName":"E2E Human","permissionLevel":2}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer public-token")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("human seed for team = %v %v", resp, err)
+	}
+	resp.Body.Close()
+
 	// R2-5a write-through: POST/PUT/DELETE proxy to the controller, then
 	// mirror the response into res.teams so the reads agree.
-	req, _ = http.NewRequest(http.MethodPost, base+"/api/v1/teams", strings.NewReader(`{"name":"e2e-team","teamName":"E2E Team"}`))
+	req, _ = http.NewRequest(http.MethodPost, base+"/api/v1/teams", strings.NewReader(`{"name":"e2e-team","teamName":"E2E Team","admin":{"name":"e2e-human"},"workerMembers":[{"name":"e2e-w1","role":"worker"}]}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer public-token")
 	resp, err = http.DefaultClient.Do(req)
@@ -366,6 +378,15 @@ func TestServiceBinaryEndToEnd(t *testing.T) {
 		t.Fatalf("team get after delete = %d, want 404", code)
 	}
 
+	// Remove the seed Human before the empty-projection checks below.
+	req, _ = http.NewRequest(http.MethodDelete, base+"/api/v1/humans/e2e-human", nil)
+	req.Header.Set("Authorization", "Bearer public-token")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("human cleanup after team = %v %v", resp, err)
+	}
+	resp.Body.Close()
+
 	// R2-4d Human read routes (empty projection in this test).
 	code, body = get(t, base+"/api/v1/humans", "public-token")
 	if code != http.StatusOK || !strings.Contains(body, `"humans":[]`) || !strings.Contains(body, `"total":0`) {
@@ -384,6 +405,20 @@ func TestServiceBinaryEndToEnd(t *testing.T) {
 	resp, err = http.DefaultClient.Do(req)
 	if err != nil || resp.StatusCode != http.StatusCreated {
 		t.Fatalf("human create = %v %v", resp, err)
+	}
+	resp.Body.Close()
+	// Service-native create leaves the Matrix identity/initial password to
+	// the controller reconcile. Simulate its projection back to the service
+	// before checking the detail-only credential rule.
+	projection := `{"humans":[{"apiVersion":"agentteams.io/v1beta1","kind":"Human","metadata":{"name":"e2e-human","annotations":{"agentteams.io/provision-generation":"9223372036854775807"}},"spec":{"displayName":"E2E Human","permissionLevel":2},"status":{"phase":"Active","initialPassword":"one-shot"}}]}`
+	req, _ = http.NewRequest(http.MethodPost, base+"/internal/v1/resources/import", strings.NewReader(projection))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer test-internal")
+	req.Header.Set("X-AT-Timestamp", time.Now().UTC().Format(time.RFC3339))
+	req.Header.Set("X-AT-Request-Id", "e2e-human-projection")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("human projection = %v %v", resp, err)
 	}
 	resp.Body.Close()
 	code, body = get(t, base+"/api/v1/humans/e2e-human", "public-token")
@@ -420,7 +455,9 @@ func TestServiceBinaryEndToEnd(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 
-	// --- PUT through the transparent proxy (byte passthrough) --------
+	// --- PUT goes through the native Worker patch path ---------------
+	// The service owns the row; the fake controller response must not
+	// overwrite untouched fields such as model.
 	req, _ = http.NewRequest(http.MethodPut, base+"/api/v1/workers/e2e-w1", strings.NewReader(`{"soul":"x"}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer public-token")
@@ -430,13 +467,12 @@ func TestServiceBinaryEndToEnd(t *testing.T) {
 	}
 	putBody, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || string(putBody) != putResponseBody {
-		t.Fatalf("put = %d %q, want %q", resp.StatusCode, putBody, putResponseBody)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(putBody), `"soul":"x"`) {
+		t.Fatalf("put = %d %s", resp.StatusCode, putBody)
 	}
-	// Write-through: the controller's model m2 is in the service row.
 	code, body = get(t, base+"/api/v1/workers/e2e-w1", "public-token")
-	if code != http.StatusOK || !strings.Contains(body, `"model":"m2"`) {
-		t.Fatalf("write-through not visible: %d %s", code, body)
+	if code != http.StatusOK || !strings.Contains(body, `"soul":"x"`) || !strings.Contains(body, `"model":"m"`) {
+		t.Fatalf("native patch not visible: %d %s", code, body)
 	}
 
 	// --- status writeback through the internal auth ------------------

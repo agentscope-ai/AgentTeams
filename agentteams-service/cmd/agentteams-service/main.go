@@ -218,15 +218,25 @@ func run(args []string) int {
 
 	idemStore := idemstore.NewSQLStore(pools.Res)
 	handler := &resources.Handler{
-		Store:          store,
-		Teams:          store,
-		Memberships:    store,
-		Humans:         store,
-		Idem:           idemStore,
-		Log:            lg.With("component", "resources"),
-		DefaultRuntime: cfg.DefaultWorkerRuntime,
-		DefaultModel:   cfg.DefaultModel,
-		Auditor:        &denyAuditor{db: pools.Res, log: lg.With("component", "audit")},
+		Store:                 store,
+		Teams:                 store,
+		Memberships:           store,
+		Humans:                store,
+		Managers:              store,
+		ManagerDelete:         store,
+		ManagerWrite:          store,
+		HumanWrite:            store,
+		TeamWrite:             store,
+		WorkerPatch:           store,
+		WorkerPromptSource:    reviewClient,
+		ModelAccessTables:     store,
+		ModelAccessTableWrite: store,
+		CreationQuota:         store,
+		Idem:                  idemStore,
+		Log:                   lg.With("component", "resources"),
+		DefaultRuntime:        cfg.DefaultWorkerRuntime,
+		DefaultModel:          cfg.DefaultModel,
+		Auditor:               &denyAuditor{db: pools.Res, log: lg.With("component", "audit")},
 	}
 
 	proxy := &resources.Proxy{
@@ -679,38 +689,44 @@ func run(args []string) int {
 	api.Mount("POST /api/v1/workers", authed(handler.CreateHTTP()))
 	api.Mount("GET /api/v1/workers", authed(handler.ListHTTP()))
 	api.Mount("GET /api/v1/workers/{name}", authed(handler.GetHTTP()))
+	api.Mount("GET /api/v1/managers", authed(handler.ListManagersHTTP()))
+	api.Mount("GET /api/v1/managers/{name}", authed(handler.GetManagerHTTP()))
+	api.Mount("POST /api/v1/managers", authed(handler.CreateManagerHTTP()))
+	api.Mount("PUT /api/v1/managers/{name}", authed(handler.UpdateManagerHTTP()))
+	api.Mount("DELETE /api/v1/managers/{name}", authed(handler.DeleteManagersHTTP()))
 	// R2-2 read-only teams (native; writes stay on the controller in R1/R2-2).
 	api.Mount("GET /api/v1/teams", authed(handler.ListTeamsHTTP()))
 	api.Mount("GET /api/v1/teams/{name}", authed(handler.GetTeamHTTP()))
 	api.Mount("GET /api/v1/humans", authed(handler.ListHumansHTTP()))
 	api.Mount("GET /api/v1/humans/{name}", authed(handler.GetHumanHTTP()))
-	humanProxy := &resources.HumanProxy{
-		Store:         store,
-		ControllerURL: cfg.ControllerURL,
-		Log:           lg.With("component", "human-proxy"),
-	}
-	api.Mount("POST /api/v1/humans", authed(humanProxy.CreateHTTP()))
-	api.Mount("PUT /api/v1/humans/{name}", authed(humanProxy.UpdateHTTP()))
-	api.Mount("DELETE /api/v1/humans/{name}", authed(humanProxy.DeleteHTTP()))
-	// R2-5a: writes stay on the controller (A1); the service mirrors the
-	// controller response into res.teams/projection and records deletes.
-	teamProxy := &resources.TeamProxy{
-		Store:         store,
-		ControllerURL: cfg.ControllerURL,
-		Log:           lg.With("component", "team-proxy"),
-	}
-	api.Mount("POST /api/v1/teams", authed(teamProxy.CreateHTTP()))
-	api.Mount("PUT /api/v1/teams/{name}", authed(teamProxy.UpdateHTTP()))
-	api.Mount("DELETE /api/v1/teams/{name}", authed(teamProxy.DeleteHTTP()))
-	if cfg.ReadThrough {
-		handler.TeamRefresh = teamProxy
-		handler.HumanRefresh = humanProxy
-	}
+	api.Mount("GET /api/v1/model-access-tables", authed(handler.ListModelAccessTablesHTTP()))
+	api.Mount("GET /api/v1/model-access-tables/{name}", authed(handler.GetModelAccessTableHTTP()))
+	api.Mount("POST /api/v1/model-access-tables", authed(handler.CreateModelAccessTableHTTP()))
+	api.Mount("PUT /api/v1/model-access-tables/{name}", authed(handler.UpdateModelAccessTableHTTP()))
+	api.Mount("DELETE /api/v1/model-access-tables/{name}", authed(handler.DeleteModelAccessTableHTTP()))
+	api.Mount("POST /api/v1/humans", authed(handler.CreateHumanHTTP()))
+	api.Mount("PUT /api/v1/humans/{name}", authed(handler.UpdateHumanHTTP()))
+	api.Mount("PUT /api/v1/humans/{name}/quota", authed(handler.UpdateHumanQuotaHTTP()))
+	api.Mount("DELETE /api/v1/humans/{name}", authed(handler.DeleteHumanHTTP()))
+	api.Mount("POST /api/v1/teams", authed(handler.CreateTeamHTTP()))
+	api.Mount("PUT /api/v1/teams/{name}", authed(handler.UpdateTeamHTTP()))
+	api.Mount("DELETE /api/v1/teams/{name}", authed(handler.DeleteTeamHTTP()))
+	// Read-through refresh is intentionally not wired: Manager, Human and
+	// Team can be served after the controller read cutover, where calling the
+	// controller public endpoint would loop back into the service. Projection
+	// import and write-through keep the read models current instead.
 	// = A1: PUT/DELETE keep the controller as write authority and are
 	// forwarded byte-for-byte; the service mirrors the outcome into
 	// res.workers (write-through / status-code rule).
-	api.Mount("PUT /api/v1/workers/{name}", authed(proxy.UpdateHTTP()))
-	api.Mount("DELETE /api/v1/workers/{name}", authed(proxy.DeleteHTTP()))
+	api.Mount("PUT /api/v1/workers/{name}", authed(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		caller := identity.FromContext(r.Context())
+		if caller != nil && caller.CanManageEnv() {
+			handler.UpdateWorkerAdminHTTP().ServeHTTP(w, r)
+			return
+		}
+		proxy.UpdateHTTP().ServeHTTP(w, r)
+	})))
+	api.Mount("DELETE /api/v1/workers/{name}", authed(handler.DeleteHTTP()))
 	// Knowledge API: the six frozen /api/v1/knowledge routes behind the same
 	// Entry/api identity middleware as every other public route. Source
 	// selection is the deployment seam (see knowledgeSourceFromEnv): fixture

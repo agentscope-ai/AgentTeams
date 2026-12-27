@@ -88,18 +88,19 @@ type statusBatch struct {
 }
 
 type statusItem struct {
-	Name             string `json:"name"`
-	Generation       int64  `json:"generation"`
-	Phase            string `json:"phase"`
-	ContainerState   string `json:"containerState,omitempty"`
-	MatrixUserID     string `json:"matrixUserID,omitempty"`
-	RoomID           string `json:"roomID,omitempty"`
-	Message          string `json:"message,omitempty"`
-	LastActiveAt     string `json:"lastActiveAt,omitempty"`
-	AgentStatus      string `json:"agentStatus,omitempty"`
-	RunningTaskCount *int   `json:"runningTaskCount,omitempty"`
-	LastRunAt        string `json:"lastRunAt,omitempty"`
-	LastFinishAt     string `json:"lastFinishAt,omitempty"`
+	Name             string   `json:"name"`
+	Generation       int64    `json:"generation"`
+	Phase            string   `json:"phase"`
+	ContainerState   string   `json:"containerState,omitempty"`
+	MatrixUserID     string   `json:"matrixUserID,omitempty"`
+	RoomID           string   `json:"roomID,omitempty"`
+	Message          string   `json:"message,omitempty"`
+	LastActiveAt     string   `json:"lastActiveAt,omitempty"`
+	AgentStatus      string   `json:"agentStatus,omitempty"`
+	RunningTaskCount *int     `json:"runningTaskCount,omitempty"`
+	LastRunAt        string   `json:"lastRunAt,omitempty"`
+	LastFinishAt     string   `json:"lastFinishAt,omitempty"`
+	SkillWarnings    []string `json:"skillWarnings,omitempty"`
 }
 
 // PushOnce lists the workers and posts one batch. An empty namespace skips
@@ -127,6 +128,7 @@ func (p *StatusPusher) PushOnce(ctx context.Context) error {
 			RunningTaskCount: list.Items[i].Status.RunningTaskCount,
 			LastRunAt:        list.Items[i].Status.LastRunAt,
 			LastFinishAt:     list.Items[i].Status.LastFinishAt,
+			SkillWarnings:    list.Items[i].Status.SkillWarnings,
 		})
 	}
 	payload, err := json.Marshal(batch)

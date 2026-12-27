@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -23,8 +24,9 @@ type WorkerImportResult struct {
 // not in the R1 workers schema and are intentionally ignored.
 type workerDocument struct {
 	Metadata struct {
-		Name string `json:"name"`
-		UID  string `json:"uid,omitempty"`
+		Name        string            `json:"name"`
+		UID         string            `json:"uid,omitempty"`
+		Annotations map[string]string `json:"annotations,omitempty"`
 	} `json:"metadata"`
 	Spec struct {
 		WorkerName                   string            `json:"workerName,omitempty"`
@@ -54,6 +56,9 @@ type workerDocument struct {
 		ChannelPolicy                json.RawMessage   `json:"channelPolicy,omitempty"`
 		Resources                    json.RawMessage   `json:"resources,omitempty"`
 		Env                          map[string]string `json:"env,omitempty"`
+		ApprovalMode                 string            `json:"approvalMode,omitempty"`
+		LlmHeartbeatEnabled          *bool             `json:"llmHeartbeatEnabled,omitempty"`
+		IdleTimeout                  string            `json:"idleTimeout,omitempty"`
 		ContainerManaged             *bool             `json:"containerManaged,omitempty"`
 		State                        *string           `json:"state,omitempty"`
 	} `json:"spec"`
@@ -77,10 +82,21 @@ type workerDocument struct {
 // unless force is set; force updates spec/observed state in place while
 // preserving generation/created_at so status callbacks stay valid.
 func (s *SQLStore) ImportWorkers(ctx context.Context, docs []json.RawMessage, force bool) (WorkerImportResult, error) {
+	return s.importWorkers(ctx, docs, force, false)
+}
+
+// ImportWorkersForProjection is the controller-projection importer: it forces
+// updates and, unlike the offline importer, revives a soft-deleted row when the
+// controller re-creates a Worker with the same name.
+func (s *SQLStore) ImportWorkersForProjection(ctx context.Context, docs []json.RawMessage) (WorkerImportResult, error) {
+	return s.importWorkers(ctx, docs, true, true)
+}
+
+func (s *SQLStore) importWorkers(ctx context.Context, docs []json.RawMessage, force, restoreDeleted bool) (WorkerImportResult, error) {
 	var result WorkerImportResult
 	now := s.now()
 	for i, raw := range docs {
-		outcome, err := s.importWorker(ctx, raw, force, now)
+		outcome, err := s.importWorker(ctx, raw, force, restoreDeleted, now)
 		if err != nil {
 			result.Errors = append(result.Errors, fmt.Sprintf("item %d: %v", i, err))
 			continue
@@ -97,6 +113,18 @@ func (s *SQLStore) ImportWorkers(ctx context.Context, docs []json.RawMessage, fo
 	return result, nil
 }
 
+// MarkWorkerDeleted hides a controller-deleted Worker from the service read
+// path. Unknown Workers are a no-op, matching the Human/Team tombstones.
+func (s *SQLStore) MarkWorkerDeleted(ctx context.Context, name string) error {
+	now := s.now()
+	if _, err := s.DB.ExecContext(ctx,
+		"UPDATE workers SET deleted_at = ?, version = version + 1, updated_at = ? WHERE name = ? AND deleted_at IS NULL",
+		now, now, name); err != nil {
+		return fmt.Errorf("resources: mark worker %q deleted: %w", name, err)
+	}
+	return nil
+}
+
 type workerImportOutcome int
 
 const (
@@ -105,7 +133,7 @@ const (
 	workerImportUpdated
 )
 
-func (s *SQLStore) importWorker(ctx context.Context, raw json.RawMessage, force bool, now time.Time) (workerImportOutcome, error) {
+func (s *SQLStore) importWorker(ctx context.Context, raw json.RawMessage, force, restoreDeleted bool, now time.Time) (workerImportOutcome, error) {
 	var doc workerDocument
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return 0, fmt.Errorf("decode worker: %w", err)
@@ -131,9 +159,19 @@ func (s *SQLStore) importWorker(ctx context.Context, raw json.RawMessage, force 
 			Scan(&generation, &version, &deleted)
 		switch {
 		case lerr == nil:
-			if deleted.Valid || !force {
+			if !force || (deleted.Valid && !restoreDeleted) {
 				outcome = workerImportSkipped
 				return nil
+			}
+			if generation > 1 {
+				incomingGen := int64(0)
+				if rawGen := strings.TrimSpace(doc.Metadata.Annotations[managerProvisionGenerationAnnotation]); rawGen != "" {
+					incomingGen, _ = strconv.ParseInt(rawGen, 10, 64)
+				}
+				if incomingGen < generation {
+					outcome = workerImportSkipped
+					return nil
+				}
 			}
 			specArgs, aerr := workerSpecArgs(worker.Spec())
 			if aerr != nil {
@@ -156,7 +194,11 @@ func (s *SQLStore) importWorker(ctx context.Context, raw json.RawMessage, force 
 				now,
 				name,
 			)
-			if _, err := tx.ExecContext(ctx, importWorkerUpdateSQL, args...); err != nil {
+			updateSQL := importWorkerUpdateSQL
+			if deleted.Valid {
+				updateSQL = importWorkerRestoreUpdateSQL
+			}
+			if _, err := tx.ExecContext(ctx, updateSQL, args...); err != nil {
 				return fmt.Errorf("update worker %q: %w", name, err)
 			}
 			outcome = workerImportUpdated
@@ -225,6 +267,9 @@ func workerFromDocument(name string, doc *workerDocument, now time.Time) (*Worke
 		Env:                          doc.Spec.Env,
 		ContainerManaged:             containerManaged,
 		DesiredState:                 state,
+		ApprovalMode:                 doc.Spec.ApprovalMode,
+		LlmHeartbeatEnabled:          doc.Spec.LlmHeartbeatEnabled,
+		IdleTimeout:                  doc.Spec.IdleTimeout,
 		ObservedPhase:                doc.Status.Phase,
 		ObservedContainerState:       doc.Status.ContainerState,
 		MatrixUserID:                 doc.Status.MatrixUserID,
@@ -272,3 +317,8 @@ var importWorkerUpdateSQL = "UPDATE workers SET " + workerSpecAssignments +
 	", spec_hash = ?, observed_phase = ?, observed_container_state = ?, matrix_user_id = ?, room_id = ?, " +
 	"message = ?, last_active_at = ?, agent_status = ?, running_task_count = ?, last_run_at = ?, last_finish_at = ?, " +
 	"version = version + 1, updated_at = ? WHERE name = ? AND deleted_at IS NULL"
+
+var importWorkerRestoreUpdateSQL = "UPDATE workers SET " + workerSpecAssignments +
+	", spec_hash = ?, observed_phase = ?, observed_container_state = ?, matrix_user_id = ?, room_id = ?, " +
+	"message = ?, last_active_at = ?, agent_status = ?, running_task_count = ?, last_run_at = ?, last_finish_at = ?, " +
+	"deleted_at = NULL, version = version + 1, updated_at = ? WHERE name = ?"

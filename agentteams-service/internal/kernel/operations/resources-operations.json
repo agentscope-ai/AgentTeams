@@ -118,7 +118,7 @@
       "action": "delete",
       "kind": "worker",
       "audit": true,
-      "description": "Delete a worker (proxied to the controller; on 204/404 the local row is soft-deleted)",
+      "description": "Delete a worker (native R2-5 tombstone; deprovision is dispatched asynchronously)",
       "params": [
         {
           "name": "name",
@@ -154,13 +154,19 @@
       "action": "import",
       "kind": "resource",
       "audit": false,
-      "description": "Controller -> service resource projection: import Human/Team CR documents into res.humans/res.teams and their projection tables (shared bearer + RFC3339 timestamp replay window)",
+      "description": "Controller -> service resource projection: import Human/Manager/Team CR documents into res.humans/res.managers/res.teams and their projection tables (shared bearer + RFC3339 timestamp replay window)",
       "params": [
         {
           "name": "humans",
           "in": "body",
           "required": false,
           "description": "Array of raw Human CR JSON documents"
+        },
+        {
+          "name": "managers",
+          "in": "body",
+          "required": false,
+          "description": "Array of raw Manager CR JSON documents"
         },
         {
           "name": "teams",
@@ -357,6 +363,101 @@
           "in": "path",
           "required": true,
           "description": "Human name"
+        }
+      ]
+    },
+    {
+      "name": "manager.create",
+      "group": "managers",
+      "method": "POST",
+      "path": "/api/v1/managers",
+      "action": "create",
+      "kind": "manager",
+      "audit": true,
+      "description": "Create a manager (service-native row + controller provision outbox)",
+      "params": [
+        {
+          "name": "name",
+          "in": "body",
+          "required": true,
+          "description": "Manager name"
+        },
+        {
+          "name": "spec",
+          "in": "body",
+          "required": false,
+          "description": "Manager spec (model, modelProvider, runtime, soul, agents, skills, mcpServers, env, state)"
+        }
+      ]
+    },
+    {
+      "name": "manager.delete",
+      "group": "managers",
+      "method": "DELETE",
+      "path": "/api/v1/managers/{name}",
+      "action": "delete",
+      "kind": "manager",
+      "audit": true,
+      "description": "Delete a manager (service-native tombstone; controller deprovision via outbox)",
+      "params": [
+        {
+          "name": "name",
+          "in": "path",
+          "required": true,
+          "description": "Manager name"
+        }
+      ]
+    },
+    {
+      "name": "manager.update",
+      "group": "managers",
+      "method": "PUT",
+      "path": "/api/v1/managers/{name}",
+      "action": "update",
+      "kind": "manager",
+      "audit": true,
+      "description": "Update a manager (service-native row + controller provision outbox)",
+      "params": [
+        {
+          "name": "name",
+          "in": "path",
+          "required": true,
+          "description": "Manager name"
+        },
+        {
+          "name": "spec",
+          "in": "body",
+          "required": true,
+          "description": "Manager spec (controller envelope)"
+        }
+      ]
+    },
+    {
+      "name": "manager.list",
+      "group": "managers",
+      "method": "GET",
+      "path": "/api/v1/managers",
+      "action": "list",
+      "kind": "manager",
+      "audit": false,
+      "description": "List managers (admin/manager only; response mirrors controller ManagerResponse)",
+      "params": []
+    },
+    {
+      "name": "manager.get",
+      "group": "managers",
+      "method": "GET",
+      "path": "/api/v1/managers/{name}",
+      "action": "get",
+      "kind": "manager",
+      "audit": false,
+      "description": "Get one manager by name (admin/manager only; caller-scoped room)",
+      "params": [
+        {
+          "name": "name",
+          "in": "path",
+          "required": true,
+          "description": "Manager name"
         }
       ]
     }

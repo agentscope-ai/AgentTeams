@@ -40,23 +40,27 @@ type TeamDocument struct {
 }
 
 type TeamSpec struct {
-	Description                  string           `json:"description,omitempty"`
-	TeamName                     string           `json:"teamName,omitempty"`
-	Admin                        *TeamAdminSpec   `json:"admin,omitempty"`
-	HumanMembers                 []TeamMemberSpec `json:"humanMembers,omitempty"`
-	WorkerMembers                []TeamWorkerRef  `json:"workerMembers,omitempty"`
-	HeartbeatEvery               string           `json:"heartbeatEvery,omitempty"`
-	SubagentModel                string           `json:"subagentModel,omitempty"`
-	LlmStreamFirstContentTimeout string           `json:"llmStreamFirstContentTimeout,omitempty"`
-	LlmStreamIdleTimeout         string           `json:"llmStreamIdleTimeout,omitempty"`
-	LlmMaxRetries                string           `json:"llmMaxRetries,omitempty"`
-	LlmBackoffBase               string           `json:"llmBackoffBase,omitempty"`
-	LlmBackoffCap                string           `json:"llmBackoffCap,omitempty"`
-	LlmMaxConcurrent             string           `json:"llmMaxConcurrent,omitempty"`
-	LlmMaxQpm                    string           `json:"llmMaxQpm,omitempty"`
-	LlmRateLimitPause            string           `json:"llmRateLimitPause,omitempty"`
-	LlmRateLimitJitter           string           `json:"llmRateLimitJitter,omitempty"`
-	LlmAcquireTimeout            string           `json:"llmAcquireTimeout,omitempty"`
+	Description                  string                 `json:"description,omitempty"`
+	TeamName                     string                 `json:"teamName,omitempty"`
+	Admin                        *TeamAdminSpec         `json:"admin,omitempty"`
+	HumanMembers                 []TeamMemberSpec       `json:"humanMembers,omitempty"`
+	WorkerMembers                []TeamWorkerRef        `json:"workerMembers,omitempty"`
+	ExternalAgentMembers         []TeamExternalAgentRef `json:"externalAgentMembers,omitempty"`
+	GitHubRepository             string                 `json:"githubRepository,omitempty"`
+	LeaderResponsibilities       string                 `json:"leaderResponsibilities,omitempty"`
+	AllowLeaderPromptEdit        bool                   `json:"allowLeaderPromptEdit,omitempty"`
+	HeartbeatEvery               string                 `json:"heartbeatEvery,omitempty"`
+	SubagentModel                string                 `json:"subagentModel,omitempty"`
+	LlmStreamFirstContentTimeout string                 `json:"llmStreamFirstContentTimeout,omitempty"`
+	LlmStreamIdleTimeout         string                 `json:"llmStreamIdleTimeout,omitempty"`
+	LlmMaxRetries                string                 `json:"llmMaxRetries,omitempty"`
+	LlmBackoffBase               string                 `json:"llmBackoffBase,omitempty"`
+	LlmBackoffCap                string                 `json:"llmBackoffCap,omitempty"`
+	LlmMaxConcurrent             string                 `json:"llmMaxConcurrent,omitempty"`
+	LlmMaxQpm                    string                 `json:"llmMaxQpm,omitempty"`
+	LlmRateLimitPause            string                 `json:"llmRateLimitPause,omitempty"`
+	LlmRateLimitJitter           string                 `json:"llmRateLimitJitter,omitempty"`
+	LlmAcquireTimeout            string                 `json:"llmAcquireTimeout,omitempty"`
 }
 
 type TeamAdminSpec struct {
@@ -73,6 +77,14 @@ type TeamMemberSpec struct {
 type TeamWorkerRef struct {
 	Name string `json:"name"`
 	Role string `json:"role"`
+}
+
+// TeamExternalAgentRef mirrors the controller TeamExternalAgentRef: an
+// ExternalAgent CR referenced as a container-less Team member. Role is
+// "worker" (authoritative roster) or "assistant" (optional display entry).
+type TeamExternalAgentRef struct {
+	Name string `json:"name"`
+	Role string `json:"role,omitempty"`
 }
 
 type TeamStatus struct {
@@ -145,6 +157,8 @@ type TeamResponse struct {
 	Admin                        *TeamAdminSpec               `json:"admin,omitempty"`
 	HumanMembers                 []TeamMemberSpec             `json:"humanMembers,omitempty"`
 	WorkerMembers                []TeamWorkerRef              `json:"workerMembers"`
+	ExternalAgentMembers         []TeamExternalAgentRef       `json:"externalAgentMembers,omitempty"`
+	Members                      []TeamMemberView             `json:"members,omitempty"`
 	LeaderName                   string                       `json:"leaderName"`
 	HeartbeatEvery               string                       `json:"heartbeatEvery,omitempty"`
 	TeamRoomID                   string                       `json:"teamRoomID,omitempty"`
@@ -155,6 +169,9 @@ type TeamResponse struct {
 	Message                      string                       `json:"message,omitempty"`
 	WorkerNames                  []string                     `json:"workerNames,omitempty"`
 	WorkerExposedPorts           map[string][]ExposedPortInfo `json:"workerExposedPorts,omitempty"`
+	GitHubRepository             string                       `json:"githubRepository,omitempty"`
+	LeaderResponsibilities       string                       `json:"leaderResponsibilities,omitempty"`
+	AllowLeaderPromptEdit        bool                         `json:"allowLeaderPromptEdit,omitempty"`
 	SubagentModel                string                       `json:"subagentModel,omitempty"`
 	LlmStreamFirstContentTimeout string                       `json:"llmStreamFirstContentTimeout,omitempty"`
 	LlmStreamIdleTimeout         string                       `json:"llmStreamIdleTimeout,omitempty"`
@@ -166,6 +183,28 @@ type TeamResponse struct {
 	LlmRateLimitPause            string                       `json:"llmRateLimitPause,omitempty"`
 	LlmRateLimitJitter           string                       `json:"llmRateLimitJitter,omitempty"`
 	LlmAcquireTimeout            string                       `json:"llmAcquireTimeout,omitempty"`
+}
+
+// TeamMemberView is the detail-only member projection returned by
+// GET /api/v1/teams/{name}; list responses omit it, matching the controller.
+type TeamMemberView struct {
+	Name                        string   `json:"name"`
+	Role                        string   `json:"role"`
+	MatrixUserID                string   `json:"matrixUserID,omitempty"`
+	Runtime                     string   `json:"runtime,omitempty"`
+	Phase                       string   `json:"phase"`
+	State                       string   `json:"state,omitempty"`
+	Skills                      []string `json:"skills,omitempty"`
+	NativeCoordinationSupported bool     `json:"nativeCoordinationSupported"`
+}
+
+func nativeCoordinationSupported(runtime string) bool {
+	switch runtime {
+	case "qwenpaw", "openclaw", "hermes", "deepseek-harness", "openhuman", "codex", "opencode", "qoder", "claudecode", "pi":
+		return true
+	default:
+		return false
+	}
 }
 
 // Response renders the controller shape. With a projection it is a pure
@@ -200,6 +239,10 @@ func (d *TeamDocument) response(fallbackName string) TeamResponse {
 		Admin:                        d.Spec.Admin,
 		HumanMembers:                 d.Spec.HumanMembers,
 		WorkerMembers:                d.Spec.WorkerMembers,
+		ExternalAgentMembers:         d.Spec.ExternalAgentMembers,
+		GitHubRepository:             d.Spec.GitHubRepository,
+		LeaderResponsibilities:       d.Spec.LeaderResponsibilities,
+		AllowLeaderPromptEdit:        d.Spec.AllowLeaderPromptEdit,
 		HeartbeatEvery:               d.Spec.HeartbeatEvery,
 		TeamRoomID:                   d.Status.TeamRoomID,
 		LeaderDMRoomID:               d.Status.LeaderDMRoomID,

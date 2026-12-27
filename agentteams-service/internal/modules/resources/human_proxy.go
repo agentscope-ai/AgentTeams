@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"strings"
 	"time"
 
@@ -166,6 +167,36 @@ func (s *SQLStore) UpsertHumanFromResponse(ctx context.Context, resp HumanRespon
 	if err != nil {
 		return fmt.Errorf("resources: encode human %q: %w", resp.Name, err)
 	}
+	if existing, getErr := s.GetHumanByUsername(ctx, resp.Name); getErr == nil && len(existing.Document) > 0 {
+		merged, mergeErr := mergeProjectionDocument(existing.Document, raw,
+			reflect.TypeOf(doc.Spec), reflect.TypeOf(doc.Status), []string{"labels"}, []string{"username", "managerRooms"})
+		if mergeErr != nil {
+			return fmt.Errorf("resources: merge human %q: %w", resp.Name, mergeErr)
+		}
+		// A service-native Human owns spec + metadata. The controller response
+		// is only a status refresh; preserve the service row's spec/annotations
+		// so a stale read-through cannot undo a native write.
+		if existingGen, _ := humanGeneration(existing.Document); existingGen > 0 {
+			var mergedMap, existingMap map[string]json.RawMessage
+			if err := json.Unmarshal(merged, &mergedMap); err != nil {
+				return fmt.Errorf("resources: decode merged human %q: %w", resp.Name, err)
+			}
+			if err := json.Unmarshal(existing.Document, &existingMap); err != nil {
+				return fmt.Errorf("resources: decode existing human %q: %w", resp.Name, err)
+			}
+			if rawSpec, ok := existingMap["spec"]; ok {
+				mergedMap["spec"] = rawSpec
+			}
+			if meta, ok := existingMap["metadata"]; ok {
+				mergedMap["metadata"] = meta
+			}
+			merged, err = json.Marshal(mergedMap)
+			if err != nil {
+				return fmt.Errorf("resources: encode merged human %q: %w", resp.Name, err)
+			}
+		}
+		raw = merged
+	}
 	_, err = s.importHuman(ctx, raw, s.now())
 	if err != nil {
 		return fmt.Errorf("resources: upsert human %q: %w", resp.Name, err)
@@ -176,8 +207,9 @@ func (s *SQLStore) UpsertHumanFromResponse(ctx context.Context, resp HumanRespon
 func humanDocumentFromResponse(resp HumanResponse) HumanDocument {
 	var doc HumanDocument
 	doc.Metadata.Name = resp.Name
+	doc.Metadata.Labels = map[string]string{}
 	if resp.SystemAdmin {
-		doc.Metadata.Labels = map[string]string{SystemAdminLabel: "true"}
+		doc.Metadata.Labels[SystemAdminLabel] = "true"
 	}
 	doc.Spec.DisplayName = resp.DisplayName
 	doc.Spec.Email = resp.Email

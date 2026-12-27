@@ -1,10 +1,10 @@
 package server
 
-// Resource projector: the controller → service Human/Team CR projection.
+// Resource projector: the controller → service Human/Manager/Worker/Team CR projection.
 //
-// Every interval the leader replica lists Team and Human CRs and POSTs their
-// documents to the service's internal import route, which upserts res.teams /
-// res.humans and the projection tables with the same SQLStore importers the
+// Every interval the leader replica lists Team, Human, Manager and Worker CRs
+// and POSTs their documents to the service's internal import route, which
+// upserts res.teams / res.humans / res.managers / res.workers and the projection tables with the same SQLStore importers the
 // offline CLI uses. It is one-way and best-effort: a service outage only logs
 // and retries, never blocks or mutates controller state. A content hash of the
 // batch skips unchanged CR sets so a quiet cluster does not re-import every
@@ -46,9 +46,11 @@ type ResourceProjector struct {
 	HTTP      *http.Client
 	Now       func() time.Time
 
-	lastHash   string
-	lastHumans map[string]bool
-	lastTeams  map[string]bool
+	lastHash     string
+	lastHumans   map[string]bool
+	lastManagers map[string]bool
+	lastWorkers  map[string]bool
+	lastTeams    map[string]bool
 }
 
 // NewResourceProjector builds a projector with the same 5s interval and 10s
@@ -94,16 +96,26 @@ func (p *ResourceProjector) Start(ctx context.Context) error {
 }
 
 type resourceProjectionBatch struct {
-	Humans        []json.RawMessage `json:"humans"`
-	Teams         []json.RawMessage `json:"teams"`
-	DeletedHumans []string          `json:"deleted_humans,omitempty"`
-	DeletedTeams  []string          `json:"deleted_teams,omitempty"`
+	Humans          []json.RawMessage `json:"humans"`
+	Managers        []json.RawMessage `json:"managers"`
+	Workers         []json.RawMessage `json:"workers"`
+	Teams           []json.RawMessage `json:"teams"`
+	DeletedHumans   []string          `json:"deleted_humans,omitempty"`
+	DeletedManagers []string          `json:"deleted_managers,omitempty"`
+	DeletedWorkers  []string          `json:"deleted_workers,omitempty"`
+	DeletedTeams    []string          `json:"deleted_teams,omitempty"`
 }
 
 type resourceProjectionReport struct {
 	Humans struct {
 		Errors []string `json:"errors"`
 	} `json:"humans"`
+	Managers struct {
+		Errors []string `json:"errors"`
+	} `json:"managers"`
+	Workers struct {
+		Errors []string `json:"errors"`
+	} `json:"workers"`
 	Teams struct {
 		Errors []string `json:"errors"`
 	} `json:"teams"`
@@ -119,29 +131,53 @@ func (p *ResourceProjector) SyncOnce(ctx context.Context) error {
 	if err := p.Reader.List(ctx, &humans, client.InNamespace(p.Namespace)); err != nil {
 		return fmt.Errorf("list humans: %w", err)
 	}
+	var managers v1beta1.ManagerList
+	if err := p.Reader.List(ctx, &managers, client.InNamespace(p.Namespace)); err != nil {
+		return fmt.Errorf("list managers: %w", err)
+	}
+	var workers v1beta1.WorkerList
+	if err := p.Reader.List(ctx, &workers, client.InNamespace(p.Namespace)); err != nil {
+		return fmt.Errorf("list workers: %w", err)
+	}
 	var teams v1beta1.TeamList
 	if err := p.Reader.List(ctx, &teams, client.InNamespace(p.Namespace)); err != nil {
 		return fmt.Errorf("list teams: %w", err)
 	}
 	sort.Slice(humans.Items, func(i, j int) bool { return humans.Items[i].Name < humans.Items[j].Name })
+	sort.Slice(managers.Items, func(i, j int) bool { return managers.Items[i].Name < managers.Items[j].Name })
+	sort.Slice(workers.Items, func(i, j int) bool { return workers.Items[i].Name < workers.Items[j].Name })
 	sort.Slice(teams.Items, func(i, j int) bool { return teams.Items[i].Name < teams.Items[j].Name })
 
 	currentHumans := make(map[string]bool, len(humans.Items))
 	for i := range humans.Items {
 		currentHumans[humans.Items[i].Name] = true
 	}
+	currentManagers := make(map[string]bool, len(managers.Items))
+	for i := range managers.Items {
+		currentManagers[managers.Items[i].Name] = true
+	}
+	currentWorkers := make(map[string]bool, len(workers.Items))
+	for i := range workers.Items {
+		currentWorkers[workers.Items[i].Name] = true
+	}
 	currentTeams := make(map[string]bool, len(teams.Items))
 	for i := range teams.Items {
 		currentTeams[teams.Items[i].Name] = true
 	}
 	deletedHumans := absentNames(p.lastHumans, currentHumans)
+	deletedManagers := absentNames(p.lastManagers, currentManagers)
+	deletedWorkers := absentNames(p.lastWorkers, currentWorkers)
 	deletedTeams := absentNames(p.lastTeams, currentTeams)
 
 	batch := resourceProjectionBatch{
-		Humans:        make([]json.RawMessage, 0, len(humans.Items)),
-		Teams:         make([]json.RawMessage, 0, len(teams.Items)),
-		DeletedHumans: deletedHumans,
-		DeletedTeams:  deletedTeams,
+		Humans:          make([]json.RawMessage, 0, len(humans.Items)),
+		Managers:        make([]json.RawMessage, 0, len(managers.Items)),
+		Workers:         make([]json.RawMessage, 0, len(workers.Items)),
+		Teams:           make([]json.RawMessage, 0, len(teams.Items)),
+		DeletedHumans:   deletedHumans,
+		DeletedManagers: deletedManagers,
+		DeletedWorkers:  deletedWorkers,
+		DeletedTeams:    deletedTeams,
 	}
 	for i := range humans.Items {
 		raw, err := json.Marshal(&humans.Items[i])
@@ -149,6 +185,20 @@ func (p *ResourceProjector) SyncOnce(ctx context.Context) error {
 			return fmt.Errorf("encode human %q: %w", humans.Items[i].Name, err)
 		}
 		batch.Humans = append(batch.Humans, raw)
+	}
+	for i := range managers.Items {
+		raw, err := json.Marshal(&managers.Items[i])
+		if err != nil {
+			return fmt.Errorf("encode manager %q: %w", managers.Items[i].Name, err)
+		}
+		batch.Managers = append(batch.Managers, raw)
+	}
+	for i := range workers.Items {
+		raw, err := json.Marshal(&workers.Items[i])
+		if err != nil {
+			return fmt.Errorf("encode worker %q: %w", workers.Items[i].Name, err)
+		}
+		batch.Workers = append(batch.Workers, raw)
 	}
 	for i := range teams.Items {
 		raw, err := json.Marshal(&teams.Items[i])
@@ -166,10 +216,13 @@ func (p *ResourceProjector) SyncOnce(ctx context.Context) error {
 	if hash == p.lastHash {
 		return nil
 	}
-	if len(batch.Humans) == 0 && len(batch.Teams) == 0 && len(batch.DeletedHumans) == 0 && len(batch.DeletedTeams) == 0 {
+	if len(batch.Humans) == 0 && len(batch.Managers) == 0 && len(batch.Workers) == 0 && len(batch.Teams) == 0 &&
+		len(batch.DeletedHumans) == 0 && len(batch.DeletedManagers) == 0 && len(batch.DeletedWorkers) == 0 && len(batch.DeletedTeams) == 0 {
 		// Nothing to import; remember the empty set so appearing CRs push.
 		p.lastHash = hash
 		p.lastHumans = currentHumans
+		p.lastManagers = currentManagers
+		p.lastWorkers = currentWorkers
 		p.lastTeams = currentTeams
 		return nil
 	}
@@ -203,13 +256,15 @@ func (p *ResourceProjector) SyncOnce(ctx context.Context) error {
 	if err := json.Unmarshal(body, &report); err != nil {
 		return fmt.Errorf("decode resource projection response: %w", err)
 	}
-	if n := len(report.Humans.Errors) + len(report.Teams.Errors); n > 0 {
+	if n := len(report.Humans.Errors) + len(report.Managers.Errors) + len(report.Workers.Errors) + len(report.Teams.Errors); n > 0 {
 		// Keep the hash unadvanced so the batch is retried: a per-document
 		// error may come from a transient service-side write failure.
 		return fmt.Errorf("resource projection reported %d document error(s)", n)
 	}
 	p.lastHash = hash
 	p.lastHumans = currentHumans
+	p.lastManagers = currentManagers
+	p.lastWorkers = currentWorkers
 	p.lastTeams = currentTeams
 	return nil
 }

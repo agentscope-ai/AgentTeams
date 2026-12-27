@@ -52,9 +52,10 @@ func (h *Handler) listHumans(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, caller, "human.list", http.StatusInternalServerError, httputil.CodeInternal, "list humans: internal error")
 		return
 	}
+	passwordResetEnabled := r.Header.Get("X-AT-Password-Reset-Enabled") == "true"
 	humans := make([]HumanResponse, 0, len(records))
 	for _, rec := range records {
-		humans = append(humans, rec.Response(false))
+		humans = append(humans, rec.ResponseForRead(false, passwordResetEnabled))
 	}
 	if views == teamFieldsAll {
 		httputil.WriteJSON(w, http.StatusOK, HumanListResponse{Humans: humans, Total: len(humans)})
@@ -89,5 +90,6 @@ func (h *Handler) getHuman(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, caller, "human.get", http.StatusNotFound, httputil.CodeNotFound, "get human: not found")
 		return
 	}
-	httputil.WriteJSON(w, http.StatusOK, rec.Response(true))
+	passwordResetEnabled := r.Header.Get("X-AT-Password-Reset-Enabled") == "true"
+	httputil.WriteJSON(w, http.StatusOK, rec.ResponseForRead(true, passwordResetEnabled))
 }

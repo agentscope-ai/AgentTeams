@@ -33,13 +33,14 @@ type DenyAuditor interface {
 // get-by-name cache-aside refresh, so a bare handler still serves the row.
 type ExecutionResolver func(ctx context.Context, name string) (obs Observed, generation int64, found bool, err error)
 
-// Handler serves the three native worker routes:
+// Handler serves the native worker routes:
 //
 //	POST /api/v1/workers
 //	GET  /api/v1/workers
 //	GET  /api/v1/workers/{name}
+//	DELETE /api/v1/workers/{name}
 //
-// PUT/DELETE stay controller-authoritative and are proxied by 2c, not here.
+// PUT stays controller-authoritative and is proxied by Proxy, not here.
 type Handler struct {
 	Store Store
 	Idem  IdemStore
@@ -69,6 +70,33 @@ type Handler struct {
 	// the DB-only read behavior.
 	TeamRefresh  TeamRefresher
 	HumanRefresh HumanRefresher
+	// ManagerRefresh implements the same opt-in read-through for managers.
+	ManagerRefresh ManagerRefresher
+	// Managers enables the R2-2 read-only manager routes; nil keeps the
+	// service route surface without managers.
+	Managers ManagerStore
+	// ManagerDelete enables the native Manager DELETE route.
+	ManagerDelete ManagerDeleter
+	// ManagerWrite enables the native Manager create/update routes.
+	ManagerWrite ManagerNativeWriter
+	// HumanWrite enables the native Human create/update/delete routes.
+	HumanWrite HumanNativeWriter
+	// TeamWrite enables the native Team create/update/delete routes.
+	TeamWrite TeamNativeWriter
+	// WorkerPatch enables the admin/manager native Worker PUT path.
+	WorkerPatch WorkerPatchWriter
+	// WorkerPromptSource reads the controller workspace-prompt marker for
+	// the native Worker update guard. nil skips the remote check.
+	WorkerPromptSource interface {
+		WorkerPromptSource(ctx context.Context, name string) (string, error)
+	}
+	// ModelAccessTables enables the ModelAccessTable read API and table
+	// reference validation in Human writes.
+	ModelAccessTables ModelAccessTableStore
+	// ModelAccessTableWrite enables ModelAccessTable create/update/delete.
+	ModelAccessTableWrite ModelAccessTableNativeWriter
+	// CreationQuota enforces L2 creation limits in the service-native path.
+	CreationQuota CreationQuotaStore
 }
 
 // TeamRefresher refreshes one/all team projections from the controller.
@@ -83,12 +111,19 @@ type HumanRefresher interface {
 	RefreshHumans(ctx context.Context, token string) error
 }
 
+// ManagerRefresher refreshes one/all manager projections from the controller.
+type ManagerRefresher interface {
+	RefreshManager(ctx context.Context, name, token string) error
+	RefreshManagers(ctx context.Context, token string) error
+}
+
 // Register mounts the three native routes on mux using Go 1.22
 // method+path patterns.
 func (h *Handler) Register(m *http.ServeMux) {
 	m.HandleFunc("POST /api/v1/workers", h.createWorker)
 	m.HandleFunc("GET /api/v1/workers", h.listWorkers)
 	m.HandleFunc("GET /api/v1/workers/{name}", h.getWorker)
+	m.HandleFunc("DELETE /api/v1/workers/{name}", h.deleteWorker)
 	if h.Teams != nil {
 		m.HandleFunc("GET /api/v1/teams", h.listTeams)
 		m.HandleFunc("GET /api/v1/teams/{name}", h.getTeam)
@@ -96,6 +131,30 @@ func (h *Handler) Register(m *http.ServeMux) {
 	if h.Humans != nil {
 		m.HandleFunc("GET /api/v1/humans", h.listHumans)
 		m.HandleFunc("GET /api/v1/humans/{name}", h.getHuman)
+	}
+	if h.Managers != nil {
+		m.HandleFunc("GET /api/v1/managers", h.listManagers)
+		m.HandleFunc("GET /api/v1/managers/{name}", h.getManager)
+	}
+	if h.ManagerDelete != nil {
+		m.HandleFunc("DELETE /api/v1/managers/{name}", h.deleteManager)
+	}
+	if h.ManagerWrite != nil {
+		m.HandleFunc("POST /api/v1/managers", h.createManager)
+		m.HandleFunc("PUT /api/v1/managers/{name}", h.updateManager)
+	}
+	if h.HumanWrite != nil {
+		m.HandleFunc("POST /api/v1/humans", h.createHuman)
+		m.HandleFunc("PUT /api/v1/humans/{name}", h.updateHuman)
+		m.HandleFunc("DELETE /api/v1/humans/{name}", h.deleteHuman)
+	}
+	if h.TeamWrite != nil {
+		m.HandleFunc("POST /api/v1/teams", h.createTeam)
+		m.HandleFunc("PUT /api/v1/teams/{name}", h.updateTeam)
+		m.HandleFunc("DELETE /api/v1/teams/{name}", h.deleteTeam)
+	}
+	if h.WorkerPatch != nil {
+		m.HandleFunc("PUT /api/v1/workers/{name}", h.updateWorkerAdmin)
 	}
 }
 
@@ -133,6 +192,9 @@ type CreateRequest struct {
 	LlmRateLimitPause            string            `json:"llmRateLimitPause,omitempty"`
 	LlmRateLimitJitter           string            `json:"llmRateLimitJitter,omitempty"`
 	LlmAcquireTimeout            string            `json:"llmAcquireTimeout,omitempty"`
+	ApprovalMode                 string            `json:"approvalMode,omitempty"`
+	LlmHeartbeatEnabled          *bool             `json:"llmHeartbeatEnabled,omitempty"`
+	IdleTimeout                  string            `json:"idleTimeout,omitempty"`
 	ContainerManaged             *bool             `json:"containerManaged,omitempty"`
 	State                        *string           `json:"state,omitempty"`
 }
@@ -153,6 +215,27 @@ func (h *Handler) createWorker(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, caller, "worker.create", http.StatusForbidden, httputil.CodeForbidden,
 			fmt.Sprintf("authorization denied: %s cannot create workers", caller.Role))
 		return
+	}
+	createdBy := ""
+	if caller.Role == identity.RoleHuman && caller.HumanPermissionLevel == 2 {
+		if !caller.CanCreateWorkers {
+			h.fail(w, r, caller, "worker.create", http.StatusForbidden, httputil.CodeForbidden, "L2 human is not allowed to create workers")
+			return
+		}
+		if caller.MaxWorkers > 0 && h.CreationQuota != nil {
+			count, err := h.CreationQuota.CountWorkersCreatedBy(r.Context(), caller.Username)
+			if err != nil {
+				h.logger().Error("count worker creators failed", "human", caller.Username, "err", err)
+				h.fail(w, r, caller, "worker.create", http.StatusInternalServerError, httputil.CodeInternal, "worker quota check failed")
+				return
+			}
+			if count >= caller.MaxWorkers {
+				h.fail(w, r, caller, "worker.create", http.StatusForbidden, httputil.CodeForbidden,
+					fmt.Sprintf("worker creation quota exceeded (%d/%d)", count, caller.MaxWorkers))
+				return
+			}
+		}
+		createdBy = caller.Username
 	}
 
 	var req CreateRequest
@@ -235,6 +318,7 @@ func (h *Handler) createWorker(w http.ResponseWriter, r *http.Request) {
 
 	now := h.now()
 	worker := &Worker{
+		CreatedBy:                    createdBy,
 		Name:                         req.Name,
 		WorkerName:                   req.WorkerName,
 		TeamSlug:                     "", // CreateWorkerRequest has no team field
@@ -266,6 +350,9 @@ func (h *Handler) createWorker(w http.ResponseWriter, r *http.Request) {
 		Env:                          req.Env,
 		ContainerManaged:             containerManaged,
 		DesiredState:                 desiredState,
+		ApprovalMode:                 req.ApprovalMode,
+		LlmHeartbeatEnabled:          req.LlmHeartbeatEnabled,
+		IdleTimeout:                  req.IdleTimeout,
 		CreatedAt:                    now,
 		UpdatedAt:                    now,
 	}

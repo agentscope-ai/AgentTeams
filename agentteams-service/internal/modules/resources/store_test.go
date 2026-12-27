@@ -200,12 +200,22 @@ func workerSpecValues(spec Spec) []driver.Value {
 
 		spec.ContainerManaged,
 		strV(spec.DesiredState),
+		strV(spec.ApprovalMode),
+		boolPtrV(spec.LlmHeartbeatEnabled),
+		strV(spec.IdleTimeout),
 	}
+}
+
+func boolPtrV(p *bool) driver.Value {
+	if p == nil {
+		return nil
+	}
+	return *p
 }
 
 // workerInsertValues mirrors insertWorkerArgs for assertions.
 func workerInsertValues(w *Worker) []driver.Value {
-	vals := make([]driver.Value, 0, 47)
+	vals := make([]driver.Value, 0, 50)
 	vals = append(vals, w.Name)
 	vals = append(vals, workerSpecValues(w.Spec())...)
 	vals = append(vals,
@@ -219,6 +229,7 @@ func workerInsertValues(w *Worker) []driver.Value {
 		timeV(w.LastRunAt),
 		timeV(w.LastFinishAt),
 		strV(w.Message),
+		skillWarningsArg(w.SkillWarnings),
 		w.Generation,
 		w.SpecHash,
 		w.Version,
@@ -851,6 +862,7 @@ func TestSQLStoreUpdateStatus(t *testing.T) {
 			"@bot:example.test",
 			"!room:example.test",
 			"up",
+			nil,
 			storeTestNow,
 			"busy",
 			int64(2),
@@ -877,7 +889,7 @@ func TestSQLStoreUpdateStatus(t *testing.T) {
 func TestSQLStoreUpdateStatusStaleGeneration(t *testing.T) {
 	store, mock := newMockStore(t)
 	mock.ExpectExec(regexp.QuoteMeta(updateWorkerStatusSQL)).
-		WithArgs("Pending", nil, nil, nil, nil, nil, nil, nil, nil, nil, storeTestNow, "worker-a", int64(1)).
+		WithArgs("Pending", nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, storeTestNow, "worker-a", int64(1)).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 
 	updated, err := store.UpdateStatus(context.Background(), "worker-a", Observed{Phase: "Pending"}, 1)
@@ -886,6 +898,21 @@ func TestSQLStoreUpdateStatusStaleGeneration(t *testing.T) {
 	}
 	if updated {
 		t.Fatal("UpdateStatus = true for affected rows 0, want false")
+	}
+}
+
+func TestSQLStoreMarkWorkerDeleted(t *testing.T) {
+	store, mock := newMockStore(t)
+	mock.ExpectExec(regexp.QuoteMeta(
+		"UPDATE workers SET deleted_at = ?, version = version + 1, updated_at = ? WHERE name = ? AND deleted_at IS NULL",
+	)).
+		WithArgs(storeTestNow, storeTestNow, "worker-a").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	if err := store.MarkWorkerDeleted(context.Background(), "worker-a"); err != nil {
+		t.Fatalf("MarkWorkerDeleted: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -911,9 +938,9 @@ func TestSQLStoreSoftDelete(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO ops.outbox")).
 		WithArgs(
 			hexID{},
-			outbox.IdemKey("worker-a", 5, "deprovision", storeTestNow.UTC().Format(time.RFC3339Nano)),
+			outbox.IdemKey("worker-a", storeTestNow.UnixNano(), "deprovision", storeTestNow.UTC().Format(time.RFC3339Nano)),
 			"worker-a",
-			int64(5),
+			storeTestNow.UnixNano(),
 			"deprovision",
 			"controller",
 			payloadCheck{generation: 5, hasSpec: false},

@@ -36,7 +36,10 @@ var (
 type Worker struct {
 	Name       string
 	WorkerName string
-	TeamSlug   string
+	// CreatedBy is the L2 human that created this worker; it is kept in
+	// resource_creators rather than res.workers (service-native quota).
+	CreatedBy string
+	TeamSlug  string
 	// MemberTeamSlug/MemberRole are populated by the handler from
 	// worker_memberships (R2-4b); they never come from the workers row.
 	MemberTeamSlug string
@@ -72,8 +75,11 @@ type Worker struct {
 	Resources     json.RawMessage
 	Env           map[string]string
 
-	ContainerManaged bool
-	DesiredState     string
+	ContainerManaged    bool
+	DesiredState        string
+	ApprovalMode        string
+	LlmHeartbeatEnabled *bool
+	IdleTimeout         string
 
 	ObservedPhase          string
 	ObservedContainerState string
@@ -85,6 +91,7 @@ type Worker struct {
 	LastRunAt              *time.Time
 	LastFinishAt           *time.Time
 	Message                string
+	SkillWarnings          []string
 
 	Generation int64
 	SpecHash   string
@@ -133,8 +140,11 @@ type Spec struct {
 	Resources     json.RawMessage
 	Env           map[string]string
 
-	ContainerManaged bool
-	DesiredState     string
+	ContainerManaged    bool
+	DesiredState        string
+	ApprovalMode        string
+	LlmHeartbeatEnabled *bool
+	IdleTimeout         string
 }
 
 // Spec projects the worker's configuration fields.
@@ -181,8 +191,11 @@ func (w *Worker) Spec() Spec {
 		Resources:     w.Resources,
 		Env:           w.Env,
 
-		ContainerManaged: w.ContainerManaged,
-		DesiredState:     w.DesiredState,
+		ContainerManaged:    w.ContainerManaged,
+		DesiredState:        w.DesiredState,
+		ApprovalMode:        w.ApprovalMode,
+		LlmHeartbeatEnabled: w.LlmHeartbeatEnabled,
+		IdleTimeout:         w.IdleTimeout,
 	}
 }
 
@@ -190,11 +203,14 @@ func (w *Worker) Spec() Spec {
 // POST /internal/v1/workers/status. It never touches generation, spec_hash
 // or version.
 type Observed struct {
-	Phase            string
-	ContainerState   string
-	MatrixUserID     string
-	RoomID           string
-	Message          string
+	Phase          string
+	ContainerState string
+	MatrixUserID   string
+	RoomID         string
+	Message        string
+	// SkillWarnings is runtime-reported observed state (controller skill
+	// report); it is not part of the desired spec.
+	SkillWarnings    []string
 	LastActiveAt     *time.Time
 	AgentStatus      string
 	RunningTaskCount *int

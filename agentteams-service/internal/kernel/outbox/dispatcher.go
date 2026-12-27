@@ -34,10 +34,19 @@ import (
 const (
 	// eventProvision, eventUpdate and eventDeprovision are the frozen
 	// ops.outbox.event_type values.
-	eventProvision   = "provision"
-	eventUpdate      = "update"
-	eventSync        = "sync"
-	eventDeprovision = "deprovision"
+	eventProvision             = "provision"
+	eventUpdate                = "update"
+	eventSync                  = "sync"
+	eventDeprovision           = "deprovision"
+	eventWorkerPatch           = "worker_patch"
+	eventManagerProvision      = "manager_provision"
+	eventManagerDeprovision    = "manager_deprovision"
+	eventHumanProvision        = "human_provision"
+	eventHumanDeprovision      = "human_deprovision"
+	eventTeamProvision         = "team_provision"
+	eventTeamDeprovision       = "team_deprovision"
+	eventModelTableProvision   = "model_access_table_provision"
+	eventModelTableDeprovision = "model_access_table_deprovision"
 
 	// statusPending, statusPublished, statusFailed and statusDead are the
 	// frozen ops.outbox.status values.
@@ -55,7 +64,16 @@ const (
 // is the production implementation.
 type EventClient interface {
 	Provision(ctx context.Context, name string, generation int64, spec json.RawMessage, incarnation string) error
+	WorkerPatch(ctx context.Context, name string, generation int64, patch json.RawMessage, incarnation string) error
 	Deprovision(ctx context.Context, name string, generation int64, incarnation string) error
+	ManagerProvision(ctx context.Context, name string, generation int64, spec json.RawMessage, incarnation string) error
+	ManagerDeprovision(ctx context.Context, name string, generation int64, incarnation string) error
+	HumanProvision(ctx context.Context, name string, generation int64, spec json.RawMessage, incarnation string) error
+	HumanDeprovision(ctx context.Context, name string, generation int64, incarnation string) error
+	TeamProvision(ctx context.Context, name string, generation int64, spec json.RawMessage, incarnation string) error
+	TeamDeprovision(ctx context.Context, name string, generation int64, incarnation string) error
+	ModelAccessTableProvision(ctx context.Context, name string, generation int64, spec json.RawMessage, incarnation string) error
+	ModelAccessTableDeprovision(ctx context.Context, name string, generation int64, incarnation string) error
 }
 
 // Compile-time contract: the controller adapter satisfies EventClient.
@@ -205,7 +223,9 @@ func (d *Dispatcher) Tick(ctx context.Context) (int, error) {
 // that is the only failure the caller must surface.
 func (d *Dispatcher) dispatch(ctx context.Context, ev pendingEvent, now time.Time) (bool, error) {
 	switch ev.eventType {
-	case eventProvision, eventUpdate, eventSync, eventDeprovision:
+	case eventProvision, eventUpdate, eventSync, eventWorkerPatch, eventDeprovision, eventManagerProvision, eventManagerDeprovision,
+		eventHumanProvision, eventHumanDeprovision, eventTeamProvision, eventTeamDeprovision,
+		eventModelTableProvision, eventModelTableDeprovision:
 	default:
 		// An unknown event type can never become deliverable: dead-letter it
 		// immediately instead of burning the retry budget.
@@ -225,7 +245,8 @@ func (d *Dispatcher) dispatch(ctx context.Context, ev pendingEvent, now time.Tim
 	}
 	// Deprovisioning a worker the controller no longer knows has already
 	// achieved the event's goal (idempotent delete).
-	if errors.Is(deliverErr, adapter.ErrNotFound) && ev.eventType == eventDeprovision {
+	if errors.Is(deliverErr, adapter.ErrNotFound) &&
+		(ev.eventType == eventDeprovision || ev.eventType == eventManagerDeprovision || ev.eventType == eventHumanDeprovision || ev.eventType == eventTeamDeprovision || ev.eventType == eventModelTableDeprovision) {
 		return true, d.markPublished(ctx, ev, now)
 	}
 
@@ -250,6 +271,7 @@ type payload struct {
 	Generation  int64           `json:"generation"`
 	Incarnation string          `json:"incarnation,omitempty"`
 	Spec        json.RawMessage `json:"spec,omitempty"`
+	Patch       json.RawMessage `json:"patch,omitempty"`
 }
 
 func decodePayload(raw []byte) (payload, error) {
@@ -265,12 +287,30 @@ func (d *Dispatcher) deliver(ctx context.Context, ev pendingEvent, p payload) er
 	switch ev.eventType {
 	case eventProvision, eventUpdate:
 		return d.Client.Provision(ctx, ev.workerName, ev.generation, p.Spec, p.Incarnation)
+	case eventWorkerPatch:
+		return d.Client.WorkerPatch(ctx, ev.workerName, ev.generation, p.Patch, p.Incarnation)
 	case eventSync:
 		// Generation/incarnation bookkeeping only: the controller already
 		// applied the proxied write, so no spec may be sent.
 		return d.Client.Provision(ctx, ev.workerName, ev.generation, nil, p.Incarnation)
 	case eventDeprovision:
 		return d.Client.Deprovision(ctx, ev.workerName, ev.generation, p.Incarnation)
+	case eventManagerProvision:
+		return d.Client.ManagerProvision(ctx, ev.workerName, ev.generation, p.Spec, p.Incarnation)
+	case eventManagerDeprovision:
+		return d.Client.ManagerDeprovision(ctx, ev.workerName, ev.generation, p.Incarnation)
+	case eventHumanProvision:
+		return d.Client.HumanProvision(ctx, ev.workerName, ev.generation, p.Spec, p.Incarnation)
+	case eventHumanDeprovision:
+		return d.Client.HumanDeprovision(ctx, ev.workerName, ev.generation, p.Incarnation)
+	case eventTeamProvision:
+		return d.Client.TeamProvision(ctx, ev.workerName, ev.generation, p.Spec, p.Incarnation)
+	case eventTeamDeprovision:
+		return d.Client.TeamDeprovision(ctx, ev.workerName, ev.generation, p.Incarnation)
+	case eventModelTableProvision:
+		return d.Client.ModelAccessTableProvision(ctx, ev.workerName, ev.generation, p.Spec, p.Incarnation)
+	case eventModelTableDeprovision:
+		return d.Client.ModelAccessTableDeprovision(ctx, ev.workerName, ev.generation, p.Incarnation)
 	default:
 		return fmt.Errorf("unknown event type %q", ev.eventType)
 	}

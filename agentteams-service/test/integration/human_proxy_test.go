@@ -66,7 +66,15 @@ func TestHumanProxyWriteThrough(t *testing.T) {
 		t.Fatalf("human_uid = %q", got.HumanUID)
 	}
 
+	if _, err := h.store.ImportHumans(ctx, []json.RawMessage{json.RawMessage(
+		`{"metadata":{"name":"proxy-human","uid":"crd-raw","annotations":{"keep":"yes"},"labels":{"agentteams.io/system-admin":"true"}},"spec":{"displayName":"Proxy Human","username":"proxy-human","accessibleTeams":["team-a"],"workspaceScope":{"custom":"keep"}},"status":{"phase":"Active","managerRooms":{"manager":"!dm"}}}`,
+	)}); err != nil {
+		t.Fatalf("import raw human: %v", err)
+	}
+
 	resp.DisplayName = "Proxy Human 2"
+	resp.SystemAdmin = false
+	resp.AccessibleTeams = nil
 	body, _ = json.Marshal(resp)
 	put := httptest.NewRequest(http.MethodPut, "/api/v1/humans/proxy-human", strings.NewReader("{}"))
 	put.SetPathValue("name", "proxy-human")
@@ -78,6 +86,31 @@ func TestHumanProxyWriteThrough(t *testing.T) {
 	got, _ = h.store.GetHumanByUsername(ctx, "proxy-human")
 	if got.Response(true).DisplayName != "Proxy Human 2" {
 		t.Fatalf("updated response = %+v", got.Response(true))
+	}
+	var humanDoc struct {
+		Metadata struct {
+			UID         string            `json:"uid"`
+			Labels      map[string]string `json:"labels"`
+			Annotations map[string]string `json:"annotations"`
+		} `json:"metadata"`
+		Spec struct {
+			Username        string         `json:"username"`
+			AccessibleTeams []string       `json:"accessibleTeams"`
+			WorkspaceScope  map[string]any `json:"workspaceScope"`
+		} `json:"spec"`
+		Status struct {
+			ManagerRooms map[string]string `json:"managerRooms"`
+		} `json:"status"`
+	}
+	if err := json.Unmarshal(got.Document, &humanDoc); err != nil {
+		t.Fatalf("decode merged human: %v", err)
+	}
+	if humanDoc.Metadata.UID != "crd-raw" || humanDoc.Metadata.Annotations["keep"] != "yes" ||
+		humanDoc.Metadata.Labels[resources.SystemAdminLabel] != "" ||
+		humanDoc.Spec.Username != "proxy-human" || len(humanDoc.Spec.AccessibleTeams) != 0 ||
+		humanDoc.Spec.WorkspaceScope["custom"] != "keep" ||
+		humanDoc.Status.ManagerRooms["manager"] != "!dm" {
+		t.Fatalf("merged human document = %s", got.Document)
 	}
 
 	del := httptest.NewRequest(http.MethodDelete, "/api/v1/humans/proxy-human", nil)

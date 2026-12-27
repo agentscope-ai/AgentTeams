@@ -16,6 +16,16 @@ const (
 	// the system-wins user-env merge discards any conflicting user value:
 	// the container always listens on this port.
 	WorkerConsolePortDefault = "8088"
+	// HarnessWorkspaceDirEnv pins the per-agent harness workspace root for
+	// the TeamHarness plugin. The controller injects it as a system env
+	// (Worker.spec.env cannot override it: system-wins merge). An operator
+	// overrides the base with the controller-side
+	// AGENTTEAMS_HARNESS_WORKSPACE_BASE_DIR / AGENTTEAMS_AGENT_FS_DIR.
+	HarnessWorkspaceDirEnv = "AGENTTEAMS_HARNESS_WORKSPACE_DIR"
+	// ManagerWorkspaceDir is the Manager container's HOME and harness root.
+	// The host bind is AGENTTEAMS_WORKSPACE_DIR (embedded mode); the
+	// container path itself is fixed.
+	ManagerWorkspaceDir = "/root/manager-workspace"
 )
 
 // WorkerEnvBuilder constructs environment variable maps for worker containers.
@@ -29,9 +39,31 @@ func NewWorkerEnvBuilder(defaults config.WorkerEnvDefaults) *WorkerEnvBuilder {
 	return &WorkerEnvBuilder{defaults: defaults}
 }
 
+// harnessWorkspaceBase returns the base directory for per-worker harness
+// roots: the configured WorkerEnvDefaults.HarnessWorkspaceBaseDir, defaulting
+// to the historical /root/agentteams-fs/agents layout.
+func (b *WorkerEnvBuilder) harnessWorkspaceBase() string {
+	base := strings.TrimRight(strings.TrimSpace(b.defaults.HarnessWorkspaceBaseDir), "/")
+	if base == "" {
+		return config.DefaultHarnessWorkspaceBaseDir
+	}
+	return base
+}
+
+// workerHarnessRoot is the per-agent harness root for workerName under the
+// configured base; it matches the worker HOME/WorkingDir layout.
+func (b *WorkerEnvBuilder) workerHarnessRoot(workerName string) string {
+	base := b.harnessWorkspaceBase()
+	if workerName == "" {
+		return base
+	}
+	return base + "/" + workerName
+}
+
 // Build returns the env map for a worker container, merging per-worker
 // credentials with cluster-wide defaults.
 func (b *WorkerEnvBuilder) Build(workerName string, prov *WorkerProvisionResult) map[string]string {
+	home := b.workerHarnessRoot(workerName)
 	env := map[string]string{
 		"AGENTTEAMS_WORKER_NAME":         workerName,
 		"AGENTTEAMS_WORKER_GATEWAY_KEY":  prov.GatewayKey,
@@ -42,7 +74,17 @@ func (b *WorkerEnvBuilder) Build(workerName string, prov *WorkerProvisionResult)
 		"OPENCLAW_DISABLE_BONJOUR":       "1",
 		"OPENCLAW_MDNS_HOSTNAME":         "agentteams-w-" + workerName,
 		WorkerConsolePortEnv:             WorkerConsolePortDefault,
-		"HOME":                           "/root/agentteams-fs/agents/" + workerName,
+		"HOME":                           home,
+		HarnessWorkspaceDirEnv:           home,
+	}
+	if b.harnessWorkspaceBase() != config.DefaultHarnessWorkspaceBaseDir {
+		// Relocating the base must move the runtime home too: worker
+		// entrypoints derive WORKER_HOME from AGENTTEAMS_WORKER_HOME (their
+		// default is the historical /root/agentteams-fs/agents/<name>).
+		// Inject it only for an override so default deployments keep the
+		// existing Worker.spec.env override of the home (the reconciler then
+		// re-aligns the harness root with that home).
+		env["AGENTTEAMS_WORKER_HOME"] = home
 	}
 
 	b.applyClusterDefaults(env)
@@ -108,7 +150,8 @@ func (b *WorkerEnvBuilder) BuildManager(managerName string, prov *ManagerProvisi
 		"AGENTTEAMS_FS_SECRET_KEY":        prov.MinIOPassword,
 		"OPENCLAW_DISABLE_BONJOUR":        "1",
 		"OPENCLAW_MDNS_HOSTNAME":          "agentteams-manager",
-		"HOME":                            "/root/manager-workspace",
+		"HOME":                            ManagerWorkspaceDir,
+		HarnessWorkspaceDirEnv:            ManagerWorkspaceDir,
 		"AGENTTEAMS_RUNTIME":              runtime,
 	}
 
@@ -122,7 +165,7 @@ func (b *WorkerEnvBuilder) BuildManager(managerName string, prov *ManagerProvisi
 	env["AGENTTEAMS_WORKER_ROLE"] = "manager"
 	env["AGENTTEAMS_WORKER_NAME"] = "manager"
 	env["AGENTTEAMS_WORKER_CR_NAME"] = managerName
-	env["AGENTTEAMS_WORKER_HOME"] = "/root/manager-workspace"
+	env["AGENTTEAMS_WORKER_HOME"] = ManagerWorkspaceDir
 	env["AGENTTEAMS_WORKER_MATRIX_TOKEN"] = prov.MatrixToken
 	env["AGENTTEAMS_WORKER_GATEWAY_KEY"] = prov.GatewayKey
 	env["AGENTTEAMS_WORKER_ROOM_ID"] = prov.RoomID

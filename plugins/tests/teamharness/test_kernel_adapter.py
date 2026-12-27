@@ -23,7 +23,29 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from mcp.lifecycle import kernel_adapter  # noqa: E402
-from mcp.lifecycle.taskforge_client import KERNEL_TASKS, TaskForgeError  # noqa: E402
+from mcp.lifecycle.policy_effects import policy_fingerprint  # noqa: E402
+from mcp.lifecycle.taskforge_client import (  # noqa: E402
+    KERNEL_TASKS,
+    TaskForgeError,
+    TaskForgeUnavailable,
+)
+
+
+@pytest.fixture(autouse=True)
+def _unpinned_harness_workspace(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep this file hermetic under a worker-like shell env.
+
+    These adapter tests exercise explicit ``workspaceDir`` / legacy
+    resolution. A controller-pinned harness root wins over a divergent
+    workspaceDir argument by design (covered by
+    ``test_harness_workspace_env.py``), so clear the pin here.
+    """
+    for key in (
+        "AGENTTEAMS_HARNESS_WORKSPACE_DIR",
+        "AGENT_WORKSPACE",
+        "TEAMHARNESS_WORKSPACE",
+    ):
+        monkeypatch.delenv(key, raising=False)
 
 
 class _Stub(BaseHTTPRequestHandler):
@@ -390,8 +412,17 @@ def stub(monkeypatch: pytest.MonkeyPatch):
     server.server_close()
 
 
-def _taskflow(action: str, payload: dict[str, Any], role: str = "worker") -> dict[str, Any]:
-    return kernel_adapter.taskflow({"action": action, "payload": payload}, action, payload, role)
+def _taskflow(
+    action: str,
+    payload: dict[str, Any],
+    role: str = "worker",
+    *,
+    arguments: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    args: dict[str, Any] = {"action": action, "payload": payload}
+    if arguments:
+        args.update(arguments)
+    return kernel_adapter.taskflow(args, action, payload, role)
 
 
 def _create_calls(stub: Any) -> list[dict[str, Any]]:
@@ -550,15 +581,33 @@ def _assigned_row(task_id: str, assignee: str) -> dict[str, Any]:
             "version": 1}
 
 
-def test_delegate_existing_assigned_same_assignee_is_noop(stub: Any) -> None:
+def test_delegate_existing_assigned_same_assignee_is_noop(stub: Any, tmp_path: Path) -> None:
     # canonical flow: plan_dag pre-assigned the node; the leader re-delegates
     # the same worker -> idempotent ok, zero writes (kernel assign is only
     # valid from planned/prepared, so a re-POST would 409 invalid_transition)
-    stub.task_by_id["t1"] = _assigned_row("t1", "w1")
-    out = _taskflow("delegate_task", {"taskId": "t1", "projectId": "p1", "assignedTo": "w1", "title": "again"}, role="leader")
+    (tmp_path / "SOUL.md").write_text("governance v1", encoding="utf-8")
+    row = _assigned_row("t1", "w1")
+    row["metadata_json"] = {
+        "notifyTxn": "delegate-t1-orignonce01",
+        "dispatch": {
+            "policy_version": policy_fingerprint(tmp_path),
+            "basis": "taskflow.delegate_task",
+            "actor": "leader:w1",
+            "scope": {"task_id": "t1", "project_id": "p1", "assigned_to": "w1"},
+        },
+    }
+    stub.task_by_id["t1"] = dict(row)
+    out = _taskflow(
+        "delegate_task",
+        {"taskId": "t1", "projectId": "p1", "assignedTo": "w1", "title": "again"},
+        role="leader",
+        arguments={"workspaceDir": str(tmp_path)},
+    )
     assert out and out["ok"] and out["task"]["task_id"] == "t1"
     paths = [c["path"] for c in stub.calls if c["method"] == "POST"]
     assert paths == []  # no re-create, no assign, no reassign
+    assert [c for c in stub.calls if c["method"] == "PUT"] == []
+    assert "notification" not in out
 
 
 def test_delegate_existing_assigned_different_assignee_reassigns(stub: Any) -> None:
@@ -636,18 +685,35 @@ def test_delegate_redelegate_rotates_txn_and_carries_residual(stub: Any) -> None
     assert body["assigned_to"] == "w9"
 
 
-def test_delegate_same_assignee_retry_does_not_recommit(stub: Any) -> None:
+def test_delegate_same_assignee_retry_does_not_recommit(stub: Any, tmp_path: Path) -> None:
     # DEF-COORD-503 face 3 parity with file mode: a same-assignee retry of
     # an assigned task is an idempotent no-op - no meta re-commit, no
     # notification re-send (the attempt's notification already went out).
+    # The recorded mandate covers the current policy, so nothing is stale.
+    (tmp_path / "SOUL.md").write_text("governance v1", encoding="utf-8")
     row = _assigned_row("t1", "w1")
     row["version"] = 3
-    row["metadata_json"] = {"notifyTxn": "delegate-t1-orignonce01"}
+    row["metadata_json"] = {
+        "notifyTxn": "delegate-t1-orignonce01",
+        "dispatch": {
+            "policy_version": policy_fingerprint(tmp_path),
+            "basis": "taskflow.delegate_task",
+            "actor": "leader:w1",
+            "scope": {"task_id": "t1", "project_id": "p1", "assigned_to": "w1"},
+        },
+    }
     stub.task_by_id["t1"] = dict(row)
-    out = _taskflow("delegate_task", {"taskId": "t1", "projectId": "p1", "assignedTo": "w1", "title": "again"}, role="leader")
+    out = _taskflow(
+        "delegate_task",
+        {"taskId": "t1", "projectId": "p1", "assignedTo": "w1", "title": "again"},
+        role="leader",
+        arguments={"workspaceDir": str(tmp_path)},
+    )
     assert out and out["ok"]
     assert [c for c in stub.calls if c["method"] == "PUT"] == []
     assert [c for c in stub.calls if c["method"] == "POST"] == []
+    assert out["task"]["dispatch"]["policy_version"] == policy_fingerprint(tmp_path)
+    assert stub.task_by_id["t1"]["metadata_json"]["notifyTxn"] == "delegate-t1-orignonce01"
     assert "notification" not in out
 
 
@@ -678,6 +744,61 @@ def test_cancel_and_attention_and_review(stub: Any) -> None:
     assert _taskflow("cancel_task", {"taskId": "t1", "reason": "stop"}, role="leader")["ok"]
     assert _taskflow("request_attention", {"taskId": "t1", "kind": "decision"})["ok"]
     assert _taskflow("review_task", {"taskId": "t1", "verdict": "pass"})["ok"]
+
+
+def test_attention_forwards_nmh_and_keeps_absent_options_absent(stub: Any) -> None:
+    # A self-contained NMH caller nests options / suggested / expires_at in
+    # the envelope. The adapter must forward nmh verbatim and must NOT send a
+    # top-level options: [] that the service would compare against the nested
+    # echo (and reject as a mismatch); the service's guard sees the nested
+    # options through nmh.
+    stub.task_by_id["t1"] = {"id": "t1", "project_uid": "p1", "title": "task", "status": "in_flight"}
+    out = _taskflow(
+        "request_attention",
+        {
+            "taskId": "t1",
+            "kind": "decision",
+            "question": "Which node next?",
+            "nmh": {
+                "kind": "nmh_question",
+                "node": "D3",
+                "index": 2,
+                "total": 5,
+                "options": [{"id": "pg", "label": "Postgres"}],
+                "suggested": "pg",
+                "expires_at": "2026-11-19T00:00:00Z",
+            },
+            "expiresAt": "2026-11-19T00:00:00Z",
+            "resolvedBy": "alice",
+        },
+    )
+    assert out and out["ok"]
+    call = next(
+        c for c in stub.calls
+        if c["method"] == "POST" and c["path"] == "/api/v1/tasks/t1/attention"
+    )
+    body = json.loads(call["body"])
+    assert body["nmh"]["node"] == "D3"
+    assert body["nmh"]["options"] == [{"id": "pg", "label": "Postgres"}]
+    assert "options" not in body
+    assert body["resolved_by"] == "alice"
+    # The top-level expiresAt alias is forwarded as the canonical deadline.
+    assert body["timeout_at"] == "2026-11-19T00:00:00Z"
+
+    # An explicit top-level options[] stays on the wire (the service compares
+    # it with any nested nmh.options echo).
+    out = _taskflow(
+        "request_attention",
+        {"taskId": "t1", "kind": "decision", "options": [{"id": "a", "label": "A"}]},
+    )
+    assert out and out["ok"]
+    calls = [
+        c for c in stub.calls
+        if c["method"] == "POST" and c["path"] == "/api/v1/tasks/t1/attention"
+    ]
+    body = json.loads(calls[-1]["body"])
+    assert body["options"] == [{"id": "a", "label": "A"}]
+    assert "nmh" not in body
 
 
 def test_ack_requires_worker_role(stub: Any) -> None:
@@ -796,8 +917,17 @@ def test_conflict_maps_to_tool_error(stub: Any) -> None:
     assert out["code"] == "cancellation_conflict"
 
 
-def _projectflow(action: str, payload: dict[str, Any], role: str = "leader") -> dict[str, Any]:
-    return kernel_adapter.projectflow({"action": action, "payload": payload, "role": role}, action, payload)
+def _projectflow(
+    action: str,
+    payload: dict[str, Any],
+    role: str = "leader",
+    *,
+    arguments: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    args: dict[str, Any] = {"action": action, "payload": payload, "role": role}
+    if arguments:
+        args.update(arguments)
+    return kernel_adapter.projectflow(args, action, payload)
 
 
 def _task_row(task_id: str, status: str, assignee: str = "") -> dict[str, Any]:
@@ -1648,3 +1778,401 @@ def test_delegate_hidden_project_falls_back_to_task_paused_loop(stub: Any) -> No
     assert out is not None and out["ok"] is False
     assert out["code"] == "loop_paused" and out["status"] == 409
     assert [c["path"] for c in stub.calls if c["method"] == "POST"] == []
+
+
+# ---------------------------------------------------------------------------
+# TH-21 dispatch mandate parity on the kernel path
+# ---------------------------------------------------------------------------
+
+
+def _mandate_workspace(tmp_path: Path) -> Path:
+    (tmp_path / "SOUL.md").write_text("governance v1", encoding="utf-8")
+    return tmp_path
+
+
+def _kernel_delegate(
+    tmp_path: Path,
+    *,
+    task_id: str = "tx",
+    assigned: str = "w1",
+    account: str = "leader1",
+) -> dict[str, Any]:
+    return _taskflow(
+        "delegate_task",
+        {
+            "taskId": task_id,
+            "projectId": "p1",
+            "assignedTo": assigned,
+            "title": "do it",
+            "spec": "the spec",
+        },
+        role="leader",
+        arguments={"workspaceDir": str(tmp_path), "account_id": account},
+    )
+
+
+def _kernel_ack(
+    tmp_path: Path, task_id: str = "tx", *, account: str = "worker1"
+) -> dict[str, Any]:
+    return _taskflow(
+        "ack_task",
+        {"taskId": task_id},
+        role="worker",
+        arguments={"workspaceDir": str(tmp_path), "account_id": account},
+    )
+
+
+def test_kernel_delegate_records_dispatch_mandate(stub: Any, tmp_path: Path) -> None:
+    _mandate_workspace(tmp_path)
+    out = _kernel_delegate(tmp_path)
+    assert out is not None and out["ok"], out
+    expected = policy_fingerprint(tmp_path)
+    assert expected > 0
+    dispatch = stub.created_tasks["tx"]["metadata_json"]["dispatch"]
+    assert dispatch["policy_version"] == expected
+    assert dispatch["basis"] == "taskflow.delegate_task"
+    assert dispatch["actor"].startswith("leader:")
+    assert dispatch["scope"] == {
+        "task_id": "tx",
+        "project_id": "p1",
+        "assigned_to": "w1",
+    }
+    # The response view carries the mandate, like the file-mode task meta.
+    assert out["task"]["dispatch"] == dispatch
+
+
+def test_kernel_policy_change_blocks_resume(stub: Any, tmp_path: Path) -> None:
+    _mandate_workspace(tmp_path)
+    delegated = _kernel_delegate(tmp_path)
+    assert delegated is not None and delegated["ok"], delegated
+    (tmp_path / "SOUL.md").write_text("governance v2", encoding="utf-8")
+    acked = _kernel_ack(tmp_path)
+    assert acked is not None and acked["ok"] is False
+    assert acked["code"] == "policy_changed" and acked["status"] == 409
+    assert "policy" in acked["error"] and "delegate_task" in acked["error"]
+    # The task was not resumed: no claim was sent.
+    assert not [c for c in stub.calls if c["path"] == "/api/v1/tasks/tx/claim"]
+    assert stub.created_tasks["tx"]["status"] == "assigned"
+
+
+def test_kernel_unchanged_policy_allows_resume(stub: Any, tmp_path: Path) -> None:
+    _mandate_workspace(tmp_path)
+    assert _kernel_delegate(tmp_path)["ok"]
+    acked = _kernel_ack(tmp_path)
+    assert acked is not None and acked["ok"], acked
+    assert acked["task"]["status"] == "in_progress"
+    assert [c for c in stub.calls if c["path"] == "/api/v1/tasks/tx/claim"]
+
+
+def test_kernel_legacy_record_without_dispatch_allows_resume(
+    stub: Any, tmp_path: Path
+) -> None:
+    _mandate_workspace(tmp_path)
+    stub.task_by_id["t1"] = _assigned_row("t1", "w1")
+    acked = _kernel_ack(tmp_path, "t1")
+    assert acked is not None and acked["ok"], acked
+    assert "dispatch" not in acked["task"]
+
+
+def test_kernel_version_zero_baseline_is_never_rejected(
+    stub: Any, tmp_path: Path
+) -> None:
+    _mandate_workspace(tmp_path)
+    row = _assigned_row("t1", "w1")
+    row["metadata_json"] = {
+        "dispatch": {
+            "policy_version": 0,
+            "basis": "taskflow.delegate_task",
+            "actor": "leader:default",
+            "scope": {"task_id": "t1", "project_id": "p1", "assigned_to": "w1"},
+        }
+    }
+    stub.task_by_id["t1"] = row
+    acked = _kernel_ack(tmp_path, "t1")
+    assert acked is not None and acked["ok"], acked
+    assert acked["task"]["status"] == "in_progress"
+
+
+def test_kernel_without_workspace_records_zero_baseline(
+    stub: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Kernel deployments that never resolve a workspace keep the legacy
+    # behavior: version 0 is recorded and never enforced.
+    for key in (
+        "AGENTTEAMS_HARNESS_WORKSPACE_DIR",
+        "TEAMHARNESS_SHARED_DIR",
+        "AGENTTEAMS_SHARED_DIR",
+        "AGENT_WORKSPACE",
+        "TEAMHARNESS_WORKSPACE",
+        "QWENPAW_WORKING_DIR",
+        "COPAW_WORKING_DIR",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    delegated = _taskflow(
+        "delegate_task",
+        {"taskId": "tx", "projectId": "p1", "assignedTo": "w1", "title": "do it"},
+        role="leader",
+    )
+    assert delegated is not None and delegated["ok"], delegated
+    dispatch = stub.created_tasks["tx"]["metadata_json"]["dispatch"]
+    assert dispatch["policy_version"] == 0
+    acked = _taskflow("ack_task", {"taskId": "tx"}, role="worker")
+    assert acked is not None and acked["ok"], acked
+
+
+def test_kernel_redelegate_to_new_assignee_reanchors_mandate(
+    stub: Any, tmp_path: Path
+) -> None:
+    _mandate_workspace(tmp_path)
+    assert _kernel_delegate(tmp_path)["ok"]
+    (tmp_path / "SOUL.md").write_text("governance v2", encoding="utf-8")
+    out = _kernel_delegate(tmp_path, assigned="w2")
+    assert out is not None and out["ok"], out
+    assert out["task"]["assigned_to"] == "w2"
+    dispatch = stub.created_tasks["tx"]["metadata_json"]["dispatch"]
+    assert dispatch["policy_version"] == policy_fingerprint(tmp_path)
+    assert dispatch["scope"]["assigned_to"] == "w2"
+    # Re-anchored under the current policy, so the resume is allowed again.
+    acked = _kernel_ack(tmp_path)
+    assert acked is not None and acked["ok"], acked
+    assert acked["task"]["status"] == "in_progress"
+
+
+def test_kernel_advance_auto_dispatch_records_mandate(
+    stub: Any, tmp_path: Path
+) -> None:
+    _mandate_workspace(tmp_path)
+    _seed_main(stub, "in_progress", [("c1", "planned", "@w1:matrix.local")])
+    out = _taskflow(
+        "advance_task",
+        {"mainTaskId": "m1"},
+        role="leader",
+        arguments={"workspaceDir": str(tmp_path)},
+    )
+    assert out is not None and out["ok"], out
+    dispatch = stub.created_tasks["c1"]["metadata_json"]["dispatch"]
+    assert dispatch["policy_version"] == policy_fingerprint(tmp_path)
+    assert dispatch["scope"]["task_id"] == "c1"
+
+
+def test_kernel_start_task_auto_dispatch_records_mandate(
+    stub: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _mandate_workspace(tmp_path)
+    _install_fake_roomflow(monkeypatch)
+    out = _taskflow(
+        "start_task",
+        {
+            "taskId": "m1",
+            "projectId": "p1",
+            "spec": "build X",
+            "roomId": "!src:matrix.local",
+            "tasks": [
+                {"taskId": "c1", "title": "A", "assignedTo": "@w1:matrix.local", "spec": "do A"},
+            ],
+        },
+        role="leader",
+        arguments={"workspaceDir": str(tmp_path)},
+    )
+    assert out is not None and out["ok"], out
+    dispatch = stub.created_tasks["c1"]["metadata_json"]["dispatch"]
+    assert dispatch["policy_version"] == policy_fingerprint(tmp_path)
+    assert dispatch["scope"]["task_id"] == "c1"
+
+
+def test_projectflow_advance_auto_dispatch_records_mandate(
+    stub: Any, tmp_path: Path
+) -> None:
+    _mandate_workspace(tmp_path)
+    stub.task_list = [
+        {
+            "id": "n1",
+            "project_uid": "p1",
+            "title": "N1",
+            "status": "planned",
+            "assignee_id": "@w1:matrix.local",
+            "description": "spec n1",
+            "version": 1,
+        }
+    ]
+    out = _projectflow(
+        "advance_project",
+        {"projectId": "p1", "dispatchMode": "automatic", "roomId": "!r1:matrix.local"},
+        arguments={"workspaceDir": str(tmp_path)},
+    )
+    assert out is not None and out["ok"], out
+    dispatch = stub.created_tasks["n1"]["metadata_json"]["dispatch"]
+    assert dispatch["policy_version"] == policy_fingerprint(tmp_path)
+    assert dispatch["scope"]["task_id"] == "n1"
+
+
+# ---------------------------------------------------------------------------
+# TH-21 follow-up: same-assignee re-anchor + residual-commit hardening
+# ---------------------------------------------------------------------------
+
+
+def _count_delegate_notifications(
+    monkeypatch: pytest.MonkeyPatch, sends: list[dict[str, Any]]
+) -> None:
+    def fake_notify(*_args: Any, **kwargs: Any) -> dict[str, Any]:
+        sends.append(kwargs)
+        return {
+            "sent": True,
+            "eventId": "$evt-reanchor",
+            "roomId": "!r:test",
+            "assignee": kwargs.get("assignee", ""),
+        }
+
+    monkeypatch.setattr(kernel_adapter, "_send_delegate_notification", fake_notify)
+
+
+def test_kernel_same_assignee_redelegate_reanchors_after_policy_change(
+    stub: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _mandate_workspace(tmp_path)
+    sends: list[dict[str, Any]] = []
+    _count_delegate_notifications(monkeypatch, sends)
+    delegated = _kernel_delegate(tmp_path)
+    assert delegated is not None and delegated["ok"], delegated
+    assert len(sends) == 1
+    first_txn = stub.created_tasks["tx"]["metadata_json"]["notifyTxn"]
+    assert stub.created_tasks["tx"]["version"] == 2
+    (tmp_path / "SOUL.md").write_text("governance v2", encoding="utf-8")
+    blocked = _kernel_ack(tmp_path)
+    assert blocked is not None and blocked["ok"] is False
+    assert blocked["code"] == "policy_changed" and blocked["status"] == 409
+    for hint in ("same assignee", "reassign to a new assignee", "cancel+redelegate", "delegate_task"):
+        assert hint in blocked["error"], blocked["error"]
+    redelegated = _kernel_delegate(tmp_path)
+    assert redelegated is not None and redelegated["ok"], redelegated
+    assert "notification" not in redelegated
+    # Exactly one repair commit, under the row's current version (2), with
+    # the mandate re-anchored to the current policy; no re-notification and
+    # no notifyTxn rotation.
+    puts = [c for c in stub.calls if c["method"] == "PUT"]
+    assert [c["path"] for c in puts] == ["/api/v1/tasks/tx/meta"] * 2
+    assert puts[1]["headers"].get("If-Match") == "2"
+    body = json.loads(puts[1]["body"])
+    assert body["dispatch"]["policy_version"] == policy_fingerprint(tmp_path)
+    assert body["dispatch"]["scope"]["assigned_to"] == "w1"
+    assert body["notifyTxn"] == first_txn
+    row = stub.created_tasks["tx"]
+    assert row["version"] == 3
+    assert row["metadata_json"]["dispatch"]["policy_version"] == policy_fingerprint(tmp_path)
+    assert len(sends) == 1  # re-anchor never re-notifies
+    acked = _kernel_ack(tmp_path)
+    assert acked is not None and acked["ok"], acked
+    assert acked["task"]["status"] == "in_progress"
+
+
+def test_kernel_meta_put_failure_is_typed_and_same_assignee_repairs(
+    stub: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _mandate_workspace(tmp_path)
+    sends: list[dict[str, Any]] = []
+    _count_delegate_notifications(monkeypatch, sends)
+    monkeypatch.setattr(kernel_adapter, "_META_COMMIT_DELAY_SECONDS", 0)
+    original_put = kernel_adapter.TaskForgeClient.put
+    fail = {"on": True}
+    attempts = {"meta": 0}
+
+    def flaky_put(
+        self: Any, path: str, payload: Any = None, *,
+        if_match: str | None = None, **kw: Any,
+    ) -> Any:
+        if fail["on"] and path.endswith("/meta"):
+            attempts["meta"] += 1
+            raise TaskForgeUnavailable("meta PUT dropped")
+        return original_put(self, path, payload, if_match=if_match, **kw)
+
+    monkeypatch.setattr(kernel_adapter.TaskForgeClient, "put", flaky_put)
+    failed = _kernel_delegate(tmp_path)
+    assert failed is not None and failed["ok"] is False
+    assert failed["code"] == "dispatch_mandate_not_recorded"
+    assert "dispatch_mandate_not_recorded" in failed["error"]
+    assert attempts["meta"] == kernel_adapter._META_COMMIT_ATTEMPTS
+    row = stub.created_tasks["tx"]
+    assert row["status"] == "assigned"  # /assign succeeded
+    assert not row.get("metadata_json")  # residual absent -> never OK
+    assert sends == []  # commit precedes room membership/notification
+    # Same-assignee retry re-anchors the missing residual and succeeds.
+    fail["on"] = False
+    repaired = _kernel_delegate(tmp_path)
+    assert repaired is not None and repaired["ok"], repaired
+    assert "notification" not in repaired
+    row = stub.created_tasks["tx"]
+    residual = row["metadata_json"]
+    assert residual["dispatch"]["policy_version"] == policy_fingerprint(tmp_path)
+    assert residual["dispatch"]["scope"] == {
+        "task_id": "tx", "project_id": "p1", "assigned_to": "w1",
+    }
+    txn = residual["notifyTxn"]
+    assert txn.startswith("delegate-tx-")
+    assert row["version"] == 2
+    assert sends == []
+    puts = [c for c in stub.calls if c["method"] == "PUT"]
+    assert [c["path"] for c in puts] == ["/api/v1/tasks/tx/meta"]
+    assert puts[0]["headers"].get("If-Match") == "1"
+    # Once repaired, another same-assignee retry is a pure no-op.
+    assert _kernel_delegate(tmp_path)["ok"]
+    assert [c for c in stub.calls if c["method"] == "PUT"] == puts
+    assert stub.created_tasks["tx"]["metadata_json"]["notifyTxn"] == txn
+    assert sends == []
+    acked = _kernel_ack(tmp_path)
+    assert acked is not None and acked["ok"], acked
+
+
+def test_kernel_meta_put_lost_response_is_idempotently_recovered(
+    stub: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A commit that lands server-side but whose response is lost must not
+    # fail the delegate or double-notify: the retry hits a CAS conflict and
+    # the adapter accepts the already-recorded matching mandate.
+    _mandate_workspace(tmp_path)
+    sends: list[dict[str, Any]] = []
+    _count_delegate_notifications(monkeypatch, sends)
+    monkeypatch.setattr(kernel_adapter, "_META_COMMIT_DELAY_SECONDS", 0)
+    original_put = kernel_adapter.TaskForgeClient.put
+    meta_calls = {"n": 0}
+
+    def lost_response_put(
+        self: Any, path: str, payload: Any = None, *,
+        if_match: str | None = None, **kw: Any,
+    ) -> Any:
+        if path.endswith("/meta"):
+            meta_calls["n"] += 1
+            if meta_calls["n"] == 1:
+                original_put(self, path, payload, if_match=if_match, **kw)
+                raise TaskForgeUnavailable("response lost after commit")
+        return original_put(self, path, payload, if_match=if_match, **kw)
+
+    monkeypatch.setattr(kernel_adapter.TaskForgeClient, "put", lost_response_put)
+    out = _kernel_delegate(tmp_path)
+    assert out is not None and out["ok"], out
+    assert "notification" in out and len(sends) == 1
+    assert meta_calls["n"] == 2  # first committed, retry saw the CAS conflict
+    row = stub.created_tasks["tx"]
+    assert row["version"] == 2
+    assert row["metadata_json"]["dispatch"]["policy_version"] == policy_fingerprint(tmp_path)
+
+
+def test_kernel_same_assignee_redelegate_repairs_legacy_missing_mandate(
+    stub: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A pre-fence assigned record (no dispatch) is re-anchored on the next
+    # same-assignee retry: the existing notifyTxn is kept and no notification
+    # is sent again.
+    _mandate_workspace(tmp_path)
+    sends: list[dict[str, Any]] = []
+    _count_delegate_notifications(monkeypatch, sends)
+    row = _assigned_row("t1", "w1")
+    row["metadata_json"] = {"notifyTxn": "delegate-t1-orignonce01"}
+    stub.task_by_id["t1"] = dict(row)
+    out = _kernel_delegate(tmp_path, task_id="t1", assigned="w1")
+    assert out is not None and out["ok"], out
+    puts = [c for c in stub.calls if c["method"] == "PUT"]
+    assert [c["path"] for c in puts] == ["/api/v1/tasks/t1/meta"]
+    body = json.loads(puts[0]["body"])
+    assert body["dispatch"]["policy_version"] == policy_fingerprint(tmp_path)
+    assert body["notifyTxn"] == "delegate-t1-orignonce01"
+    assert sends == []

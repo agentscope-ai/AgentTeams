@@ -29,6 +29,14 @@ def test_default_workspace_prefers_worker_shared_dir(
     monkeypatch,
 ) -> None:
     server = _load_server()
+    # Legacy precedence (shared dir parent): a controller-pinned harness root
+    # wins by design, so keep this test hermetic under such a shell env.
+    for key in (
+        "AGENTTEAMS_HARNESS_WORKSPACE_DIR",
+        "AGENT_WORKSPACE",
+        "TEAMHARNESS_WORKSPACE",
+    ):
+        monkeypatch.delenv(key, raising=False)
     shared_dir = tmp_path / "teams" / "demo-team" / "shared"
     monkeypatch.setenv("TEAMHARNESS_SHARED_DIR", str(shared_dir))
     monkeypatch.setenv("QWENPAW_WORKING_DIR", str(tmp_path / "agent" / ".qwenpaw"))

@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
 from mcp.common.constants import TERMINAL_TASK_STATUSES
 from mcp.common.constants import TOOL_NAMES as _ALL_TOOLS
+from mcp.common.paths import _harness_workspace_configured, _shared_root
 
 # Governance files of one agent workspace: a change to any of them can
 # change what the owning runtime is allowed or expected to do, so it
@@ -74,6 +76,29 @@ def policy_fingerprint(root: Path | str) -> int:
         return 0
     digest = hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
     return int(digest[:16], 16)
+
+
+def policy_warning_marker(root: Path | str | None, version: int) -> str:
+    """Audit marker for a mandate recorded on the version-0 baseline.
+
+    Version 0 stays fail-open (legacy / pre-fence records are never
+    rejected). When the controller pinned the harness workspace
+    (``AGENTTEAMS_HARNESS_WORKSPACE_DIR``) and the resolved governance root
+    carries no governance file at all, the mandate is recorded without
+    enforcement: make that visible (stderr warning + dispatch marker)
+    instead of silently hashing absent files. Returns the marker string, or
+    ``""`` when there is nothing to report.
+    """
+    if version != 0 or not _harness_workspace_configured():
+        return ""
+    where = f" under {root}" if root is not None else " (workspaceDir unavailable)"
+    print(
+        "teamharness: policy_version 0 for the dispatch mandate: no governance "
+        f"file ({', '.join(GOVERNANCE_FILES)}) found under the harness "
+        f"governance root{where}; the mandate is recorded without enforcement",
+        file=sys.stderr,
+    )
+    return "governance_absent"
 
 
 def _governance_runtimes(parent_segments: list[str]) -> tuple[str, ...]:
@@ -165,8 +190,8 @@ def _as_path(workspace: Path | str | dict[str, Any] | None) -> Path | None:
     return Path(value).expanduser() if value else None
 
 
-def _in_flight_tasks(workspace: Path, runtimes: frozenset[str]) -> list[dict[str, Any]]:
-    tasks_root = workspace / "shared" / "tasks"
+def _in_flight_tasks(shared_root: Path, runtimes: frozenset[str]) -> list[dict[str, Any]]:
+    tasks_root = shared_root / "tasks"
     found: list[dict[str, Any]] = []
     if not tasks_root.is_dir() or not runtimes:
         return found
@@ -227,7 +252,11 @@ def compute_policy_effects(
     if affected:
         root = _as_path(workspace)
         if root is not None:
-            in_flight = _in_flight_tasks(root, frozenset(affected))
+            # A taskflow-style arguments dict resolves the shared tree like
+            # the task paths do (team-scoped shared stays the task root); a
+            # bare workspace path keeps the historical <workspace>/shared.
+            shared_root = _shared_root(workspace) if isinstance(workspace, dict) else root / "shared"
+            in_flight = _in_flight_tasks(shared_root, frozenset(affected))
     effects: dict[str, Any] = {
         "areas": sorted(areas),
         "affected_runtimes": affected,

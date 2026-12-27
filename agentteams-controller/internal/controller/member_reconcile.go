@@ -1165,6 +1165,14 @@ func buildMemberWorkerEnv(ctx context.Context, d MemberDeps, m MemberContext, pr
 			workerEnv[k] = string(v)
 		}
 	}
+	// The harness workspace root follows the worker's actual home. The
+	// controller injects base/<name>; when a deployment overrides the home
+	// through the documented Worker.spec.env AGENTTEAMS_WORKER_HOME (only
+	// possible with the default base), re-align the pinned harness root so
+	// TeamHarness layout and governance lookup follow that home.
+	if home := strings.TrimSpace(workerEnv["AGENTTEAMS_WORKER_HOME"]); home != "" {
+		workerEnv[service.HarnessWorkspaceDirEnv] = home
+	}
 	return workerEnv, nil
 }
 

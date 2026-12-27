@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -153,16 +154,22 @@ def run(project, kind):
         if kind == "complex-settlement":
             results += check_modules(code, root)
             results.append(check_parser_reuse(code, root))
-        with (root / "tests.log").open("wb") as log:
-            try:
-                tests = subprocess.run([sys.executable, "-S", "-B", "-m", "unittest", "discover"], cwd=code,
-                                       stdout=log, stderr=log, timeout=30)
+        try:
+            # Root discovery skips tests/ without __init__.py. Only retry an
+            # empty run (exit 0 or 5 depending on Python), never a failing suite.
+            for args in ([], ["-s", "tests"]):
+                with (root / "tests.log").open("wb") as log:
+                    tests = subprocess.run([sys.executable, "-S", "-B", "-m", "unittest", "discover", *args],
+                                           cwd=code, stdout=log, stderr=log, timeout=30)
                 text = (root / "tests.log").read_text(encoding="utf-8", errors="replace")
-                import re
                 counts = re.findall(r"Ran (\d+) tests? in", text)
-                results.append({"case": "delivered-unittest", "passed": tests.returncode == 0 and bool(counts) and int(counts[-1]) > 0})
-            except subprocess.TimeoutExpired:
-                results.append({"case": "delivered-unittest", "passed": False, "error": "TimeoutExpired"})
+                if (tests.returncode not in (0, 5) or not counts or int(counts[-1]) != 0
+                        or not (code / "tests").is_dir()):
+                    break
+            passed = tests.returncode == 0 and bool(counts) and int(counts[-1]) > 0
+            results.append({"case": "delivered-unittest", "passed": passed})
+        except subprocess.TimeoutExpired:
+            results.append({"case": "delivered-unittest", "passed": False, "error": "TimeoutExpired"})
     return {"schemaVersion": 1, "caseId": kind, "passed": all(r["passed"] for r in results),
             "checks": results, "scope": "business behavior only; not Harness certification"}
 

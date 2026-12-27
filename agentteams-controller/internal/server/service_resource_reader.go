@@ -210,7 +210,7 @@ func (r *serviceFirstReader) List(ctx context.Context, list client.ObjectList, o
 		for _, opt := range opts {
 			opt.ApplyToList(lo)
 		}
-		if !lo.LabelSelector.Empty() {
+		if lo.LabelSelector != nil && !lo.LabelSelector.Empty() {
 			goto fallback
 		}
 		switch o := list.(type) {

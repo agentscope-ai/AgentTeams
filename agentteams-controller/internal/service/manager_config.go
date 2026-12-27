@@ -154,8 +154,12 @@ func (l *ManagerConfigStore) putManagerRuntimeConfig(ctx context.Context, doc me
 			return err
 		}
 	}
-	if err := preserveRuntimeConfigGeneration(ctx, l.OSS, key, &doc); err != nil {
+	changed, err := preserveRuntimeConfigGeneration(ctx, l.OSS, key, &doc)
+	if err != nil {
 		return err
+	}
+	if !changed {
+		return nil // Effective content unchanged: no rewrite, no version bump, no storage churn.
 	}
 	payload, err := yaml.Marshal(doc)
 	if err != nil {
@@ -255,8 +259,12 @@ func (l *ManagerConfigStore) updateManagerRuntimeAllowFrom(ctx context.Context, 
 	if !changed {
 		return backend.UsesMemberRuntimeConfig(doc.Member.Runtime), nil
 	}
-	if err := preserveRuntimeConfigGeneration(ctx, l.OSS, key, &doc); err != nil {
+	changed, err = preserveRuntimeConfigGeneration(ctx, l.OSS, key, &doc)
+	if err != nil {
 		return true, err
+	}
+	if !changed {
+		return backend.UsesMemberRuntimeConfig(doc.Member.Runtime), nil
 	}
 	payload, err := yaml.Marshal(doc)
 	if err != nil {

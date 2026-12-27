@@ -207,6 +207,11 @@ app.kubernetes.io/component: {{ .component }}
 {{- printf "%s:%s" .Values.worker.defaultImage.deepseekHarness.repository $tag }}
 {{- end }}
 
+{{- define "agentteams.worker.piImage" -}}
+{{- $tag := default (include "agentteams.globalImageTag" .) .Values.worker.defaultImage.pi.tag }}
+{{- printf "%s:%s" .Values.worker.defaultImage.pi.repository $tag }}
+{{- end }}
+
 {{- define "agentteams.worker.codexImage" -}}
 {{- $tag := default (include "agentteams.globalImageTag" .) .Values.worker.defaultImage.codex.tag }}
 {{- printf "%s:%s" .Values.worker.defaultImage.codex.repository $tag }}

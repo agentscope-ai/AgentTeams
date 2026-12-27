@@ -81,6 +81,50 @@ func (h *CoordinationHandler) PostEvent(w http.ResponseWriter, r *http.Request) 
 
 }
 
+// outboxDeferral remembers, per pending receipt key, the next time the drain
+// should read it again. Backed-off receipts and active leases
+// are then not fetched on every 2 s tick. The durable queue stays authoritative:
+// the map only avoids redundant reads within this process.
+type outboxDeferral struct {
+	mu    sync.Mutex
+	until map[string]time.Time
+}
+
+func (d *outboxDeferral) waiting(key string, now time.Time) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	until, ok := d.until[key]
+	if !ok {
+		return false
+	}
+	if !until.After(now) {
+		delete(d.until, key)
+		return false
+	}
+	return true
+}
+
+func (d *outboxDeferral) deferUntil(key string, until time.Time) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.until == nil {
+		d.until = make(map[string]time.Time)
+	}
+	d.until[key] = until
+}
+
+// prune drops expired entries, including keys whose receipts were archived or
+// deleted and therefore never looked up again.
+func (d *outboxDeferral) prune(now time.Time) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for key, until := range d.until {
+		if !until.After(now) {
+			delete(d.until, key)
+		}
+	}
+}
+
 // The durable queue remains authoritative; this local hint only avoids waiting
 // for the recovery scan. Coalescing hints is safe because each drain scans it.
 func (h *CoordinationHandler) wakeRunner() {
@@ -119,6 +163,8 @@ func (h *CoordinationHandler) drain(ctx context.Context) {
 	if h.deps.OSS == nil {
 		return
 	}
+	now := time.Now().UTC()
+	h.outboxDefer.prune(now)
 	cursor := ""
 	for {
 		entries, next, err := h.deps.OSS.ListObjectsRecursive(ctx, coordinationPending, cursor, 100)
@@ -128,16 +174,22 @@ func (h *CoordinationHandler) drain(ctx context.Context) {
 		// Bound concurrent network I/O without serializing all Worker callbacks.
 		sem := make(chan struct{}, 12)
 		done := make(chan struct{}, len(entries))
+		spawned := 0
 		for _, entry := range entries {
 			key := path.Join(coordinationPending, entry.Name)
+			if h.outboxDefer.waiting(key, now) {
+				// Backed off or leased: skip the fetch until its deadline.
+				continue
+			}
 			select {
 			case sem <- struct{}{}:
 			case <-ctx.Done():
 				return
 			}
+			spawned++
 			go func() { defer func() { <-sem; done <- struct{}{} }(); h.step(ctx, key) }()
 		}
-		for range entries {
+		for i := 0; i < spawned; i++ {
 			select {
 			case <-done:
 			case <-ctx.Done():
@@ -165,17 +217,23 @@ func (h *CoordinationHandler) step(ctx context.Context, key string) {
 	if json.Unmarshal(data, &d) != nil {
 		return
 	}
+	now := time.Now().UTC()
 	// A confirmed failed first turn stays addressable until an operator
-	// explicitly requeues it. No delivery lease or failure notice is needed.
+	// explicitly requeues it. No delivery lease or failure notice is needed,
+	// but another replica may requeue it at any time. Do not cache the failure.
 	if d.Status == "failed" && d.HandoffRetryable {
 		return
 	}
-	now := time.Now().UTC()
 	// Admission can precede the prepared -> assigned commit. Its local wake
 	// must recheck that queued intent immediately, while real delivery errors
 	// retain their retry backoff and every execution still acquires the lease.
 	waitingAssignment := d.Status == "queued" && d.Event.Kind == "task_assigned" && d.Error == ""
-	if d.LeaseUntil.After(now) || d.NextAttempt.After(now) && !waitingAssignment {
+	if d.LeaseUntil.After(now) {
+		h.outboxDefer.deferUntil(key, d.LeaseUntil)
+		return
+	}
+	if d.NextAttempt.After(now) && !waitingAssignment {
+		h.outboxDefer.deferUntil(key, d.NextAttempt)
 		return
 	}
 	d.LeaseUntil = now.Add(30 * time.Second)

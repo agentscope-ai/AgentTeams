@@ -149,7 +149,7 @@ func (h *TaskRecoveryHandler) runningWorkerInstance(ctx context.Context, w *v1be
 	if status.Runtime == "" || !backend.ValidRuntime(status.Runtime) {
 		return "", "", fmt.Errorf("current worker Harness cannot be verified; recreate the instance with runtime identity")
 	}
-	return b.Name() + "/" + status.InstanceID, status.Runtime, nil
+	return b.Name() + "/" + status.InstanceID, service.WorkerHarnessRuntime(status.Runtime), nil
 }
 
 func (h *TaskRecoveryHandler) workerBackend(ctx context.Context, w *v1beta1.Worker) (backend.WorkerBackend, error) {

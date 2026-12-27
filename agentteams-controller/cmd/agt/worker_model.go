@@ -20,7 +20,7 @@ func (c *APIClient) createWorker(body map[string]any, result any) error {
 	if runtime == "" {
 		runtime = os.Getenv("AGENTTEAMS_DEFAULT_WORKER_RUNTIME")
 	}
-	if runtime != "antigravity" && runtime != "codex-chatgpt" && os.Getenv("AGENTTEAMS_AGENT_ROLE") == "manager" {
+	if workerLoginProvider(runtime) == "" && os.Getenv("AGENTTEAMS_AGENT_ROLE") == "manager" {
 		model, _ := body["model"].(string)
 		if model == "" {
 			model = defaultWorkerModel()

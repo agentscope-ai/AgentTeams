@@ -13,12 +13,20 @@ import (
 	"time"
 )
 
+func BrowserSubscription(runtime string) bool {
+	return runtime == RuntimeQwenChatGPT || runtime == RuntimeDSHChatGPT
+}
+
 func IsSubscription(runtime string) bool {
-	return runtime == RuntimeAntigravity || runtime == RuntimeChatGPT
+	return BrowserSubscription(runtime) || runtime == RuntimeAntigravity || runtime == RuntimeChatGPT
 }
 
 func (d *DockerBackend) subscriptionImage(runtime string) string {
 	switch runtime {
+	case RuntimeQwenChatGPT:
+		return d.config.QwenChatGPTImage
+	case RuntimeDSHChatGPT:
+		return d.config.DSHChatGPTImage
 	case RuntimeChatGPT:
 		return d.config.CodexWorkerImage
 	case RuntimeAntigravity:
@@ -35,6 +43,10 @@ func (d *DockerBackend) prepareNativeAccount(ctx context.Context, req *CreateReq
 		return fmt.Errorf("native account requires a persistent member UID")
 	}
 	image := d.subscriptionImage(req.Runtime)
+	// Workspace migration pins the trusted tag to a digest before launch.
+	if BrowserSubscription(req.Runtime) && strings.HasPrefix(req.Image, "sha256:") && d.matchesConfiguredHarnessImage(ctx, req.Runtime, req.Image, req.Image) {
+		image = req.Image
+	}
 	if image == "" || (req.Image != "" && req.Image != image) {
 		return fmt.Errorf("native account requires the operator-configured harness image")
 	}
@@ -66,6 +78,15 @@ func (d *DockerBackend) prepareNativeAccount(ctx context.Context, req *CreateReq
 			delete(req.Env, key)
 		}
 	}
+	if BrowserSubscription(req.Runtime) {
+		if req.Env == nil {
+			req.Env = make(map[string]string)
+		}
+		if req.Env["AGENTTEAMS_AGENT_ROLE"] == "manager" {
+			return fmt.Errorf("browser subscription requires Worker")
+		}
+		req.Env["AGENTTEAMS_BROWSER_SUBSCRIPTION"] = req.Runtime
+	}
 	if req.Runtime == RuntimeChatGPT {
 		if req.Env == nil {
 			req.Env = make(map[string]string)
@@ -75,7 +96,7 @@ func (d *DockerBackend) prepareNativeAccount(ctx context.Context, req *CreateReq
 	root := "/var/lib/" + req.Runtime
 	for _, mount := range req.Volumes {
 		target := path.Clean(mount.ContainerPath)
-		if req.Runtime == RuntimeChatGPT && target != "/root/manager-workspace" && target != "/host-share" {
+		if (req.Runtime == RuntimeChatGPT || BrowserSubscription(req.Runtime)) && target != "/root/manager-workspace" && target != "/host-share" {
 			return fmt.Errorf("unexpected mount on ChatGPT member")
 		}
 		if target == "/" || target == "/var" || target == "/var/lib" || target == root ||
@@ -125,6 +146,13 @@ func (d *DockerBackend) ChatGPTLogin(ctx context.Context, name, uid, action, tic
 	return d.subscriptionLogin(ctx, RuntimeChatGPT, name, uid, action, ticket, "")
 }
 
+func (d *DockerBackend) BrowserLogin(ctx context.Context, runtime, name, uid, action, ticket, code string) (LoginResult, error) {
+	if !BrowserSubscription(runtime) {
+		return LoginResult{}, fmt.Errorf("invalid runtime")
+	}
+	return d.subscriptionLogin(ctx, runtime, name, uid, action, ticket, code)
+}
+
 var deviceCodePattern = regexp.MustCompile("^[A-Z0-9]{4}-[A-Z0-9]{4,5}$")
 
 func (d *DockerBackend) subscriptionLogin(ctx context.Context, runtime, name, uid, action, ticket, code string) (LoginResult, error) {
@@ -153,7 +181,10 @@ func (d *DockerBackend) subscriptionLogin(ctx context.Context, runtime, name, ui
 		Config struct{ Image string }
 		Mounts []struct{ Name, Destination string }
 	}
-	if res.StatusCode != 200 || json.NewDecoder(res.Body).Decode(&info) != nil || info.ID == "" || info.Config.Image != image {
+	if res.StatusCode != 200 || json.NewDecoder(res.Body).Decode(&info) != nil || info.ID == "" {
+		return result, unavailable
+	}
+	if info.Config.Image != image && !(BrowserSubscription(runtime) && strings.HasPrefix(info.Config.Image, "sha256:") && d.matchesConfiguredHarnessImage(ctx, runtime, info.Config.Image, info.Config.Image)) {
 		return result, unavailable
 	}
 	trusted := false
@@ -165,7 +196,7 @@ func (d *DockerBackend) subscriptionLogin(ctx context.Context, runtime, name, ui
 	if !trusted {
 		return result, unavailable
 	}
-	if action == "submit" {
+	if action == "submit" || (BrowserSubscription(runtime) && action == "start") {
 		if code == "" || len(code) > 4096 || strings.ContainsAny(code, "\r\n") {
 			return result, unavailable
 		}
@@ -173,9 +204,29 @@ func (d *DockerBackend) subscriptionLogin(ctx context.Context, runtime, name, ui
 		code = ""
 	}
 	cmd := []string{"/opt/venv/bin/python", "-I", "/opt/at/account.py", action, ticket}
+	if BrowserSubscription(runtime) {
+		cmd[0] = "/opt/at/venv/bin/python"
+	}
 	out, _, status, err := d.execByID(ctx, info.ID, cmd, 55*time.Second, code)
 	if err != nil || status != 0 || json.Unmarshal([]byte(out), &result) != nil {
 		return LoginResult{}, unavailable
+	}
+	if BrowserSubscription(runtime) {
+		switch action {
+		case "start":
+			u, e := url.Parse(result.URL)
+			if e != nil || u.Scheme != "https" || u.Host != "auth.openai.com" || u.User != nil || u.Path != "/api/accounts/authorize" {
+				return LoginResult{}, unavailable
+			}
+			return LoginResult{URL: result.URL}, nil
+		case "models":
+			return LoginResult{Models: result.Models}, nil
+		case "status":
+			if result.Reason == "pending" {
+				return LoginResult{Reason: "pending"}, nil
+			}
+		}
+		return LoginResult{Authenticated: result.Authenticated}, nil
 	}
 	if runtime == RuntimeChatGPT {
 		if action == "models" {

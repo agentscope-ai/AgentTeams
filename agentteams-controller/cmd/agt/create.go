@@ -67,10 +67,10 @@ func createWorkerCmd() *cobra.Command {
 			if err := validateWorkerName(name); err != nil {
 				return err
 			}
-			if grantRecipient != "" && ((runtime != "codex-chatgpt" && runtime != "antigravity") || !regexp.MustCompile(`^@[^:\s]+:[^\s]+$`).MatchString(grantRecipient) || outputFmt == "json") {
+			if grantRecipient != "" && (workerLoginProvider(runtime) == "" || !regexp.MustCompile(`^@[^:\s]+:[^\s]+$`).MatchString(grantRecipient) || outputFmt == "json") {
 				return fmt.Errorf("--authorize-for requires a subscription runtime, a verified administrator Matrix ID and text output")
 			}
-			if model == "" && runtime != "" && runtime != "antigravity" && runtime != "codex-chatgpt" {
+			if model == "" && runtime != "" && workerLoginProvider(runtime) == "" {
 				model = defaultWorkerModel()
 			}
 			if soulFile != "" {
@@ -126,17 +126,14 @@ func createWorkerCmd() *cobra.Command {
 			}
 
 			if grantRecipient != "" {
-				provider := "antigravity-worker"
-				if runtime == "codex-chatgpt" {
-					provider = "chatgpt-worker"
-				}
+				provider := workerLoginProvider(runtime)
 				if err := requestCard(cmd, map[string]any{"provider": provider, "name": name, "recipient": grantRecipient}); err != nil {
 					return fmt.Errorf("worker/%s created but card unavailable. Do not repeat creation. Retry agt gateway secure-input %s %s with the verified recipient: %w", name, provider, name, err)
 				}
 				return nil
 			}
 			// Account setup requires the member to exist before it can become Ready.
-			if runtime == "codex-chatgpt" || createResp["runtime"] == "codex-chatgpt" || runtime == "antigravity" || createResp["runtime"] == "antigravity" {
+			if workerLoginProvider(runtime) != "" || createResp["runtime"] == "codex-chatgpt" || runtime == "antigravity" || createResp["runtime"] == "antigravity" {
 				if outputFmt == "json" {
 					printJSON(createResp)
 				} else {
@@ -171,7 +168,7 @@ func createWorkerCmd() *cobra.Command {
 	cmd.Flags().StringVar(&modelProvider, "model-provider", "", "Gateway connection for this model (Manager resolves unique aliases automatically)")
 	cmd.Flags().StringVar(&model, "model", "", "LLM model ID (default: $AGENTTEAMS_DEFAULT_MODEL, else qwen3.8-flash)")
 	cmd.Flags().StringVar(&grantRecipient, "authorize-for", "", "Return a subscription card only for the verified administrator in your current private chat")
-	cmd.Flags().StringVar(&runtime, "runtime", "", "Agent runtime (qwenpaw|codex|antigravity|codex-chatgpt|claudecode|hermes|deepseek-harness|openhuman|copaw|openclaw); OpenClaw is legacy and not recommended")
+	cmd.Flags().StringVar(&runtime, "runtime", "", "Agent runtime (qwenpaw|codex|antigravity|codex-chatgpt|qwenpaw-chatgpt|deepseek-harness-chatgpt|claudecode|hermes|deepseek-harness|openhuman|copaw|openclaw); OpenClaw is legacy and not recommended")
 	cmd.Flags().StringVar(&image, "image", "", "Container image override")
 	cmd.Flags().StringVar(&identity, "identity", "", "Worker identity description")
 	cmd.Flags().StringVar(&soul, "soul", "", "Worker SOUL.md content (inline)")
@@ -570,4 +567,16 @@ func setIfNotEmpty(m map[string]interface{}, key, value string) {
 	if value != "" {
 		m[key] = value
 	}
+}
+
+func workerLoginProvider(runtime string) string {
+	switch runtime {
+	case "antigravity":
+		return "antigravity-worker"
+	case "codex-chatgpt":
+		return "chatgpt-worker"
+	case "qwenpaw-chatgpt", "deepseek-harness-chatgpt":
+		return runtime + "-worker"
+	}
+	return ""
 }

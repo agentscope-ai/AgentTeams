@@ -7,6 +7,7 @@ import (
 
 	v1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
@@ -37,6 +38,18 @@ func checkLoginFence(t *testing.T, runtime, prefix string) {
 					t.Fatal("manager could operate authorization", action, got)
 				}
 			}
+			s.mu.Lock()
+			s.entries[id].started = true
+			s.mu.Unlock()
+			if got := siCall(s, siAdmin, "POST", id, "cancel", nil).Code; got != 409 {
+				t.Fatal("reported cancellation without backend", got)
+			}
+			s.mu.Lock()
+			if s.entries[id].Status != "pending" || s.entries[id].nativeBusy {
+				t.Fatal("cannot retry")
+			}
+			s.entries[id].started = false
+			s.mu.Unlock()
 			if got := siCall(s, siAdmin, "POST", id, "cancel", nil).Code; got != 200 {
 				t.Fatal(got)
 			}
@@ -68,5 +81,39 @@ func checkLoginFence(t *testing.T, runtime, prefix string) {
 	after, _, err := s.nativeTarget(ctx, spec)
 	if err != nil || before == after {
 		t.Fatal("replacement retained login grant", err)
+	}
+}
+
+func TestBrowserWorkerTickets(t *testing.T) {
+	for _, runtime := range []string{"qwenpaw-chatgpt", "deepseek-harness-chatgpt"} {
+		t.Run(runtime, func(t *testing.T) {
+			s := testSecureInputs(t, &gatewayAssets{resources: &ResourceHandler{}})
+			w := &v1.Worker{}
+			w.Name, w.Namespace, w.UID, w.Spec.Runtime = "probe", "default", "uid", runtime
+			if err := s.reader.(client.Client).Create(context.Background(), w); err != nil {
+				t.Fatal(err)
+			}
+			for _, who := range []auth.CallerIdentity{siManager, siAdmin} {
+				spec := map[string]string{"provider": runtime + "-worker", "name": "probe", "recipient": siAdmin.MatrixUserID}
+				res := siCall(s, who, "POST", "", "", spec)
+				if res.Code != 201 {
+					t.Fatal(res.Code, res.Body)
+				}
+				id := textField(decodeObject(res.Body.Bytes())["id"])
+				if siCall(s, siManager, "POST", id, "start", nil).Code != 403 {
+					t.Fatal("manager started browser login")
+				}
+				if siCall(s, siAdmin, "POST", id, "start", nil).Code != 400 {
+					t.Fatal("missing loopback port accepted")
+				}
+				if siCall(s, siAdmin, "POST", id, "complete", map[string]string{}).Code == 200 {
+					t.Fatal("unexpected callback")
+				}
+				spec["provider"] = "chatgpt-worker"
+				if siCall(s, who, "POST", "", "", spec).Code != 409 {
+					t.Fatal("Codex device flow accepted")
+				}
+			}
+		})
 	}
 }

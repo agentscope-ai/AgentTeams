@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/backend"
 	"net/http"
 	"regexp"
 	"strings"
@@ -68,6 +69,7 @@ type secureInputSpec struct {
 }
 
 type secureInput struct {
+	nativeBusy, started bool
 	secureInputSpec
 	ID             string    `json:"id"`
 	Target         string    `json:"target"`
@@ -276,7 +278,7 @@ func (s *secureInputs) create(w http.ResponseWriter, r *http.Request) {
 		req.Target += " · " + spec.Model
 	}
 	s.entries[id] = req
-	time.AfterFunc(ttl, func() { s.mu.Lock(); delete(s.entries, id); s.mu.Unlock() })
+	time.AfterFunc(ttl, func() { s.expireLogin(id) })
 	httputil.WriteJSON(w, http.StatusCreated, req)
 }
 
@@ -372,7 +374,7 @@ func (s *secureInputs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var envelope sealedInput
-	if action == "submit" && caller.Role == auth.RoleAdmin {
+	if (action == "submit" || action == "complete") && caller.Role == auth.RoleAdmin {
 		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 12<<10)).Decode(&envelope) != nil {
 			httputil.WriteError(w, 400, "invalid input")
 			return
@@ -400,17 +402,81 @@ func (s *secureInputs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteJSON(w, 200, view)
 		return
 	}
-	if nativeInput(req.Provider) && req.Status == "pending" && (action == "start" || action == "status" || action == "logout") {
-		view := *req
-		s.mu.Unlock()
-		w.Header().Set("Cache-Control", "no-store")
-		result, err := s.nativeAction(r.Context(), &view, action, "")
-		if err != nil {
-			httputil.WriteError(w, 409, "native login unavailable")
+	if nativeInput(req.Provider) && req.Status == "pending" {
+		if req.nativeBusy {
+			s.mu.Unlock()
+			httputil.WriteError(w, 409, "login operation in progress")
 			return
 		}
-		httputil.WriteJSON(w, 200, result)
-		return
+		browser := backend.BrowserSubscription(subscriptionFor(req.Provider).runtime)
+		if browser && action == "submit" {
+			s.mu.Unlock()
+			httputil.WriteError(w, 400, "browser callback required")
+			return
+		}
+		if action == "start" || action == "status" || action == "logout" || (action == "cancel" && req.started) || (browser && action == "complete" && req.started) {
+			var payload string
+			operation := action
+			if browser && action == "start" {
+				payload = r.URL.Query().Get("port")
+				if payload == "" {
+					s.mu.Unlock()
+					httputil.WriteError(w, 400, "local dashboard port required")
+					return
+				}
+			}
+			if action == "complete" {
+				var err error
+				payload, err = envelope.open(req.key, id, false)
+				if err != nil {
+					s.mu.Unlock()
+					httputil.WriteError(w, 400, "invalid callback")
+					return
+				}
+				operation = "submit"
+			}
+			mutate := action != "status"
+			if mutate {
+				req.nativeBusy = true
+			}
+			if action == "start" {
+				req.started = true
+			}
+			view := *req
+			s.mu.Unlock()
+			w.Header().Set("Cache-Control", "no-store")
+			ctx := r.Context()
+			if mutate {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 60*time.Second)
+				defer cancel()
+			}
+			result, err := s.nativeAction(ctx, &view, operation, payload)
+			s.mu.Lock()
+			if mutate {
+				req.nativeBusy = false
+			}
+			if err == nil && (action == "cancel" || action == "logout" || result.Authenticated) {
+				req.started = false
+			}
+			if err == nil && action == "cancel" {
+				req.Status, req.key = "cancelled", nil
+			}
+			view = *req
+			expired := !time.Now().Before(req.ExpiresAt)
+			s.mu.Unlock()
+			if expired {
+				s.expireLogin(id)
+				httputil.WriteError(w, 410, "request expired")
+			} else if err != nil {
+				httputil.WriteError(w, 409, "native login unavailable")
+			} else if action == "cancel" {
+				httputil.WriteJSON(w, 200, view)
+			} else {
+				httputil.WriteJSON(w, 200, result)
+			}
+			return
+		}
 	}
 	if req.Status != "pending" {
 		s.mu.Unlock()
@@ -460,9 +526,6 @@ func (s *secureInputs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	result := *req
 	s.mu.Unlock()
-	if action == "cancel" && nativeInput(result.Provider) {
-		_, _ = s.nativeAction(r.Context(), &result, "cancel", "")
-	}
 	// Only return the challenge to the submitting human. Never persist it in the ticket.
 	httputil.WriteJSON(w, 200, struct {
 		secureInput
@@ -523,4 +586,24 @@ func (s *secureInputs) save(ctx context.Context, req *secureInput, secret string
 		}
 	}
 	return "saved"
+}
+
+// A mutation that crosses the deadline performs cleanup when it returns.
+func (s *secureInputs) expireLogin(id string) {
+	s.mu.Lock()
+	req := s.entries[id]
+	if req == nil || req.nativeBusy {
+		s.mu.Unlock()
+		return
+	}
+	delete(s.entries, id)
+	if req.Status != "pending" || !req.started {
+		s.mu.Unlock()
+		return
+	}
+	view := *req
+	s.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	_, _ = s.nativeAction(ctx, &view, "cancel", "")
 }

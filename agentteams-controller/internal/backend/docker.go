@@ -30,22 +30,23 @@ import (
 
 // DockerConfig holds Docker backend configuration.
 type DockerConfig struct {
-	WorkspacePromptDev         bool // opt in to local DV images in migration fixtures
-	PromptOriginPrivateKey     string
-	BubblewrapAppArmorReady    bool // Host installer loaded the agentteams-bwrap profile.
-	SocketPath                 string
-	WorkerImage                string // default worker image (AGENTTEAMS_WORKER_IMAGE)
-	CopawWorkerImage           string // default copaw worker image (AGENTTEAMS_COPAW_WORKER_IMAGE)
-	HermesWorkerImage          string // default hermes worker image (AGENTTEAMS_HERMES_WORKER_IMAGE)
-	OpenHumanWorkerImage       string // default openhuman worker image (AGENTTEAMS_OPENHUMAN_WORKER_IMAGE)
-	QwenPawWorkerImage         string // default qwenpaw worker image (AGENTTEAMS_QWENPAW_WORKER_IMAGE)
-	DeepSeekHarnessWorkerImage string // default DeepSeek Harness worker image (AGENTTEAMS_DEEPSEEK_HARNESS_WORKER_IMAGE)
-	CodexWorkerImage           string
-	AntigravityImage           string
-	OpenCodeWorkerImage        string
-	ClaudeCodeWorkerImage      string
-	DefaultNetwork             string // default Docker network (default "agentteams-net")
-	EventRecorder              record.EventRecorder
+	WorkspacePromptDev                bool // opt in to local DV images in migration fixtures
+	PromptOriginPrivateKey            string
+	BubblewrapAppArmorReady           bool // Host installer loaded the agentteams-bwrap profile.
+	SocketPath                        string
+	WorkerImage                       string // default worker image (AGENTTEAMS_WORKER_IMAGE)
+	CopawWorkerImage                  string // default copaw worker image (AGENTTEAMS_COPAW_WORKER_IMAGE)
+	HermesWorkerImage                 string // default hermes worker image (AGENTTEAMS_HERMES_WORKER_IMAGE)
+	OpenHumanWorkerImage              string // default openhuman worker image (AGENTTEAMS_OPENHUMAN_WORKER_IMAGE)
+	QwenPawWorkerImage                string // default qwenpaw worker image (AGENTTEAMS_QWENPAW_WORKER_IMAGE)
+	DeepSeekHarnessWorkerImage        string // default DeepSeek Harness worker image (AGENTTEAMS_DEEPSEEK_HARNESS_WORKER_IMAGE)
+	QwenChatGPTImage, DSHChatGPTImage string
+	CodexWorkerImage                  string
+	AntigravityImage                  string
+	OpenCodeWorkerImage               string
+	ClaudeCodeWorkerImage             string
+	DefaultNetwork                    string // default Docker network (default "agentteams-net")
+	EventRecorder                     record.EventRecorder
 }
 
 // DockerBackend manages worker containers via the Docker Engine API over a Unix socket.
@@ -395,7 +396,7 @@ func (d *DockerBackend) containerAuthOwner(ctx context.Context, container string
 	}
 	// The subscription supervisor runs as root, but the bridge and agt run
 	// as the member. Project both initial and rotated SA tokens for that UID.
-	if inspect.Config.Labels[v1beta1.LabelRuntime] == RuntimeChatGPT {
+	if inspect.Config.Labels[v1beta1.LabelRuntime] == RuntimeChatGPT || BrowserSubscription(inspect.Config.Labels[v1beta1.LabelRuntime]) {
 		return 10302, 10302, nil
 	}
 	if inspect.Config.User == "" {

@@ -114,7 +114,7 @@ func TestSecureInputResolvedFieldCLI(t *testing.T) {
 }
 
 func TestCreateSubscriptionWorkerCard(t *testing.T) {
-	for runtime, provider := range map[string]string{"codex-chatgpt": "chatgpt-worker", "antigravity": "antigravity-worker"} {
+	for runtime, provider := range map[string]string{"qwenpaw-chatgpt": "qwenpaw-chatgpt-worker", "deepseek-harness-chatgpt": "deepseek-harness-chatgpt-worker", "codex-chatgpt": "chatgpt-worker", "antigravity": "antigravity-worker"} {
 		t.Run(runtime, func(t *testing.T) {
 			calls := 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

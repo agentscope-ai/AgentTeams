@@ -100,6 +100,8 @@ RUN chmod +x /opt/agentteams/scripts/init/*.sh
 COPY --from=agentteams-controller /opt/agentteams/agent/worker-agent/ /opt/agentteams/agent/worker-agent/
 COPY --from=agentteams-controller /opt/agentteams/agent/copaw-worker-agent/ /opt/agentteams/agent/copaw-worker-agent/
 COPY --from=agentteams-controller /opt/agentteams/agent/hermes-worker-agent/ /opt/agentteams/agent/hermes-worker-agent/
+COPY --from=agentteams-controller /opt/agentteams/agent/deepseek-harness-worker-agent/ /opt/agentteams/agent/deepseek-harness-worker-agent/
+COPY --from=agentteams-controller /opt/agentteams/agent/pi-worker-agent/ /opt/agentteams/agent/pi-worker-agent/
 COPY --from=agentteams-controller /opt/agentteams/agent/team-leader-agent/ /opt/agentteams/agent/team-leader-agent/
 COPY manager/agent/skills/ /opt/agentteams/agent/skills/
 COPY manager/agent/worker-skills/ /opt/agentteams/agent/worker-skills/

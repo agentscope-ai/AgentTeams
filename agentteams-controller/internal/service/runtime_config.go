@@ -531,17 +531,22 @@ func (d *Deployer) DeployMemberRuntimeConfig(ctx context.Context, req MemberRunt
 	if err != nil {
 		return fmt.Errorf("read runtime config generation: %w", err)
 	}
-	if !changed {
-		return nil // Effective content unchanged: no rewrite, no version bump, no storage churn.
+	if changed {
+		payload, err := yaml.Marshal(doc)
+		if err != nil {
+			return fmt.Errorf("marshal runtime config: %w", err)
+		}
+		key := memberRuntimeConfigObjectKey(runtimeName)
+		if err := d.oss.PutObject(ctx, key, payload); err != nil {
+			return fmt.Errorf("write runtime config: %w", err)
+		}
 	}
-	payload, err := yaml.Marshal(doc)
-	if err != nil {
-		return fmt.Errorf("marshal runtime config: %w", err)
-	}
-	key := memberRuntimeConfigObjectKey(runtimeName)
-	if err := d.oss.PutObject(ctx, key, payload); err != nil {
-		return fmt.Errorf("write runtime config: %w", err)
-	}
+	// Governance files are separate objects from runtime.yaml. Seed them even
+	// when the runtime projection is unchanged: an existing Worker that predates
+	// T-54 C3 has no SOUL.md/AGENTS.md/HEARTBEAT.md, and a Team reconcile must be
+	// able to catch it up without a runtime-config version bump. Seeds are
+	// create-only / marker-merged, so a steady-state pass writes nothing new.
+	d.seedMemberGovernance(ctx, req, runtimeName)
 	return nil
 }
 

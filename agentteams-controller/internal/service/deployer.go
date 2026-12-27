@@ -125,16 +125,17 @@ type MemberRuntimeConfigDeployRequest struct {
 	SkillRegistryURL      string
 	SkillRegistryAuthType string
 
-	TeamName          string // Existing display/storage name; not the Team API key.
-	TeamResourceName  string // Team metadata.name for API lookups.
-	TeamRoomID        string
-	LeaderName        string
-	LeaderRuntimeName string
-	LeaderDMRoomID    string
-	TeamAdminName     string
-	TeamAdminMatrixID string
-	TeamMembers       []RuntimeConfigTeamMember
-	MatrixAllowLists  *RuntimeMatrixAllowLists
+	TeamName           string // Existing display/storage name; not the Team API key.
+	TeamResourceName   string // Team metadata.name for API lookups.
+	TeamRoomID         string
+	LeaderName         string
+	LeaderRuntimeName  string
+	LeaderDMRoomID     string
+	TeamAdminName      string
+	TeamAdminMatrixID  string
+	TeamCoordinatorIDs []string
+	TeamMembers        []RuntimeConfigTeamMember
+	MatrixAllowLists   *RuntimeMatrixAllowLists
 
 	// DropTeamContext forces a standalone runtime.yaml even when an older
 	// team-scoped runtime.yaml exists for the same runtime name.
@@ -264,6 +265,11 @@ type Deployer struct {
 	// (fail closed, surfaced as a Worker warning).
 	skillScanner   skillscan.SkillScanner
 	legacyPromptMu sync.Mutex
+	// governanceMu serializes controller-owned governance writes for FileSync
+	// runtimes (DSH/Pi). DeployMemberRuntimeConfig may already hold
+	// legacyPromptMu while seeding, so governance writes must use their own
+	// mutex to stay deadlock-free.
+	governanceMu sync.Mutex
 }
 
 func NewDeployer(cfg DeployerConfig) *Deployer {
@@ -361,10 +367,10 @@ func governanceSeedRuntime(runtime string) bool {
 }
 
 func (d *Deployer) DeployWorkerConfig(ctx context.Context, req WorkerDeployRequest) error {
-	workspacePrompt := req.PromptSource == v1beta1.PromptSourceWorkspace
 	logger := log.FromContext(ctx)
 	agentPrefix := fmt.Sprintf("agents/%s", req.Name)
 	localAgentDir := fmt.Sprintf("%s/%s", d.agentFSDir, req.Name)
+	seed := governanceSeedFromWorker(req)
 
 	if err := d.ensureDirectoryObject(ctx, agentPrefix+"/"); err != nil {
 		return fmt.Errorf("create worker storage prefix: %w", err)
@@ -483,50 +489,8 @@ func (d *Deployer) DeployWorkerConfig(ctx context.Context, req WorkerDeployReque
 	// --- SOUL.md (seed-only) ---
 	// Written once on first deploy; never overwritten so the agent owns it
 	// after startup. Team leaders are handled by renderAndPushSoulTemplate
-	// in InjectCoordinationContext, so skip here.
-	if req.Role != "team_leader" && (!workspacePrompt || governanceSeedRuntime(req.Spec.Runtime)) {
-		soulKey := agentPrefix + "/SOUL.md"
-		inlineOwnsSoul := req.Spec.Soul != "" || ((strings.EqualFold(req.Spec.Runtime, "copaw") || strings.EqualFold(req.Spec.Runtime, "hermes")) && req.Spec.Identity != "")
-		// Try external config ref if no inline soul
-		if inlineOwnsSoul {
-			soulPath := filepath.Join(localAgentDir, "SOUL.md")
-			soulContent, readErr := os.ReadFile(soulPath)
-			if readErr != nil {
-				if req.Spec.Soul != "" {
-					soulContent = []byte(req.Spec.Soul)
-				} else {
-					logger.Error(readErr, "SOUL.md: inline content unavailable, skipping push", "worker", req.Name)
-				}
-			}
-			if len(soulContent) > 0 {
-				if err := d.oss.PutObject(ctx, soulKey, soulContent); err != nil {
-					logger.Error(err, "SOUL.md push failed (non-fatal)")
-				} else {
-					logger.Info("SOUL.md: inline config pushed", "worker", req.Name)
-				}
-			}
-		} else {
-			_, err := d.oss.GetObject(ctx, soulKey)
-			if err == nil {
-				logger.Info("SOUL.md: seed-only, keeping existing version", "worker", req.Name)
-			} else if !os.IsNotExist(err) {
-				logger.Error(err, "SOUL.md: check existing failed, skipping seed", "worker", req.Name)
-			} else {
-				soulPath := filepath.Join(localAgentDir, "SOUL.md")
-				var soulContent []byte
-				if data, err := os.ReadFile(soulPath); err == nil {
-					soulContent = data
-				} else if !req.IsUpdate {
-					soulContent = []byte(fmt.Sprintf("# %s\n\nYou are %s, an AI worker agent.\n", req.Name, req.Name))
-				}
-				if len(soulContent) > 0 {
-					if err := d.oss.PutObject(ctx, soulKey, soulContent); err != nil {
-						logger.Error(err, "SOUL.md push failed (non-fatal)")
-					}
-				}
-			}
-		}
-	}
+	// in seedGovernancePrompt, so skip here.
+	d.seedGovernanceSoul(ctx, seed)
 
 	// --- config/mcporter.json ---
 	if len(req.McpServers) > 0 {
@@ -540,40 +504,8 @@ func (d *Deployer) DeployWorkerConfig(ctx context.Context, req WorkerDeployReque
 		}
 	}
 
-	// --- Builtin top-level files (e.g. HEARTBEAT.md for team leaders) ---
-	if err := d.pushBuiltinTopLevelFiles(ctx, req.Name, agentPrefix, req.Role, req.Spec.Runtime); err != nil {
-		logger.Error(err, "builtin top-level file sync failed (non-fatal)")
-	}
-
-	// --- AGENTS.md: merge builtin section + inject coordination context ---
-	if !workspacePrompt || governanceSeedRuntime(req.Spec.Runtime) {
-		if err := d.prepareAndPushAgentsMD(ctx, req.Name, agentPrefix, req.Role, req.Spec.Runtime, req.TeamName, req.TeamLeaderName, req.TeamAdminMatrixID, req.TeamCoordinatorIDs, req.Spec.Agents); err != nil {
-			logger.Error(err, "AGENTS.md prepare failed (non-fatal)")
-		}
-	}
-	if (!workspacePrompt || governanceSeedRuntime(req.Spec.Runtime)) && req.Role == "team_leader" && req.TeamName != "" && req.TeamRoomID != "" {
-		teamWorkers := make([]TeamWorkerEntry, 0, len(req.TeamMembers))
-		for _, member := range req.TeamMembers {
-			if member.Role != "worker" {
-				continue
-			}
-			teamWorkers = append(teamWorkers, TeamWorkerEntry{Name: member.RuntimeName, RoomID: member.PersonalRoomID})
-		}
-		if err := d.InjectCoordinationContext(ctx, CoordinationDeployRequest{
-			LeaderName:         req.Name,
-			Role:               req.Role,
-			TeamName:           req.TeamName,
-			TeamRoomID:         req.TeamRoomID,
-			LeaderDMRoomID:     req.LeaderDMRoomID,
-			HeartbeatEvery:     heartbeatEvery(req.Heartbeat),
-			TeamWorkers:        teamWorkers,
-			TeamAdminID:        req.TeamAdminMatrixID,
-			TeamCoordinatorIDs: req.TeamCoordinatorIDs,
-			LeaderSoul:         req.Spec.Soul,
-		}); err != nil {
-			logger.Error(err, "leader coordination context inject failed (non-fatal)", "worker", req.Name)
-		}
-	}
+	// --- HEARTBEAT.md seed + AGENTS.md merge + coordination context ---
+	d.seedGovernancePrompt(ctx, seed)
 
 	// --- Push builtin skills from worker-agent template ---
 	if err := d.pushBuiltinSkills(ctx, req.Name, agentPrefix, req.Role, req.Spec.Runtime); err != nil {
@@ -581,6 +513,320 @@ func (d *Deployer) DeployWorkerConfig(ctx context.Context, req WorkerDeployReque
 	}
 
 	return nil
+}
+
+// governanceSeed carries the facts for the controller-owned Worker governance
+// files (SOUL.md, AGENTS.md, HEARTBEAT.md). DeployWorkerConfig uses it for
+// file-configured runtimes and DeployMemberRuntimeConfig for FileSync runtimes
+// (DSH/Pi), so both paths merge the same builtin prompt, coordination context
+// and role assets.
+type governanceSeed struct {
+	Name               string
+	Role               string
+	Runtime            string
+	PromptSource       string
+	Spec               v1beta1.WorkerSpec
+	TeamName           string
+	TeamLeaderName     string
+	TeamRoomID         string
+	LeaderDMRoomID     string
+	TeamAdminMatrixID  string
+	TeamCoordinatorIDs []string
+	TeamMembers        []RuntimeConfigTeamMember
+	Heartbeat          *agentconfig.HeartbeatConfig
+	IsUpdate           bool
+}
+
+func governanceSeedFromWorker(req WorkerDeployRequest) governanceSeed {
+	return governanceSeed{
+		Name:               req.Name,
+		Role:               req.Role,
+		Runtime:            req.Spec.Runtime,
+		PromptSource:       req.PromptSource,
+		Spec:               req.Spec,
+		TeamName:           req.TeamName,
+		TeamLeaderName:     req.TeamLeaderName,
+		TeamRoomID:         req.TeamRoomID,
+		LeaderDMRoomID:     req.LeaderDMRoomID,
+		TeamAdminMatrixID:  req.TeamAdminMatrixID,
+		TeamCoordinatorIDs: req.TeamCoordinatorIDs,
+		TeamMembers:        req.TeamMembers,
+		Heartbeat:          req.Heartbeat,
+		IsUpdate:           req.IsUpdate,
+	}
+}
+
+// governanceSeedFromMember adapts the member runtime projection request. The
+// governance prefix is the member storage identity (runtimeName), matching the
+// runtime.yaml object and the entrypoint's REMOTE_WORKER root.
+func governanceSeedFromMember(req MemberRuntimeConfigDeployRequest, runtimeName string) governanceSeed {
+	runtime := strings.TrimSpace(req.Runtime)
+	if runtime == "" {
+		runtime = strings.TrimSpace(req.Spec.Runtime)
+	}
+	teamLeaderName := ""
+	if req.Role == "worker" {
+		teamLeaderName = req.LeaderRuntimeName
+		if teamLeaderName == "" {
+			teamLeaderName = req.LeaderName
+		}
+	}
+	return governanceSeed{
+		Name:               runtimeName,
+		Role:               req.Role,
+		Runtime:            runtime,
+		PromptSource:       req.PromptSource,
+		Spec:               req.Spec,
+		TeamName:           req.TeamName,
+		TeamLeaderName:     teamLeaderName,
+		TeamRoomID:         req.TeamRoomID,
+		LeaderDMRoomID:     req.LeaderDMRoomID,
+		TeamAdminMatrixID:  req.TeamAdminMatrixID,
+		TeamCoordinatorIDs: req.TeamCoordinatorIDs,
+		TeamMembers:        req.TeamMembers,
+		Heartbeat:          req.Heartbeat,
+	}
+}
+
+// seedGovernanceSoul writes SOUL.md for a Worker.
+//
+// SOUL.md is seed-only: an existing file is kept unless the Worker declares an
+// inline soul (legacy input). For governance-seed runtimes the controller is
+// the single writer, so an absent SOUL.md is seeded even on an update: these
+// runtimes never went through the first-deploy branch in DeployWorkerConfig
+// before T-54 C3, so an existing Worker still has no SOUL.md. Team leader
+// SOUL.md is rendered from the leader template in seedGovernancePrompt.
+func (d *Deployer) seedGovernanceSoul(ctx context.Context, g governanceSeed) {
+	if g.Role == "team_leader" {
+		return
+	}
+	if g.PromptSource == v1beta1.PromptSourceWorkspace && !governanceSeedRuntime(g.Runtime) {
+		return
+	}
+	if governanceSeedRuntime(g.Runtime) {
+		d.governanceMu.Lock()
+		defer d.governanceMu.Unlock()
+	}
+	logger := log.FromContext(ctx)
+	agentPrefix := fmt.Sprintf("agents/%s", g.Name)
+	localAgentDir := fmt.Sprintf("%s/%s", d.agentFSDir, g.Name)
+	soulKey := agentPrefix + "/SOUL.md"
+	inlineOwnsSoul := g.Spec.Soul != "" || ((strings.EqualFold(g.Runtime, "copaw") || strings.EqualFold(g.Runtime, "hermes")) && g.Spec.Identity != "")
+	if inlineOwnsSoul {
+		soulPath := filepath.Join(localAgentDir, "SOUL.md")
+		soulContent, readErr := os.ReadFile(soulPath)
+		if readErr != nil {
+			if g.Spec.Soul != "" {
+				soulContent = []byte(g.Spec.Soul)
+			} else {
+				logger.Error(readErr, "SOUL.md: inline content unavailable, skipping push", "worker", g.Name)
+			}
+		}
+		if len(soulContent) > 0 {
+			if err := d.oss.PutObject(ctx, soulKey, soulContent); err != nil {
+				logger.Error(err, "SOUL.md push failed (non-fatal)")
+			} else {
+				logger.Info("SOUL.md: inline config pushed", "worker", g.Name)
+			}
+		}
+		return
+	}
+	_, err := d.oss.GetObject(ctx, soulKey)
+	if err == nil {
+		logger.Info("SOUL.md: seed-only, keeping existing version", "worker", g.Name)
+		return
+	}
+	if !os.IsNotExist(err) {
+		logger.Error(err, "SOUL.md: check existing failed, skipping seed", "worker", g.Name)
+		return
+	}
+	soulPath := filepath.Join(localAgentDir, "SOUL.md")
+	var soulContent []byte
+	if data, readErr := os.ReadFile(soulPath); readErr == nil {
+		soulContent = data
+	} else if !g.IsUpdate || governanceSeedRuntime(g.Runtime) {
+		soulContent = []byte(fmt.Sprintf("# %s\n\nYou are %s, an AI worker agent.\n", g.Name, g.Name))
+	}
+	if len(soulContent) > 0 {
+		if err := d.oss.PutObject(ctx, soulKey, soulContent); err != nil {
+			logger.Error(err, "SOUL.md push failed (non-fatal)")
+		}
+	}
+}
+
+// seedGovernancePrompt writes HEARTBEAT.md (seed-only), AGENTS.md (builtin
+// section merge), the coordination block and the leader SOUL.md template.
+//
+// AGENTS.md keeps its merge semantics: generated sections live inside markers
+// and everything outside them is preserved. For workspace-prompt runtimes the
+// prompt file is normally worker-owned, except for governance-seed runtimes
+// (DSH/Pi), where the controller is the single writer (T-54 C3 / ATHP v1.1).
+func (d *Deployer) seedGovernancePrompt(ctx context.Context, g governanceSeed) {
+	logger := log.FromContext(ctx)
+	agentPrefix := fmt.Sprintf("agents/%s", g.Name)
+	seedAgents := g.PromptSource != v1beta1.PromptSourceWorkspace || governanceSeedRuntime(g.Runtime)
+	if governanceSeedRuntime(g.Runtime) {
+		// Serialize the governance read-merge-write sequence. DeployWorkerConfig
+		// and a Team reconcile may both run for the same Worker during a Team
+		// attach/detach transition.
+		d.governanceMu.Lock()
+		defer d.governanceMu.Unlock()
+	}
+
+	// --- Builtin top-level files (e.g. HEARTBEAT.md for team leaders) ---
+	if err := d.pushBuiltinTopLevelFiles(ctx, g.Name, agentPrefix, g.Role, g.Runtime); err != nil {
+		logger.Error(err, "builtin top-level file sync failed (non-fatal)")
+	}
+	if !seedAgents {
+		return
+	}
+
+	// --- AGENTS.md: merge builtin section + inject coordination context ---
+	if err := d.prepareAndPushAgentsMD(ctx, g.Name, agentPrefix, g.Role, g.Runtime, g.TeamName, g.TeamLeaderName, g.TeamAdminMatrixID, g.TeamCoordinatorIDs, g.Spec.Agents); err != nil {
+		logger.Error(err, "AGENTS.md prepare failed (non-fatal)")
+	}
+
+	teamWorkers := governanceTeamWorkers(g.TeamMembers)
+	leaderCoord := CoordinationDeployRequest{
+		LeaderName:         g.Name,
+		Role:               g.Role,
+		TeamName:           g.TeamName,
+		TeamRoomID:         g.TeamRoomID,
+		LeaderDMRoomID:     g.LeaderDMRoomID,
+		HeartbeatEvery:     heartbeatEvery(g.Heartbeat),
+		TeamWorkers:        teamWorkers,
+		TeamAdminID:        g.TeamAdminMatrixID,
+		TeamCoordinatorIDs: g.TeamCoordinatorIDs,
+		LeaderSoul:         g.Spec.Soul,
+	}
+	switch {
+	case governanceSeedRuntime(g.Runtime) && g.Role == "team_leader" && g.TeamName != "" && g.TeamRoomID != "":
+		// Single governance writer: leader coordination and the SOUL template
+		// also apply under workspace-v1 and after the prompt-migration fence,
+		// because the Team context is the only source of room IDs and peers.
+		if err := d.injectGovernanceCoordination(ctx, GovernanceCoordinationRequest{
+			WorkerName:         g.Name,
+			Role:               "team_leader",
+			TeamName:           g.TeamName,
+			TeamRoomID:         g.TeamRoomID,
+			LeaderDMRoomID:     g.LeaderDMRoomID,
+			HeartbeatEvery:     heartbeatEvery(g.Heartbeat),
+			TeamWorkers:        teamWorkers,
+			TeamAdminID:        g.TeamAdminMatrixID,
+			TeamCoordinatorIDs: g.TeamCoordinatorIDs,
+		}); err != nil {
+			logger.Error(err, "leader coordination context inject failed (non-fatal)", "worker", g.Name)
+		}
+		if err := d.renderAndPushSoulTemplate(ctx, agentPrefix, leaderCoord); err != nil {
+			logger.Error(err, "SOUL.md template rendering failed (non-fatal)", "worker", g.Name)
+		}
+	case g.Role == "team_leader" && g.TeamName != "" && g.TeamRoomID != "":
+		if err := d.InjectCoordinationContext(ctx, leaderCoord); err != nil {
+			logger.Error(err, "leader coordination context inject failed (non-fatal)", "worker", g.Name)
+		}
+	case governanceSeedRuntime(g.Runtime) && g.Role == "standalone":
+		// A detached governance worker can still carry a stale Team coordination
+		// block: prepareAndPushAgentsMD preserves existing team context for the
+		// standalone role. Re-assert the standalone block so AGENTS.md matches
+		// the reset runtime.yaml.
+		if err := d.injectGovernanceCoordination(ctx, GovernanceCoordinationRequest{
+			WorkerName: g.Name,
+			Role:       "standalone",
+		}); err != nil {
+			logger.Error(err, "worker coordination context inject failed (non-fatal)", "worker", g.Name)
+		}
+	}
+}
+
+// governanceTeamWorkers lists the platform Worker members for the leader
+// coordination block. External Agents and Humans are not Worker peers.
+func governanceTeamWorkers(members []RuntimeConfigTeamMember) []TeamWorkerEntry {
+	entries := make([]TeamWorkerEntry, 0, len(members))
+	for _, member := range members {
+		if member.Role != "worker" || member.Kind != "" {
+			continue
+		}
+		name := member.RuntimeName
+		if name == "" {
+			name = member.Name
+		}
+		if name == "" {
+			continue
+		}
+		entries = append(entries, TeamWorkerEntry{Name: name, RoomID: member.PersonalRoomID})
+	}
+	return entries
+}
+
+// GovernanceCoordinationRequest describes the role-aware coordination block
+// merged into a governance-seed runtime's AGENTS.md. The controller is the
+// single writer of governance files for these runtimes, so the merge runs
+// under workspace-v1 and after prompt migration; content outside the
+// coordination markers is preserved.
+type GovernanceCoordinationRequest struct {
+	WorkerName         string
+	Role               string // "team_leader" | "worker" | "standalone"
+	TeamName           string
+	TeamRoomID         string
+	LeaderDMRoomID     string
+	HeartbeatEvery     string
+	TeamWorkers        []TeamWorkerEntry
+	TeamLeaderName     string
+	TeamAdminID        string
+	TeamCoordinatorIDs []string
+}
+
+// injectGovernanceCoordination merges the coordination block into the Worker's
+// AGENTS.md. It intentionally skips the legacy prompt-source early return and
+// the prompt-migration fence: for DSH/Pi the controller is the single writer
+// of governance files (T-54 C3), and the marker merge preserves user content.
+// Callers hold governanceMu.
+func (d *Deployer) injectGovernanceCoordination(ctx context.Context, req GovernanceCoordinationRequest) error {
+	if req.WorkerName == "" {
+		return nil
+	}
+	agentPrefix := fmt.Sprintf("agents/%s", req.WorkerName)
+	existing, err := d.oss.GetObject(ctx, agentPrefix+"/AGENTS.md")
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("read existing AGENTS.md: %w", err)
+	}
+	teamWorkers := make([]agentconfig.TeamWorkerInfo, 0, len(req.TeamWorkers))
+	for _, tw := range req.TeamWorkers {
+		teamWorkers = append(teamWorkers, agentconfig.TeamWorkerInfo{Name: tw.Name, RoomID: tw.RoomID})
+	}
+	coordCtx := agentconfig.CoordinationContext{
+		WorkerName:         req.WorkerName,
+		Role:               req.Role,
+		MatrixDomain:       d.matrixDomain,
+		TeamName:           req.TeamName,
+		TeamLeaderName:     req.TeamLeaderName,
+		TeamAdminID:        req.TeamAdminID,
+		TeamCoordinatorIDs: req.TeamCoordinatorIDs,
+		TeamRoomID:         req.TeamRoomID,
+		LeaderDMRoomID:     req.LeaderDMRoomID,
+		HeartbeatEvery:     req.HeartbeatEvery,
+		TeamWorkers:        teamWorkers,
+	}
+	injected := agentconfig.InjectCoordinationContext(string(existing), coordCtx)
+	if injected == string(existing) {
+		return nil
+	}
+	return d.oss.PutObject(ctx, agentPrefix+"/AGENTS.md", []byte(injected))
+}
+
+// seedMemberGovernance writes the controller-owned governance files for a
+// member-runtime Worker. FileSync runtimes (DSH/Pi) consume the runtime
+// projection through DeployMemberRuntimeConfig and ReconcileMemberConfig
+// returns before DeployWorkerConfig, so this is the entry point that makes
+// governance files reachable for them (T-54 C3). TeamReconciler also routes
+// member runtimes here, which covers Team attach, steady state and detach.
+func (d *Deployer) seedMemberGovernance(ctx context.Context, req MemberRuntimeConfigDeployRequest, runtimeName string) {
+	g := governanceSeedFromMember(req, runtimeName)
+	if !governanceSeedRuntime(g.Runtime) {
+		return
+	}
+	d.seedGovernanceSoul(ctx, g)
+	d.seedGovernancePrompt(ctx, g)
 }
 
 func heartbeatEvery(cfg *agentconfig.HeartbeatConfig) string {
@@ -754,8 +1000,10 @@ func (d *Deployer) InjectCoordinationContext(ctx context.Context, req Coordinati
 
 	existing, _ := d.oss.GetObject(ctx, leaderAgentPrefix+"/AGENTS.md")
 	injected := agentconfig.InjectCoordinationContext(string(existing), coordCtx)
-	if err := d.oss.PutObject(ctx, leaderAgentPrefix+"/AGENTS.md", []byte(injected)); err != nil {
-		return err
+	if injected != string(existing) {
+		if err := d.oss.PutObject(ctx, leaderAgentPrefix+"/AGENTS.md", []byte(injected)); err != nil {
+			return err
+		}
 	}
 
 	// --- Render SOUL.md from template ---
@@ -773,6 +1021,13 @@ func (d *Deployer) renderAndPushSoulTemplate(ctx context.Context, agentPrefix st
 	soulKey := agentPrefix + "/SOUL.md"
 
 	if req.LeaderSoul != "" {
+		existing, err := d.oss.GetObject(ctx, soulKey)
+		if err == nil && string(existing) == req.LeaderSoul {
+			return nil
+		}
+		if err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("SOUL.md read existing failed: %w", err)
+		}
 		return d.oss.PutObject(ctx, soulKey, []byte(req.LeaderSoul))
 	}
 
@@ -800,7 +1055,9 @@ func (d *Deployer) renderAndPushSoulTemplate(ctx context.Context, agentPrefix st
 		return fmt.Errorf("SOUL.md read existing failed: %w", err)
 	}
 	merged := agentconfig.MergeSoulTemplate(string(existing), rendered)
-
+	if merged == string(existing) {
+		return nil
+	}
 	return d.oss.PutObject(ctx, soulKey, []byte(merged))
 }
 
@@ -835,6 +1092,9 @@ func (d *Deployer) InjectWorkerCoordination(ctx context.Context, req WorkerCoord
 		TeamCoordinatorIDs: req.TeamCoordinatorIDs,
 	}
 	injected := agentconfig.InjectCoordinationContext(string(existing), coordCtx)
+	if injected == string(existing) {
+		return nil
+	}
 	return d.oss.PutObject(ctx, agentPrefix+"/AGENTS.md", []byte(injected))
 }
 
@@ -1876,13 +2136,19 @@ func (d *Deployer) prepareAndPushAgentsMD(ctx context.Context, workerName, agent
 	// Priority: inline spec (user intent) > OSS (from package).
 	// Read inline directly from memory to avoid local file race with background mc mirror.
 	var content string
+	var existing []byte
+	existingLoaded := false
 	source := "oss"
 	if inlineAgents != "" {
 		content = inlineAgents
 		source = "inline spec.agents"
+		if current, readErr := d.oss.GetObject(ctx, agentPrefix+"/AGENTS.md"); readErr == nil {
+			existing = current
+			existingLoaded = true
+		}
 	}
 	if content == "" && source == "oss" {
-		existing, err := d.oss.GetObject(ctx, agentPrefix+"/AGENTS.md")
+		existing, err = d.oss.GetObject(ctx, agentPrefix+"/AGENTS.md")
 		if err != nil {
 			if os.IsNotExist(err) {
 				logger.Info("AGENTS.md package/OSS source not found", "worker", workerName, "key", agentPrefix+"/AGENTS.md")
@@ -1890,6 +2156,7 @@ func (d *Deployer) prepareAndPushAgentsMD(ctx context.Context, workerName, agent
 				logger.Error(err, "AGENTS.md package/OSS source read failed; continuing with empty content", "worker", workerName, "key", agentPrefix+"/AGENTS.md")
 			}
 		} else {
+			existingLoaded = true
 			logger.Info("AGENTS.md package/OSS source loaded", "worker", workerName, "key", agentPrefix+"/AGENTS.md", "bytes", len(existing), "hasBuiltinMarkers", strings.Contains(string(existing), "<!-- agentteams-builtin-start -->"))
 		}
 		content = string(existing)
@@ -1905,13 +2172,23 @@ func (d *Deployer) prepareAndPushAgentsMD(ctx context.Context, workerName, agent
 		content = agentconfig.MergeBuiltinSection(content, string(builtinContent))
 		logger.Info("AGENTS.md builtin section merged", "worker", workerName, "source", source, "builtinBytes", len(builtinContent), "sourceBytes", sourceBytes, "resultBytes", len(content))
 	}
+	// A steady-state reconcile re-renders the same markers. Skipping the write
+	// keeps the object version stable and avoids waking a worker-side watcher
+	// for content that did not change.
+	writeAgents := func() error {
+		if existingLoaded && string(existing) == content {
+			logger.Info("AGENTS.md unchanged, skipping storage write", "worker", workerName, "key", agentPrefix+"/AGENTS.md")
+			return nil
+		}
+		return d.oss.PutObject(ctx, agentPrefix+"/AGENTS.md", []byte(content))
+	}
 
 	// Team leaders get their coordination context from TeamReconciler.InjectCoordinationContext
 	// which has the full context (room IDs, worker list). Skip here to avoid overwriting.
 	if role != "team_leader" && role != "manager" {
 		if role == "standalone" && hasTeamContext(content) {
 			logger.Info("AGENTS.md team coordination context preserved", "worker", workerName, "role", role, "reason", "worker is likely referenced by a Team-reference Team")
-			if err := d.oss.PutObject(ctx, agentPrefix+"/AGENTS.md", []byte(content)); err != nil {
+			if err := writeAgents(); err != nil {
 				return err
 			}
 			logger.Info("AGENTS.md pushed to storage", "worker", workerName, "key", agentPrefix+"/AGENTS.md", "bytes", len(content), "source", source)
@@ -1936,7 +2213,7 @@ func (d *Deployer) prepareAndPushAgentsMD(ctx context.Context, workerName, agent
 		logger.Info("AGENTS.md coordination context skipped", "worker", workerName, "role", role, "reason", "team leader context is injected after room IDs are known")
 	}
 
-	if err := d.oss.PutObject(ctx, agentPrefix+"/AGENTS.md", []byte(content)); err != nil {
+	if err := writeAgents(); err != nil {
 		return err
 	}
 	logger.Info("AGENTS.md pushed to storage", "worker", workerName, "key", agentPrefix+"/AGENTS.md", "bytes", len(content), "source", source)

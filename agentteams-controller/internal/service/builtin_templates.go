@@ -43,6 +43,14 @@ func BuiltinAgentDir(workerAgentDir, role, runtime string) string {
 			return filepath.Join(baseDir, "copaw-worker-agent")
 		case backend.RuntimeHermes:
 			return filepath.Join(baseDir, "hermes-worker-agent")
+		case backend.RuntimeDeepSeekHarness:
+			// FileSync runtimes pull SOUL.md / AGENTS.md / HEARTBEAT.md from
+			// storage (T-54 C3). Their worker templates carry the shared worker
+			// prompt plus a worker heartbeat, without changing the generic
+			// worker-agent used by OpenClaw and the subscription Harnesses.
+			return filepath.Join(baseDir, "deepseek-harness-worker-agent")
+		case backend.RuntimePI:
+			return filepath.Join(baseDir, "pi-worker-agent")
 		}
 		return workerAgentDir
 	}

@@ -539,6 +539,21 @@ func TestWorkerPolicyTeamNarrowing(t *testing.T) {
 			}
 		}
 	}
+	// Team shared root is readable (mc mirror of teams/<team>/shared/)
+	// but never writable (T-33 FAIL-2).
+	for _, r := range []string{base + "/shared", base + "/shared/", base + "/shared/*"} {
+		if !anyAllow(policy, "s3:GetObject", r) {
+			t.Errorf("team policy must read %s", r)
+		}
+		for _, action := range []string{"s3:PutObject", "s3:DeleteObject"} {
+			if anyAllow(policy, action, r) {
+				t.Errorf("team policy must not grant %s on %s", action, r)
+			}
+		}
+	}
+	if !anyAllow(policy, "s3:ListBucket", "arn:aws:s3:::agentteams-storage") {
+		t.Errorf("team policy must keep ListBucket on the bucket")
+	}
 	// Another member's digest contribution is not writable.
 	if anyAllow(policy, "s3:PutObject", base+"/memory-digest/other/*") {
 		t.Errorf("worker must not write another member's memory-digest contribution")

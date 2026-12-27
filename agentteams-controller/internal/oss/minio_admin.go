@@ -372,6 +372,16 @@ func (c *MinIOAdminClient) buildWorkerPolicy(workerName, bucket, teamName string
 			fmt.Sprintf("arn:aws:s3:::%s/%s", bucket, ownDigest),
 			fmt.Sprintf("arn:aws:s3:::%s/%s/", bucket, ownDigest),
 			fmt.Sprintf("arn:aws:s3:::%s/%s/*", bucket, ownDigest))
+		// The worker entrypoint mirrors the whole teams/<team>/shared/
+		// tree (mc mirror); read-only access to the shared root itself is
+		// required for that stat/list (T-33 FAIL-2: narrowing dropped it
+		// and every team worker crashed at startup). No write grant.
+		sharedRoot := teamPrefix("shared")
+		listPrefixes = append(listPrefixes, sharedRoot, sharedRoot+"/", sharedRoot+"/*")
+		readOnlyResources = append(readOnlyResources,
+			fmt.Sprintf("arn:aws:s3:::%s/%s", bucket, sharedRoot),
+			fmt.Sprintf("arn:aws:s3:::%s/%s/", bucket, sharedRoot),
+			fmt.Sprintf("arn:aws:s3:::%s/%s/*", bucket, sharedRoot))
 		for _, sub := range []string{
 			"skills", "memory-digest", "facts",
 			"shared/reports", "shared/knowledge", "shared/projects",

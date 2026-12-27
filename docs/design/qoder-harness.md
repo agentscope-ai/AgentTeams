@@ -46,3 +46,26 @@ The four website template runs used earlier builds. PPT and video exceeded 900 s
 ## Subscription-only follow-up
 
 The local ARM64 overlay using adapter `5e679d3` passed 91 tests and rejected the former gateway configuration before login. A signed-in Leader held a private question open during a scheduled reminder. The Controller recorded a skip receipt, then a targeted stop reached the stopped state in the original conversation. The original three-hour schedule was restored. The 20 primary cases above predate this overlay.
+
+## Subscription-only activity reporting candidate
+
+The local ARM64 overlay used Core `e76b80462`, adapter `5e679d3` and Dashboard `caa2ce03`. The Worker image was `sha256:65099899130d080bfe7b64fb502809b858cbe7f811f55bb2b166673252706fb2`. These runs used the existing test Controller and a Codex Manager. Publication configuration and test fixture changes after this run do not alter the tested Worker image.
+
+A Qoder Leader and two Qoder Workers with separate account volumes, automatic approval and the account default model completed 20 consecutive independent requests in the original Manager conversation. The checks linked request events to tasks, assignments, accepted submissions, delivery notifications, traces and downloaded artifacts. An independent calculation verified all 40 CSV outputs. There were 31 execution nodes and no timeouts. Token counts are unknown.
+
+| Workload | Complete | Median | P95 | Above target |
+|---|---:|---:|---:|---:|
+| Category summary | 10/10 | 47.73 s | 54.98 s | 0 over 300 s |
+| Dependent ledger and settlement | 10/10 | 85.15 s | 95.625 s | 0 over 900 s |
+
+Recovery of a five-file task took 160.728 s after a normal restart and 140.085 s after forced interruption. A private message returned in 5.705 s while the task remained active. The same Worker also completed a Qoder to Codex to Qoder round trip in 184.951 s. The first and second checkpoints contained one and two files respectively. The verifier compared the bytes of all five incremental versions after restoration since recreated files get new modification times. Codex encountered an unpublished file and an unsupported read argument before continuing from the workspace.
+
+Four website templates with one Qoder member each completed without manual intervention on their final attempts. PPT took 319 s after an earlier failed creation and a Codex Leader fix. Video took 409 s using existing media. Development took 386 s with code execution assigned to Codex and passed 18 tests through both entry points plus 101 independent inputs. Debate took 422 s. Three opposition speeches exceeded the requested limit and the moderator incorrectly reported compliance.
+
+Web and macOS file activity parsers replayed the actual recovery events. Both accounted for all five files. A command-created file appeared through the submission receipt only. This does not establish live graphical workbench parity. Device login replacement, stale and current cancellation, and expiry after 304 s were verified in a separate disposable Worker.
+
+### Mixed roles and delivery receipts
+
+With a Codex Leader the simple and independently reviewed complex runs took 64.939 s and 111.884 s. With a Qoder Leader and Codex members they took 54.705 s and 153.722 s. All four delivered the expected CSV files and passed independent checks. Both switched members returned to their original account volumes and reported model readiness.
+
+On the last run, the live Controller kept showing a queued review notification. The room had received it and the Leader had started work. The retry was archived as ignored after completion. The corrected resource view was tested against the original stored main task, three nodes and two delivery records. It returned the original receipt IDs as delivered. This was a read-side replay. The full mixed batch has not been repeated on that Controller change or the later Codex member renewal merge.

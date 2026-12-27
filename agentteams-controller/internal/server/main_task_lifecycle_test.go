@@ -87,3 +87,28 @@ func TestMainTaskStorageTeamUsesOneSafePathSegment(t *testing.T) {
 		}
 	}
 }
+
+func TestSubmittedChildAdvancesMainTaskFromAssigned(t *testing.T) {
+	h, store, caller, artifact := taskSubmitFixture(t)
+	putTask(store, "teams/alpha/shared/tasks/main/meta.json", map[string]any{"task_id": "main", "task_kind": "main", "team_id": "alpha", "status": "assigned", "room_id": "!task:test", "task_plan": map[string]any{"id": "plan-1"}, "tasks": []map[string]any{{"task_id": "t1", "assigned_to": "worker-cr", "status": "in_progress"}}})
+	body, _ := json.Marshal(map[string]any{"summary": "done", "artifacts": []string{artifact}, "report": "verified"})
+	r := httptest.NewRequest("POST", "/api/v1/tasks/t1/submit", strings.NewReader(string(body)))
+	r.SetPathValue("id", "t1")
+	r.Header.Set("X-AgentTeams-Process-ID", "process-1")
+	w := httptest.NewRecorder()
+	h.SubmitTask(w, withCaller(r, caller))
+	if w.Code != 200 {
+		t.Fatalf("submit after assigned main: %d %s", w.Code, w.Body.String())
+	}
+	b, err := store.GetObject(context.Background(), "teams/alpha/shared/tasks/main/meta.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["status"] != "in_progress" {
+		t.Fatalf("main status = %v, want in_progress", got["status"])
+	}
+}

@@ -38,10 +38,7 @@ func taskSubmitCmd() *cobra.Command {
 		// unresolved operation. Only file publication needs the output root.
 		var outputs string
 		if len(files) > 0 {
-			shared := os.Getenv("TEAMHARNESS_SHARED_DIR")
-			if shared == "" {
-				shared = os.Getenv("AGENTTEAMS_SHARED_DIR")
-			}
+			shared := taskSharedDir(args[0])
 			if shared == "" {
 				return fmt.Errorf("shared task workspace unavailable")
 			}

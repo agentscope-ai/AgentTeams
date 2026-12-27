@@ -50,10 +50,7 @@ func taskBeginCmd() *cobra.Command {
 			return fmt.Errorf("invalid task id")
 		}
 		process := os.Getenv("AGENTTEAMS_PROCESS_ID")
-		shared := os.Getenv("TEAMHARNESS_SHARED_DIR")
-		if shared == "" {
-			shared = os.Getenv("AGENTTEAMS_SHARED_DIR")
-		}
+		shared := taskSharedDir(args[0])
 		if process == "" || shared == "" {
 			return fmt.Errorf("native task execution identity or shared workspace unavailable")
 		}

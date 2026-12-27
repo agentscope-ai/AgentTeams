@@ -33,3 +33,14 @@ with the same name must authorize separately. Subscription file access
 is scoped to the workspace and prepared task paths. Shell tools are disabled.
 Assign command execution to a suitable teammate. Manager runtime, Kubernetes,
 Matrix E2EE and public release certification remain outside this candidate.
+
+## Native tool approvals
+
+Choose **Automatically approve** in the Worker editor to set
+`spec.approvalMode: allow`. Restart the Worker and check the projected
+`desired.approvalMode`. The adapter evaluates this setting in the SDK
+permission callback. An assigned MCP server's explicit policy takes
+precedence. With no setting, the original task-directory rules apply.
+An explicit `ask` requests approval when the SDK calls the host for a
+tool decision. Neither option answers business questions, grants shell
+access to account Workers, or expands permitted file paths.

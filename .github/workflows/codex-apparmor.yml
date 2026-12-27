@@ -1,0 +1,39 @@
+name: Codex AppArmor compatibility
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/codex-apparmor.yml'
+      - 'agentteams-controller/config/apparmor/agentteams-bwrap'
+      - 'tests/test-codex-apparmor.sh'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  workspace-write:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: agentteams-controller/go.mod
+          cache-dependency-path: agentteams-controller/go.sum
+      - name: Prepare offline sandbox fixture
+        run: |
+          mkdir "$RUNNER_TEMP/fixture"
+          CGO_ENABLED=0 go -C agentteams-controller build -o "$RUNNER_TEMP/fixture/agt" ./cmd/agt
+          docker build -t codex-apparmor-test -f - "$RUNNER_TEMP/fixture" <<'DOCKERFILE'
+          FROM node:24-bookworm-slim
+          RUN apt-get update && apt-get install -y --no-install-recommends bubblewrap ca-certificates \
+              && bwrap --version && npm install --global @openai/codex@0.180.0
+          COPY agt /usr/local/bin/agt
+          DOCKERFILE
+      - name: Check helper confinement and workspace permissions
+        run: |
+          profile=agentteams-controller/config/apparmor/agentteams-bwrap
+          sudo apparmor_parser -a "$profile"
+          trap 'sudo apparmor_parser -R "$profile"' EXIT
+          bash tests/test-codex-apparmor.sh docker codex-apparmor-test
+      - name: Report profile denials
+        if: failure()
+        run: sudo journalctl -k -b --grep='apparmor="DENIED".*agentteams-bwrap' --no-pager | tail -30

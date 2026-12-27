@@ -20,7 +20,7 @@ def apply_answer(task, room, event_id, sender, content, owner, now):
     record = records[0]
     if task.get("decision_status") == "frozen" and record.get("kind") != "approval":
         return False
-    if sender not in record.get("requested_of", []):
+    if sender not in record.get("requested_of", []) or answer.get("actor", sender) != sender:
         return False
     prior = record.get("answer")
     if prior:

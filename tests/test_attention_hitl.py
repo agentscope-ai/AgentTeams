@@ -42,6 +42,18 @@ class AttentionDecisions(unittest.TestCase):
         self.assertFalse(self.apply())
         self.assertNotIn("answer", self.task["attention"][0])
 
+    def test_explicit_actor_must_match_the_full_matrix_sender(self):
+        answer = self.content["com.agentteams.answer"]
+        for actor in ("@other:s", "@human:elsewhere", "", None, ["@human:s"]):
+            with self.subTest(actor=actor):
+                task = copy.deepcopy(self.task)
+                answer["actor"] = actor
+                self.assertFalse(self.apply(task=task))
+                self.assertEqual(task, self.task)
+        answer["actor"] = "@human:s"
+        self.assertTrue(self.apply())
+        self.assertEqual(self.task["attention"][0]["resolvedBy"], "@human:s")
+
     def test_timeout_cancellation_and_superseded_tasks_are_rejected(self):
         self.task["attention"][0]["timeoutAt"] = "1970-01-01T00:00:05Z"
         self.assertFalse(self.apply())

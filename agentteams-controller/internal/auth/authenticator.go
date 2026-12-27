@@ -76,6 +76,11 @@ type CallerIdentity struct {
 	ServiceAccountNamespace string // namespace parsed from TokenReview username
 	ServiceAccountName      string // service account parsed from TokenReview username
 
+	// Subject is the opaque identity subject of a service subject token
+	// (at1., AGENTTEAMS_AUTH_BACKEND=service). Empty for TokenReview /
+	// Matrix / EA callers.
+	Subject string
+
 	// OwnerHuman is the Human CR that owns an ExternalAgent secretary. It is
 	// set only for assistant external callers. Worker external callers have
 	// no owner-derived authority: their scope comes from their Team.

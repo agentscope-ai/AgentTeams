@@ -82,6 +82,34 @@ type Config struct {
 	// The public /api/v1/agents contract (authz, Matrix registration/rooms,
 	// join-code minting) stays in the controller in every mode.
 	ExternalAgentBackend string
+	// AuthBackend selects how the controller authenticates bearer tokens
+	// (R3-2 P3 / 0.5b). Parsed from AGENTTEAMS_AUTH_BACKEND:
+	//
+	//	"auto"    (default) k8s TokenReview when a REST config exists,
+	//	          otherwise the service subject-token backend when
+	//	          AGENTTEAMS_SERVICE_URL is set. If neither is available
+	//	          startup fails (fail-closed); authentication is never
+	//	          silently disabled.
+	//	"k8s"     K8s SA TokenReview + Matrix + EA binding tokens.
+	//	          Requires a REST config.
+	//	"service" at1. subject tokens verified by the service
+	//	          /internal/v1/identity face (AGENTTEAMS_SERVICE_AUTH_SECRET).
+	//	          Requires AGENTTEAMS_SERVICE_URL + AGENTTEAMS_INTERNAL_TOKEN.
+	AuthBackend string
+	// ReconcileDriverEnabled selects the R3-2 P4 ServiceReconcileDriver:
+	// poll GET /internal/v1/reconcile/snapshot and dispatch intents
+	// instead of relying on CR watches. Default off (CR watch path);
+	// with AGENTTEAMS_KINE=off the driver is the only reconcile event
+	// source, so enabling it is required for KINE=off.
+	ReconcileDriverEnabled bool
+	// ReconcilePollInterval is the driver poll period
+	// (AGENTTEAMS_RECONCILE_POLL_INTERVAL, default 15s).
+	ReconcilePollInterval time.Duration
+	// ResourceProjectorEnabled gates the CR→service ResourceProjector
+	// (R3-2 P6). Default true (current behavior); AGENTTEAMS_KINE=off
+	// disables it unconditionally — the projector is a CR read source
+	// that must not run without an apiserver.
+	ResourceProjectorEnabled bool
 	// ServiceURL is the agentteams-service root used for observation
 	// writeback. Empty disables the status pusher. When unified entry is
 	// enabled it also selects the service as the /api backend (see the
@@ -510,8 +538,13 @@ func LoadConfig() *Config {
 
 		InternalToken:        os.Getenv("AGENTTEAMS_INTERNAL_TOKEN"),
 		ExternalAgentBackend: strings.ToLower(strings.TrimSpace(os.Getenv("AGENTTEAMS_EXTERNAL_AGENT_BACKEND"))),
+		AuthBackend:          parseAuthBackend(os.Getenv("AGENTTEAMS_AUTH_BACKEND")),
 		ServiceURL:           os.Getenv("AGENTTEAMS_SERVICE_URL"),
 		ReMeServiceURL:       os.Getenv("AGENTTEAMS_CONTROLLER_REME_SERVICE_URL"),
+
+		ReconcileDriverEnabled: envBoolDefault("AGENTTEAMS_RECONCILE_DRIVER_ENABLED", false),
+		ReconcilePollInterval:  parseReconcilePollInterval(os.Getenv("AGENTTEAMS_RECONCILE_POLL_INTERVAL")),
+		ResourceProjectorEnabled: envBoolDefault("AGENTTEAMS_RESOURCE_PROJECTOR_ENABLED", true),
 
 		ReMeAutoProvision:              envBoolDefault("AGENTTEAMS_CONTROLLER_REME_AUTO_PROVISION", false),
 		ServiceManagerCutover:          envBoolDefault("AGENTTEAMS_SERVICE_MANAGER_CUTOVER", false),
@@ -981,6 +1014,28 @@ func parseKineEnabled(v string) bool {
 	default:
 		return true
 	}
+}
+
+// parseAuthBackend parses AGENTTEAMS_AUTH_BACKEND. Empty or unrecognized
+// values fall back to "auto" (the k8s-first selection); initAuth rejects
+// an unknown backend explicitly so a typo cannot silently change the
+// authentication authority.
+func parseAuthBackend(v string) string {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "k8s", "service", "auto":
+		return strings.ToLower(strings.TrimSpace(v))
+	default:
+		return "auto"
+	}
+}
+
+// parseReconcilePollInterval parses AGENTTEAMS_RECONCILE_POLL_INTERVAL.
+// Empty or invalid values keep the 15s default.
+func parseReconcilePollInterval(v string) time.Duration {
+	if d, err := time.ParseDuration(strings.TrimSpace(v)); err == nil && d > 0 {
+		return d
+	}
+	return 15 * time.Second
 }
 
 func envBool(key string) bool {

@@ -89,6 +89,32 @@ type internalAPI struct {
 	taskforgeToken   string
 	taskforgeEnabled bool
 	taskforgeClient  *http.Client
+
+	// kineDisabled mirrors !AGENTTEAMS_KINE. When true (R3-2 P6/P7) the
+	// provision/deprovision handlers do not write CRs; they record an
+	// idempotent intent and return 202 instead (durable outbox
+	// consumption is P4 driver follow-up). Default false: direct
+	// construction (tests) keeps the CR write path.
+	kineDisabled bool
+	// noKineIntents dedupes intent records by (op, name) while kine is off.
+	noKineIntents sync.Map
+}
+
+// enqueueNoKineIntent records a provision/deprovision intent for the
+// no-kine mode and answers 202 Accepted. Redelivery of the same
+// (op, name) is a no-op (idempotent), matching the CR path's
+// (name, generation, incarnation) guard semantics at the name level.
+func (a *internalAPI) enqueueNoKineIntent(w http.ResponseWriter, r *http.Request, op, name string) {
+	key := op + "/" + name
+	if _, loaded := a.noKineIntents.LoadOrStore(key, time.Now()); loaded {
+		httputil.WriteJSON(w, http.StatusAccepted, map[string]any{
+			"status": "queued", "kine": "off", "op": op, "name": name, "duplicate": true,
+		})
+		return
+	}
+	httputil.WriteJSON(w, http.StatusAccepted, map[string]any{
+		"status": "queued", "kine": "off", "op": op, "name": name,
+	})
 }
 
 func registerInternalRoutes(mux *http.ServeMux, deps ServerDeps, project *ProjectHandler) {
@@ -125,6 +151,7 @@ func registerInternalRoutes(mux *http.ServeMux, deps ServerDeps, project *Projec
 		defaultModel:   deps.DefaultModel,
 		defaultManaged: true,
 		now:            time.Now,
+		kineDisabled:   !deps.KineEnabled,
 
 		matrix:         deps.MatrixClient,
 		taskReader:     deps.TaskForgeMetaReader,
@@ -347,6 +374,11 @@ func (a *internalAPI) provision(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if name == "" {
 		httputil.WriteError(w, http.StatusBadRequest, "worker name is required")
+		return
+	}
+	if a.kineDisabled {
+		// R3-2 P6: no CR writes while kine is off; queue an intent.
+		a.enqueueNoKineIntent(w, r, "provision", name)
 		return
 	}
 	var body struct {
@@ -590,6 +622,11 @@ func (a *internalAPI) deprovision(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, http.StatusBadRequest, "worker name is required")
 		return
 	}
+	if a.kineDisabled {
+		// R3-2 P6: no CR writes while kine is off; queue an intent.
+		a.enqueueNoKineIntent(w, r, "deprovision", name)
+		return
+	}
 	var body struct {
 		Name        string `json:"name"`
 		Generation  int64  `json:"generation"`
@@ -639,6 +676,11 @@ func (a *internalAPI) managerProvision(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if name == "" {
 		httputil.WriteError(w, http.StatusBadRequest, "manager name is required")
+		return
+	}
+	if a.kineDisabled {
+		// R3-2 P6: no CR writes while kine is off; queue an intent.
+		a.enqueueNoKineIntent(w, r, "managerProvision", name)
 		return
 	}
 	var body struct {
@@ -734,6 +776,11 @@ func (a *internalAPI) teamProvision(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, http.StatusBadRequest, "team name is required")
 		return
 	}
+	if a.kineDisabled {
+		// R3-2 P6: no CR writes while kine is off; queue an intent.
+		a.enqueueNoKineIntent(w, r, "teamProvision", name)
+		return
+	}
 	var body struct {
 		Name        string          `json:"name"`
 		Generation  int64           `json:"generation"`
@@ -816,6 +863,11 @@ func (a *internalAPI) teamDeprovision(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, http.StatusBadRequest, "team name is required")
 		return
 	}
+	if a.kineDisabled {
+		// R3-2 P6: no CR writes while kine is off; queue an intent.
+		a.enqueueNoKineIntent(w, r, "teamDeprovision", name)
+		return
+	}
 	var body struct {
 		Name        string `json:"name"`
 		Generation  int64  `json:"generation"`
@@ -860,6 +912,11 @@ func (a *internalAPI) humanProvision(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if name == "" {
 		httputil.WriteError(w, http.StatusBadRequest, "human name is required")
+		return
+	}
+	if a.kineDisabled {
+		// R3-2 P6: no CR writes while kine is off; queue an intent.
+		a.enqueueNoKineIntent(w, r, "humanProvision", name)
 		return
 	}
 	var body struct {
@@ -942,6 +999,11 @@ func (a *internalAPI) humanDeprovision(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, http.StatusBadRequest, "human name is required")
 		return
 	}
+	if a.kineDisabled {
+		// R3-2 P6: no CR writes while kine is off; queue an intent.
+		a.enqueueNoKineIntent(w, r, "humanDeprovision", name)
+		return
+	}
 	var body struct {
 		Name        string `json:"name"`
 		Generation  int64  `json:"generation"`
@@ -987,6 +1049,11 @@ func (a *internalAPI) managerDeprovision(w http.ResponseWriter, r *http.Request)
 	name := r.PathValue("name")
 	if name == "" {
 		httputil.WriteError(w, http.StatusBadRequest, "manager name is required")
+		return
+	}
+	if a.kineDisabled {
+		// R3-2 P6: no CR writes while kine is off; queue an intent.
+		a.enqueueNoKineIntent(w, r, "managerDeprovision", name)
 		return
 	}
 	var body struct {

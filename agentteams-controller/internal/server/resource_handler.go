@@ -92,6 +92,11 @@ type ResourceHandler struct {
 	// AGENTTEAMS_SERVICE_MODEL_ACCESS_TABLE_CUTOVER is on; nil keeps the
 	// legacy ModelAccessTable CRD read (rollback path).
 	modelAccessTables authpkg.ModelAccessTableLookup
+
+	// serviceResourceReader reads res.* documents from the service
+	// internal face (R3-2 P5). Non-nil while AGENTTEAMS_SERVICE_URL +
+	// AGENTTEAMS_INTERNAL_TOKEN are set; nil keeps the CR read fallback.
+	serviceResourceReader *ServiceResourceReader
 }
 
 // NewResourceHandler creates a handler. backend may be nil, in which case

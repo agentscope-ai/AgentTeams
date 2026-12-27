@@ -397,6 +397,11 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	rh := NewResourceHandler(deps.Client, deps.Namespace, deps.Backend, deps.ControllerName, auditClient).WithOSS(deps.OSS).WithAPIReader(deps.APIReader)
 	rh.externalAgents = deps.ExternalAgentBackend
 	rh.modelAccessTables = deps.ModelAccessTables
+	if deps.ServiceURL != "" && deps.InternalToken != "" {
+		// R3-2 P5: hidden reads prefer the service internal read face
+		// (res.*) over CR Gets/Lists when available.
+		rh.serviceResourceReader = NewServiceResourceReader(deps.ServiceURL, deps.InternalToken)
+	}
 	if deps.ReMeServiceURL != "" && deps.InternalToken != "" && deps.OSS != nil {
 		rh.remeReplayer = NewReMeReplayer(deps.ReMeServiceURL, deps.InternalToken, deps.OSS, deps.ReMeAutoProvision, nil)
 	}

@@ -32,6 +32,7 @@ import (
 	agentteamsmetrics "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/metrics"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/promptsigner"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/reconcile"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/remoteclient"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/server"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
@@ -192,120 +193,136 @@ func (a *App) Start(ctx context.Context) error {
 
 	// Run cluster initialization only after this instance becomes the leader.
 	// In embedded mode (no leader election) Elected() closes immediately.
-	a.wg.Go(func() {
-		<-a.mgr.Elected()
-		logger.Info("elected as leader, running cluster initialization")
+	if a.mgr != nil {
+		a.wg.Go(func() {
+			<-a.mgr.Elected()
+			logger.Info("elected as leader, running cluster initialization")
 
-		adminPassword := a.cfg.MatrixAdminPassword
-		adminPasswordPending := false
-		if a.adminPasswords != nil {
-			var err error
-			adminPassword, adminPasswordPending, err = a.adminPasswords.MatrixBootstrapPassword(ctx)
-			if err != nil {
-				logger.Error(err, "cannot read administrator credential for cluster initialization")
-				return
-			}
-		}
-		init := &initializer.Initializer{
-			Client:  a.mgr.GetClient(),
-			OSS:     a.oss,
-			Matrix:  a.matrix,
-			Gateway: a.gateway,
-			RestCfg: a.restCfg,
-			Config: initializer.Config{
-				ManagerEnabled:             a.cfg.ManagerEnabled,
-				ManagerModel:               a.cfg.ManagerModel,
-				ManagerRuntime:             a.cfg.ManagerRuntime,
-				ManagerImage:               a.cfg.ManagerImage,
-				ManagerResources:           a.cfg.ManagerSpecResources,
-				AdminUser:                  a.cfg.MatrixAdminUser,
-				AdminPassword:              adminPassword,
-				AdminPasswordPending:       adminPasswordPending,
-				Namespace:                  a.namespace,
-				IsEmbedded:                 a.cfg.KubeMode == "embedded",
-				AgentFSDir:                 a.cfg.AgentFSDir(),
-				GatewayProvider:            a.cfg.GatewayProvider,
-				StorageProvider:            a.cfg.StorageProvider,
-				LLMProvider:                a.cfg.LLMProvider,
-				LLMAPIKey:                  a.cfg.LLMAPIKey,
-				OpenAIBaseURL:              a.cfg.OpenAIBaseURL,
-				AIStreamIdleTimeoutSeconds: a.cfg.AIStreamIdleTimeoutSeconds,
-				TuwunelURL:                 a.cfg.MatrixServerURL,
-				ElementWebURL:              a.cfg.ElementWebURL,
-				UnifiedEntryEnabled:        a.cfg.UnifiedEntryEnabled,
-				EntryInternalURL:           a.cfg.EntryInternalURL,
-				EntryExternalURL:           a.cfg.EntryExternalURL,
-				ServiceURL:                 a.cfg.ServiceURL,
-				ControllerURL:              a.cfg.ControllerURL,
-				DashboardURL:               a.cfg.DashboardURL,
-				ControllerName:             a.cfg.ControllerName,
-				AppServiceEnabled:          a.cfg.MatrixAppServiceEnabled,
-				AppServiceID:               a.cfg.MatrixAppServiceID,
-				AppServiceToken:            a.cfg.MatrixAppServiceASToken,
-				AppServiceHSToken:          a.cfg.MatrixAppServiceHSToken,
-				AppServiceSenderLocalpart:  a.cfg.MatrixAppServiceSenderLocalpart,
-				AppServicePushURL:          a.cfg.MatrixAppServicePushURL,
-				MatrixDomain:               a.cfg.MatrixDomain,
-			},
-		}
-		if rotation := a.adminPasswordRotation(); rotation != nil {
-			init.Config.OnAdminCreated = func() { a.createdAdmin.Store(true) }
-			init.Config.PersistAdminPassword = func(ctx context.Context) error {
-				err := rotation.Initialize(ctx)
-				if err == nil {
-					a.createdAdmin.Store(false)
-				}
-				return err
-			}
-		}
-		if err := init.Run(ctx); err != nil {
-			logger.Error(err, "cluster initialization failed (non-fatal, continuing)")
-		}
-		// The installer starts Dashboard after the Manager. Don't block either
-		// bootstrap on DNS or route propagation for the unified entry.
-		a.wg.Go(func() { init.ReconcileUnifiedEntryRoutes(ctx) })
-
-		// When switching from AppService mode to managerConfig password mode,
-		// automatically backfill passwords for workers/managers that were
-		// created without passwords in AS mode. This enables seamless
-		// rollback without manual intervention.
-		if !a.cfg.MatrixAppServiceEnabled {
-			// ManagerConfig mode: backfill passwords for AS-created accounts.
-			if err := a.provisioner.BackfillLegacyPasswords(ctx); err != nil {
-				logger.Error(err, "managerConfig password backfill had errors (non-fatal)")
-			}
-		} else {
-			// AS mode: clean up stale password files from previous managerConfig mode.
-			names, listErr := a.provisioner.CredentialNames(ctx)
-			if listErr != nil {
-				logger.Error(listErr, "failed to list credentials for password cleanup (non-fatal)")
-			} else if len(names) > 0 {
-				if err := a.deployer.CleanLegacyPasswordFiles(ctx, names); err != nil {
-					logger.Error(err, "managerConfig password cleanup had errors (non-fatal)")
+			adminPassword := a.cfg.MatrixAdminPassword
+			adminPasswordPending := false
+			if a.adminPasswords != nil {
+				var err error
+				adminPassword, adminPasswordPending, err = a.adminPasswords.MatrixBootstrapPassword(ctx)
+				if err != nil {
+					logger.Error(err, "cannot read administrator credential for cluster initialization")
+					return
 				}
 			}
-		}
-
-		// Mint a long-lived admin SA token and write it to a known location
-		// so the bundled `agt` CLI inside this container can authenticate
-		// against the controller's HTTP API out of the box (see Dockerfile
-		// ENV AGENTTEAMS_AUTH_TOKEN_FILE / AGENTTEAMS_CONTROLLER_URL). Embedded mode
-		// only — incluster controllers typically lack the RBAC to mint
-		// arbitrary SA tokens, and operators there have kubectl + their own
-		// credentials anyway.
-		if a.cfg.KubeMode == "embedded" {
-			if err := bootstrapAdminCLIToken(ctx, a.provisioner); err != nil {
-				logger.Error(err, "admin CLI token bootstrap failed (non-fatal, in-container `agt` CLI may return 401 until next reconcile)")
+			init := &initializer.Initializer{
+				Client:  a.mgr.GetClient(),
+				OSS:     a.oss,
+				Matrix:  a.matrix,
+				Gateway: a.gateway,
+				RestCfg: a.restCfg,
+				Config: initializer.Config{
+					ManagerEnabled:             a.cfg.ManagerEnabled,
+					ManagerModel:               a.cfg.ManagerModel,
+					ManagerRuntime:             a.cfg.ManagerRuntime,
+					ManagerImage:               a.cfg.ManagerImage,
+					ManagerResources:           a.cfg.ManagerSpecResources,
+					AdminUser:                  a.cfg.MatrixAdminUser,
+					AdminPassword:              adminPassword,
+					AdminPasswordPending:       adminPasswordPending,
+					Namespace:                  a.namespace,
+					IsEmbedded:                 a.cfg.KubeMode == "embedded",
+					AgentFSDir:                 a.cfg.AgentFSDir(),
+					GatewayProvider:            a.cfg.GatewayProvider,
+					StorageProvider:            a.cfg.StorageProvider,
+					LLMProvider:                a.cfg.LLMProvider,
+					LLMAPIKey:                  a.cfg.LLMAPIKey,
+					OpenAIBaseURL:              a.cfg.OpenAIBaseURL,
+					AIStreamIdleTimeoutSeconds: a.cfg.AIStreamIdleTimeoutSeconds,
+					TuwunelURL:                 a.cfg.MatrixServerURL,
+					ElementWebURL:              a.cfg.ElementWebURL,
+					UnifiedEntryEnabled:        a.cfg.UnifiedEntryEnabled,
+					EntryInternalURL:           a.cfg.EntryInternalURL,
+					EntryExternalURL:           a.cfg.EntryExternalURL,
+					ServiceURL:                 a.cfg.ServiceURL,
+					ControllerURL:              a.cfg.ControllerURL,
+					DashboardURL:               a.cfg.DashboardURL,
+					ControllerName:             a.cfg.ControllerName,
+					AppServiceEnabled:          a.cfg.MatrixAppServiceEnabled,
+					AppServiceID:               a.cfg.MatrixAppServiceID,
+					AppServiceToken:            a.cfg.MatrixAppServiceASToken,
+					AppServiceHSToken:          a.cfg.MatrixAppServiceHSToken,
+					AppServiceSenderLocalpart:  a.cfg.MatrixAppServiceSenderLocalpart,
+					AppServicePushURL:          a.cfg.MatrixAppServicePushURL,
+					MatrixDomain:               a.cfg.MatrixDomain,
+				},
 			}
-		}
+			if rotation := a.adminPasswordRotation(); rotation != nil {
+				init.Config.OnAdminCreated = func() { a.createdAdmin.Store(true) }
+				init.Config.PersistAdminPassword = func(ctx context.Context) error {
+					err := rotation.Initialize(ctx)
+					if err == nil {
+						a.createdAdmin.Store(false)
+					}
+					return err
+				}
+			}
+			if err := init.Run(ctx); err != nil {
+				logger.Error(err, "cluster initialization failed (non-fatal, continuing)")
+			}
+			// The installer starts Dashboard after the Manager. Don't block either
+			// bootstrap on DNS or route propagation for the unified entry.
+			a.wg.Go(func() { init.ReconcileUnifiedEntryRoutes(ctx) })
 
-		logger.Info("agentteams-controller ready",
-			"kubeMode", a.cfg.KubeMode,
-			"httpAddr", a.cfg.HTTPAddr,
-		)
-	})
+			// When switching from AppService mode to managerConfig password mode,
+			// automatically backfill passwords for workers/managers that were
+			// created without passwords in AS mode. This enables seamless
+			// rollback without manual intervention.
+			if !a.cfg.MatrixAppServiceEnabled {
+				// ManagerConfig mode: backfill passwords for AS-created accounts.
+				if err := a.provisioner.BackfillLegacyPasswords(ctx); err != nil {
+					logger.Error(err, "managerConfig password backfill had errors (non-fatal)")
+				}
+			} else {
+				// AS mode: clean up stale password files from previous managerConfig mode.
+				names, listErr := a.provisioner.CredentialNames(ctx)
+				if listErr != nil {
+					logger.Error(listErr, "failed to list credentials for password cleanup (non-fatal)")
+				} else if len(names) > 0 {
+					if err := a.deployer.CleanLegacyPasswordFiles(ctx, names); err != nil {
+						logger.Error(err, "managerConfig password cleanup had errors (non-fatal)")
+					}
+				}
+			}
 
-	return a.mgr.Start(ctx)
+			// Mint a long-lived admin SA token and write it to a known location
+			// so the bundled `agt` CLI inside this container can authenticate
+			// against the controller's HTTP API out of the box (see Dockerfile
+			// ENV AGENTTEAMS_AUTH_TOKEN_FILE / AGENTTEAMS_CONTROLLER_URL). Embedded mode
+			// only — incluster controllers typically lack the RBAC to mint
+			// arbitrary SA tokens, and operators there have kubectl + their own
+			// credentials anyway.
+			if a.cfg.KubeMode == "embedded" {
+				// R3-2 P3: with the service auth backend (incl. KINE=off) the
+				// admin CLI token is an at1. subject token issued by the
+				// service identity face, not a K8s SA token.
+				var tokenErr error
+				if a.cfg.AuthBackend == "service" || (a.cfg.AuthBackend == "auto" && a.restCfg == nil) {
+					tokenErr = bootstrapAdminSubjectToken(ctx, a)
+				} else {
+					tokenErr = bootstrapAdminCLIToken(ctx, a.provisioner)
+				}
+				if tokenErr != nil {
+					logger.Error(tokenErr, "admin CLI token bootstrap failed (non-fatal, in-container `agt` CLI may return 401 until next reconcile)")
+				}
+			}
+
+			logger.Info("agentteams-controller ready",
+				"kubeMode", a.cfg.KubeMode,
+				"httpAddr", a.cfg.HTTPAddr,
+			)
+		})
+		return a.mgr.Start(ctx)
+	}
+
+	// R3-2 P7: no controller-manager (AGENTTEAMS_KINE=off). The HTTP
+	// server and the reconcile driver run as background goroutines;
+	// block until ctx is cancelled so Start behaves like the mgr path.
+	<-ctx.Done()
+	return ctx.Err()
 }
 
 // Stop performs a graceful shutdown: the HTTP server stops accepting new
@@ -504,7 +521,11 @@ func (a *App) modelTurnActive(ctx context.Context, consumer string) bool {
 
 func (a *App) initBackends(_ context.Context) error {
 	if a.mgr == nil {
-		return fmt.Errorf("controller manager unavailable: AGENTTEAMS_KINE=off is not yet supported (R3-2 P7)")
+		// R3-2 P7: no controller-manager means no worker backends to
+		// register (embedded kine off); container lifecycle is driven
+		// by the service reconcile driver instead.
+		ctrl.Log.WithName("app").Info("AGENTTEAMS_KINE=off: skipping worker backends")
+		return nil
 	}
 	if a.cfg.KubeMode == "embedded" && a.ossAdmin != nil && a.cfg.PromptOriginPublicKey == "" {
 		privateKey, publicKey, err := promptsigner.LoadOrCreateKey(a.cfg.DataDir)
@@ -660,7 +681,22 @@ func (a *App) initAuth(ctx context.Context) error {
 		}
 	}
 
-	if a.restCfg != nil {
+	// R3-2 P3 (0.5b): AGENTTEAMS_AUTH_BACKEND selects the authentication
+	// authority. "k8s" keeps TokenReview + Matrix + EA binding tokens;
+	// "service" verifies at1. subject tokens via the service identity
+	// face (no K8s, no CR reads). "auto" picks k8s when a REST config
+	// exists, else the service backend. No available backend is a
+	// startup failure: authentication is never silently disabled.
+	backend := a.cfg.AuthBackend
+	useK8s := backend == "k8s" || (backend == "auto" && a.restCfg != nil)
+	useService := backend == "service" || (backend == "auto" && a.restCfg == nil)
+	if useK8s && a.restCfg == nil {
+		return fmt.Errorf("AGENTTEAMS_AUTH_BACKEND=k8s requires a REST config (embedded kine or incluster)")
+	}
+	if useService && (a.cfg.ServiceURL == "" || a.cfg.InternalToken == "") {
+		return fmt.Errorf("AGENTTEAMS_AUTH_BACKEND=%s requires AGENTTEAMS_SERVICE_URL and AGENTTEAMS_INTERNAL_TOKEN", backend)
+	}
+	if useK8s {
 		var err error
 		a.k8sClient, err = kubernetes.NewForConfig(a.restCfg)
 		if err != nil {
@@ -684,16 +720,31 @@ func (a *App) initAuth(ctx context.Context) error {
 		authorizer := authpkg.NewAuthorizer()
 		a.authMw = authpkg.NewMiddleware(composite, enricher, authorizer, a.mgr.GetClient(), a.namespace).WithDenyHook(denyHook)
 		logger.Info("K8s SA + external-agent binding + Matrix token authentication enabled", "audience", a.cfg.AuthAudience)
+	} else if useService {
+		// Service backend: at1. subject tokens (verified by the service)
+		// plus EA bt- binding tokens (store-backed). No CR enricher:
+		// enrichment is deferred to the service read path (P5).
+		serviceAuth := authpkg.NewServiceAuthenticator(a.cfg.ServiceURL, a.cfg.InternalToken)
+		externalAgentAuth := authpkg.NewExternalAgentTokenAuthenticatorWithLookup(a.externalAgentStore)
+		composite := authpkg.NewCompositeAuthenticator(serviceAuth, externalAgentAuth)
+		a.authCache = composite
+		a.authMw = authpkg.NewMiddleware(composite, nil, authpkg.NewAuthorizer(), nil, a.namespace).WithDenyHook(denyHook)
+		logger.Info("service subject-token + external-agent binding authentication enabled", "backend", backend)
 	} else {
-		a.authMw = authpkg.NewMiddleware(nil, nil, authpkg.NewAuthorizer(), nil, a.namespace).WithDenyHook(denyHook)
-		logger.Info("authentication disabled (no REST config)")
+		return fmt.Errorf("AGENTTEAMS_AUTH_BACKEND=%q has no available backend (need a REST config or AGENTTEAMS_SERVICE_URL)", backend)
 	}
 	return nil
 }
 
 func (a *App) initServiceLayer(_ context.Context) error {
 	if a.mgr == nil {
-		return fmt.Errorf("controller manager unavailable: AGENTTEAMS_KINE=off is not yet supported (R3-2 P7)")
+		// R3-2 P7: the service layer (provisioner, deployer, skill
+		// scanner) is CR-coupled; skip it when kine is off. HTTP
+		// handlers that need it fail at request time instead of
+		// blocking startup (same degraded posture as the no-kine
+		// intent queue in internal_api).
+		ctrl.Log.WithName("app").Info("AGENTTEAMS_KINE=off: skipping CR-coupled service layer")
+		return nil
 	}
 	cfg := a.cfg
 
@@ -791,9 +842,29 @@ func (a *App) initServiceLayer(_ context.Context) error {
 	return nil
 }
 
-func (a *App) initReconcilers(_ context.Context) error {
+func (a *App) initReconcilers(ctx context.Context) error {
+	// R3-2 P4: the ServiceReconcileDriver replaces the CR watch event
+	// source. With AGENTTEAMS_KINE=off it is the only reconcile driver,
+	// so start it before the mgr guard; with kine on it can run alongside
+	// the CR reconcilers (flag-gated, default off).
+	if a.cfg.ReconcileDriverEnabled {
+		if a.cfg.ServiceURL == "" || a.cfg.InternalToken == "" {
+			return fmt.Errorf("AGENTTEAMS_RECONCILE_DRIVER_ENABLED requires AGENTTEAMS_SERVICE_URL and AGENTTEAMS_INTERNAL_TOKEN")
+		}
+		client := reconcile.NewClient(a.cfg.ServiceURL, a.cfg.InternalToken)
+		driver := reconcile.NewDriver(client, reconcile.NewHTTPDispatcher(client), a.cfg.ReconcilePollInterval)
+		a.wg.Go(func() {
+			driver.Run(ctx, func(err error) {
+				ctrl.Log.WithName("reconcile-driver").Error(err, "reconcile poll failed")
+			})
+		})
+		if a.mgr == nil {
+			ctrl.Log.WithName("app").Info("AGENTTEAMS_KINE=off: reconcile via ServiceReconcileDriver only")
+			return nil
+		}
+	}
 	if a.mgr == nil {
-		return fmt.Errorf("controller manager unavailable: AGENTTEAMS_KINE=off is not yet supported (R3-2 P7)")
+		return fmt.Errorf("controller manager unavailable: AGENTTEAMS_KINE=off requires AGENTTEAMS_RECONCILE_DRIVER_ENABLED=1 (R3-2 P4/P7)")
 	}
 	resourcePrefix := authpkg.ResourcePrefix(a.cfg.ResourcePrefix)
 	var dynamicClient dynamic.Interface
@@ -925,8 +996,18 @@ func (a *App) adminPasswordRotation() *credentials.AdminPasswordRotation {
 }
 
 func (a *App) initHTTPServer(_ context.Context) error {
-	if a.mgr == nil {
-		return fmt.Errorf("controller manager unavailable: AGENTTEAMS_KINE=off is not yet supported (R3-2 P7)")
+	// R3-2 P7: with AGENTTEAMS_KINE=off there is no controller-manager
+	// client; the HTTP server starts with a nil CR client and the
+	// service-backed paths (auth, status, reads, driver) carry the API.
+	var mgrClient crclient.Client
+	var apiReader crclient.Reader
+	var handoffMatrix service.WorkerHandoffMatrix
+	if a.mgr != nil {
+		mgrClient = a.mgr.GetClient()
+		apiReader = a.mgr.GetAPIReader()
+	}
+	if a.provisioner != nil {
+		handoffMatrix = a.provisioner.HandoffMatrix()
 	}
 	var taskForgeGateway *taskforge.Gateway
 	var taskForgeClient *taskforge.Client
@@ -1049,9 +1130,9 @@ func (a *App) initHTTPServer(_ context.Context) error {
 
 	a.httpServer = server.NewHTTPServer(a.cfg.HTTPAddr, server.ServerDeps{
 		DefaultBackendRuntime: a.cfg.WorkerBackendRuntime,
-		HandoffMatrix:         a.provisioner.HandoffMatrix(),
-		Client:                a.mgr.GetClient(),
-		APIReader:             a.mgr.GetAPIReader(),
+		HandoffMatrix:         handoffMatrix,
+		Client:                mgrClient,
+		APIReader:             apiReader,
 		Backend:               a.registry,
 		Gateway:               a.gateway,
 		OSS:                   a.oss,
@@ -1119,61 +1200,67 @@ func (a *App) initHTTPServer(_ context.Context) error {
 	})
 
 	// The manager runs this job only on the elected controller replica.
-	if err := a.mgr.Add(manager.RunnableFunc(a.httpServer.RunTaskRoomAutoArchive)); err != nil {
-		return err
-	}
-
-	// ReMe wiring refresh for existing workers. CreateWorker / UpdateWorker
-	// only converge workers touched through the API; a worker recreated by the
-	// reconciler (raw CR patch, image rollout) or left running across a ReMe
-	// service-URL cutover keeps the endpoint baked into its durable
-	// profile-patch object. Converge every DSH worker onto the live
-	// ReMeServiceURL once at controller start (leader replica only).
-	if a.cfg.ReMeServiceURL != "" && a.cfg.InternalToken != "" && a.oss != nil {
-		replayer := server.NewReMeReplayer(a.cfg.ReMeServiceURL, a.cfg.InternalToken, a.oss, a.cfg.ReMeAutoProvision, nil)
-		refresher := server.NewReMeWiringRefresher(a.mgr.GetClient(), a.namespace, replayer, a.registry, a.cfg.KubeMode)
-		if err := a.mgr.Add(refresher); err != nil {
-			return fmt.Errorf("setup reme wiring refresher: %w", err)
+	// R3-2 P7: all remaining registrations are manager runnables
+	// (CR-coupled background jobs); skip the whole block with no mgr.
+	if a.mgr != nil {
+		if err := a.mgr.Add(manager.RunnableFunc(a.httpServer.RunTaskRoomAutoArchive)); err != nil {
+			return err
 		}
-	}
 
-	// Optional controller → service observation writeback. Opt-in via
-	// AGENTTEAMS_SERVICE_URL; without it this changes nothing.
-	if a.cfg.ServiceURL != "" && a.cfg.InternalToken != "" {
-		pusher := server.NewStatusPusher(a.mgr.GetClient(), a.namespace, a.cfg.ServiceURL, a.cfg.InternalToken)
-		if err := a.mgr.Add(pusher); err != nil {
-			return fmt.Errorf("setup status pusher: %w", err)
+		// ReMe wiring refresh for existing workers. CreateWorker / UpdateWorker
+		// only converge workers touched through the API; a worker recreated by the
+		// reconciler (raw CR patch, image rollout) or left running across a ReMe
+		// service-URL cutover keeps the endpoint baked into its durable
+		// profile-patch object. Converge every DSH worker onto the live
+		// ReMeServiceURL once at controller start (leader replica only).
+		if a.cfg.ReMeServiceURL != "" && a.cfg.InternalToken != "" && a.oss != nil {
+			replayer := server.NewReMeReplayer(a.cfg.ReMeServiceURL, a.cfg.InternalToken, a.oss, a.cfg.ReMeAutoProvision, nil)
+			refresher := server.NewReMeWiringRefresher(a.mgr.GetClient(), a.namespace, replayer, a.registry, a.cfg.KubeMode)
+			if err := a.mgr.Add(refresher); err != nil {
+				return fmt.Errorf("setup reme wiring refresher: %w", err)
+			}
 		}
-	} else if a.cfg.ServiceURL != "" || a.cfg.InternalToken != "" {
-		// One-sided service configuration silently does nothing; say so at
-		// startup so a half-typed env pair is found immediately.
-		ctrl.Log.WithName("app").Info("service writeback disabled: AGENTTEAMS_SERVICE_URL and AGENTTEAMS_INTERNAL_TOKEN must both be set",
-			"service_url_set", a.cfg.ServiceURL != "", "internal_token_set", a.cfg.InternalToken != "")
-	}
 
-	// Optional controller → service Human/Team projection. The isolated and
-	// embedded stacks run with the TaskForge pair only, so fall back to it
-	// when the dedicated ServiceURL/InternalToken pair is unset.
-	projectionURL, projectionToken := resourceProjectionTarget(a.cfg)
-	if projectionURL != "" && projectionToken != "" {
-		projector := server.NewResourceProjector(a.mgr.GetClient(), a.namespace, projectionURL, projectionToken)
-		if err := a.mgr.Add(projector); err != nil {
-			return fmt.Errorf("setup resource projector: %w", err)
+		// Optional controller → service observation writeback. Opt-in via
+		// AGENTTEAMS_SERVICE_URL; without it this changes nothing.
+		if a.cfg.ServiceURL != "" && a.cfg.InternalToken != "" {
+			pusher := server.NewStatusPusher(a.mgr.GetClient(), a.namespace, a.cfg.ServiceURL, a.cfg.InternalToken)
+			if err := a.mgr.Add(pusher); err != nil {
+				return fmt.Errorf("setup status pusher: %w", err)
+			}
+		} else if a.cfg.ServiceURL != "" || a.cfg.InternalToken != "" {
+			// One-sided service configuration silently does nothing; say so at
+			// startup so a half-typed env pair is found immediately.
+			ctrl.Log.WithName("app").Info("service writeback disabled: AGENTTEAMS_SERVICE_URL and AGENTTEAMS_INTERNAL_TOKEN must both be set",
+				"service_url_set", a.cfg.ServiceURL != "", "internal_token_set", a.cfg.InternalToken != "")
 		}
-	} else if projectionURL != "" || projectionToken != "" {
-		ctrl.Log.WithName("app").Info("resource projection disabled: service URL and internal token must both be available",
-			"url_set", projectionURL != "", "token_set", projectionToken != "")
-	}
 
-	// Optional controller → service → Matrix project-room invitation sync for
-	// direct human project ACL members. It shares the resource projector's
-	// service endpoint/token resolution and the controller's existing Matrix
-	// client, and is skipped when either side is unavailable.
-	if projectionURL != "" && projectionToken != "" && a.matrix != nil {
-		inviteSync := server.NewProjectRoomInviteSyncerWithAgents(a.mgr.GetClient(), a.namespace, a.matrix, projectionURL, projectionToken)
-		inviteSync.ExternalAgents = a.externalAgentStore
-		if err := a.mgr.Add(inviteSync); err != nil {
-			return fmt.Errorf("setup project room invite sync: %w", err)
+		// Optional controller → service Human/Team projection. The isolated and
+		// embedded stacks run with the TaskForge pair only, so fall back to it
+		// when the dedicated ServiceURL/InternalToken pair is unset.
+		projectionURL, projectionToken := resourceProjectionTarget(a.cfg)
+		// R3-2 P6: the projector is a CR read source; never register it
+		// while kine is off or AGENTTEAMS_RESOURCE_PROJECTOR_ENABLED=0.
+		if a.cfg.ResourceProjectorEnabled && a.cfg.KineEnabled && projectionURL != "" && projectionToken != "" {
+			projector := server.NewResourceProjector(a.mgr.GetClient(), a.namespace, projectionURL, projectionToken)
+			if err := a.mgr.Add(projector); err != nil {
+				return fmt.Errorf("setup resource projector: %w", err)
+			}
+		} else if projectionURL != "" || projectionToken != "" {
+			ctrl.Log.WithName("app").Info("resource projection disabled: service URL and internal token must both be available",
+				"url_set", projectionURL != "", "token_set", projectionToken != "")
+		}
+
+		// Optional controller → service → Matrix project-room invitation sync for
+		// direct human project ACL members. It shares the resource projector's
+		// service endpoint/token resolution and the controller's existing Matrix
+		// client, and is skipped when either side is unavailable.
+		if projectionURL != "" && projectionToken != "" && a.matrix != nil {
+			inviteSync := server.NewProjectRoomInviteSyncerWithAgents(a.mgr.GetClient(), a.namespace, a.matrix, projectionURL, projectionToken)
+			inviteSync.ExternalAgents = a.externalAgentStore
+			if err := a.mgr.Add(inviteSync); err != nil {
+				return fmt.Errorf("setup project room invite sync: %w", err)
+			}
 		}
 	}
 	return nil
@@ -1351,6 +1438,29 @@ const adminCLITokenPath = "/var/run/agentteams/cli-token"
 // controller is still fully functional, only the in-container CLI sugar is
 // degraded (operator can still hit the HTTP API directly with their own
 // SA token, or re-run after a controller restart).
+// bootstrapAdminSubjectToken issues an at1. admin subject token from the
+// service identity face and writes it to adminCLITokenPath (R3-2 P3).
+// Used when AGENTTEAMS_AUTH_BACKEND=service (or auto without a REST
+// config, i.e. KINE=off), where no K8s SA token can be minted.
+func bootstrapAdminSubjectToken(ctx context.Context, a *App) error {
+	if a.cfg.ServiceURL == "" || a.cfg.InternalToken == "" {
+		return fmt.Errorf("service auth backend not configured (AGENTTEAMS_SERVICE_URL / AGENTTEAMS_INTERNAL_TOKEN)")
+	}
+	authenticator := authpkg.NewServiceAuthenticator(a.cfg.ServiceURL, a.cfg.InternalToken)
+	token, _, err := authenticator.IssueSubjectToken(ctx, "admin", "admin", "admin", 24*60*60)
+	if err != nil {
+		return fmt.Errorf("issue admin subject token: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(adminCLITokenPath), 0700); err != nil {
+		return fmt.Errorf("mkdir %s: %w", filepath.Dir(adminCLITokenPath), err)
+	}
+	if err := os.WriteFile(adminCLITokenPath, []byte(token+"\n"), 0600); err != nil {
+		return fmt.Errorf("write %s: %w", adminCLITokenPath, err)
+	}
+	ctrl.Log.WithName("app").Info("admin CLI subject token written", "path", adminCLITokenPath)
+	return nil
+}
+
 func bootstrapAdminCLIToken(ctx context.Context, prov *service.Provisioner) error {
 	if prov == nil {
 		return nil

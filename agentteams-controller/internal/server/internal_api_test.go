@@ -66,6 +66,8 @@ func internalTestServer(t *testing.T, objs ...client.Object) (*HTTPServer, clien
 		ControllerName:       "ctl-a",
 		DefaultWorkerRuntime: "qwenpaw",
 		DefaultModel:         "m-default",
+		// KINE on: these tests exercise the CR write path.
+		KineEnabled: true,
 	})
 	return srv, k8s
 }

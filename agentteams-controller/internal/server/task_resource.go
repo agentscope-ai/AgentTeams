@@ -136,6 +136,40 @@ func (h *ProjectHandler) GetTaskResource(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	version := contentETag(body)
+	if resource.Kind == "main" {
+		// The task records queue admission. Terminal delivery evidence lives
+		// in the outbox and can arrive after the final task write.
+		changed := false
+		for _, kind := range []string{"ready", "completed"} {
+			notice := resource.Notifications[kind]
+			if notice.Status != "queued" || !isSafeTaskID(notice.EventID) {
+				continue
+			}
+			data, err := h.oss.GetObject(r.Context(), coordinationDone+notice.EventID+".json")
+			var d coordinationDelivery
+			if err != nil || json.Unmarshal(data, &d) != nil || d.Event.ID != notice.EventID ||
+				d.Event.Kind != "main_task_"+kind || d.Event.MainTaskID != id || d.Event.StorageTeam != team {
+				continue
+			}
+			switch d.Status {
+			case "failed":
+				notice.Status = "failed"
+			case "completed":
+				if (kind == "completed" && d.UserEventID == "") || (kind == "ready" && d.MatrixEventID == "" && d.NativeID == "") {
+					continue
+				}
+				notice.Status = "delivered"
+			default:
+				continue
+			}
+			resource.Notifications[kind] = notice
+			changed = true
+		}
+		if changed {
+			data, _ := json.Marshal(resource)
+			version = contentETag(data)
+		}
+	}
 	if notice, ok := resource.Notifications["submitted"]; ok && resource.Status == "submitted" && notice.Status == "queued" && isSafeTaskID(notice.EventID) {
 		data, err := h.oss.GetObject(r.Context(), coordinationDone+notice.EventID+".json")
 		var d coordinationDelivery

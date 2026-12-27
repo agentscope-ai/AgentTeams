@@ -2,6 +2,7 @@ package backend
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	v1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
@@ -99,5 +100,42 @@ func TestNativeGoogleLoginURL(t *testing.T) {
 		if validGoogleLoginURL(raw, prefix) {
 			t.Errorf("accepted unexpected verification link %q", raw)
 		}
+	}
+}
+
+func TestNativeAccountProxy(t *testing.T) {
+	d := &DockerBackend{config: DockerConfig{AntigravityImage: "trusted", CodexWorkerImage: "codex"}}
+	member := &v1.Worker{}
+	member.UID = "one"
+	t.Setenv("HTTPS_PROXY", "http://ambient:8080")
+	t.Setenv("AGENTTEAMS_ANTIGRAVITY_HTTPS_PROXY", "http://egress:8888")
+	t.Setenv("AGENTTEAMS_ANTIGRAVITY_NO_PROXY", "corp.example")
+	t.Setenv("AGENTTEAMS_ANTIGRAVITY_HTTP_PROXY", "")
+	t.Setenv("AGENTTEAMS_ANTIGRAVITY_ALL_PROXY", "")
+	for _, runtime := range []string{RuntimeAntigravity, RuntimeChatGPT} {
+		req := CreateRequest{Runtime: runtime, Owner: member, Env: map[string]string{
+			"HTTPS_PROXY": "http://untrusted", "AT_LOGIN_HTTP_PROXY": "http://untrusted",
+			"AGENTTEAMS_MATRIX_URL": "https://matrix:8008", "AGENTTEAMS_CONTROLLER_URL": "http://controller:8080", "AGENTTEAMS_FS_ENDPOINT": "http://storage:9000"},
+			Volumes: []VolumeMount{{ContainerPath: "/"}}}
+		if err := d.prepareNativeAccount(context.Background(), &req); err == nil {
+			t.Fatal("root mount accepted")
+		}
+		if req.Env["HTTPS_PROXY"] != "" || req.Env["AT_LOGIN_HTTP_PROXY"] != "" {
+			t.Fatal("untrusted proxy survived")
+		}
+		if runtime == RuntimeAntigravity {
+			if req.Env["AT_LOGIN_HTTPS_PROXY"] != "http://egress:8888" || req.Env["AT_LOGIN_NO_PROXY"] != "localhost,127.0.0.1,::1,matrix,controller,storage,corp.example" {
+				t.Fatal("missing operator proxy or bypass")
+			}
+		} else if req.Env["AT_LOGIN_HTTPS_PROXY"] != "" {
+			t.Fatal("cross-runtime proxy")
+		}
+	}
+}
+
+func TestLoginProxyRejectsCredentials(t *testing.T) {
+	t.Setenv("TEST_LOGIN_HTTP_PROXY", "http://user:secret@proxy:8080")
+	if err := projectLoginProxy(&CreateRequest{}, "TEST_LOGIN_"); err == nil || strings.Contains(err.Error(), "secret") {
+		t.Fatal("proxy credentials accepted or disclosed")
 	}
 }

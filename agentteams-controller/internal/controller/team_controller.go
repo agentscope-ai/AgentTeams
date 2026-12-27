@@ -783,6 +783,10 @@ func (r *TeamReconciler) resolveExternalAgentMembers(ctx context.Context, t *v1b
 	if err := r.List(ctx, &agents, client.InNamespace(t.Namespace)); err != nil {
 		return nil, fmt.Errorf("list ExternalAgents for team %q: %w", t.Name, err)
 	}
+	// The cached list order is not stable. This roster is rendered into the
+	// MemberRuntimeConfig, so an unstable order changes the config content and
+	// bumps its generation on every Team reconcile, forcing a Worker reload.
+	sort.Slice(agents.Items, func(i, j int) bool { return agents.Items[i].Name < agents.Items[j].Name })
 	for i := range agents.Items {
 		agent := agents.Items[i]
 		name := agent.Name

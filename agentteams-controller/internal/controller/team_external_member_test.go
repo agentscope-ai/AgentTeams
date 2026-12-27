@@ -282,3 +282,74 @@ func TestReconcileTeam_OwnerDerivedExternalMemberWithoutTeamCRMembership(t *test
 		t.Fatalf("external member was not kicked after owner lost team: %+v", rig.provisioner.Calls.KickFromRoom)
 	}
 }
+
+// unorderedExternalAgentClient simulates a cache whose List order is not
+// stable, as the controller-runtime cache provides no ordering guarantee.
+type unorderedExternalAgentClient struct {
+	client.Client
+}
+
+func (c *unorderedExternalAgentClient) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if err := c.Client.List(ctx, list, opts...); err != nil {
+		return err
+	}
+	if agents, ok := list.(*v1beta1.ExternalAgentList); ok {
+		for i, j := 0, len(agents.Items)-1; i < j; i, j = i+1, j-1 {
+			agents.Items[i], agents.Items[j] = agents.Items[j], agents.Items[i]
+		}
+	}
+	return nil
+}
+
+// TestResolveExternalAgentMembersOwnerDerivedOrder verifies that owner-derived
+// assistants keep a deterministic roster order. The roster is rendered into
+// MemberRuntimeConfig; an unstable order would change the config content on
+// every Team reconcile and trigger a Worker reload.
+func TestResolveExternalAgentMembersOwnerDerivedOrder(t *testing.T) {
+	ctx := context.Background()
+	owner, _, _, team := externalTeamFixture()
+	team.Spec.WorkerMembers = nil
+	team.Spec.ExternalAgentMembers = nil
+	objs := []client.Object{owner}
+	for _, name := range []string{"zeta", "alpha", "mid"} {
+		objs = append(objs, &v1beta1.ExternalAgent{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
+			Spec: v1beta1.ExternalAgentSpec{
+				Name:         name,
+				Type:         v1beta1.ExternalAgentTypeExternal,
+				Team:         "team-a",
+				Role:         v1beta1.ExternalAgentRoleAssistant,
+				OwnerHuman:   "owner",
+				MatrixHandle: name,
+			},
+			Status: v1beta1.ExternalAgentStatus{
+				Status:       v1beta1.ExternalAgentStatusBound,
+				MatrixUserID: "@" + name + ":matrix.local",
+			},
+		})
+	}
+	base := newTeamTestClient(t, objs...)
+	for _, tc := range []struct {
+		name   string
+		client client.Client
+	}{
+		{"cache order", base},
+		{"reverse cache order", &unorderedExternalAgentClient{Client: base}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &TeamReconciler{Client: tc.client}
+			got, err := r.resolveExternalAgentMembers(ctx, team)
+			if err != nil {
+				t.Fatalf("resolveExternalAgentMembers: %v", err)
+			}
+			names := make([]string, 0, len(got))
+			for _, member := range got {
+				names = append(names, member.ref.Name)
+			}
+			want := []string{"alpha", "mid", "zeta"}
+			if strings.Join(names, ",") != strings.Join(want, ",") {
+				t.Fatalf("owner-derived order = %v, want %v", names, want)
+			}
+		})
+	}
+}

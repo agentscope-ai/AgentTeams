@@ -23,6 +23,8 @@ type CreateWorkerRequest struct {
 	LlmStreamIdleTimeout         string                             `json:"llmStreamIdleTimeout,omitempty"`
 	IdleTimeout                  *string                            `json:"idleTimeout,omitempty"`
 	ModelProvider                string                             `json:"modelProvider,omitempty"`
+	NativeModel                  string                             `json:"nativeModel,omitempty"`
+	NativeEffort                 string                             `json:"nativeEffort,omitempty"`
 	Runtime                      string                             `json:"runtime,omitempty"`
 	Image                        string                             `json:"image,omitempty"`
 	Identity                     string                             `json:"identity,omitempty"`
@@ -79,6 +81,8 @@ type UpdateWorkerRequest struct {
 	LlmRateLimitJitter           *string                            `json:"llmRateLimitJitter,omitempty"`
 	LlmAcquireTimeout            *string                            `json:"llmAcquireTimeout,omitempty"`
 	ModelProvider                *string                            `json:"modelProvider,omitempty"`
+	NativeModel                  *string                            `json:"nativeModel,omitempty"`
+	NativeEffort                 *string                            `json:"nativeEffort,omitempty"`
 	Runtime                      string                             `json:"runtime,omitempty"`
 	Image                        string                             `json:"image,omitempty"`
 	Identity                     string                             `json:"identity,omitempty"`
@@ -121,6 +125,8 @@ type WorkerResponse struct {
 	// an APIG Model API name). The model alias alone does not select the
 	// upstream when the deployment has several Higress providers.
 	ModelProvider string `json:"modelProvider,omitempty"`
+	NativeModel   string `json:"nativeModel,omitempty"`
+	NativeEffort  string `json:"nativeEffort,omitempty"`
 	// SubagentModel is the model used by spawned subagents ("" = inherit
 	// the worker's primary model). See WorkerSpec.SubagentModel.
 	SubagentModel string `json:"subagentModel,omitempty"`
@@ -225,6 +231,8 @@ type WorkerSpecView struct {
 	ContainerManaged             bool              `json:"containerManaged"`
 	State                        string            `json:"state,omitempty"`
 	Model                        string            `json:"model,omitempty"`
+	NativeModel                  string            `json:"nativeModel,omitempty"`
+	NativeEffort                 string            `json:"nativeEffort,omitempty"`
 	SubagentModel                string            `json:"subagentModel,omitempty"`
 	ApprovalMode                 string            `json:"approvalMode,omitempty"`
 	LlmStreamFirstContentTimeout string            `json:"llmStreamFirstContentTimeout,omitempty"`
@@ -290,6 +298,8 @@ type WorkerSpecStatusView struct {
 	ContainerManaged             bool              `json:"containerManaged"`
 	State                        string            `json:"state,omitempty"`
 	Model                        string            `json:"model,omitempty"`
+	NativeModel                  string            `json:"nativeModel,omitempty"`
+	NativeEffort                 string            `json:"nativeEffort,omitempty"`
 	SubagentModel                string            `json:"subagentModel,omitempty"`
 	ApprovalMode                 string            `json:"approvalMode,omitempty"`
 	LlmStreamFirstContentTimeout string            `json:"llmStreamFirstContentTimeout,omitempty"`
@@ -338,6 +348,8 @@ func (r WorkerResponse) SpecView() WorkerSpecView {
 		ContainerManaged:             r.ContainerManaged,
 		State:                        r.State,
 		Model:                        r.Model,
+		NativeModel:                  r.NativeModel,
+		NativeEffort:                 r.NativeEffort,
 		SubagentModel:                r.SubagentModel,
 		ApprovalMode:                 r.ApprovalMode,
 		LlmStreamFirstContentTimeout: r.LlmStreamFirstContentTimeout,
@@ -406,6 +418,8 @@ func (r WorkerResponse) SpecStatusView() WorkerSpecStatusView {
 		ContainerManaged:             r.ContainerManaged,
 		State:                        r.State,
 		Model:                        r.Model,
+		NativeModel:                  r.NativeModel,
+		NativeEffort:                 r.NativeEffort,
 		SubagentModel:                r.SubagentModel,
 		ApprovalMode:                 r.ApprovalMode,
 		LlmStreamFirstContentTimeout: r.LlmStreamFirstContentTimeout,
@@ -743,6 +757,8 @@ type CreateManagerRequest struct {
 	Name          string                             `json:"name"`
 	Model         string                             `json:"model"`
 	ModelProvider string                             `json:"modelProvider,omitempty"`
+	NativeModel   string                             `json:"nativeModel,omitempty"`
+	NativeEffort  string                             `json:"nativeEffort,omitempty"`
 	Runtime       string                             `json:"runtime,omitempty"`
 	Image         string                             `json:"image,omitempty"`
 	Soul          string                             `json:"soul,omitempty"`
@@ -761,6 +777,8 @@ type UpdateManagerRequest struct {
 	Env           map[string]string                  `json:"env,omitempty"`
 	Model         string                             `json:"model,omitempty"`
 	ModelProvider *string                            `json:"modelProvider,omitempty"`
+	NativeModel   *string                            `json:"nativeModel,omitempty"`
+	NativeEffort  *string                            `json:"nativeEffort,omitempty"`
 	Runtime       string                             `json:"runtime,omitempty"`
 	Image         string                             `json:"image,omitempty"`
 	Soul          string                             `json:"soul,omitempty"`
@@ -785,6 +803,8 @@ type ManagerResponse struct {
 	Model                string                 `json:"model,omitempty"`
 	// ModelProvider mirrors ManagerSpec.ModelProvider (APIG Model API name).
 	ModelProvider string `json:"modelProvider,omitempty"`
+	NativeModel   string `json:"nativeModel,omitempty"`
+	NativeEffort  string `json:"nativeEffort,omitempty"`
 	Runtime       string `json:"runtime,omitempty"`
 	// RuntimeDeprecated marks legacy runtimes that are upgrade-compat
 	// only (CoPaw): new creation is rejected; migrate to QwenPaw.

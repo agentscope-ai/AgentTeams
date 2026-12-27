@@ -207,6 +207,8 @@ type WorkerSpec struct {
 	ApprovalMode  string `json:"approvalMode,omitempty"`
 	Model         string `json:"model"`
 	ModelProvider string `json:"modelProvider,omitempty"` // APIG Model API name for per-worker LLM provider
+	NativeModel   string `json:"nativeModel,omitempty"`
+	NativeEffort  string `json:"nativeEffort,omitempty"`
 	// LlmHeartbeatEnabled stores the override for model-driven autonomous checks.
 	// Nil defaults off for ordinary Workers and inherits the Team cadence for Leaders.
 	// Health reporting and independent scheduled jobs are unaffected.
@@ -959,13 +961,15 @@ type ManagerSpec struct {
 	ApprovalMode  string                     `json:"approvalMode,omitempty"`
 	Model         string                     `json:"model"`
 	ModelProvider string                     `json:"modelProvider,omitempty"` // APIG Model API name for per-manager LLM provider
-	Runtime       string                     `json:"runtime,omitempty"`       // Harness runtime; independent of the Manager role
-	Image         string                     `json:"image,omitempty"`         // custom Docker image
-	Soul          string                     `json:"soul,omitempty"`          // custom SOUL.md content
-	Agents        string                     `json:"agents,omitempty"`        // custom AGENTS.md content
-	Skills        []string                   `json:"skills,omitempty"`        // on-demand skills to enable
-	McpServers    []MCPServer                `json:"mcpServers,omitempty"`    // MCP servers callable by the Manager via mcporter
-	Package       string                     `json:"package,omitempty"`       // file://, http(s)://, or nacos://; optional ?authType= for Nacos
+	NativeModel   string                     `json:"nativeModel,omitempty"`
+	NativeEffort  string                     `json:"nativeEffort,omitempty"`
+	Runtime       string                     `json:"runtime,omitempty"`    // Harness runtime; independent of the Manager role
+	Image         string                     `json:"image,omitempty"`      // custom Docker image
+	Soul          string                     `json:"soul,omitempty"`       // custom SOUL.md content
+	Agents        string                     `json:"agents,omitempty"`     // custom AGENTS.md content
+	Skills        []string                   `json:"skills,omitempty"`     // on-demand skills to enable
+	McpServers    []MCPServer                `json:"mcpServers,omitempty"` // MCP servers callable by the Manager via mcporter
+	Package       string                     `json:"package,omitempty"`    // file://, http(s)://, or nacos://; optional ?authType= for Nacos
 	Config        ManagerConfig              `json:"config,omitempty"`
 	Resources     *AgentResourceRequirements `json:"resources,omitempty"`
 

@@ -16,7 +16,11 @@ import (
 
 // Resolve only on creation. Applying an unrelated edit must not change an existing binding.
 func (c *APIClient) createWorker(body map[string]any, result any) error {
-	if os.Getenv("AGENTTEAMS_AGENT_ROLE") == "manager" {
+	runtime, _ := body["runtime"].(string)
+	if runtime == "" {
+		runtime = os.Getenv("AGENTTEAMS_DEFAULT_WORKER_RUNTIME")
+	}
+	if runtime != "antigravity" && os.Getenv("AGENTTEAMS_AGENT_ROLE") == "manager" {
 		model, _ := body["model"].(string)
 		if model == "" {
 			model = defaultWorkerModel()

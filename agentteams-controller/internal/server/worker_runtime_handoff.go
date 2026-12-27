@@ -67,6 +67,7 @@ func (h *WorkerMatrixHandler) RuntimeHandoff(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	var input struct {
+		service.HandoffSelection
 		RequestID string `json:"request_id"`
 		Target    string `json:"target_runtime"`
 	}
@@ -89,6 +90,9 @@ func (h *WorkerMatrixHandler) RuntimeHandoff(w http.ResponseWriter, r *http.Requ
 	}
 	if !service.ValidWorkerHandoffRequest(input.RequestID, input.Target) {
 		writeError(w, 400, "valid request ID and supported target Harness required")
+		return
+	}
+	if !validateNativeSelection(w, input.Target, input.NativeModel, input.NativeEffort) {
 		return
 	}
 	if worker.Annotations[v1beta1.AnnotationPromptSource] == v1beta1.PromptSourceWorkspace && !backend.SupportsWorkspacePrompt(input.Target) {
@@ -139,7 +143,7 @@ func (h *WorkerMatrixHandler) RuntimeHandoff(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if op := current.Handoff; op != nil && (op.Phase != "completed" || op.ID == input.RequestID) {
-		if op.ID != input.RequestID || op.TargetRuntime != input.Target {
+		if op.ID != input.RequestID || op.TargetRuntime != input.Target || op.HandoffSelection != input.HandoffSelection {
 			if op.ID == input.RequestID || h.handoffTargetFailure(r.Context(), worker.Name, op) == "" {
 				writeError(w, 409, "another handoff is already in progress")
 				return
@@ -220,7 +224,7 @@ func (h *WorkerMatrixHandler) RuntimeHandoff(w http.ResponseWriter, r *http.Requ
 		if runtime != input.Target {
 			worker.Spec.Image = ""
 		}
-		worker.Spec.Runtime = input.Target
+		input.HandoffSelection.Apply(&worker, input.Target)
 		running := "Running"
 		worker.Spec.State = &running
 		if err := h.deps.Client.Patch(r.Context(), &worker, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
@@ -233,7 +237,7 @@ func (h *WorkerMatrixHandler) RuntimeHandoff(w http.ResponseWriter, r *http.Requ
 	if !enroll() {
 		return
 	}
-	respondToOperation(store.Preflight(r.Context(), name, input.RequestID, input.Target, image, start, expected))
+	respondToOperation(store.PreflightWithSelection(r.Context(), name, input.RequestID, input.Target, image, start, expected, input.HandoffSelection))
 }
 
 func (h *WorkerMatrixHandler) handoffTargetFailure(ctx context.Context, name string, op *service.WorkerHandoff) string {

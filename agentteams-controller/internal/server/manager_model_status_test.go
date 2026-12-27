@@ -27,12 +27,13 @@ func (g modelStatusGateway) ListAIRoutes(context.Context) ([]gateway.AIRouteInfo
 
 func TestManagerModelStatusDistinguishesMissingConfigurationAndUnavailableGateway(t *testing.T) {
 	for _, tc := range []struct {
-		name, model string
-		routes      []gateway.AIRouteInfo
-		err         error
-		code        int
-		configured  string
+		name, model, runtime string
+		routes               []gateway.AIRouteInfo
+		err                  error
+		code                 int
+		configured           string
 	}{
+		{name: "native subscription", runtime: "antigravity", err: errors.New("must not query gateway"), code: 200, configured: "true"},
 		{name: "no provider", model: "qwen3.6-plus", code: 200, configured: "false"},
 		{name: "no model", routes: []gateway.AIRouteInfo{{Name: "chat"}}, code: 200, configured: "false"},
 		{name: "configured", model: "chat", routes: []gateway.AIRouteInfo{{Name: "chat"}}, code: 200, configured: "true"},
@@ -40,6 +41,7 @@ func TestManagerModelStatusDistinguishesMissingConfigurationAndUnavailableGatewa
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			manager := &v1beta1.Manager{}
+			manager.Spec.Runtime = tc.runtime
 			manager.Name, manager.Namespace, manager.Spec.Model = "default", "default", tc.model
 			h := &managerModelStatus{client: fake.NewClientBuilder().WithScheme(newServerTestScheme(t)).WithObjects(manager).Build(), namespace: "default", gateway: modelStatusGateway{routes: tc.routes, err: tc.err}}
 			req := httptest.NewRequest(http.MethodGet, "/", nil)

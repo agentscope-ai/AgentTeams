@@ -66,7 +66,7 @@ func createWorkerCmd() *cobra.Command {
 			if err := validateWorkerName(name); err != nil {
 				return err
 			}
-			if model == "" {
+			if model == "" && runtime != "" && runtime != "antigravity" {
 				model = defaultWorkerModel()
 			}
 			if soulFile != "" {
@@ -89,6 +89,7 @@ func createWorkerCmd() *cobra.Command {
 				"model": model,
 			}
 			setIfNotEmpty(req, "modelProvider", modelProvider)
+			nativeFlagsToRequest(cmd, req)
 			setIfNotEmpty(req, "runtime", runtime)
 			setIfNotEmpty(req, "image", image)
 			setIfNotEmpty(req, "identity", identity)
@@ -120,6 +121,15 @@ func createWorkerCmd() *cobra.Command {
 				return fmt.Errorf("create worker: %w", err)
 			}
 
+			// Account setup requires the member to exist before it can become Ready.
+			if runtime == "antigravity" || createResp["runtime"] == "antigravity" {
+				if outputFmt == "json" {
+					printJSON(createResp)
+				} else {
+					fmt.Printf("worker/%s create accepted. Authorize in Dashboard → Model Connections.\n", name)
+				}
+				return nil
+			}
 			if noWait {
 				if outputFmt == "json" {
 					printJSON(createResp)
@@ -146,7 +156,7 @@ func createWorkerCmd() *cobra.Command {
 	cmd.Flags().StringVar(&name, "name", "", "Worker name (required)")
 	cmd.Flags().StringVar(&modelProvider, "model-provider", "", "Gateway connection for this model (Manager resolves unique aliases automatically)")
 	cmd.Flags().StringVar(&model, "model", "", "LLM model ID (default: $AGENTTEAMS_DEFAULT_MODEL, else qwen3.8-flash)")
-	cmd.Flags().StringVar(&runtime, "runtime", "", "Agent runtime (qwenpaw|codex|claudecode|hermes|deepseek-harness|openhuman|copaw|openclaw); OpenClaw is legacy and not recommended")
+	cmd.Flags().StringVar(&runtime, "runtime", "", "Agent runtime (qwenpaw|codex|antigravity|claudecode|hermes|deepseek-harness|openhuman|copaw|openclaw); OpenClaw is legacy and not recommended")
 	cmd.Flags().StringVar(&image, "image", "", "Container image override")
 	cmd.Flags().StringVar(&identity, "identity", "", "Worker identity description")
 	cmd.Flags().StringVar(&soul, "soul", "", "Worker SOUL.md content (inline)")
@@ -162,6 +172,7 @@ func createWorkerCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&autonomousChecksEnabled, "autonomous-checks-enabled", false, "Enable or disable model-driven autonomous checks")
 	cmd.Flags().StringVar(&idleTimeout, "idle-timeout", "", "Auto-sleep after an idle duration (e.g. 30m, 2h). Use --idle-timeout= to disable")
 	cmd.Flags().BoolVar(&llmHeartbeatEnabled, "llm-heartbeat-enabled", false, "Compatibility alias for autonomous checks")
+	addNativeFlags(cmd)
 	return cmd
 }
 
@@ -408,7 +419,7 @@ func createManagerCmd() *cobra.Command {
 			if name == "" {
 				return fmt.Errorf("--name is required")
 			}
-			if model == "" {
+			if model == "" && runtime != "antigravity" {
 				return fmt.Errorf("--model is required")
 			}
 
@@ -416,6 +427,7 @@ func createManagerCmd() *cobra.Command {
 				"name":  name,
 				"model": model,
 			}
+			nativeFlagsToRequest(cmd, req)
 			setIfNotEmpty(req, "runtime", runtime)
 			setIfNotEmpty(req, "image", image)
 			setIfNotEmpty(req, "soul", soul)
@@ -431,10 +443,11 @@ func createManagerCmd() *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&name, "name", "", "Manager name (required)")
-	cmd.Flags().StringVar(&model, "model", "", "LLM model ID (required)")
-	cmd.Flags().StringVar(&runtime, "runtime", "", "Agent runtime (openclaw|copaw|qwenpaw|hermes|deepseek-harness|openhuman|codex|claudecode)")
+	cmd.Flags().StringVar(&model, "model", "", "LLM model ID (required except for antigravity)")
+	cmd.Flags().StringVar(&runtime, "runtime", "", "Agent runtime (openclaw|copaw|qwenpaw|hermes|deepseek-harness|openhuman|codex|antigravity|claudecode)")
 	cmd.Flags().StringVar(&image, "image", "", "Container image override")
 	cmd.Flags().StringVar(&soul, "soul", "", "Manager SOUL.md content")
+	addNativeFlags(cmd)
 	return cmd
 }
 

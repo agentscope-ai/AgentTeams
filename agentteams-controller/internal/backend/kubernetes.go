@@ -227,6 +227,9 @@ func (k *K8sBackend) Create(ctx context.Context, req CreateRequest) (*WorkerResu
 	// reconciler picks per-resource: AGENTTEAMS_MANAGER_RUNTIME for managers,
 	// AGENTTEAMS_DEFAULT_WORKER_RUNTIME for workers).
 	req.Runtime = ResolveRuntime(req.Runtime, req.RuntimeFallback)
+	if req.Runtime == RuntimeAntigravity {
+		return nil, fmt.Errorf("antigravity requires Docker account isolation")
+	}
 
 	targetClient, targetNS, err := k.resolveClient(ctx)
 	if err != nil {

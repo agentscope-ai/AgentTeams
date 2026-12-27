@@ -203,7 +203,7 @@ func applyWorkerSubCmd() *cobra.Command {
 	cmd.Flags().StringVar(&name, "name", "", "Worker name (required)")
 	cmd.Flags().StringVar(&model, "model", "", "LLM model ID (defaults on creation, preserved on update)")
 	cmd.Flags().StringVar(&zipFile, "zip", "", "Local ZIP package (manifest.json)")
-	cmd.Flags().StringVar(&runtime, "runtime", "", "Agent runtime (qwenpaw|codex|claudecode|hermes|deepseek-harness|openhuman|copaw|openclaw); OpenClaw is legacy and not recommended")
+	cmd.Flags().StringVar(&runtime, "runtime", "", "Agent runtime (qwenpaw|codex|antigravity|claudecode|hermes|deepseek-harness|openhuman|copaw|openclaw); OpenClaw is legacy and not recommended")
 	cmd.Flags().StringVar(&image, "image", "", "Container image override")
 	cmd.Flags().StringVar(&identity, "identity", "", "Worker identity description")
 	cmd.Flags().StringVar(&soul, "soul", "", "Worker SOUL.md content (inline)")
@@ -247,7 +247,7 @@ func applyWorkerZip(name, zipPath, runtimeOverride string) error {
 		if err := client.preflightWorkerSwitch(name, updateBody, "modelProvider"); err != nil {
 			return err
 		}
-	} else if model == "" {
+	} else if model == "" && runtime != "" && runtime != "antigravity" {
 		model = defaultWorkerModel()
 	}
 
@@ -317,7 +317,7 @@ func applyWorkerParams(name, model, runtime, image, identity, soul, soulFile,
 		return fmt.Errorf("check worker/%s: %w", name, err)
 	}
 
-	if !exists && model == "" {
+	if !exists && model == "" && runtime != "" && runtime != "antigravity" {
 		model = defaultWorkerModel()
 	}
 	req := map[string]interface{}{}

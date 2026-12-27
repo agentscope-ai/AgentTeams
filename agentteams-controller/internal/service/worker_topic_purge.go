@@ -12,7 +12,7 @@ import (
 
 // TopicRuntimes covers the shared private-room and session cleanup protocol.
 func TopicRuntimes() []string {
-	return []string{backend.RuntimeCodex, backend.RuntimeQwenPaw, backend.RuntimeHermes,
+	return []string{backend.RuntimeAntigravity, backend.RuntimeCodex, backend.RuntimeQwenPaw, backend.RuntimeHermes,
 		backend.RuntimeClaudeCode, backend.RuntimeDeepSeekHarness, backend.RuntimeOpenHuman}
 }
 

@@ -24,6 +24,15 @@ func (h *managerModelStatus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeK8sError(w, "get manager", err)
 		return
 	}
+	// Account state is queried separately by the recipient's secure input.
+	// Native members do not need a gateway route to start a conversation.
+	for _, adapter := range subscriptions {
+		if adapter.manager != "" && manager.Spec.Runtime == adapter.runtime {
+			w.Header().Set("Cache-Control", "no-store")
+			httputil.WriteJSON(w, http.StatusOK, map[string]any{"configured": true, "model": ""})
+			return
+		}
+	}
 	if h.gateway == nil {
 		httputil.WriteError(w, http.StatusServiceUnavailable, "gateway configuration unavailable")
 		return

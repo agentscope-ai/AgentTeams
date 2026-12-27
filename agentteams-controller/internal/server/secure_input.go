@@ -91,6 +91,7 @@ func registeredSecureMCPTarget(record *managedMCP) secureMCPTarget {
 }
 
 type secureInputs struct {
+	prefix    auth.ResourcePrefix
 	reader    client.Reader
 	namespace string
 	assets    *gatewayAssets
@@ -133,6 +134,11 @@ func (s *secureInputs) create(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, 400, "invalid secure input request")
 		return
 	}
+	caller := auth.CallerFromContext(r.Context())
+	if caller != nil && caller.Role == auth.RoleAdmin && (!nativeInput(spec.Provider) || spec.Recipient != caller.MatrixUserID) {
+		httputil.WriteError(w, 403, "administrator may only request personal native sign-in")
+		return
+	}
 	if spec.Provider == "model-key" && spec.Field == "" {
 		spec.Field = "apiKey"
 	}
@@ -146,30 +152,42 @@ func (s *secureInputs) create(w http.ResponseWriter, r *http.Request) {
 	}
 	var binding inputBinding
 	var endpoint string
-	switch spec.Provider {
-	case "github":
-		endpoint = "https://api.githubcopilot.com/mcp/"
-	case "bailian":
-		endpoint = "https://dashscope.aliyuncs.com/compatible-mode/v1"
-	case "openai":
-		endpoint = "https://api.openai.com/v1"
-	case "agent-env", "model-key", "mcp-header":
+	if adapter := subscriptionFor(spec.Provider); adapter != nil {
 		var err error
-		binding, err = s.bindInput(r.Context(), &spec)
+		binding, _, err = s.nativeTarget(r.Context(), spec)
 		if err != nil {
-			var a *gatewayAssetError
-			if errors.As(err, &a) {
-				httputil.WriteError(w, a.status, a.message)
-			} else {
-				httputil.WriteError(w, 503, "cannot check secure input destination")
-			}
+			httputil.WriteError(w, 409, "select an existing compatible member")
 			return
 		}
 		endpoint = binding.endpoint
-	case "mcp":
-	default:
-		httputil.WriteError(w, 400, "unsupported provider; use model-key, mcp-header, agent-env, bailian, openai, github or mcp")
-		return
+		display := adapter.display
+		spec.Display = &display
+	} else {
+		switch spec.Provider {
+		case "github":
+			endpoint = "https://api.githubcopilot.com/mcp/"
+		case "bailian":
+			endpoint = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+		case "openai":
+			endpoint = "https://api.openai.com/v1"
+		case "agent-env", "model-key", "mcp-header":
+			var err error
+			binding, err = s.bindInput(r.Context(), &spec)
+			if err != nil {
+				var a *gatewayAssetError
+				if errors.As(err, &a) {
+					httputil.WriteError(w, a.status, a.message)
+				} else {
+					httputil.WriteError(w, 503, "cannot check secure input destination")
+				}
+				return
+			}
+			endpoint = binding.endpoint
+		case "mcp":
+		default:
+			httputil.WriteError(w, 400, "unsupported provider; use model-key, mcp-header, agent-env, bailian, openai, github or mcp")
+			return
+		}
 	}
 	modelConnection := spec.Provider == "bailian" || spec.Provider == "openai"
 	if modelConnection && !inputModel.MatchString(spec.Model) {
@@ -240,6 +258,9 @@ func (s *secureInputs) create(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *secureInputs) checkConnection(ctx context.Context, spec secureInputSpec) (secureMCPTarget, error) {
+	if nativeInput(spec.Provider) {
+		return secureMCPTarget{}, nil
+	}
 	h := s.assets
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -320,7 +341,7 @@ func (s *secureInputs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	id, action := r.PathValue("id"), r.PathValue("action")
 	if id == "" {
-		if caller.Role != auth.RoleManager {
+		if caller.Role != auth.RoleManager && caller.Role != auth.RoleAdmin {
 			httputil.WriteError(w, 403, "manager required")
 			return
 		}
@@ -356,11 +377,23 @@ func (s *secureInputs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteJSON(w, 200, view)
 		return
 	}
+	if nativeInput(req.Provider) && req.Status == "pending" && (action == "start" || action == "status" || action == "logout") {
+		view := *req
+		s.mu.Unlock()
+		result, err := s.nativeAction(r.Context(), &view, action, "")
+		if err != nil {
+			httputil.WriteError(w, 409, "native login unavailable")
+			return
+		}
+		httputil.WriteJSON(w, 200, result)
+		return
+	}
 	if req.Status != "pending" {
 		s.mu.Unlock()
 		httputil.WriteError(w, 409, "request already handled")
 		return
 	}
+	var verificationURL string
 	switch action {
 	case "cancel":
 		req.Status, req.key = "cancelled", nil
@@ -376,7 +409,24 @@ func (s *secureInputs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// A disconnected browser must not cause a second save on retry.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 60*time.Second)
 		defer cancel()
-		status := s.save(ctx, req, secret)
+		var status string
+		if nativeInput(req.Provider) {
+			result, err := s.nativeAction(ctx, req, "submit", secret)
+			switch {
+			case err != nil:
+				status = "failed"
+			case result.Reason == "verification_required":
+				status, verificationURL = result.Reason, result.URL
+			case result.Reason == "region_unavailable":
+				status = result.Reason
+			case result.Authenticated:
+				status = "saved"
+			default:
+				status = "failed"
+			}
+		} else {
+			status = s.save(ctx, req, secret)
+		}
 		s.mu.Lock()
 		req.Status = status
 	default:
@@ -386,7 +436,14 @@ func (s *secureInputs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	result := *req
 	s.mu.Unlock()
-	httputil.WriteJSON(w, 200, result)
+	if action == "cancel" && nativeInput(result.Provider) {
+		_, _ = s.nativeAction(r.Context(), &result, "cancel", "")
+	}
+	// Only return the challenge to the submitting human. Never persist it in the ticket.
+	httputil.WriteJSON(w, 200, struct {
+		secureInput
+		VerificationURL string `json:"verificationURL,omitempty"`
+	}{result, verificationURL})
 }
 
 // The existing gateway handlers own persistence. Do not echo their response

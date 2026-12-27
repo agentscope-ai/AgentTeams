@@ -328,7 +328,15 @@ push-openclaw-base-manifest: ## Publish the completed OpenClaw base architecture
 		$(if $(PUSH_LATEST),-t $(OPENCLAW_BASE_IMAGE):latest) \
 		$(OPENCLAW_BASE_TAG)-amd64 $(OPENCLAW_BASE_TAG)-arm64
 
-push-agentteams-controller: buildx-setup stage-agent-assets ## Build + push multi-arch agentteams-controller image
+# A versioned controller image must never carry the `dev` build version; only
+# the floating :latest snapshot build may use it.
+require-controller-version:
+	@if [ "$(CONTROLLER_VERSION)" = "dev" ] && [ "$(VERSION)" != "latest" ]; then \
+		echo "ERROR: CONTROLLER_VERSION=dev is only allowed for VERSION=latest (got VERSION=$(VERSION))" >&2; \
+		exit 1; \
+	fi
+
+push-agentteams-controller: require-controller-version buildx-setup stage-agent-assets ## Build + push multi-arch agentteams-controller image
 	@echo "==> Building + pushing multi-arch agentteams-controller: $(CONTROLLER_TAG) [$(MULTIARCH_PLATFORMS)]"
 ifeq ($(IS_PODMAN),1)
 	-podman manifest rm $(CONTROLLER_TAG) 2>/dev/null
@@ -354,7 +362,7 @@ else
 endif
 	@rm -rf ./agentteams-controller/agent ./agentteams-controller/plugins
 
-push-embedded: push-agentteams-controller buildx-setup ## Build + push multi-arch embedded all-in-one image
+push-embedded: require-controller-version push-agentteams-controller buildx-setup ## Build + push multi-arch embedded all-in-one image
 	@echo "==> Building + pushing multi-arch agentteams-embedded: $(EMBEDDED_TAG) [$(MULTIARCH_PLATFORMS)]"
 ifeq ($(IS_PODMAN),1)
 	-podman manifest rm $(EMBEDDED_TAG) 2>/dev/null

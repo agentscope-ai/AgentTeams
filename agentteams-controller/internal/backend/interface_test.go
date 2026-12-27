@@ -96,3 +96,9 @@ func TestQoderWorkspacePromptIsBoundToSubscription(t *testing.T) {
 		t.Fatal("only the Qoder subscription deployment can select a workspace prompt")
 	}
 }
+
+func TestAntigravityWorkspacePrompt(t *testing.T) {
+	if !SupportsWorkspacePrompt(RuntimeAntigravity) {
+		t.Fatal("Antigravity must retain the workspace prompt after a runtime handoff")
+	}
+}

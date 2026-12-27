@@ -69,3 +69,9 @@ Web and macOS file activity parsers replayed the actual recovery events. Both ac
 With a Codex Leader the simple and independently reviewed complex runs took 64.939 s and 111.884 s. With a Qoder Leader and Codex members they took 54.705 s and 153.722 s. All four delivered the expected CSV files and passed independent checks. Both switched members returned to their original account volumes and reported model readiness.
 
 On the last run, the live Controller kept showing a queued review notification. The room had received it and the Leader had started work. The retry was archived as ignored after completion. The corrected resource view was tested against the original stored main task, three nodes and two delivery records. It returned the original receipt IDs as delivered. This was a read-side replay. The full mixed batch has not been repeated on that Controller change or the later Codex member renewal merge.
+
+### Follow-up trials
+
+A revised website debate template (local commit `9ade906`) completed a six-turn trial in 216 seconds. The first affirmative submission succeeded with notes. All six speeches fit the 100-character limit and the moderator reported both scores and a rationale. The template update command returned a nonzero status. We verified the installed files and restarted the three idle participants before starting the trial. The revised instructions do not guarantee compliance on every run.
+
+Two more development tasks completed in 92.3 and 75 seconds. The first passed ten tests. Both conversion modules in the second passed their own assertions and five additional inputs each. The Dashboard component and a standalone macOS editor view consumed live file activity. After completion, selecting each member in the Dashboard component showed the correct source for identically named drafts. Neither member reported a Git branch. Full application navigation and switching between named Git branches remain unverified.

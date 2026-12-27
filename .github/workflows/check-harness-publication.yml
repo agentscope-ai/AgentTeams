@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - '.github/workflows/publish-harnesses.yml'
+      - '.github/workflows/release.yml'
       - '.github/workflows/check-harness-publication.yml'
       - 'scripts/release/**'
       - 'tests/test-harness-publication.py'

@@ -35,25 +35,29 @@ Helm 镜像默认值由主仓库管理；安装器默认值由官网仓库管理
 
 ## 本地构建镜像
 
-从 Core 1.2.7 起，Harness 镜像仓库统一使用以下名称：
+v1.3.2 的默认发布清单包含以下八种 Harness。
 
 | 运行时 | 镜像仓库名称 |
 | --- | --- |
-| OpenClaw | `agentteams-harness-openclaw` |
 | QwenPaw | `agentteams-harness-qwenpaw` |
 | Hermes | `agentteams-harness-hermes` |
 | DeepSeek Harness | `agentteams-harness-deepseek` |
 | OpenHuman | `agentteams-harness-openhuman` |
 | Codex | `agentteams-harness-codex` |
+| Claude Code | `agentteams-harness-claudecode` |
+| Google Antigravity | `agentteams-harness-antigravity` |
+| Qoder | `agentteams-harness-qoder` |
 
-Core 本地构建使用 `agentteams/` 前缀。v1.2.7 通过
-`.github/workflows/publish-harnesses.yml` 为六种 Harness 统一发布 `v1.2.7`
-标签及 amd64/arm64 镜像。Codex 源码仍独立维护。Manager 角色复用 Harness
-镜像，不再发布专用 Manager 镜像；本地 Manager 兼容构建目标仍保留。
+本地镜像使用 `agentteams/` 前缀。通过 `.github/workflows/publish-harnesses.yml`
+为 amd64 和 arm64 构建与 Core 同版本的镜像。OpenClaw 兼容镜像
+`agentteams-harness-openclaw` 需单独选择。Manager 与成员共用对应运行时的镜像。
+Google Antigravity 支持三种角色，Qoder 仅支持负责人和成员。
+参阅 [Docker 订阅登录指南](../../usage/integrations/subscription-harnesses.zh-CN.md)。
+
 容器名、运行时 ID 和镜像覆盖环境变量保持不变。安装脚本及历史版本映射由
 [官网仓库](https://github.com/agentteams-group/agentteams-group.github.io)维护。
 
-所有构建都通过根目录的 `Makefile` 进行：
+常用的本地构建命令如下。
 
 ```bash
 # 构建 Manager 和 Worker 镜像（原生架构，用于本地开发/测试）

@@ -44,3 +44,39 @@ def test_actual_workflow_selection(tmp_path, runtime, architecture, publish, suc
         if runtime != "all":
             assert json.loads(values["runtimes"]) == [runtime]
         assert "include" not in WORKFLOW["jobs"]["harness-platform"]["strategy"]["matrix"]
+
+
+@pytest.mark.parametrize("version,count", [
+    ("v1.3.1", 8), ("v1.3.2-RC.1", 10), ("v1.3.2", 10), ("v1.4.0", 10), ("v2.0.0", 10),
+])
+@pytest.mark.parametrize("missing,partial", [
+    ("", False), ("qoder", False), ("antigravity", False),
+    ("qoder", True), ("antigravity", True),
+])
+def test_release_manifest_gate(tmp_path, version, count, missing, partial):
+    workflow = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())
+    script = next(step["run"] for job in workflow["jobs"].values() for step in job["steps"]
+                  if step.get("name") == "Verify versioned multi-architecture images")
+    calls = tmp_path / "calls"
+    # Simulate the manifest endpoint. Run the actual jq architecture predicate.
+    stub = """
+docker() {
+    echo "$4" >> "$CALLS"
+    if [[ "$4" == *"harness-$MISSING:"* ]]; then
+        [[ "$PARTIAL" == True ]] || return 0
+        echo '{"manifests":[{"platform":{"os":"linux","architecture":"amd64"}}]}'
+    else
+        echo '{"manifests":[{"platform":{"os":"linux","architecture":"amd64"}},{"platform":{"os":"linux","architecture":"arm64"}}]}'
+    fi
+}
+"""
+    result = subprocess.run(["bash", "-e", "-c", stub + script], capture_output=True, text=True,
+        env={**os.environ, "VERSION": version, "REGISTRY": "registry.test", "REPO": "agentteams",
+             "MISSING": missing, "PARTIAL": str(partial), "CALLS": str(calls),
+             "GITHUB_ENV": str(tmp_path / "env")})
+    if count == 8 or not missing:
+        assert result.returncode == 0, result.stderr
+        assert len(set(calls.read_text().splitlines())) == count
+    else:
+        assert result.returncode != 0
+        assert "harness-" + missing in result.stdout

@@ -586,7 +586,7 @@ func TestDeployTeamRuntimeConfigsHermesPublishesTaskToolScope(t *testing.T) {
 		},
 		runtimeName: "hermes-worker",
 	}}
-	err := r.deployTeamRuntimeConfigs(context.Background(), &v1beta1.Team{}, members, "leader", "team-a", "leader", &service.TeamRoomResult{TeamRoomID: "!team:matrix.local"})
+	err := r.deployTeamRuntimeConfigs(context.Background(), &v1beta1.Team{}, members, nil, "leader", "team-a", "leader", &service.TeamRoomResult{TeamRoomID: "!team:matrix.local"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -622,7 +622,7 @@ func TestDeployTeamRuntimeConfigsDeepSeekHarnessUsesProjectedContract(t *testing
 		runtimeName: "dsh-lead",
 	}}
 
-	err := r.deployTeamRuntimeConfigs(context.Background(), team, members, "dsh-lead", "team-a", "dsh-lead", &service.TeamRoomResult{
+	err := r.deployTeamRuntimeConfigs(context.Background(), team, members, nil, "dsh-lead", "team-a", "dsh-lead", &service.TeamRoomResult{
 		TeamRoomID:     "!team:matrix.local",
 		LeaderDMRoomID: "!leader-dm:matrix.local",
 	})

@@ -131,7 +131,7 @@ func traceReader(w http.ResponseWriter, r *http.Request) *authpkg.CallerIdentity
 		httputil.WriteError(w, 401, "authentication required")
 		return nil
 	}
-	if caller.Role != authpkg.RoleAdmin && caller.Role != authpkg.RoleManager && caller.Role != authpkg.RoleTeamLeader && caller.Role != authpkg.RoleHuman {
+	if caller.Role != authpkg.RoleAdmin && caller.Role != authpkg.RoleManager && caller.Role != authpkg.RoleTeamLeader && caller.Role != authpkg.RoleHuman && caller.Role != authpkg.RoleExternalAgent {
 		httputil.WriteError(w, 403, "role cannot read traces")
 		return nil
 	}

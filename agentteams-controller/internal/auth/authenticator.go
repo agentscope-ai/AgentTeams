@@ -26,6 +26,13 @@ const (
 	// distinction is carried by AccessibleWorkers (non-empty for L3), not
 	// by a separate role value.
 	RoleHuman = "human"
+	// RoleExternalAgent is an independently hosted assistant agent bound to
+	// a human owner and authenticated by its ExternalAgent binding token
+	// (bt-…). It carries only a delegated subset of the owner's team scope
+	// and is deliberately NOT RoleHuman/RoleWorker/RoleManager: owner/admin
+	// actions, approvals, member/credential management and team admin stay
+	// with the human.
+	RoleExternalAgent = "external-agent"
 )
 
 // DefaultAudience is the SA token audience used by TokenReview when a caller
@@ -62,6 +69,39 @@ type CallerIdentity struct {
 	WorkerResourceVersion   string `json:"-"` // populated only from the Worker informer
 	ServiceAccountNamespace string // namespace parsed from TokenReview username
 	ServiceAccountName      string // service account parsed from TokenReview username
+
+	// OwnerHuman is the Human CR that owns an ExternalAgent secretary. It is
+	// set only for assistant external callers. Worker external callers have
+	// no owner-derived authority: their scope comes from their Team.
+	// Authority is never borrowed from the owner beyond the delegated team
+	// scope; on_behalf_of is for audit attribution only.
+	OwnerHuman string
+	// OnBehalfOf is the owner identity recorded in audit/attestation for a
+	// delegated caller. Empty for every non-delegated role.
+	OnBehalfOf string
+	// ExternalAgentRole is the ExternalAgent role ("worker" or "assistant").
+	// Both roles are worker-capable execution identities; the role decides
+	// the authority source (assistant: owner, worker: team), never human
+	// authority.
+	ExternalAgentRole string
+}
+
+// IsExternalAgent reports whether the caller is a delegated external
+// assistant identity. Callers use it to apply the same scoped-read hiding
+// as human/L3 identities without granting any human/admin authority.
+func (c *CallerIdentity) IsExternalAgent() bool {
+	return c != nil && c.Role == RoleExternalAgent
+}
+
+// IsWorkerCapable reports whether the caller may be assigned execution work
+// and execute it through TaskForge. External agents are worker-capable in
+// both voice slots (worker and owner-bound assistant/secretary); approval
+// and management authority remain separate and human-owned.
+func (c *CallerIdentity) IsWorkerCapable() bool {
+	if c == nil {
+		return false
+	}
+	return c.Role == RoleWorker || c.Role == RoleExternalAgent
 }
 
 // TeamMatches reports whether the caller can access the given team. For L2

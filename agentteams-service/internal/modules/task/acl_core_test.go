@@ -104,3 +104,37 @@ func TestAuthorizeTaskNonMemberHides(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestExternalWorkerTeamGrantAndCap(t *testing.T) {
+	acl := &ProjectACL{
+		Members: map[string]string{
+			"ext-admin-row": "admin", "ext-reader-row": "reader",
+		},
+		Teams: map[string]string{"team-rw": "rw", "team-ro": "ro"},
+	}
+	cases := []struct {
+		name string
+		c    Caller
+		want Access
+	}{
+		{"external team rw is write", Caller{ActorType: "external", ActorID: "assistant", Teams: []string{"team-rw"}}, AccessWrite},
+		{"external team ro is read", Caller{ActorType: "external", ActorID: "assistant", Teams: []string{"team-ro"}}, AccessRead},
+		{"external other team hidden", Caller{ActorType: "external", ActorID: "assistant", Teams: []string{"team-x"}}, AccessNone},
+		{"external direct admin row capped to write", Caller{ActorType: "external", ActorID: "ext-admin-row"}, AccessWrite},
+		{"external direct reader row overrides team rw", Caller{ActorType: "external", ActorID: "ext-reader-row", Teams: []string{"team-rw"}}, AccessRead},
+		{"external on_behalf only is not a grant", Caller{ActorType: "external", ActorID: "assistant", OnBehalfOfID: "h-owner"}, AccessNone},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Evaluate(acl, tc.c); got != tc.want {
+				t.Fatalf("Evaluate = %v, want %v", got, tc.want)
+			}
+		})
+	}
+	if got := EffectiveRole(acl, Caller{ActorType: "external", ActorID: "ext-admin-row"}); got != "contributor" {
+		t.Fatalf("external effective role = %q, want contributor (never admin)", got)
+	}
+	if got := EffectiveRole(acl, Caller{ActorType: "external", ActorID: "assistant", Teams: []string{"team-rw"}}); got != "contributor" {
+		t.Fatalf("external team effective role = %q, want contributor", got)
+	}
+}

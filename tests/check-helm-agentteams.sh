@@ -25,6 +25,22 @@ grep -q 'app.kubernetes.io/name: agentteams' "${render}"
 
 echo "PASS: AgentTeams Helm release renders canonical resource names"
 
+# ExternalAgent CRs are served by the controller API (#1681): the controller
+# Role must grant the whole resource family, and uninstall must clean the CRs
+# up alongside Manager/Worker/Team/Human.
+grep -qF 'resources: ["workers", "teams", "humans", "managers", "modelaccesstables", "externalagents"]' "${render}"
+grep -qF 'resources: ["workers/status", "teams/status", "humans/status", "managers/status", "externalagents/status"]' "${render}"
+grep -qF 'kubectl delete externalagents.agentteams.io --all -n "${NS}"' "${render}"
+grep -qF 'resources: ["managers", "workers", "teams", "humans", "externalagents"]' "${render}"
+echo "PASS: controller RBAC and uninstall cleanup include ExternalAgent CRs"
+
+# The external-agent owner binding and Team membership fields are mirrored
+# into the chart CRDs (same bytes as agentteams-controller/config/crd).
+grep -qF 'ownerHuman:' "${CHART}/crds/externalagents.agentteams.io.yaml"
+grep -qF 'delegatedTeams:' "${CHART}/crds/externalagents.agentteams.io.yaml"
+grep -qF 'externalAgentMembers:' "${CHART}/crds/teams.agentteams.io.yaml"
+echo "PASS: chart CRDs mirror external-agent owner binding and Team membership"
+
 grep -qF '# Source: agentteams/templates/matrix/tuwunel-statefulset.yaml' "${render}"
 grep -qF '# Source: agentteams/templates/matrix/tuwunel-service.yaml' "${render}"
 

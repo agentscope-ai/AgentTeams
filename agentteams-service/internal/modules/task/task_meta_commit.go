@@ -315,6 +315,20 @@ func (s *Store) CommitTaskMeta(ctx context.Context, id string, body map[string]a
 		if err := guardWorkerTaskMeta(t, a, nextStatus, nextKind, nextTeam, nextMain, nextAssigneeType, nextAssigneeID, nextPriority); err != nil {
 			return err
 		}
+		if externalActor(a) {
+			if !externalCanExecuteTask(t, a) {
+				return ErrForbidden
+			}
+			if nextAssigneeType != t.AssigneeType || nextAssigneeID != t.AssigneeID {
+				return ErrForbidden
+			}
+			if !externalStatusLane(t.Status, nextStatus) {
+				return ErrForbidden
+			}
+			if nextKind != t.TaskKind || nextTeam != t.TeamID || nextMain != t.MainTaskID {
+				return ErrForbidden
+			}
+		}
 		// Residual = every key not backed by a tasks column, stored
 		// verbatim. It REPLACES tasks.metadata_json (the body is the full
 		// document).

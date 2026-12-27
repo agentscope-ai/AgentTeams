@@ -306,6 +306,8 @@ class Recovery:
         subprocess.run(['mc', 'pipe', os.environ['AGENTTEAMS_STORAGE_PREFIX'].rstrip('/') + '/' + key],
                        input=data, check=True, capture_output=True, timeout=30)
         cp = finish(original, operation, {'key': key, 'sha256': digest, 'size': len(data)})
+        from task_output_snapshot import save
+        save(identity, cp)
         for artifact in artifacts:
             if artifact not in cp['artifacts']:
                 cp['artifacts'].append(artifact)
@@ -433,6 +435,13 @@ class Recovery:
                 "Check existing outputs or external status once and continue independent work. "
                 "Submit available results with limitations for Leader review. If blocked, submit BLOCKED now.")
         if task.get('task_plan_id'):
+            from task_output_snapshot import restore
+            outputs = restore(task.get('team_id'), task['task_id'], checkpoint or {})
+            if outputs:
+                decision_context['restored_outputs'] = outputs
+                decision_context['continuation'] = (
+                    'These files are already present in outputDirectory. Read them to continue. '
+                    'Do not recreate completed files.')
             progress = {key: [step for step in ((checkpoint or {}).get(key) or []) if not step.startswith('tools:')]
                         for key in ('completed_steps', 'remaining_steps')}
             progress = {key: steps for key, steps in progress.items() if steps}

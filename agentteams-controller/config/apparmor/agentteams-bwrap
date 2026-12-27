@@ -55,6 +55,8 @@ profile agentteams-bwrap flags=(attach_disconnected,mediate_deleted) {
     mount fstype=tmpfs options=(rw,nosuid,nodev) -> /tmp/,
     mount options=(rw,silent,rbind) /tmp/newroot/ -> /tmp/newroot/,
     pivot_root oldroot=/tmp/oldroot/ /tmp/,
+    # Bubblewrap 0.12 uses /proc/self/fd for mounts after the first pivot.
+    mount options=(rw,silent,rbind) /oldroot/proc/ -> /proc/,
     mount options=(rw,silent,rbind) /oldroot/{,**} -> /newroot/{,**},
     remount options in (ro,rw,silent,bind,nosuid,nodev,noexec,relatime,noatime,nodiratime,strictatime,sync,dirsync) /newroot/{,**},
     mount fstype=tmpfs options=(rw,nosuid,nodev) -> /newroot/{dev/,**/.git/,**/.codex/,**/.agents/},

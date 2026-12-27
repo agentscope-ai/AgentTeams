@@ -54,6 +54,7 @@ import (
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/memory/gateway"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/memory/meta"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/modelcatalog"
+	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/reme"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/resources"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/selfupdate"
 	"github.com/agentscope-ai/AgentTeams/agentteams-service/internal/modules/task"
@@ -552,6 +553,108 @@ func run(args []string) int {
 				ActorScopes: anchorStore, RequireActor: cfg.PowerContextRequireActor,
 			}
 			api.Mount("/internal/v1/mem/", internalAuth(pcProxy.Handler()))
+		}
+	}
+
+	// ReMe per-agent service manager (design 1412-02 §5 + doc 10): one ReMe
+	// process per agent, supervised inside the service. ReMe serves plain TCP
+	// HTTP (not the kernel supervisor's UDS-only module protocol), so this
+	// package owns the process loop with supervisor-like semantics (spawn,
+	// /openapi.json + ReMe-challenge readiness probe — main has no
+	// /version route — bounded crash restart, graceful stop). The
+	// manager-side proxy at /internal/v1/reme/<agentID>/... injects the
+	// per-agent REME_API_TOKEN; the durable per-agent wiring lives in
+	// ops.reme_agent_config (migrations/ops 0040) so the controller can
+	// replay it on worker (re)creation without manual re-injection.
+	if remeEnabled := os.Getenv("AGENTTEAMS_SERVICE_REME_ENABLED"); remeEnabled == "true" || remeEnabled == "1" {
+		if pools.Ops == nil {
+			lg.Warn("reme service manager disabled", "reason", "ops schema pool unavailable")
+		} else {
+			remeStore := reme.NewMySQL(pools.Ops)
+			remeVenv := os.Getenv("AGENTTEAMS_SERVICE_REME_VENV")
+			remeWSRoot := os.Getenv("AGENTTEAMS_SERVICE_REME_WORKSPACE_ROOT")
+			if remeWSRoot == "" {
+				remeWSRoot = "/data/reme"
+			}
+			remeBasePort, _ := strconv.Atoi(os.Getenv("AGENTTEAMS_SERVICE_REME_BASE_PORT"))
+			remeMaxAgents, _ := strconv.Atoi(os.Getenv("AGENTTEAMS_SERVICE_REME_MAX_AGENTS"))
+			remeIdleSecs, _ := strconv.Atoi(os.Getenv("AGENTTEAMS_SERVICE_REME_IDLE_SECONDS"))
+			if remeVenv == "" {
+				lg.Warn("reme service manager mounted but AGENTTEAMS_SERVICE_REME_VENV is unset; activation will fail until it is set")
+			}
+			remeMgr := reme.NewManager(remeStore, reme.Config{
+				VenvBin:       filepath.Join(remeVenv, "bin", "reme"),
+				WorkspaceRoot: remeWSRoot,
+				BasePort:      remeBasePort,
+				MaxAgents:     remeMaxAgents,
+				IdleSeconds:   remeIdleSecs,
+			}, lg)
+			// Workspace ↔ object-store seam (doc 10 §7): the same syncer
+			// pushes memory/ + digest/ markdown to S3 for the KB agent indexer
+			// and restores an empty workspace from S3 before a process starts.
+			var wsSyncer *reme.WorkspaceSyncer
+			if s3, _, ok := knowledgeS3FromEnv(lg, "reme workspace store"); ok {
+				wsSyncer = reme.NewWorkspaceSyncer(remeStore, remeWorkspaceObjectStore{s3},
+					os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_STORAGE_PREFIX"), lg)
+				remeMgr.Hydrator = wsSyncer
+			}
+			// Restore durable running rows after a service restart (processes
+			// are not durable; rows are).
+			remeMgr.Recover(ctx)
+			remeHandler := &reme.Handler{Manager: remeMgr}
+			api.Mount("POST /internal/v1/reme/agents/{agentID}", internalAuth(http.HandlerFunc(remeHandler.ProvisionHTTP)))
+			api.Mount("GET /internal/v1/reme/agents/{agentID}", internalAuth(http.HandlerFunc(remeHandler.GetHTTP)))
+			// Note: Go 1.22+ ServeMux wildcard segments must end the path
+			// segment, so the verb lives in its own segment (/activate,
+			// /reclaim), not as a ":verb" suffix.
+			api.Mount("POST /internal/v1/reme/agents/{agentID}/activate", internalAuth(http.HandlerFunc(remeHandler.ActivateHTTP)))
+			api.Mount("POST /internal/v1/reme/agents/{agentID}/reclaim", internalAuth(http.HandlerFunc(remeHandler.ReclaimHTTP)))
+			api.Mount("GET /internal/v1/reme/agents", internalAuth(http.HandlerFunc(remeHandler.ListHTTP)))
+			// Transparent proxy for everything else under the prefix (jobs,
+			// /mcp streamable HTTP, static web). Authenticated inside the
+			// proxy with the per-agent REME_API_TOKEN (the DSH reme-memory
+			// plugin sends it as a Bearer token), NOT the service internal
+			// token; the management routes above stay behind internalAuth.
+			api.Mount("/internal/v1/reme/", reme.NewProxy(remeMgr).Handler())
+			// Idle-reclaim sweep: every 60s stop running agents idle past the
+			// threshold (workspace + row stay; :activate restores).
+			go func() {
+				ticker := time.NewTicker(60 * time.Second)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-ctx.Done():
+						return
+					case <-ticker.C:
+						if ids := remeMgr.ReclaimIdle(context.Background()); len(ids) > 0 {
+							lg.Info("reme idle reclaim", "agents", strings.Join(ids, ","))
+						}
+					}
+				}
+			}()
+			// Workspace → object-store sync (doc 10 §7): mirror each agent's
+			// memory/ + digest/ markdown into the shared object store so the
+			// KB agent indexer can project it into the agent:<owner> scope.
+			if wsSyncer != nil {
+				go func() {
+					ticker := time.NewTicker(60 * time.Second)
+					defer ticker.Stop()
+					for {
+						if n, err := wsSyncer.SyncOnce(ctx); err != nil {
+							lg.Warn("reme workspace sync pass failed", "error", err)
+						} else if n > 0 {
+							lg.Info("reme workspace sync uploaded", "objects", n)
+						}
+						select {
+						case <-ctx.Done():
+							return
+						case <-ticker.C:
+						}
+					}
+				}()
+			}
+			lg.Info("reme service manager mounted", "venv", remeVenv, "workspace_root", remeWSRoot,
+				"base_port", remeBasePort, "max_agents", remeMaxAgents, "idle_seconds", remeIdleSecs)
 		}
 	}
 
@@ -1164,6 +1267,62 @@ func bootToken() string {
 	return hex.EncodeToString(b[:])
 }
 
+// remeWorkspaceObjectStore adapts the knowledge S3 store to the ReMe
+// workspace syncer's object seam (keeps the two modules decoupled at type
+// level; the reme package never imports knowledge).
+type remeWorkspaceObjectStore struct {
+	store *knowledge.S3Store
+}
+
+func (s remeWorkspaceObjectStore) ListObjects(ctx context.Context, prefix string) ([]reme.WorkspaceObject, error) {
+	objects, err := s.store.ListObjects(ctx, prefix)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]reme.WorkspaceObject, 0, len(objects))
+	for _, o := range objects {
+		out = append(out, reme.WorkspaceObject{Key: o.Key, ETag: o.ETag})
+	}
+	return out, nil
+}
+
+func (s remeWorkspaceObjectStore) GetObject(ctx context.Context, key string) ([]byte, error) {
+	return s.store.GetObject(ctx, key)
+}
+
+func (s remeWorkspaceObjectStore) PutObject(ctx context.Context, key string, content []byte) error {
+	return s.store.PutObject(ctx, key, content)
+}
+
+// knowledgeS3FromEnv builds the shared knowledge object store from the
+// AGENTTEAMS_SERVICE_KNOWLEDGE_S3_* variables. One store serves the KB agent
+// indexer, the memory export worker and the ReMe workspace sync; ok=false
+// (with a warning) means the caller's feature stays unwired.
+func knowledgeS3FromEnv(lg *slog.Logger, purpose string) (*knowledge.S3Store, string, bool) {
+	endpoint := os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_S3_ENDPOINT")
+	accessKey := os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_S3_ACCESS_KEY")
+	if endpoint == "" || accessKey == "" {
+		lg.Warn(purpose+": knowledge object store not configured", "hint", "set AGENTTEAMS_SERVICE_KNOWLEDGE_S3_ENDPOINT/_ACCESS_KEY")
+		return nil, "", false
+	}
+	bucket := os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_S3_BUCKET")
+	if bucket == "" {
+		bucket = "agentteams-storage"
+	}
+	store, err := knowledge.NewS3Store(knowledge.S3Config{
+		Endpoint:  endpoint,
+		AccessKey: accessKey,
+		SecretKey: os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_S3_SECRET_KEY"),
+		Bucket:    bucket,
+		Region:    os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_S3_REGION"),
+	})
+	if err != nil {
+		lg.Warn(purpose+": knowledge object store not usable", "err", err)
+		return nil, "", false
+	}
+	return store, bucket, true
+}
+
 // memoryExportUploader adapts the knowledge S3Store to the memory gateway's
 // ObjectUploader and GCObjectStore seams (keeps the two modules decoupled
 // at type level; the memory package never imports knowledge).
@@ -1256,28 +1415,9 @@ func knowledgeDBSourceFromEnv(lg *slog.Logger, cfg *config.Config, opsPool *sql.
 		StoragePrefix: os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_STORAGE_PREFIX"),
 		Log:           lg,
 	}
-	endpoint := os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_S3_ENDPOINT")
-	accessKey := os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_S3_ACCESS_KEY")
-	if endpoint != "" && accessKey != "" {
-		bucket := os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_S3_BUCKET")
-		if bucket == "" {
-			bucket = "agentteams-storage"
-		}
-		store, err := knowledge.NewS3Store(knowledge.S3Config{
-			Endpoint:  endpoint,
-			AccessKey: accessKey,
-			SecretKey: os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_S3_SECRET_KEY"),
-			Bucket:    bucket,
-			Region:    os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_S3_REGION"),
-		})
-		if err != nil {
-			lg.Warn("knowledge object store not usable; agent scopes stay empty", "err", err)
-		} else {
-			ix.Objects = store
-			ix.Bucket = bucket
-		}
-	} else {
-		lg.Warn("knowledge object store not configured; agent scopes stay empty", "hint", "set AGENTTEAMS_SERVICE_KNOWLEDGE_S3_ENDPOINT/_ACCESS_KEY")
+	if store, bucket, ok := knowledgeS3FromEnv(lg, "knowledge agent scopes"); ok {
+		ix.Objects = store
+		ix.Bucket = bucket
 	}
 	if template := strings.TrimSpace(os.Getenv("AGENTTEAMS_SERVICE_KNOWLEDGE_REME_GRAPH_URL_TEMPLATE")); template != "" {
 		timeout := 5 * time.Second

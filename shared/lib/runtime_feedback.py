@@ -33,7 +33,9 @@ def supplement_feedback(configuration, context, *, instructions=INSTRUCTIONS):
     payload = {"model": model, "stream": False, "max_tokens": 160}
     if wire == "responses":
         endpoint = "/responses"
-        payload = {"model": model, "stream": True, "store": False, "reasoning": {"effort": "none"},
+        # Astra rejects "none" even for the short acknowledgement.
+        effort = "low" if model.rsplit("/", 1)[-1].lower() == "gpt-6.3-astra" else "none"
+        payload = {"model": model, "stream": True, "store": False, "reasoning": {"effort": effort},
                    "instructions": instructions, "input": [{"role": "user", "content": [
                        {"type": "input_text", "text": prompt}]}]}
         headers["Accept"] = "text/event-stream"

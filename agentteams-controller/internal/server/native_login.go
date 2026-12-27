@@ -17,7 +17,15 @@ type subscriptionAdapter struct {
 	login                    func(*backend.DockerBackend, context.Context, string, string, string, string, string) (backend.LoginResult, error)
 }
 
-var subscriptions = []subscriptionAdapter{{
+func browserAdapter(runtime string) subscriptionAdapter {
+	return subscriptionAdapter{runtime: runtime, worker: runtime + "-worker",
+		display: secureInputDisplay{Title: "ChatGPT", Description: "在本机 Dashboard 打开 OpenAI 登录页。完成后返回此卡片。"},
+		login: func(d *backend.DockerBackend, ctx context.Context, name, uid, action, ticket, code string) (backend.LoginResult, error) {
+			return d.BrowserLogin(ctx, runtime, name, uid, action, ticket, code)
+		}}
+}
+
+var subscriptions = []subscriptionAdapter{browserAdapter(backend.RuntimeQwenChatGPT), browserAdapter(backend.RuntimeDSHChatGPT), {
 	runtime: backend.RuntimeAntigravity, manager: "antigravity-manager", worker: "antigravity-worker",
 	display: secureInputDisplay{Title: "Google Antigravity", Description: "使用个人 Google 账号登录。请将 Google 返回的一次性授权码填在下方。", Label: "授权码", SubmitLabel: "完成授权"},
 	login:   (*backend.DockerBackend).NativeLogin,

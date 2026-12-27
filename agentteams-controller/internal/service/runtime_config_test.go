@@ -418,3 +418,17 @@ func checkSubscriptionProjection(t *testing.T, runtime, selected string) {
 		}
 	}
 }
+
+func TestWorkerHarnessRuntime(t *testing.T) {
+	for name, want := range map[string]string{
+		backend.RuntimeQwenChatGPT:     backend.RuntimeQwenPaw,
+		backend.RuntimeDSHChatGPT:      backend.RuntimeDeepSeekHarness,
+		backend.RuntimeChatGPT:         backend.RuntimeChatGPT,
+		backend.RuntimeQwenPaw:         backend.RuntimeQwenPaw,
+		backend.RuntimeDeepSeekHarness: backend.RuntimeDeepSeekHarness,
+	} {
+		if got := WorkerHarnessRuntime(name); got != want {
+			t.Errorf("worker runtime for %q: got %q, want %q", name, got, want)
+		}
+	}
+}

@@ -1,9 +1,34 @@
 ---
 name: resource-management
-description: Create, check, diagnose and optimize Teams, manage AgentTeams resources and publish Skills to the asset center through Controller as Manager.
+description: Create Workers with ChatGPT subscription sign-in, create, check, diagnose and optimize Teams, manage AgentTeams resources and publish Skills to the asset center through Controller as Manager.
 ---
 
 # Resource Management
+
+## Create a subscription Worker and return its authorization card
+
+When asked for a QwenPaw or DeepSeek Harness Worker with a ChatGPT subscription
+(包括“GPT 订阅”), select `qwenpaw-chatgpt` or `deepseek-harness-chatgpt` respectively.
+Do not substitute the plain gateway runtimes `qwenpaw` or `deepseek-harness`.
+If the user names a subscription model, add `--native-model MODEL`, never `--model`.
+Use text output without `--wait` or `-o json`.
+
+Only in the requesting administrator's private conversation, run
+`agt create worker --name NAME --runtime RUNTIME --authorize-for MATRIX_ID`
+with the verified sender. For Codex use `codex-chatgpt`, for Google use `antigravity`.
+Include other requested Worker settings, but omit gateway fields. Do not create
+a model connection. Wait for the login service, not inference readiness.
+Reply in this same private conversation with only the returned
+`[secure_input:…]` marker. Do not request a second card or start login yourself.
+Never delete or recreate a Worker to recover a card. If the card is missing, retry only
+`agt gateway secure-input PROVIDER NAME --recipient MATRIX_ID`
+with the matching provider. Use `chatgpt-worker` for Codex and `antigravity-worker`
+for Google. On self-hosted Docker, use `qwenpaw-chatgpt-worker` for QwenPaw and
+`deepseek-harness-chatgpt-worker` for DeepSeek Harness. For those two Workers,
+use the same provider with `agt gateway native-models PROVIDER NAME`.
+They require the local Dashboard at 127.0.0.1 for browser sign-in.
+Never request a callback URL or token in chat.
+Never post a card to a shared room or a task thread. Ask the administrator to continue in private instead.
 
 ## Team checks
 
@@ -70,23 +95,9 @@ Use `agt get workers -o json`, `agt get teams -o json`, `agt get humans -o json`
 and `agt get managers -o json` to inspect current state. Use CR names for CLI
 operations and the returned Matrix IDs and room IDs for communication.
 
-## Return the new Worker's authorization card
-
-Only in the requesting administrator's private conversation, run
-`agt create worker --name NAME --runtime RUNTIME --authorize-for MATRIX_ID`
-with the verified sender and either `codex-chatgpt` or `antigravity`.
-Include other requested Worker settings, but omit gateway fields. Do not create
-a model connection. Wait for the login service, not inference readiness.
-Reply in this same private conversation with only the returned
-`[secure_input:…]` marker. Do not request a second card or start login yourself.
-If creation succeeded but the card timed out, retry only
-`agt gateway secure-input PROVIDER NAME --recipient MATRIX_ID`
-with `chatgpt-worker` or `antigravity-worker`. Never post a card to a shared
-room or a task thread. Ask the administrator to continue in private instead.
-
 ## Choose an account subscription in a private administrator conversation
 
-For ChatGPT (`codex-chatgpt`) or Google (`antigravity`), skip gateway model
+For all four account subscriptions, skip gateway model
 resolution, binding and verification. Keep plain `codex` on the gateway.
 Use the member's actual resource name. For a signed-in ChatGPT Worker or
 Leader run `agt gateway native-models chatgpt-worker NAME`. For a Manager use

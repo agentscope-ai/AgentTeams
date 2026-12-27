@@ -591,6 +591,8 @@ func (c *Config) codexWorkerImage() string {
 
 func (c *Config) DockerConfig() backend.DockerConfig {
 	return backend.DockerConfig{
+		QwenChatGPTImage:           os.Getenv("AGENTTEAMS_QWENPAW_CHATGPT_IMAGE"),
+		DSHChatGPTImage:            os.Getenv("AGENTTEAMS_DEEPSEEK_CHATGPT_IMAGE"),
 		WorkspacePromptDev:         c.KubeMode == "embedded" && envBool("AGENTTEAMS_LOCAL_PROMPT_MIGRATION_TEST"),
 		PromptOriginPrivateKey:     c.PromptOriginPrivateKey,
 		BubblewrapAppArmorReady:    envBool("AGENTTEAMS_BWRAP_APPARMOR_READY"),

@@ -503,6 +503,13 @@ func (d *Deployer) memberRuntimeConfigDocument(req MemberRuntimeConfigDeployRequ
 	if backend.IsSubscription(runtime) {
 		desired.NativeModel, desired.NativeEffort = req.Spec.NativeModel, req.Spec.NativeEffort
 	}
+	if backend.BrowserSubscription(runtime) {
+		model := req.Spec.NativeModel
+		if model == "" {
+			model = "gpt-6.3-astra"
+		}
+		desired.Model = &memberRuntimeConfigModel{ProviderID: "agentteams-gateway", Model: model, GatewayURL: "http://127.0.0.1:16487/v1", Input: []string{"text"}}
+	}
 	if !backend.IsSubscription(runtime) && req.Spec.Model != "" && !isNativeConfigModel(req.Spec.Model) {
 		gatewayURL := strings.TrimSpace(req.AIGatewayURL)
 		if gatewayURL == "" {
@@ -562,7 +569,7 @@ func (d *Deployer) memberRuntimeConfigDocument(req MemberRuntimeConfigDeployRequ
 			Name:           req.Name,
 			RuntimeName:    runtimeName,
 			Role:           role,
-			Runtime:        runtime,
+			Runtime:        WorkerHarnessRuntime(runtime),
 			MatrixUserID:   req.MatrixUserID,
 			PersonalRoomID: req.PersonalRoomID,
 		},
@@ -808,4 +815,14 @@ func (d *Deployer) preserveExistingRuntimeTeamContext(ctx context.Context, runti
 	if existing.Storage.SharedPrefix != "" {
 		doc.Storage.SharedPrefix = existing.Storage.SharedPrefix
 	}
+}
+
+func WorkerHarnessRuntime(runtime string) string {
+	switch runtime {
+	case backend.RuntimeQwenChatGPT:
+		return backend.RuntimeQwenPaw
+	case backend.RuntimeDSHChatGPT:
+		return backend.RuntimeDeepSeekHarness
+	}
+	return runtime
 }

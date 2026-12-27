@@ -42,6 +42,8 @@ const (
 	RuntimeOpenCode        = "opencode"
 	RuntimeQoder           = "qoder"
 	RuntimeClaudeCode      = "claudecode"
+	RuntimeQwenChatGPT     = "qwenpaw-chatgpt"
+	RuntimeDSHChatGPT      = "deepseek-harness-chatgpt"
 	RuntimeChatGPT         = "codex-chatgpt"
 	RuntimeAntigravity     = "antigravity"
 )
@@ -100,7 +102,7 @@ func UsesMemberRuntimeConfig(runtime string) bool {
 // SupportsWorkspacePrompt reports which Harnesses load the saved prompt per turn.
 func SupportsWorkspacePrompt(runtime string) bool {
 	switch runtime {
-	case RuntimeChatGPT, RuntimeCodex, RuntimeClaudeCode, RuntimeDeepSeekHarness, RuntimeQwenPaw, RuntimeHermes, RuntimeOpenHuman:
+	case RuntimeQwenChatGPT, RuntimeDSHChatGPT, RuntimeChatGPT, RuntimeCodex, RuntimeClaudeCode, RuntimeDeepSeekHarness, RuntimeQwenPaw, RuntimeHermes, RuntimeOpenHuman:
 		return true
 	default:
 		return false

@@ -688,6 +688,9 @@ healthz_ok() {
     local url
     if "${DOCKER_CMD}" exec "${CONTROLLER_NAME}" sh -c 'command -v curl >/dev/null 2>&1'; then
         for url in \
+            http://127.0.0.1:8090/readyz \
+            http://127.0.0.1:8001/readyz \
+            http://127.0.0.1:8080/readyz \
             http://127.0.0.1:8090/healthz \
             http://127.0.0.1:8001/healthz \
             http://127.0.0.1:8080/healthz; do

@@ -146,6 +146,10 @@ func newFakeEAService(t *testing.T) (*fakeEAService, *httptest.Server) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"state":"in_roster"}`))
 	})
+	mux.HandleFunc("DELETE /internal/v1/teams/{name}/external-agents/{agent}", func(w http.ResponseWriter, r *http.Request) {
+		f.note(r, "")
+		w.WriteHeader(http.StatusNoContent)
+	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	return f, srv
@@ -404,5 +408,43 @@ func TestServiceBackedBindingTokenAuthenticator(t *testing.T) {
 	dead := NewExternalAgentTokenAuthenticatorWithLookup(NewServiceExternalAgentStore("http://127.0.0.1:1", "token"))
 	if _, err := dead.Authenticate(ctx, secretaryToken); err == nil {
 		t.Fatal("unreachable service must fail closed for bt- auth")
+	}
+}
+
+func TestServiceExternalAgentStorePruneRosters(t *testing.T) {
+	f, store := newServiceEAStore(t)
+	ctx := context.Background()
+	agent := &v1beta1.ExternalAgent{}
+	agent.Name = "android-dev"
+	agent.Spec = v1beta1.ExternalAgentSpec{
+		Name: "android-dev", Type: "external", Role: v1beta1.ExternalAgentRoleWorker,
+		Team: "mobiledev", DelegatedTeams: []string{"team1"},
+	}
+	f.agents[agent.Name] = agent.DeepCopy()
+
+	pruned, err := store.PruneExternalAgentFromTeamRosters(ctx, agent)
+	if err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	// Scope team (team1) + spec Team (mobiledev); DelegatedTeams team1 deduped.
+	if pruned != 2 {
+		t.Fatalf("pruned = %d, want 2", pruned)
+	}
+	var deletes []string
+	for _, p := range f.paths {
+		if strings.HasPrefix(p, "DELETE /internal/v1/teams/") {
+			deletes = append(deletes, p)
+		}
+	}
+	if len(deletes) != 2 {
+		t.Fatalf("roster DELETE calls = %v, want 2", deletes)
+	}
+
+	if _, err := store.PruneExternalAgentFromTeamRosters(ctx, nil); err == nil {
+		t.Fatal("nil agent must error")
+	}
+	dead := NewServiceExternalAgentStore("http://127.0.0.1:1", "token")
+	if _, err := dead.PruneExternalAgentFromTeamRosters(ctx, agent); err == nil {
+		t.Fatal("unreachable service must fail closed on prune")
 	}
 }

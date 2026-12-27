@@ -259,7 +259,7 @@ spec:
               mountPath: /data/worker-creds
           readinessProbe:
             httpGet:
-              path: /healthz
+              path: /readyz
               port: http
             initialDelaySeconds: 5
             periodSeconds: 10

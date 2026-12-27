@@ -503,6 +503,9 @@ func (a *App) modelTurnActive(ctx context.Context, consumer string) bool {
 }
 
 func (a *App) initBackends(_ context.Context) error {
+	if a.mgr == nil {
+		return fmt.Errorf("controller manager unavailable: AGENTTEAMS_KINE=off is not yet supported (R3-2 P7)")
+	}
 	if a.cfg.KubeMode == "embedded" && a.ossAdmin != nil && a.cfg.PromptOriginPublicKey == "" {
 		privateKey, publicKey, err := promptsigner.LoadOrCreateKey(a.cfg.DataDir)
 		if err != nil {
@@ -689,6 +692,9 @@ func (a *App) initAuth(ctx context.Context) error {
 }
 
 func (a *App) initServiceLayer(_ context.Context) error {
+	if a.mgr == nil {
+		return fmt.Errorf("controller manager unavailable: AGENTTEAMS_KINE=off is not yet supported (R3-2 P7)")
+	}
 	cfg := a.cfg
 
 	// Build the STS service now that the controller-runtime Manager (and
@@ -786,6 +792,9 @@ func (a *App) initServiceLayer(_ context.Context) error {
 }
 
 func (a *App) initReconcilers(_ context.Context) error {
+	if a.mgr == nil {
+		return fmt.Errorf("controller manager unavailable: AGENTTEAMS_KINE=off is not yet supported (R3-2 P7)")
+	}
 	resourcePrefix := authpkg.ResourcePrefix(a.cfg.ResourcePrefix)
 	var dynamicClient dynamic.Interface
 	if a.restCfg != nil {
@@ -916,6 +925,9 @@ func (a *App) adminPasswordRotation() *credentials.AdminPasswordRotation {
 }
 
 func (a *App) initHTTPServer(_ context.Context) error {
+	if a.mgr == nil {
+		return fmt.Errorf("controller manager unavailable: AGENTTEAMS_KINE=off is not yet supported (R3-2 P7)")
+	}
 	var taskForgeGateway *taskforge.Gateway
 	var taskForgeClient *taskforge.Client
 	if a.cfg.TaskForgeURL != "" && a.cfg.TaskForgeClaimsSecret != "" {
@@ -1060,6 +1072,7 @@ func (a *App) initHTTPServer(_ context.Context) error {
 
 		AdminPasswordRotation:          a.adminPasswordRotation(),
 		InternalToken:                  a.cfg.InternalToken,
+		KineEnabled:                    a.cfg.KineEnabled,
 		ServiceURL:                     a.cfg.ServiceURL,
 		ReMeServiceURL:                 a.cfg.ReMeServiceURL,
 		ReMeAutoProvision:              a.cfg.ReMeAutoProvision,
@@ -1194,6 +1207,13 @@ func resourceProjectionTarget(cfg *config.Config) (baseURL, token string) {
 func (a *App) startEmbedded(ctx context.Context) (*rest.Config, error) {
 	logger := ctrl.Log.WithName("app")
 	cfg := a.cfg
+	if !cfg.KineEnabled {
+		// R3-2 P1: AGENTTEAMS_KINE=off skips kine/apiserver/mgr. The
+		// downstream init steps guard on a.mgr == nil and fail fast
+		// until P7 completes the no-kine startup.
+		logger.Info("AGENTTEAMS_KINE=off: skipping kine, kube-apiserver and controller-manager")
+		return nil, nil
+	}
 	logger.Info("starting embedded mode", "dataDir", cfg.DataDir, "configDir", cfg.ConfigDir)
 
 	kineServer, err := store.StartKine(ctx, store.Config{

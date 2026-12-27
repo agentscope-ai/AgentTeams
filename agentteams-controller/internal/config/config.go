@@ -25,6 +25,11 @@ import (
 type Config struct {
 	// Controller core
 	KubeMode        string // "embedded" or "incluster"
+	// KineEnabled selects whether the embedded kine/etcd + kube-apiserver
+	// stack is started (AGENTTEAMS_KINE, default on). R3-2 P1 adds the
+	// switch; the off path is guarded fail-fast until P7 completes the
+	// no-kine startup. Unrecognized values keep kine enabled (fail-safe).
+	KineEnabled bool
 	DataDir         string
 	HTTPAddr        string
 	MetricsBindAddr string
@@ -482,6 +487,7 @@ func LoadConfig() *Config {
 
 	cfg := &Config{
 		KubeMode:        kubeMode,
+		KineEnabled:     parseKineEnabled(os.Getenv("AGENTTEAMS_KINE")),
 		DataDir:         dataDir,
 		HTTPAddr:        envOrDefault("AGENTTEAMS_HTTP_ADDR", ":8090"),
 		MetricsBindAddr: metricsBindAddr,
@@ -929,6 +935,52 @@ func envOrDefaultInt(key string, defaultVal int) int {
 		}
 	}
 	return defaultVal
+}
+
+// consoleHostPortRange reads and validates the deployment-level Docker worker
+// console host-port range. Missing values keep the historical 10000..20000
+// range; malformed or out-of-range values fail Controller startup instead of
+// silently returning to the defaults.
+func consoleHostPortRange() (int, int, error) {
+	minPort, err := consoleHostPortEnv("AGENTTEAMS_CONSOLE_HOST_PORT_MIN", backend.DefaultConsoleHostPortMin)
+	if err != nil {
+		return 0, 0, err
+	}
+	maxPort, err := consoleHostPortEnv("AGENTTEAMS_CONSOLE_HOST_PORT_MAX", backend.DefaultConsoleHostPortMax)
+	if err != nil {
+		return 0, 0, err
+	}
+	if minPort > maxPort {
+		return 0, 0, fmt.Errorf("AGENTTEAMS_CONSOLE_HOST_PORT_MIN (%d) must be <= AGENTTEAMS_CONSOLE_HOST_PORT_MAX (%d)", minPort, maxPort)
+	}
+	return minPort, maxPort, nil
+}
+
+func consoleHostPortEnv(key string, defaultVal int) (int, error) {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return defaultVal, nil
+	}
+	port, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, fmt.Errorf("%s must be an integer, got %q", key, raw)
+	}
+	if port < 1 || port > 65535 {
+		return 0, fmt.Errorf("%s must be within 1..65535, got %d", key, port)
+	}
+	return port, nil
+}
+
+// parseKineEnabled parses AGENTTEAMS_KINE. Only an explicit off token
+// disables kine; empty or unrecognized values keep it enabled so a typo
+// cannot silently drop the embedded apiserver.
+func parseKineEnabled(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "off", "0", "false", "no":
+		return false
+	default:
+		return true
+	}
 }
 
 func envBool(key string) bool {

@@ -773,6 +773,11 @@ func run(args []string) int {
 	// its own 4 MiB batch cap, so the kernel exempts this exact path above.
 	api.Mount("POST "+resources.ProjectionImportPath,
 		httpapi.InternalAuth(cfg.InternalToken, config.ReplayWindow, nil, resourceImport.ReceiveHTTP()))
+	// R3-2 P1: controller /api/v1/status counts come from the service
+	// instead of CR Lists (same internal bearer + replay guard).
+	statusCounts := &resources.StatusCountsHandler{Store: store}
+	api.Mount("GET /internal/v1/status/counts",
+		httpapi.InternalAuth(cfg.InternalToken, config.ReplayWindow, nil, statusCounts.CountsHTTP()))
 	// R3-1 controller -> service ModelAccessTable read: the controller's
 	// indirect grant resolution (model-access preview, Human write validation,
 	// worker/CLI model checks) reads the same res.model_access_tables rows the

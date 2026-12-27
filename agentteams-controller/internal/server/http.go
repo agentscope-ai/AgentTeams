@@ -5,8 +5,10 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
+	"strings"
 	"runtime/debug"
 	"strconv"
 	"time"
@@ -70,6 +72,10 @@ type ServerDeps struct {
 	DefaultModel          string // install-time model for Worker create requests without a model
 	VoiceNavigationModel  string // optional override for voice navigation intent resolution
 	DefaultTimezone       string
+	// KineEnabled mirrors AGENTTEAMS_KINE (default true). It selects the
+	// /readyz predicate: CR client presence while kine is on, the
+	// service /readyz probe when kine is off (P7).
+	KineEnabled bool
 	// InternalToken enables the /internal/v1 surface when non-empty.
 	// It is the shared service↔controller bearer; empty = routes not
 	// registered at all (no internal surface on deployments without the
@@ -231,6 +237,43 @@ func newRuntimeRegistry() *runtimeconfig.Registry {
 	return reg
 }
 
+// statusReadyCheck builds the /readyz predicate (R3-2 P1). With kine
+// on, readiness is the CR client being built (mgr non-nil upstream).
+// With AGENTTEAMS_KINE=off the controller has no apiserver, so
+// readiness is the service answering GET /readyz on the ServiceURL.
+// A missing ServiceURL while kine is off reports not-ready instead of
+// claiming health.
+func statusReadyCheck(deps ServerDeps) func() (bool, string) {
+	return func() (bool, string) {
+		if deps.KineEnabled {
+			if deps.Client != nil {
+				return true, ""
+			}
+			return false, "controller client not built"
+		}
+		if strings.TrimSpace(deps.ServiceURL) == "" {
+			return false, "AGENTTEAMS_KINE=off without AGENTTEAMS_SERVICE_URL"
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+			strings.TrimRight(strings.TrimSpace(deps.ServiceURL), "/")+"/readyz", nil)
+		if err != nil {
+			return false, "build service readyz probe: " + err.Error()
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return false, "service /readyz unreachable: " + err.Error()
+		}
+		defer resp.Body.Close()
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		if resp.StatusCode != http.StatusOK {
+			return false, fmt.Sprintf("service /readyz returned HTTP %d", resp.StatusCode)
+		}
+		return true, ""
+	}
+}
+
 func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux := http.NewServeMux()
 	coordinationCtx, coordinationCancel := context.WithCancel(context.Background())
@@ -314,8 +357,11 @@ func NewHTTPServer(addr string, deps ServerDeps) *HTTPServer {
 	mux.Handle("GET /api/v1/monitoring/{kind}/{name}/logs", mw.RequireAuthz(authpkg.ActionGet, "monitoring", nil)(http.HandlerFunc(monitoring.logs)))
 
 	// --- Status / health (no auth) ---
-	sh := NewStatusHandler(deps.Client, deps.Namespace, deps.KubeMode, deps.Version)
+	sh := NewStatusHandler(deps.Client, deps.Namespace, deps.KubeMode, deps.Version).
+		WithServiceCounts(deps.ServiceURL, deps.InternalToken).
+		WithReadyCheck(statusReadyCheck(deps))
 	mux.HandleFunc("GET /healthz", sh.Healthz)
+	mux.HandleFunc("GET /readyz", sh.Readyz)
 
 	// --- Status endpoints (authenticated, any role) ---
 	// /status is a live metrics view and stays unprotected; /version is a

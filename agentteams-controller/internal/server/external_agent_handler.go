@@ -367,6 +367,11 @@ func (h *ExternalAgentHandler) addWorkerToTeamRoster(ctx context.Context, teamNa
 	return h.externalAgentStore().AddExternalAgentToTeamRoster(ctx, teamName, agentName)
 }
 
+// Roster pruning lives in the ExternalAgentStore (R3-2 P2): the CR
+// backend scans Team CRs, the service backend prunes the service-side
+// team projections. The handler must not touch Team CRs directly, or
+// AGENTTEAMS_EXTERNAL_AGENT_BACKEND=service would double-write rosters.
+
 // GetExternalAgent handles GET /api/v1/agents/{id}.
 func (h *ExternalAgentHandler) GetExternalAgent(w http.ResponseWriter, r *http.Request) {
 	obj := h.getAgent(r.Context(), r.PathValue("id"))
@@ -376,6 +381,82 @@ func (h *ExternalAgentHandler) GetExternalAgent(w http.ResponseWriter, r *http.R
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(externalAgentResponse(obj))
+}
+
+// DeleteExternalAgent handles DELETE /api/v1/agents/{id}. It cleans up the
+// Matrix identity and flags assigned tasks before deleting the agent
+// through the ExternalAgentStore (CR or service backend). Direct CR
+// deletion still relies on this API until an ExternalAgent finalizer is
+// added.
+func (h *ExternalAgentHandler) DeleteExternalAgent(w http.ResponseWriter, r *http.Request) {
+	logger := log.FromContext(r.Context())
+	name := r.PathValue("id")
+	obj := h.getAgent(r.Context(), name)
+	if obj == nil {
+		writeExternalAgentError(w, http.StatusNotFound, "external agent not found")
+		return
+	}
+	beforeState := obj.Status.Status
+	revokedRooms, warnings := h.revokeMatrixIdentity(r.Context(), obj, "external agent deleted")
+	for _, warning := range warnings {
+		logger.Info("matrix revocation warning", "agent", name, "warning", warning)
+	}
+	flaggedTasks := h.flagAssignedTasks(r.Context(), obj, "deleted")
+	// Prune roster references before deleting the agent: a dangling
+	// externalAgentMembers entry makes the TeamReconciler retry
+	// `ExternalAgent "<name>" not found` forever.
+	prunedTeams, err := h.externalAgentStore().PruneExternalAgentFromTeamRosters(r.Context(), obj)
+	if err != nil {
+		logger.Error(err, "prune team rosters for external agent", "agent", name)
+		writeExternalAgentError(w, http.StatusInternalServerError, "prune team rosters failed")
+		return
+	}
+	if err := h.externalAgentStore().DeleteExternalAgent(r.Context(), obj); err != nil {
+		logger.Error(err, "delete external agent", "agent", name)
+		writeExternalAgentError(w, http.StatusInternalServerError, "delete external agent failed")
+		return
+	}
+	who, role := externalAgentAuditCaller(r.Context())
+	h.recordAudit(r.Context(), audit.Event{
+		Who:        who,
+		Role:       role,
+		Target:     name,
+		TargetTeam: obj.Spec.Team,
+		Action:     "external_agent_delete",
+		Before:     []string{beforeState},
+		After:      []string{"DELETED"},
+		Detail: fmt.Sprintf("revokedRooms=%d matrixWarnings=%d flaggedTasks=%d prunedTeams=%d",
+			revokedRooms, len(warnings), flaggedTasks, prunedTeams),
+	})
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"deleted":      true,
+		"agentId":      name,
+		"revokedRooms": revokedRooms,
+		"flaggedTasks": flaggedTasks,
+		"prunedTeams":  prunedTeams,
+		"warnings":     len(warnings),
+	})
+}
+
+// ListExternalAgents handles GET /api/v1/agents. It reads through the
+// ExternalAgentStore (R3-2 P2) so AGENTTEAMS_EXTERNAL_AGENT_BACKEND=service
+// lists res.external_agents instead of the CRs.
+func (h *ExternalAgentHandler) ListExternalAgents(w http.ResponseWriter, r *http.Request) {
+	logger := log.FromContext(r.Context())
+	itemsList, err := h.externalAgentStore().ListExternalAgents(r.Context())
+	if err != nil {
+		logger.Error(err, "list external agents")
+		writeExternalAgentError(w, http.StatusInternalServerError, "list external agents failed")
+		return
+	}
+	sort.Slice(itemsList, func(i, j int) bool { return itemsList[i].Name < itemsList[j].Name })
+	items := make([]map[string]interface{}, 0, len(itemsList))
+	for i := range itemsList {
+		items = append(items, externalAgentResponse(&itemsList[i]))
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{"items": items})
 }
 
 // CreateJoinCode handles POST /api/v1/agents/{id}/join-codes.

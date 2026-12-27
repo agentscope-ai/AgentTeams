@@ -121,6 +121,12 @@ type ExternalAgentStore interface {
 	// AddExternalAgentToTeamRoster appends the worker to the team's
 	// authoritative externalAgentMembers roster (idempotent).
 	AddExternalAgentToTeamRoster(ctx context.Context, teamName, agentName string) error
+	// PruneExternalAgentFromTeamRosters drops the agent from every Team
+	// roster that names it and returns how many rosters changed. The
+	// caller runs it before deleting the agent so no roster is left
+	// dangling. CR mode scans all Teams; the service mode prunes the
+	// teams from the agent's scope plus its spec Team/DelegatedTeams.
+	PruneExternalAgentFromTeamRosters(ctx context.Context, agent *v1beta1.ExternalAgent) (int, error)
 }
 
 // --- CR-backed implementation -------------------------------------------------
@@ -280,6 +286,63 @@ func (s *crExternalAgentStore) AddExternalAgentToTeamRoster(ctx context.Context,
 		return nil
 	}
 	return fmt.Errorf("update team %q roster: too many conflicts", teamName)
+}
+
+// PruneExternalAgentFromTeamRosters is the legacy Team CR roster prune:
+// scan every Team and drop the agent, retrying on conflicts.
+func (s *crExternalAgentStore) PruneExternalAgentFromTeamRosters(ctx context.Context, agent *v1beta1.ExternalAgent) (int, error) {
+	if agent == nil {
+		return 0, fmt.Errorf("external agent is required")
+	}
+	if s.client == nil {
+		return 0, fmt.Errorf("external agent roster prune: controller client is not configured")
+	}
+	list := &v1beta1.TeamList{}
+	if err := s.client.List(ctx, list, client.InNamespace(s.namespace)); err != nil {
+		return 0, err
+	}
+	pruned := 0
+	for i := range list.Items {
+		updated, err := s.removeExternalAgentFromTeamRoster(ctx, list.Items[i].Name, agent.Name)
+		if err != nil {
+			return pruned, err
+		}
+		if updated {
+			pruned++
+		}
+	}
+	return pruned, nil
+}
+
+func (s *crExternalAgentStore) removeExternalAgentFromTeamRoster(ctx context.Context, teamName, agentName string) (bool, error) {
+	for attempt := 0; attempt < 5; attempt++ {
+		var team v1beta1.Team
+		if err := s.client.Get(ctx, types.NamespacedName{Name: teamName, Namespace: s.namespace}, &team); err != nil {
+			if apierrors.IsNotFound(err) {
+				return false, nil
+			}
+			return false, err
+		}
+		refs := team.Spec.ExternalAgentMembers
+		kept := make([]v1beta1.TeamExternalAgentRef, 0, len(refs))
+		for _, ref := range refs {
+			if ref.Name != agentName {
+				kept = append(kept, ref)
+			}
+		}
+		if len(kept) == len(refs) {
+			return false, nil
+		}
+		team.Spec.ExternalAgentMembers = kept
+		if err := s.client.Update(ctx, &team); err != nil {
+			if apierrors.IsConflict(err) {
+				continue
+			}
+			return false, err
+		}
+		return true, nil
+	}
+	return false, fmt.Errorf("update team %q roster: too many conflicts", teamName)
 }
 
 // --- service-backed implementation -------------------------------------------
@@ -553,5 +616,71 @@ func (s *serviceExternalAgentStore) AddExternalAgentToTeamRoster(ctx context.Con
 		return nil
 	default:
 		return serviceExternalAgentError(status, raw, "add-roster", teamName)
+	}
+}
+
+// PruneExternalAgentFromTeamRosters prunes the service-side rosters.
+// The teams that can name the agent are its scope teams (worker: its
+// Team; secretary: its delegated teams) plus the spec Team /
+// DelegatedTeams, which cover a roster entry written before the scope
+// was projected. A 404 from a single team (projection not present, or
+// the agent was never in that roster) is idempotent and ignored; any
+// other failure aborts so the delete does not leave a dangling roster.
+func (s *serviceExternalAgentStore) PruneExternalAgentFromTeamRosters(ctx context.Context, agent *v1beta1.ExternalAgent) (int, error) {
+	if agent == nil {
+		return 0, fmt.Errorf("external agent is required")
+	}
+	teams := make([]string, 0, 4)
+	seen := make(map[string]struct{})
+	addTeam := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return
+		}
+		if _, ok := seen[name]; ok {
+			return
+		}
+		seen[name] = struct{}{}
+		teams = append(teams, name)
+	}
+	scope, scopeErr := s.fetchScope(ctx, agent.Name)
+	if scopeErr == nil {
+		for _, team := range scope.Teams {
+			addTeam(team)
+		}
+	}
+	addTeam(agent.Spec.Team)
+	for _, team := range agent.Spec.DelegatedTeams {
+		addTeam(team)
+	}
+	if len(teams) == 0 && scopeErr != nil {
+		return 0, scopeErr
+	}
+	pruned := 0
+	for _, team := range teams {
+		if err := s.removeExternalAgentFromTeamRoster(ctx, team, agent.Name); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			return pruned, err
+		}
+		pruned++
+	}
+	return pruned, nil
+}
+
+func (s *serviceExternalAgentStore) removeExternalAgentFromTeamRoster(ctx context.Context, teamName, agentName string) error {
+	status, raw, err := s.do(ctx, http.MethodDelete,
+		"/internal/v1/teams/"+url.PathEscape(teamName)+"/external-agents/"+url.PathEscape(agentName), nil)
+	if err != nil {
+		return err
+	}
+	switch status {
+	case http.StatusNoContent, http.StatusOK:
+		return nil
+	case http.StatusNotFound:
+		return apierrors.NewNotFound(externalAgentResource, teamName)
+	default:
+		return serviceExternalAgentError(status, raw, "remove-roster", teamName)
 	}
 }

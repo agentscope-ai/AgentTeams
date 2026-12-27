@@ -62,6 +62,34 @@ The integration is under development. The installer, interactive approvals,
 file delivery, live collaboration and account lifecycle need end-to-end
 verification. Do not select this runtime on Kubernetes or sandbox backends.
 
+## Offline project execution
+
+The Docker Controller automatically enables `execute_command` on compatible
+Antigravity Workers during assigned execution tasks. No additional setup is
+needed for coding. Earlier instructions to supply a Worker UID list or mount
+a seccomp file do not apply to this Controller. Recreate existing containers
+with the matching image and the same member UID to pick up the new settings.
+
+Use the existing member approval setting. With `ask` or no explicit choice,
+each command requires approval. With `allow`, commands including project
+build scripts run automatically. Both modes use the same offline sandbox.
+Manager and Leader roles do not receive the project command tool.
+
+The Controller pins the trusted image and supplies a built-in default-deny
+Docker seccomp profile with namespace and mount permissions for Bubblewrap.
+These permissions apply to the Worker container. The runner restricts them
+again before executing project code. Hosts must support unprivileged user
+namespaces and the applicable host security policy. If isolation fails the
+command fails without running outside the sandbox.
+
+The Worker mounts its persistent toolchain read-only in the sandbox. Install
+optional tools under `/opt/agent-data/tools/bin` in the Worker volume. Stage
+a credential-free repository under `/opt/agent-data/projects/<task-id>`
+owned by UID 10302 or create one in the sandbox at `/project`. Include offline
+dependencies when needed. The tool cannot fetch from a remote Git server.
+Use the command's `output` basename to export a single file, then submit it
+through the task protocol.
+
 ## Per-member preferences
 
 In Dashboard, choose **Google Antigravity · 账号订阅** under **模型连接**

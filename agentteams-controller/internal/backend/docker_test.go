@@ -8,13 +8,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"slices"
 	"strings"
 	"testing"
 
 	v1beta1 "github.com/agentscope-ai/AgentTeams/agentteams-controller/api/v1beta1"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 )
 
@@ -1241,65 +1239,80 @@ func TestAntigravityWorkerKeepsToolsSeparateFromLogin(t *testing.T) {
 	}
 }
 
-func TestAntigravityProjectProfileOptIn(t *testing.T) {
-	t.Setenv("AGENTTEAMS_ANTIGRAVITY_CODING_UIDS", "other,dev")
-	file := t.TempDir() + "/profile.json"
-	t.Setenv("AGENTTEAMS_ANTIGRAVITY_SECCOMP_FILE", file)
-	labels := map[string]string{"io.agentteams.harness.bwrap": "1"}
-	if p, err := antigravityProjectProfile("new", labels); p != "" || err != nil {
-		t.Fatal("unexpected coding policy")
-	}
-	if _, err := antigravityProjectProfile("dev", labels); err == nil {
-		t.Fatal("missing profile accepted")
-	}
-	for _, action := range []string{"SCMP_ACT_ALLOW", "SCMP_ACT_ERRNO"} {
-		data := `{"defaultAction":"` + action + `"}`
-		if err := os.WriteFile(file, []byte(data), 0600); err != nil {
-			t.Fatal(err)
-		}
-		p, err := antigravityProjectProfile("dev", labels)
-		if (err == nil && p == data) != (action == "SCMP_ACT_ERRNO") {
-			t.Fatal("unexpected profile result")
-		}
-	}
-	if _, err := antigravityProjectProfile("dev", nil); err == nil {
-		t.Fatal("unlabelled image accepted")
-	}
-}
-
-func TestAntigravityProjectExecutionRequiresOperator(t *testing.T) {
-	captured := captureCreateImagesServer(t, http.StatusCreated)
-	defer captured.srv.Close()
-	captured.imageLabels = map[string]string{"io.agentteams.harness.bwrap": "1"}
-	d := newTestDockerBackend(t, captured.srv.URL)
-	d.config.AntigravityImage = "trusted:local"
-	d.config.BubblewrapAppArmorReady = true
-	file := t.TempDir() + "/profile.json"
-	profile := `{"defaultAction":"SCMP_ACT_ERRNO","syscalls":[]}`
-	if err := os.WriteFile(file, []byte(profile), 0600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("AGENTTEAMS_ANTIGRAVITY_SECCOMP_FILE", file)
-	t.Setenv("AGENTTEAMS_ANTIGRAVITY_CODING_UIDS", "allowed")
-	for _, uid := range []string{"allowed", "denied"} {
-		member := &v1beta1.Worker{}
-		member.UID = types.UID(uid)
-		req := CreateRequest{Name: "dev", Runtime: RuntimeAntigravity, Owner: member,
-			Env: map[string]string{"AGENTTEAMS_AGY_PROJECT_EXEC": "1"}, Labels: map[string]string{v1beta1.LabelWorker: "dev"}}
-		if _, err := d.Create(context.Background(), req); err != nil {
-			t.Fatal(err)
-		}
-		body := captured.payloads[len(captured.payloads)-1]
-		opts := body.HostConfig.SecurityOpt
-		want := uid == "allowed"
-		if slices.Contains(body.Env, "AGENTTEAMS_AGY_PROJECT_EXEC=1") != want ||
-			slices.Contains(opts, "seccomp="+profile) != want || slices.Contains(opts, "seccomp=unconfined") ||
-			(want && (!slices.Contains(opts, "apparmor=agentteams-bwrap") || body.Image != "sha256-x")) {
-			t.Fatal("unexpected project policy", uid)
-		}
-		req.Volumes = []VolumeMount{{HostPath: "foreign", ContainerPath: "/opt/agent-data/tools"}}
-		if _, err := d.Create(context.Background(), req); err == nil {
-			t.Fatal("foreign tools mount accepted")
-		}
+func TestAntigravityProjectExecutionDefaults(t *testing.T) {
+	for _, tc := range []struct {
+		name, role                     string
+		label, capable, apparmor, want bool
+	}{
+		{"worker", "worker", true, true, true, true},
+		{"standalone", "standalone", true, true, false, true},
+		{"legacy worker", "", true, true, false, true},
+		{"old image", "worker", true, false, true, false},
+		{"leader", "team_leader", true, true, true, false},
+		{"manager", "manager", false, true, true, false},
+		{"missing worker label", "worker", false, true, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			captured := captureCreateImagesServer(t, http.StatusCreated)
+			defer captured.srv.Close()
+			if tc.capable {
+				captured.imageLabels = map[string]string{"io.agentteams.harness.bwrap": "1"}
+			}
+			d := newTestDockerBackend(t, captured.srv.URL)
+			d.config.AntigravityImage = "trusted:local"
+			d.config.BubblewrapAppArmorReady = tc.apparmor
+			member := &v1beta1.Worker{}
+			member.UID = "new-worker"
+			req := CreateRequest{Name: "dev", Runtime: RuntimeAntigravity, Owner: member, Env: map[string]string{"AGENTTEAMS_AGENT_ROLE": tc.role}}
+			if tc.label {
+				req.Labels = map[string]string{v1beta1.LabelWorker: "dev"}
+			}
+			if !tc.want {
+				req.Env["AGENTTEAMS_AGY_PROJECT_EXEC"] = "1"
+			}
+			if _, err := d.Create(context.Background(), req); err != nil {
+				t.Fatal(err)
+			}
+			body := captured.payloads[len(captured.payloads)-1]
+			opts := body.HostConfig.SecurityOpt
+			if slices.Contains(body.Env, "AGENTTEAMS_AGY_PROJECT_EXEC=1") != tc.want ||
+				slices.Contains(opts, "apparmor=agentteams-bwrap") != (tc.want && tc.apparmor) ||
+				(tc.want && body.Image != "sha256-x") {
+				t.Fatal("unexpected project policy")
+			}
+			found := false
+			for _, opt := range opts {
+				profile, ok := strings.CutPrefix(opt, "seccomp=")
+				if !ok {
+					continue
+				}
+				found = true
+				type syscallRule struct {
+					Names  []string
+					Action string
+				}
+				var policy struct {
+					DefaultAction string
+					Syscalls      []syscallRule
+				}
+				if err := json.Unmarshal([]byte(profile), &policy); err != nil || policy.DefaultAction != "SCMP_ACT_ERRNO" {
+					t.Fatal("expected default-deny profile")
+				}
+				for _, name := range []string{"mount", "umount2", "unshare", "pivot_root", "setns", "clone"} {
+					if !slices.ContainsFunc(policy.Syscalls, func(rule syscallRule) bool {
+						return rule.Action == "SCMP_ACT_ALLOW" && slices.Contains(rule.Names, name)
+					}) {
+						t.Fatal("missing Bubblewrap syscall", name)
+					}
+				}
+			}
+			if found != tc.want {
+				t.Fatal("unexpected seccomp selection")
+			}
+			req.Volumes = []VolumeMount{{HostPath: "foreign", ContainerPath: "/opt/agent-data/tools"}}
+			if _, err := d.Create(context.Background(), req); err == nil {
+				t.Fatal("foreign tools mount accepted")
+			}
+		})
 	}
 }

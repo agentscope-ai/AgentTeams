@@ -74,7 +74,13 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/tasks", g.forward("GET", "/internal/v1/tasks"))
 	mux.HandleFunc("GET /api/v1/tasks/{id}", g.forward("GET", "/internal/v1/tasks/%s"))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/claim", g.forward("POST", "/internal/v1/tasks/%s/claim"))
-	mux.HandleFunc("POST /api/v1/tasks/{id}/submit", g.forward("POST", "/internal/v1/tasks/%s/submit"))
+	// The public submit body is the CLI contract (camelCase): summary/status/
+	// report/artifacts. The service transition wire spells them result_status/
+	// result/report/artifacts. The gateway forwards the caller body verbatim,
+	// so an un-adapted submit lost `status` (the service defaulted an empty
+	// result_status to SUCCESS) and `summary` (no service column). Normalize at
+	// this compatibility boundary, like accept/reject.
+	mux.HandleFunc("POST /api/v1/tasks/{id}/submit", g.forwardBody("POST", "/internal/v1/tasks/%s/submit", publicSubmitBody))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/complete", g.forward("POST", "/internal/v1/tasks/%s/complete"))
 	// Accept/reject carry the review identity. The public CLI protocol spells it
 	// camelCase (submissionId/note) while the TaskForge service transition wire is
@@ -523,6 +529,47 @@ func (g *Gateway) forwardBody(method, pattern string, normalize func([]byte) []b
 		r.ContentLength = int64(len(body))
 		handler(w, r)
 	}
+}
+
+// publicSubmitBody adapts the public task-submit body (camelCase, the CLI
+// contract: summary/status/report/artifacts) to the TaskForge service
+// transition body (result_status/result/report/artifacts). `status` is the
+// service result_status. `summary` has no service column, so when `result` is
+// absent it is carried as {"summary": <summary>} (result_json) instead of being
+// dropped. report and artifacts already share names. The original public
+// fields are kept so already-normalized bodies pass through byte-for-byte; the
+// service decoder ignores unknown fields.
+func publicSubmitBody(body []byte) []byte {
+	if len(bytes.TrimSpace(body)) == 0 {
+		return body
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(body, &fields) != nil || fields == nil {
+		return body
+	}
+	changed := false
+	if _, ok := fields["result_status"]; !ok {
+		if value, ok := fields["status"]; ok {
+			fields["result_status"] = value
+			changed = true
+		}
+	}
+	if _, ok := fields["result"]; !ok {
+		if value, ok := fields["summary"]; ok {
+			if result, err := json.Marshal(map[string]json.RawMessage{"summary": value}); err == nil {
+				fields["result"] = result
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return body
+	}
+	encoded, err := json.Marshal(fields)
+	if err != nil {
+		return body
+	}
+	return encoded
 }
 
 // publicTransitionBody adapts the public task-review body (camelCase, the CLI

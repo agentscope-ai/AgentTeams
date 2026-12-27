@@ -93,6 +93,8 @@ if os.environ.get('FAIL_HARNESS_SMOKE') == '1' and sys.argv[1:4] == ['-C', 'deep
         self.assertEqual(code, 0)
         self.assertTrue(any(call[-1] == 'antigravity-harness' and 'at=.' in call for call in calls))
         self.assertTrue(any(call[-1] == 'startup' for call in calls[:-1]))
+        self.assertTrue(any('project_runner.py' in call[-1] and 'bwrap' in call[-1]
+                            for call in calls[:-1]))
         self.assertTrue(any('none' in call and '/var/lib/antigravity' in call and
                             'test_offline.py' in call[-1] for call in calls[:-1]))
         self.assertEqual(calls[-1][:2], ['docker', 'push'])

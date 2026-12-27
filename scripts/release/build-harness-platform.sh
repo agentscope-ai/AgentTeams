@@ -67,7 +67,11 @@ case "$runtime" in
     bash antigravity-harness/test_startup.sh "$image" "$platform"
     docker run --rm --network none --platform "$platform" --tmpfs /var/lib/antigravity \
       -v "$PWD/antigravity-harness/test_offline.py:/tmp/test_offline.py:ro" \
-      --entrypoint sh "$image" -ec '/opt/venv/bin/python - -v < /tmp/test_offline.py'
+      --entrypoint sh "$image" -ec '
+        test -x /usr/bin/bwrap
+        test -s /opt/at/project_runner.py
+        git --version
+        /opt/venv/bin/python - -v < /tmp/test_offline.py'
     ;;
   claudecode)
     docker run --rm --platform "$platform" --network none --entrypoint python3 \

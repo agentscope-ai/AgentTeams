@@ -12,10 +12,10 @@ import yaml
 SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/release/build-harness-platform.sh'
 
 class HarnessPublicationTest(unittest.TestCase):
-    def test_standard_release_uses_six_selected_harnesses(self):
+    def test_standard_release_uses_eight_selected_harnesses(self):
         workflow = yaml.safe_load((SCRIPT.parents[2] / '.github/workflows/publish-harnesses.yml').read_text())
         script = workflow['jobs']['prepare']['steps'][0]['run']
-        expected = ['qwenpaw', 'hermes', 'deepseek', 'openhuman', 'codex', 'claudecode']
+        expected = ['qwenpaw', 'hermes', 'deepseek', 'openhuman', 'codex', 'claudecode', 'antigravity', 'qoder']
         self.assertIn("runtimes='" + json.dumps(expected, separators=(',', ':')) + "'", script)
         options = workflow[True]['workflow_dispatch']['inputs']['runtime']['options']
         self.assertIn('antigravity', options)
@@ -97,8 +97,8 @@ if os.environ.get('FAIL_HARNESS_SMOKE') == '1' and sys.argv[1:4] == ['-C', 'deep
                             'test_offline.py' in call[-1] for call in calls[:-1]))
         self.assertEqual(calls[-1][:2], ['docker', 'push'])
 
-    def test_all_six_names_and_smoke_before_push(self):
-        for runtime in ['openclaw', 'qwenpaw', 'hermes', 'deepseek', 'openhuman', 'codex', 'claudecode']:
+    def test_all_supported_names_and_smoke_before_push(self):
+        for runtime in ['openclaw', 'qwenpaw', 'hermes', 'deepseek', 'openhuman', 'codex', 'claudecode', 'antigravity', 'qoder']:
             with self.subTest(runtime=runtime):
                 code, calls = self.exercise(runtime)
                 self.assertEqual(code, 0)

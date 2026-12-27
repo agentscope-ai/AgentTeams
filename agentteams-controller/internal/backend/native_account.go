@@ -42,6 +42,13 @@ func (d *DockerBackend) subscriptionImage(runtime string) string {
 	return ""
 }
 
+// A migrated subscription may use the pinned ID of its configured image.
+// Check the same binding at creation and before forwarding account actions.
+func (d *DockerBackend) trustedSubscriptionDigest(ctx context.Context, runtime, image string) bool {
+	return (WorkerSubscription(runtime) || runtime == RuntimeAntigravity) &&
+		strings.HasPrefix(image, "sha256:") && d.matchesConfiguredHarnessImage(ctx, runtime, image, image)
+}
+
 // A native account belongs to the resource instance, never its reusable name.
 // Container replacement preserves the volume. A newly created member gets a
 // different volume, even if a previous account has not been cleaned up yet.
@@ -51,7 +58,7 @@ func (d *DockerBackend) prepareNativeAccount(ctx context.Context, req *CreateReq
 	}
 	image := d.subscriptionImage(req.Runtime)
 	// Workspace migration pins the trusted tag to a digest before launch.
-	if WorkerSubscription(req.Runtime) && strings.HasPrefix(req.Image, "sha256:") && d.matchesConfiguredHarnessImage(ctx, req.Runtime, req.Image, req.Image) {
+	if d.trustedSubscriptionDigest(ctx, req.Runtime, req.Image) {
 		image = req.Image
 	}
 	if image == "" || (req.Image != "" && req.Image != image) {
@@ -220,7 +227,7 @@ func (d *DockerBackend) subscriptionLogin(ctx context.Context, runtime, name, ui
 	if res.StatusCode != 200 || json.NewDecoder(res.Body).Decode(&info) != nil || info.ID == "" {
 		return result, unavailable
 	}
-	if info.Config.Image != image && !(WorkerSubscription(runtime) && strings.HasPrefix(info.Config.Image, "sha256:") && d.matchesConfiguredHarnessImage(ctx, runtime, info.Config.Image, info.Config.Image)) {
+	if info.Config.Image != image && !d.trustedSubscriptionDigest(ctx, runtime, info.Config.Image) {
 		return result, unavailable
 	}
 	trusted := false

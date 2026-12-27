@@ -156,6 +156,9 @@ func (a *Authorizer) Authorize(caller *CallerIdentity, req AuthzRequest) error {
 	if isTaskForgeKind(req.ResourceKind) {
 		return a.authorizeTaskForge(caller, req)
 	}
+	if req.ResourceKind == "project-org" {
+		return a.authorizeProjectOrg(caller, req)
+	}
 
 	switch caller.Role {
 	case RoleAdmin, RoleManager:
@@ -261,6 +264,30 @@ func (a *Authorizer) authorizeExternalAgent(caller *CallerIdentity, req AuthzReq
 		}
 	}
 	return deny(caller, req)
+}
+
+// authorizeProjectOrg is the controller gate for the per-human workbench
+// project organization document (GET/PUT /api/v1/project-org). Only an admin
+// (including an L1 human admin, who authenticates as RoleAdmin) and an L2
+// human may read or replace it. Managers, team leaders, workers, external
+// agents and the worker-scoped read-only L3 human are denied here; the
+// service independently derives the owner from the signed claims and refuses
+// non-human actors again.
+func (a *Authorizer) authorizeProjectOrg(caller *CallerIdentity, req AuthzRequest) error {
+	if req.Action != ActionGet && req.Action != ActionUpdate {
+		return deny(caller, req)
+	}
+	switch caller.Role {
+	case RoleAdmin:
+		return nil
+	case RoleHuman:
+		if len(caller.AccessibleWorkers) > 0 || caller.HumanPermissionLevel == 3 {
+			return deny(caller, req)
+		}
+		return nil
+	default:
+		return deny(caller, req)
+	}
 }
 
 // authorizeHuman is the permission matrix for L2 humans (Human CR

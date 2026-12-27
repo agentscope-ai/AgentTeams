@@ -50,6 +50,8 @@ Regenerate with: go run ./cmd/gen-operations -module task
 | `project.list` | GET | `/api/v1/projects` | list/project | no | List projects |
 | `project.listNodes` | GET | `/api/v1/projects/{id}/nodes` | get/project | no | List a project multi-level node tree (subproject/phase/module), path-ordered |
 | `project.meta_commit` | PUT | `/api/v1/projects/{id}/meta` | update/project | yes | CAS commit of the full project meta document (S4 D7; If-Match = document ETag, residual fields merge into projects.metadata_json, response is the updated document + new ETag) |
+| `project.org.get` | GET | `/api/v1/project-org` | get/project-org | no | Get the caller's project organization document (groups, assignments, archive, sort, custom/group order; ETag org-<version>; invisible projects filtered) |
+| `project.org.update` | PUT | `/api/v1/project-org` | update/project-org | yes | Full-replace the caller's project organization document (owner from claims only; If-Match required, 428 when missing, 409 conflict_version with current ETag when stale; invisible/missing project reference -> 404; duplicate group names/ids -> 400 invalid_request; groups <=500, name <=255, group id <=64, project references <=5000) |
 | `project.pause` | POST | `/api/v1/projects/{id}/pause` | update/project | yes | Pause a project |
 | `project.replan` | POST | `/api/v1/projects/{id}/replan` | update/project | yes | Emit a project replan intent event (no lifecycle state change) |
 | `project.resume` | POST | `/api/v1/projects/{id}/resume` | update/project | yes | Resume a project |
@@ -247,6 +249,16 @@ Regenerate with: go run ./cmd/gen-operations -module task
 ### project.meta_commit
 
 - `If-Match` (header) (required) — Document ETag from GET /api/v1/projects/{id}; 428 when missing, 409 conflict on mismatch
+
+### project.org.update
+
+- `If-Match` (header) (required) — Expected org-<version> ETag from GET; 428 when missing, 409 conflict_version with the current ETag when stale
+- `groups` (body) — Up to 500 groups: id (<=64), name (<=255), pinned, sort_order; duplicate names or ids -> 400 invalid_request
+- `assignments` (body) — Map project_uid -> group id; an empty string is the explicit ungrouped choice
+- `archived` (body) — Archived project uids
+- `sort` (body) — recent | name | custom (default recent)
+- `custom_order` (body) — Global custom project order (project uids)
+- `group_orders` (body) — Per-bucket project order; keys are group ids or the pseudo buckets __src:<source> and __none__ (pseudo keys are valid only here)
 
 ### project.pause
 

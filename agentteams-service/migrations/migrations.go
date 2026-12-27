@@ -27,6 +27,8 @@
 //	0005-projects.sql, 0006-project-nodes.sql,
 //	0007-project-members.sql, 0008-project-teams.sql,
 //	0009-project-rooms.sql, 0010-project-acl-audit.sql
+//	sess/ → sess schema (session module canonical transcript ledger):
+//	      0001-sessions.sql … 0008-session-deletions.sql
 //
 // mem/ is intentionally absent: D127 gives the mem schema to PowerContext
 // (its own Alembic migrations). Platform memory anchors, bindings, KB/KG
@@ -61,6 +63,9 @@ var WorkSQL embed.FS
 
 //go:embed cfg/*.sql
 var CfgSQL embed.FS
+
+//go:embed sess/*.sql
+var SessSQL embed.FS
 
 // SQLFiles returns the migration file names in apply order (lexical = NNN
 // order) for the given schema root ("res" or "ops") inside fsys.

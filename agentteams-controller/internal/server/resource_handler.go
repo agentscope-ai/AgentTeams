@@ -158,7 +158,7 @@ func (h *ResourceHandler) CreateWorker(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.IdleTimeout != "" && !validateWorkerIdleTimeout(w, r, req.IdleTimeout) {
+	if req.IdleTimeout != nil && !validateWorkerIdleTimeout(w, r, *req.IdleTimeout) {
 		return
 	}
 	if !h.validateWorkerEnvRequest(w, r, req.Env) {
@@ -189,7 +189,15 @@ func (h *ResourceHandler) CreateWorker(w http.ResponseWriter, r *http.Request) {
 				"and can be migrated to QwenPaw — see issue #1310)")
 		return
 	}
-	if strings.TrimSpace(req.Model) == "" {
+	if !validateNativeSelection(w, runtime, req.NativeModel, req.NativeEffort) {
+		return
+	}
+	if backend.IsSubscription(runtime) {
+		if req.Model != "" || req.ModelProvider != "" || req.SubagentModel != "" {
+			httputil.WriteError(w, http.StatusBadRequest, "subscription uses native account authorization; omit gateway model settings")
+			return
+		}
+	} else if strings.TrimSpace(req.Model) == "" {
 		req.Model = h.defaultWorkerModel
 	}
 	if req.LlmHeartbeatEnabled != nil && !backend.SupportsAutonomousChecks(runtime) {
@@ -209,7 +217,7 @@ func (h *ResourceHandler) CreateWorker(w http.ResponseWriter, r *http.Request) {
 			SubagentModel:                req.SubagentModel,
 			LlmStreamFirstContentTimeout: req.LlmStreamFirstContentTimeout,
 			LlmStreamIdleTimeout:         req.LlmStreamIdleTimeout,
-			IdleTimeout:                  req.IdleTimeout,
+			IdleTimeout:                  workerIdlePolicy(req.IdleTimeout),
 			LlmMaxRetries:                req.LlmMaxRetries,
 			LlmBackoffBase:               req.LlmBackoffBase,
 			LlmBackoffCap:                req.LlmBackoffCap,
@@ -219,6 +227,8 @@ func (h *ResourceHandler) CreateWorker(w http.ResponseWriter, r *http.Request) {
 			LlmRateLimitJitter:           req.LlmRateLimitJitter,
 			LlmAcquireTimeout:            req.LlmAcquireTimeout,
 			ModelProvider:                req.ModelProvider,
+			NativeModel:                  req.NativeModel,
+			NativeEffort:                 req.NativeEffort,
 			WorkerName:                   req.WorkerName,
 			Runtime:                      runtime,
 			Image:                        req.Image,
@@ -636,6 +646,23 @@ func (h *ResourceHandler) UpdateWorker(w http.ResponseWriter, r *http.Request) {
 		oldModel := worker.Spec.Model
 		oldProvider := worker.Spec.ModelProvider
 
+		targetRuntime := backend.ResolveRuntime(req.Runtime, backend.ResolveRuntime(worker.Spec.Runtime, h.defaultWorkerRuntime))
+		nativeModel, nativeEffort := worker.Spec.NativeModel, worker.Spec.NativeEffort
+		if targetRuntime != backend.ResolveRuntime(worker.Spec.Runtime, h.defaultWorkerRuntime) {
+			nativeModel, nativeEffort = "", ""
+		}
+		if !patchNativeSelection(w, targetRuntime, &nativeModel, &nativeEffort, req.NativeModel, req.NativeEffort) {
+			return
+		}
+		if backend.IsSubscription(targetRuntime) {
+			if req.Model != "" || (req.ModelProvider != nil && *req.ModelProvider != "") || (req.SubagentModel != nil && *req.SubagentModel != "") {
+				httputil.WriteError(w, http.StatusBadRequest, "subscription uses native account authorization; omit gateway model settings")
+				return
+			}
+			if req.Runtime == "" {
+				worker.Spec.Model, worker.Spec.ModelProvider, worker.Spec.SubagentModel = "", "", ""
+			}
+		}
 		if req.Env != nil {
 			if !h.checkPrivateEnvCollision(w, r, &worker, req.Env) {
 				return
@@ -665,7 +692,7 @@ func (h *ResourceHandler) UpdateWorker(w http.ResponseWriter, r *http.Request) {
 			worker.Spec.LlmStreamFirstContentTimeout = *req.LlmStreamFirstContentTimeout
 		}
 		if req.IdleTimeout != nil {
-			worker.Spec.IdleTimeout = *req.IdleTimeout
+			worker.Spec.IdleTimeout = workerIdlePolicy(req.IdleTimeout)
 		}
 		if req.LlmStreamIdleTimeout != nil {
 			worker.Spec.LlmStreamIdleTimeout = *req.LlmStreamIdleTimeout
@@ -720,8 +747,9 @@ func (h *ResourceHandler) UpdateWorker(w http.ResponseWriter, r *http.Request) {
 				// in this request still wins (applied below).
 				worker.Spec.Image = ""
 			}
-			worker.Spec.Runtime = req.Runtime
+			service.SetWorkerRuntime(&worker, req.Runtime)
 		}
+		worker.Spec.NativeModel, worker.Spec.NativeEffort = nativeModel, nativeEffort
 		if req.Image != "" {
 			worker.Spec.Image = req.Image
 		}
@@ -1832,7 +1860,17 @@ func (h *ResourceHandler) CreateManager(w http.ResponseWriter, r *http.Request) 
 		httputil.WriteError(w, http.StatusBadRequest, "name is required")
 		return
 	}
-	if req.Model == "" {
+	runtime := backend.ResolveRuntime(req.Runtime, h.defaultManagerRuntime)
+	if !validateNativeSelection(w, runtime, req.NativeModel, req.NativeEffort) {
+		return
+	}
+	if backend.IsSubscription(runtime) {
+		req.Runtime = runtime
+		if req.Model != "" || req.ModelProvider != "" {
+			httputil.WriteError(w, http.StatusBadRequest, "subscription uses native account authorization")
+			return
+		}
+	} else if req.Model == "" {
 		httputil.WriteError(w, http.StatusBadRequest, "model is required")
 		return
 	}
@@ -1849,6 +1887,8 @@ func (h *ResourceHandler) CreateManager(w http.ResponseWriter, r *http.Request) 
 		Spec: v1beta1.ManagerSpec{
 			Model:         req.Model,
 			ModelProvider: req.ModelProvider,
+			NativeModel:   req.NativeModel,
+			NativeEffort:  req.NativeEffort,
 			Runtime:       req.Runtime,
 			Image:         req.Image,
 			Soul:          req.Soul,
@@ -1862,6 +1902,9 @@ func (h *ResourceHandler) CreateManager(w http.ResponseWriter, r *http.Request) 
 		},
 	}
 	if req.Config != nil {
+		if !validateManagerIdleTimeout(w, req.Config.WorkerIdleTimeout) {
+			return
+		}
 		mgr.Spec.Config = *req.Config
 	}
 
@@ -1952,6 +1995,20 @@ func (h *ResourceHandler) UpdateManager(w http.ResponseWriter, r *http.Request) 
 		}
 
 		oldModel, oldProvider := mgr.Spec.Model, mgr.Spec.ModelProvider
+		targetRuntime := backend.ResolveRuntime(req.Runtime, backend.ResolveRuntime(mgr.Spec.Runtime, h.defaultManagerRuntime))
+		if targetRuntime != backend.ResolveRuntime(mgr.Spec.Runtime, h.defaultManagerRuntime) {
+			mgr.Spec.NativeModel, mgr.Spec.NativeEffort = "", ""
+		}
+		if !patchNativeSelection(w, targetRuntime, &mgr.Spec.NativeModel, &mgr.Spec.NativeEffort, req.NativeModel, req.NativeEffort) {
+			return
+		}
+		if backend.IsSubscription(targetRuntime) {
+			if req.Model != "" || (req.ModelProvider != nil && *req.ModelProvider != "") {
+				httputil.WriteError(w, http.StatusBadRequest, "subscription uses native account authorization")
+				return
+			}
+			mgr.Spec.Model, mgr.Spec.ModelProvider = "", ""
+		}
 		if req.Env != nil {
 			mgr.Spec.Env = req.Env
 		}
@@ -1993,6 +2050,9 @@ func (h *ResourceHandler) UpdateManager(w http.ResponseWriter, r *http.Request) 
 			mgr.Spec.Package = req.Package
 		}
 		if req.Config != nil {
+			if !validateManagerIdleTimeout(w, req.Config.WorkerIdleTimeout) {
+				return
+			}
 			mgr.Spec.Config = *req.Config
 		}
 		if req.State != nil {
@@ -2062,6 +2122,8 @@ func workerToResponse(w *v1beta1.Worker) WorkerResponse {
 		State:                        w.Spec.DesiredState(),
 		Model:                        w.Spec.Model,
 		ModelProvider:                w.Spec.ModelProvider,
+		NativeModel:                  w.Spec.NativeModel,
+		NativeEffort:                 w.Spec.NativeEffort,
 		SubagentModel:                w.Spec.SubagentModel,
 		LlmStreamFirstContentTimeout: w.Spec.LlmStreamFirstContentTimeout,
 		LlmStreamIdleTimeout:         w.Spec.LlmStreamIdleTimeout,
@@ -2230,6 +2292,7 @@ func teamToResponse(t *v1beta1.Team) TeamResponse {
 
 func managerToResponse(m *v1beta1.Manager) ManagerResponse {
 	resp := ManagerResponse{
+		Config:        m.Spec.Config,
 		ApprovalMode:  m.Spec.ApprovalMode,
 		Ready:         m.Status.Ready,
 		Name:          m.Name,
@@ -2237,6 +2300,8 @@ func managerToResponse(m *v1beta1.Manager) ManagerResponse {
 		State:         m.Spec.DesiredState(),
 		Model:         m.Spec.Model,
 		ModelProvider: m.Spec.ModelProvider,
+		NativeModel:   m.Spec.NativeModel,
+		NativeEffort:  m.Spec.NativeEffort,
 		Runtime:       m.Spec.Runtime,
 		Image:         m.Spec.Image,
 		MatrixUserID:  m.Status.MatrixUserID,
@@ -2340,6 +2405,12 @@ func (h *ResourceHandler) checkScopedWorkerUpdate(ctx context.Context, caller *a
 		return http.StatusForbidden, "team leaders cannot update Worker resources; ask Manager or platform Admin"
 	}
 	var forbidden []string
+	if req.NativeModel != nil {
+		forbidden = append(forbidden, "nativeModel")
+	}
+	if req.NativeEffort != nil {
+		forbidden = append(forbidden, "nativeEffort")
+	}
 	if req.IdleTimeout != nil {
 		forbidden = append(forbidden, "idleTimeout")
 	}
@@ -2602,12 +2673,35 @@ func validApprovalMode(mode string) bool {
 	return mode == "" || mode == "ask" || mode == "allow"
 }
 
+// An omitted policy inherits the Manager default. Preserve the API's explicit
+// empty-string opt-out across omitempty serialization of the Worker CR.
+func workerIdlePolicy(value *string) string {
+	if value == nil || *value == "inherit" {
+		return ""
+	}
+	if *value == "" {
+		return "0"
+	}
+	return *value
+}
+
+func validateManagerIdleTimeout(w http.ResponseWriter, value string) bool {
+	if value == "" || value == "0" {
+		return true
+	}
+	if d, err := time.ParseDuration(value); err != nil || d <= 0 {
+		httputil.WriteError(w, http.StatusBadRequest, "workerIdleTimeout must be a positive duration, 0 to disable, or empty for 30m")
+		return false
+	}
+	return true
+}
+
 func validateWorkerIdleTimeout(w http.ResponseWriter, r *http.Request, value string) bool {
 	if !canManageWorkerEnv(r) {
 		httputil.WriteError(w, http.StatusForbidden, "only Manager or platform Admin can change worker idle timeout")
 		return false
 	}
-	if value != "" {
+	if value != "" && value != "0" && value != "inherit" {
 		if d, err := time.ParseDuration(value); err != nil || d <= 0 {
 			httputil.WriteError(w, http.StatusBadRequest, "idleTimeout must be a positive duration or empty to disable auto-sleep")
 			return false

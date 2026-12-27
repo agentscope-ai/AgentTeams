@@ -14,6 +14,7 @@ import (
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/backend"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/httputil"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -90,9 +91,7 @@ func (h *LifecycleHandler) Wake(w http.ResponseWriter, r *http.Request) {
 	_ = h.k8s.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &worker)
 	worker.Status.Phase = "Running"
 	worker.Status.Message = ""
-	if worker.Spec.IdleTimeout != "" {
-		worker.Status.LastWakeAt = time.Now().UTC().Format(time.RFC3339)
-	}
+	worker.Status.LastWakeAt = time.Now().UTC().Format(time.RFC3339)
 	_ = h.k8s.Status().Update(r.Context(), &worker)
 
 	httputil.WriteJSON(w, http.StatusOK, WorkerLifecycleResponse{Name: name, Phase: "Running"})
@@ -329,6 +328,7 @@ func (h *LifecycleHandler) EnsureReady(w http.ResponseWriter, r *http.Request) {
 		}
 		if missing {
 			// The Worker watch also sees status changes when spec.state was already Running.
+			worker.Status.LastWakeAt = time.Now().UTC().Format(time.RFC3339)
 			worker.Status.Phase = "Pending"
 			worker.Status.ContainerState = string(backend.StatusNotFound)
 			if err := h.k8s.Status().Update(r.Context(), &worker); err != nil {
@@ -341,6 +341,7 @@ func (h *LifecycleHandler) EnsureReady(w http.ResponseWriter, r *http.Request) {
 
 		// Refresh and update status
 		_ = h.k8s.Get(r.Context(), client.ObjectKey{Name: name, Namespace: h.namespace}, &worker)
+		worker.Status.LastWakeAt = time.Now().UTC().Format(time.RFC3339)
 		worker.Status.Phase = "Running"
 		worker.Status.Message = ""
 		_ = h.k8s.Status().Update(r.Context(), &worker)
@@ -460,7 +461,7 @@ func (h *LifecycleHandler) updateWorkerRuntimeReport(name string, report workerR
 			worker.Status.SkillWarnings = slices.Clone(*report.SkillWarnings)
 			changed = true
 		}
-		if report.LastActiveAt != "" && isLastActiveNewer(report.LastActiveAt, worker.Status.LastActiveAt) {
+		if report.LastActiveAt != "" && service.IsLastActiveNewer(report.LastActiveAt, worker.Status.LastActiveAt) {
 			worker.Status.LastActiveAt = report.LastActiveAt
 			changed = true
 		}

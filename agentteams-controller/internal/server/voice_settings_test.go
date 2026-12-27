@@ -23,9 +23,19 @@ func (testVoiceBinding) ValidateModelBinding(_ context.Context, provider, model 
 
 func TestVoiceModelSwitch(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var input struct{ Model string }
+		var input struct {
+			Model    string
+			Messages []struct{ Content string }
+		}
 		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 			t.Error(err)
+		}
+		if len(input.Messages) == 2 && input.Messages[0].Content == composerPrompt {
+			if input.Model != "new" {
+				t.Errorf("composer did not use the selected voice model: %s", input.Model)
+			}
+			fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, `{"quality":"clear","intent":"request"}`)
+			return
 		}
 		if input.Model == "bad" {
 			w.WriteHeader(404)
@@ -54,6 +64,15 @@ func TestVoiceModelSwitch(t *testing.T) {
 		return request("PUT", auth.RoleAdmin, fmt.Sprintf(`{"provider":%q,"model":%q,"revision":%q}`, provider, model, rev), code)
 	}
 	first := save("test", "new", "", 200)
+	req := withCaller(httptest.NewRequest("POST", "/api/v1/navigation/resolve",
+		strings.NewReader(`{"mode":"composer","text":"标题居中","page":"chat"}`)),
+		&auth.CallerIdentity{Role: auth.RoleHuman, MatrixUserID: "@test:matrix.local"})
+	w := httptest.NewRecorder()
+	h.resolve(w, req)
+	var action voiceNavigationAction
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &action) != nil || action.Action != "send" {
+		t.Fatalf("composer resolve failed: %d %s", w.Code, w.Body)
+	}
 	rev := first["revision"]
 	save("test", "bad", rev, 502)
 	save("other", "new", rev, 400)

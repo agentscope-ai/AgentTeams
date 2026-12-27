@@ -13,6 +13,18 @@ In Dashboard, open **平台助手设置 → 语音导航**. An administrator can
 * Saving a specific model checks its route and sends a short navigation test through the gateway. A failed check leaves the prior selection intact. The Controller stores the selection in the namespace ConfigMap `agentteams-navigation-model`. No credentials are copied. The next resolution uses the saved setting without restarting the service.
 * Before the first save, existing deployments retain their optional environment override. Without an override, the default Manager model takes precedence over the installation default.
 
+## Continuous speech in the message composer
+
+Long-pressing the composer microphone uses the same voice model setting and endpoint as navigation. Send `mode: "composer"`, `page: "chat"`, the original transcript in `text` and the current execution state in `running`. Keep explicit draft commands local. The global navigation microphone continues to use `mode: "continuous"`.
+
+Set `conversation` from the active destination. Use `task` for task rooms and workbenches, where the model should ignore unrelated conversation while accepting short feedback and relevant questions. Use `assistant` for direct assistant conversations and their topics. Greetings, everyday questions and changes of subject are valid messages there. Both modes distinguish a withdrawn request from an unfinished sentence, a correction or a request to stop work already in progress. Clients without the field use the general classifier. The field affects classification only and grants no access to a room.
+
+The composer classifier evaluates transcript quality and intent in one request. Keep unfinished speech for the next utterance (`hold`), discard background speech and navigation (`ignore`), and ask for review on uncertain transcripts or invalid model output (`confirm`). A clear request can be sent (`send`), added to an active execution (`supplement`), or queued as a separate task (`queue`). On API failure, pause without sending. Upgrade the Controller first because older versions reject the new mode.
+
+For Chinese composer speech, clients can include `"context":{"language":"zh","task":"产品介绍","focus":"PPT 第3页","recent":["缩短标题"]}`. Build this brief from the active room on each turn. Limit the title to 160 characters, the active location to 80, and recent messages to two short excerpts of the speaker's own sent text (80 characters each). Exclude encrypted conversations, threads and drafts. The configured voice model receives this brief alongside the transcript. The Controller keeps no conversation history.
+
+For these requests only, an automatic delivery action may include `correctedText`. The Controller limits edits to same-sounding Chinese character substitutions and checks both versions for sensitive commands. Dotted numeric identifiers with three or more parts require review unless the exact identifier appears in the brief. If review is needed, always show the original transcript. Without a correction, use the original transcript as before.
+
 ## Request
 
 Send JSON with the signed-in user's Matrix bearer token in `Authorization`.

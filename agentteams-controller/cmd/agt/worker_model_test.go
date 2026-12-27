@@ -188,3 +188,105 @@ func TestManagerModelSwitchPreflight(t *testing.T) {
 		}
 	}
 }
+
+func TestManagerCreatesNativeWorkerWithoutGatewayOrReadyPoll(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/workers" || r.Method != "POST" {
+			t.Errorf("unexpected request %s", r.URL.Path)
+			w.WriteHeader(400)
+			return
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		if body["model"] != "" || body["modelProvider"] != nil {
+			t.Error("unexpected model binding")
+		}
+		fmt.Fprint(w, `{"name":"alpha","phase":"Pending","runtime":"antigravity"}`)
+	}))
+	defer srv.Close()
+	t.Setenv("AGENTTEAMS_CONTROLLER_URL", srv.URL)
+	t.Setenv("AGENTTEAMS_AGENT_ROLE", "manager")
+	t.Setenv("AGENTTEAMS_DEFAULT_MODEL", "gateway-only")
+	t.Setenv("AGENTTEAMS_DEFAULT_WORKER_RUNTIME", "antigravity")
+	for _, args := range [][]string{{"--name", "alpha", "--runtime", "antigravity"}, {"--name", "alpha"}} {
+		cmd := createWorkerCmd()
+		cmd.SetArgs(args)
+		if err := cmd.Execute(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestChatGPTPrivateCatalogCLI(t *testing.T) {
+	t.Setenv("AGENTTEAMS_AGENT_ROLE", "manager")
+	for _, role := range []string{"worker", "manager"} {
+		t.Run(role, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "GET" || r.URL.Path != "/api/v1/native-models/chatgpt-"+role+"/same" {
+					t.Errorf("unexpected account request %s %s", r.Method, r.URL.Path)
+				}
+				fmt.Fprint(w, `[{"id":"gpt-6.3-astra","name":"Astra","efforts":["high","persistent"]}]`)
+			}))
+			defer server.Close()
+			t.Setenv("AGENTTEAMS_CONTROLLER_URL", server.URL)
+			cmd := gatewayCmd()
+			cmd.SetArgs([]string{"native-models", "chatgpt-" + role, "same"})
+			if err := cmd.Execute(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestNativeMemberCLISelection(t *testing.T) {
+	t.Run("ChatGPT", func(t *testing.T) { checkMemberCLISelection(t, "codex-chatgpt", "gpt-6.3-astra") })
+	t.Run("Google", func(t *testing.T) { checkMemberCLISelection(t, "antigravity", "gemini-helium") })
+}
+
+func checkMemberCLISelection(t *testing.T, runtime, model string) {
+	t.Setenv("AGENTTEAMS_AGENT_ROLE", "manager")
+	for _, role := range []string{"manager", "worker"} {
+		for _, op := range []string{"create", "update"} {
+			t.Run(op+"-"+role, func(t *testing.T) {
+				var body map[string]any
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					path := "/api/v1/" + role + "s"
+					if op == "update" {
+						path += "/dev"
+					}
+					if r.URL.Path != path {
+						t.Errorf("unexpected gateway request %q", r.URL.Path)
+						w.WriteHeader(400)
+						return
+					}
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						t.Error(err)
+					}
+					fmt.Fprintf(w, `{"runtime":%q,"name":"dev"}`, runtime)
+				}))
+				defer server.Close()
+				t.Setenv("AGENTTEAMS_CONTROLLER_URL", server.URL)
+				cmd := createCmd()
+				args := []string{role, "--name", "dev"}
+				if op == "create" {
+					args = append(args, "--runtime", runtime, "--native-model="+model, "--native-effort=low")
+				} else {
+					cmd = updateCmd()
+					args = append(args, "--native-effort=")
+				}
+				cmd.SetArgs(args)
+				if err := cmd.Execute(); err != nil {
+					t.Fatal(err)
+				}
+				if op == "create" && (body["nativeModel"] != model || body["nativeEffort"] != "low" || body["model"] != "") {
+					t.Fatal(body)
+				}
+				if op == "update" && (len(body) != 1 || body["nativeEffort"] != "") {
+					t.Fatal(body)
+				}
+			})
+		}
+	}
+}

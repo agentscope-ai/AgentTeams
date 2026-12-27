@@ -538,6 +538,9 @@ func (a *App) initFieldIndexers(ctx context.Context) error {
 		return nil
 	}
 	idx := a.mgr.GetFieldIndexer()
+	if err := service.IndexWakeRoutes(ctx, idx); err != nil {
+		return fmt.Errorf("index Matrix wake routes: %w", err)
+	}
 	if err := idx.IndexField(ctx, &v1beta1.Team{}, controller.TeamWorkerMembersField, func(obj crclient.Object) []string {
 		team, ok := obj.(*v1beta1.Team)
 		if !ok {
@@ -843,6 +846,7 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		DefaultManagerRuntime: a.cfg.ManagerRuntime,
 		DefaultModel:          a.cfg.DefaultModel,
 		VoiceNavigationModel:  a.cfg.VoiceNavigationModel,
+		DefaultTimezone:       a.cfg.UserTimezone,
 		WorkerAgentDir:        a.cfg.WorkerAgentDir(),
 		PluginDir:             a.cfg.PluginDir(),
 		SkillScanner:          a.skillScanner,

@@ -239,6 +239,16 @@ func managerVoiceModel(reader client.Reader, namespace string) func(context.Cont
 	}
 }
 
+type voiceInput struct {
+	Conversation   string        `json:"conversation,omitempty"`
+	Context        *voiceContext `json:"context,omitempty"`
+	Mode           string        `json:"mode,omitempty"`
+	Running        bool          `json:"running,omitempty"`
+	Text           string        `json:"text"`
+	Page           string        `json:"page"`
+	HasCurrentTask bool          `json:"hasCurrentTask"`
+}
+
 func newVoiceNavigationHandler(gatewayURL, defaultModel, override string, gatewayKey func(context.Context, string) (string, error), current ...func(context.Context) string) http.Handler {
 	configured := strings.TrimSpace(override)
 
@@ -248,13 +258,7 @@ func newVoiceNavigationHandler(gatewayURL, defaultModel, override string, gatewa
 			httputil.WriteError(w, http.StatusUnauthorized, "a Human Matrix identity is required")
 			return
 		}
-		var input struct {
-			Mode           string `json:"mode,omitempty"`
-			Running        bool   `json:"running,omitempty"`
-			Text           string `json:"text"`
-			Page           string `json:"page"`
-			HasCurrentTask bool   `json:"hasCurrentTask"`
-		}
+		var input voiceInput
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4096))
 		if err != nil || json.Unmarshal(body, &input) != nil {
 			httputil.WriteError(w, http.StatusBadRequest, "invalid navigation request")
@@ -271,31 +275,28 @@ func newVoiceNavigationHandler(gatewayURL, defaultModel, override string, gatewa
 			httputil.WriteError(w, http.StatusBadRequest, "invalid navigation page")
 			return
 		}
-		prompt := voiceNavigationPrompt
 		switch input.Mode {
 		case "":
-		case "continuous":
+		case "continuous", "composer":
 			if input.Page != "chat" {
 				httputil.WriteError(w, 400, "continuous mode requires chat")
 				return
 			}
 			// Draft commands are local to the composer. Never classify their payload as a chat request.
-			compact := strings.Map(func(r rune) rune {
-				if unicode.IsSpace(r) || unicode.IsPunct(r) {
-					return -1
-				}
-				return r
-			}, input.Text)
-			for _, marker := range strings.Fields("输入框 填入 只填 仅填 只输入 只写草稿 不要发送 不发送 先别发 别发出去") {
-				if strings.Contains(compact, marker) {
-					w.Header().Set("Cache-Control", "no-store")
-					httputil.WriteJSON(w, http.StatusOK, voiceNavigationAction{Action: "ignore"})
-					return
-				}
+			if voiceDraft(input.Text) {
+				w.Header().Set("Cache-Control", "no-store")
+				httputil.WriteJSON(w, http.StatusOK, voiceNavigationAction{Action: "ignore"})
+				return
 			}
-			prompt += continuousPrompt
 		default:
 			httputil.WriteError(w, 400, "invalid mode")
+			return
+		}
+		input.Context = input.composerContext()
+		if input.Mode != "composer" {
+			input.Conversation = ""
+		} else if input.Conversation != "" && input.Conversation != "task" && input.Conversation != "assistant" {
+			httputil.WriteError(w, 400, "invalid conversation")
 			return
 		}
 		model := configured
@@ -309,9 +310,14 @@ func newVoiceNavigationHandler(gatewayURL, defaultModel, override string, gatewa
 			httputil.WriteError(w, http.StatusServiceUnavailable, "语音导航模型暂不可用")
 			return
 		}
-		content, status, detail := voiceCompletion(r.Context(), client, gatewayURL, gatewayKey, model, prompt, input)
+		content, status, detail := voiceCompletion(r.Context(), client, gatewayURL, gatewayKey, model, input)
 		if status != 200 {
 			httputil.WriteError(w, status, detail)
+			return
+		}
+		if input.Mode == "composer" {
+			w.Header().Set("Cache-Control", "no-store")
+			httputil.WriteJSON(w, http.StatusOK, composerAction(input, content))
 			return
 		}
 		var action voiceNavigationAction
@@ -340,7 +346,7 @@ func newVoiceNavigationHandler(gatewayURL, defaultModel, override string, gatewa
 	})
 }
 
-func voiceCompletion(parent context.Context, client *http.Client, gatewayURL string, gatewayKey func(context.Context, string) (string, error), model, prompt string, input any) (string, int, string) {
+func voiceCompletion(parent context.Context, client *http.Client, gatewayURL string, gatewayKey func(context.Context, string) (string, error), model string, input voiceInput) (string, int, string) {
 	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	defer cancel()
 	key, err := gatewayKey(ctx, "default")
@@ -352,10 +358,20 @@ func voiceCompletion(parent context.Context, client *http.Client, gatewayURL str
 	if usesMaxCompletionTokens.MatchString(model) {
 		budget = "max_completion_tokens"
 	}
-	payload, _ := json.Marshal(map[string]any{
-		"model": model, "stream": false, budget: 512,
-		"messages": []map[string]string{{"role": "system", "content": prompt}, {"role": "user", "content": string(command)}},
-	})
+	body := map[string]any{"model": model, "stream": false, budget: 512}
+	prompt := voiceNavigationPrompt
+	switch input.Mode {
+	case "continuous":
+		prompt += continuousPrompt + " In assistant chat, casual conversation, greetings, personal questions and topic changes are valid messages. Do not require a work request. Distinguish speech addressed to someone else from speech addressed to the assistant."
+	case "composer":
+		prompt = input.composerInstructions()
+		configureComposerInference(body, model)
+		if input.Context != nil {
+			body[budget] = 512
+		}
+	}
+	body["messages"] = []map[string]string{{"role": "system", "content": prompt}, {"role": "user", "content": string(command)}}
+	payload, _ := json.Marshal(body)
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(gatewayURL, "/")+"/v1/chat/completions", bytes.NewReader(payload))
 	if err != nil {
 		return "", 503, "语音导航模型暂不可用"

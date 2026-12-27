@@ -85,6 +85,23 @@ pathlib.Path(a.output).write_text(json.dumps(result),encoding='utf-8')
             self.assertFalse(result["passed"])
             self.assertIn({"case": "cli-consumes-public-parsers", "passed": False}, result["checks"])
 
+    def test_discovers_standalone_tests_directory_without_package_marker(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = self.candidate(Path(temporary) / "candidate", "simple-csv")
+            (root / "tests").mkdir()
+            (root / "test_sample.py").rename(root / "tests" / "test_sample.py")
+            result = oracle.run(root, "simple-csv")
+            self.assertEqual(result["checks"][-1], {"case": "delivered-unittest", "passed": True})
+
+    def test_passing_nested_suite_cannot_mask_failed_root_suite(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = self.candidate(Path(temporary) / "candidate", "simple-csv")
+            (root / "tests").mkdir()
+            (root / "test_sample.py").rename(root / "tests" / "test_sample.py")
+            (root / "test_root.py").write_text("raise RuntimeError('broken suite')\n")
+            result = oracle.run(root, "simple-csv")
+            self.assertEqual(result["checks"][-1], {"case": "delivered-unittest", "passed": False})
+
     def test_missing_tests_do_not_pass_unittest_discovery(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = self.candidate(Path(temporary) / "candidate", "simple-csv")

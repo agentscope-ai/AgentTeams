@@ -19,12 +19,19 @@ spec:
                 model:
                   type: string
                   description: LLM model ID (e.g. qwen3.6-plus, claude-sonnet-4-6)
+                nativeModel:
+                  type: string
+                  maxLength: 96
+                  pattern: '^([a-z0-9][a-z0-9._-]*)?$'
+                nativeEffort:
+                  type: string
+                  enum: ["", low, medium, high, xhigh, max, ultra, persistent]
                 modelProvider:
                   type: string
                   description: Name of the AI gateway Model API to use as the LLM provider.
                 runtime:
                   type: string
-                  enum: [openclaw, copaw, qwenpaw, hermes, deepseek-harness, openhuman, codex, claudecode]
+                  enum: [openclaw, copaw, qwenpaw, hermes, deepseek-harness, openhuman, codex, claudecode, antigravity, codex-chatgpt]
                   description: |
                     Manager runtime. When omitted the controller falls back to
                     AGENTTEAMS_MANAGER_RUNTIME (set at install time), and finally
@@ -123,7 +130,7 @@ spec:
                       description: "Heartbeat check interval (default: 15m)"
                     workerIdleTimeout:
                       type: string
-                      description: "Worker idle timeout before auto-sleep (default: 720m)"
+                      description: "Default Manager's Worker idle timeout (default: 30m, 0 disables inherited sleep)"
                     notifyChannel:
                       type: string
                       description: "Notification channel (default: admin-dm)"

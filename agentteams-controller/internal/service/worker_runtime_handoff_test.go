@@ -245,3 +245,50 @@ func TestRuntimeHandoffPlaintextOnlyTargetChecksJoinedRoomsAsWorker(t *testing.T
 		t.Fatalf("unnecessary Matrix request, error=%v, calls=%d", err, calls)
 	}
 }
+
+func TestChatGPTHandoffSelection(t *testing.T) {
+	w := &v1beta1.Worker{}
+	w.Spec.Runtime, w.Spec.NativeModel, w.Spec.NativeEffort = "antigravity", "gemini-helium", "low"
+	want := HandoffSelection{NativeModel: "gpt-6.3-astra", NativeEffort: "persistent"}
+	want.Apply(w, "codex-chatgpt")
+	if w.Spec.NativeModel != want.NativeModel || w.Spec.NativeEffort != want.NativeEffort {
+		t.Fatal("ChatGPT preferences lost")
+	}
+	for _, target := range []string{"antigravity", "codex"} {
+		want.Apply(w, "codex-chatgpt")
+		HandoffSelection{}.Apply(w, target)
+		if w.Spec.NativeModel != "" || w.Spec.NativeEffort != "" {
+			t.Fatalf("ChatGPT preferences leaked into %s", target)
+		}
+	}
+}
+
+func TestHandoffSelectionIsDurableAndScopedToRequest(t *testing.T) {
+	store := WorkerRuntimeStore{Storage: ossfake.NewMemory()}
+	source := WorkerStart{InstanceID: "docker/source", ProcessID: "boot", Runtime: "qwenpaw"}
+	selection := HandoffSelection{NativeModel: "gemini-helium", NativeEffort: "low"}
+	start := func(s HandoffSelection) error {
+		_, _, err := store.PreflightWithSelection(t.Context(), "member", "request", "antigravity", "image:dev", source, "", s)
+		return err
+	}
+	if start(selection) != nil || start(selection) != nil {
+		t.Fatal("handoff or exact replay failed")
+	}
+	if err := start(HandoffSelection{}); !errors.Is(err, ErrWorkerStateConflict) {
+		t.Fatalf("changed options with same request ID: %v", err)
+	}
+	state, _, err := store.Load(t.Context(), "member")
+	if err != nil || state.Handoff.HandoffSelection != selection {
+		t.Fatal("target selection lost")
+	}
+	w := &v1beta1.Worker{}
+	w.Spec.Model, w.Spec.ModelProvider = "old", "gateway"
+	state.Handoff.Apply(w, state.Handoff.TargetRuntime)
+	if w.Spec.NativeModel != "gemini-helium" || w.Spec.NativeEffort != "low" || w.Spec.Model != "" || w.Spec.ModelProvider != "" {
+		t.Fatal("target not isolated from source")
+	}
+	SetWorkerRuntime(w, "qwenpaw")
+	if w.Spec.NativeModel != "" || w.Spec.NativeEffort != "" {
+		t.Fatal("retained native settings")
+	}
+}

@@ -164,6 +164,13 @@ func TestTaskSourceAcceptsOnlyPromotedGroupSupplement(t *testing.T) {
 		}
 		rows := []map[string]any{
 			{"event_id": "$unpromoted", "sender": sender, "type": service.GroupControlEvent, "content": map[string]any{"body": "Undelivered steer"}},
+			{"event_id": "$decision", "sender": sender, "type": "m.room.message", "content": map[string]any{
+				"body": "@lead 批准请求 req", "msgtype": "m.text",
+				"com.agentteams.answer": map[string]any{
+					"kind": "tool_approval", "actor": sender, "agent_id": "@lead:test",
+					"confirmation_id": "req", "context_id": "ctx", "tool_name": "task", "answer": "approved",
+				},
+			}},
 			{"event_id": "$newer", "sender": sender, "type": "m.room.message", "content": map[string]any{"body": "Newer input", "msgtype": "m.text"}},
 			{"event_id": event, "sender": sender, "type": service.GroupControlEvent, "content": map[string]any{"body": body}},
 		}
@@ -597,5 +604,21 @@ func TestTaskCreateRacingDifferentPayloadIsStillRejected(t *testing.T) {
 	response := callTaskCreate(h, caller, "$same", `{"title":"CSV","leader":"lead-cr"}`)
 	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "different payload") {
 		t.Fatalf("got %d %s", response.Code, response.Body)
+	}
+}
+
+func TestTaskApprovalReceiptPreservesOtherInputs(t *testing.T) {
+	raw := json.RawMessage(`{"kind":"tool_approval","actor":"@admin:test","agent_id":"@lead:test",
+		"confirmation_id":"req","context_id":"ctx","tool_name":"task","answer":"approved"}`)
+	if !taskApprovalReceipt(raw, "@admin:test", "批准请求 req") {
+		t.Fatal("expected structured approval")
+	}
+	for _, body := range []string{"批准请求 different", "@other 批准请求 req", "批准请求 req 并修改目标", "拒绝请求 req"} {
+		if taskApprovalReceipt(raw, "@admin:test", body) {
+			t.Errorf("misclassified %q", body)
+		}
+	}
+	if taskApprovalReceipt(raw, "@other:test", "批准请求 req") || taskApprovalReceipt(nil, "@admin:test", "批准请求 req") {
+		t.Fatal("unbound receipt")
 	}
 }

@@ -14,6 +14,7 @@ import (
 // taskResource is the public task view. Storage records and notification routes
 // stay behind the API; callers use task/submission identities rather than keys.
 type taskResource struct {
+	Workbenches            *[]string                         `json:"workbenches,omitempty"`
 	Recovery               *executionRecoveryView            `json:"recovery,omitempty"`
 	Persist                map[string]any                    `json:"persist,omitempty"`
 	ExecutionGeneration    uint64                            `json:"executionGeneration,omitempty"`
@@ -135,6 +136,40 @@ func (h *ProjectHandler) GetTaskResource(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	version := contentETag(body)
+	if resource.Kind == "main" {
+		// The task records queue admission. Terminal delivery evidence lives
+		// in the outbox and can arrive after the final task write.
+		changed := false
+		for _, kind := range []string{"ready", "completed"} {
+			notice := resource.Notifications[kind]
+			if notice.Status != "queued" || !isSafeTaskID(notice.EventID) {
+				continue
+			}
+			data, err := h.oss.GetObject(r.Context(), coordinationDone+notice.EventID+".json")
+			var d coordinationDelivery
+			if err != nil || json.Unmarshal(data, &d) != nil || d.Event.ID != notice.EventID ||
+				d.Event.Kind != "main_task_"+kind || d.Event.MainTaskID != id || d.Event.StorageTeam != team {
+				continue
+			}
+			switch d.Status {
+			case "failed":
+				notice.Status = "failed"
+			case "completed":
+				if (kind == "completed" && d.UserEventID == "") || (kind == "ready" && d.MatrixEventID == "" && d.NativeID == "") {
+					continue
+				}
+				notice.Status = "delivered"
+			default:
+				continue
+			}
+			resource.Notifications[kind] = notice
+			changed = true
+		}
+		if changed {
+			data, _ := json.Marshal(resource)
+			version = contentETag(data)
+		}
+	}
 	if notice, ok := resource.Notifications["submitted"]; ok && resource.Status == "submitted" && notice.Status == "queued" && isSafeTaskID(notice.EventID) {
 		data, err := h.oss.GetObject(r.Context(), coordinationDone+notice.EventID+".json")
 		var d coordinationDelivery
@@ -254,7 +289,12 @@ func publicTaskResource(id, team string, record map[string]any) taskResource {
 			notices[kind] = taskNotificationStatus{Status: intent.Status, EventID: intent.EventID, Recipient: intent.Recipient}
 		}
 	}
-	return taskResource{Persist: coordinationMap(record, "persist"), HumanApproval: humanReviewState(record), RoomID: coordinationString(record, "room_id"),
+	var workbenches *[]string
+	if raw, ok := record["workbenches"]; ok {
+		data, _ = json.Marshal(raw)
+		_ = json.Unmarshal(data, &workbenches)
+	}
+	return taskResource{Workbenches: workbenches, Persist: coordinationMap(record, "persist"), HumanApproval: humanReviewState(record), RoomID: coordinationString(record, "room_id"),
 		Cancellation: cancellation, CancellationProjection: cancellationProjection,
 		RevisionOf: coordinationString(record, "revision_of"), Candidate: publicTaskCandidate(record),
 		PlanID: plan.ID, Nodes: nodes,

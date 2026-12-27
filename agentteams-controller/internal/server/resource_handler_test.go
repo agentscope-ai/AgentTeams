@@ -78,7 +78,8 @@ func TestWorkerIdleTimeout(t *testing.T) {
 		{"PUT", `{"idleTimeout":"-1m"}`, "15m", 400},
 		{"PUT", `{"idleTimeout":"1h"}`, "1h", 200},
 		{"PUT", `{}`, "1h", 200},
-		{"PUT", `{"idleTimeout":""}`, "", 200},
+		{"PUT", `{"idleTimeout":""}`, "0", 200},
+		{"PUT", `{"idleTimeout":"inherit"}`, "", 200},
 	} {
 		req := httptest.NewRequest(tc.method, "/api/v1/workers", bytes.NewBufferString(tc.body))
 		rec := httptest.NewRecorder()
@@ -651,6 +652,54 @@ func TestUpdateTeamAdmin(t *testing.T) {
 	}
 }
 
+func TestNativeRuntimeModelSwitch(t *testing.T) {
+	scheme := newServerTestScheme(t)
+	worker := &v1beta1.Worker{}
+	mgr := &v1beta1.Manager{}
+	worker.Name, worker.Namespace, mgr.Name, mgr.Namespace = "dev", "default", "default", "default"
+	worker.Spec.Model, worker.Spec.ModelProvider, worker.Spec.SubagentModel = "old", "gw", "old-sub"
+	mgr.Spec.Model, mgr.Spec.ModelProvider = "old", "gw"
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(worker, mgr).Build()
+	h := NewResourceHandler(c, "default", nil, "", nil)
+	for _, tc := range []struct {
+		name   string
+		update http.HandlerFunc
+	}{{"dev", h.UpdateWorker}, {"default", h.UpdateManager}} {
+		for _, step := range []struct {
+			body string
+			code int
+		}{
+			{`{"nativeEffort":"low"}`, 400},
+			{`{"runtime":"antigravity","nativeModel":"gemini-helium","nativeEffort":"low"}`, 200},
+			{`{"nativeModel":"--role"}`, 400},
+			{`{"nativeEffort":"max"}`, 400},
+			{`{"nativeModel":"gemini-4-carbon"}`, 200},
+			{`{"nativeEffort":""}`, 200},
+			{`{"model":"other"}`, 400}, {`{"modelProvider":"gw"}`, 400},
+		} {
+			req := httptest.NewRequest(http.MethodPut, "/", bytes.NewBufferString(step.body))
+			req.SetPathValue("name", tc.name)
+			rec := httptest.NewRecorder()
+			tc.update(rec, req)
+			if rec.Code != step.code {
+				t.Fatalf("%s %s: %d %s", tc.name, step.body, rec.Code, rec.Body.String())
+			}
+		}
+	}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(worker), worker); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(mgr), mgr); err != nil {
+		t.Fatal(err)
+	}
+	if worker.Spec.Model != "" || worker.Spec.ModelProvider != "" || worker.Spec.SubagentModel != "" || mgr.Spec.Model != "" || mgr.Spec.ModelProvider != "" {
+		t.Fatal("stale gateway binding")
+	}
+	if worker.Spec.NativeModel != "gemini-4-carbon" || mgr.Spec.NativeModel != "gemini-4-carbon" || worker.Spec.NativeEffort != "" || mgr.Spec.NativeEffort != "" {
+		t.Fatal("native selection update or explicit reset was lost")
+	}
+}
+
 func TestUpdateTeamHumanMembers(t *testing.T) {
 	initial := []v1beta1.TeamMemberSpec{{Name: "alice", Role: "member"}}
 	for _, tc := range []struct {
@@ -733,6 +782,26 @@ func TestCreateTeamResponseDerivesNamesFromWorkerReferences(t *testing.T) {
 	}
 	if resp.LeaderName != "lead-cr" || !reflect.DeepEqual(resp.WorkerNames, []string{"dev-cr"}) {
 		t.Fatalf("unexpected response membership: %+v", resp)
+	}
+}
+
+func TestManagerIdleTimeoutRoundTrip(t *testing.T) {
+	m := &v1beta1.Manager{}
+	m.Name, m.Namespace = "default", "default"
+	k := fake.NewClientBuilder().WithScheme(newServerTestScheme(t)).WithObjects(m).Build()
+	h := NewResourceHandler(k, "default", nil, "", nil)
+	for _, value := range []string{"45m", "bad", "0", ""} {
+		req := httptest.NewRequest("PUT", "/api/v1/managers/default", bytes.NewBufferString(`{"config":{"workerIdleTimeout":"`+value+`"}}`))
+		req.SetPathValue("name", "default")
+		rec := httptest.NewRecorder()
+		h.UpdateManager(rec, req)
+		if value == "bad" && rec.Code == 400 {
+			continue
+		}
+		var got ManagerResponse
+		if value == "bad" || rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &got) != nil || got.Config.WorkerIdleTimeout != value {
+			t.Fatalf("timeout=%q: %d %s", value, rec.Code, rec.Body)
+		}
 	}
 }
 
@@ -1957,5 +2026,59 @@ func TestCreateTeamRequiresAdmin(t *testing.T) {
 				t.Fatalf("unexpected team lookup: %v", err)
 			}
 		})
+	}
+}
+
+func TestNativeMemberPreferences(t *testing.T) {
+	c := fake.NewClientBuilder().WithScheme(newServerTestScheme(t)).Build()
+	h := NewResourceHandler(c, "default", nil, "", nil)
+	for _, member := range []struct {
+		name           string
+		create, update http.HandlerFunc
+	}{
+		{"manager-a", h.CreateManager, h.UpdateManager}, {"lead", h.CreateWorker, h.UpdateWorker}, {"dev", h.CreateWorker, h.UpdateWorker},
+	} {
+		t.Run(member.name, func(t *testing.T) {
+			for _, step := range []struct {
+				method, body, model, effort string
+				status                      int
+				handler                     http.HandlerFunc
+			}{
+				{"POST", `{"name":"` + member.name + `","runtime":"antigravity","nativeModel":"gemini-helium","nativeEffort":"low"}`, "gemini-helium", "low", 201, member.create},
+				{"PUT", `{"nativeEffort":"medium"}`, "gemini-helium", "medium", 200, member.update},
+				{"PUT", `{"nativeModel":""}`, "", "medium", 200, member.update},
+				{"PUT", `{"nativeEffort":""}`, "", "", 200, member.update},
+				{"PUT", `{"nativeModel":"gemini-helium","nativeEffort":"low"}`, "gemini-helium", "low", 200, member.update},
+				{"PUT", `{"runtime":"codex-chatgpt"}`, "", "", 200, member.update},
+				{"PUT", `{"nativeModel":"gpt-6.3-astra","nativeEffort":"persistent"}`, "gpt-6.3-astra", "persistent", 200, member.update},
+				{"PUT", `{"nativeEffort":"medium"}`, "gpt-6.3-astra", "medium", 200, member.update},
+				{"PUT", `{"nativeModel":""}`, "", "medium", 200, member.update},
+				{"PUT", `{"nativeEffort":""}`, "", "", 200, member.update},
+				{"PUT", `{"runtime":"codex","model":"gateway"}`, "", "", 200, member.update},
+			} {
+				req := httptest.NewRequest(step.method, "/", strings.NewReader(step.body))
+				req.SetPathValue("name", member.name)
+				rec := httptest.NewRecorder()
+				step.handler(rec, req)
+				var got map[string]any
+				if rec.Code != step.status || json.Unmarshal(rec.Body.Bytes(), &got) != nil {
+					t.Fatal(rec.Code, rec.Body)
+				}
+				model, _ := got["nativeModel"].(string)
+				effort, _ := got["nativeEffort"].(string)
+				if model != step.model || effort != step.effort {
+					t.Fatalf("after %s got %q %q", step.body, model, effort)
+				}
+			}
+		})
+	}
+	for _, role := range []string{authpkg.RoleWorker, authpkg.RoleTeamLeader} {
+		req := httptest.NewRequest("GET", "/", nil)
+		req = req.WithContext(context.WithValue(req.Context(), authpkg.CallerKeyForTest(), &authpkg.CallerIdentity{Role: role}))
+		rec := httptest.NewRecorder()
+		(&secureInputs{}).nativeModels(rec, req)
+		if rec.Code != 403 {
+			t.Errorf("catalog status = %d for %v", rec.Code, role)
+		}
 	}
 }

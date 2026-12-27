@@ -338,6 +338,9 @@ func managerRuntimeStale(currentHash string, specChanged bool, missingHashMeansS
 
 // Keep the original encoding for comparison with existing status.specHash values.
 func hashAppliedManagerSpec(spec v1beta1.ManagerSpec) string {
+	// Native selections are read from runtime.yaml on every turn. A Manager
+	// changing its own preference must be able to finish the current reply.
+	spec.NativeModel, spec.NativeEffort = "", ""
 	spec.State = nil // exclude lifecycle state from hash
 	buf, err := json.Marshal(spec)
 	if err != nil {

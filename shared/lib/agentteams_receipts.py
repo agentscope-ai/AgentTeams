@@ -292,7 +292,7 @@ def scan_inputs(receipts, runtime, offsets):
             data = json.loads(path.read_text())
             for item in data.get("receipts", []):
                 receipts.enqueue(item["room_id"], item["event_id"])
-    elif runtime == "codex":
+    elif runtime in {"codex", "codex-chatgpt"}:
         if os.getenv("AGENTTEAMS_CODEX_NATIVE_INPUTS") == "1":
             from task_recovery import enabled
             if enabled():

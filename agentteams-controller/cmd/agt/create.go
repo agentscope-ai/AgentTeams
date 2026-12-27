@@ -34,6 +34,7 @@ func createWorkerCmd() *cobra.Command {
 		model                   string
 		modelProvider           string
 		runtime                 string
+		grantRecipient          string
 		image                   string
 		identity                string
 		soul                    string
@@ -44,6 +45,7 @@ func createWorkerCmd() *cobra.Command {
 		outputFmt               string
 		waitTimeout             time.Duration
 		noWait                  bool
+		idleTimeout             string
 		llmHeartbeatEnabled     bool
 		autonomousChecksEnabled bool
 	)
@@ -65,7 +67,10 @@ func createWorkerCmd() *cobra.Command {
 			if err := validateWorkerName(name); err != nil {
 				return err
 			}
-			if model == "" {
+			if grantRecipient != "" && ((runtime != "codex-chatgpt" && runtime != "antigravity") || !regexp.MustCompile(`^@[^:\s]+:[^\s]+$`).MatchString(grantRecipient) || outputFmt == "json") {
+				return fmt.Errorf("--authorize-for requires a subscription runtime, a verified administrator Matrix ID and text output")
+			}
+			if model == "" && runtime != "" && runtime != "antigravity" && runtime != "codex-chatgpt" {
 				model = defaultWorkerModel()
 			}
 			if soulFile != "" {
@@ -88,11 +93,15 @@ func createWorkerCmd() *cobra.Command {
 				"model": model,
 			}
 			setIfNotEmpty(req, "modelProvider", modelProvider)
+			nativeFlagsToRequest(cmd, req)
 			setIfNotEmpty(req, "runtime", runtime)
 			setIfNotEmpty(req, "image", image)
 			setIfNotEmpty(req, "identity", identity)
 			setIfNotEmpty(req, "soul", soul)
 			setIfNotEmpty(req, "package", packageURI)
+			if cmd.Flags().Changed("idle-timeout") {
+				req["idleTimeout"] = idleTimeout
+			}
 			if cmd.Flags().Changed("llm-heartbeat-enabled") {
 				req["llmHeartbeatEnabled"] = llmHeartbeatEnabled
 			}
@@ -116,6 +125,25 @@ func createWorkerCmd() *cobra.Command {
 				return fmt.Errorf("create worker: %w", err)
 			}
 
+			if grantRecipient != "" {
+				provider := "antigravity-worker"
+				if runtime == "codex-chatgpt" {
+					provider = "chatgpt-worker"
+				}
+				if err := requestCard(cmd, map[string]any{"provider": provider, "name": name, "recipient": grantRecipient}); err != nil {
+					return fmt.Errorf("worker/%s created but card unavailable. Do not repeat creation. Retry agt gateway secure-input %s %s with the verified recipient: %w", name, provider, name, err)
+				}
+				return nil
+			}
+			// Account setup requires the member to exist before it can become Ready.
+			if runtime == "codex-chatgpt" || createResp["runtime"] == "codex-chatgpt" || runtime == "antigravity" || createResp["runtime"] == "antigravity" {
+				if outputFmt == "json" {
+					printJSON(createResp)
+				} else {
+					fmt.Printf("worker/%s create accepted. Authorize in Dashboard → Model Connections.\n", name)
+				}
+				return nil
+			}
 			if noWait {
 				if outputFmt == "json" {
 					printJSON(createResp)
@@ -142,7 +170,8 @@ func createWorkerCmd() *cobra.Command {
 	cmd.Flags().StringVar(&name, "name", "", "Worker name (required)")
 	cmd.Flags().StringVar(&modelProvider, "model-provider", "", "Gateway connection for this model (Manager resolves unique aliases automatically)")
 	cmd.Flags().StringVar(&model, "model", "", "LLM model ID (default: $AGENTTEAMS_DEFAULT_MODEL, else qwen3.8-flash)")
-	cmd.Flags().StringVar(&runtime, "runtime", "", "Agent runtime (qwenpaw|codex|claudecode|hermes|deepseek-harness|openhuman|copaw|openclaw); OpenClaw is legacy and not recommended")
+	cmd.Flags().StringVar(&grantRecipient, "authorize-for", "", "Return a subscription card only for the verified administrator in your current private chat")
+	cmd.Flags().StringVar(&runtime, "runtime", "", "Agent runtime (qwenpaw|codex|antigravity|codex-chatgpt|claudecode|hermes|deepseek-harness|openhuman|copaw|openclaw); OpenClaw is legacy and not recommended")
 	cmd.Flags().StringVar(&image, "image", "", "Container image override")
 	cmd.Flags().StringVar(&identity, "identity", "", "Worker identity description")
 	cmd.Flags().StringVar(&soul, "soul", "", "Worker SOUL.md content (inline)")
@@ -156,7 +185,9 @@ func createWorkerCmd() *cobra.Command {
 	cmd.Flags().DurationVar(&waitTimeout, "wait-timeout", 3*time.Minute, "Maximum time to wait for the Worker to report Ready")
 	cmd.Flags().BoolVar(&noWait, "no-wait", false, "Return immediately after the controller accepts the create request, without polling for Ready")
 	cmd.Flags().BoolVar(&autonomousChecksEnabled, "autonomous-checks-enabled", false, "Enable or disable model-driven autonomous checks")
+	cmd.Flags().StringVar(&idleTimeout, "idle-timeout", "", "Auto-sleep after an idle duration (e.g. 30m, 2h). Use --idle-timeout= to disable")
 	cmd.Flags().BoolVar(&llmHeartbeatEnabled, "llm-heartbeat-enabled", false, "Compatibility alias for autonomous checks")
+	addNativeFlags(cmd)
 	return cmd
 }
 
@@ -403,7 +434,7 @@ func createManagerCmd() *cobra.Command {
 			if name == "" {
 				return fmt.Errorf("--name is required")
 			}
-			if model == "" {
+			if model == "" && runtime != "antigravity" && runtime != "codex-chatgpt" {
 				return fmt.Errorf("--model is required")
 			}
 
@@ -411,6 +442,7 @@ func createManagerCmd() *cobra.Command {
 				"name":  name,
 				"model": model,
 			}
+			nativeFlagsToRequest(cmd, req)
 			setIfNotEmpty(req, "runtime", runtime)
 			setIfNotEmpty(req, "image", image)
 			setIfNotEmpty(req, "soul", soul)
@@ -426,10 +458,11 @@ func createManagerCmd() *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&name, "name", "", "Manager name (required)")
-	cmd.Flags().StringVar(&model, "model", "", "LLM model ID (required)")
-	cmd.Flags().StringVar(&runtime, "runtime", "", "Agent runtime (openclaw|copaw|qwenpaw|hermes|deepseek-harness|openhuman|codex|claudecode)")
+	cmd.Flags().StringVar(&model, "model", "", "LLM model ID (required except for native subscriptions)")
+	cmd.Flags().StringVar(&runtime, "runtime", "", "Agent runtime (openclaw|copaw|qwenpaw|hermes|deepseek-harness|openhuman|codex|antigravity|codex-chatgpt|claudecode)")
 	cmd.Flags().StringVar(&image, "image", "", "Container image override")
 	cmd.Flags().StringVar(&soul, "soul", "", "Manager SOUL.md content")
+	addNativeFlags(cmd)
 	return cmd
 }
 

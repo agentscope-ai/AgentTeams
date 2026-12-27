@@ -41,6 +41,7 @@ type DockerConfig struct {
 	QwenPawWorkerImage         string // default qwenpaw worker image (AGENTTEAMS_QWENPAW_WORKER_IMAGE)
 	DeepSeekHarnessWorkerImage string // default DeepSeek Harness worker image (AGENTTEAMS_DEEPSEEK_HARNESS_WORKER_IMAGE)
 	CodexWorkerImage           string
+	AntigravityImage           string
 	OpenCodeWorkerImage        string
 	ClaudeCodeWorkerImage      string
 	DefaultNetwork             string // default Docker network (default "agentteams-net")
@@ -122,6 +123,16 @@ func (d *DockerBackend) Create(ctx context.Context, req CreateRequest) (*WorkerR
 	// right env var for RuntimeFallback (AGENTTEAMS_DEFAULT_WORKER_RUNTIME for
 	// workers, AGENTTEAMS_MANAGER_RUNTIME for managers).
 	req.Runtime = ResolveRuntime(req.Runtime, req.RuntimeFallback)
+	for _, mount := range req.Volumes {
+		if strings.HasPrefix(mount.HostPath, "agentteams-native-") {
+			return nil, fmt.Errorf("reserved native volume")
+		}
+	}
+	if IsSubscription(req.Runtime) {
+		if err := d.prepareNativeAccount(ctx, &req); err != nil {
+			return nil, err
+		}
+	}
 
 	// Default image fallback
 	image := req.Image
@@ -374,10 +385,18 @@ func (d *DockerBackend) containerAuthOwner(ctx context.Context, container string
 		return 0, 0, fmt.Errorf("inspect container user: HTTP %d", response.StatusCode)
 	}
 	var inspect struct {
-		Config struct{ User string }
+		Config struct {
+			User   string
+			Labels map[string]string
+		}
 	}
 	if err := json.NewDecoder(response.Body).Decode(&inspect); err != nil {
 		return 0, 0, err
+	}
+	// The subscription supervisor runs as root, but the bridge and agt run
+	// as the member. Project both initial and rotated SA tokens for that UID.
+	if inspect.Config.Labels[v1beta1.LabelRuntime] == RuntimeChatGPT {
+		return 10302, 10302, nil
 	}
 	if inspect.Config.User == "" {
 		return 0, 0, nil
@@ -617,6 +636,10 @@ func (d *DockerBackend) execContainer(ctx context.Context, containerName, user s
 // child alive when its parent exits first. The HTTP deadline leaves time for
 // Docker to report completion before callers release installation busy state.
 func (d *DockerBackend) Exec(ctx context.Context, name string, command []string, timeout time.Duration) (string, string, int, error) {
+	return d.execByID(ctx, d.containerPrefix+name, command, timeout, "")
+}
+
+func (d *DockerBackend) execByID(ctx context.Context, containerName string, command []string, timeout time.Duration, input string) (string, string, int, error) {
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
@@ -624,13 +647,13 @@ func (d *DockerBackend) Exec(ctx context.Context, name string, command []string,
 	command = append([]string{"timeout", "--signal=KILL", "--", seconds}, command...)
 	ctx, cancel := context.WithTimeout(ctx, timeout+2*time.Second)
 	defer cancel()
-	containerName := d.containerPrefix + name
 
 	payload, err := json.Marshal(struct {
+		AttachStdin  bool     `json:"AttachStdin,omitempty"`
 		AttachStdout bool     `json:"AttachStdout"`
 		AttachStderr bool     `json:"AttachStderr"`
 		Cmd          []string `json:"Cmd"`
-	}{AttachStdout: true, AttachStderr: true, Cmd: command})
+	}{AttachStdin: input != "", AttachStdout: true, AttachStderr: true, Cmd: command})
 	if err != nil {
 		return "", "", 0, fmt.Errorf("marshal exec payload: %w", err)
 	}
@@ -666,16 +689,33 @@ func (d *DockerBackend) Exec(ctx context.Context, name string, command []string,
 		return "", "", 0, fmt.Errorf("build exec start request: %w", err)
 	}
 	startReq.Header.Set("Content-Type", "application/json")
+	if input != "" {
+		startReq.Header.Set("Connection", "Upgrade")
+		startReq.Header.Set("Upgrade", "tcp")
+	}
 	startResp, err := d.client.Do(startReq)
 	if err != nil {
 		return "", "", 0, fmt.Errorf("docker exec start: %w", err)
+	}
+	if input != "" {
+		stream, ok := startResp.Body.(io.ReadWriteCloser)
+		if !ok || startResp.StatusCode != http.StatusSwitchingProtocols {
+			startResp.Body.Close()
+			return "", "", 0, fmt.Errorf("docker stdin unavailable")
+		}
+		stop := context.AfterFunc(ctx, func() { _ = stream.Close() })
+		defer stop()
+		if _, err := io.WriteString(stream, input+"\n"); err != nil {
+			stream.Close()
+			return "", "", 0, fmt.Errorf("docker stdin failed")
+		}
 	}
 	stdout, stderr, streamErr := readDockerExecStream(startResp.Body)
 	startResp.Body.Close()
 	if streamErr != nil {
 		return "", "", 0, fmt.Errorf("docker exec stream: %w", streamErr)
 	}
-	if startResp.StatusCode != http.StatusOK && startResp.StatusCode != http.StatusCreated {
+	if input == "" && startResp.StatusCode != http.StatusOK && startResp.StatusCode != http.StatusCreated {
 		return stdout, stderr, 0, fmt.Errorf("docker exec start failed (status %d)", startResp.StatusCode)
 	}
 
@@ -1226,7 +1266,7 @@ func (d *DockerBackend) buildCreatePayload(req CreateRequest, consolePort string
 		ExtraHosts:  req.ExtraHosts,
 	}
 	runtime := ResolveRuntime(req.Runtime, req.RuntimeFallback)
-	if runtime == RuntimeCodex {
+	if runtime == RuntimeCodex || runtime == RuntimeChatGPT {
 		// Codex's native bubblewrap sandbox needs unprivileged user namespaces;
 		// Docker's default seccomp blocks them before any command can run.
 		hc.SecurityOpt = []string{"seccomp=unconfined"}

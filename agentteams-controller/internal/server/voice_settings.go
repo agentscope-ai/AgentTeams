@@ -104,7 +104,7 @@ func (h *voiceSettings) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			c := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-			result, status, detail := voiceCompletion(ctx, c, h.url, h.key, b.Model, voiceNavigationPrompt, map[string]any{"text": "打开首页", "page": "home", "hasCurrentTask": false})
+			result, status, detail := voiceCompletion(ctx, c, h.url, h.key, b.Model, voiceInput{Text: "打开首页", Page: "home"})
 			if status != 200 {
 				httputil.WriteError(w, status, detail)
 				return

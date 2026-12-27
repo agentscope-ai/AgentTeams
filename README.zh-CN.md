@@ -23,6 +23,7 @@ AgentTeams 不再实现 Agent 运行时本身，而是编排和管理多个 Agen
 - 🧬 **集成** [AgentLoop](https://www.aliyun.com/product/agentloop?spm=at.readme.0.0.0) ：提供 Agent 全栈观测与审计、Agent 评估与实验、Agent 资产管理与持续优化等能力。
 
 ## 动态
+- **2026-12-25:** [Release Notes](https://github.com/agentscope-ai/AgentTeams/releases/tag/v1.3.1) — AgentTeams v1.3.1 支持检查停滞节点，由 Leader 补充执行要求并重新派发。团队和成员头像支持多端同步，Web 端新增幻灯片和视频审阅。[watchOS 和 Wear OS 预览版](https://github.com/agentteams-group/agentteams-app-client/releases/tag/v0.0.2) 支持在手表上查看提醒和处理审批。
 - **2026-12-18:** [Release Notes](https://github.com/agentscope-ai/AgentTeams/releases/tag/v1.3.0) — AgentTeams v1.3.0 启用全新 Logo，新增辩论小队。多个 Agent 并行工作时，你可以向指定 Agent 补充要求或单独叫停。验收时，可只对需要修改的节点和受影响的下游节点发起返工。iOS、Android 和 macOS 原生 App 同步推出预览版，与 Dashboard v1.4.5 共享会话、任务和文件。
 - **2026-11-30:** [Release Notes](https://github.com/agentscope-ai/AgentTeams/releases/tag/v1.2.9) — AgentTeams v1.2.9 新增一键部署 AI 研发小队。选择 GitHub 仓库后，团队分工完成开发、测试和独立验收。任务状态机自动推进派单、交接与返工。本版还新增原生 Steer、主动提醒与统一审批，降低部分运行时的内存开销，优化 Trace 排查，并搭配 Dashboard v1.4.4。
 - **2026-11-20:** [Release Notes](https://github.com/agentscope-ai/AgentTeams/releases/tag/v1.2.8) — AgentTeams v1.2.8：优化 Team 从任务分配、执行、提交到验收交付的完整流程，降低协作耗时与上下文消耗；完善主任务与子任务协作、任务会话归档及六种 Harness 的 Worker 运行恢复；新增会话停止与补充指令、消息读取状态、原生审批及运行诊断；搭配 Dashboard v1.4.3，改善任务看板和团队管理，并支持通过 Higress 统一访问 `/api` 与 `/dashboard`。

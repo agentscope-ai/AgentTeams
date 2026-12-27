@@ -570,3 +570,12 @@ func TestFreshRuntimeDefaultsKeepManagerAndWorkerIndependent(t *testing.T) {
 		t.Fatalf("explicit saved choices were changed: manager=%q worker=%q", cfg.ManagerRuntime, cfg.DefaultWorkerRuntime)
 	}
 }
+
+func TestNativeManagerOmitsGatewayDefault(t *testing.T) {
+	t.Setenv("AGENTTEAMS_MANAGER_RUNTIME", "antigravity")
+	t.Setenv("AGENTTEAMS_DEFAULT_MODEL", "worker-only")
+	cfg := LoadConfig()
+	if cfg.ManagerModel != "" || cfg.DefaultModel != "worker-only" {
+		t.Fatalf("manager=%q default=%q", cfg.ManagerModel, cfg.DefaultModel)
+	}
+}

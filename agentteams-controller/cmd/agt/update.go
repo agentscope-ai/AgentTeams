@@ -33,6 +33,7 @@ func updateWorkerCmd() *cobra.Command {
 		packageURI              string
 		expose                  string
 		state                   string
+		idleTimeout             string
 		llmHeartbeatEnabled     bool
 		autonomousChecksEnabled bool
 	)
@@ -60,6 +61,9 @@ func updateWorkerCmd() *cobra.Command {
 			}
 
 			req := map[string]interface{}{}
+			if cmd.Flags().Changed("idle-timeout") {
+				req["idleTimeout"] = idleTimeout
+			}
 			if cmd.Flags().Changed("llm-heartbeat-enabled") {
 				req["llmHeartbeatEnabled"] = llmHeartbeatEnabled
 			}
@@ -67,6 +71,7 @@ func updateWorkerCmd() *cobra.Command {
 				req["autonomousChecksEnabled"] = autonomousChecksEnabled
 			}
 			setIfNotEmpty(req, "model", model)
+			nativeFlagsToRequest(cmd, req)
 			setIfNotEmpty(req, "runtime", runtime)
 			setIfNotEmpty(req, "image", image)
 			setIfNotEmpty(req, "identity", identity)
@@ -103,9 +108,10 @@ func updateWorkerCmd() *cobra.Command {
 
 	cmd.Flags().StringVar(&name, "name", "", "Worker name (required)")
 	cmd.Flags().BoolVar(&autonomousChecksEnabled, "autonomous-checks-enabled", false, "Enable or disable model-driven autonomous checks")
+	cmd.Flags().StringVar(&idleTimeout, "idle-timeout", "", "Auto-sleep after an idle duration (e.g. 30m, 2h). Use --idle-timeout= to disable")
 	cmd.Flags().BoolVar(&llmHeartbeatEnabled, "llm-heartbeat-enabled", false, "Compatibility alias for autonomous checks")
 	cmd.Flags().StringVar(&model, "model", "", "LLM model ID")
-	cmd.Flags().StringVar(&runtime, "runtime", "", "Agent runtime (qwenpaw|codex|claudecode|hermes|deepseek-harness|openhuman|copaw|openclaw); OpenClaw is legacy and not recommended")
+	cmd.Flags().StringVar(&runtime, "runtime", "", "Agent runtime (qwenpaw|codex|antigravity|codex-chatgpt|claudecode|hermes|deepseek-harness|openhuman|copaw|openclaw); OpenClaw is legacy and not recommended")
 	cmd.Flags().StringVar(&image, "image", "", "Container image override")
 	cmd.Flags().StringVar(&identity, "identity", "", "Worker identity description")
 	cmd.Flags().StringVar(&soul, "soul", "", "Worker SOUL.md content")
@@ -115,6 +121,7 @@ func updateWorkerCmd() *cobra.Command {
 	cmd.Flags().StringVar(&packageURI, "package", "", "Package URI")
 	cmd.Flags().StringVar(&expose, "expose", "", "Comma-separated ports to expose")
 	cmd.Flags().StringVar(&state, "state", "", "Desired lifecycle state (Running|Sleeping|Stopped)")
+	addNativeFlags(cmd)
 	return cmd
 }
 
@@ -230,6 +237,7 @@ func updateManagerCmd() *cobra.Command {
 			if cmd.Flags().Changed("model-provider") {
 				req["modelProvider"] = modelProvider
 			}
+			nativeFlagsToRequest(cmd, req)
 			setIfNotEmpty(req, "runtime", runtime)
 			setIfNotEmpty(req, "image", image)
 			setIfNotEmpty(req, "soul", soul)
@@ -251,8 +259,9 @@ func updateManagerCmd() *cobra.Command {
 	cmd.Flags().StringVar(&name, "name", "", "Manager name (required)")
 	cmd.Flags().StringVar(&model, "model", "", "LLM model ID")
 	cmd.Flags().StringVar(&modelProvider, "model-provider", "", "LLM provider name (empty clears the binding)")
-	cmd.Flags().StringVar(&runtime, "runtime", "", "Agent runtime (openclaw|copaw|qwenpaw|hermes|deepseek-harness|openhuman|codex|claudecode)")
+	cmd.Flags().StringVar(&runtime, "runtime", "", "Agent runtime (openclaw|copaw|qwenpaw|hermes|deepseek-harness|openhuman|codex|antigravity|codex-chatgpt|claudecode)")
 	cmd.Flags().StringVar(&image, "image", "", "Container image override")
 	cmd.Flags().StringVar(&soul, "soul", "", "Manager SOUL.md content")
+	addNativeFlags(cmd)
 	return cmd
 }

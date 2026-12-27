@@ -20,6 +20,10 @@ import (
 )
 
 func coordinationFixture(t *testing.T) (*CoordinationHandler, *ossfake.Memory) {
+	return coordinationFixtureWithStatus(t, false)
+}
+
+func coordinationFixtureWithStatus(t *testing.T, statusSubresource bool) (*CoordinationHandler, *ossfake.Memory) {
 	t.Helper()
 	leader := workerCR("lead-cr", "lead-runtime")
 	leader.Spec.Runtime = "qwenpaw"
@@ -29,7 +33,11 @@ func coordinationFixture(t *testing.T) (*CoordinationHandler, *ossfake.Memory) {
 	worker.Status.MatrixUserID = "@worker:test"
 	tm := teamWithWorkers("alpha", v1beta1.TeamWorkerRef{Name: "lead-cr", Role: "team_leader"}, v1beta1.TeamWorkerRef{Name: "worker-cr", Role: "worker"})
 	manager := &v1beta1.Manager{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "default"}, Spec: v1beta1.ManagerSpec{Runtime: "qwenpaw"}, Status: v1beta1.ManagerStatus{MatrixUserID: "@manager:test"}}
-	k := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithObjects(tm, leader, worker, manager).Build()
+	builder := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithObjects(tm, leader, worker, manager)
+	if statusSubresource {
+		builder.WithStatusSubresource(worker)
+	}
+	k := builder.Build()
 	store := ossfake.NewMemory()
 	putProject(store, "teams/alpha/shared/projects/p1/meta.json", map[string]any{"project_id": "p1", "team_id": "alpha", "status": "active", "room_id": "!task:test", "reply_route": map[string]any{"target_user": "@manager:test"}, "requester_reply_route": map[string]any{"target_user": "@human:test", "target_session": "!source:test"}})
 	putProject(store, "teams/alpha/shared/tasks/t1/meta.json", map[string]any{"task_id": "t1", "project_id": "p1", "status": "assigned", "assigned_to": "@worker:test", "notifyTxn": "delegate-1", "submission_id": "submission-1"})
@@ -179,6 +187,30 @@ func TestMatrixFinalCannotInventMissingReport(t *testing.T) {
 	h.advance(context.Background(), &d, func() error { return nil })
 	if d.Status != "failed" || d.Error != "no saved final user report" {
 		t.Fatalf("missing report not visible: %+v", d)
+	}
+}
+
+func TestAssignmentWakesSleepingRecipientBeforeDelivery(t *testing.T) {
+	h, _ := coordinationFixtureWithStatus(t, true)
+	ctx := t.Context()
+	w, err := h.worker(ctx, "worker-cr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sleeping := "Sleeping"
+	w.Spec.State = &sleeping
+	if err := h.deps.Client.Update(ctx, w); err != nil {
+		t.Fatal(err)
+	}
+	e, err := h.resolve(ctx, coordinationEvent{Kind: "task_assigned", ProjectID: "p1", TaskID: "t1", DeliveryID: "delegate-1"}, &authpkg.CallerIdentity{Role: authpkg.RoleTeamLeader, Username: "lead-cr", Team: "alpha"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := coordinationDelivery{Event: e, Transport: "matrix", Status: "queued"}
+	h.advance(ctx, &d, func() error { return nil })
+	got, err := h.worker(ctx, "worker-cr")
+	if err != nil || got.Spec.DesiredState() != "Running" || got.Status.LastWakeAt == "" || d.NativeID != "" || d.Status != "queued" || d.Error != "" {
+		t.Fatalf("recipient=%v delivery=%+v err=%v", got, d, err)
 	}
 }
 

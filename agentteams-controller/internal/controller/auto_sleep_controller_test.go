@@ -12,6 +12,34 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
+func TestAutoSleepPolicyPrecedence(t *testing.T) {
+	for _, tc := range []struct {
+		manager, worker, want string
+	}{
+		{"", "", "Sleeping"},
+		{"1h", "", "Running"},
+		{"0", "", "Running"},
+		{"1h", "15m", "Sleeping"},
+		{"15m", "0", "Running"},
+	} {
+		m := &v1beta1.Manager{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "default"}}
+		m.Spec.Config.WorkerIdleTimeout = tc.manager
+		w := &v1beta1.Worker{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "default"}}
+		w.Spec.IdleTimeout = tc.worker
+		w.Status.AgentStatus, w.Status.RunningTaskCount = "idle", new(int)
+		w.Status.LastActiveAt = "2026-05-12T10:00:00Z"
+		c := AutoSleepController{
+			Client:    fake.NewClientBuilder().WithScheme(newControllerTestScheme(t)).WithObjects(w, m).Build(),
+			Namespace: "default",
+			Now:       func() time.Time { return mustParseTime(t, "2026-05-12T10:31:00Z") },
+		}
+		c.reconcile(t.Context())
+		if err := c.Get(t.Context(), client.ObjectKeyFromObject(w), w); err != nil || w.Spec.DesiredState() != tc.want {
+			t.Fatalf("policy %+v got %s, err=%v", tc, w.Spec.DesiredState(), err)
+		}
+	}
+}
+
 func TestAutoSleepControllerSleepsIdleStandaloneWorker(t *testing.T) {
 	scheme := newControllerTestScheme(t)
 	worker := &v1beta1.Worker{

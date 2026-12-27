@@ -26,7 +26,7 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Verify Node 24.22.1 pins
+      - name: Verify Node 24.24.0 / 26.15.1 pins
         run: bash hack/check-node-pins.sh
       - name: Execute Node guards (major + floor)
         run: bash hack/tests/test-node-version-guard.sh

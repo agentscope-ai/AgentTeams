@@ -289,6 +289,92 @@ func TestDBSourceGraphTeamInvariant(t *testing.T) {
 	}
 }
 
+func TestDBSourceGraphExcludesTreeOnlyNodesButKeepsVirtualRoots(t *testing.T) {
+	db, mock := newMockDB(t)
+	src := NewDBSource(db, nil, testLog())
+	ctx := context.Background()
+	updatedAt := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
+	scopeExists(mock, "agent", "w1", 4)
+	nodes := sqlmock.NewRows(nodeCols)
+	nodes.AddRow("memory/n1.md", "memory", "memory/n1.md", "N1", int64(0),
+		`{"node_scope":"agent:w1","group":"memory","origin_agent":"w1","graph_source":"reme-graph-snapshot"}`, updatedAt)
+	nodes.AddRow("memory/tree-only.md", "memory", "memory/tree-only.md", "Tree Only", int64(0),
+		`{"node_scope":"agent:w1","group":"memory","origin_agent":"w1","graph_source":"reme-graph-snapshot","graph_exclude":true}`, updatedAt)
+	nodes.AddRow("virtual:wiki", "digest", "digest/wiki", "wiki", int64(0),
+		`{"node_scope":"agent:w1","group":"digest","origin_agent":"w1","graph_source":"reme-graph-snapshot","virtual":true,"not_indexed":true}`, updatedAt)
+	nodes.AddRow("digest/wiki/a.md", "digest", "digest/wiki/a.md", "A", int64(0),
+		`{"node_scope":"agent:w1","group":"digest","origin_agent":"w1","graph_source":"reme-graph-snapshot"}`, updatedAt)
+	mock.ExpectQuery(selNodesDB).WithArgs("agent", "w1").WillReturnRows(nodes)
+	edges := sqlmock.NewRows([]string{"src_id", "dst_id", "kind"})
+	edges.AddRow("virtual:wiki", "memory/n1.md", "contains")
+	edges.AddRow("memory/tree-only.md", "memory/n1.md", "wikilink")
+	edges.AddRow("memory/n1.md", "digest/wiki/a.md", "wikilink")
+	mock.ExpectQuery(selEdges).WithArgs("agent", "w1").WillReturnRows(edges)
+
+	gd, err := src.Graph(ctx, "agent:w1", 2, nil)
+	if err != nil {
+		t.Fatalf("Graph: %v", err)
+	}
+	ids := map[string]bool{}
+	for _, node := range gd.Nodes {
+		ids[node.ID] = true
+	}
+	if len(gd.Nodes) != 3 || !ids["virtual:wiki"] || !ids["memory/n1.md"] || !ids["digest/wiki/a.md"] {
+		t.Fatalf("graph nodes = %v, want virtual + 2 snapshot files", ids)
+	}
+	if ids["memory/tree-only.md"] {
+		t.Fatal("tree-only node leaked into graph")
+	}
+	if len(gd.Edges) != 2 {
+		t.Fatalf("graph edges = %v, want 2 (tree-only edge dropped)", gd.Edges)
+	}
+	for _, edge := range gd.Edges {
+		if edge.Source == "memory/tree-only.md" || edge.Target == "memory/tree-only.md" {
+			t.Fatalf("tree-only edge leaked: %v", edge)
+		}
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("expectations: %v", err)
+	}
+}
+
+func TestDBSourceTreeAndSearchOmitVirtualCategoryNodes(t *testing.T) {
+	db, mock := newMockDB(t)
+	src := NewDBSource(db, nil, testLog())
+	ctx := context.Background()
+	updatedAt := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
+	rowsFor := func() *sqlmock.Rows {
+		rows := sqlmock.NewRows(nodeCols)
+		rows.AddRow("virtual:wiki", "digest", "digest/wiki", "wiki", int64(0),
+			`{"node_scope":"agent:w1","group":"digest","origin_agent":"w1","graph_source":"reme-graph-snapshot","virtual":true,"not_indexed":true}`, updatedAt)
+		rows.AddRow("digest/wiki/a.md", "digest", "digest/wiki/a.md", "A", int64(0),
+			`{"node_scope":"agent:w1","group":"digest","origin_agent":"w1","graph_source":"reme-graph-snapshot"}`, updatedAt)
+		return rows
+	}
+	scopeExists(mock, "agent", "w1", 2)
+	mock.ExpectQuery(selNodesDB).WithArgs("agent", "w1").WillReturnRows(rowsFor())
+	page, err := src.Tree(ctx, "agent:w1", "", "")
+	if err != nil {
+		t.Fatalf("Tree: %v", err)
+	}
+	if len(page.Nodes) != 1 || page.Nodes[0].ID != "digest/wiki/a.md" {
+		t.Fatalf("tree nodes = %+v, want only the file node", page.Nodes)
+	}
+
+	scopeExists(mock, "agent", "w1", 2)
+	mock.ExpectQuery(selNodesDB).WithArgs("agent", "w1").WillReturnRows(rowsFor())
+	res, err := src.Search(ctx, "agent:w1", "wiki", "keyword")
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if len(res.Hits) != 1 || res.Hits[0].Node.ID != "digest/wiki/a.md" {
+		t.Fatalf("search hits = %+v, want only the file node", res.Hits)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("expectations: %v", err)
+	}
+}
+
 func TestDBSourceContentAgent(t *testing.T) {
 	db, mock := newMockDB(t)
 	updatedAt := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)

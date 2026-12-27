@@ -67,9 +67,10 @@ func (h *WorkerMatrixHandler) RuntimeHandoff(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	var input struct {
-		service.HandoffSelection
-		RequestID string `json:"request_id"`
-		Target    string `json:"target_runtime"`
+		NativeModel  string `json:"nativeModel,omitempty"`
+		NativeEffort string `json:"nativeEffort,omitempty"`
+		RequestID    string `json:"request_id"`
+		Target       string `json:"target_runtime"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 	dec.DisallowUnknownFields()
@@ -142,8 +143,14 @@ func (h *WorkerMatrixHandler) RuntimeHandoff(w http.ResponseWriter, r *http.Requ
 		h.writeError(w, err)
 		return
 	}
+	// Freeze the install default before stopping the source. Retries must use
+	// the original choice even after a Controller restart or a spec change.
+	selection := service.HandoffSelection{NativeModel: input.NativeModel, NativeEffort: input.NativeEffort}
+	if op := current.Handoff; op != nil && op.ID == input.RequestID {
+		selection.GatewayModel = op.GatewayModel
+	}
 	if op := current.Handoff; op != nil && (op.Phase != "completed" || op.ID == input.RequestID) {
-		if op.ID != input.RequestID || op.TargetRuntime != input.Target || op.HandoffSelection != input.HandoffSelection {
+		if op.ID != input.RequestID || op.TargetRuntime != input.Target || op.HandoffSelection != selection {
 			if op.ID == input.RequestID || h.handoffTargetFailure(r.Context(), worker.Name, op) == "" {
 				writeError(w, 409, "another handoff is already in progress")
 				return
@@ -189,16 +196,23 @@ func (h *WorkerMatrixHandler) RuntimeHandoff(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	start := matrix.ActiveStart
-	if !absent && (start.InstanceID != wb.Name()+"/"+actual.InstanceID || start.Runtime != runtime || start.ProcessID == "") {
+	if !absent && (start.InstanceID != wb.Name()+"/"+actual.InstanceID || start.Runtime != service.WorkerHarnessRuntime(runtime) || start.ProcessID == "") {
 		if actual.Status != backend.StatusStopped && actual.Status != backend.StatusFailed {
 			writeError(w, 409, "the running Worker must register its current source start")
 			return
 		}
-		start = service.WorkerStart{InstanceID: wb.Name() + "/" + actual.InstanceID, Runtime: runtime}
+		start = service.WorkerStart{InstanceID: wb.Name() + "/" + actual.InstanceID, Runtime: service.WorkerHarnessRuntime(runtime)}
 	}
 	if op := current.Handoff; op != nil && op.Phase != "completed" && (absent || actual.HandoffLabel != op.TargetLabel() || actual.Runtime != op.TargetRuntime || (actual.Status != backend.StatusStopped && actual.Status != backend.StatusFailed)) {
 		writeError(w, 409, "handoff target changed before replacement")
 		return
+	}
+	if backend.IsSubscription(worker.Spec.Runtime) && !backend.IsSubscription(input.Target) {
+		selection.GatewayModel = strings.TrimSpace(h.deps.DefaultModel)
+		if selection.GatewayModel == "" {
+			writeError(w, 409, "configure a default gateway model before leaving subscription mode")
+			return
+		}
 	}
 	if err := h.deps.HandoffMatrix.Validate(r.Context(), &worker, input.Target); err != nil {
 		h.writeError(w, err)
@@ -224,7 +238,7 @@ func (h *WorkerMatrixHandler) RuntimeHandoff(w http.ResponseWriter, r *http.Requ
 		if runtime != input.Target {
 			worker.Spec.Image = ""
 		}
-		input.HandoffSelection.Apply(&worker, input.Target)
+		selection.Apply(&worker, input.Target)
 		running := "Running"
 		worker.Spec.State = &running
 		if err := h.deps.Client.Patch(r.Context(), &worker, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
@@ -237,7 +251,7 @@ func (h *WorkerMatrixHandler) RuntimeHandoff(w http.ResponseWriter, r *http.Requ
 	if !enroll() {
 		return
 	}
-	respondToOperation(store.PreflightWithSelection(r.Context(), name, input.RequestID, input.Target, image, start, expected, input.HandoffSelection))
+	respondToOperation(store.PreflightWithSelection(r.Context(), name, input.RequestID, input.Target, image, start, expected, selection))
 }
 
 func (h *WorkerMatrixHandler) handoffTargetFailure(ctx context.Context, name string, op *service.WorkerHandoff) string {

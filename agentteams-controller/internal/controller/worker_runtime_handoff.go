@@ -67,10 +67,10 @@ func (r *WorkerReconciler) beginDesiredRuntimeHandoff(ctx context.Context, w *v1
 		return false, err
 	}
 	start := consumption.ActiveStart
-	if start.InstanceID == "" || (actual.Runtime == "" && start.Runtime == target) {
+	if start.InstanceID == "" || (actual.Runtime == "" && start.Runtime == service.WorkerHarnessRuntime(target)) {
 		return false, nil
 	}
-	if actual.InstanceID == "" || start.InstanceID != wb.Name()+"/"+actual.InstanceID || start.Runtime != actual.Runtime {
+	if actual.InstanceID == "" || start.InstanceID != wb.Name()+"/"+actual.InstanceID || start.Runtime != service.WorkerHarnessRuntime(actual.Runtime) {
 		return false, errors.New("waiting for registration of the current Worker start before switching Harness")
 	}
 	image, err := service.HandoffTargetImage(w, wb, actual.Runtime, target)
@@ -241,7 +241,7 @@ func (r *WorkerReconciler) reconcileHandoffTarget(ctx context.Context, w *v1beta
 		return reconcile.Result{}, err
 	}
 	start := consumption.ActiveStart
-	if start.Runtime != op.TargetRuntime || start.InstanceID != wb.Name()+"/"+status.InstanceID || start.ProcessID == "" {
+	if start.Runtime != service.WorkerHarnessRuntime(op.TargetRuntime) || start.InstanceID != wb.Name()+"/"+status.InstanceID || start.ProcessID == "" {
 		return wait, nil
 	}
 	// Persist the hash of the actual Create before opening target admission.

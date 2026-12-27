@@ -40,6 +40,7 @@ type WorkerRuntimeStatus struct {
 // HandoffSelection belongs to the target instance. Keep overrides off the
 // source Worker until the existing conditional handoff commits its new spec.
 type HandoffSelection struct {
+	GatewayModel string `json:"gatewayModel,omitempty"`
 	NativeModel  string `json:"nativeModel,omitempty"`
 	NativeEffort string `json:"nativeEffort,omitempty"`
 }
@@ -93,7 +94,7 @@ func (s WorkerRuntimeStore) Load(ctx context.Context, name string) (*WorkerRunti
 		case "preflight", "draining", "source_lost", "checkpointed", "stopping", "stopped", "creating":
 			valid = valid && op.Source == *state.ActiveStart && op.Target == nil
 		case "recovering", "completed":
-			valid = valid && op.Target != nil && validRuntimeStart(*op.Target) && (op.Phase == "completed" || *op.Target == *state.ActiveStart) && op.Target.Runtime == op.TargetRuntime && op.Target.InstanceID != op.Source.InstanceID
+			valid = valid && op.Target != nil && validRuntimeStart(*op.Target) && (op.Phase == "completed" || *op.Target == *state.ActiveStart) && op.Target.Runtime == WorkerHarnessRuntime(op.TargetRuntime) && op.Target.InstanceID != op.Source.InstanceID
 		default:
 			valid = false
 		}
@@ -241,7 +242,7 @@ func (s WorkerRuntimeStore) PreflightWithSelection(ctx context.Context, name, id
 		if h.ID == id && h.Source == source && h.TargetRuntime == target && h.HandoffSelection == selection {
 			return state, etag, nil
 		}
-		replacingTarget := (h.Phase == "creating" || h.Phase == "recovering") && source.InstanceID != h.Source.InstanceID && source.Runtime == h.TargetRuntime
+		replacingTarget := (h.Phase == "creating" || h.Phase == "recovering") && source.InstanceID != h.Source.InstanceID && source.Runtime == WorkerHarnessRuntime(h.TargetRuntime)
 		if (!replacingTarget && h.Phase != "completed") || h.ID == id {
 			return nil, "", fmt.Errorf("%w: another handoff is already in progress", ErrWorkerStateConflict)
 		}
@@ -293,7 +294,7 @@ func (s WorkerRuntimeStore) AdvanceLifecycle(ctx context.Context, name, id, from
 	case from == "stopping" && to == "stopped":
 		op.SourceStopObservedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	case from == "stopped" && to == "creating":
-	case (from == "creating" || from == "recovering") && to == "recovering" && target != nil && validRuntimeStart(*target) && target.Runtime == op.TargetRuntime && target.InstanceID != op.Source.InstanceID:
+	case (from == "creating" || from == "recovering") && to == "recovering" && target != nil && validRuntimeStart(*target) && target.Runtime == WorkerHarnessRuntime(op.TargetRuntime) && target.InstanceID != op.Source.InstanceID:
 		op.TargetRegisteredAt = time.Now().UTC().Format(time.RFC3339Nano)
 		op.Target = target
 		state.ActiveStart = target
@@ -367,5 +368,7 @@ func (selection HandoffSelection) Apply(w *v1beta1.Worker, target string) {
 	SetWorkerRuntime(w, target)
 	if backend.IsSubscription(target) {
 		w.Spec.NativeModel, w.Spec.NativeEffort = selection.NativeModel, selection.NativeEffort
+	} else if selection.GatewayModel != "" {
+		w.Spec.Model, w.Spec.ModelProvider = selection.GatewayModel, ""
 	}
 }

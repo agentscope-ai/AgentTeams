@@ -121,8 +121,16 @@ func TestWorkerConfigurationSurvivesHarnessChanges(t *testing.T) {
 					t.Fatal("changing Harness changed the Worker's identity, settings, credential bindings or storage scope")
 				}
 				keys, err := store.ListObjects(ctx, "agents/")
-				if err != nil || len(keys) != 1 {
-					t.Fatalf("configuration must remain in one Worker scope: keys=%v error=%v", keys, err)
+				if err != nil || len(keys) == 0 {
+					t.Fatalf("no Worker configuration published: keys=%v error=%v", keys, err)
+				}
+				// FileSync runtimes (DSH/Pi) also receive controller-owned
+				// governance files under the same member prefix (T-54 C3).
+				// Everything, including those seeds, must stay in one scope.
+				for _, key := range keys {
+					if !strings.HasPrefix(key, "worker-a/") {
+						t.Fatalf("configuration leaked outside the Worker scope: keys=%v", keys)
+					}
 				}
 			})
 		}

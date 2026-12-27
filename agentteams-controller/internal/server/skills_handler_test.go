@@ -44,6 +44,8 @@ func writeSkill(t *testing.T, dir, name, description string) {
 //
 //	base/worker-agent/skills/{file-sync,find-skills}
 //	base/copaw-worker-agent/skills/{file-sync,task-progress}
+//	base/deepseek-harness-worker-agent/skills/{file-sync,find-skills}
+//	base/pi-worker-agent/skills/{file-sync,find-skills}
 //	base/team-leader-agent/skills/{leader-briefing}
 //	(no hermes dir; a stray non-dir file in worker-agent/skills)
 //
@@ -63,6 +65,10 @@ func newSkillsRig(t *testing.T, scanner skillscan.SkillScanner) (*SkillsHandler,
 	}
 	writeSkill(t, filepath.Join(base, "copaw-worker-agent", "skills"), "file-sync", "Sync files with centralized storage (copaw).")
 	writeSkill(t, filepath.Join(base, "copaw-worker-agent", "skills"), "task-progress", "Report task progress.")
+	writeSkill(t, filepath.Join(base, "deepseek-harness-worker-agent", "skills"), "file-sync", "Sync files with centralized storage (deepseek-harness).")
+	writeSkill(t, filepath.Join(base, "deepseek-harness-worker-agent", "skills"), "find-skills", "Discover skills from the open ecosystem (deepseek-harness).")
+	writeSkill(t, filepath.Join(base, "pi-worker-agent", "skills"), "file-sync", "Sync files with centralized storage (pi).")
+	writeSkill(t, filepath.Join(base, "pi-worker-agent", "skills"), "find-skills", "Discover skills from the open ecosystem (pi).")
 	writeSkill(t, filepath.Join(base, "team-leader-agent", "skills"), "leader-briefing", "Brief team members.")
 
 	store := ossfake.NewMemory()
@@ -681,13 +687,14 @@ func TestSkillsCatalogGolden(t *testing.T) {
 	}
 
 	// builtin provided by two templates → union of both templates' runtimes
-	// (default worker template serves every runtime except copaw/hermes;
-	// copaw template serves copaw; hermes dir absent so hermes is missing)
+	// (default worker template serves every runtime except copaw/hermes/DSH/Pi;
+	// copaw template serves copaw; hermes dir absent so hermes is missing; the
+	// DSH and Pi templates serve the FileSync runtimes)
 	fs := skillByName(t, skills, "file-sync")
 	if fs.Source != "builtin" {
 		t.Errorf("file-sync source = %q, want builtin", fs.Source)
 	}
-	wantAgents := []string{"copaw-worker-agent", "worker-agent"}
+	wantAgents := []string{"copaw-worker-agent", "deepseek-harness-worker-agent", "pi-worker-agent", "worker-agent"}
 	if !reflect.DeepEqual(fs.Agents, wantAgents) {
 		t.Errorf("file-sync agents = %v, want %v", fs.Agents, wantAgents)
 	}

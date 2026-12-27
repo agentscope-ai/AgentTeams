@@ -137,3 +137,37 @@ func TestParseScope(t *testing.T) {
 		t.Fatalf("MakeScope = %q", got)
 	}
 }
+
+func TestPolicyExternalAssistantOwnerAnchors(t *testing.T) {
+	ext := &identity.Identity{
+		Role: identity.RoleExternalAgent, Username: "e2e-secretary-qp002",
+		OwnerHuman: "h1", Teams: []string{"alpha"},
+	}
+	cases := []struct {
+		name  string
+		scope ScopeInfo
+		want  bool
+	}{
+		{"owner human scope read", info(ScopeHuman, "h1"), true},
+		{"other human scope denied", info(ScopeHuman, "h2"), false},
+		{"owner team scope read", info(ScopeTeam, "alpha"), true},
+		{"other team scope denied", info(ScopeTeam, "beta"), false},
+		{"owner project scope read", ScopeInfo{ID: "project:p1", Kind: ScopeProject, Owner: "p1", Teams: []string{"alpha"}}, true},
+		{"other project scope denied", ScopeInfo{ID: "project:p2", Kind: ScopeProject, Owner: "p2", Teams: []string{"beta"}}, false},
+		{"agent scope denied", ScopeInfo{ID: "agent:w1", Kind: ScopeAgent, Owner: "w1", Team: "alpha"}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := (Policy{}).CanRead(ext, tc.scope); got != tc.want {
+				t.Fatalf("CanRead(%s) = %v, want %v", tc.name, got, tc.want)
+			}
+		})
+	}
+	if (Policy{}).CanReindex(ext) {
+		t.Fatal("external assistant must not reindex")
+	}
+	worker := &identity.Identity{Role: identity.RoleExternalAgent, Username: "e2e-worker-1217", Teams: []string{"alpha"}}
+	if (Policy{}).CanRead(worker, info(ScopeTeam, "alpha")) {
+		t.Fatal("external worker without owner must not read owner anchors")
+	}
+}

@@ -403,11 +403,18 @@ func run(args []string) int {
 				id.Role = identity.RoleTeamLeader
 			case "worker":
 				id.Role = identity.RoleWorker
+			case "external":
+				// External assistants follow the owner's anchors read-only;
+				// external workers carry no owner and stay outside owner scopes.
+				id.Role = identity.RoleExternalAgent
+				id.OwnerHuman = c.OwnerHumanID
 			}
 			if id.Username == "" {
 				id.Username = "internal"
 			}
-			if id.Team != "" {
+			if len(c.Teams) > 0 {
+				id.Teams = append([]string(nil), c.Teams...)
+			} else if id.Team != "" {
 				id.Teams = []string{id.Team}
 			}
 			r = r.WithContext(identity.WithIdentity(r.Context(), id))

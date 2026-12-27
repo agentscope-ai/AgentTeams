@@ -782,6 +782,7 @@ func (a *App) initServiceLayer(_ context.Context) error {
 		Matrix:            a.matrix,
 		Gateway:           a.gateway,
 		OSSAdmin:          a.ossAdmin,
+		ProjectReader:     a.oss,
 		WorkerReader:      workerReader,
 		Creds:             credStore,
 		K8sClient:         a.k8sClient,

@@ -100,7 +100,10 @@ type ProvisionerConfig struct {
 	MatrixConfig matrix.Config
 	Gateway      gateway.Client
 	OSSAdmin     oss.StorageAdminClient // nil in incluster/cloud mode
-	WorkerReader client.Reader
+	// ProjectReader enumerates project uids for PolicyRequest.ProjectUIDs
+	// (T-55). Optional: nil leaves ProjectUIDs empty (fail-closed).
+	ProjectReader ProjectStorageReader
+	WorkerReader  client.Reader
 	Creds        CredentialStore
 	K8sClient    kubernetes.Interface
 	KubeMode     string
@@ -165,6 +168,7 @@ type Provisioner struct {
 	matrixConfig   matrix.Config
 	gateway        gateway.Client
 	ossAdmin       oss.StorageAdminClient
+	projectReader  ProjectStorageReader
 	workerReader   client.Reader
 	creds          CredentialStore
 	k8sClient      kubernetes.Interface
@@ -201,6 +205,7 @@ func NewProvisioner(cfg ProvisionerConfig) *Provisioner {
 		matrixConfig:      cfg.MatrixConfig,
 		gateway:           cfg.Gateway,
 		ossAdmin:          cfg.OSSAdmin,
+		projectReader:     cfg.ProjectReader,
 		workerReader:      cfg.WorkerReader,
 		creds:             cfg.Creds,
 		k8sClient:         cfg.K8sClient,
@@ -758,6 +763,17 @@ func (p *Provisioner) ensureWorkerStoragePolicy(ctx context.Context, credentialN
 				}
 			}
 		}
+	}
+	if p.projectReader != nil {
+		// T-55: enumerate this worker's project uids (Team membership /
+		// task assignment) so EnsurePolicy grants projects/<uid>/ writes
+		// for exactly those projects. A scan fault aborts the refresh
+		// rather than issuing a policy with the grant silently dropped.
+		uids, err := p.projectUIDsForWorker(ctx, workerName, teamName)
+		if err != nil {
+			return fmt.Errorf("enumerate project uids for %s: %w", workerName, err)
+		}
+		req.ProjectUIDs = uids
 	}
 	if p.workerReader != nil {
 		var worker v1beta1.Worker

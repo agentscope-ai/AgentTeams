@@ -489,7 +489,11 @@ func projectReadResolutionCaller(caller *authpkg.CallerIdentity) *authpkg.Caller
 // --- internal model (mirrors meta.json, tolerant to extra fields) ---
 
 type projectMeta struct {
-	ProjectID    string `json:"project_id"`
+	ProjectID string `json:"project_id"`
+	// ProjectUID is the canonical projects/<uid>/ identity (T-55). New
+	// projects set it equal to ProjectID; legacy metas omit it and
+	// discovery falls back to ProjectID.
+	ProjectUID string `json:"project_uid,omitempty"`
 	Title        string `json:"title"`
 	Status       string `json:"status"`
 	PlanType     string `json:"plan_type"`
@@ -958,6 +962,11 @@ func projectPrefixesForTeams(teams []v1beta1.Team) ([]string, map[string]string)
 		}
 	}
 	prefixes = append(prefixes, "shared/projects/")
+	// T-55: new projects live under the flat projects/<uid>/ prefix.
+	// Consumers that scan prefixes must treat it as team-agnostic and
+	// filter by meta.team_id (resolveProjectMeta / scanProjectSummaries),
+	// never by the prefix alone.
+	prefixes = append(prefixes, "projects/")
 	return prefixes, crToEffective
 }
 
@@ -1005,10 +1014,13 @@ func (h *ProjectHandler) resolveProjectMeta(ctx context.Context, projectID strin
 	seenTeam := map[string]bool{}
 	accessible := callerAccessiblePrefixes(caller, crToEffective)
 	for _, prefix := range prefixes {
-		if teamFilter != "" && teamFromPrefix(prefix) != teamFilter {
+		isNew := prefix == "projects/"
+		// T-55: projects/ is team-agnostic; teamFilter and scoped-caller
+		// access are decided from meta.team_id below, not the prefix.
+		if !isNew && teamFilter != "" && teamFromPrefix(prefix) != teamFilter {
 			continue
 		}
-		if accessible != nil && !accessible[prefix] {
+		if !isNew && accessible != nil && !accessible[prefix] {
 			continue
 		}
 		children, err := h.oss.ListObjects(ctx, prefix)
@@ -1037,6 +1049,15 @@ func (h *ProjectHandler) resolveProjectMeta(ctx context.Context, projectID strin
 			team := teamFromPrefix(prefix)
 			if meta.TeamID == "" {
 				meta.TeamID = team
+			}
+			if isNew {
+				if teamFilter != "" && !metaTeamMatchesFilter(meta.TeamID, teamFilter, crToEffective) {
+					continue
+				}
+				if accessible != nil && !metaTeamAccessible(meta.TeamID, accessible, crToEffective) {
+					continue
+				}
+				team = meta.TeamID
 			}
 			// The same team may be reachable under both its CR name and its
 			// effective name (teamProjectPrefixes emits both); dedupe by the
@@ -1082,6 +1103,36 @@ func (h *ProjectHandler) resolveSingleProjectMatch(w http.ResponseWriter, matche
 		httputil.WriteError(w, http.StatusConflict, "project id is ambiguous across teams; retry with ?team=")
 		return nil, false
 	}
+}
+
+// metaTeamMatchesFilter reports whether a meta.team_id matches a ?team=
+// filter, accepting the CR name or its effective storage name on either side.
+func metaTeamMatchesFilter(teamID, teamFilter string, crToEffective map[string]string) bool {
+	if teamID == teamFilter {
+		return true
+	}
+	if eff, ok := crToEffective[teamID]; ok && eff == teamFilter {
+		return true
+	}
+	if eff, ok := crToEffective[teamFilter]; ok && eff == teamID {
+		return true
+	}
+	return false
+}
+
+// metaTeamAccessible reports whether a meta.team_id falls in a scoped
+// caller's accessible-prefix set (keys are effective storage names).
+func metaTeamAccessible(teamID string, accessible map[string]bool, crToEffective map[string]string) bool {
+	if accessible == nil {
+		return true
+	}
+	if accessible["teams/"+teamID+"/shared/projects/"] {
+		return true
+	}
+	if eff, ok := crToEffective[teamID]; ok && eff != "" && accessible["teams/"+eff+"/shared/projects/"] {
+		return true
+	}
+	return false
 }
 
 // teamFromPrefix extracts the team name from a project prefix, or "" for the
@@ -1211,7 +1262,7 @@ type projectScanResult struct {
 // ListTasks and the knowledge-hierarchy endpoint: list callers reuse the same
 // visibility boundary (accessibleTeamPrefixes) and the same bounded
 // concurrency instead of re-implementing project discovery.
-func (h *ProjectHandler) scanProjectSummaries(ctx context.Context, prefixes []string, accessible map[string]bool, teamFilter string, tasksOnly bool) (*projectScanResult, error) {
+func (h *ProjectHandler) scanProjectSummaries(ctx context.Context, prefixes []string, accessible map[string]bool, teamFilter string, tasksOnly bool, crToEffective map[string]string) (*projectScanResult, error) {
 	out := &projectScanResult{
 		projects: make([]projectSummary, 0),
 		tasks:    make([]teamTask, 0),
@@ -1228,15 +1279,19 @@ func (h *ProjectHandler) scanProjectSummaries(ctx context.Context, prefixes []st
 	}
 	var cands []candidate
 	for _, prefix := range prefixes {
-		if accessible != nil && !accessible[prefix] {
-			continue
-		}
-		// ?team= filter: skip prefixes that cannot hold the requested team
-		// before hitting OSS (O2). teamFromPrefix("shared/projects/") is ""
-		// and standalone projects only match when no filter is set — identical
-		// to the meta-level filter below, so this is a pure early-exit.
-		if teamFilter != "" && teamFromPrefix(prefix) != teamFilter {
-			continue
+		// T-55: projects/ is team-agnostic; its candidates are filtered
+		// by meta.team_id below, not by the prefix.
+		if prefix != "projects/" {
+			if accessible != nil && !accessible[prefix] {
+				continue
+			}
+			// ?team= filter: skip prefixes that cannot hold the requested team
+			// before hitting OSS (O2). teamFromPrefix("shared/projects/") is ""
+			// and standalone projects only match when no filter is set — identical
+			// to the meta-level filter below, so this is a pure early-exit.
+			if teamFilter != "" && teamFromPrefix(prefix) != teamFilter {
+				continue
+			}
 		}
 		children, err := h.oss.ListObjects(ctx, prefix)
 		if err != nil {
@@ -1302,6 +1357,14 @@ func (h *ProjectHandler) scanProjectSummaries(ctx context.Context, prefixes []st
 		if meta.TeamID == "" {
 			meta.TeamID = team
 		}
+		if res.prefix == "projects/" {
+			if accessible != nil && !metaTeamAccessible(meta.TeamID, accessible, crToEffective) {
+				continue
+			}
+			if teamFilter != "" && !metaTeamMatchesFilter(meta.TeamID, teamFilter, crToEffective) {
+				continue
+			}
+		}
 		// Project ids are only unique per worker workspace upstream; two teams
 		// may hold the same id. Dedupe by (team, project_id) so both appear
 		// (disambiguated by team_id) instead of one hiding the other.
@@ -1365,7 +1428,7 @@ func (h *ProjectHandler) listProjects(w http.ResponseWriter, r *http.Request, ta
 	// crToEffective expands to the effective storage names too.
 	accessible := callerAccessiblePrefixes(caller, crToEffective)
 
-	scan, err := h.scanProjectSummaries(r.Context(), prefixes, accessible, teamFilter, tasksOnly)
+	scan, err := h.scanProjectSummaries(r.Context(), prefixes, accessible, teamFilter, tasksOnly, crToEffective)
 	if err != nil {
 		// The store may not have answered at all (oss.ErrStorageUnavailable):
 		// the candidate set is then unknown, not empty — 503, never 500.
@@ -5605,7 +5668,9 @@ func readTaskMetaFirst(h *ProjectHandler, ctx context.Context, taskID, team stri
 	return nil, nil
 }
 
-// CreateProject creates a project by writing shared/projects/{id}/meta.json.
+// CreateProject creates a project by writing projects/{uid}/meta.json
+// (uid == project_id, T-55); legacy shared/projects/ locations are
+// read-only for new creates.
 // The id is auto-generated unless provided (validated as a plain token).
 // team_id defaults to the caller's single team when omitted (required for
 // L2 humans with multiple teams). After a successful write an admin
@@ -5679,26 +5744,31 @@ func (h *ProjectHandler) CreateProject(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Write to the team-scoped prefix when a team is known; standalone
-	// projects live under global shared/. A project id collision (same id
-	// already exists) is rejected with 409.
-	key := "shared/projects/" + projectID + "/meta.json"
+	// T-55: new projects are written under the flat projects/<uid>/
+	// prefix (uid == projectID); the legacy team/global shared/projects/
+	// locations are read-only for new creates. A project id collision in
+	// either location (same id already exists) is rejected with 409.
+	key := "projects/" + projectID + "/meta.json"
+	legacyKey := "shared/projects/" + projectID + "/meta.json"
 	if teamID != "" {
-		key = "teams/" + teamID + "/shared/projects/" + projectID + "/meta.json"
+		legacyKey = "teams/" + teamID + "/shared/projects/" + projectID + "/meta.json"
 	}
-	if err := h.oss.Stat(r.Context(), key); err == nil {
-		writeError(w, http.StatusConflict, "project already exists: "+projectID)
-		return
-	} else if !errors.Is(err, os.ErrNotExist) {
-		// A store-availability fault leaves existence unknown — the
-		// 409 conflict and the 404-adjacent "not yet" are both unprovable,
-		// so the create answers retry-later (503) instead of a 500.
-		writeProjectStorageError(w, err, http.StatusInternalServerError, "stat project meta: "+err.Error())
-		return
+	for _, checkKey := range []string{key, legacyKey} {
+		if err := h.oss.Stat(r.Context(), checkKey); err == nil {
+			writeError(w, http.StatusConflict, "project already exists: "+projectID)
+			return
+		} else if !errors.Is(err, os.ErrNotExist) {
+			// A store-availability fault leaves existence unknown — the
+			// 409 conflict and the 404-adjacent "not yet" are both unprovable,
+			// so the create answers retry-later (503) instead of a 500.
+			writeProjectStorageError(w, err, http.StatusInternalServerError, "stat project meta: "+err.Error())
+			return
+		}
 	}
 
 	meta := &projectMeta{
-		ProjectID: projectID,
+		ProjectID:  projectID,
+		ProjectUID: projectID,
 		Title:     title,
 		Status:    "active",
 		PlanType:  "dag",
@@ -5727,11 +5797,12 @@ func (h *ProjectHandler) CreateProject(w http.ResponseWriter, r *http.Request) {
 	}
 	h.interventionNotify(r.Context(), meta, fmt.Sprintf("🆕 项目 %s 已创建", projectID))
 	httputil.WriteJSON(w, http.StatusCreated, map[string]any{
-		"project_id": projectID,
-		"title":      title,
-		"status":     "active",
-		"team_id":    teamID,
-		"plan_type":  "dag",
+		"project_id":  projectID,
+		"project_uid": projectID,
+		"title":       title,
+		"status":      "active",
+		"team_id":     teamID,
+		"plan_type":   "dag",
 	})
 }
 

@@ -250,6 +250,10 @@ type s3PolicyStatement struct {
 	Condition map[string]interface{} `json:"Condition,omitempty"`
 }
 
+// ValidProjectUID reports whether uid is in the plain-token form used
+// for project uids (see validProjectUID).
+func ValidProjectUID(uid string) bool { return validProjectUID(uid) }
+
 // validProjectUID accepts the plain-token form used for project uids
 // (project_handler.isPlainToken): first character alphanumeric, remainder
 // alphanumeric or '._-'. Anything else (empty, separators, wildcards,

@@ -197,7 +197,7 @@ func (h *KnowledgeHierarchyHandler) GetHierarchy(w http.ResponseWriter, r *http.
 	// List: projectPrefixesForTeams reuses the list already read above.
 	prefixes, crToEffective := projectPrefixesForTeams(teamList.Items)
 	accessible := hierarchyAccessiblePrefixes(caller, crToEffective)
-	scan, err := h.projects.scanProjectSummaries(ctx, prefixes, accessible, "", false)
+	scan, err := h.projects.scanProjectSummaries(ctx, prefixes, accessible, "", false, crToEffective)
 	if err != nil {
 		writeProjectStorageError(w, err, http.StatusInternalServerError, "knowledge hierarchy: list projects: "+err.Error())
 		return

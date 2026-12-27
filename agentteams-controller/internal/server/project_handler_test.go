@@ -942,6 +942,10 @@ func TestListProjects_TeamFilterSkipsOtherPrefixes(t *testing.T) {
 	putProject(store, "shared/projects/p1/meta.json", map[string]any{
 		"project_id": "p1", "title": "P1", "status": "active", "plan_type": "dag",
 	})
+	// T-55: a projects/<uid>/ project for the filtered team must also match.
+	putProject(store, "projects/p4/meta.json", map[string]any{
+		"project_id": "p4", "project_uid": "p4", "title": "P4", "status": "active", "plan_type": "dag", "team_id": "alpha-team",
+	})
 	m := &mcLikeOSS{Memory: store}
 	scheme := newProjectTestScheme(t)
 	k8s := fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(team("alpha-team"), team("beta-team")).Build()
@@ -959,12 +963,13 @@ func TestListProjects_TeamFilterSkipsOtherPrefixes(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if resp.Total != 1 || resp.Projects[0]["project_id"] != "p2" {
+	if resp.Total != 2 {
 		t.Fatalf("team filter result wrong: %+v", resp.Projects)
 	}
-	// alpha-team prefix only — beta-team and shared prefixes must not be listed.
-	if m.listCalls != 1 {
-		t.Fatalf("ListObjects calls=%d, want 1 (only the alpha-team prefix scanned)", m.listCalls)
+	// alpha-team prefix and the team-agnostic projects/ prefix only —
+	// beta-team and shared prefixes must not be listed.
+	if m.listCalls != 2 {
+		t.Fatalf("ListObjects calls=%d, want 2 (alpha-team prefix + projects/)", m.listCalls)
 	}
 }
 
@@ -3610,15 +3615,19 @@ func TestCreateProject_Admin(t *testing.T) {
 	if resp.ProjectID == "" || resp.Status != "active" {
 		t.Fatalf("resp=%+v, want generated id + active", resp)
 	}
-	// Verify the meta exists under the team-scoped prefix.
-	data, err := store.GetObject(context.Background(), "teams/alpha-team/shared/projects/"+resp.ProjectID+"/meta.json")
+	// T-55: new projects are written under projects/<uid>/, not the
+	// legacy team-scoped shared/projects/ prefix.
+	data, err := store.GetObject(context.Background(), "projects/"+resp.ProjectID+"/meta.json")
 	if err != nil {
-		t.Fatalf("created meta not found: %v", err)
+		t.Fatalf("created meta not found under projects/<uid>/: %v", err)
 	}
 	var meta map[string]any
 	_ = json.Unmarshal(data, &meta)
-	if meta["status"] != "active" || meta["title"] != "New Project" || meta["team_id"] != "alpha-team" {
+	if meta["status"] != "active" || meta["title"] != "New Project" || meta["team_id"] != "alpha-team" || meta["project_uid"] != resp.ProjectID {
 		t.Fatalf("meta=%v", meta)
+	}
+	if _, err := store.GetObject(context.Background(), "teams/alpha-team/shared/projects/"+resp.ProjectID+"/meta.json"); err == nil {
+		t.Fatalf("new project must not be written to the legacy team prefix")
 	}
 }
 
@@ -4351,7 +4360,7 @@ func TestCreateProject_NoSnapshot(t *testing.T) {
 	}
 	// Fresh project must have no history entries (creation is not a
 	// snapshot point — there is nothing to snapshot).
-	keys, _ := store.ListObjects(context.Background(), "teams/alpha-team/shared/projects/")
+	keys, _ := store.ListObjects(context.Background(), "projects/")
 	for _, k := range keys {
 		if strings.Contains(k, "/history/") {
 			t.Fatalf("fresh project has history entry: %s", k)

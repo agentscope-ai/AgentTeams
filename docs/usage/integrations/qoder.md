@@ -3,8 +3,11 @@
 This candidate supports a Worker signing in through the bundled Qoder CLI.
 Every Worker has a separate local login. Workers using the same account
 consume its shared quota. Model requests use the account default directly.
-The existing `qoder` gateway runtime still requires its own model connection
-and BYOK entitlement. Neither route switches to the other on failure.
+Select `qoder-subscription` for model access. The former `qoder` gateway
+option has been removed. The CLI still reports `qoder` as its process
+identity. If a Worker uses the legacy configuration, select the subscription
+runtime and sign in for that Worker. A gateway API key cannot authorize it.
+Other runtimes keep their existing gateway connections.
 
 ## Local deployment
 

@@ -34,6 +34,34 @@ class OutputTests(unittest.TestCase):
     def restore(self):
         return outputs.restore('team', 'exec-1', self.cp)
 
+    def test_antigravity_codex_antigravity(self):
+        os.environ.pop('AGENTTEAMS_QODER_SUBSCRIPTION')
+        os.environ.update(AGENTTEAMS_OTEL_RUNTIME='antigravity', AGENTTEAMS_AGENT_ROLE='worker')
+        (self.work/'first.md').write_text('first')
+        self.save()
+        self.assertEqual(len(self.cp['artifacts']), 1)
+        with tempfile.TemporaryDirectory() as codex, tempfile.TemporaryDirectory() as returned:
+            os.environ.update(AGENTTEAMS_OTEL_RUNTIME='codex', TEAMHARNESS_SHARED_DIR=codex)
+            self.assertEqual(self.restore(), ['first.md'])
+            (Path(codex)/'tasks/exec-1/workspace/second.md').write_text('second')
+            self.save()
+            os.environ.update(AGENTTEAMS_OTEL_RUNTIME='antigravity', TEAMHARNESS_SHARED_DIR=returned)
+            with patch.object(os, 'geteuid', return_value=0), patch.object(os, 'fchown') as assign:
+                self.assertEqual(self.restore(), ['first.md', 'second.md'])
+                self.assertEqual(assign.call_count, 5)
+                assign.reset_mock()
+                self.restore()
+                assign.assert_not_called()
+            for name in ('first', 'second'):
+                self.assertEqual((Path(returned)/'tasks/exec-1/workspace'/f'{name}.md').read_text(), name)
+
+    def test_antigravity_manager_does_not_start_snapshot(self):
+        os.environ.pop('AGENTTEAMS_QODER_SUBSCRIPTION')
+        os.environ.update(AGENTTEAMS_OTEL_RUNTIME='antigravity', AGENTTEAMS_AGENT_ROLE='manager')
+        (self.work/'draft.md').write_text('local')
+        self.save()
+        self.assertFalse(self.storage)
+
     def test_round_trip(self):
         first = self.work/'one.md'
         first.write_text('中文')

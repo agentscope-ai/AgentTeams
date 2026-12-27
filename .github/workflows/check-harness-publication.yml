@@ -6,6 +6,8 @@ on:
       - '.github/workflows/release.yml'
       - '.github/workflows/check-harness-publication.yml'
       - 'scripts/release/**'
+      - 'shared/lib/task_output_snapshot.py'
+      - 'shared/tests/test_task_output_snapshot.py'
       - 'tests/test-harness-publication.py'
       - 'tests/test_publish_harness_selection.py'
       - 'tests/test-harness-provenance.py'
@@ -25,6 +27,7 @@ jobs:
       - run: |
           python3 -m pip install pytest pyyaml
           python3 -m pytest -q tests/test_publish_harness_selection.py
+          python3 -m unittest discover -s shared/tests -p 'test_task_output_snapshot.py'
           python3 tests/test-harness-publication.py
           python3 tests/test-harness-provenance.py
       - run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 -shellcheck= .github/workflows/publish-harnesses.yml .github/workflows/check-harness-publication.yml

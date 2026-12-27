@@ -28,7 +28,12 @@ func ClaimsFromContext(ctx context.Context) (Claims, bool) {
 type Gateway struct {
 	Client *Client
 	Health *HealthCache
-	Now    func() time.Time
+	// Audience is the configured v1 claims audience for the service
+	// (cfg.TaskForgeClaimsAudience). Set once at construction; the health
+	// probe mints its claims against it so the probe stays valid when the
+	// service disables legacy (v0) claims. Empty keeps the legacy probe.
+	Audience string
+	Now      func() time.Time
 }
 
 func NewGateway(client *Client) *Gateway {
@@ -703,7 +708,11 @@ func (g *Gateway) Healthy(ctx context.Context, claims Claims) error {
 	if g.Health == nil {
 		return fmt.Errorf("taskforge: health cache is not configured")
 	}
-	healthClaims := Claims{ActorType: ActorSystem, ActorID: "controller", IssuedAt: g.now().Unix()}
+	// Scope the probe to the configured service audience (v1) so it keeps
+	// validating when legacy claims are disabled. The actor stays the
+	// system/controller identity and TokenJTI is left empty: the client
+	// mints it when the claims are v1.
+	healthClaims := Claims{ActorType: ActorSystem, ActorID: "controller", Audience: g.Audience, IssuedAt: g.now().Unix()}
 	status, err := g.Health.Check(ctx, healthClaims)
 	if err != nil {
 		return err

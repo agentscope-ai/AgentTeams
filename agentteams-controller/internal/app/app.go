@@ -1029,6 +1029,7 @@ func (a *App) initHTTPServer(_ context.Context) error {
 		}
 		taskForgeClient = client
 		taskForgeGateway = taskforge.NewGateway(client)
+		taskForgeGateway.Audience = a.cfg.TaskForgeClaimsAudience
 	}
 	var workflowRead server.WorkflowReadFunc
 	if a.cfg.TaskForgeReadCutover && taskForgeClient != nil {

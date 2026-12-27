@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
 	"regexp"
 	"strings"
@@ -90,6 +91,12 @@ func (d *DockerBackend) prepareNativeAccount(ctx context.Context, req *CreateReq
 			"OTEL_EXPORTER_OTLP_HEADERS", "OTEL_EXPORTER_OTLP_TRACES_HEADERS":
 		default:
 			delete(req.Env, key)
+		}
+	}
+	// Only opt in runtimes whose login launcher consumes the private namespace.
+	if req.Runtime == RuntimeAntigravity {
+		if err := projectLoginProxy(req, "AGENTTEAMS_ANTIGRAVITY_"); err != nil {
+			return err
 		}
 	}
 	if WorkerSubscription(req.Runtime) {
@@ -329,4 +336,40 @@ func validGoogleLoginURL(raw, prefix string) bool {
 	u, err := url.Parse(raw)
 	return err == nil && u.Scheme == "https" && u.User == nil && u.Host == "accounts.google.com" &&
 		u.EscapedPath() == u.Path && strings.HasPrefix(u.Path, prefix) && path.Clean(u.Path) == strings.TrimSuffix(u.Path, "/")
+}
+
+// projectLoginProxy reads operator settings after removing all caller overrides.
+// Never set ambient proxy variables on the member or its tools.
+func projectLoginProxy(req *CreateRequest, prefix string) error {
+	enabled := false
+	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"} {
+		value := strings.TrimSpace(os.Getenv(prefix + key))
+		if value == "" {
+			continue
+		}
+		u, err := url.Parse(value)
+		if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
+			(u.Path != "" && u.Path != "/") || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "socks5") {
+			return fmt.Errorf("invalid %s%s: expected a proxy URL without credentials", prefix, key)
+		}
+		if req.Env == nil {
+			req.Env = make(map[string]string)
+		}
+		req.Env["AT_LOGIN_"+key] = value
+		enabled = true
+	}
+	if !enabled {
+		return nil
+	}
+	bypass := []string{"localhost", "127.0.0.1", "::1"}
+	for _, key := range []string{"AGENTTEAMS_MATRIX_URL", "AGENTTEAMS_CONTROLLER_URL", "AGENTTEAMS_FS_ENDPOINT", "AGENTTEAMS_AI_GATEWAY_URL"} {
+		if u, err := url.Parse(req.Env[key]); err == nil && u.Hostname() != "" {
+			bypass = append(bypass, u.Hostname())
+		}
+	}
+	if extra := strings.TrimSpace(os.Getenv(prefix + "NO_PROXY")); extra != "" {
+		bypass = append(bypass, extra)
+	}
+	req.Env["AT_LOGIN_NO_PROXY"] = strings.Join(bypass, ",")
+	return nil
 }

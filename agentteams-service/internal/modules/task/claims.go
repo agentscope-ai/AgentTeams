@@ -35,10 +35,17 @@ type Claims struct {
 	// external actor (signed as an extra canonical line only when present).
 	// Secretary claims must carry OwnerHuman; worker claims must not.
 	ExternalAgentRole string
-	RequestID         string
-	TraceID           string
-	TokenJTI          string
-	IssuedAt          int64
+	// PrincipalUID is the service-issued worker_uid the controller signs for
+	// a worker actor (X-Atf-Principal-UID, T-55 R4b G1 B+). The controller
+	// appends "\nprincipal:<uid>" to its canonical for worker actors, so the
+	// verifier must mirror that suffix: without it every RoleWorker service
+	// call fails HMAC verification (401 invalid caller claims). Appended only
+	// when non-empty, so non-worker claims stay byte-identical.
+	PrincipalUID string
+	RequestID    string
+	TraceID      string
+	TokenJTI     string
+	IssuedAt     int64
 	// Human mirrors the controller's X-Atf-Human attestation (privileged
 	// human caller: Human CR permissionLevel 1). Signed in the v2
 	// canonical; false keeps the legacy canonical byte-identical so
@@ -65,6 +72,9 @@ func (c Claims) Canonical() string {
 	}
 	if c.ExternalAgentRole != "" {
 		base += "\nea-role:" + c.ExternalAgentRole
+	}
+	if c.PrincipalUID != "" {
+		base += "\nprincipal:" + c.PrincipalUID
 	}
 	return base
 }
@@ -97,13 +107,14 @@ func ClaimsFromHeader(secret string, now time.Time, h http.Header) (Claims, erro
 		Teams:             splitTeamsHeader(h.Get("X-Atf-Teams")),
 		OwnerHuman:        h.Get("X-Atf-Owner-Human"),
 		ExternalAgentRole: h.Get("X-Atf-External-Agent-Role"),
+		PrincipalUID:      h.Get("X-Atf-Principal-UID"),
 		RequestID:         h.Get("X-Request-Id"),
 		TraceID:           h.Get("X-Trace-Id"),
 		TokenJTI:          h.Get("X-Atf-Token-Jti"),
 		IssuedAt:          issued,
 		Human:             h.Get("X-Atf-Human") == "1",
 	}
-	if strings.ContainsAny(c.ActorType+c.ActorID+c.OnBehalfOf+c.TeamID+c.RequestID+c.TraceID+c.TokenJTI+c.OwnerHuman+c.ExternalAgentRole, "\r\n") {
+	if strings.ContainsAny(c.ActorType+c.ActorID+c.OnBehalfOf+c.TeamID+c.RequestID+c.TraceID+c.TokenJTI+c.OwnerHuman+c.ExternalAgentRole+c.PrincipalUID, "\r\n") {
 		return Claims{}, fmt.Errorf("%w: newline in claims", ErrClaims)
 	}
 	if c.ActorID == "" {

@@ -46,7 +46,6 @@ const (
 	EnvClaimsSecretPrevious = EnvPrefix + "_CLAIMS_SECRET_PREVIOUS"
 	EnvClaimsAudience       = EnvPrefix + "_CLAIMS_AUDIENCE"
 	EnvClaimsV0Disabled     = EnvPrefix + "_CLAIMS_V0_DISABLED"
-	EnvMemDSN               = EnvPrefix + "_MEM_DSN"
 	EnvControllerURL        = EnvPrefix + "_CONTROLLER_URL"
 	EnvInternalToken        = EnvPrefix + "_INTERNAL_TOKEN"
 	EnvDefaultWorkerRuntime = EnvPrefix + "_DEFAULT_WORKER_RUNTIME"
@@ -74,6 +73,13 @@ const (
 	EnvPowerContextDir      = EnvPrefix + "_POWERCONTEXT_DIR"
 	EnvPowerContextPython   = EnvPrefix + "_POWERCONTEXT_PYTHON"
 	EnvPowerContextSocket   = EnvPrefix + "_POWERCONTEXT_SOCKET"
+	EnvMemoryGateway        = EnvPrefix + "_MEMORY_GATEWAY_ENABLED"
+	// PowerContext's own database env (not a service DSN): the adapter
+	// passes POWERCONTEXT_* through to the pinned PC Server. The service
+	// validates them at boot so a missing config never silently falls back
+	// to PC's SQLite default.
+	EnvPowerContextDatabaseKind = "POWERCONTEXT_SERVER_DATABASE_KIND"
+	EnvPowerContextDatabaseURL  = "POWERCONTEXT_SERVER_DATABASE_URL"
 	// MFGraph module wiring (M1.0a). All default off: without
 	// MFGRAPH_ENABLED the boot path is byte-for-byte the previous one.
 	EnvMFGraphEnabled          = EnvPrefix + "_MFGRAPH_ENABLED"
@@ -116,6 +122,11 @@ const (
 	DefaultMFGraphPublishInterval = 2 * time.Second
 	// DefaultMFGraphReadyInterval is the module /readyz monitor period.
 	DefaultMFGraphReadyInterval = 30 * time.Second
+	// PowerContext is shipped in the service image: adapter.py plus the
+	// pinned wheel installed under /usr/local/bin/python3.
+	DefaultPowerContextDir    = "/opt/agentteams/powercontext"
+	DefaultPowerContextPython = "/usr/local/bin/python3"
+	DefaultPowerContextSocket = "/run/agentteams/modules/powercontext/powercontext.sock"
 )
 
 // Config holds the resolved service configuration.
@@ -160,9 +171,6 @@ type Config struct {
 	// fallback for emitters still signing v0; set true once every emitter
 	// signs v1 (AGENTTEAMS_CLAIMS_V0_DISABLED).
 	ClaimsV0Disabled bool
-	// MemDSN is the optional MySQL/OceanBase DSN for the mem schema
-	// (PowerContext anchor registry). Empty leaves mem features off.
-	MemDSN string
 	// ControllerURL is the base URL of agentteams-controller's internal
 	// API (token-review / provision / deprovision / execution).
 	// Required when Enabled.
@@ -230,6 +238,19 @@ type Config struct {
 	PowerContextPython string
 	// PowerContextSocket is the absolute UDS path for the PC server.
 	PowerContextSocket string
+	// PowerContextDatabaseKind/URL are PowerContext's own SQLAlchemy
+	// database settings, read and validated here so the service refuses to
+	// start with PC's SQLite default. They are not a service DSN and are
+	// never derived from MEM/OPS.
+	PowerContextDatabaseKind string
+	PowerContextDatabaseURL  string
+	// MemoryGatewayEnabled mounts the memory gateway routes under
+	// /internal/v1/mem/* (internal face only; actor authz via claims).
+	// Requires the ops DSN and a non-empty claims secret (validated at boot).
+	// Content operations use the PowerContext module proxy when
+	// PowerContextProxyEnabled is set and answer an honest 503 otherwise.
+	// Default false.
+	MemoryGatewayEnabled bool
 	// MFGraphEnabled wires the MFGraph module (MFGraph M1.0a -): its
 	// migration env, supervised process, /internal/v1/mfgraph/ proxy and
 	// readiness monitor. Default false = previous boot path unchanged.
@@ -261,10 +282,15 @@ type Config struct {
 // name), the environment, and defaults, in that precedence order.
 func Load(args []string) (*Config, error) {
 	cfg := &Config{
-		ListenAddr:      DefaultListenAddr,
-		LogLevel:        DefaultLogLevel,
-		ShutdownTimeout: DefaultShutdownTimeout,
-		ReadThrough:     true,
+		ListenAddr:               DefaultListenAddr,
+		LogLevel:                 DefaultLogLevel,
+		ShutdownTimeout:          DefaultShutdownTimeout,
+		ReadThrough:              true,
+		PowerContextEnabled:      true,
+		PowerContextProxyEnabled: true,
+		PowerContextDir:          DefaultPowerContextDir,
+		PowerContextPython:       DefaultPowerContextPython,
+		PowerContextSocket:       DefaultPowerContextSocket,
 	}
 
 	cfg.ServiceID = DefaultServiceID
@@ -294,7 +320,6 @@ func Load(args []string) (*Config, error) {
 	fs.StringVar(&cfg.ClaimsSecretPrevious, "claims-secret-previous", cfg.ClaimsSecretPrevious, "previous HMAC secret during rotation (env "+EnvClaimsSecretPrevious+")")
 	fs.StringVar(&cfg.ClaimsAudience, "claims-audience", cfg.ClaimsAudience, "v1 claims audience, default agentteams-service (env "+EnvClaimsAudience+")")
 	fs.BoolVar(&cfg.ClaimsV0Disabled, "claims-v0-disabled", cfg.ClaimsV0Disabled, "reject legacy v0 claims fallback (env "+EnvClaimsV0Disabled+")")
-	fs.StringVar(&cfg.MemDSN, "mem-dsn", cfg.MemDSN, "optional MySQL DSN for the mem schema (env "+EnvMemDSN+")")
 	fs.StringVar(&cfg.ControllerURL, "controller-url", cfg.ControllerURL, "controller internal API base URL, required when enabled (env "+EnvControllerURL+")")
 	fs.StringVar(&cfg.InternalToken, "internal-token", cfg.InternalToken, "service<->controller shared secret, required when enabled (env "+EnvInternalToken+")")
 	fs.StringVar(&cfg.DefaultWorkerRuntime, "default-worker-runtime", cfg.DefaultWorkerRuntime, "runtime applied when a create request omits it (env "+EnvDefaultWorkerRuntime+")")
@@ -322,6 +347,7 @@ func Load(args []string) (*Config, error) {
 	fs.StringVar(&cfg.PowerContextDir, "powercontext-dir", cfg.PowerContextDir, "PowerContext module directory (env "+EnvPowerContextDir+")")
 	fs.StringVar(&cfg.PowerContextPython, "powercontext-python", cfg.PowerContextPython, "absolute PowerContext Python (env "+EnvPowerContextPython+")")
 	fs.StringVar(&cfg.PowerContextSocket, "powercontext-socket", cfg.PowerContextSocket, "absolute PowerContext UDS (env "+EnvPowerContextSocket+")")
+	fs.BoolVar(&cfg.MemoryGatewayEnabled, "memory-gateway-enabled", cfg.MemoryGatewayEnabled, "mount the internal memory gateway under /internal/v1/mem (env "+EnvMemoryGateway+")")
 	fs.BoolVar(&cfg.MFGraphEnabled, "mfgraph-enabled", cfg.MFGraphEnabled, "wire the supervised MFGraph module (env "+EnvMFGraphEnabled+")")
 	fs.BoolVar(&cfg.MFGraphPublisherEnabled, "mfgraph-publisher-enabled", cfg.MFGraphPublisherEnabled, "run the ops.module_outbox publisher (env "+EnvMFGraphPublisherEnabled+")")
 	fs.StringVar(&cfg.MFGraphDSN, "mfgraph-dsn", cfg.MFGraphDSN, "MFGraph module DSN (env "+EnvMFGraphDSN+")")
@@ -387,9 +413,6 @@ func Load(args []string) (*Config, error) {
 			return nil, fmt.Errorf("%s=%q: %w", EnvClaimsV0Disabled, v, err)
 		}
 		cfg.ClaimsV0Disabled = b
-	}
-	if v, ok := envIfNotSet(explicit, "mem-dsn", EnvMemDSN); ok {
-		cfg.MemDSN = v
 	}
 	if v, ok := envIfNotSet(explicit, "controller-url", EnvControllerURL); ok {
 		cfg.ControllerURL = v
@@ -515,6 +538,16 @@ func Load(args []string) (*Config, error) {
 			return nil, fmt.Errorf("%s=%q: must be a boolean (true|false|1|0)", EnvPowerContextProxy, v)
 		}
 	}
+	if v, ok := envIfNotSet(explicit, "memory-gateway-enabled", EnvMemoryGateway); ok {
+		switch strings.ToLower(v) {
+		case "1", "true", "yes", "on":
+			cfg.MemoryGatewayEnabled = true
+		case "0", "false", "no", "off":
+			cfg.MemoryGatewayEnabled = false
+		default:
+			return nil, fmt.Errorf("%s=%q: must be a boolean (true|false|1|0)", EnvMemoryGateway, v)
+		}
+	}
 	if v, ok := envIfNotSet(explicit, "powercontext-require-actor", EnvPowerContextActor); ok {
 		switch strings.ToLower(v) {
 		case "1", "true", "yes", "on":
@@ -533,6 +566,12 @@ func Load(args []string) (*Config, error) {
 	}
 	if v, ok := envIfNotSet(explicit, "powercontext-socket", EnvPowerContextSocket); ok {
 		cfg.PowerContextSocket = v
+	}
+	if v, ok := os.LookupEnv(EnvPowerContextDatabaseKind); ok {
+		cfg.PowerContextDatabaseKind = v
+	}
+	if v, ok := os.LookupEnv(EnvPowerContextDatabaseURL); ok {
+		cfg.PowerContextDatabaseURL = v
 	}
 	if v, ok := envIfNotSet(explicit, "mfgraph-enabled", EnvMFGraphEnabled); ok {
 		b, err := strconv.ParseBool(v)
@@ -645,6 +684,39 @@ func (c *Config) Validate() error {
 	if c.PowerContextEnabled {
 		if c.PowerContextDir == "" || c.PowerContextPython == "" || c.PowerContextSocket == "" {
 			return fmt.Errorf("PowerContext requires %s, %s and %s", EnvPowerContextDir, EnvPowerContextPython, EnvPowerContextSocket)
+		}
+		// The module only starts in enabled mode, so the database
+		// requirement is enforced there; disabled mode still exits 0
+		// without touching any database.
+		if c.Enabled {
+			kind := strings.ToLower(strings.TrimSpace(c.PowerContextDatabaseKind))
+			switch kind {
+			case "":
+				return fmt.Errorf("PowerContext requires %s (sqlite is not allowed)", EnvPowerContextDatabaseKind)
+			case "sqlite":
+				return fmt.Errorf("PowerContext %s=sqlite is not allowed in this service; use oceanbase (+ %s) or seekdb", EnvPowerContextDatabaseKind, EnvPowerContextDatabaseURL)
+			case "oceanbase":
+				if strings.TrimSpace(c.PowerContextDatabaseURL) == "" {
+					return fmt.Errorf("PowerContext requires %s when %s=oceanbase", EnvPowerContextDatabaseURL, EnvPowerContextDatabaseKind)
+				}
+			case "seekdb":
+				// Embedded in-process seekdb is an explicit choice. It is a
+				// separate PC-local engine, not the shared D52 instance.
+			default:
+				return fmt.Errorf("PowerContext %s=%q: want oceanbase or seekdb", EnvPowerContextDatabaseKind, c.PowerContextDatabaseKind)
+			}
+		}
+	}
+	if c.MemoryGatewayEnabled {
+		var missing []string
+		if c.OpsDSN == "" {
+			missing = append(missing, EnvOpsDSN)
+		}
+		if c.ClaimsSecret == "" {
+			missing = append(missing, EnvClaimsSecret)
+		}
+		if len(missing) > 0 {
+			return fmt.Errorf("%s requires %s", EnvMemoryGateway, strings.Join(missing, ", "))
 		}
 	}
 	if c.MFGraphPublisherEnabled && !c.MFGraphEnabled {

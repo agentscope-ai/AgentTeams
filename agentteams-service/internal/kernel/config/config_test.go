@@ -11,10 +11,12 @@ import (
 func clearServiceEnv(t *testing.T) {
 	t.Helper()
 	for _, k := range []string{
-		EnvListenAddr, EnvUDS, EnvEnabled, EnvServiceID, EnvResDSN, EnvOpsDSN, EnvMemDSN,
+		EnvListenAddr, EnvUDS, EnvEnabled, EnvServiceID, EnvResDSN, EnvOpsDSN,
 		EnvControllerURL, EnvInternalToken, EnvDefaultWorkerRuntime, EnvDefaultModel,
 		EnvOutboxInterval, EnvLogLevel, EnvShutdownTimeout,
 		EnvPowerContextEnabled, EnvPowerContextProxy, EnvPowerContextActor, EnvPowerContextDir, EnvPowerContextPython, EnvPowerContextSocket,
+		EnvPowerContextDatabaseKind, EnvPowerContextDatabaseURL,
+		EnvMemoryGateway,
 		EnvMFGraphEnabled, EnvMFGraphPublisherEnabled, EnvMFGraphDSN, EnvMFGraphOpsDSN, EnvMFGraphDataDir,
 		EnvMFGraphTenantID, EnvMFGraphSocket, EnvMFGraphInternalToken, EnvMFGraphPublishInterval, EnvMFGraphReadyInterval,
 		EnvTaskForgeSupervised, EnvTaskForgeBin, EnvModuleSocketDir,
@@ -48,6 +50,13 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.ResDSN != "" || cfg.OpsDSN != "" {
 		t.Errorf("DSNs must have no default, got res=%q ops=%q", cfg.ResDSN, cfg.OpsDSN)
 	}
+	if !cfg.PowerContextEnabled || !cfg.PowerContextProxyEnabled {
+		t.Error("PowerContext must be the default memory module (D8): enabled and proxy on")
+	}
+	if cfg.PowerContextDir != DefaultPowerContextDir || cfg.PowerContextPython != DefaultPowerContextPython ||
+		cfg.PowerContextSocket != DefaultPowerContextSocket {
+		t.Errorf("PowerContext defaults = %q/%q/%q", cfg.PowerContextDir, cfg.PowerContextPython, cfg.PowerContextSocket)
+	}
 }
 
 func TestLoadPowerContextConfig(t *testing.T) {
@@ -56,12 +65,17 @@ func TestLoadPowerContextConfig(t *testing.T) {
 	t.Setenv(EnvPowerContextDir, "/opt/agentteams/powercontext")
 	t.Setenv(EnvPowerContextPython, "/opt/agentteams/powercontext/venv/bin/python")
 	t.Setenv(EnvPowerContextSocket, "/run/agentteams/modules/powercontext/powercontext.sock")
+	t.Setenv(EnvPowerContextDatabaseKind, "oceanbase")
+	t.Setenv(EnvPowerContextDatabaseURL, "mysql+aoceanbase://root@agentteams-seekdb:2881/mem?charset=utf8mb4")
 	cfg, err := Load(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !cfg.PowerContextEnabled || cfg.PowerContextDir != "/opt/agentteams/powercontext" {
 		t.Fatalf("powercontext config = %+v", cfg)
+	}
+	if cfg.PowerContextDatabaseKind != "oceanbase" || cfg.PowerContextDatabaseURL == "" {
+		t.Fatalf("powercontext database env not loaded: kind=%q url=%q", cfg.PowerContextDatabaseKind, cfg.PowerContextDatabaseURL)
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("validate: %v", err)
@@ -89,11 +103,11 @@ func TestLoadPowerContextConfig(t *testing.T) {
 	t.Setenv(EnvPowerContextActor, "")
 	t.Setenv(EnvPowerContextProxy, "")
 	t.Setenv(EnvPowerContextEnabled, "true")
-	t.Setenv(EnvPowerContextPython, "")
 	cfg, err = Load(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.PowerContextPython = ""
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("PowerContext without python accepted")
 	}
@@ -101,6 +115,8 @@ func TestLoadPowerContextConfig(t *testing.T) {
 
 func TestLoadEnvOverride(t *testing.T) {
 	clearServiceEnv(t)
+	t.Setenv(EnvPowerContextEnabled, "false")
+	t.Setenv(EnvPowerContextProxy, "false")
 	t.Setenv(EnvListenAddr, ":9090")
 	t.Setenv(EnvUDS, "/tmp/ats.sock")
 	t.Setenv(EnvResDSN, "u:p@tcp(127.0.0.1:3306)/res")
@@ -147,6 +163,73 @@ func TestLoadEnvOverride(t *testing.T) {
 	}
 }
 
+func TestLoadMemoryGatewayConfig(t *testing.T) {
+	clearServiceEnv(t)
+	cfg, err := Load(nil)
+	if err != nil {
+		t.Fatalf("Load error: %v", err)
+	}
+	if cfg.MemoryGatewayEnabled {
+		t.Fatal("MemoryGatewayEnabled must default to false")
+	}
+
+	t.Setenv(EnvMemoryGateway, "true")
+	t.Setenv(EnvOpsDSN, "u:p@tcp(127.0.0.1:3306)/ops")
+	t.Setenv(EnvClaimsSecret, "claims-secret")
+	t.Setenv(EnvPowerContextDatabaseKind, "oceanbase")
+	t.Setenv(EnvPowerContextDatabaseURL, "mysql+aoceanbase://root@db:2881/mem?charset=utf8mb4")
+	cfg, err = Load(nil)
+	if err != nil {
+		t.Fatalf("Load error: %v", err)
+	}
+	if !cfg.MemoryGatewayEnabled {
+		t.Fatal("MemoryGatewayEnabled = false, want env true")
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate with ops DSN and claims secret: %v", err)
+	}
+}
+
+func TestMemoryGatewayRequiresOpsDSNAndClaimsSecret(t *testing.T) {
+	clearServiceEnv(t)
+	cfg, err := Load(nil)
+	if err != nil {
+		t.Fatalf("Load error: %v", err)
+	}
+	cfg.MemoryGatewayEnabled = true
+	cfg.LogLevel = DefaultLogLevel
+	cfg.ShutdownTimeout = DefaultShutdownTimeout
+	// Isolate the memory gateway requirement from the default-enabled PC
+	// module (tested separately).
+	cfg.PowerContextEnabled = false
+	cfg.PowerContextProxyEnabled = false
+
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("Validate memory gateway without ops DSN or claims secret: want error, got nil")
+	} else if !strings.Contains(err.Error(), EnvOpsDSN) || !strings.Contains(err.Error(), EnvClaimsSecret) {
+		t.Errorf("error %q must name %s and %s", err.Error(), EnvOpsDSN, EnvClaimsSecret)
+	}
+
+	cfg.OpsDSN = "u:p@tcp(127.0.0.1:3306)/ops"
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), EnvClaimsSecret) {
+		t.Errorf("memory gateway without claims secret: want error naming %s, got %v", EnvClaimsSecret, err)
+	}
+
+	cfg.OpsDSN = ""
+	cfg.ClaimsSecret = "claims-secret"
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), EnvOpsDSN) {
+		t.Errorf("memory gateway without ops DSN: want error naming %s, got %v", EnvOpsDSN, err)
+	}
+}
+
+func TestLoadMemoryGatewayBadBoolean(t *testing.T) {
+	clearServiceEnv(t)
+	t.Setenv(EnvMemoryGateway, "maybe")
+	if _, err := Load(nil); err == nil || !strings.Contains(err.Error(), EnvMemoryGateway) {
+		t.Fatalf("Load with bad %s: want error naming it, got %v", EnvMemoryGateway, err)
+	}
+}
+
 func TestLoadFlagBeatsEnv(t *testing.T) {
 	clearServiceEnv(t)
 	t.Setenv(EnvListenAddr, ":9090")
@@ -177,6 +260,8 @@ func TestLoadBadShutdownTimeout(t *testing.T) {
 
 func TestValidateDisabledNeedsNothing(t *testing.T) {
 	clearServiceEnv(t)
+	t.Setenv(EnvPowerContextEnabled, "false")
+	t.Setenv(EnvPowerContextProxy, "false")
 
 	cfg, err := Load(nil)
 	if err != nil {
@@ -210,6 +295,9 @@ func TestValidateEnabledRequiresEverything(t *testing.T) {
 	cfg.Enabled = true
 	cfg.LogLevel = DefaultLogLevel
 	cfg.ShutdownTimeout = DefaultShutdownTimeout
+	// Isolate the DSN contract from the default-enabled PC module.
+	cfg.PowerContextEnabled = false
+	cfg.PowerContextProxyEnabled = false
 
 	err = cfg.Validate()
 	if err == nil {
@@ -353,5 +441,41 @@ func TestLoadTaskForgeEnv(t *testing.T) {
 	t.Setenv(EnvTaskForgeSupervised, "not-a-bool")
 	if _, err := Load(nil); err == nil {
 		t.Fatal("Load with invalid " + EnvTaskForgeSupervised + ": want error, got nil")
+	}
+}
+
+// TestPowerContextDatabaseNeverDefaultsToSQLite is the "no SQLite default"
+// gate: a default-enabled PC module must refuse to start without an explicit
+// PC database, and SQLite is rejected outright.
+func TestPowerContextDatabaseNeverDefaultsToSQLite(t *testing.T) {
+	clearServiceEnv(t)
+	cfg, err := Load(nil)
+	if err != nil {
+		t.Fatalf("Load error: %v", err)
+	}
+	// PC validation of the database runs in enabled mode (that is the only
+	// mode that starts the module).
+	cfg.Enabled = true
+	cfg.ResDSN = "u:p@tcp(h)/res"
+	cfg.OpsDSN = "u:p@tcp(h)/ops"
+	cfg.ControllerURL = "http://c"
+	cfg.InternalToken = "t"
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), EnvPowerContextDatabaseKind) {
+		t.Fatalf("PC without database kind: want error naming %s, got %v", EnvPowerContextDatabaseKind, err)
+	}
+
+	cfg.PowerContextDatabaseKind = "sqlite"
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "sqlite") {
+		t.Fatalf("PC sqlite: want rejection, got %v", err)
+	}
+
+	cfg.PowerContextDatabaseKind = "oceanbase"
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), EnvPowerContextDatabaseURL) {
+		t.Fatalf("PC oceanbase without URL: want error naming %s, got %v", EnvPowerContextDatabaseURL, err)
+	}
+
+	cfg.PowerContextDatabaseURL = "mysql+aoceanbase://root@agentteams-seekdb:2881/mem?charset=utf8mb4"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("PC oceanbase with URL: %v", err)
 	}
 }

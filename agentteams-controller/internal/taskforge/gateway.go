@@ -54,6 +54,9 @@ var queryWhitelist = map[string]bool{
 	"roots_only": true, "task_id": true, "team_uid": true, "recursive": true,
 	"group": true, "depth": true, "kinds": true, "path": true, "q": true, "mode": true,
 	"tasks": true, "caller_team_uid": true, "cursor": true,
+	// 1412 §4.4 outbox cursor face: since resumes the memory
+	// event stream at the caller's last consumed seq.
+	"since": true,
 }
 
 func (g *Gateway) Handler() http.Handler {
@@ -141,6 +144,46 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/knowledge/{scope}/content", g.forward("GET", "/internal/v1/knowledge/%s/content"))
 	mux.HandleFunc("GET /api/v1/knowledge/{scope}/search", g.forward("GET", "/internal/v1/knowledge/%s/search"))
 	mux.HandleFunc("POST /api/v1/knowledge/{scope}/reindex", g.forward("POST", "/internal/v1/knowledge/%s/reindex"))
+	// Memory API (W1 public face over the service's internal memory gateway).
+	// The anchor id is a unified scope id (human:/team:/agent:/project:), so it
+	// needs the same colon-tolerant validation as knowledge scopes.
+	mux.HandleFunc("GET /api/v1/memory/anchors", g.forward("GET", "/internal/v1/mem/anchors"))
+	mux.HandleFunc("GET /api/v1/memory/backend", g.forward("GET", "/internal/v1/mem/backend"))
+	mux.HandleFunc("POST /api/v1/memory/anchors/{anchor}/entries", g.forwardMemoryAnchor("POST", "/internal/v1/mem/anchors/%s/entries"))
+	mux.HandleFunc("GET /api/v1/memory/anchors/{anchor}/entries", g.forwardMemoryAnchor("GET", "/internal/v1/mem/anchors/%s/entries"))
+	mux.HandleFunc("PUT /api/v1/memory/anchors/{anchor}/entries/{id}", g.forwardMemoryAnchor("PUT", "/internal/v1/mem/anchors/%s/entries/%s"))
+	mux.HandleFunc("DELETE /api/v1/memory/anchors/{anchor}/entries/{id}", g.forwardMemoryAnchor("DELETE", "/internal/v1/mem/anchors/%s/entries/%s"))
+	mux.HandleFunc("POST /api/v1/memory/anchors/{anchor}/entries/{id}/restore", g.forwardMemoryAnchor("POST", "/internal/v1/mem/anchors/%s/entries/%s/restore"))
+	mux.HandleFunc("GET /api/v1/memory/anchors/{anchor}/export", g.forwardMemoryAnchor("GET", "/internal/v1/mem/anchors/%s/export"))
+	// 1412 §5.3 contribution + promotion face: immutable PC
+	// source capture and the explicit promote act (source → team fact +
+	// memory_promotions row + memory.promotion.created event).
+	mux.HandleFunc("POST /api/v1/memory/anchors/{anchor}/contributions", g.forwardMemoryAnchor("POST", "/internal/v1/mem/anchors/%s/contributions"))
+	mux.HandleFunc("POST /api/v1/memory/anchors/{anchor}/promote", g.forwardMemoryAnchor("POST", "/internal/v1/mem/anchors/%s/promote"))
+	// 1412 §4.4 outbox cursor face: since=last consumed seq,
+	// limit caps the page; the service scopes rows by actor claims and
+	// answers 410 once the cursor leaves the retention window.
+	mux.HandleFunc("GET /api/v1/memory/events", g.forward("GET", "/internal/v1/mem/events"))
+	// 1412 §4.1 L196 + §4.4 L227/L231 async export job face:
+	// POST creates a pending export job (202 + job_id, optional
+	// {"format":"json"|"markdown"} body); GET reads the job's state
+	// machine (pending|running|done|failed + object_key/sha256). The
+	// service enforces the actor -> anchor policy end to end (W1
+	// isolation: a job on an anchor the caller may not name answers 404).
+	mux.HandleFunc("POST /api/v1/memory/anchors/{anchor}/export", g.forwardMemoryAnchor("POST", "/internal/v1/mem/anchors/%s/export"))
+	mux.HandleFunc("GET /api/v1/memory/exports/{job_id}", g.forward("GET", "/internal/v1/mem/exports/%s"))
+	// 1412 §4.1 single-entry read + dedicated search face:
+	// GET entries/{id} reads one live entry by platform id (404 when
+	// forgotten or under another anchor); GET search is the design's
+	// q + mode=keyword|hybrid route (keyword maps to PC FTS "text",
+	// hybrid to PC "hybrid"; unknown modes are 400 from the service).
+	mux.HandleFunc("GET /api/v1/memory/anchors/{anchor}/entries/{id}", g.forwardMemoryAnchor("GET", "/internal/v1/mem/anchors/%s/entries/%s"))
+	mux.HandleFunc("GET /api/v1/memory/anchors/{anchor}/search", g.forwardMemoryAnchor("GET", "/internal/v1/mem/anchors/%s/search"))
+	// 1412 §4.3 Ops face: L1-only deployment/status routes;
+	// the service enforces the L1 requirement (non-L1 -> 403 forbidden).
+	mux.HandleFunc("GET /api/v1/ops/memory/backends", g.forward("GET", "/internal/v1/mem/ops/backends"))
+	mux.HandleFunc("GET /api/v1/ops/memory/anchors/{anchor}", g.forwardMemoryAnchor("GET", "/internal/v1/mem/ops/anchors/%s"))
+	mux.HandleFunc("POST /api/v1/ops/memory/upgrade-check", g.forward("POST", "/internal/v1/mem/ops/upgrade-check"))
 	mux.HandleFunc("GET /api/v1/projects/{id}/nodes", g.forward("GET", "/internal/v1/projects/%s/nodes"))
 	mux.HandleFunc("POST /api/v1/projects/{id}/nodes", g.forward("POST", "/internal/v1/projects/%s/nodes"))
 	mux.HandleFunc("DELETE /api/v1/projects/{id}/nodes/{nodeId}", g.forward("DELETE", "/internal/v1/projects/%s/nodes/%s"))
@@ -409,6 +452,31 @@ func (g *Gateway) forward(method, pattern string) http.HandlerFunc {
 // forwardBody is forward with a compatibility rewrite applied to the caller's
 // JSON body before it is proxied. The body is rewritten, never re-signed: the
 // caller claims travel in headers and are untouched.
+// memoryAnchorID accepts the four unified memory anchor ids. Entry ids are
+// ordinary resource ids and are validated by forwardMemoryAnchor separately.
+var memoryAnchorID = regexp.MustCompile(`^(agent|human|team|project):[^/?#]+$`)
+
+// forwardMemoryAnchor forwards a memory route whose {anchor} is a unified
+// anchor id and whose optional {id} is a platform entry id.
+func (g *Gateway) forwardMemoryAnchor(method, pattern string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		anchor := r.PathValue("anchor")
+		if !memoryAnchorID.MatchString(anchor) {
+			writeGatewayError(w, http.StatusBadRequest, "invalid_resource_id", "invalid resource id")
+			return
+		}
+		args := []any{anchor}
+		if id := r.PathValue("id"); id != "" {
+			if !resourceID.MatchString(id) {
+				writeGatewayError(w, http.StatusBadRequest, "invalid_resource_id", "invalid resource id")
+				return
+			}
+			args = append(args, id)
+		}
+		g.proxy(w, r, method, fmt.Sprintf(pattern, args...))
+	}
+}
+
 func (g *Gateway) forwardBody(method, pattern string, normalize func([]byte) []byte) http.HandlerFunc {
 	handler := g.forward(method, pattern)
 	return func(w http.ResponseWriter, r *http.Request) {

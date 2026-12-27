@@ -157,8 +157,8 @@ func TestMigrationsEmbedded(t *testing.T) {
 			t.Errorf("res[%d] = %q, want %q", i, res[i], wantRes[i])
 		}
 	}
-	if len(ops) != 11 {
-		t.Errorf("ops files = %v, want 11", ops)
+	if len(ops) != 20 {
+		t.Errorf("ops files = %v, want 20", ops)
 	}
 
 	if _, err := migrations.SQL(migrations.ResSQL, "res", "0001-workers.sql"); err != nil {
@@ -223,6 +223,11 @@ func freshOpsNamespace(mock sqlmock.Sqlmock) {
 	mock.ExpectExec(regexp.QuoteMeta(recordSQL)).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectCommit()
+	// D127 platform memory/knowledge metadata moved from mem to ops.
+	applyCycles(mock, "pc_anchors", "memory_promotions", "memory_exports", "knowledge_nodes",
+		"knowledge_edges", "memory_outbox", "storage_refs", "memory_export_jobs")
+	// 0038-memory-idempotency adds the W1 create-idempotency table.
+	applyCycles(mock, "memory_idempotency")
 }
 
 func newTestRunner(resDB, opsDB *sql.DB) *Runner {

@@ -228,6 +228,12 @@ func TestServiceBinaryEndToEnd(t *testing.T) {
 		"AGENTTEAMS_SERVICE_OUTBOX_INTERVAL=100ms",
 		"AGENTTEAMS_SERVICE_SHUTDOWN_TIMEOUT=3s",
 		"AGENTTEAMS_SERVICE_UDS="+udsPath,
+		// This test covers the non-PowerContext service path (routes, auth,
+		// outbox, health faces). PowerContext stays enabled by default in
+		// production (D8), but the test binary has no PC runtime or database,
+		// so opt out explicitly instead of inheriting the production defaults.
+		"AGENTTEAMS_SERVICE_POWERCONTEXT_ENABLED=false",
+		"AGENTTEAMS_SERVICE_POWERCONTEXT_PROXY_ENABLED=false",
 	)
 	var out strings.Builder
 	cmd.Stdout, cmd.Stderr = &out, &out

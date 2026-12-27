@@ -87,6 +87,13 @@ func (m *Module) Init(ctx context.Context) error {
 	if _, err := os.Stat(filepath.Join(m.Dir, "adapter.py")); err != nil {
 		return fmt.Errorf("powercontext: adapter.py: %w", err)
 	}
+	st, err := os.Stat(m.Python)
+	if err != nil {
+		return fmt.Errorf("powercontext: python %q is missing (the service image must ship the pinned PC runtime): %w", m.Python, err)
+	}
+	if st.IsDir() || st.Mode()&0o111 == 0 {
+		return fmt.Errorf("powercontext: python %q is not executable", m.Python)
+	}
 	return nil
 }
 

@@ -57,7 +57,7 @@ func dshTestWorker(name string) *v1beta1.Worker {
 func newTestDshPluginsHandler(t *testing.T, kubeMode string, exec dshPluginExecer, store *ossfake.Memory, objs ...runtime.Object) (*dshPluginHandler, *dshStopStartFake) {
 	t.Helper()
 	k8s := fake.NewClientBuilder().WithScheme(newProjectTestScheme(t)).WithRuntimeObjects(objs...).Build()
-	h := NewDshPluginsHandler(k8s, "default", kubeMode, nil, nil, nil)
+	h := NewDshPluginsHandler(k8s, "default", kubeMode, nil, store, nil)
 	if store != nil {
 		h.audit = audit.NewClient(store)
 	}
@@ -393,6 +393,60 @@ func TestDshPlugins_Busy_409(t *testing.T) {
 	}
 }
 
+// TestDshConfigPut_RejectedWhileOperationRunning: config PUTs share the
+// operation busy gate so a save cannot interleave with an install/remove or
+// enable/disable operation on the same worker.
+func TestDshConfigPut_RejectedWhileOperationRunning(t *testing.T) {
+	exec := &fakeExecBackend{fileWrites: map[string]string{}}
+	exec.respond = func(cmd []string) (string, string, int, error) { return "", "", 0, nil }
+	h, _ := newTestDshPluginsHandler(t, "embedded", exec, nil,
+		checkpointTeam("team-a", "daily-carol"), dshTestWorker("daily-carol"))
+	h.tasksMu.Lock()
+	h.tasks["existing"] = &dshPluginTask{worker: "daily-carol", action: "disable", state: "running"}
+	h.tasksMu.Unlock()
+	cases := []struct {
+		name string
+		put  func(http.ResponseWriter, *http.Request)
+		body string
+	}{
+		{"plugin config", h.PutPluginConfig, `{"plugin":"session-title","config":{"maxTitleBytes":60}}`},
+		{"entry config", h.PutEntryConfig, `{"id":"agent-loop","config":{"approvalPolicy":"never"}}`},
+	}
+	for _, tc := range cases {
+		rec := httptest.NewRecorder()
+		tc.put(rec, adminCaller(codingCliRequest(http.MethodPut, "/api/v1/workers/daily-carol/dsh-config-surface", tc.body, "name", "daily-carol")))
+		if rec.Code != http.StatusConflict {
+			t.Errorf("%s: status=%d want 409 body=%s", tc.name, rec.Code, rec.Body.String())
+		}
+	}
+	if len(exec.commands) != 0 {
+		t.Fatalf("config PUT while an operation runs must not reach exec, commands=%v", exec.commands)
+	}
+}
+
+// TestDshOperation_RejectedWhileConfigWriteInFlight covers the other half
+// of the busy gate: StartOperation rejects while a config PUT holds the
+// patch-write gate, so a config save and an operation cannot overlap even
+// if the operation arrived after the PUT's gate check.
+func TestDshOperation_RejectedWhileConfigWriteInFlight(t *testing.T) {
+	exec := &fakeExecBackend{fileWrites: map[string]string{}}
+	exec.respond = func(cmd []string) (string, string, int, error) { return "", "", 0, nil }
+	h, _ := newTestDshPluginsHandler(t, "embedded", exec, nil,
+		checkpointTeam("team-a", "daily-carol"), dshTestWorker("daily-carol"))
+	h.tasksMu.Lock()
+	h.patchWrites["daily-carol"] = 1
+	h.tasksMu.Unlock()
+	rec := httptest.NewRecorder()
+	h.StartOperation(rec, adminCaller(codingCliRequest(http.MethodPost, "/api/v1/workers/daily-carol/dsh-plugins/operations",
+		`{"action":"install","spec":"x@1.0.0"}`, "name", "daily-carol")))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status=%d want 409 body=%s", rec.Code, rec.Body.String())
+	}
+	if len(exec.commands) != 0 {
+		t.Fatalf("rejected operation must not reach exec, commands=%v", exec.commands)
+	}
+}
+
 func TestDshPlugins_RestartFailure_FailedWithRestartTail(t *testing.T) {
 	exec := &fakeExecBackend{fileWrites: map[string]string{}}
 	exec.respond = func(cmd []string) (string, string, int, error) { return "added 1 package", "", 0, nil }
@@ -467,5 +521,165 @@ func TestDshPluginsTask_DonePolling_Shape(t *testing.T) {
 	}
 	if view["finishedAt"] == "" || view["finishedAt"] == nil {
 		t.Errorf("finishedAt missing: %v", view["finishedAt"])
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Enable / disable (file-level cordis.patch.yml writes)
+// ---------------------------------------------------------------------------
+
+func TestDshPlugins_Disable_AppendsOverride(t *testing.T) {
+	store := ossfake.NewMemory()
+	exec := &fakeExecBackend{fileWrites: map[string]string{}}
+	var writeYAML string
+	exec.respond = func(cmd []string) (string, string, int, error) {
+		if strings.Contains(cmd[2], `cat "$D/cordis.patch.yml"`) {
+			return "", "", 0, nil // patch layer does not exist yet
+		}
+		if strings.Contains(cmd[2], `printf '%s' "$1"`) {
+			writeYAML = cmd[len(cmd)-1]
+			return "cordis.patch.yml disable applied for my-plugin", "", 0, nil
+		}
+		t.Errorf("unexpected exec command: %v", cmd)
+		return "", "", 1, nil
+	}
+	h, ss := newTestDshPluginsHandler(t, "embedded", exec, store,
+		checkpointTeam("team-a", "daily-carol"), dshTestWorker("daily-carol"))
+	body := `{"action":"disable","plugin":"my-plugin"}`
+	rec := httptest.NewRecorder()
+	h.StartOperation(rec, adminCaller(codingCliRequest(http.MethodPost, "/api/v1/workers/daily-carol/dsh-plugins/operations", body, "name", "daily-carol")))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	task := waitForDshTask(t, h, decodeJSON(t, rec.Body.String())["task_id"].(string))
+	if task.state != "done" || !task.restarted || task.exitCode != 0 {
+		t.Fatalf("task=%+v", task)
+	}
+	if ss.count() != 1 {
+		t.Errorf("stop+start calls=%d want 1 (apply-restart after a file change)", ss.count())
+	}
+	cmd := exec.lastCommand()
+	if len(cmd) != 5 || cmd[0] != "sh" || cmd[1] != "-c" {
+		t.Fatalf("command shape wrong: %v", cmd)
+	}
+	if !strings.Contains(cmd[2], `printf '%s' "$1"`) || !strings.Contains(cmd[2], "cordis.patch.yml.tmp") {
+		t.Fatalf("write script missing atomic tmp+rename write: %s", cmd[2])
+	}
+	if !strings.Contains(writeYAML, "my-plugin") || !strings.Contains(writeYAML, "disabled: true") {
+		t.Fatalf("written YAML missing the disable override entry: %q", writeYAML)
+	}
+	persisted, err := store.GetObject(context.Background(), "agents/daily-carol/runtime/dsh/profile-patch.yml")
+	if err != nil {
+		t.Fatalf("toggle did not persist the patch layer to OSS: %v", err)
+	}
+	if !strings.Contains(string(persisted), "my-plugin") || !strings.Contains(string(persisted), "disabled: true") {
+		t.Fatalf("persisted patch layer missing the disable override: %s", persisted)
+	}
+	if !auditActionPresent(t, store, "dsh_plugin_disable") {
+		t.Errorf("audit line for dsh_plugin_disable missing")
+	}
+}
+
+func TestDshPlugins_Enable_RemovesDisableOverride(t *testing.T) {
+	store := ossfake.NewMemory()
+	exec := &fakeExecBackend{fileWrites: map[string]string{}}
+	var writeYAML string
+	exec.respond = func(cmd []string) (string, string, int, error) {
+		if strings.Contains(cmd[2], `cat "$D/cordis.patch.yml"`) {
+			return "- id: my-plugin\n  disabled: true\n- id: keep-plugin\n  disabled: true\n", "", 0, nil
+		}
+		if strings.Contains(cmd[2], `printf '%s' "$1"`) {
+			writeYAML = cmd[len(cmd)-1]
+			return "cordis.patch.yml enable applied for my-plugin", "", 0, nil
+		}
+		t.Errorf("unexpected exec command: %v", cmd)
+		return "", "", 1, nil
+	}
+	h, ss := newTestDshPluginsHandler(t, "embedded", exec, store,
+		checkpointTeam("team-a", "daily-carol"), dshTestWorker("daily-carol"))
+	body := `{"action":"enable","plugin":"my-plugin"}`
+	rec := httptest.NewRecorder()
+	h.StartOperation(rec, adminCaller(codingCliRequest(http.MethodPost, "/api/v1/workers/daily-carol/dsh-plugins/operations", body, "name", "daily-carol")))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	task := waitForDshTask(t, h, decodeJSON(t, rec.Body.String())["task_id"].(string))
+	if task.state != "done" || !task.restarted || task.exitCode != 0 {
+		t.Fatalf("task=%+v", task)
+	}
+	if ss.count() != 1 {
+		t.Errorf("stop+start calls=%d want 1 (apply-restart after a file change)", ss.count())
+	}
+	// Only the disable override for my-plugin is removed; the unrelated
+	// keep-plugin override stays.
+	if strings.Contains(writeYAML, "my-plugin") {
+		t.Fatalf("enable must remove my-plugin's override entry: %q", writeYAML)
+	}
+	if !strings.Contains(writeYAML, "keep-plugin") {
+		t.Fatalf("enable must leave unrelated overrides alone: %q", writeYAML)
+	}
+	persisted, err := store.GetObject(context.Background(), "agents/daily-carol/runtime/dsh/profile-patch.yml")
+	if err != nil {
+		t.Fatalf("enable did not persist the patch layer to OSS: %v", err)
+	}
+	if strings.Contains(string(persisted), "my-plugin") || !strings.Contains(string(persisted), "keep-plugin") {
+		t.Fatalf("persisted patch layer does not match the enable result: %s", persisted)
+	}
+	if !auditActionPresent(t, store, "dsh_plugin_enable") {
+		t.Errorf("audit line for dsh_plugin_enable missing")
+	}
+}
+
+func TestDshPlugins_Enable_NoOverride_NoRestart(t *testing.T) {
+	exec := &fakeExecBackend{fileWrites: map[string]string{}}
+	exec.respond = func(cmd []string) (string, string, int, error) {
+		if strings.Contains(cmd[2], `printf '%s' "$1"`) {
+			t.Errorf("a no-op enable must not write the patch layer")
+			return "", "", 0, nil
+		}
+		return "- id: other-plugin\n  disabled: true\n", "", 0, nil
+	}
+	h, ss := newTestDshPluginsHandler(t, "embedded", exec, nil,
+		checkpointTeam("team-a", "daily-carol"), dshTestWorker("daily-carol"))
+	body := `{"action":"enable","plugin":"my-plugin"}`
+	rec := httptest.NewRecorder()
+	h.StartOperation(rec, adminCaller(codingCliRequest(http.MethodPost, "/api/v1/workers/daily-carol/dsh-plugins/operations", body, "name", "daily-carol")))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	task := waitForDshTask(t, h, decodeJSON(t, rec.Body.String())["task_id"].(string))
+	if task.state != "done" || task.restarted || task.exitCode != 0 {
+		t.Fatalf("task=%+v", task)
+	}
+	if ss.count() != 0 {
+		t.Errorf("a no-op enable must not restart the worker, calls=%d", ss.count())
+	}
+	if !strings.Contains(task.output, "no change") {
+		t.Errorf("task output should explain the no-op: %q", task.output)
+	}
+}
+
+func TestDshPlugins_Toggle_Validation400(t *testing.T) {
+	exec := &fakeExecBackend{fileWrites: map[string]string{}}
+	exec.respond = func(cmd []string) (string, string, int, error) { return "", "", 0, nil }
+	h, _ := newTestDshPluginsHandler(t, "embedded", exec, nil,
+		checkpointTeam("team-a", "daily-carol"), dshTestWorker("daily-carol"))
+	cases := []struct {
+		body string
+		want string
+	}{
+		{`{"action":"enable","plugin":""}`, "non-empty plugin entry id"},
+		{`{"action":"disable","plugin":"bad id"}`, "invalid plugin entry id"},
+		{`{"action":"toggle","plugin":"x"}`, "action must be"},
+	}
+	for _, c := range cases {
+		rec := httptest.NewRecorder()
+		h.StartOperation(rec, adminCaller(codingCliRequest(http.MethodPost, "/api/v1/workers/daily-carol/dsh-plugins/operations", c.body, "name", "daily-carol")))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("body=%s status=%d want 400 (body=%s)", c.body, rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), c.want) {
+			t.Errorf("body=%s message %q missing %q", c.body, rec.Body.String(), c.want)
+		}
 	}
 }

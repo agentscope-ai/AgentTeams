@@ -13,6 +13,23 @@
 //	dsh plugin --profile headless add <spec>      install / install-over
 //	dsh plugin --profile headless remove <pkg>    uninstall
 //
+// enable/disable have no CLI verb (dsh plugin forwards to pnpm), so the
+// controller performs them as file-level writes of the profile's
+// cordis.patch.yml — the loader patch/disable layer DSH's own
+// plugin-manager tool writes through writePluginEnabled. disable upserts
+// an override entry {id, disabled: true} in the patch sequence; enable
+// removes such an override so the plugin's own default from the bundle
+// layers applies again. As with the CLI operations, the change takes
+// effect at the apply-restart that follows (headless bundles disable
+// HMR by design).
+//
+// Entry-config writes (the dsh-config-surface PUT and PutPluginConfig) only
+// rewrite the same loader patch layer. Each new DSH process reads that layer
+// at process start and the DSH bridge spawns a fresh process per turn, so
+// those writes report applies=next-turn/restartRequired=false and do not
+// restart the worker. Plugin install/remove and profile enable/disable
+// operations above still perform the apply-restart.
+//
 // The CLI runs against the RUNNING container: docker exec requires a
 // running container, and a headless profile is startup-only — a running
 // DSH process never mutates its profile files, so the CLI's file lock has
@@ -52,8 +69,10 @@ package server
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base32"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -61,6 +80,7 @@ import (
 	"net/http"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -102,6 +122,12 @@ var (
 	// dshPluginNamePattern validates a bare package name for remove
 	// (scoped @org/name or unscoped name, lowercase per npm convention).
 	dshPluginNamePattern = regexp.MustCompile(`^(@[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)*\/)?[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)*$`)
+	// dshPluginIDPattern validates a plugin entry id for enable/disable
+	// (the composition identity the loader matches on — usually the
+	// plugin package name). It is a character allow-list that excludes
+	// whitespace and shell metacharacters; the id only ever reaches the
+	// container as $1 of an sh -c.
+	dshPluginIDPattern = regexp.MustCompile(`^[A-Za-z0-9@:._~-]{1,256}$`)
 )
 
 // dshPluginExecer is the minimal backend capability this handler needs
@@ -139,6 +165,19 @@ type dshPluginHandler struct {
 	tasksMu   sync.Mutex
 	tasks     map[string]*dshPluginTask
 	lastPrune time.Time
+
+	// patchLocks holds one *sync.Mutex per worker name. Every writer that
+	// rewrites the whole cordis.patch.yml file (the two config PUT
+	// endpoints and the enable/disable operation) must hold this lock
+	// across its read-modify-write, or concurrent saves clobber each
+	// other's entries. The zero value is ready to use.
+	patchLocks sync.Map
+
+	// patchWrites counts in-flight config PUTs per worker. It is guarded
+	// by tasksMu and read by the operation busy gate, so a config save and
+	// an install/remove/enable/disable operation cannot interleave their
+	// container and OSS writes. The map is bounded by in-flight writes.
+	patchWrites map[string]int
 }
 
 type dshPluginTask struct {
@@ -157,12 +196,13 @@ type dshPluginTask struct {
 // in embedded mode — matching how lifecycle_handler resolves its backend).
 func NewDshPluginsHandler(c client.Client, namespace, kubeMode string, ac *audit.Client, store dshPluginStore, reg *backend.Registry) *dshPluginHandler {
 	h := &dshPluginHandler{
-		client:    c,
-		namespace: namespace,
-		kubeMode:  kubeMode,
-		audit:     ac,
-		store:     store,
-		tasks:     map[string]*dshPluginTask{},
+		client:      c,
+		namespace:   namespace,
+		kubeMode:    kubeMode,
+		audit:       ac,
+		store:       store,
+		tasks:       map[string]*dshPluginTask{},
+		patchWrites: map[string]int{},
 	}
 	h.execBackend = func(ctx context.Context, _ string) (dshPluginExecer, error) {
 		if reg == nil {
@@ -269,6 +309,59 @@ func (h *dshPluginHandler) dshPluginScope(w http.ResponseWriter, r *http.Request
 // from AGENTTEAMS_WORKER_HOME when the controller set it, else the default
 // /root/agentteams-fs/agents/<worker-name>).
 const dshProfileDirShell = `W=${AGENTTEAMS_WORKER_NAME:-}; D="${AGENTTEAMS_WORKER_HOME:-/root/agentteams-fs/agents/$W}/.dsh/profiles/headless"`
+
+// dshEntryCount counts the composed profile entries via --dump-config
+// without returning any composed value. It is best-effort: a failed count
+// leaves entry_count absent rather than failing the schema read.
+func dshEntryCount(ctx context.Context, eb dshPluginExecer, name, home string) int {
+	cmd := []string{"sh", "-c", "DSH_HOME=" + home + " dsh --profile headless --dump-config | grep -c '^- id:'"}
+	out, _, exit, err := eb.Exec(ctx, name, cmd, dshPluginsExecTimeout)
+	if err != nil || exit != 0 {
+		return 0
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(out))
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}
+
+// Schema returns the read-only DSH profile config schema for one worker.
+// It runs `dsh --dump-config-schema` inside the worker and returns the raw
+// JSON Schema plus a content hash. It never returns composed config values
+// (those can carry secrets).
+func (h *dshPluginHandler) Schema(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	eb, _, ok := h.dshPluginScope(w, r, name)
+	if !ok {
+		return
+	}
+	home := "/root/agentteams-fs/agents/" + name + "/.dsh"
+	cmd := []string{"sh", "-c", "DSH_HOME=" + home + " dsh --profile headless --dump-config-schema | head -c 4000000"}
+	out, stderr, exit, err := eb.Exec(r.Context(), name, cmd, dshPluginsExecTimeout)
+	if err != nil || exit != 0 {
+		httputil.WriteError(w, http.StatusBadGateway, "dsh schema dump failed: "+strings.TrimSpace(stderr))
+		return
+	}
+	var schema any
+	if err := json.Unmarshal([]byte(out), &schema); err != nil {
+		httputil.WriteError(w, http.StatusBadGateway, "dsh schema dump is not valid JSON")
+		return
+	}
+	sum := sha256.Sum256([]byte(out))
+	entryCount := dshEntryCount(r.Context(), eb, name, home)
+	body := map[string]any{
+		"worker":        name,
+		"read_only":     true,
+		"source":        "dsh --profile headless --dump-config-schema",
+		"schema_sha256": hex.EncodeToString(sum[:]),
+		"schema":        schema,
+	}
+	if entryCount > 0 {
+		body["entry_count"] = entryCount
+	}
+	httputil.WriteJSON(w, http.StatusOK, body)
+}
 
 // List serves GET /api/v1/workers/{name}/dsh-plugins: the profile
 // inventory read from the container (package.json dependencies + the
@@ -448,7 +541,8 @@ func (h *dshPluginHandler) Detail(w http.ResponseWriter, r *http.Request) {
 
 // PutPluginConfig serves PUT /api/v1/workers/{name}/dsh-plugins/config.
 // It updates the plugin's loader patch entry (the controller-visible
-// configuration) and reports that the worker must restart to load it.
+// configuration). The next DSH process reads the profile patch layer, so the
+// write reports applies=next-turn and restartRequired=false.
 func (h *dshPluginHandler) PutPluginConfig(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	eb, _, ok := h.dshPluginScope(w, r, name)
@@ -475,52 +569,123 @@ func (h *dshPluginHandler) PutPluginConfig(w http.ResponseWriter, r *http.Reques
 		httputil.WriteError(w, http.StatusBadRequest, "invalid plugin name")
 		return
 	}
-	read := []string{"sh", "-c", dshProfileDirShell + `; cat "$D/cordis.patch.yml" 2>/dev/null; exit 0`}
-	out, _, _, err := eb.Exec(r.Context(), name, read, dshPluginsExecTimeout)
-	if err != nil {
-		httputil.WriteError(w, http.StatusBadGateway, "worker exec failed: "+err.Error())
+	if !h.beginPatchWrite(name) {
+		httputil.WriteError(w, http.StatusConflict, "a DSH plugin operation is already running for this worker")
 		return
 	}
-	entries := []map[string]interface{}{}
+	defer h.endPatchWrite(name)
+	if err := h.upsertDshPatchEntry(r.Context(), eb, name, req.Plugin, req.Config); err != nil {
+		status := http.StatusBadGateway
+		switch {
+		case errors.Is(err, errDshPatchEncode):
+			status = http.StatusInternalServerError
+		case errors.Is(err, errDshPatchStoreUnavailable):
+			status = http.StatusServiceUnavailable
+		}
+		httputil.WriteError(w, status, err.Error())
+		return
+	}
+	httputil.WriteJSON(w, http.StatusOK, map[string]interface{}{
+		"ok": true, "plugin": req.Plugin,
+		"applies":         string(dshEntryConfigApplies()),
+		"restartRequired": dshEntryConfigRequiresRestart(),
+	})
+}
+
+// Errors whose HTTP status differs between the two config write endpoints;
+// every other upsert failure is reported as Bad Gateway by both.
+var (
+	errDshPatchEncode           = errors.New("encode patch layer failed")
+	errDshPatchStoreUnavailable = errors.New("config store unavailable")
+)
+
+// upsertDshPatchEntry replaces (or appends) one {id, config} loader patch
+// entry in the worker's cordis.patch.yml and persists the same document to
+// OSS. It is the single write path shared by PutPluginConfig and
+// PutEntryConfig. The per-worker lock spans the whole read-modify-write so a
+// concurrent save cannot overwrite an entry it has not seen. The container
+// file and the OSS copy are still written in sequence (not transactionally):
+// an OSS failure leaves the container file updated and returns an error.
+func (h *dshPluginHandler) upsertDshPatchEntry(ctx context.Context, eb dshPluginExecer, name, entryID string, cfg map[string]any) error {
+	lock := h.patchWriteLock(name)
+	lock.Lock()
+	defer lock.Unlock()
+
+	read := []string{"sh", "-c", dshProfileDirShell + `; cat "$D/cordis.patch.yml" 2>/dev/null; exit 0`}
+	out, _, _, err := eb.Exec(ctx, name, read, dshPluginsExecTimeout)
+	if err != nil {
+		return fmt.Errorf("worker exec failed: %w", err)
+	}
+	entries := []map[string]any{}
 	if strings.TrimSpace(out) != "" {
 		if err := yaml.Unmarshal([]byte(out), &entries); err != nil {
-			httputil.WriteError(w, http.StatusBadGateway, "unparseable patch layer: "+err.Error())
-			return
+			return fmt.Errorf("unparseable patch layer: %w", err)
 		}
 	}
 	found := false
-	for _, entry := range entries {
-		if entry["id"] == req.Plugin {
-			entry["config"] = req.Config
+	for i := range entries {
+		if entries[i]["id"] == entryID {
+			entries[i]["config"] = cfg
 			found = true
 			break
 		}
 	}
 	if !found {
-		entries = append(entries, map[string]interface{}{"id": req.Plugin, "config": req.Config})
+		entries = append(entries, map[string]any{"id": entryID, "config": cfg})
 	}
 	encoded, err := yaml.Marshal(entries)
 	if err != nil {
-		httputil.WriteError(w, http.StatusInternalServerError, "encode patch layer failed")
-		return
+		return errDshPatchEncode
 	}
 	payload := base64.StdEncoding.EncodeToString(encoded)
 	write := []string{"sh", "-c", dshProfileDirShell + `; printf %s "$1" | base64 -d > "$D/cordis.patch.yml"`, "--", payload}
-	if _, stderr, exit, err := eb.Exec(r.Context(), name, write, dshPluginsExecTimeout); err != nil || exit != 0 {
-		httputil.WriteError(w, http.StatusBadGateway, "write patch layer failed: "+stderr)
-		return
+	if _, stderr, exit, err := eb.Exec(ctx, name, write, dshPluginsExecTimeout); err != nil || exit != 0 {
+		return fmt.Errorf("write patch layer failed: %s", stderr)
 	}
 	if h.store == nil {
-		httputil.WriteError(w, http.StatusServiceUnavailable, "config store unavailable")
+		return errDshPatchStoreUnavailable
+	}
+	if err := h.store.PutObject(ctx, "agents/"+name+"/runtime/dsh/profile-patch.yml", encoded); err != nil {
+		return fmt.Errorf("persist patch layer failed: %v", err)
+	}
+	return nil
+}
+
+// patchWriteLock returns the mutex serializing patch-layer writes for one
+// worker. Entries are never removed; the map is bounded by the number of
+// workers the controller has served in this process.
+func (h *dshPluginHandler) patchWriteLock(name string) *sync.Mutex {
+	value, _ := h.patchLocks.LoadOrStore(name, &sync.Mutex{})
+	return value.(*sync.Mutex)
+}
+
+// beginPatchWrite reserves the worker's config-write gate. It checks the
+// operation busy gate under tasksMu, so an operation cannot start between
+// the check and the reservation (StartOperation checks patchWrites under the
+// same mutex). On success the caller must call endPatchWrite.
+func (h *dshPluginHandler) beginPatchWrite(name string) bool {
+	h.tasksMu.Lock()
+	defer h.tasksMu.Unlock()
+	for _, t := range h.tasks {
+		if (t.state == "running" || t.state == "restarting") && t.worker == name {
+			return false
+		}
+	}
+	if h.patchWrites == nil {
+		h.patchWrites = map[string]int{}
+	}
+	h.patchWrites[name]++
+	return true
+}
+
+func (h *dshPluginHandler) endPatchWrite(name string) {
+	h.tasksMu.Lock()
+	defer h.tasksMu.Unlock()
+	if h.patchWrites[name] <= 1 {
+		delete(h.patchWrites, name)
 		return
 	}
-	if err := h.store.PutObject(r.Context(), "agents/"+name+"/runtime/dsh/profile-patch.yml", encoded); err != nil {
-		httputil.WriteError(w, http.StatusBadGateway, "persist patch layer failed: "+err.Error())
-		return
-	}
-	httputil.WriteJSON(w, http.StatusOK, map[string]interface{}{
-		"ok": true, "plugin": req.Plugin, "restartRequired": true,
-	})
+	h.patchWrites[name]--
 }
 
 // StartOperation serves POST /api/v1/workers/{name}/dsh-plugins/operations.
@@ -539,6 +704,7 @@ func (h *dshPluginHandler) StartOperation(w http.ResponseWriter, r *http.Request
 		Action  string `json:"action"`
 		Spec    string `json:"spec"`    // install: package spec
 		Package string `json:"package"` // remove: package name
+		Plugin  string `json:"plugin"`  // enable/disable: plugin entry id
 	}
 	body, ok := readDshPluginsBody(w, r)
 	if !ok {
@@ -570,8 +736,18 @@ func (h *dshPluginHandler) StartOperation(w http.ResponseWriter, r *http.Request
 			return
 		}
 		arg = req.Package
+	case "enable", "disable":
+		if req.Plugin == "" {
+			httputil.WriteError(w, http.StatusBadRequest, req.Action+" requires a non-empty plugin entry id")
+			return
+		}
+		if !dshPluginIDPattern.MatchString(req.Plugin) {
+			httputil.WriteError(w, http.StatusBadRequest, "invalid plugin entry id")
+			return
+		}
+		arg = req.Plugin
 	default:
-		httputil.WriteError(w, http.StatusBadRequest, `action must be "install" or "remove"`)
+		httputil.WriteError(w, http.StatusBadRequest, `action must be "install", "remove", "enable", or "disable"`)
 		return
 	}
 
@@ -585,6 +761,11 @@ func (h *dshPluginHandler) StartOperation(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
+	if h.patchWrites[name] > 0 {
+		h.tasksMu.Unlock()
+		httputil.WriteError(w, http.StatusConflict, "a DSH configuration write is in progress for this worker")
+		return
+	}
 	h.pruneTasksLocked()
 	taskID := newDshPluginTaskID()
 	h.tasks[taskID] = &dshPluginTask{worker: name, action: req.Action, arg: arg, state: "running"}
@@ -597,7 +778,7 @@ func (h *dshPluginHandler) StartOperation(w http.ResponseWriter, r *http.Request
 	go h.runOperation(name, eb, taskID, req.Action, arg)
 	writeDshPluginsJSON(w, http.StatusAccepted, map[string]interface{}{
 		"task_id": taskID, "worker": name, "action": req.Action,
-		"spec": req.Spec, "package": req.Package, "state": "running",
+		"spec": req.Spec, "package": req.Package, "plugin": req.Plugin, "state": "running",
 	})
 }
 
@@ -623,40 +804,67 @@ func (h *dshPluginHandler) runOperation(name string, eb dshPluginExecer, taskID,
 		}
 	}
 
-	// 2. The CLI. The user argument only ever reaches $1 of the sh -c;
-	//    the script text is fixed. DSH_HOME is resolved exactly like the
-	//    worker entrypoint resolves it. The HTTP actions map onto pnpm
-	//    verbs passed through the DSH CLI (dsh plugin <args> forwards
-	//    non-exemption arguments to pnpm inside the profile under its
-	//    file lock and engines.dsh gate): install -> add, remove -> remove.
-	cliVerb := "add"
-	if action == "remove" {
-		cliVerb = "remove"
-	}
-	cmd := []string{"sh", "-c",
-		`W=${AGENTTEAMS_WORKER_NAME:?AGENTTEAMS_WORKER_NAME unset}; ` +
-			`export DSH_HOME="${AGENTTEAMS_WORKER_HOME:-/root/agentteams-fs/agents/$W}/.dsh"; ` +
-			`exec dsh plugin --profile headless ` + cliVerb + ` "$1"`, "sh", arg}
-	stdout, stderr, exit, err := eb.Exec(ctx, name, cmd, dshPluginsOpTimeout)
-	combined := stdout
-	if stderr != "" {
-		combined = combined + "\n[stderr]\n" + stderr
-	}
-	tail := combined
-	if len(tail) > dshPluginsOutputTail {
-		tail = "…[truncated]\n" + tail[len(tail)-dshPluginsOutputTail:]
-	}
-	if err != nil {
-		h.finishTask(taskID, "failed", -1, "worker exec failed: "+err.Error()+"\n"+tail, false)
-		log.FromContext(ctx).Error(err, "worker dsh plugin operation failed (exec)", "worker", name, "task", taskID)
-		return
-	}
-	if exit != 0 {
-		// Failed pnpm operation: the profile manifest is unchanged, so the
-		// worker keeps its previous state and is NOT restarted.
-		h.finishTask(taskID, "failed", exit, tail, false)
-		log.FromContext(ctx).Info("worker dsh plugin operation failed (cli)", "worker", name, "task", taskID, "exit", exit)
-		return
+	// 2. Perform the change. install/remove run through the DSH CLI;
+	//    enable/disable are file-level writes of the profile's
+	//    cordis.patch.yml (no CLI verb exists for them), executed by
+	//    togglePluginLayer and reported through the same tail/exit
+	//    variables so the shared apply-restart below applies to both.
+	var tail string
+	exit := 0
+	if action == "enable" || action == "disable" {
+		var changed bool
+		tail, changed, exit = h.togglePluginLayer(ctx, name, eb, action, arg)
+		if exit != 0 {
+			// File-level failure: the patch layer was not written (the
+			// write happens only after a successful read + compute), so
+			// the worker keeps its previous state and is NOT restarted.
+			h.finishTask(taskID, "failed", -1, tail, false)
+			log.FromContext(ctx).Info("worker dsh plugin toggle failed", "worker", name, "task", taskID, "action", action)
+			return
+		}
+		if !changed {
+			// No file change: the plugin already carries the requested
+			// state, so no apply-restart is needed.
+			h.finishTask(taskID, "done", 0, tail, false)
+			log.FromContext(ctx).Info("worker dsh plugin toggle no-op", "worker", name, "task", taskID, "action", action)
+			return
+		}
+	} else {
+		// The CLI. The user argument only ever reaches $1 of the sh -c;
+		// the script text is fixed. DSH_HOME is resolved exactly like the
+		// worker entrypoint resolves it. The HTTP actions map onto pnpm
+		// verbs passed through the DSH CLI (dsh plugin <args> forwards
+		// non-exemption arguments to pnpm inside the profile under its
+		// file lock and engines.dsh gate): install -> add, remove -> remove.
+		cliVerb := "add"
+		if action == "remove" {
+			cliVerb = "remove"
+		}
+		cmd := []string{"sh", "-c",
+			`W=${AGENTTEAMS_WORKER_NAME:?AGENTTEAMS_WORKER_NAME unset}; ` +
+				`export DSH_HOME="${AGENTTEAMS_WORKER_HOME:-/root/agentteams-fs/agents/$W}/.dsh"; ` +
+				`exec dsh plugin --profile headless ` + cliVerb + ` "$1"`, "sh", arg}
+		stdout, stderr, cliExit, err := eb.Exec(ctx, name, cmd, dshPluginsOpTimeout)
+		combined := stdout
+		if stderr != "" {
+			combined = combined + "\n[stderr]\n" + stderr
+		}
+		tail = combined
+		if len(tail) > dshPluginsOutputTail {
+			tail = "…[truncated]\n" + tail[len(tail)-dshPluginsOutputTail:]
+		}
+		if err != nil {
+			h.finishTask(taskID, "failed", -1, "worker exec failed: "+err.Error()+"\n"+tail, false)
+			log.FromContext(ctx).Error(err, "worker dsh plugin operation failed (exec)", "worker", name, "task", taskID)
+			return
+		}
+		if cliExit != 0 {
+			// Failed pnpm operation: the profile manifest is unchanged, so
+			// the worker keeps its previous state and is NOT restarted.
+			h.finishTask(taskID, "failed", cliExit, tail, false)
+			log.FromContext(ctx).Info("worker dsh plugin operation failed (cli)", "worker", name, "task", taskID, "exit", cliExit)
+			return
+		}
 	}
 
 	// 3. Apply-restart (stop + start), the same pair as /restart.
@@ -677,6 +885,146 @@ func (h *dshPluginHandler) runOperation(name string, eb dshPluginExecer, taskID,
 	h.markWorkerRunning(ctx, name)
 	h.finishTask(taskID, "done", exit, tail, true)
 	log.FromContext(ctx).Info("worker dsh plugin operation applied", "worker", name, "task", taskID, "action", action)
+}
+
+// togglePluginLayer performs plugin enable/disable as a file-level write
+// of the profile's cordis.patch.yml — the loader patch/disable layer
+// DSH's own plugin-manager tool writes through writePluginEnabled. There
+// is no CLI verb for the operation (dsh plugin forwards to pnpm), so the
+// controller writes the file directly. The per-worker patch lock
+// serializes the write with the config PUTs, while the operation busy
+// gate keeps an install/remove operation from interleaving with a save.
+// A running headless DSH process never mutates profile files, so there
+// is no DSH-side lock competitor.
+//
+// Semantics mirror the DSH implementation, restricted to id-addressed
+// overrides:
+//
+//	disable id: an override entry {id: <id>, disabled: true} is upserted
+//	            at the end of the patch sequence (or flipped on an
+//	            existing override for the same id);
+//	enable id: the plugin's disable override is removed so the plugin's
+//	           own default from the bundle layers applies again; an
+//	           override that already carries disabled: false is a no-op.
+//
+// It returns (message, changed, exit): changed == false and exit == 0
+// marks a no-op (the plugin already carries the requested state, the
+// file is not written, and no apply-restart is needed); non-zero exit
+// marks a failure that leaves the patch layer unchanged. The file is
+// serialized with yaml.v3, so comments in a hand-edited cordis.patch.yml
+// do not survive a round-trip; the file is machine-managed by design and
+// the inventory endpoint exposes patchLayerRaw for inspection.
+func (h *dshPluginHandler) togglePluginLayer(ctx context.Context, name string, eb dshPluginExecer, action, id string) (string, bool, int) {
+	// Serialize with the config PUTs: all patch-layer writers do the same
+	// read-modify-write of cordis.patch.yml, so they share this lock.
+	lock := h.patchWriteLock(name)
+	lock.Lock()
+	defer lock.Unlock()
+
+	// Read the current patch layer. The worker name must be set inside
+	// the container (dshProfileDirShell's empty default would yield a
+	// bogus path) and the profile directory must exist — a worker that
+	// has never started DSH has no profile to toggle.
+	readCmd := []string{"sh", "-c",
+		`W=${AGENTTEAMS_WORKER_NAME:?AGENTTEAMS_WORKER_NAME unset}; ` +
+			`D="${AGENTTEAMS_WORKER_HOME:-/root/agentteams-fs/agents/$W}/.dsh/profiles/headless"; ` +
+			`[ -d "$D" ] || { echo "profile directory does not exist: $D"; exit 2; }; ` +
+			`cat "$D/cordis.patch.yml" 2>/dev/null; exit 0`}
+	stdout, stderr, exit, err := eb.Exec(ctx, name, readCmd, dshPluginsExecTimeout)
+	if err != nil {
+		return "worker exec failed: " + err.Error(), false, -1
+	}
+	combined := stdout
+	if stderr != "" {
+		combined = combined + "\n[stderr]\n" + stderr
+	}
+	if exit == 2 {
+		return "profile not initialized: " + strings.TrimSpace(combined), false, 2
+	}
+	if exit != 0 {
+		return "read patch layer failed (exit " + strconv.Itoa(exit) + "): " + strings.TrimSpace(combined), false, exit
+	}
+
+	patchRaw := strings.TrimSpace(stdout)
+	var entries []map[string]interface{}
+	if patchRaw != "" {
+		if err := yaml.Unmarshal([]byte(patchRaw), &entries); err != nil {
+			return "patch_layer_unreadable: " + err.Error(), false, -1
+		}
+	}
+
+	// The loader's override lookup keeps the LAST id-matching entry that
+	// is a plain mapping without an insert key (name-qualified overrides
+	// are addressed by id only from this surface).
+	idx := -1
+	for i := len(entries) - 1; i >= 0; i-- {
+		if _, isInsert := entries[i]["insert"]; isInsert {
+			continue
+		}
+		if v, _ := entries[i]["id"].(string); v == id {
+			idx = i
+			break
+		}
+	}
+
+	switch action {
+	case "disable":
+		if idx >= 0 && entries[idx]["disabled"] == true {
+			return "no change: " + id + " already carries a disable override", false, 0
+		}
+		if idx >= 0 {
+			entries[idx]["disabled"] = true
+		} else {
+			entries = append(entries, map[string]interface{}{"id": id, "disabled": true})
+		}
+	case "enable":
+		if idx < 0 {
+			return "no change: " + id + " has no override; the bundle-layer default already applies", false, 0
+		}
+		if entries[idx]["disabled"] != true {
+			return "no change: " + id + " has no disable override to remove", false, 0
+		}
+		entries = append(entries[:idx], entries[idx+1:]...)
+	}
+	if entries == nil {
+		entries = []map[string]interface{}{}
+	}
+
+	newYAML, err := yaml.Marshal(entries)
+	if err != nil {
+		return "patch layer marshal failed: " + err.Error(), false, -1
+	}
+	// The content only ever reaches $1 of the sh -c (printf %s does not
+	// interpret its argument); the tmp + rename pair makes the write
+	// atomic inside the container. id is allow-list validated, so
+	// embedding it in the fixed echo text is safe.
+	writeCmd := []string{"sh", "-c",
+		`W=${AGENTTEAMS_WORKER_NAME:?AGENTTEAMS_WORKER_NAME unset}; ` +
+			`D="${AGENTTEAMS_WORKER_HOME:-/root/agentteams-fs/agents/$W}/.dsh/profiles/headless"; ` +
+			`printf '%s' "$1" > "$D/cordis.patch.yml.tmp" && mv "$D/cordis.patch.yml.tmp" "$D/cordis.patch.yml" && echo "cordis.patch.yml ` + action + ` applied for ` + id + `"`, "sh", string(newYAML)}
+	stdout, stderr, exit, err = eb.Exec(ctx, name, writeCmd, dshPluginsExecTimeout)
+	combined = stdout
+	if stderr != "" {
+		combined = combined + "\n[stderr]\n" + stderr
+	}
+	if err != nil {
+		return "worker exec failed: " + err.Error() + "\n" + combined, false, -1
+	}
+	if exit != 0 {
+		return "write patch layer failed (exit " + strconv.Itoa(exit) + "): " + combined, false, exit
+	}
+	// Persist the same document to OSS, the copy the worker entrypoint
+	// restores at start; config PUTs use the same key and contract. The
+	// container and OSS writes are sequential, not transactional: an OSS
+	// failure leaves the container file changed and fails the operation
+	// before the apply-restart.
+	if h.store == nil {
+		return "config store unavailable", false, -1
+	}
+	if err := h.store.PutObject(ctx, "agents/"+name+"/runtime/dsh/profile-patch.yml", newYAML); err != nil {
+		return "persist patch layer failed: " + err.Error(), false, -1
+	}
+	return "cordis.patch.yml " + action + " applied for " + id + " (effective at the apply-restart)", true, 0
 }
 
 // markWorkerRunning mirrors the /restart lifecycle verb's declarative

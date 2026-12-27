@@ -71,7 +71,7 @@ type Cache struct {
 	entries map[string]*ClusterEntry
 	// clusterLocks serializes builds and renewals per cluster so a slow remote
 	// cluster never blocks operations for the others. Guarded by mu.
-	clusterLocks   map[string]*sync.Mutex
+	clusterLocks   map[string]*clusterLock
 	credClient     credprovider.Client
 	scheme         *runtime.Scheme
 	ctrlClient     client.Client
@@ -86,7 +86,7 @@ type Cache struct {
 func NewCache(cfg CacheConfig) *Cache {
 	return &Cache{
 		entries:        make(map[string]*ClusterEntry),
-		clusterLocks:   make(map[string]*sync.Mutex),
+		clusterLocks:   make(map[string]*clusterLock),
 		credClient:     cfg.CredClient,
 		scheme:         cfg.Scheme,
 		ctrlClient:     cfg.CtrlClient,
@@ -102,18 +102,31 @@ func (c *Cache) RegisterWatch(ctrl controller.Controller, obj client.Object, h h
 	c.watches = append(c.watches, remoteWatch{ctrl: ctrl, object: obj, handler: h, predicates: preds})
 }
 
-// lockCluster serializes builds and renewals for one cluster. The global map
-// lock is only held to look the per-cluster mutex up, never across network I/O.
-func (c *Cache) lockCluster(clusterID string) *sync.Mutex {
+type clusterLock struct {
+	mu    sync.Mutex
+	users int // builders, removers and waiters, protected by Cache.mu
+}
+
+// Serialize lifecycle operations per cluster without holding the map lock over I/O.
+func (c *Cache) lockCluster(clusterID string) func() {
 	c.mu.Lock()
-	lock, ok := c.clusterLocks[clusterID]
-	if !ok {
-		lock = &sync.Mutex{}
+	lock := c.clusterLocks[clusterID]
+	if lock == nil {
+		lock = &clusterLock{}
 		c.clusterLocks[clusterID] = lock
 	}
+	lock.users++
 	c.mu.Unlock()
-	lock.Lock()
-	return lock
+	lock.mu.Lock()
+	return func() {
+		lock.mu.Unlock()
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		lock.users--
+		if lock.users == 0 {
+			delete(c.clusterLocks, clusterID)
+		}
+	}
 }
 
 // GetOrCreate returns the cached client for the cluster, or creates one
@@ -128,8 +141,8 @@ func (c *Cache) GetOrCreate(ctx context.Context, clusterID string) (*ClusterEntr
 	}
 	c.mu.RUnlock()
 
-	lock := c.lockCluster(clusterID)
-	defer lock.Unlock()
+	unlock := c.lockCluster(clusterID)
+	defer unlock()
 
 	// Another caller may have built the entry while this one waited.
 	c.mu.RLock()
@@ -154,6 +167,8 @@ func (c *Cache) GetOrCreate(ctx context.Context, clusterID string) (*ClusterEntr
 
 // Remove deletes a cached cluster entry and stops its informer.
 func (c *Cache) Remove(clusterID string) {
+	unlock := c.lockCluster(clusterID)
+	defer unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -232,11 +247,11 @@ func (c *Cache) maintain(ctx context.Context) {
 // kubeconfig from the STS provider. Like GetOrCreate it builds outside the
 // global lock so other clusters are not blocked by a slow renewal.
 func (c *Cache) renewEntry(ctx context.Context, clusterID string) error {
-	lock := c.lockCluster(clusterID)
-	defer lock.Unlock()
+	unlock := c.lockCluster(clusterID)
+	defer unlock()
 
 	c.mu.RLock()
-	_, tracked := c.entries[clusterID]
+	previous, tracked := c.entries[clusterID]
 	c.mu.RUnlock()
 	if !tracked {
 		return nil // removed between snapshot and renewal
@@ -249,20 +264,10 @@ func (c *Cache) renewEntry(ctx context.Context, clusterID string) error {
 	}
 
 	c.mu.Lock()
-	previous, stillTracked := c.entries[clusterID]
-	if stillTracked {
-		c.entries[clusterID] = newEntry
-	}
+	c.entries[clusterID] = newEntry
 	c.mu.Unlock()
-	if !stillTracked {
-		// Removed while the renewal was in flight: drop the fresh entry.
-		if newEntry.cancel != nil {
-			newEntry.cancel()
-		}
-		return nil
-	}
 
-	// Stop old informer before the replacement takes effect.
+	// The per-cluster lock excludes concurrent removal and replacement.
 	if previous.cancel != nil {
 		previous.cancel()
 	}

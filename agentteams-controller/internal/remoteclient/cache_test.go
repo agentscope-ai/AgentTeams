@@ -399,3 +399,35 @@ func TestCache_GetOrCreate_SlowClusterDoesNotBlockOthers(t *testing.T) {
 		t.Fatalf("slow GetOrCreate: %v", err)
 	}
 }
+
+func TestCache_RemoveDuringBuild(t *testing.T) {
+	cred := &blockingCredClient{entered: make(chan struct{}), release: make(chan struct{})}
+	scheme := newTestScheme(t)
+	c := NewCache(CacheConfig{CredClient: cred, CtrlClient: fake.NewClientBuilder().WithScheme(scheme).Build(), Scheme: scheme})
+	c.skipHealthCheck = true
+	built := make(chan error, 1)
+	go func() { _, err := c.GetOrCreate(t.Context(), "slow"); built <- err }()
+	select {
+	case <-cred.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("build never started")
+	}
+	removed := make(chan struct{})
+	go func() { c.Remove("slow"); close(removed) }()
+	select {
+	case <-removed:
+		t.Error("removal returned before the build completed")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(cred.release)
+	if err := <-built; err != nil {
+		t.Fatal(err)
+	}
+	<-removed
+	if c.entries["slow"] != nil {
+		t.Error("client recreated after removal")
+	}
+	if len(c.clusterLocks) != 0 {
+		t.Error("unused cluster locks retained")
+	}
+}

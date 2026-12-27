@@ -3,14 +3,14 @@ package server
 import (
 	"context"
 	"encoding/json"
+	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/matrix"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
-	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/matrix"
-	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
+	"unicode/utf8"
 )
 
 func f044LargeHandoffEvent() coordinationEvent {
@@ -147,5 +147,35 @@ func TestMatrixFailureClassification(t *testing.T) {
 	}
 	if matrixSendFailurePermanent(&matrixSendError{StatusCode: 0, ErrorText: "connection refused"}) {
 		t.Fatal("network error should stay retryable")
+	}
+}
+
+func TestMatrixTokenFetchFailureIsRetryable(t *testing.T) {
+	err := &matrixSendError{TokenFetch: true, ErrorText: "read credential: i/o timeout"}
+	if matrixSendFailurePermanent(err) {
+		t.Fatal("local credential read failure must stay retryable")
+	}
+	if matrixAuthRefreshable(err, authpkg.RoleManager) {
+		t.Fatal("local credential read failure must not trigger the manager token refresh")
+	}
+	if got := err.Error(); !strings.Contains(got, "matrix token unavailable") || strings.Contains(got, "status=") {
+		t.Fatalf("unexpected message: %q", got)
+	}
+	if !matrixSendFailurePermanent(&matrixSendError{StatusCode: http.StatusUnauthorized}) {
+		t.Fatal("a real 401 must still be permanent")
+	}
+}
+
+func TestMatrixSendErrorTruncatesOnRuneBoundary(t *testing.T) {
+	err := &matrixSendError{StatusCode: http.StatusInternalServerError, ErrorText: strings.Repeat("错", 200)}
+	got := err.Error()
+	if !utf8.ValidString(got) {
+		t.Fatalf("error text is not valid UTF-8: %q", got)
+	}
+	if strings.ContainsRune(got, utf8.RuneError) || !strings.HasSuffix(got, "...") {
+		t.Fatalf("unexpected truncation: %q", got)
+	}
+	if !strings.Contains(got, "status=500") {
+		t.Fatalf("status lost: %q", got)
 	}
 }

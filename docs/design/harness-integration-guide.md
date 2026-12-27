@@ -778,3 +778,13 @@ Repeated registration of the same actual Worker instance, process and runtime mu
 Run Harness tests against the explicitly selected shared Core source, including its telemetry library. Tests that require an installed native SDK must run in the native-image job as well as the lightweight suite; an optional import in a lightweight environment is not native acceptance. Use both unittest-style and pytest-style collection when the repository contains both.
 
 Polling recovery tests must supply a finite sequence of failures followed by success and an explicit test stop. Verify bounded backoff and preservation of the same process/state, rather than expecting the bridge to exit after three failures. A mocked sleep with a permanently failing poll can make a test spin indefinitely and does not demonstrate a runtime crash.
+
+### Docker Worker 项目执行与持久化工具验收
+
+接入原生订阅运行时的编码工具时，分别核验登录、工具调度和项目执行三个进程的身份与可见资源。运行时已有 Git 或可持久化工具目录，不能单独证明项目脚本能安全执行。按实际支持的宿主机、架构和角色保留下列证据。
+
+- 用同一成员 UID 替换容器后复用工具和项目。删除后以同名新 UID 创建成员，确认旧登录、项目和工具均不可见。工具卷不可用时验证降级提示和工具目录行为。
+- 用部署时真实启用的 seccomp、AppArmor 和非特权 UID 运行。若沙箱初始化失败，拒绝本次执行，不得回退到宿主 Shell 或登录进程。验证普通 Worker 和模型参数不能开启部署侧未授权的执行能力。
+- 通过真实工具入口验证一次审批只绑定一组参数，拒绝、取消或重复请求均不产生额外执行。确认只读工具链、当前任务项目目录、经确认的输入可用，其他任务、登录卷、平台令牌、Docker Socket 以及未授权网络均不可访问。
+- 运行 Git 修改、失败测试、修正和复测，核对差异、命令进度和原会话下载文件的哈希。拒绝符号链接、非普通文件和越界导出。中断后检查已执行的副作用，结果不确定时不得自动重放。
+- 分开记录离线测试、镜像验证和真实模型交付。对运行时声明支持的工具链逐一验证，区分离线构建、联网拉取依赖和远端推送。

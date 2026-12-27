@@ -65,13 +65,18 @@ func DefaultEntriesForWorker() []v1beta1.AccessEntry {
 // set applied when a Worker referenced by a Team omits accessEntries.
 // Mirrors the embedded-mode policy produced by
 // oss.MinIOAdminClient.buildWorkerPolicy when teamName != "": read/
-// write/list/delete on the member's own agent prefix, on the shared
-// prefix, and on the team-scoped prefix, plus read/list on centrally uploaded
-// AgentSpec packages.
+// write/list/delete on the member's own agent prefix and on the shared
+// prefix, plus read/write only on the enumerated team subprefixes
+// (shared/tasks, shared/events, own memory-digest/<self.name>) and
+// read/list on the remaining team subprefixes (skills, facts, reports,
+// knowledge, legacy shared/projects) and centrally uploaded AgentSpec
+// packages. There is no blanket teams/${self.team}/* grant (T-55,
+// 2026-12-27); new project bytes go to projects/<uid>/, which is granted
+// only when explicitly enumerated, never by default here.
 //
 // Leader and team workers share the same default scope — the leader is
 // not elevated with cross-member access. Cross-member collaboration is
-// expected to flow through the shared teams/<team>/* prefix.
+// expected to flow through the narrowed team subprefixes.
 //
 // The returned entries contain the ${self.name} / ${self.team} templates
 // which are resolved by Resolver.resolveTeamMember before leaving the
@@ -88,8 +93,12 @@ func DefaultEntriesForTeamMember() []v1beta1.AccessEntry {
 					"agents/${self.name}/*",
 					"shared/",
 					"shared/*",
-					"teams/${self.team}/",
-					"teams/${self.team}/*",
+					"teams/${self.team}/shared/tasks/",
+					"teams/${self.team}/shared/tasks/*",
+					"teams/${self.team}/shared/events/",
+					"teams/${self.team}/shared/events/*",
+					"teams/${self.team}/memory-digest/${self.name}/",
+					"teams/${self.team}/memory-digest/${self.name}/*",
 				},
 			}),
 		},
@@ -99,6 +108,18 @@ func DefaultEntriesForTeamMember() []v1beta1.AccessEntry {
 			Scope: jsonObj(map[string]any{
 				"bucketRef": "workspace",
 				"prefixes": []any{
+					"teams/${self.team}/skills/",
+					"teams/${self.team}/skills/*",
+					"teams/${self.team}/memory-digest/",
+					"teams/${self.team}/memory-digest/*",
+					"teams/${self.team}/facts/",
+					"teams/${self.team}/facts/*",
+					"teams/${self.team}/shared/reports/",
+					"teams/${self.team}/shared/reports/*",
+					"teams/${self.team}/shared/knowledge/",
+					"teams/${self.team}/shared/knowledge/*",
+					"teams/${self.team}/shared/projects/",
+					"teams/${self.team}/shared/projects/*",
 					"agentteams-config/packages/",
 					"agentteams-config/packages/*",
 				},

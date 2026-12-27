@@ -200,7 +200,7 @@ func TestMinIOAdminClient_BuildWorkerPolicy(t *testing.T) {
 		if p == "agents/" {
 			hasAgentsParent = true
 		}
-		if p == "teams/team-dev" || p == "teams/team-dev/*" {
+		if p == "teams/team-dev/shared/tasks/*" || p == "teams/team-dev/shared/events/*" {
 			hasTeam = true
 		}
 		if p == "agents/worker-1/" {
@@ -244,7 +244,8 @@ func TestMinIOAdminClient_BuildWorkerPolicy(t *testing.T) {
 		t.Errorf("expected AgentSpec package prefix in list conditions: %v", prefixes)
 	}
 
-	// Verify team resource in RW statement
+	// Verify team subprefix resources in RW statement (T-55: no blanket
+	// teams/<team>/* grant; enumerated subprefixes only).
 	rwStmt := policy.Statement[2]
 	hasTeamResource := false
 	hasTeamExactResource := false
@@ -254,10 +255,10 @@ func TestMinIOAdminClient_BuildWorkerPolicy(t *testing.T) {
 	hasSharedExactResource := false
 	hasTeamDirResource := false
 	for _, r := range rwStmt.Resource {
-		if r == "arn:aws:s3:::agentteams-storage/teams/team-dev/*" {
+		if r == "arn:aws:s3:::agentteams-storage/teams/team-dev/shared/tasks/*" {
 			hasTeamResource = true
 		}
-		if r == "arn:aws:s3:::agentteams-storage/teams/team-dev" {
+		if r == "arn:aws:s3:::agentteams-storage/teams/team-dev/shared/tasks" {
 			hasTeamExactResource = true
 		}
 		if r == "arn:aws:s3:::agentteams-storage/agents/worker-1" {
@@ -272,15 +273,15 @@ func TestMinIOAdminClient_BuildWorkerPolicy(t *testing.T) {
 		if r == "arn:aws:s3:::agentteams-storage/shared/tasks/" {
 			hasSharedDirResource = true
 		}
-		if r == "arn:aws:s3:::agentteams-storage/teams/team-dev/" {
+		if r == "arn:aws:s3:::agentteams-storage/teams/team-dev/shared/tasks/" {
 			hasTeamDirResource = true
 		}
 	}
 	if !hasTeamResource {
-		t.Errorf("expected team resource in RW statement: %v", rwStmt.Resource)
+		t.Errorf("expected team shared/tasks resource in RW statement: %v", rwStmt.Resource)
 	}
 	if !hasTeamExactResource {
-		t.Errorf("expected exact team resource in RW statement: %v", rwStmt.Resource)
+		t.Errorf("expected exact team shared/tasks resource in RW statement: %v", rwStmt.Resource)
 	}
 	if !hasWorkerExactResource {
 		t.Errorf("expected exact worker resource in RW statement: %v", rwStmt.Resource)
@@ -482,5 +483,135 @@ func TestWorkerPolicySharedNarrowing(t *testing.T) {
 	}
 	if !found {
 		t.Error("leader policy must grant shared/projects/* (project reports)")
+	}
+}
+
+// TestWorkerPolicyTeamNarrowing pins the 2026-12-27 T-55 narrowing of the
+// blanket teams/<team>/* RW grant to enumerated subprefixes.
+func TestWorkerPolicyTeamNarrowing(t *testing.T) {
+	c := NewMinIOAdminClient(Config{})
+	anyAllow := func(policy s3Policy, action, resource string) bool {
+		for _, st := range policy.Statement {
+			if st.Effect == "Allow" && stringSliceContains(st.Action, action) && stringSliceContains(st.Resource, resource) {
+				return true
+			}
+		}
+		return false
+	}
+	anyDeny := func(policy s3Policy, action, resource string) bool {
+		for _, st := range policy.Statement {
+			if st.Effect == "Deny" && stringSliceContains(st.Action, action) && stringSliceContains(st.Resource, resource) {
+				return true
+			}
+		}
+		return false
+	}
+	base := "arn:aws:s3:::agentteams-storage/teams/team-dev"
+	policy := c.buildWorkerPolicy("worker-1", "agentteams-storage", "team-dev", false, false)
+
+	// No blanket team grant, in any form, for any action.
+	for _, r := range []string{base, base + "/", base + "/*"} {
+		for _, action := range []string{"s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:ListBucket"} {
+			if anyAllow(policy, action, r) {
+				t.Errorf("team policy must not grant %s on blanket %s", action, r)
+			}
+		}
+	}
+	// Writable: own task artifacts, event archive, own memory-digest only.
+	for _, r := range []string{base + "/shared/tasks/*", base + "/shared/events/*", base + "/memory-digest/worker-1/*"} {
+		for _, action := range []string{"s3:GetObject", "s3:PutObject", "s3:DeleteObject"} {
+			if !anyAllow(policy, action, r) {
+				t.Errorf("team policy must grant %s on %s", action, r)
+			}
+		}
+	}
+	// Read-only: skills, facts, reports, knowledge, others' digest, legacy projects.
+	for _, r := range []string{
+		base + "/skills/*", base + "/facts/*", base + "/shared/reports/*",
+		base + "/shared/knowledge/*", base + "/memory-digest/*", base + "/shared/projects/*",
+	} {
+		if !anyAllow(policy, "s3:GetObject", r) {
+			t.Errorf("team policy must read %s", r)
+		}
+		for _, action := range []string{"s3:PutObject", "s3:DeleteObject"} {
+			if anyAllow(policy, action, r) {
+				t.Errorf("team policy must not grant %s on read-only %s", action, r)
+			}
+		}
+	}
+	// Another member's digest contribution is not writable.
+	if anyAllow(policy, "s3:PutObject", base+"/memory-digest/other/*") {
+		t.Errorf("worker must not write another member's memory-digest contribution")
+	}
+	// Legacy team project bytes: writes explicitly denied, reads kept.
+	for _, action := range []string{"s3:PutObject", "s3:DeleteObject"} {
+		if !anyDeny(policy, action, "arn:aws:s3:::agentteams-storage/teams/*/shared/projects/*") {
+			t.Errorf("non-manager policy must deny %s on teams/*/shared/projects/*", action)
+		}
+	}
+	// Manager keeps its pre-T-55 surface: no legacy-projects deny.
+	manager := c.buildWorkerPolicy("default", "agentteams-storage", "", true, false)
+	if anyDeny(manager, "s3:PutObject", "arn:aws:s3:::agentteams-storage/teams/*/shared/projects/*") {
+		t.Errorf("manager policy must keep the pre-T-55 shared/* surface (no legacy projects deny)")
+	}
+	// Solo worker (no team) gets no team subprefix grants at all.
+	solo := c.buildWorkerPolicy("solo", "agentteams-storage", "", false, false)
+	if anyAllow(solo, "s3:GetObject", "arn:aws:s3:::agentteams-storage/teams/team-dev/shared/tasks/*") {
+		t.Errorf("solo worker must not get team subprefix grants")
+	}
+}
+
+// TestWorkerPolicyProjectsUID pins enumerated-only projects/<uid>/ grants.
+func TestWorkerPolicyProjectsUID(t *testing.T) {
+	c := NewMinIOAdminClient(Config{})
+	anyAllow := func(policy s3Policy, action, resource string) bool {
+		for _, st := range policy.Statement {
+			if st.Effect == "Allow" && stringSliceContains(st.Action, action) && stringSliceContains(st.Resource, resource) {
+				return true
+			}
+		}
+		return false
+	}
+	// No uid enumerated: no projects/ grant of any form.
+	plain := c.buildWorkerPolicy("worker-1", "agentteams-storage", "team-dev", false, false)
+	for _, r := range []string{
+		"arn:aws:s3:::agentteams-storage/projects",
+		"arn:aws:s3:::agentteams-storage/projects/",
+		"arn:aws:s3:::agentteams-storage/projects/*",
+	} {
+		for _, action := range []string{"s3:GetObject", "s3:PutObject", "s3:DeleteObject"} {
+			if anyAllow(plain, action, r) {
+				t.Errorf("policy without enumerated uids must not grant %s on %s", action, r)
+			}
+		}
+	}
+	// Enumerated uid: RW on exactly that prefix (duplicates collapse).
+	withUID := c.buildWorkerPolicy("worker-1", "agentteams-storage", "team-dev", false, false, "proj-01ARZ", "proj-01ARZ")
+	count := 0
+	for _, st := range withUID.Statement {
+		for _, r := range st.Resource {
+			if r == "arn:aws:s3:::agentteams-storage/projects/proj-01ARZ/*" {
+				count++
+			}
+		}
+	}
+	if count != 1 {
+		t.Errorf("enumerated uid resource granted %d times, want 1 (dedupe)", count)
+	}
+	for _, action := range []string{"s3:GetObject", "s3:PutObject", "s3:DeleteObject"} {
+		if !anyAllow(withUID, action, "arn:aws:s3:::agentteams-storage/projects/proj-01ARZ/*") {
+			t.Errorf("enumerated uid must grant %s on projects/proj-01ARZ/*", action)
+		}
+	}
+	if anyAllow(withUID, "s3:PutObject", "arn:aws:s3:::agentteams-storage/projects/other-uid/*") {
+		t.Errorf("non-enumerated project uid must not be writable")
+	}
+	// Invalid uids are dropped by buildWorkerPolicy and rejected by EnsurePolicy.
+	bad := c.buildWorkerPolicy("worker-1", "agentteams-storage", "", false, false, "../escape", "a/b", "*")
+	if anyAllow(bad, "s3:PutObject", "arn:aws:s3:::agentteams-storage/projects/*") {
+		t.Errorf("invalid uids must not widen the projects/ grant")
+	}
+	if err := c.EnsurePolicy(t.Context(), PolicyRequest{WorkerName: "worker-1", ProjectUIDs: []string{"../escape"}}); err == nil {
+		t.Errorf("EnsurePolicy must reject invalid project uid")
 	}
 }

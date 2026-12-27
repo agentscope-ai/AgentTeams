@@ -665,7 +665,7 @@ func coordinationClip(text string, limit int) string {
 // Each managed Harness consumes authenticated Task notifications over Matrix.
 func coordinationRuntimeSupported(runtime string) bool {
 	switch runtime {
-	case "qwenpaw", "openclaw", "hermes", "deepseek-harness", "openhuman", "codex", "opencode", "qoder", "claudecode", "antigravity", "codex-chatgpt", "qwenpaw-chatgpt", "deepseek-harness-chatgpt":
+	case "qwenpaw", "openclaw", "hermes", "deepseek-harness", "openhuman", "codex", "opencode", "qoder", "claudecode", "antigravity", "codex-chatgpt", "qwenpaw-chatgpt", "deepseek-harness-chatgpt", "qoder-subscription":
 		return true
 	default:
 		return false

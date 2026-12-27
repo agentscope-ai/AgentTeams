@@ -821,6 +821,8 @@ func WorkerHarnessRuntime(runtime string) string {
 	switch runtime {
 	case backend.RuntimeQwenChatGPT:
 		return backend.RuntimeQwenPaw
+	case backend.RuntimeQoderSubscription:
+		return backend.RuntimeQoder
 	case backend.RuntimeDSHChatGPT:
 		return backend.RuntimeDeepSeekHarness
 	}

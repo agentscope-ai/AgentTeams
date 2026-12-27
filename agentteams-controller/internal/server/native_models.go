@@ -13,6 +13,10 @@ import (
 var nativeModelID = regexp.MustCompile("^[a-z0-9][a-z0-9._-]{0,95}$")
 
 func validateNativeSelection(w http.ResponseWriter, runtime, model, effort string) bool {
+	if runtime == backend.RuntimeQoderSubscription && ((model != "" && model != "auto") || effort != "") {
+		httputil.WriteError(w, 400, "Qoder subscription uses the account default model and effort")
+		return false
+	}
 	if !backend.IsSubscription(runtime) && (model != "" || effort != "") {
 		httputil.WriteError(w, 400, "native model settings require a supported subscription runtime")
 		return false

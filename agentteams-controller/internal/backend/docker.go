@@ -41,6 +41,7 @@ type DockerConfig struct {
 	QwenPawWorkerImage                string // default qwenpaw worker image (AGENTTEAMS_QWENPAW_WORKER_IMAGE)
 	DeepSeekHarnessWorkerImage        string // default DeepSeek Harness worker image (AGENTTEAMS_DEEPSEEK_HARNESS_WORKER_IMAGE)
 	QwenChatGPTImage, DSHChatGPTImage string
+	QoderSubscriptionImage            string
 	CodexWorkerImage                  string
 	AntigravityImage                  string
 	OpenCodeWorkerImage               string
@@ -396,6 +397,9 @@ func (d *DockerBackend) containerAuthOwner(ctx context.Context, container string
 	}
 	// The subscription supervisor runs as root, but the bridge and agt run
 	// as the member. Project both initial and rotated SA tokens for that UID.
+	if inspect.Config.Labels[v1beta1.LabelRuntime] == RuntimeQoderSubscription {
+		return 10301, 10301, nil
+	}
 	if inspect.Config.Labels[v1beta1.LabelRuntime] == RuntimeChatGPT || BrowserSubscription(inspect.Config.Labels[v1beta1.LabelRuntime]) {
 		return 10302, 10302, nil
 	}

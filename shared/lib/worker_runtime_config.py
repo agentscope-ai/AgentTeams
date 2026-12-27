@@ -120,7 +120,7 @@ def project(record, harness, worker, compatibility=None):
     matrix.pop("deviceId", None)
     matrix.update(userId=member["matrixUserId"], homeRoomId=member.get("personalRoomId", ""),
                   accessToken=credential("matrixTokenEnv", "AGENTTEAMS_WORKER_MATRIX_TOKEN", record.get("matrix", {}).get("accessToken")))
-    if harness in {"antigravity", "codex-chatgpt"}:
+    if harness in {"antigravity", "codex-chatgpt"} or (harness == "qoder" and os.getenv("AGENTTEAMS_QODER_SUBSCRIPTION") == "1"):
         return {"channels": {"matrix": matrix}}
     output = copy.deepcopy(compatibility or {})
     output.setdefault("channels", {})["matrix"] = matrix

@@ -32,20 +32,21 @@ const (
 
 // Supported worker runtimes.
 const (
-	RuntimeOpenClaw        = "openclaw"
-	RuntimeCopaw           = "copaw"
-	RuntimeHermes          = "hermes"
-	RuntimeOpenHuman       = "openhuman"
-	RuntimeQwenPaw         = "qwenpaw"
-	RuntimeDeepSeekHarness = "deepseek-harness"
-	RuntimeCodex           = "codex"
-	RuntimeOpenCode        = "opencode"
-	RuntimeQoder           = "qoder"
-	RuntimeClaudeCode      = "claudecode"
-	RuntimeQwenChatGPT     = "qwenpaw-chatgpt"
-	RuntimeDSHChatGPT      = "deepseek-harness-chatgpt"
-	RuntimeChatGPT         = "codex-chatgpt"
-	RuntimeAntigravity     = "antigravity"
+	RuntimeOpenClaw          = "openclaw"
+	RuntimeCopaw             = "copaw"
+	RuntimeHermes            = "hermes"
+	RuntimeOpenHuman         = "openhuman"
+	RuntimeQwenPaw           = "qwenpaw"
+	RuntimeDeepSeekHarness   = "deepseek-harness"
+	RuntimeCodex             = "codex"
+	RuntimeOpenCode          = "opencode"
+	RuntimeQoder             = "qoder"
+	RuntimeQoderSubscription = "qoder-subscription"
+	RuntimeClaudeCode        = "claudecode"
+	RuntimeQwenChatGPT       = "qwenpaw-chatgpt"
+	RuntimeDSHChatGPT        = "deepseek-harness-chatgpt"
+	RuntimeChatGPT           = "codex-chatgpt"
+	RuntimeAntigravity       = "antigravity"
 )
 
 const (

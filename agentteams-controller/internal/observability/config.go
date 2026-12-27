@@ -16,7 +16,7 @@ const SecretName = "agentteams-observability"
 
 func SupportsRuntime(runtime string) bool {
 	switch runtime {
-	case "qwenpaw", "hermes", "openclaw", "deepseek-harness", "codex", "openhuman", "opencode", "qoder", "claudecode", "antigravity", "codex-chatgpt", "qwenpaw-chatgpt", "deepseek-harness-chatgpt":
+	case "qwenpaw", "hermes", "openclaw", "deepseek-harness", "codex", "openhuman", "opencode", "qoder", "claudecode", "antigravity", "codex-chatgpt", "qwenpaw-chatgpt", "deepseek-harness-chatgpt", "qoder-subscription":
 		return true
 	default:
 		return false

@@ -21,7 +21,8 @@ class HarnessPublicationTest(unittest.TestCase):
         self.assertIn('antigravity', options)
         self.assertRegex(workflow['env']['ANTIGRAVITY_REF'], r'^[a-f0-9]{40}$')
         self.assertNotIn('opencode', options)
-        self.assertNotIn('qoder', options)
+        self.assertIn('qoder', options)
+        self.assertRegex(workflow['env']['QODER_REF'], r'^[a-f0-9]{40}$')
         self.assertEqual(options[-1], 'openclaw')
 
     def test_docker_manifest_list_uses_verified_child_labels(self):
@@ -69,6 +70,12 @@ if os.environ.get('FAIL_HARNESS_SMOKE') == '1' and sys.argv[1:4] == ['-C', 'deep
                                     cwd=root if runtime == 'antigravity' else None)
             calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
             return result.returncode, calls
+
+    def test_qoder_uses_bundled_cli_offline(self):
+        code, calls = self.exercise('qoder')
+        self.assertEqual(code, 0)
+        self.assertTrue(any(call[-1] == 'qoder-harness' and 'at=.' in call for call in calls))
+        self.assertTrue(any('none' in call and '/opt/at/qodercli' in call for call in calls))
 
     def test_antigravity_uses_isolated_cli_smoke(self):
         code, calls = self.exercise('antigravity')

@@ -386,6 +386,10 @@ AgentTeams provides multiple Worker runtime families that can **coexist in the s
 - **QwenPaw** (Python) — Lightweight runtime, suited for browser automation and quick tasks
 - **Hermes** ([hermes-agent](https://github.com/NousResearch/hermes-agent)) — Autonomous coding agent with terminal sandbox, self-improving skills, and persistent memory
 - **DeepSeek Harness** (experimental) — Headless coding agent with room-scoped session continuation, Matrix file exchange, and restart recovery; currently pinned to a tested DSH release candidate
+- **Google Antigravity** uses the official CLI for Google sign-in and supports Managers, Leaders and Workers.
+- **Qoder** uses a Qoder account subscription for Leaders and Workers.
+
+Both Docker runtimes require separate image builds. See [local builds and mobile sign-in](docs/usage/integrations/subscription-harnesses.md).
 
 The `copaw` value remains available for compatibility with existing CoPaw Workers; the current CRD accepts both `copaw` and `qwenpaw`. Each runtime excels at different tasks. A common pattern is to use deterministic agents (OpenClaw/QwenPaw) as Leaders to decompose and assign work, and Hermes Workers for autonomous code execution. All runtimes communicate through Matrix rooms—fully visible and fully intervenable.
 
@@ -394,7 +398,7 @@ The `copaw` value remains available for compatibility with existing CoPaw Worker
 agt update worker --runtime hermes
 ```
 
-Harness implementations are maintained in independent `agentteams-group` repositories: [OpenClaw](https://github.com/agentteams-group/agentteams-harness-openclaw), [QwenPaw](https://github.com/agentteams-group/agentteams-harness-qwenpaw), [Hermes](https://github.com/agentteams-group/agentteams-harness-hermes), [DeepSeek](https://github.com/agentteams-group/agentteams-harness-deepseek), [OpenHuman](https://github.com/agentteams-group/agentteams-harness-openhuman), [Codex](https://github.com/agentteams-group/agentteams-harness-codex). Core pins their source revisions for builds.
+Harness implementations are maintained in independent `agentteams-group` repositories: [OpenClaw](https://github.com/agentteams-group/agentteams-harness-openclaw), [QwenPaw](https://github.com/agentteams-group/agentteams-harness-qwenpaw), [Hermes](https://github.com/agentteams-group/agentteams-harness-hermes), [DeepSeek](https://github.com/agentteams-group/agentteams-harness-deepseek), [OpenHuman](https://github.com/agentteams-group/agentteams-harness-openhuman), [Codex](https://github.com/agentteams-group/agentteams-harness-codex), [Google Antigravity](https://github.com/agentteams-group/agentteams-harness-antigravity), [Qoder](https://github.com/agentteams-group/agentteams-harness-qoder). Core pins their source revisions for builds.
 
 ## Architecture
 

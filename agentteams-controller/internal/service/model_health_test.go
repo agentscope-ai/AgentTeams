@@ -14,7 +14,7 @@ import (
 )
 
 func TestManagerHealthConsumesSameReportForEveryHarness(t *testing.T) {
-	for _, runtime := range []string{"openclaw", "qwenpaw", "hermes", "deepseek-harness", "openhuman", "codex", "opencode", "qoder", "claudecode"} {
+	for _, runtime := range []string{"openclaw", "qwenpaw", "hermes", "deepseek-harness", "openhuman", "codex", "opencode", "claudecode"} {
 		t.Run(runtime, func(t *testing.T) {
 			ctx := context.Background()
 			store := ossfake.NewMemory()

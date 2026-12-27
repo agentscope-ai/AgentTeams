@@ -383,8 +383,9 @@ the report or artifact's `artifactId` and `version`. Do not reread unchanged
 files or rerun checks.
 Call `complete` with the main `taskId` and one concise acceptance report.
 State the verdict, essential checks, open limitations and result link if available.
-Omit `artifacts` or pass `[]` to send just this report. Only if the Human
-explicitly requested files in chat, select those final accepted artifact IDs.
+When accepted results contain files, explicitly set `artifacts`. Pass `[]`
+for a report alone. If the Human requested files in chat, select only
+the requested final accepted artifact IDs, checking versions for duplicate names.
 Keep stage outputs, test scripts and logs in the task for inspection.
 The task system returns your report and any selected files to the original
 Human conversation using the first dispatch Agent identity. Write the report

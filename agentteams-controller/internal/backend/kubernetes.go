@@ -227,6 +227,9 @@ func (k *K8sBackend) Create(ctx context.Context, req CreateRequest) (*WorkerResu
 	// reconciler picks per-resource: AGENTTEAMS_MANAGER_RUNTIME for managers,
 	// AGENTTEAMS_DEFAULT_WORKER_RUNTIME for workers).
 	req.Runtime = ResolveRuntime(req.Runtime, req.RuntimeFallback)
+	if req.Runtime == RuntimeQoder {
+		return nil, fmt.Errorf("Qoder requires qoder-subscription and individual account login")
+	}
 	if IsSubscription(req.Runtime) {
 		return nil, fmt.Errorf("native subscription requires Docker account isolation")
 	}
@@ -292,8 +295,6 @@ func (k *K8sBackend) Create(ctx context.Context, req CreateRequest) (*WorkerResu
 			if image == "" {
 				return nil, fmt.Errorf("claudecode runtime requires spec.image or AGENTTEAMS_CLAUDECODE_WORKER_IMAGE")
 			}
-		case req.Runtime == RuntimeQoder:
-			return nil, fmt.Errorf("qoder runtime requires an explicitly built spec.image")
 		case req.Runtime == RuntimeOpenClaw:
 			image = k.config.WorkerImage
 		}

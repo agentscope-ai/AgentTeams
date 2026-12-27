@@ -274,7 +274,7 @@ func (s *WorkerMatrixStore) Load(ctx context.Context, name string) (*WorkerMatri
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
-	if !json.Valid(data) || decoder.Decode(state) != nil || state.SchemaVersion != 1 || state.Kind != "WorkerMatrixState" || state.MemberPrefix != prefix || state.ActiveStart.InstanceID == "" || state.ActiveStart.ProcessID == "" || !backend.ValidRuntime(state.ActiveStart.Runtime) || state.Pending == nil || state.Consumers == nil || state.Rooms == nil {
+	if !json.Valid(data) || decoder.Decode(state) != nil || state.SchemaVersion != 1 || state.Kind != "WorkerMatrixState" || state.MemberPrefix != prefix || state.ActiveStart.InstanceID == "" || state.ActiveStart.ProcessID == "" || !backend.ValidProcessRuntime(state.ActiveStart.Runtime) || state.Pending == nil || state.Consumers == nil || state.Rooms == nil {
 		return nil, "", fmt.Errorf("%w: unsupported or foreign Matrix record", ErrWorkerStateInvalid)
 	}
 	return state, workerMatrixETag(data), nil
@@ -310,7 +310,7 @@ func putWorkerRuntimeJSON(ctx context.Context, storage oss.StorageClient, key st
 }
 
 func (s *WorkerMatrixStore) Start(ctx context.Context, name string, start WorkerStart, expected string) (*WorkerMatrixState, string, error) {
-	if start.InstanceID == "" || start.ProcessID == "" || !backend.ValidRuntime(start.Runtime) {
+	if start.InstanceID == "" || start.ProcessID == "" || !backend.ValidProcessRuntime(start.Runtime) {
 		return nil, "", fmt.Errorf("%w: verified startup identity required", ErrWorkerStateInvalid)
 	}
 	state, etag, err := s.Load(ctx, name)

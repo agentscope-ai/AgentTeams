@@ -37,13 +37,18 @@ class WorkerActivityTest(unittest.TestCase):
             self.assertEqual(activity.snapshot(), idle)
 
     def test_task_and_chat_share_one_busy_count(self):
+        for runtime in ("codex", "qoder"):
+            with self.subTest(runtime=runtime):
+                self.check_task_and_chat_count(runtime)
+
+    def check_task_and_chat_count(self, runtime):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
-            "AGENTTEAMS_PROCESS_ID": "worker-1", "AGENTTEAMS_LOG_RUNTIME": "codex"
+            "AGENTTEAMS_PROCESS_ID": "worker-1", "AGENTTEAMS_LOG_RUNTIME": runtime
         }), patch.object(activity, "ROOT", Path(tmp)):
             execution = {"instance_id": "i", "process_id": "worker-1", "generation": 1}
             task = {"team_id": "team", "etag": "v1", "task": {"task_id": "a", "execution": execution}}
             snapshot = {"instance_id": "i", "tasks": [task]}
-            message = {"runtime": "codex", "instance_id": "i", "etag": "v1", "execution": execution}
+            message = {"runtime": runtime, "instance_id": "i", "etag": "v1", "execution": execution}
 
             def request(method, path, *args):
                 if method == "GET":
@@ -51,7 +56,7 @@ class WorkerActivityTest(unittest.TestCase):
                 return task if path.startswith("tasks/") else message
 
             recovery = Recovery(request=request)
-            matrix = WorkerMatrix("codex", recovery=recovery)
+            matrix = WorkerMatrix(runtime, recovery=recovery)
             matrix._message_update("a", message, "claim")
             recovery.claim(snapshot, task)
             self.assertEqual(activity.snapshot()["runningTaskCount"], 2)

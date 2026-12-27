@@ -17,7 +17,8 @@ SCRIPT = WORKFLOW["jobs"]["prepare"]["steps"][0]["run"]
     ("claudecode", "all", "false", True, 2),
     ("openclaw", "all", "false", True, 2),
     ("opencode", "all", "false", False, 0),
-    ("qoder", "all", "false", False, 0),
+    ("qoder", "all", "false", True, 2),
+    ("qoder", "all", "true", False, 0),
     ("codex", "amd64", "true", False, 0),
     ("invalid", "all", "false", False, 0),
 ])

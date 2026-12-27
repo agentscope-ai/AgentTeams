@@ -160,8 +160,9 @@ def test_report_only_completion_ignores_competing_output_names(bridge, monkeypat
     def call(args):
         calls.append(args)
         return {'ok': False, 'effect': 'none'}
-    bridge.invoke({'operation': 'task', 'arguments': arguments, 'context': context}, call=call)
-    assert calls == [arguments]
+    with pytest.raises(bridge.NativeTaskValidationError, match='No files selected'):
+        bridge.invoke({'operation': 'task', 'arguments': arguments, 'context': context}, call=call)
+    assert calls == []
     bridge.invoke({'operation': 'task', 'arguments': {**arguments, 'artifacts': ['final']}, 'context': context}, call=call)
     assert calls[-1] == {**arguments, 'artifacts': ['final']}
     bridge.invoke({'operation': 'task', 'arguments': {**arguments, 'artifacts': []}, 'context': context}, call=call)

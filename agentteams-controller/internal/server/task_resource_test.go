@@ -9,13 +9,14 @@ import (
 
 	authpkg "github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/auth"
 	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/oss/ossfake"
+	"github.com/agentscope-ai/AgentTeams/agentteams-controller/internal/service"
 )
 
 func TestMainTaskNotificationReceipts(t *testing.T) {
 	store := ossfake.NewMemory()
 	h := newProjectTestHandler(t, store, team("alpha-team"))
 	putTask(store, taskMetaKey, map[string]any{
-		"task_id": "t1", "task_kind": "main", "status": "completed",
+		"task_id": "t1", "task_kind": "main", "status": "completed", "assigned_to": "leader", "room_id": "!r:test",
 		"task_notifications": map[string]taskNotificationIntent{
 			"ready":     {Status: "queued", EventID: "review1", Recipient: "leader"},
 			"completed": {Status: "queued", EventID: "report1", Recipient: "manager"},
@@ -65,6 +66,23 @@ func TestMainTaskNotificationReceipts(t *testing.T) {
 	}
 	save(coordinationDelivery{Event: coordinationEvent{ID: "review1", Kind: "main_task_ready", StorageTeam: "alpha-team", MainTaskID: "t1"}, Status: "completed", MatrixEventID: "$private"})
 	read("delivered", "delivered")
+	ready := coordinationDelivery{
+		Event:  coordinationEvent{ID: "review1", Protocol: "task/v1", Kind: "main_task_ready", StorageTeam: "alpha-team", MainTaskID: "t1", RoomID: "!r:test", Recipient: "leader"},
+		Status: "ignored", Transport: "matrix", HTTPStatus: http.StatusOK, MatrixEventID: "$private", NativeID: "matrix:$private",
+	}
+	save(ready)
+	read("queued", "delivered")
+	ready.NativeStart = &service.WorkerStart{InstanceID: "instance", ProcessID: "pid", Runtime: "qoder"}
+	save(ready)
+	read("delivered", "delivered")
+	for _, field := range []*string{&ready.Event.Recipient, &ready.Event.RoomID, &ready.NativeID, &ready.Event.MainTaskID, &ready.Event.StorageTeam, &ready.Event.Protocol} {
+		old := *field
+		*field = "wrong"
+		save(ready)
+		read("queued", "delivered")
+		*field = old
+	}
+	save(ready)
 	d.Status, d.Error = "failed", "private"
 	save(d)
 	read("delivered", "failed")

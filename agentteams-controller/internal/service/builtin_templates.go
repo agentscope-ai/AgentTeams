@@ -17,7 +17,7 @@ var AllWorkerRuntimes = []string{
 	backend.RuntimeQwenPaw,
 	backend.RuntimeDeepSeekHarness,
 	backend.RuntimeCodex,
-	backend.RuntimeQwenChatGPT, backend.RuntimeDSHChatGPT, backend.RuntimeChatGPT,
+	backend.RuntimeQwenChatGPT, backend.RuntimeDSHChatGPT, backend.RuntimeQoderSubscription, backend.RuntimeChatGPT,
 	backend.RuntimeAntigravity,
 	backend.RuntimeOpenCode,
 	backend.RuntimeClaudeCode,

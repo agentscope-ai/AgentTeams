@@ -26,6 +26,10 @@ func browserAdapter(runtime string) subscriptionAdapter {
 }
 
 var subscriptions = []subscriptionAdapter{browserAdapter(backend.RuntimeQwenChatGPT), browserAdapter(backend.RuntimeDSHChatGPT), {
+	runtime: backend.RuntimeQoderSubscription, worker: "qoder-subscription-worker",
+	display: secureInputDisplay{Title: "Qoder", Description: "打开 Qoder 官方登录页，在手机或浏览器确认授权后返回此卡片。"},
+	login:   (*backend.DockerBackend).QoderLogin,
+}, {
 	runtime: backend.RuntimeAntigravity, manager: "antigravity-manager", worker: "antigravity-worker",
 	display: secureInputDisplay{Title: "Google Antigravity", Description: "使用个人 Google 账号登录。请将 Google 返回的一次性授权码填在下方。", Label: "授权码", SubmitLabel: "完成授权"},
 	login:   (*backend.DockerBackend).NativeLogin,

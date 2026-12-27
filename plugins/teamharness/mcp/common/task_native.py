@@ -306,6 +306,26 @@ def _invoke(payload, *, call=None, get_json=None, notify=None):
             arguments["generation"] = turn["generation"]
         else:
             _require_persist_admin(context, identity, get_json or controller_json)
+    # A review's file name refers to the exact submitted version, even if
+    # a newer file has since replaced the task-local name.
+    if action == "files_read" and context.get("review") and arguments.get("name"):
+        reviewed, submission = context["review"]
+        if identity == reviewed:
+            task = context.get("context") or {}
+            candidate = task.get("candidate") or {}
+            if (task.get("id") != reviewed or task.get("submissionId") != submission
+                    or not submission or candidate.get("id") != submission):
+                raise ValueError("review does not match this submission")
+            refs = [*(candidate.get("artifacts") or []), candidate.get("reportFile") or {}]
+            matches = [ref for ref in refs if ref.get("name") == arguments["name"]]
+            if len(matches) > 1:
+                raise ValueError("ambiguous review file name; use artifactId and version")
+            if matches:
+                for field in ("artifactId", "version"):
+                    exact = matches[0].get(field)
+                    if not exact or arguments.get(field, exact) != exact:
+                        raise ValueError("review file reference does not match the submitted version")
+                    arguments[field] = exact
     if action == "files_read" and context.get("completion") and identity in (None, "", context["completion"]) and arguments.get("artifactId"):
         owners = set()
         for child in context.get("context", {}).get("acceptedResults", []):
@@ -341,6 +361,15 @@ def _invoke(payload, *, call=None, get_json=None, notify=None):
             raise ValueError("plan requires overview: summarize the goal, acceptance criteria, responsibilities and final files before dispatch")
     if action == "complete" and (not context.get("completion") or identity != context["completion"]):
         raise ValueError("task completion does not match the accepted main task")
+    if action == "complete" and "artifacts" not in arguments:
+        accepted = (context.get("context") or {}).get("acceptedResults") or []
+        if any((child.get("candidate") or {}).get("artifacts") for child in accepted):
+            raise NativeTaskValidationError(
+                "No files selected. Completion sends only your report unless you select files. "
+                "Check the original request and retry complete with artifacts containing the exact "
+                "requested artifactId values from nodes[].artifacts. For report-only delivery "
+                "explicitly pass artifacts: []. Never include internal evidence by default."
+            )
     if action == "rework":
         if context.get("completion"):
             candidates = (context.get("context") or {}).get("acceptedResults", [])

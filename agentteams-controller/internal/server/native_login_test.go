@@ -85,7 +85,7 @@ func checkLoginFence(t *testing.T, runtime, prefix string) {
 }
 
 func TestBrowserWorkerTickets(t *testing.T) {
-	for _, runtime := range []string{"qwenpaw-chatgpt", "deepseek-harness-chatgpt"} {
+	for _, runtime := range []string{"qwenpaw-chatgpt", "deepseek-harness-chatgpt", "qoder-subscription"} {
 		t.Run(runtime, func(t *testing.T) {
 			s := testSecureInputs(t, &gatewayAssets{resources: &ResourceHandler{}})
 			w := &v1.Worker{}
@@ -103,8 +103,12 @@ func TestBrowserWorkerTickets(t *testing.T) {
 				if siCall(s, siManager, "POST", id, "start", nil).Code != 403 {
 					t.Fatal("manager started browser login")
 				}
-				if siCall(s, siAdmin, "POST", id, "start", nil).Code != 400 {
-					t.Fatal("missing loopback port accepted")
+				want := 400
+				if runtime == "qoder-subscription" {
+					want = 409
+				}
+				if got := siCall(s, siAdmin, "POST", id, "start", nil).Code; got != want {
+					t.Fatalf("login start got %d, want %d", got, want)
 				}
 				if siCall(s, siAdmin, "POST", id, "complete", map[string]string{}).Code == 200 {
 					t.Fatal("unexpected callback")
